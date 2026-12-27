@@ -288,6 +288,13 @@ struct PJet {
     float measured[3];           // how fast it went last frame (m/s of game time)
     bool fresh;                  // ...measured this frame
     float sent[3];               // the velocity it was sent with last frame
+    bool impactPending;          // solver reported a rigid surface impact since last Fly step
+    float impactNormal[3];       // unit outward normal away from struck surface (vector)
+    float impactSent[3];         // pre-impact velocity (vector)
+    float impactClosing;         // m/s normal speed lost on impact
+    float rotorSent[3];          // last commanded velocity for player rotor-craft solver contact detection
+    bool rotorSentValid;
+    ULONGLONG rotorSentFrame;
     float aoa;                   // the nose above the path (rad, see kAoaPerG)
     atmo::Air air=atmo::kSeaLevel;   // the air at its height, its last flight step's (Air; aero.h takes it everywhere)
     float savedInset;
@@ -1043,6 +1050,37 @@ void EnemyRam(PJet& j,unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
 // Held back by what it flew or rolled into (see kBlockedPart): a crash (what it rammed takes damage too); in the
 // air it bounces off, rolling it stops.
 void Blocked(PJet& j,unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
+    // Immediate rigid hull contact from the physics solver (PlayerJetBodyStep / fixedwing::Couple):
+    // deflects cleanly off the hull normal and deals real crash/ram damage instead of sliding smoothly along the shell.
+    if(j.impactPending) {
+        j.impactPending=false;
+        j.blockedSince=0;
+        if(j.phase==Phase::air) {
+            const float sentSpeed=Len(j.impactSent);
+            const float closing=j.impactClosing;
+            Log("PJET v=%p hull impact: sent %.0f m/s, closing %.0f m/s, normal (%.2f,%.2f,%.2f)",v,sentSpeed,closing,
+                j.impactNormal[0],j.impactNormal[1],j.impactNormal[2]);
+            LogImpact("PJET",v,pos,j.impactSent);
+            j.hasAim=false;
+            if(closing>=15.0f) {
+                RamHit ram{};
+                for(int i=0;i<3;++i)ram.at[i]=pos[i]-j.impactNormal[i]*j.kind->ram;
+                ram.closing=closing;
+                const bool rammedEnemy=j.enemyRamAt && ms-j.enemyRamAt<kCrashMs;
+                Crash(j,v,0.0f,sentSpeed,closing,false,ms,rammedEnemy ? nullptr : &ram);
+                if(!j.active || v[kDead])return;
+            }
+            const float* n=j.impactNormal;
+            const float vOut=Dot(j.vel,n);
+            if(vOut<15.0f)for(int i=0;i<3;++i)j.vel[i]+=n[i]*(15.0f-vOut);
+            const float spd=Len(j.vel);
+            if(spd>1.0f && spd<j.kind->minAir*0.85f) {
+                const float scale=(j.kind->minAir*0.85f)/spd;
+                for(int i=0;i<3;++i)j.vel[i]*=scale;
+            }
+            return;
+        }
+    }
     const float sent=Len(j.sent);
     const float least=j.phase==Phase::air ? kBlockedMin : kRollBlockedMin;
     if(j.phase==Phase::parked || !j.fresh || sent<least || Dot(j.measured,j.sent)>=kBlockedPart*sent*sent){j.blockedSince=0;return;}
@@ -1320,7 +1358,7 @@ void SeedMeasured(PJet& j,const unsigned char* v) noexcept {
 }
 
 void Board(PJet& j,unsigned char* v,const float* pos,float clear) noexcept {
-    j.driven=true;j.blockedSince=0;
+    j.driven=true;j.blockedSince=0;j.impactPending=false;j.rotorSentValid=false;
     if(!j.insetSaved){j.savedInset=At<float>(v,kAreaInset);j.insetSaved=true;}
     // A record made this very frame has measured nothing yet (fresh false: Measure needs a frame before it). An NPC's
     // aircraft has no record until the player sits at its stick (Held / Forget), so taking one over in the air -- the
@@ -1660,6 +1698,7 @@ void Leave(PJet& j,unsigned char* v,float clear,bool alive,const char* how) noex
     const bool eject=!home && j.phase==Phase::air && (clear==kNoGround || clear>kEjectFrom);
     if(eject)EjectStart(j,v,alive);
     j.driven=false;j.active=false;j.turnIn=j.pitchIn=j.yawIn=j.rollIn=0.0f;j.hasUp=false;j.hasAim=false;
+    j.impactPending=false;j.rotorSentValid=false;
     if(j.insetSaved && alive)Put<float>(v,kAreaInset,j.savedInset);
     j.insetSaved=false;
     Log("PJET v=%p left: %s (%s, %.0f m/s, %.0f m over the ground)%s",v,how,kPhaseNames[static_cast<int>(j.phase)],Len(j.vel),
@@ -1679,6 +1718,7 @@ bool AboardElsewhere(unsigned char* v,unsigned seat) noexcept {
 // the stock RideAi when the gunner's EnsurePilot has not already).
 void Moved(PJet& j,unsigned char* v) noexcept {
     j.driven=false;j.active=false;j.turnIn=j.pitchIn=j.yawIn=j.rollIn=0.0f;j.hasUp=false;j.hasAim=false;
+    j.impactPending=false;j.rotorSentValid=false;
     if(j.insetSaved)Put<float>(v,kAreaInset,j.savedInset);
     j.insetSaved=false;
     Log("PJET v=%p the player moved to another seat (%s, %.0f m/s): no ejection",v,kPhaseNames[static_cast<int>(j.phase)],Len(j.vel));
@@ -1951,7 +1991,33 @@ bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     if(const float lost=ShieldBlock(v,j->vel);lost>0.0f && j->phase==Phase::air)
         Crash(*j,v,0.0f,lost,lost,false,GameMs(),nullptr);
 #if defined(EDF6VehicleCrew_EXPORTS)
-    fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,j->phase==Phase::air,lin,ang,j->vel,j->omega);
+    const bool nearGround=j->clear!=kNoGround && j->clear<kTouch+3.0f;
+    if(fixedwing::Wing(v)) {
+        const auto imp=fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,j->phase==Phase::air,lin,ang,j->vel,j->omega,nearGround);
+        if(j->phase==Phase::air && imp.contact) {
+            j->impactPending=true;
+            std::memcpy(j->impactNormal,imp.normal,12);
+            std::memcpy(j->impactSent,imp.sent,12);
+            j->impactClosing=imp.closing;
+        }
+    } else if(j->phase==Phase::air && Body506ReadsSolver()) {
+        const ULONGLONG frame=GameFrame();
+        if(j->rotorSentValid && frame-j->rotorSentFrame<=1) {
+            const float fall=At<float>(static_cast<unsigned char*>(body),0x68)*(14.7f/60.0f);
+            const auto rimp=fixedwing::DetectRotorImpact(j->rotorSent,lin,fall,nearGround,j->vel);
+            if(rimp.contact) {
+                j->impactPending=true;
+                std::memcpy(j->impactNormal,rimp.normal,12);
+                std::memcpy(j->impactSent,rimp.sent,12);
+                j->impactClosing=rimp.closing;
+            }
+        }
+        std::memcpy(j->rotorSent,j->vel,12);
+        j->rotorSentValid=true;
+        j->rotorSentFrame=frame;
+    } else {
+        j->rotorSentValid=false;
+    }
 #endif
     // On the ground its contacts keep the solver's motion across it and its pitch and roll (`lin` / `ang` come in as the
     // solver left them: body506.cpp PhysicsHook); in the air the flight's is the whole of it.

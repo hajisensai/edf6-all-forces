@@ -5,6 +5,9 @@
 # message as sent or heard. scratch: a buffer refilled before each use. type: a maths type. world: held in world coordinates.
 # elsewhere: ShiftOrigin moves or remakes it itself. mission: never kept in a streamed world.
 src/ai_obstacle.h	Cinfo	matrix	scratch	Make 里的局部构造参数，当帧交给引擎建障碍体，之后由引擎的 body 持有
+src/aircraft_obstacle_logic.h	HullHit	point	scratch	单次射线查询的命中点，当帧用完或复制到已平移的 obstAt/obstBox
+src/aircraft_obstacle_logic.h	HullHit	normal	vector	命中面的外法线方向
+src/aircraft_obstacle_logic.h	BoxAvoidPlan	dir	vector	三维绕行规划输出的单位方向向量
 src/aircraft_obstacle_logic.h	Escape	into,direction,start	moved	start 是脱困起点（跨帧保留），由 jet.cpp 的钩子随 j.m.escape 移；into、direction 是方向
 src/airdrop.cpp	Drop	target	moved	airdrop.cpp 的钩子平移每个在途空投（phase 非 free）的目标点
 src/airdrop_protocol.h	Msg	pos	moved	airdrop.cpp 的钩子平移：等空投认领的 pending 直接加，留给重连补发的 told 解码、平移后重编码
@@ -308,7 +311,10 @@ src/firstperson.h	RideView	frame	frame	VehicleEye 每个相机步由座位骨骼
 src/firstperson.h	CockpitScreen	off,right,up,w,h	local	屏幕中心相对眼点的偏移、单位轴和尺寸
 src/firstperson.h	CockpitScreens	frame	frame	乘车时每个相机步从 RideView 重抄
 src/firstperson.h	CockpitScreens	camera	frame	乘车时每个相机步从相机矩阵重抄
+src/fixed_wing.h	Impulse	normal	vector	碰撞检测输出的外法线方向
+src/fixed_wing.h	Impulse	sent	vector	碰撞前发送的速度向量
 src/fixed_wing.h	Solver	sent,spin	vector	上次下给 Havok 的速度和角速度，不是位置
+src/fixed_wing.h	Solver	contactNormal	vector	连续帧接触累积法线方向
 src/fleet_escort.h	Hull	x,z,fx,fz	frame	combined_arms.cpp 每帧从登陆战舰插件读回三艘的位置并整个覆盖，不留旧值；fx、fz 是方向
 src/flight_spread.h	Place	offset	local	队形位置相对领队的偏移
 src/flight_spread.h	Mate	pos,vel	scratch	每次算间距时由调用方现填的友机位置和速度，算完即弃
@@ -440,6 +446,9 @@ src/jet_internal.h	Motion	prevPos	moved	上一帧机位，jet.cpp 的钩子移
 src/jet_internal.h	Motion	thrust	vector	推力加速度
 src/jet_internal.h	Motion	acc	vector	平滑后的加速度
 src/jet_internal.h	Motion	obstTop,obstAt	moved	obstAt 是上次探障碍的世界点，jet.cpp 的钩子移；obstTop 是高度
+src/jet_internal.h	Motion	impactNormal	vector	物理求解器上报的撞击外法线方向
+src/jet_internal.h	Motion	rotorSent	vector	旋翼机上一帧发送的速度向量
+src/jet_internal.h	Motion	rotorEscapeDir	vector	旋翼机撞击外壳后的脱离方向向量
 src/jet_internal.h	Aim	aim,tgtPrev,tgtVel	moved	aim 和 tgtPrev 是瞄准点和目标上一帧位置，jet.cpp 的钩子移；tgtVel 是速度
 src/jet_internal.h	Aim	out	vector	脱离航向，方向量
 src/jet_internal.h	Aim	outAt	moved	开始脱离的世界点，jet.cpp 的钩子移
@@ -591,6 +600,9 @@ src/playerjet.cpp	PJet	vel,omega	vector	速度和角速度
 src/playerjet.cpp	PJet	prev	moved	上一帧机位，playerjet.cpp 的钩子移
 src/playerjet.cpp	PJet	measured	vector	由位移差分得出的速度
 src/playerjet.cpp	PJet	sent	vector	上次下给刚体的速度
+src/playerjet.cpp	PJet	impactNormal	vector	物理求解器上报的撞击外法线方向
+src/playerjet.cpp	PJet	impactSent	vector	撞击前发送的速度向量
+src/playerjet.cpp	PJet	rotorSent	vector	玩家旋翼机上一帧发送的速度向量
 src/playerjet.cpp	PJet	elevonBind,elevonSet,elevonAt	local	升降副翼骨骼的绑定、目标和当前局部姿态
 src/playerjet.cpp	PJet	targetWas,targetVel	moved	targetWas 是目标上一帧位置，playerjet.cpp 的钩子移；targetVel 是速度
 src/playerjet.cpp	PJet	orbitAt,orbitR,orbitAlt	moved	orbitAt 是盘旋圆心，playerjet.cpp 的钩子移；半径和高度不变
