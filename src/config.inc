@@ -440,6 +440,8 @@
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    bool earthRange=false;
+    float earthLatitude=0.f,earthLongitude=0.f;
     bool streamWorldProps=true;     // a streamed map with Mods/MAP/<name>.PROPS: its buildings brought in with their terrain block and taken out with it, what was destroyed staying so (streamworld_props.cpp)
     int streamWorldPropsNear=500;   // metres around the player (and the way ahead) inside which the buildings stand one by one, with collision; past it a street block shows as one merged far model (streamworld_props.cpp, docs/notes/streamworld-props.md §8)
     int streamWorldPropsTickUs=1500; // microseconds a frame the streamed buildings may take in all: attaching (the nearest first) and taking down get what the frame has left of it (at least one building a frame goes in)
@@ -1097,6 +1099,9 @@
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.earthRange=ReadBool(L"EarthRange",n.earthRange);
+    n.earthLatitude=ReadFloat(L"EarthLatitude",n.earthLatitude);
+    n.earthLongitude=ReadFloat(L"EarthLongitude",n.earthLongitude);
     n.streamWorldProps=ReadBool(L"StreamWorldProps",n.streamWorldProps);
     n.streamWorldPropsNear=ReadInt(L"StreamWorldPropsNear",static_cast<DWORD>(n.streamWorldPropsNear));
     n.streamWorldPropsTickUs=ReadInt(L"StreamWorldPropsTickUs",static_cast<DWORD>(n.streamWorldPropsTickUs));

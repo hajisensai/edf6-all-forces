@@ -3421,7 +3421,7 @@ using GrowPlantsFn=void(__fastcall*)(void*,void*);
 void __fastcall GrowPlants(void* piece,void* visitor) {
     static unsigned said=0;   // the map load the row was said for (map placement: one thread)
     AcquireSRWLockShared(&lock);
-    const std::wstring place=placeBase.empty() ? std::wstring{} : mapName;
+    const std::wstring place=placeBase.empty() && !globalGround ? std::wstring{} : mapName;
     const unsigned load=mapLoads;
     ReleaseSRWLockShared(&lock);
     if(place.empty()){reinterpret_cast<GrowPlantsFn>(image+kGrowPlants)(piece,visitor);return;}
@@ -3464,7 +3464,7 @@ bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,b
         double lo[2],hi[2];
         inside=placeData!=PlaceData::kFailed && sw::WindowRect(w,lo,hi) && at[0]>=lo[0] && at[0]<=hi[0] && at[2]>=lo[1] && at[2]<=hi[1];
         if(inside && PlacedAt(at[0]+o.x,at[2]+o.z))inside=false;
-        place=!placeBase.empty();
+        place=!placeBase.empty() || globalGround;
         generated=landscape && !landscape->Inside(at[0]+o.x,at[2]+o.z);
         if(live)ground=edits;
         else base=placeGround;
@@ -3594,9 +3594,9 @@ bool StreamWorldSurfaceAt(float localX,float localZ,float& currentY,float& baseY
         case M::Grass:case M::Forest:case M::Scrub:case M::Crops:material=plume::kGrass;break;
         default:break;
         }
-    } else if(cover) {
+    } else if(cover || dynamic_cast<const sw::site::SiteTerrain*>(terrain->BaseTerrain().get())) {
         int kind=surface::kGrass;std::uint8_t tint[3]{};
-        if(surface::InAtlas(x,z))surface::FarLook(cover.get(),x,z,surface::kFarNode,&kind,tint);
+        if(cover && surface::InAtlas(x,z))surface::FarLook(cover.get(),x,z,surface::kFarNode,&kind,tint);
         else surface::ElevationLook(original+datum,&kind,tint);
         if(kind==surface::kWater)material=plume::kWater;
         else if(kind==surface::kAsphalt || kind==surface::kPaint)material=plume::kPaving;
@@ -3757,7 +3757,21 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
                 Log("STREAMWORLD underground %ls: original cave collision, navigation and volumes",name);
             else Log("STREAMWORLD %ls: incomplete conversion; original map only",name);
         }
-        auto routing=next ? streamnav::LoadDomain(dir,name,&ReadSmall) : nullptr;
+        std::shared_ptr<const sw::site::SiteTerrain> globe;
+        double globeY=0;
+        if(next && !isPlace && !outer && !std::wcscmp(name,L"AF_STREAM_RANGE") &&
+           Cfg().enabled && Cfg().earthRange && !InSession()) {
+            const auto pack=std::make_shared<PackFile>(PackPath(dir));
+            const double lat=Cfg().earthLatitude,lon=Cfg().earthLongitude;
+            if(pack->Open())globe=sw::site::EarthRange([pack](std::uint64_t off,std::size_t n,unsigned char* dst){
+                return pack->Read(off,n,dst);
+            },pack->Size(),lat,lon,globeY);
+            if(globe) {
+                hash=sw::site::Fnv(sw::site::Fnv(hash,&lat,sizeof lat),&lon,sizeof lon);
+                Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f",lat,lon,globeY);
+            } else Log("STREAMWORLD Earth range unavailable: check coordinates and WORLDHIRES, keeping range");
+        }
+        auto routing=next && !globe ? streamnav::LoadDomain(dir,name,&ReadSmall) : nullptr;
         if(routing)Log("STREAMWORLD navigation domain %ls x=%.1f..%.1f z=%.1f..%.1f",name,
                        routing->Min(0),routing->Max(0),routing->Min(1),routing->Max(1));
         else if(next)Log("STREAMWORLD navigation domain %ls: no usable graph, physical routes",name);
@@ -3775,6 +3789,7 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         placeBase=next && isPlace ? std::wstring(place.base,place.base+std::strlen(place.base)) : std::wstring{};
         mapOriginY=next && isPlace ? place.originY : outer ? 0. : sw::kRangeOriginY;
         globalGround=false;placeGround=outer;placeSurface.reset();placeWhy.clear();
+        if(globe) {globalGround=true;placeGround=globe;mapOriginY=globeY;}
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
         const unsigned load=++mapLoads;
         spawnsPut=0;

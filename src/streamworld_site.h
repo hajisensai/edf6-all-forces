@@ -372,8 +372,9 @@ public:
     double lift=0;
     Coarse coarse;
     std::shared_ptr<const Earth> earth;
+    bool earthOnly=false;
     double BlockLift(const BlockKey& key) const noexcept override {
-        if(!earth || (std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
+        if(!earth || (!earthOnly && std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
         const double h=At(BlockCentreX(key),BlockCentreZ(key));
         // Keep the original datum until the block approaches the top of
         // its 4 km storage range. Integer steps preserve the sample phase.
@@ -412,13 +413,13 @@ public:
     // The coarse world at whole metres (e, n), with the rim bias on its land, 2^-16 m.
     std::int64_t Coarse16(std::int64_t e,std::int64_t n) const noexcept {
         const double distance=(std::max)(std::abs(double(e-e0)),std::abs(double(n-n0)));
-        if(!earth || distance<=kCoarseReach)return Regional16(e,n);
+        if(!earth || (!earthOnly && distance<=kCoarseReach))return Regional16(e,n);
         double lat=0,lon=0;
         earth->Coordinates(double(e),double(n),lat,lon);
         std::int64_t h=0;
         if(!earth->Sample(lat,lon,h))return 0;
         constexpr int band=8192;
-        if(distance>=kCoarseReach+band)return h;
+        if(earthOnly || distance>=kCoarseReach+band)return h;
         const auto weight=FeatherWeight(std::int64_t(distance)-kCoarseReach,band);
         return ((65536-weight)*Regional16(e,n)+weight*h)>>16;
     }
@@ -439,6 +440,7 @@ public:
     }
     // The ground at the world's 4 m grid point (gx, gz), 2^-16 m.
     std::int64_t Grid16(std::int64_t gx,std::int64_t gz) const noexcept {
+        if(earthOnly)return Coarse16(-4*gx,4*gz);
         const std::int64_t nMax=static_cast<std::int64_t>(nMin)+static_cast<std::int64_t>(ny)*kBlockM;
         const std::int64_t px=(static_cast<std::int64_t>(e0)-eMin)/4-gx,py=(nMax-n0)/4-gz;   // 4 m steps east / south of the corner
         const std::int64_t w4=static_cast<std::int64_t>(nx)*(kBlockM/4),h4=static_cast<std::int64_t>(ny)*(kBlockM/4);
@@ -513,6 +515,30 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
     }
     *out=v;
     return true;
+}
+
+// An arbitrary origin uses the actual global raster, never a repeated
+// city or a polynomial fitted for a different place. The caller retains
+// the file via the reader and aligns the mission spawn with this sample.
+inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uint64_t size,
+                                                    double lat,double lon,double& datum) {
+    unsigned char header[kPackHeader]{},grid[kCoarseBytes]{};
+    if(!read || size<sizeof header || !read(0,sizeof header,header) || std::memcmp(header,"EDWH",4) ||
+       detail::GetU32(header+4)!=1 || !(detail::GetU32(header+16)&1))return {};
+    const auto off=detail::GetU32(header+40)|(std::uint64_t(detail::GetU32(header+44))<<32);
+    if(off>size || size-off<kCoarseBytes+Earth::indexBytes || !read(off,kCoarseBytes,grid) ||
+       detail::GetU32(grid)!=21600 || detail::GetU32(grid+4)!=10800 ||
+       detail::GetU32(grid+8)!=256 || detail::GetU32(grid+12)!=60)return {};
+    std::vector<unsigned char> index(Earth::indexBytes);
+    auto earth=std::make_shared<Earth>();
+    std::int64_t h=0;
+    if(!read(off+kCoarseBytes,index.size(),index.data()) || !earth->Init(read,size,index.data(),lat,lon) ||
+       !earth->Sample(lat,lon,h))return {};
+    auto t=std::make_shared<SiteTerrain>();
+    t->earth=std::move(earth);t->earthOnly=true;
+    datum=double(h)/65536.;
+    t->lift=std::round((1900.-datum)/kHeightScale)*double(kHeightScale);
+    return t;
 }
 
 inline Loaded LoadSite(const Reader& read,std::uint64_t fileSize,const PlaceBinding& place) {

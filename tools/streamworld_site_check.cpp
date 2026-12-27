@@ -78,6 +78,16 @@ int main(int argc,char** argv) {
     }
     if(argc<4)return 2;
     File pack(argv[2]);
+    if(cmd=="origin" && argc==5) {
+        double datum=0;
+        const auto ground=site::EarthRange(pack.Read(),pack.size,std::atof(argv[3]),std::atof(argv[4]),datum);
+        if(!ground)return Refused("invalid global origin");
+        GroundState state;state.SetBase(ground);
+        const double at=ground->At(0,0),floor=SurfaceY(state,datum,0,0);
+        const double shifted=ground->At(100000,0);
+        std::printf("%.9f %.9f %.9f %.9f\n",datum,at,floor,shifted);
+        return std::abs(at-datum)<.001 && std::abs(floor-at)<.032 && std::isfinite(shifted) ? 0 : 1;
+    }
     const auto stream=Slurp(argv[3]);
     StreamFile place;
     const char* why="";

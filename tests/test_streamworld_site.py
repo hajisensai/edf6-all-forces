@@ -323,6 +323,9 @@ class Real(unittest.TestCase):
                 row = run('earth', path, stream, lat, lon)
                 self.assertEqual(row.returncode, 0, row.stdout)
                 self.assertEqual(int(row.stdout), reference(lat,lon))
+                origin = run('origin', path, lat, lon)
+                self.assertEqual(origin.returncode, 0, origin.stdout)
+                self.assertAlmostEqual(float(origin.stdout.split()[0]),reference(lat,lon)/65536,delta=.001)
             for lat, lon in [(91,0),(0,-181),('nan',0)]:
                 self.assertEqual(run('earth', path, stream, lat, lon).returncode, 1)
             # World grid points at the Himalayas, Brazil, Australia, near
