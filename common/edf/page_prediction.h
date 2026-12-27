@@ -23,9 +23,13 @@ struct ReplyIndex {
         return static_cast<unsigned>(((page>>12)*0x9E3779B97F4A7C15ull)>>50);
     }
     template<class Entries>
-    unsigned Find(const Entries& pages,std::uintptr_t page) const noexcept {
+    unsigned Find(const Entries& pages,std::uintptr_t page,unsigned published=kTrace) const noexcept {
         unsigned i=Hash(page);
         while(const auto id=slots[i]) {
+            // IDs follow insertion order. Before this slot was inserted
+            // it was empty, so no earlier key could need to probe past
+            // it. Never read an entry which the worker is still writing.
+            if(id>published)return 0;
             if((pages[id-1].pageAllows&~std::uintptr_t{0xfff})==page)return id;
             i=(i+1)&(kBuckets-1);
         }

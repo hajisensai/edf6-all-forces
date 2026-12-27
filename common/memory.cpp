@@ -62,8 +62,8 @@ struct PageCache {
         Entry pages[prediction::kTrace];
         ULONGLONG stamp;
         unsigned valid,history;
-        Entry* Lookup(std::uintptr_t page) noexcept {
-            const unsigned id=index.Find(pages,page);
+        Entry* Lookup(std::uintptr_t page,unsigned published) noexcept {
+            const unsigned id=index.Find(pages,page,published);
             // bit 3: current, resident and answered by the worker. A
             // nonresident page has no permission until the normal OS path.
             if(!id || !(pages[id-1].pageAllows&8u))return nullptr;
@@ -72,13 +72,13 @@ struct PageCache {
     };
     Reply* reply;
     ULONGLONG replyTick;
-    __declspec(noinline) Entry* Prediction(std::uintptr_t page) noexcept {
-        auto* known=reply->Lookup(page);
+    __declspec(noinline) Entry* Prediction(std::uintptr_t page,Reply& answers,unsigned published) noexcept {
+        auto* known=answers.Lookup(page,published);
         if(!known)return nullptr;
         // Populate hot TLS buckets on demand only. Do not evict any
         // current demand entry just to promote a worker answer.
         auto& dest=Slot(page);
-        if(dest.tick==replyTick)return known;
+        if(dest.tick==answers.stamp)return known;
         dest=*known;
         known->pageAllows=page;
         return &dest;
@@ -99,10 +99,12 @@ struct PageCache {
         if((set[1].pageAllows&~(kPage-1))==page)hit=set+1;
         return hit;
     }
+    __declspec(noinline) Entry* Partial(std::uintptr_t page,ULONGLONG now) noexcept;
     __forceinline Entry* Current(std::uintptr_t page,ULONGLONG now) noexcept {
         auto* hit=Find(page);
         if(hit && hit->tick==now)return hit;
-        return replyTick==now && reply ? Prediction(page) : nullptr;
+        if(replyTick==now && reply)return Prediction(page,*reply,prediction::kTrace);
+        return window ? Partial(page,now) : nullptr;
     }
     __forceinline Entry& Slot(std::uintptr_t page) noexcept {
         if(auto* hit=Find(page))return *hit;
@@ -242,6 +244,10 @@ struct StepPrefetch {
     unsigned length=0,primary=0,count=0,primaryCount=0;
     ULONGLONG stamp=0,scheduled=0;
     std::unique_ptr<PageCache::Reply> reply;
+    // Publication is one way. Once a prefix has been released only the
+    // stream owner may promote its entries or mark them consumed. The
+    // worker never visits that prefix again. issued must destruct first.
+    std::atomic<unsigned> published{0};
     std::future<bool> issued;
     bool Query() noexcept {
         // Never point a worker at TLS. The previous private table is
@@ -250,26 +256,46 @@ struct StepPrefetch {
         if(!reply)return false;
         count=prediction::CollectIndexed(candidates,length,pages,reply->index,primary,&primaryCount);
         stamp=GetTickCount64();
-        const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*count);
-        if(!K32QueryWorkingSetEx(GetCurrentProcess(),pages,bytes))return false;
         reply->stamp=stamp;
         reply->valid=reply->history=0;
-        for(unsigned i=0;i<count;++i) {
-            const auto& answer=pages[i];
-            const auto page=reinterpret_cast<std::uintptr_t>(answer.VirtualAddress);
-            const bool history=i>=primaryCount;
-            auto bits=page;
-            if(answer.VirtualAttributes.Valid) {
-                bits|=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection))|(history ? 24u : 8u);
-                ++reply->valid;
-                reply->history+=history;
+        // A single 8192-page syscall holds even the first addresses
+        // hostage. Release a small prefix, then amortize the remaining
+        // calls in larger batches. Never refresh the batch's timestamp.
+        for(unsigned first=0;first<count;) {
+            if(first && stamp!=GetTickCount64())return false;
+            const unsigned end=(std::min)(count,first+(first || count<=512 ? 512u : 128u));
+            const DWORD bytes=static_cast<DWORD>(sizeof(pages[0])*(end-first));
+            if(!K32QueryWorkingSetEx(GetCurrentProcess(),pages+first,bytes))return false;
+            for(unsigned i=first;i<end;++i) {
+                const auto& answer=pages[i];
+                const auto page=reinterpret_cast<std::uintptr_t>(answer.VirtualAddress);
+                const bool history=i>=primaryCount;
+                auto bits=page;
+                if(answer.VirtualAttributes.Valid) {
+                    bits|=Allows(static_cast<DWORD>(answer.VirtualAttributes.Win32Protection))|(history ? 24u : 8u);
+                    ++reply->valid;
+                    reply->history+=history;
+                }
+                reply->pages[i]={bits,stamp};
             }
-            reply->pages[i]={bits,stamp};
+            first=end;
+            if(first<count)published.store(first,std::memory_order_release);
         }
         return true;
     }
 } stepPrefetch,renderPrefetch;
 std::atomic_flag renderBusy=ATOMIC_FLAG_INIT;
+
+PageCache::Entry* PageCache::Partial(std::uintptr_t page,ULONGLONG now) noexcept {
+    auto& q=*window;
+    // The sole game owner or the current renderBusy holder owns the
+    // future and recycles it only after get(). The acquire also covers
+    // reply allocation, the complete immutable index and the stamp.
+    if(!q.issued.valid())return nullptr;
+    const unsigned ready=q.published.load(std::memory_order_acquire);
+    if(!ready || q.stamp!=now || now!=GetTickCount64())return nullptr;
+    return Prediction(page,*q.reply,ready);
+}
 
 void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
     if(q.issued.valid()) {
@@ -296,6 +322,7 @@ void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
         std::memcpy(q.candidates+q.length,cache->recent[(w+1)&3u],cache->third*sizeof(std::uintptr_t));
         q.length+=cache->third;
     }
+    q.published.store(0,std::memory_order_relaxed);
     try {
         q.issued=std::async(std::launch::async,&StepPrefetch::Query,&q);
         q.scheduled=now;

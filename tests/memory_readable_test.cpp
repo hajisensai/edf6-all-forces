@@ -169,6 +169,9 @@ int main() {
               "worker keeps both colliding pages and discards only exact repeats");
         struct ResultEntry {std::uintptr_t pageAllows;};
         ResultEntry replies[]={{trace[0]},{trace[1]|11u}};
+        const ResultEntry prefix[]={{trace[0]}};
+        Check(!reply->Find(prefix,trace[0],0) && reply->Find(prefix,trace[0],1)==1 &&
+              !reply->Find(prefix,trace[1],1),"unpublished collision stays outside the readable prefix");
         Check(reply->Find(replies,trace[0])==1 && reply->Find(replies,trace[1])==2,
               "reply index passes a nonresident collision without stopping early");
         replies[1].pageAllows=trace[1];
@@ -188,6 +191,19 @@ int main() {
         for(unsigned i=0;i<count;++i)ordered=ordered &&
             reinterpret_cast<std::uintptr_t>(pages[i].VirtualAddress)==(i+1)*kPage && !pages[i].VirtualAttributes.Flags;
         Check(ordered,"worker caps at one trace in demand order, with no old protection bits");
+        // Force a near-full worker reply with many probe chains. For
+        // every boundary it must behave as if the rest never existed.
+        std::vector<std::uintptr_t> scattered;
+        for(std::uintptr_t i=1;i<=kTrace;++i)scattered.push_back(i*997*kPage);
+        count=CollectIndexed(scattered.data(),kTrace,pages,*reply);
+        std::vector<ResultEntry> installed;
+        bool partial=count==kTrace;
+        for(unsigned ready:{0u,128u,640u,1152u,2176u,4224u,7808u,kTrace}) {
+            while(installed.size()<ready)installed.push_back({scattered[installed.size()]|11u});
+            for(unsigned i=0;i<kTrace;++i)
+                partial&=reply->Find(installed,scattered[i],ready)==(i<ready ? i+1 : 0u);
+        }
+        Check(partial,"prefix publication preserves exactly the visible collision chains");
         unsigned priority=0;
         count=Collect(trace.data(),static_cast<unsigned>(trace.size()),pages,kTrace,&priority);
         Check(priority==3*kTrace/4 && count==priority+kExtra,
