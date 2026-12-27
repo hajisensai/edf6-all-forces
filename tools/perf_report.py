@@ -148,9 +148,41 @@ def vanilla_names(sha: str, code: str, re_: str) -> dict[int, str]:
     return names
 
 
+def vanilla_owners(sha: str, code: str, pdata: list[tuple[int, int]]) -> dict[int, int]:
+    """Map split PE unwind ranges to their function only for an exact image and range match."""
+    if not code:
+        return {}
+    path = os.path.join(code, 'function-index')
+    try:
+        with open(os.path.join(path, 'summary.json'), encoding='utf-8') as f:
+            if json.load(f)['images_sha256']['EDF.dll'].lower() != sha:
+                return {}
+        bounds = dict(pdata)
+        owners = {}
+        entries = set()
+        with open(os.path.join(path, 'unwind-ranges.tsv'), encoding='utf-8', newline='') as f:
+            for r in csv.DictReader(f, delimiter='\t'):
+                if r['module'] != 'EDF.dll' or r['classification'] not in ('exact_entry', 'owned_range'):
+                    continue
+                begin, end, owner = (int(r[k], 16) for k in ('begin_rva', 'end_rva', 'owner_rva'))
+                if bounds.get(begin) != end or end <= begin:
+                    continue
+                if r['classification'] == 'exact_entry' and owner == begin:
+                    entries.add(begin)
+                elif r['classification'] == 'owned_range' and begin != owner:
+                    if begin in owners and owners[begin] != owner:
+                        return {}
+                    owners[begin] = owner
+        return {k: v for k, v in owners.items() if v in entries and k not in entries}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, csv.Error):
+        return {}
+
+
 class Image:
     """EDF.dll's .pdata (function ranges), its vtables' slots by class (RTTI) and the functions' names where the vanilla
     indexes know them (vanilla_names), for naming stack frames."""
+
+    owners: dict[int, int] | None = None
 
     def __init__(self, dll: str, classes: bool = True, names: bool = True) -> None:
         import pefile
@@ -159,7 +191,12 @@ class Image:
         self.pdata = sorted((e.struct.BeginAddress, e.struct.EndAddress) for e in pe.DIRECTORY_ENTRY_EXCEPTION)
         self.starts = [b for b, _ in self.pdata]
         self.slot_class: dict[int, str] = {}
-        self.names: dict[int, str] = vanilla_names(file_sha256(dll), *vanilla_dirs()) if names else {}
+        self.names: dict[int, str] = {}
+        if names:
+            sha = file_sha256(dll)
+            code, shared = vanilla_dirs()
+            self.names = vanilla_names(sha, code, shared)
+            self.owners = vanilla_owners(sha, code, self.pdata)
         if classes:
             self._classes(pe)
 
@@ -193,7 +230,10 @@ class Image:
 
     def start(self, rva: int) -> int | None:
         i = bisect.bisect_right(self.starts, rva) - 1
-        return self.pdata[i][0] if i >= 0 and self.pdata[i][0] <= rva < self.pdata[i][1] else None
+        if i < 0 or not self.pdata[i][0] <= rva < self.pdata[i][1]:
+            return None
+        begin = self.pdata[i][0]
+        return self.owners.get(begin, begin) if self.owners else begin
 
     def name(self, rva: int | None) -> str:
         if rva is None:

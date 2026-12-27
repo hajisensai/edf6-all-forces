@@ -777,6 +777,21 @@ def vanilla_names() -> None:
         with open(os.path.join(re_, 'shared', 'functions', 'EDF.dll.tsv'), 'w', encoding='utf-8', newline='') as f:
             f.write('build\trva\tname\nsteam\t0x006A8B50\tWeapon_RadioContact::UpdateCall\n'
                     'other\t0x00300000\tNotThisBuild\n')
+        with open(os.path.join(code, 'function-index', 'unwind-ranges.tsv'), 'w', encoding='utf-8') as f:
+            f.write('module\tbegin_rva\tend_rva\tclassification\towner_rva\n'
+                    'EDF.dll\t0x4000\t0x4030\texact_entry\t0x4000\n'
+                    'EDF.dll\t0x4030\t0x40b0\towned_range\t0x4000\n'
+                    'EDF.dll\t0x40b0\t0x40c1\towned_range\t0x4000\n'
+                    'EDF.dll\t0x4100\t0x4200\towned_range\t0x8000\n'
+                    'EDF6.exe\t0x4300\t0x4400\towned_range\t0x4000\n')
+        split = perf_report.Image.__new__(perf_report.Image)
+        split.pdata = [(0x4000,0x4030),(0x4030,0x40b0),(0x40b0,0x40c0),(0x4100,0x4200),(0x4300,0x4400)]
+        split.starts = [b for b, _ in split.pdata]
+        split.owners = perf_report.vanilla_owners(sha, code, split.pdata)
+        check(split.owners == {0x4030: 0x4000} and split.start(0x40af) == 0x4000 and
+              split.start(0x40b0) == 0x40b0 and split.start(0x40c0) is None,
+              'native unwind ownership only for verified ranges and known function entries')
+        check(not perf_report.vanilla_owners('cd' * 32, code, split.pdata), 'ignore foreign image ranges')
         names = perf_report.vanilla_names(sha, code, re_)
         check(names == {0x6A8B50: 'Weapon_RadioContact::UpdateCall', 0x111B8E0: 'TalkScript::Run'},
               f'vanilla names: reviewed over index, this build, no address labels or other modules ({names})')
