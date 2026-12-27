@@ -798,6 +798,18 @@ bool JetCommand(const void* vehicle,const Command& c,const ObjRef& focus,const O
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+#include "jet_dispatch.inc"
+
+void JetVehicle(unsigned char* v) noexcept {
+    if(!HooksOk() || !Heli506Vtable(At<const void*>(v,0)))return;
+    if(!Cfg().perfProbe || !perfprobe::work::gameThread){JetPilotStep(v);return;}
+    static unsigned seed=46283;
+    seed=seed*1664525u+1013904223u;
+    const bool was=perfprobe::work::sampleAir;
+    perfprobe::work::sampleAir=(seed>>29)==0;
+    __try {JetPilotStep(v);} __finally {perfprobe::work::sampleAir=was;}
+}
+
 void JetFrame(unsigned char* v) noexcept {
     using perfprobe::work::Air;
     perfprobe::work::AirClock timer;

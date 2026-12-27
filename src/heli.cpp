@@ -3637,16 +3637,18 @@ int RescueTakeoffPads(float (*out)[3],int most) noexcept {
 }
 
 void HeliFrame(unsigned char* vehicle) noexcept {
+    if(IsJet(vehicle))return;
     SupportAircraftFrame(vehicle);   // one of the support's arriving from off the map (jet_spawn.cpp): any machine, any pilot
     for(auto& r:rescues)if(r.phase!=RescuePhase::none && r.ref.Is(vehicle))r.seenFrame=GameFrame();   // RescueHeliAlive
     if(call.phase==CallPhase::assigned && call.ref.Is(vehicle))call.seenFrame=GameFrame();   // a peer's copy too (Replay)
     if(!profileOk || vehicle[kDead])return;
-    const bool stockHeli=!IsJet(vehicle) && !IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
+    const bool stockHeli=!IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
     if(stockHeli)NoteParked(vehicle);
-    NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && NpcDriver(vehicle));   // the NPC jets keep off it (jet.cpp)
+    const bool npc=NpcDriver(vehicle);
+    NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && npc);   // the NPC jets keep off it (jet.cpp)
     // NPC gunners have their own firing authority. A remote player pilot must not suppress host/local NPC door
     // gunners; the native weapon messages replicate their shots. NPC pilots already call DoorGun through Fly.
-    if(stockHeli && SeatCount(vehicle)>0 && !NpcDriver(vehicle))CrewDoorGuns(vehicle);
+    if(stockHeli && SeatCount(vehicle)>0 && !npc)CrewDoorGuns(vehicle);
     // Online, a stock heli another machine runs is flown there: here it flies on the stick it sends (Replay).
     if(stockHeli && SeatCount(vehicle)>0 && Replica(vehicle)) {
         if(Heli* h=Find(vehicle))Restore(*h,vehicle);
@@ -3655,16 +3657,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     ReplicaOff(vehicle);
-    // A jet's propellers (the Arsenal Bird's) turn on every machine, whoever runs it and whoever flies it: before the
-    // branches below, which leave out another machine's copies and the player's.
-    if(IsJet(vehicle))JetPropellers(vehicle);
-    // The plugin's launched drones have no one aboard (jet_internal.h Unmanned): flown as its NPC-piloted jets are.
-    if(IsJet(vehicle) && JetFliesItself(vehicle)) {
-        AssistOff(vehicle);
-        if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);
-        return;
-    }
-    if(!NpcDriver(vehicle)) {   // only NPC pilots
+    if(!npc) {   // only NPC pilots
         if(Heli* h=Find(vehicle))Restore(*h,vehicle);
         if(stockHeli && SeatCount(vehicle)>0 && SeatRider(SeatAt(vehicle,0))==Rider::player) {
             PlayerHeli(vehicle);
@@ -3673,8 +3666,6 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     AssistOff(vehicle);   // an NPC in its seat again: Tune's stock is the heli's own
-    // The plugin's jets: its own copies, flown on every machine (OnlineRunsHere); a registered one only where it is run.
-    if(IsJet(vehicle)){if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);return;}
     if(IsSub(vehicle))return;   // the submarine carrier: driven from the input hook (crew.cpp SubStep)
     if(IsPlayerJet(vehicle))return;   // a player jet an NPC sat in (a stock squadmate): not flown as a heli
     if(IsSazabi(vehicle))return;      // the Sazabi (sazabi.cpp): never flown as a heli

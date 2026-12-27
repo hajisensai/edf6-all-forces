@@ -482,8 +482,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kPhysics,Id::kBodyBox,&Install<&InstallBodyBox>},         // physics bodies' world boxes: the shield, the missiles' warhead safety
     {IP::kPhysics,Id::kBulletPass,&Install<&InstallBulletPass>},   // the bullets' candidate hook: the jets' wingmen and the sidecar's passengers, whatever the heli profile
     {IP::kHeliProfile,Id::kDoorGuns,&Install<&InstallDoorGuns>},   // the 410's door guns are part of the heli pilot
-    {IP::kHeliProfile,Id::kJets,&Install<&InstallJets>},           // the jets and the carrier are flown from HeliFrame: no heli pilot, none of them
     {IP::kHeliProfile,Id::kCarrier,&Install<&InstallSub>},
+    {IP::kFeatures,Id::kJets,&Install<&InstallJets>},             // independent of rotor pilot and rescue installation
     {IP::kFeatures,Id::kBoarding,&Install<&InstallBoarding>},      // after the heli profile's board button check
     {IP::kFeatures,Id::kAirdrop,[](const LoadContext&) noexcept {Log("AIRDROP container step watched=%d",InstallAirdrop());}},   // the transport planes' container airdrops
     {IP::kFeatures,Id::kPlayerVehicles,[](const LoadContext&) noexcept {Log("PLAYERVEH loaded requested jets=%d",InstallPlayerVehicles());}},   // after the airdrop: its vehicle step swaps the path
@@ -855,6 +855,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     // the submarine carrier is the plugin's own (subcarrier.cpp's registry), driven whoever sits in it: not from
     // HeliFrame, which wants an NPC pilot in seat 0 and the heli profile
     {VP::kFrame,Id::kCarrier,PROFILE_WRAPPED(Vehicle,frame::SubVehicle),kNone},
+    {VP::kFrame,Id::kJets,PROFILE_WRAPPED(Vehicle,JetVehicle),kNone},
     {VP::kFrame,Id::kHeli,PROFILE_WRAPPED(Vehicle,frame::HeliVehicle),kNone},
     {VP::kFrame,Id::kHeli,PROFILE_WRAPPED(Vehicle,HeliCueStep),kNone},
     {VP::kFrame,Id::kGround,PROFILE_WRAPPED(Vehicle,frame::GroundVehicle),kNone},

@@ -24,9 +24,10 @@ void LogImpact(const char* who,const void* self,const float* pos,const float* wa
 bool IsJet(const void* vehicle) noexcept;          // a 506 body from an edf6tr_jet_* SGO
 bool IsPrimerVehicle(const void* vehicle) noexcept;// ...a Primer creature's (an enemy: primer.cpp)
 bool JetInLine(const float* from,const float* to,const void* self) noexcept;   // a wingman in the way (no pass-through)
-void JetFrame(unsigned char* vehicle) noexcept;    // from HeliFrame: NPC-crewed jets, and the plugin's launched drones
+void JetVehicle(unsigned char* vehicle) noexcept;
+void JetFrame(unsigned char* vehicle) noexcept;    // from JetPilotStep: NPC-crewed jets, and the plugin's launched drones
 bool JetFliesItself(const void* vehicle) noexcept; // one of the plugin's launched drones: flown with its seats empty (jet_internal.h Unmanned)
-// From HeliFrame, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
+// From the two pilot steps, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
 // traffic the NPC jets keep off (jet.cpp FlightSeparation).
 void NoteAirTraffic(const unsigned char* vehicle,bool npcHeli) noexcept;
 void JetPropellers(unsigned char* vehicle) noexcept; // from HeliFrame, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)

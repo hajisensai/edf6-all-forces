@@ -37,4 +37,27 @@ inline unsigned Collect(const std::uintptr_t* candidates,unsigned length,
     if(primaryCount)*primaryCount=prior<count ? prior : count;
     return count;
 }
+
+// Sparse phases of the same simulation recur at different offsets in an
+// OS tick. Index by the actual missed page, not elapsed time. A collision
+// can only discard a hint, never provide a permission or trigger a read.
+struct Trail {
+    std::uint16_t last[kBuckets];
+    static unsigned Hash(std::uintptr_t page) noexcept {
+        return static_cast<unsigned>(((page>>12)*0x9E3779B97F4A7C15ull)>>50);
+    }
+    void Remember(std::uintptr_t page,unsigned row,unsigned index) noexcept {
+        last[Hash(page)]=static_cast<std::uint16_t>(row*kTrace+index);
+    }
+    const std::uintptr_t* After(std::uintptr_t page,const std::uintptr_t (&history)[4][kTrace],
+                                unsigned writing,unsigned previous,unsigned older,unsigned third,
+                                unsigned& length) const noexcept {
+        const unsigned token=last[Hash(page)],row=token/kTrace,index=token%kTrace;
+        const unsigned ages[]={0,previous,older,third};
+        const unsigned end=ages[(writing-row)&3u];
+        if(index+1>=end || history[row][index]!=page){length=0;return nullptr;}
+        length=end-index-1;
+        return history[row]+index+1;
+    }
+};
 }  // namespace edf::prediction

@@ -130,6 +130,21 @@ bool OldReadable(const void* ptr, std::size_t size) {
 
 int main() {
     using edf::Readable;
+    {
+        using namespace edf::prediction;
+        static Trail trail{};
+        static std::uintptr_t history[4][kTrace]{};
+        history[3][2]=0x2000;
+        history[3][3]=0x9000;
+        trail.Remember(0x2000,3,2);
+        unsigned n=0;
+        const auto* hint=trail.After(0x2000,history,0,4,0,0,n);
+        Check(hint && n==1 && hint[0]==0x9000,"predict the next page across the ring boundary");
+        Check(!trail.After(0x2000,history,3,4,4,4,n) && !n,"do not read a row being rewritten");
+        Check(!trail.After(0x2000,history,2,4,4,3,n),"last page in an old row has no follower");
+        history[3][2]=0x3000;
+        Check(!trail.After(0x2000,history,0,4,0,0,n),"mismatched history cannot supply a hint");
+    }
     CheckBucket();
     {
         // Synthesize two addresses sharing the 14-bit prediction hash.

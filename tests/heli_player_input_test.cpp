@@ -295,19 +295,22 @@ void CheckMedicPermission() {
     inputConfig.enabled=true;inputConfig.medicGunnerAim=true;
     VirtualFree(trampoline,0,MEM_RELEASE);medicShotNext=nullptr;medicOn=false;
 }
-// Production HeliFrame with one of the plugin's jets whose seats are all empty: a launched drone (JetFliesItself) is
+#include "../src/jet_dispatch.inc"
+
+// Production JetPilotStep with one of the plugin's jets whose seats are all empty: a launched drone (JetFliesItself) is
 // flown (JetFrame), as an NPC-piloted jet is; a crewed one with no pilot is not (it waits for its real crew).
 void CheckDroneFrame() {
     alignas(16) static unsigned char drone[0x2100]{},seats[0x340]{};
     Put<void*>(drone,kSeats,seats);Put<std::uint64_t>(drone,kSeatCount,1);
     Check(SeatRider(SeatAt(drone,0))==Rider::none && !NpcDriver(drone),"the drone's pilot seat is empty");
     const bool wasProfile=profileOk;
-    profileOk=true;testJets=true;inputConfig.jetPilot=true;
-    testFliesItself=true;jetFrames=0;HeliFrame(drone);
+    profileOk=false;testJets=true;inputConfig.jetPilot=true;
+    testFliesItself=true;jetFrames=0;JetPilotStep(drone);
+    profileOk=true;HeliFrame(drone);
     Check(jetFrames==1,"a launched drone with no one aboard is flown by JetFrame");
-    inputConfig.jetPilot=false;jetFrames=0;HeliFrame(drone);
+    inputConfig.jetPilot=false;jetFrames=0;JetPilotStep(drone);
     Check(jetFrames==0,"JetPilot=0 keeps the drone unflown");
-    inputConfig.jetPilot=true;testFliesItself=false;jetFrames=0;HeliFrame(drone);
+    inputConfig.jetPilot=true;testFliesItself=false;jetFrames=0;JetPilotStep(drone);
     Check(jetFrames==0,"a crewed jet with an empty pilot seat is not flown (no fabricated pilot)");
     profileOk=wasProfile;testJets=false;testFliesItself=false;
 }

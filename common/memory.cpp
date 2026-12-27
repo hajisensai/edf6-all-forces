@@ -97,6 +97,7 @@ struct PageCache {
     // the next one. It is consumed by the worker only, at lower priority.
     // Every permission still comes from this tick's working-set query.
     std::uintptr_t recent[4][kTrace];
+    prediction::Trail trail;
     unsigned writing,count,previous,older,third,cursor;
     ULONGLONG traceTick,priorTick,thirdTick;
     void Rotate(ULONGLONG now) noexcept {
@@ -117,7 +118,10 @@ struct PageCache {
     }
     void Observe(std::uintptr_t page,ULONGLONG now) noexcept {
         Rotate(now);
-        if(count<kTrace)recent[writing][count++]=page;
+        if(count<kTrace) {
+            trail.Remember(page,writing,count);
+            recent[writing][count++]=page;
+        }
     }
 };
 // Made on a thread's first ask, freed when the thread ends (a game or Coop thread that comes and goes leaks nothing).
@@ -347,6 +351,9 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     // Poll only on the slow path. If the worker has already answered,
     // recheck the range against those replies before asking the OS.
     if(cache->window)PumpPredictions(cache,now);
+    unsigned remaining=0;
+    const auto* follow=cache->window && cache->Available()>=256 && cache->traceTick==now ?
+        cache->trail.After(first,cache->recent,cache->writing,cache->previous,cache->older,cache->third,remaining) : nullptr;
     PSAPI_WORKING_SET_EX_INFORMATION ask[kPrefetchPages];
     int asked=0;
     for(std::uintptr_t page=first;;page+=kPage) {
@@ -363,7 +370,18 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     }
     if(!asked)return true;
     const int required=asked;
-    if(cache->Available()>=256 && cache->cursor<cache->Available()) {
+    if(follow) {
+        // Ask the OS once for the required pages and a short suffix of
+        // this same traversal. Never renew old access flags. Speculative
+        // replies cannot displace an entry already checked this tick.
+        const unsigned stop=(std::min)(remaining,24u);
+        for(unsigned i=0;i<stop && asked<required+12;++i) {
+            const auto candidate=follow[i];
+            if((candidate>=first && candidate<=last) || cache->Current(candidate,now))continue;
+            ask[asked++]={reinterpret_cast<void*>(candidate),{}};
+        }
+    }
+    if(asked==required && cache->Available()>=256 && cache->cursor<cache->Available()) {
         // The background query already has a copy of the trace. Ask
         // only a short prefix while it is in flight, always including
         // every required page. Outside that interval use the full batch.
@@ -381,8 +399,13 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
     const bool got=K32QueryWorkingSetEx(GetCurrentProcess(),ask,static_cast<DWORD>(asked*sizeof(ask[0])))!=0;
     ++stats.wsCalls;stats.wsPages+=static_cast<unsigned>(asked);stats.wsTicks+=Qpc()-t0;
     if(!got) return ReadableByRegion(at,end,need,now);
-    for(int i=required;i<asked;++i)
-        if(ask[i].VirtualAttributes.Valid)Record(*cache,ask[i],now);
+    for(int i=required;i<asked;++i) {
+        if(!ask[i].VirtualAttributes.Valid)continue;
+        const auto page=reinterpret_cast<std::uintptr_t>(ask[i].VirtualAddress);
+        auto& slot=cache->Slot(page);
+        if(slot.tick==now)continue;
+        slot={page|Allows(static_cast<DWORD>(ask[i].VirtualAttributes.Win32Protection)),now};
+    }
     for(int i=0;i<required;++i)
         if((Record(*cache,ask[i],now,need)&need)!=need)return false;
     return true;
