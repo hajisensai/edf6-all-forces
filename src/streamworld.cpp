@@ -28,6 +28,7 @@
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
+#include "streamworld_deck_cache.h"
 #include "streamworld_impact.h"
 #include "streamworld_spare.h"
 #include "streamworld_round_walk.h"
@@ -225,6 +226,7 @@ struct Image {
 struct Built {
     sw::BlockBuild ground;
     sw::update::Source source;
+    bool deckUsed=false,deckHit=false;
     std::shared_ptr<SplatBuffer> splat;   // kept for the game thread even if an upload fails
     surface::FarTile tile;       // a far one's
     bool ok=false;
@@ -384,7 +386,7 @@ std::size_t lastUnits=0;          // the blocks the last tick's living units sto
 ULONGLONG summaryAt=0;
 unsigned movedCount=0,rebuiltCount=0;
 struct EditWork {
-    unsigned kept=0,refreshed=0,identical=0,full=0;
+    unsigned kept=0,refreshed=0,identical=0,full=0,baseJobs=0,baseHits=0;
     std::uint64_t samples=0;
 } editWork;
 double worstMs=0.0;
@@ -404,7 +406,7 @@ std::vector<Done>& done=*new std::vector<Done>;   // as `blocks`
 
 void BuildBuffers(Built& b,const surface::Dressing& d);
 // A block's (or a far tile's) ground, what covers it and its buffers; `ok` when all of it is there. Any thread.
-void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
+void BuildAll(const Job& j,Built& b,surface::UploadScratch& work,sw::DeckCache* cache=nullptr) noexcept {
     LARGE_INTEGER f,t0,t1;
     QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t0);
     try {
@@ -419,7 +421,13 @@ void BuildAll(const Job& j,Built& b,surface::UploadScratch& work) noexcept {
             b.tile=j.tile;
             surface::BuildFar(*j.edits,j.cover.get(),j.tile,j.originY,b.ground,*d,fringe);
         } else {
-            sw::BuildBlock(*j.edits,j.key,j.originY,b.ground,work.samples);
+            // Only cache immutable generated landscapes on the worker.
+            // Read the latest edits every time. A cold move, a changed
+            // base or an allocation failure takes the ordinary path.
+            const auto* deck=cache && fringe && j.source.mask!=sw::update::kAll
+                ? cache->Read(j.edits->BaseTerrain(),j.key,b.deckHit) : nullptr;
+            b.deckUsed=deck!=nullptr;
+            sw::BuildBlock(*j.edits,j.key,j.originY,b.ground,work.samples,deck);
             surface::Dress(*j.edits,j.cover.get(),j.key,j.originY,b.ground,*d,fringe,&work.samples);
             surface::Cover3(b.ground,*d);
             if(fringe)StreamWorldPropsPrime(fringe,j.key.x,j.key.z);
@@ -443,6 +451,7 @@ std::atomic<bool> workerBusy{false};   // from a block asked for to nothing left
 DWORD WINAPI Worker(void*) {
     threadwatch::watch.Standing(threadwatch::kGround,workerBusy);
     surface::UploadScratch work;
+    sw::DeckCache cache;
     for(;;) {
         // Not below the game's threads: a block's arrays are large, and the heap's lock is held over each (thread_watch.h Level).
         SetThreadPriority(GetCurrentThread(),threadwatch::LevelOf(threadwatch::kGround));
@@ -455,7 +464,7 @@ DWORD WINAPI Worker(void*) {
         jobs.pop_front();
         ReleaseSRWLockExclusive(&jobLock);
         auto b=std::make_unique<Built>();
-        BuildAll(j,*b,work);   // a failed one goes back too: its buffers are the game thread's to release
+        BuildAll(j,*b,work,&cache);   // a failed one goes back too: its buffers are the game thread's to release
         AcquireSRWLockExclusive(&jobLock);
         done.push_back(Done{j.slot,j.gen,std::move(b)});
         ReleaseSRWLockExclusive(&jobLock);
@@ -880,6 +889,8 @@ bool Publish(int slot,Built& built) noexcept {
     else if(region.Any())reinterpret_cast<RebuildFn>(image+kRebuildBody)(h+kWriteIface,id,0);
     if(same) {
         editWork.kept+=kept;
+        editWork.baseJobs+=built.deckUsed;
+        editWork.baseHits+=built.deckHit;
         editWork.refreshed+=sw::kLeaves-kept;
         editWork.identical+=!region.Any();
         editWork.full+=region.Samples()==sw::kSamples*sw::kSamples;
@@ -4755,8 +4766,9 @@ void StreamWorldTick() noexcept {
         if(movedCount || rebuiltCount)
             Log("STREAMWORLD the last minute: %u blocks moved, %u rebuilt, %zu edits, the worst frame %.2f ms; so far %u laid at once "
                 "(%u before a physics step), %u ticks over budget",movedCount,rebuiltCount,edits->Count(),worstMs,syncLays,stepLays,unmetTicks);
-        if(rebuiltCount)Log("SWEDIT rebuilt=%u geometry_reused=%u geometry_new=%u same_grid=%u full_grid=%u samples=%llu",
-            rebuiltCount,editWork.kept,editWork.refreshed,editWork.identical,editWork.full,static_cast<unsigned long long>(editWork.samples));
+        if(rebuiltCount)Log("SWEDIT rebuilt=%u geometry_reused=%u geometry_new=%u same_grid=%u full_grid=%u samples=%llu base_jobs=%u base_hits=%u",
+            rebuiltCount,editWork.kept,editWork.refreshed,editWork.identical,editWork.full,static_cast<unsigned long long>(editWork.samples),
+            editWork.baseJobs,editWork.baseHits);
         summaryAt=ms;movedCount=rebuiltCount=0;editWork={};worstMs=0.0;
     }
 }

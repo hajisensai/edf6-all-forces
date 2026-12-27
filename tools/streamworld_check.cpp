@@ -11,6 +11,7 @@
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
 #include "streamworld_update.h"
+#include "streamworld_deck_cache.h"
 #include "streamworld_spare.h"
 #include "streamworld_surface.h"
 #include <algorithm>
@@ -1071,6 +1072,53 @@ void IndexedGround() {
 // Compare incremental publication against independent fresh builds.
 // Include edits across the 128 m leaf edges, 1024 m block seams, raised
 // banks, overlapping blasts, a draped road and a water edge.
+void DeckReuseTests() {
+    struct Base final:Terrain {
+        mutable unsigned reads=0;
+        double bias=0.;
+        double At(double x,double z) const noexcept override {return bias+x/4096.+z/8192.;}
+        double Deck(double x,double z) const noexcept override {++reads;return At(x,z)-(z<0. ? 3.75 : 0.);}
+        double BlockLift(const BlockKey& k) const noexcept override {return k.x<0 ? 32. : 0.;}
+    };
+    auto land=std::make_shared<Base>();
+    Edits ledger;ledger.SetBase(land);
+    DeckCache cache;
+    BlockScratch workA,workB;
+    BlockBuild one,two;
+    bool found=false;
+    const auto compare=[&](BlockKey key,const BlockBase* layer,double y) {
+        BuildBlock(ledger,key,y,one,workA);
+        BuildBlock(ledger,key,y,two,workB,layer);
+        Check(one.q==two.q && workA.heights==workB.heights && workA.depths==workB.depths &&
+              one.verts.size()==two.verts.size() && !std::memcmp(one.verts.data(),two.verts.data(),one.verts.size()*sizeof(terraindig::Vertex)) &&
+              !std::memcmp(one.lo,two.lo,sizeof one.lo) && !std::memcmp(one.hi,two.hi,sizeof one.hi),
+              "cached immutable deck matches live heights, normals, bounds and height field");
+    };
+    const BlockKey tile{-2,-1};
+    const auto* layer=cache.Read(ledger.BaseTerrain(),tile,found);
+    Check(layer && !found && land->reads==(kSamples+2)*(kSamples+2) && DeckCache::kBytes<=4u*1024*1024,"cold deck and bounded memory");
+    const auto before=land->reads;
+    Check(cache.Read(ledger.BaseTerrain(),tile,found)==layer && found && before==land->reads,"warm access skips terrain evaluation");
+    for(unsigned i=1;i<=6;++i) {
+        Event e{i,0,-2048.+i*16.,-964.,30.,.5};
+        if(i%2)e.shape=kRidge;
+        Check(ledger.Apply(e),"the worker sees a newer edit generation");
+        compare(tile,cache.Read(ledger.BaseTerrain(),tile,found),15.+i);
+        Check(found,"material and ground edits retain only the static layer");
+    }
+    compare({2,0},layer,13.);  // wrong key cannot substitute old geography
+    const auto owner=std::shared_ptr<const Terrain>(land.get(),[](const Terrain*){});
+    cache.Read(owner,tile,found);
+    Check(!found,"a distinct control block at the same terrain address starts cold");
+    auto moved=std::make_shared<Base>();moved->bias=124.;
+    ledger.SetBase(moved);
+    compare(tile,layer,13.);   // old terrain cannot supply a new mission
+    for(int i=0;i<8;++i)cache.Read(ledger.BaseTerrain(),{i,1},found);
+    cache.Read(ledger.BaseTerrain(),{0,1},found);
+    Check(!found,"cycle beyond the bounded hot working set");
+    Check(!cache.Read({},tile,found) && !found,"no stale base for an empty job");
+}
+
 // Each independently active site is supported by physical tiles. Check
 // the finite occupancy ceiling rather than counting one site per actor.
 void SectorPressure() {
@@ -1245,6 +1293,7 @@ int main(int argc,char** argv) {
     EditsTests();
     IndexedGround();
     PublicationTests();
+    DeckReuseTests();
     SectorPressure();
     Ring();
     PlanOrder();

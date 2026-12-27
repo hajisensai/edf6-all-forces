@@ -1097,7 +1097,15 @@ struct BlockBuild {
 struct BlockScratch {
     std::vector<double> heights,depths;
 };
-inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out,BlockScratch& work) {
+// A borrowed immutable layer from the worker's bounded hot-block cache.
+// The job holds the corresponding terrain while this view is consumed.
+struct BlockBase {
+    BlockKey key{};
+    const Terrain* terrain=nullptr;
+    std::vector<double> y;
+};
+inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out,BlockScratch& work,
+                       const BlockBase* base=nullptr) {
     out.key=k;
     out.heightShift=ed.BlockLift(k);
     originY+=out.heightShift;
@@ -1106,6 +1114,8 @@ inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,Bl
     h.resize(static_cast<std::size_t>(kRing)*kRing);
     ed.BlockDepths(k,work.depths);
     const auto* land=ed.BaseTerrain().get();
+    const auto* deck=base && land && base->key==k && base->terrain==land && base->y.size()==kRing*kRing ?
+        base->y.data() : nullptr;
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     for(int j=0;j<kRing;++j)
         for(int i=0;i<kRing;++i)
@@ -1113,7 +1123,7 @@ inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,Bl
             const double x=ox+(i-1)*kCell,z=oz+(j-1)*kCell;
             const auto at=static_cast<std::size_t>(j)*kRing+i;
             const double dig=work.depths.empty() ? 0. : work.depths[at];
-            h[at]=(land ? land->Deck(x,z) : ed.Base(x,z))-dig-originY;
+            h[at]=(deck ? deck[at] : land ? land->Deck(x,z) : ed.Base(x,z))-dig-originY;
         }
     out.q.resize(static_cast<std::size_t>(kSamples)*kSamples);
     for(int j=0;j<kSamples;++j)
