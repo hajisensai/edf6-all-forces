@@ -3,6 +3,7 @@
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
+#include "streamworld_shift_logic.h"
 
 #include <dxgi.h>
 
@@ -366,7 +367,11 @@ struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
 struct MotionSeries {
     LONGLONG peak=0;
     unsigned calls=0,motion=0,firstBody=0,quality=0;
-    unsigned ownerTable=0,shape=0xFF;
+    unsigned ownerTable=0,shape=0xFF,properties=0xFFFF;
+    int iterationLimit=-1;
+    float maxLinear=-1.f,maxAngular=-1.f;
+    float incoming[6]{},outgoing[6]{};
+    bool boundsValid=false;
     float pos[3]{},linear[3]{},angular[3]{};
     bool valid=false;
 };
@@ -435,6 +440,7 @@ void ReadMotion(void* simulation,unsigned index,MotionSeries& sample) noexcept {
         sample.firstBody=id;
         sample.quality=body[0x89];
         std::memcpy(sample.pos,body+0x30,12);
+        std::memcpy(sample.incoming,body+0x60,sizeof sample.incoming);
         std::memcpy(sample.linear,motion+0x60,12);
         std::memcpy(sample.angular,motion+0x70,12);
         sample.valid=true;
@@ -452,7 +458,20 @@ void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
         if(index>=At<unsigned>(world,0x40))return;
         const auto* body=At<const unsigned char*>(world,0x38)+std::size_t{index}*0xB0;
         if(At<unsigned>(body,0x50)!=sample.firstBody || At<unsigned>(body,0x80)!=sample.motion)return;
+        std::memcpy(sample.outgoing,body+0x60,sizeof sample.outgoing);
+        sample.boundsValid=true;
         if(const auto* shape=At<const unsigned char*>(body,0x78))sample.shape=shape[0x18];
+        // 0xEC1B9C indexes this world's motion properties. Report the
+        // configured limits alongside the measured incoming velocities.
+        const auto* motion=At<const unsigned char*>(world,0x178)+std::size_t{sample.motion}*0x80;
+        sample.properties=At<unsigned short>(motion,0x58);
+        const auto* library=At<const unsigned char*>(world,0x928);
+        if(library && sample.properties<At<unsigned>(library,0x48)) {
+            const auto* entry=At<const unsigned char*>(library,0x40)+sample.properties*0x70;
+            sample.maxLinear=At<float>(entry,0x10);
+            sample.maxAngular=At<float>(entry,0x14);
+            sample.iterationLimit=At<int>(entry,0x64);
+        }
         const auto* slots=At<const unsigned char*>(world,0xD8);
         const auto mask=At<unsigned>(world,0xE4);
         if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return;
@@ -533,10 +552,22 @@ void ReportLongTasks() noexcept {
                 const float n=v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
                 return std::isfinite(n) ? std::sqrt(n) : -1.f;
             };
+            const auto span=[](const float* raw,float* dimensions) {
+                float lo[3],hi[3];
+                swshift::AabbOf(raw,lo,hi);
+                for(int i=0;i<3;++i)dimensions[i]=swshift::Empty(lo,hi) ? -1.f : hi[i]-lo[i];
+            };
+            float before[3],after[3];
+            span(m.incoming,before);span(m.outgoing,after);
             Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
                 "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u",
                 t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
                 m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape);
+            if(m.boundsValid)
+                Log("PERF CASTBOUNDS begin=%lld first_body=%X in=%.3f,%.3f,%.3f out=%.3f,%.3f,%.3f "
+                    "properties=%u max_linear=%.2f max_angular=%.2f iteration_limit=%d",
+                    t.begin,m.firstBody,before[0],before[1],before[2],after[0],after[1],after[2],
+                    m.properties,m.maxLinear,m.maxAngular,m.iterationLimit);
         }
     }
 }

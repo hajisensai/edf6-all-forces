@@ -211,6 +211,14 @@ assert binary[0xE3E7B0:0xE3E7CB] == bytes.fromhex('66413bca741effc04123c18bd048c
 assert binary[0xE3E7D9:0xE3E7E1] == bytes.fromhex('498d40084803c2c3')
 assert binary[0xEC6515:0xEC6531] == bytes.fromhex('498b4e78440fb6c741c0e8054533ff4c8975784885c9743380791813')
 checked += 1
+# Motion properties are separate from the quality library. Recover
+# the iteration limit and both speed caps plus the packed 24-byte AABB.
+assert binary[0xEC1B9C:0xEC1BB4] == bytes.fromhex('498b4708488b9028090000410fb74558486bc870488b5240')
+assert binary[0xEC1C27:0xEC1C2A] == bytes.fromhex('8b4064')
+assert binary[0xEC4C47:0xEC4C5D] == bytes.fromhex('8b85ec0c0000ffc08985ec0c00003b85f00000007445')
+assert binary[0xDCFBC1:0xDCFBC8] == bytes.fromhex('c7436405000000')
+assert binary[0xDCFB0F:0xDCFB1D] == bytes.fromhex('c7431000004843c743140000c842')
+assert binary[0xEC2389:0xEC239F] == bytes.fromhex('410f105660f2410f104e700f2995b00400000fc6caf4')
 # The full-cast hit-list optimization is valid only with this exact
 # synchronous collector and the external-storage branch of hkArray.
 hits_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_motion_hits.inc').read_text(encoding='utf-8')
