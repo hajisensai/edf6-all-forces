@@ -107,11 +107,11 @@ template<bool Runtime=false>
 constexpr State Isa(double h) noexcept {
     const double lo=kAirBottom,hi=kIsaTop;
     h=h<lo ? lo : h>hi ? hi : h;
-    const double H=Geopotential(h);
+    const double geopotentialHeight=Geopotential(h);
     int i=0;
-    while(i+1<kLayers && H>=kTable.l[i+1].base)++i;
+    while(i+1<kLayers && geopotentialHeight>=kTable.l[i+1].base)++i;
     const Layer& b=kTable.l[i];
-    const double dh=H-b.base;
+    const double dh=geopotentialHeight-b.base;
     return State{b.t+b.lapse*dh,PressureIn<Runtime>(b,dh)};
 }
 constexpr double DensityOf(const State& s) noexcept { return s.p/(kRAir*s.t); }
