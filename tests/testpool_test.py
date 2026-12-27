@@ -28,6 +28,32 @@ def job(name: str, cost: float = 1.0, part: str = 'ctest', status: str = testpoo
 
 
 class Schedule(unittest.TestCase):
+    def test_serial_cannot_overlap_the_parallel_pool(self) -> None:
+        log = []
+        pending = [job('first', cost=1, sleep=.02, serial=True, log=log),
+                   job('setup', cost=9, sleep=.01, log=log),
+                   job('long', cost=8, sleep=.04, part='selftest', log=log),
+                   job('other', cost=1, sleep=.01, part='gen', log=log),
+                   job('second', after=frozenset({'setup'}), serial=True,
+                       status=testpool.FAILED, sleep=.01, log=log)]
+        with mock.patch.object(testpool.checklock, 'core', contextlib.nullcontext):
+            out = testpool.schedule(pending, 3)
+        self.assertEqual(len(out), 5)
+        self.assertEqual(log[:2], [('start','first'),('end','first')])
+        self.assertLess(log.index(('end','setup')), log.index(('start','second')))
+        self.assertEqual(out['second'].status,testpool.FAILED)
+        for name in ('first','second'):
+            for other in out.keys()-{name}:
+                self.assertTrue(out[name].ended <= out[other].started or out[other].ended <= out[name].started)
+
+    def test_failed_fixture_releases_the_serial_slot(self) -> None:
+        setup = job('setup', status=testpool.FAILED, serial=True)
+        use = job('use', serial=True, after=frozenset({'setup'}), needs=frozenset({'setup'}))
+        with mock.patch.object(testpool.checklock, 'core', contextlib.nullcontext):
+            result = testpool.schedule([setup, use, job('later',after=frozenset({'use'}))], 3)
+        self.assertEqual(result['use'].status,testpool.NOT_RUN)
+        self.assertEqual(result['later'].status,testpool.PASSED)
+
     def test_longest_first(self) -> None:
         log: list = []
         testpool.schedule([job('a', 1, log=log), job('b', 9, log=log), job('c', 5, log=log)], 1)
@@ -137,6 +163,11 @@ class CTest(unittest.TestCase):
         self.assertEqual(r.status, testpool.TIMEOUT)
         self.assertLess(r.seconds, 30)
         self.assertEqual(self.run_one(ctest('gone', [os.path.join(ROOT, 'no-such.exe')])).status, testpool.NOT_RUN)
+
+    def test_serial_property(self) -> None:
+        for value, expect in [(True,True),('ON',True),('1',True),('OFF',False),(False,False),(None,False)]:
+            rows = [ctest('alone',[self.PY,'-c','pass'],RUN_SERIAL=value)]
+            self.assertEqual(testpool.ctest_jobs(rows, None, {}, {}, ROOT)[0].serial, expect)
 
     def test_a_property_it_does_not_know_fails_the_test(self) -> None:
         r = self.run_one(ctest('w', [self.PY, '-c', 'pass'], WILL_FAIL=True))

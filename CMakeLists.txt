@@ -3595,6 +3595,7 @@ include(cmake/gpufx_rays.cmake)
 set(EDF6_POST12_SOURCES src/gpufx/gpufx_post12.cpp src/gpufx/gpufx_post12_plan.cpp)
 target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_post12_game.cpp
     src/gpufx/gpufx_field12_game.cpp src/gpufx/gpufx_field12.cpp src/gpufx/gpufx_field_color12.cpp
+    src/gpufx/gpufx_field_color12_targets.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
 add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
@@ -3628,7 +3629,9 @@ target_compile_options(gpufx_rays_test PRIVATE /W4 /WX /utf-8 /permissive-)
 edf6_ray_bridge(gpufx_rays_test)
 add_dependencies(offline_checks gpufx_rays_test)
 add_test(NAME gpufx_rays COMMAND gpufx_rays_test)
-set_tests_properties(gpufx_rays PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+# Exercise cancellation and simultaneous cold eye creation without
+# competing shader compilers. The test retains its own 15 s deadline.
+set_tests_properties(gpufx_rays PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE)
 
 add_executable(thermal_gpu_test EXCLUDE_FROM_ALL tests/thermal_gpu_test.cpp src/thermal_gpu.cpp)
 target_include_directories(thermal_gpu_test PRIVATE src)

@@ -1,6 +1,8 @@
 // Exact Deferred pair from a local install via binary stdin. No game
 // programs, materials or resources are stored in the test or on disk.
 #include "gpufx/gpufx_field_color12_native.h"
+#include "gpufx/gpufx_shared12.h"
+#include "gpufx/gpufx_field_color12_targets.h"
 #include <wrl/client.h>
 #include <cstdio>
 #include <d3dcompiler.h>
@@ -50,7 +52,7 @@ struct Fixture {
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11Texture2D> targets[8],read[8];
     Program desc{};
-    bool compressed=false;
+    bool compressed=false,shared=false;
     unsigned forced=0;
     bool Buffer(ComPtr<ID3D11Buffer>& out,const void* src,UINT bytes,UINT flags,UINT stride=0) {
         D3D11_BUFFER_DESC d{};
@@ -88,7 +90,9 @@ struct Fixture {
                 }
             }
             ComPtr<ID3D11Texture2D> array;
+            if(shared)d.MiscFlags=crew::post12::kSharedFlags;
             CHECK12(device->CreateTexture2D(&d,source,&array));
+            if(shared && !crew::post12::AttachShared(array.Get()))return false;
             CHECK12(device->CreateShaderResourceView(array.Get(),nullptr,&views[i]));
         }
         UINT mass[4][20]{};
@@ -169,13 +173,15 @@ struct Fixture {
                          DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R11G11B10_FLOAT;
             }
             d.BindFlags=i==7 ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET;
+            if(shared){d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=crew::post12::kSharedFlags;}
             CHECK12(device->CreateTexture2D(&d,nullptr,&targets[i]));
+            if(shared && !crew::post12::AttachShared(targets[i].Get()))return false;
             if(i==7) {
                 D3D11_DEPTH_STENCIL_VIEW_DESC z{};
                 z.Format=DXGI_FORMAT_D32_FLOAT;z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
                 CHECK12(device->CreateDepthStencilView(targets[i].Get(),&z,&dsv));
             } else CHECK12(device->CreateRenderTargetView(targets[i].Get(),nullptr,&rtv[i]));
-            d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
+            d.MiscFlags=d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
             CHECK12(device->CreateTexture2D(&d,nullptr,&read[i]));
         }
         D3D11_RASTERIZER_DESC r{};
@@ -289,12 +295,12 @@ struct Fixture {
         for(std::size_t i=depth;i<expected.size();i+=4)if(std::memcmp(expected.data()+i,blank.data()+i,4))++covered;
         std::printf("original terrain pixels=%u, bytes across 7 MRT + depth=%zu\n",covered,expected.size());
         if(covered<=100)return false;
-        Renderer renderer;
+        Renderer renderer,comparison;
         for(float z:{1.f,.42f,0.f}) {
             Bind(z);dc->DrawIndexed(6,0,0);if(!Snapshot(expected))return false;
             Bind(z);
             Stats proof{};
-            if(!renderer.Run(dc.Get(),6,proof,true) || !proof.original || !Bound() ||
+            if(!comparison.Run(dc.Get(),6,proof,true) || proof.sharedTargets || !proof.original || !Bound() ||
                proof.compared!=expected.size() || proof.differentMask || proof.differentBytes ||
                (z==1.f && !proof.coverage)) {
                 std::printf("proof refused %s %08lX mask=%X diff=%llu covered=%llu\n",
@@ -306,7 +312,7 @@ struct Fixture {
             // reproduce every channel and preserve the original result.
             Bind(z);
             Stats scanned{};
-            if(!renderer.Run(dc.Get(),6,scanned,true,true) || !scanned.original || !Bound() ||
+            if(!comparison.Run(dc.Get(),6,scanned,true,true) || !scanned.original || !Bound() ||
                scanned.differentMask || scanned.differentBytes ||
                (z==0.f ? (scanned.samples || scanned.compared || scanned.coverage) :
                         (!scanned.samples || scanned.compared!=expected.size() || !scanned.coverage)) ||
@@ -319,6 +325,11 @@ struct Fixture {
                 std::printf("native field refused: %s %08lX\n",stats.reason ? stats.reason : "unknown",stats.status);
                 return false;
             }
+            const UINT inputs=shared ? (1u<<desc.arrays)-1u : 0u;
+            if(stats.sharedTargets!=(shared ? 255u : 0u) || stats.sharedTextures!=inputs ||
+               proof.sharedTextures!=inputs || proof.availableTargets!=(shared ? 255u : 0u) ||
+               stats.availableTargets!=stats.sharedTargets || scanned.availableTargets!=stats.sharedTargets ||
+               scanned.sharedTargets)return false;
             Bytes actual;if(!Bound() || !Snapshot(actual))return false;
             if(expected!=actual) {
                 unsigned diff=0;
@@ -364,7 +375,40 @@ bool AutomaticSelection() {
     return failed.Stop(true,hit) && !failed.confirmed && failed.Stop(false,miss);
 }
 
+bool SharedShapes() {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=3840;d.Height=2160;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    for(UINT i=0;i<7;++i) {
+        d.Format=surfaces::formats[i];
+        if(!surfaces::Target(i,d))return false;
+        auto changed=d;
+        changed.SampleDesc.Count=4;
+        if(surfaces::Target(i,changed))return false;
+        changed=d;changed.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
+        if(surfaces::Target(i,changed))return false;
+        changed=d;changed.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        if(surfaces::Target(i,changed))return false;
+    }
+    UINT header[36]{};
+    header[0]=124;header[18]=32;header[19]=4;header[20]=0x30315844;
+    header[31]=DXGI_FORMAT_BC1_UNORM;header[32]=D3D11_RESOURCE_DIMENSION_TEXTURE2D;
+    const auto* raw=reinterpret_cast<const unsigned char*>(header);
+    for(UINT width:{512u,1024u}) {
+        header[2]=header[3]=width;
+        header[6]=width==512 ? 10u : 11u;
+        header[34]=width==512 ? 12u : 17u;
+        SIZE_T bytes=0;
+        for(UINT i=width;i;i>>=1)bytes+=8*((i+3)/4)*((i+3)/4)*header[34];
+        if(!surfaces::Array(raw,raw+144,bytes,0) || surfaces::Array(raw,raw+144,bytes-1,0) ||
+           surfaces::Array(raw,raw+120,bytes,0) || surfaces::Array(raw,raw+144,bytes,width/2))return false;
+        header[34]--;
+        if(surfaces::Array(raw,raw+144,bytes,0))return false;
+    }
+    return true;
+}
 bool Independent() {
+    if(!SharedShapes())return false;
     if(!AutomaticSelection())return false;
     constexpr char source[]=R"(
 cbuffer xgl_system : register(b0) {float4 camera[38];};
@@ -462,10 +506,11 @@ int main(int argc,char** argv) {
         }
         if(desc.arrays<1 || desc.arrays>2 || desc.outputs!=5 || desc.bytes!=ps.size())return 4;
         if(check) {
-            for(unsigned run=0;run<5;++run) {
+            for(unsigned run=0;run<10;++run) {
                 Fixture fixture;
-                fixture.compressed=run>0;
-                fixture.forced=run ? run-1 : 0;
+                fixture.shared=run>=5;
+                fixture.compressed=run%5>0;
+                fixture.forced=run%5 ? run%5-1 : 0;
                 std::printf("input=%u compressed=%d mip=%u\n",i,fixture.compressed,fixture.forced);
                 if(!fixture.Verify(vs,ps,hw))return 6;
             }

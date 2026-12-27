@@ -21,6 +21,7 @@ using Microsoft::WRL::ComPtr;
 #ifdef EDF6_DXR
 namespace {
 constexpr UINT kFrames=4;
+constexpr D3D12_CLEAR_VALUE kWarmupClear{DXGI_FORMAT_R16G16B16A16_FLOAT,{{.36f,.4f,.47f,12.f}}};
 constexpr UINT kInstanceOffset=320;
 constexpr UINT kExtraOffset=512+kMaxInstances*sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
 constexpr UINT64 kUpload=kExtraOffset+sizeof(Triangle)*kMaxExtra;
@@ -126,7 +127,10 @@ struct Bridge::Impl {
         d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=size;d.Height=d.DepthOrArraySize=d.MipLevels=1;
         d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         if(heap==D3D12_HEAP_TYPE_DEFAULT)d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&dst)),"DXR buffer");
+        // Ordinary buffers are promoted from COMMON at their first UAV
+        // access. Acceleration structures keep their immutable AS state.
+        const auto initial=state==D3D12_RESOURCE_STATE_UNORDERED_ACCESS ? D3D12_RESOURCE_STATE_COMMON : state;
+        return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,initial,nullptr,IID_PPV_ARGS(&dst)),"DXR buffer");
     }
     bool Texture(Surface& dst,bool writeBy11) noexcept {
         D3D12_HEAP_PROPERTIES props{};props.Type=D3D12_HEAP_TYPE_DEFAULT;props.CreationNodeMask=props.VisibleNodeMask=1;
@@ -136,7 +140,7 @@ struct Bridge::Impl {
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
             (writeBy11 ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         return Ok(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,
-                nullptr,IID_PPV_ARGS(&dst.texture)),"DXR shared texture");
+                writeBy11 ? &kWarmupClear : nullptr,IID_PPV_ARGS(&dst.texture)),"DXR shared texture");
     }
     bool Import(Surface& dst,bool writeBy11) noexcept {
         HANDLE handle=nullptr;
@@ -395,8 +399,7 @@ struct Bridge::Impl {
             inputState=D3D12_RESOURCE_STATE_RENDER_TARGET;
             const auto draw=Change(s.input.texture.Get(),common,inputState);
             list->ResourceBarrier(1,&draw);
-            constexpr float color[]={.36f,.4f,.47f,12.f};
-            list->ClearRenderTargetView(clear,color,0,nullptr);
+            list->ClearRenderTargetView(clear,kWarmupClear.Color,0,nullptr);
         }
         const D3D12_RESOURCE_BARRIER begin[]={Change(s.input.texture.Get(),inputState,readOnly),Change(s.output.texture.Get(),common,uav)};
         list->ResourceBarrier(2,begin);

@@ -2,6 +2,7 @@
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
 #include "gpufx_field_color12_native.h"
+#include "gpufx_field_color12_targets.h"
 #include "gpufx_shared12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
@@ -335,6 +336,40 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     // The original call sets StartIndex and BaseVertex to zero.
     c->DrawIndexed(n,0,0);
 }
+// Sample only in the existing developer probe. Identify the actual
+// direct callbacks between field runs before considering any new merge.
+void Gaps(Byte* const* list,std::size_t count) noexcept {
+    if(!list || count>65536)return;
+    struct Entry {unsigned rva=0,hits=0;};
+    Entry entries[64]{};
+    unsigned used=0,queued=0,other=0;
+    std::size_t first=0,last=count;
+    while(first<last && !IsField(list[first]))++first;
+    while(last>first && !IsField(list[last-1]))--last;
+    if(last<=first+1)return;
+    for(auto i=first+1;i<last-1;++i) {
+        const auto* obj=list[i];
+        if(!obj || IsField(obj))continue;
+        if(At<void*>(obj,0x18)){++queued;continue;}
+        const auto* vt=At<Byte*>(obj,0);
+        if(!vt)continue;
+        const auto address=At<std::uintptr_t>(vt,8)-reinterpret_cast<std::uintptr_t>(image);
+        const auto rva=address<0x2400000 ? unsigned(address) : 0u;
+        unsigned k=0;
+        while(k<used && entries[k].rva!=rva)++k;
+        if(k==64){++other;continue;}
+        if(k==used){entries[k].rva=rva;++used;}
+        ++entries[k].hits;
+    }
+    if(!used && !queued)return;
+    for(unsigned i=0;i<used;++i)for(unsigned j=i+1;j<used;++j)
+        if(entries[j].hits>entries[i].hits)std::swap(entries[i],entries[j]);
+    for(unsigned i=4;i<used;++i)other+=entries[i].hits;
+    const auto span=field12::Select(count,[&](std::size_t i){return Classify(list[i]);});
+    Log("FIELD12 gaps group=%u queued=%u span=%zu runs=%zu callbacks=%X/%u,%X/%u,%X/%u,%X/%u other=%u",
+        frames,queued,span.terrain,span.runs,entries[0].rva,entries[0].hits,entries[1].rva,entries[1].hits,
+        entries[2].rva,entries[2].hits,entries[3].rva,entries[3].hits,other);
+}
 void End(Byte* commander,int pass) {
     captures[pass==3].next=0;
     if(pass==3) {
@@ -358,6 +393,7 @@ void End(Byte* commander,int pass) {
                 if(++run>longest)longest=run;
             } else run=0;
         }
+        if(runs>1)Gaps(list,objects);
     }
     const auto before=draws.calls[0];
     reinterpret_cast<void(*)(Byte*,int)>(image+kEnd)(commander,pass);
@@ -437,6 +473,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcep
         directSites[1]=enabled[1] && Fingerprint(0x1129850,0x73,0x2A49C137) &&
             redirect(0x11298BE,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
     }
+    if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d",
         observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,directSites[0],directSites[1]);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);

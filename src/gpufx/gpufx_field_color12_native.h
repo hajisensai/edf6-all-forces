@@ -8,6 +8,7 @@ struct Stats {
     HRESULT status=S_OK;
     UINT indices=0,program=0,transferBytes=0,differentMask=0;
     UINT64 compared=0,differentBytes=0,coverage=0,samples=0;
+    UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
     bool original=false;
 };
 // EDF6_FIELD_COLOR12_COMPARE accepts a one-based draw ordinal or

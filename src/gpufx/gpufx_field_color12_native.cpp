@@ -231,6 +231,38 @@ struct Renderer::State {
     UINT rtvStep=0,resourceStep=0,samplerStep=0;
     ComPtr<ID3D11VertexShader> vsKey;
     ComPtr<ID3D11PixelShader> psKey;
+    // Holding host references prevents recycling while the destination
+    // cache is live. These resources never cross an output-set change.
+    ComPtr<ID3D11Texture2D> hosts[10];
+    bool verification=false;
+    UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
+    bool Same(const Bindings& b,bool verify) const noexcept {
+        if(verification!=verify || std::memcmp(&key,&b.key,sizeof(Key)) ||
+           vsKey.Get()!=b.vs.Get() || psKey.Get()!=b.ps.Get())return false;
+        for(UINT i=0;i<7;++i)if(hosts[i] && hosts[i].Get()!=b.target[i].Get())return false;
+        if(hosts[7] && hosts[7].Get()!=b.depth.Get())return false;
+        for(UINT i=0;i<key.shader.arrays;++i)if(hosts[i+8] && hosts[i+8].Get()!=b.textures[i].Get())return false;
+        return true;
+    }
+    bool Borrow(UINT slot,ID3D11Texture2D* texture,DXGI_FORMAT format,D3D12_RESOURCE_FLAGS required,
+                ComPtr<ID3D12Resource>& out) noexcept {
+        ComPtr<ID3D12Resource> gpu;
+        if(!post12::BorrowShared(texture,device.Get(),gpu.GetAddressOf()))return false;
+        D3D11_TEXTURE2D_DESC actual{};texture->GetDesc(&actual);
+        const auto d=gpu->GetDesc();
+        if(d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Format!=format || d.Width!=actual.Width ||
+           d.Height!=actual.Height || d.DepthOrArraySize!=actual.ArraySize || d.MipLevels!=actual.MipLevels ||
+           d.SampleDesc.Count!=1 || d.SampleDesc.Quality || (d.Flags&required)!=required)return false;
+        if(slot<8) {
+            availableTargets|=1u<<slot;
+            if(verification)return false; // a comparison never writes a live destination
+        }
+        hosts[slot]=texture;
+        out=std::move(gpu);
+        if(slot<8)sharedTargets|=1u<<slot;
+        else sharedTextures|=1u<<(slot-8);
+        return true;
+    }
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11DeviceContext4> context;
     ComPtr<ID3D11Device5> graphics;
@@ -411,13 +443,14 @@ struct Renderer::State {
            !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,binding) ||
            !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
                   D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
-           !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader") ||
-           !Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false))return false;
+           !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader"))return false;
         D3D12_RESOURCE_DESC d{};
         d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=key.height;
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;d.Format=DXGI_FORMAT_R32_TYPELESS;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=1;
-        if(!Resource(d,depth) || !Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
+        if(!Borrow(7,binding.depth.Get(),DXGI_FORMAT_R32_TYPELESS,D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,depth) &&
+           (!Share(z,key.width,key.height,DXGI_FORMAT_R32_FLOAT,false) || !Resource(d,depth)))return false;
+        if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
         D3D12_DEPTH_STENCIL_VIEW_DESC dv{};dv.Format=DXGI_FORMAT_D32_FLOAT;dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
         device->CreateDepthStencilView(depth.Get(),&dv,views->GetCPUDescriptorHandleForHeapStart());
         if(!Heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV,7,false,render))return false;
@@ -426,13 +459,15 @@ struct Renderer::State {
         samplerStep=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
         auto handle=render->GetCPUDescriptorHandleForHeapStart();
         for(UINT i=0;i<7;++i) {
-            if(!Share(colours[i],key.width,key.height,key.output[i],false))return false;
+            if(!Borrow(i,binding.target[i].Get(),key.output[i],D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,colours[i].gpu) &&
+               !Share(colours[i],key.width,key.height,key.output[i],false))return false;
             device->CreateRenderTargetView(colours[i].gpu.Get(),nullptr,handle);
             handle.ptr+=rtvStep;
         }
         for(UINT i=0;i<key.shader.arrays;++i) {
             const auto& tex=key.arrays[i].texture;
-            if(!ArrayLink(arrays[i],tex))return fault ? false : Check(E_FAIL,"terrain material share");
+            if(!Borrow(i+8,binding.textures[i].Get(),tex.Format,D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,arrays[i].gpu) &&
+               !ArrayLink(arrays[i],tex))return fault ? false : Check(E_FAIL,"terrain material share");
         }
         return true;
     }
@@ -519,9 +554,11 @@ struct Renderer::State {
             b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
             list->ResourceBarrier(1,&b);
         };
-        change(z.gpu.Get(),common,src);change(depth.Get(),common,dst);
-        list->CopyResource(depth.Get(),z.gpu.Get());
-        change(depth.Get(),dst,write);
+        if(z.gpu) {
+            change(z.gpu.Get(),common,src);change(depth.Get(),common,dst);
+            list->CopyResource(depth.Get(),z.gpu.Get());
+            change(depth.Get(),dst,write);
+        } else change(depth.Get(),common,write);
         change(atlas.gpu.Get(),common,src);change(geometry.Get(),common,dst);
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
         from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -560,9 +597,12 @@ struct Renderer::State {
         }
         for(auto& surface:colours)change(surface.gpu.Get(),rt,common);
         for(UINT i=0;i<key.shader.arrays;++i)change(arrays[i].gpu.Get(),texture,common);
-        change(depth.Get(),write,src);change(z.gpu.Get(),src,dst);
-        list->CopyResource(z.gpu.Get(),depth.Get());
-        change(z.gpu.Get(),dst,common);change(depth.Get(),src,common);change(geometry.Get(),draw,common);
+        if(z.gpu) {
+            change(depth.Get(),write,src);change(z.gpu.Get(),src,dst);
+            list->CopyResource(z.gpu.Get(),depth.Get());
+            change(z.gpu.Get(),dst,common);change(depth.Get(),src,common);
+        } else change(depth.Get(),write,common);
+        change(geometry.Get(),draw,common);
         return Check(list->Close(),"terrain list close");
     }
     // A one-shot diagnostic only. Snapshot both resources with the same
@@ -631,9 +671,10 @@ struct Renderer::State {
         if((findCoverage && !QueryResources()) || !Descriptors(slot,frame) ||
            !Record(slot,frame,findCoverage))return false;
         Scope restore(context.Get(),isolated.Get());
-        for(UINT i=0;i<7;++i)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
-        context->CopyResource(z.host.Get(),frame.depth.Get());
-        for(UINT i=0;i<key.shader.arrays;++i)context->CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
+        for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
+        if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
+        for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host)
+            context->CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
         auto copy=[&](const Data& d){context->CopySubresourceRegion(raw.Get(),0,d.begin,0,0,d.buffer.Get(),0,nullptr);};
         copy(frame.vb);copy(frame.ib);
         for(const auto& d:frame.cb)copy(d);
@@ -654,9 +695,11 @@ struct Renderer::State {
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
 
         if(!verify) {
-            for(UINT i=0;i<7;++i)context->CopyResource(frame.target[i].Get(),colours[i].host.Get());
-            context->CopyResource(frame.depth.Get(),z.host.Get());
+            for(UINT i=0;i<7;++i)if(colours[i].host)
+                context->CopyResource(frame.target[i].Get(),colours[i].host.Get());
+            if(z.host)context->CopyResource(frame.depth.Get(),z.host.Get());
         }
+        stats.sharedTargets=sharedTargets;stats.sharedTextures=sharedTextures;stats.availableTargets=availableTargets;
         stats.transferBytes=frame.rows*kPitch;stats.indices=frame.count;stats.program=key.shader.signature;
         return true;
     }
@@ -669,8 +712,7 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
     if(findCoverage && !verify){stats.reason="coverage requires isolated targets";return false;}
     Bindings frame;
     if(const char* why=frame.Capture(c,indices)){stats.reason=why;return false;}
-    if(state_ && (state_->owner.Get()!=c || std::memcmp(&frame.key,&state_->key,sizeof(Key)) ||
-                  state_->vsKey.Get()!=frame.vs.Get() || state_->psKey.Get()!=frame.ps.Get())) {
+    if(state_ && (state_->owner.Get()!=c || !state_->Same(frame,verify))) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
             stats.reason="pending terrain state";return false;
         }
@@ -679,7 +721,7 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
     if(!state_) {
         try {
             state_=std::make_unique<State>();
-            state_->owner=c;state_->key=frame.key;
+            state_->owner=c;state_->key=frame.key;state_->verification=verify;
             state_->vsKey=frame.vs.Get();state_->psKey=frame.ps.Get();
             if(!state_->Init(frame) && !state_->fault) {
                 Reset();stats.reason="terrain initialisation";return false;
@@ -732,10 +774,10 @@ bool OriginalCompared(ID3D11DeviceContext* c,UINT count) noexcept {
     const bool last=!selected.scan || candidates.Stop(complete,stats);
     if(last)finished.store(true,std::memory_order_release);
     Log("FIELDCOLOR12 proof draw=%llu count=%u ps=%08X original=%d coverage=%llu compared=%llu "
-        "mask=%02X different=%llu status=%s hr=%08lX auto=%d elapsedMs=%llu passed=%llu confirmed=%u last=%d",
+        "mask=%02X different=%llu status=%s hr=%08lX auto=%d elapsedMs=%llu passed=%llu confirmed=%u last=%d ready=%02X input=%02X output=%02X",
         draw,count,stats.program,stats.original ? 1 : 0,stats.coverage,stats.compared,
         stats.differentMask,stats.differentBytes,result,stats.status,selected.scan ? 1 : 0,elapsed,stats.samples,
-        candidates.confirmed,last ? 1 : 0);
+        candidates.confirmed,last ? 1 : 0,stats.availableTargets,stats.sharedTextures,stats.sharedTargets);
     // Never fall through to a second draw after a failed staging read.
     return stats.original;
 }
