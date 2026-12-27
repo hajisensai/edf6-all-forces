@@ -5,6 +5,8 @@
 #include "hd_stream.h"
 #include "hd_stream_layout.h"
 #include "hd_stream_logic.h"
+#include "hd_stream_pool.h"
+#include <memory>
 #include "config.h"
 #include "edf_layout.h"
 #include "memory.h"
@@ -140,6 +142,8 @@ Class ReadClass(const Node& node) noexcept {
     return Priority(archiveName,member);
 }
 
+#include "hd_stream_share.inc"
+
 void AuditTake(const Report* r,Class rank,unsigned count,bool failed) noexcept {
     const auto now=GetTickCount64();
     AcquireSRWLockExclusive(&traceLock);
@@ -161,7 +165,8 @@ void OnTake(Queue& q) noexcept {
     const bool fresh=gate.Begin(q,epoch.load(std::memory_order_acquire));
     if(!q.count)return;
     const bool audit=probe.load(std::memory_order_relaxed);
-    if(!fresh && !audit)return;
+    const bool share=sharing.load(std::memory_order_acquire);
+    if(!fresh && !audit && !share)return;
     Report r;
     bool ok=false;
     Class rank=Class::barrier;
@@ -172,6 +177,7 @@ void OnTake(Queue& q) noexcept {
         if(audit && q.head && q.head->next)
             rank=ReadClass(*(ok ? work->sorted[0] : q.head->next));
     } __except(EXCEPTION_EXECUTE_HANDLER) {ok=false;}
+    if(share)PlanShare(q,fresh,ok);
     if(ok && r.changed)Apply(q,*work);
     if(audit)AuditTake(ok ? &r : nullptr,rank,static_cast<unsigned>(q.count),fresh && !ok);
 }
@@ -234,6 +240,16 @@ bool Install() noexcept {
     return true;
 }
 
+void InstallSharing() noexcept {
+    if(!active.load(std::memory_order_acquire) || sharing.load())return;
+    const bool installed=InstallShareHooks();
+    sharing.store(installed,std::memory_order_release);
+    Log("HDSTREAM static MRAB material sharing=%d",installed ? 1 : 0);
+}
+void SceneOver() noexcept {
+    epoch.fetch_add(1,std::memory_order_release);
+    DetachBatch();
+}
 void Preload() noexcept {
     if(!active.load(std::memory_order_acquire))return;
     AcquireSRWLockExclusive(&traceLock);
@@ -241,6 +257,7 @@ void Preload() noexcept {
     reported=lastTaken=lastFinished=0;nextLog=0;
     epoch.fetch_add(1,std::memory_order_release);
     ReleaseSRWLockExclusive(&traceLock);
+    DetachBatch();
 }
 void Frame() noexcept {
     if(!probe.load(std::memory_order_acquire))return;

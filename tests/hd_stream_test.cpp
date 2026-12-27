@@ -1,5 +1,6 @@
 #include "hd_stream_logic.h"
 #include "hd_stream_layout.h"
+#include "hd_stream_pool.h"
 #include <Windows.h>
 #include <algorithm>
 #include <chrono>
@@ -99,6 +100,79 @@ void QueueChecks() {
     q.count=0;Check(!gate.Begin(q,2),"empty queue");
     q.count=1;Check(gate.Begin(q,2),"new work after drain");
 }
+void SharingChecks() {
+    using namespace crew::hdstream::pool;
+    Check(Archive(L"APP:\\OBJECT\\tank.MRAB",L"aa.DDS") && Archive(L"WEAPON/a.MRAB",L"aa.dds"),
+          "only object and weapon MRAB streams");
+    Check(!Archive(L"APP:/MAP/STREAM/FIELD.RAB",L"base.dds") &&
+          !Archive(L"OBJECT/robot.mrab",L"base.Lod.dds") && !Archive(L"OTHER/a.mrab",L"color.dds"),
+          "atlas, preliminary LOD, and unknown paths are excluded");
+    auto hints=std::make_unique<Hints>();
+    hints->Add(1234);hints->Add(0);Check(!hints->Check(1234) && !hints->Check(0),"do not hash a lone size");
+    hints->Add(1234);Check(hints->Check(1234) && hints->Take(1234)==1 && !hints->Take(1234),"last size releases donor");
+    D3D11_TEXTURE2D_DESC d{};d.Width=256;d.Height=256;d.Format=DXGI_FORMAT_BC1_UNORM;
+    d.SampleDesc.Count=1;d.MipLevels=1;d.ArraySize=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    Check(Eligible(d),"BC1 material");
+    auto invalid=d;invalid.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    Check(!Eligible(invalid),"generated mipmaps excluded");
+    invalid=d;invalid.ArraySize=2;
+    Check(!Eligible(invalid),"array textures excluded");
+    invalid=d;invalid.BindFlags|=D3D11_BIND_RENDER_TARGET;
+    Check(!Eligible(invalid),"render targets excluded");
+    invalid=d;invalid.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+    Check(!Eligible(invalid),"writable textures excluded");
+    invalid=d;invalid.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    Check(!Eligible(invalid),"uncompressed surfaces excluded");
+    invalid=d;invalid.Usage=D3D11_USAGE_DYNAMIC;
+    Check(!Eligible(invalid),"dynamic textures excluded");
+    const HashFn hash=LoadHash();
+    if(!hash){std::puts("no Win10 hash provider; sharing disabled");return;}
+    std::vector<unsigned char> pixels(128+32768);
+    std::memcpy(pixels.data(),"DDS ",4);pixels[4]=124;pixels[76]=32;
+    Key a,b;
+    auto* const fake=reinterpret_cast<ID3D11Device*>(pixels.data());
+    Check(a.Set(hash,fake,pixels.data(),pixels.size()) && b.Set(hash,fake,pixels.data(),pixels.size()) && a==b,
+          "identical decoded DDS has one key");
+    pixels.back()=1;
+    Check(b.Set(hash,fake,pixels.data(),pixels.size()) && !(a==b),"last mip byte changes identity");
+    pixels.back()=0;
+    Check(b.Set(hash,reinterpret_cast<ID3D11Device*>(pixels.data()+16),pixels.data(),pixels.size()) &&
+          !(a==b),"unrelated devices isolated");
+    Check(!b.Set(hash,fake,nullptr,pixels.size()) && !b.Set(hash,fake,pixels.data(),100),"short or absent data refused");
+
+    // Exercise real COM ownership using the Windows software adapter. No
+    // rendering, desktop surface, game process or external file is needed.
+    auto lib=LoadLibraryExW(L"d3d11.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!lib){std::puts("no D3D11, WARP test unavailable");return;}
+    const auto proc=GetProcAddress(lib,"D3D11CreateDevice");
+    decltype(&D3D11CreateDevice) create=nullptr;
+    static_assert(sizeof(proc)==sizeof(create));
+    std::memcpy(&create,&proc,sizeof(proc));
+    ComPtr<ID3D11Device> device;
+    if(!create || FAILED(create(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,nullptr))) {
+        std::puts("no software adapter, WARP test unavailable");return;
+    }
+    D3D11_SUBRESOURCE_DATA init{pixels.data()+128,512,32768};
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    Check(SUCCEEDED(device->CreateTexture2D(&d,&init,&tex)) &&
+          SUCCEEDED(device->CreateShaderResourceView(tex.Get(),nullptr,&srv)),"real BC1 material");
+    Check(a.Set(hash,device.Get(),pixels.data(),pixels.size()),"actual device key");
+    Batch batch;
+    batch.Save(a,tex.Get(),srv.Get());
+    Check(batch.stats.inserted==1 && batch.stats.peak==pixels.size(),"one independent cache pin");
+    tex.Reset();srv.Reset();
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11ShaderResourceView> view;
+    Check(!batch.Get(b,false,&resource,&view),"a distinct key cannot alias");
+    Check(batch.Get(a,true,&resource,&view),"consumer survives release of first material");
+    Check(!batch.Get(a,true,resource.GetAddressOf(),view.GetAddressOf()) && batch.stats.reused==1,"last candidate dropped cache pin");
+    ComPtr<ID3D11Resource> source;
+    view->GetResource(&source);
+    Check(source.Get()==resource.Get(),"native SRV retained its matching texture");
+    std::puts("WARP BC1 texture and independent COM holder lifetime passed");
+}
+
 void Game(const char* path) {
     using namespace crew::hdstream::layout;
     HMODULE lib=LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES);
@@ -112,6 +186,10 @@ void Game(const char* path) {
     Check(PollSupported([&](unsigned at,const unsigned char* expected,std::size_t n){
         return at+n<=nt->OptionalHeader.SizeOfImage && !std::memcmp(image+at,expected,n);
     }),"DDS-local file status wait only");
+    Check(ShareSupported([&](unsigned at,const unsigned char* expected,std::size_t n){
+        if(at+n<=nt->OptionalHeader.SizeOfImage && !std::memcmp(image+at,expected,n))return true;
+        std::printf("DDS sharing mismatch %#x\n",at);return false;
+    }),"only the high-resolution job and native DDS creation sites");
     const auto* slots=reinterpret_cast<const std::uint64_t*>(image+kDDS);
     Check(slots[1]-nt->OptionalHeader.ImageBase==kRead && slots[2]-nt->OptionalHeader.ImageBase==kReplace,
           "supported DDS vtable");
@@ -120,7 +198,7 @@ void Game(const char* path) {
 } // namespace
 
 int main(int argc,char** argv) {
-    Names();QueueChecks();
+    Names();QueueChecks();SharingChecks();
     if(argc>1 && argv[1][0])Game(argv[1]);
     std::printf("hd stream: %d checks passed\n",tests);
 }

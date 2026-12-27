@@ -7,6 +7,7 @@
 // PoolFind 在游戏的全局锁 0x21358F8 里跑（0x110F110 自己加的），自己不取锁，只读组表指针；放组前先在同一把全局锁里
 // 撤下组表指针，再在锁外调 0x192D50 拆档案（拆的时候会析构贴图资源、改档案缓存，不能占着全局锁）。
 #include "texture_pool.h"
+#include "hd_stream.h"
 #include "texture_pool_logic.h"
 #include "core.h"
 #include "edf_layout.h"
@@ -343,6 +344,7 @@ bool InstallTexturePool() noexcept {
         }
     }
     installed=true;
+    hdstream::InstallSharing();
     Log("TEXPOOL on: material binds %#x / %#x fall back to the pool groups MAP/_SHARED_<KK>.RAB for _POOL_<KK>_ names; "
         "%zu maps in the index, each map's groups open before it (%#x) and stay open until the scene's resource group "
         "is released (mission end / next mission / title); weather archives (open %#x) pool their textures through "
@@ -353,6 +355,7 @@ bool InstallTexturePool() noexcept {
 }
 
 void TexturePoolSceneOver() noexcept {
+    hdstream::SceneOver();
     if(!installed)return;
     AcquireSRWLockExclusive(&groupLock);
     for(WeatherSlot& w:weatherSlots)ClearWeatherSlot(w);
