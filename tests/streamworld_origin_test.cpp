@@ -302,6 +302,53 @@ void FlightCoverage() {
     CHECK(!remote.Add(full,outer,p,v,a,1.f));
 }
 
+void IncomingFlights() {
+    namespace bw=crew::bigworld;
+    constexpr double half=bw::kPlaceHalf,edge=half-bw::kStreamMargin;
+    const OriginEpoch now{3,-3072.,8192.};
+    for(int sign:{-1,1})for(int axis:{0,2}) {
+        FlightBounds back,depart,miss,bend;
+        float p[3]{},v[3]{},a[3]{};
+        p[axis]=sign*61600.f;v[axis]=-sign*12000.f;
+        CHECK(back.Add(now,half,p,v,a,.5f) && back.inside==1);
+        const int dimension=axis/2;
+        const double centre=axis ? now.z : now.x;
+        CHECK(back.sweep.Side(dimension,centre)==edge);
+        CHECK(std::abs((sign>0 ? back.sweep.lo[dimension] : back.sweep.hi[dimension])-centre)==61199.5);
+        v[axis]=-v[axis];
+        CHECK(depart.Add(now,half,p,v,a,.5f) && !depart.sweep.any);
+        v[axis]=0.f;a[axis]=-sign*500000.f;
+        CHECK(bend.Add(now,half,p,v,a,.5f) && bend.inside==1);
+        p[axis]=-sign*61700.f;v[axis]=sign*12000.f;a[axis]=0.f;
+        p[2-axis]=61400.f;v[2-axis]=40000.f;
+        CHECK(miss.Add(now,half,p,v,a,.5f) && !miss.sweep.any);
+    }
+    // Compare against actual parabolic positions on either side of
+    // corners, with the origin already displaced in both dimensions.
+    std::minstd_rand random(42);
+    std::uniform_real_distribution<float> around(-1600.f,1600.f),speed(-20000.f,20000.f);
+    unsigned covered=0;
+    for(int i=0;i<1024;++i) {
+        FlightBounds flight;
+        flight.Cadence(i%3==0 ? .005 : i%3==1 ? .05 : .15);
+        const float p[3]={(i&1 ? 1.f : -1.f)*bw::kPlaceHalf+around(random),0.f,
+                          (i&2 ? 1.f : -1.f)*bw::kPlaceHalf+around(random)};
+        const float v[3]={speed(random),0.f,speed(random)},a[3]={speed(random),0.f,speed(random)};
+        CHECK(flight.Add(now,half,p,v,a,60.f));
+        for(int j=0;j<=32;++j) {
+            const double t=flight.seconds*j/32.;
+            const auto coord=[&](int k){return double(p[k])+t*(v[k]+.5*t*a[k]);};
+            const auto x=coord(0),z=coord(2);
+            if(std::abs(x)>half || std::abs(z)>half)continue;
+            const auto wx=now.x+std::clamp(x,-edge,edge),wz=now.z+std::clamp(z,-edge,edge);
+            CHECK(flight.sweep.any && flight.sweep.lo[0]<=wx && flight.sweep.hi[0]>=wx &&
+                  flight.sweep.lo[1]<=wz && flight.sweep.hi[1]>=wz);
+            ++covered;
+        }
+    }
+    CHECK(covered>6000);
+}
+
 void Plans() {
     Extent p,all;OriginEpoch now,next;
     CHECK(PlanShift(p,all,now,kHalf,kShiftFrom,&next)==Shift::kStay);
@@ -768,6 +815,7 @@ int main() {
     NativeBattle();
     SplitBattle();
     FlightCoverage();
+    IncomingFlights();
     MotionObservations();
     Plans();
     MissionAnchors();

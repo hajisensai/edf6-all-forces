@@ -307,8 +307,9 @@ inline Shift DecideBattle(const Reading& r,const Field& f,const Extent& all,cons
 }
 // Only needed on a proposed rebase. The registered projectile roster
 // includes direct hits, fuses and guided rounds. Cover the current sweep
-// plus one more step at this tick's cadence (at least two 60 Hz steps). Clip only at the OLD usable edge:
-// a real impact already beyond it belongs to the existing far-shot path.
+// plus one more step at this tick's cadence (at least two 60 Hz steps).
+// Clip only at the old usable edge. A returning shot can start outside
+// that square and enter it before the host publishes the next origin.
 struct FlightBounds {
     Extent sweep;
     unsigned seen=0,inside=0;
@@ -319,16 +320,32 @@ struct FlightBounds {
     bool Add(const OriginEpoch& now,double half,const float* p,const float* v,const float* a,float radius) noexcept {
         ++seen;
         const double edge=half-bigworld::kStreamMargin;
-        if(!(edge>0.) || !std::isfinite(p[0]) || !std::isfinite(p[2]))return false;
-        if(std::abs(p[0])>half || std::abs(p[2])>half)return true;
-        if(!std::isfinite(radius))return false;
+        if(!(edge>0.) || !std::isfinite(radius))return false;
+        // Intersect time intervals, not independent 1D sweeps. A shell
+        // can leave X before entering Z without touching the old box.
+        // Inflate the tangent by the maximum acceleration excursion as
+        // well as the impact radius, including turns near either edge.
+        double past=0.,future=seconds,pad[2];
+        for(int i=0;i<2;++i) {
+            const int j=2*i;
+            if(!std::isfinite(p[j]) || !std::isfinite(v[j]) || !std::isfinite(a[j]))return false;
+            pad[i]=std::abs(double(radius))+.5*std::abs(double(a[j]))*seconds*seconds;
+            const double bound=half+pad[i];
+            if(v[j]==0.f) {
+                if(std::abs(p[j])>bound)return true;
+            } else {
+                const double from=(-bound-p[j])/v[j],to=(bound-p[j])/v[j];
+                past=(std::max)(past,(std::min)(from,to));
+                future=(std::min)(future,(std::max)(from,to));
+                if(past>future)return true;
+            }
+        }
         double lo[2],hi[2];
         for(int i=0;i<2;++i) {
             const int j=2*i;
-            const double range=std::abs(double(v[j]))*seconds+.5*std::abs(double(a[j]))*seconds*seconds+std::abs(double(radius));
-            if(!std::isfinite(range))return false;
-            lo[i]=std::clamp(double(p[j])-range,-edge,edge);
-            hi[i]=std::clamp(double(p[j])+range,-edge,edge);
+            const double first=p[j]+v[j]*past,last=p[j]+v[j]*future;
+            lo[i]=std::clamp((std::min)(first,last)-pad[i],-edge,edge);
+            hi[i]=std::clamp((std::max)(first,last)+pad[i],-edge,edge);
         }
         sweep.Add(now.x+lo[0],now.z+lo[1]);
         sweep.Add(now.x+hi[0],now.z+hi[1]);
