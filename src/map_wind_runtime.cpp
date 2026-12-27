@@ -162,13 +162,13 @@ void Report(std::uint64_t now,const float* eye) noexcept {
     Log("WIND map serial=%llu grid=%ux%ux%u bounds=(%.0f,%.0f,%.0f,%.0f) terrain=%u/%u obstacles=%u houses=%u "
         "open=%u/%u flowing=%u jet=%.3f imbalance=%.6f speed=%.2f heated=%u dT=%.2f divergence=%.7f/%.7f "
         "steps=%u/%u impulses=%u lost=%u failures=%u work_ms=%.3f collect_us=%.2f peak_us=%.2f intake_m3=%.3f out_m3=%.3f rooms=%u internal=%u transferred_kg=%.4f datum=%.3f pressure_rows=%u coeff_kib=%.2f "
-        "spatial_rooms=%zu spatial_faces=%zu irregular_rooms=%zu clear_pairs=%zu/%zu through_pairs=%zu through_kg_s=%.6f",
+        "spatial_rooms=%zu spatial_faces=%zu irregular_rooms=%zu clear_pairs=%zu/%zu through_pairs=%zu through_kg_s=%.6f bounded_rooms=%zu",
         static_cast<unsigned long long>(grid.serial),grid.nx,kLevels,grid.nz,grid.minX,grid.minZ,grid.dx*grid.nx,grid.dz*grid.nz,
         d.known,grid.nx*grid.nz,d.obstructed,d.buildings,d.open,d.apertures,d.flowing,d.maxWindowSpeed,d.maxImbalance,d.peakSpeed,
         d.hot,d.maxHeat,d.divergenceBefore,d.divergenceAfter,joined,submissions,submittedForces,batch.skipped,engine->failures.load(),
         d.costMs,foreground/(std::max)(calls,1u),peak,d.intake,d.outflow,d.pressureRooms,d.indoorLinks,d.interRoomMass,grid.datum,
         d.varyingRows,double(d.coefficientBytes)/1024.,d.spatialRooms,d.spatialFaces,d.irregularRooms,d.clearPairs,d.alignedPairs,
-        d.throughPairs,d.throughMassRate);
+        d.throughPairs,d.throughMassRate,current->roomAir.size());
     if(d.tileRegions)Log("WIND tiles regions=%u active=%u surveyed=%u asleep=%u restored=%u retained=%u work_ms=%.3f",
         d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,restored,retained,d.tileMs);
     if(!current->vents.empty()) {

@@ -147,6 +147,12 @@ void Facade() {
     const float wallPoint[]={4,3,3},bad[]={std::numeric_limits<float>::infinity(),0,0};
     Check(!corner.ClearSegment(wallPoint,wallPoint) && corner.ClearSegment(a,a) && !corner.ClearSegment(a,bad),
           "same-cell and invalid residual queries terminate safely");
+    const float move[]={32768,-128,-16384};
+    float sample[3]{},through[3]{},beyond[3]{};
+    mask.MoveOrigin(move);
+    for(int k=0;k<3;++k){sample[k]=entry[k]+move[k];through[k]=past[k]+move[k];beyond[k]=farSide[k]+move[k];}
+    Check(mask.ClearSegment(sample,through) && !mask.ClearSegment(sample,beyond),
+          "moving an ear, an open window and a solid wall together preserves visibility");
     auto shut=std::make_shared<buildingair::Scene>(*map);
     for(auto& w:shut->openings)w.open=false;
     ++shut->revision;in.buildings=shut;

@@ -1,6 +1,7 @@
 // Synthetic facade tests, using the production full-map sampler and the
 // same wind, pressure and room-temperature exchange as the game.
 #include "wind_vents.h"
+#include "building_airflow_compile.h"
 #include "atmosphere.h"
 
 #include <algorithm>
@@ -515,6 +516,102 @@ void ThroughFlow() {
     f.Update();Check(!f.out.stats.alignedPairs && !f.out.stats.clearPairs,
                      "association must survive validation in both directions");
 }
+void VerifiedRoute() {
+    // Feed indexed jambs and a separate solid door through the production
+    // assembly, collision confirmation, pressure solve and listener paths.
+    namespace g=crew::buildingair::geometry;
+    using g::Vec3;
+    auto models=std::make_shared<g::geo::Shapes>();
+    auto& shell=models->physical[L"hall"];auto& door=models->physical[L"door"];
+    const auto quad=[](g::geo::PhysicalModel& model,float lo,float hi,float bottom,float top,float z) {
+        g::geo::IndexedPiece p;
+        p.vertices={{lo,bottom,z},{hi,bottom,z},{hi,top,z},{lo,top,z}};
+        p.indices={0,1,2,0,2,3};model.push_back(std::move(p));
+    };
+    for(float z:{-13.f,13.f}) {
+        quad(shell,-3,-1,0,4,z);quad(shell,1,3,0,4,z);
+        quad(shell,-1,1,0,1,z);quad(shell,-1,1,3,4,z);
+    }
+    quad(door,-1,1,1,3,-13);
+    auto parts=std::make_shared<std::vector<g::Part>>();
+    for(const auto* key:{L"hall",L"door"}) {
+        g::Part part{};part.name=key;
+        const auto profile=g::Inspect(key,models->physical.at(key));
+        g::Store(part.bounds.lo,profile.bounds.low);g::Store(part.bounds.hi,profile.bounds.high);
+        parts->push_back(part);
+    }
+    const auto state=[&](bool closed) {
+        auto owner=std::make_shared<g::Observation>();owner->id=71;owner->parts=parts;
+        owner->present={3,static_cast<unsigned char>(closed ? 3 : 0)};
+        owner->world.axes=buildingmotion::Orientation({0,0,0});
+        return std::make_shared<const g::Job::Records>(g::Job::Records{owner});
+    };
+    Fixture f;f.Atmosphere({0,0,6,0});
+    g::Compiler compiler;g::Job job{};job.models=models;job.epoch=4;job.stamp=25;
+    job.records=state(false);
+    auto publish=[&]() {
+        ++job.revision;
+        auto view=compiler.Build(job,[]{return false;});
+        f.in.buildings=view->scene;f.Update();return view;
+    };
+    auto view=publish();
+    Check(view->probes.size()==2 && f.out.stats.alignedPairs==1 && !f.out.stats.clearPairs,
+          "visible opposing frames remain shut until independently confirmed");
+    enum class Collision { clear,missingJamb,pane,corner };
+    const auto confirm=[&](Collision condition) {
+        unsigned passed=0;
+        for(const auto& ref:view->probes) {
+            const auto& opening=view->scene->openings[ref.index];
+            const auto hit=[&](Vec3 a,Vec3 b,Vec3& point) {
+                // Cast the short, vertical-facade test segment against
+                // rectangular collision patches in fixed mission space.
+                const auto mid=(a+b)*.5f;
+                const auto p=mid-job.shift;
+                point=mid;
+                if(std::abs(p.x)>=1.f)return !(condition==Collision::missingJamb && p.z<0 && p.x<0);
+                if(p.z>=0)return false;
+                if(condition==Collision::pane)return true;
+                return condition==Collision::corner && p.x>.6f && p.y>2.6f;
+            };
+            const auto result=g::InspectPassage(opening,{},hit);
+            ref.check->last=result;ref.check->clear=result==g::Passage::clear;
+            if(result==g::Passage::clear)++passed;
+            else Check((condition==Collision::missingJamb && result==g::Passage::jambMissing) ||
+                       (condition==Collision::pane && result==g::Passage::center) ||
+                       (condition==Collision::corner && result==g::Passage::corner),
+                       "collision status distinguishes missing support, glass and a blocked quadrant");
+        }
+        view=publish();
+        return passed;
+    };
+    for(const auto condition:{Collision::missingJamb,Collision::pane,Collision::corner})
+        Check(confirm(condition)==1 && !f.out.stats.clearPairs && !f.out.stats.throughPairs &&
+              !f.out.stats.throughMassRate,"one unconfirmed mouth cannot transfer air through the beam");
+    Check(confirm(Collision::clear)==2 && f.out.stats.clearPairs==1 && f.out.stats.throughPairs==1 &&
+          f.out.stats.throughMassRate>0,"each endpoint passed both jambs, centres and quadrants");
+    const Snapshot before=f.out;
+    const auto old=before.At(.25f,1.5f,0).flow;
+    Check(old.z>0 && old.z<6,"the middle of the 26 m opening pair receives transferred motion");
+    for(const auto shift:{Vec3{32768,-128,-16384},Vec3{-65536,256,8192},Vec3{}}) {
+        job.shift=shift;view=publish();
+        Check(confirm(Collision::clear)==2 && f.out.stats.clearPairs==1,"both supports survive the origin shift");
+        for(const float z:{-13.f,-6.5f,0.f,6.5f,13.f})for(const float y:{1.5f,2.5f}) {
+            const Vec3 original{.25f,y,z};
+            const Vec3 local=original+shift;
+            const Vec3 world=local-job.shift;
+            const auto expected=before.At(original.x,original.y,original.z).flow;
+            const auto actual=f.out.At(world.x,world.y,world.z).flow;
+            Check(!std::memcmp(&expected,&actual,sizeof(Value)) &&
+                  before.stats.throughMassRate==f.out.stats.throughMassRate,
+                  "rebased endpoint, interior and both half-stream samples remain bit identical");
+        }
+    }
+    job.records=state(true);view=publish();
+    Check(view->probes.size()==1 && !f.out.stats.alignedPairs && !f.out.stats.clearPairs &&
+          !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
+          Near(f.out.At(.25f,1.5f,0).flow.z,6) && Near(before.At(.25f,1.5f,0).flow.z,old.z),
+          "a real indexed door invalidates the channel without altering a prior publication");
+}
 void NetworkStress(int trials) {
     unsigned seed=22551;
     const auto random=[&]() {seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
@@ -713,7 +810,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

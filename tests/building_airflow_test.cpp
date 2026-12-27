@@ -119,6 +119,9 @@ void Opposed() {
     Quad(slab,.65f,.70f,1.3f,1.55f,0.f);
     auto blocked=Inspect(L"hall",slab);
     CHECK(blocked.holes.size()==2 && blocked.opposed.empty());
+    auto missing=hall;missing.erase(missing.begin());
+    const auto incomplete=Inspect(L"missing_jamb",missing);
+    CHECK(incomplete.holes.size()==1 && incomplete.opposed.empty());
     auto staggered=hall;
     for(auto& piece:staggered)for(auto& v:piece.vertices)if(v.z>0)v.y+=.5f;
     CHECK(Inspect(L"different storey",staggered).opposed.empty());
