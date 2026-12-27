@@ -21,6 +21,7 @@ constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
 constexpr unsigned kDepthFactory=0x1121E00;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
 bool enabled[2]{},observe=false,queueOnly=false;
+bool modelQueue=false,grassQueue=false;
 bool directSites[2]{};
 using DepthFn=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
                      const D3D11_DEPTH_STENCIL_VIEW_DESC*);
@@ -87,9 +88,38 @@ bool IsField(const Byte* object) noexcept {
     const auto* vtable=object ? At<Byte*>(object,0) : nullptr;
     return vtable && At<Byte*>(vtable,8)==image+kField && !At<void*>(object,0x18);
 }
+bool GrassCollector() noexcept {
+    // Terrain destruction installs its suppression filter later in the
+    // startup sequence. Both routes only queue a card ID. A changed or
+    // foreign call target must end the terrain span.
+    constexpr unsigned site=0x16778F;
+    if(image[site]!=0xe8)return false;
+    static const Byte* const expected=[]() noexcept -> const Byte* {
+        const auto* fn=image+site+5+At<std::int32_t>(image,site+1);
+        if(fn==image+0x168820)return fn;
+        const auto* owner=edf::CodeOwner(image+site);
+        if(owner && std::strcmp(edf::SourceName(owner),"terrain_destruct.cpp")==0)return fn;
+        return nullptr;
+    }();
+    return expected && image+site+5+At<std::int32_t>(image,site+1)==expected;
+}
 field12::Submission Classify(const Byte* object) noexcept {
-    if(queueOnly && object && At<void*>(object,0x18))return field12::Submission::queued;
-    return IsField(object) ? field12::Submission::terrain : field12::Submission::barrier;
+    using field12::Submission;
+    if(!object)return Submission::barrier;
+    if(At<void*>(object,0x18))return queueOnly ? Submission::queued : Submission::barrier;
+    const auto* vt=At<Byte*>(object,0);
+    if(!vt)return Submission::barrier;
+    const auto* fn=At<Byte*>(vt,8);
+    if(fn==image+kField)return Submission::terrain;
+    // 0x1711D0 selects map LOD and 0x171C70 links visible instances;
+    // 0x170CE0 actually draws the list afterwards. 0x167620 filters
+    // grass visibility and appends card IDs. Run both CPU callbacks in
+    // place, without ending the single ordered list of field draws.
+    if(modelQueue && vt==image+0x176BA08 && fn==image+0x1711D0 && At<Byte*>(vt,16)==image+0x171C70)
+        return Submission::queued;
+    if(grassQueue && vt==image+0x178CEC8 && fn==image+0x167620 && GrassCollector())
+        return Submission::queued;
+    return Submission::barrier;
 }
 struct Capture {
     field12::Renderer renderer;
@@ -103,10 +133,11 @@ struct Capture {
     Byte** list=nullptr;
     std::size_t first=0,end=0,next=0;
     std::vector<Byte*> direct;
-    unsigned runs=0,queued=0;
+    unsigned runs=0,queued=0,models=0,grass=0;
     const char* rejected=nullptr;
     unsigned attempts=0,submitted=0,failed=0;
     std::uint64_t totalDraws=0,totalIndices=0,totalRuns=0,totalDirect=0;
+    std::uint64_t seenDraws=0,seenIndices=0;
     bool replay=false,held=false;
     int pass=0;
 
@@ -126,7 +157,7 @@ struct Capture {
         const auto chosen=field12::Select(count,[&](std::size_t i){return Classify(list[i]);});
         if(!chosen.terrain)return;
         try {direct.reserve(chosen.terrain);}catch(...){return;}
-        first=chosen.first;end=chosen.end;runs=unsigned(chosen.runs);queued=0;
+        first=chosen.first;end=chosen.end;runs=unsigned(chosen.runs);queued=models=grass=0;
     }
     const char* Add(ID3D11DeviceContext* c,UINT n,Byte* self) noexcept {
         if(owner!=self || (context && context!=c))return "field submission changed";
@@ -213,11 +244,13 @@ struct Capture {
             const auto* why=rejected ? rejected : stats.failure ? stats.failure : "empty run";
             Log("FIELD12 %s attempts=%u submitted=%u fallback=%u totalDraws=%llu totalIndices=%llu "
                 "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
-                "directDepth=%d totalDirect=%llu",
+                "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
-                runs,queued,static_cast<unsigned long long>(totalRuns),stats.directDepth,static_cast<unsigned long long>(totalDirect));
+                runs,queued,static_cast<unsigned long long>(totalRuns),stats.directDepth,
+                static_cast<unsigned long long>(totalDirect),models,grass,
+                static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices));
         }
         Clear();usedView[pass==3]=true;
     }
@@ -234,6 +267,10 @@ void Submit(Byte* commander,Byte* obj,int pass) {
     const auto action=q.system==commander && q.list[index]==obj ? Classify(obj) : field12::Submission::barrier;
     if(action==field12::Submission::queued) {
         ++q.queued;
+        if(!At<void*>(obj,0x18)) {
+            if(At<Byte*>(obj,0)==image+0x176BA08)++q.models;
+            else ++q.grass;
+        }
         original(commander,obj,pass);
         if(index+1==q.end)q.Finish();
         return;
@@ -316,6 +353,10 @@ void CheckBuffers(ID3D11DeviceContext* c,Byte* self,UINT n) noexcept {
 }
 void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     auto& capture=captures[pass==3];
+    if((pass==0 || pass==3) && enabled[pass==3] && !capture.replay) {
+        ++capture.seenDraws;
+        capture.seenIndices+=n;
+    }
     if(observe && !capture.replay && pass<4 && self) {
         if(pass==1) {
             fieldcolor::Observe(c,n,self);
@@ -342,7 +383,7 @@ void Gaps(Byte* const* list,std::size_t count) noexcept {
     if(!list || count>65536)return;
     struct Entry {unsigned rva=0,hits=0;};
     Entry entries[64]{};
-    unsigned used=0,queued=0,other=0;
+    unsigned used=0,queued=0,other=0,animations=0;
     std::size_t first=0,last=count;
     while(first<last && !IsField(list[first]))++first;
     while(last>first && !IsField(list[last-1]))--last;
@@ -353,6 +394,7 @@ void Gaps(Byte* const* list,std::size_t count) noexcept {
         if(At<void*>(obj,0x18)){++queued;continue;}
         const auto* vt=At<Byte*>(obj,0);
         if(!vt)continue;
+        if(vt==image+0x17C4030)++animations; // firstperson.cpp replaces this vtable's slot 1
         const auto address=At<std::uintptr_t>(vt,8)-reinterpret_cast<std::uintptr_t>(image);
         const auto rva=address<0x2400000 ? unsigned(address) : 0u;
         unsigned k=0;
@@ -366,9 +408,9 @@ void Gaps(Byte* const* list,std::size_t count) noexcept {
         if(entries[j].hits>entries[i].hits)std::swap(entries[i],entries[j]);
     for(unsigned i=4;i<used;++i)other+=entries[i].hits;
     const auto span=field12::Select(count,[&](std::size_t i){return Classify(list[i]);});
-    Log("FIELD12 gaps group=%u queued=%u span=%zu runs=%zu callbacks=%X/%u,%X/%u,%X/%u,%X/%u other=%u",
+    Log("FIELD12 gaps group=%u queued=%u span=%zu runs=%zu callbacks=%X/%u,%X/%u,%X/%u,%X/%u other=%u animation=%u",
         frames,queued,span.terrain,span.runs,entries[0].rva,entries[0].hits,entries[1].rva,entries[1].hits,
-        entries[2].rva,entries[2].hits,entries[3].rva,entries[3].hits,other);
+        entries[2].rva,entries[2].hits,entries[3].rva,entries[3].hits,other,animations);
 }
 void End(Byte* commander,int pass) {
     captures[pass==3].next=0;
@@ -466,6 +508,12 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcep
     // 0x11E43F0 grows that vector and 0x11E1590 executes it later.
     queueOnly=shaders && Fingerprint(kSubmit,0x146,0xAD11EE92) &&
               Fingerprint(0x11E43F0,0x130,0x557F2096) && Fingerprint(kEnd,0xA0,0x1A256FB9);
+    modelQueue=queueOnly && Fingerprint(0x1711D0,0x190,0x1D11C98B) &&
+               Fingerprint(0x171C70,0xB0,0xEB11178D) && Fingerprint(0x171DD0,0x12,0x81AD5DC7) &&
+               At<Byte*>(image,0x178FCB0)==image+0x171DD0;
+    grassQueue=queueOnly && Fingerprint(0x167620,0x1C0,0xF1E42ECE) &&
+               Fingerprint(0x168820,0x80,0xA8F30FD4) && Fingerprint(0x168D60,0x20,0x977AFE25) &&
+               Fingerprint(0x58C70,0x60,0x4D4B0ABF);
     if(share && Fingerprint(kDepthFactory,0x170,0xC60016B4) && Fingerprint(0x1120FD0,0x1F0,0x484AC034)) {
         directSites[0]=(enabled[0] || observe) && Fingerprint(0x1199934,0x86,0xFDC994AA) &&
             redirect(0x1199991,kDepthFactory,reinterpret_cast<void*>(&NewDepth)) &&
@@ -474,8 +522,9 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share) noexcep
             redirect(0x11298BE,kDepthFactory,reinterpret_cast<void*>(&NewDepth));
     }
     if(observe && shaders && share)Log("FIELDCOLOR12 resources=%d",fieldcolor::InstallSharedColours());
-    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d",
-        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,directSites[0],directSites[1]);
+    Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=%d/%d "
+        "mapQueue=%d grassQueue=%d",observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,
+        directSites[0],directSites[1],modelQueue,grassQueue);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }
