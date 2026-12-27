@@ -1064,6 +1064,12 @@ void IndexedGround() {
 // Include edits across the 128 m leaf edges, 1024 m block seams, raised
 // banks, overlapping blasts, a draped road and a water edge.
 void PublicationTests() {
+    for(std::uint32_t gen=0;gen<256;++gen) {
+        const auto id=(gen<<24u)|437u;
+        Check(ActiveBodyId(437,id,0x8600ca,true)==id,"the dispatch body includes all eight generation bits");
+        Check(ActiveBodyId(438,id,0x8600ca,true)==kNoBodyId && ActiveBodyId(437,id,0x8600ca,false)==kNoBodyId &&
+              ActiveBodyId(437,id,0,true)==kNoBodyId,"wrong slot, pending and freed bodies cannot dispatch");
+    }
     namespace up=crew::streamworld::update;
     constexpr BlockKey key{-1,-1};
     auto cover=std::make_shared<surface::Surface>();

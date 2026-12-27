@@ -466,6 +466,13 @@ inline bool InWindow(const Window& w,const BlockKey& k) noexcept {
     const double x0=BlockOriginX(k)-w.origin.x,z0=BlockOriginZ(k)-w.origin.z,in=w.half-w.margin;
     return x0>=-in && x0+kBlock<=in && z0>=-in && z0+kBlock<=in;
 }
+// hknpWorld's array is indexed by 24 low bits. Its body lookup (slot
+// 13, 0xDAC200) compares the full ID including the generation at +0x50.
+// The added check at 0xDAC150 additionally tests +0x88.
+constexpr std::uint32_t kNoBodyId=0xFFFFFFFFu;
+constexpr std::uint32_t ActiveBodyId(std::uint32_t index,std::uint32_t id,std::uint32_t flags,bool added) noexcept {
+    return index<0xFFFFFFu && (id&0xFFFFFFu)==index && (flags&3u) && added ? id : kNoBodyId;
+}
 // ---------------------------------------------------------------------------------------------------- the block ring
 enum Priority : int { kFooting=-1,kPlayer=0,kLive=1,kShell=2,kCamera=3 };
 struct Focus { double x=0,z=0,radius=0; int priority=kPlayer; };

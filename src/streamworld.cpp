@@ -3053,18 +3053,33 @@ void RearHitStep() noexcept {
     // need not hit any part, and its stock scale function (0x4704B0)
     // requires the individual bodies. Select a live body near a retained
     // enemy's lock point, then let EDF collect its actual sub-hits.
-    unsigned owned=0,eligible=0;
-    const auto count=HavokBodyCount();
+    unsigned present=0,nearby=0,linked=0,owned=0,eligible=0,tagged=0;
+    const auto* const world=Holder();
+    if(!world)return;
+    const auto count=At<std::uint32_t>(world,kBodyCount);
+    if(count>kMostBodies)return;
     float best=INFINITY;
     WeakRef target;
     HavokBody chosen{};
     double distance=0.;
-    for(std::uint32_t id=0;id<count;++id) {
+    for(std::uint32_t slot=0;slot<count;++slot) {
+        const auto* hk=HkBody(world,slot);
+        if(!hk)continue;
         HavokBody body{};
-        if(!HavokBodyAt(id,&body) || !std::isfinite(body.at[0]+body.at[1]+body.at[2]) ||
+        body.id=sw::ActiveBodyId(slot,At<std::uint32_t>(hk,kBodyId),At<std::uint32_t>(hk,kBodyFlags),hk[0x88]!=0);
+        if(body.id==sw::kNoBodyId)continue;
+        ++present;
+        std::memcpy(body.at,hk+kBodyPos,sizeof body.at);
+        body.filter=At<std::uint32_t>(hk,0x8C);
+        if(!std::isfinite(body.at[0]+body.at[1]+body.at[2]) ||
            std::abs(body.at[1])>=HavokTop() || std::abs(body.at[0]+origin.x-probe.fromX)>12000. ||
            std::abs(body.at[2]+origin.z-probe.fromZ)>12000.)continue;
-        const auto it=probe.rear.find(RearBodyOwner(id));
+        ++nearby;
+        tagged+=body.id!=slot;
+        const auto* owner=RearBodyOwner(body.id);
+        if(!owner)continue;
+        ++linked;
+        const auto it=probe.rear.find(owner);
         if(it==probe.rear.end() || !it->second.original || !objref::ExistsHeld(it->second.object))continue;
         ++owned;
         const auto* o=it->second.object.Obj();
@@ -3079,12 +3094,13 @@ void RearHitStep() noexcept {
         const float d=std::hypot(aim[0]-body.at[0],aim[1]-body.at[1],aim[2]-body.at[2]);
         if(!(d<100.f))continue;
         const float score=d+((At<std::uint32_t>(o,0x380)&0x801u) ? 1000.f : 0.f);
-        if(score<best && HavokBodyAdded(id)) {
+        if(score<best && HavokBodyAdded(body.id)) {
             target=it->second.object;chosen=body;distance=apart;best=score;
         }
     }
     if(!objref::Alive(target)) {
-        if(!probe.noHitSaid)Log("SWBACK no contact registered=%zu bodies=%u owned=%u eligible=%u",probe.rear.size(),count,owned,eligible);
+        if(!probe.noHitSaid)Log("SWBACK no contact registered=%zu bodies=%u added=%u nearby=%u tagged=%u linked=%u owned=%u eligible=%u",
+            probe.rear.size(),count,present,nearby,tagged,linked,owned,eligible);
         probe.noHitSaid=true;
         return;
     }
@@ -3106,8 +3122,9 @@ void RearHitStep() noexcept {
     const bool same=objref::Alive(target);
     const float after=same ? At<float>(o,kHp) : 0.f;
     Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d body=%u target=%s sgo=%s multiplier=%.4f flags=0x%X layer=%u "
-        "bodies=%u owned=%u eligible=%u contact=%d score=%.3f",distance,hp,after,same ? 1 : 0,chosen.id,cls,sgo,
-        scale,flags,chosen.filter&31u,count,owned,eligible,any ? 1 : 0,best);
+        "bodies=%u added=%u nearby=%u tagged=%u linked=%u owned=%u eligible=%u contact=%d score=%.3f",
+        distance,hp,after,same ? 1 : 0,chosen.id,cls,sgo,scale,flags,chosen.filter&31u,
+        count,present,nearby,tagged,linked,owned,eligible,any ? 1 : 0,best);
 }
 void WinStep() {
     auto* const h=PlayerHuman();
