@@ -222,6 +222,18 @@ struct Slot {
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12DescriptorHeap> resources,samplers;
     UINT64 complete=0;
+    // Populated only for a frozen batch layout. Its live source buffers
+    // are still snapped and transferred every time it is submitted.
+    Work recorded{};
+    ID3D12Resource* pinned=nullptr;
+    bool Matches(const Work& work,ID3D12Resource* target) const noexcept {
+        if(!list || !pinned || pinned!=target || recorded.count!=work.count ||
+           recorded.indices!=work.indices || recorded.rows!=work.rows)return false;
+        for(UINT i=0;i<work.count;++i) {
+            if(recorded.items[i]!=work.items[i] || recorded.pipelines[i]!=work.pipelines[i])return false;
+        }
+        return true;
+    }
 };
 
 struct Scope {
@@ -1060,14 +1072,27 @@ struct Renderer::State {
         if(!work.count || work.count>kMaxMeshes || !work.rows || verify!=verification)return false;
         if(done->GetCompletedValue()==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) ||
            FAILED(graphics->GetDeviceRemovedReason()))return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain device");
-        auto& slot=slots[serial%kSlots];
-        if(done->GetCompletedValue()<slot.complete || !Capacity(work.rows)) {
-            stats.reason="terrain in flight";return false;
+        const auto completed=done->GetCompletedValue();
+        if(!Capacity(work.rows)){stats.reason="terrain resizing";return false;}
+        Slot* available=nullptr;
+        for(auto& candidate:slots)if(candidate.complete<=completed) {
+            if(batch && !verify && candidate.Matches(work,geometry.Get())) {
+                available=&candidate;
+                stats.reusedCommands=true;
+                break;
+            }
+            if(!available)available=&candidate;
         }
+        if(!available){stats.reason="terrain in flight";return false;}
+        auto& slot=*available;
         if(verify && (!TraceSpace(work.rows*kPitch) || !QueryResources()))return false;
         if(batch)captureDepth=false;
-        for(UINT i=0;i<work.count;++i)if(!Descriptors(slot,*work.items[i],i))return false;
-        if(!Record(slot,work,verify))return false;
+        if(!stats.reusedCommands) {
+            slot.pinned=nullptr;
+            for(UINT i=0;i<work.count;++i)if(!Descriptors(slot,*work.items[i],i))return false;
+            if(!Record(slot,work,verify))return false;
+            if(batch && !verify){slot.recorded=work;slot.pinned=geometry.Get();}
+        }
         Scope restore(context.Get(),isolated.Get());
         // The batch proof already saved all initial surfaces before
         // the engine issued the first reference draw.

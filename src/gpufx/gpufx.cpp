@@ -1,6 +1,7 @@
 #include "gpufx.h"
 #include "gpufx_post12.h"
 #include "gpufx_field12_game.h"
+#include "gpufx_field_color12_batch.h"
 #include "../wind_runtime.h"
 #include "../map_wind_runtime.h"
 #include "atmosphere.h"
@@ -3111,6 +3112,7 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void Reset() noexcept {
+    fieldcolor::RequestReset();
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
@@ -3176,6 +3178,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        fieldcolor::RequestReset();
         worldContext=context;
         renderer.Reset();
         ResetNativePost12();
@@ -3192,6 +3195,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);
     const continuous::ViewKey key{context,view,area.TopLeftX,area.TopLeftY,area.Width,area.Height};
+    if(inWorld && n==1)SelectNativeField12View(key);
     BeginContinuousLaserView(key,inWorld && n==1 && optEnabled.load(std::memory_order_relaxed));
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
     observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;

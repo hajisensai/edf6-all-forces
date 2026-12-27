@@ -28,10 +28,12 @@ public:
     bool Active() const noexcept;
     bool Approved() const noexcept;
     bool Stopped() const noexcept;
+    bool Retire() noexcept;
     const BatchStats& Report() const noexcept;
 };
 
 bool InstallBatch() noexcept;
+void RequestReset() noexcept;
 void BeginView() noexcept;
 bool TakeDraw(ID3D11DeviceContext* dc,UINT indices,const unsigned char* owner) noexcept;
 }

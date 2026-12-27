@@ -5,6 +5,7 @@
 #include "gpufx_field_color12_native.h"
 #include "gpufx_field_color12_batch.h"
 #include "gpufx_field_color12_targets.h"
+#include "../continuous_laser_logic.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -23,7 +24,8 @@ constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
 bool enabled[2]{},observe=false,queueOnly=false;
 bool modelQueue=false,grassQueue=false;
-bool requestedMultiple=false;
+bool requestedMultiple=false,preferDense=false;
+field12::SpanHistory<continuous::ViewKey> history;
 struct Counts {
     unsigned calls[4]{},triangles[4]{};
     unsigned vbMismatch=0,ibMismatch=0,owners=0;
@@ -172,8 +174,10 @@ struct Capture {
     // Sample full view boundaries rather than assuming that an Umbra
     // chunk is a frame. Count owners separately from meshes/indices.
     struct Reach {
-        unsigned blocks=0,active=0,first=0,best=0,bestAt=0,all=0,selected=0,available=0;
+        unsigned blocks=0,active=0,first=0,best=0,bestAt=0,all=0,selected=0,available=0,picked=0;
     } reach;
+    field12::SpanPreference* preference=nullptr;
+    std::uint64_t plannedViews=0,passedBlocks=0,missedViews=0;
     // Preserve the order of eligible spans for offline selection tests.
     // The actual pass continues to draw every block in place.
     static constexpr unsigned kSpanSamples=80;
@@ -181,7 +185,12 @@ struct Capture {
     unsigned views=0;
     bool sample=false;
     void NextView() noexcept {
-        if(!reach.blocks)return;
+        auto* previous=preference;
+        preference=nullptr;
+        if(!reach.blocks) {
+            if(previous)previous->Observe(0,0);
+            return;
+        }
         if(sample && reach.active) {
             // At most 65536 entries per block, hence <= 5 digits per count.
             char order[6*kSpanSamples+1]{};
@@ -191,8 +200,16 @@ struct Capture {
                 out=std::to_chars(out,out+5,spans[i]).ptr;
             }
             Log("FIELD12 reach pass=%d view=%u blocks=%u active=%u owners=%u first=%u best=%u at=%u "
-                "onePerBlock=%u selected=%u order=%s",pass,views,reach.blocks,reach.active,reach.available,
-                reach.first,reach.best,reach.bestAt,reach.all,reach.selected,order);
+                "onePerBlock=%u selected=%u order=%s target=%u deadline=%u picked=%u",pass,views,
+                reach.blocks,reach.active,reach.available,reach.first,reach.best,reach.bestAt,reach.all,
+                reach.selected,order,previous ? previous->target : 1u,previous ? previous->deadline : 1u,reach.picked);
+        }
+        if(previous) {
+            // A camera cut may end the view before the expected ordinal.
+            // With no handoff all blocks ran normally, so this is also
+            // a complete observation. Adapt immediately on that view.
+            if(reach.active){++plannedViews;missedViews+=reach.picked==0;}
+            if(sample || !reach.picked)previous->Observe(reach.active,reach.best);
         }
         ++views;
         sample=(observe || requestedMultiple) && (views<4 || views%127==0);
@@ -223,15 +240,22 @@ struct Capture {
             return kind;
         });
         if(!chosen.terrain)return;
-        if(sample) {
-            if(reach.active<kSpanSamples)spans[reach.active]=unsigned(chosen.terrain);
+        if(sample || preference) {
+            if(sample && reach.active<kSpanSamples)spans[reach.active]=unsigned(chosen.terrain);
             ++reach.active;
             if(!reach.first)reach.first=unsigned(chosen.terrain);
             if(chosen.terrain>reach.best){reach.best=unsigned(chosen.terrain);reach.bestAt=reach.blocks;}
             reach.all+=unsigned(chosen.terrain);
         }
         if(!eligible)return;
+        if(preference && !preference->Accept(reach.active,unsigned(chosen.terrain))) {
+            // first=end=0 keeps every original callback, even for a
+            // candidate whose material or depth test we have not seen.
+            ++passedBlocks;
+            return;
+        }
         try {direct.reserve(chosen.terrain);}catch(...){return;}
+        reach.picked=reach.active;
         first=chosen.first;end=chosen.end;runs=unsigned(chosen.runs);queued=models=grass=0;
     }
     const char* Add(ID3D11DeviceContext* c,UINT n,Byte* self) noexcept {
@@ -331,7 +355,8 @@ struct Capture {
                 "objects=%zu draws=%u indices=%u bytes=%u status=%s hr=%08lX slice=%u runs=%u queued=%u totalRuns=%llu "
                 "directDepth=%d totalDirect=%llu models=%u grass=%u seenDraws=%llu seenIndices=%llu "
                 "extraAttempts=0 extraSubmitted=0 busyChecks=0 pairedDepth=%d totalPaired=%llu "
-                "depthCopies=%u depthBytes=%llu totalDepthBytes=%llu reusedLists=%llu",
+                "depthCopies=%u depthBytes=%llu totalDepthBytes=%llu reusedLists=%llu "
+                "plannedViews=%llu passedBlocks=%llu missedViews=%llu",
                 pass==3 ? "shadow" : "native",attempts,submitted,failed,
                 static_cast<unsigned long long>(totalDraws),static_cast<unsigned long long>(totalIndices),
                 direct.size(),stats.issued,stats.indices,stats.bytes,ok ? "active" : why,stats.error,stats.slice,
@@ -340,7 +365,8 @@ struct Capture {
                 static_cast<unsigned long long>(seenDraws),static_cast<unsigned long long>(seenIndices),
                 stats.pairedDepth,static_cast<unsigned long long>(totalPaired),stats.depthCopies,
                 static_cast<unsigned long long>(stats.depthBytes),static_cast<unsigned long long>(totalDepthBytes),
-                static_cast<unsigned long long>(reusedLists));
+                static_cast<unsigned long long>(reusedLists),static_cast<unsigned long long>(plannedViews),
+                static_cast<unsigned long long>(passedBlocks),static_cast<unsigned long long>(missedViews));
         }
         Clear();usedView[pass==3]=true;
     }
@@ -611,6 +637,12 @@ void BeginNativeField12View() noexcept {
     if(enabled[0])captures[0].NextView();
     if(enabled[1])captures[1].NextView();
 }
+void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
+    if(!preferDense)return;
+    auto& main=captures[0];
+    main.preference=history.ForView(key);
+    if(main.preference && !main.preference->observed)main.sample=true;
+}
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
@@ -667,11 +699,12 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         Log("FIELDCOLOR12 resources=%d batches=%d requested=%d",bindings,batches,colour);
     }
     requestedMultiple=multi;
+    preferDense=enabled[0] && multi && !legacy && !trackDepth;
     if(shaders)mesh12::Install(observe,enabled[0],enabled[1]);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
-        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private",
-        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi);
-    if(multi)Log("FIELD12 multi unavailable: keep host depth on DX11, allow one private transfer per view");
+        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d",
+        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,preferDense);
+    if(multi)Log("FIELD12 multi: keep host depth on DX11, choose at most one private main batch per view, dense=%d",preferDense);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
 }

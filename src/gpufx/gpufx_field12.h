@@ -18,6 +18,39 @@ enum class Submission { terrain,queued,barrier };
 struct Range {
     std::size_t first=0,end=0,terrain=0,runs=0;
 };
+// Choose one contiguous depth run without looking past this block.
+// Later short blocks keep their original DX11 dispatch. Train only from
+// a complete view, never from a prefix ending at a successful handoff.
+struct SpanPreference {
+    unsigned target=1,deadline=1;
+    bool observed=false;
+    void Observe(unsigned active,unsigned peak) noexcept {
+        observed=true;
+        if(active<2 || peak<2){target=deadline=1;return;}
+        target=peak-peak/4; // accept at least three quarters of the last peak
+        deadline=active;
+    }
+    bool Accept(unsigned ordinal,unsigned count) const noexcept {
+        return ordinal && count && (count>=target || ordinal>=deadline);
+    }
+};
+// The context, camera and viewport rectangle all participate in the
+// identity. These hints own no camera or GPU resource and are never
+// dereferenced. Eviction simply returns the view to its first batch.
+template<class View>
+struct SpanHistory {
+    struct Entry {View key{};SpanPreference choice{};};
+    static constexpr unsigned kHistory=16;
+    Entry entries[kHistory]{};
+    unsigned next=0;
+    SpanPreference* ForView(const View& key) noexcept {
+        if(!key.context || !key.camera || !(key.w>0.f && key.h>0.f))return nullptr;
+        for(auto& entry:entries)if(entry.key.SameView(key))return &entry.choice;
+        auto& fresh=entries[next++%kHistory];
+        fresh=Entry{key,{}};
+        return &fresh.choice;
+    }
+};
 // Count actual terrain objects, not the span of the list. A native
 // queue append never draws until the commander's batch flush. Every
 // other direct callback is a hard ordering boundary.

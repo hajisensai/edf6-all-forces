@@ -494,11 +494,15 @@ struct Fixture {
         if(!hardware)return !sequence->Open(dc.Get(),this,3) && sequence->Stopped();
         auto pass=[&](UINT testCase,bool batch,Bytes& output) {
             Bind(testCase ? 1.f : 0.f);
-            if(batch && !sequence->Open(dc.Get(),this,3))return false;
+            if(batch && (!sequence->Open(dc.Get(),this,3) || sequence->Retire()))return false;
             const UINT end=testCase==5 ? 1u : 3u;
             for(UINT i=0;i<end;++i) {
                 const float off=float(i)*.15f-.2f+float(testCase)*.005f;
                 const float t[]={1,0,0,off, 0,1,0,0, 0,0,1,-float(i)*.02f, 0,0,0,1};
+                const float dy=.008f*float(i+testCase);
+                const Vertex moving[]={{-.85f,-.70f,.12f,0,1,0},{.7f,-.7f,.68f,0,1,0},
+                                       {-.85f,.8f-dy,.22f,0,1,0},{.7f,.8f,.78f,0,1,0}};
+                dc->UpdateSubresource(vb.Get(),0,nullptr,moving,0,0);
                 dc->UpdateSubresource(world.Get(),0,nullptr,t,0,0);
                 const bool alternate=i==1 && testCase!=4;
                 dc->PSSetShader(alternate ? alt.Get() : ps.Get(),nullptr,0);
@@ -513,21 +517,25 @@ struct Fixture {
             if(!pass(testCase,false,expected) || !pass(testCase,true,actual))return false;
             const auto& r=sequence->Report();
             std::printf("batch case=%u proof=%d approved=%d active=%d held=%u restored=%u declared=%u actual=%u "
-                        "published=%d read=%llu samples=%llu/%llu/%llu mask=%X/%X/%X alias=%02X/%02X reason=%s equal=%d\n",
+                        "published=%d read=%llu samples=%llu/%llu/%llu mask=%X/%X/%X alias=%02X/%02X reason=%s equal=%d reused=%d\n",
                         testCase,r.proof,r.approved,r.complete,r.held,r.replayed,r.expected,r.recorded,r.submitted,
                         r.gpu.compared,r.gpu.liveSamples,r.gpu.privateSamples,r.gpu.samples,r.gpu.differentMask,
                         r.gpu.privateMask,r.gpu.replayMask,r.gpu.sharedTargets,r.gpu.sharedTextures,
-                        r.reason ? r.reason : "ok",expected==actual);
+                        r.reason ? r.reason : "ok",expected==actual,r.gpu.reusedCommands);
             if(actual!=expected)return false;
             if(testCase==0)return !r.approved && !r.submitted && !r.held;
             if(testCase==1)return r.approved && !r.submitted && !r.held && r.gpu.compared==expected.size() &&
                                   r.gpu.samples && !r.gpu.Invalid() && r.programs==3;
             if(testCase==4 || testCase==5)return r.replayed==1 && !r.submitted && sequence->Stopped();
             return r.approved && r.complete && r.submitted && r.held==3 && !r.replayed &&
+                   r.gpu.reusedCommands==(testCase!=2) &&
                    !r.gpu.compared && r.gpu.sharedTargets==127 && r.gpu.sharedTextures==3 && r.gpu.depthCopies==2;
         };
-        if(kW==3840)return cycle(1) && cycle(2) && cycle(5);
-        if(!cycle(0) || !cycle(1) || !cycle(2) || !cycle(3) || !cycle(4))return false;
+        if(kW==3840)return cycle(1) && cycle(2) && cycle(3) && cycle(5) && first.Retire() && !first.Approved();
+        if(!cycle(0) || !cycle(1) || !cycle(2) || !cycle(3))return false;
+        dc->OMSetRenderTargets(0,nullptr,nullptr);
+        if(sequence->Open(dc.Get(),this,3) || !sequence->Approved())return false;
+        if(!cycle(4) || !first.Retire() || first.Approved())return false;
         sequence=&aborted;
         return cycle(1) && cycle(5);
     }

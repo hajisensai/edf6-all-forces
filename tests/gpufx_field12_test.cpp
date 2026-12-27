@@ -1,6 +1,7 @@
 // Optional binary stdin is the unmodified terrain ZPass shader pair from
 // the user's install. The default CI test needs neither the game nor a GPU.
 #include "gpufx/gpufx_field12.h"
+#include "continuous_laser_logic.h"
 #include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_shared12.h"
 #include <algorithm>
@@ -294,6 +295,39 @@ int main(int argc,char** argv) {
     const auto blocked=select("FFXFFFQQ");
     if(blocked.first!=3 || blocked.end!=6 || blocked.terrain!=3 || blocked.runs!=1)return 1;
     if(select("QQQQXQ").terrain || select("FQQQQQFXFFF").first!=8)return 1;
+    SpanPreference choice;
+    if(!choice.Accept(1,1) || choice.Accept(0,1) || choice.Accept(1,0))return 1;
+    choice.Observe(19,12);
+    if(choice.target!=9 || choice.Accept(1,8) || !choice.Accept(2,9) || !choice.Accept(19,1))return 1;
+    const unsigned spans[]={1,2,1,2,1,2,2,6,3,4,1,2,1,1,1,4,15,2,12};
+    auto accepted=[&]() {
+        unsigned ordinal=0;
+        for(auto n:spans)if(choice.Accept(++ordinal,n))return ordinal;
+        return 0u;
+    };
+    if(accepted()!=17)return 1;
+    choice.Observe(38,64);
+    if(accepted())return 1; // a shorter view stays entirely on the original path
+    choice.Observe(19,15);
+    if(choice.target!=12 || accepted()!=17)return 1;
+    choice.Observe(1,64);
+    if(!choice.Accept(1,1))return 1;
+    choice.Observe(0,0);
+    if(!choice.Accept(1,1) || choice.Accept(1,0) || choice.Accept(2,0))return 1;
+    using crew::continuous::ViewKey;
+    SpanHistory<ViewKey> history;
+    int objects[24]{};
+    const ViewKey left{objects,objects+1,0,0,1920,2160},right{objects,objects+1,1920,0,1920,2160};
+    const ViewKey player{objects,objects+2,0,0,1920,2160},other{objects+3,objects+1,0,0,1920,2160};
+    if(history.ForView({}) || history.ForView({objects,objects+1,0,0,0,0}))return 1;
+    auto* a=history.ForView(left);auto* b=history.ForView(right);
+    if(!a || !b || a==b || a->observed || b->observed)return 1;
+    a->Observe(20,16);
+    b->Observe(8,8);
+    if(history.ForView(left)!=a || history.ForView(right)!=b || a->Accept(2,6) || !b->Accept(2,6))return 1;
+    if(history.ForView(player)->observed || history.ForView(other)->observed)return 1;
+    for(unsigned i=4;i<24;++i)history.ForView({objects,objects+i,0,0,1920,2160})->Observe(5,9);
+    if(history.ForView(left)->observed)return 1;
     Draw transform{};
     const float world[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     transform.Transform(world);

@@ -12,7 +12,7 @@ namespace {
 using Byte=unsigned char;
 constexpr unsigned kField=0x10EE90,kRestore=0x10F916,kSystem=0x112D0F0;
 using RestoreFn=void(*)(void*,Byte*,unsigned);
-std::atomic<bool> ready{false};
+std::atomic<bool> ready{false},pendingReset{false};
 
 // One complete contiguous leaf, never crossing a thermal override,
 // a commander's pass end, a material restore or a viewport boundary.
@@ -21,14 +21,15 @@ struct Runner {
     const Byte* object=nullptr;
     const Byte* candidate=nullptr;
     ID3D11DeviceContext* context=nullptr;
-    ULONGLONG first=0,nextTrial=0;
+    ULONGLONG first=0,nextTrial=0,lastUse=0;
     unsigned attempts=0,groups=0,original=0;
     const Byte* tried[6]{};
-    UINT64 submitted=0,indices=0,packed=0;
-    bool spent=false,halted=false;
+    UINT64 submitted=0,indices=0,packed=0,reused=0;
+    bool spent=false,halted=false,firstCommit=true;
     void End(bool abort) noexcept {
         if(!object)return;
         batch.Finish(abort);
+        lastUse=GetTickCount64();
         const auto& r=batch.Report();
         const auto& s=r.gpu;
         if(r.proof) {
@@ -46,19 +47,23 @@ struct Runner {
                 r.approved ? 1 : 0,r.reason ? r.reason : "complete",s.status);
         } else {
             if(r.complete && r.submitted) {
-                ++groups;submitted+=r.held;indices+=s.indices;packed+=s.transferBytes;
+                ++groups;submitted+=r.held;indices+=s.indices;packed+=s.transferBytes;reused+=s.reusedCommands;
             }
             original+=r.replayed;
-            if(groups==1 || !(groups%300) || !r.complete) {
+            if(firstCommit || !(groups%300) || !r.complete) {
+                firstCommit=false;
                 Log("FIELDCOLOR12 batchSubmit groups=%u draws=%llu indices=%llu packed=%llu group=%u/%u "
                     "shaderMask=%u replayed=%u input=%02X output=%02X depthCopies=%u committed=%d "
-                    "status=%s hr=%08lX",groups,submitted,indices,packed,r.held,r.expected,r.programs,original,
+                    "status=%s hr=%08lX reusedLists=%llu readback=%llu",groups,submitted,indices,packed,r.held,r.expected,r.programs,original,
                     s.sharedTextures,s.sharedTargets,s.depthCopies,r.submitted ? 1 : 0,
-                    r.reason ? r.reason : "active",s.status);
+                    r.reason ? r.reason : "active",s.status,reused,s.compared);
             }
         }
         object=nullptr;context=nullptr;
-        if(batch.Stopped())halted=true;
+        if(batch.Stopped()) {
+            halted=true;
+            pendingReset.store(true,std::memory_order_release);
+        }
     }
 };
 Runner run;
@@ -103,9 +108,23 @@ bool InstallBatch() noexcept {
     ready.store(true,std::memory_order_release);
     return true;
 }
+void RequestReset() noexcept {pendingReset.store(true,std::memory_order_release);}
 void BeginView() noexcept {
     if(!ready.load(std::memory_order_acquire))return;
     if(run.object)run.End(true);
+    if(pendingReset.exchange(false,std::memory_order_acq_rel) ||
+       (run.lastUse && GetTickCount64()-run.lastUse>5000)) {
+        if(!run.batch.Retire()) {
+            pendingReset.store(true,std::memory_order_release);
+            run.spent=true;
+            return;
+        }
+        run.first=run.nextTrial=run.lastUse=0;
+        run.attempts=0;run.firstCommit=true;
+        run.candidate=nullptr;
+        for(auto& item:run.tried)item=nullptr;
+        // A hard rejection remains latched for this process.
+    }
     run.spent=false;
 }
 bool TakeDraw(ID3D11DeviceContext* c,UINT n,const Byte* owner) noexcept {
@@ -133,6 +152,7 @@ bool TakeDraw(ID3D11DeviceContext* c,UINT n,const Byte* owner) noexcept {
         if(!run.batch.Open(c,owner,length)) {
             if(run.batch.Stopped()) {
                 run.halted=true;
+                RequestReset();
                 Log("FIELDCOLOR12 batch refused: unsupported device");
             }
             return false;

@@ -193,7 +193,7 @@ struct Batch::Impl {
         reference.reset();prior.Reset();
         // A signalled publication may still be in flight. Its state
         // remains pinned, and the stopped path never repeats its draws.
-        if(!work.submitted)engine.reset();
+        if(!work.submitted && !approved)engine.reset();
         open=false;
         return false;
     }
@@ -361,6 +361,14 @@ bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes) noexcept
         state_->owner=owner;state_->dc=dc;
     } else if(owner!=state_->owner || state_->dc!=dc || meshes!=state_->validated)return false;
     auto& b=*state_;
+    if(b.approved) {
+        // A second viewport may draw the same object with a different
+        // G-buffer. Do not use or invalidate the first view's proof.
+        ComPtr<ID3D11RenderTargetView> color;
+        ComPtr<ID3D11DepthStencilView> depth;
+        dc->OMGetRenderTargets(1,&color,&depth);
+        if(color.Get()!=b.packets[0].targets[0].Get() || depth.Get()!=b.packets[0].dsv.Get())return false;
+    }
     const auto vendor=b.result.adapter,chip=b.result.device;
     b.result={};b.work={};b.result.adapter=vendor;b.result.device=chip;
     b.result.expected=meshes;b.result.proof=!b.approved;b.open=true;
@@ -375,6 +383,17 @@ void Batch::Finish(bool abort) noexcept {
     if(!Active())return;
     try {state_->Finish(abort);}
     catch(...){state_->Fail("field submission exception",true);}
+}
+bool Batch::Retire() noexcept {
+    if(Active())return false;
+    if(state_ && state_->engine) {
+        auto& e=*state_->engine;
+        // Never wait on a fence in a reset or a view-begin callback.
+        if(e.serial && e.done->GetCompletedValue()<e.serial)return false;
+        if(state_->work.submitted && e.fault && SUCCEEDED(e.device->GetDeviceRemovedReason()))return false;
+    }
+    state_.reset();
+    return true;
 }
 bool Batch::Active() const noexcept {return state_ && state_->open;}
 bool Batch::Approved() const noexcept {return state_ && state_->approved && !state_->stopped;}

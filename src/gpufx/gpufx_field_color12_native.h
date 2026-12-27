@@ -13,7 +13,7 @@ struct Stats {
     UINT privateMask=0,replayMask=0,inputs=0;
     UINT64 privateBytes=0,replayBytes=0,privateSamples=0,liveSamples=0;
     UINT64 sharedSamples=0;
-    bool original=false;
+    bool original=false,reusedCommands=false;
     bool Invalid() const noexcept {
         return differentMask || privateMask || replayMask || inputs ||
                (compared && (privateSamples!=liveSamples || samples!=liveSamples));
