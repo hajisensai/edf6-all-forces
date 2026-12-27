@@ -109,6 +109,16 @@ void Trace(uint3 id:SV_DispatchThreadID) {
             float2 disc=float2(s&1 ? 1:-1,s&2 ? 1:-1)*.0065;
             shade+=Blocked(origin,normalize(Sun.xyz+disc.x*tangent+disc.y*bitangent),650) ? .25 : 0;
         }
+        // Refine penumbrae only. Preserve the four primary directions
+        // and add four interleaved samples on the same solar disk.
+        if(shade>0 && shade<1) {
+            float extra=0;
+            [unroll] for(int j=0;j<4;++j) {
+                float3 axis=(j&1) ? tangent : bitangent;
+                extra+=Blocked(origin,normalize(Sun.xyz+((j&2) ? .00919 : -.00919)*axis),650) ? .25 : 0;
+            }
+            shade=.5*(shade+extra);
+        }
         shade*=saturate(Sun.w)*smoothstep(0,.35,cosine)*.28;
     }
     float3 basis=normalize(cross(n,abs(n.z)<.9 ? float3(0,0,1) : float3(0,1,0)));
@@ -125,6 +135,20 @@ void Trace(uint3 id:SV_DispatchThreadID) {
             float weight=saturate(1-hit/48);
             shadow+=.052*weight;
             tint+=flux*weight;
+        }
+        // Resolve close occluders across the perpendicular pair, keeping
+        // the total energy independent of the number of rays.
+        if(depth<160) {
+            [unroll] for(int j=0;j<2;++j) {
+                float3 dir=normalize(n+.52*(j ? basis : -basis)+.92*(j ? other : -other));
+                float hit;
+                float3 flux=Radiance(origin,dir,48,hit);
+                float weight=saturate(1-hit/48);
+                shadow+=.052*weight;
+                tint+=flux*weight;
+            }
+            shadow*=.5;
+            tint*=.5;
         }
         tint*=.095*sqrt(saturate(Surface[at].rgb));
         // An area emitter at a blast's ground contact. Occlusion includes

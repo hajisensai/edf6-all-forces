@@ -138,10 +138,14 @@ int main(int argc,char** argv) {
         BuildBlock(ed,a,place.place.originY,b[0]);
         const double build=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t1).count();
         BuildBlock(ed,{a.x+1,a.z},place.place.originY,b[1]);BuildBlock(ed,{a.x,a.z+1},place.place.originY,b[2]);
+        // Compare the actual contact heights in quantisation steps.
+        // Adjacent Himalayan blocks need not have the same body datum.
+        const auto delta=[&](int i){return int(std::llround((b[i].heightShift-b[0].heightShift)/kHeightScale));};
+        const int east=delta(1),north=delta(2);
         int worst=0,clamped=0;
         for(int k=0;k<kSamples;++k) {
-            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(k)*kSamples+kCells]-b[1].q[static_cast<std::size_t>(k)*kSamples]));
-            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(kCells)*kSamples+k]-b[2].q[static_cast<std::size_t>(k)]));
+            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(k)*kSamples+kCells]-east-b[1].q[static_cast<std::size_t>(k)*kSamples]));
+            worst=std::max(worst,std::abs(b[0].q[static_cast<std::size_t>(kCells)*kSamples+k]-north-b[2].q[static_cast<std::size_t>(k)]));
         }
         double off=0;
         for(int j=0;j<kSamples;++j)for(int i=0;i<kSamples;++i) {

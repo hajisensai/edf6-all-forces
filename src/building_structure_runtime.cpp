@@ -1219,6 +1219,7 @@ void gpufx::worldgeo::Append(const float* eye,Mesh& out) noexcept {
     try {
         if(ready.load() && currentMap && BuildingModeInEffect())RayBuildings(Point(eye),out);
         AppendTerrain(Point(eye),out,(std::min)(out.size()+kGround,std::size_t(rays::kMaxExtra)));
+        AppendStreamTerrain(Point(eye),out);
     } catch(...) {
         // Preserve the caller's already completed close-range survey.
         out.resize(before);

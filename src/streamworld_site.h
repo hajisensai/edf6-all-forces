@@ -373,7 +373,7 @@ public:
     Coarse coarse;
     std::shared_ptr<const Earth> earth;
     double BlockLift(const BlockKey& key) const noexcept override {
-        if(!earth)return lift;
+        if(!earth || (std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
         const double h=At(BlockCentreX(key),BlockCentreZ(key));
         // Keep the original datum until the block approaches the top of
         // its 4 km storage range. Integer steps preserve the sample phase.

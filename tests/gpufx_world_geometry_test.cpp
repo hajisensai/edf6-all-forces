@@ -1,6 +1,7 @@
 // No game, files, DXR device or physics engine needed. The projection
 // consumes DSTR parts, independent draw/body bits and the current rigids.
 #include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_stream_ground.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "gpufx/gpufx_boundary.h"
 #include "map_wind_runtime.h"
@@ -252,6 +253,29 @@ void SplitViews() {
     CHECK(!w.ambient.windows[0].jets.size() && !w.ambient.grid);
     CHECK(!w.count && !w.nearField[0].geometry && !w.nearField[0].focus.human);
     localWeather.reset();
+}
+void StreamGround() {
+    namespace sw=crew::streamworld;
+    std::vector<std::uint16_t> samples(sw::kSamples*sw::kSamples,32000);
+    Mesh mesh;
+    const Vec3 eye{0,8,0};
+    GroundPatch(eye,mesh,samples.data(),1024,0,0);
+    CHECK(mesh.empty());
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z)
+        GroundPatch(eye,mesh,samples.data(),float(x*1024),float(z*1024),40.f);
+    CHECK(mesh.size()>16000 && mesh.size()+2048+kParts*kBoxTriangles+kGround<crew::gpufx::rays::kMaxExtra);
+    bool left=false,right=false,back=false,ahead=false,thin=false;
+    double area=0;
+    for(const auto& tri:mesh) {
+        const auto p=Point(tri.a),q=Point(tri.b),r=Point(tri.c);
+        const auto cross=Cross(q-p,r-p);
+        if(!(cross.y>0 && std::abs(p.y-40.f-sw::StoredLocal(32000))<.001)){CHECK(false);return;}
+        area+=.5*cross.y;
+        left|=p.x< -400;right|=p.x>400;back|=p.z< -400;ahead|=p.z>400;
+        thin|=p.x==4 && p.z==4;
+    }
+    CHECK(left && right && back && ahead && thin);
+    CHECK(area>540000 && area<548000);
 }
 void Ground() {
     Mesh out;
@@ -616,7 +640,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();StreamGround();Ground();IndexedModel();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

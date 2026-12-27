@@ -19,14 +19,15 @@ using buildingmotion::Finite;
 using buildingmotion::Dot;
 using buildingmotion::Cross;
 
-constexpr float kReach=380.f;     // the reflection ray reaches 400 m
-constexpr unsigned kCandidates=24,kParts=512,kGround=2048;
+constexpr float kReach=420.f;     // the reflection ray reaches 400 m
+constexpr unsigned kCandidates=64,kParts=768,kGround=2048;
 constexpr unsigned kBoxTriangles=12;
 
 // Preserve the near-field measurements already in the caller's mesh.
 // No native pointers retained, including on a partial collection.
 void Append(const float* eye,Mesh& out) noexcept;
 void AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit);
+void AppendStreamTerrain(Vec3 eye,Mesh& out);
 
 inline Vec3 Point(const float* p) noexcept {return {p[0],p[1],p[2]};}
 inline void Store(float* p,Vec3 v) noexcept {p[0]=v.x;p[1]=v.y;p[2]=v.z;}

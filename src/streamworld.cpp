@@ -26,6 +26,7 @@
 #include "wind_ground_stream.h"
 #include "streamworld_packs.h"
 #include "streamworld_logic.h"
+#include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
 #include "streamworld_manifest.h"
 #include "room_pack.h"
@@ -225,6 +226,7 @@ struct Block {
     unsigned char* body=nullptr;    // the game's Body
     std::uint32_t bodyId=0;
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
+    float rayLift=0;
     std::uint16_t* storage=nullptr;
     std::vector<Leaf> leaves;       // kLeaves once resolved (on the heap: up to 144 blocks of 64 leaves are no static table)
     bool live=false;                // shows `at` (else parked)
@@ -705,6 +707,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     std::memcpy(pose.t,pos,12);
     int found=0;
     unsigned char* shape=nullptr;
+    float rayLift=0;
     std::uint16_t* storage=nullptr;
     const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
     terraindig::hk::FindLeaves(At<const unsigned char*>(hk,kBodyShape),pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
@@ -819,6 +822,7 @@ bool Publish(int slot,Built& built) noexcept {
         if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);
         StreamWorldPropsBlockIn(build.key.x,build.key.z,origin.x,origin.y,origin.z);
     } else ++rebuiltCount;
+    b.rayLift=static_cast<float>(build.heightShift);
     b.live=true;b.at=build.key;
     liveHint[HintIndex(b.at)]=static_cast<unsigned char>(slot);
     return true;
@@ -3955,6 +3959,22 @@ void StreamWorldNetReset() noexcept {
     AcquireSRWLockExclusive(&lock);
     room.RoomReset();
     ReleaseSRWLockExclusive(&lock);
+}
+
+void gpufx::worldgeo::AppendStreamTerrain(Vec3 eye,Mesh& out) {
+    if(!livePhase.load(std::memory_order_acquire) || !TryAcquireSRWLockShared(&lock))return;
+    struct Unlock {~Unlock(){ReleaseSRWLockShared(&lock);}} release;
+    if(phase!=Phase::kLive)return;
+    out.reserve(rays::kMaxExtra);
+    for(int i=0;i<GroundSlots();++i) {
+        const Block& b=blocks[i];
+        if(!b.live || !b.storage)continue;
+        const auto x=sw::BlockOriginX(b.at),z=sw::BlockOriginZ(b.at);
+        if(std::abs(x-origin.x+512.-eye.x)>936. || std::abs(z-origin.z+512.-eye.z)>936.)continue;
+        if(PlacedAt(x+512.,z+512.) && landscape && !landscape->Data().streamedCore)continue;
+        if(!Readable(b.storage,sw::kSamples*sw::kSamples*sizeof(*b.storage)))continue;
+        GroundPatch(eye,out,b.storage,float(x-origin.x),float(z-origin.z),b.rayLift);
+    }
 }
 
 void StreamWorldAddFocus(double x,double z,double radius,int priority) noexcept {
