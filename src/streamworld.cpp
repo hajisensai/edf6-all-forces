@@ -30,7 +30,6 @@
 #include "streamworld_update.h"
 #include "streamworld_impact.h"
 #include "streamworld_spare.h"
-#include "map_spawn.h"
 #include "streamworld_round_walk.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "streamworld_site.h"
@@ -87,6 +86,7 @@
 #include "heap_trace.h"
 #include "world.h"
 #include <Windows.h>
+#include "map_spawn.h"
 #include "streamworld_earth_win.h"
 #include <malloc.h>
 #include <algorithm>
@@ -368,6 +368,7 @@ std::vector<Hold> holds;
 struct ReturningShot : sw::FarShell {
     WeakRef owner;
     std::int32_t team=-1,kind=0;
+    std::uint8_t useSourceSide=0,sourceSide=0;
     float impulse[4]{0,0,0,1},size=0,ratio=.5f,shield=1.f;
     bool real=false,native=false;
 };
@@ -1253,6 +1254,9 @@ bool TakeShell(unsigned char* bullet,const sw::Impact& im,float radius,float dam
             const auto* core=bullet+kBulletCore;
             const auto* gdi=core+0x730;
             shot.real=true;
+            // 0x547C30 takes the ownership side from +2 when +1 is
+            // present. Keep that launch-time choice for room impacts.
+            shot.useSourceSide=gdi[1];shot.sourceSide=gdi[2];
             shot.kind=At<std::int32_t>(gdi,0x20);
             shot.team=At<std::int32_t>(gdi,0x24);
             shot.owner=ObjRef{At<const void*>(gdi,0x10),At<const void*>(gdi,0x18)};
@@ -3081,7 +3085,7 @@ const void* RearBodyOwner(std::uint32_t id) noexcept {
     __try {return reinterpret_cast<Owner>(image+kRearOwner)(id);}
     __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
-bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept;
+std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept;
 void RearHitStep() noexcept {
     if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.req.engage || probe.run!=Run::kStraight ||
        InSession() || !OnlineHostOnly())return;
@@ -3160,14 +3164,14 @@ void RearHitStep() noexcept {
     // forced-damage or armour-bypass flags. Resolve it only once.
     probe.hitTried=true;
     BlastWaveNotBlastBegin();
-    const bool any=ResolveReturning(shot,origin);
+    const auto resultBits=ResolveReturning(shot,origin);
     BlastWaveNotBlastEnd();
     const bool same=objref::Alive(target);
     const float after=same ? At<float>(o,kHp) : 0.f;
     Log("SWBACK hit separation=%.1f before=%.4f after=%.4f same=%d body=%u target=%s sgo=%s multiplier=%.4f flags=0x%X layer=%u "
-        "bodies=%u added=%u nearby=%u tagged=%u linked=%u owned=%u eligible=%u contact=%d score=%.3f",
+        "bodies=%u added=%u nearby=%u tagged=%u linked=%u owned=%u eligible=%u result_bits=%u score=%.3f",
         distance,hp,after,same ? 1 : 0,chosen.id,cls,sgo,scale,flags,chosen.filter&31u,
-        count,present,nearby,tagged,linked,owned,eligible,any ? 1 : 0,best);
+        count,present,nearby,tagged,linked,owned,eligible,static_cast<unsigned>(resultBits),best);
 }
 void WinStep() {
     auto* const h=PlayerHuman();
@@ -4282,8 +4286,9 @@ namespace {
 // The same entry used by ammo_ballistics and EDF4.1's area hits. The
 // native collector owns live bodies and damage filters. OnArea then
 // schedules the crater exactly once, including the explosion model.
-bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
+std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
     alignas(16) unsigned char gdi[0x90]{};
+    gdi[1]=f.useSourceSide;gdi[2]=f.sourceSide;
     if(objref::ExistsHeld(f.owner)) {
         Put<const void*>(gdi,0x10,f.owner.ObjPtr());
         Put<const void*>(gdi,0x18,f.owner.Ctrl());
@@ -4297,15 +4302,17 @@ bool ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
     Put<float>(gdi,0x50,f.damage);Put<float>(gdi,0x54,f.size);
     Put<float>(gdi,0x58,static_cast<float>(f.radius));Put<std::uint16_t>(gdi,0x60,f.flags);
     Put<float>(gdi,0x64,f.ratio);Put<float>(gdi,0x68,f.shield);
-    bool any=false;
-    using Area=void*(__fastcall*)(void*,bool*,void*,void*);
-    __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&any,nullptr,nullptr); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return false;}
+    // 0x543920 ORs each target's GDI byte +3 into the output. It can
+    // remain zero on actual HP loss. Do not use it as an impact verdict.
+    std::uint8_t resultBits=0;
+    using Area=void*(__fastcall*)(void*,std::uint8_t*,void*,void*);
+    __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&resultBits,nullptr,nullptr); }
+    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return 0;}
     if(Cfg().debug && logs<kMostLogs) {
         ++logs;
-        Log("SWFAR native x=%.2f z=%.2f team=%d damage=%.2f hit=%d",f.x,f.z,f.team,static_cast<double>(f.damage),any ? 1 : 0);
+        Log("SWFAR native x=%.2f z=%.2f team=%d damage=%.2f result_bits=%u",f.x,f.z,f.team,static_cast<double>(f.damage),static_cast<unsigned>(resultBits));
     }
-    return any;
+    return resultBits;
 }
 }
 
