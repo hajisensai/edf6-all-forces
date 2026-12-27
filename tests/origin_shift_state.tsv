@@ -1231,3 +1231,6 @@ src/streamworld.cpp	Probe.RoundSync	x,z	world	飞行弹体在计划时和搬移�
 src/streamworld_shift.h	ShiftRound	damage,speed,x,z	frame	只在本次游戏线程调用中读取弹体局部位置，跨步保存前换算成绝对坐标。伤害与速度不随原点平移
 src/building_airflow.h	Enclosure	ax,az,x0,x1,z0,z1,bottom,top	world	密闭空间的局部水平轴与投影边界在固定任务坐标中建立，采样前扣减累计平移
 src/building_airflow_geometry.h	SurfaceProof.PlaneData	diagonal	local	仅在模型局部平面核对三角形边线的端点，编译后释放
+src/gpufx/gpufx_sim.h	SnapshotTransform	rows	frame	当前粒子批次在栈上复制本次世界变换，位置和朝向写入快照后即丢弃
+src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	mid,axes	frame	本次骨节选择使用的中心和半轴，离开 Bone 时释放，跨视口重新取自当前姿态
+src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根半轴的长度平方及到观察点的距离平方，无绝对位置，随本次骨节选择释放

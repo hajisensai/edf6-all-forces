@@ -418,8 +418,11 @@ int main(int argc,char** argv) {
     const std::string order=argv[4];
     Check(order=="crew-first" || order=="turret-first","order is crew-first or turret-first");
     Check(GetModuleHandleW(L"EDF.dll")==nullptr,"no EDF.dll in this process");
-    const std::filesystem::path dir=std::filesystem::u8path(argv[3]);
-    plugintest::FreshDir(dir);
+    const auto scratch=std::filesystem::u8path(argv[3]);
+    plugintest::FreshDir(scratch);
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires an absolute DLL path,
+    // including when a local test passes a relative scratch directory.
+    const auto dir=std::filesystem::absolute(scratch);
 
     Plugin crew{"EDF6VehicleCrew",aimlink::kCrewDll,kCrewExports,std::size(kCrewExports),"EDF6VehicleCrew "};
     Plugin turret{"EDF6AutoTurret",aimlink::kTurretDll,kTurretExports,std::size(kTurretExports),"EDF6AutoTurret "};

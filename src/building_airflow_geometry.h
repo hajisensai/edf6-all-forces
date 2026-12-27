@@ -214,11 +214,15 @@ class SurfaceProof {
         Rectangle box{};
         int normal=0;
         bool set=false;
-        void Add(Vec3 a,Vec3 b,Vec3 c,unsigned axis) {
-            const auto project=[&](Vec3 p) {
-                return std::pair<float,float>{axis==0 ? p.y : p.x,axis==2 ? p.y : p.z};
-            };
-            const auto p=project(a),q=project(b),r=project(c);
+        struct Polygon {const Face* face;int winding;};
+        std::vector<Polygon> input;
+        unsigned dimension=0;
+        std::pair<float,float> Project(Vec3 p) const noexcept {
+            return {dimension==0 ? p.y : p.x,dimension==2 ? p.y : p.z};
+        }
+        void Add(const Face& f,unsigned axis) {
+            dimension=axis;
+            const auto p=Project(f.a),q=Project(f.b),r=Project(f.c);
             const double area=(double(q.first)-p.first)*(double(r.second)-p.second)-
                               (double(q.second)-p.second)*(double(r.first)-p.first);
             if(!area)return;
@@ -226,9 +230,15 @@ class SurfaceProof {
             const int side=axis==1 ? -winding : winding;
             if(!set){box={p.first,p.second,p.first,p.second};normal=side;set=true;}
             if(normal!=side)normal=0;
-            const auto edge=[&](auto s,auto t) {
-                box.u0=(std::min)(box.u0,s.first);box.v0=(std::min)(box.v0,s.second);
-                box.u1=(std::max)(box.u1,s.first);box.v1=(std::max)(box.v1,s.second);
+            for(const auto& v:{p,q,r}) {
+                box.u0=(std::min)(box.u0,v.first);box.v0=(std::min)(box.v0,v.second);
+                box.u1=(std::max)(box.u1,v.first);box.v1=(std::max)(box.v1,v.second);
+            }
+            input.push_back({&f,winding});
+        }
+        void Trace() {
+            if(input.empty())return;
+            const auto edge=[&](auto s,auto t,int winding) {
                 if(s.second==t.second)return;
                 int sign=winding;
                 if(t<s){std::swap(s,t);sign=-sign;}
@@ -238,10 +248,17 @@ class SurfaceProof {
                     if(!(diagonal[key]+=sign))diagonal.erase(key);
                 }
             };
-            edge(p,q);edge(q,r);edge(r,p);
+            for(const auto& item:input) {
+                const auto p=Project(item.face->a),q=Project(item.face->b),r=Project(item.face->c);
+                edge(p,q,item.winding);edge(q,r,item.winding);edge(r,p,item.winding);
+            }
+            input.clear();
+            std::sort(edges.begin(),edges.end(),[](const Line& a,const Line& b){return a.at<b.at;});
         }
-        bool Complete(const Rectangle& target,std::vector<Rectangle>* gaps=nullptr) const {
-            if(!set || !diagonal.empty() || edges.empty() || !box.Covers(target))return false;
+        bool Complete(const Rectangle& target,std::vector<Rectangle>* gaps=nullptr) {
+            if(!set || !box.Covers(target))return false;
+            Trace();
+            if(!diagonal.empty() || edges.empty())return false;
             std::vector<float> cuts{target.v0,target.v1};
             for(const auto& e:edges)for(float y:{e.low,e.high})
                 if(target.v0<y && y<target.v1)cuts.push_back(y);
@@ -268,7 +285,7 @@ class SurfaceProof {
     };
     using Key=std::pair<unsigned,float>;
     std::map<Key,PlaneData> planes;
-    bool Rim(unsigned axis,float a,float b,const Rectangle& r) const {
+    bool Rim(unsigned axis,float a,float b,const Rectangle& r) {
         const float lo=(std::min)(a,b),hi=(std::max)(a,b);
         const unsigned first=axis==0 ? 1u : 0u,second=axis==2 ? 1u : 2u;
         const auto strip=[&](unsigned wall,unsigned other,float at,float bottom,float top) {
@@ -279,7 +296,7 @@ class SurfaceProof {
         return strip(first,second,r.u0,r.v0,r.v1) && strip(first,second,r.u1,r.v0,r.v1) &&
                strip(second,first,r.v0,r.u0,r.u1) && strip(second,first,r.v1,r.u0,r.u1);
     }
-    bool Closed(unsigned axis,float depth,const Rectangle& cut) const {
+    bool Closed(unsigned axis,float depth,const Rectangle& cut) {
         // A pane projected over a hole is insufficient. Require a real
         // sill, lintel and both jambs reaching the pane. An inset pane
         // within another frame recurses only on strictly smaller holes.
@@ -298,47 +315,49 @@ public:
     void Measure(const std::vector<Face>& faces,Profile& output) {
         for(const auto& f:faces) {
             const auto& a=f.a;const auto& b=f.b;const auto& c=f.c;
-            if(a.x==b.x && a.x==c.x)planes[{0,a.x}].Add(a,b,c,0);
-            else if(a.y==b.y && a.y==c.y)planes[{1,a.y}].Add(a,b,c,1);
-            else if(a.z==b.z && a.z==c.z)planes[{2,a.z}].Add(a,b,c,2);
+            if(a.x==b.x && a.x==c.x)planes[{0,a.x}].Add(f,0);
+            else if(a.y==b.y && a.y==c.y)planes[{1,a.y}].Add(f,1);
+            else if(a.z==b.z && a.z==c.z)planes[{2,a.z}].Add(f,2);
         }
-        for(auto& p:planes) {
-            auto& e=p.second.edges;
-            std::sort(e.begin(),e.end(),[](const Line& a,const Line& b){return a.at<b.at;});
-        }
-        struct Wall {Rectangle box;int normal;unsigned panes;};
-        std::map<float,Wall> alongX,alongZ;
-        for(const auto& item:planes) {
-            const auto& s=item.second;
+        const auto candidate=[](const PlaneData& p) {
+            return p.normal && p.box.u1-p.box.u0>=.9f && p.box.v1-p.box.v0>=.9f;
+        };
+        for(auto& item:planes) {
             const auto axis=item.first.first;const auto h=item.first.second;
-            if(!s.normal || s.box.u1-s.box.u0<.9f || s.box.v1-s.box.v0<.9f)continue;
+            auto& a=item.second;
+            if(!candidate(a))continue;
             if(axis==1) {
-                if(s.Complete(s.box))output.slabs.push_back({s.box,h,s.normal>0});
+                if(a.Complete(a.box))output.slabs.push_back({a.box,h,a.normal>0});
                 continue;
             }
-            std::vector<Rectangle> gaps;
-            if(!s.Complete(s.box,&gaps) || !std::all_of(gaps.begin(),gaps.end(),
-                [&](const Rectangle& r){return Closed(axis,h,r);}))continue;
-            (axis==0 ? alongX : alongZ).emplace(h,Wall{s.box,s.normal,static_cast<unsigned>(gaps.size())});
-        }
-        for(const auto& side:alongX) {
-            const auto& a=side.second;
-            if(a.normal>=0)continue;
-            auto start=alongZ.find(a.box.v0),end=alongZ.find(a.box.v1);
-            if(start==alongZ.end() || end==alongZ.end())continue;
-            const auto& c=start->second;const auto& d=end->second;
-            if(c.normal>=0 || d.normal<=0 || c.box.u0!=side.first || d.box.u0!=side.first || c.box.u1!=d.box.u1)continue;
-            auto opposite=alongX.find(c.box.u1);
-            if(opposite==alongX.end())continue;
-            const auto& b=opposite->second;
-            if(b.normal<=0 || a.box.v0!=b.box.v0 || a.box.v1!=b.box.v1)continue;
+            if(axis!=0 || a.normal>=0)continue;
+            // Most planes belong to isolated details. Only build signed
+            // edges after all four wall extents can geometrically meet.
+            auto start=planes.find({2,a.box.v0}),end=planes.find({2,a.box.v1});
+            if(start==planes.end() || end==planes.end())continue;
+            auto& c=start->second;auto& d=end->second;
+            if(!candidate(c) || !candidate(d) || c.normal>=0 || d.normal<=0 ||
+               c.box.u0!=h || d.box.u0!=h || c.box.u1!=d.box.u1)continue;
+            auto opposite=planes.find({0,c.box.u1});
+            if(opposite==planes.end())continue;
+            auto& b=opposite->second;
+            if(!candidate(b) || b.normal<=0 || a.box.v0!=b.box.v0 || a.box.v1!=b.box.v1)continue;
             const auto low=(std::max)({a.box.u0,b.box.u0,c.box.v0,d.box.v0});
             const auto high=(std::min)({a.box.u1,b.box.u1,c.box.v1,d.box.v1});
-            const unsigned panes=a.panes+b.panes+c.panes+d.panes;
+            unsigned panes=0;
+            const auto intact=[&](auto& wall) {
+                auto& p=wall.second;
+                std::vector<Rectangle> gaps;
+                if(!p.Complete(p.box,&gaps))return false;
+                for(const auto& r:gaps)if(!Closed(wall.first.first,wall.first.second,r))return false;
+                panes+=static_cast<unsigned>(gaps.size());
+                return true;
+            };
+            if(!intact(item) || !intact(*opposite) || !intact(*start) || !intact(*end))continue;
             // A closed solid box, pillar or stack is not evidence of a
             // room. Require fitted wall openings and independent caps.
             if(panes && high>low)
-                output.courses.push_back({{side.first,a.box.v0,c.box.u1,a.box.v1},low,high,panes});
+                output.courses.push_back({{h,a.box.v0,c.box.u1,a.box.v1},low,high,panes});
         }
     }
 };
