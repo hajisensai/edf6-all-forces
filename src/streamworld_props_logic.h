@@ -201,11 +201,17 @@ public:
     // The draw unit of an authored far model and all its near members
     // must have a single owner. Reprojection may carry a few members
     // over a 1 km edge. Spatial searches include that overhang, while
-    // lifetime and destruction remain tied to the original IDs.
+    // lifetime and destruction remain tied to the source identities.
     sw::BlockKey Owner(const Prop& p) const noexcept {
         return p.group && p.group<=fars_.size() ? fars_[p.group-1].key : sw::BlockOf(p.x,p.z);
     }
     double Spill() const noexcept {return spill_;}
+    // The source ID includes only a local block and row, so separate
+    // places can legitimately share it. Reserve a disjoint ID for each
+    // immutable EDWH place ordinal and pre-projection SWPR source row.
+    static constexpr std::uint64_t EarthId(unsigned place,std::size_t row) noexcept {
+        return place<4096 && row<kMostProps ? (1ull<<61)|(std::uint64_t(place)<<20)|row : 0;
+    }
     template<class Projection> bool Reproject(const Projection& frame) {
         if(!frame || !frame.PreservesHandedness() || Empty())return false;
         const double angle=frame.Rotation();
@@ -237,8 +243,10 @@ public:
         const auto owner=[&](const Prop& p){return p.group ? fars[p.group-1].key : sw::BlockOf(p.x,p.z);};
         auto props=props_;
         double spill=0.;
-        for(auto& p:props) {
-            if(!point(p))return false;
+        for(std::size_t i=0;i<props.size();++i) {
+            auto& p=props[i];
+            p.id=EarthId(frame.Ordinal(),i);
+            if(!p.id || !point(p))return false;
             if(!p.group)continue;
             p.group=remap[p.group-1];
             const auto key=owner(p);

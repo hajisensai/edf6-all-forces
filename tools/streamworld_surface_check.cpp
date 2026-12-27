@@ -253,13 +253,14 @@ int main(int argc,char** argv) {
         }
         return failed==site::Earth::Failures() ? 0 : 1;
     }
-    if(cmd=="earthprops" && argc==8) {
+    if((cmd=="earthprops" || cmd=="earthspawn") && argc==8) {
         File g(argv[2]);
         double datum=0;
         const auto world=site::EarthRange(g.Read(),g.size,std::atof(argv[4]),std::atof(argv[5]),datum);
         if(!world || !world->details)return Refused("invalid Earth range");
         const auto x=std::atof(argv[6]),z=std::atof(argv[7]);
-        const auto frame=world->details->Nearest(*world->earth,x,z,0.,0.,-1,4096.,false);
+        const auto frame=world->details->Nearest(*world->earth,cmd=="earthspawn" ? 0. : x,
+                                                 cmd=="earthspawn" ? 0. : z,0.,0.,-1,4096.,false);
         if(!frame){std::puts("outside");return 0;}
         const auto path=std::filesystem::path(argv[3])/frame.MapName();
         File stream((path.string()+".STREAM").c_str()),props((path.string()+".PROPS").c_str());
@@ -279,8 +280,9 @@ int main(int argc,char** argv) {
         std::vector<unsigned> counts(farCount);
         std::size_t buildings=0;
         double maxError=0;
-        for(const auto& p:before) {
-            const auto id=table->PropNamed(p.id);
+        for(std::size_t i=0;i<before.size();++i) {
+            const auto& p=before[i];
+            const auto id=table->PropNamed(crew::swprops::Table::EarthId(frame.Ordinal(),i));
             if(id<0)return Refused("lost a stable building id");
             const auto& q=table->PropAt(std::size_t(id));
             const auto bucket=table->Find(table->Owner(q));
@@ -298,6 +300,24 @@ int main(int argc,char** argv) {
         }
         for(std::size_t i=0;i<farCount;++i)
             if(counts[i]!=table->FarAt(i).members)return Refused("far membership changed");
+        if(cmd=="earthspawn") {
+            namespace sp=crew::swprops;
+            sp::OpenGround open(table);
+            GroundState edits;edits.SetBase(world);
+            double qx=x,qz=z;
+            const bool cleared=open.Of(x,z,qx,qz);
+            const double surface=SurfaceY(edits,datum,qx,qz);
+            const auto put=SpawnOn(false,0.,surface-datum);
+            std::printf("spawn %.6f %.6f %.6f cleared %d to %.6f %.6f %.6f surface %.6f datum %.6f\n",
+                        x,z,SurfaceY(edits,datum,x,z),cleared ? 1 : 0,qx,qz,put.y+datum,surface,datum);
+            open.Nearby(x,z,sp::kBodyRadius,[&](const sp::Prop& p,const sp::TemplateView& t){
+                if(!sp::ShutsIn(t,p,edits.Base(p.x,p.z)+p.dy,x,SurfaceY(edits,datum,x,z),z))return;
+                const auto source=before[std::size_t(p.id&(sp::kMostProps-1))].id;
+                std::printf("obstacle %llu %s %.4f %.4f\n",static_cast<unsigned long long>(source),t.Name(),p.x,p.z);
+            });
+            double rx=qx,rz=qz;
+            return put.ours && !open.Of(qx,qz,rx,rz) && std::abs(put.y+datum-surface)<.02 ? 0 : 1;
+        }
         std::printf("%s %zu %zu %zu %zu %.6f %.6f\n",frame.Name().c_str(),buildings,table->Props(),farCount,
                     table->Buckets().size(),table->Spill(),maxError);
         return maxError<.002 ? 0 : 1;

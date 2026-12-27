@@ -7,7 +7,7 @@ class DetailAtlas {
     static constexpr double kRad=3.14159265358979323846/180.;
     static constexpr double kRadius=6367449.145823415;
     struct Entry {std::uint64_t offset=0;unsigned size=0;};
-    struct Centre {int u,v,id;std::string name;};
+    struct Centre {int u,v,id;std::string name;unsigned ordinal;};
     struct Sheet {
         int west=0,north=0,nx=0,ny=0,feather=0;
         double lat=0,lon=0,xi0=0,latRadius=0,lonRadius=0;
@@ -289,7 +289,7 @@ public:
                 std::string name(reinterpret_cast<const char*>(place),std::size_t(end-place));
                 if(name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")!=std::string::npos)continue;
                 const auto id=cover ? cover->Bind(place,east,north) : -1;
-                sheet.centres.push_back({256*(east-sheet.west),256*(sheet.north-north),id,std::move(name)});
+                sheet.centres.push_back({256*(east-sheet.west),256*(sheet.north-north),id,std::move(name),i});
             }
         }
         return atlas;
@@ -311,6 +311,7 @@ public:
         explicit operator bool() const noexcept {return centre_!=nullptr;}
         const std::string& Name() const noexcept {return centre_->name;}
         int CoverId() const noexcept {return centre_->id;}
+        unsigned Ordinal() const noexcept {return centre_->ordinal;}
         int East() const noexcept {return atlas_->sheets_[sheet_].west+centre_->u/256;}
         int North() const noexcept {return atlas_->sheets_[sheet_].north-centre_->v/256;}
         bool Matches(const PlaceBinding& place) const noexcept {

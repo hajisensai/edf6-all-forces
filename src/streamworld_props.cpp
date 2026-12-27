@@ -19,6 +19,7 @@
 #include "streamworld_props.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
 #include "streamworld_props_logic.h"
+#include "streamworld_earth_travel.h"
 #include "streamworld_fringe_props.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
@@ -464,7 +465,8 @@ std::shared_ptr<sp::LiveTable> ReadTable(const std::wstring& file,bool* there) {
 
 // A place's objects as they were installed (streamworld_packs.h): its list there and every file on it, its table among them,
 // byte for byte; `packs` the map packs they are in. False (logged): none of them is placed.
-bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::string>& packs) {
+bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::string>& packs,
+                const std::atomic<bool>* cancel=nullptr) {
     const ULONGLONG began=GetTickCount64();
     std::vector<sw::packs::File> files;
     if(!sw::packs::ReadList(folder+name+L".PACKS",files)) {
@@ -473,10 +475,12 @@ bool PlaceWhole(const std::wstring& folder,const wchar_t* name,std::vector<std::
     }
     std::uint64_t bytes=0;
     const sw::packs::File* const bad=sw::packs::Bad(files,[&](const std::string& n,std::uint64_t* size,std::uint32_t* crc) {
+        if(cancel && cancel->load(std::memory_order_acquire))return false;
         const bool ok=sw::packs::FileCrc(folder+std::wstring(n.begin(),n.end()),size,crc);
         bytes+=ok ? *size : 0;
         return ok;
     });
+    if(cancel && cancel->load(std::memory_order_acquire))return false;
     if(bad) {
         Log("SWPROP place %ls: %s is not the file that was installed: no props (install All Forces again)",name,bad->name.c_str());
         return false;
@@ -1441,8 +1445,19 @@ std::vector<sp::Solid> SolidsRound(double x,double z,double reach) {
     return solid;
 }
 bool FloorAt(double wx,double y,double wz,double& h) noexcept {
-    float at=0.0f;
-    if(!MapGroundNear(static_cast<float>(wx-origin[0]),static_cast<float>(wz-origin[2]),static_cast<float>(y-origin[1]),&at,true))return false;
+    const float x=static_cast<float>(wx-origin[0]),z=static_cast<float>(wz-origin[2]);
+    float at=0.f;
+    if(earthVisit || onPlace) {
+        // A 4 km downward ray can pass the intended surface while a
+        // building is attaching and hit an unused pool slab at y=-1200.
+        // Only the live block's quantised, edited surface is a candidate.
+        float base=0.f;
+        int material=0;
+        if(!StreamWorldSurfaceAt(x,z,at,base,material) || !std::isfinite(at))return false;
+        const float lo[3]={x,at+.3f,z},hi[3]={x,at+2.5f,z};
+        float hit[3]{};
+        if(MapFixedRay(lo,hi,hit)>=0.f)return false;
+    } else if(!MapGroundNear(x,z,static_cast<float>(y-origin[1]),&at,true))return false;
     h=static_cast<double>(at)+origin[1];
     return true;
 }
@@ -2014,6 +2029,10 @@ void TakeHooks() noexcept {
     got.swap(hooks);
     ReleaseSRWLockExclusive(&hookLock);
     for(const Hook& h:got) {
+        if(earthVisit) {
+            earthVisit->live.Observe(h.key,h.in);
+            earthVisit->replay.Observe(h.key,false);
+        }
         if(h.in) {
             if(!originKnown || origin[0]!=h.origin[0] || origin[1]!=h.origin[1] || origin[2]!=h.origin[2]) {
                 if(originKnown)Log("SWPROP the origin moved (%.2f %.2f %.2f -> %.2f %.2f %.2f): what was laid out before is taken down and built again here",
@@ -2023,7 +2042,7 @@ void TakeHooks() noexcept {
                 // Held, one being let go would stand on where the old origin had it, seen where the player now is.
                 for(auto& kv:blocks)kv.second->heldUntil=0;
             }
-            if(!table->Prepare(h.key))continue;
+            if(!table || (earthVisit && earthVisit->draining) || !table->Prepare(h.key))continue;
             auto it=blocks.find(h.key);
             if(it==blocks.end()){NewBlock(h.key,true);continue;}
             Block& b=*it->second;
@@ -2257,24 +2276,17 @@ void LetGoAll(const char* why) noexcept {
     for(Stay& s:staySaid)s=Stay{};
     RoomOver("the scene is over");   // the probe's building went with its table: its id may be another's in the next
 }
-// The map's table (MapLoading's) taken on the game thread: what is out of the last one let go first.
-void TakeTable() noexcept {
-    pendingFresh.store(false,std::memory_order_release);
-    LetGoAll("a new map");
-    AcquireSRWLockExclusive(&pendingLock);
-    table=pendingTable;
-    mapName=pendingName;
-    onPlace=StreamWorldIsPlace(mapName.c_str());
-    const std::vector<std::string> packs=std::move(pendingPacks);
-    pendingPacks.clear();
-    ReleaseSRWLockExclusive(&pendingLock);
+// Native pack indexes are registered on the game thread only. A geographic
+// handover retains the current physics origin and does not reuse the
+// mission's starting position for speculative resource leases.
+void InstallTable(const std::vector<std::string>& packs,bool mapStart) noexcept {
     acceptingImpacts.store(bool(table),std::memory_order_release);
     mappacks::PlacePacks(packs);
     needs.clear();meshPack.clear();singleViews.clear();
     groundAsk.clear();
     groundWhole=true;
     ++groundRun;
-    originKnown=false;
+    if(mapStart)originKnown=false;
     refused=false;
     if(!table)return;
     try {
@@ -2306,7 +2318,7 @@ void TakeTable() noexcept {
                 if(p>=0 && std::find(packsOf[i].begin(),packsOf[i].end(),p)==packsOf[i].end())packsOf[i].push_back(p);
             }
         }
-        if(Cfg().streamWorldProps && mappacks::Installed())LeaseStart();
+        if(mapStart && Cfg().streamWorldProps && mappacks::Installed())LeaseStart();
     } catch(...) {
         table.reset();
         Log("SWPROP out of memory taking the table: no props");
@@ -2316,6 +2328,21 @@ void TakeTable() noexcept {
         table->Buckets().size(),table->Props(),table->Fars(),Cfg().streamWorldProps ? 1 : 0,Cfg().streamWorldPropsNear,
         Cfg().streamWorldPropsTickUs);
 }
+// The map's table (MapLoading's) taken on the game thread: what is out of the last one let go first.
+void TakeTable() noexcept {
+    pendingFresh.store(false,std::memory_order_release);
+    LetGoAll("a new map");
+    AcquireSRWLockExclusive(&pendingLock);
+    table=pendingTable;
+    earthVisit=pendingEarth;
+    mapName=pendingName;
+    onPlace=StreamWorldIsPlace(mapName.c_str());
+    const std::vector<std::string> packs=std::move(pendingPacks);
+    pendingPacks.clear();
+    ReleaseSRWLockExclusive(&pendingLock);
+    InstallTable(packs,true);
+}
+#include "streamworld_earth_handover.inc"
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------------ the hooks
@@ -2327,6 +2354,7 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
         const std::wstring folder=std::wstring(dir)+L"\\Mods\\MAP\\";
         std::vector<std::string> packs;
         std::shared_ptr<sp::LiveTable> t;
+        std::shared_ptr<EarthVisit> surveys;
         const auto land=StreamWorldFringeLoading();
         std::shared_ptr<const sp::OpenGround> open;
         if(land) {
@@ -2343,8 +2371,13 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
             // An Earth run must never inherit a synthetic range or city
             // table. Only an installed, georeferenced survey is eligible.
             if(Cfg().streamWorldProps && !InSession() && !std::wcscmp(name,L"AF_STREAM_RANGE")) {
+                surveys=std::make_shared<EarthVisit>();
+                surveys->world=earth;surveys->folder=folder;
                 t=ReadEarthProps(folder,*earth,0.,0.,packs);
-                if(t)open=std::make_shared<const sp::OpenGround>(t);
+                if(t) {
+                    surveys->active=EarthSurvey(*earth,0.,0.);
+                    open=std::make_shared<const sp::OpenGround>(t);
+                }
             }
         } else {
             if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
@@ -2354,6 +2387,7 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
         AcquireSRWLockExclusive(&pendingLock);
         openGround=std::move(open);
         pendingTable=std::move(t);
+        pendingEarth=std::move(surveys);
         pendingPacks=std::move(packs);
         pendingName=name;
         ReleaseSRWLockExclusive(&pendingLock);
@@ -3557,6 +3591,15 @@ void StreamWorldPropsTick() noexcept {
         if(open)LeftStep(map);
         else if(map.mgr)LoseLeft("a new map");
     }
+    if(earthVisit && !refused && Cfg().streamWorldProps) {
+        try {
+            TakeHooks();
+            EarthStep();
+        } catch(...) {
+            Log("SWPROP Earth: survey transition not completed");
+            earthVisit->nextCheck=GameMs()+5000;
+        }
+    }
     if(!table || refused || !Cfg().streamWorldProps) {
         if(open)ReleaseRetired();   // what was let go is freed even with the props refused or turned off since
         // No props here: a walk asked for has nothing to cross (the racetrack must not wait for it for ever).
@@ -3566,7 +3609,7 @@ void StreamWorldPropsTick() noexcept {
     }
     try {
         const ms::Map map=ms::MapNow();
-        TakeHooks();
+        if(!earthVisit)TakeHooks();
         if(!originKnown || !map.mgr)return;
         if(!ms::PrintsOk("SWPROP") || !mappacks::Installed()) {
             refused=true;
@@ -3592,7 +3635,7 @@ void StreamWorldPropsTick() noexcept {
         TakeFalls();
         GroundStep();
         Lap(kPhSetup);
-        Prefetch();
+        if(!earthVisit || !earthVisit->draining)Prefetch();
         Lap(kPhPrefetch);
         for(std::size_t i=0;jobsOn && sp::StepMore(i,kJobs,TickUs(),TickBudget()) && BatchDone(map);++i) {}
         if(jobsOn && !workerSlowSaid && GameMs()-jobs[jobFront].since>kWorkerMs) {
@@ -3773,6 +3816,7 @@ void StreamWorldPropsSceneOver() noexcept {
         if(!probeAsked.load(std::memory_order_acquire))walking.store(false,std::memory_order_release);
         Log("SWPTEST over: the scene ended");
     }
+    if(earthVisit)earthVisit->Reset();
     LetGoAll("scene over");
     LoseLeft("scene over");   // the map is freed next: the next one's may lie at the same addresses
     laidIn=ms::Map{};
@@ -3783,6 +3827,7 @@ void StreamWorldPropsSceneOver() noexcept {
 }
 
 void ResetStreamWorldProps() noexcept {
+    if(earthVisit)earthVisit->Reset();
     LetGoAll("mission start");
     swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;FallOver();   // a walk asked for starts over on the new map
     AcquireSRWLockExclusive(&hookLock);

@@ -3997,7 +3997,7 @@ bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,b
     std::shared_ptr<const sw::GroundState> ground;
     std::shared_ptr<const sw::Terrain> base;
     sw::Origin o;
-    bool inside=false,place=false,generated=false;
+    bool inside=false,place=false,generated=false,earthStart=false;
     AcquireSRWLockExclusive(&lock);
     if(stream && (phase==Phase::kWaiting || phase==Phase::kLive)) {
         const unsigned load=mapLoads;
@@ -4015,6 +4015,7 @@ bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,b
         inside=placeData!=PlaceData::kFailed && sw::WindowRect(w,lo,hi) && at[0]>=lo[0] && at[0]<=hi[0] && at[2]>=lo[1] && at[2]<=hi[1];
         if(inside && PlacedAt(at[0]+o.x,at[2]+o.z))inside=false;
         place=!placeBase.empty() || globalGround;
+        earthStart=!live && globalGround && placeBase.empty() && !ceiling && !member;
         generated=landscape && !landscape->Inside(at[0]+o.x,at[2]+o.z);
         if(live)ground=edits;
         else base=placeGround;
@@ -4027,14 +4028,20 @@ bool SpawnPlace(void* maker,float* out,const float* at,float from,bool ceiling,b
         ground=std::move(fresh);
     }
     double x=at[0]+o.x,z=at[2]+o.z;
-    const bool byData=member && (place || generated);
-    if(byData)StreamWorldPropsOpenGround(x,z,x,z);
+    // A free geographic origin can put the range's authored player point
+    // through an actual building. Clear that footprint before the first
+    // physics step, while the visible props are still loading.
+    const bool byData=earthStart || (member && (place || generated));
+    const bool cleared=byData && StreamWorldPropsOpenGround(x,z,x,z);
     const sw::SpawnPut put=sw::SpawnOn(hit && !byData,static_cast<double>(out[1]),sw::SurfaceY(*ground,o.y,x,z)-o.y);
     if(!put.ours)return hit;
     out[0]=static_cast<float>(x-o.x);out[1]=static_cast<float>(put.y);out[2]=static_cast<float>(z-o.z);out[3]=1.0f;
     const unsigned n=++spawnsPut;
+    if(earthStart && n<=4)Log("STREAMWORLD Earth spawn cleared=%d x=%.4f z=%.4f surface=%.4f y=%.4f",
+                              cleared ? 1 : 0,x,z,put.y+o.y-sw::kSpawnLift,put.y+o.y);
     if(n<=4)Log("STREAMWORLD spawn: (%.1f, %.1f, %.1f) %s: put on the streamed ground, y %.3f",static_cast<double>(at[0]),static_cast<double>(at[1]),
-                static_cast<double>(at[2]),byData ? "is a group's, by the place's data" : hit ? "stands on something under it" : "has no ground laid under it",put.y);
+                static_cast<double>(at[2]),earthStart ? "uses the geographic spawn clearance" : byData ? "is a group's, by the place's data" :
+                hit ? "stands on something under it" : "has no ground laid under it",put.y);
     return true;
 }
 bool __fastcall SpawnGround(void* maker,float* out,const float* at,float from,bool ceiling) { return SpawnPlace(maker,out,at,from,ceiling,false); }
