@@ -26,7 +26,7 @@ bool active=false;
 bool shared=false;
 constexpr unsigned kNewTarget=0x1121F70;
 constexpr unsigned kCreateSites[]={
-    0x1129B4A,0x1129B6F,0x1129B94,0x1129BB9, // renderer half-size scratch
+    // Leave the game's four half-resolution scratch factories alone.
     0x1199889,0x11998AD,0x11998D1,0x119990B,0x119992F // viewport colours and history
 };
 constexpr post12::Location textureChecks[]={
@@ -161,11 +161,13 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
         if(++pass.frames%600==0 || (ok ? pass.drawn==1 : pass.failed==1)) {
             D3D11_SHADER_RESOURCE_VIEW_DESC src{};D3D11_UNORDERED_ACCESS_VIEW_DESC dst{};
             if(resolved){c.frame.scene->GetDesc(&src);c.frame.result->GetDesc(&dst);}
-            Log("RENDER DX12 post %s frames=%u native=%u fallback=%u dispatches=%u scratch=%ux%u fmt=%u/%u status=%s hr=%08lX direct=%u/%u/%u",
+            Log("RENDER DX12 post %s frames=%u native=%u fallback=%u dispatches=%u scratch=%ux%u fmt=%u/%u "
+                "status=%s hr=%08lX direct=%u/%u/%u draws=%u privateScratch=%u scratchBytes=%llu extent=%ux%u",
                 Full ? "full" : "plain",pass.frames,pass.drawn,pass.failed,stats.dispatches,
                 c.frame.scratchWidth,c.frame.scratchHeight,unsigned(src.Format),unsigned(dst.Format),
                 ok ? "active" : stats.failure ? stats.failure : c.stage,stats.error,
-                stats.directInputs,stats.directOutputs,stats.directScratch);
+                stats.directInputs,stats.directOutputs,stats.directScratch,stats.draws,stats.privateScratch,
+                static_cast<unsigned long long>(stats.scratchBytes),stats.width,stats.height);
         }
         if(ok)return;
     }

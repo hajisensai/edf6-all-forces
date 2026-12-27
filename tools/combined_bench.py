@@ -254,7 +254,8 @@ _DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=
 _FIELD12 = re.compile(r'FIELD12 (native|shadow) attempts=(\d+) submitted=(\d+) fallback=(\d+) totalDraws=(\d+) '
                       r'totalIndices=(\d+)(?: .*)?')
 _POST12 = re.compile(r'RENDER DX12 post (full|plain) frames=(\d+) native=(\d+) fallback=(\d+) '
-                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?')
+                     r'dispatches=(\d+) scratch=\d+x\d+(?: fmt=\d+/\d+)? status=(.+) hr=([a-fA-F0-9]{8})(?: direct=([01])/([01])/([0-4]))?'
+                     r'(?: draws=(\d+) privateScratch=(\d+) scratchBytes=(\d+) extent=(\d+)x(\d+))?')
 _CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
 _DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
@@ -480,13 +481,34 @@ def summarize160(out):
                     post_errors.add('inconsistent counters')
                 if fallback or not native or match[6] != 'active' or int(match[7], 16):
                     post_errors.add('fallback')
-                if not (2 <= groups <= 18 if name == 'full' else groups == 1):
+                connections = tuple(map(int,match.groups()[7:10])) if match[8] is not None else None
+                info = dict(frames=frames,native=native,fallback=fallback,dispatches=groups,last_shared=connections)
+                if match[11] is not None:
+                    draws,private,total,w,h = map(int,match.groups()[10:15])
+                    sw,sh = map(int,re.search(r'\bscratch=(\d+)x(\d+)',body).groups())
+                    if (not connections or connections[2] or draws!=1 or not 1<=w<=16384 or not 1<=h<=16384 or
+                            name=='full' and (min(w,h)<128 or not w//2<=sw<=16384 or not h//2<=sh<=16384)):
+                        post_errors.add('invalid post handoff')
+                    # Three downsampling steps, two three-step bloom passes, a
+                    # further reduction, crop and adaptation. End with an RTV draw.
+                    count = size = 0
+                    if name=='full':
+                        count = 12
+                        x,y = w//64,h//64
+                        while x>1 or y>1:
+                            x,y = (x+7)//8,(y+7)//8
+                            count += 1
+                        size = 8*(2*sw*sh + sum(min(sw,(w+k-1)//k)*min(sh,(h+k-1)//k) for k in (2,4)))
+                    if groups!=count or total!=size or private!=(4 if name=='full' else 0):
+                        post_errors.add('invalid post scratch allocation or plan')
+                    info.update(draws=draws,private_scratch=private,scratch_bytes=total,extent=[w,h])
+                elif not (2 <= groups <= 18 if name == 'full' else groups == 1):
                     post_errors.add('invalid dispatch count')
-                connections = tuple(map(int,match.groups()[7:])) if match[8] is not None else None
+                if post.get(name) and ('draws' in post[name])!=('draws' in info):
+                    post_errors.add('inconsistent post path')
                 if name == 'full':
-                    direct_post_observed.add(connections)
-                post[name] = dict(frames=frames, native=native, fallback=fallback, dispatches=groups,
-                                  last_shared=connections)
+                    direct_post_observed.add((connections,'draws' in info))
+                post[name] = info
             elif body.startswith('GPUFX CLOUD12 '):
                 match = _CLOUD12.fullmatch(body)
                 if match is None:
@@ -628,7 +650,7 @@ def summarize160(out):
                       if v.partition('=')[0].strip().lower() == 'nativepostshared12']
     # Direct texture counters are sampled, not cumulative. Do not infer a
     # per-frame zero-copy count from periodic reports.
-    observed = direct_post_observed == {(1,1,4)}
+    observed = direct_post_observed in ({((1,1,4),False)}, {((1,1,0),True)})
     if shared_request and shared_request[-1] == '1' and not observed:
         issues.append('missing shared input, output or intermediate texture evidence')
     result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
@@ -716,8 +738,10 @@ def report160(out):
     rows.extend(['', f'平均每秒模拟 {result["steps_per_s"]:.2f} 步，低于原步频的完整窗口共 '
                  f'{len(result["slow_sim_periods"])} 个。'])
     for name, values in result['post12'].items():
+        extra = (f'和 {values["draws"]} 次光栅合成，私有中间纹理 {values["scratch_bytes"]/2**20:.2f} MiB'
+                 if 'draws' in values else '')
         rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
-                    f'最后一次命令有 {values["dispatches"]} 次计算派发。')
+                    f'最后一次命令有 {values["dispatches"]} 次计算派发{extra}。')
     for stage, values in result.get('mesh12',{}).get('passes',{}).items():
         label = '模型主深度' if stage=='0' else '模型阴影'
         rows.append(f'DX12 {label}实际绘制 {values["native"]:,}/{values["seenDraws"]:,} 次。')

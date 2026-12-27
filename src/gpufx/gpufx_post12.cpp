@@ -88,7 +88,7 @@ struct Shared {
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12DescriptorHeap> views;
+    ComPtr<ID3D12DescriptorHeap> views,rtv;
     std::array<ComPtr<ID3D12Resource>,kImages> images;
     UINT64 complete=0;
 };
@@ -112,6 +112,34 @@ constexpr char kExport[]=
 constexpr char kImport[]=
     "Texture2D<uint> src : register(t0); RWStructuredBuffer<uint> dst : register(u0);"
     "[numthreads(1,1,1)] void main(){dst[0]=src.Load(int3(0,0,0));}";
+// Shared DX11 colour allocations have an immutable COMMON layout.
+// Never bind one as a DX12 UAV. Use the same integer coordinates, LOD,
+// sampler, exposure and arithmetic order in the final raster pass.
+// Explicit mad() changes the last bit on some HDR values.
+constexpr char kFinish[]=R"(
+Texture2D<float4> Scene : register(t0);
+Texture2D<float4> Wide : register(t1);
+Texture2D<float4> Narrow : register(t2);
+StructuredBuffer<float> Exposure : register(t3);
+SamplerState PostFilter : register(s0);
+cbuffer Tone : register(b2) {float4 clipWide, levelWide, clipNarrow, levelNarrow;};
+float4 Cover(uint vertex:SV_VertexID):SV_Position {
+    return float4(vertex==1?3:-1,vertex==2?-3:1,0,1);
+}
+float4 Plain(float4 location:SV_Position):SV_Target {
+    return Scene.Load(int3(uint2(location.xy),0));
+}
+float4 Compose(float4 location:SV_Position):SV_Target {
+    uint width,height;
+    Scene.GetDimensions(width,height);
+    uint2 pixel=uint2(location.xy);
+    float2 uv=float2(pixel)/float2(width,height);
+    float3 wide=Wide.SampleLevel(PostFilter,min(uv*clipWide.zw,clipWide.xy),0).rgb;
+    float3 narrow=Narrow.SampleLevel(PostFilter,min(uv*clipNarrow.zw,clipNarrow.xy),0).rgb;
+    float3 glow=wide*levelWide.x+narrow*levelNarrow.x;
+    return float4(Scene.Load(int3(pixel,0)).rgb*Exposure[0]+glow,1);
+}
+)";
 }
 
 struct Renderer::Impl {
@@ -126,13 +154,15 @@ struct Renderer::Impl {
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     ComPtr<ID3D12RootSignature> signature;
-    ComPtr<ID3D12PipelineState> shaders[kKernels];
+    ComPtr<ID3D12PipelineState> shaders[kKernels],finish;
     ComPtr<ID3D12DescriptorHeap> samplers;
     ComPtr<ID3D12Resource> local[kImages],word,constants;
     Shared input,output,exposure;
+    ComPtr<ID3D11Texture2D> exposureExport;
     Slot slots[kSlots];
     unsigned char* upload=nullptr;
-    UINT64 serial=0;
+    UINT64 serial=0,scratchBytes=0;
+    unsigned privateScratch=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
     ~Impl() noexcept {
@@ -188,9 +218,19 @@ struct Renderer::Impl {
     }
     bool Resources() noexcept {
         if(!key.full)return true;
-        if(!SharedTexture(exposure,word,1,1,DXGI_FORMAT_R32_UINT,true) ||
+        // On a translated device the DX11 export shader is itself a
+        // DX12 dispatch. Give it its own non-shared four-byte target.
+        ComPtr<ID3D11On12Device> translated;
+        if(SUCCEEDED(graphics.As(&translated))) {
+            D3D11_TEXTURE2D_DESC transfer{};
+            transfer.Width=transfer.Height=transfer.MipLevels=transfer.ArraySize=transfer.SampleDesc.Count=1;
+            transfer.Format=DXGI_FORMAT_R32_UINT;transfer.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+            if(!Check(graphics->CreateTexture2D(&transfer,nullptr,&exposureExport),"post exposure export"))return false;
+        }
+        if(!SharedTexture(exposure,word,1,1,DXGI_FORMAT_R32_UINT,!exposureExport) ||
            !Check(graphics->CreateShaderResourceView(exposure.texture.Get(),nullptr,&exposure.read),"post exposure SRV") ||
-           !Check(graphics->CreateUnorderedAccessView(exposure.texture.Get(),nullptr,&exposure.write),"post exposure UAV") ||
+           !Check(graphics->CreateUnorderedAccessView(exposureExport ? exposureExport.Get() : exposure.texture.Get(),
+                                                      nullptr,&exposure.write),"post exposure UAV") ||
            !TransferShader(kExport,send) || !TransferShader(kImport,receive))return false;
         D3D12_RESOURCE_DESC d{};
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -200,21 +240,27 @@ struct Renderer::Impl {
     }
     bool PrivateImage(Image id,ComPtr<ID3D12Resource>& dst) noexcept {
         if(id==Image::scene)return SharedTexture(input,dst,key.w,key.h,key.scene,false);
-        if(id==Image::result)return SharedTexture(output,dst,key.w,key.h,key.result,true);
+        if(id==Image::result)return SharedTexture(output,dst,key.w,key.h,key.result,false);
+        const auto extent=ScratchExtent(id,key.w,key.h,key.sw,key.sh);
+        if(!extent.width || !extent.height)return Check(E_INVALIDARG,"post private extent");
         D3D12_RESOURCE_DESC d{};
-        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.sw;d.Height=key.sh;d.Format=kHdr;
+        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width=extent.width;d.Height=extent.height;d.Format=kHdr;
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        return Allocate(d,dst);
+        if(!Allocate(d,dst))return false;
+        ++privateScratch;scratchBytes+=extent.Bytes();
+        return true;
     }
     bool Borrow(ID3D11Texture2D* host,Image id,ComPtr<ID3D12Resource>& result) noexcept {
-        if(!host)return false;
+        if(!host || (id!=Image::scene && id!=Image::result))return false;
         ComPtr<ID3D12Resource> resource;
         if(!BorrowShared(host,device.Get(),&resource))return false;
         const auto d=resource->GetDesc();
-        const bool scratch=id!=Image::scene && id!=Image::result;
-        if(d.Format!=kHdr || d.DepthOrArraySize!=1 || d.MipLevels!=1 ||
-           !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
-           d.Width!=(scratch ? key.sw : key.w) || d.Height!=(scratch ? key.sh : key.h))return false;
+        if(d.Format!=kHdr || d.DepthOrArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 ||
+           d.Width!=key.w || d.Height!=key.h)return false;
+        if(id==Image::scene) {
+            if(key.scene!=d.Format || (d.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))return false;
+        } else if(key.result!=d.Format || !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET))return false;
         result=std::move(resource);
         return true;
     }
@@ -225,14 +271,21 @@ struct Renderer::Impl {
         ID3D11Texture2D* host[kImages]={ep.scene.Get(),frame.scratch[0],frame.scratch[1],
                                       frame.scratch[2],frame.scratch[3],nullptr,ep.result.Get()};
         std::array<ComPtr<ID3D12Resource>,kImages> selected;
+        // Check the original identities before replacing intermediates
+        // with local allocations. A rejected plan must not adapt exposure.
+        if(frame.useShared && key.full)for(unsigned i=0;i<kImages;++i) {
+            if(!host[i])continue;
+            for(unsigned j=0;j<i;++j)if(host[i]==host[j]) {
+                status.failure="post aliased views";return false;
+            }
+        }
         bool changed=!slot.list;
         for(unsigned i=0;i<kImages;++i) {
             const auto id=Image(i);
             if(!key.full && id!=Image::scene && id!=Image::result)continue;
             if(frame.useShared && Borrow(host[i],id,selected[i])) {
                 if(id==Image::scene)++status.directInputs;
-                else if(id==Image::result)++status.directOutputs;
-                else ++status.directScratch;
+                else ++status.directOutputs;
             } else {
                 if(!local[i] && !PrivateImage(id,local[i]))return false;
                 selected[i]=local[i];
@@ -264,12 +317,37 @@ struct Renderer::Impl {
            !Check(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),
                   IID_PPV_ARGS(&signature)),"post root signature"))return false;
         for(unsigned i=0;i<kKernels;++i) {
-            if((i==unsigned(Kernel::plain))==key.full)continue;
+            if(!key.full || i==unsigned(Kernel::plain) || i==unsigned(Kernel::combine))continue;
             D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
             desc.pRootSignature=signature.Get();desc.CS={code.bytes[i],locations[i].length};
             if(!Check(device->CreateComputePipelineState(&desc,IID_PPV_ARGS(&shaders[i])),"post compute PSO"))return false;
         }
-        return true;
+        return FinalPipeline();
+    }
+    bool FinalPipeline() noexcept {
+        constexpr unsigned flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3;
+        ComPtr<ID3DBlob> v,p;
+        if(!Check(D3DCompile(kFinish,sizeof(kFinish)-1,"post",nullptr,nullptr,"Cover","vs_5_0",flags,0,&v,nullptr),"post vertex") ||
+           !Check(D3DCompile(kFinish,sizeof(kFinish)-1,"post",nullptr,nullptr,key.full ? "Compose" : "Plain","ps_5_0",
+                             flags,0,&p,nullptr),"post pixel"))return false;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pso{};
+        pso.pRootSignature=signature.Get();
+        pso.VS={v->GetBufferPointer(),v->GetBufferSize()};
+        pso.PS={p->GetBufferPointer(),p->GetBufferSize()};
+        auto& blend=pso.BlendState.RenderTarget[0];
+        blend.SrcBlend=blend.SrcBlendAlpha=D3D12_BLEND_ONE;
+        blend.DestBlend=blend.DestBlendAlpha=D3D12_BLEND_ZERO;
+        blend.BlendOp=blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
+        blend.LogicOp=D3D12_LOGIC_OP_NOOP;blend.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        pso.SampleMask=0xffffffffu;
+        pso.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
+        pso.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;pso.RasterizerState.DepthClipEnable=TRUE;
+        pso.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_ALWAYS;
+        pso.DepthStencilState.FrontFace={D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_STENCIL_OP_KEEP,D3D12_COMPARISON_FUNC_ALWAYS};
+        pso.DepthStencilState.BackFace=pso.DepthStencilState.FrontFace;
+        pso.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pso.NumRenderTargets=1;pso.RTVFormats[0]=key.result;pso.SampleDesc.Count=1;
+        return Check(device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&finish)),"post graphic PSO");
     }
     bool Descriptors(const Plan& plan,Slot& slot) noexcept {
         const auto& textures=slot.images;
@@ -297,7 +375,16 @@ struct Renderer::Impl {
                 } else device->CreateShaderResourceView(textures[unsigned(id)].Get(),nullptr,handle);
                 handle.ptr+=stride;
             }
-            if(d.dst==Image::exposure) {
+            if(d.dst==Image::result) {
+                // The shared root table has five entries. Keep a null
+                // descriptor in its unused final slot, never the RTV.
+                D3D12_UNORDERED_ACCESS_VIEW_DESC nullWrite{};
+                nullWrite.Format=kHdr;nullWrite.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+                device->CreateUnorderedAccessView(nullptr,nullptr,&nullWrite,handle);
+                D3D12_DESCRIPTOR_HEAP_DESC target{};target.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;target.NumDescriptors=1;
+                if(!Check(device->CreateDescriptorHeap(&target,IID_PPV_ARGS(&slot.rtv)),"post RTV heap"))return false;
+                device->CreateRenderTargetView(textures[unsigned(d.dst)].Get(),nullptr,slot.rtv->GetCPUDescriptorHandleForHeapStart());
+            } else if(d.dst==Image::exposure) {
                 D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
                 uav.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;uav.Buffer.NumElements=1;uav.Buffer.StructureByteStride=4;
                 device->CreateUnorderedAccessView(textures[unsigned(d.dst)].Get(),nullptr,&uav,handle);
@@ -357,6 +444,23 @@ struct Renderer::Impl {
         }
         for(unsigned i=0;i<plan.count;++i) {
             const auto& d=plan.steps[i];
+            if(d.dst==Image::result) {
+                for(auto id:d.src)if(id!=Image::none)change(unsigned(id),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                change(unsigned(d.dst),D3D12_RESOURCE_STATE_RENDER_TARGET);
+                list->SetGraphicsRootSignature(signature.Get());
+                list->SetGraphicsRootConstantBufferView(0,cb);
+                list->SetGraphicsRootDescriptorTable(1,table);
+                if(key.full)list->SetGraphicsRootDescriptorTable(2,samplers->GetGPUDescriptorHandleForHeapStart());
+                list->SetPipelineState(finish.Get());
+                const auto target=slot.rtv->GetCPUDescriptorHandleForHeapStart();
+                const D3D12_VIEWPORT viewport{0.f,0.f,float(key.w),float(key.h),0.f,1.f};
+                const D3D12_RECT rect{0,0,LONG(key.w),LONG(key.h)};
+                list->OMSetRenderTargets(1,&target,FALSE,nullptr);
+                list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&rect);
+                list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                list->DrawInstanced(3,1,0,0);
+                continue;
+            }
             for(auto id:d.src)if(id!=Image::none)change(unsigned(id),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             change(unsigned(d.dst),D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             list->SetPipelineState(shaders[unsigned(d.kernel)].Get());
@@ -426,7 +530,10 @@ struct Renderer::Impl {
             std::memcpy(upload+kStride*(index*kMaxSteps+i),plan.steps[i].b2,kStride);
         Isolate restore(dc.Get(),isolated.Get());
         if(!status.directInputs)dc->CopyResource(input.texture.Get(),ep.scene.Get());
-        if(key.full)Transfer(send.Get(),frame.exposureIn,exposure.write.Get());
+        if(key.full) {
+            Transfer(send.Get(),frame.exposureIn,exposure.write.Get());
+            if(exposureExport)dc->CopyResource(exposure.texture.Get(),exposureExport.Get());
+        }
         const auto next=serial+1;
         if(!Check(dc->Signal(ready11.Get(),next),"post producer signal"))return false;
         dc->Flush();
@@ -443,7 +550,8 @@ struct Renderer::Impl {
             Transfer(receive.Get(),exposure.read.Get(),frame.exposureOut);
             std::memcpy(status.finalConstants,plan.steps[plan.count-1].b2,sizeof(status.finalConstants));
         }
-        status.dispatches=plan.count;
+        status.draws=1;status.dispatches=plan.count-status.draws;
+        status.privateScratch=privateScratch;status.scratchBytes=scratchBytes;
         return true;
     }
 };
@@ -457,6 +565,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !ep.Read(context,frame)) {
         stats.failure="post endpoints";return false;
     }
+    stats.width=ep.key.w;stats.height=ep.key.h;
     Plan plan{};
     if(!plan.Build(ep.key.w,ep.key.h,ep.key.sw,ep.key.sh,frame.settings)) {
         stats.failure="post parameters";return false;

@@ -253,6 +253,21 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 score = summarize160(dx)
                 self.assertEqual(score['valid'],passed)
                 self.assertEqual(score['post_shared_observed'],passed)
+            end = ' direct=1/1/0 draws=1 privateScratch=4 scratchBytes=53913600 extent=3840x2160'
+            rtv = post.replace('dispatches=15','dispatches=14')+end
+            plain = rtv.replace('post full','post plain').replace('dispatches=14','dispatches=0').replace(
+                '1920x1080','0x0').replace('privateScratch=4 scratchBytes=53913600','privateScratch=0 scratchBytes=0')
+            logfile.write_text(text+rtv+plain)
+            score = summarize160(dx)
+            self.assertTrue(score['valid'] and score['post_shared_observed'], score['issues'])
+            self.assertEqual(score['post12']['full']['scratch_bytes'],53913600)
+            self.assertEqual(score['post12']['plain']['dispatches'],0)
+            for bad in (rtv.replace('1/1/0','1/1/4'),rtv.replace('draws=1','draws=0'),
+                        rtv.replace('dispatches=14','dispatches=15'),rtv.replace('53913600','53913601'),
+                        rtv.replace('privateScratch=4','privateScratch=3'),rtv.replace('3840x2160','0x2160'),
+                        rtv+plain.replace('dispatches=0','dispatches=1')):
+                logfile.write_text(text+bad)
+                self.assertFalse(summarize160(dx)['valid'])
             for setting, kind in [('NativeField12','native'), ('NativeFieldShadow12','shadow')]:
                 (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1',setting+'=1'])))
                 field = f'\n[00:00:01.060] FIELD12 {kind} attempts=3 submitted=2 fallback=1 totalDraws=128 totalIndices=393216 status=active'

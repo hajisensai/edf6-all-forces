@@ -114,7 +114,7 @@
     bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
     bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
-    bool nativePostShared12=false;  // Share compatible native HDR and intermediate textures with the D3D12 post-processing queue
+    bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
     bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
     bool nativeScars12=false;       // Batch compatible terrain decals and debris on the native volume-cloud queue
     bool nativeCloud12=false;       // Native D3D12 volume cloud raster using current-frame depth

@@ -2,6 +2,8 @@
 // compute programs from its PE data and compare DX11 to native DX12.
 #include "gpufx/gpufx_post12.h"
 #include "gpufx/dx12_device.h"
+#include <d3d11sdklayers.h>
+#include <d3d12sdklayers.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,6 +19,67 @@ int failures=0;
 #define HR(x) do {const HRESULT hr_=(x);if(FAILED(hr_)){std::printf("FAIL line %d: %s %08lX\n",__LINE__,#x,hr_);return false;}} while(0)
 constexpr auto hdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr Settings fixture{{{.5f,.25f,4.f,.7f},{1.f,.25f,5.f,.4f}},8.f,{.5f,.7f,.08f,1.f}};
+
+// Optional per-process diagnostics. Enable before either device exists,
+// keep the D3D12 queue across renderer resets, and do not filter messages.
+struct Validation {
+    ComPtr<ID3D11InfoQueue> eleven;
+    ComPtr<ID3D12InfoQueue> twelve;
+    unsigned warnings=0,errors=0;
+    bool Enable(bool gpu) {
+        const auto get=crew::dx12::Entry<decltype(&D3D12GetDebugInterface)>(Runtime12(),"D3D12GetDebugInterface");
+        if(!get)return false;
+        ComPtr<ID3D12Debug> control;
+        HR(get(IID_PPV_ARGS(&control)));
+        control->EnableDebugLayer();
+        if(gpu) {
+            ComPtr<ID3D12Debug1> extended;
+            HR(control.As(&extended));
+            extended->SetEnableGPUBasedValidation(TRUE);
+        }
+        return true;
+    }
+    bool Attach(ID3D11Device* host) {
+        const auto create=crew::dx12::Entry<decltype(&D3D12CreateDevice)>(Runtime12(),"D3D12CreateDevice");
+        if(!create)return false;
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<ID3D12Device> device;
+        HR(host->QueryInterface(IID_PPV_ARGS(&eleven)));
+        HR(host->QueryInterface(IID_PPV_ARGS(&dxgi)));
+        HR(dxgi->GetAdapter(&adapter));
+        HR(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)));
+        HR(device.As(&twelve));
+        return true;
+    }
+    template<class Message,class Queue>
+    bool Inspect(Queue* queue,const char* label) {
+        const auto count=queue->GetNumStoredMessages();
+        const auto lost=queue->GetNumMessagesDiscardedByMessageCountLimit();
+        if(lost)std::printf("%s dropped %llu diagnostics\n",label,lost);
+        for(UINT64 i=0;i<count;++i) {
+            SIZE_T length=0;
+            HR(queue->GetMessage(i,nullptr,&length));
+            if(length<sizeof(Message))return false;
+            std::vector<unsigned char> data(length);
+            auto* m=reinterpret_cast<Message*>(data.data());
+            HR(queue->GetMessage(i,m,&length));
+            const auto severity=unsigned(m->Severity);
+            if(severity>unsigned(D3D12_MESSAGE_SEVERITY_WARNING))continue;
+            if(severity==unsigned(D3D12_MESSAGE_SEVERITY_WARNING))++warnings;
+            else ++errors;
+            std::printf("%s message %u: %s\n",label,unsigned(m->ID),m->pDescription);
+        }
+        return !lost;
+    }
+    bool Finish(ID3D11DeviceContext* dc,bool gpu) {
+        dc->ClearState();dc->Flush();
+        const bool a=Inspect<D3D11_MESSAGE>(eleven.Get(),"DX11");
+        const bool b=Inspect<D3D12_MESSAGE>(twelve.Get(),"DX12");
+        std::printf("post12 validation gpu=%d warnings=%u errors=%u\n",gpu,warnings,errors);
+        return a && b && !warnings && !errors;
+    }
+};
 
 struct Original {
     Programs code;
@@ -50,6 +113,16 @@ struct Original {
 void Plans() {
     Plan plan{};
     CHECK(!plan.Build(0,100,0,0,nullptr));
+    CHECK(!ScratchExtent(Image::result,3840,2160,1920,1080).Bytes());
+    CHECK(ScratchExtent(Image::a,3840,2160,1920,1080).Bytes()==16588800);
+    CHECK(ScratchExtent(Image::b,3840,2160,1920,1080).Bytes()==4147200);
+    const auto a=ScratchExtent(Image::a,1007,573,503,286);
+    const auto b=ScratchExtent(Image::b,1007,573,503,286);
+    CHECK(a.width==503 && a.height==286 && b.width==252 && b.height==144);
+    for(auto id:{Image::bloom0,Image::bloom1}) {
+        const auto bloom=ScratchExtent(id,1007,573,700,320);
+        CHECK(bloom.width==700 && bloom.height==320);
+    }
     CHECK(plan.Build(3840,2160,0,0,nullptr) && plan.count==1 && plan.steps[0].kernel==Kernel::plain);
     CHECK(!plan.Build(3840,2160,128,128,&fixture));
     CHECK(plan.Build(3840,2160,1920,1080,&fixture) && plan.count==15);
@@ -120,7 +193,7 @@ struct Asset {
 struct Fixture {
     ID3D11Device* device;
     ID3D11DeviceContext* dc;
-    unsigned w,h;
+    unsigned w,h,sw,sh;
     DXGI_FORMAT format;
     bool sharing=false;
     Asset images[kImages],output,exposure;
@@ -129,8 +202,8 @@ struct Fixture {
     ComPtr<ID3D11Buffer> constants,values;
     ComPtr<ID3D11Texture2D> staging;
     std::vector<std::uint16_t> pixels;
-    Fixture(ID3D11Device* d,ID3D11DeviceContext* c,unsigned width,unsigned height,DXGI_FORMAT fmt)
-        :device(d),dc(c),w(width),h(height),format(fmt),pixels(w*h*4){}
+    Fixture(ID3D11Device* d,ID3D11DeviceContext* c,unsigned width,unsigned height,DXGI_FORMAT fmt,bool split=false)
+        :device(d),dc(c),w(width),h(height),sw(split ? width : width/2),sh(height/2),format(fmt),pixels(w*h*4){}
     bool Init(const Programs& code,bool direct=false) {
         sharing=direct;
         for(unsigned i=0;i<kKernels;++i)
@@ -139,8 +212,11 @@ struct Fixture {
            !images[unsigned(Image::result)].Texture(device,w,h,format) ||
            !images[unsigned(Image::exposure)].Exposure(device) ||
            !output.Texture(device,w,h,format,sharing && format==hdr) || !exposure.Exposure(device))return false;
+        // Match the host's ordinary, non-shared DX11 scratch factory.
+        // Sharing the reference CS destinations would exercise a second,
+        // unrelated simultaneous-access UAV on D3D11On12.
         for(auto id:{Image::a,Image::b,Image::bloom0,Image::bloom1})
-            if(!images[unsigned(id)].Texture(device,w/2,h/2,hdr,sharing))return false;
+            if(!images[unsigned(id)].Texture(device,sw,sh,hdr))return false;
         D3D11_SAMPLER_DESC s{};
         s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
         s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;s.ComparisonFunc=D3D11_COMPARISON_ALWAYS;
@@ -160,7 +236,8 @@ struct Fixture {
             p[0]=std::uint16_t(0x3000+((x*23+iteration*547)%0x1200));
             p[1]=std::uint16_t(0x3600+((y*19+iteration*719)%0xb00));
             p[2]=std::uint16_t(0x3800+((x+y+iteration*31)%0x600));
-            p[3]=0x3c00;
+            // Plain copies alpha, whereas the final bloom pass writes one.
+            p[3]=std::uint16_t(0x3000+((x*3+y*5+iteration*11)%0xc00));
         }
         dc->UpdateSubresource(images[unsigned(Image::scene)].texture.Get(),0,nullptr,pixels.data(),w*8,0);
     }
@@ -210,19 +287,22 @@ struct Fixture {
         if(full) {
             frame.settings=&settings;
             frame.sampler=sampler.Get();frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
-            frame.scratchWidth=w/2;frame.scratchHeight=h/2;
+            frame.scratchWidth=sw;frame.scratchHeight=sh;
         }
         Stats stats{};
         auto invalid=frame;invalid.result=nullptr;
-        CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.dispatches && stats.failure);
+        CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.dispatches && !stats.draws && stats.failure);
         if(sharing && full) {
             auto duplicate=frame;duplicate.scratch[1]=duplicate.scratch[0];
-            CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && stats.failure);
+            CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && !stats.draws && stats.failure);
+            duplicate=frame;
+            duplicate.scratch[0]=images[unsigned(Image::scene)].texture.Get();
+            CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && !stats.draws && stats.failure);
         }
         const bool rotate=sharing && format==hdr && w==640;
         Asset otherScene,otherOutput,otherScratch;
         if(rotate && (!otherScene.Texture(device,w,h,hdr,true) || !otherOutput.Texture(device,w,h,hdr,true) ||
-                      !otherScratch.Texture(device,w/2,h/2,hdr,true)))return false;
+                      !otherScratch.Texture(device,sw,sh,hdr)))return false;
         const unsigned frames=rotate ? 6u : 4u;
         for(unsigned iteration=0;iteration<frames;++iteration) {
             // On ring wrap, switch to a different camera's same-sized
@@ -236,7 +316,7 @@ struct Fixture {
             }
             Plan plan{};
             settings.bloom[0].brightness=.3f+.2f*iteration;
-            CHECK(plan.Build(w,h,w/2,h/2,frame.settings));
+            CHECK(plan.Build(w,h,sw,sh,frame.settings));
             Fill(iteration);
             Reference(plan);
             // The caller reconciles the game's cache only after success.
@@ -244,9 +324,13 @@ struct Fixture {
             if(!renderer.Run(dc,code,frame,stats)) {
                 std::printf("post refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
             }
-            CHECK(stats.dispatches==plan.count && !stats.failure);
+            CHECK(stats.dispatches+1==plan.count && stats.draws==1 && !stats.failure);
+            CHECK(stats.width==w && stats.height==h);
             CHECK(stats.directInputs==unsigned(sharing) && stats.directOutputs==unsigned(sharing && format==hdr));
-            CHECK(stats.directScratch==(sharing && full ? 4u : 0u));
+            CHECK(!stats.directScratch && stats.privateScratch==(full ? 4u : 0u));
+            const auto pixels12=2ull*sw*sh+1ull*(std::min)(sw,(w+1)/2)*(std::min)(sh,(h+1)/2)
+                +1ull*((w+3)/4)*((h+3)/4);
+            CHECK(stats.scratchBytes==(full ? pixels12*8 : 0u));
             if(full)CHECK(!std::memcmp(stats.finalConstants,plan.steps[plan.count-1].b2,64));
             ComPtr<ID3D11Buffer> before;dc->CSGetConstantBuffers(2,1,&before);
             CHECK(before.Get()==constants.Get());
@@ -264,11 +348,11 @@ struct Fixture {
                 if(error)++changed;
                 delta=(std::max)(delta,error);
             }
-            std::printf("%ux%u fmt=%u dispatch=%u frame=%u exposure=%.8g/%.8g changed=%u max=%u\n",
-                        w,h,unsigned(format),stats.dispatches,iteration,reference,value,changed,delta);
+            std::printf("%ux%u fmt=%u dispatch=%u draw=%u frame=%u exposure=%.8g/%.8g changed=%u max=%u\n",
+                        w,h,unsigned(format),stats.dispatches,stats.draws,iteration,reference,value,changed,delta);
             CHECK(std::any_of(expected.begin(),expected.end(),[](unsigned char b){return b!=0;}));
             CHECK(std::isfinite(reference) && reference>0.f && (full ? reference!=1.25f : reference==1.25f));
-            CHECK(std::abs(value-reference)<=1.e-6f && delta<=1);
+            CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);
         }
         dc->ClearState();
         return true;
@@ -282,7 +366,7 @@ struct Fixture {
         frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
         frame.settings=&fixture;frame.sampler=sampler.Get();
         frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
-        frame.scratchWidth=w/2;frame.scratchHeight=h/2;
+        frame.scratchWidth=sw;frame.scratchHeight=sh;
         ComPtr<ID3D11Query> period,begin,end;
         D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
         HR(device->CreateQuery(&q,&period));
@@ -306,11 +390,11 @@ struct Fixture {
             for(unsigned i=0;i<count;++i) {
                 if(mode) {
                     Stats stats{};
-                    if(!renderer.Run(dc,code,frame,stats) || (sharing &&
-                       (stats.directInputs!=1 || stats.directOutputs!=1 || stats.directScratch!=4)))return false;
+                    if(!renderer.Run(dc,code,frame,stats) || stats.draws!=1 || stats.directScratch ||
+                       stats.privateScratch!=4 || (sharing && (stats.directInputs!=1 || stats.directOutputs!=1)))return false;
                 } else {
                     Plan plan{};
-                    if(!plan.Build(w,h,w/2,h/2,&fixture))return false;
+                    if(!plan.Build(w,h,sw,sh,&fixture))return false;
                     Reference(plan);
                 }
             }
@@ -338,33 +422,58 @@ struct Fixture {
 int main(int argc,char** argv) {
     Plans();
     if(argc==1){std::printf("post12 plan failures=%d\n",failures);return failures ? 1 : 0;}
-    const bool sharing=argc>3 && !std::strcmp(argv[argc-1],"--shared");
-    const int args=argc-int(sharing);
-    const bool timing=args==4 && !std::strcmp(argv[3],"--timing");
-    const bool fourK=timing || (args==4 && !std::strcmp(argv[3],"--4k"));
-    if((args!=3 && !fourK) || (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
-        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll [--4k|--timing] [--shared]]\n");return 2;
+    bool sharing=false,timing=false,fourK=false,odd=false,all=false,debug=false,gpu=false,invalid=argc<3;
+    for(int i=3;i<argc;++i) {
+        if(!std::strcmp(argv[i],"--shared"))sharing=true;
+        else if(!std::strcmp(argv[i],"--4k"))fourK=true;
+        else if(!std::strcmp(argv[i],"--odd"))odd=true;
+        else if(!std::strcmp(argv[i],"--all-formats"))all=true;
+        else if(!std::strcmp(argv[i],"--timing"))timing=true;
+        else if(!std::strcmp(argv[i],"--sdk"))debug=true;
+        else if(!std::strcmp(argv[i],"--gbv")){debug=true;gpu=true;}
+        else invalid=true;
+    }
+    if(invalid || (timing && (odd || all || debug)) || (fourK && odd) ||
+       (std::strcmp(argv[1],"--hardware") && std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--on12"))) {
+        std::printf("usage: gpufx_post12_test [--hardware|--warp|--on12 path-to-EDF.dll "
+                    "[--4k|--odd|--timing] [--shared] [--all-formats] [--sdk|--gbv]]\n");return 2;
     }
     Original original;
     if(!original.Open(argv[2])){std::printf("post12: expected local Steam 17055427 shader data\n");return 3;}
+    Validation layers;
+    if(debug && !layers.Enable(gpu)){std::printf("post12: debug layer unavailable\n");return 5;}
+    const unsigned flags=debug ? D3D11_CREATE_DEVICE_DEBUG : 0u;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     D3D_FEATURE_LEVEL level{},want=D3D_FEATURE_LEVEL_11_0;
     if(!std::strcmp(argv[1],"--on12")) {
-        if(FAILED(crew::dx12::Device(nullptr,0,&want,1,&device,&level,&dc)))return 77;
+        if(FAILED(crew::dx12::Device(nullptr,flags,&want,1,&device,&level,&dc)))return debug ? 5 : 77;
     } else {
         const auto driver=!std::strcmp(argv[1],"--warp") ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
-        if(FAILED(D3D11CreateDevice(nullptr,driver,nullptr,0,&want,1,D3D11_SDK_VERSION,&device,&level,&dc)))return 77;
+        if(FAILED(D3D11CreateDevice(nullptr,driver,nullptr,flags,&want,1,D3D11_SDK_VERSION,&device,&level,&dc)))
+            return debug ? 5 : 77;
     }
+    if(debug && !layers.Attach(device.Get()))return 5;
     Renderer renderer;
     if(timing) {
         Fixture t(device.Get(),dc.Get(),3840,2160,hdr);
         return !failures && t.Init(original.code,sharing) && t.Timing(renderer,original.code) ? 0 : 4;
     }
-    for(auto format:{hdr,DXGI_FORMAT_R8G8B8A8_UNORM}) {
-        Fixture t(device.Get(),dc.Get(),fourK ? 3840u : 640u,fourK ? 2160u : 360u,format);
-        if(!t.Init(original.code,sharing) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true))return 4;
+    for(auto format:{hdr,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R10G10B10A2_UNORM,DXGI_FORMAT_R11G11B10_FLOAT}) {
+        if(!all && format!=hdr && format!=DXGI_FORMAT_R8G8B8A8_UNORM)continue;
+        Fixture t(device.Get(),dc.Get(),fourK ? 3840u : odd ? 1007u : 640u,fourK ? 2160u : odd ? 573u : 360u,format);
+        if(!t.Init(original.code,sharing) || !t.Test(renderer,original.code,false) || !t.Test(renderer,original.code,true)) {
+            ++failures;break;
+        }
     }
+    if(all && !failures) {
+        // A half-width camera still samples the full physical bloom
+        // allocation. Its reduction images may use only the active area.
+        Fixture split(device.Get(),dc.Get(),640,360,hdr,true);
+        if(!split.Init(original.code,sharing) || !split.Test(renderer,original.code,true))++failures;
+    }
+    renderer.Reset();
+    if(debug && !layers.Finish(dc.Get(),gpu))++failures;
     std::printf("post12 failures=%d\n",failures);
     return failures ? 1 : 0;
 }

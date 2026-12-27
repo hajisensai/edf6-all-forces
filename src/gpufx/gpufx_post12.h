@@ -29,6 +29,21 @@ inline constexpr Location locations[kKernels]={
     {0x1FE36B0,0x628,0xE5135085},{0x1FE4230,0x318,0x4C77E12F},
     {0x1FE4550,0x588,0x51C7CC10},{0x1FD6D30,0x7A0,0x27CBFC79}
 };
+// Only the reduction pair is addressed exclusively by integer texels.
+// The original bloom sampler uses the physical half-resolution extent,
+// including coordinates at the boundary of the active area.
+struct Extent {
+    unsigned width=0,height=0;
+    constexpr std::uint64_t Bytes() const noexcept {return std::uint64_t(width)*height*8;}
+};
+constexpr Extent ScratchExtent(Image id,unsigned w,unsigned h,unsigned sw,unsigned sh) noexcept {
+    if(id==Image::bloom0 || id==Image::bloom1)return {sw,sh};
+    if(id!=Image::a && id!=Image::b)return {};
+    const unsigned div=id==Image::a ? 2u : 4u;
+    const auto x=w/div+unsigned(w%div!=0),y=h/div+unsigned(h%div!=0);
+    return {x<sw ? x : sw,y<sh ? y : sh};
+}
+
 struct Programs {
     const unsigned char* bytes[kKernels]{};
     bool Valid() const noexcept;
@@ -62,14 +77,19 @@ struct Frame {
     ID3D11UnorderedAccessView* exposureOut=nullptr;
     ID3D11SamplerState* sampler=nullptr;
     unsigned scratchWidth=0,scratchHeight=0;
+    // Host identities only, used to reject aliased native plans. No
+    // shared scratch texture is ever bound as a DX12 UAV.
     ID3D11Texture2D* scratch[4]{};
     bool useShared=false;
 };
 struct Stats {
     const char* failure=nullptr;
     long error=0;
-    unsigned dispatches=0;
+    unsigned dispatches=0,draws=0;
     unsigned directInputs=0,directOutputs=0,directScratch=0;
+    unsigned privateScratch=0;
+    std::uint64_t scratchBytes=0; // payload, excluding driver padding
+    unsigned width=0,height=0;    // actual scene and output, including split views
     unsigned char finalConstants[64]{}; // b2 left bound by 0x1131660
 };
 class Renderer final {
