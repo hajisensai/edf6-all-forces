@@ -438,6 +438,12 @@ bool InstallBossContext() noexcept {
     bossContext=true;return true;
 }
 
+// Neither source can answer without a lease or a frozen/pending action.
+// Most large battles run entirely on native orders. Skip the controller's
+// RTTI, weak identity and page walk only in that case. Recheck every call.
+bool CanSupplyAim() noexcept {
+    return EnemyControlHasWeaponLease() || enemy_native::WalkingHasAcceptedAim();
+}
 bool HumanoidOwner(const void* weapon,const void** owner,const enemy_native::NativeProfile** family) noexcept {
     if(!Readable(weapon,0x738))return false;
     const auto root=At<const unsigned char*>(weapon,0x5B0);
@@ -459,13 +465,13 @@ using HumanoidSetFn=void(__fastcall*)(void*,const float*);
 bool __fastcall HumanoidPoint(void* weapon,float* out) {
     __try {
         const void* owner=nullptr;const enemy_native::NativeProfile* family=nullptr;
-        if(Readable(out,16,true) && HumanoidOwner(weapon,&owner,&family) && Point(owner,family,out))return true;
+        if(CanSupplyAim() && Readable(out,16,true) && HumanoidOwner(weapon,&owner,&family) && Point(owner,family,out))return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return reinterpret_cast<HumanoidPointFn>(image+0x450920)(weapon,out);
 }
 void __fastcall HumanoidSet(void* weapon,const float* was) {
     alignas(16) float point[4];bool use=false;
-    __try {const void* owner=nullptr;const enemy_native::NativeProfile* family=nullptr;use=HumanoidOwner(weapon,&owner,&family) && Point(owner,family,point);}
+    __try {const void* owner=nullptr;const enemy_native::NativeProfile* family=nullptr;use=CanSupplyAim() && HumanoidOwner(weapon,&owner,&family) && Point(owner,family,point);}
     __except(EXCEPTION_EXECUTE_HANDLER) {use=false;}
     reinterpret_cast<HumanoidSetFn>(image+0x4A1D40)(weapon,use ? point : was);
 }

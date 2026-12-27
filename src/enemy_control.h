@@ -38,6 +38,9 @@ bool EnemyControlTargetActive(const void* target) noexcept;
 // remains known during closing/fault cleanup; an unknown global probe is no fallback.
 bool EnemyControlNetworkContext(const void* target,bool* online) noexcept;
 bool EnemyControlCurrentInput(const void* target,enemy_control::Input* out) noexcept;
+// Negative filter on the game thread. Includes closing leases. A true
+// answer never authorizes any read or aim override by itself.
+bool EnemyControlHasWeaponLease() noexcept;
 // Same canonical accepted aim as the camera/skill command; no fabricated target object.
 bool EnemyControlWeaponAim(const void* target,float out[3]) noexcept;
 // True includes a legal empty target/lock. Actor is borrowed; a nonempty native

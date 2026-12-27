@@ -437,6 +437,38 @@ float* NativeBossBallistic(void* context,float* out,const float* target,const fl
     ++bossSolveCalls;bossContext=context;bossOutput=out;bossInput=target;bossMuzzle=muzzle;bossSpeed=speed;
     std::memcpy(bossTarget,target,16);std::memcpy(out,ballisticAnswer,16);return out;
 }
+bool NativeHumanoidPoint(void* weapon,float* out) {
+    nativeA=weapon;nativeB=out;++nativeCalls;return false;
+}
+void NativeHumanoidSet(void* weapon,const float* point) {
+    nativeA=weapon;nativeC=point;++nativeCalls;
+    std::memcpy(nativePoint,point,sizeof(nativePoint));
+}
+void HumanoidCases() {
+    Leaf(0x450920,reinterpret_cast<const void*>(&NativeHumanoidPoint));
+    Leaf(0x4A1D40,reinterpret_cast<const void*>(&NativeHumanoidSet));
+    Object root("Humanoid_Basic");
+    alignas(16) unsigned char weapon[0x800]{},entries[16]{},weak[32]{};
+    Put<void*>(weapon,0x5B0,root.bytes);Put<void*>(weapon,0x30,weak);
+    Put<void*>(root.bytes,0x1120,entries);Put<std::size_t>(root.bytes,0x1130,1);
+    Put<void*>(entries,0,weapon);Put<void*>(entries,8,weak);
+    Put<LONG>(weak,8,1);Put<void*>(weak,16,weapon);
+    alignas(16) float stock[4]={1,-2,3,4},out[4]={};
+    controlled=nullptr;acceptedEnabled=false;allowed=true;nativeCalls=0;
+    const auto before=coreQueries,walk=acceptedQueries;
+    CHECK(!CanSupplyAim());HumanoidSet(weapon,stock);
+    CHECK(nativeCalls==1 && nativeA==weapon && nativeC==stock);
+    CHECK(!HumanoidPoint(weapon,out) && nativeCalls==2 && nativeB==out);
+    CHECK(coreQueries==before && acceptedQueries==walk);
+    controlled=root.bytes;CHECK(CanSupplyAim() && HumanoidPoint(weapon,out));
+    CHECK(nativeCalls==2 && std::memcmp(out,canonical,12)==0 && out[3]==1.f);
+    HumanoidSet(weapon,stock);CHECK(nativeCalls==3 && std::memcmp(nativePoint,canonical,12)==0);
+    Put<LONG>(weak,8,0);HumanoidSet(weapon,stock);CHECK(nativeCalls==4 && nativeC==stock);
+    Put<LONG>(weak,8,1);controlled=nullptr;acceptedEnabled=true;acceptedOwner=root.bytes;
+    HumanoidSet(weapon,stock);CHECK(nativeCalls==5 && std::memcmp(nativePoint,acceptedPoint,12)==0);
+    acceptedEnabled=false;acceptedOwner=nullptr;HumanoidSet(weapon,stock);
+    CHECK(nativeCalls==6 && nativeC==stock && !CanSupplyAim());
+}
 void BossCases() {
     BossFixture f;controlled=f.root.bytes;const void* root=nullptr;
     CHECK(BossPartOwner(f.child,&root) && root==f.root.bytes);CHECK(BossGunOwner(f.gun,&root) && root==f.root.bytes);
@@ -869,12 +901,14 @@ bool EnemyControlWeaponLock(const void* owner,void* out16) noexcept {
     }
     return true;
 }
+bool EnemyControlHasWeaponLease() noexcept {return fixture::controlled!=nullptr;}
 bool EnemyControlWeaponAim(const void* owner,float out[3]) noexcept {
     ++fixture::coreQueries;if(!fixture::allowed || owner!=fixture::controlled)return false;
     std::memcpy(out,fixture::canonical,12);if(fixture::scribble)fixture::scribble();return true;
 }
 namespace enemy_native {
 bool DeiroiWeaponAimReady() noexcept {return fixture::deiroiReady;}
+bool WalkingHasAcceptedAim() noexcept {return fixture::acceptedEnabled;}
 bool WalkingAcceptedAimPoint(const void* owner,float out[3]) noexcept {
     ++fixture::acceptedQueries;if(!fixture::acceptedEnabled || owner!=fixture::acceptedOwner)return false;std::memcpy(out,fixture::acceptedPoint,12);return true;
 }
@@ -895,6 +929,6 @@ int main() {
     for(unsigned reg:regs) {Append(noise,{static_cast<unsigned char>(reg>=8 ? 0x49 : 0x48),static_cast<unsigned char>(0xB8+(reg&7))});Address(noise,reinterpret_cast<const void*>(0xFEED000000000000ull+reg));}
     for(unsigned reg=0;reg<6;++reg)Append(noise,{0x0F,0x57,static_cast<unsigned char>(0xC0+reg*9)});
     Append(noise,{0xF9,0xC3});scribble=reinterpret_cast<ScribbleFn>(Executable(noise));
-    FamilyCases();TypedRuntimeCases();InlineCases();StackCases();ShellCases();BossCases();WalkingCases();PartsCases();FanCases();AcceptedPointCases();BossLockCases();DeiroiMainCases();MeteorCases();ReadinessCases();
+    FamilyCases();HumanoidCases();TypedRuntimeCases();InlineCases();StackCases();ShellCases();BossCases();WalkingCases();PartsCases();FanCases();AcceptedPointCases();BossLockCases();DeiroiMainCases();MeteorCases();ReadinessCases();
     std::printf("enemy weapon aim runtime: %d checks, %d failures\n",checks,failures);return failures?1:0;
 }

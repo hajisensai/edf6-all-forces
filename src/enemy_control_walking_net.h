@@ -14,6 +14,8 @@ bool QueueWalkingAcceptedAction(const NativeLease&,unsigned ordinal,std::uint64_
     std::uint64_t pre3E8,std::uint64_t pre490) noexcept;
 bool QueueWalkingAcceptedGun(const NativeLease&,unsigned ordinal,unsigned phase,
     std::uint64_t sequence,std::uint64_t seed,const float point[3]) noexcept;
+// The host may still supply a frozen point while the reticle is no longer live.
+bool WalkingHasAcceptedAim() noexcept;
 bool WalkingAcceptedAimPoint(const void* root,float out[3]) noexcept;
 bool CaptureWalkingAcceptedAction(const NativeLease&,void*,std::size_t,std::size_t*) noexcept;
 bool OwnsWalkingAcceptedAction(const void*,std::size_t) noexcept;
