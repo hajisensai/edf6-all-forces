@@ -1,5 +1,5 @@
 #pragma once
-// A vehicle's autocannons as one gun to the ear (docs/feature-wt-sound.md 「机炮」): the barrels that fire together are
+// A vehicle's autocannons as one gun to the ear (docs/plans/feature-wt-sound.md 「机炮」): the barrels that fire together are
 // one report, a barrel fired in between shortens the next round's sound to the time there is for it, and a burst that
 // stops leaves one echo. Whatever the barrels do, a vehicle's voices and its level stay bounded. Pure: vehsound.cpp
 // steps it once a frame, tools/autocannon_render.cpp and tests/autocannon_sound_test.cpp offline.

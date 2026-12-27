@@ -20,7 +20,7 @@
 
 namespace crew {
 namespace {
-// CharacterGhostCamera (docs/camera-re.md): its target's SoldierBase cast, its vertical field, its world matrix.
+// CharacterGhostCamera (docs/re/camera-re.md): its target's SoldierBase cast, its vertical field, its world matrix.
 constexpr unsigned kGhostCameraVt=0x1768C10;
 constexpr std::size_t kCamTarget=0x360,kCamFov=0x24,kCamWorld=0x220;
 constexpr int kPlayers=4;

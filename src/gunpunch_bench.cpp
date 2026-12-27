@@ -79,7 +79,7 @@ struct Bench {
 
 // The player's camera as the picture is projected from it (+0x220, after gun_shake.cpp's turn): the HUD's view-projection
 // is built from the camera's own unshaken copy, so it cannot show the shake. Game thread.
-constexpr unsigned kGhostCameraVt=0x1768C10;                       // CharacterGhostCamera (docs/camera-re.md)
+constexpr unsigned kGhostCameraVt=0x1768C10;                       // CharacterGhostCamera (docs/re/camera-re.md)
 constexpr std::size_t kCamTarget=0x360,kCamWorld=0x220;
 float drawn[16]{};
 bool hasDrawn=false;

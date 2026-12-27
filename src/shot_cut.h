@@ -1,5 +1,5 @@
 #pragma once
-// A one-shot heard for a time shorter than its recording (docs/feature-wt-sound.md 「机炮」): an autocannon's round lasts
+// A one-shot heard for a time shorter than its recording (docs/plans/feature-wt-sound.md 「机炮」): an autocannon's round lasts
 // about as long as the wait to the next one, or a long burst would pile a voice on a voice. Its last kCutFade is a
 // raised-cosine fade to nothing (cut dead it would click). Pure: jetaudio.cpp plays it, tools/autocannon_render.cpp
 // renders it, tests/autocannon_sound_test.cpp checks it.

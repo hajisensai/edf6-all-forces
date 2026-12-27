@@ -29,6 +29,7 @@ the tests run in up to 8 worker processes, -j 1 in this one in order):
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import lzma
@@ -137,12 +138,13 @@ def registry(table: str) -> list[tuple[str, str, str, str]]:
     return entries
 
 
+@functools.lru_cache(maxsize=None)
 def _wrapper_body(name: str) -> str:
     """A pass's own wrapper in src/module_table.h (GravityTick, ...) or crew_frame.h's step in crew.cpp."""
     for rel in ('src/module_table.h', 'src/crew.cpp'):
-        m = re.search(rf'void {re.escape(name)}\([^)]*\) noexcept \{{(.*?)\}}\n', src(rel), re.S)
-        if m:
-            return m.group(1)
+        body = srcscan.body(src(rel), rf'\bvoid {re.escape(name)}\([^)]*\) noexcept\s*', regex=True, braces=False)
+        if body:
+            return body
     return ''
 
 
@@ -520,7 +522,7 @@ def jet_weapons_hang_on_their_hardpoints() -> None:
 def arsenal_props_as_the_model_splits_them() -> None:
     """src/jet_flight.cpp's propeller bones (kPropNames, kPropBones) are pylib/salvo_model.py's PROP_BONES, each engine's
     sets in a row (SpinProps turns odd ones the other way), the Arsenal Bird's kind posing them (Pose::props), and every
-    jet's HeliFrame calling JetPropellers before the branches that leave out other machines' copies and the player's."""
+    jet's JetPilotStep calling JetPropellers before the branches that leave out other machines' copies and the player's."""
     import salvo_model
     text = src('src/jet_flight.cpp')
     names = re.search(r'kPropNames\[kPropBones\]=\{([^}]*)\}', text)
@@ -530,9 +532,13 @@ def arsenal_props_as_the_model_splits_them() -> None:
     assert int(count.group(1)) == len(salvo_model.PROP_BONES) == salvo_model.PROP_ENGINES * salvo_model.PROP_SETS == 16
     assert all(len(n) < 16 for n in salvo_model.PROP_BONES)   # BoneRecord506 compares 16 characters
     assert re.search(r'\{Role::arsenal,"arsenal",[^}]*Pose::props', src('src/jet_internal.h'))
-    heli = src('src/heli.cpp').split('void HeliFrame(unsigned char* vehicle) noexcept {', 1)[1]
-    at = heli.index('if(IsJet(vehicle))JetPropellers(vehicle);')
-    assert at < heli.index('if(IsJet(vehicle) && JetFliesItself(vehicle))') < heli.index('if(!NpcDriver(vehicle))')
+    pilot = srcscan.body(src('src/jet_dispatch.inc'), 'void JetPilotStep(unsigned char* vehicle) noexcept')
+    assert '#include "jet_dispatch.inc"' in src('src/jet.cpp')
+    assert pilot.count('JetPropellers(vehicle);') == 1
+    props = pilot.index('JetPropellers(vehicle);')
+    assert pilot.index('if(!IsJet(vehicle))return;') < props < pilot.index('if(!JetFliesItself(vehicle) && !NpcDriver(vehicle))')
+    assert props < pilot.index('OnlineRunsHere(vehicle)') < pilot.index('JetFrame(vehicle);')
+    assert 'JetPropellers(' not in srcscan.body(src('src/heli.cpp'), 'void HeliFrame(unsigned char* vehicle) noexcept')
 
 
 @test
@@ -7293,7 +7299,11 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp']), f'a new key reader: make it give way to the map ({readers})'
+    vent = srcscan.function(src('src/wind_runtime.cpp'), 'HearOne')
+    assert srcscan.has(vent, 'const bool pressed=i==0 && VentPressed();')
+    assert srcscan.has(vent, 'if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) { m.vent=!m.vent;')
+    assert vent.index('m.vent=!m.vent;') < vent.index('m.pressed=pressed;'), 'ignore a press held across a map transition'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert re.search(r'if\(!InFront\(\) \|\| MapHoldsKeys\(\)\)\{[^;]*;(?:[^;]*;){0,4}?\s*in\.ntyped=0;\s*return in;', src('src/armory.cpp')), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
@@ -7317,8 +7327,11 @@ def map_wired() -> None:
     tick = thermal.split('void TickPlayer(Player& p,unsigned char* human,bool enabled,unsigned toggleKey) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'const bool admitted=!GamePaused() && !MapHoldsKeys();' in tick, 'thermal switching gives way to map/pause'
     assert 'const bool equipped=seated && VehicleHasThermal(vehicle,seat);' in tick, 'thermal switching requires the actual optic'
-    assert 'if(admitted && equipped && press)CycleModeOf(p);' in tick and tick.count('CycleModeOf(') == 1, 'thermal: one gated request'
-    assert tick.index('if(!equipped) {') < tick.index('CycleModeOf(p)'), 'a seat without the equipment returns before any request'
+    unsupported = srcscan.body(tick, 'if(!equipped)')
+    assert unsupported.rstrip().endswith('return;\n    }') and 'CycleModeOf(' not in unsupported
+    press = 'const bool press=SeatPressed(p,Down(vehicle,seat,toggleKey));'
+    assert tick.index('if(!equipped) {') < tick.index(press) < tick.index('CycleModeOf(p)'), 'only a seat with optics can request a change'
+    assert srcscan.has(tick, press + ' if(press) { if(admitted)CycleModeOf(p);') and tick.count('CycleModeOf(') == 1, 'thermal: one gated request'
     assert 'shot.inSight=!MapOwnsView() &&' in tick, 'the image is drawn only through the sight, never under the map'
     assert 'process==GetCurrentProcessId()' in thermal, 'the thermal key reader requires this game window'
     assert 'seatsw::ChordHeld(At<std::uint16_t>(s,edf::kSeatButtons),static_cast<unsigned>(Cfg().thermalButton))' in thermal, \
@@ -8064,8 +8077,15 @@ def support_arrives_from_off_the_map() -> None:
     assert prep.index('At<float>(vehicle,kAreaInset)') < inset, 'its own inset kept to give back'
     # The clamp runs in the stock input, before the plugin's frame step: JetFrame's own write came a frame late.
     assert vehicle_step('HeliFrame') and not before_stock_input('HeliFrame'), 'the heli frame after the stock input'
-    frame = heli.split('void HeliFrame(unsigned char* vehicle) noexcept {', 1)[1]
-    assert frame.lstrip().startswith('SupportAircraftFrame(vehicle);'), 'every machine, any pilot: before any branch returns'
+    assert vehicle_step('JetVehicle') and vehicle_phase('JetVehicle') == 'kFrame'
+    assert registry_index('kVehicleSteps','JetVehicle') < registry_index('kVehicleSteps','HeliFrame')
+    rotor = srcscan.body(heli, 'void HeliFrame(unsigned char* vehicle) noexcept')
+    pilot = srcscan.body(src('src/jet_dispatch.inc'), 'void JetPilotStep(unsigned char* vehicle) noexcept')
+    fixed = srcscan.body(src('src/jet.cpp'), 'void JetVehicle(unsigned char* v) noexcept')
+    assert fixed.count('JetPilotStep(v);') == 2, 'sampled and ordinary fixed-wing entry'
+    for frame, gate in ((rotor, 'if(IsJet(vehicle))return;'), (pilot,'if(!IsJet(vehicle))return;')):
+        assert ''.join(frame.split()).startswith('{'+gate+'SupportAircraftFrame(vehicle);')
+        assert frame.count('SupportAircraftFrame(vehicle);') == 1, 'one arrival per aircraft before any pilot checks'
     arrival = spawn.split('void SupportAircraftFrame(unsigned char* v) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'Put<float>(v,kAreaInset,a.stockInset);a.held=false;' in arrival and 'MoveAreaBox(lo,hi)' in arrival
     assert 'kAnimationModelVtable=0x17C4030' in spawn and 'vt!=image+kAnimationModelVtable && vt!=image+kRenderNodeVtable' in spawn
