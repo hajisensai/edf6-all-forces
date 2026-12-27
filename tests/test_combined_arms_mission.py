@@ -161,6 +161,23 @@ class CombinedArmsMissionTest(unittest.TestCase):
             log.write_text('[00:00:02.500] PERF90 frames=850 late=0\n')
             self.assertIsNone(summarize170(out))
 
+    def test_actual_resolution_is_checked_without_using_the_ini_as_evidence(self):
+        import argparse
+        from combined_bench import launch_surface, parse_surface
+        expected = parse_surface('3840x2160x8')
+        source = '[00:00:00.050] PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active\n'
+        swap = '[00:00:00.100] PERF RENDER swap chain 3840x2160 60/1 Hz, 2 buffers, samples 1\n'
+        launch_surface(source+swap,expected)
+        launch_surface(swap.replace('samples 1','samples 8'),expected)
+        for wrong in ('', swap, source, source.replace('samples=8','samples=4')+swap,
+                      (source+swap).replace('3840x2160','1920x1080'),source+swap.replace('2160','1080'),
+                      source+swap+source.replace('3840','1920')):
+            with self.assertRaises(RuntimeError):
+                launch_surface(wrong,expected)
+        for wrong in ('3840x2160','3840x2160x0','3840x2160x3','0x0x8'):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                parse_surface(wrong)
+
     def test_160_qpc_windows_and_independent_msaa_checks(self):
         from pathlib import Path
         import json
@@ -261,6 +278,35 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 for bad in ('',field+field,field.replace('submitted=2','submitted=3'),field.replace('Draws=128','Draws=0')):
                     logfile.write_text(text + bad)
                     self.assertFalse(summarize160(dx)['valid'])
+            # A grouped model batch is native terrain evidence only when
+            # both independent numerators and their real denominators exist.
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1'],expected_surface=[11,22,8])))
+            logfile.write_text(text)
+            self.assertIn('measured render surface differs from the requested profile',summarize160(dx)['issues'])
+            active = dict(settings,ini=['NativePresent12=1','NativeField12=1','NativeFieldShadow12=1'],
+                          mesh12_mode='joint',mesh12_clip='1',mesh12_dense=True)
+            (dx/'run.json').write_text(json.dumps(active))
+            init = '\n[00:00:01.030] MESH12 installed=1 verified=1 proof=0 main=1 shadow=1 grouping=1/1 joint=1 clip=1 focus=0 dense=1'
+            sample = ('\n[00:00:01.040] MESH12 submitted pass=0 view=4 count=4 indices=20 field=1 model=3 '
+                      'directDepth=0 copiedDepth=1 cutouts=1 textures=1'
+                      '\n[00:00:01.060] MESH12 coverage pass=0 views=120 models=40 seenDraws=40 seenIndices=1000 '
+                      'accepted=3 batches=1 native=3 nativeIndices=15 replayed=0 refused=0 tests=0 exact=0 proof=0 '
+                      'fieldSeen=30 fieldIndices=400 fieldAccepted=1 fieldNative=1 fieldNativeIndices=5 '
+                      'mixed=1 mixedExact=0 fieldReplayed=0 cutouts=1 cutoutNative=1 cutoutExact=0 textures=1')
+            native = text+init+sample+sample.replace('pass=0','pass=3')
+            logfile.write_text(native)
+            result = summarize160(dx)
+            self.assertTrue(result['valid'],result['issues'])
+            self.assertEqual(result['mesh12']['passes']['3']['fieldNative'],1)
+            self.assertFalse(result['field12'])
+            for bad in (text, text+init+sample,native.replace('dense=1','dense=0'),
+                        native.replace('fieldNative=1','fieldNative=0'),native.replace('cutoutNative=1','cutoutNative=0'),
+                        native.replace('copiedDepth=1','copiedDepth=0')):
+                logfile.write_text(bad)
+                self.assertFalse(summarize160(dx)['valid'])
+            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativeFieldColor12=1'])))
+            logfile.write_text(text)
+            self.assertFalse(summarize160(dx)['valid'])
             import stage_steel_primer
             primer = {k:dict(source_sha256='a'*64,candidate_sha256='b'*64) for k in stage_steel_primer.FILES}
             logfile.write_text(text)
@@ -279,6 +325,10 @@ class CombinedArmsMissionTest(unittest.TestCase):
                             native.replace('live=FF','live=01'), native.replace('age=0','age=1')):
                 logfile.write_text(text+invalid)
                 self.assertFalse(summarize160(dx)['valid'])
+            for distance,expected in ((1.,True),(.5,False),(True,False),(1.5,False),('1',False)):
+                (dx/'run.json').write_text(json.dumps(dict(filed,primer_distance=distance)))
+                logfile.write_text(text+native.replace('0.5000','1.0000'))
+                self.assertEqual(summarize160(dx)['valid'],expected)
             logfile.write_text(text+native)
             for framed,lookahead,expected in ((True,True,True),(False,True,False),(True,1,False)):
                 (dx/'run.json').write_text(json.dumps(dict(settings,primer_pose=primer,primer_frame=framed,

@@ -6,6 +6,7 @@ input interval decision, separate Present timings and every five-second row.
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -259,6 +260,29 @@ _DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
 
 
+def parse_surface(value):
+    match = re.fullmatch(r'([1-9][0-9]{1,4})x([1-9][0-9]{1,4})x(1|2|4|8|16|32)',value)
+    if not match:
+        raise argparse.ArgumentTypeError('expected WIDTHxHEIGHTxSAMPLES, for example 3840x2160x8')
+    return tuple(map(int,match.groups()))
+
+
+def launch_surface(text, expected):
+    """Verify startup logging before deployment, never change desktop resolution or in-game settings."""
+    primary, swaps = set(),set()
+    for raw in text.splitlines():
+        m = _STAMP.match(raw)
+        if not m:
+            continue
+        body = m.groups()[-1]
+        for pattern,observed in ((_DIRECT,primary),(_SWAP,swaps)):
+            if hit := pattern.fullmatch(body):
+                observed.add(tuple(map(int,hit.groups())))
+    expected = tuple(expected)
+    if (not swaps or primary and swaps!={(*expected[:2],1)} or (primary or swaps)!={expected}):
+        raise RuntimeError(f'render surface mismatch: expected {expected}, source {primary}, swap chain {swaps}')
+
+
 def _budget160(match, end_s):
     """Compare integer ticks with no rounding at the 160 Hz or 1% boundary."""
     (count, late, ticks, hz, stepped, step_late, step_ticks, steps, catchup,
@@ -358,6 +382,7 @@ def summarize160(out):
     post_errors = set()
     fields = {}
     primer_actors, primer_samples = set(), {}
+    model_log, colour_log = [], []
     direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
@@ -367,6 +392,10 @@ def summarize160(out):
             h, minute, seconds, body = m.groups()
             elapsed = (int(h)*3600+int(minute)*60+float(seconds)-base+43200)%86400-43200
             rel = elapsed+start-run['deployed']
+            if body.startswith('MESH12 '):
+                model_log.append(body)
+            if body.startswith(('FIELDCOLOR12 batch','FIELDCOLOR12 resources=','FIELD12 pass=1 ')):
+                colour_log.append(body)
             if run.get('primer_frame') and body.startswith(('PERF PRIMERDEATH ','PERF PRIMERMOTION ')):
                 data = dict(re.findall(r'\b(\w+)=(\S+)',body))
                 if body.startswith('PERF PRIMERDEATH '):
@@ -529,7 +558,9 @@ def summarize160(out):
         import stage_steel_primer
         frame = run.get('primer_frame',False)
         lookahead = run.get('primer_lookahead',False)
-        if (type(frame) is not bool or type(lookahead) is not bool or (lookahead and not frame)):
+        distance = run.get('primer_distance',.5 if lookahead else 0.)
+        if (type(frame) is not bool or type(lookahead) is not bool or (lookahead and not frame) or
+                type(distance) not in (int,float) or distance not in ((.5,1.) if lookahead else (0.,))):
             issues.append('unverified Primer rig mode')
         required = stage_steel_primer.FRAME_FILES if frame else set(stage_steel_primer.FILES)
         if (set(primer) != required or
@@ -541,16 +572,17 @@ def summarize160(out):
         result['primer_pose'] = primer
         result['primer_frame'] = frame
         result['primer_lookahead'] = lookahead
+        result['primer_distance'] = distance
         if frame:
             result['primer_precontact'] = {value:list(primer_samples.values()).count(value)
                                            for value in sorted(set(primer_samples.values()))}
             # Older runs did not have a distance probe. New experiments must
             # include the real, initialized eight-part native body at age zero.
             if 'primer_lookahead' in run:
-                expected = '0.5000' if lookahead else '0.0000'
+                expected = f'{distance:.4f}' if type(distance) in (int,float) else None
                 if not primer_samples or set(primer_samples.values())!={expected}:
                     issues.append('unverified native Primer precontact distance')
-    elif run.get('primer_frame') or run.get('primer_lookahead'):
+    elif run.get('primer_frame') or run.get('primer_lookahead') or run.get('primer_distance'):
         issues.append('Primer rig mode without verified files')
     if (terrain := run.get('shared_terrain')) is not None:
         if (not run.get('installed_map_sha256') or not run.get('map_sha256') or
@@ -598,14 +630,40 @@ def summarize160(out):
     if shared_request and shared_request[-1] == '1' and not observed:
         issues.append('missing shared input, output or intermediate texture evidence')
     result.update(post12=post, native_post12=bool(post and not post_errors), post_shared_observed=observed)
+    # Model and terrain counts in a joint draw use distinct denominators.
+    # The independent field list is disabled for a verified combined pass.
+    model_passes = {}
+    if run.get('mesh12_mode') or model_log:
+        from streamworld_fringe_analyze import mesh_evidence
+        mesh = mesh_evidence('\n'.join(model_log),run.get('mesh12_mode',''),run.get('mesh12_clip',''))
+        result['mesh12'] = mesh
+        issues.extend(mesh['problems'])
+        if run.get('mesh12_dense') and (mesh.get('installed') or {}).get('dense')!='1':
+            issues.append('missing measured model batch selector')
+        if any(v['proof'] for v in mesh['passes'].values()):
+            issues.append('model comparison alone cannot count as a scored native submission')
+        if mesh['verified'] and (mesh.get('installed') or {}).get('joint')=='1':
+            model_passes = mesh['passes']
+    wants_colour = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                    if v.partition('=')[0].lower()=='nativefieldcolor12']
+    if (wants_colour and wants_colour[-1]=='1') or any('batchSubmit ' in line for line in colour_log):
+        from streamworld_fringe_analyze import field_batch_evidence
+        colour = field_batch_evidence('\n'.join(colour_log))
+        result['field_batches'] = colour
+        issues.extend(colour['problems'])
     # These are cumulative attempts, not a complete count of all field
     # draws. Unmatched command ranges always stay on the original device.
     for name, key in (('native','nativefield12'),('shadow','nativefieldshadow12')):
         wanted = [v.partition('=')[2].strip() for v in run.get('ini', [])
                   if v.partition('=')[0].strip().lower() == key]
-        if wanted and wanted[-1] == '1' and not fields.get(name,{}).get('submitted'):
+        joint_pass = model_passes.get('0' if name=='native' else '3',{})
+        if (wanted and wanted[-1] == '1' and not fields.get(name,{}).get('submitted')
+                and not joint_pass.get('fieldNative')):
             issues.append('missing native terrain ' + name + ' submissions')
     result['field12'] = fields
+    if expected := run.get('expected_surface'):
+        if len(expected)!=3 or tuple(expected)!=(direct[0] if direct else chain):
+            issues.append('measured render surface differs from the requested profile')
     # Keep the original two frame-budget decisions reproducible. Reject a
     # nominal pass obtained by thinning simulation or particle workloads.
     # A window can lose one tick at its boundaries (native 59.94 Hz clock).
@@ -650,6 +708,11 @@ def report160(out):
     for name, values in result['post12'].items():
         rows.append(f'DX12 后处理 {name} 最近一次累计计数为 {values["native"]:,}/{values["frames"]:,}，'
                     f'最后一次命令有 {values["dispatches"]} 次计算派发。')
+    for stage, values in result.get('mesh12',{}).get('passes',{}).items():
+        label = '模型主深度' if stage=='0' else '模型阴影'
+        rows.append(f'DX12 {label}实际绘制 {values["native"]:,}/{values["seenDraws"]:,} 次。')
+        if values.get('fieldSeen'):
+            rows.append(f'同批地形实际绘制 {values["fieldNative"]:,}/{values["fieldSeen"]:,} 次。')
     for name, values in result['field12'].items():
         label = '地形深度' if name=='native' else '地形阴影'
         if 'seen_draws' in values:
@@ -739,6 +802,8 @@ def compare_msaa(first, second):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--expect-surface', type=parse_surface,
+                        help='verify WIDTHxHEIGHTxSAMPLES at startup and in the captured log, without changing it')
     parser.add_argument('--msaa', type=int, choices=(4, 8), help='request and verify 4x or 8x for this run only')
     parser.add_argument('--report', action='store_true', help='analyze existing raw PERF160 logs without launching')
     parser.add_argument('--compare-terrain', type=Path, metavar='OTHER', help='verify and compare a map-only pair of runs')
@@ -752,7 +817,7 @@ def main():
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
     pose_options = parser.add_mutually_exclusive_group()
-    pose_options.add_argument('--primer-lookahead', action='store_true',
+    pose_options.add_argument('--primer-lookahead', nargs='?', type=float, choices=(.5,1.), const=.5,
                               help='compare native precontact distance with the same private Primer frame')
     pose_options.add_argument('--primer-frame', action='store_true',
                               help='verify a private Primer collision rig using the source model frame')
@@ -768,7 +833,7 @@ def main():
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.report or args.compare_msaa or args.compare_terrain:
-        if args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
+        if args.expect_surface or args.msaa is not None or args.ini or args.shared_terrain or args.primer_pose or args.primer_frame or args.primer_lookahead:
             parser.error('the report uses the settings that were actually recorded')
         if args.compare_terrain:
             print(json.dumps(compare_terrain(args.out, args.compare_terrain), indent=2))
@@ -840,9 +905,11 @@ def main():
         if args.primer_pose or args.primer_frame or args.primer_lookahead:
             import stage_steel_primer
             frame = args.primer_frame or args.primer_lookahead
-            stage = (stage_steel_primer.stage_lookahead if args.primer_lookahead else
-                     stage_steel_primer.stage_frame if frame else stage_steel_primer.stage)
-            trial = stage(mods, stock)
+            if args.primer_lookahead:
+                trial = stage_steel_primer.stage_lookahead(mods, stock, distance=args.primer_lookahead)
+            else:
+                stage = stage_steel_primer.stage_frame if frame else stage_steel_primer.stage
+                trial = stage(mods, stock)
             if args.burrow or files.keys() & trial.keys():
                 raise ValueError('Primer experiment requires the full mission and distinct object paths')
             hashes = stage_steel_primer.frame_hashes if frame else stage_steel_primer.hashes
@@ -887,17 +954,20 @@ def main():
         common = drive.ini_text_with(effective, ('PerfMsaa=0',)) if args.msaa is not None else effective
         content = {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
         marks = dict(scenario='burrow' if args.burrow else 'range:8', warm=args.warm, launch_wait=launch_wait, edf_dll=str(Path(game) / 'EDF.dll'),
-                     requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
+                     expected_surface=args.expect_surface, requested_msaa=args.msaa, requested_s=args.seconds, shots=args.shots,
                      engine_sha256=digest(Path(game)/'EDF.dll'), autopilot_sha256=digest(Path(perfrun.AUTOPILOT)),
                      presentmon_enabled=bool(args.presentmon), setup_sha256=hashlib.sha256(common).hexdigest(),
                      content_sha256=hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest(),
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
                      dll=symbols, ini=args.ini,
+                     mesh12_mode=os.environ.get('EDF6_MESH12',''),
+                     mesh12_clip=os.environ.get('EDF6_MESH12_CLIP',''),
+                     mesh12_dense=os.environ.get('EDF6_MESH12_DENSE')=='1',
                      nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
                                                             sort_keys=True).encode()).hexdigest(),
-                     primer_pose=primer, primer_frame=args.primer_frame or args.primer_lookahead,
-                     primer_lookahead=args.primer_lookahead,
+                     primer_pose=primer, primer_frame=bool(args.primer_frame or args.primer_lookahead),
+                     primer_lookahead=bool(args.primer_lookahead), primer_distance=args.primer_lookahead or 0.,
                      nonprimer_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k not in (primer or {})},
                                                                sort_keys=True).encode()).hexdigest(),
                      shared_terrain=terrain, map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
@@ -930,6 +1000,8 @@ def main():
                     return False
                 if not wait_log(b'COMBINED_ARMS bound CSAR', 100):
                     raise RuntimeError('mission not ready')
+                if args.expect_surface:
+                    launch_surface((perfrun.run_log(log,start) or b'').decode('utf8','replace'),args.expect_surface)
                 drive.command(game, 'probe mushroom protect', gate)
                 drive.key(game, 'enter', 350, gate)
                 if not wait_log(b'COMBINED_ARMS deployed local player', 12):

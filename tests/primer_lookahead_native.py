@@ -8,7 +8,7 @@ import hkfile
 import hkshape
 
 
-def verify(test, dll, control, trial):
+def verify(test, dll, control, trial, distance):
     """Load only the local code image. Never initialize the game or the Havok world."""
     kernel = c.WinDLL('kernel32')
     kernel.LoadLibraryExW.argtypes = [c.c_wchar_p, c.c_void_p, c.c_uint32]
@@ -35,7 +35,7 @@ def verify(test, dll, control, trial):
         test.assertEqual(before['mass'], after['mass'])
         test.assertEqual(before['impacts'], after['impacts'])
         test.assertEqual(before['buckets'][1:], after['buckets'][1:])
-        test.assertEqual(after['buckets'][0] - before['buckets'][0], 512)
+        test.assertEqual(after['buckets'][0] - before['buckets'][0], int(distance * 1024))
     finally:
         kernel.FreeLibrary(image)
 

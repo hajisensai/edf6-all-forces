@@ -38,6 +38,13 @@ class Portable(unittest.TestCase):
         self.legacy = sgo.write(258, mapping())
         self.fixed = vc.primer_ragdoll(self.legacy, 'body', vc.V506_PROXY_LAYOUT)
 
+    def test_only_two_explicit_prediction_distances(self):
+        for invalid in (True, False, None, '1', -.5, 0., .75, 1.01, math.inf, math.nan):
+            with self.subTest(distance=invalid), self.assertRaisesRegex(ValueError, 'prediction distance'):
+                stage.stage_lookahead(Path('missing'), distance=invalid)
+            with self.assertRaisesRegex(ValueError, 'prediction distance'):
+                collision.primer_lookahead_shape(b'', distance=invalid)
+
     def test_primary_offsets_unchanged_and_all_parts_invert(self):
         self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)
         _, src = sgo.read(self.legacy)
@@ -185,19 +192,20 @@ class Native(unittest.TestCase):
         source = game.read('OBJECT', collision.STOCK)
         _, obj = sgo.read(vc.jet_sgo(game, stage.FILES['OBJECT/EDF6VC_CENTIPEDE.SGO']))
         frame = collision._primer_frame_shape(source, obj['ragdoll'][1])
-        candidate = collision.primer_lookahead_shape(frame)
-        for invalid in (source, candidate):
-            with self.assertRaises(ValueError):
-                collision.primer_lookahead_shape(invalid)
-        check = hkfile.Physics.read(candidate)
-        bodies = check.systems[0].bodies
-        self.assertEqual([b.value['collisionLookAheadDistance'].f32() for b in bodies], [.5] + [0.] * 7)
-        bodies[0].value['collisionLookAheadDistance'].set_f32(0.)
-        self.assertEqual(check.write(), frame)
-        dll = Path(game.root) / 'EDF.dll'
-        if sys.platform == 'win32' and dll.is_file():
-            import primer_lookahead_native
-            primer_lookahead_native.verify(self, dll, frame, candidate)
+        for distance in (.5, 1.):
+            candidate = collision.primer_lookahead_shape(frame, distance=distance)
+            for invalid in (source, candidate):
+                with self.assertRaises(ValueError):
+                    collision.primer_lookahead_shape(invalid, distance=distance)
+            check = hkfile.Physics.read(candidate)
+            bodies = check.systems[0].bodies
+            self.assertEqual([b.value['collisionLookAheadDistance'].f32() for b in bodies], [distance] + [0.] * 7)
+            bodies[0].value['collisionLookAheadDistance'].set_f32(0.)
+            self.assertEqual(check.write(), frame)
+            dll = Path(game.root) / 'EDF.dll'
+            if sys.platform == 'win32' and dll.is_file():
+                import primer_lookahead_native
+                primer_lookahead_native.verify(self, dll, frame, candidate, distance)
 
     def test_private_frame_changes_only_body_y_origins(self):
         from hktag import Tag
@@ -282,6 +290,9 @@ class Native(unittest.TestCase):
                 # Includes animation bindings, hit responses, health, contact
                 # damage, weapons and all three death-effect stages.
                 self.assertEqual(prediction[name], trial[name])
+            longer = stage.stage_lookahead(folder, game, distance=1.)
+            self.assertEqual(longer[stage.FRAME_RIG], collision.primer_lookahead_shape(trial[stage.FRAME_RIG], distance=1.))
+            self.assertEqual({n for n in longer if longer[n] != prediction[n]}, {stage.FRAME_RIG})
             self.assertEqual(set(trial), stage.FRAME_FILES)
             self.assertNotIn('OBJECT/' + collision.STOCK, trial)
             meta = stage.frame_hashes(folder, trial)

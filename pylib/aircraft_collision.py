@@ -137,16 +137,24 @@ def _primer_frame_shape(raw: bytes, binding: bytes) -> bytes:
     return result
 
 
-def primer_lookahead_shape(frame: bytes) -> bytes:
+def primer_prediction_distance(distance: float) -> float:
+    if type(distance) not in (int, float) or distance not in (.5, 1.):
+        raise ValueError('expected a Primer prediction distance of 0.5 or 1.0 m')
+    return float(distance)
+
+
+def primer_lookahead_shape(frame: bytes, *, distance: float = .5) -> bytes:
     """Opt-in contact prediction on the private, already rebased Primer rig.
 
-    Half a metre covers a 30 m/s approach for one 60 Hz step. EDF
+    The two trial distances cover straight 30 or 60 m/s approaches in
+    one 60 Hz step, before accounting for angular motion. EDF
     transfers the cinfo field into body+0x3C at 0xE4214C. Its candidate
     envelope and pre-contact pair cache consume that field. Full casts
     save and clear it (0xEC1F3B), then restore it (0xEC5294).
     """
     from hktag import Tag
 
+    distance = primer_prediction_distance(distance)
     physics = hkfile.Physics.read(frame)
     if len(physics.systems) != 1 or physics.systems[0].kind != 'hknpPhysicsSystemData':
         raise ValueError('expected only the private Primer physics system')
@@ -167,9 +175,9 @@ def primer_lookahead_shape(frame: bytes) -> bytes:
     offset = first + tag.offset(field, 'collisionLookAheadDistance')
     if count != 8 or frame[offset:offset + 4] != struct.pack('<f', 0.):
         raise ValueError('unexpected private Primer prediction field')
-    system.bodies[0].value['collisionLookAheadDistance'].set_f32(.5)
+    system.bodies[0].value['collisionLookAheadDistance'].set_f32(distance)
     result = physics.write()
-    if result != frame[:offset] + struct.pack('<f', .5) + frame[offset + 4:]:
+    if result != frame[:offset] + struct.pack('<f', distance) + frame[offset + 4:]:
         raise ValueError('a field other than the primary prediction distance changed')
     return result
 

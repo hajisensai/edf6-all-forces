@@ -111,14 +111,15 @@ def prepare(mods: Path, info, files: dict, overrides: tuple):
         raise ValueError('钢铁洪流地图与已验证的源文件及优化版均不匹配。')
     frame = info.get('primer_frame', False)
     lookahead = info.get('primer_lookahead', False)
+    distance = info.get('primer_distance',.5 if lookahead else 0.)
     if (type(frame) is not bool or type(lookahead) is not bool or (lookahead and not frame)
+            or type(distance) not in (int,float) or distance not in ((.5,1.) if lookahead else (0.,))
             or (frame and not info.get('primer_pose'))):
         raise ValueError('候选包的关节试验模式与校验清单不一致。')
     if meta := info.get('primer_pose'):
-        stage = (stage_steel_primer.stage_lookahead if lookahead else
-                 stage_steel_primer.stage_frame if frame else stage_steel_primer.stage)
+        stage = stage_steel_primer.stage_frame if frame else stage_steel_primer.stage
         hashes = stage_steel_primer.frame_hashes if frame else stage_steel_primer.hashes
-        trial = stage(mods)
+        trial = stage_steel_primer.stage_lookahead(mods,distance=distance) if lookahead else stage(mods)
         if hashes(mods,trial) != meta:
             raise ValueError('昆虫载具关节文件与实测版本不一致。')
         files.update(trial)
