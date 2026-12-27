@@ -135,13 +135,26 @@ void TagPixel(ID3D11PixelShader* shader,const void* data,SIZE_T length) noexcept
     if(shader && p.textures && SUCCEEDED(shader->SetPrivateData(kCode,p.code.bytes,data)))
         shader->SetPrivateData(kTypeColour,sizeof(p),&p);
 }
-bool Supported(ID3D11DeviceContext* dc,UINT* id) noexcept {
+bool Supported(ID3D11DeviceContext* dc,UINT* id,std::uint64_t* generation) noexcept {
     if(!dc)return false;
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
     dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
     clip::Vertex v{};Pixel p{};
     if(!Read(vs.Get(),kTypeColour,v) || !Read(ps.Get(),kTypeColour,p) || v.family!=p.code.family)return false;
     if(id)*id=p.code.hash;
+    if(generation) {
+        // This is a discovery hint only. A matching hint cannot
+        // authorise publication or bypass any seal/byte comparison.
+        auto mix=[&](const void* token) {
+            *generation=(*generation^reinterpret_cast<std::uintptr_t>(token))*1099511628211ull;
+        };
+        mix(vs.Get());mix(ps.Get());
+        for(UINT i=0;i<p.textures;++i) {
+            ComPtr<ID3D11ShaderResourceView> image;ComPtr<ID3D11SamplerState> sample;
+            dc->PSGetShaderResources(i,1,&image);dc->PSGetSamplers(i,1,&sample);
+            mix(image.Get());mix(sample.Get());
+        }
+    }
     return true;
 }
 } // namespace paint
@@ -353,17 +366,35 @@ struct Seal {
             const auto& m=Channel(d,i);textures[i]=m.colour;samplers[i]=m.sampler;
         }
     }
-    bool Matches(const BatchDraw& d,const Buffers& b) const noexcept {
-        if(d.pso!=pso || d.vb.Get()!=vb.Get() || d.ib.Get()!=ib.Get() || d.layout.Get()!=layout.Get() ||
-           std::memcmp(&viewport,&d.viewport,sizeof(viewport)) || index!=d.index || count!=d.count ||
-           stride!=d.stride || channels!=d.paint->count || system!=b.system || palette!=b.palette ||
-           material!=b.material.bytes || parts!=(d.material->parts!=nullptr) ||
-           std::memcmp(&damage,&d.material->damage,sizeof(damage)))return false;
+    static void Shape(ID3D11ShaderResourceView* view,UINT& w,UINT& h,UINT& mips) noexcept {
+        if(!view)return;
+        ComPtr<ID3D11Resource> resource;ComPtr<ID3D11Texture2D> texture;
+        view->GetResource(&resource);
+        if(resource && SUCCEEDED(resource.As(&texture))) {
+            D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+            w=d.Width;h=d.Height;mips=d.MipLevels;
+        }
+    }
+    const char* Changed(const BatchDraw& d,const Buffers& b,Stats& s) const noexcept {
+        if(d.pso!=pso)return "pipeline";
+        if(d.vb.Get()!=vb.Get() || d.ib.Get()!=ib.Get())return "geometry";
+        if(d.layout.Get()!=layout.Get() || index!=d.index || count!=d.count || stride!=d.stride)return "layout";
+        if(std::memcmp(&viewport,&d.viewport,sizeof(viewport)))return "viewport";
+        if(channels!=d.paint->count || system!=b.system || palette!=b.palette || material!=b.material.bytes)
+            return "constants";
+        if(parts!=(d.material->parts!=nullptr) || std::memcmp(&damage,&d.material->damage,sizeof(damage)))
+            return "damage";
         for(UINT i=0;i<channels;++i) {
             const auto& m=Channel(d,i);
-            if(textures[i].Get()!=m.colour.Get() || samplers[i].Get()!=m.sampler.Get())return false;
+            if(textures[i].Get()!=m.colour.Get()) {
+                s.changedSlot=i;
+                Shape(textures[i].Get(),s.oldWidth,s.oldHeight,s.oldMips);
+                Shape(m.colour.Get(),s.newWidth,s.newHeight,s.newMips);
+                return "texture";
+            }
+            if(samplers[i].Get()!=m.sampler.Get()){s.changedSlot=i;return "sampler";}
         }
-        return true;
+        return nullptr;
     }
 };
 struct Page {
@@ -450,7 +481,7 @@ struct Renderer::Impl {
     std::vector<BatchDraw> draws;
     std::vector<Sample> images;
     UINT activeClips=0;
-    bool allowClip=false,painting=false;
+    bool allowClip=false,painting=false,invalidated=false;
     Destinations destinations;
     ComPtr<ID3D12DescriptorHeap> rtHeap;
     std::vector<Seal> approval;
@@ -676,8 +707,10 @@ struct Renderer::Impl {
             paint::Pixel program{};
             if(!Read(d.vs.Get(),paint::kTypeColour,d.vertexType) || d.vertexType.kind>=Kind::count ||
                !Read(d.ps.Get(),paint::kTypeColour,program) || program.code.family!=d.vertexType.family ||
-               !program.textures || program.textures+UINT(program.code.Structured())>paint::kChannels)
+               !program.textures || program.textures+UINT(program.code.Structured())>paint::kChannels) {
+                if(!proof)s.rebind="technique";
                 return Fail(s,"deferred technique");
+            }
             d.paint.reset(new(std::nothrow) ColourBindings);
             if(!d.paint)return Fail(s,"colour bindings",E_OUTOFMEMORY);
             d.paint->count=program.textures;d.pixel=program.code;
@@ -775,8 +808,10 @@ struct Renderer::Impl {
         if(!SnapshotMaterial(d,frozen,s))return false;
         if(painting) {
             if(!CaptureColours(d,s))return false;
-            if(!proof && (ix>=approval.size() || !approval[ix].Matches(d,frozen)))
-                return Fail(s,"unqualified colour binding");
+            if(!proof) {
+                s.rebind=ix>=approval.size() ? "draws" : approval[ix].Changed(d,frozen,s);
+                if(s.rebind)return Fail(s,"unqualified colour binding");
+            }
         }
         if(!Admit(d,frozen,view.Get(),rt,s))return false;
         activeClips+=draws.back().pixel.Clips();
@@ -1222,7 +1257,7 @@ bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept
     return Start(dc,proof,s,true,true);
 }
 bool Renderer::ColourQualified() const noexcept {
-    return state_ && state_->painting && !state_->broken && !state_->approval.empty();
+    return state_ && state_->painting && !state_->invalidated && !state_->broken && !state_->approval.empty();
 }
 bool Renderer::Retire() noexcept {
     if(!state_)return true;
@@ -1264,7 +1299,7 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     }
     if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
     if(colour && proof) {
-        r.approval.clear();
+        r.invalidated=false;r.approval.clear();
         for(auto& slot:r.slots)slot.rows=0;
     }
     r.active=true;r.proof=proof;
@@ -1276,6 +1311,7 @@ bool Renderer::Capture(UINT count,Stats& s) noexcept {
     const auto originals=state_->images.size();
     if(state_->Capture(count,s))return true;
     while(state_->images.size()>originals)state_->images.pop_back();
+    if(s.rebind)state_->invalidated=true;
     state_->closed=true;
     return false;
 }
@@ -1284,7 +1320,8 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
     auto& r=*state_;
     if(!r.draws.empty()) {
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
-        if(r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
+        if(r.invalidated)cancel=true;
+        if(!cancel && r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
         r.Distribution(s);

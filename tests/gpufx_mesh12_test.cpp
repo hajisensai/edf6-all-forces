@@ -77,6 +77,37 @@ bool Scheduling() {
     REQUIRE(weights->target==1 && weights->deadline==1);
     plan.Start(weights);plan.Block(65537,true,[&](std::size_t){++scans;return actor;});
     REQUIRE(!scans && !plan.eligible);
+    // One actor can contain a much larger run than an entire group of
+    // ordinary models. The late actor was previously invisible to the
+    // category-only estimate. No draw from this view can train itself.
+    struct Object {unsigned dummy[4];};
+    Object objects[40]{};
+    Weights hints{};
+    auto classify=[&](std::size_t){return actor;};
+    auto token=[&](std::size_t i){return objects+i;};
+    plan.Start(&hints);
+    plan.Block(16,true,classify,token);
+    for(UINT i=0;i<16;++i){plan.Enter(actor,true,token(i));plan.Observe(144,false);}
+    plan.EndBlock();
+    plan.Block(1,false,classify,token);
+    plan.Enter(actor,true,&objects[25]);
+    for(UINT i=0;i<96;++i)plan.Observe(24000,false);
+    plan.EndBlock();
+    plan.Block(1,false,classify,token);plan.Enter(actor,true,objects+17);plan.Observe(99,false);
+    REQUIRE(!hints.prior.Find(objects+25,actor,false));
+    plan.Learn();
+    REQUIRE(hints.deadline==3 && hints.model<hints.target);
+    REQUIRE(!hints.prior.Find(objects+25,field,false));
+    plan.Start(&hints);plan.Block(16,true,classify,token);
+    REQUIRE(!plan.eligible);
+    for(UINT i=0;i<16;++i){plan.Enter(actor,true,objects+i);plan.Observe(144,false);}
+    plan.EndBlock();
+    plan.Block(1,true,classify,[&](std::size_t){return objects+25;});
+    REQUIRE(plan.eligible && plan.hits==17 && plan.lookups==17);
+    plan.Enter(actor,true,objects+25);REQUIRE(plan.armed);
+    plan.Observe(3,false);plan.Learn();
+    const auto* nextHint=hints.prior.Find(objects+25,actor,false);
+    REQUIRE(nextHint && nextHint->draws==1 && nextHint->indices==3);
     return true;
 }
 bool Logic() {

@@ -48,5 +48,5 @@ inline Pixel IdentifyPS(const void* code,std::size_t bytes) noexcept {
 }
 void TagVertex(ID3D11VertexShader* shader,const void* data,SIZE_T length) noexcept;
 void TagPixel(ID3D11PixelShader* shader,const void* data,SIZE_T length) noexcept;
-bool Supported(ID3D11DeviceContext* dc,UINT* id=nullptr) noexcept;
+bool Supported(ID3D11DeviceContext* dc,UINT* id=nullptr,std::uint64_t* generation=nullptr) noexcept;
 } // namespace crew::mesh12::paint

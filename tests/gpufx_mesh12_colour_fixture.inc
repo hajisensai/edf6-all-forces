@@ -66,7 +66,7 @@
             return true;
         }
     };
-    bool ModelTexture(ComPtr<ID3D11ShaderResourceView>& view,UINT channel,bool tread,bool character) {
+    bool ModelTexture(ComPtr<ID3D11ShaderResourceView>& view,UINT channel,bool tread,bool character,bool hd=false) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=tread ? 64u : 128u;d.Height=tread ? 32u : 128u;d.MipLevels=tread ? 6u : 7u;
         d.ArraySize=d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -76,9 +76,10 @@
             d.MipLevels=channel==1 ? 10u : 11u;
             d.Format=channel==1 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
         }
+        if(hd){d.Width=d.Height=2048;d.MipLevels=12;}
         const bool wide=d.Format!=DXGI_FORMAT_BC1_UNORM;
-        D3D11_SUBRESOURCE_DATA mips[11]{};
-        std::vector<UINT> levels[11];
+        D3D11_SUBRESOURCE_DATA mips[12]{};
+        std::vector<UINT> levels[12];
         for(UINT level=0;level<d.MipLevels;++level) {
             const UINT w=((d.Width>>level)+3)/4,h=((d.Height>>level)+3)/4;
             levels[level].resize(w*h*(wide ? 4u : 2u));
@@ -141,6 +142,7 @@
         const bool tread=p.code.VertexConstants(),two=p.code.ExtraUV();
         const bool character=p.code.hash==0x0DB11EDC || p.code.hash==0x4C5D6B29;
         const bool cockpit=p.code.hash==0x942732B2 && v.kind==Kind::skin1;
+        const bool upgrade=p.code.hash==0x0B391C92 && v.kind==Kind::skin1;
         const UINT stride=two || cockpit ? 68u : 60u;
         std::array<unsigned char,68*3> geometry{};
         const std::uint16_t xyz[][4]{{0xba00,0xba00,0x3400,0x3c00},{0,0x3b00,0x3500,0x3c00},{0x3a00,0xba00,0x3400,0x3c00}};
@@ -174,28 +176,31 @@
         TagLayout(layout.Get(),elements,n);
         ComPtr<ID3D11Buffer> verts,cb1,cb2;
         REQUIRE(Buffer(verts,stride*3,D3D11_BIND_VERTEX_BUFFER,geometry.data()));
-        REQUIRE(Buffer(cb1,v.kind==Kind::rigid ? 64u : cockpit ? 9216u : character ? 4368u : 528u,
+        REQUIRE(Buffer(cb1,v.kind==Kind::rigid ? 64u : (cockpit || upgrade) ? 9216u : character ? 4368u : 528u,
                        D3D11_BIND_CONSTANT_BUFFER));
         ComPtr<ID3D11Buffer> panelVB,panelIB;
-        if(cockpit) {
-            // Match the fifth observed colour call with an independent
-            // 68-byte panel. 34x24 quads plus four corner facets.
-            std::vector<unsigned char> panel(35*25*stride);
+        if(cockpit || upgrade) {
+            // Fifth 68-byte cockpit panel and fourth 60-byte turret.
+            // Preserve their measured index counts and binding sizes.
+            const UINT w=cockpit ? 34u : 32u,h=cockpit ? 24u : 68u;
+            std::vector<unsigned char> panel((w+1)*(h+1)*stride);
             std::vector<std::uint16_t> triangles;
-            for(UINT y=0;y<=24;++y)for(UINT x=0;x<=34;++x) {
-                const auto k=std::uint16_t(y*35+x);
+            for(UINT y=0;y<=h;++y)for(UINT x=0;x<=w;++x) {
+                const auto k=std::uint16_t(y*(w+1)+x);
                 auto* row=panel.data()+std::size_t(k)*stride;
                 std::memcpy(row,geometry.data(),stride);
                 const auto px=std::uint16_t(x<17 ? 0xb000+(17-x)*120 : 0x3000+(x-17)*120);
-                const auto py=std::uint16_t(y<12 ? 0xb000+(12-y)*160 : 0x3000+(y-12)*160);
+                const auto py=std::uint16_t(y<h/2 ? 0xb000+(h/2-y)*56 : 0x3000+(y-h/2)*56);
                 std::memcpy(row,&px,2);std::memcpy(row+2,&py,2);
-                const float uv[]{float(x)/34.f,float(y)/24.f};
-                std::memcpy(row+32,uv,8);std::memcpy(row+40,uv,8);
-                if(x<34 && y<24)for(UINT delta:{0u,35u,1u,1u,35u,36u})triangles.push_back(std::uint16_t(k+delta));
+                const float uv[]{float(x)/float(w),float(y)/float(h)};
+                std::memcpy(row+32,uv,8);if(cockpit)std::memcpy(row+40,uv,8);
+                if(x<w && y<h)for(UINT delta:{0u,w+1,1u,1u,w+1,w+2})triangles.push_back(std::uint16_t(k+delta));
             }
-            for(UINT corner:{0u,33u,805u,838u})for(UINT offset:{0u,35u,36u})
-                triangles.push_back(std::uint16_t(corner+offset));
-            REQUIRE(triangles.size()==4908);
+            for(UINT corner:{0u,w-1,(h-1)*(w+1),(h-1)*(w+1)+w-1}) {
+                for(UINT offset:{0u,w+1,w+2})triangles.push_back(std::uint16_t(corner+offset));
+                if(upgrade)break;
+            }
+            REQUIRE(triangles.size()==(cockpit ? 4908u : 13059u));
             REQUIRE(Buffer(panelVB,UINT(panel.size()),D3D11_BIND_VERTEX_BUFFER,panel.data()));
             REQUIRE(Buffer(panelIB,UINT(triangles.size()*2),D3D11_BIND_INDEX_BUFFER,triangles.data()));
         }
@@ -246,7 +251,7 @@
                 if(parts)dc->PSSetShaderResources(p.textures,1,parts.GetAddressOf());
             }
             if(order==4)for(UINT i=0;i<3;++i)dc->PSSetShaderResources(i,1,additional[i].GetAddressOf());
-            if(cockpit && order==4) {
+            if((cockpit && order==4) || (upgrade && order==3)) {
                 const UINT offset=0;dc->IASetVertexBuffers(0,1,panelVB.GetAddressOf(),&stride,&offset);
                 dc->IASetIndexBuffer(panelIB.Get(),DXGI_FORMAT_R16_UINT,0);
             }
@@ -287,7 +292,7 @@
                     dc->OMSetBlendState(out.blend.Get(),changed,~0u);
                 }
                 REQUIRE(paint::Supported(dc.Get()));
-                const UINT indexCount=cockpit && i==4 ? 4908u : 3u;
+                const UINT indexCount=cockpit && i==4 ? 4908u : upgrade && i==3 ? 13059u : 3u;
                 if(baseline || (partial && i>0)){dc->DrawIndexed(indexCount,0,0);continue;}
                 if(!render.Capture(indexCount,s)) {
                     std::printf("paint capture %08X ordinal=%u count=%u %s hr=%08lX\n",
@@ -326,6 +331,44 @@
             render.RetireColour();
         }
         REQUIRE(render.ColourQualified());
+        if(upgrade) {
+            // Same owner, layout, geometry and shaders. Only t0 of
+            // draw four is exchanged for the 2048/12-mip HD texture.
+            ComPtr<ID3D11ShaderResourceView> high;
+            REQUIRE(ModelTexture(high,0,false,false,true));
+            std::vector<unsigned char> original;
+            for(UINT phase=0;phase<4;++phase) {
+                Stats s{};
+                if(phase)REQUIRE(render.BeginColour(dc.Get(),phase==2,s));
+                for(UINT i=0;i<calls;++i) {
+                    draw(1,i,1.f);
+                    if(i==3)dc->PSSetShaderResources(0,1,high.GetAddressOf());
+                    const UINT countNow=i==3 ? 13059u : 3u;
+                    if(!phase || (phase==1 && i>3)){dc->DrawIndexed(countNow,0,0);continue;}
+                    Stats problem{};
+                    if(phase==1 && i==3) {
+                        REQUIRE(!render.Capture(countNow,problem));
+                        REQUIRE(problem.rebind && !std::strcmp(problem.rebind,"texture") && !problem.changedSlot);
+                        REQUIRE(problem.oldWidth==128 && problem.oldHeight==128 && problem.oldMips==7);
+                        REQUIRE(problem.newWidth==2048 && problem.newHeight==2048 && problem.newMips==12);
+                        render.End(s,true);
+                        REQUIRE(s.draws==3 && s.replayed && !s.executed && !s.failure && !render.ColourQualified());
+                        dc->DrawIndexed(countNow,0,0);
+                    } else REQUIRE(render.Capture(countNow,problem));
+                }
+                if(phase>=2)render.End(s);
+                std::vector<unsigned char> observed;REQUIRE(out.Read(dc.Get(),z.Get(),read.Get(),observed));
+                if(!phase)original=observed;
+                else REQUIRE(observed==original);
+                if(phase==1) {
+                    REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
+                    REQUIRE(render.Retire());
+                }
+                if(phase==2)REQUIRE(s.qualified && s.Exact() && render.ColourQualified());
+                if(phase==3)REQUIRE(s.executed && s.copiedDepth && !s.replayed && s.draws==calls);
+            }
+            std::puts("mesh12 HD 128/7 to 2048/12 on draw 4: ordered prefix 3, fresh proof and publication ok");
+        }
         REQUIRE(render.Retire() && !render.ColourQualified());
         REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
         return true;

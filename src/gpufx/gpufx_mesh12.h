@@ -74,6 +74,10 @@ struct Sequence {
 };
 struct Stats {
     const char* failure=nullptr;
+    // A previously approved material has a new live identity. It may
+    // only return through a fresh, complete colour proof.
+    const char* rebind=nullptr;
+    UINT changedSlot=UINT_MAX,oldWidth=0,oldHeight=0,oldMips=0,newWidth=0,newHeight=0,newMips=0;
     HRESULT error=S_OK;
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;

@@ -269,6 +269,17 @@ void Preload() noexcept {
     DetachBatch();
     scratchio::Reset();
 }
+bool Pending() noexcept {
+    // Use a known finite batch only. Completion counters count successful
+    // applications, so a cancelled or failed texture must not hold the
+    // renderer in the discovery state forever. The last in-flight job
+    // still has to pass exact material verification at draw time.
+    if(!probe.load(std::memory_order_acquire) || !active.load(std::memory_order_acquire))return false;
+    if(!TryAcquireSRWLockShared(&traceLock))return true;
+    const bool reading=trace.batches && !trace.errors && !trace.unmapped && trace.taken<trace.total;
+    ReleaseSRWLockShared(&traceLock);
+    return reading;
+}
 void Frame() noexcept {
     if(!probe.load(std::memory_order_acquire))return;
     const auto now=GetTickCount64();

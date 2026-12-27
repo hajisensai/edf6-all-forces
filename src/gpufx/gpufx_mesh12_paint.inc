@@ -49,8 +49,9 @@
             return true;
         }
         destinations.width=target.width;destinations.height=target.height;
-        if(!proof && (target.width!=approvedWidth || target.height!=approvedHeight))
-            return Fail(s,"colour viewport changed");
+        if(!proof && (target.width!=approvedWidth || target.height!=approvedHeight)) {
+            s.rebind="viewport";return Fail(s,"colour viewport changed");
+        }
         for(UINT i=0;i<7;++i) {
             if(!rt[i])return Fail(s,"missing colour attachment");
             D3D11_RENDER_TARGET_VIEW_DESC view{};rt[i]->GetDesc(&view);

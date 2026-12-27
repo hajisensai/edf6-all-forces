@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "../hd_stream.h"
 #include "gpufx_mesh12_paint.h"
 #include "dx12_device.h"
 #include "gpufx_mesh12_plan.h"
@@ -457,13 +458,14 @@ void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Clas
         scene.list=consider ? At<const Byte* const*>(commander,0x60) : nullptr;
         const bool valid=scene.list && scene.length && scene.length<=65536 &&
             Readable(scene.list,scene.length*sizeof(Byte*));
-        plan.Block(scene.length,valid,[&](std::size_t i){return Identify(scene.list[i],classify);});
+        plan.Block(scene.length,valid,[&](std::size_t i){return Identify(scene.list[i],classify);},
+                   [&](std::size_t i){return scene.list[i];});
     }
     const bool matched=!plan.rangeValid || (commander && commander==scene.commander && plan.index<scene.length &&
         At<const Byte* const*>(commander,0x60)==scene.list && At<std::size_t>(commander,0x70)==scene.length &&
         scene.list[plan.index]==object);
     if(!matched)span.Finish();
-    plan.Enter(kind,matched);
+    plan.Enter(kind,matched,object);
     if(!plan.armed && kind!=DispatchKind::queue)span.Finish();
 }
 }
@@ -518,10 +520,10 @@ void BeginView() noexcept {
             if(scene.planned<=3 || scene.planned%127==0)
                 Log("MESH12 plan views=%llu blocks=%u active=%u scans=%u passed=%u picked=%u "
                     "target=%u deadline=%u modelCost=%u fieldCost=%u "
-                    "best=%llu/%llu taken=%llu/%llu missed=%llu",
+                    "best=%llu/%llu taken=%llu/%llu missed=%llu estimate=%u/%u",
                     scene.planned,plan.blocks,plan.active,plan.scans,plan.passed,plan.chosen,
                     plan.history->target,plan.history->deadline,plan.history->model,plan.history->field,
-                    plan.peak.draws,plan.peak.indices,plan.picked.draws,plan.picked.indices,scene.missed);
+                    plan.peak.draws,plan.peak.indices,plan.picked.draws,plan.picked.indices,scene.missed,plan.hits,plan.lookups);
         }
         scene.plan.Learn();
     }

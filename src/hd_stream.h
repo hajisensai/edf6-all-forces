@@ -7,4 +7,6 @@ void Preload() noexcept;
 void InstallSharing() noexcept;
 void SceneOver() noexcept;
 void Frame() noexcept;
+// Non-blocking render hint. A false result never certifies a binding.
+bool Pending() noexcept;
 }

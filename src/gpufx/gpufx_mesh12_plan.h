@@ -5,6 +5,9 @@
 #include "gpufx_field12.h"
 #include "gpufx_mesh12.h"
 #include <cstdint>
+#include <memory>
+#include <new>
+#include <utility>
 
 namespace crew::mesh12 {
 struct Work {
@@ -22,24 +25,67 @@ struct Work {
         return score<=owners ? 1u : unsigned((score+owners/2)/owners);
     }
 };
+// An address is only an opaque scheduling hint for this camera. It is
+// never dereferenced or used to authenticate a draw. The previous table
+// is read-only until the complete current view has been observed.
+struct OwnerTable {
+    struct Entry {
+        std::uintptr_t key=0;
+        DispatchKind kind=DispatchKind::other;
+        Work work{};
+    };
+    static constexpr unsigned slots=2048;
+    std::unique_ptr<Entry[]> entries;
+    void Clear() noexcept {
+        if(!entries)entries.reset(new(std::nothrow) Entry[slots]);
+        else for(unsigned i=0;i<slots;++i)entries[i]={};
+    }
+    Work* Find(const void* owner,DispatchKind kind,bool create) noexcept {
+        const auto key=reinterpret_cast<std::uintptr_t>(owner);
+        if(!key || !entries)return nullptr;
+        const auto hash=unsigned(((key>>4)*0x9e3779b97f4a7c15ull)>>53);
+        for(unsigned i=0;i<8;++i) {
+            auto& item=entries[(hash+i)&(slots-1)];
+            if(!item.key) {
+                if(!create)return nullptr;
+                item.key=key;item.kind=kind;
+            }
+            if(item.key==key && item.kind==kind)return &item.work;
+        }
+        // In a crowded table the category estimate remains available.
+        return nullptr;
+    }
+};
 struct Weights : field12::SpanPreference {
+    OwnerTable prior;
     unsigned model=1,field=1;
     std::uint64_t average=0;
 };
 struct DensePlan {
     Weights* history=nullptr;
     Work model{},field{},run{},peak{},picked{};
+    OwnerTable current;
+    Work* measuring=nullptr;
+    unsigned hits=0,lookups=0;
     unsigned active=0,chosen=0,passed=0,blocks=0,scans=0;
     std::size_t index=0,first=0,end=0;
     bool open=false,eligible=false,armed=false,owner=false,rangeValid=false,any=false;
     DispatchKind action=DispatchKind::other;
 
-    void Start(Weights* h) noexcept {*this={};history=h;}
+    void Start(Weights* h) noexcept {
+        auto recycle=std::move(current);
+        *this={};history=h;current=std::move(recycle);
+        if(h)current.Clear();
+    }
     // Select the largest predicted ordered run in the current list.
     // Unknown draws are absolute barriers; appends are left in place.
     // After one handoff, counters alone observe the rest of the view.
     template<class Classify>
     void Block(std::size_t count,bool available,Classify classify) noexcept {
+        Block(count,available,classify,[](std::size_t){return nullptr;});
+    }
+    template<class Classify,class Identity>
+    void Block(std::size_t count,bool available,Classify classify,Identity identity) noexcept {
         open=true;++blocks;
         first=end=index=0;eligible=owner=armed=any=false;rangeValid=available;
         action=DispatchKind::other;
@@ -52,7 +98,11 @@ struct DensePlan {
             if(kind==DispatchKind::other){value=0;continue;}
             if(kind==DispatchKind::queue)continue;
             if(!value)start=i;
-            value+=kind==DispatchKind::actor ? history->model : history->field;
+            const auto* recent=history->prior.Find(identity(i),kind,false);
+            ++lookups;
+            if(recent && recent->draws) {
+                ++hits;value+=recent->PerOwner(history->average);
+            } else value+=kind==DispatchKind::actor ? history->model : history->field;
             if(value>best){best=value;first=start;end=i+1;}
         }
         if(!best)return;
@@ -68,18 +118,20 @@ struct DensePlan {
     }
     // A changed owner/list disarms only the hint. A new run cannot
     // inherit a previous owner's ticket, even on the same command list.
-    void Enter(DispatchKind kind,bool matched) noexcept {
+    void Enter(DispatchKind kind,bool matched,const void* token=nullptr) noexcept {
         action=kind;
         if(!open)return;
         if(!matched)rangeValid=false;
         if(kind==DispatchKind::other || !matched)CloseRun();
         owner=kind==DispatchKind::actor || kind==DispatchKind::terrain;
+        measuring=owner && matched ? current.Find(token,kind,true) : nullptr;
         armed=owner && rangeValid && eligible && index>=first && index<end;
         ++index;
     }
     void Observe(unsigned count,bool terrain) noexcept {
         if(!open || action!=(terrain ? DispatchKind::terrain : DispatchKind::actor))return;
         (terrain ? field : model).Add(count,owner);
+        if(measuring)measuring->Add(count,owner);
         run.Add(count,owner);owner=false;any=true;
     }
     void Handoff(unsigned draws,unsigned indices,unsigned owners) noexcept {
@@ -89,7 +141,7 @@ struct DensePlan {
     }
     void EndBlock() noexcept {
         if(!open)return;
-        CloseRun();active+=any;
+        CloseRun();active+=any;measuring=nullptr;
         open=owner=armed=eligible=rangeValid=any=false;
         action=DispatchKind::other;
     }
@@ -101,6 +153,7 @@ struct DensePlan {
         history->average=average;
         history->model=model.PerOwner(average);history->field=field.PerOwner(average);
         history->Observe(active,peak.Score(average));
+        history->prior.entries.swap(current.entries);
         history=nullptr;
     }
 };
