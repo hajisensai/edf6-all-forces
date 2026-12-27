@@ -1,0 +1,69 @@
+// Per-view exact duplicate suppression for skinning constant buffers.
+// Never carry GPU ownership across a view, a context switch or a re-entry.
+// The game and the driver retain all resources. This table holds addresses
+// only for equality checks and owns a byte copy of each confirmed write.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace crew::native_bones {
+struct UploadStats {
+    unsigned attempts=0,eligible=0,duplicates=0,saved=0,full=0;
+};
+struct UploadHistory {
+    static constexpr unsigned kEntries=2048;
+    static constexpr unsigned kArena=2u<<20;
+    struct Entry {
+        const void* buffer;
+        const void* holder;
+        const void* owner;
+        unsigned epoch,offset,size;
+    };
+    Entry entries[kEntries]{};
+    alignas(64) unsigned char arena[kArena];
+    UploadStats stats{};
+    std::uint64_t generation=0,writes=0;
+    unsigned epoch=0,used=0;
+    bool updating=false;
+    const void* context=nullptr;
+    const void* deviceContext=nullptr;
+
+    void Begin(std::uint64_t serial) noexcept {
+        if(!++epoch){std::memset(entries,0,sizeof entries);++epoch;}
+        used=0;
+        context=deviceContext=nullptr;
+        generation=serial;
+        stats={};
+    }
+    static unsigned Key(const void* buffer) noexcept {
+        return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>53);
+    }
+    bool Select(const void* ctx,const void* immediate) noexcept {
+        if(!ctx || !immediate)return false;
+        if(!context){context=ctx;deviceContext=immediate;}
+        return context==ctx && deviceContext==immediate;
+    }
+    Entry& For(const void* buffer) noexcept {return entries[Key(buffer)];}
+    void Invalidate(const void* buffer) noexcept {
+        ++writes;
+        auto& slot=For(buffer);
+        if(slot.buffer==buffer)slot.epoch=0;
+    }
+    bool Same(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes) noexcept {
+        const auto& slot=For(buffer);
+        if(slot.epoch!=epoch || slot.buffer!=buffer || slot.holder!=holder || slot.owner!=owner ||
+           slot.size!=bytes || std::memcmp(arena+slot.offset,src,bytes))return false;
+        ++stats.duplicates;
+        stats.saved+=bytes;
+        return true;
+    }
+    void Remember(const void* buffer,const void* holder,const void* owner,const void* src,unsigned bytes) noexcept {
+        if(bytes>kArena-used){++stats.full;return;}
+        auto& slot=For(buffer);
+        std::memcpy(arena+used,src,bytes);
+        slot={buffer,holder,owner,epoch,used,bytes};
+        used+=bytes;
+    }
+};
+} // namespace crew::native_bones

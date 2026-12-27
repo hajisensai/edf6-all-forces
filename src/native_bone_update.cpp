@@ -1,5 +1,12 @@
 #include "native_bone_update.h"
 #include "native_bone_range.h"
+#include "native_bone_upload.h"
+#include <memory>
+#include <new>
+#include <atomic>
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "plugin_log.h"
+#endif
 #include "distant_pose.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
@@ -62,17 +69,85 @@ bool PaletteCode(unsigned rva,unsigned bytes,unsigned expected) noexcept {
     return hash==expected;
 }
 
+// All five native calls to the engine's UpdateSubresource wrapper. Any
+// intervening upload (ordinary mesh, alternate LOD, command ring, partial
+// update or native material) invalidates the destination, even when the
+// pointer came from a different wrapper. The native device is untouched.
+constexpr unsigned kUpdateBuffer=0x113D240;
+constexpr unsigned kWrites[]={0x1116A9E,0x113F470,0x113F886,0x113F8ED,0x113F932};
+using UpdateBuffer=void(__fastcall*)(void*,void*,unsigned,const void*,const void*,unsigned,unsigned);
+std::unique_ptr<UploadHistory> paletteHistory;
+thread_local UploadHistory* viewHistory=nullptr;
+std::atomic<bool> paletteViewOwned{false};
+std::atomic<std::uint64_t> paletteInterference{0};
+void __fastcall ObserveWrite(void* ctx,void* resource,unsigned sub,const void* box,const void* src,
+                             unsigned pitch,unsigned slice) noexcept {
+    const auto submit=reinterpret_cast<UpdateBuffer>(image+kUpdateBuffer);
+    auto* const cache=viewHistory;
+    if(!cache) {
+        if(paletteViewOwned.load(std::memory_order_acquire))paletteInterference.fetch_add(1,std::memory_order_release);
+        return submit(ctx,resource,sub,box,src,pitch,slice);
+    }
+    const bool outer=cache->updating;
+    cache->updating=true;
+    cache->Invalidate(resource);
+    __try {submit(ctx,resource,sub,box,src,pitch,slice);}
+    __finally {cache->updating=outer;}
+}
+
+void AttachHistory() noexcept {
+    // Native Gpu_CreateBuffer (0x113F520) stores ByteWidth at holder+18h.
+    // Leave all draws on the ordinary path if the writer set is incomplete.
+    if(!PaletteCode(0x113F520,0xAA,0x135A2C2B))return;
+    for(const unsigned site:kWrites)
+        if(!edf::Readable(image+site,5) || image[site]!=0xE8 ||
+           image+site+5+edf::At<std::int32_t>(image,site+1)!=image+kUpdateBuffer)return;
+    std::unique_ptr<UploadHistory> fresh(new(std::nothrow) UploadHistory);
+    if(!fresh)return;
+    for(const unsigned site:kWrites) {
+        bool changed=false;
+        if(!edf::RedirectCall(image+site,image+kUpdateBuffer,reinterpret_cast<void*>(&ObserveWrite),changed) || !changed)return;
+    }
+    paletteHistory=std::move(fresh);
+}
+
+// A cache hit suppresses only an identical complete write on this same
+// buffer within the current world view. Keep the live AVX evaluation and
+// compare every consumed byte. No hash, animation timestamp or joint
+// sampling can authorize skipping a changed palette.
+void __fastcall PaletteUpload(unsigned char* wrapper,void* ctx,const float* src) noexcept {
+    const auto upload=reinterpret_cast<UploadFn>(image+kUpload);
+    auto* const cache=viewHistory;
+    if(!cache || cache->updating || cache->generation!=paletteInterference.load(std::memory_order_acquire))
+        return upload(wrapper,ctx,src);
+    ++cache->stats.attempts;
+    auto* const holder=edf::At<const unsigned char*>(wrapper,8);
+    const auto* const resource=holder ? edf::At<const void*>(holder,0) : nullptr;
+    const auto* const skeleton=wrapper-0x48;
+    const auto count=edf::At<unsigned>(skeleton,kCount);
+    if(!resource || !count || count>kPaletteLimit || !cache->Select(ctx,edf::At<const void*>(ctx,8)))
+        return upload(wrapper,ctx,src);
+    const auto bytes=edf::At<unsigned>(holder,0x18);
+    if(!bytes || bytes>count*48u)return upload(wrapper,ctx,src);
+    ++cache->stats.eligible;
+    if(cache->Same(resource,holder,skeleton,src,bytes))return;
+    const auto before=cache->writes;
+    upload(wrapper,ctx,src);
+    if(cache->writes==before+1 && cache->generation==paletteInterference.load(std::memory_order_acquire))
+        cache->Remember(resource,holder,skeleton,src,bytes);
+}
+
 // Preserve the entire native scratch area for private and nested draws.
 // Keep its 48 KiB stack probe off the cached path.
 __declspec(noinline) void* DrawLive(unsigned char* skeleton,void* context,const unsigned char* records,
                                    const float* pose,int count) noexcept {
     alignas(16) float rows[kPaletteLimit*12];
     PaletteAvx(records,pose,rows,count);
-    reinterpret_cast<UploadFn>(image+kUpload)(skeleton+0x48,context,rows);
+    PaletteUpload(skeleton+0x48,context,rows);
     return nullptr;
 }
 
-// The caller discards RAX. The native upload is made on every pass.
+// The caller discards RAX. Non-world draws keep every native upload.
 void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigned char* list,void* extra) noexcept {
     const auto count=edf::At<int>(skeleton,kCount);
     if(count<=0)return nullptr;
@@ -81,7 +156,7 @@ void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigne
     const auto* pose=edf::At<const float*>(list,8);
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(count>=distant::kMinBones && count<=distant::kMaxBones &&
-       distant::Submit(skeleton,records,pose,count,context,reinterpret_cast<UploadFn>(image+kUpload)))return nullptr;
+       distant::Submit(skeleton,records,pose,count,context,&PaletteUpload))return nullptr;
 #endif
     return DrawLive(skeleton,context,records,pose,count);
 }
@@ -112,6 +187,38 @@ void __fastcall SyncPose(unsigned char* skeleton) noexcept {
     BoundsPoseAvx(skeleton,records,pose,static_cast<int>(count),edf::At<int>(model,0x48)==0);
 }
 }
+bool BeginPaletteView() noexcept {
+    if(!paletteHistory)return false;
+    if(paletteViewOwned.exchange(true,std::memory_order_acq_rel)) {
+        paletteInterference.fetch_add(1,std::memory_order_release);
+        return false;
+    }
+    viewHistory=paletteHistory.get();
+    viewHistory->Begin(paletteInterference.load(std::memory_order_acquire));
+    return true;
+}
+void EndPaletteView(bool report) noexcept {
+    if(!viewHistory)return;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(report) {
+        static UploadStats totals{};
+        static unsigned views=0;
+        const auto& stats=viewHistory->stats;
+        totals.attempts+=stats.attempts;totals.eligible+=stats.eligible;
+        totals.duplicates+=stats.duplicates;totals.saved+=stats.saved;totals.full+=stats.full;
+        if(++views==300) {
+            Log("PALETTE views=%u calls=%u eligible=%u exactReuse=%u bytesSaved=%u full=%u",
+                views,totals.attempts,totals.eligible,totals.duplicates,totals.saved,totals.full);
+            views=0;totals={};
+        }
+    }
+#else
+    (void)report;
+#endif
+    viewHistory=nullptr;
+    paletteViewOwned.store(false,std::memory_order_release);
+}
+
 bool InstallNativePoseSync() noexcept {
     if(!image || !AvxAvailable() || !PaletteCode(kBounds,0x3BD,0x5367D789) ||
        !PaletteCode(kCopyPose,0x5E,0x4BE45958) || !PaletteCode(0x6C06AA,0x4D,0xD98B81DE))return false;
@@ -126,6 +233,7 @@ bool InstallNativePalette() noexcept {
        !PaletteCode(0x113D240,0xB,0xDF088481))return false;
     bool changed=false;
     edf::RedirectCall(image+kDrawPalette,image+kPalette,reinterpret_cast<void*>(&DrawPalette),changed);
+    if(changed)AttachHistory();
 #if defined(EDF6VehicleCrew_EXPORTS)
     if(changed)distant::Register();
 #endif

@@ -219,11 +219,67 @@ struct Capture {
     }
 };
 
+bool CompareUploadHistory(PaletteFn candidate,PaletteFn stock,std::mt19937& rng) {
+    // Real writer and native buffer wrapper; the device call alone is
+    // recorded. Compare every consumed byte, including a changed middle
+    // joint that leaves the root and both ends of the palette undisturbed.
+    constexpr int n=79;
+    auto bones=MakeBones(n,rng);
+    for(auto& bone:bones)for(unsigned i=0;i<4;++i)edf::Put<float>(bone.bytes,0x30+i*20,1.f);
+    std::array<float,n*16> pose{};
+    for(auto& value:pose)value=static_cast<float>(rng()%1000)/997.f;
+    void* poses[]={nullptr,pose.data()};
+    void* methods[49]{};
+    methods[48]=reinterpret_cast<void*>(&Capture::Write);
+    std::array<float,n*12> observed{},expected{};
+    Capture capture{methods,observed.data(),n*48,0};
+    void* context[]={nullptr,&capture};
+    void* secondContext[]={nullptr,&capture};
+    unsigned char skeleton[0xB8]{},holder[0x28]{};
+    edf::Put<void*>(skeleton,0x50,holder);
+    edf::Put<void*>(holder,0,&capture);
+    edf::Put<unsigned>(holder,0x18,n*48);
+    edf::Put<void*>(skeleton,kRecords,bones.data());
+    edf::Put<int>(skeleton,kCount,n);
+    const auto draw=[&](int calls,void* ctx) {
+        candidate(skeleton,ctx,reinterpret_cast<unsigned char*>(poses),nullptr);
+        PaletteAvx(bones.front().bytes,pose.data(),expected.data(),n);
+        return capture.calls==calls && observed==expected;
+    };
+    if(!BeginPaletteView() || !draw(1,context) || !draw(1,context))return false;
+    pose[40*16+3]+=1.f;
+    // Not every transform element affects the stored 3x4 coefficients.
+    pose[40*16]+=1.f;
+    if(!draw(2,context) || !draw(2,context))return false;
+    edf::Put<float>(bones[37].bytes,0x30,10.f);
+    if(!draw(3,context) || !draw(3,context))return false;
+    stock(skeleton,context,reinterpret_cast<unsigned char*>(poses),nullptr);
+    if(!draw(5,context) || !draw(5,context))return false;
+    if(!draw(6,secondContext) || !draw(7,context))return false;
+    edf::Put<unsigned>(holder,0x18,(n+1)*48);
+    if(!draw(8,context) || !draw(9,context))return false;
+    edf::Put<unsigned>(holder,0x18,n*48);
+    if(!draw(10,context) || !draw(10,context))return false;
+    if(BeginPaletteView() || !draw(11,context) || !draw(12,context))return false;
+    EndPaletteView(false);
+    if(!draw(13,context) || !BeginPaletteView() || !draw(14,context) || !draw(14,context))return false;
+    if(viewHistory->stats.attempts!=2 || viewHistory->stats.duplicates!=1 || viewHistory->stats.saved!=n*48)return false;
+    EndPaletteView(false);
+    // The arena's capacity is a performance limit only.
+    if(!BeginPaletteView())return false;
+    viewHistory->used=UploadHistory::kArena;
+    if(!draw(15,context) || !draw(16,context) || viewHistory->stats.full!=2)return false;
+    EndPaletteView(false);
+    std::puts("verified palette uploads: identical bytes, middle joint, alternate writer, context, nested view, overflow");
+    return true;
+}
+
 bool ComparePalettes(std::mt19937& rng) {
     if(!InstallNativePalette() || InstallNativePalette())return false;
     const auto stock=reinterpret_cast<PaletteFn>(image+kPalette);
     const auto* site=image+kDrawPalette;
     const auto candidate=reinterpret_cast<PaletteFn>(site+5+edf::At<std::int32_t>(site,1));
+    if(!CompareUploadHistory(candidate,stock,rng))return false;
     void* methods[49]{};
     methods[48]=reinterpret_cast<void*>(&Capture::Write);
     Capture capture{methods,nullptr,0,0};

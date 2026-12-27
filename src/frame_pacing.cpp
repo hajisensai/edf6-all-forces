@@ -31,6 +31,7 @@
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 #include "native_material.h"
+#include "native_bone_update.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -147,9 +148,11 @@ void ProcessView(void* camera,void* commander) {
     const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
     const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
+    const bool palettes=(activeView || previous) && BeginPaletteView();
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
+        if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
     }
