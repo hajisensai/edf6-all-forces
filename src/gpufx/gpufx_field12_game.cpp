@@ -9,6 +9,7 @@
 #include "../plugin_log.h"
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <charconv>
 #include <cstring>
 
 namespace crew {
@@ -172,14 +173,26 @@ struct Capture {
     struct Reach {
         unsigned blocks=0,active=0,first=0,best=0,bestAt=0,all=0,selected=0,available=0;
     } reach;
+    // Preserve the order of eligible spans for offline selection tests.
+    // The actual pass continues to draw every block in place.
+    static constexpr unsigned kSpanSamples=80;
+    unsigned spans[kSpanSamples]{};
     unsigned views=0;
     bool sample=false;
     void NextView() noexcept {
         if(!reach.blocks)return;
-        if(sample && reach.active)
+        if(sample && reach.active) {
+            // At most 65536 entries per block, hence <= 5 digits per count.
+            char order[6*kSpanSamples+1]{};
+            auto* out=order;
+            for(unsigned i=0;i<reach.active && i<kSpanSamples;++i) {
+                if(i)*out++=',';
+                out=std::to_chars(out,out+5,spans[i]).ptr;
+            }
             Log("FIELD12 reach pass=%d view=%u blocks=%u active=%u owners=%u first=%u best=%u at=%u "
-                "onePerBlock=%u selected=%u",pass,views,reach.blocks,reach.active,reach.available,reach.first,
-                reach.best,reach.bestAt,reach.all,reach.selected);
+                "onePerBlock=%u selected=%u order=%s",pass,views,reach.blocks,reach.active,reach.available,
+                reach.first,reach.best,reach.bestAt,reach.all,reach.selected,order);
+        }
         ++views;
         sample=(observe || requestedMultiple) && (views<4 || views%127==0);
         reach={};
@@ -210,6 +223,7 @@ struct Capture {
         });
         if(!chosen.terrain)return;
         if(sample) {
+            if(reach.active<kSpanSamples)spans[reach.active]=unsigned(chosen.terrain);
             ++reach.active;
             if(!reach.first)reach.first=unsigned(chosen.terrain);
             if(chosen.terrain>reach.best){reach.best=unsigned(chosen.terrain);reach.bestAt=reach.blocks;}
@@ -332,12 +346,21 @@ struct Capture {
 };
 Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
-    if(mesh12::Batching()) {
-        const bool queued=commander && obj && (pass==0 || pass==3) && Classify(obj)==field12::Submission::queued;
-        mesh12::BeforeSubmit(commander,obj,pass,queued);
-    }
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
+    if(mesh12::Batching()) {
+        // Dispatch the block to exactly one renderer. Never steal a
+        // replay or a prefix the standalone terrain path already owns.
+        const auto& held=captures[which];
+        if(held.replay || held.owner || held.held)mesh12::EndRun();
+        else {
+            const auto kind=commander && obj && (pass==0 || pass==3) ? Classify(obj) : field12::Submission::barrier;
+            if(mesh12::BeforeSubmit(commander,obj,pass,kind==field12::Submission::queued,
+                                    kind==field12::Submission::terrain)) {
+                original(commander,obj,pass);return;
+            }
+        }
+    }
     if(!enabled[which] || (usedView[which] && !captures[which].sample) || (pass && pass!=3) || !commander) {
         original(commander,obj,pass);return;
     }
@@ -416,6 +439,23 @@ void Inspect(ID3D11DeviceContext* c,unsigned pass,Byte* self) noexcept {
         raster.FrontCounterClockwise,raster.DepthClipEnable,raster.DepthBias,raster.ScissorEnable,
         n,double(vp.TopLeftX),double(vp.TopLeftY),double(vp.Width),double(vp.Height),unsigned(topology),
         stride,vertexOffset,unsigned(format),indexOffset,system.ByteWidth,world.ByteWidth);
+    if(pass==0 || pass==3) {
+        D3D11_BUFFER_DESC vertices{},indices{};
+        if(vb)vb->GetDesc(&vertices);
+        if(ib)ib->GetDesc(&indices);
+        ComPtr<ID3D11InputLayout> layout;
+        c->IAGetInputLayout(&layout);
+        ComPtr<ID3D11BlendState> blend;
+        D3D11_BLEND_DESC coverage{};
+        UINT sampleMask=0;
+        c->OMGetBlendState(&blend,nullptr,&sampleMask);
+        if(blend)blend->GetDesc(&coverage);
+        Log("FIELD12 buffers pass=%u stride=%u vbBytes=%u ibBytes=%u bind=%X/%X usage=%u/%u "
+            "access=%X/%X cbBind=%X/%X coverage=%d mask=%08X meshLayout=%d",pass,stride,vertices.ByteWidth,indices.ByteWidth,
+            vertices.BindFlags,indices.BindFlags,unsigned(vertices.Usage),unsigned(indices.Usage),
+            vertices.CPUAccessFlags,indices.CPUAccessFlags,system.BindFlags,world.BindFlags,
+            coverage.AlphaToCoverageEnable,sampleMask,mesh12::FieldLayout(layout.Get(),stride));
+    }
 }
 void CheckBuffers(ID3D11DeviceContext* c,Byte* self,UINT n) noexcept {
     const auto* donor=At<Byte*>(self,0xC8);
@@ -431,6 +471,11 @@ void CheckBuffers(ID3D11DeviceContext* c,Byte* self,UINT n) noexcept {
         if(index && At<ID3D11Buffer*>(index,0)==ib.Get() && At<UINT>(index,0x28)==n)return;
     }
     ++draws.ibMismatch;
+}
+void MarkNativeDepth(std::size_t start,unsigned count) noexcept {
+    if(!trackDepth || !tracked)return;
+    if(start>early.size() || early.size()-start<count){tracked=false;return;}
+    for(std::size_t i=start;i<start+count;++i)early[i].native=true;
 }
 void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     auto& capture=captures[pass==3];
@@ -451,6 +496,12 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
             if(self!=draws.previous){++draws.owners;draws.previous=self;}
             if(frames<2 || frames%300==0)CheckBuffers(c,self,n);
         }
+    }
+    if((!pass || pass==3) && enabled[pass==3] && !capture.owner && !capture.held && !capture.replay &&
+       mesh12::Batching()) {
+        const bool diagnostic=!pass && trackDepth && tracked && !early.empty();
+        if(mesh12::Terrain(c,n,int(pass),self,diagnostic ? early.size()-1 : 0,
+                           diagnostic ? &MarkNativeDepth : nullptr))return;
     }
     if(enabled[pass==3] && (!pass || pass==3) && capture.owner && !capture.replay) {
         if(!capture.rejected)capture.rejected=capture.Add(c,n,self);

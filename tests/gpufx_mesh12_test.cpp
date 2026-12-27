@@ -26,6 +26,8 @@ bool Logic() {
     int lists[2]{};
     REQUIRE(!sequence.Advance(lists,0,DispatchKind::actor));
     REQUIRE(sequence.Consume(0));REQUIRE(!sequence.Consume(0));
+    REQUIRE(sequence.Advance(lists,0,DispatchKind::terrain));
+    REQUIRE(!sequence.Consume(0));
     REQUIRE(sequence.Advance(lists,0,DispatchKind::queue));
     REQUIRE(!sequence.Consume(0));
     REQUIRE(sequence.Advance(lists,0,DispatchKind::actor));REQUIRE(sequence.Consume(0));
@@ -64,7 +66,10 @@ bool Logic() {
     return true;
 }
 struct Rig {
-    static constexpr UINT width=160,height=90;
+    static constexpr UINT width=640,height=360;
+    ComPtr<ID3D11Buffer> fieldVB,fieldIB;
+    ComPtr<ID3D11DepthStencilState> depthState;
+    static UINT Count(unsigned i){return i==5 ? 6144u : 3u;}
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     ComPtr<ID3D11Buffer> camera,poses[2],vb[2],ib[2];
@@ -99,6 +104,8 @@ struct Rig {
             TagLayout(layouts[i].Get(),input,i ? 3u : 1u);
             code.back()^=1;REQUIRE(VertexKind(code.data(),code.size())==Kind::count);
         }
+        REQUIRE(FieldLayout(layouts[0].Get(),24));
+        REQUIRE(!FieldLayout(layouts[0].Get(),32) && !FieldLayout(nullptr,24));
         unsigned char pixel[kPixelBytes]{};
         REQUIRE(std::fread(pixel,1,sizeof(pixel),stdin)==sizeof(pixel));
         REQUIRE(PixelSupported(pixel,sizeof(pixel)));
@@ -107,6 +114,23 @@ struct Rig {
         D3D11_RASTERIZER_DESC rs{};
         rs.CullMode=D3D11_CULL_NONE;rs.FillMode=D3D11_FILL_SOLID;rs.DepthClipEnable=TRUE;
         OK(device->CreateRasterizerState(&rs,&raster));
+        struct Ground{float x,y,z,nx,ny,nz;};
+        static_assert(sizeof(Ground)==24);
+        std::vector<Ground> v;
+        std::vector<std::uint16_t> f;
+        for(UINT y=0;y<=32;++y)for(UINT x=0;x<=32;++x) {
+            v.push_back({x/32.f,y/32.f,.1f+.008f*x+.012f*y,0,1,0});
+            if(x<32 && y<32) {
+                const auto k=std::uint16_t(y*33+x);
+                for(unsigned delta:{0u,33u,1u,1u,33u,34u})f.push_back(std::uint16_t(k+delta));
+            }
+        }
+        REQUIRE(Buffer(fieldVB,UINT(v.size()*sizeof(Ground)),D3D11_BIND_VERTEX_BUFFER,v.data()));
+        REQUIRE(Buffer(fieldIB,UINT(f.size()*2),D3D11_BIND_INDEX_BUFFER,f.data()));
+        D3D11_DEPTH_STENCIL_DESC zstate{};
+        zstate.DepthEnable=TRUE;zstate.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+        zstate.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        OK(device->CreateDepthStencilState(&zstate,&depthState));
         REQUIRE(Buffer(camera,608,D3D11_BIND_CONSTANT_BUFFER));
         REQUIRE(Buffer(poses[0],64,D3D11_BIND_CONSTANT_BUFFER));
         REQUIRE(Buffer(poses[1],192,D3D11_BIND_CONSTANT_BUFFER));
@@ -167,6 +191,13 @@ struct Rig {
             b[3]=-.8f+.36f*float(kind);b[7]=i>4 ? .45f : -.45f;
             b[11]=.02f*float(j);
         }
+        if(i==5){
+            const UINT fieldStride=24;
+            dc->IASetVertexBuffers(0,1,fieldVB.GetAddressOf(),&fieldStride,&offset);
+            dc->IASetIndexBuffer(fieldIB.Get(),DXGI_FORMAT_R16_UINT,0);
+            pose[0]=1.25f;pose[5]=.9f;pose[3]=-.7f;pose[7]=-.5f;
+        }
+        dc->OMSetDepthStencilState(depthState.Get(),0);
         dc->UpdateSubresource(camera.Get(),0,nullptr,sys,0,0);
         dc->UpdateSubresource(poses[which].Get(),0,nullptr,pose,0,0);
         ID3D11Buffer* cb[]{camera.Get(),poses[which].Get()};
@@ -215,7 +246,7 @@ struct Rig {
     }
     bool Burst(bool shadow) {
         REQUIRE(Surface(shadow,false));
-        for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(3,0,0);}
+        for(UINT i=0;i<10;++i){Bind(1.f,i);dc->DrawIndexed(Count(i),0,0);}
         std::vector<float> stock,actual;
         UINT64 samples=0,visible=0;
         REQUIRE(After());REQUIRE(Read(stock,samples));REQUIRE(samples);
@@ -228,7 +259,7 @@ struct Rig {
             if(!submit)REQUIRE(s.error==DXGI_ERROR_WAS_STILL_DRAWING);
             for(UINT i=0;i<10;++i) {
                 Bind(frame%2 ? 1.f : .31f,i);
-                if(submit){REQUIRE(renderer.Capture(3,s));}else dc->DrawIndexed(3,0,0);
+                if(submit){REQUIRE(renderer.Capture(Count(i),s));}else dc->DrawIndexed(Count(i),0,0);
             }
             if(submit) {
                 renderer.End(s);
@@ -244,7 +275,7 @@ struct Rig {
     }
     bool Run(bool shadow,bool shared,float clear) {
         REQUIRE(Surface(shadow,shared));
-        for(UINT i=0;i<10;++i){Bind(clear,i);dc->DrawIndexed(3,0,0);}
+        for(UINT i=0;i<10;++i){Bind(clear,i);dc->DrawIndexed(Count(i),0,0);}
         std::vector<float> stock,actual;
         UINT64 samples=0;
         REQUIRE(After());REQUIRE(Read(stock,samples));
@@ -254,7 +285,7 @@ struct Rig {
             REQUIRE(renderer.Begin(dc.Get(),proof,s));
             for(UINT i=0;i<10;++i) {
                 Bind(clear,i);
-                if(!renderer.Capture(3,s)) {
+                if(!renderer.Capture(Count(i),s)) {
                     std::printf("capture %u %s %08lX\n",i,s.failure ? s.failure : "unknown",s.error);return false;
                 }
             }
@@ -268,7 +299,7 @@ struct Rig {
                     shadow,shared,clear,s.kinds,s.changed11,s.changed12,s.different);
                 REQUIRE(s.compared && !s.different && s.Exact()==(clear>0));
             }
-            REQUIRE(s.draws==10 && s.indices==30 && s.kinds==31 && s.slice==layer);
+            REQUIRE(s.draws==10 && s.indices==6171 && s.kinds==31 && s.slice==layer);
             REQUIRE(s.replayed==cancel);
             UINT64 visible=0;
             REQUIRE(After());REQUIRE(Read(actual,visible));

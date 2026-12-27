@@ -43,11 +43,12 @@ struct Layout {
 void TagVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void TagPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
 void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept;
+bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept;
 
-// Only an audited direct AnimationModel submission can open or
-// extend a run. Pure queue appends have no depth writes. A ticket
+// Only verified AnimationModel and terrain submissions can open
+// or extend a run. Pure queue appends have no depth writes. A ticket
 // is consumed by exactly one LOD and must not leak to nested draws.
-enum class DispatchKind { actor,queue,other };
+enum class DispatchKind { actor,terrain,queue,other };
 struct Sequence {
     const void* list=nullptr;
     int stage=-1;

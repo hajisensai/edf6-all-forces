@@ -1,5 +1,6 @@
-// Capture only the two indexed call sites in the native model helper,
-// inside one verified LOD invocation. No device vtable or foreign draws.
+// Capture two indexed call sites in the native model helper and, only
+// by explicit request, the verified terrain depth site in the same
+// ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
 #include "../edf_layout.h"
 #include "../memory.h"
@@ -17,13 +18,20 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
-bool enabled[2]{},grouped[2]{},proof=false;
+bool enabled[2]{},grouped[2]{},proof=false,joint=false;
 struct Totals {
     std::uint64_t models=0,seen=0,indices=0,eligible=0,batches=0,native=0,nativeIndices=0,fallback=0;
     unsigned viewModels=0,previous=0,skip=0,tests=0,exact=0,rejects=0;
     bool used=false,failed=false;
     std::uint64_t owners=0,joined=0,depthBytes=0;
-    unsigned longest=0,reused=0;
+    unsigned longest=0,reused=0,mixedExact=0;
+    std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
+    bool Choose(unsigned view,bool possible) noexcept {
+        if(possible)++viewModels;
+        if(used || failed || !possible)return false;
+        if(!proof)return true;
+        return viewModels>skip && tests<12 && (exact<4 || (joint && mixedExact<2)) && view>=4 && (view-4)%17==0;
+    }
 };
 struct Scene {
     Renderer renderer;
@@ -38,6 +46,9 @@ struct Run {
     bool candidate,open,first;
     unsigned count,owners;
     Stats result;
+    unsigned fields=0,fieldIndices=0;
+    std::size_t firstField=0;
+    MarkDepth mark=nullptr;
 
     void Refusal(const Stats& s) noexcept {
         if(++total->rejects<=4 || total->rejects%4096==0)
@@ -57,7 +68,12 @@ struct Run {
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             if(owners>t.longest)t.longest=owners;
-            if(!proof){t.native+=count;t.nativeIndices+=result.indices;}
+            if(fields && count>fields){++t.mixed;t.mixedExact+=result.Exact();}
+            if(!proof) {
+                t.native+=count-fields;t.nativeIndices+=result.indices-fieldIndices;
+                t.fieldNative+=fields;t.fieldNativeIndices+=fieldIndices;
+                if(fields && mark)mark(firstField,fields);
+            }
         }
         if(proof) {
             ++t.tests;
@@ -65,19 +81,21 @@ struct Run {
             t.failed=result.different || (result.executed && !result.compared);
             Log("MESH12 proof pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
                 "compared=%d changed=%u/%u different=%u first=%u,%u z=%08X/%08X status=%s hr=%08lX "
-                "tests=%u exact=%u owners=%u reused=%d",pass,scene.views,count,result.indices,result.kinds,result.width,result.height,
+                "tests=%u exact=%u owners=%u reused=%d field=%u model=%u mixedExact=%u",pass,scene.views,count,result.indices,result.kinds,result.width,result.height,
                 result.slice,result.compared,result.changed11,result.changed12,result.different,result.x,result.y,
                 result.reference,result.candidate,result.failure ? result.failure : result.different ? "different" :
-                result.Exact() ? "identical" : "no coverage",result.error,t.tests,t.exact,owners,result.reusedDepth);
+                result.Exact() ? "identical" : "no coverage",result.error,t.tests,t.exact,owners,result.reusedDepth,fields,count-fields,t.mixedExact);
         } else if(result.copiedDepth && (t.batches<=3 || t.batches%300==0)) {
             Log("MESH12 submitted pass=%d view=%u count=%u indices=%u kinds=%02X extent=%ux%u slice=%u "
-                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d",pass,scene.views,count,result.indices,result.kinds,
-                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth);
+                "directDepth=0 copiedDepth=%d bytes=%u owners=%u reused=%d field=%u model=%u",pass,scene.views,count,result.indices,result.kinds,
+                result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields);
         }
     }
-    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
+             std::size_t event=0,MarkDepth commit=nullptr) noexcept {
         auto& t=*total;
-        ++t.seen;t.indices+=n;
+        if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
+        else {++t.seen;t.indices+=n;}
         if(!candidate)return false;
         if(dc!=context || start || base) {Finish();candidate=false;return false;}
         if(!open) {
@@ -93,13 +111,20 @@ struct Run {
             Refusal(why);Finish();return false;
         }
         if(first){first=false;++owners;}
-        ++count;++t.eligible;
+        ++count;
+        if(terrain) {
+            if(!fields){firstField=event;mark=commit;}
+            else if(event!=firstField+fields || commit!=mark)mark=nullptr;
+            ++fields;fieldIndices+=n;++t.fieldAccepted;
+        } else ++t.eligible;
         return true;
     }
 };
 thread_local Run* current=nullptr;
 thread_local Run span{};
 thread_local Sequence sequence{};
+thread_local const void* fieldOwner=nullptr;
+thread_local bool firstFieldDraw=false;
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
     if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
 }
@@ -123,10 +148,7 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     if(!actor || span.context!=dc || span.pass!=pass)span.Finish();
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
-    bool choose=!t.used && !t.failed && meshes>=2;
-    if(meshes>=2)++t.viewModels;
-    if(proof)choose=choose && t.viewModels>t.skip && t.tests<12 && t.exact<4 && scene.views>=4 &&
-                          (scene.views-4)%17==0;
+    const bool choose=t.Choose(scene.views,meshes>=2);
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
     if(actor && !span.open)span=one;
     current=actor ? &span : &one;
@@ -170,18 +192,39 @@ void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
 }
-void BeforeSubmit(const void* commander,const void* object,int pass,bool queued) noexcept {
-    if(current){current->Finish();current->candidate=false;sequence={};return;}
+bool BeforeSubmit(const void* commander,const void* object,int pass,bool queued,bool terrain) noexcept {
+    fieldOwner=nullptr;firstFieldDraw=false;
+    if(current){current->Finish();current->candidate=false;sequence={};return false;}
     DispatchKind action=DispatchKind::other;
     if(commander && object && (pass==0 || pass==3) && grouped[pass==3]) {
         if(queued)action=DispatchKind::queue;
+        else if(joint && terrain) {
+            action=DispatchKind::terrain;
+            fieldOwner=object;firstFieldDraw=true;
+        }
         else if(!At<void*>(object,0x18) && FirstPersonNativeAnimationDraw(At<const void*>(object,0)))
             action=DispatchKind::actor;
     }
     if(!sequence.Advance(commander,pass,action))span.Finish();
+    return joint && (pass==0 || pass==3) && grouped[pass==3];
+}
+bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std::size_t event,MarkDepth mark) noexcept {
+    if(!joint || (pass!=0 && pass!=3) || !grouped[pass==3] || !scene.views)return false;
+    if(!object || object!=fieldOwner || sequence.stage!=pass || current) {
+        span.Finish();return false;
+    }
+    if(span.open && (span.context!=dc || span.pass!=pass))span.Finish();
+    if(firstFieldDraw) {
+        firstFieldDraw=false;
+        auto& t=scene.pass[pass==3];
+        const bool choose=t.Choose(scene.views,true);
+        if(!span.open)span=Run{&t,dc,pass,choose,false,true,0,0,{}};
+        span.first=true;
+    }
+    return span.Add(dc,count,0,0,true,event,mark);
 }
 void EndRun() noexcept {
-    sequence={};
+    sequence={};fieldOwner=nullptr;firstFieldDraw=false;
     span.Finish();
     span.context=nullptr;span.candidate=false;
 }
@@ -193,9 +236,12 @@ void BeginView() noexcept {
         if(scene.views && (scene.views==4 || scene.views%120==0))
             Log("MESH12 coverage pass=%u views=%u models=%llu seenDraws=%llu seenIndices=%llu "
                 "accepted=%llu batches=%llu native=%llu nativeIndices=%llu replayed=%llu "
-                "refused=%u tests=%u exact=%u proof=%d owners=%llu merged=%llu longest=%u reused=%u depthBytes=%llu",i*3,scene.views,t.models,t.seen,t.indices,
+                "refused=%u tests=%u exact=%u proof=%d owners=%llu merged=%llu longest=%u reused=%u depthBytes=%llu "
+                "fieldSeen=%llu fieldIndices=%llu fieldAccepted=%llu fieldNative=%llu fieldNativeIndices=%llu "
+                "mixed=%llu mixedExact=%u",i*3,scene.views,t.models,t.seen,t.indices,
                 t.eligible,t.batches,t.native,t.nativeIndices,t.fallback,t.rejects,t.tests,t.exact,proof,
-                t.owners,t.joined,t.longest,t.reused,t.depthBytes);
+                t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
+                t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;
         t.skip=t.previous ? (37*t.tests)%t.previous : 0;
     }
@@ -206,8 +252,9 @@ void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
     wchar_t setting[16]{};
     const auto n=GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
     if(!n || n>=16)return;
-    proof=probe && !std::wcscmp(setting,L"proof");
-    if(!proof && std::wcscmp(setting,L"native"))return;
+    joint=!std::wcscmp(setting,L"jointproof") || !std::wcscmp(setting,L"joint");
+    proof=probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
+    if(!proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return;
     if(!proof && !mainDepth && !shadowDepth)return;
     // The existing palette uploader at 0x1104131, rigid upload at
     // 0x1103F78, first-person/thermal and timing chain at 0x1103FD1,
@@ -237,7 +284,7 @@ void Install(bool probe,bool mainDepth,bool shadowDepth) noexcept {
     grouped[0]=sequenceKnown && mainDepth;
     grouped[1]=sequenceKnown && shadowDepth;
     installed.store(hooks,std::memory_order_release);
-    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d",
-        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1]);
+    Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d",
+        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint);
 }
 } // namespace crew::mesh12

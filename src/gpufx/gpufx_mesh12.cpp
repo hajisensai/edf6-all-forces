@@ -105,6 +105,12 @@ void TagLayout(ID3D11InputLayout* ia,const D3D11_INPUT_ELEMENT_DESC* elements,UI
     if(ia && layout.position.bytes)ia->SetPrivateData(kLayout,sizeof(layout),&layout);
 }
 
+bool FieldLayout(ID3D11InputLayout* ia,UINT stride) noexcept {
+    Layout layout{};
+    return stride==24 && Read(ia,kLayout,layout) && layout.Valid(Kind::rigid,stride) &&
+           layout.position.format==DXGI_FORMAT_R32G32B32_FLOAT && !layout.position.offset;
+}
+
 namespace {
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxRows=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 constexpr char kPack[]=
