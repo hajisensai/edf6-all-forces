@@ -193,7 +193,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/mech_jump.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/boarding.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/primer.cpp src/insect_effects.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/sazabi.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/sazabi.cpp src/melee_contact.cpp src/close_combat.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/dreadnought.cpp)
 # The fixed emplacements: never driven (src/emplacement.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/emplacement.cpp)

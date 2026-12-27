@@ -1,4 +1,7 @@
 #include "native_bone_update.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "close_combat.h"
+#endif
 #include "native_bone_range.h"
 #include "native_bone_upload.h"
 #include "native_bone_record.h"
@@ -271,6 +274,9 @@ void StockSync(unsigned char* skeleton) noexcept {
     reinterpret_cast<SyncFn>(image+kBounds)(skeleton);
 }
 void __fastcall SyncPose(unsigned char* skeleton) noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    closecombat::ComposeForDraw(skeleton);
+#endif
     const auto count=edf::At<std::uint64_t>(skeleton,kCount);
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
     auto* pose=edf::At<float*>(skeleton,0x30);

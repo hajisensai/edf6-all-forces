@@ -152,16 +152,16 @@ inline void SolveArm(const Rig& rig,int side,const ArmGoal& g,Pose* p) {
 constexpr float kStrideWalk=14.0f,kStrideRun=21.0f,kDutyWalk=0.6f,kDutyRun=0.42f,kLiftWalk=1.0f,kLiftRun=1.7f;
 constexpr float kStepFull=6.0f,kStepLeast=0.35f,kSettleRate=1.1f,kTurnLag=40.0f,kTurnStep=18.0f,kTurnCycle=0.85f;
 constexpr int kIkIterations=20;
-constexpr float kIkStep=12.0f*kDeg,kReach=0.97f,kSway=0.45f,kFootFlat=1.0f,kAbduct=35.0f;
+constexpr float kIkStep=12.0f*kDeg,kReach=0.97f,kSway=0.29f,kFootFlat=1.0f,kAbduct=35.0f;
 // The hips turn kHipShare of the way into the walk's direction (at most kHipMost; walking back, into its reverse); the
 // waist and chest turn back so the chest faces the aim.
 constexpr float kHipShare=0.7f,kHipMost=40.0f,kBackOn=110.0f,kBackOff=70.0f;
 // Leaning (deg): into the run, standing, per m/s/s of a speed change (at most kAccelLeanMost).
-constexpr float kRunLean=10.0f,kWalkLean=3.0f,kStandLean=4.0f,kAccelLean=0.5f,kAccelLeanMost=9.0f;
+constexpr float kRunLean=10.0f,kWalkLean=3.0f,kStandLean=1.8f,kAccelLean=0.5f,kAccelLeanMost=9.0f;
 // The standing crouch, the shield's, the boost's lean, the cannon's brace (each foot kCannonStep m ahead / behind, the
 // chest back kCannonBack deg), the rifle's kick (muzzle kRecoilMuzzle deg up, the wrist kRecoilBack m back).
-constexpr float kStandCrouch=0.1f,kGuardCrouch=0.4f,kBoostLean=35.0f,kCannonStep=2.5f,kCannonBack=8.0f;
-constexpr float kRecoilMuzzle=5.0f,kRecoilBack=0.9f;
+constexpr float kStandCrouch=0.19f,kGuardCrouch=0.4f,kBoostLean=23.0f,kCannonStep=2.5f,kCannonBack=8.0f;
+constexpr float kRecoilMuzzle=3.0f,kRecoilBack=0.62f;
 constexpr float kChestShare=0.5f;   // of the aim's yaw the chest takes (the rest the arm)
 constexpr float kMostAimYaw=60.0f,kMostAimPitch=55.0f;
 constexpr float kGuardTurn=-14.0f;  // deg the chest turns with the shield up (to its right: the shield's side ahead)
@@ -169,14 +169,14 @@ constexpr float kArmSwing=1.7f;     // m the free wrist swings ahead / back with
 // The tomahawk: held ready kAxeHold s after a swing, then put away in kStowSec (kStowQuick for the rifle's trigger);
 // the hand holds it kAxeGrip m from its butt. Its draw takes the first kDrawShare of the first swing's wind-up: the hand
 // racks the rifle on the hip (kDrawRack of the draw) and takes the tomahawk off the shield.
-constexpr float kAxeHold=1.6f,kStowSec=0.6f,kStowQuick=0.32f,kAxeGrip=1.6f,kDrawShare=0.6f,kDrawRack=0.45f;
+constexpr float kAxeHold=1.24f,kStowSec=0.6f,kStowQuick=0.32f,kAxeGrip=1.28f,kDrawShare=0.53f,kDrawRack=0.45f;
 // The rifle's put-away: the tomahawk back on the shield at kStowShield of it, the rifle in hand at kStowRifle.
 constexpr float kStowShield=0.4f,kStowRifle=0.75f;
 // The fist's centre from the right wrist, in the hand's own frame (the model's hand: its pieces' centre).
 inline constexpr float kFist[3]={-0.26f,-0.74f,-0.19f};
 // Where the rifle is racked, in the pelvis's frame from its joint (the right rear skirt's outside), and which way its
 // barrel and its top face there.
-inline constexpr float kRack[3]={-5.4f,-0.6f,-2.6f},kRackBarrel[3]={0.08f,-0.92f,-0.38f},kRackTop[3]={-1.0f,0.0f,0.0f};
+inline constexpr float kRack[3]={-5.25f,1.2f,-2.6f},kRackBarrel[3]={-0.14f,-0.77f,-0.62f},kRackTop[3]={-1.0f,0.0f,0.0f};
 
 // Arm poses: wrists from the shoulder (the upper arm's joint) in the chest's frame (x left, y up, z ahead), m; directions
 // in the chest's frame.
@@ -184,10 +184,10 @@ struct HandPose { float wrist[3]; float fwd[3]; float up[3]; float pole[3]; };
 inline constexpr HandPose kRifleCarry={{-1.0f,-4.3f,2.6f},{-0.12f,-0.45f,0.88f},{0.0f,1.0f,0.3f},{-1.0f,-0.3f,-1.0f}};
 inline constexpr HandPose kRifleHang={{-0.9f,-5.0f,1.3f},{-0.1f,-0.8f,0.6f},{0.0f,0.6f,0.8f},{-0.5f,0.0f,-1.0f}};
 inline constexpr HandPose kRifleBrace={{-3.0f,-3.2f,0.6f},{-0.3f,-0.6f,0.75f},{0.0f,1.0f,0.0f},{-0.2f,-1.0f,-1.0f}};
-constexpr float kAimReach=4.7f;     // m the right wrist goes out along the aim from the shoulder
-inline constexpr float kAimOff[3]={-0.6f,-1.1f,0.0f},kAimPole[3]={-1.0f,-0.8f,-0.4f};
+constexpr float kAimReach=4.6f;     // m the right wrist goes out along the aim from the shoulder
+inline constexpr float kAimOff[3]={-1.25f,-1.84f,0.0f},kAimPole[3]={-1.0f,-0.8f,-0.4f};
 // The left arm: its wrist, the way the shield faces (`fwd`), the elbow's way.
-inline constexpr HandPose kShieldSide={{1.3f,-3.9f,2.0f},{1.0f,0.1f,-0.2f},{0,0,0},{1.0f,-0.3f,-1.0f}};
+inline constexpr HandPose kShieldSide={{1.85f,-3.5f,2.55f},{0.87f,0.08f,0.48f},{0,0,0},{1.0f,-0.3f,-1.0f}};
 // The shield held up in front (ShieldFront): its face can only look square to the forearm, so the forearm lies across the
 // chest, rising toward the right: the wrist kFrontAhead m ahead of the shoulder along the face, kFrontAcross m across to
 // the right of it and kFrontUp m up (less `drop`), the elbow out and down. Up (guard) its face a little to the right of
@@ -197,7 +197,7 @@ constexpr float kFrontAhead=2.1f,kFrontAcross=2.0f,kFrontUp=0.3f,kDrawDrop=1.8f;
 inline constexpr float kGuardFace[3]={-0.1f,0.05f,1.0f},kDrawFace[3]={0.0f,-0.35f,1.0f};
 inline constexpr HandPose kShieldBoost={{1.2f,-3.7f,-1.6f},{1.0f,0.0f,0.0f},{0,0,0},{0.6f,0.0f,-1.0f}};
 inline constexpr HandPose kShieldBrace={{3.0f,-3.0f,0.6f},{1.0f,0.0f,0.0f},{0,0,0},{0.0f,-1.0f,-1.0f}};
-constexpr float kMeleeGuard=0.35f;  // of the guard the shield arm holds while the tomahawk is out
+constexpr float kMeleeGuard=0.17f;  // of the guard the shield arm holds while the tomahawk is out
 // A hit the shield stops (PoseInput::blocks): its kick's impulse (1/s into the sprung jolt, ~0.5 at its height) and what
 // the jolt does at 1: the shield's wrist kBlockBack m back toward the chest, the chest kBlockLean deg back, the knees in.
 constexpr float kBlockKick=14.0f,kBlockBack=1.6f,kBlockLean=5.0f,kBlockCrouch=0.25f;
@@ -211,26 +211,29 @@ constexpr float kRaiseAhead=2.0f,kRaiseOut=1.2f,kRaiseUp=2.5f;
 // the right wrist (as HandPose), the hand's +z (the edge, leading the cut) and +y (the handle toward the blade); the chest's
 // turn (deg, + left), the lean (deg ahead), the step (0 .. 1 of kLunge: the left foot ahead, the pelvis after it), the crouch.
 struct MeleeKey { float wrist[3]; float edge[3]; float up[3]; float twist,lean,lunge,crouch; };
-constexpr float kLunge=3.0f;
+constexpr float kLunge=2.8f;
 // held ready between swings: up before it, edge ahead
-inline constexpr MeleeKey kAxeReady={{-1.2f,-2.5f,3.0f},{0.0f,-0.52f,0.85f},{0.05f,0.85f,0.52f},0.0f,2.0f,0.0f,0.1f};
-// each swing: wind-up's end, mid-strike, strike's end (then back to kAxeReady)
+inline constexpr MeleeKey kAxeReady={{-1.8f,-2.9f,3.3f},{0.04f,-0.92f,0.39f},{-0.34f,0.34f,0.87f},-8,2,0,0.18f};
+// Draw to the right, drive the edge diagonally across, then reverse
+// from the opposite hip. The finisher lifts the haft high before planting.
 inline constexpr MeleeKey kSwingKeys[3][3]={
-    {   // the diagonal cut: from over the right shoulder down across to the left hip
-        {{-2.0f,2.2f,-0.4f},{0.05f,0.85f,0.52f},{-0.3f,0.5f,-0.81f},-35.0f,-4.0f,0.0f,0.0f},
-        {{-0.5f,0.6f,4.6f},{0.2f,-0.88f,0.42f},{0.12f,0.45f,0.88f},5.0f,8.0f,0.6f,0.2f},
-        {{1.8f,-2.6f,3.4f},{0.45f,-0.45f,-0.7f},{0.5f,-0.55f,0.67f},30.0f,12.0f,1.0f,0.4f},
-    },
-    {   // the slash across: right to left at the chest's height
-        {{-3.4f,0.2f,0.4f},{-0.48f,0.0f,0.88f},{-0.85f,0.2f,-0.48f},-45.0f,0.0f,0.0f,0.1f},
-        {{-0.2f,-0.4f,4.9f},{1.0f,0.0f,0.0f},{0.0f,0.15f,0.99f},0.0f,6.0f,0.7f,0.25f},
-        {{3.0f,-0.7f,2.4f},{0.52f,0.0f,-0.85f},{0.85f,0.05f,0.52f},40.0f,8.0f,1.0f,0.3f},
-    },
-    {   // the overhead chop: from behind the head straight down ahead
-        {{-0.5f,3.4f,-0.6f},{0.0f,0.95f,0.3f},{0.0f,0.3f,-0.95f},-10.0f,-10.0f,0.0f,0.0f},
-        {{-0.3f,0.9f,4.6f},{0.0f,-0.95f,0.3f},{0.0f,0.3f,0.95f},0.0f,12.0f,0.8f,0.4f},
-        {{0.2f,-3.2f,3.6f},{0.0f,-0.71f,-0.7f},{0.0f,-0.7f,0.71f},5.0f,20.0f,1.0f,0.8f},
-    },
+    {
+        {{-3.9f,0.6f,0.7f},{0.22f,0.18f,0.96f},{-0.61f,0.79f,0.0f},-39,-5,0.1f,0.28f},
+        {{0.9f,-1.5f,5.3f},{0.59f,-0.69f,0.42f},{0.12f,0.58f,0.80f},13,11,0.96f,0.68f},
+        {{3.5f,-3.2f,2.3f},{0.43f,-0.53f,-0.73f},{0.77f,-0.18f,0.60f},39,14,1.0f,0.76f}
+    },{
+        {{3.25f,-3.6f,2.4f},{-0.28f,0.22f,0.93f},{0.93f,-0.15f,0.29f},36,8,0.71f,0.69f},
+        {{0.67f,-1.25f,5.45f},{-0.84f,0.44f,0.30f},{0.30f,-0.08f,0.95f},8,7,0.85f,0.42f},
+        {{-3.65f,1.5f,2.5f},{-0.40f,0.89f,-0.22f},{-0.65f,0.07f,0.75f},-38,-2,0.25f,0.13f}
+    },{
+        {{-0.4f,4.15f,1.3f},{0.10f,0.78f,0.62f},{0.08f,0.63f,-0.77f},-16,-11,0.14f,0.18f},
+        {{1.1f,0.05f,5.5f},{0.1f,-0.82f,0.56f},{0.22f,0.53f,0.81f},12,15,1.07f,0.77f},
+        {{1.8f,-4.6f,2.5f},{0.10f,-0.57f,-0.81f},{0.19f,-0.8f,0.56f},21,22,1.1f,1}
+    }
+};
+inline constexpr MeleeKey kFollowThrough[2]={
+    {{3.0f,-3.25f,2.5f},{0.04f,-0.92f,0.39f},{0.87f,0.17f,0.46f},30,10,0.84f,0.58f},
+    {{-3.0f,1.65f,2.7f},{-0.10f,0.96f,0.25f},{-0.63f,-0.03f,0.78f},-30,-1,0.25f,0.22f}
 };
 
 // ------------------------------------------------------------------------------------------ the animator's state
@@ -297,10 +300,14 @@ inline void SwingPart(int combo,float u,float fromU,int* part,float* t,float at[
     while(i<3 && u>=at[i+1])++i;
     const float span=at[i+1]-at[i];
     float x=span>1e-5f ? Clamp((u-at[i])/span,0.0f,1.0f) : 1.0f;
-    x=i==0 ? Smooth(x) : i==1 ? x*x : i==2 ? 1.0f-(1.0f-x)*(1.0f-x) : Smooth(x);
+    x=i==0 ? Smooth(x) : i==1 ? x*(0.42f+0.58f*x) : i==2 ? x*(1.58f-0.58f*x) : Smooth(x);
     *part=i;*t=x;
 }
-inline const MeleeKey& SwingKey(int combo,int k) { return k==0 || k==4 ? kAxeReady : kSwingKeys[combo][k-1]; }
+inline const MeleeKey& SwingKey(int combo,int k) {
+    if(k==0)return combo ? kFollowThrough[combo-1] : kAxeReady;
+    if(k==4)return combo<2 ? kFollowThrough[combo] : kAxeReady;
+    return kSwingKeys[combo][k-1];
+}
 inline int ComboOf(int c) { return c<0 ? 0 : c>2 ? 2 : c; }
 inline float DrawEnd() { return kDrawShare*WindEnd(0); }
 
@@ -320,11 +327,14 @@ inline FootPlan StepOf(const Anim& a,int side) { return Plan(a.phase,Cycle(a)*Du
 // The gait's share of a frame: its direction, speed, hips, the turn on the spot, the phase.
 inline void StepGait(const PoseInput& in,float runSpeed,float dt,Anim& a) {
     const float feet=1.0f-in.air;
-    const float vx=in.move[0],vz=in.move[1],speed=std::sqrt(vx*vx+vz*vz)*feet;
+    // A dash glides with the legs braced. Its velocity must not drive a sprint cycle.
+    const float vx=in.move[0],vz=in.move[1];
+    const float travel=std::hypot(vx,vz);
+    const float speed=travel*feet*(1-Smooth(in.boost))*(in.swing>=0 && travel>runSpeed ? 0.0f : 1.0f);
     const float was=a.speed;
     a.speed=speed;
     a.accel+=((dt>0.0f ? (speed-was)/dt : 0.0f)-a.accel)*std::fmin(1.0f,6.0f*dt);
-    if(speed>0.5f){a.dir[0]=vx/(speed/feet);a.dir[1]=vz/(speed/feet);}
+    if(speed>0.5f){a.dir[0]=vx/travel;a.dir[1]=vz/travel;}
     Follow(a.amp,a.ampV,Clamp(speed/kStepFull,0.0f,1.0f),6.0f,dt);
     Follow(a.run,a.runV,Clamp((speed-0.5f*runSpeed*0.46f)/(runSpeed*0.77f),0.0f,1.0f),4.0f,dt);
     // the hips into the walk (walking back: into its reverse), held level standing
@@ -343,7 +353,7 @@ inline void StepGait(const PoseInput& in,float runSpeed,float dt,Anim& a) {
     // the phase: the planted foot keeps pace with the ground; stopped, the steps go on while they die away; turning, a
     // cycle of steps in place
     // (the planted foot goes back Cycle x amp a cycle: the cycles a second that make that the ground's speed)
-    const float pace=speed/(Cycle(a)*std::fmax(a.amp,0.2f));
+    const float pace=std::fmin(2.25f,speed/(Cycle(a)*std::fmax(a.amp,0.2f)));
     if(speed>1.0f)a.settle=std::fmax(kSettleRate,pace);
     else a.settle*=std::exp(-2.0f*dt);
     float rate=speed>1.0f ? pace : (a.amp>0.05f ? a.settle : 0.0f);
@@ -377,6 +387,9 @@ inline void StepWeapons(const PoseInput& in,float dt,Anim& a) {
             if(a.stow>=1.0f){a.stow=-1.0f;a.axeOut=false;a.drawing=false;}
         }
     }
+    if(swinging && in.combo==2 && a.comboWas==0 && a.swingWas>=0 && a.rightSet) {
+        a.fadeFrom=a.right;a.fade=0; // charged draw enters the overhead directly
+    }
     a.swingWas=in.swing;a.comboWas=in.combo;
     Follow(a.melee,a.meleeV,swinging || (a.axeOut && a.stow<0.0f) ? 1.0f : 0.0f,10.0f,dt);
     // the body's keys (the arm's are Arms'): none while the draw reaches for the tomahawk, the ready stance's held
@@ -393,7 +406,11 @@ inline void StepWeapons(const PoseInput& in,float dt,Anim& a) {
         a.twist=k0.twist*from+(k1.twist-k0.twist*from)*t;a.lean=k0.lean*from+(k1.lean-k0.lean*from)*t;
         a.lunge=k0.lunge+(k1.lunge-k0.lunge)*t;a.cut=k0.crouch+(k1.crouch-k0.crouch)*t;
     } else if(!swinging && a.axeOut && a.stow<0.0f) {
-        a.twist=kAxeReady.twist;a.lean=kAxeReady.lean;a.cut=kAxeReady.crouch;
+        const auto& last=SwingKey(ComboOf(a.comboWas),4);
+        const float settle=Smooth(a.held/0.36f);
+        a.twist=last.twist+(kAxeReady.twist-last.twist)*settle;
+        a.lean=last.lean+(kAxeReady.lean-last.lean)*settle;
+        a.lunge=last.lunge*(1-settle);a.cut=last.crouch+(kAxeReady.crouch-last.crouch)*settle;
     }
 }
 
@@ -432,7 +449,7 @@ inline void Step(const PoseInput& in,float runSpeed,float dt,Anim& a) {
     if(in.blocks!=a.blocksSeen){a.kickV+=kBlockKick;a.blocksSeen=in.blocks;}
     Sway(a.kick,a.kickV,0.0f,140.0f,16.0f,dt);
     // the tanks and the packs swing with the speed's change and the climb
-    Sway(a.tank,a.tankV,Clamp(-a.accel*0.012f,-0.35f,0.35f)+0.2f*in.air,60.0f,7.0f,dt);
+    Sway(a.tank,a.tankV,Clamp(-a.accel*0.002f,-0.08f,0.08f)+0.09f*in.air,74.0f,13.0f,dt);
     Sway(a.pack,a.packV,Clamp(-a.accel*0.006f,-0.2f,0.2f),90.0f,9.0f,dt);
 }
 
@@ -450,8 +467,8 @@ inline void Legs(const PoseInput& in,const Anim& a,Pose* p) {
         const Stance& k=kStance[side];
         const float thigh=kCrouchThigh*cr,knee=kCrouchKnee*cr,foot=-kFootFlat*(thigh+knee);
         const int t=side==0 ? kThighL : kThighR;
-        p->rot[t]=Mul(Mul(RotX(k.thighX*feet*kDeg),RotZ(k.thighZ*(feet+in.air*(0.45f+0.35f*a.boost))*kDeg)),RotX((thigh+kBoostThigh*a.boost*in.air)*kDeg));
-        p->kneeStand[side]=(k.knee*feet+knee+kBoostKnee*a.boost*in.air)*kDeg;
+        p->rot[t]=Mul(Mul(RotX(k.thighX*feet*kDeg),RotZ(k.thighZ*(feet+in.air*(0.45f+0.35f*a.boost))*kDeg)),RotX((thigh+(kBoostThigh+(side ? 8.0f : -14.0f))*a.boost*in.air)*kDeg));
+        p->kneeStand[side]=(k.knee*feet+knee+(kBoostKnee+(side ? -4.0f : 9.0f))*a.boost*in.air)*kDeg;
         p->rot[t+1]=RotX(p->kneeStand[side]);
         p->rot[t+2]=Mul(RotX(foot*kDeg),Mul(RotX(k.footX*feet*kDeg),RotZ(k.footZ*feet*kDeg)));
     }
@@ -470,8 +487,10 @@ inline void Legs(const PoseInput& in,const Anim& a,Pose* p) {
         const FootPlan plan=StepOf(a,side);
         const float half=0.5f*Cycle(a)*Duty(a.run)*a.amp;
         const float dz=plan.dz*feet;
-        p->footDx[side]=a.dir[0]*dz;
-        p->footDz[side]=a.dir[1]*dz+(side==0 ? kCannonStep : -kCannonStep)*a.brace*feet+(side==0 ? lunge : -0.3f*lunge);
+        const float brace=feet*(1.0f-a.amp);
+        const float lead=side==0 ? 1.0f : -1.0f;
+        p->footDx[side]=a.dir[0]*dz+lead*brace*(0.27f+0.35f*a.melee);
+        p->footDz[side]=a.dir[1]*dz+lead*brace*(1.05f+1.15f*a.boost)+(side==0 ? kCannonStep : -kCannonStep)*a.brace*feet+(side==0 ? lunge : -0.3f*lunge);
         p->footLift[side]=plan.lift*feet;
         p->footToe[side]=plan.toe*a.amp*feet;
         p->legFore[side]=half>0.01f ? plan.dz/half*p->gaitW : 0.0f;
@@ -481,7 +500,13 @@ inline void Legs(const PoseInput& in,const Anim& a,Pose* p) {
     float u=a.phase/(2.0f*kPi);
     u-=std::floor(u);
     const float idle=Smooth((a.still-1.5f)/2.0f)*0.35f*std::sin(a.clock*0.45f);
-    p->sway=(kSway*p->gaitW*std::cos(2.0f*kPi*(u-0.5f*Duty(a.run)))+idle)*feet;
+    // Plant the lead leg deeper for a short opponent. Keep the weight over
+    // that foot so the shoulder descends with the cut instead of stretching.
+    const float low=in.cutTarget[2]>0 ? Smooth((11.0f-in.cutTarget[1])/8.0f) : 0.0f;
+    p->pos[kPelvis][2]+=(0.43f+0.57f*low)*lunge;
+    p->footDz[0]+=low*lunge*0.44f;
+    p->footDz[1]+=low*lunge*0.12f;
+    p->sway=(kSway*p->gaitW*std::cos(2.0f*kPi*(u-0.5f*Duty(a.run)))+idle+0.54f*a.lunge-0.23f*(1-a.amp))*feet;
 }
 
 // The steps onto the legs (after the torso's lean): the pelvis over the carrying foot and low enough for the longest step,
@@ -587,10 +612,11 @@ inline void Torso(const PoseInput& in,float dt,Anim& a,Pose* p) {
     const float b=a.boost;
     const float horizontal=std::hypot(in.move[0],in.move[1]);
     const float forward=Clamp(in.move[1]/std::fmax(horizontal,5.0f),-0.4f,1.0f);
-    const float leanF=(a.leanF+in.lean)*(1.0f-b)+kBoostLean*kDeg*b*forward+a.lean*kDeg*a.melee;
+    const float reach=in.swing>=0 ? in.lean : 0.0f;
+    const float leanF=(a.leanF+in.lean-reach)*(1.0f-b)+kBoostLean*kDeg*b*forward+a.lean*kDeg*a.melee+0.28f*reach;
     p->rot[kPelvis]=Mul(RotY(hip),Mul(RotZ(-in.bank-a.leanS),RotX(leanF)));
-    const float chestYaw=aimYaw+(kGuardTurn*a.guard+a.twist*a.melee)*kDeg;   // where the chest faces, from the facing
-    p->rot[kWaist]=RotY(-hip*0.6f+twist+chestYaw*0.4f);
+    const float chestYaw=aimYaw-8*kDeg*(1-a.melee)*(1-a.guard)*(1-a.present)*(1-a.amp)*(1-a.boost)+(kGuardTurn*a.guard+a.twist*a.melee)*kDeg;   // where the chest faces, from the facing
+    p->rot[kWaist]=Mul(RotX(0.32f*reach),RotY(-hip*0.6f+twist+chestYaw*0.4f));
     p->rot[kChest]=Mul(RotX(breathe-kCannonBack*kDeg*a.brace-kBlockLean*kDeg*a.kick),RotY(-hip*0.4f+chestYaw*0.6f));
     // the head: onto the aim's remainder, a glance at the weapon chosen (0 the shield's missiles: the left; 1 the
     // funnels: up; 2 the chest cannon: down)
@@ -605,7 +631,9 @@ inline void Torso(const PoseInput& in,float dt,Anim& a,Pose* p) {
     Follow(a.headPitch,a.headPitchV,pitch,10.0f,dt);
     p->rot[kHead]=Mul(RotX(-a.headPitch),RotY(a.headYaw));
     // the backpack's tanks flare up in flight and swing with a speed's change; the funnel packs open for a launch
-    const float flare=12.0f*in.air*kDeg+a.tank;
+    // Articulated rack stays behind the centre of mass through a slash.
+    p->rot[kBackpack]=Mul(RotY(-0.58f*chestYaw),RotX(-0.48f*leanF));
+    const float flare=-(5.0f*in.air+7.0f*a.boost)*kDeg-a.tank;
     p->rot[kTubeL]=RotX(-flare);p->rot[kTubeR]=RotX(-flare);
     const float open=(25.0f*a.pulse+(a.glance>0.0f && a.special==1 ? 12.0f*Smooth(a.glance/0.2f) : 0.0f))*kDeg;
     p->rot[kFunnelPackL]=Mul(RotX(-open+a.pack),RotZ(0.4f*open));
@@ -703,6 +731,9 @@ inline void Arms(const PoseInput& in,const Rig& rig,float dt,Anim& a,Pose* p) {
     left=Blend(left,ShieldGoal(cl,kShieldBoost),a.boost*(1.0f-a.guard));
     const float guard=std::fmax(a.guard,kMeleeGuard*a.melee);
     left=Blend(left,ShieldFront(cl,Dir(cl,kGuardFace),0.0f),guard);
+    // Counterweight: open the shield side as the weapon crosses the chest.
+    const float openArm=Clamp(a.twist/32,0,1)*a.melee*(1-a.guard);
+    left.wrist=left.wrist+Times(V3{1.45f,0.35f,-3.1f}*openArm,cl.rot);
     const V3 aim=AimDir(in,0.0f);
     left=Blend(left,ShieldRaise(cl,aim),a.present);
     left=Blend(left,ShieldGoal(cl,kShieldBrace),a.brace);
@@ -740,6 +771,25 @@ inline void Arms(const PoseInput& in,const Rig& rig,float dt,Anim& a,Pose* p) {
             right=drawU<r ? Blend(rifle,rack,Smooth(drawU/r)) : Blend(rack,grab,Smooth((drawU-r)/(1.0f-r)));
         } else {
             right=SwingAt(cr,in.combo,in.swing,drawU>=0.0f ? &grab : nullptr,drawEnd);
+            const M3 dip=RotX(0.57f*in.lean);
+            right.wrist=cr.at+Times(right.wrist-cr.at,dip);
+            right.hand=Mul(right.hand,dip);
+            // Guide the FK contact frame, not the damage radius. A low foe
+            // is reached by bending the knees, extending the arm and rolling
+            // the wrist. Neither the haft nor either arm segment stretches.
+            const V3 target=Of(in.cutTarget);
+            if(target.z>0.0f && VLen(target)<30) {
+                const float u=(in.swing-WindEnd(in.combo))/(StrikeEnd(in.combo)-WindEnd(in.combo));
+                const float blend=Smooth((u+0.25f)/0.71f)*Smooth((1.25f-u)/0.71f);
+                const V3 delta=target-cr.at,dir=VUnit(delta);
+                const float haft=VLen(Of(rig.joint[kAxeBlade])-Of(rig.joint[kAxe]));
+                const V3 local=Of(kFist)+V3{0,haft-kAxeGrip-1.1f,3.65f};
+                const float reach=Clamp(VLen(delta)-VLen(local),2.6f,6.8f);
+                right.wrist=VLerp(right.wrist,cr.at+dir*reach,blend);
+                float src[3],dst[3];Store(VUnit(Times(local,right.hand)),src);Store(dir,dst);
+                right.hand=RotLerp(right.hand,Mul(right.hand,Align(src,dst)),blend);
+            }
+            right.roll=Row(right.hand,1);
         }
     } else if(a.axeOut) {   // held ready, then put away: back on the shield, the rifle off the rack, up again
         hold={false,true};

@@ -71,6 +71,8 @@ void Pilot(Mech& m,unsigned char* v,float dt,Controls* c,ArmsInput* in) noexcept
     for(int i=0;i<e.n;++i)around+=e.d2[i]<=kFunnelRange*kFunnelRange;
     in->funnels=FunnelsReady(a) && around>=kFunnelEnemies && !a.funnelHeld;
     in->secondary=a.hasLock;
-    in->melee=dist<=kMeleeRange && a.swing<0.0f && !a.meleeHeld;
-    in->primary=onIt && dist<=kRifleRange && !in->melee;
+    const bool close=dist<=kMeleeRange && std::fabs(off)<0.55f;
+    const bool chain=a.swing>=0 && a.cutLanded && a.combo<2 && !a.queued && objref::Alive(a.axeTarget);
+    in->melee=close && !a.meleeHeld && (chain || (a.swing<0 && SeenFrom(muzzle,e.at[0])));
+    in->primary=onIt && dist<=kRifleRange && !in->melee && a.swing<0;
 }

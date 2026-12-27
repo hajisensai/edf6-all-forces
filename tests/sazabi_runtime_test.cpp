@@ -1,6 +1,8 @@
 // Exercise the production enemy visitor and pose consumers, without loading EDF.dll.
 #include "../src/sazabi.cpp"
 #include <cstdio>
+#include "../tools/sazabi_test_rig.h"
+#include "../src/melee_damage.h"
 #include "../src/edf_layout.h"
 #include "../src/config.h"
 #include "../src/plugin_log.h"
@@ -47,7 +49,8 @@ const Config& Cfg() noexcept { return config; }
 void Log(const char*,...) noexcept {}
 unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { return nullptr; }
 bool SeatPoint(const unsigned char*,unsigned,float*,float*) noexcept { return false; }
-float GroundClearance(const float*) noexcept { return kNoGround; }
+float testClearance=kNoGround;
+float GroundClearance(const float*) noexcept {return testClearance;}
 // Unused game entry points from the included runtime translation unit.
 ULONGLONG GameMs() noexcept { return testNow; }
 ULONGLONG GameFrame() noexcept { return 1; }
@@ -57,7 +60,20 @@ void FlareFlames(const unsigned char*,const float (*)[3],const float (*)[3],int,
 PluginBody BodyOf(const void*) noexcept { return PluginBody::sazabi; }
 bool Body506Ok() noexcept { return true; }
 bool BoardingRequest(unsigned char*) noexcept { return false; }
-int axeHits=0;
+int axeHits=0,sparks=0;
+float cutDamage=0;
+bool acceptCut=true;
+MeleeSurface testSurface{};
+MeleeSurface MeleeRay(const float*,const float*) noexcept {return testSurface;}
+std::uint32_t lastBody=0;
+bool MeleeContact(unsigned char*,ObjRef,const float*,const float*,std::uint32_t body,float damage) noexcept {
+    ++axeHits;lastBody=body;cutDamage=damage;return acceptCut;
+}
+int traces=0,flashes=0;
+void SazabiFlash(SzSfx,const float*) noexcept {++flashes;}
+void BladeTrace(const float*,const float*,bool) noexcept {++traces;}
+void SazabiExhaust(const float*,const float*,float,float) noexcept {}
+void MeleeSparks(const float*,const float*,bool) noexcept {++sparks;}
 bool DrillCharge(const unsigned char*,const float*,const float*,float) noexcept { ++axeHits;return true; }
 bool EmcRoundReady(EmcRound) noexcept { return false; }
 RoundObj EmcFire(EmcRound,const unsigned char*,const float*,const float*,float damage) noexcept {
@@ -71,6 +87,7 @@ bool HumanOnFoot(const unsigned char*) noexcept { return false; }
 float MapRay(const float* from,const float* end,float*) noexcept {
     std::memcpy(lastRayFrom,from,12);std::memcpy(lastRayEnd,end,12);return testMapHit;
 }
+float MapFixedRay(const float* from,const float* to,float* hit) noexcept {return MapRay(from,to,hit);}
 bool VisitEnemies(const unsigned char*,EnemyVisitor visitor,void* context) noexcept {
     ++enemyVisits;
     for(int i=0;i<visibleCount;++i)visitor(context,visibleObjects[i],visiblePositions[i]);
@@ -129,6 +146,49 @@ int main() {
     for(int i=0;i<enemies.n;++i){allReal=allReal && enemies.obj[i];if(i)sorted=sorted && enemies.d2[i-1]<=enemies.d2[i];}
     Check(sorted && allReal,"a full target list stays sorted and contains no phantom origin enemy");
 
+    {
+        auto* owner=objects[0];auto* victim=objects[1];
+        Put<std::int32_t>(owner,kTeam,2);Put<float>(victim,kHp,400);
+        const float point[3]={1,2,3},dir[3]={0,0,1};
+        const auto target=ObjRef::Of(victim);
+        const auto dispatch=[](void* object,std::uint32_t message,void* gdi) {
+            const auto* hit=At<const unsigned char*>(gdi,0x78);
+            Check(message==kMsgDamage && At<const void*>(gdi,0x10) && At<const void*>(gdi,0x18) &&
+                  At<int>(gdi,0x24)==2 && At<float>(gdi,0x58)==0 && At<unsigned short>(gdi,0x60)==0,
+                  "vehicle team and attacker, no splash or force");
+            Check(At<std::size_t>(gdi,0x88)==1 && At<unsigned>(hit,0x20)==42 && At<float>(hit,8)==3,
+                  "single hit record includes point and body");
+            auto* obj=static_cast<unsigned char*>(object);
+            Put<float>(obj,kHp,At<float>(obj,kHp)-At<float>(gdi,0x50));
+            return false;
+        };
+        Check(melee::Deal(dispatch,owner,target,point,dir,42,120) && At<float>(victim,kHp)==280,
+              "actual health change is authoritative");
+        Check(!melee::Deal([](void*,std::uint32_t,void*){return true;},owner,target,point,dir,42,120),
+              "accepted message with no damage is not a hit");
+        Check(!melee::Deal(dispatch,owner,target,point,dir,42,0) && At<float>(victim,kHp)==280,
+              "disabled axe never dispatches");
+    }
+
+    {
+        fl::Support floor{};
+        for(int i=0;i<20;++i)Check(floor.Resolve(5,-21,-15,0.016f,false)==5,"real fall remains airborne");
+        for(int i=0;i<10;++i)floor.Resolve(5,-21,0,0.016f,false);
+        Check(floor.Resolve(5,0,0,0.016f,false)==fl::kFloat,"wide chassis resting across crater stays planted");
+        Check(floor.Resolve(5,0,0,0.016f,true)==5,"jump releases ground support");
+        Check(floor.Resolve(fl::kNoGround,-21,0,0.2f,false)==fl::kNoGround,"no false support above a void");
+    }
+
+    {
+        float origin[3]={0,9,0},buried[3]={0,-2,22};
+        testSurface={objects[0],{0,3,20},88};
+        Check(!ExposedPart(origin,objects[1],buried) && buried[1]==-2,"a nearby body cannot impersonate the target");
+        testMapHit=5;
+        Check(!ExposedPart(origin,objects[0],buried) && buried[1]==-2,"a wall before the upper body still blocks");
+        testMapHit=-1;
+        Check(ExposedPart(origin,objects[0],buried) && buried[1]==3,"visible body recovers a buried registry point");
+        testSurface={};
+    }
     // Production Assist -> Aim, using the actual registry callback and camera rig.
     alignas(16) unsigned char assistVehicle[0x2100]{},assistSeat[kSeatStride]{};
     Put<void*>(assistVehicle,kSeats,assistSeat);
@@ -140,6 +200,27 @@ int main() {
         Check(ViewOf(m).back==0 && ViewOf(m).side==0,"tight wall retracts to pivot");
         testMapHit=-1;Boom(m,0.016f);
         Check(m.viewBack>0 && m.viewBack<5 && std::fabs(lastRayFrom[0]+m.viewSide)<0.001f,"ease at actual shoulder");
+        const float yaw=m.heading=0.8f,pitch=m.aimPitch=-0.1f;
+        for(int i=0;i<100;++i)Boom(m,0.016f);
+        const auto cruise=ViewOf(m);
+        m.arms.swing=0.45f;m.fl.vel[2]=60;
+        for(int i=0;i<100;++i)Boom(m,0.016f);
+        const auto cut=ViewOf(m);
+        Check(cut.yaw==yaw && cut.pitch==pitch && cut.back>cruise.back && cut.back<cruise.back+6,
+              "melee frames the whole body without overriding camera direction");
+        const float closeEnemy[3]={2,1,-2};
+        for(int i=0;i<90;++i)PullOnto(m,closeEnemy,kLockPull,kLockMostPull,1.0f/60);
+        Check(std::fabs(m.heading-yaw)<0.001f && m.aimPitch>=-0.211f,"contact lock cannot spin behind pilot or pitch under feet");
+        for(float angle:{-0.95f,-0.55f,-0.2f,0.0f,0.65f}) {
+            View camera=cut;camera.pitch=angle;
+            float eyePos[3],direction[3],focus[3];ViewRay(camera,m.root+12,eyePos,direction);
+            CameraLook(camera,eyePos,direction,focus);
+            Check(focus[1]>m.root[13]+10,"native focus stays above the floor through pitch range");
+        }
+        const float back=m.viewBack;
+        Boom(m,0);
+        Check(back==m.viewBack,"same frame does not double-step camera springs");
+        m=assisted;
         m.fl.air=true;m.fl.vel[2]=-40;Animate(m,0.1f,true);
         Check(m.pose.lean<0,"reverse flight leans back");
         m.fl.vel[2]=0;m.fl.vel[0]=40;Animate(m,0.1f,true);
@@ -151,12 +232,12 @@ int main() {
         ArmsInput axe{};axe.melee=true;
         Tomahawk(m,assistVehicle,axe,0.016f);
         Check(m.arms.axeTarget.obj==objects[0] && m.fl.vel[2]>0,"start lunge");
-        visiblePositions[1][2]=8;visiblePositions[0][2]=12;
+        visiblePositions[1][2]=28;visiblePositions[0][2]=12;
         axe.melee=false;
         m.rigOk=true;
         auto& edge=m.posed.modelPos[sazabi::kAxeBlade];
         edge[0]=-12;edge[1]=9;edge[2]=12;
-        for(int i=0;i<30 && !m.arms.struck;++i) {
+        for(int i=0;i<30 && !m.arms.contacted;++i) {
             Tomahawk(m,assistVehicle,axe,0.016f);
             if(m.arms.whooshed)edge[0]=12;
             SweepAxe(m,assistVehicle);
@@ -171,6 +252,150 @@ int main() {
         testMapHit=1;axe.melee=true;Tomahawk(m,assistVehicle,axe,0.016f);
         Check(!m.arms.axeTarget.obj,"wall blocks lunge");
         testMapHit=-1;
+    }
+    {
+        Mech m=assisted;m.rigOk=true;
+        visibleCount=1;visibleObjects[0]=objects[0];
+        auto& at=visiblePositions[0];at[0]=12;at[1]=25;at[2]=48;
+        ArmsInput in{};in.melee=true;m.fl.air=true;
+        Tomahawk(m,assistVehicle,in,0.016f);
+        Check(m.arms.lunging && m.heading>0 && m.heading<=0.057f && m.fl.vel[1]>0 && m.fl.vel[2]>90,
+              "boost approach turns gradually and climbs");
+        for(int i=0;i<43;++i)Tomahawk(m,assistVehicle,in,0.016f);
+        Check(m.arms.heavy && m.arms.combo==2 && m.arms.swing<sazabi::WindEnd(2),"hold draws then commits overhead");
+        ReleaseAxe(m.arms);
+        m=assisted;m.rigOk=true;
+        at[0]=0;at[1]=9;at[2]=66;
+        Tomahawk(m,assistVehicle,in,0.016f);
+        Check(!m.arms.axeTarget.obj && !m.arms.lunging,"outside 65m free swing");
+        visibleCount=3;
+        for(int i=0;i<3;++i) {
+            visibleObjects[i]=objects[i%2];
+            visiblePositions[i][0]=0;visiblePositions[i][1]=9;visiblePositions[i][2]=11;
+        }
+        auto& a=m.arms;
+        auto& edge=m.posed.modelPos[sazabi::kAxeBlade];
+        edge[0]=-14;edge[1]=9;edge[2]=11;
+        a.swing=0.50f;SweepAxe(m,assistVehicle);
+        const int before=axeHits,oldSparks=sparks;
+        edge[0]=14;a.swing=0.60f;
+        SweepAxe(m,assistVehicle);
+        Check(traces>0 && axeHits==before+2 && sparks==oldSparks+2 && a.hitStop==0.065f && !a.axeTarget.obj,
+              "free sweep hits two identities once despite repeated aim point, single stop");
+        in.melee=false;Tomahawk(m,assistVehicle,in,0.07f);
+        edge[0]=0;SweepAxe(m,assistVehicle);
+        Check(axeHits==before+2 && a.hitStop==0,"same swing cannot hit again");
+        in.dash=true;m.fl.boosting=true;m.fl.vel[0]=88;
+        Tomahawk(m,assistVehicle,in,0.016f);
+        Check(a.swing<0 && !a.queued && m.fl.vel[0]==88,"boost cancels without eating lateral burst");
+        visibleCount=1;
+        a.swing=0.35f;a.combo=2;a.heavy=true;a.struck=false;
+        acceptCut=false;SweepAxe(m,assistVehicle);
+        Check(axeHits==before+3 && a.hitStop==0 && sparks==oldSparks+2,"refused damage gives no impact");
+        acceptCut=true;ReleaseAxe(a);
+        a.heavy=true;SweepAxe(m,assistVehicle);
+        Check(a.hitStop==0.18f && cutDamage==config.sazabiAxeDamage*3,"charged damage and stop");
+        ReleaseAxe(a);
+        a.combo=1;a.swing=0.45f;a.struck=false;edge[0]=-13;SweepAxe(m,assistVehicle);
+        edge[0]=13;a.swing=0.58f;SweepAxe(m,assistVehicle);
+        Check(a.hitStop==0.085f && cutDamage==config.sazabiAxeDamage*1.2f,"last active segment on slow frame");
+        ReleaseAxe(a);
+        const int prior=axeHits;
+        a.struck=false;a.swing=0.40f;edge[0]=0;testMapHit=1;
+        visiblePositions[0][2]=16;SweepAxe(m,assistVehicle);
+        Check(axeHits==prior && a.hitStop==0,"wall blocks free contact");
+        testMapHit=-1;
+        m.net.remote=true;SweepAxe(m,assistVehicle);
+        Check(axeHits==prior,"replica cannot cut");
+        m.net.remote=false;ReleaseAxe(a);
+        visiblePositions[0][2]=80;
+        testSurface={objects[0],{0,9,22},42};
+        Check(TrackAxe(m,assistVehicle,true,0.016f) && a.axePoint[2]==22,"large body surface in range ahead of distant centre");
+        edge[2]=20;a.swing=0.37f;SweepAxe(m,assistVehicle);
+        edge[2]=24;a.swing=0.42f;SweepAxe(m,assistVehicle);
+        Check(axeHits==prior+1 && lastBody==42,"blade ray carries real part identity");
+        testSurface={};ReleaseAxe(a);
+    }
+    {
+        Mech m=assisted;m.rigOk=true;m.net.remote=true;
+        auto& a=m.arms;
+        auto& edge=m.posed.modelPos[sazabi::kAxeBlade];
+        const int before=axeHits,seen=enemyVisits,lines=traces;
+        CutPath path{};
+        a.swing=0.50f;edge[0]=-5;SampleCut(m,path);
+        a.swing=0.62f;edge[0]=5;SampleCut(m,path);
+        Check(traces==lines+1 && axeHits==before && seen==enemyVisits,"remote sweep draws without damage or scans");
+        edge[0]=8;SampleCut(m,path);
+        a.combo=1;a.swing=0.42f;edge[0]=-9;SampleCut(m,path);
+        Check(traces==lines+1,"frozen or changed cuts cannot bridge with a spurious trail");
+    }
+    {
+        Mech m=assisted;m.npc=true;m.rigOk=true;m.pose.aim=1;
+        std::memcpy(m.rig.joint,sazabi::kTestJoints,sizeof m.rig.joint);
+        visibleCount=1;visibleObjects[0]=objects[0];
+        visiblePositions[0][0]=0;visiblePositions[0][1]=9;visiblePositions[0][2]=11;
+        const int before=axeHits;
+        constexpr float dt=1.0f/60;
+        for(int i=0;i<60;++i)sazabi::Animate(m.pose,m.rig,26,dt,m.anim,&m.posed);
+        for(int i=0;i<210;++i) {
+            ArmsInput in{};Controls c{};
+            Pilot(m,assistVehicle,dt,&c,&in);
+            Tomahawk(m,assistVehicle,in,dt);
+            ArmsPose(m,dt);sazabi::Animate(m.pose,m.rig,26,dt,m.anim,&m.posed);
+            SweepAxe(m,assistVehicle);
+            if(m.arms.swing<0)break;
+        }
+        Check(axeHits==before+3 && m.arms.swing<0 && cutDamage==config.sazabiAxeDamage*2,
+              "NPC pilot chains on actual blade contacts");
+        testMapHit=1;ArmsInput in{};Controls c{};Pilot(m,assistVehicle,dt,&c,&in);
+        Check(!in.melee,"NPC does not initiate through cover");
+        testMapHit=-1;
+    }
+    // Run actual IK, blade transforms, timers and hit testing together.
+    for(float height:{3.0f,9.0f})for(int hz:{30,60,144}) {
+        Mech m=assisted;m.rigOk=true;
+        std::memcpy(m.rig.joint,sazabi::kTestJoints,sizeof m.rig.joint);
+        visibleCount=1;visibleObjects[0]=objects[0];
+        visiblePositions[0][0]=0;visiblePositions[0][1]=height;visiblePositions[0][2]=11;
+        const float dt=1.0f/hz;
+        ArmsInput in{};
+        m.pose.aim=1;
+        for(int i=0;i<hz;++i)sazabi::Animate(m.pose,m.rig,26,dt,m.anim,&m.posed);
+        const int prior=axeHits;
+        float gaps[3]={100,100,100};
+        for(int i=0;i<3*hz;++i) {
+            in.melee=i==0 || (m.arms.swing>0.20f && !m.arms.queued && m.arms.combo<2);
+            Tomahawk(m,assistVehicle,in,dt);
+            ArmsPose(m,dt);
+            sazabi::Animate(m.pose,m.rig,26,dt,m.anim,&m.posed);
+            SweepAxe(m,assistVehicle);
+            const auto& q=m.arms;
+            if(q.bladeReady && q.swing>=sazabi::WindEnd(q.combo) && q.swing<=sazabi::StrikeEnd(q.combo)) {
+                for(const auto& b:q.lastBlade)gaps[q.combo]=std::fmin(gaps[q.combo],sazabi::VLen(sazabi::Of(b)-sazabi::Of(visiblePositions[0])));
+            }
+        }
+        if(hz==60)std::printf("height %.1f nearest edge %.2f / %.2f / %.2f\n",height,gaps[0],gaps[1],gaps[2]);
+        Check(axeHits==prior+3 && m.arms.swing<0,"real rig reaches pinned target on all three cuts");
+        if(axeHits!=prior+3)std::printf("rig %d Hz: %d hits\n",hz,axeHits-prior);
+    }
+    {
+        Mech m=assisted;m.rigOk=true;m.pose.aim=1;
+        std::memcpy(m.rig.joint,sazabi::kTestJoints,sizeof m.rig.joint);
+        visibleCount=1;visibleObjects[0]=objects[0];
+        visiblePositions[0][0]=0;visiblePositions[0][1]=3;visiblePositions[0][2]=11;
+        const int prior=axeHits;
+        ArmsInput in{};in.melee=true;
+        for(int i=0;i<150;++i) {
+            Tomahawk(m,assistVehicle,in,1.0f/60);
+            ArmsPose(m,1.0f/60);
+            sazabi::Animate(m.pose,m.rig,26,1.0f/60,m.anim,&m.posed);
+            SweepAxe(m,assistVehicle);
+            if(i==32)Check(axeHits==prior && m.arms.chargingAxe,"no hit during charge hold");
+        }
+        Check(axeHits==prior+1 && cutDamage==config.sazabiAxeDamage*3 && m.arms.swing<0,
+              "real rig held input delivers a single charged cut");
+        Check(At<LONG>(targetControls[0],0xC)==1 && At<LONG>(targetControls[1],0xC)==1,
+              "all pinned and contacted weak holds released");
     }
     config.sazabiAimAssist=true;config.sazabiAssistPull=0;
     float eye[3],dir[3];ViewRay(ViewOf(assisted),assisted.root+12,eye,dir);
@@ -404,7 +629,10 @@ int main() {
         visiblePositions[i][1]=13.0f;
     }
     FlyFunnels(a,vehicle,false,1.0f/60.0f);
-    Check(a.arms.funnelSlot[1]==&objects[1],"B initially occupies target slot 1");
+    Check(!a.arms.funnelSlot[1],"docked funnels hold no targets");
+    a.arms.funnels[0].phase=FunnelPhase::launching;a.arms.funnels[0].wait=1;
+    FlyFunnels(a,vehicle,false,1.0f/60.0f);
+    Check(a.arms.funnelSlot[1].obj==&objects[1],"B initially occupies target slot 1");
     auto& onB=a.arms.funnels[0];
     onB.phase=FunnelPhase::station;onB.target=1;onB.wait=1.0f;
     std::memcpy(onB.at,visiblePositions[1],12);
@@ -415,9 +643,25 @@ int main() {
     for(int i=0;i<3;++i){visibleObjects[i]=visibleObjects[i+1];std::memcpy(visiblePositions[i],visiblePositions[i+1],12);}
     visibleCount=3;
     FlyFunnels(a,vehicle,false,1.0f/60.0f);
-    Check(a.arms.funnelSlot[0]==&objects[1] && onB.target==0,"B's funnel follows B to its compacted slot");
+    Check(a.arms.funnelSlot[0].obj==&objects[1] && onB.target==0,"B's funnel follows B to its compacted slot");
     Check(onB.phase==FunnelPhase::station && Near(onB.at,bPosition),"B's funnel stays on station without teleporting to C");
     Check(onA.phase==FunnelPhase::transit,"the lost A target is reacquired through a flight path");
+    const int calls=emcCalls;
+    testClearance=-4;testMapHit=1;onB.wait=0;
+    FlyFunnels(a,vehicle,false,1.0f/60.0f);
+    Check(onB.at[1]>=bPosition[1]+7 && emcCalls==calls,"funnel clears terrain and does not fire through cover");
+    testClearance=kNoGround;testMapHit=-1;
+    Check(onB.phase==FunnelPhase::transit && onB.target!=0 && onB.shots==0,
+          "blocked shot retains ammo and begins a new attack pass");
+    onB.phase=FunnelPhase::station;onB.wait=1;onB.target=0;
+    Put<void*>(objects[1],kSelfCtrl,targetControls[6]);
+    FlyFunnels(a,vehicle,false,1.0f/60.0f);
+    Check(onB.phase==FunnelPhase::transit && At<LONG>(targetControls[1],0xC)==1,
+          "replacement at B's address cannot inherit its station");
+    a.arms.missileAsk.Step(true,0.01f);a.arms.rifleAsk.Step(true,0.01f);a.arms.guard=1;a.arms.meleeHeld=true;
+    DropArms(a);
+    Check(!a.arms.missileAsk.On() && !a.arms.rifleAsk.On() && !a.arms.meleeHeld && !a.arms.guard &&
+          !a.arms.funnelSlot[0] && At<LONG>(targetControls[6],0xC)==1,"unboarding releases targets and buffered actions");
     std::printf("Sazabi runtime: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

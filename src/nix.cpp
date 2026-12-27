@@ -29,6 +29,7 @@
 #include "hud.h"
 #include "turretcam_api.h"
 #include "nix.h"
+#include "close_combat.h"
 #include "npcai.h"
 #include "support_call.h"
 #include "transport.h"
@@ -213,6 +214,7 @@ void __fastcall UpdateHook(void* v,std::uintptr_t a2,void* a3,void* a4) {
 }  // namespace
 
 bool InstallNix() noexcept {
+    closecombat::InstallWalkerCues();
     __try {
         for(const auto& s:kSigs)
             if(!Matches(s.rva,s.bytes,s.size)){Log("NIX code at %#x not as expected: the Nix's torso stays stock",s.rva);return false;}

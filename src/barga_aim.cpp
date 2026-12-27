@@ -322,6 +322,22 @@ void HullLocal(const float* rows,const float* p,float* out) noexcept {
 }
 }  // namespace
 
+// The same validated attack table drives the assist even with markers hidden.
+const bargaaim::Attack* BargaActiveAttack(const unsigned char* v) noexcept {
+    const int index=At<int>(v,kCurrent);
+    if(index<0)return nullptr;
+    int count=0;
+    const int variant=ReadVariant(v,&count);
+    if(variant<0 || index>=bargaaim::kVariants[variant].count)return nullptr;
+    const auto& a=bargaaim::kVariants[variant].attacks[index];
+    return a.limb>=0 && a.radius>0 ? &a : nullptr;
+}
+bool BargaLimbLive(const unsigned char* v,int limb) noexcept {
+    bargaaim::Readout r{};
+    ReadSpheres(v,r,nullptr);
+    for(int i=0;i<r.spheres;++i)if(r.sphere[i].limb==limb)return true;
+    return false;
+}
 void BargaAimFrame(unsigned char* v) noexcept {
     const auto clear=[&] {
         if(latestVehicle==v){latest=bargaaim::Readout{};latestStep=0;latestVehicle=nullptr;latestCannon=nullptr;}

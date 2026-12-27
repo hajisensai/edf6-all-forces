@@ -12,17 +12,10 @@
 // when the camera is fetched the engine has turned the vehicle's matrix (and its position field) into the model's
 // origin (y 1.2: the box's centre less heli_rigid_body[0], as the frames log found `mdl`). A camera
 // placed off the field in the hook with an offset measured on the game thread sat 12.8 m too low.
-// The rig (tools: camview/rig.png in the preview folder, 2026-10-07): its pivot kViewUp m over the soles (mid-height),
-// the eye kViewBack m behind it along the aim, kViewSide m to the right and kViewRise m up: the whole 25.6 m mech in view
-// left of the centre, level, 20 deg up and 20 deg down.
-// The boom (Boom, the game thread, each frame: the map's rays): from the pivot out to the side, then back along the aim
-// to the eye; a hill, a building or the ground in the way shortens it to kViewMargin short of what it meets (at once),
-// a clear way lets it out again at kViewOut a second; the eye never under kViewFloor m over the ground under the eye
-// itself. (The user, 2026-10-09: 「视角有可能会进到地底」: it only kept clear of the ground under the mech, so a slope behind
-// it, a building, or the aim pitched up (the eye swung 20 m under the soles) put the camera in the ground.)
-
-constexpr float kViewUp=14.8f,kViewBack=45.0f,kViewSide=11.0f,kViewRise=1.0f,kViewFloor=3.0f;
-constexpr float kViewMargin=2.0f,kViewOut=3.0f;
+// Shoulder rig. Height is measured from the soles, not the physics centre.
+// Length and shoulder separation ease separately from obstruction recovery.
+constexpr float kViewUp=13.3f,kViewBack=54.0f,kViewSide=8.1f,kViewFloor=3.0f;
+constexpr float kViewMargin=1.6f,kViewOut=4.2f;
 constexpr ULONGLONG kViewFresh=250;   // ms: a published view older than this is no longer the Sazabi's (the stock camera)
 constexpr ULONGLONG kCentredMs=200;   // ms: the hook placed the camera this recently: the HUD's reticle is the centre
 
@@ -34,7 +27,7 @@ struct View {
     bool cockpit=false;
     float eyeOffset[3]{};        // raw cockpit eye minus the game-thread root origin, in world axes
     float yaw=0.0f,pitch=0.0f;   // the mech's heading, the aim's pitch (rad; forward = (sin yaw, 0, cos yaw))
-    float side=kViewSide,back=kViewBack;   // the boom as the map leaves it (Boom)
+    float rise=kViewUp,side=kViewSide,back=kViewBack;   // the boom as the map leaves it (Boom)
     float floor=-1e9f;           // the lowest the eye may be (world y: kViewFloor over the ground under the eye)
     ULONGLONG ms=0;
 };
@@ -100,34 +93,64 @@ void ViewRay(const View& w,const float* origin,float* eye,float* dir) noexcept {
         return;
     }
     const float right[3]={-std::cos(w.yaw),0.0f,std::sin(w.yaw)};
-    for(int k=0;k<3;++k)eye[k]=origin[k]+(k==1 ? kViewUp+kViewRise : 0.0f)-dir[k]*w.back+right[k]*w.side;
+    for(int k=0;k<3;++k)eye[k]=origin[k]+(k==1 ? w.rise : 0.0f)-dir[k]*w.back+right[k]*w.side;
     eye[1]=std::fmax(eye[1],w.floor);
 }
 
-// The boom for this frame (the game thread: the map's rays are its own), kept in the mech for ViewOf.
+// The stock collision solver works from look back towards eye. A point
+// 100 m down the shot ray can lie under the floor and push the eye underground.
+// Keep it on the same ray at the shoulder, even during a steep dive.
+void CameraLook(const View& w,const float* eye,const float* dir,float* look) noexcept {
+    const float length=w.cockpit ? 2.0f : std::fmax(0.25f,w.back);
+    for(int k=0;k<3;++k)look[k]=eye[k]+dir[k]*length;
+}
+
+// Evaluate on the game thread. A second evaluation with dt=0 only retracts
+// after a steering correction, never advancing the camera twice in one tick.
 void Boom(Mech& m,float dt) noexcept {
     if(!m.rootOk)return;
-    if(m.viewBack<0.0f){m.viewBack=kViewBack;m.viewSide=kViewSide;}
     const float* o=m.root+12;
-    const float cp=std::cos(m.aimPitch);
-    const float dir[3]={std::sin(m.heading)*cp,std::sin(m.aimPitch),std::cos(m.heading)*cp};
-    const float right[3]={-std::cos(m.heading),0.0f,std::sin(m.heading)};
-    const float pivot[3]={o[0],o[1]+kViewUp+kViewRise,o[2]};
-    float hit[3],to[3];
-    for(int k=0;k<3;++k)to[k]=pivot[k]+right[k]*kViewSide;
-    float d=MapRay(pivot,to,hit);
-    const float side=d>=0.0f ? std::fmax(0.0f,d-kViewMargin) : kViewSide;
-    m.viewSide=side<m.viewSide ? side : m.viewSide+(side-m.viewSide)*std::fmin(1.0f,kViewOut*dt);
-    float from[3];
-    for(int k=0;k<3;++k){from[k]=pivot[k]+right[k]*m.viewSide;to[k]=from[k]-dir[k]*kViewBack;}
-    d=MapRay(from,to,hit);
-    const float back=d>=0.0f ? std::fmax(0.0f,d-kViewMargin) : kViewBack;
-    // in at once (never through the wall), out again eased (no pumping on rough ground)
-    m.viewBack=back<m.viewBack ? back : m.viewBack+(back-m.viewBack)*std::fmin(1.0f,kViewOut*dt);
-    float eye[3];
-    for(int k=0;k<3;++k)eye[k]=pivot[k]+right[k]*m.viewSide-dir[k]*m.viewBack;
-    const float clear=GroundClearance(eye);   // under the ground it is negative: the surface over it
-    m.viewFloor=clear!=kNoGround ? eye[1]-clear+kViewFloor : o[1]-(m.fl.air && m.feetClear!=kNoGround ? m.feetClear : 0.0f)+kViewFloor;
+    const float yaw=m.heading-m.steeringLag,pitch=m.aimPitch,cp=std::cos(pitch);
+    const float dir[3]={std::sin(yaw)*cp,std::sin(pitch),std::cos(yaw)*cp};
+    const float right[3]={-std::cos(yaw),0,std::sin(yaw)};
+    if(m.boomLength<=0 || m.viewBack<0) {
+        m.viewBack=m.boomLength=kViewBack;m.viewSide=m.shoulder=kViewSide;
+        m.pivotY=o[1];m.verticalLag=0;
+    }
+    const float travel=Clamp(std::hypot(m.fl.vel[0],m.fl.vel[2])/60.0f,0,1);
+    const bool close=m.arms.swing>=0 || (m.anim.axeOut && m.anim.held<0.38f);
+    if(dt>0) {
+        const float desired=kViewBack+(close ? 4.0f : 6.5f*travel)+(m.fl.air ? 2.0f : 0);
+        sazabi::Follow(m.boomLength,m.boomVelocity,desired,6.5f,dt);
+        sazabi::Follow(m.shoulder,m.shoulderVelocity,close ? 12.6f : kViewSide,7.0f,dt);
+        if(std::fabs(o[1]-m.pivotY)>9){m.pivotY=o[1];m.verticalLag=0;}
+        sazabi::Follow(m.pivotY,m.verticalLag,o[1],m.fl.air ? 16.0f : 10.0f,dt);
+    }
+    const float rise=kViewUp+Clamp(m.pivotY-o[1],-1.6f,1.6f);
+    const float pivot[3]={o[0],o[1]+rise,o[2]};
+    float hit[3],to[3],from[3];
+    const float recover=1-std::exp(-kViewOut*dt);
+    auto limit=[&](float current,float desired,float wall){
+        const float room=wall>=0 ? std::fmax(0.0f,wall-kViewMargin) : desired;
+        const float maxDist=std::fmin(room,desired);
+        return current>=maxDist ? maxDist : current+(maxDist-current)*recover;
+    };
+    for(int k=0;k<3;++k)to[k]=pivot[k]+right[k]*m.shoulder;
+    m.viewSide=limit(m.viewSide,m.shoulder,MapRay(pivot,to,hit));
+    // Probe the centre and the two sides of the camera's near plane.
+    float wall=-1;
+    for(float offset:{-0.7f,0.7f,0.0f}) {
+        for(int k=0;k<3;++k) {
+            from[k]=pivot[k]+right[k]*(m.viewSide+offset);
+            to[k]=from[k]-dir[k]*m.boomLength;
+        }
+        const float d=MapRay(from,to,hit);
+        if(d>=0 && (wall<0 || d<wall))wall=d;
+    }
+    m.viewBack=limit(m.viewBack,m.boomLength,wall);
+    for(int k=0;k<3;++k)to[k]=from[k]-dir[k]*m.viewBack;
+    const float ground=GroundClearance(to);
+    m.viewFloor=(ground==kNoGround ? o[1]-(m.fl.air && m.feetClear!=kNoGround ? m.feetClear : 0) : to[1]-ground)+kViewFloor;
 }
 
 // The view of `m` now: its authoritative heading/pitch and either the raw cockpit eye or the third-person boom.
@@ -145,6 +168,8 @@ View ViewOf(const Mech& m) noexcept {
             return w;
         }
     }
+    w.yaw=m.heading-m.steeringLag;
+    if(m.boomLength>0)w.rise=kViewUp+Clamp(m.pivotY-m.root[13],-1.6f,1.6f);
     if(m.viewBack>=0.0f){w.back=m.viewBack;w.side=m.viewSide;w.floor=m.viewFloor;}
     else w.floor=m.root[13]-(m.fl.air && m.feetClear!=kNoGround ? m.feetClear : 0.0f)+kViewFloor;
     return w;
@@ -154,6 +179,11 @@ void PublishView(const Mech& m,unsigned char* v) noexcept {
     const int slot=ViewSlot(m);
     if(slot<0 || SeatCount(v)==0)return;
     View w=ViewOf(m);
+    // A small compression along the same ray preserves the horizon and reticle.
+    if(!w.cockpit && m.arms.hitStop>0) {
+        const int kind=m.arms.heavy ? 3 : m.arms.combo;
+        w.back*=1-0.014f*sazabi::Smooth(m.arms.hitStop/kCutPause[kind]);
+    }
     w.vehicle=v;w.seat=SeatAt(v,0);w.ms=GameMs();w.vehicleRef=m.ref;
     w.riderRef=ObjRef::Of(At<const void*>(w.seat,kSeatRider));
     AcquireSRWLockExclusive(&viewLock);
@@ -185,7 +215,7 @@ constexpr float kAssistKeep=1.6f;     // the held enemy kept this many times the
 constexpr float kAssistMostPull=1.5f; // rad/s: the soft pull's fastest
 constexpr int kAssistRays=4;
 constexpr float kLockCone=25.0f*sazabi::kDeg,kLockLetGo=1.25f,kLockHiddenSec=1.5f;
-constexpr float kLockPull=10.0f,kLockMostPull=3.0f;   // 1/s, rad/s: the lock's pull
+constexpr float kLockPull=6.0f,kLockMostPull=1.5f;   // 1/s, rad/s: the lock's pull
 constexpr float kFlick=12.0f*sazabi::kDeg,kFlickFade=4.0f,kFlickCool=0.35f;
 constexpr float kSwitchMost=80.0f*sazabi::kDeg;      // the next enemy within this of the view's heading
 struct AssistSeen : sazabi::assist::Candidates<kMostTargets> {
@@ -222,7 +252,7 @@ int PickSeen(AssistSeen& s,float cone,float keep,const void* held) noexcept {
     for(int tries=0;tries<kAssistRays && s.n>0;++tries) {
         const int i=sazabi::assist::Pick(s.eye,s.dir,s.pts,s.n,cone,keep,s.range,held);
         if(i<0)return -1;
-        if(SeenFrom(s.eye,s.pts[i].at))return i;
+        if(SeenFrom(s.eye,s.pts[i].at) || ExposedPart(s.eye,s.pts[i].obj,s.pts[i].at))return i;
         s.pts[i]=s.pts[--s.n];
     }
     return -1;
@@ -231,12 +261,26 @@ int PickSeen(AssistSeen& s,float cone,float keep,const void* held) noexcept {
 void PullOnto(Mech& m,const float* at,float gain,float most,float dt) noexcept {
     namespace as=sazabi::assist;
     const View base=ViewOf(m);
-    float wantYaw,wantPitch;
-    as::Solve(at,m.heading,m.aimPitch,[&](float yaw,float pitch,float* eye) noexcept {
-        View w=base;w.yaw=yaw;w.pitch=pitch;
-        float dir[3];
-        ViewRay(w,m.root+12,eye,dir);
-    },&wantYaw,&wantPitch);
+    const float dx=at[0]-m.root[12],dz=at[2]-m.root[14],flat=std::hypot(dx,dz);
+    float wantYaw=m.heading,wantPitch=m.aimPitch;
+    if(!base.cockpit && flat<48.0f) {
+        // A point nearer than the shoulder offset cannot be centred by
+        // orbiting. Track with the weapon; frame it beneath the horizon.
+        const float bearing=std::atan2(dx,dz);
+        const float offset=std::asin(Clamp(base.side/std::fmax(flat,1.0f),0,0.8f));
+        const float weight=sazabi::Smooth((flat-5.0f)/13.0f);
+        const float parallax=sazabi::Smooth((flat-18.0f)/30.0f);
+        wantYaw=m.heading+weight*as::WrapPi(bearing+offset*parallax-m.heading);
+        const float targetY=at[1]-m.root[13]-base.rise;
+        const float angle=std::atan2(targetY,std::sqrt(std::fmax(1.0f,flat*flat-base.side*base.side)));
+        wantPitch=Clamp(angle,-0.21f,0.23f)*(1-parallax)+angle*parallax;
+        most*=0.55f+0.45f*parallax;
+    } else {
+        as::Solve(at,m.heading,m.aimPitch,[&](float yaw,float pitch,float* eye) noexcept {
+            View w=base;w.yaw=yaw;w.pitch=pitch;
+            float dir[3];ViewRay(w,m.root+12,eye,dir);
+        },&wantYaw,&wantPitch);
+    }
     m.heading=as::WrapPi(m.heading+as::Pull(m.heading,wantYaw,gain,most,dt));
     m.aimPitch=Clamp(m.aimPitch+as::Pull(m.aimPitch,Clamp(wantPitch,-kAimMost,kAimMost),gain,most,dt),-kAimMost,kAimMost);
 }
@@ -305,13 +349,13 @@ void Assist(Mech& m,unsigned char* v,float dt) noexcept {
         Gather(m,v,-1.0f,range*kLockLetGo,&s,a.lockOnTarget.obj,sazabi::kPi);
         const int i=sazabi::assist::Pick(s.eye,s.dir,s.pts,s.n,-1.0f,sazabi::kPi,s.range,a.lockOnTarget.obj);   // its points alone
         if(i<0){LetGo(a,v,"its enemy is gone or out of range");return;}
-        a.lockHidden=SeenFrom(s.eye,s.pts[i].at) ? 0.0f : a.lockHidden+dt;
+        a.lockHidden=(SeenFrom(s.eye,s.pts[i].at) || ExposedPart(s.eye,s.pts[i].obj,s.pts[i].at)) ? 0.0f : a.lockHidden+dt;
         if(a.lockHidden>kLockHiddenSec){LetGo(a,v,"out of sight");return;}
         a.hasAssist=true;a.assistObj=a.lockOnTarget.obj;std::memcpy(a.assist,s.pts[i].at,12);
-        PullOnto(m,a.assist,kLockPull,kLockMostPull,dt);
+        if(a.swing<0 && std::fabs(m.steeringLag)<0.01f)PullOnto(m,a.assist,kLockPull,kLockMostPull,dt);
         return;
     }
-    if(!Cfg().sazabiAimAssist || a.swing>=0.0f)return;
+    if(!Cfg().sazabiAimAssist || a.swing>=0.0f || std::fabs(m.steeringLag)>0.01f)return;
     const float cone=Cfg().sazabiAssistCone*sazabi::kDeg;
     Gather(m,v,cone,range,&s,held,cone*kAssistKeep);
     const int i=PickSeen(s,cone,cone*kAssistKeep,held);

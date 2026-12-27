@@ -718,7 +718,19 @@ void SazabiFlight(void* drawer,void* ctx,Text* text,float width,float height,flo
         HeadingTape(drawer,ctx,region.text,width,height,z,y,lines,at);
     }
     const wchar_t* mode=c.overheat ? Tr(Tx::overheat) : c.guard ? Tr(Tx::sazabiGuard) : c.air ? Tr(Tx::sazabiAir) : L"";
-    Boxes(drawer,ctx,region.text,width,height,z,c.speed,mode,c.overheat ? kRed : kCyan,c.altitude,true,c.climb,lines,at,false);
+    if(c.firstPerson) {
+        Boxes(drawer,ctx,region.text,width,height,z,c.speed,mode,c.overheat ? kRed : kCyan,c.altitude,true,c.climb,lines,at,false);
+        return;
+    }
+    // Keep the space between the shield and the target clear for the swing.
+    const float x=width-102*z,y=height*0.69f;
+    const float* ink=c.overheat ? kRed : c.boosting ? kCyan : kWhite;
+    Rect(drawer,ctx,x-80*z,y-25*z,x+80*z,y+50*z,kPanel);
+    Rect(drawer,ctx,x-80*z,y-25*z,x-77*z,y+50*z,ink);
+    Label(region.text,lines,at,x,y-6*z,1,kLineScale,ink,L"%d km/h",static_cast<int>(std::lround(c.speed*3.6f)));
+    Label(region.text,lines,at,x,y+17*z,1,kLineScale*0.78f,kWhite,L"%d m  %+d m/s",
+          static_cast<int>(std::lround(c.altitude)),static_cast<int>(std::lround(c.climb)));
+    if(mode[0])Label(region.text,lines,at,x,y+37*z,1,kLineScale*0.75f,ink,L"%ls",mode);
 }
 
 void SazabiDock(void* drawer,void* ctx,Text* text,float width,float height,float s,const SazabiCue& c,Line* lines,int* at) noexcept {
@@ -760,7 +772,10 @@ void SazabiDock(void* drawer,void* ctx,Text* text,float width,float height,float
         wchar_t key[32]{},hint[96]{};
         SazabiBinding(c.keys,vk[i],button[i],L"",key,32);
         _snwprintf_s(hint,96,_TRUNCATE,Tr(label[i]),key);
-        if(i==0 && c.swinging)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d/3",Tr(Tx::sazabiTomahawk),c.comboStep);
+        if(i==0 && c.swinging) {
+            if(c.axeCharge>0)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d%%",Tr(Tx::sazabiTomahawk),static_cast<int>(Unit(c.axeCharge)*100));
+            else _snwprintf_s(hint,96,_TRUNCATE,L"%ls %d/3",Tr(Tx::sazabiTomahawk),c.comboStep);
+        }
         if(i==2 && !c.unlimited)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d%%",Tr(Tx::sazabiThruster),static_cast<int>(Unit(c.thruster)*100));
         Label(region.text,lines,at,width*0.5f+(i-1)*step,dock.footer+10*z,1,kLineScale*0.74f,ink[i],L"%ls",hint);
     }
@@ -771,7 +786,7 @@ void SazabiHud(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     float x,y;
     if(c.hasLock)LockAt(drawer,ctx,vp,width,height,s,c.missileLock>=1.0f ? 2 : 1,c.lock,Unit(c.missileLock),&x,&y);
     SazabiAssistMark(drawer,ctx,vp,width,height,s,c);
-    if(!c.axeFocus) {
+    if(!c.axeFocus && !c.swinging) {
         SazabiReticle(drawer,ctx,vp,width,height,s,c);
         SazabiRange(text,vp,width,height,s,c,lines,at);
     }

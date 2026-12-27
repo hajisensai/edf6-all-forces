@@ -15,6 +15,7 @@ struct SazabiCue {
     bool firstPerson;
     float heading;
     int comboStep;
+    float axeCharge; // held wind-up, 1 for the charged overhead
     bool unlimited,axeFocus,impact;
     float thruster;          // 0..1 the thrusters' charge
     float rifleReady;        // 0..1 to the beam rifle's next shot (1 ready)

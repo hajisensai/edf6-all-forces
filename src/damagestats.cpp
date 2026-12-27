@@ -14,6 +14,7 @@
 //    attack): the attacker itself names the source (an enemy's kind is its weapon).
 // 0x54A586 itself is left alone: subcarrier.cpp checks that its call still reaches 0x547C30 (DamageCallReaches).
 #include "edf_layout.h"
+#include "close_combat.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_work_probe.h"
@@ -504,6 +505,12 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
             const Tag* const source=HitTag(a,tag);
             if(bookHit)Record(obj,gdi,b,a,change,source);
             if(credit)NoteKill(obj,a,source);
+        }
+        if(!b.dead && change>0 && a.attacker) {
+            // Ram charges are area damage and must not freeze the opposite fist.
+            if(a.attacker==closecombat::fists.source.load() && Readable(gdi,0x5C) && At<float>(gdi,0x58)<=0.0f)
+                closecombat::fists.Hit(a.attacker,obj);
+            closecombat::runes.Hit(a.attacker,obj);
         }
         NoteWasted(obj,a,b);
         if(Cfg().enabled)NoteTactical(obj,a,b);

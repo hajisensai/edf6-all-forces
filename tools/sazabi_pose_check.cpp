@@ -12,6 +12,7 @@
 // Built on request only: cmake --build build --target sazabi_pose_check && build\sazabi_pose_check.exe
 #define _CRT_SECURE_NO_WARNINGS
 #include "../src/sazabi_anim.h"
+#include "sazabi_test_rig.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -19,22 +20,6 @@
 
 namespace {
 using namespace sazabi;
-// The model folder's joints when this was written (pylib/sazabi_model.py skeleton(), sz_ bones in kBones order).
-constexpr float kBuiltIn[kBoneCount][3]={
-    {0.000f,0.000f,0.000f},{0.000f,12.920f,-0.430f},{0.000f,14.638f,-0.430f},{0.000f,16.571f,-0.430f},
-    {0.000f,20.436f,0.644f},{0.000f,16.900f,3.300f},{0.000f,19.363f,-2.148f},
-    {2.362f,22.369f,-3.221f},{2.948f,24.892f,-4.975f},{2.539f,24.152f,-4.059f},{2.134f,23.419f,-3.151f},
-    {2.577f,19.363f,-3.007f},
-    {-2.362f,22.369f,-3.221f},{-4.319f,24.681f,-4.185f},{-3.681f,23.971f,-3.383f},{-3.049f,23.269f,-2.588f},
-    {-2.577f,19.363f,-3.007f},
-    {3.651f,20.651f,-0.430f},{3.651f,20.436f,-0.430f},{4.725f,18.289f,0.000f},{6.443f,16.785f,2.148f},
-    {5.584f,17.537f,1.074f},{6.248f,19.885f,-2.280f},
-    {-3.651f,20.651f,-0.430f},{-3.651f,20.436f,-0.430f},{-4.617f,18.718f,0.430f},{-6.228f,14.638f,1.718f},
-    {-6.228f,14.638f,1.718f},{-6.228f,14.888f,12.318f},
-    {2.577f,12.061f,-0.430f},{5.584f,9.913f,0.859f},{7.087f,4.329f,-1.289f},
-    {-2.577f,12.061f,-0.430f},{-5.584f,9.913f,0.859f},{-7.087f,4.329f,-1.289f},
-    {7.897f,16.350f,2.770f},{4.609f,19.228f,-1.341f},
-};
 constexpr float kAnkleMiss=0.15f;   // m: the IK's miss at most
 constexpr float kSink=1.5f;   // m: a sole this far under the floor at most (the gait's bob and the crouch's drop)
 constexpr int kFrames=24;
@@ -234,7 +219,7 @@ bool LoadJoints(const char* path,Rig* rig) {
 
 int main(int argc,char** argv) {
     Rig rig{};
-    std::memcpy(rig.joint,kBuiltIn,sizeof rig.joint);
+    std::memcpy(rig.joint,kTestJoints,sizeof rig.joint);
     const char* dump=nullptr;
     for(int a=1;a+1<argc;++a) {
         if(std::strcmp(argv[a],"--joints")==0 && !LoadJoints(argv[a+1],&rig)){std::printf("cannot read every joint from %s\n",argv[a+1]);return 2;}

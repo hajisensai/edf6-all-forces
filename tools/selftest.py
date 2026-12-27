@@ -1997,14 +1997,14 @@ def dreadnought_agrees() -> None:
 
 @test
 def sazabi_rifle_files() -> None:
-    """The model folder's rifle (tools/prep_sazabi_rifle.py, pylib/sazabi_arms.py): neither file -> the rifle of boxes and
+    """The model folder's rifle (tools/prep_sazabi_rifle.py, pylib/sazabi_arms.py): neither file -> the scattergun and
     RIFLE_MUZZLE; both -> the OBJ on the right hand and sz_muzzle from the JSON; one without the other -> an error."""
     import sazabi_arms
     at = {'sz_hand_r': (1.0, 2.0, 3.0), 'sz_forearm_l': (4.0, 15.0, 0.0), 'sz_hand_l': (4.0, 11.0, 2.0)}
     d = tempfile.mkdtemp(prefix='edf6vc-selftest-')
     try:
         assert sazabi_arms.rifle_files(d) is None and sazabi_arms.muzzle(None) == sazabi_arms.RIFLE_MUZZLE
-        assert sazabi_arms.joints(at, d)['sz_muzzle'] == (1.0, 2.25, 13.6)
+        assert all(abs(a-b) < 1e-6 for a,b in zip(sazabi_arms.joints(at, d)['sz_muzzle'], (0.74, 2.47, 10.16)))
         with open(os.path.join(d, sazabi_arms.RIFLE_FILE), 'w', encoding='utf-8') as h:
             h.write('\n'.join(['o sz_rifle', 'usemtl 07___Default', 'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'vn 0 0 1',
                                'f 1//1 2//1 3//1']) + '\n')

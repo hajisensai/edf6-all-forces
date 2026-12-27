@@ -374,6 +374,12 @@
     bool damageNumberAllies=true;   // ini DamageNumberAllies
     int damageNumberAllyColor=0xFFFFFF; // ...an ally's normal hit (0xFFFFFF: the stock white)
     bool nixTorsoTwist=true;        // the Nix's torso keeps its world yaw while A/D turn the legs; only the mouse turns it (nix.cpp)
+    bool bargaMeleeAssist=true;
+    bool nixMelee=true;
+    int nixMeleeKey=0x56;
+    int nixMeleeButton=4;
+    float nixMeleeDamage=1600.0f;
+    bool runeMeleeAssist=true;
     bool stockStores=true;          // the stock vehicles' requests carry the stores they should (the installer,
                                     // tools/make_stock_stores.py) and the switch goes round them (payload.cpp)
     bool allClassesRide=true;       // every class may take every seat a class may take (allclass.cpp: each seat's class
@@ -1063,6 +1069,12 @@
     n.damageNumberAllies=ReadBool(L"DamageNumberAllies",n.damageNumberAllies);
     n.damageNumberAllyColor=ReadInt(L"DamageNumberAllyColor",static_cast<DWORD>(n.damageNumberAllyColor));
     n.nixTorsoTwist=ReadBool(L"NixTorsoTwist",n.nixTorsoTwist);
+    n.bargaMeleeAssist=ReadBool(L"BargaMeleeAssist",n.bargaMeleeAssist);
+    n.nixMelee=ReadBool(L"NixMelee",n.nixMelee);
+    n.nixMeleeKey=ReadInt(L"NixMeleeKey",static_cast<DWORD>(n.nixMeleeKey));
+    n.nixMeleeButton=ReadInt(L"NixMeleeButton",static_cast<DWORD>(n.nixMeleeButton));
+    n.nixMeleeDamage=ReadFloat(L"NixMeleeDamage",n.nixMeleeDamage);
+    n.runeMeleeAssist=ReadBool(L"RuneMeleeAssist",n.runeMeleeAssist);
     n.allClassesRide=ReadBool(L"AllClassesRide",n.allClassesRide);
     n.seatSwitch=ReadBool(L"SeatSwitch",n.seatSwitch);
     n.seatNextKey=ReadInt(L"SeatNextKey",static_cast<DWORD>(n.seatNextKey));
@@ -1562,6 +1574,9 @@
     n.damageNumberWeakColor=static_cast<int>(FixInt("DamageNumberWeakColor",n.damageNumberWeakColor,0,0xFFFFFF));
     n.damageNumberFriendlyColor=static_cast<int>(FixInt("DamageNumberFriendlyColor",n.damageNumberFriendlyColor,0,0xFFFFFF));
     n.damageNumberAllyColor=static_cast<int>(FixInt("DamageNumberAllyColor",n.damageNumberAllyColor,0,0xFFFFFF));
+    n.nixMeleeKey=static_cast<int>(FixInt("NixMeleeKey",n.nixMeleeKey,0,254));
+    n.nixMeleeButton=static_cast<int>(FixInt("NixMeleeButton",n.nixMeleeButton,0,255));
+    Fix("NixMeleeDamage",n.nixMeleeDamage,0.0f,1000000.0f);
     n.seatNextKey=static_cast<int>(FixInt("SeatNextKey",n.seatNextKey,0,254));
     n.seatButton=static_cast<int>(FixInt("SeatButton",n.seatButton,0,255));
     n.proteusModeKey=static_cast<int>(FixInt("ProteusStanceKey",n.proteusModeKey,0,254));
