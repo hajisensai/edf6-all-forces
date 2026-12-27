@@ -439,6 +439,14 @@ def summarize160(out):
         issues.append('not the full Steel Tide scenario')
     if not run.get('sha256') or run.get('sha256') != run.get('plugins', {}).get('Plugins/EDF6VehicleCrew.dll'):
         issues.append('measured plugin differs from the tested build')
+    if (terrain := run.get('shared_terrain')) is not None:
+        if (not run.get('installed_map_sha256') or not run.get('map_sha256') or
+                terrain.get('source_sha256') != run['installed_map_sha256'] or
+                terrain.get('candidate_sha256') != run['map_sha256'] or
+                run['map_sha256'] == run['installed_map_sha256'] or not terrain.get('definitions') or
+                not terrain.get('removed') or terrain.get('slots') != 144):
+            issues.append('unverified shared terrain overlay')
+        result['shared_terrain'] = terrain
     # Offline replays of older runs can recover the memory context without
     # rewriting their run.json or changing the timing decision.
     machine = dict(run.get('machine') or {})
@@ -494,6 +502,9 @@ def report160(out):
     if p:
         rows.append(f'| 两次 Present 返回之间 | {p["fps"]} | {p["late"]}/{p["gaps"]} | '
                     f'{p["passed_periods"]}/{result["periods"]} |')
+    if terrain := result.get('shared_terrain'):
+        rows.extend(['', f'临时地图保留 {terrain.get("slots")} 个活动地块，去掉 '
+                     f'{len(terrain.get("removed", []))} 项停用地形预载。'])
     cloud = result['cloud12']
     if cloud['groups']:
         rows.extend(['', f'原生 DX12 体积云在 {cloud["groups"]} 个完整分组中绘制 '
@@ -549,13 +560,15 @@ def main():
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
     parser.add_argument('--crew-build', type=Path, help='compare a saved EDF6VehicleCrew.dll against the same companion plugins')
     parser.add_argument('--presentmon', help='Optional path to a local PresentMon executable for this game PID')
+    parser.add_argument('--shared-terrain', action='store_true',
+                        help='temporarily share retired plain models after checking every active streaming slot')
     parser.add_argument('--memory-map', action='store_true', help='capture commitment breakdown before and after the clean sample')
     parser.add_argument('--shots', action='store_true')
     parser.add_argument('--burrow', action='store_true')
     parser.add_argument('--audible', action='store_true', help='play the sound (default: silent); ask the user first')
     args = parser.parse_args()
     if args.report or args.compare_msaa:
-        if args.msaa is not None or args.ini:
+        if args.msaa is not None or args.ini or args.shared_terrain:
             parser.error('the report uses the settings that were actually recorded')
         if args.compare_msaa:
             print(json.dumps(compare_msaa(args.out, args.compare_msaa), indent=2))
@@ -613,11 +626,25 @@ def main():
         map_name = f'MAP/{steel_tide.PLAIN}.MAC'
         installed_map = (mods / map_name).read_bytes()
         rebuild = not steel_airfield.aligned(installed_map)
+        if args.shared_terrain and (args.burrow or rebuild):
+            raise ValueError('--shared-terrain requires a full battle with the matching installed airfield')
         if rebuild:
             print('Installed airfield does not match the current mission. Building a temporary map with both navigation meshes.', flush=True)
             files.update(steel_tide.private_map(stock, mods/'MAP'))
         else:
             files.update(steel_tide.mission_units(stock))
+        terrain = None
+        if args.shared_terrain:
+            import stage_steel_terrain
+            candidate = out / 'temporary' / map_name
+            terrain = stage_steel_terrain.stage(mods/'MAP', candidate)
+            data = candidate.read_bytes()
+            if (terrain['source_sha256'] != hashlib.sha256(installed_map).hexdigest() or
+                    terrain['candidate_sha256'] != hashlib.sha256(data).hexdigest() or
+                    not terrain['definitions'] or map_name in files):
+                raise ValueError('inconsistent temporary terrain input')
+            files[map_name] = data
+            print('Shared retired terrain:', terrain, flush=True)
         mission_map = files.get(map_name, installed_map)
         if not steel_airfield.aligned(mission_map):
             raise RuntimeError('aborting before launch: airfield and aircraft placement differ')
@@ -651,7 +678,9 @@ def main():
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
                      dll=symbols, ini=args.ini,
-                     map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
+                     nonmap_sha256=hashlib.sha256(json.dumps({k:v for k,v in content.items() if k != map_name},
+                                                            sort_keys=True).encode()).hexdigest(),
+                     shared_terrain=terrain, map_rebuilt=rebuild, map_sha256=hashlib.sha256(mission_map).hexdigest(),
                      installed_map_sha256=hashlib.sha256(installed_map).hexdigest(),
                      plugins={dest: digest(Path(src)) for src, _, dest in (item.partition('=') for item in place)
                               if dest.lower().endswith('.dll')})

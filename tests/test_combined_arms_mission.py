@@ -162,6 +162,17 @@ class CombinedArmsMissionTest(unittest.TestCase):
                         text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])
+            settings.update(shared_terrain=dict(source_sha256='source',candidate_sha256='temporary',
+                                                slots=144, definitions=11, removed=['retired.fmb']),
+                            map_sha256='temporary',installed_map_sha256='source')
+            (dx/'run.json').write_text(json.dumps(settings))
+            logfile.write_text(text)
+            self.assertTrue(summarize160(dx)['valid'])
+            for key, bad in [('slots', 143), ('source_sha256', 'other'), ('removed', []),
+                             ('candidate_sha256', 'source'), ('definitions', 0)]:
+                invalid = dict(settings, shared_terrain=dict(settings['shared_terrain'], **{key:bad}))
+                (dx/'run.json').write_text(json.dumps(invalid))
+                self.assertFalse(summarize160(dx)['valid'])
             settings['ini'].append('NativeCloud12=1')
             (dx/'run.json').write_text(json.dumps(settings))
             first = '\n[00:00:02.510] GPUFX CLOUD12 view=0 frames=1 raster=1 failed=0 last=active'
