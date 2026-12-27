@@ -635,11 +635,12 @@ bool ComparePoseSync(std::mt19937& rng) {
     if(site[0]!=0xE8 || site[sizeof(kSyncPoseCode)-1]!=0x90)return false;
     const auto updated=reinterpret_cast<SyncFn>(site+5+edf::At<std::int32_t>(site,1));
     unsigned checks=0;
-    for(int n:{1,2,5,17,32,128,241,512,1024,1025})for(int i=0;i<100;++i) {
+    for(int n:{1,2,5,11,12,13,17,32,128,241,512,1024,1025})for(int i=0;i<100;++i) {
         PoseScene s(n,rng);
-        s.model[0xF0]=i%11==0 ? 1 : 0;
+        s.model[0xF0]=i%3==1 ? 1 : 0;
+        edf::Put<int>(s.model,0xF4,static_cast<int>(rng()%static_cast<unsigned>(n)));
         s.model[0x48]=i%2;
-        s.skeleton[0xB0]=i%10 ? 1 : 0;
+        s.skeleton[0xB0]=i%3==0 ? 0 : 1;
         if(i%7==0)for(auto& b:s.bones)b.bytes[9]=0;
         if(i%13==0)s.bones.back().bytes[9]=2;
         if(i>=70 && i<94) {
@@ -662,14 +663,34 @@ bool ComparePoseSync(std::mt19937& rng) {
         }
         ++checks;
     }
+    // The native copy reads its pointers again for each record. A target
+    // inside the same record or over the dirty byte must use that loop.
+    for(bool header:{false,true}) {
+        PoseScene s(header ? 1 : 5,rng);
+        s.skeleton[0xB0]=0;
+        edf::Put<unsigned char*>(s.skeleton,0x30,
+            header ? s.skeleton+0x80 : s.bones.front().bytes+kWorld+16);
+        alignas(16) unsigned char before[sizeof(s.skeleton)],after[sizeof(s.skeleton)];
+        const auto source=s.bones;
+        std::memcpy(before,s.skeleton,sizeof(before));
+        StockSync(s.skeleton);
+        const auto expected=s.bones;
+        std::memcpy(after,s.skeleton,sizeof(after));
+        std::memcpy(s.bones.data(),source.data(),source.size()*sizeof(Record));
+        std::memcpy(s.skeleton,before,sizeof(before));
+        updated(s.skeleton);
+        if(std::memcmp(s.skeleton,after,sizeof(after)) ||
+           std::memcmp(s.bones.data(),expected.data(),expected.size()*sizeof(Record)))return false;
+        ++checks;
+    }
     std::printf("bounds & pose: %u complete byte comparisons\n",checks);
-    for(int n:{8,64,192}) {
+    for(int n:{8,64,192})for(bool dirty:{true,false}) {
         std::vector<PoseScene> scenes;
         scenes.reserve(512);
         for(int i=0;i<512;++i)scenes.emplace_back(n,rng);
         auto bench=[&](SyncFn fn) {
             const auto start=std::chrono::steady_clock::now();
-            for(int pass=0;pass<48;++pass)for(auto& s:scenes){s.skeleton[0xB0]=1;fn(s.skeleton);}
+            for(int pass=0;pass<48;++pass)for(auto& s:scenes){s.skeleton[0xB0]=dirty ? 1 : 0;fn(s.skeleton);}
             return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         };
         std::array<double,5> original{},fast{};
@@ -678,7 +699,7 @@ bool ComparePoseSync(std::mt19937& rng) {
             else {fast[i]=bench(updated);original[i]=bench(StockSync);}
         }
         std::sort(original.begin(),original.end());std::sort(fast.begin(),fast.end());
-        std::printf("24576 pose syncs x %d bones: %.3f -> %.3f ms\n",n,original[2],fast[2]);
+        std::printf("24576 pose syncs x %d bones (%s): %.3f -> %.3f ms\n",n,dirty ? "dirty" : "clean",original[2],fast[2]);
     }
     return true;
 }

@@ -202,12 +202,23 @@ void __fastcall SyncPose(unsigned char* skeleton) noexcept {
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
     auto* pose=edf::At<float*>(skeleton,0x30);
     const auto* model=edf::At<const unsigned char*>(skeleton,0);
-    if(record::active && model && records && pose && count && count<=kPaletteLimit)
-        record::active->Note(skeleton,records,pose,model,static_cast<unsigned>(count));
-    if(!skeleton[0xB0] || !model || model[0xF0]==1 || !count || count>kPaletteLimit || !records || !pose)
-        return StockSync(skeleton);
+    if(!model || !count || count>kPaletteLimit || !records || !pose)return StockSync(skeleton);
     const auto src=reinterpret_cast<std::uintptr_t>(records),dst=reinterpret_cast<std::uintptr_t>(pose);
-    if(src<dst ? dst-src<count*kStride : src-dst<count*64)return StockSync(skeleton);
+    const auto inst=reinterpret_cast<std::uintptr_t>(skeleton);
+    // A write into the instance could change the native loop's own
+    // pointers, count or dirty flag. Keep all three calls in that case.
+    if((src<dst ? dst-src<count*kStride : src-dst<count*64) ||
+       (inst<dst ? dst-inst<0xB1 : inst-dst<count*64) ||
+       (inst<src ? src-inst<0xB1 : inst-src<count*kStride))return StockSync(skeleton);
+    if(record::active)record::active->Note(skeleton,records,pose,model,static_cast<unsigned>(count));
+    // 0x11005E4 exits immediately for clean bounds. A model with an
+    // authored bound uses 0x1100608 once, clearing dirty before the copy.
+    // In both cases every joint is still copied for this recording.
+    if(!skeleton[0xB0])return CopyPoseAvx(records,pose,static_cast<int>(count));
+    if(model[0xF0]==1) {
+        reinterpret_cast<SyncFn>(image+kBounds)(skeleton);
+        return CopyPoseAvx(records,pose,static_cast<int>(count));
+    }
     skeleton[0xB0]=0;
     BoundsPoseAvx(skeleton,records,pose,static_cast<int>(count),edf::At<int>(model,0x48)==0);
 }

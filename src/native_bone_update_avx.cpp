@@ -20,6 +20,25 @@ inline __m256 ComposeRows(__m256 local,__m256 p0,__m256 p1,__m256 p2,__m256 p3) 
 }
 }
 
+// On a clean model only the draw array still needs updating. Each
+// 272-byte record contributes exactly its 64-byte world transform.
+// Stage both lines of unaligned transforms without reading a next bone.
+void CopyPoseAvx(const unsigned char* records,float* pose,int count) noexcept {
+    constexpr int lead=12;
+    for(;count>0;--count,records+=kStride,pose+=16) {
+        const auto* world=records+kWorld;
+        if(count>lead) {
+            const auto* next=reinterpret_cast<const char*>(world+lead*kStride);
+            _mm_prefetch(next,_MM_HINT_T0);
+            _mm_prefetch(next+63,_MM_HINT_T0);
+        }
+        const auto* w=reinterpret_cast<const float*>(world);
+        _mm256_storeu_ps(pose,_mm256_loadu_ps(w));
+        _mm256_storeu_ps(pose+8,_mm256_loadu_ps(w+8));
+    }
+    _mm256_zeroupper();
+}
+
 // A model's ordinary bounds and draw pose consume the same four rows.
 // Keep the game's order for both sums, including abs after each product.
 // Some records do not affect bounds but every record has a pose.
