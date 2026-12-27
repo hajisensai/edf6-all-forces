@@ -190,7 +190,7 @@ int ReadFlightStores(unsigned char* const*,int,Store*) noexcept { return 0; }
 unsigned char *simReleased=nullptr,*simBomb=nullptr;
 const float *bombPos=nullptr,*bombVel=nullptr;
 void TriggerStore(const Store& s) noexcept { simReleased=s.weapon; }
-bool StoreLands(const Store& s,float,float* at,float* sec) noexcept {
+bool StoreLands(const Store& s,float,float* at,float* sec,const rounds::AimWindow*) noexcept {
     if(!simBomb || s.weapon!=simBomb)return false;
     if(bombPos) {
         // Flat range, impact fuse, inherited velocity and 3 m/s forward ejection.

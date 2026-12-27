@@ -93,7 +93,10 @@ void TriggerStore(const Store& s) noexcept;
 // Where a round of `s` let go now first meets the map, as the game flies it (rounds.cpp RoundLands: from the store's
 // muzzle, its eject along it, the shooter's share of velocity, the world's gravity x its AmmoGravityFactor), at most
 // `reach` m on, and the seconds it falls there (`sec`): false with no weapon, its round unread, or none landing within `reach`.
-bool StoreLands(const Store& s,float reach,float* at,float* sec) noexcept;
+// With an optional moving target, false also means the path cannot
+// reach that target. Only read the hit and time on a true return.
+namespace rounds {struct AimWindow;}
+bool StoreLands(const Store& s,float reach,float* at,float* sec,const rounds::AimWindow* aim=nullptr) noexcept;
 // What `count` stores add to the jet of mark `mark`: its mass over its clean mass (>= 1) and its parasitic drag's
 // share over clean (>= 0), their rounds left and the pylons they were loaded on (store_burden.h). A mark without a mass:
 // none.

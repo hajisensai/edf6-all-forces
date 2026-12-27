@@ -2,6 +2,7 @@
 // Missile) and the fire gate every weapon of a jet goes through (WeaponsFree).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "rounds.h"
 #include "edf/enemy_points.h"
 #include "lockon.h"
 #include "salvo_volley.h"
@@ -766,9 +767,10 @@ void Bomb(Jet& j,unsigned char* v,const float* pos,const Arms& a,ULONGLONG ms) n
     if(over<kBombSafe)return;
     for(int i=0;i<a.storeCount;++i) {
         const Store& s=a.stores[i];
-        if(s.spec->role!=StoreRole::bomb || s.ammo<=0)continue;
+        if(s.spec->role!=StoreRole::bomb || s.ammo<=0 || !s.weapon)continue;
         float at[3],fall=0.0f;
-        if(!StoreLands(s,kBombReach,at,&fall))continue;
+        const rounds::AimWindow window{t.aim,t.tgtVel,At<float>(s.weapon,kWeaponBlast)*kBombHit};
+        if(!StoreLands(s,kBombReach,at,&fall,&window))continue;
         const float dx=at[0]-(t.aim[0]+t.tgtVel[0]*fall),dz=at[2]-(t.aim[2]+t.tgtVel[2]*fall);
         const float miss=std::sqrt(dx*dx+dz*dz),hit=At<float>(s.weapon,kWeaponBlast)*kBombHit;
         if(!(miss<hit))continue;

@@ -17,14 +17,52 @@
 // The impact: the first ground along the path, a map ray a segment of frames (FirstHit, with the caller's ray).
 #pragma once
 #include <cmath>
+#include <limits>
 #include <cstring>
 
 namespace crew {
+struct RoundModel;
 namespace rounds {
 struct Arc { float vel[3],drop[3]; };
 inline void Step(Arc& a,float* p) noexcept {
     for(int i=0;i<3;++i){a.vel[i]+=a.drop[i];p[i]+=a.vel[i];}
 }
+
+// A release candidate needs a full terrain traversal only when some
+// first contact can put it inside the moving target's horizontal radius.
+// Do not use this screen to predict an impact, for a sight or for a
+// sortie carpet. Those callers require the actual first contact.
+struct AimWindow {const float* point;const float* velocity;float radius;};
+inline bool MayApproach(const Arc& arc,const float* from,int frames,const AimWindow& aim) noexcept {
+    // Only a straight horizontal projection. All powered, curved, long
+    // or malformed inputs retain the canonical segment-by-segment path.
+    if(arc.drop[0]!=0.f || arc.drop[2]!=0.f || frames<=0 || frames>4096 ||
+       !from || !aim.point || !aim.velocity || !(aim.radius>0.f && aim.radius<10000.f))return true;
+    // Keep malformed/overflowing Y data on FirstHit's original path too:
+    // that coordinate participates in the native hit's length and time.
+    if(!(std::abs(from[1])<1.e8f && std::abs(arc.vel[1])<1.e6f && std::abs(arc.drop[1])<1.e4f))return true;
+    const double dx=double(from[0])-aim.point[0],dz=double(from[2])-aim.point[2];
+    const double vx=double(arc.vel[0])-double(aim.velocity[0])/60.;
+    const double vz=double(arc.vel[2])-double(aim.velocity[2])/60.;
+    const double n=frames;
+    const double scale=std::abs(double(from[0]))+std::abs(double(from[2]))+
+        std::abs(double(aim.point[0]))+std::abs(double(aim.point[2]))+
+        n*(std::abs(double(arc.vel[0]))+std::abs(double(arc.vel[2]))+
+           (std::abs(double(aim.velocity[0]))+std::abs(double(aim.velocity[2])))/60.);
+    if(!(scale<=1.e6))return true;
+    // The arc step adds constant vx,vz to float coordinates once per
+    // frame. 2*n*epsilon bounds the accumulated add error for n<=4096;
+    // include evaluation/segment rounding, the target's seconds conversion
+    // and a generous extra margin for a native world-space contact.
+    const double bound=double(aim.radius)+4.+(2.*n+64.)*std::numeric_limits<float>::epsilon()*(scale+1.);
+    const double speed2=vx*vx+vz*vz;
+    const double t=speed2>0 ? -(dx*vx+dz*vz)/speed2 : 0.;
+    const double when=t<0. ? 0. : t>n ? n : t;
+    const double x=dx+when*vx,z=dz+when*vz;
+    return !(x*x+z*z>bound*bound);
+}
+bool LandsNear(const unsigned char* weapon,const RoundModel& model,const float* from,const float* dir,
+               float reach,float* at,float* sec,const AimWindow* aim) noexcept;
 
 constexpr float kInhDecay=0.9f;   // 0x26AA26: the inherited velocity a powered frame keeps
 struct Motor {
