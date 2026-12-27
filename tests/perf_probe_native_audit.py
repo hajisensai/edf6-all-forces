@@ -230,6 +230,14 @@ assert binary[0xEC4C47:0xEC4C5D] == bytes.fromhex('8b85ec0c0000ffc08985ec0c00003
 assert binary[0xDCFBC1:0xDCFBC8] == bytes.fromhex('c7436405000000')
 assert binary[0xDCFB0F:0xDCFB1D] == bytes.fromhex('c7431000004843c743140000c842')
 assert binary[0xEC2389:0xEC239F] == bytes.fromhex('410f105660f2410f104e700f2995b00400000fc6caf4')
+# A death sample observes the regular world's IDs between completed
+# physics steps. Confirm world selection, live-bit checks and the
+# four transform columns without making new calls into the solver.
+assert binary[0x11AD7F5:0x11AD7F9] == binary[0x11AD819:0x11AD81D] == bytes.fromhex('488b4e58')
+assert binary[0x108264:0x108276] == bytes.fromhex('488b05eda6fa018bd1488d4810e86a500a01')
+assert 0x10826B + struct.unpack_from('<i', binary, 0x108267)[0] == 0x20B2958
+assert binary[0xDAC20E:0xDAC22B] == bytes.fromhex('3b4120731e4c69c0b00000004c03411841f6405403740c413950507506')
+assert binary[0xDE2A6B:0xDE2A8F] == bytes.fromhex('410f105c2430488d9580000000410f1024240f28c2410f106c2410498bcf410f10742420')
 # The full-cast hit-list optimization is valid only with this exact
 # synchronous collector and the external-storage branch of hkArray.
 hits_source = (Path(__file__).resolve().parents[1] / 'src' / 'havok_motion_hits.inc').read_text(encoding='utf-8')

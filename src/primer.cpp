@@ -24,6 +24,7 @@
 #include "origin_shift.h"
 #include "ground_snap.h"
 #include "primer_pose.h"
+#include "havok_primer_watch.h"
 #include <cstdio>
 #include <cwchar>
 #include "config.h"
@@ -1088,6 +1089,10 @@ void ReportDeath(const Jet& j) noexcept {
         Log("PERF PRIMERDEATH owner=%08X mark=%.0f kind=%s parts=%zu bodies=%X,%X,%X,%X,%X,%X,%X,%X",
             static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),At<float>(v,0x162C),KindOf(j).name,n,
             ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7]);
+#if defined(EDF6VehicleCrew_EXPORTS)
+        if(n==8)perfprobe::FollowPrimerDeath(static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),
+                                             At<float>(v,0x162C),ids);
+#endif
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 

@@ -3,6 +3,7 @@
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
+#include "havok_primer_watch.h"
 #include "streamworld_shift_logic.h"
 
 #include <dxgi.h>
@@ -702,6 +703,8 @@ void ReportTaskGraphs() noexcept {
     taskReportCount=taskTraceLost=traceRejected=0;
 }
 
+#include "havok_primer_watch.inc"
+
 template<unsigned phase>
 void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt) {
     const unsigned previous=havokPhase;
@@ -729,6 +732,9 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
         Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f cpu_ms=%.4f post_dispatches=%u post_commands=%u",
             begin,end,phase==0 ? "before" : "after",took,buildMs,finishMs,took-buildMs-finishMs,cpu,
             postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
+    }
+    if constexpr(phase==0) {
+        if(primerwatchdata::count)primerwatchdata::Step(context);
     }
 }
 
@@ -1503,6 +1509,11 @@ int NetRows(netcount::Row* rows,const char* keyFormat,char* out,std::size_t size
     return n;
 }
 }  // namespace
+
+void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept {
+    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))return;
+    primerwatchdata::Begin(owner,mark,ids);
+}
 
 // Enable only with both ends of the input phase installed. Multiple
 // steps in one presentation have separate input and physics phases.

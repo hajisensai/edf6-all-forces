@@ -4,6 +4,7 @@
 // 清的 +0x154，复位先释放 pool 再释放 queue，析构的 vt+0x68 close）与常量一致；DecideStep / ResetNeedsDetach 的每个分支。
 // cmake --build build --target havok_mt_test && build\havok_mt_test.exe
 #include "../src/havok_mt_logic.h"
+#include "../src/havok_primer_watch.h"
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -30,6 +31,27 @@ int Seek(const Fingerprint& f,std::initializer_list<std::uint8_t> pattern) {
     const int n=static_cast<int>(pattern.size());
     for(int i=0;i+n<=f.size;++i)if(std::memcmp(f.bytes+i,p,n)==0)return i;
     return -1;
+}
+
+void PrimerMotionSchedule() {
+    using namespace crew::perfprobe::primerwatch;
+    Track track;
+    unsigned events=0,shots=0;
+    for(unsigned i=0;i<=kLastStep;++i) {
+        track.age=i;
+        if(track.Observe(80.f*80.f,40.f*40.f,events))++shots;
+        Expect(events==0,"equality at velocity thresholds is quiet",i);
+    }
+    Expect(shots==18,"bounded checkpoint count",shots);
+    track.age=7;
+    Expect(track.Observe(81.f*81.f,40.f*40.f,events) && events==1,"first high translation");
+    Expect(!track.Observe(99.f*99.f,40.f*40.f,events) && !events,"repeated translation is quiet");
+    Expect(track.Observe(99.f*99.f,41.f*41.f,events) && events==2,"first high angular speed");
+    Expect(!track.Observe(99.f*99.f,55.f*55.f,events) && !events,"repeated spin is quiet");
+    track.age=90;
+    Expect(track.Observe(99.f*99.f,55.f*55.f,events) && !events,"forced checkpoint still observed");
+    track={};track.age=43;
+    Expect(track.Observe(100.f*100.f,100.f*100.f,events) && events==3,"new body resets trigger flags");
 }
 
 void CallSites() {
@@ -136,6 +158,7 @@ void Decisions() {
 
 int main() {
     CallSites();
+    PrimerMotionSchedule();
     Fingerprints();
     Decisions();
     std::printf("havok_mt: %d checks, %d failures\n",checks,failures);
