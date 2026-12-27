@@ -50,6 +50,8 @@ struct Diagnostics {
     float divergenceBefore=0.f,divergenceAfter=0.f,peakSpeed=0.f,maxHeat=0.f;
     float maxWindowSpeed=0.f,maxImbalance=0.f;
     unsigned indoorLinks=0,pressureRooms=0;
+    unsigned varyingRows=0;
+    std::size_t coefficientBytes=0; // reserved pressure factors and row lookup, excluding the fluid state
     double interRoomMass=0; // kg transported between rooms over this solve
     // Air volume exchanged with the exterior over this solver step, m^3.
     double intake=0,outflow=0;

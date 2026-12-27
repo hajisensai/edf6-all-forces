@@ -207,6 +207,42 @@ void IndexedCity() {
     Check(slow.second>0 && slow.second==fast.second,"nonzero checksum for both sampling paths");
     std::printf("4096 queries / 2304 jets: coarse %.2f us, indexed %.2f us\n",slow.first,fast.first);
 }
+void PressureRows() {
+    Solver solver;Input in=Start();in.inflow={4,0,2,0};
+    in.forces.push_back({{76,2,76},15,{0,0,0,19},0});
+    auto clear=Advance(solver,in);
+    Check(clear->stats.varyingRows==0 && clear->stats.coefficientBytes<1024,
+          "a free column shares the same ten pressure factors across the domain");
+    const auto bytes=clear->stats.coefficientBytes;
+    auto house=std::make_shared<buildingair::Scene>();
+    house->stamp=1;house->revision=1;house->blocks={{8,0,{4,8,4},{4,8,4}}};
+    in.buildings=house;
+    auto built=Advance(solver,in);
+    Check(built->stats.varyingRows==3 && built->stats.obstructed>0 &&
+          built->stats.coefficientBytes>bytes && built->At(4,2,4).flow.x==0.f,
+          "an intact wall changes only its row and both neighbours");
+    auto removed=std::make_shared<buildingair::Scene>();removed->stamp=1;removed->revision=2;
+    in.buildings=removed;auto gone=Advance(solver,in);
+    Check(gone->stats.varyingRows==0 && gone->stats.coefficientBytes==bytes &&
+          gone->At(4,2,4).flow.x>0.f && built->At(4,2,4).flow.x==0.f,
+          "a collapsed wall releases the extra coefficients and reopens its cells");
+    Check(gone->At(76,2,76).flow.heat>0 && gone->stats.maxHeat<clear->stats.maxHeat,
+          "a change of coefficient storage never clears the continuing atmosphere");
+    in.buildings=house;auto rebuilt=Advance(solver,in);
+    Check(rebuilt->stats.varyingRows==3 && rebuilt->At(4,2,4).flow.x==0.f,
+          "rebuilding restores all the affected levels");
+    auto edge=std::make_shared<buildingair::Scene>(*house);edge->revision=3;
+    edge->blocks[0].center[0]=edge->blocks[0].center[2]=-156.f;
+    in.buildings=edge;auto corner=Advance(solver,in);
+    Check(corner->stats.varyingRows==2 && corner->At(-156,2,-156).flow.x==0,
+          "an edge wall has one adjacent physical row and an open halo");
+    in.bounds={-65536,-65536,131072,131072,0,96,96};
+    auto tiny=std::make_shared<buildingair::Scene>();
+    tiny->stamp=2;tiny->blocks={{8,0,{500,2,500},{.5f,2,.5f}}};
+    in.buildings=tiny;auto fraction=Advance(solver,in);
+    Check(fraction->stats.obstructed==0 && fraction->stats.varyingRows==3,
+          "sub-threshold but nonzero fractional coverage retains exact factors");
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -219,12 +255,13 @@ void Wide() {
           "pressure projects vertical flow even with very wide surface cells");
     Check(std::isfinite(last->stats.peakSpeed) && last->stats.peakSpeed<15.f,"large-domain projection stays bounded");
     std::printf("wide divergence %.8g -> %.8g\n",last->stats.divergenceBefore,last->stats.divergenceAfter);
-    std::printf("full grid %u cells, last solve %.3f ms, peak speed %.2f m/s\n",last->stats.cells,last->stats.costMs,double(last->stats.peakSpeed));
+    std::printf("full grid %u cells, last solve %.3f ms, peak speed %.2f m/s, coefficient storage %zu bytes\n",
+                last->stats.cells,last->stats.costMs,double(last->stats.peakSpeed),last->stats.coefficientBytes);
 }
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

@@ -288,7 +288,10 @@ struct Solver::State {
     std::vector<BoundaryCell> floor;
     std::vector<float> pore,pressure,nextPressure,exterior;
     std::vector<Value> fluid,transport;
-    std::vector<Face> tentative,conductance;
+    std::vector<Face> tentative;
+    std::array<Stencil,kLevels> open{};
+    std::array<unsigned,kMaxZ> variable{};
+    unsigned varyingRows=0;
     std::vector<Stencil> stencils;
     std::array<Layer,kLevels> strata{};
     std::array<Value,kLevels> ambient{};
@@ -308,8 +311,7 @@ struct Solver::State {
         fluid.assign(total,{});transport.resize(total);
         floor.assign(plane,{});pore.assign(total,1.f);
         pressure.assign(total,0.f);nextPressure.assign(total,0.f);
-        tentative.assign(total,{});conductance.assign(total,{});
-        stencils.assign(total,{});
+        tentative.assign(total,{});
         prepared=false;vents=VentSolver{};
         for(unsigned k=0;k<kLevels;++k) {
             Layer& m=strata[k];
@@ -392,7 +394,7 @@ struct Solver::State {
     }
     void Geometry() {
         std::fill(pore.begin(),pore.end(),1.f);
-        solid=0;
+        solid=0;variable.fill(0);
         const unsigned nx=domain.nx,nz=domain.nz;
         for(const auto& b:boxes) {
             const auto xl=Cell((b.left-domain.minX)*ix,nx),xr=Cell((b.right-domain.minX)*ix,nx);
@@ -405,44 +407,74 @@ struct Solver::State {
                     const float lower=base+strata[k].dy-4.f;
                     if(lower>b.roof)break;
                     const float block=cover*AreaOverlap(lower,lower+strata[k].dy,b.base,b.roof)*strata[k].invY;
-                    if(block>0.f)pore[At(x,k,z)]*=1.f-Sat(block);
+                    if(block>0.f) {
+                        auto& cell=pore[At(x,k,z)];
+                        cell*=1.f-Sat(block);
+                        // Do not use the diagnostic 0.9999 threshold:
+                        // even partial coverage in a 1 km cell is real.
+                        if(cell!=1.f) {
+                            variable[z]=1;
+                            if(z)variable[z-1]=1;
+                            if(z+1<nz)variable[z+1]=1;
+                        }
+                    }
                 }
             }
         }
-        // Flux at the positive face of a cell, once only, shared by its
-        // neighbour. Lateral and upper boundaries are open, ground is closed.
+        // Terrain follows the same vertical metric in every column.
+        // Without a changed pore on this row or a lateral neighbour its
+        // entire Thomas factorisation is identical to the open column.
+        // Keep all levels together because elimination propagates changes
+        // upward, even past the highest physical obstruction.
+        unsigned rows=0;
+        for(unsigned z=0;z<nz;++z)if(variable[z])variable[z]=++rows;
+        varyingRows=rows;
+        if(!rows)std::vector<Stencil>().swap(stencils);
+        else stencils.resize(std::size_t(rows)*nx*kLevels);
         for(unsigned k=0;k<kLevels;++k) {
-            const Layer& l=strata[k];
-            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
-                const unsigned i=At(x,k,z);
-                if(pore[i]<.9999f)++solid;
-                auto beta=[&](unsigned j){return (std::min)(pore[i],pore[j]);};
-                auto& w=conductance[i];
-                w={beta(i+1)*ix,beta(i+plane)*l.vertical,beta(i+row)*iz};
-                if(!x)conductance[i-1].u=pore[i]*ix;
-                if(!z)conductance[i-row].w=pore[i]*iz;
+            const auto& l=strata[k];
+            const float lower=k ? strata[k-1].vertical : 0.f;
+            open[k]={{ix*ix,ix*ix,lower*l.invY,l.vertical*l.invY,iz*iz,iz*iz},0};
+            Factor(open[k],k ? open[k-1].linear[3] : 0.f);
+            for(unsigned z=0;z<nz;++z)if(auto* line=Factors(k,z)) {
+                for(unsigned x=0;x<nx;++x) {
+                    const unsigned i=At(x,k,z);
+                    if(pore[i]<.9999f)++solid;
+                    const auto beta=[&](unsigned j){return (std::min)(pore[i],pore[j]);};
+                    auto& t=line[x];
+                    t.linear[0]=beta(i-1)*ix*ix;t.linear[1]=beta(i+1)*ix*ix;
+                    t.linear[2]=beta(i-plane)*lower*l.invY;t.linear[3]=beta(i+plane)*l.vertical*l.invY;
+                    t.linear[4]=beta(i-row)*iz*iz;t.linear[5]=beta(i+row)*iz*iz;
+                    Factor(t,k ? (line-varyingRows*nx)[x].linear[3] : 0.f);
+                }
             }
-            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
-                const unsigned i=At(x,k,z);
-                const auto& r=conductance[i];
-                auto& s=stencils[i];
-                s.linear[0]=conductance[i-1].u*ix;s.linear[1]=r.u*ix;
-                s.linear[2]=conductance[i-plane].v*l.invY;s.linear[3]=r.v*l.invY;
-                s.linear[4]=conductance[i-row].w*iz;s.linear[5]=r.w*iz;
-                // Eliminate the row immediately below. For long maps the
-                // ground cells can be 340 times wider than high. A point
-                // iteration then leaves nearly the entire column coupled.
-                // Write the pivot as a sum of non-negative terms so a nearly
-                // sealed column does not lose its small horizontal aperture.
-                const float side=(s.linear[0]+s.linear[1])+(s.linear[4]+s.linear[5]);
-                const float below=k ? stencils[i-plane].linear[3] : 0.f;
-                const float pivot=side+s.linear[3]+s.linear[2]*(1.f-below);
-                // A fully isolated segment has an arbitrary pressure datum.
-                // Fix its top value at zero, retaining no flux to a solid.
-                s.rhs=pivot>1.e-15f ? 1.f/pivot : 0.f;
-                for(auto& w:s.linear)w*=s.rhs;
-                s.linear[3]=Sat(s.linear[3]);
-            }
+        }
+    }
+    static void Factor(Stencil& s,float below) noexcept {
+        // Eliminate the row immediately below. For long maps the
+        // ground cells can be 340 times wider than high. A point
+        // iteration then leaves nearly the entire column coupled.
+        // Write the pivot as a sum of non-negative terms so a nearly
+        // sealed column does not lose its small horizontal aperture.
+        const float side=(s.linear[0]+s.linear[1])+(s.linear[4]+s.linear[5]);
+        const float pivot=side+s.linear[3]+s.linear[2]*(1.f-below);
+        // A fully isolated segment has an arbitrary pressure datum.
+        // Fix its top value at zero, retaining no flux to a solid.
+        s.rhs=pivot>1.e-15f ? 1.f/pivot : 0.f;
+        for(auto& w:s.linear)w*=s.rhs;
+        s.linear[3]=Sat(s.linear[3]);
+    }
+    Stencil* Factors(unsigned k,unsigned z) noexcept {
+        const auto n=variable[z];
+        return n ? stencils.data()+(k*varyingRows+n-1)*domain.nx : nullptr;
+    }
+    template<class F> void PressureRow(unsigned k,unsigned z,F apply) noexcept {
+        const auto start=At(0,k,z),end=start+domain.nx;
+        if(const auto* line=Factors(k,z)) {
+            for(unsigned i=start;i<end;++i)apply(i,line[i-start]);
+        } else {
+            const auto& w=open[k];
+            for(unsigned i=start;i<end;++i)apply(i,w);
         }
     }
 
@@ -623,7 +655,7 @@ struct Solver::State {
                 const float div=Divergence(i,layer);
                 stats.divergenceBefore+=div*div;
                 // Reuse the divergence workspace in fluid until projection.
-                fluid[i].x=div*stencils[i].rhs;
+                fluid[i].x=div*(variable[z] ? Factors(k,z)[x].rhs : open[k].rhs);
             }
         }
     }
@@ -641,19 +673,19 @@ struct Solver::State {
         for(unsigned iter=0;iter<iterations;++iter) {
             const float* p=pressure.data();
             for(unsigned k=0;k<kLevels;++k)for(unsigned z=0;z<nz;++z) {
-                for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
-                    const auto* w=stencils[i].linear;
+                PressureRow(k,z,[&](unsigned i,const Stencil& t) {
+                    const auto* w=t.linear;
                     const float a=(w[0]*p[i-1]+w[1]*p[i+1])+(w[4]*p[i-row]+w[5]*p[i+row]);
                     nextPressure[i]=a-fluid[i].x+w[2]*nextPressure[i-plane];
-                }
+                });
             }
             for(unsigned k=kLevels;k-->0;)for(unsigned z=0;z<nz;++z) {
-                for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                PressureRow(k,z,[&](unsigned i,const Stencil& t) {
                     // The upper row has already been relaxed. Remove the
                     // retained old pressure before back substitution.
                     const float upper=nextPressure[i+plane]-(1.f-relax)*p[i+plane];
-                    nextPressure[i]=Mix(p[i],nextPressure[i],relax)+stencils[i].linear[3]*upper;
-                }
+                    nextPressure[i]=Mix(p[i],nextPressure[i],relax)+t.linear[3]*upper;
+                });
             }
             pressure.swap(nextPressure);
         }
@@ -661,10 +693,15 @@ struct Solver::State {
             const Layer& l=strata[k];
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),x=0;x<nx;++x,++i) {
                 auto& f=tentative[i];
-                const auto& w=conductance[i];
+                Face w{ix,l.vertical,iz};
+                if(variable[z]) {
+                    w.u*=(std::min)(pore[i],pore[i+1]);
+                    w.v*=(std::min)(pore[i],pore[i+plane]);
+                    w.w*=(std::min)(pore[i],pore[i+row]);
+                }
                 const float p=pressure[i];
-                if(!x)tentative[i-1].u-=conductance[i-1].u*p;
-                if(!z)tentative[i-row].w-=conductance[i-row].w*p;
+                if(!x)tentative[i-1].u-=pore[i]*ix*p;
+                if(!z)tentative[i-row].w-=pore[i]*iz*p;
                 f.u-=w.u*(pressure[i+1]-p);
                 f.w-=w.w*(pressure[i+row]-p);
                 f.v-=w.v*(pressure[i+plane]-p);
@@ -680,6 +717,8 @@ struct Solver::State {
             }
         }
         stats.cells=surface*kLevels;
+        stats.varyingRows=varyingRows;
+        stats.coefficientBytes=sizeof(open)+sizeof(variable)+stencils.capacity()*sizeof(Stencil);
         stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
         stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
     }
