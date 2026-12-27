@@ -250,6 +250,7 @@ _PARTICLES = re.compile(r'PERF PARTICLE (\d+) frames: (\d+) updates \([^)]*peak 
                         r'\([^)]*\), (\d+) emitters capped')
 _SWAP = re.compile(r'PERF RENDER swap chain (\d+)x(\d+) .+ samples (\d+)')
 _DIRECT = re.compile(r'PRESENT12 direct (\d+)x(\d+) source_samples=(\d+) format=\d+ status=00000000 active')
+_CLOUD12 = re.compile(r'GPUFX CLOUD12 view=([01]) frames=(\d+) raster=(\d+) failed=(\d+) last=(.+)')
 _DIRECT_PRESENT = re.compile(r'PRESENT12 direct frames=(\d+) ring_waits=(\d+)')
 _MSAA = re.compile(r'PERF MSAA requested=(\d+) original=(\d+) actual=(\d+) quality=(\d+)')
 
@@ -347,6 +348,8 @@ def summarize160(out):
     base = run.get('start_tod', local.tm_hour*3600+local.tm_min*60+local.tm_sec+start%1)
     rows, scopes, surfaces, msaa, issues = [], [], [], [], []
     direct, submitted, waits = [], 0, 0
+    cloud = dict(groups=0, frames=0, raster=0, failed=0)
+    cloud_errors = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
         for raw in log:
@@ -367,6 +370,25 @@ def summarize160(out):
                         issues.append('missing or duplicate interval')
                     rows.append(row)
                 previous = elapsed
+            elif body.startswith('GPUFX CLOUD12 '):
+                match = _CLOUD12.fullmatch(body)
+                if match is None:
+                    cloud_errors.add('malformed counters')
+                    continue
+                eye, frames, raster, failures = map(int, match.groups()[:4])
+                if not 0 < frames <= 600 or raster + failures > frames:
+                    cloud_errors.add('inconsistent counters')
+                if failures:
+                    cloud_errors.add('fallback')
+                # Startup and first-error lines overlap the following 600-frame
+                # group. Count completed groups only, even across the warm-up.
+                if frames == 600:
+                    cloud['groups'] += 1
+                    cloud['frames'] += frames
+                    cloud['raster'] += raster
+                    cloud['failed'] += failures
+                    if raster != frames:
+                        cloud_errors.add('incomplete raster coverage')
             elif match := _DIRECT.fullmatch(body):
                 direct.append(tuple(map(int, match.groups())))
             elif match := _DIRECT_PRESENT.fullmatch(body):
@@ -431,6 +453,15 @@ def summarize160(out):
         if (not direct or not submitted or len(set(direct)) != 1 or not chain or
                 chain[:2] != direct[0][:2] or chain[2] != 1 or direct[0][2] not in (1,2,4,8,16,32)):
             issues.append('native D3D12 requires matching colour target, one-sample chain and successful submissions')
+    requested_cloud = [v.partition('=')[2].strip() for v in run.get('ini', [])
+                       if v.partition('=')[0].strip().lower() == 'nativecloud12']
+    cloud['requested'] = bool(requested_cloud and requested_cloud[-1] == '1')
+    if cloud['requested'] and not cloud['groups']:
+        cloud_errors.add('no complete group')
+    cloud['issues'] = sorted(cloud_errors)
+    if cloud['requested'] and cloud_errors:
+        issues.append('native D3D12 cloud: ' + ', '.join(cloud['issues']))
+    result.update(cloud12=cloud, native_cloud12=bool(cloud['groups'] and not cloud_errors))
     result.update(valid=not issues, issues=issues, surface=direct[0] if direct else chain,
                   swap_surface=chain, native_present12=bool(direct and submitted),
                   direct_last_counter=submitted, direct_ring_waits=waits,
@@ -463,6 +494,10 @@ def report160(out):
     if p:
         rows.append(f'| 两次 Present 返回之间 | {p["fps"]} | {p["late"]}/{p["gaps"]} | '
                     f'{p["passed_periods"]}/{result["periods"]} |')
+    cloud = result['cloud12']
+    if cloud['groups']:
+        rows.extend(['', f'原生 DX12 体积云在 {cloud["groups"]} 个完整分组中绘制 '
+                     f'{cloud["raster"]:,}/{cloud["frames"]:,} 帧。分组包含预热，与上表的采样窗口独立。'])
     machine = result.get('machine') or {}
     if 'run_min_commit_free_mb' in machine:
         rows.extend(['', '以下为整个进程期间的内存采样，含加载和退出阶段。', ''])

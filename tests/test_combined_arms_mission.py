@@ -162,6 +162,19 @@ class CombinedArmsMissionTest(unittest.TestCase):
                         text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])
+            settings['ini'].append('NativeCloud12=1')
+            (dx/'run.json').write_text(json.dumps(settings))
+            first = '\n[00:00:02.510] GPUFX CLOUD12 view=0 frames=1 raster=1 failed=0 last=active'
+            group = '\n[00:00:07.511] GPUFX CLOUD12 view=0 frames=600 raster=600 failed=0 last=active'
+            logfile.write_text(text + first + group)
+            score = summarize160(dx)
+            self.assertTrue(score['valid'] and score['native_cloud12'])
+            self.assertEqual(score['cloud12']['raster'], 600)
+            for cloud in ('', first, group.replace('raster=600', 'raster=599'),
+                          group.replace('failed=0', 'failed=1'), first.replace('frames=1', 'frames=x') + group,
+                          first.replace('raster=1 failed=0', 'raster=0 failed=1') + group):
+                logfile.write_text(text + cloud)
+                self.assertFalse(summarize160(dx)['valid'])
             msaa8, _, _, _ = make(8)
             msaa4, run, log, src = make(4)
             score = summarize160(msaa4)
