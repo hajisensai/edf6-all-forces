@@ -295,6 +295,13 @@ int main(int argc,char** argv) {
     const auto blocked=select("FFXFFFQQ");
     if(blocked.first!=3 || blocked.end!=6 || blocked.terrain!=3 || blocked.runs!=1)return 1;
     if(select("QQQQXQ").terrain || select("FQQQQQFXFFF").first!=8)return 1;
+    for(unsigned flags=0;flags<32;++flags) {
+        const bool enabled=(flags&1)!=0,multi=(flags&2)!=0,legacy=(flags&4)!=0;
+        const bool comparing=(flags&8)!=0,explicitSweep=(flags&16)!=0;
+        const bool actual=PreferDense(enabled,multi,legacy,comparing,explicitSweep);
+        if(!enabled || !multi || legacy){if(actual)return 1;}
+        else if(comparing ? actual!=explicitSweep : !actual)return 1;
+    }
     SpanPreference choice;
     if(!choice.Accept(1,1) || choice.Accept(0,1) || choice.Accept(1,0))return 1;
     choice.Observe(19,12);

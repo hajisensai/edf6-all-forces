@@ -18,6 +18,10 @@ enum class Submission { terrain,queued,barrier };
 struct Range {
     std::size_t first=0,end=0,terrain=0,runs=0;
 };
+constexpr bool PreferDense(bool enabled,bool multi,bool legacy,bool comparing,bool explicitSweep) noexcept {
+    // Legacy span reproduction must never change its original placement.
+    return enabled && multi && !legacy && (!comparing || explicitSweep);
+}
 // Choose one contiguous depth run without looking past this block.
 // Later short blocks keep their original DX11 dispatch. Train only from
 // a complete view, never from a prefix ending at a successful handoff.

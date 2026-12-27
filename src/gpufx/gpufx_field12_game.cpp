@@ -676,6 +676,11 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     trackDepth=observe && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",nullptr,0)>1;
     wchar_t prior[2]{};
     const bool legacy=observe && GetEnvironmentVariableW(L"EDF6_FIELD_LEGACY_SPAN",prior,2)==1 && prior[0]==L'1';
+    wchar_t dense[2]{},comparison[12]{};
+    const bool requestedSweep=trackDepth && GetEnvironmentVariableW(L"EDF6_FIELD_DENSE_COMPARE",dense,2)==1 &&
+        dense[0]==L'1';
+    const auto mode=requestedSweep ? GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",comparison,12) : 0u;
+    const bool denseSweep=requestedSweep && fieldcolor::Selection::Parse(comparison,mode).sweep;
     const bool shaders=ok && canDraw &&
         ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
         ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
@@ -699,11 +704,12 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         Log("FIELDCOLOR12 resources=%d batches=%d requested=%d",bindings,batches,colour);
     }
     requestedMultiple=multi;
-    preferDense=enabled[0] && multi && !legacy && !trackDepth;
+    preferDense=field12::PreferDense(enabled[0],multi,legacy,trackDepth,denseSweep);
     if(shaders)mesh12::Install(observe,enabled[0],enabled[1]);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
-        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d",
-        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,preferDense);
+        "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d",
+        observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,
+        preferDense,preferDense && denseSweep);
     if(multi)Log("FIELD12 multi: keep host depth on DX11, choose at most one private main batch per view, dense=%d",preferDense);
     return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
 }
