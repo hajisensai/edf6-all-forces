@@ -30,6 +30,7 @@ struct ShiftDone {
     unsigned otherOut=0,measured=0,lost=0;
     double nativeError=0.,projectedError=0.,flightError=0.;
     unsigned flightChecked=0,flightOutside=0;
+    bool observeMotions=false;    // offline probe only, never used to accept or refuse a shift
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed
 // body that would leave it stays where it was), the GameObjects, the cameras, the rounds in flight, and every module's own

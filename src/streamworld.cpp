@@ -3462,6 +3462,7 @@ void ShiftOrigin() noexcept {
     double before[4],after[4];
     world(before);
     ShiftDone moved;
+    moved.observeMotions=probe.run==Run::kStraight && probe.req.battle && !InSession();
     sw::Extent core;
     const bool anchor=MissionExtent(core);
     if((off[0]!=0.0f || off[2]!=0.0f) && !StreamWorldMoveLocal(off,&moved,to,anchor ? &from : nullptr)) {

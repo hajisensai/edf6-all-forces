@@ -39,6 +39,7 @@
 #include "scene.h"
 #include "scene_object.h"
 #include <Windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -868,6 +869,99 @@ void CheckShiftSamples(const unsigned char* world,const std::vector<ShiftSample>
     }
 }
 
+// 0x108260 resolves property 0 through the wrapper returned by
+// 0x11AD2E0 (0x8001). Its global entry assumes world 0. Use the same
+// read-only property slot on the actual world, rechecking the full id
+// and wrapper holder. No object pointers survive the observation.
+using MotionLink=swshift::MotionLink;
+constexpr std::size_t kPropertySlot=29,kBodyProperty=0xDAB360,kWrapperId=0xF0,kWrapperOwner=0x100,kOwnerWorld=0x58;
+constexpr unsigned char kPropertyHead[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xDA,0x66,0x44,0x89,0x44,0x24,0x40};
+using Property=const unsigned char*(__fastcall*)(const unsigned char*,std::uint32_t,std::uint16_t,std::size_t);
+static MotionLink ObserveLink(const unsigned char* world,const unsigned char* body,std::uint32_t id,
+                              const std::vector<std::uintptr_t>& roots) noexcept {
+    __try {
+        const auto read=reinterpret_cast<Property>(image+kBodyProperty);
+        const auto* slot=read(world+kWorldIface,id,0x8001,8);
+        if(!slot)return MotionLink::NoWrapper;
+        if(!Readable(slot,8))return MotionLink::Unknown;
+        const auto* wrapper=At<const unsigned char*>(slot,0);
+        if(!wrapper)return MotionLink::NoWrapper;
+        if(!Readable(wrapper,kWrapperOwner+8))return MotionLink::Stale;
+        const auto* owner=At<const unsigned char*>(wrapper,kWrapperOwner);
+        if(!owner || !Readable(owner+kOwnerWorld,8))return MotionLink::Stale;
+        const auto* property=read(world+kWorldIface,id,0,8);
+        if(property && !Readable(property,8))return MotionLink::Unknown;
+        const void* object=property ? At<const void*>(property,0) : nullptr;
+        const bool listed=object && std::binary_search(roots.begin(),roots.end(),reinterpret_cast<std::uintptr_t>(object));
+        if(!body[0x88] || !(At<std::uint32_t>(body,kBodyFlags)&3u))return MotionLink::Stale;
+        return swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
+                                 At<std::uint32_t>(body,kBodyId),object,listed);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return MotionLink::Unknown;}
+}
+
+// Diagnostic only. Count the active bodies independently of the scene
+// object count. Knowing that a shape has no listed parent does not make
+// it debris, nor should a sleeping fragment automatically pin a sector.
+static void ObserveMotions(unsigned char* const* holders,const float* by,std::uint32_t epoch) noexcept {
+    LARGE_INTEGER start;QueryPerformanceCounter(&start);
+    try {
+        std::vector<std::uintptr_t> roots;
+        const auto* system=static_cast<const unsigned char*>(scene::ObjectManager());
+        const auto count=system && Readable(system+kUpdateCount,8) ? At<std::uint64_t>(system,kUpdateCount) : 0;
+        if(count<=kMostObjects)roots.reserve(static_cast<std::size_t>(count));
+        bool complete=count>0 && count<=kMostObjects;
+        ForEachGameObject(false,[&](unsigned char* o,bool gameObject) noexcept {
+            if(!gameObject)return;
+            if(roots.size()<roots.capacity())roots.push_back(reinterpret_cast<std::uintptr_t>(o));
+            else complete=false;
+        });
+        std::sort(roots.begin(),roots.end());
+        const bool property=complete && !roots.empty() && Matches(kBodyProperty,kPropertyHead,sizeof kPropertyHead) &&
+            Readable(image+kWorldVtbl+kPropertySlot*8,8) &&
+            At<const void*>(image,kWorldVtbl+kPropertySlot*8)==image+kBodyProperty;
+        for(int w=0;w<2;++w) {
+            const auto* world=holders[w];
+            if(!world)continue;
+            const auto bounds=BoundsOf(world);
+            const auto n=BodyCount(world);
+            unsigned moving=0,tagged=0,boxes=0,empty=0,bad=0,oldOut=0,exits=0,tight=0,live=0;
+            unsigned links[static_cast<unsigned>(MotionLink::Count)]{};
+            double closest=INFINITY,loose=INFINITY,boxRoom=INFINITY,residual=0.;
+            std::uint32_t nearest=streamworld::kNoBodyId;
+            for(std::uint32_t i=0;i<n;++i) {
+                const auto* b=BodyAt(world,i);
+                if(!b || !b[0x88] || (At<std::uint32_t>(b,kBodyFlags)&1u))continue;
+                const auto id=At<std::uint32_t>(b,kBodyId);
+                ++moving;
+                tagged+=id!=i;
+                live+=(At<std::uint32_t>(b,kBodyFlags)&8u)!=0;
+                const auto link=property ? ObserveLink(world,b,id,roots) : MotionLink::Unknown;
+                ++links[static_cast<unsigned>(link)];
+                if(WorldBoxOf(b)){++boxes;continue;}
+                if(!At<const void*>(b,kBodyShape)){++empty;continue;}
+                swshift::Coverage result;
+                if(!swshift::MotionCoverage(reinterpret_cast<const float*>(b+kBodyPos),
+                        reinterpret_cast<const float*>(b+kBodyShift),reinterpret_cast<const float*>(b+kBodyAabb),
+                        by,bounds.lo,bounds.hi,result)){++bad;continue;}
+                if(!result.before){++oldOut;continue;}
+                exits+=!result.after;
+                tight+=result.room<streamworld::kContactMargin;
+                if(result.room<closest){closest=result.room;nearest=id;}
+                if(link!=MotionLink::Listed)loose=(std::min)(loose,result.room);
+                boxRoom=(std::min)(boxRoom,result.boxRoom);
+                residual=(std::max)(residual,result.residual);
+            }
+            const auto amount=[&](MotionLink link){return links[static_cast<unsigned>(link)];};
+            Log("SWMOTION epoch=%u world=%d slots=%u roots=%zu moving=%u tagged=%u flag8=%u listed=%u unlisted=%u "
+                "no_owner=%u no_wrapper=%u stale=%u unknown=%u boxes=%u empty=%u bad=%u old_out=%u exits=%u tight=%u "
+                "nearest=%u room=%.4f loose_room=%.4f box_room=%.4f residual_mm=%.6f elapsed_us=%.0f",
+                epoch,w,n,roots.size(),moving,tagged,live,amount(MotionLink::Listed),amount(MotionLink::Unlisted),
+                amount(MotionLink::NoOwner),amount(MotionLink::NoWrapper),amount(MotionLink::Stale),amount(MotionLink::Unknown),
+                boxes,empty,bad,oldOut,exits,tight,nearest,closest,loose,boxRoom,residual*1000.,UsSince(start));
+        }
+    } catch(...) {Log("SWMOTION epoch=%u incomplete allocation",epoch);}
+}
+
 // `keepBox`: the worlds' boxes stay round the new origin (the runtime's); false: they go with everything, the move area too (the
 // probe's, on a map whose box is no wider than its ground).
 static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const streamworld::OriginEpoch* from=nullptr,
@@ -878,6 +972,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     FlushObjectUpdates();
+    if(done && done->observeMotions && destination)ObserveMotions(holders,by,destination->epoch);
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<ShiftSample> samples[2];

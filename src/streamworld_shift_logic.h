@@ -156,6 +156,49 @@ inline bool Inside(const float* lo,const float* hi,const float* boundLo,const fl
     return true;
 }
 
+// Diagnostic-only attribution for the streamed battle. Native property
+// slot 29 uses only the low 24 bits of id. Require the same generation
+// and owning world on the wrapper before relating it to a root.
+enum class MotionLink : unsigned { Listed, Unlisted, NoOwner, NoWrapper, Stale, Unknown, Count };
+inline MotionLink BodyLink(const void* world,std::uint32_t id,const void* wrapperWorld,std::uint32_t wrapperId,
+                           std::uint32_t currentId,const void* object,bool listed) noexcept {
+    if(!world || !wrapperWorld || (id&0xFFFFFFu)==0xFFFFFFu ||
+       world!=wrapperWorld || id!=wrapperId || id!=currentId)return MotionLink::Stale;
+    if(!object)return MotionLink::NoOwner;
+    return listed ? MotionLink::Listed : MotionLink::Unlisted;
+}
+
+struct Coverage {
+    bool before=false,after=false;
+    double room=0.,residual=0.,boxRoom=0.;
+};
+// Compare the complete translated centre with the translated expanded
+// AABB. The physics step tests AABB overlap in float, but shiftWorld
+// adds the position and its residual in double. The two are distinct.
+inline bool MotionCoverage(const float* high,const float* residual,const float* raw,const float* by,
+                           const float* lower,const float* upper,Coverage& result) noexcept {
+    float lo[3],hi[3];
+    AabbOf(raw,lo,hi);
+    if(Empty(lo,hi))return false;
+    Coverage next;
+    next.before=Inside(lo,hi,lower,upper);
+    for(int i=0;i<3;++i) {
+        const double centre=double(high[i])+residual[i]+by[i];
+        lo[i]+=by[i];hi[i]+=by[i];
+        if(!std::isfinite(centre) || !std::isfinite(lo[i]) || !std::isfinite(hi[i]) ||
+           !std::isfinite(lower[i]) || !std::isfinite(upper[i]) || !(lower[i]<upper[i]))return false;
+        if(i==1)continue;
+        const double r=std::fmin(centre-lower[i],upper[i]-centre);
+        const double box=std::fmin(double(lo[i])-lower[i],double(upper[i])-hi[i]);
+        if(i==0 || next.room>r)next.room=r;
+        if(i==0 || next.boxRoom>box)next.boxRoom=box;
+        next.residual=std::fmax(next.residual,std::fabs(double(residual[i])));
+    }
+    next.after=Inside(lo,hi,lower,upper);
+    result=next;
+    return true;
+}
+
 // The bodies whose shape is a box in world coordinates (docs/re/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
 // soldier's, an enemy's: the broadphase box of its parts that are not in the world) stays at the origin, and the game writes
 // the parts' world box into the shape every update (0x109B80 -> 0xDA08E0). shiftWorld adds the offset to the body, the next

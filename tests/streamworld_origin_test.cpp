@@ -9,6 +9,7 @@
 #include "plugin_net_logic.h"
 #include "streamworld_net.h"
 #include "streamworld_anchor.h"
+#include "streamworld_shift_logic.h"
 #include "nav_changes.h"
 #include "support_protocol.h"
 #include <cstdio>
@@ -218,6 +219,46 @@ void SplitBattle() {
             CHECK(InWindow(w,BlockOf(player.lo[0],player.lo[1])) && InWindow(w,BlockOf(-830.,235.)));
         }
         CHECK(moves>6 && now.battleBlocks==bw::kBattleMax && std::abs(now.x)<36865. && std::abs(now.z)<36865.);
+    }
+}
+
+void MotionObservations() {
+    using swshift::MotionLink;
+    constexpr std::uint32_t live=0x12003456u,other=0x73003456u;
+    int first=0,second=0,actor=0;
+    CHECK(swshift::BodyLink(&first,live,&first,live,live,&actor,true)==MotionLink::Listed);
+    CHECK(swshift::BodyLink(&second,live,&second,live,live,&actor,false)==MotionLink::Unlisted);
+    CHECK(swshift::BodyLink(&second,live,&second,live,live,nullptr,true)==MotionLink::NoOwner);
+    CHECK(swshift::BodyLink(&first,live,&second,live,live,&actor,true)==MotionLink::Stale);
+    CHECK(swshift::BodyLink(&first,live,&first,other,live,&actor,true)==MotionLink::Stale);
+    CHECK(swshift::BodyLink(&first,live,&first,live,other,&actor,true)==MotionLink::Stale);
+    CHECK(swshift::BodyLink(&first,live,nullptr,live,live,&actor,true)==MotionLink::Stale);
+    CHECK(swshift::BodyLink(&first,0xffffffu,&first,0xffffffu,0xffffffu,&actor,true)==MotionLink::Stale);
+    const float low[3]={-261220.f,-32768.f,-261220.f},upper[3]={261220.f,32768.f,261220.f};
+    for(int axis:{0,2})for(int sign:{-1,1}) {
+        float high[3]{},residual[3]{},by[3]{};
+        float box[6]={3.f,2.f,3.f,-3.f,-3.f,-2.f};
+        high[axis]=sign*220000.f;
+        residual[axis]=-sign/256.f;
+        by[axis]=sign*40960.f;
+        box[axis]+=high[axis];box[axis ? 3 : 4]+=high[axis];
+        swshift::Coverage record;
+        CHECK(swshift::MotionCoverage(high,residual,box,by,low,upper,record));
+        CHECK(record.before && record.after && record.residual==1./256. && record.room==260.+1./256. && record.boxRoom==257.);
+        // In contact with an edge is still an overlap, even if the
+        // expanded box projects beyond it. Moving completely out is not.
+        by[axis]=sign*41220.f;
+        CHECK(swshift::MotionCoverage(high,residual,box,by,low,upper,record));
+        CHECK(record.before && record.after && record.room==1./256. && record.boxRoom== -3.);
+        by[axis]=sign*41228.f;
+        CHECK(swshift::MotionCoverage(high,residual,box,by,low,upper,record));
+        CHECK(record.before && !record.after && record.room== -8.+1./256.);
+        by[axis]=0.f;by[1]=33000.f;
+        CHECK(swshift::MotionCoverage(high,residual,box,by,low,upper,record) && !record.after);
+        residual[axis]=NAN;
+        CHECK(!swshift::MotionCoverage(high,residual,box,by,low,upper,record));
+        residual[axis]=0.f;box[5]=4.f;
+        CHECK(!swshift::MotionCoverage(high,residual,box,by,low,upper,record));
     }
 }
 
@@ -727,6 +768,7 @@ int main() {
     NativeBattle();
     SplitBattle();
     FlightCoverage();
+    MotionObservations();
     Plans();
     MissionAnchors();
     NavigationEdits();
