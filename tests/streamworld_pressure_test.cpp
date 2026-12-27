@@ -43,7 +43,7 @@ struct Tile {
     hf::Binding binding{};
     struct {void* ptr=nullptr;void* ctrl=nullptr;} body;
     float elevation=-1500.f;
-    unsigned encoding=0;
+    int encoding=0;
     std::uint16_t centre=0;
 };
 struct Raw {
@@ -54,7 +54,7 @@ struct Raw {
 };
 unsigned serial=0;
 std::map<std::uint32_t,Raw> bodies;
-bool Create(Tile& t,sw::BlockKey k,unsigned encoding) {
+bool Create(Tile& t,sw::BlockKey k,int encoding) {
     const auto id=0xBB000000u+(++serial);
     auto& raw=bodies[id];
     t.key=k;t.encoding=encoding;
@@ -149,6 +149,13 @@ int Run(){
     rf::bodies.begin()->second.added=true;
     rf::Sweep(false,false);
     Check(rf::ReachesFloor(e.x,67.,e.z,3.),"re-encoded terrain retains the old physical elevation");
+    std::vector<std::uint16_t> lowland={2011,2075,2268};
+    int step=4096;
+    Check(sw::spare::ChooseFrame(lowland,step) && step== -4096 && lowland.front()==6107 && lowland.back()==6364,
+          "lowland chooses the sign that keeps every height in range");
+    std::vector<std::uint16_t> broad={1,65534};step=4096;
+    Check(!sw::spare::ChooseFrame(broad,step) && broad.front()==1 && broad.back()==65534,
+          "neither representation fits, so the original data remains untouched");
     auto copy=body.q;
     Check(!sw::spare::Recode(copy,65536) && copy==body.q,"out-of-range recoding cannot clip any sample");
     rf::Sweep(true,true);

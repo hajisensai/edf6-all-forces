@@ -37,10 +37,21 @@ inline void Grid(const GroundState& ed,BlockKey k,double originY,std::vector<std
 // The explicit seam fixture represents the same physical surface in a
 // different vertical frame. Refuse clipping the lower end of the grid.
 // Ordinary terrain always uses a zero offset here.
-inline bool Recode(std::vector<std::uint16_t>& q,unsigned steps) noexcept {
+inline bool Recode(std::vector<std::uint16_t>& q,int steps) noexcept {
     if(!steps)return true;
-    if(q.empty() || *(std::min_element)(q.begin(),q.end())<steps)return false;
-    for(auto& h:q)h=static_cast<std::uint16_t>(h-steps);
+    if(q.empty() || steps< -65535 || steps>65535)return false;
+    if(steps>0 && int(*std::min_element(q.begin(),q.end()))<steps)return false;
+    if(steps<0 && int(*std::max_element(q.begin(),q.end()))>65535+steps)return false;
+    for(auto& h:q)h=static_cast<std::uint16_t>(int(h)-steps);
+    return true;
+}
+// A lowland in a geographic profile may already be only 100 m above
+// the storage floor. Select the other direction at creation. Refits
+// must then keep that exact signed representation for the body's life.
+inline bool ChooseFrame(std::vector<std::uint16_t>& q,int& steps) noexcept {
+    if(Recode(q,steps))return true;
+    if(steps<=0 || !Recode(q,-steps))return false;
+    steps=-steps;
     return true;
 }
 struct Binding {

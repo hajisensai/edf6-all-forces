@@ -312,6 +312,7 @@ SWSEAM return index=1 events=1 seq=7 old=101 new=501 pool=1 gap=0.001"""
             seam_floor_stats(rows.splitlines(), {'settled': [{'seq': 6}, {'seq': 7}]}, errors)
             return errors
         self.assertFalse(problems(log))
+        self.assertFalse(problems(log.replace('lift=250.', 'lift=-250.')))
         for good, bad in [('SWDIG seq=7 blast=1', 'SWDIG seq=7 far=1'), ('SWDIG seq=6 blast=1', 'SWDIG seq=6 blast=1\nSWDIG seq=6 blast=1'),
                           ('lift=250.00381', 'lift=0'), ('primary=0', 'primary=1'), ('events=1 seq=7', 'events=1 seq=8'),
                           ('new=500', 'new=100'), ('cut=0.55', 'cut=0')]:

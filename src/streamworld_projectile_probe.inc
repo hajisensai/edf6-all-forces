@@ -58,10 +58,11 @@ unsigned Events(int index,std::uint32_t& seq,bool west=false) noexcept {
 // Change only the representation of the adjacent floor. Its integer
 // samples and heightfield origin compensate for each other. This exposes
 // a centre-datum bug even on a genuine low-elevation geographic fixture.
-constexpr unsigned kEncoding=4096;
-bool WestReady(int i) noexcept {
+constexpr int kEncoding=4096;
+bool WestReady(int i,bool& waiting) noexcept {
     if(KeyLive(West(i)) || !reservefloor::Ensure(West(i),kEncoding))return false;
-    return reservefloor::Supported(West(i));
+    waiting|=!reservefloor::Supported(West(i));
+    return true;
 }
 bool WestCold(int i) noexcept {
     const auto id=roundPair.test[i].westBody;
@@ -83,9 +84,9 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
             if(planSlots[s].key==Key(1))return false;
         }
         if(probe.req.seam) {
-            bool ready=true;
-            for(int i=0;i<kCount;++i)ready&=WestReady(i);
-            if(!ready)return true;
+            bool pendingBody=false;
+            for(int i=0;i<kCount;++i)if(!WestReady(i,pendingBody))return false;
+            if(pendingBody)return true;
         }
         for(int n=0;n<kCount;++n) {
             if(!Clear(n))return false;
@@ -111,7 +112,7 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
                 Log("SWSEAM before index=%d west_body=%u lift=%.5f primary=%d reserve=%d pool=%d gap=%.5f",
                     n,target.westBody,lift,primary ? 1 : 0,backup ? 1 : 0,pool ? 1 : 0,std::abs(ray-target.westBefore));
                 if(!pool || !(std::abs(ray-target.westBefore)<.02) || !backup || primary!=(n==0) ||
-                   !(std::abs(lift-double(kEncoding)*sw::kHeightScale)<.001))return false;
+                   !(std::abs(std::abs(lift)-double(kEncoding)*sw::kHeightScale)<.001))return false;
             }
         }
         state.stage=2;state.fire=true;state.since=GameMs();state.head=room.Table().Head();
@@ -125,7 +126,8 @@ bool Step(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) {
             if(planSlots[s].used)pinned.insert(planSlots[s].key);
         }
         if(state.fire)return true;
-        if(probe.req.seam && (!WestReady(0) || !WestReady(1)))return false;
+        bool pendingBody=false;
+        if(probe.req.seam && (!WestReady(0,pendingBody) || !WestReady(1,pendingBody) || pendingBody))return false;
         bool complete=true;
         for(int i=0;i<kCount;++i) {
             auto& target=state.test[i];

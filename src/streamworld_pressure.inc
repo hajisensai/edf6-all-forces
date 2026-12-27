@@ -86,7 +86,7 @@ bool Refit(Resident& spot) {
     spot.dirty=false;
     return true;
 }
-bool Ensure(sw::BlockKey key,unsigned encoding=0) noexcept {
+bool Ensure(sw::BlockKey key,int encoding=0) noexcept {
     if(!sw::InWindow(CurrentWindow(),key))return false;
     const auto now=GameMs();
     auto it=residents.find(key);

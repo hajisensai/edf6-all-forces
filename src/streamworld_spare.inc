@@ -8,7 +8,7 @@ struct Tile {
     ms::Shared body{};
     hf::Binding binding{};
     float elevation=0;
-    unsigned encoding=0;
+    int encoding=0;
     std::uint16_t centre=0;
     bool retired=false;
 };
@@ -76,7 +76,7 @@ unsigned char* Shape(const std::vector<std::uint16_t>& q,std::uint16_t*& storage
 // Use the source terrain body's strong material and motion-property
 // handles (0x11B0580, +0xD0/+0xE0). The descriptor and the resulting
 // world body hold independent references, as in 0x17D2A0/0x11AC750.
-bool Create(Tile& t,sw::BlockKey key,unsigned encoding=0) {
+bool Create(Tile& t,sw::BlockKey key,int encoding=0) {
     if(t.body.ctrl || !Code() || KeyLive(key) || !sw::InWindow(CurrentWindow(),key))return false;
     auto* const world=Holder();
     if(!world)return false;
@@ -104,7 +104,10 @@ bool Create(Tile& t,sw::BlockKey key,unsigned encoding=0) {
     std::vector<std::uint16_t> q;
     const auto faults=sw::site::Earth::Failures();
     hf::Grid(*edits,key,origin.y,q);
-    if(faults!=sw::site::Earth::Failures() || !hf::Recode(q,encoding))return false;
+    if(faults!=sw::site::Earth::Failures() || !hf::ChooseFrame(q,encoding)) {
+        Log("SWRESERVE grid unavailable x=%d z=%d encoding=%d",key.x,key.z,encoding);
+        return false;
+    }
     Flush();
     std::uint16_t* samples=nullptr;
     Log("SWRESERVE geometry x=%d z=%d samples=%zu",key.x,key.z,q.size());

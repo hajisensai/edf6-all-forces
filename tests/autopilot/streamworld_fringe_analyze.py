@@ -258,7 +258,7 @@ def seam_floor_stats(lines: list[str], shots: dict, errors: list[str]) -> dict:
                 any(r.get('events') != 1 or r.get('seq') != seq for r in (cut, end))):
             errors.append(f'crater {index} does not have exactly one native event shared across the seam')
         if (start.get('primary') != 1-index or start.get('reserve') != 1 or
-                abs(start.get('lift', 0)-250.003815) > .002 or cut.get('cut', 0) <= .1 or
+                abs(abs(start.get('lift', 0))-250.003815) > .002 or cut.get('cut', 0) <= .1 or
                 start.get('west_body') != end.get('old') or end.get('new') in (None, end.get('old'), 0xFFFFFFFF) or
                 any(r.get('index') != index or r.get('pool') != 1 or not 0 <= r.get('gap', -1) <= .02
                     for r in (start, cut, end))):
