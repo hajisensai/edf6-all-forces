@@ -125,7 +125,12 @@ assert binary[0xDE2A71:0xDE2A78] == bytes.fromhex('488d9580000000')
 # [body+80h]*80h. Confirm RCX still points at world at the move call.
 assert binary[0xDE2993:0xDE29A6] == bytes.fromhex('498bb778010000418b9c248000000048c1e307')
 assert binary[0xDE2A86:0xDE2A89] == bytes.fromhex('498bcf')
-assert binary[0x11B134A:0x11B134E] == bytes.fromhex('4883c060')
+# The public linear velocity getter takes body.motionId, calls the
+# world+20h interface at +F8h and returns motion+60h. The getter
+# below adds 158h to that interface, matching world+178h in the solver.
+assert binary[0x11B1333:0x11B134E] == bytes.fromhex('4883c120488b114c8b82f80000008b908000000041ffd04883c060')
+assert struct.unpack_from('<Q', binary, 0x18BC9C0 + 0xF8)[0] - pe.OPTIONAL_HEADER.ImageBase == 0xDABA20
+assert binary[0xDABA20:0xDABA2F] == bytes.fromhex('4863c248c1e00748038158010000c3')
 # PostCollide starts with store (RCX). The first range pass reads the
 # exact stream, count, stride, and per-range count used by the probe.
 assert binary[0xDAC92B:0xDAC932] == bytes.fromhex('488b8f90090000')
@@ -177,6 +182,19 @@ for raw, name in re.findall(r'{(0x[0-9A-Fa-f]+),"([A-Za-z]+)"}', source):
     kind = 'U' if name == 'SolverScheduler' else 'V'
     assert native_name == f'.?A{kind}hknp{name}Task@@'.encode(), native_name
     assert struct.unpack_from('<Q', binary, vtable + 0x10)[0] == struct.unpack_from('<Q', binary, vtable - 0x20 + 0x30)[0]
+checked += 1
+# Parallel continuous casts run another callback, before SolveFinalize.
+vt = value('kFullCastTable')
+assert vt == 0x18C20D8
+assert struct.unpack_from('<Q', binary, vt + 0x10)[0] - pe.OPTIONAL_HEADER.ImageBase == value('kFullCastProcess') == 0xE81D40
+call(value('kMotionCall'), value('kMotionProcess'))
+assert binary[0xE81F0B:0xE81F2D] == bytes.fromhex('498bcd4589460c4c8d4424404989164863c5488d3440498b4424184803f68b54f020')
+assert binary[0xEC1509:0xEC1512] == bytes.fromhex('8bda4c8bf9488b5108')
+assert binary[0xEC15C8:0xEC15DA] == bytes.fromhex('4d8b470848c1e607498b80780100004803c6')
+assert binary[0xEC1759:0xEC177E] == bytes.fromhex('498b47084c8ba8780100004c03ee4c89ad18010000410f104d28450f107560f2410f105538')
+assert binary[0xEC177E:0xEC1783] == bytes.fromhex('450f107d70')
+assert binary[0xEC1D90:0xEC1D94] == bytes.fromhex('418b7d48')
+assert binary[0xEC1DA0:0xEC1DB9] == bytes.fromhex('498b47084c8b70388bc725ffffff004869c0b00000004c03f0')
 checked += 1
 # Long native tree jobs enter through a secondary hkcd task vtable.
 vt = value('kTreeBuildTable')

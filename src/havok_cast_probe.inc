@@ -13,17 +13,16 @@ struct Report {
     BodySample peak{},fastest{};
     unsigned moves=0,invalid=0;
     castbounds::LastFace cache;
-    unsigned supports=0,more=0;
     unsigned calls=0,eligible=0,apart=0,checked=0,wrong=0,dual=0,dualApart=0,dualChecks=0,planes=0;
 };
 struct Totals {
     std::atomic<unsigned> calls{0},eligible{0},apart{0},checked{0},wrong{0};
-    std::atomic<unsigned> dual{0},dualApart{0},dualChecks{0},planes{0},seen{0},reused{0},supports{0},more{0};
+    std::atomic<unsigned> dual{0},dualApart{0},dualChecks{0},planes{0},seen{0},reused{0};
 } totals;
 std::atomic<bool> disabled{false};
 std::atomic<unsigned> mode{0};   // 0 disabled, 1 normal, 2 periodic audit, 3 full comparison
 thread_local Report* current=nullptr;
-thread_local unsigned active=0,ticket=0,supportTicket=0;
+thread_local unsigned active=0,ticket=0;
 bool installed=false;
 
 // Debug only. Identify which native quality preset and moving body
@@ -101,23 +100,8 @@ bool Cast(const float* a,std::uint64_t taggedCount,const float* b,unsigned nb,co
     if(nb!=8 || (na!=3 && na!=4))return native(a,na,b,nb,query,hit,second);
     if(r)++r->eligible;
     bool plane=false;
-    if(!castbounds::Apart(a,na,b,nb,*query,hit->fraction,second!=nullptr,threshold,&plane,&current->cache)) {
-        // On native fallbacks sample tighter support bounds in debug
-        // builds. Native owns the answer for all such queries.
-        if(!r || (policy==2 && (++supportTicket&63)!=0))return native(a,na,b,nb,query,hit,second);
-        ++r->supports;
-        const bool extra=castbounds::Apart<true>(a,na,b,nb,*query,hit->fraction,second!=nullptr,threshold);
-        const bool answer=native(a,na,b,nb,query,hit,second);
-        if(extra) {
-            ++r->more;
-            if(answer || hit->hit || (second && castbounds::StartAccepted(*second,threshold))) {
-                ++r->wrong;
-                disabled.store(true,std::memory_order_release);
-                active=0;
-            }
-        }
-        return answer;
-    }
+    if(!castbounds::Apart(a,na,b,nb,*query,hit->fraction,second!=nullptr,threshold,&plane,&current->cache))
+        return native(a,na,b,nb,query,hit,second);
     if(r && plane)++r->planes;
     if(r){++r->apart;if(second)++r->dualApart;}
     if(policy==3 || (policy==2 && (++ticket&63)==0)) {
@@ -202,8 +186,6 @@ std::uintptr_t Finalize(void* task,void* context,void* a3,void* a4) {
             totals.dualChecks.fetch_add(report.dualChecks,std::memory_order_relaxed);
             totals.planes.fetch_add(report.planes,std::memory_order_relaxed);
             totals.seen.fetch_add(report.cache.seen,std::memory_order_relaxed);
-            totals.supports.fetch_add(report.supports,std::memory_order_relaxed);
-            totals.more.fetch_add(report.more,std::memory_order_relaxed);
             totals.reused.fetch_add(report.cache.reused,std::memory_order_relaxed);
         }
     }
@@ -220,9 +202,8 @@ void ReportWindow() noexcept {
     BodyReport();DrainSlow();
     const auto planes=totals.planes.exchange(0);
     const auto seen=totals.seen.exchange(0),reused=totals.reused.exchange(0);
-    const auto supports=totals.supports.exchange(0),more=totals.more.exchange(0);
     if(calls && (Cfg().perfProbe || Cfg().perfCombat || wrong))
-        Log("PERF PLANE apart=%u prepared=%u reused=%u support_samples=%u support_extra=%u",planes,seen,reused,supports,more);
+        Log("PERF PLANE apart=%u prepared=%u reused=%u",planes,seen,reused);
     const auto dual=totals.dual.exchange(0),apartDual=totals.dualApart.exchange(0),checksDual=totals.dualChecks.exchange(0);
     if(dual && (Cfg().perfProbe || wrong))
         Log("PERF STARTCOLLECT calls=%u apart=%u checked=%u",dual,apartDual,checksDual);

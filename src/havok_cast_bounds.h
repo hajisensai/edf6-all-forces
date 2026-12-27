@@ -173,25 +173,7 @@ inline bool FaceGap(const Directions& shape,__m128 lo,__m128 hi,__m128 pad) noex
     return _mm_movemask_ps(_mm_and_ps(stable,_mm_cmpgt_ps(gap,margin)))!=0;
 }
 
-// B may be a bevelled convex body. Its enclosing box can cross
-// an inclined plane even if every vertex stays on the far side.
-// Keep a direction only while the whole convex support stays
-// outside one of the expanded half spaces. No vertex order assumed.
-inline bool VertexGap(const Directions& shape,const float* b,__m128 offset,__m128 pad) noexcept {
-    const auto& [amin,amax,bx,by,bz,length]=shape;
-    const auto margin=_mm_mul_ps(length,_mm_add_ps(pad,_mm_set1_ps(.05f)));
-    const auto stable=_mm_and_ps(_mm_cmpgt_ps(length,_mm_set1_ps(.0001f)),_mm_cmplt_ps(length,_mm_set1_ps(1.e12f)));
-    auto less=stable,more=stable;
-    for(unsigned i=0;i<8;++i) {
-        const auto v=i==7 ? Last(b+21) : _mm_loadu_ps(b+i*3);
-        const auto p=Project(bx,by,bz,_mm_sub_ps(v,offset));
-        less=_mm_and_ps(less,_mm_cmpgt_ps(_mm_sub_ps(amin,p),margin));
-        more=_mm_and_ps(more,_mm_cmpgt_ps(_mm_sub_ps(p,amax),margin));
-        if(!_mm_movemask_ps(_mm_or_ps(less,more)))return false;
-    }
-    return true;
-}
-template<bool refine=false> inline bool Apart(const float* a,unsigned na,const float* b,unsigned nb,const Query& q,float fraction,bool second,
+inline bool Apart(const float* a,unsigned na,const float* b,unsigned nb,const Query& q,float fraction,bool second,
                   float threshold=2.0f,bool* plane=nullptr,LastFace* cache=nullptr) noexcept {
     if(second && !(threshold>=-1.0f && threshold<=1.0f))return false;
     if(nb!=8 || (na!=3 && na!=4) || !(fraction>=0 && fraction<=1.0f))return false;
@@ -226,11 +208,8 @@ template<bool refine=false> inline bool Apart(const float* a,unsigned na,const f
     const auto start=_mm_loadu_ps(q.origin),end=_mm_add_ps(start,_mm_loadu_ps(q.motion));
     if(cache) {
         if(!cache->ready){cache->directions=Prepare(a,na,start,end,x,y,z);cache->ready=true;}
-        if(!FaceGap(cache->directions,lo,hi,pad) && (!refine || !VertexGap(cache->directions,b,tr,pad)))return false;
-    } else {
-        const auto axes=Prepare(a,na,start,end,x,y,z);
-        if(!FaceGap(axes,lo,hi,pad) && (!refine || !VertexGap(axes,b,tr,pad)))return false;
-    }
+        if(!FaceGap(cache->directions,lo,hi,pad))return false;
+    } else if(!FaceGap(Prepare(a,na,start,end,x,y,z),lo,hi,pad))return false;
     if(plane)*plane=true;
     return true;
 }

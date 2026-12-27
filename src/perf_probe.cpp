@@ -7,6 +7,7 @@
 #include <dxgi.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -55,6 +56,8 @@ constexpr unsigned kCollideSleepCall=0xA0FC48,kCollideSleep=0x9EAE60;
 constexpr unsigned kDefaultQueueInterface=0x182EC80,kDefaultQueueMode=0x36C;
 constexpr unsigned kModeZeroExecute=0xA0FE74;
 constexpr unsigned kTreeBuildTable=0x1C12DB8,kTreeBuildProcess=0x14A37B0;
+constexpr unsigned kFullCastTable=0x18C20D8,kFullCastProcess=0xE81D40;
+constexpr unsigned kMotionCall=0xE81F2D,kMotionProcess=0xEC1480;
 constexpr unsigned kPostCollideVtable=0x18C1D28;
 constexpr unsigned kContactDispatchCall=0xDAC932,kContactDispatch=0xE781D0;
 constexpr unsigned kPostCollideSignalCall=0xDACA04,kPostCollideSignal=0xDA9F60;
@@ -182,7 +185,7 @@ constexpr TaskKind kCollisionTasks[]={
     {0x18C5AC8,"SolverScheduler"},
     {0x18C1D28,"PostCollide"},{0x18C1CC0,"PreSolve"},{0x18C21E0,"PostSolve"},
     {0x18C1E30,"DeactivationMaintenance"},{0x18C1EE8,"AddActiveBodyPairs"},
-    {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{0x18C20D8,"ProcessFullCasts"},
+    {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{kFullCastTable,"ProcessFullCasts"},
     {kTreeBuildTable,"SimdTreeBuildFirstNLevels"},
 };
 constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=64;
@@ -356,7 +359,19 @@ using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 // Combat-only timing. No graph copy, per-job scan or lock on the fast
 // path. Workers retain values only. The game thread logs after barriers.
 struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
-struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;TreeSample tree;};
+// ProcessFullCasts can process a range of independent motions on
+// each worker. Track the costliest one per long job, including its
+// incoming velocity. A motion may be shared by several bodies.
+struct MotionSeries {
+    LONGLONG peak=0;
+    unsigned calls=0,motion=0,firstBody=0,quality=0;
+    float pos[3]{},linear[3]{},angular[3]{};
+    bool valid=false;
+};
+using MotionFn=void(__fastcall*)(void*,unsigned,void*);
+MotionFn nextMotion=nullptr;
+thread_local MotionSeries* runningMotions=nullptr;
+struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;TreeSample tree;MotionSeries motions;};
 constexpr unsigned kLongTasks=16;
 LongTask longTasks[kLongTasks]{};
 SRWLOCK longLock=SRWLOCK_INIT;
@@ -364,14 +379,15 @@ LONGLONG longThreshold=0;
 unsigned longCount=0;
 std::atomic<unsigned> postedCommands{0},postDispatches{0};
 double cyclesPerMs=0;
-__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr) noexcept {
+__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr,
+                                       const MotionSeries* motions=nullptr) noexcept {
     const auto address=reinterpret_cast<std::uintptr_t>(table)-reinterpret_cast<std::uintptr_t>(image);
     const auto v=address<contactImageSize ? static_cast<unsigned>(address) : 0u;
     AcquireSRWLockExclusive(&longLock);
     ++longCount;
     auto* least=&longTasks[0];
     for(auto& t:longTasks)if(t.end-t.begin<least->end-least->begin)least=&t;
-    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId(),tree ? *tree : TreeSample{}};
+    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId(),tree ? *tree : TreeSample{},motions ? *motions : MotionSeries{}};
     ReleaseSRWLockExclusive(&longLock);
 }
 // 0x160160F builds one broad-phase layer. Its tree, refitter, work
@@ -403,11 +419,57 @@ __declspec(noinline) std::uintptr_t TimedTree(TaskExecuteFn original,void* task,
     }
     return result;
 }
+// The native callback indexes world+178h with a motion ID and reads
+// these two vectors before updating them (0xEC1759). It then starts
+// its attached-body walk at motion+48h (0xEC1D90). No game pointers
+// survive this call. Only this task has the additional per-motion clock.
+void ReadMotion(void* simulation,unsigned index,MotionSeries& sample) noexcept {
+    __try {
+        const auto* world=At<const unsigned char*>(simulation,8);
+        const auto* motion=At<const unsigned char*>(world,0x178)+std::size_t{index}*0x80;
+        const auto id=At<unsigned>(motion,0x48);
+        const auto* body=At<const unsigned char*>(world,0x38)+std::size_t{id&0xFFFFFFu}*0xB0;
+        if(At<unsigned>(body,0x50)!=id || At<unsigned>(body,0x80)!=index)return;
+        sample.firstBody=id;
+        sample.quality=body[0x89];
+        std::memcpy(sample.pos,body+0x30,12);
+        std::memcpy(sample.linear,motion+0x60,12);
+        std::memcpy(sample.angular,motion+0x70,12);
+        sample.valid=true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){sample.valid=false;}
+}
+void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
+    auto* const stats=runningMotions;
+    if(!stats){nextMotion(simulation,index,scratch);return;}
+    MotionSeries sample;
+    ReadMotion(simulation,index,sample);
+    const auto start=Qpc();
+    nextMotion(simulation,index,scratch);
+    const auto elapsed=Qpc()-start;
+    ++stats->calls;
+    if(elapsed<=stats->peak)return;
+    sample.peak=elapsed;sample.motion=index;sample.calls=stats->calls;
+    *stats=sample;
+}
+__declspec(noinline) std::uintptr_t TimedFullCasts(TaskExecuteFn original,void* task,void* context,void* a3,void* a4) {
+    MotionSeries stats;
+    auto* const previous=runningMotions;
+    runningMotions=&stats;
+    const auto begin=Qpc();
+    std::uintptr_t result;
+    __try { result=original(task,context,a3,a4); }
+    __finally { runningMotions=previous; }
+    const auto end=Qpc();
+    if(end-begin>=longThreshold)NoteLongTask(begin,end,image+kFullCastTable,nullptr,&stats);
+    return result;
+}
 std::uintptr_t __fastcall TimedTask(void* task,void* context,void* a3,void* a4) {
     const auto table=At<const void*>(task,0);
     const auto original=At<TaskExecuteFn>(table,0x10);
     if(table==image+kTreeBuildTable && original==reinterpret_cast<TaskExecuteFn>(image+kTreeBuildProcess))
         return TimedTree(original,task,context,a3,a4);
+    if(table==image+kFullCastTable && nextMotion && original==reinterpret_cast<TaskExecuteFn>(image+kFullCastProcess))
+        return TimedFullCasts(original,task,context,a3,a4);
     const auto begin=Qpc();
     const auto result=original(task,context,a3,a4);
     const auto end=Qpc();
@@ -430,6 +492,17 @@ void ReportLongTasks() noexcept {
         if(t.table==kTreeBuildTable)
             Log("PERF PHYSTREE begin=%lld end=%lld cpu_ms=%.4f leaves=%d flags=%X mask=%X",
                 t.begin,t.end,t.tree.cpu,t.tree.leaves,t.tree.flags,t.tree.mask);
+        if(t.table==kFullCastTable && t.motions.calls) {
+            const auto& m=t.motions;
+            const auto speed=[](const float* v) {
+                const float n=v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+                return std::isfinite(n) ? std::sqrt(n) : -1.f;
+            };
+            Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
+                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f",
+                t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
+                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular));
+        }
     }
 }
 
@@ -1430,7 +1503,14 @@ void Install() noexcept {
                 edf::Matches(image,0xE782B0,rangeData,sizeof rangeData) && edf::Matches(image,0xE78301,stride,sizeof stride) &&
                 Chain(kContactDispatchCall,kContactDispatch,reinterpret_cast<void*>(&ContactDispatchProbe),
                       reinterpret_cast<void**>(&nextContactDispatch));
-            Log("HOOK perf physics outliers tasks=%d post_commands=%d",tasks,contacts);
+            constexpr unsigned char indexArg[]={0x48,0x03,0xF6,0x8B,0x54,0xF0,0x20};
+            constexpr unsigned char velocity[]={0x49,0x8B,0x47,8,0x4C,0x8B,0xA8,0x78,1,0,0,0x4C,3,0xEE};
+            constexpr unsigned char firstBody[]={0x41,0x8B,0x7D,0x48};
+            const bool moving=tasks && At<void*>(image,kFullCastTable+0x10)==image+kFullCastProcess &&
+                edf::Matches(image,0xE81F26,indexArg,sizeof indexArg) && edf::Matches(image,0xEC1759,velocity,sizeof velocity) &&
+                edf::Matches(image,0xEC1D90,firstBody,sizeof firstBody) &&
+                Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
+            Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d",tasks,contacts,moving);
         }
         Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
     } else {

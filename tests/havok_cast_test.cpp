@@ -113,30 +113,23 @@ void ExtremeInputs() {
         }
     }
 }
-void SlantedHull() {
+void MovingCorners() {
+    // A changing hull does not invalidate a cached face. Every individual
+    // corner, including the packed tail, can be its only point of contact.
     Pair x;
-    x.q.flags=256;
+    x.q.flags=256;x.a[3]=2;x.a[7]=2;
     for(int i=0;i<3;++i)x.q.axis[i][i]=1;
-    x.a[3]=2;x.a[7]=2;
-    // The AABBs overlap, but all eight corners are beyond x+y=2.
-    for(int i=0;i<8;++i) {
-        const auto d=i&1 ? 2.75f : .25f;
-        x.b[3*i]=d;x.b[3*i+1]=3.f-d+((i&2) ? .25f : 0.f);
-        x.b[3*i+2]=i&4 ? .2f : -.2f;
-    }
     LastFace memo{};
-    auto reject=[&] {return Apart<true>(x.a,x.n,x.b,8,x.q,1.f,true,.1f,nullptr,&memo);};
-    Check(!x.Rejected() && reject(),"vertex supports can separate overlapping boxes");
-    x.q.translation[0]=x.q.translation[1]=.5f;
-    Check(!reject(),"translation into the face cannot reuse a previous verdict");
-    x.q.translation[0]=x.q.translation[1]=0;
-    x.q.motion[1]=1;
-    Check(!reject(),"sweep reaches the slanted hull");
-    x.q.motion[1]=0;
-    x.n=4;x.a[9]=2;x.a[10]=2;
-    Check(!reject(),"fourth face vertex reaches the hull");
-    x.n=3;x.b[21]=x.b[22]=1;x.b[23]=0;
-    Check(!reject(),"last hull vertex reaches the face");
+    auto reject=[&] {return Apart(x.a,x.n,x.b,8,x.q,1.f,true,.1f,nullptr,&memo);};
+    for(int i=0;i<8;++i)x.b[i*3]=3;
+    for(int i=0;i<8;++i) {
+        Check(reject(),"separated hull with cached sweep");
+        x.b[i*3]=1;
+        Check(!reject(),"single contacting hull corner on a cache hit");
+        x.b[i*3]=3;
+    }
+    x.q.motion[0]=1.f;
+    Check(!reject(),"contact only at the sweep end");
 }
 void Conditions() {
     // The origin lies inside the axis-aligned box but behind the
@@ -214,7 +207,7 @@ void Conditions() {
 } // namespace
 
 int main(int argc,char** argv) {
-    Conditions();PackedBoundary();ExtremeInputs();SlantedHull();
+    Conditions();PackedBoundary();ExtremeInputs();MovingCorners();
     if(failures)return 1;
     if(argc!=2 || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)return 77;
     auto* image=reinterpret_cast<unsigned char*>(LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES));
@@ -260,10 +253,7 @@ int main(int argc,char** argv) {
               Apart(other.a,other.n,other.b,8,other.q,other.limit,true,.25f),"new B and start threshold");
         other.q.motion[0]+=4.f;
         Check(Apart(other.a,other.n,other.b,8,other.q,other.limit,false,0,nullptr,&cache)==other.Rejected(),"changed sweep");
-        const bool refined=Apart<true>(s.a,s.n,s.b,8,s.q,s.limit,false);
-        Check(refined==Apart<true>(s.a,s.n,s.b,8,s.q,s.limit,false,0,nullptr,&cache),"cached vertex supports");
-        Check(!reject || refined,"vertex supports preserve every previous rejection");
-        if(!refined)continue;
+        if(!reject)continue;
         if(plane)++planes;
         ++rejected;
         alignas(16) Result hit{};
@@ -271,7 +261,7 @@ int main(int argc,char** argv) {
         const bool native=test(s.a,s.n,s.b,8,&s.q,&hit,nullptr);
         Check(!native && !hit.hit,"a rejected pair must be a native miss");
         const float threshold=(i%97)*0.01f;
-        if(!Apart<true>(s.a,s.n,s.b,8,s.q,s.limit,true,threshold))continue;
+        if(!Apart(s.a,s.n,s.b,8,s.q,s.limit,true,threshold))continue;
         ++starts;
         alignas(16) Result sweep{},start{};
         sweep.fraction=s.limit;
@@ -279,7 +269,7 @@ int main(int argc,char** argv) {
         if(start.hit) {
             ++discarded;
             const float nativeDistance=start.rest[3];
-            Check(!Apart<true>(s.a,s.n,s.b,8,s.q,s.limit,true,nativeDistance),
+            Check(!Apart(s.a,s.n,s.b,8,s.q,s.limit,true,nativeDistance),
                   "equality at the native start distance must not be rejected");
         }
         Check(!contact && !sweep.hit && !StartAccepted(start,threshold),"neither collector may accept a separated pair");
