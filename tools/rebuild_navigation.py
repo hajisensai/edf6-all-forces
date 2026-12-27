@@ -11,19 +11,24 @@ import json
 import os
 import re
 
-import edf41_maps
 from i18n import tr
+import import_navmesh
 import ledger
-import land_battleship_mission as landship
-import make_map_underlay
 import mapcache
 import model_workers
 import modfiles
 import nav_geometry
+import procpriority
 
 OWNER = 'navigation'
-WRITERS = {OWNER, 'bigmap', 'edf41maps', 'edf5dlc', 'xmmaps', 'importmaps', 'mushroom_district', 'tide_reef'}
-FILES = edf41_maps.NAVMESH
+EDF41_OWNER = 'edf41maps'
+LANDSHIP_OWNER = 'land-battleship'
+LANDSHIP_PLAIN = 'AF_STEELTIDE'
+LANDSHIP_MANIFEST = 'MISSION/EDF6/AF_LAND_BATTLESHIP/battleship.json'
+WRITERS = {OWNER, 'bigmap', EDF41_OWNER, 'edf5dlc', 'xmmaps', 'importmaps', 'mushroom_district', 'tide_reef'}
+FILES = import_navmesh.NAVMESH
+WORKER_MEMORY = 1536 * 1024**2
+MAX_WORKERS = 8
 
 
 def _receipt(name: str) -> str:
@@ -81,21 +86,21 @@ def _writer(led: ledger.Ledger, rel: str) -> str:
         return owners[0]
     # EDF4.1 conversion defers both meshes until the underlay has settled.
     mac = rel.rsplit('.NAVMESH', 1)[0] + '.MAC'
-    if led.owners(mac) == [edf41_maps.OWNER] and led.state(mac) == ledger.CURRENT:
-        return edf41_maps.OWNER
+    if led.owners(mac) == [EDF41_OWNER] and led.state(mac) == ledger.CURRENT:
+        return EDF41_OWNER
     return OWNER
 
 
 def _dedicated(led: ledger.Ledger) -> tuple[set[str], list[str]]:
     """Steel Tide ships a matched collision and navigation set. Its own
     manifest is the receipt. Never grant the normal baker that writer."""
-    name = landship.PLAIN
+    name = LANDSHIP_PLAIN
     geometry = [f'MAP/{name}.{ext}' for ext in ('MAC', 'MAD')]
     assets = [*geometry, *_paths(name).values()]
-    if not any(landship.OWNER in led.owners(rel) for rel in assets):
+    if not any(LANDSHIP_OWNER in led.owners(rel) for rel in assets):
         return set(), []
-    record = landship.MANIFEST
-    if led.owners(record) != [landship.OWNER] or led.state(record) != ledger.CURRENT:
+    record = LANDSHIP_MANIFEST
+    if led.owners(record) != [LANDSHIP_OWNER] or led.state(record) != ledger.CURRENT:
         return {name}, [f'{name}: {record}']
     try:
         manifest = modfiles.load_json(led.disk(record), {})
@@ -105,7 +110,7 @@ def _dedicated(led: ledger.Ledger) -> tuple[set[str], list[str]]:
     if not isinstance(hashes, dict):
         return {name}, [f'{name}: {record}']
     faults = [f'{name}: {rel}' for rel in assets
-              if led.owners(rel) != [landship.OWNER] or led.state(rel) != ledger.CURRENT
+              if led.owners(rel) != [LANDSHIP_OWNER] or led.state(rel) != ledger.CURRENT
               or hashes.get(rel) != led.files[ledger.key(rel)]['sha']]
     return {name}, faults
 
@@ -123,7 +128,13 @@ def _worker_maps(game: str) -> nav_geometry.Maps:
     return nav_geometry.Maps(game)
 
 
-def _bake(game: str, name: str, key: str) -> tuple[str, dict[str, bytes]]:
+def _put(led: ledger.Ledger, cache, owner: str, rel: str, data: bytes) -> None:
+    led.put(owner, rel, data)
+    if cache is not None and cache.amend(owner, rel, data):
+        cache.save()
+
+
+def _bake(game: str, name: str, key: str, max_threads: int = 3) -> tuple[str, dict[str, bytes]]:
     # Some earlier map writers restore their own original navigation during an
     # upgrade. In that case replay the verified bake for the same geometry.
     memo = mapcache.Memo(OWNER)
@@ -133,17 +144,42 @@ def _bake(game: str, name: str, key: str) -> tuple[str, dict[str, bytes]]:
         return name, cached
     maps = _worker_maps(game)
     mac, mad = maps.read(name)
-    files = edf41_maps.navigation(mac, mad, maps.donor(name), maps.e6)
+    files = import_navmesh.bake_map_navigation(mac, mad, maps.donor(name), maps.e6, max_threads=max_threads)
     memo.store(name, ctx, {}, files, trimmed=False)
     return name, files
 
 
-def install(game: str, cache=None) -> None:
+def _workers(jobs: int) -> tuple[int, int]:
+    cores = procpriority.usable_cores()
+    budget = max(1, 2 * (cores - procpriority.game_cores(cores)))
+    count = model_workers.workers_for(budget, model_workers.available_memory(), min(MAX_WORKERS, jobs), WORKER_MEMORY)
+    threads = max(2, min(4, budget // max(1, count)))
+    return count, threads
+
+
+def install(game: str, cache=None, *, skip: set[str] | frozenset[str] = frozenset()) -> None:
     led = ledger.Ledger(game)
     dedicated, faults = _dedicated(led)
-    inputs = _inputs(nav_geometry.Maps(game), dedicated)
+    maps = nav_geometry.Maps(game)
+    skip_u = {n.upper() for n in skip}
+    # Hash installed map geometry and receipts in parallel ahead of _inputs/_current.
+    names = [name for name in maps.names() if name.upper() not in dedicated and name.upper() not in skip_u]
+    if names:
+        led.hash_ahead(
+            [f'MAP/{n}.{ext}' for n in names for ext in ('MAC', 'MAD', *FILES)] + [_receipt(n) for n in names],
+            min(8, procpriority.usable_cores()),
+        )
+    inputs = _inputs(maps, dedicated | skip_u)
     wanted: set[str] = set()
-    jobs = []
+    if skip_u:
+        mine = set(led.owned_by(OWNER))
+        for name in maps.names():
+            if name.upper() in skip_u:
+                for rel in (_receipt(name), *_paths(name).values()):
+                    k = ledger.key(rel)
+                    if k in mine:
+                        wanted.add(k)
+    todo: list[tuple[str, str]] = []
     # Check ownership before scheduling expensive work. Never overwrite a
     # foreign sidecar or mark a half-built four-file set current.
     for name, key in inputs.items():
@@ -155,18 +191,19 @@ def install(game: str, cache=None) -> None:
             if _writer(led, rel) == OWNER:
                 wanted.add(ledger.key(rel))
         if not _current(led, name, key):
-            jobs.append((_bake, (game, name, key), f'NAV {name}'))
+            todo.append((name, key))
 
     _worker_maps.cache_clear()
-    if jobs:
-        workers = min(3, make_map_underlay.workers(len(jobs)))
+    if todo:
+        workers, threads = _workers(len(todo))
+        jobs = [(_bake, (game, name, key, threads), f'NAV {name}') for name, key in todo]
         for i, (name, files) in enumerate(model_workers.ordered_jobs(jobs, workers), 1):
             if set(files) != set(FILES) or not all(files.values()):
                 raise ValueError(f'{name}: incomplete navigation bake')
             hashes = {}
             for suffix, rel in _paths(name).items():
                 data = files[suffix]
-                make_map_underlay._put(led, cache, _writer(led, rel), rel, data)
+                _put(led, cache, _writer(led, rel), rel, data)
                 hashes[suffix] = modfiles.sha256(data)
             record = {'key': inputs[name], 'files': hashes}
             led.put(OWNER, _receipt(name), json.dumps(record, sort_keys=True).encode())

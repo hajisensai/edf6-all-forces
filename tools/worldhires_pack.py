@@ -107,6 +107,24 @@ def write_index(folder: str) -> None:
         json.dump({'version': VERSION, 'files': files}, f, indent=1)
 
 
+_STAT_SHA: dict[tuple[str, int, int], str] = {}
+
+
+def _cached_sha(path: str) -> str | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
+    hit = _STAT_SHA.get(key)
+    if hit is not None:
+        return hit
+    digest = sha256_file(path)
+    if digest is not None:
+        _STAT_SHA[key] = digest
+    return digest
+
+
 def checked(folder: str | None) -> tuple[dict[str, str], str | None]:
     """({name: path}, None), every file of the index checked, or ({}, why not)."""
     where = f'{MODEL_DIR}/{INDEX_FILE}'
@@ -121,10 +139,23 @@ def checked(folder: str | None) -> tuple[dict[str, str], str | None]:
     if not isinstance(files, dict) or index.get('version') != VERSION or not _whole(set(files)) or any(
             os.path.basename(n) != n for n in files):
         return {}, tr('{where} 与安装器不配套', '{where} does not match the installer').format(where=where)
+    items = list(files.items())
+    paths = [os.path.join(folder, name) for name, _ in items]
+    # Fast size check first before hashing ~480 MB in parallel.
+    for (name, entry), path in zip(items, paths):
+        if not os.path.isfile(path) or os.path.getsize(path) != entry.get('size'):
+            return {}, tr('模型包里的 {name} 缺失或内容不对', '{name} in the model pack is missing or holds other bytes').format(
+                name=f'{MODEL_DIR}/{name}')
+    from concurrent.futures import ThreadPoolExecutor
+    workers = min(8, os.cpu_count() or 4, max(1, len(paths)))
+    if workers > 1:
+        with ThreadPoolExecutor(workers) as ex:
+            digests = list(ex.map(_cached_sha, paths))
+    else:
+        digests = [_cached_sha(p) for p in paths]
     out = {}
-    for name, entry in files.items():
-        path = os.path.join(folder, name)
-        if not os.path.isfile(path) or os.path.getsize(path) != entry.get('size') or sha256_file(path) != entry.get('sha256'):
+    for (name, entry), path, got in zip(items, paths, digests):
+        if got != entry.get('sha256'):
             return {}, tr('模型包里的 {name} 缺失或内容不对', '{name} in the model pack is missing or holds other bytes').format(
                 name=f'{MODEL_DIR}/{name}')
         out[name] = path
@@ -135,6 +166,7 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     led = ledger.Ledger(root)
     found, why = checked(obj_model.model_dir(MODEL_DIR))
     if why is None:
+        led.hash_ahead([_rel(n) for n in found if not _is_place(n, building_plan.WOODS_KIND)], min(8, os.cpu_count() or 4))
         taken = next((n for n in found if led.blocked(OWNER, _rel(n))), None)
         if taken:
             why = tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
@@ -143,15 +175,20 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     written: list[str] = []
     keep: set[str] = set()
     if why is None:
-        base = streamworld.range_assets(root)
-        written += led.put_files(OWNER, base)
-        keep |= {ledger.key(rel) for rel in base}
+        kept_base = streamworld.range_assets_current(root, led, OWNER)
+        if kept_base is not None:
+            keep |= kept_base
+        else:
+            base = streamworld.range_assets(root)
+            written += led.put_files(OWNER, base)
+            streamworld.remember_range_assets(root, base)
+            keep |= {ledger.key(rel) for rel in base}
         for name, path in found.items():
             if _is_place(name, building_plan.WOODS_KIND):
                 continue
             rel = _rel(name)
             keep.add(ledger.key(rel))
-            if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256_file(path):
+            if ledger.key(rel) in mine and ledger.disk_sha(led.mods, led.disk(rel)) == _cached_sha(path):
                 continue
             with open(path, 'rb') as f:
                 led.put(OWNER, rel, f.read(), written=written)

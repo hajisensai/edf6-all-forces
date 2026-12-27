@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, replace
 from typing import Callable
@@ -135,6 +136,15 @@ class Kit:
     ranges: tuple[tuple[int,int], ...] = ()
     gaze: bool = False
     panoramic: bool = False   # a panoramic cockpit (PANORAMIC): the vehicle is folded in the rider's view, the kit kept
+    finalize_liner: Callable[['Kit'], None] | None = None
+
+
+_DEFER_LINER = threading.local()
+
+
+def defer_liner() -> bool:
+    """True inside fitted() so kits may defer expensive gap_liner cuts until hardware fits."""
+    return bool(getattr(_DEFER_LINER, 'active', False))
 
 
 KitFn = Callable[[dict[str, float]], Kit]   # the room round the eye (clearance) -> the kit laid out in it
@@ -509,7 +519,16 @@ def exposed(tris, points):  # noqa: ANN001, ANN201 - numpy in, a bool per point 
     triangle, fast enough for a cockpit cut from a real model (tens of thousands of vertices)."""
     import numpy as np
     pts, back = np.unique(np.round(np.asarray(points, dtype=np.float64), 4), axis=0, return_inverse=True)
-    tris = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
+    tris = np.ascontiguousarray(tris, dtype=np.float64).reshape(-1, 3, 3)
+    if not len(pts):
+        return np.zeros(len(back), dtype=bool)
+    import edf6native
+    lib = edf6native.lib()
+    if lib is not None:
+        pts_c = np.ascontiguousarray(pts, dtype=np.float64)
+        out_u8 = np.empty(len(pts_c), dtype=np.uint8)
+        lib.edf6_cockpit_exposed(tris.ctypes.data, len(tris), pts_c.ctypes.data, len(pts_c), out_u8.ctypes.data)
+        return out_u8.astype(bool)[back.reshape(-1)]
     out = np.zeros(len(pts), dtype=bool)   # by unique point
     for d in RAYS:
         rest = np.flatnonzero(~out)
@@ -687,7 +706,25 @@ def fitted(tris, fit: Fit, kit_fn: KitFn) -> Kit:  # noqa: ANN001 - numpy
     for round_index in range(SHRINK_ROUNDS + 1):
         print(tr('        席位 {seat}：适配第 {round}/{rounds} 轮，读取座舱部件……', '        Seat {seat}: fitting round {round}/{rounds}, reading the cockpit parts...').format(
             seat=fit.seat, round=round_index + 1, rounds=SHRINK_ROUNDS + 1), flush=True)
-        kit = kit_fn(room)
+        prev_defer = getattr(_DEFER_LINER, 'active', False)
+        _DEFER_LINER.active = True
+        try:
+            kit = kit_fn(room)
+        finally:
+            _DEFER_LINER.active = prev_defer
+        if kit.finalize_liner is not None:
+            # Check non-conforming hardware first; only pay for gap_liner once hardware fits the room.
+            hw_parts = [p for p in kit.parts if p.name not in kit.outside and p.name not in kit.conform]
+            hw_local = [v.pos for p in hw_parts for v in p.verts]
+            if hw_local:
+                hw_bad = exposed(tris, [to_model(q, m, fit.scale) for q in hw_local])
+                if hw_bad.any():
+                    hw_press = {side for q, b in zip(hw_local, hw_bad) if b for side in _sides(q, room)}
+                    if hw_press:
+                        room = {k: v * SHRINK if k in hw_press else v for k, v in room.items()}
+                        continue
+            kit.finalize_liner(kit)
+            kit.finalize_liner = None
         if kit.conform:
             _conform(tris, kit, m, fit.scale)
         inside = [p for p in kit.parts if p.name not in kit.outside]

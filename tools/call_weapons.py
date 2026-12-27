@@ -236,6 +236,22 @@ def stock(game_root: str, rel: str) -> bytes:
     return _game(game_root).read(folder, name)
 
 
+_REAL_STOCK = stock
+
+
+def stock_digest(game_root: str, rel: str) -> str | None:
+    """Fast CPK TOC + archive-stat fingerprint for a Root.cpk member (avoids reading & decompressing 2,000+ members on warm checks)."""
+    try:
+        g = _game(game_root)
+        folder, name = rel.split('/')
+        key = g._key(folder, name)
+        e = g.cpk.index[key]
+        st = os.stat(g.cpk.path)
+    except (OSError, KeyError, ValueError):
+        return None
+    return f"cpk:{st.st_size}:{st.st_mtime_ns}:{e['FileOffset']}:{e['FileSize']}:{e['ExtractSize']}:{e['CRC']}"
+
+
 def _mods(game_root: str, *rel: str) -> str:
     return os.path.join(game_root, 'Mods', *[p for r in rel for p in r.split('/')])
 
@@ -912,36 +928,50 @@ def load_shared(game_root: str) -> Shared:
 def stack(game_root: str) -> dict[str, bytes]:
     """Prepare the SGOs and shared tables without writing to Mods. Keep every existing row at its index and use
     placeholders for support calls on the map. Only generated data from verified inputs is reused."""
-    s = load_shared(game_root)
-    before = s.ids
-    plan = plan_rows(before)
-    check_room(len(before) + len(plan.appended), record_room(game_root))
-    ports, left_out = pw.build(game_root, lambda rel: stock(game_root, rel))
+    fast = stock is _REAL_STOCK
+    s_digest = (lambda rel: stock_digest(game_root, rel)) if fast else None
+    ports, left_out = pw.build(game_root, lambda rel: stock(game_root, rel), stock_digest=s_digest)
     if left_out:
         reasons = sorted(set(left_out.values()))
         print(f'Ported weapons (EDF5, EDF4.1): {len(ports)} of {len(pw.PORTS)} built, {len(left_out)} wait as placeholders: '
               + '; '.join(reasons[:3]) + (' ...' if len(reasons) > 3 else ''))
     live = [c for c in CALLS if not placeholder(c)]   # a support on the map, an undeployed unit: a placeholder row
     fallback = {c.id for c in live if model_missing(c)}
-    # A ported weapon this run cannot build for want of its game keeps the row an earlier install gave it (all its files
-    # are still in Mods), else its row is a placeholder until the game is there (pw.pending_*): its index is taken either
-    # way. One the conversion refuses (edf5port.Unsupported) is a placeholder even then: the SGO an earlier install
-    # wrote is what an older conversion made of it (2026-10-10: 4.1 weapons with no muzzle, which crash on firing).
-    kept = {p.id for p in pw.PORTS if p.id not in ports and left_out[p.id].startswith(pw.Unavailable.__name__)
-            and plan.at[p.id] < len(before) and before[plan.at[p.id]] == p.id
-            and all(os.path.isfile(_mods(game_root, rel)) for rel in pw.files(p))}
+    source = {rel: base(game_root, rel) for rel in SHARED}
+    s: Shared | None = None
+    plan: Plan | None = None
+    kept: set[str] = set()
+    if left_out:
+        # Only parse WEAPONTABLE.SGO upfront when a port is missing and may keep an existing row.
+        table_doc = dsgo.parse(source[TABLE])
+        before = [r.items[0] for r in _rows(table_doc, TABLE)]
+        plan = plan_rows(before)
+        kept = {p.id for p in pw.PORTS if p.id not in ports and left_out[p.id].startswith(pw.Unavailable.__name__)
+                and plan.at[p.id] < len(before) and before[plan.at[p.id]] == p.id
+                and all(os.path.isfile(_mods(game_root, rel)) for rel in pw.files(p))}
     # Port assets are returned directly by their converter. This stage depends only on which ports were built/kept
     # and their row definitions. Hash the effective registry values (including the order of any named DSGO fields).
     definitions = [(p.id, p.template, p.category, p.level, p.stars, p.game, p.text) for p in pw.PORTS]
+    room = record_room(game_root)
     ctx = mapcache.context('call_weapons', module='call_weapons', live=[c.id for c in live], fallback=sorted(fallback),
-                           built=sorted(ports), kept=sorted(kept),
+                           built=sorted(ports), kept=sorted(kept), room=room[0], fast_stock=fast,
                            ports=modfiles.sha256(json.dumps(definitions, ensure_ascii=False).encode()))
 
     def read(name: str) -> bytes:
         kind, rel = name.split('/', 1)
-        return s.source[rel] if kind == 'BASE' else stock(game_root, rel)
+        return source[rel] if kind == 'BASE' else stock(game_root, rel)
 
-    inputs = mapcache.Recorder(read)
+    def digest(name: str) -> Any:
+        kind, rel = name.split('/', 1)
+        if kind == 'BASE':
+            return modfiles.sha256(source[rel])
+        if s_digest is not None:
+            got = s_digest(rel)
+            if got is not None:
+                return got
+        return mapcache.UNKNOWN
+
+    inputs = mapcache.Recorder(read, digest)
     memo = mapcache.Memo('calls')
     result = memo.lookup('stack', ctx, inputs)
     if result is None:
@@ -949,11 +979,24 @@ def stack(game_root: str) -> dict[str, bytes]:
         # must be stacked again so its rows survive. All other inputs must still match either way.
         result = memo.settled('stack', ctx, inputs)
     if result is None:
+        s = Shared(dsgo.parse(source[TABLE]), {rel: dsgo.parse(source[rel]) for rel in TEXTS}, source)
+        _check_counts(game_root, len(s.rows), {rel: len(s.text_rows(rel)) for rel in TEXTS})
+        before = s.ids
+        if plan is None:
+            plan = plan_rows(before)
+        check_room(len(before) + len(plan.appended), room)
         for rel in SHARED:
             inputs('BASE/' + rel)
         result = _stack_rows(s, plan, live, fallback, set(ports), kept,
                              lambda rel: inputs('STOCK/' + rel))
-        memo.store('stack', ctx, inputs.reads(), result,
+        reads = inputs.reads()
+        if s_digest is not None:
+            for k in list(reads):
+                if k.startswith('STOCK/'):
+                    got = s_digest(k[6:])
+                    if got is not None:
+                        reads[k] = got
+        memo.store('stack', ctx, reads, result,
                    outs={'BASE/' + rel: modfiles.sha256(result[rel]) for rel in SHARED})
     for files in ports.values():
         result.update(files)

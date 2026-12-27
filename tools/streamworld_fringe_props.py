@@ -15,9 +15,9 @@ import numpy as np
 
 import building_gen as bg
 import building_hk
-import edf41_maps
 import hkcms_build
 import map_pack_index
+import rootcpk
 import streamworld_props as swp
 import streamworld_props_buildings as buildings
 import worldsurface_trees as trees
@@ -118,5 +118,5 @@ def build_from(mad: bytes, mac: bytes) -> dict[str, bytes]:
 
 def build(game_root: str | Path) -> dict[str, bytes]:
     """Flat MAP file names, without side effects or reads from existing profiles."""
-    stock = edf41_maps.Archives(str(game_root))
+    stock = rootcpk.MapArchives(str(game_root))
     return build_from(stock.read(bg.DONOR_MAD), stock.read(f'{buildings.DONOR_MAP}.MAC'))

@@ -224,13 +224,14 @@ def prop_contacts(heights: np.ndarray, grid: tuple, pos: np.ndarray, rotation: n
 
 
 def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Supports | None = None,
-           props: dict[int, list[Prop]] | None = None) -> dict[int, Cover]:
+           props: dict[int, list[Prop]] | None = None, *, tf=None, shapes=None) -> dict[int, Cover]:
     """Per mapb record in `pieces` (placements to dig, each its model's only one) with an underlay field in the
     collision.hkt `hkt`: its Cover (none when nothing covers it). `records`: every terrain record of the map. `props`
     gets, per such record, the props standing on its field (prop_contacts)."""
     import hkfile
     import hkheightfield
-    tf = hkfile.read(hkt)
+    if tf is None:
+        tf = hkfile.read(hkt)
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         return {}                     # a classic hkp (2014 / 2015) collision: no underlay, nothing dug
     fields: dict[str, tuple] = {}
@@ -252,7 +253,8 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Suppor
                 supporting_fields[model] = r.h
     if not fields:
         return {}
-    shapes = map_underlay.Shapes(hkt)
+    if shapes is None:
+        shapes = map_underlay.Shapes(hkt)
     by_model: dict[str, list[int]] = {}
     for k, (name, item, _pos, _rot) in enumerate(shapes.bodies):
         if item and map_underlay.TAG not in name:

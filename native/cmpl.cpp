@@ -29,7 +29,25 @@ struct Encoder {
     struct Node { int16_t l, r, d, pad; };          // the tree as the reference's lson / rson / dad: 0..N+256 fit int16
     Node t[N + 257];
     int mpos = 0, mlen = 0;
-    Encoder() { for (auto& x : t) x = Node{int16_t(NIL), int16_t(NIL), int16_t(NIL), 0}; }
+
+    static const Node* initial_table() {
+        static const struct Table {
+            Node t[N + 257];
+            Table() {
+                for (auto& x : t) x = Node{int16_t(NIL), int16_t(NIL), int16_t(NIL), 0};
+            }
+        } init;
+        return init.t;
+    }
+
+    Encoder() { reset(); }
+
+    void reset() {
+        std::memset(text, 0, sizeof(text));
+        std::memcpy(t, initial_table(), sizeof(t));
+        mpos = 0;
+        mlen = 0;
+    }
 
     void insert(int r) {
         int cmp = 1;
@@ -113,7 +131,9 @@ extern "C" __declspec(dllexport) size_t edf6_cmpl_compress(const uint8_t* data, 
     const uint32_t size = uint32_t(n);
     out[o++] = uint8_t(size >> 24); out[o++] = uint8_t(size >> 16); out[o++] = uint8_t(size >> 8); out[o++] = uint8_t(size);
     if (n == 0) return o;
-    Encoder* e = new Encoder();
+    thread_local Encoder enc;
+    enc.reset();
+    Encoder* e = &enc;
     uint8_t code[17] = {};
     int cptr = 1;
     unsigned mask = 1;
@@ -164,7 +184,6 @@ extern "C" __declspec(dllexport) size_t edf6_cmpl_compress(const uint8_t* data, 
     }
     if (cptr > 1)
         for (int k = 0; k < cptr; ++k) out[o++] = code[k];
-    delete e;
     return o;
 }
 
@@ -201,4 +220,10 @@ extern "C" __declspec(dllexport) size_t edf6_cmpl_decompress(const uint8_t* data
         }
     }
     return produced < size ? produced : size;
+}
+
+// Convenience wrapper taking the full CMPL buffer (8-byte header included) so Python avoids a slice copy.
+extern "C" __declspec(dllexport) size_t edf6_cmpl_decompress_full(const uint8_t* data, size_t n, uint8_t* out, size_t size) {
+    if (n < 8) return 0;
+    return edf6_cmpl_decompress(data + 8, n - 8, out, size);
 }
