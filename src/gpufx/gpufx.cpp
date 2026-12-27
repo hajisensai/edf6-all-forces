@@ -169,6 +169,7 @@ std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
 std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
 std::atomic<int> optRayMode{0};
+std::atomic<bool> optNativeCloud{false};
 float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
@@ -1364,6 +1365,7 @@ void PublishOptions() noexcept {
     optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
+    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12 && !c.frameD3D12,std::memory_order_relaxed);
     optRayMode.store(c.enabled && c.gpuFx ? c.gpuFxRayTracing : 0,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
@@ -2790,13 +2792,7 @@ void TickNative(ULONGLONG now,float dt) noexcept {
     }
     publishedSources=optAir.load(std::memory_order_relaxed) ? heatfield::current : heatfield::Sources{};
     std::memcpy(publishedEye,wakeEye,sizeof(wakeEye));
-    publishedWeather.count=localWeather ? localWeather->count : 0u;
-    publishedWeather.ambient=publishedWeather.count ? localWeather->ambient : windflow::Environment{};
-    for(unsigned i=0;i<publishedWeather.count;++i) {
-        publishedWeather.field[i]=localWeather->nearField[i].mask;
-        publishedWeather.mesh[i]=localWeather->nearField[i].geometry;
-        publishedWeather.actors[i]=localWeather->nearField[i].actors;
-    }
+    publishedWeather.Publish(localWeather.get());
     publishedSkyQuery.motion=skyMotion;
     publishedWetness=wetGround;
     publishedNow=pool->Now();std::memcpy(publishedWind,pool->Wind(),sizeof(publishedWind));
@@ -3360,6 +3356,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.sim=&renderSim;
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
+        vp.nativeCloud=vp.eyeIndex<2 && optNativeCloud.load(std::memory_order_relaxed);
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -3423,6 +3420,21 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.profile=optProbe.load(std::memory_order_relaxed);
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
+        if(vp.nativeCloud && vp.cloud[2]>0.f) {
+            struct CloudStats {unsigned draws=0,frames=0,failures=0;bool active=false;};
+            static thread_local CloudStats counts[2];
+            auto& q=counts[vp.eyeIndex];
+            ++q.frames;
+            q.draws+=st.cloud12Drawn ? 1u : 0u;
+            q.failures+=st.cloud12Failure ? 1u : 0u;
+            if(q.frames==600 || (!q.active && (st.cloud12Drawn || st.cloud12Failure)) ||
+               (st.cloud12Failure && q.failures==1)) {
+                Log("GPUFX CLOUD12 view=%u frames=%u raster=%u failed=%u last=%s",vp.eyeIndex,q.frames,q.draws,q.failures,
+                    st.cloud12Failure ? st.cloud12Failure : st.cloud12Drawn ? "active" : "waiting");
+                if(q.frames==600)q={};
+                q.active=true;
+            }
+        }
         if(st.air.count && TryAcquireSRWLockExclusive(&windLock)) {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }

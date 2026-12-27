@@ -142,6 +142,7 @@ struct ViewParams {
     unsigned triangleCount=0;
     const rays::Actor* actors=nullptr;
     unsigned actorCount=0;
+    bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
     float cloud[4]{}; // layer base, depth, coverage, feature size
     float cloudMotion[4]{}; // translated x/z, origin y, vertical billow phase in metres
     float haze[4]{};
@@ -187,6 +188,8 @@ struct Stats {
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
     bool rayQueued=false,rayComposed=false,rayRebuilt=false;
+    bool cloud12Drawn=false;
+    const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
     unsigned rayAge=0;
     const char* rayFailure=nullptr;
     long rayError=0;

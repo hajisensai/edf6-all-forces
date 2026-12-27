@@ -1,4 +1,5 @@
 #include "gpufx_gpu.h"
+#include "gpufx_cloud12.h"
 #include "../mech_worm.h"
 #include "gpufx_compute.h"
 
@@ -1515,6 +1516,7 @@ struct FrameConstants {
 };
 // The HLSL cbuffer Frame: two float4x4 and twenty-four float4, the same order.
 static_assert(sizeof(FrameConstants)==2*64+24*16,"FrameConstants is the HLSL cbuffer Frame");
+static_assert(sizeof(FrameConstants)==Cloud12::frameBytes);
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1616,10 +1618,12 @@ struct Renderer::Impl final {
     ComPtr<ID3D11VertexShader> shapeVs;
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
+    dxbc::Code hazeVsCode,cloudCode;
+    Cloud12 cloud12;
     rays::Bridge rayBridge[2];
     ComPtr<ID3D11RenderTargetView> cloudTarget;
     ComPtr<ID3D11ShaderResourceView> cloudView;
-    static constexpr UINT cloudW=640,cloudH=360;
+    static constexpr UINT cloudW=Cloud12::width,cloudH=Cloud12::height;
     ComPtr<ID3D11VertexShader> heatVs;
     ComPtr<ID3D11PixelShader> heatPs;
     ComPtr<ID3D11Buffer> heatBuffer;
@@ -1713,7 +1717,12 @@ struct Renderer::Impl final {
         ctx->VSSetShader(vs.Get(),nullptr,0);
     }
 
-    ~Impl() noexcept { if(compilerModule)FreeLibrary(compilerModule); }
+    ~Impl() noexcept {
+#ifndef EDF6_EMBED_DXBC
+        hazeVsCode.Reset();cloudCode.Reset();
+#endif
+        if(compilerModule)FreeLibrary(compilerModule);
+    }
 
     bool Compile(const char* entry,const char* profile,dxbc::Code& blob) noexcept {
 #ifdef EDF6_EMBED_DXBC
@@ -1761,7 +1770,7 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
-            dxbc::Code hazeVsCode,hazePsCode,cloudCode,rayCode;
+            dxbc::Code hazePsCode,rayCode;
             if(Compile("PackRays","ps_5_0",rayCode))
                 device->CreatePixelShader(rayCode->GetBufferPointer(),rayCode->GetBufferSize(),nullptr,&rayPack);
             D3D11_TEXTURE2D_DESC desc{};
@@ -2145,7 +2154,17 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(rtvDesc.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || cd.SampleDesc.Count!=1)return refuse("colour target multisampled or not 2D");
     if(dd.SampleDesc.Count!=1 || dd.MipLevels!=1 || dd.ArraySize!=1)return refuse("depth multisampled or layered");
     if(dd.Width!=cd.Width || dd.Height!=cd.Height)return refuse("depth and colour differ in size");
-    if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
+    const bool nativeCloud=view.nativeCloud && view.cloud[2]>0.f &&
+        s.cloud12.Prepare(context,dd.Width,dd.Height,depthViewFormat,
+                          s.hazeVsCode->GetBufferPointer(),s.hazeVsCode->GetBufferSize(),
+                          s.cloudCode->GetBufferPointer(),s.cloudCode->GetBufferSize(),st.cloud12Failure);
+    // A worm writes its self-occlusion to a DSV. Only that case needs a
+    // second copy before DX12 can read the final depth for this view.
+    const bool wormDepth=nativeCloud && worm::Active();
+    const bool sharedDepth=nativeCloud && !wormDepth;
+    if(sharedDepth) {
+        if(s.depthCopy){s.wormDS.Reset();s.depthView.Reset();s.depthCopy.Reset();}
+    } else if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
     if(!s.PrepareTestView(depth,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth test view failed");
     UINT viewports=1;
     D3D11_VIEWPORT vp{};
@@ -2361,7 +2380,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             }
         }
         s.PrepareFlipbook(context,flipPixels_);
-        context->CopyResource(s.depthCopy.Get(),depth);
+        context->CopyResource(sharedDepth ? s.cloud12.Depth() : s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
         context->OMSetRenderTargets(1,&target,s.testView.Get());
         context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
@@ -2379,8 +2398,12 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->VSSetConstantBuffers(0,2,cbs);
         context->PSSetConstantBuffers(0,2,cbs);
         context->VSSetShaderResources(0,1,&pv);
-        if(worm::Active())s.DrawWorm(context,target,st.reversed);
-        ID3D11ShaderResourceView* dv=s.depthView.Get();
+        if(nativeCloud ? wormDepth : worm::Active())s.DrawWorm(context,target,st.reversed);
+        if(wormDepth)context->CopyResource(s.cloud12.Depth(),s.depthCopy.Get());
+        // Scars and ray packing only read depth. Let those run alongside
+        // the native raster pass. Its shader does not use the DXR history.
+        const bool cloudSubmitted=nativeCloud && s.cloud12.Submit(&f,st.cloud12Failure);
+        ID3D11ShaderResourceView* dv=sharedDepth ? s.cloud12.DepthView() : s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
         if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
         // Pack the opaque scene and queue DXR on the same adapter. Read
@@ -2459,17 +2482,22 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             context->OMSetDepthStencilState(s.noDepth.Get(),0);
             ID3D11ShaderResourceView* empty=nullptr;
             if(view.cloud[2]>0.f) {
-                D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
                 context->PSSetShaderResources(1,1,&empty);
-                context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
-                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
-                context->RSSetViewports(1,&low);
-                context->PSSetShader(s.cloudPs.Get(),nullptr,0);
-                context->Draw(3,0);
-                context->RSSetViewports(1,&vp);
-                context->OMSetRenderTargets(1,&target,s.testView.Get());
-                context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
-                context->PSSetShaderResources(1,1,s.cloudView.GetAddressOf());
+                auto* cloud=cloudSubmitted ? s.cloud12.Acquire(st.cloud12Failure) : nullptr;
+                st.cloud12Drawn=cloud!=nullptr;
+                if(!cloud) {
+                    D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
+                    context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
+                    context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                    context->RSSetViewports(1,&low);
+                    context->PSSetShader(s.cloudPs.Get(),nullptr,0);
+                    context->Draw(3,0);
+                    context->RSSetViewports(1,&vp);
+                    context->OMSetRenderTargets(1,&target,s.testView.Get());
+                    context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
+                    cloud=s.cloudView.Get();
+                }
+                context->PSSetShaderResources(1,1,&cloud);
                 context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
             }
             context->PSSetShader(s.hazePs.Get(),nullptr,0);
@@ -2654,8 +2682,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 context->PSSetShaderResources(16,1,&scene);
                 context->VSSetShaderResources(slot,1,&prims);
                 context->PSSetShaderResources(slot,1,&prims);
-                ID3D11ShaderResourceView* depthSrv=s.depthView.Get();
-                context->PSSetShaderResources(2,1,&depthSrv);
+                context->PSSetShaderResources(2,1,&dv);
                 ID3D11Buffer* frame=s.frameCb.Get();
                 context->VSSetConstantBuffers(0,1,&frame);
                 context->PSSetConstantBuffers(0,1,&frame);
