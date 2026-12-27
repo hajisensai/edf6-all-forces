@@ -181,15 +181,30 @@ struct TileSurvey::State {
             const float momentum=std::fabs(v.x)+std::fabs(v.y)+std::fabs(v.z)+std::fabs(f.expansion);
             const float r=(std::min)(512.f,f.radius);
             const float power=(std::fabs(v.heat)+.3f*momentum)*r*r;
-            if(!(power>=4.f) || !std::isfinite(power))continue;
+            if(!(power>0.f) || !std::isfinite(power))continue;
             const auto corner=sw::BlockOf(x-sw::kBlock*.5,z-sw::kBlock*.5);
             sources.push_back({key,{corner,2,2},power});
         }
+        // A burst of weak shots can justify a distant pressure patch.
+        // Combine only the ranking weights per terrain block. Every
+        // source retains its original pressure, radius and location.
+        std::sort(sources.begin(),sources.end(),[](const Source& a,const Source& b){
+            if(!(a.key==b.key))return a.key<b.key;
+            if(a.power!=b.power)return a.power>b.power;
+            return a.patch.start<b.patch.start;
+        });
+        std::size_t n=0;
+        for(const auto& f:sources) {
+            if(n && sources[n-1].key==f.key)sources[n-1].power+=f.power;
+            else sources[n++]=f;
+        }
+        sources.resize(n);
         std::sort(sources.begin(),sources.end(),[](const Source& a,const Source& b){
             if(a.power!=b.power)return a.power>b.power;
             if(a.key==b.key)return a.patch.start<b.patch.start;
             return a.key<b.key;
         });
+        while(!sources.empty() && sources.back().power<4.f)sources.pop_back();
         for(const auto& f:sources)for(unsigned i=0;i<kActivityPatches;++i)
             if(plan.regions[i+2].Contains(f.key)) {
                 auto& a=nextActivity[i];
@@ -358,8 +373,8 @@ struct TileSolver::State {
             child.mission=in.mission;child.serial=in.serial;child.seconds=in.seconds;
             child.dt=in.dt;child.inflow=in.inflow;child.rain=in.rain;child.datum=in.datum;
             child.buildings=in.buildings;child.ground=request.ground[n];
-            child.forces=in.forces;
             Solver::Refinement detail;
+            detail.forces=&in.forces;
             // Import the PREVIOUS exterior. This step's local sources
             // must not be replayed on top of themselves after a move.
             detail.exterior=last ? last->grid.get() : nullptr;

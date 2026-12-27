@@ -239,6 +239,25 @@ void RemoteActivity() {
     auto expired=Step(solver,in);
     Check(!expired->stats.tileRestored,"long-abandoned regions do not resurrect stale air");
 }
+void RemoteBurst() {
+    Input in=Base();in.inflow={};in.bounds={-65536,-65536,131072,131072,0,96,96};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={32,2,32};
+    for(int i=0;i<6;++i)in.forces.push_back({{131104+float(i),2,-16352},2,{.3f,0,0,.36f},0});
+    Survey(survey,in,eye);
+    auto active=Step(solver,in);
+    Check(active->detail[2] && Heat(*active->detail[2])>0 && active->stats.tileRegions==2,
+          "nearby small impulses collectively wake one remote region");
+    Input reference=Base();reference.inflow={};
+    const auto& g=*active->detail[2];
+    reference.bounds={g.minX,g.minZ,g.dx*g.nx,g.dz*g.nz,0,g.nx,g.nz};
+    for(int i=0;i<6;++i)reference.forces.push_back({{131104+float(i),2,-16352},2,{.3f,0,0,.36f},0});
+    Solver direct;Solver::Refinement nested;
+    Tick(reference);
+    auto result=direct.Step(reference,&nested);
+    Check(result && std::fabs(Heat(*result->grid)-Heat(g))<.0001,
+          "ranking does not replace the individual thermal sources supplied to a refined solve");
+}
 void SplitAndShift() {
     Input in=Base();
     TileSurvey survey;TileSolver solver;
@@ -293,7 +312,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();SplitAndShift();Cost();
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

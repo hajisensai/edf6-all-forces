@@ -2,6 +2,7 @@
 // apertures. Use the actual facade normals, area and height of each opening.
 // External loading comes from the mission solver, never the listener.
 #include "wind_vents.h"
+#include "wind_spatial.h"
 #include "atmosphere.h"
 #include <algorithm>
 #include <cmath>
@@ -28,9 +29,15 @@ bool Valid(const Opening& o) noexcept {
     return std::fabs(a*a+b*b-1.f)<.012f;
 }
 bool Valid(const Block& b) noexcept {
-    return Finite(b.center) && Finite(b.axisX) && Finite(b.axisZ) && Finite(b.half) &&
-           b.half[0]>0.f && b.half[1]>0.f && b.half[2]>0.f &&
-           b.half[0]<2000.f && b.half[1]<2000.f && b.half[2]<2000.f;
+    if(!Finite(b.center) || !Finite(b.axisX) || !Finite(b.axisZ) || !Finite(b.half))return false;
+    // Coplanar collision meshes have zero extent on one axis. A wall
+    // or a floor still separates rooms. Lines and points do not.
+    unsigned axes=0;
+    for(float h:b.half) {
+        if(h<0.f || h>=2000.f)return false;
+        if(h>0.f)++axes;
+    }
+    return axes>=2;
 }
 float Mix(float a,float b,float t) noexcept {return a+(b-a)*t;}
 float ExternalPressure(const Grid& g,const std::vector<float>& p,float x,float y,float z) noexcept {
@@ -94,7 +101,7 @@ struct Extent {
 struct Building {
     std::uint64_t id=0;
     float ax=1,az=0; // world unit X axis. The local Z axis is (-az,ax).
-    Extent box;
+    Extent box,estimate;
     std::vector<float> floors;
     struct Wall {float x,z,y,hx,hz,hy;std::uint32_t part;};
     std::vector<Wall> walls;
@@ -147,7 +154,7 @@ struct Building {
             const float dx=block.axisX[0],dz=block.axisX[2];
             const float length=std::sqrt(dx*dx+dz*dz);
             if(!(length>.99f && length<1.01f))return;
-            box=Extent{};ax=dx/length;az=dz/length;measured=true;
+            estimate=box;box=Extent{};ax=dx/length;az=dz/length;measured=true;
         }
         const float x=block.center[0]-origin[0],z=block.center[2]-origin[2];
         const auto* u=block.axisX;
@@ -183,6 +190,10 @@ struct Building {
         box.Grow(x-3.f*nx,y,z,0,.5f,0);
     }
     void Divide(const Building* old,float datum) {
+        if(measured && (!(box.low<box.high) || !(box.x0<box.x1) || !(box.z0<box.z1))) {
+            // A surviving facade by itself supplies no enclosed volume.
+            box=estimate;ax=1;az=0;measured=false;floors.clear();walls.clear();
+        }
         if(!(box.low<box.high))return;
         std::sort(floors.begin(),floors.end());
         float bottom=box.low;
@@ -571,6 +582,31 @@ struct VentSolver::State {
     unsigned apertures=0,open=0;
     std::vector<Building> buildings;
     std::unordered_map<std::uint64_t,std::size_t> index;
+    LocalIndex blocks;
+    std::vector<std::size_t> local,wide;
+    float reach=0;
+    void IndexRooms() {
+        if(buildings.size()<64)return;
+        std::vector<std::array<float,3>> centers;
+        centers.reserve(buildings.size());local.reserve(buildings.size());
+        for(std::size_t i=0;i<buildings.size();++i) {
+            const auto& b=buildings[i];const auto& e=b.box;
+            const float x=.5f*(e.x0+e.x1),z=.5f*(e.z0+e.z1);
+            const float hx=.5f*(e.x1-e.x0),hz=.5f*(e.z1-e.z0);
+            const float u=b.ax*x-b.az*z,v=b.az*x+b.ax*z;
+            const float a=std::abs(b.ax),c=std::abs(b.az);
+            const float radius=(std::max)(a*hx+c*hz,c*hx+a*hz);
+            // Keep large halls on the exact path. A single airport
+            // terminal must not grow every downtown candidate search.
+            // The 2 m guard covers roundoff in both coordinate changes.
+            if(!(radius<=54.f && std::abs(u)<4.e6f && std::abs(v)<4.e6f)) {
+                wide.push_back(i);continue;
+            }
+            reach=(std::max)(reach,radius+2.f);
+            centers.push_back({u,0,v});local.push_back(i);
+        }
+        blocks.Build(local.size(),[&](std::size_t i){return centers[i].data();});
+    }
     Building* Lookup(std::uint64_t id) noexcept {
         auto it=index.find(id);
         return it==index.end() ? nullptr : &buildings[it->second];
@@ -598,6 +634,7 @@ struct VentSolver::State {
         for(const auto& b:source->blocks)if(b.half[1]<=.55f && Valid(b))
             if(auto* p=Lookup(b.building))p->Floor(b,origin);
         for(auto& b:buildings)b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
+        IndexRooms();
         for(const auto& o:source->openings)if(o.open && Valid(o)) {
             auto* b=Lookup(o.building);
             Zone* room=b ? b->Find(o.center[0]-origin[0],o.center[1]-origin[1],o.center[2]-origin[2]) : nullptr;
@@ -620,10 +657,18 @@ struct VentSolver::State {
         // A pulse belongs to one room only. Other buildings feel it via
         // the outdoor velocity and pressure field, never a duplicate source.
         Zone* best=nullptr;
-        for(auto& b:buildings)if(b.Contains(q[0],q[1],q[2])) {
+        auto ordinal=buildings.size();
+        const auto consider=[&](std::size_t i) {
+            auto& b=buildings[i];
+            if(!b.Contains(q[0],q[1],q[2]))return;
             Zone* const r=b.Find(q[0],q[1],q[2]);
-            if(r && (!best || r->volume<best->volume))best=r;
-        }
+            if(r && (!best || r->volume<best->volume || (r->volume==best->volume && i<ordinal))) {
+                best=r;ordinal=i;
+            }
+        };
+        if(blocks.Visit(local.size(),q[0],q[2],reach,[&](unsigned i){consider(local[i]);})) {
+            for(auto i:wide)consider(i);
+        } else for(std::size_t i=0;i<buildings.size();++i)consider(i);
         if(!best)return;
         const float r=(std::min)(f.radius,100.f);
         const float size=(std::min)(1.f,(best->top-best->bottom)/r);

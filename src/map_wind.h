@@ -22,6 +22,15 @@ struct Force {
     Value impulse{};        // integrated velocity change, integrated K
     float expansion=0.f;    // radial impulse from a pressure pulse
 };
+// The game thread accumulates impulses in emission order. The room
+// assignment is known only after the worker receives the geometry for
+// this step. Even centimetres can separate two noncommunicating rooms.
+struct SourceBatch {
+    std::vector<Force> data;
+    unsigned skipped=0;
+    void Add(const float* at,const float* moved,float radius,const float* dir,
+             float push,float kelvin,float pulse) noexcept;
+};
 struct TileRequest;
 struct Input {
     Area bounds{};
@@ -92,6 +101,7 @@ public:
     struct Refinement {
         const Grid* exterior=nullptr;
         const std::vector<Released>* vents=nullptr;
+        const std::vector<Force>* forces=nullptr; // borrow the parent's immutable list
         // When the active footprint changes, resume the old cells.
         // timeAway < 0 marks new ground that takes ambient conditions.
         const std::vector<Value>* initial=nullptr;  // y,z,x

@@ -200,6 +200,90 @@ void Partitions() {
     gap.Atmosphere({6,0,0,0});gap.Update();
     Check(gap.out.stats.flowing==2,"partial partition retains passage");
 }
+void SourceIsolation() {
+    SourceBatch batch;
+    const float moved[]={1024,-64,4096};
+    const float left[]={1025.875f,-62,4096},right[]={1026.125f,-62,4096};
+    const float direction[]={1,0,0};
+    const float bad[]={0,std::numeric_limits<float>::infinity(),0};
+    batch.Add(left,moved,3,bad,1,30,0);
+    batch.Add(bad,moved,3,direction,1,30,0);
+    Check(batch.data.empty(),"non-finite source cannot contaminate a later injection");
+    // Both points were previously assigned to the same 5 x 4 x 5 m
+    // source bucket. The wall at x=2 leaves them 12.5 cm on each side.
+    batch.Add(left,moved,3,direction,2,45,0);
+    batch.Add(right,moved,2,nullptr,0,-15,0);
+    Check(batch.data.size()==2 && batch.data[0].point[0]==1.875f && batch.data[1].point[0]==2.125f &&
+          batch.data[0].radius==3 && batch.data[1].radius==2 && batch.data[0].impulse.x==2 &&
+          batch.data[1].impulse.x==0,"subcell source positions and radii survive rebase");
+    Fixture wall;wall.scene->blocks.push_back(Box(2,3,0,0,3,5,9));
+    wall.in.forces=batch.data;wall.Update();
+    Check(wall.out.stats.pressureRooms==2 && wall.JetAt(1).heat>0 && wall.JetAt(2).heat<0 &&
+          wall.JetAt(1).speed>0 && wall.JetAt(3).speed<0,"coplanar wall keeps opposed thermal impulses separate");
+    batch.data.clear();
+    const float low[]={1025,-61.125f,4096},high[]={1025,-60.875f,4096};
+    batch.Add(low,moved,2,nullptr,0,45,0);
+    batch.Add(high,moved,2,nullptr,0,-15,0);
+    Fixture floor;floor.scene->blocks.push_back(Box(0,3,0,5,0,5,9));
+    floor.scene->openings[0].center[1]=1.5f;floor.scene->openings[1].center[1]=4.5f;
+    floor.in.forces=batch.data;floor.Update();
+    Check(floor.out.stats.pressureRooms==2 && floor.JetAt(1).heat>0 && floor.JetAt(2).heat<0,
+          "coplanar slab keeps upper and lower sources separate");
+    Fixture alone;alone.scene->blocks={Box(-5,3,0,0,3,5,9)};
+    alone.Atmosphere({6,0,0,0});alone.Update();
+    Check(alone.out.stats.pressureRooms==1 && alone.out.stats.flowing==2,
+          "one surviving facade cannot reduce the room to zero volume");
+    batch.data.clear();
+    for(unsigned i=0;i<4096;++i) {
+        const float far[]={2048+float(i)*10,-61,4096};
+        batch.Add(far,moved,3,nullptr,0,2,0);
+    }
+    batch.Add(right,moved,3,nullptr,0,45,8);
+    Fixture barrage;barrage.in.forces.swap(batch.data);barrage.Update();
+    Check(batch.skipped==0 && barrage.out.stats.flowing==2 && barrage.JetAt(1).heat>0,
+          "a late indoor blast survives 4096 simultaneous remote sources");
+}
+void SourceDistrict(bool timing) {
+    Fixture f;f.scene->blocks.clear();f.scene->openings.clear();
+    const auto add=[&](Block block,Opening w) {
+        block.building=w.building=f.scene->blocks.size()+1;
+        f.scene->blocks.push_back(block);f.scene->openings.push_back(w);
+    };
+    // Equal volume, same centre, different footprints. The original
+    // order selects the broad building over the compact one only on ties.
+    add(Box(0,3,0,100,3,.25f),Window(100,2,0,1,0));
+    add(Box(0,3,0,5,3,5),Window(5,2,0,1,0));
+    add(Box(-400,3,0,120,3,4),Window(-280,2,0,1,0));
+    auto rotated=Box(32800,3,-512,35,3,35);
+    rotated.axisX[0]=rotated.axisZ[2]=.8f;rotated.axisX[2]=.6f;rotated.axisZ[0]=-.6f;
+    add(rotated,Window(32828,2,-491,.8f,.6f));
+    for(unsigned i=0;i<1024;++i) {
+        const float x=128+float(i%32)*32,z=128+float(i/32)*32;
+        add(Box(x,3,z,5,3,5),Window(x+5,2,z,1,0));
+    }
+    f.in.forces={{{0,2,0},3,{0,0,0,10},0},{{-290,2,0},3,{0,0,0,10},0},
+                 {{32847.6f,2,-518.8f},3,{0,0,0,10},0}};
+    f.Update();
+    Check(f.out.vents.size()==2056 && f.JetAt(1).heat>0 && f.JetAt(3).heat==0 &&
+          f.JetAt(5).heat>0 && f.JetAt(7).heat>0,
+          "ordinary, rotated and wide room footprints retain exact containment and overlap order");
+    std::vector<Force> shots;
+    for(unsigned i=0;i<4096;++i)
+        shots.push_back({{128+float(i%32)*32,2,128+float((i/32)%32)*32},3,{0,0,0,10},0});
+    using Clock=std::chrono::steady_clock;
+    std::vector<double> costs;
+    for(unsigned n=0;n<(timing ? 13u : 1u);++n) {
+        f.in.forces=shots;
+        const auto start=Clock::now();f.Update();
+        costs.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count());
+    }
+    for(std::size_t i=9;i<f.out.vents.size();i+=2)
+        Check(f.JetAt(i).heat>0,"an impulse reached every intended room");
+    if(timing) {
+        std::sort(costs.begin(),costs.end());
+        std::printf("4096 sources, 1028 rooms including pressure exchange, median %.2f us\n",costs[6]);
+    }
+}
 void DoorNetwork() {
     Fixture f;
     f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
@@ -224,6 +308,11 @@ void DoorNetwork() {
     for(auto& b:f.scene->blocks){b.center[0]+=4000;b.center[2]-=12000;}
     f.scene->origin[0]=4000;f.scene->origin[2]=-12000;f.Update();
     Check(f.out.stats.indoorLinks==1 && Near(f.JetAt(4).center[0],0.f) && f.JetAt(4).speed>0,"door survives rebase");
+    Fixture planar;planar.scene->blocks.push_back(Box(0,3,0,0,3,5,7));
+    planar.scene->openings.push_back(Window(0,2,0,1,0,7));
+    planar.Atmosphere({6,0,0,0});planar.Update();
+    Check(planar.out.stats.indoorLinks==1 && Near(planar.JetAt(4).speed,expected),
+          "verified doorway through a planar partition uses the same pressure law");
     Fixture isolated;
     isolated.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
     isolated.scene->openings={Window(0,3,0,1,0,7)};
@@ -350,7 +439,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();NetworkStress(timing ? 20000 : 1000);Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

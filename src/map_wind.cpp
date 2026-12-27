@@ -94,6 +94,21 @@ void IndexVents(Snapshot& s) {
 }
 } // namespace
 
+void SourceBatch::Add(const float* at,const float* moved,float radius,const float* dir,
+                      float push,float kelvin,float pulse) noexcept {
+    if(!at || !moved || !(radius>0.f) || !std::isfinite(radius+push+kelvin+pulse))return;
+    Force f{};
+    for(unsigned j=0;j<3;++j) {
+        f.point[j]=at[j]-moved[j];
+        if(!(std::fabs(f.point[j])<=1.e8f))return;
+    }
+    f.radius=radius;f.impulse.heat=kelvin;f.expansion=pulse;
+    if(dir) {
+        f.impulse.x=dir[0]*push;f.impulse.y=dir[1]*push;f.impulse.z=dir[2]*push;
+        if(!std::isfinite(f.impulse.x+f.impulse.y+f.impulse.z))return;
+    }
+    try {data.push_back(f);} catch(...) {++skipped;}
+}
 bool Area::Valid() const noexcept {
     return nx>=2 && nx<=kMaxX && nz>=2 && nz<=kMaxZ &&
         std::isfinite(minX+minZ+width+depth+ground) && width>=nx && depth>=nz;
@@ -527,8 +542,8 @@ struct Solver::State {
             }
         }
     }
-    void Sources(const Input& in) {
-        for(const auto& f:in.forces) {
+    void Sources(const std::vector<Force>& sources) {
+        for(const auto& f:sources) {
             const float x=f.point[0]-domain.minX,z=f.point[2]-domain.minZ,h=f.point[1];
             const float r=Safe(f.radius,0.f,512.f);
             if(!(r>.01f) || !std::isfinite(x+z+h+f.expansion+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat) ||
@@ -795,7 +810,7 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     s.Weather(in,dt,first);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
-    s.Sources(in);
+    s.Sources(detail && detail->forces ? *detail->forces : in.forces);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
     if(detail)s.TransportHeat(dt);

@@ -22,7 +22,6 @@
 namespace crew::windflow::runtime {
 namespace {
 constexpr unsigned kStepMs=175;
-constexpr unsigned kMaxForces=1024;
 using Clock=std::chrono::steady_clock;
 struct Engine {
     std::mutex lock;
@@ -55,37 +54,6 @@ struct Engine {
                 ++self.failures;
             }
         }
-    }
-};
-struct SourceBatch {
-    // Coalesce only injections in the same small volume. All map forces
-    // are integrated once between two publication times, in room space.
-    struct Entry { int x=0,y=0,z=0;unsigned slot=0; };
-    std::array<Entry,2048> cells{};
-    std::vector<Force> data;
-    unsigned skipped=0;
-    void Clear() noexcept {cells={};data.clear();}
-    void Add(const Force& f) {
-        const int x=int(std::floor(f.point[0]/5.f)),y=int(std::floor(f.point[1]/4.f)),z=int(std::floor(f.point[2]/5.f));
-        unsigned at=(unsigned(x)*0x8da6b343u ^ unsigned(y)*0xd8163841u ^ unsigned(z)*0xcb1ab31fu)&2047u;
-        for(unsigned j=0;j<48;++j,at=(at+1)&2047u) {
-            auto& e=cells[at];
-            if(!e.slot) {
-                if(data.size()>=kMaxForces)break;
-                data.push_back(f);
-                e={x,y,z,static_cast<unsigned>(data.size())};
-                return;
-            }
-            if(e.x==x && e.y==y && e.z==z) {
-                auto& v=data[e.slot-1];
-                v.radius=(std::max)(v.radius,f.radius);
-                v.impulse.x+=f.impulse.x;v.impulse.y+=f.impulse.y;v.impulse.z+=f.impulse.z;
-                v.impulse.heat=(std::min)(80.f,v.impulse.heat+f.impulse.heat);
-                v.expansion=(std::min)(35.f,v.expansion+f.expansion);
-                return;
-            }
-        }
-        ++skipped;
     }
 };
 Engine* engine=nullptr;
@@ -126,7 +94,7 @@ void Renew() noexcept {
         std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
     }
     active={};current.reset();lastDispatch=lastReport=0;
-    batch.Clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
+    batch.data.clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
     windground::Reset();tileSurvey.Reset();
 }
 Area Bounds() noexcept {
@@ -182,7 +150,7 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     frame->ground=floor;frame->buildings=structures;frame->forces=batch.data;
     tileSurvey.Prepare(*frame);
     submittedForces+=static_cast<unsigned>(batch.data.size());
-    batch.Clear();++submissions;
+    batch.data.clear();++submissions;
     engine->request=std::move(frame);lastDispatch=now;
     guard.unlock();engine->ready.notify_one();
 }
@@ -233,15 +201,7 @@ void Tick(std::uint64_t now,const wind::Vec& inflow,float rain,const float* eye0
     } catch(...) {if(engine)++engine->failures;}
 }
 void Inject(const float* at,float radius,const float* dir,float push,float kelvin,float pulse) noexcept {
-    if(!at || !(radius>0.f) || !std::isfinite(radius+push+kelvin+pulse) || stopping)return;
-    Force f{};
-    for(unsigned j=0;j<3;++j) {
-        f.point[j]=at[j]-moved[j];
-        if(!std::isfinite(f.point[j]) || std::fabs(f.point[j])>1.e8f)return;
-    }
-    f.radius=radius;f.impulse.heat=kelvin;f.expansion=pulse;
-    if(dir){f.impulse.x=dir[0]*push;f.impulse.y=dir[1]*push;f.impulse.z=dir[2]*push;}
-    try {batch.Add(f);} catch(...) {++batch.skipped;}
+    if(!stopping)batch.Add(at,moved,radius,dir,push,kelvin,pulse);
 }
 Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept {
     if(!current || !pos)return {{fallback.x,fallback.y,fallback.z,0},0};
