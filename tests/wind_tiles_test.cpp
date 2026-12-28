@@ -820,6 +820,71 @@ void RevisingTerrain() {
     Check(!buried.Step(now)->stats.maxHeat,"ground refinement never lifts a newly injected underground impulse");
     std::printf("successive on-grid ground revisions: worst relative drift %.9g\n",worst);
 }
+windground::Result Steep(double x,double z,windground::Cell& c) noexcept {
+    ++probes;
+    c={float((std::min)(150.,std::hypot(x-131616.,z-544.)*.75)),0,true};
+    return windground::Result::found;
+}
+windground::Result HighGround(double,double,windground::Cell& c) noexcept {
+    ++probes;c={50,0,true};return windground::Result::found;
+}
+void RestoredCapacity() {
+    double worst=0;
+    for(float heat:{-.25f,.25f,-8.f,8.f}) {
+        auto in=Base();in.inflow={30,0,0,0};in.forces={{{131616,2,544},2,{0,0,0,heat},0}};
+        TileSurvey survey;TileSolver solver;
+        double initial=0;
+        for(int i=0;i<=6;++i) {
+            survey.Update(nullptr,nullptr,zero,Steep,true);survey.Prepare(in);
+            const auto field=Step(solver,in);
+            const bool spill=std::abs(heat)<1;
+            Check((field->overflow.size()==1)==spill && !field->stats.noReceiver,"same receiver in ranked and spill terrain");
+            const double value=Joules(spill ? *field->overflow.front() : *field->detail[2]);
+            if(!i)initial=value;
+            const double expected=initial*std::exp(-.041*i*in.dt);
+            const auto drift=std::abs(value/expected-1.);
+            worst=(std::max)(worst,drift);
+            Check(drift<.000002,"a plume entering a newly measured hillside retains the same energy in a reused solver");
+        }
+    }
+    const auto warm=[](float t) {
+        auto in=Base();in.inflow={};in.dt=.001f;
+        in.forces={{{131616,2,544},2,{.1f,0,0,t},0}};return in;
+    };
+    auto cold=warm(0);TileSurvey empty;TileSolver neutral;
+    Survey(empty,cold,nullptr);const auto normal=Step(neutral,cold);
+    const auto bytes=normal->stats.extraStateBytes;
+    Check(bytes && normal->stats.extraBlocks==1 && !normal->stats.appliedJ,"a momentum-only spill has no temperature history");
+    auto heated=warm(.25f);TileSurvey survey;TileSolver solver;
+    Survey(survey,heated,nullptr);const auto first=Step(solver,heated);
+    Check(first->stats.extraStateBytes==bytes+256*sizeof(float),"a hot free tile stores just one height per column");
+    auto solid=std::make_shared<buildingair::Scene>();solid->stamp=1;
+    solid->blocks={{7,1,{131616,200,544},{300,200,300}}};heated.buildings=solid;
+    Survey(survey,heated,nullptr);auto shut=Step(solver,heated);
+    Check(shut->stats.extraStateBytes==bytes && !Joules(*shut->overflow[0]),
+          "a cooled fully obstructed plume does not retain its warm history");
+    heated.seconds+=5;Survey(survey,heated,nullptr);auto retired=Step(solver,heated);
+    Check(retired->overflow.empty() && !retired->stats.extraStateBytes,"activity expiry drops the active allocation");
+    auto parked=warm(.25f);TileSurvey watch;TileSolver traveller;
+    auto body=std::make_shared<buildingair::Scene>();body->stamp=7;
+    body->blocks={{14,2,{131616,8,544},{16,8,32}}};parked.buildings=body;
+    parked.forces[0].impulse.x=0;
+    Survey(watch,parked,nullptr);auto before=Step(traveller,parked);
+    Check(before->stats.extraStateBytes>bytes+256*sizeof(float),"only the obstructed tile retains the sparse volume fractions");
+    const double stored=.5*Joules(*before->overflow[0]);
+    parked.seconds+=5;Survey(watch,parked,nullptr);auto asleep=Step(traveller,parked);
+    Check(asleep->stats.tileAsleep==1,"park the hot block without any listener");
+    const float arrive[]={131616,52,544};
+    Survey(watch,parked,arrive,nullptr,zero,HighGround);auto awake=Step(traveller,parked);
+    const double expected=stored*std::exp(-.041*(awake->seconds-before->seconds));
+    Check(awake->stats.tileRestored==1 && !awake->stats.appliedJ && expected>0 &&
+          std::abs(Joules(*awake->detail[0])-expected)<.000002*expected,
+          "a new camera recovers both the old volume fraction and elapsed cooling before the next step");
+    ++parked.mission;Survey(watch,parked,arrive,nullptr,zero,HighGround);auto fresh=Step(traveller,parked);
+    Check(!fresh->stats.tileRestored && !Joules(*fresh->detail[0]),"a later mission cannot inherit parked heat");
+    std::printf("thermal history on a 75-percent slope: worst drift %.9g, warm overhead %zu bytes\n",
+                worst,first->stats.extraStateBytes-bytes);
+}
 void TravelGrowth() {
     // Successive actual outer extents of the 516 km Shinjuku flight.
     // Use a controlled, unchanged terrain and stationary mission-space
@@ -911,7 +976,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();TravelGrowth();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();RestoredCapacity();TravelGrowth();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

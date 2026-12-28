@@ -181,6 +181,20 @@ public:
         };
         std::array<Flux,kLevels> layer{};
     };
+    // Compressed history is owned only by rolling tiles. Height
+    // samples are kept on hot blocks, with a sparse list of non-unit
+    // volume fractions. Never hold a whole old pressure field alive.
+    struct ThermalTile {
+        static constexpr unsigned side=16,cells=side*side;
+        struct Cut {unsigned slot;float pore;};
+        std::vector<float> levels;
+        std::vector<Cut> cuts;
+        float reference=0;
+        std::size_t Bytes() const noexcept {
+            return levels.capacity()*sizeof(float)+cuts.capacity()*sizeof(Cut);
+        }
+    };
+    using ThermalPatch=std::array<ThermalTile,(kMaxX/ThermalTile::side)*(kMaxZ/ThermalTile::side)>;
     struct Refinement {
         const Grid* exterior=nullptr;
         const std::vector<Released>* vents=nullptr;
@@ -191,11 +205,13 @@ public:
         // timeAway < 0 marks new ground that takes ambient conditions.
         const std::vector<Value>* initial=nullptr;  // y,z,x
         const std::vector<float>* timeAway=nullptr; // z,x
+        const ThermalPatch* history=nullptr; // one per restored block
     };
     std::shared_ptr<const Snapshot> Step(const Input& in,const Refinement* detail=nullptr);
     // Copies the next step's internal air state after room exchange,
     // before adding the terrain-following velocity correction for display.
     bool CopyFlow(unsigned x,unsigned z,unsigned side,Value* out) const noexcept;
+    void CopyPores(unsigned x,unsigned z,ThermalTile& block) const;
 private:
     struct State;
     std::unique_ptr<State> state_;

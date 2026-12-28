@@ -644,6 +644,15 @@ struct Solver::State {
     // sensible anomaly in that column, accounting for the mass change
     // of its actual open volume. New emitters are still tested against
     // the new ground at their unchanged world position.
+    float CorrectHeat(float excess,float reference,float oldLevel,float newLevel,
+                      double oldPore,unsigned i,unsigned k) const noexcept {
+        const auto& l=strata[k];
+        const double mass0=oldPore*AirTable().At(datum+oldLevel+l.h).rho;
+        const double mass1=double(pore[i])*AirTable().At(datum+newLevel+l.h).rho;
+        if(!(mass1>0 && pore[i]>.00001f))return 0;
+        if(mass0==mass1)return excess;
+        return Safe(float(reference+(double(excess)-reference)*mass0/mass1),-30.f,60.f);
+    }
     void CorrectTerrainHeat(bool oldPores) noexcept {
         const auto& previous=last->grid->values;
         const unsigned nx=domain.nx,nz=domain.nz;
@@ -655,13 +664,7 @@ struct Solver::State {
                 auto& excess=fluid[i].heat;
                 const auto reference=ambient[k].heat;
                 if(excess==reference)continue;
-                const auto& l=strata[k];
-                const double was=oldPores ? pressure[i] : 1.;
-                const double mass0=was*AirTable().At(datum+oldLevel+l.h).rho;
-                const double mass1=double(pore[i])*AirTable().At(datum+newLevel+l.h).rho;
-                if(!(mass1>0 && pore[i]>.00001f)){excess=0;continue;}
-                if(mass0==mass1)continue;
-                excess=Safe(float(reference+(double(excess)-reference)*mass0/mass1),-30.f,60.f);
+                excess=CorrectHeat(excess,reference,oldLevel,newLevel,oldPores ? pressure[i] : 1.,i,k);
             }
         }
     }
@@ -894,7 +897,22 @@ struct Solver::State {
                 const unsigned slot=z*nx+x;
                 const float age=resume ? (*detail.timeAway)[slot] : -1.f;
                 if(age<0.f) {fluid[At(x,k,z)]=outside(x+1,z+1,k);continue;}
-                const Value old=(*detail.initial)[k*surface+slot];
+                Value old=(*detail.initial)[k*surface+slot];
+                if(detail.history) {
+                    constexpr unsigned side=ThermalTile::side;
+                    const auto& tile=(*detail.history)[(z/side)*(nx/side)+x/side];
+                    if(!tile.levels.empty() && old.heat!=tile.reference) {
+                        const auto column=(z%side)*side+x%side;
+                        const float level=floor[(z+1)*row+x+1].ground;
+                        if(level!=tile.levels[column]) {
+                            const unsigned cell=k*ThermalTile::cells+column;
+                            const auto cut=std::lower_bound(tile.cuts.begin(),tile.cuts.end(),cell,
+                                [](const ThermalTile::Cut& c,unsigned key){return c.slot<key;});
+                            const double was=cut!=tile.cuts.end() && cut->slot==cell ? cut->pore : 1.;
+                            old.heat=CorrectHeat(old.heat,tile.reference,tile.levels[column],level,was,At(x,k,z),k);
+                        }
+                    }
+                }
                 if(age==0.f) {fluid[At(x,k,z)]=old;continue;}
                 const Value env=outside(x+1,z+1,k);
                 const float drag=l.skin*(.012f+.14f*floor[(z+1)*row+x+1].rough);
@@ -1311,6 +1329,19 @@ bool Solver::CopyFlow(unsigned x,unsigned z,unsigned side,Value* out) const noex
     for(unsigned k=0;k<kLevels;++k)for(unsigned j=0;j<side;++j)
         std::copy_n(s.fluid.data()+s.At(x,k,z+j),side,out+(k*side+j)*side);
     return true;
+}
+void Solver::CopyPores(unsigned x,unsigned z,ThermalTile& tile) const {
+    constexpr unsigned side=ThermalTile::side;
+    const auto& s=*state_;
+    tile.cuts.clear();
+    tile.reference=s.ambient[0].heat;
+    if(!s.thermal || !s.varyingRows || x+side>s.domain.nx || z+side>s.domain.nz)return;
+    // Before reusing the scratch solver, retain only genuinely partial
+    // air volumes. A zero-volume cell cannot send or receive heat.
+    for(unsigned k=0;k<kLevels;++k)for(unsigned j=0;j<side;++j)for(unsigned i=0;i<side;++i) {
+        const float fraction=s.pore[s.At(x+i,k,z+j)];
+        if(fraction>.00001f && fraction<1.f)tile.cuts.push_back({(k*side+j)*side+i,fraction});
+    }
 }
 std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* detail) {
     if(!in.bounds.Valid() || !in.serial || !std::isfinite(in.seconds) || !std::isfinite(in.dt) || !std::isfinite(in.datum))return {};

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -17,6 +18,7 @@ namespace sw=streamworld;
 using Key=sw::BlockKey;
 using Clock=std::chrono::steady_clock;
 constexpr unsigned side=kWindTileSide,cells=side*side;
+static_assert(side==Solver::ThermalTile::side);
 constexpr double spacing=sw::kBlock/side;
 constexpr double sleepSeconds=90.;
 constexpr unsigned ring=3;
@@ -469,6 +471,17 @@ namespace {
 struct Sleeping {
     std::array<Value,cells*kLevels> fluid;
     double when=0;
+    Solver::ThermalTile heat;
+    // Check after shared faces have settled. A previously cold block
+    // may have received heat from a neighbouring domain in this step.
+    void Finish(const Grid& grid,unsigned x,unsigned z) {
+        if(std::none_of(fluid.begin(),fluid.end(),[&](Value v){return v.heat!=heat.reference;})) {
+            heat={};return;
+        }
+        heat.levels.resize(cells);
+        for(unsigned j=0;j<side;++j)for(unsigned i=0;i<side;++i)
+            heat.levels[j*side+i]=grid.values[(z+j)*grid.nx+x+i].x;
+    }
 };
 // Match only true neighbours in different solves. Internal tile faces
 // of a single solve already exchange one finite-volume flux.
@@ -557,8 +570,11 @@ struct TileSolver::State {
             if(!patches[n] || layout.regions[n]==next.regions[n])continue;
             layout.regions[n].Each([&](Key key,unsigned x,unsigned z) {
                 auto& block=stored[key];
-                if(patches[n]->CopyFlow(x,z,side,block.fluid.data()))block.when=last->seconds;
-                else stored.erase(key);
+                if(patches[n]->CopyFlow(x,z,side,block.fluid.data()) && last->detail[n]) {
+                    block.when=last->seconds;
+                    patches[n]->CopyPores(x,z,block.heat);
+                    block.Finish(*last->detail[n],x,z);
+                } else stored.erase(key);
             });
         }
     }
@@ -574,14 +590,15 @@ struct TileSolver::State {
             stored.erase(oldest);
         }
     }
-    void Resume(const Region& r,Solver::Refinement& detail,Diagnostics& stats,double since,bool extra,bool changed) {
+    void Resume(const Region& r,Solver::Refinement& detail,Diagnostics& stats,double since,bool extra,bool changed,
+                Solver::ThermalPatch& previous) {
         const unsigned nx=r.cols*side,surface=nx*r.rows*side;
         seed.resize(surface*kLevels);
         age.assign(surface,-1.f);
         r.Each([&](Key key,unsigned x,unsigned z) {
             auto it=stored.find(key);
             if(it==stored.end())return;
-            const auto& block=it->second;
+            auto& block=it->second;
             float elapsed=float(since-block.when);
             if(elapsed>sleepSeconds)return;
             if(elapsed>.00001f)++stats.tileRestored;
@@ -591,6 +608,10 @@ struct TileSolver::State {
                 std::fill_n(age.data()+offset,side,elapsed);
                 for(unsigned k=0;k<kLevels;++k)
                     std::copy_n(block.fluid.data()+(k*side+j)*side,side,seed.data()+k*surface+offset);
+            }
+            if(!block.heat.levels.empty()) {
+                previous[(z/side)*r.cols+x/side]=std::move(block.heat);
+                detail.history=&previous;
             }
             if(extra)spill.insert(stored.extract(it));
             else stored.erase(it);
@@ -671,8 +692,9 @@ struct TileSolver::State {
             // must not be replayed on top of themselves after a move.
             detail.exterior=last ? last->grid.get() : nullptr;
             detail.vents=&publication.vents;
+            std::optional<Solver::ThermalPatch> previousHeat;
             if(extra || !(r==previous[n]))
-                Resume(r,detail,stats,in.seconds-(std::min)(in.dt,.35f),extra,move);
+                Resume(r,detail,stats,in.seconds-(std::min)(in.dt,.35f),extra,move,previousHeat.emplace());
             if(!solver)solver=std::make_unique<Solver>();
             auto fine=solver->Step(child,&detail);
             if(fine) {
@@ -680,8 +702,11 @@ struct TileSolver::State {
                     publication.overflow.push_back(fine->grid);
                     r.Each([&](Key key,unsigned x,unsigned z) {
                         auto& block=spill[key];
-                        if(solver->CopyFlow(x,z,side,block.fluid.data()))block.when=in.seconds;
-                        else spill.erase(key);
+                        if(solver->CopyFlow(x,z,side,block.fluid.data())) {
+                            block.when=in.seconds;
+                            if(detail.history)block.heat=std::move((*previousHeat)[(z/side)*r.cols+x/side]);
+                            solver->CopyPores(x,z,block.heat);
+                        } else spill.erase(key);
                     });
                     seams.Rebind(n,r,spill);
                 } else publication.detail[n]=fine->grid;
@@ -693,6 +718,12 @@ struct TileSolver::State {
         seams.Apply(stats);
         stats.extraBlocks=spill.size();
         stats.extraStateBytes=spill.size()*(sizeof(Sleeping)+cells*(kLevels+1)*sizeof(Value));
+        for(std::size_t i=0;i<layout.extra.size() && i<publication.overflow.size();++i)
+            layout.extra[i].Each([&](Key key,unsigned x,unsigned z) {
+                auto& block=spill.at(key);
+                block.Finish(*publication.overflow[i],x,z);
+                stats.extraStateBytes+=block.heat.Bytes();
+            });
         if(layout.extra.empty())scratch.reset();
         for(std::size_t i=0;i<in.forces.size();++i) {
             bool extra=false,missing=false;
