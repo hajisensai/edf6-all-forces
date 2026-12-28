@@ -40,6 +40,7 @@ struct Scene final:std::vector<Triangle> {
         Receipt(const Receipt&) noexcept {}
         Receipt& operator=(const Receipt&) noexcept {count.store(0,std::memory_order_relaxed);return *this;}
     } confirmed,extendedConfirmed,extendedSlots,extendedBytes,extendedStatus;
+    Receipt bankCount,treeEntries,placedExtra,invalidExtra,pageWrites,submissions;
 };
 using Snapshot=std::shared_ptr<const Scene>;
 // Local-space oriented bounds from the active skeleton. One immutable

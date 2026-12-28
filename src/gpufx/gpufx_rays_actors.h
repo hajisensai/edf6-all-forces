@@ -43,14 +43,27 @@ struct SceneLifetime {
         return done!=UINT64_MAX && signal<=lastRetired && signal<=done;
     }
 };
+// The TLAS has room for the visible mesh, world mesh and a full set
+// of base placements. An unused base slot can hold an additional pose.
+// Request an optional tree only when the actual combined view is larger.
+constexpr unsigned TopGrowth(unsigned actors,unsigned poses,unsigned capacity,unsigned others) noexcept {
+    if(actors>capacity || others>kActorExtras || poses>kMaxInstances)return 0;
+    const unsigned total=actors+poses+others;
+    if(total<=capacity+kActorExtras)return 0;
+    const unsigned slots=total-kActorExtras;
+    return ((slots+kDescriptorPage-1)/kDescriptorPage)*kDescriptorPage;
+}
 // The mandatory actors and base pages are placed first. Optional poses
 // borrow only free TLAS entries. A failed grow keeps the original layout.
 template<class Grow>
 ActorLayout AddStaticPoses(ActorLayout core,unsigned wanted,unsigned limit,unsigned others,
                            std::size_t worldBytes,unsigned& reserved,Grow grow) noexcept {
-    if(!wanted || core.count>=limit)return core;
-    const auto request=core.count+(std::min)(wanted,limit-core.count);
-    const auto expanded=PlaceActors(request,limit,others,worldBytes,reserved,grow);
+    if(!wanted || core.count>limit || others>kActorExtras)return core;
+    const auto unused=kActorExtras-others;
+    const auto request=core.count+(std::min)(wanted,limit+unused-core.count);
+    const auto shared=request>kBaseInstances ? (std::min)(unused,request-kBaseInstances) : 0u;
+    auto expanded=PlaceActors(request-shared,limit,others+shared,worldBytes,reserved,grow);
+    expanded.count+=shared;
     return expanded.count>core.count ? expanded : core;
 }
 struct ActorReceipt {

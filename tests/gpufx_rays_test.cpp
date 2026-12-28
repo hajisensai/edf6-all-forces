@@ -271,6 +271,45 @@ struct Runner {
         trial.light[3]=0;
         return gpu.Trace(trial,nullptr) && pixel(result);
     }
+    int wide() {
+        if(!init())return 81;
+        namespace geo=crew::gpufx::worldgeo;
+        camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
+        const auto pose=[](float x){return geo::ModelPose({{x,0,0},buildingmotion::Orientation({})},{});};
+        auto scene=std::make_shared<Scene>(kMaxExtra);
+        auto layer=std::make_shared<StaticLayer>();
+        auto extra=std::make_shared<ExtraLayer>();
+        const auto wall=[&](unsigned count,bool visible) {
+            auto page=std::make_shared<Page>();
+            page->faces.push_back(geo::LocalTriangle({-20,-6.75f,2},{20,-6.75f,2},{20,6.75f,2}));
+            page->faces.push_back(geo::LocalTriangle({-20,-6.75f,2},{20,6.75f,2},{-20,6.75f,2}));
+            for(unsigned i=0;i<count;++i)page->poses.push_back(pose(200.f+4.f*i));
+            if(visible)page->poses.back()=pose(0);
+            return page;
+        };
+        layer->Add(wall(275,false));
+        extra->Add(wall(6495,true));
+        layer->extra=extra;scene->layer=layer;
+        std::vector<Actor> actors;
+        for(unsigned i=0;i<2890;++i)actors.push_back(pose(-200.f-4.f*i));
+        float value[4]{};
+        for(unsigned i=0;i<80;++i) {
+            if(!render(scene->data(),kMaxExtra,10.f,actors.data(),2890,scene) || !pixel(value))return 82;
+            if(gpu.Pages().addedInstances==6495 || scene->extendedStatus.count.load()>=3)break;
+            Sleep(3);
+        }
+        const auto stats=gpu.Pages();
+        if(!render(nullptr,0) || gpu.Coverage().lost)return 83;
+        std::printf("DXR wide: top=%u bytes=%u active=%u confirmed=%u final shadow=%.5f\n",
+            scene->treeEntries.count.load(),stats.extraBytes,stats.addedInstances,
+            scene->extendedConfirmed.count.load(),value[3]);
+        if(value[3]<.25f || stats.addedInstances!=6495 || scene->extendedConfirmed.count.load()!=12990)return 84;
+        if(!pixel(value) || value[3]>.001f)return 85;
+        gpu.RetireScene(true);
+        if(gpu.Pages().extraBytes || gpu.Coverage().extraUploadBytes || gpu.History())return 86;
+        std::puts("DXR wide combined actor and static placement retirement passed");
+        return 0;
+    }
     int adaptive() {
         if(!init())return 71;
         camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
@@ -534,8 +573,9 @@ int main(int argc,char** argv) {
     const bool residency=argc==2 && !std::strcmp(argv[1],"--residency");
     const bool growth=argc==2 && !std::strcmp(argv[1],"--growth");
     const bool adaptive=argc==2 && !std::strcmp(argv[1],"--adaptive");
-    if(argc!=1 && !residency && !growth && !adaptive)return 64;
-    Runner r;const int result=adaptive ? r.adaptive() : (residency || growth) ? r.residency(growth) : r.run();
+    const bool wide=argc==2 && !std::strcmp(argv[1],"--wide");
+    if(argc!=1 && !residency && !growth && !adaptive && !wide)return 64;
+    Runner r;const int result=wide ? r.wide() : adaptive ? r.adaptive() : (residency || growth) ? r.residency(growth) : r.run();
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;

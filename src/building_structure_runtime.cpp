@@ -1495,11 +1495,14 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
                     const auto& scene=*details->resolved;
                     const auto prior=scene.confirmed.count.load(std::memory_order_relaxed);
                     const auto confirmed=scene.extendedConfirmed.count.load(std::memory_order_relaxed);
-                    Log("GPUFX DXR residency requested=%zu primary=%zu planned=%u references=%zu poses=%u unique=%u pages=%zu slots=%u gpuBytes=%u status=%u confirmed=%u remaining=%zu",
+                    Log("GPUFX DXR residency requested=%zu primary=%zu planned=%u references=%zu poses=%u unique=%u pages=%zu slots=%u gpuBytes=%u status=%u confirmed=%u remaining=%zu banks=%u tlas=%u placed=%u invalidated=%u uploads=%u submits=%u",
                         requested,appended+prior,extra.triangles,extra.references.size(),extra.instances,extra.unique,extra.pages.size(),
                         scene.extendedSlots.count.load(std::memory_order_relaxed),scene.extendedBytes.count.load(std::memory_order_relaxed),
                         scene.extendedStatus.count.load(std::memory_order_relaxed),confirmed,
-                        requested-(std::min)(requested,appended+prior+confirmed));
+                        requested-(std::min)(requested,appended+prior+confirmed),
+                        scene.bankCount.count.load(std::memory_order_relaxed),scene.treeEntries.count.load(std::memory_order_relaxed),
+                        scene.placedExtra.count.load(std::memory_order_relaxed),scene.invalidExtra.count.load(std::memory_order_relaxed),
+                        scene.pageWrites.count.load(std::memory_order_relaxed),scene.submissions.count.load(std::memory_order_relaxed));
                 }
             }
         }

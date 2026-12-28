@@ -19,14 +19,20 @@ struct Allowance {
     std::uint64_t bytes=0;
     bool pressure=false;
 };
+constexpr std::uint64_t AvailableLocal(std::uint64_t budget,std::uint64_t usage) noexcept {
+    const auto reserve=(std::max)(kMinLocalReserve,budget/32);
+    if(usage>=budget || budget-usage<=reserve)return 0;
+    return (std::min)(kMaxExtraLocal,(budget-usage-reserve)/8);
+}
 inline Allowance PageAllowance(unsigned demand,std::uint64_t budget,std::uint64_t usage,
-                               std::uint64_t blasStride) noexcept {
+                               std::uint64_t blasStride,std::uint64_t reserved=0) noexcept {
     if(!demand || !blasStride || blasStride>kMaxExtraLocal)return {};
     const auto reserve=(std::max)(kMinLocalReserve,budget/32);
     if(usage>=budget || budget-usage<=reserve)return {0,0,true};
     // Leave most spare space for the game, the other view and transient
     // resources. Round each committed buffer separately.
-    const auto limit=(std::min)(kMaxExtraLocal,(budget-usage-reserve)/8);
+    const auto available=AvailableLocal(budget,usage);
+    const auto limit=available>reserved ? available-reserved : 0;
     unsigned low=0,high=(std::min)(demand,kExtraPageLimit);
     while(low<high) {
         const auto n=(low+high+1)/2;

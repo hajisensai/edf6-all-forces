@@ -1468,6 +1468,52 @@ void DecodeFailures() {
     CHECK(shape.physical.at(L"large").front().indices.size()==120);
     CHECK(shape.late->vertices==8 && shape.late->indices==12);
 }
+void CombinedTreeBudget() {
+    namespace rt=crew::gpufx::rays;
+    constexpr std::size_t world=rt::kMaxExtra*sizeof(rt::Triangle);
+    const auto admit=[](unsigned){return true;};
+    const auto decline=[](unsigned){return false;};
+    // NW_HILLYCITY_LIGHT recorded 2890 actors and 6495 optional poses.
+    // Do not charge them again for unused primary-page placement slots.
+    constexpr unsigned actors=2890,poses=6495,others=275+2;
+    constexpr auto wide=rt::TopGrowth(actors,poses,8192,others);
+    static_assert(wide==9216);
+    static_assert(rt::TopGrowth(actors,8192-actors+rt::kActorExtras-others,8192,others)==0);
+    static_assert(rt::TopGrowth(8192,8192,8192,514)==16384);
+    static_assert(rt::TopGrowth(8192,0,8192,514)==0);
+    unsigned reserved=0;
+    const auto core=rt::PlaceActors(actors,8192,others,world,reserved,admit);
+    CHECK(core.count==actors && reserved==3072);
+    const auto denied=rt::AddStaticPoses(core,poses,wide,others,world,reserved,decline);
+    CHECK(denied.count>=actors && denied.count+others<=reserved+rt::kActorExtras);
+    const auto normal=rt::AddStaticPoses(core,poses,8192,others,world,reserved,admit);
+    CHECK(normal.count+others==8192+rt::kActorExtras);
+    const auto expanded=rt::AddStaticPoses(core,poses,wide,others,world,reserved,admit);
+    CHECK(expanded.count==actors+poses && reserved==wide);
+    CHECK(expanded.count+others<=wide+rt::kActorExtras && expanded.external);
+    std::printf("DXR combined: mandatory %u, supplementary %u -> %u, allocated %u entries\n",
+        actors,normal.count-actors,expanded.count-actors,wide+rt::kActorExtras);
+    for(unsigned n:{0u,1u,1096u,1120u,1536u,4100u,8000u,8192u})
+        for(unsigned pages:{0u,1u,77u,512u})
+            for(unsigned extra:{0u,42u,700u,7300u,8192u})
+                for(std::size_t bytesUsed:{std::size_t(0),world/2,world}) {
+                    const unsigned mandatory=pages+2;
+                    const auto limit=(std::max)(8192u,rt::TopGrowth(n,extra,8192,mandatory));
+                    unsigned held=0;
+                    const auto base=rt::PlaceActors(n,8192,mandatory,bytesUsed,held,admit);
+                    const auto check=[&](const rt::ActorLayout& layout) {
+                        const auto end=layout.offset+std::size_t(layout.count+mandatory)*rt::kDescriptorBytes;
+                        CHECK(layout.count>=n && layout.count<=n+extra);
+                        CHECK(layout.count+mandatory<=limit+rt::kActorExtras);
+                        if(layout.external)CHECK(end<=std::size_t(held+rt::kActorExtras)*rt::kDescriptorBytes);
+                        else if(layout.tail)CHECK(end<=rt::kTerrainEnd && layout.offset>=rt::kTerrainOffset+bytesUsed);
+                        else CHECK(end<=rt::kTerrainOffset);
+                    };
+                    check(rt::AddStaticPoses(base,extra,limit,mandatory,bytesUsed,held,decline));
+                    const auto full=rt::AddStaticPoses(base,extra,limit,mandatory,bytesUsed,held,admit);
+                    check(full);CHECK(full.count==n+extra);
+                }
+}
 void AdaptiveSamples() {
     // Exhaust all possible vote combinations in an 8 x 8 group. These
     // are analytical upper bounds including secondary sun visibility.
@@ -1988,7 +2034,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();CombinedTreeBudget();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
