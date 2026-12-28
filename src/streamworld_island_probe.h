@@ -8,6 +8,7 @@
 namespace crew::streamworld::islands {struct Directory;struct Body;}
 namespace crew::islandprobe {
 struct Observer {
+    void (*begin)(const void*,const void*,unsigned) noexcept;
     void (*capture)(const unsigned char*,const void*,const float*,const float*,unsigned) noexcept;
     void (*witness)(const unsigned char*,const std::uint32_t*,const float*) noexcept;
     void (*complete)(unsigned) noexcept;

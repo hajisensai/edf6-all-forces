@@ -512,12 +512,16 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
 // The batch step (0x237CF0 from 0x704ED4): a new generation of body boxes for its casts.
 std::uintptr_t __fastcall Step(void* a,void* b) {
     const auto t=Cfg().perfCombat && perfprobe::work::gameThread ? perfprobe::work::Now() : 0;
-    stepNo.fetch_add(1,std::memory_order_relaxed);
+    const auto step=stepNo.fetch_add(1,std::memory_order_relaxed)+1;
     stepStart.store(Bump(),std::memory_order_relaxed);
+    // One subscription read for the whole native batch. The callback
+    // table has static lifetime; both sides independently check the
+    // same offline session and thread before examining an object.
+    const auto* audit=shadowing ? islandprobe::observer.load(std::memory_order_acquire) : nullptr;
+    if(audit)audit->begin(a,b,step);
     const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
     if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
-    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
-        audit->complete(stepNo.load(std::memory_order_relaxed));
+    if(audit)audit->complete(step);
     return result;
 }
 

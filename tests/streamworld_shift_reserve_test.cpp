@@ -12,6 +12,7 @@
 #include "streamworld_island_precision.h"
 #include <intrin.h>
 #include "streamworld_shift_logic.h"
+#include "streamworld_round_walk.h"
 #include "object_update_pose_gate.h"
 #include "edf41_hitlayer.h"
 #include <array>
@@ -95,7 +96,7 @@ bool Compatible() {
 template<unsigned Count> struct Compact {
     static_assert(Count<32);
     alignas(16) Byte world[0x1000]{},body[Count+1][0xB0]{},wrapper[Count+1][0x110]{};
-    alignas(16) Byte map[4][16]{},records[2][48]{},actor[Count+1][0x400]{};
+    alignas(16) Byte map[4][16]{},records[2][48]{},actor[Count+1][0x700]{};
     Word present[2]{};
     void* value[2][Count+1]{};
     void Body(Byte* owner,Word id) {

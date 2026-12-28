@@ -70,6 +70,10 @@ bool Compatible() noexcept {
         if(At<const void*>(image,kCollector+i*8)!=image+kSlots[i])return false;
     struct Code {unsigned first,end;std::uint64_t digest;};
     constexpr Code code[]={
+        {0x704ECA,0x704ED4,0xEBAFB13C87E9605ull},
+        {0x2349D0,0x234A06,0x3C8BE1996AA6388Aull},
+        {0x237D35,0x237D42,0xE83DDFCF952E6771ull},
+        {0x237FD4,0x237FF7,0x3936956A2FC114C2ull},
         {0x15FB510,0x15FBA74,0x55D21AA9ED8E989Dull},
         {0x1605CC0,0x1605DBF,0x71B036F2B898745Eull},
         {0x1AFE010,0x1AFE550,0x9200F0F2B83B1021ull},
@@ -130,6 +134,7 @@ bool Shooter(const ObjRef& who) noexcept {
     return it!=probe.rear.end() && it->second.original && it->second.object.Ctrl()==who.ctrl &&
            objref::ExistsHeld(it->second.object);
 }
+#include "streamworld_island_birth.inc"
 void Capture(const unsigned char* core,const void* wrapper,const float* start,const float* end,unsigned step) noexcept {
     if(!TryAcquireSRWLockShared(&lock))return;
     if(thread==GetCurrentThreadId() && !fault && Eligible()) {
@@ -157,7 +162,11 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
                !Readable(start,12) || !Readable(end,12) ||
                !std::isfinite(start[0]+start[1]+start[2]+end[0]+end[1]+end[2])){++total.stale;break;}
             auto it=launched.find(firing.object);
-            if(firing.age==0) {
+            if(it!=launched.end() && (!objref::ExistsHeld(it->second.round) || !it->second.round.Is(firing.object))) {
+                if(!it->second.serial)++early::stats.discarded;
+                launched.erase(it);it=launched.end();
+            }
+            if(firing.age==0 && it==launched.end()) {
                 const auto x=origin.x+At<float>(actor,kPosition),z=origin.z+At<float>(actor,kPosition+8);
                 if(!(std::abs(x)<1.e9 && std::abs(z)<1.e9)){++total.stale;break;}
                 Launch entry;
@@ -172,7 +181,15 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
             auto& seed=it->second;
             if(!objref::ExistsHeld(seed.round) || !seed.round.Is(firing.object) || seed.shooter.Ctrl()!=source.ctrl ||
                seed.shooter.ObjPtr()!=source.obj || seed.filter!=At<Id>(core,0x890)) {
+                if(!seed.serial)++early::stats.discarded;
                 launched.erase(it);++total.changed;break;
+            }
+            if(!seed.serial) {
+                seed.serial=++total.born;
+                ++early::stats.adopted;
+                if(early::stats.lines++<16)
+                    Log("SWBIRTH adopted epoch=%u fired=%u serial=%u step=%u prior=%u age=%d filter=%u",
+                        originEpoch,seed.epoch,seed.serial,step,seed.lastStep,firing.age,seed.filter);
             }
             seed.lastStep=step;
             const int n=At<int>(core,0x820);
@@ -543,7 +560,10 @@ void Complete(unsigned step) noexcept {
         for(auto it=launched.begin();it!=launched.end();) {
             const auto& flight=it->second;
             if(!world || !objref::ExistsHeld(flight.round) || !objref::ExistsHeld(flight.shooter) ||
-               step-flight.lastStep>120u)it=launched.erase(it);
+               step-flight.lastStep>120u) {
+                if(!flight.serial)++early::stats.discarded;
+                it=launched.erase(it);
+            }
             else ++it;
         }
         const auto ms=NowMs()-begin;
@@ -559,12 +579,13 @@ sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
     return priorDirectories;
 }
 #include "streamworld_island_cast.inc"
-constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
+constexpr Observer callbacks{&early::Begin,&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
 } // namespace
 
 void Stop() noexcept {
     if(!thread)return;
     observer.store(nullptr,std::memory_order_release);
+    early::End();
     launched.clear();
     std::vector<Flight>{}.swap(batch);
     scratch={};
@@ -600,6 +621,6 @@ void Update() noexcept {
     sphere::count={};sphere::count.enabled=sphere::Compatible();
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
 }
 } // namespace islandprobe

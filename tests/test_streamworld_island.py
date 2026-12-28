@@ -173,6 +173,14 @@ class Islands(unittest.TestCase):
         result=analyze(run,require_transfers=True)
         self.assertTrue(result['verified'],result)
         self.assertEqual(result['transfers']['carried'],1)
+        linked=run.replace('transfers=1','transfers=1 seats=1')
+        linked=linked.replace(prepare,'SWBACK s=516000.0 original=1\n'+prepare+
+                              ' riders=1 motion=1 unresolved=0 current=0 independent=0 roster=1 retired=0')
+        linked=linked.replace(apply,apply+' riders=1 motion=1')
+        self.assertEqual(analyze(linked,require_seats=True)['problems'],[])
+        for old,new in (('riders=1','riders=0'),('unresolved=0','unresolved=1'),('motion=1','motion=0'),
+                        ('current=0','current=1'),('roster=1','roster=2'),('retired=0','retired=1')):
+            self.assertFalse(analyze(linked.replace(old,new),require_seats=True)['verified'])
         for old,new in ((prepare,''),(apply,''),(cast,''),(total,''),('ready=1','ready=0'),
                         ('active=1','active=2'),('rounds=2','rounds=0'),('published=1','published=0'),
                         ('actor_faults=0','actor_faults=1'),('velocity_faults=0','velocity_faults=1'),
@@ -181,6 +189,15 @@ class Islands(unittest.TestCase):
                         ('fallback=1','fallback=0'),(cast,cast+'\n'+cast)):
             with self.subTest(transfer=old):
                 self.assertFalse(analyze(run.replace(old,new),require_transfers=True)['verified'])
+
+    def test_delayed(self):
+        event='SWBIRTH adopted epoch=34 fired=33 serial=1 step=101 prior=100 age=1 filter=11'
+        complete='SWBIRTH done batches=1 seen=2 eligible=2 delayed=2 adopted=1 discarded=1 remaining=0 failed=0 ms=0.1'
+        p=CASE.replace('thread=22','thread=22 birth=1').replace(DETAIL,'\n'.join((event,DETAIL,complete)))
+        self.assertTrue(analyze(p,require_birth=True)['verified'])
+        for old,new in ((event,''),(complete,''),('delayed=2','delayed=1'),('prior=100','prior=101'),
+                        ('age=1','age=0'),('remaining=0','remaining=1'),('failed=0','failed=1')):
+            self.assertFalse(analyze(p.replace(old,new),require_birth=True)['verified'])
 
     def test_sphere(self):
         record=('SWISLAND arrival epoch=34 fired=33 serial=1 step=101 age=1 team=0 target_team=1 '

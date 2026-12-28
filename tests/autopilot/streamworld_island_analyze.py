@@ -44,7 +44,47 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
-def _transfers(text,issues,required):
+def _births(text,issues,s,required):
+    active=False
+    seen=set()
+    done=None
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if 'SWBIRTH ' not in line:
+            continue
+        if not active or done is not None:
+            issues.append('birth outside the observed native step')
+        try:
+            row=_record(line)
+        except ValueError:
+            issues.append('malformed launch sample')
+            continue
+        if 'SWBIRTH done ' in line:
+            done=row
+            continue
+        if ('SWBIRTH adopted ' not in line or not all(isinstance(row.get(k),int) and row[k]>=0
+                for k in ('epoch','fired','serial','step','prior','age','filter'))
+                or row['epoch']<row['fired'] or not 0<row['prior']<row['step'] or not row['age']
+                or row['serial'] in seen or not 0<row['serial']<=s.get('born',0)):
+            issues.append('duplicate, unaged or reshaped emission')
+        else:
+            seen.add(row['serial'])
+    d=done or {}
+    if (not all(isinstance(d.get(k),int) and d[k]>=0 for k in
+                ('batches','seen','eligible','delayed','adopted','discarded','remaining','failed'))
+            or d['failed'] or d['batches']>s.get('steps',0)
+            or not d['seen']>=d['eligible']>=d['delayed']>=d['adopted'] or d['adopted']>s.get('born',0)
+            or d['delayed']!=d['adopted']+d['discarded']+d['remaining'] or len(seen)!=min(16,d['adopted'])):
+        issues.append('incomplete delayed launch accounting')
+    if required and not seen:
+        issues.append('no late first-cast linked to its original launch')
+    return d
+
+
+def _transfers(text,issues,required,seats=False,require_seats=False):
     """Pair actual native shift transactions and their first subsequent queries."""
     primary={}
     before={}
@@ -55,12 +95,19 @@ def _transfers(text,issues,required):
     done=None
     active=False
     shared='epoch groups actors original bodies moved rounds'.split()
+    roster=0
+    if seats:
+        shared.extend(('riders','motion'))
     faults='actor_faults body_faults pose_faults velocity_faults shot_faults'.split()
     for line in text.splitlines():
         if 'SWISLAND begin ' in line:
             active=True
         if 'SWISLAND done ' in line:
             active=False
+        if active and seats and 'SWBACK s=' in line:
+            match=re.search(r'\boriginal=(\d+)',line)
+            if match:
+                roster=int(match[1])
         if active and 'SWISLAND_DIR ' in line:
             try:
                 d=_record(line)
@@ -99,11 +146,17 @@ def _transfers(text,issues,required):
         table=primary[epoch]
         if kind=='prepare':
             if (epoch in before or epoch in published or not all(k in r for k in shared+['ready','active','unbound'])
-                    or not 0<r['original']<=r['actors']<=r['bodies']<=table.get('added',0)
+                    or not 0<r['original']<=r['actors'] or r['actors']>r['bodies']+r.get('riders',0)
+                    or not 0<r['bodies']<=table.get('added',0)
                     or not r['groups']==table.get('groups') or r['moved']>r['actors']
                     or r['active']!=r['unbound']+r['rounds'] or r['ready']!=1):
                 issues.append('unprepared or stale actor and round transfer')
                 continue
+            if seats and (not all(k in r for k in ('riders','motion','unresolved','current','independent','roster','retired'))
+                    or r['unresolved'] or r['riders']>r['actors'] or r['motion']!=r['active']
+                    or r['current']+r['independent']!=r['unbound'] or r['roster']!=roster
+                    or r['original']+r['retired']!=roster):
+                issues.append('incomplete roster, seat or unregistered round coverage')
             before[epoch]=r
         elif kind=='apply':
             if (epoch not in before or epoch in after or epoch in published or r.get('published')!=1
@@ -133,6 +186,11 @@ def _transfers(text,issues,required):
             or not min(24,d['carried'])<=carried<=d['carried']<=d['dispatched']
             or d['dispatched']+d['fallback']!=d['decisions']):
         issues.append('physical handoff transaction did not close')
+    if seats:
+        d=dict(d,rider_checks=sum(e['riders'] for e in after.values()),
+               projectile_checks=sum(e['motion'] for e in after.values()))
+    if require_seats and (not d.get('rider_checks') or not d.get('projectile_checks')):
+        issues.append('no seat or projectile movement observed')
     if required and (not d.get('switched') or not carried):
         issues.append('no observed actor reassignment or previously airborne dispatch')
     return d
@@ -460,7 +518,7 @@ def _directories(text,issues,required):
 
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
             require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False,
-            require_transfers=False,require_trees=False) -> dict:
+            require_transfers=False,require_trees=False,require_seats=False,require_birth=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -644,10 +702,15 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('missing moving-body query registration')
     transfers=None
     if directory and begin.get('transfers')==1:
-        transfers=_transfers(text,issues,require_transfers)
-    elif require_transfers or 'SWTRANSFER ' in text:
+        transfers=_transfers(text,issues,require_transfers,begin.get('seats')==1,require_seats)
+    elif require_seats or require_transfers or 'SWTRANSFER ' in text:
         issues.append('missing transfer registration')
-    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,
+    births=None
+    if begin and begin.get('birth')==1:
+        births=_births(text,issues,s,require_birth)
+    elif require_birth or 'SWBIRTH ' in text:
+        issues.append('missing birth observation')
+    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,births=births,
                 sweeps=sweeps,transfers=transfers,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
@@ -667,12 +730,15 @@ if __name__=='__main__':
     parser.add_argument('--require-sweeps',action='store_true')
     parser.add_argument('--require-transfers',action='store_true')
     parser.add_argument('--require-trees',action='store_true')
+    parser.add_argument('--require-birth',action='store_true')
+    parser.add_argument('--require-seats',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
                    require_directory=args.require_directory,require_casts=args.require_casts,
-                   require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees)
+                   require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees,
+                   require_birth=args.require_birth,require_seats=args.require_seats)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))
