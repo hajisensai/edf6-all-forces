@@ -18,6 +18,7 @@ import numpy as np
 
 import building_plan
 import earth_local_osm as local
+import earth_local_files
 import worlddem_fetch as dem
 import worldsurface as ws
 
@@ -71,6 +72,15 @@ class Projection(unittest.TestCase):
             x,y = local.sphere(*local.geographic(e,n,a,b),a,b)
             np.testing.assert_allclose(x,e,atol=1.e-5,rtol=0.)
             np.testing.assert_allclose(y,n,atol=1.e-5,rtol=0.)
+
+    def test_only_generated_catalogue_destinations_are_accepted(self):
+        valid = 'MAP/EDF6BLD_EARTHLOCAL_far_m1_0.RAB'
+        for name in (valid,'MAP/EDF6BLD_EARTHLOCAL_0_0ab.MAC','MAP/AF_PLACE_EARTHLOCAL.PACKS'):
+            self.assertTrue(earth_local_files.allowed(name),name)
+        for name in (None,'',valid.lower(),valid+'.dll',valid+' ',valid+'\n','/'+valid,'../'+valid,
+                     'MAP/../'+valid,'MAP/EDF6BLD_EARTHLOCAL_X_0.MAC','MAP/AF_PLACE_OTHER.EDWS',
+                     'MAP/AF_PLACE_EARTHLOCAL.STREAM',valid.replace('/','\\'),valid.replace('0','０')):
+            self.assertFalse(earth_local_files.allowed(name),name)
 
     def test_origin_uses_the_game_float_configuration(self):
         a,b = local.coordinate(48.8107,14.3150)
@@ -168,6 +178,39 @@ class LocalSurvey(unittest.TestCase):
             local.build(self.root,self.dest,45.,2.)
         self.assertFalse(self.dest.exists())
 
+    def test_surface_only_is_distinct_from_an_uncompiled_catalogue(self):
+        self.make()
+        with self.assertRaisesRegex(ValueError,'no native'):
+            earth_local_files.validate(self.dest,self.height,LAT,LON)
+        records(self.root,'buildings',[])
+        target = self.root/'surface-only'
+        local.build(self.root,target,LAT,LON,half=120)
+        files,info = earth_local_files.validate(target,self.height,LAT,LON)
+        self.assertEqual(set(files),{'MAP/'+local.NAME+'.EDWS'})
+        self.assertEqual((info['buildings'],info['groups'],info['source_roads']),(0,0,1))
+        self.assertGreater(info['roads'],0)
+        height_file(self.root,99)
+        with self.assertRaisesRegex(ValueError,'height grid'):
+            earth_local_files.validate(target,self.height,LAT,LON)
+
+    def test_wind_meets_the_water_instead_of_the_submerged_floor(self):
+        import hires_format as hf
+        self.make()
+        if not EXE:
+            return
+        coarse = hf.Coarse(21600,10800,60,{})
+        flat = {(w,h):hf.encode_coarse(np.zeros((h,w),np.int16)) for w in (96,256) for h in (48,256)}
+        for x,y in hf.coarse_grid(coarse):
+            coarse.chunks[x,y] = flat[min(256,21600-256*x),min(256,10800-256*y)]
+        earth = self.root/'world.bin'
+        earth.write_bytes(hf.pack([],coarse,'flat test datum'))
+        path = self.dest/'MAP'/(local.NAME+'.EDWS')
+        cmd = [EXE,'earthlocal',str(self.height),str(path),str(LAT),str(LON),str(earth),'0','0']
+        result = subprocess.run(cmd,capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertRegex(result.stdout,r'wind_water=[1-9][0-9]*')
+        self.assertRegex(result.stdout,r'water=[1-9][0-9]* asphalt=[1-9][0-9]*')
+
     def test_terrain_checksum_is_required(self):
         b = bytearray(self.height.read_bytes())
         b[-1] ^= 1
@@ -199,6 +242,27 @@ class LocalSurvey(unittest.TestCase):
         entries = {k:(len(v),zlib.crc32(v)) for k,v in mapping.items()}
         def generate(files):
             (folder/(local.NAME+'.PACKS')).write_bytes(wp.pack_list(files))
+        generate(entries)
+        info = self.dest/'survey.json'
+        raw = json.loads(info.read_bytes())
+        raw.update(native=True,groups=0,files={
+            path.name:dict(bytes=path.stat().st_size,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            for path in folder.iterdir()})
+        info.write_text(json.dumps(raw),encoding='utf8')
+        found,stats = earth_local_files.validate(self.dest,self.height,LAT,LON)
+        self.assertEqual(len(found),len(raw['files']))
+        self.assertEqual(stats['buildings'],2)
+        self.assertEqual(found['MAP/'+layer.name],layer.resolve())
+        with self.assertRaises(ValueError):
+            earth_local_files.validate(self.dest,self.height,LAT-.01,LON)
+        wrong = folder/'unrelated.bin'
+        wrong.write_bytes(b'not listed')
+        with self.assertRaises(ValueError):
+            earth_local_files.validate(self.dest,self.height,LAT,LON)
+        wrong.unlink()
+        generate({k:v for k,v in entries.items() if not k.endswith('.MAD')})
+        with self.assertRaises(ValueError):
+            earth_local_files.validate(self.dest,self.height,LAT,LON)
         generate(entries)
         if not EXE:
             return

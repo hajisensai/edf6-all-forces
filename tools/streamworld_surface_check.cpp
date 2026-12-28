@@ -21,6 +21,7 @@
 #include "streamworld_packs.h"
 #include "streamworld_props_logic.h"
 #include "streamworld_earth_win.h"
+#include "wind_ground_stream.h"
 #include <filesystem>
 #include <chrono>
 #include <cstdlib>
@@ -252,6 +253,19 @@ int main(int argc,char** argv) {
         BuildBlock(ground,key,datum,build);
         sf::Dress(ground,nullptr,key,datum,build,out);
         if(out.dropped)return Refused("a local terrain leaf exceeded its index range");
+        unsigned windWet=0;
+        const auto* tile=layer->At(key);
+        if(tile)for(int j=0;j<sf::kNodes-1;++j)for(int i=0;i<sf::kNodes-1;++i) {
+            if(!tile->depth[std::size_t(j)*sf::kNodes+i])continue;
+            const double x=BlockOriginX(key)+i*sf::kNode,z=BlockOriginZ(key)+j*sf::kNode;
+            crew::windground::Cell cell{};
+            if(crew::windground::StreamCell(ground,nullptr,datum,x,z,cell)!=crew::windground::Result::found ||
+               !cell.known || cell.roughness!=crew::windground::CoverDrag(sf::kWater) ||
+               std::abs(cell.y-(earth->At(x,z)-datum-sf::kWaterDrop))>.001)
+                return Refused("wind floor does not coincide with the local water surface");
+            ++windWet;
+        }
+        std::printf("wind_water=%u\n",windWet);
         std::size_t count[sf::kMeshKinds]{};
         for(const auto& leaf:out.leaf)for(int i=0;i<sf::kMeshKinds;++i) {
             for(const auto index:leaf.index[i])if(index<kLeafVerts || index>=kLeafVerts+leaf.verts.size())
