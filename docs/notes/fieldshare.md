@@ -44,6 +44,16 @@ build/fieldshare_test.exe "<游戏目录>/EDF.dll" "$map/IG_HEIGEN507_2_EDF6DIG1
 ```
 
 实机日志中 `TERRAIN shared parked plain` 标识植被不同但几何相同的复用，
-`TERRAIN parked splat arrays` 统计各文件实际复用的权重数组与字节。若未命中、异步首次创建重合或
-签名不符，保留原版独立分配。天气贴图另外检查原始 RAB 目录和原生表，
+`TERRAIN parked splat arrays` 统计各文件实际复用的权重数组与字节。`races` 是 `reused` 的子集。
+两个工作线程同时创建首份相同权重时，后发布的一方先取得已发布结果的独立强引用，再到锁外交还未发布的临时资源。
+签名、设备、包装类型或数据不一致时保留原版独立分配。天气贴图另外检查原始 RAB 目录和原生表，
 `unused groups ... skipped` 表明原版已提供所有键及高清配对。
+
+## 低提交余量
+
+`HDSTREAM scratch cumulative` 中 `bad_alloc` 统计原生 C++ 分配异常，`retries` 统计重试的读取，
+`recovered` 统计成功恢复的读取，`foreign` 统计其余 C++ 异常。`private` 记录读取失败后由原版档案
+接管的缓冲。原版扩容器可抛出 `std::bad_alloc`。同步读取完成后，`0x6B333` 先写出解码长度才调用解码器。
+首次扩容失败或已确认读取完成后的分配失败可释放本场景闲置缓冲，再以同一成员的实际压缩长度重试一次。
+重试不会跳过成员或改变像素。若重试仍失败，原版读取接口收到失败返回值，当前任务无法交付新的高清资源。
+该路径不承诺在系统提交额度耗尽后仍能加载所有数据。

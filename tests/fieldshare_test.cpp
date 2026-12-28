@@ -189,6 +189,40 @@ void CheckSplatBank() {
     }
     Check(*refs==2,"the live wrapper survives the end of the load");
     CountDrop(&copy);CountDrop(&n);Check(*refs==0,"balanced native releases");
+
+    // Two native creations completed before either worker's first result
+    // became visible to the other. Only one of their unpublished references
+    // can be returned to the native destructor.
+    alignas(8) unsigned char ca[24]{},cb[24]{};
+    auto* const ra=reinterpret_cast<volatile LONG*>(ca+8);
+    auto* const rb=reinterpret_cast<volatile LONG*>(cb+8);
+    *ra=1;*rb=1;
+    Native one{ctrl,ca,ca,ctrl,ca},two{ctrl,cb,cb,ctrl,cb};
+    {
+        auto bank=std::make_unique<Bank>(&CountDrop);
+        std::atomic<unsigned> losers{0};
+        auto publish=[&](Native* mesh) {
+            auto unused=bank->Keep(key,*mesh);
+            if(unused.ctrl) {
+                ++losers;
+                Native nested{};nested.vt=ctrl;
+                if(bank->Borrow(key,nested))CountDrop(&nested); // release may re-enter
+                CountDrop(&unused);
+            }
+        };
+        std::thread a(publish,&one),b(publish,&two);a.join();b.join();
+        Check(losers==1 && bank->saved==1 && bank->races==1 && bank->hits==2 &&
+              bank->bytes==2*sizeof(bytes),"concurrent publication keeps one owner and allows reentry");
+        Check(one.ctrl==two.ctrl && *ra+*rb==3 && (*ra==0 || *rb==0),"both native consumers share the winner");
+        auto otherRenderer=one;otherRenderer.renderer=cb;otherRenderer.ctrl=ctrl;
+        otherRenderer.resource=otherRenderer.alias=ctrl;
+        Check(!bank->Keep(key,otherRenderer).ctrl && otherRenderer.ctrl==ctrl,"renderer mismatch keeps ordinary result");
+        auto otherType=otherRenderer;otherType.renderer=ctrl;otherType.vt=ca;
+        Check(!bank->Keep(key,otherType).ctrl && otherType.ctrl==ctrl,"wrapper type mismatch is never published over");
+    }
+    Check(*ra+*rb==2,"both consumers outlive the temporary publication bank");
+    CountDrop(&one);CountDrop(&two);
+    Check(!*ra && !*rb,"both initial allocations are released exactly once");
 }
 void CheckNativeSplats() {
     using Microsoft::WRL::ComPtr;
@@ -226,6 +260,12 @@ void CheckNativeSplats() {
         bytes[sizeof(bytes)-1]=0;
         splats::building=nullptr;
         Check(splats::Make(&outside,renderer,kStride,16,bytes) && outside.ctrl!=first.ctrl,"outside the build scope stays independent");
+        Key key;
+        Check(key.Set(device.Get(),kStride,16,bytes),"native race key");
+        const auto losing=outside.ctrl;
+        auto unused=bank->Keep(key,outside);
+        Check(unused.ctrl==losing && outside.ctrl==first.ctrl && bank->races==1,"native race transfers only the duplicate");
+        destroy(&unused);
         destroy(&outside);destroy(&other);destroy(&first);
     }
     auto* buffer=At<ID3D11Buffer*>(copy.resource,0);

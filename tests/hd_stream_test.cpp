@@ -144,6 +144,102 @@ void ScratchChecks() {
     Check(!reuse.view.buffer.data && !bank.idle.data && a.buffer.data==second &&
           !MayDefer(a,&a.buffer,kSmall),"failed IO remains attached until the original archive closes");
 }
+void ScratchPressure() {
+    using namespace crew::hdstream::scratch;
+    alignas(32) unsigned char header[104]{};
+    auto mem=std::make_unique<unsigned char[]>(kSmall);
+    auto spare=std::make_unique<unsigned char[]>(kSmall);
+    const auto put=[&](unsigned off,unsigned value){std::memcpy(header+off,&value,4);};
+    put(0,0x415353);put(4,0x110);put(12,kSmall);put(20,2);put(24,40);put(44,512);put(76,1024);
+    Archive a{};a.file=header;a.directory={nullptr,header,sizeof header,sizeof header};a.header=header;
+    unsigned wanted=0;
+    Check(Need(a,0,&wanted)==kSmall && wanted==512 && Need(a,1,&wanted)==kSmall && wanted==1024,
+          "the compressed member extent is independent of the archive capacity");
+    enum class Case {grow,twice,decode,shortIo,early,foreign,unknownGrow,decodeTwice,nativeDecode,booleanFailure,fit,scene};
+    for(const auto mode:{Case::grow,Case::twice,Case::decode,Case::shortIo,Case::early,Case::foreign,
+                         Case::unknownGrow,Case::decodeTwice,Case::nativeDecode,Case::booleanFailure,Case::fit,Case::scene}) {
+        Bank bank;
+        a.buffer={};
+        unsigned allocations=0,reads=0,releases=0,produced=99;
+        unsigned char decoded[16]{};
+        if(mode==Case::nativeDecode)a.buffer={nullptr,mem.get(),kSmall,kSmall};
+        if(mode==Case::fit)bank.idle={nullptr,mem.get(),kSmall,kSmall};
+        const auto drop=[&](Vector& v) noexcept {
+            if(!v.data)return;
+            Check(TryAcquireSRWLockExclusive(&bank.lock)!=0,"scratch release is outside the bank lock");
+            ReleaseSRWLockExclusive(&bank.lock);
+            ++releases;v={};
+        };
+        const auto grow=[&](Vector* v,std::size_t n) {
+            Check(TryAcquireSRWLockExclusive(&bank.lock)!=0,"allocator runs outside the bank lock");
+            ReleaseSRWLockExclusive(&bank.lock);
+            ++allocations;
+            Check(allocations<=2 && n==(allocations==1 ? kSmall : 512u),"only one exact-size recovery allocation");
+            if(mode==Case::unknownGrow)throw 1;
+            if(mode==Case::scene && allocations==1) {
+                Vector retired{};bank.Reset(retired);drop(retired);
+                bank.idle={nullptr,spare.get(),kSmall,kSmall};
+                throw std::bad_alloc();
+            }
+            if(mode==Case::twice || ((mode==Case::grow || mode==Case::shortIo) && allocations==1))throw std::bad_alloc();
+            if(mode==Case::booleanFailure && allocations==1)return false;
+            *v={nullptr,mem.get(),n,0};
+            return true;
+        };
+        const auto read=[&](Archive* source,void* target,unsigned* size,unsigned index)->std::uintptr_t {
+            ++reads;
+            Check(reads<=2 && source->file==a.file && source->header==a.header && target==decoded && !index,
+                  "retry preserves source, member, and destination");
+            Check(source->buffer.data && source->buffer.capacity>=512 && source->buffer.used>=512,"only read to valid storage");
+            if(mode==Case::early)throw std::bad_alloc();
+            if(mode==Case::shortIo)return 0;
+            *size=sizeof decoded;
+            if(mode==Case::foreign)throw 42;
+            if(mode==Case::decodeTwice || ((mode==Case::decode || mode==Case::nativeDecode) && reads==1))
+                throw std::bad_alloc();
+            decoded[0]=77;return 0x8101;
+        };
+        auto r=Run(bank,true,&a,decoded,&produced,0,grow,read,drop);
+        Check(allocations<=2 && reads<=2,"bounded recovery");
+        if(mode==Case::twice || mode==Case::decodeTwice) {
+            Check(!r.Success() && r.allocations==2 && r.retried && produced==99 && Deferred(a) &&
+                  !bank.idle.data && !decoded[0],"second allocation failure stops without publishing");
+        } else if(mode==Case::early || mode==Case::shortIo) {
+            Check(!r.Success() && r.held && reads==1 && produced==99 && a.buffer.data && !releases,
+                  "uncertain IO retains private storage and is not reissued");
+            if(mode==Case::shortIo) {
+                Check(a.buffer.capacity==512,"failed recovery retains only the shortened input");
+                put(76,kSmall+1);
+                Check(!Run(bank,true,&a,decoded,&produced,1,grow,read,drop).Success() && reads==1 && !releases,
+                      "retained storage never bypasses validation");
+                put(76,1024);
+                auto later=Run(bank,true,&a,decoded,&produced,1,
+                    [&](Vector* v,std::size_t n){*v={nullptr,spare.get(),n,0};return true;},
+                    [&](Archive* source,void*,unsigned* length,unsigned i) {
+                        Check(source!=&a && i==1 && source->buffer.capacity>=1024 && source->buffer.data==spare.get(),
+                              "larger follow-up cannot overwrite the shorter retained buffer");
+                        *length=64;return 1;
+                    },drop);
+                Check(later.Success() && produced==64 && a.buffer.data==mem.get(),"archive retains failed IO until close");
+            }
+        } else if(mode==Case::foreign || mode==Case::unknownGrow) {
+            Check(r.unexpected && !r.retried && !r.Success() && produced==99 && !r.allocations,
+                  "foreign C++ exceptions stay within the worker boundary without a blind retry");
+        } else {
+            Check(r.result==0x8101 && produced==sizeof decoded && decoded[0]==77,"native return and all output ownership preserved");
+            if(mode==Case::nativeDecode)Check(!r.borrowed && !allocations && reads==2 && a.buffer.data==mem.get(),
+                                             "ordinary archive storage survives a decoder exception");
+            else if(mode==Case::fit)Check(r.reused && !r.retried && reads==1 && !allocations,"success remains a single native read");
+            else if(mode==Case::scene)Check(r.retried && bank.idle.data==spare.get() && releases==1,
+                                            "old retry neither drains nor reseeds the next scene");
+            else Check(r.retried && r.capacity==512 && bank.idle.capacity==512 && Deferred(a),
+                       "exact fallback stays private to the reader and returns to the lease");
+        }
+        Vector idle{};bank.Trim(r.generation,idle);
+        if(mode==Case::scene)Check(!idle.data && bank.idle.data==spare.get(),"drain from an old scene cannot trim a new one");
+        drop(idle);bank.Reset(idle);drop(idle);drop(a.buffer);
+    }
+}
 void SharingChecks() {
     using namespace crew::hdstream::pool;
     Check(Archive(L"APP:\\OBJECT\\tank.MRAB",L"aa.DDS") && Archive(L"WEAPON/a.MRAB",L"aa.dds"),
@@ -246,7 +342,7 @@ void Game(const char* path) {
 } // namespace
 
 int main(int argc,char** argv) {
-    Names();QueueChecks();ScratchChecks();SharingChecks();
+    Names();QueueChecks();ScratchChecks();ScratchPressure();SharingChecks();
     if(argc>1 && argv[1][0])Game(argv[1]);
     std::printf("hd stream: %d checks passed\n",tests);
 }

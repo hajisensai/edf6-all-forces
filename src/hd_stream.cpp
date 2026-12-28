@@ -92,11 +92,16 @@ std::uintptr_t __fastcall ReadDds(void* archive,void* buffer,std::uint32_t* size
     auto* const previous=current;
     current=&job;
     std::uintptr_t result=0;
-    __try {result=scratchio::Read(archive,buffer,size,index);}
+    std::uint64_t generation=0;
+    __try {result=scratchio::Read(archive,buffer,size,index,generation);}
     __finally {current=previous;}
     // A finished batch need never pin its largest compressed member for
     // the rest of the mission. Never drop the slot under the queue lock.
-    if(drained)scratchio::Reset();
+    if(drained && generation) {
+        scratch::Vector old{};
+        scratchio::buffers.Trim(generation,old);
+        scratchio::Drop(old);
+    }
     if(job.measure) {
         const auto elapsed=Now()-start;
         AcquireSRWLockExclusive(&traceLock);
