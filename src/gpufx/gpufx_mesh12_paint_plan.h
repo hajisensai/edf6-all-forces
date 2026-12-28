@@ -84,14 +84,51 @@ struct Choice {
 };
 
 enum class Change { none,selected,departed };
+// A completely compared but invisible group is a temporary veto, not
+// a proof. Keep only scheduling hints, never any COM or scene ownership.
+// If an address is recycled a collision can only defer a new trial.
+struct Exclusion {
+    Row first{};
+    unsigned draws=0,models=0,program=0,left=0;
+    std::uint64_t indices=0,signature=0;
+    bool Matches(const Choice& c) const noexcept {
+        return left && c.count && draws==c.count && models==c.models && program==c.program &&
+               indices==c.indices && signature==c.signature &&
+               c.rows[0].Matches(first.level,first.ordinal,first.indices);
+    }
+};
 struct Plan {
     Choice selected,last,best,run;
     unsigned missing=0;
-    void Clear() noexcept {
+    static constexpr unsigned exclusionSlots=8,exclusionViews=120;
+    Exclusion exclusions[exclusionSlots]{};
+    unsigned nextExclusion=0,delay=0,backoff=0;
+    bool excludedThisView=false;
+    void ResetChoices() noexcept {
         selected.Clear();last.Clear();best.Clear();run.Clear();missing=0;
     }
+    void Clear() noexcept {
+        ResetChoices();
+        for(auto& item:exclusions)item={};
+        nextExclusion=delay=backoff=0;excludedThisView=false;
+    }
+    void Exclude() noexcept {
+        if(!selected.count)return;
+        auto& item=exclusions[nextExclusion++%exclusionSlots];
+        item={selected.rows[0],selected.count,selected.models,selected.program,exclusionViews,
+              selected.indices,selected.signature};
+        // Multiple invisible groups should not trigger a full readback
+        // every other frame. Count eligible colour views, not shadows.
+        backoff=backoff<32 ? (backoff ? backoff*2 : 2) : 32;
+        delay=backoff;excludedThisView=true;
+        ResetChoices();
+    }
+    bool Excluded(const Choice& c) const noexcept {
+        for(const auto& item:exclusions)if(item.Matches(c))return true;
+        return false;
+    }
     void Boundary() noexcept {
-        if(run.Better(best))best.Save(run);
+        if(run.Better(best) && !Excluded(run))best.Save(run);
         run.Clear();
     }
     void Add(const void* level,unsigned ordinal,unsigned n,unsigned program,std::uint64_t signature) noexcept {
@@ -105,9 +142,13 @@ struct Plan {
     Change Observe(bool visible,bool found) noexcept {
         Boundary();
         auto result=Change::none;
-        if(visible) {
+        // Observe describes the just-completed view. Do not spend one
+        // of the retries on the same proof that created the exclusion.
+        if(visible && !excludedThisView) {
+            for(auto& item:exclusions)if(item.left)--item.left;
             if(!selected.count) {
-                if(best.Same(last)) {
+                if(delay)--delay;
+                else if(best.Same(last)) {
                     selected.Save(best);missing=0;result=Change::selected;
                 }
                 last.Save(best);
@@ -118,7 +159,7 @@ struct Plan {
                 Clear();result=Change::departed;
             }
         }
-        best.Clear();
+        best.Clear();excludedThisView=false;
         return result;
     }
 };

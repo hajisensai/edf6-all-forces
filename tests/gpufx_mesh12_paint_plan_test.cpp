@@ -42,7 +42,7 @@ std::vector<unsigned> output;
 struct Renderer {
     std::vector<UINT> rows;
     unsigned submissions=0,proofs=0,replays=0,retired=0,changeAt=UINT_MAX;
-    bool verified=false,proof=false,busy=false,invalid=false,corrupt=false;
+    bool verified=false,proof=false,busy=false,invalid=false,corrupt=false,empty=false;
     bool ColourQualified() const noexcept {return verified;}
     bool Retire() noexcept {
         if(busy)return false;
@@ -72,7 +72,14 @@ struct Renderer {
             replays+=stats.replayed ? stats.draws : 0u;
         } else {
             stats.copiedDepth=stats.executed=true;
-            if(proof){++proofs;stats.qualified=verified=!invalid;}
+            if(proof) {
+                ++proofs;stats.qualified=verified=!invalid && !empty;
+                stats.painting=stats.compared=true;
+                stats.width=3840;stats.height=2160;stats.textures=15;stats.kinds=0x1E;
+                stats.colourBytes=UINT64(stats.width)*stats.height*36;
+                stats.colourChanges=empty ? 0 : 1;
+                if(invalid)stats.colourDifferent=1;
+            }
             else ++submissions;
         }
         rows.clear();
@@ -239,6 +246,96 @@ bool Negative() {
     CHECK(opaque::Restored(false,0,0,false,false,false,false));
     return true;
 }
+// Reproduce the shape of the first invisible Shinjuku group: a partial
+// first LOD, then 19 models in total and 256 rows / 191457 indices.
+void Hidden(ColourControl& ctl) {
+    static int owners[19]{};
+    unsigned row=0;
+    for(unsigned model=0;model<19;++model) {
+        ctl.Open(owners+model,&device,true);
+        if(!model) {
+            paint::program=0;
+            for(unsigned i=0;i<26;++i)if(!ctl.Take(&device,3))output.push_back(3);
+        }
+        paint::program=0xF4045DF4;
+        for(unsigned i=0;i<(model<9 ? 14u : 13u);++i) {
+            const auto n=row++<75 ? 750u : 747u;
+            if(!ctl.Take(&device,n))output.push_back(n);
+        }
+        ctl.Close(true);
+    }
+    paint::program=42;
+    ctl.Boundary("terrain");
+}
+bool EmptyEvidence() {
+    ColourControl ctl;
+    ctl.renderer.empty=true;
+    for(unsigned i=0;i<2;++i){Next(ctl);Hidden(ctl);}
+    Next(ctl);
+    const auto selected=ctl.plan.selected;
+    CHECK(selected.rows[0].ordinal==26 && selected.count==256 && selected.indices==191457 && selected.models==19);
+    Hidden(ctl);
+    CHECK(output.size()==282 && !ctl.stop && ctl.proofs==1 && ctl.emptyProofs==1 && !ctl.approved);
+    CHECK(!ctl.batches && !ctl.native && !ctl.replays && !ctl.rebinds && !ctl.renderer.verified);
+    CHECK(!ctl.plan.selected.count && ctl.plan.Excluded(selected));
+    const auto& s=ctl.stats;
+    CHECK(s.colourBytes+UINT64(s.width)*s.height*4==331776000);
+    CHECK(ColourControl::NoVisibleChange(s,selected,256));
+    CHECK(!ColourControl::NoVisibleChange(s,selected,255));
+    auto rejects=[&](auto corrupt) {
+        auto bad=s;corrupt(bad);
+        return !ColourControl::NoVisibleChange(bad,selected,256);
+    };
+    CHECK(rejects([](Stats& z){z.painting=false;}));
+    CHECK(rejects([](Stats& z){z.qualified=true;}));
+    CHECK(rejects([](Stats& z){z.failure="mapping";}));
+    CHECK(rejects([](Stats& z){z.rebind="texture";}));
+    CHECK(rejects([](Stats& z){z.error=E_INVALIDARG;}));
+    CHECK(rejects([](Stats& z){z.executed=false;}));
+    CHECK(rejects([](Stats& z){z.copiedDepth=false;}));
+    CHECK(rejects([](Stats& z){z.replayed=true;}));
+    CHECK(rejects([](Stats& z){z.compared=false;}));
+    CHECK(rejects([](Stats& z){z.slice=1;}));
+    CHECK(rejects([](Stats& z){--z.draws;}));
+    CHECK(rejects([](Stats& z){--z.indices;}));
+    CHECK(rejects([](Stats& z){z.kinds=0;}));
+    CHECK(rejects([](Stats& z){z.textures=0;}));
+    CHECK(rejects([](Stats& z){z.width=0;z.colourBytes=0;}));
+    CHECK(rejects([](Stats& z){--z.colourBytes;}));
+    CHECK(rejects([](Stats& z){z.colourMask=0x40;}));
+    CHECK(rejects([](Stats& z){z.colourDifferent=1;}));
+    CHECK(rejects([](Stats& z){z.colourChanges=1;}));
+    CHECK(rejects([](Stats& z){z.changed11=z.changed12=1;}));
+    CHECK(rejects([](Stats& z){z.changed12=1;}));
+    CHECK(rejects([](Stats& z){z.different=1;}));
+    for(unsigned i=0;i<opaque::Plan::exclusionViews;++i){Next(ctl);Hidden(ctl);}
+    CHECK(!ctl.renderer.submissions && ctl.renderer.proofs==1 && ctl.plan.Excluded(selected));
+    ctl.renderer.empty=false;
+    for(unsigned i=0;i<4;++i){Next(ctl);Hidden(ctl);}
+    CHECK(ctl.proofs==2 && ctl.approved==1 && ctl.batches==1 && ctl.native==256);
+    return true;
+}
+bool Alternate() {
+    for(const auto mode:{Mode::proof,Mode::native}) {
+        colourMode=mode;
+        ColourControl ctl;ctl.renderer.empty=true;
+        for(unsigned i=0;i<3;++i){Next(ctl);Hidden(ctl);Pair(ctl);}
+        CHECK(!ctl.stop && ctl.proofs==1 && !ctl.approved && !ctl.batches && ctl.emptyProofs==1);
+        ctl.renderer.empty=false;
+        for(unsigned i=0;i<8 && !ctl.approved;++i){Next(ctl);Hidden(ctl);Pair(ctl);}
+        CHECK(ctl.proofs==2 && ctl.approved==1 && !ctl.batches && !ctl.failed);
+        CHECK(ctl.plan.selected.Starts(&a,0) && ctl.plan.selected.models==2);
+        Next(ctl);Hidden(ctl);Pair(ctl);
+        CHECK(output.size()==286 && !ctl.replays && !ctl.rebinds);
+        if(mode==Mode::proof)CHECK(ctl.stop && !ctl.native && !ctl.renderer.submissions);
+        else CHECK(!ctl.stop && ctl.native==4 && ctl.renderer.submissions==1 && ctl.merged==1);
+    }
+    ColourControl bad;bad.renderer.empty=bad.renderer.invalid=true;
+    for(unsigned i=0;i<3;++i){Next(bad);Pair(bad);}
+    CHECK(bad.stop && bad.failed==1 && !bad.emptyProofs && !bad.approved && !bad.batches);
+    bad.Invalidate();CHECK(bad.stop);
+    return true;
+}
 bool Legacy() {
     joinedColour=false;
     ColourControl ctl;
@@ -270,7 +367,8 @@ bool Legacy() {
 
 int main() {
     colourMode=Mode::native;
-    if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() || !Legacy())return 1;
-    std::puts("Opaque order, single-transfer groups, prefix replay, requalification and departure passed.");
+    if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
+       !EmptyEvidence() || !Alternate() || !Legacy())return 1;
+    std::puts("Opaque order, replay, requalification, departure and zero-coverage rejection passed.");
     return 0;
 }

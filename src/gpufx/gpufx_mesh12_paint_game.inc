@@ -13,7 +13,7 @@ struct ColourControl {
     UINT64 models=0,draws=0,indices=0,batches=0,native=0,nativeIndices=0,replays=0,reused=0;
     UINT64 merged=0,submittedModels=0,linkedDraws=0,linkedIndices=0;
     UINT ordinal=0,captured=0,proofs=0,approved=0,failed=0,departed=0,discarded=0;
-    UINT rebinds=0,renewed=0,certified=0,pendingViews=0;
+    UINT rebinds=0,renewed=0,certified=0,pendingViews=0,emptyProofs=0;
     bool retiring=false,waitForStream=false,firstAfterProof=false;
     bool checking=false,active=false,stop=false,used=false,visible=false,found=false,linked=false;
 
@@ -21,10 +21,10 @@ struct ColourControl {
         Log("MESHCOLOR12 coverage views=%u models=%llu draws=%llu indices=%llu proof=%u approved=%u "
             "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d reusedLists=%llu "
             "rebinds=%u renewed=%u waiting=%d pendingViews=%u merged=%llu submittedModels=%llu departed=%u "
-            "linkedDraws=%llu linkedIndices=%llu discarded=%u",
+            "linkedDraws=%llu linkedIndices=%llu discarded=%u emptyProofs=%u",
             scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop,reused,
             rebinds,renewed,retiring || waitForStream || renewed!=rebinds,pendingViews,merged,submittedModels,departed,
-            linkedDraws,linkedIndices,discarded);
+            linkedDraws,linkedIndices,discarded,emptyProofs);
     }
     void Abort(const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
         if(active){renderer.End(stats,true);active=false;}
@@ -117,6 +117,18 @@ struct ColourControl {
         if(!ordered || !ordinal)plan.Boundary();
         owner=nullptr;linked=false;
     }
+    static bool NoVisibleChange(const Stats& s,const opaque::Choice& selected,UINT held) noexcept {
+        // In proof mode D3D12 wrote only the seven private targets and
+        // private D32. Count a miss only after comparing all their bytes
+        // and finding no change to the original primary colour or depth.
+        return s.painting && !s.qualified && !s.failure && !s.rebind && s.error==S_OK &&
+               s.executed && s.copiedDepth && !s.replayed && s.compared && !s.slice &&
+               held && held==selected.count && held==s.draws && s.indices && s.indices==selected.indices &&
+               s.kinds && s.textures && s.width && s.height &&
+               s.width<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION && s.height<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
+               s.colourBytes==UINT64(s.width)*s.height*36 && !s.colourMask && !s.colourDifferent &&
+               !s.colourChanges && !s.changed11 && !s.changed12 && !s.different;
+    }
     void Finish() noexcept {
         active=false;used=true;
         renderer.End(stats);
@@ -131,7 +143,16 @@ struct ColourControl {
                 stats.colourMask,stats.changed11,stats.changed12,stats.different,stats.colourSlot,stats.colourX,
                 stats.colourY,stats.qualified,stats.failure ? stats.failure : stats.Exact() ? "identical" :
                 stats.colourMask || stats.different ? "different" : "no coverage",stats.error,rebinds,plan.selected.models);
-            if(!stats.qualified){Abort(stats.failure ? stats.failure : "unqualified proof",stats.error);return;}
+            if(!stats.qualified) {
+                if(!joinedColour || renderer.ColourQualified() || !NoVisibleChange(stats,plan.selected,captured)) {
+                    Abort(stats.failure ? stats.failure : "unqualified proof",stats.error);return;
+                }
+                ++emptyProofs;
+                plan.Exclude();retiring=true;found=firstAfterProof=false;
+                Log("MESHCOLOR12 excluded view=%u generation=%u trials=%u hold=%u delay=%u",
+                    scene.views,rebinds,emptyProofs,opaque::Plan::exclusionViews,plan.delay);
+                Report();return;
+            }
             if(colourMode==Mode::proof)stop=true;
             Report();
         } else {
