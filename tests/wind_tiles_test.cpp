@@ -1,6 +1,7 @@
 // Streaming domain tests. Real pressure, transport, opening and terrain
 // survey paths. The only stand-in is the immutable terrain read callback.
 #include "wind_tiles.h"
+#include "atmosphere.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -60,6 +61,78 @@ double Heat(const Grid& g) {
     for(unsigned k=0;k<kLevels;++k)for(unsigned i=0;i<surface;++i)
         sum+=g.values[(k+1)*surface+i].heat*double(4u<<k)*g.dx*g.dz;
     return sum;
+}
+double Joules(const Grid& g,unsigned axis=0,double* centroid=nullptr) {
+    // Independent integral against the ISA at each cell's absolute
+    // altitude, without using the solver's atmosphere lookup table.
+    constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+    const auto plane=g.nx*g.nz;
+    double joules=0,moment=0;
+    for(unsigned k=0;k<kLevels;++k)for(unsigned i=0;i<plane;++i) {
+        const auto t=g.values[(k+1)*plane+i].heat;
+        if(t==0)continue;
+        const float rho=atmo::Density(g.datum+g.values[i].x+AltitudeAboveGround(float(k)));
+        const auto heat=cp*rho*g.dx*g.dz*double(4u<<k)*t;
+        joules+=heat;
+        if(centroid) {
+            const double p=axis==0 ? g.minX+(i%g.nx+.5)*g.dx :
+                           axis==1 ? AltitudeAboveGround(float(k)) : g.minZ+(i/g.nx+.5)*g.dz;
+            moment+=heat*p;
+        }
+    }
+    if(centroid)*centroid=joules ? moment/joules : 0.;
+    return joules;
+}
+void ElevationEnergy() {
+    for(unsigned axis=0;axis<3;++axis)for(float speed:{-30.f,30.f})for(float pulse:{-15.f,15.f}) {
+        Input in=Base();in.datum=4200;in.bounds={0,0,2048,2048,0,32,32};
+        in.inflow={axis==0 ? speed:0.f,axis==1 ? speed:0.f,axis==2 ? speed:0.f,0};
+        auto ground=std::make_shared<windground::Map>();
+        ground->revision=1;ground->nx=ground->nz=32;
+        for(int z=0;z<32;++z)for(int x=0;x<32;++x)
+            ground->cells.push_back({float(40*((axis==0 ? x : axis==2 ? z : 15)-15)),0,true});
+        in.ground=ground;
+        in.forces={{{992,8,992},8,{0,0,0,pulse},0}};
+        Solver solver;Solver::Refinement detail;
+        std::vector<unsigned char> received(1);
+        detail.received=&received;
+        double expected=0.,worst=0.,observed=0.,start=0.,finish=0.;
+        for(int i=0;i<6;++i) {
+            Tick(in);const auto s=solver.Step(in,&detail);
+            Check(s && received[0],"test impulse reached a real receiving air cell");
+            if(!i)expected=std::copysign(s->stats.appliedJ,pulse);
+            else expected*=std::exp(-.041*in.dt);
+            in.forces.clear();
+            observed=Joules(*s->grid,axis,&finish);
+            if(!i)start=finish;
+            worst=(std::max)(worst,std::abs((observed-expected)/expected));
+        }
+        std::printf("elevated axis=%u wind=%.0f pulse=%.0f moved=%+.5f m drift=%+.8f worst=%.9f\n",
+                    axis,double(speed),double(pulse),finish-start,(observed-expected)/expected,worst);
+        Check(speed*(finish-start)>0,"hot and cold anomalies both move in the projected flow direction");
+        Check(expected*pulse>0 && worst<.000002,"terrain and vertical transfer conserve signed sensible energy");
+    }
+}
+void AirLimit() {
+    Input in=Base();in.datum=atmo::kAirTop;in.bounds={0,0,2048,2048,0,32,32};
+    in.forces={{{992,8,992},8,{0,0,0,10},0}};
+    Solver solver;Solver::Refinement detail;
+    std::vector<unsigned char> received(1);
+    detail.received=&received;
+    Tick(in);auto empty=solver.Step(in,&detail);
+    Check(empty && !received[0] && !empty->stats.appliedJ && !empty->stats.maxHeat &&
+          !empty->stats.peakSpeed,"no heat or flow injected into airless cells");
+    in.datum-=50;in.inflow={0,30,0,0};Tick(in);
+    auto edge=solver.Step(in,&detail);
+    Check(edge && received[0] && edge->stats.appliedJ>0 && edge->stats.maxHeat>0,
+          "the last occupied layers still transport heat");
+    for(unsigned k=0;k<kLevels;++k)if(AltitudeAboveGround(float(k))>=50.f) {
+        const auto& g=*edge->grid;
+        for(unsigned i=0;i<g.nx*g.nz;++i) {
+            const auto v=g.values[(k+1)*g.nx*g.nz+i];
+            if(v.x || v.y || v.z || v.heat)Check(false,"an airless layer acquired a nonzero velocity or heat");
+        }
+    }
 }
 void FixedAndOpenings() {
     Input in=Base();
@@ -349,6 +422,12 @@ void SeamEnergy() {
     Check(d.sourceJ>d.appliedJ && d.limitedJ>0 &&
           std::abs(d.sourceJ-d.appliedJ-d.limitedJ)<1.e-6*d.sourceJ,"physical temperature limits are separately accounted");
 }
+double FineJoules(const Snapshot& s) {
+    double sum=0;
+    for(const auto& g:s.detail)if(g)sum+=Joules(*g);
+    for(const auto& g:s.overflow)sum+=Joules(*g);
+    return sum;
+}
 void CrossRegionTransport() {
     for(float strength:{.9f,1.5f})for(int axis=0;axis<3;++axis)for(float speed:{-30.f,30.f}) {
         Input in=Base();in.bounds={-1024,-1024,2048,2048,0,32,32};
@@ -372,7 +451,9 @@ void CrossRegionTransport() {
             Check(d.seamColumns>=16 && !d.uncovered && !d.noReceiver &&
                   d.exchangeErrorJ<=1.e-5*d.exchangedJ+.001,"adjacent domains debit and credit the same energy");
             const double sx=FineHeat(*x),sy=FineHeat(*y);
-            worst=(std::max)(worst,std::abs((sx-sy)/sy));exchange+=d.exchangedJ;
+            const double jx=FineJoules(*x),jy=FineJoules(*y);
+            worst=(std::max)(worst,std::abs((jx-jy)/jy));exchange+=d.exchangedJ;
+            Check(std::abs(jx-jy)<.000001*std::abs(jy),"split pressure domains preserve the same joules");
             Check(std::abs(sx-sy)<=.00001*std::abs(sy),"a strong crosswind conserves the joined reference heat");
         }
         Check(exchange>0 && worst<.00001,"measurable transport across edges and corners without reinjection");
@@ -501,7 +582,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
+    ElevationEnergy();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

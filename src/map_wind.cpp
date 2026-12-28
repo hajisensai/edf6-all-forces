@@ -465,6 +465,20 @@ struct Solver::State {
         std::fill(pore.begin(),pore.end(),1.f);
         solid=0;variable.fill(0);
         const unsigned nx=domain.nx,nz=domain.nz;
+        const auto vary=[&](unsigned z) {
+            variable[z]=1;
+            if(z)variable[z-1]=1;
+            if(z+1<nz)variable[z+1]=1;
+        };
+        // No receiving mass at or above the atmospheric cutoff. Close
+        // the face on both sides before pressure and heat transport, so
+        // the last air cell cannot lose energy into a zero-capacity cell.
+        for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+            const float base=datum+floor[(z+1)*row+x+1].ground;
+            if(base+strata.back().h<atmo::kAirTop)continue;
+            for(unsigned k=kLevels;k-->0 && base+strata[k].h>=atmo::kAirTop;)pore[At(x,k,z)]=0;
+            vary(z);
+        }
         for(const auto& b:boxes) {
             const auto xl=Cell((b.left-domain.minX)*ix,nx),xr=Cell((b.right-domain.minX)*ix,nx);
             const auto zl=Cell((b.front-domain.minZ)*iz,nz),zr=Cell((b.back-domain.minZ)*iz,nz);
@@ -481,11 +495,7 @@ struct Solver::State {
                         cell*=1.f-Sat(block);
                         // Do not use the diagnostic 0.9999 threshold:
                         // even partial coverage in a 1 km cell is real.
-                        if(cell!=1.f) {
-                            variable[z]=1;
-                            if(z)variable[z-1]=1;
-                            if(z+1<nz)variable[z+1]=1;
-                        }
+                        if(cell!=1.f)vary(z);
                     }
                 }
             }
@@ -770,6 +780,9 @@ struct Solver::State {
                 auto& v=transport[i];
                 if(v.heat==0.f)continue;
                 const auto air=AirTable().At(datum+floor[(z+1)*row+x+1].ground+layer.h);
+                // The advected temperature now lives in transport. Pass
+                // the same density to the heat flux without a new volume.
+                fluid[i].heat=air.rho;
                 // Reduced gravity from the isobaric density deficit. Heat
                 // is transported separately from visible particles.
                 if(air.rho>0)v.y+=dt*air.g*v.heat/(air.kelvin+v.heat);
@@ -785,6 +798,9 @@ struct Solver::State {
                 face.u=x+1==nx ? fluid[i+1].x*pore[i] : .5f*(a.x+transport[i+1].x)*(std::min)(pore[i],pore[i+1]);
                 face.w=z+1==nz ? fluid[i+row].z*pore[i] : .5f*(a.z+transport[i+row].z)*(std::min)(pore[i],pore[i+row]);
                 face.v=k+1==kLevels ? a.y*pore[i] : .5f*(a.y+transport[i+plane].y)*(std::min)(pore[i],pore[i+plane]);
+                // The last use of this vertical velocity was the face
+                // above. Projection restores the new temperature to fluid.
+                if(a.heat!=0)transport[i].y=fluid[i].heat;
                 const float div=Divergence(i,layer);
                 stats.divergenceBefore+=div*div;
                 // Reuse the divergence workspace in fluid until projection.
@@ -847,30 +863,51 @@ struct Solver::State {
         // Bound the donor's total outflow to its accessible volume.
         const unsigned nx=domain.nx,nz=domain.nz;
         const auto pos=[](float v){return (std::max)(0.f,v);};
+        // Temperature is intensive. A cubic metre of hot air leaving
+        // a valley carries more sensible energy than the same volume at
+        // altitude. Flux cached each donor density in the spent velocity
+        // workspace. A zero-anomaly receiver only needs its density if
+        // an actual flux arrives. The common heat capacity cancels.
+        const auto density=[&](unsigned i,unsigned k) {
+            return AirTable().At(datum+floor[i-(k+1)*plane].ground+strata[k].h).rho;
+        };
+        std::array<bool,kLevels+2> active{};
         for(unsigned k=0;k<kLevels;++k) {
             const auto& l=strata[k];
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                if(!transport[i].heat){transport[i].x=0;transport[i].y=-1;continue;}
+                active[k+1]=true;
                 const auto& f=tentative[i];
                 const float loss=dt*((pos(f.u)+pos(-tentative[i-1].u))*ix+
                                      (pos(f.w)+pos(-tentative[i-row].w))*iz+
                                      (pos(f.v)+pos(-tentative[i-plane].v))*l.invY);
-                // transport.x is spent. Keep the boundary halos readable,
-                // independent of which cells have already received heat.
-                transport[i].x=transport[i].heat*(loss>pore[i] ? pore[i]/loss : 1.f);
+                // Keep signed rho * deltaT at the upwind cell until all
+                // six faces have been evaluated, even after it receives heat.
+                transport[i].x=transport[i].heat*(loss>pore[i] ? pore[i]/loss : 1.f)*transport[i].y;
             }
         }
         for(unsigned k=0;k<kLevels;++k) {
             const float h=strata[k].invY;
+            // The exterior grid supplies an inflow temperature at this
+            // layer. Without an adjacent solved cell use local density,
+            // as before. Shared region faces exchange explicit joules.
+            bool changing=active[k] || active[k+1] || active[k+2];
+            const auto halo=[&](unsigned i,unsigned receiver) {
+                transport[i].x=fluid[i].heat;
+                if(transport[i].x!=0) {
+                    changing=true;
+                    transport[i].x*=density(receiver,k);
+                }
+            };
             for(unsigned z=0;z<nz;++z) {
                 const unsigned first=At(0,k,z);
-                transport[first-1].x=fluid[first-1].heat;
-                transport[first+nx].x=fluid[first+nx].heat;
+                halo(first-1,first);halo(first+nx,first+nx-1);
             }
             for(unsigned x=0;x<nx;++x) {
                 const auto first=At(x,k,0),back=At(x,k,nz-1);
-                transport[first-row].x=fluid[first-row].heat;
-                transport[back+row].x=fluid[back+row].heat;
+                halo(first-row,first);halo(back+row,back);
             }
+            if(k+1u==kLevels)changing=changing || ambient[k].heat!=0;
             if(neighbours)for(auto& edge:*neighbours) {
                 const auto i=At(edge.x,k,edge.z);
                 const int face=edge.direction;
@@ -883,16 +920,16 @@ struct Solver::State {
                 velocity=0;
                 auto& transfer=edge.layer[k];
                 if(pore[i]<=.00001f)continue;
-                const auto base=floor[(edge.z+1)*row+edge.x+1].ground;
-                const auto rho=AirTable().At(datum+base+strata[k].h).rho;
+                const auto rho=transport[i].y>=0 ? transport[i].y : density(i,k);
                 constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
                 const double area=(std::abs(face)==1 ? dz : dx)*strata[k].dy;
                 transfer.capacity=cp*rho*dx*dz*strata[k].dy*pore[i];
-                transfer.joules=cp*rho*area*dt*(std::max)(0.,outward)*transport[i].x;
+                transfer.joules=cp*area*dt*(std::max)(0.,outward)*transport[i].x;
             }
+            if(!changing)continue; // Project already stored the zero anomaly.
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
                 if(pore[i]<=.00001f)continue;
-                if(k+1u==kLevels)transport[i+plane].x=fluid[i+plane].heat;
+                if(k+1u==kLevels)halo(i+plane,i);
                 const auto rate=[&](float flux,unsigned a,unsigned b) {
                     return flux*(flux>=0.f ? transport[a].x : transport[b].x);
                 };
@@ -900,7 +937,9 @@ struct Solver::State {
                 const float hOut=(rate(f.u,i,i+1)-rate(tentative[i-1].u,i-1,i))*ix+
                                  (rate(f.w,i,i+row)-rate(tentative[i-row].w,i-row,i))*iz+
                                  (rate(f.v,i,i+plane)-rate(tentative[i-plane].v,i-plane,i))*h;
-                fluid[i].heat=Safe(transport[i].heat-dt*hOut/pore[i],-30.f,60.f);
+                if(hOut==0)continue;
+                const auto rho=transport[i].y>=0 ? transport[i].y : density(i,k);
+                fluid[i].heat=rho>0.f ? Safe(transport[i].heat-dt*hOut/(pore[i]*rho),-30.f,60.f) : 0.f;
             }
         }
     }
