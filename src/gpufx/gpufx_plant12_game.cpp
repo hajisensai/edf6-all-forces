@@ -9,6 +9,9 @@ namespace plant12 {
 namespace {
 std::atomic<bool> installed{};
 std::atomic<UINT64> session{};
+bool Allowed(UINT64 active) noexcept {
+    return (active&1) && session.load(std::memory_order_acquire)==active;
+}
 bool Verified() noexcept {
     if(!image)return false;
     for(const auto& p:programs) {
@@ -20,6 +23,7 @@ bool Verified() noexcept {
 }
 struct Counter {
     UINT64 calls=0,withGrid=0,sampled=0;
+    UINT64 native=0,proof=0,approved=0,fallback=0,extra=0,uploads=0,direct=0,indices=0;
     bool seen[3]{};
 };
 struct Report {
@@ -34,7 +38,7 @@ struct Report {
         Survey s{};
         const auto* result=s.Observe(kind,r);
         const auto site=sites[unsigned(kind)];
-        Log("PLANT12 survey=%X pass=%u generation=%llu calls=%llu native=0 withGrid=%llu samples=%llu "
+        Log("PLANT12 survey=%X pass=%u generation=%llu calls=%llu withGrid=%llu samples=%llu "
             "indices=%u vs=%08X ps=%08X gs=%d sys=%d wind=%d volume=%llu/%llu bound=%d/%d dims=%ux%u "
             "topo=%u ib=%u+%u/%u/%u pred=%d status=%s",site,r.pass,generation,t.calls,t.withGrid,t.sampled,
             r.indices,s.vs,s.ps,s.geometry,s.system,s.windBuffer,s.wind.serial,s.wind.epoch,s.wind.published,
@@ -57,6 +61,7 @@ struct Report {
     }
 };
 thread_local Report report;
+thread_local Renderer renderer;
 }
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept {
     if(installed.load(std::memory_order_acquire))Remember(shader,bytes,size);
@@ -64,17 +69,44 @@ void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept {
 bool Take(Kind kind,const Request& r) noexcept {
     if(!installed.load(std::memory_order_acquire) || unsigned(kind)>2 || r.pass>2)return false;
     const auto active=session.load(std::memory_order_acquire);
+    if(report.generation!=(active>>1)){renderer.Reset();report=Report{};report.generation=active>>1;}
     if(!(active&1))return false;
-    if(report.generation!=(active>>1)){report=Report{};report.generation=active>>1;}
     report.Observe(kind,r);
-    return false; // Observation only. The decorated D3D11 draw remains authoritative.
+    auto& t=report.paths[unsigned(kind)][r.pass];
+    const auto site=sites[unsigned(kind)];
+    Stats s{};
+    const bool taken=renderer.Run(kind,r,{active,&Allowed},s);
+    if(s.executed) {
+        coverage::Count(site,coverage::Op::DrawIndexedInstanced,
+            s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        t.uploads+=s.uploaded;
+        t.extra+=!s.original && !s.committed;
+    }
+    if(s.original)coverage::Count(site,coverage::Op::DrawIndexed,coverage::Path::Game11);
+    const auto* status=s.failure?s.failure:s.original?"proof":"active";
+    if(s.original) {
+        ++t.proof;t.approved+=s.approved;
+        Log("PLANT12 proof=%X pass=%u generation=%llu n=%llu extent=%ux%u slice=%u mrt=%u volume=%llu/%llu "
+            "indices=%u compared=%llu changed=%llu/%llu different=%llu/%llu first=%u,%u/%08X/%08X "
+            "approved=%d status=%s hr=%08lX",site,r.pass,report.generation,t.proof,s.width,s.height,s.slice,s.rtvs,
+            r.binding->serial,r.binding->epoch,r.indices,s.compared,s.depthChanged,s.maskChanged,s.depthDifferent,
+            s.maskDifferent,s.firstX,s.firstY,s.reference,s.candidate,s.approved,status,s.hr);
+    } else if(s.committed){++t.native;t.indices+=r.indices;t.direct+=s.direct;}
+    else ++t.fallback;
+    if(s.original || (s.committed && t.native==1) || (!taken && (t.fallback<=3 || (t.fallback==t.calls && t.withGrid==1))) ||
+       !(t.calls%1800))
+        Log("PLANT12 draw=%X pass=%u generation=%llu calls=%llu native=%llu proof=%llu fallback=%llu approved=%llu "
+            "withGrid=%llu uploads=%llu direct=%llu extra=%llu indices=%llu extent=%ux%u slice=%u mrt=%u "
+            "bytes=%u status=%s hr=%08lX",site,r.pass,report.generation,t.calls,t.native,t.proof,t.fallback,t.approved,
+            t.withGrid,t.uploads,t.direct,t.extra,t.indices,s.width,s.height,s.slice,s.rtvs,s.bytes,status,s.hr);
+    return taken;
 }
 }
 bool InstallNativePlant12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=plant12::Verified();
     plant12::installed.store(verified,std::memory_order_release);
-    Log("PLANT12 installed=%d offlineOnly=1 survey=1",verified);
+    Log("PLANT12 installed=%d offlineOnly=1 survey=0 privateDepth=1 sharedColour=1",verified);
     return verified;
 }
 void SetNativePlant12Offline(bool value) noexcept {

@@ -152,6 +152,22 @@ bool HudSite(unsigned rva,unsigned length,unsigned expected) noexcept {
     for(unsigned i=0;i<length;++i)h=(h^image[rva+i])*16777619u;
     return h==expected;
 }
+// The original 0x11255D0 consumes seven single-sample colour targets.
+// Its temporary bind inherited the previous pass's depth, including the
+// HUD's 8x D24S8. Between this bind and the seven-null restore there is
+// only 0x113D390 with mask 0x1fc (colour slots 0..6). It clears views
+// by address from native+0x30. No draw or depth/stencil clear can run.
+// Null only the temporary DSV argument so 0x113E710 updates both caches
+// and OM consistently. Keep the second load from [rbx+0x6C8] intact.
+constexpr unsigned kColourClearDepth=0x11256DD;
+constexpr unsigned char kInheritDepth[]={0x4C,0x8B,0x8B,0xC8,0x06,0x00,0x00};
+constexpr unsigned char kColourOnly[]={0x41,0xB9,0x00,0x00,0x00,0x00,0x90}; // mov r9d,0; nop
+static_assert(sizeof kInheritDepth==sizeof kColourOnly);
+bool InstallColourClear() noexcept {
+    return HudSite(0x11255D0,0x201,0x8461F963) && HudSite(0x113E710,0x129,0xBE093B32) &&
+           HudSite(0x113D390,0xD7,0x07C5A4A6) &&
+           edf::PatchCode(image+kColourClearDepth,kInheritDepth,kColourOnly,sizeof kColourOnly);
+}
 bool InstallHudSamples() noexcept {
     // Validate both consumers before writing either. A partial redirect
     // still delegates verbatim, and creation falls back to the blt chain.
@@ -399,6 +415,8 @@ bool InstallSwapFlip(bool flipModel) noexcept {
     if(!createStub)return false;
     // The Present first: tearingFlags is 0 until a chain with tearing exists.
     if(!InstallPresent())return false;
+    // The colour-only clear also precedes the game's ordinary blt HUD.
+    Log("FLIP colour clear isolated=%d",InstallColourClear());
     // The flip model is a developer switch (the review of #386): a windowed chain with tearing that the game turns
     // exclusive in place (SetFullscreenState at 0x111CAC3 / 0x111BF4D, no rebuild) fails its Present with the tearing
     // flag; the rebuild 0x111B220 leaves +0x90 null when both creations fail; a minimised window's waitable object never

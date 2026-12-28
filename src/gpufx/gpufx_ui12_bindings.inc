@@ -9,7 +9,8 @@ struct Trace {
     const void* previous=nullptr;
     const void* final=nullptr;
     const void* context=nullptr;
-    bool after=false;
+    bool after=false,clearing=false;
+    UINT64 clearStarts=0,clearEnds=0,drawsInside=0,clearErrors=0;
 };
 thread_local Trace trace;
 UINT Parent(const void* slot,UINT distance) noexcept {
@@ -19,6 +20,38 @@ UINT Parent(const void* slot,UINT distance) noexcept {
         const auto r=p-reinterpret_cast<std::uintptr_t>(image);
         return r<0x1800000?UINT(r):0;
     } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+// Only the explicitly selected binding survey checks this pair. Verify
+// every slot, not just RTV0. Other passes and the original clear helper
+// run verbatim. The static audit covers non-central commands as well.
+void ObserveClear(Trace& t,UINT parent,UINT n,ID3D11RenderTargetView* const* want,ID3D11DepthStencilView* z,
+                  ID3D11DeviceContext* dc) noexcept {
+    constexpr UINT start=0x11256F6,end=0x112577C;
+    if(parent!=start && parent!=end)return;
+    ID3D11RenderTargetView* actual[8]{};
+    ComPtr<ID3D11DepthStencilView> depth;
+    dc->OMGetRenderTargets(8,actual,&depth);
+    UINT requested=0,observed=0;
+    bool bad=n!=7 || z!=depth.Get() || (parent==start)==t.clearing;
+    for(UINT i=0;i<8;++i) {
+        auto* expected=want && i<n?want[i]:nullptr;
+        if(expected)requested|=1u<<i;
+        if(actual[i])observed|=1u<<i;
+        if(actual[i]!=expected)bad=true;
+        if(actual[i])actual[i]->Release();
+    }
+    if(parent==start) {
+        ++t.clearStarts;t.clearing=true;
+        if(requested!=0x7f || z)bad=true;
+    } else {
+        ++t.clearEnds;t.clearing=false;
+        if(requested)bad=true;
+    }
+    t.clearErrors+=bad;
+    if(t.clearStarts<=2 || !(t.clearStarts%300) || (bad && t.clearErrors<=5))
+        Log("UI12 binding clear parent=%X opened=%llu restored=%llu pending=%d requested=%X observed=%X "
+            "depth=%d drawsInside=%llu errors=%llu",parent,t.clearStarts,t.clearEnds,t.clearing,requested,
+            observed,z!=nullptr,t.drawsInside,t.clearErrors);
 }
 template<UINT Site,UINT Offset>
 void STDMETHODCALLTYPE Bind(ID3D11DeviceContext* dc,UINT n,ID3D11RenderTargetView* const* views,
@@ -32,6 +65,7 @@ void STDMETHODCALLTYPE Bind(ID3D11DeviceContext* dc,UINT n,ID3D11RenderTargetVie
     dc->OMGetRenderTargets(1,&r,&d);
     const bool mismatch=first!=r.Get() || z!=d.Get();
     const auto parent=Parent(_AddressOfReturnAddress(),Offset);
+    if constexpr(Site==0x113E7F1)ObserveClear(t,parent,n,views,z,dc);
     const bool leaving=t.final && t.previous==t.final && first!=t.final;
     const bool entering=t.final && first==t.final;
     ++t.calls;t.mismatch+=mismatch;

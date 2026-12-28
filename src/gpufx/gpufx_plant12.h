@@ -36,4 +36,31 @@ struct Survey {
     bool shader=false,geometry=false,system=false,windBuffer=false,predicate=false;
     const char* Observe(Kind kind,const Request& r) noexcept;
 };
+struct Authority {
+    UINT64 serial=0;
+    bool (*active)(UINT64) noexcept=nullptr;
+    bool Current() const noexcept {return !active || active(serial);}
+};
+struct Stats {
+    bool direct=false,executed=false,original=false,committed=false,approved=false,uploaded=false,materialCopied=false;
+    UINT width=0,height=0,slice=0,rtvs=0,bytes=0,firstX=0,firstY=0,reference=0,candidate=0;
+    UINT64 compared=0,depthChanged=0,depthDifferent=0,maskChanged=0,maskDifferent=0;
+    HRESULT hr=S_OK;
+    const char* failure=nullptr;
+    bool Exact() const noexcept {
+        return executed && original && compared && (depthChanged || maskChanged) && !depthDifferent && !maskDifferent && !failure;
+    }
+};
+class Renderer {
+public:
+    Renderer() noexcept;
+    ~Renderer() noexcept;
+    Renderer(const Renderer&)=delete;
+    Renderer& operator=(const Renderer&)=delete;
+    bool Run(Kind kind,const Request& draw,const Authority& allowed,Stats& stats) noexcept;
+    void Reset() noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> state_;
+};
 }

@@ -331,6 +331,26 @@ check(img[0x7034D5:0x7034DA] == bytes.fromhex('488b44247c') and
 check(img[0x705790:0x705793] == bytes.fromhex('8b4df3') and
       rel_target(0x7057C7, 5) == 0x703480 and rel_target(0x7057FC, 5) == 0x112AA90,
       'HUD refresh caches count and queues the colour/depth pair')
+# The first bind in this stock clear inherited an incompatible multisample
+# depth view. The second bind must re-read the original DSV after the seven
+# colour clears. The full fingerprints also exclude any intervening draw.
+for start, size, expected in ((0x11255D0, 0x201, 0x8461F963), (0x113E710, 0x129, 0xBE093B32),
+                              (0x113D390, 0xD7, 0x07C5A4A6)):
+    h = 2166136261
+    for value in img[start:start+size]:
+        h = ((h ^ value)*16777619) & 0xffffffff
+    check(h == expected and f'HudSite(0x{start:X},0x{size:X},0x{expected:08X})' in flip,
+          f'colour-only clear fingerprint {start:X}')
+check(fconsts['kColourClearDepth'] == 0x11256DD and
+      img[0x11256DD:0x11256E4] == img[0x1125764:0x112576B] == farrays['kInheritDepth'] and
+      farrays['kColourOnly'] == bytes.fromhex('41b90000000090'), 'only the first depth argument is nulled')
+check(rel_target(0x11256F1, 5) == rel_target(0x1125777, 5) == 0x113E710 and
+      rel_target(0x1125745, 5) == 0x113D390 and img[0x1125722:0x112572A] == bytes.fromhex('c7442428fc010000'),
+      'seven colour slots and no depth/stencil clear between the two binds')
+check(img[0x113D3B4:0x113D3B8] == bytes.fromhex('40f6c503') and
+      img[0x113D41D:0x113D422] == bytes.fromhex('488b54de30') and
+      img[0x113D440:0x113D446] == bytes.fromhex('ff9090010000'),
+      'clear uses the cached RTV addresses independently of OM')
 iid = rip(colour-9, 7)
 check(img[iid:iid+16] == bytes.fromhex('f2aa156f08d2894e9ab4489535d34f9c'), 'GetBuffer requests ID3D11Texture2D')
 check(img[colour+6:colour+8] == bytes.fromhex('85c0') and img[0x1120F3C:0x1120F3F] == bytes.fromhex('ff5048'),

@@ -167,6 +167,7 @@ void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller,cons
     Key k{};
     k.indexed=indexed;k.caller=Origin(caller,indexed,k.exactCaller);
     Bindings(dc,k);
+    if(bindings::active && bindings::trace.clearing && !k.deferred)++bindings::trace.drawsInside;
     if(state && !k.deferred)bindings::Inspect(dc,state,k.caller,k.vs,k.samples);
     totals->Add(k,n);
 }
