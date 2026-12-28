@@ -29,6 +29,58 @@ def line(tag,t,down):
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_temporary_profile_lock_and_permanent_denial(self):
+        launch=run.allforces_launch
+        original=launch.os.rename
+        for code in (5,32,33,87):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                root=Path(folder)
+                regular,isolated=root/'Mods',root/'Mods-AllForces'
+                for path in (regular,isolated):
+                    path.mkdir()
+                    (path/'content').write_text(path.name,encoding='ascii')
+                attempts=[]
+                def move(a,b):
+                    if Path(a)==isolated:
+                        attempts.append(code)
+                        if len(attempts)==1 or code in (33,87):
+                            exc=PermissionError('locked')
+                            exc.winerror=code
+                            raise exc
+                    return original(a,b)
+                with patch.object(launch.os,'rename',side_effect=move),patch.object(launch.time,'sleep') as wait:
+                    if code in (33,87):
+                        with self.assertRaises(PermissionError):
+                            launch.mount(folder)
+                        self.assertEqual(wait.call_count,5 if code==33 else 0)
+                    else:
+                        with launch.mounted(folder):
+                            self.assertEqual((regular/'content').read_text('ascii'),isolated.name)
+                        self.assertEqual(wait.call_count,1)
+                self.assertFalse(launch.is_mounted(folder))
+                self.assertFalse((root/launch.BACKUP_DIR).exists())
+                for path in (regular,isolated):
+                    self.assertEqual((path/'content').read_text('ascii'),path.name)
+
+    def test_profile_rename_aborts_on_directory_replacement(self):
+        launch=run.allforces_launch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            regular,isolated=root/'Mods',root/'Mods-AllForces'
+            regular.mkdir()
+            error=PermissionError('locked')
+            error.winerror=5
+            rename=launch.os.rename
+            def replace(_):
+                rename(regular,root/'old')
+                regular.mkdir()
+            with patch.object(launch.os,'rename',side_effect=error) as move,patch.object(launch.time,'sleep',side_effect=replace):
+                with self.assertRaises(PermissionError):
+                    launch._rename_profile(str(regular),str(isolated))
+                self.assertEqual(move.call_count,1)
+            self.assertTrue((root/'old').is_dir() and regular.is_dir())
+            self.assertFalse(isolated.exists())
+
     def test_profiles(self):
         # Only use fake profiles in this temporary directory. Exercise
         # the real test_mount and restore paths with no launcher.
