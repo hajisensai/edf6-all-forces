@@ -43,14 +43,17 @@ struct Renderer {
     std::vector<UINT> rows;
     unsigned submissions=0,proofs=0,replays=0,retired=0,changeAt=UINT_MAX;
     bool verified=false,proof=false,busy=false,invalid=false,corrupt=false,empty=false;
+    bool prefixOnly=false,suffixOnly=false;
     bool ColourQualified() const noexcept {return verified;}
     bool Retire() noexcept {
         if(busy)return false;
         ++retired;verified=false;return true;
     }
     void RetireColour(bool) const noexcept {}
-    bool BeginColour(Device*,bool compare,Stats& stats) noexcept {
+    bool BeginColour(Device*,bool compare,Stats& stats,UINT split) noexcept {
         rows.clear();proof=compare;
+        if(split && !proof)return false;
+        stats.split=split;
         if(busy){stats.error=DXGI_ERROR_WAS_STILL_DRAWING;return false;}
         return compare || verified;
     }
@@ -73,12 +76,14 @@ struct Renderer {
         } else {
             stats.copiedDepth=stats.executed=true;
             if(proof) {
-                ++proofs;stats.qualified=verified=!invalid && !empty;
+                ++proofs;stats.checkpoint=stats.split!=0;
                 stats.painting=stats.compared=true;
                 stats.width=3840;stats.height=2160;stats.textures=15;stats.kinds=0x1E;
                 stats.colourBytes=UINT64(stats.width)*stats.height*36;
-                stats.colourChanges=empty ? 0 : 1;
+                if(!empty && !suffixOnly)stats.PrimaryPixel(0,1,1);
+                if(!empty && !prefixOnly)stats.PrimaryPixel(0,0,1);
                 if(invalid)stats.colourDifferent=1;
+                stats.qualified=verified=stats.Exact();
             }
             else ++submissions;
         }
@@ -92,8 +97,8 @@ void Next(ColourControl& ctl) {
     ++scene.views;output.clear();
 }
 void Draw(ColourControl& ctl,const void* lod,std::initializer_list<unsigned> indices,
-          bool ordered=true,Device* dc=&device) {
-    ctl.Open(lod,dc,ordered);
+          bool ordered=true,Device* dc=&device,const void* model=nullptr) {
+    ctl.Open(lod,dc,ordered ? (model ? model : lod) : nullptr);
     for(auto n:indices)if(!ctl.Take(dc,n))output.push_back(n);
     ctl.Close(ordered);
 }
@@ -105,7 +110,7 @@ bool Order() {
     const void* list[]{&a,&q,&b,&c};
     const void* alternate[]{&a,&q,&b,&c};
     CHECK(order.Before(&commander,&device,list,4,&a,Role::actor));
-    CHECK(order.Consume(&device,1));CHECK(!order.Consume(&device,1));
+    CHECK(order.Consume(&device,1)==&a);CHECK(!order.Consume(&device,1));
     CHECK(order.Before(&commander,&device,list,4,&q,Role::append));
     CHECK(!order.Consume(&device,1));
     CHECK(order.Before(&commander,&device,list,4,&b,Role::actor));
@@ -220,8 +225,8 @@ bool Leaving() {
     Next(ctl);CHECK(ctl.departed==1 && ctl.retiring && !ctl.plan.selected.count);
     Draw(ctl,&c,{15});CHECK(output==std::vector<unsigned>{15});
     ctl.renderer.busy=false;
-    for(unsigned i=0;i<4;++i){Next(ctl);Draw(ctl,&c,{15});}
-    CHECK(ctl.renderer.retired==1 && ctl.approved==2 && ctl.batches==2 && ctl.submittedModels==3);
+    for(unsigned i=0;i<4;++i){Next(ctl);Draw(ctl,&c,{15});Draw(ctl,&q,{6});}
+    CHECK(ctl.renderer.retired==1 && ctl.approved==2 && ctl.batches==2 && ctl.submittedModels==4);
     CHECK(ctl.plan.selected.Starts(&c,0) && !ctl.stop);
     return true;
 }
@@ -252,7 +257,7 @@ void Hidden(ColourControl& ctl) {
     static int owners[19]{};
     unsigned row=0;
     for(unsigned model=0;model<19;++model) {
-        ctl.Open(owners+model,&device,true);
+        ctl.Open(owners+model,&device,owners+model);
         if(!model) {
             paint::program=0;
             for(unsigned i=0;i<26;++i)if(!ctl.Take(&device,3))output.push_back(3);
@@ -280,6 +285,7 @@ bool EmptyEvidence() {
     CHECK(!ctl.plan.selected.count && ctl.plan.Excluded(selected));
     const auto& s=ctl.stats;
     CHECK(s.colourBytes+UINT64(s.width)*s.height*4==331776000);
+    CHECK(s.checkpoint && s.split==126 && !s.BothVisible());
     CHECK(ColourControl::NoVisibleChange(s,selected,256));
     CHECK(!ColourControl::NoVisibleChange(s,selected,255));
     auto rejects=[&](auto corrupt) {
@@ -308,6 +314,9 @@ bool EmptyEvidence() {
     CHECK(rejects([](Stats& z){z.changed11=z.changed12=1;}));
     CHECK(rejects([](Stats& z){z.changed12=1;}));
     CHECK(rejects([](Stats& z){z.different=1;}));
+    CHECK(rejects([](Stats& z){z.checkpoint=false;}));
+    CHECK(rejects([](Stats& z){++z.split;}));
+    CHECK(rejects([](Stats& z){z.prefixPixels=1;}));
     for(unsigned i=0;i<opaque::Plan::exclusionViews;++i){Next(ctl);Hidden(ctl);}
     CHECK(!ctl.renderer.submissions && ctl.renderer.proofs==1 && ctl.plan.Excluded(selected));
     ctl.renderer.empty=false;
@@ -352,7 +361,7 @@ bool Legacy() {
         Draw(unowned,&a,{3,6,12,24},false);Draw(unowned,&b,{9},true);
     }
     CHECK(unowned.draws==20 && unowned.linkedDraws==4 && unowned.linkedIndices==36);
-    CHECK(unowned.plan.selected.Starts(&b,0) && unowned.batches==1 && unowned.native==1);
+    CHECK(!unowned.plan.selected.count && !unowned.proofs && !unowned.batches && !unowned.native);
     ColourControl mixed;
     for(unsigned i=0;i<4;++i) {
         Next(mixed);Draw(mixed,&a,{3,6});
@@ -360,7 +369,63 @@ bool Legacy() {
         Draw(mixed,&b,{9,12});
         CHECK(!mixed.stop && output.size()==5);
     }
-    CHECK(mixed.batches==1 && !mixed.merged && mixed.native==2);
+    CHECK(!mixed.batches && !mixed.proofs && !mixed.merged && !mixed.native);
+    return true;
+}
+bool Contributions() {
+    static_assert(crew::mesh12::ColourProofBytes(3840,2160,true)-
+                  crew::mesh12::ColourProofBytes(3840,2160,false)==33177600);
+    Stats s{};
+    s.checkpoint=true;s.draws=30;s.split=9;
+    s.PrimaryPixel(0,1,1);       // prefix retained
+    CHECK(!s.BothVisible() && s.prefixPixels==1 && !s.suffixPixels);
+    s.PrimaryPixel(0,1,0);       // erased
+    s.PrimaryPixel(0,1,2);       // both changed it, owner ambiguous
+    s.PrimaryPixel(0,0,0);       // no change
+    CHECK(s.colourChanges==2 && !s.BothVisible());
+    s.PrimaryPixel(0,0,2);       // changed by suffix alone
+    CHECK(s.BothVisible() && s.colourChanges==3 && s.prefixPixels==1 && s.suffixPixels==1);
+    s.split=s.draws;CHECK(!s.BothVisible());
+    s.split=9;s.checkpoint=false;CHECK(!s.BothVisible());
+    for(unsigned side=0;side<2;++side) {
+        ColourControl ctl;
+        ctl.renderer.prefixOnly=side==0;ctl.renderer.suffixOnly=side==1;
+        for(unsigned i=0;i<3;++i){Next(ctl);Pair(ctl);}
+        CHECK(!ctl.stop && !ctl.approved && !ctl.batches && !ctl.emptyProofs && ctl.partialProofs==1);
+        CHECK(!ctl.renderer.verified && output.size()==4);
+        ctl.renderer.prefixOnly=ctl.renderer.suffixOnly=false;
+        for(unsigned i=0;i<8 && !ctl.batches;++i) {
+            Next(ctl);Pair(ctl);ctl.Boundary("other callback");Draw(ctl,&c,{6});Draw(ctl,&q,{12});
+        }
+        CHECK(ctl.proofs==2 && ctl.approved==1 && ctl.batches==1 && ctl.native==2 && ctl.merged==1);
+    }
+    return true;
+}
+bool DistinctActors() {
+    // Two LODs of one actor are not two models. Never turn an identity
+    // collision into a multi-model approval.
+    ColourControl alias;
+    for(unsigned i=0;i<4;++i) {
+        Next(alias);Draw(alias,&a,{3,6},true,&device,&q);Draw(alias,&b,{9,12},true,&device,&q);
+        CHECK(output.size()==4 && alias.plan.census.duplicates==1);
+    }
+    CHECK(!alias.proofs && !alias.batches && !alias.approved);
+    // The visible but isolated 31-draw / 86526-index owner observed at
+    // Shinjuku cannot outrank an eligible pair in explicit joint mode.
+    ColourControl joint;
+    for(unsigned i=0;i<4;++i) {
+        Next(joint);joint.Open(&c,&device,&c);
+        for(unsigned j=0;j<31;++j) {
+            unsigned n=j==30 ? 2826u : 2790u;
+            if(!joint.Take(&device,n))output.push_back(n);
+        }
+        joint.Close(true);joint.Boundary("terrain");Pair(joint);
+        CHECK(!joint.stop && output.size()==35);
+    }
+    CHECK(joint.draws==140 && joint.proofs==1 && joint.plan.selected.Starts(&a,0));
+    CHECK(joint.plan.selected.models==2 && joint.plan.selected.Split()==2 && joint.native==4);
+    Next(joint);Draw(joint,&a,{3,6});Draw(joint,&b,{9,12},true,&device,&q);
+    CHECK(!joint.stop && joint.rebinds==1 && joint.replays==2 && output.size()==4);
     return true;
 }
 } // namespace
@@ -368,7 +433,7 @@ bool Legacy() {
 int main() {
     colourMode=Mode::native;
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
-       !EmptyEvidence() || !Alternate() || !Legacy())return 1;
-    std::puts("Opaque order, replay, requalification, departure and zero-coverage rejection passed.");
+       !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors())return 1;
+    std::puts("Opaque order, replay, requalification, distinct actors and two-sided coverage passed.");
     return 0;
 }

@@ -30,6 +30,13 @@ struct Region {
         return cols && r.cols && start.x<r.start.x+int(r.cols) && start.x+int(cols)>r.start.x &&
                start.z<r.start.z+int(r.rows) && start.z+int(rows)>r.start.z;
     }
+    bool Touches(const Region& other) const noexcept {
+        if(!cols || !other.cols)return false;
+        const auto x0=(std::max)(start.x,other.start.x),z0=(std::max)(start.z,other.start.z);
+        const auto x1=(std::min)(start.x+int(cols),other.start.x+int(other.cols));
+        const auto z1=(std::min)(start.z+int(rows),other.start.z+int(other.rows));
+        return (x1==x0 && z1>z0) || (z1==z0 && x1>x0);
+    }
     bool Contains(const Key& k) const noexcept {
         return k.x>=start.x && k.z>=start.z && k.x<start.x+int(cols) && k.z<start.z+int(rows);
     }
@@ -440,7 +447,15 @@ class Interfaces {
     std::vector<Pair> pairs;
 public:
     explicit Interfaces(const Layout& layout) {
-        if(layout.extra.empty())return;
+        if(layout.extra.empty()) {
+            // Two ranked hot patches or a camera and a hot patch may
+            // share a face even without a single spill block.
+            bool touching=false;
+            for(std::size_t i=1;i<layout.regions.size() && !touching;++i)
+                for(std::size_t j=0;j<i && !touching;++j)
+                    touching=layout.regions[i].Touches(layout.regions[j]);
+            if(!touching)return;
+        }
         std::map<Key,Tile> owners;
         edges.resize(layout.Size());
         for(std::size_t n=0;n<layout.Size();++n)layout.At(n).Each([&](Key key,unsigned x,unsigned z) {

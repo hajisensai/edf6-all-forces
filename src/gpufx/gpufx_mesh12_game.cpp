@@ -363,10 +363,11 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     const auto previous=current;
     const bool colour=(inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level &&
                       !flag && !fpskin::Active() && !thermal::WantsCapture();
-    bool linked=false;
+    const void* model=nullptr;
     if(joinedColour) {
-        linked=paintControl.order.Consume(ctx,pass) && colour && !previous && !collecting;
-        if(!linked)paintControl.Boundary("outside opaque sequence");
+        model=paintControl.order.Consume(ctx,pass);
+        if(!colour || previous || collecting)model=nullptr;
+        if(!model)paintControl.Boundary("outside opaque sequence");
     }
     if(previous) {
         previous->Finish();previous->candidate=false;
@@ -382,11 +383,11 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
         collecting=outer ? nullptr : At<ID3D11DeviceContext*>(ctx,8);
         if(collecting) {
             if(inspectColour)++census.models;
-            else paintControl.Open(level,collecting,linked);
-        } else if(linked)paintControl.Boundary("missing immediate context");
+            else paintControl.Open(level,collecting,model);
+        } else if(model)paintControl.Boundary("missing immediate context");
         __try {draw(level,ctx,pass,skin,pose,flag);}
         __finally {
-            if(collecting && !inspectColour)paintControl.Close(linked);
+            if(collecting && !inspectColour)paintControl.Close(model!=nullptr);
             collecting=outer;
         }
         return;
@@ -474,7 +475,10 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
         if(At<const void*>(item,0x18))role=opaque::Role::append;
         else if(FirstPersonNativeAnimationDraw(At<const void*>(item,0)))role=opaque::Role::actor;
     }
-    if(!order.Before(system,native,list,count,object,role))paintControl.Boundary("opaque boundary");
+    if(!order.Before(system,native,list,count,object,role)) {
+        ++paintControl.plan.census.barriers;
+        paintControl.Boundary("opaque boundary");
+    }
 }
 void EndOpaque() noexcept {
     if(!installed.load(std::memory_order_acquire) || !joinedColour)return;

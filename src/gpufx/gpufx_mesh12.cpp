@@ -236,10 +236,10 @@ struct ColourBindings {
 };
 struct Destinations {
     ComPtr<ID3D11RenderTargetView> views[7];
-    ComPtr<ID3D11Texture2D> real[7],candidate[7],before;
+    ComPtr<ID3D11Texture2D> real[7],candidate[7],before,middle;
     ComPtr<ID3D12Resource> output[7];
     UINT width=0,height=0;
-    bool bound=false;
+    bool bound=false,sampled=false;
 };
 struct Attachments {
     ComPtr<ID3D12Resource> resources[7];
@@ -485,7 +485,7 @@ struct Renderer::Impl {
     Destinations destinations;
     ComPtr<ID3D12DescriptorHeap> rtHeap;
     std::vector<Seal> approval;
-    UINT approvedWidth=0,approvedHeight=0;
+    UINT approvedWidth=0,approvedHeight=0,splitAfter=0;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
@@ -641,10 +641,10 @@ struct Renderer::Impl {
         if(proof && painting) {
             // Temporary colour/depth proof allocations plus one staging
             // stripe. Decline only if even those bytes exceed headroom.
-            const auto pixels=UINT64(desc.Width)*desc.Height;
-            const auto bytes=pixels*60+UINT64(desc.Width)*(std::min)(desc.Height,UINT(512))*16;
+            const auto bytes=ColourProofBytes(desc.Width,desc.Height,splitAfter!=0);
             MEMORYSTATUSEX available{};available.dwLength=sizeof(available);
-            if(GlobalMemoryStatusEx(&available) && available.ullAvailPageFile<bytes)
+            const bool known=GlobalMemoryStatusEx(&available)!=FALSE;
+            if((known && available.ullAvailPageFile<bytes) || (!known && splitAfter))
                 return Fail(s,"insufficient temporary proof memory",E_OUTOFMEMORY);
         }
         // A normal staging copy can agree bit-for-bit while a subsequent
@@ -815,7 +815,16 @@ struct Renderer::Impl {
         }
         if(!Admit(d,frozen,view.Get(),rt,s))return false;
         activeClips+=draws.back().pixel.Clips();
-        if(proof)dc->DrawIndexed(count,0,0);
+        if(proof) {
+            dc->DrawIndexed(count,0,0);
+            if(painting && splitAfter && draws.size()==splitAfter) {
+                // The stock draw has executed at its original site.
+                // Preserve only RT0 at the verified model boundary.
+                Scope scope(dc.Get(),isolated.Get());
+                dc->CopyResource(destinations.middle.Get(),destinations.real[0].Get());
+                destinations.sampled=true;
+            }
+        }
         return true;
     }
     // The only deferred writes between these two verified LOD boundaries
@@ -1242,7 +1251,7 @@ struct Renderer::Impl {
         return true;
     }
     void Clear() noexcept {
-        active=false;draws.clear();images.clear();activeClips=0;target=Target{};
+        active=false;draws.clear();images.clear();activeClips=splitAfter=0;target=Target{};
         closed=false;pages.clear();packedBytes=0;placement={};
         for(auto& stage:stages)stage.Reset();
         if(painting)destinations=Destinations{};
@@ -1253,8 +1262,12 @@ Renderer::~Renderer() noexcept=default;
 bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
     return Start(dc,proof,s,allowClip,false);
 }
-bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept {
-    return Start(dc,proof,s,true,true);
+bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT split) noexcept {
+    if(split && (!proof || split>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels))
+        return Fail(s,"invalid proof split");
+    if(!Start(dc,proof,s,true,true))return false;
+    state_->splitAfter=split;
+    return true;
 }
 bool Renderer::ColourQualified() const noexcept {
     return state_ && state_->painting && !state_->invalidated && !state_->broken && !state_->approval.empty();

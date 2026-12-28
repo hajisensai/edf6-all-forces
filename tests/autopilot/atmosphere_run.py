@@ -94,29 +94,52 @@ def window_readbacks(rows: list[str]) -> dict:
             natural = max(natural, int(m['natural']))
             samples += 1
             key = (serial, owner, part, center, paired, expected, nearby)
-            groups.setdefault(key, {})[mode] = (pre, post, when, count, refs)
+            audit = None
+            if m.get('audit') == '1':
+                gain, target = float(m['gain']), float(m['weighted'])
+                if (not 0 < gain <= 1.01 or not math.isfinite(target) or int(m['contributing']) < 1):
+                    continue
+                audit = (gain, target)
+            groups.setdefault(key, {})[mode] = (pre, post, when, count, refs, audit)
         except (KeyError, ValueError):
             continue
     matches = []
+    compared = mismatches = 0
     for key, pair in groups.items():
         if len(pair) != 2:
             continue
         serial, owner, part, center, paired, expected, nearby = key
         live, off = pair['live'], pair['control']
         delta, projected = live[0] - off[0], live[1] - off[1]
-        if (not 0 < abs(live[2]-off[2]) < .25 or abs(delta) <= .00001 or
-                delta*(expected-off[0]) <= 0 or abs(projected) <= .000001):
+        if not 0 < abs(live[2]-off[2]) < .25 or live[5] != off[5]:
+            continue
+        prediction = None
+        desired = expected
+        if live[5] is not None:
+            gain, desired = live[5]
+            # The shader clamps each local velocity component to 12 m/s.
+            # Only compare responses for which no component can saturate.
+            predicted = gain * (desired-off[0])
+            if abs(predicted) < 11.9:
+                prediction = predicted
+                compared += 1
+                if not math.isclose(delta, predicted, abs_tol=.000025, rel_tol=.00005):
+                    mismatches += 1
+                    continue
+        if (abs(delta) <= .00001 or delta*(desired-off[0]) <= 0 or abs(projected) <= .000001):
             continue
         matches.append(dict(serial=serial, building=owner, part=part, center=center, paired=paired,
                             nearby=nearby, unique=live[3], references=live[4], expected=expected,
-                            control_pre=off[0], live_pre=live[0], projected_delta=projected))
+                            control_pre=off[0], live_pre=live[0], projected_delta=projected,
+                            predicted_delta=prediction, measured_delta=delta))
     paired_serials = {m['serial'] for m in matches if m['paired'] == 1}
     return dict(source='offline_secondary', readbacks=samples, natural_player_peak=natural,
-                paired_serials=len(paired_serials), matches=matches)
+                paired_serials=len(paired_serials), compared=compared, mismatches=mismatches, matches=matches)
 
 
 def window_gpu_evidence(entry: dict) -> bool:
     return (entry.get('window_probe', {}).get('paired_serials', 0) >= 2
+            and not entry['window_probe'].get('mismatches', 0)
             and entry.get('field_samples', 0) > 0
             and any(c.get('through_pairs', 0) > 0 and c.get('through_kg_s', 0) > 0
                     and c.get('flowing', 0) > 0 for c in entry.get('air', ())))

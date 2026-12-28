@@ -286,6 +286,88 @@ void PressureTails() {
         }
     }
 }
+// Independent direct quadrature on the physical segment. Each interval
+// between cell-kernel corners is at most quadratic, so two Gaussian
+// samples integrate it exactly. No primitive from the shader is used.
+double SegmentIntegral(double x,double z,double nx,double nz,double half) {
+    const double tx=nz,tz=-nx;
+    const bool alongX=std::abs(tx)>std::abs(tz);
+    const double major=std::abs(alongX ? tx : tz);
+    const double ratio=std::abs(alongX ? tz : tx)/major;
+    std::array<double,12> cuts{-half,half};
+    unsigned n=2;
+    const auto split=[&](double d,double t) {
+        if(!t)return;
+        for(double k:{-1.,-.5,0.,.5,1.}) {
+            const double a=(d-k)/t;
+            if(a>-half && a<half)cuts[n++]=a;
+        }
+    };
+    split(x,tx);split(z,tz);
+    std::sort(cuts.begin(),cuts.begin()+n);
+    const auto value=[&](double s) {
+        const double a=std::abs(x-tx*s),b=std::abs(z-tz*s);
+        const double u=alongX ? a:b,v=alongX ? b:a;
+        const double box=u<.5 ? 1.:0.;
+        return ((1.-ratio)*box+ratio*(std::max)(0.,1.-u))*(std::max)(0.,1.-v);
+    };
+    double sum=0;
+    for(unsigned i=1;i<n;++i) {
+        const double center=.5*(cuts[i-1]+cuts[i]),radius=.5*(cuts[i]-cuts[i-1]);
+        const double offset=radius/std::sqrt(3.);
+        sum+=radius*(value(center-offset)+value(center+offset));
+    }
+    return sum;
+}
+void ObliqueWindows() {
+    using gpufx::boundary::WindowWidth;
+    const float origins[][2]={{0,0},{.375f,.375f},{.25f,.75f},{.5f,.125f},{.5f,.5f}};
+    double maxError=0,loss=0,oldMin=1,oldMax=1;
+    unsigned tested=0;
+    for(double angle:{0.,.00001,1.,5.,15.,30.,44.9,45.,45.1,53.,60.,80.,89.99,90.,100.,130.,175.,220.,275.,355.}) {
+        const double yaw=angle*3.141592653589793/180.;
+        const float nx=angle==90. ? 0.f:float(std::cos(yaw)),nz=float(std::sin(yaw));
+        for(float width:{.26f,.41f,1.f,2.f,4.f,8.f,12.f,32.f})for(const auto& center:origins) {
+            double sum=0,old=0;
+            const int extent=int(std::ceil(width*.5f))+2;
+            for(int i=-extent;i<=extent;++i)for(int j=-extent;j<=extent;++j) {
+                const float x=float(i)-center[0],z=float(j)-center[1];
+                const float w=WindowWidth(x,z,nx,nz,.5f*width);
+                const auto ref=SegmentIntegral(x,z,nx,nz,.5*width);
+                maxError=(std::max)(maxError,std::abs(w-ref));
+                if(!(std::isfinite(w) && w>=0 && w<=1 && w==WindowWidth(x,z,-nx,-nz,.5f*width)))
+                    Check(false,"changing the orientation of a face preserves each bounded cell weight");
+                const float side=std::clamp((std::min)(width,.5f*width+.5f-std::abs(x*nz-z*nx)),0.f,1.f);
+                const auto previous=side*std::clamp(1.f-std::abs(x*nx+z*nz),0.f,1.f);
+                if((nx==0 || nz==0) && w!=previous)Check(false,"axial legacy weight agrees bit for bit");
+                sum+=w;old+=previous;
+            }
+            ++tested;
+            loss=(std::max)(loss,std::abs(sum/width-1.));
+            Check(std::abs(sum/width-1.)<.00001,"all unmasked cells integrate to the full unobstructed width");
+            if(angle==45. && width==.41f) {
+                oldMin=(std::min)(oldMin,old/width);oldMax=(std::max)(oldMax,old/width);
+            }
+        }
+    }
+    Check(maxError<.00001 && oldMin<.60 && oldMax>1.35,"independent segment quadrature and old diagonal failure");
+    WindowProbe probe;
+    auto walls=std::make_shared<gpufx::boundary::Mask>();
+    walls->base[0]=-16;walls->base[1]=-7;walls->base[2]=-16;probe.walls=walls;
+    probe.target.normal[0]=1.f;probe.target.halfHeight=.125f;probe.target.halfWidth=.5f;
+    probe.target.speed=4;probe.target.reach=6;
+    auto second=probe.target;second.center[1]=.25f;second.speed=-2;
+    probe.local.jets={probe.target,second};
+    auto response=gpufx::boundary::Response(probe);
+    Check(response.auditable && response.contributing==2 && response.gain==.5f && response.target==1.f,
+          "the two projected half-windows predict one signed probe response");
+    probe.local.jets[1].normal[0]=0;probe.local.jets[1].normal[2]=1;
+    Check(!gpufx::boundary::Response(probe).auditable,"a crossing stream cannot be certified from one scalar");
+    probe.local.jets.resize(1);walls->Mark(17,7,16);
+    Check(!gpufx::boundary::Response(probe).auditable,"a blocked positive face needs a different reference");
+    std::printf("aperture poses %u, worst cell %.9g, relative integral %.9g; old diagonal %.5g..%.5g\n",
+                tested,maxError,loss,oldMin,oldMax);
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -304,7 +386,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

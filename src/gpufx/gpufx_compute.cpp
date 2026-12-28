@@ -335,6 +335,25 @@ float4 SampleAir(float3 p) {
 float Aperture(float coord,float halfSpan) {
     return saturate(min(2.0*halfSpan,halfSpan+.5-abs(coord)));
 }
+// See boundary::WindowWidth. Integrate the finite segment against the
+// two cell kernels instead of point sampling a rotated bounding box.
+// The primitives give integral K(u) and integral u*K(u) up to a constant.
+float2 WindowMoments(float u,float r) {
+    float c=clamp(u,-.5,.5),v=abs(u);
+    return lerp(float2(c,.5*c*c),float2(u*(1-.5*v),u*u*(.5-v/3.0)),r);
+}
+float ObliqueWidth(float2 d,float2 n,float halfWidth) {
+    bool alongX=abs(n.y)>abs(n.x);
+    float q=alongX ? d.x:d.y,p=alongX ? d.y:d.x;
+    float major=abs(alongX ? n.y:n.x);
+    float slope=alongX ? -n.x/n.y : -n.y/n.x;
+    float r=abs(slope),a=(slope<0 ? -1.0:1.0)*(p-slope*q);
+    float lo=max(max(-1.0,q-halfWidth*major),(-1.0-a)/r);
+    float hi=min(min( 1.0,q+halfWidth*major),( 1.0-a)/r);
+    if(hi<=lo)return 0;
+    float2 begin=WindowMoments(lo,r),mid=WindowMoments(clamp(-a/r,lo,hi),r),end=WindowMoments(hi,r);
+    return saturate((dot(float2(1+a,r),mid-begin)+dot(float2(1-a,-r),end-mid))/major);
+}
 // Inject signed normal flux only at the opening. Subsequent cells obtain
 // their motion through the masked pressure solve and advection, so a long
 // throw cannot jump a second wall. Overlapping half-openings share a cell.
@@ -350,8 +369,15 @@ void Ventilate(uint3 id,float3 pos,float4 ambient,inout float4 local) {
         float3 d=pos-opening.xyz;
         float along=dot(d,axis.xyz);
         float across=d.x*axis.z-d.z*axis.x;
-        float area=Aperture(across,opening.w)*Aperture(d.y,axis.w);
-        float w=area*saturate(1.0-abs(along)/clamp(flow.z,.5,1.0));
+        float vertical=Aperture(d.y,axis.w);
+        if(vertical<=0 || abs(along)>abs(axis.x)+abs(axis.z))continue;
+        float w;
+        [branch] if(axis.x==0 || axis.z==0 || flow.z<1.0) {
+            float area=Aperture(across,opening.w)*vertical;
+            w=area*saturate(1.0-abs(along)/clamp(flow.z,.5,1.0));
+        } else {
+            w=vertical*ObliqueWidth(d.xz,axis.xz,opening.w);
+        }
         if(w<=0)continue;
         // A window inside another wall (or newly closed by destruction)
         // cannot force the cells on either side of the still-solid panel.
@@ -953,15 +979,18 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
                     std::memcpy(post,static_cast<unsigned char*>(m.pData)+32,16);
                     const float speed=pre[0]*j.normal[0]+pre[2]*j.normal[2];
                     const float residual=post[0]*j.normal[0]+post[2]*j.normal[2];
+                    const auto predicted=boundary::Response(*shot);
                     Log("WIND gpu_window source=offline_secondary serial=%llu building=%llu part=%u "
                         "center=(%.5f,%.5f,%.5f) paired=%u player_domains=%u natural=%u nearby=%zu "
                         "mode=%s unique=%u refs=%u masked=%u ready=%u clean=%u "
-                        "expected=%.8f pre=%.8f residual=%.8f time=%.5f",
+                        "expected=%.8f pre=%.8f residual=%.8f time=%.5f "
+                        "audit=%u contributing=%u gain=%.8f weighted=%.8f",
                         static_cast<unsigned long long>(shot->serial),static_cast<unsigned long long>(shot->building),
                         shot->part,j.center[0],j.center[1],j.center[2],shot->paired ? 1u : 0u,r.reading.count,
                         r.test.primary,shot->local.jets.size(),r.test.control ? "control" : "live",
                         r.test.unique,r.test.references,shot->walls->Solid(16,7,16) ? 1u : 0u,
-                        shot->ready ? 1u : 0u,r.test.clean ? 1u : 0u,j.speed,speed,residual,r.reading.when);
+                        shot->ready ? 1u : 0u,r.test.clean ? 1u : 0u,j.speed,speed,residual,r.reading.when,
+                        predicted.auditable ? 1u : 0u,predicted.contributing,predicted.gain,predicted.target);
                 }
 #endif
                 c->Unmap(r.staging.Get(),0);

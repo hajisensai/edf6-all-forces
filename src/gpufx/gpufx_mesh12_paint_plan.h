@@ -14,6 +14,7 @@ enum class Role { actor,append,barrier };
 struct Order {
     const void* commander=nullptr;
     const void* context=nullptr;
+    const void* pending=nullptr;
     const void* const* list=nullptr;
     std::size_t next=0,length=0;
     bool started=false,valid=false,ticket=false;
@@ -31,11 +32,12 @@ struct Order {
         if(valid)++next;
         const bool contiguous=valid && !ticket && role!=Role::barrier;
         ticket=valid && role==Role::actor;
+        pending=ticket ? object : nullptr;
         return contiguous;
     }
-    bool Consume(const void* native,int pass) noexcept {
-        const bool matched=ticket && native==context && pass==1;
-        ticket=false;
+    const void* Consume(const void* native,int pass) noexcept {
+        const auto* matched=ticket && native==context && pass==1 ? pending : nullptr;
+        ticket=false;pending=nullptr;
         return matched;
     }
 };
@@ -43,8 +45,9 @@ struct Order {
 struct Row {
     const void* level=nullptr;
     unsigned ordinal=0,indices=0;
-    bool Matches(const void* value,unsigned draw,unsigned n) const noexcept {
-        return value==level && draw==ordinal && n==indices;
+    const void* actor=nullptr;
+    bool Matches(const void* value,unsigned draw,unsigned n,const void* model) const noexcept {
+        return value==level && draw==ordinal && n==indices && actor==model;
     }
 };
 struct Choice {
@@ -56,21 +59,33 @@ struct Choice {
     std::uint64_t indices=0,signature=basis;
     Row rows[capacity]{};
     void Clear() noexcept {count=program=models=0;indices=0;signature=basis;}
-    bool Starts(const void* value,unsigned draw) const noexcept {
-        return count && rows[0].level==value && rows[0].ordinal==draw;
+    bool Starts(const void* value,unsigned draw,const void* actor=nullptr) const noexcept {
+        return count && rows[0].level==value && rows[0].ordinal==draw && rows[0].actor==(actor ? actor : value);
+    }
+    bool Contains(const void* model) const noexcept {
+        for(unsigned i=0;i<count;++i)if(rows[i].actor==model)return true;
+        return false;
     }
     bool NextModel(unsigned taken) const noexcept {
         return taken && taken<count && rows[taken].ordinal==0;
     }
-    bool Matches(unsigned taken,const void* value,unsigned draw,unsigned n) const noexcept {
-        return taken<count && rows[taken].Matches(value,draw,n);
+    unsigned Split() const noexcept {
+        // Split only between distinct, complete model callbacks. A
+        // repeated object already ended the run during discovery.
+        if(models<2)return 0;
+        unsigned left=models/2;
+        for(unsigned i=1;i<count;++i)if(!rows[i].ordinal && !--left)return i;
+        return 0;
+    }
+    bool Matches(unsigned taken,const void* value,unsigned draw,unsigned n,const void* actor=nullptr) const noexcept {
+        return taken<count && rows[taken].Matches(value,draw,n,actor ? actor : value);
     }
     bool Same(const Choice& b) const noexcept {
         if(!count || count!=b.count || indices!=b.indices || program!=b.program ||
            models!=b.models || signature!=b.signature)return false;
         for(unsigned i=0;i<count;++i) {
             const auto& row=rows[i];
-            if(!b.rows[i].Matches(row.level,row.ordinal,row.indices))return false;
+            if(!b.rows[i].Matches(row.level,row.ordinal,row.indices,row.actor))return false;
         }
         return true;
     }
@@ -94,11 +109,16 @@ struct Exclusion {
     bool Matches(const Choice& c) const noexcept {
         return left && c.count && draws==c.count && models==c.models && program==c.program &&
                indices==c.indices && signature==c.signature &&
-               c.rows[0].Matches(first.level,first.ordinal,first.indices);
+               c.rows[0].Matches(first.level,first.ordinal,first.indices,first.actor);
     }
 };
 struct Plan {
     Choice selected,last,best,run;
+    struct Census {
+        unsigned groups=0,single=0,multiple=0,excluded=0,maxModels=0,maxDraws=0;
+        unsigned barriers=0,unsupported=0,unlinked=0,empty=0,duplicates=0;
+    } census;
+    bool requireMultiple=false;
     unsigned missing=0;
     static constexpr unsigned exclusionSlots=8,exclusionViews=120;
     Exclusion exclusions[exclusionSlots]{};
@@ -109,6 +129,7 @@ struct Plan {
     }
     void Clear() noexcept {
         ResetChoices();
+        census={};
         for(auto& item:exclusions)item={};
         nextExclusion=delay=backoff=0;excludedThisView=false;
     }
@@ -128,14 +149,31 @@ struct Plan {
         return false;
     }
     void Boundary() noexcept {
-        if(run.Better(best) && !Excluded(run))best.Save(run);
+        if(!run.count)return;
+        ++census.groups;
+        if(run.models==1)++census.single;
+        else {
+            ++census.multiple;
+            if(run.models>census.maxModels)census.maxModels=run.models;
+            if(run.count>census.maxDraws)census.maxDraws=run.count;
+        }
+        if(!requireMultiple || run.models>=2) {
+            if(Excluded(run))++census.excluded;
+            else if(run.Better(best))best.Save(run);
+        }
         run.Clear();
     }
-    void Add(const void* level,unsigned ordinal,unsigned n,unsigned program,std::uint64_t signature) noexcept {
+    void EnterActor(const void* actor) noexcept {
+        if(run.Contains(actor)){++census.duplicates;Boundary();}
+    }
+    void Add(const void* level,unsigned ordinal,unsigned n,unsigned program,std::uint64_t signature,
+             const void* actor=nullptr) noexcept {
         if(!level || !n || run.count>=Choice::capacity){Boundary();return;}
+        if(!actor)actor=level;
+        if(!ordinal && run.Contains(actor)){++census.duplicates;Boundary();}
         if(!run.count)run.program=program;
         if(!run.count || !ordinal)++run.models;
-        run.rows[run.count++]={level,ordinal,n};
+        run.rows[run.count++]={level,ordinal,n,actor};
         run.indices+=n;run.signature=signature;
         if(run.count==Choice::capacity)Boundary();
     }
@@ -159,7 +197,7 @@ struct Plan {
                 Clear();result=Change::departed;
             }
         }
-        best.Clear();excludedThisView=false;
+        best.Clear();excludedThisView=false;census={};
         return result;
     }
 };

@@ -57,6 +57,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     publish_requested = requested in ('native','joint')
     approved_group = None
     joined_proofs = merged_reports = 0
+    excluded = []
     if prefix not in ('UI12','MESHCOLOR12') or not joint and requested not in ('inspect','proof','native'):
         raise ValueError('unknown renderer probe')
     issues,proofs,submitted,stats = [],[],[],{}
@@ -83,13 +84,17 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 elif requested=='inspect':
                     active = v['inspect']=='1'
                 else:
-                    active = v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(publish_requested) and int(v.get('joint','0'))==int(joint)
+                    active = (v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(publish_requested)
+                              and v.get('joint','0')==('1' if joint else '0'))
             elif body.startswith('coverage '):
                 stats = {k:int(n) for k,n in v.items() if n.isdecimal()}
                 if (stats.get('native',0)>stats.get('draws',0) or stats.get('nativeIndices',0)>stats.get('indices',0)
                         or stats.get('full',0)>stats.get('requests',0)):
                     issues.append('inconsistent coverage')
-                if joint and (stats.get('merged',0)>stats.get('batches',0) or stats.get('submittedModels',0)<stats.get('batches',0)+stats.get('merged',0)):
+                if joint and (stats.get('merged',0)!=stats.get('batches',0) or
+                              not 2*stats.get('batches',0)<=stats.get('submittedModels',0)<=stats.get('native',0) or
+                              not stats.get('native',0)<=stats.get('linkedDraws',0)<=stats.get('draws',0) or
+                              not stats.get('nativeIndices',0)<=stats.get('linkedIndices',0)<=stats.get('indices',0)):
                     issues.append('impossible multi-model coverage')
             elif not is_ui and body.startswith('departed '):
                 if not active or int(v['view'])<last_view or int(v['total'])<1:
@@ -110,6 +115,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
             elif body.startswith('proof '):
                 attempts+=1
                 approved = False
+                approved_group = None
                 if not active or requested=='inspect':
                     issues.append('unexpected proof')
                 if int(v['hr'],16) or int(v['different']):
@@ -132,7 +138,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                                     0<coverage<=size==width*height*(colour_bytes+z_bytes))
                 else:
                     width,height = map(int,v['size'].split('x'))
-                    if int(v['view'])<last_view:
+                    if int(v['view'])<last_view or (joint and int(v['view'])==last_view):
                         issues.append('out-of-order model colour proof')
                     last_view=int(v['view'])
                     size,coverage = int(v['bytes']),int(v['coverage'])
@@ -141,18 +147,42 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                         approved = (int(v['mask'],16)==int(v['delta'])==0 and left==right and left>=0 and
                                     v['status']=='identical' and int(v['draws'])>0 and int(v['indices'])>0 and
                                     0<coverage<=size==width*height*40)
+                    if joint:
+                        # The checkpoint is between distinct model callbacks.
+                        # The two counters represent disjoint primary pixels,
+                        # not the aggregate byte count of the eight surfaces.
+                        group = tuple(int(v[k]) for k in ('generation','models','draws','indices','textures'))
+                        generation,models,draws,indices,textures = group
+                        split,early,late = (int(v[k]) for k in ('split','prefixPixels','suffixPixels'))
+                        pixels = width*height
+                        valid = (v['checkpoint']=='1' and generation==len(generations) and
+                                 2<=models<=draws<=256 and indices>0 and textures>0 and
+                                 models//2<=split<=draws-(models-models//2) and
+                                 0<width<=16384 and 0<height<=16384 and size==pixels*40 and
+                                 0<=left==right<=pixels and int(v['mask'],16)==int(v['delta'])==0 and
+                                 min(early,late)>=0 and early+late<=coverage<=pixels)
+                        if not valid:
+                            issues.append('invalid model checkpoint')
+                            approved=False
+                        elif v['qualified']=='1':
+                            approved=approved and early>0 and late>0
+                        elif (v['qualified']=='0' and not int(v['hr'],16) and not int(v['different']) and
+                              ((not coverage and not left and 'status=no coverage ' in body) or
+                               (coverage>0 and not min(early,late) and v['status']=='one-sided'))):
+                            excluded.append(dict(view=last_view,models=models,changes=coverage,
+                                                 split=split,prefix_pixels=early,suffix_pixels=late))
+                        else:
+                            issues.append('invalid model coverage rejection')
                 if int(v['different']) or int(v['hr'],16):
                     approved=False
                 if approved:
                     if joint:
-                        group = tuple(int(v[k]) for k in ('generation','models','draws','indices','textures'))
-                        if group[0]!=len(generations) or not 1 <= group[1] <= group[2] or min(group[3:])<1:
-                            issues.append('inconsistent multi-model proof')
                         approved_group = group
-                        joined_proofs += int(group[1]>1)
+                        joined_proofs += 1
                     proofs.append(dict(width=width,height=height,bytes=size,changes=coverage))
                     if joint:
-                        proofs[-1].update(models=group[1],generation=group[0])
+                        proofs[-1].update(models=models,generation=generation,split=split,
+                                          prefix_pixels=early,suffix_pixels=late)
                 elif v.get('approved',v.get('qualified'))=='1':
                     issues.append('incomplete byte proof')
             elif body.startswith(publish):
@@ -171,7 +201,8 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                     group = tuple(int(v[k]) for k in ('generation','models','draws','indices','textures'))
                     if group!=approved_group or int(v['view'])==last_view:
                         issues.append('model batch differs from proved generation')
-                    merged_reports += int(group[1]>1)
+                    elif approved:
+                        merged_reports += 1
                 if not is_ui:
                     view = int(v['view'])
                     if view<last_view or (submitted and count<=submitted[-1]):
@@ -200,7 +231,8 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('no observed draws')
     return dict(verified=not issues,problems=[f'{prefix} {e}' for e in sorted(set(issues))],
                 mode=requested,proofs=proofs,attempts=attempts,reports=len(submitted),last=submitted[-1] if submitted else 0,
-                stats=stats,rebinds=generations,renewed=renewed,merged_proofs=joined_proofs,merged_reports=merged_reports)
+                stats=stats,rebinds=generations,renewed=renewed,merged_proofs=joined_proofs,
+                merged_reports=merged_reports,excluded=excluded)
 
 
 def field_batch_evidence(text: str) -> dict:

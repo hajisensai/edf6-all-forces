@@ -183,7 +183,7 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
             const float a=(x-patch->minX)/patch->dx,b=(z-patch->minZ)/patch->dz;
             float edge=(std::min)((std::min)(a,float(patch->nx)-a),(std::min)(b,float(patch->nz)-b));
             auto sample=SampleGrid(*patch,x,y,z);
-            if(edge<2.f && !overflow.empty()) {
+            if(edge<2.f && stats.seamColumns) {
                 // A neighbour across a refinement edge is still fine
                 // air. Only a true outside boundary blends to the parent.
                 const auto outside=[&](float distance,float px,float pz) {

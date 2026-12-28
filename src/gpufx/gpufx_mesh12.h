@@ -19,6 +19,12 @@ constexpr bool PageFits(std::uint64_t bytes) noexcept {return bytes && bytes<=kP
 constexpr UINT PaletteSpan(UINT size) noexcept {
     return !size || size>kPaletteBytes || (size&15u) ? 0u : (size+kAlignment-1)&~(kAlignment-1);
 }
+// Full temporary proof surfaces, plus the largest staging stripe:
+// four RT0 copies or two eight-byte targets. Native frames have none.
+constexpr std::uint64_t ColourProofBytes(UINT width,UINT height,bool checkpoint) noexcept {
+    return std::uint64_t(width)*height*(checkpoint ? 64u : 60u)+
+           std::uint64_t(width)*(height<512u ? height : 512u)*16;
+}
 constexpr unsigned kVertexBytes[kKinds]={3348,3548,3796,3936,4076};
 constexpr unsigned kVertexId[kKinds]={0x7C5F360F,0xAC13AF85,0xE73456CD,0xACDC7CBB,0x9E6FAAB5};
 constexpr unsigned kPixelBytes=452,kPixelId=0x99EA4772;
@@ -87,12 +93,28 @@ struct Stats {
     UINT failedFormat=0,failedView=0,failedWidth=0,failedHeight=0,failedMips=0;
     std::uint64_t colourBytes=0,colourChanges=0,colourDifferent=0;
     UINT colourMask=0,colourX=0,colourY=0,colourSlot=0;
+    UINT split=0,prefixPixels=0,suffixPixels=0;
+    bool checkpoint=false;
     bool painting=false,qualified=false;
     bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
+    void PrimaryPixel(UINT before,UINT middle,UINT after) noexcept {
+        if(before==after)return;
+        ++colourChanges;
+        if(!checkpoint)return;
+        // Never count the same pixel for both halves. Pixels changed
+        // twice have ambiguous final ownership and do not prove either.
+        prefixPixels+=middle==after;
+        suffixPixels+=middle==before;
+    }
+    bool BothVisible() const noexcept {
+        return checkpoint && split && split<draws && prefixPixels && suffixPixels &&
+               std::uint64_t(prefixPixels)+suffixPixels<=colourChanges;
+    }
     bool Exact() const noexcept {
         if(failure || !executed || !compared || different)return false;
-        return painting ? (colourBytes && colourChanges && !colourDifferent) : (changed11 && changed12);
+        return painting ? (colourBytes && colourChanges && !colourDifferent && (!split || BothVisible())) :
+                          (changed11 && changed12);
     }
 };
 class Renderer final {
@@ -107,7 +129,7 @@ public:
     bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false) noexcept;
     // A colour submission requires a previously covered, identical
     // seven-target proof. The live DSV stays on the host device.
-    bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats) noexcept;
+    bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats,UINT split=0) noexcept;
     bool ColourQualified() const noexcept;
     // Render-thread only. A false result leaves the in-flight resources
     // owned by their original queue. No CPU fence wait is introduced.

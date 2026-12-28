@@ -76,6 +76,10 @@
                 if(!i) {
                     d.MiscFlags=0;
                     MESH12_CHECK(host->CreateTexture2D(&d,nullptr,&destinations.before),"prior colour");
+                    if(splitAfter) {
+                        d.BindFlags=0;
+                        MESH12_CHECK(host->CreateTexture2D(&d,nullptr,&destinations.middle),"model checkpoint");
+                    }
                 }
             }
             if(!post12::BorrowShared(selected,device.Get(),&destinations.output[i]))return Fail(s,"no shared colour");
@@ -111,22 +115,26 @@
         return true;
     }
     bool CompareColours(Stats& s) noexcept {
+        s.split=splitAfter;s.checkpoint=destinations.sampled;
+        if(splitAfter && (!s.checkpoint || !destinations.middle || splitAfter>=s.draws))
+            return Fail(s,"missing model checkpoint");
         for(UINT i=0;i<7;++i) {
             D3D11_TEXTURE2D_DESC d{};destinations.real[i]->GetDesc(&d);
             d.Usage=D3D11_USAGE_STAGING;d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            // Bound temporary readback to a stripe pair and (target
-            // zero only) its original contents. No frame-sized CPU copy.
+            // RT0 alone also needs its original contents and the optional
+            // model boundary. No full-frame CPU allocation is needed.
             d.Height=(std::min)(d.Height,UINT(512));
-            ComPtr<ID3D11Texture2D> copies[3];
-            const UINT count=i ? 2u : 3u;
+            ComPtr<ID3D11Texture2D> copies[4];
+            const UINT count=i ? 2u : (s.checkpoint ? 4u : 3u);
             for(UINT j=0;j<count;++j)MESH12_CHECK(host->CreateTexture2D(&d,nullptr,&copies[j]),"colour readback");
-            ID3D11Texture2D* inputs[]{destinations.real[i].Get(),destinations.candidate[i].Get(),destinations.before.Get()};
+            ID3D11Texture2D* inputs[]{destinations.real[i].Get(),destinations.candidate[i].Get(),
+                                      destinations.before.Get(),destinations.middle.Get()};
             const UINT bytes=kTargetBytes[i]*d.Width;
             for(UINT top=0;top<target.height;top+=d.Height) {
                 const UINT rows=(std::min)(d.Height,target.height-top);
                 const D3D11_BOX area{0,top,0,d.Width,top+rows,1};
                 for(UINT j=0;j<count;++j)dc->CopySubresourceRegion(copies[j].Get(),0,0,0,0,inputs[j],0,&area);
-                D3D11_MAPPED_SUBRESOURCE maps[3]{};
+                D3D11_MAPPED_SUBRESOURCE maps[4]{};
                 for(UINT j=0;j<count;++j) {
                     const auto hr=dc->Map(copies[j].Get(),0,D3D11_MAP_READ,0,&maps[j]);
                     if(FAILED(hr)) {
@@ -148,7 +156,13 @@
                     }
                     if(!i && std::memcmp(a,row(2),bytes)) {
                         const auto* old=row(2);
-                        for(UINT x=0;x<bytes;x+=4)s.colourChanges+=std::memcmp(a+x,old+x,4)!=0;
+                        const auto* mid=s.checkpoint ? row(3) : old;
+                        for(UINT x=0;x<bytes;x+=4) {
+                            UINT prior,current,checkpoint;
+                            std::memcpy(&prior,old+x,4);std::memcpy(&current,a+x,4);
+                            std::memcpy(&checkpoint,mid+x,4);
+                            s.PrimaryPixel(prior,checkpoint,current);
+                        }
                     }
                     s.colourBytes+=bytes;
                 }

@@ -14,6 +14,42 @@
 namespace crew::gpufx::boundary {
 inline constexpr unsigned kWidth=32,kHeight=16,kDepth=32;
 inline constexpr int kViews=2;
+
+// Horizontal support in a one-metre cell, integrated along the actual
+// finite opening. Used by the CPU audit of the GPU readback. Along the
+// major tangent axis, blend box and tent kernels with the absolute slope.
+// Both translate to a partition of unity on the cell lattice. The minor
+// axis uses a tent. Thus the sum over unoccluded cells is the true width,
+// even on a diagonal, and an axial window retains the original box rule.
+inline float WindowWidth(float x,float z,float nx,float nz,float halfWidth) noexcept {
+    const float length2=nx*nx+nz*nz;
+    if(!(halfWidth>0 && length2>.99f && length2<1.01f) || !std::isfinite(x+z+nx+nz+halfWidth))return 0;
+    if(nx==0 || nz==0) {
+        const float across=std::abs(x*nz-z*nx);
+        const float span=std::clamp((std::min)(2.f*halfWidth,halfWidth+.5f-across),0.f,1.f);
+        return span*std::clamp(1.f-std::abs(x*nx+z*nz),0.f,1.f);
+    }
+    const bool alongX=std::abs(nz)>std::abs(nx);
+    const float q=alongX ? x : z,p=alongX ? z : x;
+    const float major=std::abs(alongX ? nz : nx);
+    const float slope=alongX ? -nx/nz : -nz/nx;
+    const float r=std::abs(slope),a=(slope<0 ? -1.f : 1.f)*(p-slope*q);
+    const float lo=(std::max)({-1.f,q-halfWidth*major,(-1.f-a)/r});
+    const float hi=(std::min)({ 1.f,q+halfWidth*major,( 1.f-a)/r});
+    if(!(hi>lo))return 0;
+    // Zeroth and first moments of the mixed major-axis weight. Split
+    // at the apex so the minor weight is linear on either side.
+    const auto moments=[&](float u) {
+        const float c=std::clamp(u,-.5f,.5f),v=std::abs(u);
+        return std::array<float,2>{
+            (1.f-r)*c+r*u*(1.f-.5f*v),
+            (1.f-r)*.5f*c*c+r*u*u*(.5f-v/3.f)};
+    };
+    const auto start=moments(lo),mid=moments(std::clamp(-a/r,lo,hi)),end=moments(hi);
+    const float lower=(1.f+a)*(mid[0]-start[0])+r*(mid[1]-start[1]);
+    const float upper=(1.f-a)*(end[0]-mid[0])-r*(end[1]-mid[1]);
+    return std::clamp((lower+upper)/major,0.f,1.f);
+}
 struct Mask {
     float base[3]{}; // cell-centre coordinates in the current local world
     unsigned count=0;
@@ -109,6 +145,45 @@ struct Mask {
     }
 };
 static_assert(sizeof(Mask)==2064);
+// Only a probe uses this independent CPU evaluation. If all contributing
+// normals are parallel, a control sample's scalar projection is sufficient
+// to predict the live velocity shift, including the two window halves.
+// Never infer a missing tangential component from a blocked face.
+struct WindowResponse {
+    float gain=0,target=0;
+    unsigned contributing=0;
+    bool auditable=false;
+};
+inline WindowResponse Response(const windflow::WindowProbe& probe) noexcept {
+    WindowResponse out{};
+    if(!probe.walls)return out;
+    const auto& cells=*probe.walls;
+    const auto& n=probe.target.normal;
+    if(cells.Solid(16,7,16) || (n[0] && cells.Solid(17,7,16)) || (n[2] && cells.Solid(16,7,17)))return out;
+    const float x=cells.base[0]+16,y=cells.base[1]+7,z=cells.base[2]+16;
+    double weight=0,sum=0;
+    for(const auto& j:probe.local.jets) {
+        if(std::abs(j.speed)<=.0001f || j.reach<1.f || !(j.halfHeight>0))continue;
+        const float vertical=std::clamp((std::min)(2.f*j.halfHeight,j.halfHeight+.5f-std::abs(y-j.center[1])),0.f,1.f);
+        if(!vertical)continue;
+        const auto* m=j.normal;
+        const float dx=x-j.center[0],dz=z-j.center[2];
+        const float factor=WindowWidth(dx,dz,m[0],m[2],j.halfWidth)*vertical;
+        if(!(factor>0))continue;
+        const float along=dx*m[0]+dz*m[2];
+        const float plane[]={x-along*m[0],y,z-along*m[2]};
+        if(cells.Contains(plane))continue;
+        const bool same=m[0]==n[0] && m[2]==n[2];
+        if(!same && (m[0]!=-n[0] || m[2]!=-n[2]))return {};
+        sum+=double(factor)*(same ? j.speed : -j.speed);
+        weight+=factor;++out.contributing;
+    }
+    if(weight>0) {
+        out.gain=float((std::min)(1.,weight)*(n[0]*n[0]+n[2]*n[2]));
+        out.target=float(sum/weight);out.auditable=true;
+    }
+    return out;
+}
 struct Sample {
     float hit[3]{},normal[3]{},at=-100.f;
     bool valid=false;

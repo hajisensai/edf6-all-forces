@@ -73,6 +73,14 @@ class AirEvidence(unittest.TestCase):
         self.assertTrue(window_gpu_evidence(good))
         self.assertEqual(good['window_probe']['natural_player_peak'], 0)
         self.assertFalse(window_gpu_evidence(summary(first+first)))
+        audited = [line + ' audit=1 contributing=2 gain=0.5 weighted=-0.31' for line in first[2:]+second]
+        evidence = summary(first[:2]+audited)
+        self.assertTrue(window_gpu_evidence(evidence))
+        self.assertEqual(evidence['window_probe']['compared'], 2)
+        self.assertEqual(evidence['window_probe']['mismatches'], 0)
+        wrong = summary(first[:2]+[line.replace('weighted=-0.31', 'weighted=-0.30') for line in audited])
+        self.assertFalse(window_gpu_evidence(wrong))
+        self.assertEqual(wrong['window_probe']['mismatches'], 2)
         for bad in ('paired=0', 'clean=0', 'masked=1', 'player_domains=2', 'ready=0', 'residual=0.00',
                     'pre=0.3', 'pre=nan', 'unique=0', 'building=13', 'source=natural'):
             key = bad.split('=')[0]
@@ -133,7 +141,8 @@ class NativeConsumers(unittest.TestCase):
         from streamworld_fringe_analyze import colour_consumer
         init = 'MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1\n'
         proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 textures=3 size=3840x2160 bytes=331776000 coverage=781 '
-                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000 generation=0 models=2\n')
+                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000 generation=0 models=2 '
+                 'checkpoint=1 split=2 prefixPixels=301 suffixPixels=117\n')
         draw = ('MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 '
                 'batches=1 generation=0 models=2\n')
         verify = lambda s: colour_consumer(s,'MESHCOLOR12','joint')['verified']
@@ -146,6 +155,36 @@ class NativeConsumers(unittest.TestCase):
         for field in ('joint=1','models=2','textures=3'):
             self.assertFalse(verify((init+proof+draw).replace(field,field[:-1]+'0')))
         self.assertFalse(verify((init+proof+draw).replace('models=2','models=1')))
+        for old,new in ((' joint=1',''),('joint=1','joint=01'),('checkpoint=1','checkpoint=0'),
+                        (' checkpoint=1',''),('split=2','split=0'),('split=2','split=4'),
+                        ('prefixPixels=301','prefixPixels=0'),('suffixPixels=117','suffixPixels=0'),
+                        ('prefixPixels=301','prefixPixels=-1'),('suffixPixels=117','suffixPixels=481'),
+                        (' prefixPixels=301',''),(' suffixPixels=117',''),('coverage=781','coverage=8294401'),
+                        ('depth=17/17','depth=8294401/8294401'),('models=2','models=5'),
+                        ('draws=4','draws=257'),('bytes=331776000','bytes=331775999')):
+            with self.subTest(old=old,new=new):
+                self.assertFalse(verify((init+proof+draw).replace(old,new)))
+        self.assertFalse(verify((init+proof+draw).replace('models=2','models=4').replace('split=2','split=1')))
+        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=0 submittedModels=1\n'))
+        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=1 submittedModels=1\n'))
+        self.assertFalse(verify(init+proof+draw+proof.replace('view=7','view=9').replace('models=2','models=1')))
+        empty = (proof.replace('view=7','view=2').replace('coverage=781','coverage=0')
+                 .replace('depth=17/17','depth=0/0').replace('qualified=1','qualified=0')
+                 .replace('status=identical','status=no coverage')
+                 .replace('prefixPixels=301','prefixPixels=0').replace('suffixPixels=117','suffixPixels=0'))
+        partial = (proof.replace('view=7','view=4').replace('qualified=1','qualified=0')
+                   .replace('status=identical','status=one-sided').replace('prefixPixels=301','prefixPixels=0'))
+        result = colour_consumer(init+empty+partial+proof+draw,'MESHCOLOR12','joint')
+        self.assertTrue(result['verified'],result['problems'])
+        self.assertEqual((3,1,1,2),(result['attempts'],result['merged_proofs'],result['merged_reports'],len(result['excluded'])))
+        self.assertEqual((2,301,117),tuple(result['proofs'][0][k] for k in ('split','prefix_pixels','suffix_pixels')))
+        for rejected in (empty,partial):
+            self.assertFalse(verify(init+rejected+draw))
+            self.assertFalse(verify(init+rejected.replace('qualified=0','qualified=1')+proof+draw))
+            self.assertFalse(verify(init+rejected.replace('delta=0','delta=1')+proof+draw))
+        self.assertFalse(verify(init+empty.replace('depth=0/0','depth=1/1')+proof+draw))
+        self.assertFalse(verify(init+partial.replace('prefixPixels=0','prefixPixels=1')+proof+draw))
+        self.assertFalse(verify(init+proof+partial.replace('view=4','view=8')+draw.replace('view=8','view=9')))
 
     def test_model_output_must_follow_an_approved_frame(self):
         from streamworld_fringe_analyze import colour_consumer

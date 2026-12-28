@@ -350,7 +350,7 @@ void SeamEnergy() {
           std::abs(d.sourceJ-d.appliedJ-d.limitedJ)<1.e-6*d.sourceJ,"physical temperature limits are separately accounted");
 }
 void CrossRegionTransport() {
-    for(int axis=0;axis<3;++axis)for(float speed:{-30.f,30.f}) {
+    for(float strength:{.9f,1.5f})for(int axis=0;axis<3;++axis)for(float speed:{-30.f,30.f}) {
         Input in=Base();in.bounds={-1024,-1024,2048,2048,0,32,32};
         in.inflow={axis==1 ? 0.f : speed,0,axis==0 ? 0.f : speed,0};
         const float home[]={32,2,32},across[]={1536,2,1536};
@@ -358,11 +358,17 @@ void CrossRegionTransport() {
         double worst=0,exchange=0;
         for(unsigned step=0;step<10;++step) {
             if(!step)in.forces={{{axis==1 ? 544.f:2048.f,2,axis==0 ? 544.f:2048.f},2,
-                                 {0,0,0,axis==1 ? -.9f:.9f},0}};
+                                 {0,0,0,axis==1 ? -strength:strength},0}};
             Input control=in;
             Survey(a,in,home);Survey(b,control,across);
             auto x=Step(separate,in),y=Step(joined,control);
             const auto& d=x->stats;
+            if(!step && axis<2) {
+                Check((strength>1.f)==(x->detail[2]!=nullptr) && (strength>1.f)==x->overflow.empty(),
+                      "the same shared boundary works for ranked and spill patches");
+                const float u=axis==0 ? 2048.f:544.f,v=axis==1 ? 2048.f:544.f;
+                Check(std::abs(x->At(u,2,v).flow.heat)>0,"no cold gap on a shared face");
+            }
             Check(d.seamColumns>=16 && !d.uncovered && !d.noReceiver &&
                   d.exchangeErrorJ<=1.e-5*d.exchangedJ+.001,"adjacent domains debit and credit the same energy");
             const double sx=FineHeat(*x),sy=FineHeat(*y);
@@ -370,7 +376,29 @@ void CrossRegionTransport() {
             Check(std::abs(sx-sy)<=.00001*std::abs(sy),"a strong crosswind conserves the joined reference heat");
         }
         Check(exchange>0 && worst<.00001,"measurable transport across edges and corners without reinjection");
-        std::printf("seam axis=%d wind %.0f relative %.9f exchanged %.3f J\n",axis,double(speed),worst,exchange);
+        std::printf("seam strength %.1f axis=%d wind %.0f relative %.9f exchanged %.3f J\n",
+                    double(strength),axis,double(speed),worst,exchange);
+    }
+}
+void RankedPair() {
+    Input in=Base();in.bounds={-1024,-1024,2048,2048,0,32,32};in.inflow={30,0,0,0};
+    // Two independent 2 x 2 hot domains meet along x=133120. A third
+    // small source falls exactly between them. The control sees one grid.
+    in.forces={{{132480,2,544},16,{0,0,0,.08f},0},{{133888,2,544},16,{0,0,0,.08f},0},
+               {{133120,2,544},2,{0,0,0,.9f},0}};
+    const float here[]={32,2,32},there[]={133120,2,544};
+    TileSurvey a,b;TileSolver separate,joined;
+    for(int i=0;i<10;++i) {
+        Input control=in;
+        Survey(a,in,here);Survey(b,control,there);
+        auto split=Step(separate,in),one=Step(joined,control);
+        Check(split->detail[2] && split->detail[3] && split->overflow.empty() &&
+              split->stats.seamColumns==32 && split->stats.exchangedJ>0,
+              "two existing ranked domains exchange across their full shared edge");
+        const double expected=FineHeat(*one);
+        Check(std::abs(FineHeat(*split)-expected)<1.e-5*expected &&
+              std::abs(split->At(133120,2,544).flow.heat)>0,
+              "ranked patches keep their common heat and do not blend across a fictitious exterior");
     }
 }
 windground::Result Valley(double,double,windground::Cell& c) noexcept {
@@ -473,7 +501,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();ColdSources();SplitAndShift();Cost();
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }
