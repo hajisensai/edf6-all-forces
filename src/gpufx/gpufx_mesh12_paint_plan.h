@@ -95,7 +95,7 @@ struct Choice {
         // repeated object already ended the run during discovery.
         if(models<2)return 0;
         unsigned left=models/2;
-        for(unsigned i=1;i<count;++i)if(!rows[i].ordinal && !--left)return i;
+        for(unsigned i=1;i<count;++i)if(!rows[i].ordinal && --left==0)return i;
         return 0;
     }
     bool Matches(unsigned taken,const void* value,unsigned draw,unsigned n,const void* actor=nullptr) const noexcept {
@@ -112,6 +112,12 @@ struct Choice {
     }
     bool Better(const Choice& b) const noexcept {
         return count>b.count || (count==b.count && indices>b.indices);
+    }
+    bool Majority(std::uint64_t draws,std::uint64_t totalIndices) const noexcept {
+        // A single owner may consume a retired transfer slot only if
+        // it alone exceeds all remaining work on both measures.
+        return models==1 && count>=2 && count<capacity && !rows[0].ordinal &&
+               count<=draws && indices<=totalIndices && count>draws/2 && indices>totalIndices/2;
     }
     void Save(const Choice& b) noexcept {
         count=b.count;program=b.program;models=b.models;indices=b.indices;signature=b.signature;
@@ -134,7 +140,7 @@ struct Exclusion {
     }
 };
 struct Plan {
-    Choice selected,last,best,run;
+    Choice selected,last,best,run,isolated;
     struct Census {
         unsigned groups=0,single=0,multiple=0,excluded=0,maxModels=0,maxDraws=0;
         unsigned barriers=0,unsupported=0,unlinked=0,empty=0,duplicates=0,delegated=0;
@@ -150,7 +156,7 @@ struct Plan {
     unsigned nextExclusion=0,delay=0,backoff=0;
     bool excludedThisView=false;
     void ResetChoices() noexcept {
-        selected.Clear();last.Clear();best.Clear();run.Clear();missing=0;
+        selected.Clear();last.Clear();best.Clear();run.Clear();isolated.Clear();missing=0;
     }
     void Clear() noexcept {
         ResetChoices();
@@ -176,7 +182,10 @@ struct Plan {
     void Boundary() noexcept {
         if(!run.count)return;
         ++census.groups;
-        if(run.models==1)++census.single;
+        if(run.models==1) {
+            ++census.single;
+            if(requireMultiple && run.Better(isolated))isolated.Save(run);
+        }
         else {
             ++census.multiple;
             if(run.models>census.maxModels)census.maxModels=run.models;
@@ -222,7 +231,7 @@ struct Plan {
                 Clear();result=Change::departed;
             }
         }
-        best.Clear();excludedThisView=false;census={};
+        best.Clear();isolated.Clear();excludedThisView=false;census={};
         return result;
     }
 };

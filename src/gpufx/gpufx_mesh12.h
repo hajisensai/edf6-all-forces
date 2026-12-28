@@ -25,6 +25,10 @@ constexpr std::uint64_t ColourProofBytes(UINT width,UINT height,bool checkpoint)
     return std::uint64_t(width)*height*(checkpoint ? 64u : 60u)+
            std::uint64_t(width)*(height<512u ? height : 512u)*16;
 }
+constexpr bool ColourProofFits(UINT width,UINT height,bool checkpoint,bool known,std::uint64_t available) noexcept {
+    return known && width && height && width<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
+           height<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION && available>=ColourProofBytes(width,height,checkpoint);
+}
 constexpr unsigned kVertexBytes[kKinds]={3348,3548,3796,3936,4076};
 constexpr unsigned kVertexId[kKinds]={0x7C5F360F,0xAC13AF85,0xE73456CD,0xACDC7CBB,0x9E6FAAB5};
 constexpr unsigned kPixelBytes=452,kPixelId=0x99EA4772;

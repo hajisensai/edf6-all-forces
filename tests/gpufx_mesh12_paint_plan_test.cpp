@@ -94,10 +94,10 @@ struct Renderer {
         } else {
             stats.copiedDepth=stats.executed=true;
             stats.textures=15;stats.kinds=0x1E;
+            stats.width=3840;stats.height=2160;
             if(proof) {
                 ++proofs;stats.checkpoint=stats.split!=0;
                 stats.painting=stats.compared=true;
-                stats.width=3840;stats.height=2160;
                 stats.colourBytes=UINT64(stats.width)*stats.height*36;
                 if(!empty && !suffixOnly)stats.PrimaryPixel(0,1,1);
                 if(!empty && !prefixOnly)stats.PrimaryPixel(0,0,1);
@@ -599,6 +599,80 @@ bool IncompleteVisits() {
     }
     return true;
 }
+bool IsolatedMajority(unsigned fault=0) {
+    static_assert(crew::mesh12::ColourProofFits(3840,2160,false,true,529121280));
+    static_assert(!crew::mesh12::ColourProofFits(3840,2160,false,true,529121279));
+    static_assert(!crew::mesh12::ColourProofFits(3840,2160,false,false,UINT64_MAX));
+    // Shape and original indices from the broken 38-row group. There
+    // are four actual owners and the helper never draws another frame.
+    ColourPass pass;
+    int wall1=0,wall2=0;
+    const void* together[]{&a,&b,&wall2,&c,&q};
+    const void* apart[]{&a,&wall1,&b,&wall2,&c,&q};
+    auto frame=[&](bool split) {
+        Next(pass);
+        std::vector<unsigned> wanted;
+        const auto* list=split ? apart : together;
+        const unsigned length=split ? 6u : 5u;
+        for(unsigned i=0;i<length;++i) {
+            const void* item=list[i];
+            const bool wall=item==&wall1 || item==&wall2;
+            if(!pass.order.Before(&commander,&device,list,length,item,wall ? Role::barrier : Role::actor))
+                pass.Boundary("opaque boundary");
+            if(wall)continue;
+            CHECK(pass.order.Consume(&device,1)==item);
+            const unsigned rows=item==&a ? 31u : item==&b ? 7u : item==&c ? 6u : 1u;
+            pass.Open(item,&device,item);
+            for(unsigned j=0;j<rows;++j) {
+                const unsigned n=item==&a ? (j==30 ? 2826u : 2790u) :
+                                 item==&b ? (j==6 ? 2772u : 2775u) : item==&c ? 7344u : 18666u;
+                wanted.push_back(n);
+                if(!pass.Take(&device,n))output.push_back(n);
+            }
+            pass.Close(true);
+        }
+        pass.EndList();
+        return wanted.size()==45 && output==wanted && !pass.stop &&
+               (!pass.second || !pass.second->stop) && (!pass.single || !pass.single->stopped);
+    };
+    trace=true;events.clear();
+    for(unsigned i=0;i<8;++i)CHECK(frame(false));
+    CHECK(!pass.single && pass.plan.selected.count==38 && pass.second && pass.second->batches==1);
+    for(unsigned i=0;i<6;++i)CHECK(frame(true));
+    CHECK(pass.single && !pass.single->batches);
+    if(fault==2 || fault==3) {
+        pass.single->renderer.empty=fault==2;
+        pass.single->renderer.invalid=fault==3;
+        CHECK(frame(true)==(fault==2));
+        CHECK(!pass.single->batches && !pass.single->proofView && pass.single->stopped==(fault==3));
+        CHECK(pass.batches==5 && pass.second->batches==8 && output.size()==45);
+        trace=false;return true;
+    }
+    CHECK(frame(true));
+    CHECK(pass.single && pass.isolatedSlot && pass.retiredMissing==1 && !pass.renewed);
+    const auto& picked=pass.single->selected;
+    CHECK(picked.count==31 && picked.indices==86526 && picked.Majority(45,168678));
+    CHECK(!picked.Majority(62,168678) && !picked.Majority(45,173052));
+    CHECK(pass.single->proofView && !pass.single->batches && pass.single->renderer.verified);
+    CHECK(frame(true) && pass.single->batches==1 && pass.single->native==31);
+    CHECK(pass.batches==5 && pass.native==190 && pass.replays==31 && pass.second->batches==9);
+    if(fault==1) {
+        pass.single->renderer.changeAt=8;
+        CHECK(frame(true) && pass.single->replayed==8 && !pass.single->proofView);
+        CHECK(pass.single->batches==1 && !pass.single->active && !pass.single->stopped);
+        CHECK(pass.replays==31 && pass.second->batches==10 && !pass.second->rebinds);
+        for(unsigned i=0;i<4;++i)CHECK(frame(true));
+        CHECK(pass.single->trial==2 && pass.single->renderer.proofs==2 && pass.single->batches==2);
+        trace=false;return true;
+    }
+    CHECK(frame(false));
+    CHECK(frame(false) && !pass.single->selected.count && pass.single->batches==2);
+    CHECK(frame(false) && frame(false));
+    CHECK(pass.batches==6 && pass.native==228 && !pass.renewed && pass.second->batches==13);
+    CHECK(pass.single->native==62 && pass.single->renderer.proofs==1 && pass.single->renderer.submissions==2);
+    pass.Report();pass.second->Report();trace=false;
+    return true;
+}
 bool SessionTransitions() {
     namespace gate=crew::geometry12;
     for(unsigned mask=0;mask<32;++mask)
@@ -648,7 +722,8 @@ int main() {
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
        !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
        !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() ||
-       !MissingGroup() || !IncompleteVisits() || !SessionTransitions())return 1;
+       !MissingGroup() || !IncompleteVisits() || !IsolatedMajority() || !IsolatedMajority(1) ||
+       !IsolatedMajority(2) || !IsolatedMajority(3) || !SessionTransitions())return 1;
     std::puts("Opaque coverage, replay, independent groups, generation and offline transitions passed.");
     return 0;
 }

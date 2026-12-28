@@ -644,10 +644,9 @@ struct Renderer::Impl {
         if(proof && painting) {
             // Temporary colour/depth proof allocations plus one staging
             // stripe. Decline only if even those bytes exceed headroom.
-            const auto bytes=ColourProofBytes(desc.Width,desc.Height,splitAfter!=0);
             MEMORYSTATUSEX available{};available.dwLength=sizeof(available);
             const bool known=GlobalMemoryStatusEx(&available)!=FALSE;
-            if((known && available.ullAvailPageFile<bytes) || (!known && splitAfter))
+            if(!ColourProofFits(desc.Width,desc.Height,splitAfter!=0,known,available.ullAvailPageFile))
                 return Fail(s,"insufficient temporary proof memory",E_OUTOFMEMORY);
         }
         // A normal staging copy can agree bit-for-bit while a subsequent

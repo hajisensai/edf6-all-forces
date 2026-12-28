@@ -161,6 +161,51 @@ class Publication(unittest.TestCase):
         self.assertFalse(verify(rows+fresh[1:])['verified'])
         self.assertFalse(verify(rows+[start, fresh[-1]])['verified'])
         self.assertFalse(verify(rows+fresh[:2]+[submit(12, 11, 1, 2, 1)])['verified'])
+        self.check_isolated(rows)
+
+    def check_isolated(self, rows):
+        candidate = event('singleCandidate', 10, generation=1, trial=1, first=9, models=1, draws=31,
+                          indices=86526, streamDraws=45, streamIndices=168678, peerProof=3,
+                          peerBatches=7, peerNative=28, peerIndices=210)
+        comparison = event('singleProof', 11, generation=1, trial=1, models=1, draws=31, indices=86526,
+                           textures=39, size='3840x2160', bytes=331776000, coverage=251000, mask='00',
+                           different=0, depth='0/0', delta=0, qualified=1, status='identical', hr='00000000',
+                           batches=0, native=0, nativeIndices=0, budget=529121280)
+        publication = event('singleSubmitted', 12, generation=1, trial=1, proofView=11, models=1, draws=31,
+                            indices=86526, textures=39, shared='7F', directDepth=0, depthCopies=2,
+                            depthBytes=66355200, readback=0, batches=1, native=31, nativeIndices=86526,
+                            observedDraws=540, observedIndices=2024136)
+        release = event('singleRetired', 13, generation=1, trial=1, proofView=11, captured=8, recorded=8,
+                        replayed=8, private=0, executed=0, copiedDepth=0, batches=1, native=31,
+                        nativeIndices=86526, observedDraws=548, observedIndices=2124136, reason='binding')
+        single = [candidate, comparison, publication, release]
+        result = verify(rows+single)
+        self.assertTrue(result['verified'], result['problems'])
+        self.assertEqual(result['isolated']['native'], 31)
+        self.assertEqual(result['isolated']['replayed'], 8)
+        self.assertEqual(result['isolated']['depth_bytes'], 66355200)
+        self.assertEqual(result['merged_reports'], 2)
+        self.assertEqual(result['renewed'], 0)
+        self.assertFalse(verify(rows[:-1]+single)['verified'])
+        self.assertFalse(verify(rows+[candidate, publication])['verified'])
+        self.assertFalse(verify(rows+[candidate, comparison, proof(12, 1, 1)])['verified'])
+        for i, before, after in (
+                (0, 'first=9', 'first=8'), (0, 'streamDraws=45', 'streamDraws=62'),
+                (0, 'streamIndices=168678', 'streamIndices=173052'), (0, 'models=1', 'models=2'),
+                (0, 'peerProof=3', 'peerProof=4'), (0, 'peerBatches=7', 'peerBatches=4'),
+                (1, 'budget=529121280', 'budget=0'), (1, 'bytes=331776000', 'bytes=331775999'),
+                (1, 'coverage=251000', 'coverage=0'), (1, 'different=0', 'different=1'),
+                (2, 'proofView=11', 'proofView=8'), (2, 'indices=86526', 'indices=86523'),
+                (2, 'textures=39', 'textures=38'), (2, 'shared=7F', 'shared=3F'),
+                (2, 'directDepth=0', 'directDepth=1'), (2, 'depthCopies=2', 'depthCopies=3'),
+                (2, 'depthBytes=66355200', 'depthBytes=0'), (2, 'readback=0', 'readback=4'),
+                (3, 'recorded=8', 'recorded=7'), (3, 'replayed=8', 'replayed=0'),
+                (3, 'executed=0', 'executed=1'), (3, 'native=31', 'native=62')):
+            with self.subTest(i=i, before=before, after=after):
+                broken = single.copy()
+                self.assertIn(before, broken[i])
+                broken[i] = broken[i].replace(before, after)
+                self.assertFalse(verify(rows+broken)['verified'])
 
 
 if __name__ == '__main__':

@@ -25,6 +25,7 @@ struct ColourControl {
     const ColourControl* primary=nullptr;
     UINT partialProofs=0,scans=0;
     UINT retiredMissing=0,lastCommit=0;
+    bool isolatedSlot=false;
     struct Loss {
         UINT proof=0,attempts=0,discarded=0,streak=0;
     } loss;
@@ -136,7 +137,7 @@ struct ColourControl {
         if(renderer.ColourQualified()){retiring=true;RetireBinding("device");}
         if(plan.selected.count || renderer.ColourQualified())Report();
         plan.Clear();order={};
-        loss={};lastCommit=0;
+        loss={};lastCommit=0;isolatedSlot=false;
         ordinal=captured=scanPause=0;owner=actor=nullptr;context=nullptr;linked=false;
         checking=active=used=visible=found=false;retiring=waitForStream=firstAfterProof=false;
         // A material or device failure stays latched. A previous
@@ -171,7 +172,7 @@ struct ColourControl {
             if(lane && scanPause)--scanPause;
             else {
                 const auto& profile=plan.census;
-                if(lane && !profile.multiple && resolved==rebinds)scanPause=32;
+                if(lane && !profile.multiple && resolved==rebinds && !isolatedSlot)scanPause=32;
                 if(++scans<=12 || scans%300==0)
                     Log("MESHCOLOR12 scan view=%u groups=%u single=%u multiple=%u excluded=%u maxModels=%u "
                         "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u lane=%u",
@@ -182,6 +183,7 @@ struct ColourControl {
         }
         const auto change=plan.Observe(!stop && visible,found);
         if(change==opaque::Change::selected) {
+            isolatedSlot=false;
             const auto& selected=plan.selected;
             Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u lane=%u",
                 scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,selected.models,lane);
@@ -225,7 +227,15 @@ struct ColourControl {
         Log("MESHCOLOR12 retiredMissing view=%u lane=%u generation=%u proofView=%u serial=%u streak=%u "
             "retired=%u renewed=%u batches=%llu native=%llu nativeIndices=%llu",
             scene.views,lane,rebinds,loss.proof,serial,loss.streak,retiredMissing,renewed,batches,native,nativeIndices);
-        loss={};plan.ResetChoices();Report();
+        loss={};plan.ResetChoices();isolatedSlot=true;Report();
+    }
+    bool Isolated(const opaque::Visit& visit,const ColourControl& peer) const noexcept {
+        return isolatedSlot && retiredMissing && resolved==rebinds && visible && scene.Fresh() &&
+               !stop && !active && !used && !scanPause && !retiring && !waitForStream && !proofView &&
+               !renderer.ColourQualified() && !plan.selected.count && !plan.run.count &&
+               visit.Complete() && plan.census.OnlySingles() && !peer.stop &&
+               peer.lastCommit==scene.views && peer.proofView && !peer.firstAfterProof &&
+               peer.plan.selected.models>=2;
     }
     void Close(bool ordered) noexcept {
         // A verified AnimationModel can have no opaque mesh at this LOD.
@@ -383,11 +393,14 @@ struct ColourControl {
         return true;
     }
 };
+#include "gpufx_mesh12_single.inc"
 // At most one additional disjoint run. It has a separate seal, scratch
 // ownership and fence lifetime, and cannot borrow the primary proof.
 // The original callbacks still execute once, in the host's exact order.
 struct ColourPass : ColourControl {
     std::unique_ptr<ColourControl> second;
+    std::unique_ptr<SingleModel> single;
+    UINT64 initialDraws=0,initialIndices=0;
     bool proofTaken=false,delegated=false;
     opaque::Visit visit;
     UINT serial=0;
@@ -396,14 +409,24 @@ struct ColourPass : ColourControl {
         visit.Finish(order);order={};
     }
     void BeginView() noexcept {
+        if(single && scene.views && scene.views%1200==0)single->Report();
         if(visit.lists || order.started || visible) {
             ++serial;
             if(order.started)visit.known=false;
             ReviewMissing(visit,serial,second.get());
             if(second)second->ReviewMissing(visit,serial,this);
+            const ColourControl* vacant=nullptr;
+            const ColourControl* peer=nullptr;
+            if(second) {
+                if(Isolated(visit,*second)){vacant=this;peer=second.get();}
+                else if(second->Isolated(visit,*this)){vacant=second.get();peer=this;}
+            }
+            if(!single && vacant)single.reset(new(std::nothrow) SingleModel);
+            if(single)single->Prepare(vacant,peer,draws-initialDraws,indices-initialIndices);
         }
+        initialDraws=draws;initialIndices=indices;
         visit={};
-        proofTaken=delegated=false;viewProof=&proofTaken;
+        proofTaken=single && !single->Retire();delegated=false;viewProof=&proofTaken;
         ColourControl::BeginView();
         if(!second && joinedColour && colourMode==Mode::native && batches && !stop) {
             second.reset(new(std::nothrow) ColourControl);
@@ -413,12 +436,14 @@ struct ColourPass : ColourControl {
     }
     void Invalidate() noexcept {
         visit={};
+        if(single)single->Release("reset");
         ColourControl::Invalidate();
         if(second)second->Invalidate();
     }
     bool Retire() noexcept {
         const bool ready=renderer.Retire();
-        return (!second || second->renderer.Retire()) && ready;
+        const bool secondaryReady=!second || second->renderer.Retire();
+        return (!single || single->Retire()) && secondaryReady && ready;
     }
     void Open(const void* level,ID3D11DeviceContext* dc,const void* model) noexcept {
         const bool reserved=model && plan.selected.Contains(model);
@@ -429,20 +454,23 @@ struct ColourPass : ColourControl {
             const bool discover=plan.selected.count || second->plan.selected.count;
             second->Open(level,dc,reserved || !discover ? nullptr : model);
         }
+        if(single)single->Open(level,dc,reserved || delegated ? nullptr : model);
     }
     bool Take(ID3D11DeviceContext* dc,UINT n,unsigned origin=0) noexcept {
         if(ColourControl::Take(dc,n,origin))return true;
         if(delegated){++linkedDraws;linkedIndices+=n;}
         const bool accepted=second && second->Take(dc,n,origin);
         if(accepted && delegated)++plan.census.delegated;
-        return accepted;
+        return accepted || (single && single->Take(dc,n,origin,proofTaken));
     }
     void Close(bool ordered) noexcept {
         ColourControl::Close(ordered && linked);
         if(second)second->Close(ordered && second->linked);
+        if(single)single->Close(ordered);
         delegated=false;
     }
     void Boundary(const char* reason) noexcept {
+        if(single && single->active)single->Release("boundary");
         ColourControl::Boundary(reason);
         if(second)second->Boundary(reason);
     }
