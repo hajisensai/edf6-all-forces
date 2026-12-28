@@ -101,13 +101,22 @@ class Portable(unittest.TestCase):
         def record(i):
             return dict(id=f'{i:X}', root=f'{i:X}', motion=str(i), dt='0.016666667', flags='600CA',
                         q='0,0,0,1', com=f'{i},0,0', inverse='3F80,3F80,3F80,3F00', v='0,2,0',
-                        w='0,0,3', step_v='0,1,0', step_w='0,0,2')
+                        w='0,0,3', step_v='0,1,0', step_w='0,0,2', step_order='xyz')
         states = [momentum.Motion.read(record(i)) for i in range(1, 9)]
+        old = record(1)
+        del old['step_order']
+        old['step_v'] = '0,0,1'
+        self.assertEqual(momentum.Motion.read(old), states[0])
+        with self.assertRaisesRegex(ValueError, 'layout'):
+            momentum.Motion.read({**record(1), 'step_order':'yxz'})
         measured = momentum.totals(states)
         self.assertEqual(measured['mass'], 16.)
         self.assertEqual(measured['momentum'], [0., 32., 0.])
         self.assertEqual(measured['angular_momentum_about_com'], [0., 0., 24.])
         self.assertEqual(measured['kinetic_energy'], 68.)
+        self.assertEqual(measured['center_energy'], 32.)
+        self.assertEqual(measured['relative_linear_energy'], 0.)
+        self.assertEqual(measured['spin_energy'], 36.)
         contact = dict(body='1', peer='2', event10='2,0,0', event20='0,1,0', flags='2000E')
         speeds = momentum.point_measurements(contact, states[0], states[1])
         self.assertEqual(speeds['point_speed_normal'], 3.)

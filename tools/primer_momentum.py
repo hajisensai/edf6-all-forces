@@ -60,9 +60,16 @@ class Motion:
         dt, q = float(row['dt']), vector(row['q'], 4)
         if not 0 < dt <= 1. or abs(dot(q, q)-1.) > .005:
             raise ValueError('invalid step or motion quaternion')
+        # The original unversioned PRIMERKIN copied +34, +38, +3C
+        # verbatim. 0xEC4F80..9A stores Z, X, Y in those slots.
+        step = vector(row['step_v'])
+        if row.get('step_order') is None:
+            step = step[1], step[2], step[0]
+        elif row['step_order'] != 'xyz':
+            raise ValueError('unsupported integrated velocity layout')
         return cls(int(row['id'], 16), int(row['root'], 16), int(row['motion']), int(row['flags'], 16),
                    dt, vector(row['com']), q, inverse(row['inverse']), vector(row['v']), vector(row['w']),
-                   vector(row['step_v']), vector(row['step_w']))
+                   step, vector(row['step_w']))
 
     def point_velocity(self, point):
         offset = cross(rotate(self.q, self.w), difference(point, self.com))
@@ -93,7 +100,13 @@ def point_measurements(row, body, peer):
 
 
 def totals(states):
-    """Momentum and kinetic energy of exactly eight independent dynamic bodies."""
+    """Kinematic estimates from the eight independent dynamic bodies.
+
+    With lengths in m, time in s and masses in kg the returned units
+    are kg m/s, kg m²/s and joules. The half-word inverses are those
+    used in the solver; the original authored SHKT values can differ.
+    There is no thermal, joint potential or cached solver energy here.
+    """
     if len(states) != 8 or len({s.id for s in states}) != 8 or len({s.motion for s in states}) != 8:
         raise ValueError('incomplete or shared motion set')
     if any(s.root != s.id or s.flags & 7 != 2 or min(s.inv) <= 0 or s.dt != states[0].dt for s in states):
@@ -112,5 +125,7 @@ def totals(states):
             angular[i] += orbital[i] + world[i]
         linear_ke += dot(s.v, linear)*.5
         angular_ke += dot(s.w, spin)*.5
+    center_energy = .5*dot(p, p)/mass
     return dict(mass=mass, center=center, momentum=p, angular_momentum_about_com=angular,
+                center_energy=center_energy, relative_linear_energy=linear_ke-center_energy,
                 linear_energy=linear_ke, spin_energy=angular_ke, kinetic_energy=linear_ke+angular_ke)

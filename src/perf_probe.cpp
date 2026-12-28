@@ -578,9 +578,18 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     const auto start=Qpc();
     nextMotion(simulation,index,scratch);
     const auto elapsed=Qpc()-start;
-    if(sample.valid && currentPass.exhausted) {
-        currentPass.contacts=MotionContacts(simulation,sample.firstBody);
-        primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+    if(sample.valid) {
+        const auto root=primerwatchdata::approach::Lookup(sample.firstBody);
+        const bool watched=root<primerwatch::RootIndex::kCapacity;
+        const bool inspect=currentPass.exhausted || (watched && currentPass.iterations>1);
+        if(inspect)currentPass.contacts=MotionContacts(simulation,sample.firstBody);
+        if(currentPass.exhausted)primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+        if(watched) {
+            const auto& c=currentPass.contacts;
+            const primerwatch::Sweep s{currentPass.iterations,c.peer,true,inspect,c.partial,currentPass.exhausted,
+                                       primerwatchdata::approach::stage.load(std::memory_order_relaxed)};
+            primerwatchdata::approach::sweeps[root].store(s.Pack(),std::memory_order_release);
+        }
     }
     ++stats->calls;
     if(elapsed<=stats->peak)return;
@@ -781,9 +790,11 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto build=havokGraphs[phase].build.ticks;
     const auto finish=havokGraphs[phase].finish.ticks;
     havokPhase=phase;
+    if(primerwatchdata::count)primerwatchdata::approach::stage.store(phase,std::memory_order_relaxed);
     __try {
         nextHavokStep[phase](context,services,queue,dt);
     } __finally {
+        if(primerwatchdata::count)primerwatchdata::approach::stage.store(previous,std::memory_order_relaxed);
         havokPhase=previous;
     }
     const auto end=Qpc();
@@ -1578,6 +1589,10 @@ int NetRows(netcount::Row* rows,const char* keyFormat,char* out,std::size_t size
 }
 }  // namespace
 
+void ObserveKeyframedRoot(const unsigned char* container,bool vehicle) noexcept {
+    if(havokSplit && longThreshold && GetCurrentThreadId()==gameThread.load(std::memory_order_relaxed) &&
+       Cfg().debug && Cfg().perfCombat)primerwatchdata::approach::Register(container,vehicle);
+}
 void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept {
     if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))return;
     primerwatchdata::Begin(owner,mark,ids);

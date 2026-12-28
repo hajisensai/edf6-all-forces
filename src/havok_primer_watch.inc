@@ -12,9 +12,6 @@ void NoteLimit(unsigned body,const Pass& pass) noexcept {
     if(!body)return;
     for(auto& slot:slots)if(!slot.Note(body,pass))break;
 }
-void Reset() noexcept {
-    while(count)slots[--count].Clear();
-}
 
 const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
     const auto i=id&0xFFFFFFu;
@@ -23,6 +20,12 @@ const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
     if(!bodies)return nullptr;
     const auto* const b=bodies+std::size_t{i}*0xB0;
     return At<unsigned>(b,0x50)==id && (At<unsigned>(b,0x54)&3) ? b : nullptr;
+}
+#include "havok_primer_approach.inc"
+
+void Reset() noexcept {
+    while(count)approach::Disarm(--count);
+    approach::ClearTargets();
 }
 float Magnitude2(const float* v) noexcept {return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];}
 float Relative(const unsigned char* parent,const unsigned char* child,float* out) noexcept {
@@ -35,7 +38,8 @@ float Relative(const unsigned char* parent,const unsigned char* child,float* out
 }
 // Keep the original hkHalf high words and enough digits to round-trip
 // the motion vectors. In the full-cast path 0xEC4F1A..0xEC503D writes
-// angular and linear displacement per step to +28/+34. Point velocity
+// angular XYZ and linear ZXY displacement per step to +28/+34.
+// 0xEC4F80..9A scatters linear XY to +38/+3C. Point velocity
 // (0xDF6A50) instead uses the final +60/+70 values. Sample both; do
 // not substitute either set of values in the solver.
 void Kinematics(const unsigned char* world,const Track& track,unsigned part,
@@ -54,11 +58,11 @@ void Kinematics(const unsigned char* world,const Track& track,unsigned part,
         Log("PERF PRIMERKIN owner=%08X mark=%.0f first_body=%X age=%u part=%u side=%s id=%X motion=%u "
             "root=%X flags=%X dt=%.9g origin=%.9g,%.9g,%.9g com=%.17g,%.17g,%.17g q=%.9g,%.9g,%.9g,%.9g "
             "inverse=%04X,%04X,%04X,%04X v=%.9g,%.9g,%.9g w=%.9g,%.9g,%.9g "
-            "step_v=%.9g,%.9g,%.9g step_w=%.9g,%.9g,%.9g",
+            "step_v=%.9g,%.9g,%.9g step_w=%.9g,%.9g,%.9g step_order=xyz",
             track.owner,track.mark,track.ids[0],track.age,part,peer ? "peer" : "self",At<unsigned>(body,0x50),index,
             At<unsigned>(motion,0x48),At<unsigned>(body,0x54),At<float>(world,0x560),point[0],point[1],point[2],
             center[0],center[1],center[2],q[0],q[1],q[2],q[3],unsigned(inv[0]),unsigned(inv[1]),unsigned(inv[2]),
-            unsigned(inv[3]),v[0],v[1],v[2],v[4],v[5],v[6],integrated[3],integrated[4],integrated[5],
+            unsigned(inv[3]),v[0],v[1],v[2],v[4],v[5],v[6],integrated[4],integrated[5],integrated[3],
             integrated[0],integrated[1],integrated[2]);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
@@ -124,7 +128,7 @@ void ReportLeadIn(const Track& track) noexcept {
             h.peer,h.leastPeer);
     }
 }
-bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
+bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={},Sweep sweep={}) noexcept {
     const auto* root=Body(world,track.ids[0]);
     // A killed vehicle can be reported in the same tick as its proxies
     // switch to dynamic. Allow late registration, never follow a new ID.
@@ -145,6 +149,8 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     const float tailGap=tail ? HingeGap(local[7],.4356f,1.6471372f,-7.150039f) : -1.f;
     unsigned events=0;
     const auto& pass=cuts.root;
+    if(pass.exhausted)approach::Report(track,pass.contacts.peer);
+    if(track.age)approach::Snapshot(world,root,track.trail,sweep);
     const bool report=track.Observe(speed,spin,events,pass.exhausted,hubGap>.05f || tailGap>.05f,
                                     (cuts.mask&0xFEu)!=0,hubGap>1.5f || tailGap>1.5f);
     if(events&(32u|64u))ReportLeadIn(track);
@@ -220,14 +226,20 @@ void Step(void* context) noexcept {
     __try {
         const auto* world=At<const unsigned char*>(context,0x58);
         if(!SameWorld(world) || worldIdentity!=reinterpret_cast<std::uintptr_t>(world)){Reset();return;}
+        approach::SampleTargets(world);
         for(unsigned i=count;i-->0;) {
             ++tracked[i].age;
-            if(!Observe(world,tracked[i],slots[i].Take(tracked[i].ids))) {
-                tracked[i]=tracked[--count];
-                slots[count].Clear();
-                if(i!=count)slots[i].Set(tracked[i].ids);
+            const auto sweep=Sweep::Unpack(approach::sweeps[i].exchange(0,std::memory_order_acquire));
+            if(!Observe(world,tracked[i],slots[i].Take(tracked[i].ids),sweep)) {
+                approach::Disarm(i);
+                if(i!=--count) {
+                    approach::Disarm(count);
+                    tracked[i]=tracked[count];
+                    approach::Arm(i);
+                }
             }
         }
+        if(!count)approach::ClearTargets();
     } __except(EXCEPTION_EXECUTE_HANDLER){Reset();}
 }
 void Begin(unsigned owner,float mark,const unsigned (&ids)[kBodies]) noexcept {
@@ -242,7 +254,7 @@ void Begin(unsigned owner,float mark,const unsigned (&ids)[kBodies]) noexcept {
         auto& t=tracked[count];
         t={};t.owner=owner;t.mark=mark;
         std::memcpy(t.ids,ids,sizeof t.ids);
-        if(Observe(world,t))slots[count++].Set(ids);
+        if(Observe(world,t))approach::Arm(count++);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 } // namespace primerwatchdata

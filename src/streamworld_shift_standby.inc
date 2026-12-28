@@ -73,8 +73,15 @@ struct Transaction {
     Set before;
     bool ready=false;
     unsigned mismatch=0;
+    bool verifiedGate=false;
     void Begin(unsigned char* world) noexcept {
         mismatch=rs::Mismatch(image);
+        if(mismatch==rs::kPoseEntry) {
+            unsigned char original[9]{};
+            if(!VerifyObjectPoseGate(original))return;
+            mismatch=rs::Mismatch(image,&original);
+            verifiedGate=mismatch==0;
+        }
         if(mismatch)return;
         human=ObjRef::Of(PlayerHuman());
         ready=before.Read(world,human);
@@ -111,8 +118,8 @@ struct Transaction {
                 }
             }
         }
-        Log("SWSTANDBY epoch=%u eligible=%u matched=%u kept=%u activated=%u conflict=%u pose_mm=%.6f code=0x%X",
-            epoch,before.found,matched,kept,before.active+after.active,before.conflict+after.conflict,error*1000.,mismatch);
+        Log("SWSTANDBY epoch=%u eligible=%u matched=%u kept=%u activated=%u conflict=%u pose_mm=%.6f code=0x%X objmt_verified=%d",
+            epoch,before.found,matched,kept,before.active+after.active,before.conflict+after.conflict,error*1000.,mismatch,verifiedGate ? 1 : 0);
     }
 };
 } // namespace standby

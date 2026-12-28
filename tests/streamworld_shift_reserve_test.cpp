@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "streamworld_shift_reserve.h"
+#include "object_update_pose_gate.h"
 #include <array>
 #include <cstdio>
 #include <cmath>
@@ -143,6 +144,44 @@ void World::Shift(const float* by) {
     }
     reinterpret_cast<void(__fastcall*)(void*,void*)>(image+0xE84620)(task,context);
 }
+void InstalledGate() {
+    namespace mt=crew::objmt;
+    static_assert(mt::kPoseGate==rs::kPoseSite && mt::kPoseFunction==rs::kPoseEntry);
+    const auto* site=mt::StandingPoseSite();
+    CHECK(site && site->size==9);
+    if(!site)return;
+    // Inert data arrays, never executed or written to the image. Match
+    // the actual installer template, not a shorter substitute.
+    unsigned char memory[mt::kCaveMax+32]{};
+    unsigned char original[9]{};
+    auto* page=memory+32;
+    std::uint32_t pending=0,other=0;
+    const auto* flush=image+0x6E40B0;
+    const auto n=mt::BuildGateCave(page,mt::kCaveMax,&pending,site->src,static_cast<std::uint32_t>(site->gate),
+                                   flush,site->bytes,site->size,memory+site->size);
+    CHECK(n>0 && n<mt::kCaveMax);
+    memory[0]=0xE9;
+    const std::int32_t relative=27;
+    std::memcpy(memory+1,&relative,4);std::memset(memory+5,0x90,4);
+    const auto good=[&] {return mt::VerifyPoseGateBytes(memory,page,&pending,flush,original);};
+    CHECK(good());
+    CHECK(!std::memcmp(image+rs::kPoseSite,original,sizeof original));
+    CHECK(!rs::Mismatch(image,&original));
+    CHECK(!mt::VerifyPoseGateBytes(memory,page,&other,flush,original));
+    CHECK(!mt::VerifyPoseGateBytes(memory,page,&pending,flush+1,original));
+    CHECK(!mt::VerifyPoseGateBytes(memory,page+1,&pending,flush,original));
+    for(std::size_t i=0;i<n;++i) {
+        page[i]^=0x01;CHECK(!good());page[i]^=0x01;
+    }
+    for(std::size_t i=0;i<sizeof original;++i) {
+        memory[i]^=0x01;CHECK(!good());memory[i]^=0x01;
+        original[i]^=0x01;CHECK(rs::Mismatch(image,&original)==rs::kPoseEntry);original[i]^=0x01;
+    }
+    CHECK(good());
+    std::printf("object pose gate: verified %u site and %zu template bytes, every one-byte change refused\n",
+                site->size,n);
+}
+
 void Eligibility() {
     const rs::Identity good{Id(0),2,Id(0),rs::flags,0,1,1,1,6,true,false,false,true,true,true,true};
     CHECK(good.Same(good));
@@ -252,6 +291,7 @@ int main(int argc,char** argv) {
     if(hdr->FileHeader.TimeDateStamp!=0x678CCB46 || hdr->OptionalHeader.SizeOfImage<0x20B2958 || !rs::Version(image) || rs::Mismatch(image)) {
         std::puts("FAIL: reserved ragdoll native path differs");return 1;
     }
+    InstalledGate();
     scene.Reset();Pending();
     std::puts("pending and generation controls checked");
     Timeline();

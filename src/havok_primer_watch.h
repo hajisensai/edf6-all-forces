@@ -1,5 +1,6 @@
 #pragma once
 #include "havok_cast_contact.h"
+#include "havok_primer_approach.h"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -126,6 +127,7 @@ struct Track {
     unsigned consecutive=0,extra=0;
     static constexpr unsigned kHistory=6;
     History previous[kHistory]{};
+    Trail trail{};
     float mark=0;
     // Always retain initial handoff, both native death-effect stages,
     // airborne descent and settling. Record the first fast translation
@@ -152,5 +154,6 @@ struct Track {
     }
 };
 } // namespace primerwatch
+void ObserveKeyframedRoot(const unsigned char* container,bool vehicle) noexcept;
 void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept;
 } // namespace crew::perfprobe

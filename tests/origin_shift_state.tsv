@@ -1245,3 +1245,5 @@ src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
 src/particle_ring.h	Emitter	center,extent	scratch	Prepare 在原版绘制前用本轮同一环中所有快照重算边界，不在插件内保存额外包围盒
 src/streamworld_shift_reserve.h	Pose	high,low,box,previous	scratch	同帧记录未加入骨体的高低位与两套边界，原生位移前后逐项对照
 src/streamworld_shift_reserve.h	Pose	centre	scratch	仅本次调用内读取本体独占的运动中心，不跨帧保存
+src/streamworld_shift_standby.inc	Entry	pose	scratch	单人原点切换所用的储备骨体快照，只存在于同一次调用
+src/havok_primer_approach.h	Approach	transform,linear,angular,box,previous	local	记录采样当步场景内的刚体姿态及前后边界，仅用于离线诊断，不用于下一步空间判定

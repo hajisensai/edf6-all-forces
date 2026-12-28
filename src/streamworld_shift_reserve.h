@@ -45,10 +45,15 @@ constexpr Region guard[]{
     {0x109B50,0x109B7A,0xAE9EA9E428BFFDF8ull},
     {0xDAC150,0xDAC19F,0xD3F063CA8592DCABull}
 };
-inline unsigned Mismatch(const unsigned char* base) noexcept {
+constexpr unsigned kPoseEntry=0x6ED480,kPoseSite=0x6ED48A;
+inline unsigned Mismatch(const unsigned char* base,const unsigned char (*verified)[9]=nullptr) noexcept {
     for(const auto& area:guard) {
         std::uint64_t h=0xcbf29ce484222325ull;
-        for(unsigned i=area.first;i<area.last;++i)h=(h^base[i])*1099511628211ull;
+        for(unsigned i=area.first;i<area.last;++i) {
+            const bool displaced=verified && area.first==kPoseEntry && i>=kPoseSite && i<kPoseSite+9;
+            const auto b=displaced ? (*verified)[i-kPoseSite] : base[i];
+            h=(h^b)*1099511628211ull;
+        }
         if(h!=area.hash)return area.first;
     }
     return 0;
