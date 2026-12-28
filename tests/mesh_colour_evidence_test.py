@@ -57,6 +57,23 @@ def verify(rows):
 
 
 class Publication(unittest.TestCase):
+    def test_volatile_and_inactive_lanes_are_not_submissions(self):
+        unstable = event('scan', 120, multiple=8, pairs=17, stablePairs=0, minimum=4)
+        empty = event('scan', 120, lane=1, multiple=0, pairs=0, stablePairs=0, minimum=4)
+        sample = verify([HEADER, unstable])
+        self.assertFalse(sample['verified'])
+        self.assertEqual(sample['availability'][0]['status'], 'no-stable-pair-in-last-sample')
+        self.assertEqual(sample['availability'][1]['status'], 'unobserved')
+        active = verify([HEADER, proof(1), submit(2, 1), empty])
+        self.assertTrue(active['verified'])
+        self.assertEqual(active['availability'][0]['status'], 'publication-observed')
+        self.assertEqual(active['availability'][1]['status'], 'no-pair-in-last-sample')
+        pending = verify([HEADER, proof(1), submit(2, 1), rebind(3, 1, 2, 1), unstable])
+        self.assertFalse(pending['verified'])
+        self.assertEqual(pending['availability'][0]['status'], 'awaiting-resumption')
+        self.assertFalse(verify([HEADER, proof(1), submit(2, 1),
+                                 empty.replace('stablePairs=0', 'stablePairs=1')])['verified'])
+
     def test_replacement_requires_fresh_approval(self):
         result = verify(CHAIN)
         self.assertTrue(result['verified'], result['problems'])

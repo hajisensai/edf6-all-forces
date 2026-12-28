@@ -37,6 +37,37 @@ class _Run:
         self.visits, self.retired_missing = [], []
         self.proofs, self.excluded, self.rebinds, self.superseded = [], [], [], []
         self.stats = {}
+        self.last_scan = {}
+        self.candidates = 0
+
+    def availability(self):
+        # These observations explain a result. They never convert a
+        # sampled interval into proof of absence or an actual submission.
+        if self.resolved != len(self.rebinds) or self.replacement:
+            status = 'awaiting-resumption'
+        elif self.group and self.published:
+            status = 'publication-observed'
+        elif self.group:
+            status = 'proof-only'
+        elif self.restart is not None:
+            status = 'retired-missing-group'
+        elif self.retired:
+            status = 'retired-owner'
+        elif self.excluded:
+            status = 'insufficient-visible-coverage'
+        elif self.discarded:
+            status = 'interrupted-qualification'
+        elif not self.last_scan:
+            status = 'unobserved'
+        elif not self.last_scan.get('multiple'):
+            status = 'no-pair-in-last-sample'
+        elif self.last_scan.get('pairs') and self.last_scan.get('stablePairs') == 0:
+            status = 'no-stable-pair-in-last-sample'
+        else:
+            status = 'awaiting-proof'
+        return dict(lane=self.lane, status=status, last_scan=self.last_scan, candidates=self.candidates,
+                    discarded=self.discarded, proofs=len(self.proofs), submitted_reports=self.reports,
+                    replacements=len(self.rebinds), resumed=self.renewed, superseded=len(self.superseded))
 
     def shape(self, v):
         group = _numbers(v, 'generation', 'models', 'draws', 'indices', 'textures')
@@ -250,6 +281,13 @@ class _Run:
         if event == 'coverage':
             self.coverage(v)
             return
+        if event == 'scan':
+            self.last_scan = {k:int(n) for k,n in v.items() if n.isdecimal()}
+            if 'stablePairs' in self.last_scan:
+                _require(0 <= self.last_scan['stablePairs'] <= self.last_scan['pairs'] and
+                         self.last_scan['minimum'] >= 4, 'invalid adjacency sample')
+        if event == 'candidate':
+            self.candidates += 1
         if event == 'candidate' and self.restart is not None:
             _require(int(v['view']) > self.view, 'stale candidate after retirement')
             self.restart = (len(self.rebinds), *_numbers(v, 'models', 'draws', 'indices'))
@@ -480,4 +518,5 @@ def verify_mesh_colour(text: str, requested: str) -> dict:
                 renewed=sum(run.renewed for run in records), superseded=gather('superseded'),
                 merged_proofs=len(proofs), merged_reports=reports, excluded=gather('excluded'),
                 retired_missing=gather('retired_missing'), isolated=isolated.summary(),
+                availability=[run.availability() for run in records],
                 lanes=[run.stats for run in records if run.stats])
