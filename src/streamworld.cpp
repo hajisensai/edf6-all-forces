@@ -30,6 +30,7 @@
 #include "streamworld_update.h"
 #include "streamworld_deck_cache.h"
 #include "streamworld_impact.h"
+#include "terrain_blast_queue.h"
 #include "streamworld_spare.h"
 #include "streamworld_round_walk.h"
 #include "gpufx/gpufx_stream_ground.h"
@@ -3297,7 +3298,7 @@ const void* RearBodyOwner(std::uint32_t id) noexcept {
     __try {return reinterpret_cast<Owner>(image+kRearOwner)(id);}
     __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
-std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept;
+std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum,bool* handled=nullptr) noexcept;
 void RearHitStep() noexcept {
     if(!std::exchange(probe.rearHit,false) || probe.hitTried || !probe.req.hit || probe.req.engage || probe.run!=Run::kStraight ||
        InSession() || !OnlineHostOnly())return;
@@ -4707,10 +4708,19 @@ void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_or
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
 namespace {
+// Contain a native fault inside the receipt scope. In particular the
+// thread-local entry is unwound even if the native call faults.
+static int DispatchReturning(unsigned char* gdi) noexcept {
+    std::uint8_t resultBits=0;
+    using Area=void*(__fastcall*)(void*,std::uint8_t*,void*,void*);
+    __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&resultBits,nullptr,nullptr); }
+    __except(EXCEPTION_EXECUTE_HANDLER) {return -1;}
+    return resultBits;
+}
 // The same entry used by ammo_ballistics and EDF4.1's area hits. The
 // native collector owns live bodies and damage filters. OnArea then
 // schedules the crater exactly once, including the explosion model.
-std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) noexcept {
+std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum,bool* handled) noexcept {
     alignas(16) unsigned char gdi[0x90]{};
     gdi[1]=f.useSourceSide;gdi[2]=f.sourceSide;
     if(objref::ExistsHeld(f.owner)) {
@@ -4728,15 +4738,15 @@ std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) no
     Put<float>(gdi,0x64,f.ratio);Put<float>(gdi,0x68,f.shield);
     // 0x543920 ORs each target's GDI byte +3 into the output. It can
     // remain zero on actual HP loss. Do not use it as an impact verdict.
-    std::uint8_t resultBits=0;
-    using Area=void*(__fastcall*)(void*,std::uint8_t*,void*,void*);
-    __try { reinterpret_cast<Area>(image+kReturningArea)(gdi,&resultBits,nullptr,nullptr); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {Log("SWFAR fault in native area dispatcher; no second delivery");return 0;}
+    terraindig::blast::Dispatch receipt(gdi);
+    const int resultBits=DispatchReturning(gdi);
+    if(handled)*handled=receipt.Handled();
+    if(resultBits<0){Log("SWFAR fault in native area dispatcher; no second delivery");return 0;}
     if(Cfg().debug && logs<kMostLogs) {
         ++logs;
         Log("SWFAR native x=%.2f z=%.2f team=%d damage=%.2f result_bits=%u",f.x,f.z,f.team,static_cast<double>(f.damage),static_cast<unsigned>(resultBits));
     }
-    return resultBits;
+    return static_cast<std::uint8_t>(resultBits);
 }
 // Decide ownership once, including a shared primary/reserve edge. The
 // caller emits one world-space event; the edit index fans it out to all
@@ -4744,6 +4754,25 @@ std::uint8_t ResolveReturning(const ReturningShot& f,const sw::Origin& datum) no
 bool StreamedBlastAt(double x,double y,double z,float radius) noexcept {
     return sw::fringe::ReachesPool(blocks,landscape.get(),origin.y,x,y,z,radius) ||
            reservefloor::ReachesFloor(x,y,z,radius);
+}
+// Called under the stream lock. Both a queued native observation
+// and a missing-callback fallback test the same physical samples.
+void NativeGroundAt(double wx,double wy,double wz,float radius,float damage,std::uint16_t demolitionFlags) noexcept {
+    terraindig::Blast b{};
+    b.radius=radius;b.damage=damage;b.demolitionFlags=demolitionFlags;
+    terraindig::Params params;
+    params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
+    const float depth=terraindig::CentreDepth(b,params,0);
+    const bool live=depth>0.f && StreamedBlastAt(wx,wy,wz,radius);
+    if(live || (depth>0.f && !sw::fringe::WhollyNative(landscape.get(),wx,wz,radius) &&
+                sw::impact::ReachesCold(*edits,origin.y,wx,wy,wz,radius,ContactLive))) {
+        const std::uint32_t seq=DigAt(wx,wz,radius,depth);
+        if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
+            if(probe.run==Run::kIdle)++logs;
+            Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d blast=1",seq,wx,wz,static_cast<double>(radius),
+                static_cast<double>(depth),live ? 1 : 0);
+        }
+    }
 }
 }
 
@@ -4766,18 +4795,9 @@ void StreamWorldFarShells(bool dig) noexcept {
                 LiveAt(f.x,f.z) || PlacedAt(f.x,f.z) || sw::impact::TouchesLive(f,blocks) || reservefloor::Reached(f));
         }
         if(resolve && dig)for(const auto& f:due) {
-            if(!(f.depth>0))continue;
-            if(f.native) {
-                // Use the exact same float round-trip and intersection
-                // as StreamWorldBlast. A unit can be in range even when
-                // no loaded height sample takes the crater. Only then do
-                // we still need the persistent edit here.
-                float local[4];
-                sw::FarCentre(f,datum,local);
-                const double x=local[0]+datum.x,z=local[2]+datum.z;
-                if(PlacedAt(x,z) || StreamedBlastAt(x,local[1]+datum.y,z,static_cast<float>(f.radius)) ||
-                   sw::impact::ReachesCold(*edits,datum.y,x,local[1]+datum.y,z,f.radius,ContactLive))continue;
-            }
+            // A native recipient has exactly one chance to publish
+            // through OnArea, with a terrain-only fallback below.
+            if(f.native || !(f.depth>0))continue;
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
             if(seq && farProbe.stage==2 && !farProbe.dugMs && std::fabs(f.x-farProbe.ix)<0.5 && std::fabs(f.z-farProbe.iz)<0.5) {
@@ -4794,7 +4814,22 @@ void StreamWorldFarShells(bool dig) noexcept {
         // Calling EDF while holding the terrain lock would re-enter our
         // own area, building and crater hooks.
         if(load!=mapLoads || phase!=Phase::kLive || !OnlineHostOnly())break;
-        if(shot.native)ResolveReturning(shot,datum);
+        if(shot.native) {
+            bool handled=false;
+            ResolveReturning(shot,datum,&handled);
+            if(dig && !handled && shot.depth>0.) {
+                // The area hook was absent or could not enqueue. Do
+                // not repeat damage. Project the original float centre
+                // through its dispatch epoch, even if the origin moved.
+                float local[4];
+                sw::FarCentre(shot,datum,local);
+                AcquireSRWLockExclusive(&lock);
+                if(load==mapLoads && phase==Phase::kLive && OnlineHostOnly() && Cfg().terrainDestruction)
+                    NativeGroundAt(local[0]+datum.x,local[1]+datum.y,local[2]+datum.z,
+                                   static_cast<float>(shot.radius),shot.damage,shot.flags);
+                ReleaseSRWLockExclusive(&lock);
+            }
+        }
         if(dig && load==mapLoads && phase==Phase::kLive)StreamWorldPropsFarBlast(shot,shot.native);
     }
 }
@@ -4806,22 +4841,7 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
             if(!guestSaid)Log("STREAMWORLD a guest: the host numbers the streamed ground's digs, its events dig them here");
             guestSaid=true;
         } else {
-            const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-            terraindig::Blast b{};
-            b.radius=radius;b.damage=damage;b.demolitionFlags=demolitionFlags;
-            terraindig::Params params;
-            params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
-            const float depth=terraindig::CentreDepth(b,params,0);
-            const bool live=depth>0.f && StreamedBlastAt(wx,wy,wz,radius);
-            if(live || (depth>0.f && !sw::fringe::WhollyNative(landscape.get(),wx,wz,radius) &&
-                        sw::impact::ReachesCold(*edits,origin.y,wx,wy,wz,radius,ContactLive))) {
-                const std::uint32_t seq=DigAt(wx,wz,radius,depth);
-                if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
-                    if(probe.run==Run::kIdle)++logs;
-                    Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d blast=1",seq,wx,wz,static_cast<double>(radius),
-                        static_cast<double>(depth),live ? 1 : 0);
-                }
-            }
+            NativeGroundAt(centre[0]+origin.x,centre[1]+origin.y,centre[2]+origin.z,radius,damage,demolitionFlags);
         }
     }
     ReleaseSRWLockExclusive(&lock);

@@ -37,6 +37,7 @@
 #include "streamworld_props.h"
 #include "edf41.h"
 #include "terrain_destruct_logic.h"
+#include "terrain_blast_queue.h"
 #include "terrain_grass.h"
 #include "gpufx/gpufx_foliage.h"
 #include "map_wind_runtime.h"
@@ -134,7 +135,7 @@ using terraindig::hk::kInstanceEnabled;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
 constexpr int kMostShallowLogs=8;   // blasts too small to dig (HostBlasts): kept off kMostLogs' budget
-constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
+constexpr std::size_t kMostHeard=256;   // debug key, melt and mute requests only, not actual area blasts
 constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
 // The game thread's share of a dig, per tick: the dug geometry built by the redraw worker published until its budget
 // is spent (at least one each tick: a large leaf's buffers take what they take).
@@ -721,7 +722,8 @@ std::deque<Redrawn> ready;   // built, not yet published (placeLock)
 struct Heard { float centre[3]; float radius,damage; std::uint16_t demolitionFlags; bool model; };   // model: blast_effects.h decides its crater
 SRWLOCK heardLock=SRWLOCK_INIT;
 std::vector<Heard> heard;
-std::vector<terraindig::Seen> seen;
+terraindig::blast::Recent seen;
+std::size_t failedBlasts=0;
 // The exhaust plumes' melting (TerrainMeltAt, plume_heat.cpp): a crater of a depth worked out by the plume's physics,
 // dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
 static_assert(plume::kMeltLayer==terraindig::kVoxelHeight,"a plume melt event is one voxel layer");
@@ -740,7 +742,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
     MoveTerrainFrame(off);
     AcquireSRWLockExclusive(&heardLock);
     for(Heard& h:heard)AddOffset(h.centre,off);
-    for(terraindig::Seen& s:seen)AddOffset(s.centre,off);
+    seen.Each([&](terraindig::Seen& s) noexcept {AddOffset(s.centre,off);});
     for(Melt& m:melts)AddOffset(m.centre,off);
     for(Muted& m:muted)AddOffset(m.centre,off);
     ReleaseSRWLockExclusive(&heardLock);
@@ -2110,8 +2112,11 @@ extern "C" void OnArea(const unsigned char* gdi) noexcept {
         const float dx=m.centre[0]-h.centre[0],dy=m.centre[1]-h.centre[1],dz=m.centre[2]-h.centre[2];
         twice=twice || dx*dx+dy*dy+dz*dz<=kMutedReach*kMutedReach;
     }
-    for(const auto& o:seen)twice=twice || terraindig::Same(o,s);
-    if(!twice && heard.size()<kMostHeard){heard.push_back(h);seen.push_back(s);}
+    if(twice) {
+        // An explicit mute must not be bypassed by the fallback for
+        // a returning shell whose native area call never reached us.
+        if(auto* call=terraindig::blast::Dispatch::Current(gdi))call->suppressed=true;
+    } else if(terraindig::blast::Record(heard,seen,h,s)==terraindig::blast::Result::NoMemory)++failedBlasts;
     ReleaseSRWLockExclusive(&heardLock);
 }
 
@@ -2956,7 +2961,7 @@ void TerrainDestructSceneOver() noexcept {
     changedFloors.clear();
     MoveTerrainFrame(nullptr);
     AcquireSRWLockExclusive(&heardLock);
-    heard.clear();seen.clear();melts.clear();muted.clear();
+    heard.clear();seen.clear();failedBlasts=0;melts.clear();muted.clear();
     ReleaseSRWLockExclusive(&heardLock);
     if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
     buildingnet::Clear();
@@ -2980,7 +2985,7 @@ void ResetTerrainDestruct() noexcept {
     ResetBuildingMotion(true);
     scorch::Scene(true);
     AcquireSRWLockExclusive(&heardLock);
-    heard.clear();seen.clear();melts.clear();muted.clear();
+    heard.clear();seen.clear();failedBlasts=0;melts.clear();muted.clear();
     ReleaseSRWLockExclusive(&heardLock);
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
@@ -3013,9 +3018,12 @@ void TerrainDestructTick() noexcept {
     blasts.swap(heard);
     melted.swap(melts);
     const ULONGLONG now=GameFrame();
-    seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
+    const auto allocationFailures=failedBlasts;
+    failedBlasts=0;
+    seen.Expire(now);
     muted.erase(std::remove_if(muted.begin(),muted.end(),[now](const Muted& m){ return m.frame+kMutedFrames<now; }),muted.end());
     ReleaseSRWLockExclusive(&heardLock);
+    if(allocationFailures)Log("TERRAINDIG no memory for %zu blast observations",allocationFailures);
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();

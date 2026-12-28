@@ -4,6 +4,7 @@
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
 #include "fuze.h"
+#include "terrain_blast_queue.h"
 #include "streamworld_round_walk.h"
 #include <array>
 #include <chrono>
@@ -479,6 +480,97 @@ void Unloaded() {
     Check(taken==1000 && !volley::flights.Size(),"one delivery per shot without a pool limit");
     std::printf("collector  1000 shots, resident %.1f us, unloaded %.1f us (synthetic)\n",covered,gap);
 }
+void BlastDeliveries() {
+    namespace batch=terraindig::blast;
+    using R=batch::Result;
+    batch::Recent recent;
+    std::vector<unsigned> pending;
+    unsigned char packet[144]{},inner[144]{};
+    terraindig::Seen key{packet,{400.f,0.f,-12.f},200};
+    terraindig::Seen other{inner,{400.f,0.f,-12.f},200};
+    auto add=[&](const terraindig::Seen& hit,unsigned index){return batch::Record(pending,recent,index,hit);};
+    for(unsigned i=0;i<1024;++i) {
+        batch::Dispatch shot(packet); // same stack address, same centre, distinct real calls
+        Check(add(key,i)==R::Added && shot.accepted,"new arrival atomically records its own crater");
+        Check(add(key,i)==R::Duplicate,"a second callback of this one shot is not a new delivery");
+    }
+    Check(recent.Size()==0 && !batch::Dispatch::Current(packet) && pending.size()==1024,
+          "no address of a returning dispatcher remains after its call");
+    pending.clear();
+    {
+        batch::Dispatch outer(packet);
+        Check(add(key,0)==R::Added,"outer impact");
+        Check(add(other,1)==R::Added && add(other,1)==R::Duplicate,"unrelated native event still uses the stock key");
+        {
+            batch::Dispatch nested(inner);
+            Check(add(other,2)==R::Added && add(key,0)==R::Duplicate,"nested effect preserves the outer identity");
+            Check(add(other,2)==R::Duplicate,"nested receipt exact once");
+        }
+        Check(add(key,0)==R::Duplicate && !batch::Dispatch::Current(inner),"outer receipt restored");
+    }
+    Check(pending==std::vector<unsigned>({0,1,2}),"dispatch order and distinct nested effects");
+    pending.clear();recent.clear();
+    std::array<unsigned,2048> identities{};
+    for(unsigned i=0;i<identities.size();++i) {
+        key.gdi=&identities[i];key.centre[0]=float(i)*32.f;
+        Check(add(key,i)==R::Added && add(key,i)==R::Duplicate,"ordinary same-frame duplicate removed after old 256 limit");
+    }
+    Check(recent.Size()==identities.size() && pending.size()==identities.size(),"no ordinary events trimmed to a fixed count");
+    recent.Each([](terraindig::Seen& item){item.centre[0]-=24576.f;});
+    key.centre[0]-=24576.f;
+    Check(add(key,42)==R::Duplicate,"origin translation preserves duplicate identity");
+    key.centre[2]+=1.f;
+    Check(add(key,4333)==R::Added,"distinct stock contact on the same frame");
+    ++key.frame;
+    Check(add(key,4334)==R::Added,"identical point on next step retained");
+    recent.Expire(201);
+    Check(recent.Size()==2050 && add(key,99)==R::Duplicate,"adjacent step still available after expiry");
+    recent.Expire(202);
+    Check(recent.Size()==1 && add(key,99)==R::Duplicate,"old frame expired without disturbing the survivor");
+    recent.Expire(203);
+    Check(!recent.Size(),"no stale receipt after two frames");
+    recent.clear();pending.clear();
+    struct FailQueue:std::vector<unsigned> {
+        void push_back(unsigned v) {std::vector<unsigned>::push_back(v);throw std::bad_alloc{};}
+    } failed;
+    Check(batch::Record(failed,recent,1u,key)==R::NoMemory && failed.empty() && !recent.Size(),
+          "partial allocation rolls back queue and ordinary identity");
+    {
+        batch::Dispatch guard(key.gdi);
+        Check(batch::Record(failed,recent,1u,key)==R::NoMemory && failed.empty() && !guard.accepted,
+              "allocation failure does not reserve a returning receipt");
+        Check(add(key,9)==R::Added && add(key,9)==R::Duplicate,"retry succeeds once without a stale claim");
+    }
+    pending.clear();recent.clear();
+    Check(add(key,11)==R::Added && recent.Size()==1,"scene changed, addresses can safely recur");
+    {
+        batch::Dispatch missing(packet);
+        Check(!missing.Handled(),"no callback leaves a terrain-only fallback available");
+        missing.suppressed=true;key.gdi=packet;
+        Check(missing.Handled() && add(key,12)==R::Duplicate,"a deliberate terrain mute must never be replayed");
+    }
+    // Project a full simultaneous salvo through the actual edit index.
+    // The first shot cannot claim the next one's identical stack GDI.
+    for(bool reuse:{false,true}) {
+        pending.clear();recent.clear();
+        sw::Edits ground;ground.SetBase(std::make_shared<Terrain>());
+        for(unsigned i=0;i<1024;++i) {
+            key.gdi=reuse ? static_cast<const void*>(packet) : static_cast<const void*>(&identities[i]);
+            key.centre[0]=reuse ? 0.f : float(i)*32.f;
+            batch::Dispatch scope(reuse ? packet : nullptr);
+            Check(add(key,i)==R::Added && add(key,i)==R::Duplicate,"one recipient for every genuine arrival");
+        }
+        terraindig::Blast b{};b.radius=13.f;b.damage=40.f;b.demolitionFlags=1;
+        const auto depth=terraindig::CentreDepth(b,{},0);
+        const auto gap=[](sw::BlockKey){return false;};
+        for(unsigned id:pending) {
+            const double x=reuse ? 0. : double(id)*32.;
+            Check(sw::impact::ReachesCold(ground,0.,x,0.,0.,b.radius,gap) &&
+                  ground.Apply({id+1,0,x,0.,b.radius,depth}),"every measured ground contact delivered into the index once");
+        }
+        Check(ground.Count()==1024 && ground.Dig(reuse ? 0. : 1023.*32.,0.)>0.,"last contact beyond the old 256 ceiling reached the terrain");
+    }
+}
 void ColdArrival() {
     struct Ground final:sw::Terrain {
         double At(double x,double z) const noexcept override{return 5824.+.02*x+.03*z;}
@@ -577,7 +669,7 @@ void TerrainSweep() {
 }
 void Run() {
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Fuzes();Sweep();Homing();IndexAndReach();Truth();ColdArrival();TerrainSweep();Unloaded();
+    Salvo();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }
 } // namespace
 } // namespace crew
