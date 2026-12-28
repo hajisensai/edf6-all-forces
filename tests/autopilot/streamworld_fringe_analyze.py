@@ -615,9 +615,10 @@ def lifecycle(result: dict, text: str) -> bool:
     layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
     lighting,fxaa=opts.get('nativelighting12')=='1',opts.get('nativefxaa12')=='1'
     sky=opts.get('nativesky12')=='1'
-    if layer or ao or lighting or fxaa or sky:
+    decal=opts.get('nativedecal12')=='1'
+    if layer or ao or lighting or fxaa or sky or decal:
         from native_pass_check import review
-        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky)
+        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky,decal=decal)
         problems.extend(result['native_passes']['problems'])
     if opts.get('nativecluster12')=='1':
         from cluster_pass_check import review as review_clusters

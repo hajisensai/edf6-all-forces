@@ -128,6 +128,19 @@ class NativePassCheck(unittest.TestCase):
             self.assertFalse(foliage(head+data.replace(old,new))['verified'],old)
         self.assertFalse(foliage(head)['verified'])
 
+    def test_decal_ids_depth_and_colour(self):
+        data=('DECAL12 installed=1 verified=1 upload=1 offlineOnly=1\n'
+              'DECAL12 proof generation=3 n=1 program=4152 extent=32x20 active=30x15 groups=4x2x1 '
+              'inputs=41/10/10 direct=0 compared=12800 changed=94/23/8 different=0/0/0 approved=1 status=proof hr=0\n'
+              'DECAL12 generation=3 frames=2 native=1 proof=1 fallback=0 approved=1 program=4152 extent=32x20 '
+              'active=30x15 inputs=41/10/10 direct=0 reused=1 status=active hr=0 calls=3 skipped=1')
+        self.assertTrue(review(data,decal=True)['verified'])
+        for k,bad in [('different=0/0/0','different=0/0/1'),('active=30x15','active=30x21'),
+                      ('program=4152','program=4151'),('changed=94/23/8','changed=0/0/0'),
+                      ('compared=12800','compared=9000'),('inputs=41','inputs=10')]:
+            self.assertFalse(review(data.replace(k,bad),decal=True)['verified'])
+        self.assertFalse(review(data.replace('4152','4112',1),decal=True)['verified'])
+
     def test_indexed_fxaa(self):
         for token,change in [('samples=1','samples=8'),('indices=6','indices=12'),('fmt=10/10','fmt=10/28'),
                              ('changed=1824','changed=3721'),('changed=1824','changed=0'),('different=0','different=1'),

@@ -5,11 +5,11 @@ import math
 import re
 
 _FIELDS = re.compile(r'\b(\w+)=([^\s]+)')
-_ROWS = re.compile(r'\b(LAYER12|AO12|LIGHTING12|FXAA12|SKY12) (.*)')
+_ROWS = re.compile(r'\b(LAYER12|AO12|LIGHTING12|FXAA12|SKY12|DECAL12) (.*)')
 _ROLE = {'LAYER12': ('alpha','history'), 'AO12': ('clear','filter'),
-         'LIGHTING12': ('base','shadow','alternate'), 'FXAA12': ('fxaa',), 'SKY12': ('sky',)}
+         'LIGHTING12': ('base','shadow','alternate'), 'FXAA12': ('fxaa',), 'SKY12': ('sky',), 'DECAL12': ('decal',)}
 _SITES = {'LAYER12': ('alpha','history'), 'AO12': ('constants','commands'),
-          'LIGHTING12': ('shadow','plain'), 'FXAA12': (), 'SKY12': ('outer','upload')}
+          'LIGHTING12': ('shadow','plain'), 'FXAA12': (), 'SKY12': ('outer','upload'), 'DECAL12': ('upload',)}
 
 
 def _size(text):
@@ -47,11 +47,25 @@ def _proof(prefix,role,v):
     quality=None
     if int(v['hr'],16) or v['approved']!='1':
         raise ValueError('render target rejected')
-    if prefix=='LIGHTING12' and 'verdict' in v:
+    if prefix=='DECAL12':
+        # A decal atlas stores object identity and depth as well as colour.
+        # The view may be smaller than the retained target in split-screen.
+        if v['different']!='0/0/0':
+            raise ValueError('decal projections or object identifiers differ')
+    elif prefix=='LIGHTING12' and 'verdict' in v:
         quality=_lighting_quality(v,w*h)
     elif int(v['different']):
         raise ValueError('difference without a valid field-specific receipt')
-    if prefix=='SKY12':
+    if prefix=='DECAL12':
+        aw,ah=_size(v['active'])
+        changed=list(map(int,v['changed'].split('/')))
+        if (int(v['program']) not in (4112,4152) or aw>w or ah>h or int(v['direct'],16) & ~7
+                or tuple(map(int,v['groups'].split('x')))!=((aw+7)//8,(ah+7)//8,1)
+                or int(v['compared'])!=w*h*20 or v['status']!='proof' or len(changed)!=3
+                or not any(changed) or any(d<0 or d>limit*w*h for d,limit in zip(changed,(8,8,4)))):
+            raise ValueError('incomplete decal proof')
+        n=sum(changed)
+    elif prefix=='SKY12':
         n=int(v['changedPixels'])
         bpp={10:8,24:4,26:4,28:4}[int(v['fmt'])]
         gx,gy,gz=map(int,v['groups'].split('x'))
@@ -85,6 +99,7 @@ def _proof(prefix,role,v):
             raise ValueError('invalid occlusion chain, coverage or byte count')
         n=changed[1]
     record=dict(generation=int(v['generation']),number=int(v['n']),extent=v['extent'],bytes=int(v['compared']),changed=n)
+    if prefix=='DECAL12':record.update(program=v['program'],active=v['active'],inputs=v['inputs'])
     if quality is not None:record['quality']=quality
     return record
 
@@ -106,13 +121,14 @@ def _lighting(role,v,stats):
     stats.update(views=views,shared=shared,buffers=buffers,constants=cb,packed=packed,tiles=tiles)
 
 
-def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False, fxaa: bool=False, sky: bool=False) -> dict:
+def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False, fxaa: bool=False, sky: bool=False, decal: bool=False) -> dict:
     expected = set()
     if layer:expected.add('LAYER12')
     if ao:expected.add('AO12')
     if lighting:expected.add('LIGHTING12')
     if fxaa:expected.add('FXAA12')
     if sky:expected.add('SKY12')
+    if decal:expected.add('DECAL12')
     proofs,logs,installed,problems = {},{},{},[]
     group_last={}
     def fail(reason):
@@ -164,7 +180,13 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                 raise ValueError('non-monotonic counters')
             if v['status']=='active' and stats['native']<=last.get('native',0):
                 raise ValueError('no new native work')
-            if prefix=='SKY12':
+            if prefix=='DECAL12':
+                if (stats['calls']!=stats['skipped']+stats['frames'] or int(v['direct'],16)&~7
+                        or len(v['inputs'].split('/'))!=3 or v['inputs'].split('/')[0]!='41'
+                        or not any(all(q[k]==v[k] for k in ('extent','program','active','inputs'))
+                                   and q['generation']==stats['generation'] for q in verified)):
+                    raise ValueError('decal destination or program changed without another proof')
+            elif prefix=='SKY12':
                 mask=int(v['inputs'],16)
                 if (stats['calls']!=stats['skipped']+stats['frames'] or
                         int(v['fmt']) not in (10,24,26,28) or not 0<=mask<=7 or int(v['direct'],16)&~mask
