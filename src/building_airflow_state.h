@@ -2,6 +2,7 @@
 #include "building_airflow_geometry.h"
 #include "wind_spatial.h"
 #include <atomic>
+#include <chrono>
 #include <unordered_map>
 
 namespace crew::buildingair::geometry {
@@ -116,7 +117,8 @@ struct Published {
     std::vector<Ref> probes;
     std::size_t streams=0,parts=0,measured=0;
     windflow::LocalIndex bins;
-    const Ref* Closest(const float* a,const float* b,Vec3 delta,std::uint64_t now,std::size_t cursor) const noexcept {
+    const Ref* Closest(const float* a,const float* b,Vec3 delta,std::uint64_t now,std::size_t cursor,
+                       bool pendingOnly=false) const noexcept {
         if(!scene || probes.empty())return nullptr;
         cursor%=probes.size();
         const Ref* next=nullptr;
@@ -125,6 +127,7 @@ struct Published {
         for(const float* eye:{a,b})if(eye && Finite(Point(eye))) {
             const auto consider=[&](std::size_t i) {
                 const auto& r=probes[i];
+                if(pendingOnly && r.check->last!=Passage::pending)return;
                 const auto last=r.check->checked;
                 if(last && now>=last && now-last<500)return;
                 const auto center=Point(scene->openings[r.index].center)+delta;
@@ -148,26 +151,29 @@ struct Published {
 // the original full-map recheck rate and deadline are unchanged.
 class ProbeSweep {
     std::size_t cursor=0,unseen=0,remaining=0,count=0;
-    std::uint64_t revision=0,exhaustedAt=0,nextSweep=0;
+    std::uint64_t epoch=0,revision=0,exhaustedAt=0,nextSweep=0;
     bool closeTurn=false;
-public:
-    const Ref* Next(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
-        if(!view.scene || view.probes.empty())return nullptr;
-        if(count!=view.probes.size() || revision!=view.scene->revision) {
-            count=view.probes.size();revision=view.scene->revision;
-            cursor%=count;unseen=cursor;remaining=count;nextSweep=0;
+    void Track(const Published& view) noexcept {
+        // A collision-only publication shares the same list and Probe
+        // handles. Do not restart the first sweep each time a pane opens.
+        const auto geometry=view.scene->GeometryVersion();
+        if(count==view.probes.size() && epoch==view.epoch && revision==geometry)return;
+        count=view.probes.size();epoch=view.epoch;revision=geometry;
+        cursor%=count;unseen=cursor;remaining=count;nextSweep=0;
+    }
+    const Ref* Pending(const Published& view) noexcept {
+        while(remaining) {
+            const auto& r=view.probes[unseen];
+            unseen=(unseen+1)%count;--remaining;
+            if(r.check->last==Passage::pending)return &r;
         }
+        return nullptr;
+    }
+    const Ref* Scheduled(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
         const bool local=closeTurn;closeTurn=!closeTurn;
         if(local) {
             if(const auto* close=view.Closest(a,b,delta,now,cursor))return close;
-            // Keep a separate cursor. Repeated nearby checks must never
-            // starve the round-robin survey, even across scene rebuilds.
-            while(remaining) {
-                const auto& r=view.probes[unseen];
-                unseen=(unseen+1)%count;--remaining;
-                if(r.check->last==Passage::pending)return &r;
-            }
-            return nullptr;
+            return Pending(view);
         }
         if(now>=exhaustedAt && now<nextSweep)return nullptr;
         auto due=now+5000;
@@ -183,6 +189,62 @@ public:
         // A local check can only postpone the next due time.
         exhaustedAt=now;nextSweep=due;
         return nullptr;
+    }
+public:
+    static constexpr std::uint64_t budgetUs=40;
+    struct Counts {
+        std::size_t regular=0,extra=0,initial=0,warm=0;
+        double elapsedUs=0,peakUs=0;
+    } counts;
+    const Ref* Next(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
+        if(!view.scene || view.probes.empty())return nullptr;
+        Track(view);
+        return Scheduled(view,a,b,delta,now);
+    }
+    template<class Inspect,class Timer>
+    void Step(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now,
+              Inspect inspect,Timer clock) {
+        if(!view.scene || view.probes.empty())return;
+        Track(view);
+        // Always honour the ordinary local/round-robin turn, including
+        // a slow ray. No timer once every candidate has been visited.
+        if(!remaining) {
+            if(const auto* normal=Scheduled(view,a,b,delta,now)){inspect(*normal);++counts.regular;}
+            return;
+        }
+        const auto start=clock();
+        const auto elapsed=[&] {return std::chrono::duration<double,std::micro>(clock()-start).count();};
+        const bool nearAlready=closeTurn;
+        if(const auto* normal=Scheduled(view,a,b,delta,now)) {
+            counts.initial+=normal->check->last==Passage::pending;
+            inspect(*normal);++counts.regular;
+        }
+        // A slow ray can use the entire allowance every tick. Retire a
+        // checked prefix entry even then, so the ordinary sweep alone
+        // can put the warm-up clock to sleep in a dense neighbourhood.
+        if(remaining && view.probes[unseen].check->last!=Passage::pending) {
+            unseen=(unseen+1)%count;--remaining;
+        }
+        // Only warm up genuinely unseen openings in time left after
+        // the scheduled query. Keep a separate cursor. One complete
+        // aperture is indivisible, including both jambs and all corners.
+        if(!nearAlready && remaining && elapsed()<budgetUs) {
+            if(const auto* nearest=view.Closest(a,b,delta,now,cursor,true);nearest && elapsed()<budgetUs) {
+                inspect(*nearest);++counts.extra;++counts.initial;
+            }
+        }
+        while(remaining && elapsed()<budgetUs) {
+            const auto* next=Pending(view);
+            if(!next)break;
+            if(elapsed()>=budgetUs) {
+                // Searching a long run of already checked cells may
+                // spend the remainder. Retry this exact candidate.
+                unseen=(unseen+count-1)%count;++remaining;break;
+            }
+            inspect(*next);++counts.extra;++counts.initial;
+        }
+        const double cost=elapsed();
+        ++counts.warm;counts.elapsedUs+=cost;counts.peakUs=(std::max)(counts.peakUs,cost);
     }
 };
 inline Vec3 Rotate(const geo::Placement& tr,Vec3 v) noexcept {

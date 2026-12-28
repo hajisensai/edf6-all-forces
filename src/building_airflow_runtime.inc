@@ -165,20 +165,19 @@ struct AirState {
     void Check(const air::Published& view,const float* a,const float* b,ULONGLONG now) {
         if(view.probes.empty() || !MapRayReady())return;
         const auto delta=shift-V(view.scene->origin);
-        // One aperture (at most eight short rays) per game step.
-        const auto* next=survey.Next(view,a,b,delta,now);
-        if(!next)return;
-        const auto& hole=view.scene->openings[next->index];
-        const auto status=air::InspectPassage(hole,delta,[](Vec3 p,Vec3 q,Vec3& hit) {
-            float from[3]{},to[3]{},point[3]{};
-            airgeo::Store(from,p);airgeo::Store(to,q);
-            if(MapFixedRay(from,to,point)<0)return false;
-            hit=V(point);return true;
-        });
-        next->check->checked=now;
-        next->check->last=status;
-        const bool clear=status==air::Passage::clear;
-        if(clear!=next->check->clear.exchange(clear))openingsChanged=true;
+        survey.Step(view,a,b,delta,now,[&](const air::Ref& next) {
+            const auto& hole=view.scene->openings[next.index];
+            const auto status=air::InspectPassage(hole,delta,[](Vec3 p,Vec3 q,Vec3& hit) {
+                float from[3]{},to[3]{},point[3]{};
+                airgeo::Store(from,p);airgeo::Store(to,q);
+                if(MapFixedRay(from,to,point)<0)return false;
+                hit=V(point);return true;
+            });
+            next.check->checked=now;
+            next.check->last=status;
+            const bool clear=status==air::Passage::clear;
+            if(clear!=next.check->clear.exchange(clear))openingsChanged=true;
+        },[] {return std::chrono::steady_clock::now();});
     }
     void Send(ULONGLONG now) {
         if((!dirty && !openingsChanged) || (lastSend && now-lastSend<100))return;
@@ -299,6 +298,11 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
                                     result->streams,result->parts,result->measured);
             Log("AIR passages pending=%zu invalid=%zu jamb_missing=%zu jamb_offset=%zu blocked=%zu partial=%zu clear=%zu",
                 counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6]);
+            auto& sweep=state.survey.counts;
+            if(sweep.regular || sweep.warm)Log("AIR sweep regular=%zu extra=%zu initial=%zu warm=%zu "
+                "budget_us=%llu mean_us=%.3f peak_us=%.3f",sweep.regular,sweep.extra,sweep.initial,sweep.warm,
+                static_cast<unsigned long long>(air::ProbeSweep::budgetUs),sweep.warm ? sweep.elapsedUs/sweep.warm : 0.,sweep.peakUs);
+            sweep={};
         }
         return result->scene;
     } catch(...) {return {};}

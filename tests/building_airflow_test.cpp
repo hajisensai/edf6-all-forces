@@ -352,6 +352,72 @@ void Sweep() {
     CHECK(!sweep.Next(view,here,nullptr,{},now+112));
     CHECK(sweep.Next(view,here,nullptr,{},1)!=nullptr);
 }
+void BudgetedSweep() {
+    auto scene=std::make_shared<Scene>();scene->geometryRevision=7;
+    Published layout;layout.scene=scene;
+    const auto fill=[&](unsigned count) {
+        ++scene->geometryRevision;scene->openings.clear();layout.probes.clear();
+        for(unsigned i=0;i<count;++i) {
+            Opening o{};o.center[0]=500.f+i;o.normal[0]=1;o.width=o.height=2;
+            scene->openings.push_back(o);layout.probes.push_back({i,std::make_shared<Probe>()});
+        }
+        layout.bins.Build(layout.probes.size(),[&](std::size_t i){return scene->openings[i].center;});
+    };
+    fill(1457);
+    ProbeSweep sweep;
+    std::uint64_t now=1000;
+    std::size_t ticks=0,reads=0,rays=0;
+    const auto step=[&](unsigned cost,const float* a=nullptr,const float* b=nullptr) {
+        ++scene->revision; // collision publication, no change to physical candidates
+        std::uint64_t us=0;
+        const auto clock=[&]{++reads;return std::chrono::microseconds(us);};
+        sweep.Step(layout,a,b,{},now,[&](const Ref& r) {
+            const auto before=rays;
+            const auto status=InspectPassage(scene->openings[r.index],{},[&](Vec3 from,Vec3 to,Vec3& hit) {
+                ++rays;hit=(from+to)*.5f;
+                return std::abs(hit.z)>1.f;
+            });
+            if(rays-before!=8 || status!=Passage::clear)CHECK(false);
+            r.check->last=status;r.check->checked=now;r.check->clear=true;us+=cost;
+        },clock);
+        ++ticks;now+=16;
+    };
+    while(sweep.counts.initial<1457 && ticks<1457)step(8);
+    CHECK(ticks==292 && sweep.counts.initial==1457 && sweep.counts.extra==1165);
+    CHECK(sweep.counts.peakUs==40 && rays==1457*8);
+    const auto primed=reads;
+    for(unsigned i=0;i<10;++i)step(8);
+    CHECK(reads==primed && rays==1457*8); // no repeated warm scan or clock calls
+    std::printf("first window sweep: %zu steps, %zu full eight-ray checks, %zu extra within budget\n",
+                ticks-10,rays/8,sweep.counts.extra);
+    layout.probes[1421].check=std::make_shared<Probe>();++scene->geometryRevision;
+    step(8);CHECK(layout.probes[1421].check->last==Passage::clear);
+    // Idle-clock and slow-clock extremes: no fixed candidate cutoff, no
+    // loss of normal near-eye priority or distant sweep progress.
+    fill(4097);sweep={};step(0);
+    CHECK(sweep.counts.initial==4097 && sweep.counts.extra==4096);
+    fill(256);sweep={};
+    const float eye[]={666,0,0},split[]={743,0,0};
+    step(90,eye,split);step(90,eye,split);
+    CHECK(layout.probes[0].check->last==Passage::clear && layout.probes[166].check->last==Passage::clear);
+    for(unsigned i=0;i<512;++i){now+=500;step(90,eye,split);}
+    CHECK(sweep.counts.extra==0 && sweep.counts.peakUs==90 && sweep.counts.initial==256);
+    for(const auto& r:layout.probes)if(!r.check->checked)CHECK(false);
+    const auto slowReads=reads;
+    for(unsigned i=0;i<16;++i){now+=500;step(90,eye,split);}
+    CHECK(reads==slowReads);
+    fill(256);sweep={};step(18,eye,split);
+    CHECK(layout.probes[0].check->checked && layout.probes[166].check->checked &&
+          sweep.counts.regular==1 && sweep.counts.extra==2 && sweep.counts.peakUs==54);
+    // The deadline may expire in the lookup itself, immediately before
+    // the extra ray. The exact same pending entry must be attempted next.
+    fill(2);sweep={};unsigned calls=0;
+    sweep.Step(layout,nullptr,nullptr,{},now,[&](const Ref& r) {
+        r.check->last=Passage::clear;r.check->checked=now;
+    },[&]{return std::chrono::microseconds(++calls<4 ? 0:40);});
+    CHECK(layout.probes[0].check->checked && !layout.probes[1].check->checked);
+    step(90);CHECK(layout.probes[1].check->last==Passage::clear);
+}
 void State() {
     auto src=std::make_shared<geo::Shapes>();
     auto& wall=src->physical[L"shell"];wall=Wall();
@@ -521,7 +587,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();InclinedDecks();NotificationBursts();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
+    Geometry();InclinedDecks();NotificationBursts();FullFacade();Opposed();Collision();ProbeSelection();Sweep();BudgetedSweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
