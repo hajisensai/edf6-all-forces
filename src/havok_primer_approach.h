@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 namespace crew::perfprobe::primerwatch {
 // Only the first body of a watched, already dead V506 is eligible for
@@ -25,13 +26,42 @@ struct RootIndex {
 struct Sweep {
     unsigned iterations=0,peer=0;
     bool called=false,checked=false,partial=false,exhausted=false;
-    unsigned phase=2;
+    unsigned phase=0;  // meaningful only if called
     std::uint64_t Pack() const noexcept {
         return (std::uint64_t{peer}<<32)|(iterations&65535u)|(called<<16)|(checked<<17)|(partial<<18)|(exhausted<<19)|((phase&3u)<<20);
     }
     static Sweep Unpack(std::uint64_t bits) noexcept {
         return {unsigned(bits&65535u),unsigned(bits>>32),bool(bits&65536),bool(bits&131072),
                 bool(bits&262144),bool(bits&524288),unsigned((bits>>20)&3)};
+    }
+};
+// ReadMotion already holds the original solver result before 0xEC1759
+// substitutes this step's integrated velocity. Transfer only those six
+// scalars and the status to the post-graph game-thread observer.
+struct Capture {
+    Sweep status{};
+    float linear[3]{},angular[3]{};
+};
+struct Inbox {
+    std::atomic<std::uint64_t> status{0};
+    std::atomic<unsigned> words[6]{};
+    void Reset() noexcept {status.store(0,std::memory_order_relaxed);}
+    void Publish(const Sweep& sweep,const float* v,const float* w) noexcept {
+        for(unsigned i=0;i<6;++i) {
+            unsigned raw;
+            std::memcpy(&raw,i<3 ? v+i : w+i-3,sizeof raw);
+            words[i].store(raw,std::memory_order_relaxed);
+        }
+        status.store(sweep.Pack(),std::memory_order_release);
+    }
+    Capture Take() noexcept {
+        Capture r{};
+        r.status=Sweep::Unpack(status.exchange(0,std::memory_order_acquire));
+        if(r.status.called)for(unsigned i=0;i<6;++i) {
+            const auto raw=words[i].load(std::memory_order_relaxed);
+            std::memcpy(i<3 ? r.linear+i : r.angular+i-3,&raw,sizeof raw);
+        }
+        return r;
     }
 };
 struct Approach {

@@ -54,6 +54,9 @@ class Motion:
     w: tuple
     step_v: tuple
     step_w: tuple
+    cast_phase: int | None = None
+    cast_v: tuple | None = None
+    cast_w: tuple | None = None
 
     @classmethod
     def read(cls, row):
@@ -67,9 +70,13 @@ class Motion:
             step = step[1], step[2], step[0]
         elif row['step_order'] != 'xyz':
             raise ValueError('unsupported integrated velocity layout')
+        supplied = {'cast_phase', 'cast_v', 'cast_w'}.intersection(row)
+        if supplied and (len(supplied) != 3 or row['cast_phase'] not in ('0', '1', '2')):
+            raise ValueError('partial or unknown incoming motion')
         return cls(int(row['id'], 16), int(row['root'], 16), int(row['motion']), int(row['flags'], 16),
                    dt, vector(row['com']), q, inverse(row['inverse']), vector(row['v']), vector(row['w']),
-                   step, vector(row['step_w']))
+                   step, vector(row['step_w']), int(row['cast_phase']) if supplied else None,
+                   vector(row['cast_v']) if supplied else None, vector(row['cast_w']) if supplied else None)
 
     def point_velocity(self, point):
         offset = cross(rotate(self.q, self.w), difference(point, self.com))
@@ -91,12 +98,44 @@ def point_measurements(row, body, peer):
         raise ValueError('non-unit event normal')
     v = body.point_velocity(point)
     target = peer.point_velocity(point) if peer else (0., 0., 0.)
-    return dict(point_speed_normal=dot(difference(v, target), normal),
+    relative = difference(v, target)
+    normal_speed = dot(relative, normal) / math.hypot(*normal)
+    tangent = math.sqrt(max(0., dot(relative, relative) - normal_speed**2))
+    # Positive for approach, from the tangent plane. This uses the
+    # post-step velocity at the event location, not the unknown TOI.
+    incidence = math.degrees(math.atan2(-normal_speed, tangent)) if math.hypot(*relative) > 1e-9 else None
+    return dict(point_speed_normal=normal_speed, point_speed_tangent=tangent,
+                end_angle_from_tangent_deg=incidence,
                 com_speed_normal=dot(difference(body.v, target), normal),
                 step_com_speed_normal=dot(difference(body.step_v, target), normal),
                 end_speed=math.hypot(*body.v), step_speed=math.hypot(*body.step_v),
                 end_spin=math.hypot(*body.w), step_spin=math.hypot(*body.step_w),
                 peer_point_speed=math.hypot(*target))
+
+
+def cast_energy(body, prior=None):
+    """Bracket one root between ReadMotion and the completed graph.
+
+    The earlier graph can include native forces, joints and contact
+    solving. This observation alone cannot assign work to any of them.
+    Inputs use the same inverse masses as the measured terminal state.
+    """
+    if body.cast_phase is None:
+        return None
+    if body.root != body.id or body.flags & 7 != 2 or min(body.inv) <= 0:
+        raise ValueError('incoming motion is not a single dynamic body')
+
+    def energy(v, w):
+        return .5*(dot(v, v)/body.inv[3] + sum(x*x/inv for x, inv in zip(w, body.inv[:3])))
+
+    start, end = energy(body.cast_v, body.cast_w), energy(body.v, body.w)
+    result = dict(phase=body.cast_phase, before_sweep_j=start, graph_end_j=end,
+                  sweep_to_graph_end_j=end-start, incoming_speed_m_s=math.hypot(*body.cast_v),
+                  incoming_spin_rad_s=math.hypot(*body.cast_w))
+    if (prior and prior.id == body.id and prior.root == body.root and prior.motion == body.motion
+            and prior.inv == body.inv and prior.dt == body.dt and prior.flags & 7 == 2):
+        result['previous_end_to_sweep_j'] = start-energy(prior.v, prior.w)
+    return result
 
 
 def totals(states):

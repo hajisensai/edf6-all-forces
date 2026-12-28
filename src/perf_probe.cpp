@@ -588,7 +588,7 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
             const auto& c=currentPass.contacts;
             const primerwatch::Sweep s{currentPass.iterations,c.peer,true,inspect,c.partial,currentPass.exhausted,
                                        primerwatchdata::approach::stage.load(std::memory_order_relaxed)};
-            primerwatchdata::approach::sweeps[root].store(s.Pack(),std::memory_order_release);
+            primerwatchdata::approach::sweeps[root].Publish(s,sample.linear,sample.angular);
         }
     }
     ++stats->calls;

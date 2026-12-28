@@ -43,7 +43,7 @@ float Relative(const unsigned char* parent,const unsigned char* child,float* out
 // (0xDF6A50) instead uses the final +60/+70 values. Sample both; do
 // not substitute either set of values in the solver.
 void Kinematics(const unsigned char* world,const Track& track,unsigned part,
-                const unsigned char* body,bool peer) noexcept {
+                const unsigned char* body,bool peer,const Capture* capture=nullptr) noexcept {
     __try {
         const auto index=At<unsigned>(body,0x80);
         const auto* motions=At<const unsigned char*>(world,0x178);
@@ -55,15 +55,22 @@ void Kinematics(const unsigned char* world,const Track& track,unsigned part,
         std::memcpy(q,motion,sizeof q);std::memcpy(center,motion+0x10,sizeof center);
         std::memcpy(integrated,motion+0x28,sizeof integrated);std::memcpy(inv,motion+0x40,sizeof inv);
         std::memcpy(v,motion+0x60,sizeof v);std::memcpy(point,body+0x30,sizeof point);
+        char before[160]{};
+        if(capture && capture->status.called) {
+            const auto* a=capture->linear;
+            const auto* b=capture->angular;
+            std::snprintf(before,sizeof before," cast_phase=%u cast_v=%.9g,%.9g,%.9g cast_w=%.9g,%.9g,%.9g",
+                          capture->status.phase,a[0],a[1],a[2],b[0],b[1],b[2]);
+        }
         Log("PERF PRIMERKIN owner=%08X mark=%.0f first_body=%X age=%u part=%u side=%s id=%X motion=%u "
             "root=%X flags=%X dt=%.9g origin=%.9g,%.9g,%.9g com=%.17g,%.17g,%.17g q=%.9g,%.9g,%.9g,%.9g "
             "inverse=%04X,%04X,%04X,%04X v=%.9g,%.9g,%.9g w=%.9g,%.9g,%.9g "
-            "step_v=%.9g,%.9g,%.9g step_w=%.9g,%.9g,%.9g step_order=xyz",
+            "step_v=%.9g,%.9g,%.9g step_w=%.9g,%.9g,%.9g step_order=xyz%s",
             track.owner,track.mark,track.ids[0],track.age,part,peer ? "peer" : "self",At<unsigned>(body,0x50),index,
             At<unsigned>(motion,0x48),At<unsigned>(body,0x54),At<float>(world,0x560),point[0],point[1],point[2],
             center[0],center[1],center[2],q[0],q[1],q[2],q[3],unsigned(inv[0]),unsigned(inv[1]),unsigned(inv[2]),
             unsigned(inv[3]),v[0],v[1],v[2],v[4],v[5],v[6],integrated[4],integrated[5],integrated[3],
-            integrated[0],integrated[1],integrated[2]);
+            integrated[0],integrated[1],integrated[2],before);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 // Contact IDs and keys are captured in the native worker's event.
@@ -128,7 +135,7 @@ void ReportLeadIn(const Track& track) noexcept {
             h.peer,h.leastPeer);
     }
 }
-bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={},Sweep sweep={}) noexcept {
+bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={},Capture capture={}) noexcept {
     const auto* root=Body(world,track.ids[0]);
     // A killed vehicle can be reported in the same tick as its proxies
     // switch to dynamic. Allow late registration, never follow a new ID.
@@ -149,8 +156,10 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={},Sweep sweep
     const float tailGap=tail ? HingeGap(local[7],.4356f,1.6471372f,-7.150039f) : -1.f;
     unsigned events=0;
     const auto& pass=cuts.root;
-    if(pass.exhausted)approach::Report(track,pass.contacts.peer);
-    if(track.age)approach::Snapshot(world,root,track.trail,sweep);
+    // The first moving counterpart may follow an earlier terrain hit.
+    // Keep its endpoint even when no ordinary checkpoint was due.
+    const bool approachReported=pass.exhausted && approach::Report(track,pass.contacts.peer);
+    if(track.age)approach::Snapshot(world,root,track.trail,capture.status);
     const bool report=track.Observe(speed,spin,events,pass.exhausted,hubGap>.05f || tailGap>.05f,
                                     (cuts.mask&0xFEu)!=0,hubGap>1.5f || tailGap>1.5f);
     if(events&(32u|64u))ReportLeadIn(track);
@@ -160,14 +169,14 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={},Sweep sweep
     h.hub=hubGap;h.tail=tailGap;h.speed2=speed;h.spin2=spin;
     std::memcpy(h.com,motion+0x10,sizeof h.com);
     h.valid=true;
-    if(!report)return true;
+    if(!report && !approachReported)return true;
     float center[3],bladeGap=-1.f,wheelGap=-1.f,travel=0.f;
     std::memcpy(center,root+0x30,sizeof center);
     const bool showFilters=!track.age || events || track.age==900 || track.age==kLastStep;
     // At most four full snapshots per tracked death. Otherwise only
     // the existing PRIMERPEER endpoints, in the existing part walk.
     const bool jointSample=cuts.mask && (events&(2u|4u|32u|64u));
-    if(jointSample || pass.contacts.peer)Kinematics(world,track,0,root,false);
+    if(jointSample || pass.contacts.peer)Kinematics(world,track,0,root,false,&capture);
     unsigned live=1,filters[kBodies]{};
     if(showFilters)filters[0]=At<unsigned>(root,0x8C);
     for(unsigned i=1;i<kBodies;++i) {
@@ -229,7 +238,7 @@ void Step(void* context) noexcept {
         approach::SampleTargets(world);
         for(unsigned i=count;i-->0;) {
             ++tracked[i].age;
-            const auto sweep=Sweep::Unpack(approach::sweeps[i].exchange(0,std::memory_order_acquire));
+            const auto sweep=approach::sweeps[i].Take();
             if(!Observe(world,tracked[i],slots[i].Take(tracked[i].ids),sweep)) {
                 approach::Disarm(i);
                 if(i!=--count) {

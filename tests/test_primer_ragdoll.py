@@ -97,6 +97,50 @@ class Portable(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inconsistent'):
             review.surfaces({}, dict(surface=first['surface'], swap_surface=small['swap_surface']))
 
+    def test_precontact_history_requires_same_step_and_complete_ids(self):
+        from primer_approach import groups, measure
+        from primer_approach import enabled, excess
+        base = dict(owner='BEEF', first_body='3000042', peer='100007F', age='3', ago='1', step='77',
+                    quality='13', material='2', known='1', phase='0', checked='1', called='1', passes='2',
+                    partial='0', exhausted='0', contact='100007F', prior='1', axes='1,0,0/0,1,0/0,0,1',
+                    v='1,0,0', w='0,0,0', previous='0,0,0,1,1,1')
+        one = dict(base, id='3000042', side='self', filter='18026', layers='80', motion='1', flags='600CA',
+                   xyz='0,0,0', box='0,0,0,2,2,2')
+        two = dict(base, id='100007F', side='peer', filter='28027', layers='40', motion='2', flags='2000E',
+                   xyz='1,1,1', box='1,1,1,4,4,4', called='0', checked='0', passes='0', contact='0')
+        hit = dict(base, part='0', vt='17C6900', body='3000042')
+        lead, peers = groups([('APPROACH', one), ('APPROACH', two), ('PEER', hit)])
+        key, = lead
+        result = measure(key, lead[key], peers[key], details=True)
+        self.assertEqual(result['missing'], [2])
+        self.assertEqual(result['paired'], 1)
+        self.assertEqual(result['contacts'], [1])
+        self.assertEqual(result['prior_intersected'], [1])
+        self.assertIsNone(result['preceding_overlap'])
+        self.assertEqual(excess([0., -3., 0., 1., 1., 2.], [0., 0., 0., 1., 1., 1.]), 3.)
+        self.assertEqual(result['steps'][0]['aabb_margin_m'], 1.)
+        self.assertEqual(result['steps'][0]['layer_enabled'], (True, True))
+        self.assertFalse(enabled(one, dict(two, layers='0')))
+        self.assertIsNone(enabled(one, dict(two, known='0')))
+        self.assertFalse(enabled(one, dict(two, filter='18447')))
+        for change in (dict(step='78'), dict(id='200007F'), dict(ago='0'), dict(side='self')):
+            with self.assertRaises(ValueError):
+                groups([('APPROACH', one), ('APPROACH', dict(two, **change))])
+
+    def test_convex_approach_depth_separates_outer_radius_from_solid(self):
+        try:
+            import numpy as np
+            import scipy.spatial  # noqa: F401
+        except ImportError:
+            self.skipTest('geometry replay requires NumPy and SciPy')
+        import itertools
+        from primer_approach import depth
+        square = np.array(list(itertools.product([0., 1.], repeat=3)))
+        self.assertAlmostEqual(depth(square, square+(.8, 0., 0.), .02), .22)
+        self.assertEqual(depth(square, square+(1.3, 0., 0.), .02), 0.)
+        self.assertAlmostEqual(depth(square, square+(1.03, 1.04, 0.), .06), .01)
+        self.assertAlmostEqual(depth(square[:2], square[:2]+(.1, 0., 0.), .2), .1)
+
     def test_mass_weighted_joint_momentum_and_contact_velocity(self):
         def record(i):
             return dict(id=f'{i:X}', root=f'{i:X}', motion=str(i), dt='0.016666667', flags='600CA',
@@ -107,6 +151,16 @@ class Portable(unittest.TestCase):
         del old['step_order']
         old['step_v'] = '0,0,1'
         self.assertEqual(momentum.Motion.read(old), states[0])
+        incoming = dict(record(1), cast_phase='0', cast_v='3,0,0', cast_w='0,0,4')
+        measurement = momentum.cast_energy(momentum.Motion.read(incoming), states[0])
+        self.assertEqual(measurement['before_sweep_j'], 17.)
+        self.assertEqual(measurement['graph_end_j'], 8.5)
+        self.assertEqual(measurement['sweep_to_graph_end_j'], -8.5)
+        self.assertEqual(measurement['previous_end_to_sweep_j'], 8.5)
+        self.assertIsNone(momentum.cast_energy(states[0]))
+        self.assertNotIn('previous_end_to_sweep_j', momentum.cast_energy(momentum.Motion.read(incoming), states[1]))
+        with self.assertRaisesRegex(ValueError, 'incoming'):
+            momentum.Motion.read(dict(record(1), cast_phase='0'))
         with self.assertRaisesRegex(ValueError, 'layout'):
             momentum.Motion.read({**record(1), 'step_order':'yxz'})
         measured = momentum.totals(states)
@@ -120,6 +174,11 @@ class Portable(unittest.TestCase):
         contact = dict(body='1', peer='2', event10='2,0,0', event20='0,1,0', flags='2000E')
         speeds = momentum.point_measurements(contact, states[0], states[1])
         self.assertEqual(speeds['point_speed_normal'], 3.)
+        self.assertEqual(speeds['point_speed_tangent'], 0.)
+        self.assertEqual(speeds['end_angle_from_tangent_deg'], -90.)
+        side = momentum.point_measurements(dict(contact, event20='1,0,0'), states[0], states[1])
+        self.assertEqual(side['point_speed_tangent'], 3.)
+        self.assertEqual(side['end_angle_from_tangent_deg'], 0.)
         self.assertEqual(speeds['step_com_speed_normal'], -1.)
         self.assertIsNone(momentum.point_measurements(contact, states[0], None))
         self.assertEqual(momentum.point_measurements({**contact, 'flags':'1'}, states[0], None)['point_speed_normal'], 5.)

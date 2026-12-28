@@ -209,6 +209,9 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
             if source:
                 observation['speeds'] = momentum.point_measurements(row, source, states.get(('peer', part)))
                 prior = track['states'].get(age-1, {}).get(('self', part))
+                if source.cast_phase is not None:
+                    _require(part == 0, 'unexpected incoming velocity on a helper')
+                    observation['root_energy'] = momentum.cast_energy(source, prior)
                 if prior and prior.id == source.id and prior.motion == source.motion:
                     travel = momentum.difference(source.com, prior.com)
                     step = [v*source.dt for v in source.step_v]

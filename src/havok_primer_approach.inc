@@ -10,13 +10,13 @@ Counterpart targets[64]{};
 std::uint64_t step=0;
 RootIndex roots{};
 std::atomic<unsigned> stage{2};
-std::atomic<std::uint64_t> sweeps[RootIndex::kCapacity]{};
+Inbox sweeps[RootIndex::kCapacity]{};
 static_assert(std::size(slots)==RootIndex::kCapacity);
 
 void Arm(unsigned index) noexcept {
     const auto& t=tracked[index];
     slots[index].Set(t.ids);
-    sweeps[index].store(0,std::memory_order_relaxed);
+    sweeps[index].Reset();
     roots.Add(t.ids[0],index);
 }
 void Disarm(unsigned index) noexcept {
@@ -123,14 +123,14 @@ void Row(const Track& track,unsigned peer,unsigned ago,const Approach& r,bool se
         p[0],p[1],p[2],p[4],p[5],p[6],p[8],p[9],p[10],v[0],v[1],v[2],w[0],w[1],w[2],
         b[4],b[5],b[3],b[0],b[1],b[2],int(r.prior),a[4],a[5],a[3],a[0],a[1],a[2]);
 }
-void Report(Track& track,unsigned peer) noexcept {
-    if(!peer || track.trail.reported || castcontact::PeerPart(track.ids,kBodies,peer)!=-1)return;
+bool Report(Track& track,unsigned peer) noexcept {
+    if(!peer || track.trail.reported || castcontact::PeerPart(track.ids,kBodies,peer)!=-1)return false;
     const Trail* other=nullptr;
     for(const auto& v:targets)if(v.id==peer){other=&v.poses;break;}
     if(!other)for(unsigned i=0;i<count;++i)if(tracked[i].ids[0]==peer){other=&tracked[i].trail;break;}
     // A terrain or incidental prop contact must never consume the
     // one full history reserved for a matched moving counterpart.
-    if(!other)return;
+    if(!other)return false;
     track.trail.reported=true;
     for(unsigned ago=Trail::kLead;ago;--ago) {
         if(ago>track.age || ago>step)continue;
@@ -139,5 +139,6 @@ void Report(Track& track,unsigned peer) noexcept {
             if(const auto* p=other->Find(peer,step-ago))Row(track,peer,ago,*p,false);
         }
     }
+    return true;
 }
 } // namespace approach

@@ -209,6 +209,15 @@ void PrimerApproach() {
     const auto read=Sweep::Unpack(resumed.Pack());
     Expect(read.called && read.checked && read.partial && !read.exhausted && read.phase==1 &&
            read.iterations==65535 && read.peer==b && !Sweep::Unpack(0).called,"completed multi-pass status");
+    Inbox inbox;
+    constexpr float v[]={-1.f,2.f,3.f},w[]={-1.e-7f,4.3f,-21.f};
+    inbox.Publish(resumed,v,w);
+    const auto snapshot=inbox.Take();
+    Expect(snapshot.status.peer==b && !std::memcmp(v,snapshot.linear,sizeof v) && !std::memcmp(w,snapshot.angular,sizeof w)
+           && !inbox.Take().status.called,"solver velocities cross the graph exactly once");
+    inbox.Publish(ordinary,v,w);
+    inbox.Reset();
+    Expect(!inbox.Take().status.called,"reset must not resurrect a previous body's observation");
     Trail trail;
     Approach row;
     row.id=a;
