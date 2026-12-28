@@ -1222,9 +1222,8 @@ add_executable(native_present_test EXCLUDE_FROM_ALL tests/native_present_test.cp
 target_include_directories(native_present_test PRIVATE src)
 target_link_libraries(native_present_test PRIVATE d3d11 dxgi user32)
 target_compile_options(native_present_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(offline_checks native_present_test)
 add_test(NAME hud_msaa_pair COMMAND native_present_test --hud-warp)
-# Hardware and a real DXGI queue are required, run explicitly on the rendering host.
+# The default mode of native_present_test uses hardware. Only --hud-warp runs in CTest.
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_mt COMMAND havok_mt_test)
@@ -1984,6 +1983,7 @@ add_custom_target(offline_checks DEPENDS ${EDF6_OFFLINE_CHECKS} hud_view jet_obs
 add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_test npc_backpack_native_check)
 add_dependencies(offline_checks apc_troops_owner_test)
 add_dependencies(offline_checks objref_test)
+add_dependencies(offline_checks native_present_test)
 add_dependencies(offline_checks worker_pool_test)
 add_dependencies(offline_checks keybind_test)
 add_dependencies(offline_checks vehicle_weapons_test vehicle_weapons_scene_test)
