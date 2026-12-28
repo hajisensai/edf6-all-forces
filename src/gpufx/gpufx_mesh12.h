@@ -2,6 +2,7 @@
 // The game still selects the LOD, material, pose and exact draw order.
 // No shader bytecode, meshes or game-owned CPU pointers are embedded.
 #pragma once
+#include "gpufx_retire12.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -138,6 +139,7 @@ public:
     // Render-thread only. A false result leaves the in-flight resources
     // owned by their original queue. No CPU fence wait is introduced.
     bool Retire() noexcept;
+    static void Collect(ID3D11DeviceContext* context) noexcept;
     void RetireColour(bool release=false) noexcept;
     bool Capture(UINT count,Stats& stats,unsigned origin=0) noexcept;
     // A successful proof Capture was drawn once by D3D11 on the real
@@ -147,6 +149,8 @@ public:
 private:
     bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour) noexcept;
     struct Impl;
-    std::unique_ptr<Impl> state_;
+    // Z, two independent colour groups and an isolated replacement,
+    // plus one bounded generation awaiting its host return fence.
+    retire12::ThreadOwner<Impl,8> state_;
 };
 } // namespace crew::mesh12

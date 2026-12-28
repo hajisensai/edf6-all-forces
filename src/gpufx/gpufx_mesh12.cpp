@@ -495,11 +495,13 @@ struct Renderer::Impl {
     std::array<Slot,4> slots{};
     UINT64 serial=0;
     bool proof=false,active=false,broken=false;
-    ~Impl() noexcept {
-        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(device->GetDeviceRemovedReason()) &&
-           SUCCEEDED(host->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
-        }
+    ID3D11DeviceContext* owner=nullptr;
+    retire12::ReturnFence retirement;
+    bool retiring=false;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        if(!current || current!=owner || active)return false;
+        retiring=true;
+        return retirement.Poll(current,owner,dc.Get(),ready.Get(),ready11.Get(),done.Get(),serial);
     }
     bool Fence(ComPtr<ID3D12Fence>& fence,ComPtr<ID3D11Fence>& alias,Stats& s) noexcept {
         HANDLE handle=nullptr;
@@ -702,6 +704,7 @@ struct Renderer::Impl {
 #include "gpufx_mesh12_clip.inc"
 #include "gpufx_mesh12_paint.inc"
     bool Capture(UINT count,Stats& s,unsigned origin) noexcept {
+        retirement.touched=true;
         BatchDraw d{};d.count=count;d.origin=origin;
         if(!count || count%3)return Fail(s,"index count");
         dc->VSGetShader(&d.vs,nullptr,nullptr);dc->PSGetShader(&d.ps,nullptr,nullptr);
@@ -1232,11 +1235,13 @@ struct Renderer::Impl {
         // complete its handoff. Before it, cancellation is replayable.
         if(!geometry12::Current()){s.interrupted=true;return false;}
         queue->ExecuteCommandLists(1,lists);
+        retirement.unconfirmed=true;
         // The GPU owns an independent DSV. A qualified colour run,
         // however, has already taken ownership of all live MRT writes.
         s.executed=true;
         MESH12_CHECK(queue->Signal(done.Get(),next),"consumer signal");
         serial=slot.done=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             // Complete a submitted write before releasing the host
@@ -1278,19 +1283,20 @@ bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT spli
     return true;
 }
 bool Renderer::ColourQualified() const noexcept {
-    return state_ && state_->painting && !state_->invalidated && !state_->broken && !state_->approval.empty();
+    return state_ && state_->painting && !state_->retiring && !state_->invalidated &&
+           !state_->broken && !state_->approval.empty();
+}
+void Renderer::Collect(ID3D11DeviceContext* context) noexcept {
+    decltype(state_)::Collect(context);
 }
 bool Renderer::Retire() noexcept {
-    if(!state_)return true;
-    if(state_->active || state_->done->GetCompletedValue()<state_->serial)return false;
-    state_.reset();
-    return true;
+    return !state_ || state_.Retire(state_->owner);
 }
 void Renderer::RetireColour(bool release) noexcept {
     if(!state_ || !state_->painting || state_->active)return;
+    if(release || state_->retiring){Retire();return;}
     const auto completed=state_->done->GetCompletedValue();
-    if(release && completed>=state_->serial){state_.reset();return;}
-    if(!state_->approval.empty() && !release)return;
+    if(!state_->approval.empty())return;
     for(auto& slot:state_->slots)if(slot.done<=completed) {
         slot.rows=0;
         for(auto& output:slot.rt.resources)output.Reset();
@@ -1301,14 +1307,17 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
-    if(state_ && (dc!=state_->dc.Get() || allowClip!=state_->allowClip || colour!=state_->painting))state_.reset();
-    if(!state_) {
-        state_.reset(new(std::nothrow) Impl);
-        if(!state_)return Fail(s,"renderer",E_OUTOFMEMORY);
-        state_->allowClip=allowClip;state_->painting=colour;
-        if(!state_->Init(dc,s)){state_.reset();return false;}
+    if(state_ && dc!=state_->owner)state_.Defer();
+    if(state_ && (state_->retiring || allowClip!=state_->allowClip || colour!=state_->painting)) {
+        if(!Retire())return Fail(s,"renderer retirement pending",DXGI_ERROR_WAS_STILL_DRAWING);
     }
-    auto& r=*state_;
+    if(!state_) {
+        if(!state_.Acquire(dc))return Fail(s,"renderer retirement capacity",DXGI_ERROR_WAS_STILL_DRAWING);
+        state_->owner=dc;
+        state_->allowClip=allowClip;state_->painting=colour;
+        if(!state_->Init(dc,s)){Retire();return false;}
+    }
+    auto& r=*state_.Get();
     if(r.broken)return Fail(s,"disabled after device error",DXGI_ERROR_DEVICE_REMOVED);
     const auto completed=r.done->GetCompletedValue();
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
@@ -1338,7 +1347,7 @@ bool Renderer::Capture(UINT count,Stats& s,unsigned origin) noexcept {
 }
 void Renderer::End(Stats& s,bool cancel) noexcept {
     if(!state_ || !state_->active)return;
-    auto& r=*state_;
+    auto& r=*state_.Get();
     if(!r.draws.empty()) {
         if(!cancel && !geometry12::Current()){s.interrupted=true;cancel=true;}
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;

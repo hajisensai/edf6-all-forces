@@ -668,6 +668,7 @@ bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool rel
     proof=!release && probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
     if(!release && !proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return false;
     if(!proof && !mainDepth && !shadowDepth)return false;
+    if(!retire12::Listen(&Renderer::Collect))return false;
     geometry12::session.RequireOffline();
     // The existing palette uploader at 0x1104131, rigid upload at
     // 0x1103F78, first-person/thermal and timing chain at 0x1103FD1,

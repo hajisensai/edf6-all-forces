@@ -4,6 +4,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 
 namespace crew::mesh12::opaque {
 enum class Role { actor,append,barrier };
@@ -87,6 +89,12 @@ struct Choice {
         for(unsigned i=0;i<count;++i)if(rows[i].actor==model)return true;
         return false;
     }
+    bool Overlaps(const Choice* other) const noexcept {
+        if(!other || !other->count)return false;
+        for(unsigned i=0;i<count;++i)
+            if((!i || !rows[i].ordinal) && other->Contains(rows[i].actor))return true;
+        return false;
+    }
     bool NextModel(unsigned taken) const noexcept {
         return taken && taken<count && rows[taken].ordinal==0;
     }
@@ -139,6 +147,106 @@ struct Exclusion {
                c.rows[0].Matches(first.level,first.ordinal,first.indices,first.actor);
     }
 };
+
+// A crowded camera often inserts or removes a model at either end of a
+// run. Record consecutive adjacency observations instead of retrying
+// the largest volatile list. Hashes only rank trials. Publication still
+// needs exact row identities, live bindings and a covered private proof.
+struct Neighbours {
+    struct Entry {
+        const void* left=nullptr;
+        const void* right=nullptr;
+        std::uint64_t signature=0;
+        unsigned frame=0,streak=0;
+    };
+    struct Token {std::uint64_t material=0;unsigned program=0;};
+    struct Candidate {
+        Choice group;
+        unsigned streak=0;
+        void Clear() noexcept {group.Clear();streak=0;}
+        bool Better(const Candidate& b) const noexcept {
+            const unsigned left=streak>8 ? 8 : streak,right=b.streak>8 ? 8 : b.streak;
+            return left>right || (left==right && group.Better(b.group));
+        }
+        void Save(const Candidate& b) noexcept {group.Save(b.group);streak=b.streak;}
+    };
+    static constexpr unsigned capacity=512;
+    Entry table[capacity]{};
+    Token tokens[Choice::capacity]{};
+    Candidate best,alternate,scratch;
+    unsigned frame=1,pairs=0,stable=0;
+    static std::uint64_t Mix(std::uint64_t h,std::uint64_t value) noexcept {
+        return (h^value)*1099511628211ull;
+    }
+    unsigned Seen(const void* a,const void* b,std::uint64_t signature) noexcept {
+        ++pairs;
+        const auto key=Mix(reinterpret_cast<std::uintptr_t>(a)>>4,reinterpret_cast<std::uintptr_t>(b)>>4);
+        const auto bucket=unsigned((key*0x9e3779b97f4a7c15ull)>>55);
+        Entry* free=nullptr;
+        for(unsigned i=0;i<8;++i) {
+            auto& e=table[(bucket+i)%capacity];
+            if(e.left==a && e.right==b) {
+                if(e.frame==frame)return 0;
+                e.streak=e.frame+1==frame && e.signature==signature ? e.streak+1 : 1;
+                e.frame=frame;e.signature=signature;
+                return e.streak;
+            }
+            if(!free && (!e.left || e.frame+1<frame))free=&e;
+        }
+        if(free)*free={a,b,signature,frame,1};
+        return 1;
+    }
+    template<class Excluded>
+    void Offer(const Choice& run,unsigned start,unsigned end,unsigned streak,Excluded& excluded) noexcept {
+        auto& part=scratch.group;
+        part.Clear();part.program=tokens[start].program;
+        for(unsigned i=start;i<end;++i) {
+            const auto& row=run.rows[i];
+            part.rows[part.count++]=row;
+            part.models+=i==start || !row.ordinal;
+            part.indices+=row.indices;
+            part.signature=Mix(part.signature,tokens[i].material);
+        }
+        if(part.models<2 || excluded(part))return;
+        scratch.streak=streak;
+        if(scratch.Better(best)) {
+            if(!part.Overlaps(&best.group))alternate.Save(best);
+            best.Save(scratch);
+        } else if(scratch.Better(alternate) && !part.Overlaps(&best.group))alternate.Save(scratch);
+    }
+    template<class Excluded>
+    void Track(const Choice& run,unsigned minimum,Excluded excluded) noexcept {
+        if(run.models<2)return;
+        unsigned first=0,previous=0,age=0;
+        std::uint64_t prior=0;
+        for(unsigned at=0;at<run.count;) {
+            const auto& head=run.rows[at];
+            auto token=Mix(Choice::basis,reinterpret_cast<std::uintptr_t>(head.level));
+            unsigned to=at;
+            do {
+                const auto& row=run.rows[to];
+                token=Mix(Mix(token,row.ordinal),row.indices);
+                token=Mix(Mix(token,tokens[to].program),tokens[to].material);
+                ++to;
+            }while(to<run.count && run.rows[to].ordinal);
+            if(at) {
+                const auto observed=Seen(run.rows[previous].actor,head.actor,Mix(prior,token));
+                if(observed<minimum) {
+                    if(age)Offer(run,first,at,age,excluded);
+                    age=0;first=at;
+                } else {
+                    ++stable;
+                    if(!age || observed<age)age=observed;
+                }
+            }
+            previous=at;at=to;prior=token;
+        }
+        if(age)Offer(run,first,run.count,age,excluded);
+    }
+    void Next() noexcept {
+        ++frame;pairs=stable=0;best.Clear();alternate.Clear();
+    }
+};
 struct Plan {
     Choice selected,last,best,run,isolated;
     struct Census {
@@ -150,6 +258,8 @@ struct Plan {
         }
     } census;
     bool requireMultiple=false;
+    std::unique_ptr<Neighbours> neighbours;
+    unsigned selectedStreak=0,minimum=4;
     unsigned missing=0;
     static constexpr unsigned exclusionSlots=8,exclusionViews=120;
     Exclusion exclusions[exclusionSlots]{};
@@ -160,6 +270,7 @@ struct Plan {
     }
     void Clear() noexcept {
         ResetChoices();
+        neighbours.reset();selectedStreak=0;minimum=4;
         census={};
         for(auto& item:exclusions)item={};
         nextExclusion=delay=backoff=0;excludedThisView=false;
@@ -193,7 +304,10 @@ struct Plan {
         }
         if(!requireMultiple || run.models>=2) {
             if(Excluded(run))++census.excluded;
-            else if(run.Better(best))best.Save(run);
+            else {
+                if(neighbours)neighbours->Track(run,minimum,[this](const Choice& item){return Excluded(item);});
+                if(run.Better(best))best.Save(run);
+            }
         }
         run.Clear();
     }
@@ -207,11 +321,13 @@ struct Plan {
         if(!ordinal && run.Contains(actor)){++census.duplicates;Boundary();}
         if(!run.count)run.program=program;
         if(!run.count || !ordinal)++run.models;
+        if(requireMultiple && !neighbours)neighbours.reset(new(std::nothrow) Neighbours{});
+        if(neighbours)neighbours->tokens[run.count]={signature,program};
         run.rows[run.count++]={level,ordinal,n,actor};
-        run.indices+=n;run.signature=signature;
+        run.indices+=n;run.signature=Neighbours::Mix(run.signature,signature);
         if(run.count==Choice::capacity)Boundary();
     }
-    Change Observe(bool visible,bool found) noexcept {
+    Change Observe(bool visible,bool found,const Choice* reserved=nullptr) noexcept {
         Boundary();
         auto result=Change::none;
         // Observe describes the just-completed view. Do not spend one
@@ -219,9 +335,15 @@ struct Plan {
         if(visible && !excludedThisView) {
             for(auto& item:exclusions)if(item.left)--item.left;
             if(!selected.count) {
+                const bool crowded=requireMultiple && (census.multiple>=3 || minimum>4);
                 if(delay)--delay;
-                else if(best.Same(last)) {
-                    selected.Save(best);missing=0;result=Change::selected;
+                else if(crowded && neighbours) {
+                    const auto& winner=neighbours->best.group.Overlaps(reserved) ? neighbours->alternate : neighbours->best;
+                    if(winner.group.count && !winner.group.Overlaps(reserved)) {
+                        selected.Save(winner.group);selectedStreak=winner.streak;missing=0;result=Change::selected;
+                    }
+                } else if(!crowded && best.Same(last) && !best.Overlaps(reserved)) {
+                    selected.Save(best);selectedStreak=2;missing=0;result=Change::selected;
                 }
                 last.Save(best);
             } else if(found)missing=0;
@@ -231,6 +353,7 @@ struct Plan {
                 Clear();result=Change::departed;
             }
         }
+        if(neighbours && visible)neighbours->Next();
         best.Clear();isolated.Clear();excludedThisView=false;census={};
         return result;
     }

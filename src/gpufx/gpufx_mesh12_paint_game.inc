@@ -3,6 +3,13 @@
 // Discovery and qualification always leave the live DX11 draws in place.
 enum class Mode { off,proof,native };
 Mode colourMode=Mode::off;
+// Both independent runs observe the same original row before either can
+// own it. Read the live shader and resource identity at most once.
+struct ColourSample {
+    bool read=false,supported=false;
+    UINT program=0;
+    UINT64 signature=opaque::Choice::basis;
+};
 struct ColourControl {
     Renderer renderer;
     opaque::Plan plan;
@@ -78,7 +85,11 @@ struct ColourControl {
         if(!opaque::Restored(checking,captured,stats.draws,stats.replayed,stats.executed,stats.copiedDepth,
                              stats.failure!=nullptr)){Abort("incomplete rebinding replay");return;}
         retiring=true;waitForStream=!std::strcmp(change.rebind,"texture");
+        const bool churn=joinedColour && plan.selected.models>4 &&
+            (!std::strcmp(change.rebind,"model order changed") || !std::strcmp(change.rebind,"opaque boundary") ||
+             !std::strcmp(change.rebind,"draws"));
         used=true;found=false;plan.Clear();
+        if(churn)plan.minimum=6;
         if(checking) {
             // A short proof has no native ownership to revoke. Every
             // accepted row already ran on the live DX11 surfaces.
@@ -144,7 +155,7 @@ struct ColourControl {
         // successful proof has no authority over a new mission.
         stop=failed!=0;
     }
-    void BeginView() noexcept {
+    void BeginView(const opaque::Choice* reserved=nullptr) noexcept {
         if(active)Abort("unfinished model");
         order={};plan.requireMultiple=joinedColour;
         if(retiring) {
@@ -175,18 +186,21 @@ struct ColourControl {
                 if(lane && !profile.multiple && resolved==rebinds && !isolatedSlot)scanPause=32;
                 if(++scans<=12 || scans%300==0)
                     Log("MESHCOLOR12 scan view=%u groups=%u single=%u multiple=%u excluded=%u maxModels=%u "
-                        "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u lane=%u",
+                    "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u lane=%u "
+                    "pairs=%u stablePairs=%u minimum=%u",
                         scene.views,profile.groups,profile.single,profile.multiple,profile.excluded,profile.maxModels,
                         profile.maxDraws,profile.barriers,profile.unsupported,profile.unlinked,profile.empty,
-                        profile.duplicates,plan.best.models,plan.best.count,lane);
+                    profile.duplicates,plan.best.models,plan.best.count,lane,
+                    plan.neighbours ? plan.neighbours->pairs : 0u,plan.neighbours ? plan.neighbours->stable : 0u,plan.minimum);
             }
         }
-        const auto change=plan.Observe(!stop && visible,found);
+        const auto change=plan.Observe(!stop && visible,found,reserved);
         if(change==opaque::Change::selected) {
             isolatedSlot=false;
             const auto& selected=plan.selected;
-            Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u lane=%u",
-                scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,selected.models,lane);
+            Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u lane=%u stable=%u",
+                scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,
+                selected.models,lane,plan.selectedStreak);
         } else if(change==opaque::Change::departed && renderer.ColourQualified()) {
             retiring=!renderer.Retire();
             RetireBinding("departed");
@@ -331,7 +345,7 @@ struct ColourControl {
             if(resumed)Report();
         }
     }
-    bool Take(ID3D11DeviceContext* dc,UINT count,unsigned origin=0) noexcept {
+    bool Take(ID3D11DeviceContext* dc,UINT count,unsigned origin=0,ColourSample* shared=nullptr) noexcept {
         if(!scene.Fresh()){Boundary("session");return false;}
         ++draws;indices+=count;
         const auto draw=ordinal++;
@@ -344,10 +358,14 @@ struct ColourControl {
         if(stop || retiring || waitForStream || used || scanPause || !owner || (!active && !scene.Fresh()))return false;
         const auto& selected=plan.selected;
         if(!selected.count) {
-            UINT id=0;
-            auto signature=plan.run.signature;
-            if(!paint::Supported(dc,&id,&signature)){++plan.census.unsupported;plan.Boundary();return false;}
-            plan.Add(owner,draw,count,id,signature,actor);
+            ColourSample local;
+            auto& sample=shared ? *shared : local;
+            if(!sample.read) {
+                sample.supported=paint::Supported(dc,&sample.program,&sample.signature);
+                sample.read=true;
+            }
+            if(!sample.supported){++plan.census.unsupported;plan.Boundary();return false;}
+            plan.Add(owner,draw,count,sample.program,sample.signature,actor);
             return false;
         }
         if(!active) {
@@ -432,7 +450,7 @@ struct ColourPass : ColourControl {
             second.reset(new(std::nothrow) ColourControl);
             if(second){second->lane=1;second->viewProof=&proofTaken;second->primary=this;}
         }
-        if(second)second->BeginView();
+        if(second)second->BeginView(&plan.selected);
     }
     void Invalidate() noexcept {
         visit={};
@@ -450,16 +468,16 @@ struct ColourPass : ColourControl {
         delegated=second && model && !reserved && second->plan.selected.Contains(model);
         // End a pending prefix before another slot can touch this draw.
         ColourControl::Open(level,dc,delegated ? nullptr : model);
-        if(second) {
-            const bool discover=plan.selected.count || second->plan.selected.count;
-            second->Open(level,dc,reserved || !discover ? nullptr : model);
-        }
+        // Both lanes may need to rediscover after an ordering change.
+        // Do not starve the second until the first wins a new proof.
+        if(second)second->Open(level,dc,reserved ? nullptr : model);
         if(single)single->Open(level,dc,reserved || delegated ? nullptr : model);
     }
     bool Take(ID3D11DeviceContext* dc,UINT n,unsigned origin=0) noexcept {
-        if(ColourControl::Take(dc,n,origin))return true;
+        ColourSample sample;
+        if(ColourControl::Take(dc,n,origin,&sample))return true;
         if(delegated){++linkedDraws;linkedIndices+=n;}
-        const bool accepted=second && second->Take(dc,n,origin);
+        const bool accepted=second && second->Take(dc,n,origin,&sample);
         if(accepted && delegated)++plan.census.delegated;
         return accepted || (single && single->Take(dc,n,origin,proofTaken));
     }

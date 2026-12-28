@@ -16,7 +16,7 @@ struct BatchStats {
 // is either submitted once through DX12 or replayed before returning.
 class Batch final {
     struct Impl;
-    std::unique_ptr<Impl> state_;
+    retire12::ThreadOwner<Impl,4> state_;
 public:
     Batch() noexcept;
     ~Batch() noexcept;
@@ -30,6 +30,7 @@ public:
     bool Approved() const noexcept;
     bool Stopped() const noexcept;
     bool Retire() noexcept;
+    static void Collect(ID3D11DeviceContext* context) noexcept;
     const BatchStats& Report() const noexcept;
 };
 

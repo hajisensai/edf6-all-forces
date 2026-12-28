@@ -45,7 +45,9 @@ bool Pending() noexcept {return pending;}
 }
 namespace paint {
 unsigned program=42;
+unsigned observations=0;
 bool Supported(Device*,UINT* id,std::uint64_t* signature=nullptr) noexcept {
+    ++observations;
     if(signature)*signature=(*signature^program)*1099511628211ull;
     *id=program;
     return program!=0;
@@ -673,6 +675,58 @@ bool IsolatedMajority(unsigned fault=0) {
     pass.Report();pass.second->Report();trace=false;
     return true;
 }
+bool CrowdedView() {
+    // The longest sequence, its endpoints, and the order of unrelated
+    // callbacks change every view. Two shorter ordered intervals stay
+    // stable. Every reference row must still occur exactly once.
+    int moving[96]{};
+    ColourPass pass;
+    unsigned step=0;
+    const auto frame=[&] {
+        Next(pass);
+        auto* const varying=moving+12*(step++%8);
+        std::vector<unsigned> expected;
+        const auto actor=[&](const void* model,unsigned n) {
+            expected.push_back(n);Draw(pass,model,{n});
+        };
+        actor(varying,21);
+        Pair(pass);
+        expected.insert(expected.end(),{3,6,9,12});
+        actor(varying+1,24);pass.Boundary("terrain");
+        for(unsigned i=2;i<10;++i)actor(varying+i,i*3);
+        pass.Boundary("terrain");
+        actor(&c,15);actor(&q,18);pass.Boundary("terrain");
+        actor(varying+10,45);actor(varying+11,48);
+        return output==expected && !pass.stop && (!pass.second || !pass.second->stop);
+    };
+    for(unsigned i=0;i<16;++i)CHECK(frame());
+    CHECK(pass.second && pass.batches && pass.second->batches && !pass.failed && !pass.second->failed);
+    CHECK(pass.plan.selected.Starts(&a,0) && pass.plan.selected.count==4 && pass.plan.selectedStreak>=4);
+    CHECK(pass.second->plan.selected.Starts(&c,0) && pass.second->plan.selected.count==2);
+    CHECK(!pass.plan.selected.Overlaps(&pass.second->plan.selected));
+    pass.renderer.changeAt=1;pass.second->renderer.changeAt=1;
+    CHECK(frame() && pass.replays==1 && pass.second->replays==1);
+    CHECK(!pass.plan.selected.count && !pass.second->plan.selected.count);
+    paint::observations=0;
+    CHECK(frame() && paint::observations==18); // discovery read once, even with both owners lost
+    for(unsigned i=0;i<12;++i)CHECK(frame());
+    CHECK(pass.renewed==1 && pass.second->renewed==1);
+    CHECK(pass.approved==2 && pass.second->approved==2 && pass.proofView!=pass.second->proofView);
+    CHECK(pass.plan.selected.Starts(&a,0) && pass.second->plan.selected.Starts(&c,0));
+    ColourControl unstable;
+    for(unsigned i=0;i<10;++i) {
+        Next(unstable);
+        for(unsigned j=0;j<4;++j) {
+            paint::program=0x42u+i;
+            Draw(unstable,moving+2*j,{3});
+            paint::program=42;
+            Draw(unstable,moving+2*j+1,{6});
+            unstable.Boundary("terrain");
+        }
+        CHECK(!unstable.proofs && !unstable.batches && output.size()==8);
+    }
+    return true;
+}
 bool SessionTransitions() {
     namespace gate=crew::geometry12;
     for(unsigned mask=0;mask<32;++mask)
@@ -723,7 +777,7 @@ int main() {
        !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
        !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() ||
        !MissingGroup() || !IncompleteVisits() || !IsolatedMajority() || !IsolatedMajority(1) ||
-       !IsolatedMajority(2) || !IsolatedMajority(3) || !SessionTransitions())return 1;
+       !IsolatedMajority(2) || !IsolatedMajority(3) || !CrowdedView() || !SessionTransitions())return 1;
     std::puts("Opaque coverage, replay, independent groups, generation and offline transitions passed.");
     return 0;
 }

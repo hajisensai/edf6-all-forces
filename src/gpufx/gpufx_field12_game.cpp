@@ -684,7 +684,10 @@ void SetNativeMesh12Offline(bool offline) noexcept {
 void BeginNativeField12View() noexcept {
     if(geometry12::Refresh()) {
         mesh12::RequestReset();fieldcolor::RequestReset();
-        for(auto& capture:captures){capture.preference=nullptr;capture.reach={};}
+        for(auto& capture:captures) {
+            capture.preference=nullptr;capture.reach={};
+            if(!capture.held && !capture.owner && !capture.replay)capture.renderer.Reset();
+        }
         history={};
     }
     mesh12::BeginView();
@@ -710,6 +713,8 @@ void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
                           bool meshes,bool interface12) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
+    if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||
+       !retire12::Listen(&fieldcolor::Batch::Collect))return false;
     if(meshes || probe)geometry12::session.RequireOffline();
     const bool requested=meshes && geometry12::MeshSettings(enable,shadow,share,multi,colour);
     if(meshes && !requested)Log("MESH12 disabled: requires terrain, shadow, shared targets, multi and colour");
