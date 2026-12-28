@@ -15,26 +15,53 @@ struct ColourControl {
     UINT64 merged=0,submittedModels=0,linkedDraws=0,linkedIndices=0;
     UINT ordinal=0,captured=0,proofs=0,approved=0,failed=0,departed=0,discarded=0;
     UINT rebinds=0,renewed=0,certified=0,pendingViews=0,emptyProofs=0;
+    // Generation is an identity, not a count of successful resumptions.
+    // Save the publication counters at the proof so a replaced, never
+    // published generation can be distinguished from a sparse log.
+    UINT lane=0,resolved=0,superseded=0,proofView=0;
+    UINT64 proofBatches=0,proofNative=0,proofIndices=0;
+    UINT scanPause=0;
+    bool* viewProof=nullptr;
+    const ColourControl* primary=nullptr;
     UINT partialProofs=0,scans=0;
     bool retiring=false,waitForStream=false,firstAfterProof=false;
     bool checking=false,active=false,stop=false,used=false,visible=false,found=false,linked=false;
 
     void Report() const noexcept {
+        const auto& stream=primary ? *primary : *this;
         Log("MESHCOLOR12 coverage views=%u models=%llu draws=%llu indices=%llu proof=%u approved=%u "
             "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d reusedLists=%llu "
             "rebinds=%u renewed=%u waiting=%d pendingViews=%u merged=%llu submittedModels=%llu departed=%u "
-            "linkedDraws=%llu linkedIndices=%llu discarded=%u emptyProofs=%u partialProofs=%u",
+            "linkedDraws=%llu linkedIndices=%llu discarded=%u emptyProofs=%u partialProofs=%u "
+            "lane=%u superseded=%u resolved=%u streamDraws=%llu streamIndices=%llu",
             scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop,reused,
-            rebinds,renewed,retiring || waitForStream || renewed!=rebinds,pendingViews,merged,submittedModels,departed,
-            linkedDraws,linkedIndices,discarded,emptyProofs,partialProofs);
+            rebinds,renewed,retiring || waitForStream || resolved!=rebinds,pendingViews,merged,submittedModels,departed,
+            linkedDraws,linkedIndices,discarded,emptyProofs,partialProofs,lane,superseded,resolved,
+            stream.draws,stream.indices);
     }
     void Abort(const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
         if(active){renderer.End(stats,true);active=false;}
         replays+=stats.replayed ? captured : 0u;
         ++failed;stop=true;used=true;
-        Log("MESHCOLOR12 stopped view=%u captured=%u replayed=%d reason=%s hr=%08lX",
-            scene.views,captured,stats.replayed,reason,hr);
+        Log("MESHCOLOR12 stopped view=%u captured=%u replayed=%d reason=%s hr=%08lX lane=%u",
+            scene.views,captured,stats.replayed,reason,hr,lane);
         Report();
+    }
+    bool CloseGeneration(UINT held,UINT recorded,UINT restored,bool executed,bool copied) noexcept {
+        if(certified!=rebinds || !proofView || scene.views<=proofView || executed || copied ||
+           held!=recorded || held!=restored || batches<proofBatches || native<proofNative ||
+           nativeIndices<proofIndices || (firstAfterProof!=(batches==proofBatches)))return false;
+        if(firstAfterProof) {
+            if(native!=proofNative || nativeIndices!=proofIndices)return false;
+            ++superseded;resolved=certified;
+            Log("MESHCOLOR12 superseded view=%u lane=%u generation=%u next=%u proofView=%u "
+                "proofBatches=%llu proofNative=%llu proofIndices=%llu batches=%llu native=%llu nativeIndices=%llu "
+                "captured=%u recorded=%u replayed=%u executed=%d copiedDepth=%d",
+                scene.views,lane,certified,certified+1,proofView,proofBatches,proofNative,proofIndices,
+                batches,native,nativeIndices,held,recorded,restored,executed,copied);
+        }
+        firstAfterProof=false;
+        return resolved==rebinds;
     }
     void Rebind(const Stats& change,UINT draw,UINT count) noexcept {
         if(!active || !change.rebind){Abort("unexpected rebind");return;}
@@ -45,21 +72,29 @@ struct ColourControl {
         if(!opaque::Restored(checking,captured,stats.draws,stats.replayed,stats.executed,stats.copiedDepth,
                              stats.failure!=nullptr)){Abort("incomplete rebinding replay");return;}
         retiring=true;waitForStream=!std::strcmp(change.rebind,"texture");
-        used=true;found=firstAfterProof=false;plan.Clear();
+        used=true;found=false;plan.Clear();
         if(checking) {
             // A short proof has no native ownership to revoke. Every
             // accepted row already ran on the live DX11 surfaces.
             ++discarded;
-            Log("MESHCOLOR12 discarded view=%u original=%u replayed=0 generation=%u reason=%s",
-                scene.views,captured,rebinds,change.rebind);
+            Log("MESHCOLOR12 discarded view=%u original=%u replayed=0 generation=%u reason=%s lane=%u",
+                scene.views,captured,rebinds,change.rebind,lane);
             return;
+        }
+        const auto replayed=stats.replayed ? captured : 0u;
+        if(!CloseGeneration(captured,stats.draws,replayed,stats.executed,stats.copiedDepth)) {
+            Abort("unresolved generation");return;
         }
         if(stats.replayed)replays+=captured;
         ++rebinds;
         Log("MESHCOLOR12 rebind view=%u ordinal=%u indices=%u reason=%s slot=%u old=%ux%u/%u "
-            "new=%ux%u/%u captured=%u replayed=%u generation=%u",scene.views,draw,count,change.rebind,
+            "new=%ux%u/%u captured=%u replayed=%u generation=%u lane=%u proofView=%u previous=%u "
+            "recorded=%u executed=%d copiedDepth=%d batches=%llu native=%llu nativeIndices=%llu",
+            scene.views,draw,count,change.rebind,
             change.changedSlot,change.oldWidth,change.oldHeight,change.oldMips,
-            change.newWidth,change.newHeight,change.newMips,captured,stats.replayed ? captured : 0u,rebinds);
+            change.newWidth,change.newHeight,change.newMips,captured,replayed,rebinds,lane,proofView,certified,
+            stats.draws,stats.executed,stats.copiedDepth,batches,native,nativeIndices);
+        proofView=0;
         Report();
     }
     void Boundary(const char* reason) noexcept {
@@ -69,11 +104,29 @@ struct ColourControl {
         }
         plan.Boundary();
     }
+    void RetireBinding(const char* reason) noexcept {
+        if(!proofView || stop)return;
+        if(firstAfterProof) {
+            if(!CloseGeneration(0,0,0,false,false)){Abort("unresolved retirement");return;}
+            ++rebinds;
+            Log("MESHCOLOR12 rebind view=%u ordinal=0 indices=0 reason=%s captured=0 replayed=0 "
+                "generation=%u lane=%u proofView=%u previous=%u recorded=0 executed=0 copiedDepth=0 "
+                "batches=%llu native=%llu nativeIndices=%llu",scene.views,reason,rebinds,lane,proofView,
+                certified,batches,native,nativeIndices);
+        } else {
+            ++departed;
+            Log("MESHCOLOR12 departed view=%u retired=%d total=%u lane=%u reason=%s generation=%u "
+                "proofView=%u batches=%llu native=%llu nativeIndices=%llu",
+                scene.views,!retiring,departed,lane,reason,certified,proofView,batches,native,nativeIndices);
+        }
+        proofView=0;
+    }
     void Invalidate() noexcept {
         if(active)Abort("unfinished model");
+        if(renderer.ColourQualified()){retiring=true;RetireBinding("device");}
         if(plan.selected.count || renderer.ColourQualified())Report();
         plan.Clear();order={};
-        ordinal=captured=0;owner=actor=nullptr;context=nullptr;linked=false;
+        ordinal=captured=scanPause=0;owner=actor=nullptr;context=nullptr;linked=false;
         checking=active=used=visible=found=false;retiring=waitForStream=firstAfterProof=false;
         // A material or device failure stays latched. A previous
         // successful proof has no authority over a new mission.
@@ -86,35 +139,44 @@ struct ColourControl {
             if(!renderer.Retire()){++pendingViews;return;}
             retiring=false;
         }
+        // Do not qualify a transient low-resolution set while the
+        // original finite material queue is still replacing its views.
+        // Already-approved submissions continue to validate each row.
+        if(joinedColour && visible && !used && !stop && !plan.selected.count &&
+           !waitForStream && hdstream::Pending()) {
+            plan.ResetChoices();waitForStream=true;
+        }
         if(waitForStream) {
             // No sleeps, fence waits or queue edits. Continue drawing
             // normally while known HD work is still being dispatched.
             if(hdstream::Pending()){++pendingViews;return;}
             waitForStream=false;
-            Log("MESHCOLOR12 discover view=%u generation=%u pendingViews=%u",scene.views,rebinds,pendingViews);
+            Log("MESHCOLOR12 discover view=%u generation=%u pendingViews=%u lane=%u",scene.views,rebinds,pendingViews,lane);
         }
         renderer.RetireColour(stop);
         if(scene.views && scene.views%1200==0 && draws)Report();
         if(joinedColour && visible && !stop && !used && !plan.selected.count) {
             plan.Boundary();
-            if(++scans<=12 || scans%300==0) {
+            if(lane && scanPause)--scanPause;
+            else {
                 const auto& profile=plan.census;
-                Log("MESHCOLOR12 scan view=%u groups=%u single=%u multiple=%u excluded=%u maxModels=%u "
-                    "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u",
-                    scene.views,profile.groups,profile.single,profile.multiple,profile.excluded,profile.maxModels,
-                    profile.maxDraws,profile.barriers,profile.unsupported,profile.unlinked,profile.empty,
-                    profile.duplicates,plan.best.models,plan.best.count);
+                if(lane && !profile.multiple)scanPause=32;
+                if(++scans<=12 || scans%300==0)
+                    Log("MESHCOLOR12 scan view=%u groups=%u single=%u multiple=%u excluded=%u maxModels=%u "
+                        "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u lane=%u",
+                        scene.views,profile.groups,profile.single,profile.multiple,profile.excluded,profile.maxModels,
+                        profile.maxDraws,profile.barriers,profile.unsupported,profile.unlinked,profile.empty,
+                        profile.duplicates,plan.best.models,plan.best.count,lane);
             }
         }
         const auto change=plan.Observe(!stop && visible,found);
         if(change==opaque::Change::selected) {
             const auto& selected=plan.selected;
-            Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u",
-                scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,selected.models);
+            Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u lane=%u",
+                scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,selected.models,lane);
         } else if(change==opaque::Change::departed && renderer.ColourQualified()) {
-            ++departed;firstAfterProof=false;
             retiring=!renderer.Retire();
-            Log("MESHCOLOR12 departed view=%u retired=%d total=%u",scene.views,!retiring,departed);
+            RetireBinding("departed");
         }
         owner=actor=nullptr;context=nullptr;found=used=visible=linked=false;
     }
@@ -124,12 +186,17 @@ struct ColourControl {
         owner=level;actor=model ? model : level;context=dc;linked=model!=nullptr;ordinal=0;++models;
     }
     void Close(bool ordered) noexcept {
-        if(active && !(ordered && ordinal && plan.selected.NextModel(captured))) {
+        // A verified AnimationModel can have no opaque mesh at this LOD.
+        // No ticket is carried beyond its callback. A masked, thermal
+        // or otherwise unowned callback still ends the preceding run.
+        const bool next=ordered && plan.selected.NextModel(captured) &&
+                        (ordinal || plan.selected.rows[captured].actor!=actor);
+        if(active && !next) {
             if(checking && !joinedColour)Abort("short model proof");
             else Boundary("draws");
         }
         if(!ordinal)++plan.census.empty;
-        if(!ordered || !ordinal)plan.Boundary();
+        if(!ordered)plan.Boundary();
         owner=actor=nullptr;linked=false;
     }
     static bool ComparedGroup(const Stats& s,const opaque::Choice& selected,UINT held) noexcept {
@@ -158,18 +225,22 @@ struct ColourControl {
             ++proofs;
             if(stats.qualified && joinedColour && (!stats.BothVisible() || stats.split!=plan.selected.Split() ||
                plan.selected.models<2)){Abort("missing multi-model coverage");return;}
-            if(stats.qualified){++approved;certified=rebinds;firstAfterProof=true;}
+            if(stats.qualified) {
+                ++approved;certified=rebinds;firstAfterProof=true;proofView=scene.views;
+                proofBatches=batches;proofNative=native;proofIndices=nativeIndices;
+            }
             const bool partial=joinedColour && OneSided(stats,plan.selected,captured);
             Log("MESHCOLOR12 proof view=%u draws=%u indices=%u kinds=%02X textures=%u size=%ux%u "
                 "bytes=%llu coverage=%llu different=%llu mask=%02X depth=%u/%u delta=%u "
                 "first=%u/%u/%u qualified=%d status=%s hr=%08lX generation=%u models=%u "
-                "checkpoint=%d split=%u prefixPixels=%u suffixPixels=%u",
+                "checkpoint=%d split=%u prefixPixels=%u suffixPixels=%u lane=%u batches=%llu native=%llu nativeIndices=%llu",
                 scene.views,stats.draws,stats.indices,stats.kinds,stats.textures,stats.width,stats.height,
                 stats.colourBytes+UINT64(stats.width)*stats.height*4,stats.colourChanges,stats.colourDifferent,
                 stats.colourMask,stats.changed11,stats.changed12,stats.different,stats.colourSlot,stats.colourX,
                 stats.colourY,stats.qualified,stats.failure ? stats.failure : stats.Exact() ? "identical" :
                 stats.colourMask || stats.different ? "different" : partial ? "one-sided" : "no coverage",
-                stats.error,rebinds,plan.selected.models,stats.checkpoint,stats.split,stats.prefixPixels,stats.suffixPixels);
+                stats.error,rebinds,plan.selected.models,stats.checkpoint,stats.split,stats.prefixPixels,stats.suffixPixels,
+                lane,batches,native,nativeIndices);
             if(!stats.qualified) {
                 if(!joinedColour || renderer.ColourQualified() || (!partial && !NoVisibleChange(stats,plan.selected,captured))) {
                     Abort(stats.failure ? stats.failure : "unqualified proof",stats.error);return;
@@ -177,8 +248,8 @@ struct ColourControl {
                 if(partial)++partialProofs;
                 else ++emptyProofs;
                 plan.Exclude();retiring=true;found=firstAfterProof=false;
-                Log("MESHCOLOR12 excluded view=%u generation=%u trials=%u hold=%u delay=%u partial=%d",
-                    scene.views,rebinds,emptyProofs+partialProofs,opaque::Plan::exclusionViews,plan.delay,partial);
+                Log("MESHCOLOR12 excluded view=%u generation=%u trials=%u hold=%u delay=%u partial=%d lane=%u",
+                    scene.views,rebinds,emptyProofs+partialProofs,opaque::Plan::exclusionViews,plan.delay,partial,lane);
                 Report();return;
             }
             if(colourMode==Mode::proof)stop=true;
@@ -189,15 +260,18 @@ struct ColourControl {
             }
             ++batches;native+=stats.draws;nativeIndices+=stats.indices;reused+=stats.reusedCommands;
             merged+=plan.selected.models>1;submittedModels+=plan.selected.models;
-            const bool resumed=renewed!=rebinds;
+            const bool resumed=resolved!=rebinds;
             if(resumed) {
-                if(certified!=rebinds){Abort("submission before requalification");return;}
-                renewed=rebinds;
+                if(certified!=rebinds || resolved+1!=rebinds || !firstAfterProof) {
+                    Abort("submission before requalification");return;
+                }
+                ++renewed;resolved=rebinds;
             }
             if(firstAfterProof || resumed || batches<=3 || batches%600==0)
                 Log("MESHCOLOR12 submitted view=%u draws=%u indices=%u textures=%u shared=7F directDepth=0 "
-                    "packed=%u batches=%llu generation=%u models=%u",scene.views,stats.draws,stats.indices,stats.textures,
-                    stats.bytes,batches,renewed,plan.selected.models);
+                    "packed=%u batches=%llu generation=%u models=%u lane=%u proofView=%u resumed=%d "
+                    "native=%llu nativeIndices=%llu",scene.views,stats.draws,stats.indices,stats.textures,
+                    stats.bytes,batches,rebinds,plan.selected.models,lane,proofView,resumed,native,nativeIndices);
             firstAfterProof=false;
             if(resumed)Report();
         }
@@ -211,7 +285,7 @@ struct ColourControl {
         if(joinedColour && !linked){++plan.census.unlinked;return false;}
         if(linked){++linkedDraws;linkedIndices+=count;}
         visible=true;
-        if(stop || retiring || waitForStream || used || !owner || (!active && !scene.Fresh()))return false;
+        if(stop || retiring || waitForStream || used || scanPause || !owner || (!active && !scene.Fresh()))return false;
         const auto& selected=plan.selected;
         if(!selected.count) {
             UINT id=0;
@@ -228,7 +302,12 @@ struct ColourControl {
             if(joinedColour && (selected.models<2 || (checking && !split))) {
                 Abort("single-model joint candidate");return false;
             }
-            if(!checking && certified!=rebinds){Abort("stale generation");return false;}
+            if(!checking && (certified!=rebinds || !proofView || scene.views<=proofView ||
+               (resolved!=rebinds && (!firstAfterProof || resolved+1!=rebinds)))) {
+                Abort("stale generation");return false;
+            }
+            if(checking && viewProof && *viewProof){used=true;return false;}
+            if(checking && viewProof)*viewProof=true;
             if(checking && !ColourHardware(dc)){Abort("not a native hardware device");return false;}
             if(!renderer.BeginColour(dc,checking,stats,split)) {
                 if(stats.error==DXGI_ERROR_WAS_STILL_DRAWING){used=true;return false;}
@@ -245,8 +324,8 @@ struct ColourControl {
             UINT id=0;
             paint::Supported(dc,&id);
             Log("MESHCOLOR12 input view=%u ordinal=%u indices=%u ps=%08X format=%u viewFormat=%u "
-                "size=%ux%u mips=%u",scene.views,draw,count,id,problem.failedFormat,problem.failedView,
-                problem.failedWidth,problem.failedHeight,problem.failedMips);
+                "size=%ux%u mips=%u lane=%u",scene.views,draw,count,id,problem.failedFormat,problem.failedView,
+                problem.failedWidth,problem.failedHeight,problem.failedMips,lane);
             if(diagnose)census.Record(dc,count);
             Abort(problem.failure ? problem.failure : "capture",problem.error);
             return false;
@@ -258,4 +337,56 @@ struct ColourControl {
         return true;
     }
 };
-thread_local ColourControl paintControl;
+// At most one additional disjoint run. It has a separate seal, scratch
+// ownership and fence lifetime, and cannot borrow the primary proof.
+// The original callbacks still execute once, in the host's exact order.
+struct ColourPass : ColourControl {
+    std::unique_ptr<ColourControl> second;
+    bool proofTaken=false,delegated=false;
+    void BeginView() noexcept {
+        proofTaken=delegated=false;viewProof=&proofTaken;
+        ColourControl::BeginView();
+        if(!second && joinedColour && colourMode==Mode::native && batches && !stop) {
+            second.reset(new(std::nothrow) ColourControl);
+            if(second){second->lane=1;second->viewProof=&proofTaken;second->primary=this;}
+        }
+        if(second)second->BeginView();
+    }
+    void Invalidate() noexcept {
+        ColourControl::Invalidate();
+        if(second)second->Invalidate();
+    }
+    bool Retire() noexcept {
+        const bool ready=renderer.Retire();
+        return (!second || second->renderer.Retire()) && ready;
+    }
+    void Open(const void* level,ID3D11DeviceContext* dc,const void* model) noexcept {
+        const bool reserved=model && plan.selected.Contains(model);
+        delegated=second && model && !reserved && second->plan.selected.Contains(model);
+        // End a pending prefix before another slot can touch this draw.
+        ColourControl::Open(level,dc,delegated ? nullptr : model);
+        if(second) {
+            const bool discover=plan.selected.count || second->plan.selected.count;
+            second->Open(level,dc,reserved || !discover ? nullptr : model);
+        }
+    }
+    bool Take(ID3D11DeviceContext* dc,UINT n) noexcept {
+        if(ColourControl::Take(dc,n))return true;
+        if(delegated){++linkedDraws;linkedIndices+=n;}
+        return second && second->Take(dc,n);
+    }
+    void Close(bool ordered) noexcept {
+        ColourControl::Close(ordered && linked);
+        if(second)second->Close(ordered && second->linked);
+        delegated=false;
+    }
+    void Boundary(const char* reason) noexcept {
+        ColourControl::Boundary(reason);
+        if(second)second->Boundary(reason);
+    }
+    void InvalidArguments() noexcept {
+        Boundary("draw arguments changed");++ordinal;
+        if(second)++second->ordinal;
+    }
+};
+thread_local ColourPass paintControl;

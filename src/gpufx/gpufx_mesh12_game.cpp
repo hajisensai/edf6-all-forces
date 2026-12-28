@@ -27,6 +27,7 @@ using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
 std::atomic<bool> opaqueEndReady{false};
 bool joinedColour=false;
+bool opaqueGrassNoop=false;
 static_assert(opaque::Choice::capacity*paint::kChannels==D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
 std::atomic<UINT64> resetEpoch{0};
 bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false,dense=false;
@@ -349,8 +350,7 @@ void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT bas
     if(collecting && !current) {
         if(dc!=collecting || start || base) {
             if(joinedColour) {
-                paintControl.Boundary("draw arguments changed");
-                ++paintControl.ordinal;
+                paintControl.InvalidArguments();
             } else if(paintControl.active)paintControl.Abort("draw arguments changed");
         } else if(inspectColour)census.Record(dc,n);
         else if(paintControl.Take(dc,n))return;
@@ -469,14 +469,17 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
        !list || !Readable(list,count*sizeof(void*))))list=nullptr;
     auto role=opaque::Role::barrier;
     if(pass==1 && !thermalOverride && item && !collecting && !current && scene.Fresh()) {
-        // At 0x11E1630 only +18 appends are known not to draw in
-        // this pass. No terrain, grass or indirect material callback
-        // inherits the direct model's ticket based on its Z behavior.
+        // +18 is a pure append. The stock grass collector checks
+        // pass!=0 and returns immediately. Neither gets a model ticket.
+        const auto* vt=At<const Byte*>(item,0);
         if(At<const void*>(item,0x18))role=opaque::Role::append;
-        else if(FirstPersonNativeAnimationDraw(At<const void*>(item,0)))role=opaque::Role::actor;
+        else if(opaqueGrassNoop && vt==image+0x178CEC8 && At<Byte*>(vt,8)==image+0x167620)
+            role=opaque::Role::append;
+        else if(FirstPersonNativeAnimationDraw(vt))role=opaque::Role::actor;
     }
     if(!order.Before(system,native,list,count,object,role)) {
         ++paintControl.plan.census.barriers;
+        if(paintControl.second)++paintControl.second->plan.census.barriers;
         paintControl.Boundary("opaque boundary");
     }
 }
@@ -595,7 +598,7 @@ void BeginView() noexcept {
             paintControl.Invalidate();
         }
         const bool depthIdle=scene.renderer.Retire();
-        const bool colourIdle=paintControl.renderer.Retire();
+        const bool colourIdle=paintControl.Retire();
         if(depthIdle && colourIdle) {
             Log("MESH12 retired epoch=%llu pendingViews=%u",epoch,scene.pendingViews);
             scene.pendingViews=0;scene.epoch=epoch;
@@ -685,10 +688,14 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
                 Fingerprint(0x6CD340,0x32,0xD2406F38) && Fingerprint(0x113F850,0x10,0xA4DE8C95) &&
                 Fingerprint(0x113F890,0x5D,0x08C5F7C2) && image[0x113F8ED]==0xE8 &&
                 Fingerprint(0x113F8F2,0x12,0x24F4E22B) && Fingerprint(0x113D240,0xB,0xDF088481);
+            opaqueGrassNoop=joinedColour && Fingerprint(0x167620,9,0xA2C65BF7) &&
+                edf::Readable(image+0x1677DE,1) && image[0x1677DE]==0xC3;
             if(joinedColour)colourMode=size==10 ? Mode::proof : Mode::native;
             else Log("MESHCOLOR12 joint unavailable: changed opaque dispatcher");
         }
-        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d joint=%d",colourMode==Mode::native,joinedColour);
+        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d joint=%d ledger=%u lanes=%u grassNoop=%d",
+            colourMode==Mode::native,joinedColour,joinedColour ? 2u : 1u,
+            joinedColour && colourMode==Mode::native ? 2u : 1u,opaqueGrassNoop);
     }
     installed.store(hooks,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",

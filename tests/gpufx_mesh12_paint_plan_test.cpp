@@ -3,8 +3,10 @@
 #include "gpufx/gpufx_mesh12.h"
 #include "gpufx/gpufx_mesh12_paint_plan.h"
 #include <cstdio>
+#include <cstdarg>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 namespace {
@@ -23,7 +25,17 @@ struct Scene {
     bool Fresh() const noexcept {return true;}
 } scene;
 bool diagnose=false,joinedColour=true;
-void Log(const char*,...) noexcept {}
+bool trace=false;
+std::string events;
+void Log(const char* format,...) noexcept {
+    if(!trace)return;
+    char line[1400]{};
+    std::va_list args;
+    va_start(args,format);
+    std::vsnprintf(line,sizeof(line),format,args);
+    va_end(args);
+    events+=line;events+='\n';
+}
 bool ColourHardware(Device*) noexcept {return true;}
 struct Census {void Record(Device*,UINT) noexcept {}} census;
 namespace hdstream {
@@ -75,10 +87,11 @@ struct Renderer {
             replays+=stats.replayed ? stats.draws : 0u;
         } else {
             stats.copiedDepth=stats.executed=true;
+            stats.textures=15;stats.kinds=0x1E;
             if(proof) {
                 ++proofs;stats.checkpoint=stats.split!=0;
                 stats.painting=stats.compared=true;
-                stats.width=3840;stats.height=2160;stats.textures=15;stats.kinds=0x1E;
+                stats.width=3840;stats.height=2160;
                 stats.colourBytes=UINT64(stats.width)*stats.height*36;
                 if(!empty && !suffixOnly)stats.PrimaryPixel(0,1,1);
                 if(!empty && !prefixOnly)stats.PrimaryPixel(0,0,1);
@@ -92,17 +105,17 @@ struct Renderer {
 };
 #include "gpufx/gpufx_mesh12_paint_game.inc"
 
-void Next(ColourControl& ctl) {
+template<class Control> void Next(Control& ctl) {
     ctl.Boundary("pass end");ctl.BeginView();
     ++scene.views;output.clear();
 }
-void Draw(ColourControl& ctl,const void* lod,std::initializer_list<unsigned> indices,
+template<class Control> void Draw(Control& ctl,const void* lod,std::initializer_list<unsigned> indices,
           bool ordered=true,Device* dc=&device,const void* model=nullptr) {
     ctl.Open(lod,dc,ordered ? (model ? model : lod) : nullptr);
     for(auto n:indices)if(!ctl.Take(dc,n))output.push_back(n);
     ctl.Close(ordered);
 }
-void Pair(ColourControl& ctl) {
+template<class Control> void Pair(Control& ctl) {
     Draw(ctl,&a,{3,6});Draw(ctl,&b,{9,12});
 }
 bool Order() {
@@ -428,12 +441,92 @@ bool DistinctActors() {
     CHECK(!joint.stop && joint.rebinds==1 && joint.replays==2 && output.size()==4);
     return true;
 }
+bool ReplacedBeforeFirstSubmit() {
+    ColourControl ctl;
+    trace=true;events.clear();
+    CHECK(Qualify(ctl));
+    Next(ctl);ctl.renderer.changeAt=1;Pair(ctl);
+    CHECK(ctl.rebinds==1 && !ctl.renewed && !ctl.superseded);
+    // Both intermediate generations pass a complete private proof.
+    // The first then loses an owner and the second its very first SRV.
+    for(unsigned held:{2u,0u}) {
+        for(unsigned i=0;i<3;++i){Next(ctl);Pair(ctl);}
+        CHECK(ctl.firstAfterProof && !ctl.renewed && ctl.batches==1);
+        Next(ctl);
+        if(held) {
+            Draw(ctl,&a,{3,6});ctl.Boundary("opaque boundary");Draw(ctl,&b,{9,12});
+        } else {ctl.renderer.changeAt=0;Pair(ctl);}
+        CHECK(!ctl.failed && !ctl.stop && output==std::vector<unsigned>({3,6,9,12}));
+    }
+    CHECK(ctl.superseded==2 && ctl.resolved==2 && ctl.rebinds==3 && ctl.replays==3);
+    CHECK(!ctl.renewed && ctl.batches==1 && ctl.native==4);
+    for(unsigned i=0;i<4;++i){Next(ctl);Pair(ctl);}
+    CHECK(ctl.renewed==1 && ctl.resolved==3 && ctl.batches==2 && ctl.native==8);
+    Next(ctl);Pair(ctl);
+    CHECK(ctl.renewed==1 && ctl.batches==3 && ctl.replays==3);
+    CHECK(events.find("generation=1 next=2 proofView=")!=std::string::npos);
+    CHECK(events.find("generation=2 next=3 proofView=")!=std::string::npos);
+    CHECK(events.find("rebinds=3 renewed=1 waiting=0")!=std::string::npos);
+    trace=false;
+    ColourControl wrong;CHECK(Qualify(wrong));
+    Next(wrong);wrong.renderer.changeAt=1;Pair(wrong);
+    for(unsigned i=0;i<3;++i){Next(wrong);Pair(wrong);}
+    ++wrong.native;
+    Next(wrong);wrong.renderer.changeAt=1;Pair(wrong);
+    CHECK(wrong.stop && wrong.failed==1 && !wrong.superseded && !wrong.renewed);
+    return true;
+}
+bool MoreThanOneRun() {
+    ColourPass pass;
+    const std::vector<unsigned> expected{3,6,9,12,15,18};
+    auto frame=[&] {
+        Next(pass);Pair(pass);pass.Boundary("terrain");
+        Draw(pass,&c,{15});Draw(pass,&q,{18});
+        return output==expected && !pass.stop && (!pass.second || !pass.second->stop);
+    };
+    trace=true;events.clear();
+    for(unsigned i=0;i<8;++i)CHECK(frame());
+    CHECK(pass.second && pass.approved==1 && pass.second->approved==1);
+    CHECK(pass.batches==5 && pass.second->batches==1 && pass.second->lane==1);
+    CHECK(pass.native==20 && pass.second->native==2 && pass.draws==48);
+    CHECK(pass.plan.selected.Contains(&a) && pass.plan.selected.Contains(&b));
+    CHECK(!pass.second->plan.selected.Contains(&a) && pass.second->plan.selected.Contains(&c));
+    pass.second->renderer.changeAt=1;
+    CHECK(frame());
+    CHECK(pass.batches==6 && !pass.rebinds && pass.second->rebinds==1 && pass.second->replays==1);
+    for(unsigned i=0;i<4;++i)CHECK(frame());
+    CHECK(pass.batches==10 && pass.second->batches==2 && pass.second->renewed==1);
+    CHECK(pass.native==40 && pass.second->native==4);
+    pass.Report();pass.second->Report();
+    trace=false;
+    pass.second->renderer.busy=true;
+    CHECK(!pass.Retire());pass.second->renderer.busy=false;CHECK(pass.Retire());
+    return true;
+}
+bool StableAndEmpty() {
+    ColourControl ctl;
+    int zeroMesh=0;
+    auto frame=[&] {
+        Next(ctl);Draw(ctl,&a,{3});Draw(ctl,&zeroMesh,{});Draw(ctl,&b,{6});
+        return output==std::vector<unsigned>({3,6});
+    };
+    hdstream::pending=true;
+    for(unsigned i=0;i<6;++i)CHECK(frame());
+    CHECK(!ctl.proofs && !ctl.batches && ctl.pendingViews);
+    hdstream::pending=false;
+    for(unsigned i=0;i<4;++i)CHECK(frame());
+    CHECK(ctl.proofs==1 && ctl.batches==1 && ctl.native==2 && ctl.plan.selected.models==2);
+    Next(ctl);Draw(ctl,&a,{3});Draw(ctl,&zeroMesh,{9});Draw(ctl,&b,{6});
+    CHECK(ctl.rebinds==1 && ctl.replays==1 && output==std::vector<unsigned>({3,9,6}));
+    return true;
+}
 } // namespace
 
 int main() {
     colourMode=Mode::native;
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
-       !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors())return 1;
-    std::puts("Opaque order, replay, requalification, distinct actors and two-sided coverage passed.");
+       !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
+       !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty())return 1;
+    std::puts("Opaque order, coverage, replay, generation replacement and independent groups passed.");
     return 0;
 }

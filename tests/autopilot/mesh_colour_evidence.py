@@ -1,0 +1,286 @@
+"""Verify the private image proof and the actual lifetime of each opaque run.
+
+Sparse submission logs cannot prove a negative. A certified generation may
+be replaced without publication only when its own counters, cancellation
+and the following rebind agree. Older logs have no such exception.
+"""
+from __future__ import annotations
+
+import re
+
+
+def _require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def _numbers(values, *keys):
+    result = tuple(int(values[key]) for key in keys)
+    _require(min(result) >= 0, 'negative publication counter')
+    return result
+
+
+class _Run:
+    """One independently qualified interval in the live commander list."""
+
+    def __init__(self, lane, ledger, publish):
+        self.lane, self.ledger, self.publish = lane, ledger, publish
+        self.group = None
+        self.published = False
+        self.view = self.proof_view = self.last_submit = 0
+        self.totals = self.baseline = (0, 0, 0)
+        self.models = self.restored = self.resolved = self.renewed = 0
+        self.replacement = None
+        self.attempts = self.reports = self.retired = 0
+        self.proofs, self.excluded, self.rebinds, self.superseded = [], [], [], []
+        self.stats = {}
+
+    def shape(self, v):
+        group = _numbers(v, 'generation', 'models', 'draws', 'indices', 'textures')
+        generation, models, draws, indices, textures = group
+        _require(generation == len(self.rebinds) and 2 <= models <= draws <= 256 and indices and textures,
+                 'invalid model count or non-contiguous binding generation')
+        return group
+
+    def account(self, v, first=False):
+        """Validate even the native draws between sparse submission reports."""
+        if not self.ledger:
+            return
+        totals = _numbers(v, 'batches', 'native', 'nativeIndices')
+        batches, draws, indices = (a-b for a, b in zip(totals, self.totals))
+        _require(batches >= 0 and (not first or batches == 1), 'unrecorded first submission')
+        if batches:
+            _require(self.group and (self.published or first) and
+                     draws == batches*self.group[2] and indices == batches*self.group[3],
+                     'unproved native counter increase')
+            self.models += batches*self.group[1]
+        else:
+            _require(draws == indices == 0, 'native content changed without a batch')
+        self.totals = totals
+
+    def proof(self, body, v, view):
+        self.attempts += 1
+        _require(not self.group and view > self.view, 'overlapping or out-of-order proof')
+        self.account(v)
+        group = self.shape(v)
+        generation, models, draws, _, _ = group
+        width, height = map(int, v['size'].split('x'))
+        left, right = map(int, v['depth'].split('/'))
+        size, pixels, split, early, late = _numbers(v, 'bytes', 'coverage', 'split', 'prefixPixels', 'suffixPixels')
+        _require(int(v['hr'], 16) == int(v['different']) == int(v['mask'], 16) == int(v['delta']) == 0 and
+                 0 < width <= 16384 and 0 < height <= 16384 and size == width*height*40 and
+                 0 <= left == right <= width*height, 'incomplete or differing model image')
+        _require(v['checkpoint'] == '1' and models//2 <= split <= draws-(models-models//2) and
+                 early+late <= pixels <= width*height, 'invalid model checkpoint')
+        record = dict(lane=self.lane, view=view, width=width, height=height, bytes=size, changes=pixels,
+                      models=models, generation=generation, split=split, prefix_pixels=early, suffix_pixels=late)
+        if v['qualified'] == '1':
+            _require(v['status'] == 'identical' and early and late, 'missing two-sided model coverage')
+            self.proofs.append(record)
+            self.group = group
+            self.proof_view, self.baseline, self.published = view, self.totals, False
+        else:
+            _require(v['qualified'] == '0' and
+                     ((not pixels and not left and 'status=no coverage ' in body) or
+                      (pixels and not min(early, late) and v['status'] == 'one-sided')),
+                     'invalid model coverage exclusion')
+            self.excluded.append(record)
+        self.view = view
+
+    def replay(self, v):
+        held, restored = _numbers(v, 'captured', 'replayed')
+        _require(self.group and held == restored < self.group[2], 'incomplete ordered replay')
+        if self.ledger:
+            _require(int(v['proofView']) == self.proof_view and int(v['recorded']) == held and
+                     v['executed'] == v['copiedDepth'] == '0', 'replay after submission or wrong proof')
+        return held
+
+    def replace_unused(self, v, view):
+        _require(self.ledger and self.publish and self.group and not self.published and
+                 view > self.view and not self.replacement, 'unverified supersession')
+        held = self.replay(v)
+        previous, following = _numbers(v, 'generation', 'next')
+        self.account(v)
+        _require(previous == len(self.rebinds) and following == previous+1 and
+                 self.baseline == self.totals == _numbers(v, 'proofBatches', 'proofNative', 'proofIndices'),
+                 'superseded generation has an intervening publication')
+        self.replacement = (view, previous, following, held, self.totals)
+
+    def rebind(self, v, view):
+        _require(self.publish and self.group and view > self.view, 'replacement without an active proof')
+        held = self.replay(v)
+        self.account(v)
+        previous, following = len(self.rebinds), int(v['generation'])
+        _require(following == previous+1 and (not self.ledger or
+                 (int(v['previous']) == previous and int(v['ordinal']) == held)),
+                 'non-contiguous replacement or wrong prefix')
+        if not self.published:
+            _require(self.replacement == (view, previous, following, held, self.totals),
+                     'missing explicit supersession before first native submission')
+            self.superseded.append(dict(lane=self.lane, generation=previous, next=following,
+                                        proof_view=self.proof_view, view=view, captured=held,
+                                        replayed=held, batches=self.totals[0]))
+            if previous:
+                _require(self.rebinds[-1]['outcome'] == 'pending', 'already resolved generation')
+                self.rebinds[-1]['outcome'] = 'superseded'
+            self.resolved = previous
+        _require(self.resolved == previous, 'unresolved previous generation')
+        self.replacement = self.group = None
+        self.published = False
+        self.rebinds.append(dict(lane=self.lane, number=following, view=view, captured=held,
+                                 replayed=held, reason=v['reason'], outcome='pending'))
+        self.restored += held
+        self.view = view
+
+    def submit(self, v, view):
+        _require(self.publish and self.group and self.shape(v) == self.group and view > self.view and
+                 v['shared'] == '7F' and v['directDepth'] == '0', 'unapproved model publication')
+        count = int(v['batches'])
+        _require(count > self.last_submit and (not self.ledger or count > self.totals[0]),
+                 'repeated or stale native submission')
+        resume = self.resolved != len(self.rebinds)
+        self.account(v, first=not self.published)
+        if self.ledger:
+            _require(int(v['proofView']) == self.proof_view and int(v['resumed']) == int(resume),
+                     'incorrect model resumption')
+        if resume:
+            _require(not self.published and self.resolved+1 == len(self.rebinds) and
+                     self.rebinds[-1]['outcome'] == 'pending', 'duplicate generation resumption')
+            self.rebinds[-1].update(outcome='resumed', first_batch=count, submission_view=view)
+            self.renewed += 1
+            self.resolved += 1
+        self.published = True
+        self.reports += 1
+        self.last_submit, self.view = count, view
+
+    def coverage(self, v):
+        stats = {k:int(n) for k, n in v.items() if n.isdecimal()}
+        _require(stats.get('merged', 0) == stats.get('batches', 0) and
+                 2*stats.get('batches', 0) <= stats.get('submittedModels', 0) <= stats.get('native', 0) and
+                 stats.get('native', 0) <= stats.get('linkedDraws', 0) <= stats.get('draws', 0) and
+                 stats.get('nativeIndices', 0) <= stats.get('linkedIndices', 0) <= stats.get('indices', 0),
+                 'impossible multi-model coverage')
+        self.account(v)
+        if self.ledger:
+            _require(stats['views'] >= self.view and stats['failed'] == 0 and
+                     stats['proof'] == self.attempts and stats['approved'] == len(self.proofs) and
+                     stats['rebinds'] == len(self.rebinds) and stats['renewed'] == self.renewed and
+                     stats['superseded'] == len(self.superseded) and stats['resolved'] == self.resolved and
+                     stats['replayed'] == self.restored and stats['submittedModels'] == self.models and
+                     (not self.publish or not stats['stop']) and
+                     (self.resolved == len(self.rebinds) or stats['waiting'] == 1),
+                     'coverage disagrees with model lifecycle')
+            _require(stats['streamDraws'] >= stats['draws'] and stats['streamIndices'] >= stats['indices']
+                     and stats['streamDraws'] >= self.stats.get('streamDraws', 0)
+                     and stats['streamIndices'] >= self.stats.get('streamIndices', 0),
+                     'invalid full stream counters')
+            if not self.lane:
+                _require(stats['streamDraws'] == stats['draws'] and stats['streamIndices'] == stats['indices'],
+                         'primary draw denominator changed')
+        self.stats = stats
+
+    def consume(self, event, body, v):
+        _require(not self.replacement or event == 'rebind', 'missing immediate rebind after supersession')
+        if event == 'coverage':
+            self.coverage(v)
+            return
+        if event in ('candidate', 'scan', 'discover'):
+            return
+        view = int(v['view'])
+        if event == 'proof':
+            self.proof(body, v, view)
+        elif event == 'superseded':
+            self.replace_unused(v, view)
+        elif event == 'rebind':
+            self.rebind(v, view)
+        elif event == 'submitted':
+            self.submit(v, view)
+        elif event == 'departed':
+            _require(self.group and self.published and view >= self.view and int(v['total']) == self.retired+1,
+                     'unverified model retirement')
+            if self.ledger:
+                _require(int(v['proofView']) == self.proof_view and int(v['generation']) == len(self.rebinds),
+                         'retirement of a different binding')
+            self.account(v)
+            self.retired += 1
+            self.view, self.group, self.published = view, None, False
+        elif event == 'discarded':
+            _require(not self.group and int(v['replayed']) == 0 and int(v['original']) >= 0 and
+                     view >= self.view and int(v['generation']) == len(self.rebinds),
+                     'invalid interrupted private proof')
+            self.view = view
+        elif event == 'excluded':
+            _require(self.excluded and self.excluded[-1]['view'] == view and
+                     int(v['generation']) == len(self.rebinds), 'unverified model exclusion')
+        else:
+            raise ValueError('stopped or unrecognized model event '+event)
+
+
+def verify_mesh_colour(text: str, requested: str) -> dict:
+    """Check legacy strict proofs and the two-run, explicit replacement ledger."""
+    if requested not in ('joint', 'jointproof'):
+        raise ValueError('unknown joint renderer mode')
+    publish = requested == 'joint'
+    errors, runs, proof_views = [], {}, set()
+    ledger = False
+    for line in text.splitlines():
+        if 'MESHCOLOR12 ' not in line:
+            continue
+        body = line.split('MESHCOLOR12 ', 1)[1]
+        event = body.partition(' ')[0]
+        pairs = re.findall(r'\b(\w+)=([^\s]+)', body)
+        v = dict(pairs)
+        try:
+            _require(len(v) == len(pairs), 'duplicate ledger field')
+            if body.startswith('inspect='):
+                _require(not runs and v['inspect'] == '0' and v['proof'] == '1' and
+                         v['joint'] == '1' and v['publish'] == str(int(publish)),
+                         'missing verified joint installation')
+                ledger = 'ledger' in v
+                count = int(v['lanes']) if ledger else 1
+                _require(not ledger or (v['ledger'] == '2' and 1 <= count <= (2 if publish else 1)),
+                         'invalid model ledger version or lane count')
+                runs = {i:_Run(i, ledger, publish) for i in range(count)}
+                continue
+            lane = int(v['lane']) if ledger else 0
+            _require(lane in runs and (ledger or 'lane' not in v), 'undeclared model lane')
+            if lane:
+                _require(runs[0].reports, 'secondary run precedes primary publication')
+            if event == 'proof':
+                view = int(v['view'])
+                _require(view not in proof_views, 'multiple full comparisons in one view')
+                proof_views.add(view)
+            runs[lane].consume(event, body, v)
+        except (ValueError, KeyError) as exc:
+            errors.append(f'{event}: {exc}')
+            break
+    records = list(runs.values())
+    gather = lambda key: [item for run in records for item in getattr(run, key)]
+    proofs, rebinds = gather('proofs'), gather('rebinds')
+    if not records or not records[0].proofs or (publish and not records[0].reports):
+        errors.append('no verified cross-model batch')
+    for run in records:
+        if run.replacement or run.resolved != len(run.rebinds) or (publish and run.group and not run.published):
+            errors.append(f'lane {run.lane} has a material change without fresh proof and resumption')
+    stats = dict(records[0].stats) if records else {}
+    if ledger:
+        # Every lane sees its own eligible subset. Only the primary sees
+        # the entire draw stream, including rows delegated to lane 1.
+        for key in ('native', 'nativeIndices', 'batches', 'merged', 'submittedModels', 'replayed',
+                    'proof', 'approved', 'renewed', 'rebinds', 'superseded', 'resolved',
+                    'emptyProofs', 'partialProofs', 'discarded', 'reusedLists', 'failed', 'departed'):
+            stats[key] = sum(run.stats.get(key, 0) for run in records)
+        stats.pop('lane', None)
+        for key, source in (('draws', 'streamDraws'), ('indices', 'streamIndices')):
+            stats[key] = stats[source] = max((run.stats.get(source, 0) for run in records), default=0)
+        stats['waiting'] = int(any(run.stats.get('waiting', 0) for run in records))
+        stats['views'] = max((run.stats.get('views', 0) for run in records), default=0)
+        if stats['native'] > stats.get('draws', 0) or stats['nativeIndices'] > stats.get('indices', 0):
+            errors.append('combined model runs exceed the original stream')
+    reports = sum(run.reports for run in records)
+    return dict(verified=not errors, mode=requested, problems=['MESHCOLOR12 '+e for e in errors],
+                proofs=proofs, attempts=sum(run.attempts for run in records), reports=reports,
+                last=sum(run.last_submit for run in records), stats=stats, rebinds=rebinds,
+                renewed=sum(run.renewed for run in records), superseded=gather('superseded'),
+                merged_proofs=len(proofs), merged_reports=reports, excluded=gather('excluded'),
+                lanes=[run.stats for run in records if run.stats])
