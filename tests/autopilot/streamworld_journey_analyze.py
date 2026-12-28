@@ -134,12 +134,134 @@ def _physics(lines, records, shifts, fail):
                  max_native_mm=native,max_projection_mm=projection,moving_bodies=measured),
             dict(checked=checked,observed=checked>0,maximum_error_mm=shot_error),points)
 
-def analyze(text: str, distance: int, angle: int) -> dict:
+def _hex(line, name):
+    match = re.search(r'\b'+name+r'=0x([0-9a-fA-F]+)(?=\s|$)',line)
+    return int(match[1],16) if match else -1
+
+
+def _standby(lines,records,required,fail):
+    """Check the reserve independently of game roots and active motions.
+
+    In particular, an out=0 counter alone says nothing about the
+    identities, registration states or numeric restoration of the parts.
+    """
+    declared = any('SWSTANDBY' in line for line in lines) or any(
+        'SWRUN straight start' in line and _fields(line).get('standby') == 1 for line in lines)
+    report = dict(declared=declared,required=required,records=0,verified_epochs=0,
+                  minimum_kept=None,preserved_observations=0,maximum_pose_mm=None,activated=0,conflicts=0)
+    if not declared:
+        if required:
+            fail('the required standby verification was not recorded')
+        return report
+    groups = defaultdict(lambda: defaultdict(list))
+    for index,line in enumerate(lines):
+        if 'SWRUN straight done' in line:
+            break
+        if 'SWSTANDBY' in line:
+            tag='retained'
+        elif 'SWDORM' in line:
+            label=re.search(r'\bSWDORM (before|after|item)\b',line)
+            if not label:
+                fail('incomplete observation of the reserve bodies')
+                continue
+            tag=label[1]
+        else:
+            continue
+        row=_fields(line)
+        if tag!='retained' and row.get('world')!=0:
+            if row.get('world')!=1 or row.get('actual_out',0) or row.get('predicted_out',0):
+                fail('invalid physics world or unregistered body outside the auxiliary world')
+            continue
+        groups[row.get('epoch')][tag].append((index,row))
+    changes=records['SWORIGIN']
+    epochs=set(range(1,len(changes)+1))
+    if set(groups)!=epochs:
+        fail('standby epochs do not cover every physical origin')
+    all_records=[r for group in groups.values() for _,r in group['retained']]
+    report.update(records=len(all_records),
+                  minimum_kept=min((r.get('kept',0) for r in all_records),default=None),
+                  preserved_observations=sum(r.get('kept',0) for r in all_records),
+                  maximum_pose_mm=max((r.get('pose_mm',0) for r in all_records),default=None),
+                  activated=sum(r.get('activated',0) for r in all_records),
+                  conflicts=sum(r.get('conflict',0) for r in all_records))
+    precision={r.get('epoch'):i for i,r in records['SWPRECISION']}
+    motions={r.get('epoch'):i for i,r in records['SWMOTION']}
+    identities={}
+    previous=-1
+    for epoch,(applied,world) in enumerate(changes,1):
+        group=groups[epoch]
+        if (world.get('epoch')!=epoch or any(len(group[k])!=1 for k in ('before','after','retained')) or
+                len(group['item'])!=(18 if epoch<=3 else 0)):
+            fail('missing or repeated reserve identities or standby record')
+            previous=applied
+            continue
+        first,before=group['before'][0]
+        second,after=group['after'][0]
+        kept,event=group['retained'][0]
+        sequence=(previous < motions.get(epoch,-1) < first < second < kept < precision.get(epoch,-1) < applied)
+        previous=applied
+        if (not sequence or world.get('out')!=0 or
+                any(before.get(k)!=18 for k in ('inactive','self','single','hero','parts','matched','verified')) or
+                any(before.get(k)!=0 for k in ('shared','active_motion','no_owner','predicted_out','part_out','verified_out','fallen')) or
+                before.get('slots',0)<18 or before.get('motions',0)<18 or after.get('same')!=18 or
+                any(after.get(k)!=0 for k in ('reused','activated','changed','actual_out','motion_changed',
+                                               'box_changed','previous_changed','pose_mm','motion_mm')) or
+                any(event.get(k)!=18 for k in ('eligible','matched','kept')) or
+                any(event.get(k)!=0 for k in ('activated','conflict','pose_mm')) or _hex(lines[kept],'code')!=0):
+            fail('a standby batch lost ownership, pose, bounds or registration state')
+            continue
+        parts=set()
+        old,new=_vector(lines[applied],'from',2),_vector(lines[applied],'to',2)
+        if not old or not new:
+            fail('missing world offset for reserve body verification')
+            continue
+        valid=True
+        for index,item in group['item']:
+            part=item.get('part',-1)
+            raw=lines[index]
+            pose,centre,box=_vector(raw,'pose',3),_vector(raw,'centre',3),_vector(raw,'box',6)
+            if (not motions[epoch] < index < first or not pose or not centre or not box or
+                    not _required(item,'id slot next shape motion') or
+                    not all(isinstance(item[k],int) for k in ('id','slot','next','shape','motion')) or
+                    not isinstance(part,int) or not 0<=part<18 or part in parts or
+                    not 0<=item['slot']<before['slots'] or (item['id']&0xffffff)!=item['slot'] or
+                    item['id']!=item['next'] or not 0<item['motion']<before['motions'] or
+                    _hex(raw,'flags')!=0x20082 or _hex(raw,'filter')&31!=6 or item['shape']<0 or
+                    any(item.get(k)!=1 for k in ('hero','mode','enabled','wrapper','users','status','previous')) or
+                    any(item.get(k)!=0 for k in ('link','joined','speed','empty','exits'))):
+                valid=False
+                break
+            parts.add(part)
+            # 0xE53330 packs maxXYZ, minZ, minXY. Check both the
+            # original local pose and its transient, pre-restore offset.
+            if box[4]>box[0] or box[5]>box[1] or box[3]>box[2]:
+                valid=False
+                break
+            for axis,component,low,high in ((0,0,4,0),(1,2,3,2)):
+                for pos in (pose[component],centre[component],box[low],box[high]):
+                    if max(abs(pos),abs(pos+old[axis]-new[axis]))>65636-2048:
+                        valid=False
+            value=(item['id'],item['motion'],item['shape'],_hex(raw,'filter'),pose,centre,box)
+            if epoch==1:
+                identities[part]=value
+            elif identities.get(part)!=value:
+                valid=False
+        if (not valid or (epoch<=3 and (len(parts)!=18 or len({v[0] for v in identities.values()})!=18 or
+                                       len({v[1] for v in identities.values()})!=18))):
+            fail('invalid or changing reserve part identities, local poses or unique motions')
+            continue
+        report['verified_epochs']+=1
+    if report['verified_epochs']!=len(changes) or len(all_records)!=len(changes):
+        fail('not every origin shift preserved the complete reserve')
+    return report
+
+
+def analyze(text: str, distance: int, angle: int, require_standby: bool = False) -> dict:
     errors = []
     result = dict(problems=errors, metres=0., returned=0., total_metres=0., angle=angle,
                   shifts=0, epoch=0, samples=0, checked=0, pool_hits=0, missing=0,
                   max_pool_error=0., flight_offset=0., observer_drift=0., observed_s=0.,
-                  route={}, roster={}, physics={}, flights={}, landings=[])
+                  route={}, roster={}, physics={}, flights={}, landings=[], standby={})
 
     def fail(problem):
         if problem not in errors:
@@ -210,6 +332,7 @@ def analyze(text: str, distance: int, angle: int) -> dict:
         fail('missing original observation windows or native landing intervals')
     result['roster'] = _roster([head]+[row for _,row in records['SWJOURNEY shift']]+[tail],fail)
     result['physics'],result['flights'],origins = _physics(lines, records, shifts, fail)
+    result['standby'] = _standby(lines,records,require_standby,fail)
     outside = [row for _,row in changes if row.get('out',0)>0]
     first = re.search(r'SWORIGIN outside: (\d+) bodies, the first (\d+) flags=0x([\da-fA-F]+)',text)
     result['physics'].update(

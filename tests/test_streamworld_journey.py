@@ -70,6 +70,31 @@ def sample(distance=1000000,angle=0,projectile=False):
     return '\n'.join(lines)
 
 
+def with_standby(trace):
+    rows=[]
+    for line in trace.splitlines():
+        if line.startswith('SWPRECISION epoch='):
+            epoch=int(line.split('epoch=')[1].split()[0])
+            if epoch<=3:
+                for i in range(18):
+                    slot=303+i
+                    identity=0x1000000+slot
+                    rows.append(f'SWDORM item epoch={epoch} world=0 slot={slot} id={identity} flags=0x20082 '
+                                f'filter=0x8426 shape=2 link=0 hero=1 motion={i+2} part={i} mode=1 enabled=1 '
+                                f'wrapper=1 users=1 joined=0 next={identity} status=1 speed=0.000000 '
+                                'pose=(0,0.88790,0) centre=(0,0.88413,-0.03458) '
+                                'box=(0.22,1.03,0.1,-0.17,-0.22,0.73) previous=1 empty=0 exits=0')
+            rows.extend([f'SWDORM before epoch={epoch} world=0 slots=4096 motions=4096 fixed=18 inactive=18 '
+                         'self=18 single=18 shared=0 active_motion=0 hero=18 no_owner=0 predicted_out=0 '
+                         'parts=18 matched=18 verified=18 part_out=0 verified_out=0 fallen=0',
+                         f'SWDORM after epoch={epoch} world=0 same=18 reused=0 activated=0 changed=0 actual_out=0 '
+                         'motion_changed=0 box_changed=0 previous_changed=0 pose_mm=0.000000 motion_mm=0.000000',
+                         f'SWSTANDBY epoch={epoch} eligible=18 matched=18 kept=18 activated=0 conflict=0 '
+                         'pose_mm=0.000000 code=0x0'])
+        rows.append(line)
+    return '\n'.join(rows)
+
+
 class JourneyTests(unittest.TestCase):
     def test_complete_routes(self):
         for distance,angle in [(1000000,0),(2000000,270),(5000000,225)]:
@@ -123,6 +148,41 @@ class JourneyTests(unittest.TestCase):
                     ('ground=1 x=-252','ground=0 x=-252'),('returned=1000000','returned=992000')]:
             self.assertIn(a,source)
             self.assertTrue(analyze(source.replace(a,b,1),1000000,0)['problems'],a)
+
+    def test_standby_requires_full_per_epoch_evidence(self):
+        old=sample()
+        self.assertFalse(analyze(old,1000000,0)['problems'])
+        self.assertTrue(analyze(old,1000000,0,require_standby=True)['problems'])
+        trace=with_standby(old)
+        result=analyze(trace,1000000,0,require_standby=True)
+        self.assertFalse(result['problems'])
+        evidence=result['standby']
+        self.assertEqual(evidence['verified_epochs'],result['shifts'])
+        self.assertEqual(evidence['minimum_kept'],18)
+        self.assertEqual(evidence['preserved_observations'],18*result['shifts'])
+        self.assertTrue(evidence['declared'] and evidence['required'])
+        for a,b in [('SWSTANDBY epoch=1 ', 'missing epoch=1 '),
+                    ('SWSTANDBY epoch=2 ', 'SWSTANDBY epoch=1 '),
+                    ('SWDORM item epoch=3 ', 'absent epoch=3 '),
+                    ('SWDORM before epoch=4 ', 'SWDORM before epoch=5 '),
+                    ('SWDORM after epoch=2 ', 'no epoch=2 '),
+                    ('kept=18', 'kept=17'),('eligible=18','eligible=19'),
+                    ('code=0x0','code=0x6EC230'),('conflict=0','conflict=1'),
+                    ('activated=0','activated=1'),('pose_mm=0.000000 code','pose_mm=0.003 code'),
+                    ('shared=0 active_motion','shared=1 active_motion'),('part_out=0','part_out=18'),
+                    ('predicted_out=0','predicted_out=18'),('actual_out=0','actual_out=18'),
+                    ('part=0 mode=1','part=0 mode=4'),('previous_changed=0','previous_changed=1'),
+                    ('motion=2 part=0','motion=3 part=0'),('wrapper=1 users=1','wrapper=0 users=1'),
+                    ('next=16777519','next=33554735'),('status=1 speed=0','status=0 speed=0'),
+                    ('pose=(0,','pose=(51000,'),('part=1 mode=1','part=0 mode=1'),
+                    ('flags=0x20082','flags=0x2008A'),('out=0 late=0','out=18 late=0')]:
+            self.assertIn(a,trace)
+            bad=analyze(trace.replace(a,b,1),1000000,0)
+            self.assertTrue(bad['problems'],a)
+            self.assertEqual(bad['total_metres'],2000000.)
+        # Explicitly announcing the new path is binding even without
+        # any individual standby records or an external strict flag.
+        self.assertTrue(analyze(old.replace('journey=1','journey=1 standby=1'),1000000,0)['problems'])
 
     def test_active_projectiles_require_both_endpoints(self):
         trace=sample(projectile=True)
