@@ -11,6 +11,10 @@ bool InstallObjectUpdateMultithread() noexcept;
 bool ObjectUpdateWorkersReady() noexcept;
 // Only return displaced instructions after matching the entire owned pose gate.
 bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept;
+// Offline observations only. No flushing from the observer and no
+// substituted bytes without checking the full installed gate.
+bool VerifyObjectQueryGate(unsigned function,unsigned& site,unsigned& count,unsigned char (&original)[10]) noexcept;
+bool ObjectQueryWindowIdle() noexcept;
 // 插件自己要直接读写代理之前调用（游戏线程；别的线程或未安装时什么都不做）：把已登记的全部提交。
 void FlushObjectUpdates() noexcept;
 // Game thread, inside slot 5 only. Drain proxy writes before letting

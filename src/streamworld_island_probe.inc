@@ -4,7 +4,7 @@
 // No game collector, group table, trajectory or damage is modified.
 namespace islandprobe {
 namespace {
-constexpr unsigned kCollector=0x1768B78,kReset=0xFDF00,kAdd=0xD93980,kRay=0x11A7EE0;
+constexpr unsigned kCollector=0x1768B78,kReset=0xFDF00,kAdd=0xD93980;
 constexpr unsigned kSlots[]={0x978880,0xF6260,kReset,0xFDDB0,kAdd,0xFDEF0};
 constexpr unsigned kMostRays=32,kMostIds=4096;
 using Key=sw::BlockKey;
@@ -29,7 +29,7 @@ struct Flight {
 struct Count {
     unsigned steps=0,casts=0,source=0,stale=0,lost=0,skipped=0,unsupported=0,rays=0;
     unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
-    unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0;
+    unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
 };
 Count total;
 Flight batch[kMostRays];
@@ -53,6 +53,13 @@ bool Compatible() noexcept {
         if(At<const void*>(image,kCollector+i*8)!=image+kSlots[i])return false;
     struct Code {unsigned first,end;std::uint64_t digest;};
     constexpr Code code[]={
+        {0x11A7480,0x11A77B6,0x8857472A41F96BE5ull},
+        {0x11A77C0,0x11A7ABD,0xC8D6C17BCB69F4B4ull},
+        {0x1607D70,0x1607DE0,0x145E33C301E59F43ull},
+        {0xDAB7C0,0xDAB7C8,0xDDCDC0048890A168ull},
+        {0xDABB00,0xDABB08,0xA57BE011E80863Dull},
+        {0x11AA620,0x11AA64C,0xA48660FD22E41482ull},
+        {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
         {0xD93980,0xD939E4,0x94343A9EA1D2D57Full},
         {0xFDF00,0xFDF78,0x4D95ECF0BA1CE66Bull},
         {0x108260,0x1082DD,0x5AFA5A44AF88BDB4ull},
@@ -65,7 +72,20 @@ bool Compatible() noexcept {
         if(!Readable(image+part.first,part.end-part.first))return false;
         std::uint64_t h=0xcbf29ce484222325ull;
         for(unsigned i=part.first;i<part.end;++i)h=(h^image[i])*1099511628211ull;
-        if(h!=part.digest){Log("SWISLAND unsupported code=0x%X",part.first);return false;}
+        if(h!=part.digest) {
+            unsigned site=0,count=0;
+            unsigned char original[10]{};
+            if(VerifyObjectQueryGate(part.first,site,count,original) && site>=part.first && site<part.end &&
+               count>0 && count<=sizeof original && count<=part.end-site) {
+                h=0xcbf29ce484222325ull;
+                for(unsigned i=part.first;i<part.end;++i) {
+                    const auto value=i>=site && i-site<count ? original[i-site] : image[i];
+                    h=(h^value)*1099511628211ull;
+                }
+            }
+            if(h!=part.digest){Log("SWISLAND unsupported code=0x%X",part.first);return false;}
+            Log("SWISLAND_GATE function=0x%X site=0x%X bytes=%u verified=1",part.first,site,count);
+        }
     }
     return true;
 }
@@ -150,7 +170,7 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
 
 // The check uses a new local collector with a validated stock layout.
 // Its input is the shooter's exact ray filter. The game checks groups,
-// layers, compound children and geometry in the original World::CastRay.
+// layers, compound children and geometry in the original CastRayToBodies.
 // Only candidate IDs in the captured native ray list may update this
 // collector. Sub-shapes are identified by the full generation.
 struct Input {float from[4],to[4];Id filter,extra;std::uint64_t pad;};
@@ -170,7 +190,10 @@ void __fastcall Receive(Sink* self,const unsigned char* hit) noexcept {
     const Id id=At<Id>(hit,0x48);
     const auto* b=Exact(self->world,id);
     const float fraction=At<float>(hit,0x20);
-    if(!b || !b[0x88] || !(fraction>=0.f && fraction<=1.f)){self->invalid=true;return;}
+    // A group's individual bones need not be registered in the
+    // broadphase. The original bullet list authorizes these exact
+    // generations, not another body occupying the same slot later.
+    if(!b || !(fraction>=0.f && fraction<=1.f)){self->invalid=true;return;}
     // Validate the contact in the launcher's chart. A shot can cross
     // a block or a floating origin without changing its firing cell.
     const auto& ray=*self->ray;
@@ -193,7 +216,11 @@ bool Replay(const Input& input,Sink& sink,Id& all) noexcept {
         slots[4]=reinterpret_cast<const void*>(&Receive);
         Put<const void*>(sink.result,0,slots);
         reinterpret_cast<void(__fastcall*)(void*)>(image+kReset)(sink.result);
-        reinterpret_cast<void(__fastcall*)(const void*,void*,const Input*)>(image+kRay)(sys+0x10,&sink,&input);
+        // The genuine ordered list can include unregistered children
+        // expanded by the group proxy. A second unrestricted world
+        // ray below measures which body that other query would choose.
+        using Targeted=void(__fastcall*)(const void*,void*,const Input*,const Id*,int);
+        reinterpret_cast<Targeted>(image+0x11A7480)(sys+0x10,&sink,&input,sink.ids,static_cast<int>(sink.count));
         Put<const void*>(sink.result,0,nullptr);
         float contact[3];
         LayerRay(input.from,input.to,input.filter,contact,&all);
@@ -214,7 +241,9 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     if(!n){++total.empty;return;}
     if(n>s.offered.size() || !ids || !Readable(ids,n*sizeof(Id))){++total.lost;return;}
     for(unsigned i=0;i<n;++i) {
-        if(!Exact(world,ids[i]) || std::find(s.offered.begin(),s.offered.end(),ids[i])==s.offered.end()) {
+        const auto* b=Exact(world,ids[i]);
+        const auto* shape=b ? At<const unsigned char*>(b,kBodyShape) : nullptr;
+        if(!shape || !Readable(shape,0x20) || std::find(s.offered.begin(),s.offered.end(),ids[i])==s.offered.end()) {
             ++total.lost;return;
         }
     }
@@ -248,7 +277,7 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
         error=std::hypot(error,double(At<float>(sink.result,0x30+4*i))-At<float>(core,0x920+4*i));
     const bool same=body && raw==chosen && reference && error<=.002;
     const bool occluded=all!=sw::kNoBodyId && all!=chosen;
-    total.matched+=same;total.mismatches+=!same;
+    total.matched+=same;total.mismatches+=!same;total.expanded+=same && !body[0x88];
     total.actors+=same && actor;total.fixed+=same && fixed;total.occluded+=occluded;
     const auto at=sw::BlockOf(s.from[0],s.from[2]);
     total.otherCell+=at!=s.source;total.otherEpoch+=s.epoch!=s.fired;
@@ -262,7 +291,9 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
 void Complete(unsigned step) noexcept {
     if(!TryAcquireSRWLockShared(&lock))return;
     if(thread==GetCurrentThreadId()) {
-        const auto* world=Eligible() && !fault ? World() : nullptr;
+        const bool idle=ObjectQueryWindowIdle();
+        if(!idle)total.pendingWrites+=used;
+        const auto* world=Eligible() && !fault && idle ? World() : nullptr;
         ++total.steps;
         for(unsigned i=0;i<used;++i) {
             if(world && !fault)Inspect(batch[i],step,world);
@@ -289,10 +320,10 @@ void Stop() noexcept {
     for(auto& s:batch){s.Clear();std::vector<Id>{}.swap(s.offered);}
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
-        "born=%u unbound=%u changed=%u other_epoch=%u",
+        "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
-        total.born,total.unbound,total.changed,total.otherEpoch);
+        total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites);
     used=0;thread=0;
 }
 void Update() noexcept {
@@ -304,6 +335,6 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     total={};thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1",originEpoch,thread);
 }
 } // namespace islandprobe

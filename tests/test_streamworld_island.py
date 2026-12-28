@@ -1,0 +1,51 @@
+"""No game or installation is required."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parent/'autopilot'))
+from streamworld_island_analyze import analyze
+
+
+DETAIL=('SWISLAND ray epoch=34 fired=33 serial=1 step=101 age=1 team=0 source=(1000,0) cell=(1000,0) '
+        'filter=13 offered=2 allowed=2 all=2885681153 original=2902458370 selected=2902458370 '
+        'visited=3 excluded=2 actor=1 fixed=0 same=1 error_mm=0.0000')
+CASE='\n'.join(('SWRUN straight start dist=516000 engage=1 hit=0',
+                'SWISLAND begin offline=1 read_only=1 epoch=33 thread=22',
+                'SWORIGIN epoch=34',DETAIL,'SWRUN straight done flown=516000',
+                'SWISLAND done steps=3 casts=3 source=3 stale=0 lost=0 skipped=0 unsupported=0 rays=1 empty=0 '
+                'original=1 matched=1 mismatch=0 actors=1 fixed=0 occluded=1 other_cell=0 faults=0 '
+                'born=1 unbound=0 changed=0 other_epoch=1'))
+
+
+class Islands(unittest.TestCase):
+    def test_positive(self):
+        result=analyze(CASE,require_crossing=True,require_actor=True)
+        self.assertEqual(result['problems'],[])
+        self.assertEqual(result['crossed_hits'],1)
+        self.assertTrue(result['verified'])
+
+    def test_negatives(self):
+        for x,y in [('hit=0','hit=1'),('offline=1','offline=0'),('SWORIGIN epoch=34',''),
+                    ('read_only=1','read_only=0'),('age=1','age=-1'),('actor=1','actor=0'),
+                    ('allowed=2','allowed=3'),('excluded=2','excluded=3'),('same=1','same=0'),
+                    ('error_mm=0.0000','error_mm=2.1'),('2902458370','4294967295'),
+                    ('selected=2902458370','selected=2885681153'),('filter=13','filter=13 filter=11'),
+                    ('faults=0','faults=1'),('source=(1000,0)',''),('original=1','original=0'),
+                    ('other_epoch=1','other_epoch=0'),('born=1','born=0'),('changed=0','changed=1'),
+                    ('mismatch=0','mismatch=1'),('SWISLAND done','ignored'),('SWISLAND begin','ignored'),
+                    ('SWRUN straight done','missing'),(DETAIL,''),(DETAIL,DETAIL+'\n'+DETAIL)]:
+            with self.subTest(field=x):
+                self.assertFalse(analyze(CASE.replace(x,y),require_crossing=True,require_actor=True)['verified'])
+
+    def test_coverage(self):
+        same=CASE.replace('fired=33','fired=34').replace('other_epoch=1','other_epoch=0')
+        self.assertTrue(analyze(same)['verified'])
+        self.assertFalse(analyze(same,require_crossing=True)['verified'])
+        fixed=CASE.replace('actor=1 fixed=0','actor=0 fixed=1').replace('actors=1 fixed=0','actors=0 fixed=1')
+        self.assertTrue(analyze(fixed)['verified'])
+        self.assertFalse(analyze(fixed,require_actor=True)['verified'])
+
+
+if __name__=='__main__':
+    unittest.main()

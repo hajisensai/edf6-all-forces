@@ -315,6 +315,31 @@ void InstalledGate() {
                 site->size,n);
 }
 
+void InstalledQueryGates() {
+    namespace mt=crew::objmt;
+    CHECK(!mt::QueryGateSite(mt::kPoseFunction) && !mt::QueryGateSite(0x11A70B0));
+    U pending=0,alien=0;
+    for(const auto function:mt::kQueryFunctions) {
+        const auto* g=mt::QueryGateSite(function);
+        CHECK(g && !std::memcmp(image+g->site,g->bytes,g->size));
+        if(!g)continue;
+        unsigned char memory[32+mt::kCaveMax]{};
+        const auto* flush=image+0x6E40B0;
+        auto* page=memory+32;
+        const auto n=mt::BuildGateCave(page,mt::kCaveMax,&pending,g->src,static_cast<U>(g->gate),
+                                       flush,g->bytes,g->size,memory+g->size);
+        CHECK(n>0 && n<=mt::kCaveMax);
+        memory[0]=0xE9;
+        const std::int32_t relative=27;
+        std::memcpy(memory+1,&relative,4);std::memset(memory+5,0x90,g->size-5);
+        const auto good=[&]{return mt::VerifyGateBytes(g,memory,page,&pending,flush);};
+        CHECK(good());
+        CHECK(!mt::VerifyGateBytes(g,memory,page,&alien,flush) && !mt::VerifyGateBytes(g,memory,page+1,&pending,flush));
+        for(std::size_t i=0;i<n;++i){page[i]^=1;CHECK(!good());page[i]^=1;}
+        for(unsigned i=0;i<g->size;++i){memory[i]^=1;CHECK(!good());memory[i]^=1;}
+        CHECK(good());
+    }
+}
 void Eligibility() {
     const rs::Identity good{Id(0),2,Id(0),rs::flags,0,1,1,1,6,true,false,false,true,true,true,true};
     CHECK(good.Same(good));
@@ -535,7 +560,7 @@ int main(int argc,char** argv) {
     }
     lookup::Run();
     islands::Run();
-    InstalledGate();
+    InstalledGate();InstalledQueryGates();
     scene.Reset();Pending();
     std::puts("pending and generation controls checked");
     Timeline();Boundary();

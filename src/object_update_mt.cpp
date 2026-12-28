@@ -23,6 +23,7 @@ using namespace objmt;
 Engine engine;
 bool installed=false;
 const unsigned char* installedPoseGate=nullptr;
+const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
 std::uint32_t layers[32]{};
 bool layersKnown=false;
@@ -253,6 +254,8 @@ bool InstallObjectUpdateMultithread() noexcept {
             return false;
         }
         if(g.site==objmt::kPoseGate)installedPoseGate=page;
+        for(unsigned i=0;i<objmt::kQueryCount;++i)
+            if(g.function==objmt::kQueryFunctions[i])installedQueryGates[i]=page;
         ++gates;
     }
     bool changed=false;
@@ -315,6 +318,24 @@ bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
     }
     return objmt::VerifyPoseGateBytes(site,installedPoseGate,&engine.pending,
                                       reinterpret_cast<const void*>(&GateHit),original);
+}
+
+bool VerifyObjectQueryGate(unsigned function,unsigned& site,unsigned& count,unsigned char (&original)[10]) noexcept {
+    const auto* gate=objmt::QueryGateSite(function);
+    if(!gate || !ObjectUpdateWorkersReady() || !edf::Readable(image+gate->site,gate->size))return false;
+    const unsigned char* owned=nullptr;
+    for(unsigned i=0;i<objmt::kQueryCount;++i)if(objmt::kQueryFunctions[i]==function)owned=installedQueryGates[i];
+    if(!owned || !edf::Readable(owned,objmt::kCaveMax))return false;
+    for(unsigned i=0;i<gate->size;++i) {
+        const auto* owner=edf::CodeOwner(image+gate->site+i);
+        if(!owner || std::strcmp(edf::SourceName(owner),"object_update_mt.cpp"))return false;
+    }
+    if(!objmt::VerifyGateBytes(gate,image+gate->site,owned,&engine.pending,reinterpret_cast<const void*>(&GateHit)))return false;
+    site=gate->site;count=gate->size;std::memcpy(original,gate->bytes,count);
+    return true;
+}
+bool ObjectQueryWindowIdle() noexcept {
+    return !installed || (!engine.pending && !engine.inFlush && !engine.open);
 }
 
 void FlushObjectUpdates() noexcept {
