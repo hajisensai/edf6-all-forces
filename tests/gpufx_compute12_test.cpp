@@ -5,6 +5,7 @@
 // Every result comparison is byte-exact, never an image tolerance.
 #include "gpufx/gpufx_compute.h"
 #include "gpufx/dx12_device.h"
+#include "gpufx/gpufx_compute12_bridge.h"
 #include "render_coverage.h"
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
@@ -34,19 +35,19 @@ unsigned failures=0,checks=0;
 void StartCount() {
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
     using namespace crew::coverage;
-    std::memset(detail::calls,0,sizeof(detail::calls));
-    detail::invalid=0;
-    detail::listening.store(true);
+    std::memset(crew::coverage::detail::calls,0,sizeof(crew::coverage::detail::calls));
+    crew::coverage::detail::invalid=0;
+    crew::coverage::detail::listening.store(true);
 #endif
 }
 void CheckCount(unsigned reference,unsigned proof,unsigned native) {
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
     using namespace crew::coverage;
-    detail::listening.store(false);
-    CHECK(!detail::invalid);
-    CHECK(detail::calls[static_cast<unsigned>(Path::Extra11)]==reference);
-    CHECK(detail::calls[static_cast<unsigned>(Path::Proof12)]==proof);
-    CHECK(detail::calls[static_cast<unsigned>(Path::Extra12)]==native);
+    crew::coverage::detail::listening.store(false);
+    CHECK(!crew::coverage::detail::invalid);
+    CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Extra11)]==reference);
+    CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Proof12)]==proof);
+    CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Extra12)]==native);
 #else
     (void)reference;(void)proof;(void)native;
 #endif
@@ -299,6 +300,32 @@ void Populate(SimFrame& f,unsigned serial,unsigned size=9) {
         vents.push_back({{origin+120,1,-7},1,{.6f,0,.8f},1.5f,-4,5,8,0});
     }
 }
+void DivergenceOrder(Pair& pair,const SimFrame& f) {
+    // Use the reference transport and first-principles face differences,
+    // irrespective of the shader implementation chosen by DX12. Skip
+    // exterior samples, whose missing face is supplied by the wind map.
+    std::vector<unsigned char> velocity,pressure;
+    if(!pair.stock.ReadFlowForTest(pair.dc,1,2,velocity)||!pair.stock.ReadFlowForTest(pair.dc,2,2,pressure)) {
+        CHECK(false);return;
+    }
+    const auto load=[](const unsigned char* p) {float x=0;std::memcpy(&x,p,4);return x;};
+    unsigned checked=0,bad=0,reordered=0;
+    for(unsigned d=0;d<2;++d)for(int z=1;z<32;++z)for(int y=1;y<16;++y)for(int x=1;x<32;++x) {
+        if(f.walls[d].Solid(x,y,z))continue;
+        const auto cell=kCells*d+unsigned(x+32*(y+16*z));
+        const auto* v=velocity.data()+cell*16;
+        const float a=load(v),b=load(v-16),c=load(v+4),e=load(v+4-32*16),g=load(v+8),h=load(v+8-512*16);
+        const float expected=a-b+c-e+g-h;
+        const float grouped=(a-b)+(c-e)+(g-h);
+        const float actual=load(pressure.data()+cell*8+4);
+        ++checked;
+        if(std::memcmp(&actual,&expected,4))++bad;
+        if(std::memcmp(&actual,&grouped,4))++reordered;
+    }
+    CHECK(checked>0&&bad==0);
+    CHECK(reordered>0); // the edge case must actually reject reassociation
+}
+
 void AirCases(Software& host) {
     Pair pair;
     if(!pair.Init(host,Mode::Native)){CHECK(false);return;}
@@ -313,6 +340,10 @@ void AirCases(Software& host) {
     disturbance.b[1]=1;disturbance.reach=45;
     f.disturbers=&disturbance;f.disturberCount=1;
     f.now=.05f;f.clear=true;StartCount();pair.Step(f);CheckCount(32,16,0);pair.CompareAir(2);
+    ComPtr<ID3D11On12Device> translated;
+    const bool wrapped=SUCCEEDED(host.device.As(&translated));
+    CHECK(pair.port.OrderedDivergenceForTest()!=wrapped);
+    if(!wrapped)DivergenceOrder(pair,f);
     Diagnostics(pair.port);
     f.clear=false;f.recordCount=0;
     const auto read=pair.port.Status12().shadowReads;
@@ -595,6 +626,19 @@ bool Synthetic(Software& host) {
     return !mismatched;
 }
 
+void ComparisonEdges() {
+    // A one-ULP change at byte 4, signed zero, infinities and NaN payloads
+    // must remain distinguishable. No epsilon or float-only equality.
+    constexpr unsigned a[]{0,0x3f800000,0x80000000,0x7f800000,0x7fc00000,0x7f7fffff};
+    constexpr unsigned b[]{0,0x3f800001,0,0xff800000,0x7fc00001,0xff7fffff};
+    const auto d=compute12::detail::Inspect({},1,128,0,reinterpret_cast<const unsigned char*>(a),
+                                           reinterpret_cast<const unsigned char*>(b),sizeof(a));
+    CHECK(d.first==4 && d.offset==4 && d.value11==a[1] && d.value12==b[1]);
+    CHECK(d.changedWords==5 && d.changedBytes==5 && d.nonfinite==2);
+    CHECK(d.maxAt==20 && d.max11==a[5] && d.max12==b[5] && d.maxAbs>6.8e38);
+    CHECK(!std::strcmp(d.region,"air")&&!std::strcmp(d.kernel,"CsProject"));
+}
+
 void Configuration() {
     // Tests run in a private process. A normal run covers the native
     // developer override, --debug covers strict proof winning over INI.
@@ -613,7 +657,7 @@ int main(int argc,char** argv) {
     validation=synthetic || (argc>1&&!std::strcmp(argv[1],"--debug"));
     const bool on12=argc>1&&!std::strcmp(argv[argc-1],"--on12");
     if(argc>3 || (argc==3&&(!validation||!on12)) || (argc==2&&!validation&&!on12&&!hardware))return 2;
-    Configuration();
+    Configuration();ComparisonEdges();
     if(validation&&!ValidationLayer()){std::puts("SKIP: D3D12 debug layer unavailable");return 77;}
     Software host;
     if(!host.Open(nullptr,hardware)) {

@@ -8,6 +8,7 @@
 #include "../config.h"
 #endif
 #include "gpufx_compile_defs.h"
+#include "dx12_device.h"
 #include "../embedded_dxbc.h"
 #include "../atmosphere.h"
 #include <algorithm>
@@ -453,12 +454,26 @@ float3 Velocity(int3 q){
     return v;
 }
 float Pressure(int3 q){if(!Inside(q))return 0;return PressureIn[Cell(q)].x;}
+#ifdef GPUFX_ORDERED_DIVERGENCE
+// Preserve every finite binary32 value and pass exceptional values
+// through. Materialize the same intermediate results as the direct
+// DX11 driver without forcing the upstream grid sampler into IEEE mode.
+float FlowRound(float v) {
+    return (asuint(v)&0x7f800000u)==0x7f800000u?v:min(v,asfloat(0x7f7fffff));
+}
+float3 FlowRound(float3 v) {return float3(FlowRound(v.x),FlowRound(v.y),FlowRound(v.z));}
+#endif
 [numthreads(8,4,4)]
 void CsDiverge(uint3 id:SV_DispatchThreadID) {
     int3 q=LocalCell(id);
     if(Solid(q)){PressureIn[Cell(q)]=0;return;}
     float3 v=Velocity(q);
+#ifdef GPUFX_ORDERED_DIVERGENCE
+    float3 lo=FlowRound(float3(Velocity(q-X).x,Velocity(q-Y).y,Velocity(q-Z).z));
+    float div=FlowRound(FlowRound(FlowRound(FlowRound(v.x-lo.x)+v.y)-lo.y)+v.z)-lo.z;
+#else
     float div=v.x-Velocity(q-X).x+v.y-Velocity(q-Y).y+v.z-Velocity(q-Z).z;
+#endif
     PressureIn[Cell(q)]=float2(0,div);
 }
 [numthreads(8,4,4)]
@@ -824,6 +839,22 @@ void ComputeSim::Reset() noexcept {
     *this=ComputeSim{};
 }
 
+static bool OrderedDivergence(ID3D11Device* host) noexcept {
+    // Keep the source PSO for all other device families. In particular
+    // 11-on-12 has a different reference compiler from direct DX11.
+    Microsoft::WRL::ComPtr<ID3D11On12Device> translated;
+    if(SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(&translated))))return false;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dx;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if(FAILED(host->QueryInterface(IID_PPV_ARGS(&dx))) || FAILED(dx->GetAdapter(&adapter)) ||
+       !adapter || FAILED(adapter->GetDesc(&desc)))return false;
+#ifndef EDF6VehicleCrew_EXPORTS
+    if(desc.VendorId==0x1414 && desc.DeviceId==0x8c)return true; // WARP fixture
+#endif
+    return desc.VendorId==0x10de;
+}
+
 void ComputeSim::Select(compute12::Mode requested) noexcept {
     if(selected_==requested)return;
     // Never recreate the authoritative DX11 simulation on an INI change.
@@ -837,6 +868,20 @@ void ComputeSim::Select(compute12::Mode requested) noexcept {
     for(unsigned i=0;i<compute12::kKernels;++i) {
         const auto& code=previous_->code[i];
         programs[i]={code->GetBufferPointer(),code->GetBufferSize()};
+    }
+    if(OrderedDivergence(device_.Get())) {
+        // The DX11 bytecode above is deliberately unchanged. Compile
+        // only the alternative DX12 kernel, once on this device.
+        auto& code=previous_->divergence;
+        if(!code)try {
+            ComputeDefines defines;
+            defines.macros.insert(defines.macros.begin(),D3D_SHADER_MACRO{"GPUFX_ORDERED_DIVERGENCE","1"});
+            if(!previous_->compiler || FAILED(previous_->compiler(kCompute,sizeof(kCompute)-1,"gpufx_compute",
+                            defines.macros.data(),nullptr,"CsDiverge","cs_5_0",dxbc::kFlags,0,&code,nullptr)) || !code) {
+                native_->Block("ordered divergence compile");return;
+            }
+        } catch(...) {native_->Block("ordered divergence allocation");return;}
+        programs[static_cast<unsigned>(compute12::Kernel::Diverge)]={code->GetBufferPointer(),code->GetBufferSize()};
     }
     if(!native_->Init(device_.Get(),requested,programs))return;
     if(previous_->initialized)native_->Descriptions(previous_->descriptions,previous_->initialized);
@@ -863,6 +908,11 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         static_assert(std::size(entries)==compute12::kKernels);
         // Failure to keep the optional peer state never disables DX11.
         previous_.reset(new(std::nothrow) PreviousInputs);
+#if defined(EDF6_EMBED_DXBC) && defined(EDF6VehicleCrew_EXPORTS)
+        if(previous_)previous_->compiler=D3DCompile;
+#else
+        if(previous_)previous_->compiler=compile;
+#endif
         for(const Entry& e:entries) {
             dxbc::Code code;
 #ifdef EDF6_EMBED_DXBC

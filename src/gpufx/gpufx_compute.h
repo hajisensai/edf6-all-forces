@@ -33,6 +33,7 @@ public:
         return native_?native_->Status():off;
     }
 #ifndef EDF6VehicleCrew_EXPORTS
+    bool OrderedDivergenceForTest() const noexcept {return previous_&&previous_->divergence;}
     void CorruptNextComparisonForTest() noexcept {if(native_)native_->CorruptNextComparisonForTest();}
     bool ReadControlForTest(ID3D11DeviceContext* dc,std::vector<unsigned char>& out) noexcept {
         return ReadBuffer(dc,controlCell_.Get(),16,out);
@@ -71,6 +72,8 @@ private:
     // CPU inputs that are not supplied on every simulation/view.
     struct PreviousInputs {
         dxbc::Code code[compute12::kKernels]{};
+        CompileFn compiler=nullptr;
+        ComPtr<ID3DBlob> divergence;
         GpuDesc descriptions[kDescs]{};
         unsigned initialized=0;
         compute12::BoundaryConstants boundary{};
