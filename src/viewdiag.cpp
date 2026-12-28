@@ -74,10 +74,10 @@ void __fastcall CheckedProperty(void* object,int property,bool enabled) noexcept
     if(visibility::Set(object,property,enabled,umbraProperty))return;
     const auto count=detachedProperties.fetch_add(1,std::memory_order_relaxed);
     if(count<kUmbraLogs) {
-        const auto at=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
         const auto base=reinterpret_cast<std::uintptr_t>(image);
         Log("VIEWDIAG detached visibility property=%d enabled=%d caller=%X count=%u",
-            property,int(enabled),at>=base && at-base<0x2400000 ? unsigned(at-base) : 0u,count+1);
+            property,int(enabled),caller>=base && caller-base<0x2400000 ? unsigned(caller-base) : 0u,count+1);
     }
 }
 bool InstallPropertyWatch() noexcept {
