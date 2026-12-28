@@ -3658,6 +3658,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_field_color12_batch_game.cpp
     src/gpufx/gpufx_ui12.cpp src/gpufx/gpufx_ui12_game.cpp
     src/gpufx/gpufx_layer12.cpp src/gpufx/gpufx_layer12_game.cpp
+    src/gpufx/gpufx_ao12.cpp src/gpufx/gpufx_ao12_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
 add_executable(gpufx_field_color12_test EXCLUDE_FROM_ALL tests/gpufx_field_color12_test.cpp src/gpufx/gpufx_field_color12.cpp
     src/gpufx/gpufx_field_color12_native.cpp src/gpufx/gpufx_field12.cpp)
@@ -3696,6 +3697,12 @@ target_link_libraries(gpufx_layer12_test PRIVATE d3d11)
 target_compile_options(gpufx_layer12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_layer12_test)
 add_test(NAME gpufx_layer12 COMMAND gpufx_layer12_test)
+add_executable(gpufx_ao12_test EXCLUDE_FROM_ALL tests/gpufx_ao12_test.cpp src/gpufx/gpufx_ao12.cpp)
+target_include_directories(gpufx_ao12_test PRIVATE src)
+target_link_libraries(gpufx_ao12_test PRIVATE d3d11)
+target_compile_options(gpufx_ao12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_ao12_test)
+add_test(NAME gpufx_ao12 COMMAND gpufx_ao12_test)
 foreach(cloud_target IN ITEMS EDF6VehicleCrew gpufx_gpu_test gpufx_compute_test)
     target_sources(${cloud_target} PRIVATE src/gpufx/gpufx_cloud12.cpp)
 endforeach()

@@ -114,6 +114,7 @@
     bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
     bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
+    bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
     bool nativeLayer12=false;       // Verify the original alpha and history shaders on D3D12 before offline-only submission
     bool nativePostShared12=false;  // Share compatible HDR and history textures only. Working UAVs stay on the native D3D12 device
     bool nativeRayPack12=false;     // Pack the selected ray input on the same D3D12 queue as the volume cloud
@@ -837,6 +838,7 @@
     n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
     n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
+    n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);
     n.nativeLayer12=ReadBool(L"NativeLayer12",n.nativeLayer12);
     n.nativePostShared12=ReadBool(L"NativePostShared12",n.nativePostShared12);
     n.nativeRayPack12=ReadBool(L"NativeRayPack12",n.nativeRayPack12);

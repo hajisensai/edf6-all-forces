@@ -1,0 +1,529 @@
+#include "gpufx_ao12.h"
+#include <dxgi1_4.h>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <new>
+
+namespace crew::ao12 {
+using Microsoft::WRL::ComPtr;
+UINT Stamp(const void* data,UINT length) noexcept {
+    if(!data)return 0;
+    UINT h=2166136261u;
+    const auto* p=static_cast<const unsigned char*>(data);
+    for(UINT i=0;i<length;++i)h=(h^p[i])*16777619u;
+    return h;
+}
+bool Plan::Append(Kernel k,UINT x,UINT y,UINT z) noexcept {
+    if(unsigned(k)>=kCount || !x || !y || x>65535 || y>65535 || z!=1 || Clear() ||
+       (k==Kernel::clear ? count!=0 : k!=At(count)) || count==UINT_MAX)return false;
+    auto& g=groups[unsigned(k)];
+    if(g.x && (g.x!=x || g.y!=y))return false;
+    g={x,y};++count;
+    return true;
+}
+bool Plan::Valid(UINT w,UINT h,UINT sw,UINT sh) const noexcept {
+    if(w<2 || h<2 || w>16384 || h>16384 || !sw || !sh || sw>8192 || sh>8192)return false;
+    const UINT x=w/2,y=h/2;
+    const auto& g=groups[unsigned(At(0))];
+    if(g.x!=(x+7)/8 || g.y!=(y+7)/8)return false;
+    if(Clear())return count==1;
+    if(x>sw || y>sh || count<3 || !(count&1) || groups[1].y!=y || groups[2].x!=x ||
+       !groups[1].x || groups[1].x>x || !groups[2].y || groups[2].y>y)return false;
+    return count==3 || (groups[3].x==(x+119)/120 && groups[3].y==y &&
+                        groups[4].x==x && groups[4].y==(y+119)/120);
+}
+bool Frame::Update(Constants cb,const void* input,UINT size) noexcept {
+    const auto id=unsigned(cb);
+    if(id>=4 || !input || size!=sizes[id] || (updated&(1u<<id)))return false;
+    std::memcpy(data[id],input,size);updated|=1u<<id;return true;
+}
+
+namespace {
+constexpr UINT stride=D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+constexpr UINT stripe=64;
+constexpr UINT result=unsigned(Texture::b);
+bool Fail(Stats& s,const char* stage,HRESULT hr=E_INVALIDARG) noexcept {
+    s.failure=stage;s.hr=hr;return false;
+}
+#define AO_HR(call,stage) do {const auto hr_=(call);if(FAILED(hr_))return Fail(s,stage,hr_);} while(0)
+
+UINT64 Token(ID3D11DeviceChild* value) noexcept {
+    static constexpr GUID tag={0xd8bc7453,0x246a,0x40b5,{0xb1,0x63,0x30,0xb4,0xe8,0x03,0xee,0x38}};
+    static std::atomic<UINT64> next{1};
+    UINT64 token=0;UINT n=sizeof(token);
+    if(SUCCEEDED(value->GetPrivateData(tag,&n,&token)))return n==sizeof(token)?token:0;
+    token=next.fetch_add(1,std::memory_order_relaxed);
+    return SUCCEEDED(value->SetPrivateData(tag,sizeof(token),&token))?token:0;
+}
+struct Key {
+    std::array<UINT64,kTextures+kCount+1> owners{};
+    Plan plan{};
+    bool operator==(const Key& b) const noexcept {
+        return owners==b.owners && plan.count==b.plan.count &&
+               !std::memcmp(plan.groups,b.plan.groups,sizeof(plan.groups));
+    }
+    bool Capture(ID3D11DeviceContext* dc,const Frame& f,Stats& s) noexcept {
+        if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !f.stock)return Fail(s,"context");
+        ComPtr<ID3D11Predicate> predicate;BOOL want=FALSE;dc->GetPredication(&predicate,&want);
+        if(predicate)return Fail(s,"predicated");
+        ComPtr<ID3D11Device> device;dc->GetDevice(&device);
+        auto add=[&](UINT index,ID3D11DeviceChild* value) {
+            if(!value)return false;
+            ComPtr<ID3D11Device> actual;value->GetDevice(&actual);
+            if(actual.Get()!=device.Get())return false;
+            owners[index]=Token(value);
+            return owners[index]!=0;
+        };
+        plan=f.plan;
+        for(UINT i=0;i<kTextures;++i) {
+            auto* t=f.textures[i];
+            if(!add(i,t))return Fail(s,"owner");
+            for(UINT j=0;j<i;++j)if(t==f.textures[j])return Fail(s,"alias");
+            D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);
+            if(d.MipLevels!=1 || d.ArraySize!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality ||
+               d.Usage!=D3D11_USAGE_DEFAULT || d.CPUAccessFlags || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
+               (d.MiscFlags && d.MiscFlags!=post12::kSharedFlags))return Fail(s,"texture");
+            if(!i) {
+                if(d.Format!=DXGI_FORMAT_R32_TYPELESS && d.Format!=formats[i])return Fail(s,"depth format");
+                s.w=d.Width;s.h=d.Height;
+            } else {
+                if(i==1){s.sw=d.Width;s.sh=d.Height;}
+                if(d.Format!=formats[i] || d.Width!=s.sw || d.Height!=s.sh ||
+                   !(d.BindFlags&D3D11_BIND_UNORDERED_ACCESS))return Fail(s,"scratch");
+            }
+        }
+        if(!plan.Valid(s.w,s.h,s.sw,s.sh))return Fail(s,"plan");
+        if(!plan.Clear() && (f.updated!=15 || (plan.count>3 && !add(kTextures+kCount,f.filter))))
+            return Fail(s,"parameters");
+        for(UINT i=0;i<kCount;++i)if(plan.groups[i].x) {
+            if(!add(kTextures+i,f.shaders[i]) || Stamp(f.code[i],programs[i].size)!=programs[i].hash)
+                return Fail(s,"shader");
+        }
+        return true;
+    }
+};
+struct Approval {
+    Key key;
+    bool passed=false,closed=false;
+    unsigned attempts=0;
+};
+struct Isolate {
+    ID3D11DeviceContext4* dc;
+    ComPtr<ID3DDeviceContextState> previous;
+    Isolate(ID3D11DeviceContext4* c,ID3DDeviceContextState* state) noexcept:dc(c) {
+        dc->SwapDeviceContextState(state,&previous);dc->ClearState();
+    }
+    ~Isolate() noexcept {dc->ClearState();dc->SwapDeviceContextState(previous.Get(),nullptr);}
+};
+struct Proof {
+    struct Check {
+        ComPtr<ID3D11Texture2D> before,trial,rows[3];
+    } images[kTextures];
+    bool Init(ID3D11Device* device,const Frame& f,Stats& s) noexcept {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=s.sw;d.Height=s.sh;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            auto& image=images[i];d.Format=formats[i];
+            AO_HR(device->CreateTexture2D(&d,nullptr,&image.before),"proof before");
+            AO_HR(device->CreateTexture2D(&d,nullptr,&image.trial),"proof candidate");
+            auto staging=d;
+            staging.Usage=D3D11_USAGE_STAGING;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            staging.Height=(std::min)(stripe,s.sh);
+            for(auto& row:image.rows)AO_HR(device->CreateTexture2D(&staging,nullptr,&row),"proof staging");
+        }
+        return true;
+    }
+    bool Compare(ID3D11DeviceContext* dc,const Frame& f,Stats& s) noexcept {
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            auto& image=images[i];
+            ID3D11Texture2D* src[]={image.before.Get(),f.textures[i],image.trial.Get()};
+            for(UINT y=0;y<s.sh;y+=stripe) {
+                if(!f.Current())return Fail(s,"session",E_ABORT);
+                const D3D11_BOX box{0,y,0,s.sw,(std::min)(s.sh,y+stripe),1};
+                for(UINT j=0;j<3;++j)dc->CopySubresourceRegion(image.rows[j].Get(),0,0,0,0,src[j],0,&box);
+                D3D11_MAPPED_SUBRESOURCE m[3]{};
+                for(UINT j=0;j<3;++j) {
+                    const auto hr=dc->Map(image.rows[j].Get(),0,D3D11_MAP_READ,0,&m[j]);
+                    if(FAILED(hr)) {
+                        while(j)dc->Unmap(image.rows[--j].Get(),0);
+                        return Fail(s,"proof map",hr);
+                    }
+                }
+                for(UINT p=0;p<box.bottom-y;++p) {
+                    auto get=[&](UINT j){return static_cast<const unsigned char*>(m[j].pData)+p*m[j].RowPitch;};
+                    const auto *before=get(0),*stock=get(1),*trial=get(2);
+                    for(UINT x=0;x<s.sw*4;x+=4)s.changed[i]+=std::memcmp(before+x,stock+x,4)!=0;
+                    if(std::memcmp(stock,trial,s.sw*4))
+                        for(UINT x=0;x<s.sw*4;++x)s.different+=stock[x]!=trial[x];
+                    s.compared+=s.sw*4;
+                }
+                for(auto& row:image.rows)dc->Unmap(row.Get(),0);
+            }
+        }
+        return !s.different || Fail(s,"pixels",E_FAIL);
+    }
+};
+struct Image {
+    ComPtr<ID3D11Texture2D> host;
+    ComPtr<ID3D12Resource> shared,work;
+};
+struct Slot {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12DescriptorHeap> sampler;
+    UINT64 samplerId=0,complete=0;
+    Plan plan;
+};
+}
+struct Renderer::Impl {
+    ComPtr<ID3D11DeviceContext> owner;
+    ComPtr<ID3D11Device5> graphics;
+    ComPtr<ID3D11DeviceContext4> dc;
+    ComPtr<ID3DDeviceContextState> isolated;
+    ComPtr<IDXGIAdapter3> adapter;
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12RootSignature> signature;
+    ComPtr<ID3D12PipelineState> shaders[kCount];
+    ComPtr<ID3D12Fence> ready,done;
+    ComPtr<ID3D11Fence> ready11,done11;
+    ComPtr<ID3D12DescriptorHeap> views;
+    ComPtr<ID3D12Resource> constants;
+    Image images[kTextures];
+    std::array<Approval,32> approvals{};
+    static constexpr UINT slots=4;
+    Slot packets[slots];
+    unsigned char* mapped=nullptr;
+    UINT w=0,h=0,sw=0,sh=0;
+    UINT64 serial=0;
+    bool software=false,stopped=false;
+    ~Impl() noexcept {
+        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
+           SUCCEEDED(device->GetDeviceRemovedReason())) {
+            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+        }
+        if(mapped)constants->Unmap(0,nullptr);
+    }
+    bool Budget(bool initial,const Plan& p,Stats& s) const noexcept {
+        const UINT64 work=initial ? UINT64(w)*h*4+UINT64(sw)*sh*24 : 0;
+        const UINT64 planes=p.Clear()?1u:3u;
+        const UINT64 proof=UINT64(sw)*sh*8*planes;
+        const UINT64 staging=UINT64(sw)*(std::min)(sh,stripe)*12*planes;
+        MEMORYSTATUSEX mem{};mem.dwLength=sizeof(mem);
+        if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<work+proof+staging+(128ull<<20))
+            return Fail(s,"commit reserve",E_OUTOFMEMORY);
+        if(!software) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            AO_HR(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info),"budget");
+            if(info.CurrentUsage>=info.Budget || info.Budget-info.CurrentUsage<work+proof+(32ull<<20))
+                return Fail(s,"local reserve",E_OUTOFMEMORY);
+        }
+        return true;
+    }
+    bool Fence(ComPtr<ID3D12Fence>& fence,ComPtr<ID3D11Fence>& alias,Stats& s) noexcept {
+        HANDLE handle=nullptr;
+        AO_HR(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)),"fence");
+        AO_HR(device->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"fence handle");
+        const auto hr=graphics->OpenSharedFence(handle,IID_PPV_ARGS(&alias));CloseHandle(handle);
+        return SUCCEEDED(hr) || Fail(s,"fence import",hr);
+    }
+    bool Target(UINT i,Stats& s) noexcept {
+        auto& image=images[i];
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width=i?sw:w;d.Height=i?sh:h;d.Format=formats[i];
+        d.SampleDesc.Count=d.DepthOrArraySize=d.MipLevels=1;
+        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        AO_HR(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,
+              nullptr,IID_PPV_ARGS(&image.shared)),"bridge");
+        HANDLE handle=nullptr;
+        AO_HR(device->CreateSharedHandle(image.shared.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"bridge handle");
+        const auto hr=graphics->OpenSharedResource1(handle,IID_PPV_ARGS(&image.host));CloseHandle(handle);
+        if(FAILED(hr))return Fail(s,"bridge import",hr);
+        D3D11_TEXTURE2D_DESC got{};image.host->GetDesc(&got);
+        if(got.Width!=d.Width || got.Height!=d.Height || got.Format!=d.Format ||
+           got.MipLevels!=1 || got.ArraySize!=1 || got.SampleDesc.Count!=1)return Fail(s,"bridge shape");
+        if(i) {
+            d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            AO_HR(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
+                  nullptr,IID_PPV_ARGS(&image.work)),"private UAV");
+        }
+        return true;
+    }
+    bool Init(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept {
+        owner=context;w=s.w;h=s.h;sw=s.sw;sh=s.sh;
+        const HMODULE runtime=post12::Runtime12();
+        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
+        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
+        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        ComPtr<ID3D11Device> base;context->GetDevice(&base);
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> parent;
+        AO_HR(base.As(&graphics),"device5");
+        AO_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
+        AO_HR(base.As(&dxgi),"DXGI");
+        AO_HR(dxgi->GetAdapter(&parent),"adapter");
+        AO_HR(parent.As(&adapter),"adapter3");
+        DXGI_ADAPTER_DESC1 desc{};
+        AO_HR(adapter->GetDesc1(&desc),"adapter shape");
+        software=(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
+        if(!Budget(true,f.plan,s))return false;
+        const auto level=graphics->GetFeatureLevel();
+        const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
+                         D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
+        AO_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
+                  nullptr,&isolated),"isolated state");
+        AO_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
+        D3D12_COMMAND_QUEUE_DESC command{};command.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        AO_HR(device->CreateCommandQueue(&command,IID_PPV_ARGS(&queue)),"queue");
+        if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
+        D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,3},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0}};
+        D3D12_ROOT_PARAMETER params[4]{};
+        params[0].ParameterType=params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[0].Descriptor={0,0};params[1].Descriptor={1,0};
+        params[2].ParameterType=params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[2].DescriptorTable={2,ranges};params[3].DescriptorTable={1,ranges+2};
+        D3D12_ROOT_SIGNATURE_DESC root{};root.NumParameters=4;root.pParameters=params;
+        ComPtr<ID3DBlob> blob;
+        AO_HR(serialize(&root,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr),"root serialize");
+        AO_HR(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),
+              IID_PPV_ARGS(&signature)),"signature");
+        for(UINT i=0;i<kTextures;++i)if(!Target(i,s))return false;
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=4*kCount;
+        hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        AO_HR(device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&views)),"descriptor heap");
+        auto hnd=views->GetCPUDescriptorHandleForHeapStart();
+        const auto size=device->GetDescriptorHandleIncrementSize(hd.Type);
+        D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
+        empty.Format=DXGI_FORMAT_R32_FLOAT;empty.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+        empty.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;empty.Texture2D.MipLevels=1;
+        for(UINT i=0;i<kCount;++i) {
+            for(UINT j=0;j<3;++j) {
+                const Texture src=!j?bindings[i].src:j==2 && Kernel(i)==Kernel::alongY?Texture::a:Texture::none;
+                if(src==Texture::none)device->CreateShaderResourceView(nullptr,&empty,hnd);
+                else {
+                    const auto& t=images[unsigned(src)];
+                    device->CreateShaderResourceView(src==Texture::depth?t.shared.Get():t.work.Get(),nullptr,hnd);
+                }
+                hnd.ptr+=size;
+            }
+            device->CreateUnorderedAccessView(images[unsigned(bindings[i].dst)].work.Get(),nullptr,nullptr,hnd);
+            hnd.ptr+=size;
+        }
+        D3D12_HEAP_PROPERTIES upload{};
+        upload.Type=D3D12_HEAP_TYPE_UPLOAD;upload.CreationNodeMask=upload.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=slots*4*stride;d.Height=1;
+        d.SampleDesc.Count=d.MipLevels=d.DepthOrArraySize=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        AO_HR(device->CreateCommittedResource(&upload,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_GENERIC_READ,
+              nullptr,IID_PPV_ARGS(&constants)),"upload");
+        D3D12_RANGE none{};void* p=nullptr;
+        AO_HR(constants->Map(0,&none,&p),"map");mapped=static_cast<unsigned char*>(p);
+        return true;
+    }
+    bool Record(UINT index,const Frame& f,const Key& key,Stats& s) noexcept {
+        auto& p=packets[index];p=Slot{};p.samplerId=key.owners.back();p.plan=f.plan;
+        for(UINT i=0;i<kCount;++i)if(f.plan.groups[i].x && !shaders[i]) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};
+            ps.pRootSignature=signature.Get();ps.CS={f.code[i],programs[i].size};
+            AO_HR(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&shaders[i])),"PSO");
+        }
+        constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        AO_HR(device->CreateCommandAllocator(type,IID_PPV_ARGS(&p.allocator)),"allocator");
+        AO_HR(device->CreateCommandList(0,type,p.allocator.Get(),nullptr,IID_PPV_ARGS(&p.list)),"list");
+        auto* list=p.list.Get();
+        list->SetComputeRootSignature(signature.Get());
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;heap.NumDescriptors=1;
+        heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        AO_HR(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&p.sampler)),"sampler heap");
+        D3D12_SAMPLER_DESC samp{};
+        if(f.plan.count>3) {
+            D3D11_SAMPLER_DESC a{};f.filter->GetDesc(&a);
+            samp.Filter=D3D12_FILTER(a.Filter);samp.AddressU=D3D12_TEXTURE_ADDRESS_MODE(a.AddressU);
+            samp.AddressV=D3D12_TEXTURE_ADDRESS_MODE(a.AddressV);samp.AddressW=D3D12_TEXTURE_ADDRESS_MODE(a.AddressW);
+            samp.MaxAnisotropy=a.MaxAnisotropy;samp.ComparisonFunc=D3D12_COMPARISON_FUNC(a.ComparisonFunc);
+            samp.MipLODBias=a.MipLODBias;samp.MinLOD=a.MinLOD;samp.MaxLOD=a.MaxLOD;
+            std::memcpy(samp.BorderColor,a.BorderColor,sizeof(a.BorderColor));
+        } else {
+            samp.Filter=D3D12_FILTER_MIN_MAG_MIP_POINT;samp.MaxAnisotropy=1;
+            samp.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER;
+            samp.AddressU=samp.AddressV=samp.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        }
+        device->CreateSampler(&samp,p.sampler->GetCPUDescriptorHandleForHeapStart());
+        ID3D12DescriptorHeap* heaps[]={views.Get(),p.sampler.Get()};
+        list->SetDescriptorHeaps(2,heaps);
+        list->SetComputeRootDescriptorTable(3,p.sampler->GetGPUDescriptorHandleForHeapStart());
+        const auto table=views->GetGPUDescriptorHandleForHeapStart();
+        const UINT step=4*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        const auto cb=constants->GetGPUVirtualAddress()+stride*4*index;
+        list->SetComputeRootConstantBufferView(1,cb+stride*unsigned(Constants::settings));
+        using State=D3D12_RESOURCE_STATES;
+        constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE,
+                       dst=D3D12_RESOURCE_STATE_COPY_DEST,uav=D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                       read=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        const auto move=[&](ID3D12Resource* r,State from,State to) {
+            if(from==to)return;
+            D3D12_RESOURCE_BARRIER b{};
+            b.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
+            list->ResourceBarrier(1,&b);
+        };
+        State state[kTextures]{};
+        const auto change=[&](Texture t,State to) {
+            const auto i=unsigned(t);
+            move(i?images[i].work.Get():images[i].shared.Get(),state[i],to);
+            state[i]=to;
+        };
+        // A split view may use only a corner of these physical textures.
+        // Preserve every texel and the previous contents outside the pass.
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            auto& t=images[i];
+            move(t.shared.Get(),common,src);change(Texture(i),dst);
+            list->CopyResource(t.work.Get(),t.shared.Get());
+        }
+        for(UINT i=0;i<f.plan.count;++i) {
+            const auto k=f.plan.At(i);const UINT id=unsigned(k);
+            const auto& binding=bindings[id];
+            if(binding.src!=Texture::none)change(binding.src,read);
+            if(k==Kernel::alongY)change(Texture::a,read);
+            change(binding.dst,uav);
+            list->SetPipelineState(shaders[id].Get());
+            auto start=table;start.ptr+=id*step;
+            list->SetComputeRootDescriptorTable(2,start);
+            list->SetComputeRootConstantBufferView(0,cb+stride*unsigned(binding.cb));
+            const auto groups=f.plan.groups[id];list->Dispatch(groups.x,groups.y,1);
+        }
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            auto& t=images[i];
+            change(Texture(i),src);move(t.shared.Get(),src,dst);
+            list->CopyResource(t.shared.Get(),t.work.Get());
+            change(Texture(i),common);move(t.shared.Get(),dst,common);
+        }
+        change(Texture::depth,common);
+        AO_HR(list->Close(),"close");
+        return true;
+    }
+    bool Submit(UINT slot,const Frame& f,Proof* proof,Stats& s) noexcept {
+        auto& p=packets[slot];
+        for(UINT i=0;i<4;++i)std::memcpy(mapped+(slot*4+i)*stride,f.data[i],sizes[i]);
+        Isolate scope(dc.Get(),isolated.Get());
+        if(!f.plan.Clear()) {
+            // Read the original D32's R32_FLOAT view through a regular
+            // host copy. The original DSV is never written on DX12.
+            dc->CopyResource(images[0].host.Get(),f.textures[0]);++s.copies11;
+        }
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            if(proof)dc->CopyResource(proof->images[i].before.Get(),f.textures[i]);
+            dc->CopyResource(images[i].host.Get(),f.textures[i]);++s.copies11;
+        }
+        const auto next=serial+1;
+        AO_HR(dc->Signal(ready11.Get(),next),"producer signal");
+        dc->Flush();
+        AO_HR(queue->Wait(ready.Get(),next),"producer wait");
+        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);
+        const auto signalled=queue->Signal(done.Get(),next);
+        if(FAILED(signalled)) {
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+                ready->SetEventOnCompletion(next+1,nullptr);
+            return Fail(s,"consumer signal",signalled);
+        }
+        p.complete=serial=next;
+        const auto wait=dc->Wait(done11.Get(),next);
+        if(FAILED(wait)) {
+            if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
+            return Fail(s,"consumer wait",wait);
+        }
+        if(!f.Current())return Fail(s,"session",E_ABORT);
+        // No host target changes before the whole list has been accepted.
+        for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
+            dc->CopyResource(f.textures[i],images[i].host.Get());++s.copies11;s.copies12+=2;
+            if(proof) {
+                dc->CopyResource(proof->images[i].trial.Get(),f.textures[i]);
+                dc->CopyResource(f.textures[i],proof->images[i].before.Get());
+            }
+        }
+        s.dispatches=f.plan.count;
+        return true;
+    }
+    bool Execute(const Frame& f,const Key& key,Stats& s) noexcept {
+        if(stopped)return Fail(s,"closed",E_FAIL);
+        const auto complete=done->GetCompletedValue();
+        if(complete==UINT64_MAX || FAILED(graphics->GetDeviceRemovedReason()) || FAILED(device->GetDeviceRemovedReason())) {
+            stopped=true;return Fail(s,"device lost",DXGI_ERROR_DEVICE_REMOVED);
+        }
+        Approval* ticket=nullptr;
+        for(auto& entry:approvals) {
+            if(entry.key==key){ticket=&entry;break;}
+            if(!ticket && !entry.key.owners[0])ticket=&entry;
+        }
+        if(!ticket || ticket->closed)return Fail(s,ticket?"unverified":"profile limit",E_FAIL);
+        ticket->key=key;
+        UINT slot=slots;
+        for(UINT i=0;i<slots;++i) {
+            auto& p=packets[i];if(p.complete>complete)continue;
+            if(p.list && p.plan.count==f.plan.count && p.samplerId==key.owners.back() &&
+               !std::memcmp(p.plan.groups,f.plan.groups,sizeof(p.plan.groups))) {
+                s.reused=true;slot=i;break;
+            }
+            if(slot==slots || p.complete<packets[slot].complete)slot=i;
+        }
+        if(slot==slots)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+        if(!s.reused && !Record(slot,f,key,s)) {
+            packets[slot]=Slot{};ticket->closed=true;return false;
+        }
+        Proof proof;
+        if(!ticket->passed && (!Budget(false,f.plan,s) || !proof.Init(graphics.Get(),f,s))) {
+            ticket->closed=true;return false;
+        }
+        if(!f.Current())return Fail(s,"session",E_ABORT);
+        if(!Submit(slot,f,ticket->passed?nullptr:&proof,s)){stopped=true;return false;}
+        if(ticket->passed){s.committed=s.approved=true;return true;}
+        // Restore the stock function's complete binding sequence on the
+        // exact original inputs. Its output remains live on every proof.
+        f.stock(f.argument);
+        s.original=true;++ticket->attempts;
+        Isolate scope(dc.Get(),isolated.Get());
+        if(!proof.Compare(dc.Get(),f,s))ticket->closed=true;
+        else if(s.Exact(f.plan))s.approved=ticket->passed=true;
+        else {
+            Fail(s,"no output coverage",S_FALSE);
+            if(ticket->attempts>=3)ticket->closed=true;
+        }
+        return true;
+    }
+};
+Renderer::Renderer() noexcept=default;
+Renderer::~Renderer() noexcept=default;
+void Renderer::Reset() noexcept {state_.reset();}
+bool Renderer::Run(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept {
+    s=Stats{};
+    if(!f.Current())return Fail(s,"inactive",E_ABORT);
+    Key key;
+    if(!key.Capture(context,f,s))return false;
+    if(!state_ || state_->owner.Get()!=context || state_->w!=s.w || state_->h!=s.h ||
+       state_->sw!=s.sw || state_->sh!=s.sh) {
+        if(state_ && state_->serial && state_->done->GetCompletedValue()<state_->serial)
+            return Fail(s,"resize pending",DXGI_ERROR_WAS_STILL_DRAWING);
+        std::unique_ptr<Impl> next(new(std::nothrow) Impl);
+        if(!next)return Fail(s,"allocation",E_OUTOFMEMORY);
+        if(state_ && state_->owner.Get()==context)next->approvals=state_->approvals;
+        state_=std::move(next);
+        if(!state_->Init(context,f,s)) {
+            state_.reset(new(std::nothrow) Impl);
+            if(state_) {
+                state_->owner=context;state_->stopped=true;
+                state_->w=s.w;state_->h=s.h;state_->sw=s.sw;state_->sh=s.sh;
+            }
+            return false;
+        }
+    }
+    return state_->Execute(f,key,s);
+}
+#undef AO_HR
+} // namespace crew::ao12
