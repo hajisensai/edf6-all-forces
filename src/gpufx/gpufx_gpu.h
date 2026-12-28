@@ -143,6 +143,7 @@ struct ViewParams {
     unsigned triangleCount=0;
     const rays::Actor* actors=nullptr;
     unsigned actorCount=0;
+    rays::ActorSnapshot actorSnapshot;
     bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
     bool nativeScars=false; // piggyback visible terrain marks on that same submission
     bool nativeRayPack=false; // pack the already prepared DXR slot on that queue too
@@ -222,6 +223,7 @@ struct Stats {
     bool ray12Packed=false;
     const char* ray12Failure=nullptr;
     unsigned rayAge=0;
+    rays::ActorCoverage actorCoverage{};
     const char* rayFailure=nullptr;
     long rayError=0;
     int shapesDrawn=0;

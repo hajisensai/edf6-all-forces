@@ -2,6 +2,7 @@
 // consumes DSTR parts, independent draw/body bits and the current rigids.
 #include "gpufx/gpufx_world_geometry.h"
 #include "gpufx/gpufx_world_actors.h"
+#include "gpufx/gpufx_rays_actors.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "gpufx_detail_fixture.h"
@@ -360,7 +361,8 @@ void ActorsTest() {
         select.FinishActor();
     }
     select.Publish(result);
-    CHECK(result.size()==kRankedInstances+kActorRoots-1 && select.represented==kActorRoots);
+    CHECK(result.priority==kRankedInstances+kActorRoots-1 && select.represented==kActorRoots);
+    CHECK(result.size()==select.seen && result.requested==select.seen);
     CHECK(before.size()==kRankedInstances && result.size()>=before.size() &&
           !std::memcmp(result.data(),before.data(),before.size()*sizeof(Actor)));
     CHECK(select.seen==kRankedInstances+3*(kActorRoots-1));
@@ -373,7 +375,8 @@ void ActorsTest() {
             ++major;
         } else {
             const unsigned root=static_cast<unsigned>(a.centre[0]);
-            CHECK(root<kActorRoots && Close(a.axis[0][0],.72f*.4f));
+            CHECK(root<kActorRoots);
+            if(static_cast<std::size_t>(&a-result.data())<result.priority)CHECK(Close(a.axis[0][0],.72f*.4f));
             if(root<kActorRoots)roots[root]=true;
         }
     }
@@ -393,6 +396,60 @@ void ActorsTest() {
     CHECK(std::count_if(result.begin(),result.end(),[](const Actor& a){return a.material==kRankedInstances-1;})==1);
     select.Clear();select.Publish(result);
     CHECK(result.empty() && !select.represented);
+}
+void ExpandedActors() {
+    namespace rt=crew::gpufx::rays;
+    constexpr unsigned other=2+rt::kPageInstances;
+    unsigned reserved=0,attempts=0;
+    const auto refuse=[&](unsigned){++attempts;return false;};
+    auto plan=rt::PlaceActors(2351,rt::kMaxInstances,other,19196*sizeof(rt::Triangle),reserved,refuse);
+    CHECK(plan.count==2351 && plan.tail && !attempts);
+    CHECK(plan.offset>=rt::kTerrainOffset+19196*sizeof(rt::Triangle) &&
+          plan.offset+(2351+other)*rt::kDescriptorBytes<=rt::kTerrainEnd);
+    constexpr auto dense=rt::kMaxExtra*sizeof(rt::Triangle);
+    plan=rt::PlaceActors(2351,rt::kMaxInstances,other,dense,reserved,refuse);
+    CHECK(plan.count==rt::kBaseInstances && !reserved && attempts==1);
+    plan=rt::PlaceActors(2351,rt::kMaxInstances,other,dense,reserved,[](unsigned){return true;});
+    CHECK(plan.count==2351 && reserved==3072 && plan.offset==rt::kSlotBytes);
+    plan=rt::PlaceActors(8192,rt::kMaxInstances,other,dense,reserved,refuse);
+    CHECK(plan.count==3072 && attempts==2);
+    plan=rt::PlaceActors(8192,rt::kMaxInstances,other,dense,reserved,[](unsigned){return true;});
+    CHECK(plan.count==8192 && reserved==8192 && plan.offset==rt::kSlotBytes);
+    plan=rt::PlaceActors(2351,rt::kBaseInstances,other,dense,reserved,refuse);
+    CHECK(plan.count==rt::kBaseInstances && plan.offset==rt::kActorOffset);
+    PoseSelection selected;
+    const float centre[]{0,0,0};
+    float matrix[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,60,1};
+    for(unsigned n:{2351u,2770u,8192u}) {
+        selected.Clear();
+        for(unsigned i=0;i<n;++i) {
+            const float width=.1f+float((i*17)%123)*.01f;
+            const float half[]{width,width,width};
+            if(!selected.Bone({},{0,0,60},i,matrix,half,centre)){CHECK(false);return;}
+            if((i+1)*96/n>i*96/n)selected.FinishActor();
+        }
+        Actors delivered;
+        selected.Publish(delivered);
+        std::vector<unsigned> repeated(n);
+        CHECK(delivered.size()==n && delivered.priority<=rt::kBaseInstances);
+        for(const auto& a:delivered)if(a.material<n)++repeated[a.material];
+        CHECK(std::all_of(repeated.begin(),repeated.end(),[](unsigned k){return k==1;}));
+    }
+    rt::ActorCoverage counts{};
+    auto old=std::make_shared<Actors>();
+    old->priority=1039;old->requested=2351;
+    rt::ActorReceipt first,second;
+    first.Submit(old,2351,2351,41,counts);
+    auto fresh=std::make_shared<Actors>(*old);
+    second.Submit(fresh,2351,1120,42,counts);
+    first.Retire(40,counts);second.Retire(UINT64_MAX,counts);
+    CHECK(!counts.completed && !fresh->confirmed.count.load());
+    first.Retire(41,counts);
+    CHECK(counts.completed==2351 && old->confirmed.count.load()==2351 && !fresh->confirmed.count.load());
+    second.Retire(42,counts);second.Retire(43,counts);
+    CHECK(fresh->confirmed.count.load()==1120 && counts.completed==3471 && counts.lost==1231 && counts.limited==1);
+    first.Submit(old,2351,2351,44,counts);old.reset();first.Retire(44,counts);
+    CHECK(counts.completed==5822 && fresh->confirmed.count.load()==1120 && counts.extra==counts.extraCompleted);
 }
 void PackedActors() {
     using crew::gpufx::rays::Actor;
@@ -1057,7 +1114,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

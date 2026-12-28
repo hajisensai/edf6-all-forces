@@ -3,6 +3,7 @@
 // per accepted bone; never turn the entire vehicle AABB into an opaque hull.
 #pragma once
 #include "gpufx_world_geometry.h"
+#include <bitset>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <emmintrin.h>
 #endif
@@ -26,13 +27,30 @@ struct PoseSelection {
     struct Primary {Row rank; rays::Actor actor;};
     std::array<Primary,kActorRoots> primaries;
     float best=0.f;
-    void Clear() noexcept {count=seen=represented=0;best=0.f;}
-    rays::Actor* Allocate(float importance) noexcept {
+    struct Tail {rays::Actor actor;unsigned ordinal;};
+    std::vector<Tail> tail;
+    bool full=false;
+    void Clear() noexcept {count=seen=represented=0;best=0.f;tail.clear();full=false;}
+    // Keep the exact heap prefix. A displaced or lower-ranked bone
+    // moves into the tail once, without storing another native handle.
+    rays::Actor* Spill(unsigned ordinal) noexcept {
+        if(full || ordinal>=rays::kMaxInstances)return nullptr;
+        try {
+            if(tail.size()==tail.capacity()) {
+                constexpr std::size_t page=512;
+                tail.reserve(tail.size()+page);
+            }
+            tail.push_back({{},ordinal});
+            return &tail.back().actor;
+        } catch(...) {full=true;return nullptr;}
+    }
+    rays::Actor* Allocate(float importance,bool keep=false) noexcept {
         if(!(importance>0) || !std::isfinite(importance))return nullptr;
         Row row{importance,seen++,count};
         if(count==rows.size()) {
-            if(!(row<rows[0]))return nullptr;
+            if(!(row<rows[0]))return keep ? Spill(row.ordinal) : nullptr;
             row.slot=rows[0].slot;
+            if(keep)if(auto* displaced=Spill(rows[0].ordinal))*displaced=transforms[row.slot];
             std::pop_heap(rows.begin(),rows.end());--count;
         }
         rows[count++]=row;
@@ -59,9 +77,23 @@ struct PoseSelection {
         if(count==rows.size())for(unsigned i=0;i<represented;++i)
             if(rows[0]<primaries[i].rank)missing[extra++]=i;
         out.clear();
-        out.reserve(count+extra);
+        out.priority=count+extra;
+        out.requested=seen;
+        out.confirmed.count.store(0,std::memory_order_relaxed);
+        bool append=!tail.empty();
+        try {out.reserve(append ? seen : out.priority);}
+        catch(...) {append=false;out.reserve(out.priority);}
         for(unsigned i=0;i<count;++i)out.push_back(transforms[rows[i].slot]);
         for(unsigned i=0;i<extra;++i)out.push_back(primaries[missing[i]].actor);
+        if(!append)return;
+        // A root's strongest bone may already occupy a supplement slot.
+        // Skip that exact ordinal, never another bone with equal geometry.
+        std::bitset<rays::kMaxInstances> used;
+        for(unsigned i=0;i<extra;++i) {
+            const auto id=primaries[missing[i]].rank.ordinal;
+            if(id<used.size())used[id]=true;
+        }
+        for(const auto& t:tail)if(!used[t.ordinal])out.push_back(t.actor);
     }
     struct Geometry {
         Vec3 mid,axes[3];
@@ -156,7 +188,7 @@ struct PoseSelection {
         if(area<.001f)return false;
         const float score=area/(1.f+d2);
         const bool strongest=score>best && represented<kActorRoots;
-        auto* selected=Allocate(score);
+        auto* selected=Allocate(score,true);
         if(!selected && !strongest)return true;
         auto& actor=selected ? *selected : primaries[represented].actor;
         actor.material=material;

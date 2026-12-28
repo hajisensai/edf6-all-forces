@@ -1303,7 +1303,7 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     std::sort_heap(rows,rows+count);
     static PoseSelection selection; // single simulation writer; copied values only
     selection.Clear();
-    constexpr unsigned maxBones=8192;
+    constexpr unsigned maxBones=rays::kMaxInstances;
     unsigned budget=maxBones,scanned=0;
     while(scanned<count && budget) {
         RayBones(rows[scanned++],eye,selection,budget);
@@ -1315,8 +1315,9 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
         const auto now=GameMs();
         if(!last || now<last || now-last>=5000) {
             last=now;
-            Log("GPUFX DXR actors candidates=%u scanned=%u represented=%u bones=%u valid=%u instances=%zu supplements=%zu",
-                order,scanned,selection.represented,maxBones-budget,selection.seen,result.size(),result.size()-selection.count);
+            Log("GPUFX DXR actors candidates=%u scanned=%u represented=%u bones=%u valid=%u instances=%zu supplements=%u tail=%zu lost=%zu",
+                order,scanned,selection.represented,maxBones-budget,selection.seen,result.size(),result.priority-selection.count,
+                result.size()-result.priority,selection.seen-result.size());
         }
     }
 }

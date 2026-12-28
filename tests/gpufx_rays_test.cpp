@@ -54,13 +54,13 @@ struct Runner {
         return starts(gpu,c.Get()) && ready(gpu);
     }
     bool render(const Triangle* extra,unsigned count,float depth=10.f,const Actor* actors=nullptr,
-                unsigned instances=0,const Snapshot& snapshot={}) {
+                unsigned instances=0,const Snapshot& snapshot={},const ActorSnapshot& batch={}) {
         auto* rt=gpu.Prepare(c.Get());
         if(!rt)return false;
         const float packed[4]={.36f,.36f,.36f,depth};
         c->ClearRenderTargetView(rt,packed);
         camera.additional=count;
-        return gpu.Trace(camera,extra,false,actors,instances,snapshot) && gpu.Result() && gpu.Input();
+        return gpu.Trace(camera,extra,false,actors,instances,snapshot,batch) && gpu.Result() && gpu.Input();
     }
     bool pixel(float* out,std::vector<unsigned short>* shadow=nullptr) {
         if(!gpu.Result())return false;
@@ -309,6 +309,30 @@ struct Runner {
         crowd.back().centre[0]=600.f;
         if(!render(nullptr,0,10.f,crowd.data(),kMaxInstances) || !pixel(verify) || verify[3]!=clear[3])return 22;
         std::printf("DXR: last of %u instances shadow %.5f, moved %.5f\n",kMaxInstances,actorShadow,verify[3]);
+        // Drive every retired slot through both the normal terrain tail
+        // and the full-world overlap. Confirm exact generations and the
+        // final bone even when all of the old prefix misses the receiver.
+        auto dense=std::make_shared<Scene>(kMaxExtra);
+        auto first=std::make_shared<ActorBatch>(crowd.begin(),crowd.begin()+2351);
+        first->priority=1039;first->requested=2351;
+        first->back().centre[0]=8.f;
+        auto moved=std::make_shared<ActorBatch>(*first);
+        moved->back().centre[0]=700.f;
+        if(render(dense->data(),kMaxExtra,10.f,first->data(),2351,dense,moved) || gpu.Result())return 29;
+        for(unsigned i=0;i<12;++i) {
+            const auto& batch=(i&1u) ? moved : first;
+            const auto size=(i/4==1) ? 0u : kMaxExtra;
+            if(!render(size ? dense->data() : nullptr,size,10.f,batch->data(),2351,size ? dense : Snapshot{},batch) ||
+               !pixel(verify) || (verify[3]>.25f)!=(i%2==0))return 30;
+            if(i==1 && (first->confirmed.count.load()!=2351 || moved->confirmed.count.load()))return 31;
+        }
+        if(!render(nullptr,0) || !pixel(verify))return 32;
+        const auto counters=gpu.Coverage();
+        std::printf("DXR actor fences requested=%llu submitted=%llu completed=%llu extra=%llu verified=%llu lost=%llu peak=%u capacity=%u\n",
+            counters.requested,counters.submitted,counters.completed,counters.extra,counters.extraCompleted,
+            counters.lost,counters.peak,counters.capacity);
+        if(counters.lost || counters.peak!=kMaxInstances || counters.completed!=counters.submitted ||
+           counters.extraCompleted!=counters.extra || moved->confirmed.count.load()!=2351)return 33;
         if(!denseShadow())return 25;
         if(!indexedShadow())return 26;
         if(!sparseSamples())return 27;

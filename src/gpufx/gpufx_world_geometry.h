@@ -13,7 +13,7 @@
 
 namespace crew::gpufx::worldgeo {
 using Mesh=rays::Scene;
-using Actors=std::vector<rays::Actor>;
+using Actors=rays::ActorBatch;
 using buildingmotion::Vec3;
 using buildingmotion::RigidMove;
 using buildingmotion::Finite;

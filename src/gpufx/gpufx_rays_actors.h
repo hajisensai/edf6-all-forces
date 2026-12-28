@@ -1,0 +1,62 @@
+#pragma once
+#include "gpufx_rays_pages.h"
+#include <algorithm>
+
+namespace crew::gpufx::rays {
+// A frame has a guaranteed descriptor prefix, an independent terrain span
+// and a page-write area. First reuse the unoccupied end of the terrain span.
+// Grow only that retired ring slot if the two full payloads overlap.
+struct ActorLayout {
+    unsigned count=0;
+    std::size_t offset=0;
+    bool tail=false;
+};
+constexpr unsigned kDescriptorBytes=64;
+constexpr unsigned kDescriptorPage=1024;
+constexpr unsigned kActorExtras=kPageInstances+2;
+constexpr std::size_t kActorOffset=320;
+constexpr std::size_t kTerrainOffset=512+(kBaseInstances+kPageInstances)*kDescriptorBytes;
+constexpr std::size_t kTerrainEnd=kTerrainOffset+kMaxExtra*sizeof(Triangle);
+constexpr std::size_t kSlotBytes=kTerrainEnd+kPageWrites*kPageFaces*sizeof(LocalFace);
+template<class Grow>
+ActorLayout PlaceActors(unsigned request,unsigned limit,unsigned others,std::size_t worldBytes,
+                        unsigned& reserved,Grow grow) noexcept {
+    const auto count=(std::min)(request,limit);
+    const auto tableBytes=std::size_t(count+others)*kDescriptorBytes;
+    if(count<=kBaseInstances)return {count,kActorOffset,false};
+    if(kTerrainOffset+worldBytes+tableBytes<=kTerrainEnd)return {count,kTerrainEnd-tableBytes,true};
+    if(reserved<count) {
+        const auto desired=((count+kDescriptorPage-1)/kDescriptorPage)*kDescriptorPage;
+        if(grow(desired))reserved=desired;
+    }
+    if(reserved>=count)return {count,kSlotBytes,false};
+    if(reserved>kBaseInstances)return {reserved,kSlotBytes,false};
+    return {kBaseInstances,kActorOffset,false};
+}
+struct ActorReceipt {
+    std::weak_ptr<const ActorBatch> owner;
+    std::uint64_t signal=0;
+    unsigned delivered=0,extra=0;
+    void Submit(const ActorSnapshot& batch,unsigned accepted,unsigned queued,std::uint64_t value,
+                ActorCoverage& stats) noexcept {
+        const auto requested=batch ? (std::max)(accepted,batch->requested) : accepted;
+        const auto priority=batch && batch->priority ? batch->priority : (std::min)(accepted,kBaseInstances);
+        owner=batch;signal=value;delivered=queued;extra=queued>priority ? queued-priority : 0;
+        stats.requested+=requested;stats.submitted+=queued;stats.extra+=extra;
+        stats.lost+=requested-queued;
+        stats.limited+=requested>queued ? 1u : 0u;
+        stats.expanded+=extra ? 1u : 0u;
+        stats.peak=(std::max)(stats.peak,queued);
+    }
+    void Retire(std::uint64_t done,ActorCoverage& stats) noexcept {
+        if(!signal || done<signal || done==UINT64_MAX)return;
+        stats.completed+=delivered;stats.extraCompleted+=extra;
+        if(auto batch=owner.lock()) {
+            auto prior=batch->confirmed.count.load(std::memory_order_relaxed);
+            while(prior<delivered && !batch->confirmed.count.compare_exchange_weak(
+                prior,delivered,std::memory_order_relaxed)) {}
+        }
+        owner.reset();signal=0;
+    }
+};
+} // namespace crew::gpufx::rays

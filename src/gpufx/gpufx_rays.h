@@ -45,11 +45,23 @@ using Snapshot=std::shared_ptr<const Scene>;
 // Preserve the entire original ranking. At most one extra instance is
 // needed for each otherwise absent root. Only actual instances are built.
 constexpr unsigned kRankedInstances=1024,kSupplementSlots=96;
-constexpr unsigned kMaxInstances=kRankedInstances+kSupplementSlots;
+constexpr unsigned kBaseInstances=kRankedInstances+kSupplementSlots;
+constexpr unsigned kMaxInstances=8192; // one possible instance per inspected bone
 struct Actor {
     float axis[3][3]{};             // three half axes in local world space
     float centre[3]{};
     unsigned material=0;
+};
+struct ActorBatch final:std::vector<Actor> {
+    using std::vector<Actor>::vector;
+    unsigned priority=0,requested=0;
+    Scene::Receipt confirmed;
+};
+using ActorSnapshot=std::shared_ptr<const ActorBatch>;
+struct ActorCoverage {
+    std::uint64_t requested=0,submitted=0,completed=0,extra=0,extraCompleted=0,lost=0;
+    std::uint64_t expanded=0,limited=0,grownSlots=0,allocationFailures=0,extraUploadBytes=0;
+    unsigned peak=0,capacity=0;
 };
 inline void InstanceTransform(const Actor& actor,const float* view,float (&rows)[3][4]) noexcept {
     for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
@@ -93,11 +105,13 @@ public:
     ID3D12Resource* PreparedTarget() const noexcept;
     StartupInfo Startup() const noexcept;
     PageInfo Pages() const noexcept;
+    ActorCoverage Coverage() const noexcept;
     bool SharesPipelines(const Bridge& other) const noexcept;
     void CancelStartup() noexcept;
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
-               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={}) noexcept;
+               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={},
+               const ActorSnapshot& actorSnapshot={}) noexcept;
     // The latest completed result in async mode. Reproject it using this
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;

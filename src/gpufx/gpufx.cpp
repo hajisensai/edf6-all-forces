@@ -3302,7 +3302,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             vp.geometry=vp.worldSnapshot->data();
             vp.triangleCount=static_cast<unsigned>(vp.worldSnapshot->size());
         }
-        if(actors){vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
+        if(actors){vp.actorSnapshot=actors;vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
         renderSim.fields=optAir.load(std::memory_order_relaxed) ? publishedWeather.count : 0u;
         renderSim.ambient=publishedWeather.ambient;
         for(unsigned i=0;i<2;++i)renderSim.walls[i]=i<renderSim.fields ? publishedWeather.field[i] : boundary::Mask{};
@@ -3493,6 +3493,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
                 Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u actorPeak=%u actorFrames=%u",
                     vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
                     st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak,m.actorPeak,m.actorFrames);
+                const auto& ac=st.actorCoverage;
+                Log("GPUFX DXR bone totals view=%u requested=%llu submitted=%llu completed=%llu extra=%llu extraCompleted=%llu lost=%llu expanded=%llu limited=%llu peak=%u capacity=%u grows=%llu allocFailures=%llu extraUploadBytes=%llu",
+                    vp.eyeIndex,ac.requested,ac.submitted,ac.completed,ac.extra,ac.extraCompleted,ac.lost,ac.expanded,ac.limited,ac.peak,ac.capacity,
+                    ac.grownSlots,ac.allocationFailures,ac.extraUploadBytes);
                 m={};m.reported=true;
             }
         }
