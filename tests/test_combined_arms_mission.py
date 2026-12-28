@@ -228,10 +228,14 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertTrue(score['native_present12'] and score['valid'])
             self.assertEqual(score['surface'], (3840,2160,8))
             self.assertEqual(score['swap_surface'], (3840,2160,1))
+            (dx/'run.json').write_text(json.dumps(dict(settings,measure_surface='3840x2160x8')))
+            self.assertFalse(summarize160(dx)['valid'], 'explicit 4K request without device and viewport evidence')
+            (dx/'run.json').write_text(json.dumps(settings))
             for bad in (text.replace('frames=600 ring_waits=3','inactive'),
                         text.replace('source_samples=8','source_samples=0'),
                         text.replace('direct 3840','direct 1920'),
                         text.replace('samples 1', 'samples 8'),
+                        text+'\n[00:00:08.590] PERF SURFACE refused reason=layout-or-world',
                         text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])

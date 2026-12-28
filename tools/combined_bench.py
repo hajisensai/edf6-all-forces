@@ -384,6 +384,7 @@ def summarize160(out):
     fields = {}
     primer_actors, primer_samples = set(), {}
     model_log, colour_log, other_passes = [], [], []
+    surface_trial = bool(run.get('measure_surface'))
     direct_post_observed = set()
     previous = row = None
     with (out/'vehiclecrew.log').open(encoding='utf8', errors='replace') as log:
@@ -393,6 +394,8 @@ def summarize160(out):
             h, minute, seconds, body = m.groups()
             elapsed = (int(h)*3600+int(minute)*60+float(seconds)-base+43200)%86400-43200
             rel = elapsed+start-run['deployed']
+            if body.startswith('PERF SURFACE '):
+                surface_trial = True
             if body.startswith(('UI12 ','MESHCOLOR12 ')):
                 other_passes.append(body)
             if body.startswith('MESH12 '):
@@ -693,6 +696,14 @@ def summarize160(out):
                 and not joint_pass.get('fieldNative')):
             issues.append('missing native terrain ' + name + ' submissions')
     result['field12'] = fields
+    if surface_trial:
+        import perf_surface
+        check = perf_surface.review((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace'))
+        result['surface_probe'] = check
+        if not check['verified'] or (run.get('measure_surface') and run['measure_surface'] != '3840x2160x8'):
+            issues.append('incomplete 4K surface or viewport proof')
+        if not direct or direct[0] != (3840,2160,8) or chain != (3840,2160,1):
+            issues.append('4K trial did not use 8x colour and a native presentation chain')
     if expected := run.get('expected_surface'):
         if len(expected)!=3 or tuple(expected)!=(direct[0] if direct else chain):
             issues.append('measured render surface differs from the requested profile')
@@ -737,6 +748,10 @@ def report160(out):
                     f'{p["passed_periods"]}/{result["periods"]} |')
     rows.extend(['', f'平均每秒模拟 {result["steps_per_s"]:.2f} 步，低于原步频的完整窗口共 '
                  f'{len(result["slow_sim_periods"])} 个。'])
+    if check := result.get('surface_probe'):
+        verified = '通过' if check['verified'] else '未通过'
+        rows.extend(['', f'绘制尺寸独立核验{verified}。原客户端 {check["client"]}，实际渲染设备 {check["device"]}，'
+                     f'核对 {check["targets"]} 组渲染目标和 {check["viewports"]} 次视口。'])
     for name, values in result['post12'].items():
         extra = (f'和 {values["draws"]} 次光栅合成，私有中间纹理 {values["scratch_bytes"]/2**20:.2f} MiB'
                  if 'draws' in values else '')
@@ -995,6 +1010,8 @@ def main():
                      mission_sha256=hashlib.sha256(files[ca.SCRIPT]).hexdigest(),
                      points_sha256=hashlib.sha256(files[ca.POINTS]).hexdigest(),
                      dll=symbols, ini=args.ini,
+                     measure_surface=os.environ.get('EDF6_MEASURE_SURFACE',''),
+                     particle_ring=os.environ.get('EDF6_PARTICLE_RING',''),
                      ui12_mode=os.environ.get('EDF6_UI12',''),
                      mesh_colour_mode=os.environ.get('EDF6_MESH_COLOR12',''),
                      mesh12_mode=os.environ.get('EDF6_MESH12',''),
