@@ -196,21 +196,32 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
                 counts=dict(counts), first_limits=dict(classes), contacts=observations)
 
 
+def surfaces(run, report):
+    source, swap = report.get('surface'), report.get('swap_surface')
+    _require(isinstance(source, list) and len(source) == 3 and all(type(n) is int and n > 0 for n in source)
+             and swap == [*source[:2], 1], 'missing or inconsistent render surface')
+    expected = run.get('expected_surface')
+    _require(expected is None or source == expected, 'observed render surface differs from request')
+    return source, swap
+
+
 def review(path, strict, hull):
     run = json.loads((path/'run.json').read_text(encoding='utf8'))
     report = json.loads((path/'budget160.json').read_text(encoding='utf8'))
     _require(report['valid'] and run['scenario'] == 'range:8' and run['unrestored'] == [], 'incomplete or unrestored run')
-    _require(run['sha256'] == report['sha256'] and report['surface'] == [3840, 2160, 8]
-             and report['swap_surface'] == [3840, 2160, 1], 'unverified build or render surface')
+    _require(run['sha256'] and run['sha256'] == report['sha256'], 'unverified build')
+    source, swap = surfaces(run, report)
     flags = [s for s in run['ini'] if s.lower().startswith('primerjointfilter=')]
     _require(len(flags) <= 1 and all(s.endswith(('=0', '=1')) for s in flags), 'ambiguous trial switch')
     periods = {w['period'] for w in report['windows']}
     _require(len(periods) == len(report['windows']), 'duplicate selected periods')
     with (path/'vehiclecrew.log').open(encoding='utf8', errors='replace') as lines:
         result = analyze(lines, periods, bool(flags and flags[0].endswith('=1')), strict, hull)
+    result.update(surface=source, swap_surface=swap)
     signature = {k: run[k] for k in ('scenario', 'mission_sha256', 'points_sha256', 'plugins', 'engine_sha256',
                                      'autopilot_sha256', 'map_sha256', 'primer_pose', 'requested_s', 'warm')}
     signature['ini'] = [s for s in run['ini'] if s not in flags]
+    signature.update(surface=source, swap_surface=swap)
     return result, signature
 
 

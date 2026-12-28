@@ -87,6 +87,15 @@ class Portable(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review.peer_sample({**row, field: other}, model)
 
+    def test_contact_review_uses_measured_surfaces(self):
+        first = dict(surface=[3840, 2160, 8], swap_surface=[3840, 2160, 1])
+        small = dict(surface=[1920, 1080, 8], swap_surface=[1920, 1080, 1])
+        self.assertNotEqual(review.surfaces({}, first), review.surfaces({}, small))
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            review.surfaces(dict(expected_surface=first['surface']), small)
+        with self.assertRaisesRegex(ValueError, 'inconsistent'):
+            review.surfaces({}, dict(surface=first['surface'], swap_surface=small['swap_surface']))
+
     def test_primary_offsets_unchanged_and_all_parts_invert(self):
         self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)
         _, src = sgo.read(self.legacy)
