@@ -867,21 +867,36 @@ void ComputeSim::Select(compute12::Mode requested) noexcept {
     compute12::Program programs[compute12::kKernels]{};
     for(unsigned i=0;i<compute12::kKernels;++i) {
         const auto& code=previous_->code[i];
+#ifdef EDF6_EMBED_DXBC
         programs[i]={code->GetBufferPointer(),code->GetBufferSize()};
+#else
+        programs[i]={code.data(),code.size()};
+#endif
     }
     if(OrderedDivergence(device_.Get())) {
         // The DX11 bytecode above is deliberately unchanged. Compile
         // only the alternative DX12 kernel, once on this device.
         auto& code=previous_->divergence;
-        if(!code)try {
+        if(code.empty())try {
+            // A reload may enable the native peer long after the caller
+            // unloaded its shader compiler. The temporary blob must die
+            // before our own, short-lived system DLL reference.
+            struct Runtime {
+                HMODULE module=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+                ~Runtime() {if(module)FreeLibrary(module);}
+            } runtime;
+            const auto compile=dx12::Entry<CompileFn>(runtime.module,"D3DCompile");
+            ComPtr<ID3DBlob> blob;
             ComputeDefines defines;
             defines.macros.insert(defines.macros.begin(),D3D_SHADER_MACRO{"GPUFX_ORDERED_DIVERGENCE","1"});
-            if(!previous_->compiler || FAILED(previous_->compiler(kCompute,sizeof(kCompute)-1,"gpufx_compute",
-                            defines.macros.data(),nullptr,"CsDiverge","cs_5_0",dxbc::kFlags,0,&code,nullptr)) || !code) {
+            if(!compile || FAILED(compile(kCompute,sizeof(kCompute)-1,"gpufx_compute",
+                            defines.macros.data(),nullptr,"CsDiverge","cs_5_0",dxbc::kFlags,0,&blob,nullptr)) || !blob) {
                 native_->Block("ordered divergence compile");return;
             }
+            const auto* data=static_cast<const unsigned char*>(blob->GetBufferPointer());
+            code.assign(data,data+blob->GetBufferSize());
         } catch(...) {native_->Block("ordered divergence allocation");return;}
-        programs[static_cast<unsigned>(compute12::Kernel::Diverge)]={code->GetBufferPointer(),code->GetBufferSize()};
+        programs[static_cast<unsigned>(compute12::Kernel::Diverge)]={code.data(),code.size()};
     }
     if(!native_->Init(device_.Get(),requested,programs))return;
     if(previous_->initialized)native_->Descriptions(previous_->descriptions,previous_->initialized);
@@ -908,11 +923,6 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
         static_assert(std::size(entries)==compute12::kKernels);
         // Failure to keep the optional peer state never disables DX11.
         previous_.reset(new(std::nothrow) PreviousInputs);
-#if defined(EDF6_EMBED_DXBC) && defined(EDF6VehicleCrew_EXPORTS)
-        if(previous_)previous_->compiler=D3DCompile;
-#else
-        if(previous_)previous_->compiler=compile;
-#endif
         for(const Entry& e:entries) {
             dxbc::Code code;
 #ifdef EDF6_EMBED_DXBC
@@ -930,7 +940,16 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
                 return false;
             }
 #endif
-            if(previous_)previous_->code[static_cast<std::size_t>(&e-entries)]=code;
+            if(previous_) {
+                auto& saved=previous_->code[static_cast<std::size_t>(&e-entries)];
+#ifdef EDF6_EMBED_DXBC
+                saved=code;
+#else
+                const auto* data=static_cast<const unsigned char*>(code->GetBufferPointer());
+                try {saved.assign(data,data+code->GetBufferSize());}
+                catch(...) {previous_.reset();} // keep the complete reference path
+#endif
+            }
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,e.cs->GetAddressOf()))) {
                 failure_="a compute shader was refused";
                 return false;

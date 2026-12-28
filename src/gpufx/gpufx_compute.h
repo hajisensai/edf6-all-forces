@@ -33,7 +33,7 @@ public:
         return native_?native_->Status():off;
     }
 #ifndef EDF6VehicleCrew_EXPORTS
-    bool OrderedDivergenceForTest() const noexcept {return previous_&&previous_->divergence;}
+    bool OrderedDivergenceForTest() const noexcept {return previous_&&!previous_->divergence.empty();}
     void CorruptNextComparisonForTest() noexcept {if(native_)native_->CorruptNextComparisonForTest();}
     bool ReadControlForTest(ID3D11DeviceContext* dc,std::vector<unsigned char>& out) noexcept {
         return ReadBuffer(dc,controlCell_.Get(),16,out);
@@ -71,9 +71,14 @@ private:
     // views on the same device. Keep only immutable code and the two
     // CPU inputs that are not supplied on every simulation/view.
     struct PreviousInputs {
-        dxbc::Code code[compute12::kKernels]{};
-        CompileFn compiler=nullptr;
-        ComPtr<ID3DBlob> divergence;
+        // Compiler DLLs can be released by the caller immediately
+        // after Init. Never keep an ID3DBlob or a compiler entry point.
+#ifdef EDF6_EMBED_DXBC
+        dxbc::Code code[compute12::kKernels]{}; // immutable baked spans
+#else
+        std::vector<unsigned char> code[compute12::kKernels];
+#endif
+        std::vector<unsigned char> divergence;
         GpuDesc descriptions[kDescs]{};
         unsigned initialized=0;
         compute12::BoundaryConstants boundary{};
