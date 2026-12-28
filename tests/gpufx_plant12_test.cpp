@@ -269,6 +269,10 @@ struct Fixture {
         c->OMSetRenderTargets(count,targets,target.Get());
         D3D11_BLEND_DESC blend=CD3D11_BLEND_DESC(D3D11_DEFAULT);
         blend.IndependentBlendEnable=1;
+        for(UINT i=0;i<5;++i) {
+            auto& targetBlend=blend.RenderTarget[i];targetBlend.BlendEnable=TRUE;
+            targetBlend.SrcBlend=D3D11_BLEND_SRC_ALPHA;targetBlend.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        }
         for(UINT i=5;i<8;++i)blend.RenderTarget[i].RenderTargetWriteMask=0;
         ComPtr<ID3D11BlendState> state;
         HR(d->CreateBlendState(&blend,&state));c->OMSetBlendState(state.Get(),nullptr,UINT_MAX);

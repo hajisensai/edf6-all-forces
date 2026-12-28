@@ -98,7 +98,7 @@ bool Take(Kind kind,const Request& r) noexcept {
             r.binding->serial,r.binding->epoch,r.indices,s.compared,s.depthChanged,s.maskChanged,s.depthDifferent,
             s.maskDifferent,s.firstX,s.firstY,s.reference,s.candidate,s.approved,status,s.hr);
     } else if(s.committed){++t.native;t.indices+=r.indices;t.direct+=s.direct;}
-    else ++t.fallback;
+    else if(!taken)++t.fallback;
     if(s.original || (s.committed && t.native==1) || (!taken && (t.fallback<=3 || (t.fallback==t.calls && t.withGrid==1))) ||
        !(t.calls%1800))
         Log("PLANT12 draw=%X pass=%u generation=%llu calls=%llu native=%llu proof=%llu fallback=%llu approved=%llu "

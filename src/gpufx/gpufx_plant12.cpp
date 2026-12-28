@@ -401,7 +401,6 @@ struct Draw {
             const bool layered=d.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
             if(layered?(d.Texture2DArray.MipSlice || !d.Texture2DArray.ArraySize):
                        (d.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice))return Fail(s,"colour view");
-            if(bs.RenderTarget[bs.IndependentBlendEnable?i:0].BlendEnable)return Fail(s,"blended target");
             auto& out=targets[++s.rtvs];
             if(!out.Read(rt[i].Get(),d.Format,layered?d.Texture2DArray.FirstArraySlice:0,s))return false;
             if(out.desc.Width!=s.width || out.desc.Height!=s.height || out.host.Get()==source.Get())return Fail(s,"colour extent");
@@ -907,22 +906,29 @@ struct Renderer::Impl {
         // permission must still match before submitting any shared output.
         if(!auth.Current() || wt::Read(r.context,r.time).get()!=r.binding)return Fail(s,"expired handoff",E_ABORT);
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);s.executed=true;
+        // The original targets may use alpha blending. A successfully
+        // submitted list can never be issued a second time on D3D11.
+        const auto publish=[&] {
+            if(check)return;
+            dc->CopySubresourceRegion(b.targets[0].host.Get(),b.targets[0].slice,0,0,0,p.targets[0].host.Get(),0,nullptr);
+            s.approved=s.committed=true;
+        };
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             ++producer;
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer)))
-                ready->SetEventOnCompletion(producer,nullptr);
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer)) &&
+               SUCCEEDED(ready->SetEventOnCompletion(producer,nullptr)))publish();
             return Fail(s,"consumer signal",signal);
         }
         serial=p.complete=next;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(done->SetEventOnCompletion(next,nullptr)))publish();
             return Fail(s,"consumer wait",wait);
         }
         // Complete the already submitted draw. Re-evaluating permission
         // here could split its colour and depth across different epochs.
-        if(!check)dc->CopySubresourceRegion(b.targets[0].host.Get(),b.targets[0].slice,0,0,0,p.targets[0].host.Get(),0,nullptr);
+        publish();
         wind=p.wind;previous=r.binding->volume;previousView=r.binding->view;
         previousSerial=r.binding->serial;previousEpoch=r.binding->epoch;
         return true;
@@ -957,7 +963,10 @@ struct Renderer::Impl {
            (!pipeline->approved && !proof.Begin(graphics.Get(),b,s)))return false;
         if(!Record(packet,slot,b,r,*pipeline,s)){packet=Packet{};closed=true;return false;}
         if(!auth.Current() || wt::Read(r.context,r.time).get()!=r.binding)return Fail(s,"expired",E_ABORT);
-        if(!Submit(packet,b,r,auth,pipeline->approved?nullptr:&proof,s)){closed=true;return false;}
+        if(!Submit(packet,b,r,auth,pipeline->approved?nullptr:&proof,s)) {
+            closed=true;
+            return s.committed || (s.executed && s.direct);
+        }
         if(pipeline->approved){s.approved=s.committed=true;return true;}
         dc->DrawIndexed(r.indices,r.first,r.base);s.original=true;
         Isolation guard(dc.Get(),isolated.Get());
