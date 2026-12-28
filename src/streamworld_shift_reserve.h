@@ -105,6 +105,14 @@ struct MotionUsers {
 };
 enum class Placement {Reject,Carry,Hold};
 
+// The stand-by motion may retain a real, nonzero velocity after the
+// soldier has recovered. Never infer rest just because he looks up.
+inline bool Resting(const unsigned char* motion) noexcept {
+    if(!motion || motion[0x5F]!=1)return false;
+    float rate[3];
+    std::memcpy(rate,motion+0x60,sizeof rate);
+    return rate[0]==0.f && rate[1]==0.f && rate[2]==0.f;
+}
 struct Pose {
     float high[3]{},low[3]{},box[6]{},previous[6]{};
     double centre[3]{};
@@ -167,6 +175,18 @@ struct Pose {
             std::memcpy(body+0x60+i*4,box+i,4);
             prior[i]=previous[i];
         }
+    }
+};
+// Decide once for the whole set. A bad or missing member vetoes
+// every hold. The explicit offline journey still proves every epoch.
+struct Envelope {
+    unsigned checked=0,exposed=0;
+    void Include(Placement p) noexcept {
+        if(p!=Placement::Reject)++checked;
+        if(p==Placement::Hold)++exposed;
+    }
+    bool Needed(bool journey,bool online) const noexcept {
+        return !online && checked==count && (journey || exposed>0);
     }
 };
 } // namespace swshift::reserve

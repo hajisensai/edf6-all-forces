@@ -210,6 +210,36 @@ void Eligibility() {
         CHECK(!good.Same(bad));
     }
 }
+void OfflineOnly() {
+    Byte m[0x80]{};
+    CHECK(!rs::Resting(nullptr) && !rs::Resting(m));
+    m[0x5F]=1;
+    CHECK(rs::Resting(m));
+    for(unsigned i=0;i<3;++i) {
+        auto& value=At<float>(m,0x60+4*i);
+        for(float residual:{1.49486f,-0.0000001f,INFINITY,NAN}) {
+            value=residual;
+            CHECK(!rs::Resting(m));
+        }
+        value=0.f;
+        CHECK(rs::Resting(m));
+    }
+    using P=rs::Placement;
+    for(unsigned i=0;i<rs::count;++i) {
+        rs::Envelope safe,edge,missing,unknown;
+        for(unsigned j=0;j<rs::count;++j) {
+            safe.Include(P::Carry);
+            edge.Include(i==j ? P::Hold : P::Carry);
+            unknown.Include(i==j ? P::Reject : P::Hold);
+            if(i!=j)missing.Include(P::Hold);
+        }
+        CHECK(!safe.Needed(false,false) && safe.Needed(true,false));
+        CHECK(edge.Needed(false,false) && edge.Needed(true,false) && edge.exposed==1);
+        CHECK(!edge.Needed(false,true) && !edge.Needed(true,true) && !safe.Needed(true,true));
+        CHECK(!missing.Needed(false,false) && !missing.Needed(true,false));
+        CHECK(!unknown.Needed(false,false) && !unknown.Needed(true,false));
+    }
+}
 void UniqueMotions() {
     rs::MotionUsers list;
     CHECK(!list.Add(rs::count,2));
@@ -260,13 +290,15 @@ void Boundary() {
             const float d=leg%2 ? 24576.f : -24576.f;
             alignas(16) const float by[4]={leg<2 ? 0.f : d,0.f,(leg==2 || leg==3) ? 0.f : leg<6 ? d : -d,0.f};
             std::array<rs::Pose,rs::count> old{};
-            bool hold=false;
+            rs::Envelope measured;
             for(unsigned i=0;i<rs::count;++i) {
                 old[i]=scene.Get(i);
                 const auto action=old[i].Plan(by,lo,hi,2048.);
                 CHECK(action!=P::Reject);
-                hold|=action==P::Hold;
+                measured.Include(action);
             }
+            const bool hold=measured.Needed(false,false);
+            CHECK(!measured.Needed(false,true));
             scene.Shift(by);
             if(hold)++holds;
             else ++carried;
@@ -354,7 +386,7 @@ void Timeline() {
 } // namespace
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    Eligibility();UniqueMotions();Placement();
+    Eligibility();OfflineOnly();UniqueMotions();Placement();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)
         return failed ? 1 : 77;
     const auto module=LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);

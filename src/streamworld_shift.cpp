@@ -1169,8 +1169,8 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         if(from)PreparePlaced();
     } catch(...) { return false; }   // no memory: nothing moved yet
     standby::Transaction reserved;
+    if(keepBox && destination && done)reserved.Begin(holders[0],by,bounds[0],done->observeJourney);
     if(done && done->observeJourney && destination) {
-        reserved.Begin(holders[0]);
         try {
             for(int w=0;w<2;++w)if(holders[w])
                 dormant::Before(holders[w],w,by,destination->epoch,inactive[w]);
@@ -1193,7 +1193,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         m.kept+=static_cast<unsigned>(kept[w].size());
         MoveWorldBoxes(holders[w],by,boxes[w]);
         if(destination && !inactive[w].empty())dormant::After(holders[w],w,by,destination->epoch,inactive[w]);
-        if(w==0 && done && done->observeJourney && destination)reserved.End(holders[w],by,destination->epoch);
+        if(w==0 && reserved.requested && destination)reserved.End(holders[w],by,destination->epoch);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
     if(from) {
