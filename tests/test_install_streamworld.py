@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -58,6 +59,34 @@ def quiet(_):
 
 
 class Overlay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Publish the 100 common blocks and their owners once. Each scenario
+        # reopens its own copy of the entire tree, including the real journal.
+        # No installed overlay, staging directory or failure state is shared.
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name) / 'game'
+        book = ledger.Ledger(cls.seed)
+        for i in range(streamworld.POOL):
+            book.put(streamworld.OWNER, 'MAP/' + streamworld.file_name(i), b'block')
+        book.put('bigmap', 'MAP/IG_HEIGEN601.MAC', b'bigmap HEIGEN601')
+        book.put('mapunderlay', 'MAP/NW_DANTI01.MAD', b'city-underlay')
+        book.put('destruct', 'MAP/NW_DANTI01.DESTRUCT', b'city destruct')
+        book.put('navigation', 'MAP/NW_DANTI01.NAVMESH.HKT', b'city nav')
+        book.put('streamworld', 'MAP/AF_STREAM_RANGE.MAC', b'base')
+        book.put('streamworld', 'MAP/AF_STREAM_RANGE.MAD', b'base')
+        book.put('worldhires', 'MAP/AF_PLACE_TEST.STREAM', b'place')
+        cls.ship_record = sw._inventories()['land-battleship']
+        digests = {}
+        for ext in ('MAC', 'MAD', 'NAVMESH.HKT'):
+            rel = f'MAP/AF_STEELTIDE.{ext}'
+            data = rel.encode()
+            book.put('land-battleship', rel, data)
+            digests[rel] = sha256(data)
+        book.put('land-battleship', cls.ship_record, json.dumps({'revision': 'demo', 'files': digests}).encode())
+
     def setUp(self):
         self.scope = ExitStack()
         self.addCleanup(self.scope.close)
@@ -65,6 +94,7 @@ class Overlay(unittest.TestCase):
         self.root = self.top / 'game'
         self.mods = self.root / 'Mods'
         self.stage = self.top / 'stage'
+        shutil.copytree(self.seed, self.root, copy_function=shutil.copyfile)
         self.book = ledger.Ledger(self.root)
         self.scope.enter_context(patch.object(underlay, 'Maps', Maps))
         self.scope.enter_context(patch.object(streamworld, 'range_problem', return_value=None))
@@ -77,24 +107,19 @@ class Overlay(unittest.TestCase):
         props = {f'AF_FRINGE_HOUSES.{ext}': b'asset' for ext in ('IDX', 'MAC', 'MAD', 'RAB')}
         props['AF_FRINGE.PROPS'] = b'props'
         self.scope.enter_context(patch.object(streamworld_fringe_props, 'build', return_value=props))
-        for i in range(streamworld.POOL):
-            self.book.put(streamworld.OWNER, 'MAP/' + streamworld.file_name(i), b'block')
-        self.book.put('bigmap', 'MAP/IG_HEIGEN601.MAC', b'bigmap HEIGEN601')
-        self.book.put('mapunderlay', 'MAP/NW_DANTI01.MAD', b'city-underlay')
-        self.book.put('destruct', 'MAP/NW_DANTI01.DESTRUCT', b'city destruct')
-        self.book.put('navigation', 'MAP/NW_DANTI01.NAVMESH.HKT', b'city nav')
-        self.book.put('streamworld', 'MAP/AF_STREAM_RANGE.MAC', b'base')
-        self.book.put('streamworld', 'MAP/AF_STREAM_RANGE.MAD', b'base')
-        self.book.put('worldhires', 'MAP/AF_PLACE_TEST.STREAM', b'place')
-        self.ship_record = sw._inventories()['land-battleship']
-        digests = {}
-        for ext in ('MAC', 'MAD', 'NAVMESH.HKT'):
-            rel = f'MAP/AF_STEELTIDE.{ext}'
-            data = rel.encode()
-            self.book.put('land-battleship', rel, data)
-            digests[rel] = sha256(data)
-        self.book.put('land-battleship', self.ship_record, json.dumps({'revision': 'demo', 'files': digests}).encode())
         self.base = self.snapshot()
+
+    def test_baseline_replays_a_private_copy_of_every_file(self):
+        source = ledger.Ledger(self.seed)
+        self.assertEqual(len(self.base), streamworld.POOL + 11)
+        self.assertEqual(self.book.files, source.files)
+        self.assertEqual({p.relative_to(self.root) for p in self.root.rglob('*') if p.is_file()},
+                         {p.relative_to(self.seed) for p in self.seed.rglob('*') if p.is_file()})
+        for path in self.seed.rglob('*'):
+            if path.is_file():
+                copy = self.root / path.relative_to(self.seed)
+                self.assertFalse(path.samefile(copy), path)
+                self.assertEqual(copy.read_bytes(), path.read_bytes(), path)
 
     def snapshot(self):
         book = ledger.Ledger(self.root)
