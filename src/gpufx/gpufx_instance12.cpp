@@ -136,7 +136,9 @@ struct Material {
     UINT image=0;
 };
 struct Packet {
-    UINT origin=0,count=0,instances=0,program=0;
+    UINT origin=0,count=0,instances=0,program=0,upload=0,firstInstance=0;
+    ComPtr<ID3D11ShaderResourceView> owners[2];
+    ComPtr<ID3D11Buffer> instanceData;
     UINT stride[2]{};
     DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
     D3D11_VIEWPORT vp{};
@@ -146,7 +148,12 @@ struct Packet {
     ComPtr<ID3D11ShaderResourceView> matrices[2];
     Material material[kMaxTextures];
 };
-struct Frozen {ComPtr<ID3D11Buffer> constants[4];};
+struct Snapshot {
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11ShaderResourceView> view;
+    UINT bytes=0,stride=0;
+};
+struct Frozen {ComPtr<ID3D11Buffer> constants[4];Snapshot dynamic[3];};
 struct Seal {
     UINT origin=0,count=0,instances=0,program=0,pass=0,slice=0;
     UINT stride[2]{},bytes[kFields]{},vertexOffset=0,indexOffset=0;
@@ -165,14 +172,14 @@ struct Seal {
         for(UINT i=0;i<kFields;++i)bytes[i]=p.data[i].bytes;
         vb=p.data[VB].buffer;ib=p.data[IB].buffer;
         vertexOffset=p.data[VB].offset;indexOffset=p.data[IB].offset;
-        for(UINT i=0;i<2;++i)matrices[i]=p.matrices[i];
+        for(UINT i=0;i<2;++i)matrices[i]=p.owners[i];
         for(UINT i=0;i<kMaxTextures;++i){textures[i]=p.material[i].view;samplers[i]=p.material[i].sampler;}
     }
     bool Matches(const Packet& p,const Evidence& e) const noexcept {
         if(origin!=p.origin || count!=p.count || instances!=p.instances || program!=p.program ||
            pass!=e.pass || slice!=e.slice || format!=p.format || vb.Get()!=p.data[VB].buffer.Get() ||
            ib.Get()!=p.data[IB].buffer.Get() || vertexOffset!=p.data[VB].offset || indexOffset!=p.data[IB].offset ||
-           matrices[0].Get()!=p.matrices[0].Get() || matrices[1].Get()!=p.matrices[1].Get() ||
+           matrices[0].Get()!=p.owners[0].Get() || matrices[1].Get()!=p.owners[1].Get() ||
            std::memcmp(stride,p.stride,sizeof(stride)) ||
            std::memcmp(factors,p.factors,sizeof(factors)) || std::memcmp(&vp,&p.vp,sizeof(vp)) ||
            std::memcmp(&rect,&p.rect,sizeof(rect)))return false;
@@ -683,6 +690,51 @@ struct Renderer::State {
         }
         return true;
     }
+    bool Freeze(Packet& p,Evidence& e) {
+        // MapRenderer replaces VS t0 before the next item, and its IA
+        // stream can wrap with WRITE_DISCARD. Freeze each active range
+        // once for this upload before any later map update can occur.
+        if(!p.upload)return true;
+        if(frozen.size()<=draws.size())frozen.emplace_back();
+        const auto* previous=draws.empty()?nullptr:&draws.back();
+        const bool same=previous && previous->upload==p.upload;
+        if(!same)++e.uploads;
+        for(UINT i=0;i<3;++i) {
+            const UINT field=i==2 ? STREAM : SB+i;
+            auto& data=p.data[field];
+            if(!data.buffer)continue;
+            if(same && previous->data[field].bytes==data.bytes &&
+               (i==2 ? previous->instanceData.Get()==p.instanceData.Get() &&
+                       previous->firstInstance==p.firstInstance :
+                       previous->owners[i].Get()==p.owners[i].Get())) {
+                data=previous->data[field];
+                if(i<2)p.matrices[i]=previous->matrices[i];
+                continue;
+            }
+            if(data.bytes>kMaxBytes-e.frozenBytes)return Fail(e,"instance snapshot budget");
+            const UINT stride=i==2 ? 0u : i ? 64u:32u;
+            auto& snapshot=frozen[draws.size()].dynamic[i];
+            if(!snapshot.buffer || snapshot.bytes!=data.bytes || snapshot.stride!=stride) {
+                snapshot={};
+                D3D11_BUFFER_DESC d{};d.ByteWidth=data.bytes;d.StructureByteStride=stride;
+                if(stride){d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;}
+                else d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+                INSTANCE_HR(host->CreateBuffer(&d,nullptr,&snapshot.buffer),"freeze storage");
+                if(stride) {
+                    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+                    view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;view.Buffer.NumElements=d.ByteWidth/stride;
+                    INSTANCE_HR(host->CreateShaderResourceView(snapshot.buffer.Get(),&view,&snapshot.view),"freeze view");
+                }
+                snapshot.bytes=data.bytes;snapshot.stride=stride;
+            }
+            const D3D11_BOX range{data.offset,0,0,data.offset+data.bytes,1,1};
+            dc->CopySubresourceRegion(snapshot.buffer.Get(),0,0,0,0,data.buffer.Get(),0,&range);
+            data.buffer=snapshot.buffer;data.offset=0;
+            if(i<2)p.matrices[i]=snapshot.view;
+            e.frozenBytes+=data.bytes;
+        }
+        return true;
+    }
     bool Place(Packet& p,Evidence& e) noexcept {
         auto bytes=cursor;
         for(UINT i=0;i<kFields;++i) {
@@ -702,7 +754,7 @@ struct Renderer::State {
         }
         cursor=bytes;return true;
     }
-    bool Capture(UINT origin,UINT count,UINT instances,Evidence& e) {
+    bool Capture(UINT origin,UINT count,UINT instances,Evidence& e,UINT upload) {
         if(!active || !count || !instances || count%3 || draws.size()>=kMaxDraws ||
            (origin!=kMaterial && origin!=kCached) || !geometry12::Current() ||
            epoch!=geometry12::ticket)return Fail(e,"draw scope");
@@ -734,6 +786,10 @@ struct Renderer::State {
             if(rects!=1)return Fail(e,"scissor");
         }
         if(!Geometry(p,pipe,e))return false;
+        p.upload=upload;
+        p.instanceData=p.data[STREAM].buffer;p.firstInstance=p.data[STREAM].offset;
+        for(UINT i=0;i<2;++i)p.owners[i]=p.matrices[i];
+        if(!Freeze(p,e))return false;
         for(UINT i=0;i<4;++i)if(!Constant(p,i,pipe.program->constants[i],e))return false;
         for(UINT i=0;i<pipe.program->textures;++i) {
             auto& m=p.material[i];
@@ -945,14 +1001,24 @@ struct Renderer::State {
                     const auto* prior=reinterpret_cast<const UINT*>(line(2,y+row));
                     for(UINT x=0;x<e.width;++x) {
                         if(i==7){e.originalZ+=original[x]!=prior[x];e.candidateZ+=replay[x]!=prior[x];}
-                        else e.changed+=original[x]!=prior[x];
+                        else {
+                            const bool live=original[x]!=prior[x],candidateChanged=replay[x]!=prior[x];
+                            e.changed+=live;e.delta.visibilityChanges+=live!=candidateChanged;
+                        }
                     }
                 }
                 e.bytes+=e.width*width;
                 if(!std::memcmp(a,b,e.width*width))continue;
                 e.differentMask|=1u<<i;
-                for(UINT x=0;x<e.width*width;++x)if(a[x]!=b[x] && !e.different++) {
-                    e.x=x/width;e.y=y+row;
+                for(UINT x=0;x<e.width;++x) {
+                    const auto* left=a+x*width;
+                    const auto* right=b+x*width;
+                    if(!std::memcmp(left,right,width))continue;
+                    if(!e.different){e.x=x;e.y=y+row;}
+                    UINT changes=0;
+                    for(UINT lane=0;lane<width;++lane)changes+=left[lane]!=right[lane];
+                    e.different+=changes;
+                    e.delta.Record(i,left,right,changes);
                 }
             }
             for(UINT k=0;k<count;++k)dc->Unmap(in[k],0);
@@ -983,7 +1049,7 @@ struct Renderer::State {
         if(FAILED(hr)){broken=true;return Fail(e,"consumer wait",hr);}
         if(e.proof) {
             for(UINT i=e.pass==1?0u:7u;i<8;++i)if(!Compare(i,e))return false;
-            if(e.Exact() && geometry12::Current() && epoch==geometry12::ticket) {
+            if(e.Compatible() && geometry12::Current() && epoch==geometry12::ticket) {
                 std::vector<Seal> nextProof(draws.size());
                 for(UINT i=0;i<draws.size();++i)nextProof[i].Save(draws[i],e);
                 proof.swap(nextProof);acceptedWidth=e.width;acceptedHeight=e.height;e.qualified=true;
@@ -1046,8 +1112,8 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e) n
     s.active=true;
     return true;
 }
-bool Renderer::Capture(UINT origin,UINT count,UINT instances,Evidence& e) noexcept {
-    try {return state && !e.failure && state->Capture(origin,count,instances,e);}
+bool Renderer::Capture(UINT origin,UINT count,UINT instances,Evidence& e,UINT upload) noexcept {
+    try {return state && !e.failure && state->Capture(origin,count,instances,e,upload);}
     catch(...) {return Fail(e,"capture capacity",E_OUTOFMEMORY);}
 }
 void Renderer::End(Evidence& e,bool cancel) noexcept {

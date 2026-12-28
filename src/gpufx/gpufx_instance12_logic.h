@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 
 namespace crew::instance12 {
 constexpr unsigned kCached=0x10FF736,kMaterial=0x10FF7AE;
@@ -28,6 +29,51 @@ struct Sample {
         return origin==b.origin && pass==b.pass && flags==b.flags && vs==b.vs && ps==b.ps &&
             layout==b.layout && stride[0]==b.stride[0] && stride[1]==b.stride[1] &&
             indexFormat==b.indexFormat && targets==b.targets && depth==b.depth && slice==b.slice;
+    }
+};
+// The live MRTs are R11G11B10_FLOAT (0,1), RGBA16F (2,4), and
+// RG16F (3). Compare each stored colour component independently.
+// Exact zeros and signs carry meaning in the G-buffer. Never permit
+// a changed zero, sign, NaN, infinity, spare output or depth sample.
+struct ColourDelta {
+    std::uint64_t differingPixels=0,roundingPixels=0,roundedBytes=0,unsafePixels=0;
+    std::uint64_t visibilityChanges=0;
+    unsigned maxSteps=0;
+    bool Channel(unsigned a,unsigned b,unsigned mantissa,bool signedValue) noexcept {
+        if(a==b)return true;
+        const unsigned sign=1u<<(mantissa+5);
+        if(signedValue && ((a^b)&sign))return false;
+        a&=sign-1;b&=sign-1;
+        if(!a || !b || (a>>mantissa)==31 || (b>>mantissa)==31)return false;
+        const unsigned steps=a>b?a-b:b-a;
+        if(steps>maxSteps)maxSteps=steps;
+        return steps<=1;
+    }
+    bool Pixel(unsigned plane,const unsigned char* a,const unsigned char* b) noexcept {
+        if(plane>4)return false;
+        if(plane<2) {
+            std::uint32_t left=0,right=0;
+            std::memcpy(&left,a,4);std::memcpy(&right,b,4);
+            return Channel(left&2047,right&2047,6,false) &&
+                   Channel((left>>11)&2047,(right>>11)&2047,6,false) &&
+                   Channel(left>>22,right>>22,5,false);
+        }
+        const unsigned channels=plane==3?2:4;
+        for(unsigned k=0;k<channels;++k) {
+            std::uint16_t left=0,right=0;
+            std::memcpy(&left,a+2*k,2);std::memcpy(&right,b+2*k,2);
+            if(!Channel(left,right,10,true))return false;
+        }
+        return true;
+    }
+    void Record(unsigned plane,const unsigned char* a,const unsigned char* b,unsigned changedBytes) noexcept {
+        ++differingPixels;
+        if(Pixel(plane,a,b)){++roundingPixels;roundedBytes+=changedBytes;}
+        else ++unsafePixels;
+    }
+    bool Safe(std::uint64_t bytes,unsigned mask) const noexcept {
+        return bytes && mask && !(mask&~0x1Fu) && !visibilityChanges && !unsafePixels &&
+            differingPixels && differingPixels==roundingPixels && bytes==roundedBytes && maxSteps==1;
     }
 };
 struct Count {

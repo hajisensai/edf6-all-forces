@@ -26,15 +26,20 @@ struct Evidence {
     const char* failure=nullptr;
     HRESULT hr=S_OK;
     UINT pass=0,draws=0,peak=0,submitted=0,replayed=0;
-    UINT width=0,height=0,slice=0,streams=0,textures=0,packedBytes=0;
+    UINT width=0,height=0,slice=0,streams=0,textures=0,packedBytes=0,frozenBytes=0,uploads=0;
     UINT differentMask=0,x=0,y=0;
     UINT64 instances=0,indices=0,bytes=0,different=0,changed=0;
     UINT64 originalZ=0,candidateZ=0;
     bool proof=false,published=false,qualified=false;
-    bool Exact() const noexcept {
-        if(failure || !proof || !draws || draws!=submitted || !width || !height || different || differentMask)return false;
+    ColourDelta delta{};
+    bool Full() const noexcept {
+        if(failure || !proof || !draws || draws!=submitted || !width || !height || delta.visibilityChanges)return false;
         if(bytes!=UINT64(width)*height*(pass==1 ? 40 : 4))return false;
         return pass==1 ? changed!=0 : originalZ && originalZ==candidateZ;
+    }
+    bool Exact() const noexcept {return Full() && !different && !differentMask;}
+    bool Compatible() const noexcept {
+        return Exact() || (pass==1 && Full() && delta.Safe(different,differentMask));
     }
 };
 class Renderer final {
@@ -46,7 +51,8 @@ public:
     // Each run must end before another instance upload, a new owner,
     // an unsupported draw, or return to an unaudited renderer.
     bool Begin(ID3D11DeviceContext* dc,unsigned pass,bool proof,Evidence& e) noexcept;
-    bool Capture(unsigned origin,UINT count,UINT instances,Evidence& e) noexcept;
+    // Nonzero upload IDs require a fresh snapshot for each producer.
+    bool Capture(unsigned origin,UINT count,UINT instances,Evidence& e,UINT upload=0) noexcept;
     // A successful Capture is consumed. In proof mode the original is
     // already visible. Held native draws are replayed on any failure.
     void End(Evidence& e,bool cancel=false) noexcept;

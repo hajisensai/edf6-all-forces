@@ -35,9 +35,12 @@ struct Plan {
         for(unsigned i=0;i<rejected;++i)if(avoid[i]==group)return;
         best=group;score=draws;
     }
-    void Complete(bool exact,bool publishMode,bool different,bool busy) noexcept {
+    void Complete(bool compatible,bool publishMode,bool different,bool busy,bool refresh=false) noexcept {
         if(different){halted=true;qualified=false;choice={};return;}
-        if(exact){qualified=true;halted=!publishMode;return;}
+        if(compatible){qualified=true;halted=!publishMode;return;}
+        // A changing set of visible map objects can retain its call
+        // site. Require a new proof for its new geometry and bindings.
+        if(refresh && qualified){qualified=false;retry=view+31;return;}
         if(busy) {
             if(!qualified && trials)--trials;
             retry=view+1;return;

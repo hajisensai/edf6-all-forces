@@ -2,6 +2,7 @@
 // stream, a different draw call or different resource layout as a match.
 #include "gpufx/gpufx_instance12.h"
 #include "gpufx/gpufx_instance12_plan.h"
+#include "gpufx/gpufx_instance12_chain.h"
 #include "gpufx/gpufx_mesh12_session.h"
 #include <cstdio>
 #include <limits>
@@ -103,6 +104,72 @@ bool Test() {
     plan.Start(200);CHECK(!plan.Select(one));
     plan={};plan.Start(1);plan.Learn(one,1);plan.Start(2);CHECK(plan.Select(one));
     plan.Complete(true,false,false,false);CHECK(plan.halted);
+    CHECK(KnownUnit(0x176B9F0,0x1701D0) && KnownUnit(0x178FCC0,0x170250));
+    CHECK(!KnownUnit(0x176B9F0,0x170250) && !KnownUnit(0x176B9C0,0x12DA74A));
+    int holder=0,context=0,firstItem=0,secondItem=0,other=0;
+    for(const auto& loop:kLoops) {
+        Chain chain{};
+        CHECK(!chain.Start(loop,&holder,&context,&firstItem,&firstItem));
+        CHECK(chain.Start(loop,&holder,&context,&firstItem,&secondItem));
+        CHECK(!chain.Start(loop,&holder,&context,&secondItem,nullptr));
+        CHECK(!chain.Allows(&other,int(loop.pass),0) && !chain.Allows(&context,int(loop.pass),1));
+        CHECK(chain.Allows(&context,int(loop.pass),0));
+        CHECK(chain.Continue(&secondItem,true));
+        CHECK(!chain.Follows(loop,&holder,&context,&other));
+        CHECK(!chain.Follows(loop,&holder,&other,&secondItem));
+        CHECK(!chain.Follows(loop,&other,&context,&secondItem));
+        CHECK(chain.Follows(loop,&holder,&context,&secondItem));
+        CHECK(chain.Start(loop,&holder,&context,&secondItem,nullptr));
+        CHECK(!chain.Continue(nullptr,true));
+        chain={};
+        CHECK(chain.Start(loop,&holder,&context,&firstItem,&secondItem));
+        CHECK(!chain.Continue(&other,true));
+    }
+    const auto pixel=[](UINT plane,std::uint64_t x,std::uint64_t y) {
+        ColourDelta delta{};
+        return delta.Pixel(plane,reinterpret_cast<const unsigned char*>(&x),
+                           reinterpret_cast<const unsigned char*>(&y));
+    };
+    // Packed R11G11B10 and half channels must be compared as separate
+    // floats. Moving one encoded unit is allowed only for a nonzero,
+    // finite channel of the same sign.
+    CHECK(pixel(0,0x3c0,0x3c1));
+    CHECK(pixel(1,0x3c0u<<11,0x3bfu<<11));
+    CHECK(pixel(1,0x1e0u<<22,0x1e1u<<22));
+    CHECK(!pixel(1,0x1e0u<<22,0x1e2u<<22));
+    CHECK(!pixel(1,0x7bf,0x7c0));
+    CHECK(!pixel(1,0x3ff,0x400u<<11));
+    CHECK(pixel(2,0x3c00,0x3c01));
+    CHECK(pixel(3,0xbc00,0xbbff));
+    CHECK(pixel(4,0x3c00ull<<48,0x3bffull<<48));
+    CHECK(!pixel(2,0,1) && !pixel(2,0x8000,0));
+    CHECK(!pixel(3,0x3c00,0xbc00) && !pixel(4,0x7bff,0x7c00));
+    CHECK(!pixel(4,0x7c01,0x7c02));
+    CHECK(!pixel(5,0x3c0,0x3c1) && !pixel(6,0x3c0,0x3c1));
+    CHECK(!pixel(7,0x3f800000,0x3f800001));
+    Evidence drift{};
+    drift.width=3840;drift.height=2160;drift.pass=1;
+    drift.draws=drift.submitted=173;drift.proof=true;drift.changed=1151;
+    drift.bytes=331776000;drift.different=2;drift.differentMask=4;
+    const std::uint64_t a=0x3bff,b=0x3c00;
+    drift.delta.Record(2,reinterpret_cast<const unsigned char*>(&a),reinterpret_cast<const unsigned char*>(&b),2);
+    CHECK(drift.Compatible() && !drift.Exact());
+    drift.delta.visibilityChanges=1;CHECK(!drift.Compatible());drift.delta.visibilityChanges=0;
+    drift.differentMask|=0x80;CHECK(!drift.Compatible());drift.differentMask=4;
+    ++drift.different;CHECK(!drift.Compatible());--drift.different;
+    drift.delta.unsafePixels=1;CHECK(!drift.Compatible());drift.delta.unsafePixels=0;
+    --drift.submitted;CHECK(!drift.Compatible());++drift.submitted;
+    drift.changed=0;CHECK(!drift.Compatible());drift.changed=1151;
+    --drift.bytes;CHECK(!drift.Compatible());++drift.bytes;
+    drift.pass=0;drift.bytes=33177600;drift.originalZ=drift.candidateZ=800;
+    CHECK(!drift.Compatible());
+    plan={};plan.Start(1);plan.Learn(one,173);plan.Start(2);CHECK(plan.Select(one));
+    plan.Complete(true,true,false,false);CHECK(plan.qualified);
+    plan.Start(3);CHECK(plan.Select(one));
+    plan.Complete(false,true,false,false,true);
+    CHECK(!plan.qualified && plan.choice==one && !plan.rejected);
+    plan.Start(30);CHECK(!plan.Select(one));
+    plan.Start(34);CHECK(plan.Select(one) && plan.trials==2);
     crew::geometry12::Session availability;
     std::uint64_t ticket=0;
     availability.RequireOffline();
