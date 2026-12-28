@@ -88,12 +88,37 @@ bool Exact(unsigned first,unsigned last,std::uint64_t hash) noexcept {
     for(;first!=last;++first)h=(h^image[first])*1099511628211ull;
     return h==hash;
 }
+// Six emitters tail-call the same routine. A call changed into a jump
+// still reaches the same address but no longer has the same continuation.
+constexpr bool Tail(unsigned rva) noexcept {
+    switch(rva) {
+    case 0x2553B1:case 0x25D2C1:case 0x25E2A5:
+    case 0x2C24B3:case 0x2EEC22:case 0x2FEA30:return true;
+    default:return false;
+    }
+}
+template<std::size_t Count>
+bool Sites(const unsigned (&locations)[Count],unsigned target) noexcept {
+    for(const unsigned at:locations) {
+        if(!edf::Readable(image+at,5) || image[at]!=(Tail(at)?0xE9:0xE8))return false;
+        const auto rel=edf::At<std::int32_t>(image,at+1);
+        if(static_cast<std::int64_t>(at)+5+rel!=target)return false;
+    }
+    return true;
+}
 void Install() noexcept {
     wchar_t flag[2]{};
     if(!Cfg().debug || !Cfg().perfCombat ||
        GetEnvironmentVariableW(L"EDF6_PARTICLE_RING",flag,2)!=1 || flag[0]!=L'1')return;
+    // Stock bounds seeds, half, minimum radii and alpha limit are
+    // outside the two functions. Require their original bytes as well.
     if(!Exact(kStep,0x303131,0x1C352DCA4131960Bull) ||
-       !Exact(kDrawCopy,0x302D04,0x381554CD329F8C46ull)) {
+       !Exact(kDrawCopy,0x302D04,0x381554CD329F8C46ull) ||
+       !Exact(0x1769300,0x1769320,0x7F88A6E85FE8A0E5ull) ||
+       !Exact(0x1C36A70,0x1C36A80,0x6D16EEF64A45DFC5ull) ||
+       !Exact(0x17A6A10,0x17A6A20,0x6B8F438E0D1094A7ull) ||
+       !Exact(0x1C36994,0x1C36998,0x4B72477F9C5C2F98ull) ||
+       !Sites(stepCalls,kStep) || !Sites(copyCalls,kDrawCopy)) {
         Log("PARTICLERING stock routines differ; native only");return;
     }
     unsigned stepped=0,prepared=0;

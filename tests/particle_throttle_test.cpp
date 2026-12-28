@@ -98,7 +98,11 @@ bool NativeRing(const char* path) {
         return hash==expected;
     };
     if(!known(0x302960,0x302D04,0x381554CD329F8C46ull) ||
-       !known(0x302EE0,0x303131,0x1C352DCA4131960Bull))return false;
+       !known(0x302EE0,0x303131,0x1C352DCA4131960Bull) ||
+       !known(0x1769300,0x1769320,0x7F88A6E85FE8A0E5ull) ||
+       !known(0x1C36A70,0x1C36A80,0x6D16EEF64A45DFC5ull) ||
+       !known(0x17A6A10,0x17A6A20,0x6B8F438E0D1094A7ull) ||
+       !known(0x1C36994,0x1C36998,0x4B72477F9C5C2F98ull))return false;
     using Routine=void(__fastcall*)(ring::Emitter*);
     const auto update=reinterpret_cast<Routine>(base+0x302EE0);
     const auto prepare=reinterpret_cast<Routine>(base+0x302960);
