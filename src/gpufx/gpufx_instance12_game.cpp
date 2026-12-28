@@ -9,6 +9,8 @@
 #include "gpufx_mesh12_session.h"
 #include "../edf_layout.h"
 #include "../frame_pacing.h"
+#include "../frame_material_redirect.h"
+#include "../native_bone_update.h"
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
@@ -485,16 +487,21 @@ bool MatchesSpan(UINT rva,UINT bytes,UINT expected) noexcept {
 }
 // The constant uploader can be installed by the palette owner.
 // Verify the claim, near thunk and the actual code module before use.
-const void* OwnedCallback(unsigned rva,const char* source) noexcept {
+const void* OwnedCallback(unsigned rva,const char* source,const Byte** registered=nullptr) noexcept {
     const auto* site=image+rva;
     if(!edf::Readable(site,5) || site[0]!=0xE8)return nullptr;
     for(UINT i=0;i<5;++i) {
         const auto* owner=edf::CodeOwner(site+i);
         if(!owner || std::strcmp(owner,source))return nullptr;
     }
-    std::int32_t delta=0;std::memcpy(&delta,site+1,sizeof(delta));
-    const auto* thunk=reinterpret_cast<const Byte*>(reinterpret_cast<std::intptr_t>(site+5)+delta);
+    const auto* thunk=pacing::MaterialThunk(site);
     if(!edf::Readable(thunk,12) || thunk[0]!=0x48 || thunk[1]!=0xB8 || thunk[10]!=0xFF || thunk[11]!=0xE0)return nullptr;
+    if(registered) {
+        MEMORY_BASIC_INFORMATION code{};
+        if(!VirtualQuery(thunk,&code,sizeof(code)) || code.State!=MEM_COMMIT ||
+           code.Protect!=PAGE_EXECUTE_READ)return nullptr;
+        *registered=thunk;
+    }
     const void* callback=nullptr;std::memcpy(&callback,thunk+2,sizeof(callback));
     MEMORY_BASIC_INFORMATION actual{},ours{};
     return callback && VirtualQuery(callback,&actual,sizeof(actual)) &&
@@ -517,22 +524,59 @@ bool MaterialsMatch() noexcept {
             (OwnedCallback(0x1144EDC,"native_bone_update.cpp") &&
              MatchesSpan(0x1144EA0,0x3C,0xE47F4EEEu) && MatchesSpan(0x1144EE1,0x117,0x007C3067u)));
 }
+struct ChainAudit {
+    UINT mask=0;
+    const char* writer="unchecked";
+    void Reject(unsigned bit,unsigned address,const char* what) noexcept {
+        mask|=1u<<bit;
+        Log("INSTANCE12 refused bit=%08X site=%X stage=%s",1u<<bit,address,what);
+    }
+};
 template<unsigned K>
-bool InstallLoop() noexcept {
+bool InstallLoop(ChainAudit& audit) noexcept {
     bool changed=false;
-    return RedirectCall(image+kLoops[K].call,image+kMapDraw,reinterpret_cast<void*>(&MapLoop<K>),changed) && changed;
+    if(RedirectCall(image+kLoops[K].call,image+kMapDraw,reinterpret_cast<void*>(&MapLoop<K>),changed) && changed)
+        return true;
+    audit.Reject(17+K,kLoops[K].call,"loop_redirect");return false;
 }
-bool InstallLoops() noexcept {
-    if(!MatchesSpan(kMapDraw,0x88,0xFBEDC073u) || !MatchesSpan(0x186FD0,0x20,0xD9D6D424u) ||
-       !MatchesSpan(0x1869E0,0x95,0xEB4AB5A2u) || !MatchesSpan(0x1100270,4,0x898E31E0u) ||
-       !MatchesSpan(0x1701D0,0x80,0xFF7DBFACu) || !MatchesSpan(0x170250,0x44,0x9EFC0D1Cu) ||
-       !MatchesSpan(0x1116A10,0xAE,0x52555AC9u) || !MatchesSpan(0x113D240,0x10,0xBB3B31B8u))return false;
-    for(auto& loop:kLoops)if(loop.pass==selectedPass && !MatchesSpan(loop.start,loop.bytes,loop.stamp))return false;
+bool InstallLoops(ChainAudit& audit) noexcept {
+    // One stable bit per invariant. 0..5 describe the original map
+    // selection and CPU pose writers. 6..9 pin the update path. Bits
+    // 10..16 describe the seven loops, 17..23 their actual redirects.
+    struct Region {UINT start,size,stamp;const char* name;};
+    constexpr Region regions[]={
+        {kMapDraw,0x88,0xFBEDC073u,"dispatch"}, {0x186FD0,0x20,0xD9D6D424u,"pass"},
+        {0x1869E0,0x95,0xEB4AB5A2u,"instance_stream"}, {0x1100270,4,0x898E31E0u,"bone_count"},
+        {0x1701D0,0x80,0xFF7DBFACu,"unit"}, {0x170250,0x44,0x9EFC0D1Cu,"nodes"},
+        {0x1116A10,0x8E,0x4BFCD819u,"upload_before"}, {0x1116AA3,0x1B,0x2CF07371u,"upload_after"},
+        {0x113D240,0x10,0xBB3B31B8u,"update_subresource"}};
+    for(UINT i=0;i<sizeof(regions)/sizeof(*regions);++i) {
+        const auto& region=regions[i];
+        if(!MatchesSpan(region.start,region.size,region.stamp))audit.Reject(i,region.start,region.name);
+    }
+    constexpr UINT write=0x1116A9E;
+    // The original E8 targets the engine's UpdateSubresource wrapper.
+    // Its only accepted substitute is the palette owner's registered
+    // ObserveWrite. Keep both adjacent byte ranges and the callee intact.
+    if(MatchesSpan(write,5,0xD955C681u) && pacing::MaterialThunk(image+write)==image+0x113D240)
+        audit.writer="stock";
+    else {
+        const Byte* thunk=nullptr;
+        const auto* callback=OwnedCallback(write,"native_bone_update.cpp",&thunk);
+        if(PaletteWriteRedirect(write,thunk,callback))audit.writer="palette";
+        else {audit.writer="unknown";audit.Reject(9,write,"upload_owner");}
+    }
+    for(UINT i=0;i<sizeof(kLoops)/sizeof(*kLoops);++i) {
+        const auto& loop=kLoops[i];
+        if(loop.pass==selectedPass && !MatchesSpan(loop.start,loop.bytes,loop.stamp))
+            audit.Reject(10+i,loop.start,"loop_signature");
+    }
+    if(audit.mask)return false;
     switch(selectedPass) {
-    case 0:return InstallLoop<0>() && InstallLoop<1>();
-    case 1:return InstallLoop<2>() && InstallLoop<3>();
-    case 3:return InstallLoop<4>() && InstallLoop<5>();
-    case forward::stage:return InstallLoop<6>();
+    case 0:return InstallLoop<0>(audit) && InstallLoop<1>(audit);
+    case 1:return InstallLoop<2>(audit) && InstallLoop<3>(audit);
+    case 3:return InstallLoop<4>(audit) && InstallLoop<5>(audit);
+    case forward::stage:return InstallLoop<6>(audit);
     default:return false;
     }
 }
@@ -603,8 +647,9 @@ bool Install(bool diagnostic) noexcept {
         reinterpret_cast<void*>(&GroupHook),changed) && changed;
     const bool cached=owner && InstallDraw<kCached>();
     const bool material=cached && InstallDraw<kMaterial>();
-    wide=material && requestWide && InstallLoops();
-    if(requestWide)Log("INSTANCE12 chain=%d pass=%u",wide,selectedPass);
+    ChainAudit audit{};
+    wide=material && requestWide && InstallLoops(audit);
+    if(requestWide)Log("INSTANCE12 chain=%d pass=%u writer=%s errors=%08X",wide,selectedPass,audit.writer,audit.mask);
     const bool installed=material && (!requestWide || wide);
     ready.store(installed,std::memory_order_release);
     Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1 checks=%d/%d/%d "
