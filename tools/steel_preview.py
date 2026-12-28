@@ -221,6 +221,17 @@ def tested_graphics(info: dict) -> tuple[str, ...]:
             allowed += ('NativeAO12=1',)
         if published('shadow'):
             allowed += ('NativeLighting12=1',)
+        if published('sky'):
+            allowed += ('NativeSky12=1',)
+        # A proof-only or single-sample-only run cannot qualify the interface.
+        ui = check.get('interface', {})
+        masks = ui.get('masks', {})
+        ms = ui.get('samples', {})
+        if (masks.get('verified') is True and masks.get('fallback') == 0 and masks.get('submitted', 0) > 0
+                and ms.get('verified') is True and ms.get('submitted', 0) > 0 and ms.get('fallback') == 0
+                and ms.get('different') == ms.get('resolvedDifferent') == 0
+                and ms.get('samples', 0) > 0 and ms['samples'] == ms.get('pixels', 0)*8):
+            allowed += ('NativeInterface12=1',)
     values = tuple(item for item in allowed if item in tested)
     if not set(DX12).issubset(values):
         raise ValueError('这版候选包没有完整的分段渲染实测记录。')

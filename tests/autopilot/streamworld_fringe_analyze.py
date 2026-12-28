@@ -619,6 +619,10 @@ def lifecycle(result: dict, text: str) -> bool:
         from native_pass_check import review
         result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky)
         problems.extend(result['native_passes']['problems'])
+    if opts.get('nativeleaf12')=='1':
+        from native_pass_check import foliage
+        result['leaf12']=foliage(text)
+        problems.extend(result['leaf12']['problems'])
     compute_mode=result.get('compute12_mode') or ('native' if opts.get('nativecompute12')=='1' else '')
     if compute_mode or 'GPUFX COMPUTE12 ' in text:
         from compute_pass_check import review as review_compute

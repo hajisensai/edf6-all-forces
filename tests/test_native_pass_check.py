@@ -92,6 +92,26 @@ class NativePassCheck(unittest.TestCase):
                         ('calls=2','calls=3'),('upload=1','upload=0'),('different=0','different=1')]:
             self.assertFalse(review(sky.replace(old,new),sky=True)['verified'],old)
 
+    def test_billboard_prefix_and_leaf_holes(self):
+        from native_pass_check import foliage
+        head='LEAF12 installed=1 verified=1 billboard=1 leaf=1 offlineOnly=1\n'
+        data=('LEAF12 proof billboard generation=3 n=1 elements=3 vertices=12 groups=1 compared=960 changed=510 '
+              'different=0 first=0/0/0 approved=1 status=proof hr=00000000\n'
+              'LEAF12 billboard generation=3 frames=1 native=0 proof=1 fallback=0 approved=1 elements=0 vertices=0 '
+              'reused=0 bytes=960 tiles=1 status=proof hr=00000000 calls=1 skipped=0\n'
+              'LEAF12 billboard generation=3 frames=2 native=1 proof=1 fallback=0 approved=1 elements=7 vertices=28 '
+              'reused=0 bytes=2240 tiles=1 status=active hr=00000000 calls=2 skipped=0\n')
+        a=foliage(head+data)
+        self.assertTrue(a['verified'],a)
+        self.assertEqual(a['unobserved'],['leaf'])
+        both=head+data+data.replace('billboard','leaf').replace('vertices=28','vertices=37')
+        self.assertTrue(foliage(both)['verified'])
+        for old,new in [('groups=1','groups=2'),('different=0','different=1'),('vertices=28','vertices=27'),
+                        ('compared=960','compared=959'),('calls=2','calls=1'),('status=active','status=proof'),
+                        ('approved=1','approved=0'),('tiles=1','tiles=129'),('changed=510','changed=0')]:
+            self.assertFalse(foliage(head+data.replace(old,new))['verified'],old)
+        self.assertFalse(foliage(head)['verified'])
+
     def test_indexed_fxaa(self):
         for token,change in [('samples=1','samples=8'),('indices=6','indices=12'),('fmt=10/10','fmt=10/28'),
                              ('changed=1824','changed=3721'),('changed=1824','changed=0'),('different=0','different=1'),

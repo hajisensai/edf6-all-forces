@@ -85,7 +85,7 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
     proofs,logs,installed,problems = {},{},{},[]
     group_last={}
     def fail(reason):
-        if len(problems)<24:problems.append(reason)
+        if len(problems)<24 and reason not in problems:problems.append(reason)
     for line_no,line in enumerate(text.splitlines(),1):
         match = _ROWS.search(line)
         if not match or match[1] not in expected:
@@ -101,6 +101,12 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                 continue
             if prefix not in installed:
                 raise ValueError('record before installation')
+            if (prefix=='LIGHTING12' and raw.startswith(('path ','transport ','delta ','mismatch '))) or (
+                    prefix=='AO12' and raw.startswith(('trace ','delta '))):
+                # Diagnostics describe a failed proof, not a new candidate.
+                # They never approve a path, even if a private repeat matched.
+                fail(f'{prefix} private diagnostics after mismatch')
+                continue
             proof=raw.startswith('proof ')
             role=_ROLE[prefix][0] if len(_ROLE[prefix])==1 else raw.split()[int(proof)]
             if role not in _ROLE[prefix]:
@@ -209,3 +215,63 @@ def ui_survey(text: str) -> dict:
     total=sum(row['calls'] for row in snapshots.values())
     if not installed or not total:issues.append('missing UI draw inventory')
     return dict(mode='survey',verified=not issues,problems=issues,submitted=0,observed=total,threads=snapshots)
+
+
+def foliage(text: str) -> dict:
+    """Billboard dispatches and leaf scatter have different output bounds."""
+    installed=False
+    roles=('billboard','leaf')
+    proofs={key:[] for key in roles}
+    paths={}
+    issues=[]
+    for line_no,line in enumerate(text.splitlines(),1):
+        if 'LEAF12 ' not in line:
+            continue
+        raw=line.split('LEAF12 ',1)[1]
+        v=dict(_FIELDS.findall(raw))
+        try:
+            if raw.startswith('installed='):
+                if installed or any(v[k]!='1' for k in ('installed','verified','billboard','leaf','offlineOnly')):
+                    raise ValueError('incomplete installation')
+                installed=True
+                continue
+            proof=raw.startswith('proof ')
+            name=raw.split()[int(proof)]
+            if not installed or name not in roles:
+                raise ValueError('unexpected path')
+            seen=proofs[name]
+            generation=int(v['generation'])
+            if generation<=0 or int(v['hr'],16):
+                raise ValueError('generation or device error')
+            if proof:
+                elements,vertices,compared,changed=(int(v[k]) for k in ('elements','vertices','compared','changed'))
+                if (int(v['n'])!=len(seen)+1 or seen and generation<seen[-1]['generation']
+                        or not 0<elements<=65535*32 or int(v['groups'])!=(elements+31)//32
+                        or name=='billboard' and vertices!=4*elements
+                        or compared!=vertices*80 or not 0<changed<=compared<=8*1024*1024
+                        or v['approved']!='1' or int(v['different']) or v['status']!='proof'):
+                    raise ValueError('missing or incomplete vertex proof')
+                seen.append(dict(generation=generation,elements=elements,vertices=vertices,bytes=compared,changed=changed))
+                continue
+            row={k:int(v[k]) for k in ('generation','frames','proof','approved','native','fallback','elements','vertices',
+                                      'calls','skipped','reused')}
+            old=paths.get(name,{})
+            if (not seen or seen[-1]['generation']!=generation or row['approved']!=len(seen) or row['proof']!=len(seen)
+                    or row['frames']<=old.get('frames',0) or any(row[k]<old.get(k,0) for k in row)
+                    or row['fallback'] or row['frames']!=row['native']+row['proof']
+                    or row['calls']!=row['skipped']+row['frames'] or row['reused']>row['native']
+                    or not 0<int(v['bytes'])<=8*1024*1024 or int(v['bytes'])%80 or not 1<=int(v['tiles'])<=128
+                    or name=='billboard' and row['vertices']!=row['elements']*4
+                    or v['status'] not in ('proof','active')):
+                raise ValueError('inconsistent leaf counters')
+            if v['status']=='active' and any(row[k]<=old.get(k,0) for k in ('native','vertices','elements')):
+                raise ValueError('no new native output')
+            paths[name]=dict(row,active=v['status']=='active')
+        except (KeyError,ValueError,IndexError) as exc:
+            if len(issues)<12:issues.append(f'LEAF12 line {line_no} {exc}')
+    if not installed or not paths:issues.append('LEAF12 no foliage observed')
+    for name,seen in proofs.items():
+        if seen and (name not in paths or not paths[name]['active'] or not paths[name]['native'] or
+                     paths[name]['approved']!=len(seen)):
+            issues.append(f'LEAF12 {name} no confirmed publication')
+    return dict(verified=not issues,problems=issues,proofs=proofs,paths=paths,unobserved=[k for k in roles if k not in paths])
