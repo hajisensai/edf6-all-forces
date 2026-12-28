@@ -122,12 +122,25 @@ pub fn run(r: &Repo) -> Res {
     heli(r)?;
     frames(r)?;
     calls(r)?;
-    let probe = r.src("src/netprobe.cpp")?;   // InSession is stepobj::Once over ReadSession
-    r.expect(precedes(probe.body("bool ReadSession()"), "if(!SessionCodeKnown(base))return false;", "At<const unsigned char*>(base,kGameStatus)"),
-             "src/netprobe.cpp InSession: reject an unknown native profile before reading session state");
+    let probe = r.src("src/netprobe.cpp")?;
+    r.expect(session_mode_ok(&probe),
+             "src/netprobe.cpp: both session modes must reject an unknown native profile before reading state");
     any_player(r)?;
     npc_ai(r)?;
     player(r)
+}
+
+// The online cache and the uncached permission for offline-only probes
+// both read through the same checked graph. Unknown is neither mode.
+fn session_mode_ok(probe: &Src) -> bool {
+    let graph = compact(probe.body("bool SessionMatches(bool wantOnline)"));
+    compact(probe.body("bool InSession()")) == "{returnstepobj::Once(session,&ReadSession);}"
+        && compact(probe.body("bool ReadSession()")) == "{returnSessionMatches(true);}"
+        && compact(probe.body("bool ConfirmedOfflineSession()")) == "{returnSessionMatches(false);}"
+        && graph.starts_with("{constauto*base=image;if(!SessionCodeKnown(base))returnfalse;")
+        && precedes(&graph, "if(!SessionCodeKnown(base))returnfalse;", "At<constunsignedchar*>(base,kGameStatus)")
+        && graph.contains("returnonline==wantOnline;")
+        && graph.contains("__except(SessionReadFault(GetExceptionCode())){returnfalse;}")
 }
 
 fn ride_ai(r: &Repo) -> Res {
@@ -299,6 +312,26 @@ fn player(r: &Repo) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_session_is_not_offline_and_both_paths_share_the_profile_check() {
+        let good = concat!("bool SessionMatches(bool wantOnline) {const auto* base=image;",
+            "if(!SessionCodeKnown(base))return false; __try { auto m=At<const unsigned char*>(base,kGameStatus);",
+            "return online==wantOnline;} __except(SessionReadFault(GetExceptionCode())) {return false;}}",
+            "bool ReadSession(){ return SessionMatches(true); }",
+            "bool InSession(){ return stepobj::Once(session,&ReadSession); }",
+            "bool ConfirmedOfflineSession(){ return SessionMatches(false); }");
+        assert!(session_mode_ok(&Src::new(good)));
+        for bad in [good.replace("SessionMatches(false)", "!InSession()"),
+                    good.replace("SessionMatches(true)", "SessionMatches(false)"),
+                    good.replace("if(!SessionCodeKnown(base))return false;", ""),
+                    good.replace("if(!SessionCodeKnown(base))", "if(SessionCodeKnown(base))"),
+                    good.replace("return online==wantOnline;", "return online;"),
+                    good.replace("return false;}}", "return true;}}"),
+                    good.replace("const auto* base=image;", "const auto* base=image; auto early=At<const unsigned char*>(base,kGameStatus);")] {
+            assert!(!session_mode_ok(&Src::new(&bad)));
+        }
+    }
 
     #[test]
     fn private_table_write_does_not_exempt_calls_or_another_table() {
