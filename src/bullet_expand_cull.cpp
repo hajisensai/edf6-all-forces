@@ -736,6 +736,8 @@ Sample* SampleOf(Thread& t,const unsigned char* core) noexcept {
 
 // The batch's step-3 build call (debug only). Not noexcept: the build's and the casts' exceptions go on.
 std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
+    if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->witness(core,nullptr,nullptr);
     if(Thread* const t=self)
         if(Sample* const m=SampleOf(*t,core)) {
             ShadowBuild(*t,*m,core,cmd);

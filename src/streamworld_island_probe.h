@@ -2,10 +2,12 @@
 // subscriber for ordinary play, even on streamed or network maps.
 #pragma once
 #include <atomic>
+#include <cstdint>
 
 namespace crew::islandprobe {
 struct Observer {
     void (*capture)(const unsigned char*,const void*,const float*,const float*,unsigned) noexcept;
+    void (*witness)(const unsigned char*,const std::uint32_t*,const float*) noexcept;
     void (*complete)(unsigned) noexcept;
 };
 inline std::atomic<const Observer*> observer{nullptr};

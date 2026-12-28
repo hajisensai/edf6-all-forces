@@ -6,7 +6,7 @@ namespace islandprobe {
 namespace {
 constexpr unsigned kCollector=0x1768B78,kReset=0xFDF00,kAdd=0xD93980;
 constexpr unsigned kSlots[]={0x978880,0xF6260,kReset,0xFDDB0,kAdd,0xFDEF0};
-constexpr unsigned kMostRays=32,kMostIds=4096;
+constexpr unsigned kMostIds=4096;
 using Key=sw::BlockKey;
 using Id=std::uint32_t;
 struct Launch {
@@ -23,6 +23,9 @@ struct Flight {
     Id filter=0;
     Key source{};
     double from[3]{},to[3]{};
+    double impactX=0.,impactY=0.,impactZ=0.;
+    Id raw=sw::kNoBodyId;
+    bool captured=false,contact=false;
     std::vector<Id> offered;
     void Clear() noexcept {round.Reset();shooter.Reset();offered.clear();}
 };
@@ -30,9 +33,10 @@ struct Count {
     unsigned steps=0,casts=0,source=0,stale=0,lost=0,skipped=0,unsupported=0,rays=0;
     unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
+    unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
 };
 Count total;
-Flight batch[kMostRays];
+std::vector<Flight> batch;
 unsigned used=0;
 DWORD thread=0;
 bool fault=false;
@@ -150,12 +154,16 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
             const int n=At<int>(core,0x820);
             if(n<=0)break;
             const auto* list=At<const Id*>(core,0x818);
-            if(used==kMostRays || n>int(kMostIds) || !list || !Readable(list,std::size_t(n)*sizeof(Id))) {
+            if(n>int(kMostIds) || !list || !Readable(list,std::size_t(n)*sizeof(Id))) {
                 ++total.skipped;break;
+            }
+            if(used==batch.size()) {
+                try {batch.emplace_back();} catch(...){++total.skipped;break;}
             }
             auto& s=batch[used];
             s.round=ObjRef::Of(firing.object);s.shooter=source;
             if(!objref::ExistsHeld(s.round) || !objref::ExistsHeld(s.shooter)){s.Clear();++total.stale;break;}
+            s.raw=sw::kNoBodyId;s.captured=s.contact=false;
             s.step=step;s.epoch=originEpoch;s.team=At<int>(actor,kTeam);s.age=firing.age;
             s.source=seed.source;s.fired=seed.epoch;s.serial=seed.serial;s.filter=seed.filter;
             const double offset[]={origin.x,origin.y,origin.z};
@@ -163,7 +171,62 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
             try {s.offered.assign(list,list+n);}
             catch(...){s.Clear();++total.skipped;break;}
             ++used;
+            total.peak=(std::max)(total.peak,used);
         } while(false);
+    }
+    ReleaseSRWLockShared(&lock);
+}
+
+// 0x238053 finishes the original ray batch, 0x234D20 clamps the
+// following shape sweep. 0x232A55 then clears both collectors before
+// the outer Step returns. Capture the actual result in the intervening
+// existing debug Build, or the original hit recorder for ray-only casts.
+void Witness(const unsigned char* core,const Id* contact,const float* point) noexcept {
+    if(!core || !TryAcquireSRWLockShared(&lock))return;
+    if(thread==GetCurrentThreadId() && !fault && Eligible())for(unsigned i=0;i<used;++i) {
+        auto& s=batch[i];
+        if(core!=s.round.Obj()+kBulletCore || s.epoch!=originEpoch || !objref::ExistsHeld(s.round) ||
+           !Shooter(s.shooter) || !Readable(core,0xBC5) || At<int>(core,0xAF8)!=s.age ||
+           At<const void*>(core,0x9A8)!=s.shooter.ObjPtr() || At<const void*>(core,0x9B0)!=s.shooter.Ctrl() ||
+           At<Id>(core,0x890)!=s.filter)continue;
+        const auto* world=World();
+        if(!world)break;
+        if(!s.captured && core[0x8C0]) {
+            const int n=At<int>(core,0x8FC);
+            if(n==1) {
+                const Id hit=At<Id>(core,0x968);
+                const float fraction=At<float>(core,0x940);
+                const auto* p=reinterpret_cast<const float*>(core+0x920);
+                if(Exact(world,hit) && std::find(s.offered.begin(),s.offered.end(),hit)!=s.offered.end() &&
+                   fraction>=0.f && fraction<=1.f && std::isfinite(p[0]+p[1]+p[2])) {
+                    s.impactX=origin.x+p[0];s.impactY=origin.y+p[1];s.impactZ=origin.z+p[2];
+                    s.raw=hit;s.captured=true;
+                    if(contact)++total.atHit;else ++total.atBuild;
+                }
+            } else if(!n)s.captured=true;
+        }
+        if(!contact || !point || s.contact || !Readable(contact,4) || !Readable(point,12) ||
+           !std::isfinite(point[0]+point[1]+point[2]))break;
+        const Id id=*contact;
+        if(!Exact(world,id) || std::find(s.offered.begin(),s.offered.end(),id)==s.offered.end())break;
+        const auto* other=static_cast<const unsigned char*>(RearBodyOwner(id));
+        const auto found=probe.rear.find(other);
+        if(!other || other==s.shooter.Obj() || found==probe.rear.end() || !found->second.original ||
+           !objref::ExistsHeld(found->second.object) || !found->second.object.Is(other) || !Readable(other,kTeam+4))break;
+        const bool ray=s.captured && s.raw==id;
+        const auto* ids=At<const Id*>(core,ray ? 0x8C8 : 0x8D8);
+        const auto count=At<unsigned>(core,ray ? 0x8D0 : 0x8E0);
+        if(!count || count>s.offered.size() || !ids || !Readable(ids,count*sizeof(Id)) ||
+           std::find(ids,ids+count,id)==ids+count)break;
+        const auto hit=sw::BlockOf(origin.x+point[0],origin.z+point[2]);
+        s.contact=true;
+        ++total.contacts;
+        total.crossedContacts+=s.fired!=s.epoch;
+        if(total.contacts<=64 || s.fired!=s.epoch)
+            Log("SWISLAND contact epoch=%u fired=%u serial=%u step=%u age=%d team=%d target_team=%d source=(%d,%d) "
+                "cell=(%d,%d) filter=%u id=%u ray=%d original=1",s.epoch,s.fired,s.serial,s.step,s.age,s.team,
+                At<int>(other,kTeam),s.source.x,s.source.z,hit.x,hit.z,At<Id>(core,ray ? 0x890 : 0x894),id,ray ? 1 : 0);
+        break;
     }
     ReleaseSRWLockShared(&lock);
 }
@@ -253,9 +316,8 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
         input.from[i]=static_cast<float>(s.from[i]-offset[i]);input.to[i]=static_cast<float>(s.to[i]-offset[i]);
     }
     input.filter=s.filter;input.from[3]=input.to[3]=1.f;
-    const auto reference=At<int>(core,0x8FC);
-    if(reference<0 || reference>1){++total.lost;return;}
-    const Id raw=reference ? At<Id>(core,0x968) : sw::kNoBodyId;
+    const Id raw=s.raw;
+    const bool reference=s.captured && raw!=sw::kNoBodyId;
     if(reference && !Exact(world,raw)){++total.lost;return;}
     alignas(16) Sink sink{};
     sink.world=world;sink.ray=&s;sink.ids=ids;sink.count=n;
@@ -264,17 +326,24 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     if(sink.invalid || world!=World() || originEpoch!=s.epoch){++total.lost;return;}
     ++total.rays;
     const Id chosen=At<int>(sink.result,0xC) ? At<Id>(sink.result,0x78) : sw::kNoBodyId;
-    if(!reference && chosen==sw::kNoBodyId)return;
-    total.original+=reference!=0;
+    if(!reference && chosen==sw::kNoBodyId){total.unobservedEmpty+=!s.captured;return;}
+    total.original+=reference;
+    if(!reference || chosen==sw::kNoBodyId) {
+        if(!s.captured)++total.missing;else ++total.mismatches;
+        if(total.missing+total.mismatches<=24)
+            Log("SWISLAND gap epoch=%u fired=%u serial=%u step=%u captured=%d original=%u selected=%u",
+                s.epoch,s.fired,s.serial,step,s.captured ? 1 : 0,raw,chosen);
+        return;
+    }
     const auto* body=Exact(world,chosen);
     const auto* target=body ? RearBodyOwner(chosen) : nullptr;
     const auto other=probe.rear.find(target);
     const bool actor=target && other!=probe.rear.end() && other->second.original &&
                      objref::ExistsHeld(other->second.object) && other->second.object.Is(target);
     const bool fixed=body && (At<Id>(body,kBodyFlags)&1u);
-    double error=0.;
-    for(int i=0;i<3;++i)
-        error=std::hypot(error,double(At<float>(sink.result,0x30+4*i))-At<float>(core,0x920+4*i));
+    const double error=std::hypot(origin.x+At<float>(sink.result,0x30)-s.impactX,
+                                  origin.y+At<float>(sink.result,0x34)-s.impactY,
+                                  origin.z+At<float>(sink.result,0x38)-s.impactZ);
     const bool same=body && raw==chosen && reference && error<=.002;
     const bool occluded=all!=sw::kNoBodyId && all!=chosen;
     total.matched+=same;total.mismatches+=!same;total.expanded+=same && !body[0x88];
@@ -310,20 +379,22 @@ void Complete(unsigned step) noexcept {
     }
     ReleaseSRWLockShared(&lock);
 }
-constexpr Observer callbacks{&Capture,&Complete};
+constexpr Observer callbacks{&Capture,&Witness,&Complete};
 } // namespace
 
 void Stop() noexcept {
     if(!thread)return;
     observer.store(nullptr,std::memory_order_release);
     launched.clear();
-    for(auto& s:batch){s.Clear();std::vector<Id>{}.swap(s.offered);}
+    std::vector<Flight>{}.swap(batch);
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
-        "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u",
+        "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
+        "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
-        total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites);
+        total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
+        total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak);
     used=0;thread=0;
 }
 void Update() noexcept {
@@ -335,6 +406,6 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     total={};thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1",originEpoch,thread);
 }
 } // namespace islandprobe

@@ -16,6 +16,7 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
+#include "streamworld_island_probe.h"
 #include "blast_present_logic.h"
 #include "blast_propagation.h"
 #include "host_settings.h"
@@ -519,6 +520,8 @@ void __fastcall HitSeen(void* core,void* from,void* vel,const std::uint32_t* bod
         if(AmmoBeforeHit(core,static_cast<const float*>(vel),*body,point,normal)==AmmoHitAction::skip)return;
     }
     reinterpret_cast<HitRecordFn>(image+kHitRecord)(core,from,vel,body,point,normal,material);
+    if constexpr(kStepped)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->witness(static_cast<const unsigned char*>(core),body,point);
     const bool audible=!broken && GetTickCount64()<armedUntil.load(std::memory_order_relaxed);
     if((!audible && !gpufx::StrikeLayersEnabled()) || !core || !vel || !body || !point || !normal)return;
     __try {

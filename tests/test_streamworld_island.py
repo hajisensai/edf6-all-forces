@@ -38,6 +38,19 @@ class Islands(unittest.TestCase):
             with self.subTest(field=x):
                 self.assertFalse(analyze(CASE.replace(x,y),require_crossing=True,require_actor=True)['verified'])
 
+    def test_before_reset(self):
+        contact=('SWISLAND contact epoch=34 fired=33 serial=1 step=101 age=1 team=2 target_team=1 '
+                 'source=(1000,0) cell=(1000,0) filter=11 id=2902458370 ray=0 original=1')
+        evidence=CASE.replace('thread=22','thread=22 witness=1').replace(DETAIL,contact+'\n'+DETAIL)
+        evidence+=' before_shape=1 before_reset=0 contacts=1 crossed_contacts=1 missing=0 unobserved_empty=2 peak=33'
+        result=analyze(evidence,require_contact=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['registered_contacts'],1)
+        for old,new in [(contact,''),(contact,contact+'\n'+contact),('crossed_contacts=1','crossed_contacts=0'),
+                        ('before_shape=1','before_shape=0'),('missing=0','missing=1'),('id=2902458370','id=4294967295')]:
+            self.assertFalse(analyze(evidence.replace(old,new),require_contact=True)['verified'])
+        self.assertFalse(analyze(evidence+'\nSWISLAND gap serial=2')['verified'])
+
     def test_coverage(self):
         same=CASE.replace('fired=33','fired=34').replace('other_epoch=1','other_epoch=0')
         self.assertTrue(analyze(same)['verified'])
