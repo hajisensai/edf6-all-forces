@@ -2,6 +2,8 @@
 #include "gpufx_post12.h"
 #include "gpufx_layer12.h"
 #include "gpufx_ao12.h"
+#include "gpufx_lighting12.h"
+#include "gpufx_fxaa12.h"
 #include "../netprobe.h"
 #include "gpufx_field12_game.h"
 #include "gpufx_mesh12_game.h"
@@ -2875,6 +2877,10 @@ bool Install() noexcept {
             Log("RENDER DX12 layers disabled: alpha or history contract differs");
         if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
             Log("RENDER DX12 AO unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
+            Log("RENDER DX12 lighting unavailable: dispatch or program mismatch");
+        if(Cfg().enabled && Cfg().nativeFXAA12 && !InstallNativeFXAA12(true))
+            Log("RENDER DX12 FXAA unavailable: draw or program mismatch");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2901,9 +2907,12 @@ bool Install() noexcept {
 
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
-    const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12) && ConfirmedOfflineSession();
+    const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12) && ConfirmedOfflineSession();
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
+    SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
+    SetNativeFXAA12Offline(sessionConfig.nativeFXAA12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
@@ -3128,8 +3137,12 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 void Reset() noexcept {
     SetNativeLayer12Offline(false);
     SetNativeAO12Offline(false);
+    SetNativeLighting12Offline(false);
+    SetNativeFXAA12Offline(false);
     ResetNativeLayer12();
     ResetNativeAO12();
+    ResetNativeLighting12();
+    ResetNativeFXAA12();
     fieldcolor::RequestReset();
     ui12::RequestReset();
     mesh12::RequestReset();
@@ -3207,6 +3220,8 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         ResetNativePost12();
         ResetNativeLayer12();
         ResetNativeAO12();
+        ResetNativeLighting12();
+        ResetNativeFXAA12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;

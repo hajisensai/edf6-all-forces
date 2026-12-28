@@ -14,6 +14,15 @@ struct Pair {Code vs,ps;};
 struct FullVertex {float x,y,z,u,v;};
 using FullQuad=FullVertex[6];
 static_assert(sizeof(FullVertex)==20);
+// The post-AA draw uses the same vertex format with a separate R16
+// index stream. Its stock draw and its proof must both remain indexed.
+struct IndexedQuad {
+    FullVertex vertices[4]{};
+    UINT16 indices[6]{};
+    bool (*allowed)(UINT64) noexcept=nullptr;
+    UINT64 session=0;
+    bool Current() const noexcept {return !allowed || allowed(session);}
+};
 struct Evidence {
     const char* failure=nullptr;
     HRESULT hr=S_OK;
@@ -33,6 +42,8 @@ class Compositor {
     struct State;
     std::unique_ptr<State> state_;
     bool privateOnly_=false;
+    bool Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
+                const IndexedQuad* indexed,bool allowCommit,Evidence& out) noexcept;
 public:
     Compositor() noexcept;
     ~Compositor() noexcept;
@@ -40,6 +51,8 @@ public:
     Compositor& operator=(const Compositor&)=delete;
     bool Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
               bool allowCommit,Evidence& out) noexcept;
+    bool TakeIndexed(ID3D11DeviceContext* dc,const Pair& code,const IndexedQuad& quad,
+                     bool allowCommit,Evidence& out) noexcept;
     // False only while an already issued command still needs its private resources.
     bool Reset() noexcept;
 };

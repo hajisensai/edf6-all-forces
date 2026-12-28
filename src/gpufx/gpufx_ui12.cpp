@@ -75,6 +75,9 @@ struct Key {
     UINT mask=0,stencil=0;
     float factors[4]{};
     FullQuad positions{};
+    UINT16 indices[6]{};
+    UINT indexed=0; // Key is compared by bytes. Avoid trailing bool padding.
+    UINT VertexBytes() const noexcept {return indexed ? UINT(sizeof(IndexedQuad::vertices)) : UINT(sizeof(positions));}
 };
 struct Command {
     Key key{};
@@ -83,6 +86,7 @@ struct Command {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
+    const IndexedQuad* indexed=nullptr;
     bool Capture(ID3D11DeviceContext* dc,const FullQuad& vertices,Evidence& out) noexcept {
         if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Refuse(out,"immediate");
         ComPtr<ID3D11GeometryShader> gs;
@@ -106,9 +110,20 @@ struct Command {
            topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)return Refuse(out,"program or topology");
         D3D11_BUFFER_DESC v{};
         vb->GetDesc(&v);
-        if(v.ByteWidth<sizeof(key.positions) || offset>v.ByteWidth-sizeof(key.positions))
+        key.indexed=indexed!=nullptr;
+        if(v.ByteWidth<key.VertexBytes() || offset>v.ByteWidth-key.VertexBytes())
             return Refuse(out,"vertex extent");
-        std::memcpy(key.positions,vertices,sizeof(key.positions));
+        if(indexed) {
+            ComPtr<ID3D11Buffer> ib;DXGI_FORMAT type{};UINT start=0;
+            dc->IAGetIndexBuffer(&ib,&type,&start);
+            if(offset || v.ByteWidth!=key.VertexBytes() || !ib || start || type!=DXGI_FORMAT_R16_UINT)
+                return Refuse(out,"index format");
+            D3D11_BUFFER_DESC d{};ib->GetDesc(&d);
+            if(d.ByteWidth!=sizeof(key.indices))return Refuse(out,"index extent");
+            for(auto i:indexed->indices)if(i>=4)return Refuse(out,"index range");
+            std::memcpy(key.positions,indexed->vertices,sizeof(indexed->vertices));
+            std::memcpy(key.indices,indexed->indices,sizeof(key.indices));
+        } else std::memcpy(key.positions,vertices,sizeof(key.positions));
         for(const auto& pt:key.positions)
             if(!std::isfinite(pt.x+pt.y+pt.z+pt.u+pt.v))return Refuse(out,"coordinates");
 
@@ -120,6 +135,7 @@ struct Command {
         bool extra=false;
         for(unsigned i=1;i<8;++i)if(views[i]){views[i]->Release();extra=true;}
         if(extra || !rt)return Refuse(out,"single target");
+        if(indexed && z)return Refuse(out,"indexed depth");
         D3D11_RENDER_TARGET_VIEW_DESC rtv{};
         D3D11_TEXTURE2D_DESC shape{};
         rt->GetDesc(&rtv);
@@ -370,7 +386,8 @@ struct Compositor::State {
         sampler.MinLOD=s.MinLOD;sampler.MaxLOD=s.MaxLOD;
         device->CreateSampler(&sampler,filters->GetCPUDescriptorHandleForHeapStart());
         D3D12_RESOURCE_DESC vb{};
-        vb.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;vb.Width=sizeof(key.positions);vb.Height=1;
+        vb.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        vb.Width=key.VertexBytes()+(key.indexed?sizeof(key.indices):0);vb.Height=1;
         vb.DepthOrArraySize=vb.MipLevels=1;vb.SampleDesc.Count=1;vb.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type=D3D12_HEAP_TYPE_UPLOAD;hp.CreationNodeMask=hp.VisibleNodeMask=1;
@@ -380,7 +397,8 @@ struct Compositor::State {
         D3D12_RANGE empty{};
         void* mapped=nullptr;
         if(FAILED(hr=vertices->Map(0,&empty,&mapped)))return Refuse(e,"vertex mapping",hr);
-        std::memcpy(mapped,key.positions,sizeof(key.positions));
+        std::memcpy(mapped,key.positions,key.VertexBytes());
+        if(key.indexed)std::memcpy(static_cast<Byte*>(mapped)+key.VertexBytes(),key.indices,sizeof(key.indices));
         vertices->Unmap(0,nullptr);
         return true;
     }
@@ -489,9 +507,14 @@ struct Compositor::State {
         list->RSSetViewports(1,&view);
         list->RSSetScissorRects(1,&key.clip);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const D3D12_VERTEX_BUFFER_VIEW vb{vertices->GetGPUVirtualAddress(),sizeof(key.positions),sizeof(FullVertex)};
+        const D3D12_VERTEX_BUFFER_VIEW vb{vertices->GetGPUVirtualAddress(),key.VertexBytes(),sizeof(FullVertex)};
         list->IASetVertexBuffers(0,1,&vb);
-        list->DrawInstanced(6,1,0,0);
+        if(key.indexed) {
+            const D3D12_INDEX_BUFFER_VIEW ib{vertices->GetGPUVirtualAddress()+key.VertexBytes(),
+                                             sizeof(key.indices),DXGI_FORMAT_R16_UINT};
+            list->IASetIndexBuffer(&ib);
+            list->DrawIndexedInstanced(6,1,0,0,0);
+        } else list->DrawInstanced(6,1,0,0);
         for(unsigned i=0;i<n;++i)std::swap(barriers[i].Transition.StateBefore,barriers[i].Transition.StateAfter);
         list->ResourceBarrier(n,barriers);
         hr=list->Close();
@@ -510,6 +533,7 @@ struct Compositor::State {
         Snapshot rgb,depth;
         e.proof=!approved;
         if(approved && !allowCommit)return false;
+        if(c.indexed && !c.indexed->Current())return Refuse(e,"session",E_ABORT);
         if(e.proof && (!rgb.Init(host.Get(),c.colour.Get(),key.rt) ||
                       (c.depth && !depth.Init(host.Get(),c.depth.Get(),key.z)))) {
             rejected=true;return Refuse(e,"private reference");
@@ -536,13 +560,21 @@ struct Compositor::State {
         sequence=entry->sequence=next;
         hr=dc->Wait(done.alias.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait mask",hr);}
+        if(c.indexed && !c.indexed->Current())return Refuse(e,"session",E_ABORT);
         if(e.proof) {
             // Reference remains the one and only draw on the host
             // image. A failed readback must never draw a second time.
-            dc->Draw(6,0);
+            if(key.indexed) {
+                // Validate the published texture too. Restore every
+                // original pixel before blending the reference.
+                dc->CopyResource(c.colour.Get(),colour.host.Get());
+                dc->CopyResource(rgb.trial.Get(),c.colour.Get());
+                dc->CopyResource(c.colour.Get(),rgb.before.Get());
+                dc->DrawIndexed(6,0,0);
+            } else dc->Draw(6,0);
             e.consumed=true;
             dc->CopyResource(rgb.actual.Get(),c.colour.Get());
-            dc->CopyResource(rgb.trial.Get(),colour.host.Get());
+            if(!key.indexed)dc->CopyResource(rgb.trial.Get(),colour.host.Get());
             if(c.depth) {
                 dc->CopyResource(depth.actual.Get(),c.depth.Get());
                 dc->CopyResource(depth.trial.Get(),z.host.Get());
@@ -582,8 +614,18 @@ bool Compositor::Reset() noexcept {
 }
 bool Compositor::Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
                       bool allowCommit,Evidence& e) noexcept {
+    return Submit(dc,code,vertices,nullptr,allowCommit,e);
+}
+bool Compositor::TakeIndexed(ID3D11DeviceContext* dc,const Pair& code,const IndexedQuad& quad,
+                             bool allowCommit,Evidence& e) noexcept {
+    const FullQuad empty{};
+    return Submit(dc,code,empty,&quad,allowCommit,e);
+}
+bool Compositor::Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
+                        const IndexedQuad* indexed,bool allowCommit,Evidence& e) noexcept {
     e={};
     Command current;
+    current.indexed=indexed;
     if(!code.vs.data || !code.vs.bytes || !code.ps.data || !code.ps.bytes)return Refuse(e,"shader data");
     if(!current.Capture(dc,vertices,e))return false;
     if(state_ && !state_->DirectMatches(current)) {
