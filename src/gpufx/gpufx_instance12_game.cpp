@@ -72,8 +72,12 @@ struct Trial {
             retiring=!renderer.Retire();return false;
         }
         if(GetTickCount64()-since<4000)return false;
+        const bool previouslyQualified=plan.qualified;
         plan.Start(index);
-        return !plan.halted;
+        // A vanished list loses its qualification. It must not retain
+        // a private copy of the previous view indefinitely.
+        if(previouslyQualified && !plan.qualified)retiring=!renderer.Retire();
+        return !retiring && !plan.halted;
     }
     void Complete() noexcept {
         const auto& e=result;
@@ -84,6 +88,9 @@ struct Trial {
                            geometry12::Current() && plan.qualified;
         plan.Complete(e.qualified || e.published,mode==Mode::native,incompatible,unavailable,refresh);
         if(e.published){++native;commands+=e.draws;instances+=e.instances;}
+        // The CPU proof already consumed its staging rows. A failed or
+        // proof-only run has no production owner for the retained MRTs.
+        if(!unavailable && (!plan.qualified || plan.halted))retiring=!renderer.Retire();
         if((e.published && native>2 && native%120) || (unavailable && busy>2 && busy%120))return;
         const char* status=e.failure?e.failure:e.published?"published":
                            e.qualified?(e.Exact()?"identical":"colour rounding"):
@@ -658,7 +665,19 @@ bool Install(bool diagnostic) noexcept {
     return installed;
 }
 void BeginView() noexcept {
-    if(!ready.load(std::memory_order_acquire) || !geometry12::ticket || !geometry12::Current())return;
+    if(!ready.load(std::memory_order_acquire))return;
+    if(!geometry12::ticket || !geometry12::Current()) {
+        // Offline permission is revoked on another thread. Resources
+        // are retired only here, on their original render thread. An
+        // outstanding submission is retried at the next view, never
+        // treated as complete just because the mission has ended.
+        mayTry=false;
+        if(group || (wide && span.chain.inside))return;
+        if(wide && span.chain.call)span.Close(true);
+        if(mode!=Mode::inspect && (scene.epoch || trial.retiring))trial.Reset();
+        scene.epoch=0;
+        return;
+    }
     if(wide && span.chain.call)span.Close(true);
     if(scene.epoch!=geometry12::ticket) {
         scene.epoch=geometry12::ticket;scene.span=scene.view=scene.layouts=0;

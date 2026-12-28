@@ -689,12 +689,13 @@ void BeginNativeField12View() noexcept {
     }
     mesh12::BeginView();
     fieldcolor::BeginView();
+    // A revoked session also visits the render-thread retire path.
+    instance12::BeginView();
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
     if(trackDepth){early.clear();tracked=true;}
     if(!geometry12::Current())return;
-    instance12::BeginView();
     if(enabled[0])captures[0].NextView();
     if(enabled[1])captures[1].NextView();
 }
