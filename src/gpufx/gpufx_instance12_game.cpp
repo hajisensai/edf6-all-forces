@@ -231,6 +231,41 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
 bool MatchesSpan(UINT rva,UINT bytes,UINT expected) noexcept {
     return edf::Readable(image+rva,bytes) && Stamp(image+rva,bytes)==expected;
 }
+// The frame pacer has already validated and redirected the material
+// handler at 0x10FF77C. Verify its claim, near thunk and shared in-module
+// callback instead of accepting an arbitrary E8 in this five-byte range.
+const void* OwnedCallback(unsigned rva,const char* source) noexcept {
+    const auto* site=image+rva;
+    if(!edf::Readable(site,5) || site[0]!=0xE8)return nullptr;
+    for(UINT i=0;i<5;++i) {
+        const auto* owner=edf::CodeOwner(site+i);
+        if(!owner || std::strcmp(owner,source))return nullptr;
+    }
+    std::int32_t delta=0;std::memcpy(&delta,site+1,sizeof(delta));
+    const auto* thunk=reinterpret_cast<const Byte*>(reinterpret_cast<std::intptr_t>(site+5)+delta);
+    if(!edf::Readable(thunk,12) || thunk[0]!=0x48 || thunk[1]!=0xB8 || thunk[10]!=0xFF || thunk[11]!=0xE0)return nullptr;
+    const void* callback=nullptr;std::memcpy(&callback,thunk+2,sizeof(callback));
+    MEMORY_BASIC_INFORMATION actual{},ours{};
+    return callback && VirtualQuery(callback,&actual,sizeof(actual)) &&
+        VirtualQuery(reinterpret_cast<const void*>(&Install),&ours,sizeof(ours)) &&
+        actual.AllocationBase==ours.AllocationBase && actual.State==MEM_COMMIT &&
+        actual.Protect==PAGE_EXECUTE_READ ? callback : nullptr;
+}
+bool MaterialsMatch() noexcept {
+    if(MatchesSpan(kLod,0x240,0x22C723A8u))return true;
+    if(!MatchesSpan(kLod,0x15C,0x73A3B783u) || !MatchesSpan(0x10FF781,0xDF,0xE0D200BDu))return false;
+    const auto* material=OwnedCallback(0x10FF77C,"frame_pacing.cpp");
+    if(!material || material!=OwnedCallback(0x10FF59C,"frame_pacing.cpp") ||
+       material!=OwnedCallback(0x10FF8FE,"frame_pacing.cpp"))return false;
+    // Preserve the dispatcher's own signatures too. The palette module
+    // can own the one constant upload after InstallMaterials succeeded.
+    return MatchesSpan(0x1151330,0x7D,0x30D1530Eu) && MatchesSpan(0x1145000,0x180,0x3FF71187u) &&
+           MatchesSpan(0x1145180,0x120,0xFA8715A6u) && MatchesSpan(0x111F3E0,0x18C,0x5C67DF68u) &&
+           MatchesSpan(0x1144D80,0x120,0xD2E7F63Au) && MatchesSpan(0x11452A0,0x140,0x9518F9A6u) &&
+           (MatchesSpan(0x1144EA0,0x158,0x927D20E0u) ||
+            (OwnedCallback(0x1144EDC,"native_bone_update.cpp") &&
+             MatchesSpan(0x1144EA0,0x3C,0xE47F4EEEu) && MatchesSpan(0x1144EE1,0x117,0x007C3067u)));
+}
 template<unsigned Site>
 bool InstallDraw() noexcept {
     constexpr Byte before[]={0xFF,0x90,0xA0,0,0,0};
@@ -273,17 +308,18 @@ bool Install(bool diagnostic) noexcept {
     wchar_t value[12]{};
     const auto size=GetEnvironmentVariableW(L"EDF6_INSTANCE12",value,12);
     if(size!=7 || std::wcscmp(value,L"inspect"))return false;
-    const bool verified=MatchesSpan(kLod,0x240,0x22C723A8u) &&
-        MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu) &&
-        MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);
+    const bool programs=MaterialsMatch();
+    const bool caller=MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu);
+    const bool stream=MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);
+    const bool verified=programs && caller && stream;
     bool changed=false;
     const bool owner=verified && RedirectCall(image+kOwnerSite,image+kLod,
         reinterpret_cast<void*>(&GroupHook),changed) && changed;
     const bool cached=owner && InstallDraw<kCached>();
     const bool material=cached && InstallDraw<kMaterial>();
     ready.store(material,std::memory_order_release);
-    Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1",
-        material,verified,owner,cached,material);
+    Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1 checks=%d/%d/%d",
+        material,verified,owner,cached,material,programs,caller,stream);
     return material;
 }
 void BeginView() noexcept {
