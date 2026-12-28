@@ -2,6 +2,7 @@
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -37,6 +38,38 @@ bool Frame::Update(Constants cb,const void* input,UINT size) noexcept {
     const auto id=unsigned(cb);
     if(id>=4 || !input || size!=sizes[id] || (updated&(1u<<id)))return false;
     std::memcpy(data[id],input,size);updated|=1u<<id;return true;
+}
+void Difference::Inspect(UINT plane,UINT row,UINT width,const unsigned char* ref,
+                         const unsigned char* other) noexcept {
+    if(!std::memcmp(ref,other,width*4))return;
+    const bool half=plane!=unsigned(Texture::z);
+    const UINT size=half?2u:4u,sign=half?0x8000u:0x80000000u;
+    const auto order=[sign](UINT word) {return (word&sign)?sign-(word&(sign-1)):sign+word;};
+    const auto decode=[half](UINT bits)->double {
+        if(!half) {float f;std::memcpy(&f,&bits,4);return double(f);}
+        const int exponent=(bits>>10)&31;
+        if(exponent==31)return INFINITY;
+        const double fraction=double(bits&1023)+(exponent?1024.:0.);
+        return std::ldexp(bits&0x8000?-fraction:fraction,exponent?exponent-25:-24);
+    };
+    for(UINT x=0;x<width;++x) {
+        if(!std::memcmp(ref+4*x,other+4*x,4))continue;
+        ++pixels;
+        for(UINT j=0;j<4;++j)bytes+=ref[4*x+j]!=other[4*x+j];
+        for(UINT j=0;j<4;j+=size) {
+            Point p{x,row,j/size};
+            std::memcpy(&p.reference,ref+4*x+j,size);std::memcpy(&p.candidate,other+4*x+j,size);
+            if(p.reference==p.candidate)continue;
+            if(!channels)first=peak=p;
+            ++channels;
+            const auto a=order(p.reference),b=order(p.candidate);
+            maxSteps=(std::max)(maxSteps,a>b?a-b:b-a);
+            const double actual=decode(p.candidate),expected=decode(p.reference);
+            if(!std::isfinite(actual) || !std::isfinite(expected)){++special;continue;}
+            const double delta=std::abs(actual-expected);
+            if(delta>maxAbsolute){maxAbsolute=delta;peak=p;}
+        }
+    }
 }
 
 namespace {
@@ -154,12 +187,12 @@ struct Proof {
                     auto get=[&](UINT j){return static_cast<const unsigned char*>(m[j].pData)+p*m[j].RowPitch;};
                     const auto *before=get(0),*stock=get(1),*trial=get(2);
                     for(UINT x=0;x<s.sw*4;x+=4)s.changed[i]+=std::memcmp(before+x,stock+x,4)!=0;
-                    if(std::memcmp(stock,trial,s.sw*4))
-                        for(UINT x=0;x<s.sw*4;++x)s.different+=stock[x]!=trial[x];
+                    s.planes[i].Inspect(i,y+p,s.sw,stock,trial);
                     s.compared+=s.sw*4;
                 }
                 for(auto& row:image.rows)dc->Unmap(row.Get(),0);
             }
+            s.different+=s.planes[i].bytes;
         }
         return !s.different || Fail(s,"pixels",E_FAIL);
     }
@@ -327,7 +360,7 @@ struct Renderer::Impl {
         AO_HR(constants->Map(0,&none,&p),"map");mapped=static_cast<unsigned char*>(p);
         return true;
     }
-    bool Record(UINT index,const Frame& f,const Key& key,Stats& s) noexcept {
+    bool Record(UINT index,const Frame& f,const Key& key,Stats& s,UINT single=UINT_MAX) noexcept {
         auto& p=packets[index];p=Slot{};p.samplerId=key.owners.back();p.plan=f.plan;
         for(UINT i=0;i<kCount;++i)if(f.plan.groups[i].x && !shaders[i]) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};
@@ -388,6 +421,7 @@ struct Renderer::Impl {
             list->CopyResource(t.work.Get(),t.shared.Get());
         }
         for(UINT i=0;i<f.plan.count;++i) {
+            if(single!=UINT_MAX && i!=single)continue;
             const auto k=f.plan.At(i);const UINT id=unsigned(k);
             const auto& binding=bindings[id];
             if(binding.src!=Texture::none)change(binding.src,read);
@@ -406,6 +440,7 @@ struct Renderer::Impl {
             change(Texture(i),common);move(t.shared.Get(),dst,common);
         }
         change(Texture::depth,common);
+        if(single!=UINT_MAX)p.plan=Plan{}; // a diagnostic list can never stand in for a full plan
         AO_HR(list->Close(),"close");
         return true;
     }
@@ -451,6 +486,90 @@ struct Renderer::Impl {
         s.dispatches=f.plan.count;
         return true;
     }
+    // Run only after a failed proof. All writes below are to private
+    // clones. Both APIs see the same incoming pixels at each individual
+    // step, so an upstream discrepancy cannot taint the next comparison.
+    bool Trace(UINT slot,const Key& key,const Frame& original,Proof& proof,Stats& report,Stats& s) noexcept {
+        s.w=w;s.h=h;s.sw=sw;s.sh=sh;
+        if(!original.Current())return Fail(s,"session",E_ABORT);
+        if(!Budget(false,original.plan,s))return false;
+        Frame isolatedFrame=original;
+        ComPtr<ID3D11Texture2D> stock[kTextures],trial[kTextures];
+        ComPtr<ID3D11ShaderResourceView> reads[kTextures];
+        ComPtr<ID3D11UnorderedAccessView> writes[kTextures];
+        ComPtr<ID3D11Buffer> constants11[4];
+        for(UINT i=0;i<kTextures;++i) {
+            if(i && !original.plan.Writes(i))continue;
+            if(!i && original.plan.Clear())continue;
+            if(i) {
+                D3D11_TEXTURE2D_DESC d{};
+                original.textures[i]->GetDesc(&d);d.MiscFlags=0;
+                AO_HR(graphics->CreateTexture2D(&d,nullptr,&stock[i]),"trace stock");
+                AO_HR(graphics->CreateTexture2D(&d,nullptr,&trial[i]),"trace trial");
+                AO_HR(graphics->CreateUnorderedAccessView(stock[i].Get(),nullptr,&writes[i]),"trace UAV");
+                isolatedFrame.textures[i]=trial[i].Get();
+                dc->CopyResource(stock[i].Get(),proof.images[i].before.Get());
+                dc->CopyResource(trial[i].Get(),proof.images[i].before.Get());
+            } else stock[i]=original.textures[i];
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};view.Format=formats[i];
+            view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Texture2D.MipLevels=1;
+            AO_HR(graphics->CreateShaderResourceView(stock[i].Get(),&view,&reads[i]),"trace SRV");
+        }
+        if(!original.plan.Clear())for(UINT i=0;i<4;++i) {
+            D3D11_BUFFER_DESC b{};b.ByteWidth=sizes[i];b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_SUBRESOURCE_DATA data{original.data[i],0,0};
+            AO_HR(graphics->CreateBuffer(&b,&data,&constants11[i]),"trace constant");
+        }
+        const auto compare=[&](UINT plane,ID3D11Texture2D* a,ID3D11Texture2D* b,Difference& diff) noexcept {
+            auto& row=proof.images[plane].rows;
+            for(UINT y=0;y<sh;y+=stripe) {
+                if(!original.Current())return Fail(s,"session",E_ABORT);
+                const D3D11_BOX region{0,y,0,sw,(std::min)(y+stripe,sh),1};
+                dc->CopySubresourceRegion(row[0].Get(),0,0,0,0,a,0,&region);
+                dc->CopySubresourceRegion(row[1].Get(),0,0,0,0,b,0,&region);
+                D3D11_MAPPED_SUBRESOURCE p{},q{};
+                AO_HR(dc->Map(row[0].Get(),0,D3D11_MAP_READ,0,&p),"trace first map");
+                const auto hr=dc->Map(row[1].Get(),0,D3D11_MAP_READ,0,&q);
+                if(FAILED(hr)){dc->Unmap(row[0].Get(),0);return Fail(s,"trace second map",hr);}
+                for(UINT j=0;j<region.bottom-y;++j)
+                    diff.Inspect(plane,y+j,sw,static_cast<const unsigned char*>(p.pData)+j*p.RowPitch,
+                                 static_cast<const unsigned char*>(q.pData)+j*q.RowPitch);
+                dc->Unmap(row[1].Get(),0);dc->Unmap(row[0].Get(),0);
+            }
+            return true;
+        };
+        for(UINT step=0;step<original.plan.count;++step) {
+            if(step>=kTraceSteps)return Fail(s,"trace limit");
+            if(!original.Current())return Fail(s,"session",E_ABORT);
+            if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"trace in flight",DXGI_ERROR_WAS_STILL_DRAWING);
+            if(!Record(slot,isolatedFrame,key,s,step)){packets[slot]=Slot{};return false;}
+            if(!Submit(slot,isolatedFrame,nullptr,s))return false;
+            const auto k=original.plan.At(step);
+            const UINT index=unsigned(k);
+            const auto& b=bindings[index];
+            const UINT dst=unsigned(b.dst);
+            Isolate scope(dc.Get(),isolated.Get());
+            dc->CSSetShader(original.shaders[index],nullptr,0);
+            if(k!=Kernel::clear) {
+                ID3D11ShaderResourceView* from[]={reads[unsigned(b.src)].Get(),nullptr,
+                    k==Kernel::alongY?reads[unsigned(Texture::a)].Get():nullptr};
+                ID3D11Buffer* cb[]={constants11[unsigned(b.cb)].Get(),constants11[unsigned(Constants::settings)].Get()};
+                dc->CSSetConstantBuffers(0,2,cb);dc->CSSetShaderResources(0,3,from);
+                if(k==Kernel::blurX || k==Kernel::blurY)dc->CSSetSamplers(0,1,&original.filter);
+            }
+            dc->CSSetUnorderedAccessViews(0,1,writes[dst].GetAddressOf(),nullptr);
+            const auto group=original.plan.groups[index];
+            dc->Dispatch(group.x,group.y,1);
+            dc->ClearState();
+            if(!compare(dst,stock[dst].Get(),trial[dst].Get(),report.isolated[step]))return false;
+            ++report.traced;
+            dc->CopyResource(trial[dst].Get(),stock[dst].Get());
+        }
+        for(UINT i=1;i<kTextures;++i)if(original.plan.Writes(i))
+            if(!compare(i,original.textures[i],stock[i].Get(),report.stock[i]))return false;
+        report.checkedStock=true;
+        return true;
+    }
     bool Execute(const Frame& f,const Key& key,Stats& s) noexcept {
         if(stopped)return Fail(s,"closed",E_FAIL);
         const auto complete=done->GetCompletedValue();
@@ -488,12 +607,20 @@ struct Renderer::Impl {
         // exact original inputs. Its output remains live on every proof.
         f.stock(f.argument);
         s.original=true;++ticket->attempts;
-        Isolate scope(dc.Get(),isolated.Get());
-        if(!proof.Compare(dc.Get(),f,s))ticket->closed=true;
-        else if(s.Exact(f.plan))s.approved=ticket->passed=true;
-        else {
-            Fail(s,"no output coverage",S_FALSE);
-            if(ticket->attempts>=3)ticket->closed=true;
+        {
+            Isolate scope(dc.Get(),isolated.Get());
+            if(!proof.Compare(dc.Get(),f,s))ticket->closed=true;
+            else if(s.Exact(f.plan))s.approved=ticket->passed=true;
+            else {
+                Fail(s,"no output coverage",S_FALSE);
+                if(ticket->attempts>=3)ticket->closed=true;
+            }
+        }
+        if(s.different && s.compared==UINT64(sw)*sh*(f.plan.Clear()?4:12)) {
+            Stats diagnostics;
+            if(!Trace(slot,key,f,proof,s,diagnostics)) {
+                s.traceFailure=diagnostics.failure;s.traceHR=diagnostics.hr;
+            }
         }
         return true;
     }

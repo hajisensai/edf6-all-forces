@@ -47,6 +47,15 @@ bool Contracts() {
     s.different=1;REQUIRE(!s.Exact());s.different=0;--s.compared;REQUIRE(!s.Exact());
     Renderer engine;
     REQUIRE(!engine.Run(nullptr,c,s) && !s.committed && !s.original && s.failure);
+    Diagnosis diff;
+    diff.Observe(0,0,0,0x0000,0x8000);
+    diff.Observe(1,0,1,0x3c00,0x3c01);
+    diff.Observe(1,0,2,0xbc00,0xbbff);
+    diff.Observe(1,0,3,0x7e02,0x7e40);
+    diff.Observe(1,0,3,0x8001,0x0001);
+    diff.Observe(1,0,3,0x3c00,0x3c00);
+    REQUIRE(diff.halves==5 && diff.zero==1 && diff.adjacent==2 && diff.maxUlp==2 &&
+            diff.nonfinite==1 && diff.subnormal==1 && diff.channels[3]==2 && diff.samples[1].candidate==0x3c01);
     const Code code{0,3,0x1A47E90B};REQUIRE(code.Matches("abc") && !code.Matches("abd"));
     return true;
 }
@@ -187,6 +196,7 @@ struct Image {
             const auto width=(std::max)(1u,4u>>(i%5));
             auto* p=raw[i];
             for(UINT n=0;n<width*width;++n,p+=block) {
+                if(format==DXGI_FORMAT_BC6H_UF16)continue;
                 if(block==16)p[0]=0xff;
                 p[block-8]=BYTE(17*(i/5));p[block-7]=BYTE(255-23*(i%5));
                 p[block-6]=0x0f;p[block-5]=0x10;
@@ -213,7 +223,7 @@ struct Lamps {
     UINT stride=0,elements=0,first=0;
     bool Init(ID3D11Device* device,UINT slot,bool subrange) {
         first=subrange?2u:0u;
-        stride=strides[slot];elements=slot==0?(subrange?3u:1u):slot==1?2048u:128u;
+        stride=strides[slot];elements=slot==0?(subrange?15625u:1u):slot==1?2048u:128u;
         D3D11_BUFFER_DESC b{};
         b.ByteWidth=stride*(elements+first+UINT(subrange));b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         b.StructureByteStride=stride;b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
@@ -397,6 +407,13 @@ struct Fixture {
             bad=c;bad.allowed=[](UINT64) noexcept {return false;};REQUIRE(!renderer.Run(dc,bad,s));
             auto bytes=code.bytes[unsigned(p)];bytes[50]^=1;bad=c;bad.program=bytes.data();
             REQUIRE(!renderer.Run(dc,bad,s));
+            dc->CSSetShaderResources(10,1,light[1].view.GetAddressOf());
+            REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.slot==10 && s.stride==64);
+            dc->CSSetShaderResources(10,1,light[0].view.GetAddressOf());
+            dc->CSSetShaderResources(4,1,input[9].texture.GetAddressOf());
+            REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.slot==4);
+            dc->CSSetShaderResources(4,1,input[4].texture.GetAddressOf());
+            REQUIRE(CheckState(c));
         }
         dc->Begin(query.Get());
         const bool ok=renderer.Run(dc,c,s);
@@ -411,8 +428,11 @@ struct Fixture {
         REQUIRE(!s.different && (proof?s.Exact():s.compared==0 && s.reused));
         REQUIRE(s.sharedMask==(shared?0x7fu:0u));
         REQUIRE(s.cbMask==0x405 && s.bufMask==0x7c00 && s.texMask==(p==Program::shadow?0x837fu:0x37fu));
-        const bool compressed=s.cube==DXGI_FORMAT_BC1_UNORM || s.cube==DXGI_FORMAT_BC3_UNORM_SRGB;
+        REQUIRE(s.ambient==DXGI_FORMAT_R16G16_FLOAT && s.shadows==(p==Program::shadow?DXGI_FORMAT_R32_FLOAT:0u));
+        const bool compressed=s.cube==DXGI_FORMAT_BC1_UNORM || s.cube==DXGI_FORMAT_BC3_UNORM_SRGB ||
+                              s.cube==DXGI_FORMAT_BC6H_UF16;
         REQUIRE(s.tiles>1 && s.copies12==(p==Program::shadow?65u:62u)+(compressed?60u:0u));
+        if(ranges)REQUIRE(s.tiles==23 && s.packedBytes==1483040);
         REQUIRE(CheckState(c));
         UInt64 sum=0;REQUIRE(Compare(sum) && sum);
         D3D11_QUERY_DATA_PIPELINE_STATISTICS stats{};
@@ -423,7 +443,9 @@ struct Fixture {
     }
     bool Edges(Renderer& renderer) {
         dc->ClearState();
-        for(auto format:{DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC3_UNORM_SRGB}) {
+        // AO can remain half of the full display in a smaller split view.
+        input[9]=Image{};REQUIRE(input[9].Init(d,320,180,DXGI_FORMAT_R16G16_FLOAT,false));
+        for(auto format:{DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC3_UNORM_SRGB,DXGI_FORMAT_BC6H_UF16}) {
             input[8]=Image{};
             REQUIRE(input[8].Blocks(d,format));
             for(UINT i=0;i<2;++i)REQUIRE(Step(renderer,Program::shadow,7+i,i==0));
@@ -440,6 +462,13 @@ struct Fixture {
         Stats s;
         REQUIRE(renderer.Run(dc,c,s) && s.original && !s.approved && !s.committed && s.different && s.failure);
         const auto discrepancy=s.different;
+        const auto& diag=s.diagnosis;
+        std::printf("lighting12 diagnostic pixels=%u components=%u published=%llu stock=%llu native=%llu "
+                    "cross=%llu complete=%d reason=%s hr=%08lX\n",
+                    diag.pixels,diag.halves,diag.published,diag.repeat11,diag.repeat12,diag.cross,diag.complete,
+                    diag.failure?diag.failure:"ok",diag.hr);
+        REQUIRE(diag.pixels && diag.halves && diag.complete && !diag.published && !diag.repeat11 &&
+                !diag.repeat12 && diag.cross==discrepancy && CheckState(c));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.failure);
         UInt64 sum=0;
         REQUIRE(Compare(sum) && sum);

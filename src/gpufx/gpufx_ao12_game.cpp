@@ -43,6 +43,8 @@ struct Arguments {
         reinterpret_cast<Method>(image+pass)(a.scene,a.settings,a.ao,a.native,a.depth,a.camera,a.nearZ,a.farZ);
     }
 };
+struct Capture;
+thread_local Capture* replay=nullptr;
 struct Capture {
     Frame frame{};
     Arguments* args=nullptr;
@@ -51,8 +53,15 @@ struct Capture {
     ID3D11ShaderResourceView* reads[kTextures]{};
     ID3D11UnorderedAccessView* writes[kTextures]{};
     const char* failure=nullptr;
+    UINT replayMask=0,changedConstants=0;
+    static void Reference(void* object) {
+        auto* self=static_cast<Capture*>(object);
+        replay=self;
+        __try {Arguments::Stock(self->args);}
+        __finally {replay=nullptr;}
+    }
     bool Seed(Arguments& a,UINT64 id) noexcept {
-        args=&a;frame.stock=Arguments::Stock;frame.argument=&a;frame.allowed=Allowed;frame.session=id;
+        args=&a;frame.stock=Reference;frame.argument=this;frame.allowed=Allowed;frame.session=id;
         dc=Field<ID3D11DeviceContext>(a.native,8);
         if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !a.ao || !Readable(a.ao,0x260))return false;
         for(UINT i=0;i<kTextures;++i) {
@@ -121,6 +130,12 @@ template<Constants C>
 void UploadConstants(Byte* cb,Byte* native,const void* value) {
     if(auto* p=pending)
         if(!p->failure && !p->Constant(unsigned(C),cb,native,value))p->failure="upload";
+    if(auto* p=replay) {
+        constexpr UINT used[]={8,32,48,8}; // only shader-visible fields, excluding unused tail bytes
+        constexpr auto i=unsigned(C);
+        p->replayMask|=1u<<i;
+        if(!Readable(value,used[i]) || std::memcmp(value,p->frame.data[i],used[i]))p->changedConstants|=1u<<i;
+    }
     reinterpret_cast<Upload>(image+upload)(cb,native,value);
 }
 template<Kernel K>
@@ -139,6 +154,14 @@ void Record(Capture* command,Arguments* args) {
 struct Totals {
     UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,dispatches=0,reused=0;
 };
+void Delta(const char* phase,UINT step,UINT plane,const Difference& d) noexcept {
+    const auto& a=d.first;
+    const auto& b=d.peak;
+    Log("AO12 delta phase=%s step=%u plane=%u bytes=%llu pixels=%llu channels=%llu "
+        "first=%u,%u,%u/%08X/%08X peak=%u,%u,%u/%08X/%08X max=%.10g ulp=%u nonfinite=%llu",
+        phase,step,plane,d.bytes,d.pixels,d.channels,a.x,a.y,a.lane,a.reference,a.candidate,
+        b.x,b.y,b.lane,b.reference,b.candidate,d.maxAbsolute,d.maxSteps,d.special);
+}
 struct Execution {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0;
@@ -172,6 +195,17 @@ struct Execution {
                 "compared=%llu changedPixels=%llu/%llu/%llu different=%llu approved=%d status=%s hr=%08lX",
                 label,epoch,t.proof,s.w,s.h,s.sw,s.sh,s.dispatches,s.compared,
                 s.changed[1],s.changed[2],s.changed[3],s.different,s.approved,status,s.hr);
+            if(s.different) {
+                Log("AO12 trace steps=%u/%u private11=%d constants=%X/%X changed=%X reason=%s hr=%08lX",
+                    s.traced,s.dispatches,s.checkedStock,f.updated,capture.replayMask,capture.changedConstants,
+                    s.traceFailure?s.traceFailure:"complete",s.traceHR);
+                for(UINT j=1;j<kTextures;++j)if(f.plan.Writes(j)) {
+                    Delta("published",0,j,s.planes[j]);
+                    if(s.checkedStock)Delta("stock",0,j,s.stock[j]);
+                }
+                for(UINT j=0;j<s.traced;++j)
+                    Delta("isolated",j+1,unsigned(bindings[unsigned(f.plan.At(j))].dst),s.isolated[j]);
+            }
         } else if(s.committed) {
             ++t.native;t.dispatches+=s.dispatches;t.reused+=s.reused;
         } else ++t.fallback;

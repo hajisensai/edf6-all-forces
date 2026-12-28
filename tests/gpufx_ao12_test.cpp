@@ -46,6 +46,15 @@ bool Contracts() {
     Frame f{};float clip[4]{};
     REQUIRE(!f.Update(Constants::clip,clip,48) && f.Update(Constants::clip,clip,16));
     REQUIRE(!f.Update(Constants::clip,clip,16));
+    Difference d{};
+    constexpr BYTE a[]={0,0,0,0,0,0x3C,0,0x38},b[]={0,0,0,0,0,0x3C,2,0x38};
+    d.Inspect(1,17,2,a,b);
+    REQUIRE(d.bytes==1 && d.pixels==1 && d.channels==1 && !d.special && d.maxSteps==2);
+    REQUIRE(d.first.x==1 && d.first.y==17 && d.first.lane==1 && d.maxAbsolute==0.0009765625);
+    d=Difference{};
+    constexpr BYTE z0[]={0,0,128,63},z1[]={1,0,128,63};
+    d.Inspect(3,0,1,z0,z1);
+    REQUIRE(d.bytes==1 && d.channels==1 && d.maxSteps==1 && d.maxAbsolute>0.);
     Renderer renderer;Stats s;
     REQUIRE(!renderer.Run(nullptr,f,s) && !s.committed && !s.original && s.failure);
     return true;
@@ -299,6 +308,9 @@ struct Fixture {
         REQUIRE(!renderer.Run(dc,bad,s) && !s.original && !s.committed);
         mismatch=true;
         REQUIRE(renderer.Run(dc,frame,s) && s.original && s.different && !s.approved && s.failure);
+        REQUIRE(s.traced==5 && s.checkedStock && !s.traceFailure && s.planes[2].bytes==s.different);
+        REQUIRE(s.stock[2].bytes==s.different && !s.stock[1].bytes && !s.stock[3].bytes);
+        for(UINT j=0;j<s.traced;++j)REQUIRE(!s.isolated[j].bytes);
         mismatch=false;
         REQUIRE(!renderer.Run(dc,frame,s) && !s.original && !s.committed);
         renderer.Reset();

@@ -60,9 +60,24 @@ struct Frame {
     bool Current() const noexcept {return !allowed || allowed(session);}
     bool Update(Constants cb,const void* input,UINT size) noexcept;
 };
+struct Difference {
+    struct Point {UINT x=0,y=0,lane=0,reference=0,candidate=0;};
+    Point first{},peak{};
+    UINT64 bytes=0,pixels=0,channels=0,special=0;
+    UINT maxSteps=0;
+    double maxAbsolute=0;
+    void Inspect(UINT plane,UINT row,UINT width,const unsigned char* reference,
+                 const unsigned char* candidate) noexcept;
+};
+constexpr UINT kTraceSteps=15;
 struct Stats {
     UINT w=0,h=0,sw=0,sh=0,dispatches=0,copies11=0,copies12=0;
     UINT64 compared=0,different=0,changed[kTextures]{};
+    Difference planes[kTextures],isolated[kTraceSteps],stock[kTextures];
+    UINT traced=0;
+    bool checkedStock=false;
+    const char* traceFailure=nullptr;
+    HRESULT traceHR=S_OK;
     bool original=false,approved=false,committed=false,reused=false;
     const char* failure=nullptr;
     HRESULT hr=S_OK;

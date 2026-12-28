@@ -81,6 +81,20 @@ struct State {
                 "compared=%llu changedPixels=%llu different=%llu approved=%d status=%s hr=%08lX",
                 label,epoch,t.proof,s.w,s.h,x,y,z,s.compared,s.changed,s.different,
                 s.approved,s.failure?s.failure:"identical",s.hr);
+            if(s.different) {
+                const auto& d=s.diagnosis;
+                Log("LIGHTING12 mismatch %s pixels=%u halves=%u rgba=%u/%u/%u/%u adjacent=%u maxUlp=%u "
+                    "signedZero=%u subnormal=%u nonfinite=%u publishedDiff=%llu repeat11Diff=%llu repeat12Diff=%llu "
+                    "repeatCrossDiff=%llu replay=%d reason=%s hr=%08lX",
+                    label,d.pixels,d.halves,d.channels[0],d.channels[1],d.channels[2],d.channels[3],d.adjacent,d.maxUlp,
+                    d.zero,d.subnormal,d.nonfinite,d.published,d.repeat11,d.repeat12,d.cross,d.complete,
+                    d.failure?d.failure:d.complete?"complete":"skipped",d.hr);
+                for(unsigned n=0;n<d.limit && n<d.halves;++n) {
+                    const auto& v=d.samples[n];
+                    Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X",label,v.x,v.y,v.channel,
+                        v.reference,v.candidate);
+                }
+            }
         } else if(s.committed) {
             ++t.native;t.reused+=s.reused;
         } else ++t.fallback;
