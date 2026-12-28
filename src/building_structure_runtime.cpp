@@ -1233,92 +1233,114 @@ struct PoseCandidate {
     }
 };
 
+struct PoseReadStats {
+    unsigned player=0,expired=0,dead=0,eye=0,outside=0,invalid=0;
+    unsigned scanned=0,represented=0,outerScanned=0,coreScanned=0;
+    unsigned noModels=0,badSkeleton=0,hidden=0,badPose=0,faults=0,partial=0;
+};
+
 // StreamWorldBodies is a game-thread observation, not an ownership token.
 // Check the current System reference before touching any object. Read the
 // current local position, not the previous tick's world position.
-bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate) noexcept {
-    if(!o)return false;
-    const auto* control=stepobj::ControlOf(o);
-    if(!control)return false;
+bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate,PoseReadStats& stats) noexcept {
+    const auto* control=o ? stepobj::ControlOf(o) : nullptr;
+    if(!control){++stats.expired;return false;}
     __try {
         if(At<std::int32_t>(control,stepobj::kCtrlUses)<=0 || At<const void*>(o,kSelfCtrl)!=control ||
-           (o[stepobj::kObjectFlags]&stepobj::kRemoved) || o[kDead])return false;
+           (o[stepobj::kObjectFlags]&stepobj::kRemoved)){++stats.expired;return false;}
+        if(o[kDead]){++stats.dead;return false;}
         candidate.root=gpufx::worldgeo::Point(reinterpret_cast<const float*>(o+kPosition));
         candidate.d2=gpufx::worldgeo::Distance2(candidate.root,eye);
+        if(!std::isfinite(candidate.d2)){++stats.invalid;return false;}
+        if(candidate.d2<2.25f){++stats.eye;return false;}
+        if(candidate.d2>gpufx::worldgeo::kReach*gpufx::worldgeo::kReach){++stats.outside;return false;}
         candidate.object=o;
-        return candidate.d2>=2.25f && candidate.d2<=gpufx::worldgeo::kActorReach*gpufx::worldgeo::kActorReach;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){++stats.invalid;return false;}
 }
 
 // The native AnimationModel and bounded bone contracts are shared with
 // the render pose pass and room preview (0x11005E0). Never keep a game
 // pointer past this call and never modify, pose, or wake the model.
-void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection& out,unsigned& budget) noexcept {
+void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection& out,
+              gpufx::worldgeo::ActorScanBudget& budget,PoseReadStats& stats) noexcept {
+    namespace geo=gpufx::worldgeo;
     __try {
-        const void* models[16]{};
+        const void* models[geo::kActorModelSlots]{};
         const auto count=thermal::EnemyModelsLive(item.object,models,std::size(models));
-        if(!count)return;
+        if(!count){++stats.noModels;return;}
         const auto kind=thermal::SignatureLive(item.object);
         const unsigned material=kind==thermal::Signature::organic ? 0u :
             kind==thermal::Signature::machinery ? 1u : kind==thermal::Signature::insect ? 2u : 3u;
-        for(std::size_t m=0;m<count && budget;++m) {
+        for(std::size_t m=0;m<count;++m) {
             const auto* skeleton=static_cast<const unsigned char*>(models[m])+0xA0;
             const auto* bones=At<const unsigned char*>(skeleton,0x10);
             const auto n=At<std::uint64_t>(skeleton,0x20);
-            if(!bones || !n || n>4096)continue;
-            const auto limit=(std::min)(budget,static_cast<unsigned>(n));
-            budget-=limit;
-            for(unsigned i=0;i<limit;++i) {
-                const auto* bone=bones+std::size_t(i)*0x110;
-                if(!bone[9] || At<unsigned>(bone,0xC)!=i)continue;
-                out.Bone(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
-                         reinterpret_cast<const float*>(bone+0xF0),reinterpret_cast<const float*>(bone+0x100));
+            if(!bones || !n || n>4096){++stats.badSkeleton;continue;}
+            unsigned i=0;
+            while(i<n) {
+                const auto take=budget.Take(static_cast<unsigned>(n)-i,out.Valid());
+                if(!take){++stats.partial;return;}
+                const auto pass=budget.extended ? geo::ActorPass::supplement : geo::ActorPass::primary;
+                const auto end=i+take;
+                for(;i<end;++i) {
+                    const auto* bone=bones+std::size_t(i)*0x110;
+                    if(!bone[9] || At<unsigned>(bone,0xC)!=i){++stats.hidden;continue;}
+                    if(!out.Bone(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
+                            reinterpret_cast<const float*>(bone+0xF0),reinterpret_cast<const float*>(bone+0x100),pass))
+                        ++stats.badPose;
+                }
             }
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER){return;}
+    } __except(EXCEPTION_EXECUTE_HANDLER){++stats.faults;return;}
 }
 } // namespace
 
 void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
-    result.clear();
+    result.clear();result.requested=result.priority=0;
     if(!position || !image || !stepobj::Period())return;
     const auto eye=Point(position);
     const auto& bodies=StreamWorldBodies();
     if(bodies.empty() || !Finite(eye))return;
-    // The ceiling bounds tick cost in pathological crowds. Densest views
-    // retain the highest projected coverage, with no directional culling.
-    PoseCandidate rows[kActorRoots];
-    unsigned count=0,order=0;
+    PoseReadStats stats;
+    ActorFrontier<PoseCandidate> frontier;
     for(const auto& b:bodies) {
+        if(b.player){++stats.player;continue;}
         PoseCandidate c{};
-        if(b.player || !RayCandidate(b.object,eye,c))continue;
-        c.order=order++;
-        if(count==kActorRoots) {
-            if(!(c<rows[0]))continue;
-            std::pop_heap(rows,rows+count);--count;
-        }
-        rows[count++]=c;
-        std::push_heap(rows,rows+count);
+        if(RayCandidate(b.object,eye,c,stats))frontier.Offer(c,bodies.size());
     }
-    if(!count)return;
-    std::sort_heap(rows,rows+count);
+    frontier.Order();
     auto& selection=rayPoseSelection;
     selection.Clear();
-    constexpr unsigned maxBones=rays::kMaxInstances;
-    unsigned budget=maxBones,scanned=0;
-    while(scanned<count && budget) {
-        RayBones(rows[scanned++],eye,selection,budget);
+    ActorScanBudget budget;
+    const auto inspect=[&](const PoseCandidate& c,bool legacy) {
+        const auto before=selection.Valid();
+        if(!budget.BeginRoot(legacy,before))return false;
+        ++stats.scanned;
+        if(!budget.extended)++stats.coreScanned;
+        if(!NearActor(c.d2))++stats.outerScanned;
+        RayBones(c,eye,selection,budget,stats);
         selection.FinishActor();
-    }
+        if(selection.Valid()>before)++stats.represented;
+        return true;
+    };
+    for(unsigned i=0;i<frontier.count;++i)if(!inspect(frontier.first[i],true))break;
+    for(const auto& candidate:frontier.pending)if(!inspect(candidate,false))break;
     selection.Publish(result);
     if(Cfg().debug) {
         static ULONGLONG last=0;
         const auto now=GameMs();
         if(!last || now<last || now-last>=5000) {
             last=now;
+            const auto total=frontier.nearCount+frontier.outerCount;
             Log("GPUFX DXR actors candidates=%u scanned=%u represented=%u bones=%u valid=%u instances=%zu supplements=%u tail=%zu lost=%zu",
-                order,scanned,selection.represented,maxBones-budget,selection.seen,result.size(),result.priority-selection.count,
-                result.size()-result.priority,selection.seen-result.size());
+                total,stats.scanned,stats.represented,budget.Inspected(),selection.Valid(),result.size(),
+                result.priority-selection.count,result.size()-result.priority,selection.Valid()-result.size());
+            Log("GPUFX DXR coverage bodies=%zu player=%u expired=%u dead=%u invalid=%u self=%u outside650=%u near420=%u outer=%u coreScanned=%u outerScanned=%u unscanned=%u unstaged=%u noModels=%u badSkeleton=%u hidden=%u badPose=%u faults=%u partial=%u coreRead=%u extraRead=%u extraMeta=%u coreValid=%u extraNear=%u extraOuter=%u",
+                bodies.size(),stats.player,stats.expired,stats.dead,stats.invalid,stats.eye,stats.outside,
+                frontier.nearCount,frontier.outerCount,stats.coreScanned,stats.outerScanned,total-stats.scanned,
+                frontier.dropped,stats.noModels,stats.badSkeleton,stats.hidden,stats.badPose,stats.faults,stats.partial,
+                budget.primary,budget.extra,budget.metadata,selection.seen,selection.extended-selection.outer,selection.outer);
         }
     }
 }
@@ -1341,11 +1363,15 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
             if(!last || now<last || now-last>=5000) {
                 last=now;
                 const auto& layer=details->resolved->layer;
-                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u",
-                    details->plan->parts.size(),details->baseCount,details->resolved->size()-details->baseCount,details->plan->wanted,
-                    layer ? layer->triangles : 0u,layer ? layer->unique : 0u,
+                const auto appended=details->resolved->size()-details->baseCount;
+                const auto paged=layer ? layer->triangles : 0u;
+                const auto requested=details->plan->wanted;
+                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u reusedPoses=%u reusedFaces=%u unplaced=%zu",
+                    details->plan->parts.size(),details->baseCount,appended,requested,paged,layer ? layer->unique : 0u,
                     layer ? layer->pages.size() : 0u,layer ? layer->instances : 0u,
-                    details->resolved->confirmed.count.load(std::memory_order_relaxed));
+                    details->resolved->confirmed.count.load(std::memory_order_relaxed),
+                    layer ? layer->reusedPoses : 0u,layer ? layer->reusedFaces : 0u,
+                    requested-(std::min)(requested,appended+paged));
             }
         }
     } catch(...) {

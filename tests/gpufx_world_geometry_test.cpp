@@ -465,6 +465,87 @@ void ExpandedActors() {
     first.Submit(old,2351,2351,44,counts);old.reset();first.Retire(44,counts);
     CHECK(counts.completed==5822 && fresh->confirmed.count.load()==1120 && counts.extra==counts.extraCompleted);
 }
+void AdaptiveActorScan() {
+    namespace rt=crew::gpufx::rays;
+    struct Root {
+        float d2;unsigned order,id;
+        bool operator<(const Root& b) const noexcept {return d2!=b.d2 ? d2<b.d2 : order<b.order;}
+    };
+    ActorFrontier<Root> frontier;
+    // Insert the outer casters and farther roots first. Reversing insertion
+    // must not allow them to displace any of the original 96 near rigs.
+    for(unsigned i=116;i;--i) {
+        const auto r=i>114 ? (i==116 ? 650.f : 421.f) : float(i+29);
+        frontier.Offer({r*r,0,i},116);
+    }
+    frontier.Order();
+    CHECK(frontier.count==96 && frontier.nearCount==114 && frontier.outerCount==2 && !frontier.dropped);
+    for(unsigned i=0;i<96;++i)CHECK(frontier.first[i].id==i+1);
+    for(unsigned i=0;i<20;++i)CHECK(frontier.pending[i].id==97+i);
+    // Reproduce the measured counts of the 96 previously admitted
+    // roots. Remaining rigs are synthetic and are verified separately.
+    PoseSelection legacy{},expanded{};
+    ActorScanBudget budget;
+    const float half[]{.36f,.32f,.24f},zero[3]{};
+    float matrix[]{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    for(unsigned i=0;i<96;++i) {
+        const auto n=32u+(i<4 ? 1u : 0u);
+        const auto valid=24u+(i<82 ? 1u : 0u);
+        CHECK(budget.BeginRoot(true,expanded.Valid()) && !budget.extended);
+        CHECK(budget.Take(n,expanded.Valid())==n);
+        const Vec3 root{0,0,float(i+30)};matrix[14]=root.z;
+        for(unsigned j=0;j<valid;++j) {
+            const auto id=i*100+j;
+            matrix[12]=float(j)*.01f;
+            CHECK(legacy.Bone({},root,id,matrix,half,zero));
+            CHECK(expanded.Bone({},root,id,matrix,half,zero,ActorPass::primary));
+        }
+        legacy.FinishActor();expanded.FinishActor();
+    }
+    CHECK(budget.primary==3076 && expanded.seen==2386);
+    for(const auto& c:frontier.pending) {
+        CHECK(budget.BeginRoot(false,expanded.Valid()) && budget.extended);
+        const auto n=budget.Take(32,expanded.Valid());
+        CHECK(n==32);
+        matrix[12]=0;matrix[14]=std::sqrt(c.d2);
+        for(unsigned j=0;j<n;++j)
+            CHECK(expanded.Bone({},{0,0,matrix[14]},c.id*100+j,matrix,half,zero,ActorPass::supplement));
+        expanded.FinishActor();
+    }
+    Actors before,after;legacy.Publish(before);expanded.Publish(after);
+    CHECK(after.size()==before.size()+640 && after.requested==3026 && expanded.outer==64);
+    CHECK(before.priority==after.priority && !std::memcmp(before.data(),after.data(),before.size()*sizeof(before[0])));
+    CHECK(budget.metadata==20*kActorModelSlots && budget.extra==640 && budget.Inspected()==3716);
+    // A limb crossing 420 m is appended only after the old ranking.
+    expanded.Clear();
+    matrix[14]=420.25f;
+    CHECK(!expanded.Bone({},{0,0,419},1,matrix,half,zero));
+    CHECK(expanded.Bone({},{0,0,419},1,matrix,half,zero,ActorPass::primary));
+    matrix[14]=650.25f;
+    CHECK(!expanded.Bone({},{0,0,649},2,matrix,half,zero,ActorPass::supplement));
+    matrix[14]=20.f;
+    CHECK(expanded.Bone({},{0,0,20},3,matrix,half,zero,ActorPass::primary));
+    expanded.FinishActor();expanded.Publish(after);
+    CHECK(after.size()==2 && after[0].material==3 && after[1].material==1);
+    // A skeleton truncated inside the old 8192 limit resumes from its
+    // next unread bone. The second allowance is never reclaimed again.
+    ActorScanBudget partial;
+    CHECK(partial.Take(8100,0)==8100 && partial.Take(500,2770)==92);
+    CHECK(partial.Take(408,2800)==408 && partial.extended);
+    CHECK(partial.BeginRoot(false,3000));
+    CHECK(partial.Take(8192,3000)==8192-2800-408-kActorModelSlots);
+    CHECK(!partial.BeginRoot(false,3000) && !partial.Take(1,3000));
+    CHECK(partial.extra+partial.metadata==8192-2800);
+    ActorScanBudget saturated;
+    CHECK(saturated.Take(8192,0)==8192 && !saturated.BeginRoot(false,8192));
+    CHECK(saturated.Take(1,8192)==0 && saturated.Inspected()==8192);
+    ActorFrontier<Root> crowded;
+    for(unsigned i=1200;i;--i)crowded.Offer({float(i),0,i},1200);
+    crowded.Order();
+    CHECK(crowded.count==kActorRoots && crowded.pending.size()==kWaitingRoots);
+    CHECK(crowded.dropped==1200-kActorRoots-kWaitingRoots);
+    for(unsigned i=0;i<kWaitingRoots;++i)CHECK(crowded.pending[i].id==kActorRoots+i+1);
+}
 void HistoryDecisions() {
     namespace rt=crew::gpufx::rays;
     using Verdict=rt::Composition;
@@ -1148,7 +1229,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
