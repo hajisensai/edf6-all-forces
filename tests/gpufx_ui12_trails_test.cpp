@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <vector>
 #include <algorithm>
+#include <array>
 namespace {
 using Microsoft::WRL::ComPtr;
 using namespace crew::ui12;
@@ -64,7 +65,8 @@ P ribbon(float3 p:POSITION,float4 c:COLOR,float3 uv:UV_SIZE,float3 f:FRONT) {
  v.uv=uv.xy;v.c=c;return v;
 }
 P sprite(float3 p:POSITION,float3 param:PARTICLE_PARAM,float4 c:COLOR) {
- P v;v.p=float4(p.x*camera[0].x+world[0].w,p.y+param.z,p.z,1);
+ float2 offset=float2(sin(param.y),cos(param.y))*param.z;
+ P v;v.p=float4(p.x*camera[0].x+world[0].w+offset.x,p.y+offset.y,p.z,1);
  v.uv=float2(frac(param.x),floor(param.x)*tint[1].x);v.c=c;return v;
 }
 float4 pixel(P v):SV_Target{return src.Sample(filter0,v.uv)*tint[0]*v.c;}
@@ -81,6 +83,84 @@ bool Compile(const char* entry,const char* profile,Blob& b) {
 Code Data(ID3DBlob* b) {return {b->GetBufferPointer(),UINT(b->GetBufferSize())};}
 UINT Stamp(const BYTE* p,UINT n) {
     UINT h=2166136261u;for(UINT i=0;i<n;++i)h=(h^p[i])*16777619u;return h;
+}
+// Independent DX11 reference. Do not derive this or the fixture bytes
+// from the DX12 descriptor: a mirrored layout mistake used to pass both.
+constexpr D3D11_INPUT_ELEMENT_DESC stockSprite[]={
+    {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+constexpr D3D11_INPUT_ELEMENT_DESC swappedSprite[]={
+    {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+    {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}};
+
+void MakeParticle(FLOAT* a,UINT i){
+    // The host writes four vertices at one centre. Only the atlas
+    // coordinates and corner angle change; the VS expands the radius.
+    constexpr float angles[]={-.78539816f,.78539816f,3.92699082f,2.35619449f};
+    a[0]=i<4?-.18f:.28f;a[1]=.02f;a[2]=i<4?.27f:.7f;
+    a[3]=.75f;a[4]=.60f;a[5]=.79f;a[6]=.91f;
+    a[7]=((i&1)?.999f:0.f)+((i&2)?1.f:0.f);
+    a[8]=angles[i&3];a[9]=i<4?.72f:.35f;
+}
+bool TrailContracts(){
+    for(unsigned i=0;i<3;++i){
+        const auto& old=stockSprite[i];const auto& next=billboardElements[i];
+        CHECK(!std::strcmp(next.SemanticName,old.SemanticName) && next.SemanticIndex==old.SemanticIndex &&
+              next.Format==old.Format && next.AlignedByteOffset==old.AlignedByteOffset && !next.InputSlot &&
+              next.InputSlotClass==D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA && !next.InstanceDataStepRate);
+    }
+    FLOAT vertices[4][10]{};
+    for(UINT i=0;i<4;++i)MakeParticle(vertices[i],i);
+    for(UINT i=1;i<4;++i) {
+        CHECK(!std::memcmp(vertices[0],vertices[i],7*sizeof(float)));
+        CHECK(vertices[0][8]!=vertices[i][8] && vertices[0][9]==vertices[i][9]);
+        // The former param offset turns all four angle/radius pairs into
+        // the same G/B, collapsing the strip on its common centre.
+        CHECK(!std::memcmp(vertices[0]+3,vertices[i]+3,3*sizeof(float)));
+    }
+    std::array<BYTE,billboardTableBytes> table{};
+    const std::uintptr_t base=0x180000000ull;
+    const UINT names[]={0x1769638,0x178BB20,0x178BB28},offsets[]={0,12,28};
+    for(UINT i=0;i<3;++i){
+        const UINT64 name=base+names[i];
+        const UINT format=i==1?1u:4u;
+        std::memcpy(table.data()+40*i,&name,8);
+        std::memcpy(table.data()+40*i+12,&format,4);
+        std::memcpy(table.data()+40*i+16,&offsets[i],4);
+    }
+    CHECK(MatchBillboardLayout(table.data(),base));
+    table[56]=24;table[96]=12;
+    CHECK(!MatchBillboardLayout(table.data(),base));
+    TrailEvidence e{};e.width=3840;e.height=2160;e.pixels=e.width*e.height;
+    e.proof=e.submitted=e.consumed=true;e.checks=1;
+    CHECK(!e.Accepted() && !e.Reject() && !std::strcmp(e.Verdict(),"empty"));
+    e.changed=e.drawn=529;CHECK(e.Accepted() && e.Exact());
+    e.different=1;e.peakAbs=.00012f;e.peakRel=.001f;e.peakDisplay=.04f;e.power=7;
+    CHECK(e.Accepted() && !e.Exact() && !std::strcmp(e.Verdict(),"bounded"));
+    auto bad=e;bad.missing=bad.extra=1;bad.different=2;CHECK(!bad.Accepted());
+    for(const UINT missing:{529u,845u}) {
+        bad=e;bad.drawn=0;bad.changed=bad.missing=bad.different=missing;CHECK(!bad.Accepted());
+        bad=e;bad.changed=0;bad.drawn=bad.extra=bad.different=missing;CHECK(!bad.Accepted());
+    }
+    bad=e;bad.alpha=1;CHECK(!bad.Accepted());
+    bad=e;bad.nonfinite=1;CHECK(!bad.Accepted());
+    bad=e;bad.leaks=1;CHECK(!bad.Accepted());
+    bad=e;--bad.pixels;CHECK(!bad.Accepted());
+    bad=e;bad.peakDisplay=1;CHECK(!bad.Accepted());
+    bad=e;bad.peakRel=.1f;CHECK(!bad.Accepted());
+    bad=e;bad.overflow=1;CHECK(!bad.Accepted());
+    bad=e;bad.power=10000;CHECK(!bad.Accepted());
+    bad=e;bad.different=100;CHECK(!bad.Accepted());
+    bad=e;bad.different=bad.cluster=bad.noticeable=5;CHECK(!bad.Accepted());
+    Blob program,errors;
+    auto hr=D3DCompile(trails::compare,sizeof(trails::compare)-1,"trail proof",nullptr,nullptr,"main","cs_5_0",
+                      D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
+    if(FAILED(hr) && errors)std::printf("%s\n",static_cast<const char*>(errors->GetBufferPointer()));
+    CHECK(SUCCEEDED(hr));
+    std::puts("billboard stream 0/12/28, footprint and HDR contracts passed");
+    return true;
 }
 struct Material {
     HMODULE image=nullptr;
@@ -100,6 +180,8 @@ struct Material {
         const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(bytes);
         const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(bytes+dos->e_lfanew);
         CHECK(nt->FileHeader.TimeDateStamp==0x678CCB46 && nt->OptionalHeader.SizeOfImage>0x1AC0D84);
+        CHECK(MatchBillboardLayout(bytes+billboardTable,reinterpret_cast<std::uintptr_t>(image)) ||
+              MatchBillboardLayout(bytes+billboardTable,nt->OptionalHeader.ImageBase));
         CHECK(Stamp(bytes+0x1ABFC90,4340)==0x9EE4C670 && Stamp(bytes+0x1ABE5F0,1220)==0x79A141F5);
         CHECK(Stamp(bytes+0x1A9CF60,4468)==0xD906B61D && Stamp(bytes+0x1A9B870,1308)==0x9B82BBD5);
         code[0]={{bytes+0x1ABFC90,4340},{bytes+0x1ABE5F0,1220}};
@@ -124,7 +206,7 @@ struct Fixture {
     Texture hdr,z,staging[2],albedo[5];
     Buffer vb,ib,constant[4];
     FLOAT vertices[8*13]{};
-    UINT16 indices[9]={0,1,2,3,0xffff,4,5,6,7};
+    UINT16 indices[10]{};
     Trail t{};
     bool shared=false;
     Trails renderer;
@@ -135,22 +217,18 @@ struct Fixture {
             {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"UV_SIZE",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
             {"FRONT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0}};
-        const D3D11_INPUT_ELEMENT_DESC sprite[]={
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}};
         for(UINT i=0;i<2;++i) {
             const auto& code=m.code[i];
             HR(d->CreateVertexShader(code.vs.data,code.vs.bytes,nullptr,&vs[i]));
             HR(d->CreatePixelShader(code.ps.data,code.ps.bytes,nullptr,&ps[i]));
-            HR(d->CreateInputLayout(i?sprite:ribbon,i?3:4,code.vs.data,code.vs.bytes,&ia[i]));
+            HR(d->CreateInputLayout(i?stockSprite:ribbon,i?3:4,code.vs.data,code.vs.bytes,&ia[i]));
             D3D11_BLEND_DESC blend{};auto& b=blend.RenderTarget[0];b.BlendEnable=TRUE;
             b.SrcBlend=i?D3D11_BLEND_SRC_ALPHA:D3D11_BLEND_ONE;
             b.DestBlend=i?D3D11_BLEND_INV_SRC_ALPHA:D3D11_BLEND_ONE;
             b.SrcBlendAlpha=D3D11_BLEND_ONE;b.DestBlendAlpha=D3D11_BLEND_ZERO;
             b.BlendOp=b.BlendOpAlpha=D3D11_BLEND_OP_ADD;b.RenderTargetWriteMask=15;
             HR(d->CreateBlendState(&blend,&mix[i]));
-            D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthFunc=D3D11_COMPARISON_LESS;
+            D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
             ds.DepthWriteMask=i?D3D11_DEPTH_WRITE_MASK_ALL:D3D11_DEPTH_WRITE_MASK_ZERO;
             HR(d->CreateDepthStencilState(&ds,&states[i]));
         }
@@ -185,7 +263,7 @@ struct Fixture {
         desc.Width=desc.Height=64;desc.MipLevels=7;
         for(UINT i=0;i<5;++i) {
             desc.Format=formats[i];
-            desc.Width=i==2?32:64;desc.Height=i==2?4096:64;desc.MipLevels=i==2?13:7;
+            desc.Width=i==2?32:i==4?512:64;desc.Height=i==2?4096:i==4?512:64;desc.MipLevels=i==2?13:i==4?10:7;
             HR(d->CreateTexture2D(&desc,nullptr,&albedo[i]));HR(d->CreateShaderResourceView(albedo[i].Get(),nullptr,&srv[i]));
         }
         return true;
@@ -224,18 +302,17 @@ struct Fixture {
         dc->UpdateSubresource(constant[3].Get(),0,nullptr,tint,0,0);
         for(UINT i=0;i<3;++i)dc->VSSetConstantBuffers(i,1,constant[i==2?3:i].GetAddressOf());
         dc->PSSetConstantBuffers(2,1,constant[particle?3:2].GetAddressOf());
-        t={vertices,indexed?indices:nullptr,indexed?8u:4u,particle?40u:52u,indexed?9u:0u};
+        constexpr UINT16 pairs[]={0,1,2,3,3,4,4,5,6,7},cut[]={0,1,2,3,0xffff,4,5,6,7,0};
+        std::memcpy(indices,particle?pairs:cut,sizeof(indices));
+        t={vertices,indexed?indices:nullptr,indexed?8u:4u,particle?40u:52u,particle?10u:indexed?9u:0u};
         for(UINT i=0;i<t.count;++i) {
             FLOAT* a=vertices+i*(t.stride/4);const bool right=(i&1)!=0,below=(i&2)!=0;
+            if(particle){MakeParticle(a,i);continue;}
             a[0]=right?.78f:-.85f;a[1]=below?-.85f:.74f;a[2]=right?.7f:.27f;
             if(i>=4){a[0]*=.5f;a[1]*=.5f;}
-            const UINT slot=particle?6:3;
-            a[slot]=.75f;a[slot+1]=.6f;a[slot+2]=.79f;a[slot+3]=.91f;
-            if(particle){a[3]=(right?.9f:0)+(below?1.f:0);a[4]=a[5]=0;}
-            else {
-                a[7]=right?1.f:0;a[8]=below?1.f:0;
-                a[9]=float(phase)*.001f;a[10]=0;a[11]=1;a[12]=0;
-            }
+            a[3]=.75f;a[4]=.6f;a[5]=.79f;a[6]=.91f;
+            a[7]=right?1.f:0;a[8]=below?1.f:0;
+            a[9]=float(phase)*.001f;a[10]=0;a[11]=1;a[12]=0;
         }
         constexpr UINT offset=16;
         const D3D11_BOX v{offset,0,0,offset+t.count*t.stride,1,1},i{8,0,0,8+sizeof(indices),1,1};
@@ -256,6 +333,29 @@ struct Fixture {
         }
         return true;
     }
+    bool CoverageFaults(const Material& m) {
+        // Simulate the observed 40-byte bug after the original dynamic
+        // upload. The stock buffer must survive a collapsed candidate.
+        TrailEvidence e{};
+        Begin(1,0,true,true,false,true);
+        for(UINT i=0;i<t.count;++i)vertices[i*10+8]=0;
+        CHECK(renderer.Take(dc.Get(),m.code[1],t,true,e));
+        CHECK(e.proof && !e.Accepted() && e.changed && !e.drawn &&
+              e.missing==e.changed && e.different==e.changed && !e.extra && !e.published);
+        CHECK(renderer.Reset());
+        // Reverse the fault: DX11 reads a collapsed strip while DX12
+        // would draw. No output may be published for this direction either.
+        Begin(4,0,true,true,true,true);
+        ComPtr<ID3D11InputLayout> wrongLayout;
+        const auto& vsCode=m.code[1].vs;
+        HR(d->CreateInputLayout(swappedSprite,3,vsCode.data,vsCode.bytes,&wrongLayout));
+        dc->IASetInputLayout(wrongLayout.Get());
+        CHECK(renderer.Take(dc.Get(),m.code[1],t,true,e));
+        CHECK(e.proof && !e.Accepted() && !e.changed && e.drawn &&
+              e.extra==e.drawn && e.different==e.drawn && !e.missing && !e.published);
+        CHECK(renderer.Reset());
+        return true;
+    }
     bool Exercise(const Material& m) {
         TrailEvidence e{};
         Begin(0,0,true,false,false,true);
@@ -270,8 +370,10 @@ struct Fixture {
                         e.hr,e.failure?e.failure:"ok");
             CHECK(ran && e.proof && e.consumed && e.different && !e.published && renderer.Reset());
         }
-        for(UINT k=0;k<5;++k) {
-            const bool indexed=k!=0,particle=k==2 || k==4,alpha=k>=2;
+        CHECK(CoverageFaults(m));
+        for(UINT step=0;step<6;++step) {
+            const UINT k=step==5?1u:step;
+            const bool indexed=k!=0,particle=k==2 || k==4 || step==5,alpha=k>=2;
             const Pair& code=m.code[particle];
             std::vector<BYTE> native,reference;
             for(UINT phase=0;phase<4;++phase) {
@@ -282,9 +384,9 @@ struct Fixture {
                                 "result=%s hr=%08lx\n",shared,k,e.proof,e.changed,e.different,e.direct,e.submitted,
                                 e.failure?e.failure:"ok",e.hr);
                 CHECK(taken && e.consumed && e.direct==shared && e.submitted && e.packed);
-                CHECK(e.unpacked==(k==2?13u:k>=2?7u:0u));
-                CHECK(e.decodeDispatches==(k==2?2u:k>=2?1u:0u));
-                if(!phase)CHECK(e.Exact() && e.checks==2 && !e.published);
+                CHECK(e.unpacked==(k==2?13u:k==4?10u:k>=2?7u:0u));
+                CHECK(e.decodeDispatches==(k==2 || k==4?2u:k>=2?1u:0u));
+                if(!phase)CHECK(e.Accepted() && e.checks==1 && e.changed==e.drawn && !e.missing && !e.extra && !e.alpha && !e.published);
                 else CHECK(e.published && !e.checks && !e.proof);
                 ComPtr<ID3D11RenderTargetView> r;ComPtr<ID3D11DepthStencilView> dsv;
                 dc->OMGetRenderTargets(1,&r,&dsv);CHECK(r.Get()==target.Get() && dsv.Get()==depth.Get());
@@ -308,7 +410,7 @@ struct Fixture {
         std::vector<BYTE> recovered,original;
         CHECK(Read(recovered));Begin(0,1,false,false,false,true);dc->Draw(4,0);
         CHECK(Read(original) && recovered==original && renderer.Reset());
-        std::printf("native HDR, D32 and blending equivalent, bytes=%u\n",w*h*12*5);
+        std::printf("native HDR, D32 and blending equivalent, bytes=%u\n",w*h*12*6);
         return true;
     }
 };
@@ -357,7 +459,7 @@ bool Run(const wchar_t* path,bool debug) {
 }
 } // namespace
 int wmain(int argc,wchar_t** argv) {
-    if(!MaterialRedirects())return 1;
+    if(!MaterialRedirects() || !TrailContracts())return 1;
     if(argc==2 && !std::wcscmp(argv[1],L"--contracts"))return 0;
     bool debug=false;const wchar_t* path=nullptr;
     for(int i=1;i<argc;++i) {

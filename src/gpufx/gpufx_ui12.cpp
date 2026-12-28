@@ -3,6 +3,7 @@
 // D3D12 touches only private surfaces. D3D11 owns all original resources,
 // including the DSV compression state used by subsequent game draws.
 #include "gpufx_ui12.h"
+#include "gpufx_retire12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -360,6 +361,8 @@ struct Compositor::State {
     }
     Resource vertices;
     Link started,done;
+    ComPtr<ID3D11DeviceContext> owner;
+    retire12::ReturnFence retirement;
     Packet packets[3];
     UINT64 sequence=0;
     bool approved=false,rejected=false,busy=false;
@@ -504,7 +507,7 @@ struct Compositor::State {
         ComPtr<ID3D11Device> base;
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> adapter;
-        context->GetDevice(&base);
+        owner=context;context->GetDevice(&base);
         if(!base || FAILED(base.As(&host)) || FAILED(context->QueryInterface(IID_PPV_ARGS(&dc))) ||
            FAILED(base.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)))return Refuse(e,"graphics context");
         const auto runtime=post12::Runtime12();
@@ -524,7 +527,7 @@ struct Compositor::State {
     bool Variant(const State& first,const Command& c,const Pair& code,Evidence& e) noexcept {
         if(!first.key.FamilyOf(c.key) || !first.DirectMatches(c))return Refuse(e,"variant inputs");
         key=c.key;original=code;vs=c.vs;ps=c.ps;layout=c.layout;
-        host=first.host;dc=first.dc;device=first.device;queue=first.queue;
+        owner=first.owner;host=first.host;dc=first.dc;device=first.device;queue=first.queue;
         inputs=first.inputs;colours=first.colours;depths=first.depths;
         sampled=first.sampled;colour=first.colour;z=first.z;directView=first.directView;
         if(!started.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))
@@ -611,6 +614,7 @@ struct Compositor::State {
                       (c.depth && !depth.Init(host.Get(),c.depth.Get(),key.z)))) {
             rejected=true;return Refuse(e,"private reference");
         }
+        retirement.touched=true;
         if(e.proof && !compact) {
             dc->CopyResource(rgb.before.Get(),c.colour.Get());
             if(c.depth)dc->CopyResource(depth.before.Get(),c.depth.Get());
@@ -628,13 +632,14 @@ struct Compositor::State {
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait source",hr);}
         ID3D12CommandList* list=entry->list.Get();
         queue->ExecuteCommandLists(1,&list);
-        e.issued=true;
+        e.issued=true;retirement.unconfirmed=true;
         hr=queue->Signal(done.fence.Get(),next);
         if(FAILED(hr)){
             started.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            retirement.unconfirmed=started.fence->GetCompletedValue()<next+1;
             rejected=true;return Refuse(e,"signal mask",hr);
         }
-        sequence=entry->sequence=next;
+        sequence=entry->sequence=next;retirement.unconfirmed=false;
         hr=done.Wait(device.Get(),dc.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait mask",hr);}
         if(!c.permit.Current() || (c.indexed && !c.indexed->Current()))return Refuse(e,"session",E_ABORT);
@@ -685,6 +690,22 @@ struct Compositor::State {
 
 Compositor::Compositor() noexcept=default;
 Compositor::~Compositor() noexcept=default;
+bool Compositor::CanRetire(ID3D11DeviceContext* context) const noexcept {
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
+    for(UINT i=0;i<used_;++i)
+        if(context!=slots_[i]->owner.Get() || !slots_[i]->Complete())return false;
+    return true;
+}
+bool Compositor::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!CanRetire(context))return false;
+    bool complete=true;
+    for(UINT i=0;i<used_;++i) {
+        auto& s=*slots_[i];s.busy=true;
+        if(!s.retirement.Poll(context,s.owner.Get(),s.dc.Get(),s.started.fence.Get(),s.started.alias.Get(),
+                              s.done.fence.Get(),s.sequence))complete=false;
+    }
+    return complete;
+}
 bool Compositor::Retire() noexcept {
     bool idle=true;
     for(UINT i=0;i<used_;++i) {

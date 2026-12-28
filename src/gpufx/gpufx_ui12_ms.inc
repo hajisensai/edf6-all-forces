@@ -405,6 +405,8 @@ struct SampleCompositor::State {
     Resource tile,stream;
     ms::Batch batch;
     Link ready,done;
+    ComPtr<ID3D11DeviceContext> owner;
+    retire12::ReturnFence retirement;
     ms::Frame frames[3];
     UINT64 sequence=0;
     bool approved=false,blocked=false,directSource=false;
@@ -588,7 +590,8 @@ struct SampleCompositor::State {
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&send));
         return SUCCEEDED(hr) || ms::Fail(e,"transport program",hr);
     }
-    bool Init(const ms::Draw& c,const Pair& p,SampleEvidence& e) noexcept {
+    bool Init(ID3D11DeviceContext* context,const ms::Draw& c,const Pair& p,SampleEvidence& e) noexcept {
+        owner=context;
         key=c.key;dc=c.dc;vs=c.vs;ps=c.ps;layout=c.layout;code=p;
         ComPtr<ID3D11Device> base;dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
@@ -726,12 +729,13 @@ struct SampleCompositor::State {
         dc->Flush();
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return ms::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.work[i].Get();
-        queue->ExecuteCommandLists(1,&list);++e.lists;e.issued+=e.batch?e.tiles:1;
+        queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;++e.lists;e.issued+=e.batch?e.tiles:1;
         if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
             ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            retirement.unconfirmed=ready.fence->GetCompletedValue()<next+1;
             return ms::Fail(e,"12 signal",hr);
         }
-        sequence=f.sequence=next;
+        sequence=f.sequence=next;retirement.unconfirmed=false;
         hr=done.Wait(device.Get(),dc.Get(),next);
         return SUCCEEDED(hr) || ms::Fail(e,"11 wait",hr);
     }
@@ -750,6 +754,7 @@ struct SampleCompositor::State {
         e.proof=!approved;
         ms::Proof proof;
         if(e.proof && !proof.Init(host.Get(),c,e))return false;
+        retirement.touched=true;
         Pack(c,e);
         if(e.proof) {
             dc->CopyResource(proof.trial.Get(),c.dest.Get());
@@ -791,6 +796,17 @@ struct SampleCompositor::State {
 };
 SampleCompositor::SampleCompositor() noexcept=default;
 SampleCompositor::~SampleCompositor() noexcept=default;
+bool SampleCompositor::CanRetire(ID3D11DeviceContext* context) const noexcept {
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
+    return !state_ || (context==state_->owner.Get() && state_->Complete());
+}
+bool SampleCompositor::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!CanRetire(context))return false;
+    if(!state_)return true;
+    auto& s=*state_;s.blocked=true;
+    return s.retirement.Poll(context,s.owner.Get(),s.dc.Get(),s.ready.fence.Get(),s.ready.alias.Get(),
+                             s.done.fence.Get(),s.sequence);
+}
 bool SampleCompositor::Reset() noexcept {
     if(!state_)return true;
     state_->blocked=true;
@@ -812,7 +828,7 @@ bool SampleCompositor::Take(ID3D11DeviceContext* context,const Pair& p,const Sam
     if(!state_) {
         state_.reset(new(std::nothrow) State);
         if(!state_)return ms::Fail(e,"allocation",E_OUTOFMEMORY);
-        if(!state_->Init(c,p,e)){state_.reset();return false;}
+        if(!state_->Init(context,c,p,e)){state_.reset();return false;}
     }
     return state_->Run(c,allowCommit,e,permit);
 }

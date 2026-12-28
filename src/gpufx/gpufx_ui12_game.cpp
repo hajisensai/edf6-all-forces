@@ -2,6 +2,7 @@
 // text draw site. Preserve the engine's mapping, cursor, state cache and
 // IA setup. No other calls to ID3D11DeviceContext::Draw are intercepted.
 #include "gpufx_ui12_game.h"
+#include "gpufx_retire12.h"
 #include "gpufx_ui12.h"
 #include "gpufx_ui12_ms.h"
 #include "gpufx_ui12_trails.h"
@@ -81,6 +82,28 @@ template<class View> D3D11_TEXTURE2D_DESC Shape(View* view) noexcept {
     return desc;
 }
 namespace hudgame {void Flush() noexcept;}
+// At thread detach a ThreadOwner only hands off its slot. COM objects,
+// pending HUD snapshots and GPU command storage stay off the loader lock.
+template<class Session>
+Session* Acquire(retire12::ThreadOwner<Session>& owner,ID3D11DeviceContext* dc) noexcept {
+    if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return nullptr;
+    const auto current=epoch.load(std::memory_order_acquire);
+    if(auto* slot=owner.Get()) {
+        if(slot->generation==current)return slot;
+        // Keep an unconfirmed or still active generation private. Its
+        // successor stays stock until the old owner's final marker passes.
+        if(!owner.Retire(dc))return nullptr;
+    }
+    auto* slot=owner.Acquire(dc);
+    if(slot)slot->generation=current;
+    return slot;
+}
+template<class Session>
+void Collect(retire12::ThreadOwner<Session>& owner,ID3D11DeviceContext* dc) noexcept {
+    retire12::ThreadOwner<Session>::Collect(dc);
+    if(auto* slot=owner.Get();slot && slot->generation!=epoch.load(std::memory_order_acquire))
+        owner.Retire(dc);
+}
 namespace trailgame {bool Try(ID3D11DeviceContext*,UINT,bool) noexcept;}
 #include "gpufx_ui12_bindings.inc"
 #include "gpufx_ui12_survey.inc"
@@ -152,8 +175,14 @@ void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
 
 // The immutable shaders are read from this same verified game image.
 // The only target is 0x1176DD7 inside the 6 x 20B post-mask draw.
+struct InUse {
+    bool& busy;
+    explicit InUse(bool& value) noexcept:busy(value){busy=true;}
+    ~InUse() noexcept {busy=false;}
+};
 struct FullPass {
     Compositor renderer;
+    bool busy=false;
     unsigned generation=0;
     bool stopped=false,confirmed=false,retiring=false;
     UINT64 tests=0,committed=0,reused=0,refused=0;
@@ -169,17 +198,15 @@ struct FullPass {
                 h.reused,h.refused,h.approved);
         }
     }
-    void Retire() noexcept {
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {
+        if(busy || !renderer.TryRetire(dc))return false;
         Report("retire");
-        retiring=!renderer.Reset();confirmed=stopped=false;
-        tests=committed=reused=refused=0;
-    }
-    void CheckReset() noexcept {
-        const auto now=epoch.load(std::memory_order_acquire);
-        if(now!=generation){Retire();generation=now;}
-        else if(retiring)retiring=!renderer.Reset();
+        return true;
     }
     bool Handle(ID3D11DeviceContext* dc,const Dispatch& d) noexcept {
+        if(busy)return false;
+        InUse guard(busy);
+        if(retiring)retiring=!renderer.Reset();
         if(retiring || stopped || (confirmed && selected==Mode::Proof))return false;
         if(d.count!=6 || d.stride!=20 || !d.vertices || d.generation!=generation || !Current(d.generation))return false;
         ComPtr<ID3D11VertexShader> vs;
@@ -230,10 +257,17 @@ struct FullPass {
         return taken;
     }
 };
-thread_local FullPass pass;
+thread_local retire12::ThreadOwner<FullPass> pass;
 #include "gpufx_ui12_ms_game.inc"
 #include "gpufx_ui12_trails_game.inc"
 #include "gpufx_ui12_hud_game.inc"
+
+void Sweep(ID3D11DeviceContext* dc) noexcept {
+    Collect(pass,dc);
+    if(composite::active)Collect(composite::session,dc);
+    if(trailgame::active)Collect(trailgame::session,dc);
+    if(hudgame::active)Collect(hudgame::state,dc);
+}
 
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
@@ -243,11 +277,8 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
             coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
         }
-        if(hudgame::active && hudgame::state.Take(dc,n,first))return;
+        if(hudgame::active && hudgame::state && hudgame::state->Take(dc,n,first))return;
         if(selected!=Mode::Inspect && !offline.load(std::memory_order_acquire)) {
-            pass.CheckReset();
-            if(composite::active)composite::session.Reset();
-            if(trailgame::active)trailgame::session.Reset();
             dc->Draw(n,first);
             coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
@@ -258,13 +289,16 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
                         At<ID3D11DeviceContext*>(pending->native,8)==dc;
         if(telemetry && full)++totals.full;
         const bool survey=selected==Mode::Inspect;
-        if(!survey)pass.CheckReset();
-        if(composite::active)composite::session.Reset();
         if(telemetry && ((full && (totals.full<=3 || !(totals.full%600))) ||
            (survey && (totals.draws<=256 || !(totals.draws%127)))))Inspect(dc,n,first,full);
-        if(full && !survey && pass.Handle(dc,*pending))return;
-        if(composite::active && composite::current && !first && n==4 &&
-           composite::session.Handle(dc,*composite::current))return;
+        if(full && !survey) {
+            auto* slot=Acquire(pass,dc);
+            if(slot && slot->Handle(dc,*pending))return;
+        }
+        if(composite::active && composite::current && !first && n==4) {
+            auto* slot=Acquire(composite::session,dc);
+            if(slot && slot->Handle(dc,*composite::current))return;
+        }
         if(trailgame::active && !first && trailgame::Try(dc,n,false))return;
         if(telemetry && (totals.draws==1 || !(totals.draws%24000)))
             Log("UI12 coverage draws=%llu full=%llu requests=%llu observed=%llu kinds=%u",
@@ -317,6 +351,10 @@ void Install(bool release) noexcept {
     else if(size==5 && !std::wcscmp(mode,L"proof"))selected=Mode::Proof;
     else if(size==6 && !std::wcscmp(mode,L"native"))selected=Mode::Native;
     else return;
+    if((selected==Mode::Native || selected==Mode::Proof) && !retire12::Listen(&Sweep)) {
+        Log("UI12 retirement registration unavailable");
+        return;
+    }
     const bool verified=image && Match(0x1176B90,0x2D3,0x273A9906) && Match(0x1175521,0x72,0x2A572B05) &&
         Match(kStream,0x66,0x118BA94C) && Match(0x113EDFB,0x10,0x51CD9255) &&
         Match(0x113EB50,0x20,0xD2E76F19) && Match(0x11E2CAA,0x1B,0x90484274) &&
@@ -347,9 +385,16 @@ void Install(bool release) noexcept {
 }
 bool NeedsHudSource() noexcept {return enabled.load(std::memory_order_acquire) && hudgame::active;}
 void BeginHud(const void* native) noexcept {
-    if(NeedsHudSource())hudgame::state.Begin(static_cast<const Byte*>(native));
+    if(!NeedsHudSource())return;
+    const auto* owner=static_cast<const Byte*>(native);
+    if(hudgame::state && hudgame::state->layer){hudgame::state->Begin(owner);return;}
+    if(!owner || !offline.load(std::memory_order_acquire) || !Readable(owner,16))return;
+    auto* slot=Acquire(hudgame::state,At<ID3D11DeviceContext*>(owner,8));
+    if(slot)slot->Begin(owner);
 }
-void EndHud() noexcept {if(NeedsHudSource())hudgame::state.End();}
+void EndHud() noexcept {
+    if(NeedsHudSource() && hudgame::state)hudgame::state->End();
+}
 void SetOffline(bool active) noexcept {
     const bool was=offline.exchange(active,std::memory_order_acq_rel);
     if(was && !active)epoch.fetch_add(1,std::memory_order_release);

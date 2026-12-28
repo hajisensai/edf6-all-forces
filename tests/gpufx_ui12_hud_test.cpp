@@ -242,6 +242,7 @@ struct Scene {
                     return false;
                 }
             }
+            CHECK(!batch.CanRetire(dc.Get()) && !batch.TryRetire(dc.Get()) && !batch.Reset());
             if(trial==4)expire=5; // one returned band, a second issued
             if(trial==5)expire=1; // no list submitted
             batch.Flush(true,e);
@@ -254,11 +255,20 @@ struct Scene {
             for(UINT i=0;i<count;++i){CHECK(Item(i,trial));dc->Draw(4,0);}
             CHECK(Snapshot(original) && Same(result,original));
             CHECK(!batch.Pending() && e.captured==count && e.readOnlyStencil==stencil);
+            CHECK(batch.CanRetire(dc.Get()) && !batch.CanRetire(nullptr));
             if(trial==0)CHECK(e.proof && e.sampleErrors && !e.published && e.reference==count && batch.Reset());
             if(trial==1)CHECK(e.proof && e.approved && e.reference==count && !e.published);
             if(trial==2 || trial==3)CHECK(e.published && !e.reference && e.returned==3 && e.native==count*3);
             if(trial==4)CHECK(e.replayed && !e.published && e.reference==count && e.lists==2 && e.returned==1);
             if(trial==5)CHECK(!e.replayed && !e.published && e.reference==count && !e.lists);
+        }
+        ComPtr<ID3D11DeviceContext> deferred;
+        HR(d->CreateDeferredContext(0,&deferred));
+        CHECK(!batch.CanRetire(deferred.Get()) && batch.CanRetire(dc.Get()));
+        CHECK(!batch.TryRetire(deferred.Get()));
+        if(!batch.TryRetire(dc.Get())) {
+            std::vector<UINT> drain;CHECK(Snapshot(drain));
+            CHECK(batch.TryRetire(dc.Get()));
         }
         CHECK(batch.Reset());return true;
     }

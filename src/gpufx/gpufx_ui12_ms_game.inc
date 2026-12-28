@@ -54,15 +54,12 @@ struct Session {
     unsigned generation=0;
     bool retiring=false,stopped=false;
     UINT64 requests=0,tests=0,published=0,tiles=0,refused=0,lists=0,imports=0;
-    void Reset() noexcept {
-        const auto now=epoch.load(std::memory_order_acquire);
-        if(generation!=now) {
-            generation=now;
-            requests=tests=published=tiles=refused=lists=imports=0;stopped=false;
-            retiring=!compositor.Reset();
-        } else if(retiring)retiring=!compositor.Reset();
-    }
+    bool busy=false;
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return !busy && compositor.TryRetire(dc);}
     bool Handle(ID3D11DeviceContext* dc,const Record& r) noexcept {
+        if(busy)return false;
+        InUse guard(busy);
+        if(retiring)retiring=!compositor.Reset();
         if(retiring || stopped || r.generation!=generation || !Current(r.generation) ||
            At<ID3D11DeviceContext*>(r.state,8)!=dc) {
             if(telemetry && selected==Mode::Native && !refused++)
@@ -119,5 +116,5 @@ struct Session {
         return taken;
     }
 };
-thread_local Session session;
+thread_local retire12::ThreadOwner<Session> session;
 } // namespace composite

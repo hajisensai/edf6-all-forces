@@ -62,7 +62,9 @@ void Install() noexcept {
     const bool second=indexed || (FrameMaterialRedirect(0x1154B46) &&
         Match(0x11548F0,0x256,0x055B5F42) && Match(0x1154B4B,0x2E5,0xED344517));
     bool verified=first && second && Match(0x1151330,0x7D,0x30D1530E) &&
-                  Match(0x1155ACC,0x243,0xE783F275) && Match(streamIndexed,0x56,0x6BE7F834);
+                  Match(0x1155ACC,0x243,0xE783F275) && Match(streamIndexed,0x56,0x6BE7F834) &&
+                  Readable(image+billboardTable,billboardTableBytes) &&
+                  MatchBillboardLayout(image+billboardTable,reinterpret_cast<std::uintptr_t>(image));
     for(const auto& p:programs)
         verified=verified && Match(p.vertex,p.vsBytes,p.vsHash) && Match(p.pixel,p.psBytes,p.psHash);
     // The unindexed terminal already owns six bytes in the same helper.
@@ -86,27 +88,25 @@ void Count(const TrailEvidence& e,bool indexed) noexcept {
 struct Session {
     Trails backend;
     UINT generation=0;
-    bool retiring=false,stopped=false;
+    bool busy=false,stopped=false;
     UINT64 requests=0,eligible=0,proofs=0,accepted=0,published=0,shared=0,stock=0,other=0;
-    UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0;
-    void Reset() noexcept {
-        const auto now=epoch.load(std::memory_order_acquire);
-        if(now!=generation) {
-            if(eligible)Report("retire");
-            generation=now;stopped=false;retiring=!backend.Reset();
-            requests=eligible=proofs=accepted=published=shared=stock=other=0;
-            indexed=particles=privateDepth=expanded=decoded=0;
-        } else if(retiring)retiring=!backend.Reset();
+    UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0,exact=0,bounded=0;
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {
+        if(busy || !backend.CanRetire(dc))return false;
+        if(eligible)Report("retire");
+        return true;
     }
     void Report(const char* stage) const noexcept {
         Log("UI12 trails summary generation=%u stage=%s requests=%llu eligible=%llu other=%llu "
             "proofs=%llu accepted=%llu published=%llu indexed=%llu particles=%llu shared=%llu "
-            "privateDepth=%llu expandedMips=%llu stock=%llu decodeDispatches=%llu",
+            "privateDepth=%llu expandedMips=%llu stock=%llu decodeDispatches=%llu exact=%llu bounded=%llu",
             generation,stage,requests,eligible,other,proofs,accepted,published,indexed,particles,shared,
-            privateDepth,expanded,stock,decoded);
+            privateDepth,expanded,stock,decoded,exact,bounded);
     }
     bool Handle(ID3D11DeviceContext* dc,const Request& r) noexcept {
-        if(stopped || retiring || !r.state || At<ID3D11DeviceContext*>(r.state,8)!=dc || !Current(r.generation))return false;
+        if(stopped || busy || generation!=r.generation || !r.state || At<ID3D11DeviceContext*>(r.state,8)!=dc || !Current(r.generation))return false;
+        struct Guard {bool& flag;~Guard(){flag=false;}} guard{busy};
+        busy=true;
         ++requests;
         const auto& t=r.geometry;
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
@@ -124,13 +124,18 @@ struct Session {
         const bool taken=backend.Take(dc,code,t,selected==Mode::Native,e,{Current,r.generation});
         Count(e,t.Indexed());
         if(e.proof && e.consumed) {
-            ++proofs;accepted+=e.Exact();
+            ++proofs;accepted+=e.Accepted();exact+=e.Exact();bounded+=e.Accepted() && e.different;
             Log("UI12 trails proof generation=%u site=%X key=%u extent=%ux%u fmt=%u mips=%u blend=%u/%u "
                 "depthFunc=%u indexed=%d stride=%u vertices=%u indices=%u directEligible=%d pixels=%u "
-                "changed=%u different=%u accepted=%d result=%s hr=%08lX",
+                "changed=%u different=%u accepted=%d result=%s hr=%08lX "
+                "drawn=%u missing=%u extra=%u alphaDiff=%u nonfinite=%u leaks=%u "
+                "peakAbs=%.9g peakRel=%.9g peakDisplay=%.9g noticeable=%u cluster=%u power=%u "
+                "overflow=%u checks=%u reason=%s",
                 generation,r.site,e.variant,e.width,e.height,e.texture,e.mips,e.src,e.dst,e.depth,
-                t.Indexed(),t.stride,t.count,t.elements,e.direct,e.pixels,e.changed,e.different,e.Exact(),
-                e.failure?e.failure:e.Exact()?"exact":"empty",e.hr);
+                t.Indexed(),t.stride,t.count,t.elements,e.direct,e.pixels,e.changed,e.different,e.Accepted(),
+                e.Verdict(),e.hr,e.drawn,e.missing,e.extra,e.alpha,e.nonfinite,e.leaks,
+                e.peakAbs,e.peakRel,e.peakDisplay,e.noticeable,e.cluster,e.power,e.overflow,e.checks,
+                e.failure?e.failure:e.Verdict());
         }
         if(e.published) {
             ++published;indexed+=t.Indexed();particles+=t.Particle();shared+=e.direct;
@@ -144,17 +149,18 @@ struct Session {
         }
         if((e.published && published==1) || eligible==1 || !(eligible%1000))Report("active");
         if(e.hr==E_OUTOFMEMORY || e.hr==DXGI_ERROR_DEVICE_REMOVED || (e.failure && e.submitted && !e.proof)) {
-            stopped=true;retiring=!backend.Reset();Report("stopped");
+            stopped=true;Report("stopped");
         }
         return taken;
     }
 };
-thread_local Session session;
+thread_local retire12::ThreadOwner<Session> session;
 bool Try(ID3D11DeviceContext* dc,UINT n,bool indexed) noexcept {
     const auto* r=current;
     if(!active || !r || r->geometry.Indexed()!=indexed || n!=(indexed?r->geometry.elements:r->geometry.count))
         return false;
-    session.Reset();
-    return session.Handle(dc,*r);
+    if(!Current(r->generation))return false;
+    auto* state=Acquire(session,dc);
+    return state && state->Handle(dc,*r);
 }
 } // namespace trailgame

@@ -23,6 +23,9 @@ public:
     // earlier draws before executing the stock draw or any other consumer.
     bool Capture(ID3D11DeviceContext*,const Pair&,Permit,BatchEvidence&) noexcept;
     void Flush(bool publish,BatchEvidence&) noexcept;
+    bool CanRetire(ID3D11DeviceContext*) const noexcept;
+    // Permanent retirement only. Poll the host's final use after the DX12 fence.
+    bool TryRetire(ID3D11DeviceContext*) noexcept;
     bool Reset() noexcept;
     UINT Pending() const noexcept;
 };

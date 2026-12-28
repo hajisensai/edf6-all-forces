@@ -249,6 +249,8 @@ struct Collector::State {
     ComPtr<ID3D12PipelineState> draw,load,save;
     ComPtr<ID3D12DescriptorHeap> textures,targets;
     Link ready,done;
+    ComPtr<ID3D11DeviceContext> owner;
+    retire12::ReturnFence retirement;
     Flight frames[3];
     bool Complete() const noexcept {return !sequence || (done.fence && done.fence->GetCompletedValue()>=sequence);}
     ~State() noexcept {
@@ -391,7 +393,8 @@ struct Collector::State {
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&save));
         return SUCCEEDED(hr) || Fail(e,"export program",hr);
     }
-    bool Init(const Batch& b,BatchEvidence& e) noexcept {
+    bool Init(ID3D11DeviceContext* context,const Batch& b,BatchEvidence& e) noexcept {
+        owner=context;
         key=b;rows=(std::min)(band,key.height);tiles=(key.height+band-1)/band;
         ComPtr<ID3D11Device> base;key.dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
@@ -427,6 +430,7 @@ struct Collector::State {
         return true;
     }
     void Capture(const Inputs& input) noexcept {
+        retirement.touched=true;
         for(UINT i=0;i<4;++i) {
             const UINT start=i==3?input.offset:0;
             const D3D11_BOX box{start,0,0,start+lengths[i],1,1};
@@ -554,11 +558,13 @@ struct Collector::State {
             if(FAILED(hr))return Fail(e,"11 signal",hr);
             dc->Flush();if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return Fail(e,"12 wait",hr);
             ID3D12CommandList* item=f.work[i].Get();queue->ExecuteCommandLists(1,&item);
-            ++e.lists;e.native+=used;e.bridge12+=2;
+            retirement.unconfirmed=true;++e.lists;e.native+=used;e.bridge12+=2;
             if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
-                ready.DrainAfterSignalError(device.Get(),queue.Get(),next);return Fail(e,"12 signal",hr);
+                ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
+                retirement.unconfirmed=ready.fence->GetCompletedValue()<next+1;
+                return Fail(e,"12 signal",hr);
             }
-            sequence=f.sequence=next;
+            sequence=f.sequence=next;retirement.unconfirmed=false;
             if(FAILED(hr=done.Wait(device.Get(),dc,next)))return Fail(e,"11 wait",hr);
             if(!key.permit.Current())return Fail(e,"revoked",E_ABORT);
             const D3D11_VIEWPORT vp{0,0,float(key.width),float(key.height),0,1};
@@ -627,6 +633,17 @@ Collector::~Collector() noexcept {
     if(Pending() && state_->approved){BatchEvidence ignored{};state_->Replay(0,ignored);}
 }
 UINT Collector::Pending() const noexcept {return state_?state_->used:0;}
+bool Collector::CanRetire(ID3D11DeviceContext* context) const noexcept {
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || Pending())return false;
+    return !state_ || (context==state_->owner.Get() && state_->Complete());
+}
+bool Collector::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!CanRetire(context))return false;
+    if(!state_)return true;
+    auto& s=*state_;s.blocked=true;
+    return s.retirement.Poll(context,s.owner.Get(),s.key.dc.Get(),s.ready.fence.Get(),s.ready.alias.Get(),
+                             s.done.fence.Get(),s.sequence);
+}
 bool Collector::Reset() noexcept {
     if(!state_)return true;
     if(Pending())return false;
@@ -652,7 +669,7 @@ bool Collector::Capture(ID3D11DeviceContext* dc,const Pair& code,Permit permit,B
     if(!state_) {
         state_.reset(new(std::nothrow) State);
         if(!state_)return Fail(e,"allocation",E_OUTOFMEMORY);
-        if(!state_->Init(current,e)){e.failedInit=true;state_.reset();return false;}
+        if(!state_->Init(dc,current,e)){e.failedInit=true;state_.reset();return false;}
     }
     if(!state_->StartProof(e)){e.failedInit=true;return false;}
     state_->Capture(input);e.pending=state_->used;

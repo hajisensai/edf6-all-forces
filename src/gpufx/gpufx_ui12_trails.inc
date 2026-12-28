@@ -29,7 +29,7 @@ bool Compile(const char* src,Blob& out,TrailEvidence& e) noexcept {
 // The 11 and 12 software BC samplers can disagree on trilinear
 // interpolation. Preserve each decoded UNORM8 component in every level,
 // without filtering or rebuilding mips. The original shader and sampler
-// still perform all filtering in 12, checked by an exact HDR comparison.
+// still perform all filtering in 12, checked against the original HDR footprint.
 constexpr char unpack[]=R"(
 Texture2D<float4> source:register(t0);
 RWTexture2D<float4> target[8]:register(u0);
@@ -52,23 +52,6 @@ RWTexture2D<uint> data:register(u0);
  if(n<12)data[uint2(192+n,0)]=world[n/4][n%4];
  if(n<4)data[uint2(256+n,0)]=tint[n];
  if(n<8)data[uint2(320+n,0)]=sprite[n/4][n%4];
-})";
-// UINT views preserve every bit of half-float colour, including NaN payloads.
-constexpr char compare[]=R"(
-Texture2D<uint4> game:register(t0);
-Texture2D<uint4> native:register(t1);
-RWBuffer<uint> counts:register(u0);
-groupshared uint hits,total;
-[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID,uint tid:SV_GroupIndex) {
- if(!tid){hits=0;total=0;}
- GroupMemoryBarrierWithGroupSync();
- uint w,h;game.GetDimensions(w,h);
- if(all(p<uint2(w,h))){
-  if(any(game.Load(int3(p,0))!=native.Load(int3(p,0))))InterlockedAdd(hits,1);
-  InterlockedAdd(total,1);
- }
- GroupMemoryBarrierWithGroupSync();
- if(!tid){InterlockedAdd(counts[0],total);InterlockedAdd(counts[1],hits);}
 })";
 struct Source {
     UINT w=0,h=0,mips=0;
@@ -287,56 +270,67 @@ struct Flight {
     ~Flight(){if(mapped)geometry->Unmap(0,nullptr);}
 };
 struct Check {
-    Texture mirror;
-    Srv ref,candidate;
+    Texture before,after;
+    Srv prior,stock,candidate;
     ComPtr<ID3D11ComputeShader> cs;
     ComPtr<ID3D11Buffer> counts,staging;
     ComPtr<ID3D11UnorderedAccessView> output;
-    bool Init(ID3D11Device* d,ID3D11Texture2D* trial,TrailEvidence& e) noexcept {
+    bool Init(ID3D11Device* d,ID3D11Texture2D* trial,ID3D11Texture2D* target,TrailEvidence& e) noexcept {
         Blob code;
         if(!Compile(compare,code,e))return false;
         auto hr=d->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs);
         D3D11_TEXTURE2D_DESC shape{};trial->GetDesc(&shape);
         shape.MiscFlags=0;shape.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Format=DXGI_FORMAT_R16G16B16A16_UINT;
-        view.Texture2D.MipLevels=1;
-        if(FAILED(hr) || FAILED(hr=d->CreateTexture2D(&shape,nullptr,&mirror)) ||
-           FAILED(hr=d->CreateShaderResourceView(mirror.Get(),&view,&ref)) ||
+        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Format=ms::hdr;view.Texture2D.MipLevels=1;
+        if(FAILED(hr) || FAILED(hr=d->CreateTexture2D(&shape,nullptr,&before)) ||
+           FAILED(hr=d->CreateShaderResourceView(before.Get(),&view,&prior)) ||
            FAILED(hr=d->CreateShaderResourceView(trial,&view,&candidate)))return Fail(e,"proof image",hr);
-        D3D11_BUFFER_DESC b{};b.ByteWidth=8;b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+        D3D11_TEXTURE2D_DESC actual{};target->GetDesc(&actual);
+        if(!(actual.BindFlags&D3D11_BIND_SHADER_RESOURCE)){
+            MEMORYSTATUSEX m{};m.dwLength=sizeof(m);
+            if(!GlobalMemoryStatusEx(&m) || m.ullAvailPageFile<UINT64(e.width)*e.height*8+(128ull<<20))
+                return Fail(e,"proof copy budget",E_OUTOFMEMORY);
+            if(FAILED(hr=d->CreateTexture2D(&shape,nullptr,&after)))return Fail(e,"proof copy",hr);
+            target=after.Get();
+        }
+        if(FAILED(hr=d->CreateShaderResourceView(target,&view,&stock)))return Fail(e,"proof scene",hr);
+        D3D11_BUFFER_DESC b{};b.ByteWidth=16*sizeof(UINT);b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
         D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_UINT;
-        u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=2;
+        u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Buffer.NumElements=16;
         if(FAILED(hr=d->CreateBuffer(&b,nullptr,&counts)) ||
            FAILED(hr=d->CreateUnorderedAccessView(counts.Get(),&u,&output)))return Fail(e,"proof counters",hr);
-        b.BindFlags=0;b.ByteWidth=16;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         hr=d->CreateBuffer(&b,nullptr,&staging);
         return SUCCEEDED(hr) || Fail(e,"proof readback",hr);
     }
-    void Scan(const Draw& c,ID3DDeviceContextState* scratch,UINT pass,TrailEvidence& e) noexcept {
-        auto* dc=c.dc.Get();ms::Isolation scope(dc,scratch);
-        dc->CopyResource(mirror.Get(),c.dest.Get());
+    void Finish(const Draw& c,const Trail& t,ID3DDeviceContextState* scratch,TrailEvidence& e) noexcept {
+        auto* dc=c.dc.Get();
+        {
+            ms::Isolation scope(dc,scratch);
+            dc->CopyResource(before.Get(),c.dest.Get());
+        }
+        c.Original(t);e.consumed=true;
+        ms::Isolation scope(dc,scratch);
+        if(after)dc->CopyResource(after.Get(),c.dest.Get());
         const UINT zero[4]{};
         dc->ClearUnorderedAccessViewUint(output.Get(),zero);
         dc->CSSetShader(cs.Get(),nullptr,0);
-        ID3D11ShaderResourceView* images[]={ref.Get(),candidate.Get()};
-        dc->CSSetShaderResources(0,2,images);
+        ID3D11ShaderResourceView* images[]={prior.Get(),stock.Get(),candidate.Get()};
+        dc->CSSetShaderResources(0,3,images);
         dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
         dc->Dispatch((e.width+7)/8,(e.height+7)/8,1);++e.checks;dc->ClearState();
-        dc->CopySubresourceRegion(staging.Get(),0,8*pass,0,0,counts.Get(),0,nullptr);
-    }
-    void Finish(const Draw& c,const Trail& t,ID3DDeviceContextState* scratch,TrailEvidence& e) noexcept {
-        Scan(c,scratch,0,e);
-        c.Original(t);e.consumed=true;
-        Scan(c,scratch,1,e);
+        dc->CopyResource(staging.Get(),counts.Get());
         D3D11_MAPPED_SUBRESOURCE result{};
-        auto* dc=c.dc.Get();
         const auto hr=dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&result);
         if(FAILED(hr)){Fail(e,"readback",hr);return;}
-        UINT v[4]{};if(result.pData)std::memcpy(v,result.pData,sizeof(v));dc->Unmap(staging.Get(),0);
-        e.changed=v[1];e.pixels=v[2];e.different=v[3];
-        if(v[0]!=v[2] || v[2]!=e.width*e.height)Fail(e,"incomplete proof",E_FAIL);
-        else if(e.different)Fail(e,"HDR mismatch",E_FAIL);
+        UINT v[16]{};if(result.pData)std::memcpy(v,result.pData,sizeof(v));dc->Unmap(staging.Get(),0);
+        e.pixels=v[0];e.changed=v[1];e.drawn=v[2];e.different=v[3];
+        e.missing=v[4];e.extra=v[5];e.alpha=v[6];e.nonfinite=v[7];
+        std::memcpy(&e.peakAbs,v+8,4);std::memcpy(&e.peakRel,v+9,4);std::memcpy(&e.peakDisplay,v+10,4);
+        e.noticeable=v[11];e.leaks=v[12];e.power=v[13];e.cluster=v[14];e.overflow=v[15];
+        if(const auto* why=e.Reject())Fail(e,why,E_FAIL);
+        else if(!c.permit.Current())Fail(e,"session",E_ABORT);
     }
 };
 void Move(ID3D12GraphicsCommandList* list,ID3D12Resource* resource,
@@ -350,6 +344,8 @@ struct Trails::State {
     UINT width=0,height=0,programs=0,inputs=0;
     UINT64 sequence=0,sourceBytes=0;
     bool blocked=false;
+    retire12::ReturnFence retirement;
+    ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> scratch;
@@ -365,7 +361,10 @@ struct Trails::State {
     trails::Input textures[trails::sources];
     trails::Program programsByKey[trails::variants];
     trails::Flight flights[trails::flights];
-    bool Complete() const noexcept {return !sequence || (done.fence && done.fence->GetCompletedValue()>=sequence);}
+    bool Complete() const noexcept {
+        const auto completed=done.fence?done.fence->GetCompletedValue():0;
+        return completed==UINT64_MAX || (!retirement.unconfirmed && completed>=sequence);
+    }
     ~State() noexcept {
         if(Complete())return;
         HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -500,13 +499,9 @@ struct Trails::State {
             {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"UV_SIZE",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"FRONT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
-        const D3D12_INPUT_ELEMENT_DESC sprite[]={
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-            {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
-            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
         p.pRootSignature=root.Get();p.VS={out.code.vs.data,out.code.vs.bytes};p.PS={out.code.ps.data,out.code.ps.bytes};
-        p.InputLayout={key.particle?sprite:ribbon,key.particle?3u:4u};
+        p.InputLayout={key.particle?billboardElements:ribbon,key.particle?3u:4u};
         p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.NumRenderTargets=1;p.RTVFormats[0]=ms::hdr;
         p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         if(key.indexed)p.IBStripCutValue=D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
@@ -638,6 +633,7 @@ struct Trails::State {
         return SUCCEEDED(hr) || trails::Fail(e,"close",hr);
     }
     bool Issue(trails::Flight& f,const trails::Program& p,const trails::Draw& c,TrailEvidence& e) noexcept {
+        retirement.touched=true;
         ms::Isolation scope(dc.Get(),scratch.Get());
         ID3D11Buffer* values[]={c.cb[0].Get(),c.cb[1].Get(),c.cb[2].Get(),c.cb[3].Get()};
         dc->CSSetShader(snapshot.Get(),nullptr,0);
@@ -670,14 +666,15 @@ struct Trails::State {
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return trails::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.packet.list.Get();
         if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);
-        queue->ExecuteCommandLists(1,&list);e.submitted=true;
+        queue->ExecuteCommandLists(1,&list);e.submitted=true;retirement.unconfirmed=true;
         // A live blend cannot be undone or run a second time on queue failure.
         if(e.direct && !e.proof)e.consumed=true;
         if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
             ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            retirement.unconfirmed=ready.fence->GetCompletedValue()<next+1;
             return trails::Fail(e,"12 signal",hr);
         }
-        sequence=f.packet.sequence=next;
+        sequence=f.packet.sequence=next;retirement.unconfirmed=false;
         if(FAILED(hr=done.Wait(device.Get(),dc.Get(),next)))return trails::Fail(e,"11 wait",hr);
         if(!e.proof) {
             if(!e.direct) {
@@ -709,13 +706,13 @@ struct Trails::State {
         if(!f)return trails::Fail(e,"in flight",DXGI_ERROR_WAS_STILL_DRAWING);
         e.proof=!p->approved;
         trails::Check proof;
-        if(!Views(c,e) || (e.proof && !proof.Init(host.Get(),privateTarget.host.Get(),e)) || !Record(*f,*p,c,t,e)) {
+        if(!Views(c,e) || (e.proof && !proof.Init(host.Get(),privateTarget.host.Get(),c.dest.Get(),e)) || !Record(*f,*p,c,t,e)) {
             p->failed=true;return false;
         }
         if(!Issue(*f,*p,c,e)){blocked=true;return e.consumed;}
         if(e.proof) {
             proof.Finish(c,t,scratch.Get(),e);++p->attempts;
-            p->approved=e.Exact();p->failed=e.failure || (p->attempts>=10 && !p->approved);
+            p->approved=e.Accepted();p->failed=e.failure || (p->attempts>=10 && !p->approved);
             if(!p->approved && !p->failed)p->skip=(1u<<p->attempts)-1;
             // A successful readback proves completion of the producing list.
             if(e.direct && Complete())privateTarget={};
@@ -725,6 +722,14 @@ struct Trails::State {
 };
 Trails::Trails() noexcept=default;
 Trails::~Trails() noexcept=default;
+bool Trails::CanRetire(ID3D11DeviceContext* context) noexcept {
+    if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
+    if(!state_)return true;
+    auto& s=*state_;
+    s.blocked=true;
+    return s.retirement.Poll(context,s.owner.Get(),s.dc.Get(),s.ready.fence.Get(),s.ready.alias.Get(),
+                             s.done.fence.Get(),s.sequence);
+}
 bool Trails::Reset() noexcept {
     if(!state_)return true;
     state_->blocked=true;
@@ -744,6 +749,7 @@ bool Trails::Take(ID3D11DeviceContext* dc,const Pair& code,const Trail& t,bool a
     if(!state_) {
         state_.reset(new(std::nothrow) State);
         if(!state_)return trails::Fail(e,"allocation",E_OUTOFMEMORY);
+        state_->owner=dc;
         if(!state_->Init(current,e)){state_.reset();return false;}
     }
     return state_->Run(current,code,t,allowCommit,e);

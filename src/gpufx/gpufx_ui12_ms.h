@@ -39,6 +39,9 @@ public:
     ~SampleCompositor() noexcept;
     SampleCompositor(const SampleCompositor&)=delete;
     SampleCompositor& operator=(const SampleCompositor&)=delete;
+    bool CanRetire(ID3D11DeviceContext*) const noexcept;
+    // Permanent retirement only. Poll the host's final use after the DX12 fence.
+    bool TryRetire(ID3D11DeviceContext*) noexcept;
     bool Reset() noexcept;
     // The owner verifies both shader byte strings and the layout producer.
     // A false return leaves the complete, opaque stock Draw with the caller.

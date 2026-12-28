@@ -62,17 +62,13 @@ struct Run {
         }
         if(stopped){Report();retiring=!renderer.Reset();}
     }
-    void Reset() noexcept {
-        const auto now=epoch.load(std::memory_order_acquire);
-        if(now!=generation) {
-            Flush();
-            if(attempted)Report();
-            generation=now;retiring=!renderer.Reset();stopped=false;context=nullptr;
-            attempted=captured=published=stock=proofs=accepted=groups=native=refused=0;
-        } else if(retiring)retiring=!renderer.Reset();
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {
+        if(layer || context || renderer.Pending() || !renderer.TryRetire(dc))return false;
+        if(attempted)Report();
+        return true;
     }
     void Begin(const Byte* owner) noexcept {
-        Reset();
+        if(retiring)retiring=!renderer.Reset();
         if(layer++){Flush();return;}
         if(!owner || stopped || retiring || !Current(generation))return;
         if(Readable(owner,16))context=At<ID3D11DeviceContext*>(owner,8);
@@ -80,14 +76,12 @@ struct Run {
     void End() noexcept {
         if(layer && !--layer) {
             Flush();context=nullptr;
-            if(!Current(generation))Reset();
         }
     }
     bool Take(ID3D11DeviceContext* dc,UINT count,UINT first) noexcept {
         if(layer!=1 || !context || dc!=context || stopped || retiring ||
            count!=4 || first || !Current(generation)) {
             if(renderer.Pending())Flush();
-            if(!layer && epoch.load(std::memory_order_acquire)!=generation)Reset();
             return false;
         }
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
@@ -110,6 +104,6 @@ struct Run {
         return false;
     }
 };
-thread_local Run state;
-void Flush() noexcept {if(active)state.Flush();}
+thread_local retire12::ThreadOwner<Run> state;
+void Flush() noexcept {if(active && state)state->Flush();}
 } // namespace hudgame

@@ -444,7 +444,18 @@ struct Scene {
             CHECK(!e.cached && renderer.Changes()==1 && renderer.Keys()==k+1);
             CHECK(renderer.History(k+1)->first==std::size(order)+k+2);
         }
-        CHECK(renderer.Reset() && renderer.Keys()==0 && renderer.Changes()==0 && !renderer.History(1));
+        ComPtr<ID3D11DeviceContext> deferred;
+        CALL(dev->CreateDeferredContext(0,&deferred));
+        CHECK(!renderer.CanRetire(deferred.Get()) && !renderer.CanRetire(nullptr));
+        CHECK(!renderer.TryRetire(deferred.Get()));
+        if(!renderer.TryRetire(dc.Get())) {
+            actual.Read(dc.Get());
+            D3D11_MAPPED_SUBRESOURCE drain{};
+            CALL(dc->Map(actual.readRgb.Get(),0,D3D11_MAP_READ,0,&drain));dc->Unmap(actual.readRgb.Get(),0);
+            CHECK(renderer.TryRetire(dc.Get()));
+        }
+        CHECK(renderer.CanRetire(dc.Get()) && renderer.Reset() && renderer.Keys()==0 &&
+              renderer.Changes()==0 && !renderer.History(1));
         return true;
     }
     bool Refusals() {

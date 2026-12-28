@@ -294,7 +294,15 @@ struct Fixture {
         dc->Draw(4,0);
         std::vector<UINT> recovered,original;
         CHECK(Read(recovered) && Begin(5));dc->Draw(4,0);
-        CHECK(Read(original) && recovered==original && renderer.Reset());
+        CHECK(Read(original) && recovered==original);
+        ComPtr<ID3D11DeviceContext> deferred;
+        HR(device->CreateDeferredContext(0,&deferred));
+        CHECK(!renderer.CanRetire(deferred.Get()) && !renderer.CanRetire(nullptr));
+        CHECK(!renderer.TryRetire(deferred.Get()));
+        if(!renderer.TryRetire(dc.Get())) {
+            CHECK(Read(original) && renderer.TryRetire(dc.Get()));
+        }
+        CHECK(renderer.CanRetire(dc.Get()) && renderer.Reset());
         std::printf("published=%u compared=%llu and resolved=%llu all exact\n",published,compared,compared/8);
         return true;
     }

@@ -86,6 +86,9 @@ public:
     bool TakeIndexed(ID3D11DeviceContext* dc,const Pair& code,const IndexedQuad& quad,
                      bool allowCommit,Evidence& out) noexcept;
     // False only while an already issued command still needs its private resources.
+    bool CanRetire(ID3D11DeviceContext*) const noexcept;
+    // Permanent retirement only. Poll the host's final use after the DX12 fence.
+    bool TryRetire(ID3D11DeviceContext*) noexcept;
     bool Reset() noexcept;
 };
 }
