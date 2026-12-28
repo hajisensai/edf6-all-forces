@@ -101,6 +101,34 @@ def stage_dem(source: Path, mods: Path, files: list[str], settings: list[str]) -
     return info
 
 
+def actor_heights(text: str) -> dict:
+    """Check standalone range spawns against their actual collision surface.
+
+    A successful player ray can coincide with vehicles stranded underground.
+    The initial test range contains a player and script-created single actors.
+    Later reinforcements do not count towards this initial census.
+    """
+    problems = []
+    start = re.search(r'STREAMWORLD start:[^\n]* units=(\d+) sunk=(\d+) lowest=(-?[\d.]+) put=(\d+)',text)
+    if not start:
+        return dict(problems=['missing original geographic actor census'])
+    units,sunk,low = int(start[1]),int(start[2]),float(start[3])
+    if units < 2 or not int(start[4]) or sunk or not math.isfinite(low) or low < -50.:
+        problems.append('geographic mission started with missing or buried actors')
+    receipts = re.findall(r'SWSEAT placed=(\d+) kind=([123]) live=([01]) cleared=[01] x=[-\d.]+ z=[-\d.]+ '
+                          r'offset=([-\d.]+) ground=([-\d.]+) world_y=([-\d.]+)',text[:start.start()])
+    if len(receipts) < units-1 or 'SWSEAT refused' in text:
+        problems.append('not all initial geographic creations have verified poses')
+    worst = 0.
+    for index,(n,kind,live,offset,ground,y) in enumerate(receipts,1):
+        gap = abs(float(y)-float(ground)-float(offset))
+        if int(n)!=index or not math.isfinite(gap) or gap > .002:
+            problems.append('invalid actor pose sequence or authored height offset')
+            break
+        worst = max(worst,gap)
+    return dict(problems=problems,units=units,sunk=sunk,lowest=low,placed=len(receipts),max_offset_error=worst)
+
+
 def observe_dem(text: str, observed: dict, archive: dict) -> None:
     """Compare with the staged bytes at the actual float32 configuration coordinate."""
     rows = re.findall(r'STREAMWORLD EDWG ([^\r\n]+)', text)
@@ -125,7 +153,9 @@ def observe_dem(text: str, observed: dict, archive: dict) -> None:
     grounded = [p for p in floors if abs(p[1]-p[0]) <= .035 and abs(p[1]-p[2]) <= .15]
     if not grounded:
         observed['problems'].append('no verified native ground contact at the geographic spawn')
-    observed['worlddem'] = dict(samples=samples,ground_hits=len(grounded),landing=grounded[-1] if grounded else None,
+    actors = actor_heights(text)
+    observed['problems'].extend(actors['problems'])
+    observed['worlddem'] = dict(samples=samples,actors=actors,ground_hits=len(grounded),landing=grounded[-1] if grounded else None,
                                 dry_map='WATER no water here: 0 water area(s) on the map' in text)
 
 
@@ -282,6 +312,11 @@ def report(out: Path) -> int:
             result['earth_excursion'] = streamworld_earth_trip.analyze_trip(
                 file.read_text(encoding='utf-8', errors='replace'), result.get('earth_damage',False))
             previous = previous + result['earth_excursion']['problems']
+        if result.get('journey'):
+            from streamworld_journey_analyze import analyze as review_journey
+            result['journey'] = review_journey(file.read_text(encoding='utf-8',errors='replace'),result['distance'],
+                                               result['journey_angle'])
+            previous = previous + result['journey']['problems']
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
@@ -369,6 +404,9 @@ def main() -> int:
     ap.add_argument('--floor-projectiles', action='store_true', help='fire one native round per empty target site, then revisit the two craters after unloading')
     ap.add_argument('--pressure-floor', action='store_true', help='full-pool test using 160 synthetic contact tiles with real native collision')
     ap.add_argument('--reserve-floor', action='store_true', help='isolated native terrain-body creation, edit, rebase and removal check')
+    ap.add_argument('--journey', type=int, choices=(1000000,2000000,5000000),
+                    help='single-traveller geographic return trip in metres on the original range:11')
+    ap.add_argument('--journey-angle', type=int, default=0, help='heading for the solo geographic trip, in degrees')
     ap.add_argument('--battle-crossing', action='store_true', help='crossing with continuous native rear-actor checks')
     ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
                     default=180000, help='outbound route length in metres, limited to 516 km on each axis')
@@ -428,6 +466,17 @@ def main() -> int:
         ap.error('use one output directory and --installed or --crew PATH')
     if floor_checks and (len(rows) != 1 or not PLACE.fullmatch(rows[0])):
         ap.error('floor probes need one geographic fixture, e.g. --rows place:shinjuku')
+    if not 0 <= args.journey_angle < 360 or (args.journey_angle and not args.journey):
+        ap.error('--journey-angle needs a solo trip and an integer from 0 to 359')
+    if args.journey:
+        if (rows != ['range:11'] or not args.crew or args.crossing or args.battle_crossing or floor_checks
+                or args.excursion or args.earth_excursion or args.earth_damage or args.worlddem):
+            ap.error('--journey needs --crew and an unmodified solo --rows range:11 with no other route')
+        values = {k.lower().strip():v.strip() for a in args.ini for k,_,v in (a.partition('='),)}
+        if values.get('earthrange') != '1' or not {'earthlatitude','earthlongitude'} <= values.keys():
+            ap.error('--journey requires EarthRange=1 and explicit EarthLatitude and EarthLongitude')
+        args.timeout = max(args.timeout,2*args.journey//8000+200)
+        args.crossing = True
     if args.battle_distance != 180000 and not args.battle_crossing:
         ap.error('--battle-distance needs --battle-crossing or --battle-engagement')
     if args.battle_hit and not args.battle_crossing:
@@ -568,6 +617,11 @@ def main() -> int:
                             result['pressure_floor'] = args.pressure_floor
                             result['floor_projectiles'] = args.floor_projectiles
                             result['floor_seam'] = args.floor_seam
+                            if args.journey:
+                                if target['map'] != sw.RANGE_MAP or b'STREAMWORLD Earth range lat=' not in read():
+                                    raise RuntimeError('the requested geographic journey did not load')
+                                distance = args.journey
+                                result['journey_angle'] = args.journey_angle
                             result['distance'] = distance
                             result['battle_angle'] = args.battle_angle
                             result['battle_return'] = args.battle_return
@@ -596,6 +650,9 @@ def main() -> int:
                             speed = 800 if args.battle_crossing or floor_checks else 600
                             if args.battle_engagement:
                                 speed = math.floor(8000 / axial) if distance > 516000 else 8000 if distance >= 320000 else 4000
+                            if args.journey:
+                                speed = 8000
+                                mode = f' terrain=1 journey=1 return=1 angle={args.journey_angle}'
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -605,6 +662,13 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
+                                    if args.journey:
+                                        from streamworld_journey_analyze import analyze as review_journey
+                                        trip = result['journey'] = review_journey(text,distance,args.journey_angle)
+                                        if trip['problems']:
+                                            raise RuntimeError(f"incomplete geographic trip {trip['problems']}")
+                                        print('validated solo journey',trip['total_metres'],trip['shifts'],flush=True)
+                                        break
                                     result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam, args.battle_angle, args.battle_return, args.battle_round_sync)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")

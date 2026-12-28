@@ -332,6 +332,21 @@ class GeographicHandover(unittest.TestCase):
                 self.assertTrue(analyze_trip(self.sequence().replace(old,new))["problems"])
 
 
+class GeographicStart(unittest.TestCase):
+    def test_vehicle_pose_census_is_distinct_from_player_landing(self):
+        a = "SWSEAT placed=1 kind=1 live=0 cleared=0 x=-411 z=-52 offset=1.00000 ground=168.79330 world_y=169.79330"
+        b = "SWSEAT placed=2 kind=2 live=1 cleared=0 x=-251 z=225 offset=3.00000 ground=-42.6536 world_y=-39.65361"
+        c = "STREAMWORLD start: x=-251.7 z=224.8 y=-42.653 surf=-42.650 units=3 sunk=0 lowest=-0.1 put=1"
+        text = "\n".join((a,b,c))
+        checked = tour.actor_heights(text)
+        self.assertEqual(checked['problems'],[])
+        self.assertEqual(checked['placed'],2)
+        for trial in (c, a+"\n"+c+"\n"+b, text.replace('sunk=0','sunk=1'),
+                      text.replace('lowest=-0.1','lowest=-251.4'),text.replace("placed=2","placed=1"),
+                      text.replace("-39.65361","-38.65361"),text+"\nSWSEAT refused",text.replace("put=1","put=0")):
+            self.assertTrue(tour.actor_heights(trial)['problems'])
+
+
 class WorldCoverMount(unittest.TestCase):
     def test_restores_absent_and_existing_destinations(self):
         import tempfile

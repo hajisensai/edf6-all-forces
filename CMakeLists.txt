@@ -1684,7 +1684,7 @@ set_tests_properties(worldmap_pack PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8
 # Streaming-world hi-res data (docs/notes/streamworld-data.md): local grid maths, the EDWH file, the 32 m -> 4 m integer upsampling, the COG reader.
 add_test(NAME worldmap_hires COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_hires.py")
 set_tests_properties(worldmap_hires PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch)
+foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey)
     add_test(NAME ${earth_test} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_${earth_test}.py")
     set_tests_properties(${earth_test} PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 endforeach()
@@ -2062,6 +2062,8 @@ target_include_directories(streamworld_site_check PRIVATE src)
 target_compile_options(streamworld_site_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(streamworld_site_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_site_check)
+add_test(NAME earth_local_osm COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_earth_local_osm.py" "$<TARGET_FILE:streamworld_surface_check>")
+set_tests_properties(earth_local_osm PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME streamworld_site COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_streamworld_site.py" "$<TARGET_FILE:streamworld_site_check>")
 # What covers the streamed ground (src/streamworld_surface.h): classes and tints, water, roads, craters, the far ground, on made-up
 # packs (tests/test_streamworld_surface.py, tools/streamworld_surface_check.cpp).
