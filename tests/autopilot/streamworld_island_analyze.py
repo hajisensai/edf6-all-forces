@@ -43,7 +43,7 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
-def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False) -> dict:
+def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -51,6 +51,7 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
     gaps=contact_crossings=0
     emitters={}
     hits=through=actors=0
+    multi=away=ties=groups=group_hits=candidates=0
     begin=summary=None
     started=ended=False
     for line in text.splitlines():
@@ -104,6 +105,19 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
             if not begin or summary is not None or not _real_hit(f,origins):
                 issues.append('invalid reference, lifetime or nearest hit')
                 continue
+            if begin.get('partition'):
+                keys='domains domain_hits ties routed exact'.split()
+                if (not all(isinstance(f.get(k),int) for k in keys) or not isinstance(f.get('destination'),tuple)
+                        or not 0<f['domain_hits']<=f['domains']<=f['allowed']
+                        or not 0<=f['ties']<f['domain_hits'] or f['routed']!=f['selected'] or f['exact']!=1):
+                    issues.append('wrong routed candidate, fraction or contact')
+                    continue
+                multi+=f['domains']>1
+                away+=f['source']!=f['destination']
+                groups+=f['domains']
+                group_hits+=f['domain_hits']
+                candidates+=f['allowed']
+                ties+=f['ties']
             serial=f['serial']
             stamp=(serial,f['step'])
             if stamp in stamps:
@@ -143,6 +157,21 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
                 or contact_crossings!=s['crossed_contacts']
                 or any(serial>s.get('born',0) for serial,_ in contacts)):
             issues.append('missing pre-reset observations or inconsistent contact counts')
+    if begin and begin.get('partition'):
+        fields=('routed groups candidates group_hits multi multi_hits foreign away ties route_errors '
+                'rays matched').split()
+        if (begin['partition']!=1 or begin.get('witness')!=1 or begin.get('targeted')!=1
+                or not all(isinstance(s.get(k),int) and s[k]>=0 for k in fields)
+                or s['route_errors'] or not s['routed']==s['rays']<=s['groups']<=s['candidates']
+                or not s['matched']<=s['group_hits']<=s['groups']
+                or not min(16,s['multi_hits'])<=multi<=s['multi_hits']<=s['multi']<=s['rays']
+                or s['multi_hits']>s['matched'] or s['groups']<s['rays']+s['multi']
+                or groups>s['groups'] or group_hits>s['group_hits'] or candidates>s['candidates']
+                or not away<=s['away']<=s['foreign']<=s['group_hits']
+                or s['away']>s['matched'] or not ties<=s['ties']<=s['group_hits']-s['matched']):
+            issues.append('incomplete candidate grouping or different routed contacts')
+    if require_partition and (not begin or begin.get('partition')!=1 or not multi):
+        issues.append('no checked contact with candidates from multiple domains')
     if require_contact and not contacts:
         issues.append('no confirmed retained target in hit recorder')
     if require_crossing and not through:
@@ -151,7 +180,7 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('no observed hit on a retained actor')
     return dict(problems=issues,verified=not issues,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
-                missing_records=gaps,begin=begin,totals=summary)
+                missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
 
 
 if __name__=='__main__':
@@ -160,9 +189,11 @@ if __name__=='__main__':
     parser.add_argument('--require-crossing',action='store_true')
     parser.add_argument('--require-actor',action='store_true')
     parser.add_argument('--require-contact',action='store_true')
+    parser.add_argument('--require-partition',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
-                   require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact)
+                   require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
+                   require_partition=args.require_partition)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

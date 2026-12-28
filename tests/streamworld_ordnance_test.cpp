@@ -3,6 +3,7 @@
 // are used. No calls into the game and no dummy physics conversion.
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
+#include "streamworld_island_route.h"
 #include "fuze.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_round_walk.h"
@@ -725,7 +726,65 @@ void TerrainSweep() {
     }
     std::printf("sweep      %u/2500 first impacts matched dense reference\n",matched);
 }
+void RouteChecks() {
+    namespace route=sw::route;
+    using Id=route::Id;
+    route::Scratch scratch;
+    constexpr sw::BlockKey base{-1,0};
+    constexpr Id first=0xb0000001u;
+    const auto domain=[](Id id,sw::BlockKey& target) {
+        if(id<first || id>first+63)return false;
+        target={-1+int((id-first)%4)*1000,0};
+        return true;
+    };
+    const Id initial[]={first+1,first,first+2,first+1};
+    unsigned calls=0;
+    const auto tie=[&](sw::BlockKey key,const Id* ids,unsigned n,route::Hit& hit) {
+        if(++calls==1)Check(key==base,"resolve the launcher first");
+        Check((key.x==999 && n==2 && ids[0]==ids[1]) || (key.x!=999 && n==1),"duplicate bodies retained");
+        hit={ids[0],0.5f};
+        return true;
+    };
+    const auto tied=route::Closest(initial,4,base,scratch,domain,tie);
+    Check(tied.complete && tied.domains==3 && tied.contacts==3 && tied.foreign==2 &&
+          tied.closest.id==initial[0] && tied.ties==2 && tied.seen==4 && tied.destination.x==999,
+          "earliest native ID on cross-domain exact fraction ties");
+    const Id stale[]={first,first+0x1000000u};
+    Check(!route::Closest(stale,2,base,scratch,domain,tie).complete && calls==3,
+          "resolve every complete generation before a cast");
+    Check(!route::Closest(initial,4,base,scratch,domain,[](sw::BlockKey,const Id*,unsigned,route::Hit&){
+        return false;
+    }).complete,"failed query is incomplete");
+    for(const auto invalid:std::array<route::Hit,4>{{{first+48,.15f},{first,-.01f},{first,1.001f},{first,NAN}}})
+        Check(!route::Closest(initial,4,base,scratch,domain,[&](sw::BlockKey,const Id*,unsigned,route::Hit& hit){
+            hit=invalid;return true;
+        }).complete,"foreign shape, invalid or non-finite fraction");
+    // Compare to an unsplit first-hit scan. Deliberately include
+    // unsorted duplicates, hits on cell edges, misses and exact ties.
+    Id seed=77231;
+    const auto random=[&](){seed=1664525u*seed+1013904223u;return seed;};
+    for(unsigned pass=0;pass<1000;++pass) {
+        std::array<Id,128> offered{};
+        const unsigned n=1+(random()>>20)%128;
+        for(unsigned i=0;i<n;++i)offered[i]=first+(random()>>20)%64;
+        std::array<float,64> fractions{};
+        for(auto& x:fractions)x=(pass%19==0 ? 2.f : float((random()>>20)%24)/16.f);
+        const auto pick=[&](sw::BlockKey,const Id* ids,unsigned count,route::Hit& hit) {
+            for(unsigned i=0;i<count;++i) {
+                const float t=fractions[ids[i]-first];
+                if(t<=1.f && t<hit.fraction)hit={ids[i],t};
+            }
+            return true;
+        };
+        route::Hit truth;
+        pick(base,offered.data(),n,truth);
+        const auto split=route::Closest(offered.data(),n,base,scratch,domain,pick);
+        Check(split.complete && split.seen==n && split.closest.id==truth.id && split.closest.fraction==truth.fraction,
+              "first impact agrees with native list order");
+    }
+}
 void Run() {
+    RouteChecks();
     edits->SetBase(std::make_shared<Terrain>());
     Salvo();DeferredSweeps();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }

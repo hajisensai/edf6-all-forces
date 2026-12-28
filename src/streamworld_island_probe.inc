@@ -34,6 +34,7 @@ struct Count {
     unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
     unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
+    unsigned routed=0,groups=0,candidates=0,groupHits=0,multi=0,foreign=0,chosenAway=0,ties=0,routeErrors=0,multiHit=0;
 };
 Count total;
 std::vector<Flight> batch;
@@ -270,7 +271,7 @@ void __fastcall Receive(Sink* self,const unsigned char* hit) noexcept {
     if(std::find(self->ids,self->ids+self->count,id)==self->ids+self->count){++self->excluded;return;}
     reinterpret_cast<Add>(image+kAdd)(self->result,hit);
 }
-bool Replay(const Input& input,Sink& sink,Id& all) noexcept {
+bool Replay(const Input& input,Sink& sink,Id* all) noexcept {
     __try {
         const auto* sys=At<const unsigned char*>(image,kHavokGlobal);
         if(!sys || !Readable(sys,0x70) || At<const void*>(sys,kHolder)!=sink.world)return false;
@@ -286,9 +287,76 @@ bool Replay(const Input& input,Sink& sink,Id& all) noexcept {
         reinterpret_cast<Targeted>(image+0x11A7480)(sys+0x10,&sink,&input,sink.ids,static_cast<int>(sink.count));
         Put<const void*>(sink.result,0,nullptr);
         float contact[3];
-        LayerRay(input.from,input.to,input.filter,contact,&all);
+        if(all)LayerRay(input.from,input.to,input.filter,contact,all);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+// An owner identifies the island of all its articulated subparts. The
+// ordinary and spare height fields belong to their published tile, even
+// when their geometric surface happens to touch another tile. Other
+// unowned collision shapes remain candidates in their native pose.
+bool Destination(const unsigned char* world,Id id,Key& key) noexcept {
+    const auto* body=Exact(world,id);
+    if(!body)return false;
+    const auto* shape=At<const unsigned char*>(body,kBodyShape);
+    const auto* owner=RearBodyOwner(id);
+    const auto actor=probe.rear.find(owner);
+    if(owner && actor!=probe.rear.end()) {
+        if(!objref::ExistsHeld(actor->second.object) || !actor->second.object.Is(owner) ||
+           !Readable(owner,kPosition+12))return false;
+        const auto* p=actor->second.object.Obj();
+        const double x=origin.x+At<float>(p,kPosition),z=origin.z+At<float>(p,kPosition+8);
+        if(!(std::abs(x)<1.e9 && std::abs(z)<1.e9))return false;
+        key=sw::BlockOf(x,z);
+        return true;
+    }
+    if(At<Id>(body,kBodyFlags)&1u) {
+        for(const auto& b:blocks)if(b.resolved && b.bodyId==id) {
+            if(!b.live || b.shape!=shape)return false;
+            key=b.at;
+            return true;
+        }
+        for(const auto& pair:reservefloor::residents)if(pair.second.tile.binding.id==id) {
+            if(!pair.second.active || pair.second.tile.binding.shape!=shape ||
+               pair.second.tile.binding.world!=world)return false;
+            key=pair.first;
+            return true;
+        }
+    }
+    // 0xE8484B combines high and residual. Do not round a body to
+    // the wrong side of a cell boundary after an origin change.
+    const double x=origin.x+At<float>(body,0x30)+At<float>(body,0x40);
+    const double z=origin.z+At<float>(body,0x38)+At<float>(body,0x48);
+    if(!(std::abs(x)<1.e9 && std::abs(z)<1.e9))return false;
+    key=sw::BlockOf(x,z);
+    return true;
+}
+sw::route::Scratch scratch;
+sw::route::Result Partition(const Input& input,const Sink& batchHit) noexcept {
+    const auto resolve=[&](Id id,Key& key){return Destination(batchHit.world,id,key);};
+    const auto trace=[&](Key,const Id* ids,unsigned count,sw::route::Hit& hit) {
+        alignas(16) Sink local{};
+        local.world=batchHit.world;local.ray=batchHit.ray;local.ids=ids;local.count=count;
+        if(!Replay(input,local,nullptr)){fault=true;++total.faults;return false;}
+        if(local.invalid || local.excluded || World()!=local.world || originEpoch!=local.ray->epoch)return false;
+        if(At<int>(local.result,0xC)) {
+            hit.id=At<Id>(local.result,0x78);
+            hit.fraction=At<float>(local.result,0x50);
+            for(unsigned i=0;i<3;++i)hit.at[i]=At<float>(local.result,0x30+4*i);
+        }
+        return true;
+    };
+    try {
+        return sw::route::Closest(batchHit.ids,batchHit.count,batchHit.ray->source,scratch,resolve,trace);
+    } catch(...){return {};}
+}
+bool Equivalent(const Sink& batchHit,const sw::route::Result& split,Id chosen) noexcept {
+    if(!split.complete || !split.domains || split.seen!=batchHit.count || split.closest.id!=chosen)return false;
+    if(chosen==sw::kNoBodyId)return true;
+    if(split.closest.fraction!=At<float>(batchHit.result,0x50))return false;
+    for(unsigned i=0;i<3;++i)if(split.closest.at[i]!=At<float>(batchHit.result,0x30+4*i))return false;
+    return true;
 }
 
 void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
@@ -322,10 +390,22 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     alignas(16) Sink sink{};
     sink.world=world;sink.ray=&s;sink.ids=ids;sink.count=n;
     Id all=sw::kNoBodyId;
-    if(!Replay(input,sink,all)){fault=true;++total.faults;return;}
+    if(!Replay(input,sink,&all)){fault=true;++total.faults;return;}
     if(sink.invalid || world!=World() || originEpoch!=s.epoch){++total.lost;return;}
     ++total.rays;
     const Id chosen=At<int>(sink.result,0xC) ? At<Id>(sink.result,0x78) : sw::kNoBodyId;
+    const auto split=Partition(input,sink);
+    const bool routed=Equivalent(sink,split,chosen);
+    if(!routed) {
+        if(++total.routeErrors<=12)
+            Log("SWISLAND conflict epoch=%u serial=%u step=%u allowed=%u seen=%u domains=%u selected=%u routed=%u",
+                s.epoch,s.serial,step,n,split.seen,split.domains,chosen,split.closest.id);
+    } else {
+        ++total.routed;
+        total.groups+=split.domains;total.candidates+=split.seen;total.groupHits+=split.contacts;
+        total.multi+=split.domains>1;total.foreign+=split.foreign;total.ties+=split.ties;
+        total.chosenAway+=split.closest.Present() && split.destination!=s.source;
+    }
     if(!reference && chosen==sw::kNoBodyId){total.unobservedEmpty+=!s.captured;return;}
     total.original+=reference;
     if(!reference || chosen==sw::kNoBodyId) {
@@ -350,11 +430,14 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     total.actors+=same && actor;total.fixed+=same && fixed;total.occluded+=occluded;
     const auto at=sw::BlockOf(s.from[0],s.from[2]);
     total.otherCell+=at!=s.source;total.otherEpoch+=s.epoch!=s.fired;
-    if(total.lines++<96 || (s.epoch!=s.fired && total.otherEpoch<=16))
+    total.multiHit+=split.domains>1;
+    if(total.lines++<96 || (s.epoch!=s.fired && total.otherEpoch<=16) || (split.domains>1 && total.multiHit<=16))
         Log("SWISLAND ray epoch=%u fired=%u serial=%u step=%u age=%d team=%d source=(%d,%d) cell=(%d,%d) filter=%u offered=%zu allowed=%u "
-            "all=%u original=%u selected=%u visited=%u excluded=%u actor=%d fixed=%d same=%d error_mm=%.4f",
+            "all=%u original=%u selected=%u visited=%u excluded=%u actor=%d fixed=%d same=%d error_mm=%.4f "
+            "domains=%u domain_hits=%u ties=%u destination=(%d,%d) routed=%u exact=%d",
             s.epoch,s.fired,s.serial,step,s.age,s.team,s.source.x,s.source.z,at.x,at.z,s.filter,s.offered.size(),n,
-            all,raw,chosen,sink.visited,sink.excluded,actor ? 1 : 0,fixed ? 1 : 0,same ? 1 : 0,error*1000.);
+            all,raw,chosen,sink.visited,sink.excluded,actor ? 1 : 0,fixed ? 1 : 0,same ? 1 : 0,error*1000.,
+            split.domains,split.contacts,split.ties,split.destination.x,split.destination.z,split.closest.id,routed ? 1 : 0);
 }
 
 void Complete(unsigned step) noexcept {
@@ -387,14 +470,17 @@ void Stop() noexcept {
     observer.store(nullptr,std::memory_order_release);
     launched.clear();
     std::vector<Flight>{}.swap(batch);
+    scratch={};
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
         "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
-        "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u",
+        "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u "
+        "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
         total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
-        total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak);
+        total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak,
+        total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors);
     used=0;thread=0;
 }
 void Update() noexcept {
@@ -406,6 +492,6 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     total={};thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1",originEpoch,thread);
 }
 } // namespace islandprobe

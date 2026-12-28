@@ -51,6 +51,25 @@ class Islands(unittest.TestCase):
             self.assertFalse(analyze(evidence.replace(old,new),require_contact=True)['verified'])
         self.assertFalse(analyze(evidence+'\nSWISLAND gap serial=2')['verified'])
 
+    def test_partition(self):
+        event=DETAIL+' domains=2 domain_hits=2 ties=1 destination=(999,0) routed=2902458370 exact=1'
+        p=CASE.replace('thread=22','thread=22 targeted=1 witness=1 partition=1').replace(DETAIL,event)
+        p+=' before_shape=1 before_reset=0 contacts=0 crossed_contacts=0 missing=0 unobserved_empty=0 peak=2'
+        p+=' routed=1 groups=2 candidates=2 group_hits=2 multi=1 multi_hits=1 foreign=1 away=1 ties=1 route_errors=0'
+        result=analyze(p,require_partition=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['multi_domain_hits'],1)
+        self.assertEqual(result['foreign_hits'],1)
+        self.assertFalse(analyze(CASE,require_partition=True)['verified'])
+        for old,new in (('destination=(999,0)',''),('domain_hits=2','domain_hits=3'),
+                        ('route_errors=0','route_errors=1'),('multi_hits=1','multi_hits=0'),
+                        ('routed=2902458370','routed=2885681153'),('exact=1','exact=0'),
+                        ('groups=2','groups=1'),('routed=1','routed=0'),('candidates=2','candidates=1'),
+                        ('ties=1','ties=2'),('foreign=1','foreign=0'),('away=1','away=0'),
+                        ('targeted=1','targeted=0'),('partition=1','partition=0')):
+            with self.subTest(name=old):
+                self.assertFalse(analyze(p.replace(old,new),require_partition=True)['verified'])
+
     def test_coverage(self):
         same=CASE.replace('fired=33','fired=34').replace('other_epoch=1','other_epoch=0')
         self.assertTrue(analyze(same)['verified'])
