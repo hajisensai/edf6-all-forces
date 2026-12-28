@@ -4,6 +4,11 @@
 #include "gpufx_lighting12.h"
 #include "../render_coverage.h"
 #include <dxgi1_4.h>
+#include <d3dcompiler.h>
+#include <d3d11shader.h>
+#include <sstream>
+#include <string>
+#include <vector>
 #include <algorithm>
 #include <atomic>
 #include <iterator>
@@ -75,6 +80,8 @@ bool Fail(Stats& s,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
     s.failure=reason;s.hr=hr;return false;
 }
 #define LIGHT_HR(call,why) do {const HRESULT _hr=(call);if(FAILED(_hr))return Fail(s,why,_hr);} while(0)
+
+#include "gpufx_lighting12_material.inc"
 
 UInt64 Token(ID3D11DeviceChild* item) noexcept {
     static constexpr GUID tag={0xf70159d2,0xe6e7,0x4a4f,{0xb1,0xa6,0x2f,0x06,0xd6,0xb3,0x8e,0x44}};
@@ -568,7 +575,7 @@ struct Renderer::Impl {
     Approval approvals[32]{};
     UINT w=0,h=0;
     UInt64 serial=0,produced=0;
-    bool software=false,closed=false;
+    bool software=false,closed=false,orderMaterial=false;
     ~Impl() noexcept {
         // The tiled-resource pool must outlive all commands on its
         // producer, even if the consumer was never submitted.
@@ -653,6 +660,9 @@ struct Renderer::Impl {
         DXGI_ADAPTER_DESC1 shape{};
         LIGHT_HR(adapter->GetDesc1(&shape),"adapter type");
         software=(shape.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
+        // Only the observed hardware profile needs this expression order.
+        // No fallback retry with a second shader after a failed comparison.
+        orderMaterial=!software && shape.VendorId==0x10DE && shape.DeviceId==0x2B85;
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=(graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
@@ -770,6 +780,11 @@ struct Renderer::Impl {
         auto& shader=pipelines[unsigned(c.kind)];
         if(!shader) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};pd.pRootSignature=root.Get();pd.CS={c.program,programs[unsigned(c.kind)].size};
+            ComPtr<ID3DBlob> rebuilt;
+            if(orderMaterial && c.kind==Program::shadow) {
+                if(!material::Compile(pd.CS,rebuilt,s))return false;
+                pd.CS={rebuilt->GetBufferPointer(),rebuilt->GetBufferSize()};
+            }
             LIGHT_HR(device->CreateComputePipelineState(&pd,IID_PPV_ARGS(&shader)),"native lighting pipeline");
         }
         D3D12_DESCRIPTOR_HEAP_DESC d{};
@@ -1248,6 +1263,7 @@ bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) 
         }
         state_=std::move(next);
     }
+    s.materialOrder=state_->orderMaterial && command.kind==Program::shadow;
     return state_->Execute(bound,command,s);
 }
 #undef LIGHT_HR

@@ -83,7 +83,7 @@ struct Stats {
     unsigned packedBytes=0,tiles=0,cube=0,ambient=0,shadows=0;
     int slot=-1;
     unsigned format=0,type=0,stride=0;
-    bool issued=false,original=false,approved=false,committed=false,reused=false;
+    bool issued=false,original=false,approved=false,committed=false,reused=false,materialOrder=false;
     UInt64 compared=0,changed=0,different=0;
     const char* failure=nullptr;
     HRESULT hr=S_OK;

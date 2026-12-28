@@ -287,7 +287,7 @@ struct Fixture {
         return true;
     }
     static void Bits(float& f,UINT i){std::memcpy(&f,&i,4);}
-    bool Fill(UINT frame,bool sky) {
+    bool Fill(UINT frame,bool sky,bool projected=false) {
         dc->ClearState();
         target.Set(dc,-4,-2,-1,-1);
         input[0].Set(dc,.6f,.1f*float(frame+1),.2f);
@@ -314,6 +314,11 @@ struct Fixture {
             l[i]=l[i+5]=l[i+10]=l[i+15]=1;
             l[i+16]=l[i+21]=.01f;l[i+26]=.25f;l[i+31]=1;
             l[i+32]=100;l[i+33]=.001f;l[i+34]=.25f;
+        }
+        if(projected) {
+            l[0]=.9123f;l[1]=.34567f;l[2]=.025f;l[4]=-.31123f;l[5]=.9032f;l[6]=.12f;
+            l[16]=.853f;l[17]=.1123f;l[18]=.1031f;l[20]=.0003f;l[21]=.7312f;l[22]=.00231f;
+            g[88]=.7f;g[89]=.35f;g[90]=.571f;g[92]=.2119f;
         }
         Bits(l[76],1);Bits(l[77],1);
         l[80]=.125f*(frame+1);l[81]=.875f;l[82]=.25f;
@@ -551,9 +556,9 @@ struct Fixture {
             REQUIRE(renderer.Run(dc,c,s) && s.original && !s.committed && CheckState(c));
             UInt64 sum=0;REQUIRE(Compare(sum) && sum);
             const auto& diag=s.diagnosis;
-            std::printf("lighting12 gradient p=%u approved=%d diff=%llu changed=%llu sum=%llu "
+            std::printf("lighting12 gradient p=%u order=%d approved=%d diff=%llu changed=%llu sum=%llu "
                         "d11=%llu d12=%llu cross=%llu ulp=%u adjacent=%u transport=%x bad=%x "
-                        "floats=%d status=%s\n",unsigned(role),s.approved,s.different,s.changed,sum,
+                        "floats=%d status=%s\n",unsigned(role),s.materialOrder,s.approved,s.different,s.changed,sum,
                         diag.repeat11,diag.repeat12,diag.cross,diag.maxUlp,diag.adjacent,diag.inputs,diag.badInputs,
                         diag.checkedFloats,diag.failure?diag.failure:"ok");
             for(unsigned n=0;n<diag.halves && n<diag.limit;++n) {
@@ -563,6 +568,21 @@ struct Fixture {
             }
             exact&=s.Exact() && s.approved;
             if(s.different)REQUIRE(!s.approved && diag.complete && diag.checkedInputs && diag.checkedFloats);
+            // Never use another image to approve a failed primary proof.
+            // With an approved program, vary inputs in place and require
+            // the command list alone to match every independent reference.
+            if(role==Program::shadow && s.Exact() && s.approved) {
+                for(unsigned seed:{3691u,444811u,539873u,991903u}) {
+                    const bool projected=seed==991903;
+                    REQUIRE(Fill(projected?5:4,false,projected) && Pattern(seed));
+                    Bind(role,stock);dc->Dispatch(c.x,c.y,c.z);
+                    Bind(role,target);
+                    REQUIRE(renderer.Run(dc,c,s) && s.committed && !s.original && CheckState(c));
+                    REQUIRE(Compare(sum) && sum);
+                    std::printf("lighting12 independent seed=%u order=%d native=1 bytes=%llu different=0\n",
+                                seed,s.materialOrder,UInt64(w)*h*8);
+                }
+            }
         }
         return exact;
     }

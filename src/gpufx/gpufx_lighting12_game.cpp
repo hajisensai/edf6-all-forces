@@ -84,9 +84,9 @@ struct State {
         if(s.original) {
             ++t.proof;t.approved+=s.approved;
             Log("LIGHTING12 proof %s generation=%llu n=%llu extent=%ux%u fmt=10 groups=%ux%ux%u "
-                "compared=%llu changedPixels=%llu different=%llu approved=%d status=%s hr=%08lX",
+                "compared=%llu changedPixels=%llu different=%llu approved=%d order=%d status=%s hr=%08lX",
                 label,epoch,t.proof,s.w,s.h,x,y,z,s.compared,s.changed,s.different,
-                s.approved,s.failure?s.failure:"identical",s.hr);
+                s.approved,s.materialOrder,s.failure?s.failure:"identical",s.hr);
             if(s.different) {
                 const auto& d=s.diagnosis;
                 Log("LIGHTING12 mismatch %s pixels=%u halves=%u rgba=%u/%u/%u/%u adjacent=%u maxUlp=%u "
