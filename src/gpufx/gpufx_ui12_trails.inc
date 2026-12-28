@@ -666,9 +666,12 @@ struct Trails::State {
         queue->ExecuteCommandLists(1,&list);e.submitted=true;
         // A live blend cannot be undone or run a second time on queue failure.
         if(e.direct && !e.proof)e.consumed=true;
-        if(FAILED(hr=queue->Signal(done.fence.Get(),next)))return trails::Fail(e,"12 signal",hr);
+        if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
+            ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            return trails::Fail(e,"12 signal",hr);
+        }
         sequence=f.packet.sequence=next;
-        if(FAILED(hr=dc->Wait(done.alias.Get(),next)))return trails::Fail(e,"11 wait",hr);
+        if(FAILED(hr=done.Wait(device.Get(),dc.Get(),next)))return trails::Fail(e,"11 wait",hr);
         if(!e.proof) {
             if(!e.direct) {
                 if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);

@@ -10,6 +10,7 @@ struct Record {
     const Byte* state;
     const FullVertex* points;
     const float* world;
+    UINT generation;
 };
 thread_local const Record* current=nullptr;
 
@@ -17,7 +18,7 @@ void Image(Byte* material,Byte* state,const float* world,const float* colour,
            UINT topology,const FullVertex* points,UINT count,const void* option) {
     using Original=void(*)(Byte*,Byte*,const float*,const float*,UINT,const FullVertex*,UINT,const void*);
     const auto original=reinterpret_cast<Original>(image+submit);
-    const Record record{state,points,world};
+    const Record record{state,points,world,epoch.load(std::memory_order_acquire)};
     const auto* previous=current;
     current=state && points && world && topology==5 && count==4 && !option?&record:nullptr;
     __try {original(material,state,world,colour,topology,points,count,option);}
@@ -62,7 +63,8 @@ struct Session {
         } else if(retiring)retiring=!compositor.Reset();
     }
     bool Handle(ID3D11DeviceContext* dc,const Record& r) noexcept {
-        if(retiring || stopped || At<ID3D11DeviceContext*>(r.state,8)!=dc) {
+        if(retiring || stopped || r.generation!=generation || !Current(r.generation) ||
+           At<ID3D11DeviceContext*>(r.state,8)!=dc) {
             if(telemetry && selected==Mode::Native && !refused++)
                 Log("UI12 MS fallback=1 pending=%d stopped=%d",retiring,stopped);
             return false;

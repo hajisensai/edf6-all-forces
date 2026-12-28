@@ -55,7 +55,7 @@ Id Identity(ID3D11DeviceChild* shader) noexcept {
 struct Dispatch {
     const Byte* native;
     const void* vertices;
-    UINT count,stride;
+    UINT count,stride,generation;
 };
 thread_local const Dispatch* pending=nullptr;
 struct Group {
@@ -177,7 +177,7 @@ struct FullPass {
     }
     bool Handle(ID3D11DeviceContext* dc,const Dispatch& d) noexcept {
         if(retiring || stopped || (confirmed && selected==Mode::Proof))return false;
-        if(d.count!=6 || d.stride!=20 || !d.vertices)return false;
+        if(d.count!=6 || d.stride!=20 || !d.vertices || d.generation!=generation || !Current(d.generation))return false;
         ComPtr<ID3D11VertexShader> vs;
         ComPtr<ID3D11PixelShader> ps;
         dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
@@ -269,7 +269,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
 void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
     using Stream=void(*)(Byte*,UINT,const void*,UINT);
     const auto original=reinterpret_cast<Stream>(image+kStream);
-    const Dispatch current{state,vertices,count,stride};
+    const Dispatch current{state,vertices,count,stride,epoch.load(std::memory_order_acquire)};
     const auto* previous=pending;
     if(enabled.load(std::memory_order_acquire)) {
         if(telemetry)++counter.requests;

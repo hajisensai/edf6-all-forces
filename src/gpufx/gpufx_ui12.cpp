@@ -296,6 +296,18 @@ struct Snapshot {
 struct Link {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D11Fence> alias;
+    // Error paths only. If a live queue fails its normal Signal, use
+    // the completed producer wait plus a second value to drain the list
+    // before any host alias is released or a private target is reused.
+    void DrainAfterSignalError(ID3D12Device* device,ID3D12CommandQueue* queue,UINT64 next) const noexcept {
+        if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(fence.Get(),next+1)))
+            fence->SetEventOnCompletion(next+1,nullptr);
+    }
+    HRESULT Wait(ID3D12Device* device,ID3D11DeviceContext4* dc,UINT64 next) const noexcept {
+        const auto hr=dc->Wait(alias.Get(),next);
+        if(FAILED(hr) && SUCCEEDED(device->GetDeviceRemovedReason()))fence->SetEventOnCompletion(next,nullptr);
+        return hr;
+    }
     bool Create(ID3D12Device* device,ID3D11Device5* host) noexcept {
         HANDLE handle=nullptr;
         if(FAILED(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence))) ||
@@ -595,9 +607,12 @@ struct Compositor::State {
         queue->ExecuteCommandLists(1,&list);
         e.issued=true;
         hr=queue->Signal(done.fence.Get(),next);
-        if(FAILED(hr)){rejected=true;return Refuse(e,"signal mask",hr);}
+        if(FAILED(hr)){
+            started.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            rejected=true;return Refuse(e,"signal mask",hr);
+        }
         sequence=entry->sequence=next;
-        hr=dc->Wait(done.alias.Get(),next);
+        hr=done.Wait(device.Get(),dc.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait mask",hr);}
         if(!c.permit.Current() || (c.indexed && !c.indexed->Current()))return Refuse(e,"session",E_ABORT);
         if(e.proof) {

@@ -251,7 +251,18 @@ struct Fixture {
             }
             CHECK(Read(reference));CHECK(native==reference);
         }
-        CHECK(renderer.Reset());
+        Begin(0,1,false,false,false,true);
+        const Permit expired{[](UINT64) noexcept {return false;},0};
+        CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e,expired));
+        CHECK(e.hr==E_ABORT && !e.submitted && !e.consumed);
+        static UINT checks=0;checks=0;
+        const Permit revoke{[](UINT64 stamp) noexcept {return ++checks<stamp;},shared?2u:3u};
+        CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e,revoke));
+        CHECK(e.hr==E_ABORT && e.submitted==!shared && !e.published && !e.consumed);
+        dc->Draw(4,0);
+        std::vector<BYTE> recovered,original;
+        CHECK(Read(recovered));Begin(0,1,false,false,false,true);dc->Draw(4,0);
+        CHECK(Read(original) && recovered==original && renderer.Reset());
         std::printf("native HDR, D32 and blending equivalent, bytes=%u\n",w*h*12*5);
         return true;
     }

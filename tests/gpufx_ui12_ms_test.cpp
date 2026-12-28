@@ -270,7 +270,23 @@ struct Fixture {
             }
             compared+=UINT64(w)*h*8;
         }
-        CHECK(published>=3 && renderer.Reset());
+        CHECK(published>=3 && Begin(5));
+        const Permit expired{[](UINT64) noexcept {return false;},1};
+        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e,expired,batch));
+        CHECK(e.hr==E_ABORT && !e.issued && !e.consumed && State());
+        // Invalidate the session after a partial opaque copy, or after
+        // submission of the single batch. The caller must have exactly
+        // one unmodified original draw left and all its states restored.
+        static UINT checks=0;checks=0;
+        const bool partial=!batch && h>256;
+        const Permit revoke{[](UINT64 stamp) noexcept {return ++checks<stamp;},partial?6u:4u};
+        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e,revoke,batch));
+        CHECK(e.hr==E_ABORT && e.issued && !e.consumed && !e.committed && State());
+        CHECK(e.imports==(partial?1u:0u));
+        dc->Draw(4,0);
+        std::vector<UINT> recovered,original;
+        CHECK(Read(recovered) && Begin(5));dc->Draw(4,0);
+        CHECK(Read(original) && recovered==original && renderer.Reset());
         std::printf("published=%u compared=%llu and resolved=%llu all exact\n",published,compared,compared/8);
         return true;
     }

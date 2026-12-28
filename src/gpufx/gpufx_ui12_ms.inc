@@ -678,9 +678,12 @@ struct SampleCompositor::State {
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return ms::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.work[i].Get();
         queue->ExecuteCommandLists(1,&list);++e.lists;e.issued+=e.batch?e.tiles:1;
-        if(FAILED(hr=queue->Signal(done.fence.Get(),next)))return ms::Fail(e,"12 signal",hr);
+        if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
+            ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
+            return ms::Fail(e,"12 signal",hr);
+        }
         sequence=f.sequence=next;
-        hr=dc->Wait(done.alias.Get(),next);
+        hr=done.Wait(device.Get(),dc.Get(),next);
         return SUCCEEDED(hr) || ms::Fail(e,"11 wait",hr);
     }
     bool Run(const ms::Draw& c,bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
