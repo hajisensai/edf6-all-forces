@@ -3,7 +3,7 @@
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
-#include "havok_primer_watch.h"
+#include "havok_primer_history.h"
 #include "havok_post_sample.h"
 #include "streamworld_shift_logic.h"
 
@@ -1336,6 +1336,11 @@ void __fastcall InputHook(void* input) {
     const auto cycles=cyclesPerMs>0. && Cfg().perfCombat ? threadcpu::Cycles() : 0;
     perfprobe::work::gameThread=true;
     gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
+    // The scene can end without another physics step. The traversal stamp
+    // expires on both scene release and mission reset, but not during pause.
+    if(primerwatchdata::histories.Pending() &&
+       primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
+        primerwatchdata::Reset();
     perfhud::FrameMarked(now);
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
@@ -1594,7 +1599,8 @@ void ObserveKeyframedRoot(const unsigned char* container,bool vehicle) noexcept 
        Cfg().debug && Cfg().perfCombat)primerwatchdata::approach::Register(container,vehicle);
 }
 void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept {
-    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))return;
+    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed) ||
+       !Cfg().debug || !Cfg().perfCombat)return;
     primerwatchdata::Begin(owner,mark,ids);
 }
 

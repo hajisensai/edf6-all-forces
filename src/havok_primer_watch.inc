@@ -3,8 +3,8 @@
 // calls into physics, writes to motion, ray queries or worker logging.
 namespace primerwatchdata {
 using namespace primerwatch;
-Track tracked[64]{};
-PartSlots slots[64]{};
+HistoryStore histories;
+PartSlots slots[RootIndex::kCapacity]{};
 unsigned count=0;
 std::uintptr_t worldIdentity=0;
 
@@ -25,7 +25,8 @@ const unsigned char* Body(const unsigned char* world,unsigned id) noexcept {
 
 void Reset() noexcept {
     while(count)approach::Disarm(--count);
-    approach::ClearTargets();
+    histories.Clear();
+    worldIdentity=0;
 }
 float Magnitude2(const float* v) noexcept {return v[0]*v[0]+v[1]*v[1]+v[2]*v[2];}
 float Relative(const unsigned char* parent,const unsigned char* child,float* out) noexcept {
@@ -237,33 +238,40 @@ void Step(void* context) noexcept {
         if(!SameWorld(world) || worldIdentity!=reinterpret_cast<std::uintptr_t>(world)){Reset();return;}
         approach::SampleTargets(world);
         for(unsigned i=count;i-->0;) {
-            ++tracked[i].age;
+            ++histories->tracked[i].age;
             const auto sweep=approach::sweeps[i].Take();
-            if(!Observe(world,tracked[i],slots[i].Take(tracked[i].ids),sweep)) {
+            if(!Observe(world,histories->tracked[i],slots[i].Take(histories->tracked[i].ids),sweep)) {
                 approach::Disarm(i);
                 if(i!=--count) {
                     approach::Disarm(count);
-                    tracked[i]=tracked[count];
+                    histories->tracked[i]=histories->tracked[count];
                     approach::Arm(i);
                 }
             }
         }
-        if(!count)approach::ClearTargets();
+        if(!count)Reset();
     } __except(EXCEPTION_EXECUTE_HANDLER){Reset();}
 }
 void Begin(unsigned owner,float mark,const unsigned (&ids)[kBodies]) noexcept {
     __try {
         const auto* system=At<const unsigned char*>(image,0x20B2958);
         const auto* world=system ? At<const unsigned char*>(system,0x68) : nullptr;
-        if(!SameWorld(world))return;
-        if(worldIdentity!=reinterpret_cast<std::uintptr_t>(world)) {
+        if(!SameWorld(world)){Reset();return;}
+        const auto now=stepfresh::Now();
+        if(worldIdentity!=reinterpret_cast<std::uintptr_t>(world) || histories.Expired(true,now)) {
             Reset();worldIdentity=reinterpret_cast<std::uintptr_t>(world);
         }
-        if(!ids[0] || (ids[0]&0xFFFFFFu)==0xFFFFFFu || count>=std::size(tracked))return;
-        auto& t=tracked[count];
+        if(!ids[0] || (ids[0]&0xFFFFFFu)==0xFFFFFFu || count>=RootIndex::kCapacity)return;
+        const bool first=!histories.Pending();
+        if(!histories.Ensure(now)) {
+            if(first)Log("MEMORY Primer death diagnostics: cannot allocate %zu bytes, skipping this mission",sizeof(Histories));
+            return;
+        }
+        auto& t=histories->tracked[count];
         t={};t.owner=owner;t.mark=mark;
         std::memcpy(t.ids,ids,sizeof t.ids);
         if(Observe(world,t))approach::Arm(count++);
-    } __except(EXCEPTION_EXECUTE_HANDLER){}
+        else if(!count)Reset();
+    } __except(EXCEPTION_EXECUTE_HANDLER){if(!count)Reset();}
 }
 } // namespace primerwatchdata

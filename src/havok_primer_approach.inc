@@ -2,11 +2,6 @@
 // lookup and sweep publication made by the existing timed worker hook.
 // Never retain a wrapper, shape, actor, world or body pointer.
 namespace approach {
-struct Counterpart {
-    unsigned id=0,owner=0,table=0;
-    Trail poses{};
-};
-Counterpart targets[64]{};
 std::uint64_t step=0;
 RootIndex roots{};
 std::atomic<unsigned> stage{2};
@@ -14,16 +9,15 @@ Inbox sweeps[RootIndex::kCapacity]{};
 static_assert(std::size(slots)==RootIndex::kCapacity);
 
 void Arm(unsigned index) noexcept {
-    const auto& t=tracked[index];
+    const auto& t=histories->tracked[index];
     slots[index].Set(t.ids);
     sweeps[index].Reset();
     roots.Add(t.ids[0],index);
 }
 void Disarm(unsigned index) noexcept {
-    roots.Remove(tracked[index].ids[0],index);
+    roots.Remove(histories->tracked[index].ids[0],index);
     slots[index].Clear();
 }
-void ClearTargets() noexcept {for(auto& v:targets)v.id=0;}
 unsigned Lookup(unsigned id) noexcept {
     auto bits=roots.Candidates(id);
     for(unsigned i=0;bits;++i,bits>>=1)
@@ -85,7 +79,7 @@ void Register(const unsigned char* container,bool vehicle) noexcept {
         const auto id=At<unsigned>(wrapper,0xF0);
         if(!id || (id&0xffffffu)==0xffffffu)return;
         Counterpart* empty=nullptr;
-        for(auto& v:targets) {
+        for(auto& v:histories->targets) {
             if(v.id==id)return;
             if(!v.id && !empty)empty=&v;
         }
@@ -96,7 +90,7 @@ void Register(const unsigned char* container,bool vehicle) noexcept {
 }
 void SampleTargets(const unsigned char* world) noexcept {
     ++step;
-    for(auto& v:targets)if(v.id) {
+    for(auto& v:histories->targets)if(v.id) {
         const auto* b=Body(world,v.id);
         const auto* owner=b ? CollisionOwner(world,v.id&0xffffffu) : nullptr;
         if(!owner || static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owner))!=v.owner ||
@@ -126,8 +120,8 @@ void Row(const Track& track,unsigned peer,unsigned ago,const Approach& r,bool se
 bool Report(Track& track,unsigned peer) noexcept {
     if(!peer || track.trail.reported || castcontact::PeerPart(track.ids,kBodies,peer)!=-1)return false;
     const Trail* other=nullptr;
-    for(const auto& v:targets)if(v.id==peer){other=&v.poses;break;}
-    if(!other)for(unsigned i=0;i<count;++i)if(tracked[i].ids[0]==peer){other=&tracked[i].trail;break;}
+    for(const auto& v:histories->targets)if(v.id==peer){other=&v.poses;break;}
+    if(!other)for(unsigned i=0;i<count;++i)if(histories->tracked[i].ids[0]==peer){other=&histories->tracked[i].trail;break;}
     // A terrain or incidental prop contact must never consume the
     // one full history reserved for a matched moving counterpart.
     if(!other)return false;

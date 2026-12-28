@@ -4,7 +4,7 @@
 // 清的 +0x154，复位先释放 pool 再释放 queue，析构的 vt+0x68 close）与常量一致；DecideStep / ResetNeedsDetach 的每个分支。
 // cmake --build build --target havok_mt_test && build\havok_mt_test.exe
 #include "../src/havok_mt_logic.h"
-#include "../src/havok_primer_watch.h"
+#include "../src/havok_primer_history.h"
 #include "../src/havok_post_sample.h"
 #include "../src/primer_joint_filter.h"
 #include <cstdio>
@@ -229,6 +229,44 @@ void PrimerApproach() {
            "retain all 48 prior steps without slot, generation or step alias");
 }
 
+void PrimerHistoryStorage() {
+    using namespace crew::perfprobe::primerwatch;
+    // Mission history belongs to the game thread. No sampler state
+    // or zero-valued synthetic observation is published by allocation.
+    static_assert(sizeof(HistoryStore)<=32,"keep the observer tables out of the DLL image");
+    constexpr unsigned id=0x300023Fu,last=RootIndex::kCapacity-1;
+    constexpr stepfresh::Step stamp=19;
+    HistoryStore history;
+    Expect(!history && !history.Pending() && !history.Ensure(0),"idle observer owns no histories");
+    static unsigned attempts=0;
+    const auto fail=[]() noexcept -> Histories* {++attempts;return nullptr;};
+    Expect(!history.Ensure(stamp,fail) && !history.Ensure(stamp+1,fail) && attempts==1 && !history,
+           "failed diagnostic allocation stays disarmed in the same mission");
+    Expect(history.Expired(false,stamp) && history.Expired(true,stamp+stepfresh::kMissionGap),
+           "diagnostic disable and scene change both retire a failure");
+    history.Clear();
+    if(!Expect(history.Ensure(stamp) && history.Pending(),"first real observation owns both tables"))return;
+    auto& tracked=history->tracked[last];
+    auto& target=history->targets[last];
+    Expect(!tracked.ids[0] && !tracked.previous[0].valid && !target.id &&
+           !tracked.trail.Find(id,0) && !target.poses.Find(id,0),"fresh rows cannot impersonate a sampled body");
+    Approach row{};
+    row.id=id;row.step=stamp;row.motion=37;
+    tracked.ids[0]=id;tracked.previous[0].valid=true;tracked.trail.Record(row);
+    target.id=id;target.poses.Record(row);
+    Expect(history.Ensure(stamp+1,fail) && attempts==1 && !history.Expired(true,stamp) &&
+           !history.Expired(true,stamp+1200) && history->tracked[last].trail.Find(id,stamp) &&
+           history->targets[last].poses.Find(id,stamp),"a pause or another death retains the actual samples");
+    Expect(history.Expired(true,stamp+stepfresh::kMissionGap),"scene release expires storage without another graph");
+    history.Clear();
+    Expect(!history && !history.Pending(),"last observer releases both histories");
+    if(!Expect(history.Ensure(stamp+stepfresh::kMissionGap),"new mission can allocate again"))return;
+    Expect(!history->tracked[last].previous[0].valid && !history->tracked[last].trail.Find(id,stamp) &&
+           !history->targets[last].poses.Find(id,stamp),"same numeric body IDs do not resurrect old samples");
+    history.Clear();
+    std::printf("primer history storage: %zu bytes on demand, %zu bytes resident\n",sizeof(Histories),sizeof(HistoryStore));
+}
+
 void PrimerMotionSchedule() {
     using namespace crew::perfprobe::primerwatch;
     Track track;
@@ -395,6 +433,7 @@ void Decisions() {
 int main() {
     CallSites();
     PrimerApproach();
+    PrimerHistoryStorage();
     PrimerMotionSchedule();
     PostCollideSamples();
     FullCastContacts();
