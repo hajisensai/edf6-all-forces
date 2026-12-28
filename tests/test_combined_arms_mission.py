@@ -15,6 +15,29 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_preview_native_passes_match_the_release(self):
+        import steel_preview as p
+        flags = ['NativeLayer12=1','NativeFXAA12=1','NativeAO12=1','NativeLighting12=1']
+        paths = {name:dict(native=1,fallback=0,proof=1,approved=1,generation=2)
+                 for name in ('alpha','history','filter','fxaa','shadow')}
+        proofs = {name:[dict(generation=2,bytes=16,changed=1)] for name in paths}
+        audit = dict(verified=True,problems=[],paths=paths,proofs=proofs)
+        receipt = dict(passes=audit,sha256='A',land_sha256='B')
+        info = dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,
+                    tested_config=[*p.DX12,*flags,'Debug=1','FrameRateCap=1','PerfCombat=1'])
+        self.assertEqual(p.tested_graphics(info),(*p.DX12,*flags))
+        for key in ('sha256','land_sha256'):
+            self.assertEqual(p.tested_graphics(dict(info,graphics_test=dict(receipt,**{key:'another'}))),p.DX12)
+        audit['verified'] = False
+        self.assertEqual(p.tested_graphics(info),p.DX12)
+        audit['verified'] = True
+        paths['history']['fallback']=1
+        proofs['shadow'][0]['generation']=1
+        paths['filter']['native']=0
+        self.assertEqual(p.tested_graphics(info),(*p.DX12,flags[1]))
+        proofs['fxaa'][0]['changed']=0
+        self.assertEqual(p.tested_graphics(info),p.DX12)
+
     def test_preview_only_places_checked_files_and_restores_after_error(self):
         import hashlib
         import json

@@ -195,6 +195,32 @@ def tested_graphics(info: dict) -> tuple[str, ...]:
     allowed = (*DX12, 'NativePostShared12=1', 'NativeField12=1', 'NativeFieldShadow12=1',
                'NativeScars12=1', 'NativeRayPack12=1', 'NativeFieldMulti12=1')
     tested = set(info.get('tested_config', ()))
+    # The historical timing run and the functional build may differ.
+    # Preserve the existing baseline but require an exact per-pass receipt
+    # bound to the delivered pair for any newer native stages.
+    check = info.get('graphics_test', {})
+    files = info.get('files', {})
+    passes = check.get('passes', {})
+    if (files.get(PLUGINS[0]) and files.get(PLUGINS[2])
+            and check.get('sha256') == files[PLUGINS[0]]
+            and check.get('land_sha256') == files[PLUGINS[2]]
+            and passes.get('verified') is True and passes.get('problems') == []):
+        def published(name):
+            branch = passes.get('paths', {}).get(name, {})
+            proofs = passes.get('proofs', {}).get(name, [])
+            return (branch.get('native', 0) > 0 and branch.get('fallback') == 0 and proofs and
+                    branch.get('approved') == branch.get('proof') == len(proofs) and
+                    branch.get('generation') == proofs[-1].get('generation') and
+                    all(p.get('bytes', 0) > 0 and p.get('changed', 0) > 0 for p in proofs))
+
+        if published('alpha') and published('history'):
+            allowed += ('NativeLayer12=1',)
+        if published('fxaa'):
+            allowed += ('NativeFXAA12=1',)
+        if published('filter'):
+            allowed += ('NativeAO12=1',)
+        if published('shadow'):
+            allowed += ('NativeLighting12=1',)
     values = tuple(item for item in allowed if item in tested)
     if not set(DX12).issubset(values):
         raise ValueError('这版候选包没有完整的分段渲染实测记录。')
