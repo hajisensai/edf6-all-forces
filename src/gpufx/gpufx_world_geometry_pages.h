@@ -46,6 +46,27 @@ struct StaticIntervals {
     void Mark(unsigned row,std::size_t end) noexcept {
         if(!covered.empty())covered[row]=static_cast<unsigned>(end);
     }
+    // The builder has not published the layer yet. Preserve all poses and
+    // logical triangles, merging only equal local bytes of the same source.
+    void Coalesce(rays::StaticLayer& layer) {
+        if(count<2 || count!=layer.pages.size())return;
+        for(unsigned i=0;i<count;++i) {
+            auto& dst=ranges[i];
+            for(unsigned j=i+1;j<count;) {
+                const auto& src=ranges[j];
+                if(dst.surface!=src.surface || dst.begin!=src.begin || dst.end!=src.end ||
+                   !dst.page->SameGeometry(*src.page)) {++j;continue;}
+                auto& poses=dst.page->poses;
+                poses.insert(poses.end(),src.page->poses.begin(),src.page->poses.end());
+                ++layer.sharedPages;
+                layer.sharedFaces+=src.end-src.begin;
+                layer.unique-=src.end-src.begin;
+                layer.pages.erase(layer.pages.begin()+j);
+                for(unsigned k=j+1;k<count;++k)ranges[k-1]=std::move(ranges[k]);
+                ranges[--count]={};
+            }
+        }
+    }
     template<class Parts>
     void Reuse(const Parts& parts,rays::StaticLayer& layer) {
         if(!count || covered.empty() || layer.instances>=rays::kPageInstances)return;
@@ -138,9 +159,12 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
         }
         const auto first=g.rows.front();
         unpack(first);
-        for(std::size_t j=skipped[first];j<scratch.size();j+=kPageFaces) {
+        // Anchor full pages to the model end, not the changing LOD
+        // prefix. A camera crossing a tier now changes only the first
+        // partial page. Identical tails can share a BLAS in both tiers.
+        for(std::size_t j=skipped[first];j<scratch.size();) {
             auto page=std::make_shared<Page>();
-            const auto end=(std::min)(j+kPageFaces,scratch.size());
+            const auto end=j+1+(scratch.size()-j-1)%kPageFaces;
             page->faces.reserve(end-j);
             for(auto k=j;k<end;++k) {
                 const auto& t=scratch[k];
@@ -152,10 +176,12 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
                 intervals.Mark(row,end);
             }
             intervals.Record(parts[first].surface.get(),page,j,end);
-            layer->Add(std::move(page));
+            layer->Add(std::move(page));j=end;
         }
         loose=after;
     }
+    try {intervals.Coalesce(*layer);}
+    catch(...) {} // a failed optional pose merge retains both original pages
     // Keep page contents stable when the order of equally near records
     // changes. A camera turn does not change the BLAS coordinates.
     std::stable_sort(residual.begin(),residual.end(),[&](unsigned a,unsigned b) {

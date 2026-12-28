@@ -1366,12 +1366,13 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
                 const auto appended=details->resolved->size()-details->baseCount;
                 const auto paged=layer ? layer->triangles : 0u;
                 const auto requested=details->plan->wanted;
-                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u reusedPoses=%u reusedFaces=%u unplaced=%zu",
+                Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u reusedPoses=%u reusedFaces=%u unplaced=%zu sharedPages=%u sharedFaces=%u",
                     details->plan->parts.size(),details->baseCount,appended,requested,paged,layer ? layer->unique : 0u,
                     layer ? layer->pages.size() : 0u,layer ? layer->instances : 0u,
                     details->resolved->confirmed.count.load(std::memory_order_relaxed),
                     layer ? layer->reusedPoses : 0u,layer ? layer->reusedFaces : 0u,
-                    requested-(std::min)(requested,appended+paged));
+                    requested-(std::min)(requested,appended+paged),
+                    layer ? layer->sharedPages : 0u,layer ? layer->sharedFaces : 0u);
             }
         }
     } catch(...) {

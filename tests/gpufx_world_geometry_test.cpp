@@ -982,6 +982,51 @@ void ReuseIndexedRanges() {
     std::printf("DXR shared ranges: %u -> %u placements, %u -> %u faces, %u unique, %zu pages\n",
         previous->instances,layer.instances,previous->triangles,layer.triangles,layer.unique,layer.pages.size());
 }
+void StableModelTails() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    const auto owner=std::make_shared<Shapes>();
+    auto& model=owner->physical[L"multi"].emplace_back();
+    for(unsigned i=0;i<1072;++i)ff::Facade::Tile(model,.5f*(i%32),.5f*(i/32),.5f);
+    auto& surface=owner->names[L"multi"];
+    CHECK(surface.Add(model.vertices,model.indices.data(),model.indices.size(),false));
+    surface.Finish();
+    CHECK(surface.sourceFaces==2144 && surface.faces.size()==96);
+    const buildingdata::Part envelope{{0,0,2},{16,17,2},{8,8.5f,2},30,1};
+    auto collect=[&](bool close,bool distant) {
+        Mesh primary;
+        DetailPlan plan;
+        std::vector<unsigned> counts;
+        for(unsigned i=0;i<4;++i) {
+            if((i<2 && !close) || (i>=2 && !distant))continue;
+            const Placement pose{{(i>=2 ? 300.f : 0.f)+25.f*(i&1u),0,0},buildingmotion::Orientation({})};
+            const auto before=primary.size();
+            CHECK(ExactPart(surface,{},envelope,pose,nullptr,{},primary,rt::kMaxExtra));
+            const auto emitted=primary.size()-before;
+            CHECK(emitted==(i<2 ? 96 : 24));
+            plan.Include(owner,L"multi",surface,{},pose,emitted);
+            counts.push_back(static_cast<unsigned>(emitted));
+        }
+        return BuildStaticLayer(plan.parts,counts);
+    };
+    const auto close=collect(true,false),distant=collect(false,true);
+    const auto both=collect(true,true);
+    CHECK(close && distant && both);
+    if(!close || !distant || !both)return;
+    CHECK(close->pages.size()==2 && distant->pages.size()==3 && both->pages.size()==3);
+    CHECK(both->sharedPages==2 && both->sharedFaces==2048 && both->unique==2120);
+    CHECK(close->triangles==4096 && distant->triangles==4240 && both->triangles==8336);
+    CHECK(both->instances==10 && !both->reusedPoses && !both->reusedFaces);
+    CHECK(both->pages.front()->faces.size()==72 && both->pages.front()->poses.size()==2);
+    CHECK(both->pages[1]->faces.size()==1024 && both->pages[1]->poses.size()==4);
+    rt::PageCache cache;
+    CHECK(cache.Select(close) && cache.info.built==2);
+    CHECK(cache.Select(distant) && cache.info.built==1 && cache.info.triangles==4240);
+    CHECK(cache.Select(both) && !cache.info.built && cache.info.triangles==8336);
+    CHECK(cache.Select(close) && !cache.info.built && cache.info.triangles==4096);
+    std::printf("DXR LOD change: 2 shared pages, 1 new page, %u faces from %u unique triangles\n",
+        both->triangles,both->unique);
+}
 void Bounded() {
     Surface a{},b{};
     a.bounds.Add({0,0,0});b.bounds.Add({1,0,0});
@@ -1282,7 +1327,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
