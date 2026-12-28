@@ -54,7 +54,7 @@ struct DetailPlan {
                         const auto normal=Cross(b-a,c-a);
                         const auto weight=Dot(normal,normal);
                         if(!(weight>1.e-6f) || !std::isfinite(weight))return true;
-                        if(weight>=kMinWeight) {
+                        if(weight>=kMinWeight || surface->FineOnly()) {
                             const Facet f{a,b,c,weight};
                             const Entry query{&f,1};
                             const auto last=ranked.begin()+distinct;
@@ -97,6 +97,30 @@ struct DetailPlan {
         if(!Matches(model,frame,expected) ||
            !(Distance2(eye,placement.World(Point(expected.centre)))<=kReach*kReach))return false;
         return Include(owner,key,model,frame,placement,0,true);
+    }
+    enum class FineResult { rejected,primary,deferred };
+    FineResult FinePart(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& surface,
+                        const PartFrame& frame,const buildingdata::Part& expected,const buildingdata::Part& proxy,
+                        const Placement& placement,const RigidMove* move,Vec3 eye,Mesh& out,std::size_t limit) {
+        if(!owner || !key || !surface.FineOnly() || !Matches(surface,frame,expected))return FineResult::rejected;
+        const auto physical=owner->physical.find(key);
+        const auto named=owner->names.find(key);
+        if(physical==owner->physical.end() || physical->second.empty() || named==owner->names.end() ||
+           &named->second!=&surface)return FineResult::rejected;
+        const auto begin=out.size();
+        // A fine model can spend only the primary slots previously
+        // occupied by its own DSTR proxy. A hollow or interior panel
+        // uses a fully deferred exact mesh, never a sealed box.
+        if(!AppendPart(proxy,placement,move,eye,out,limit)) {
+            if(!move && Defer(owner,key,surface,frame,expected,placement,eye))return FineResult::deferred;
+            return FineResult::rejected;
+        }
+        out.resize(begin);
+        if(!ExactPart(surface,frame,expected,placement,move,eye,out,begin+kBoxTriangles) ||
+           out.size()==begin)return FineResult::rejected;
+        if(!move && surface.sourceFaces>out.size()-begin)
+            Include(owner,key,surface,frame,placement,out.size()-begin,true);
+        return FineResult::primary;
     }
     bool Same(const DetailPlan& other) const noexcept {
         if(parts.size()!=other.parts.size() || wanted!=other.wanted ||
@@ -153,7 +177,10 @@ struct DetailPlan {
                 // a suffix. The original page limit remains the fallback.
                 auto layer=out->layer ? std::make_shared<rays::StaticLayer>(*out->layer) :
                                         std::make_shared<rays::StaticLayer>();
-                StaticIntervals empty(std::vector<unsigned>(deferred.size(),0u));
+                std::vector<unsigned> emitted;
+                emitted.reserve(deferred.size());
+                for(const auto& item:deferred)emitted.push_back(item.emitted);
+                StaticIntervals empty(emitted);
                 const auto prior=layer->extra ? layer->extra->triangles : 0u;
                 const auto more=BuildExtraLayer(deferred,empty,layer->extra);
                 if(more && more->triangles>prior && more->triangles-prior<=deferredFaces) {

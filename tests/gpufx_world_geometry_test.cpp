@@ -931,6 +931,64 @@ void StaticPages() {
     CHECK(full && full->layer && full->size()==base.size() && full->layer->triangles==ff::Facade::kFrame);
     CHECK(full && full->layer && full->layer->instances==1);
 }
+void FineOnlyFaces() {
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    using Verdict=DetailPlan::FineResult;
+    auto owner=std::make_shared<Shapes>();
+    auto& sheet=owner->physical[L"slats"].emplace_back();
+    sheet.strip=true;
+    for(int y=0;y<12;++y)for(int x=0;x<12;++x)
+        if(x<4 || x>=8 || y<4 || y>=8)ff::Facade::Tile(sheet,-1.5f+x*.25f,-1.5f+y*.25f,.25f);
+    auto& surface=owner->names[L"slats"];
+    FineFaces fine;
+    CHECK(surface.Add(sheet.vertices,sheet.indices.data(),sheet.indices.size(),true,&fine));
+    CHECK(surface.faces.empty() && surface.sourceFaces==256);
+    surface.Finish(&fine);
+    CHECK(surface.FineOnly() && surface.faces.size()==kBoxTriangles);
+    const Placement placement{{},buildingmotion::Orientation({})};
+    buildingdata::Part panel{{-1.5f,-1.5f,1.95f},{1.5f,1.5f,2.05f},{0,0,2},1,1};
+    CHECK(SolidPanel(panel));
+    DetailPlan plan;
+    Mesh base;
+    CHECK(plan.FinePart(owner,L"slats",surface,{},panel,panel,placement,nullptr,{},base,123)==Verdict::primary);
+    CHECK(base.size()==12 && plan.deferredFaces==244 && !plan.wanted);
+    const auto resolved=plan.Build(base);
+    CHECK(resolved && resolved->layer && resolved->layer->extra && resolved->layer->extra->triangles==244);
+    if(!resolved || !resolved->layer || !resolved->layer->extra)return;
+    std::vector<std::array<float,6>> seen;
+    const auto check=[&](const auto& f) {
+        const auto x=(f.a[0]+f.b[0]+f.c[0])/3;
+        const auto y=(f.a[1]+f.b[1]+f.c[1])/3;
+        CHECK(std::abs(x)>.5f || std::abs(y)>.5f);
+        CHECK(f.a[2]==2 && f.b[2]==2 && f.c[2]==2);
+        seen.push_back({f.a[0],f.a[1],f.b[0],f.b[1],f.c[0],f.c[1]});
+    };
+    for(const auto& t:*resolved)check(t);
+    for(const auto& page:resolved->layer->extra->pages)for(const auto& t:page->faces)check(t);
+    std::sort(seen.begin(),seen.end());
+    CHECK(seen.size()==256 && std::adjacent_find(seen.begin(),seen.end())==seen.end());
+    DetailPlan hollow;Mesh empty;
+    panel.mass=.01f;
+    CHECK(!SolidPanel(panel));
+    CHECK(hollow.FinePart(owner,L"slats",surface,{},panel,panel,placement,nullptr,{},empty,123)==Verdict::deferred);
+    CHECK(empty.empty() && hollow.deferredFaces==256);
+    RigidMove motion{};
+    CHECK(hollow.FinePart(owner,L"slats",surface,{},panel,panel,placement,&motion,{},empty,123)==Verdict::rejected);
+    auto ambiguous=std::make_shared<Shapes>(*owner);
+    ambiguous->physical.clear();
+    CHECK(hollow.FinePart(ambiguous,L"slats",ambiguous->names.at(L"slats"),{},panel,panel,
+                          placement,nullptr,{},empty,123)==Verdict::rejected);
+    panel.hi[0]+=1;
+    CHECK(hollow.FinePart(owner,L"slats",surface,{},panel,panel,placement,nullptr,{},empty,123)==Verdict::rejected);
+    CHECK(empty.empty() && hollow.deferredFaces==256);
+    Surface mixed;
+    FineFaces small;
+    CHECK(mixed.Add(sheet.vertices,sheet.indices.data(),sheet.indices.size(),true,&small));
+    const std::uint16_t ids[]{0,1,2};
+    CHECK(mixed.Add({{0,0,0},{10,0,0},{0,10,0}},ids,3,false,&small));
+    mixed.Finish(&small);
+    CHECK(!mixed.FineOnly() && mixed.faces.size()==1);
+}
 void DeferredStandingParts() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
@@ -1530,6 +1588,14 @@ void Capture() {
     }
     const auto ambiguous=settle(40);
     CHECK(ambiguous && !ambiguous->names.empty() && ambiguous->names.begin()->second.invalid);
+    raycache::Begin(140);
+    const float slat[]={0,0,0,.25f,0,0,0,.25f,0};
+    put(80,slat);
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"slat.mdb");
+    const auto small=settle(140);
+    CHECK(small && small->names.count(L"slat") && small->names.at(L"slat").FineOnly());
+    CHECK(small && small->physical.count(L"slat") && small->physical.at(L"slat").front().indices.size()==3);
+    put(80,vertices);
     raycache::Begin(41);
     put(28,130); // position buffer extends beyond the supplied bytes
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"bad.mdb");
@@ -1663,7 +1729,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

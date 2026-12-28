@@ -1166,6 +1166,7 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPla
     struct Audit {
         unsigned visited=0,owner=0,removed=0,range=0,unknown=0,budget=0,unreadable=0,mismatch=0;
         unsigned noShapes=0,noDescriptor=0,noName=0,noMatch=0,noIndices=0;
+        unsigned physicalOnly=0,finePrimary=0,fineDeferred=0,fineRejected=0;
     } audit;
     for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
         ++audit.visited;
@@ -1203,11 +1204,25 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPla
             geo::PartFrame frame{};wchar_t name[128]{};
             if(!RayDescriptor(e.native[k],frame,name)){++audit.noDescriptor;return false;}
             const auto it=src->names.find(name);
-            if(it==src->names.end()){++audit.noName;return false;}
+            if(it==src->names.end()) {
+                ++audit.noName;
+                const auto indexed=src->physical.find(name);
+                if(indexed!=src->physical.end() && !indexed->second.empty())++audit.physicalOnly;
+                return false;
+            }
             const auto expected=geo::MeshEnvelope(*src,name,frame,found.model->parts[k]);
             if(deferred) {
                 if(detail.Defer(src,name,it->second,frame,expected,transform,eye))return true;
                 ++audit.noMatch;return false;
+            }
+            if(it->second.FineOnly()) {
+                const auto outcome=detail.FinePart(src,name,it->second,frame,expected,found.model->parts[k],
+                                                   transform,move,eye,out,limit);
+                using Result=geo::DetailPlan::FineResult;
+                if(outcome==Result::rejected){++audit.fineRejected;return false;}
+                if(outcome==Result::deferred)++audit.fineDeferred;
+                else {++audit.finePrimary;++exact;}
+                return true;
             }
             const auto begin=out.size();
             if(!geo::ExactPart(it->second,frame,expected,transform,move,eye,out,limit)) {
@@ -1232,10 +1247,11 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPla
             Log("GPUFX DXR source offered=%u selected=%u visited=%u owner=%u removed=%u range=%u unknown=%u budget=%u unreadable=%u mismatch=%u partLimit=%u used=%zu",
                 candidates.offered,candidates.count,audit.visited,audit.owner,audit.removed,audit.range,
                 audit.unknown,audit.budget,audit.unreadable,audit.mismatch,available,available-budget);
-            Log("GPUFX DXR parts matched=%u absent=%u visual=%u missingPose=%u exact=%u empty=%u proxy=%u noProxy=%u overflow=%u moving=%u deferred=%u deferredFaces=%zu noShapes=%u noDescriptor=%u noName=%u noMatch=%u noIndices=%u",
+            Log("GPUFX DXR parts matched=%u absent=%u visual=%u missingPose=%u exact=%u empty=%u proxy=%u noProxy=%u overflow=%u moving=%u deferred=%u deferredFaces=%zu noShapes=%u noDescriptor=%u noName=%u noMatch=%u noIndices=%u physicalOnly=%u finePrimary=%u fineDeferred=%u fineRejected=%u",
                 survey.matched,survey.absent,survey.visual,survey.missingPose,survey.exact,survey.empty,
                 survey.proxy,survey.noProxy,survey.overflow,survey.moving,survey.deferred,detail.deferredFaces,
-                audit.noShapes,audit.noDescriptor,audit.noName,audit.noMatch,audit.noIndices);
+                audit.noShapes,audit.noDescriptor,audit.noName,audit.noMatch,audit.noIndices,
+                audit.physicalOnly,audit.finePrimary,audit.fineDeferred,audit.fineRejected);
         }
     }
     if(Cfg().debug && dynamic) {

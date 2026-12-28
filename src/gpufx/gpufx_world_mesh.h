@@ -71,6 +71,22 @@ bool WalkFaces(const std::vector<Vec3>& vertices,const std::uint16_t* indices,st
     return true;
 }
 
+// A fine-only MDB may have no face above the normal area threshold.
+// Retain at most the cost of the old solid-panel fallback on the load
+// stack. Do not change ranking or storage of any normal model.
+struct FineFaces {
+    std::array<Facet,kBoxTriangles> ranked;
+    unsigned count=0;
+    void Offer(const Facet& f) noexcept {
+        if(!(f.weight>1.e-6f && f.weight<kMinWeight))return;
+        if(count==ranked.size()) {
+            if(f.weight<=ranked.front().weight)return;
+            std::pop_heap(ranked.begin(),ranked.end());--count;
+        }
+        ranked[count++]=f;
+        std::push_heap(ranked.begin(),ranked.begin()+count);
+    }
+};
 struct Surface {
     Bounds bounds;
     std::vector<Facet> faces;
@@ -90,15 +106,22 @@ struct Surface {
         bounds.Add(other.bounds.low);bounds.Add(other.bounds.high);
         for(const auto& face:other.faces)Offer(face);
     }
-    void Finish() {std::sort_heap(faces.begin(),faces.end());}
+    void Finish(const FineFaces* fine=nullptr) {
+        if(fine && fine->count && faces.empty() && !invalid && sourceFaces)
+            faces.assign(fine->ranked.begin(),fine->ranked.begin()+fine->count);
+        std::sort_heap(faces.begin(),faces.end());
+    }
+    bool FineOnly() const noexcept {return !faces.empty() && faces.front().weight<kMinWeight;}
     // Both triangles and strips with restart markers. The tracked bounds
     // include even subthreshold faces so validation is independent of LOD.
-    bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip) {
+    bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip,
+             FineFaces* fine=nullptr) {
         return WalkFaces(vertices,indices,n,strip,[&](Vec3 x,Vec3 y,Vec3 z) {
             bounds.Add(x);bounds.Add(y);bounds.Add(z);
             const Vec3 normal=Cross(y-x,z-x);
             const auto weight=Dot(normal,normal);
             if(weight>1.e-6f && std::isfinite(weight))++sourceFaces;
+            if(fine && faces.empty() && weight<kMinWeight)fine->Offer({x,y,z,weight});
             Offer({x,y,z,weight});
             return true;
         });
