@@ -205,6 +205,10 @@ struct Execution {
                 }
                 for(UINT j=0;j<s.traced;++j)
                     Delta("isolated",j+1,unsigned(bindings[unsigned(f.plan.At(j))].dst),s.isolated[j]);
+                for(UINT j=0;j<s.axisTrials;++j) {
+                    Delta("table",j+2,j+1,s.table[j]);
+                    Delta("inline",j+2,j+1,s.immediate[j]);
+                }
             }
         } else if(s.committed) {
             ++t.native;t.dispatches+=s.dispatches;t.reused+=s.reused;

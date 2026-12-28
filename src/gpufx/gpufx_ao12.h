@@ -74,6 +74,8 @@ struct Stats {
     UINT w=0,h=0,sw=0,sh=0,dispatches=0,copies11=0,copies12=0;
     UINT64 compared=0,different=0,changed[kTextures]{};
     Difference planes[kTextures],isolated[kTraceSteps],stock[kTextures];
+    Difference table[2],immediate[2]; // private diagnosis for the two occlusion axes
+    UINT axisTrials=0;
     UINT traced=0;
     bool checkedStock=false;
     const char* traceFailure=nullptr;

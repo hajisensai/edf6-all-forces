@@ -217,8 +217,9 @@ struct Renderer::Impl {
     ComPtr<IDXGIAdapter3> adapter;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12RootSignature> signature;
-    ComPtr<ID3D12PipelineState> shaders[kCount];
+    enum class Bind : UINT {root,table,immediate};
+    ComPtr<ID3D12RootSignature> signatures[3];
+    ComPtr<ID3D12PipelineState> pipelines[3][kCount];
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     ComPtr<ID3D12DescriptorHeap> views;
@@ -290,8 +291,7 @@ struct Renderer::Impl {
         owner=context;w=s.w;h=s.h;sw=s.sw;sh=s.sh;
         const HMODULE runtime=post12::Runtime12();
         const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!create)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -313,22 +313,9 @@ struct Renderer::Impl {
         D3D12_COMMAND_QUEUE_DESC command{};command.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         AO_HR(device->CreateCommandQueue(&command,IID_PPV_ARGS(&queue)),"queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
-        D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0},
-                                         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,3},
-                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0}};
-        D3D12_ROOT_PARAMETER params[4]{};
-        params[0].ParameterType=params[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
-        params[0].Descriptor={0,0};params[1].Descriptor={1,0};
-        params[2].ParameterType=params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[2].DescriptorTable={2,ranges};params[3].DescriptorTable={1,ranges+2};
-        D3D12_ROOT_SIGNATURE_DESC root{};root.NumParameters=4;root.pParameters=params;
-        ComPtr<ID3DBlob> blob;
-        AO_HR(serialize(&root,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr),"root serialize");
-        AO_HR(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),
-              IID_PPV_ARGS(&signature)),"signature");
         for(UINT i=0;i<kTextures;++i)if(!Target(i,s))return false;
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=4*kCount;
+        hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=4*(kCount+slots);
         hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         AO_HR(device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&views)),"descriptor heap");
         auto hnd=views->GetCPUDescriptorHandleForHeapStart();
@@ -358,11 +345,47 @@ struct Renderer::Impl {
               nullptr,IID_PPV_ARGS(&constants)),"upload");
         D3D12_RANGE none{};void* p=nullptr;
         AO_HR(constants->Map(0,&none,&p),"map");mapped=static_cast<unsigned char*>(p);
+        for(UINT i=0;i<slots*4;++i) {
+            const D3D12_CONSTANT_BUFFER_VIEW_DESC cb{constants->GetGPUVirtualAddress()+i*stride,stride};
+            device->CreateConstantBufferView(&cb,hnd);hnd.ptr+=size;
+        }
         return true;
     }
-    bool Record(UINT index,const Frame& f,const Key& key,Stats& s,UINT single=UINT_MAX) noexcept {
+    bool Signature(Bind mode,Stats& s) noexcept {
+        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(post12::Runtime12(),"D3D12SerializeRootSignature");
+        if(!serialize)return Fail(s,"serialize",E_NOINTERFACE);
+        D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,3},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,0,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,1,0,0}};
+        D3D12_ROOT_PARAMETER params[4]{};
+        for(UINT i=0;i<2;++i) {
+            auto& p=params[i];
+            if(mode==Bind::root) {
+                p.ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;p.Descriptor={i,0};
+            } else if(mode==Bind::table) {
+                p.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;p.DescriptorTable={1,ranges+3+i};
+            } else {
+                p.ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;p.Constants={i,0,12};
+            }
+        }
+        params[2].ParameterType=params[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[2].DescriptorTable={2,ranges};params[3].DescriptorTable={1,ranges+2};
+        D3D12_ROOT_SIGNATURE_DESC root{};root.NumParameters=4;root.pParameters=params;
+        ComPtr<ID3DBlob> blob;
+        AO_HR(serialize(&root,D3D_ROOT_SIGNATURE_VERSION_1,&blob,nullptr),"root serialize");
+        AO_HR(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),
+              IID_PPV_ARGS(&signatures[unsigned(mode)])),"signature");
+        return true;
+    }
+    bool Record(UINT index,const Frame& f,const Key& key,Stats& s,UINT single=UINT_MAX,Bind mode=Bind::root) noexcept {
         auto& p=packets[index];p=Slot{};p.samplerId=key.owners.back();p.plan=f.plan;
-        for(UINT i=0;i<kCount;++i)if(f.plan.groups[i].x && !shaders[i]) {
+        auto& signature=signatures[unsigned(mode)];
+        auto& shaders=pipelines[unsigned(mode)];
+        if(!signature && !Signature(mode,s))return false;
+        for(UINT i=0;i<kCount;++i)if(f.plan.groups[i].x && !shaders[i] &&
+                                        (single==UINT_MAX || unsigned(f.plan.At(single))==i)) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};
             ps.pRootSignature=signature.Get();ps.CS={f.code[i],programs[i].size};
             AO_HR(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&shaders[i])),"PSO");
@@ -396,7 +419,16 @@ struct Renderer::Impl {
         const auto table=views->GetGPUDescriptorHandleForHeapStart();
         const UINT step=4*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         const auto cb=constants->GetGPUVirtualAddress()+stride*4*index;
-        list->SetComputeRootConstantBufferView(1,cb+stride*unsigned(Constants::settings));
+        const auto bind=[&](UINT slot,Constants id) {
+            const auto i=unsigned(id);
+            if(mode==Bind::root)list->SetComputeRootConstantBufferView(slot,cb+stride*i);
+            else if(mode==Bind::table) {
+                auto handle=table;
+                handle.ptr+=(kCount+index)*step+i*(step/4);
+                list->SetComputeRootDescriptorTable(slot,handle);
+            } else list->SetComputeRoot32BitConstants(slot,12,f.data[i],0);
+        };
+        bind(1,Constants::settings);
         using State=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE,
                        dst=D3D12_RESOURCE_STATE_COPY_DEST,uav=D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -430,7 +462,7 @@ struct Renderer::Impl {
             list->SetPipelineState(shaders[id].Get());
             auto start=table;start.ptr+=id*step;
             list->SetComputeRootDescriptorTable(2,start);
-            list->SetComputeRootConstantBufferView(0,cb+stride*unsigned(binding.cb));
+            bind(0,binding.cb);
             const auto groups=f.plan.groups[id];list->Dispatch(groups.x,groups.y,1);
         }
         for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
@@ -548,21 +580,37 @@ struct Renderer::Impl {
             const UINT index=unsigned(k);
             const auto& b=bindings[index];
             const UINT dst=unsigned(b.dst);
-            Isolate scope(dc.Get(),isolated.Get());
-            dc->CSSetShader(original.shaders[index],nullptr,0);
-            if(k!=Kernel::clear) {
-                ID3D11ShaderResourceView* from[]={reads[unsigned(b.src)].Get(),nullptr,
-                    k==Kernel::alongY?reads[unsigned(Texture::a)].Get():nullptr};
-                ID3D11Buffer* cb[]={constants11[unsigned(b.cb)].Get(),constants11[unsigned(Constants::settings)].Get()};
-                dc->CSSetConstantBuffers(0,2,cb);dc->CSSetShaderResources(0,3,from);
-                if(k==Kernel::blurX || k==Kernel::blurY)dc->CSSetSamplers(0,1,&original.filter);
+            {
+                Isolate scope(dc.Get(),isolated.Get());
+                dc->CSSetShader(original.shaders[index],nullptr,0);
+                if(k!=Kernel::clear) {
+                    ID3D11ShaderResourceView* from[]={reads[unsigned(b.src)].Get(),nullptr,
+                        k==Kernel::alongY?reads[unsigned(Texture::a)].Get():nullptr};
+                    ID3D11Buffer* cb[]={constants11[unsigned(b.cb)].Get(),constants11[unsigned(Constants::settings)].Get()};
+                    dc->CSSetConstantBuffers(0,2,cb);dc->CSSetShaderResources(0,3,from);
+                    if(k==Kernel::blurX || k==Kernel::blurY)dc->CSSetSamplers(0,1,&original.filter);
+                }
+                dc->CSSetUnorderedAccessViews(0,1,writes[dst].GetAddressOf(),nullptr);
+                const auto group=original.plan.groups[index];
+                dc->Dispatch(group.x,group.y,1);
             }
-            dc->CSSetUnorderedAccessViews(0,1,writes[dst].GetAddressOf(),nullptr);
-            const auto group=original.plan.groups[index];
-            dc->Dispatch(group.x,group.y,1);
-            dc->ClearState();
             if(!compare(dst,stock[dst].Get(),trial[dst].Get(),report.isolated[step]))return false;
             ++report.traced;
+            if(k==Kernel::alongX || k==Kernel::alongY) {
+                // Distinguish root-CBV lowering from arithmetic differences
+                // without changing any program or issuing a second live draw.
+                const UINT axis=k==Kernel::alongX?0u:1u;
+                for(auto mode:{Bind::table,Bind::immediate}) {
+                    if(!original.Current())return Fail(s,"session",E_ABORT);
+                    dc->CopyResource(trial[dst].Get(),proof.images[dst].before.Get());
+                    if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"binding in flight");
+                    if(!Record(slot,isolatedFrame,key,s,step,mode)){packets[slot]=Slot{};return false;}
+                    if(!Submit(slot,isolatedFrame,nullptr,s))return false;
+                    auto& change=mode==Bind::table?report.table[axis]:report.immediate[axis];
+                    if(!compare(dst,stock[dst].Get(),trial[dst].Get(),change))return false;
+                }
+                ++report.axisTrials;
+            }
             dc->CopyResource(trial[dst].Get(),stock[dst].Get());
         }
         for(UINT i=1;i<kTextures;++i)if(original.plan.Writes(i))

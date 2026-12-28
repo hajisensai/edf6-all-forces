@@ -311,6 +311,8 @@ struct Fixture {
         REQUIRE(s.traced==5 && s.checkedStock && !s.traceFailure && s.planes[2].bytes==s.different);
         REQUIRE(s.stock[2].bytes==s.different && !s.stock[1].bytes && !s.stock[3].bytes);
         for(UINT j=0;j<s.traced;++j)REQUIRE(!s.isolated[j].bytes);
+        REQUIRE(s.axisTrials==2);
+        for(UINT j=0;j<s.axisTrials;++j)REQUIRE(!s.table[j].bytes && !s.immediate[j].bytes);
         mismatch=false;
         REQUIRE(!renderer.Run(dc,frame,s) && !s.original && !s.committed);
         renderer.Reset();
