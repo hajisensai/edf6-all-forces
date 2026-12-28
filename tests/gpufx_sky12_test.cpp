@@ -42,7 +42,9 @@ struct Pending {
         return context==owner && idle.load();
     }
 };
-unsigned callbacks=0;
+unsigned callbacks=0,reports=0;
+crew::retire12::Summary measured{};
+void Snapshot(const crew::retire12::Summary& s) noexcept {measured=s;++reports;}
 void Recursive(ID3D11DeviceContext* context) noexcept {
     ++callbacks;crew::retire12::Sweep(context);
 }
@@ -122,6 +124,18 @@ bool Contracts() {
     REQUIRE(session.Use(dc,5,bind));
     session.Collect(dc,6);
     REQUIRE(!session.Get() && Pending::constructed==263 && Pending::released==263);
+    REQUIRE(Changed());
+    Report(0,&Snapshot);
+    REQUIRE(reports==1 && !Changed() && measured.id && measured.capacity==2);
+    REQUIRE(!std::strcmp(measured.channel,"gpufx_sky12_test.cpp"));
+    REQUIRE(measured.created==263 && measured.released==263 && measured.deferred==5 &&
+            measured.collected==5 && measured.failed==1 && measured.full==2);
+    REQUIRE(session.Use(dc,7,bind) && Changed());
+    Report(100,&Snapshot);REQUIRE(reports==1 && Changed());
+    Report(2000,&Snapshot);REQUIRE(reports==2 && measured.created==264 && measured.released==263);
+    session.Collect(dc,8);
+    Report(4000,&Snapshot);REQUIRE(reports==3 && measured.released==264);
+    Report(6000,&Snapshot);REQUIRE(reports==3 && !Changed());
     return true;
 }
 }

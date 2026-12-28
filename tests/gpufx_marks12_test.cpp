@@ -1,6 +1,7 @@
 // Driver-independent material contracts by default. Offline DX11/12
 // runs read only the user's local programs and never load the game DLL.
 #include "gpufx/gpufx_marks12.h"
+#include "gpufx/gpufx_material12_install.h"
 #include "gpufx_decal12_fixture.h"
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
@@ -14,6 +15,23 @@ using Microsoft::WRL::ComPtr;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("marks12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("marks12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
 bool Contracts() {
+    namespace m=crew::material12;
+    REQUIRE(!m::Mask(false,false) && m::Mask(true,false)==0x1f &&
+            m::Mask(false,true)==0x6f && m::Mask(true,true)==0x7f);
+    m::Once layouts,failed;UINT attempts=0;
+    REQUIRE(layouts.Run([&]{++attempts;return true;}) && layouts.Run([&]{++attempts;return false;}) && attempts==1);
+    REQUIRE(!failed.Run([&]{++attempts;return false;}) && !failed.Run([&]{++attempts;return true;}) && attempts==2);
+    m::Targets targets,partial;
+    UINT checked=0,bound=0,calls=0;
+    const auto check=[&]{++checked;return !bound;};
+    const auto bind=[&](unsigned i){++calls;bound|=1u<<i;return true;};
+    REQUIRE(!targets.Link(0,check,bind) && !targets.Link(0x80,check,bind) && !calls && !checked);
+    REQUIRE(targets.Link(0x6f,check,bind) && bound==0x6f && calls==6 && checked==1);
+    REQUIRE(targets.Link(0x1f,check,bind) && bound==0x7f && calls==7 && checked==1);
+    REQUIRE(targets.Link(0x7f,check,bind) && calls==7 && checked==1);
+    bound=calls=checked=0;
+    REQUIRE(!partial.Link(0x7f,check,[&](unsigned i){return i!=3 && bind(i);}) && calls==3);
+    REQUIRE(!partial.Link(0x7f,check,bind) && calls==3 && checked==1);
     REQUIRE(!Identify(nullptr,0) && !Identify("DXBC",4) && !Match(0,0));
     UINT ids=0;
     for(const auto& t:materials) {

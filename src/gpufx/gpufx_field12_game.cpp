@@ -5,6 +5,7 @@
 #include "gpufx_instance12_game.h"
 #include "gpufx_plant12_game.h"
 #include "gpufx_marks12.h"
+#include "gpufx_material12_install.h"
 #include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
@@ -674,6 +675,14 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
     std::memcpy(entry+6,&target,sizeof(target));
     return edf::RedirectToCode(image+site,original,sizeof(original),entry,sizeof(entry))!=nullptr;
 }
+bool InstallShaderSites() noexcept {
+    static material12::Once sites;
+    return sites.Run([]() noexcept {
+        return Fingerprint(0x1161DE9,0x23,0xB90B9FF0) && Fingerprint(0x1162129,0x23,0x44513818) &&
+            ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
+            ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
+    });
+}
 }
 
 void SetNativeMesh12Offline(bool offline) noexcept {
@@ -711,8 +720,17 @@ void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
     if(main.preference && !main.preference->observed)main.sample=true;
 }
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
-                          bool meshes,bool interface12) noexcept {
-    if((!probe && !enable && !shadow) || !image)return false;
+                          bool meshes,bool interface12,bool materials) noexcept {
+    if(!image)return false;
+    bool materialReady=false;
+    if(materials) {
+        const auto mask=material12::Mask(plant12::Installed(),marks12::Installed());
+        const bool programs=mask && InstallShaderSites();
+        const bool layouts=programs && mesh12::InstallLayoutsOnly();
+        materialReady=layouts && fieldcolor::InstallMaterialTargets(mask);
+        Log("MATERIAL12 shaders=%d layouts=%d requested=%02X surfaces=%d",programs,layouts,mask,materialReady);
+    }
+    if(!probe && !enable && !shadow)return materialReady;
     if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||
        !retire12::Listen(&fieldcolor::Batch::Collect))return false;
     if(meshes || probe)geometry12::session.RequireOffline();
@@ -730,8 +748,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const bool depthVerified=enable && Fingerprint(0x11E400B,0x31,0x1F9D628B);
     const bool shadowVerified=shadow && Fingerprint(0x11E4099,0x39,0x98E34515) && Fingerprint(0x11E40CA,0xD,0x81E1F1C0);
     const bool canDraw=(probe || depthVerified || shadowVerified) && Fingerprint(kField,0xAD0,0x739F1133) &&
-        Fingerprint(0x11E1776,0x1C,0x31A627BC) &&
-        Fingerprint(0x1161DE9,0x23,0xB90B9FF0) && Fingerprint(0x1162129,0x23,0x44513818);
+        Fingerprint(0x11E1776,0x1C,0x31A627BC);
     // At this call only, carry the saved pass and render object in the
     // two zero argument slots. The return address adds eight to both offsets.
     Byte entry[]={0x8b,0xd3,0x44,0x8b,0x44,0x24,0x30,0x4c,0x8b,0x4c,0x24,0x40,
@@ -756,9 +773,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const auto selection=fieldcolor::Selection::Parse(comparison,mode);
     const bool denseSweep=request && dense[0]==L'1' && selection.sweep;
     const bool delayed=request && dense[0]==L'2' && selection.scan && !selection.sweep && !selection.focus;
-    const bool shaders=ok && canDraw &&
-        ShaderSite(0x1161E03,0x78,reinterpret_cast<std::uintptr_t>(&Pixel)) &&
-        ShaderSite(0x1162143,0x60,reinterpret_cast<std::uintptr_t>(&Vertex));
+    const bool shaders=ok && canDraw && InstallShaderSites();
     enabled[0]=shaders && depthEnd && depthVerified && redirect(kSubmitCall,kSubmit,reinterpret_cast<void*>(&Submit));
     enabled[1]=shaders && shadowEnd && redirect(kShadowSubmitCall,kSubmit,reinterpret_cast<void*>(&Submit));
     // 0x11E1630's non-null batch branch only appends to a vector,

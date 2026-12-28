@@ -66,6 +66,7 @@ thread_local Report report;
 thread_local retire12::SessionOwner<Renderer> renderer;
 void Collect(ID3D11DeviceContext* c) noexcept {renderer.Collect(c,session.load(std::memory_order_acquire));}
 }
+bool Installed() noexcept {return installed.load(std::memory_order_acquire);}
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept {
     if(installed.load(std::memory_order_acquire))Remember(shader,bytes,size);
 }

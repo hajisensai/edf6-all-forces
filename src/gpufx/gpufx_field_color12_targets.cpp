@@ -2,6 +2,7 @@
 // target at 0x112974F is not part of the pass-1 MRT set.
 #include "gpufx_shared12.h"
 #include "gpufx_field_color12_targets.h"
+#include "gpufx_material12_install.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -14,6 +15,7 @@ constexpr unsigned kSites[]={0x11296EA,0x1129707,0x112972B,0x1129776,0x112979D,0
 using Factory=bool(*)(Byte*,Byte*,const D3D11_TEXTURE2D_DESC*,const D3D11_SHADER_RESOURCE_VIEW_DESC*,
                       const D3D11_RENDER_TARGET_VIEW_DESC*,const D3D11_UNORDERED_ACCESS_VIEW_DESC*);
 std::atomic<bool> armed{false};
+std::atomic<unsigned> surfacesEnabled{};
 bool Code(unsigned offset,unsigned size,unsigned signature) noexcept {
     if(!Readable(image+offset,size))return false;
     unsigned hash=2166136261u;
@@ -24,7 +26,7 @@ template<unsigned Target>
 bool Create(Byte* owner,Byte* renderer,const D3D11_TEXTURE2D_DESC* desc,const D3D11_SHADER_RESOURCE_VIEW_DESC* srv,
             const D3D11_RENDER_TARGET_VIEW_DESC* rtv,const D3D11_UNORDERED_ACCESS_VIEW_DESC* uav) noexcept {
     const auto make=reinterpret_cast<Factory>(image+kFactory);
-    if(armed.load(std::memory_order_acquire) && owner && desc && !srv && !rtv && !uav &&
+    if((surfacesEnabled.load(std::memory_order_acquire)&(1u<<Target)) && owner && desc && !srv && !rtv && !uav &&
        surfaces::Target(Target,*desc)) {
         auto d=*desc;
         d.MiscFlags=post12::kSharedFlags;
@@ -74,21 +76,34 @@ HRESULT __fastcall Array(ID3D11Device* device,ID3D11DeviceContext* context,const
     }
     return make(device,context,header,data,bytes,maximum,usage,bind,cpu,misc,srgb,texture,view);
 }
+bool BindTargets(unsigned mask) noexcept {
+    static material12::Targets sites;
+    const Factory call[]={&Create<0>,&Create<1>,&Create<2>,&Create<3>,&Create<4>,&Create<5>,&Create<6>};
+    return sites.Link(mask,[]() noexcept {
+        return Code(0x112969B,0x155,0xA96AFDD0) && Code(kFactory,0x1D0,0xF821A16B) &&
+               Code(0x1120FD0,0x1F0,0x484AC034);
+    },[&](unsigned i) noexcept {
+        bool changed=false;
+        return RedirectCall(image+kSites[i],image+kFactory,reinterpret_cast<void*>(call[i]),changed) && changed;
+    });
+}
+}
+bool InstallMaterialTargets(unsigned mask) noexcept {
+    if(!image || !BindTargets(mask))return false;
+    surfacesEnabled.fetch_or(mask,std::memory_order_release);
+    return true;
 }
 bool InstallSharedColours(bool release) noexcept {
     wchar_t flag[2]{};
-    if(!release && (GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_SHARE",flag,2)!=1 || flag[0]!=L'1'))return false;
-    if(!Code(0x162F340,0x150,0x40AEE9C4) || !Code(kArrayFactory,0x150,0x9B1D6AB9) ||
-       !Code(0x112969B,0x155,0xA96AFDD0) || !Code(kFactory,0x1D0,0xF821A16B) ||
-       !Code(0x1120FD0,0x1F0,0x484AC034))return false;
-    const Factory call[]={&Create<0>,&Create<1>,&Create<2>,&Create<3>,&Create<4>,&Create<5>,&Create<6>};
-    for(unsigned i=0;i<7;++i) {
-        bool changed=false;
-        if(!RedirectCall(image+kSites[i],image+kFactory,reinterpret_cast<void*>(call[i]),changed) || !changed)return false;
-    }
-    bool linked=false;
-    if(!RedirectCall(image+kArrayCall,image+kArrayFactory,reinterpret_cast<void*>(&Array),linked) || !linked)return false;
-    armed.store(true,std::memory_order_release);
-    return true;
+    if(!image || (!release && (GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_SHARE",flag,2)!=1 || flag[0]!=L'1')))return false;
+    static material12::Once complete;
+    return complete.Run([]() noexcept {
+        if(!Code(0x162F340,0x150,0x40AEE9C4) || !Code(kArrayFactory,0x150,0x9B1D6AB9) || !BindTargets(0x7f))return false;
+        bool linked=false;
+        if(!RedirectCall(image+kArrayCall,image+kArrayFactory,reinterpret_cast<void*>(&Array),linked) || !linked)return false;
+        surfacesEnabled.store(0x7f,std::memory_order_release);
+        armed.store(true,std::memory_order_release);
+        return true;
+    });
 }
 }

@@ -26,6 +26,7 @@ struct Receiver {
     bool handled=false;
 };
 bool Take(Kind kind,const Request& draw) noexcept;
+bool Installed() noexcept;
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept;
 }
 namespace crew {

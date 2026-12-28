@@ -14,6 +14,61 @@ using Callback=void (*)(ID3D11DeviceContext*) noexcept;
 namespace detail {
 inline std::atomic<Callback> callbacks[32]{};
 enum Status:unsigned {Free,Owned,Pending,Checking};
+struct Meter;
+inline std::atomic<Meter*> registered[64]{};
+inline std::atomic<bool> changed{};
+inline std::atomic<std::uint64_t> nextReport{};
+struct Meter {
+    std::atomic<std::uint64_t> created{0},released{0},deferred{0},collected{0},full{0},failed{0};
+    std::atomic<const char*> channel{nullptr};
+    std::atomic<bool> dirty{};
+    std::size_t capacity=0;
+    void Register(const char* source,std::size_t slots) noexcept {
+        const char* name=source;
+        for(const char* p=source;*p;++p)if(*p=='/' || *p=='\\')name=p+1;
+        const char* expected=nullptr;
+        if(!channel.compare_exchange_strong(expected,name,std::memory_order_acq_rel))return;
+        capacity=slots;
+        for(auto& entry:registered) {
+            Meter* empty=nullptr;
+            if(entry.compare_exchange_strong(empty,this,std::memory_order_release))return;
+        }
+    }
+    void Change() noexcept {
+        dirty.store(true,std::memory_order_release);
+        changed.store(true,std::memory_order_release);
+    }
+};
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+}
+
+// Cumulative counts of ownership changes, not command submissions,
+// resource counts, or estimates of driver allocation size.
+struct Summary {
+    const char* channel;
+    unsigned id;
+    std::size_t capacity;
+    std::uint64_t created,released,deferred,collected,full,failed;
+};
+inline bool Changed() noexcept {return detail::changed.load(std::memory_order_acquire);}
+inline void Report(std::uint64_t now,void (*emit)(const Summary&) noexcept) noexcept {
+    if(!emit || !Changed())return;
+    auto next=detail::nextReport.load(std::memory_order_relaxed);
+    if(now<next || !detail::nextReport.compare_exchange_strong(next,now+2000,std::memory_order_relaxed))return;
+    if(!detail::changed.exchange(false,std::memory_order_acq_rel))return;
+    unsigned id=0;
+    for(auto& entry:detail::registered) {
+        ++id;
+        auto* m=entry.load(std::memory_order_acquire);
+        if(!m || !m->dirty.exchange(false,std::memory_order_acq_rel))continue;
+        // A completed owner counts only after its destructor returned.
+        const auto collected=m->collected.load(std::memory_order_acquire);
+        const auto released=m->released.load(std::memory_order_acquire);
+        const auto deferred=m->deferred.load(std::memory_order_acquire);
+        emit({m->channel.load(std::memory_order_acquire),id,m->capacity,
+              m->created.load(std::memory_order_acquire),released,deferred,collected,
+              m->full.load(std::memory_order_relaxed),m->failed.load(std::memory_order_relaxed)});
+    }
 }
 
 // Register once at install, before enabling the hook. No callback is
@@ -81,6 +136,7 @@ class ThreadOwner {
         T* value=nullptr;
     };
     inline static Slot slots_[Capacity]{};
+    inline static detail::Meter meter_{};
     Slot* local_=nullptr;
     bool busy_=false;
 
@@ -88,13 +144,18 @@ class ThreadOwner {
         if(!local_)return;
         auto* const old=local_;
         local_=nullptr;
+        meter_.deferred.fetch_add(1,std::memory_order_release);
         old->status.store(detail::Pending,std::memory_order_release);
+        meter_.Change();
     }
-    static void Destroy(Slot& slot) noexcept {
+    static void Destroy(Slot& slot,bool collected=false) noexcept {
         T* const dead=slot.value;
         slot.value=nullptr;
         delete dead;
+        meter_.released.fetch_add(1,std::memory_order_release);
+        if(collected)meter_.collected.fetch_add(1,std::memory_order_release);
         slot.status.store(detail::Free,std::memory_order_release);
+        meter_.Change();
     }
 public:
     constexpr ThreadOwner() noexcept=default;
@@ -117,25 +178,35 @@ public:
             unsigned old=detail::Pending;
             if(slot.status.load(std::memory_order_acquire)!=old ||
                !slot.status.compare_exchange_strong(old,detail::Checking,std::memory_order_acq_rel))continue;
-            if(slot.value->TryRetire(context)){Destroy(slot);++released;}
+            if(slot.value->TryRetire(context)){Destroy(slot,true);++released;}
             else slot.status.store(detail::Pending,std::memory_order_release);
         }
         return released;
     }
-    T* Acquire(ID3D11DeviceContext* context) noexcept {
+    T* Acquire(ID3D11DeviceContext* context,const char* source=__builtin_FILE()) noexcept {
         if(!context || busy_)return nullptr;
         if(local_)return local_->value;
         busy_=true;
+        if(!meter_.channel.load(std::memory_order_acquire))meter_.Register(source?source:"unknown",Capacity);
         Collect(context);
+        bool attempted=false;
         for(auto& slot:slots_) {
             unsigned old=detail::Free;
             if(!slot.status.compare_exchange_strong(old,detail::Owned,std::memory_order_acq_rel))continue;
+            attempted=true;
             try {slot.value=new(std::nothrow) T{};}
             catch(...) {slot.value=nullptr;}
-            if(slot.value)local_=&slot;
-            else slot.status.store(detail::Free,std::memory_order_release);
+            if(slot.value) {
+                local_=&slot;
+                meter_.created.fetch_add(1,std::memory_order_release);
+                meter_.Change();
+            } else {
+                slot.status.store(detail::Free,std::memory_order_release);
+                if(!meter_.failed.fetch_add(1,std::memory_order_relaxed))meter_.Change();
+            }
             break;
         }
+        if(!attempted && !meter_.full.fetch_add(1,std::memory_order_relaxed))meter_.Change();
         busy_=false;
         return Get();
     }
@@ -181,12 +252,12 @@ public:
         Switch(context,token);
     }
     template<class F>
-    bool Use(ID3D11DeviceContext* context,std::uint64_t token,F&& invoke) {
+    bool Use(ID3D11DeviceContext* context,std::uint64_t token,F&& invoke,const char* source=__builtin_FILE()) {
         if(busy_ || !context)return false;
         Scope scope(busy_);
         Switch(context,token);
         if(!(token&1))return false;
-        auto* p=owner_.Acquire(context);
+        auto* p=owner_.Acquire(context,source);
         return p && invoke(*p);
     }
 };

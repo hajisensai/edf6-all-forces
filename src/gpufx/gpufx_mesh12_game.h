@@ -4,6 +4,8 @@
 namespace crew::continuous { struct ViewKey; }
 namespace crew::field12 { enum class Submission; }
 namespace crew::mesh12 {
+// Independent of model draws, batching, performance probes and view hooks.
+bool InstallLayoutsOnly() noexcept;
 // Dispatched by the existing game shader creation hooks.
 void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;

@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_material12_install.h"
 #include "gpufx_instance12_game.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
@@ -658,6 +659,17 @@ void BeginView() noexcept {
     else if(colourMode!=Mode::off && scene.Fresh())paintControl.BeginView();
     ++scene.views;
 }
+bool InstallLayoutsOnly() noexcept {
+    if(!image)return false;
+    static material12::Once sites;
+    return sites.Run([]() noexcept {
+        constexpr Byte first[]={0x48,0x8d,0x55,0xc0,0xff,0x50,0x58};
+        constexpr Byte second[]={0x48,0x8b,0xd6,0xff,0x50,0x58};
+        const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
+        return Fingerprint(0x115EF3A,0x2A,0x20927036) && Fingerprint(0x115F514,0x2B,0x16C7B312) &&
+            Dispatch(0x115EF5D,first,sizeof(first),4,layout) && Dispatch(0x115F539,second,sizeof(second),3,layout);
+    });
+}
 bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool release) noexcept {
     if(!image || installed.load(std::memory_order_acquire))return false;
     if(release && (!mainDepth || !shadowDepth || !allowDense))return false;
@@ -676,13 +688,9 @@ bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool rel
     const bool verified=Fingerprint(0x1104136,0x34,0xEF7F4A92) &&
         Fingerprint(kLod,0x1D8,0x5577B016) && Fingerprint(0x1103F7D,0x54,0x3C7ADD59) &&
         Fingerprint(0x1103FD6,0x28,0x6F2EBC94) && Fingerprint(0x10FFAC0,0xA0,0x8DD21D22) &&
-        Fingerprint(0x10FF549,0x13,0xFC04D020) && Fingerprint(0x10FF5B4,0x13,0xFC04D020) &&
-        Fingerprint(0x115EF3A,0x2A,0x20927036) && Fingerprint(0x115F514,0x2B,0x16C7B312);
-    constexpr Byte first[]={0x48,0x8d,0x55,0xc0,0xff,0x50,0x58};
-    constexpr Byte second[]={0x48,0x8b,0xd6,0xff,0x50,0x58};
+        Fingerprint(0x10FF549,0x13,0xFC04D020) && Fingerprint(0x10FF5B4,0x13,0xFC04D020);
     constexpr Byte indexed[]={0x48,0x8b,0x01,0xff,0x50,0x60};
     constexpr Byte tail[]={0xe9,0x36,0xfc,0xff,0xff};
-    const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
     const auto installIndexed=[&](unsigned site,unsigned origin,std::uintptr_t entry) {
         if(!Dispatch(site,indexed,sizeof(indexed),0,entry))return false;
         // A later hook can fail independently. This one still forwards
@@ -690,8 +698,7 @@ bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool rel
         coverage::Owner(origin);
         return true;
     };
-    const bool hooks=verified && Dispatch(0x115EF5D,first,sizeof(first),4,layout) &&
-        Dispatch(0x115F539,second,sizeof(second),3,layout) &&
+    const bool hooks=verified && InstallLayoutsOnly() &&
         installIndexed(0x10FF556,coverage::geometry::modelA,
             reinterpret_cast<std::uintptr_t>(&Indexed<coverage::geometry::modelA>)) &&
         installIndexed(0x10FF5C1,coverage::geometry::modelB,

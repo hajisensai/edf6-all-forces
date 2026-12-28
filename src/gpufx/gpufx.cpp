@@ -2887,7 +2887,8 @@ bool Install() noexcept {
         if(Cfg().enabled && Cfg().debug && Cfg().nativeMarks12)
             InstallNativeMarks12(true);
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
-            Cfg().nativeMesh12,Cfg().nativeInterface12);
+            Cfg().nativeMesh12,Cfg().nativeInterface12,
+            Cfg().debug && (Cfg().nativePlant12 || Cfg().nativeMarks12));
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
@@ -3278,6 +3279,12 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     retire12::Sweep(context);
+    if(retire12::Changed() && Cfg().debug) {
+        retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
+            Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
+                v.channel,v.id,v.capacity,v.created,v.released,v.deferred,v.collected,v.full,v.failed);
+        });
+    }
     BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.

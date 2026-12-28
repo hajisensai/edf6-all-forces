@@ -176,6 +176,7 @@ bool Attach() noexcept {
     coverage::Owner(site);return true;
 }
 }
+bool Installed() noexcept {return installed.load(std::memory_order_acquire);}
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept {
     if(installed.load(std::memory_order_acquire))Remember(shader,bytes,length);
 }

@@ -81,6 +81,7 @@ public:
     bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 };
+bool Installed() noexcept;
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept;
 }
 namespace crew {
