@@ -3,6 +3,7 @@
 // IA setup. No other calls to ID3D11DeviceContext::Draw are intercepted.
 #include "gpufx_ui12_game.h"
 #include "gpufx_ui12.h"
+#include "gpufx_ui12_ms.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -170,7 +171,7 @@ struct FullPass {
         const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e);
         if(e.proof && e.consumed)coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
         if(e.issued)coverage::Count(kDraw+3,coverage::Op::DrawInstanced,
-            e.committed?coverage::Path::Native12:coverage::Path::Proof12);
+            e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
         if(e.proof) {
             ++tests;
             if(e.Exact())confirmed=true;
@@ -206,6 +207,7 @@ struct FullPass {
     }
 };
 thread_local FullPass pass;
+#include "gpufx_ui12_ms_game.inc"
 
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
@@ -222,9 +224,12 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
         if(full)++totals.full;
         const bool survey=selected==Mode::Inspect;
         if(!survey)pass.CheckReset();
+        if(composite::active)composite::session.Reset();
         if((full && (totals.full<=3 || !(totals.full%600))) ||
            (survey && (totals.draws<=256 || !(totals.draws%127))))Inspect(dc,n,first,full);
         if(full && !survey && pass.Handle(dc,*pending))return;
+        if(composite::active && composite::current && !first && n==4 &&
+           composite::session.Handle(dc,*composite::current))return;
         if(totals.draws==1 || !(totals.draws%24000))
             Log("UI12 coverage draws=%llu full=%llu requests=%llu observed=%llu kinds=%u",
                 totals.draws,totals.full,totals.requests,totals.observed,totals.unique);
@@ -252,7 +257,7 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(selected!=Mode::Inspect && selected!=Mode::Survey) {
         const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
         const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
-        if(!vertex && !pixel)return;
+        if(!vertex && !pixel && !composite::MatchShader(code,length))return;
     }
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
@@ -278,7 +283,7 @@ void Install() noexcept {
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
         (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
     const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
-    if(hooks)coverage::Owner(kDraw+3);
+    if(hooks){coverage::Owner(kDraw+3);composite::Install();}
     enabled.store(hooks,std::memory_order_release);
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");

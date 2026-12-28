@@ -1,5 +1,7 @@
 #include "gpufx_ao12.h"
+#include "gpufx_ao12_axis.h"
 #include "../render_coverage.h"
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <atomic>
@@ -82,6 +84,21 @@ bool Fail(Stats& s,const char* stage,HRESULT hr=E_INVALIDARG) noexcept {
 }
 #define AO_HR(call,stage) do {const auto hr_=(call);if(FAILED(hr_))return Fail(s,stage,hr_);} while(0)
 
+bool ValidAxes(const Frame& f) noexcept {
+    // Read only the fields consumed by the programs. In particular the
+    // last two words of clip and blur can be stack padding.
+    constexpr UINT fields[]={2,8,11,2};
+    for(UINT block=0;block<4;++block)for(UINT i=0;i<fields[block];++i) {
+        if(block==unsigned(Constants::settings) && (i==6 || i==7))continue;
+        float value;std::memcpy(&value,f.data[block]+4*i,4);
+        if(!std::isfinite(value))return false;
+    }
+    const auto* settings=f.data[unsigned(Constants::settings)];
+    float cosine;UINT count=0,spacing=0;
+    std::memcpy(&cosine,settings+12,4);std::memcpy(&count,settings+24,4);std::memcpy(&spacing,settings+28,4);
+    return std::abs(cosine)<=1.f && count && spacing && UINT64(count)*spacing<64;
+}
+
 UINT64 Token(ID3D11DeviceChild* value) noexcept {
     static constexpr GUID tag={0xd8bc7453,0x246a,0x40b5,{0xb1,0x63,0x30,0xb4,0xe8,0x03,0xee,0x38}};
     static std::atomic<UINT64> next{1};
@@ -130,6 +147,7 @@ struct Key {
         if(!plan.Valid(s.w,s.h,s.sw,s.sh))return Fail(s,"plan");
         if(!plan.Clear() && (f.updated!=15 || (plan.count>3 && !add(kTextures+kCount,f.filter))))
             return Fail(s,"parameters");
+        if(!plan.Clear() && !ValidAxes(f))return Fail(s,"axis domain");
         for(UINT i=0;i<kCount;++i)if(plan.groups[i].x) {
             if(!add(kTextures+i,f.shaders[i]) || Stamp(f.code[i],programs[i].size)!=programs[i].hash)
                 return Fail(s,"shader");
@@ -221,6 +239,7 @@ struct Renderer::Impl {
     enum class Bind : UINT {root,table,immediate};
     ComPtr<ID3D12RootSignature> signatures[3];
     ComPtr<ID3D12PipelineState> pipelines[3][kCount];
+    ComPtr<ID3DBlob> axes[2];
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     ComPtr<ID3D12DescriptorHeap> views;
@@ -389,6 +408,21 @@ struct Renderer::Impl {
                                         (single==UINT_MAX || unsigned(f.plan.At(single))==i)) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};
             ps.pRootSignature=signature.Get();ps.CS={f.code[i],programs[i].size};
+            if(i==unsigned(Kernel::alongX) || i==unsigned(Kernel::alongY)) {
+                // The four other programs and the D3D11 reference still
+                // use the verified game blobs. No shader becomes eligible
+                // for live use until every affected image matches.
+                const bool x=i==unsigned(Kernel::alongX);
+                auto& compiled=axes[x?0:1];
+                if(!compiled) {
+                    const D3D_SHADER_MACRO macros[]={{"HORIZONTAL",x?"1":"0"},{nullptr,nullptr}};
+                    constexpr UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|
+                                         D3DCOMPILE_OPTIMIZATION_LEVEL3;
+                    AO_HR(D3DCompile(axisSource,sizeof(axisSource)-1,"AO axis",macros,nullptr,"main","cs_5_0",
+                                     flags,0,&compiled,nullptr),"axis compile");
+                }
+                ps.CS={compiled->GetBufferPointer(),compiled->GetBufferSize()};
+            }
             AO_HR(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&shaders[i])),"PSO");
         }
         constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;

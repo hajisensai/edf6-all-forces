@@ -1,0 +1,40 @@
+// One verified four-vertex colour composition, before the engine's
+// multisample UI overlays. No ownership is transferred until proof passes.
+#pragma once
+#include "gpufx_ui12.h"
+
+namespace crew::ui12 {
+// Captured at the stock strip producer. A different transform or texture
+// mapping must earn its own proof before a translated viewport is allowed.
+struct SampleGeometry {
+    FullVertex points[4]{};
+    float world[16]{};
+    bool Rectangle() const noexcept;
+};
+struct SampleEvidence {
+    const char* failure=nullptr;
+    HRESULT hr=S_OK;
+    UINT width=0,height=0,rows=0,tiles=0,issued=0,returned=0,packed=0,comparisons=0;
+    UINT samples=0,pixels=0,changed=0,different=0,resolvedDifferent=0;
+    bool proof=false,known=false,consumed=false,committed=false,reused=false;
+    bool Exact() const noexcept {
+        return proof && consumed && !failure && hr==S_OK && changed && !different &&
+               !resolvedDifferent && width && height && pixels==width*height && samples==8*pixels &&
+               issued==tiles && returned==tiles;
+    }
+};
+class SampleCompositor {
+    struct State;
+    std::unique_ptr<State> state_;
+public:
+    SampleCompositor() noexcept;
+    ~SampleCompositor() noexcept;
+    SampleCompositor(const SampleCompositor&)=delete;
+    SampleCompositor& operator=(const SampleCompositor&)=delete;
+    bool Reset() noexcept;
+    // The owner verifies both shader byte strings and the layout producer.
+    // A false return leaves the complete, opaque stock Draw with the caller.
+    bool Take(ID3D11DeviceContext* context,const Pair& code,const SampleGeometry& geometry,
+              bool allowCommit,SampleEvidence& e) noexcept;
+};
+} // namespace crew::ui12

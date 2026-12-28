@@ -4,6 +4,8 @@
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
 #include <cstdio>
+#include <cmath>
+#include <limits>
 #include <fstream>
 #include <vector>
 
@@ -190,9 +192,22 @@ struct Fixture {
         HR(device->CreateQuery(&query,&work));
         return true;
     }
-    bool Fill(UINT seed,int blur) {
+    bool Fill(UINT seed,int blur,bool curved=false) {
         std::vector<float> depth(std::size_t(w)*h);
-        for(UINT i=0;i<w*h;++i)depth[i]=.62f+.379f*(float((i*19u+seed*73u)%509)/509.f);
+        const float nearZ=.125f+.007f*seed,farZ=512.f+71.f*seed;
+        if(curved) {
+            // Smooth neighbouring depth deltas put the angular ramp
+            // inside its unsaturated range. Noise alone misses the
+            // rounding boundary between adjacent half-float outputs.
+            for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
+                const UINT i=x/2,j=y/2;
+                const float slope=std::sin(float(i)*.373f+seed)*std::cos(float(j)*.291f+seed*.21f);
+                const float wave=std::sin(float(i+j)*.019f);
+                const float noise=float((i*37+j*173+seed*13)%239)*.000021f;
+                const float z=1.42f+float(seed)*.91f+slope*(.004f+seed*.003f)+wave*.314f+noise;
+                depth[y*w+x]=(farZ-nearZ*farZ/z)/(farZ-nearZ);
+            }
+        } else for(UINT i=0;i<w*h;++i)depth[i]=.62f+.379f*(float((i*19u+seed*73u)%509)/509.f);
         dc->UpdateSubresource(input.Get(),0,nullptr,depth.data(),w*4,0);
         dc->CopyResource(host[0].texture.Get(),input.Get());
         std::vector<UINT> pattern(std::size_t(sw)*sh);
@@ -207,9 +222,13 @@ struct Fixture {
         for(UINT i=0;i<kCount;++i){frame.shaders[i]=shaders[i].Get();frame.code[i]=code.bytes[i].data();}
         if(blur>=0) {
             const float sx=float(w/2),sy=float(h/2),fx=.75f+.11f*seed,fy=1.38f;
-            const float clip[]={.125f+.007f*seed,512.f+71.f*seed,0.f,0.f};
+            const float clip[]={nearZ,farZ,0.f,0.f};
             const float projection[]={sx,sy,1.f/sx,1.f/sy,2.f/fx,-2.f/fy,-1.f/fx,1.f/fy,fx,fy,1.f/fx,1.f/fy};
             float settings[]={.1f+.12f*seed,.3f,.4f,.8f,31.f,2.f,0.f,0.f,.65f,.25f,1.f,0.f};
+            if(curved) {
+                const float edgeCase[]={.0001f,.02f+.15f*seed,.13f,.05f,.2f,42.f,0.f,0.f,1.f,20.f,50.f,0.f};
+                std::memcpy(settings,edgeCase,sizeof(settings));
+            }
             constexpr UINT taps[]={4,4};std::memcpy(settings+6,taps,sizeof(taps));
             const float edge[]={.035f+.01f*seed,1.f,0.f,0.f};
             REQUIRE(frame.Update(Constants::clip,clip,sizeof clip));
@@ -248,7 +267,7 @@ struct Fixture {
             t.dc->ClearUnorderedAccessViewFloat(t.host[2].uav.Get(),overwrite);
         }
     }
-    bool Compare() {
+    bool Compare(bool curved) {
         for(UINT i=1;i<kTextures;++i) {
             dc->CopyResource(read[i][0].Get(),host[i].texture.Get());
             dc->CopyResource(read[i][1].Get(),expected[i].texture.Get());
@@ -258,16 +277,23 @@ struct Fixture {
             HR(dc->Map(read[i][0].Get(),0,D3D11_MAP_READ,0,&a));
             const auto hr=dc->Map(read[i][1].Get(),0,D3D11_MAP_READ,0,&b);
             if(FAILED(hr)){dc->Unmap(read[i][0].Get(),0);return false;}
-            bool same=true;
-            for(UINT y=0;y<sh;++y)
-                same&=!std::memcmp(static_cast<BYTE*>(a.pData)+y*a.RowPitch,static_cast<BYTE*>(b.pData)+y*b.RowPitch,sw*4);
+            bool same=true;UINT partial=0;
+            for(UINT y=0;y<sh;++y) {
+                const auto* row=static_cast<const BYTE*>(a.pData)+y*a.RowPitch;
+                same&=!std::memcmp(row,static_cast<BYTE*>(b.pData)+y*b.RowPitch,sw*4);
+                if(curved && i==2)for(UINT x=0;x<sw;++x) {
+                    UINT16 v=0;std::memcpy(&v,row+x*4,sizeof(v));
+                    partial+=v && v<0x3c00;
+                }
+            }
             dc->Unmap(read[i][0].Get(),0);dc->Unmap(read[i][1].Get(),0);
             REQUIRE(same);
+            if(curved && i==2)REQUIRE(partial>sw*sh/8);
         }
         return true;
     }
-    bool Step(Renderer& renderer,int blur,UINT seed,bool proof) {
-        REQUIRE(Fill(seed,blur));
+    bool Step(Renderer& renderer,int blur,UINT seed,bool proof,bool curved=false) {
+        REQUIRE(Fill(seed,blur,curved));
         Reference(expected);
         Stats s{};
         // The rendering layer must preserve an unrelated consumer binding.
@@ -289,7 +315,7 @@ struct Fixture {
             REQUIRE(previous.Get()==constants[0].Get());
         }
         dc->ClearState();
-        REQUIRE(Compare());
+        REQUIRE(Compare(curved));
         D3D11_QUERY_DATA_PIPELINE_STATISTICS stats{};
         REQUIRE(dc->GetData(work.Get(),&stats,sizeof(stats),0)==S_OK);
         REQUIRE(!stats.VSInvocations && !stats.PSInvocations && (proof?stats.CSInvocations!=0:!stats.CSInvocations));
@@ -300,6 +326,13 @@ struct Fixture {
         Stats s{};
         auto bad=frame;bad.updated=7;
         REQUIRE(!renderer.Run(dc,bad,s) && !s.original && !s.committed);
+        for(const auto cosine:{1.01f,-1.01f,std::numeric_limits<float>::infinity(),
+                               std::numeric_limits<float>::quiet_NaN()}) {
+            bad=frame;std::memcpy(bad.data[2]+12,&cosine,4);
+            REQUIRE(!renderer.Run(dc,bad,s) && !s.original && !s.committed && !s.dispatches);
+        }
+        bad=frame;std::memset(bad.data[2]+24,0,8);
+        REQUIRE(!renderer.Run(dc,bad,s) && !s.original && !s.committed && !s.dispatches);
         bad=frame;bad.textures[1]=bad.textures[2];
         REQUIRE(!renderer.Run(dc,bad,s) && !s.original && !s.committed);
         bad=frame;bad.code[1]=nullptr;
@@ -344,11 +377,12 @@ struct Fixture {
 int main(int argc,char** argv) {
     if(!Contracts())return 1;
     if(argc==1){std::puts("ao12 contracts passed");return 0;}
-    bool shared=false,fourK=false,debug=false,gbv=false;
+    bool shared=false,fourK=false,debug=false,gbv=false,matrix=false;
     if(argc<3 || (std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--hardware")))return 2;
     for(int i=3;i<argc;++i) {
         if(!std::strcmp(argv[i],"--shared"))shared=true;
         else if(!std::strcmp(argv[i],"--4k"))fourK=true;
+        else if(!std::strcmp(argv[i],"--matrix"))matrix=true;
         else if(!std::strcmp(argv[i],"--sdk"))debug=true;
         else if(!std::strcmp(argv[i],"--gbv"))gbv=debug=true;
         else return 2;
@@ -372,6 +406,20 @@ int main(int argc,char** argv) {
             Fixture split(original,device.Get(),dc.Get(),317,201,320,113);
             ok=split.Init(shared) && split.Test(engine) && t.Step(engine,1,6,false);
         }
+        dc->ClearState();engine.Reset();
+    }
+    if(ok && matrix) {
+        Renderer engine;
+        Fixture curves(original,device.Get(),dc.Get(),1920,1080,960,540);
+        ok=curves.Init(shared);
+        for(UINT seed=0;ok && seed<5;++seed)ok=curves.Step(engine,0,seed,seed==0,true);
+        if(ok)ok=curves.Step(engine,1,2,true,true) && curves.Step(engine,1,3,false,true);
+        dc->ClearState();engine.Reset();
+    }
+    if(ok && matrix && !fourK) {
+        Renderer engine;
+        Fixture large(original,device.Get(),dc.Get(),3840,2160,1920,1080);
+        ok=large.Init(shared) && large.Test(engine);
         dc->ClearState();engine.Reset();
     }
     dc->Flush();

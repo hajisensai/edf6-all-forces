@@ -649,3 +649,5 @@ bool Compositor::Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad&
     return state_->Run(current,allowCommit,e);
 }
 } // namespace crew::ui12
+
+#include "gpufx_ui12_ms.inc"
