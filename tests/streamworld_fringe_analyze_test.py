@@ -199,6 +199,86 @@ class AirEvidence(unittest.TestCase):
         self.assertFalse(window_gpu_evidence(evidence))
         self.assertEqual(evidence['window_probe']['invalid_vectors'], 1)
 
+    def test_expanding_weather_field_separates_missing_and_failed_windows(self):
+        from atmosphere_run import summary, wind_growth_evidence
+        def field(serial, size):
+            return (f'WIND map serial={serial} grid=96x10x96 bounds=({-size//2},{-size//2},{size},{size}) '
+                    'terrain=9216/9216 obstacles=0 houses=0 open=0/0 flowing=0 lost=0 failures=0')
+
+        def impulses(serial, steps):
+            return (f'WIND sources serial={serial} steps={steps} eligible=2 overflow=1 peak_blocks=2 '
+                    'peak_state_bytes=172048 uncovered=0 no_receiver=0 source_J=100 applied_J=99 limited_J=1 '
+                    'roundoff_J=0 unprocessed=0 seam_J=2 seam_error_J=0 expired=0 continuity=1 streamed=1 generation=4')
+
+        carried = ('WIND expanded serial=21 previous=(1000,1000) bounds=(-700,-700,1400,1400) '
+                   'active=9 surveyed=500 asleep=10 restored=0 retained=6 '
+                   'carry_in_J=-20 carry_out_J=-20 carry_limited_J=0 carry_absolute_J=40 generation=4')
+        first = [field(1, 1000), impulses(1, 1)]
+        second = [field(27, 1400), impulses(27, 26)]
+        data = summary(first+[carried]+second)
+        self.assertTrue(wind_growth_evidence(data, True))
+        self.assertEqual(data['wind_continuity']['verified_steps'], 26)
+        self.assertEqual(data['wind_continuity']['verified_nonzero_carry'], 1)
+        self.assertEqual(data['problems'], [])
+        # A valid interval on each side must not hide a break in between.
+        gap = summary(first+[carried]+second+[field(58, 1400), impulses(58, 1), field(85, 1400), impulses(85, 27)])
+        self.assertFalse(wind_growth_evidence(gap))
+        self.assertEqual(gap['wind_continuity']['status'], 'partial')
+        self.assertEqual(gap['wind_continuity']['verified_steps'], 53)
+        self.assertEqual(gap['wind_continuity']['verified_intervals'], 2)
+        self.assertEqual(gap['problems'], [])
+        for bad in (first+second, first+[carried],
+                    first+[carried.replace('surveyed=500', 'surveyed=0')]+second,
+                    first+[carried, second[0], second[1].replace('generation=4', 'generation=5')],
+                    first+[carried, second[0], second[1].replace('steps=26', 'steps=1')],
+                    first+[carried, second[0], second[1].replace('applied_J=99', 'applied_J=nan')],
+                    first+[carried, second[0], second[1].replace('no_receiver=0', 'no_receiver=1')]):
+            out = summary(bad)
+            self.assertEqual(out['wind_continuity']['status'], 'partial')
+            self.assertFalse(wind_growth_evidence(out, True))
+        for bad in (first+[carried.replace('carry_out_J=-20', 'carry_out_J=-18')]+second,
+                    first+[carried.replace('(-700,-700', '(0,-700')]+second,
+                    first+[carried.replace('retained=6', 'retained=10')]+second,
+                    first+[carried, carried]+second,
+                    first+[carried, second[0], second[1].replace('applied_J=99', 'applied_J=98')],
+                    first+[carried, second[0], second[1].replace('unprocessed=0', 'unprocessed=2')],
+                    first+[carried, second[0], second[1].replace('uncovered=0', 'uncovered=1')]):
+            out = summary(bad)
+            self.assertEqual(out['wind_continuity']['status'], 'failed')
+            self.assertTrue(out['problems'])
+            self.assertFalse(wind_growth_evidence(out))
+        quiet = carried.replace('=-20', '=0').replace('=40 ', '=0 ')
+        silent = summary(first+[quiet]+second)
+        self.assertEqual(silent['wind_continuity']['status'], 'intervals_only')
+        self.assertFalse(wind_growth_evidence(silent))
+        limited = carried.replace('carry_out_J=-20', 'carry_out_J=-15').replace('carry_limited_J=0', 'carry_limited_J=-5')
+        constrained = summary(first+[limited]+second)
+        self.assertEqual(constrained['wind_continuity']['status'], 'limited')
+        self.assertFalse(wind_growth_evidence(constrained))
+        legacy = summary([r.split(' continuity=')[0] for r in first+second])
+        self.assertEqual(legacy['wind_continuity']['status'], 'legacy')
+        self.assertEqual(legacy['wind_continuity']['observed']['eligible'], 4)
+        self.assertFalse(wind_growth_evidence(legacy))
+        self.assertEqual(legacy['problems'], [])
+        self.assertEqual(summary([])['wind_continuity']['status'], 'unobserved')
+
+    def test_first_report_of_complete_largest_set_and_receiver_diagnostics(self):
+        from atmosphere_run import summary
+        lines = ['[23:59:59.000] GPUFX world map TEST:', '[00:00:01.000] AIR passages pending=0 invalid=0 '
+                 'jamb_missing=0 jamb_offset=0 blocked=0 partial=0 clear=2',
+                 '[00:00:04.000] AIR passages pending=1 invalid=0 jamb_missing=0 jamb_offset=0 blocked=1 partial=0 clear=3',
+                 '[00:00:09.000] AIR passages pending=0 invalid=0 jamb_missing=0 jamb_offset=0 blocked=1 partial=0 clear=4',
+                 'AIR sweep regular=3 extra=8 initial=11 warm=3 mean_us=43 peak_us=80',
+                 'AIR sweep regular=5 extra=2 initial=2 warm=1 mean_us=35 peak_us=35',
+                 'WIND receiver serial=4 point=(1,-12.3,4) known=2/2 floor=(2,4) below=2']
+        out = summary(lines)
+        survey = out['window_sweep']
+        self.assertEqual((survey['largest_candidate_set'], survey['first_full_report_s']), (5, 10))
+        self.assertEqual((survey['extra'], survey['warm_mean_us'], survey['warm_peak_us']), (10, 41, 80))
+        missed = out['wind_continuity']['rejected'][0]
+        self.assertEqual((missed['point'], missed['known']), ((1, -12.3, 4), (2, 2)))
+        self.assertIsNone(summary(lines[:3])['window_sweep']['first_full_report_s'])
+
     def test_probe_environment_restored_after_error(self):
         import os
         from unittest.mock import patch
@@ -350,6 +430,13 @@ class ColourSubmission(unittest.TestCase):
              'replayed=0 input=03 output=7F depthCopies=2 committed=1 status=active hr=00000000 '
              'reusedLists=0 readback=0\n')
         self.assertTrue(field_batch_evidence(a+b)['verified'])
+        no_probe=''.join(line for line in a.splitlines(True) if 'FIELD12 pass=' not in line)
+        self.assertFalse(field_batch_evidence(no_probe+b)['verified'])
+        release=no_probe.replace('batchProof draws=', 'batchProof extent=3840x2160 draws=')
+        self.assertTrue(field_batch_evidence(release+b)['verified'])
+        for extent in ('1920x1080','0x2160','1920x4321','-3840x-2160','broken'):
+            self.assertFalse(field_batch_evidence(release.replace('3840x2160',extent)+b)['verified'])
+        self.assertFalse(field_batch_evidence(a.replace('batchProof draws=', 'batchProof extent=1920x4320 draws=')+b)['verified'])
         for bad in (a,b,b+a,a+b+b,a.replace('i=1','i=0')+b,a.replace('private12=5','private12=4')+b,
                     a.replace('samples=7/7/7','samples=7/7/8')+b,a.replace('coverage=26','coverage=0')+b,
                     a.replace('bytes=331776000','bytes=331775999')+b,a.replace('approved=1','approved=0')+b,

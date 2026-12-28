@@ -343,6 +343,193 @@ def deck_evidence(entry: dict, require_player: bool = False, require_field: bool
     return any(len(s) >= 2 for s in samples.values())
 
 
+def wind_numbers(line: str) -> dict:
+    result = {}
+    for key, raw in re.findall(r'(\w+)=(\S+)', line):
+        try:
+            if key in ('previous', 'bounds', 'point', 'floor') and raw.startswith('(') and raw.endswith(')'):
+                values = tuple(map(float, raw[1:-1].split(',')))
+                if all(map(math.isfinite, values)):
+                    result[key] = values
+            elif key == 'known' and '/' in raw:
+                result[key] = tuple(map(int, raw.split('/')))
+            elif math.isfinite(value := float(raw)):
+                result[key] = int(raw) if raw.isdecimal() else value
+        except (ValueError, OverflowError):
+            pass
+    return result
+
+
+def wind_continuity(rows: list[str], fields: list[dict], sources: list[dict]) -> dict:
+    """Keep positive evidence, missing time and contradictory measurements separate."""
+    growth = [wind_numbers(r) for r in rows if 'WIND expanded ' in r]
+    rejected = [wind_numbers(r) for r in rows if 'WIND receiver ' in r]
+    schema = 1 if any(s.get('continuity') == 1 for s in sources) else None
+    reports = [s for s in sources if s.get('continuity') == 1 and s.get('streamed') == 1]
+    # Summed observations remain useful on old logs, but cannot certify
+    # completeness or the portion of the launch outside these windows.
+    observed = {k: sum(s[k] for s in sources if k in s) for k in (
+        'steps', 'eligible', 'overflow', 'no_receiver', 'uncovered', 'expired', 'source_J', 'applied_J', 'limited_J')
+        if any(k in s for s in sources)}
+    result = dict(schema=schema, reports=len(reports), expansions=growth, rejected=rejected, observed=observed,
+                  verified_intervals=0, verified_steps=0, verified_growth=0, verified_nonzero_carry=0, limited_growth=0,
+                  unverified=[], errors=[], source_windows=0, heat_windows=0, overflow_windows=0)
+    if not schema:
+        result['status'] = 'legacy' if sources or growth else 'unobserved'
+        return result
+
+    errors, absent = result['errors'], result['unverified']
+    maps = {m['serial']: m for m in fields if m.get('serial', 0) > 0}
+    if any(s.get('continuity') != 1 or s.get('streamed') not in (0, 1) for s in sources):
+        absent.append('source report version or stream marker missing')
+    source_keys = ('serial', 'steps', 'generation', 'eligible', 'overflow', 'uncovered', 'no_receiver',
+                   'source_J', 'applied_J', 'limited_J', 'roundoff_J', 'unprocessed', 'expired', 'seam_J', 'seam_error_J')
+    previous = None
+    assigned = set()
+    for s in reports:
+        serial = s.get('serial')
+        if (not all(isinstance(s.get(k), (float, int)) for k in source_keys) or serial not in maps
+                or s['generation'] < 1 or s['steps'] <= 0 or len(maps[serial]['bounds']) != 4):
+            absent.append(f'incomplete source or field report at {serial}')
+            previous = None
+            continue
+        prior_errors = len(errors)
+        if s['eligible']:
+            result['source_windows'] += 1
+        if s['source_J'] > 0 and s['applied_J'] > 0:
+            result['heat_windows'] += 1
+        if s['overflow']:
+            if s.get('peak_blocks', 0) > 0 and s.get('peak_state_bytes', 0) > 0:
+                result['overflow_windows'] += 1
+            else:
+                absent.append(f'overflow without measured resident blocks at {serial}')
+        if (min(s[k] for k in source_keys if k != 'roundoff_J') < 0 or
+                max(s['overflow'], s['no_receiver'], s['uncovered']) > s['eligible']):
+            errors.append(f'inconsistent source counts at {serial}')
+        remainder = s['source_J']-s['applied_J']-s['limited_J']
+        if (abs(remainder-s['roundoff_J']) > .000005 or abs(remainder) > .00001*(1+s['source_J'])
+                or s['seam_error_J'] > .001*s['steps']+.00001*s['seam_J']):
+            errors.append(f'unbalanced source or shared-face heat at {serial}')
+        if s['uncovered'] or s['unprocessed'] or s['expired']:
+            errors.append(f'uncovered, unprocessed or expired impulse at {serial}')
+        if s['no_receiver']:
+            # A measured solid, vacuum or underground impulse may be
+            # physically unreceivable. Report it, never infer its cause.
+            absent.append(f"{s['no_receiver']} impulses had no receiving cell at {serial}")
+        if len(errors) != prior_errors:
+            previous = None
+            continue
+        prior, previous = previous, s
+        if prior is None:
+            continue
+        start = prior['serial']
+        if prior['generation'] != s['generation']:
+            absent.append(f'generation boundary {start}..{serial}')
+            continue
+        if serial-start != s['steps']:
+            absent.append(f"serial interval {start}..{serial} covers {s['steps']} reported steps")
+            continue
+        current = maps[start]['bounds']
+        matched = []
+        for index, event in enumerate(growth):
+            step = event.get('serial')
+            if (event.get('generation') != s['generation'] or not isinstance(step, int)
+                    or not start < step <= serial):
+                continue
+            assigned.add(index)
+            before, after = event.get('previous'), event.get('bounds')
+            if (not isinstance(before, tuple) or len(before) != 2 or not isinstance(after, tuple) or len(after) != 4
+                    or not all(isinstance(event.get(k), (float, int)) for k in
+                               ('carry_in_J', 'carry_out_J', 'carry_limited_J', 'carry_absolute_J',
+                                'active', 'surveyed', 'asleep', 'restored', 'retained'))):
+                absent.append(f'incomplete expansion at {step}')
+                current = None
+                break
+            if event['active'] <= 0 or event['surveyed'] <= 0:
+                absent.append(f'no active surveyed tiles in expansion at {step}')
+                current = None
+                break
+            if (min(event['asleep'], event['restored'], event['retained']) < 0
+                    or event['restored']+event['retained'] > event['active']
+                    or event['surveyed'] > 256*event['active']):
+                errors.append(f'inconsistent tile coverage at {step}')
+                current = None
+                break
+            if (max(abs(before[i]-current[i+2]) for i in range(2)) > .6 or
+                    (matched and step <= matched[-1]['serial']) or not (after[2] > before[0] or after[3] > before[1])
+                    or any(after[i] > current[i]+.6 or after[i]+after[i+2] < current[i]+current[i+2]-1.1
+                           for i in range(2))):
+                errors.append(f'invalid growth bounds or order at {step}')
+                current = None
+                break
+            incoming, outgoing, limited, absolute = (event[k] for k in
+                ('carry_in_J', 'carry_out_J', 'carry_limited_J', 'carry_absolute_J'))
+            tolerance = 1.e-6*(1+absolute)
+            if (absolute < 0 or max(abs(incoming), abs(outgoing)+abs(limited)) > absolute+tolerance
+                    or abs(incoming-outgoing-limited) > tolerance):
+                errors.append(f'unbalanced signed heat during expansion at {step}')
+                current = None
+                break
+            matched.append(event)
+            current = after
+        if current is None:
+            continue
+        if any(abs(a-b) > .6 for a, b in zip(current, maps[serial]['bounds'])):
+            absent.append(f'no complete expansion trace for {start}..{serial}')
+            continue
+        result['verified_intervals'] += 1
+        result['verified_steps'] += s['steps']
+        result['verified_growth'] += len(matched)
+        result['limited_growth'] += sum(abs(e['carry_limited_J']) > 1.e-6*(1+e['carry_absolute_J']) for e in matched)
+        result['verified_nonzero_carry'] += sum(
+            e['carry_absolute_J'] > 0 and abs(e['carry_out_J']) > 0 and
+            abs(e['carry_limited_J']) <= 1.e-6*(1+e['carry_absolute_J']) for e in matched)
+    if len(assigned) != len(growth):
+        absent.append('expansions outside complete same-generation report intervals')
+    if len(reports) < 2:
+        absent.append('fewer than two streaming reports')
+    if errors:
+        result['status'] = 'failed'
+    elif absent:
+        result['status'] = 'partial'
+    elif result['limited_growth']:
+        result['status'] = 'limited'
+    elif result['verified_nonzero_carry'] and result['heat_windows']:
+        result['status'] = 'verified'
+    else:
+        result['status'] = 'intervals_only'
+    return result
+
+
+def wind_growth_evidence(entry: dict, require_overflow: bool = False) -> bool:
+    w = entry.get('wind_continuity', {})
+    return (w.get('schema') == 1 and w.get('status') == 'verified' and w.get('verified_intervals', 0) > 0
+            and w.get('verified_growth', 0) > 0 and w.get('verified_nonzero_carry', 0) > 0
+            and w.get('source_windows', 0) > 0 and w.get('heat_windows', 0) > 0
+            and (not require_overflow or w.get('overflow_windows', 0) > 0))
+
+
+def window_sweep_summary(rows: list[str]) -> dict:
+    def time_of(line):
+        m = re.search(r'\[(\d\d):(\d\d):(\d\d\.\d+)\]', line)
+        return int(m[1])*3600+int(m[2])*60+float(m[3]) if m else None
+
+    start = next((time_of(r) for r in rows if 'GPUFX world map ' in r), None)
+    observed = [(time_of(r), wind_numbers(r)) for r in rows if 'AIR passages ' in r]
+    sweeps = [wind_numbers(r) for r in rows if 'AIR sweep ' in r]
+    keys = ('pending', 'invalid', 'jamb_missing', 'jamb_offset', 'blocked', 'partial', 'clear')
+    sizes = [(t, p, sum(p[k] for k in keys)) for t, p in observed if all(isinstance(p.get(k), int) for k in keys)]
+    peak = max((n for _, _, n in sizes), default=0)
+    done = next((t for t, p, n in sizes if n and n == peak and p['pending'] == 0), None)
+    warm = sum(q.get('warm', 0) for q in sweeps)
+    return dict(largest_candidate_set=peak,
+                first_full_report_s=round((done-start) % 86400, 3) if start is not None and done is not None else None,
+                regular=sum(q.get('regular', 0) for q in sweeps), extra=sum(q.get('extra', 0) for q in sweeps),
+                warm_ticks=warm, warm_mean_us=sum(q.get('mean_us', 0)*q.get('warm', 0) for q in sweeps)/warm if warm else None,
+                warm_peak_us=max((q.get('peak_us', 0) for q in sweeps), default=None),
+                records=[wind_numbers(r) for r in rows if 'AIR records ' in r])
+
+
 def summary(rows: list[str]) -> dict:
     # A mission command is issued while the previous map can still
     # publish readbacks. Preserve transition failures but only accept
@@ -431,12 +618,14 @@ def summary(rows: list[str]) -> dict:
             data['divergence_before'],data['divergence_after']=map(float,divergence.groups())
         fields.append(data)
         current = data
+    wind_sources = [wind_numbers(row) for row in rows if 'WIND sources serial=' in row]
+    continuity = wind_continuity(rows, fields, wind_sources)
+    sweep = window_sweep_summary(rows)
     return {
         'air': fields,
         'window_probe': window_readbacks(rows),
         'player_window': player_readbacks(rows),
-        'wind_sources': [{k:float(v) for k,v in re.findall(r'(\w+)=(-?\d+(?:\.\d+)?)', row)}
-                         for row in rows if 'WIND sources serial=' in row],
+        'wind_sources': wind_sources, 'wind_continuity': continuity, 'window_sweep': sweep,
         'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
         'vents': [line for line in rows if 'WIND opening building=' in line],
         'sealed_samples': [line for line in rows if 'WIND sealed center=' in line],
@@ -449,7 +638,7 @@ def summary(rows: list[str]) -> dict:
         'dxr_observed': sum(c for _, _, c, _ in rays),
         'offscreen_triangles': max([n for _, _, _, n in rays], default=0),
         'foliage': [row for row in rows if 'FOLIAGE ' in row],
-        'problems': [row for row in all_rows if any(x in row for x in ('CRASH unhandled', 'WIND source voice unavailable',
+        'problems': continuity['errors'] + [row for row in all_rows if any(x in row for x in ('CRASH unhandled', 'WIND source voice unavailable',
                      'WIND stream submission refused', 'GPUFX GPU particles off:', 'DXR device lost'))],
     }
 

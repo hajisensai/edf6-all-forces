@@ -72,6 +72,8 @@ Engine* engine=nullptr;
 bool stopping=false;
 std::uint64_t generation=1,serial=0,lastDispatch=0,lastReport=0;
 Area active{};
+float activeDatum=0;
+bool activeStream=false;
 float moved[3]{};
 std::shared_ptr<const Snapshot> current;
 SourceBatch batch;
@@ -121,19 +123,21 @@ void Renew() noexcept {
         engine->generation.store(generation);
         std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
     }
-    active={};current.reset();lastDispatch=lastReport=0;totals={};
+    active={};activeDatum=0;activeStream=false;current.reset();lastDispatch=lastReport=0;totals={};
     batch.data.clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
     windground::Reset();tileSurvey.Reset();
 }
-Area Bounds() noexcept {
+Area Bounds(bool& streamed) noexcept {
     // PlayAreaTick has already resolved the streamed terrain footprint, or
     // supplies the actual game bounds until the ray survey is complete.
-    PlayArea window{};
+    PlayArea window{};streamed=false;
     if(StreamWorldPlayArea(&window)==StreamArea::kReady) {
         // Keep the all-map solution in the original room reference. The
         // rolling tiles, not the broadphase, track a moving local origin.
-        if(window.hi[0]>window.lo[0] && window.hi[1]>window.lo[1])
+        if(window.hi[0]>window.lo[0] && window.hi[1]>window.lo[1]) {
+            streamed=true;
             return {window.lo[0],window.lo[1],window.hi[0]-window.lo[0],window.hi[1]-window.lo[1],0.f,kMaxX,kMaxZ};
+        }
     }
     const auto box=MapPlayArea();
     const float x0=std::floor(box.lo[0]-moved[0]),z0=std::floor(box.lo[1]-moved[2]);
@@ -144,15 +148,19 @@ Area Bounds() noexcept {
     return {x0,z0,x1-x0,z1-z0,ground,side(x1-x0),side(z1-z0)};
 }
 void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,const float* second) {
-    auto area=Bounds();
+    bool streamed=false;
+    const auto area=Bounds(streamed);
     if(!area.Valid() || !Start())return;
-    if(!area.SameDomain(active) || now<lastDispatch) {
-        if(active.Valid())Renew();
-        active=area;
-    }
+    const float datum=WorldDatum()+moved[1];
+    // Expanding the same streaming mission does not retire its queued
+    // impulses, active/sleeping tiles, verified openings or pressure job.
+    // Genuine transitions and a clock reset still invalidate everything.
+    if(active.Valid() && (now<lastDispatch || activeStream!=streamed || activeDatum!=datum ||
+       (!area.SameDomain(active) && !(streamed && area.Expands(active)))))Renew();
+    active=area;activeStream=streamed;activeDatum=datum;
     const auto structures=buildingair::Update(first,second);
     const auto floor=windground::Update(area.minX,area.minZ,area.width,area.depth,area.nx,area.nz,moved);
-    if(StreamWorldPlayArea(nullptr)==StreamArea::kReady)
+    if(streamed)
         tileSurvey.Update(first,second,moved,windground::StreamFloor,
                           !lastDispatch || now-lastDispatch>=kStepMs);
     else tileSurvey.Reset();
@@ -164,6 +172,15 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
         restored+=current->stats.tileRestored;retained+=current->stats.tileRetained;
         totals.Add(current->stats);
         ++joined;
+        if(const auto& d=current->stats;d.grewFromWidth>0 && Cfg().debug) {
+            const auto& g=*current->grid;
+            Log("WIND expanded serial=%llu previous=(%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) "
+                "active=%u surveyed=%u asleep=%u restored=%u retained=%u eligible=%zu "
+                "carry_in_J=%.8f carry_out_J=%.8f carry_limited_J=%.8f carry_absolute_J=%.8f generation=%llu",
+                static_cast<unsigned long long>(g.serial),d.grewFromWidth,d.grewFromDepth,g.minX,g.minZ,g.nx*g.dx,g.nz*g.dz,
+                d.tileActive,d.tileSurveyed,d.tileAsleep,d.tileRestored,d.tileRetained,d.eligible,
+                d.carryInJ,d.carryOutJ,d.carryLimitedJ,d.carryAbsoluteJ,static_cast<unsigned long long>(current->mission));
+        }
     }
     if(lastDispatch && now-lastDispatch<kStepMs)return;
     if(!first && !PlayAreaMeasured() && !structures)return;
@@ -175,7 +192,7 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     frame->mission=generation;frame->serial=++serial;frame->bounds=area;
     frame->dt=lastDispatch ? float(now-lastDispatch)*.001f : kStepMs*.001f;
     frame->seconds=double(now)*.001;frame->rain=rain;
-    frame->datum=WorldDatum()+moved[1];
+    frame->datum=datum;frame->streamed=streamed;
     frame->inflow={wind.x,wind.y,wind.z,0};
     frame->ground=floor;frame->buildings=structures;frame->forces=batch.data;
     tileSurvey.Prepare(*frame);
@@ -228,11 +245,12 @@ void Report(std::uint64_t now,const float* eye) noexcept {
     if(d.tileRegions || totals.eligible)Log("WIND sources serial=%llu steps=%u eligible=%zu overflow=%zu peak_blocks=%zu "
         "uncovered=%zu no_receiver=%zu source_J=%.6f applied_J=%.6f limited_J=%.6f roundoff_J=%.6f "
         "peak_state_bytes=%zu retries=%u unprocessed=%llu seam_J=%.6f seam_error_J=%.6f "
-        "deferred_peak=%zu replayed=%zu expired=%zu",
+        "deferred_peak=%zu replayed=%zu expired=%zu continuity=1 streamed=%u generation=%llu",
         static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
         totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
-        totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired);
+        totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired,activeStream ? 1u : 0u,
+        static_cast<unsigned long long>(current->mission));
     if(const auto& r=totals.rejected;r.serial) {
         const auto& pulse=r.pulse;
         Log("WIND receiver serial=%llu rejected=%zu overflow=%u point=(%.5f,%.5f,%.5f) radius=%.5f "

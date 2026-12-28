@@ -194,10 +194,12 @@ def field_batch_evidence(text: str) -> dict:
     issues, members, proofs, commits = [], [], [], []
     active = False
     size = 0
+    sampled_extent = None
     approved = None
     for line in text.splitlines():
         if 'FIELD12 pass=1 ' in line:
             surface = re.search(r'\brtv=7/26 dsv=40/\d+/\d+ (\d+)x(\d+) samples=1\b', line)
+            sampled_extent = (int(surface[1]),int(surface[2])) if surface else None
             size = int(surface[1])*int(surface[2])*40 if surface else 0
         if 'FIELDCOLOR12 ' not in line:
             continue
@@ -216,8 +218,19 @@ def field_batch_evidence(text: str) -> dict:
                 mask = int(values['shaderMask'])
                 approved = None
                 if values['approved']=='1':
-                    if (not active or not size or int(values['bytes'])!=size or
-                            not 0<int(values['coverage'])<=size or not 2<=total<=8 or mask<=0 or
+                    # Keep old captures dependent on an independent pass=1
+                    # observation. New releases carry the checked render target
+                    # extent with this exact proof, even without GpuFxProbe.
+                    checked_size=size
+                    if 'extent' in values:
+                        w,h=map(int,values['extent'].split('x'))
+                        if not 0<min(w,h)<=max(w,h)<=16384:
+                            raise ValueError('invalid field extent')
+                        checked_size=w*h*40
+                        if sampled_extent is not None and sampled_extent!=(w,h):
+                            issues.append('target differs from sampled render surface')
+                    if (not active or not checked_size or int(values['bytes'])!=checked_size or
+                            not 0<int(values['coverage'])<=checked_size or not 2<=total<=8 or mask<=0 or
                             draws!=total or len(members)!=total or
                             [m['index'] for m in members]!=list(range(total)) or
                             any(m['indices']<=0 or not re.fullmatch(r'[0-9A-F]{8}',m['shader']) or
@@ -231,7 +244,7 @@ def field_batch_evidence(text: str) -> dict:
                     else:
                         approved = (draws,mask,int(values['indices']))
                         proofs.append(dict(draws=draws,indices=approved[2],samples=visible,
-                                           compared=size,members=members))
+                                           compared=checked_size,members=members))
                 elif values.get('different')!='0/0/0' or int(values.get('inputDiff','0'),16):
                     issues.append('live colour proof found differing output')
                 members = []
@@ -567,6 +580,10 @@ def lifecycle(result: dict, text: str) -> bool:
             check = colour_consumer(text,prefix,mode)
             result[key] = check
             problems.extend(check['problems'])
+    if 'UI12 maskKey ' in text:
+        from ui_sample_check import review_mask_keys
+        result['ui12_keys']=review_mask_keys(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        problems.extend(result['ui12_keys']['problems'])
     if result.get('ui12_ms') or 'UI12 MS installed=' in text:
         from ui_sample_check import review as review_ms
         result['ui12_samples']=review_ms(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
@@ -602,6 +619,11 @@ def lifecycle(result: dict, text: str) -> bool:
         from native_pass_check import review
         result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky)
         problems.extend(result['native_passes']['problems'])
+    compute_mode=result.get('compute12_mode') or ('native' if opts.get('nativecompute12')=='1' else '')
+    if compute_mode or 'GPUFX COMPUTE12 ' in text:
+        from compute_pass_check import review as review_compute
+        result['compute12']=review_compute(text,compute_mode)
+        problems.extend(result['compute12']['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)

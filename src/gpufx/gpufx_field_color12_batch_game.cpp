@@ -48,10 +48,10 @@ struct Runner {
             if(r.approved)candidate=object;
             nextTrial=GetTickCount64()+250;
             if(attempts>=12 && !candidate)halted=true;
-            Log("FIELDCOLOR12 batchProof attempt=%u adapter=%04X/%04X draws=%u/%u indices=%u shaderMask=%u "
+            Log("FIELDCOLOR12 batchProof attempt=%u adapter=%04X/%04X extent=%ux%u draws=%u/%u indices=%u shaderMask=%u "
                 "coverage=%llu bytes=%llu samples=%llu/%llu/%llu masks=%02X/%02X/%02X inputDiff=%X "
                 "different=%llu/%llu/%llu ready=%02X input=%02X output=%02X approved=%d result=%s hr=%08lX",
-                attempts,r.adapter,r.device,r.recorded,r.expected,s.indices,r.programs,s.coverage,s.compared,
+                attempts,r.adapter,r.device,r.width,r.height,r.recorded,r.expected,s.indices,r.programs,s.coverage,s.compared,
                 s.liveSamples,s.privateSamples,s.samples,s.differentMask,s.privateMask,s.replayMask,s.inputs,
                 s.differentBytes,s.privateBytes,s.replayBytes,s.availableTargets,s.sharedTextures,s.sharedTargets,
                 r.approved ? 1 : 0,r.reason ? r.reason : "complete",s.status);

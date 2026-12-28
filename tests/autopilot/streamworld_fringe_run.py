@@ -626,6 +626,11 @@ def main() -> int:
             if mode not in ('inspect','proof','native')+extra:
                 ap.error(f'unsupported {option} mode')
             result[name] = mode
+    compute=os.environ.get('EDF6_GPUFX_COMPUTE12','')
+    if compute and compute!='0':
+        if compute not in ('proof','native'):
+            ap.error('unsupported GPUFX compute mode')
+        result['compute12_mode']=compute
     if os.environ.get('EDF6_UI12_MS')=='1':
         if result.get('ui12_mode') not in ('native','proof'):
             ap.error('EDF6_UI12_MS requires EDF6_UI12=proof or native')

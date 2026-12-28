@@ -633,6 +633,164 @@ void ReceiverEvidence() {
     Check(rejected(2,0,true,false).noOpenVolume==1,"an occupied air cell is not a missing horizontal region");
     Check(rejected(-12,0,false,true).below==1,"a failed survey remains distinguishable from measured ground");
 }
+void GrowDomain() {
+    const Area small{-1024,-1024,2048,2048,0,32,32};
+    const Area larger{-1831,-1413,3862,3353,0,32,32};
+    const Area widest{-4300,-6700,9763,9978,0,32,32};
+    Check(larger.Expands(small) && widest.Expands(larger) && !small.Expands(larger) && !small.Expands(small),
+          "only genuine growth of a containing rectangle can retain air state");
+    double worst=0;
+    for(float heat:{-23.f,23.f})for(bool pair:{false,true}) {
+        Solver solver;
+        auto in=Base();in.bounds=small;in.streamed=true;in.datum=1350;in.inflow={};
+        in.forces={{{-224,2,96},24,{0,0,0,heat},0}};
+        if(pair)in.forces.push_back({{608,2,608},24,{0,0,0,-heat},0});
+        Tick(in);auto before=solver.Step(in);
+        const auto initial=before;
+        const auto anchor=before->At(-224,2,96,false);
+        in.forces.clear();
+        for(const auto& area:{larger,widest}) {
+            in.bounds=area;Tick(in);const auto grown=solver.Step(in);
+            const auto& d=grown->stats;
+            Check(d.grewFromWidth==before->grid->nx*before->grid->dx && d.carryAbsoluteJ>0 &&
+                  !d.carryLimitedJ && std::abs(Joules(*before->grid)-d.carryInJ)<1.e-6*d.carryAbsoluteJ,
+                  "the carry starts with the previous signed energy, even under cancellation");
+            const auto error=std::abs(d.carryOutJ-d.carryInJ)/d.carryAbsoluteJ;
+            worst=(std::max)(worst,error);
+            Check(error<.000001 && grown->At(-224,2,96,false).flow.heat*heat>0 &&
+                  !grown->At(area.minX+4,2,area.minZ+4,false).flow.heat,
+                  "a physically stationary warm/cold pulse survives off-centre growth without filling new exterior");
+            if(pair)Check(grown->At(608,2,608,false).flow.heat*heat<0,"opposite-signed anchors remain separate");
+            Tick(in);before=solver.Step(in);
+            Check(!before->stats.grewFromWidth && !before->stats.carryInJ,
+                  "no remap or replay at an unchanged footprint");
+        }
+        Check(initial->At(-224,2,96,false).flow.heat==anchor.flow.heat,
+              "resizing never writes into older published snapshots");
+    }
+    for(int scenario=0;scenario<6;++scenario) {
+        Solver solver;auto in=Base();in.bounds=small;in.inflow={};
+        in.streamed=scenario!=0;in.forces={{{-224,2,96},24,{0,0,0,23},0}};
+        Tick(in);solver.Step(in);
+        in.forces.clear();Tick(in);in.bounds=larger;
+        if(scenario==1)++in.mission;
+        if(scenario==2)in.datum=1600;
+        if(scenario==3)in.bounds.minX=0; // grows but discards old ground
+        if(scenario==4)++in.bounds.nx;
+        if(scenario==5)in.seconds=0;
+        const auto reset=solver.Step(in);
+        Check(reset && !reset->stats.grewFromWidth && !reset->stats.maxHeat,
+              "fixed maps, mission changes, datum changes, translations, resolution changes and rewinds reset");
+    }
+    {
+        Solver moving;
+        auto step=Base();step.streamed=true;step.bounds=small;step.inflow={6,0,0,0};
+        Tick(step);moving.Step(step);
+        step.bounds={-4096,-4096,8192,8192,0,32,32};step.inflow={-6,0,0,0};
+        Tick(step);const auto front=moving.Step(step);
+        Check(front->At(0,2,0,false).flow.x>0 && front->At(3900,2,0,false).flow.x<0,
+              "the weather front retains existing momentum and fills only the new region with fresh inflow");
+    }
+    {
+        Solver masked;auto step=Base();step.streamed=true;step.bounds=small;step.inflow={};
+        step.forces={{{-224,2,96},2,{0,0,0,20},0}};
+        Tick(step);masked.Step(step);
+        auto sealed=std::make_shared<buildingair::Scene>();sealed->stamp=1;
+        sealed->blocks={{13,0,{-224,64,96},{360,64,360}}};
+        step.buildings=sealed;step.bounds=larger;step.forces.clear();Tick(step);
+        const auto blocked=masked.Step(step);
+        const auto& d=blocked->stats;
+        Check(d.carryInJ>0 && d.carryOutJ==0 && std::abs(d.carryInJ-d.carryLimitedJ)<1.e-6*d.carryInJ,
+              "a new solid has zero receiving volume and cannot leak stored heat into another location");
+    }
+    // A closed, subdivided storey keeps its own atmosphere independently
+    // of resizing the outdoor pressure workspace.
+    Solver building;
+    auto scene=std::make_shared<buildingair::Scene>();scene->stamp=14;scene->revision=3;
+    scene->blocks={{9,0,{0,3,0},{5,3,5}},{9,1,{0,3,0},{.1f,3,5}}};
+    scene->openings={{9,2,{-5,2,0},{-1,0,0},2,2,false,false}};
+    auto in=Base();in.bounds=small;in.streamed=true;in.inflow={};in.buildings=scene;
+    in.forces={{{-2,2,1},3,{0,0,0,22},0}};
+    Tick(in);auto b=building.Step(in);
+    in.bounds=larger;in.forces.clear();Tick(in);const auto open=building.Step(in);
+    Check(open->chambers && b->chambers==open->chambers && open->At(-2,2,1).flow.heat>0 &&
+          open->At(-2,2,1).flow.heat<b->At(-2,2,1).flow.heat && !open->At(2,2,1).flow.heat,
+          "unchanged room pressure and thermal history survive the exterior growth");
+    std::printf("signed heat under expanding, off-centre domains: worst relative drift %.9g\n",worst);
+}
+void GrowFineTiles() {
+    const float here[]={96,2,96},far[]={19616,2,96},offset[]={32768,0,-16384};
+    const float shifted[]={here[0]+offset[0],here[1],here[2]+offset[2]};
+    TileSurvey survey;TileSolver solver;
+    auto in=Base();in.inflow={};in.bounds={-1024,-1024,2048,2048,0,32,32};
+    for(unsigned i=0;i<100;++i)Survey(survey,in,here);
+    in.forces={{{96,2,96},16,{0,0,0,22},0},{{5216,2,96},2,{0,0,0,.35f},0}};
+    Survey(survey,in,here);auto prior=Step(solver,in);
+    const auto plume=prior->At(5216,2,96).flow.heat;
+    Check(plume>0 && prior->stats.extraSources==1,"a remote source lies outside the former world grid");
+    in.bounds={-8192,-8192,16384,16384,0,32,32};
+    Survey(survey,in,shifted,nullptr,offset);auto next=Step(solver,in);
+    Check(next->stats.grewFromWidth==2048 && next->stats.tileSurveyed>=9*256 &&
+          next->At(96,2,96).flow.heat>.95f*prior->At(96,2,96).flow.heat,
+          "the same mission anchor and fine terrain stay warm across a local rebase and growth");
+    Check(!next->stats.sourceJ && !next->stats.noReceiver && next->At(5216,2,96).flow.heat>.95f*plume &&
+          !SampleGrid(*next->grid,5216,2,96).heat,
+          "an old off-grid event survives in its original patch without becoming a second coarse injection");
+    Survey(survey,in,far);auto sleeping=Step(solver,in);
+    Check(sleeping->stats.tileAsleep>=9,"the old camera patch can sleep");
+    in.bounds={-32768,-32768,65536,65536,0,32,32};
+    in.forces={{{24096,2,96},16,{0,0,0,18},0}};
+    Survey(survey,in,here);auto resumed=Step(solver,in);
+    Check(resumed->stats.tileRestored>=9 && resumed->At(96,2,96).flow.heat>0 &&
+          resumed->stats.eligible==1 && resumed->At(24096,2,96).flow.heat>0 &&
+          resumed->stats.appliedJ>0 && !resumed->stats.noReceiver,
+          "growth retains parked history and applies a new pulse beyond the prior boundary exactly once");
+    in.forces={{{-300000,-1022,416},20,{0,0,0,22},0}};
+    Survey(survey,in,here,nullptr,zero,Busy);auto cold=Step(solver,in);
+    Check(cold->stats.deferred==1 && !cold->stats.sourceJ,"a pending low-valley pulse waits");
+    in.bounds={-65536,-65536,131072,131072,0,32,32};
+    Survey(survey,in,here,nullptr,zero,Valley);auto warm=Step(solver,in);
+    Check(warm->stats.replayed==1 && warm->stats.eligible==1 && warm->stats.appliedJ>0 &&
+          !warm->stats.noReceiver && warm->At(-300000,-1022,416).flow.heat>0,
+          "a deferred off-grid event is not discarded when the parent grows");
+}
+void TravelGrowth() {
+    // Successive actual outer extents of the 516 km Shinjuku flight.
+    // Use a controlled, unchanged terrain and stationary mission-space
+    // emitter to isolate remapping from combat and the camera motion.
+    constexpr float spans[]={122580,188116,253652,259796,325332,390868,456404,521940};
+    constexpr float shifts[]={0,-89088,-121856,-121856,-157696,-190464,-223232,-256000};
+    TileSurvey survey;TileSolver solver;
+    auto in=Base();in.inflow={};in.datum=38;in.streamed=true;
+    const auto p=Force{{-82.38f,2,-336.98f},8,{0,0,0,6.4f},3.44f};
+    double worst=0,cost=0;
+    unsigned prior=0;
+    float first=0;
+    for(unsigned i=0;i<std::size(spans);++i) {
+        const auto side=spans[i];
+        in.bounds={-.5f*side,-.5f*side,side,side,0,96,96};
+        const float delta[]={shifts[i],0,0},local[]={p.point[0]+shifts[i],2,p.point[2]};
+        if(!i)in.forces={p};
+        Survey(survey,in,local,nullptr,delta);
+        const auto field=Step(solver,in);
+        const auto& d=field->stats;
+        const auto t=field->At(p.point[0],p.point[1],p.point[2]).flow.heat;
+        if(!i)first=t;
+        Check(t>0 && t>.65f*first && d.tileActive==9 && d.tileSurveyed>=prior &&
+              d.eligible==unsigned(i==0) && !d.noReceiver && !d.uncovered && (d.appliedJ>0)==(i==0),
+              "one pulse, one fixed anchor and steadily increasing fine coverage across the full travel sequence");
+        prior=d.tileSurveyed;
+        if(!i)continue;
+        Check(d.grewFromWidth==spans[i-1] && d.grewFromDepth==spans[i-1] && d.carryInJ>0 &&
+              d.carryAbsoluteJ>0 && d.carryOutJ>0 && !d.carryLimitedJ,
+              "each grow step retains nonzero parent heat before ordinary advection");
+        worst=(std::max)(worst,std::abs(d.carryInJ-d.carryOutJ)/d.carryAbsoluteJ);
+        cost+=d.costMs;
+    }
+    Check(worst<.000001,"all seven real-size expansions retain signed heat");
+    std::printf("seven growth steps, worst heat drift %.9g, mean total solve %.3f ms, surveyed %u\n",
+                worst,cost/7,prior);
+}
 void SplitAndShift() {
     Input in=Base();
     TileSurvey survey;TileSolver solver;
@@ -687,7 +845,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();TravelGrowth();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

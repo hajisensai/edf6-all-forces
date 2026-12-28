@@ -171,6 +171,11 @@ bool Area::Valid() const noexcept {
 bool Area::SameDomain(const Area& b) const noexcept {
     return nx==b.nx && nz==b.nz && minX==b.minX && minZ==b.minZ && width==b.width && depth==b.depth;
 }
+bool Area::Expands(const Area& old) const noexcept {
+    return Valid() && old.Valid() && nx==old.nx && nz==old.nz && ground==old.ground &&
+           (width>old.width || depth>old.depth) && minX<=old.minX && minZ<=old.minZ &&
+           double(minX)+width>=double(old.minX)+old.width && double(minZ)+depth>=double(old.minZ)+old.depth;
+}
 float AltitudeAboveGround(float layer) noexcept {
     return 6.f*std::exp2(layer)-4.f;
 }
@@ -474,22 +479,114 @@ struct Solver::State {
     std::array<Value,kLevels> ambient{};
     std::vector<Obstacle> boxes;
     unsigned known=0,solid=0;
-    bool prepared=false;
+    bool prepared=false,streamed=false;
     VentSolver vents;
     std::shared_ptr<const Snapshot> last;
     unsigned At(unsigned x,unsigned y,unsigned z) const noexcept {
         return (y+1)*plane+(z+1)*row+x+1;
     }
-    void Init(const Input& in) {
+    // A growing streamed domain keeps the same point count. Map each
+    // target cell back to its true interval in units of OLD cells. Shared
+    // interval endpoints are identical even at negative world positions.
+    struct Interval {
+        double low=0,high=0;
+        unsigned begin=0,end=0;
+        double Fraction(unsigned i) const noexcept {
+            return (std::min)(high,double(i)+1.)-(std::max)(low,double(i));
+        }
+    };
+    template<std::size_t N>
+    static void Overlap(std::array<Interval,N>& out,unsigned count,float oldCorner,float oldSize,
+                        float corner,float size) noexcept {
+        const double ratio=double(size)/oldSize;
+        const double offset=(double(corner)-oldCorner)*count/oldSize;
+        double lo=0.;
+        for(unsigned i=0;i<count;++i) {
+            const double hi=i+1==count ? double(count) : std::clamp(offset+(i+1)*ratio,0.,double(count));
+            out[i]={lo,hi,unsigned(std::floor(lo)),unsigned(std::ceil(hi))};
+            lo=hi;
+        }
+    }
+    void Carry(const Input& in,Diagnostics& stats) noexcept {
+        const auto& next=in.bounds;
+        std::array<Interval,kMaxX> xspan{};
+        std::array<Interval,kMaxZ> zspan{};
+        const auto nx=domain.nx,nz=domain.nz;
+        Overlap(xspan,nx,domain.minX,domain.width,next.minX,next.width);
+        Overlap(zspan,nz,domain.minZ,domain.depth,next.minZ,next.depth);
+        stats.grewFromWidth=domain.width;stats.grewFromDepth=domain.depth;
+        const double area=double(dx)*dz;
+        const double ratio=area/(double(next.width/nx)*(next.depth/nz));
+        constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+        const Value drive=Limit(in.inflow);
+        for(unsigned k=0;k<kLevels;++k) {
+            const auto& layer=strata[k];
+            const Value background{drive.x*layer.shear,drive.y,drive.z*layer.shear,drive.heat};
+            // Pressure is spent. Use it for the old air mass per unit
+            // volume, and use transport for the remapped anomalies. Both
+            // arrays are already owned by this solver, not a new volume.
+            for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
+                const auto base=floor[i-(k+1)*plane].ground;
+                pressure[i]=pore[i]*AirTable().At(datum+base+layer.h).rho;
+                const double energy=cp*pressure[i]*area*layer.dy*(double(fluid[i].heat)-background.heat);
+                stats.carryInJ+=energy;stats.carryAbsoluteJ+=std::abs(energy);
+            }
+            for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+                const auto& a=xspan[x];const auto& b=zspan[z];
+                double u=0,v=0,w=0,heat=0;
+                for(unsigned j=b.begin;j<b.end;++j) {
+                    const auto f=b.Fraction(j);
+                    for(unsigned i=a.begin;i<a.end;++i) {
+                        const auto p=At(i,k,j);
+                        const auto& old=fluid[p];
+                        const double mass=pressure[p]*f*a.Fraction(i);
+                        u+=mass*(double(old.x)-background.x);
+                        v+=mass*(double(old.y)-background.y);
+                        w+=mass*(double(old.z)-background.z);
+                        heat+=mass*(double(old.heat)-background.heat);
+                    }
+                }
+                transport[At(x,k,z)]={float(u*ratio),float(v*ratio),float(w*ratio),float(heat*ratio)};
+            }
+        }
+    }
+    void Restore(Diagnostics& stats) noexcept {
+        constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+        for(unsigned k=0;k<kLevels;++k) {
+            const auto& l=strata[k];
+            const auto& wind=ambient[k];
+            const double scale=cp*dx*dz*l.dy;
+            for(unsigned z=0;z<domain.nz;++z)for(unsigned i=At(0,k,z),end=i+domain.nx;i<end;++i) {
+                const auto& d=transport[i];
+                if(!d.x && !d.y && !d.z && !d.heat)continue; // new exterior
+                const auto base=floor[i-(k+1)*plane].ground;
+                const double mass=double(pore[i])*AirTable().At(datum+base+l.h).rho;
+                if(!(mass>0 && pore[i]>.00001f)){stats.carryLimitedJ+=scale*d.heat;continue;}
+                const double requested=wind.heat+d.heat/mass;
+                const double allowed=std::clamp(requested,-30.,60.);
+                auto& v=fluid[i];
+                v=Limit({float(wind.x+d.x/mass),float(wind.y+d.y/mass),float(wind.z+d.z/mass),float(allowed)});
+                stats.carryLimitedJ+=scale*mass*(requested-allowed);
+                stats.carryOutJ+=scale*mass*(double(v.heat)-wind.heat);
+            }
+        }
+        // Ground reflection reads the restored bottom layer.
+        std::copy_n(fluid.data()+plane,plane,fluid.data());
+    }
+    void Init(const Input& in,bool growing) {
         mission=in.mission;domain=in.bounds;datum=in.datum;
         row=domain.nx+2;plane=row*(domain.nz+2);surface=domain.nx*domain.nz;
         total=plane*(kLevels+2);
         dx=domain.width/domain.nx;dz=domain.depth/domain.nz;ix=1.f/dx;iz=1.f/dz;
-        fluid.assign(total,{});transport.resize(total);
+        fluid.assign(total,{});
+        // Growth is allowed only at the same grid dimensions. Preserve
+        // the temporary remap until the new terrain is ready.
+        if(!growing)transport.resize(total);
         floor.assign(plane,{});pore.assign(total,1.f);
         pressure.assign(total,0.f);nextPressure.assign(total,0.f);
         tentative.assign(total,{});
-        prepared=false;vents=VentSolver{};
+        prepared=false;
+        if(!growing)vents=VentSolver{};
         for(unsigned k=0;k<kLevels;++k) {
             Layer& m=strata[k];
             m.h=AltitudeAboveGround(float(k));
@@ -1195,7 +1292,13 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     const bool first=(detail && detail->initial) || !in.bounds.SameDomain(s.domain) || in.mission!=s.mission || in.datum!=s.datum || !s.prepared;
     if(!(in.dt>0.f) || (!first && in.seconds<=s.last->seconds))return first ? nullptr : s.last;
     const auto begin=std::chrono::steady_clock::now();
-    if(first)s.Init(in);
+    auto result=std::make_shared<Snapshot>();
+    const bool streamed=!detail && (in.streamed || in.tiles);
+    const bool growing=first && s.prepared && streamed && s.streamed && in.mission==s.mission &&
+                       in.datum==s.datum && in.seconds>s.last->seconds && in.bounds.Expands(s.domain);
+    if(growing)s.Carry(in,result->stats);
+    if(first)s.Init(in,growing);
+    s.streamed=streamed;
     const bool terrain=first || s.terrainRevision!=(in.ground ? in.ground->revision : 0);
     const bool shape=first || s.stamp!=(in.buildings ? in.buildings->stamp : 0) ||
         s.revision!=(in.buildings ? in.buildings->GeometryVersion() : 0);
@@ -1203,11 +1306,11 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     if(shape)s.Buildings(in.buildings.get());
     if(terrain || shape)s.Geometry();
     const float dt=std::clamp(in.dt,.001f,.35f);
-    auto result=std::make_shared<Snapshot>();
     result->mission=in.mission;result->seconds=in.seconds;
     result->structureStamp=s.stamp;result->structureRevision=in.buildings ? in.buildings->revision : 0;
     auto grid=std::make_shared<Grid>();grid->serial=in.serial;grid->datum=in.datum;
     s.Weather(in,dt,first);
+    if(growing)s.Restore(result->stats);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
     s.Sources(detail && detail->forces ? *detail->forces : in.forces,in.buildings.get(),

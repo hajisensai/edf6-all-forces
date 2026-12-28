@@ -7,7 +7,7 @@ constexpr UINT kMaxMeshes=8;
 struct BatchStats {
     Stats gpu{};
     const char* reason=nullptr;
-    UINT expected=0,recorded=0,held=0,replayed=0,programs=0,adapter=0,device=0;
+    UINT expected=0,recorded=0,held=0,replayed=0,programs=0,adapter=0,device=0,width=0,height=0;
     bool proof=false,approved=false,submitted=false,complete=false,cancelled=false;
 };
 

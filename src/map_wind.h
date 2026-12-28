@@ -15,6 +15,7 @@ struct Area {
     unsigned nx=0,nz=0;
     bool Valid() const noexcept;
     bool SameDomain(const Area& other) const noexcept;
+    bool Expands(const Area& previous) const noexcept;
 };
 struct Force {
     float point[3]{};       // mission coordinates
@@ -45,6 +46,7 @@ struct Input {
     std::vector<Force> forces;
     std::size_t deferred=0,replayed=0,expired=0;
     std::shared_ptr<const TileRequest> tiles; // only populated for streaming domains
+    bool streamed=false; // even on a frame before the first camera tile
 };
 // The first actual rejection in a report interval. Counts refer to the
 // fine columns reached by the real kernel, never the overlapping parent.
@@ -74,6 +76,10 @@ struct Diagnostics {
     double intake=0,outflow=0;
     double costMs=0;
     unsigned tileRegions=0,tileActive=0,tileSurveyed=0,tileAsleep=0,tileRestored=0,tileRetained=0;
+    // Coarse remapping only. Never add these values to the fine-source
+    // ledger. Signed sensible heat before ordinary cooling/advection.
+    float grewFromWidth=0,grewFromDepth=0;
+    double carryInJ=0,carryOutJ=0,carryLimitedJ=0,carryAbsoluteJ=0;
     double tileMs=0;
     std::size_t extraSources=0,extraBlocks=0,uncovered=0,noReceiver=0,eligible=0;
     RejectedSource rejected;

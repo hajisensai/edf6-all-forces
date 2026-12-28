@@ -342,6 +342,9 @@ struct Batch::Impl {
         CloseQuery();
         if(abort || work.count!=result.expected){Fail("incomplete field loop");return;}
         auto& s=result.gpu;
+        // Capture the actual validated target before the proof engine
+        // retires. Release builds do not run the debug surface sampler.
+        result.width=engine->key.width;result.height=engine->key.height;
         if(!engine->Execute(packets[0].draw,s,!approved,&work)) {
             if(!work.submitted && !engine->fault && !geometry12::Current()){CancelSession();return;}
             Fail(engine->fault ? engine->fault : s.reason ? s.reason : "record rejected",true);return;
