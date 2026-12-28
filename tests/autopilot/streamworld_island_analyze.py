@@ -97,12 +97,12 @@ def _residence(text,issues,required):
     return done
 
 
-def _dispatch(text,issues,required):
+def _dispatch(text,issues,required,clear=False):
     active=False
     header=done=None
     seen=set()
     shifted=set()
-    reduced=carried=0
+    reduced=carried=empty=0
     for line in text.splitlines():
         if 'SWISLAND begin ' in line:
             active=True
@@ -135,7 +135,9 @@ def _dispatch(text,issues,required):
             d=fields
             if (any(k not in d for k in keys) or d['epoch'] not in shifted or not d['serial'] or not d['step']
                     or d['witness']>=2**32 or d['witness']&0xffffff==0xffffff or d['group']>=4
-                    or d['sphere']>1 or d['carried']>1 or d['checked']!=1 or not 0<d['command']<=d['source']<=4096
+                    or d['sphere']>1 or d['carried']>1 or d['checked']!=1 or not 0<d['source']<=4096
+                    or d['command']>d['source'] or (not d['command'] and not clear)
+                    or (clear and d.get('clear')!=int(not d['command']))
                     or (d['sphere'] and d['source']!=d['command'])):
                 issues.append('invalid native command or truncated actor sweep')
                 continue
@@ -144,6 +146,7 @@ def _dispatch(text,issues,required):
                 issues.append('multiple fills for the same command')
             seen.add(stamp)
             reduced+=d['source']>d['command']
+            empty+=not d['command']
             carried+=d['carried']
         elif kind=='done':
             done=fields
@@ -158,6 +161,10 @@ def _dispatch(text,issues,required):
             or not min(16,d['reduced'])<=reduced<=d['reduced']==d['verified']<=d['removed']
             or not min(8,d['carried'])<=carried<=d['carried']<=d['loaded']):
         issues.append('failed command lifetime or completeness')
+    if clear and (not all(k in d for k in ('empty','ground','above','no_hit','extra','removed','reduced','ray','offers'))
+                  or not empty<=d['empty']<=d['reduced']<=d['ray']
+                  or not d['removed']<=d['no_hit']<=d['above']<=d['ground'] or d['extra']>d['offers']):
+        issues.append('unproven empty terrain command')
     if required and not (d.get('ray') and d.get('sphere') and reduced and carried):
         issues.append('no complete physical dispatch with a proven clearance')
     return done
@@ -834,7 +841,7 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('missing birth observation')
     dispatch=None
     if begin and begin.get('dispatch')==1 and transfers and sweeps and world_casts:
-        dispatch=_dispatch(text,issues,require_dispatch)
+        dispatch=_dispatch(text,issues,require_dispatch,begin.get('clear_ray')==1)
     elif require_dispatch or 'SWDISPATCH ' in text or (begin and begin.get('dispatch')):
         issues.append('absent or unauthorized command dispatch')
     residence=None

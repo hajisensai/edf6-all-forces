@@ -236,6 +236,18 @@ class Islands(unittest.TestCase):
                 failures=[]
                 _dispatch(events.replace(old,new),failures,True)
                 self.assertTrue(failures)
+        a=cast.replace('command=2','command=0')+' clear=1'
+        b=sweep+' clear=0'
+        c=end.replace('removed=1','removed=3')+' empty=1 ground=3 above=3 no_hit=3 extra=0'
+        clear=events.replace(cast,a).replace(sweep,b).replace(end,c)
+        valid=[]
+        self.assertEqual(_dispatch(clear,valid,True,True)['empty'],1)
+        self.assertFalse(valid)
+        for old,new in (('clear=1','clear=0'),('no_hit=3','no_hit=2'),('ground=3','ground=2'),
+                        ('empty=1','empty=2'),('sphere=0','sphere=1')):
+            bad=[]
+            _dispatch(clear.replace(old,new),bad,True,True)
+            self.assertTrue(bad)
         self.assertFalse(analyze(CASE,require_dispatch=True)['verified'])
         self.assertFalse(analyze(CASE.replace('read_only=1','read_only=0 dispatch=1'))['verified'])
 

@@ -39,6 +39,7 @@ namespace lookup {
 using Word=std::uint32_t;
 struct Region {unsigned start,end;std::uint64_t hash;};
 constexpr Region kSites[]={
+    {0x1FE080,0x1FE2E0,0xD4B34FAA5BB3AEC0ull},
     {0xD93250,0xD9331C,0xD9BA6E1D865B5A7Full},
     {0xD93700,0xD9376E,0x9EFB92B61E5112F7ull},
     {0xD93770,0xD93773,0xA3703B1A918CFBEBull},

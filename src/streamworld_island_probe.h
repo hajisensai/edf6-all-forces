@@ -13,6 +13,9 @@ namespace islands {struct Directory;struct Body;struct Residence;}
 }
 namespace crew::islandprobe {
 using BodyId=std::uint32_t;
+// A refused transfer is 0. A successful empty ray has its own status,
+// never available for a shape cast or an unverified coverage gap.
+inline constexpr unsigned kVerifiedEmpty=~0u;
 struct Emission {
     const unsigned char* core;
     const unsigned char* command;

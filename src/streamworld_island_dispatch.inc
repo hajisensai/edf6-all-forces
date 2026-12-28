@@ -6,6 +6,7 @@ namespace loading {
 struct Counters {
     unsigned offers=0,issued=0,loaded=0,ray=0,ball=0,carried=0,full=0,reduced=0,removed=0;
     unsigned verified=0,blocked=0,errors=0,unclaimed=0,changed=0,peak=0;
+    unsigned clear=0,terrain=0,high=0,miss=0,extra=0;
     bool halted=false;
 };
 Counters counts;
@@ -14,6 +15,7 @@ struct Receipt {
     unsigned group=0,serial=0,step=0;
     Id witness=sw::kNoBodyId;
     std::array<Id,20> state{};
+    bool clear=false;
 };
 Receipt current;
 std::array<Id,20> State(const unsigned char* core) noexcept {
@@ -43,6 +45,7 @@ bool AboveFloor(const unsigned char* world,const direct::scan::Request& query,Id
     if(!body || !(At<Id>(body,kBodyFlags)&1u))return false;
     for(const auto& block:blocks)if(block.resolved && block.bodyId==id) {
         if(!block.live || !block.storage || !Readable(block.storage,sw::kSamples*sw::kSamples*sizeof(std::uint16_t)))return false;
+        ++counts.terrain;
         Key cell;
         if(!Destination(world,id,cell) || cell!=block.at)return false;
         for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)
@@ -77,30 +80,39 @@ unsigned Select(const Emission& r,Id* out) noexcept {
         if(!r.sphere) {
             std::memcpy(ray.start,r.command+0x40,12);std::memcpy(ray.finish,r.command+0x50,12);
             ray.filter=At<Id>(r.command,0x60);
+            counts.extra+=At<Id>(r.command,0x64)!=0;
         }
         for(unsigned j=0;j<r.count;++j) {
             const auto id=request[j];
             // Never truncate shape hits, actors or buildings. Only a
             // published pool tile can pass this elevation proof. Pair
             // the proof with a real no-contact result on the same ID.
-            if(!r.sphere && r.count>1 && At<Id>(r.command,0x64)==0 && AboveFloor(world,ray,id)) {
+            if(!r.sphere && At<Id>(r.command,0x64)==0 && AboveFloor(world,ray,id)) {
+                ++counts.high;
                 direct::scan::Hit check;
                 if(!direct::Stock(world,ray,&id,1,check))return 0;
-                if(check.id==sw::kNoBodyId)continue;
+                if(check.id==sw::kNoBodyId){++counts.miss;continue;}
             }
             out[kept++]=id;
         }
-        if(!sw::dispatch::Ordered(r.ids,r.count,out,kept))return 0;
+        // 0x11AA620 first clears the command count. The native task
+        // 0x11AA7D0 forwards zero to 0x11A7807, which returns without
+        // reading a previous body. 0x23873F and 0x234D20 also preserve
+        // the empty ray and leave the following shape sweep untouched.
+        const bool empty=!kept && !r.sphere;
+        if(!empty && !sw::dispatch::Ordered(r.ids,r.count,out,kept))return 0;
         if(kept!=r.count) {
             direct::scan::Hit full,selected;
-            if(!direct::Stock(world,ray,r.ids,r.count,full) || !direct::Stock(world,ray,out,kept,selected) ||
+            if(!direct::Stock(world,ray,r.ids,r.count,full) ||
+               (kept && !direct::Stock(world,ray,out,kept,selected)) ||
                !Same(full,selected)){++counts.blocked;return 0;}
         }
         if(world!=World() || !ObjectQueryWindowIdle() || !Command(r,world))return 0;
         current={true,s.carried,actor->group,s.serial,s.step,actor->witness,State(r.core)};
+        current.clear=empty;
         ++counts.issued;counts.verified+=kept!=r.count;
         counts.peak=(std::max)(counts.peak,r.count);
-        return kept;
+        return empty ? kVerifiedEmpty : kept;
     }
     ++counts.unclaimed;
     return 0;
@@ -115,10 +127,11 @@ unsigned Route(const Emission& r,Id* out) noexcept {
 bool Retained(const Emission& r,const Id* sent,unsigned n) noexcept {
     const auto* world=World();
     if(!current.active || current.step!=r.step || !Command(r,world) ||
-       !sw::dispatch::Ordered(r.ids,r.count,sent,n) || At<Id>(r.command,0x38)!=n ||
+       (current.clear ? (r.sphere || n!=0) : !sw::dispatch::Ordered(r.ids,r.count,sent,n)) ||
+       At<Id>(r.command,0x38)!=n ||
        (At<Id>(r.command,0x3C)&0x3FFFFFFFu)<n)return false;
     const auto* storage=At<const unsigned char*>(r.command,0x30);
-    if(!storage || !Readable(storage,n*8) || storage==reinterpret_cast<const unsigned char*>(sent) ||
+    if((n && (!storage || !Readable(storage,n*8))) || storage==reinterpret_cast<const unsigned char*>(sent) ||
        storage==reinterpret_cast<const unsigned char*>(r.ids))return false;
     for(unsigned i=0;i<n;++i) {
         const auto* body=Exact(world,sent[i]);
@@ -132,14 +145,14 @@ void Loaded(const Emission& r,const Id* sent,unsigned n) noexcept {
     if(GetCurrentThreadId()==thread) {
         const bool checked=Eligible() && !fault && Retained(r,sent,n);
         if(!checked){++counts.errors;counts.halted=true;}
-        ++counts.loaded;
+        ++counts.loaded;counts.clear+=current.clear;
         counts.carried+=current.carried;
         counts.ball+=r.sphere;counts.ray+=!r.sphere;
         counts.full+=n==r.count;counts.reduced+=n<r.count;counts.removed+=r.count-n;
         if(!checked || counts.loaded<=8 || (n<r.count && counts.reduced<=16) || (current.carried && counts.carried<=8))
             Log("SWDISPATCH load epoch=%u serial=%u step=%u group=%u witness=%u sphere=%d carried=%d "
-                "source=%u command=%u checked=%d",originEpoch,current.serial,current.step,current.group,
-                current.witness,r.sphere ? 1 : 0,current.carried ? 1 : 0,r.count,n,checked ? 1 : 0);
+                "source=%u command=%u checked=%d clear=%d",originEpoch,current.serial,current.step,current.group,
+                current.witness,r.sphere ? 1 : 0,current.carried ? 1 : 0,r.count,n,checked ? 1 : 0,current.clear ? 1 : 0);
         current={};
     }
     ReleaseSRWLockShared(&lock);
@@ -147,10 +160,11 @@ void Loaded(const Emission& r,const Id* sent,unsigned n) noexcept {
 void Stop() noexcept {
     if(islandprobe::installed.load(std::memory_order_acquire))
         Log("SWDISPATCH done offers=%u issued=%u loaded=%u ray=%u sphere=%u carried=%u full=%u reduced=%u "
-            "removed=%u verified=%u blocked=%u errors=%u changed=%u unclaimed=%u peak=%u pending=%d",
+            "removed=%u verified=%u blocked=%u errors=%u changed=%u unclaimed=%u peak=%u pending=%d "
+            "empty=%u ground=%u above=%u no_hit=%u extra=%u",
             counts.offers,counts.issued,counts.loaded,counts.ray,counts.ball,counts.carried,counts.full,counts.reduced,
             counts.removed,counts.verified,counts.blocked,counts.errors,counts.changed,counts.unclaimed,counts.peak,
-            current.active ? 1 : 0);
+            current.active ? 1 : 0,counts.clear,counts.terrain,counts.high,counts.miss,counts.extra);
     current={};counts={};
 }
 } // namespace loading

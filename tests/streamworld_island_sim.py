@@ -369,6 +369,59 @@ def verify_rays(vm, phase, bodies, identifiers, region, stale):
                         stray = narrow(selected+[identifiers[foreign]], start, stop, z)
                         check(stray==(identifiers[foreign],0xffffff), 'cross-layer control did not block')
     print(f'{total} stock ray/triangle/ball sweeps, maximum projected error {maximum*1000:.4f} mm')
+
+    # One ray-only clearance must not suppress the following sphere
+    # sweep. Exercise the actual built task entry, postprocessing and
+    # clamp, with a previously hitting command and the same allocator.
+    d(core+0x8d0, 1)
+    d(core+0x8e0, 1)
+    q(core+0x8d8, ids+4)
+    d(ids, identifiers[3])
+    d(ids+4, identifiers[1])
+    scalar(bodies+0xb0+0x30, .02)
+    temporary = allocate(256)
+    suppress = False
+    fills = 0
+
+    def before_load(cpu, _address, _size, _data):
+        nonlocal fills
+        fills += 1
+        if suppress:
+            cpu.reg_write(reg.UC_X86_REG_R9, 0)
+
+    m.hook_add(unicorn.UC_HOOK_CODE, before_load, begin=base+0x2318b6, end=base+0x2318b6)
+
+    def built(blocked, empty):
+        nonlocal suppress
+        scalar(bodies+3*0xb0+0x30, -.6 if blocked else 5.)
+        d(core+0xaf4, 0)
+        m.mem_write(core+0x8a0, struct.pack('<8f', -1.,1.,.24,1.,1.,1.,.24,1.))
+        suppress = empty
+        check(call(0x231840, core, command)&255, 'ray command not built')
+        suppress = False
+        check(d(command+0x38)==int(not empty), 'wrong asynchronous row count')
+        check(d(core+0x8d0)==1 and q(core+0x8c8)==ids and d(ids)==identifiers[3], 'original list mutated')
+        if empty:
+            q(targets, 0)  # invalid stale pointer would fault if the task read it
+        vm.copy(command+0x18, request, 24)
+        call(0x11aa7d0, command)
+        check(d(core+0x8fc)==int(blocked), 'stale collector or missing obstruction')
+        if not blocked:
+            call(0x238700, temporary, owner, core+0x8f0)
+        call(0x234d20, core)
+        check(bool(d(core+0xaf4)&4)==blocked and (scalar(core+0x8b0)<0)==blocked,
+              'empty command changed the flight endpoint')
+        check(call(0x231720, core, command)&255, 'no subsequent shape command')
+        vm.copy(command+0x18, request, 24)
+        call(0x11aa800, command)
+        return d(sink+0x78), scalar(sink+0x50), bytes(m.mem_read(sink+0x30,12))
+
+    check(built(True, False)[0]==0xffffff, 'the wall did not block')
+    expected = built(False, False)
+    check(expected[0]==identifiers[1], 'the reference sphere lost its hit')
+    check(built(True, False)[0]==0xffffff, 'the second wall did not block')
+    check(built(False, True)==expected and fills==4, 'empty task lost a target or loaded twice')
+    print('native empty ray: stale hit cleared, following actor sweep bit-exact, single loader call')
     return fixture
 
 

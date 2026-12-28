@@ -703,6 +703,84 @@ void Advance(Byte* moving) {
     using Integrate=void(__fastcall*)(const void*,const void*,const void*,void*);
     reinterpret_cast<Integrate>(image+0xE531F0)(moving+0x60,moving+0x70,dt,moving);
 }
+// The mission trigger 0x1FE080 reads both actor +0x90 matrices live.
+// Its mode-0 target is a named mission point. Only horizontal XZ take
+// part in the comparison. Never feed it mixed local charts unchanged.
+namespace trigger {
+struct alignas(16) Item {
+    Byte object[0xA0]{},control[0x10]{};
+    double east=0,north=0;
+    void Set(float x,float z,bool folded) {
+        east=folded ? std::round(x/1024.)*1024. : 0.;
+        north=folded ? std::round(z/1024.)*1024. : 0.;
+        At<float>(object,0x90)=float(x-east);At<float>(object,0x98)=float(z-north);
+        At<float>(object,0x9C)=1.f;
+        At<U>(control,8)=6;At<U>(control,12)=3;
+    }
+    double X(){return east+At<float>(object,0x90);}
+    double Z(){return north+At<float>(object,0x98);}
+    bool Active(){return At<U>(control,8)!=0;}
+};
+struct Weak {Byte* body;Byte* control;};
+using Evaluate=unsigned(__fastcall*)(const void*);
+unsigned Stock(Item& target,Item* list,unsigned n,unsigned mode,float radius) {
+    alignas(16) Byte factor[0x70]{};
+    Weak references[2]{};
+    for(unsigned i=0;i<n;++i)references[i]={list[i].object,list[i].control};
+    At<U>(factor,0x10)=mode;At<void*>(factor,0x20)=references;
+    At<std::uint64_t>(factor,0x30)=n;At<Byte*>(factor,0x38)=target.object;At<Byte*>(factor,0x40)=target.control;
+    std::memcpy(factor+0x50,target.object+0x90,16);At<float>(factor,0x60)=radius;
+    return reinterpret_cast<Evaluate>(image+0x1FE080)(factor);
+}
+unsigned World(Item& target,Item* list,unsigned n,unsigned mode,float radius) {
+    if(mode==1 && !target.Active())return 3;
+    bool any=false;
+    for(unsigned i=0;i<n;++i)if(list[i].Active()) {
+        any=true;
+        const auto dx=float(target.X()-list[i].X()),dz=float(target.Z()-list[i].Z());
+        volatile const float x2=dx*dx,z2=dz*dz,r2=radius*radius;
+        if(r2>=x2+z2)return 1;
+    }
+    return any ? 0 : 3;
+}
+void Run() {
+    Item target,probes[2];
+    At<float>(target.object,0x94)=20480.f;
+    At<float>(probes[0].object,0x94)=-10000.f;
+    U seed=17055427;
+    const auto coordinate=[&](){seed=seed*1664525u+1013904223u;return float(int(seed>>8)-8388608)*.125f;};
+    unsigned queries=0,foreign=0;
+    for(unsigned k=0;k<4096;++k) {
+        const float x=coordinate(),z=coordinate(),ox=coordinate(),oz=coordinate();
+        const float distance=static_cast<float>(std::hypot(double(x)-ox,double(z)-oz));
+        for(float radius:{std::nextafter(distance,0.f),distance,std::nextafter(distance,INFINITY)})for(unsigned mode:{0u,1u}) {
+            target.Set(x,z,false);probes[0].Set(ox,oz,false);
+            const auto expected=Stock(target,probes,1,mode,radius);
+            CHECK(At<U>(target.control,8)==6 && At<U>(probes[0].control,8)==6);
+            target.Set(x,z,true);probes[0].Set(ox,oz,true);
+            CHECK(World(target,probes,1,mode,radius)==expected);
+            foreign+=Stock(target,probes,1,mode,radius)!=expected;++queries;
+        }
+        if(failed)return;
+    }
+    target.Set(512000.5f,20.f,true);probes[0].Set(-512000.5f,20.f,true);
+    CHECK(Stock(target,probes,1,1,2.f)==1);
+    CHECK(World(target,probes,1,1,2.f)==0);
+    probes[1].Set(512001.f,20.f,true);
+    CHECK(World(target,probes,2,1,2.f)==1);
+    At<U>(probes[1].control,8)=0;
+    CHECK(World(target,probes,2,1,2.f)==0);
+    At<U>(probes[0].control,8)=0;
+    CHECK(Stock(target,probes,2,1,2.f)==3 && World(target,probes,2,1,2.f)==3);
+    probes[0].Set(512000.f,20.f,true);
+    At<U>(target.control,8)=0;
+    CHECK(Stock(target,probes,2,1,2.f)==3 && World(target,probes,2,1,2.f)==3);
+    CHECK(Stock(target,probes,2,0,2.f)==1 && World(target,probes,2,0,2.f)==1);
+    CHECK(queries==24576 && foreign>5000);
+    std::printf("actual mission threshold: %u world comparisons, %u wrong under naive chart folding, expired references checked\n",
+                queries,foreign);
+}
+} // namespace trigger
 void Attitude() {
     auto* moving=moves[kLast];
     At<double>(moving,0x10)=.125;
@@ -848,6 +926,7 @@ void Run() {
     Initialize();
     if(!failed)Precision();
     if(!failed)TreePressure();
+    if(!failed)trigger::Run();
     if(!failed)Attitude();
     if(!failed)Track();
     if(!failed)exchangetest::Run();

@@ -103,6 +103,10 @@ bool Compatible() noexcept {
         {0xDAB7C0,0xDAB7C8,0xDDCDC0048890A168ull},
         {0xDABB00,0xDABB08,0xA57BE011E80863Dull},
         {0x11AA620,0x11AA747,0xEC6986C0684E2931ull},
+        {0x11AA7D0,0x11AA7F8,0xE040B2E1EC942A38ull},
+        {0x11AA800,0x11AA828,0x814727D1A9D1F465ull},
+        {0x238700,0x238745,0x8AFD2DB3D89F1DAull},
+        {0x238942,0x23895A,0x6529F96BB41B4104ull},
         {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
         {0xD93980,0xD939E4,0x94343A9EA1D2D57Full},
         {0xFDF00,0xFDF78,0x4D95ECF0BA1CE66Bull},
@@ -660,7 +664,7 @@ void Update() noexcept {
     observer.store(&callbacks,std::memory_order_release);
     const bool applying=installed.load(std::memory_order_acquire)!=nullptr;
     Log("SWISLAND begin offline=1 read_only=%d epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 "
-        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d residence=%d",
-        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0);
+        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d residence=%d clear_ray=%d",
+        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0);
 }
 } // namespace islandprobe

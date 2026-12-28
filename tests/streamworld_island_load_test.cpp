@@ -30,11 +30,12 @@ void Check(bool good,int line){if(!good){++failures;std::printf("FAIL %d\n",line
 unsigned Choose(const islandprobe::Emission& record,Id* ids)noexcept {
  OK(record.ids==input && record.wrapper==systemData+0x10 && record.command==command && record.core==core);
  ++offered;if(!redirectMode)return 0;
+ if(redirectMode==2)return islandprobe::kVerifiedEmpty;
  unsigned n=0;for(unsigned i=0;i<record.count;++i)if(record.sphere || i!=1)ids[n++]=record.ids[i];return n;
 }
 void Finish(const islandprobe::Emission& record,const Id* ids,unsigned n)noexcept {
  ++completed;
- OK(Rd<Id>(record.command,0x38)==n && Rd<const void*>(record.command,0x30)==rows && n==record.count-unsigned(!record.sphere));
+ OK(Rd<Id>(record.command,0x38)==n && Rd<const void*>(record.command,0x30)==rows && n==(redirectMode==2 ? 0u : record.count-unsigned(!record.sphere)));
  for(unsigned i=0;i<n;++i)OK(rows[i]==bodies[ids[i]&0xFFFFFFu]);
 }
 void Ignore(const Byte*,const Id*,const float*)noexcept{}
@@ -50,8 +51,8 @@ void Test(bool ball,bool dispatch,unsigned n) {
     const auto result=callback(core,command);
     OK((result&255)==1 && !islandload::active);
     OK(offered==calls+unsigned(dispatch));
-    OK(completed==deliveries+unsigned(dispatch && redirectMode));
-    const unsigned amount=n-unsigned(dispatch && redirectMode && !ball);
+    OK(completed==deliveries+unsigned(dispatch && redirectMode && !(ball && redirectMode==2)));
+    const unsigned amount=dispatch && !ball && redirectMode==2 ? 0u : n-unsigned(dispatch && redirectMode && !ball);
     OK(Rd<Id>(command,0x38)==amount);
     for(unsigned k=0;k<n;++k)OK(input[k]==0xbb000000u+k%7u+1);
     std::fill(input,input+n,~0u);
@@ -125,6 +126,7 @@ int main(int argc,char** argv){
     islandprobe::observer.store(nullptr); Test(b,false,n);
     islandprobe::observer.store(&profile);redirectMode=0;Test(b,dispatch,n);
     redirectMode=1;Test(b,dispatch,n);
+    redirectMode=2;Test(b,dispatch,n);
  }
  islandprobe::observer.store(nullptr);
  std::printf("%s: %u intercepted %u delivered %u failures\n",argv[2],offered,completed,failures);

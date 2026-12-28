@@ -36,8 +36,10 @@ std::uintptr_t __fastcall Load(unsigned char* command,const unsigned char* owner
     }
     auto* const next=spill ? spill.get() : local;
     const islandprobe::Emission record{scope->core,command,owner,ids,n,scope->step,sphere};
-    const auto selected=subscriber->route(record,next);
-    if(!selected || selected>n)return original(command,owner,ids,n);
+    const auto decision=subscriber->route(record,next);
+    const bool clear=!sphere && decision==islandprobe::kVerifiedEmpty;
+    if(!clear && (!decision || decision>n))return original(command,owner,ids,n);
+    const auto selected=clear ? 0u : decision;
     // No catch-and-retry: the builder's own allocation, order and
     // exception behaviour must occur only once. Validate while local
     // storage is still live; the job cannot start until Build returns.
