@@ -6,11 +6,28 @@
 #include <dxgi1_4.h>
 
 namespace crew::gpufx::rays {
-struct ResidentSet {
+struct ResidentBank {
     ResidencyLease lease;
     Microsoft::WRL::ComPtr<ID3D12Resource> vertices,blas;
+    unsigned slots=0,bytes=0;
+};
+struct ResidentSet {
+    std::array<std::shared_ptr<const ResidentBank>,kExtraBanks> banks;
+    BankLayout layout;
     ExtraCache cache;
     unsigned slots=0,bytes=0;
+    std::uint64_t generation=0;
+    bool Add(const std::shared_ptr<const ResidentBank>& bank) noexcept {
+        if(!bank || !layout.Append(bank->slots))return false;
+        banks[layout.count-1]=bank;
+        slots=layout.slots;bytes+=bank->bytes;return true;
+    }
+    bool Keep(const ResidentSet& prior,unsigned count) noexcept {
+        if(count>prior.layout.count)return false;
+        for(unsigned i=0;i<count;++i)if(!Add(prior.banks[i]))return false;
+        cache.Inherit(prior.cache,slots);
+        return true;
+    }
 };
 enum class PoolStatus : unsigned { idle,requesting,available,pressure,unavailable,allocationFailed };
 struct PagePoolJob {
@@ -22,9 +39,9 @@ struct PagePoolJob {
     Microsoft::WRL::ComPtr<ID3D12Device5> device;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
     std::shared_ptr<ResidencyAccount> account;
-    std::shared_ptr<ResidentSet> result;
+    std::shared_ptr<const ResidentBank> bank;
     std::uint64_t stride=0;
-    unsigned requested=0,current=0;
+    unsigned requested=0,current=0,prefix=0,banks=0;
     PoolStatus status=PoolStatus::unavailable;
     HMODULE module=nullptr;
     static D3D12_RESOURCE_DESC Describe(UINT64 width,bool as) noexcept {
@@ -39,22 +56,21 @@ struct PagePoolJob {
         if(cancelled.load(std::memory_order_acquire))return;
         DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
         if(FAILED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&memory)))return;
-        const auto room=PageAllowance((std::max)(1u,requested),memory.Budget,memory.CurrentUsage,stride);
-        if(!requested){status=room.slots ? PoolStatus::available : PoolStatus::pressure;return;}
+        const auto needed=requested>current ? requested-prefix : 0u;
+        const auto room=PageAllowance((std::max)(1u,needed),memory.Budget,memory.CurrentUsage,stride);
         if(room.pressure || (!current && !room.slots)){status=PoolStatus::pressure;return;}
-        const bool shrink=current && requested<=current/2 && room.slots==requested;
-        if(room.slots<=current && !shrink){status=PoolStatus::available;return;}
+        if(!needed || room.slots<=current-prefix){status=PoolStatus::available;return;}
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
         status=PoolStatus::allocationFailed;
-        for(unsigned n=room.slots;shrink ? n==requested : n>current;n/=2) {
+        for(unsigned n=room.slots;n>current-prefix;n/=2) {
             if(cancelled.load(std::memory_order_acquire))return;
             const auto v=Describe(UINT64(n)*kPageFaces*sizeof(LocalFace),false);
             const auto b=Describe(UINT64(n)*stride,true);
             const auto vBytes=device->GetResourceAllocationInfo(0,1,&v).SizeInBytes;
             const auto bBytes=device->GetResourceAllocationInfo(0,1,&b).SizeInBytes;
             if(vBytes>room.bytes || bBytes>room.bytes-vBytes)continue;
-            auto next=std::make_shared<ResidentSet>();
+            auto next=std::make_shared<ResidentBank>();
             if(!next->lease.Acquire(account,vBytes+bBytes))continue;
             if(FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&v,D3D12_RESOURCE_STATE_COMMON,
                          nullptr,IID_PPV_ARGS(&next->vertices))))continue;
@@ -62,7 +78,7 @@ struct PagePoolJob {
             if(FAILED(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&b,
                          D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,nullptr,IID_PPV_ARGS(&next->blas))))continue;
             next->slots=n;next->bytes=static_cast<unsigned>(vBytes+bBytes);
-            result=std::move(next);status=PoolStatus::available;return;
+            bank=std::move(next);status=PoolStatus::available;return;
         }
     }
     static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance,void* ptr) noexcept {
@@ -90,11 +106,13 @@ struct PagePool {
     std::shared_ptr<ResidentSet> current;
     ULONGLONG lastActive=0;
     ResidencyReview review;
+    ResidencyWindow occupancy;
+    std::uint64_t generation=0;
     PoolStatus status=PoolStatus::idle;
     ~PagePool(){Reset();}
     void Reset() noexcept {
         if(pending)pending->cancelled.store(true,std::memory_order_release);
-        pending.reset();current.reset();lastActive=0;review={};status=PoolStatus::idle;
+        pending.reset();current.reset();lastActive=0;review={};occupancy={};status=PoolStatus::idle;
     }
     std::shared_ptr<ResidentSet> Request(ID3D12Device5* device,UINT64 stride,unsigned demand,bool poses) noexcept {
         if(!demand && !poses && !current && !pending)return {};
@@ -109,11 +127,28 @@ struct PagePool {
         if(!adapter || !stride){status=PoolStatus::unavailable;return {};}
         if(pending && pending->ready.load(std::memory_order_acquire)) {
             status=pending->status;
-            if(pending->result)current=std::move(pending->result);
-            else if(status==PoolStatus::pressure)current.reset();
+            if(pending->bank && demand>(current ? current->slots : 0u)) {
+                try {
+                    auto next=std::make_shared<ResidentSet>();
+                    if((!current || next->Keep(*current,pending->banks)) && next->Add(pending->bank)) {
+                        next->generation=++generation;current=std::move(next);
+                    } else status=PoolStatus::allocationFailed;
+                } catch(...) {status=PoolStatus::allocationFailed;}
+            } else if(status==PoolStatus::pressure)current.reset();
             const auto admitted=current ? current->slots : 0u;
             review.Arm(now,pending->requested,status==PoolStatus::available && admitted>=pending->requested);
             pending.reset();
+        }
+        if(!pending && current && occupancy.Shrink(demand,current->slots,now)) {
+            unsigned count=0,kept=0;
+            while(count<current->layout.count && kept<demand)kept+=current->layout.lengths[count++];
+            if(count<current->layout.count) {
+                try {
+                    auto next=std::make_shared<ResidentSet>();
+                    if(next->Keep(*current,count)) {next->generation=++generation;current=std::move(next);}
+                } catch(...) {} // keep the fully resident set
+            }
+            occupancy={};
         }
         if(!pending && review.Due(now,demand,current ? current->slots : 0u)) {
             review.Arm(now,demand,false);
@@ -123,6 +158,10 @@ struct PagePool {
                 job->account=account;
                 job->device=device;job->adapter=adapter;job->stride=stride;
                 job->requested=demand;job->current=current ? current->slots : 0;
+                if(current) {
+                    job->prefix=current->layout.PrefixForGrowth();
+                    job->banks=(std::min)(kExtraBanks-1,current->layout.count);
+                }
                 if(PagePoolJob::Start(job)) {
                     pending=std::move(job);
                     if(!current)status=PoolStatus::requesting;

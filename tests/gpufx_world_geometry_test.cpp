@@ -1070,6 +1070,56 @@ void ObservedCasters() {
     CHECK(ticket->resolved && ticket->resolved->layer && !ticket->resolved->layer->guard &&
           ticket->resolved->layer->extra->triangles==576);
 }
+void PerOwnerWithdrawal() {
+    namespace rt=crew::gpufx::rays;
+    namespace air=crew::buildingair::geometry;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    ff::Facade wall;CHECK(wall.Build());
+    const buildingdata::Part envelope{{-50,-6,2},{11,6,2},{-19.5f,0,2},30,1};
+    DetailPlan plan;
+    plan.observedModels=wall.owner;plan.observedAt=100;
+    for(unsigned i=0;i<3;++i) {
+        auto owner=std::make_shared<rt::ObservedOwner>(rt::ObservationStamp::Read(600+i));
+        owner->Confirm(100,true);
+        auto data=std::make_shared<air::Observation>();
+        auto desc=std::make_shared<std::vector<air::Part>>(1);
+        desc->front().name=L"facade";desc->front().bounds=envelope;
+        data->id=601+i;data->parts=desc;data->present={3};
+        plan.observed.push_back({data,owner,{{float(30*i),0,0},buildingmotion::Orientation({})}});
+    }
+    auto source=std::make_shared<Mesh>(3);
+    Details ticket;
+    const auto complete=[](const auto& t,const auto& b){CompleteDetail(t,b);return true;};
+    Refine(source,DetailPlan(plan),ticket,complete);
+    CHECK(ticket && ticket->resolved && ticket->resolved->layer && ticket->resolved->layer->guard);
+    if(!ticket || !ticket->resolved || !ticket->resolved->layer || !ticket->resolved->layer->guard)return;
+    const auto layer=ticket->resolved->layer;
+    const auto& page=*layer->extra->pages.front();
+    CHECK(page.owners.size()==3 && page.poses.size()==3 && page.faces.size()==576);
+    CHECK(rt::ExtraCache::Valid(*layer));
+    rt::OwnerMask all,current;
+    auto live=layer->guard->Live(100);
+    for(unsigned i=0;i<3;++i)CHECK(page.Admit(i,live,all));
+    CHECK(all.count()==3 && layer->guard->Covers(all,100));
+    // A changed roster must retain exactly the two common, still-live
+    // owners while the asynchronous replacement is being calculated.
+    plan.observed.erase(plan.observed.begin()+1);
+    auto provisional=std::make_shared<Mesh>(4);
+    Refine(provisional,DetailPlan(plan),ticket,[](const auto&,const auto&){return true;});
+    CHECK(provisional->layer==layer && provisional->suppressed.count()==1 && provisional->suppressed[1]);
+    live&=~provisional->suppressed;
+    CHECK(page.Admit(0,live,current) && !page.Admit(1,live,current) && page.Admit(2,live,current));
+    rt::ObservationStamp::Revoke(601);
+    CHECK(!layer->guard->Covers(all,100) && layer->guard->Covers(current,100));
+    live=layer->guard->Live(100);
+    rt::Page baked;baked.contributors=all;
+    CHECK(!baked.Admit(0,live,current));
+    CHECK(page.Admit(0,live,current) && !page.Admit(1,live,current) && page.Admit(2,live,current));
+    CompleteDetail(ticket,provisional);
+    CHECK(ticket->resolved && ticket->resolved->layer->observedAdded==2*ff::Facade::kTotal);
+    rt::ObservationStamp::Reset();
+    CHECK(!layer->guard->Covers(current,100) && !layer->guard->Live(100).any());
+}
 void DeferredStandingParts() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
@@ -1413,6 +1463,41 @@ void ExtendedCachePressure() {
         }
         return layer;
     };
+    // The recorded 234 -> 304 page transition formerly had to fit
+    // both whole pools in the 48 MiB allowance simultaneously.
+    constexpr std::uint64_t stride=61440;
+    CHECK(rt::LayerBytes(234,stride)+rt::LayerBytes(304,stride)>rt::kMaxExtraLocal);
+    rt::BankLayout layout;
+    std::uint64_t charged=0;
+    for(unsigned desired:{109u,234u,304u,328u,340u,358u,364u}) {
+        const auto add=desired-layout.PrefixForGrowth();
+        charged+=rt::LayerBytes(add,stride);
+        CHECK(layout.Append(add) && layout.slots==desired);
+        CHECK(charged<=rt::kMaxExtraLocal);
+        for(unsigned i=0;i<desired;++i) {
+            const auto location=layout.locations[i];
+            const auto tag=location.Instance()-rt::kExtraTag;
+            CHECK((tag>>rt::kBankShift)==location.bank && (tag&0x7ffffu)==location.local*rt::kPageFaces);
+            CHECK(location.bank<layout.count && location.local<layout.lengths[location.bank]);
+        }
+    }
+    CHECK(!layout.Append(0) && !layout.Append(rt::kExtraPageLimit));
+    rt::ResidencyWindow window;
+    CHECK(!window.Shrink(109,358,100));
+    CHECK(!window.Shrink(364,358,200));
+    CHECK(!window.Shrink(109,358,5000));
+    CHECK(!window.Shrink(109,358,10999) && window.Shrink(109,358,11000));
+    {
+        auto cold=make(3,0),more=make(7,0);
+        rt::ExtraCache oldCache,newCache;
+        oldCache.Select(cold,3,4);
+        newCache.Inherit(oldCache,3);
+        newCache.Select(more,7,4);
+        CHECK(newCache.active==7 && newCache.built==4);
+        for(unsigned i=0;i<3;++i)CHECK(newCache.mapping[i]==oldCache.mapping[i]);
+    }
+    std::printf("DXR bank replay 109 -> 364 in %u banks, retained bytes %llu\n",
+        layout.count,static_cast<unsigned long long>(charged));
     auto before=make(64,0);
     CHECK(before->instances==768 && before->triangles==786432 && before->unique==65536);
     const auto& a=*before->pages[0];
@@ -1810,7 +1895,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

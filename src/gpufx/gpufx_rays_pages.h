@@ -17,6 +17,18 @@ static_assert(sizeof(LocalFace)==36);
 struct Page {
     std::vector<LocalFace> faces;
     std::vector<Actor> poses;
+    // Repeated local geometry can drop one transform. A page of baked
+    // world-space geometry must be withdrawn if any contributor leaves.
+    std::vector<std::uint16_t> owners;
+    OwnerMask contributors;
+    bool Admit(std::size_t pose,const OwnerMask& live,OwnerMask& used) const noexcept {
+        if(!owners.empty()) {
+            if(pose>=owners.size() || owners[pose]>=live.size() || !live[owners[pose]])return false;
+            used.set(owners[pose]);return true;
+        }
+        if((contributors&~live).any())return false;
+        used|=contributors;return true;
+    }
     std::uint64_t geometryKey=0;
     // Computed before publication on the existing detail worker. An
     // unequal key rejects a candidate cheaply; equality never authorizes

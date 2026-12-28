@@ -47,13 +47,16 @@ struct Slot {
     ComPtr<ID3D12Resource> source;
     Surface input,output;
     ComPtr<ID3D11RenderTargetView> pack;
-    D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{};
+    D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{},bankTable{};
+    D3D12_CPU_DESCRIPTOR_HANDLE bankStart{};
+    UINT64 boundGeneration=UINT64_MAX;
     Camera camera{};
     PageReceipt receipt;
     // Even a replaced or retired pool stays alive for every submitted
     // command list that references it, until that slot's GPU fence.
     std::shared_ptr<ResidentSet> extended;
     ObservationGuardRef observations;
+    OwnerMask observed;
     ActorReceipt actors;
     unsigned reserved=0,delivered=0;
     ComPtr<ID3D12Resource> actorSource;
@@ -366,7 +369,7 @@ struct Bridge::Impl {
            !Ok(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)),"DXR fence"))return false;
         if(!Ok(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&producer)),"DXR producer fence"))return false;
         D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
-        heapDesc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heapDesc.NumDescriptors=2*kFrames;
+        heapDesc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heapDesc.NumDescriptors=(2+kExtraBanks)*kFrames;
         heapDesc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if(!Ok(device->CreateDescriptorHeap(&heapDesc,IID_PPV_ARGS(&descriptors)),"DXR descriptors"))return false;
         const UINT increment=device->GetDescriptorHandleIncrementSize(heapDesc.Type);
@@ -381,6 +384,8 @@ struct Bridge::Impl {
             slot.resultTable=table;
             device->CreateUnorderedAccessView(slot.output.texture.Get(),nullptr,nullptr,handle);
             handle.ptr+=increment;table.ptr+=increment;
+            slot.bankStart=handle;slot.bankTable=table;
+            handle.ptr+=kExtraBanks*increment;table.ptr+=kExtraBanks*increment;
         }
         stage.store("create upload slots",std::memory_order_relaxed);
         for(auto& s:slots) {
@@ -444,6 +449,26 @@ struct Bridge::Impl {
         if(Import(slot.input,true) && Import(slot.output,false) &&
            Ok(graphics->CreateRenderTargetView(slot.input.alias.Get(),nullptr,&slot.pack),"DX11 packing RTV"))++attached;
     }
+    void BindBanks(Slot& s) noexcept {
+        const auto generation=s.extended ? s.extended->generation : 0;
+        if(generation==s.boundGeneration)return;
+        // Each frame owns its range until its GPU fence. Never change
+        // an earlier draw's descriptor while appending a bank.
+        auto handle=s.bankStart;
+        const auto step=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+        view.Format=DXGI_FORMAT_UNKNOWN;
+        view.Buffer.StructureByteStride=12;
+        for(unsigned i=0;i<kExtraBanks;++i) {
+            const auto* bank=s.extended ? s.extended->banks[i].get() : nullptr;
+            view.Buffer.NumElements=bank ? bank->slots*kPageFaces*3 : 1;
+            device->CreateShaderResourceView(bank ? bank->vertices.Get() : nullptr,&view,handle);
+            handle.ptr+=step;
+        }
+        s.boundGeneration=generation;
+    }
     bool Record(Slot& s,const Camera& camera,const Triangle* triangles,D3D12_CPU_DESCRIPTOR_HANDLE clear={},
                 const Actor* actors=nullptr,unsigned actorCount=0,const Snapshot& snapshot={}) noexcept {
         // The screen reconstruction changes every frame. World geometry
@@ -452,15 +477,17 @@ struct Bridge::Impl {
         const auto next=pageBlas && snapshot ? snapshot->layer : Layer{};
         if(next!=pages.layer)validExtra=next && ExtraCache::Valid(*next);
         if(!pages.Select(next))return false;
-        const auto extra=validExtra && next ? next->ExtraAt(GetTickCount64()) : ExtraSnapshot{};
-        s.observations.reset();
+        const auto extra=validExtra && next ? next->extra : ExtraSnapshot{};
+        s.observations.reset();s.observed.reset();
+        OwnerMask live;
+        if(extra && next->guard)live=next->guard->Live(GetTickCount64())&~snapshot->suppressed;
         const auto spare=actorCount<coverage.capacity ? coverage.capacity-actorCount : 0u;
         const auto demand=DemandPages(extra,spare);
         s.extended=pool.Request(device.Get(),pageStride,demand,extra && spare && !extra->references.empty());
         const bool settled=pages.info.active==pages.info.planned;
         auto* extended=s.extended ? &s.extended->cache : nullptr;
-        if(extended)extended->Select(extra,(std::min)(s.extended->slots,demand),
-                                     settled ? kPageWrites-pages.info.built : 0);
+        if(extended)extended->Select(extra,s.extended->slots,settled ? kPageWrites-pages.info.built : 0);
+        BindBanks(s);
         pages.info.addedPages=extended ? extended->active : 0u;
         pages.info.addedBuilds=extended ? extended->built : 0u;
         pages.info.addedInstances=pages.info.addedTriangles=0;
@@ -570,14 +597,15 @@ struct Bridge::Impl {
             const auto slot=extended->mapping[i];
             if(slot==ExtraCache::missing)continue;
             const auto& page=*extra->pages[i];
-            if(next->guard && extra==next->extra && (!next->priorExtra || i>=next->priorExtra->pages.size()))
-                s.observations=next->guard;
-            for(const auto& pose:page.poses) {
-                if(!additional)break;
-                append(kExtraTag+slot*kPageFaces,s.extended->blas->GetGPUVirtualAddress()+slot*pageStride,
-                       pose,static_cast<unsigned>(page.faces.size()));
+            const auto& location=s.extended->layout.locations[slot];
+            const auto& bank=*s.extended->banks[location.bank];
+            for(std::size_t j=0;j<page.poses.size() && additional;++j) {
+                if(!page.Admit(j,live,s.observed))continue;
+                append(location.Instance(),bank.blas->GetGPUVirtualAddress()+location.local*pageStride,
+                       page.poses[j],static_cast<unsigned>(page.faces.size()));
             }
         }
+        if(s.observed.any())s.observations=next->guard;
         top.NumDescs+=pages.info.addedInstances;
         for(unsigned i=0;i<pages.info.addedBuilds;++i) {
             const auto& faces=extended->entries[extended->writes[i]].page->faces;
@@ -635,20 +663,27 @@ struct Bridge::Impl {
             list->ResourceBarrier(1,&copy);
         }
         if(pages.info.addedBuilds) {
-            auto* dest=s.extended->vertices.Get();
-            auto copy=Change(dest,common,D3D12_RESOURCE_STATE_COPY_DEST);
-            list->ResourceBarrier(1,&copy);
+            std::array<bool,kExtraBanks> touched{};
             for(unsigned i=0;i<pages.info.addedBuilds;++i) {
                 const auto slot=extended->writes[i];
+                const auto& location=s.extended->layout.locations[slot];
+                auto* dest=s.extended->banks[location.bank]->vertices.Get();
+                if(!touched[location.bank]) {
+                    auto copy=Change(dest,common,D3D12_RESOURCE_STATE_COPY_DEST);
+                    list->ResourceBarrier(1,&copy);
+                    touched[location.bank]=true;
+                }
                 const auto size=extended->entries[slot].page->faces.size()*sizeof(LocalFace);
-                list->CopyBufferRegion(dest,slot*kPageBytes,s.source.Get(),
+                list->CopyBufferRegion(dest,location.local*kPageBytes,s.source.Get(),
                     kPageOffset+(pages.info.built+i)*kPageBytes,size);
             }
-            copy=Change(dest,D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
-            list->ResourceBarrier(1,&copy);
+            for(unsigned i=0;i<s.extended->layout.count;++i)if(touched[i]) {
+                auto copy=Change(s.extended->banks[i]->vertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
+                list->ResourceBarrier(1,&copy);
+            }
         }
         list->SetComputeRootShaderResourceView(6,(pageVertices ? pageVertices.Get() : s.source.Get())->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(7,(s.extended ? s.extended->vertices.Get() : s.source.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootDescriptorTable(7,s.bankTable);
         static_assert(kVisibleTriangles%128==0);
         const UINT count=kVisibleTriangles+(rebuilt ? camera.additional : 0);
         list->Dispatch((count+127)/128,1,1);
@@ -685,10 +720,12 @@ struct Bridge::Impl {
         }
         for(unsigned i=0;i<pages.info.addedBuilds;++i) {
             const auto slot=extended->writes[i];
-            geometry.Triangles.VertexBuffer.StartAddress=s.extended->vertices->GetGPUVirtualAddress()+slot*kPageBytes;
+            const auto& location=s.extended->layout.locations[slot];
+            const auto& bank=*s.extended->banks[location.bank];
+            geometry.Triangles.VertexBuffer.StartAddress=bank.vertices->GetGPUVirtualAddress()+location.local*kPageBytes;
             geometry.Triangles.VertexCount=static_cast<UINT>(extended->entries[slot].page->faces.size())*3;
             make.Inputs=bottom;
-            make.DestAccelerationStructureData=s.extended->blas->GetGPUVirtualAddress()+slot*pageStride;
+            make.DestAccelerationStructureData=bank.blas->GetGPUVirtualAddress()+location.local*pageStride;
             list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
             Ordered(list.Get(),nullptr);
         }
@@ -738,14 +775,14 @@ struct Bridge::Impl {
             for(auto& slot:slots)
                 if(lifetime.Current(slot.complete) && slot.complete<=done &&
                    (!shown || slot.complete>shown->complete) &&
-                   (!slot.observations || slot.observations->Current(now)))shown=&slot;
+                   (!slot.observations || slot.observations->Covers(slot.observed,now)))shown=&slot;
             // A cold start, slow device or busy ring still presents the
             // current frame. Never queue a DX11 wait for a late ray pass.
             valid=shown && serial-shown->complete<=2;
         } else {
             if(!Ok(context->Wait(sharedFence.Get(),serial),"DX11 wait"))return false;
             shown=&s;
-            valid=!s.observations || s.observations->Current(GetTickCount64());
+            valid=!s.observations || s.observations->Covers(s.observed,GetTickCount64());
         }
         return true;
     }

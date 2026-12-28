@@ -213,6 +213,7 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
                     for(std::size_t j=0;j<available;++j) {
                         const auto& p=parts[active[j]];
                         page->poses.push_back(ModelPose(p.placement,p.frame));
+                        if(p.ownerIndex<kTrackedOwners)page->owners.push_back(p.ownerIndex);
                     }
                     out->Add(std::move(page));
                     begin=end;
@@ -227,6 +228,7 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
                     }
                     const auto& t=local[j];
                     loose->faces.push_back(LocalTriangle(world(t.a),world(t.b),world(t.c)));
+                    if(p.ownerIndex<kTrackedOwners)loose->contributors.set(p.ownerIndex);
                     if(loose->faces.size()==kPageFaces)out->Add(std::move(loose));
                 }
             }

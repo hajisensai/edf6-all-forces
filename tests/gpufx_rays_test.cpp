@@ -271,7 +271,7 @@ struct Runner {
         trial.light[3]=0;
         return gpu.Trace(trial,nullptr) && pixel(result);
     }
-    int residency() {
+    int residency(bool growth) {
         if(!init())return 51;
         namespace geo=crew::gpufx::worldgeo;
         camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
@@ -317,6 +317,29 @@ struct Runner {
            gpu.Pages().addedBuilds || std::memcmp(clear,observed,sizeof(clear)))return 55;
         if(original->extendedConfirmed.count.load()!=8 || original->confirmed.count.load()!=1024 ||
            moved->extendedConfirmed.count.load())return 56;
+        if(growth) {
+            auto expanded=sample(200.f);
+            auto next=std::make_shared<StaticLayer>(*expanded->layer);
+            auto add=std::make_shared<ExtraLayer>(*next->extra);
+            for(unsigned i=0;i<3;++i)add->Add(wall(6.f+i,230.f));
+            add->Add(wall(2.f,0));
+            next->extra=add;expanded->layer=next;
+            Sleep(270); // allow the growth review without issuing work
+            unsigned builds=0;
+            for(unsigned i=0;i<80;++i) {
+                if(!render(expanded->data(),0,10.f,nullptr,0,expanded) || !pixel(observed))return 58;
+                builds+=gpu.Pages().addedBuilds;
+                if(gpu.Pages().addedPages==7 || expanded->extendedStatus.count.load()>=3)break;
+                Sleep(3);
+            }
+            std::printf("DXR growth: slots=%u built=%u bytes=%u expected=%.5f observed=%.5f\n",
+                expanded->extendedSlots.count.load(),builds,gpu.Pages().extraBytes,reference[3],observed[3]);
+            if(builds!=4 || gpu.Pages().addedPages!=7 || std::memcmp(reference,observed,sizeof(reference)))return 59;
+            if(!render(moved->data(),0,10.f,nullptr,0,moved) || !pixel(observed) ||
+               gpu.Pages().addedBuilds || std::memcmp(clear,observed,sizeof(clear)))return 60;
+            if(expanded->extendedConfirmed.count.load()!=16)return 61;
+            std::puts("DXR stable first bank, second-bank hit and eviction passed");
+        }
         gpu.RetireScene(true);
         if(gpu.History() || gpu.Pages().extraBytes || gpu.Pages().addedPages ||
            !render(nullptr,0) || !pixel(observed) || std::memcmp(clear,observed,sizeof(clear)))return 57;
@@ -477,8 +500,9 @@ struct Runner {
 }
 int main(int argc,char** argv) {
     const bool residency=argc==2 && !std::strcmp(argv[1],"--residency");
-    if(argc!=1 && !residency)return 64;
-    Runner r;const int result=residency ? r.residency() : r.run();
+    const bool growth=argc==2 && !std::strcmp(argv[1],"--growth");
+    if(argc!=1 && !residency && !growth)return 64;
+    Runner r;const int result=(residency || growth) ? r.residency(growth) : r.run();
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;

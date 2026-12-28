@@ -15,6 +15,7 @@ struct DetailPlan {
         PartFrame frame;
         Placement placement;
         unsigned emitted;
+        std::uint16_t ownerIndex=rays::kTrackedOwners;
         unsigned Missing() const noexcept {return surface->sourceFaces-emitted;}
         bool Same(const Part& other) const noexcept {
             return surface==other.surface && physical==other.physical && emitted==other.emitted &&
@@ -155,6 +156,7 @@ struct DetailPlan {
         DetailPlan additional;
         unsigned examined=0;
         for(const auto& r:observed) {
+            if(guard->identities.size()==rays::kTrackedOwners)break;
             if(!r.identity || !r.identity->Current(observedAt) || !r.data || r.data->streamed ||
                r.data->id!=std::uint64_t(r.identity->stamp.record)+1 || !r.data->parts ||
                r.data->present.size()!=r.data->parts->size())continue;
@@ -166,19 +168,20 @@ struct DetailPlan {
                 if(part.name.empty())continue;
                 const auto shape=observedModels->names.find(part.name);
                 if(shape==observedModels->names.end())continue;
-                additional.Defer(observedModels,part.name.c_str(),shape->second,part.frame,part.bounds,r.placement,observer);
+                if(additional.Defer(observedModels,part.name.c_str(),shape->second,part.frame,part.bounds,r.placement,observer))
+                    additional.deferred.back().ownerIndex=static_cast<std::uint16_t>(guard->identities.size());
             }
             if(additional.deferred.size()!=before)guard->identities.push_back(r.identity);
             if(examined>=rays::kMaxInstances)break;
         }
-        if(!additional.deferredFaces || !guard->Current(observedAt))return;
+        if(!additional.deferredFaces || guard->Live(observedAt).none())return;
         auto layer=result.layer ? std::make_shared<rays::StaticLayer>(*result.layer) :
                                   std::make_shared<rays::StaticLayer>();
         const auto previous=layer->extra ? layer->extra->triangles : 0u;
         StaticIntervals empty(std::vector<unsigned>(additional.deferred.size(),0u));
         auto next=BuildExtraLayer(additional.deferred,empty,layer->extra,&remaining);
         if(!next || next->triangles<=previous || next->triangles-previous>additional.deferredFaces ||
-           !guard->Current(observedAt))return;
+           guard->Live(observedAt).none())return;
         layer->beforeObservation=result.layer;
         layer->priorExtra=layer->extra;
         layer->extra=std::move(next);
@@ -188,6 +191,20 @@ struct DetailPlan {
         layer->observedAdded=layer->extra->triangles-previous;
         layer->guard=std::move(guard);
         result.layer=std::move(layer);
+    }
+    // An observation may disappear while the worker is refreshing other
+    // roots. Carry only the intersection with the new immutable owners.
+    rays::OwnerMask MissingOwners(const rays::ObservationGuard& before) const noexcept {
+        std::array<const rays::ObservedOwner*,rays::kTrackedOwners> present{};
+        std::size_t n=0;
+        for(const auto& r:observed)if(r.identity && n<present.size())
+            present[n++]=r.identity.get();
+        const auto less=std::less<const rays::ObservedOwner*>{};
+        std::sort(present.begin(),present.begin()+n,less);
+        rays::OwnerMask removed;
+        for(std::size_t i=0;i<before.identities.size() && i<removed.size();++i)
+            if(!std::binary_search(present.begin(),present.begin()+n,before.identities[i].get(),less))removed.set(i);
+        return removed;
     }
     bool Same(const DetailPlan& other) const noexcept {
         if(parts.size()!=other.parts.size() || wanted!=other.wanted ||
@@ -298,8 +315,12 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
             const auto keep=(std::min<std::size_t>)(ExtraRoom(primaryCount),previous.size()-ticket->baseCount);
             const auto tail=previous.begin()+ticket->baseCount;
             base->insert(base->end(),tail,tail+keep);
-            base->layer=!sameObserved && previous.layer && previous.layer->guard ?
-                previous.layer->beforeObservation : previous.layer;
+            base->layer=previous.layer;
+            if(!sameObserved && previous.layer && previous.layer->guard) {
+                if(plan.observed.empty() || plan.observedModels!=ticket->plan->observedModels)
+                    base->layer=previous.layer->beforeObservation;
+                else base->suppressed=plan.MissingOwners(*previous.layer->guard);
+            }
             if(sameObserved && ticket->baseCount==primaryCount) {
                 ticket->resolved=base;
                 ticket->applied=true;

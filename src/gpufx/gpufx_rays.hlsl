@@ -1,6 +1,6 @@
 // Compile the two compute entry points with DXC at build time. The D3D11
 // half of the renderer never needs the DXC redistributables.
-#define BINDINGS "CBV(b0), SRV(t0), SRV(t1), DescriptorTable(SRV(t2)), UAV(u0), DescriptorTable(UAV(u1)), SRV(t3), SRV(t4)"
+#define BINDINGS "CBV(b0), SRV(t0), SRV(t1), DescriptorTable(SRV(t2)), UAV(u0), DescriptorTable(UAV(u1)), SRV(t3), DescriptorTable(SRV(t4,numDescriptors=16))"
 struct Triangle { float3 a,b,c,albedo; };
 cbuffer Camera:register(b0) {
     float4 Lens,Sun,Up,Sky;
@@ -12,7 +12,7 @@ RaytracingAccelerationStructure World:register(t0);
 StructuredBuffer<Triangle> Extra:register(t1);
 Texture2D<float4> Surface:register(t2);
 StructuredBuffer<float3> PageVertices:register(t3);
-StructuredBuffer<float3> ExtraVertices:register(t4);
+StructuredBuffer<float3> ExtraVertices[16]:register(t4);
 // Match the screen, world, bone and static-page instance masks.
 static const uint TraceMask=1|2|4|8;
 static const uint PageTag=16,ExtraTag=1u<<20;
@@ -96,8 +96,10 @@ float3 Radiance(float3 p,float3 dir,float reach,out float distanceToHit) {
         n=mul(cross(tri.b-tri.a,tri.c-tri.a),(float3x3)View);
         albedo=tri.albedo;
     } else if(instance>=ExtraTag) {
-        uint index=(instance-ExtraTag+prim)*3;
-        float3 a=ExtraVertices[index],b=ExtraVertices[index+1],c=ExtraVertices[index+2];
+        const uint tag=instance-ExtraTag;
+        uint bank=NonUniformResourceIndex(tag>>19);
+        uint index=((tag&0x7ffff)+prim)*3;
+        float3 a=ExtraVertices[bank][index],b=ExtraVertices[bank][index+1],c=ExtraVertices[bank][index+2];
         n=mul(cross(b-a,c-a),(float3x3)q.CommittedWorldToObject3x4());
         albedo=float3(.29,.286,.27);
     } else if(instance>=PageTag) {

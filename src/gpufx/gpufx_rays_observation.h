@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -65,6 +66,8 @@ struct ObservedOwner {
     }
 };
 using ObservedIdentity=std::shared_ptr<const ObservedOwner>;
+inline constexpr unsigned kTrackedOwners=512;
+using OwnerMask=std::bitset<kTrackedOwners>;
 struct ObservationGuard {
     std::vector<ObservedIdentity> identities;
     mutable std::atomic<std::uint64_t> checked{0},until{0};
@@ -80,6 +83,17 @@ struct ObservationGuard {
         until.store(limit,std::memory_order_relaxed);
         checked.store(start,std::memory_order_release);
         return true;
+    }
+    OwnerMask Live(std::uint64_t now) const noexcept {
+        OwnerMask live;
+        if(identities.size()>live.size())return live;
+        if(Current(now))live.set();
+        else for(std::size_t i=0;i<identities.size();++i)
+            if(identities[i] && identities[i]->Current(now))live.set(i);
+        return live;
+    }
+    bool Covers(const OwnerMask& used,std::uint64_t now) const noexcept {
+        return used.none() || Current(now) || (used&~Live(now)).none();
     }
 };
 using ObservationGuardRef=std::shared_ptr<const ObservationGuard>;

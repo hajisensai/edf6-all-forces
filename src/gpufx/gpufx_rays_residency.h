@@ -36,6 +36,40 @@ inline Allowance PageAllowance(unsigned demand,std::uint64_t budget,std::uint64_
     return {low,LayerBytes(low,blasStride),false};
 }
 
+// Grow by missing pages only. Each bank owns an independent committed
+// vertex/BLAS pair; existing GPU addresses and page numbers stay fixed.
+constexpr unsigned kExtraBanks=16,kBankShift=19;
+static_assert(kExtraPageLimit*kPageFaces<=(1u<<kBankShift));
+static_assert(kExtraTag+(kExtraBanks<<kBankShift)<=(1u<<24));
+struct BankLayout {
+    struct Address {
+        unsigned bank=0,local=0;
+        unsigned Instance() const noexcept {return kExtraTag+(bank<<kBankShift)+local*kPageFaces;}
+    };
+    std::array<Address,kExtraPageLimit> locations{};
+    std::array<unsigned,kExtraBanks> lengths{};
+    unsigned count=0,slots=0;
+    bool Append(unsigned size) noexcept {
+        if(!size || count>=kExtraBanks || size>kExtraPageLimit-slots)return false;
+        for(unsigned i=0;i<size;++i)locations[slots+i]={count,i};
+        lengths[count++]=size;slots+=size;
+        return true;
+    }
+    unsigned PrefixForGrowth() const noexcept {
+        return count==kExtraBanks ? slots-lengths[count-1] : slots;
+    }
+};
+// Short gaps while the simulation is replacing observations must not
+// tear down a populated pool. Real pressure still takes precedence.
+struct ResidencyWindow {
+    std::uint64_t underSince=0;
+    bool Shrink(unsigned demand,unsigned resident,std::uint64_t now) noexcept {
+        if(!demand || demand>resident/2){underSince=0;return false;}
+        if(!underSince || now<underSince){underSince=now;return false;}
+        return now-underSince>=6000;
+    }
+};
+
 // The number of affordable poses can change immediately with the crowd.
 // Never request pages whose first placement cannot enter this frame.
 inline unsigned DemandPages(const ExtraSnapshot& layer,unsigned spare) noexcept {
@@ -118,8 +152,15 @@ struct ExtraCache {
         for(auto& e:entries)e={};
         layer.reset();planned=active=built=instances=0;
     }
+    void Inherit(const ExtraCache& prior,unsigned slots) noexcept {
+        // Preserve only banks which the new allocation actually shares.
+        // The next Select remaps by exact bytes before any reuse.
+        Clear();serial=prior.serial;
+        for(unsigned j=0;j<slots && j<kExtraPageLimit;++j)entries[j]=prior.entries[j];
+    }
     static bool Valid(const StaticLayer& base) noexcept {
         if(!base.extra)return true;
+        if(base.guard && base.guard->identities.size()>kTrackedOwners)return false;
         const auto& added=*base.extra;
         if(added.pages.size()>kExtraPageLimit || added.references.size()>kMaxInstances)return false;
         for(const auto& ref:added.references)if(ref.page>=base.pages.size())return false;
@@ -127,6 +168,11 @@ struct ExtraCache {
         for(const auto& p:added.pages) {
             if(!p || p->faces.empty() || p->faces.size()>kPageFaces ||
                p->poses.empty() || p->poses.size()>kMaxInstances-poses)return false;
+            if(!p->owners.empty()) {
+                if(!base.guard || p->owners.size()!=p->poses.size() || p->contributors.any())return false;
+                for(const auto id:p->owners)if(id>=base.guard->identities.size())return false;
+            } else if(p->contributors.any() && (!base.guard ||
+                    (p->contributors>>base.guard->identities.size()).any()))return false;
             poses+=p->poses.size();
         }
         return poses==added.instances;

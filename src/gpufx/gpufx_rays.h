@@ -2,6 +2,7 @@
 // The cold worker owns only an adapter and private D3D12 resources.
 #pragma once
 #include <atomic>
+#include "gpufx_rays_observation.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -30,6 +31,7 @@ struct StaticLayer;
 struct Scene final:std::vector<Triangle> {
     using std::vector<Triangle>::vector;
     std::shared_ptr<const StaticLayer> layer;
+    OwnerMask suppressed; // provisional handoff: owners omitted by the new survey
     // Different terrain snapshots may share exactly the same model
     // pages. Fence completion belongs to the publication, not the pages.
     struct Receipt {
