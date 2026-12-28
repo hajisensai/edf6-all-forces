@@ -191,7 +191,7 @@ struct Span {
 };
 struct Plan {
     // VS b0/1/2, PS b0/2, GS b13. GS b12 uses exactly the VS b0 slice.
-    Span constants[6]{},input[5]{},index;
+    Span constants[6]{},input[5]{},index,vertices;
     UINT used=0,count=0;
     DXGI_FORMAT format{};
     UINT Tiles() const noexcept {return (used+tile-1)/tile;}
@@ -226,6 +226,16 @@ struct Plan {
         UINT offset=0,n=0;
         c->GSGetConstantBuffers1(12,1,&system,&offset,&n);
         if(system.Get()!=constants[0].src.Get() || offset || n<12)return Fail(s,"geometry constants");
+        if(grass) {
+            // The original grass signature still declares POSITION and
+            // NORMAL, even though all positions come from its five SRVs.
+            UINT stride=0,first=0;
+            ComPtr<ID3D11InputLayout> layout;c->IAGetInputLayout(&layout);
+            c->IAGetVertexBuffers(0,1,&vertices.src,&stride,&first);
+            const UINT bytes=Width(vertices.src.Get());
+            if(!layout || stride!=24 || first>=bytes || (bytes-first)%stride ||
+               !Pack(vertices,first,bytes-first,stride))return Fail(s,"grass layout");
+        }
         constexpr UINT strides[]{8,48,16,16,48};
         count=grass?5:1;
         for(UINT i=0;i<count;++i) {
@@ -257,7 +267,7 @@ struct Plan {
         };
         for(const auto& constant:constants)copy(constant,true);
         for(UINT i=0;i<count;++i)copy(input[i],false);
-        copy(index,false);
+        copy(vertices,false);copy(index,false);
     }
 };
 struct Output {
@@ -507,6 +517,10 @@ struct Pipeline {
         if(!vsid || !psid || vsid->hash!=Shader(vertex.Get()) || psid->hash!=Shader(pixel.Get()))return Fail(s,"bytecode");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};d.pRootSignature=root;
         d.VS={vs,v};d.PS={ps,p};d.GS={r.code->GetBufferPointer(),r.code->GetBufferSize()};
+        const D3D12_INPUT_ELEMENT_DESC layout[]{
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
+        if(b.plan.vertices.src)d.InputLayout={layout,2};
         d.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         d.IBStripCutValue=format==DXGI_FORMAT_R16_UINT?D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF:
                                                       D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF;
@@ -858,6 +872,11 @@ struct Renderer::Impl {
         l->RSSetViewports(1,&vp);l->RSSetScissorRects(1,&b.scissor);
         const D3D12_INDEX_BUFFER_VIEW ib{packed->GetGPUVirtualAddress()+b.plan.index.offset,b.plan.index.size,b.plan.format};
         l->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);l->IASetIndexBuffer(&ib);
+        if(b.plan.vertices.src) {
+            const auto& vtx=b.plan.vertices;
+            const D3D12_VERTEX_BUFFER_VIEW vb{packed->GetGPUVirtualAddress()+vtx.offset,vtx.size,vtx.stride};
+            l->IASetVertexBuffers(0,1,&vb);
+        }
         l->DrawIndexedInstanced(r.indices,1,0,0,0);
         for(UINT i=0;i<=s.rtvs;++i)
             Change(l,p.targets[i].native.Get(),i?D3D12_RESOURCE_STATE_RENDER_TARGET:D3D12_RESOURCE_STATE_DEPTH_WRITE,common);

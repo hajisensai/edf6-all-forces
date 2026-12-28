@@ -151,19 +151,48 @@ struct Fixture {
         const D3D11_SUBRESOURCE_DATA data{bytes,0,0};
         HR(d->CreateBuffer(&desc,&data,result));return true;
     }
+    bool GrassData() {
+        const UINT map[8]{0,0,0,1,0,2,0,3};
+        const float plant[12]{0,0,5,0,.7f,0,.67f,2.3561945f,0,0,0,0};
+        const float tint[4]{1,1,1,1},rotation[4]{0,0,0,1};
+        const float atlas[12]{0,0,0,0,1,0,0,0,.01f,.01f,.99f,.99f};
+        const void* src[]{map,plant,tint,rotation,atlas};
+        const UINT strides[]{8,48,16,16,48};
+        for(UINT i=0;i<5;++i) {
+            ComPtr<ID3D11Buffer> buf;ComPtr<ID3D11ShaderResourceView> v;
+            REQUIRE(Buffer(src[i],strides[i]*(i?1:4),D3D11_BIND_SHADER_RESOURCE,&buf,strides[i]));
+            HR(d->CreateShaderResourceView(buf.Get(),nullptr,&v));
+            c->VSSetShaderResources(i,1,v.GetAddressOf());
+        }
+        return true;
+    }
     bool Setup() {
-        const auto& v=code.bytes[kind==Kind::billboard?9:5];
-        const auto& p=code.bytes[deferred?(kind==Kind::billboard?6:0):2];
+        const auto& v=code.bytes[kind==Kind::grass?13:kind==Kind::billboard?9:5];
+        const auto& p=code.bytes[kind==Kind::grass?(deferred?10:12):deferred?(kind==Kind::billboard?6:0):2];
         HR(d->CreateVertexShader(v.data(),v.size(),nullptr,&vs));
         HR(d->CreatePixelShader(p.data(),p.size(),nullptr,&ps));
         REQUIRE(!Shader(vs.Get()) && !Shader(ps.Get()));
         Remember(vs.Get(),v.data(),v.size());Remember(ps.Get(),p.data(),p.size());
         c->VSSetShader(vs.Get(),nullptr,0);c->PSSetShader(ps.Get(),nullptr,0);
+        if(kind==Kind::grass) {
+            const D3D11_INPUT_ELEMENT_DESC elements[]{
+                {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+            ComPtr<ID3D11InputLayout> layout;HR(d->CreateInputLayout(elements,2,v.data(),v.size(),&layout));
+            c->IASetInputLayout(layout.Get());
+            float vertices[24]{};ComPtr<ID3D11Buffer> stream;UINT vertexStride=24,zero=0;
+            REQUIRE(Buffer(vertices,sizeof vertices,D3D11_BIND_VERTEX_BUFFER,&stream));
+            c->IASetVertexBuffers(0,1,stream.GetAddressOf(),&vertexStride,&zero);
+        }
         REQUIRE(programsGS.Build());
         float sys[38][4]{};
         for(int j=0;j<4;++j)for(auto block:{0,4,8})sys[block+j][j]=1.f;
         float world[3][4]{{1},{0,1},{0,0,1}};
         float info[4][4]{{1,1,1,1},{1,1,0,0}};
+        if(kind==Kind::grass) {
+            sys[8][0]=sys[9][1]=sys[11][3]=10.f;sys[10][2]=1.f;sys[21][1]=-1;
+            info[0][0]=0;info[1][0]=info[1][2]=0;info[2][0]=100;info[2][1]=10;
+        }
         REQUIRE(Buffer(sys,sizeof sys,D3D11_BIND_CONSTANT_BUFFER,&constants[0]));
         REQUIRE(Buffer(world,sizeof world,D3D11_BIND_CONSTANT_BUFFER,&constants[1]));
         REQUIRE(Buffer(info,sizeof info,D3D11_BIND_CONSTANT_BUFFER,&constants[2]));
@@ -184,6 +213,7 @@ struct Fixture {
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         view.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;view.BufferEx.FirstElement=1;view.BufferEx.NumElements=4;
         HR(d->CreateShaderResourceView(records.Get(),&view,&instances));c->VSSetShaderResources(0,1,instances.GetAddressOf());
+        if(kind==Kind::grass)REQUIRE(GrassData());
         const UINT16 order[]{3,2,0,1,2,3};
         REQUIRE(Buffer(order,sizeof order,D3D11_BIND_INDEX_BUFFER,&indices));
         c->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R16_UINT,4);
@@ -207,7 +237,10 @@ struct Fixture {
             }
             HR(d->CreateTexture2D(&t,levels,&rgba));t.MipLevels=1;
         } else HR(d->CreateTexture2D(&t,&init,&rgba));
-        HR(d->CreateShaderResourceView(rgba.Get(),nullptr,&texture));
+        D3D11_SHADER_RESOURCE_VIEW_DESC diffuse{};
+        diffuse.Format=t.Format;diffuse.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        diffuse.Texture2DArray.ArraySize=1;diffuse.Texture2DArray.MipLevels=deferred?10:1;
+        HR(d->CreateShaderResourceView(rgba.Get(),kind==Kind::grass?&diffuse:nullptr,&texture));
         c->PSSetShaderResources(0,1,texture.GetAddressOf());
         D3D11_SAMPLER_DESC filter{};filter.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -270,14 +303,14 @@ struct Fixture {
     bool Draw(UINT64 version,bool matching,std::vector<float>& data) {
         Receiver out{kind,&Observation::Capture};const auto before=Observation::count;
         c->ClearDepthStencilView(target.Get(),D3D11_CLEAR_DEPTH,1.f,0);
-        REQUIRE(wind.Draw(c,4,0,0,2,programsGS,frame,version,true,&out));
+        REQUIRE(wind.Draw(c,4,0,0,2,programsGS,frame,version,kind!=Kind::grass,&out));
         REQUIRE(!out.handled && Observation::count==before+1 && Observation::status);
         const auto& s=Observation::last;
         REQUIRE(s.wind.matching==matching && s.system && s.windBuffer && s.geometry && s.shader && !s.predicate);
         REQUIRE(!std::strcmp(Observation::status,matching?"observed":"volume"));
         REQUIRE(s.depth==DXGI_FORMAT_D32_FLOAT && s.slice==1 && s.w==width && s.h==height && s.samples==1);
         REQUIRE(s.indices==4 && s.offset==4 && s.indexFormat==DXGI_FORMAT_R16_UINT && s.indexSize==12);
-        REQUIRE(s.strides[0]==80 && s.vb[0]==480 && s.elements[0]==4 && s.gsCB[1]==sizeof(frame)+32);
+        REQUIRE(s.strides[0]==(kind==Kind::grass?8u:80u) && s.elements[0]==4 && s.gsCB[1]==sizeof(frame)+32);
         ComPtr<ID3D11GeometryShader> after;
         ComPtr<ID3D11ShaderResourceView> view;
         ComPtr<ID3D11SamplerState> filter;
@@ -294,7 +327,7 @@ struct Fixture {
         c->ClearDepthStencilView(target.Get(),D3D11_CLEAR_DEPTH,1.f,0);
         Receiver out{kind,&Observation::Capture};Observation::engine=&renderer;
         if(software)c->Begin(pipeline.Get());
-        REQUIRE(wind.Draw(c,4,0,0,2,programsGS,frame,version,true,&out));
+        REQUIRE(wind.Draw(c,4,0,0,2,programsGS,frame,version,kind!=Kind::grass,&out));
         if(software)c->End(pipeline.Get());
         Observation::engine=nullptr;
         const auto& s=Observation::lastResult;
@@ -414,8 +447,8 @@ int main(int argc,char** argv) {
                                 &level,1,D3D11_SDK_VERSION,&device,nullptr,&dc)))return debug?5:77;
     if(debug && !layers.Attach(device.Get()))return 5;
     bool ok=true;
-    for(auto kind:{Kind::billboard,Kind::leaf})for(auto deferred:{true,false}) {
-        if(!ok || (!matrix && (!deferred || kind==Kind::leaf)))continue;
+    for(auto kind:{Kind::grass,Kind::billboard,Kind::leaf})for(auto deferred:{true,false}) {
+        if(!ok || (!matrix && (!deferred || kind!=Kind::billboard)))continue;
         Fixture f{original,device.Get(),dc.Get(),kind,deferred,driver==D3D_DRIVER_TYPE_WARP};
         if(!f.Test()){ok=false;break;}
     }

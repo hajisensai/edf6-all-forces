@@ -1,4 +1,5 @@
 #include "gpufx_plant12.h"
+#include "gpufx_mesh12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -75,7 +76,12 @@ bool Take(Kind kind,const Request& r) noexcept {
     auto& t=report.paths[unsigned(kind)][r.pass];
     const auto site=sites[unsigned(kind)];
     Stats s{};
-    const bool taken=renderer.Run(kind,r,{active,&Allowed},s);
+    if(kind==Kind::grass) {
+        Microsoft::WRL::ComPtr<ID3D11InputLayout> layout;
+        r.context->IAGetInputLayout(&layout);
+        if(!mesh12::FieldLayout(layout.Get(),24))s.failure="unknown grass layout";
+    }
+    const bool taken=!s.failure && renderer.Run(kind,r,{active,&Allowed},s);
     if(s.executed) {
         coverage::Count(site,coverage::Op::DrawIndexedInstanced,
             s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
