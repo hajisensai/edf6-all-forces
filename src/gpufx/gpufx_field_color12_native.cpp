@@ -1,5 +1,6 @@
 #include "gpufx_field_color12_batch.h"
 #include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
 #include "../plugin_log.h"
 #include <atomic>
@@ -1126,6 +1127,7 @@ struct Renderer::State {
         ID3D12CommandList* lists[]{slot.list.Get()};
         // From this instruction onward no caller may replay a submitted
         // live sequence, including on signal, device or consumer failure.
+        if(!geometry12::Current())return false;
         work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
         coverage::geometry::Submitted(coverage::geometry::field,work.count,verify);

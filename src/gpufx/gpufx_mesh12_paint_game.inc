@@ -65,7 +65,8 @@ struct ColourControl {
     }
     void Rebind(const Stats& change,UINT draw,UINT count) noexcept {
         if(!active || !change.rebind){Abort("unexpected rebind");return;}
-        renderer.End(stats,true);active=false;
+        if(!stats.interrupted)renderer.End(stats,true);
+        active=false;
         // The original suffix starts at the first new binding. No
         // submitted write may be replayed, and every held prefix row
         // must have been restored before that first live draw.
@@ -219,8 +220,11 @@ struct ColourControl {
         return ComparedGroup(s,selected,held) && s.colourChanges && (!s.prefixPixels || !s.suffixPixels);
     }
     void Finish() noexcept {
-        active=false;used=true;
+        if(!scene.Fresh()){Boundary("session");return;}
+        used=true;
         renderer.End(stats);
+        if(stats.interrupted){Boundary("session");return;}
+        active=false;
         if(checking) {
             ++proofs;
             if(stats.qualified && joinedColour && (!stats.BothVisible() || stats.split!=plan.selected.Split() ||
@@ -277,6 +281,7 @@ struct ColourControl {
         }
     }
     bool Take(ID3D11DeviceContext* dc,UINT count,unsigned origin=0) noexcept {
+        if(!scene.Fresh()){Boundary("session");return false;}
         ++draws;indices+=count;
         const auto draw=ordinal++;
         // Some later effects also request pass 1 on a temporary DSV.

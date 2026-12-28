@@ -169,8 +169,10 @@ void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller) noe
     Bindings(dc,k);totals->Add(k,n);
 }
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) {
-    if(enabled.load(std::memory_order_acquire) && selected==Mode::Survey)
-        Observe(dc,n,true,_AddressOfReturnAddress());
+    if(enabled.load(std::memory_order_acquire)) {
+        if(selected==Mode::Survey)Observe(dc,n,true,_AddressOfReturnAddress());
+        else if(!start && !base && trailgame::Try(dc,n,true))return;
+    }
     dc->DrawIndexed(n,start,base);
     coverage::Count(indexedSite+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }

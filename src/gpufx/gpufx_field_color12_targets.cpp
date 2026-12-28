@@ -75,9 +75,9 @@ HRESULT __fastcall Array(ID3D11Device* device,ID3D11DeviceContext* context,const
     return make(device,context,header,data,bytes,maximum,usage,bind,cpu,misc,srgb,texture,view);
 }
 }
-bool InstallSharedColours() noexcept {
+bool InstallSharedColours(bool release) noexcept {
     wchar_t flag[2]{};
-    if(GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_SHARE",flag,2)!=1 || flag[0]!=L'1')return false;
+    if(!release && (GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_SHARE",flag,2)!=1 || flag[0]!=L'1'))return false;
     if(!Code(0x162F340,0x150,0x40AEE9C4) || !Code(kArrayFactory,0x150,0x9B1D6AB9) ||
        !Code(0x112969B,0x155,0xA96AFDD0) || !Code(kFactory,0x1D0,0xF821A16B) ||
        !Code(0x1120FD0,0x1F0,0x484AC034))return false;

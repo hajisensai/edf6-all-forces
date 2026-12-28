@@ -183,6 +183,18 @@ struct Batch::Impl {
         }
         if(!proof)result.replayed=work.count;
     }
+    void CancelSession() noexcept {
+        if(!open)return;
+        CloseQuery();
+        // The proof already issued its original rows. After a real
+        // queue submission the seven live targets cannot be replayed.
+        if(result.held && !work.submitted)Replay(false);
+        result.cancelled=true;result.submitted=work.submitted;
+        result.approved=approved=false;
+        result.reason="offline session changed";
+        reference.reset();prior.Reset();open=false;
+        // Keep all in-flight resources until Retire checks their fence.
+    }
     bool Fail(const char* why,bool fatal=false) noexcept {
         CloseQuery();
         result.reason=why;
@@ -326,10 +338,12 @@ struct Batch::Impl {
     }
     void Finish(bool abort) {
         if(!open)return;
+        if(!geometry12::Current()){CancelSession();return;}
         CloseQuery();
         if(abort || work.count!=result.expected){Fail("incomplete field loop");return;}
         auto& s=result.gpu;
         if(!engine->Execute(packets[0].draw,s,!approved,&work)) {
+            if(!work.submitted && !engine->fault && !geometry12::Current()){CancelSession();return;}
             Fail(engine->fault ? engine->fault : s.reason ? s.reason : "record rejected",true);return;
         }
         result.submitted=work.submitted;
@@ -385,6 +399,9 @@ void Batch::Finish(bool abort) noexcept {
     if(!Active())return;
     try {state_->Finish(abort);}
     catch(...){state_->Fail("field submission exception",true);}
+}
+void Batch::CancelSession() noexcept {
+    if(state_)state_->CancelSession();
 }
 bool Batch::Retire() noexcept {
     if(Active())return false;

@@ -95,7 +95,7 @@ struct Stats {
     UINT colourMask=0,colourX=0,colourY=0,colourSlot=0;
     UINT split=0,prefixPixels=0,suffixPixels=0;
     bool checkpoint=false;
-    bool painting=false,qualified=false;
+    bool painting=false,qualified=false,interrupted=false;
     bool reusedCommands=false;
     bool executed=false,replayed=false,compared=false,copiedDepth=false,reusedDepth=false;
     void PrimaryPixel(UINT before,UINT middle,UINT after) noexcept {

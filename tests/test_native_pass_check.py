@@ -78,6 +78,20 @@ class NativePassCheck(unittest.TestCase):
             self.assertFalse(ui_survey(t.replace(a,b))['verified'])
         self.assertFalse(ui_survey(t+'UI12 fullscreen submitted=1')['verified'])
 
+    def test_sky_coverage(self):
+        sky=('SKY12 installed=1 verified=1 outer=1 upload=1 offlineOnly=1\n'
+             'SKY12 proof generation=2 n=1 extent=32x17 fmt=10 groups=2x2x1 inputs=5 views=28/0/95 '
+             'sizes=128/0/64 mips=1/0/3 compared=4352 changedPixels=510 different=0 approved=1 status=proof hr=00000000\n'
+             'SKY12 generation=2 frames=1 native=0 proof=1 fallback=0 approved=1 extent=32x17 fmt=10 inputs=5 '
+             'views=28/0/95 direct=0 partial=0 copies=2/4 reused=0 bytes=12000 status=proof hr=00000000 calls=1 skipped=0\n'
+             'SKY12 generation=2 frames=2 native=1 proof=1 fallback=0 approved=1 extent=32x17 fmt=10 inputs=5 '
+             'views=28/0/95 direct=0 partial=0 copies=2/4 reused=1 bytes=12000 status=active hr=00000000 calls=2 skipped=0\n')
+        self.assertTrue(review(sky,sky=True)['verified'])
+        for old,new in [('groups=2x2x1','groups=1x1x1'),('compared=4352','compared=4344'),('inputs=5','inputs=7'),
+                        ('changedPixels=510','changedPixels=0'),('direct=0','direct=2'),('approved=1','approved=0'),
+                        ('calls=2','calls=3'),('upload=1','upload=0'),('different=0','different=1')]:
+            self.assertFalse(review(sky.replace(old,new),sky=True)['verified'],old)
+
     def test_indexed_fxaa(self):
         for token,change in [('samples=1','samples=8'),('indices=6','indices=12'),('fmt=10/10','fmt=10/28'),
                              ('changed=1824','changed=3721'),('changed=1824','changed=0'),('different=0','different=1'),

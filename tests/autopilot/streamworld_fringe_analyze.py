@@ -597,9 +597,10 @@ def lifecycle(result: dict, text: str) -> bool:
     opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
     layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
     lighting,fxaa=opts.get('nativelighting12')=='1',opts.get('nativefxaa12')=='1'
-    if layer or ao or lighting or fxaa:
+    sky=opts.get('nativesky12')=='1'
+    if layer or ao or lighting or fxaa or sky:
         from native_pass_check import review
-        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa)
+        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky)
         problems.extend(result['native_passes']['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (

@@ -4,6 +4,7 @@
 #include "gpufx_ui12_game.h"
 #include "gpufx_ui12.h"
 #include "gpufx_ui12_ms.h"
+#include "gpufx_ui12_trails.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -77,6 +78,7 @@ template<class View> D3D11_TEXTURE2D_DESC Shape(View* view) noexcept {
     }
     return desc;
 }
+namespace trailgame {bool Try(ID3D11DeviceContext*,UINT,bool) noexcept;}
 #include "gpufx_ui12_survey.inc"
 void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
     ComPtr<ID3D11VertexShader> vs;
@@ -225,6 +227,7 @@ struct FullPass {
 };
 thread_local FullPass pass;
 #include "gpufx_ui12_ms_game.inc"
+#include "gpufx_ui12_trails_game.inc"
 
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
@@ -237,6 +240,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
         if(selected!=Mode::Inspect && !offline.load(std::memory_order_acquire)) {
             pass.CheckReset();
             if(composite::active)composite::session.Reset();
+            if(trailgame::active)trailgame::session.Reset();
             dc->Draw(n,first);
             coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
@@ -254,6 +258,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
         if(full && !survey && pass.Handle(dc,*pending))return;
         if(composite::active && composite::current && !first && n==4 &&
            composite::session.Handle(dc,*composite::current))return;
+        if(trailgame::active && !first && trailgame::Try(dc,n,false))return;
         if(telemetry && (totals.draws==1 || !(totals.draws%24000)))
             Log("UI12 coverage draws=%llu full=%llu requests=%llu observed=%llu kinds=%u",
                 totals.draws,totals.full,totals.requests,totals.observed,totals.unique);
@@ -281,7 +286,7 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(selected!=Mode::Inspect && selected!=Mode::Survey) {
         const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
         const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
-        if(!vertex && !pixel && !composite::MatchShader(code,length))return;
+        if(!vertex && !pixel && !composite::MatchShader(code,length) && !trailgame::MatchShader(code,length))return;
     }
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
@@ -308,8 +313,13 @@ void Install(bool release) noexcept {
     const bool origin=verified && (selected==Mode::Survey ?
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
         (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
+    const bool untouched=origin && !release && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
     const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
-    if(hooks){coverage::Owner(kDraw+3);composite::Install();}
+    if(hooks) {
+        coverage::Owner(kDraw+3);
+        composite::Install();
+        if(untouched)trailgame::Install();
+    }
     enabled.store(hooks,std::memory_order_release);
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");

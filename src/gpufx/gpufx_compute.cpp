@@ -802,7 +802,8 @@ bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode req
     Reset();
     tried_=true;triedOn_=device;
 #ifdef EDF6VehicleCrew_EXPORTS
-    requested=Cfg().debug?compute12::RequestedMode():compute12::Mode::Off;
+    const auto& config=Cfg();
+    requested=compute12::RequestedMode(config.debug,config.nativeCompute12);
 #endif
     ready_=Make(device,compile,requested);
     if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;triedOn_=device;}

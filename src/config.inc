@@ -110,10 +110,14 @@
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
     bool nativeField12=false;       // Optional native D3D12 field depth batches. The regular game draws other batches
-    bool nativeFieldColor12=false;  // Probe-only deferred field batches after exact comparison
+    bool nativeFieldColor12=false;  // Verify all deferred field targets before taking a batch on the selected GPU
     bool nativeFieldMulti12=false;  // Prefer a dense main-depth block in each view, retaining a single depth transfer
     bool nativeFieldShadow12=false; // Independent native D3D12 depth batches for compatible field shadow slices
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
+    bool nativeMesh12=false;        // Offline native D3D12 model and interleaved field batches with material checks
+    bool nativeInterface12=false;   // Offline single-sample masks and validated 8x composites, retaining all samples
+    bool nativeCompute12=false;     // Offline native D3D12 particle and wind computation with verified GPU handoff
+    bool nativeSky12=false;         // Compute the original sky on native D3D12 after validating inputs and outputs offline
     bool nativeLighting12=false;    // Native D3D12 main lighting after verifying each installed shader variant offline
     bool nativeFXAA12=false;        // Native D3D12 indexed FXAA on verified single-sample HDR targets in offline scenes
     bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
@@ -840,6 +844,10 @@
     n.nativeFieldMulti12=ReadBool(L"NativeFieldMulti12",n.nativeFieldMulti12);
     n.nativeFieldShadow12=ReadBool(L"NativeFieldShadow12",n.nativeFieldShadow12);
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
+    n.nativeMesh12=ReadBool(L"NativeMesh12",n.nativeMesh12);
+    n.nativeInterface12=ReadBool(L"NativeInterface12",n.nativeInterface12);
+    n.nativeCompute12=ReadBool(L"NativeCompute12",n.nativeCompute12);
+    n.nativeSky12=ReadBool(L"NativeSky12",n.nativeSky12);
     n.nativeLighting12=ReadBool(L"NativeLighting12",n.nativeLighting12);
     n.nativeFXAA12=ReadBool(L"NativeFXAA12",n.nativeFXAA12);
     n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);

@@ -1,4 +1,5 @@
 #include "gpufx_mesh12.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_clip.h"
 #include "gpufx_mesh12_paint.h"
@@ -1228,6 +1229,9 @@ struct Renderer::Impl {
         dc->Flush();
         MESH12_CHECK(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* lists[]{slot.list.Get()};
+        // From ExecuteCommandLists onward the existing consumer must
+        // complete its handoff. Before it, cancellation is replayable.
+        if(!geometry12::Current()){s.interrupted=true;return false;}
         queue->ExecuteCommandLists(1,lists);
         // The GPU owns an independent DSV. A qualified colour run,
         // however, has already taken ownership of all live MRT writes.
@@ -1337,6 +1341,7 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
     if(!state_ || !state_->active)return;
     auto& r=*state_;
     if(!r.draws.empty()) {
+        if(!cancel && !geometry12::Current()){s.interrupted=true;cancel=true;}
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
         if(r.invalidated)cancel=true;
         if(!cancel && r.painting && !r.proof && r.approval.size()!=r.draws.size()) {

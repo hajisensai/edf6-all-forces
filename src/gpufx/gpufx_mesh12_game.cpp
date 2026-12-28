@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
 #include "../hd_stream.h"
 #include "gpufx_mesh12_paint.h"
@@ -108,7 +109,9 @@ struct Scene {
     std::uint64_t planned=0,missed=0;
     UINT64 epoch=0;
     unsigned pendingViews=0;
-    bool Fresh() const noexcept {return epoch==resetEpoch.load(std::memory_order_acquire);}
+    bool Fresh() const noexcept {
+        return geometry12::Current() && epoch==resetEpoch.load(std::memory_order_acquire);
+    }
     Totals pass[2];
     unsigned views=0;
 };
@@ -263,7 +266,7 @@ struct Run {
     void Finish() noexcept {
         if(!open)return;
         open=false;candidate=false;
-        scene.renderer.End(result);
+        scene.renderer.End(result,!scene.Fresh());
         if(!count)return;
         auto& t=*total;
         t.used=true;
@@ -308,6 +311,7 @@ struct Run {
     }
     bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,unsigned origin,bool terrain=false,
              std::size_t event=0,MarkDepth commit=nullptr) noexcept {
+        if(!scene.Fresh()){Finish();candidate=false;return false;}
         auto& t=*total;
         const bool measure=!pass && ordered && scene.plan.history;
         if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
@@ -349,6 +353,14 @@ thread_local const void* fieldOwner=nullptr;
 thread_local bool firstFieldDraw=false;
 template<unsigned Origin>
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+    if(!scene.Fresh()) {
+        if(current){current->Finish();current->candidate=false;}
+        span.Finish();
+        if(colourMode!=Mode::off)paintControl.Boundary("session");
+        dc->DrawIndexed(n,start,base);
+        coverage::geometry::Original(Origin);
+        return;
+    }
     if(collecting && !current) {
         if(dc!=collecting || start || base) {
             if(joinedColour) {
@@ -366,6 +378,12 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     const auto draw=reinterpret_cast<LodFn>(image+kLod);
     const bool actor=sequence.Consume(pass);
     const auto previous=current;
+    if(!scene.Fresh()) {
+        if(previous){previous->Finish();previous->candidate=false;}
+        span.Finish();
+        if(colourMode!=Mode::off)paintControl.Boundary("session");
+        draw(level,ctx,pass,skin,pose,flag);return;
+    }
     const bool colour=(inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level &&
                       !flag && !fpskin::Active() && !thermal::WantsCapture();
     const void* model=nullptr;
@@ -465,6 +483,7 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
     if(!installed.load(std::memory_order_acquire) || !joinedColour ||
        !opaqueEndReady.load(std::memory_order_acquire))return;
     auto& order=paintControl.order;
+    if(!scene.Fresh()){paintControl.Boundary("session");order={};return;}
     const auto* base=static_cast<const Byte*>(system);
     const auto* item=static_cast<const Byte*>(object);
     const auto* native=base ? At<const void*>(base,0x10) : nullptr;
@@ -537,6 +556,7 @@ void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Clas
 }
 bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier classify) noexcept {
     fieldOwner=nullptr;firstFieldDraw=false;
+    if(!scene.Fresh()){EndRun();return joint && (pass==0 || pass==3) && grouped[pass==3];}
     if(current){current->Finish();current->candidate=false;EndRun();return false;}
     DispatchKind action=DispatchKind::other;
     if(commander && object && classify && (pass==0 || pass==3) && grouped[pass==3]) {
@@ -579,6 +599,7 @@ void RequestReset() noexcept {
 void BeginView() noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     EndRun();
+    if(!scene.Fresh() && colourMode!=Mode::off)paintControl.Boundary("session");
     if(scene.plan.history) {
         auto& plan=scene.plan;
         if(plan.active && plan.scans) {
@@ -630,15 +651,17 @@ void BeginView() noexcept {
     else if(colourMode!=Mode::off && scene.Fresh())paintControl.BeginView();
     ++scene.views;
 }
-void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {
-    if(!image || installed.load(std::memory_order_acquire))return;
+bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool release) noexcept {
+    if(!image || installed.load(std::memory_order_acquire))return false;
+    if(release && (!mainDepth || !shadowDepth || !allowDense))return false;
     wchar_t setting[16]{};
-    const auto n=GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
-    if(!n || n>=16)return;
-    joint=!std::wcscmp(setting,L"jointproof") || !std::wcscmp(setting,L"joint");
-    proof=probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
-    if(!proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return;
-    if(!proof && !mainDepth && !shadowDepth)return;
+    const auto n=release ? 0u : GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
+    if(!release && (!n || n>=16))return false;
+    joint=release || !std::wcscmp(setting,L"jointproof") || !std::wcscmp(setting,L"joint");
+    proof=!release && probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
+    if(!release && !proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return false;
+    if(!proof && !mainDepth && !shadowDepth)return false;
+    geometry12::session.RequireOffline();
     // The existing palette uploader at 0x1104131, rigid upload at
     // 0x1103F78, first-person/thermal and timing chain at 0x1103FD1,
     // and material dispatcher at 0x10FF59C remain independently owned.
@@ -676,19 +699,19 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
     grouped[0]=sequenceKnown && mainDepth;
     grouped[1]=sequenceKnown && shadowDepth;
     wchar_t clipMode[8]{};
-    const auto requested=GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
+    const auto requested=release ? 0u : GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
     focus=proof && requested==5 && !std::wcscmp(clipMode,L"focus");
-    cutout=focus || (requested==1 && clipMode[0]==L'1');
+    cutout=release || focus || (requested==1 && clipMode[0]==L'1');
     wchar_t planning[2]{};
     dense=allowDense && grouped[0] && joint && !focus &&
-        GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1';
-    diagnose=probe;
-    wchar_t colour[12]{};
-    inspectColour=hooks && probe && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
+        (release || (GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1'));
+    diagnose=probe && !release;
+    wchar_t colour[12]=L"joint";
+    inspectColour=hooks && diagnose && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
                   !std::wcscmp(colour,L"inspect");
     if(inspectColour)Log("MESHCOLOR12 inspect=1");
-    else if(hooks && probe) {
-        const auto size=GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
+    else if(hooks && (release || diagnose)) {
+        const auto size=release ? 5u : GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
         if(size==5 && !std::wcscmp(colour,L"proof"))colourMode=Mode::proof;
         else if(size==6 && !std::wcscmp(colour,L"native"))colourMode=Mode::native;
         else if((size==5 && !std::wcscmp(colour,L"joint")) || (size==10 && !std::wcscmp(colour,L"jointproof"))) {
@@ -711,8 +734,14 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
             colourMode==Mode::native,joinedColour,joinedColour ? 2u : 1u,
             joinedColour && colourMode==Mode::native ? 2u : 1u,opaqueGrassNoop);
     }
-    installed.store(hooks,std::memory_order_release);
+    const bool ready=hooks && (!release || (joinedColour && dense && grouped[0] && grouped[1]));
+    if(!ready) {
+        enabled[0]=enabled[1]=grouped[0]=grouped[1]=joinedColour=false;
+        colourMode=Mode::off;
+    }
+    installed.store(ready,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
-        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
+        ready,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
+    return ready;
 }
 } // namespace crew::mesh12

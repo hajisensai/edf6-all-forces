@@ -18,7 +18,7 @@ using namespace detail;
 namespace {
 std::atomic<std::uint64_t> session{0};
 }
-Mode RequestedMode() noexcept {
+Mode RequestedMode(bool debug,bool nativeCompute12) noexcept {
     // Process-local developer switch. Initialization is deliberately
     // independent of eligibility during menu/loading views.
     static const auto mode=[]() noexcept {
@@ -30,9 +30,15 @@ Mode RequestedMode() noexcept {
         }
         return Mode::Off;
     }();
-    return mode;
+    // Debug-only proof always wins over both NativeCompute12 and a
+    // developer request for native execution. A release configuration
+    // never interprets a developer environment variable.
+    if(debug && mode!=Mode::Off)return mode;
+    return nativeCompute12?Mode::Native:Mode::Off;
 }
-bool Requested() noexcept {return RequestedMode()!=Mode::Off;}
+bool Requested(bool debug,bool nativeCompute12) noexcept {
+    return RequestedMode(debug,nativeCompute12)!=Mode::Off;
+}
 void SetOffline(bool allowed) noexcept {
     auto value=session.load(std::memory_order_acquire);
     while(((value&1u)!=0)!=allowed &&

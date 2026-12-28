@@ -1,4 +1,5 @@
 #include "gpufx_field_color12_batch.h"
+#include "gpufx_mesh12_session.h"
 #include "../edf_layout.h"
 #include "../plugin_log.h"
 #include "../memory.h"
@@ -26,9 +27,18 @@ struct Runner {
     const Byte* tried[6]{};
     UINT64 submitted=0,indices=0,packed=0,reused=0;
     bool spent=false,halted=false,firstCommit=true;
+    void Cancel() noexcept {
+        if(!object)return;
+        batch.CancelSession();
+        original+=batch.Report().replayed;
+        object=nullptr;context=nullptr;spent=true;
+        pendingReset.store(true,std::memory_order_release);
+    }
     void End(bool abort) noexcept {
         if(!object)return;
+        if(!geometry12::Current() || pendingReset.load(std::memory_order_acquire)){Cancel();return;}
         batch.Finish(abort);
+        if(batch.Report().cancelled){Cancel();return;}
         lastUse=GetTickCount64();
         const auto& r=batch.Report();
         const auto& s=r.gpu;
@@ -97,10 +107,10 @@ void Restore(void* system,Byte* state,unsigned value) noexcept {
     reinterpret_cast<RestoreFn>(image+kSystem)(system,state,value);
 }
 }
-bool InstallBatch() noexcept {
+bool InstallBatch(bool release) noexcept {
     wchar_t mode[16]{};
     // Individual diagnostic probes remain a fully independent mode.
-    if(GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",mode,16) ||
+    if((!release && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",mode,16)) ||
        !Fingerprint(kField,0x239,0x6DBA0673) || !Fingerprint(0x10F0C9,0x803,0xD6635DF7) ||
        !Fingerprint(0x10F8D1,0x65,0x19F9A38F) || !Fingerprint(kSystem,0x30,0xB30F515B))return false;
     bool changed=false;
@@ -109,6 +119,9 @@ bool InstallBatch() noexcept {
     return true;
 }
 void RequestReset() noexcept {pendingReset.store(true,std::memory_order_release);}
+void CancelSession() noexcept {
+    if(ready.load(std::memory_order_acquire))run.Cancel();
+}
 void BeginView() noexcept {
     if(!ready.load(std::memory_order_acquire))return;
     if(run.object)run.End(true);
@@ -129,6 +142,7 @@ void BeginView() noexcept {
 }
 bool TakeDraw(ID3D11DeviceContext* c,UINT n,const Byte* owner) noexcept {
     if(!ready.load(std::memory_order_acquire) || run.halted || !owner || !c)return false;
+    if(!geometry12::Current() || pendingReset.load(std::memory_order_acquire)){run.Cancel();return false;}
     if(run.object && (owner!=run.object || c!=run.context)){run.End(true);return false;}
     if(!run.object) {
         if(run.spent || (run.candidate && run.candidate!=owner))return false;

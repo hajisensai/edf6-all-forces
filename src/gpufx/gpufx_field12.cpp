@@ -1,5 +1,6 @@
 #include "gpufx_field12.h"
 #include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -432,6 +433,7 @@ struct Renderer::Impl {
         context->Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
+        if(!geometry12::Current()){stats.failure="offline session changed";return false;}
         queue->ExecuteCommandLists(1,lists);
         const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
         if(signalled)slot.complete=serial=next;

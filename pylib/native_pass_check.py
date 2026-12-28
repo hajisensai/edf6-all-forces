@@ -4,11 +4,11 @@ from __future__ import annotations
 import re
 
 _FIELDS = re.compile(r'\b(\w+)=([^\s]+)')
-_ROWS = re.compile(r'\b(LAYER12|AO12|LIGHTING12|FXAA12) (.*)')
+_ROWS = re.compile(r'\b(LAYER12|AO12|LIGHTING12|FXAA12|SKY12) (.*)')
 _ROLE = {'LAYER12': ('alpha','history'), 'AO12': ('clear','filter'),
-         'LIGHTING12': ('base','shadow','alternate'), 'FXAA12': ('fxaa',)}
+         'LIGHTING12': ('base','shadow','alternate'), 'FXAA12': ('fxaa',), 'SKY12': ('sky',)}
 _SITES = {'LAYER12': ('alpha','history'), 'AO12': ('constants','commands'),
-          'LIGHTING12': ('shadow','plain'), 'FXAA12': ()}
+          'LIGHTING12': ('shadow','plain'), 'FXAA12': (), 'SKY12': ('outer','upload')}
 
 
 def _size(text):
@@ -22,7 +22,18 @@ def _proof(prefix,role,v):
     w,h = _size(v['extent'])
     if int(v['hr'],16) or int(v['different']) or v['approved']!='1':
         raise ValueError('not identical or not approved')
-    if prefix=='FXAA12':
+    if prefix=='SKY12':
+        n=int(v['changedPixels'])
+        bpp={10:8,24:4,26:4,28:4}[int(v['fmt'])]
+        gx,gy,gz=map(int,v['groups'].split('x'))
+        mask=int(v['inputs'],16)
+        sizes=[list(map(int,v[k].split('/'))) for k in ('views','sizes','mips')]
+        if (not 0<=mask<=7 or not 0<gx<=1024 or not 0<gy<=1024 or gz!=1
+                or v['status']!='proof' or not 0<n<=min(w,gx*16)*min(h,gy*16)
+                or int(v['compared'])!=w*h*bpp or any(len(x)!=3 for x in sizes)
+                or any((x[i]>0)!=bool(mask & 1<<i) or x[i]<0 for x in sizes for i in range(3))):
+            raise ValueError('incomplete sky dispatch or inconsistent resources')
+    elif prefix=='FXAA12':
         # UI12::Compare reports changed bytes, unlike the compute paths' pixel counters.
         n=int(v['changed'])
         if (v['fmt']!='10/10' or int(v['indices'])!=6 or int(v['samples'])!=1
@@ -64,12 +75,13 @@ def _lighting(role,v,stats):
     stats.update(views=views,shared=shared,buffers=buffers,constants=cb,packed=packed,tiles=tiles)
 
 
-def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False, fxaa: bool=False) -> dict:
+def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False, fxaa: bool=False, sky: bool=False) -> dict:
     expected = set()
     if layer:expected.add('LAYER12')
     if ao:expected.add('AO12')
     if lighting:expected.add('LIGHTING12')
     if fxaa:expected.add('FXAA12')
+    if sky:expected.add('SKY12')
     proofs,logs,installed,problems = {},{},{},[]
     group_last={}
     def fail(reason):
@@ -90,7 +102,7 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
             if prefix not in installed:
                 raise ValueError('record before installation')
             proof=raw.startswith('proof ')
-            role='fxaa' if prefix=='FXAA12' else raw.split()[int(proof)]
+            role=_ROLE[prefix][0] if len(_ROLE[prefix])==1 else raw.split()[int(proof)]
             if role not in _ROLE[prefix]:
                 raise ValueError('unknown path')
             verified=proofs.setdefault(role,[])
@@ -115,7 +127,13 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                 raise ValueError('non-monotonic counters')
             if v['status']=='active' and stats['native']<=last.get('native',0):
                 raise ValueError('no new native work')
-            if prefix=='LIGHTING12':
+            if prefix=='SKY12':
+                mask=int(v['inputs'],16)
+                if (stats['calls']!=stats['skipped']+stats['frames'] or
+                        int(v['fmt']) not in (10,24,26,28) or not 0<=mask<=7 or int(v['direct'],16)&~mask
+                        or int(v['partial']) not in (0,1) or int(v['bytes'])<0):
+                    raise ValueError('invalid sky submission')
+            elif prefix=='LIGHTING12':
                 _lighting(role,v,stats)
                 seen=sum(logs[r]['frames'] for r in _ROLE[prefix] if r!=role and r in logs)
                 if stats['calls']<stats['skipped']+stats['frames']+seen:

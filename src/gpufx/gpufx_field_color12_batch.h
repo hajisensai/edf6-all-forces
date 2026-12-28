@@ -8,7 +8,7 @@ struct BatchStats {
     Stats gpu{};
     const char* reason=nullptr;
     UINT expected=0,recorded=0,held=0,replayed=0,programs=0,adapter=0,device=0;
-    bool proof=false,approved=false,submitted=false,complete=false;
+    bool proof=false,approved=false,submitted=false,complete=false,cancelled=false;
 };
 
 // One complete field mesh loop, on the immediate render thread. The
@@ -25,6 +25,7 @@ public:
     bool Open(ID3D11DeviceContext*,const void* owner,UINT meshes) noexcept;
     bool Take(ID3D11DeviceContext*,UINT count) noexcept;
     void Finish(bool abort=false) noexcept;
+    void CancelSession() noexcept;
     bool Active() const noexcept;
     bool Approved() const noexcept;
     bool Stopped() const noexcept;
@@ -32,8 +33,9 @@ public:
     const BatchStats& Report() const noexcept;
 };
 
-bool InstallBatch() noexcept;
+bool InstallBatch(bool release=false) noexcept;
 void RequestReset() noexcept;
+void CancelSession() noexcept;
 void BeginView() noexcept;
 bool TakeDraw(ID3D11DeviceContext* dc,UINT indices,const unsigned char* owner) noexcept;
 }

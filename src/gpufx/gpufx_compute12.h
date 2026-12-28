@@ -11,9 +11,9 @@ namespace crew::gpufx::compute12 {
 enum class Mode : unsigned { Off,Proof,Native };
 // The game thread alone inspects session objects. An offline grant
 // is revoked by Reset or online entry, even if no view ran in between.
-bool Requested() noexcept;
+bool Requested(bool debug,bool nativeCompute12) noexcept;
 void SetOffline(bool allowed) noexcept;
-Mode RequestedMode() noexcept;
+Mode RequestedMode(bool debug,bool nativeCompute12) noexcept;
 enum class Kernel : unsigned { Advect,Diverge,Jacobi,Project,Clear,Shift,Spawn,Simulate,Cull,Cap,SortLocal,SortGlobal,SortMerge,Gather,Count };
 constexpr unsigned kKernels=static_cast<unsigned>(Kernel::Count);
 enum class Stage : unsigned { Slots,Air,Advance,View,Count };

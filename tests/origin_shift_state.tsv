@@ -1258,5 +1258,6 @@ src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠�
 src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用
 src/map_wind.cpp	JetMix.Sum	dx,dz,total,heat,xx,xz,zz	scratch	单次开口流速查询的法向速度增量、面积权重、温差与方向矩阵，不保留空间位置
 src/gpufx/gpufx_ui12_ms.h	SampleGeometry	world	frame	原版界面四顶点绘制时截获的当前屏幕变换，仅用于本次多重采样合成校验
+src/gpufx/gpufx_ui12_trails.inc	Draw	factors	frame	当次绘制的混色因子，来自原版 OMGetBlendState，无世界位置
 src/gpufx/gpufx_compute12.h	Plan	offset	scratch	本次 GPU 计算调度内的原点位移差，只持续至 Run 返回
 src/streamworld_island_probe.inc	Flight	impactX,impactY,impactZ	world	同一真实原生命中在清空前记录其双精度世界坐标，仅保存到本次弹步结束

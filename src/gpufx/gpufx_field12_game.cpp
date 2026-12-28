@@ -1,5 +1,6 @@
 #include "gpufx_field12_game.h"
 #include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
@@ -24,7 +25,7 @@ constexpr unsigned kField=0x10EE90,kIndexed=0x10F8CC,kEndCall=0x11E403C,kEnd=0x1
 constexpr unsigned kSubmitCall=0x11E4029,kSubmit=0x11E1630;
 constexpr unsigned kShadowSubmitCall=0x11E40BC,kShadowEndCall=0x11E40D2;
 constexpr GUID kProgram={0x570d7f67,0xbc07,0x4173,{0xb3,0xe4,0xfd,0x73,0x37,0x09,0x99,0xa8}};
-bool enabled[2]{},observe=false,queueOnly=false;
+bool enabled[2]{},observe=false,queueOnly=false,releaseColour=false;
 bool modelQueue=false,grassQueue=false;
 bool requestedMultiple=false,preferDense=false;
 field12::SpanHistory<continuous::ViewKey> history;
@@ -46,7 +47,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnVertex(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
-        if(observe)fieldcolor::OnVertex(*out,bytes,length);
+        if(observe || releaseColour)fieldcolor::OnVertex(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
     return hr;
@@ -57,7 +58,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnPixel(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
-        if(observe)fieldcolor::OnPixel(*out,bytes,length);
+        if(observe || releaseColour)fieldcolor::OnPixel(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
     }
     return hr;
@@ -333,7 +334,7 @@ struct Capture {
     }
     void Finish() {
         field12::Stats stats{};
-        const bool ok=!rejected && held && renderer.Run(context,code,frame,stats);
+        const bool ok=!rejected && held && geometry12::Current() && renderer.Run(context,code,frame,stats);
         if(ok) {
             ++submitted;totalDraws+=stats.issued;totalIndices+=stats.indices;totalRuns+=runs;
             totalDirect+=stats.directDepth;totalPaired+=stats.pairedDepth;totalDepthBytes+=stats.depthBytes;
@@ -385,6 +386,14 @@ Capture captures[2]; // separate ring, DSV dimensions and counters for each pass
 void Submit(Byte* commander,Byte* obj,int pass) {
     const auto original=reinterpret_cast<SubmitFn>(image+kSubmit);
     const unsigned which=pass==3;
+    if(!geometry12::Current()) {
+        if(mesh12::Batching())mesh12::EndRun();
+        auto& pending=captures[which];
+        if(pending.held && !pending.owner && !pending.replay) {
+            pending.rejected="offline session changed";pending.Finish();
+        }
+        original(commander,obj,pass);return;
+    }
     if(mesh12::Batching()) {
         // Dispatch the block to exactly one renderer. Never steal a
         // replay or a prefix the standalone terrain path already owns.
@@ -514,6 +523,21 @@ void MarkNativeDepth(std::size_t start,unsigned count) noexcept {
 }
 void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     auto& capture=captures[pass==3];
+    if(!geometry12::Current()) {
+        if(pass==1)fieldcolor::CancelSession();
+        if((pass==0 || pass==3) && !capture.replay) {
+            if(mesh12::Batching())mesh12::EndRun();
+            if(capture.owner) {
+                capture.rejected="offline session changed";
+                // Finish replays this complete direct owner exactly
+                // once. Do not also submit its remaining meshes here.
+                if(capture.held)return;
+            }
+        }
+        c->DrawIndexed(n,0,0);
+        coverage::geometry::Original(coverage::geometry::field);
+        return;
+    }
     if((pass==0 || pass==3) && enabled[pass==3] && !capture.replay) {
         ++capture.seenDraws;
         capture.seenIndices+=n;
@@ -535,6 +559,7 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
             if(frames<2 || frames%300==0)CheckBuffers(c,self,n);
         }
     }
+    if(releaseColour && pass==1 && !capture.replay && self && fieldcolor::TakeDraw(c,n,self))return;
     if((!pass || pass==3) && enabled[pass==3] && !capture.owner && !capture.held && !capture.replay &&
        mesh12::Batching()) {
         const bool diagnostic=!pass && trackDepth && tracked && !early.empty();
@@ -587,12 +612,16 @@ void Gaps(Byte* const* list,std::size_t count) noexcept {
 }
 void End(Byte* commander,int pass) {
     if(mesh12::Batching())mesh12::EndRun();
+    auto& pending=captures[pass==3];
+    if(!geometry12::Current() && pending.held && !pending.replay) {
+        pending.rejected="offline session changed";pending.Finish();
+    }
     captures[pass==3].next=0;
     if(pass==3) {
         reinterpret_cast<void(*)(Byte*,int)>(image+kEnd)(commander,pass);
         return;
     }
-    const bool sample=observe && (frames<3 || frames%300==0);
+    const bool sample=observe && geometry12::Current() && (frames<3 || frames%300==0);
     std::uint64_t objects=0;
     unsigned fields=0,direct=0,runs=0,longest=0,run=0;
     if(sample && !pass && commander) {
@@ -638,25 +667,41 @@ bool ShaderSite(unsigned site,Byte slot,std::uintptr_t target) noexcept {
 }
 }
 
+void SetNativeMesh12Offline(bool offline) noexcept {
+    // Simulation thread: only the generation changes. Resets, frozen
+    // draw replay and resource retirement stay on the render thread.
+    geometry12::session.Set(offline);
+}
 void BeginNativeField12View() noexcept {
+    if(geometry12::Refresh()) {
+        mesh12::RequestReset();fieldcolor::RequestReset();
+        for(auto& capture:captures){capture.preference=nullptr;capture.reach={};}
+        history={};
+    }
     mesh12::BeginView();
     fieldcolor::BeginView();
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
     if(trackDepth){early.clear();tracked=true;}
+    if(!geometry12::Current())return;
     if(enabled[0])captures[0].NextView();
     if(enabled[1])captures[1].NextView();
 }
 void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
+    if(!geometry12::Current())return;
     if(mesh12::SelectView(key))return;
     if(!preferDense)return;
     auto& main=captures[0];
     main.preference=history.ForView(key);
     if(main.preference && !main.preference->observed)main.sample=true;
 }
-bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour) noexcept {
+bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
+                          bool meshes,bool interface12) noexcept {
     if((!probe && !enable && !shadow) || !image)return false;
+    if(meshes || probe)geometry12::session.RequireOffline();
+    const bool requested=meshes && geometry12::MeshSettings(enable,shadow,share,multi,colour);
+    if(meshes && !requested)Log("MESH12 disabled: requires terrain, shadow, shared targets, multi and colour");
     constexpr Byte passSave[]={0x44,0x89,0x44,0x24,0x28};
     constexpr Byte ownerSave[]={0x48,0x89,0x4c,0x24,0x38};
     constexpr Byte args[]={0x49,0x8b,0x4d,0x08,0x48,0x8b,0x01,0x45,0x33,0xc9,0x45,0x33,0xc0};
@@ -685,7 +730,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const bool shadowEnd=shadowVerified && redirect(kShadowEndCall,kEnd,reinterpret_cast<void*>(&End));
     const bool ok=(depthEnd || shadowEnd) && edf::RedirectToCode(image+kIndexed,call,sizeof(call),entry,sizeof(entry));
     if(ok)coverage::Owner(coverage::geometry::field);
-    observe=ok && probe && depthEnd;
+    observe=ok && probe && !meshes && depthEnd;
     trackDepth=observe && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",nullptr,0)>1;
     wchar_t prior[2]{};
     const bool legacy=observe && GetEnvironmentVariableW(L"EDF6_FIELD_LEGACY_SPAN",prior,2)==1 && prior[0]==L'1';
@@ -712,22 +757,29 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
                Fingerprint(0x58C70,0x60,0x4D4B0ABF);
     // Keep all engine depth creation sites intact. Aliasing an original
     // DSV for external writes invalidates later native occlusion tests.
-    if(observe && shaders && share) {
-        const bool bindings=fieldcolor::InstallSharedColours();
-        const bool batches=bindings && colour && !trackDepth && fieldcolor::InstallBatch();
+    const bool release=requested && enabled[0] && enabled[1] && queueOnly;
+    bool batches=false;
+    if((observe || release) && shaders && share) {
+        const bool bindings=fieldcolor::InstallSharedColours(release);
+        batches=bindings && colour && !trackDepth && fieldcolor::InstallBatch(release);
         Log("FIELDCOLOR12 resources=%d batches=%d requested=%d",bindings,batches,colour);
     }
     requestedMultiple=multi;
     preferDense=field12::PreferDense(enabled[0],multi,legacy,trackDepth,denseSweep || delayed);
     laterOnly=preferDense && delayed;
-    if(shaders)mesh12::Install(observe,enabled[0],enabled[1],
-        field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep));
-    if(observe && shaders)ui12::Install();
+    if(shaders && (observe || (release && batches))) {
+        const bool ready=mesh12::Install(observe,enabled[0],enabled[1],
+            field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep),release);
+        releaseColour=release && ready;
+    }
+    if((observe || interface12) && shaders)ui12::Install(interface12);
+    if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
         "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d laterOnly=%d",
         observe,enabled[0],canDraw,enabled[1],observe && shaders,queueOnly,modelQueue,grassQueue,legacy,multi,
         preferDense,preferDense && denseSweep,laterOnly);
     if(multi)Log("FIELD12 multi: keep host depth on DX11, choose at most one private main batch per view, dense=%d",preferDense);
-    return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe);
+    return ok && (!enable || enabled[0]) && (!shadow || enabled[1]) && (!probe || observe || meshes) &&
+           (!meshes || releaseColour);
 }
 }

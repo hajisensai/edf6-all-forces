@@ -25,5 +25,5 @@ void EndRun() noexcept;
 void OpaqueEndInstalled() noexcept;
 void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept;
 void EndOpaque() noexcept;
-void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept;
+bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool release=false) noexcept;
 }

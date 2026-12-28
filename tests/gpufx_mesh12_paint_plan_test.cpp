@@ -2,6 +2,7 @@
 // device, shader, game asset or GPU submission is used by this test.
 #include "gpufx/gpufx_mesh12.h"
 #include "gpufx/gpufx_mesh12_paint_plan.h"
+#include "gpufx/gpufx_mesh12_session.h"
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -22,7 +23,7 @@ Device device,second;
 int a,b,c,q,commander,other;
 struct Scene {
     unsigned views=0;
-    bool Fresh() const noexcept {return true;}
+    bool Fresh() const noexcept {return crew::geometry12::Current();}
 } scene;
 bool diagnose=false,joinedColour=true;
 bool trace=false;
@@ -56,6 +57,7 @@ struct Renderer {
     unsigned submissions=0,proofs=0,replays=0,retired=0,changeAt=UINT_MAX;
     bool verified=false,proof=false,busy=false,invalid=false,corrupt=false,empty=false;
     bool prefixOnly=false,suffixOnly=false;
+    bool revokeOnSubmit=false;
     bool ColourQualified() const noexcept {return verified;}
     bool Retire() noexcept {
         if(busy)return false;
@@ -78,6 +80,10 @@ struct Renderer {
         return true;
     }
     void End(Stats& stats,bool cancel=false) {
+        if(!cancel && revokeOnSubmit) {
+            crew::geometry12::session.Set(false);
+            stats.interrupted=true;cancel=true;revokeOnSubmit=false;
+        }
         stats.draws=unsigned(rows.size());
         for(auto n:rows)stats.indices+=n;
         if(!proof)output.insert(output.end(),rows.begin(),rows.end());
@@ -520,13 +526,55 @@ bool StableAndEmpty() {
     CHECK(ctl.rebinds==1 && ctl.replays==1 && output==std::vector<unsigned>({3,9,6}));
     return true;
 }
+bool SessionTransitions() {
+    namespace gate=crew::geometry12;
+    for(unsigned mask=0;mask<32;++mask)
+        CHECK(gate::MeshSettings(mask&1,mask&2,mask&4,mask&8,mask&16)==(mask==31));
+    gate::session.RequireOffline();
+    CHECK(!gate::Current() && gate::Refresh() && !gate::Current());
+    ColourControl ctl;
+    for(unsigned i=0;i<4;++i){Next(ctl);Pair(ctl);CHECK(output.size()==4);}
+    CHECK(!ctl.proofs && !ctl.batches && !ctl.active);
+    gate::session.Set(true);
+    CHECK(!gate::Current() && gate::Refresh() && gate::Current());
+    gate::session.Set(true);
+    CHECK(!gate::Refresh() && gate::Current());
+    std::uint64_t another=0;
+    CHECK(!gate::session.Current(another) && gate::session.Refresh(another) && gate::session.Current(another));
+    CHECK(Qualify(ctl));Next(ctl);Draw(ctl,&a,{3,6});
+    CHECK(ctl.active && output.empty());
+    // A rapid offline -> unknown -> offline switch cannot restore the
+    // permission of either render worker or reuse the existing proof.
+    gate::session.Set(false);gate::session.Set(true);
+    CHECK(!gate::Current() && !gate::session.Current(another));
+    Draw(ctl,&b,{9,12});
+    CHECK(output==std::vector<unsigned>({3,6,9,12}) && !ctl.active && ctl.replays==2 && !ctl.stop);
+    CHECK(ctl.batches==1 && ctl.rebinds==1 && ctl.retiring);
+    ctl.Invalidate();CHECK(ctl.renderer.Retire() && gate::Refresh());
+    CHECK(gate::Current() && !gate::session.Current(another) && !ctl.renderer.verified);
+    for(unsigned i=0;i<3;++i){Next(ctl);Pair(ctl);CHECK(ctl.batches==1);}
+    CHECK(ctl.approved==2 && ctl.firstAfterProof);
+    Next(ctl);Pair(ctl);CHECK(ctl.batches==2 && ctl.renewed==1);
+    // Permission changes after the final capture but before queue
+    // submission. Every row including the terminal one must replay once.
+    Next(ctl);ctl.renderer.revokeOnSubmit=true;Pair(ctl);
+    CHECK(output==std::vector<unsigned>({3,6,9,12}) && !ctl.active && !ctl.stop);
+    CHECK(ctl.batches==2 && ctl.replays==6 && ctl.renderer.replays==6 && !gate::Current());
+    gate::session.Set(true);CHECK(gate::Refresh());
+    ColourControl testing;
+    for(unsigned i=0;i<2;++i){Next(testing);Pair(testing);}
+    Next(testing);Draw(testing,&a,{3,6});gate::session.Set(false);Draw(testing,&b,{9,12});
+    CHECK(output==std::vector<unsigned>({3,6,9,12}) && testing.discarded==1);
+    CHECK(!testing.approved && !testing.replays && !testing.batches && !testing.stop);
+    return true;
+}
 } // namespace
 
 int main() {
     colourMode=Mode::native;
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
        !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
-       !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty())return 1;
-    std::puts("Opaque order, coverage, replay, generation replacement and independent groups passed.");
+       !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() || !SessionTransitions())return 1;
+    std::puts("Opaque coverage, replay, independent groups, generation and offline transitions passed.");
     return 0;
 }

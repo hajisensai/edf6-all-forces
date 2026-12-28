@@ -2476,11 +2476,19 @@ add_test(NAME mission_pack_save_native COMMAND mission_pack_save_native_test "${
 set_tests_properties(mission_pack_save_native PROPERTIES SKIP_RETURN_CODE 77)
 # In EDF5_LIFECYCLE_SHARDS parts run side by side, packed by their measured seconds
 # (tests/edf5_campaign_lifecycle_seconds.json): whole it took 59 s (2026-12-25).
+# Each simulated install creates an independent world map tree. On small test volumes
+# run two such trees at once, retaining all four shards and all transaction tests.
+option(EDF6_SMALL_TEST_VOLUME "Limit concurrent full campaign scratch copies" OFF)
 set(EDF5_LIFECYCLE_SHARDS 4)
 math(EXPR _edf5_lifecycle_last "${EDF5_LIFECYCLE_SHARDS} - 1")
 foreach(_shard RANGE ${_edf5_lifecycle_last})
   add_test(NAME edf5_campaign_lifecycle_${_shard} COMMAND "${Python3_EXECUTABLE}"
            "${CMAKE_SOURCE_DIR}/tests/test_edf5_campaign_lifecycle.py" --shard ${_shard}/${EDF5_LIFECYCLE_SHARDS})
+  if(EDF6_SMALL_TEST_VOLUME)
+    math(EXPR _install_volume_lane "${_shard} % 2")
+    set_tests_properties(edf5_campaign_lifecycle_${_shard}
+                         PROPERTIES RESOURCE_LOCK install_volume_${_install_volume_lane})
+  endif()
 endforeach()
 
 add_executable(npc_gunners_online_test EXCLUDE_FROM_ALL tests/npc_gunners_online_test.cpp $<TARGET_OBJECTS:test_ground_navigation>)
@@ -3669,6 +3677,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_ui12.cpp src/gpufx/gpufx_ui12_game.cpp
     src/gpufx/gpufx_layer12.cpp src/gpufx/gpufx_layer12_game.cpp
     src/gpufx/gpufx_ao12.cpp src/gpufx/gpufx_ao12_game.cpp
+    src/gpufx/gpufx_sky12.cpp src/gpufx/gpufx_sky12_game.cpp
     src/gpufx/gpufx_lighting12.cpp src/gpufx/gpufx_lighting12_game.cpp
     src/gpufx/gpufx_fxaa12.cpp src/gpufx/gpufx_fxaa12_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
@@ -3691,6 +3700,12 @@ target_link_libraries(gpufx_ui12_ms_test PRIVATE d3d11 d3dcompiler)
 target_compile_options(gpufx_ui12_ms_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_ui12_ms_test)
 add_test(NAME gpufx_ui12_ms COMMAND gpufx_ui12_ms_test)
+add_executable(gpufx_ui12_trails_test EXCLUDE_FROM_ALL tests/gpufx_ui12_trails_test.cpp src/gpufx/gpufx_ui12.cpp)
+target_include_directories(gpufx_ui12_trails_test PRIVATE src)
+target_link_libraries(gpufx_ui12_trails_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(gpufx_ui12_trails_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_ui12_trails_test)
+add_test(NAME gpufx_ui12_trails COMMAND gpufx_ui12_trails_test)
 add_executable(gpufx_mesh12_test EXCLUDE_FROM_ALL tests/gpufx_mesh12_test.cpp src/gpufx/gpufx_mesh12.cpp)
 target_include_directories(gpufx_mesh12_test PRIVATE src)
 target_link_libraries(gpufx_mesh12_test PRIVATE d3d11 d3dcompiler)
@@ -3721,6 +3736,12 @@ target_link_libraries(gpufx_ao12_test PRIVATE d3d11 d3dcompiler)
 target_compile_options(gpufx_ao12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_ao12_test)
 add_test(NAME gpufx_ao12 COMMAND gpufx_ao12_test)
+add_executable(gpufx_sky12_test EXCLUDE_FROM_ALL tests/gpufx_sky12_test.cpp src/gpufx/gpufx_sky12.cpp)
+target_include_directories(gpufx_sky12_test PRIVATE src)
+target_link_libraries(gpufx_sky12_test PRIVATE d3d11)
+target_compile_options(gpufx_sky12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_sky12_test)
+add_test(NAME gpufx_sky12 COMMAND gpufx_sky12_test)
 add_executable(gpufx_lighting12_test EXCLUDE_FROM_ALL tests/gpufx_lighting12_test.cpp src/gpufx/gpufx_lighting12.cpp)
 target_include_directories(gpufx_lighting12_test PRIVATE src)
 target_link_libraries(gpufx_lighting12_test PRIVATE d3d11 d3dcompiler)

@@ -40,5 +40,5 @@ inline bool Array(const unsigned char* header,const unsigned char* payload,SIZE_
     return bytes>=total;
 }
 }
-bool InstallSharedColours() noexcept;
+bool InstallSharedColours(bool release=false) noexcept;
 }

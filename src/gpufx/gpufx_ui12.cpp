@@ -727,3 +727,4 @@ bool Compositor::Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad&
 } // namespace crew::ui12
 
 #include "gpufx_ui12_ms.inc"
+#include "gpufx_ui12_trails.inc"

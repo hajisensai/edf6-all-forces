@@ -4,6 +4,8 @@
 #include "gpufx_ao12.h"
 #include "../render_coverage.h"
 #include "gpufx_lighting12.h"
+#include "gpufx_compute12.h"
+#include "gpufx_sky12.h"
 #include "gpufx_fxaa12.h"
 #include "../netprobe.h"
 #include "gpufx_field12_game.h"
@@ -2872,11 +2874,14 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12);
+        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
+            Cfg().nativeMesh12,Cfg().nativeInterface12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
             Log("RENDER DX12 layers disabled: alpha or history contract differs");
+        if(Cfg().enabled && Cfg().nativeSky12 && !InstallNativeSky12(true))
+            Log("RENDER DX12 sky unavailable: original binding or program mismatch");
         if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
             Log("RENDER DX12 AO unavailable: original binding or program mismatch");
         if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
@@ -2910,12 +2915,20 @@ bool Install() noexcept {
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool cpuTrace=sessionConfig.debug && coverage::Requested();
+    const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
-        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || cpuTrace ||
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || cpuTrace ||
+        wantCompute ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
+    compute12::SetOffline(wantCompute && offline);
+    const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
+    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || debugDraw) && offline);
+    SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
@@ -3144,12 +3157,17 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 void Reset() noexcept {
     coverageOffline.store(false,std::memory_order_release);
     coverage::Tick(false);
+    compute12::SetOffline(false);
+    SetNativeMesh12Offline(false);
+    ui12::SetOffline(false);
+    SetNativeSky12Offline(false);
     SetNativeLayer12Offline(false);
     SetNativeAO12Offline(false);
     SetNativeLighting12Offline(false);
     SetNativeFXAA12Offline(false);
     ResetNativeLayer12();
     ResetNativeAO12();
+    ResetNativeSky12();
     ResetNativeLighting12();
     ResetNativeFXAA12();
     fieldcolor::RequestReset();
@@ -3229,6 +3247,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         ResetNativePost12();
         ResetNativeLayer12();
         ResetNativeAO12();
+        ResetNativeSky12();
         ResetNativeLighting12();
         ResetNativeFXAA12();
         fade=FadeReader{};

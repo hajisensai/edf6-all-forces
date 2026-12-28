@@ -1,0 +1,311 @@
+// WARP exercises the complete upload / depth / HDR publication path.
+// --native <installed EDF.dll> tests the two byte-verified game programs.
+#include "gpufx/gpufx_ui12_trails.h"
+#include <d3dcompiler.h>
+#include <d3d11sdklayers.h>
+#include <d3d12sdklayers.h>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <vector>
+#include <algorithm>
+namespace {
+using Microsoft::WRL::ComPtr;
+using namespace crew::ui12;
+#define CHECK(expr) do{if(!(expr)){std::printf("UI12 trails failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
+#define HR(expr) do{const auto hr_=(expr);if(FAILED(hr_)){std::printf("UI12 trails %08lx line %d: %s\n",hr_,__LINE__,#expr);return false;}}while(0)
+constexpr char shader[]=R"(
+cbuffer Camera:register(b0){float4 camera[36];}
+cbuffer Object:register(b1){float4 world[3];}
+cbuffer Color:register(b2){float4 tint[2];}
+Texture2D<float4> src:register(t0);SamplerState filter0:register(s0);
+struct P{float4 p:SV_Position;float2 uv:TEXCOORD;float4 c:COLOR;};
+P ribbon(float3 p:POSITION,float4 c:COLOR,float3 uv:UV_SIZE,float3 f:FRONT) {
+ P v;v.p=float4(p.x*camera[0].x+world[0].w,p.y+f.y*uv.z,p.z,1);
+ v.uv=uv.xy;v.c=c;return v;
+}
+P sprite(float3 p:POSITION,float3 param:PARTICLE_PARAM,float4 c:COLOR) {
+ P v;v.p=float4(p.x*camera[0].x+world[0].w,p.y+param.z,p.z,1);
+ v.uv=float2(frac(param.x),floor(param.x)*tint[1].x);v.c=c;return v;
+}
+float4 pixel(P v):SV_Target{return src.Sample(filter0,v.uv)*tint[0]*v.c;}
+float4 wrong(P v):SV_Target{return pixel(v)+float4(1,0,0,0);}
+)";
+using Blob=ComPtr<ID3DBlob>;
+using Texture=ComPtr<ID3D11Texture2D>;
+using Buffer=ComPtr<ID3D11Buffer>;
+bool Compile(const char* entry,const char* profile,Blob& b) {
+    HR(D3DCompile(shader,sizeof(shader)-1,"strip test",nullptr,nullptr,entry,profile,
+                  D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&b,nullptr));
+    return true;
+}
+Code Data(ID3DBlob* b) {return {b->GetBufferPointer(),UINT(b->GetBufferSize())};}
+UINT Stamp(const BYTE* p,UINT n) {
+    UINT h=2166136261u;for(UINT i=0;i<n;++i)h=(h^p[i])*16777619u;return h;
+}
+struct Material {
+    HMODULE image=nullptr;
+    Blob v[2],p,wrong;
+    Pair code[2]{};
+    ~Material(){if(image)FreeLibrary(image);}
+    bool Load(const wchar_t* path) {
+        if(!path) {
+            CHECK(Compile("ribbon","vs_5_0",v[0]) && Compile("sprite","vs_5_0",v[1]) &&
+                  Compile("pixel","ps_5_0",p) && Compile("wrong","ps_5_0",wrong));
+            for(UINT i=0;i<2;++i)code[i]={Data(v[i].Get()),Data(p.Get())};
+            return true;
+        }
+        image=LoadLibraryExW(path,nullptr,DONT_RESOLVE_DLL_REFERENCES);
+        CHECK(image);
+        const auto* bytes=reinterpret_cast<const BYTE*>(image);
+        const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(bytes);
+        const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(bytes+dos->e_lfanew);
+        CHECK(nt->FileHeader.TimeDateStamp==0x678CCB46 && nt->OptionalHeader.SizeOfImage>0x1AC0D84);
+        CHECK(Stamp(bytes+0x1ABFC90,4340)==0x9EE4C670 && Stamp(bytes+0x1ABE5F0,1220)==0x79A141F5);
+        CHECK(Stamp(bytes+0x1A9CF60,4468)==0xD906B61D && Stamp(bytes+0x1A9B870,1308)==0x9B82BBD5);
+        code[0]={{bytes+0x1ABFC90,4340},{bytes+0x1ABE5F0,1220}};
+        code[1]={{bytes+0x1A9CF60,4468},{bytes+0x1A9B870,1308}};
+        return true;
+    }
+};
+struct Fixture {
+    static constexpr UINT w=93,h=51;
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> dc;
+    ComPtr<ID3D11VertexShader> vs[2];
+    ComPtr<ID3D11PixelShader> ps[2];
+    ComPtr<ID3D11InputLayout> ia[2];
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11RasterizerState> rs;
+    ComPtr<ID3D11BlendState> mix[2];
+    ComPtr<ID3D11DepthStencilState> states[2];
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    ComPtr<ID3D11ShaderResourceView> srv[5];
+    Texture hdr,z,staging[2],albedo[5];
+    Buffer vb,ib,constant[4];
+    FLOAT vertices[8*13]{};
+    UINT16 indices[9]={0,1,2,3,0xffff,4,5,6,7};
+    Trail t{};
+    bool shared=false;
+    Trails renderer;
+    bool Init(ID3D11Device* device,ID3D11DeviceContext* context,const Material& m,bool live) {
+        d=device;dc=context;shared=live;
+        const D3D11_INPUT_ELEMENT_DESC ribbon[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"UV_SIZE",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"FRONT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        const D3D11_INPUT_ELEMENT_DESC sprite[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        for(UINT i=0;i<2;++i) {
+            const auto& code=m.code[i];
+            HR(d->CreateVertexShader(code.vs.data,code.vs.bytes,nullptr,&vs[i]));
+            HR(d->CreatePixelShader(code.ps.data,code.ps.bytes,nullptr,&ps[i]));
+            HR(d->CreateInputLayout(i?sprite:ribbon,i?3:4,code.vs.data,code.vs.bytes,&ia[i]));
+            D3D11_BLEND_DESC blend{};auto& b=blend.RenderTarget[0];b.BlendEnable=TRUE;
+            b.SrcBlend=i?D3D11_BLEND_SRC_ALPHA:D3D11_BLEND_ONE;
+            b.DestBlend=i?D3D11_BLEND_INV_SRC_ALPHA:D3D11_BLEND_ONE;
+            b.SrcBlendAlpha=D3D11_BLEND_ONE;b.DestBlendAlpha=D3D11_BLEND_ZERO;
+            b.BlendOp=b.BlendOpAlpha=D3D11_BLEND_OP_ADD;b.RenderTargetWriteMask=15;
+            HR(d->CreateBlendState(&blend,&mix[i]));
+            D3D11_DEPTH_STENCIL_DESC ds{};ds.DepthEnable=TRUE;ds.DepthFunc=D3D11_COMPARISON_LESS;
+            ds.DepthWriteMask=i?D3D11_DEPTH_WRITE_MASK_ALL:D3D11_DEPTH_WRITE_MASK_ZERO;
+            HR(d->CreateDepthStencilState(&ds,&states[i]));
+        }
+        D3D11_BUFFER_DESC b{};b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        constexpr UINT widths[]={608,64,16,32};
+        for(UINT i=0;i<4;++i){b.ByteWidth=widths[i];HR(d->CreateBuffer(&b,nullptr,&constant[i]));}
+        b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.ByteWidth=sizeof(vertices)+16;HR(d->CreateBuffer(&b,nullptr,&vb));
+        b.BindFlags=D3D11_BIND_INDEX_BUFFER;b.ByteWidth=sizeof(indices)+8;HR(d->CreateBuffer(&b,nullptr,&ib));
+        D3D11_SAMPLER_DESC s{};s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        s.ComparisonFunc=D3D11_COMPARISON_NEVER;s.MaxAnisotropy=1;s.MaxLOD=FLT_MAX;s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        HR(d->CreateSamplerState(&s,&sampler));
+        D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;
+        raster.DepthClipEnable=raster.ScissorEnable=TRUE;HR(d->CreateRasterizerState(&raster,&rs));
+        D3D11_TEXTURE2D_DESC desc{};desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags=shared?crew::post12::kSharedFlags:0;
+        HR(d->CreateTexture2D(&desc,nullptr,&hdr));
+        if(shared)CHECK(crew::post12::AttachShared(hdr.Get()));
+        HR(d->CreateRenderTargetView(hdr.Get(),nullptr,&target));
+        desc.Format=DXGI_FORMAT_R32_TYPELESS;desc.MiscFlags=0;desc.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        HR(d->CreateTexture2D(&desc,nullptr,&z));
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv{};dv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;dv.Format=DXGI_FORMAT_D32_FLOAT;
+        HR(d->CreateDepthStencilView(z.Get(),&dv,&depth));
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.BindFlags=0;
+        HR(d->CreateTexture2D(&desc,nullptr,&staging[1]));desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        HR(d->CreateTexture2D(&desc,nullptr,&staging[0]));
+        constexpr DXGI_FORMAT formats[]={DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_B8G8R8X8_UNORM,
+                                          DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC3_UNORM,DXGI_FORMAT_BC7_UNORM};
+        desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.CPUAccessFlags=0;
+        desc.Width=desc.Height=64;desc.MipLevels=7;
+        for(UINT i=0;i<5;++i) {
+            desc.Format=formats[i];
+            HR(d->CreateTexture2D(&desc,nullptr,&albedo[i]));HR(d->CreateShaderResourceView(albedo[i].Get(),nullptr,&srv[i]));
+        }
+        return true;
+    }
+    void Begin(UINT index,UINT phase,bool indexed,bool particle,bool alpha,bool clear) {
+        dc->ClearState();
+        constexpr float c[]={.25f,.5f,1.5f,.17f};
+        dc->OMSetRenderTargets(1,target.GetAddressOf(),depth.Get());
+        if(clear) {
+            dc->ClearRenderTargetView(target.Get(),c);
+            dc->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,.55f,0);
+        }
+        dc->OMSetDepthStencilState(states[0].Get(),0);dc->OMSetBlendState(mix[alpha].Get(),nullptr,UINT_MAX);
+        D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};D3D11_RECT rect{3,0,LONG(w)-2,LONG(h)};
+        dc->RSSetViewports(1,&vp);dc->RSSetState(rs.Get());dc->RSSetScissorRects(1,&rect);
+        dc->VSSetShader(vs[particle].Get(),nullptr,0);dc->PSSetShader(ps[particle].Get(),nullptr,0);
+        dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);dc->IASetInputLayout(ia[particle].Get());
+        for(UINT mip=0;mip<7;++mip) {
+            const UINT size=64>>mip;
+            const UINT pitch=index>=2?((size+3)/4)*(index==2?8:16):size*4;
+            std::vector<BYTE> image(std::size_t(pitch)*(index>=2?(size+3)/4:size));
+            for(UINT j=0;j<image.size();++j)image[j]=BYTE(43+3*j+phase*5+mip*7);
+            if(index==4)for(UINT j=0;j<image.size();j+=16)image[j]=0x40;
+            dc->UpdateSubresource(albedo[index].Get(),mip,nullptr,image.data(),pitch,0);
+        }
+        dc->PSSetShaderResources(0,1,srv[index].GetAddressOf());dc->PSSetSamplers(0,1,sampler.GetAddressOf());
+        FLOAT camera[152]{},world[16]{},tint[8]{.91f,.72f,.96f,.7f,1};
+        camera[0]=camera[5]=camera[10]=camera[32]=camera[37]=camera[42]=camera[47]=1;
+        camera[48]=camera[53]=camera[58]=camera[63]=1;camera[27]=-1;
+        world[0]=world[5]=world[10]=1;world[3]=float(phase)*.005f;tint[0]-=float(phase)*.05f;
+        dc->UpdateSubresource(constant[0].Get(),0,nullptr,camera,0,0);
+        dc->UpdateSubresource(constant[1].Get(),0,nullptr,world,0,0);
+        dc->UpdateSubresource(constant[2].Get(),0,nullptr,tint,0,0);
+        dc->UpdateSubresource(constant[3].Get(),0,nullptr,tint,0,0);
+        for(UINT i=0;i<3;++i)dc->VSSetConstantBuffers(i,1,constant[i==2?3:i].GetAddressOf());
+        dc->PSSetConstantBuffers(2,1,constant[particle?3:2].GetAddressOf());
+        t={vertices,indexed?indices:nullptr,indexed?8u:4u,particle?40u:52u,indexed?9u:0u};
+        for(UINT i=0;i<t.count;++i) {
+            FLOAT* a=vertices+i*(t.stride/4);const bool right=(i&1)!=0,below=(i&2)!=0;
+            a[0]=right?.78f:-.85f;a[1]=below?-.85f:.74f;a[2]=right?.7f:.27f;
+            if(i>=4){a[0]*=.5f;a[1]*=.5f;}
+            const UINT slot=particle?6:3;
+            a[slot]=.75f;a[slot+1]=.6f;a[slot+2]=.79f;a[slot+3]=.91f;
+            if(particle){a[3]=(right?.9f:0)+(below?1.f:0);a[4]=a[5]=0;}
+            else {
+                a[7]=right?1.f:0;a[8]=below?1.f:0;
+                a[9]=float(phase)*.001f;a[10]=0;a[11]=1;a[12]=0;
+            }
+        }
+        constexpr UINT offset=16;
+        const D3D11_BOX v{offset,0,0,offset+t.count*t.stride,1,1},i{8,0,0,8+sizeof(indices),1,1};
+        dc->UpdateSubresource(vb.Get(),0,&v,vertices,0,0);dc->UpdateSubresource(ib.Get(),0,&i,indices,0,0);
+        dc->IASetVertexBuffers(0,1,vb.GetAddressOf(),&t.stride,&offset);
+        dc->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,8);
+    }
+    bool Read(std::vector<BYTE>& out) {
+        dc->ClearState();out.clear();
+        dc->CopyResource(staging[0].Get(),hdr.Get());dc->CopyResource(staging[1].Get(),z.Get());
+        for(UINT i=0;i<2;++i) {
+            D3D11_MAPPED_SUBRESOURCE map{};HR(dc->Map(staging[i].Get(),0,D3D11_MAP_READ,0,&map));
+            for(UINT row=0;row<h;++row) {
+                auto* p=static_cast<const BYTE*>(map.pData)+row*map.RowPitch;
+                out.insert(out.end(),p,p+w*(i?4:8));
+            }
+            dc->Unmap(staging[i].Get(),0);
+        }
+        return true;
+    }
+    bool Exercise(const Material& m) {
+        TrailEvidence e{};
+        Begin(0,0,true,false,false,true);
+        dc->OMSetDepthStencilState(states[1].Get(),0);
+        CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e) && !e.submitted && !e.consumed);
+        dc->OMSetDepthStencilState(states[0].Get(),0);
+        indices[0]=111;CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e) && !e.submitted);indices[0]=0;
+        if(m.wrong) {
+            const Pair bad{m.code[0].vs,Data(m.wrong.Get())};
+            const bool ran=renderer.Take(dc.Get(),bad,t,true,e);
+            std::printf("negative direct=%d changed=%u diff=%u hr=%08lx reason=%s\n",e.direct,e.changed,e.different,
+                        e.hr,e.failure?e.failure:"ok");
+            CHECK(ran && e.proof && e.consumed && e.different && !e.published && renderer.Reset());
+        }
+        for(UINT k=0;k<5;++k) {
+            const bool indexed=k!=0,particle=k==2 || k==4,alpha=k>=2;
+            const Pair& code=m.code[particle];
+            std::vector<BYTE> native,reference;
+            for(UINT phase=0;phase<4;++phase) {
+                Begin(k,phase,indexed,particle,alpha,!phase);
+                const bool taken=renderer.Take(dc.Get(),code,t,true,e);
+                if(!taken || !phase || e.failure)
+                    std::printf("shared=%u mode=%u proof=%u changed=%u diff=%u direct=%u submitted=%u "
+                                "result=%s hr=%08lx\n",shared,k,e.proof,e.changed,e.different,e.direct,e.submitted,
+                                e.failure?e.failure:"ok",e.hr);
+                CHECK(taken && e.consumed && e.direct==shared && e.submitted && e.packed);
+                CHECK(e.unpacked==(k>=2?7u:0u));
+                if(!phase)CHECK(e.Exact() && e.checks==2 && !e.published);
+                else CHECK(e.published && !e.checks && !e.proof);
+                ComPtr<ID3D11RenderTargetView> r;ComPtr<ID3D11DepthStencilView> dsv;
+                dc->OMGetRenderTargets(1,&r,&dsv);CHECK(r.Get()==target.Get() && dsv.Get()==depth.Get());
+            }
+            CHECK(Read(native));
+            for(UINT phase=0;phase<4;++phase) {
+                Begin(k,phase,indexed,particle,alpha,!phase);
+                if(indexed)dc->DrawIndexed(t.elements,0,0);else dc->Draw(t.count,0);
+            }
+            CHECK(Read(reference));CHECK(native==reference);
+        }
+        CHECK(renderer.Reset());
+        std::printf("native HDR, D32 and blending equivalent, bytes=%u\n",w*h*12*5);
+        return true;
+    }
+};
+template<class M,class I> bool Validate(I* queue) {
+    CHECK(queue && !queue->GetNumMessagesDiscardedByMessageCountLimit());
+    unsigned issues=0;
+    for(UINT64 i=0;i<queue->GetNumStoredMessages();++i) {
+        SIZE_T size=0;HR(queue->GetMessage(i,nullptr,&size));
+        std::vector<BYTE> data(size);auto* m=reinterpret_cast<M*>(data.data());
+        HR(queue->GetMessage(i,m,&size));
+        if(unsigned(m->Severity)>unsigned(D3D12_MESSAGE_SEVERITY_WARNING))continue;
+        if(++issues<=8)std::printf("validation %u %s\n",unsigned(m->ID),m->pDescription);
+    }
+    std::printf("validation warnings/errors=%u\n",issues);
+    return !issues;
+}
+bool Run(const wchar_t* path,bool debug) {
+    if(debug) {
+        const auto get=crew::dx12::Entry<decltype(&D3D12GetDebugInterface)>(crew::post12::Runtime12(),"D3D12GetDebugInterface");
+        ComPtr<ID3D12Debug> d;CHECK(get);HR(get(IID_PPV_ARGS(&d)));d->EnableDebugLayer();
+    }
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> dc;
+    const D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
+    HR(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,debug?D3D11_CREATE_DEVICE_DEBUG:0,levels,2,
+                         D3D11_SDK_VERSION,&device,nullptr,&dc));
+    ComPtr<ID3D11InfoQueue> old;ComPtr<ID3D12InfoQueue> native;
+    if(debug) {
+        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<ID3D12Device> d;
+        HR(device.As(&old));HR(device.As(&dxgi));HR(dxgi->GetAdapter(&adapter));
+        const auto create=crew::dx12::Entry<decltype(&D3D12CreateDevice)>(crew::post12::Runtime12(),"D3D12CreateDevice");
+        CHECK(create);HR(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)));HR(d.As(&native));
+    }
+    Material material;CHECK(material.Load(path));
+    for(unsigned i=0;i<2;++i) {
+        Fixture f;
+        CHECK(f.Init(device.Get(),dc.Get(),material,i!=0));
+        CHECK(f.Exercise(material));
+    }
+    dc->ClearState();dc->Flush();
+    if(debug) {
+        const bool a=Validate<D3D11_MESSAGE>(old.Get()),b=Validate<D3D12_MESSAGE>(native.Get());
+        CHECK(a && b);
+    }
+    return true;
+}
+} // namespace
+int wmain(int argc,wchar_t** argv) {
+    bool debug=false;const wchar_t* path=nullptr;
+    for(int i=1;i<argc;++i) {
+        if(!std::wcscmp(argv[i],L"--debug"))debug=true;
+        else if(!std::wcscmp(argv[i],L"--native") && i+1<argc)path=argv[++i];
+        else return 2;
+    }
+    return Run(path,debug)?0:1;
+}
