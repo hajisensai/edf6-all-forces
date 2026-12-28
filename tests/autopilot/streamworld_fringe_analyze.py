@@ -191,6 +191,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
 
 def field_batch_evidence(text: str) -> dict:
     """Require a visible same-frame proof before the first committed colour batch."""
+    from field_colour_availability import field_colour_availability
     issues, members, proofs, commits = [], [], [], []
     active = False
     size = 0
@@ -269,6 +270,7 @@ def field_batch_evidence(text: str) -> dict:
     if members or not proofs or not commits:
         issues.append('missing complete proof and real terrain colour submission')
     return dict(verified=not issues,problems=issues,proofs=proofs,observations=len(commits),
+                availability=field_colour_availability(text),
                 last=commits[-1] if commits else {})
 
 
