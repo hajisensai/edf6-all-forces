@@ -50,7 +50,14 @@ struct Slot {
     PageReceipt receipt;
     ActorReceipt actors;
     unsigned reserved=0,delivered=0;
+    ComPtr<ID3D12Resource> actorSource;
+    unsigned char* actorMapped=nullptr;
+    void FreeExtra() noexcept {
+        if(actorSource && actorMapped)actorSource->Unmap(0,nullptr);
+        actorMapped=nullptr;actorSource.Reset();reserved=0;
+    }
     UINT64 retry=0;
+    bool unsignalled=false;
     UINT64 uploaded=0;
     UINT64 complete=0;
 };
@@ -109,6 +116,8 @@ struct Bridge::Impl {
     UINT64 pageStride=0;
     PageCache pages;
     ActorCoverage coverage;
+    SceneLifetime lifetime;
+    bool pendingRelease=false;
     Snapshot world;
     UINT64 revision=0;
     bool rebuilt=false;
@@ -130,6 +139,35 @@ struct Bridge::Impl {
         if(done) {
             if(SUCCEEDED(fence->SetEventOnCompletion(serial,done)))WaitForSingleObject(done,2500);
             CloseHandle(done);
+        }
+    }
+    void EndScene() noexcept {
+        lifetime.End(serial);
+        packed=valid=rebuilt=false;shown=nullptr;
+        world.reset();
+        const auto pageBytes=pages.info.allocated;
+        pages=PageCache{};pages.info.allocated=pageBytes;
+        const auto capacity=coverage.capacity;
+        coverage={};coverage.capacity=capacity;
+        pendingRelease=false;
+        for(auto& slot:slots) {
+            // Receipts contain weak CPU references. The upload heaps and
+            // their completion fences still belong to the original slots.
+            slot.receipt={};slot.actors={};slot.uploaded=slot.retry=0;
+            if(slot.actorSource) {
+                pendingRelease=true;
+                coverage.extraUploadBytes+=slot.actorSource->GetDesc().Width;
+            }
+        }
+    }
+    void CollectRetired(UINT64 done) noexcept {
+        if(!pendingRelease || done==UINT64_MAX)return;
+        pendingRelease=false;
+        for(auto& slot:slots) {
+            if(!slot.actorSource || slot.unsignalled || lifetime.Current(slot.complete))continue;
+            if(!lifetime.CanRelease(slot.complete,done)) {pendingRelease=true;continue;}
+            coverage.extraUploadBytes-=slot.actorSource->GetDesc().Width;
+            slot.FreeExtra();
         }
     }
     bool Ok(HRESULT hr,const char* stage) noexcept {
@@ -416,27 +454,36 @@ struct Bridge::Impl {
             [&](unsigned desired) {
                 if(serial<s.retry)return false;
                 ComPtr<ID3D12Resource> larger;
-                const auto size=kUpload+std::size_t(desired+kActorExtras)*kDescriptorBytes;
-                if(!Buffer(size,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,larger,true)) {
+                const auto size=std::size_t(desired+kActorExtras)*kDescriptorBytes;
+                D3D12_RANGE empty{};
+                void* mapped=nullptr;
+                if(!Buffer(size,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,larger,true) ||
+                   FAILED(larger->Map(0,&empty,&mapped))) {
                     ++coverage.allocationFailures;s.retry=serial+120;return false;
                 }
-                // Prepare verified this slot's prior completion fence.
+                // The ring slot is retired. Keep the base upload intact,
+                // including its world revision, until the extension exists.
                 ++coverage.grownSlots;
-                coverage.extraUploadBytes+=size-s.source->GetDesc().Width;
-                s.source=std::move(larger);s.uploaded=0;return true;
+                if(s.actorSource)coverage.extraUploadBytes-=s.actorSource->GetDesc().Width;
+                s.FreeExtra();
+                coverage.extraUploadBytes+=size;
+                s.actorSource=std::move(larger);
+                s.actorMapped=static_cast<unsigned char*>(mapped);
+                return true;
             });
         actorCount=s.delivered=layout.count;
         if(layout.tail && !bytes)s.uploaded=0; // a hidden world can return with the same revision
         const bool upload=bytes && s.uploaded!=revision;
         top.NumDescs=others+actorCount;
-        top.InstanceDescs=s.source->GetGPUVirtualAddress()+layout.offset;
+        top.InstanceDescs=layout.external ? s.actorSource->GetGPUVirtualAddress() :
+            s.source->GetGPUVirtualAddress()+layout.offset;
         D3D12_RANGE read{};
         void* data=nullptr;
         if(!Ok(s.source->Map(0,&read,&data),"camera upload"))return false;
         std::memcpy(data,&camera,sizeof(camera));
         // Write once to the upload heap. Never read or update bitfields
         // there. The producer/consumer fences protect this frame's slot.
-        auto* cursor=static_cast<unsigned char*>(data)+layout.offset;
+        auto* cursor=layout.external ? s.actorMapped : static_cast<unsigned char*>(data)+layout.offset;
         D3D12_RAYTRACING_INSTANCE_DESC desc{};
         desc.Transform[0][0]=desc.Transform[1][1]=desc.Transform[2][2]=1.f;
         desc.InstanceMask=kScreenMask;desc.AccelerationStructure=blas->GetGPUVirtualAddress();
@@ -474,7 +521,8 @@ struct Bridge::Impl {
         }
         const auto payload=pages.info.built ? kPageOffset+pages.info.built*kPageBytes :
             upload ? kExtraOffset+bytes : 0;
-        const D3D12_RANGE written{0,(std::max<UINT64>)(payload,layout.offset+sizeof(desc)*top.NumDescs)};
+        const auto baseEnd=layout.external ? sizeof(camera) : layout.offset+sizeof(desc)*top.NumDescs;
+        const D3D12_RANGE written{0,(std::max<UINT64>)(payload,baseEnd)};
         s.source->Unmap(0,&written);
         if(!Ok(s.allocator->Reset(),"DXR allocator reset") ||
            !Ok(list->Reset(s.allocator.Get(),programs->buildMesh.Get()),"DXR list reset"))return false;
@@ -575,7 +623,9 @@ struct Bridge::Impl {
         if(!asynchronous)context->Flush();
         if(!Ok(queue->Wait(producer.Get(),serial+1),"DXR wait"))return false;
         ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
+        s.unsignalled=true;
         if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
+        s.unsignalled=false;
         s.complete=++serial;
         s.receipt.Submit(snapshot,pages.info.triangles,s.complete);
         s.actors.Submit(actorSnapshot,count,s.delivered,s.complete,coverage);
@@ -585,7 +635,8 @@ struct Bridge::Impl {
             if(done==UINT64_MAX)return Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");
             shown=nullptr;
             for(auto& slot:slots)
-                if(slot.complete && slot.complete<=done && (!shown || slot.complete>shown->complete))shown=&slot;
+                if(lifetime.Current(slot.complete) && slot.complete<=done &&
+                   (!shown || slot.complete>shown->complete))shown=&slot;
             // A cold start, slow device or busy ring still presents the
             // current frame. Never queue a DX11 wait for a late ray pass.
             valid=shown && serial-shown->complete<=2;
@@ -679,6 +730,18 @@ void Bridge::CancelStartup() noexcept {
     if(state_ && state_->reason==S_FALSE)state_.reset();
 #endif
 }
+void Bridge::RetireScene(bool changed) noexcept {
+#ifdef EDF6_DXR
+    if(changed) {
+        CancelStartup();
+        if(state_)state_->EndScene();
+    }
+    if(state_ && state_->pendingRelease && state_->fence)
+        state_->CollectRetired(state_->fence->GetCompletedValue());
+#else
+    (void)changed;
+#endif
+}
 void Bridge::Reset() noexcept {pending_.reset();state_.reset();}
 StartupInfo Bridge::Startup() const noexcept {
     StartupInfo info{};
@@ -727,6 +790,7 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     s.reason=S_OK;
     const UINT64 done=s.fence->GetCompletedValue();
     if(done==UINT64_MAX){s.Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");return nullptr;}
+    s.CollectRetired(done);
     for(auto& slot:s.slots) {
         slot.receipt.Retire(done);slot.actors.Retire(done,s.coverage);
     }

@@ -123,6 +123,7 @@ public:
     ActorCoverage Coverage() const noexcept;
     bool SharesPipelines(const Bridge& other) const noexcept;
     void CancelStartup() noexcept;
+    void RetireScene(bool changed) noexcept;
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
                const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={},

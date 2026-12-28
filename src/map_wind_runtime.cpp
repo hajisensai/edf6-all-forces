@@ -3,6 +3,8 @@
 // object state. The pressure solve never holds a lock needed by drawing.
 #include "worker_end.h"
 #include "map_wind_runtime.h"
+#include "netprobe.h"
+#include "wind_vents.h"
 #include "wind_tiles.h"
 #include "world_altitude.h"
 #include "config.h"
@@ -255,6 +257,42 @@ bool SharesAir(const float* listener,const float* cell) noexcept {
     float a[3],b[3];
     for(unsigned k=0;k<3;++k){a[k]=listener[k]-moved[k];b[k]=cell[k]-moved[k];}
     return current->SharesAir(a,b);
+}
+bool WindowProbeAllowed() noexcept {
+    static const bool requested=[]() {
+        wchar_t value[2]{};
+        return GetEnvironmentVariableW(L"EDF6_WIND_WINDOW_PROBE",value,2)==1 && value[0]==L'1';
+    }();
+    return requested && Cfg().debug && Cfg().gpuFxProbe &&
+           GetModuleHandleW(L"EDF6Autopilot.dll") && ConfirmedOfflineSession();
+}
+std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior) {
+    if(!current || !current->grid || current->vents.empty())return {};
+    const Released* best=nullptr;
+    float score=0;
+    bool paired=false;
+    for(const auto& v:current->vents) {
+        const auto& j=v.jet;
+        if(v.internal || !(std::abs(j.speed)>.005f))continue;
+        const auto* p=j.center;
+        Value flow{};
+        const bool route=current->through && ThroughVelocity(*current,p[0]-.1f*j.normal[0],
+                                                            p[1],p[2]-.1f*j.normal[2],flow);
+        const bool same=prior && v.building==prior->building && v.part==prior->part &&
+             std::abs(p[0]+moved[0]-prior->target.center[0])<.01f &&
+             std::abs(p[1]+moved[1]-prior->target.center[1])<.01f &&
+             std::abs(p[2]+moved[2]-prior->target.center[2])<.01f;
+        const float area=(std::min)(1.f,2.f*j.halfWidth)*(std::min)(1.f,2.f*j.halfHeight);
+        const float quality=(route ? 128.f : 0.f)+(same ? 64.f : 0.f)+area*std::abs(j.speed);
+        if(quality>score){best=&v;score=quality;paired=route;}
+    }
+    if(!best)return {};
+    auto out=std::make_shared<WindowProbe>();
+    out->serial=current->grid->serial;out->building=best->building;out->part=best->part;
+    out->target=best->jet;out->paired=paired;
+    for(int k=0;k<3;++k)out->target.center[k]+=moved[k];
+    current->Nearby(out->target.center,moved,out->local);
+    return out->local.jets.empty() ? nullptr : out;
 }
 void View(const float* eye,unsigned slot,Environment& env) noexcept {
     if(slot>=2)return;

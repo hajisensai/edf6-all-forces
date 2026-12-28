@@ -13,4 +13,6 @@ void Inject(const float* at,float radius,const float* dir,float push,float kelvi
 Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept;
 bool SharesAir(const float* listener,const float* cell) noexcept;
 void View(const float* eye,unsigned slot,Environment& env) noexcept;
+bool WindowProbeAllowed() noexcept;
+std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe* prior);
 } // namespace crew::windflow::runtime

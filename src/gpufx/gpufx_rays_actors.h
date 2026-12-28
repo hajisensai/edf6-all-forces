@@ -9,7 +9,7 @@ namespace crew::gpufx::rays {
 struct ActorLayout {
     unsigned count=0;
     std::size_t offset=0;
-    bool tail=false;
+    bool tail=false,external=false;
 };
 constexpr unsigned kDescriptorBytes=64;
 constexpr unsigned kDescriptorPage=1024;
@@ -29,10 +29,20 @@ ActorLayout PlaceActors(unsigned request,unsigned limit,unsigned others,std::siz
         const auto desired=((count+kDescriptorPage-1)/kDescriptorPage)*kDescriptorPage;
         if(grow(desired))reserved=desired;
     }
-    if(reserved>=count)return {count,kSlotBytes,false};
-    if(reserved>kBaseInstances)return {reserved,kSlotBytes,false};
+    if(reserved>=count)return {count,0,false,true};
+    if(reserved>kBaseInstances)return {reserved,0,false,true};
     return {kBaseInstances,kActorOffset,false};
 }
+// Fence values never restart at a map boundary. A submitted frame may
+// outlive its old world but can never supply history for the next one.
+struct SceneLifetime {
+    std::uint64_t lastRetired=0;
+    void End(std::uint64_t serial) noexcept {lastRetired=(std::max)(serial,lastRetired);}
+    bool Current(std::uint64_t signal) const noexcept {return signal>lastRetired;}
+    bool CanRelease(std::uint64_t signal,std::uint64_t done) const noexcept {
+        return done!=UINT64_MAX && signal<=lastRetired && signal<=done;
+    }
+};
 struct ActorReceipt {
     std::weak_ptr<const ActorBatch> owner;
     std::uint64_t signal=0;

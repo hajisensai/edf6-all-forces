@@ -58,6 +58,28 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual(evidence['vents'], [])
         self.assertNotIn('sealed_halls', summary(AIR.splitlines())['air'][0])
 
+    def test_window_gpu_requires_paired_uncontaminated_readbacks(self):
+        from atmosphere_run import summary, window_gpu_evidence
+        base = AIR.splitlines()[0] + ' clear_pairs=1/2 through_pairs=1 through_kg_s=0.18'
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        sample = ('WIND gpu_window source=offline_secondary serial=77 building=12 part=0 center=(1.1,2.2,3.3) '
+                  'paired=1 player_domains=1 natural=0 nearby=9 mode=live unique=6 refs=41 '
+                  'masked=0 ready=1 clean=1 expected=-0.2 pre=-0.14 residual=-0.03 time=12.00')
+        off = (sample.replace('mode=live unique=6 refs=41', 'mode=control unique=0 refs=0')
+               .replace('pre=-0.14 residual=-0.03 time=12.00', 'pre=0.03 residual=0.00 time=12.06'))
+        first = [base, ear, sample, off]
+        second = [s.replace('serial=77', 'serial=78') for s in (sample, off)]
+        good = summary(first+second)
+        self.assertTrue(window_gpu_evidence(good))
+        self.assertEqual(good['window_probe']['natural_player_peak'], 0)
+        self.assertFalse(window_gpu_evidence(summary(first+first)))
+        for bad in ('paired=0', 'clean=0', 'masked=1', 'player_domains=2', 'ready=0', 'residual=0.00',
+                    'pre=0.3', 'pre=nan', 'unique=0', 'building=13', 'source=natural'):
+            key = bad.split('=')[0]
+            import re
+            altered = re.sub(r'\b'+key+r'=\S+', bad, second[0])
+            self.assertFalse(window_gpu_evidence(summary(first+[altered, second[1]])), bad)
+
     def test_sealed_gate_requires_real_matching_coverage(self):
         from atmosphere_run import sealed_evidence, summary
         row = AIR.splitlines()[0] + ' speed=4.25 rooms=21 bounded_rooms=3 sealed_halls=1 sealed_panes=12 sealed_m3=288.0'

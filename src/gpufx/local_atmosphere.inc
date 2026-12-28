@@ -25,6 +25,31 @@ struct LocalWeather {
     Eye nearField[boundary::kViews];
     unsigned count=0;
     windflow::Environment ambient;
+    std::unique_ptr<boundary::Survey> probeSurvey;
+    void MeasureWindow(float now,bool single) noexcept {
+        if(!single || !ambient.grid || !optAir.load(std::memory_order_relaxed) ||
+           !windflow::runtime::WindowProbeAllowed()) {
+            probeSurvey.reset();ambient.probe.reset();return;
+        }
+        if(ambient.probe && ambient.probe->serial==ambient.grid->serial)return;
+        try {
+            auto sample=windflow::runtime::ObserveWindow(ambient.probe.get());
+            if(!sample){ambient.probe.reset();probeSurvey.reset();return;}
+            const auto* p=sample->target.center;
+            if(!probeSurvey || !ambient.probe || ambient.probe->building!=sample->building ||
+               worldgeo::Distance2(worldgeo::Point(p),worldgeo::Point(ambient.probe->target.center))>.01f)
+                probeSurvey=std::make_unique<boundary::Survey>();
+            probeSurvey->SampleRays(p,now,64u,[](const float* a,const float* b,float* hit,float* normal) noexcept {
+                return MapFixedRayNormal(a,b,hit,normal)>=0.f;
+            });
+            auto mask=std::make_shared<boundary::Mask>();
+            const auto v=FlightWind(p);
+            const float flow[]={v.x,v.y,v.z};
+            sample->ready=probeSurvey->Build(p,now,flow,*mask,nullptr,true).ready;
+            mask->Open(sample->local);
+            sample->walls=std::move(mask);ambient.probe=std::move(sample);
+        } catch(...) {ambient.probe.reset();probeSurvey.reset();}
+    }
     void MoveOrigin(const float* delta) noexcept {
         ambient.MoveOrigin(delta);
         for(auto& e:nearField) {
@@ -94,6 +119,7 @@ struct LocalWeather {
             } else {e.geometry.reset();e.details.reset();}
         }
         if(count==1 && nearField[1].focus.human)nearField[1].Forget();
+        MeasureWindow(now,ready && count==1 && n==1);
     }
 };
 std::unique_ptr<LocalWeather> localWeather;

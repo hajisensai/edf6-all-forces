@@ -31,6 +31,7 @@ struct PoseSelection {
     std::vector<Tail> tail;
     bool full=false;
     void Clear() noexcept {count=seen=represented=0;best=0.f;tail.clear();full=false;}
+    void Release() noexcept {Clear();std::vector<Tail>{}.swap(tail);}
     // Keep the exact heap prefix. A displaced or lower-ranked bone
     // moves into the tail once, without storing another native handle.
     rays::Actor* Spill(unsigned ordinal) noexcept {

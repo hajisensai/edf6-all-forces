@@ -261,7 +261,9 @@ public:
     bool Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned depthViewFormat,const ViewParams& view,
               const Batch* batches,int count,Stats* stats) noexcept;
 
-    // Release every device resource (a new mission, a device change).
+    // Retire a mission without stalling either eye or losing the device.
+    void RetireRayScene(bool changed) noexcept;
+    // Release every device resource on a device change.
     void Reset() noexcept;
 
     // The trail kinds' pipeline from the stock trail shaders' bytecode (the forward VS / PS of

@@ -326,6 +326,7 @@ bool AppendBatch(NativeBatch&& b) noexcept {
     return true;
 }
 std::atomic<bool> probeReset{false};
+std::atomic<std::uint64_t> publishedRayGeneration{1};
 
 double NowMs() noexcept {
     static const double perTick=[]{LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000.0/static_cast<double>(f.QuadPart);}();
@@ -3153,6 +3154,7 @@ void Reset() noexcept {
     publishedLights.clear();publishedBounce.clear();
     publishedWater.clear();publishedSky={};sky={};waterGrid.reset();
     localWeather.reset();publishedWeather={};
+    publishedRayGeneration.fetch_add(1,std::memory_order_release);
     publishedSocks={};
     publishedWetness=wetGround=0.f;
     WeatherSync::Clear();WeatherSync::rain=0;WeatherSync::shower=0;
@@ -3255,6 +3257,12 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     inWorld=false;
     stockProfile.ViewEnds(context);
     if(probeReset.exchange(false,std::memory_order_acq_rel)){probe=Probe{};efsProbe=EfsProbe{};trailProbe=TrailProbe{};}
+    // Poll old uploads even on a disabled view. A reset can also occur
+    // between this early check and the locked publication handoff below.
+    static thread_local std::uint64_t sceneGeneration=0;
+    const auto announced=publishedRayGeneration.load(std::memory_order_acquire);
+    renderer.RetireRayScene(sceneGeneration!=announced);
+    sceneGeneration=announced;
     const bool enabled=optEnabled.load(std::memory_order_relaxed);
     const bool wantProbe=optProbe.load(std::memory_order_relaxed);
     if(!context){ClearCollected();return;}
@@ -3291,6 +3299,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         std::memcpy(renderSim.moved,publishedMoved,sizeof(renderSim.moved));
         if(publishedRecords)renderRecords->Take(*publishedRecords);
         if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
+        const auto captured=publishedRayGeneration.load(std::memory_order_relaxed);
         vp.wetness=publishedWetness;
         vp.eyeIndex=At<unsigned>(view,0);
         vp.rayMode=enabled && vp.eyeIndex<2 ? optRayMode.load(std::memory_order_relaxed) : 0;
@@ -3334,6 +3343,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
         float anchorNow[3];std::memcpy(anchorNow,anchorShared,sizeof(anchorNow));
         ReleaseSRWLockExclusive(&publishLock);
+        if(captured!=sceneGeneration) {
+            renderer.RetireRayScene(true);
+            sceneGeneration=captured;
+        }
         renderSim.descs=renderDescs.data();renderSim.descCount=static_cast<int>(renderDescs.size());renderSim.descVersion=renderDescVersion;
         renderSim.records=renderRecords->Records().data();renderSim.recordCount=static_cast<int>(renderRecords->Records().size());
         renderSim.clear=renderRecords->Clear();
@@ -3486,11 +3499,13 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             struct Counts {
                 unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;
                 unsigned reasons[static_cast<unsigned>(Status::count)]{};
+                std::uint64_t generation=0;
                 float maxLag=0;
                 bool reported=false;
             };
             static thread_local Counts counters[2];
             auto& m=counters[vp.eyeIndex];
+            if(m.generation!=sceneGeneration){m={};m.generation=sceneGeneration;}
             m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
             m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
             m.actorPeak=(std::max)(m.actorPeak,vp.actorCount);
@@ -3511,7 +3526,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
                 Log("GPUFX DXR bone totals view=%u requested=%llu submitted=%llu completed=%llu extra=%llu extraCompleted=%llu lost=%llu expanded=%llu limited=%llu peak=%u capacity=%u grows=%llu allocFailures=%llu extraUploadBytes=%llu",
                     vp.eyeIndex,ac.requested,ac.submitted,ac.completed,ac.extra,ac.extraCompleted,ac.lost,ac.expanded,ac.limited,ac.peak,ac.capacity,
                     ac.grownSlots,ac.allocationFailures,ac.extraUploadBytes);
-                m={};m.reported=true;
+                m={};m.generation=sceneGeneration;m.reported=true;
             }
         }
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);

@@ -196,9 +196,11 @@ public:
             s.valid=true;
         }
     }
-    Environment Build(const float* eye,float now,const float* wind,Mask& out,std::vector<rays::Triangle>* mesh) const {
+    Environment Build(const float* eye,float now,const float* wind,Mask& out,std::vector<rays::Triangle>* mesh,
+                      bool centerProbe=false) const {
         out={};
-        for(int j=0;j<3;++j)out.base[j]=std::floor(eye[j])-(j==1 ? 6.f : 16.f);
+        for(int j=0;j<3;++j)out.base[j]=centerProbe ? eye[j]-(j==1 ? 7.f : 16.f)
+                                                    : std::floor(eye[j])-(j==1 ? 6.f : 16.f);
         Environment environment{};
         if(!initialized_)return environment;
         if(mesh)mesh->clear();

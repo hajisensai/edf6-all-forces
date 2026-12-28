@@ -52,6 +52,8 @@ double NowMs() {return timeMs;}
 }
 
 namespace crew::windflow::runtime {
+bool WindowProbeAllowed() noexcept {return false;}
+std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe*) {return {};}
 void View(const float* eye,unsigned slot,Environment& out) noexcept {
     auto& w=out.windows[slot];
     w.jets.resize(1);
@@ -75,6 +77,7 @@ struct Player {const void* control;float position[3];};
 namespace edf {
 constexpr std::size_t kSelfCtrl=offsetof(Player,control),kPosition=offsetof(Player,position);
 }
+std::atomic<bool> optAir{true};
 Player primaryActor{},secondActor{};
 bool primaryHere=true,secondHere=true;
 unsigned char* PlayerHuman() {return primaryHere ? reinterpret_cast<unsigned char*>(&primaryActor) : nullptr;}
@@ -410,11 +413,11 @@ void ExpandedActors() {
     plan=rt::PlaceActors(2351,rt::kMaxInstances,other,dense,reserved,refuse);
     CHECK(plan.count==rt::kBaseInstances && !reserved && attempts==1);
     plan=rt::PlaceActors(2351,rt::kMaxInstances,other,dense,reserved,[](unsigned){return true;});
-    CHECK(plan.count==2351 && reserved==3072 && plan.offset==rt::kSlotBytes);
+    CHECK(plan.count==2351 && reserved==3072 && plan.external && !plan.tail);
     plan=rt::PlaceActors(8192,rt::kMaxInstances,other,dense,reserved,refuse);
     CHECK(plan.count==3072 && attempts==2);
     plan=rt::PlaceActors(8192,rt::kMaxInstances,other,dense,reserved,[](unsigned){return true;});
-    CHECK(plan.count==8192 && reserved==8192 && plan.offset==rt::kSlotBytes);
+    CHECK(plan.count==8192 && reserved==8192 && plan.external && !plan.tail);
     plan=rt::PlaceActors(2351,rt::kBaseInstances,other,dense,reserved,refuse);
     CHECK(plan.count==rt::kBaseInstances && plan.offset==rt::kActorOffset);
     PoseSelection selected;
@@ -435,6 +438,16 @@ void ExpandedActors() {
         for(const auto& a:delivered)if(a.material<n)++repeated[a.material];
         CHECK(std::all_of(repeated.begin(),repeated.end(),[](unsigned k){return k==1;}));
     }
+    selected.Release();
+    CHECK(!selected.seen && !selected.tail.capacity() && !selected.count && !selected.represented);
+    rt::SceneLifetime lifetime;
+    CHECK(lifetime.Current(17) && !lifetime.Current(0));
+    lifetime.End(18);
+    CHECK(!lifetime.Current(17) && !lifetime.Current(18) && lifetime.Current(19));
+    CHECK(!lifetime.CanRelease(18,17) && !lifetime.CanRelease(18,UINT64_MAX));
+    CHECK(lifetime.CanRelease(18,18) && !lifetime.CanRelease(19,20));
+    lifetime.End(23);lifetime.End(21);
+    CHECK(lifetime.CanRelease(19,23) && !lifetime.Current(23) && lifetime.Current(24));
     rt::ActorCoverage counts{};
     auto old=std::make_shared<Actors>();
     old->priority=1039;old->requested=2351;

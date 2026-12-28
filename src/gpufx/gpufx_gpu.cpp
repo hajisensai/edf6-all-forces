@@ -2101,6 +2101,9 @@ void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
 }
 
 void Renderer::Reset() noexcept { impl_.reset(); }
+void Renderer::RetireRayScene(bool changed) noexcept {
+    if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
+}
 
 const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
     // A deferred context is not a device change. Keep the live immediate pipeline intact.

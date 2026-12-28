@@ -333,10 +333,40 @@ struct Runner {
             counters.lost,counters.peak,counters.capacity);
         if(counters.lost || counters.peak!=kMaxInstances || counters.completed!=counters.submitted ||
            counters.extraCompleted!=counters.extra || moved->confirmed.count.load()!=2351)return 33;
+        // All prior draws have been read back. A new scene must
+        // release the grown uploads and forget every old receipt.
+        if(!counters.extraUploadBytes)return 34;
+        gpu.RetireScene(true);
+        if(gpu.History() || gpu.Result() || gpu.Input() || gpu.Coverage().submitted ||
+           gpu.Coverage().extraUploadBytes || !gpu.Coverage().capacity)return 35;
+        if(!render(nullptr,0) || !pixel(verify) || verify[3]!=clear[3] || gpu.Coverage().completed)return 36;
+        // No readback or CPU wait between this old submission and the
+        // next scene. Its late receipt must not reach the new counters.
+        const auto abandonedPose=std::make_shared<ActorBatch>(*first);
+        auto* oldInput=gpu.Prepare(c.Get());
+        if(!oldInput)return 39;
+        const float grey[]{.36f,.36f,.36f,10.f};
+        c->ClearRenderTargetView(oldInput,grey);
+        Camera previousScene=camera;previousScene.additional=kMaxExtra;previousScene.time=42.f;
+        if(!gpu.Trace(previousScene,dense->data(),true,abandonedPose->data(),2351,dense,abandonedPose))return 40;
+        gpu.RetireScene(true);
+        auto* newInput=gpu.Prepare(c.Get());
+        if(!newInput)return 41;
+        c->ClearRenderTargetView(newInput,grey);
+        Camera nextScene=camera;nextScene.time=1.f;nextScene.additional=0;
+        if(!gpu.Trace(nextScene,nullptr,true) || (gpu.History() && gpu.History()->time!=1.f))return 42;
+        if(!render(nullptr,0) || !pixel(verify) || verify[3]!=clear[3])return 43;
+        gpu.RetireScene(false);
+        if(gpu.Coverage().extraUploadBytes || gpu.Coverage().completed ||
+           gpu.Coverage().submitted || abandonedPose->confirmed.count.load())return 44;
+        std::puts("DXR scene retirement: no inherited history, uploads or actor receipts");
         if(!denseShadow())return 25;
         if(!indexedShadow())return 26;
         if(!sparseSamples())return 27;
         if(!staticPages())return 28;
+        gpu.RetireScene(true);
+        if(gpu.Pages().active || gpu.Pages().planned || gpu.History() || gpu.Input() || gpu.Result())return 37;
+        if(!render(box,2) || !gpu.WorldRebuilt() || !pixel(verify) || verify[3]!=blocked[3])return 38;
         camera.environment[3]=1.f;
         float covered[4]{};
         if(!render(box,2) || !pixel(covered) || covered[0]!=blocked[0])return 9;

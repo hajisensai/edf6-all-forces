@@ -1222,6 +1222,7 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPla
 }
 
 namespace {
+gpufx::worldgeo::PoseSelection rayPoseSelection; // sole simulation writer, copied values only
 struct PoseCandidate {
     const unsigned char* object=nullptr;
     Vec3 root{};
@@ -1301,7 +1302,7 @@ void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     }
     if(!count)return;
     std::sort_heap(rows,rows+count);
-    static PoseSelection selection; // single simulation writer; copied values only
+    auto& selection=rayPoseSelection;
     selection.Clear();
     constexpr unsigned maxBones=rays::kMaxInstances;
     unsigned budget=maxBones,scanned=0;
@@ -1600,6 +1601,7 @@ void BuildingCollapseTick() noexcept {
     for(auto& p:later)pending.push_back(std::move(p));
 }
 void ResetBuildingCollapse() noexcept {
+    rayPoseSelection.Release();
     rayIndex.Clear();
     ClearAirBuildings();
     {

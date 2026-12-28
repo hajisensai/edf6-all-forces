@@ -86,12 +86,19 @@ private:
     struct WindowRun {std::uint32_t first,count;};
     struct WindowTile {std::vector<WindowRun> runs;std::uint32_t size=0;};
     WindowTile bins_[2][128];
-    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin);
+    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin,UINT* accepted);
     UINT openingCapacity_=0;
-    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
+    struct Observation {
+        std::shared_ptr<const windflow::WindowProbe> target;
+        UINT primary=0,unique=0,references=0;
+        bool control=false,clean=true;
+    };
+    std::uint64_t probeSerial_=0;
+    bool controlNext_=false;
+    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;Observation test;bool extended=false;};
     Readback ears_[4];
     AirReading lastAir_;
-    void ReadWind(ID3D11DeviceContext* c,bool stepped) noexcept;
+    void ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation& test) noexcept;
 
     bool flowLive_=false;
     unsigned descVersion_=~0u;
