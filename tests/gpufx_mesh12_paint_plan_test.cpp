@@ -1,0 +1,276 @@
+// The production colour controller with a recording queue. No D3D
+// device, shader, game asset or GPU submission is used by this test.
+#include "gpufx/gpufx_mesh12.h"
+#include "gpufx/gpufx_mesh12_paint_plan.h"
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <vector>
+
+namespace {
+namespace opaque=crew::mesh12::opaque;
+using Stats=crew::mesh12::Stats;
+using opaque::Change;
+using opaque::Role;
+#define CHECK(condition) do {if(!(condition)){std::printf("colour plan %d: %s\n",__LINE__,#condition);return false;}}while(0)
+
+struct Device {};
+using ID3D11DeviceContext=Device;
+Device device,second;
+int a,b,c,q,commander,other;
+struct Scene {
+    unsigned views=0;
+    bool Fresh() const noexcept {return true;}
+} scene;
+bool diagnose=false,joinedColour=true;
+void Log(const char*,...) noexcept {}
+bool ColourHardware(Device*) noexcept {return true;}
+struct Census {void Record(Device*,UINT) noexcept {}} census;
+namespace hdstream {
+bool pending=false;
+bool Pending() noexcept {return pending;}
+}
+namespace paint {
+unsigned program=42;
+bool Supported(Device*,UINT* id,std::uint64_t* signature=nullptr) noexcept {
+    if(signature)*signature=(*signature^program)*1099511628211ull;
+    *id=program;
+    return program!=0;
+}
+}
+std::vector<unsigned> output;
+struct Renderer {
+    std::vector<UINT> rows;
+    unsigned submissions=0,proofs=0,replays=0,retired=0,changeAt=UINT_MAX;
+    bool verified=false,proof=false,busy=false,invalid=false,corrupt=false;
+    bool ColourQualified() const noexcept {return verified;}
+    bool Retire() noexcept {
+        if(busy)return false;
+        ++retired;verified=false;return true;
+    }
+    void RetireColour(bool) const noexcept {}
+    bool BeginColour(Device*,bool compare,Stats& stats) noexcept {
+        rows.clear();proof=compare;
+        if(busy){stats.error=DXGI_ERROR_WAS_STILL_DRAWING;return false;}
+        return compare || verified;
+    }
+    bool Capture(unsigned indices,Stats& problem) {
+        if(rows.size()==changeAt) {
+            problem.rebind="texture";changeAt=UINT_MAX;verified=false;return false;
+        }
+        rows.push_back(indices);
+        if(proof)output.push_back(indices);
+        return true;
+    }
+    void End(Stats& stats,bool cancel=false) {
+        stats.draws=unsigned(rows.size());
+        for(auto n:rows)stats.indices+=n;
+        if(!proof)output.insert(output.end(),rows.begin(),rows.end());
+        if(cancel) {
+            stats.replayed=!proof && !rows.empty();
+            if(corrupt)stats.replayed=!stats.replayed;
+            replays+=stats.replayed ? stats.draws : 0u;
+        } else {
+            stats.copiedDepth=stats.executed=true;
+            if(proof){++proofs;stats.qualified=verified=!invalid;}
+            else ++submissions;
+        }
+        rows.clear();
+    }
+};
+#include "gpufx/gpufx_mesh12_paint_game.inc"
+
+void Next(ColourControl& ctl) {
+    ctl.Boundary("pass end");ctl.BeginView();
+    ++scene.views;output.clear();
+}
+void Draw(ColourControl& ctl,const void* lod,std::initializer_list<unsigned> indices,
+          bool ordered=true,Device* dc=&device) {
+    ctl.Open(lod,dc,ordered);
+    for(auto n:indices)if(!ctl.Take(dc,n))output.push_back(n);
+    ctl.Close(ordered);
+}
+void Pair(ColourControl& ctl) {
+    Draw(ctl,&a,{3,6});Draw(ctl,&b,{9,12});
+}
+bool Order() {
+    opaque::Order order;
+    const void* list[]{&a,&q,&b,&c};
+    const void* alternate[]{&a,&q,&b,&c};
+    CHECK(order.Before(&commander,&device,list,4,&a,Role::actor));
+    CHECK(order.Consume(&device,1));CHECK(!order.Consume(&device,1));
+    CHECK(order.Before(&commander,&device,list,4,&q,Role::append));
+    CHECK(!order.Consume(&device,1));
+    CHECK(order.Before(&commander,&device,list,4,&b,Role::actor));
+    CHECK(!order.Consume(&second,1));CHECK(!order.Consume(&device,1));
+    CHECK(!order.Before(&commander,&device,list,4,&c,Role::barrier));
+    CHECK(!order.Consume(&device,1));
+    CHECK(!order.Before(&commander,&device,list,4,&a,Role::actor));
+    for(unsigned change=0;change<5;++change) {
+        order={};
+        CHECK(order.Before(&commander,&device,list,4,&a,Role::actor));
+        CHECK(order.Consume(&device,1));
+        CHECK(!order.Before(change==0 ? &other : &commander,change==1 ? &second : &device,
+                            change==2 ? alternate : list,change==3 ? 3u : 4u,
+                            change==4 ? &a : &q,Role::actor));
+        CHECK(!order.Consume(&device,1));
+        CHECK(!order.Before(&commander,&device,list,4,&q,Role::actor));
+    }
+    order={};
+    CHECK(order.Before(&commander,&device,list,4,&a,Role::actor));
+    CHECK(!order.Before(&commander,&device,list,4,&q,Role::append)); // LOD omitted
+    CHECK(order.Before(&commander,&device,list,4,&b,Role::actor));
+    CHECK(!order.Consume(&device,3));CHECK(!order.Consume(&device,1));
+    order={};
+    CHECK(!order.Before(&commander,&device,list,opaque::Order::maxLength+1,&a,Role::actor));
+    order={};CHECK(!order.Before(&commander,&device,nullptr,4,&a,Role::actor));
+    return true;
+}
+bool Planning() {
+    opaque::Plan plan;
+    for(unsigned i=0;i<2;++i) {
+        plan.Add(&a,0,800,3,1);
+        plan.Boundary();
+        plan.Add(&b,4,3,2,10);plan.Add(&b,5,6,2,12);plan.Add(&c,0,9,4,21);
+        CHECK(plan.Observe(true,false)==(i ? Change::selected : Change::none));
+    }
+    const auto& selected=plan.selected;
+    CHECK(selected.models==2 && selected.count==3 && selected.indices==18);
+    CHECK(selected.Starts(&b,4) && !selected.Starts(&b,0));
+    CHECK(!selected.NextModel(1) && selected.NextModel(2));
+    CHECK(selected.Matches(2,&c,0,9) && !selected.Matches(2,&c,0,12));
+    CHECK(plan.Observe(true,false)==Change::none && plan.missing==1);
+    CHECK(plan.Observe(false,false)==Change::none && plan.missing==1);
+    CHECK(plan.Observe(true,true)==Change::none && plan.missing==0);
+    CHECK(plan.Observe(true,false)==Change::none);
+    CHECK(plan.Observe(true,false)==Change::departed && !plan.selected.count);
+    for(unsigned i=0;i<2;++i) {
+        plan.Add(&a,0,3,2,1);plan.Add(&b,0,6,2,2+i);
+        CHECK(plan.Observe(true,false)==Change::none); // material changed
+    }
+    plan.Add(&a,0,6,2,1);plan.Add(&b,0,3,2,3);
+    CHECK(plan.Observe(true,false)==Change::none); // same total, rows reversed
+    plan.Clear();
+    for(unsigned i=0;i<=opaque::Choice::capacity;++i)plan.Add(&a,i,3,1,1);
+    CHECK(plan.best.count==opaque::Choice::capacity && plan.run.count==1);
+    return true;
+}
+bool Qualify(ColourControl& ctl) {
+    const std::vector<unsigned> expected{3,6,9,12};
+    for(unsigned i=0;i<3;++i) {
+        Next(ctl);Pair(ctl);
+        CHECK(output==expected && !ctl.stop && !ctl.active && !ctl.batches);
+    }
+    CHECK(ctl.renderer.verified && ctl.renderer.proofs==1 && ctl.plan.selected.models==2);
+    Next(ctl);Pair(ctl);
+    CHECK(ctl.batches==1 && ctl.native==4 && ctl.merged==1 && ctl.submittedModels==2);
+    CHECK(output==expected && !ctl.renderer.replays && !ctl.active && !ctl.stop);
+    Pair(ctl);CHECK(ctl.batches==1 && ctl.renderer.submissions==1 && output.size()==8);
+    return true;
+}
+bool Recovery() {
+    for(unsigned why=0;why<9;++why) {
+        ColourControl ctl;
+        CHECK(Qualify(ctl));Next(ctl);
+        if(why==0)ctl.renderer.changeAt=2;
+        if(why==1)ctl.renderer.changeAt=3;
+        Draw(ctl,&a,{3,6});CHECK(ctl.active && output.empty());
+        if(why==2)ctl.Boundary("thermal");
+        if(why==3)ctl.Boundary("pass end");
+        if(why==4)Draw(ctl,&b,{9,12},true,&second);
+        else if(why==5)Draw(ctl,&b,{9,12},false);
+        else if(why==6)Draw(ctl,&c,{9,12});
+        else if(why==7){Draw(ctl,&b,{9});output.push_back(12);}
+        else if(why==8)Draw(ctl,&b,{12,9});
+        else Draw(ctl,&b,{9,12});
+        const std::vector<unsigned> expected=why==8 ? std::vector<unsigned>{3,6,12,9} :
+                                                    std::vector<unsigned>{3,6,9,12};
+        CHECK(output==expected && !ctl.active && !ctl.stop && ctl.retiring);
+        CHECK(ctl.rebinds==1 && ctl.replays==((why==1 || why==7) ? 3u : 2u));
+        CHECK(ctl.renderer.submissions==1 && !ctl.plan.selected.count);
+        if(why<2) {
+            hdstream::pending=true;Next(ctl);Pair(ctl);
+            CHECK(output==expected && !ctl.plan.selected.count && ctl.pendingViews==1);
+            hdstream::pending=false;
+        }
+        for(unsigned i=0;i<4;++i){Next(ctl);Pair(ctl);}
+        CHECK(ctl.renewed==1 && ctl.approved==2 && ctl.batches==2 && !ctl.stop);
+    }
+    return true;
+}
+bool Leaving() {
+    ColourControl ctl;CHECK(Qualify(ctl));
+    const auto before=ctl.draws,linked=ctl.linkedDraws;
+    for(unsigned i=0;i<3;++i) {
+        // A transparent effect can invoke the same LOD and pass number
+        // on a temporary D32. It must not use or retire the main proof.
+        Next(ctl);Draw(ctl,&a,{3,6},false);Draw(ctl,&b,{9,12},false);
+        CHECK(ctl.batches==1 && !ctl.departed && !ctl.stop && output.size()==4);
+    }
+    CHECK(ctl.draws==before+12 && ctl.linkedDraws==linked && ctl.plan.selected.count==4);
+    Next(ctl);Draw(ctl,&c,{15});
+    Next(ctl);Draw(ctl,&c,{15});ctl.renderer.busy=true;
+    Next(ctl);CHECK(ctl.departed==1 && ctl.retiring && !ctl.plan.selected.count);
+    Draw(ctl,&c,{15});CHECK(output==std::vector<unsigned>{15});
+    ctl.renderer.busy=false;
+    for(unsigned i=0;i<4;++i){Next(ctl);Draw(ctl,&c,{15});}
+    CHECK(ctl.renderer.retired==1 && ctl.approved==2 && ctl.batches==2 && ctl.submittedModels==3);
+    CHECK(ctl.plan.selected.Starts(&c,0) && !ctl.stop);
+    return true;
+}
+bool Negative() {
+    ColourControl ctl;
+    for(unsigned i=0;i<2;++i){Next(ctl);Pair(ctl);}
+    Next(ctl);Draw(ctl,&a,{3,6});ctl.Boundary("end before second model");
+    CHECK(output.size()==2 && !ctl.replays && !ctl.approved && !ctl.stop);
+    CHECK(!ctl.rebinds && ctl.discarded==1 && ctl.retiring && !ctl.firstAfterProof);
+    ColourControl failed;
+    for(unsigned i=0;i<2;++i){Next(failed);Pair(failed);}
+    failed.renderer.invalid=true;Next(failed);Pair(failed);
+    CHECK(failed.stop && !failed.approved && !failed.batches && output.size()==4);
+    failed.Invalidate();CHECK(failed.stop);
+    ColourControl broken;CHECK(Qualify(broken));
+    Next(broken);Draw(broken,&a,{3,6});broken.renderer.corrupt=true;broken.Boundary("replay lost");
+    CHECK(broken.stop && broken.failed==1 && broken.batches==1);
+    CHECK(!opaque::Restored(false,2,2,true,true,false,false));
+    CHECK(!opaque::Restored(false,2,2,true,false,true,false));
+    CHECK(!opaque::Restored(false,2,1,true,false,false,false));
+    CHECK(!opaque::Restored(true,2,2,true,false,false,false));
+    CHECK(opaque::Restored(false,0,0,false,false,false,false));
+    return true;
+}
+bool Legacy() {
+    joinedColour=false;
+    ColourControl ctl;
+    for(unsigned i=0;i<4;++i) {
+        Next(ctl);
+        Draw(ctl,&a,{3,6},false);Draw(ctl,&b,{9,12},false);
+        CHECK(!ctl.stop && !ctl.active && output.size()==4);
+    }
+    CHECK(ctl.batches==1 && ctl.native==2 && ctl.merged==0 && ctl.plan.selected.Starts(&b,0));
+    joinedColour=true;
+    ColourControl unowned;
+    for(unsigned i=0;i<4;++i) {
+        Next(unowned);
+        Draw(unowned,&a,{3,6,12,24},false);Draw(unowned,&b,{9},true);
+    }
+    CHECK(unowned.draws==20 && unowned.linkedDraws==4 && unowned.linkedIndices==36);
+    CHECK(unowned.plan.selected.Starts(&b,0) && unowned.batches==1 && unowned.native==1);
+    ColourControl mixed;
+    for(unsigned i=0;i<4;++i) {
+        Next(mixed);Draw(mixed,&a,{3,6});
+        paint::program=0;Draw(mixed,&q,{60});paint::program=42;
+        Draw(mixed,&b,{9,12});
+        CHECK(!mixed.stop && output.size()==5);
+    }
+    CHECK(mixed.batches==1 && !mixed.merged && mixed.native==2);
+    return true;
+}
+} // namespace
+
+int main() {
+    colourMode=Mode::native;
+    if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() || !Legacy())return 1;
+    std::puts("Opaque order, single-transfer groups, prefix replay, requalification and departure passed.");
+    return 0;
+}

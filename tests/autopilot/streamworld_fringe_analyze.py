@@ -53,7 +53,11 @@ def ready(text: str, name: str, cave: bool) -> bool:
 
 def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     """Separate a shader inventory, covered byte comparison and actual native publishing."""
-    if prefix not in ('UI12','MESHCOLOR12') or requested not in ('inspect','proof','native'):
+    joint = prefix == 'MESHCOLOR12' and requested in ('jointproof','joint')
+    publish_requested = requested in ('native','joint')
+    approved_group = None
+    joined_proofs = merged_reports = 0
+    if prefix not in ('UI12','MESHCOLOR12') or not joint and requested not in ('inspect','proof','native'):
         raise ValueError('unknown renderer probe')
     issues,proofs,submitted,stats = [],[],[],{}
     is_ui = prefix=='UI12'
@@ -79,15 +83,23 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 elif requested=='inspect':
                     active = v['inspect']=='1'
                 else:
-                    active = v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(requested=='native')
+                    active = v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(publish_requested) and int(v.get('joint','0'))==int(joint)
             elif body.startswith('coverage '):
                 stats = {k:int(n) for k,n in v.items() if n.isdecimal()}
                 if (stats.get('native',0)>stats.get('draws',0) or stats.get('nativeIndices',0)>stats.get('indices',0)
                         or stats.get('full',0)>stats.get('requests',0)):
                     issues.append('inconsistent coverage')
+                if joint and (stats.get('merged',0)>stats.get('batches',0) or stats.get('submittedModels',0)<stats.get('batches',0)+stats.get('merged',0)):
+                    issues.append('impossible multi-model coverage')
+            elif not is_ui and body.startswith('departed '):
+                if not active or int(v['view'])<last_view or int(v['total'])<1:
+                    issues.append('invalid model retirement')
+                approved = False
+                approved_group = None
+                last_view = int(v['view'])
             elif not is_ui and body.startswith('rebind '):
                 taken,restored,number,view = (int(v[k]) for k in ('captured','replayed','generation','view'))
-                if (not active or not approved or pending or requested!='native' or number!=len(generations)+1 or
+                if (not active or not approved or pending or not publish_requested or number!=len(generations)+1 or
                         view<last_view or taken<0 or restored!=taken):
                     issues.append('unverified geometry or texture replacement')
                 generations.append(dict(number=number,view=view,captured=taken,replayed=restored,
@@ -132,12 +144,20 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 if int(v['different']) or int(v['hr'],16):
                     approved=False
                 if approved:
+                    if joint:
+                        group = tuple(int(v[k]) for k in ('generation','models','draws','indices','textures'))
+                        if group[0]!=len(generations) or not 1 <= group[1] <= group[2] or min(group[3:])<1:
+                            issues.append('inconsistent multi-model proof')
+                        approved_group = group
+                        joined_proofs += int(group[1]>1)
                     proofs.append(dict(width=width,height=height,bytes=size,changes=coverage))
+                    if joint:
+                        proofs[-1].update(models=group[1],generation=group[0])
                 elif v.get('approved',v.get('qualified'))=='1':
                     issues.append('incomplete byte proof')
             elif body.startswith(publish):
                 count = int(v['submitted' if is_ui else 'batches'])
-                if requested!='native' or not active or not approved or count<=0:
+                if not publish_requested or not active or not approved or count<=0:
                     issues.append('submission without an active covered proof')
                 if is_ui:
                     source = int(v.get('directSource','0'))
@@ -147,6 +167,11 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                         issues.append('invalid mask handoff')
                 elif (v['shared']!='7F' or v['directDepth']!='0' or int(v['draws'])<=0 or int(v['indices'])<=0):
                     issues.append('invalid model colour handoff')
+                if joint:
+                    group = tuple(int(v[k]) for k in ('generation','models','draws','indices','textures'))
+                    if group!=approved_group or int(v['view'])==last_view:
+                        issues.append('model batch differs from proved generation')
+                    merged_reports += int(group[1]>1)
                 if not is_ui:
                     view = int(v['view'])
                     if view<last_view or (submitted and count<=submitted[-1]):
@@ -165,7 +190,9 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('missing verified installation')
     if requested!='inspect' and not proofs:
         issues.append('missing nonempty colour evidence')
-    if requested=='native' and not submitted:
+    if joint and (not joined_proofs or publish_requested and not merged_reports):
+        issues.append('no verified cross-model batch')
+    if publish_requested and not submitted:
         issues.append('no actual native submissions')
     if not is_ui and (pending or renewed!=len(generations)):
         issues.append('material changed without fresh proof and resumption')
@@ -173,7 +200,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('no observed draws')
     return dict(verified=not issues,problems=[f'{prefix} {e}' for e in sorted(set(issues))],
                 mode=requested,proofs=proofs,attempts=attempts,reports=len(submitted),last=submitted[-1] if submitted else 0,
-                stats=stats,rebinds=generations,renewed=renewed)
+                stats=stats,rebinds=generations,renewed=renewed,merged_proofs=joined_proofs,merged_reports=merged_reports)
 
 
 def field_batch_evidence(text: str) -> dict:
@@ -546,9 +573,10 @@ def lifecycle(result: dict, text: str) -> bool:
             if marker:
                 mode = marker[1]
         if not mode and prefix=='MESHCOLOR12':
-            marker = re.search(r'\bMESHCOLOR12 inspect=0 proof=1 publish=([01])',text)
+            marker = re.search(r'\bMESHCOLOR12 inspect=0 proof=1 publish=([01])(?: joint=([01]))?',text)
             if marker:
-                mode = 'native' if marker[1]=='1' else 'proof'
+                mode = (('joint' if marker[1]=='1' else 'jointproof') if marker[2]=='1'
+                        else ('native' if marker[1]=='1' else 'proof'))
         if mode:
             check = colour_consumer(text,prefix,mode)
             result[key] = check

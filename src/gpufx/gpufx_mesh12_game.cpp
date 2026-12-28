@@ -4,6 +4,7 @@
 #include "gpufx_mesh12_game.h"
 #include "../hd_stream.h"
 #include "gpufx_mesh12_paint.h"
+#include "gpufx_mesh12_paint_plan.h"
 #include "dx12_device.h"
 #include "gpufx_mesh12_plan.h"
 #include "../continuous_laser_logic.h"
@@ -24,6 +25,9 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
+std::atomic<bool> opaqueEndReady{false};
+bool joinedColour=false;
+static_assert(opaque::Choice::capacity*paint::kChannels==D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
 std::atomic<UINT64> resetEpoch{0};
 bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false,dense=false;
 // A development-only fingerprint of unhandled materials. Bound objects
@@ -224,6 +228,18 @@ struct ColourCensus {
 thread_local ColourCensus census;
 thread_local ID3D11DeviceContext* collecting=nullptr;
 bool inspectColour=false;
+bool ColourHardware(ID3D11DeviceContext* dc) noexcept {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;dc->GetDevice(&device);
+    ComPtr<ID3D11On12Device> other;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIAdapter1> base;
+    DXGI_ADAPTER_DESC1 desc{};
+    return device && FAILED(device.As(&other)) && SUCCEEDED(device.As(&dxgi)) &&
+           SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter.As(&base)) &&
+           SUCCEEDED(base->GetDesc1(&desc)) && !(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
+}
 #include "gpufx_mesh12_paint_game.inc"
 struct Run {
     Totals* total;
@@ -332,7 +348,10 @@ thread_local bool firstFieldDraw=false;
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
     if(collecting && !current) {
         if(dc!=collecting || start || base) {
-            if(paintControl.active)paintControl.Abort("draw arguments changed");
+            if(joinedColour) {
+                paintControl.Boundary("draw arguments changed");
+                ++paintControl.ordinal;
+            } else if(paintControl.active)paintControl.Abort("draw arguments changed");
         } else if(inspectColour)census.Record(dc,n);
         else if(paintControl.Take(dc,n))return;
     }
@@ -342,6 +361,13 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     const auto draw=reinterpret_cast<LodFn>(image+kLod);
     const bool actor=sequence.Consume(pass);
     const auto previous=current;
+    const bool colour=(inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level &&
+                      !flag && !fpskin::Active() && !thermal::WantsCapture();
+    bool linked=false;
+    if(joinedColour) {
+        linked=paintControl.order.Consume(ctx,pass) && colour && !previous && !collecting;
+        if(!linked)paintControl.Boundary("outside opaque sequence");
+    }
     if(previous) {
         previous->Finish();previous->candidate=false;
         current=nullptr;
@@ -350,18 +376,17 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
         return;
     }
     if(collecting && paintControl.active)paintControl.Abort("nested model");
-    if((inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level && !flag && !fpskin::Active() &&
-       !thermal::WantsCapture()) {
+    if(colour) {
         span.Finish();
         auto* const outer=collecting;
         collecting=outer ? nullptr : At<ID3D11DeviceContext*>(ctx,8);
         if(collecting) {
             if(inspectColour)++census.models;
-            else paintControl.Open(level);
-        }
+            else paintControl.Open(level,collecting,linked);
+        } else if(linked)paintControl.Boundary("missing immediate context");
         __try {draw(level,ctx,pass,skin,pose,flag);}
         __finally {
-            if(collecting && !inspectColour)paintControl.Close();
+            if(collecting && !inspectColour)paintControl.Close(linked);
             collecting=outer;
         }
         return;
@@ -426,6 +451,35 @@ void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
 }
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
+}
+void OpaqueEndInstalled() noexcept {
+    opaqueEndReady.store(true,std::memory_order_release);
+}
+void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept {
+    if(!installed.load(std::memory_order_acquire) || !joinedColour ||
+       !opaqueEndReady.load(std::memory_order_acquire))return;
+    auto& order=paintControl.order;
+    const auto* base=static_cast<const Byte*>(system);
+    const auto* item=static_cast<const Byte*>(object);
+    const auto* native=base ? At<const void*>(base,0x10) : nullptr;
+    const auto count=base ? At<std::size_t>(base,0x30) : 0;
+    auto* list=base ? At<const void* const*>(base,0x20) : nullptr;
+    if(!order.started && (!count || count>opaque::Order::maxLength ||
+       !list || !Readable(list,count*sizeof(void*))))list=nullptr;
+    auto role=opaque::Role::barrier;
+    if(pass==1 && !thermalOverride && item && !collecting && !current && scene.Fresh()) {
+        // At 0x11E1630 only +18 appends are known not to draw in
+        // this pass. No terrain, grass or indirect material callback
+        // inherits the direct model's ticket based on its Z behavior.
+        if(At<const void*>(item,0x18))role=opaque::Role::append;
+        else if(FirstPersonNativeAnimationDraw(At<const void*>(item,0)))role=opaque::Role::actor;
+    }
+    if(!order.Before(system,native,list,count,object,role))paintControl.Boundary("opaque boundary");
+}
+void EndOpaque() noexcept {
+    if(!installed.load(std::memory_order_acquire) || !joinedColour)return;
+    paintControl.Boundary("opaque pass ended");
+    paintControl.order={};
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;
@@ -616,7 +670,21 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
         const auto size=GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
         if(size==5 && !std::wcscmp(colour,L"proof"))colourMode=Mode::proof;
         else if(size==6 && !std::wcscmp(colour,L"native"))colourMode=Mode::native;
-        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d",colourMode==Mode::native);
+        else if((size==5 && !std::wcscmp(colour,L"joint")) || (size==10 && !std::wcscmp(colour,L"jointproof"))) {
+            // Exclude the two separately owned calls at 255C and 2572.
+            // The optional material update at 6BFA78 writes only a
+            // damage buffer, captured at each row by SnapshotMaterial.
+            // Native palette history may have chained the E8 at
+            // 113F8ED. Verify its setup, return and underlying writer.
+            joinedColour=sequenceKnown && Fingerprint(0x11E253C,0x20,0x5B6A5A8E) &&
+                Fingerprint(0x11E2561,0x11,0x9F71342D) && Fingerprint(0x11E1776,0x1C,0x31A627BC) &&
+                Fingerprint(0x6CD340,0x32,0xD2406F38) && Fingerprint(0x113F850,0x10,0xA4DE8C95) &&
+                Fingerprint(0x113F890,0x5D,0x08C5F7C2) && image[0x113F8ED]==0xE8 &&
+                Fingerprint(0x113F8F2,0x12,0x24F4E22B) && Fingerprint(0x113D240,0xB,0xDF088481);
+            if(joinedColour)colourMode=size==10 ? Mode::proof : Mode::native;
+            else Log("MESHCOLOR12 joint unavailable: changed opaque dispatcher");
+        }
+        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d joint=%d",colourMode==Mode::native,joinedColour);
     }
     installed.store(hooks,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",

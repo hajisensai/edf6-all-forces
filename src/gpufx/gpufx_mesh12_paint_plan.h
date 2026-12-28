@@ -1,0 +1,131 @@
+// CPU scheduling only. Model addresses are never dereferenced here.
+// An observed sequence cannot authorize rendering. Every live row is
+// still checked against the proof's shader, geometry and resource seal.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+namespace crew::mesh12::opaque {
+enum class Role { actor,append,barrier };
+
+// The stock loop visits each entry once, in order. A ticket belongs to
+// one direct AnimationModel call. Its absence, an extra LOD or a change
+// to the commander is a boundary even if the next shader is identical.
+struct Order {
+    const void* commander=nullptr;
+    const void* context=nullptr;
+    const void* const* list=nullptr;
+    std::size_t next=0,length=0;
+    bool started=false,valid=false,ticket=false;
+    static constexpr std::size_t maxLength=65536;
+
+    bool Before(const void* system,const void* native,const void* const* entries,
+                std::size_t size,const void* object,Role role) noexcept {
+        if(!started) {
+            started=true;
+            commander=system;context=native;list=entries;length=size;
+            valid=system && native && entries && size && size<=maxLength;
+        }
+        valid=valid && system==commander && native==context && entries==list && size==length &&
+              next<length && object && entries[next]==object;
+        if(valid)++next;
+        const bool contiguous=valid && !ticket && role!=Role::barrier;
+        ticket=valid && role==Role::actor;
+        return contiguous;
+    }
+    bool Consume(const void* native,int pass) noexcept {
+        const bool matched=ticket && native==context && pass==1;
+        ticket=false;
+        return matched;
+    }
+};
+
+struct Row {
+    const void* level=nullptr;
+    unsigned ordinal=0,indices=0;
+    bool Matches(const void* value,unsigned draw,unsigned n) const noexcept {
+        return value==level && draw==ordinal && n==indices;
+    }
+};
+struct Choice {
+    // Eight sampler slots per row. Split discovery at the physical
+    // heap limit before attempting a transaction, never during one.
+    static constexpr unsigned capacity=256;
+    static constexpr std::uint64_t basis=14695981039346656037ull;
+    unsigned count=0,program=0,models=0;
+    std::uint64_t indices=0,signature=basis;
+    Row rows[capacity]{};
+    void Clear() noexcept {count=program=models=0;indices=0;signature=basis;}
+    bool Starts(const void* value,unsigned draw) const noexcept {
+        return count && rows[0].level==value && rows[0].ordinal==draw;
+    }
+    bool NextModel(unsigned taken) const noexcept {
+        return taken && taken<count && rows[taken].ordinal==0;
+    }
+    bool Matches(unsigned taken,const void* value,unsigned draw,unsigned n) const noexcept {
+        return taken<count && rows[taken].Matches(value,draw,n);
+    }
+    bool Same(const Choice& b) const noexcept {
+        if(!count || count!=b.count || indices!=b.indices || program!=b.program ||
+           models!=b.models || signature!=b.signature)return false;
+        for(unsigned i=0;i<count;++i) {
+            const auto& row=rows[i];
+            if(!b.rows[i].Matches(row.level,row.ordinal,row.indices))return false;
+        }
+        return true;
+    }
+    bool Better(const Choice& b) const noexcept {
+        return count>b.count || (count==b.count && indices>b.indices);
+    }
+    void Save(const Choice& b) noexcept {
+        count=b.count;program=b.program;models=b.models;indices=b.indices;signature=b.signature;
+        for(unsigned i=0;i<count;++i)rows[i]=b.rows[i];
+    }
+};
+
+enum class Change { none,selected,departed };
+struct Plan {
+    Choice selected,last,best,run;
+    unsigned missing=0;
+    void Clear() noexcept {
+        selected.Clear();last.Clear();best.Clear();run.Clear();missing=0;
+    }
+    void Boundary() noexcept {
+        if(run.Better(best))best.Save(run);
+        run.Clear();
+    }
+    void Add(const void* level,unsigned ordinal,unsigned n,unsigned program,std::uint64_t signature) noexcept {
+        if(!level || !n || run.count>=Choice::capacity){Boundary();return;}
+        if(!run.count)run.program=program;
+        if(!run.count || !ordinal)++run.models;
+        run.rows[run.count++]={level,ordinal,n};
+        run.indices+=n;run.signature=signature;
+        if(run.count==Choice::capacity)Boundary();
+    }
+    Change Observe(bool visible,bool found) noexcept {
+        Boundary();
+        auto result=Change::none;
+        if(visible) {
+            if(!selected.count) {
+                if(best.Same(last)) {
+                    selected.Save(best);missing=0;result=Change::selected;
+                }
+                last.Save(best);
+            } else if(found)missing=0;
+            else if(++missing>=2) {
+                // Do not retain a qualified vehicle that is no longer
+                // drawn. A new selection always requires a new proof.
+                Clear();result=Change::departed;
+            }
+        }
+        best.Clear();
+        return result;
+    }
+};
+// In proof mode the original rows have already drawn on DX11.
+// A cancelled native prefix has to run on DX11 exactly once.
+inline bool Restored(bool proof,unsigned held,unsigned recorded,bool replayed,
+                     bool executed,bool written,bool error) noexcept {
+    return !executed && !written && !error && held==recorded && replayed==(!proof && held!=0);
+}
+} // namespace crew::mesh12::opaque

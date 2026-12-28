@@ -1,49 +1,30 @@
-// Acquire one uninterrupted opaque run from a real LOD. All ordinary
-// draws remain live during discovery and qualification. A new LOD
-// address alone can never authorise a native submission.
+// One uninterrupted opaque run, within one LOD by default. The opt-in
+// joint path may continue into the next verified AnimationModel.
+// Discovery and qualification always leave the live DX11 draws in place.
 enum class Mode { off,proof,native };
 Mode colourMode=Mode::off;
-struct ColourChoice {
-    const void* owner=nullptr;
-    UINT first=0,count=0,program=0;
-    UINT64 indices=0,signature=14695981039346656037ull;
-    bool Same(const ColourChoice& b) const noexcept {
-        return owner && owner==b.owner && first==b.first && count==b.count && program==b.program &&
-               indices==b.indices && signature==b.signature;
-    }
-    bool Better(const ColourChoice& b) const noexcept {
-        return count>b.count || (count==b.count && indices>b.indices);
-    }
-};
 struct ColourControl {
     Renderer renderer;
-    ColourChoice selected{},last{},best{},run{};
+    opaque::Plan plan;
+    opaque::Order order;
     const void* owner=nullptr;
+    ID3D11DeviceContext* context=nullptr;
     Stats stats{};
     UINT64 models=0,draws=0,indices=0,batches=0,native=0,nativeIndices=0,replays=0,reused=0;
-    UINT ordinal=0,captured=0,proofs=0,approved=0,failed=0,missing=0;
+    UINT64 merged=0,submittedModels=0,linkedDraws=0,linkedIndices=0;
+    UINT ordinal=0,captured=0,proofs=0,approved=0,failed=0,departed=0,discarded=0;
     UINT rebinds=0,renewed=0,certified=0,pendingViews=0;
-    bool retiring=false,waitForStream=false;
-    bool checking=false,active=false,stop=false,used=false,visible=false,found=false;
+    bool retiring=false,waitForStream=false,firstAfterProof=false;
+    bool checking=false,active=false,stop=false,used=false,visible=false,found=false,linked=false;
 
-    static bool Hardware(ID3D11DeviceContext* dc) noexcept {
-        using Microsoft::WRL::ComPtr;
-        ComPtr<ID3D11Device> device;dc->GetDevice(&device);
-        ComPtr<ID3D11On12Device> other;
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
-        ComPtr<IDXGIAdapter1> base;
-        DXGI_ADAPTER_DESC1 desc{};
-        return device && FAILED(device.As(&other)) && SUCCEEDED(device.As(&dxgi)) &&
-               SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter.As(&base)) &&
-               SUCCEEDED(base->GetDesc1(&desc)) && !(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
-    }
     void Report() const noexcept {
         Log("MESHCOLOR12 coverage views=%u models=%llu draws=%llu indices=%llu proof=%u approved=%u "
             "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d reusedLists=%llu "
-            "rebinds=%u renewed=%u waiting=%d pendingViews=%u",
+            "rebinds=%u renewed=%u waiting=%d pendingViews=%u merged=%llu submittedModels=%llu departed=%u "
+            "linkedDraws=%llu linkedIndices=%llu discarded=%u",
             scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop,reused,
-            rebinds,renewed,retiring || waitForStream || renewed!=rebinds,pendingViews);
+            rebinds,renewed,retiring || waitForStream || renewed!=rebinds,pendingViews,merged,submittedModels,departed,
+            linkedDraws,linkedIndices,discarded);
     }
     void Abort(const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
         if(active){renderer.End(stats,true);active=false;}
@@ -54,34 +35,51 @@ struct ColourControl {
         Report();
     }
     void Rebind(const Stats& change,UINT draw,UINT count) noexcept {
-        if(!active || checking || !change.rebind){Abort("unexpected rebind");return;}
+        if(!active || !change.rebind){Abort("unexpected rebind");return;}
         renderer.End(stats,true);active=false;
         // The original suffix starts at the first new binding. No
         // submitted write may be replayed, and every held prefix row
         // must have been restored before that first live draw.
-        if(stats.executed || stats.copiedDepth || stats.failure || stats.draws!=captured ||
-           stats.replayed!=(captured!=0)){Abort("incomplete rebinding replay");return;}
-        replays+=captured;++rebinds;
+        if(!opaque::Restored(checking,captured,stats.draws,stats.replayed,stats.executed,stats.copiedDepth,
+                             stats.failure!=nullptr)){Abort("incomplete rebinding replay");return;}
         retiring=true;waitForStream=!std::strcmp(change.rebind,"texture");
-        used=true;found=false;missing=0;selected=last=best=run={};
+        used=true;found=firstAfterProof=false;plan.Clear();
+        if(checking) {
+            // A short proof has no native ownership to revoke. Every
+            // accepted row already ran on the live DX11 surfaces.
+            ++discarded;
+            Log("MESHCOLOR12 discarded view=%u original=%u replayed=0 generation=%u reason=%s",
+                scene.views,captured,rebinds,change.rebind);
+            return;
+        }
+        if(stats.replayed)replays+=captured;
+        ++rebinds;
         Log("MESHCOLOR12 rebind view=%u ordinal=%u indices=%u reason=%s slot=%u old=%ux%u/%u "
             "new=%ux%u/%u captured=%u replayed=%u generation=%u",scene.views,draw,count,change.rebind,
             change.changedSlot,change.oldWidth,change.oldHeight,change.oldMips,
             change.newWidth,change.newHeight,change.newMips,captured,stats.replayed ? captured : 0u,rebinds);
         Report();
     }
+    void Boundary(const char* reason) noexcept {
+        if(active) {
+            Stats shape{};shape.rebind=reason;
+            Rebind(shape,captured,0);
+        }
+        plan.Boundary();
+    }
     void Invalidate() noexcept {
         if(active)Abort("unfinished model");
-        if(selected.owner || renderer.ColourQualified())Report();
-        selected=last=best=run={};
-        ordinal=captured=missing=0;owner=nullptr;
-        checking=active=used=visible=found=false;retiring=waitForStream=false;
+        if(plan.selected.count || renderer.ColourQualified())Report();
+        plan.Clear();order={};
+        ordinal=captured=0;owner=nullptr;context=nullptr;linked=false;
+        checking=active=used=visible=found=false;retiring=waitForStream=firstAfterProof=false;
         // A material or device failure stays latched. A previous
         // successful proof has no authority over a new mission.
         stop=failed!=0;
     }
     void BeginView() noexcept {
         if(active)Abort("unfinished model");
+        order={};
         if(retiring) {
             if(!renderer.Retire()){++pendingViews;return;}
             retiring=false;
@@ -95,50 +93,44 @@ struct ColourControl {
         }
         renderer.RetireColour(stop);
         if(scene.views && scene.views%1200==0 && draws)Report();
-        if(!stop && visible) {
-            if(!selected.owner && best.owner) {
-                // Do not submit from a transient load-screen draw.
-                if(best.Same(last)) {
-                    selected=best;
-                    Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X",
-                        scene.views,selected.first,selected.count,selected.indices,selected.program);
-                }
-                last=best;
-            } else if(selected.owner) {
-                if(found)missing=0;
-                else if(++missing==2 && !renderer.ColourQualified()) {
-                    // A camera cut before the first proof. No commands,
-                    // snapshots or ownership are carried to the next LOD.
-                    selected=last={};missing=0;
-                }
-            }
+        const auto change=plan.Observe(!stop && visible,found);
+        if(change==opaque::Change::selected) {
+            const auto& selected=plan.selected;
+            Log("MESHCOLOR12 candidate view=%u first=%u draws=%u indices=%llu firstPS=%08X models=%u",
+                scene.views,selected.rows[0].ordinal,selected.count,selected.indices,selected.program,selected.models);
+        } else if(change==opaque::Change::departed && renderer.ColourQualified()) {
+            ++departed;firstAfterProof=false;
+            retiring=!renderer.Retire();
+            Log("MESHCOLOR12 departed view=%u retired=%d total=%u",scene.views,!retiring,departed);
         }
-        owner=nullptr;found=used=visible=false;best=run={};
+        owner=nullptr;context=nullptr;found=used=visible=linked=false;
     }
-    void Open(const void* level) noexcept {
-        owner=level;ordinal=0;run={};++models;
+    void Open(const void* level,ID3D11DeviceContext* dc,bool ordered) noexcept {
+        if(!ordered || (context && context!=dc))Boundary("opaque context changed");
+        owner=level;context=dc;linked=ordered;ordinal=0;++models;
     }
-    void Close() noexcept {
-        if(active) {
-            if(checking)Abort("short model proof");
-            else {Stats shape{};shape.rebind="draws";Rebind(shape,ordinal,0);}
+    void Close(bool ordered) noexcept {
+        if(active && !(ordered && ordinal && plan.selected.NextModel(captured))) {
+            if(checking && !joinedColour)Abort("short model proof");
+            else Boundary("draws");
         }
-        owner=nullptr;run={};
+        if(!ordered || !ordinal)plan.Boundary();
+        owner=nullptr;linked=false;
     }
     void Finish() noexcept {
         active=false;used=true;
         renderer.End(stats);
         if(checking) {
             ++proofs;
-            if(stats.qualified){++approved;certified=rebinds;}
+            if(stats.qualified){++approved;certified=rebinds;firstAfterProof=true;}
             Log("MESHCOLOR12 proof view=%u draws=%u indices=%u kinds=%02X textures=%u size=%ux%u "
                 "bytes=%llu coverage=%llu different=%llu mask=%02X depth=%u/%u delta=%u "
-                "first=%u/%u/%u qualified=%d status=%s hr=%08lX generation=%u",
+                "first=%u/%u/%u qualified=%d status=%s hr=%08lX generation=%u models=%u",
                 scene.views,stats.draws,stats.indices,stats.kinds,stats.textures,stats.width,stats.height,
                 stats.colourBytes+UINT64(stats.width)*stats.height*4,stats.colourChanges,stats.colourDifferent,
                 stats.colourMask,stats.changed11,stats.changed12,stats.different,stats.colourSlot,stats.colourX,
                 stats.colourY,stats.qualified,stats.failure ? stats.failure : stats.Exact() ? "identical" :
-                stats.colourMask || stats.different ? "different" : "no coverage",stats.error,rebinds);
+                stats.colourMask || stats.different ? "different" : "no coverage",stats.error,rebinds,plan.selected.models);
             if(!stats.qualified){Abort(stats.failure ? stats.failure : "unqualified proof",stats.error);return;}
             if(colourMode==Mode::proof)stop=true;
             Report();
@@ -147,46 +139,56 @@ struct ColourControl {
                 Abort(stats.failure ? stats.failure : "submission",stats.error);return;
             }
             ++batches;native+=stats.draws;nativeIndices+=stats.indices;reused+=stats.reusedCommands;
+            merged+=plan.selected.models>1;submittedModels+=plan.selected.models;
             const bool resumed=renewed!=rebinds;
             if(resumed) {
                 if(certified!=rebinds){Abort("submission before requalification");return;}
                 renewed=rebinds;
             }
-            if(resumed || batches<=3 || batches%600==0)
+            if(firstAfterProof || resumed || batches<=3 || batches%600==0)
                 Log("MESHCOLOR12 submitted view=%u draws=%u indices=%u textures=%u shared=7F directDepth=0 "
-                    "packed=%u batches=%llu generation=%u",scene.views,stats.draws,stats.indices,stats.textures,
-                    stats.bytes,batches,renewed);
+                    "packed=%u batches=%llu generation=%u models=%u",scene.views,stats.draws,stats.indices,stats.textures,
+                    stats.bytes,batches,renewed,plan.selected.models);
+            firstAfterProof=false;
             if(resumed)Report();
         }
     }
     bool Take(ID3D11DeviceContext* dc,UINT count) noexcept {
-        ++draws;indices+=count;visible=true;
+        ++draws;indices+=count;
         const auto draw=ordinal++;
+        // Some later effects also request pass 1 on a temporary DSV.
+        // Keep the original denominator but never select, publish to,
+        // or age a verified cohort using such an unowned callback.
+        if(joinedColour && !linked)return false;
+        if(linked){++linkedDraws;linkedIndices+=count;}
+        visible=true;
         if(stop || retiring || waitForStream || used || !owner || (!active && !scene.Fresh()))return false;
-        if(!selected.owner) {
+        const auto& selected=plan.selected;
+        if(!selected.count) {
             UINT id=0;
-            if(!paint::Supported(dc,&id,&run.signature)){run={};return false;}
-            if(!run.owner){run.owner=owner;run.first=draw;run.program=id;}
-            ++run.count;run.indices+=count;
-            if(run.Better(best))best=run;
+            auto signature=plan.run.signature;
+            if(!paint::Supported(dc,&id,&signature)){plan.Boundary();return false;}
+            plan.Add(owner,draw,count,id,signature);
             return false;
         }
-        if(owner!=selected.owner || draw<selected.first)return false;
         if(!active) {
-            if(draw!=selected.first)return false;
+            if(!selected.Starts(owner,draw))return false;
             found=true;captured=0;stats={};
             checking=!renderer.ColourQualified();
             if(!checking && certified!=rebinds){Abort("stale generation");return false;}
-            if(checking && !Hardware(dc)){Abort("not a native hardware device");return false;}
+            if(checking && !ColourHardware(dc)){Abort("not a native hardware device");return false;}
             if(!renderer.BeginColour(dc,checking,stats)) {
                 if(stats.error==DXGI_ERROR_WAS_STILL_DRAWING){used=true;return false;}
                 Abort(stats.failure ? stats.failure : "begin",stats.error);return false;
             }
             active=true;
         }
+        if(joinedColour && !selected.Matches(captured,owner,draw,count)) {
+            Boundary("model order changed");return false;
+        }
         Stats problem{};
         if(!renderer.Capture(count,problem)) {
-            if(!checking && problem.rebind){Rebind(problem,draw,count);return false;}
+            if(!checking && problem.rebind){Rebind(problem,captured,count);return false;}
             UINT id=0;
             paint::Supported(dc,&id);
             Log("MESHCOLOR12 input view=%u ordinal=%u indices=%u ps=%08X format=%u viewFormat=%u "

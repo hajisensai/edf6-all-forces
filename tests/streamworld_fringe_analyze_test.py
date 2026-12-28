@@ -107,6 +107,24 @@ class NativeConsumers(unittest.TestCase):
                     text.replace('known=1','known=0'),text.replace('readback=0','readback=8')):
             self.assertFalse(colour_consumer(bad,'UI12','native')['verified'])
 
+    def test_multi_model_colour_must_match_qualified_generation(self):
+        from streamworld_fringe_analyze import colour_consumer
+        init = 'MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1\n'
+        proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 textures=3 size=3840x2160 bytes=331776000 coverage=781 '
+                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000 generation=0 models=2\n')
+        draw = ('MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 '
+                'batches=1 generation=0 models=2\n')
+        verify = lambda s: colour_consumer(s,'MESHCOLOR12','joint')['verified']
+        self.assertTrue(verify(init+proof+draw))
+        self.assertTrue(colour_consumer(init.replace('publish=1','publish=0')+proof,'MESHCOLOR12','jointproof')['verified'])
+        for bad in (draw.replace('models=2','models=3'),draw.replace('indices=90','indices=87'),
+                    draw.replace('generation=0','generation=1'),draw.replace('view=8','view=7'),
+                    'MESHCOLOR12 departed view=8 retired=1 total=1\n'+draw.replace('view=8','view=9')):
+            self.assertFalse(verify(init+proof+bad))
+        for field in ('joint=1','models=2','textures=3'):
+            self.assertFalse(verify((init+proof+draw).replace(field,field[:-1]+'0')))
+        self.assertFalse(verify((init+proof+draw).replace('models=2','models=1')))
+
     def test_model_output_must_follow_an_approved_frame(self):
         from streamworld_fringe_analyze import colour_consumer
         header = 'MESHCOLOR12 inspect=0 proof=1 publish=1\n'
