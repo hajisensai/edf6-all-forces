@@ -5,6 +5,7 @@
 #include "../render_coverage.h"
 #include <dxgi1_4.h>
 #include <d3dcompiler.h>
+#include <cmath>
 #include <d3d11shader.h>
 #include <sstream>
 #include <string>
@@ -589,7 +590,7 @@ struct Renderer::Impl {
     struct Observer {
         ComPtr<ID3D11ComputeShader> host;
         ComPtr<ID3D12PipelineState> gpu;
-    } observers[2];
+    } observers[3];
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     Transfer bridge;

@@ -69,14 +69,21 @@ struct StepEvidence {
     bool complete=false,control=false;
     bool Locked() const noexcept {return complete && !hostError && !nativeError;}
 };
+struct Algebra {
+    bool camera=false;
+    unsigned relativeMask=0,squareOrders=0,lights=0;
+    unsigned diffuseOrders[3]{};
+};
 struct Difference {
     unsigned x=0,y=0,channel=0,reference=0,candidate=0;
     unsigned float11=0,float12=0,ulp=0;
-    StepEvidence trace[2]{};
+    StepEvidence trace[3]{};
+    Algebra algebra[2]{};
+    unsigned positionGap=0,directionGap=0;
 };
 struct Diagnosis {
     static constexpr unsigned limit=12;
-    bool observations[2]{};
+    bool observations[3]{};
     unsigned pixels=0,halves=0,channels[4]{},adjacent=0,maxUlp=0,zero=0,subnormal=0,nonfinite=0;
     Difference samples[limit]{};
     UInt64 published=0,repeat11=0,repeat12=0,cross=0;

@@ -4,6 +4,63 @@
             return (a&0x7fffffffu)+(b&0x7fffffffu)+1u;
         return a>b?a-b:b-a;
     }
+    // Numeric hypotheses are evaluated on the sampled operands only.
+    // A bit records a representation that matched exactly. A zero mask
+    // means no explanation from this family. Never use it for approval.
+    static float Value(UINT bits) noexcept {float v;std::memcpy(&v,&bits,4);return v;}
+    static UINT Word(float value) noexcept {UINT v;std::memcpy(&v,&value,4);return v;}
+    static float Product(float a,float b) noexcept {volatile float v=a*b;return v;}
+    static float Sum(float a,float b) noexcept {volatile float v=a+b;return v;}
+    static void Classify(const UINT* words,Algebra& result) noexcept {
+        if(words[1]==1){
+            result.camera=true;
+            const auto* position=words+8;
+            const auto* translation=words+12;
+            const auto* direction=words+16;
+            for(UINT i=0;i<3;++i)
+                if(Word(Sum(Value(position[i]),-Value(translation[i])))!=direction[i])
+                    result.relativeMask|=1u<<i;
+            constexpr unsigned permutations[][3]={{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}};
+            for(UINT i=0;i<6;++i) {
+                const auto& p=permutations[i];
+                const auto x=Value(direction[p[0]]),y=Value(direction[p[1]]),z=Value(direction[p[2]]);
+                for(UINT j=0;j<4;++j){
+                    const auto xx=Product(x,x);
+                    const auto xy=(j&1)?std::fma(y,y,xx):Sum(Product(y,y),xx);
+                    const auto xyz=(j&2)?std::fma(z,z,xy):Sum(Product(z,z),xy);
+                    if(Word(xyz)==words[20])result.squareOrders|=1u<<(4*i+j);
+                }
+            }
+        }
+        result.lights=words[0];
+        // Low bits: which pair is multiplied first, with fused add.
+        // High bits: same pairs with independent final multiply and add.
+        for(UINT i=0;i<result.lights;++i)for(UINT lane=0;lane<3;++lane) {
+            const auto* p=words+24+20*i+lane;
+            const auto angle=Value(p[0]),colour=Value(p[4]),weight=Value(p[8]),base=Value(p[12]);
+            const float pair[]={Product(angle,colour),Product(angle,weight),Product(colour,weight)};
+            const float remaining[]={weight,colour,angle};
+            unsigned matches=0;
+            for(UINT n=0;n<3;++n) {
+                if(Word(std::fma(pair[n],remaining[n],base))==p[16])matches|=1u<<n;
+                if(Word(Sum(Product(pair[n],remaining[n]),base))==p[16])matches|=1u<<(n+3);
+            }
+            result.diffuseOrders[lane]=i?result.diffuseOrders[lane]&matches:matches;
+        }
+    }
+    static void CompareTerms(const UINT* a,const UINT* b,Difference& item) noexcept {
+        if(a[0]>256 || b[0]>256)return;
+        auto& e=item.trace[2];
+        e.hostError=Gap(a[4+item.channel],item.float11);
+        e.nativeError=Gap(b[4+item.channel],item.float12);
+        e.complete=true;e.control=a[0]!=b[0] || a[1]!=b[1];
+        if(!e.Locked())return;
+        Classify(a,item.algebra[0]);Classify(b,item.algebra[1]);
+        if(a[1] && b[1])for(UINT i=0;i<3;++i) {
+            item.positionGap=(std::max)(item.positionGap,Gap(a[8+i],b[8+i]));
+            item.directionGap=(std::max)(item.directionGap,Gap(a[16+i],b[16+i]));
+        }
+    }
     static void CompareSteps(const UINT* a,const UINT* b,const Difference& item,StepEvidence& e) noexcept {
         if(a[0]>4096 || b[0]>4096)return;
         e.hostError=Gap(a[4+item.channel],item.float11);
@@ -26,7 +83,7 @@
     }
     bool PrepareObserver(Observer& observer,const Command& c,UINT mode,Stats& s) noexcept {
         if(observer.host && observer.gpu)return true;
-        const auto type=mode?material::Trace::lighting:material::Trace::projection;
+        const auto type=mode==2?material::Trace::terms:mode?material::Trace::lighting:material::Trace::projection;
         const D3D12_SHADER_BYTECODE code{c.program,programs[unsigned(Program::shadow)].size};
         ComPtr<ID3DBlob> original,ordered;
         if(!material::BuildProbe(code,type,false,original,s))return false;
@@ -101,7 +158,7 @@
         Audit samples(*this);
         if(!samples.Init(pitch*height,s))return false;
         s.sharedMask=p.key.mask;
-        for(UINT mode=0;mode<2;++mode) {
+        for(UINT mode=0;mode<3;++mode) {
             auto& observer=observers[mode];
             if(!c.Current())return Fail(s,"world changed",E_ABORT);
             if(!PrepareObserver(observer,c,mode,s))return false;
@@ -132,8 +189,10 @@
             LIGHT_HR(dc->Map(host.Get(),0,D3D11_MAP_READ,0,&data),"observation host read");
             for(UINT i=0;i<n;++i) {
                 auto& v=d.samples[i];
-                CompareSteps(reinterpret_cast<const UINT*>(static_cast<const BYTE*>(data.pData)+i*data.RowPitch),
-                             reinterpret_cast<const UINT*>(samples.At(i*pitch)),v,v.trace[mode]);
+                const auto* hostRow=reinterpret_cast<const UINT*>(static_cast<const BYTE*>(data.pData)+i*data.RowPitch);
+                const auto* nativeRow=reinterpret_cast<const UINT*>(samples.At(i*pitch));
+                if(mode==2)CompareTerms(hostRow,nativeRow,v);
+                else CompareSteps(hostRow,nativeRow,v,v.trace[mode]);
             }
             dc->Unmap(host.Get(),0);
             d.observations[mode]=true;

@@ -53,7 +53,7 @@ Str F(Str x,const Str& mask){
 }
 // Derive the HLSL declarations from reflection, including the declared
 // CB sizes. Those can be larger than the registers actually referenced.
-enum class Trace : unsigned {off,projection,lighting};
+enum class Trace : unsigned {off,projection,lighting,terms};
 Str Declarations(ID3D11ShaderReflection* ref,Trace trace) {
     D3D11_SHADER_DESC meta{};
     if(FAILED(ref->GetDesc(&meta)))throw Unsupported{};
@@ -95,7 +95,7 @@ Str Declarations(ID3D11ShaderReflection* ref,Trace trace) {
         static_assert(Diagnosis::limit<=16);
         return h+"[numthreads(16,16,1)] void main(uint3 slot:SV_DispatchThreadID){\n"
                "uint row=slot.x; if(slot.y!=0||row>="+std::to_string(Diagnosis::limit)+")return;\n"
-               "uint3 vThreadID=uint3(selected[row],0); if(vThreadID.x==0xffffffff)return; uint cursor=0;\n";
+               "uint3 vThreadID=uint3(selected[row],slot.z); if(vThreadID.x==0xffffffff)return; uint cursor=0,seen=0;\n";
     }
     return h+"[numthreads(16,16,1)] void main(uint3 vThreadID:SV_DispatchThreadID){\n";
 }
@@ -132,6 +132,38 @@ Chain FindChain(const std::vector<Vec>& lines) {
     }
     if(!match.second)throw Unsupported{};
     return match;
+}
+// A camera-relative vector is formed by subtracting the translation
+// from a transformed position, then taking its squared length. Another
+// light term multiplies an angular scalar into a vector before adding
+// the visibility-weighted vector to its current accumulator.
+struct Arithmetic {std::size_t relative=0,diffuse=0;};
+Arithmetic FindArithmetic(const std::vector<Vec>& lines) {
+    Arithmetic result;
+    const auto scalar=[](const Str& x){
+        auto dot=x.rfind('.');
+        return dot!=Str::npos && x.size()==dot+5 && x[dot+1]==x[dot+2] &&
+               x[dot+2]==x[dot+3] && x[dot+3]==x[dot+4];
+    };
+    for(std::size_t i=1;i+1<lines.size();++i){
+        const auto& a=lines[i];const auto& b=lines[i+1];
+        if(a.size()!=4)continue;
+        if(i>=3 && lines[i-1][0]=="mov" && lines[i-2][0]=="mov" && lines[i-3][0]=="mov" &&
+           a[0]=="add" && b.size()==4 && b[0]=="dp3" &&
+           Starts(a[3],("-"+a[1]).c_str()) && b[2]==a[3].substr(1) && b[2]==b[3] &&
+           a[1].substr(a[1].rfind('.'))==".xyz"){
+            if(result.relative)throw Unsupported{};
+            result.relative=i;
+        }
+        if(a[0]=="mul" && scalar(a[2]) && Starts(a[3],"cb") && b.size()==5 &&
+           b[0]=="mad" && scalar(b[3]) && Starts(b[2],a[1].c_str()) && Starts(b[4],b[1].c_str()) &&
+           b[1].substr(b[1].rfind('.'))==".xyz" && a[1].size()-a[1].rfind('.')==4){
+            if(result.diffuse)throw Unsupported{};
+            result.diffuse=i;
+        }
+    }
+    if(!result.relative || !result.diffuse)throw Unsupported{};
+    return result;
 }
 // Keep shader data private. The CPU only exports an instruction
 // classification, the location within this version, and ULP distances.
@@ -170,6 +202,7 @@ Str Source(const char* text,ID3D11ShaderReflection* ref,Trace trace=Trace::off,b
         else if(t[0]=="dcl_thread_group")body=true;
     }
     const auto pair=FindChain(lines);
+    const auto math=FindArithmetic(lines);
     std::size_t begin=0,end=0;
     if(trace!=Trace::off) {
         // Find the projection block by the first array lookup. Record
@@ -194,7 +227,7 @@ Str Source(const char* text,ID3D11ShaderReflection* ref,Trace trace=Trace::off,b
         if(op=="breakc_nz"){h+="if("+U(t.at(1),"x")+"!=0)break;\n";continue;}
         if(op=="store_uav_typed"){
             if(trace==Trace::off)h+="u0["+U(t.at(2),"xy")+"]="+F(t.at(3),"xyzw")+";\n";
-            else h+="u0[uint2(0,row)]=uint4(cursor,0,0,0);u0[uint2(1,row)]="+U(t.at(3),"xyzw")+";\n";
+            else h+="u0[uint2(0,row)]=uint4(cursor,seen,0,0);u0[uint2(1,row)]="+U(t.at(3),"xyzw")+";\n";
             continue;
         }
         if(op=="imul" && t.at(1)=="null")t.erase(t.begin()+1);
@@ -266,6 +299,28 @@ Str Source(const char* text,ID3D11ShaderReflection* ref,Trace trace=Trace::off,b
                 r="dot("+F(t.at(2),lanes)+","+F(t.at(3),lanes)+")";
             } else throw Unsupported{};
         }
+        if(i==math.relative) {
+            // Both the verified dispatch depth and the thread-group
+            // depth are one. Bitwise OR with the zero-valued Z lane
+            // materialises the rounded world-space position. Unlike a
+            // clamp this is an identity for every FP32 representation.
+            if(trace==Trace::terms)
+                h+="u0[uint2(2,row)]=uint4("+U(t.at(2),"xyz")+",0);"
+                   "u0[uint2(3,row)]=uint4("+U(t.at(3).substr(1),"xyz")+",0);\n";
+            if(ordered)r="(asfloat("+U(t.at(2),"xyz")+"|vThreadID.z)+"+f(1)+")";
+        }
+        if(i==math.diffuse && (ordered || trace==Trace::terms))
+            h+="float3 angleWeight="+f(0)+",lightColour="+f(1)+";\n";
+        if(i==math.diffuse+1){
+            if(trace==Trace::terms) {
+                h+="uint start=6+5*(cursor&255);"
+                   "u0[uint2(start,row)]=uint4(asuint(angleWeight),0);"
+                   "u0[uint2(start+1,row)]=uint4(asuint(lightColour),0);"
+                   "u0[uint2(start+2,row)]=uint4("+u(1)+",0);"
+                   "u0[uint2(start+3,row)]=uint4("+u(2)+",0);\n";
+            }
+            if(ordered)r="mad(angleWeight*"+f(1)+",lightColour,"+f(2)+")";
+        }
         if(ordered && i==pair.first)h+="float3 mx="+f(0)+",my="+f(1)+";\n";
         if(ordered && i==pair.second)r="(mx*"+f(0)+")*my";
         if(sat)r="saturate("+r+")";
@@ -274,6 +329,12 @@ Str Source(const char* text,ID3D11ShaderReflection* ref,Trace trace=Trace::off,b
             r="asuint(value)";
         }
         h+="{"+g+writeTo+"="+r+";}\n";
+        if(trace==Trace::terms) {
+            if(i==math.relative)h+="u0[uint2(4,row)]=uint4("+writeTo+",0);\n";
+            if(i==math.relative+1)h+="u0[uint2(5,row)]=uint4("+writeTo+",0,0,0);seen=1;\n";
+            if(i==math.diffuse+1)h+="u0[uint2(start+4,row)]=uint4("+writeTo+",0);++cursor;\n";
+            continue;
+        }
         if(trace==Trace::off)continue;
         const auto kind=Operation(op);
         const bool projection=i>begin && i<end;

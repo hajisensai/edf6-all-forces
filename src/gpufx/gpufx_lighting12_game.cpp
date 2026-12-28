@@ -104,6 +104,17 @@ struct State {
                     Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X f11=%08X f12=%08X",
                         label,v.x,v.y,v.channel,
                         v.reference,v.candidate,v.float11,v.float12);
+                    if(d.observations[2]){
+                        const auto& e=v.trace[2];
+                        const auto& hostTerms=v.algebra[0];const auto& nativeTerms=v.algebra[1];
+                        Log("LIGHTING12 terms %s x=%u y=%u channel=%u halfUlp=%u locked=%d endpointUlp=%u/%u "
+                            "worldUlp=%u relativeUlp=%u camera=%d/%d subtractMismatch=%X/%X dot=%06X/%06X "
+                            "lights=%u/%u diffuse=%02X,%02X,%02X/%02X,%02X,%02X",
+                            label,v.x,v.y,v.channel,v.ulp,e.Locked(),e.hostError,e.nativeError,
+                            v.positionGap,v.directionGap,hostTerms.camera,nativeTerms.camera,hostTerms.relativeMask,nativeTerms.relativeMask,
+                            hostTerms.squareOrders,nativeTerms.squareOrders,hostTerms.lights,nativeTerms.lights,hostTerms.diffuseOrders[0],hostTerms.diffuseOrders[1],
+                            hostTerms.diffuseOrders[2],nativeTerms.diffuseOrders[0],nativeTerms.diffuseOrders[1],nativeTerms.diffuseOrders[2]);
+                    }
                     for(unsigned k=0;k<2;++k)if(d.observations[k]) {
                         const auto& e=v.trace[k];
                         Log("LIGHTING12 path %s scope=%s x=%u y=%u channel=%u halfUlp=%u locked=%d endpointUlp=%u/%u "
