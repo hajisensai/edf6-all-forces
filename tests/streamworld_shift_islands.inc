@@ -1,6 +1,6 @@
 // Isolated one-world experiment only. Run the actual EDF.dll 0x678CCB46
 // motion-to-capsule bounds, seven layer assignment and masks, SIMD
-// tree queries, pair scheduler, overlap traversal and pair collector.
+// tree queries, capsule ray intersection, pair scheduler, overlap traversal and pair collector.
 // We supply the small prebuilt leaves, query filter, a prescribed
 // constant-speed track and the receiving query vector. No live step,
 // AI, damage dispatch, solver or claim of a functioning world plug-in.
@@ -32,10 +32,23 @@ bool Owner(unsigned slot) noexcept {
     return Known(slot) && resolve(Identifier(slot))==pool.actor[slot];
 }
 
+// Keep the game's collision policy separate from the island number.
+// The original queries, actor groups and excluded subsystems retain
+// all of their bits; none are commandeered as a partition key.
+alignas(16) Byte groupTable[0x100]{};
+U FilterInfo(U layer,U group,U sub,U avoid) {
+    return reinterpret_cast<U(__fastcall*)(U,U,U,U)>(image+0xD929F0)(layer,group,sub,avoid);
+}
+U AreaLayer() {return reinterpret_cast<U(__fastcall*)()>(image+0x106070)();}
+U MapLayer() {return reinterpret_cast<U(__fastcall*)()>(image+0x106100)();}
 void Initialize() {
     reinterpret_cast<void(__fastcall*)(void*)>(image+0xD9E510)(shapeTable+0x18);
-    CHECK(At<Byte*>(shapeTable,0x218)==image+0xD98A80);
+    CHECK(At<Byte*>(shapeTable,0x218)==image+0xD98A80 && At<Byte*>(shapeTable,0x2C0)==image+0xD98CD0);
     auto* world=pool.world;
+    At<Byte*>(groupTable,0)=image+0x18BBFC0;
+    std::memcpy(groupTable+0x24,crew::edf41layer::kEdf6Table.row,sizeof crew::edf41layer::kEdf6Table.row);
+    At<Byte*>(world,0x4D8)=groupTable;
+    CHECK(AreaLayer()==13u && MapLayer()==22u);
     for(unsigned i=1;i<=kLast;++i) {
         pool.Body(systemData+0x10,Identifier(i));
         active[i]=Identifier(i);
@@ -44,6 +57,7 @@ void Initialize() {
         At<U>(body,0x54)=i==3 || i==4 ? 1u : 0x2008Au;
         At<U>(body,0x80)=i==3 || i==4 ? 0u : i;
         body[0x88]=1;
+        At<U>(body,0x8C)=FilterInfo(i==kLast ? 6u : i<=2 ? 7u : 15u,0,0,0);
         At<float>(body,0x3C)=.01f;
         At<float>(body,0xAC)=1.f;
         At<Byte*>(body,0x78)=capsule;
@@ -134,16 +148,20 @@ void __fastcall Hit(Hits* out,U id,float distance) {
     if(out->size<kLast)out->id[out->size++]=id;
 }
 struct Filter {const void* table;unsigned selected;};
-bool __fastcall AllowTree(Filter* f,int kind,Byte index,void*) {
-    CHECK(kind==6 && index<kRows);
-    return index/kPerCell==f->selected;
+bool __fastcall AllowTree(Filter* f,int kind,Byte index,void* data) {
+    CHECK((kind==1 || kind==6) && index<kRows);
+    using Accept=bool(__fastcall*)(void*,int,Byte,void*);
+    return index/kPerCell==f->selected &&
+           reinterpret_cast<Accept>(image+0xD93770)(groupTable,kind,static_cast<Byte>(index%kPerCell),data);
 }
-bool __fastcall AllowBody(Filter* f,int kind,const void*,Byte* body) {
-    CHECK(kind==6);
+bool __fastcall AllowBody(Filter* f,int kind,const void* query,Byte* body) {
+    CHECK(kind==6 || kind==1);
     const auto slot=At<U>(body,0x50)&0xFFFFFFu;
-    return Known(slot) && body==bodies[slot] && cell[slot]==f->selected;
+    using Accept=bool(__fastcall*)(void*,int,const void*,void*);
+    return Known(slot) && body==bodies[slot] && cell[slot]==f->selected &&
+           reinterpret_cast<Accept>(image+0xD93700)(groupTable,kind,query,body);
 }
-Hits Query(int region,float x,float radius) {
+Hits Query(int region,float x,float radius,U info=AreaLayer()) {
     const void* receiver[]={nullptr,nullptr,nullptr,reinterpret_cast<void*>(&Hit)};
     const void* gate[]={nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
                        reinterpret_cast<void*>(&AllowBody),reinterpret_cast<void*>(&AllowTree)};
@@ -151,6 +169,7 @@ Hits Query(int region,float x,float radius) {
     Hits result{receiver};
     alignas(16) Byte q[0x80]{};
     At<void*>(q,8)=region<0 ? nullptr : &filter;
+    At<U>(q,0x14)=info;
     q[0x22]=0xFF;
     const float at[]={x,32.25f,0.f};
     for(unsigned a=0;a<3;++a){At<float>(q,0x30+4*a)=at[a]-radius;At<float>(q,0x40+4*a)=at[a]+radius;}
@@ -216,8 +235,12 @@ Contacts Collide() {
         At<void*>(out,0x10)=prior;At<void*>(out,0x18)=bodies;
         using Pair=void(__fastcall*)(void*,void*,void*,unsigned,unsigned);
         reinterpret_cast<Pair>(image+0x14CA680)(rows[left]+8,rows[right]+8,out,1,1);
-        const auto count=At<U>(out,0xF10);
-        if(count>16){CHECK(false);return pairs;}
+        const auto raw=At<U>(out,0xF10);
+        if(raw>16){CHECK(false);return pairs;}
+        // Stock 0x1605676 filters the native buffered candidates here.
+        using Refine=U(__fastcall*)(void*,void*,void*,U);
+        const auto count=reinterpret_cast<Refine>(image+0xD93250)(groupTable,pool.world,out+0x30,raw);
+        if(count>raw){CHECK(false);return pairs;}
         pairs.total+=count;
         for(unsigned j=0;j<count;++j) {
             const auto a=At<U>(out,0x30+8*j),b=At<U>(out,0x34+8*j);
@@ -278,6 +301,113 @@ bool Transfer(U id,unsigned destination,double anchor) {
     return true;
 }
 
+
+// Original broadphase + capsule ray. Caller chooses the participating
+// tree group and sees native first-hit position, normal and full body ID.
+struct RayResult {
+    U id=0;
+    float fraction=2.f,at=0.f,normal=0.f;
+    unsigned calls=0;
+};
+struct RayCollector {
+    const void* slots;
+    std::uint64_t flags=0;
+    float limit[4]={1.f,1.f,1.f,1.f};
+    unsigned done=0;
+    RayResult result{};
+};
+static_assert(offsetof(RayCollector,limit)==0x10 && offsetof(RayCollector,done)==0x20);
+void __fastcall RayHit(RayCollector* collector,Byte* hit) {
+    auto& r=collector->result;
+    ++r.calls;
+    const auto f=At<float>(hit,0x20);
+    CHECK(f>=0.f && f<=1.f);
+    if(f>=r.fraction)return;
+    r.fraction=f;r.id=At<U>(hit,0x48);r.at=At<float>(hit,0);r.normal=At<float>(hit,0x10);
+    for(auto& value:collector->limit)value=f;
+}
+RayResult Cast(unsigned region,float from,float to,float z,U info=AreaLayer()) {
+    const void* receiver[]={nullptr,nullptr,nullptr,nullptr,reinterpret_cast<void*>(&RayHit)};
+    const void* gate[]={nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
+                       reinterpret_cast<void*>(&AllowBody),reinterpret_cast<void*>(&AllowTree)};
+    Filter filter{gate,region};
+    RayCollector out{receiver};
+    alignas(16) Byte q[0x80]{},scratch[0x100]{};
+    At<void*>(q,8)=&filter;
+    At<std::uint16_t>(q,0x10)=0xffff;
+    At<U>(q,0x14)=info;
+    q[0x20]=1;q[0x22]=0xfb;
+    At<float>(q,0x30)=from;At<float>(q,0x34)=32.25f;At<float>(q,0x38)=z;
+    At<float>(q,0x40)=to-from;At<float>(q,0x4C)=1.f;
+    At<float>(q,0x50)=1.f/(to-from);
+    At<float>(q,0x54)=1.e28f;At<float>(q,0x58)=1.e28f;
+    using Ray=void(__fastcall*)(void*,void*,void*,void*);
+    reinterpret_cast<Ray>(image+0x16020B0)(phase,q,&out,scratch);
+    return out.result;
+}
+
+// Clip a global segment to the occupied interval of each cell before
+// projecting into floats. All hits below are native capsule contacts;
+// only distance ordering and the coordinate conversion are ours.
+struct Strike {U id=0;double x=0.,metres=0.;float normal=0.f;};
+Strike WorldRay(double from,double to,float z=0.f) {
+    Strike first;
+    const bool positive=from<to;
+    for(unsigned group=0;group<kCells;++group) {
+        const double anchor=origins[group];
+        double low=INFINITY,high=-INFINITY;
+        for(unsigned i=1;i<=kLast;++i)if(Known(i) && cell[i]==group) {
+            low=std::fmin(low,anchor+At<float>(bodies[i],0x70)-1.);
+            high=std::fmax(high,anchor+At<float>(bodies[i],0x60)+1.);
+        }
+        const double a=std::fmax(std::fmin(from,to),low),b=std::fmin(std::fmax(from,to),high);
+        if(!(a<b))continue;
+        const float p=static_cast<float>((positive ? a : b)-anchor),q=static_cast<float>((positive ? b : a)-anchor);
+        if(p==q)continue;
+        CHECK(std::abs(p)<65536.f && std::abs(q)<65536.f);
+        const auto contact=Cast(group,p,q,z);
+        if(!contact.id)continue;
+        const unsigned slot=contact.id&0xFFFFFFu;
+        CHECK(Owner(slot) && active[slot]==contact.id && cell[slot]==group);
+        const double world=anchor+contact.at,length=std::abs(world-from);
+        CHECK(world>=a-.003 && world<=b+.003 && length<=std::abs(to-from)+.003);
+        if(!first.id || length<first.metres)first={contact.id,world,length,contact.normal};
+    }
+    return first;
+}
+void StrikeChecks() {
+    for(unsigned group=0;group<2;++group) {
+        const auto a=Cast(group,16.f,-16.f,0.f);
+        const auto b=Cast(group,-16.f,16.f,0.f);
+        const auto c=Cast(group,-16.f,16.f,.24f);
+        CHECK(a.id==Identifier(group+1) && b.id==Identifier(group+3) && !c.id);
+        CHECK(std::abs(a.at-5.345f)<1.e-4f && std::abs(b.at-4.53f)<1.e-4f);
+        CHECK(std::abs(16.f-32.f*a.fraction-a.at)<1.e-4f && std::abs(-16.f+32.f*b.fraction-b.at)<1.e-4f);
+        CHECK(a.normal>.999f && b.normal<-.999f);
+    }
+    // Original map query misses actors but still hits the static
+    // layer. A self-excluding subsystem must also pass through its
+    // own capsule, even when its layer allows an ordinary attack.
+    CHECK(Cast(0,16.f,-16.f,0.f,MapLayer()).id==Identifier(3));
+    CHECK(Query(0,5.f,1.f,MapLayer()).size==1 && Query(0,5.f,1.f,MapLayer()).Has(3));
+    auto& first=At<U>(bodies[1],0x8C);
+    auto& fixed=At<U>(bodies[3],0x8C);
+    const U oldFirst=first,oldFixed=fixed;
+    first=FilterInfo(7,123,1,1);
+    const U self=FilterInfo(13,123,1,1);
+    CHECK(Cast(0,16.f,-16.f,0.f,self).id==Identifier(3));
+    CHECK(Cast(1,16.f,-16.f,0.f,self).id==Identifier(2));
+    CHECK(!Query(0,5.f,1.f,self).Has(1) && Query(1,5.f,1.f,self).Has(2));
+    fixed=FilterInfo(15,123,1,1);
+    CHECK(!Cast(0,16.f,-16.f,0.f,self).id && Collide().total==1);
+    first=oldFirst;fixed=oldFixed;
+    const auto advance=WorldRay(64.,kDistance+16.);
+    CHECK(advance.id==Identifier(4) && std::abs(advance.x-kDistance-4.53)<.001);
+    CHECK(!WorldRay(64.,kDistance+16.,.24f).id);
+    const auto reverse=WorldRay(kDistance-64.,-16.);
+    CHECK(reverse.id==Identifier(kLast) && std::abs(reverse.x-kBase-32.-.22)<.001);
+    CHECK(!WorldRay(kDistance-64.,-16.,.24f).id);
+}
 void Track() {
     // The actors at both ends have deliberately identical local poses.
     // Assigning the right cell must matter for queries and pair tests.
@@ -288,6 +418,7 @@ void Track() {
         Update(i);
     }
     Publish();
+    StrikeChecks();
     auto first=Query(0,5.f,1.f),second=Query(1,5.f,1.f);
     CHECK(Query(-1,5.f,1.f).size==4); // deliberately unfiltered control
     CHECK(first.size==2 && first.Has(1) && first.Has(3));
@@ -323,9 +454,13 @@ void Track() {
             const unsigned next=start<=kHandoff ? 0u : start>=kDistance-kHandoff ? 1u : 2u;
             const double anchor=next<2 ? origins[next] : std::round(start/8192.)*8192.;
             if(next!=cell[kLast] || anchor!=origins[next]) {
+                const auto priorHit=WorldRay(start-2.,start+2.);
+                CHECK(priorHit.id==id);
                 CHECK(Transfer(id,next,anchor));
                 if(failed)return;
                 Publish();
+                const auto nextHit=WorldRay(start-2.,start+2.);
+                CHECK(nextHit.id==id && std::abs(priorHit.x-nextHit.x)<.003 && nextHit.normal<-.999f);
                 const float local=float(start-anchor);
                 for(unsigned c=0;c<kCells;++c)CHECK(Query(int(c),local,1.f).Has(kLast)==(c==next));
             }
@@ -338,6 +473,18 @@ void Track() {
             arrivals[0]+=candidate.travel[0];arrivals[1]+=candidate.travel[1];
             CHECK(Owner(kLast) && Absolute(kLast)==start+16.*sign);
             CHECK(std::abs(At<float>(bodies[kLast],0x30))<=kHandoff+32.);
+            if(std::abs(Absolute(kLast)-kDistance*.5)<8.) {
+                // A nearer moving body in a third island must block
+                // both shots. The destination is visited before the
+                // transit island on purpose, so order matters here.
+                const auto a=WorldRay(64.,kDistance+16.);
+                const auto b=WorldRay(kDistance-64.,-16.);
+                CHECK(a.id==id && b.id==id);
+                CHECK(std::abs(a.x-Absolute(kLast)+.22)<.003 && std::abs(b.x-Absolute(kLast)-.22)<.003);
+                CHECK(a.normal<-.999f && b.normal>.999f);
+                CHECK(!WorldRay(64.,kDistance+16.,.24f).id);
+                std::printf("native rays: %.3f / %.3f m, first contact %08X\n",a.x,b.x,id);
+            }
             CommitBounds();
             ++steps;
             if(failed)return;

@@ -7,6 +7,7 @@
 #include <Windows.h>
 #include "streamworld_shift_reserve.h"
 #include "object_update_pose_gate.h"
+#include "edf41_hitlayer.h"
 #include <array>
 #include <cstdio>
 #include <cmath>
@@ -31,6 +32,16 @@ namespace lookup {
 using Word=std::uint32_t;
 struct Region {unsigned start,end;std::uint64_t hash;};
 constexpr Region kSites[]={
+    {0xD93250,0xD9331C,0xD9BA6E1D865B5A7Full},
+    {0xD93700,0xD9376E,0x9EFB92B61E5112F7ull},
+    {0xD93770,0xD93773,0xA3703B1A918CFBEBull},
+    {0xD929F0,0xD92A04,0xA0A6A876B9734B56ull},
+    {0x106070,0x106080,0xD71D69E75E5A46DBull},
+    {0x106100,0x106110,0x6D2EA6892F709613ull},
+    {0x16020B0,0x1602C88,0xC6D552FB2361FD4Full},
+    {0xD98CD0,0xD99B50,0xFDB4FB30E4CE42F0ull},
+    {0x990D70,0x990D9B,0xA2FA9287A17AF9E7ull},
+    {0x9911F0,0x99121F,0x49FAD69F0C69D82Eull},
     {0x1062A0,0x106368,0xC90EA20D22599245ull},
     {0x106370,0x1063EA,0x7657B11F234CA3EBull},
     {0x1606300,0x1606550,0xEB2A6DBFB84BD7E7ull},
@@ -58,9 +69,13 @@ bool Compatible() {
     auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
     auto* pe=reinterpret_cast<IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
     if(pe->FileHeader.TimeDateStamp!=0x678CCB46 || pe->OptionalHeader.SizeOfImage<0x20F1938 ||
+       At<Byte*>(image,0x18BBFC0+0x18)!=image+0xD93250 ||
+       At<Byte*>(image,0x18BBFC0+0x30)!=image+0xD93700 ||
+       At<Byte*>(image,0x18BBFC0+0x38)!=image+0xD93770 ||
        At<Byte*>(image,0x18BC9C0+13*8)!=image+0xDAC200 ||
        At<Byte*>(image,0x18BC9C0+29*8)!=image+0xDAB360 ||
        At<Byte*>(image,0x1C21450+0x70)!=image+0x1606300 ||
+       At<Byte*>(image,0x1C21450+0xB0)!=image+0x16020B0 ||
        At<Byte*>(image,0x1C21818+8)!=image+0x1600DB0)return false;
     for(const auto& block:kSites) {
         std::uint64_t h=0xCBF29CE484222325ull;
