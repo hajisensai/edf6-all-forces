@@ -45,6 +45,7 @@ public:
     // true means exactly one operation reached the host: a stock proof
     // or a previously approved native result. false leaves it untouched.
     bool Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

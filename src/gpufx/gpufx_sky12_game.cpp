@@ -61,18 +61,11 @@ void Update(Byte* cb,Byte* native,const void* bytes) {
 struct Batch {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0,frames=0,native=0,proof=0,approved=0,fallback=0,reused=0;
-    bool busy=false;
-    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return !busy && renderer.TryRetire(dc);}
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return renderer.TryRetire(dc);}
     bool Handle(Active& p,ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
-        if(busy)return false;
-        struct Guard {bool& flag;~Guard(){flag=false;}} guard{busy};
-        busy=true;
         ++calls;
         auto& c=p.command;
-        if(epoch!=(c.session>>1)) {
-            if(!renderer.TryRetire(dc)){++skipped;return false;}
-            epoch=c.session>>1;
-        }
+        epoch=c.session>>1;
         if(!c.Current()){++skipped;return false;}
         c.program=image+shader.rva;c.x=x;c.y=y;c.z=z;
         c.cs=Field<ID3D11ComputeShader>(Field<Byte>(p.material,8),0);
@@ -107,19 +100,15 @@ struct Batch {
         return consumed;
     }
 };
-using Owner=retire12::ThreadOwner<Batch>;
-thread_local Owner batch;
+thread_local retire12::SessionOwner<Batch> batch;
 void Collect(ID3D11DeviceContext* dc) noexcept {
-    if(pending)return;
-    Owner::Collect(dc);
-    const auto now=session.load(std::memory_order_acquire);
-    if(batch && (!(now&1) || batch->epoch!=(now>>1)))batch.Retire(dc);
+    if(!pending)batch.Collect(dc,session.load(std::memory_order_acquire));
 }
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
     if(auto* p=pending)if(!p->dispatched) {
         p->dispatched=true;
-        if(auto* run=p->command.Current()?batch.Acquire(dc):batch.Get())
-            if(run->Handle(*p,dc,x,y,z))return;
+        if(batch.Use(dc,session.load(std::memory_order_acquire),
+                     [&](Batch& run){return run.Handle(*p,dc,x,y,z);}))return;
     }
     dc->Dispatch(x,y,z);
     coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);

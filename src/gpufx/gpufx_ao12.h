@@ -97,6 +97,7 @@ public:
     // True means the output has already been published by the stock
     // proof or by a qualified DX12 batch. False never mutates the host.
     bool Run(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

@@ -2,6 +2,7 @@
 // resource ownership and cache clearing. Only the selected Dispatch calls
 // run here; other callers of the shared history helper remain untouched.
 #include "gpufx_layer12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -60,14 +61,11 @@ struct State {
     UINT64 epoch=0;
     UINT64 calls[2]{},skipped[2]{};
     Counter totals[2]{};
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return renderer.TryRetire(dc);}
     bool Handle(ID3D11DeviceContext* dc,Active& active,UINT x,UINT y,UINT z) noexcept {
         const auto i=unsigned(active.role);
         ++calls[i];
-        const auto now=session.load(std::memory_order_acquire)>>1;
-        if(now!=epoch) {
-            renderer.Reset();
-            epoch=now;
-        }
+        epoch=active.sessionId>>1;
         if(!Allowed(active.sessionId)){++skipped[i];return false;}
         const char* label=i?"history":"alpha";
         Command c{};
@@ -105,13 +103,17 @@ struct State {
         return consumed;
     }
 };
-thread_local State state;
+thread_local retire12::SessionOwner<State> state;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(!pending)state.Collect(dc,session.load(std::memory_order_acquire));
+}
 template<Role R>
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
     auto* p=pending;
     if(p && !p->used && p->role==R && installed.load(std::memory_order_acquire)) {
         p->used=true;
-        if(state.Handle(dc,*p,x,y,z))return;
+        if(Allowed(p->sessionId) && state.Use(dc,p->sessionId,
+            [&](State& run){return run.Handle(dc,*p,x,y,z);}))return;
     }
     dc->Dispatch(x,y,z);
     coverage::Count(sites[unsigned(R)].dispatch,coverage::Op::Dispatch,coverage::Path::Game11);
@@ -140,7 +142,7 @@ bool Verified() noexcept {
 bool InstallNativeLayer12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=Verified();
-    const bool alpha=verified && Install<Role::alpha>();
+    const bool alpha=verified && retire12::Listen(&Collect) && Install<Role::alpha>();
     const bool history=alpha && Install<Role::history>();
     installed.store(alpha && history,std::memory_order_release);
     Log("LAYER12 installed=%d verified=%d alpha=%d history=%d offlineOnly=1",alpha && history,verified,alpha,history);

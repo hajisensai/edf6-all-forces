@@ -80,6 +80,7 @@ public:
     bool Run(ID3D11DeviceContext* dc,const Command& c,Stats& s,bool publish=false) noexcept;
     const Surfaces& Published() const noexcept {return surfaces_;}
     void Revoke() noexcept {surfaces_.Clear();}
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

@@ -2,6 +2,7 @@
 // four constant buffers and establishes its normal render-cache state.
 // Only its six Dispatch sites can be recorded, never arbitrary CS calls.
 #include "gpufx_ao12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -168,10 +169,10 @@ struct Execution {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0;
     Totals paths[2]{};
-    void Run(Arguments& args) {
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return renderer.TryRetire(dc);}
+    void Run(Arguments& args,UINT64 id) {
         ++calls;
-        const auto id=permission.load(std::memory_order_acquire);
-        if(epoch!=(id>>1)){epoch=id>>1;renderer.Reset();}
+        epoch=id>>1;
         if(!Allowed(id)){++skipped;Arguments::Stock(&args);return;}
         Capture capture;
         if(!capture.Seed(args,id))capture.failure="resources";
@@ -231,11 +232,16 @@ struct Execution {
                 s.w,s.h,s.sw,s.sh,s.copies11,s.copies12,status,s.hr,calls,skipped,paths[0].frames,paths[1].frames);
     }
 };
-thread_local Execution execution;
+thread_local retire12::SessionOwner<Execution> execution;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(!pending && !replay)execution.Collect(dc,permission.load(std::memory_order_acquire));
+}
 void AO(Byte* scene,Byte* settings,Byte* ao,Byte* native,Byte* depth,Byte* camera,UINT nearZ,UINT farZ) {
     Arguments args{scene,settings,ao,native,depth,camera,nearZ,farZ};
-    if(!installed.load(std::memory_order_acquire))Arguments::Stock(&args);
-    else execution.Run(args);
+    const auto id=permission.load(std::memory_order_acquire);
+    if(!installed.load(std::memory_order_acquire) || !Allowed(id) ||
+       !execution.Use(Field<ID3D11DeviceContext>(native,8),id,
+                      [&](Execution& run){run.Run(args,id);return true;}))Arguments::Stock(&args);
 }
 bool Match() noexcept {
     if(!image)return false;
@@ -260,7 +266,7 @@ template<Kernel K> bool Redirect() noexcept {
 bool InstallNativeAO12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=Match();
-    const bool constants=verified &&
+    const bool constants=verified && retire12::Listen(&Collect) &&
         Hook(uploads[0],upload,reinterpret_cast<void*>(&UploadConstants<Constants::clip>)) &&
         Hook(uploads[1],upload,reinterpret_cast<void*>(&UploadConstants<Constants::camera>)) &&
         Hook(uploads[2],upload,reinterpret_cast<void*>(&UploadConstants<Constants::settings>)) &&

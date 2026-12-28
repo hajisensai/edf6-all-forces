@@ -93,6 +93,35 @@ bool Contracts() {
         REQUIRE(!local.Retire(other) && local.Retire(dc) && !local.Get() && local.Retire(dc));
     }
     REQUIRE(Pending::constructed==258 && Pending::released==258);
+    auto* previous=local.Acquire(dc);REQUIRE(previous);
+    previous->owner=dc;Pending::idle=false;local.Defer();
+    REQUIRE(!local && !Owner::Collect(dc));
+    auto* replacement=local.Acquire(other);REQUIRE(replacement && replacement!=previous);
+    replacement->owner=other;Pending::idle=true;
+    REQUIRE(!Owner::Collect(other) && Owner::Collect(dc)==1 && local.Get()==replacement);
+    REQUIRE(local.Retire(other) && Pending::constructed==260 && Pending::released==260);
+
+    SessionOwner<Pending> session;
+    const auto bind=[&](Pending& object) {object.owner=dc;return true;};
+    REQUIRE(!session.Use(dc,0,bind) && !session.Get());
+    REQUIRE(session.Use(dc,1,[&](Pending& object) {
+        if(session.Get() || session.Use(dc,1,bind))return false;
+        session.Collect(dc,2);
+        return bind(object);
+    }));
+    auto* prior=session.Get();REQUIRE(prior);
+    REQUIRE(session.Use(dc,1,bind) && session.Get()==prior);
+    Pending::idle=false;
+    session.Collect(dc,2);
+    REQUIRE(!session.Get() && session.Use(dc,3,bind) && session.Get()!=prior);
+    // No slot can be reclaimed from incomplete GPU work.
+    REQUIRE(!session.Use(dc,5,bind) && !session.Get());
+    Pending::idle=true;
+    session.Collect(other,5);REQUIRE(Pending::released==260);
+    session.Collect(dc,5);REQUIRE(Pending::released==262);
+    REQUIRE(session.Use(dc,5,bind));
+    session.Collect(dc,6);
+    REQUIRE(!session.Get() && Pending::constructed==263 && Pending::released==263);
     return true;
 }
 }

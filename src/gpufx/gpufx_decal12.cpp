@@ -1,6 +1,7 @@
 // Compute the decal surface data only. DecalManager still selects the
 // projection, scene depth and G-buffer views, then submits its materials.
 #include "gpufx_decal12.h"
+#include "gpufx_retire12.h"
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <array>
@@ -193,6 +194,7 @@ struct Slot {
 };
 }
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     Key key;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
@@ -367,6 +369,7 @@ struct Renderer::Impl {
         return true;
     }
     bool Submit(UINT index,const Command& c,const Bound& b,Proof* proof,Stats& s) noexcept {
+        retirement.touched=true;
         Scope restore(dc.Get(),isolated.Get());
         auto& p=slots[index];std::memcpy(upload+stride*index,c.data,constantBytes);
         for(UINT i=0;i<3;++i) {
@@ -376,15 +379,18 @@ struct Renderer::Impl {
         const auto next=serial+1;
         DECAL_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
         DECAL_HR(queue->Wait(ready.Get(),next),"producer wait");
-        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);s.executed=true;
+        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.executed=true;
         s.copies12=partial?6:3;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1))) {
                 ready->SetEventOnCompletion(next+1,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<next+1;
+            }
             return Fail(s,"consumer signal",signal);
         }
         p.complete=serial=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -425,6 +431,13 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {Revoke();state_.reset();attempts_=0;}
 bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s,bool publish) noexcept {
     Revoke();
@@ -433,7 +446,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s,bool p
     Bound b;
     if(!b.Capture(context,c,s))return false;
     if(state_ && (state_->owner.Get()!=context || !(state_->key==b.key))) {
-        if(state_->serial && state_->done->GetCompletedValue()<state_->serial)
+        if(state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial))
             return Fail(s,"view pending",DXGI_ERROR_WAS_STILL_DRAWING);
         if(state_->owner.Get()!=context)attempts_=0;
         state_.reset();

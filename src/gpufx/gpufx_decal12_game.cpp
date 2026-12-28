@@ -2,6 +2,7 @@
 // convention. Replace only the compute invocation when its own program
 // and each live binding match the independently certified image.
 #include "gpufx_decal12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -56,11 +57,12 @@ void Update(Byte* cb,Byte* native,const void* source) {
 struct Batch {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0,frames=0,native=0,proof=0,approved=0,fallback=0,reused=0;
-    bool Submit(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
+    bool leased=false;
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return !leased && renderer.TryRetire(dc);}
+    bool Submit(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z,UINT64 now) noexcept {
         auto current=pending;pending={};++calls;
-        const auto now=session.load(std::memory_order_acquire);
-        if(epoch!=(now>>1)){renderer.Reset();epoch=now>>1;}
-        if(!(now&1)){++skipped;return false;}
+        epoch=now>>1;
+        if(!Allowed(now)){++skipped;return false;}
         ++frames;
         auto& c=current.c;
         std::size_t bytes=0;
@@ -101,10 +103,19 @@ struct Batch {
         return taken;
     }
 };
-thread_local Batch batch;
+thread_local retire12::SessionOwner<Batch> batch;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    const auto now=session.load(std::memory_order_acquire);
+    if(pending.c.session!=now)pending={};
+    if(auto* run=batch.Get();run && run->leased)return; // sorted marks list still holds its CPU reference
+    batch.Collect(dc,now);
+}
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
-    if(exportMarks.load(std::memory_order_acquire))batch.renderer.Revoke();
-    if(installed.load(std::memory_order_acquire) && batch.Submit(dc,x,y,z))return;
+    if(exportMarks.load(std::memory_order_acquire))ReleaseSurfaces();
+    const auto now=session.load(std::memory_order_acquire);
+    if(installed.load(std::memory_order_acquire) &&
+       batch.Use(dc,now,[&](Batch& run){return run.Submit(dc,x,y,z,now);}))return;
+    pending={};
     dc->Dispatch(x,y,z);coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
 }
 bool Verify() noexcept {
@@ -115,8 +126,16 @@ bool Verify() noexcept {
 }
 }
 void decal12::EnableMarks() noexcept {exportMarks.store(true,std::memory_order_release);}
-const decal12::Surfaces& decal12::ActiveSurfaces() noexcept {return batch.renderer.Published();}
-void decal12::ReleaseSurfaces() noexcept {batch.renderer.Revoke();}
+const decal12::Surfaces& decal12::ActiveSurfaces() noexcept {
+    static const Surfaces empty;
+    auto* run=batch.Get();
+    if(!run)return empty;
+    run->leased=true;
+    return run->renderer.Published();
+}
+void decal12::ReleaseSurfaces() noexcept {
+    if(auto* run=batch.Get()){run->leased=false;run->renderer.Revoke();}
+}
 bool InstallNativeDecal12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=Verify();
@@ -125,7 +144,7 @@ bool InstallNativeDecal12(bool enabled) noexcept {
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto fn=reinterpret_cast<std::uintptr_t>(&Dispatch);
     std::memcpy(thunk+2,&fn,sizeof(fn));
-    const bool ok=verified && RedirectCall(image+update,image+upload,reinterpret_cast<void*>(&Update),captured) &&
+    const bool ok=verified && retire12::Listen(&Collect) && RedirectCall(image+update,image+upload,reinterpret_cast<void*>(&Update),captured) &&
         captured && edf::RedirectToCode(image+site,original,sizeof(original),thunk,sizeof(thunk));
     if(ok)coverage::Owner(site);
     installed.store(ok,std::memory_order_release);

@@ -1,4 +1,5 @@
 #include "gpufx_ao12.h"
+#include "gpufx_retire12.h"
 #include "gpufx_ao12_axis.h"
 #include "../render_coverage.h"
 #include <d3dcompiler.h>
@@ -229,6 +230,7 @@ struct Slot {
 };
 }
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -512,6 +514,7 @@ struct Renderer::Impl {
         return true;
     }
     bool Submit(UINT slot,const Frame& f,Proof* proof,Stats& s) noexcept {
+        retirement.touched=true;
         auto& p=packets[slot];
         for(UINT i=0;i<4;++i)std::memcpy(mapped+(slot*4+i)*stride,f.data[i],sizes[i]);
         Isolate scope(dc.Get(),isolated.Get());
@@ -528,15 +531,18 @@ struct Renderer::Impl {
         AO_HR(dc->Signal(ready11.Get(),next),"producer signal");
         dc->Flush();
         AO_HR(queue->Wait(ready.Get(),next),"producer wait");
-        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);
+        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;
         s.issued=true;
         const auto signalled=queue->Signal(done.Get(),next);
         if(FAILED(signalled)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1))) {
                 ready->SetEventOnCompletion(next+1,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<next+1;
+            }
             return Fail(s,"consumer signal",signalled);
         }
         p.complete=serial=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -714,6 +720,13 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept {
     s=Stats{};
@@ -722,7 +735,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcep
     if(!key.Capture(context,f,s))return false;
     if(!state_ || state_->owner.Get()!=context || state_->w!=s.w || state_->h!=s.h ||
        state_->sw!=s.sw || state_->sh!=s.sh) {
-        if(state_ && state_->serial && state_->done->GetCompletedValue()<state_->serial)
+        if(state_ && (state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial)))
             return Fail(s,"resize pending",DXGI_ERROR_WAS_STILL_DRAWING);
         std::unique_ptr<Impl> next(new(std::nothrow) Impl);
         if(!next)return Fail(s,"allocation",E_OUTOFMEMORY);

@@ -84,6 +84,12 @@ class ThreadOwner {
     Slot* local_=nullptr;
     bool busy_=false;
 
+    void Transfer() noexcept {
+        if(!local_)return;
+        auto* const old=local_;
+        local_=nullptr;
+        old->status.store(detail::Pending,std::memory_order_release);
+    }
     static void Destroy(Slot& slot) noexcept {
         T* const dead=slot.value;
         slot.value=nullptr;
@@ -94,9 +100,10 @@ public:
     constexpr ThreadOwner() noexcept=default;
     ThreadOwner(const ThreadOwner&)=delete;
     ThreadOwner& operator=(const ThreadOwner&)=delete;
-    ~ThreadOwner() noexcept {
-        if(local_)local_->status.store(detail::Pending,std::memory_order_release);
-    }
+    ~ThreadOwner() noexcept {Transfer();}
+    // A retiring queue must never accept new submissions, even when the
+    // callback needs to start a different view before the tail is ready.
+    void Defer() noexcept {if(!busy_)Transfer();}
     T* Get() const noexcept {return local_ && !busy_ ? local_->value : nullptr;}
     T* operator->() const noexcept {return Get();}
     explicit operator bool() const noexcept {return Get()!=nullptr;}
@@ -144,6 +151,43 @@ public:
         }
         busy_=false;
         return !local_;
+    }
+};
+// Sessions use the existing (generation << 1 | enabled) token. Once a
+// return fence is armed, no more work may be submitted through that
+// owner's queue. New work can acquire another slot while the old one drains.
+template<class T,std::size_t Capacity=2>
+class SessionOwner {
+    using Owner=ThreadOwner<T,Capacity>;
+    Owner owner_;
+    std::uint64_t token_=0;
+    bool busy_=false;
+    struct Scope {
+        bool& busy;
+        explicit Scope(bool& flag) noexcept : busy(flag) {busy=true;}
+        ~Scope(){busy=false;}
+    };
+    void Switch(ID3D11DeviceContext* context,std::uint64_t token) noexcept {
+        if(!context || token==token_)return;
+        if(!owner_.Retire(context))owner_.Defer();
+        token_=token;
+    }
+public:
+    T* Get() const noexcept {return busy_?nullptr:owner_.Get();}
+    void Collect(ID3D11DeviceContext* context,std::uint64_t token) noexcept {
+        if(busy_ || !context)return;
+        Scope scope(busy_);
+        Owner::Collect(context);
+        Switch(context,token);
+    }
+    template<class F>
+    bool Use(ID3D11DeviceContext* context,std::uint64_t token,F&& invoke) {
+        if(busy_ || !context)return false;
+        Scope scope(busy_);
+        Switch(context,token);
+        if(!(token&1))return false;
+        auto* p=owner_.Acquire(context);
+        return p && invoke(*p);
     }
 };
 } // namespace crew::retire12

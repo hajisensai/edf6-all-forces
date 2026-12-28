@@ -1,4 +1,5 @@
 #include "gpufx_layer12.h"
+#include "gpufx_retire12.h"
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <array>
@@ -152,6 +153,7 @@ struct Packet {
 }
 
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -307,6 +309,7 @@ struct Renderer::Impl {
         return true;
     }
     bool Submit(Packet& p,const Bound& b,Proof* proof,Stats& s) noexcept {
+        retirement.touched=true;
         Scope scope(dc.Get(),isolated.Get());
         if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
         if(!s.sourceDirect){dc->CopyResource(fallback.host.Get(),b.source.Get());++s.copies11;}
@@ -316,14 +319,17 @@ struct Renderer::Impl {
         dc->Flush();
         LAYER_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();
-        queue->ExecuteCommandLists(1,&list);s.issued=true;
+        queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.issued=true;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1))) {
                 ready->SetEventOnCompletion(next+1,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<next+1;
+            }
             return Fail(s,"consumer signal",signal);
         }
         p.complete=serial=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -410,6 +416,13 @@ struct Renderer::Impl {
 
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* dc,const Command& c,Stats& s) noexcept {
     s=Stats{};
@@ -418,7 +431,7 @@ bool Renderer::Run(ID3D11DeviceContext* dc,const Command& c,Stats& s) noexcept {
     if(!b.Capture(dc,c,s))return false;
     const bool resize=state_ && (state_->owner.Get()!=dc || state_->w!=s.w || state_->h!=s.h);
     if(resize) {
-        if(state_->serial && state_->done->GetCompletedValue()<state_->serial)
+        if(state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial))
             return Fail(s,"resize pending",DXGI_ERROR_WAS_STILL_DRAWING);
     }
     if(!state_ || resize) {
