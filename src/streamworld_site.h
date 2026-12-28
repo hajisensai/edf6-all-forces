@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 
+namespace crew::streamworld::surface { class Surface; }
 namespace crew::streamworld::site {
 
 // ---------------------------------------------------------------------------------------------------- bytes
@@ -389,6 +390,7 @@ public:
         if(lon>=180.)lon-=360.;
         if(lon< -180.)lon+=360.;
     }
+    std::uint64_t Serial() const noexcept {return id_;}
     static unsigned Failures() noexcept {return failures_;}
     static void Refuse() noexcept {++failures_;}
     bool Sample(double lat,double lon,std::int64_t& result,bool signedBed=false) const noexcept {
@@ -446,6 +448,7 @@ public:
     std::shared_ptr<const Earth> earth;
     std::shared_ptr<const EarthImage> imagery;
     std::shared_ptr<const DetailAtlas> details;
+    std::shared_ptr<const surface::Surface> local; // optional OSM layer fixed to this offline origin
     std::shared_ptr<const WorldDem> addition; // supplied only by the offline free-coordinate range
     int primary=-1;
     // Home is the original local grid only. On the next lap of the
@@ -467,20 +470,25 @@ public:
     }
     double BlockLift(const BlockKey& key) const noexcept override {
         if(!earth || (!earthOnly && std::abs(BlockCentreX(key))<=kCoarseReach && std::abs(BlockCentreZ(key))<=kCoarseReach))return lift;
-        const double h=At(BlockCentreX(key),BlockCentreZ(key));
-        // Keep the original datum until the block approaches the top of
-        // its 4 km storage range. Integer steps preserve the sample phase.
-        if(Incremental() && h<1000.) {
-            // Depressions can straddle an outer feather even if the
-            // centre itself is above sea level. Reserve the documented
-            // -500 m plus the original 100 m of digging headroom only
-            // where needed. Fixed whole steps keep adjacent seams aligned.
-            const auto x=BlockCentreX(key),z=BlockCentreZ(key);
-            if(h<0.)return HeightShift();
-            for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)
-                if((i || j) && At(x+i*kBlock*.5,z+j*kBlock*.5)<0.)return HeightShift();
-        }
-        return lift+std::round((std::max)(0.,h-2600.)/kHeightScale)*kHeightScale;
+        const auto x=BlockCentreX(key),z=BlockCentreZ(key);
+        if(!Incremental())return lift+std::round((std::max)(0.,At(x,z)-2600.)/kHeightScale)*kHeightScale;
+        // The source and this base height are immutable over the life
+        // of the map. Craters affect the stored samples, not their phase.
+        struct Storage {std::uint64_t source;BlockKey key;double value;};
+        static thread_local Storage cache[32]{};
+        auto& slot=cache[(unsigned(key.x)+7u*unsigned(key.z))&31u];
+        if(slot.source==earth->Serial() && slot.key==key)return slot.value;
+        const auto failed=Earth::Failures();
+        const double h=At(x,z);
+        double lat=0,lon=0;
+        // The centre and edges can all be dry land while an interior
+        // basin drops below -100 m. Cover the entire EDWG vertical range
+        // at every potentially intersecting block, including neighbours
+        // of the date line. Outside it retain the old encoding exactly.
+        const double bottom=h<2600. && Geo(x,z,lat,lon) && addition->IntersectsBlock(lat,lon) ? -500. : 0.;
+        const double result=lift+std::round((std::max)(bottom,h-2600.)/kHeightScale)*kHeightScale;
+        if(failed==Earth::Failures())slot={earth->Serial(),key,result};
+        return result;
     }
     std::uint64_t hash=0;
 
@@ -650,7 +658,8 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t fileSize,std::uint6
 // the file via the reader and aligns the mission spawn with this sample.
 inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uint64_t size,
                                                     double lat,double lon,double& datum,std::shared_ptr<const EarthImage> imagery={},
-                                                    std::shared_ptr<const WorldDem> addition={}) {
+                                                    std::shared_ptr<const WorldDem> addition={},
+                                                    std::shared_ptr<const surface::Surface> local={}) {
     unsigned char header[kPackHeader]{},grid[kCoarseBytes]{};
     if(!read || size<sizeof header || !read(0,sizeof header,header) || std::memcmp(header,"EDWH",4) ||
        detail::GetU32(header+4)!=1 || !(detail::GetU32(header+16)&1))return {};
@@ -668,13 +677,22 @@ inline std::shared_ptr<const SiteTerrain> EarthRange(const Reader& read,std::uin
     t->addition=std::move(addition);
     t->details=DetailAtlas::Open(read,size,header,t->imagery.get());
     if(!t->details)return {};
+    // Reserve the last ordinal only for a free-coordinate, fully covered
+    // DEM origin outside every installed catalogue. Never shadow EDWH.
+    if(local && t->Incremental() && detail::GetU32(header+12)<4096 &&
+       t->details->BackgroundWeight(*t->earth,0.,0.,lat,lon)==65536 &&
+       !t->details->Nearest(*t->earth,0.,0.,0.,0.,-1,8192.,false)) {
+        const auto centre=t->addition->Sample(lat,lon);
+        if(centre.covered && centre.weight==65536 && !t->addition->Bad())t->local=std::move(local);
+    }
     const auto failed=Earth::Failures();
     datum=t->At(0,0);
     if(failed!=Earth::Failures())return {};
     if(t->imagery) {
         EarthImage::DecodeBatch batch;
         std::uint8_t colour[3]{};
-        if(t->imagery->Sample(lat,lon,colour))t->details->Paint(*t->earth,*t->imagery,0,0,lat,lon,colour,true);
+        t->imagery->Sample(lat,lon,colour);
+        t->details->Paint(*t->earth,*t->imagery,0,0,lat,lon,colour,true);
     }
     t->lift=std::round((1900.-datum)/kHeightScale)*double(kHeightScale);
     return t;

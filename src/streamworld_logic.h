@@ -1214,7 +1214,8 @@ struct ProbeRequest {
     int slots=9,digs=3;
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
-    static constexpr double kAxisMetres=516000.;
+    static constexpr double kAxisMetres=516000.,kJourneyMetres=5000000.;
+    bool journey=false;         // unoccupied geographic range, independent of named rear battles
     unsigned angle=0;          // degrees from positive world X towards Z
     bool roundSync=false;      // offline, observe a naturally fired round through a one-block rebase
     bool returnTrip=false;     // after the complete observation, revisit the same living squad
@@ -1322,6 +1323,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             if(!number(&v))return fail("straight: a value is not a number");
             if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;else if(key=="shiftat")r.shiftAt=v;
             else if(key=="terrain" && (v==0. || v==1.))r.terrainOnly=v!=0.;
+            else if(key=="journey" && (v==0. || v==1.))r.journey=v!=0.;
             else if(key=="battle" && (v==0. || v==1.))r.battle=v!=0.;
             else if(key=="hit" && (v==0. || v==1.))r.hit=v!=0.;
             else if(key=="engage" && (v==0. || v==1.))r.engage=v!=0.;
@@ -1332,7 +1334,7 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             else if(key=="roundsync" && (v==0. || v==1.))r.roundSync=v!=0.;
             else if(key=="return" && (v==0. || v==1.))r.returnTrip=v!=0.;
             else if(key=="angle" && v>=0. && v<360. && std::floor(v)==v)r.angle=static_cast<unsigned>(v);
-            else return fail("straight: unknown option (dist speed alt shiftat angle terrain battle hit engage return roundsync reserve pressure projectiles seam)");
+            else return fail("straight: unknown option (dist speed alt shiftat angle terrain journey battle hit engage return roundsync reserve pressure projectiles seam)");
         }
         if(r.seam && !r.projectiles)return fail("straight: seam requires the isolated paired projectile test");
         const int tests=int(r.reserve)+int(r.pressure)+int(r.projectiles);
@@ -1342,17 +1344,21 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
         if(r.engage && (!r.battle || !r.terrainOnly || r.hit || r.dist<180000.))
             return fail("straight: engage needs a 180 km terrain battle crossing with no test hit");
         if(r.roundSync && (!r.returnTrip || r.dist<320000.))return fail("straight: roundsync requires a 320 km or longer passive return trip");
-        if(r.returnTrip && !r.engage)return fail("straight: the return trip requires a passive battle crossing");
-        if(r.angle && (!r.battle || !r.terrainOnly))return fail("straight: route angles require a geographic battle crossing");
+        if(r.journey && (!r.terrainOnly || !r.returnTrip || r.battle || r.hit || r.engage || r.roundSync ||
+                         tests || r.seam || r.dist<=ProbeRequest::kAxisMetres))
+            return fail("straight: journey needs a separate long geographic return trip without a battle");
+        if(r.returnTrip && !r.engage && !r.journey)return fail("straight: return requires a passive battle or an empty-range journey");
+        if(r.angle && ((!r.battle && !r.journey) || !r.terrainOnly))
+            return fail("straight: route angles require a geographic crossing");
         const double radians=double(r.angle)*(3.14159265358979323846/180.);
         r.dirX=r.angle==90 || r.angle==270 ? 0. : std::cos(radians);
         r.dirZ=r.angle==0 || r.angle==180 ? 0. : std::sin(radians);
         const double axial=(std::max)(std::fabs(r.dirX),std::fabs(r.dirZ));
-        const double farthest=r.battle ? (r.terrainOnly ? 728000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
+        const double farthest=r.journey ? ProbeRequest::kJourneyMetres : r.battle ? (r.terrainOnly ? 728000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
         // Preserve the proven per-axis speed and the contact margin.
         // 728 km is a diagonal route, never 728 km along a single axis.
-        if(r.dist*axial>ProbeRequest::kAxisMetres+.0001)return fail("straight: route exceeds 516 km on a horizontal axis");
-        const double fastest=r.engage ? (r.dist>ProbeRequest::kAxisMetres ? 8000./axial : r.dist>=320000. ? 8000. : 4000.) : 800.;
+        if(!r.journey && r.dist*axial>ProbeRequest::kAxisMetres+.0001)return fail("straight: route exceeds 516 km on a horizontal axis");
+        const double fastest=r.journey ? 8000. : r.engage ? (r.dist>ProbeRequest::kAxisMetres ? 8000./axial : r.dist>=320000. ? 8000. : 4000.) : 800.;
         if(!(r.dist>0 && r.dist<=farthest) || !(r.speed>0 && r.speed<=fastest) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
             return fail("straight: invalid distance, speed, altitude or shift threshold");
     } else if(word("racetrack")) {

@@ -1,5 +1,6 @@
 // What covers the streamed ground, offline (src/streamworld_surface.h), driven by tests/test_streamworld_surface.py (which makes the packs)
 // and pylib/worldsurface_preview.py (which draws the very buffers the game would be given):
+//   streamworld_surface_check earthlocal EDWG EDWS LAT LON [WORLDHIRES BX BZ]
 //   streamworld_surface_check worldclass RASTER LAT LON ...
 //   streamworld_surface_check earthsurvey SITE PHOTO COVER LAT LON ...
 //   streamworld_surface_check earthtrack SITE PHOTO COVER [RASTER] LAT LON [WORLDX WORLDZ ORIGINX ORIGINZ ...]
@@ -169,6 +170,38 @@ int Raster(const char* tris,const char* view,int w,int h,const char* out) {
 int main(int argc,char** argv) {
     const std::string cmd=argc>1 ? argv[1] : "";
     const auto n=[&](int k){ return std::atoi(argv[k]); };
+    if(cmd=="earthlocal" && (argc==6 || argc==9)) {
+        File input(argv[2]);
+        const auto dem=site::WorldDem::Open(input.Read(),input.size);
+        const auto lat=double(float(std::atof(argv[4]))),lon=double(float(std::atof(argv[5])));
+        const auto layer=sf::OpenEarthLocal(std::filesystem::path(argv[3]).wstring(),lat,lon,dem.get());
+        if(!layer)return Refused("missing or mismatched local OSM and EDWG");
+        std::printf("roads=%u wet=%u buildings=%d hash=%016llX\n",layer->localRoads,layer->localWet,
+                    layer->localProps ? 1 : 0,static_cast<unsigned long long>(layer->hash));
+        if(argc==6)return 0;
+        File globe(argv[6]);
+        double datum=0.;
+        const auto earth=site::EarthRange(globe.Read(),globe.size,lat,lon,datum,{},dem,layer);
+        if(!earth || !earth->local)return Refused("binding excluded by installed survey");
+        Edits ground;
+        ground.SetBase(std::make_shared<sf::SurfaceTerrain>(earth,layer));
+        const BlockKey key{n(7),n(8)};
+        const auto failures=site::Earth::Failures();
+        BlockBuild build;
+        sf::Dressing out;
+        BuildBlock(ground,key,datum,build);
+        sf::Dress(ground,nullptr,key,datum,build,out);
+        if(out.dropped)return Refused("a local terrain leaf exceeded its index range");
+        std::size_t count[sf::kMeshKinds]{};
+        for(const auto& leaf:out.leaf)for(int i=0;i<sf::kMeshKinds;++i) {
+            for(const auto index:leaf.index[i])if(index<kLeafVerts || index>=kLeafVerts+leaf.verts.size())
+                return Refused("invalid local mesh index");
+            count[i]+=leaf.index[i].size();
+        }
+        std::printf("datum=%.6f water=%zu asphalt=%zu dirt=%zu paint=%zu\n",
+                    datum,count[0],count[1],count[2],count[3]);
+        return failures==site::Earth::Failures() && !dem->Bad() ? 0 : 1;
+    }
     if(cmd=="worldclass" && argc>=5 && (argc&1)) {
         File g(argv[2]);
         const auto raster=sf::WorldCover::Open(g.Read(),g.size);
@@ -324,9 +357,10 @@ int main(int argc,char** argv) {
     }
     if(cmd=="earthblock" && argc>=8 && argc<=11) {
         File g(argv[2]);
-        auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
+        const bool local=!std::strcmp(argv[3],"-");
+        auto image=site::OpenImageFile(local ? nullptr : std::filesystem::path(argv[3]).c_str(),
                                        argc>=9 ? std::filesystem::path(argv[8]).c_str() : nullptr,
-                                       argc>=10 ? std::filesystem::path(argv[9]).c_str() : nullptr);
+                                       argc>=10 ? std::filesystem::path(argv[9]).c_str() : nullptr,local);
         if(!image)return Refused("invalid EDWM imagery index");
         const auto lat=std::atof(argv[4]),lon=std::atof(argv[5]);
         double datum=0;

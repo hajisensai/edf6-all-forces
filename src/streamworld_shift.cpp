@@ -43,6 +43,7 @@
 #include "scene.h"
 #include "scene_object.h"
 #include <Windows.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -595,12 +596,15 @@ bool __fastcall ScriptPoint(const void* list,float* matrix,const void* name) {
     const auto stock=reinterpret_cast<bool(__fastcall*)(const void*,float*,const void*)>(pointStock[Entry]);
     if(!stock(list,matrix,name))return false;
     const auto origin=pointOrigin.load(std::memory_order_acquire);
-    if(origin) {
+    const auto actor=Entry==1 && pointsReady.load(std::memory_order_acquire) ?
+        point::Caller(image,_ReturnAddress()) : point::Actor::none;
+    if(origin || actor!=point::Actor::none) {
         auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
         if(mgr && matrix && mgr+missionpoint::kPoints==list) {
             const float x=matrix[12],z=matrix[14];
             point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
-            if(tracedOrigin.load(std::memory_order_relaxed)!=origin &&
+            if(actor!=point::Actor::none)StreamWorldSeatCreation(matrix,static_cast<unsigned>(actor),origin);
+            if(origin && tracedOrigin.load(std::memory_order_relaxed)!=origin &&
                tracedOrigin.exchange(origin,std::memory_order_relaxed)!=origin)
                 Log("SWPOINT entry=%u world_x=%.3f world_z=%.3f local_x=%.3f local_z=%.3f",Entry,x,z,matrix[12],matrix[14]);
         }
@@ -1141,7 +1145,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         if(!rounds.Collect())return false;
         for(int w=0;w<2;++w)if(holders[w]) {
             bounds[w]=BoundsOf(holders[w]);
-            if(done && destination && destination->battleBlocks>bigworld::kBattleInner)
+            if(done && destination && (done->observeJourney || destination->battleBlocks>bigworld::kBattleInner))
                 ReadShiftSamples(holders[w],by,samples[w]);
             if(from)KeepMission(holders[w],*from,by,bounds[w],anchors[w],next[w],kept[w]);
             else if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);
@@ -1178,7 +1182,8 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
         const Oob o=OobOf(holders[0]);
         done->out=o.out;
-        if(destination && destination->battleBlocks>bigworld::kBattleInner)done->otherOut=OobOf(holders[1]).out;
+        if(destination && (done->observeJourney || destination->battleBlocks>bigworld::kBattleInner))
+            done->otherOut=OobOf(holders[1]).out;
         SayOutside(o);
     }
     return true;
@@ -1541,7 +1546,10 @@ unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*),bool* co
 }
 
 bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limits::Bodies& out) noexcept {
-    if(!streamworld::limits::Tier(now,HavokHalf()))return false;
+    const double half=HavokHalf();
+    if(!streamworld::ValidOrigin(now) ||
+       (now.battleBlocks ? half!=bigworld::BattleHalf(now.battleBlocks) :
+        (half!=bigworld::kStreamHalf && half!=bigworld::kPlaceHalf)))return false;
     FlushObjectUpdates();
     std::vector<std::uintptr_t> roots;
     try {if(!MotionRoots(roots))return false;}
@@ -1552,8 +1560,7 @@ bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limi
         const auto count=BodyCount(world);
         if(count!=At<std::uint32_t>(world,kBodyCount))return false;
         const auto bounds=BoundsOf(world);
-        for(const int j:{0,2})if(bounds.lo[j]!=-streamworld::limits::kHalf ||
-                                 bounds.hi[j]!=streamworld::limits::kHalf)return false;
+        for(const int j:{0,2})if(bounds.lo[j]!=-half || bounds.hi[j]!=half)return false;
         ++out.worlds;
         const auto* base=At<const unsigned char*>(world,kBodies);
         for(std::uint32_t i=0;i<count;++i) {

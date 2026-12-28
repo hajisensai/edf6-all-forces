@@ -43,7 +43,9 @@
 #include "streamworld_net.h"
 #include "streamworld_props.h"
 #include "streamworld_origin.h"
+#include "streamworld_point.h"
 #include "streamworld_origin_limits.h"
+#include "streamworld_journey.h"
 #include "streamworld_outer.h"
 #include "ai_obstacle.h"
 #include "aistep_probe_logic.h"
@@ -291,6 +293,7 @@ std::string placeWhy;                    // kFailed's reason
 unsigned mapLoads=0;                     // the map the reading thread was started for is still the one loaded
 CONDITION_VARIABLE placeRead=CONDITION_VARIABLE_INIT;   // with `lock`: placeData is no longer kReading, or another map is loading
 constexpr DWORD kPlaceSayMs=5000;   // a wait for it says so this often
+std::atomic<unsigned> seatedActors{0};  // Script-owned single-actor poses on the geographic range
 std::atomic<unsigned> spawnsPut{0};   // since the map loaded: what the scripts created, put on the ground by SpawnGround
 double mapOriginY=sw::kRangeOriginY;     // the world height of the scene's y = 0: one for every machine of the room
 unsigned char* poolFmex[sw::kFleetPoolSlots]={};
@@ -332,7 +335,7 @@ sw::OriginEpoch shiftTo;
 double shiftFrom=sw::kShiftFrom;       // the straight flight's probe lowers it
 ULONGLONG noRoomSaidAt=0;
 int lastRounds=0;                      // the last tick's rounds in flight (AddShells)
-struct Field { sw::Extent players;int others=0;bool complete=false;sw::Extent actors,previousPlayers; };
+struct Field { sw::Extent players;int others=0;bool complete=false;sw::Extent actors,previousPlayers;unsigned playerCount=0; };
 bool playerPut=false;                  // this tick's ShiftOrigin put the player somewhere else (sw::Reading::put)
 Field field;                           // the last tick's (AddUnits)
 std::shared_ptr<const sw::GroundState> edits=std::make_shared<sw::GroundState>();
@@ -1515,7 +1518,7 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
         scan.ground.players.insert(lastGround.players.begin(),lastGround.players.end());
     }
     field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete,scan.actors,
-                field.complete ? field.players : sw::Extent{}};
+                field.complete ? field.players : sw::Extent{},scan.players};
     scan.ground.Append(foci,held,standing);
     streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs());
     lastGround=std::move(scan.ground);
@@ -1654,6 +1657,8 @@ struct Probe {
     int stage=0;
     std::uint32_t shiftsFrom=0;   // the origin's number when it began
     std::map<const void*,RearObservation> rear;
+    sw::journey::Roster<WeakRef> journeyRoots;
+    WeakRef traveller;
     WeakRef tankIdentity;
     bool rearHit=false,hitTried=false,noHitSaid=false;
     bool returning=false,rearSeeded=false;
@@ -1834,6 +1839,8 @@ void NewProbe() noexcept { StopTrace();probe=Probe{}; }
 void ProbeStop(const char* why) noexcept {
     reservefloor::Clear();
     roundPair={};
+    probe.journeyRoots.Clear();
+    probe.traveller.Reset();
     if(why)Log("SWRUN stop: %s",why);
     StopTrace();
     DropsGone();
@@ -1875,6 +1882,7 @@ std::uint32_t DigAt(double x,double z,double radius,double depth,bool ridge=fals
     if(sw::fringe::WhollyNative(landscape.get(),x,z,radius))return 0;
     return room.Dig(ridge ? sw::kRidge : std::uint8_t{0},x,z,radius,depth);
 }
+#include "streamworld_journey.inc"
 void Begin(const sw::ProbeRequest& r) noexcept {
     // The tick hands a request over only once the ground has said (live, refused or off), never while it waits.
     if(phase==Phase::kRefused){Log("SWRUN refused: the streamed ground refused: %s",refusedWhy);return;}
@@ -1905,6 +1913,11 @@ void Begin(const sw::ProbeRequest& r) noexcept {
         return;
     }
     if(r.kind==sw::ProbeRequest::kStraight) {
+        if(r.journey && (!OnlineHostOnly() || !globalGround || !placeBase.empty() || landscape || battleBlocks ||
+                         mapName!=L"AF_STREAM_RANGE")) {
+            Log("SWRUN refused: journey needs a fresh Earth range without rear combatants");
+            return;
+        }
         if((r.pressure || r.projectiles) && (!Cfg().debug || !OnlineHostOnly() || !globalGround || !reservefloor::residents.empty())) {
             Log("SWRUN refused: this probe needs a clean offline geographic map");
             return;
@@ -1928,8 +1941,15 @@ void Begin(const sw::ProbeRequest& r) noexcept {
             Log("SWLINE terrain-only crossing, no test vehicle requested");
         }
         shiftFrom=r.shiftAt;
-        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d seam=%d angle=%u dir_x=%.9f dir_z=%.9f return=%d roundsync=%d",
-            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0,r.seam ? 1 : 0,r.angle,r.dirX,r.dirZ,r.returnTrip ? 1 : 0,r.roundSync ? 1 : 0);
+        Log("SWRUN straight start dist=%.0f speed=%.0f alt=%.0f shiftat=%.0f x=%.3f z=%.3f epoch=%u half=%.0f engage=%d hit=%d landing_v=2 reserve=%d pressure=%d projectiles=%d seam=%d angle=%u dir_x=%.9f dir_z=%.9f return=%d roundsync=%d journey=%d",
+            r.dist,r.speed,r.alt,r.shiftAt,probe.fromX,probe.fromZ,originEpoch,static_cast<double>(HavokHalf()),r.engage ? 1 : 0,r.hit ? 1 : 0,r.reserve ? 1 : 0,r.pressure ? 1 : 0,r.projectiles ? 1 : 0,r.seam ? 1 : 0,r.angle,r.dirX,r.dirZ,r.returnTrip ? 1 : 0,r.roundSync ? 1 : 0,r.journey ? 1 : 0);
+        if(r.journey) {
+            probe.traveller=ObjRef::Of(h);
+            if(!objref::ExistsHeld(probe.traveller) || !JourneyPresence(false)) {
+                ProbeStop("journey: original player, empty roster or geographic origin not verified");
+                return;
+            }
+        }
         if(r.projectiles){roundPair={};roundPair.stage=1;}
         if(r.reserve && !reservefloor::Begin())ProbeStop("reserve: native shape or body creation failed");
         return;
@@ -2681,6 +2701,11 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     unsigned char* const h=PlayerHuman();
     if(!h || PlayerVehicle(h) || (At<std::uint32_t>(h,kHumanFlags)&kRiding)){ProbeStop("straight: the player is gone or aboard something");return;}
     const float* const p=reinterpret_cast<const float*>(h+kPosition);
+    if(probe.req.journey && (!objref::ExistsHeld(probe.traveller) || !probe.traveller.Is(h) || h[kDead] ||
+        (field.complete && (field.playerCount!=1 || field.others!=0)))) {
+        ProbeStop("journey: original player lost or another participant entered");
+        return;
+    }
     if(probe.req.projectiles) {
         try {
             if(probe.stage==4){projectiletest::Return(h,foci,pinned);return;}
@@ -2750,9 +2775,10 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     // wave contacts the squad. Observe at normal native step cadence,
     // without changing combatants, targets, timing or damage.
     const ULONGLONG kObserveMs=probe.returning ? 3000 : 50000;
-    const bool observing=probe.stage==3 && probe.req.engage && ms-probe.towAt<kObserveMs;
+    const bool settle=probe.req.engage || probe.req.journey;
+    const bool observing=probe.stage==3 && settle && ms-probe.towAt<kObserveMs;
     if(probe.req.roundSync && !probe.returning)RoundResume(ms);
-    if(probe.stage==3 && probe.req.engage) {
+    if(probe.stage==3 && settle) {
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
         const double gap=p[1]+origin.y-sw::SurfaceY(*edits,origin.y,wx,wz);
         // Handoff the last four metres to EDF. Injecting another downward
@@ -2768,17 +2794,17 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
         } else probe.supportedSince=0;
     }
     if(!observing && probe.stage==3) {
-        if(!probe.req.engage){vel[0]=vel[2]=0.f;vel[1]=static_cast<float>(-kTowSink);}
+        if(!settle){vel[0]=vel[2]=0.f;vel[1]=static_cast<float>(-kTowSink);}
         const double wx=p[0]+origin.x,wz=p[2]+origin.z;
         const auto stable=probe.supportedSince ? ms-probe.supportedSince : 0;
-        const auto waited=ms-probe.towAt-(probe.req.engage ? kObserveMs : 0);
+        const auto waited=ms-probe.towAt-(settle ? kObserveMs : 0);
         bool ground=h[kHumanSupport]!=0;
         const double surface=sw::SurfaceY(*edits,origin.y,wx,wz);
         bool pool=false;
-        const double ray=probe.req.engage ? GroundY(wx,wz,&pool) : NAN;
-        if(probe.req.engage)ground=ground && stable>=80 && pool && std::abs(ray-surface)<=.12 && std::abs(p[1]+origin.y-ray)<=.15;
+        const double ray=settle ? GroundY(wx,wz,&pool) : NAN;
+        if(settle)ground=ground && stable>=80 && pool && std::abs(ray-surface)<=.12 && std::abs(p[1]+origin.y-ray)<=.15;
         if(!(ground && ms-probe.towAt>3000) && waited<kTowLandMs)return;
-        if(probe.req.engage)Log("SWLAND raw=%d supported=%u ticks=%u stable_ms=%llu waited_ms=%llu pool=%d ray=%.5f gap=%.5f",
+        if(settle)Log("SWLAND raw=%d supported=%u ticks=%u stable_ms=%llu waited_ms=%llu pool=%d ray=%.5f gap=%.5f",
             h[kHumanSupport] ? 1 : 0,probe.supportTicks,probe.landTicks,static_cast<unsigned long long>(stable),
             static_cast<unsigned long long>(waited),pool ? 1 : 0,ray,p[1]+origin.y-ray);
         double now[3];
@@ -2805,6 +2831,10 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
                 probe.lastMs=probe.lastSample=ms;probe.tickNow=0;
                 Log("SWRETURN start epoch=%u x=%.3f z=%.3f length=%.3f dir_x=%.9f dir_z=%.9f speed=%.3f",
                     originEpoch,wx,wz,probe.backLength,probe.backX,probe.backZ,probe.backSpeed);
+                return;
+            }
+            if(probe.req.journey && !JourneyPresence(true)) {
+                ProbeStop("journey: incomplete return roster");
                 return;
             }
             Log("SWRETURN done epoch=%u x=%.3f z=%.3f origin_x=%.0f origin_z=%.0f gap=%.5f",
@@ -2851,15 +2881,16 @@ void StraightStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) n
     probe.s+=speed*dt;
     if(probe.returning ? probe.s<=0. : probe.s>=probe.req.dist) {
         probe.s=probe.returning ? 0. : probe.req.dist;probe.stage=3;probe.towAt=ms;
-        if(!probe.req.engage)return;
-        Log("SWBACK observe ms=%llu hit=0 home=%d",static_cast<unsigned long long>(kObserveMs),probe.returning ? 1 : 0);
+        if(!settle)return;
+        Log("%s observe ms=%llu hit=0 home=%d",probe.req.journey ? "SWJOURNEY" : "SWBACK",
+            static_cast<unsigned long long>(kObserveMs),probe.returning ? 1 : 0);
     }
     float* const push=reinterpret_cast<float*>(h+kWalkPush);
     float* const shove=reinterpret_cast<float*>(h+kDamageShove);
     push[0]=push[2]=shove[0]=shove[2]=0.0f;
     probe.fx=probe.fromX+probe.s*dirX;
     probe.fz=probe.fromZ+probe.s*dirZ;
-    if(probe.req.battle && (!sw::InWindow(CurrentWindow(),sw::BlockOf(probe.fx,probe.fz)) ||
+    if((probe.req.battle || probe.req.journey) && (!sw::InWindow(CurrentWindow(),sw::BlockOf(probe.fx,probe.fz)) ||
        !sw::limits::CanStand({originEpoch,origin.x,origin.z,battleBlocks},HavokHalf(),probe.fx,probe.fz))) {
         Log("SWLIMIT s=%.1f origin_x=%.1f origin_z=%.1f half=%.0f epoch=%u held=%zu slots=%d",
             probe.s,origin.x,origin.z,HavokHalf(),originEpoch,lastHeld.size(),GroundSlots());
@@ -3399,10 +3430,12 @@ void DecideShift() noexcept {
         if(std::fabs(p[0])<=a.half && std::fabs(p[2])<=a.half)a.of.Add(p[0]+origin.x,p[2]+origin.z);
         else a.valid=false;
     },&known);
+    const bool travelling=probe.run==Run::kStraight && probe.req.journey;
     const bool exact=!hasMission && sw::limits::Needed(now,all.half,field.players,all.of);
     sw::limits::Contacts contacts;
-    if(exact) {
+    if(exact || travelling) {
         if(!known || !roots || !all.valid) {
+            if(travelling){ProbeStop("journey: incomplete scene roster");return;}
             if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
                 noRoomSaidAt=GameMs();
                 Log("SWEDGE held scene=%d registered=%u inside=%d",known ? 1 : 0,roots,all.valid ? 1 : 0);
@@ -3422,7 +3455,7 @@ void DecideShift() noexcept {
         ShiftRound sample;
         WeakRef identity;
         double distance=0.;
-        if(exact || (lastRounds && (observe || next.x!=now.x || next.z!=now.z))) {
+        if(exact || travelling || (lastRounds && (observe || next.x!=now.x || next.z!=now.z))) {
             sw::FlightBounds flight;
             flight.Cadence(shellTickSeconds);
             const bool complete=StreamWorldFlightBounds(now,all.half,flight,observe ? &sample : nullptr);
@@ -3461,13 +3494,18 @@ void DecideShift() noexcept {
             const bool safe=complete && (exact ? sw::KeepsIn(flight.completeSweep,next.x,next.z,all.half) :
                 sw::ProtectFlight(all.of,field.players,mission,flight,now,all.half,next));
             if(!safe) {
+                if(travelling){ProbeStop("journey: missing or unsafe projectile census");return;}
                 if(!noRoomSaidAt || GameMs()-noRoomSaidAt>=60000) {
                     noRoomSaidAt=GameMs();
                     Log("SWFLIGHT held complete=%d seen=%u inside=%u",complete ? 1 : 0,flight.seen,flight.inside);
                 }
                 return;
             }
-            if(probe.run==Run::kStraight && probe.req.battle) {
+            if(travelling && !JourneyClearance(now,next,contacts,flight)) {
+                ProbeStop("journey: a proposed rebase could strand a registered actor, collision shape or round");
+                return;
+            }
+            if(probe.run==Run::kStraight && (probe.req.battle || travelling)) {
                 const double bound=next.battleBlocks ? bigworld::BattleHalf(next.battleBlocks) : all.half;
                 Log("SWFLIGHT epoch=%u seen=%u inside=%u margin=%.4f horizon_ms=%.3f",next.epoch,flight.seen,flight.inside,
                     bound-bigworld::kStreamMargin-flight.sweep.Reach(next.x,next.z),flight.seconds*1000.);
@@ -3569,7 +3607,8 @@ void ShiftOrigin() noexcept {
     double before[4],after[4];
     world(before);
     ShiftDone moved;
-    moved.observeMotions=probe.run==Run::kStraight && probe.req.battle && !InSession();
+    moved.observeJourney=probe.run==Run::kStraight && probe.req.journey && !InSession();
+    moved.observeMotions=moved.observeJourney || (probe.run==Run::kStraight && probe.req.battle && !InSession());
     const bool observing=moved.observeMotions && probe.req.roundSync && probe.sync.epoch==to.epoch && to.epoch;
     if(observing && objref::ExistsHeld(probe.sync.identity))moved.watched.object=probe.sync.identity.Obj();
     sw::Extent core;
@@ -3648,7 +3687,7 @@ void ShiftOrigin() noexcept {
             "history_mm=%.6f span_mm=%.6f detached=%u detached_moved=%u shared=%u",to.epoch,moved.flightChecked,moved.historyModes[0],moved.historyModes[1],
             moved.historyModes[2],moved.historyModes[3],moved.historyMoved,moved.repeated,
             moved.historyError*1000.,moved.spanError*1000.,moved.detached,moved.detachedMoved,moved.shared);
-    if(to.battleBlocks>bigworld::kBattleInner)
+    if(moved.observeJourney || to.battleBlocks>bigworld::kBattleInner)
         Log("SWPRECISION epoch=%u blocks=%u moved=%d measured=%u lost=%u native_mm=%.6f projection_mm=%.6f second_out=%u",
             to.epoch,to.battleBlocks,off[0]!=0.f || off[2]!=0.f ? 1 : 0,moved.measured,moved.lost,moved.nativeError*1000.,
             moved.projectedError*1000.,moved.otherOut);
@@ -3988,7 +4027,7 @@ DWORD WINAPI PlaceReader(void* p) {
     ReleaseSRWLockExclusive(&lock);
     WakeAllConditionVariable(&placeRead);
     if(ok && got.terrain->earth)Log("STREAMWORLD global ETOPO ready, 21600 x 10800, 32 cached chunks, BlueMarble=%d",
-                                    got.terrain->imagery ? 1 : 0);
+                                    got.terrain->imagery && got.terrain->imagery->HasGlobal() ? 1 : 0);
     if(ok)Log("STREAMWORLD place %s: site %s's heights and cover read in %.0f ms (%.1f MB + %.1f MB of the packs)%s",job->place.place,job->place.site,ms,
               static_cast<double>(got.bytes)/1048576.0,static_cast<double>(cover.bytes)/1048576.0,mine ? "" : ", another map is loaded by now: dropped");
     else Log("STREAMWORLD place %s: %s",job->place.place,got.why.c_str());
@@ -4196,11 +4235,60 @@ bool HookHead(unsigned rva,const unsigned char* sig,std::size_t size,void* hook,
 }
 }  // namespace
 
+// A free-coordinate mission still contains the original range's RMPA.
+// The three single-object constructors copy that matrix directly. Rebase
+// only their scratch translation and keep the authored clearance. This
+// runs before the constructor registers a body or fires its first event.
+void StreamWorldSeatCreation(float* pose,unsigned kind,std::uint64_t cellOrigin) noexcept {
+    if(!pose || !kind || !Cfg().earthRange || !livePhase.load(std::memory_order_acquire) || InSession() ||
+       !std::isfinite(pose[12]) || !std::isfinite(pose[13]) || !std::isfinite(pose[14]))return;
+    sw::Origin o;
+    std::shared_ptr<const sw::GroundState> ground;
+    std::shared_ptr<const sw::Terrain> base;
+    AcquireSRWLockShared(&lock);
+    const bool live=phase==Phase::kLive;
+    if(stream && globalGround && placeBase.empty() && placeGround && !landscape &&
+       (live || phase==Phase::kWaiting) && mapName==L"AF_STREAM_RANGE") {
+        auto w=CurrentWindow();
+        if(!live){w.origin=sw::Origin{};w.origin.y=mapOriginY;}
+        double lo[2],hi[2];
+        if(cellOrigin==sw::point::Origin(w.origin.x,w.origin.z) && sw::WindowRect(w,lo,hi) &&
+           pose[12]>=lo[0] && pose[12]<=hi[0] && pose[14]>=lo[1] && pose[14]<=hi[1]) {
+            o=w.origin;
+            if(live)ground=edits;
+            else base=placeGround;
+        }
+    }
+    ReleaseSRWLockShared(&lock);
+    if(!ground && !base)return;
+    try {
+        sw::GroundState initial;
+        if(base)initial.SetBase(base);
+        const double authored=pose[13],wx=double(pose[12])+o.x,wz=double(pose[14])+o.z;
+        double x=wx,z=wz;
+        const bool cleared=StreamWorldPropsOpenGround(wx,wz,x,z);
+        const auto before=sw::site::Earth::Failures();
+        const double h=sw::SurfaceY(ground ? *ground : initial,o.y,x,z);
+        if(before!=sw::site::Earth::Failures() || !sw::point::Seat(pose,x-o.x,z-o.z,h-o.y)) {
+            Log("SWSEAT refused kind=%u x=%.3f z=%.3f",kind,wx,wz);
+            return;
+        }
+        const unsigned n=++seatedActors;
+        if(n<=64 || (n&511)==0)
+            Log("SWSEAT placed=%u kind=%u live=%u cleared=%u x=%.4f z=%.4f offset=%.5f ground=%.5f world_y=%.5f",
+                n,kind,unsigned(live),unsigned(cleared),x,z,authored,h,double(pose[13])+o.y);
+    } catch(...) {Log("SWSEAT refused kind=%u sample failed",kind);}
+}
+
 std::wstring StreamWorldPlaceLoading() { return placeLoading; }
 
 std::shared_ptr<const streamworld::site::SiteTerrain> StreamWorldEarthLoading() noexcept {
     AcquireSRWLockShared(&lock);
     auto result=globalGround ? std::dynamic_pointer_cast<const sw::site::SiteTerrain>(placeGround) : nullptr;
+    if(globalGround && !result) {
+        const auto* covered=dynamic_cast<const surface::SurfaceTerrain*>(placeGround.get());
+        if(covered && covered->Site())result=std::shared_ptr<const sw::site::SiteTerrain>(placeGround,covered->Site());
+    }
     ReleaseSRWLockShared(&lock);
     return result && result->earthOnly ? result : nullptr;
 }
@@ -4458,19 +4546,29 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
             else Log("STREAMWORLD %ls: incomplete conversion; original map only",name);
         }
         std::shared_ptr<const sw::site::SiteTerrain> globe;
+        std::shared_ptr<const sw::Terrain> geographic;
         double globeY=0;
         if(next && !isPlace && !outer && !std::wcscmp(name,L"AF_STREAM_RANGE") &&
            Cfg().enabled && Cfg().earthRange && !InSession()) {
             const auto pack=std::make_shared<PackFile>(PackPath(dir));
             const double lat=Cfg().earthLatitude,lon=Cfg().earthLongitude;
+            const auto dem=sw::site::OpenWorldDem(PackPath(dir));
+            const auto local=surface::OpenEarthLocal(std::wstring(dir)+L"\\Mods\\MAP\\AF_PLACE_EARTHLOCAL.EDWS",lat,lon,dem.get());
             if(pack->Open())globe=sw::site::EarthRange([pack](std::uint64_t off,std::size_t n,unsigned char* dst){
                 return pack->Read(off,n,dst);
-            },pack->Size(),lat,lon,globeY,sw::site::OpenImagery(PackPath(dir)),sw::site::OpenWorldDem(PackPath(dir)));
+            },pack->Size(),lat,lon,globeY,sw::site::OpenImagery(PackPath(dir)),dem,local);
             if(globe) {
                 hash=sw::site::Fnv(sw::site::Fnv(hash,&lat,sizeof lat),&lon,sizeof lon);
                 Log("STREAMWORLD Earth range lat=%.6f lon=%.6f ground=%.3f BlueMarble=%d decoded=%u",lat,lon,globeY,
-                    globe->imagery ? 1 : 0,globe->imagery ? globe->imagery->Decoded() : 0);
+                    globe->imagery && globe->imagery->HasGlobal() ? 1 : 0,globe->imagery ? globe->imagery->Decoded() : 0);
                 sw::site::LogWorldDem(*globe,lat,lon,globeY,Log);
+                geographic=globe;
+                if(globe->local) {
+                    geographic=std::make_shared<surface::SurfaceTerrain>(globe,globe->local);
+                    hash=sw::site::Fnv(hash,&globe->local->hash,sizeof(globe->local->hash));
+                    Log("STREAMWORLD OSM roads=%u wet=%u hash=%016llX",globe->local->localRoads,globe->local->localWet,
+                        static_cast<unsigned long long>(globe->local->hash));
+                }
                 const bool hasCover=globe->imagery && globe->imagery->HasWorldCover();
                 const int rawClass=hasCover ? globe->imagery->WorldClass(lat,lon,true) : -1;
                 int resolved=-1;
@@ -4499,10 +4597,10 @@ void StreamWorldMapLoading(const wchar_t* dir,const wchar_t* name) noexcept {
         placeBase=next && isPlace ? std::wstring(place.base,place.base+std::strlen(place.base)) : std::wstring{};
         mapOriginY=next && isPlace ? place.originY : outer ? 0. : sw::kRangeOriginY;
         globalGround=false;placeGround=outer;placeSurface.reset();placeWhy.clear();
-        if(globe) {globalGround=true;placeGround=globe;mapOriginY=globeY;}
+        if(globe) {globalGround=true;placeGround=geographic;mapOriginY=globeY;}
         placeData=job ? PlaceData::kReading : PlaceData::kNone;
         const unsigned load=++mapLoads;
-        spawnsPut=0;
+        spawnsPut=0;seatedActors=0;
         for(auto& p:poolFmex)p=nullptr;
         // The mission's reset may run before or after the preload: either one arms the lay (the previous scene's blocks were
         // parked by StreamWorldSceneOver before its pieces went).

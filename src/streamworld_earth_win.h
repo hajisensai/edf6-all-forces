@@ -84,12 +84,19 @@ inline EarthImage::LandClass OpenWorldCover(const wchar_t* path) noexcept {
     return {};
 }
 inline std::shared_ptr<const EarthImage> OpenImageFile(const wchar_t* path,const wchar_t* cover=nullptr,
-                                                       const wchar_t* raster=nullptr) noexcept {
+                                                       const wchar_t* raster=nullptr,bool optional=false) noexcept {
     try {
-        const auto file=std::make_shared<image_detail::File>(path);
-        return EarthImage::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
-                                file->Size(),&image_detail::Decode,OpenCoverFile(cover),OpenWorldCover(raster));
-    } catch(...) {return {};}
+        auto archive=OpenCoverFile(cover);
+        auto land=OpenWorldCover(raster);
+        if(path) {
+            const auto file=std::make_shared<image_detail::File>(path);
+            auto pyramid=EarthImage::Open([file](std::uint64_t off,std::size_t n,unsigned char* p){return file->Read(off,n,p);},
+                                          file->Size(),&image_detail::Decode,archive,land);
+            if(pyramid)return pyramid;
+        }
+        if(optional)return EarthImage::LocalLayers(&image_detail::Decode,std::move(archive),std::move(land));
+    } catch(...) {}
+    return {};
 }
 inline std::shared_ptr<const WorldDem> OpenWorldDem(const std::wstring& heightPack) noexcept {
     try {
@@ -108,7 +115,22 @@ inline std::shared_ptr<const EarthImage> OpenImagery(const std::wstring& heightP
         const auto dir=heightPack.substr(0,separator==std::wstring::npos ? 0 : separator+1);
         return OpenImageFile((dir+L"EDF6VehicleCrew.worldmap.bin").c_str(),
                              (dir+L"EDF6VehicleCrew.worldsurface.bin").c_str(),
-                             (dir+L"EDF6VehicleCrew.worldcover.bin").c_str());
+                             (dir+L"EDF6VehicleCrew.worldcover.bin").c_str(),true);
     } catch(...) {return {};}
 }
 } // namespace crew::streamworld::site
+
+namespace crew::streamworld::surface {
+inline std::shared_ptr<const Surface> OpenEarthLocal(const std::wstring& path,double lat,double lon,
+                                                    const site::WorldDem* dem) noexcept {
+    if(!dem || !dem->Ready())return {};
+    try {
+        site::image_detail::File file(path.c_str());
+        const auto bytes=file.Size();
+        if(!bytes || bytes>kLocalLimit)return {};
+        std::vector<unsigned char> data(static_cast<std::size_t>(bytes));
+        if(!file.Read(0,data.size(),data.data()))return {};
+        return EarthLocalBytes(data.data(),data.size(),lat,lon,dem);
+    } catch(...) {return {};}
+}
+} // namespace crew::streamworld::surface

@@ -57,6 +57,17 @@ bool PointMath() {
 void Poses(const void* mission,const void* other) {
     namespace spoint=crew::streamworld::point;
     const auto origin=spoint::Origin(-49152,12288);
+    for(const auto& creator:spoint::kCreation) {
+        const auto* code=image+creator.call;
+        Check(spoint::Caller(image,code+5)==creator.actor,"verified single-actor creation matrix");
+        Check(spoint::Caller(image,code+4)==spoint::Actor::none,"unrelated caller kept native");
+        unsigned char bytes[14]{};
+        for(unsigned k=0;k<sizeof bytes;++k) {
+            std::memcpy(bytes,code-5,sizeof bytes);
+            bytes[k]^=1;
+            Check(!spoint::Verified(creator,bytes+5),"changed address, target or result check refused");
+        }
+    }
     Check(origin && !spoint::Origin(0,0) && !spoint::Origin(999,0),"whole-block origin");
     const std::wstring name=L"player",absent=L"absent";
     for(unsigned i=0;i<2;++i) {
@@ -66,7 +77,15 @@ void Poses(const void* mission,const void* other) {
         alignas(16) float stock[16]{},shifted[16]{};
         Check(!call(mission,stock,&absent),"unknown name");
         Check(call(mission,stock,&name) && stock[12]==68 && stock[13]==2.01f && stock[14]==-168,"stock pose");
+        for(const double elevation:{-174.125,252.416,1.25,0.}) {
+            std::memcpy(shifted,stock,sizeof stock);
+            Check(spoint::Seat(shifted,stock[12],stock[14],elevation) &&
+                  shifted[13]==float(stock[13]+elevation) && shifted[12]==stock[12] && shifted[14]==stock[14] &&
+                  !std::memcmp(shifted,stock,12*sizeof(float)) && shifted[15]==stock[15],"terrain preserves orientation and authored height");
+        }
         std::memcpy(shifted,stock,sizeof stock);
+        Check(!spoint::Seat(shifted,0,0,32768.) && !spoint::Seat(shifted,0,0,NAN) &&
+              !spoint::Seat(shifted,300000,0,1.) && !std::memcmp(shifted,stock,sizeof stock),"invalid terrain keeps pose intact");
         spoint::Local(origin,mission,other,shifted);
         spoint::Local(0,mission,mission,shifted);
         Check(std::memcmp(shifted,stock,sizeof stock)==0,"other point lists and unshifted matrices stay unchanged");

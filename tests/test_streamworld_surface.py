@@ -596,6 +596,55 @@ class CachedWorldCover(unittest.TestCase):
         self.assertAlmostEqual(wc.footprint(0,self.north-wc.SHEET+35*wc.SIDE)/full,160/wc.SIDE,delta=.000001)
 
 
+class LocalElevationSurface(unittest.TestCase):
+    """Missing EDWM must not remove the independent EDWG or EDWC layers."""
+    @classmethod
+    def setUpClass(cls):
+        from test_streamworld_site import IncrementalDelta, synthetic
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = wc.Path(tmp.name)
+        cls.pack = root / "terrain.bin"
+        cls.pack.write_bytes(synthetic(global_grid=True))
+        cls.dem = root / "EDF6VehicleCrew.worlddem.bin"
+        cls.dem.write_bytes(IncrementalDelta.archive([(2880,1440,IncrementalDelta.block(-82.5))]))
+        cls.lat,cls.lon = IncrementalDelta.geo(2880,1440)
+        cls.water = root / wc.PACK
+        # A real-class water node must outrank optical inference even in
+        # a below-sea-level inland depression and without a base photo.
+        tile = zlib.compress(bytes([80])*wc.SIDE**2)
+        credit = wc.CREDIT.encode("utf8")
+        start = wc.HEADER.size+wc.ENTRY.size+len(credit)
+        entry = wc.ENTRY.pack(180*wc.DENSITY,90*wc.DENSITY,start,len(tile),zlib.crc32(tile))
+        header = wc.HEADER.pack(b"EDWC",1,wc.SIDE,wc.DENSITY,wc.SHEET,1,wc.ENTRY.size,len(credit),
+                                wc.HEADER.size,start+len(tile),zlib.crc32(entry),zlib.crc32(credit),2021,200)
+        cls.water.write_bytes(header+entry+credit+tile)
+
+    def block(self,lat,lon,cover="-"):
+        row = run("earthblock",self.pack,"-",lat,lon,0,0,"-",cover,self.dem)
+        self.assertEqual(row.returncode,0,row.stdout)
+        geometry,material = row.stdout.splitlines()
+        keys = geometry.split()
+        block = dict(zip(keys[::2],map(float,keys[1::2])))
+        data = {k:int(v) for k,v in (item.split("=") for item in material.split())}
+        self.assertEqual((block["photos"],block["clipped"],data["dem_ready"]),(0.,0.,1))
+        self.assertLess(block["error"],.032)
+        return block,data
+
+    def test_dry_valley_and_explicit_water_keep_the_same_physical_altitude(self):
+        valley,dry = self.block(self.lat,self.lon)
+        lake,water = self.block(self.lat,self.lon,self.water)
+        self.assertEqual((valley["origin"],lake["origin"]),(-82.5,-82.5))
+        self.assertNotEqual(dry["class"],ws.WATER)
+        self.assertEqual(water["class"],ws.WATER)
+
+    def test_a_distant_survey_cannot_lift_or_dry_the_ocean(self):
+        for lon in (-180,180):
+            sea,material = self.block(0,lon,self.water)
+            self.assertEqual(sea["origin"],0.)
+            self.assertEqual(material["class"],ws.WATER)
+
+
 class GeographicSurface(unittest.TestCase):
     """Optional native checks against the same EDWH / EDWM installed by the existing tools."""
     @classmethod
@@ -629,6 +678,22 @@ class GeographicSurface(unittest.TestCase):
         for rec in rows:
             self.assertLess(abs(rec[4]-rec[5]),.032,rec)
         return rows
+
+    def test_missing_blue_marble_preserves_regional_colour_roads_and_classes(self):
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS road archive")
+        fields = []
+        for photo in (self.picture,"-"):
+            row = run("earthblock",self.height,photo,35.69073,139.69252,0,0,self.cover,
+                      self.raster,os.path.join(os.path.dirname(self.height),"EDF6VehicleCrew.worlddem.bin"))
+            self.assertEqual(row.returncode,0,row.stdout)
+            geometry,material = row.stdout.splitlines()
+            parts = geometry.split()
+            block = dict(zip(parts[::2],map(float,parts[1::2])))
+            self.assertEqual(block["photos"]>0,photo!="-")
+            self.assertGreater(block["roads"],0)
+            fields.append((block["origin"],block["roads"],block["paint"],material))
+        self.assertEqual(fields[0],fields[1])
 
     def test_free_coordinate_roads_use_measured_source_blocks(self):
         if not os.path.isfile(self.cover):

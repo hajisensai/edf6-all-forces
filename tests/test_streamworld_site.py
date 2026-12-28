@@ -306,6 +306,227 @@ class Synthetic(unittest.TestCase):
         self.assertNotEqual(before.stdout, after.stdout)
 
 
+class IncrementalDelta(unittest.TestCase):
+    """EDWG is optional. Build small independent archives without the network or any external maps."""
+
+    head = struct.Struct('<4s7IQQIIII')
+    entry = struct.Struct('<IIQII')
+    side = 225
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = tmp.name
+        cls.pack = os.path.join(tmp.name,'globe.bin')
+        with open(cls.pack,'wb') as f:
+            f.write(synthetic(global_grid=True))
+
+    @classmethod
+    def block(cls, value):
+        array = np.broadcast_to(np.asarray(value),(cls.side,cls.side))
+        return zlib.compress(np.floor((array+500.)*4+.5).astype('<u2').tobytes())
+
+    @classmethod
+    def archive(cls, entries):
+        note = b'{"attribution":"offline test grid"}'
+        table,body = bytearray(),bytearray()
+        start = cls.head.size + len(entries)*cls.entry.size + len(note)
+        for x,y,data in entries:
+            table += cls.entry.pack(x,y,start+len(body),len(data),zlib.crc32(data))
+            body += data
+        return bytearray(cls.head.pack(b'EDWG',1,225,3600,4,len(entries),24,len(note),64,start+len(body),
+                                       zlib.crc32(table),zlib.crc32(note),500,0)+table+note+body)
+
+    @classmethod
+    def delta(cls, *entries):
+        path = os.path.join(cls.root,'overlay.bin')
+        with open(path,'wb') as stream:
+            stream.write(cls.archive(entries))
+        return path
+
+    @staticmethod
+    def geo(bx,by,x=112,y=112):
+        return 90-(225*by+y)/3600.,(225*bx+x)/3600.-180
+
+    @staticmethod
+    def fields(line):
+        return {k:float(v) for k,v in (entry.split('=',1) for entry in line.split() if '=' in entry)}
+
+    def samples(self, path, *points):
+        result = run('dem',self.pack,path,*(n for p in points for n in p))
+        self.assertEqual(result.returncode,0,result.stdout)
+        rows = [self.fields(line) for line in result.stdout.splitlines()]
+        self.assertEqual(len(rows),len(points))
+        for row in rows:
+            self.assertLess(abs(row['collision']-row['ground']),.032,row)
+        return rows
+
+    def test_southern_and_high_latitude_node_registration(self):
+        y,x = np.mgrid[0:225,0:225]
+        tile = self.block(100.+x*.25+y*.5)
+        path = self.delta((2380,2,tile),(3174,1983,tile),(438,2877,tile))
+        for bx,by in ((3174,1983),(2380,2),(438,2877)):
+            a,b = self.samples(path,self.geo(bx,by,35.25,129.5),self.geo(bx,by,201.75,64.125))
+            for row,expected in ((a,100+35.25*.25+129.5*.5),(b,100+201.75*.25+64.125*.5)):
+                self.assertEqual((row['bad'],row['full'],row['effective']),(0.,1.,1.))
+                self.assertAlmostEqual(row['ground'],expected,delta=.00003)
+
+    def test_date_line_and_four_real_neighbours(self):
+        # x=5759 and x=0 are the geographically adjacent columns, even
+        # though the directory is in increasing numeric order.
+        path = self.delta((0,2000,self.block(200)),(5759,2000,self.block(100)),
+                          (0,2001,self.block(400)),(5759,2001,self.block(300)))
+        lat,_ = self.geo(5759,2000,224.5,224.5)
+        west,east,middle,adjacent = self.samples(path,(lat,-180),(lat,180),
+                                                (lat,180-.5/3600),(lat,-180+.5/3600))
+        self.assertEqual(west['ground'],east['ground'])
+        self.assertEqual(west['ground'],300.)
+        self.assertEqual(middle['ground'],250.)
+        self.assertEqual(adjacent['ground'],300.)
+        self.assertTrue(all(p['effective']==1 for p in (west,east,middle,adjacent)))
+        self.assertEqual(middle['loaded'],4)
+        result = run('demblock',self.pack,path,lat,180,0,0)
+        self.assertEqual(result.returncode,0,result.stdout)
+        stats = self.fields(result.stdout.splitlines()[1])
+        self.assertEqual((stats['clipped'],stats['bad']),(0.,0.))
+        self.assertLess(stats['seam'],.001)
+
+    def test_missing_cardinal_and_diagonal_fade_to_coarse(self):
+        path = self.delta((400,1800,self.block(200)),(401,1800,self.block(200)),
+                          (400,1801,self.block(200)))
+        core,edge,half,corner,hole,last = self.samples(path,self.geo(400,1800,16),
+            self.geo(400,1800,0), self.geo(400,1800,8), self.geo(400,1800,217,217),
+            self.geo(401,1801,0,0),self.geo(400,1800,224.5,224.5))
+        self.assertEqual([r['weight'] for r in (core,edge,half,corner,hole)],[1.,0.,.5,.75,0.])
+        self.assertEqual([r['ground'] for r in (core,edge,half,corner,hole)],[200.,0.,100.,150.,0.])
+        self.assertEqual((hole['covered'],hole['bad']),(0.,0.))
+        self.assertEqual(last['raw'],200.)  # renormalised three actual corners
+        self.assertLess(last['ground'],2.)
+        # Independent samples on opposite sides of a complete seam abut
+        # the same missing diagonal and must agree at the handover.
+        a,b = self.samples(path,self.geo(400,1800,224.9999,217),self.geo(401,1800,.0001,217))
+        self.assertAlmostEqual(a['ground'],b['ground'],delta=.01)
+
+    def test_no_wrap_over_a_pole_and_no_cross_region_contamination(self):
+        path = self.delta((700,0,self.block(900)),(700,2879,self.block(-430)))
+        nlat,lon = self.geo(700,0,112,8)
+        slat,_ = self.geo(700,2879,112,217)
+        north,south,n,s,ocean = self.samples(path,(90,lon),(-90,lon),(nlat,lon),(slat,lon),(0,180))
+        self.assertTrue(all(row['ground']==row['original']==0 for row in (north,south,ocean)))
+        self.assertEqual((n['ground'],s['ground']),(450.,-215.))
+        self.assertEqual((n['weight'],s['weight']),(.5,.5))
+
+    def test_travel_around_date_line_through_uncovered_terrain_and_back(self):
+        path = self.delta((0,2000,self.block(300.)),(5759,2000,self.block(300.)))
+        lat,_ = self.geo(5759,2000)
+        xs = [0,-128,-1024,-4096,-8192,-1024,0,1024,4096,8192,40030228,-40030228,0]
+        result = run("demtrace",self.pack,path,lat,179.999,*(v for x in xs for v in (x,0)))
+        self.assertEqual(result.returncode,0,result.stdout)
+        rows = [self.fields(line) for line in result.stdout.splitlines()]
+        self.assertEqual(len(rows),len(xs))
+        self.assertGreater(rows[0]["lon"],179.)
+        self.assertLess(rows[1]["lon"],-179.)
+        for x,row in zip(xs,rows):
+            self.assertEqual(row["x"],x)
+            self.assertEqual(row["ground"],0. if abs(x)==8192 else 300.,row)
+            self.assertEqual(row["weight"],0. if abs(x)==8192 else 1.)
+            self.assertLess(abs(row["collision"]-row["ground"]),.032)
+            self.assertEqual(row["bad"],0)
+        self.assertEqual(rows[0],rows[-1])
+
+    def test_negative_ground_has_storage_headroom_and_consistent_edges(self):
+        path = self.delta((1011,2000,self.block(-430.25)))
+        lat,lon = self.geo(1011,2000)
+        result = run('demblock',self.pack,path,lat,lon,0,0)
+        self.assertEqual(result.returncode,0,result.stdout)
+        row,block = map(self.fields,result.stdout.splitlines())
+        self.assertEqual((row['ground'],row['original']),(-430.25,0.))
+        self.assertEqual(block['clipped'],0)
+        self.assertLess(block['error'],.032)
+        self.assertLess(block['seam'],.001)
+
+    def test_depression_inside_one_quadrant_does_not_clip_between_the_probes(self):
+        # Only 120 m across, inside a single 512 m quadrant. Heights at
+        # the centre, corners and side midpoints are all exactly zero.
+        dem = np.zeros((225,225))
+        dem[102:106,102:106] = -430.
+        path = self.delta((2880,1440,self.block(dem)))
+        lat,lon = self.geo(2880,1440)
+        result = run('demblock',self.pack,path,lat,lon,0,0)
+        self.assertEqual(result.returncode,0,result.stdout)
+        row,block = map(self.fields,result.stdout.splitlines())
+        self.assertEqual(row['ground'],0)
+        self.assertEqual(block['clipped'],0)
+        self.assertLess(block['error'],.032)
+        self.assertLess(block['seam'],.001)
+
+    def test_edwh_survey_precedes_a_conflicting_increment(self):
+        x,y = math.floor((LON0+180)*16),math.floor((90-LAT0)*16)
+        path = self.delta(*[(a,b,self.block(700.)) for b in range(y-1,y+2) for a in range(x-1,x+2)])
+        middle = self.samples(path,(LAT0,LON0))[0]
+        self.assertEqual((middle['raw'],middle['full'],middle['effective']),(700.,1.,0.))
+        self.assertEqual(middle['ground'],middle['original'])
+        self.assertGreater(abs(middle['ground']-middle['raw']),100.)
+        lat,lon = geoproj.tm_inverse(3840.,0.,LAT0,LON0)
+        rim = self.samples(path,(lat,lon))[0]
+        self.assertAlmostEqual(rim['effective'],.5,delta=.0001)
+        self.assertAlmostEqual(rim['ground'],rim['original']+(700.-rim['etopo'])*rim['effective'],delta=.002)
+
+    def test_bad_tile_never_blends_as_a_false_zero(self):
+        good = self.block(250.)
+        point = self.geo(200,1600)
+        for damaged in [zlib.compress(b'a'),zlib.compress(b'\xff\xff'*(225*225)),
+                        self.block(10000.25),good[:-1],good+b'x']:
+            path = self.delta((200,1600,damaged),(201,1600,good))
+            bad,repeat,other,rim = self.samples(path,point,point,self.geo(201,1600),self.geo(201,1600,8))
+            self.assertEqual((bad['ready'],bad['covered'],bad['bad'],repeat['bad']),(1,0,1,1))
+            self.assertEqual(bad['ground'],bad['original'])
+            self.assertEqual((other['ground'],rim['ground']),(250.,125.))
+        # Correct zlib body but a stale CRC in an otherwise valid directory.
+        raw = self.archive([(200,1600,good)])
+        raw[64+20] ^= 1
+        struct.pack_into('<I',raw,48,zlib.crc32(raw[64:88]))
+        with open(path,'wb') as stream:
+            stream.write(raw)
+        self.assertEqual(self.samples(path,point)[0]['bad'],1)
+
+    def test_incomplete_alias_and_invalid_index_preserve_the_old_world(self):
+        tile = self.block(500.)
+        original = self.archive([(200,1600,tile),(201,1600,tile)])
+        variants = [original[:-1]]
+        for pos in (0,4,8,12,16,20,24,28,32,40,48,52,56,60,112):
+            data = original.copy()
+            data[pos] ^= 1
+            variants.append(data)
+        for pos,fmt,value in ((64,'I',5760),(68,'I',2880),(88,'I',200),(88,'I',199),
+                              (96,'Q',113),(72,'Q',64),(80,'I',0)):
+            data = original.copy()
+            struct.pack_into('<'+fmt,data,pos,value)
+            struct.pack_into('<I',data,48,zlib.crc32(data[64:112]))
+            variants.append(data)
+        path = os.path.join(self.root,'invalid.bin')
+        for data in variants:
+            with open(path,'wb') as stream:
+                stream.write(data)
+            row, = self.samples(path,self.geo(200,1600))
+            self.assertEqual((row['ready'],row['bad'],row['covered']),(0,1,0),row)
+            self.assertEqual(row['ground'],row['original'])
+        absent, = self.samples(os.path.join(self.root,'missing.bin'),self.geo(200,1600))
+        self.assertEqual((absent['ready'],absent['bad']),(0,0))
+
+    def test_only_touched_pages_are_decoded_and_eviction_preserves_values(self):
+        a,b = self.block(10.),self.block(20.)
+        path = self.delta(*[(i,2100,b if i%2 else a) for i in range(2050)])
+        indices = [0,256,512,768,1024,1280,1536,1792,2048,2049,*range(1,20),0]
+        rows = self.samples(path,*(self.geo(i,2100) for i in indices))
+        self.assertEqual(rows[0]['loaded'],1)
+        self.assertEqual(rows[-1]['tiles'],2050)
+        self.assertLessEqual(rows[-1]['loaded'],len(indices))
+        self.assertTrue(all(not row['bad'] and row['ground']==(20 if i%2 else 10)
+                            for row,i in zip(rows,indices)))
+
+
 class Frame(unittest.TestCase):
     """The world frame against the base map (pylib/worldmap.py project: u east, v south) and the game's own compass
     (src/combined_arms_logic.h, src/hud_map.cpp: north +z, east -x)."""

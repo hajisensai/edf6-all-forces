@@ -18,6 +18,7 @@
 // debris, sound); only its end state is recorded.
 #include "streamworld_props.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
+#include "streamworld_surface.h"
 #include "streamworld_props_logic.h"
 #include "streamworld_earth_travel.h"
 #include "streamworld_fringe_props.h"

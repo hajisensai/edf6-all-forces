@@ -1,6 +1,6 @@
 // EDWG v1 (tools/worlddem_fetch.py), optional for offline EarthRange.
 // Sparse 1 arc-second NW-inclusive nodes. Each compressed 225 x 225 tile
-// is independently authenticated by its table CRC and zlib checksum.
+// is independently checked with its table CRC and zlib checksum.
 // No TIFF, network client, full-size image, or native handle lives here.
 class WorldDem {
     static constexpr int side=225,density=3600,nx=360*16,ny=180*16;
@@ -26,8 +26,14 @@ class WorldDem {
         std::uint16_t q[4];
     };
     Reader read_;
-    unsigned count_=0;
+    unsigned count_=0,indexCrc_=0;
     std::vector<Page> pages_;
+    // Sparse longitude rows make the global miss path a couple of
+    // integer tests. They also bound a whole collision block without
+    // guessing its vertical range from a handful of elevation samples.
+    static_assert(nx%64==0);
+    using CoverageRow=std::array<std::uint64_t,nx/64>;
+    std::array<std::unique_ptr<CoverageRow>,ny> coverage_{};
     mutable std::array<PageData,8> directory_{};
     mutable std::array<Tile,12> tiles_{};
     mutable std::mutex lock_;
@@ -41,6 +47,10 @@ class WorldDem {
     }
     static unsigned Key(const unsigned char* p) noexcept {
         return detail::GetU32(p+4)*nx+detail::GetU32(p);
+    }
+    bool Present(unsigned bx,unsigned by) const noexcept {
+        const auto& row=coverage_[by];
+        return row && ((*row)[bx>>6]&(1ull<<(bx&63)))!=0;
     }
     unsigned PageSize(unsigned page) const noexcept {
         return (std::min)(count_-page*perPage,perPage)*entry;
@@ -69,6 +79,10 @@ class WorldDem {
                    !len || len>2u*maxRaw || len>size-end)return false;
                 const auto key=Key(item);
                 if((page || i) && key<=previous)return false;
+                const auto column=key%nx;
+                auto& row=coverage_[key/nx];
+                if(!row)row=std::make_unique<CoverageRow>();
+                (*row)[column>>6]|=1ull<<(column&63);
                 previous=key;end+=len;
             }
             crc=Crc32Part(crc,data,bytes);
@@ -76,6 +90,7 @@ class WorldDem {
             slot.index=page;
         }
         if(end!=size || ~crc!=GetU32(h+48))return false;
+        indexCrc_=~crc;
         std::array<unsigned char,pageBytes> note{};
         crc=0xffffffffu;
         for(unsigned pos=0;pos<notes;) {
@@ -128,7 +143,9 @@ class WorldDem {
     }
     const std::uint16_t* Nodes(int bx,int by,bool io,bool& pending) const {
         if(by<0 || by>=ny)return nullptr;
-        const int key=by*nx+(bx+nx)%nx;
+        bx=(bx+nx)%nx;
+        if(!Present(unsigned(bx),unsigned(by)))return nullptr;
+        const int key=by*nx+bx;
         auto* pick=&tiles_[0];
         for(auto& t:tiles_) {
             if(t.key==key){pick=&t;break;}
@@ -192,16 +209,35 @@ public:
         auto dem=std::make_shared<WorldDem>();dem->bad_=1;return dem;
     }
     bool Ready() const noexcept {return serial_!=0;}
+    unsigned IndexCrc() const noexcept {return indexCrc_;}
     unsigned Tiles() const noexcept {return count_;}
     unsigned Loaded() const noexcept {return loaded_.load(std::memory_order_relaxed);}
     unsigned Bad() const noexcept {return bad_.load(std::memory_order_relaxed);}
+    bool IntersectsBlock(double lat,double lon) const noexcept {
+        if(!serial_ || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
+        // The rotated Earth grid never stretches a 1024 m block beyond
+        // its 724.1 m half-diagonal. 0.007 degrees includes a further
+        // 1 arc-second interpolation halo. Longitudes wrap, rows don't.
+        constexpr double arc=.007,rad=3.14159265358979323846/180.;
+        const int first=(std::max)(0,int(std::floor((90.-lat-arc)*16.)));
+        const int last=(std::min)(ny-1,int(std::floor((90.-lat+arc)*16.)));
+        for(int by=first;by<=last;++by) {
+            if(!coverage_[by])continue;
+            if(std::abs(lat)+arc>=90.)return true;
+            const double width=arc/std::cos((std::abs(lat)+arc)*rad);
+            if(width>=180.)return true;
+            const int west=int(std::floor((180.+lon-width)*16.)),east=int(std::floor((180.+lon+width)*16.));
+            for(int i=west;i<=east;++i)if(Present(unsigned((i+nx)%nx),unsigned(by)))return true;
+        }
+        return false;
+    }
     Reading Sample(double lat,double lon,bool io=true) const noexcept {
         if(!serial_ || !(std::abs(lat)<90. && std::abs(lon)<=180.))return {};
         constexpr auto width=std::int64_t(nx)*side*unit;
         const auto a=std::int64_t((lon+180.)*(density*double(unit))+.5)%width;
         const auto b=std::int64_t((90.-lat)*(density*double(unit))+.5);
         const int x=int(a>>16),y=int(b>>16);
-        if(y>=ny*side)return {};
+        if(y>=ny*side || !Present(unsigned(x/side),unsigned(y/side)))return {};
         static thread_local Patch recent[64]{};
         auto& p=recent[(x+13*y)&63];
         if(p.owner!=serial_ || p.x!=x || p.y!=y) {
