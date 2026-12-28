@@ -16,8 +16,9 @@ struct SampleEvidence {
     HRESULT hr=S_OK;
     UINT width=0,height=0,rows=0,tiles=0,issued=0,returned=0,packed=0,comparisons=0;
     UINT lists=0,imports=0,exceptions=0,maximum=0,overflow=0;
-    UINT64 transferBytes=0;
-    bool batch=false;
+    UINT sourceWidth=0,sourceHeight=0;
+    UINT64 transferBytes=0,sourceBytes=0;
+    bool batch=false,directSource=false;
     UINT samples=0,pixels=0,changed=0,different=0,resolvedDifferent=0;
     bool proof=false,known=false,consumed=false,committed=false,reused=false;
     bool Exact() const noexcept {

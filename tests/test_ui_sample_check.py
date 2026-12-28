@@ -1,6 +1,6 @@
 """8x ownership requires all samples, all resolve pixels and all return bands."""
 import unittest
-from ui_sample_check import review
+from ui_sample_check import review, review_mask_keys
 
 PROOF = ('[11:51:34.505] UI12 MS installed=1 verified=1 mode=proof rows=256\n'
          '[11:51:34.505] UI12 installed=1 verified=1 mode=proof\n'
@@ -92,6 +92,77 @@ class SampleCheck(unittest.TestCase):
                 'UI12 MS published=1 requests=2 extent=7x9 samples=8 bandRows=9 nativeDraws=1 reused=0 '
                 'proofs=1 fallback=0 transferBytes=4032 readback=0\n')
         self.assertTrue(review(text, 'native')['verified'])
+
+    def test_private_hdr_input_reverified_and_sized(self):
+        for direct, size in [(1, 0), (0, 16588800)]:
+            tag = f' input=1920x1080 directSource={direct} sourceBytes={size}'
+            text = '\n'.join(line + (tag if ' MS published=' in line or ' MS proof=' in line else '')
+                             for line in NATIVE.splitlines())
+            result = review(text, 'native')
+            self.assertTrue(result['verified'], result)
+            self.assertEqual(result['directSource'], direct)
+            self.assertEqual(result['sourceBytes'], size)
+            for alt in [' input=1920x1080 directSource=0 sourceBytes=10', '', tag.replace('1920', '1280')]:
+                self.assertFalse(review(text.replace(tag, alt, 1), 'native')['verified'])
+
+    @staticmethod
+    def mask_log(generation=2, install=True, retire=False):
+        def group(phase, key, first, last, calls, active):
+            blend = '1/5/6' if key == 1 else '0/2/1'
+            return (f'UI12 maskKey generation={generation} set=0 key={key} active={active} capacity=4 '
+                    f'phase={phase} blend={blend} depthFunc=8 first={first} last={last} calls={calls} '
+                    f'proofs=1 submitted={calls-1} reused={calls-1} fallback=0 approved=1\n')
+
+        def proof(n):
+            return (f'UI12 proof n={n} extent=7x9 samples=1 colour=10 depth=40 src=10 changed=10/1 '
+                    'compared=756 different=0 approved=1 consumed=1 result=identical hr=00000000\n')
+
+        def publish(n):
+            return (f'UI12 fullscreen submitted={n} colour=10 depth=40 src=10 copies=4 '
+                    f'reused={n} readback=0 fallback=0 known=1 directSource=1\n')
+
+        text = 'UI12 installed=1 verified=1 mode=native\n' if install else ''
+        text += proof(1) + group('proof', 1, 1, 1, 1, 1)
+        text += publish(1) + group('published', 1, 1, 2, 2, 1)
+        text += proof(2) + group('proof', 1, 1, 2, 2, 2) + group('proof', 2, 3, 3, 1, 2)
+        text += publish(4) + group('published', 1, 1, 6, 4, 2) + group('published', 2, 3, 5, 2, 2)
+        if retire:
+            text += group('retire', 1, 1, 6, 4, 2) + group('retire', 2, 3, 7, 3, 2)
+        return text
+
+    def test_mask_keys_have_independent_lifetimes(self):
+        text = self.mask_log(retire=True) + self.mask_log(4, False)
+        result = review_mask_keys(text)
+        self.assertTrue(result['verified'], result)
+        self.assertEqual((result['calls'], result['submitted'], result['reused'], result['proofs']),
+                         (13, 9, 9, 4))
+        self.assertEqual([d['retired'] for d in result['domains']], [True, False])
+        self.assertEqual(result['domains'][0]['keys'][1]['last'], 7)
+        self.assertFalse(review_mask_keys(self.mask_log()+self.mask_log(4, False))['verified'])
+        self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(2, False))['verified'])
+        self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(1, False))['verified'])
+
+    def test_reject_mask_drift_or_incomplete_groups(self):
+        text = self.mask_log()
+        for before, after in [
+            ('last=6 calls=4', 'last=7 calls=4'), ('first=3 last=5', 'first=4 last=5'),
+            ('active=2 capacity=4', 'active=2 capacity=6'), ('fallback=0', 'fallback=1'),
+            ('submitted=4 colour', 'submitted=5 colour'), ('submitted=3 reused=3', 'submitted=3 reused=2'),
+            ('key=2 active=2', 'key=1 active=2'), ('proofs=1', 'proofs=2'), ('proof n=2', 'proof n=3'),
+            ('phase=published blend=0/2/1', 'phase=published blend=1/5/6'),
+            ('approved=1', 'approved=0'), ('readback=0', 'readback=1')]:
+            with self.subTest(after=after):
+                self.assertFalse(review_mask_keys(text.replace(before, after))['verified'])
+        for suffix in ['UI12 stopped unstable consecutive viewport keys', 'UI12 fallback count=1 reason=busy']:
+            self.assertFalse(review_mask_keys(text+suffix)['verified'])
+        self.assertFalse(review_mask_keys('\n'.join(text.splitlines()[:-1]))['verified'])
+
+    def test_legacy_mask_has_no_key_claim(self):
+        result = review_mask_keys('UI12 fullscreen submitted=300 known=1\n')
+        self.assertTrue(result['legacy'])
+        self.assertFalse(result['verified'])
+        self.assertEqual(result['submitted'], 300)
+        self.assertEqual(result['problems'], [])
 
 
 if __name__ == '__main__':

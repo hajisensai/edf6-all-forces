@@ -59,6 +59,7 @@ def review(text: str, mode: str) -> dict:
     prior = 0
     witnessed = False
     batch = False
+    source = None
     metadata = capacity = lists = imports = 0
 
     def fail(reason):
@@ -97,6 +98,14 @@ def review(text: str, mode: str) -> dict:
                 raise ValueError('changed submission mode')
             w, h = _dimensions(f)
             bands = (h + _ROWS_PER_BAND - 1) // _ROWS_PER_BAND
+            layout = None
+            if any(k in f for k in ('input', 'directSource', 'sourceBytes')):
+                sw, sh = _dimensions({'extent': f['input']})
+                direct = _number(f, 'directSource')
+                source_bytes = _number(f, 'sourceBytes')
+                if direct not in (0, 1) or source_bytes != (0 if direct else sw*sh*8):
+                    raise ValueError('invalid direct import or HDR snapshot byte count')
+                layout = (f['input'], direct, source_bytes)
             logical, maximum = _layout(w, h, batch)
             expected_lists = 1 if batch else bands
             if extent and extent != f['extent']:
@@ -125,6 +134,7 @@ def review(text: str, mode: str) -> dict:
                         raise ValueError('invalid sample storage or comparison commands')
                     metadata += exceptions
                     capacity = maximum
+                source = layout
                 last_proof = n
                 witnessed = False
                 extent = f['extent']
@@ -143,7 +153,7 @@ def review(text: str, mode: str) -> dict:
                 mapped = _number(f, 'readback')
                 fallback = max(fallback, failed)
                 readback = max(readback, mapped)
-                if (mode != 'native' or not last_proof or _number(f, 'proofs') != last_proof or
+                if (layout != source or mode != 'native' or not last_proof or _number(f, 'proofs') != last_proof or
                         _number(f, 'samples') != 8 or _number(f, 'bandRows') != rows or
                         _number(f, 'transferBytes') != size or f['reused'] not in ('0', '1') or
                         failed or mapped or calls != count + last_proof or draws != count*bands or
@@ -173,4 +183,150 @@ def review(text: str, mode: str) -> dict:
                 submitted=published, requests=requests, nativeDraws=native_draws, samples=samples,
                 pixels=pixels, changed=changed, different=different, resolvedDifferent=resolved_diff,
                 bandRows=rows, transferBytes=size, readback=readback, fallback=fallback,
-                batch=batch, lists=lists, imports=imports, metadataCount=metadata, metadataCapacity=capacity)
+                batch=batch, lists=lists, imports=imports, metadataCount=metadata, metadataCapacity=capacity,
+                source=source[0] if source else None, directSource=source[1] if source else None,
+                sourceBytes=source[2] if source else 0)
+
+
+def _mask_group(rows, event, prior):
+    """Check one complete report. Counters are per slot within (generation, set)."""
+    first = rows[0]
+    count = _number(first, 'active')
+    group = dict(generation=_number(first, 'generation'), set=_number(first, 'set'),
+                 phase=first['phase'], active=count, capacity=_number(first, 'capacity'))
+    phase = group['phase']
+    if group['capacity'] != 4 or not 1 <= count <= 4 or len(rows) != count:
+        raise ValueError('incomplete or unbounded key report')
+    if phase not in ('proof', 'published', 'retire') or phase != event[0]:
+        raise ValueError('missing proof, publication or retirement')
+    if prior and (prior['retired'] or count != prior['active'] + int(phase == 'proof')):
+        raise ValueError('lost, reused or unproved material slot')
+    if not prior and (phase != 'proof' or count != 1):
+        raise ValueError('missing first key proof')
+    keys = []
+    totals = ('calls', 'proofs', 'submitted', 'reused', 'fallback')
+    endpoints = set()
+    for number, fields in enumerate(rows, 1):
+        if any(fields[k] != str(v) for k, v in group.items()):
+            raise ValueError('mixed key domains')
+        item = {k: _number(fields, k) for k in ('key', 'first', 'last', 'depthFunc') + totals}
+        item['blend'] = fields['blend']
+        if (item['key'] != number or fields['approved'] != '1' or item['proofs'] != 1 or
+                not re.fullmatch(r'[01]/\d+/\d+', item['blend']) or item['depthFunc'] > 8 or
+                item['fallback'] or item['calls'] != item['submitted']+item['proofs'] or
+                item['reused'] > item['submitted'] or not 0 < item['first'] <= item['last'] or
+                item['calls'] > item['last']-item['first']+1 or
+                (item['calls'] == 1) != (item['first'] == item['last']) or
+                item['first'] in endpoints or item['last'] in endpoints):
+            raise ValueError('invalid or overlapping per-key counts')
+        endpoints.update((item['first'], item['last']))
+        if prior and number <= prior['active']:
+            old = prior['keys'][number-1]
+            if (any(item[k] != old[k] for k in ('blend', 'depthFunc', 'first')) or
+                    any(item[k] < old[k] for k in totals + ('last',)) or
+                    (item['calls'] == old['calls']) != (item['last'] == old['last']) or
+                    item['calls']-old['calls'] > item['last']-old['last']):
+                raise ValueError('material identity changed or counters moved backwards')
+        elif item['calls'] != 1 or (prior and item['first'] <= prior['last']):
+            raise ValueError('late or missing first proof')
+        keys.append(item)
+    group.update({k: sum(item[k] for item in keys) for k in totals})
+    group.update(keys=keys, first=min(endpoints), last=max(endpoints), retired=phase == 'retire')
+    if group['last']-group['first']+1 != group['calls']:
+        raise ValueError('missing draw in key interval')
+    if phase == 'proof' and keys[-1]['last'] != group['last']:
+        raise ValueError('proof belongs to another key')
+    return group
+
+
+def review_mask_keys(text: str, mode: str = 'native') -> dict:
+    """Audit the mask cache without treating pre-key logs as slot evidence."""
+    rows = [line.split('UI12 ', 1)[1] for line in text.splitlines() if 'UI12 ' in line]
+    available = any(line.startswith('maskKey ') for line in rows)
+    problems, domains, pending = [], [], []
+    event = None
+    installed = False
+    legacy = fallback = last = reports = 0
+    totals = dict(calls=0, proofs=0, submitted=0, reused=0)
+    for index, body in enumerate(rows, 1):
+        try:
+            if body.startswith(('fallback ', 'stopped ', 'refused fullscreen')):
+                fallback += 1
+                raise ValueError('mask stopped or fell back')
+            if not available:
+                if body.startswith('fullscreen submitted='):
+                    legacy = _number(_fields(body.split(' ', 1)[1]), 'submitted')
+                continue
+            if body.startswith('installed='):
+                f = _fields(body)
+                if (installed or f['verified'] != '1' or f['installed'] != '1' or
+                        f['mode'] != mode or mode not in ('proof', 'native')):
+                    raise ValueError('mask installation mismatch')
+                installed = True
+            elif body.startswith(('proof n=', 'fullscreen submitted=')):
+                if not installed or event or pending:
+                    raise ValueError('missing preceding mask report')
+                f = _fields(body.split(' ', 1)[1])
+                if body.startswith('proof n='):
+                    if (f['samples'] != '1' or f['different'] != '0' or f['approved'] != '1' or
+                            f['consumed'] != '1' or f['hr'] != '00000000' or f['result'] != 'identical'):
+                        raise ValueError('uncertified mask output')
+                    event = ('proof', f)
+                else:
+                    fallback = max(fallback, _number(f, 'fallback'))
+                    if (mode != 'native' or f['readback'] != '0' or f['fallback'] != '0' or f['known'] != '1'):
+                        raise ValueError('invalid published mask')
+                    event = ('published', f)
+            elif body.startswith('maskKey '):
+                f = _fields(body.split(' ', 1)[1])
+                fallback = max(fallback, _number(f, 'fallback'))
+                if f['phase'] == 'retire' and not event:
+                    event = ('retire', {})
+                if not event:
+                    raise ValueError('orphan mask key')
+                pending.append(f)
+                if len(pending) < _number(f, 'active') <= 4:
+                    continue
+                generation, domain = _number(f, 'generation'), _number(f, 'set')
+                old = domains[-1] if domains else None
+                same = old and (generation, domain) == (old['generation'], old['set'])
+                group = _mask_group(pending, event, old if same else None)
+                if not same:
+                    if not old or generation > old['generation']:
+                        if domain or group['first'] != 1 or (old and not old['retired']):
+                            raise ValueError('missing generation retirement or initial key')
+                        last = 0
+                    elif (generation != old['generation'] or domain != old['set']+1 or
+                          old['retired'] or group['first'] != old['last']+1):
+                        raise ValueError('stale attachment set')
+                    else:
+                        old['retired'] = True
+                    domains.append(group)
+                else:
+                    domains[-1] = group
+                current = [d for d in domains if d['generation'] == generation]
+                proofs = sum(d['proofs'] for d in current)
+                if event[0] == 'proof' and _number(event[1], 'n') != proofs:
+                    raise ValueError('inconsistent material proof count')
+                if event[0] == 'published':
+                    n, hits = _number(event[1], 'submitted'), _number(event[1], 'reused')
+                    if (n <= last or n+proofs != group['last'] or
+                            not group['reused'] <= hits <= n-group['submitted']+group['reused']):
+                        raise ValueError('publication does not match material counters')
+                    last = n
+                    reports += 1
+                pending, event = [], None
+        except (KeyError, ValueError) as err:
+            if len(problems) < 16:
+                problems.append(f'UI12 record {index} {err}')
+    if available:
+        if pending or event or not installed or not domains:
+            problems.append('incomplete mask evidence')
+        for k in totals:
+            totals[k] = sum(group[k] for group in domains)
+        if mode == 'native' and not (totals['submitted'] and reports):
+            problems.append('no committed mask')
+    else:
+        totals['submitted'] = legacy
+    return dict(available=available, legacy=not available, verified=available and not problems,
+                problems=problems, mode=mode, domains=domains, fallback=fallback, **totals)

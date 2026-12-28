@@ -86,10 +86,11 @@ struct Session {
             ++tests;
             if(telemetry)Log("UI12 MS proof=%llu extent=%ux%u samples=%u pixels=%u changed=%u different=%u resolvedDifferent=%u "
                 "accepted=%d consumed=%d tiles=%u/%u result=%s hr=%08lX batch=%d lists=%u imports=%u "
-                "metadataCount=%u metadataCapacity=%u overflow=%u transferBytes=%llu",tests,e.width,e.height,e.samples,e.pixels,
+                "metadataCount=%u metadataCapacity=%u overflow=%u transferBytes=%llu input=%ux%u directSource=%d sourceBytes=%llu",
+                tests,e.width,e.height,e.samples,e.pixels,
                 e.changed,e.different,e.resolvedDifferent,e.Exact(),e.consumed,e.returned,e.tiles,
                 e.failure?e.failure:e.Exact()?"exact":"empty",e.hr,e.batch,e.lists,e.imports,e.exceptions,
-                e.maximum,e.overflow,e.transferBytes);
+                e.maximum,e.overflow,e.transferBytes,e.sourceWidth,e.sourceHeight,e.directSource,e.sourceBytes);
             if(e.failure || tests>=5 || (selected==Mode::Proof && e.Exact()))stopped=true;
         }
         if(telemetry && e.committed) {
@@ -98,8 +99,10 @@ struct Session {
             // an incomplete interval cannot hide behind a 300-frame total.
             if(batch || published==1 || !(published%300))
                 Log("UI12 MS published=%llu requests=%llu extent=%ux%u samples=8 bandRows=%u nativeDraws=%llu "
-                    "reused=%d proofs=%llu fallback=%llu transferBytes=%llu readback=0 batch=%d lists=%llu imports=%llu",
-                    published,requests,e.width,e.height,e.rows,tiles,e.reused,tests,refused,e.transferBytes,batch,lists,imports);
+                    "reused=%d proofs=%llu fallback=%llu transferBytes=%llu readback=0 batch=%d lists=%llu imports=%llu "
+                    "input=%ux%u directSource=%d sourceBytes=%llu",
+                    published,requests,e.width,e.height,e.rows,tiles,e.reused,tests,refused,e.transferBytes,batch,lists,imports,
+                    e.sourceWidth,e.sourceHeight,e.directSource,e.sourceBytes);
         } else if(!taken) {
             ++refused;
             if(telemetry && (refused<=3 || !(refused%600)))

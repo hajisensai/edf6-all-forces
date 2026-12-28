@@ -77,6 +77,7 @@ struct Material {
 };
 struct Fixture {
     UINT w=73,h=519;
+    bool exported=false;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> dc;
     ComPtr<ID3D11VertexShader> vs;
@@ -94,7 +95,8 @@ struct Fixture {
     D3D11_RECT clip{};
     SampleCompositor renderer;
     SampleGeometry geometry{};
-    bool Init(ID3D11Device* base,ID3D11DeviceContext* context,const Pair& pair,UINT height,bool asSrv) {
+    bool Init(ID3D11Device* base,ID3D11DeviceContext* context,const Pair& pair,UINT height,bool asSrv,bool share) {
+        exported=share;
         device=base;dc=context;h=height;
         const auto& v=pair.vs;const auto& p=pair.ps;
         HR(device->CreateVertexShader(v.data,v.bytes,nullptr,&vs));
@@ -139,9 +141,9 @@ struct Fixture {
         t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         HR(device->CreateTexture2D(&t,nullptr,&staging));
         t.Width=w;t.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;t.Usage=D3D11_USAGE_DEFAULT;t.CPUAccessFlags=0;
-        t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;t.MiscFlags=crew::post12::kSharedFlags;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;t.MiscFlags=exported?crew::post12::kSharedFlags:0;
         HR(device->CreateTexture2D(&t,nullptr,&source));
-        CHECK(crew::post12::AttachShared(source.Get()));
+        if(exported)CHECK(crew::post12::AttachShared(source.Get()));
         HR(device->CreateShaderResourceView(source.Get(),nullptr,&sampled));
         clip=asSrv?D3D11_RECT{0,0,LONG(w),LONG(h)}:D3D11_RECT{1,3,LONG(w-2),LONG(h-5)};
         return true;
@@ -245,6 +247,8 @@ struct Fixture {
                         e.pixels,e.different,e.resolvedDifferent,e.issued,e.returned,e.failure?e.failure:"ok",e.hr);
             CHECK(ran && e.consumed && e.known && e.tiles==(h+255)/256 && e.issued==e.tiles &&
                   e.returned==e.tiles && e.packed==1 && State());
+            CHECK(e.directSource==exported && e.sourceWidth==w && e.sourceHeight==h &&
+                  e.sourceBytes==(exported?0:UINT64(w)*h*8));
             CHECK(e.batch==batch && e.lists==(batch?1u:e.tiles) && e.imports==e.lists && !e.overflow);
             if(batch && e.proof) {
                 CHECK(e.maximum && e.exceptions<=e.maximum);
@@ -302,9 +306,9 @@ bool Run(const wchar_t* path,bool debug) {
         CHECK(create);HR(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)));HR(d.As(&native));
     }
     Material material;CHECK(material.Load(path));
-    for(unsigned i=0;i<2;++i) {
+    for(unsigned i=0;i<4;++i) {
         Fixture f;
-        CHECK(f.Init(device.Get(),dc.Get(),material.code,i?127:519,i==0));
+        CHECK(f.Init(device.Get(),dc.Get(),material.code,(i&1)?127:519,!(i&1),i<2));
         CHECK(f.Exercise(material,false));
         CHECK(f.Exercise(material,true));
     }

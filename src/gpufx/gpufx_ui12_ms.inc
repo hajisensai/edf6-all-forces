@@ -142,8 +142,8 @@ struct Draw {
         if(view.Format!=hdr || view.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
            view.Texture2D.MostDetailedMip || (view.Texture2D.MipLevels!=1 && view.Texture2D.MipLevels!=UINT_MAX) ||
            !TextureOf(input.Get(),source,s) || !Compatible(s.Format,hdr) ||
-           (s.MiscFlags&post12::kSharedFlags)!=post12::kSharedFlags)return Fail(e,"colour source");
-        key.sw=s.Width;key.sh=s.Height;
+           (s.MiscFlags && s.MiscFlags!=post12::kSharedFlags))return Fail(e,"colour source");
+        e.sourceWidth=key.sw=s.Width;e.sourceHeight=key.sh=s.Height;
         return true;
     }
     bool Targets(SampleEvidence& e) noexcept {
@@ -356,7 +356,7 @@ struct SampleCompositor::State {
     Link ready,done;
     ms::Frame frames[3];
     UINT64 sequence=0;
-    bool approved=false,blocked=false;
+    bool approved=false,blocked=false,directSource=false;
     bool Complete() const noexcept {
         return !sequence || (done.fence && done.fence->GetCompletedValue()>=sequence);
     }
@@ -372,14 +372,16 @@ struct SampleCompositor::State {
         return !blocked && dc.Get()==c.dc.Get() && vs.Get()==c.vs.Get() && ps.Get()==c.ps.Get() &&
                layout.Get()==c.layout.Get() && !std::memcmp(&key,&c.key,sizeof(key)) &&
                code.vs.data==p.vs.data && code.vs.bytes==p.vs.bytes && code.ps.data==p.ps.data &&
-               code.ps.bytes==p.ps.bytes && sampled.host.Get()==c.source.Get() && sourceView.Get()==c.input.Get() &&
-               post12::BorrowShared(c.source.Get(),device.Get(),&current) && current.Get()==sampled.gpu.Get();
+               code.ps.bytes==p.ps.bytes && sourceView.Get()==c.input.Get() &&
+               (!directSource || (sampled.host.Get()==c.source.Get() &&
+                   post12::BorrowShared(c.source.Get(),device.Get(),&current) && current.Get()==sampled.gpu.Get()));
     }
     bool Budget(IDXGIAdapter* adapter,const ms::Draw& c,SampleEvidence& e) noexcept {
         D3D11_TEXTURE2D_DESC target{};c.dest->GetDesc(&target);
         const bool direct=(target.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0;
         const UINT64 reserve=UINT64(128)<<20;
-        const UINT64 need=batch.LogicalBytes(key.w,key.h,e.rows)+UINT64(key.w)*key.h*(direct?40:72)+reserve;
+        const UINT64 need=batch.LogicalBytes(key.w,key.h,e.rows)+UINT64(key.w)*key.h*(direct?40:72)+
+                          (directSource?0:UINT64(key.sw)*key.sh*8)+reserve;
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
         if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<need)
             return ms::Fail(e,"proof commit budget",E_OUTOFMEMORY);
@@ -546,16 +548,21 @@ struct SampleCompositor::State {
         if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return ms::Fail(e,"adapter");
         if(e.batch)batch.Plan(key.w,key.h);
-        if(!Budget(adapter.Get(),c,e))return false;
         auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
         if(FAILED(hr))return ms::Fail(e,"device",hr);
-        if(!post12::BorrowShared(c.source.Get(),device.Get(),&sampled.gpu))return ms::Fail(e,"unexported source");
+        directSource=post12::BorrowShared(c.source.Get(),device.Get(),&sampled.gpu);
+        if(!Budget(adapter.Get(),c,e))return false;
+        // NativeInterface12 can run independently of any exporting post pass.
+        // Keep normal render targets intact and snapshot the current HDR data
+        // once on D3D11 when there is no live, same-device shared import.
+        if(directSource)sampled.host=c.source;
+        else if(!Share(sampled,key.sw,key.sh,ms::hdr,D3D11_BIND_SHADER_RESOURCE,e))return false;
         const auto d=sampled.gpu->GetDesc();
         if(d.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width!=key.sw || d.Height!=key.sh ||
            d.DepthOrArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality ||
            !Compatible(d.Format,ms::hdr) || (d.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
            !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))return ms::Fail(e,"alias shape");
-        sampled.host=c.source;sourceView=c.input;
+        sourceView=c.input;
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return ms::Fail(e,"queue",hr);
         if(!ready.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return ms::Fail(e,"fences");
@@ -653,6 +660,7 @@ struct SampleCompositor::State {
     }
     void Pack(const ms::Draw& c,SampleEvidence& e) noexcept {
         ms::Isolation scope(dc.Get(),scratch.Get());
+        if(!directSource)dc->CopyResource(sampled.host.Get(),c.source.Get());
         const D3D11_BOX box{c.offset,0,0,c.offset+80,1,1};
         dc->CopySubresourceRegion(raw.Get(),0,0,0,0,c.vb.Get(),0,&box);
         ID3D11Buffer* cb[]={c.constants[0].Get(),c.constants[1].Get(),c.constants[2].Get()};
@@ -678,6 +686,7 @@ struct SampleCompositor::State {
     bool Run(const ms::Draw& c,bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
         if(!permit.Current())return ms::Fail(e,"session",E_ABORT);
         e.maximum=batch.maximum;e.transferBytes=batch.LogicalBytes(key.w,key.h,e.rows);
+        e.directSource=directSource;e.sourceBytes=directSource?0:UINT64(key.sw)*key.sh*8;
         e.known=approved;
         if(approved && !allowCommit)return false;
         const auto complete=done.fence->GetCompletedValue();
@@ -733,7 +742,8 @@ SampleCompositor::~SampleCompositor() noexcept=default;
 bool SampleCompositor::Reset() noexcept {
     if(!state_)return true;
     state_->blocked=true;
-    state_->sourceView.Reset();state_->sampled.host.Reset();
+    state_->sourceView.Reset();
+    if(state_->directSource)state_->sampled.host.Reset();
     if(!state_->Complete())return false;
     state_.reset();
     return true;
