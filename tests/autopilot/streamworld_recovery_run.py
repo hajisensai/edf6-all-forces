@@ -3,10 +3,13 @@
 Default is preflight only. --run uses the existing offline mission,
 normal exit, mission-cycle result suppression and save verification.
 No input, equipment or mission-script override is supplied.
+--stock-blast runs a distinct comparison with stock blast handling for
+that offline process only. Its evidence does not certify the default.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
@@ -14,6 +17,7 @@ import re
 import shutil
 
 import _paths_autopilot  # noqa: F401
+import allforces_launch
 import drive
 import gamedir
 import perfrun
@@ -38,19 +42,26 @@ def _clock(line):
     return (int(match[1])*3600+int(match[2])*60+float(match[3])) if match else None
 
 
-def analyze(crew, pilot):
+def analyze(crew, pilot, *, stock_blast=None):
     problems=[]
     rows=[]
+    states=[]
     periods=[]
     for line in crew.splitlines():
         if 'SWRECOVER ' in line:
             tag=line.partition('SWRECOVER ')[2].split()[0]
             rows.append(dict(tag=tag,stamp=_clock(line),**_values(line)))
+        if 'SWBONES state ' in line:
+            states.append(dict(stamp=_clock(line),**_values(line)))
         if 'PERFCOMBAT frames=' in line:
             periods.append((_clock(line),_values(line)))
     if any(token in crew for token in ('SWROUND planned','SWBACK hit','SWWIN hit','SWSTANDBY ',
-                                       'SWJOURNEY begin','CRASH unhandled','SWRECOVER incomplete')):
-        problems.append('conflicting probe, incomplete identity or game fault')
+                                       'SWJOURNEY begin','CRASH unhandled')):
+        problems.append('conflicting probe or game fault')
+    for reason in re.findall(r'SWRECOVER incomplete reason=(\S+)',crew):
+        problems.append('incomplete observation: '+reason)
+    if any(r['tag']=='incomplete' for r in rows) and not problems:
+        problems.append('incomplete observation')
     if (not all(token in pilot for token in ('CYCLE armed:', 'CYCLE 0/1 entered: the mission runs (row 5)',
                                              'CYCLE result=2 ABORT', 'Result_Offline skipped', 'CYCLE done:')) or
             re.search(r'CYCLE (?:failed|refused)|CYCLE result=1 CLEAR|ended on its own',pilot)):
@@ -58,7 +69,17 @@ def analyze(crew, pilot):
     if not periods or any(p.get('rounds_player',0) for _,p in periods):
         problems.append('missing combat witness or player fire detected')
     selected=[r for r in rows if r['tag'] not in ('requested','loss','rising')]
-    summary=dict(records=rows,problems=problems,enemy_hits=0,verified=False)
+    summary=dict(records=rows,problems=problems,enemy_hits=0,verified=False,
+                 states=states,enemy_hits_total=sum(p.get('enemy_hits',0) for _,p in periods),
+                 player_rounds=sum(p.get('rounds_player',0) for _,p in periods),
+                 blast_mode='historical' if stock_blast is None else ('stock' if stock_blast else 'default'))
+    if stock_blast is not None:
+        expected=int(not stock_blast)
+        summary['expected_model']=expected
+        if ('BLASTWAVE installed:' not in crew or not states or
+                any(s.get('ExplosionModel')!=expected or s.get('effective')!=expected or
+                    s.get('gravity_ready')!=1 for s in states)):
+            problems.append('runtime explosion settings are absent, inconsistent or different from this comparison')
     if [r['tag'] for r in selected]!=['ready','fallen','motion','recovered']:
         problems.append('natural standing, knockdown, simulation and recovery were not all observed')
         return summary
@@ -96,12 +117,33 @@ def analyze(crew, pilot):
     return summary
 
 
-def preflight(game,crew,autopilot):
-    mods=Path(game,'Mods')
+def _range_configured(ini):
+    # Match drive.pack_content against the isolated install without
+    # mounting it. The plugin only accepts the fixed range id (kRange).
+    section=''
+    for line in ini.read_text(encoding='utf-8-sig',errors='replace').splitlines():
+        line=line.strip()
+        if line.startswith('[') and line.endswith(']'):
+            section=line[1:-1].strip().lower()
+        elif section=='vehiclecrew':
+            key,_,value=line.partition('=')
+            if key.strip().lower()=='testrangecontent':
+                return bool(re.fullmatch(r'0*68(?:[ \t]*[;#].*)?',value.strip()))
+    return False
+
+
+def preflight(game,crew,autopilot,*,active=False):
+    # The launcher chooses one complete install. Never mix the user's
+    # ordinary Mods directory with files in the isolated profile.
+    mods=Path(allforces_launch.plugins_dir(game)).parent
+    if not allforces_launch.is_installed(game) or not _range_configured(mods/'Plugins/EDF6VehicleCrew.ini'):
+        raise RuntimeError('missing installed plugin or offline range pack')
+    if active and (mods!=Path(game,'Mods') or drive.mission_target(game,MISSION)!=(5,68)):
+        raise RuntimeError('the mounted mission and the game driver disagree')
     mission=mods/'MISSION'/KEY
-    row,mode=drive.mission_target(game,MISSION)
     listing=sgo.load(data=(mods/'MISSION/MISSIONLIST_EDF6TR.OFFLINE.LIST.SGO').read_bytes())['table']
-    if row!=5 or mode<=0 or listing[row][2]!=KEY or (mission/'MISSION.BVM').exists():
+    if (len(listing)<=5 or list(listing[5][:3])!=[5.,'app:/Mission/'+KEY,KEY]
+            or (mission/'MISSION.BVM').exists()):
         raise RuntimeError('the installed offline mission differs')
     if any(digest(mission/k)!=v for k,v in EXPECTED.items()):
         raise RuntimeError('the original Erginus script or spawn points differ')
@@ -112,12 +154,44 @@ def preflight(game,crew,autopilot):
     return mods
 
 
+@contextmanager
+def _mounted_profile(game,crew,autopilot,report):
+    with drive.gamelease.lease(game,'Read-only player recovery verification'):
+        drive.require_closed()
+        profile=preflight(game,crew,autopilot)
+
+        def layout():
+            root=Path(game)
+            folders=(root/'Mods',root/allforces_launch.AF_DIR,root/allforces_launch.BACKUP_DIR)
+            return (tuple(p.stat().st_ino if p.exists() else None for p in folders),
+                    digest(root/allforces_launch.INI_FILE),digest(root/allforces_launch.STATE_FILE))
+
+        before=layout()
+        identity=profile.stat().st_ino
+        try:
+            with drive.test_mount(game):
+                mods=preflight(game,crew,autopilot,active=True)
+                if mods.stat().st_ino!=identity:
+                    raise RuntimeError('the selected installation changed on mount')
+                yield mods
+        finally:
+            report['profile_restored']=layout()==before
+            if not report['profile_restored']:
+                report['problems'].append('the selected profile or loader state did not restore exactly')
+
+
+def _settings(stock_blast):
+    base=('Debug=1','PerfCombat=1','PerfProbe=0')
+    return base+('ExplosionModel=0',) if stock_blast else base
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('out',type=Path)
     ap.add_argument('--crew',required=True,type=Path)
     ap.add_argument('--autopilot',required=True,type=Path)
     ap.add_argument('--run',action='store_true',help='launch after validating mission and backups')
+    ap.add_argument('--stock-blast',action='store_true',help='separate stock blast comparison in this run only')
     args=ap.parse_args()
     game=gamedir.find_or_dev()
     crew,autopilot=args.crew.resolve(),args.autopilot.resolve()
@@ -127,10 +201,9 @@ def main():
         return 0
     out=args.out.resolve()
     out.mkdir(parents=True,exist_ok=False)
-    report=dict(mission=MISSION,difficulty=0,problems=[],verified=False)
-    with drive.gamelease.lease(game,'Read-only player recovery verification'):
-        drive.require_closed()
-        mods=preflight(game,crew,autopilot)
+    report=dict(mission=MISSION,difficulty=0,problems=[],verified=False,
+                blast_mode='stock' if args.stock_blast else 'default')
+    with _mounted_profile(game,crew,autopilot,report) as mods:
         before_saves=saves()
         if not before_saves or not any(p.upper().endswith('MAIN.GST') for p in before_saves):
             raise RuntimeError('missing current saves, no launch')
@@ -141,7 +214,7 @@ def main():
         names=['Plugins/EDF6VehicleCrew.dll','Plugins/EDF6VehicleCrew.ini',
                *['Plugins/'+drive.NAME+ext for ext in (*drive.SESSION_EXTS,'.session.json')]]
         before={k:digest(mods/k) for k in names}
-        log=mods/'Plugins/EDF6VehicleCrew.log'
+        log=perfrun.plugin_log(game)  # run_log appends .1/.2 for rotated logs
         mark=perfrun.log_mark(log)
         try:
             report['crew_sha256']=digest(crew)
@@ -149,11 +222,13 @@ def main():
             report['driver_rc']=drive.run(game,MISSION,0,270,str(out/'autopilot.log'),
                 extra=('probe swshift recovery',),cycle=(1,90.,False),
                 place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',),
-                ini=('Debug=1','PerfCombat=1','PerfProbe=0'),probe_dll=str(autopilot),nudge=False,audible=False)
+                ini=_settings(args.stock_blast),probe_dll=str(autopilot),nudge=False,audible=False)
             raw=perfrun.run_log(log,mark) or b''
             (out/'vehiclecrew.log').write_bytes(raw)
             pilot=(out/'autopilot.log').read_text(encoding='utf-8',errors='replace')
-            report.update(analyze(raw.decode('utf-8','replace'),pilot))
+            report.update(analyze(raw.decode('utf-8','replace'),pilot,stock_blast=args.stock_blast))
+            if not raw or raw.startswith(b'(perfrun:'):
+                report['problems'].append('the marked session log is incomplete')
             if report['driver_rc']:
                 report['problems'].append('driver did not verify clean muted shutdown')
         except Exception as err:
@@ -167,6 +242,8 @@ def main():
             if not report['files_restored']:
                 report['problems'].append('temporary probe files did not restore exactly')
     report['verified']=not report['problems']
+    report['default_recoveries']=int(report['verified'] and not args.stock_blast)
+    report['stock_recoveries']=int(report['verified'] and args.stock_blast)
     (out/'recovery.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(out/'recovery.json',report['problems'])
     return int(not report['verified'])

@@ -210,6 +210,80 @@ void Eligibility() {
         CHECK(!good.Same(bad));
     }
 }
+void UniqueMotions() {
+    rs::MotionUsers list;
+    CHECK(!list.Add(rs::count,2));
+    CHECK(!list.Add(0,0));
+    for(unsigned i=0;i<rs::count;++i) {
+        const auto id=2+i*rs::MotionUsers::buckets;
+        CHECK(list.Add(i,id));
+        CHECK(!list.Add(i,id+1));
+        CHECK(!list.Add(i+1,id)); // same motion cannot belong to two rows
+        list.Visit(id);
+        list.Visit(0);
+        list.Visit(id+1);
+    }
+    for(unsigned i=0;i<rs::count;++i)CHECK(list.uses[i]==1);
+    list.Visit(2+(rs::count-2)*rs::MotionUsers::buckets);
+    for(unsigned i=0;i<rs::count;++i)CHECK(list.uses[i]==(i==rs::count-2 ? 2u : 1u));
+}
+void Placement() {
+    using P=rs::Placement;
+    constexpr float lower[]={-65636.f,-32768.f,-65636.f},upper[]={65636.f,32768.f,65636.f};
+    float by[]={63587.f,0.f,-63587.f};
+    rs::Pose p{};
+    const auto check=[&] {return p.Plan(by,lower,upper,2048.);};
+    CHECK(check()==P::Carry);
+    p.box[0]=1.f;CHECK(check()==P::Carry);
+    p.box[0]=1.25f;CHECK(check()==P::Hold);
+    p.box[0]=1.f;p.box[3]=-1.25f;CHECK(check()==P::Hold);
+    p.box[3]=0.f;p.previous[0]=2.f;CHECK(check()==P::Hold);
+    p.previous[0]=0.f;p.centre[2]=-1.0000001;CHECK(check()==P::Hold);
+    p.centre[2]=0.;p.high[0]=1.f;p.low[0]=.00001f;CHECK(check()==P::Hold);
+    p.low[0]=0.f;p.high[0]=63589.f;CHECK(check()==P::Reject);
+    p.high[0]=0.f;by[1]=.5f;CHECK(check()==P::Reject);
+    by[1]=0.f;p.previous[3]=NAN;CHECK(check()==P::Reject);
+    p.previous[3]=0.f;p.box[4]=2.f;CHECK(check()==P::Reject);
+    p.box[4]=0.f;p.centre[1]=33000.;CHECK(check()==P::Reject);
+    p.centre[1]=0.;by[2]=NAN;CHECK(check()==P::Reject);
+}
+void Boundary() {
+    // Exercise the native task again, this time retaining its translation
+    // for all safe steps. Hold the whole set together only at the edge.
+    using P=rs::Placement;
+    for(float half:{61540.f,65636.f,261220.f}) {
+        scene.Reset();
+        unsigned holds=0,carried=0;
+        const float lo[]={-half,-32768.f,-half},hi[]={half,32768.f,half};
+        for(int step=0;step<512;++step) {
+            const int leg=step/64;
+            const float d=leg%2 ? 24576.f : -24576.f;
+            alignas(16) const float by[4]={leg<2 ? 0.f : d,0.f,(leg==2 || leg==3) ? 0.f : leg<6 ? d : -d,0.f};
+            std::array<rs::Pose,rs::count> old{};
+            bool hold=false;
+            for(unsigned i=0;i<rs::count;++i) {
+                old[i]=scene.Get(i);
+                const auto action=old[i].Plan(by,lo,hi,2048.);
+                CHECK(action!=P::Reject);
+                hold|=action==P::Hold;
+            }
+            scene.Shift(by);
+            if(hold)++holds;
+            else ++carried;
+            for(unsigned i=0;i<rs::count;++i) {
+                const auto moved=scene.Get(i);
+                CHECK(old[i].NativeTranslation(moved,by));
+                if(hold)old[i].Horizontal(scene.bodies[kFirst+i],scene.moves[i+2],scene.boxes[i+kFirst]);
+                const auto now=scene.Get(i);
+                CHECK(std::memcmp(&now,hold ? &old[i] : &moved,sizeof now)==0);
+                constexpr float zero[3]={};
+                CHECK(now.Plan(zero,lo,hi,2048.)==P::Carry);
+            }
+        }
+        CHECK(holds>0 && carried>0);
+        std::printf("half %.0f: %u complete holds, %u ordinary native translations\n",half,holds,carried);
+    }
+}
 void Pending() {
     const auto test=reinterpret_cast<bool(__fastcall*)(void*)>(image+0x17E720);
     auto* h=scene.handles[0];
@@ -280,7 +354,7 @@ void Timeline() {
 } // namespace
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    Eligibility();
+    Eligibility();UniqueMotions();Placement();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)
         return failed ? 1 : 77;
     const auto module=LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);
@@ -294,7 +368,7 @@ int main(int argc,char** argv) {
     InstalledGate();
     scene.Reset();Pending();
     std::puts("pending and generation controls checked");
-    Timeline();
+    Timeline();Boundary();
     std::printf("streamworld_shift_reserve: %u checks, %u failures, %u parts, %u transforms and joins, %u removals\n",
                 checks,failed,rs::count,scene.transform[0]*rs::count,scene.removed[0]*rs::count);
     FreeLibrary(module);

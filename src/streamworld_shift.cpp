@@ -43,6 +43,8 @@
 #include "objref.h"
 #include "plugin_log.h"
 #include "config.h"
+#include "host_settings.h"
+#include "gravity.h"
 #include "scene.h"
 #include "scene_object.h"
 #include <Windows.h>

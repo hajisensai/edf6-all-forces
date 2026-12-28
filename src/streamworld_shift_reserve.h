@@ -81,6 +81,30 @@ struct Identity {
         return Eligible() && other.Eligible() && id==other.id && motion==other.motion && part==other.part;
     }
 };
+// A list of full motion indices, not slot-only body IDs. Count uses
+// including inactive and attached bodies. Even deliberately colliding
+// indices are compared exactly. Rebuild on each side of a shift.
+struct MotionUsers {
+    static constexpr unsigned buckets=64;
+    std::uint32_t key[count]{};
+    unsigned first[buckets]{},next[count]{},uses[count]{};
+
+    bool Add(unsigned row,std::uint32_t motion) noexcept {
+        if(row>=count || !motion || key[row])return false;
+        auto& head=first[motion&(buckets-1u)];
+        for(unsigned i=head;i;i=next[i-1])if(key[i-1]==motion)return false;
+        key[row]=motion;next[row]=head;head=row+1;
+        return true;
+    }
+    void Visit(std::uint32_t motion) noexcept {
+        if(!motion)return;
+        for(unsigned i=first[motion&(buckets-1u)];i;i=next[i-1]) {
+            if(key[i-1]==motion){++uses[i-1];return;}
+        }
+    }
+};
+enum class Placement {Reject,Carry,Hold};
+
 struct Pose {
     float high[3]{},low[3]{},box[6]{},previous[6]{};
     double centre[3]{};
@@ -88,6 +112,34 @@ struct Pose {
         std::memcpy(high,body+0x30,sizeof high);std::memcpy(low,body+0x40,sizeof low);
         std::memcpy(box,body+0x60,sizeof box);std::memcpy(previous,prior,sizeof previous);
         std::memcpy(centre,move+0x10,sizeof centre);
+    }
+    // If all active coordinates remain safe, keep the native shift.
+    // Reject an already outlying pose. Keeping such an anchor cannot
+    // repair a previous failure, and must not mask one in observation.
+    Placement Plan(const float* delta,const float* lower,const float* upper,double margin) const noexcept {
+        if(delta[1]!=0.f || !std::isfinite(margin) || margin<0.)return Placement::Reject;
+        Placement result=Placement::Carry;
+        const bool previousEmpty=previous[4]>previous[0] || previous[5]>previous[1] || previous[3]>previous[2];
+        for(unsigned i=0;i<3;++i) {
+            const unsigned minAt=i==2 ? 3 : i+4;
+            const double shift=delta[i];
+            const double room=i==1 ? 0. : margin;
+            const double lowBound=double(lower[i])+room,highBound=double(upper[i])-room;
+            if(!std::isfinite(lowBound+highBound+shift) || !(lowBound<highBound) ||
+               !(box[minAt]<=box[i]) || !std::isfinite(previous[minAt]) || !std::isfinite(previous[i]))
+                return Placement::Reject;
+            const auto fits=[&](double position,double projected) noexcept {
+                if(!(position>=lowBound && position<=highBound) || !std::isfinite(projected))return false;
+                if(projected<lowBound || projected>highBound)result=Placement::Hold;
+                return true;
+            };
+            const double at=double(high[i])+low[i];
+            if(!fits(at,at+shift) || !fits(centre[i],centre[i]+shift) ||
+               !fits(box[minAt],box[minAt]+delta[i]) || !fits(box[i],box[i]+delta[i]) ||
+               (!previousEmpty && (!fits(previous[minAt],previous[minAt]+delta[i]) ||
+                                   !fits(previous[i],previous[i]+delta[i]))))return Placement::Reject;
+        }
+        return result;
     }
     bool NativeTranslation(const Pose& after,const float* delta) const noexcept {
         for(int i=0;i<3;++i) {

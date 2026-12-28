@@ -10,10 +10,32 @@ struct Bone {
     double relative[3]{};
     bool dynamic=false;
 };
+// Independent observation. These counters cannot promote a sample
+// to a pass. In particular mode 4 without joined bodies, or airborne
+// flinching with all 18 instances still present, is not a knockdown.
+struct Details {
+    unsigned modes[6]{},flagsOr=0,flagsAnd=~0u,motions=0,single=0,standingFlags=0,idle=0,stationary=0;
+    unsigned joined=0,queued=0,instances=0,dynamic=0;
+    bool fallen=false,support=false;
+    bool configured=false,effective=false,gravityReady=false;
+    unsigned block1=0,block2=0,block3=0,teamState=0,flinch=0;
+    double speed=0.;
+    bool Same(const Details& other) const noexcept {
+        return !std::memcmp(modes,other.modes,sizeof modes) && flagsOr==other.flagsOr && flagsAnd==other.flagsAnd &&
+               motions==other.motions && single==other.single && standingFlags==other.standingFlags &&
+               idle==other.idle && stationary==other.stationary && joined==other.joined && queued==other.queued &&
+               instances==other.instances && dynamic==other.dynamic && fallen==other.fallen && support==other.support &&
+               configured==other.configured && effective==other.effective && gravityReady==other.gravityReady &&
+               block1==other.block1 && block2==other.block2 && block3==other.block3 && teamState==other.teamState &&
+               bool(flinch)==bool(other.flinch);
+    }
+};
 struct Watch {
     WeakRef player;
     const unsigned char* holder=nullptr;
     proof::Trace trace{};
+    Details details{};
+    std::uint64_t sampled=0;
     Bone bones[proof::kParts]{};
     bool active=false;
 };
@@ -23,9 +45,28 @@ void Finish(const char* why) noexcept {
     if(why)Log("SWRECOVER incomplete reason=%s",why);
     watch=Watch{};
 }
-bool Read(unsigned char* human,proof::Reading& frame) noexcept {
+void Observe(const proof::Reading& frame,Details& state) noexcept {
+    state.joined=frame.joined;state.queued=frame.queued;
+    state.instances=frame.instances;state.dynamic=frame.dynamic;
+    state.fallen=frame.fallen;state.support=frame.support;
+    const bool hit=frame.hp<watch.trace.oldHp;
+    if(watch.active && !hit && state.Same(watch.details) &&
+       (!watch.trace.hitAt || frame.ms-watch.sampled<500 || frame.ms-watch.trace.hitAt>6000))return;
+    watch.details=state;
+    watch.sampled=frame.ms;
+    Log("SWBONES state ms=%llu hp=%.4f hit=%u fallen=%u support=%u verified=%u raw0=%u raw1=%u raw2=%u raw3=%u raw4=%u "
+        "other=%u dynamic=%u joined=%u queued=%u instances=%u flags_or=%u flags_and=%u motions=%u self=%u "
+        "standby_flags=%u idle_status=%u stationary=%u peak_speed=%.6f ExplosionModel=%u effective=%u gravity_ready=%u "
+        "gate1=%u gate2=%u gate3=%u gate39c=%u flinch_ticks=%u",
+        static_cast<unsigned long long>(frame.ms),frame.hp,hit ? 1u : 0u,frame.fallen ? 1u : 0u,frame.support ? 1u : 0u,
+        frame.verified,state.modes[0],state.modes[1],state.modes[2],state.modes[3],state.modes[4],state.modes[5],
+        frame.dynamic,frame.joined,frame.queued,frame.instances,state.flagsOr,state.flagsAnd,state.motions,state.single,
+        state.standingFlags,state.idle,state.stationary,state.speed,state.configured ? 1u : 0u,state.effective ? 1u : 0u,
+        state.gravityReady ? 1u : 0u,state.block1,state.block2,state.block3,state.teamState,state.flinch);
+}
+bool Read(unsigned char* human,proof::Reading& frame,Details& state) noexcept {
     auto* const world=Holder(0);
-    if(!world || !human || !Readable(human,0x1181) || human[kDead] || (At<std::uint32_t>(human,0x380)&0x80u))return false;
+    if(!world || !human || !Readable(human,0x11BC) || human[kDead] || (At<std::uint32_t>(human,0x380)&0x80u))return false;
     const dormant::Parts parts(human);
     if(parts.count!=proof::kParts)return false;
     const auto n=BodyCount(world);
@@ -35,6 +76,15 @@ bool Read(unsigned char* human,proof::Reading& frame) noexcept {
         watch.player=ObjRef::Of(human);watch.holder=world;
     }
     if(watch.holder!=world || !objref::ExistsHeld(watch.player) || !watch.player.Is(human))return false;
+    // Same two read-only decisions as BlastWaveTick. A registered
+    // hook alone says nothing about a particular mission's setting.
+    state.configured=Cfg().explosionModel;
+    state.effective=ExplosionModelInEffect();
+    state.gravityReady=gravity::Ready();
+    // Native human blow handler gates 0x571D5E..0x571D8C. A flinch
+    // starts the 30-tick cooldown at 0x572303 instead of a ragdoll.
+    state.block1=human[0x1181];state.block2=human[0x1182];state.block3=human[0x1183];
+    state.teamState=At<std::uint32_t>(human,0x39C);state.flinch=At<std::uint32_t>(human,0x11B8);
     frame.ms=GameMs();
     frame.hp=At<float>(human,0x2F8);frame.maximum=At<float>(human,0x2F4);
     frame.fallen=parts.fallen!=0;frame.support=human[0x711]!=0;
@@ -62,8 +112,20 @@ bool Read(unsigned char* human,proof::Reading& frame) noexcept {
         frame.instances+=instance[0xA0]!=0;
         frame.standby+=part.mode==1;
         frame.dynamic+=live;
+        ++state.modes[part.mode>=0 && part.mode<=4 ? part.mode : 5];
+        state.flagsAnd&=flags;state.flagsOr|=flags;
+        state.single+=At<std::uint32_t>(body,dormant::kNextBody)==id;
+        state.standingFlags+=flags==swshift::reserve::flags;
+        const auto* motion=dormant::MotionOf(world,At<std::uint32_t>(body,kBodyMotion));
+        if(motion) {
+            ++state.motions;
+            state.idle+=motion[0x5F]==1;
+            const auto rate=std::hypot(double(At<float>(motion,kMotionVel)),double(At<float>(motion,kMotionVel+4)),
+                                       double(At<float>(motion,kMotionVel+8)));
+            state.stationary+=rate==0.;
+            if(std::isfinite(rate))state.speed=(std::max)(state.speed,rate);
+        }
         if(live) {
-            const auto* motion=dormant::MotionOf(world,At<std::uint32_t>(body,kBodyMotion));
             if(!motion || !motion[0x5F])return false;
             double distance=0.,speed=0.;
             for(unsigned j=0;j<3;++j) {
@@ -95,11 +157,13 @@ void Poll() noexcept {
     unsigned char* const human=PlayerHuman();
     if(!human && !watch.active)return;
     proof::Reading frame;
-    if(!Read(human,frame)) {
+    Details state;
+    if(!Read(human,frame,state)) {
         if(watch.active)Finish("changed_identity_or_unavailable");
         return;
     }
     if(!watch.active && (!frame.Standing() || !(frame.hp>0.)))return;
+    Observe(frame,state);
     watch.active=true;requested.store(false,std::memory_order_release);
     const auto stage=watch.trace.Record(frame);
     using E=proof::Event;
