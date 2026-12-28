@@ -129,6 +129,31 @@ class LocalSurvey(unittest.TestCase):
         np.testing.assert_array_equal(a.roads[0].pts,[[-70.,8.],[70.,8.]])
         self.assertGreater(report['wet'],0)
 
+    def test_optional_ground_footprints_never_gain_a_height_or_override_water(self):
+        before = self.make()
+        extra = self.root/'outlines'
+        after = local.build(self.root,extra,LAT,LON,half=120,outlines=True)
+        self.assertNotIn('outlines_only',before)
+        self.assertEqual(after['buildings'],before['buildings'])
+        self.assertEqual(after['outlines_only']['complete'],1)
+        self.assertEqual(after['outlines_only']['represented'],1)
+        self.assertGreater(after['outlines_only']['nodes'],0)
+        self.assertEqual(after['wet'],before['wet'])
+        self.assertEqual((extra/(local.NAME+'.BLDG')).read_bytes(),(self.dest/(local.NAME+'.BLDG')).read_bytes())
+        layer = extra/'MAP'/(local.NAME+'.EDWS')
+        if EXE:
+            result = subprocess.run([EXE,'earthlocal',str(self.height),str(layer),str(LAT),str(LON)],
+                                    capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout)
+            self.assertIn(f"outline_nodes={after['outlines_only']['nodes']}",result.stdout)
+        grid = ws.Lattice(40,8)
+        field = np.zeros((grid.n,grid.n),np.uint8)
+        field[2,2],field[3,3] = ws.WATER,ws.ASPHALT
+        rings = [np.array([[-36,-36],[36,-36],[36,36],[-36,36]]),
+                 np.array([[-12,-12],[-12,12],[12,12],[12,-12]])]
+        local.stamp(field,grid,rings,ws.BUILT,True)
+        self.assertEqual((field[2,2],field[3,3],field[5,5],field[8,8]),(ws.WATER,ws.ASPHALT,0,ws.BUILT))
+
     def test_bad_inputs_leave_no_partial_map(self):
         path = self.root/'buildings.json'
         path.write_bytes(path.read_bytes()+b' ')
@@ -150,6 +175,49 @@ class LocalSurvey(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'checksum'):
             self.make()
         self.assertFalse(self.dest.exists())
+
+    def test_catalogue_stable_ids_and_damage_on_two_returns(self):
+        # Only the SWPR parser and SWPS state are exercised here. These
+        # synthetic bytes are never mounted and are not a collision test.
+        import streamworld_props as swp
+        import worldbuildings_pack as wp
+        self.make()
+        folder = self.dest/'MAP'
+        layer = folder/(local.NAME+'.EDWS')
+        names = ['']*6
+        names[swp.P_MDB],names[swp.P_HKT] = 'bd_test.mdb','bd_test.hkt'
+        part = swp.Part(2,tuple(names),v3=(0.,0.,16.),v4=(1.,1.,1.,0.))
+        template = swp.Template('bd_test','bd_test.mosb',1,300.,bytes(swp.RECORD),('','',''),1000.,
+                                (part,),b'SGO\0'+bytes(28))
+        props = swp.write([template],[swp.Prop(1,-58.,0.,-18.,0.,0),swp.Prop(2,67.5,0.,37.5,1.,0)])
+        mapping = {layer.name:layer.read_bytes(),local.NAME+'.PROPS':props}
+        for key in ('EDF6BLD_EARTHLOCAL_m1_0a','EDF6BLD_EARTHLOCAL_far_m1_0'):
+            for ext in ('MAD','RAB','MAC','IDX'):
+                mapping[f'{key}.{ext}'] = f'checksum fixture {ext}'.encode()
+        for name,raw in mapping.items():
+            (folder/name).write_bytes(raw)
+        entries = {k:(len(v),zlib.crc32(v)) for k,v in mapping.items()}
+        def generate(files):
+            (folder/(local.NAME+'.PACKS')).write_bytes(wp.pack_list(files))
+        generate(entries)
+        if not EXE:
+            return
+        def verify():
+            return subprocess.run([EXE,'earthlocal',str(self.height),str(layer),str(LAT),str(LON),'--catalogue'],
+                                  capture_output=True,text=True)
+        result = verify()
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertIn('objects=2 groups=0 destroyed=',result.stdout)
+        self.assertIn('returns=2',result.stdout)
+        key = 'EDF6BLD_EARTHLOCAL_m1_0a.MAD'
+        for missing in (key,layer.name,local.NAME+'.PROPS'):
+            generate({k:v for k,v in entries.items() if k!=missing})
+            self.assertEqual(verify().returncode,1)
+        generate(dict(entries,**{'UNRELATED.IDX':(1,1)}))
+        self.assertEqual(verify().returncode,1)
+        generate(entries)
+        (folder/key).write_bytes(b'changed')
+        self.assertEqual(verify().returncode,1)
 
     def test_runtime_obeys_origin_directory_and_mesh_coverage(self):
         report = self.make()

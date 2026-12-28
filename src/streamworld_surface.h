@@ -113,7 +113,7 @@ public:
     std::vector<std::uint8_t> farWater,farRgb;  // kFarNodes^2; x 3
     std::uint64_t hash=0;
     std::uint64_t localBytes=0;
-    unsigned localCrc=0,localRoads=0,localWet=0;
+    unsigned localCrc=0,localRoads=0,localWet=0,localBuilt=0;
     bool localProps=false;
     const Cover* At(const BlockKey& k) const noexcept {
         const int i=k.x-kNearFirst,j=k.z-kNearFirst;
@@ -241,9 +241,10 @@ inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::
             for(int y=0;y<kNodes;++y)for(int x=0;x<kNodes;++x) {
                 const auto at=std::size_t(y)*kNodes+x;
                 const auto kind=c.cls[at];
-                if((kind && kind!=kWater && kind!=kAsphalt && kind!=kPaint) || (kind==kWater)!=(c.depth[at]>0))
+                if((kind && kind!=kWater && kind!=kAsphalt && kind!=kPaint && kind!=kBuilt) || (kind==kWater)!=(c.depth[at]>0))
                     return fail("invalid local road or water mask");
                 if(kind==kWater && x<kNodes-1 && y<kNodes-1)++s->localWet;
+                if(kind==kBuilt && x<kNodes-1 && y<kNodes-1)++s->localBuilt;
                 if((!x && i) || (!y && j)) {
                     const auto& prev=s->blocks[std::size_t((!x && i) ? j*kNearBlocks+i-1 : (j-1)*kNearBlocks+i)];
                     const auto k=(!x && i) ? at+kNodes-1 : at+kNodes*(kNodes-1);

@@ -4,19 +4,7 @@
 // Loading a .PROPS by distance alone would put an unrelated catalogue at
 // the origin. Require its matching .STREAM and verified .PACKS as well.
 using SurveySpot=sw::site::SurveySpot;
-// Local OSM is already in the rotated EarthRange metre grid. Keep the
-// same source row and survey ordinal through every unload and return.
-// SiteTerrain refuses this layer if EDWH occupies all 4096 ordinals.
-struct LocalSurvey {
-    explicit operator bool() const noexcept {return true;}
-    bool PreservesHandedness() const noexcept {return true;}
-    double Rotation() const noexcept {return 0.;}
-    unsigned Ordinal() const noexcept {return 4095;}
-    bool ToWorld(double a,double b,double& x,double& z) const noexcept {
-        if(!(std::abs(a)<6144. && std::abs(b)<6144.))return false;
-        x=a;z=b;return true;
-    }
-};
+using LocalSurvey=sw::surface::LocalSurvey;
 bool IsLocalSurvey(const sw::site::SiteTerrain& world,double x,double z) noexcept {
     return world.local && world.local->localProps &&
            std::abs(x)<sw::site::kEarthPropsReach && std::abs(z)<sw::site::kEarthPropsReach;
@@ -27,14 +15,8 @@ std::shared_ptr<sp::LiveTable> ReadLocalProps(const std::wstring& folder,const s
     const auto file=folder+name;
     std::vector<sw::packs::File> files;
     if(!sw::packs::ReadList(file+L".PACKS",files))return {};
-    bool rows=false,layer=false;
-    for(const auto& f:files) {
-        if(f.name=="AF_PLACE_EARTHLOCAL.EDWS")layer=f.crc==local.localCrc && f.size==local.localBytes;
-        else if(f.name=="AF_PLACE_EARTHLOCAL.PROPS")rows=true;
-        else if(f.name.find("EDF6BLD_EARTHLOCAL_")!=0)return {};
-    }
     std::vector<std::string> verified;
-    if(!rows || !layer || !PlaceWhole(folder,name,verified,cancel) || verified.empty())return {};
+    if(!sw::surface::LocalFilesMatch(files,local) || !PlaceWhole(folder,name,verified,cancel) || verified.empty())return {};
     bool there=false;
     auto result=ReadTable(file+L".PROPS",&there);
     if(!there || !result || !result->Reproject(LocalSurvey{}))return {};

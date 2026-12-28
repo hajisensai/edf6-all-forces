@@ -1,6 +1,58 @@
 // Optional EDWS v1 layer, made by tools/earth_local_osm.py. Uses the
 // configured float32 origin and the CRC of the EDWG tile directory.
 // All input is local. No OS handles and no mutable state in the renderer.
+// Local OSM is already in the rotated EarthRange metre grid. Keep the
+// same source row and survey ordinal through every unload and return.
+// SiteTerrain refuses this layer if EDWH occupies all 4096 ordinals.
+struct LocalSurvey {
+    explicit operator bool() const noexcept {return true;}
+    bool PreservesHandedness() const noexcept {return true;}
+    double Rotation() const noexcept {return 0.;}
+    unsigned Ordinal() const noexcept {return 4095;}
+    bool ToWorld(double a,double b,double& x,double& z) const noexcept {
+        if(!(std::abs(a)<6144. && std::abs(b)<6144.))return false;
+        x=a;z=b;return true;
+    }
+};
+
+// Check all four resources of every pack. A list containing an index
+// alone must not cause a partial table to be published.
+template<class Files> inline bool LocalFilesMatch(const Files& files,const Surface& surface) {
+    constexpr char prefix[]="EDF6BLD_EARTHLOCAL_";
+    if(!surface.localProps || !surface.localBytes)return false;
+    bool rows=false,layer=false;
+    std::unordered_map<std::string,unsigned> parts;
+    for(const auto& item:files) {
+        if(!item.size)return false;
+        if(item.name=="AF_PLACE_EARTHLOCAL.EDWS") {
+            if(layer || item.crc!=surface.localCrc || item.size!=surface.localBytes)return false;
+            layer=true;
+        } else if(item.name=="AF_PLACE_EARTHLOCAL.PROPS") {
+            if(rows || item.size>(1u<<28))return false;
+            rows=true;
+        } else {
+            const auto& s=item.name;
+            if(s.find(prefix)!=0)return false;
+            std::size_t pos=sizeof(prefix)-1;
+            if(s.compare(pos,4,"far_")==0)pos+=4;
+            for(int field=0;field<2;++field) {
+                if(pos<s.size() && s[pos]=='m')++pos;
+                const auto first=pos;
+                while(pos<s.size() && s[pos]>='0' && s[pos]<='9')++pos;
+                if(pos==first || (field==0 && (pos>=s.size() || s[pos++]!='_')))return false;
+            }
+            while(pos<s.size() && s[pos]>='a' && s[pos]<='d')++pos;
+            const auto ext=s.substr(pos);
+            const unsigned bit=ext==".IDX" ? 1 : ext==".MAC" ? 2 : ext==".MAD" ? 4 : ext==".RAB" ? 8 : 0;
+            auto& group=parts[s.substr(0,pos)];
+            if(!bit || (group&bit))return false;
+            group|=bit;
+        }
+    }
+    return rows && layer && !parts.empty() &&
+           std::all_of(parts.begin(),parts.end(),[](const auto& p){return p.second==15;});
+}
+
 constexpr std::size_t kLocalLimit=32u<<20;
 inline std::shared_ptr<const Surface> EarthLocalBytes(const unsigned char* bytes,std::size_t n,
                                                      double lat,double lon,const site::WorldDem* dem) {
@@ -49,4 +101,5 @@ inline void LocalLook(const Surface& overlay,double x,double z,int* cls) noexcep
     if(kind==kWater)*cls=kWater;
     else if(kind==kPaint)*cls=kAsphalt; // measured bridge crossing
     else if(kind==kAsphalt && *cls!=kWater)*cls=kAsphalt;
+    else if(kind==kBuilt && *cls!=kWater && *cls!=kAsphalt && *cls!=kPaint)*cls=kBuilt;
 }

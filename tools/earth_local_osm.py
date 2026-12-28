@@ -142,6 +142,45 @@ def read_source(directory: Path, kind: str, lat: float, lon: float) -> tuple[dic
                     timestamp=doc.get('osm3s',{}).get('timestamp_osm_base',''))
 
 
+def stamp(field,lattice,rings,value,only_empty=False):
+    """Even-odd polygon fill on the affected grid subset. No expansion of sub-grid footprints."""
+    pts = np.vstack(rings)
+    lo = np.floor((np.min(pts,axis=0)-lattice.lo)/lattice.step).astype(int).clip(0,lattice.n)
+    hi = (np.ceil((np.max(pts,axis=0)-lattice.lo)/lattice.step).astype(int)+1).clip(0,lattice.n)
+    if not (hi>lo).all():
+        return 0
+    span = hi-lo
+    box = ws.Lattice(int((max(span)//2)*lattice.step),lattice.step)
+    shift = lattice.lo+lo*lattice.step-box.lo
+    dst = field[lo[1]:hi[1],lo[0]:hi[0]]
+    mask = ws.fill_areas(box,[r-shift for r in rings])[:span[1],:span[0]]
+    if only_empty:
+        mask &= dst==0
+    dst[mask] = value
+    return int(np.count_nonzero(mask))
+
+
+def ground_outlines(surface,rows,lat,lon,half):
+    """Missing vertical observations contribute only an optional 2D land-use layer.
+
+    Discard the generic heights that the shared OSM footprint parser assigns
+    to unmeasured buildings. No model, rigid body or destruction id is made.
+    """
+    lattice = ws.near_lattice()
+    shapes = bf.from_overpass(dict(elements=rows),lat,lon)
+    project([p for fp in shapes for p in [fp.outer,*fp.holes]],lat,lon,False)
+    total = painted = nodes = 0
+    for fp in shapes:
+        if np.abs(fp.outer).max()>half:
+            continue
+        area = [r*[-1.,1.] for r in [fp.outer,*fp.holes]]
+        extra = stamp(surface.cls,lattice,area,ws.BUILT,True)
+        total += 1
+        painted += int(extra>0)
+        nodes += extra
+    return dict(complete=total,represented=painted,nodes=nodes)
+
+
 def make_surface(roads,areas,rivers,lat,lon):
     project([r.pts for r in roads]+[p for ar in areas for p in ar]+[p for p,_ in rivers],lat,lon,True)
     lattice = ws.near_lattice()
@@ -164,18 +203,9 @@ def make_surface(roads,areas,rivers,lat,lon):
         if road.kind==ws.ROAD_ASPHALT and road.width>=ws.PAINT_ROADS_FROM:
             ws.near_line(lattice,road.pts,road.width*.5,wide)
     for rings in areas:
-        # Scan only the sub-grid under this polygon, retaining its holes.
-        pts = np.vstack(rings)
-        if np.any(np.abs(pts)>500000.):
+        if any(np.any(np.abs(ring)>500000.) for ring in rings):
             raise ValueError('water polygon does not fit the local projection')
-        lo = np.floor((np.min(pts,axis=0)-lattice.lo)/lattice.step).astype(int).clip(0,lattice.n)
-        hi = (np.ceil((np.max(pts,axis=0)-lattice.lo)/lattice.step).astype(int)+1).clip(0,lattice.n)
-        if not (hi>lo).all():
-            continue
-        span = hi-lo
-        box = ws.Lattice(int((max(span)//2)*lattice.step),lattice.step)
-        shift = lattice.lo+lo*lattice.step-box.lo
-        wet[lo[1]:hi[1],lo[0]:hi[0]] |= ws.fill_areas(box,[r-shift for r in rings])[:span[1],:span[0]]
+        stamp(wet,lattice,rings,True)
     for line,width in rivers:
         ws.near_line(lattice,line,max(width/2.,lattice.step*.75),wet)
     wet &= ~bridge
@@ -266,7 +296,7 @@ class Ground:
         return self.sample(self.floor,e,n)
 
 
-def plan_buildings(doc,lat,lon,half,ground,region):
+def plan_buildings(doc,lat,lon,half,ground,region,unmeasured=None):
     keep = []
     basis = {}
     drops = Counter()
@@ -280,6 +310,8 @@ def plan_buildings(doc,lat,lon,half,ground,region):
             how = 'levels'
         else:
             drops['no_vertical_measurement'] += 1
+            if unmeasured is not None:
+                unmeasured.append(item)
             continue
         basis[f"osm:{item['type'][0]}{item['id']}"] = how
         keep.append(item)
@@ -344,7 +376,7 @@ def native_files(plan: bytes, game: Path):
 
 
 def build(directory: Path, output: Path, lat: float, lon: float, *, height: Path | None=None,
-          half: int=256, region: str='eu', game: Path | None=None):
+          half: int=256, region: str='eu', game: Path | None=None, outlines: bool=False):
     import worldbuildings_pack as wb
     if not 48<=half<=1024 or region not in ('jp','eu'):
         raise ValueError('expected 48..1024 m half extent and supported region')
@@ -358,8 +390,11 @@ def build(directory: Path, output: Path, lat: float, lon: float, *, height: Path
     areas,rivers = ws.read_water(docs['water'],lat,lon,0,0)
     surface = make_surface(roads,areas,rivers,lat,lon)
     ground = Ground(height or directory/dem.PACK,lat,lon,half,surface)
-    plan,report = plan_buildings(docs['buildings'],lat,lon,half,ground,region)
-    if not (surface.roads or surface.depth.any() or plan.placed):
+    unmeasured = [] if outlines else None
+    plan,report = plan_buildings(docs['buildings'],lat,lon,half,ground,region,unmeasured)
+    if outlines:
+        report['outlines_only'] = ground_outlines(surface,unmeasured,lat,lon,half)
+    if not (surface.roads or surface.cls.any() or plan.placed):
         raise ValueError('no measured urban features at this coordinate')
     data = building_plan.dump(plan)
     tag = f'OSM1_{ground.crc:08X}_' + ('B' if plan.placed else 'S')
@@ -394,10 +429,11 @@ def main():
     ap.add_argument('--game',type=Path,help='only for the local offline native package')
     ap.add_argument('--region',choices=('eu','jp'),default='eu')
     ap.add_argument('--half',type=int,default=256)
+    ap.add_argument('--outlines',action='store_true',help='mark unmeasured outlines on the 8 m ground grid only')
     args = ap.parse_args()
     try:
         report = build(args.input,args.output,args.latitude,args.longitude,height=args.dem,game=args.game,
-                       half=args.half,region=args.region)
+                       half=args.half,region=args.region,outlines=args.outlines)
     except (KeyError,ValueError,OSError,struct.error,zlib.error) as e:
         ap.error(str(e))
     print(json.dumps({k:v for k,v in report.items() if k not in ('files','sources','attribution')},ensure_ascii=False))
