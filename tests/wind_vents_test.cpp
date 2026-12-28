@@ -338,6 +338,76 @@ void RampNetwork() {
     Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.rampMass>0,
           "a collision-only refresh does not duplicate or lose a ramp");
 }
+void RampField() {
+    double worst=0;
+    for(float sign:{-1.f,1.f})for(float wind:{-6.f,6.f}) {
+        Fixture f;
+        f.scene->blocks={Box(0,3.5f,0,5,3.5f,5)};
+        f.scene->openings={Window(-5,1.5f,0,-1,0),Window(5,5.5f,0,1,0)};
+        f.scene->ramps={{1,0,0,3,4,7,4,3,8,0,0,.8f,.6f,sign}};
+        f.Atmosphere({wind,0,0,0});f.Update();
+        const auto path=f.out.ramps[0];
+        const double length=std::hypot(8.,4.);
+        const auto point=[&](double side,double height,double along) {
+            return std::array<float,3>{float(1.6*side-2.4*along*sign),float(3.5+2*along+1.5*height),
+                                       float(1.2*side+3.2*along*sign)};
+        };
+        const auto sample=[&](double u,double h,double v,bool active=true) {
+            const auto p=point(u,h,v);
+            return f.out.At(p[0],p[1],p[2],active).flow;
+        };
+        const auto axial=[&](Value v) {return (8*sign*(.8*v.z-.6*v.x)+4*v.y)/length;};
+        const auto center=sample(0,0,0);
+        Check(center.y*wind>0 && center.x*wind*sign<0 && center.z*wind*sign>0 &&
+              Near(center.y,.5f*sign*(.8f*center.z-.6f*center.x),.00001f),
+              "the centre follows the real rising tangent and reverses with the pressure gradient");
+        Check(sample(0,0,0,false).x==wind && sample(0,0,0,false).y==0,
+              "the ambient sampler never receives a second copy of the ramp flux");
+        const auto a=point(0,-.1,0),b=point(.02,-.2,.1),c=point(0,.1,0),d=point(1.1,-.2,.1);
+        Check(f.out.SharesAir(a.data(),b.data()) && !f.out.SharesAir(a.data(),c.data()) &&
+              !f.out.SharesAir(a.data(),d.data()),"a stale ear sample cannot cross a deck, side wall or half stream");
+        // Test the integral against a non-uniform three-component
+        // outdoor flow. Integrate both halves independently, through
+        // three vertical cuts normal to the horizontal run.
+        for(unsigned i=256;i<f.grid->values.size();++i) {
+            const float x=float(i%16)-8.f,z=float((i/16)%16)-8.f;
+            f.grid->values[i]={wind+.13f*x,.7f-.22f*z,.18f*x+.11f*z,.5f*x};
+        }
+        for(double v:{-.45,0.,.45})for(int k=0;k<2;++k) {
+            constexpr int n=44;
+            double x=0,y=0,z=0;
+            for(int j=0;j<=n;++j)for(int i=0;i<=n;++i) {
+                const auto rule=[](int q){return q==0 || q==n ? 1 : (q&1) ? 4 : 2;};
+                const double factor=rule(i)*rule(j)/(9.*n*n);
+                const auto q=sample(2.*i/n-1.,double(j)/n+k-1.,v);
+                x+=q.x*factor;y+=q.y*factor;z+=q.z*factor;
+            }
+            const double target=path.speed[k]/length;
+            const auto error=(std::max)({std::abs(x+target*4.8*sign),std::abs(y-target*4),std::abs(z-target*6.4*sign)});
+            worst=(std::max)(worst,error);
+            Check(error<.000025,"background and ramp do not double-count any signed section component");
+        }
+        const auto close=[](Value p,Value q) {
+            return Near(p.x,q.x,.002f) && Near(p.y,q.y,.002f) && Near(p.z,q.z,.002f) && Near(p.heat,q.heat,.002f);
+        };
+        for(const double side:{-1.,1.}) {
+            const auto in=side*.99999,out=side*1.00001;
+            Check(close(sample(in,.2,0),sample(out,.2,0)) && close(sample(.4,in,0),sample(.4,out,0)) &&
+                  close(sample(.3,.2,in),sample(.3,.2,out)),"the clear passage rejoins local conditions at all six edges");
+            Check(close(sample(out,.2,0),sample(out,.2,0,false)) && close(sample(.3,out,0),sample(.3,out,0,false)),
+                  "samples immediately behind the wall or above the roof remain exterior");
+        }
+        Check(close(sample(.2,-.00001,.1),sample(.2,.00001,.1)),"unequal half velocities meet continuously");
+        f.Change();for(auto& opening:f.scene->openings)opening.open=false;
+        f.Atmosphere({});f.Pulse(1.5f,30.f);f.Update();
+        const auto& exchange=f.out.ramps[0];
+        Check(f.out.vents.empty() && exchange.up>0 && exchange.down>0 &&
+              axial(sample(0,-.5,0))*axial(sample(0,.5,0))<0 && close(sample(0,-.00001,0),sample(0,.00001,0)) &&
+              sample(0,.5,0).heat>sample(0,-.5,0).heat,
+              "an internal heated ramp supports continuous counterflow without an exterior jet");
+    }
+    std::printf("ramp section worst vector error %.9g m/s\n",worst);
+}
 void DoorNetwork() {
     Fixture f;
     f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
@@ -979,7 +1049,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

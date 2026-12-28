@@ -165,7 +165,73 @@ unsigned Snapshot::ChamberAt(float x,float y,float z) const noexcept {
     }
     return chamber;
 }
+// Return normalized transverse, vertical and longitudinal coordinates
+// in the certified clear prism. The positive run points uphill. Half
+// width, half height and either landing correspond to an absolute 1.
+const RampFlow* Snapshot::RampAt(float x,float y,float z,double (&q)[3]) const noexcept {
+    if(!rampIndex || !std::isfinite(x+y+z))return nullptr;
+    const RampFlow* hit=nullptr;
+    rampIndex->Visit(ramps.size(),x,z,[&](std::size_t i) {
+        const auto& r=ramps[i];
+        if(y<=r.low || y>=r.highRoof || hit)return;
+        const double dx=double(x)-r.x,dz=double(z)-r.z;
+        const double u=dx*r.ux+dz*r.uz;
+        if(!(2*std::abs(u)<r.width))return;
+        const double v=(dz*r.ux-dx*r.uz)*r.ascending;
+        if(!(2*std::abs(v)<r.run))return;
+        const double roof=r.lowRoof+(.5+v/r.run)*(double(r.highRoof)-r.lowRoof);
+        const double depth=roof-y;
+        if(!(depth>0 && depth<r.height))return;
+        q[0]=2*u/r.width;q[1]=1-2*depth/r.height;q[2]=2*v/r.run;
+        hit=&r;
+    });
+    return hit;
+}
 Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
+    auto value=BaseAt(x,y,z,windows);
+    if(!windows || !rampIndex || value.isolated || !grid)return value;
+    double q[3]{};
+    const auto* route=RampAt(x,y,z,q);
+    if(!route)return value;
+    const auto& r=*route;
+    const double rise=double(r.highRoof)-r.lowRoof;
+    const double length=std::hypot(r.run,rise);
+    const double horizontal=r.ascending*r.run/length;
+    const double u=q[0],h=q[1];
+    const auto smooth=[](double t){return t*t*(3.-2.*t);};
+    // Approach the surrounding open-deck field smoothly over half a
+    // channel height at each end. Never extend a jet past a landing.
+    const double gate=smooth((std::min)(1.,(1.-std::abs(q[2]))*length/r.height));
+    const double a=r.speed[0],b=r.speed[1];
+    const double centre=a*b>0 ? 3.*a*b/(a+b) : 0.;
+    const double t=1.-std::abs(h),mean=h<0 ? a:b;
+    // Each quadratic has its measured signed mean, vanishes at its
+    // wall and joins at the same central value. Opposing flows meet
+    // at zero. The quartic transverse profile has unit mean.
+    const double axial=t*(2*(1.-t)*(3*mean-centre)+t*centre);
+    const double profile=1.25*(1.-u*u*u*u)*axial;
+    // Replace the background flux, including a spatially varying one,
+    // without introducing a step at either side wall. w maps each half
+    // of [-1,1] onto itself, fixing -1, 0, 1. By substitution the integral
+    // of w'(u)w'(h) B(w(u),w(h)) is exactly the original integral of B.
+    // Its correction vanishes at every outer edge and fixes the centre.
+    const auto offset=[](double s){return .5*s*s*s*(1.-s*s);};
+    const auto jac=[](double s){return (1.-s*s)*(1.+2.5*s*s);};
+    const double delta=.5*r.width*offset(u);
+    const double scale=jac(u)*jac(h);
+    const auto other=BaseAt(float(x+r.ux*delta),float(y+.5*r.height*offset(h)),
+                            float(z+r.uz*delta),true).flow;
+    auto& v=value.flow;
+    v.x=float(v.x+gate*(-r.uz*horizontal*profile-scale*other.x));
+    v.y=float(v.y+gate*(rise/length*profile-scale*other.y));
+    v.z=float(v.z+gate*(r.ux*horizontal*profile-scale*other.z));
+    // Smooth temperature only for local sampling. The pressure network
+    // retains the two distinct donor enthalpies for its energy balance.
+    const double temp=r.heat[0]+smooth(.5*(h+1.))*(r.heat[1]-r.heat[0]);
+    v.heat=float(v.heat+gate*(1.-u*u)*(1.-h*h)*(temp-v.heat));
+    return value;
+}
+Sample Snapshot::BaseAt(float x,float y,float z,bool windows) const noexcept {
     if(!grid || !std::isfinite(x+y+z))return {};
     Sample s{SampleGrid(*grid,x,y,z),0};
     // All interior tile seams are ordinary adjacent cells. At just the

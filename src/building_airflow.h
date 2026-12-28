@@ -40,6 +40,7 @@ struct RampLink {
     float lower=0,lowerRoof=0,upper=0,upperRoof=0;
     float width=0,height=0,run=0; // clear width and vertical gap, horizontal distance
     float x=0,z=0,ux=1,uz=0;      // centre and unit transverse direction
+    float ascending=1;            // +1 if (-uz,ux) is uphill, else -1
 };
 struct Scene {
     std::uint64_t stamp=0,revision=0;

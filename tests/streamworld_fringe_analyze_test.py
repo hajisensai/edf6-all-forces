@@ -156,6 +156,16 @@ class AirEvidence(unittest.TestCase):
                               ('up_kg=0.010', 'up_kg=nan'), ('building=6526', 'building=6527')):
             self.assertFalse(deck_evidence(summary(first+[second[0], second[1].replace(before, after)])), after)
 
+    def test_ramp_field_requires_correct_direction_slope_area_and_temperature(self):
+        from atmosphere_run import ramp_field
+        link = dict(low_roof=3., high_roof=6., width=3., height=2., run=4., ux=1., uz=0., rising=-1.,
+                    area=4.8, v0=2., v1=2., t0=5., t1=3., vx=0., vy=2.25, vz=-3., excess=4.)
+        self.assertTrue(ramp_field(link))
+        for bad in (dict(vz=3.), dict(vy=-2.25), dict(rising=1.), dict(area=5.), dict(excess=2.),
+                    dict(t1=float('nan')), dict(run=0.), dict(ux=0.), dict(v1=-2.), dict(down_kg=.1)):
+            self.assertFalse(ramp_field({**link, **bad}), bad)
+        self.assertTrue(ramp_field({**link, 'v1': -2., 'vy': 0., 'vz': 0.}))
+
     def test_probe_environment_restored_after_error(self):
         import os
         from unittest.mock import patch

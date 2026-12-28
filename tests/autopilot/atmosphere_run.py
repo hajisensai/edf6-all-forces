@@ -212,7 +212,33 @@ def scene_ready(data: bytes) -> bool:
     return start >= 0 and data.find(b'WIND listener=', start) >= 0
 
 
-def deck_evidence(entry: dict, require_player: bool = False) -> bool:
+RAMP_FIELD = ('width', 'height', 'run', 'ux', 'uz', 'rising', 'v0', 'v1', 't0', 't1', 'vx', 'vy', 'vz', 'excess')
+
+
+def ramp_field(link: dict) -> bool:
+    """Check a real query against the linked half-speeds and the fitted slope."""
+    if not all(k in link and math.isfinite(link[k]) for k in RAMP_FIELD):
+        return False
+    width, height, run, ux, uz, sign, low, high, t0, t1, x, y, z, heat = (link[k] for k in RAMP_FIELD)
+    if (not min(width, height, run) > 0 or abs(sign) != 1 or max(abs(low), abs(high)) > 36.0001
+            or not math.isclose(ux*ux+uz*uz, 1., abs_tol=1.e-5)):
+        return False
+    if ((link.get('up_kg', 0) > 1.e-7 and max(low, high) <= 0)
+            or (link.get('down_kg', 0) > 1.e-7 and min(low, high) >= 0)):
+        return False
+    rise = link['high_roof']-link['low_roof']
+    length = math.hypot(run, rise)
+    if not math.isclose(width*height*run/length, link['area'], rel_tol=1.e-5, abs_tol=.00001):
+        return False
+    # The profile is symmetric at the middle of the two equal-area
+    # halves. Counterflow has a zero central crossing.
+    centre = 3.75*low*high/(low+high) if low*high > 0 else 0.
+    expected = (-uz*sign*run*centre/length, rise*centre/length, ux*sign*run*centre/length, .5*(t0+t1))
+    return all(math.isclose(a, b, rel_tol=.00005, abs_tol=.00002)
+               for a, b in zip(expected, (x, y, z, heat)))
+
+
+def deck_evidence(entry: dict, require_player: bool = False, require_field: bool = False) -> bool:
     """Confirm a repeated signed transfer between two actually vented decks."""
     if not (entry.get('listener_updates', 0) and entry.get('field_samples', 0)):
         return False
@@ -238,9 +264,13 @@ def deck_evidence(entry: dict, require_player: bool = False) -> bool:
                     or min(link['low_open'], link['high_open']) < 0
                     or link['low_open']+link['high_open'] > cell.get('open', 0)):
                 return False
+            if require_field and not ramp_field(link):
+                return False
             seen.add(identity)
             area += link['area']
             total += link['up_kg']+link['down_kg']
+            if require_field and abs(link['vy']) < 1.e-6:
+                continue
             if require_player and (link['serial'], link['building'], link['part']) not in players:
                 continue
             if (link['low_open'] and link['high_open'] and cell.get('flowing', 0)
@@ -285,6 +315,8 @@ def summary(rows: list[str]) -> dict:
                 link = {k: int(raw[k]) for k in ('serial', 'building', 'part', 'low_open', 'high_open')}
                 link.update({k: float(raw[k]) for k in ('x', 'z', 'low', 'low_roof', 'high', 'high_roof',
                                                        'area', 'up_kg', 'down_kg')})
+                if any(k in raw for k in RAMP_FIELD):
+                    link.update({k: float(raw[k]) for k in RAMP_FIELD})
                 if all(map(math.isfinite, link.values())):
                     current.setdefault('ramps', []).append(link)
             except (KeyError, ValueError, OverflowError):
@@ -374,6 +406,8 @@ def main():
                          help='leave the player at spawn and verify real primary-domain window transport against a same-step control')
     ap.add_argument('--require-decks', action='store_true',
                     help='require repeatable mass exchange on a measured ramp connecting two ventilated decks')
+    ap.add_argument('--require-ramp-field', action='store_true',
+                    help='also check sampled 3D velocity and donor temperature at the measured ramp centres')
     ap.add_argument('--require-sealed', action='store_true',
                     help='require an isolated six-face room with live air sampling and nonzero outside wind')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
@@ -382,6 +416,7 @@ def main():
     ap.add_argument('--stay', type=int, default=22)
     ap.add_argument('--ini', action='append', default=[])
     args = ap.parse_args()
+    args.require_decks |= args.require_ramp_field
     missions = args.rows.split(',')
     def valid(row):
         if re.fullmatch(r'\d{1,3}',row):
@@ -460,8 +495,9 @@ def main():
                     result.setdefault('error', 'no repeated matched GPU response at a verified through-flow window')
                 if args.require_player_window and not any(player_window_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no repeated verified GPU window response in the actual primary player field')
-                if args.require_decks and not any(deck_evidence(entry, args.require_player_window)
-                                                  for entry in result['entries']):
+                if args.require_decks and not any(
+                        deck_evidence(entry, args.require_player_window, args.require_ramp_field)
+                        for entry in result['entries']):
                     result.setdefault('error', 'no repeated balanced transfer between two verified ventilated decks')
                 if args.require_sealed and not any(sealed_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no measured sealed volume isolated a live nonzero outdoor air sample')

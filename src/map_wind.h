@@ -103,6 +103,8 @@ struct RampFlow {
     float x=0,z=0,low=0,lowRoof=0,high=0,highRoof=0;
     std::size_t lowOpen=0,highOpen=0;
     double area=0,up=0,down=0; // m² normal to the slope, kg over the step
+    float ux=1,uz=0,ascending=1,width=0,height=0,run=0;
+    float speed[2]{},heat[2]{}; // signed upslope speed and donor anomaly by half
 };
 class LocalIndex;
 class FootprintIndex;
@@ -116,6 +118,7 @@ struct Snapshot {
     Diagnostics stats{};
     std::vector<Released> vents;
     std::vector<RampFlow> ramps;
+    std::shared_ptr<const FootprintIndex> rampIndex;
     std::shared_ptr<const LocalIndex> ventCells;
     std::shared_ptr<const std::vector<Chamber>> chambers;
     std::shared_ptr<const FootprintIndex> chamberIndex;
@@ -132,6 +135,9 @@ struct Snapshot {
     unsigned ChamberAt(float x,float y,float z) const noexcept;
     bool SharesAir(const float* listener,const float* cell) const noexcept;
     void Nearby(const float* local,const float* moved,Ventilation& out) const noexcept;
+private:
+    Sample BaseAt(float x,float y,float z,bool windows) const noexcept;
+    const RampFlow* RampAt(float x,float y,float z,double (&q)[3]) const noexcept;
 };
 float AltitudeAboveGround(float layer) noexcept;
 Value SampleGrid(const Grid& g,float x,float y,float z) noexcept;

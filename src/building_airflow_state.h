@@ -297,7 +297,8 @@ inline void AddRamps(const Observation& b,unsigned part,const Profile& profile,
         const auto axis=r.acrossX ? b.world.axes.x : b.world.axes.z;
         out.ramps.push_back({b.id,part,ground+(std::min)(r.floor0,r.floor1),ground+(std::min)(r.roof0,r.roof1),
             ground+(std::max)(r.floor0,r.floor1),ground+(std::max)(r.roof0,r.roof1),
-            r.u1-r.u0,float(r.depth/run),run,center.x,center.z,axis.x,axis.z});
+            r.u1-r.u0,float(r.depth/run),run,center.x,center.z,axis.x,axis.z,
+            (r.roof1>r.roof0)==r.acrossX ? 1.f : -1.f});
     }
 }
 

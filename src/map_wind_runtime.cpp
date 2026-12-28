@@ -200,10 +200,17 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         d.throughPairs,d.throughMassRate,current->roomAir.size(),d.sealedHalls,d.sealedPanes,d.sealedVolume,
         d.deckZones,d.rampLinks,d.rampArea,d.rampMass);
     for(const auto& r:current->ramps) {
+        // This is a field query on the published centreline, not a
+        // player reading or a second simulated airflow volume.
+        const auto v=current->At(r.x,.5f*(r.lowRoof+r.highRoof-r.height),r.z).flow;
         Log("WIND ramp serial=%llu building=%llu part=%u x=%.5f z=%.5f low=%.5f low_roof=%.5f "
-            "high=%.5f high_roof=%.5f low_open=%zu high_open=%zu area=%.8f up_kg=%.10f down_kg=%.10f",
+            "high=%.5f high_roof=%.5f low_open=%zu high_open=%zu area=%.8f up_kg=%.10f down_kg=%.10f "
+            "width=%.7f height=%.7f run=%.7f ux=%.8f uz=%.8f rising=%.0f "
+            "v0=%.9f v1=%.9f t0=%.7f t1=%.7f vx=%.9f vy=%.9f vz=%.9f excess=%.7f",
             static_cast<unsigned long long>(grid.serial),static_cast<unsigned long long>(r.building),r.part,
-            r.x,r.z,r.low,r.lowRoof,r.high,r.highRoof,r.lowOpen,r.highOpen,r.area,r.up,r.down);
+            r.x,r.z,r.low,r.lowRoof,r.high,r.highRoof,r.lowOpen,r.highOpen,r.area,r.up,r.down,
+            r.width,r.height,r.run,r.ux,r.uz,r.ascending,r.speed[0],r.speed[1],r.heat[0],r.heat[1],
+            v.x,v.y,v.z,v.heat);
     }
     if(d.sealedHalls && current->chambers && d.sealedHalls<=current->chambers->size()) {
         const auto& room=(*current->chambers)[current->chambers->size()-d.sealedHalls];
@@ -266,7 +273,7 @@ Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept {
 }
 bool SharesAir(const float* listener,const float* cell) noexcept {
     if(!listener || !cell)return false;
-    if(!current || (!current->chambers && !current->through))return true;
+    if(!current || (!current->chambers && !current->through && !current->rampIndex))return true;
     float a[3],b[3];
     for(unsigned k=0;k<3;++k){a[k]=listener[k]-moved[k];b[k]=cell[k]-moved[k];}
     return current->SharesAir(a,b);

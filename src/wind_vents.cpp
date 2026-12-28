@@ -81,7 +81,7 @@ struct Passage {
     Port port;
     std::size_t a,b; // positive velocity is from a toward b
     double conductance=0,flux[2]{};
-    bool ramp=false;
+    const RampLink* ramp=nullptr; // stable until a geometry rebuild
 };
 struct Zone {
     float bottom=0,top=0,volume=0;
@@ -184,7 +184,7 @@ struct Building {
             p.shape.center[0]=r.x;p.shape.center[2]=r.z;
             p.shape.center[1]=.5f*(r.lowerRoof+r.upperRoof-r.height);
             p.shape.halfHeight=float(.25*r.height*cosine*cosine);
-            passages.push_back({p,a,b});passages.back().ramp=true;
+            passages.push_back({p,a,b});passages.back().ramp=&r;
         }
     }
     // A verified aperture through the slab that actually split the room
@@ -601,8 +601,14 @@ struct Network {
         auto& stats=out.stats;
         auto emit=[&](const Port& w,std::size_t from,Passage* door) {
             bool moving=false;
-            const bool ramp=door && door->ramp;
-            if(ramp){++stats.rampLinks;stats.rampArea+=2*w.area;}
+            const auto* ramp=door ? door->ramp : nullptr;
+            if(ramp) {
+                ++stats.rampLinks;stats.rampArea+=2*w.area;
+                const auto& low=b.zones[from];const auto& high=b.zones[door->b];
+                out.ramps.push_back({b.id,w.part,w.shape.center[0],w.shape.center[2],low.bottom,low.top,
+                    high.bottom,high.top,low.ports.size(),high.ports.size(),2*w.area,0,0,
+                    ramp->ux,ramp->uz,ramp->ascending,ramp->width,ramp->height,ramp->run});
+            }
             else if(door)++stats.indoorLinks;
             auto& a=nodes[from];
             for(int k=0;k<2;++k) {
@@ -616,8 +622,13 @@ struct Network {
                 if(door) {
                     nodes[door->b].balance-=amount;
                     door->flux[k]=amount;
-                    if(ramp)stats.rampMass+=std::abs(amount)*dt;
-                    else stats.interRoomMass+=std::abs(amount)*dt;
+                    if(ramp) {
+                        stats.rampMass+=std::abs(amount)*dt;
+                        auto& path=out.ramps.back();
+                        path.speed[k]=jet.speed;path.heat[k]=jet.heat;
+                        if(amount>0)path.up+=amount*dt;
+                        else path.down-=amount*dt;
+                    } else stats.interRoomMass+=std::abs(amount)*dt;
                     if(amount>0)nodes[door->b].incoming+=amount;
                 } else if(amount<0)a.ambient-=amount*f.heat;
                 if(amount<0)a.incoming-=amount;
@@ -627,13 +638,6 @@ struct Network {
                 }
             }
             if(moving)++stats.flowing;
-            if(ramp) {
-                const auto& low=b.zones[from];const auto& high=b.zones[door->b];
-                double up=0,down=0;
-                for(double amount:door->flux)if(amount>0)up+=amount*dt;else down-=amount*dt;
-                out.ramps.push_back({b.id,w.part,w.shape.center[0],w.shape.center[2],low.bottom,low.top,
-                    high.bottom,high.top,low.ports.size(),high.ports.size(),2*w.area,up,down});
-            }
         };
         for(std::size_t i=0;i<nodes.size();++i)
             for(const auto& w:b.zones[i].ports)emit(w,i,nullptr);
@@ -900,7 +904,14 @@ bool Snapshot::SharesAir(const float* listener,const float* cell) const noexcept
     if(!listener || !cell || !Finite(listener) || !Finite(cell))return false;
     const auto room=ChamberAt(listener[0],listener[1],listener[2]);
     if(room!=ChamberAt(cell[0],cell[1],cell[2]))return false;
-    return room || !through || through->SameSection(listener,cell);
+    if(room)return true;
+    if(rampIndex) {
+        double a[3]{},b[3]{};
+        const auto* from=RampAt(listener[0],listener[1],listener[2],a);
+        const auto* to=RampAt(cell[0],cell[1],cell[2],b);
+        if(from!=to || (from && (a[1]<0)!=(b[1]<0)))return false;
+    }
+    return !through || through->SameSection(listener,cell);
 }
 
 bool ThroughVelocity(const Snapshot& snapshot,float x,float y,float z,Value& air) noexcept {
@@ -918,7 +929,7 @@ struct VentSolver::State {
     std::vector<Building> buildings;
     std::unordered_map<std::uint64_t,std::size_t> index;
     FootprintIndex blocks;
-    std::shared_ptr<const FootprintIndex> chamberIndex;
+    std::shared_ptr<const FootprintIndex> chamberIndex,rampIndex;
     struct Pair {const Port* a;const Port* b;atmo::AirLayer layer;};
     std::vector<Pair> pairs;
     std::size_t aligned=0;
@@ -1120,7 +1131,7 @@ VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
     output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();output.indoor.reset();
-    output.through.reset();output.ramps.clear();
+    output.through.reset();output.ramps.clear();output.rampIndex.reset();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
@@ -1169,6 +1180,19 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
         } else s.network.Step(b,*output.grid,pressure,dt,output);
         if(s.chambers)for(const auto& r:b.zones)if(r.chamber)
             output.roomAir[r.chamber-1].heat=r.heat;
+    }
+    if(!output.ramps.empty()) {
+        if(!s.rampIndex) {
+            auto cells=std::make_shared<FootprintIndex>();
+            cells->Build(output.ramps.size(),[&](std::size_t i) {
+                const auto& path=output.ramps[i];
+                const float u=path.ux*path.x+path.uz*path.z,v=path.ux*path.z-path.uz*path.x;
+                const float w=.5f*path.width,d=.5f*path.run;
+                return FootprintIndex::Bounds{path.ux,path.uz,u-w,u+w,v-d,v+d};
+            });
+            s.rampIndex=std::move(cells);
+        }
+        output.rampIndex=s.rampIndex;
     }
     stats.sealedHalls=s.sealed.size();
     stats.pressureRooms+=static_cast<unsigned>(s.sealed.size());
