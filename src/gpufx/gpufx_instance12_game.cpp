@@ -12,6 +12,7 @@
 #include "../frame_pacing.h"
 #include "../frame_material_redirect.h"
 #include "../native_bone_update.h"
+#include "../building_motion_runtime.h"
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
@@ -348,24 +349,51 @@ bool Active() noexcept {
 using MapDraw=UINT(*)(Byte*,Byte*,UINT,void*,Byte*,void*,UINT);
 constexpr UINT kMapDraw=0x175EE0;
 bool wide=false;
-bool KnownUnits(const Byte* item,const Byte*& after) noexcept {
+enum class Reason : UINT {accepted,nested,arguments,stage,cycle,count,shortList,unknownTable,
+                          unknownWriter,longList,unreadable,total};
+struct Units {
+    UINT64 ordinary=0,nodes=0,moving=0;
+    UINT64 rejected[UINT(Reason::total)]{};
+    UINT lastTable=0,lastMethod=0;
+    UINT64 Hits(Reason why) const noexcept {return rejected[UINT(why)];}
+};
+UINT Relative(const Byte* p) noexcept {
+    const auto base=reinterpret_cast<std::uintptr_t>(image),address=reinterpret_cast<std::uintptr_t>(p);
+    if(!p)return 0;
+    return address>=base && address-base<36495360 ? UINT(address-base) : UINT_MAX;
+}
+Reason KnownUnits(const Byte* item,const Byte*& after,Units& diag) noexcept {
     __try {
-        if(!item)return false;
+        if(!item)return Reason::arguments;
         after=At<const Byte*>(item,0x18);
         auto* unit=At<const Byte*>(item,0x10);
         const auto count=At<UINT>(item,0x0C);
-        if(count>9000 || after==item)return false;
+        if(count>9000)return Reason::count;
+        if(after==item)return Reason::cycle;
         for(UINT i=0;i<count;++i) {
-            if(!unit)return false;
+            if(!unit)return Reason::shortList;
             const auto* table=At<const Byte*>(unit,0);
-            if(table!=image+0x176B9F0 && table!=image+0x178FCC0)return false;
+            if(table!=image+0x176B9F0 && table!=image+0x178FCC0) {
+                diag.lastTable=Relative(table);diag.lastMethod=0;
+                return Reason::unknownTable;
+            }
             const auto* method=At<const Byte*>(table,8);
-            if(method!=image+0x1701D0 && method!=image+0x170250)return false;
-            if(!KnownUnit(UINT(table-image),UINT(method-image)))return false;
+            if(KnownUnit(UINT(table-image),Relative(method))) {
+                if(table==image+0x176B9F0)++diag.ordinary;
+                else ++diag.nodes;
+            } else if(BuildingInstanceWriter(table,method)) {
+                // DrawUnit first calls the verified original writer,
+                // then edits the instance pose. Keep that invocation in
+                // place: Capture freezes t0 only AFTER the real update.
+                ++diag.moving;
+            } else {
+                diag.lastTable=Relative(table);diag.lastMethod=Relative(method);
+                return Reason::unknownWriter;
+            }
             unit=At<const Byte*>(unit,0x10);
         }
-        return !unit;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+        return unit?Reason::longList:Reason::accepted;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return Reason::unreadable;}
 }
 unsigned LayerKey(ID3D11DeviceContext* dc,int pass) noexcept {
     if(pass!=3)return 1;
@@ -376,6 +404,7 @@ unsigned LayerKey(ID3D11DeviceContext* dc,int pass) noexcept {
     return d.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice+1 : 1;
 }
 struct Survey {
+    Units units{};
     UINT64 items=0,refused=0,lists=0,broken=0,draws=0;
     UINT largest=0;
     bool announced=false;
@@ -384,6 +413,14 @@ struct Survey {
         announced=true;
         Log("INSTANCE12 range view=%u pass=%u items=%llu unknown=%llu lists=%llu interrupted=%llu "
             "draws=%llu longest=%u proofs=%u",view,selectedPass,items,refused,lists,broken,draws,largest,trial.plan.trials);
+        Log("INSTANCE12 units view=%u pass=%u original=%llu motionWriter=%llu nodes=%llu "
+            "nested=%llu arguments=%llu stage=%llu cycle=%llu count=%llu shortList=%llu "
+            "table=%llu writer=%llu longList=%llu unreadable=%llu lastTable=%X lastMethod=%X",
+            view,selectedPass,units.ordinary,units.moving,units.nodes,units.Hits(Reason::nested),
+            units.Hits(Reason::arguments),units.Hits(Reason::stage),units.Hits(Reason::cycle),
+            units.Hits(Reason::count),units.Hits(Reason::shortList),units.Hits(Reason::unknownTable),
+            units.Hits(Reason::unknownWriter),units.Hits(Reason::longList),units.Hits(Reason::unreadable),
+            units.lastTable,units.lastMethod);
     }
 };
 struct Ordered {
@@ -430,9 +467,17 @@ UINT MapLoop(Byte* holder,Byte* item,UINT variant,void* callback,Byte* context,v
     const Byte* next=nullptr;
     auto& order=span.chain;
     const bool selected=wide && mayTry && Active();
-    const bool eligible=selected && !group && !order.inside && where.pass==selectedPass &&
-        forward::Accept(selectedPass,pass,variant,UINT(where.pass==forward::stage)) && KnownUnits(item,next);
-    if(selected){++span.survey.items;span.survey.refused+=!eligible;}
+    bool eligible=false;
+    if(selected) {
+        auto& stats=span.survey;
+        const auto reason=group || order.inside ? Reason::nested :
+            !holder || !context || !item ? Reason::arguments :
+            where.pass!=selectedPass || !forward::Accept(selectedPass,pass,variant,UINT(where.pass==forward::stage)) ?
+                Reason::stage : KnownUnits(item,next,stats.units);
+        eligible=reason==Reason::accepted;
+        ++stats.items;
+        if(!eligible){++stats.refused;++stats.units.rejected[UINT(reason)];}
+    }
     if(order.call && (!eligible || !order.Follows(where,holder,context,item)))span.Close(true);
     if(!eligible || !order.Start(where,holder,context,item,next))
         return invoke(holder,item,variant,callback,context,palette,pass);

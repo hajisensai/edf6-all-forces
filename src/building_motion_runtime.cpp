@@ -18,6 +18,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include <atomic>
+#include <cstring>
 #include <array>
 #include <mutex>
 #include <unordered_map>
@@ -86,6 +87,7 @@ std::mutex drawLock;
 std::unordered_map<const Byte*,Delta> draws;
 std::atomic<bool> hasDraws{false};
 bool installed=false;
+std::atomic<bool> unitWriterRegistered{false};
 std::uint32_t lastIslandId=0;
 std::size_t stepCursor=0;
 constexpr std::uint32_t kMovingObject=0x80000000u;
@@ -391,8 +393,19 @@ bool InstallBuildingMotion() noexcept {
     static constexpr unsigned char nativeWrite[]={0x4c,0x8b,0x51,0x28,0xb9,0xff,0xff,0x00,0x00};
     if(!Matches(0x1701d0,nativeWrite,sizeof nativeWrite) ||
        At<Byte*>(image,0x18bc7c8)!=image+0xe51570)return false;
-    installed=PatchVtableSlot(reinterpret_cast<void**>(image+0x176b9f8),image+0x1701d0,reinterpret_cast<void*>(&DrawUnit));
+    const auto slot=reinterpret_cast<void**>(image+0x176b9f8);
+    installed=PatchVtableSlot(slot,image+0x1701d0,reinterpret_cast<void*>(&DrawUnit));
+    const auto* owner=installed ? edf::CodeOwner(slot) : nullptr;
+    unitWriterRegistered.store(owner && !std::strcmp(owner,"building_motion_runtime.cpp"),std::memory_order_release);
     return installed;
+}
+
+bool BuildingInstanceWriter(const void* table,const void* method) noexcept {
+    // The installation happens after the map render hooks. Admit only
+    // this exact owner and the current slot, never an arbitrary wrapper.
+    return unitWriterRegistered.load(std::memory_order_acquire) && image && table==image+0x176B9F0 &&
+           method==reinterpret_cast<const void*>(&DrawUnit) &&
+           At<const void*>(static_cast<const Byte*>(table),8)==method;
 }
 
 void ExcludeMovingBuildingParts(const unsigned char* object,std::vector<std::uint8_t>& parts) noexcept {
