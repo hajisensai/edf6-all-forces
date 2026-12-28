@@ -31,10 +31,13 @@ OWNERS = {
     'foliage_render.h': ['foliage_native.inc'],
     'foliage_native.inc': ['foliage_native.inc'],
     'gpufx_ao12.cpp': ['gpufx_ao12_game.cpp'],
+    'gpufx_compute12.cpp': ['gpufx_compute12.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
     'gpufx_lighting12.cpp': ['gpufx_lighting12_game.cpp'],
     'gpufx_post12.cpp': ['gpufx_post12_game.cpp'],
     'gpufx_ui12.cpp': ['gpufx_ui12_game.cpp', 'gpufx_fxaa12_game.cpp'],
+    'gpufx_ui12_ms.inc': ['gpufx_ui12_ms_game.inc'],
+    'gpufx_ui12_trails.inc': ['gpufx_ui12_trails_game.inc'],
     'gpufx_field_color12_batch.inc': ['gpufx_field_color12_batch.inc'],
     'gpufx_field_color12_native.cpp': ['gpufx_field_color12_native.cpp'],
     'gpufx_field12.cpp': ['gpufx_field12.cpp'],
@@ -66,7 +69,8 @@ def inspect(path, source):
     for owner in owners:
         other = path.with_name(owner)
         target = text if other == path else masked(other.read_text(encoding='utf-8-sig')) if other.is_file() else ''
-        if MARKER.search(target):
+        uses_alias = re.search(r'\busing\s+coverage::Count\s*;', target) and re.search(r'\bCount\s*\(', target)
+        if MARKER.search(target) or uses_alias:
             markers.append(owner)
     for hit in CALL.finditer(text):
         op = hit[1]

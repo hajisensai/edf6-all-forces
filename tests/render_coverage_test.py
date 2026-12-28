@@ -57,6 +57,47 @@ class Coverage(unittest.TestCase):
         self.assertIn('changed | ? | ? | ?', report)
         self.assertNotIn('%', report)
 
+    def test_v1_and_v2_masks_cover_the_same_original_sites(self):
+        # The new list point precedes uploads and FXAA. Keep the old FXAA
+        # owner bit in a v1 capture when the reader also knows the new site.
+        old = ('RCOV begin version=1 goal=1 sites=52 tap=7FFCFFFFFFFF0 '
+               'owner=800300000000F changed=0 failed=0 thread=70012')
+        new = ('RCOV begin version=2 goal=1 sites=53 tap=FFFFF7FFFFFFF '
+               'owner=10000080000000 changed=0 failed=0 thread=17 delayMs=5000 waitedMs=5014')
+        empty = 'RCOV frame id=1 worlds=1 calls=0 rows=0 parts=0 untrusted=0 other=0 spill=0 conflict=0'
+        old_result = rc.parse([old, empty, END])
+        self.assertEqual(old_result['catalog'], {'tap': 45, 'owner': 7})
+        previous = {s['rva']: s['disposition'] for s in old_result['sites']}
+        self.assertNotIn('0x113D569', previous)
+        self.assertEqual(previous['0x117884D'], 'owner')
+        with self.assertRaises(ValueError):
+            rc.parse([old.replace('sites=52', 'sites=53'), empty, END])
+        new_result = rc.parse([new, empty, END])
+        current = {s['rva']: s['disposition'] for s in new_result['sites']}
+        self.assertEqual(current['0x117884D'], 'owner')
+        self.assertIn('0x113D569', current)
+
+    def test_v2_opaque_and_invalid_lists(self):
+        header = ('RCOV begin version=2 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                  'owner=0 changed=0 failed=0 thread=7 delayMs=5000 waitedMs=5014')
+        packets = 'RCOV ops frame=1 part=1 data=113D569.0.12.4,113D569.8.12.1,10F8CE.1.3.3,'
+        close = 'RCOV frame id=1 worlds=1 calls=8 rows=3 parts=1 untrusted=1 other=0 spill=0 conflict=0'
+        result = rc.parse([header, packets, close, END])
+        totals = result['totals']
+        self.assertEqual(totals['calls'], 8)
+        self.assertEqual(totals['opaque'], 5)
+        self.assertEqual(totals['unknown'], 1)
+        self.assertEqual(totals['untrusted'], 1)
+        self.assertEqual(totals['observed_main'], 3)
+        self.assertEqual(totals['game11'], 0)
+        self.assertEqual(totals['by_op']['CommandList'], {'Game11': 4, 'Unknown': 1})
+        self.assertIn('| 0x113D569 | deferred | CommandList | tap | 0 | 0 | 1 | 5 | 5 |', list(rc.report(result)))
+        for wrong in [header.replace('waitedMs=5014', 'waitedMs=4999'),
+                      header.replace('delayMs=5000', 'delayMs=600001'),
+                      header.replace('sites=53', 'sites=52'), header.split(' delayMs=')[0]]:
+            with self.assertRaises(ValueError):
+                rc.parse([wrong, packets, close, END])
+
     def test_all_operations(self):
         rows = ''.join(f'0.2.{i}.1,' for i in range(len(rc.OPS)))
         log = [BEGIN, 'RCOV ops frame=1 part=1 data=' + rows,

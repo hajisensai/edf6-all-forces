@@ -64,6 +64,7 @@ FIELDS = {
 }
 MASKS = ('tap', 'owner', 'changed', 'failed')
 MAX_U64 = (1 << 64) - 1
+HOLDERS = {0x1131660: 'postFull', 0x1175A50: 'postPlain'}
 
 
 def require(ok, text):
@@ -73,7 +74,10 @@ def require(ok, text):
 
 def fields(record):
     tag, *pairs = record.split()
-    require(tag in FIELDS and [p.partition('=')[0] for p in pairs] == FIELDS[tag].split(),
+    expected = FIELDS.get(tag, '').split()
+    if tag == 'begin' and pairs and pairs[0] == 'version=2':
+        expected += ['delayMs', 'waitedMs']
+    require(expected and [p.partition('=')[0] for p in pairs] == expected,
             'Unexpected or truncated RCOV fields')
     values = {}
     for pair in pairs:
@@ -130,7 +134,16 @@ def session(records, sites):
             require(end is None, 'Records after RCOV end')
             tag, f = fields(record)
             if tag == 'begin':
-                require(begin is None and f['version'] == 1 and f['sites'] == len(sites) and
+                if f['version'] == 1:
+                    # The register-indirect ExecuteCommandList is absent in v1.
+                    # Remove it before interpreting subsequent site mask bits.
+                    sites = {rva: site for rva, site in sites.items() if site.op != 'CommandList'}
+                elif f['version'] == 2:
+                    require(f['delayMs'] <= 600000 and f['waitedMs'] >= f['delayMs'],
+                            'Trace began before the requested delay')
+                else:
+                    raise ValueError('Unsupported RCOV version')
+                require(begin is None and f['sites'] == len(sites) and
                         1 <= f['goal'] <= 600 and f['thread'], 'Unknown format, goal or catalog')
                 flags = 0
                 for mask in MASKS:
@@ -179,7 +192,7 @@ def session(records, sites):
     details = []
     for rva in sorted(grouped.keys() | sites.keys()):
         site = sites.get(rva)
-        family = site.family if site else ('other' if rva else 'unattributed')
+        family = site.family if site else HOLDERS.get(rva, 'other' if rva else 'unattributed')
         amounts = grouped.get(rva, {})
         stats = measure((rva, path, op, n) for (path, op), n in amounts.items())
         details.append(dict(rva=f'0x{rva:X}', family=family, disposition=disposition.get(rva, 'explicit'),
@@ -225,6 +238,10 @@ def report(result):
     yield f"Frames {len(result['frames'])}/{start['goal']} ({reason}). Session {result['session'] + 1}/{result['sessions']}."
     yield (f"Catalog {start['sites']} sites. " +
            ', '.join(f'{m} {masks.get(m, 0)}' for m in MASKS) + '.')
+    if start['version'] == 2:
+        yield f"Start delay {start['delayMs']} ms, elapsed {start['waitedMs']} ms before the first eligible world."
+    else:
+        yield 'Version 1 omitted the register-indirect ExecuteCommandList site.'
     yield 'Only calls at instrumented terminals are included. Unobserved code has no inferred count.'
     yield 'Indirect methods count once. Work inside opaque command lists, timing and pixel coverage are not measured.'
     yield 'Game11 includes D3D11-on-12. Native12 counts submitted replacement commands only.'
@@ -246,13 +263,15 @@ def report(result):
     for op, counts in totals['by_op'].items():
         yield f'| {op} | ' + ' | '.join(str(counts.get(p, 0)) for p in PATHS) + ' |'
     yield ''
-    yield '| Original RVA | Family | Stock method | Monitor | Game11 | Native12 | Unknown |'
-    yield '|---|---|---|---|---:|---:|---:|'
+    yield '| Original RVA | Family | Stock method | Monitor | Game11 | Native12 | Unknown | Opaque | All calls |'
+    yield '|---|---|---|---|---:|---:|---:|---:|---:|'
     for s in result['sites']:
         missing = s['disposition'] in ('changed', 'failed')
-        values = [s[k] if s[k] or not missing else '?' for k in ('game11', 'native12', 'unknown')]
-        yield (f"| {s['rva']} | {s['family']} | {s['stock_op'] or '-'} | {s['disposition']} | "
-               f"{values[0]} | {values[1]} | {values[2]} |")
+        counts = [s['game11'], s['native12'], s['unknown'], s['opaque'], sum(s['by_path'].values())]
+        values = ' | '.join(str(n) if n or not missing else '?' for n in counts)
+        yield f"| {s['rva']} | {s['family']} | {s['stock_op'] or '-'} | {s['disposition']} | {values} |"
+    yield ''
+    yield 'An untrusted command list is both unknown and opaque. It appears only once in All calls.'
 
 
 def main():

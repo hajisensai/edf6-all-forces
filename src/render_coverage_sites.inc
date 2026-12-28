@@ -34,6 +34,9 @@ COVER_SITE(0x11309D0, DrawIndexedInstanced, Direct, 0x11309D0, 6, 0x11309B7, 31,
 COVER_SITE(0x1131198, Dispatch, Direct, 0x1131198, 7, 0x113117C, 35, 0x94473DA0, lighting)
 COVER_SITE(0x1131233, Dispatch, Direct, 0x1131233, 7, 0x113120A, 48, 0x1AE668A5, lighting)
 COVER_SITE(0x1131DC8, Dispatch, Direct, 0x1131DC8, 7, 0x1131DAC, 35, 0xF8D599BC, post)
+// Loaded R9 is the original method. This is one D3D11 list submission,
+// never a count of the graphics work recorded inside the opaque list.
+COVER_SITE(0x113D569, CommandList, ListR9, 0x113D566, 6, 0x113D552, 26, 0x16727C74, deferred)
 COVER_SITE(0x113EDF6, DrawIndexed, TableAX, 0x113EDF3, 6, 0x113EDDE, 27, 0xFBC4128C, upload)
 COVER_SITE(0x113EE08, Draw, TableAX, 0x113EE05, 6, 0x113EDFB, 16, 0x51CD9255, upload)
 COVER_SITE(0x11557EC, DrawIndexed, TableAX, 0x11557E9, 6, 0x11557D4, 27, 0x9F311E8E, engine)

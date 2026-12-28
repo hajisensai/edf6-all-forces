@@ -29,14 +29,25 @@ static bool Intervals() {
     REQUIRE(!Requested(L"-1",2) && !Requested(L"001",3) && !Requested(L"0",1));
     REQUIRE(Requested(L"1",1)==1 && Requested(L"600",3)==600);
     REQUIRE(!Requested(L"601",3) && !Requested(L"1s",2));
-    REQUIRE(kSiteCount==52 && !Bit(Find(0xAABBCC)));
+    REQUIRE(kSiteCount==53 && !Bit(Find(0xAABBCC)));
+    REQUIRE(Delay(L"0",1)==0 && Delay(L"5000",4)==5000 && Delay(L"600000",6)==600000);
+    REQUIRE(Delay(L"090",3)==kInvalidDelay && Delay(L"-10",3)==kInvalidDelay);
+    REQUIRE(Delay(L"600001",6)==kInvalidDelay && Delay(L"9999999",7)==kInvalidDelay);
+    Warmup warm;
+    REQUIRE(!warm.Ready(1000,5000) && !warm.Ready(5999,5000));
+    REQUIRE(warm.Ready(6000,5000) && warm.elapsed==5000);
+    warm.Reset();
+    REQUIRE(!warm.Ready(8000,5000) && warm.start==8000);
+    REQUIRE(!warm.Ready(100,5000) && warm.start==100);
+    REQUIRE(warm.Ready(5200,5000) && warm.elapsed==5100);
     unsigned count[kOps]{};
     for(unsigned i=0;i<kSiteCount;++i) {
         REQUIRE(Find(kSites[i].rva)==i);
         ++count[unsigned(kSites[i].op)];
     }
     REQUIRE(count[unsigned(Op::Draw)]==2 && count[unsigned(Op::DrawIndexed)]==16 &&
-            count[unsigned(Op::DrawIndexedInstanced)]==10 && count[unsigned(Op::Dispatch)]==24);
+            count[unsigned(Op::DrawIndexedInstanced)]==10 && count[unsigned(Op::Dispatch)]==24 &&
+            count[unsigned(Op::CommandList)]==1);
     Frame<4> f;
     for(unsigned i=0;i<kOps;++i)f.Add(i+1,Op(i),Path(i%kPaths),3);
     U64 n=0,unassigned=0;
@@ -80,6 +91,15 @@ static bool Intervals() {
     REQUIRE(uncertain==1 && overlap==1 && block.losses==3 && block.menu==1);
     block.Mark(&ctx2);
     REQUIRE(block.End(&b,true,send)==Boundary::Complete && emitted==2 && !calls);
+    block.Mark(&ctx2);
+    const auto& list=kSites[Find(0x113D569)];
+    block.Raw(list,&ctx2);
+    block.Raw(list,&ctx2,false);
+    block.Raw(list,&ctx);
+    REQUIRE(block.frame.used==2 && block.frame.rows[0].path==Path::Game11 &&
+            block.frame.rows[0].op==Op::CommandList && block.frame.rows[0].count==1);
+    REQUIRE(block.frame.rows[1].path==Path::Unknown && block.frame.rows[1].count==2);
+    REQUIRE(block.End(&b,true,send)==Boundary::Complete && emitted==3 && calls==3 && uncertain==2);
     return true;
 }
 
@@ -93,6 +113,11 @@ struct Fake {
     }
     static void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* context,UINT x,UINT y,UINT z) {
         auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;f->c=z;
+    }
+    ID3D11CommandList* list=nullptr;
+    BOOL restore=FALSE;
+    static void STDMETHODCALLTYPE Command(ID3D11DeviceContext* context,ID3D11CommandList* input,BOOL flag) {
+        auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->list=input;f->restore=flag;
     }
     static void STDMETHODCALLTYPE Instances(ID3D11DeviceContext* context,UINT x,UINT y,UINT z,INT w,UINT u) {
         auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;f->c=z;f->d=UINT(w);f->e=u;
@@ -120,6 +145,16 @@ static bool Forward() {
             REQUIRE(s.patch+s.length<s.rva);
         } else REQUIRE(s.patch+s.length==s.guard+s.extent);
         switch(s.op) {
+        case Op::CommandList: {
+            using Forwarder=void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,ID3D11CommandList*,BOOL,ExecuteFn);
+            auto* item=reinterpret_cast<ID3D11CommandList*>(&methods);
+            REQUIRE(leaf[0]==0x48 && leaf[1]==0x8B && leaf[2]==0x10);
+            // No ExecuteCommandList entry is in the mock table. The relay
+            // must call the precise original binding supplied in R9.
+            reinterpret_cast<Forwarder>(functions[i])(receiver,item,17,&Fake::Command);
+            REQUIRE(mock.hits==i+1 && mock.list==item && mock.restore==17);
+            continue;
+        }
         case Op::Draw:
             reinterpret_cast<decltype(&Fake::Draw)>(functions[i])(receiver,23,19);break;
         case Op::DrawIndexed:
@@ -150,12 +185,22 @@ static bool Session(bool abort) {
     REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",L"2"));
     REQUIRE(!Install(true)); // wrong PE date
     nt->FileHeader.TimeDateStamp=0x678CCB46;
+    REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",L"600001"));
+    REQUIRE(!Install(true) && !Enabled() && !hooks.base);
+    REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",abort ? L"600000" : nullptr));
     Owner(kSites[0].rva);
     REQUIRE(Install(true)); // all other sites are zeroed, so no code can be patched
     REQUIRE(hooks.owned==1 && hooks.installed==0 && hooks.changed==kKnown-1 && !hooks.page);
     int c=0,chain=1;
     World(&c,true);Present(&chain,true);
     REQUIRE(!Enabled() && lines.empty());
+    if(abort) {
+        Tick(true);World(&c,true);Count(0,Op::Draw,Path::Game11);
+        REQUIRE(!Enabled() && lines.empty() && warmup.waiting);
+        Tick(false);
+        REQUIRE(!warmup.waiting && !permitted);
+        delayMs=0; // Resume this fixture immediately after testing revocation.
+    }
     Tick(true);World(nullptr,true);
     REQUIRE(!Enabled() && lines.empty());
     World(&c,false);World(&c,true);

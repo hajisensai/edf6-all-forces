@@ -40,13 +40,15 @@ thread_local bool rendering=false;
 // can stop the session from another thread, but never reads/reset its rows.
 Interval current;
 unsigned requested=0;
+unsigned delayMs=0;
+Warmup warmup;
 unsigned reported=0;
 bool permitted=false;
 
-void Raw(unsigned index,ID3D11DeviceContext* context) noexcept {
+void Raw(unsigned index,ID3D11DeviceContext* context,bool recognized=true) noexcept {
     if(!Enabled())return;
     if(!rendering){otherThread.fetch_add(1,std::memory_order_relaxed);return;}
-    current.Raw(kSites[index],context);
+    current.Raw(kSites[index],context,recognized);
 }
 // Typed relays make exactly the original call on its original receiver.
 // No COM method is invoked for inspection or for recording the counter.
@@ -63,12 +65,22 @@ template<unsigned I> void STDMETHODCALLTYPE Instances(ID3D11DeviceContext* c,UIN
 template<unsigned I> void STDMETHODCALLTYPE Compute(ID3D11DeviceContext* c,UINT x,UINT y,UINT z) {
     Raw(I,c);c->Dispatch(x,y,z);
 }
+// At 0x113D569 R9 already holds the exact ExecuteCommandList method.
+// Keep that binding, including across the accounting call. Never inspect
+// or enumerate the list, which may itself contain arbitrary work.
+using ExecuteFn=void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,ID3D11CommandList*,BOOL);
+template<unsigned I> void STDMETHODCALLTYPE Execute(ID3D11DeviceContext* c,ID3D11CommandList* list,
+                                                    BOOL restore,ExecuteFn original) {
+    Raw(I,c,list && !restore);
+    original(c,list,restore);
+}
 template<unsigned I> void* Relay() noexcept {
     constexpr auto op=kSites[I].op;
     if constexpr(op==Op::Draw)return reinterpret_cast<void*>(&Plain<I>);
     else if constexpr(op==Op::DrawIndexed)return reinterpret_cast<void*>(&Indexed<I>);
     else if constexpr(op==Op::DrawIndexedInstanced)return reinterpret_cast<void*>(&Instances<I>);
-    else {static_assert(op==Op::Dispatch);return reinterpret_cast<void*>(&Compute<I>);}
+    else if constexpr(op==Op::Dispatch)return reinterpret_cast<void*>(&Compute<I>);
+    else {static_assert(op==Op::CommandList);return reinterpret_cast<void*>(&Execute<I>);}
 }
 template<unsigned... I> void Relays(void** table,std::integer_sequence<unsigned,I...>) noexcept {
     ((table[I]=Relay<I>()),...);
@@ -88,6 +100,10 @@ bool Leaf(Byte* out,Patch& patch,const Site& site,void* fn) noexcept {
     auto add=[&](Byte a){out[n++]=a;};
     switch(site.shape) {
         case Shape::Direct:case Shape::TableAX:break;
+        case Shape::ListR9:
+            // Replay the final load of the command list into RDX.
+            // R9 carries the caller's method as Execute's 4th argument.
+            add(0x48);add(0x8B);add(0x10);break;
         case Shape::ArgBX:add(0x8B);add(0xD3);break;
         case Shape::ArgR12:add(0x41);add(0x8B);add(0xD4);break;
         case Shape::ArgPlus6:add(0x41);add(0x8D);add(0x51);add(6);break;
@@ -112,6 +128,13 @@ bool FreeSite(const Site& site) noexcept {
     for(unsigned j=0;j<site.length;++j)if(edf::CodeOwner(image+site.patch+j))return false;
     return true;
 }
+bool ListProducerMatches() noexcept {
+    // 0x175B38 finishes each deferred context, then 0x175B68 submits
+    // that same list on the host. Refuse just this tap if either edge
+    // or the actual FinishCommandList binding is no longer present.
+    return edf::Readable(image+0x175B30,61) && Signature(image+0x175B30,61)==0xFE69852Cu &&
+           edf::Readable(image+0x113D5ED,21) && Signature(image+0x113D5ED,21)==0x44D4C99Du;
+}
 bool Prepare() noexcept {
     // image is the plugin's identified Steam image. Reject a different
     // PE even if one isolated API sequence happens to match.
@@ -132,7 +155,8 @@ bool Prepare() noexcept {
     for(unsigned i=0;i<kSiteCount;++i) {
         const auto& site=kSites[i];
         if(hooks.owned&Bit(i))continue;
-        if(!FreeSite(site) || !edf::Readable(image+site.guard,site.extent) ||
+        if((site.shape==Shape::ListR9 && !ListProducerMatches()) ||
+           !FreeSite(site) || !edf::Readable(image+site.guard,site.extent) ||
            Signature(image+site.guard,site.extent)!=site.signature) {
             hooks.changed|=Bit(i);
             continue;
@@ -209,7 +233,10 @@ bool Install(bool debugRequested) noexcept {
     wchar_t text[8]{};
     const auto n=GetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",text,8);
     requested=logic::Requested(text,n);
-    if(!requested || !Prepare())return false;
+    if(!requested)return false;
+    const auto ms=GetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",text,8);
+    delayMs=!ms && GetLastError()==ERROR_ENVVAR_NOT_FOUND ? 0 : logic::Delay(text,ms);
+    if(delayMs==logic::kInvalidDelay || !Prepare())return false;
     phase.store(Phase::Ready,std::memory_order_release);
     return true;
 }
@@ -217,7 +244,10 @@ void Tick(bool offline) noexcept {
     if(phase.load(std::memory_order_acquire)==Phase::Cold || phase.load()==Phase::Done)return;
     Lock lock;
     permitted=offline;
-    if(!offline && phase.load()==Phase::Active)End("offline_exit");
+    if(!offline) {
+        warmup.Reset();
+        if(phase.load()==Phase::Active)End("offline_exit");
+    }
 }
 void Stop() noexcept {
     Lock lock;
@@ -231,15 +261,18 @@ void MarkWorld(const void* context,bool offline) noexcept {
     Lock lock;
     if(!offline) {
         permitted=false;
+        warmup.Reset();
         if(phase.load()==Phase::Active)End("offline_exit");
         return;
     }
     if(phase.load()==Phase::Ready) {
         if(!permitted || !context)return;
+        if(delayMs && !warmup.Ready(GetTickCount64(),delayMs))return;
         rendering=true;
         phase.store(Phase::Active,std::memory_order_release);
-        Log("RCOV begin version=1 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu",
-            requested,logic::kSiteCount,hooks.installed,hooks.owned,hooks.changed,hooks.failed,GetCurrentThreadId());
+        Log("RCOV begin version=2 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
+            requested,logic::kSiteCount,hooks.installed,hooks.owned,hooks.changed,hooks.failed,
+            GetCurrentThreadId(),delayMs,warmup.elapsed);
         listening.store(true,std::memory_order_release);
     }
     if(phase.load()!=Phase::Active)return;

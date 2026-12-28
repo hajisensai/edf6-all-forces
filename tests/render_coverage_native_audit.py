@@ -32,12 +32,37 @@ def check(ok, at):
         raise ValueError(f'Unexpected native instructions at {at:X}')
 
 
+def signature(data: bytes):
+    stamp = 2166136261
+    for byte in data:
+        stamp = ((stamp ^ byte) * 16777619) & 0xffffffff
+    return stamp
+
+
+def check_list(site: Site, img: bytes, decoder, code):
+    # The normal virtual instruction uses a memory operand. Here the
+    # compiler held ExecuteCommandList in R9 across two argument loads.
+    check(site.op == 'CommandList' and (site.rva, site.patch, site.length) == (0x113d569, 0x113d566, 6), site.rva)
+    check([(i.mnemonic, i.op_str) for i in code] == [
+        ('mov', 'rcx, qword ptr [rcx + 8]'), ('mov', 'rax, qword ptr [rcx]'),
+        ('mov', 'r9, qword ptr [rax + 0x1d0]'), ('mov', 'rax, qword ptr [rdx]'),
+        ('xor', 'r8d, r8d'), ('mov', 'rdx, qword ptr [rax]'), ('call', 'r9')], site.rva)
+    check(code[-2].address == site.patch and code[-1].address == site.rva and
+          code[-1].address + code[-1].size == site.patch + site.length, site.patch)
+    finish = img[0x113d5ed:0x113d602]
+    check(signature(finish) == 0x44d4c99d, 0x113d5ed)
+    method = list(decoder.disasm(finish, 0x113d5ed))[-1]
+    check((method.address, method.mnemonic, method.op_str) ==
+          (0x113d5fc, 'call', 'qword ptr [rax + 0x390]'), 0x113d5fc)
+    pair = img[0x175b30:0x175b6d]
+    check(signature(pair) == 0xfe69852c, 0x175b30)
+    calls = [(i.address, i.op_str) for i in decoder.disasm(pair, 0x175b30) if i.mnemonic == 'call']
+    check(calls == [(0x175b38, '0x113d5b0'), (0x175b68, '0x113d540')], 0x175b30)
+
+
 def audit(site: Site, img: bytes, decoder):
     start, end = site.guard, site.guard + site.extent
-    stamp = 2166136261
-    for byte in img[start:end]:
-        stamp = ((stamp ^ byte) * 16777619) & 0xffffffff
-    check(stamp == site.signature, site.rva)
+    check(signature(img[start:end]) == site.signature, site.rva)
     # Start at the last load of this renderer's context. The guard can
     # include part of the preceding instruction to make the check stricter.
     for addr in range(site.patch - 1, start - 1, -1):
@@ -47,6 +72,9 @@ def audit(site: Site, img: bytes, decoder):
     else:
         raise ValueError(f'No context at {site.rva:X}')
     code = list(decoder.disasm(img[addr:end], addr))
+    if site.shape == 'ListR9':
+        check_list(site, img, decoder, code)
+        return
     terminal = code[-1]
     tail = site.shape.startswith('Tail')
     check(terminal.address == site.rva and terminal.address + terminal.size == end and
@@ -93,14 +121,19 @@ def check_index(file: Path, sites):
             if item and item[1] != 'rip' and int(item[2], 0) in DISP.values():
                 matches.add(rva)
         for rva, site in sites.items():
-            check(rva in matches, rva)
+            if site.shape == 'ListR9':
+                method = db.execute('SELECT mnemonic, operands FROM instruction WHERE module=? AND rva=?',
+                                    (module, rva)).fetchone()
+                check(method == ('call', 'r9'), rva)
+            else:
+                check(rva in matches, rva)
             # No external entry in the middle of a replayed argument
             # move, terminal instruction or original tail epilogue.
             incoming = db.execute('SELECT source_rva FROM reference WHERE module=? AND '
                                   'target_rva>? AND target_rva<? LIMIT 1',
                                   (module, site.patch, site.guard + site.extent)).fetchone()
             check(not incoming, site.patch)
-        print(f'Indexed virtual calls sharing a numeric slot: {len(matches)}. '
+        print(f'Indexed memory-indirect calls sharing a numeric slot: {len(matches)}. '
               f'Unclassified overlaps: {len(matches - sites.keys())}. '
               'Other classes use these slots too. These are not draw counts.')
 

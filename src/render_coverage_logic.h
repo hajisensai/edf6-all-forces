@@ -18,7 +18,30 @@ constexpr unsigned Requested(const wchar_t* digits,std::size_t length) noexcept 
     }
     return n<=kMaxFrames ? n : 0;
 }
-enum class Shape : unsigned char {Direct,TableAX,ArgBX,ArgR12,ArgPlus6,TailR13,TailBP,TailStack};
+// Only the first valid offline world can start a delay. Waiting sees no
+// call data, and a new scene cannot inherit time spent in an earlier one.
+constexpr unsigned kMaxDelay=600000;
+constexpr unsigned kInvalidDelay=kMaxDelay+1;
+constexpr unsigned Delay(const wchar_t* digits,std::size_t n) noexcept {
+    if(!digits || !n || n>6 || (n>1 && digits[0]==L'0'))return kInvalidDelay;
+    unsigned value=0;
+    for(std::size_t i=0;i<n;++i) {
+        if(digits[i]<L'0' || digits[i]>L'9')return kInvalidDelay;
+        value=10*value+unsigned(digits[i]-L'0');
+    }
+    return value<=kMaxDelay ? value : kInvalidDelay;
+}
+struct Warmup {
+    U64 start=0,elapsed=0;
+    bool waiting=false;
+    void Reset() noexcept {start=elapsed=0;waiting=false;}
+    bool Ready(U64 now,unsigned delay) noexcept {
+        if(!waiting || now<start){start=now;waiting=true;}
+        elapsed=now-start;
+        return elapsed>=delay;
+    }
+};
+enum class Shape : unsigned char {Direct,TableAX,ArgBX,ArgR12,ArgPlus6,TailR13,TailBP,TailStack,ListR9};
 struct Site {
     unsigned rva;
     Op op;
@@ -51,7 +74,9 @@ constexpr bool CatalogValid() noexcept {
     for(auto& s:kSites) {
         if(s.patch<end || s.patch<s.guard || s.length<5 || s.length>7 ||
            s.patch+s.length>s.guard+s.extent || s.rva<s.patch || s.rva>=s.guard+s.extent)return false;
-        if(s.op!=Op::Draw && s.op!=Op::DrawIndexed && s.op!=Op::DrawIndexedInstanced && s.op!=Op::Dispatch)return false;
+        if(s.op!=Op::Draw && s.op!=Op::DrawIndexed && s.op!=Op::DrawIndexedInstanced &&
+           s.op!=Op::Dispatch && s.op!=Op::CommandList)return false;
+        if((s.op==Op::CommandList)!=(s.shape==Shape::ListR9))return false;
         end=s.patch+s.length;
     }
     return true;
@@ -123,9 +148,9 @@ struct Interval {
         context=next;
         if(armed)++frame.worlds;
     }
-    void Raw(const Site& site,const void* receiver) noexcept {
+    void Raw(const Site& site,const void* receiver,bool recognized=true) noexcept {
         if(!armed)return;
-        const bool same=context && context==receiver;
+        const bool same=recognized && context && context==receiver;
         if(!same)++frame.untrusted;
         frame.Add(site.rva,site.op,same ? Path::Game11 : Path::Unknown);
     }
