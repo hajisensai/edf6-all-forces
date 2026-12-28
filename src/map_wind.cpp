@@ -840,7 +840,7 @@ struct Solver::State {
         stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
         stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
     }
-    void TransportHeat(float dt) noexcept {
+    void TransportHeat(float dt,std::vector<BoundaryColumn>* neighbours) noexcept {
         // Upwind finite-volume transport. The two cells sharing a face
         // see precisely the same rate in opposite directions, even at
         // 1024 m block boundaries and between unequal vertical layers.
@@ -870,6 +870,25 @@ struct Solver::State {
                 const auto first=At(x,k,0),back=At(x,k,nz-1);
                 transport[first-row].x=fluid[first-row].heat;
                 transport[back+row].x=fluid[back+row].heat;
+            }
+            if(neighbours)for(auto& edge:*neighbours) {
+                const auto i=At(edge.x,k,edge.z);
+                const int face=edge.direction;
+                auto& velocity=face==1 ? tentative[i].u : face==-1 ? tentative[i-1].u :
+                               face==2 ? tentative[i].w : tentative[i-row].w;
+                const double outward=face>0 ? velocity : -velocity;
+                // Pressure has already been projected into fluid. Exclude
+                // this internal seam from the open-halo transport step.
+                // The donor CFL bound above still includes the face.
+                velocity=0;
+                auto& transfer=edge.layer[k];
+                if(pore[i]<=.00001f)continue;
+                const auto base=floor[(edge.z+1)*row+edge.x+1].ground;
+                const auto rho=AirTable().At(datum+base+strata[k].h).rho;
+                constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+                const double area=(std::abs(face)==1 ? dz : dx)*strata[k].dy;
+                transfer.capacity=cp*rho*dx*dz*strata[k].dy*pore[i];
+                transfer.joules=cp*rho*area*dt*(std::max)(0.,outward)*transport[i].x;
             }
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
                 if(pore[i]<=.00001f)continue;
@@ -986,8 +1005,13 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
               detail ? detail->received : nullptr,result->stats);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
-    if(detail)s.TransportHeat(dt);
+    if(detail)s.TransportHeat(dt,detail->neighbours);
     s.Store(*grid,result->stats);
+    if(detail && detail->neighbours)for(auto& edge:*detail->neighbours)for(unsigned k=0;k<kLevels;++k) {
+        auto& flux=edge.layer[k];
+        flux.sample=&grid->values[(k+1)*s.surface+edge.z*s.domain.nx+edge.x].heat;
+        flux.saved=&s.fluid[s.At(edge.x,k,edge.z)].heat;
+    }
     result->grid=std::move(grid);
     if(detail) {
         if(detail->vents)s.MixVents(dt,result->stats,*detail->vents);

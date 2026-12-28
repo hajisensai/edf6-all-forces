@@ -349,6 +349,76 @@ void SeamEnergy() {
     Check(d.sourceJ>d.appliedJ && d.limitedJ>0 &&
           std::abs(d.sourceJ-d.appliedJ-d.limitedJ)<1.e-6*d.sourceJ,"physical temperature limits are separately accounted");
 }
+void CrossRegionTransport() {
+    for(int axis=0;axis<3;++axis)for(float speed:{-30.f,30.f}) {
+        Input in=Base();in.bounds={-1024,-1024,2048,2048,0,32,32};
+        in.inflow={axis==1 ? 0.f : speed,0,axis==0 ? 0.f : speed,0};
+        const float home[]={32,2,32},across[]={1536,2,1536};
+        TileSurvey a,b;TileSolver separate,joined;
+        double worst=0,exchange=0;
+        for(unsigned step=0;step<10;++step) {
+            if(!step)in.forces={{{axis==1 ? 544.f:2048.f,2,axis==0 ? 544.f:2048.f},2,
+                                 {0,0,0,axis==1 ? -.9f:.9f},0}};
+            Input control=in;
+            Survey(a,in,home);Survey(b,control,across);
+            auto x=Step(separate,in),y=Step(joined,control);
+            const auto& d=x->stats;
+            Check(d.seamColumns>=16 && !d.uncovered && !d.noReceiver &&
+                  d.exchangeErrorJ<=1.e-5*d.exchangedJ+.001,"adjacent domains debit and credit the same energy");
+            const double sx=FineHeat(*x),sy=FineHeat(*y);
+            worst=(std::max)(worst,std::abs((sx-sy)/sy));exchange+=d.exchangedJ;
+            Check(std::abs(sx-sy)<=.00001*std::abs(sy),"a strong crosswind conserves the joined reference heat");
+        }
+        Check(exchange>0 && worst<.00001,"measurable transport across edges and corners without reinjection");
+        std::printf("seam axis=%d wind %.0f relative %.9f exchanged %.3f J\n",axis,double(speed),worst,exchange);
+    }
+}
+windground::Result Valley(double,double,windground::Cell& c) noexcept {
+    ++probes;c={-1024,0,true};return windground::Result::found;
+}
+void ColdSources() {
+    const float home[]={32,2,32};
+    for(unsigned count:{10u,54u}) {
+        Input in=Base();in.inflow={};in.bounds={-65536,-65536,131072,131072,0,96,96};
+        TileSurvey survey;TileSolver solver;
+        for(unsigned i=0;i<count;++i)in.forces.push_back({{131488.f+8192*i,-1022,416},20,{0,0,0,22},0});
+        const auto prime=[&](TileProbe probe) {
+            const auto prior=probes;
+            survey.Update(home,nullptr,zero,probe,true);survey.Prepare(in);
+            Check(probes-prior<=48,"terrain seeding and ordinary survey share one bounded read budget");
+            return Step(solver,in);
+        };
+        const auto initial=prime(Valley);
+        const auto& first=initial->stats;
+        Check(!first.uncovered && !first.noReceiver && first.eligible+first.deferred==count &&
+              first.deferred==(count>48 ? count-48 : 0) && first.appliedJ>0,
+              "low valleys receive a real elevation before heating");
+        const auto follow=prime(Valley);
+        const auto& later=follow->stats;
+        Check(!later.uncovered && !later.noReceiver && !later.expired && !later.deferred &&
+              later.replayed==first.deferred && later.eligible==first.deferred,
+              "only the exact unsurveyed pulses resume once the next survey is ready");
+        const auto joules=first.appliedJ/first.eligible;
+        Check(std::abs(first.appliedJ+later.appliedJ-joules*count)<joules*1.e-5,
+              "crossing the survey budget does not alter the total deposited heat");
+        const auto quiet=prime(Valley);
+        Check(!quiet->stats.appliedJ && !quiet->stats.replayed,"a resumed event cannot be heated again");
+    }
+    Input in=Base();in.inflow={};in.forces={{{131488,-1022,416},20,{0,0,0,22},0}};
+    TileSurvey survey;TileSolver solver;
+    Survey(survey,in,nullptr,nullptr,zero,Busy);
+    auto blocked=Step(solver,in);
+    Check(blocked->stats.deferred==1 && !blocked->stats.appliedJ,"a busy elevation lookup defers the intact pulse");
+    Survey(survey,in,nullptr,nullptr,zero,Valley);
+    auto free=Step(solver,in);
+    Check(free->stats.replayed==1 && free->At(131488,-1022,416).flow.heat>0 &&
+          !free->stats.noReceiver,"remote physics works even without a camera");
+    in.forces={{{-300000,-1022,416},20,{0,0,0,22},0}};
+    Survey(survey,in,nullptr,nullptr,zero,Busy);Step(solver,in);
+    ++in.mission;Survey(survey,in,nullptr,nullptr,zero,Valley);
+    auto fresh=Step(solver,in);
+    Check(!fresh->stats.replayed && !fresh->stats.appliedJ,"a pending pulse cannot leak into another mission");
+}
 void SplitAndShift() {
     Input in=Base();
     TileSurvey survey;TileSolver solver;
@@ -403,7 +473,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();SplitAndShift();Cost();
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();ColdSources();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

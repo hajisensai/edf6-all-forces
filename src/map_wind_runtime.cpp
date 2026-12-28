@@ -77,12 +77,15 @@ std::shared_ptr<const Snapshot> current;
 SourceBatch batch;
 struct Totals {
     std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
-    double source=0,applied=0,limited=0;
+    std::size_t deferred=0,replayed=0,expired=0;
+    double source=0,applied=0,limited=0,exchanged=0,exchangeError=0;
     void Add(const Diagnostics& d) noexcept {
         eligible+=d.eligible;extra+=d.extraSources;
+        deferred=(std::max)(deferred,d.deferred);replayed+=d.replayed;expired+=d.expired;
         missing+=d.uncovered;noReceiver+=d.noReceiver;
         peak=(std::max)(peak,d.extraBlocks);peakBytes=(std::max)(peakBytes,d.extraStateBytes);
         source+=d.sourceJ;applied+=d.appliedJ;limited+=d.limitedJ;
+        exchanged+=d.exchangedJ;exchangeError+=d.exchangeErrorJ;
     }
 };
 Totals totals;
@@ -148,7 +151,8 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     const auto structures=buildingair::Update(first,second);
     const auto floor=windground::Update(area.minX,area.minZ,area.width,area.depth,area.nx,area.nz,moved);
     if(StreamWorldPlayArea(nullptr)==StreamArea::kReady)
-        tileSurvey.Update(first,second,moved,windground::StreamFloor);
+        tileSurvey.Update(first,second,moved,windground::StreamFloor,
+                          !lastDispatch || now-lastDispatch>=kStepMs);
     else tileSurvey.Reset();
     auto fresh=std::atomic_load(&engine->published);
     if(fresh && fresh->mission==generation && (!current || current->grid->serial!=fresh->grid->serial)) {
@@ -207,10 +211,12 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,restored,retained,d.tileMs);
     if(d.tileRegions || totals.eligible)Log("WIND sources serial=%llu steps=%u eligible=%zu overflow=%zu peak_blocks=%zu "
         "uncovered=%zu no_receiver=%zu source_J=%.6f applied_J=%.6f limited_J=%.6f roundoff_J=%.6f "
-        "peak_state_bytes=%zu retries=%u unprocessed=%llu",
+        "peak_state_bytes=%zu retries=%u unprocessed=%llu seam_J=%.6f seam_error_J=%.6f "
+        "deferred_peak=%zu replayed=%zu expired=%zu",
         static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
-        totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()));
+        totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
+        totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired);
     totals={};
     if(!current->vents.empty()) {
         const auto& release=*std::max_element(current->vents.begin(),current->vents.end(),[](const Released& a,const Released& b) {

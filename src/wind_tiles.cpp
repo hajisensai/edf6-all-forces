@@ -129,8 +129,14 @@ struct TileSurvey::State {
     struct ActivityState {double hotAt=0.,chosenAt=0.;float strength=0;};
     std::array<ActivityState,kActivityPatches> activity{};
     std::map<Key,double> lastHeating;
+    struct Waiting {Force force;double when;};
+    std::vector<Waiting> waiting;
+    std::uint64_t mission=0;
+    float datum=0;
+    double previous=0;
     std::size_t next=0,unfinished=0;
-    bool dirty=false;
+    bool dirty=false,readAtPrepare=false;
+    unsigned available=0;
     void Move(Layout plan) {
         std::map<Key,Land> incoming;
         // Complete every allocation before extracting the old nodes.
@@ -153,12 +159,14 @@ struct TileSurvey::State {
         layout=std::move(plan);dirty=true;
     }
     bool ReadOne(Key key,Land& land) {
+        if(!available)return false;
+        --available;
         const unsigned at=land.Index();
         const double x=sw::BlockOriginX(key)+(at%side+.5)*spacing;
         const double z=sw::BlockOriginZ(key)+(at/side+.5)*spacing;
         windground::Cell sample;
         const auto r=probe(x,z,sample);
-        if(r==windground::Result::busy)return false;
+        if(r==windground::Result::busy){available=0;return false;}
         if(r==windground::Result::found && std::fabs(sample.y)<=1.e5f && std::isfinite(sample.roughness)) {
             sample.known=true;
             sample.roughness=std::clamp(sample.roughness,0.f,1.f);
@@ -292,26 +300,65 @@ struct TileSurvey::State {
         if(plan==layout){activity=nextActivity;return;}
         Move(std::move(plan));
         activity=nextActivity;
-        if(probe) {
-            // Reserve at most four initial reads in addition to the 44
-            // regular terrain samples. Prioritize the actual source block
-            // over its support halo. Busy reads resume on the next tick.
-            unsigned remaining=4;
-            for(const auto& source:sources) {
-                if(!remaining)break;
-                const auto it=terrain.find(source.key);
-                if(it==terrain.end() || it->second.cursor || it->second.filled)continue;
-                --remaining;
-                if(!ReadOne(it->first,it->second))return;
-            }
-            for(std::size_t i=2;i<layout.Size() && remaining;++i)layout.At(i).Each([&](Key key,unsigned,unsigned) {
-                auto& land=terrain.at(key);
-                if(remaining && !land.cursor && !land.filled) {
-                    --remaining;
-                    if(!ReadOne(key,land))remaining=0;
-                }
+    }
+    void Prime(const Input& frame) {
+        if(!probe || !available)return;
+        // A new valley can lie below the broad domain's reference floor.
+        // Seed source-bearing blocks first, then spend the remainder on
+        // ordinary terrain. No extra read budget and no invented height.
+        for(const auto& source:frame.forces) {
+            if(!available)break;
+            SourceTiles(source,frame.buildings.get(),[&](Key key) {
+                auto it=terrain.find(key);
+                if(it!=terrain.end() && !it->second.cursor && !it->second.filled)
+                    ReadOne(key,it->second);
             });
         }
+        for(unsigned i=2;i<kWindRegions && available;++i)layout.regions[i].Each([&](Key key,unsigned,unsigned) {
+            auto& land=terrain.at(key);
+            if(available && !land.cursor && !land.filled)ReadOne(key,land);
+        });
+    }
+    void Collect(Input& frame) {
+        if(mission!=frame.mission || datum!=frame.datum || frame.seconds<previous) {
+            waiting.clear();lastHeating.clear();activity={};
+        }
+        mission=frame.mission;datum=frame.datum;previous=frame.seconds;
+        if(!waiting.empty()) {
+            std::vector<Force> merged;
+            merged.reserve(waiting.size()+frame.forces.size());
+            for(const auto& old:waiting)merged.push_back(old.force);
+            merged.insert(merged.end(),frame.forces.begin(),frame.forces.end());
+            frame.forces.swap(merged);
+        }
+    }
+    void DeferCold(Input& frame) {
+        // If the emitter would be outside the vertical solver solely
+        // because its terrain has not been read, retain the whole pulse.
+        // Never apply part of it now and all of it again on the next step.
+        std::vector<Waiting> nextBatch;
+        frame.replayed=frame.expired=0;
+        std::size_t kept=0;
+        for(std::size_t i=0;i<frame.forces.size();++i) {
+            const auto& f=frame.forces[i];
+            const double born=i<waiting.size() ? waiting[i].when : frame.seconds;
+            const float h=f.point[1]-frame.bounds.ground;
+            const float radius=(std::min)(f.radius,512.f);
+            bool cold=false;
+            if(probe && (h<=-2.f-radius || h>=AltitudeAboveGround(float(kLevels-1))+float(4u<<(kLevels-1))+radius)) {
+                SourceTiles(f,frame.buildings.get(),[&](Key key) {
+                    const auto it=terrain.find(key);
+                    if(it!=terrain.end() && !it->second.cursor && !it->second.filled)cold=true;
+                });
+            }
+            if(cold && frame.seconds-born<=4.){nextBatch.push_back({f,born});continue;}
+            if(cold)++frame.expired;
+            else if(i<waiting.size())++frame.replayed;
+            if(i!=kept)frame.forces[kept]=f;
+            ++kept;
+        }
+        frame.forces.resize(kept);frame.deferred=nextBatch.size();
+        waiting.swap(nextBatch);
     }
     void Publish() {
         if(!dirty)return;
@@ -345,15 +392,16 @@ struct TileSurvey::State {
 };
 TileSurvey::TileSurvey()=default;
 TileSurvey::~TileSurvey()=default;
-void TileSurvey::Update(const float* first,const float* second,const float* moved,TileProbe probe) {
+void TileSurvey::Update(const float* first,const float* second,const float* moved,TileProbe probe,bool preparing) {
     const auto deadline=Clock::now()+std::chrono::microseconds{40};
     Layout plan;
     plan.Eye(first,moved);plan.Eye(second,moved);plan.Resolve();
     // During a transient loss of the player or the camera, the cells
     // still advance. Only a genuine mission end resets this survey.
     if(!state_)state_=std::make_unique<State>();
-    state_->probe=probe;
-    if(!plan.count){state_->Read(deadline);return;}
+    state_->probe=probe;state_->available=48;
+    state_->readAtPrepare=preparing || !state_->latest;
+    if(!plan.count){if(!state_->readAtPrepare)state_->Read(deadline);return;}
     for(unsigned i=2;i<kWindRegions;++i) {
         const auto& hot=state_->layout.regions[i];
         if(!plan.Occupied(hot))plan.regions[i]=hot;
@@ -362,10 +410,18 @@ void TileSurvey::Update(const float* first,const float* second,const float* move
         for(const auto& old:state_->layout.extra)if(!plan.Occupied(old))plan.extra.push_back(old);
         state_->Move(std::move(plan));
     }
-    state_->Read(deadline);
+    if(!state_->readAtPrepare)state_->Read(deadline);
 }
 void TileSurvey::Prepare(Input& frame) {
-    if(state_) {state_->Activity(frame);state_->Publish();}
+    if(state_) {
+        state_->Collect(frame);
+        state_->Activity(frame);
+        state_->Prime(frame);
+        if(state_->readAtPrepare)state_->Read(Clock::now()+std::chrono::microseconds{40});
+        state_->readAtPrepare=false;
+        state_->Publish();
+        state_->DeferCold(frame);
+    }
     frame.tiles=state_ ? state_->latest : nullptr;
 }
 void TileSurvey::Reset() noexcept {state_.reset();}
@@ -374,6 +430,65 @@ namespace {
 struct Sleeping {
     std::array<Value,cells*kLevels> fluid;
     double when=0;
+};
+// Match only true neighbours in different solves. Internal tile faces
+// of a single solve already exchange one finite-volume flux.
+class Interfaces {
+    struct Tile {std::size_t region;unsigned x,z;};
+    struct Pair {std::size_t a,ia,b,ib;};
+    std::vector<std::vector<Solver::BoundaryColumn>> edges;
+    std::vector<Pair> pairs;
+public:
+    explicit Interfaces(const Layout& layout) {
+        if(layout.extra.empty())return;
+        std::map<Key,Tile> owners;
+        edges.resize(layout.Size());
+        for(std::size_t n=0;n<layout.Size();++n)layout.At(n).Each([&](Key key,unsigned x,unsigned z) {
+            owners.emplace(key,Tile{n,x,z});
+        });
+        for(const auto& item:owners)for(int axis:{1,2}) {
+            const auto& a=item.second;
+            const auto next=owners.find({item.first.x+(axis==1),item.first.z+(axis==2)});
+            if(next==owners.end() || next->second.region==a.region)continue;
+            const auto& b=next->second;
+            auto& low=edges[a.region];auto& high=edges[b.region];
+            for(unsigned c=0;c<side;++c) {
+                pairs.push_back({a.region,low.size(),b.region,high.size()});
+                low.push_back({a.x+(axis==1 ? side-1:c),a.z+(axis==2 ? side-1:c),axis});
+                high.push_back({b.x+(axis==1 ? 0:c),b.z+(axis==2 ? 0:c),-axis});
+            }
+        }
+    }
+    std::vector<Solver::BoundaryColumn>* For(std::size_t n) noexcept {
+        return edges.empty() || edges[n].empty() ? nullptr : &edges[n];
+    }
+    void Rebind(std::size_t n,const Region& r,std::map<Key,Sleeping>& spill) noexcept {
+        if(auto* columns=For(n))for(auto& e:*columns) {
+            const auto block=spill.find({r.start.x+int(e.x/side),r.start.z+int(e.z/side)});
+            for(unsigned k=0;k<kLevels;++k)e.layer[k].saved=block==spill.end() ? nullptr :
+                &block->second.fluid[k*cells+e.z%side*side+e.x%side].heat;
+        }
+    }
+    void Apply(Diagnostics& stats) noexcept {
+        stats.seamColumns=pairs.size();
+        for(const auto& p:pairs)for(unsigned k=0;k<kLevels;++k) {
+            const auto& a=edges[p.a][p.ia].layer[k];const auto& b=edges[p.b][p.ib].layer[k];
+            if(!a.saved || !b.saved || !(a.capacity>0 && b.capacity>0))continue;
+            // Both accounts use the same signed joules. If a cell is
+            // saturated, leave any excess with the donor, never discard it.
+            const double low=(std::max)(((std::max)(*a.sample,*a.saved)-60.)*a.capacity,
+                                         (-30.-(std::min)(*b.sample,*b.saved))*b.capacity);
+            const double high=(std::min)(((std::min)(*a.sample,*a.saved)+30.)*a.capacity,
+                                          (60.-(std::max)(*b.sample,*b.saved))*b.capacity);
+            const double q=std::clamp(a.joules-b.joules,low,high);
+            if(!q)continue;
+            const double x=*a.sample,y=*b.sample;
+            *a.sample=float(x-q/a.capacity);*a.saved=float(*a.saved-q/a.capacity);
+            *b.sample=float(y+q/b.capacity);*b.saved=float(*b.saved+q/b.capacity);
+            stats.exchangedJ+=std::abs(q);
+            stats.exchangeErrorJ+=std::abs((*a.sample-x)*a.capacity+(*b.sample-y)*b.capacity);
+        }
+    }
 };
 } // namespace
 struct TileSolver::State {
@@ -439,6 +554,7 @@ struct TileSolver::State {
         const auto& request=*in.tiles;
         const bool move=!(layout==request.layout);
         auto& stats=publication.stats;
+        stats.deferred=in.deferred;stats.replayed=in.replayed;stats.expired=in.expired;
         received.assign(in.forces.size(),0);
         // A spill block keeps only compact fluid, sharing one solver's
         // pressure workspace across all transient regions.
@@ -446,6 +562,7 @@ struct TileSolver::State {
         if(move && last)Save(request.layout);
         const auto previous=layout.regions;
         if(move)layout=request.layout;
+        Interfaces seams(layout);
         publication.overflow.reserve(layout.extra.size());
         for(std::size_t n=0;n<layout.Size();++n) {
             const auto& r=layout.At(n);
@@ -461,6 +578,7 @@ struct TileSolver::State {
             child.buildings=in.buildings;child.ground=request.ground[n];
             Solver::Refinement detail;
             detail.forces=&in.forces;detail.received=&received;
+            detail.neighbours=seams.For(n);
             // Import the PREVIOUS exterior. This step's local sources
             // must not be replayed on top of themselves after a move.
             detail.exterior=last ? last->grid.get() : nullptr;
@@ -477,12 +595,14 @@ struct TileSolver::State {
                         if(solver->CopyFlow(x,z,side,block.fluid.data()))block.when=in.seconds;
                         else spill.erase(key);
                     });
+                    seams.Rebind(n,r,spill);
                 } else publication.detail[n]=fine->grid;
                 stats.tileSurveyed+=fine->stats.known;
                 stats.sourceJ+=fine->stats.sourceJ;stats.appliedJ+=fine->stats.appliedJ;
                 stats.limitedJ+=fine->stats.limitedJ;
             }
         }
+        seams.Apply(stats);
         stats.extraBlocks=spill.size();
         stats.extraStateBytes=spill.size()*(sizeof(Sleeping)+cells*(kLevels+1)*sizeof(Value));
         if(layout.extra.empty())scratch.reset();

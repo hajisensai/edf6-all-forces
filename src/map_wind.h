@@ -43,6 +43,7 @@ struct Input {
     std::shared_ptr<const windground::Map> ground;
     std::shared_ptr<const buildingair::Scene> buildings;
     std::vector<Force> forces;
+    std::size_t deferred=0,replayed=0,expired=0;
     std::shared_ptr<const TileRequest> tiles; // only populated for streaming domains
 };
 struct Diagnostics {
@@ -64,6 +65,9 @@ struct Diagnostics {
     unsigned tileRegions=0,tileActive=0,tileSurveyed=0,tileAsleep=0,tileRestored=0,tileRetained=0;
     double tileMs=0;
     std::size_t extraSources=0,extraBlocks=0,uncovered=0,noReceiver=0,eligible=0;
+    std::size_t deferred=0,replayed=0,expired=0;
+    std::size_t seamColumns=0;
+    double exchangedJ=0,exchangeErrorJ=0;
     std::size_t extraStateBytes=0; // compact state plus one current publication, excluding common workspace
     double sourceJ=0,appliedJ=0,limitedJ=0; // absolute sensible heat, counted at fine resolution only
 };
@@ -130,10 +134,24 @@ public:
     // Only a nested solve uses these borrowed buffers. The exterior
     // supplies the previous ambient state. Openings are solved exactly
     // once by the parent field, including their indoor mass balance.
+    // A pair of touching refinements exchanges heat before publication.
+    // Only the tile worker sees these short-lived pointers. An overflow
+    // patch rebinds its saved heat to compact storage before solver reuse.
+    struct BoundaryColumn {
+        unsigned x=0,z=0;
+        int direction=0; // outward +X/-X = +/-1, +Z/-Z = +/-2
+        struct Flux {
+            double joules=0,capacity=0;
+            float* sample=nullptr;
+            float* saved=nullptr;
+        };
+        std::array<Flux,kLevels> layer{};
+    };
     struct Refinement {
         const Grid* exterior=nullptr;
         const std::vector<Released>* vents=nullptr;
         const std::vector<Force>* forces=nullptr; // borrow the parent's immutable list
+        std::vector<BoundaryColumn>* neighbours=nullptr;
         std::vector<unsigned char>* received=nullptr; // OR across disjoint fine cells
         // When the active footprint changes, resume the old cells.
         // timeAway < 0 marks new ground that takes ambient conditions.
