@@ -43,6 +43,71 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
+def _sweeps(text,issues,total,required):
+    records={}
+    samples=set()
+    crossings=foreign=multiple=0
+    done=None
+    active=False
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if 'SWISLAND arrival ' in line or 'SWISLAND contact ' in line:
+            try:
+                row=_record(line)
+                if row['ray']==0:
+                    records.setdefault((row['serial'],row['step']),row)
+            except (KeyError,ValueError):
+                issues.append('malformed native projectile record')
+        if 'SWBALL ' not in line:
+            continue
+        tag=line.partition('SWBALL ')[2].partition(' ')[0]
+        try:
+            r=_record(line)
+        except ValueError:
+            issues.append('malformed sphere query')
+            continue
+        if not active or done is not None:
+            issues.append('sphere query outside the active batch')
+        if tag=='done':
+            done=r
+        elif tag=='hit':
+            fields='epoch fired step serial filter ids groups original whole selected paired same'.split()
+            if (not all(isinstance(r.get(k),int) for k in fields)
+                    or not isinstance(r.get('source'),tuple) or not isinstance(r.get('cell'),tuple)
+                    or not 1<=r['groups']<=r['ids']<=4096 or r['same']!=1 or r['paired']!=1
+                    or r['whole']!=r['original'] or r['selected']!=r['original']
+                    or not isinstance(r.get('radius'),(int,float)) or not 0<=r['radius']<math.inf
+                    or not isinstance(r.get('error_mm'),(int,float)) or not 0<=r['error_mm']<=2.):
+                issues.append('wrong sweep owner, flight fraction, normal or position')
+                continue
+            stamp=(r['serial'],r['step'])
+            original=records.get(stamp,{})
+            if (stamp in samples or original.get('id')!=r['original'] or
+                    any(original.get(k)!=r[k] for k in ('source','fired','epoch','filter'))):
+                issues.append('sweep cannot be paired to the native hit')
+            samples.add(stamp)
+            crossings+=(r['epoch']!=r['fired'])
+            foreign+=(r['source']!=r['cell'])
+            multiple+=r['groups']>1
+        else:
+            issues.append('unsupported or unmatched sphere cast')
+    d=done or {}
+    fields='recorded invalid expired errors matched mismatch through foreign multi'.split()
+    if (not all(isinstance(d.get(k),int) and d[k]>=0 for k in fields)
+            or any(d[k] for k in ('invalid','expired','errors','mismatch'))
+            or not min(64,d['matched'])<=len(samples)<=d['matched']==d['recorded']
+            or not len(records)<=d['recorded']<=total.get('contacts',0)+total.get('arrivals',0)
+            or d['through']!=crossings or not foreign<=d['foreign']<=d['matched']
+            or not multiple<=d['multi']<=d['matched']):
+        issues.append('incomplete or conflicted moving-body casts')
+    if required and not samples:
+        issues.append('no qualified native sphere contacts')
+    return done
+
+
 def _casts(text,issues,required):
     epochs={}
     groups={}
@@ -166,7 +231,7 @@ def _directories(text,issues,required):
 
 
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
-            require_arrival=False,require_directory=False,require_casts=False) -> dict:
+            require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -341,7 +406,12 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         world_casts=_casts(text,issues,require_casts)
     elif require_casts or 'SWISLAND_CAST ' in text:
         issues.append('missing native cast registration')
-    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,accepted=hits,actor_hits=actors,
+    sweeps=None
+    if begin and begin.get('balls')==1:
+        sweeps=_sweeps(text,issues,s,require_sweeps)
+    elif require_sweeps or 'SWBALL ' in text:
+        issues.append('missing moving-body query registration')
+    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,sweeps=sweeps,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
                 missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
@@ -357,11 +427,13 @@ if __name__=='__main__':
     parser.add_argument('--require-arrival',action='store_true')
     parser.add_argument('--require-directory',action='store_true')
     parser.add_argument('--require-casts',action='store_true')
+    parser.add_argument('--require-sweeps',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
-                   require_directory=args.require_directory,require_casts=args.require_casts)
+                   require_directory=args.require_directory,require_casts=args.require_casts,
+                   require_sweeps=args.require_sweeps)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

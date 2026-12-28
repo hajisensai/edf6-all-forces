@@ -127,6 +127,24 @@ class Islands(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertFalse(analyze(run.replace(old,new),require_casts=True)['verified'])
 
+    def test_sphere(self):
+        record=('SWISLAND arrival epoch=34 fired=33 serial=1 step=101 age=1 team=0 target_team=1 '
+                'source=(1000,0) cell=(1000,0) filter=11 id=2902458370 ray=0 original=0')
+        ball=('SWBALL hit epoch=34 fired=33 serial=1 step=101 source=(1000,0) cell=(1000,0) filter=11 '
+              'ids=2 groups=2 original=2902458370 whole=2902458370 selected=2902458370 paired=1 same=1 '
+              'radius=0.10000000 error_mm=0.00000')
+        summary='SWBALL done recorded=1 invalid=0 expired=0 errors=0 matched=1 mismatch=0 through=1 foreign=0 multi=1 ms=0.05'
+        p=CASE.replace('thread=22','thread=22 witness=1 late=1 balls=1').replace(DETAIL,'\n'.join((record,ball,DETAIL,summary)))
+        p+=' before_shape=1 before_reset=0 contacts=0 crossed_contacts=0 missing=0 unobserved_empty=0 peak=1'
+        p+=' recordings=2 offered_hits=2 registered=1 arrivals=1 crossed_arrivals=1'
+        self.assertEqual(analyze(p,require_sweeps=True)['problems'],[])
+        self.assertFalse(analyze(CASE,require_sweeps=True)['verified'])
+        for old,new in ((ball,''),(ball,ball+'\n'+ball),(record,''),(summary,''),('paired=1','paired=0'),
+                        ('whole=2902458370','whole=2902458371'),('ray=0','ray=1'),('radius=0.1','radius=-0.1'),
+                        ('groups=2','groups=3'),('expired=0','expired=1'),('through=1','through=0')):
+            with self.subTest(name=old):
+                self.assertFalse(analyze(p.replace(old,new),require_sweeps=True)['verified'])
+
     def test_batch(self):
         p=CASE.replace('thread=22','thread=22 witness=1 batch=1').replace('rays=1','rays=3')
         p+=' before_shape=1 before_reset=0 contacts=0 crossed_contacts=0 missing=0 unobserved_empty=1 peak=2'

@@ -809,7 +809,10 @@ src/streamworld_island_cast.h	Hit	point,normal	scratch	原生最近命中回传�
 src/streamworld_island_cast.h	Result	fraction,point	scratch	各区命中还原至当前请求的世界水平位置和全程进度
 src/streamworld_island_cast.h	Result	normal	vector	各分区共用方向基，法线不平移
 src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
-src/streamworld_island_route.h	Hit	at	scratch	同一射线、同一原点的分组复验结果，当帧与未分组命中逐分量对照
+src/streamworld_island_route.h	Hit	at,normal	scratch	同一射弹、同一原点的分组复验结果，当帧与未分组命中及法线逐分量对照
+src/streamworld_island_ball.inc	Command	axes	vector	原版球扫的单位姿态，不带平移
+src/streamworld_island_ball.inc	Command	a,b	scratch	只读原生查询的始末位置，不离开同一次弹道步
+src/streamworld_island_probe.inc	Flight.Sphere	a,b,radius	frame	同一步原生记录器取出局部端点与半径，原点或步号不符即抛弃观测
 src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置
 src/streamworld_anchor.h	Fixed	local	elsewhere	streamworld_shift.cpp 在移动世界之前通过 anchor::Project 重算并与 Havok 一起提交，仅供后续核对
 src/streamworld_anchor.h	Draw	first	world	原生 FMEX 绘制件的任务坐标，每次搬移直接换算并重建当前剔除盒

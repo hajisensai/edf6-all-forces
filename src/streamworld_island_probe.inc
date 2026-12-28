@@ -27,7 +27,15 @@ struct Flight {
     Id raw=sw::kNoBodyId;
     bool captured=false,contact=false,arrival=false;
     std::vector<Id> offered;
-    void Clear() noexcept {round.Reset();shooter.Reset();offered.clear();}
+    struct Sphere {
+        WeakRef target;
+        float a[3]{},b[3]{},radius=0.f;
+        std::uint32_t filter=0;
+        sw::route::Hit observed;
+        std::vector<Id> ids;
+        void Clear() noexcept {target.Reset();ids.clear();observed={};}
+    } ball;
+    void Clear() noexcept {round.Reset();shooter.Reset();offered.clear();ball.Clear();}
 };
 struct Count {
     unsigned steps=0,casts=0,source=0,stale=0,lost=0,skipped=0,unsupported=0,rays=0;
@@ -190,6 +198,10 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
     ReleaseSRWLockShared(&lock);
 }
 
+bool Destination(const unsigned char* world,Id id,Key& key) noexcept;
+sw::route::Scratch scratch;
+#include "streamworld_island_ball.inc"
+
 // Native order is 0x238053 (whole ray batch), 0x234D20 (read and
 // clamp each result), then the first 0x2382B6 Build. At that barrier
 // the results for ray-only projectiles are also present. An ordinary
@@ -265,6 +277,7 @@ void Witness(const unsigned char* core,const Id* contact,const float* point) noe
         const auto count=At<unsigned>(core,ray ? 0x8D0 : 0x8E0);
         if(!count || count>s.offered.size() || !ids || !Readable(ids,count*sizeof(Id)) ||
            std::find(ids,ids+count,id)==ids+count)break;
+        if(!ray)sphere::Record(s,core,contact,point,ids,count,found->second.object);
         const auto hit=sw::BlockOf(origin.x+point[0],origin.z+point[2]);
         // The original garrison and later arrivals have distinct
         // acceptance criteria. A later occupant cannot corroborate the
@@ -395,7 +408,6 @@ bool Destination(const unsigned char* world,Id id,Key& key) noexcept {
     key=sw::BlockOf(x,z);
     return true;
 }
-sw::route::Scratch scratch;
 sw::route::Result Partition(const Input& input,const Sink& batchHit) noexcept {
     const auto resolve=[&](Id id,Key& key){return Destination(batchHit.world,id,key);};
     const auto trace=[&](Key,const Id* ids,unsigned count,sw::route::Hit& hit) {
@@ -431,6 +443,7 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     if(!Readable(core,0xBC5) || At<Id>(core,0x890)!=s.filter ||
        At<const void*>(core,0x9A8)!=s.shooter.ObjPtr() || At<const void*>(core,0x9B0)!=s.shooter.Ctrl() ||
        !core[0x8C0]){++total.lost;return;}
+    sphere::Inspect(s,world);
     const auto* ids=At<const Id*>(core,0x8C8);
     const unsigned n=At<unsigned>(core,0x8D0);
     if(!n){++total.empty;return;}
@@ -549,6 +562,7 @@ void Stop() noexcept {
     std::vector<Flight>{}.swap(batch);
     scratch={};
     for(auto& dir:priorDirectories)dir={};
+    sphere::Finish();
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
         "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
@@ -574,8 +588,9 @@ void Update() noexcept {
     if(fault){Stop();return;}
     if(thread || !probe.rearSeeded)return;
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
+    sphere::count={};sphere::count.enabled=sphere::Compatible();
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
 }
 } // namespace islandprobe

@@ -12,7 +12,7 @@ using Id=std::uint32_t;
 struct Hit {
     Id id=kNoBodyId;
     float fraction=2.f;
-    float at[3]{};
+    float at[3]{},normal[3]{};
     bool Present() const noexcept {return id!=kNoBodyId;}
 };
 struct Result {
