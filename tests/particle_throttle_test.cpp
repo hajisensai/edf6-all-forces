@@ -1,4 +1,6 @@
 #include "../src/particle_throttle_logic.h"
+#include "../src/particle_ring.h"
+#include <limits>
 #include <cstdio>
 #include <vector>
 
@@ -8,6 +10,70 @@ using namespace crew::particle_throttle;
 int failures=0;
 void Check(bool ok,const char* what) {
     if(!ok){++failures;std::printf("FAIL: %s\n",what);}
+}
+
+void TestParticleRing() {
+    namespace ring=crew::particle_ring;
+    ring::SessionStamp seen{};
+    int sys=0,scene=0;
+    bool offline=true;
+    unsigned calls=0;
+    const auto confirm=[&]{++calls;return offline;};
+    Check(seen.Offline(&sys,&scene,41,100,confirm) && seen.Offline(&sys,&scene,41,100,confirm) &&
+          calls==1,"one authorization for the current traversal");
+    offline=false;
+    Check(!seen.Offline(&sys,&scene,41,100+(1ull<<32),confirm) && calls==2,
+          "same addresses and ordinal in a new mission require new offline proof");
+    Check(!seen.Offline(&sys,nullptr,41,101,confirm),"unknown scene is not offline proof");
+    ring::Emitter e{};
+    ring::Entry source[8]{};
+    ring::Snapshot out[8]{};
+    for(auto& row:out)for(auto& b:row.pad)b=0xa5;
+    e.entries=source;e.out=out;e.first=6;e.count=6;e.capacity=e.room=8;
+    e.frames=8;e.drag=.5f;e.acceleration[0]=2.f;
+    for(unsigned i=0;i<8;++i) {
+        auto& p=source[i];
+        p.draw.position[0]=static_cast<float>(i);p.draw.position[3]=7.f;
+        p.draw.size=1.f;p.draw.color[3]=2.f;p.velocity[0]=1.f;p.velocity[3]=2.f;
+        p.colorRate[1]=-2.f;p.rate=4.f;p.remaining=8;
+    }
+    source[6].remaining=0;source[1].remaining=1;source[7].remaining=2;
+    Check(ring::Eligible<true>(e) && ring::Eligible<false>(e),"wrapped preallocated emitter");
+    ring::Update(e);
+    Check(e.first==7 && e.count==5 && !e.repeats && source[1].remaining==0,"trim only the dead prefix");
+    Check(source[7].draw.position[0]==8 && source[7].velocity[0]==2.5f && source[7].draw.color[1]==0 &&
+          source[7].draw.position[3]==7 && source[7].velocity[3]==2,"advance once with unchanged homogeneous fields");
+    Check(source[4].remaining==8 && source[5].remaining==8,"inactive tail retained");
+    ring::Prepare(e);
+    Check(e.written==4 && out[0].position[0]==8 && out[1].position[0]==1 && out[2].position[0]==3 &&
+          out[3].position[0]==4 && out[0].color[3]==1 && out[0].frame==4,"ordered compact snapshot");
+    Check(out[0].pad[5]==0xa5 && e.center[0]==4.5f && e.extent[0]==4.5f,"bounds and untouched padding");
+    auto bad=e;
+    bad.first=8;
+    Check(!ring::Eligible<true>(bad) && !ring::Eligible<false>(bad),"stale head");
+    bad=e;bad.count=9;Check(!ring::Eligible<true>(bad),"oversized population");
+    bad=e;bad.capacity=0;Check(!ring::Eligible<true>(bad),"zero capacity");
+    bad=e;bad.room=4;Check(!ring::Eligible<false>(bad),"reserve goes to native");
+    bad=e;bad.out=reinterpret_cast<ring::Snapshot*>(source);
+    Check(!ring::Eligible<false>(bad),"alias stays native");
+    bad=e;bad.entries=nullptr;
+    Check(!ring::Eligible<true>(bad) && !ring::Eligible<false>(bad),"no cached ring after replacement");
+    bad=e;bad.emits=1;bad.interval=1;bad.repeats=1;
+    Check(!ring::Eligible<true>(bad),"any pass that could spawn stays native");
+    bad.interval=2;
+    Check(ring::Eligible<true>(bad),"two passes without spawn");
+    const auto csr=_mm_getcsr();
+    _mm_setcsr(csr&~0x80u);
+    Check(!ring::Eligible<true>(e),"unmasked exceptions stay native");
+    _mm_setcsr(csr);
+    source[7].draw.size=std::numeric_limits<float>::infinity();
+    Check(!ring::Eligible<false>(e) && !ring::Eligible<true>(e),"infinite size stays native");
+    source[7].draw.size=1.f;source[2].velocity[1]=std::numeric_limits<float>::quiet_NaN();
+    Check(!ring::Eligible<true>(e),"NaN velocity stays native");
+    source[2].velocity[1]=0;
+    ring::Update(bad);
+    Check(!bad.interval && !bad.repeats && bad.first==0 && bad.count==4 && source[0].remaining==5 &&
+          source[0].draw.frame==7,"multiple passes keep timing, expiry and frame limit");
 }
 
 void TestStrideCurve() {
@@ -105,6 +171,7 @@ void TestDisabledPassesThrough() {
 }  // namespace
 
 int main() {
+    TestParticleRing();
     TestStrideCurve();
     TestBelowSoftCap();
     TestHighLoadDecimationAndHardCap();
