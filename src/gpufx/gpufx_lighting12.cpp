@@ -27,13 +27,34 @@ bool Code::Matches(const void* bytes) const noexcept {
 
 void Diagnosis::Observe(unsigned x,unsigned y,unsigned channel,unsigned reference,unsigned candidate) noexcept {
     if(reference==candidate || channel>=4)return;
-    if(halves<limit)samples[halves]={x,y,channel,reference,candidate};
-    ++halves;++channels[channel];
     const auto a=reference&0x7fffu,b=candidate&0x7fffu;
-    if(a>=0x7c00u || b>=0x7c00u){++nonfinite;return;}
+    const bool finite=a<0x7c00u && b<0x7c00u;
+    const auto dist=finite?(((reference^candidate)&0x8000u)?a+b:(a>b?a-b:b-a)):0u;
+    // Keep a maximum for each affected channel, even when it first
+    // appears at the bottom of the image. Never select matching pixels.
+    unsigned slot=halves;
+    if(slot>=limit) {
+        unsigned least=limit;
+        for(unsigned n=0;n<limit;++n)if(samples[n].channel==channel &&
+           (least==limit || samples[n].ulp<samples[least].ulp))least=n;
+        if(least!=limit) {
+            if(samples[least].ulp<dist)slot=least;
+        } else {
+            unsigned frequency[4]{};
+            for(const auto& item:samples)++frequency[item.channel];
+            for(unsigned n=0;n<limit;++n)if(frequency[samples[n].channel]>1 &&
+               (least==limit || samples[n].ulp<samples[least].ulp))least=n;
+            slot=least;
+        }
+    }
+    if(slot<limit){
+        samples[slot]={x,y,channel,reference,candidate};
+        samples[slot].ulp=dist;
+    }
+    ++halves;++channels[channel];
+    if(!finite){++nonfinite;return;}
     if(!a && !b){++zero;return;}
     subnormal+=(a && a<1024) || (b && b<1024);
-    const auto dist=((reference^candidate)&0x8000u)?a+b:(a>b?a-b:b-a);
     maxUlp=(std::max)(maxUlp,dist);adjacent+=dist==1;
 }
 
@@ -565,6 +586,10 @@ struct Renderer::Impl {
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pipelines[3];
+    struct Observer {
+        ComPtr<ID3D11ComputeShader> host;
+        ComPtr<ID3D12PipelineState> gpu;
+    } observers[2];
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     Transfer bridge;
@@ -774,7 +799,10 @@ struct Renderer::Impl {
         return true;
     }
     bool Record(Packet& p,const Bound& b,const Command& c,ID3D12Resource* const* images,Stats& s,
-                ID3D12Resource* preciseTarget=nullptr) noexcept {
+                ID3D12Resource* preciseTarget=nullptr,ID3D12PipelineState* observer=nullptr,
+                ID3D12Resource* points=nullptr) noexcept {
+        if((observer || points) && (!observer || !points || !preciseTarget || c.kind!=Program::shadow))
+            return Fail(s,"observation bindings");
         auto* output=preciseTarget?preciseTarget:work.Get();
         p=Packet{};p.key=b.key;p.plan=b.plan;
         auto& shader=pipelines[unsigned(c.kind)];
@@ -796,7 +824,14 @@ struct Renderer::Impl {
         D3D12_SHADER_RESOURCE_VIEW_DESC blank{};
         blank.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         blank.Format=hdr;blank.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;blank.Texture2D={0,1,0,0};
-        device->CreateShaderResourceView(nullptr,&blank,handle(7));
+        if(points) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC markers{};
+            markers.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            markers.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            markers.Format=DXGI_FORMAT_R32G32_UINT;
+            markers.Buffer.NumElements=Diagnosis::limit;
+            device->CreateShaderResourceView(points,&markers,handle(7));
+        } else device->CreateShaderResourceView(nullptr,&blank,handle(7));
         for(auto i:slots) {
             p.reads[i]=images[i];
             const auto& view=(i==15 && c.kind!=Program::shadow)?blank:b.images[i].view;
@@ -827,7 +862,7 @@ struct Renderer::Impl {
         }
         constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         LIGHT_HR(device->CreateCommandAllocator(type,IID_PPV_ARGS(&p.allocator)),"allocator");
-        LIGHT_HR(device->CreateCommandList(0,type,p.allocator.Get(),shader.Get(),IID_PPV_ARGS(&p.list)),"list");
+        LIGHT_HR(device->CreateCommandList(0,type,p.allocator.Get(),observer?observer:shader.Get(),IID_PPV_ARGS(&p.list)),"list");
         auto* list=p.list.Get();
         const auto barrier=[&](ID3D12Resource* item,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES z) {
             D3D12_RESOURCE_BARRIER block{};block.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -861,7 +896,8 @@ struct Renderer::Impl {
         list->SetDescriptorHeaps(2,heaps);list->SetComputeRootSignature(root.Get());
         list->SetComputeRootDescriptorTable(0,p.views->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootDescriptorTable(1,p.samplers->GetGPUDescriptorHandleForHeapStart());
-        list->Dispatch(c.x,c.y,c.z);
+        if(observer)list->Dispatch(1,1,1);
+        else list->Dispatch(c.x,c.y,c.z);
         inputs(false);barrier(bridge.packed.Get(),packedRead,common);
         if(preciseTarget)barrier(output,uav,common);
         else {
@@ -1123,6 +1159,7 @@ struct Renderer::Impl {
         }
         return true;
     }
+#include "gpufx_lighting12_observe.inc"
     // A failed proof stays rejected. Replay both programs once on exactly
     // the same inputs, against private destinations only. None of these
     // diagnostic comparisons can replace or promote the primary result.
@@ -1222,6 +1259,8 @@ struct Renderer::Impl {
                     diag.checkedInputs=Inputs(*packet,b,c,diag,scratch);
                     if(diag.checkedInputs && !diag.badInputs && c.Current())
                         diag.checkedFloats=Floats(*packet,b,c,diag,scratch);
+                    if(diag.checkedFloats && c.kind==Program::shadow && c.Current())
+                        Inspect(*packet,b,c,diag,scratch);
                 }
                 diag.failure=scratch.failure;diag.hr=scratch.hr;
             }

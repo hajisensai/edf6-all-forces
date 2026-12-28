@@ -61,12 +61,22 @@ struct Command {
                x==(width+15)/groups && y==(height+15)/groups && z==1;
     }
 };
+// Observations are diagnostic only. A location is attributable only
+// when both instrumented endpoints match their independent FP32 runs.
+struct StepEvidence {
+    unsigned events=0,index=0,op=0,component=0,ulp=0;
+    unsigned hostError=0,nativeError=0;
+    bool complete=false,control=false;
+    bool Locked() const noexcept {return complete && !hostError && !nativeError;}
+};
 struct Difference {
     unsigned x=0,y=0,channel=0,reference=0,candidate=0;
-    unsigned float11=0,float12=0;
+    unsigned float11=0,float12=0,ulp=0;
+    StepEvidence trace[2]{};
 };
 struct Diagnosis {
-    static constexpr unsigned limit=6;
+    static constexpr unsigned limit=12;
+    bool observations[2]{};
     unsigned pixels=0,halves=0,channels[4]{},adjacent=0,maxUlp=0,zero=0,subnormal=0,nonfinite=0;
     Difference samples[limit]{};
     UInt64 published=0,repeat11=0,repeat12=0,cross=0;

@@ -45,6 +45,12 @@ bool Contracts() {
     Stats s{};s.w=3840;s.h=2160;s.original=true;s.compared=66355200;
     REQUIRE(!s.Exact());s.changed=4;REQUIRE(s.Exact());
     s.different=1;REQUIRE(!s.Exact());s.different=0;--s.compared;REQUIRE(!s.Exact());
+    Diagnosis late;
+    for(unsigned i=0;i<100;++i)late.Observe(i,1,i%3,0x3c00,0x3c01);
+    late.Observe(912,104,2,0x3c00,0x3c16);
+    bool peak=false;
+    for(const auto& v:late.samples)if(v.x==912 && v.y==104 && v.channel==2 && v.ulp==22)peak=true;
+    REQUIRE(peak && late.maxUlp==22);
     Renderer engine;
     REQUIRE(!engine.Run(nullptr,c,s) && !s.committed && !s.original && s.failure);
     Diagnosis diff;
@@ -478,6 +484,12 @@ struct Fixture {
                     diag.samples[0].reference,diag.samples[0].candidate,diag.samples[0].float11,diag.samples[0].float12);
         REQUIRE(diag.checkedInputs && diag.checkedFloats && !diag.badInputs && !diag.differentBytes &&
                 diag.inputs==0x405ff7f && diag.checkedBytes>s.packedBytes && diag.samples[0].float11!=diag.samples[0].float12);
+        for(unsigned k=0;k<2;++k) {
+            const auto& e=diag.samples[0].trace[k];
+            std::printf("lighting12 observation=%u ready=%u complete=%u locked=%u events=%u errors=%u/%u\n",
+                        k,diag.observations[k],e.complete,e.Locked(),e.events,e.hostError,e.nativeError);
+            REQUIRE(diag.observations[k] && e.complete && e.events && !e.Locked() && e.hostError);
+        }
         REQUIRE(diag.pixels && diag.halves && diag.complete && !diag.published && !diag.repeat11 &&
                 !diag.repeat12 && diag.cross==discrepancy && CheckState(c));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.failure);

@@ -53,7 +53,8 @@ Str F(Str x,const Str& mask){
 }
 // Derive the HLSL declarations from reflection, including the declared
 // CB sizes. Those can be larger than the registers actually referenced.
-Str Declarations(ID3D11ShaderReflection* ref) {
+enum class Trace : unsigned {off,projection,lighting};
+Str Declarations(ID3D11ShaderReflection* ref,Trace trace) {
     D3D11_SHADER_DESC meta{};
     if(FAILED(ref->GetDesc(&meta)))throw Unsupported{};
     std::vector<D3D11_SHADER_INPUT_BIND_DESC> table(meta.BoundResources);
@@ -82,13 +83,20 @@ Str Declarations(ID3D11ShaderReflection* ref) {
                 const auto size=std::to_string(strides[n-10]/4);
                 h+="struct S"+id+"{uint a["+size+"];};StructuredBuffer<S"+id+"> t"+id+":register(t"+id+");\n";
             } else if(type==D3D_SIT_UAV_RWTYPED && !n && v.Dimension==D3D_SRV_DIMENSION_TEXTURE2D)
-                h+="RWTexture2D<float4> u0:register(u0);\n";
+                h+=trace==Trace::off?"RWTexture2D<float4> u0:register(u0);\n":
+                    "Buffer<uint2> selected:register(t7); RWTexture2D<uint4> u0:register(u0);\n";
             else throw Unsupported{};
         }
         if(type==D3D_SIT_SAMPLER)h+="\n";
     }
     UINT x=0,y=0,z=0;
     if(ref->GetThreadGroupSize(&x,&y,&z)!=256 || x!=groups || y!=groups || z!=1)throw Unsupported{};
+    if(trace!=Trace::off) {
+        static_assert(Diagnosis::limit<=16);
+        return h+"[numthreads(16,16,1)] void main(uint3 slot:SV_DispatchThreadID){\n"
+               "uint row=slot.x; if(slot.y!=0||row>="+std::to_string(Diagnosis::limit)+")return;\n"
+               "uint3 vThreadID=uint3(selected[row],0); if(vThreadID.x==0xffffffff)return; uint cursor=0;\n";
+    }
     return h+"[numthreads(16,16,1)] void main(uint3 vThreadID:SV_DispatchThreadID){\n";
 }
 
@@ -125,9 +133,28 @@ Chain FindChain(const std::vector<Vec>& lines) {
     if(!match.second)throw Unsupported{};
     return match;
 }
-Str Source(const char* text,ID3D11ShaderReflection* ref) {
+// Keep shader data private. The CPU only exports an instruction
+// classification, the location within this version, and ULP distances.
+unsigned Operation(const Str& op) {
+    if(op=="dp3")return 1;
+    if(op=="dp4")return 2;
+    if(op=="div")return 3;
+    if(op=="mad")return 4;
+    if(op=="mul")return 5;
+    if(op=="add")return 6;
+    if(op=="sqrt")return 7;
+    if(op=="rsq")return 8;
+    if(op=="frc")return 9;
+    if(op=="ftoi" || op=="ftou")return 10;
+    if(Starts(op,"sample_l"))return 11;
+    if(Starts(op,"ld_indexable"))return 12;
+    if(op=="exp" || op=="log")return 13;
+    if(op=="movc")return 14;
+    return 0;
+}
+Str Source(const char* text,ID3D11ShaderReflection* ref,Trace trace=Trace::off,bool ordered=true) {
     std::stringstream input(text);
-    Str h=Declarations(ref);
+    Str h=Declarations(ref,trace);
     std::vector<Vec> lines;
     bool body=false;
     Str line;
@@ -143,6 +170,19 @@ Str Source(const char* text,ID3D11ShaderReflection* ref) {
         else if(t[0]=="dcl_thread_group")body=true;
     }
     const auto pair=FindChain(lines);
+    std::size_t begin=0,end=0;
+    if(trace!=Trace::off) {
+        // Find the projection block by the first array lookup. Record
+        // that block separately to avoid disturbing earlier calculations.
+        auto pos=std::find_if(lines.begin(),lines.end(),[](const Vec& v){
+            return Starts(v[0],"ld_indexable(texture2darray)");
+        });
+        if(pos==lines.end())throw Unsupported{};
+        begin=end=std::size_t(pos-lines.begin());
+        while(begin && !Starts(lines[begin][0],"if_"))--begin;
+        while(end<lines.size() && lines[end][0]!="else" && lines[end][0]!="endif")++end;
+        if(!begin || end==lines.size())throw Unsupported{};
+    }
     for(std::size_t i=0;i<lines.size();++i){
         auto& t=lines[i];
         auto op=t[0];
@@ -152,7 +192,11 @@ Str Source(const char* text,ID3D11ShaderReflection* ref) {
         if(op=="ret"){h+="return;\n";continue;}
         if(op=="loop"){h+="[loop] while(true){\n";continue;}
         if(op=="breakc_nz"){h+="if("+U(t.at(1),"x")+"!=0)break;\n";continue;}
-        if(op=="store_uav_typed"){h+="u0["+U(t.at(2),"xy")+"]="+F(t.at(3),"xyzw")+";\n";continue;}
+        if(op=="store_uav_typed"){
+            if(trace==Trace::off)h+="u0["+U(t.at(2),"xy")+"]="+F(t.at(3),"xyzw")+";\n";
+            else h+="u0[uint2(0,row)]=uint4(cursor,0,0,0);u0[uint2(1,row)]="+U(t.at(3),"xyzw")+";\n";
+            continue;
+        }
         if(op=="imul" && t.at(1)=="null")t.erase(t.begin()+1);
         const auto writeTo=t.at(1);
         const auto mask=writeTo.substr(writeTo.rfind('.')+1),k=Width(mask.size());
@@ -222,14 +266,25 @@ Str Source(const char* text,ID3D11ShaderReflection* ref) {
                 r="dot("+F(t.at(2),lanes)+","+F(t.at(3),lanes)+")";
             } else throw Unsupported{};
         }
-        if(i==pair.first)h+="float3 mx="+f(0)+",my="+f(1)+";\n";
-        if(i==pair.second)r="(mx*"+f(0)+")*my";
+        if(ordered && i==pair.first)h+="float3 mx="+f(0)+",my="+f(1)+";\n";
+        if(ordered && i==pair.second)r="(mx*"+f(0)+")*my";
         if(sat)r="saturate("+r+")";
         if(!integral){
             g+="float"+k+" value="+r+";\n";
             r="asuint(value)";
         }
         h+="{"+g+writeTo+"="+r+";}\n";
+        if(trace==Trace::off)continue;
+        const auto kind=Operation(op);
+        const bool projection=i>begin && i<end;
+        if(!kind || (trace==Trace::projection && !projection))continue;
+        if(trace==Trace::lighting && !(kind<=4 || kind==7 || kind==8 || kind==9 ||
+           kind==11 || kind==13 || i==pair.second))continue;
+        unsigned lanes=0;
+        for(const auto ch:mask)lanes|=1u<<Str("xyzw").find(ch);
+        h+="{uint4 grab=0;grab."+mask+"="+writeTo+";uint address=2+2*(cursor&4095);\n";
+        h+="u0[uint2(address,row)]=uint4("+std::to_string(i+1)+","+std::to_string(lanes)+","+
+           std::to_string(kind)+",0);u0[uint2(address+1,row)]=grab;++cursor;}\n";
     }
     return h+"}\n";
 }
@@ -284,6 +339,24 @@ bool Compile(D3D12_SHADER_BYTECODE code,ComPtr<ID3DBlob>& compiled,Stats& s) noe
         return Fail(s,"material memory",E_OUTOFMEMORY);
     } catch(...) {
         return Fail(s,"material declaration");
+    }
+}
+bool BuildProbe(D3D12_SHADER_BYTECODE code,Trace mode,bool ordered,ComPtr<ID3DBlob>& compiled,Stats& s) noexcept {
+    const auto& kernel=programs[unsigned(Program::shadow)];
+    if(mode==Trace::off || code.BytecodeLength!=kernel.size || !kernel.Matches(code.pShaderBytecode))
+        return Fail(s,"probe program");
+    try {
+        ComPtr<ID3DBlob> assembly;
+        ComPtr<ID3D11ShaderReflection> ref;
+        LIGHT_HR(D3DReflect(code.pShaderBytecode,code.BytecodeLength,IID_PPV_ARGS(&ref)),"probe bindings");
+        LIGHT_HR(D3DDisassemble(code.pShaderBytecode,code.BytecodeLength,
+            D3D_DISASM_PRINT_HEX_LITERALS|D3D_DISASM_DISABLE_DEBUG_INFO,nullptr,&assembly),"probe read");
+        const auto hlsl=Source(static_cast<const char*>(assembly->GetBufferPointer()),ref.Get(),mode,ordered);
+        LIGHT_HR(D3DCompile(hlsl.data(),hlsl.size(),nullptr,nullptr,nullptr,"main","cs_5_0",
+                 D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&compiled,nullptr),"probe compile");
+        return true;
+    } catch(...) {
+        return Fail(s,"probe declaration");
     }
 }
 } // namespace material

@@ -97,11 +97,22 @@ struct State {
                     d.failure?d.failure:d.complete?"complete":"skipped",d.hr);
                 Log("LIGHTING12 transport %s inputs=%X bad=%X bytes=%llu different=%llu checked=%d floats=%d",
                     label,d.inputs,d.badInputs,d.checkedBytes,d.differentBytes,d.checkedInputs,d.checkedFloats);
+                constexpr const char* names[]={"none","dot3","dot4","divide","mad","multiply","add","sqrt",
+                    "rsqrt","fraction","index","sample","load","power","select"};
                 for(unsigned n=0;n<d.limit && n<d.halves;++n) {
                     const auto& v=d.samples[n];
                     Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X f11=%08X f12=%08X",
                         label,v.x,v.y,v.channel,
                         v.reference,v.candidate,v.float11,v.float12);
+                    for(unsigned k=0;k<2;++k)if(d.observations[k]) {
+                        const auto& e=v.trace[k];
+                        Log("LIGHTING12 path %s scope=%s x=%u y=%u channel=%u halfUlp=%u locked=%d endpointUlp=%u/%u "
+                            "events=%u first=%u op=%s lane=%u ulp=%u control=%d",
+                            label,k?"lighting":"projection",v.x,v.y,v.channel,v.ulp,e.Locked(),
+                            e.hostError,e.nativeError,e.events,e.Locked()?e.index:0,
+                            e.Locked() && e.op<sizeof(names)/sizeof(names[0])?names[e.op]:"unverified",
+                            e.Locked()?e.component:0,e.Locked()?e.ulp:0,e.Locked() && e.control);
+                    }
                 }
             }
         } else if(s.committed) {
