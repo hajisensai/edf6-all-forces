@@ -56,6 +56,7 @@ public:
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
     bool Run(ID3D11DeviceContext* context,const Command& cmd,Stats& stats) noexcept;
 private:

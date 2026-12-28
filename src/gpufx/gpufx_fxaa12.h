@@ -28,6 +28,7 @@ public:
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
     bool Run(ID3D11DeviceContext* dc,const Draw& draw,ui12::Evidence& e) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

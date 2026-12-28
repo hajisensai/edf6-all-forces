@@ -1,4 +1,5 @@
 #include "gpufx_cluster12.h"
+#include "gpufx_retire12.h"
 #include <cstring>
 #include <new>
 
@@ -167,6 +168,7 @@ struct Identity {
 };
 }
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     Identity identity;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
@@ -375,6 +377,7 @@ struct Renderer::Impl {
         }
     }
     bool Submit(Packet& p,const Bound& b,const Command& c,Snapshot* proof,Stats& s) noexcept {
+        retirement.touched=true;
         Scope scope(dc.Get(),isolated.Get());
         // GPU copies at the original command boundary, before the
         // renderer can replace the light list for the following view.
@@ -386,15 +389,18 @@ struct Renderer::Impl {
         CLUSTER_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
         CLUSTER_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();
-        queue->ExecuteCommandLists(1,&list);s.executed=true;s.copies12=8;
+        queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.executed=true;s.copies12=8;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             ++producer;
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer))) {
                 ready->SetEventOnCompletion(producer,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<producer;
+            }
             return Fail(s,"consumer signal",signal);
         }
         serial=p.complete=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -512,6 +518,14 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    p.producer=0; // the host tail is proved complete. No second, blocking drain on destruction.
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexcept {
     s=Stats{};
@@ -519,7 +533,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexc
     Bound b;
     if(!b.Capture(context,c,s))return false;
     if(state_ && (state_->owner.Get()!=context || !state_->identity.Same(c,b))) {
-        if(state_->serial && state_->done->GetCompletedValue()<state_->serial)
+        if(state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial))
             return Fail(s,"resources busy",DXGI_ERROR_WAS_STILL_DRAWING);
         Reset();
     }

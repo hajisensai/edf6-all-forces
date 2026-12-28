@@ -1,6 +1,7 @@
 // Caller-scoped indexed FXAA only. Leave the replay ring, camera and
 // thermal hooks, D3D11 state cache, target setup and cleanup untouched.
 #include "gpufx_fxaa12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -44,10 +45,11 @@ void Pass(Byte* src,Byte* dst,Byte* material,Byte* context,Byte* params) {
 
 struct Batch {
     Renderer renderer;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept {return renderer.TryRetire(context);}
     UINT64 generation=0,calls=0,skip=0,frames=0,proofs=0,approved=0,native=0,fallback=0,reused=0,direct=0;
     bool Take(Pending& p,ID3D11DeviceContext* dc,UINT count,UINT start,INT base) noexcept {
         ++calls;
-        if(generation!=p.session>>1){generation=p.session>>1;renderer.Reset();}
+        generation=p.session>>1;
         if(!Allowed(p.session)){++skip;return false;}
         Draw d{};
         d.count=count;d.start=start;d.base=base;d.allowed=Allowed;d.session=p.session;
@@ -87,11 +89,15 @@ struct Batch {
         return taken;
     }
 };
-thread_local Batch batch;
+thread_local retire12::SessionOwner<Batch> batch;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(!pending)batch.Collect(dc,fxaaSession.load(std::memory_order_acquire));
+}
 void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* dc,UINT count,UINT start,INT base) {
     if(pending && !pending->seen) {
         pending->seen=true;
-        if(batch.Take(*pending,dc,count,start,base))return;
+        if(Allowed(pending->session) && batch.Use(dc,pending->session,
+            [&](Batch& run){return run.Take(*pending,dc,count,start,base);}))return;
     }
     dc->DrawIndexed(count,start,base);
     coverage::Count(drawSite+4,coverage::Op::DrawIndexed,coverage::Path::Game11);
@@ -111,7 +117,7 @@ bool InstallNativeFXAA12(bool enabled) noexcept {
     Byte forward[]={0x41,0x8D,0x51,0x06,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto method=reinterpret_cast<std::uintptr_t>(&DrawIndexed);
     std::memcpy(forward+6,&method,sizeof(method));
-    bool active=verified && edf::RedirectToCode(image+drawSite,original,sizeof(original),forward,sizeof(forward));
+    bool active=verified && retire12::Listen(&Collect) && edf::RedirectToCode(image+drawSite,original,sizeof(original),forward,sizeof(forward));
     if(active)coverage::Owner(drawSite+4);
     for(auto site:callers) {
         bool changed=false;

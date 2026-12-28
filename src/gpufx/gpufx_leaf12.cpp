@@ -1,6 +1,7 @@
 // The map's two LeafRenderer kernels produce 80-byte vertex records.
 // Keep the host buffer, materials, geometry shader and downstream draw.
 #include "gpufx_leaf12.h"
+#include "gpufx_retire12.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -160,6 +161,7 @@ struct Approval {
 };
 }
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -369,6 +371,7 @@ struct Renderer::Impl {
         }
     }
     bool Submit(UINT slot,const Bound& b,const Command& cmd,Proof* proof,Stats& s) noexcept {
+        retirement.touched=true;
         auto& p=packets[slot];
         std::memcpy(mapped+slot*cbStride,cmd.constants,sizeof(cmd.constants));
         Scope scope(dc.Get(),isolated.Get());
@@ -389,16 +392,19 @@ struct Renderer::Impl {
         const auto next=serial+1;producer=next;
         LEAF_HR(dc->Signal(ready11.Get(),next),"producer signal");
         dc->Flush();LEAF_HR(queue->Wait(ready.Get(),next),"producer wait");
-        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);
+        ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;
         s.executed=true;s.copies12=b.plan.kind==Kind::leaf?3u:2u;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             ++producer;
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer))) {
                 ready->SetEventOnCompletion(producer,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<producer;
+            }
             return Fail(s,"consumer signal",signal);
         }
         serial=p.complete=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -455,13 +461,24 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    p.producer=0; // the host tail is proved complete. No second, blocking drain on destruction.
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* dc,const Command& c,Stats& s) noexcept {
     s=Stats{};
     if(!c.Current())return Fail(s,"inactive",E_ABORT);
     Bound b;
     if(!b.Capture(dc,c,s))return false;
-    if(state_ && state_->owner.Get()!=dc)Reset();
+    if(state_ && state_->owner.Get()!=dc) {
+        if(state_->retirement.unconfirmed)return Fail(s,"view pending",DXGI_ERROR_WAS_STILL_DRAWING);
+        Reset();
+    }
     if(!state_) {
         state_.reset(new(std::nothrow) Impl);
         if(!state_)return Fail(s,"state",E_OUTOFMEMORY);

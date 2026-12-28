@@ -2,6 +2,7 @@
 // Observe the original constant upload and the dispatch itself. The
 // three native foliage draws and their wind geometry remain untouched.
 #include "gpufx_leaf12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -56,16 +57,16 @@ struct Counter {
 };
 struct Batch {
     Renderer renderer;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept {return renderer.TryRetire(context);}
     UINT64 generation=0;
     Counter counter[2]{};
-    bool Take(Kind kind,ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
+    bool Take(Kind kind,ID3D11DeviceContext* dc,UINT x,UINT y,UINT z,UINT64 active) noexcept {
         const auto i=unsigned(kind);
         const auto site=sites[i];
         auto current=pending[i];pending[i]=Captured{};
         auto& t=counter[i];++t.calls;
-        const auto active=session.load(std::memory_order_acquire);
-        if(generation!=(active>>1)){generation=active>>1;renderer.Reset();}
-        if(!(active&1)){++t.skipped;return false;}
+        generation=active>>1;
+        if(!Allowed(active)){++t.skipped;return false;}
         ++t.frames;
         auto& c=current.c;
         c.x=x;c.y=y;c.z=z;
@@ -100,10 +101,18 @@ struct Batch {
         return taken;
     }
 };
-thread_local Batch batch;
+thread_local retire12::SessionOwner<Batch> batch;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    const auto active=session.load(std::memory_order_acquire);
+    for(auto& capture:pending)if(capture.c.session!=active)capture={};
+    batch.Collect(dc,active);
+}
 template<Kind K>
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
-    if(installed.load(std::memory_order_acquire) && batch.Take(K,dc,x,y,z))return;
+    const auto active=session.load(std::memory_order_acquire);
+    if(installed.load(std::memory_order_acquire) &&
+       batch.Use(dc,active,[&](Batch& run){return run.Take(K,dc,x,y,z,active);}))return;
+    pending[unsigned(K)]={};
     dc->Dispatch(x,y,z);
     coverage::Count(sites[unsigned(K)],coverage::Op::Dispatch,coverage::Path::Game11);
 }
@@ -128,7 +137,7 @@ bool Verified() noexcept {
 bool InstallNativeLeaf12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=Verified();
-    const bool a=verified && Attach<Kind::billboard>();
+    const bool a=verified && retire12::Listen(&Collect) && Attach<Kind::billboard>();
     const bool b=a && Attach<Kind::leaf>();
     installed.store(a && b,std::memory_order_release);
     Log("LEAF12 installed=%d verified=%d billboard=%d leaf=%d offlineOnly=1",a && b,verified,a,b);

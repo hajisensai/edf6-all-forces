@@ -2,6 +2,7 @@
 // insertion, sorting, per-view transforms, resource setup and teardown
 // alone. The only replacement GPU call is the cluster Dispatch.
 #include "gpufx_cluster12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -48,18 +49,15 @@ void Update(Byte* cb,Byte* native,const void* data) {
 }
 struct Batch {
     Renderer renderer;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept {return renderer.TryRetire(context);}
     UINT64 epoch=0,calls=0,skipped=0,frames=0,proof=0,approved=0,fallback=0,native=0,reused=0,empty=0,lights=0;
     UINT64 ticket[2]{},byKind[2]{},controls=0;
     bool published[2]{};
-    bool Take(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
+    bool Take(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z,UINT64 active) noexcept {
         ++calls;
         const auto p=current;current={};
-        const auto active=session.load(std::memory_order_acquire);
-        if(epoch!=(active>>1)){
-            renderer.Reset();epoch=active>>1;ticket[0]=ticket[1]=0;
-            published[0]=published[1]=false;
-        }
-        if(!(active&1)){++skipped;return false;}
+        epoch=active>>1;
+        if(!Allowed(active)){++skipped;return false;}
         ++frames;
         Command c{};
         c.code=image+shader.rva;c.x=x;c.y=y;c.z=z;c.count=p.count;c.session=p.id;c.allowed=Allowed;
@@ -122,9 +120,17 @@ struct Batch {
         return taken;
     }
 };
-thread_local Batch batch;
+thread_local retire12::SessionOwner<Batch> batch;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    const auto active=session.load(std::memory_order_acquire);
+    if(current.id!=active)current={};
+    batch.Collect(dc,active);
+}
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
-    if(installed.load(std::memory_order_acquire) && batch.Take(dc,x,y,z))return;
+    const auto active=session.load(std::memory_order_acquire);
+    if(installed.load(std::memory_order_acquire) &&
+       batch.Use(dc,active,[&](Batch& run){return run.Take(dc,x,y,z,active);}))return;
+    current={};
     dc->Dispatch(x,y,z);
     coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
 }
@@ -142,7 +148,7 @@ bool InstallNativeCluster12(bool enabled) noexcept {
     Byte jump[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto target=reinterpret_cast<std::uintptr_t>(&Dispatch);
     std::memcpy(jump+2,&target,sizeof(target));
-    const bool ok=verified && RedirectCall(image+update,image+upload,reinterpret_cast<void*>(&Update),captured) &&
+    const bool ok=verified && retire12::Listen(&Collect) && RedirectCall(image+update,image+upload,reinterpret_cast<void*>(&Update),captured) &&
         captured && edf::RedirectToCode(image+site,original,sizeof(original),jump,sizeof(jump));
     if(ok)coverage::Owner(site);
     installed.store(ok,std::memory_order_release);

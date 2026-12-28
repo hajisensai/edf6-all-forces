@@ -166,6 +166,14 @@ struct Renderer::Impl {
 
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    if(!context || state_->context.Get()!=context)return false;
+    bool complete=true;
+    for(auto& v:state_->views)if(!v.renderer.TryRetire(context))complete=false;
+    if(complete)Reset();
+    return complete;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* dc,const Draw& d,ui12::Evidence& e) noexcept {
     e={};
