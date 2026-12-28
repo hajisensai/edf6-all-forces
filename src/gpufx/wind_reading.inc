@@ -13,6 +13,7 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
     field.opening=resolved.whistle;
     field.air={resolved.flow.x,resolved.flow.y,resolved.flow.z};
     field.excess=resolved.flow.heat;
+    if(resolved.isolated){field.roof=1.f;field.rain=field.drips=field.foliage=0.f;}
     if(!pool || !optEnabled.load(std::memory_order_relaxed))return field;
     const float now=pool->Now();
     const F3 p=Make(at);
@@ -23,7 +24,7 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
         const float d=Len(p-Make(e.pos));
         if(d>=nearest || !e.weather.ready)continue;
         nearest=d;walls=&e.mask;
-        field.roof=e.weather.roof;field.lee=e.weather.windBreak;
+        if(!resolved.isolated){field.roof=e.weather.roof;field.lee=e.weather.windBreak;}
     }
     AirReading read{};
     AcquireSRWLockShared(&windLock);read=deliveredAir;ReleaseSRWLockShared(&windLock);
@@ -55,6 +56,7 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
             field.sampled=mix>0;
         }
     }
+    const bool halls=windflow::runtime::HasSealedHalls();
     if(optAir.load(std::memory_order_relaxed)) {
         F3 flow{},blast{};
         for(int i=0;i<wakeCount;++i) {
@@ -62,9 +64,23 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
             const auto& d=bodyWakes[i];
             const F3 r=p-Make(d.center);
             if(Dot(r,r)>d.reach*d.reach)continue;
+            if(halls) {
+                // The culling sphere of a fast wing can be hundreds of
+                // metres behind it. Use the same nearest point as the
+                // capsule kernel or the actual rotor hub, in this frame.
+                F3 src=Make(d.a);
+                if(d.kind==static_cast<std::uint32_t>(DisturbKind::capsule)) {
+                    const auto axis=Make(d.b)-src;
+                    const auto len2=Dot(axis,axis);
+                    if(len2>1.e-8f)src=src+axis*Saturate(Dot(p-src,axis)/len2);
+                }
+                const float atBody[]{src.x,src.y,src.z};
+                if(windflow::runtime::BlockedByHall(at,atBody))continue;
+            }
             flow=flow+Induced(&d,1,p,.12f,-1.f,now);
         }
-        for(const auto& wave:blastAir)if(wave.live)Blast(wave.d,p,-1.f,now,blast);
+        for(const auto& wave:blastAir)if(wave.live && (!halls || !windflow::runtime::BlockedByHall(at,wave.d.a)))
+            Blast(wave.d,p,-1.f,now,blast);
         const auto usable=[](F3 v) {
             const float speed=Len(v);
             if(!std::isfinite(speed))return wind::Vec{};
@@ -81,6 +97,7 @@ wind::Field WindAt(const float* at,const void* rider,const void* vehicle) noexce
         const auto toward=wind::Vector(h.p)-wind::Vector(at);
         const float d=toward.Speed();
         const float a=h.power*wind::Unit(1.f-d/(5.f+3.f*h.radius));
+        if(halls && a>0.f && windflow::runtime::BlockedByHall(at,h.p))continue;
         field.fire=wind::Unit(field.fire+a*a*(h.kind==heatfield::Source::blast ? .28f : 1.f));
         field.fireDirection=field.fireDirection+toward*(a/(1.f+d));
     }

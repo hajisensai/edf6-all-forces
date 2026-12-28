@@ -103,9 +103,9 @@ public:
         blocks_.Build(local_.size(),[&](std::size_t i){return centers[i].data();});
     }
     template<class Accept>
-    void Visit(std::size_t count,float x,float z,Accept accept) const noexcept {
+    void Visit(std::size_t count,float x,float z,Accept accept,float padding=0.f) const noexcept {
         if(count==local_.size()+wide_.size() &&
-           blocks_.Visit(local_.size(),x,z,reach_,[&](unsigned i){accept(local_[i]);})) {
+           blocks_.Visit(local_.size(),x,z,reach_+padding,[&](unsigned i){accept(local_[i]);})) {
             for(auto i:wide_)accept(i);
         } else for(std::size_t i=0;i<count;++i)accept(i);
     }

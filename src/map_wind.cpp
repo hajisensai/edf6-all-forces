@@ -222,6 +222,47 @@ unsigned Snapshot::ChamberAt(float x,float y,float z) const noexcept {
     }
     return chamber;
 }
+// A ray can enter and leave a closed hall with both endpoints outside.
+// Only the fully certified six-face shells participate. Pressure zones,
+// through windows and ramps are not evidence of a sealed obstruction.
+bool Snapshot::BlockedByHall(const float* a,const float* b) const noexcept {
+    if(!a || !b || !std::isfinite(a[0]+a[1]+a[2]) || !std::isfinite(b[0]+b[1]+b[2]))return true;
+    if(!stats.sealedHalls || !chambers || !chamberIndex || stats.sealedHalls>chambers->size())return false;
+    const auto first=chambers->size()-stats.sealedHalls;
+    const auto blocks=[&](const Chamber& r) {
+        if((a[1]<r.bottom && b[1]<r.bottom) || (a[1]>r.top && b[1]>r.top))return false;
+        const float u=r.ax*a[0]+r.az*a[2],x=r.ax*b[0]+r.az*b[2];
+        if((u<r.x0 && x<r.x0) || (u>r.x1 && x>r.x1))return false;
+        const float v=r.ax*a[2]-r.az*a[0],z=r.ax*b[2]-r.az*b[0];
+        if((v<r.z0 && z<r.z0) || (v>r.z1 && z>r.z1))return false;
+        const auto inside=[&](float i,float j,float y) {
+            return i>=r.x0 && i<=r.x1 && j>=r.z0 && j<=r.z1 && y>=r.bottom && y<=r.top;
+        };
+        const bool local=inside(u,v,a[1]),source=inside(x,z,b[1]);
+        if(local || source)return local!=source;
+        // Require positive length inside. Touching a corner or sliding
+        // exactly along an exterior plane alone is not an obstruction.
+        double low=0,high=1;
+        const auto clip=[&](double p,double q,double lo,double hi) {
+            if(p==q)return p>lo && p<hi;
+            if(q<p)std::swap(lo,hi);
+            low=(std::max)(low,(lo-p)/(q-p));high=(std::min)(high,(hi-p)/(q-p));
+            return low<high;
+        };
+        return clip(u,x,r.x0,r.x1) && clip(v,z,r.z0,r.z1) && clip(a[1],b[1],r.bottom,r.top);
+    };
+    if(stats.sealedHalls<64) {
+        for(auto i=first;i<chambers->size();++i)if(blocks((*chambers)[i]))return true;
+        return false;
+    }
+    const float x=.5f*a[0]+.5f*b[0],z=.5f*a[2]+.5f*b[2];
+    const float reach=.5f*(std::max)(std::abs(a[0]-b[0]),std::abs(a[2]-b[2]));
+    bool blocked=false;
+    chamberIndex->Visit(chambers->size(),x,z,[&](std::size_t i) {
+        if(!blocked && i>=first)blocked=blocks((*chambers)[i]);
+    },reach);
+    return blocked;
+}
 // Return normalized transverse, vertical and longitudinal coordinates
 // in the certified clear prism. The positive run points uphill. Half
 // width, half height and either landing correspond to an absolute 1.
@@ -363,6 +404,15 @@ Sample Snapshot::BaseAt(float x,float y,float z,bool windows) const noexcept {
             if(source.internal) {
                 if(!inside(source.negative) && !inside(source.positive))return;
             } else if(side<0 && !inside(source.negative))return;
+        }
+        if(stats.sealedHalls) {
+            // Backtrack to the nearest point of the actual rectangular
+            // half-opening. A wide window can straddle a hall corner.
+            const auto* c=jet.center;const auto* n=jet.normal;
+            const float t=std::clamp((x-c[0])*n[2]-(z-c[2])*n[0],-jet.halfWidth,jet.halfWidth);
+            const float start[]{c[0]+t*n[2],std::clamp(y,c[1]-jet.halfHeight,c[1]+jet.halfHeight),c[2]-t*n[0]};
+            const float end[]{x,y,z};
+            if(BlockedByHall(start,end))return;
         }
         s.whistle=(std::max)(s.whistle,p.whistle);
         if(!linked)mix.Add(jet,p.flow,s.flow);

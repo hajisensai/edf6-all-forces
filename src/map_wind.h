@@ -152,6 +152,7 @@ struct Snapshot {
     // local coordinates in Nearby. Only Nearby grows its caller-owned buffer.
     Sample At(float x,float y,float z,bool windows=true) const noexcept;
     unsigned ChamberAt(float x,float y,float z) const noexcept;
+    bool BlockedByHall(const float* a,const float* b) const noexcept;
     bool SharesAir(const float* listener,const float* cell) const noexcept;
     void Nearby(const float* local,const float* moved,Ventilation& out) const noexcept;
 private:

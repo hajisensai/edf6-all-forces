@@ -317,6 +317,16 @@ Sample At(const float* pos,wind::Vec fallback,bool windows) noexcept {
     if(!current || !pos)return {{fallback.x,fallback.y,fallback.z,0},0};
     return current->At(pos[0]-moved[0],pos[1]-moved[1],pos[2]-moved[2],windows);
 }
+bool HasSealedHalls() noexcept {
+    return current && current->stats.sealedHalls!=0;
+}
+bool BlockedByHall(const float* listener,const float* source) noexcept {
+    if(!listener || !source)return true;
+    if(!HasSealedHalls())return false;
+    float a[3],b[3];
+    for(unsigned k=0;k<3;++k){a[k]=listener[k]-moved[k];b[k]=source[k]-moved[k];}
+    return current->BlockedByHall(a,b);
+}
 bool SharesAir(const float* listener,const float* cell) noexcept {
     if(!listener || !cell)return false;
     if(!current || (!current->chambers && !current->through && !current->rampIndex))return true;

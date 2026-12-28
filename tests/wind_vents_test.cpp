@@ -3,6 +3,7 @@
 #include "wind_vents.h"
 #include "building_airflow_compile.h"
 #include "atmosphere.h"
+#include "wind_listener_fields.inc"
 
 #include <algorithm>
 #include <chrono>
@@ -851,6 +852,70 @@ void VerifiedRoute() {
           Near(f.out.At(.25f,1.5f,0).flow.z,6) && Near(before.At(.25f,1.5f,0).flow.z,old.z),
           "a real indexed door invalidates the channel without altering a prior publication");
 }
+void SealedSources() {
+    Fixture f;
+    f.scene->blocks.clear();f.scene->openings.clear();
+    f.scene->enclosures.push_back({5,1,0,0,2,-1,1,0,3,4});
+    f.Update();
+    const auto closed=f.out;
+    const float a[]{-1,1,0},b[]{3,1,0},c[]{3,1,1},d[]{-1,1,1};
+    const float e[]{1,4,0},g[]{1,-1,0},corner[]{1,1,2};
+    Check(!closed.SharesAir(a,b) && !closed.SharesAir(b,a) && !closed.SharesAir(e,g) &&
+          closed.SharesAir(c,d) && closed.SharesAir(a,corner),
+          "a complete shell rejects an intervening floor or wall between two outside cells, excluding grazing contact");
+    // Face pressure remains in the network. Only a free jet's local
+    // effect beyond the next confirmed solid hall is hidden.
+    auto exterior=std::make_shared<Scene>(*f.scene);
+    exterior->blocks.push_back(Box(-3.5f,2,0,2.5f,2,3));
+    exterior->openings={Window(-6,2,0,-1,0),Window(-1,2,0,1,0,1)};
+    for(auto& w:exterior->openings)w.width=4.f;
+    Input in=f.in;in.bounds={-64,-64,128,128,0,16,16};in.serial=1;in.buildings=exterior;
+    in.inflow={18,0,0,0};
+    Solver map;const auto plume=map.Step(in);
+    Check(plume && plume->stats.open==2 && plume->stats.flowing==2 && plume->stats.sealedHalls==1,
+          "the full map indexes the verified windows alongside the closed hall");
+    const auto& j=plume->vents.back().jet;
+    Check(WindowFlow(j,3,j.center[1],0).whistle && !plume->At(3,j.center[1],0).whistle &&
+          plume->At(-.5f,j.center[1],0).whistle && plume->At(3,j.center[1],1.25f).whistle,
+          "a hall clips the blocked portion of a wide plume but leaves the uncovered part and the near side intact");
+    using gpufx::Listen;
+    for(float delta:{0.f,32768.f,-516000.f})for(bool rotor:{false,true}) {
+        for(auto endpoints:{std::pair<float,float>{.5f,2.5f},{2.5f,.5f},{-.5f,2.5f},{2.5f,-.5f}}) {
+            const auto blocked=Listen(closed,endpoints.first,endpoints.second,delta,rotor);
+            Check(!blocked.sampled && !blocked.air.Speed() && !blocked.wake.Speed() && !blocked.blast.Speed() &&
+                  !blocked.fire && !blocked.fireDirection.Speed(),
+                  "neither a delayed GPU row, wake, rotor, blast nor fire source crosses a complete shell");
+            if(endpoints.first==.5f)Check(blocked.roof==1 && !blocked.rain && !blocked.drips && !blocked.foliage,
+                  "outside weather samples cannot reintroduce precipitation or foliage inside a sealed hall");
+        }
+        const auto own=Listen(closed,.25f,1.5f,delta,rotor);
+        const auto cue=wind::Resolve({},own);
+        Check(!own.sampled && own.wake.Speed()>0 && own.blast.Speed()>0 && own.fire>0 && cue.fireSide>.99f &&
+              cue.pressure>0 && cue.blastSide>.99f,"a local source in the same room retains its level and direction");
+        const auto outside=Listen(closed,2.25f,3.5f,delta,rotor);
+        Check(outside.sampled && outside.air.z>0 && outside.wake.Speed()>0 && outside.blast.Speed()>0 &&
+              outside.fire>0 && outside.roof==.125f && outside.rain==.75f && outside.drips==.25f && outside.foliage==.5f,
+              "outside sounds use the true wake source instead of the displaced acceleration bound");
+    }
+    f.Change();f.scene->enclosures.clear();f.Update();
+    const auto opened=Listen(f.out,-.5f,2.5f);
+    Check(opened.sampled && opened.wake.Speed()>0 && opened.blast.Speed()>0 && opened.fire>0 &&
+          !Listen(closed,-.5f,2.5f).sampled,"demolition restores all local paths without modifying the last snapshot");
+    f.Change();
+    for(unsigned i=0;i<96;++i) {
+        const float x=32.f*i;
+        f.scene->enclosures.push_back({100+i,1,0,x,x+2,-1,1,0,3,1});
+    }
+    f.Update();
+    for(unsigned i=0;i<96;++i) {
+        const float x=32.f*i;
+        const float left[]{x-10,1,0},right[]{x+3,1,0},miss[]{x-7,1,1};
+        Check(f.out.BlockedByHall(left,right) && !f.out.BlockedByHall(left,miss),
+              "an indexed segment includes every crossed room, including distant buckets");
+    }
+    const float far[]{8192,1,0};
+    Check(f.out.BlockedByHall(a,far),"long paths exceeding the local search radius still check every shell");
+}
 void SealedHall() {
     // One hollow, two-course shell. Neither its solid wall sections nor
     // its independent floor and ceiling are separate DSTR room proxies.
@@ -1139,7 +1204,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();SealedSources();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

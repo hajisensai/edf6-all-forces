@@ -950,6 +950,7 @@ bool Snapshot::SharesAir(const float* listener,const float* cell) const noexcept
     const auto room=ChamberAt(listener[0],listener[1],listener[2]);
     if(room!=ChamberAt(cell[0],cell[1],cell[2]))return false;
     if(room)return true;
+    if(stats.sealedHalls && BlockedByHall(listener,cell))return false;
     if(rampIndex) {
         double a[3]{},b[3]{};
         const auto* from=RampAt(listener[0],listener[1],listener[2],a);
