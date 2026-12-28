@@ -34,6 +34,7 @@
 #include "streamworld_island_route.h"
 #include "streamworld_island_plan.h"
 #include "streamworld_island_cast.h"
+#include "streamworld_island_floor.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_spare.h"
 #include "streamworld_round_walk.h"
@@ -253,6 +254,7 @@ struct Block {
     bool resolved=false;
     unsigned char* body=nullptr;    // the game's Body
     std::uint32_t bodyId=0;
+    const unsigned char* rootShape=nullptr; // owner shape; identity only, may be a compound
     unsigned char* shape=nullptr;   // the height field shape (updateRegion's this)
     float rayLift=0,bodyY=static_cast<float>(sw::kBodyY);
     sw::update::Pending pendingGeometry;
@@ -792,7 +794,8 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     unsigned char* shape=nullptr;
     std::uint16_t* storage=nullptr;
     const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
-    terraindig::hk::FindLeaves(At<const unsigned char*>(hk,kBodyShape),pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
+    const auto* rootShape=At<const unsigned char*>(hk,kBodyShape);
+    terraindig::hk::FindLeaves(rootShape,pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
         auto* sh=const_cast<unsigned char*>(leaf);
         if(!Readable(sh,0xC0))return;
         auto* geom=At<unsigned char*>(sh,kShapeGeom);
@@ -840,7 +843,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
         ++seen;
     }
     if(seen!=sw::kLeaves)return fail("not 64 leaves of 128 m");
-    b.body=bodies[0];b.bodyId=id;b.shape=shape;b.storage=storage;
+    b.body=bodies[0];b.bodyId=id;b.rootShape=rootShape;b.shape=shape;b.storage=storage;
     b.leaves=std::move(leaves);
     b.resolved=true;
     return true;

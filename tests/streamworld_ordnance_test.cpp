@@ -4,6 +4,7 @@
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
 #include "streamworld_island_route.h"
+#include "streamworld_island_floor.h"
 #include "fuze.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_round_walk.h"
@@ -726,6 +727,69 @@ void TerrainSweep() {
     }
     std::printf("sweep      %u/2500 first impacts matched dense reference\n",matched);
 }
+void FloorChecks() {
+    namespace hk=terraindig::hk;
+    namespace ledger=sw::islands;
+    using Reason=ledger::Floor;
+    alignas(16) unsigned char arena[2048]{};
+    auto *body=arena,*root=arena+256,*first=arena+384,*leaf=arena+640,*geometry=arena+896;
+    const void* storage=arena+1024;
+    const void* geometryTable=arena+1216;
+    const std::uint32_t id=0xC4000005u;
+    Put<std::uint32_t>(body,0x50,id);
+    Put<std::uint32_t>(body,0x54,1);
+    body[0x88]=1;
+    Put<const void*>(body,0x78,root);
+    const float at[]={-258048.f,-100.f,2048.f};
+    std::memcpy(body+0x30,at,sizeof at);
+    root[hk::kShapeType]=hk::kTypeCompound;
+    root[hk::kShapeDispatch]=hk::kDispatchComposite;
+    root[hk::kShapeKeyBits]=2;
+    Put<std::int32_t>(root,hk::kCompoundCount,2);
+    Put<std::int64_t>(root,hk::kCompoundRel,first-(root+hk::kCompoundRel));
+    const auto instance=[&](unsigned index,unsigned flags) {
+        auto* entry=first+index*hk::kInstanceSize;
+        Put<std::uint16_t>(entry,hk::kInstanceFlags,static_cast<std::uint16_t>(flags));
+        Put<std::int64_t>(entry,hk::kInstanceShape,leaf-(entry+hk::kInstanceShape));
+    };
+    instance(0,hk::kInstanceEnabled);
+    instance(1,0);
+    Put<const void*>(leaf,0x48,geometry);
+    Put<const void*>(geometry,0,geometryTable);
+    Put<const void*>(geometry,0x18,storage);
+    const auto readable=[&](const void* p,std::size_t bytes){
+        const auto* a=static_cast<const unsigned char*>(p);
+        return a>=arena && a<arena+sizeof arena && bytes<=std::size_t(arena+sizeof arena-a);
+    };
+    const auto status=[&](const unsigned char* observed){
+        return ledger::CheckFloor(body,id,observed,leaf,storage,geometryTable,at,readable);
+    };
+    Check(At<const void*>(body,0x78)!=leaf && status(root)==Reason::Valid,"resolved area owns its nested field");
+    Check(status(leaf)==Reason::Root,"a leaf does not identify its enclosing body");
+    instance(0,0);
+    Check(status(root)==Reason::Leaf,"disabled shape is not a published floor");
+    instance(0,hk::kInstanceEnabled|hk::kInstanceFree);
+    Check(status(root)==Reason::Leaf,"retired instance");
+    instance(0,hk::kInstanceEnabled);
+    instance(1,hk::kInstanceEnabled);
+    Check(status(root)==Reason::Leaf,"more than one possible physical tile");
+    instance(1,0);
+    instance(0,hk::kInstanceEnabled|hk::kInstanceTranslated);
+    Put<float>(first,hk::kInstancePos,.054f);
+    Check(status(root)==Reason::Transform,"sub-block offset cannot round away near the limit");
+    instance(0,hk::kInstanceEnabled);
+    Put<const void*>(geometry,0x18,arena+1026);
+    Check(status(root)==Reason::Storage,"replaced field storage");
+    Put<const void*>(geometry,0x18,storage);
+    Put<std::uint32_t>(body,0x50,id^0x01000000u);
+    Check(status(root)==Reason::Generation,"another generation in the same slot");
+    Put<std::uint32_t>(body,0x50,id);
+    Put<float>(body,0x30,at[0]+1024.f);
+    Check(status(root)==Reason::Origin,"moved tile cannot answer its prior publication");
+    Put<float>(body,0x30,at[0]);
+    Put<const void*>(body,0x78,leaf);
+    Check(status(leaf)==Reason::Valid,"the same direct field is also a valid root");
+}
 void RouteChecks() {
     namespace route=sw::route;
     using Id=route::Id;
@@ -784,7 +848,7 @@ void RouteChecks() {
     }
 }
 void Run() {
-    RouteChecks();
+    FloorChecks();RouteChecks();
     edits->SetBase(std::make_shared<Terrain>());
     Salvo();DeferredSweeps();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }

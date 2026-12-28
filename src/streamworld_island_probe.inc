@@ -35,6 +35,7 @@ struct Count {
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
     unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
     unsigned scans=0,scanned=0,emptySeen=0;
+    unsigned floorChecks=0,compound=0,rejected=0;
     double sweepMs=0.,replayMs=0.,worstMs=0.;
     unsigned recordings=0,offeredHits=0,registered=0,arrivals=0,crossedArrivals=0;
     unsigned routed=0,groups=0,candidates=0,groupHits=0,multi=0,foreign=0,chosenAway=0,ties=0,routeErrors=0,multiHit=0;
@@ -345,15 +346,20 @@ bool Replay(const Input& input,Sink& sink,Id* all) noexcept {
 // ordinary and spare height fields belong to their published tile, even
 // when their geometric surface happens to touch another tile. Other
 // unowned collision shapes remain candidates in their native pose.
+bool Reject(Id id,const char* reason,unsigned detail=0) noexcept {
+    if(++total.rejected<=12)
+        Log("SWISLAND_ROUTE reject epoch=%u id=%u reason=%s detail=%u",originEpoch,id,reason,detail);
+    return false;
+}
 bool Destination(const unsigned char* world,Id id,Key& key) noexcept {
     const auto* body=Exact(world,id);
-    if(!body)return false;
+    if(!body)return Reject(id,"body");
     const auto* shape=At<const unsigned char*>(body,kBodyShape);
     const auto* owner=RearBodyOwner(id);
     const auto actor=probe.rear.find(owner);
     if(owner && actor!=probe.rear.end()) {
         if(!objref::ExistsHeld(actor->second.object) || !actor->second.object.Is(owner) ||
-           !Readable(owner,kPosition+12))return false;
+           !Readable(owner,kPosition+12))return Reject(id,"actor");
         const auto* p=actor->second.object.Obj();
         const double x=origin.x+At<float>(p,kPosition),z=origin.z+At<float>(p,kPosition+8);
         if(!(std::abs(x)<1.e9 && std::abs(z)<1.e9))return false;
@@ -362,13 +368,21 @@ bool Destination(const unsigned char* world,Id id,Key& key) noexcept {
     }
     if(At<Id>(body,kBodyFlags)&1u) {
         for(const auto& b:blocks)if(b.resolved && b.bodyId==id) {
-            if(!b.live || b.shape!=shape)return false;
+            Id active=0;
+            if(!b.live || !BodyLive(b.body,world,&active) || active!=id)return Reject(id,"publication");
+            const float location[]={static_cast<float>(sw::BlockOriginX(b.at)-origin.x),b.bodyY,
+                                    static_cast<float>(sw::BlockOriginZ(b.at)-origin.z)};
+            const auto read=[](const void* p,std::size_t size){return Readable(p,size);};
+            const auto answer=sw::islands::CheckFloor(body,id,b.rootShape,b.shape,b.storage,image+kFieldGeomVtbl,location,read);
+            if(answer!=sw::islands::Floor::Valid)return Reject(id,"field",static_cast<unsigned>(answer));
+            ++total.floorChecks;
+            total.compound+=b.rootShape!=b.shape;
             key=b.at;
             return true;
         }
         for(const auto& pair:reservefloor::residents)if(pair.second.tile.binding.id==id) {
             if(!pair.second.active || pair.second.tile.binding.shape!=shape ||
-               pair.second.tile.binding.world!=world)return false;
+               pair.second.tile.binding.world!=world)return Reject(id,"spare");
             key=pair.first;
             return true;
         }
@@ -388,7 +402,8 @@ sw::route::Result Partition(const Input& input,const Sink& batchHit) noexcept {
         alignas(16) Sink local{};
         local.world=batchHit.world;local.ray=batchHit.ray;local.ids=ids;local.count=count;
         if(!Replay(input,local,nullptr)){fault=true;++total.faults;return false;}
-        if(local.invalid || local.excluded || World()!=local.world || originEpoch!=local.ray->epoch)return false;
+        if(local.invalid || local.excluded || World()!=local.world || originEpoch!=local.ray->epoch)
+            return Reject(ids[0],"native",local.excluded);
         if(At<int>(local.result,0xC)) {
             hit.id=At<Id>(local.result,0x78);
             hit.fraction=At<float>(local.result,0x50);
@@ -540,14 +555,14 @@ void Stop() noexcept {
         "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u "
         "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u "
         "recordings=%u offered_hits=%u registered=%u arrivals=%u crossed_arrivals=%u "
-        "scans=%u scanned=%u empty_seen=%u scan_ms=%.4f replay_ms=%.4f peak_ms=%.4f cleared=%d",
+        "floor_checks=%u compound=%u rejects=%u scans=%u scanned=%u empty_seen=%u scan_ms=%.4f replay_ms=%.4f peak_ms=%.4f cleared=%d",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
         total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
         total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak,
         total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors,
         total.recordings,total.offeredHits,total.registered,total.arrivals,total.crossedArrivals,
-        total.scans,total.scanned,total.emptySeen,total.sweepMs,total.replayMs,total.worstMs,
+        total.floorChecks,total.compound,total.rejected,total.scans,total.scanned,total.emptySeen,total.sweepMs,total.replayMs,total.worstMs,
         launched.empty() && batch.empty() && !priorDirectories[0].count && !priorDirectories[1].count &&
             !observer.load(std::memory_order_acquire) ? 1 : 0);
     used=0;swept=false;thread=0;
