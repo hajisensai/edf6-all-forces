@@ -448,8 +448,29 @@ void ExpandedActors() {
     CHECK(counts.completed==2351 && old->confirmed.count.load()==2351 && !fresh->confirmed.count.load());
     second.Retire(42,counts);second.Retire(43,counts);
     CHECK(fresh->confirmed.count.load()==1120 && counts.completed==3471 && counts.lost==1231 && counts.limited==1);
+    CHECK(counts.expanded==1);
     first.Submit(old,2351,2351,44,counts);old.reset();first.Retire(44,counts);
     CHECK(counts.completed==5822 && fresh->confirmed.count.load()==1120 && counts.extra==counts.extraCompleted);
+}
+void HistoryDecisions() {
+    namespace rt=crew::gpufx::rays;
+    using Verdict=rt::Composition;
+    rt::Camera current{},previous{};
+    CHECK(rt::ReviewHistory(false,nullptr,current)==Verdict::rejected);
+    CHECK(rt::ReviewHistory(true,nullptr,current)==Verdict::noHistory);
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::composed);
+    current.time=.17999f;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::composed);
+    current.time=.18f;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::expired);
+    previous.time=.2f;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::clockReversed);
+    previous.time=current.time;previous.originDelta[0]=-0.f;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::originChanged);
+    previous.originDelta[0]=1024;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::originChanged);
+    previous.time=bad;
+    CHECK(rt::ReviewHistory(true,&previous,current)==Verdict::clockReversed);
 }
 void PackedActors() {
     using crew::gpufx::rays::Actor;
@@ -1114,7 +1135,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

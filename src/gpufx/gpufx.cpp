@@ -3482,17 +3482,31 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }
         if(vp.rayMode) {
-            struct Counts {unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;bool reported=false;};
+            using Status=rays::Composition;
+            struct Counts {
+                unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;
+                unsigned reasons[static_cast<unsigned>(Status::count)]{};
+                float maxLag=0;
+                bool reported=false;
+            };
             static thread_local Counts counters[2];
             auto& m=counters[vp.eyeIndex];
             m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
             m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
             m.actorPeak=(std::max)(m.actorPeak,vp.actorCount);
             m.actorFrames+=(vp.actorCount && st.rayQueued) ? 1u : 0u;
+            ++m.reasons[static_cast<unsigned>(st.rayStatus)];
+            m.maxLag=(std::max)(m.maxLag,st.rayLag);
             if(m.frames==600 || (!m.reported && (st.rayFailure || st.rayComposed))) {
                 Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u actorPeak=%u actorFrames=%u",
                     vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
                     st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak,m.actorPeak,m.actorFrames);
+                const auto reason=[&](Status code){return m.reasons[static_cast<unsigned>(code)];};
+                Log("GPUFX DXR composition view=%u frames=%u unavailable=%u startup=%u busy=%u prepareFailed=%u noInput=%u rejected=%u noHistory=%u clockReversed=%u expired=%u originChanged=%u mapFailed=%u composed=%u maxLagMs=%.3f",
+                    vp.eyeIndex,m.frames,reason(Status::unavailable),reason(Status::startup),reason(Status::busy),
+                    reason(Status::prepareFailed),reason(Status::noInput),reason(Status::rejected),reason(Status::noHistory),
+                    reason(Status::clockReversed),reason(Status::expired),reason(Status::originChanged),reason(Status::mapFailed),
+                    reason(Status::composed),m.maxLag*1000.f);
                 const auto& ac=st.actorCoverage;
                 Log("GPUFX DXR bone totals view=%u requested=%llu submitted=%llu completed=%llu extra=%llu extraCompleted=%llu lost=%llu expanded=%llu limited=%llu peak=%u capacity=%u grows=%llu allocFailures=%llu extraUploadBytes=%llu",
                     vp.eyeIndex,ac.requested,ac.submitted,ac.completed,ac.extra,ac.extraCompleted,ac.lost,ac.expanded,ac.limited,ac.peak,ac.capacity,

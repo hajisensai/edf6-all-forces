@@ -2466,6 +2466,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             // Exactly one existing Prepare per eye. A pending build or a
             // busy ring never forces a slot or changes the history policy.
             auto* packed=bridge.Prepare(context);
+            st.rayStatus=packed ? rays::Composition::noInput :
+                         bridge.Failure() ? rays::Composition::prepareFailed :
+                         bridge.Error()==S_FALSE ? rays::Composition::startup : rays::Composition::busy;
             if(joinPack) {
                 submitCloud(packed ? bridge.PreparedTarget() : nullptr);
                 if(ground.colour && !ground.drawn)s.DrawScars(context,*view.scars);
@@ -2520,12 +2523,14 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     camera.additional=view.triangleCount;camera.bounces=bounceCount;
                     std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
                     st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,view.worldSnapshot,view.actorSnapshot);
-                    st.actorCoverage=bridge.Coverage();
                     st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
                     const auto* history=bridge.History();
-                    if(st.rayQueued && history && history->time<=camera.time && camera.time-history->time<.18f &&
-                       std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta))==0 &&
-                       SUCCEEDED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                    st.rayStatus=rays::ReviewHistory(st.rayQueued,history,camera);
+                    if(st.rayQueued && history)st.rayLag=camera.time-history->time;
+                    if(st.rayStatus==rays::Composition::composed &&
+                       FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))
+                        st.rayStatus=rays::Composition::mapFailed;
+                    if(st.rayStatus==rays::Composition::composed) {
                         std::memcpy(f.oldView,history->view,sizeof(f.oldView));
                         std::memcpy(f.oldLens,history->projection,sizeof(f.oldLens));f.fade[3]=1;
                         std::memcpy(map.pData,&f,sizeof(f));context->Unmap(s.frameCb.Get(),0);
@@ -2536,6 +2541,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     }
                 }
             }
+            st.actorCoverage=bridge.Coverage();
             st.rayFailure=bridge.Failure();st.rayError=bridge.Error();
         }
         // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.

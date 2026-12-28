@@ -223,6 +223,8 @@ struct Stats {
     bool ray12Packed=false;
     const char* ray12Failure=nullptr;
     unsigned rayAge=0;
+    rays::Composition rayStatus=rays::Composition::unavailable;
+    float rayLag=0;
     rays::ActorCoverage actorCoverage{};
     const char* rayFailure=nullptr;
     long rayError=0;

@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 struct ID3D11DeviceContext;
@@ -81,6 +82,20 @@ struct Camera {
     float originDelta[3]{},time=0;
 };
 static_assert(sizeof(Camera)==288);
+// One terminal reason per attempted view. Preserve the exact temporal
+// cutoff, capture ordering and bitwise floating-origin compatibility.
+enum class Composition : unsigned {
+    unavailable,startup,busy,prepareFailed,noInput,rejected,noHistory,clockReversed,
+    expired,originChanged,mapFailed,composed,count
+};
+inline Composition ReviewHistory(bool queued,const Camera* history,const Camera& camera) noexcept {
+    if(!queued)return Composition::rejected;
+    if(!history)return Composition::noHistory;
+    if(!(history->time<=camera.time))return Composition::clockReversed;
+    if(!(camera.time-history->time<.18f))return Composition::expired;
+    if(std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta)))return Composition::originChanged;
+    return Composition::composed;
+}
 struct PageInfo {
     unsigned planned=0,active=0,instances=0,triangles=0,built=0,unique=0;
     std::uint64_t allocated=0;

@@ -45,7 +45,7 @@ struct ActorReceipt {
         stats.requested+=requested;stats.submitted+=queued;stats.extra+=extra;
         stats.lost+=requested-queued;
         stats.limited+=requested>queued ? 1u : 0u;
-        stats.expanded+=extra ? 1u : 0u;
+        stats.expanded+=(extra && requested==queued) ? 1u : 0u;
         stats.peak=(std::max)(stats.peak,queued);
     }
     void Retire(std::uint64_t done,ActorCoverage& stats) noexcept {
