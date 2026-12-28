@@ -36,12 +36,16 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_work_probe.h"
+#include "netprobe.h"
+#include "swap_flip.h"
 #include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
+#include <d3d12.h>
+#include <wrl/client.h>
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -123,6 +127,10 @@ struct WorldView {
 };
 thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
+namespace trialsurface {
+std::atomic<bool> wantViewport{false};
+void Viewport(ID3D11DeviceContext*,const void*) noexcept;
+}
 std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
 
 // Only bypass confirmed no-op handlers during a verified world view.
@@ -183,6 +191,8 @@ void WorldCommand(void* commander,unsigned command) {
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
+        if(view->command==4 && trialsurface::wantViewport.load(std::memory_order_acquire))
+            trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;
         ++view->submits;
@@ -323,6 +333,7 @@ int TestMsaa() noexcept {
 // The marker taken at installation is held for this one process. A reload
 // cannot start, change or persist the experiment while a mission runs.
 int testSamples=0;
+#include "frame_pacing_surface.inc"
 void ReportSamples(void* renderer,unsigned original) noexcept {
     auto* chain=At<IDXGISwapChain*>(renderer,kRendererChain);
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -348,7 +359,9 @@ void ReportSamples(void* renderer,unsigned original) noexcept {
 bool DeviceInitHook(void* renderer,void* params) {
     pacing::DeviceParams copy{};
     const bool trial=testSamples && renderer==image+kRenderer && pacing::SampleCopy(params,testSamples,copy);
+    const bool surface=trialsurface::requested && trialsurface::Arm(renderer,params);
     const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,trial ? &copy : params);
+    if(surface)trialsurface::ReportDevice(renderer,made);
     if(trial && made)ReportSamples(renderer,At<unsigned>(params,0x10));
     else if(testSamples)Log("PERF MSAA refused: setup parameters or device initialization");
     if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);
@@ -387,7 +400,8 @@ bool InstallRenderFence() noexcept {
 bool InstallFrameLatency() noexcept {
     if(!image)return false;
     testSamples=TestMsaa();
-    if(!Cfg().maxFrameLatency && !testSamples){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
+    trialsurface::requested=trialsurface::Requested();
+    if(!Cfg().maxFrameLatency && !testSamples && !trialsurface::requested){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
     bool changed=false;
     const bool ok=edf::RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook),changed);
     if(!ok)Log("LATENCY the device init call 0x11A33DF is not as read (another hook?): the DXGI queue left as it is");
