@@ -25,7 +25,7 @@ struct Flight {
     double from[3]{},to[3]{};
     double impactX=0.,impactY=0.,impactZ=0.;
     Id raw=sw::kNoBodyId;
-    bool captured=false,contact=false;
+    bool captured=false,contact=false,arrival=false;
     std::vector<Id> offered;
     void Clear() noexcept {round.Reset();shooter.Reset();offered.clear();}
 };
@@ -34,6 +34,7 @@ struct Count {
     unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
     unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
+    unsigned recordings=0,offeredHits=0,registered=0,arrivals=0,crossedArrivals=0;
     unsigned routed=0,groups=0,candidates=0,groupHits=0,multi=0,foreign=0,chosenAway=0,ties=0,routeErrors=0,multiHit=0;
 };
 Count total;
@@ -164,7 +165,7 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
             auto& s=batch[used];
             s.round=ObjRef::Of(firing.object);s.shooter=source;
             if(!objref::ExistsHeld(s.round) || !objref::ExistsHeld(s.shooter)){s.Clear();++total.stale;break;}
-            s.raw=sw::kNoBodyId;s.captured=s.contact=false;
+            s.raw=sw::kNoBodyId;s.captured=s.contact=s.arrival=false;
             s.step=step;s.epoch=originEpoch;s.team=At<int>(actor,kTeam);s.age=firing.age;
             s.source=seed.source;s.fired=seed.epoch;s.serial=seed.serial;s.filter=seed.filter;
             const double offset[]={origin.x,origin.y,origin.z};
@@ -206,27 +207,36 @@ void Witness(const unsigned char* core,const Id* contact,const float* point) noe
                 }
             } else if(!n)s.captured=true;
         }
-        if(!contact || !point || s.contact || !Readable(contact,4) || !Readable(point,12) ||
+        if(!contact || !point || !Readable(contact,4) || !Readable(point,12) ||
            !std::isfinite(point[0]+point[1]+point[2]))break;
+        ++total.recordings;
         const Id id=*contact;
         if(!Exact(world,id) || std::find(s.offered.begin(),s.offered.end(),id)==s.offered.end())break;
+        ++total.offeredHits;
         const auto* other=static_cast<const unsigned char*>(RearBodyOwner(id));
         const auto found=probe.rear.find(other);
-        if(!other || other==s.shooter.Obj() || found==probe.rear.end() || !found->second.original ||
+        if(!other || other==s.shooter.Obj() || found==probe.rear.end() ||
            !objref::ExistsHeld(found->second.object) || !found->second.object.Is(other) || !Readable(other,kTeam+4))break;
+        ++total.registered;
+        const bool retained=found->second.original;
+        if(retained ? s.contact : s.arrival)break;
         const bool ray=s.captured && s.raw==id;
         const auto* ids=At<const Id*>(core,ray ? 0x8C8 : 0x8D8);
         const auto count=At<unsigned>(core,ray ? 0x8D0 : 0x8E0);
         if(!count || count>s.offered.size() || !ids || !Readable(ids,count*sizeof(Id)) ||
            std::find(ids,ids+count,id)==ids+count)break;
         const auto hit=sw::BlockOf(origin.x+point[0],origin.z+point[2]);
-        s.contact=true;
-        ++total.contacts;
-        total.crossedContacts+=s.fired!=s.epoch;
-        if(total.contacts<=64 || s.fired!=s.epoch)
-            Log("SWISLAND contact epoch=%u fired=%u serial=%u step=%u age=%d team=%d target_team=%d source=(%d,%d) "
-                "cell=(%d,%d) filter=%u id=%u ray=%d original=1",s.epoch,s.fired,s.serial,s.step,s.age,s.team,
-                At<int>(other,kTeam),s.source.x,s.source.z,hit.x,hit.z,At<Id>(core,ray ? 0x890 : 0x894),id,ray ? 1 : 0);
+        // The original garrison and later arrivals have distinct
+        // acceptance criteria. A later occupant cannot corroborate the
+        // survival of an actor that held this slot earlier in the run.
+        if(retained)s.contact=true;else s.arrival=true;
+        const auto observed=++(retained ? total.contacts : total.arrivals);
+        (retained ? total.crossedContacts : total.crossedArrivals)+=s.fired!=s.epoch;
+        if(observed<=64 || s.fired!=s.epoch)
+            Log("SWISLAND %s epoch=%u fired=%u serial=%u step=%u age=%d team=%d target_team=%d source=(%d,%d) "
+                "cell=(%d,%d) filter=%u id=%u ray=%d original=%d",retained ? "contact" : "arrival",
+                s.epoch,s.fired,s.serial,s.step,s.age,s.team,
+                At<int>(other,kTeam),s.source.x,s.source.z,hit.x,hit.z,At<Id>(core,ray ? 0x890 : 0x894),id,ray ? 1 : 0,retained ? 1 : 0);
         break;
     }
     ReleaseSRWLockShared(&lock);
@@ -475,12 +485,14 @@ void Stop() noexcept {
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
         "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
         "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u "
-        "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u",
+        "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u "
+        "recordings=%u offered_hits=%u registered=%u arrivals=%u crossed_arrivals=%u",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
         total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
         total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak,
-        total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors);
+        total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors,
+        total.recordings,total.offeredHits,total.registered,total.arrivals,total.crossedArrivals);
     used=0;thread=0;
 }
 void Update() noexcept {
@@ -492,6 +504,6 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     total={};thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1",originEpoch,thread);
 }
 } // namespace islandprobe

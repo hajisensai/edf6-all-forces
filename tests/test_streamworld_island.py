@@ -51,6 +51,24 @@ class Islands(unittest.TestCase):
             self.assertFalse(analyze(evidence.replace(old,new),require_contact=True)['verified'])
         self.assertFalse(analyze(evidence+'\nSWISLAND gap serial=2')['verified'])
 
+    def test_reinforcement(self):
+        event=('SWISLAND arrival epoch=34 fired=33 serial=1 step=101 age=1 team=0 target_team=1 '
+               'source=(1000,0) cell=(1000,0) filter=11 id=2902458370 ray=0 original=0')
+        p=CASE.replace('thread=22','thread=22 witness=1 late=1').replace(DETAIL,event+'\n'+DETAIL)
+        p+=' before_shape=1 before_reset=0 contacts=0 crossed_contacts=0 missing=0 unobserved_empty=0 peak=1'
+        p+=' recordings=2 offered_hits=2 registered=1 arrivals=1 crossed_arrivals=1'
+        result=analyze(p,require_arrival=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['reinforcement_hits'],1)
+        self.assertEqual(result['registered_contacts'],0)
+        self.assertFalse(analyze(p,require_contact=True)['verified'])
+        for old,new in ((event,''),(event,event+'\n'+event),('arrival epoch','contact epoch'),
+                        ('original=0','original=1'),('registered=1','registered=0'),
+                        ('recordings=2','recordings=1'),('offered_hits=2','offered_hits=0'),
+                        ('crossed_arrivals=1','crossed_arrivals=0'),('late=1','late=0')):
+            with self.subTest(name=old):
+                self.assertFalse(analyze(p.replace(old,new),require_arrival=True)['verified'])
+
     def test_partition(self):
         event=DETAIL+' domains=2 domain_hits=2 ties=1 destination=(999,0) routed=2902458370 exact=1'
         p=CASE.replace('thread=22','thread=22 targeted=1 witness=1 partition=1').replace(DETAIL,event)

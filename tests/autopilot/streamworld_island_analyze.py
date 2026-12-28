@@ -43,12 +43,14 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
-def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False) -> dict:
+def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
+            require_arrival=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
     contacts=set()
-    gaps=contact_crossings=0
+    arrivals=set()
+    gaps=contact_crossings=arrival_crossings=0
     emitters={}
     hits=through=actors=0
     multi=away=ties=groups=group_hits=candidates=0
@@ -87,20 +89,26 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
             gaps+=1
             if 'error_mm' in f:
                 issues.append('erroneous position comparison without a pair of hits')
-        elif tag=='contact':
+        elif tag in ('contact','arrival'):
+            retained=tag=='contact'
             fields='serial step age epoch fired team target_team filter id ray original'.split()
             if (not begin or summary is not None or not all(isinstance(f.get(k),int) for k in fields)
-                    or f['original']!=1 or f['epoch'] not in origins or f['fired'] not in origins or f['epoch']<f['fired']
+                    or f['original']!=int(retained) or (not retained and begin.get('late')!=1)
+                    or f['epoch'] not in origins or f['fired'] not in origins or f['epoch']<f['fired']
                     or f['serial']<=0 or f['step']<=0 or f['age']<0 or f['ray'] not in (0,1)
                     or f['id']&0xffffff==0xffffff or not 0<=f['id']<2**32
                     or not isinstance(f.get('source'),tuple) or not isinstance(f.get('cell'),tuple)):
                 issues.append('unverified target or contact lifetime')
                 continue
             stamp=(f['serial'],f['step'])
-            if stamp in contacts:
+            seen=contacts if retained else arrivals
+            if stamp in seen:
                 issues.append('repeated contact for one projectile step')
-            contacts.add(stamp)
-            contact_crossings+=f['fired']!=f['epoch']
+            seen.add(stamp)
+            if retained:
+                contact_crossings+=f['fired']!=f['epoch']
+            else:
+                arrival_crossings+=f['fired']!=f['epoch']
         elif tag=='ray':
             if not begin or summary is not None or not _real_hit(f,origins):
                 issues.append('invalid reference, lifetime or nearest hit')
@@ -172,6 +180,17 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
             issues.append('incomplete candidate grouping or different routed contacts')
     if require_partition and (not begin or begin.get('partition')!=1 or not multi):
         issues.append('no checked contact with candidates from multiple domains')
+    if begin and begin.get('late'):
+        fields='recordings offered_hits registered contacts arrivals crossed_arrivals'.split()
+        if (begin.get('witness')!=1 or begin['late']!=1
+                or not all(isinstance(s.get(k),int) and s[k]>=0 for k in fields)
+                or not min(64,s['arrivals'])<=len(arrivals)<=s['arrivals']
+                or arrival_crossings!=s['crossed_arrivals']
+                or not s['contacts']+s['arrivals']<=s['registered']<=s['offered_hits']<=s['recordings']
+                or any(serial>s.get('born',0) for serial,_ in arrivals)):
+            issues.append('missing or inconsistent reinforcement evidence')
+    if require_arrival and not arrivals:
+        issues.append('no confirmed reinforcement in hit recorder')
     if require_contact and not contacts:
         issues.append('no confirmed retained target in hit recorder')
     if require_crossing and not through:
@@ -180,6 +199,7 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('no observed hit on a retained actor')
     return dict(problems=issues,verified=not issues,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
+                reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
                 missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
 
 
@@ -190,10 +210,11 @@ if __name__=='__main__':
     parser.add_argument('--require-actor',action='store_true')
     parser.add_argument('--require-contact',action='store_true')
     parser.add_argument('--require-partition',action='store_true')
+    parser.add_argument('--require-arrival',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
-                   require_partition=args.require_partition)
+                   require_partition=args.require_partition,require_arrival=args.require_arrival)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))
