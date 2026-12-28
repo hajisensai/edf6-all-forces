@@ -2,6 +2,7 @@
 // sampler) on the same frame. Only an independent D3D12 image can be a
 // UAV. A failed interop handoff cannot publish a partial sky.
 #include "gpufx_sky12.h"
+#include "gpufx_retire12.h"
 #include "gpufx_sky12_math.h"
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
@@ -344,6 +345,7 @@ struct Renderer::Impl {
     Slot slots[count];
     Ticket proofs[8]{};
     UINT64 serial=0,bytes=0;
+    retire12::ReturnFence retirement;
     unsigned char* upload=nullptr;
     bool software=false,closed=false;
     ~Impl() noexcept {
@@ -545,6 +547,7 @@ struct Renderer::Impl {
     }
     bool Submit(UINT i,const Bound& b,const Command& cmd,Proof* proof,Stats& s) noexcept {
         Scope restore(dc.Get(),isolated.Get());
+        retirement.touched=true;
         auto& p=slots[i];
         std::memcpy(upload+i*stride,cmd.data,kBytes);
         if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
@@ -569,14 +572,18 @@ struct Renderer::Impl {
         dc->Flush();
         SKY_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);
+        retirement.unconfirmed=true;
         s.executed=true;
         const auto hr=queue->Signal(done.Get(),next);
         if(FAILED(hr)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1))) {
                 ready->SetEventOnCompletion(next+1,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<next+1;
+            }
             return Fail(s,"consumer signal",hr);
         }
         serial=p.complete=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -630,6 +637,13 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();attempts_=0;}
 bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexcept {
     s=Stats{};
@@ -637,7 +651,7 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexc
     Bound b;
     if(!b.Capture(context,c,s))return false;
     if(state_ && (state_->owner.Get()!=context || !(state_->key==b.key))) {
-        if(state_->serial && state_->done->GetCompletedValue()<state_->serial)
+        if(state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial))
             return Fail(s,"view pending",DXGI_ERROR_WAS_STILL_DRAWING);
         if(state_->owner.Get()!=context)attempts_=0;
         state_.reset();

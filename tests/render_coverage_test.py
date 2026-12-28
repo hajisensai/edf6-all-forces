@@ -164,8 +164,15 @@ class Coverage(unittest.TestCase):
                                           'coverage::Install(Cfg().enabled&&Cfg().debug);}},'))
         tick = compact(srcscan.body(game, 'void Tick() noexcept'))
         self.assertIn('constboolcpuTrace=sessionConfig.debug&&coverage::Requested();', tick)
-        self.assertRegex(tick, r'constbooloffline=sessionConfig.enabled&&\([^;]+\|\|cpuTrace\|\|[^;]*'
-                               r'\)&&ConfirmedOfflineSession\(\);')
+        revoke = compact(srcscan.body(game, 'void RevokeScene() noexcept'))
+        gate = '!sceneReleased&&' if revoke else ''
+        if revoke:
+            self.assertIn('sceneReleased=true;', revoke)
+            self.assertIn('coverage::Tick(false);', revoke)
+            scene = game[game.index('void RevokeScene() noexcept'):]
+            self.assertIn('sceneReleased=false;', compact(srcscan.body(scene, 'void Reset() noexcept')))
+        self.assertRegex(tick, re.escape('constbooloffline=' + gate + 'sessionConfig.enabled&&(')
+                         + r'[^;]+\|\|cpuTrace\|\|[^;]*\)&&ConfirmedOfflineSession\(\);')
         self.assertIn('constbooldebugSession=offline&&cpuTrace;', tick)
         self.assertIn('coverage::Tick(debugSession);', tick)
         self.assertNotRegex(srcscan.masked(core), r'\b(?:CreateQuery|CreateQueryHeap|BeginQuery|'

@@ -1,0 +1,149 @@
+// Render-thread lifetime for scene-specific queues, cached bindings and
+// shared objects. Thread exit can run inside the loader lock. Never call
+// the driver, allocate, wait for a fence or run a payload destructor there.
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <new>
+
+struct ID3D11DeviceContext;
+
+namespace crew::retire12 {
+using Callback=void (*)(ID3D11DeviceContext*) noexcept;
+namespace detail {
+inline std::atomic<Callback> callbacks[32]{};
+enum Status:unsigned {Free,Owned,Pending,Checking};
+}
+
+// Register once at install, before enabling the hook. No callback is
+// invoked at process or thread detach. A missing final view is legal.
+inline bool Listen(Callback fn) noexcept {
+    if(!fn)return false;
+    for(auto& slot:detail::callbacks) {
+        auto old=slot.load(std::memory_order_acquire);
+        if(old==fn || (!old && (slot.compare_exchange_strong(old,fn,std::memory_order_acq_rel) || old==fn)))return true;
+    }
+    return false;
+}
+inline void Sweep(ID3D11DeviceContext* context) noexcept {
+    if(!context)return;
+    static thread_local bool running=false;
+    if(running)return;
+    running=true;
+    for(auto& slot:detail::callbacks) {
+        const auto fn=slot.load(std::memory_order_acquire);
+        if(!fn)break;
+        fn(context);
+    }
+    running=false;
+}
+
+// A DX12 "done" marker precedes the host's wait and final DX11 copies.
+// On permanent retirement only, reuse the producer fence to mark the end
+// of those copies. A failed signal or an unconfirmed submission is never
+// treated as idle. No handler waits on an event or flushes under TLS exit.
+struct ReturnFence {
+    std::uint64_t tail=0;
+    bool touched=false,unconfirmed=false;
+
+    template<class Context,class Fence,class Alias>
+    bool Poll(ID3D11DeviceContext* current,ID3D11DeviceContext* owner,Context* dc,
+              Fence* ready,Alias* ready11,Fence* done,std::uint64_t serial) noexcept {
+        if(!current || current!=owner)return false;
+        if(!touched && !serial && !unconfirmed)return true;
+        if(!ready || !done || !dc || !ready11)return false;
+        const auto completed=done->GetCompletedValue();
+        if(completed==UINT64_MAX || ready->GetCompletedValue()==UINT64_MAX)return true; // device removed
+        if(unconfirmed || completed<serial || serial>UINT64_MAX-4)return false;
+        if(!tail) {
+            // Values serial+1 and serial+2 can have been queued by a
+            // failed attempt and its recovery marker. Never reuse either.
+            const auto value=serial+3;
+            if(dc->Signal(ready11,value)<0)return false;
+            tail=value;
+            dc->Flush();
+        }
+        return ready->GetCompletedValue()>=tail;
+    }
+};
+
+// Each live owner reserves its own retirement slot *before* any GPU work.
+// At capacity, Acquire fails and the caller keeps the native path. No
+// unbounded queue, eviction of in-flight work, or loader-lock allocation.
+// T::TryRetire(context) must reject an unsuitable context, any outstanding
+// publication and any GPU work that cannot yet be proved complete.
+template<class T,std::size_t Capacity=2>
+class ThreadOwner {
+    static_assert(Capacity && std::atomic<unsigned>::is_always_lock_free);
+    struct Slot {
+        std::atomic<unsigned> status{detail::Free};
+        T* value=nullptr;
+    };
+    inline static Slot slots_[Capacity]{};
+    Slot* local_=nullptr;
+    bool busy_=false;
+
+    static void Destroy(Slot& slot) noexcept {
+        T* const dead=slot.value;
+        slot.value=nullptr;
+        delete dead;
+        slot.status.store(detail::Free,std::memory_order_release);
+    }
+public:
+    constexpr ThreadOwner() noexcept=default;
+    ThreadOwner(const ThreadOwner&)=delete;
+    ThreadOwner& operator=(const ThreadOwner&)=delete;
+    ~ThreadOwner() noexcept {
+        if(local_)local_->status.store(detail::Pending,std::memory_order_release);
+    }
+    T* Get() const noexcept {return local_ && !busy_ ? local_->value : nullptr;}
+    T* operator->() const noexcept {return Get();}
+    explicit operator bool() const noexcept {return Get()!=nullptr;}
+
+    // Only on an ordinary render callback. A failed poll leaves the full
+    // object alive for a later sweep. Concurrent sweeps claim at most once.
+    static unsigned Collect(ID3D11DeviceContext* context) noexcept {
+        if(!context)return 0;
+        unsigned released=0;
+        for(auto& slot:slots_) {
+            unsigned old=detail::Pending;
+            if(slot.status.load(std::memory_order_acquire)!=old ||
+               !slot.status.compare_exchange_strong(old,detail::Checking,std::memory_order_acq_rel))continue;
+            if(slot.value->TryRetire(context)){Destroy(slot);++released;}
+            else slot.status.store(detail::Pending,std::memory_order_release);
+        }
+        return released;
+    }
+    T* Acquire(ID3D11DeviceContext* context) noexcept {
+        if(!context || busy_)return nullptr;
+        if(local_)return local_->value;
+        busy_=true;
+        Collect(context);
+        for(auto& slot:slots_) {
+            unsigned old=detail::Free;
+            if(!slot.status.compare_exchange_strong(old,detail::Owned,std::memory_order_acq_rel))continue;
+            try {slot.value=new(std::nothrow) T{};}
+            catch(...) {slot.value=nullptr;}
+            if(slot.value)local_=&slot;
+            else slot.status.store(detail::Free,std::memory_order_release);
+            break;
+        }
+        busy_=false;
+        return Get();
+    }
+    bool Retire(ID3D11DeviceContext* context) noexcept {
+        if(busy_)return false;
+        if(!local_)return true;
+        if(!context)return false;
+        busy_=true;
+        if(local_->value->TryRetire(context)) {
+            auto* const old=local_;
+            local_=nullptr;
+            Destroy(*old);
+        }
+        busy_=false;
+        return !local_;
+    }
+};
+} // namespace crew::retire12

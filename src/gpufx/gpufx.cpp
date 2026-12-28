@@ -9,6 +9,7 @@
 #include "gpufx_leaf12.h"
 #include "gpufx_plant12_game.h"
 #include "gpufx_marks12.h"
+#include "gpufx_retire12.h"
 #include "gpufx_cluster12.h"
 #include "gpufx_decal12.h"
 #include "gpufx_fxaa12.h"
@@ -216,6 +217,8 @@ DWORD WINAPI FlipbookThread(void*) {
 
 // ---- render thread ----
 std::atomic<bool> installed{false},coverageOffline{false};
+// Game-thread lifetime: the final mission tick must not re-arm a released scene.
+bool sceneReleased=false;
 Renderer renderer;
 ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
@@ -2931,7 +2934,7 @@ void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool cpuTrace=sessionConfig.debug && coverage::Requested();
     const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
-    const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
+    const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
         sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
         wantCompute || (sessionConfig.debug && (sessionConfig.nativePlant12 || sessionConfig.nativeMarks12)) ||
@@ -3174,7 +3177,10 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
     ReleaseSRWLockExclusive(&eventLock);
 }
 
-void Reset() noexcept {
+void RevokeScene() noexcept {
+    // No COM or fence waits on the simulation thread. Render callbacks retire
+    // idle resources after the last accepted work has completed.
+    sceneReleased=true;
     coverageOffline.store(false,std::memory_order_release);
     coverage::Tick(false);
     compute12::SetOffline(false);
@@ -3190,6 +3196,10 @@ void Reset() noexcept {
     SetNativeCluster12Offline(false);
     SetNativeDecal12Offline(false);
     SetNativeFXAA12Offline(false);
+}
+
+void Reset() noexcept {
+    RevokeScene();
     ResetNativeLayer12();
     ResetNativeAO12();
     ResetNativeSky12();
@@ -3252,6 +3262,7 @@ void Reset() noexcept {
     wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
     shapes::Clear();
     probeReset.store(true,std::memory_order_release);
+    sceneReleased=false;
 }
 
 void QueueLight(const float pos[3],float radius,const float color[3],float ttl,int curve,
@@ -3265,6 +3276,7 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
+    retire12::Sweep(context);
     BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.

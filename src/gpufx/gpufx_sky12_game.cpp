@@ -1,4 +1,5 @@
 #include "gpufx_sky12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -60,10 +61,18 @@ void Update(Byte* cb,Byte* native,const void* bytes) {
 struct Batch {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0,frames=0,native=0,proof=0,approved=0,fallback=0,reused=0;
+    bool busy=false;
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return !busy && renderer.TryRetire(dc);}
     bool Handle(Active& p,ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
+        if(busy)return false;
+        struct Guard {bool& flag;~Guard(){flag=false;}} guard{busy};
+        busy=true;
         ++calls;
         auto& c=p.command;
-        if(epoch!=(c.session>>1)){epoch=c.session>>1;renderer.Reset();}
+        if(epoch!=(c.session>>1)) {
+            if(!renderer.TryRetire(dc)){++skipped;return false;}
+            epoch=c.session>>1;
+        }
         if(!c.Current()){++skipped;return false;}
         c.program=image+shader.rva;c.x=x;c.y=y;c.z=z;
         c.cs=Field<ID3D11ComputeShader>(Field<Byte>(p.material,8),0);
@@ -98,11 +107,19 @@ struct Batch {
         return consumed;
     }
 };
-thread_local Batch batch;
+using Owner=retire12::ThreadOwner<Batch>;
+thread_local Owner batch;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(pending)return;
+    Owner::Collect(dc);
+    const auto now=session.load(std::memory_order_acquire);
+    if(batch && (!(now&1) || batch->epoch!=(now>>1)))batch.Retire(dc);
+}
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
     if(auto* p=pending)if(!p->dispatched) {
         p->dispatched=true;
-        if(batch.Handle(*p,dc,x,y,z))return;
+        if(auto* run=p->command.Current()?batch.Acquire(dc):batch.Get())
+            if(run->Handle(*p,dc,x,y,z))return;
     }
     dc->Dispatch(x,y,z);
     coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
@@ -121,7 +138,7 @@ bool InstallNativeSky12(bool enabled) noexcept {
     const auto dst=reinterpret_cast<std::uintptr_t>(&Dispatch);
     std::memcpy(thunk+2,&dst,sizeof(dst));
     bool outer=false,cb=false;
-    const bool active=verified && RedirectCall(image+call,image+pass,reinterpret_cast<void*>(&Sky),outer) && outer &&
+    const bool active=verified && retire12::Listen(&Collect) && RedirectCall(image+call,image+pass,reinterpret_cast<void*>(&Sky),outer) && outer &&
         RedirectCall(image+update,image+upload,reinterpret_cast<void*>(&Update),cb) && cb &&
         edf::RedirectToCode(image+site,original,sizeof(original),thunk,sizeof(thunk));
     if(active)coverage::Owner(site);

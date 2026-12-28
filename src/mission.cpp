@@ -134,6 +134,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
     if(scene) {
         disc::Stop();
         SceneOver();
+        gpufx::RevokeScene();
         loadtime::SceneReleased();   // the next load's start (loadtime.h)
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release

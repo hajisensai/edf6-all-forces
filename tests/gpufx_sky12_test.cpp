@@ -2,6 +2,8 @@
 // only the sky CS blob from the user's local PE, never executing the DLL.
 #include "gpufx/gpufx_sky12.h"
 #include "gpufx/gpufx_sky12_math.h"
+#include "gpufx/gpufx_retire12.h"
+#include <thread>
 #include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
@@ -14,7 +16,88 @@ using namespace crew::sky12;
 using Microsoft::WRL::ComPtr;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("sky12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("sky12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
+namespace lifetime {
+struct Fence {
+    UINT64 completed=0;
+    UINT64 GetCompletedValue() const noexcept {return completed;}
+};
+struct Host {
+    unsigned calls=0,flushes=0;
+    UINT64 target=0;
+    bool fail=false;
+    int Signal(int*,UINT64 n) noexcept {++calls;target=n;return fail?-1:0;}
+    void Flush() noexcept {++flushes;}
+};
+struct Pending {
+    static inline std::atomic<unsigned> constructed{0},released{0},checks{0};
+    static inline std::atomic<bool> idle{false},fail{false};
+    ID3D11DeviceContext* owner=nullptr;
+    Pending() {
+        if(fail.load())throw std::bad_alloc();
+        ++constructed;
+    }
+    ~Pending(){++released;}
+    bool TryRetire(ID3D11DeviceContext* context) noexcept {
+        ++checks;
+        return context==owner && idle.load();
+    }
+};
+unsigned callbacks=0;
+void Recursive(ID3D11DeviceContext* context) noexcept {
+    ++callbacks;crew::retire12::Sweep(context);
+}
 bool Contracts() {
+    using namespace crew::retire12;
+    int a=0,b=0;
+    auto* dc=reinterpret_cast<ID3D11DeviceContext*>(&a);
+    auto* other=reinterpret_cast<ID3D11DeviceContext*>(&b);
+    REQUIRE(!Listen(nullptr) && Listen(&Recursive) && Listen(&Recursive));
+    Sweep(nullptr);REQUIRE(!callbacks);
+    Sweep(dc);REQUIRE(callbacks==1);
+    ReturnFence tail;Host host;Fence ready,done;
+    auto poll=[&](ID3D11DeviceContext* ctx){return tail.Poll(ctx,dc,&host,&ready,&a,&done,UINT64(51));};
+    REQUIRE(!poll(other) && !poll(dc) && !host.calls);
+    done.completed=51;tail.unconfirmed=true;
+    REQUIRE(!poll(dc) && !host.calls);
+    tail.unconfirmed=false;host.fail=true;
+    REQUIRE(!poll(dc) && host.calls==1 && !tail.tail && !host.flushes);
+    host.fail=false;
+    REQUIRE(!poll(dc) && host.calls==2 && host.flushes==1 && host.target==54);
+    ready.completed=53;REQUIRE(!poll(dc) && host.calls==2);
+    ready.completed=54;REQUIRE(poll(dc) && host.flushes==1 && !poll(other));
+    ReturnFence removed;removed.unconfirmed=true;done.completed=UINT64_MAX;
+    REQUIRE(removed.Poll(dc,dc,&host,&ready,&a,&done,UINT64(52)) && host.calls==2);
+
+    using Owner=ThreadOwner<Pending,2>;
+    auto leave=[dc] {
+        thread_local Owner owner;
+        if(auto* p=owner.Acquire(dc))p->owner=dc;
+    };
+    std::thread first(leave);first.join();
+    REQUIRE(Pending::constructed==1 && !Pending::released && !Pending::checks);
+    std::thread second(leave);second.join();
+    REQUIRE(Pending::constructed==2 && !Pending::released);
+    Owner local;
+    REQUIRE(!local.Get() && !local.Acquire(dc) && !Owner::Collect(dc));
+    Pending::idle=true;
+    REQUIRE(!Owner::Collect(other) && !Pending::released);
+    std::thread drainA([dc]{Owner::Collect(dc);}),drainB([dc]{Owner::Collect(dc);});
+    drainA.join();drainB.join();
+    REQUIRE(Pending::released==2 && !Owner::Collect(dc));
+    Pending::fail=true;REQUIRE(!local.Acquire(dc));Pending::fail=false;
+    for(unsigned i=0;i<256;++i) {
+        auto* p=local.Acquire(dc);REQUIRE(p && p==local.Get() && p==local.Acquire(dc));
+        p->owner=dc;Pending::idle=false;
+        REQUIRE(!local.Retire(dc) && local.Get()==p && !Owner::Collect(dc));
+        Pending::idle=true;
+        REQUIRE(!local.Retire(other) && local.Retire(dc) && !local.Get() && local.Retire(dc));
+    }
+    REQUIRE(Pending::constructed==258 && Pending::released==258);
+    return true;
+}
+}
+bool Contracts() {
+    REQUIRE(lifetime::Contracts());
     ComPtr<ID3DBlob> program,errors;
     const auto hr=D3DCompile(skyMath,sizeof(skyMath)-1,"sky_system",nullptr,nullptr,"main","cs_5_0",
         D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
