@@ -36,6 +36,7 @@ constexpr post12::Location textureChecks[]={
 struct Pass {
     post12::Renderer renderer;
     unsigned frames=0,drawn=0,failed=0;
+    unsigned exports=0,imports=0;
 };
 Pass fullPass,plainPass;
 
@@ -158,6 +159,10 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
         const bool ok=resolved && pass.renderer.Run(c.context,programs,c.frame,stats);
         if(ok){c.Finish(native,stats);++pass.drawn;}
         else ++pass.failed;
+        if constexpr(Full) {
+            pass.exports+=stats.exposureExports;
+            pass.imports+=stats.exposureImports;
+        }
         if(++pass.frames%600==0 || (ok ? pass.drawn==1 : pass.failed==1)) {
             D3D11_SHADER_RESOURCE_VIEW_DESC src{};D3D11_UNORDERED_ACCESS_VIEW_DESC dst{};
             if(resolved){c.frame.scene->GetDesc(&src);c.frame.result->GetDesc(&dst);}
@@ -168,6 +173,8 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
                 ok ? "active" : stats.failure ? stats.failure : c.stage,stats.error,
                 stats.directInputs,stats.directOutputs,stats.directScratch,stats.draws,stats.privateScratch,
                 static_cast<unsigned long long>(stats.scratchBytes),stats.width,stats.height);
+            if constexpr(Full)Log("POST12 exposure frames=%u native=%u fallback=%u exports=%u imports=%u copies11=%llu",
+                pass.frames,pass.drawn,pass.failed,pass.exports,pass.imports,3ull*pass.exports+3ull*pass.imports);
         }
         if(ok)return;
     }

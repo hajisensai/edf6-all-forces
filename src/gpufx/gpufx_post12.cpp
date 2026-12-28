@@ -28,6 +28,8 @@ struct Key {
 struct Endpoints {
     Key key;
     ComPtr<ID3D11Texture2D> scene,result;
+    ComPtr<ID3D11Buffer> exposure;
+    UINT exposureOffset=0;
     static bool Colour(DXGI_FORMAT f) noexcept {
         return f==kHdr || f==DXGI_FORMAT_R8G8B8A8_UNORM || f==DXGI_FORMAT_R11G11B10_FLOAT ||
                f==DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -74,16 +76,16 @@ struct Endpoints {
            (extended ? input.BufferEx.FirstElement : input.Buffer.FirstElement)!=output.Buffer.FirstElement)return false;
         a.Reset();b.Reset();
         f.exposureIn->GetResource(&a);f.exposureOut->GetResource(&b);
-        ComPtr<ID3D11Buffer> buffer;
-        if(!a || a.Get()!=b.Get() || FAILED(a.As(&buffer)))return false;
-        D3D11_BUFFER_DESC bd{};buffer->GetDesc(&bd);
-        return bd.StructureByteStride==4 && (bd.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED);
+        if(!a || a.Get()!=b.Get() || FAILED(a.As(&exposure)))return false;
+        D3D11_BUFFER_DESC bd{};exposure->GetDesc(&bd);
+        const auto first=output.Buffer.FirstElement;
+        if(bd.Usage!=D3D11_USAGE_DEFAULT || bd.CPUAccessFlags || bd.StructureByteStride!=4 ||
+           !(bd.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) || first>=bd.ByteWidth/4 ||
+           output.Buffer.NumElements>bd.ByteWidth/4-first ||
+           (extended ? input.BufferEx.NumElements : input.Buffer.NumElements)>bd.ByteWidth/4-first)return false;
+        exposureOffset=first*4;
+        return true;
     }
-};
-struct Shared {
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11ShaderResourceView> read;
-    ComPtr<ID3D11UnorderedAccessView> write;
 };
 struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -104,14 +106,62 @@ struct Isolate {
         dc->SwapDeviceContextState(previous.Get(),nullptr);
     }
 };
-// Shared NT textures, unlike a shared structured buffer, can be opened
-// on both devices. Transport the single live exposure word bit-for-bit.
-constexpr char kExport[]=
-    "StructuredBuffer<uint> src : register(t0); RWTexture2D<uint> dst : register(u0);"
-    "[numthreads(1,1,1)] void main(){dst[uint2(0,0)]=src[0];}";
-constexpr char kImport[]=
-    "Texture2D<uint> src : register(t0); RWStructuredBuffer<uint> dst : register(u0);"
-    "[numthreads(1,1,1)] void main(){dst[0]=src.Load(int3(0,0,0));}";
+// CopyTiles is the D3D11 buffer/texture conversion here. It defines the
+// linear texel order, unlike reinterpreting an aliased tile pool. Only
+// the first texel ever leaves these private allocations.
+struct ExposureCopy {
+    static constexpr UINT side=128,bytes=D3D11_2_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    static_assert(side*side*4==bytes);
+    ComPtr<ID3D11Buffer> pool,linear;
+    ComPtr<ID3D11Texture2D> tile;
+    const D3D11_TILED_RESOURCE_COORDINATE origin{};
+    const D3D11_TILE_REGION_SIZE region{1,FALSE,0,0,0};
+    HRESULT Init(ID3D11Device5* device,ID3D11DeviceContext4* dc) noexcept {
+        D3D11_FEATURE_DATA_D3D11_OPTIONS1 options{};
+        D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support{DXGI_FORMAT_R32_UINT,0};
+        if(FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS1,&options,sizeof(options))) ||
+           options.TiledResourcesTier<D3D11_TILED_RESOURCES_TIER_1 ||
+           FAILED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2,&support,sizeof(support))) ||
+           !(support.OutFormatSupport2&D3D11_FORMAT_SUPPORT2_TILED))return DXGI_ERROR_UNSUPPORTED;
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth=bytes;b.MiscFlags=D3D11_RESOURCE_MISC_TILE_POOL;
+        HRESULT hr=device->CreateBuffer(&b,nullptr,&pool);
+        if(FAILED(hr))return hr;
+        b.MiscFlags=0;
+        hr=device->CreateBuffer(&b,nullptr,&linear);
+        if(FAILED(hr))return hr;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=side;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R32_UINT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags=D3D11_RESOURCE_MISC_TILED;
+        hr=device->CreateTexture2D(&d,nullptr,&tile);
+        if(FAILED(hr))return hr;
+        D3D11_PACKED_MIP_DESC packed{};
+        D3D11_TILE_SHAPE shape{};
+        D3D11_SUBRESOURCE_TILING sub{};
+        UINT tiles=0,count=1;
+        device->GetResourceTiling(tile.Get(),&tiles,&packed,&shape,&count,0,&sub);
+        if(tiles!=1 || count!=1 || packed.NumPackedMips || shape.WidthInTexels!=side ||
+           shape.HeightInTexels!=side || shape.DepthInTexels!=1 || sub.WidthInTiles!=1 ||
+           sub.HeightInTiles!=1 || sub.DepthInTiles!=1 || sub.StartTileIndexInOverallResource)
+            return DXGI_ERROR_UNSUPPORTED;
+        const UINT offset=0,one=1;
+        return dc->UpdateTileMappings(tile.Get(),1,&origin,&region,pool.Get(),1,nullptr,&offset,&one,0);
+    }
+    void Copy(ID3D11DeviceContext4* dc,const Endpoints& ep,ID3D11Texture2D* word,bool exporting) const noexcept {
+        constexpr D3D11_BOX pixel{0,0,0,1,1,1},first{0,0,0,4,1,1};
+        if(exporting) {
+            const D3D11_BOX selected{ep.exposureOffset,0,0,ep.exposureOffset+4,1,1};
+            dc->CopySubresourceRegion(linear.Get(),0,0,0,0,ep.exposure.Get(),0,&selected);
+            dc->CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            dc->CopySubresourceRegion(word,0,0,0,0,tile.Get(),0,&pixel);
+        } else {
+            dc->CopySubresourceRegion(tile.Get(),0,0,0,0,word,0,&pixel);
+            dc->CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+            dc->CopySubresourceRegion(ep.exposure.Get(),0,ep.exposureOffset,0,0,linear.Get(),0,&first);
+        }
+    }
+};
 // Shared DX11 colour allocations have an immutable COMMON layout.
 // Never bind one as a DX12 UAV. Use the same integer coordinates, LOD,
 // sampler, exposure and arithmetic order in the final raster pass.
@@ -148,7 +198,6 @@ struct Renderer::Impl {
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
-    ComPtr<ID3D11ComputeShader> send,receive;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> ready,done;
@@ -157,19 +206,27 @@ struct Renderer::Impl {
     ComPtr<ID3D12PipelineState> shaders[kKernels],finish;
     ComPtr<ID3D12DescriptorHeap> samplers;
     ComPtr<ID3D12Resource> local[kImages],word,constants;
-    Shared input,output,exposure;
-    ComPtr<ID3D11Texture2D> exposureExport;
+    ComPtr<ID3D11Texture2D> input,output,exposure;
+    ExposureCopy bridge;
     Slot slots[kSlots];
     unsigned char* upload=nullptr;
-    UINT64 serial=0,scratchBytes=0;
+    UINT64 serial=0,readyValue=0,scratchBytes=0;
     unsigned privateScratch=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
     ~Impl() noexcept {
-        if(serial && done->GetCompletedValue()<serial &&
-           SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();
-            done->SetEventOnCompletion(serial,nullptr);
+        if(readyValue && SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
+            // The DX12 completion fence precedes the DX11 copy back.
+            // In particular, releasing a tile pool can unmap a tile that
+            // is still queued for that copy. Retire the mapping on its
+            // own context at destruction only, not on individual draws.
+            if(bridge.tile && SUCCEEDED(dc->Signal(ready11.Get(),readyValue+1))) {
+                dc->Flush();
+                ready->SetEventOnCompletion(readyValue+1,nullptr);
+            } else if(serial && done->GetCompletedValue()<serial) {
+                dc->Flush();
+                done->SetEventOnCompletion(serial,nullptr);
+            }
         }
         if(upload)constants->Unmap(0,nullptr);
     }
@@ -194,44 +251,23 @@ struct Renderer::Impl {
                      cpu ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&r)),
                      "post GPU allocation");
     }
-    bool SharedTexture(Shared& other,ComPtr<ID3D12Resource>& r,UINT w,UINT h,DXGI_FORMAT fmt,bool writable) noexcept {
+    bool SharedTexture(ComPtr<ID3D11Texture2D>& other,ComPtr<ID3D12Resource>& r,UINT w,UINT h,DXGI_FORMAT fmt) noexcept {
         D3D12_RESOURCE_DESC d{};
         d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=w;d.Height=h;d.Format=fmt;
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        if(writable)d.Flags|=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         HANDLE handle=nullptr;
         if(!Allocate(d,r,true) ||
            !Check(device->CreateSharedHandle(r.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"post texture handle"))return false;
-        const HRESULT hr=graphics->OpenSharedResource1(handle,IID_PPV_ARGS(&other.texture));
+        const HRESULT hr=graphics->OpenSharedResource1(handle,IID_PPV_ARGS(&other));
         CloseHandle(handle);
         if(!Check(hr,"post texture import"))return false;
-        D3D11_TEXTURE2D_DESC got{};other.texture->GetDesc(&got);
-        return Check(got.Format==fmt && Endpoints::Texture(other.texture.Get(),w,h) ? S_OK : E_INVALIDARG,"post texture shape");
-    }
-    bool TransferShader(const char* text,ComPtr<ID3D11ComputeShader>& shader) noexcept {
-        ComPtr<ID3DBlob> code;
-        if(!Check(D3DCompile(text,std::strlen(text),"post exposure",nullptr,nullptr,"main","cs_5_0",
-                  D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,
-                  0,&code,nullptr),"post transfer compilation"))return false;
-        return Check(graphics->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader),
-                     "post transfer shader");
+        D3D11_TEXTURE2D_DESC got{};other->GetDesc(&got);
+        return Check(got.Format==fmt && Endpoints::Texture(other.Get(),w,h) ? S_OK : E_INVALIDARG,"post texture shape");
     }
     bool Resources() noexcept {
         if(!key.full)return true;
-        // On a translated device the DX11 export shader is itself a
-        // DX12 dispatch. Give it its own non-shared four-byte target.
-        ComPtr<ID3D11On12Device> translated;
-        if(SUCCEEDED(graphics.As(&translated))) {
-            D3D11_TEXTURE2D_DESC transfer{};
-            transfer.Width=transfer.Height=transfer.MipLevels=transfer.ArraySize=transfer.SampleDesc.Count=1;
-            transfer.Format=DXGI_FORMAT_R32_UINT;transfer.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
-            if(!Check(graphics->CreateTexture2D(&transfer,nullptr,&exposureExport),"post exposure export"))return false;
-        }
-        if(!SharedTexture(exposure,word,1,1,DXGI_FORMAT_R32_UINT,!exposureExport) ||
-           !Check(graphics->CreateShaderResourceView(exposure.texture.Get(),nullptr,&exposure.read),"post exposure SRV") ||
-           !Check(graphics->CreateUnorderedAccessView(exposureExport ? exposureExport.Get() : exposure.texture.Get(),
-                                                      nullptr,&exposure.write),"post exposure UAV") ||
-           !TransferShader(kExport,send) || !TransferShader(kImport,receive))return false;
+        if(!Check(bridge.Init(graphics.Get(),dc.Get()),"post exposure tile") ||
+           !SharedTexture(exposure,word,1,1,DXGI_FORMAT_R32_UINT))return false;
         D3D12_RESOURCE_DESC d{};
         d.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;d.Height=1;
@@ -239,8 +275,8 @@ struct Renderer::Impl {
         return Allocate(d,local[unsigned(Image::exposure)]);
     }
     bool PrivateImage(Image id,ComPtr<ID3D12Resource>& dst) noexcept {
-        if(id==Image::scene)return SharedTexture(input,dst,key.w,key.h,key.scene,false);
-        if(id==Image::result)return SharedTexture(output,dst,key.w,key.h,key.result,false);
+        if(id==Image::scene)return SharedTexture(input,dst,key.w,key.h,key.scene);
+        if(id==Image::result)return SharedTexture(output,dst,key.w,key.h,key.result);
         const auto extent=ScratchExtent(id,key.w,key.h,key.sw,key.sh);
         if(!extent.width || !extent.height)return Check(E_INVALIDARG,"post private extent");
         D3D12_RESOURCE_DESC d{};
@@ -508,16 +544,6 @@ struct Renderer::Impl {
         upload=static_cast<unsigned char*>(data);
         return true;
     }
-    void Transfer(ID3D11ComputeShader* shader,ID3D11ShaderResourceView* from,ID3D11UnorderedAccessView* to) noexcept {
-        dc->CSSetShader(shader,nullptr,0);
-        dc->CSSetShaderResources(0,1,&from);
-        dc->CSSetUnorderedAccessViews(0,1,&to,nullptr);
-        dc->Dispatch(1,1,1);
-        from=nullptr;to=nullptr;
-        dc->CSSetUnorderedAccessViews(0,1,&to,nullptr);
-        dc->CSSetShaderResources(0,1,&from);
-        dc->CSSetShader(nullptr,nullptr,0);
-    }
     bool Execute(const Endpoints& ep,const Frame& frame,const Plan& plan,Stats& status) noexcept {
         const UINT index=UINT(serial%kSlots);
         auto& slot=slots[index];
@@ -529,25 +555,38 @@ struct Renderer::Impl {
         for(unsigned i=0;i<plan.count;++i)
             std::memcpy(upload+kStride*(index*kMaxSteps+i),plan.steps[i].b2,kStride);
         Isolate restore(dc.Get(),isolated.Get());
-        if(!status.directInputs)dc->CopyResource(input.texture.Get(),ep.scene.Get());
+        if(!status.directInputs)dc->CopyResource(input.Get(),ep.scene.Get());
         if(key.full) {
-            Transfer(send.Get(),frame.exposureIn,exposure.write.Get());
-            if(exposureExport)dc->CopyResource(exposure.texture.Get(),exposureExport.Get());
+            bridge.Copy(dc.Get(),ep,exposure.Get(),true);
+            status.exposureExports=1;
         }
         const auto next=serial+1;
-        if(!Check(dc->Signal(ready11.Get(),next),"post producer signal"))return false;
+        readyValue=next;
+        if(!Check(dc->Signal(ready11.Get(),readyValue),"post producer signal"))return false;
         dc->Flush();
-        if(!Check(queue->Wait(ready.Get(),next),"post producer wait"))return false;
+        if(!Check(queue->Wait(ready.Get(),readyValue),"post producer wait"))return false;
         ID3D12CommandList* lists[]={slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
-        if(!Check(queue->Signal(done.Get(),next),"post consumer signal"))return false;
+        if(!Check(queue->Signal(done.Get(),next),"post consumer signal")) {
+            // If the queue is still alive, drain its writes before the
+            // caller can replay on the original textures. No exposure
+            // value has been copied back to the host at this point.
+            ++readyValue;
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),readyValue)))
+                ready->SetEventOnCompletion(readyValue,nullptr);
+            return false;
+        }
         slot.complete=serial=next;
-        if(!Check(dc->Wait(done11.Get(),next),"post consumer wait"))return false;
+        if(!Check(dc->Wait(done11.Get(),next),"post consumer wait")) {
+            if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
+            return false;
+        }
         // A direct output is already in the host texture. The next producer
         // signal follows both reads, even if the two eyes share a queue.
-        if(!status.directOutputs)dc->CopyResource(ep.result.Get(),output.texture.Get());
+        if(!status.directOutputs)dc->CopyResource(ep.result.Get(),output.Get());
         if(key.full) {
-            Transfer(receive.Get(),exposure.read.Get(),frame.exposureOut);
+            bridge.Copy(dc.Get(),ep,exposure.Get(),false);
+            status.exposureImports=1;
             std::memcpy(status.finalConstants,plan.steps[plan.count-1].b2,sizeof(status.finalConstants));
         }
         status.draws=1;status.dispatches=plan.count-status.draws;
@@ -565,6 +604,12 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !ep.Read(context,frame)) {
         stats.failure="post endpoints";return false;
     }
+    // Swapping to the isolated copy state must not turn a conditional
+    // dispatch into an unconditional update of exposure or live colour.
+    ComPtr<ID3D11Predicate> predicate;
+    BOOL predicateValue=FALSE;
+    context->GetPredication(&predicate,&predicateValue);
+    if(predicate){stats.failure="post predicated";return false;}
     stats.width=ep.key.w;stats.height=ep.key.h;
     Plan plan{};
     if(!plan.Build(ep.key.w,ep.key.h,ep.key.sw,ep.key.sh,frame.settings)) {

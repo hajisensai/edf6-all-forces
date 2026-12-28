@@ -86,6 +86,7 @@ struct Stats {
     const char* failure=nullptr;
     long error=0;
     unsigned dispatches=0,draws=0;
+    unsigned exposureExports=0,exposureImports=0; // each is two subregion copies and one CopyTiles
     unsigned directInputs=0,directOutputs=0,directScratch=0;
     unsigned privateScratch=0;
     std::uint64_t scratchBytes=0; // payload, excluding driver padding
