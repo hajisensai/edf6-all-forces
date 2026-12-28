@@ -803,6 +803,8 @@ src/streamworld_objects.cpp	Run	player	mission	地图物体探针（开发命令
 src/streamworld_objects_logic.h	Request	rowYaw	vector	朝向角
 src/streamworld_objects_logic.h	Part	v3,v4	local	部件在模型里的向量
 src/streamworld_objects_logic.h	FragmentIn	pos	scratch	拼片段时的入参，写进片段后即弃
+src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
+src/streamworld_island_route.h	Hit	at	scratch	同一射线、同一原点的分组复验结果，当帧与未分组命中逐分量对照
 src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置
 src/streamworld_anchor.h	Fixed	local	elsewhere	streamworld_shift.cpp 在移动世界之前通过 anchor::Project 重算并与 Havok 一起提交，仅供后续核对
 src/streamworld_anchor.h	Draw	first	world	原生 FMEX 绘制件的任务坐标，每次搬移直接换算并重建当前剔除盒

@@ -24,6 +24,8 @@
 #include "streamworld_shift_recovery.h"
 #include "streamworld_anchor.h"
 #include "streamworld_origin_limits.h"
+#include "streamworld_island_probe.h"
+#include "streamworld_island_plan.h"
 #include "streamworld_point.h"
 #include "streamworld_round_walk.h"
 #include "mission_point.h"
@@ -56,6 +58,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 namespace crew {
@@ -1041,7 +1044,8 @@ constexpr std::size_t kPropertySlot=29,kBodyProperty=0xDAB360,kWrapperId=0xF0,kW
 constexpr unsigned char kPropertyHead[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xDA,0x66,0x44,0x89,0x44,0x24,0x40};
 using Property=const unsigned char*(__fastcall*)(const unsigned char*,std::uint32_t,std::uint16_t,std::size_t);
 static MotionLink ObserveLink(const unsigned char* world,const unsigned char* body,std::uint32_t id,
-                              const std::vector<std::uintptr_t>& roots,bool attached=true,const void** matched=nullptr) noexcept {
+                              const std::vector<std::uintptr_t>& roots,bool attached=true,const void** matched=nullptr,
+                              std::uintptr_t* ownerTag=nullptr) noexcept {
     __try {
         const auto read=reinterpret_cast<Property>(image+kBodyProperty);
         const auto* slot=read(world+kWorldIface,id,0x8001,8);
@@ -1060,6 +1064,8 @@ static MotionLink ObserveLink(const unsigned char* world,const unsigned char* bo
         const auto state=swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
                                            At<std::uint32_t>(body,kBodyId),object,listed);
         if(matched && state==MotionLink::Listed)*matched=object;
+        if(ownerTag && (state==MotionLink::Listed || state==MotionLink::Unlisted))
+            *ownerTag=reinterpret_cast<std::uintptr_t>(object);
         return state;
     } __except(EXCEPTION_EXECUTE_HANDLER){return MotionLink::Unknown;}
 }
@@ -1086,15 +1092,18 @@ static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
 
 #include "streamworld_shift_dormant.inc"
 #include "streamworld_shift_standby.inc"
+#include "streamworld_shift_island.inc"
 
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
 // it debris, nor should a sleeping fragment automatically pin a sector.
-static void ObserveMotions(unsigned char* const* holders,const float* by,std::uint32_t epoch) noexcept {
+static void ObserveMotions(unsigned char* const* holders,const float* by,const streamworld::OriginEpoch& dest) noexcept {
+    const auto epoch=dest.epoch;
     LARGE_INTEGER start;QueryPerformanceCounter(&start);
     try {
         std::vector<std::uintptr_t> roots;
         const bool property=MotionRoots(roots);
+        islandaudit::Observe(holders,by,dest,roots,property);
         for(int w=0;w<2;++w) {
             const auto* world=holders[w];
             if(!world)continue;
@@ -1148,7 +1157,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     FlushObjectUpdates();
-    if(done && done->observeMotions && destination)ObserveMotions(holders,by,destination->epoch);
+    if(done && done->observeMotions && destination)ObserveMotions(holders,by,*destination);
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<ShiftSample> samples[2];

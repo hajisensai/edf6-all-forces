@@ -86,7 +86,7 @@ void Initialize() {
         reinterpret_cast<Read>(image+0x1062A0)(nullptr,static_cast<Byte>(i%kPerCell),page+0x1AE0);
         U& mask=At<U>(page,0x1AE4);
         CHECK(mask<128);
-        mask<<=(i/kPerCell)*kPerCell;
+        CHECK(crew::streamworld::islands::Mask(i,mask,mask));
     }
     alignas(64) Byte cinfo[0x200]{};
     reinterpret_cast<void(__fastcall*)(void*)>(image+0xDD2A80)(cinfo);
@@ -182,7 +182,7 @@ Hits Query(int region,float x,float radius,U info=AreaLayer()) {
 // The original query consumes the four-lane node layout. The bounds
 // come from the same body's E53330; the node contains slot indices,
 // while the collector resolves every full id from our one shared pool.
-void Publish() {
+void Publish(const Byte* assigned=nullptr) {
     using Classify=void(__fastcall*)(void*,U*,int,void*,Byte*);
     const auto classify=reinterpret_cast<Classify>(image+0x106370);
     for(unsigned i=0;i<kRows;++i) {
@@ -195,7 +195,8 @@ void Publish() {
         Byte base=0;
         classify(nullptr,&id,1,bodies,&base);
         if(base>=kPerCell){CHECK(false);return;}
-        const unsigned layer=cell[i]*kPerCell+base;
+        const unsigned layer=assigned ? assigned[i] : cell[i]*kPerCell+base;
+        if(layer>=kRows || (assigned && layer%kPerCell!=base)){CHECK(false);return;}
         auto* page=layers[layer];
         auto* root=page+0x110; // node 1, after the 128-byte sentinel
         const unsigned lane=members[layer]++;
@@ -408,6 +409,99 @@ void StrikeChecks() {
     CHECK(reverse.id==Identifier(kLast) && std::abs(reverse.x-kBase-32.-.22)<.001);
     CHECK(!WorldRay(kDistance-64.,-16.,.24f).id);
 }
+namespace plan=crew::streamworld::islands;
+plan::Directory published;
+void AssignRows(unsigned groups) {
+    std::vector<plan::Body> input;
+    Byte stock[kLast+1]{},planned[kLast+1]{};
+    using Classify=void(__fastcall*)(void*,U*,int,void*,Byte*);
+    reinterpret_cast<Classify>(image+0x106370)(nullptr,active+1,kLast,bodies,stock+1);
+    for(unsigned i=1;i<=kLast;++i) {
+        const auto* const body=bodies[i];
+        plan::Body value{active[i],i,At<U>(bodies[i],0x80),stock[i],{}};
+        const auto* raw=reinterpret_cast<const float*>(body+0x60);
+        const double anchor=origins[cell[i]];
+        value.bounds.Add(anchor+raw[4],raw[3]);
+        value.bounds.Add(anchor+raw[0],raw[2]);
+        value.bounds.Add(Absolute(i),0.);
+        input.push_back(value);
+    }
+    plan::Directory made;
+    const plan::Frame frame{17,published.frame.step+1,0};
+    CHECK(plan::Build(frame,input,published,made)==plan::Status::Ready);
+    CHECK(made.count==groups && made.entries.size()==kLast);
+    CHECK(made.Rows(frame,active+1,stock+1,kLast,planned+1));
+    for(unsigned i=1;i<=kLast;++i) {
+        const auto* found=made.Find(frame,active[i]);
+        CHECK(found && found->island==cell[i] && planned[i]==stock[i]+kPerCell*cell[i]);
+        CHECK(!made.Find(frame,active[i]^0x01000000u));
+        CHECK(!made.Find({18,frame.step,0},active[i]));
+        CHECK(!made.Find({17,frame.step,1},active[i]));
+        CHECK(!made.Find({17,frame.step+1,0},active[i]));
+    }
+    if(failed)return;
+    if(published.count)CHECK(made.retained==kLast-1 && made.moved==1);
+    for(const auto& area:made.areas)if(area.size) {
+        CHECK(area.bounds.Reach(area.x,area.z)<=plan::kReach);
+        CHECK(!std::fmod(area.x,1024.) && !std::fmod(area.z,1024.));
+    }
+    // The planner's rows feed the same native scheduler, overlap and
+    // filtered queries as the hand-computed control trajectory.
+    Publish(planned);
+    CHECK(Collide().foreign==0);
+    planned[1]=255;
+    stock[kLast]=static_cast<Byte>((stock[kLast]+1)%kPerCell);
+    CHECK(!made.Rows(frame,active+1,stock+1,kLast,planned+1) && planned[1]==255);
+    published=std::move(made);
+}
+void DirectoryLimits() {
+    using State=plan::Status;
+    const auto make=[](unsigned index,double x,double z) {
+        plan::Body b{0xA0000000u+index,0,0,index%kPerCell,{}};
+        b.bounds.Add(x-1.,z-1.);b.bounds.Add(x+1.,z+1.);
+        return b;
+    };
+    plan::Directory empty,made;
+    std::vector<plan::Body> pressure;
+    const plan::Frame frame{19,1,0};
+    const auto build=[&](){return plan::Build(frame,pressure,empty,made);};
+    CHECK(build()==State::Invalid);
+    for(unsigned i=0;i<8192;++i)
+        pressure.push_back(make(i+1,1024000.*double(i%2)-512000.+double(i/4),1024000.*double((i/2)%2)-512000.));
+    CHECK(build()==State::Ready && made.count==4 && made.entries.size()==8192);
+    for(const auto& area:made.areas)CHECK(area.size==2048);
+    plan::Directory priorSet=std::move(made);
+    std::reverse(pressure.begin(),pressure.end());
+    pressure[0].id^=1u<<24;
+    CHECK(plan::Build({19,2,0},pressure,priorSet,made)==State::Ready && made.retained==8191 && made.moved==0);
+    CHECK(plan::Build({19,1,0},pressure,priorSet,made)==State::Invalid && !made.count);
+    pressure.push_back(make(8193,2048000.,2048000.));
+    CHECK(build()==State::NoRoom && !made.count && made.entries.empty());
+    pressure={make(1,0.,0.),make(2,1024000.,0.)};
+    pressure[1].id=pressure[0].id^(1u<<24);
+    CHECK(build()==State::Duplicate);
+    pressure[1]=make(2,1024000.,0.);
+    pressure[1].owner=pressure[0].owner=31;
+    CHECK(build()==State::JoinedTooWide);
+    pressure[1].owner=pressure[0].owner=0;
+    pressure[1].motion=pressure[0].motion=19;
+    CHECK(build()==State::JoinedTooWide);
+    // One bridge through the apparently empty space forbids a split.
+    pressure[1].motion=pressure[0].motion=0;
+    pressure.push_back(make(3,0.,0.));
+    pressure.back().bounds.Add(1024000.,0.);
+    CHECK(build()==State::JoinedTooWide);
+    pressure.back().bounds.hi[0]=NAN;
+    CHECK(build()==State::Invalid);
+    pressure={make(1,0.,0.),make(2,1024000.,0.),make(3,512000.,0.)};
+    pressure[2].bounds.Add(4097.,0.);
+    pressure[2].bounds.Add(1024000.-4097.,0.);
+    CHECK(build()==State::JoinedTooWide);
+    U mask=0;
+    CHECK(plan::Mask(27,127,mask) && mask==(127u<<21));
+    CHECK(!plan::Mask(28,1,mask) && !plan::Mask(0,128,mask));
+    std::printf("single-world directory: 8192 bodies, 4 islands; refused fifth island, generation and seam controls\n");
+}
 void Track() {
     // The actors at both ends have deliberately identical local poses.
     // Assigning the right cell must matter for queries and pair tests.
@@ -417,7 +511,8 @@ void Track() {
         for(unsigned j=0;j<3;++j)At<float>(moves[i],0x60+4*j)=0.f;
         Update(i);
     }
-    Publish();
+    AssignRows(2);
+    if(failed)return;
     StrikeChecks();
     auto first=Query(0,5.f,1.f),second=Query(1,5.f,1.f);
     CHECK(Query(-1,5.f,1.f).size==4); // deliberately unfiltered control
@@ -474,6 +569,8 @@ void Track() {
             CHECK(Owner(kLast) && Absolute(kLast)==start+16.*sign);
             CHECK(std::abs(At<float>(bodies[kLast],0x30))<=kHandoff+32.);
             if(std::abs(Absolute(kLast)-kDistance*.5)<8.) {
+                AssignRows(3);
+                if(failed)return;
                 // A nearer moving body in a third island must block
                 // both shots. The destination is visited before the
                 // transit island on purpose, so order matters here.
@@ -490,6 +587,8 @@ void Track() {
             if(failed)return;
         }
         CHECK(Absolute(kLast)==end && arrivals[target]==2 && arrivals[1-target]==0);
+        AssignRows(2);
+        if(failed)return;
         CHECK(Query(int(target),5.f,1.f).Has(kLast));
         CHECK(!Query(int(1-target),5.f,1.f).Has(kLast));
         CHECK(!Transfer(id,2,end-kBase));

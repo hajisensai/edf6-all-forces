@@ -59,6 +59,9 @@ bool Compatible() noexcept {
         if(At<const void*>(image,kCollector+i*8)!=image+kSlots[i])return false;
     struct Code {unsigned first,end;std::uint64_t digest;};
     constexpr Code code[]={
+        {0x1062A0,0x106368,0xC90EA20D22599245ull},
+        {0x106370,0x1063EA,0x7657B11F234CA3EBull},
+        {0xDAB360,0xDAB3F9,0xD1E1A4A52F786C96ull},
         {0x11A7480,0x11A77B6,0x8857472A41F96BE5ull},
         {0x11A77C0,0x11A7ABD,0xC8D6C17BCB69F4B4ull},
         {0x1607D70,0x1607DE0,0x145E33C301E59F43ull},
@@ -472,7 +475,15 @@ void Complete(unsigned step) noexcept {
     }
     ReleaseSRWLockShared(&lock);
 }
-constexpr Observer callbacks{&Capture,&Witness,&Complete};
+// Only requested from MoveEverything with the stream lock already held.
+sw::islands::Directory priorDirectories[2];
+std::uint64_t session=0;
+sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
+    if(thread!=GetCurrentThreadId() || fault || !Eligible())return nullptr;
+    serial=session;
+    return priorDirectories;
+}
+constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories};
 } // namespace
 
 void Stop() noexcept {
@@ -481,6 +492,7 @@ void Stop() noexcept {
     launched.clear();
     std::vector<Flight>{}.swap(batch);
     scratch={};
+    for(auto& dir:priorDirectories)dir={};
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
         "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
@@ -502,8 +514,8 @@ void Update() noexcept {
     if(fault){Stop();return;}
     if(thread || !probe.rearSeeded)return;
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
-    total={};thread=GetCurrentThreadId();
+    total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1",originEpoch,thread);
 }
 } // namespace islandprobe

@@ -43,8 +43,82 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
+def _directories(text,issues,required):
+    """Read the two holders at real physical translations, including the empty accessory table."""
+    keys=('epoch world slots added inactive fixed boxes empty linked unlisted independent anonymous '
+          'bad layers masks checked overlap groups handoffs status complete').split()
+    fields='epoch world slots moving boxes listed'.split()
+    shifts=set()
+    motion={}
+    tables={}
+    active=False
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if 'SWISLAND_DIR ' in line and not active:
+            issues.append('directory outside the offline observation window')
+        if not active:
+            continue
+        if 'SWORIGIN epoch=' in line:
+            # A width change can issue a new epoch without a shift.
+            hit=re.search(r'SWORIGIN epoch=(\d+) from=(\(-?\d+,-?\d+\)) to=(\(-?\d+,-?\d+\))',line)
+            if not hit or int(hit[1]) in shifts:
+                issues.append('missing or repeated physical translation')
+            elif hit[2]!=hit[3]:
+                shifts.add(int(hit[1]))
+        elif 'SWMOTION ' in line:
+            values=re.findall(r'\b(\w+)=(\d+)(?=\s|$)',line)
+            data={k:int(v) for k,v in values}
+            if len(data)!=len(values) or any(k not in data for k in fields):
+                issues.append('invalid native body census')
+                continue
+            key=(data['epoch'],data['world'])
+            if key in motion or key not in tables or data['epoch'] in shifts:
+                issues.append('missing, duplicate or stale world observation')
+            motion[key]=data
+        elif 'SWISLAND_DIR ' in line:
+            try:
+                d=_record(line)
+            except ValueError:
+                issues.append('malformed island directory')
+                continue
+            if not all(isinstance(d.get(k),int) and d[k]>=0 for k in keys):
+                issues.append('incomplete island directory')
+                continue
+            key=(d['epoch'],d['world'])
+            reach=d.get('reach')
+            n=d['added']
+            if (key in tables or d['epoch'] in shifts or d['complete']!=1 or d['bad'] or d['overlap'] or d['status']
+                    or d['slots']<n+d['inactive'] or n!=d['checked']
+                    or n!=d['linked']+d['unlisted']+d['independent']+d['anonymous']
+                    or max(d['fixed'],d['boxes'],d['empty'],d['handoffs'])>n
+                    or d['layers']!=d['masks'] or d['layers']!=(7 if d['slots'] else 0)
+                    or not (int(n>0)<=d['groups']<=min(n,4)) or (d['world']==0 and not n)
+                    or not isinstance(reach,(int,float)) or not 0<=reach<=261220.-2048.
+                    or (not n and reach!=0)):
+                issues.append(f'unproven layer mapping or contact isolation at {key}')
+            tables[key]=d
+    expected={(epoch,w) for epoch in shifts for w in (0,1)}
+    if not shifts or set(motion)!=expected or set(tables)!=expected:
+        issues.append('physical shifts and both world tables do not agree')
+    for key in set(tables)&set(motion):
+        d=tables[key]
+        m=motion[key]
+        if (m['slots']!=d['slots'] or m['moving']!=d['added']-d['fixed']
+                or m['listed']>d['linked'] or m['boxes']>d['boxes']):
+            issues.append(f'directory does not cover the stock roster at {key}')
+    peak=max((d['groups'] for (_,w),d in tables.items() if not w),default=0)
+    if required and peak<2:
+        issues.append('no separated primary-world groups at any translation')
+    return dict(translations=len(shifts),observations=len(tables),max_groups=peak,
+                inspected=sum(d['checked'] for d in tables.values()),
+                handoffs=sum(d['handoffs'] for d in tables.values()))
+
+
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
-            require_arrival=False) -> dict:
+            require_arrival=False,require_directory=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -197,7 +271,12 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('no observed hit across an origin')
     if require_actor and not actors:
         issues.append('no observed hit on a retained actor')
-    return dict(problems=issues,verified=not issues,accepted=hits,actor_hits=actors,
+    directory=None
+    if begin and begin.get('directory')==1:
+        directory=_directories(text,issues,require_directory)
+    elif require_directory or 'SWISLAND_DIR ' in text:
+        issues.append('missing directory registration')
+    return dict(problems=issues,verified=not issues,directory=directory,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
                 missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
@@ -211,10 +290,12 @@ if __name__=='__main__':
     parser.add_argument('--require-contact',action='store_true')
     parser.add_argument('--require-partition',action='store_true')
     parser.add_argument('--require-arrival',action='store_true')
+    parser.add_argument('--require-directory',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
-                   require_partition=args.require_partition,require_arrival=args.require_arrival)
+                   require_partition=args.require_partition,require_arrival=args.require_arrival,
+                   require_directory=args.require_directory)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

@@ -32,6 +32,7 @@
 #include "streamworld_impact.h"
 #include "streamworld_island_probe.h"
 #include "streamworld_island_route.h"
+#include "streamworld_island_plan.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_spare.h"
 #include "streamworld_round_walk.h"

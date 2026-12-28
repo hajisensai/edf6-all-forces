@@ -6,6 +6,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "streamworld_shift_reserve.h"
+#include "streamworld_island_plan.h"
 #include "object_update_pose_gate.h"
 #include "edf41_hitlayer.h"
 #include <array>
@@ -544,7 +545,7 @@ void Timeline() {
 } // namespace
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    Eligibility();OfflineOnly();UniqueMotions();Placement();
+    Eligibility();OfflineOnly();UniqueMotions();Placement();islands::DirectoryLimits();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)
         return failed ? 1 : 77;
     const auto module=LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);

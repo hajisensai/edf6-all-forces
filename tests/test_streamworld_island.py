@@ -88,6 +88,31 @@ class Islands(unittest.TestCase):
             with self.subTest(name=old):
                 self.assertFalse(analyze(p.replace(old,new),require_partition=True)['verified'])
 
+    def test_directory(self):
+        physical='SWORIGIN epoch=34 from=(0,0) to=(1024,0)'
+        primary=('SWISLAND_DIR epoch=34 world=0 slots=8192 added=5 inactive=3 fixed=2 boxes=1 empty=0 '
+                 'linked=3 unlisted=0 independent=1 anonymous=1 bad=0 layers=7 masks=7 checked=5 '
+                 'overlap=0 groups=2 handoffs=1 reach=2048.0000 status=0 complete=1')
+        accessory=('SWISLAND_DIR epoch=34 world=1 slots=0 added=0 inactive=0 fixed=0 boxes=0 empty=0 '
+                   'linked=0 unlisted=0 independent=0 anonymous=0 bad=0 layers=0 masks=0 checked=0 '
+                   'overlap=0 groups=0 handoffs=0 reach=0.0000 status=0 complete=1')
+        census='SWMOTION epoch=34 world=0 slots=8192 roots=4 moving=3 boxes=1 listed=2'
+        other='SWMOTION epoch=34 world=1 slots=0 roots=4 moving=0 boxes=0 listed=0'
+        report='\n'.join((primary,accessory,census,other,physical,'SWORIGIN epoch=35 from=(1024,0) to=(1024,0)'))
+        p=CASE.replace('thread=22','thread=22 directory=1').replace('SWORIGIN epoch=34',report)
+        result=analyze(p,require_directory=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['directory'],dict(translations=1,observations=2,max_groups=2,inspected=5,handoffs=1))
+        self.assertFalse(analyze(CASE,require_directory=True)['verified'])
+        for old,new in ((primary,''),(accessory,''),(census,''),(other,''),(primary,primary+'\n'+primary),
+                        ('directory=1','directory=0'),('checked=5','checked=4'),('masks=7','masks=6'),
+                        ('bad=0','bad=1'),('slots=8192','slots=7'),('anonymous=1','anonymous=0'),
+                        ('moving=3','moving=2'),('listed=2','listed=4'),('status=0','status=1'),
+                        ('2048.0000','259172.0010'),('groups=2','groups=5'),('groups=2','groups=1'),
+                        ('overlap=0','overlap=1'),('complete=1','complete=0'),('from=(0,0)','from=(1024,0)')):
+            with self.subTest(old=old):
+                self.assertFalse(analyze(p.replace(old,new),require_directory=True)['verified'])
+
     def test_coverage(self):
         same=CASE.replace('fired=33','fired=34').replace('other_epoch=1','other_epoch=0')
         self.assertTrue(analyze(same)['verified'])
