@@ -93,7 +93,6 @@
 #include "pad_hold.h"
 #include "aura.h"
 #include "module.h"
-#include "render_coverage.h"
 #include "hud.h"
 #include "origin_shift.h"
 #include "i18n.h"
@@ -638,9 +637,6 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     // stays loaded whatever fails after (true below): the loader unloading the DLL would leave patched slots pointing at
     // unloaded code.
     modules::InstallAll({heli,ground,iniPath});
-    // Last installer only: do not compete with a validated native owner.
-    // Software call coverage is independent of the GPU timer probe.
-    coverage::Install(Cfg().enabled && Cfg().debug);
     Log("LOAD complete (build %s)",EDF6_BUILD_ID);
     if(const unsigned n=edf::ProtectRestoreFailures())Log("PATCH %u code writes left their pages writable (the protection restore failed)",n);
     const edf::ClaimStats claims=edf::GetClaimStats();

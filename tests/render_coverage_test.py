@@ -156,8 +156,12 @@ class Coverage(unittest.TestCase):
         core = srcscan.read('src/render_coverage.cpp')
         game = srcscan.read('src/gpufx/gpufx.cpp')
         gpu = srcscan.read('src/gpufx/gpufx_gpu.cpp')
-        self.assertIn('coverage::Install(Cfg().enabled&&Cfg().debug);', compact(plugin))
-        self.assertLess(plugin.index('modules::InstallAll('), plugin.index('coverage::Install('))
+        self.assertNotIn('coverage::Install(', compact(plugin))
+        table = compact(srcscan.read('src/module_table.h'))
+        installs = table.split('InstallEntrykInstalls[]={', 1)[1].split('};', 1)[0]
+        self.assertEqual(installs.count('coverage::Install('), 1)
+        self.assertTrue(installs.endswith('{IP::kLast,Id::kRenderCoverage,[](constLoadContext&)noexcept{'
+                                          'coverage::Install(Cfg().enabled&&Cfg().debug);}},'))
         tick = compact(srcscan.body(game, 'void Tick() noexcept'))
         self.assertIn('constboolcpuTrace=sessionConfig.debug&&coverage::Requested();', tick)
         self.assertRegex(tick, r'constbooloffline=sessionConfig.enabled&&\([^;]+\|\|cpuTrace\|\|[^;]*'
