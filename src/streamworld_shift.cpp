@@ -596,14 +596,18 @@ bool __fastcall ScriptPoint(const void* list,float* matrix,const void* name) {
     const auto stock=reinterpret_cast<bool(__fastcall*)(const void*,float*,const void*)>(pointStock[Entry]);
     if(!stock(list,matrix,name))return false;
     const auto origin=pointOrigin.load(std::memory_order_acquire);
-    const auto actor=Entry==1 && pointsReady.load(std::memory_order_acquire) ?
-        point::Caller(image,_ReturnAddress()) : point::Actor::none;
+    auto actor=point::Actor::none;
+    if constexpr(Entry==1) {
+        if(pointsReady.load(std::memory_order_acquire))actor=point::Caller(image,_ReturnAddress());
+    }
     if(origin || actor!=point::Actor::none) {
         auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
         if(mgr && matrix && mgr+missionpoint::kPoints==list) {
             const float x=matrix[12],z=matrix[14];
             point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
-            if(actor!=point::Actor::none)StreamWorldSeatCreation(matrix,static_cast<unsigned>(actor),origin);
+            if constexpr(Entry==1) {
+                if(actor!=point::Actor::none)StreamWorldSeatCreation(matrix,static_cast<unsigned>(actor),origin);
+            }
             if(origin && tracedOrigin.load(std::memory_order_relaxed)!=origin &&
                tracedOrigin.exchange(origin,std::memory_order_relaxed)!=origin)
                 Log("SWPOINT entry=%u world_x=%.3f world_z=%.3f local_x=%.3f local_z=%.3f",Entry,x,z,matrix[12],matrix[14]);
