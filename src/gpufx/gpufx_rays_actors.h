@@ -43,6 +43,16 @@ struct SceneLifetime {
         return done!=UINT64_MAX && signal<=lastRetired && signal<=done;
     }
 };
+// The mandatory actors and base pages are placed first. Optional poses
+// borrow only free TLAS entries. A failed grow keeps the original layout.
+template<class Grow>
+ActorLayout AddStaticPoses(ActorLayout core,unsigned wanted,unsigned limit,unsigned others,
+                           std::size_t worldBytes,unsigned& reserved,Grow grow) noexcept {
+    if(!wanted || core.count>=limit)return core;
+    const auto request=core.count+(std::min)(wanted,limit-core.count);
+    const auto expanded=PlaceActors(request,limit,others,worldBytes,reserved,grow);
+    return expanded.count>core.count ? expanded : core;
+}
 struct ActorReceipt {
     std::weak_ptr<const ActorBatch> owner;
     std::uint64_t signal=0;
@@ -50,7 +60,7 @@ struct ActorReceipt {
     void Submit(const ActorSnapshot& batch,unsigned accepted,unsigned queued,std::uint64_t value,
                 ActorCoverage& stats) noexcept {
         const auto requested=batch ? (std::max)(accepted,batch->requested) : accepted;
-        const auto priority=batch && batch->priority ? batch->priority : (std::min)(accepted,kBaseInstances);
+        const auto priority=batch && batch->requested ? batch->priority : (std::min)(accepted,kBaseInstances);
         owner=batch;signal=value;delivered=queued;extra=queued>priority ? queued-priority : 0;
         stats.requested+=requested;stats.submitted+=queued;stats.extra+=extra;
         stats.lost+=requested-queued;

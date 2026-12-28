@@ -704,7 +704,7 @@ void VerifiedRoute() {
                 if(condition==Collision::pane)return true;
                 return condition==Collision::corner && p.x>.6f && p.y>2.6f;
             };
-            const auto result=g::InspectPassage(opening,{},hit);
+            const auto result=g::InspectPassage(opening,job.shift-g::Point(view->scene->origin),hit);
             ref.check->last=result;ref.check->clear=result==g::Passage::clear;
             if(result==g::Passage::clear)++passed;
             else Check((condition==Collision::missingJamb && result==g::Passage::jambMissing) ||
@@ -750,6 +750,23 @@ void VerifiedRoute() {
                   before.stats.throughMassRate==f.out.stats.throughMassRate,
                   "rebased endpoint, interior and both half-stream samples remain bit identical");
         }
+    }
+    // The former add-then-subtract conversion moved real submillimetre
+    // aperture edges in ruined city maps, even without losing the pair.
+    auto movedBuilding=std::make_shared<g::Observation>(*state(false)->front());
+    movedBuilding->world.offset={.00123457f,-.0123456f,.012345f};
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{movedBuilding});
+    view=publish();Check(confirm(Collision::clear)==2,"fractional aperture probe points in the native frame");
+    const auto fractional=f.out;
+    for(const auto shift:{Vec3{32768,-128,-16384},Vec3{-65536,256,8192},Vec3{}}) {
+        job.shift=shift;view=publish();
+        Check(confirm(Collision::clear)==2 && f.out.stats.clearPairs==1 &&
+              f.out.stats.throughMassRate==fractional.stats.throughMassRate,
+              "submillimetre placement retains constant through-passage mass after rebasing");
+        Check(f.out.vents.size()==fractional.vents.size(),"rebased aperture count unchanged");
+        for(std::size_t i=0;i<f.out.vents.size();++i)
+            Check(!std::memcmp(&fractional.vents[i].jet,&f.out.vents[i].jet,sizeof(Jet)),
+                  "all aperture positions and signed velocities stay bitwise stable");
     }
     job.records=state(true);view=publish();
     scene.buildings=view->scene;scene.seconds+=scene.dt;++scene.serial;

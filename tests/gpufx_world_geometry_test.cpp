@@ -3,6 +3,7 @@
 #include "gpufx/gpufx_world_geometry.h"
 #include "gpufx/gpufx_world_actors.h"
 #include "gpufx/gpufx_rays_actors.h"
+#include "gpufx/gpufx_rays_residency.h"
 #include "gpufx/gpufx_stream_ground.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include "gpufx_detail_fixture.h"
@@ -955,6 +956,8 @@ void ReuseIndexedRanges() {
     CHECK(layer.pages.size()==rt::kPageCount && layer.unique==16128);
     CHECK(layer.reusedPoses==16 && layer.reusedFaces==8448);
     CHECK(layer.triangles==121344 && layer.instances==240);
+    CHECK(layer.extra && layer.extra->triangles==384 && layer.extra->pages.size()==1);
+    CHECK(layer.extra && layer.triangles+layer.extra->triangles==plan.wanted);
     CHECK(layer.triangles<=plan.wanted && !std::memcmp(base.data(),result->data(),base.size()*sizeof(rt::Triangle)));
     auto previous=std::make_shared<rt::StaticLayer>();
     for(const auto& page:layer.pages) {
@@ -981,6 +984,96 @@ void ReuseIndexedRanges() {
     CHECK(full.reusedPoses==0 && full.instances==rt::kPageInstances);
     std::printf("DXR shared ranges: %u -> %u placements, %u -> %u faces, %u unique, %zu pages\n",
         previous->instances,layer.instances,previous->triangles,layer.triangles,layer.unique,layer.pages.size());
+}
+void ElasticResidency() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    constexpr std::uint64_t mib=1ull<<20,stride=49152;
+    CHECK(rt::PageAllowance(0,8*mib,0,stride).slots==0);
+    CHECK(rt::PageAllowance(16,8192*mib,8192*mib,stride).pressure);
+    CHECK(rt::PageAllowance(16,8192*mib,7999*mib,stride).pressure);
+    const auto small=rt::PageAllowance(3,8192*mib,1024*mib,stride);
+    CHECK(small.slots==3 && small.bytes==rt::LayerBytes(3,stride));
+    const auto tight=rt::PageAllowance(400,4096*mib,3960*mib,stride);
+    CHECK(tight.slots && tight.slots<400 && tight.bytes<=mib && rt::LayerBytes(tight.slots+1,stride)>mib);
+    const auto large=rt::PageAllowance(10000,32768*mib,1024*mib,262144);
+    CHECK(large.slots<=rt::kExtraPageLimit && large.bytes<=rt::kMaxExtraLocal);
+    auto account=std::make_shared<rt::ResidencyAccount>();
+    const auto starting=rt::ResidencyAccount::total.load();
+    {
+        auto submitted=std::make_shared<rt::ResidencyLease>();
+        auto inFlight=submitted;
+        CHECK(submitted->Acquire(account,40*mib));
+        submitted.reset();
+        rt::ResidencyLease replacement;
+        CHECK(!replacement.Acquire(account,12*mib));
+        CHECK(account->bytes.load()==40*mib);
+        inFlight.reset();
+        CHECK(replacement.Acquire(account,12*mib));
+        CHECK(account->bytes.load()==12*mib && !replacement.Acquire(account,4*mib));
+    }
+    CHECK(!account->bytes.load() && rt::ResidencyAccount::total.load()==starting);
+    const auto fail=[](unsigned){return false;};
+    unsigned reserved=0;
+    constexpr auto fullWorld=std::size_t(rt::kMaxExtra)*sizeof(rt::Triangle);
+    const auto core=rt::PlaceActors(947,8192,514,fullWorld,reserved,fail);
+    auto more=rt::AddStaticPoses(core,515,8192,514,fullWorld,reserved,fail);
+    CHECK(more.count==rt::kBaseInstances && more.count>=core.count && !more.external);
+    more=rt::AddStaticPoses(core,515,8192,514,fullWorld,reserved,[](unsigned){return true;});
+    CHECK(more.count==1462 && more.external && reserved==2048);
+    const auto saturated=rt::PlaceActors(8192,8192,514,fullWorld,reserved,[](unsigned){return true;});
+    CHECK(rt::AddStaticPoses(saturated,500,8192,514,fullWorld,reserved,fail).count==8192);
+
+    // Fill every guaranteed page and placement with 32 different model
+    // owners. Each has three extra distant copies of the same rigid part.
+    Mesh primary;
+    DetailPlan plan;
+    for(unsigned model=0;model<32;++model) {
+        ff::Facade facade;
+        CHECK(facade.Build());
+        for(unsigned i=0;i<16;++i)CHECK(facade.Place(primary,plan,150.f+i,{},float(model)));
+        for(unsigned i=0;i<3;++i)CHECK(facade.Place(primary,plan,350.f+i,{},float(model)));
+    }
+    primary.resize(rt::kMaxExtra);
+    const auto published=plan.Build(primary);
+    CHECK(published && published->layer && published->layer->extra);
+    if(!published || !published->layer || !published->layer->extra)return;
+    const auto& base=*published->layer;
+    const auto& extra=*base.extra;
+    CHECK(rt::ExtraCache::Valid(base));
+    CHECK(base.pages.size()==32 && base.instances==512 && base.triangles==270336);
+    CHECK(extra.references.size()==96 && extra.pages.size()==3 && extra.instances==99);
+    CHECK(extra.unique==2304 && extra.triangles==52992 && base.triangles+extra.triangles==plan.wanted);
+    CHECK(rt::DemandPages(base.extra,96)==0 && rt::DemandPages(base.extra,97)==1);
+    CHECK(rt::DemandPages(base.extra,98)==2 && rt::DemandPages(base.extra,99)==3);
+    CHECK(!std::memcmp(primary.data(),published->data(),primary.size()*sizeof(primary[0])));
+    rt::PageCache stable;
+    for(unsigned i=0;i<8;++i)CHECK(stable.Select(published->layer));
+    CHECK(stable.info.triangles==base.triangles && stable.info.instances==512);
+    rt::ExtraCache optional;
+    optional.Select(base.extra,0,4);
+    CHECK(!optional.active && !optional.built);
+    optional.Select(base.extra,3,0);
+    CHECK(!optional.active && !optional.built);
+    optional.Select(base.extra,3,2);
+    CHECK(optional.active==2 && optional.built==2);
+    optional.Select(base.extra,3,4);
+    CHECK(optional.active==3 && optional.built==1 && optional.instances==3);
+    optional.Select(base.extra,3,4);
+    CHECK(!optional.built);
+    optional.Clear();
+    CHECK(!optional.layer && !optional.active && !optional.instances && !optional.entries[0].page);
+    rt::PageReceipt first,all;
+    first.Submit(published,base.triangles,7,5000);
+    first.Retire(6);CHECK(!published->extendedConfirmed.count.load());
+    first.Retire(7);CHECK(published->extendedConfirmed.count.load()==5000);
+    auto replacement=std::make_shared<rt::Scene>(*published);
+    all.Submit(published,base.triangles,8,extra.triangles);all.Retire(8);
+    CHECK(!replacement->extendedConfirmed.count.load() && published->extendedConfirmed.count.load()==extra.triangles);
+    CHECK(published->confirmed.count.load()+published->extendedConfirmed.count.load()==plan.wanted);
+    std::printf("DXR elastic residency: primary %u + optional %u, references %zu secondary pages %zu, %llu B\n",
+        base.triangles,extra.triangles,extra.references.size(),extra.pages.size(),
+        static_cast<unsigned long long>(small.bytes));
 }
 void StableModelTails() {
     namespace rt=crew::gpufx::rays;
@@ -1327,7 +1420,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();ElasticResidency();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

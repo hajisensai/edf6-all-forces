@@ -21,7 +21,31 @@ struct Page {
             !std::memcmp(faces.data(),other.faces.data(),faces.size()*sizeof(LocalFace)));
     }
 };
+// Optional model pages have a separate address range. Actual residency
+// comes from the device budget, never from the CPU staging ceiling.
+constexpr unsigned kExtraTag=1u<<20;
+constexpr unsigned kMaxPageStagingBytes=16u<<20;
+constexpr unsigned kExtraPageLimit=kMaxPageStagingBytes/(kPageFaces*sizeof(LocalFace));
+static_assert(kPageTag+kPageCount*kPageFaces<kExtraTag && kExtraTag+kExtraPageLimit*kPageFaces<(1u<<24));
+struct ExtraLayer {
+    struct Reference {unsigned page;Actor pose;};
+    std::vector<Reference> references;
+    std::vector<std::shared_ptr<const Page>> pages;
+    unsigned instances=0,triangles=0,unique=0;
+    bool Full() const noexcept {return pages.size()>=kExtraPageLimit || instances>=kMaxInstances;}
+    void Add(std::shared_ptr<const Page> page) {
+        if(Full() || !page || page->faces.empty() || page->faces.size()>kPageFaces ||
+           page->poses.empty() || page->poses.size()>kMaxInstances-instances)return;
+        pages.push_back(page);
+        const auto count=static_cast<unsigned>(page->faces.size());
+        instances+=static_cast<unsigned>(page->poses.size());
+        unique+=count;
+        triangles+=count*static_cast<unsigned>(page->poses.size());
+    }
+};
+using ExtraSnapshot=std::shared_ptr<const ExtraLayer>;
 struct StaticLayer {
+    ExtraSnapshot extra;
     std::vector<std::shared_ptr<const Page>> pages;
     unsigned instances=0,triangles=0,unique=0;
     unsigned reusedPoses=0,reusedFaces=0,sharedPages=0,sharedFaces=0;
@@ -43,12 +67,14 @@ using Layer=std::shared_ptr<const StaticLayer>;
 struct PageReceipt {
     std::weak_ptr<const Scene> owner;
     std::uint64_t signal=0;
-    unsigned triangles=0;
-    void Submit(const Snapshot& scene,unsigned active,std::uint64_t value) noexcept {
+    unsigned triangles=0,extra=0;
+    void Submit(const Snapshot& scene,unsigned active,std::uint64_t value,unsigned added=0) noexcept {
         if(signal){owner.reset();signal=0;}
-        if(!scene || !scene->layer || !value || !active || active>scene->layer->triangles ||
-           active<=scene->confirmed.count.load(std::memory_order_relaxed))return;
-        owner=scene;triangles=active;signal=value;
+        if(!scene || !scene->layer || !value || !active || active>scene->layer->triangles)return;
+        if(!scene->layer->extra || added>scene->layer->extra->triangles || active!=scene->layer->triangles)added=0;
+        if(active<=scene->confirmed.count.load(std::memory_order_relaxed) &&
+           added<=scene->extendedConfirmed.count.load(std::memory_order_relaxed))return;
+        owner=scene;triangles=active;extra=added;signal=value;
     }
     void Retire(std::uint64_t done) noexcept {
         if(!signal || done<signal || done==UINT64_MAX)return;
@@ -56,6 +82,9 @@ struct PageReceipt {
             auto previous=scene->confirmed.count.load(std::memory_order_relaxed);
             while(previous<triangles && !scene->confirmed.count.compare_exchange_weak(
                 previous,triangles,std::memory_order_relaxed)) {}
+            previous=scene->extendedConfirmed.count.load(std::memory_order_relaxed);
+            while(previous<extra && !scene->extendedConfirmed.count.compare_exchange_weak(
+                previous,extra,std::memory_order_relaxed)) {}
         }
         owner.reset();signal=0;
     }

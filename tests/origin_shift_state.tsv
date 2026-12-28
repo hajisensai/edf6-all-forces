@@ -1117,10 +1117,12 @@ src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写
 src/gpufx/gpufx_world_mesh.h	IndexedPiece	vertices	local	MDB 原始局部顶点，建筑开口判定和光追渲染共用
 src/building_airflow.h	Block	center,half,axisX,axisZ	frame	不可变快照的局部坐标，以 Scene.origin 换算到本帧，半尺寸和轴不变
 src/building_airflow.h	Opening	center,normal	frame	快照保存时的局部坐标，碰撞确认和气流解算均扣除 Scene.origin，法线不变
-src/building_airflow.h	Scene	origin	frame	快照创建时的累计原点平移量，供异步读者按差值还原
-src/building_airflow_compile.h	Job	shift	frame	任务提交时固定本批坐标系，并写入 Scene.origin
+src/building_airflow.h	Scene	origin	frame	各轴仅在所有中心无损可逆时合入平移，异步碰撞以当前位移减去快照位移还原
+src/building_airflow.h	RampLink	x,z,ux,uz	world	坡道中心及横轴由固定任务坐标系中的真实楼体变换计算
+src/building_airflow_compile.h	Job	shift	frame	本次提交请求的局部平移量，仅无损可逆的轴写入 Scene.origin
+src/building_airflow_state.h	Published	requestedShift	frame	同一任务帧下的碰撞刷新比较提交时的平移请求，不使用可能回退的快照坐标轴
 src/building_airflow_geometry.h	Gap	center,normal	local	部件模型局部的门窗轮廓，发布时套用建筑变换
-src/building_airflow_geometry.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
+src/building_airflow_ramps.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
 src/building_airflow_geometry.h	Plane	normal	vector	模型立面水平法线，与场景原点无关
 src/building_airflow_runtime.inc	AirState	shift	moved	ShiftAirBuildings 累积本场景所有原点平移量
 src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	每次按建筑摆放重算。补面线程仅读取副本，移动原点即丢弃旧场景快照及补面结果。
@@ -1211,6 +1213,8 @@ src/wind_vents.cpp	Building.Wall	x,z,y,hx,hz,hy	world	从场景中心扣除局�
 src/gpufx/gpufx_compute.cpp	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
 src/gpufx/gpufx_rays.h	Actor	axis	vector	骨骼遮挡代理的三个缩放轴
 src/gpufx/gpufx_rays.h	Actor	centre	local	原点搬移时在 local_atmosphere.inc 丢弃两视口的演员快照，重新采集
+src/map_wind.h	RampFlow	x,z,low,lowRoof,high,highRoof	world	坡面中心和楼层标高在固定任务坐标系中测得，局部查询在采样前还原到任务空间
+src/map_wind.h	RampFlow	ux,uz,ascending,width,height,run	vector	坡面横向单位向量、上坡方向与净空尺寸均不随原点平移
 src/map_wind.h	Chamber	ax,az,x0,x1,z0,z1,bottom,top	world	固定任务坐标系中的房间局部轴与投影边界，按快照在任务坐标中判断气流穿墙
 src/perf_probe.cpp	MotionSeries	pos,linear,angular	local	仅存采样时刻与刚体一并记录的坐标和速度，报告历史慢任务，不参与后续的场景定位
 src/map_wind.cpp	StencilPack	linear,rhs	vector	压力方程的四列系数和右端项，不含位置
@@ -1249,3 +1253,6 @@ src/streamworld_shift_standby.inc	Entry	pose	scratch	单人原点切换所用的
 src/havok_primer_approach.h	Approach	transform,linear,angular,box,previous	local	记录采样当步场景内的刚体姿态及前后边界，仅用于离线诊断，不用于下一步空间判定
 src/streamworld_shift_recovery.inc	Bone	relative	vector	玩家骨骼相对身体根位置的差值，仅用于离线观察倒地与起立
 src/havok_primer_approach.h	Capture	linear,angular	vector	当前物理步连续扫掠前的线速度和角速度，仅用于离线核对运动变化
+src/gpufx/gpufx_ao12.h	Difference	first,peak	local	遮蔽回读首差和峰值对应的屏幕像素位置及通道，不属于任务世界坐标
+src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠两端，以同一原点转为双精度世界位置，仅留本弹步
+src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用

@@ -367,6 +367,59 @@ void State() {
         CHECK(!released->scene->openings[0].open && Close(w.center[0],12));
         job.epoch=4;CHECK(!go()->scene->openings[0].open);
     }
+    // A fractional opening and block lose their low bits when rounded
+    // into a distant local frame. Exact Y and Z axes stay fully local.
+    {
+        auto actor=object(3,0);
+        actor->world.axes=buildingmotion::Orientation({});
+        actor->world.offset={12.123456f,5,-8};
+        job.records=freeze(actor);job.shift={65536,128,-32768};job.revision=84;
+        auto frame=go();
+        CHECK(frame->probes.size()==1 && frame->scene->openings.size()==1);
+        const auto& opening=frame->scene->openings[0];
+        const auto delta=job.shift-Point(frame->scene->origin);
+        CHECK(delta.x==65536 && delta.y==0 && delta.z==0);
+        const auto mission=Point(opening.center)-Point(frame->scene->origin);
+        const auto local=Point(opening.center)+delta;
+        CHECK(mission.x==actor->world.offset.x && mission.y==6.75f && mission.z==-8);
+        CHECK(frame->scene->blocks[0].center[0]==mission.x);
+        const float eye[]={local.x,local.y,local.z};
+        CHECK(frame->Closest(eye,nullptr,delta,1000,0)==&frame->probes.front());
+        CHECK(Verify(opening,delta,[&](Vec3 a,Vec3 b,Vec3& hit) {
+            hit=(a+b)*.5f;
+            return std::abs(hit.x-local.x)>1.f && std::abs(hit.z-local.z)<.01f;
+        }));
+        job.revision=85;frame->probes.front().check->clear=true;
+        const auto updated=go();
+        CHECK(updated->scene->geometryRevision==84 && updated->scene->openings.front().open &&
+              updated->scene->openings.front().center[0]==mission.x);
+        ObservationSlot<std::array<unsigned,5>> slot;
+        const auto held=actor;
+        slot.binding={1,2,3,4,5};slot.data=held;
+        const auto identity=slot.binding;
+        CHECK(slot.Matches(identity,8,2,{}));
+        for(auto i=0u;i<identity.size();++i) {
+            auto other=identity;++other[i];
+            CHECK(!slot.Matches(other,8,2,{}));
+        }
+        CHECK(!slot.Matches(identity,9,2,{}) && !slot.Matches(identity,8,1,{}) &&
+              !slot.Matches(identity,8,2,src));
+        CHECK(slot.Forget() && !slot.Forget() && !slot.Matches(identity,8,2,{}));
+        // All pointers can be reused by the next registration. Its
+        // first observation must replace the old snapshot unchanged.
+        auto next=object(3,0);next->world.offset.x=3.75f;
+        slot.binding=identity;slot.data=next;
+        CHECK(slot.Matches(identity,8,2,{}) && slot.data==next && held->world.offset.x==12.123456f);
+        auto now=actor->world;
+        const auto moved=actor->world.offset+job.shift;
+        now.offset=moved-job.shift;
+        CHECK(now.offset.x!=actor->world.offset.x && SamePose(actor->world,now,moved,job.shift));
+        auto shifted=moved;shifted.x=std::nextafter(shifted.x,0.f);now.offset=shifted-job.shift;
+        CHECK(!SamePose(actor->world,now,shifted,job.shift));
+        now.offset=moved-job.shift;now.axes=buildingmotion::Orientation({0,.01f,0});
+        CHECK(!SamePose(actor->world,now,moved,job.shift));
+        job.shift={};
+    }
     // Probe-only refreshes retain the measured geometry, even when a
     // queued intermediate revision never reaches the room solver.
     Job frozen{};frozen.epoch=8;frozen.stamp=49;frozen.models=src;frozen.revision=100;

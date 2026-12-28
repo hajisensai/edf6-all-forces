@@ -271,6 +271,58 @@ struct Runner {
         trial.light[3]=0;
         return gpu.Trace(trial,nullptr) && pixel(result);
     }
+    int residency() {
+        if(!init())return 51;
+        namespace geo=crew::gpufx::worldgeo;
+        camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
+        const Triangle direct[]={
+            {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{.29f,.286f,.27f}},
+            {{-20,-6.75f,2},{-20,6.75f,2},{20,6.75f,2},{.29f,.286f,.27f}}};
+        const auto pose=[](float x){return geo::ModelPose({{x,0,0},buildingmotion::Orientation({})},{});};
+        const auto wall=[&](float z,float x) {
+            auto page=std::make_shared<Page>();
+            page->faces.push_back(geo::LocalTriangle({-20,-6.75f,z},{20,6.75f,z},{20,-6.75f,z}));
+            page->faces.push_back(geo::LocalTriangle({-20,-6.75f,z},{-20,6.75f,z},{20,6.75f,z}));
+            page->poses.push_back(pose(x));return page;
+        };
+        const auto sample=[&](float where) {
+            auto scene=std::make_shared<Scene>();
+            auto layer=std::make_shared<StaticLayer>();
+            auto base=wall(4,200.f);
+            for(unsigned i=1;i<kPageInstances;++i)base->poses.push_back(pose(200.f+50.f*i));
+            layer->Add(base);
+            auto extra=std::make_shared<ExtraLayer>();
+            extra->references.push_back({0,pose(190.f)});
+            extra->instances=1;extra->triangles=2;
+            extra->Add(wall(3,210.f));extra->Add(wall(5,220.f));extra->Add(wall(2,where));
+            layer->extra=extra;scene->layer=layer;return scene;
+        };
+        float reference[4]{},clear[4]{},observed[4]{};
+        if(!render(direct,2) || !pixel(reference) || !render(nullptr,0) || !pixel(clear))return 52;
+        const auto original=sample(0);
+        for(unsigned attempt=0;attempt<80;++attempt) {
+            if(!render(original->data(),0,10.f,nullptr,0,original) || !pixel(observed))return 53;
+            if(gpu.Pages().addedPages==3)break;
+            if(original->extendedStatus.count.load()>=3)break;
+            Sleep(3);
+        }
+        const auto active=gpu.Pages();
+        std::printf("DXR residency: status=%u slots=%u bytes=%u primary=%u extraPoses=%u extraTriangles=%u direct=%.5f page=%.5f\n",
+            original->extendedStatus.count.load(),original->extendedSlots.count.load(),active.extraBytes,active.instances,
+            active.addedInstances,active.addedTriangles,reference[3],observed[3]);
+        if(active.instances!=kPageInstances || active.addedPages!=3 || active.addedInstances!=4 ||
+           active.addedTriangles!=8 || !active.extraBytes || std::memcmp(reference,observed,sizeof(reference)))return 54;
+        const auto moved=sample(200.f);
+        if(!render(moved->data(),0,10.f,nullptr,0,moved) || !pixel(observed) ||
+           gpu.Pages().addedBuilds || std::memcmp(clear,observed,sizeof(clear)))return 55;
+        if(original->extendedConfirmed.count.load()!=8 || original->confirmed.count.load()!=1024 ||
+           moved->extendedConfirmed.count.load())return 56;
+        gpu.RetireScene(true);
+        if(gpu.History() || gpu.Pages().extraBytes || gpu.Pages().addedPages ||
+           !render(nullptr,0) || !pixel(observed) || std::memcmp(clear,observed,sizeof(clear)))return 57;
+        std::puts("DXR three-page residency, exact radiance, placement reuse and retirement passed");
+        return 0;
+    }
     int run() {
         if(!init()) {
             const char* reason=gpu.Failure();
@@ -423,8 +475,10 @@ struct Runner {
     }
 };
 }
-int main() {
-    Runner r;const int result=r.run();
+int main(int argc,char** argv) {
+    const bool residency=argc==2 && !std::strcmp(argv[1],"--residency");
+    if(argc!=1 && !residency)return 64;
+    Runner r;const int result=residency ? r.residency() : r.run();
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;

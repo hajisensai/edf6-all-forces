@@ -1373,6 +1373,17 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
                     layer ? layer->reusedPoses : 0u,layer ? layer->reusedFaces : 0u,
                     requested-(std::min)(requested,appended+paged),
                     layer ? layer->sharedPages : 0u,layer ? layer->sharedFaces : 0u);
+                if(layer && layer->extra) {
+                    const auto& extra=*layer->extra;
+                    const auto& scene=*details->resolved;
+                    const auto prior=scene.confirmed.count.load(std::memory_order_relaxed);
+                    const auto confirmed=scene.extendedConfirmed.count.load(std::memory_order_relaxed);
+                    Log("GPUFX DXR residency requested=%zu primary=%zu planned=%u references=%zu poses=%u unique=%u pages=%zu slots=%u gpuBytes=%u status=%u confirmed=%u remaining=%zu",
+                        requested,appended+prior,extra.triangles,extra.references.size(),extra.instances,extra.unique,extra.pages.size(),
+                        scene.extendedSlots.count.load(std::memory_order_relaxed),scene.extendedBytes.count.load(std::memory_order_relaxed),
+                        scene.extendedStatus.count.load(std::memory_order_relaxed),confirmed,
+                        requested-(std::min)(requested,appended+prior+confirmed));
+                }
             }
         }
     } catch(...) {
@@ -1411,6 +1422,7 @@ bool BuildingCollapseTraced() noexcept { return traced.load(std::memory_order_re
 std::size_t BuildingCollapseStates() noexcept { return collapses.size(); }
 
 void BuildingRecordGone(std::uint32_t record) noexcept {
+    airState.Forget(record);
     AirDirty(record);
     collapses.erase(record);
     holds.erase(record);

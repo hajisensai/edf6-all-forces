@@ -44,8 +44,9 @@ struct RampLink {
 };
 struct Scene {
     std::uint64_t stamp=0,revision=0;
-    // Sum of local displacements passed to OriginShiftHook for this scene.
-    // Current local = snapshot center + current displacement - scene.origin.
+    // Only the reversible axes of the displacement are baked into
+    // centres. Current local = centre + (current shift - scene.origin).
+    // Mission coordinates are always recovered by subtracting origin.
     float origin[3]{};
     std::vector<Block> blocks;
     std::vector<Opening> openings;

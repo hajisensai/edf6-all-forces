@@ -37,7 +37,7 @@ struct Scene final:std::vector<Triangle> {
         Receipt()=default;
         Receipt(const Receipt&) noexcept {}
         Receipt& operator=(const Receipt&) noexcept {count.store(0,std::memory_order_relaxed);return *this;}
-    } confirmed;
+    } confirmed,extendedConfirmed,extendedSlots,extendedBytes,extendedStatus;
 };
 using Snapshot=std::shared_ptr<const Scene>;
 // Local-space oriented bounds from the active skeleton. One immutable
@@ -99,6 +99,7 @@ inline Composition ReviewHistory(bool queued,const Camera* history,const Camera&
 struct PageInfo {
     unsigned planned=0,active=0,instances=0,triangles=0,built=0,unique=0;
     std::uint64_t allocated=0;
+    unsigned addedPages=0,addedInstances=0,addedTriangles=0,addedBuilds=0,extraBytes=0;
 };
 struct StartupInfo {
     const char* stage="idle";

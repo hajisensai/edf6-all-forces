@@ -35,7 +35,7 @@ struct StaticIntervals {
     };
     std::array<Range,rays::kPageCount> ranges{};
     unsigned count=0;
-    std::vector<unsigned> covered;
+    std::vector<unsigned> covered,assigned;
     explicit StaticIntervals(const std::vector<unsigned>& skipped) noexcept {
         try {covered=skipped;} catch(...) {}
     }
@@ -85,7 +85,7 @@ struct StaticIntervals {
         });
         // Largest disjoint contribution first. Never remove a placement
         // or a page. The original near-to-far ordering breaks ties.
-        std::vector<unsigned> assigned(parts.size());
+        assigned.assign(parts.size(),0u);
         for(unsigned k=0;k<count;++k) {
             const auto i=order[k];
             const auto& r=ranges[i];
@@ -104,6 +104,140 @@ struct StaticIntervals {
         }
     }
 };
+
+// Fill only gaps left by the guaranteed pool. Existing placements are
+// never prerequisites of, or charged against, the optional allocation.
+template<class Parts>
+rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base) {
+    using namespace rays;
+    if(base.covered.size()!=parts.size())return {};
+    auto out=std::make_shared<ExtraLayer>();
+    base.assigned.resize(parts.size(),0u);
+    std::array<unsigned,kPageCount> order{},overlap{};
+    for(unsigned i=0;i<base.count;++i) {
+        order[i]=i;
+        const auto& a=base.ranges[i];
+        for(unsigned j=0;j<base.count;++j) {
+            const auto& b=base.ranges[j];
+            if(a.surface==b.surface && a.begin<b.end && b.begin<a.end)overlap[i]|=1u<<j;
+        }
+    }
+    std::sort(order.begin(),order.begin()+base.count,[&](unsigned a,unsigned b) {
+        const auto n=base.ranges[a].page->faces.size(),m=base.ranges[b].page->faces.size();
+        return n!=m ? n>m : a<b;
+    });
+    // Share more placements of the existing BLAS without another copy of
+    // its vertices. These can be admitted even if no new page is affordable.
+    for(unsigned k=0;k<base.count && !out->Full();++k) {
+        const auto i=order[k];
+        const auto& r=base.ranges[i];
+        for(unsigned row=0;row<parts.size() && !out->Full();++row) {
+            const auto& p=parts[row];
+            if(p.surface.get()!=r.surface || base.covered[row]>r.begin ||
+               (base.assigned[row]&overlap[i]) || r.end>p.surface->sourceFaces)continue;
+            out->references.push_back({i,ModelPose(p.placement,p.frame)});
+            base.assigned[row]|=1u<<i;
+            ++out->instances;out->triangles+=r.end-r.begin;
+        }
+    }
+    if(out->Full())return out;
+    // Subtract the union of the exact source intervals. A row may have
+    // both a primary prefix and multiple non-contiguous resident pages.
+    std::sort(order.begin(),order.begin()+base.count,[&](unsigned a,unsigned b) {
+        return base.ranges[a].begin<base.ranges[b].begin;
+    });
+    struct GapSpan {unsigned row,from,to;};
+    struct Source {std::vector<GapSpan> gaps;unsigned benefit=0;};
+    std::map<const Surface*,std::size_t> index;
+    std::vector<Source> sources;
+    const auto add=[&](unsigned row,unsigned from,unsigned to) {
+        if(from>=to)return;
+        auto key=index.emplace(parts[row].surface.get(),sources.size());
+        if(key.second)sources.emplace_back();
+        auto& s=sources[key.first->second];
+        s.gaps.push_back({row,from,to});
+        s.benefit+=to-from;
+    };
+    for(unsigned row=0;row<parts.size();++row) {
+        auto from=base.covered[row];
+        const auto end=(std::min)(kMaxExtra,parts[row].surface->sourceFaces);
+        if(from>=end)continue;
+        for(unsigned k=0;k<base.count;++k) {
+            const auto i=order[k];
+            if(!(base.assigned[row]&(1u<<i)))continue;
+            const auto& r=base.ranges[i];
+            add(row,from,(std::min)(end,r.begin));
+            from=(std::max)(from,r.end);
+        }
+        add(row,from,end);
+    }
+    std::stable_sort(sources.begin(),sources.end(),[](const Source& a,const Source& b){return a.benefit>b.benefit;});
+    std::shared_ptr<Page> loose;
+    const auto identity=ModelPose({{},buildingmotion::Orientation({})},{});
+    std::vector<unsigned> cuts,active;
+    Mesh local;
+    std::size_t steps=kMaxIndices;
+    for(const auto& source:sources) {
+        if(out->Full() || !steps)break;
+        auto model=parts[source.gaps.front().row];
+        model.frame={};model.placement={{},buildingmotion::Orientation({})};model.emitted=0;
+        local.clear();
+        model.Fill(local,(std::min)(model.surface->sourceFaces,kMaxExtra),steps);
+        if(local.empty())continue;
+        cuts.clear();
+        for(const auto& gap:source.gaps){cuts.push_back(gap.from);cuts.push_back(gap.to);}
+        std::sort(cuts.begin(),cuts.end());
+        cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+        for(std::size_t k=1;k<cuts.size() && !out->Full();++k) {
+            const auto first=cuts[k-1],last=(std::min)(cuts[k],static_cast<unsigned>(local.size()));
+            if(first>=last)continue;
+            active.clear();
+            for(const auto& span:source.gaps)if(span.from<=first && span.to>=last)active.push_back(span.row);
+            if(active.empty())continue;
+            if(active.size()>1 && (last-first)*active.size()>kPageFaces) {
+                // A common interval is decoded once, even when the
+                // surrounding gaps have different LOD boundaries.
+                for(auto begin=first;begin<last && !out->Full();) {
+                    const auto end=begin+1+(last-begin-1)%kPageFaces;
+                    auto page=std::make_shared<Page>();
+                    page->faces.reserve(end-begin);
+                    for(auto j=begin;j<end;++j) {
+                        const auto& t=local[j];
+                        page->faces.push_back(LocalTriangle(Point(t.a),Point(t.b),Point(t.c)));
+                    }
+                    const auto available=(std::min<std::size_t>)(active.size(),kMaxInstances-out->instances);
+                    page->poses.reserve(available);
+                    for(std::size_t j=0;j<available;++j) {
+                        const auto& p=parts[active[j]];
+                        page->poses.push_back(ModelPose(p.placement,p.frame));
+                    }
+                    out->Add(std::move(page));
+                    begin=end;
+                }
+            } else for(unsigned row:active) {
+                const auto& p=parts[row];
+                const auto world=[&](const float* v){return p.placement.World(p.frame.Place(Point(v)));};
+                for(auto j=first;j<last && !out->Full();++j) {
+                    if(!loose) {
+                        loose=std::make_shared<Page>();
+                        loose->faces.reserve(kPageFaces);loose->poses.push_back(identity);
+                    }
+                    const auto& t=local[j];
+                    loose->faces.push_back(LocalTriangle(world(t.a),world(t.b),world(t.c)));
+                    if(loose->faces.size()==kPageFaces)out->Add(std::move(loose));
+                }
+            }
+        }
+    }
+    if(loose)out->Add(std::move(loose));
+    if(!out->triangles)return {};
+    // High instance reuse first when a constrained adapter admits only
+    // a prefix of the planned resident set.
+    std::stable_sort(out->pages.begin(),out->pages.end(),[](const auto& a,const auto& b) {
+        return a->poses.size()*a->faces.size()>b->poses.size()*b->faces.size();
+    });
+    return out;
+}
 
 template<class Parts>
 rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& skipped) {
@@ -214,8 +348,13 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
     if(page)layer->Add(std::move(page));
     if(layer->pages.empty())return {};
     if(layer->triangles<demand) {
-        try {intervals.Reuse(parts,*layer);}
-        catch(...) {} // retain the already complete primary and page set
+        try {
+            intervals.Reuse(parts,*layer);
+            if(layer->triangles<demand) {
+                const auto extra=BuildExtraLayer(parts,intervals);
+                if(extra && extra->triangles<=demand-layer->triangles)layer->extra=extra;
+            }
+        } catch(...) {} // retain the already complete primary and page set
     }
     return layer;
 }

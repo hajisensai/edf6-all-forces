@@ -1,0 +1,149 @@
+// CPU policy for optional resident building geometry. Keep the original
+// BLAS pool independent of every budget, allocation and upload decision.
+#pragma once
+#include "gpufx_rays_pages.h"
+#include <algorithm>
+
+namespace crew::gpufx::rays {
+constexpr std::uint64_t kHeapGranularity=65536;
+constexpr std::uint64_t kMaxExtraLocal=48ull<<20;
+constexpr std::uint64_t kMinLocalReserve=128ull<<20;
+constexpr std::uint64_t HeapSize(std::uint64_t size) noexcept {
+    return (size+kHeapGranularity-1)&~(kHeapGranularity-1);
+}
+constexpr std::uint64_t LayerBytes(unsigned slots,std::uint64_t blasStride) noexcept {
+    return HeapSize(slots*blasStride)+HeapSize(std::uint64_t(slots)*kPageFaces*sizeof(LocalFace));
+}
+struct Allowance {
+    unsigned slots=0;
+    std::uint64_t bytes=0;
+    bool pressure=false;
+};
+inline Allowance PageAllowance(unsigned demand,std::uint64_t budget,std::uint64_t usage,
+                               std::uint64_t blasStride) noexcept {
+    if(!demand || !blasStride || blasStride>kMaxExtraLocal)return {};
+    const auto reserve=(std::max)(kMinLocalReserve,budget/32);
+    if(usage>=budget || budget-usage<=reserve)return {0,0,true};
+    // Leave most spare space for the game, the other view and transient
+    // resources. Round each committed buffer separately.
+    const auto limit=(std::min)(kMaxExtraLocal,(budget-usage-reserve)/8);
+    unsigned low=0,high=(std::min)(demand,kExtraPageLimit);
+    while(low<high) {
+        const auto n=(low+high+1)/2;
+        if(LayerBytes(n,blasStride)<=limit)low=n;
+        else high=n-1;
+    }
+    return {low,LayerBytes(low,blasStride),false};
+}
+
+// The number of affordable poses can change immediately with the crowd.
+// Never request pages whose first placement cannot enter this frame.
+inline unsigned DemandPages(const ExtraSnapshot& layer,unsigned spare) noexcept {
+    if(!layer || spare<=layer->references.size())return 0;
+    if(spare>=layer->instances)return static_cast<unsigned>(layer->pages.size());
+    spare-=static_cast<unsigned>(layer->references.size());
+    unsigned needed=0;
+    for(const auto& page:layer->pages) {
+        ++needed;
+        if(spare<=page->poses.size())break;
+        spare-=static_cast<unsigned>(page->poses.size());
+    }
+    return needed;
+}
+
+// A pending replacement and already submitted older generations share
+// one account. A lease is destroyed after the two D3D12 resources, not
+// when a CPU publication is superseded.
+struct ResidencyAccount {
+    std::atomic<std::uint64_t> bytes{0};
+    static inline std::atomic<std::uint64_t> total{0};
+    static bool Try(std::atomic<std::uint64_t>& counter,std::uint64_t request,std::uint64_t limit) noexcept {
+        auto used=counter.load(std::memory_order_relaxed);
+        while(used<=limit && request<=limit-used) {
+            if(counter.compare_exchange_weak(used,used+request,std::memory_order_relaxed))return true;
+        }
+        return false;
+    }
+};
+struct ResidencyLease {
+    std::shared_ptr<ResidencyAccount> account;
+    std::uint64_t bytes=0;
+    ResidencyLease()=default;
+    ResidencyLease(const ResidencyLease&)=delete;
+    ResidencyLease& operator=(const ResidencyLease&)=delete;
+    bool Acquire(const std::shared_ptr<ResidencyAccount>& owner,std::uint64_t request) noexcept {
+        if(!owner || !request || account || !ResidencyAccount::Try(owner->bytes,request,kMaxExtraLocal))return false;
+        if(!ResidencyAccount::Try(ResidencyAccount::total,request,2*kMaxExtraLocal)) {
+            owner->bytes.fetch_sub(request,std::memory_order_relaxed);return false;
+        }
+        account=owner;bytes=request;return true;
+    }
+    ~ResidencyLease(){
+        if(!account)return;
+        ResidencyAccount::total.fetch_sub(bytes,std::memory_order_relaxed);
+        account->bytes.fetch_sub(bytes,std::memory_order_relaxed);
+    }
+};
+
+// Cache the secondary BLAS independently. Reuse is conditional on exact
+// vertex bytes. No driver resource or heap allocation in this scheduler.
+struct ExtraCache {
+    static constexpr unsigned missing=kExtraPageLimit;
+    using Entry=PageCache::Entry;
+    std::array<Entry,kExtraPageLimit> entries{};
+    std::array<unsigned,kExtraPageLimit> mapping{};
+    std::array<unsigned,kPageWrites> writes{};
+    ExtraSnapshot layer;
+    unsigned planned=0,active=0,built=0,instances=0;
+    std::uint64_t serial=0;
+    void Clear() noexcept {
+        for(auto& e:entries)e={};
+        layer.reset();planned=active=built=instances=0;
+    }
+    static bool Valid(const StaticLayer& base) noexcept {
+        if(!base.extra)return true;
+        const auto& added=*base.extra;
+        if(added.pages.size()>kExtraPageLimit || added.references.size()>kMaxInstances)return false;
+        for(const auto& ref:added.references)if(ref.page>=base.pages.size())return false;
+        auto poses=added.references.size();
+        for(const auto& p:added.pages) {
+            if(!p || p->faces.empty() || p->faces.size()>kPageFaces ||
+               p->poses.empty() || p->poses.size()>kMaxInstances-poses)return false;
+            poses+=p->poses.size();
+        }
+        return poses==added.instances;
+    }
+    void Select(const ExtraSnapshot& next,unsigned capacity,unsigned remainingWrites) noexcept {
+        built=0;
+        const auto needed=next ? (std::min)({capacity,kExtraPageLimit,static_cast<unsigned>(next->pages.size())}) : 0u;
+        if(next==layer && planned==needed && active==planned)return;
+        if(next!=layer || planned!=needed) {
+            ++serial;layer=next;planned=needed;active=instances=0;
+            mapping.fill(missing);
+            for(unsigned i=0;i<planned;++i) {
+                const auto& source=*layer->pages[i];
+                for(unsigned j=0;j<capacity && j<kExtraPageLimit;++j) {
+                    auto& e=entries[j];
+                    if(!e.page || e.used==serial || !e.page->SameGeometry(source))continue;
+                    e={layer->pages[i],serial};mapping[i]=j;
+                    ++active;instances+=static_cast<unsigned>(source.poses.size());break;
+                }
+            }
+            // A slot can retain reusable GPU memory, not stale CPU pose
+            // arrays from arbitrarily many previous views.
+            for(auto& e:entries)if(e.used!=serial)e.page.reset();
+        }
+        for(unsigned i=0;i<planned && built<(std::min)(remainingWrites,kPageWrites);++i) {
+            if(mapping[i]!=missing)continue;
+            unsigned oldest=0;
+            for(unsigned j=1;j<capacity && j<kExtraPageLimit;++j)
+                if(entries[j].used<entries[oldest].used)oldest=j;
+            auto& e=entries[oldest];
+            if(e.used==serial)break;
+            e={layer->pages[i],serial};mapping[i]=oldest;
+            writes[built++]=oldest;++active;
+            instances+=static_cast<unsigned>(e.page->poses.size());
+        }
+    }
+};
+} // namespace crew::gpufx::rays

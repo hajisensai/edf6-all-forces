@@ -62,10 +62,7 @@ bool StartAirBuildings() {
     airWorker=worker.release();
     return true;
 }
-struct AirSlot {
-    const void* owner=nullptr; // control-block identity only
-    std::shared_ptr<const air::Observation> data;
-};
+using AirSlot=air::ObservationSlot<std::array<const void*,5>>;
 struct AirState {
     std::uint64_t epoch=1,revision=0,stamp=0;
     Vec3 shift{};
@@ -90,6 +87,12 @@ struct AirState {
             job->epoch=epoch;airWorker->Send(std::move(job));
         }
     }
+    void Forget(unsigned record) noexcept {
+        // Streamed records can be reused even at the same addresses.
+        // The native unregistration is the end of this generation.
+        auto it=slots.find(record);
+        if(it!=slots.end() && it->second.Forget())dirty=true;
+    }
     bool Inspect(unsigned record,AirSlot& slot,std::size_t& cost) {
         Strong ref;
         const bool placed=map && map->buildings.Find(record);
@@ -111,11 +114,12 @@ struct AirState {
         ExcludeMovingBuildingParts(ref.object,live);
         live.resize(found.built);
         const auto id=placed ? std::uint64_t{record}+1 : (kStreamedBuilding|prop.id);
-        auto old=slot.data;
-        if(slot.owner!=ref.control || (old && (old->id!=id || old->present.size()!=found.built ||
-                                                old->shapes!=prop.shapes)))old.reset();
-        if(old && old->present==live && airgeo::Distance2(old->world.offset,world.offset)<.0001f &&
-           airgeo::Distance2(old->world.axes.x,world.axes.x)<1.e-8f)return true;
+        const AirSlot::Binding binding{ref.control,ref.object,event.preload,At<const Byte*>(ref.object,0x1c0),found.model};
+        const auto old=slot.Matches(binding,id,found.built,prop.shapes) ? slot.data : nullptr;
+        if(old && air::SamePose(old->world,world,at,shift)) {
+            if(old->present==live)return true;
+            world=old->world;
+        }
         auto current=std::make_shared<air::Observation>();
         current->present=std::move(live);current->world=world;current->id=id;
         current->streamed=!placed;current->shapes=std::move(prop.shapes);
@@ -129,7 +133,7 @@ struct AirState {
             }
             current->parts=std::move(descriptors);
         }
-        slot.owner=ref.control;slot.data=std::move(current);dirty=true;
+        slot.binding=binding;slot.data=std::move(current);dirty=true;
         return true;
     }
     void Visit(unsigned record,std::size_t& cost) {

@@ -45,8 +45,8 @@ public:
         if(job.records && priorRecords.lock()==job.records) {
             const auto old=prior.lock();
             if(old && old->scene && old->scene->stamp==job.stamp &&
-               old->scene->origin[0]==job.shift.x && old->scene->origin[1]==job.shift.y &&
-               old->scene->origin[2]==job.shift.z) {
+               old->requestedShift.x==job.shift.x && old->requestedShift.y==job.shift.y &&
+               old->requestedShift.z==job.shift.z) {
                 auto refreshed=std::make_shared<Published>(*old);
                 auto next=std::make_shared<Scene>(*old->scene);
                 next->revision=job.revision;
@@ -59,7 +59,7 @@ public:
         const Job::Records empty;
         const auto& records=job.records ? *job.records : empty;
         auto out=std::make_shared<Published>();
-        out->epoch=job.epoch;
+        out->epoch=job.epoch;out->requestedShift=job.shift;
         auto scene=std::make_shared<Scene>();
         scene->stamp=job.stamp;scene->revision=job.revision;Store(scene->origin,job.shift);
         scene->geometryRevision=job.records ? job.revision : 0;
@@ -87,6 +87,7 @@ public:
                 if(b->parts)out->parts+=b->parts->size();
                 out->measured+=parcel.measured;
             }
+            if(scene->origin[0] || scene->origin[1] || scene->origin[2])PreserveCentres(scene->origin,parcel);
             blocks+=parcel.blocks.size();openings+=parcel.openings.size();probes+=parcel.probes.size();
         }
         cache.swap(next);
@@ -107,7 +108,7 @@ public:
         rooms.erase(std::remove_if(rooms.begin(),rooms.end(),[&](const Enclosure& r) {
             for(const auto& p:scene->blocks) {
                 if(p.building==r.building)continue;
-                const auto c=Point(p.center)-job.shift;
+                const auto c=Point(p.center)-Point(scene->origin);
                 if(c.y+p.half[1]<=r.bottom || c.y-p.half[1]>=r.top)continue;
                 const float u=r.ax*c.x+r.az*c.z,v=r.ax*c.z-r.az*c.x;
                 const float a=std::abs(r.ax*p.axisX[0]+r.az*p.axisX[2]);

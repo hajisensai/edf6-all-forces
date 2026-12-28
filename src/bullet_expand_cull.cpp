@@ -4,6 +4,7 @@
 // after a settle with entries) and, with debug, the step-3 build's and the ray build's calls (the shadow checks).
 #include "bullet_expand_cull.h"
 #include "bullet_expand_cull_logic.h"
+#include "streamworld_island_probe.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -497,6 +498,8 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     } scope{t,t->cast};
     t->cast=&c;
     const std::uintptr_t r=cast(collector,world,from,to,extent);
+    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->capture(core,world,from,to,stepNo.load(std::memory_order_relaxed));
     if(Sample* const m=c.record) {
         const int count=Rd<int>(collector,kCollectorCount);
         const auto* const list=Rd<const unsigned*>(collector,kCollectorList);
@@ -513,6 +516,8 @@ std::uintptr_t __fastcall Step(void* a,void* b) {
     stepStart.store(Bump(),std::memory_order_relaxed);
     const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
     if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
+    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->complete(stepNo.load(std::memory_order_relaxed));
     return result;
 }
 

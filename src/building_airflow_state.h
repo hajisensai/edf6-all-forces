@@ -18,6 +18,22 @@ struct Observation {
     bool streamed=false;
     std::shared_ptr<const geo::Shapes> shapes; // this block's own archive, never another map's
 };
+// This slot belongs to the simulation thread only. Its binding never
+// accompanies an immutable Observation into the geometry worker.
+template<class Identity>
+struct ObservationSlot {
+    using Binding=Identity;
+    Binding binding{};
+    std::shared_ptr<const Observation> data;
+    bool Matches(const Binding& current,std::uint64_t id,std::size_t built,
+                 const std::shared_ptr<const geo::Shapes>& models) const noexcept {
+        return data && current==binding && data->id==id && data->present.size()==built && data->shapes==models;
+    }
+    bool Forget() noexcept {
+        if(!data)return false;
+        data.reset();binding={};return true;
+    }
+};
 // A probe is private to one generation of one building. Only the game
 // thread updates its collision result. Replacement starts closed again.
 enum class Passage : unsigned char { pending, invalid, jambMissing, jambFar, center, corner, clear, count };
@@ -41,6 +57,7 @@ struct Parcel {
 };
 struct Published {
     std::uint64_t epoch=0;
+    Vec3 requestedShift{}; // the job frame, before choosing lossless axes
     std::shared_ptr<const Scene> scene;
     std::vector<Ref> probes;
     std::size_t streams=0,parts=0,measured=0;
@@ -440,6 +457,32 @@ inline Passage InspectPassage(const Opening& o,Vec3 shift,Ray ray) noexcept {
 template<class Ray>
 inline bool Verify(const Opening& o,Vec3 shift,Ray ray) noexcept {
     return InspectPassage(o,shift,ray)==Passage::clear;
+}
+// A large shift can erase the millimetres between two panel edges.
+// Keep the requested local frame on each axis only if every original
+// centre round-trips through it exactly. Otherwise leave that whole
+// axis in mission coordinates. The native ray path already converts
+// from the chosen snapshot frame to the current local one.
+inline void PreserveCentres(float (&offset)[3],const Parcel& source) noexcept {
+    const auto test=[&](const float* p) {
+        for(unsigned d=0;d<3;++d)if(offset[d]!=0.f) {
+            const float shifted=p[d]+offset[d];
+            if(double(shifted)-double(offset[d])!=double(p[d]) ||
+               double(shifted)-double(p[d])!=double(offset[d]))offset[d]=0.f;
+        }
+        return offset[0]!=0 || offset[1]!=0 || offset[2]!=0;
+    };
+    for(const auto& b:source.blocks)if(!test(b.center))return;
+    for(const auto& o:source.openings)if(!test(o.center))return;
+}
+// A native actor can survive an origin shift and lose a wall in the
+// same tick. Reuse its unrounded pose only after the caller validates
+// object identity and generation and both position and axes still agree.
+inline bool SamePose(const geo::Placement& previous,const geo::Placement& now,Vec3 local,Vec3 shift) noexcept {
+    const auto equal=[](Vec3 a,Vec3 b){return a.x==b.x && a.y==b.y && a.z==b.z;};
+    return (equal(previous.offset,now.offset) || equal(previous.offset+shift,local)) &&
+           equal(previous.axes.x,now.axes.x) && equal(previous.axes.y,now.axes.y) &&
+           equal(previous.axes.z,now.axes.z);
 }
 // Flatten on the worker. Stored parcels never change origin. The two
 // output arrays use one and the same displacement even during a rebase.

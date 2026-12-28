@@ -30,6 +30,7 @@
 #include "streamworld_update.h"
 #include "streamworld_deck_cache.h"
 #include "streamworld_impact.h"
+#include "streamworld_island_probe.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_spare.h"
 #include "streamworld_round_walk.h"
@@ -5038,8 +5039,11 @@ bool InstallStreamWorld() noexcept {
     return true;
 }
 
+#include "streamworld_island_probe.inc"
+
 void ResetStreamWorld() noexcept {
     AcquireSRWLockExclusive(&lock);
+    islandprobe::Stop();
     SetWorldDatum(0.f);
     reservefloor::Clear();
     roundPair={};
@@ -5087,6 +5091,7 @@ void StreamWorldSceneOver() noexcept {
     aiStep.on=false;
     aiStepAsked.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&lock);
+    islandprobe::Stop();
     reservefloor::Clear();
     roundPair={};
     StreamWorldOuterOver();
@@ -5184,6 +5189,7 @@ void StreamWorldTick() noexcept {
         if(ready)Begin(r);
     }
     if(phase==Phase::kLive){LiveTick();if(roomReady)DecideShift();}
+    islandprobe::Update();
     // The host's hash round (streamworld_net.h): right after its mission's start, then every ini TerrainDestructHashSeconds.
     {
         const int period=Cfg().terrainDestructHashSeconds;

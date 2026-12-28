@@ -1,4 +1,5 @@
 #include "gpufx_rays.h"
+#include "../render_coverage.h"
 #include "gpufx_rays_pages.h"
 #include "gpufx_rays_actors.h"
 #ifndef NOMINMAX
@@ -16,6 +17,7 @@
 #include <d3d12.h>
 #include "ray_Mesh.h"
 #include "ray_Trace.h"
+#include "gpufx_rays_residency_win.h"
 #endif
 
 namespace crew::gpufx::rays {
@@ -48,6 +50,9 @@ struct Slot {
     D3D12_GPU_DESCRIPTOR_HANDLE sourceTable{},resultTable{};
     Camera camera{};
     PageReceipt receipt;
+    // Even a replaced or retired pool stays alive for every submitted
+    // command list that references it, until that slot's GPU fence.
+    std::shared_ptr<ResidentSet> extended;
     ActorReceipt actors;
     unsigned reserved=0,delivered=0;
     ComPtr<ID3D12Resource> actorSource;
@@ -56,7 +61,7 @@ struct Slot {
         if(actorSource && actorMapped)actorSource->Unmap(0,nullptr);
         actorMapped=nullptr;actorSource.Reset();reserved=0;
     }
-    UINT64 retry=0;
+    UINT64 retry=0,retryExtra=0;
     bool unsignalled=false;
     UINT64 uploaded=0;
     UINT64 complete=0;
@@ -115,6 +120,8 @@ struct Bridge::Impl {
     ComPtr<ID3D12Resource> pageVertices,pageBlas;
     UINT64 pageStride=0;
     PageCache pages;
+    PagePool pool;
+    bool validExtra=false;
     ActorCoverage coverage;
     SceneLifetime lifetime;
     bool pendingRelease=false;
@@ -144,6 +151,7 @@ struct Bridge::Impl {
     void EndScene() noexcept {
         lifetime.End(serial);
         packed=valid=rebuilt=false;shown=nullptr;
+        pool.Reset();validExtra=false;
         world.reset();
         const auto pageBytes=pages.info.allocated;
         pages=PageCache{};pages.info.allocated=pageBytes;
@@ -153,7 +161,8 @@ struct Bridge::Impl {
         for(auto& slot:slots) {
             // Receipts contain weak CPU references. The upload heaps and
             // their completion fences still belong to the original slots.
-            slot.receipt={};slot.actors={};slot.uploaded=slot.retry=0;
+            slot.receipt={};slot.actors={};slot.uploaded=slot.retry=slot.retryExtra=0;
+            if(slot.extended)pendingRelease=true;
             if(slot.actorSource) {
                 pendingRelease=true;
                 coverage.extraUploadBytes+=slot.actorSource->GetDesc().Width;
@@ -164,10 +173,13 @@ struct Bridge::Impl {
         if(!pendingRelease || done==UINT64_MAX)return;
         pendingRelease=false;
         for(auto& slot:slots) {
-            if(!slot.actorSource || slot.unsignalled || lifetime.Current(slot.complete))continue;
+            if((!slot.actorSource && !slot.extended) || slot.unsignalled || lifetime.Current(slot.complete))continue;
             if(!lifetime.CanRelease(slot.complete,done)) {pendingRelease=true;continue;}
-            coverage.extraUploadBytes-=slot.actorSource->GetDesc().Width;
-            slot.FreeExtra();
+            slot.extended.reset();
+            if(slot.actorSource) {
+                coverage.extraUploadBytes-=slot.actorSource->GetDesc().Width;
+                slot.FreeExtra();
+            }
         }
     }
     bool Ok(HRESULT hr,const char* stage) noexcept {
@@ -344,6 +356,8 @@ struct Bridge::Impl {
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
         if(!Ok(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,&options,sizeof(options)),"DXR tier"))return false;
         if(options.RaytracingTier<D3D12_RAYTRACING_TIER_1_1)return Ok(DXGI_ERROR_UNSUPPORTED,"DXR 1.1 unavailable");
+        // DXGI residency is optional. No query failure disables the original scene.
+        (void)adapter->QueryInterface(IID_PPV_ARGS(&pool.adapter));
         if(!Programs(cancelled,stage) || cancelled.load(std::memory_order_relaxed))return false;
         stage.store("create queue and fences",std::memory_order_relaxed);
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -434,7 +448,26 @@ struct Bridge::Impl {
         // The screen reconstruction changes every frame. World geometry
         // stays in local coordinates, with the view transform on the TLAS
         // instance. Compare owned bytes (the caller may reuse an address).
-        if(!pages.Select(pageBlas && snapshot ? snapshot->layer : Layer{}))return false;
+        const auto next=pageBlas && snapshot ? snapshot->layer : Layer{};
+        if(next!=pages.layer)validExtra=next && ExtraCache::Valid(*next);
+        if(!pages.Select(next))return false;
+        const auto extra=validExtra && next ? next->extra : ExtraSnapshot{};
+        const auto spare=actorCount<coverage.capacity ? coverage.capacity-actorCount : 0u;
+        const auto demand=DemandPages(extra,spare);
+        s.extended=pool.Request(device.Get(),pageStride,demand,extra && spare && !extra->references.empty());
+        const bool settled=pages.info.active==pages.info.planned;
+        auto* extended=s.extended ? &s.extended->cache : nullptr;
+        if(extended)extended->Select(extra,(std::min)(s.extended->slots,demand),
+                                     settled ? kPageWrites-pages.info.built : 0);
+        pages.info.addedPages=extended ? extended->active : 0u;
+        pages.info.addedBuilds=extended ? extended->built : 0u;
+        pages.info.addedInstances=pages.info.addedTriangles=0;
+        pages.info.extraBytes=s.extended ? s.extended->bytes : 0u;
+        if(snapshot && extra) {
+            snapshot->extendedSlots.count.store(s.extended ? s.extended->slots : 0u,std::memory_order_relaxed);
+            snapshot->extendedBytes.count.store(pages.info.extraBytes,std::memory_order_relaxed);
+            snapshot->extendedStatus.count.store(static_cast<unsigned>(pool.status),std::memory_order_relaxed);
+        }
         const std::size_t bytes=camera.additional*sizeof(Triangle);
         // Holding the immutable publication prevents address reuse. Skip
         // all comparisons on unchanged frames. A fresh object with equal
@@ -450,16 +483,15 @@ struct Bridge::Impl {
             if(rebuilt)++revision;
         }
         const auto others=(bytes ? 2u : 1u)+pages.info.instances;
-        const auto layout=PlaceActors(actorCount,coverage.capacity,others,bytes,s.reserved,
-            [&](unsigned desired) {
-                if(serial<s.retry)return false;
+        const auto grow=[&](unsigned desired,UINT64& retry) {
+                if(serial<retry)return false;
                 ComPtr<ID3D12Resource> larger;
                 const auto size=std::size_t(desired+kActorExtras)*kDescriptorBytes;
                 D3D12_RANGE empty{};
                 void* mapped=nullptr;
                 if(!Buffer(size,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,larger,true) ||
                    FAILED(larger->Map(0,&empty,&mapped))) {
-                    ++coverage.allocationFailures;s.retry=serial+120;return false;
+                    ++coverage.allocationFailures;retry=serial+120;return false;
                 }
                 // The ring slot is retired. Keep the base upload intact,
                 // including its world revision, until the extension exists.
@@ -470,8 +502,14 @@ struct Bridge::Impl {
                 s.actorSource=std::move(larger);
                 s.actorMapped=static_cast<unsigned char*>(mapped);
                 return true;
-            });
-        actorCount=s.delivered=layout.count;
+            };
+        const auto core=PlaceActors(actorCount,coverage.capacity,others,bytes,s.reserved,
+            [&](unsigned desired){return grow(desired,s.retry);});
+        const auto extraPoses=settled && extra && core.count==actorCount ?
+            static_cast<unsigned>(extra->references.size())+(extended ? extended->instances : 0u) : 0u;
+        const auto layout=AddStaticPoses(core,extraPoses,coverage.capacity,others,bytes,s.reserved,
+            [&](unsigned desired){return pool.status==PoolStatus::available && grow(desired,s.retryExtra);});
+        actorCount=s.delivered=core.count;
         if(layout.tail && !bytes)s.uploaded=0; // a hidden world can return with the same revision
         const bool upload=bytes && s.uploaded!=revision;
         top.NumDescs=others+actorCount;
@@ -511,6 +549,37 @@ struct Bridge::Impl {
                 std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
             }
         }
+        // Append after the complete original prefix. Existing pages can
+        // take extra placements even with no new local-memory allocation.
+        unsigned additional=layout.count-actorCount;
+        const auto append=[&](unsigned id,UINT64 address,const Actor& pose,unsigned faces) {
+            desc.InstanceID=id;desc.AccelerationStructure=address;
+            InstanceTransform(pose,camera.view,desc.Transform);
+            std::memcpy(cursor,&desc,sizeof(desc));cursor+=sizeof(desc);
+            --additional;++pages.info.addedInstances;pages.info.addedTriangles+=faces;
+        };
+        if(extra && additional)for(const auto& ref:extra->references) {
+            if(!additional)break;
+            const auto slot=pages.mapping[ref.page];
+            append(kPageTag+slot*kPageFaces,pageBlas->GetGPUVirtualAddress()+slot*pageStride,
+                   ref.pose,static_cast<unsigned>(next->pages[ref.page]->faces.size()));
+        }
+        if(extended)for(unsigned i=0;i<extended->planned && additional;++i) {
+            const auto slot=extended->mapping[i];
+            if(slot==ExtraCache::missing)continue;
+            const auto& page=*extra->pages[i];
+            for(const auto& pose:page.poses) {
+                if(!additional)break;
+                append(kExtraTag+slot*kPageFaces,s.extended->blas->GetGPUVirtualAddress()+slot*pageStride,
+                       pose,static_cast<unsigned>(page.faces.size()));
+            }
+        }
+        top.NumDescs+=pages.info.addedInstances;
+        for(unsigned i=0;i<pages.info.addedBuilds;++i) {
+            const auto& faces=extended->entries[extended->writes[i]].page->faces;
+            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+(pages.info.built+i)*kPageBytes,
+                        faces.data(),faces.size()*sizeof(LocalFace));
+        }
         for(unsigned i=0;i<pages.info.built;++i) {
             const auto& faces=pages.entries[pages.writes[i]].page->faces;
             std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+i*kPageBytes,faces.data(),faces.size()*sizeof(LocalFace));
@@ -519,7 +588,8 @@ struct Bridge::Impl {
             std::memcpy(static_cast<unsigned char*>(data)+kExtraOffset,triangles,bytes);
             s.uploaded=revision;
         }
-        const auto payload=pages.info.built ? kPageOffset+pages.info.built*kPageBytes :
+        const auto totalWrites=pages.info.built+pages.info.addedBuilds;
+        const auto payload=totalWrites ? kPageOffset+totalWrites*kPageBytes :
             upload ? kExtraOffset+bytes : 0;
         const auto baseEnd=layout.external ? sizeof(camera) : layout.offset+sizeof(desc)*top.NumDescs;
         const D3D12_RANGE written{0,(std::max<UINT64>)(payload,baseEnd)};
@@ -560,7 +630,21 @@ struct Bridge::Impl {
             copy=Change(pageVertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
             list->ResourceBarrier(1,&copy);
         }
+        if(pages.info.addedBuilds) {
+            auto* dest=s.extended->vertices.Get();
+            auto copy=Change(dest,common,D3D12_RESOURCE_STATE_COPY_DEST);
+            list->ResourceBarrier(1,&copy);
+            for(unsigned i=0;i<pages.info.addedBuilds;++i) {
+                const auto slot=extended->writes[i];
+                const auto size=extended->entries[slot].page->faces.size()*sizeof(LocalFace);
+                list->CopyBufferRegion(dest,slot*kPageBytes,s.source.Get(),
+                    kPageOffset+(pages.info.built+i)*kPageBytes,size);
+            }
+            copy=Change(dest,D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
+            list->ResourceBarrier(1,&copy);
+        }
         list->SetComputeRootShaderResourceView(6,(pageVertices ? pageVertices.Get() : s.source.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(7,(s.extended ? s.extended->vertices.Get() : s.source.Get())->GetGPUVirtualAddress());
         static_assert(kVisibleTriangles%128==0);
         const UINT count=kVisibleTriangles+(rebuilt ? camera.additional : 0);
         list->Dispatch((count+127)/128,1,1);
@@ -595,6 +679,15 @@ struct Bridge::Impl {
             list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
             Ordered(list.Get(),nullptr);
         }
+        for(unsigned i=0;i<pages.info.addedBuilds;++i) {
+            const auto slot=extended->writes[i];
+            geometry.Triangles.VertexBuffer.StartAddress=s.extended->vertices->GetGPUVirtualAddress()+slot*kPageBytes;
+            geometry.Triangles.VertexCount=static_cast<UINT>(extended->entries[slot].page->faces.size())*3;
+            make.Inputs=bottom;
+            make.DestAccelerationStructureData=s.extended->blas->GetGPUVirtualAddress()+slot*pageStride;
+            list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
+            Ordered(list.Get(),nullptr);
+        }
         make.Inputs=top;make.DestAccelerationStructureData=tlas->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&make,0,nullptr);
         Ordered(list.Get(),tlas.Get());
@@ -623,11 +716,14 @@ struct Bridge::Impl {
         if(!asynchronous)context->Flush();
         if(!Ok(queue->Wait(producer.Get(),serial+1),"DXR wait"))return false;
         ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
+        // Mesh reconstruction and inline ray queries. BLAS builds and
+        // the private pipeline warmup are not workload dispatches.
+        crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra12,2);
         s.unsignalled=true;
         if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
         s.unsignalled=false;
         s.complete=++serial;
-        s.receipt.Submit(snapshot,pages.info.triangles,s.complete);
+        s.receipt.Submit(snapshot,pages.info.triangles,s.complete,pages.info.addedTriangles);
         s.actors.Submit(actorSnapshot,count,s.delivered,s.complete,coverage);
         s.camera=camera;
         if(asynchronous) {
@@ -793,6 +889,7 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     s.CollectRetired(done);
     for(auto& slot:s.slots) {
         slot.receipt.Retire(done);slot.actors.Retire(done,s.coverage);
+        if(slot.extended && !slot.unsignalled && slot.complete<=done)slot.extended.reset();
     }
     if(s.slots[s.serial%kFrames].complete>done)return nullptr;
     s.packed=true;

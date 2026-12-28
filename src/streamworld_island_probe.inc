@@ -1,0 +1,309 @@
+// Read-only, explicit offline observation of the game's actual
+// projectile batch. The shooting control, broadphase candidates,
+// filter and both endpoints come from one invocation of BulletCast.
+// No game collector, group table, trajectory or damage is modified.
+namespace islandprobe {
+namespace {
+constexpr unsigned kCollector=0x1768B78,kReset=0xFDF00,kAdd=0xD93980,kRay=0x11A7EE0;
+constexpr unsigned kSlots[]={0x978880,0xF6260,kReset,0xFDDB0,kAdd,0xFDEF0};
+constexpr unsigned kMostRays=32,kMostIds=4096;
+using Key=sw::BlockKey;
+using Id=std::uint32_t;
+struct Launch {
+    WeakRef round,shooter;
+    Key source{};
+    unsigned epoch=0,lastStep=0,serial=0;
+    Id filter=0;
+};
+std::map<const void*,Launch> launched;
+struct Flight {
+    WeakRef round,shooter;
+    unsigned step=0,epoch=0,fired=0,serial=0;
+    int team=0,age=0;
+    Id filter=0;
+    Key source{};
+    double from[3]{},to[3]{};
+    std::vector<Id> offered;
+    void Clear() noexcept {round.Reset();shooter.Reset();offered.clear();}
+};
+struct Count {
+    unsigned steps=0,casts=0,source=0,stale=0,lost=0,skipped=0,unsupported=0,rays=0;
+    unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
+    unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0;
+};
+Count total;
+Flight batch[kMostRays];
+unsigned used=0;
+DWORD thread=0;
+bool fault=false;
+
+bool Requested() noexcept {
+    wchar_t text[16]{};
+    return GetEnvironmentVariableW(L"EDF6_SW_ISLANDS",text,16)==7 &&
+           std::wcscmp(text,L"observe")==0;
+}
+bool Eligible() noexcept {
+    return phase==Phase::kLive && probe.run==Run::kStraight && probe.req.battle &&
+           probe.req.engage && !probe.req.hit && Cfg().debug && !InSession() && OnlineHostOnly();
+}
+bool Compatible() noexcept {
+    if(!MapRayReady() || !Matches(kRearOwner,kRearOwnerHead,sizeof kRearOwnerHead) ||
+       !Readable(image+kCollector,sizeof(kSlots)*2))return false;
+    for(unsigned i=0;i<std::size(kSlots);++i)
+        if(At<const void*>(image,kCollector+i*8)!=image+kSlots[i])return false;
+    struct Code {unsigned first,end;std::uint64_t digest;};
+    constexpr Code code[]={
+        {0xD93980,0xD939E4,0x94343A9EA1D2D57Full},
+        {0xFDF00,0xFDF78,0x4D95ECF0BA1CE66Bull},
+        {0x108260,0x1082DD,0x5AFA5A44AF88BDB4ull},
+        {0x11A7EE0,0x11A7FF7,0x59A947B3B2974E9Full},
+        {0xD93700,0xD9376E,0x9EFB92B61E5112F7ull},
+        {0x234D20,0x234D49,0xCE61E3362F498030ull},
+        {0x231840,0x2318DF,0x96C38DF7A8A77646ull},
+    };
+    for(const auto& part:code) {
+        if(!Readable(image+part.first,part.end-part.first))return false;
+        std::uint64_t h=0xcbf29ce484222325ull;
+        for(unsigned i=part.first;i<part.end;++i)h=(h^image[i])*1099511628211ull;
+        if(h!=part.digest){Log("SWISLAND unsupported code=0x%X",part.first);return false;}
+    }
+    return true;
+}
+const unsigned char* World() noexcept {
+    const auto* w=Holder();
+    if(!w)return nullptr;
+    const auto* filter=At<const unsigned char*>(w,0x4D8);
+    const auto* phaseTable=At<const unsigned char*>(w,0x4E0);
+    return filter && Readable(filter,0xA4) && At<const void*>(filter,0)==image+0x18BBFC0 &&
+           phaseTable && Readable(phaseTable,0x20) && At<const void*>(phaseTable,0)==image+0x1C21450 ? w : nullptr;
+}
+const unsigned char* Exact(const unsigned char* world,Id id) noexcept {
+    const auto* body=HkBody(world,id);
+    return body && At<Id>(body,kBodyId)==id ? body : nullptr;
+}
+bool Shooter(const ObjRef& who) noexcept {
+    if(!who || !objref::Exists(who))return false;
+    const auto it=probe.rear.find(who.obj);
+    return it!=probe.rear.end() && it->second.original && it->second.object.Ctrl()==who.ctrl &&
+           objref::ExistsHeld(it->second.object);
+}
+void Capture(const unsigned char* core,const void* wrapper,const float* start,const float* end,unsigned step) noexcept {
+    if(!TryAcquireSRWLockShared(&lock))return;
+    if(thread==GetCurrentThreadId() && !fault && Eligible()) {
+        ++total.casts;
+        do {
+            if(!core || !start || !end || !Readable(core,kCorePos+0x45) ||
+               At<Id>(core,0xAF0)!=0 || At<Id>(core,kCoreFlags)&1u || !core[0xBC4] ||
+               !(At<float>(core,kCoreDamage)>0.f))break;
+            const auto* world=World();
+            if(!world || !wrapper || !Readable(wrapper,0x60) || At<const void*>(wrapper,0x58)!=world) {
+                ++total.unsupported;break;
+            }
+            const ObjRef source{At<const void*>(core,0x9A8),At<const void*>(core,0x9B0)};
+            if(source.obj!=At<const void*>(core,0x740) || source.ctrl!=At<const void*>(core,0x748) ||
+               !Shooter(source)){++total.stale;break;}
+            ++total.source;
+            ShiftRound firing;
+            const auto* actor=static_cast<const unsigned char*>(source.obj);
+            if(!Readable(actor,kTeam+4) || !StreamWorldReadFlying(core-kBulletCore,firing) ||
+               !Readable(start,12) || !Readable(end,12) ||
+               !std::isfinite(start[0]+start[1]+start[2]+end[0]+end[1]+end[2])){++total.stale;break;}
+            auto it=launched.find(firing.object);
+            if(firing.age==0) {
+                const auto x=origin.x+At<float>(actor,kPosition),z=origin.z+At<float>(actor,kPosition+8);
+                if(!(std::abs(x)<1.e9 && std::abs(z)<1.e9)){++total.stale;break;}
+                Launch entry;
+                entry.round=ObjRef::Of(firing.object);entry.shooter=source;
+                if(!objref::ExistsHeld(entry.round) || !objref::ExistsHeld(entry.shooter)){++total.stale;break;}
+                entry.source=sw::BlockOf(x,z);
+                entry.epoch=originEpoch;entry.filter=At<Id>(core,0x890);entry.serial=++total.born;
+                try {it=launched.insert_or_assign(firing.object,std::move(entry)).first;}
+                catch(...){++total.skipped;break;}
+            }
+            if(it==launched.end()){++total.unbound;break;}
+            auto& seed=it->second;
+            if(!objref::ExistsHeld(seed.round) || !seed.round.Is(firing.object) || seed.shooter.Ctrl()!=source.ctrl ||
+               seed.shooter.ObjPtr()!=source.obj || seed.filter!=At<Id>(core,0x890)) {
+                launched.erase(it);++total.changed;break;
+            }
+            seed.lastStep=step;
+            const int n=At<int>(core,0x820);
+            if(n<=0)break;
+            const auto* list=At<const Id*>(core,0x818);
+            if(used==kMostRays || n>int(kMostIds) || !list || !Readable(list,std::size_t(n)*sizeof(Id))) {
+                ++total.skipped;break;
+            }
+            auto& s=batch[used];
+            s.round=ObjRef::Of(firing.object);s.shooter=source;
+            if(!objref::ExistsHeld(s.round) || !objref::ExistsHeld(s.shooter)){s.Clear();++total.stale;break;}
+            s.step=step;s.epoch=originEpoch;s.team=At<int>(actor,kTeam);s.age=firing.age;
+            s.source=seed.source;s.fired=seed.epoch;s.serial=seed.serial;s.filter=seed.filter;
+            const double offset[]={origin.x,origin.y,origin.z};
+            for(unsigned i=0;i<3;++i){s.from[i]=offset[i]+start[i];s.to[i]=offset[i]+end[i];}
+            try {s.offered.assign(list,list+n);}
+            catch(...){s.Clear();++total.skipped;break;}
+            ++used;
+        } while(false);
+    }
+    ReleaseSRWLockShared(&lock);
+}
+
+// The check uses a new local collector with a validated stock layout.
+// Its input is the shooter's exact ray filter. The game checks groups,
+// layers, compound children and geometry in the original World::CastRay.
+// Only candidate IDs in the captured native ray list may update this
+// collector. Sub-shapes are identified by the full generation.
+struct Input {float from[4],to[4];Id filter,extra;std::uint64_t pad;};
+struct Sink {
+    unsigned char result[0xA0]{};
+    const unsigned char* world=nullptr;
+    const Flight* ray=nullptr;
+    const Id* ids=nullptr;
+    unsigned count=0,visited=0,excluded=0;
+    bool invalid=false;
+};
+static_assert(sizeof(Input)==0x30 && offsetof(Sink,result)==0);
+using Add=void(__fastcall*)(void*,const void*);
+void __fastcall Receive(Sink* self,const unsigned char* hit) noexcept {
+    if(!hit){self->invalid=true;return;}
+    ++self->visited;
+    const Id id=At<Id>(hit,0x48);
+    const auto* b=Exact(self->world,id);
+    const float fraction=At<float>(hit,0x20);
+    if(!b || !b[0x88] || !(fraction>=0.f && fraction<=1.f)){self->invalid=true;return;}
+    // Validate the contact in the launcher's chart. A shot can cross
+    // a block or a floating origin without changing its firing cell.
+    const auto& ray=*self->ray;
+    const double base[]={sw::BlockOriginX(ray.source),0.,sw::BlockOriginZ(ray.source)};
+    const double offset[]={origin.x,origin.y,origin.z};
+    for(unsigned i=0;i<3;++i) {
+        const double x=ray.from[i]-base[i],y=ray.to[i]-base[i];
+        const double actual=double(At<float>(hit,4*i))+offset[i]-base[i];
+        if(!(std::abs(actual-(x+fraction*(y-x)))<=.05)){self->invalid=true;return;}
+    }
+    if(std::find(self->ids,self->ids+self->count,id)==self->ids+self->count){++self->excluded;return;}
+    reinterpret_cast<Add>(image+kAdd)(self->result,hit);
+}
+bool Replay(const Input& input,Sink& sink,Id& all) noexcept {
+    __try {
+        const auto* sys=At<const unsigned char*>(image,kHavokGlobal);
+        if(!sys || !Readable(sys,0x70) || At<const void*>(sys,kHolder)!=sink.world)return false;
+        const void* slots[std::size(kSlots)]{};
+        for(unsigned i=0;i<std::size(kSlots);++i)slots[i]=image+kSlots[i];
+        slots[4]=reinterpret_cast<const void*>(&Receive);
+        Put<const void*>(sink.result,0,slots);
+        reinterpret_cast<void(__fastcall*)(void*)>(image+kReset)(sink.result);
+        reinterpret_cast<void(__fastcall*)(const void*,void*,const Input*)>(image+kRay)(sys+0x10,&sink,&input);
+        Put<const void*>(sink.result,0,nullptr);
+        float contact[3];
+        LayerRay(input.from,input.to,input.filter,contact,&all);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
+    if(s.step!=step || s.epoch!=originEpoch || !objref::ExistsHeld(s.round) || !Shooter(s.shooter)) {
+        ++total.lost;return;
+    }
+    auto* const core=s.round.Obj()+kBulletCore;
+    if(!Readable(core,0xBC5) || At<Id>(core,0x890)!=s.filter ||
+       At<const void*>(core,0x9A8)!=s.shooter.ObjPtr() || At<const void*>(core,0x9B0)!=s.shooter.Ctrl() ||
+       !core[0x8C0]){++total.lost;return;}
+    const auto* ids=At<const Id*>(core,0x8C8);
+    const unsigned n=At<unsigned>(core,0x8D0);
+    if(!n){++total.empty;return;}
+    if(n>s.offered.size() || !ids || !Readable(ids,n*sizeof(Id))){++total.lost;return;}
+    for(unsigned i=0;i<n;++i) {
+        if(!Exact(world,ids[i]) || std::find(s.offered.begin(),s.offered.end(),ids[i])==s.offered.end()) {
+            ++total.lost;return;
+        }
+    }
+    alignas(16) Input input{};
+    const double offset[]={origin.x,origin.y,origin.z};
+    for(unsigned i=0;i<3;++i) {
+        input.from[i]=static_cast<float>(s.from[i]-offset[i]);input.to[i]=static_cast<float>(s.to[i]-offset[i]);
+    }
+    input.filter=s.filter;input.from[3]=input.to[3]=1.f;
+    const auto reference=At<int>(core,0x8FC);
+    if(reference<0 || reference>1){++total.lost;return;}
+    const Id raw=reference ? At<Id>(core,0x968) : sw::kNoBodyId;
+    if(reference && !Exact(world,raw)){++total.lost;return;}
+    alignas(16) Sink sink{};
+    sink.world=world;sink.ray=&s;sink.ids=ids;sink.count=n;
+    Id all=sw::kNoBodyId;
+    if(!Replay(input,sink,all)){fault=true;++total.faults;return;}
+    if(sink.invalid || world!=World() || originEpoch!=s.epoch){++total.lost;return;}
+    ++total.rays;
+    const Id chosen=At<int>(sink.result,0xC) ? At<Id>(sink.result,0x78) : sw::kNoBodyId;
+    if(!reference && chosen==sw::kNoBodyId)return;
+    total.original+=reference!=0;
+    const auto* body=Exact(world,chosen);
+    const auto* target=body ? RearBodyOwner(chosen) : nullptr;
+    const auto other=probe.rear.find(target);
+    const bool actor=target && other!=probe.rear.end() && other->second.original &&
+                     objref::ExistsHeld(other->second.object) && other->second.object.Is(target);
+    const bool fixed=body && (At<Id>(body,kBodyFlags)&1u);
+    double error=0.;
+    for(int i=0;i<3;++i)
+        error=std::hypot(error,double(At<float>(sink.result,0x30+4*i))-At<float>(core,0x920+4*i));
+    const bool same=body && raw==chosen && reference && error<=.002;
+    const bool occluded=all!=sw::kNoBodyId && all!=chosen;
+    total.matched+=same;total.mismatches+=!same;
+    total.actors+=same && actor;total.fixed+=same && fixed;total.occluded+=occluded;
+    const auto at=sw::BlockOf(s.from[0],s.from[2]);
+    total.otherCell+=at!=s.source;total.otherEpoch+=s.epoch!=s.fired;
+    if(total.lines++<96 || (s.epoch!=s.fired && total.otherEpoch<=16))
+        Log("SWISLAND ray epoch=%u fired=%u serial=%u step=%u age=%d team=%d source=(%d,%d) cell=(%d,%d) filter=%u offered=%zu allowed=%u "
+            "all=%u original=%u selected=%u visited=%u excluded=%u actor=%d fixed=%d same=%d error_mm=%.4f",
+            s.epoch,s.fired,s.serial,step,s.age,s.team,s.source.x,s.source.z,at.x,at.z,s.filter,s.offered.size(),n,
+            all,raw,chosen,sink.visited,sink.excluded,actor ? 1 : 0,fixed ? 1 : 0,same ? 1 : 0,error*1000.);
+}
+
+void Complete(unsigned step) noexcept {
+    if(!TryAcquireSRWLockShared(&lock))return;
+    if(thread==GetCurrentThreadId()) {
+        const auto* world=Eligible() && !fault ? World() : nullptr;
+        ++total.steps;
+        for(unsigned i=0;i<used;++i) {
+            if(world && !fault)Inspect(batch[i],step,world);
+            else ++total.lost;
+            batch[i].Clear();
+        }
+        used=0;
+        for(auto it=launched.begin();it!=launched.end();) {
+            const auto& flight=it->second;
+            if(!world || !objref::ExistsHeld(flight.round) || !objref::ExistsHeld(flight.shooter) ||
+               step-flight.lastStep>120u)it=launched.erase(it);
+            else ++it;
+        }
+    }
+    ReleaseSRWLockShared(&lock);
+}
+constexpr Observer callbacks{&Capture,&Complete};
+} // namespace
+
+void Stop() noexcept {
+    if(!thread)return;
+    observer.store(nullptr,std::memory_order_release);
+    launched.clear();
+    for(auto& s:batch){s.Clear();std::vector<Id>{}.swap(s.offered);}
+    Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
+        "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
+        "born=%u unbound=%u changed=%u other_epoch=%u",
+        total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
+        total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
+        total.born,total.unbound,total.changed,total.otherEpoch);
+    used=0;thread=0;
+}
+void Update() noexcept {
+    if(!Eligible()){Stop();fault=false;return;}
+    static const bool enabled=Requested();
+    if(!enabled)return;
+    if(fault){Stop();return;}
+    if(thread || !probe.rearSeeded)return;
+    if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
+    total={};thread=GetCurrentThreadId();
+    observer.store(&callbacks,std::memory_order_release);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu",originEpoch,thread);
+}
+} // namespace islandprobe
