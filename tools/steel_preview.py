@@ -27,6 +27,7 @@ import stage_steel_primer
 PLUGINS = ('Plugins/EDF6VehicleCrew.dll', 'Plugins/EDF6AutoTurret.dll',
            'Plugins/EDF6LandBattleship.dll', 'Plugins/EDF6VehicleCrew.worldcover.bin')
 DEM = 'Plugins/EDF6VehicleCrew.worlddem.bin'
+LOCAL_POINTS = 'MISSION/EDF6/EDF6TR_RANGE/MISSION.RMPA'
 COVER = PLUGINS[-1]
 MAP = 'MAP/AF_STEELTIDE.MAC'
 INI = 'Plugins/EDF6VehicleCrew.ini'
@@ -59,32 +60,101 @@ def archive_parts(archive: Path, game: Path):
     return info, files
 
 
+def load_street(files: dict, folder: Path, dem: Path, cover: Path, coords, *, expected=None) -> dict:
+    """Validate local data before adding any of its original game-derived files to the placement."""
+    from earth_local_files import validate
+    paths, seen = validate(folder,dem,*coords)
+    raw = (folder/'survey.json').read_bytes()
+    verified = json.loads(raw)
+    if expected is not None:
+        if (not expected or hashlib.sha256(raw).hexdigest()!=expected.get('survey') or
+                seen['hash']!=expected.get('hash') or seen['buildings']!=expected.get('buildings')
+                or seen['groups']!=expected.get('groups')):
+            raise ValueError('本地街区与实测版本不一致。')
+    staged = {}
+    for name,path,limit in ((DEM,dem,256*1024**2),(COVER,cover,256*1024**2)):
+        if path.is_symlink() or not 0 < path.stat().st_size <= limit:
+            raise ValueError('区域文件不完整。')
+        data = path.read_bytes()
+        if expected is not None and hashlib.sha256(data).hexdigest() != expected['dem' if name==DEM else 'cover']:
+            raise ValueError('地理包与本地街区清单不一致。')
+        staged[name] = data
+    for dest,path in paths.items():
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest()!=verified['files'][path.name]['sha256']:
+            raise ValueError('读取街区时检测到内容变化。')
+        staged[dest] = data
+    files.update(staged)
+    counts = verified.get('height_basis',{})
+    print(f'地物记录 {seen["buildings"]} 栋，其中地图标注高度 {counts.get("height",0)} 栋，按层数估高 {counts.get("levels",0)} 栋。')
+    print(f'道路 {seen["source_roads"]} 条，水域节点 {seen["wet"]} 个。已有精细测区保留原始数据。')
+    print('© OpenStreetMap contributors · ODbL 1.0 · https://www.openstreetmap.org/copyright')
+    return seen
+
+
+def prepare_town(args, info: dict, files: dict, root: Path, game: Path, work: Path):
+    """Return placement sources while the launcher owns the temporary directory."""
+    if not args.town:
+        geographic_assets(args,info,files,root)
+        if not args.krumlov:
+            return None
+        sample = info['local_sample']
+        if not sample.get('spawn_receipt'):
+            return None
+        receipt = root/'urban-analysis'/('krum-spawn3.json' if sample.get('parked') else 'krum-spawn.json')
+        if digest(receipt)!=sample['spawn_receipt']:
+            raise ValueError('街区出生点校验记录已变化。')
+        return root/'urban-local',root/'urban-raw'/'krumlov'/Path(DEM).name,json.loads(receipt.read_bytes())
+    if args.region or args.krumlov or not args.earth or DEM not in info.get('files',{}):
+        raise ValueError('街区预取必须单独指定 --earth LAT LON。')
+    import earth_survey
+    base = work/'original-cover.bin'
+    base.write_bytes(files[COVER])
+    area = work/'place'
+    if args.town=='online':
+        print('将请求选定地点的地图范围及地形分块。原始公开资料缓存在本机。',flush=True)
+    result = earth_survey.build(root,area,*args.earth,game=game,online=args.town=='online',cover=base)
+    # Reuse the same float32 origin for both geometry and the native mission.
+    args.earth = (result['latitude'],result['longitude'])
+    folder,dem,cover = area/'local',area/Path(DEM).name,area/Path(COVER).name
+    if digest(dem)!=result['height']['sha256'] or digest(cover)!=result['cover']['sha256']:
+        raise ValueError('地理校验结果与本机数据不符。')
+    seen = load_street(files,folder,dem,cover,args.earth)
+    if seen!=result['census']:
+        raise ValueError('街区清单已改变。')
+    return (folder,dem,None) if seen['buildings'] else None
+
+
+def clear_vehicles(mods: Path, files: dict, town) -> None:
+    if town is None:
+        return
+    import earth_local_spawn as spawn
+    folder,dem,receipt = town
+    if digest(dem)!=hashlib.sha256(files[DEM]).hexdigest():
+        raise ValueError('检查车位前高程资料已改变。')
+    if receipt is None:
+        receipt = spawn.prepare(mods,folder,dem,parked=True)
+    mission = (mods/spawn.RANGE/'MISSION.AC').read_bytes()
+    source = (mods/LOCAL_POINTS).read_bytes()
+    updated = spawn.apply(source,receipt,mission=mission,folder=folder,dem=dem,mods=mods)
+    if receipt['moves']:
+        files[LOCAL_POINTS] = updated
+    print(f'检查车位 {receipt["examined"]}/{receipt["vehicles"]}，临时平移 {len(receipt["moves"])} 处。')
+    for move in receipt['moves']:
+        print(f'  车位 {move["slot"]} 在本地 X、Z 轴分别移动 {move["dx"]}、{move["dz"]} 米。')
+    if receipt['unresolved']:
+        print('以下车位缺少可靠的几何或方向，保留原位',receipt['unresolved'])
+
+
 def geographic_assets(args, info: dict, files: dict, root: Path) -> None:
     """All preprocessing is done before acquiring the game. Networking is opt-in."""
     if args.krumlov:
-        from earth_local_files import validate
         if args.region or args.earth is not None:
             raise ValueError('街区示例已有固定的经纬度和地理包。')
         args.earth = (48.8107,14.3150)
         raw, built = root/'urban-raw'/'krumlov',root/'urban-local'
         dem, cover = raw/Path(DEM).name, raw/Path(COVER).name
-        paths, seen = validate(built,dem,*args.earth)
-        expected = info.get('local_sample',{})
-        if (not expected or digest(dem)!=expected.get('dem') or digest(cover)!=expected.get('cover')
-                or digest(built/'survey.json')!=expected.get('survey') or seen['hash']!=expected.get('hash')
-                or seen['buildings']!=expected.get('buildings') or seen['groups']!=expected.get('groups')):
-            raise ValueError('本地街区与实测版本不一致。')
-        trial = {DEM:dem.read_bytes(), COVER:cover.read_bytes()}
-        if any(hashlib.sha256(trial[k]).hexdigest() != expected[key] for k,key in ((DEM,'dem'),(COVER,'cover'))):
-            raise ValueError('读取地理包时检测到内容变化。')
-        checked = json.loads((built/'survey.json').read_bytes())['files']
-        for dest,path in paths.items():
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != checked[path.name]['sha256']:
-                raise ValueError('读取街区时检测到内容变化。')
-            trial[dest] = data
-        files.update(trial)
-        print(f'克鲁姆洛夫有 {seen["buildings"]} 栋建筑记录，其中部分楼高按地图层数估算。')
+        load_street(files,built,dem,cover,args.earth,expected=info.get('local_sample',{}))
         return
     if not args.region:
         return
@@ -153,7 +223,7 @@ def settings(args):
         lat, lon = args.earth
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise ValueError('纬度须在 ±90 度内，经度须在 ±180 度内。')
-        values.extend(('EarthRange=1', f'EarthLatitude={lat:.7f}', f'EarthLongitude={lon:.7f}'))
+        values.extend(('EarthRange=1', f'EarthLatitude={lat:.12f}', f'EarthLongitude={lon:.12f}'))
     return tuple(values)
 
 
@@ -201,8 +271,9 @@ def session(game: str, files: dict):
     drive.require_closed()
     from earth_local_files import allowed
     additional = set(files).difference((*PLUGINS, DEM, MAP, INI, *stage_steel_primer.FRAME_FILES))
+    local = 'MAP/AF_PLACE_EARTHLOCAL.PROPS' in files and DEM in files and INI in files
     if (drive.anything_left(game) or (mods/'Plugins/EDF6Autopilot.dll').exists()
-            or any(not allowed(k) for k in additional)):
+            or any(not allowed(k) and not (k==LOCAL_POINTS and local) for k in additional)):
         raise RuntimeError('存在未还原的测试或未知文件，未写入候选版。')
     for name in files:
         if (mods/name).resolve() != mods.resolve()/name:
@@ -239,29 +310,34 @@ def main():
     parser.add_argument('--shared', action='store_true')
     parser.add_argument('--field', action='store_true')
     parser.add_argument('--shadow', action='store_true')
+    parser.add_argument('--town',choices=('offline','online'),help='generate one local street layer with public data and the installed assets')
     parser.add_argument('--region',choices=('offline','online'),help='cache-only or opt-in regional elevation and land-cover fetch')
     parser.add_argument('--krumlov',action='store_true',help='load the verified local town and its matching terrain')
     parser.add_argument('--menu', action='store_true')
     parser.add_argument('--earth', nargs=2, type=float, metavar=('LAT', 'LON'))
     args = parser.parse_args()
     if args.menu:
-        if args.play or args.test_restore or args.earth or args.region or args.krumlov or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
+        if args.play or args.test_restore or args.earth or args.region or args.town or args.krumlov or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
             parser.error('--menu cannot be mixed with a preset')
         print('EDF6 全军出击 · 本地试用')
         print('1  日常设置    2  DX12 分段试用    3  本地地理起点    4  仅检查挂载和还原')
-        print('5  克鲁姆洛夫街区    6  在线预取附近地形    7  从已有缓存预取附近地形    0  退出')
-        print('只有选项 6 会联网预取公开地形和地表。请求的图幅与范围能反映大致区域，下载上限 72 MiB。')
-        choice = input('选择 0–7  ').strip()
+        print('5  克鲁姆洛夫街区    6  在线预取附近地形    7  使用缓存地形')
+        print('8  在线预取并生成附近街区    9  使用缓存生成街区    0  退出')
+        print('6 和 8 将向公开数据服务请求分块，地形和地表下载上限 72 MiB。')
+        print('8 还会向 Overpass API 发送选定地点的精确查询范围，另下载最多 36 MiB。')
+        print('其余地理选项只用本机资料。已有街区以原测区为准。')
+        choice = input('选择 0–9  ').strip()
         if choice == '0':
             return
-        if choice not in ('1','2','3','4','5','6','7'):
-            parser.error('请选择 0–7。')
+        if choice not in ('1','2','3','4','5','6','7','8','9'):
+            parser.error('请选择 0–9。')
         args.play = choice != '4'
         args.test_restore = choice == '4'
         args.tested_graphics = choice == '2'
         args.krumlov = choice == '5'
         args.region = {'6':'online','7':'offline'}.get(choice)
-        if choice in ('3','6','7'):
+        args.town = {'8':'online','9':'offline'}.get(choice)
+        if choice in ('3','6','7','8','9'):
             try:
                 args.earth = (float(input('纬度（北正南负）  ')),float(input('经度（东正西负）  ')))
             except ValueError:
@@ -272,7 +348,12 @@ def main():
         parser.error('--tested-graphics selects its own graphics switches')
     game = gamedir.find_or_dev()
     info, files = archive_parts(args.archive, Path(game))
-    geographic_assets(args, info, files, Path(__file__).resolve().parents[1]/'build')
+    with tempfile.TemporaryDirectory(prefix='edf6-survey-') as work:
+        town = prepare_town(args,info,files,Path(__file__).resolve().parents[1]/'build',Path(game),Path(work))
+        launch_prepared(args,game,info,files,town)
+
+
+def launch_prepared(args,game,info,files,town):
     requested = settings(args)
     if args.tested_graphics:
         graphics = tested_graphics(info)
@@ -282,10 +363,12 @@ def main():
         if not (Path(game)/allforces_launch.AF_DIR).is_dir() or allforces_launch.is_mounted(game):
             raise RuntimeError('请先结束现有挂载，日常安装保持原样。')
         if not (args.play or args.test_restore):
+            clear_vehicles(Path(game)/allforces_launch.AF_DIR,files,town)
             prepare(Path(game)/allforces_launch.AF_DIR, info, files, requested)
             print('只读校验通过，未启动或更改游戏。')
             return
         with drive.test_mount(game):
+            clear_vehicles(Path(game)/'Mods',files,town)
             prepare(Path(game)/'Mods', info, files, requested)
             with session(game, files):
                 if args.play:

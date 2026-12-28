@@ -98,6 +98,30 @@ class Receipt(unittest.TestCase):
         with self.assertRaises(ValueError):
             spawn.apply(data,dict(proof,active='wrong'),mission=AC,folder=Path('.'),dem=Path('grid'))
 
+    def test_only_explicit_parked_equal_endpoints_get_the_native_zero_branch(self):
+        data=bytearray(points())
+        struct.pack_into('>3f',data,68,0.,.8,0.)
+        struct.pack_into('>3f',data,84,0.,.8,0.)
+        data=bytes(data)
+        ac=AC.replace(b'one.sgo',b'one_parked_mission.sgo')
+        proof=receipt(data,ac)
+        proof['parked']=True
+        proof['moves'][0].update(model='one_parked_mission.sgo',dx=-93,dz=-146)
+        proof['checks'][0].update(zero=True,flight=True,ground_gap_m=.12299)
+        q=rmpa.points(spawn._translate(data,ac,proof))[0]
+        self.assertEqual(q.pos,q.face)
+        self.assertEqual(q.pos,(-93.,rmpa.points(data)[0].pos[1],-146.))
+        np.testing.assert_array_equal(spawn.frame(q,zero=True),np.eye(3))
+        for key,value in [('ground_gap_m',-.04),('ground_gap_m',1.4),('legacy',True),('flight',False)]:
+            bad=copy.deepcopy(proof)
+            bad['checks'][0][key]=value
+            with self.assertRaises(ValueError):
+                spawn._translate(data,ac,bad)
+        with self.assertRaises(ValueError):
+            spawn._translate(data,ac,dict(proof,parked=False))
+        with self.assertRaises(ValueError):
+            spawn.shifted(q,300,0,zero=True)
+
     def test_unspecified_heading_and_roundoff_are_rejected(self):
         p=rmpa.Point('a',(1.,.8,3.),(1.,.9,3.))
         with self.assertRaises(ValueError):
@@ -125,6 +149,25 @@ class Contact(unittest.TestCase):
         self.assertTrue(self.town.hits(self.vehicle,np.array([1.12,.8,0.]),clearance=.3))
         self.assertFalse(self.town.hits(self.vehicle,np.array([0.,5.,0.])))
         self.assertFalse(self.town.hits(self.vehicle,np.array([0.,.8,4.])))
+
+    def test_support_checks_intersections_of_folded_ground_edges(self):
+        # One terrain triangle diagonal intersects a box edge at (2,2).
+        # Counting box corners only would miss the highest point.
+        class Terrain:
+            @staticmethod
+            def bed(e,n):
+                return 2.-np.abs(4.+e-n)
+        box=([],np.array([[1.,2.5,2.]]),np.array([[2.5,3.,2.5]]),[])
+        self.assertAlmostEqual(spawn._surface_gap(Terrain(),box,np.zeros(3)),.5)
+
+    def test_player_clearance_uses_mission_positions(self):
+        self.town.height=lambda p,x,z:p.pos[1]+5.
+        boxes=spawn._players(points(),b'CreatePlayer("second");',self.town)
+        self.assertEqual(len(boxes),1)
+        self.assertLess(boxes[0][0][0],-243.)
+        self.assertGreater(boxes[0][1][2],139.)
+        with self.assertRaises(ValueError):
+            spawn._players(points(),b'CreatePlayer("missing");',self.town)
 
     def test_nearest_collision_free_lattice_and_occupied_neighbour(self):
         self.town.height=lambda p,x,z:0.

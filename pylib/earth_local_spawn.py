@@ -61,17 +61,22 @@ def bindings(source: bytes, mission: bytes):
     return out
 
 
-def frame(p):
+def frame(p,*,zero=False):
     # The three constructors call the yaw-only named pose reader.
     dx,dz = (float(np.float32(p.face[i]-p.pos[i])) for i in (0,2))
+    if zero and p.pos==p.face:
+        # EDF.dll 0x6F83B0 explicitly initializes yaw to zero before
+        # checking the XZ direction. Equal endpoints keep this branch.
+        return np.eye(3)
     check(abs(dx)+abs(dz)>1.e-6,'undefined heading')
     yaw = float(np.float32(math.atan2(dx,dz)))
     c,s = math.cos(yaw),math.sin(yaw)
     return np.array([[c,0,-s],[0,1,0],[s,0,c]])
 
 
-def shifted(p,dx,dz):
-    check(all(type(v) is int for v in (dx,dz)) and 0<dx*dx+dz*dz<=MAX_MOVE**2,'bad displacement')
+def shifted(p,dx,dz,*,zero=False):
+    limit=256 if zero and p.pos==p.face else MAX_MOVE
+    check(all(type(v) is int for v in (dx,dz)) and 0<dx*dx+dz*dz<=limit**2,'bad displacement')
     def at(v):
         return float(np.float32(v[0]+dx)),v[1],float(np.float32(v[2]+dz))
     xyz,face = at(p.pos),at(p.face)
@@ -107,6 +112,7 @@ def layer(folder,dem):
     grid = osm.Ground(dem,lat,lon,max(768,receipt['half']),type('Bed',(),{'depth':terrain}))
     evidence = dict(survey=sha((folder/'survey.json').read_bytes()),plan=sha(data),props=sha(body),
                     lat=lat,lon=lon,terrain_key=stats['terrain_key'],grid=stats['hash'])
+    grid.half = receipt['half']
     grid.cover = terrain
     grid.rectangles = []
     for p in rows:
@@ -208,8 +214,8 @@ def geometry(raw):
     return pieces
 
 
-def vehicle(pieces,p):
-    rot = frame(p)
+def vehicle(pieces,p,*,zero=False):
+    rot = frame(p,zero=zero)
     cloud=[v@rot for v,r in pieces]
     rad=np.array([r for v,r in pieces])
     lo=np.array([q.min(0) for q in cloud])-rad[:,None]
@@ -217,7 +223,113 @@ def vehicle(pieces,p):
     return cloud,lo,hi,rad
 
 
-def inventory(mods,bindings):
+
+def _flight_parts(raw,spec):
+    # body506.cpp installs just the tagged compound. Its points are
+    # relative to the SGO centre. The other seven bodies are proxies.
+    raw_centre=spec['heli_rigid_body'][0]
+    centre=np.array([float(getattr(q,'value',q)) for q in raw_centre])
+    check(centre.shape==(3,) and np.isfinite(centre).all(),'invalid airframe centre')
+    systems=sc.Shkt(raw).systems
+    check(len(systems)==1,'ambiguous airframe')
+    bodies=[b for b in systems[0].bodies if b.name=='RagDollProxys.body']
+    check(len(bodies)==1 and bodies[0].shape.type.full_name=='hknpCompoundShape','no flight compound')
+    parts=sc.pieces(bodies[0])
+    instances=hkshape.instances(bodies[0].shape)
+    check(len(parts)==len(instances)>0 and all(tuple(scale)==(1.,1.,1.) for _,_,scale,_ in instances),
+          'incomplete flight hull')
+    return [(np.asarray(points)+centre,r) for points,r in parts]
+
+
+def _surface_gap(terrain,v,at):
+    """Conservative vertical separation for every proxy over every folded grid triangle.
+
+    The maximum of a planar triangle clipped by a rectangle is attained
+    at a corner, a grid vertex or an intersection of their edges.
+    """
+    xs,zs,levels=[],[],[]
+    for lo,hi in zip(v[1]+at,v[2]+at):
+        xx=[lo[0],hi[0],*range(4*math.ceil(lo[0]/4.),4*math.floor(hi[0]/4.)+1,4)]
+        zz=[lo[2],hi[2],*range(4*math.ceil(lo[2]/4.),4*math.floor(hi[2]/4.)+1,4)]
+        points=[(x,z) for x in xx for z in zz]
+        for k in range(math.ceil((lo[0]+lo[2])/4.),math.floor((hi[0]+hi[2])/4.)+1):
+            points.extend((x,4*k-x) for x in xx if lo[2]<=4*k-x<=hi[2])
+            points.extend((4*k-z,z) for z in zz if lo[0]<=4*k-z<=hi[0])
+        for x,z in points:
+            xs.append(x)
+            zs.append(z)
+            levels.append(lo[1])
+    return float(np.min(np.asarray(levels)-terrain.bed(-np.asarray(xs),np.asarray(zs))))
+
+
+def _parked_points(town,v,p,others):
+    """Reject occupied intervals in bulk before exact convex/triangle queries."""
+    import earth_local_osm as osm
+    limit=min(256,town.terrain.half)
+    x0,_,z0=p.pos
+    low,high=v[1].min(0),v[2].max(0)
+    axis=np.arange(-limit,limit+1)
+    dx,dz=np.meshgrid(axis,axis)
+    x,z=dx+x0,dz+z0
+    keep=((dx*dx+dz*dz>0)&(dx*dx+dz*dz<=limit*limit)&(x+low[0]>-limit)&(x+high[0]<limit)&
+          (z+low[2]>-limit)&(z+high[2]<limit))
+    x,z=x[keep],z[keep]
+    if not len(x):
+        return
+    y=town.terrain.bed(-x,z)+p.pos[1]
+    ok=town.terrain.cover[np.rint(z/8).astype(int)+768,np.rint(x/8).astype(int)+768]==0
+    for a,b in others:
+        ok &= ((x+high[0]+.38<a[0])|(x+low[0]-.38>b[0])|(z+high[2]+.38<a[2])|(z+low[2]-.38>b[2]))
+    x,y,z=x[ok],y[ok],z[ok]
+    # Screen by interior points. A hull enclosed in a closed building
+    # must be refused even when none of its edges crosses an outer face.
+    lattice=ws.Lattice(limit+4,1)
+    raster=np.zeros((lattice.n,lattice.n),np.uint16)
+    for i,t in enumerate(town.buildings):
+        c,s=detmath.turn(t.yaw)
+        holes=[np.column_stack([-t.centre[0]+c*r[:,0]-s*r[:,1],t.centre[1]-s*r[:,0]-c*r[:,1]])
+               for r in t.shape.holes()]
+        osm.stamp(raster,lattice,[building_plan.outline(t),*holes],i+1)
+    floor=np.r_[np.nan,town.low[:,1]]
+    roof=np.r_[np.nan,[t.ground+t.shape.height for t in town.buildings]]
+    for q in v[0]:
+        a,b,c=q.mean(0)
+        index=raster[np.rint(z+c).astype(int)-lattice.lo,np.rint(x+a).astype(int)-lattice.lo]
+        ok=(index==0)|(y+b<floor[index])|(y+b>roof[index])
+        x,y,z=x[ok],y[ok],z[ok]
+    # A positive separation of 8 cm covers two independent 3.05 cm
+    # quantisation errors, one at the anchor and one at the wheel.
+    for i in np.argsort(v[1][:,1],kind='stable'):
+        lo,hi=v[1][i],v[2][i]
+        for ux in (lo[0],hi[0]):
+            for uz in (lo[2],hi[2]):
+                if not len(x):
+                    return
+                ok=town.terrain.bed(-x-ux,z+uz)+.08 <= y+lo[1]
+                x,y,z=x[ok],y[ok],z[ok]
+    order=np.lexsort((z,x,(x-x0)**2+(z-z0)**2))
+    for i in order:
+        at=np.array([x[i],y[i],z[i]])
+        if town.blocked(x[i],z[i]) or town.hits(v,at,clearance=.38,first=True):
+            continue
+        gap=_surface_gap(town.terrain,v,at)
+        if .08<=gap<=1.0:
+            yield int(x[i]-x0),int(z[i]-z0),gap
+
+
+def _players(source,mission,town):
+    keys=re.findall(r'^\s*CreatePlayer\(\s*"([^"]+)"',mission.decode('utf-8-sig'),re.M)
+    named={p.name:p for p in rmpa.points(source)}
+    check(keys and all(k in named for k in keys),'unresolved mission player')
+    out=[]
+    for key in keys:
+        p=named[key]
+        x,_,z=p.pos
+        y=town.height(p,x,z)
+        out.append((np.array([x-.6,y-1.,z-.6]),np.array([x+.6,y+1.8,z+.6])))
+    return out
+
+def inventory(mods,bindings,parked=False):
     import rootcpk
     archive = None
     def read(name):
@@ -233,17 +345,24 @@ def inventory(mods,bindings):
     result = []
     for slot,kind,name,model,off,p,movable in bindings:
         try:
-            frame(p)
+            zero=bool(parked and movable and kind=='CreateVehicle2' and p.pos==p.face)
+            frame(p,zero=zero)
             doc = read(model)
             spec = sc.load_plain(doc)
             ref = spec['ragdoll'][0].split('/')[-1]
             check(ref.lower().endswith('.shkt'),'unknown body package')
-            if ref not in cached:
+            flight=bool(parked and ref.lower().endswith('_airframe.shkt') and 'heli_rigid_body' in spec)
+            check(not zero or (flight and '_parked_' in model.lower()),'unknown coincident point')
+            cache_key=(ref,model if flight else None)
+            if cache_key not in cached:
                 data = read(ref)
-                cached[ref] = (geometry(data),sha(data),data[:8]==sc.PACKFILE_MAGIC)
-            pcs,digest,legacy = cached[ref]
-            v = vehicle(pcs,p)
+                parts=_flight_parts(data,spec) if flight else geometry(data)
+                cached[cache_key] = (parts,sha(data),data[:8]==sc.PACKFILE_MAGIC)
+            pcs,digest,legacy = cached[cache_key]
+            v = vehicle(pcs,p,zero=zero)
             proof = dict(slot=slot,model=model,sgo=sha(doc),rig=ref,rig_hash=digest,pieces=len(pcs),legacy=legacy)
+            if parked:
+                proof.update(zero=zero,flight=flight)
         except (KeyError,IndexError,TypeError,AttributeError,ValueError,OSError,struct.error) as error:
             v = None
             proof = dict(slot=slot,model=model,unsupported=type(error).__name__)
@@ -275,14 +394,15 @@ def locations(p,others,vehicle,town):
     return None
 
 
-def prepare(mods: Path,folder: Path,dem: Path) -> dict:
+def prepare(mods: Path,folder: Path,dem: Path,*,parked: bool=False) -> dict:
     site=mods/RANGE
     source=(site/'MISSION.RMPA').read_bytes()
     mission=(site/'MISSION.AC').read_bytes()
     specs=bindings(source,mission)
     terrain,buildings,evidence=layer(folder,dem)
     town=Town(terrain,buildings)
-    fleet=inventory(mods,specs)
+    fleet=inventory(mods,specs,parked)
+    people=_players(source,mission,town) if parked else []
     occupied=[]
     for (_,_,_,_,_,p,_),(v,_) in zip(specs,fleet):
         x,_,z=p.pos
@@ -303,10 +423,20 @@ def prepare(mods: Path,folder: Path,dem: Path) -> dict:
         # an occupancy check only, never as the reason to move an actor.
         if not movable or record['legacy']:
             continue
-        delta=locations(p,occupied[:index]+occupied[index+1:],v,town)
-        if not delta:
-            continue
-        dx,dz=delta
+        others=occupied[:index]+occupied[index+1:]+people
+        if record.get('zero'):
+            if not all(u for u,q in fleet):
+                continue
+            fit=next(_parked_points(town,v,p,others),None)
+            if not fit:
+                continue
+            dx,dz,gap=fit
+            record.update(ground_gap_m=round(gap,5),distance_m=round(math.hypot(dx,dz),5))
+        else:
+            delta=locations(p,others,v,town)
+            if not delta:
+                continue
+            dx,dz=delta
         to=np.array([x+dx,town.height(p,x+dx,z+dz),z+dz])
         occupied[index]=tuple(bound+to-a for bound in occupied[index])
         record.update(after=len(town.hits(v,to)),clearance_hits=len(town.hits(v,to,clearance=CLEARANCE)),
@@ -316,6 +446,8 @@ def prepare(mods: Path,folder: Path,dem: Path) -> dict:
     receipt=dict(version=VERSION,original=sha(source),mission=sha(mission),profile=evidence,vehicles=len(specs),
                  moves=changes,checks=[record for _,record in fleet],examined=sum(v is not None for v,r in fleet),
                  unresolved=unresolved)
+    if parked:
+        receipt['parked']=True
     receipt['active']=sha(_translate(source,mission,receipt))
     return receipt
 
@@ -341,7 +473,12 @@ def _translate(source,mission,receipt):
               and proof['building_rows'] and proof['after']==proof['clearance_hits']==0,
               'no demonstrated overlap or new clearance')
         check(proof['heading_error_rad']==0 and proof['height_change']==0,'rotation or authored altitude changed')
-        changed[name]=shifted(p,item['dx'],item['dz'])
+        zero=bool(proof.get('zero'))
+        if zero:
+            check(receipt.get('parked') is True and kind=='CreateVehicle2' and p.face==p.pos
+                  and proof['flight'] and '_parked_' in model.lower() and .08<=proof['ground_gap_m']<=1.,
+                  'unsupported zero-vector translation')
+        changed[name]=shifted(p,item['dx'],item['dz'],zero=zero)
         permitted.update(off+field+i for field in (4,12,20,28) for i in range(4))
     result=rmpa.moved(source,changed)
     check(len(source)==len(result) and all(a==b or i in permitted for i,(a,b) in enumerate(zip(source,result))),
@@ -352,7 +489,7 @@ def _translate(source,mission,receipt):
     for (a,p),(b,q) in zip(original,moved):
         check(a==b and p.name==q.name,'point identity changed')
         if p.name in changed:
-            check((q.pos,q.face)==changed[p.name] and np.array_equal(frame(p),frame(q)) and p.pos[1]==q.pos[1]
+            check((q.pos,q.face)==changed[p.name] and np.array_equal(frame(p,zero=p.pos==p.face),frame(q,zero=p.pos==p.face)) and p.pos[1]==q.pos[1]
                   and p.face[1]==q.face[1],'non-translation')
         else:
             check(p==q,'an unrelated point changed')
@@ -369,7 +506,7 @@ def apply(source: bytes,receipt: dict,*,mission: bytes,folder: Path,dem: Path,mo
         _,_,profile=layer(folder,dem)
         check(profile==receipt['profile'],'local terrain or catalogue changed')
         if mods is not None:
-            check(prepare(Path(mods),folder,dem)==receipt,'collision or reference geometry changed')
+            check(prepare(Path(mods),folder,dem,parked=receipt.get('parked') is True)==receipt,'collision or reference geometry changed')
         return candidate
     except (KeyError,IndexError,AttributeError,TypeError,OverflowError,struct.error) as error:
         raise ValueError('malformed local spawn receipt') from error
@@ -381,9 +518,10 @@ def main():
     ap.add_argument('folder',type=Path)
     ap.add_argument('dem',type=Path)
     ap.add_argument('output',type=Path)
+    ap.add_argument('--parked',action='store_true',help='use flight compound centres and verify coincident parked aircraft')
     args=ap.parse_args()
     try:
-        receipt=prepare(args.mods,args.folder,args.dem)
+        receipt=prepare(args.mods,args.folder,args.dem,parked=args.parked)
         site=args.mods/RANGE
         apply((site/'MISSION.RMPA').read_bytes(),receipt,mission=(site/'MISSION.AC').read_bytes(),
               folder=args.folder,dem=args.dem)
