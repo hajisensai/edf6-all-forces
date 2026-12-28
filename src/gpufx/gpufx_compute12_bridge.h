@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <cmath>
 
 // No CPU copy on an accepted frame. Export the private DX12 buffers to
 // a shared one-tile-wide surface. CopyTiles makes exactly the same bytes
@@ -49,7 +50,70 @@ struct Block {
     ID3D11Buffer* target=nullptr;
     UINT start=0,offset=0,bytes=0;
     bool sorted=false;
+    UINT source=0;
 };
+// Run only after a real byte mismatch. Compare every defined output
+// separately: pressure and final Air can inherit an earlier transport
+// difference. The exact words also preserve signed zero and NaN payloads.
+inline Difference Inspect(const Block& block,unsigned stage,unsigned key,unsigned i,
+                          const Byte* first,const Byte* second,UINT bytes) noexcept {
+    Difference d{};
+    d.stage=stage;d.key=key;d.bytes=bytes;
+    bool floats=true,particle=false,mixed=false;
+    switch(static_cast<Stage>(stage)) {
+    case Stage::Slots:
+        d.region="particles";particle=true;
+        d.kernel=(key&1u)?(key>=8?"CsClear+CsSpawn":"CsClear"):
+                 (key&2u)?(key>=8?"CsShift+CsSpawn":"CsShift"):"CsSpawn";break;
+    case Stage::Air: {
+        static constexpr const char* outputs[]{"air","transport","pressure0","pressure1"};
+        static constexpr const char* programs[]{"CsProject","CsAdvect","CsJacobi","CsJacobi"};
+        const bool control=(key&4096u)!=0;
+        if(control&&!i){d.region="control";d.kernel="CsAdvect";break;}
+        const auto n=i-unsigned(control);
+        if(n<4){d.region=outputs[n];d.kernel=programs[n];}
+        break;
+    }
+    case Stage::Advance:d.region="particles";d.kernel="CsSimulate";particle=true;break;
+    case Stage::View: {
+        static constexpr const char* outputs[]{"arguments","instances","keys","cover","histogram","misc"};
+        static constexpr const char* programs[]{"CsGather","CsGather","CsSortMerge","CsCull","CsCull","CsCap+CsSortLocal"};
+        if(i<6){d.region=outputs[i];d.kernel=i==2 && (key&127u)==1u?"CsSortLocal":programs[i];}
+        floats=i==1||i==3;mixed=i==5;break;
+    }
+    default:d.kernel="Copy";d.region=key?"air":"particles";particle=!key;break;
+    }
+    if(!d.region){d.region="unknown";d.kernel="unknown";}
+    const auto ordered=[](unsigned value){return value&0x80000000u?~value:value^0x80000000u;};
+    const auto distance=[](unsigned a,unsigned b){return a>b?a-b:b-a;};
+    for(UINT j=0;j+4<=bytes;j+=4) {
+        unsigned a=0,b=0;
+        std::memcpy(&a,first+j,4);std::memcpy(&b,second+j,4);
+        if(a==b)continue;
+        for(UINT byte=0;byte<4;++byte) {
+            if(first[j+byte]==second[j+byte])continue;
+            if(!d.changedBytes) {
+                d.first=block.start+j+byte;d.offset=block.source+j+byte;
+                d.value11=a;d.value12=b;
+            }
+            ++d.changedBytes;
+        }
+        const bool fp=particle?((block.source+j)%sizeof(GpuParticle)<72u):floats||(mixed&&j==0);
+        const unsigned units=fp?distance(ordered(a),ordered(b)):distance(a,b);
+        d.maxUnits=(std::max)(d.maxUnits,units);
+        double delta=static_cast<double>(units);
+        if(fp) {
+            float x=0,y=0;std::memcpy(&x,&a,4);std::memcpy(&y,&b,4);
+            if(std::isfinite(x)&&std::isfinite(y))delta=std::fabs(static_cast<double>(x)-y);
+            else {++d.nonfinite;delta=0;}
+        }
+        if(!d.changedWords || delta>d.maxAbs) {
+            d.maxAbs=delta;d.maxAt=block.source+j;d.max11=a;d.max12=b;
+        }
+        ++d.changedWords;
+    }
+    return d;
+}
 struct Bridge {
     ComPtr<ID3D11Device5> owner;
     ComPtr<ID3D11DeviceContext4> context;
@@ -164,7 +228,7 @@ struct Bridge {
         if(desc.Usage!=D3D11_USAGE_DEFAULT||desc.CPUAccessFlags||host.Get()!=owner.Get()||
            at>desc.ByteWidth||bytes>desc.ByteWidth-at)return false;
         for(unsigned i=0;i<count;++i)if(outputs[i].target==target)return false;
-        outputs[count++]={target,length,at,bytes,sorted};
+        outputs[count++]={target,length,at,bytes,sorted,first};
         Transition(list,src,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->CopyBufferRegion(linear12.Get(),length,src,first,bytes);
         Transition(list,src,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -205,7 +269,8 @@ struct Bridge {
             context->CopySubresourceRegion(b.target,0,b.offset,0,0,linear11.Get(),0,&box);
         }
     }
-    bool Compare(Stats& stats,bool inject) noexcept {
+    bool Compare(Stats& stats,bool inject,unsigned stage,unsigned key) noexcept {
+        stats.differences=0;
         BindingScope restore(context.Get());
         const D3D11_BOX active{0,0,0,length,1,1};
         context->CopySubresourceRegion(nativeRead.Get(),0,0,0,0,linear11.Get(),0,&active);
@@ -238,7 +303,7 @@ struct Bridge {
 #else
         (void)inject;
 #endif
-        for(UINT i=0;i<count&&equal;++i) {
+        for(UINT i=0;i<count;++i) {
             const auto& b=outputs[i];
             UINT bytes=b.bytes;
             if(b.sorted) {
@@ -248,9 +313,9 @@ struct Bridge {
                 validPrefix=live!=0;bytes=live*static_cast<UINT>(sizeof(Instance));
             }
             if(std::memcmp(first+b.start,second+b.start,bytes)!=0) {
-                UINT j=0;
-                while(j<bytes&&first[b.start+j]==second[b.start+j])++j;
-                stats.firstDifference=b.start+j;
+                auto& d=stats.difference[stats.differences++];
+                d=Inspect(b,stage,key,i,first+b.start,second+b.start,bytes);
+                if(equal)stats.firstDifference=d.first;
                 equal=false;
             }
             if(equal)stats.verifiedBytes+=bytes;

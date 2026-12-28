@@ -185,8 +185,9 @@ struct Solver::Impl {
     UINT stride=0,slotNumber=0;
     UINT64 submitted=0;
     std::bitset<8192> proven[kStages];
+    std::bitset<kStages> loggedProof,loggedNative;
     unsigned key=0,stage=0,dispatch[kKernels]{};
-    bool scene=false,flowValid=false,inject=false;
+    bool scene=false,flowValid=false,inject=false,joined=false;
     HRESULT hr=S_OK;
     const char* problem=nullptr;
 
@@ -246,6 +247,7 @@ struct Solver::Impl {
     }
     void ResetScene() noexcept {
         for(auto& s:proven)s.reset();
+        loggedProof.reset();loggedNative.reset();
         for(auto& v:volume)v=Volume{};
         boundary={};flowValid=false;scene=true;
         problem=nullptr;hr=S_OK;
@@ -296,7 +298,7 @@ struct Solver::Impl {
         D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
         s.list->ResourceBarrier(1,&barrier);
     }
-    bool Slots(Slot& s,const Plan& p) noexcept {
+    bool Slots(Slot& s,const Plan& p,const Stats& stats) noexcept {
         if(!p.sim||(!p.clear&&!p.shift&&!p.recordCount)||p.recordCount>kGpuParticles||
            (p.clear&&p.shift)||(p.recordCount&&!p.records))return Fail("particle record range");
         UINT low=(p.clear||p.shift)?0u:kGpuParticles;
@@ -327,6 +329,12 @@ struct Solver::Impl {
             if(!s.Bind(0,cb))return Fail("spawn constants");
             Dispatch(s,Kernel::Spawn,Groups(n,256));
         }
+        // An origin change touches all slots. Keep that publication
+        // distinct unless every changed slot is covered by the regular
+        // advance. The final table is reserved for its immutable SRVs.
+        if(!p.clear && !p.shift && p.recordCount<=(kTables-1)*kChunk && CanJoin(stats,p) &&
+           high<=p.following->sim->count && p.particles==p.following->particles)
+            return Join(s,p,stats,kTables-1);
         constexpr UINT bytes=sizeof(GpuParticle);
         return bridge.Export(s.list.Get(),buffers[Particles].Get(),low*bytes,(high-low)*bytes,p.particles,low*bytes);
     }
@@ -350,7 +358,7 @@ struct Solver::Impl {
         if(p.sim->domains==2)key|=128;
         return true;
     }
-    bool Solve(Slot& s,const Plan& p) noexcept {
+    bool Solve(Slot& s,const Plan& p,const Stats& stats) noexcept {
         if(!Wind(s,p))return false;
         if(!p.walls||!p.sim->domains||p.sim->domains>2||p.sim->sources>24||
            p.jetCount>UINT_MAX/sizeof(windflow::Jet)||(p.jetCount&&!p.jets))return Fail("volume range");
@@ -367,8 +375,8 @@ struct Solver::Impl {
         Table(s,p,0);Table(s,p,1,0,0,true);
         Use(s,0);
         const auto run=[&](Kernel op){Dispatch(s,op,4,4,8*p.sim->domains);};
+        if((p.controlled||p.secondary) && (p.probeByte>cells*16-16||(p.probeByte&15u)))return Fail("probe cell");
         if(p.controlled) {
-            if(p.probeByte>cells*16-16||(p.probeByte&15u))return Fail("control cell");
             auto blank=*p.walls;std::memset(blank.ranges,0,sizeof(blank.ranges));
             if(!s.Bind(3,blank))return Fail("control constants");
             run(Kernel::Advect);
@@ -382,29 +390,69 @@ struct Solver::Impl {
             run(Kernel::Jacobi);
         }
         Use(s,0);run(Kernel::Project);
-        for(unsigned i=0;i<4;++i)
+        // The reference solve only consumes the preceding Air. Advect
+        // rewrites Transport, Diverge initializes Pressure0, and the
+        // first Jacobi rewrites Pressure1, including every solid cell.
+        // Keep the complete comparison for every new or proof-only path.
+        const bool compact=Approved(stats,stage,key);
+        for(unsigned i=0;i<(compact?1u:4u);++i)
             if(!bridge.Export(s.list.Get(),buffers[Air+i].Get(),0,cells*layouts[Air+i].stride,p.air[i]))
                 return Fail("volume output");
+        if(compact && (p.controlled||p.secondary) &&
+           !bridge.Export(s.list.Get(),buffers[Transport].Get(),p.probeByte,16,p.air[1],p.probeByte))
+            return Fail("window output");
         boundary=*p.walls;flowValid=true;
         return true;
     }
-    bool Integrate(Slot& s,const Plan& p) noexcept {
+    static unsigned AdvanceKey(const SimConstants& sim) noexcept {
+        unsigned v=sim.mapScale[0]>0.f?1u:0u;
+        for(unsigned i=0;i<kTextures-1;++i)if(sim.fineScale[i][0]>0.f)v|=2u<<i;
+        if(sim.domains==2)v|=128;
+        if(sim.disturbers)v|=256;
+        if(sim.flowDt>0.f)v|=512;
+        unsigned span=0;
+        while(span<7 && sim.count>(static_cast<unsigned>(kSimGroup)<<span))++span;
+        return v|(span<<10);
+    }
+    bool Integrate(Slot& s,const Plan& p,UINT index=0) noexcept {
         if(!Wind(s,p))return false;
         if(!p.sim->count || p.sim->count>kGpuParticles || p.sim->disturbers>kMostDisturbers ||
             (p.sim->flowDt>0.f&&(!flowValid || !p.sim->domains || p.sim->domains>2)))return Fail("simulation range");
-        if(p.sim->disturbers)key|=256;
-        if(p.sim->flowDt>0.f)key|=512;
-        unsigned span=0;
-        while(span<7 && p.sim->count>(static_cast<unsigned>(kSimGroup)<<span))++span;
-        key|=span<<10;
+        key=AdvanceKey(*p.sim);
         if(!s.disturbers.Set(device.Get(),p.disturbers,p.sim->disturbers*static_cast<UINT>(sizeof(Disturber)))||
            !s.Bind(3,boundary))return Fail("disturber upload");
-        Table(s,p,0);Use(s,0);
+        Table(s,p,index);Use(s,index);
         Dispatch(s,Kernel::Simulate,Groups(p.sim->count,kSimGroup));
         return bridge.Export(s.list.Get(),buffers[Particles].Get(),0,
                              p.sim->count*static_cast<UINT>(sizeof(GpuParticle)),p.particles);
     }
-    bool View(Slot& s,const Plan& p) noexcept {
+    bool Approved(const Stats& stats,unsigned which,unsigned category) const noexcept {
+        return stats.mode==Mode::Native && !inject && which<kStages &&
+               category<proven[which].size() && proven[which][category];
+    }
+    bool CanJoin(const Stats& stats,const Plan& p) const noexcept {
+        const auto* next=p.following;
+        if(!next || !p.advanced || next->stage!=Stage::Advance || !next->sim ||
+           !next->particles || !next->sim->count || next->sim->count>kGpuParticles ||
+           !Approved(stats,stage,key) ||
+           !Approved(stats,static_cast<unsigned>(Stage::Advance),AdvanceKey(*next->sim)))return false;
+        // A changed volume shape invalidates its advance proof in Wind().
+        // Leave the two stages independent in that case.
+        for(unsigned i=0;i<kTextures;++i) {
+            const auto* grid=next->grids.values[i];
+            if(grid && (volume[i].nx!=grid->nx||volume[i].nz!=grid->nz))return false;
+        }
+        return bridge.length<=kBytes-next->sim->count*sizeof(GpuParticle);
+    }
+    bool Join(Slot& s,const Plan& p,const Stats& stats,UINT table) noexcept {
+        const unsigned primary=key;
+        const bool ok=s.descs.Set(device.Get(),descriptions,initialized*static_cast<UINT>(sizeof(GpuDesc))) &&
+                      Integrate(s,*p.following,table) &&
+                      Approved(stats,static_cast<unsigned>(Stage::Advance),key);
+        key=primary;joined=ok;
+        return ok;
+    }
+    bool View(Slot& s,const Plan& p,const Stats& stats) noexcept {
         const auto* v=p.view;
         if(!v||!v->live||v->n<1024||v->n>kGpuParticles||(v->n&(v->n-1))||v->live>v->n)return Fail("view range");
         key=v->n/1024 + (v->budget>0.f?128u:0u) + (v->lookNegZ?256u:0u);
@@ -430,12 +478,16 @@ struct Solver::Impl {
         Dispatch(s,Kernel::Gather,Groups(n,256));
         // Compare all defined outputs. The untouched tail of Out has no
         // consumers. Args[1] determines the exact sorted prefix to verify.
-        return bridge.Export(list,buffers[Arguments].Get(),0,16,p.arguments)&&
-               bridge.Export(list,buffers[Sorted].Get(),0,n*static_cast<UINT>(sizeof(Instance)),p.sorted,0,true)&&
-               bridge.Export(list,buffers[Keys].Get(),0,n*8,p.keys)&&bridge.Export(list,buffers[Cover].Get(),0,n*4,p.cover)&&
+        if(!bridge.Export(list,buffers[Arguments].Get(),0,16,p.arguments)||
+           !bridge.Export(list,buffers[Sorted].Get(),0,n*static_cast<UINT>(sizeof(Instance)),p.sorted,0,true))return false;
+        // No consumer of these four scratch blocks exists after CsGather.
+        // A reference view clears or rewrites each block before reading.
+        if(Approved(stats,stage,key))return true;
+        return bridge.Export(list,buffers[Keys].Get(),0,n*8,p.keys)&&bridge.Export(list,buffers[Cover].Get(),0,n*4,p.cover)&&
                bridge.Export(list,hist,0,kCoverBuckets*4,p.hist)&&bridge.Export(list,buffers[Misc].Get(),0,8,p.misc);
     }
-    bool Record(Slot& s,const Plan& p) noexcept {
+    bool Record(Slot& s,const Plan& p,const Stats& stats) noexcept {
+        joined=false;
         if(!s.Make(device.Get()))return Fail("compute list");
         auto* list=s.list.Get();
         ID3D12DescriptorHeap* heaps[]={s.heap.Get()};list->SetDescriptorHeaps(1,heaps);
@@ -450,10 +502,17 @@ struct Solver::Impl {
         stage=static_cast<unsigned>(p.stage);
         bool ok=false;
         switch(p.stage) {
-        case Stage::Slots:ok=Slots(s,p);break;
-        case Stage::Air:ok=Solve(s,p);break;
+        case Stage::Slots:ok=Slots(s,p,stats);break;
+        case Stage::Air:
+            ok=Solve(s,p,stats);
+            if(ok && CanJoin(stats,p)) {
+                // Descriptor tables 0 and 1 are still used by the volume
+                // iterations. Table 2 is private to the particle dispatch.
+                ok=Join(s,p,stats,2);
+            }
+            break;
         case Stage::Advance:ok=Integrate(s,p);break;
-        case Stage::View:ok=View(s,p);break;
+        case Stage::View:ok=View(s,p,stats);break;
         default:break;
         }
         if(!ok||!bridge.length||key>=proven[0].size()) {
@@ -521,7 +580,7 @@ struct Solver::Impl {
         Transition(list,gpu,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
         bridge.Pack(list);
         if(!Check(list->Close(),"restore list close") || !Submit(s))return false;
-        if(!bridge.Compare(stats,false)) {
+        if(!bridge.Compare(stats,false,static_cast<unsigned>(Stage::Count),id==Air?1u:0u)) {
             ++stats.mismatches;
             return Fail("restore round trip");
         }
@@ -547,11 +606,11 @@ struct Solver::Impl {
         if(!scene)return Fail("missing scene clear");
         auto& s=ring[slotNumber%kInFlight];
         if(!Retired(context,s))return false;
-        if(!Record(s,p)) {
+        if(!Record(s,p,stats)) {
             if(s.list)s.list->Close();
             return false;
         }
-        prove=stats.mode==Mode::Proof || inject || !proven[stage][key];
+        prove=!Approved(stats,stage,key);
         const auto old=slotNumber;
         const bool ok=Submit(s);
         if(slotNumber!=old)Count(stats,prove||!ok);
@@ -610,6 +669,14 @@ void Solver::Block(const char* reason) noexcept {
     stats_.error=reason;stats_.blocked=true;++stats_.refusals;
     if(self_)self_->bridge.Forget();
 #ifdef EDF6VehicleCrew_EXPORTS
+    for(unsigned i=0;i<stats_.differences;++i) {
+        const auto& d=stats_.difference[i];
+        Log("GPUFX COMPUTE12 diff stage=%u epoch=%u key=%u kernel=%s region=%s bytes=%u first=%u offset=%u "
+            "value11=%08X value12=%08X changedBytes=%u changedWords=%u nonfinite=%u "
+            "maxAbs=%.9g maxAt=%u maxUnits=%u max11=%08X max12=%08X",
+            d.stage,stats_.epochs,d.key,d.kernel,d.region,d.bytes,d.first,d.offset,d.value11,d.value12,
+            d.changedBytes,d.changedWords,d.nonfinite,d.maxAbs,d.maxAt,d.maxUnits,d.max11,d.max12);
+    }
     Log("GPUFX COMPUTE12 fallback=%s hr=%08lX mismatches=%u first=%llu",reason?reason:"unknown",
         stats_.hr,stats_.mismatches,stats_.firstDifference);
 #endif
@@ -618,7 +685,7 @@ Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
     if(!self_||!self_->Fresh())return Path::Reference;
     if(p.clear&&p.stage==Stage::Slots) {
         self_->ResetScene();++stats_.epochs;
-        stats_.blocked=false;stats_.hr=S_OK;stats_.error=nullptr;
+        stats_.blocked=false;stats_.hr=S_OK;stats_.error=nullptr;stats_.differences=0;
     }
     if(stats_.blocked)return Path::Reference;
     bool proof=false;
@@ -628,11 +695,30 @@ Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
         return Path::Reference;
     }
     if(proof)return Path::Compare;
-    self_->bridge.Publish();self_->bridge.Forget();
+    self_->bridge.Publish();
+    ++stats_.handoffs;stats_.publishedBytes+=self_->bridge.length;
+    self_->bridge.Forget();
+    if(self_->joined) {
+        *p.advanced=true;
+        const auto step=static_cast<unsigned>(Stage::Advance);
+        const bool air=self_->stage==static_cast<unsigned>(Stage::Air);
+        if(air)++stats_.joinedAir;
+        else ++stats_.joinedSlots;
+        ++stats_.published[step];
+#ifdef EDF6VehicleCrew_EXPORTS
+        if(!self_->loggedNative[step]) {
+            self_->loggedNative.set(step);
+            Log("GPUFX COMPUTE12 native stage=%u epoch=%u proofReads=%u joined=%s",step,stats_.epochs,stats_.shadowReads,
+                air?"air":"slots");
+        }
+#endif
+    }
     ++stats_.published[self_->stage];
 #ifdef EDF6VehicleCrew_EXPORTS
-    if(stats_.published[self_->stage]==1)
+    if(!self_->loggedNative[self_->stage]) {
+        self_->loggedNative.set(self_->stage);
         Log("GPUFX COMPUTE12 native stage=%u epoch=%u proofReads=%u",self_->stage,stats_.epochs,stats_.shadowReads);
+    }
 #endif
     return Path::Published;
 }
@@ -640,7 +726,7 @@ void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
     if(!self_->Fresh()){self_->bridge.Forget();return;}
     if(!ok){Block("reference refused");return;}
     const bool injected=std::exchange(self_->inject,false);
-    if(!self_->bridge.Compare(stats_,injected)) {
+    if(!self_->bridge.Compare(stats_,injected,self_->stage,self_->key)) {
         ++stats_.mismatches;Block("compute bytes");return;
     }
     ++stats_.compared[self_->stage];
@@ -650,8 +736,10 @@ void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
         self_->proven[self_->stage].set(self_->key);
     self_->bridge.Forget();
 #ifdef EDF6VehicleCrew_EXPORTS
-    if(stats_.compared[self_->stage]==1)
+    if(!self_->loggedProof[self_->stage]) {
+        self_->loggedProof.set(self_->stage);
         Log("GPUFX COMPUTE12 verified stage=%u epoch=%u bytes=%llu",self_->stage,stats_.epochs,stats_.verifiedBytes);
+    }
 #endif
 }
 #ifndef EDF6VehicleCrew_EXPORTS

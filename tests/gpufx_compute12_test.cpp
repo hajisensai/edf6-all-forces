@@ -1,4 +1,7 @@
-// CPU-authored test inputs. Only the Windows WARP adapter is eligible.
+// CPU-authored test inputs. Standard tests run only on WARP.
+// --synthetic-hardware explicitly selects
+// the local hardware adapter for a separate byte comparison. No timing
+// queries or counters are created on either backend.
 // Every result comparison is byte-exact, never an image tolerance.
 #include "gpufx/gpufx_compute.h"
 #include "gpufx/dx12_device.h"
@@ -79,6 +82,16 @@ bool ValidationLayer() {
 struct Software {
     ComPtr<ID3D11InfoQueue> log11;
     ComPtr<ID3D12InfoQueue> log12;
+    ComPtr<ID3D12Device> inspected;
+    bool Healthy() {
+        const HRESULT host=device->GetDeviceRemovedReason();
+        const HRESULT native=inspected?inspected->GetDeviceRemovedReason():E_FAIL;
+        if(FAILED(host)||FAILED(native)) {
+            std::printf("device error host=%08lX native=%08lX\n",host,native);return false;
+        }
+        Inspect();
+        return !failures;
+    }
     void Inspect() {
         if(!validation)return;
         if(context)context->Flush();
@@ -87,14 +100,22 @@ struct Software {
     }
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    bool Open() {
+    bool Open(ID3D11Device* parentDevice=nullptr,bool hardware=false) {
         constexpr D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_0};
-        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,validation?D3D11_CREATE_DEVICE_DEBUG:0,
+        if(parentDevice) {
+            ComPtr<IDXGIDevice> parent;
+            ComPtr<IDXGIAdapter> same;
+            if(FAILED(parentDevice->QueryInterface(IID_PPV_ARGS(&parent))) ||
+               FAILED(parent->GetAdapter(&same)) || !same ||
+               FAILED(crew::dx12::Device(same.Get(),validation?D3D11_CREATE_DEVICE_DEBUG:0,levels,1,
+                                          &device,nullptr,&context)))return false;
+        } else if(FAILED(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,
+                                    nullptr,validation?D3D11_CREATE_DEVICE_DEBUG:0,
                                     levels,1,D3D11_SDK_VERSION,&device,nullptr,&context)))return false;
         if(!validation)return true;
         ComPtr<IDXGIDevice> dx;
         ComPtr<IDXGIAdapter> adapter;
-        ComPtr<ID3D12Device> dev;
+        auto& dev=inspected;
         const auto create=crew::dx12::Entry<decltype(&D3D12CreateDevice)>(Runtime(),"D3D12CreateDevice");
         return create && SUCCEEDED(device.As(&log11)) && SUCCEEDED(device.As(&dx)) &&
                SUCCEEDED(dx->GetAdapter(&adapter)) &&
@@ -122,6 +143,14 @@ void Diagnostics(const ComputeSim& sim) {
     const auto& x=sim.Status12();
     std::printf("ready=%d error=%s hr=%08lX epochs=%u blocked=%d failures=%u mismatches=%u offset=%llu bytes=%llu reads=%u\n",
         x.ready,x.error?x.error:"none",x.hr,x.epochs,x.blocked,x.refusals,x.mismatches,x.firstDifference,x.verifiedBytes,x.shadowReads);
+    for(unsigned i=0;i<x.differences;++i) {
+        const auto& d=x.difference[i];
+        std::printf("diff stage=%u key=%u kernel=%s region=%s bytes=%u first=%u offset=%u "
+                    "value11=%08X value12=%08X changedBytes=%u changedWords=%u nonfinite=%u "
+                    "maxAbs=%.9g maxAt=%u maxUnits=%u max11=%08X max12=%08X\n",
+                    d.stage,d.key,d.kernel,d.region,d.bytes,d.first,d.offset,d.value11,d.value12,
+                    d.changedBytes,d.changedWords,d.nonfinite,d.maxAbs,d.maxAt,d.maxUnits,d.max11,d.max12);
+    }
     std::printf("proof=");
     for(auto v:x.proof)std::printf(" %llu",v);
     std::printf("\nnative=");
@@ -151,10 +180,23 @@ struct Pair {
         CHECK(expected.size()==kGpuParticles&&Equal(expected,actual));
     }
     void CompareAir(unsigned domains) {
-        for(unsigned i=0;i<4;++i) {
+        const auto buffers=port.Status12().published[1]?1u:4u;
+        for(unsigned i=0;i<buffers;++i) {
             std::vector<unsigned char> a,b;
             CHECK(stock.ReadFlowForTest(dc,i,domains,a)&&port.ReadFlowForTest(dc,i,domains,b));
             CHECK(a.size()==kCells*domains*(i<2?16u:8u)&&Equal(a,b));
+        }
+    }
+    void CompareProbe(const crew::windflow::WindowProbe& probe) {
+        const auto domains=probe.player?1u:2u;
+        const auto* q=probe.cell;
+        const auto offset=16u*((domains-1)*kCells+unsigned(q[0]+32*(q[1]+16*q[2])));
+        std::vector<unsigned char> a,b;
+        CHECK(stock.ReadFlowForTest(dc,1,domains,a)&&port.ReadFlowForTest(dc,1,domains,b));
+        CHECK(offset+16<=a.size() && a.size()==b.size() && !std::memcmp(a.data()+offset,b.data()+offset,16));
+        if(probe.player) {
+            CHECK(stock.ReadControlForTest(dc,a)&&port.ReadControlForTest(dc,b));
+            CHECK(a.size()==16 && Equal(a,b));
         }
     }
     void Step(const SimFrame& f) {
@@ -213,6 +255,7 @@ void Basic(Software& host) {
         CHECK(pair.port.Prepare(pair.dc,pair.view,pair.proj,true,0));
     }
     CHECK(x.shadowReads==before.shadowReads&&!x.blocked&&!x.mismatches);
+    CHECK(x.joinedSlots==before.joinedSlots+rounds && x.handoffs==before.handoffs+2*rounds);
     for(const auto stage:{Stage::Slots,Stage::Advance,Stage::View}) {
         const auto index=static_cast<unsigned>(stage);
         CHECK(x.published[index]==before.published[index]+rounds);
@@ -280,8 +323,22 @@ void AirCases(Software& host) {
     const auto& result=pair.port.Status12();
     CHECK(!result.blocked&&result.mismatches==0&&result.published[1]==4&&result.shadowReads==read);
     CHECK(result.native[static_cast<unsigned>(Kernel::Jacobi)]==40);
+    CHECK(result.joinedAir==4 && result.handoffs==4);
+    CHECK(result.publishedBytes==4ull*(kCells*2u*16u+2u*sizeof(GpuParticle)));
     const auto air=result.published[1];f.now+=.001f;
     pair.Step(f);CHECK(result.published[1]==air&&result.shadowReads==read);
+    // Small steps still sample the previous Air field and both
+    // boundary masks. Joined spawns must use exactly the same residual.
+    f.recordCount=1;f.records=&birth[1];
+    f.now+=.001f;pair.Step(f);
+    const auto last=result;
+    for(unsigned i=0;i<3;++i) {
+        f.now+=.001f;f.records=&birth[i%2];
+        StartCount();pair.Step(f);CheckCount(2,0,2);
+    }
+    CHECK(result.joinedSlots==last.joinedSlots+3&&result.handoffs==last.handoffs+3);
+    CHECK(result.shadowReads==last.shadowReads&&!result.blocked);
+    f.recordCount=0;
     // Refresh all seven sampled volumes while the previous command
     // lists may still be reading them. Verify only after the burst.
     const auto snapshot=result;
@@ -301,6 +358,7 @@ void AirCases(Software& host) {
     CHECK(result.shadowReads==snapshot.shadowReads&&!result.blocked&&!result.mismatches);
     CHECK(result.published[1]==snapshot.published[1]+updates);
     CHECK(result.published[2]==snapshot.published[2]+updates);
+    CHECK(result.joinedAir==snapshot.joinedAir+updates && result.handoffs==snapshot.handoffs+updates);
     CHECK(pair.stock.GridUploads()==pair.port.GridUploads());
     pair.CompareAir(2);pair.CompareParticles();
     // Refresh the same-size coarse texture then switch the footprint.
@@ -313,15 +371,27 @@ void AirCases(Software& host) {
     auto main=std::make_shared<crew::windflow::WindowProbe>();
     main->serial=33;main->player=main->ready=true;main->walls=std::make_shared<boundary::Mask>(f.walls[0]);
     main->local=f.ambient.windows[0];main->target=main->local.jets[0];f.ambient.probe=main;
-    for(int step=0;step<2;++step){f.now+=.06f;pair.Step(f);pair.CompareAir(1);}
+    for(int step=0;step<2;++step){f.now+=.06f;pair.Step(f);pair.CompareAir(1);pair.CompareProbe(*main);}
     CHECK(result.native[static_cast<unsigned>(Kernel::Advect)]>result.native[static_cast<unsigned>(Kernel::Diverge)]);
     auto remote=std::make_shared<crew::windflow::WindowProbe>(*main);
     remote->player=false;remote->walls=std::make_shared<boundary::Mask>(f.walls[1]);
     remote->local=f.ambient.windows[1];remote->target=remote->local.jets[0];f.ambient.probe=remote;
-    for(int step=0;step<4;++step){f.now+=.06f;pair.Step(f);pair.CompareAir(2);}
+    for(int step=0;step<4;++step){f.now+=.06f;pair.Step(f);pair.CompareAir(2);pair.CompareProbe(*remote);}
     Diagnostics(pair.port);
     CHECK(!result.blocked&&!result.mismatches);
     CHECK(pair.port.Reading().count==1);
+    // Revocation after a compact publication must leave the reference
+    // solver a complete incoming residual and no stale pressure input.
+    SetOffline(false);
+    f.now+=.06f;StartCount();pair.Step(f);CheckCount(28,0,0);
+    pair.CompareAir(2);pair.CompareProbe(*remote);
+    SetOffline(true);
+    CHECK(pair.port.Init(host.device.Get(),nullptr,Mode::Proof));
+    for(int step=0;step<2;++step) {
+        f.now+=.06f;StartCount();pair.Step(f);CheckCount(28,14,0);
+        pair.CompareAir(2);pair.CompareProbe(*remote);
+    }
+    CHECK(!pair.port.Status12().mismatches && !pair.port.Status12().blocked);
 }
 void MaxSort(Software& host) {
     Pair pair;
@@ -344,6 +414,9 @@ void MaxSort(Software& host) {
     CHECK(x.native[static_cast<unsigned>(Kernel::Spawn)]==8);
     CHECK(x.native[static_cast<unsigned>(Kernel::SortGlobal)]==42);
     CHECK(x.native[static_cast<unsigned>(Kernel::SortMerge)]==12);
+    const auto bytes=x.publishedBytes;
+    CHECK(pair.Draw(0)==live);
+    CHECK(x.publishedBytes-bytes==16ull+kGpuParticles*sizeof(Instance));
     const auto thinned=pair.Draw(.005f);
     CHECK(thinned<live&&pair.Draw(.005f)==thinned);
     // An empty view must also carry the unchanged argument packet
@@ -385,7 +458,14 @@ void FailureCases(Software& host) {
     f.recordCount=0;f.now+=.1f;
     StartCount();pair.Step(f);CheckCount(2,1,0);
     CHECK(x.blocked&&x.mismatches==1&&x.shadowReads==before+1);
-    CHECK(x.firstDifference==73);
+    CHECK(x.firstDifference==73&&x.differences==1);
+    if(x.differences) {
+        const auto& diff=x.difference[0];
+        CHECK(diff.stage==2 && !std::strcmp(diff.region,"particles") && !std::strcmp(diff.kernel,"CsSimulate"));
+        CHECK(diff.changedBytes==1 && diff.changedWords==1 && !diff.nonfinite && diff.bytes==sizeof(GpuParticle));
+        CHECK(diff.first==73 && diff.offset==73 && diff.maxAt==72 && diff.maxAbs==256 && diff.maxUnits==256);
+        CHECK((diff.value11^diff.value12)==256 && diff.value11==diff.max11 && diff.value12==diff.max12);
+    }
     f.now+=.1f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(10,0,0);
     CHECK(x.published[3]==1&&x.shadowReads==before+1);
     f.clear=true;pair.Step(f);
@@ -467,6 +547,54 @@ void OfflineLifecycle(Software& host) {
     CHECK(reads==pair.port.Status12().shadowReads);
 }
 
+bool Synthetic(Software& host) {
+    if(!host.Healthy())return false;
+    ComputeSim sim;
+    if(!sim.Init(host.device.Get(),D3DCompile,Mode::Proof)||!host.Healthy()||!sim.Status12().ready) {
+        Diagnostics(sim);return false;
+    }
+    float view[16]{},proj[16]{};
+    view[0]=view[5]=view[10]=view[15]=1.f;
+    proj[0]=proj[5]=1.f;proj[10]=-1;proj[11]=-1;proj[14]=-.1f;
+    const auto desc=Smoke();
+    SpawnRecord records[4]={Emit(0),Emit(1),Emit(2),Emit(3)};
+    unsigned mismatched=0;
+    static constexpr const char* cases[]={"bare","constant","pressure","grid","detail","jets","split","single","two-steps"};
+    for(unsigned scenario=0;scenario<std::size(cases);++scenario) {
+        SimFrame f{};
+        f.clear=true;f.now=.05f;f.descs=&desc;f.descCount=1;f.descVersion=1;
+        f.records=records;f.recordCount=f.highWater=4;
+        if(scenario) {
+            Populate(f,100+scenario);
+            if(scenario==1 || scenario==2 || scenario==5)f.ambient.grid.reset();
+            if(scenario<=4) {
+                f.ambient.windows[0].jets.clear();f.ambient.windows[1].jets.clear();
+                if(scenario!=2)f.sources={};
+                if(scenario==3)for(auto& v:f.ambient.detail)v.reset();
+            }
+            if(scenario==7)f.fields=1;
+        }
+        std::printf("compute12 synthetic scene=%s\n",cases[scenario]);
+        const auto before=sim.Status12().mismatches;
+        for(unsigned i=0;i<(scenario==8?2u:1u);++i) {
+            if(!sim.Simulate(host.context.Get(),f)||!host.Healthy())return false;
+            if(sim.Status12().blocked)break;
+            if(!sim.Prepare(host.context.Get(),view,proj,true,0)||!host.Healthy())return false;
+            if(sim.Status12().blocked)break;
+            f.clear=false;f.now+=.06f;f.recordCount=0;
+        }
+        Diagnostics(sim);
+        if(sim.Status12().blocked) {
+            if(sim.Status12().mismatches==before || !sim.Status12().differences)return false;
+            ++mismatched;
+        }
+    }
+    sim.Reset();
+    if(!host.Healthy())return false;
+    std::printf("compute12 synthetic mismatched=%u total=%zu\n",mismatched,std::size(cases));
+    return !mismatched;
+}
+
 void Configuration() {
     // Tests run in a private process. A normal run covers the native
     // developer override, --debug covers strict proof winning over INI.
@@ -480,14 +608,30 @@ void Configuration() {
 
 } // namespace
 int main(int argc,char** argv) {
-    validation=argc>1&&!std::strcmp(argv[1],"--debug");
+    const bool hardware=argc==2&&!std::strcmp(argv[1],"--synthetic-hardware");
+    const bool synthetic=hardware || (argc==2&&!std::strcmp(argv[1],"--synthetic-warp"));
+    validation=synthetic || (argc>1&&!std::strcmp(argv[1],"--debug"));
+    const bool on12=argc>1&&!std::strcmp(argv[argc-1],"--on12");
+    if(argc>3 || (argc==3&&(!validation||!on12)) || (argc==2&&!validation&&!on12&&!hardware))return 2;
     Configuration();
     if(validation&&!ValidationLayer()){std::puts("SKIP: D3D12 debug layer unavailable");return 77;}
     Software host;
-    if(!host.Open()){std::puts("SKIP: Windows WARP unavailable");return 77;}
+    if(!host.Open(nullptr,hardware)) {
+        std::puts(hardware?"Requested hardware unavailable":"SKIP: Windows WARP unavailable");return hardware?1:77;
+    }
     SetOffline(true);
-    Basic(host);host.Inspect();AirCases(host);host.Inspect();MaxSort(host);host.Inspect();FailureCases(host);host.Inspect();
-    OfflineLifecycle(host);host.Inspect();SetOffline(false);
+    if(synthetic) {
+        std::puts(hardware?"compute12 synthetic hardware, strict proof only":"compute12 synthetic WARP, strict proof only");
+        if(!Synthetic(host))return 1;
+    } else if(on12) {
+        Software wrapped;
+        if(!wrapped.Open(host.device.Get())){std::puts("WARP On12 failed");return 1;}
+        Basic(wrapped);wrapped.Inspect();AirCases(wrapped);wrapped.Inspect();OfflineLifecycle(wrapped);wrapped.Inspect();
+    } else {
+        Basic(host);host.Inspect();AirCases(host);host.Inspect();MaxSort(host);host.Inspect();FailureCases(host);host.Inspect();
+        OfflineLifecycle(host);host.Inspect();
+    }
+    SetOffline(false);
     std::printf("gpufx_compute12: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }

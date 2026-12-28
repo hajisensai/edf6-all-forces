@@ -19,13 +19,25 @@ constexpr unsigned kKernels=static_cast<unsigned>(Kernel::Count);
 enum class Stage : unsigned { Slots,Air,Advance,View,Count };
 constexpr unsigned kStages=static_cast<unsigned>(Stage::Count);
 struct Program {const void* data=nullptr;std::size_t bytes=0;};
+struct Difference {
+    const char *kernel=nullptr,*region=nullptr;
+    unsigned stage=0,key=0,bytes=0,first=0,offset=0;
+    unsigned value11=0,value12=0,changedBytes=0,changedWords=0,nonfinite=0;
+    unsigned maxAt=0,maxUnits=0,max11=0,max12=0;
+    double maxAbs=0;
+};
 struct Stats {
     Mode mode=Mode::Off;
     const char* error=nullptr;
     long hr=0;
     unsigned epochs=0,refusals=0,mismatches=0;
+    unsigned differences=0;
+    Difference difference[8]{};
     unsigned shadowReads=0,recovered=0;
     std::uint64_t verifiedBytes=0,firstDifference=0;
+    // CPU bookkeeping of actual handoffs. An already proved pair can
+    // share one publication while keeping all dispatches and barriers.
+    std::uint64_t handoffs=0,publishedBytes=0,joinedAir=0,joinedSlots=0;
     std::uint64_t compared[kStages]{},published[kStages]{};
     std::uint64_t proof[kKernels]{},native[kKernels]{};
     bool ready=false,blocked=false;
@@ -61,6 +73,8 @@ struct Grids {const windflow::Grid* values[kTextures]{};};
 struct Plan {
     Stage stage;
     const SimConstants* sim=nullptr;
+    const Plan* following=nullptr;
+    bool* advanced=nullptr;
     const BoundaryConstants* walls=nullptr;
     const ViewConstants* view=nullptr;
     Grids grids{};

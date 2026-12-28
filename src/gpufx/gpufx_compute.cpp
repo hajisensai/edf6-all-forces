@@ -1101,7 +1101,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     }
     // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
     // slots rewritten when reused).
-    bool steppedAir=false;
+    bool steppedAir=false,advancedWithProducer=false;
     Observation observed;
     const bool clear=f.clear || fresh_;
     auto* const solver=Compute12(c,clear);
@@ -1178,54 +1178,86 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         }
         return true;
     };
+    const int high=std::clamp(f.highWater,0,kGpuParticles);
+    const unsigned fields=std::clamp(f.fields,1u,2u);
+    const bool activeSource=f.sources.count || !f.ambient.windows[0].jets.empty() || (fields==2 && !f.ambient.windows[1].jets.empty()) ||
+       (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count)));
+    const auto needsSolve=[&]() noexcept {
+        return !flowLive_ || f.now-flowAt_>=.04999f || fields!=domains_;
+    };
+    const auto bindGrid=[&]() noexcept {
+        // CsSimulate and the volume kernels declare s0 even when the
+        // no-grid branch takes only the uniform wind. Match the 12 sampler.
+        if(f.now>now_ && EnsureGridSampler())c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
+        if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
+           std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
+           FillGrid(c,*grid,fields_[0])) {
+            grids.values[0]=grid;
+            k.mapCorner[0]=grid->minX+f.ambient.moved[0];
+            k.mapCorner[1]=f.ambient.moved[1];
+            k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
+            k.mapScale[0]=1.f/(static_cast<float>(grid->nx)*grid->dx);
+            k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
+            k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
+            k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
+            ID3D11ShaderResourceView* views[1+windflow::kWindRegions]={fields_[0].View()};
+            for(unsigned i=0;i<windflow::kWindRegions;++i) {
+                const auto* detail=f.ambient.detail[i].get();
+                // A stale fine field cannot override a new parent publication.
+                if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
+                   !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
+                   !FillGrid(c,*detail,fields_[i+1]))continue;
+                grids.values[i+1]=detail;
+                views[i+1]=fields_[i+1].View();
+                k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
+                k.fineCorner[i][1]=f.ambient.moved[1];
+                k.fineCorner[i][2]=detail->minZ+f.ambient.moved[2];
+                k.fineScale[i][0]=1.f/(float(detail->nx)*detail->dx);
+                k.fineScale[i][1]=1.f/(float(detail->nz)*detail->dz);
+                k.fineScale[i][2]=float(detail->nx);k.fineScale[i][3]=float(detail->nz);
+            }
+            c->CSSetShaderResources(3,1+windflow::kWindRegions,views);
+        }
+    };
+    const auto appendAdvance=[&](compute12::Plan& producer,compute12::Plan& next,SimConstants& params) noexcept {
+        params.count=static_cast<unsigned>(high);
+        params.records=0;
+        next.sim=&params;next.grids=grids;
+        next.particles=particles_.Get();next.disturbers=f.disturbers;
+        producer.following=&next;producer.advanced=&advancedWithProducer;
+    };
+    bool bound=false;
     if(clear||slots.shift||slots.recordCount) {
+        SimConstants next{};
+        compute12::Plan advance{compute12::Stage::Advance};
+        // If there is no intervening volume step, an approved group of
+        // writes and its advance may use a single GPU handoff. No origin
+        // or flow metadata is changed until the slots really commit.
+        const bool active=f.now<(activeSource?f.now+4.f:flowUntil_);
+        if(solver && solver->Status().mode==compute12::Mode::Native && !clear && !slots.shift &&
+           high>0 && f.now>now_ && (!active || !needsSolve())) {
+            bindGrid();bound=true;
+            next=k;
+            if(active) {
+                next.flowDt=.05f;next.domains=domains_;
+                std::memcpy(next.origin,flowOrigin_[0],sizeof(next.origin));
+                std::memcpy(next.second,flowOrigin_[1],sizeof(next.second));
+            }
+            appendAdvance(slots,advance,next);
+        }
         if(!(solver?solver->Run(c,slots,slotReference):slotReference()))return false;
         if(!applied)acceptOrigin();
     }
-    highWater_=std::clamp(f.highWater,0,kGpuParticles);
-    const unsigned fields=std::clamp(f.fields,1u,2u);
-    // CsSimulate and the volume kernels declare s0 even when the
-    // no-grid branch takes only the uniform wind. Match the 12 sampler.
-    if(f.now>now_ && EnsureGridSampler())c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
-    if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
-       std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
-       FillGrid(c,*grid,fields_[0])) {
-        grids.values[0]=grid;
-        k.mapCorner[0]=grid->minX+f.ambient.moved[0];
-        k.mapCorner[1]=f.ambient.moved[1];
-        k.mapCorner[2]=grid->minZ+f.ambient.moved[2];
-        k.mapScale[0]=1.f/(static_cast<float>(grid->nx)*grid->dx);
-        k.mapScale[1]=1.f/(static_cast<float>(grid->nz)*grid->dz);
-        k.mapScale[2]=1.f/static_cast<float>(windflow::kLevels+1);
-        k.mapScale[3]=static_cast<float>(windflow::kLevels-1);
-        ID3D11ShaderResourceView* views[1+windflow::kWindRegions]={fields_[0].View()};
-        for(unsigned i=0;i<windflow::kWindRegions;++i) {
-            const auto* detail=f.ambient.detail[i].get();
-            // A stale fine field cannot override a new parent publication.
-            if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
-               !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
-               !FillGrid(c,*detail,fields_[i+1]))continue;
-            grids.values[i+1]=detail;
-            views[i+1]=fields_[i+1].View();
-            k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
-            k.fineCorner[i][1]=f.ambient.moved[1];
-            k.fineCorner[i][2]=detail->minZ+f.ambient.moved[2];
-            k.fineScale[i][0]=1.f/(float(detail->nx)*detail->dx);
-            k.fineScale[i][1]=1.f/(float(detail->nz)*detail->dz);
-            k.fineScale[i][2]=float(detail->nx);k.fineScale[i][3]=float(detail->nz);
-        }
-        c->CSSetShaderResources(3,1+windflow::kWindRegions,views);
-    }
-    if(f.sources.count || !f.ambient.windows[0].jets.empty() || (fields==2 && !f.ambient.windows[1].jets.empty()) ||
-       (f.fields && (f.walls[0].count || (fields==2 && f.walls[1].count))))
-        flowUntil_=f.now+4.f;
+    highWater_=high;
+    if(!bound)bindGrid();
+    if(activeSource)flowUntil_=f.now+4.f;
     if(f.now>=flowUntil_)flowLive_=false;
     if(f.now<flowUntil_ && f.now>now_) {
         ID3D11UnorderedAccessView* air[4]={flow_[0].Get(),flow_[1].Get(),flow_[2].Get(),flow_[3].Get()};
         c->CSSetUnorderedAccessViews(1,4,air,nullptr);
         ID3D11Buffer* walls=walls_.Get();
         c->CSSetConstantBuffers(3,1,&walls);
-        if(!flowLive_ || f.now-flowAt_>=.04999f || fields!=domains_) {
+        if(needsSolve()) {
             const float step=flowLive_ ? (std::min)(.1f,f.now-flowAt_) : .05f;
             k.flowDt=step;
             k.sources=(std::min)(24u,f.sources.count);
@@ -1292,29 +1324,12 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 }
                 if(observed.target && (eye || trial->player))observed.references=used-start;
             }
-            if(used>openingCapacity_) {
-                const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
-                D3D11_BUFFER_DESC d{};
-                d.StructureByteStride=sizeof(windflow::Jet);d.ByteWidth=capacity*d.StructureByteStride;
-                d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-                d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-                ComPtr<ID3D11Buffer> fresh;
-                ComPtr<ID3D11ShaderResourceView> view;
-                D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-                v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=capacity;
-                if(FAILED(device_->CreateBuffer(&d,nullptr,&fresh)) ||
-                   FAILED(device_->CreateShaderResourceView(fresh.Get(),&v,&view)))return fail();
-                openings_=std::move(fresh);openingsSrv_=std::move(view);openingCapacity_=capacity;
-            }
             std::vector<windflow::Jet> packed;
             if(used && solver && !solver->Status().blocked) {
                 try {packed.resize(used);}
                 catch(...) {solver->Block("window inputs");}
             }
-            if(used) {
-                D3D11_MAPPED_SUBRESOURCE m{};
-                if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
-                auto* dest=packed.empty()?static_cast<windflow::Jet*>(m.pData):packed.data();
+            const auto pack=[&](windflow::Jet* dest) noexcept {
                 for(unsigned eye=0;eye<simulated;++eye) {
                     const auto* src=windowSet(eye).jets.data();
                     for(const auto& bin:bins_[eye])for(const auto& run:bin.runs) {
@@ -1322,13 +1337,9 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                         dest+=run.count;
                     }
                 }
-                if(!packed.empty())std::memcpy(m.pData,packed.data(),packed.size()*sizeof(windflow::Jet));
-                c->Unmap(openings_.Get(),0);
-            }
-            ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
-            c->CSSetShaderResources(0,1,&windowView);
+            };
+            if(!packed.empty())pack(packed.data());
             k.domains=simulated;
-            if(!Upload(c,simCb_.Get(),k))return fail();
             if(observed.target && trial->player && !controlCell_) {
                 D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;
                 if(FAILED(device_->CreateBuffer(&d,nullptr,&controlCell_)))observed.target.reset();
@@ -1336,13 +1347,47 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             compute12::Plan field{compute12::Stage::Air};
             field.sim=&k;field.walls=&environment;field.grids=grids;field.secondary=secondary;
             field.controlled=observed.target && trial->player;
-            if(field.controlled){field.control=controlCell_.Get();field.probeByte=ProbeCell(*trial).left;}
+            if(field.controlled)field.control=controlCell_.Get();
+            if(observed.target)field.probeByte=ProbeCell(*trial).left;
             field.jets=packed.data();field.jetCount=used;
             for(unsigned i=0;i<4;++i)field.air[i]=flowBuffers_[i].Get();
+            // The solver and the following particle pass use the same
+            // immutable grid snapshots. Only join if both exact shader
+            // configurations have passed their independent proofs.
+            SimConstants next{};
+            compute12::Plan advance{compute12::Stage::Advance};
+            if(solver && highWater_>0) {
+                next=k;next.domains=fields;next.flowDt=.05f;
+                appendAdvance(field,advance,next);
+            }
             // The 11-side walls remain current even if a later particle
             // dispatch needs the reference path in this very same step.
             if(solver && !Upload(c,walls_.Get(),environment))return fail();
             const auto airReference=[&]() noexcept {
+                if(used>openingCapacity_) {
+                    const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
+                    D3D11_BUFFER_DESC d{};
+                    d.StructureByteStride=sizeof(windflow::Jet);d.ByteWidth=capacity*d.StructureByteStride;
+                    d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                    d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                    ComPtr<ID3D11Buffer> fresh;
+                    ComPtr<ID3D11ShaderResourceView> view;
+                    D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+                    v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;v.Buffer.NumElements=capacity;
+                    if(FAILED(device_->CreateBuffer(&d,nullptr,&fresh)) ||
+                       FAILED(device_->CreateShaderResourceView(fresh.Get(),&v,&view)))return fail();
+                    openings_=std::move(fresh);openingsSrv_=std::move(view);openingCapacity_=capacity;
+                }
+                if(used) {
+                    D3D11_MAPPED_SUBRESOURCE m{};
+                    if(FAILED(c->Map(openings_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
+                    if(packed.empty())pack(static_cast<windflow::Jet*>(m.pData));
+                    else std::memcpy(m.pData,packed.data(),packed.size()*sizeof(windflow::Jet));
+                    c->Unmap(openings_.Get(),0);
+                }
+                ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
+                c->CSSetShaderResources(0,1,&windowView);
+                if(!Upload(c,simCb_.Get(),k))return fail();
                 auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);};
                 if(observed.target && trial->player) {
                     // Same real camera, mask, heat spots, time and incoming
@@ -1385,21 +1430,21 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         std::memcpy(k.second,flowOrigin_[1],sizeof(k.second));
         k.flowDt=.05f;
     }
-    if(f.now>now_ && highWater_>0) {
-        if(k.disturbers>0) {
-            D3D11_MAPPED_SUBRESOURCE m{};
-            if(FAILED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
-            std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
-            c->Unmap(disturbers_.Get(),0);
-        }
+    if(f.now>now_ && highWater_>0 && !advancedWithProducer) {
         k.records=0;
         k.count=static_cast<std::uint32_t>(highWater_);
-        if(!Upload(c,simCb_.Get(),k))return fail();
-        ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
-        c->CSSetShaderResources(0,3,srvs);
         compute12::Plan step{compute12::Stage::Advance};
         step.sim=&k;step.grids=grids;step.particles=particles_.Get();step.disturbers=f.disturbers;
         const auto integrateReference=[&]() noexcept {
+            if(k.disturbers>0) {
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if(FAILED(c->Map(disturbers_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m)))return fail();
+                std::memcpy(m.pData,f.disturbers,sizeof(Disturber)*k.disturbers);
+                c->Unmap(disturbers_.Get(),0);
+            }
+            if(!Upload(c,simCb_.Get(),k))return fail();
+            ID3D11ShaderResourceView* srvs[3]={nullptr,descsSrv_.Get(),disturbersSrv_.Get()};
+            c->CSSetShaderResources(0,3,srvs);
             c->CSSetShader(simulate_.Get(),nullptr,0);
             c->Dispatch(Groups(highWater_,kSimGroup),1,1);
             crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
@@ -1437,11 +1482,11 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
     std::memcpy(v.view,view,sizeof(v.view));
     v.projScale=std::fabs(proj[0]*proj[5]);v.lookNegZ=lookNegZ ? 1u : 0u;v.budget=budget;v.n=static_cast<std::uint32_t>(n);
     v.frames=static_cast<std::uint32_t>(kFlipFrames);v.live=static_cast<std::uint32_t>(highWater_);v.now=now_;
-    if(!Upload(c,viewCb_.Get(),v))return false;
     compute12::Plan draw{compute12::Stage::View};
     draw.view=&v;draw.sorted=out_.Get();draw.arguments=args_.Get();draw.keys=keysBuf_.Get();
     draw.cover=cover_.Get();draw.hist=hist_.Get();draw.misc=misc_.Get();
     const auto viewReference=[&]() noexcept {
+        if(!Upload(c,viewCb_.Get(),v))return false;
         const UINT zero[4]{};
         c->ClearUnorderedAccessViewUint(histUav_.Get(),zero);
         ID3D11UnorderedAccessView* uavs[8]={particlesUav_.Get(),instUav_.Get(),coverUav_.Get(),keysUav_.Get(),outUav_.Get(),

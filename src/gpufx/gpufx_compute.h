@@ -34,6 +34,11 @@ public:
     }
 #ifndef EDF6VehicleCrew_EXPORTS
     void CorruptNextComparisonForTest() noexcept {if(native_)native_->CorruptNextComparisonForTest();}
+    bool ReadControlForTest(ID3D11DeviceContext* dc,std::vector<unsigned char>& out) noexcept {
+        return ReadBuffer(dc,controlCell_.Get(),16,out);
+    }
+    // Only the persistent Air and requested Transport cell are exported
+    // after approval. All four buffers participate in each full proof.
     bool ReadFlowForTest(ID3D11DeviceContext* dc,unsigned index,unsigned domains,std::vector<unsigned char>& out) noexcept {
         return index<4 && domains>=1 && domains<=2 &&
             ReadBuffer(dc,flowBuffers_[index].Get(),compute12::kCells*domains*(index<2?16u:8u),out);
