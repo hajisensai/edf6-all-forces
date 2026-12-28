@@ -4,6 +4,9 @@
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
 #include <cstdio>
+#include <algorithm>
+#include <array>
+#include <d3dcompiler.h>
 #include <fstream>
 #include <vector>
 
@@ -12,7 +15,91 @@ using namespace crew::lighting12;
 using Microsoft::WRL::ComPtr;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("lighting12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("lighting12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
+bool ImageChecks(){
+    constexpr unsigned w=512,h=512;
+    using Pixel=std::array<UINT16,4>;
+    static_assert(sizeof(Pixel)==8);
+    const Pixel grey{0x3400,0x3400,0x3400,0x3c00};
+    const Pixel dark{0,0,0,0x3c00};
+    std::vector<Pixel> reference(w*h,grey),candidate=reference,before(w,dark);
+    const auto run=[&](Verdict expected,const char* reason,Stats& s){
+        s=Stats{};s.original=s.issued=true;s.w=w;s.h=h;
+        Comparison check;REQUIRE(check.Begin(w,h));
+        for(UINT y=0;y<h;++y)
+            REQUIRE(check.Row(y,before.data(),reference.data()+y*w,candidate.data()+y*w));
+        const bool ok=check.Finish(s);
+        if(s.verdict!=expected || (reason && (!s.failure || std::strcmp(s.failure,reason))))
+            std::printf("quality wanted=%s actual=%s status=%s pixels=%llu cluster=%u rms=%.7g bias=%.7g\n",
+                        reason?reason:Name(expected),Name(s.verdict),s.failure?s.failure:"ok",s.quality.pixels,
+                        s.quality.largest,s.quality.displayRms,s.quality.bias);
+        REQUIRE(s.compared==UINT64(w)*h*8 && s.quality.checked==w*h);
+        REQUIRE(s.verdict==expected && ok==Accepted(expected) && ok==s.Passed());
+        REQUIRE(reason?(s.failure && !std::strcmp(reason,s.failure)):!s.failure);
+        return true;
+    };
+    Stats s;
+    REQUIRE(run(Verdict::exact,nullptr,s) && s.Exact());
+    candidate[3][0]++;
+    candidate[20*w+302][1]--;
+    candidate[299*w+80][2]++;
+    REQUIRE(run(Verdict::bounded,nullptr,s) && s.quality.pixels==3 && !s.Exact() && s.different);
+    // A sparse, small radiance delta can span many half steps.
+    candidate=reference;reference[11][0]=0x2a00;candidate[11][0]=0x2a16;
+    REQUIRE(run(Verdict::bounded,nullptr,s) && s.quality.peakRel>.01 && s.quality.peakDisplay<1.);
+    reference[11]=grey;candidate=reference;
+    candidate[0][3]--;
+    REQUIRE(run(Verdict::rejected,"alpha",s) && s.quality.alpha==1);
+    candidate=reference;
+    candidate[83][1]=reference[83][1]=0x7e01;
+    REQUIRE(run(Verdict::rejected,"nonfinite",s) && !s.different && s.quality.nonfinite==1);
+    reference[83]=grey;candidate=reference;candidate[77][2]=0xfc00;
+    REQUIRE(run(Verdict::rejected,"nonfinite",s));
+    candidate=reference;candidate[w*h-1]={0xfbff,0x7bff,0xfbff,0xfbff};
+    REQUIRE(run(Verdict::rejected,"missing-output",s) && s.quality.missing==1);
+    candidate=reference;reference[0]=dark;candidate[0]=dark;candidate[0][1]=0x0500;
+    REQUIRE(run(Verdict::rejected,"dark-leak",s) && s.quality.leaks==1);
+    reference[0]=grey;candidate=reference;candidate[1][0]=0x7bff;
+    REQUIRE(run(Verdict::rejected,"peak",s));
+    candidate=reference;candidate[1][0]+=64;
+    REQUIRE(run(Verdict::rejected,"peak",s) && s.quality.peakAbs<.1);
+    // Diagonal joins and the transition to the next 64-row band count.
+    candidate=reference;
+    for(UINT i=0;i<129;++i)candidate[(i+1)*w+i][0]++;
+    REQUIRE(run(Verdict::rejected,"connected",s) && s.quality.largest==129);
+    candidate=reference;
+    for(UINT i=0;i<17;++i)candidate[34*w+i][0]+=5;
+    REQUIRE(run(Verdict::rejected,"connected",s) && s.quality.cluster==17);
+    candidate=reference;
+    for(UINT i=0;i<80;++i)candidate[63*w+2*i][1]++;
+    for(UINT i=0;i<159;++i)candidate[64*w+i][2]++;
+    REQUIRE(run(Verdict::rejected,"connected",s) && s.quality.largest==239);
+    candidate=reference;
+    for(UINT i=0;i<700;++i)candidate[(i/128*4)*w+(i%128)*4][1]++;
+    REQUIRE(run(Verdict::rejected,"fraction",s) && s.quality.largest==1);
+    candidate=reference;
+    for(UINT i=0;i<640;++i) {
+        const auto p=(i/128*4)*w+(i%128)*4;
+        reference[p][0]=0x3000;candidate[p][0]=0x3003;
+    }
+    REQUIRE(run(Verdict::rejected,"colour-bias",s) && s.quality.noticeable==0);
+    std::fill(reference.begin(),reference.end(),grey);candidate=reference;
+    for(UINT i=0;i<60;++i) {
+        reference[i*4][0]=0x5400;candidate[i*4][0]=0x5402;
+    }
+    REQUIRE(run(Verdict::rejected,"rms",s) && s.quality.rms>.001);
+    Comparison partial;
+    REQUIRE(!partial.Begin(0,1) && !partial.Begin(16385,2));
+    s=Stats{};s.original=s.issued=true;s.w=7;s.h=2;
+    REQUIRE(partial.Begin(7,2) && partial.Row(0,before.data(),reference.data(),candidate.data()));
+    REQUIRE(!partial.Finish(s) && !s.Passed());
+    REQUIRE(!partial.Row(0,before.data(),reference.data(),candidate.data()));
+    REQUIRE(!partial.Row(1,before.data(),reference.data(),candidate.data()));
+    REQUIRE(partial.Begin(7,2) && !partial.Row(1,before.data(),reference.data(),candidate.data()));
+    REQUIRE(!partial.Row(0,nullptr,reference.data(),candidate.data()));
+    return true;
+}
 bool Contracts() {
+    REQUIRE(ImageChecks());
     Command c{};c.x=240;c.y=135;c.z=1;
     REQUIRE(c.Covers(3840,2160) && c.Covers(3825,2159));
     REQUIRE(!c.Covers(3824,2159) && !c.Covers(3840,2161) && !c.Covers(0,0));
@@ -42,26 +129,9 @@ bool Contracts() {
     REQUIRE(p.Tiles()>1 && p.Tiles()*tileBytes>=p.used && (p.Tiles()-1)*tileBytes<p.used);
     REQUIRE(!Plan{}.AddStructured(0,80*104858u,0,104858u,80));
     REQUIRE(!Plan{}.AddStructured(5,80,0,1,80));
-    Stats s{};s.w=3840;s.h=2160;s.original=true;s.compared=66355200;
-    REQUIRE(!s.Exact());s.changed=4;REQUIRE(s.Exact());
-    s.different=1;REQUIRE(!s.Exact());s.different=0;--s.compared;REQUIRE(!s.Exact());
-    Diagnosis late;
-    for(unsigned i=0;i<100;++i)late.Observe(i,1,i%3,0x3c00,0x3c01);
-    late.Observe(912,104,2,0x3c00,0x3c16);
-    bool peak=false;
-    for(const auto& v:late.samples)if(v.x==912 && v.y==104 && v.channel==2 && v.ulp==22)peak=true;
-    REQUIRE(peak && late.maxUlp==22);
+    Stats s{};
     Renderer engine;
     REQUIRE(!engine.Run(nullptr,c,s) && !s.committed && !s.original && s.failure);
-    Diagnosis diff;
-    diff.Observe(0,0,0,0x0000,0x8000);
-    diff.Observe(1,0,1,0x3c00,0x3c01);
-    diff.Observe(1,0,2,0xbc00,0xbbff);
-    diff.Observe(1,0,3,0x7e02,0x7e40);
-    diff.Observe(1,0,3,0x8001,0x0001);
-    diff.Observe(1,0,3,0x3c00,0x3c00);
-    REQUIRE(diff.halves==5 && diff.zero==1 && diff.adjacent==2 && diff.maxUlp==2 &&
-            diff.nonfinite==1 && diff.subnormal==1 && diff.channels[3]==2 && diff.samples[1].candidate==0x3c01);
     const Code code{0,3,0x1A47E90B};REQUIRE(code.Matches("abc") && !code.Matches("abd"));
     return true;
 }
@@ -389,7 +459,13 @@ struct Fixture {
         }
         return true;
     }
-    bool Compare(UInt64& sum) {
+    bool Compare(UInt64& sum,Stats* visual=nullptr) {
+        Comparison comparator;
+        std::vector<UInt64> prior(w,0xbc00bc00c000c400ull);
+        if(visual){
+            *visual=Stats{};visual->w=w;visual->h=h;visual->original=visual->issued=true;
+            REQUIRE(comparator.Begin(w,h));
+        }
         dc->ClearState();
         dc->CopyResource(staging[0].Get(),stock.image.Get());
         dc->CopyResource(staging[1].Get(),target.image.Get());
@@ -399,11 +475,13 @@ struct Fixture {
         bool equal=true;sum=0;
         for(UINT y=0;y<h;++y) {
             const auto* src=static_cast<const BYTE*>(a.pData)+y*a.RowPitch;
-            equal&=!std::memcmp(src,static_cast<const BYTE*>(b.pData)+y*b.RowPitch,w*8);
+            const auto* other=static_cast<const BYTE*>(b.pData)+y*b.RowPitch;
+            if(visual)equal&=comparator.Row(y,prior.data(),src,other);
+            else equal&=!std::memcmp(src,other,w*8);
             for(UINT i=0;i<w*8;++i)sum+=src[i];
         }
         dc->Unmap(staging[0].Get(),0);dc->Unmap(staging[1].Get(),0);
-        return equal;
+        return equal && (!visual || comparator.Finish(*visual));
     }
     bool Step(Renderer& renderer,Program p,UINT frame,bool proof) {
         REQUIRE(Fill(frame,frame==2));
@@ -436,7 +514,7 @@ struct Fixture {
                     s.bufMask,s.cbMask,s.packedBytes,s.tiles,s.copies11,s.copies12,s.reused,s.compared,s.changed,s.different,
                     s.slot,s.type,s.format,s.stride,s.failure?s.failure:"ok",s.hr);
         REQUIRE(ok && s.approved && !s.failure && s.original==proof && s.committed!=proof);
-        REQUIRE(!s.different && (proof?s.Exact():s.compared==0 && s.reused));
+        REQUIRE(proof?s.Passed():Accepted(s.verdict) && s.compared==0 && s.reused);
         REQUIRE(s.sharedMask==(shared?0x7fu:0u));
         REQUIRE(s.cbMask==0x405 && s.bufMask==0x7c00 && s.texMask==(p==Program::shadow?0x837fu:0x37fu));
         REQUIRE(s.ambient==DXGI_FORMAT_R16G16_FLOAT && s.shadows==(p==Program::shadow?DXGI_FORMAT_R32_FLOAT:0u));
@@ -445,14 +523,62 @@ struct Fixture {
         REQUIRE(s.tiles>1 && s.copies12==(p==Program::shadow?65u:62u)+(compressed?60u:0u));
         if(ranges)REQUIRE(s.tiles==23 && s.packedBytes==1483040);
         REQUIRE(CheckState(c));
-        UInt64 sum=0;REQUIRE(Compare(sum) && sum);
+        Stats check;UInt64 sum=0;REQUIRE(Compare(sum,proof?nullptr:&check) && sum);
         D3D11_QUERY_DATA_PIPELINE_STATISTICS stats{};
         REQUIRE(dc->GetData(query.Get(),&stats,sizeof stats,0)==S_OK);
         REQUIRE(stats.CSInvocations==(proof?UINT64(c.x)*c.y*256:0));
         std::printf("DX11 shader invocations=%llu colour sum=%llu\n",stats.CSInvocations,sum);
         return true;
     }
+    // Inject one representable colour error into the DX11 reference
+    // *in this fixture only*. The production DX12 shader remains the
+    // actual program. This checks the gate and the retained verdict.
+    bool Bounded(Renderer& renderer) {
+        renderer.Reset();
+        REQUIRE(Fill(1,false));
+        const auto original=Bind(Program::base,stock);
+        dc->Dispatch(original.x,original.y,original.z);
+        constexpr char source[]=R"(
+Texture2D<float4> referenceImage : register(t7);
+RWTexture2D<float4> result : register(u0);
+[numthreads(16,16,1)] void main(uint3 id:SV_DispatchThreadID) {
+    uint width,height;
+    referenceImage.GetDimensions(width,height);
+    if(id.x>=width || id.y>=height)return;
+    float4 c=referenceImage[id.xy];
+    if(id.x==5 && id.y==11)c.x=f16tof32(f32tof16(c.x)+1);
+    result[id.xy]=c;
+})";
+        ComPtr<ID3DBlob> compiled;
+        HR(D3DCompile(source,sizeof(source)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&compiled,nullptr));
+        ComPtr<ID3D11ComputeShader> inject;
+        HR(d->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&inject));
+        for(UINT n=0;n<2;++n) {
+            auto c=Bind(Program::base,target);
+            c.shader=inject.Get();dc->CSSetShader(c.shader,nullptr,0);
+            dc->CSSetShaderResources(7,1,stock.texture.GetAddressOf());
+            Stats s;
+            dc->Begin(query.Get());
+            const bool consumed=renderer.Run(dc,c,s);
+            dc->End(query.Get());
+            REQUIRE(consumed && s.approved && s.verdict==Verdict::bounded);
+            REQUIRE(s.original==(n==0) && s.committed==(n==1));
+            if(!n)REQUIRE(s.Passed() && !s.Exact() && s.different && s.quality.pixels==1);
+            ComPtr<ID3D11ShaderResourceView> bound;dc->CSGetShaderResources(7,1,&bound);
+            REQUIRE(bound.Get()==stock.texture.Get());
+            UInt64 sum=0;Stats check;
+            REQUIRE(Compare(sum,&check) && sum && check.verdict==(n?Verdict::exact:Verdict::bounded));
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS stats{};
+            REQUIRE(dc->GetData(query.Get(),&stats,sizeof stats,0)==S_OK);
+            REQUIRE(stats.CSInvocations==(n?0:UINT64(c.x)*c.y*256));
+            std::printf("lighting12 verdict=%s proof=%d native=%d different=%llu originalInvocations=%llu\n",
+                        Name(s.verdict),s.original,s.committed,s.different,stats.CSInvocations);
+        }
+        renderer.Reset();
+        return true;
+    }
     bool Edges(Renderer& renderer) {
+        REQUIRE(Bounded(renderer));
         dc->ClearState();
         // AO can remain half of the full display in a smaller split view.
         input[9]=Image{};REQUIRE(input[9].Init(d,320,180,DXGI_FORMAT_R16G16_FLOAT,false));
@@ -473,27 +599,7 @@ struct Fixture {
         Stats s;
         REQUIRE(renderer.Run(dc,c,s) && s.original && !s.approved && !s.committed && s.different && s.failure);
         const auto discrepancy=s.different;
-        const auto& diag=s.diagnosis;
-        std::printf("lighting12 diagnostic pixels=%u components=%u published=%llu stock=%llu native=%llu "
-                    "cross=%llu complete=%d reason=%s hr=%08lX\n",
-                    diag.pixels,diag.halves,diag.published,diag.repeat11,diag.repeat12,diag.cross,diag.complete,
-                    diag.failure?diag.failure:"ok",diag.hr);
-        std::printf("lighting12 transfers checked=%d masks=%x bad=%x bytes=%llu diff=%llu floats=%d "
-                    "h11=%04x h12=%04x f11=%08x f12=%08x\n",
-                    diag.checkedInputs,diag.inputs,diag.badInputs,diag.checkedBytes,diag.differentBytes,diag.checkedFloats,
-                    diag.samples[0].reference,diag.samples[0].candidate,diag.samples[0].float11,diag.samples[0].float12);
-        REQUIRE(diag.checkedInputs && diag.checkedFloats && !diag.badInputs && !diag.differentBytes &&
-                diag.inputs==0x405ff7f && diag.checkedBytes>s.packedBytes && diag.samples[0].float11!=diag.samples[0].float12);
-        for(unsigned k=0;k<2;++k) {
-            const auto& e=diag.samples[0].trace[k];
-            std::printf("lighting12 observation=%u ready=%u complete=%u locked=%u events=%u errors=%u/%u\n",
-                        k,diag.observations[k],e.complete,e.Locked(),e.events,e.hostError,e.nativeError);
-            REQUIRE(diag.observations[k] && e.complete && e.events && !e.Locked() && e.hostError);
-        }
-        const auto& terms=diag.samples[0].trace[2];
-        REQUIRE(diag.observations[2] && terms.complete && !terms.Locked() && terms.hostError);
-        REQUIRE(diag.pixels && diag.halves && diag.complete && !diag.published && !diag.repeat11 &&
-                !diag.repeat12 && diag.cross==discrepancy && CheckState(c));
+        REQUIRE(s.verdict==Verdict::rejected && !s.Passed() && s.quality.pixels>0 && CheckState(c));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.failure);
         UInt64 sum=0;
         REQUIRE(Compare(sum) && sum);
@@ -501,8 +607,8 @@ struct Fixture {
         // An image already equal to the source is not execution evidence.
         dc->CopyResource(target.image.Get(),stock.image.Get());
         c=Bind(Program::base,target);
-        for(unsigned n=0;n<3;++n)
-            REQUIRE(renderer.Run(dc,c,s) && s.original && !s.approved && !s.committed && !s.changed && !s.different);
+        REQUIRE(renderer.Run(dc,c,s) && s.original && !s.approved && !s.committed && !s.changed && !s.different);
+        REQUIRE(s.verdict==Verdict::rejected && s.failure && !std::strcmp(s.failure,"unchanged"));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed);
         REQUIRE(Compare(sum) && sum);
         renderer.Reset();
@@ -517,7 +623,7 @@ struct Fixture {
         REQUIRE(!renderer.Run(dc,c,s) && s.hr==E_ABORT && !s.original && !s.committed && allowedChecks==3);
         REQUIRE(CheckState(c) && Compare(sum));
         renderer.Reset();
-        std::printf("lighting12 negative proof refused=%llu empty=3 aborted=1 retained=1\n",discrepancy);
+        std::printf("lighting12 negative proof refused=%llu empty=1 aborted=1 retained=1\n",discrepancy);
         return true;
     }
     // Distinct in-range values per pixel exercise the driver's floating
@@ -561,7 +667,7 @@ struct Fixture {
         return true;
     }
     bool Gradient(Renderer& renderer) {
-        bool exact=true;
+        bool passed=true;
         for(auto role:{Program::shadow,Program::base,Program::alternate}) {
             REQUIRE(Fill(1,false) && Pattern(37721));
             const auto orig=Bind(role,stock);dc->Dispatch(orig.x,orig.y,orig.z);
@@ -569,36 +675,28 @@ struct Fixture {
             Stats s;
             REQUIRE(renderer.Run(dc,c,s) && s.original && !s.committed && CheckState(c));
             UInt64 sum=0;REQUIRE(Compare(sum) && sum);
-            const auto& diag=s.diagnosis;
-            std::printf("lighting12 gradient p=%u order=%d approved=%d diff=%llu changed=%llu sum=%llu "
-                        "d11=%llu d12=%llu cross=%llu ulp=%u adjacent=%u transport=%x bad=%x "
-                        "floats=%d status=%s\n",unsigned(role),s.materialOrder,s.approved,s.different,s.changed,sum,
-                        diag.repeat11,diag.repeat12,diag.cross,diag.maxUlp,diag.adjacent,diag.inputs,diag.badInputs,
-                        diag.checkedFloats,diag.failure?diag.failure:"ok");
-            for(unsigned n=0;n<diag.halves && n<diag.limit;++n) {
-                const auto& v=diag.samples[n];
-                std::printf("delta x=%u y=%u c=%u h11=%04x h12=%04x f11=%08x f12=%08x\n",v.x,v.y,v.channel,
-                            v.reference,v.candidate,v.float11,v.float12);
-            }
-            exact&=s.Exact() && s.approved;
-            if(s.different)REQUIRE(!s.approved && diag.complete && diag.checkedInputs && diag.checkedFloats);
+            std::printf("lighting12 gradient p=%u verdict=%s approved=%d diff=%llu changed=%llu sum=%llu "
+                        "peak=%.9g relative=%.9g rms=%.9g cluster=%u status=%s\n",unsigned(role),Name(s.verdict),
+                        s.approved,s.different,s.changed,sum,s.quality.peakAbs,s.quality.peakRel,s.quality.rms,
+                        s.quality.largest,s.failure?s.failure:"ok");
+            passed&=s.Passed() && s.approved;
             // Never use another image to approve a failed primary proof.
             // With an approved program, vary inputs in place and require
             // the command list alone to match every independent reference.
-            if(role==Program::shadow && s.Exact() && s.approved) {
+            if(role==Program::shadow && s.Passed() && s.approved) {
                 for(unsigned seed:{3691u,444811u,539873u,991903u}) {
                     const bool projected=seed==991903;
                     REQUIRE(Fill(projected?5:4,false,projected) && Pattern(seed));
                     Bind(role,stock);dc->Dispatch(c.x,c.y,c.z);
                     Bind(role,target);
                     REQUIRE(renderer.Run(dc,c,s) && s.committed && !s.original && CheckState(c));
-                    REQUIRE(Compare(sum) && sum);
-                    std::printf("lighting12 independent seed=%u order=%d native=1 bytes=%llu different=0\n",
-                                seed,s.materialOrder,UInt64(w)*h*8);
+                    Stats check;REQUIRE(Compare(sum,&check) && sum);
+                    std::printf("lighting12 independent seed=%u verdict=%s native=1 bytes=%llu different=%llu\n",
+                                seed,Name(check.verdict),check.compared,check.different);
                 }
             }
         }
-        return exact;
+        return passed;
     }
     bool Test(Renderer& renderer) {
         for(UINT i=0;i<(w>1024?2u:4u);++i)

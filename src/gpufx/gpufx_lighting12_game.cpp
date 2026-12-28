@@ -43,7 +43,7 @@ void Pass(Byte* resources,Byte* native,Byte* settings) {
 }
 
 struct Counter {
-    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0;
+    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0,exact=0,bounded=0;
 };
 struct State {
     Renderer renderer;
@@ -83,58 +83,28 @@ struct State {
         ++t.frames;
         if(s.original) {
             ++t.proof;t.approved+=s.approved;
+            t.exact+=s.approved && s.verdict==Verdict::exact;
+            t.bounded+=s.approved && s.verdict==Verdict::bounded;
+            const auto& q=s.quality;
+            const auto fraction=q.checked?double(q.pixels)/double(q.checked):0.;
             Log("LIGHTING12 proof %s generation=%llu n=%llu extent=%ux%u fmt=10 groups=%ux%ux%u "
-                "compared=%llu changedPixels=%llu different=%llu approved=%d order=%d status=%s hr=%08lX",
+                "compared=%llu changedPixels=%llu different=%llu approved=%d verdict=%s status=%s hr=%08lX "
+                "checked=%llu missing=%llu nonfinite=%llu alphaDiff=%llu leaks=%llu rgbPixels=%llu ratio=%.9g "
+                "noticeable=%llu peakAbs=%.9g peakRel=%.9g peakDisplay=%.9g rms=%.9g displayRms=%.9g bias=%.9g "
+                "region=%u cluster=%u regionPower=%.9g",
                 label,epoch,t.proof,s.w,s.h,x,y,z,s.compared,s.changed,s.different,
-                s.approved,s.materialOrder,s.failure?s.failure:"identical",s.hr);
-            if(s.different) {
-                const auto& d=s.diagnosis;
-                Log("LIGHTING12 mismatch %s pixels=%u halves=%u rgba=%u/%u/%u/%u adjacent=%u maxUlp=%u "
-                    "signedZero=%u subnormal=%u nonfinite=%u publishedDiff=%llu repeat11Diff=%llu repeat12Diff=%llu "
-                    "repeatCrossDiff=%llu replay=%d reason=%s hr=%08lX",
-                    label,d.pixels,d.halves,d.channels[0],d.channels[1],d.channels[2],d.channels[3],d.adjacent,d.maxUlp,
-                    d.zero,d.subnormal,d.nonfinite,d.published,d.repeat11,d.repeat12,d.cross,d.complete,
-                    d.failure?d.failure:d.complete?"complete":"skipped",d.hr);
-                Log("LIGHTING12 transport %s inputs=%X bad=%X bytes=%llu different=%llu checked=%d floats=%d",
-                    label,d.inputs,d.badInputs,d.checkedBytes,d.differentBytes,d.checkedInputs,d.checkedFloats);
-                constexpr const char* names[]={"none","dot3","dot4","divide","mad","multiply","add","sqrt",
-                    "rsqrt","fraction","index","sample","load","power","select"};
-                for(unsigned n=0;n<d.limit && n<d.halves;++n) {
-                    const auto& v=d.samples[n];
-                    Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X f11=%08X f12=%08X",
-                        label,v.x,v.y,v.channel,
-                        v.reference,v.candidate,v.float11,v.float12);
-                    if(d.observations[2]){
-                        const auto& e=v.trace[2];
-                        const auto& hostTerms=v.algebra[0];const auto& nativeTerms=v.algebra[1];
-                        Log("LIGHTING12 terms %s x=%u y=%u channel=%u halfUlp=%u locked=%d endpointUlp=%u/%u "
-                            "worldUlp=%u relativeUlp=%u camera=%d/%d subtractMismatch=%X/%X dot=%06X/%06X "
-                            "lights=%u/%u diffuse=%02X,%02X,%02X/%02X,%02X,%02X",
-                            label,v.x,v.y,v.channel,v.ulp,e.Locked(),e.hostError,e.nativeError,
-                            v.positionGap,v.directionGap,hostTerms.camera,nativeTerms.camera,hostTerms.relativeMask,nativeTerms.relativeMask,
-                            hostTerms.squareOrders,nativeTerms.squareOrders,hostTerms.lights,nativeTerms.lights,hostTerms.diffuseOrders[0],hostTerms.diffuseOrders[1],
-                            hostTerms.diffuseOrders[2],nativeTerms.diffuseOrders[0],nativeTerms.diffuseOrders[1],nativeTerms.diffuseOrders[2]);
-                    }
-                    for(unsigned k=0;k<2;++k)if(d.observations[k]) {
-                        const auto& e=v.trace[k];
-                        Log("LIGHTING12 path %s scope=%s x=%u y=%u channel=%u halfUlp=%u locked=%d endpointUlp=%u/%u "
-                            "events=%u first=%u op=%s lane=%u ulp=%u control=%d",
-                            label,k?"lighting":"projection",v.x,v.y,v.channel,v.ulp,e.Locked(),
-                            e.hostError,e.nativeError,e.events,e.Locked()?e.index:0,
-                            e.Locked() && e.op<sizeof(names)/sizeof(names[0])?names[e.op]:"unverified",
-                            e.Locked()?e.component:0,e.Locked()?e.ulp:0,e.Locked() && e.control);
-                    }
-                }
-            }
+                s.approved,Name(s.verdict),s.failure?s.failure:Name(s.verdict),s.hr,q.checked,q.missing,
+                q.nonfinite,q.alpha,q.leaks,q.pixels,fraction,q.noticeable,q.peakAbs,q.peakRel,q.peakDisplay,
+                q.rms,q.displayRms,q.bias,q.largest,q.cluster,q.clusterPower);
         } else if(s.committed) {
             ++t.native;t.reused+=s.reused;
         } else ++t.fallback;
         if(s.original || (s.committed && t.native==1) || (!consumed && t.fallback<=3) || t.frames%300==0)
             Log("LIGHTING12 %s generation=%llu frames=%llu native=%llu proof=%llu fallback=%llu approved=%llu "
-                "reused=%llu extent=%ux%u views=%X shared=%X buffers=%X cb=%X cube=%u ao=%u shadow=%u "
+                "reused=%llu exact=%llu bounded=%llu verdict=%s extent=%ux%u views=%X shared=%X buffers=%X cb=%X cube=%u ao=%u shadow=%u "
                 "packed=%u tiles=%u copies=%u/%u slot=%d type=%u fmt=%u stride=%u status=%s hr=%08lX "
                 "calls=%llu skipped=%llu",
-                label,epoch,t.frames,t.native,t.proof,t.fallback,t.approved,t.reused,s.w,s.h,s.texMask,
+                label,epoch,t.frames,t.native,t.proof,t.fallback,t.approved,t.reused,t.exact,t.bounded,Name(s.verdict),s.w,s.h,s.texMask,
                 s.sharedMask,s.bufMask,s.cbMask,s.cube,s.ambient,s.shadows,s.packedBytes,s.tiles,s.copies11,
                 s.copies12,s.slot,s.type,s.format,s.stride,
                 !match?"owner":s.failure?s.failure:s.original?"proof":"active",s.hr,calls,skipped);

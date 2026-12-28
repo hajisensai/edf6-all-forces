@@ -38,7 +38,6 @@ OWNERS = {
     'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
     'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
-    'gpufx_lighting12_observe.inc': ['gpufx_lighting12_observe.inc'],
     'gpufx_lighting12.cpp': ['gpufx_lighting12_game.cpp'],
     'gpufx_post12.cpp': ['gpufx_post12_game.cpp'],
     'gpufx_ui12.cpp': ['gpufx_ui12_game.cpp', 'gpufx_fxaa12_game.cpp'],

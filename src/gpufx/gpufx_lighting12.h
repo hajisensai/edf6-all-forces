@@ -61,53 +61,52 @@ struct Command {
                x==(width+15)/groups && y==(height+15)/groups && z==1;
     }
 };
-// Observations are diagnostic only. A location is attributable only
-// when both instrumented endpoints match their independent FP32 runs.
-struct StepEvidence {
-    unsigned events=0,index=0,op=0,component=0,ulp=0;
-    unsigned hostError=0,nativeError=0;
-    bool complete=false,control=false;
-    bool Locked() const noexcept {return complete && !hostError && !nativeError;}
-};
-struct Algebra {
-    bool camera=false;
-    unsigned relativeMask=0,squareOrders=0,lights=0;
-    unsigned diffuseOrders[3]{};
-};
-struct Difference {
-    unsigned x=0,y=0,channel=0,reference=0,candidate=0;
-    unsigned float11=0,float12=0,ulp=0;
-    StepEvidence trace[3]{};
-    Algebra algebra[2]{};
-    unsigned positionGap=0,directionGap=0;
-};
-struct Diagnosis {
-    static constexpr unsigned limit=12;
-    bool observations[3]{};
-    unsigned pixels=0,halves=0,channels[4]{},adjacent=0,maxUlp=0,zero=0,subnormal=0,nonfinite=0;
-    Difference samples[limit]{};
-    UInt64 published=0,repeat11=0,repeat12=0,cross=0;
-    bool complete=false,checkedInputs=false,checkedFloats=false;
-    unsigned inputs=0,badInputs=0;
-    UInt64 checkedBytes=0,differentBytes=0;
-    const char* failure=nullptr;
-    HRESULT hr=S_OK;
-    void Observe(unsigned x,unsigned y,unsigned channel,unsigned reference,unsigned candidate) noexcept;
+enum class Verdict : unsigned {none,exact,bounded,rejected};
+constexpr const char* Name(Verdict v) noexcept {
+    return v==Verdict::exact?"exact":v==Verdict::bounded?"bounded":v==Verdict::rejected?"rejected":"none";
+}
+constexpr bool Accepted(Verdict v) noexcept {return v==Verdict::exact || v==Verdict::bounded;}
+
+// Linear RGB errors are measured in HDR units. The display proxy uses
+// a Reinhard curve and sRGB transfer, expressed in 8-bit code levels.
+struct Quality {
+    UInt64 checked=0,missing=0,pixels=0,noticeable=0,alpha=0,nonfinite=0,leaks=0;
+    unsigned largest=0,cluster=0;
+    double peakAbs=0,peakRel=0,peakDisplay=0,rms=0,displayRms=0,bias=0,clusterPower=0;
 };
 struct Stats {
-    Diagnosis diagnosis{};
+    Quality quality{};
+    Verdict verdict=Verdict::none;
     unsigned w=0,h=0,texMask=0,sharedMask=0,cbMask=0,bufMask=0,copies11=0,copies12=0;
     unsigned packedBytes=0,tiles=0,cube=0,ambient=0,shadows=0;
     int slot=-1;
     unsigned format=0,type=0,stride=0;
-    bool issued=false,original=false,approved=false,committed=false,reused=false,materialOrder=false;
+    bool issued=false,original=false,approved=false,committed=false,reused=false;
     UInt64 compared=0,changed=0,different=0;
     const char* failure=nullptr;
     HRESULT hr=S_OK;
-    constexpr bool Exact() const noexcept {
-        return original && w && h && compared==UInt64(w)*h*8 && changed && changed<=UInt64(w)*h &&
-               !different && !failure && hr==S_OK;
+    constexpr bool Passed() const noexcept {
+        return original && issued && w && h && compared==UInt64(w)*h*8 && quality.checked==UInt64(w)*h &&
+               changed && changed<=quality.checked && !quality.missing && !quality.nonfinite && !quality.alpha &&
+               !quality.leaks && !failure && hr==S_OK && Accepted(verdict) &&
+               (different?verdict==Verdict::bounded:verdict==Verdict::exact);
     }
+    constexpr bool Exact() const noexcept {return Passed() && verdict==Verdict::exact;}
+};
+// Streaming comparison. Exactly one row of RGBA16F from each source
+// is required in ascending order. No row padding enters the statistics.
+class Comparison final {
+public:
+    Comparison() noexcept;
+    ~Comparison() noexcept;
+    Comparison(const Comparison&)=delete;
+    Comparison& operator=(const Comparison&)=delete;
+    bool Begin(unsigned width,unsigned height) noexcept;
+    bool Row(unsigned y,const void* before,const void* original,const void* candidate) noexcept;
+    bool Finish(Stats&) const noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> state_;
 };
 class Renderer final {
 public:

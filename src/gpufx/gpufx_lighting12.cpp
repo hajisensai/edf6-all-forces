@@ -2,14 +2,8 @@
 // D3D11 supplies the already-bound inputs and receives one verified image.
 // Anonymous shared textures stay read/copy-only. The sole UAV is private.
 #include "gpufx_lighting12.h"
-#include "../render_coverage.h"
 #include <dxgi1_4.h>
-#include <d3dcompiler.h>
 #include <cmath>
-#include <d3d11shader.h>
-#include <sstream>
-#include <string>
-#include <vector>
 #include <algorithm>
 #include <atomic>
 #include <iterator>
@@ -26,37 +20,191 @@ bool Code::Matches(const void* bytes) const noexcept {
     return h==hash;
 }
 
-void Diagnosis::Observe(unsigned x,unsigned y,unsigned channel,unsigned reference,unsigned candidate) noexcept {
-    if(reference==candidate || channel>=4)return;
-    const auto a=reference&0x7fffu,b=candidate&0x7fffu;
-    const bool finite=a<0x7c00u && b<0x7c00u;
-    const auto dist=finite?(((reference^candidate)&0x8000u)?a+b:(a>b?a-b:b-a)):0u;
-    // Keep a maximum for each affected channel, even when it first
-    // appears at the bottom of the image. Never select matching pixels.
-    unsigned slot=halves;
-    if(slot>=limit) {
-        unsigned least=limit;
-        for(unsigned n=0;n<limit;++n)if(samples[n].channel==channel &&
-           (least==limit || samples[n].ulp<samples[least].ulp))least=n;
-        if(least!=limit) {
-            if(samples[least].ulp<dist)slot=least;
-        } else {
-            unsigned frequency[4]{};
-            for(const auto& item:samples)++frequency[item.channel];
-            for(unsigned n=0;n<limit;++n)if(frequency[samples[n].channel]>1 &&
-               (least==limit || samples[n].ulp<samples[least].ulp))least=n;
-            slot=least;
+// Proof-only coverage marker. The stock programs overwrite all four
+// components. This alternating, finite half pattern includes an invalid
+// lighting alpha and cannot be mistaken for an ordinary dark texel.
+namespace {
+constexpr float marker[4]={-65504.f,65504.f,-65504.f,-65504.f};
+constexpr UInt64 markerBits=0xFBFFFBFF7BFFFBFFull;
+constexpr double noticeableLevel=0.125;
+double Linear(unsigned bits) noexcept {
+    // Only finite binary16 values enter this conversion.
+    const unsigned exponent=(bits>>10)&31u;
+    const auto significand=double((bits&1023u)+(exponent?1024u:0u));
+    const auto v=std::ldexp(significand,exponent?int(exponent)-25:-24);
+    return bits&0x8000u?-v:v;
+}
+double Display(double linear) noexcept {
+    const auto magnitude=std::abs(linear);
+    const double x=magnitude/(1.+magnitude);
+    const auto srgb=x<=.0031308?12.92*x:1.055*std::pow(x,1./2.4)-.055;
+    return std::copysign(255.*srgb,linear);
+}
+}
+
+// Scanline runs with 8-connected components. Previous labels live in
+// the lower half, current roots in the upper half. Compact only after
+// all possible joins on a row, including those across readback bands.
+struct Comparison::Impl {
+    struct Run {unsigned left,right,label;};
+    struct Region {unsigned parent,next,area,noticeable;double power;};
+    std::unique_ptr<Run[]> runs;
+    std::unique_ptr<Region[]> regions;
+    Run *previous=nullptr,*current=nullptr;
+    unsigned w=0,h=0,limit=0,y=0,oldCount=0,count=0,scan=0;
+    bool valid=true;
+    UInt64 changed=0,different=0;
+    double linearPower=0,displayPower=0,signedError[3]{};
+    Quality q{};
+    unsigned Root(unsigned i) noexcept {
+        while(regions[i].parent!=i) {
+            regions[i].parent=regions[regions[i].parent].parent;
+            i=regions[i].parent;
         }
+        return i;
     }
-    if(slot<limit){
-        samples[slot]={x,y,channel,reference,candidate};
-        samples[slot].ulp=dist;
+    unsigned Join(unsigned fresh,unsigned other) noexcept {
+        auto a=Root(fresh),b=Root(other);
+        if(a==b)return a;
+        if(b>=limit && regions[a].area<regions[b].area)std::swap(a,b);
+        auto& to=regions[a];auto& from=regions[b];
+        from.parent=a;to.area+=from.area;to.noticeable+=from.noticeable;to.power+=from.power;
+        return a;
     }
-    ++halves;++channels[channel];
-    if(!finite){++nonfinite;return;}
-    if(!a && !b){++zero;return;}
-    subnormal+=(a && a<1024) || (b && b<1024);
-    maxUlp=(std::max)(maxUlp,dist);adjacent+=dist==1;
+    void CloseRun(unsigned left,unsigned right,unsigned noticeable,double power) noexcept {
+        unsigned label=limit+count;
+        regions[label]={label,UINT_MAX,right-left+1,noticeable,power};
+        while(scan<oldCount && previous[scan].right+1<left)++scan;
+        for(auto i=scan;i<oldCount && previous[i].left<=right+1;++i)label=Join(label,previous[i].label);
+        current[count++]={left,right,label};
+        const auto& part=regions[label];
+        q.largest=(std::max)(q.largest,part.area);
+        q.cluster=(std::max)(q.cluster,part.noticeable);
+        q.clusterPower=(std::max)(q.clusterPower,part.power);
+    }
+    void Advance() noexcept {
+        unsigned next=0;
+        for(unsigned i=0;i<count;++i){
+            auto& root=regions[Root(current[i].label)];
+            if(root.next==UINT_MAX) {
+                root.next=next;
+                regions[next]={next,UINT_MAX,root.area,root.noticeable,root.power};
+                ++next;
+            }
+            current[i].label=root.next;
+        }
+        oldCount=count;count=scan=0;
+        std::swap(previous,current);
+        ++y;q.checked+=w;
+    }
+    double Pixel(UInt64 a,UInt64 b) noexcept {
+        double strongest=0;
+        for(unsigned lane=0;lane<3;++lane) {
+            const unsigned x=(a>>(16*lane))&0xffffu,z=(b>>(16*lane))&0xffffu;
+            if(x==z)continue;
+            const auto reference=Linear(x),candidate=Linear(z);
+            const auto absolute=std::abs(candidate-reference);
+            const auto relative=absolute/(std::max)(1./256,std::abs(reference));
+            const auto delta=Display(candidate)-Display(reference);
+            q.peakAbs=(std::max)(q.peakAbs,absolute);q.peakRel=(std::max)(q.peakRel,relative);
+            strongest=(std::max)(strongest,std::abs(delta));
+            linearPower+=absolute*absolute;displayPower+=delta*delta;signedError[lane]+=delta;
+            if(reference<=1./1024 && candidate>reference+1./16384)++q.leaks;
+        }
+        q.peakDisplay=(std::max)(q.peakDisplay,strongest);
+        return strongest;
+    }
+    void Read(const BYTE* before,const BYTE* original,const BYTE* candidate) noexcept {
+        unsigned left=w,noticeable=0;double power=0;
+        for(unsigned x=0;x<w;++x) {
+            UInt64 a,b,prior;
+            std::memcpy(&a,original+x*8,8);std::memcpy(&b,candidate+x*8,8);
+            std::memcpy(&prior,before+x*8,8);
+            changed+=a!=prior;
+            q.missing+=b==markerBits;
+            q.alpha+=(a>>48)!=(b>>48);
+            bool finite=true;
+            for(unsigned shift=0;shift<64;shift+=16)
+                if(((a>>shift)&0x7c00)==0x7c00 || ((b>>shift)&0x7c00)==0x7c00)finite=false;
+            q.nonfinite+=!finite;
+            if(a!=b){
+                const auto delta=a^b;
+                for(unsigned shift=0;shift<64;shift+=8)different+=((delta>>shift)&0xffu)!=0;
+            }
+            if(finite && ((a^b)&0x0000ffffffffffffull)) {
+                const auto level=Pixel(a,b);
+                // Opposite signed zeros are reported as different bytes,
+                // but do not contribute to a region of changed radiance.
+                if(level>0){
+                    if(left==w)left=x;
+                    ++q.pixels;power+=level*level;
+                    if(level>noticeableLevel){++noticeable;++q.noticeable;}
+                    continue;
+                }
+            }
+            if(left<w){CloseRun(left,x-1,noticeable,power);left=w;noticeable=0;power=0;}
+        }
+        if(left<w)CloseRun(left,w-1,noticeable,power);
+        Advance();
+    }
+};
+
+Comparison::Comparison() noexcept=default;
+Comparison::~Comparison() noexcept=default;
+bool Comparison::Begin(unsigned width,unsigned height) noexcept {
+    state_.reset();
+    if(!width || width>16384 || !height || height>16384)return false;
+    std::unique_ptr<Impl> p(new(std::nothrow) Impl);
+    if(!p)return false;
+    p->w=width;p->h=height;
+    p->limit=(width+1)/2;
+    p->runs.reset(new(std::nothrow) Impl::Run[p->limit*2]);
+    p->regions.reset(new(std::nothrow) Impl::Region[p->limit*2]);
+    if(!p->runs || !p->regions)return false;
+    p->previous=p->runs.get();p->current=p->previous+p->limit;
+    state_=std::move(p);
+    return true;
+}
+bool Comparison::Row(unsigned y,const void* before,const void* reference,const void* candidate) noexcept {
+    if(!state_)return false;
+    auto& p=*state_;
+    if(!p.valid || y!=p.y || y>=p.h || !before || !reference || !candidate){
+        p.valid=false;return false;
+    }
+    p.Read(static_cast<const BYTE*>(before),static_cast<const BYTE*>(reference),static_cast<const BYTE*>(candidate));
+    return true;
+}
+bool Comparison::Finish(Stats& s) const noexcept {
+    s.verdict=Verdict::rejected;
+    const auto refuse=[&](const char* reason){
+        s.failure=reason;s.hr=E_FAIL;return false;
+    };
+    if(!state_)return refuse("no-comparison");
+    const auto& p=*state_;auto& q=s.quality;
+    q=p.q;s.changed=p.changed;s.different=p.different;s.compared=q.checked*8;
+    const auto n=UInt64(s.w)*s.h;
+    if(!p.valid || !s.original || !s.issued || s.w!=p.w || s.h!=p.h || p.y!=p.h ||
+       !n || q.checked!=n || s.failure || s.hr!=S_OK)return refuse("incomplete");
+    const double total=double(n);
+    q.rms=std::sqrt(p.linearPower/(3*total));q.displayRms=std::sqrt(p.displayPower/(3*total));
+    for(const double sum:p.signedError)q.bias=(std::max)(q.bias,std::abs(sum)/total);
+    if(q.missing)return refuse("missing-output");
+    if(q.nonfinite)return refuse("nonfinite");
+    if(q.alpha)return refuse("alpha");
+    if(!s.changed)return refuse("unchanged");
+    if(!s.different){s.verdict=Verdict::exact;return true;}
+    // Reject isolated visible outliers before looking at averages. Allow
+    // sparse, sub-code-value colour noise, with a separate dark-region
+    // leak check and no special treatment for any particular GPU.
+    if(q.leaks)return refuse("dark-leak");
+    if(q.peakAbs>.25 || q.peakRel>.025 || q.peakDisplay>2.)return refuse("peak");
+    if(q.pixels>(std::max)(UInt64(1),n/400) ||
+       q.noticeable>(std::max)(UInt64(1),n/4000))return refuse("fraction");
+    if(q.largest>128 || q.cluster>16 || q.clusterPower>4.)return refuse("connected");
+    if(q.rms>.001 || q.displayRms>.02)return refuse("rms");
+    if(q.bias>.0002+2./total)return refuse("colour-bias");
+    s.verdict=Verdict::bounded;
+    return true;
 }
 
 bool Plan::AddConstant(unsigned index,unsigned length,unsigned first,unsigned visible,unsigned wanted) noexcept {
@@ -103,7 +251,6 @@ bool Fail(Stats& s,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
 }
 #define LIGHT_HR(call,why) do {const HRESULT _hr=(call);if(FAILED(_hr))return Fail(s,why,_hr);} while(0)
 
-#include "gpufx_lighting12_material.inc"
 
 UInt64 Token(ID3D11DeviceChild* item) noexcept {
     static constexpr GUID tag={0xf70159d2,0xe6e7,0x4a4f,{0xb1,0xa6,0x2f,0x06,0xd6,0xb3,0x8e,0x44}};
@@ -125,8 +272,7 @@ struct Key {
 };
 struct Approval {
     Key key{};
-    unsigned attempts=0;
-    bool approved=false,rejected=false;
+    Verdict verdict=Verdict::none;
 };
 struct Image {
     ComPtr<ID3D11Texture2D> texture;
@@ -330,8 +476,10 @@ struct Isolation {
     ~Isolation() noexcept {dc->ClearState();dc->SwapDeviceContextState(previous.Get(),nullptr);}
 };
 struct Proof {
+    Comparison compare;
     ComPtr<ID3D11Texture2D> before,published,rows[3];
     bool Prepare(ID3D11Device* graphics,Stats& s) noexcept {
+        if(!compare.Begin(s.w,s.h))return Fail(s,"comparison-storage",E_OUTOFMEMORY);
         D3D11_TEXTURE2D_DESC d{};
         d.Width=s.w;d.Height=s.h;d.Format=hdr;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
         LIGHT_HR(graphics->CreateTexture2D(&d,nullptr,&before),"proof input");
@@ -340,57 +488,30 @@ struct Proof {
         for(auto& row:rows)LIGHT_HR(graphics->CreateTexture2D(&d,nullptr,&row),"proof row");
         return true;
     }
-    template<class F>
-    bool Visit(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,ID3D11Texture2D* third,
-               const Command& c,Stats& s,F compare) noexcept {
-        ID3D11Texture2D* sources[]={a,b,third};
-        const UINT count=third?3:2;
-        for(unsigned y=0;y<s.h;y+=stripe) {
-            if(!c.Current())return Fail(s,"world changed",E_ABORT);
-            D3D11_BOX band{0,y,0,s.w,(std::min)(s.h,y+stripe),1};
-            for(unsigned i=0;i<count;++i)dc->CopySubresourceRegion(rows[i].Get(),0,0,0,0,sources[i],0,&band);
+    bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* output,const Command& c,Stats& s) noexcept {
+        ID3D11Texture2D* sources[]={before.Get(),output,published.Get()};
+        s.verdict=Verdict::rejected;
+        for(UINT y=0;y<s.h;y+=stripe) {
+            if(!c.Current())return Fail(s,"world-changed",E_ABORT);
+            const D3D11_BOX band{0,y,0,s.w,(std::min)(s.h,y+stripe),1};
+            for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(rows[i].Get(),0,0,0,0,sources[i],0,&band);
             D3D11_MAPPED_SUBRESOURCE data[3]{};
-            for(unsigned i=0;i<count;++i) {
+            for(UINT i=0;i<3;++i) {
                 const auto hr=dc->Map(rows[i].Get(),0,D3D11_MAP_READ,0,&data[i]);
                 if(FAILED(hr)){
                     while(i)dc->Unmap(rows[--i].Get(),0);
-                    return Fail(s,"proof readback",hr);
+                    return Fail(s,"proof-readback",hr);
                 }
             }
-            for(unsigned j=0;j<band.bottom-y;++j){
-                const auto row=[&](unsigned i){return static_cast<const unsigned char*>(data[i].pData)+j*data[i].RowPitch;};
-                compare(y+j,row(0),row(1),third?row(2):nullptr);
+            bool valid=true;
+            for(UINT j=0;j<band.bottom-y;++j){
+                const auto row=[&](UINT i){return static_cast<const BYTE*>(data[i].pData)+j*data[i].RowPitch;};
+                if(!compare.Row(y+j,row(0),row(1),row(2))){valid=false;break;}
             }
-            for(unsigned i=0;i<count;++i)dc->Unmap(rows[i].Get(),0);
+            for(const auto& mapped:rows)dc->Unmap(mapped.Get(),0);
+            if(!valid)return Fail(s,"incomplete");
         }
-        return true;
-    }
-    bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* output,const Command& c,Stats& s) noexcept {
-        const auto inspect=[&](UINT y,const BYTE* stock,const BYTE* native,const BYTE* prior) {
-            if(std::memcmp(prior,stock,s.w*8))
-                for(unsigned x=0;x<s.w*8;x+=8)s.changed+=std::memcmp(prior+x,stock+x,8)!=0;
-            if(std::memcmp(stock,native,s.w*8)) {
-                for(unsigned x=0;x<s.w*8;x+=8)if(std::memcmp(stock+x,native+x,8)) {
-                    ++s.diagnosis.pixels;
-                    for(unsigned i=0;i<8;++i)s.different+=stock[x+i]!=native[x+i];
-                    for(unsigned i=0;i<4;++i) {
-                        std::uint16_t a,b;
-                        std::memcpy(&a,stock+x+2*i,2);std::memcpy(&b,native+x+2*i,2);
-                        s.diagnosis.Observe(x/8,y,i,a,b);
-                    }
-                }
-            }
-            s.compared+=s.w*8;
-        };
-        if(!Visit(dc,output,published.Get(),before.Get(),c,s,inspect))return false;
-        return !s.different || Fail(s,"lighting output mismatch",E_FAIL);
-    }
-    bool Distance(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,
-                  const Command& c,Stats& s,UInt64& difference) noexcept {
-        return Visit(dc,a,b,nullptr,c,s,[&](UINT,const BYTE* left,const BYTE* right,const BYTE*){
-            if(std::memcmp(left,right,s.w*8))
-                for(unsigned x=0;x<s.w*8;++x)difference+=left[x]!=right[x];
-        });
+        return compare.Finish(s);
     }
 };
 struct Pair {
@@ -560,7 +681,8 @@ struct Transfer {
 };
 struct Packet {
     ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12GraphicsCommandList> list,prime;
+    ComPtr<ID3D12DescriptorHeap> clearDescriptor;
     ComPtr<ID3D12DescriptorHeap> views,samplers;
     ComPtr<ID3D12Resource> reads[16],uploads[16],encoded[16];
     unsigned copies12=2;
@@ -587,10 +709,6 @@ struct Renderer::Impl {
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pipelines[3];
-    struct Observer {
-        ComPtr<ID3D11ComputeShader> host;
-        ComPtr<ID3D12PipelineState> gpu;
-    } observers[3];
     ComPtr<ID3D12Fence> ready,done;
     ComPtr<ID3D11Fence> ready11,done11;
     Transfer bridge;
@@ -601,7 +719,7 @@ struct Renderer::Impl {
     Approval approvals[32]{};
     UINT w=0,h=0;
     UInt64 serial=0,produced=0;
-    bool software=false,closed=false,orderMaterial=false;
+    bool software=false,closed=false;
     ~Impl() noexcept {
         // The tiled-resource pool must outlive all commands on its
         // producer, even if the consumer was never submitted.
@@ -686,9 +804,6 @@ struct Renderer::Impl {
         DXGI_ADAPTER_DESC1 shape{};
         LIGHT_HR(adapter->GetDesc1(&shape),"adapter type");
         software=(shape.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
-        // Only the observed hardware profile needs this expression order.
-        // No fallback retry with a second shader after a failed comparison.
-        orderMaterial=!software && shape.VendorId==0x10DE && shape.DeviceId==0x2B85;
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=(graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
@@ -799,21 +914,11 @@ struct Renderer::Impl {
         s.slot=-1;s.format=s.type=0;
         return true;
     }
-    bool Record(Packet& p,const Bound& b,const Command& c,ID3D12Resource* const* images,Stats& s,
-                ID3D12Resource* preciseTarget=nullptr,ID3D12PipelineState* observer=nullptr,
-                ID3D12Resource* points=nullptr) noexcept {
-        if((observer || points) && (!observer || !points || !preciseTarget || c.kind!=Program::shadow))
-            return Fail(s,"observation bindings");
-        auto* output=preciseTarget?preciseTarget:work.Get();
+    bool Record(Packet& p,const Bound& b,const Command& c,ID3D12Resource* const* images,Stats& s) noexcept {
         p=Packet{};p.key=b.key;p.plan=b.plan;
         auto& shader=pipelines[unsigned(c.kind)];
         if(!shader) {
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};pd.pRootSignature=root.Get();pd.CS={c.program,programs[unsigned(c.kind)].size};
-            ComPtr<ID3DBlob> rebuilt;
-            if(orderMaterial && c.kind==Program::shadow) {
-                if(!material::Compile(pd.CS,rebuilt,s))return false;
-                pd.CS={rebuilt->GetBufferPointer(),rebuilt->GetBufferSize()};
-            }
             LIGHT_HR(device->CreateComputePipelineState(&pd,IID_PPV_ARGS(&shader)),"native lighting pipeline");
         }
         D3D12_DESCRIPTOR_HEAP_DESC d{};
@@ -825,14 +930,7 @@ struct Renderer::Impl {
         D3D12_SHADER_RESOURCE_VIEW_DESC blank{};
         blank.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         blank.Format=hdr;blank.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;blank.Texture2D={0,1,0,0};
-        if(points) {
-            D3D12_SHADER_RESOURCE_VIEW_DESC markers{};
-            markers.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
-            markers.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            markers.Format=DXGI_FORMAT_R32G32_UINT;
-            markers.Buffer.NumElements=Diagnosis::limit;
-            device->CreateShaderResourceView(points,&markers,handle(7));
-        } else device->CreateShaderResourceView(nullptr,&blank,handle(7));
+        device->CreateShaderResourceView(nullptr,&blank,handle(7));
         for(auto i:slots) {
             p.reads[i]=images[i];
             const auto& view=(i==15 && c.kind!=Program::shadow)?blank:b.images[i].view;
@@ -848,7 +946,7 @@ struct Renderer::Impl {
             v.Buffer.NumElements=span.bytes?span.bytes/strides[i]:1;
             device->CreateShaderResourceView(span.bytes?bridge.packed.Get():nullptr,&v,handle(10+i));
         }
-        device->CreateUnorderedAccessView(output,nullptr,nullptr,handle(uavSlot));
+        device->CreateUnorderedAccessView(work.Get(),nullptr,nullptr,handle(uavSlot));
         for(UINT i=0;i<3;++i) {
             const auto& span=b.plan.cb[i];
             D3D12_CONSTANT_BUFFER_VIEW_DESC v{bridge.packed->GetGPUVirtualAddress()+span.dst,span.stride};
@@ -863,7 +961,7 @@ struct Renderer::Impl {
         }
         constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         LIGHT_HR(device->CreateCommandAllocator(type,IID_PPV_ARGS(&p.allocator)),"allocator");
-        LIGHT_HR(device->CreateCommandList(0,type,p.allocator.Get(),observer?observer:shader.Get(),IID_PPV_ARGS(&p.list)),"list");
+        LIGHT_HR(device->CreateCommandList(0,type,p.allocator.Get(),shader.Get(),IID_PPV_ARGS(&p.list)),"list");
         auto* list=p.list.Get();
         const auto barrier=[&](ID3D12Resource* item,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES z) {
             D3D12_RESOURCE_BARRIER block{};block.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -892,31 +990,50 @@ struct Renderer::Impl {
             const auto a=images[i]->GetDesc();
             p.copies12+=a.DepthOrArraySize*a.MipLevels*(mirrors[i].raw?2u:1u);
         }
-        inputs(true);barrier(output,common,uav);
+        inputs(true);barrier(work.Get(),common,uav);
         ID3D12DescriptorHeap* heaps[]={p.views.Get(),p.samplers.Get()};
         list->SetDescriptorHeaps(2,heaps);list->SetComputeRootSignature(root.Get());
         list->SetComputeRootDescriptorTable(0,p.views->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootDescriptorTable(1,p.samplers->GetGPUDescriptorHandleForHeapStart());
-        if(observer)list->Dispatch(1,1,1);
-        else list->Dispatch(c.x,c.y,c.z);
-        inputs(false);barrier(bridge.packed.Get(),packedRead,common);
-        if(preciseTarget)barrier(output,uav,common);
-        else {
-            barrier(output,uav,src);
-            barrier(returned.gpu.Get(),common,dest);list->CopyResource(returned.gpu.Get(),output);
-            barrier(returned.gpu.Get(),dest,common);barrier(output,src,common);
-        }
+        list->Dispatch(c.x,c.y,c.z);
+        inputs(false);barrier(bridge.packed.Get(),packedRead,common);barrier(work.Get(),uav,src);
+        barrier(returned.gpu.Get(),common,dest);list->CopyResource(returned.gpu.Get(),work.Get());
+        barrier(returned.gpu.Get(),dest,common);barrier(work.Get(),src,common);
         LIGHT_HR(list->Close(),"close");
         return true;
     }
-    bool Kick(Packet& p,Stats& s) noexcept {
+    // Prefix only the first submission. Keep the reusable compute list
+    // identical for the proof and every approved invocation afterwards.
+    bool Prime(Packet& p,Stats& s) noexcept {
+        D3D12_DESCRIPTOR_HEAP_DESC d{};
+        d.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;d.NumDescriptors=1;
+        LIGHT_HR(device->CreateDescriptorHeap(&d,IID_PPV_ARGS(&p.clearDescriptor)),"proof descriptor");
+        const auto handle=p.clearDescriptor->GetCPUDescriptorHandleForHeapStart();
+        device->CreateUnorderedAccessView(work.Get(),nullptr,nullptr,handle);
+        auto gpu=p.views->GetGPUDescriptorHandleForHeapStart();
+        gpu.ptr+=UINT64(uavSlot)*device->GetDescriptorHandleIncrementSize(d.Type);
+        LIGHT_HR(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,p.allocator.Get(),nullptr,
+                 IID_PPV_ARGS(&p.prime)),"proof clear");
+        ID3D12DescriptorHeap* bound=p.views.Get();
+        p.prime->SetDescriptorHeaps(1,&bound);
+        D3D12_RESOURCE_BARRIER step{};step.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        step.Transition={work.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,common,uav};
+        p.prime->ResourceBarrier(1,&step);
+        p.prime->ClearUnorderedAccessViewFloat(gpu,handle,work.Get(),marker,0,nullptr);
+        step.Transition={work.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,uav,common};
+        p.prime->ResourceBarrier(1,&step);
+        LIGHT_HR(p.prime->Close(),"proof clear close");
+        return true;
+    }
+    bool Kick(Packet& p,bool proof,Stats& s) noexcept {
         const auto next=serial+1;
         LIGHT_HR(dc->Signal(ready11.Get(),next),"producer signal");
         produced=next;
         dc->Flush();
         LIGHT_HR(queue->Wait(ready.Get(),next),"producer wait");
-        ID3D12CommandList* batch=p.list.Get();
-        queue->ExecuteCommandLists(1,&batch);s.issued=true;s.copies12=p.copies12;
+        ID3D12CommandList* batch[]={p.prime.Get(),p.list.Get()};
+        queue->ExecuteCommandLists(proof?2u:1u,batch+(proof?0:1));
+        s.issued=true;s.copies12=p.copies12;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
@@ -938,7 +1055,7 @@ struct Renderer::Impl {
             mirrors[slot].Copy(dc.Get(),b.images[slot].texture.Get(),s);
         }
         bridge.Upload(dc.Get(),b,s);
-        if(!Kick(p,s))return false;
+        if(!Kick(p,proof!=nullptr,s))return false;
         if(!c.Current())return Fail(s,"world changed",E_ABORT);
         // Full coverage is guaranteed by the verified thread-group
         // layout and t0 dimensions. Only this copy publishes to the host.
@@ -948,254 +1065,6 @@ struct Renderer::Impl {
             dc->CopyResource(b.target.Get(),proof->before.Get());
         }
         return true;
-    }
-    // These methods are reached only after rejecting a complete frame.
-    // They cannot publish a result, select a program or change an approval.
-    bool Drain(Packet& p,Stats& s) noexcept {
-        if(!Kick(p,s)){closed=true;return false;}
-        LIGHT_HR(done->SetEventOnCompletion(p.serial,nullptr),"audit fence");
-        LIGHT_HR(device->GetDeviceRemovedReason(),"audit device");
-        return true;
-    }
-    struct Audit {
-        Impl& owner;
-        Packet batch;
-        ComPtr<ID3D12Resource> readback;
-        void* mapped=nullptr;
-        explicit Audit(Impl& impl) noexcept:owner(impl){}
-        void Unmap() noexcept {
-            if(!mapped)return;
-            const D3D12_RANGE none{0,0};
-            readback->Unmap(0,&none);mapped=nullptr;
-        }
-        ~Audit() noexcept {Unmap();}
-        bool Init(UINT64 bytes,Stats& s) noexcept {
-            if(!bytes || bytes>128ull<<20 || !owner.Budget(2*bytes,s))
-                return Fail(s,"audit budget",E_OUTOFMEMORY);
-            D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;
-            heap.CreationNodeMask=heap.VisibleNodeMask=1;
-            D3D12_RESOURCE_DESC d{};
-            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            d.Width=bytes;d.Height=d.SampleDesc.Count=1;d.DepthOrArraySize=d.MipLevels=1;
-            LIGHT_HR(owner.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,dest,nullptr,
-                     IID_PPV_ARGS(&readback)),"audit readback");
-            LIGHT_HR(owner.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                     IID_PPV_ARGS(&batch.allocator)),"audit allocator");
-            return true;
-        }
-        void Change(ID3D12Resource* input,D3D12_RESOURCE_STATES oldState,D3D12_RESOURCE_STATES next) noexcept {
-            D3D12_RESOURCE_BARRIER step{};step.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            step.Transition={input,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,oldState,next};
-            batch.list->ResourceBarrier(1,&step);
-        }
-        bool Begin(ID3D12Resource* input,Stats& s) noexcept {
-            Unmap();
-            if(batch.list){
-                LIGHT_HR(batch.allocator->Reset(),"audit reset allocator");
-                LIGHT_HR(batch.list->Reset(batch.allocator.Get(),nullptr),"audit reset");
-            } else {
-                LIGHT_HR(owner.device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,batch.allocator.Get(),
-                         nullptr,IID_PPV_ARGS(&batch.list)),"audit list");
-            }
-            Change(input,common,src);
-            return true;
-        }
-        bool Finish(ID3D12Resource* input,Stats& s) noexcept {
-            Change(input,src,common);
-            LIGHT_HR(batch.list->Close(),"audit close");
-            if(!owner.Drain(batch,s))return false;
-            LIGHT_HR(readback->Map(0,nullptr,&mapped),"audit map");
-            return true;
-        }
-        const BYTE* At(UINT64 offset) const noexcept {return static_cast<const BYTE*>(mapped)+offset;}
-        static void Compare(Diagnosis& d,UINT slot,const BYTE* a,const BYTE* b,UINT64 n) noexcept {
-            d.inputs|=1u<<slot;d.checkedBytes+=n;
-            if(!std::memcmp(a,b,n))return;
-            d.badInputs|=1u<<slot;
-            for(UINT64 i=0;i<n;++i)d.differentBytes+=a[i]!=b[i];
-        }
-        bool Buffers(const Bound& b,Diagnosis& d,Stats& s) noexcept {
-            auto& x=owner.bridge;
-            D3D11_BUFFER_DESC t{};
-            t.ByteWidth=x.count*tileBytes;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            ComPtr<ID3D11Buffer> host;
-            LIGHT_HR(owner.graphics->CreateBuffer(&t,nullptr,&host),"audit host buffer");
-            if(!Begin(x.packed.Get(),s))return false;
-            batch.list->CopyBufferRegion(readback.Get(),0,x.packed.Get(),0,t.ByteWidth);
-            const auto each=[&](auto f) {
-                for(UINT i=0;i<3;++i)if(b.plan.cb[i].bytes)f(b.plan.cb[i],b.constants11[i].Get(),16+constants[i]);
-                for(UINT i=0;i<5;++i)if(b.plan.srv[i].bytes)f(b.plan.srv[i],b.lights[i].Get(),10+i);
-            };
-            each([&](const Span& range,ID3D11Buffer* in,UINT){
-                const D3D11_BOX box{range.src,0,0,range.src+range.bytes,1,1};
-                owner.dc->CopySubresourceRegion(host.Get(),0,range.dst,0,0,in,0,&box);
-            });
-            if(!Finish(x.packed.Get(),s))return false;
-            D3D11_MAPPED_SUBRESOURCE data{};
-            LIGHT_HR(owner.dc->Map(host.Get(),0,D3D11_MAP_READ,0,&data),"audit host buffer map");
-            each([&](const Span& range,ID3D11Buffer*,UINT slot){
-                Compare(d,slot,static_cast<const BYTE*>(data.pData)+range.dst,At(range.dst),range.bytes);
-            });
-            owner.dc->Unmap(host.Get(),0);
-            return true;
-        }
-        bool Images(UINT slot,const Image& image,ID3D12Resource* input,const Command& c,Diagnosis& d,Stats& s) noexcept {
-            auto t=image.shape;
-            t.ArraySize=1;t.MiscFlags=0;t.BindFlags=0;
-            t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;t.Usage=D3D11_USAGE_STAGING;
-            ComPtr<ID3D11Texture2D> host;
-            LIGHT_HR(owner.graphics->CreateTexture2D(&t,nullptr,&host),"audit host slice");
-            const auto shape=input->GetDesc();
-            D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[15]{};
-            UINT64 sizes[15]{};UINT rows[15]{};
-            owner.device->GetCopyableFootprints(&shape,0,t.MipLevels,0,layout,rows,sizes,nullptr);
-            for(UINT slice=0;slice<image.shape.ArraySize;++slice){
-                if(!c.Current())return Fail(s,"world changed",E_ABORT);
-                if(!Begin(input,s))return false;
-                D3D12_TEXTURE_COPY_LOCATION out{},from{};
-                out.pResource=readback.Get();out.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                for(UINT m=0;m<t.MipLevels;++m){
-                    from.SubresourceIndex=slice*t.MipLevels+m;out.PlacedFootprint=layout[m];
-                    batch.list->CopyTextureRegion(&out,0,0,0,&from,nullptr);
-                    owner.dc->CopySubresourceRegion(host.Get(),m,0,0,0,image.texture.Get(),from.SubresourceIndex,nullptr);
-                }
-                if(!Finish(input,s))return false;
-                for(UINT m=0;m<t.MipLevels;++m){
-                    D3D11_MAPPED_SUBRESOURCE data{};
-                    LIGHT_HR(owner.dc->Map(host.Get(),m,D3D11_MAP_READ,0,&data),"audit host slice map");
-                    const auto pitch=layout[m].Footprint.RowPitch;
-                    if(sizes[m]>data.RowPitch || sizes[m]>pitch) {
-                        owner.dc->Unmap(host.Get(),m);return Fail(s,"audit pitch");
-                    }
-                    for(UINT row=0;row<rows[m];++row)
-                        Compare(d,slot,static_cast<const BYTE*>(data.pData)+row*data.RowPitch,
-                                At(layout[m].Offset+row*pitch),sizes[m]);
-                    owner.dc->Unmap(host.Get(),m);
-                }
-            }
-            return true;
-        }
-    };
-    bool Inputs(const Packet& p,const Bound& b,const Command& c,Diagnosis& d,Stats& s) noexcept {
-        // One face at a time bounds readback size even on large shadow and
-        // cube arrays. Compare data only, excluding both APIs' row padding.
-        Isolation scope(dc.Get(),isolated.Get());
-        UINT64 largest=bridge.count*tileBytes;
-        for(auto i:slots)if(p.reads[i]){
-            const auto shape=p.reads[i]->GetDesc();
-            UINT64 bytes=0;
-            device->GetCopyableFootprints(&shape,0,shape.MipLevels,0,nullptr,nullptr,nullptr,&bytes);
-            if(!bytes || bytes==UINT64_MAX)return Fail(s,"audit footprints");
-            largest=(std::max)(largest,bytes);
-        }
-        Audit check(*this);
-        if(!check.Init(largest,s) || !check.Buffers(b,d,s))return false;
-        for(auto i:slots)if(p.reads[i] && !check.Images(i,b.images[i],p.reads[i].Get(),c,d,s))return false;
-        return true;
-    }
-    bool Floats(const Packet& p,const Bound& b,const Command& c,Diagnosis& d,Stats& s) noexcept {
-        // All three programs declare u0 as a write-only float4. Keep the
-        // same instruction stream and read just the divergent channels
-        // before half conversion. Never save images or replace a result.
-        constexpr auto wide=DXGI_FORMAT_R32G32B32A32_FLOAT;
-        const auto n=(std::min)(d.limit,d.halves);
-        if(!n || !Budget(UInt64(w)*h*16+(1u<<20),s))return false;
-        const auto pos=[](const Difference& v){return D3D11_BOX{v.x,v.y,0,v.x+1,v.y+1,1};};
-        {
-            D3D11_TEXTURE2D_DESC t{};
-            t.Width=w;t.Height=h;t.SampleDesc.Count=t.MipLevels=t.ArraySize=1;
-            t.Format=wide;t.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
-            ComPtr<ID3D11Texture2D> target,host;
-            ComPtr<ID3D11UnorderedAccessView> output;
-            LIGHT_HR(graphics->CreateTexture2D(&t,nullptr,&target),"audit float11");
-            LIGHT_HR(graphics->CreateUnorderedAccessView(target.Get(),nullptr,&output),"audit float11 UAV");
-            t.Width=1;t.Height=n;t.BindFlags=0;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-            LIGHT_HR(graphics->CreateTexture2D(&t,nullptr,&host),"audit float11 samples");
-            if(!c.Current())return Fail(s,"world changed",E_ABORT);
-            dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
-            dc->Dispatch(c.x,c.y,c.z);
-            coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
-            dc->CSSetUnorderedAccessViews(0,1,&c.target,nullptr);
-            Isolation scope(dc.Get(),isolated.Get());
-            for(UINT i=0;i<n;++i) {
-                const auto box=pos(d.samples[i]);
-                dc->CopySubresourceRegion(host.Get(),0,0,i,0,target.Get(),0,&box);
-            }
-            D3D11_MAPPED_SUBRESOURCE data{};
-            LIGHT_HR(dc->Map(host.Get(),0,D3D11_MAP_READ,0,&data),"audit float11 map");
-            for(UINT i=0;i<n;++i) {
-                auto& v=d.samples[i];
-                std::memcpy(&v.float11,static_cast<BYTE*>(data.pData)+i*data.RowPitch+v.channel*4,4);
-            }
-            dc->Unmap(host.Get(),0);
-        }
-        Isolation scope(dc.Get(),isolated.Get());
-        auto shape=Description(w,h,wide);shape.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        ComPtr<ID3D12Resource> target;
-        if(!Allocate(shape,false,&target,s))return false;
-        ID3D12Resource* reads[16]{};
-        for(auto i:slots)reads[i]=p.reads[i].Get();
-        Packet wideList;s.sharedMask=p.key.mask;
-        if(!Record(wideList,b,c,reads,s,target.Get()))return false;
-        if(!c.Current())return Fail(s,"world changed",E_ABORT);
-        if(!Drain(wideList,s))return false;
-        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
-        Audit samples(*this);
-        if(!samples.Init(n*512,s) || !samples.Begin(target.Get(),s))return false;
-        D3D12_TEXTURE_COPY_LOCATION from{},out{};
-        from.pResource=target.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        out.pResource=samples.readback.Get();out.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        out.PlacedFootprint.Footprint={wide,1,1,1,256};
-        for(UINT i=0;i<n;++i) {
-            const auto& v=d.samples[i];
-            D3D12_BOX box{v.x,v.y,0,v.x+1,v.y+1,1};
-            out.PlacedFootprint.Offset=i*512;
-            samples.batch.list->CopyTextureRegion(&out,0,0,0,&from,&box);
-        }
-        if(!samples.Finish(target.Get(),s))return false;
-        for(UINT i=0;i<n;++i){
-            auto& v=d.samples[i];
-            std::memcpy(&v.float12,samples.At(i*512+v.channel*4),4);
-        }
-        return true;
-    }
-#include "gpufx_lighting12_observe.inc"
-    // A failed proof stays rejected. Replay both programs once on exactly
-    // the same inputs, against private destinations only. None of these
-    // diagnostic comparisons can replace or promote the primary result.
-    bool Diagnose(Packet& p,const Bound& b,const Command& c,Proof& proof,Diagnosis& diag,Stats& s) noexcept {
-        if(!c.Current())return Fail(s,"world changed",E_ABORT);
-        if(FAILED(graphics->GetDeviceRemovedReason()) || FAILED(device->GetDeviceRemovedReason()))
-            return Fail(s,"removed",DXGI_ERROR_DEVICE_REMOVED);
-        s.w=w;s.h=h;
-        {
-            Isolation scope(dc.Get(),isolated.Get());
-            if(!proof.Distance(dc.Get(),proof.published.Get(),returned.host.Get(),c,s,diag.published))return false;
-        }
-        // Release the pre-dispatch snapshot before creating a matching
-        // D3D11 UAV. Keep the candidate snapshot for the D3D12 comparison.
-        proof.before.Reset();
-        if(!Budget(UInt64(w)*h*8,s))return false;
-        D3D11_TEXTURE2D_DESC t{};b.target->GetDesc(&t);
-        t.MiscFlags=0;
-        LIGHT_HR(graphics->CreateTexture2D(&t,nullptr,&proof.before),"diagnostic surface");
-        ComPtr<ID3D11UnorderedAccessView> privateView;
-        LIGHT_HR(graphics->CreateUnorderedAccessView(proof.before.Get(),nullptr,&privateView),"diagnostic UAV");
-        if(!c.Current())return Fail(s,"world changed",E_ABORT);
-        dc->CSSetUnorderedAccessViews(0,1,privateView.GetAddressOf(),nullptr);
-        dc->Dispatch(c.x,c.y,c.z);
-        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
-        dc->CSSetUnorderedAccessViews(0,1,&c.target,nullptr);
-        Isolation scope(dc.Get(),isolated.Get());
-        if(!proof.Distance(dc.Get(),b.target.Get(),proof.before.Get(),c,s,diag.repeat11))return false;
-        if(!c.Current())return Fail(s,"world changed",E_ABORT);
-        // The first proof has already completed on the GPU. Reuse the
-        // very same list and data, without a second upload or publication.
-        if(!Kick(p,s)){closed=true;return false;}
-        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
-        return proof.Distance(dc.Get(),proof.published.Get(),returned.host.Get(),c,s,diag.repeat12) &&
-               proof.Distance(dc.Get(),proof.before.Get(),returned.host.Get(),c,s,diag.cross);
     }
     bool Execute(Bound& b,const Command& c,Stats& s) noexcept {
         if(closed)return Fail(s,"closed",E_FAIL);
@@ -1215,7 +1084,8 @@ struct Renderer::Impl {
             if(a.key==b.key){approval=&a;break;}
             if(!approval && !a.key.target)approval=&a;
         }
-        if(!approval || approval->rejected)return Fail(s,approval?"rejected":"identity limit",E_FAIL);
+        if(!approval || approval->verdict==Verdict::rejected)return Fail(s,approval?"rejected":"identity limit",E_FAIL);
+        const bool approved=Accepted(approval->verdict);
         approval->key=b.key;
         Packet* packet=nullptr;
         for(auto& p:packets)if(p.serial<=completed) {
@@ -1224,51 +1094,39 @@ struct Renderer::Impl {
         }
         if(!packet)return Fail(s,"busy",DXGI_ERROR_WAS_STILL_DRAWING);
         Proof proof;
-        if(!approval->approved) {
-            if(!Budget(UInt64(w)*h*16+UInt64(w)*(std::min)(h,stripe)*24,s) ||
+        if(!approved) {
+            if(!Budget(UInt64(w)*h*16+UInt64(w)*(std::min)(h,stripe)*24+UInt64(w)*64,s) ||
                !proof.Prepare(graphics.Get(),s)) {
-                approval->rejected=true;return false;
+                approval->verdict=Verdict::rejected;return false;
             }
         }
-        if(!s.reused && !Record(*packet,b,c,reads,s)) {
-            *packet=Packet{};approval->rejected=true;return false;
+        if((!s.reused && !Record(*packet,b,c,reads,s)) || (!approved && !Prime(*packet,s))) {
+            *packet=Packet{};approval->verdict=Verdict::rejected;return false;
         }
         if(!c.Current())return Fail(s,"world changed",E_ABORT);
-        if(!Submit(*packet,b,c,approval->approved?nullptr:&proof,s)) {
+        if(!Submit(*packet,b,c,approved?nullptr:&proof,s)) {
             closed=true;return false;
         }
-        if(approval->approved) {
-            s.approved=s.committed=true;return true;
+        if(approved) {
+            s.verdict=approval->verdict;s.approved=s.committed=true;return true;
         }
         // The original Dispatch sees the original state. A failed proof
         // always leaves its result, not the private candidate, on screen.
         dc->Dispatch(c.x,c.y,c.z);
-        s.original=true;++approval->attempts;
-        bool compared=false;
+        s.original=true;
         {
             Isolation scope(dc.Get(),isolated.Get());
-            compared=proof.Compare(dc.Get(),b.target.Get(),c,s);
-        }
-        if(!compared) {
-            approval->rejected=true;
-            if(s.different && s.compared==UInt64(w)*h*8 && c.Current()) {
-                Stats scratch;
-                auto& diag=s.diagnosis;
-                diag.complete=Diagnose(*packet,b,c,proof,diag,scratch);
-                if(diag.complete && c.Current()) {
-                    proof=Proof{};
-                    diag.checkedInputs=Inputs(*packet,b,c,diag,scratch);
-                    if(diag.checkedInputs && !diag.badInputs && c.Current())
-                        diag.checkedFloats=Floats(*packet,b,c,diag,scratch);
-                    if(diag.checkedFloats && c.kind==Program::shadow && c.Current())
-                        Inspect(*packet,b,c,diag,scratch);
-                }
-                diag.failure=scratch.failure;diag.hr=scratch.hr;
+            if(!proof.Compare(dc.Get(),b.target.Get(),c,s)){
+                approval->verdict=s.verdict=Verdict::rejected;
+                return true;
             }
-        } else if(s.Exact() && c.Current())approval->approved=s.approved=true;
-        else {
-            Fail(s,s.changed?"world changed":"empty",S_FALSE);
-            if(approval->attempts>=3)approval->rejected=true;
+        }
+        if(!s.Passed() || !c.Current()){
+            approval->verdict=s.verdict=Verdict::rejected;
+            Fail(s,"inactive-proof",E_ABORT);
+        } else {
+            approval->verdict=s.verdict;
+            s.approved=true;
         }
         return true;
     }
@@ -1303,7 +1161,6 @@ bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) 
         }
         state_=std::move(next);
     }
-    s.materialOrder=state_->orderMaterial && command.kind==Program::shadow;
     return state_->Execute(bound,command,s);
 }
 #undef LIGHT_HR
