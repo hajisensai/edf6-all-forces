@@ -8,11 +8,37 @@
 #include "../plugin_log.h"
 #endif
 #include <bitset>
+#include <cwchar>
+#include <atomic>
 #include <new>
 #include <utility>
 
 namespace crew::gpufx::compute12 {
 using namespace detail;
+namespace {
+std::atomic<std::uint64_t> session{0};
+}
+Mode RequestedMode() noexcept {
+    // Process-local developer switch. Initialization is deliberately
+    // independent of eligibility during menu/loading views.
+    static const auto mode=[]() noexcept {
+        wchar_t setting[16]{};
+        const auto n=GetEnvironmentVariableW(L"EDF6_GPUFX_COMPUTE12",setting,16);
+        if(n&&n<16) {
+            if(!std::wcscmp(setting,L"proof"))return Mode::Proof;
+            if(!std::wcscmp(setting,L"native"))return Mode::Native;
+        }
+        return Mode::Off;
+    }();
+    return mode;
+}
+bool Requested() noexcept {return RequestedMode()!=Mode::Off;}
+void SetOffline(bool allowed) noexcept {
+    auto value=session.load(std::memory_order_acquire);
+    while(((value&1u)!=0)!=allowed &&
+          !session.compare_exchange_weak(value,value+1,std::memory_order_acq_rel,std::memory_order_acquire)){}
+}
+
 namespace {
 enum Storage : unsigned { Particles,Instances,Cover,Keys,Sorted,Histogram,Misc,Arguments,
                           Air,Transport,Pressure0,Pressure1,StorageCount };
@@ -148,7 +174,8 @@ struct Solver::Impl {
     Volume volume[kTextures];
     GpuDesc descriptions[kDescs]{};
     unsigned initialized=0;
-    BoundaryConstants boundary{};
+    BoundaryConstants boundary{},remembered{};
+    std::uint64_t ticket=0;
     UINT stride=0,slotNumber=0;
     UINT64 submitted=0;
     std::bitset<8192> proven[kStages];
@@ -437,40 +464,94 @@ struct Solver::Impl {
         for(unsigned i=0;i<kKernels;++i){counts[i]+=dispatch[i];total+=dispatch[i];}
         coverage::Count(0,coverage::Op::Dispatch,proof?coverage::Path::Proof12:coverage::Path::Extra12,total);
     }
-    bool Execute(ID3D11DeviceContext* context,const Plan& p,Stats& stats,bool& prove) noexcept {
+    bool Fresh() const noexcept {
+        return (ticket&1u)!=0 && session.load(std::memory_order_acquire)==ticket;
+    }
+    bool Retired(ID3D11DeviceContext* context,Slot& s) noexcept {
         if(context!=bridge.context.Get() || FAILED(bridge.owner->GetDeviceRemovedReason()) ||
            FAILED(device->GetDeviceRemovedReason()))return Fail("compute device identity");
-        if(!scene)return Fail("missing scene clear");
-        auto& s=ring[slotNumber%kInFlight];
         const auto complete=bridge.done->GetCompletedValue();
         if(complete==UINT64_MAX)return Fail("compute removed",DXGI_ERROR_DEVICE_REMOVED);
         if(complete<s.fence) {
-            // The ring may wrap while an older list still owns an upload
-            // or descriptor table. Retire only that specific submission.
+            // Reuse a submission only after the upload and descriptor
+            // table have actually finished on the direct queue.
             context->Flush();
             if(!Check(bridge.done->SetEventOnCompletion(s.fence,nullptr),"retire upload"))return false;
         }
+        return true;
+    }
+    bool Submit(Slot& s) noexcept {
+        if(!Fresh())return false;
+        if(!bridge.Before(queue.Get()))return Fail("producer fence");
+        ID3D12CommandList* lists[]={s.list.Get()};queue->ExecuteCommandLists(1,lists);
+        ++slotNumber;
+        if(!bridge.Receive(queue.Get())) {
+            // No host buffer has been published. Retire this private
+            // submit even if the first consumer signal was rejected.
+            if(SUCCEEDED(device->GetDeviceRemovedReason())) {
+                if(SUCCEEDED(queue->Signal(bridge.done.Get(),bridge.value)))
+                    bridge.done->SetEventOnCompletion(bridge.value,nullptr);
+                else if(SUCCEEDED(queue->Signal(bridge.before.Get(),bridge.value+1))) {
+                    ++bridge.value;
+                    bridge.before->SetEventOnCompletion(bridge.value,nullptr);
+                }
+            }
+            return Fail("consumer fence");
+        }
+        s.fence=submitted=bridge.value;
+        return Fresh();
+    }
+    bool Seed(ID3D11DeviceContext* context,ID3D11Buffer* host,unsigned id,UINT bytes,Stats& stats) noexcept {
+        auto& s=ring[slotNumber%kInFlight];
+        if(!Retired(context,s))return false;
+        if(!s.Make(device.Get()))return Fail("restore command list");
+        auto* const list=s.list.Get();
+        bridge.Open(list);
+        auto* const gpu=buffers[id].Get();
+        if(!bridge.Import(list,host,gpu,bytes) || !bridge.Export(list,gpu,0,bytes,host)) {
+            list->Close();
+            return Fail("restore inputs");
+        }
+        Transition(list,gpu,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
+        bridge.Pack(list);
+        if(!Check(list->Close(),"restore list close") || !Submit(s))return false;
+        if(!bridge.Compare(stats,false)) {
+            ++stats.mismatches;
+            return Fail("restore round trip");
+        }
+        bridge.Forget();
+        return true;
+    }
+    bool Recover(ID3D11DeviceContext* context,ID3D11Buffer* particles,ID3D11Buffer* air,
+                 unsigned domains,Stats& stats) noexcept {
+        if(domains>2)return Fail("restore domains");
+        ResetScene();
+        if(!Seed(context,particles,Particles,kBytes,stats))return false;
+        if(domains) {
+            if(!Seed(context,air,Air,domains*kCells*16,stats))return false;
+            boundary=remembered;flowValid=true;
+        }
+        ++stats.epochs;++stats.recovered;
+#ifdef EDF6VehicleCrew_EXPORTS
+        Log("GPUFX COMPUTE12 restored epoch=%u domains=%u bytes=%llu",stats.epochs,domains,stats.verifiedBytes);
+#endif
+        return true;
+    }
+    bool Execute(ID3D11DeviceContext* context,const Plan& p,Stats& stats,bool& prove) noexcept {
+        if(!scene)return Fail("missing scene clear");
+        auto& s=ring[slotNumber%kInFlight];
+        if(!Retired(context,s))return false;
         if(!Record(s,p)) {
             if(s.list)s.list->Close();
             return false;
         }
         prove=stats.mode==Mode::Proof || inject || !proven[stage][key];
-        if(!bridge.Before(queue.Get()))return Fail("producer fence");
-        ID3D12CommandList* lists[]={s.list.Get()};queue->ExecuteCommandLists(1,lists);
-        ++slotNumber;
-        if(!bridge.Receive(queue.Get())) {
-            Count(stats,true);
-            // No host buffer has been published. Retire this private
-            // submit even if the first consumer signal was rejected.
-            if(SUCCEEDED(device->GetDeviceRemovedReason())&&SUCCEEDED(queue->Signal(bridge.done.Get(),bridge.value))) {
-                bridge.done->SetEventOnCompletion(bridge.value,nullptr);
-            }
-            return Fail("consumer fence");
-        }
-        s.fence=submitted=bridge.value;
-        Count(stats,prove);
-        return true;
+        const auto old=slotNumber;
+        const bool ok=Submit(s);
+        if(slotNumber!=old)Count(stats,prove||!ok);
+        return ok;
     }
+
 };
 
 Solver::Solver() noexcept=default;
@@ -486,6 +567,28 @@ bool Solver::Init(ID3D11Device* host,Mode mode,const Program (&code)[kKernels]) 
     Log("GPUFX COMPUTE12 mode=%s shaders=%u shared=1",mode==Mode::Proof?"proof":"native",kKernels);
 #endif
     return true;
+}
+void Solver::Remember(const BoundaryConstants& boundary) noexcept {
+    if(self_)self_->remembered=boundary;
+}
+bool Solver::Authorize(ID3D11DeviceContext* c,bool clear,ID3D11Buffer* particles,
+                       ID3D11Buffer* air,unsigned domains) noexcept {
+    if(!self_||!stats_.ready)return false;
+    const auto grant=session.load(std::memory_order_acquire);
+    if(!(grant&1u)) {
+        // Not a fault. The D3D11 path may clear or advance several
+        // times without us; wait until a confirmed offline frame.
+        self_->ticket=0;
+        return false;
+    }
+    if(stats_.blocked&&!clear)return false;
+    if(self_->ticket==grant)return true;
+    self_->ticket=grant;
+    if(clear)return true;
+    if(self_->Recover(c,particles,air,domains,stats_))return true;
+    if(self_->Fresh()){stats_.hr=self_->hr;Block(self_->problem);}
+    else self_->bridge.Forget();
+    return false;
 }
 void Solver::Descriptions(const GpuDesc* data,unsigned n) noexcept {
     if(!self_)return;
@@ -506,7 +609,7 @@ void Solver::Block(const char* reason) noexcept {
 #endif
 }
 Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
-    if(!self_)return Path::Reference;
+    if(!self_||!self_->Fresh())return Path::Reference;
     if(p.clear&&p.stage==Stage::Slots) {
         self_->ResetScene();++stats_.epochs;
         stats_.blocked=false;stats_.hr=S_OK;stats_.error=nullptr;
@@ -514,7 +617,9 @@ Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
     if(stats_.blocked)return Path::Reference;
     bool proof=false;
     if(!self_->Execute(c,p,stats_,proof)) {
-        stats_.hr=self_->hr;Block(self_->problem);return Path::Reference;
+        if(self_->Fresh()){stats_.hr=self_->hr;Block(self_->problem);}
+        else self_->bridge.Forget();
+        return Path::Reference;
     }
     if(proof)return Path::Compare;
     self_->bridge.Publish();self_->bridge.Forget();
@@ -526,6 +631,7 @@ Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
     return Path::Published;
 }
 void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
+    if(!self_->Fresh()){self_->bridge.Forget();return;}
     if(!ok){Block("reference refused");return;}
     const bool injected=std::exchange(self_->inject,false);
     if(!self_->bridge.Compare(stats_,injected)) {

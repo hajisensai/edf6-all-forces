@@ -310,13 +310,54 @@ void FailureCases(Software& host) {
     pair.port.Reset();pair.stock.Reset();other.Inspect();
 }
 
+
+void OfflineLifecycle(Software& host) {
+    SetOffline(false);
+    Pair pair;
+    if(!pair.Init(host,Mode::Native)){CHECK(false);return;}
+    const auto& x=pair.port.Status12();
+    SimFrame f{};Populate(f,91);
+    GpuDesc desc=Smoke();SpawnRecord spawn=Emit(0);
+    f.descs=&desc;f.descCount=1;f.descVersion=2;f.highWater=1;f.recordCount=1;f.records=&spawn;f.now=.1f;
+    pair.Step(f);pair.CompareAir(2);CHECK(pair.Draw(0)==1);
+    CHECK(!x.epochs&&!x.blocked&&!x.refusals&&!x.shadowReads);
+    SetOffline(true);
+    f.recordCount=0;f.now+=.001f;
+    // No synthetic clear. The pre-existing particle and the two-domain
+    // residual still affect this first smaller step.
+    pair.Step(f);pair.CompareAir(2);CHECK(pair.Draw(0)==1);
+    CHECK(x.recovered==1 && x.epochs==1 && !x.blocked);
+    f.now+=.06f;pair.Step(f);pair.CompareAir(2);
+    f.now+=.06f;pair.Step(f);pair.CompareAir(2);
+    CHECK(x.published[1]&&x.published[2]);
+    const auto ready=x.shadowReads;
+    SetOffline(false);
+    f.now+=.06f;pair.Step(f);pair.CompareAir(2);
+    CHECK(pair.Draw(0)==1 && x.shadowReads==ready&&!x.blocked);
+    SetOffline(true);
+    // Authorize an additional view before the next simulation.
+    CHECK(pair.Draw(0)==1 && x.recovered==2);
+    SetOffline(false);SetOffline(true);
+    f.now+=.06f;pair.Step(f);pair.CompareAir(2);
+    CHECK(x.recovered==3&&!x.mismatches);
+    SetOffline(false);
+    f.clear=true;f.now=.05f;f.recordCount=1;
+    pair.Step(f);CHECK(pair.Draw(0)==1);
+    SetOffline(true);
+    pair.Step(f);pair.CompareAir(2);
+    CHECK(x.epochs==4 && x.recovered==3 && !x.blocked && !x.mismatches);
+    Diagnostics(pair.port);
+}
+
 } // namespace
 int main(int argc,char** argv) {
     validation=argc>1&&!std::strcmp(argv[1],"--debug");
     if(validation&&!ValidationLayer()){std::puts("SKIP: D3D12 debug layer unavailable");return 77;}
     Software host;
     if(!host.Open()){std::puts("SKIP: Windows WARP unavailable");return 77;}
+    SetOffline(true);
     Basic(host);host.Inspect();AirCases(host);host.Inspect();MaxSort(host);host.Inspect();FailureCases(host);host.Inspect();
+    OfflineLifecycle(host);host.Inspect();SetOffline(false);
     std::printf("gpufx_compute12: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }

@@ -124,6 +124,36 @@ struct Bridge {
         count=length=viewN=0;
         Transition(list,linear12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
     }
+    // A newly authorized scene may have used its first clear while
+    // still in a loading screen. Seed from the actual last host commit.
+    // Both possible payloads occupy whole rows and whole 64-KiB tiles.
+    bool Import(ID3D12GraphicsCommandList* list,ID3D11Buffer* host,ID3D12Resource* dst,UINT bytes) noexcept {
+        if(!host||!bytes||bytes>kBytes||bytes%kTile||!dst||dst->GetDesc().Width<bytes)return false;
+        D3D11_BUFFER_DESC desc{};host->GetDesc(&desc);
+        ComPtr<ID3D11Device> actual;host->GetDevice(&actual);
+        if(actual.Get()!=owner.Get()||desc.ByteWidth<bytes)return false;
+        const D3D11_BOX span{0,0,0,bytes,1,1};
+        const D3D11_BOX box{0,0,0,kSide,bytes/kPitch,1};
+        const D3D11_TILED_RESOURCE_COORDINATE origin{};
+        const D3D11_TILE_REGION_SIZE region{bytes/kTile,FALSE,0,0,0};
+        {
+            BindingScope restore(context.Get());
+            context->CopySubresourceRegion(linear11.Get(),0,0,0,0,host,0,&span);
+            context->CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            context->CopySubresourceRegion(shared11.Get(),0,0,0,0,tiled.Get(),0,&box);
+        }
+        Transition(list,shared12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(list,dst,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION src{},dest{};
+        src.pResource=shared12.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dest.pResource=dst;dest.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dest.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kSide,bytes/kPitch,1,kPitch};
+        const D3D12_BOX area{0,0,0,kSide,bytes/kPitch,1};
+        list->CopyTextureRegion(&dest,0,0,0,&src,&area);
+        Transition(list,dst,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Transition(list,shared12.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+        return true;
+    }
     bool Export(ID3D12GraphicsCommandList* list,ID3D12Resource* src,UINT first,UINT bytes,
                 ID3D11Buffer* target,UINT at=0,bool sorted=false) noexcept {
         if(!target||!src||!bytes||count>=8||length>kBytes||bytes>kBytes-length||

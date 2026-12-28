@@ -71,6 +71,7 @@ class AirEvidence(unittest.TestCase):
         second = [s.replace('serial=77', 'serial=78') for s in (sample, off)]
         good = summary(first+second)
         self.assertTrue(window_gpu_evidence(good))
+        self.assertFalse(window_gpu_evidence(good, True))
         self.assertEqual(good['window_probe']['natural_player_peak'], 0)
         self.assertFalse(window_gpu_evidence(summary(first+first)))
         audited = [line + ' audit=1 contributing=2 gain=0.5 weighted=-0.31' for line in first[2:]+second]
@@ -165,6 +166,38 @@ class AirEvidence(unittest.TestCase):
                     dict(t1=float('nan')), dict(run=0.), dict(ux=0.), dict(v1=-2.), dict(down_kg=.1)):
             self.assertFalse(ramp_field({**link, **bad}), bad)
         self.assertTrue(ramp_field({**link, 'v1': -2., 'vy': 0., 'vz': 0.}))
+
+    def test_secondary_occlusion_uses_real_component_residual_only_for_prediction(self):
+        from atmosphere_run import summary, window_gpu_evidence
+        base = AIR.splitlines()[0] + ' clear_pairs=1/2 through_pairs=1 through_kg_s=0.18'
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        cell = ('WIND gpu_window source=offline_secondary serial=77 building=12 part=0 center=(1.1,2.2,3.3) '
+                'paired=1 player_domains=1 natural=0 nearby=2 masked=0 ready=1 clean=1 expected=3 '
+                'audit=1 contributing=1 gain=0.18 weighted=3 closed_axes=1 nx=0.8 nz=0.6 px=0 rx=-2 ')
+        live = cell+'mode=live unique=2 refs=4 pre=-0.24 residual=-1.12 time=23.00 pz=-0.4 rz=0.8'
+        off = cell+'mode=control unique=0 refs=0 pre=-0.6 residual=-1.54 time=23.06 pz=-1 rz=0.1'
+        first = [base, ear, live, off]
+        second = [r.replace('serial=77', 'serial=78') for r in (live, off)]
+        report = summary(first+second)
+        self.assertTrue(window_gpu_evidence(report))
+        self.assertTrue(window_gpu_evidence(report, True))
+        self.assertFalse(window_gpu_evidence(summary(first+first), True))
+        evidence = report['window_probe']
+        self.assertEqual((evidence['partial_compared'], evidence['invalid_vectors']), (2, 0))
+        entry = evidence['matches'][0]
+        self.assertEqual(entry['control_pre'], -.6)
+        self.assertEqual(entry['inferred_control_normal'], 1.)
+        self.assertAlmostEqual(entry['measured_delta'], .36)
+        self.assertAlmostEqual(entry['predicted_delta'], .36)
+        for before, after in (('px=0', 'px=1'), ('rx=-2', 'rx=nan'), ('closed_axes=1', 'closed_axes=2'),
+                              ('closed_axes=1', 'closed_axes=3'), ('clean=1', 'clean=0'),
+                              ('residual=-1.12', 'residual=-1.3'), ('rz=0.8', 'rz=0.0'), ('nx=0.8', 'nx=0.7')):
+            bad = summary(first+[second[0].replace(before, after), second[1]])
+            self.assertFalse(window_gpu_evidence(bad), after)
+        changed = second[0].replace('rx=-2', 'rx=-1.5').replace('residual=-1.12', 'residual=-0.72')
+        evidence = summary(first+[changed, second[1]])
+        self.assertFalse(window_gpu_evidence(evidence))
+        self.assertEqual(evidence['window_probe']['invalid_vectors'], 1)
 
     def test_probe_environment_restored_after_error(self):
         import os

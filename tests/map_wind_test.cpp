@@ -504,6 +504,48 @@ void OverlappingJets() {
     Check(std::abs(bounded.x)<.001 && bounded.z>7 && bounded.z<8 && Near(bounded.heat,5),
           "near-parallel opposed directions cannot amplify the weak transverse velocity");
 }
+void MaskedResponse() {
+    using namespace gpufx::boundary;
+    WindowProbe probe;
+    probe.target.halfHeight=.5f;probe.target.halfWidth=2;probe.target.reach=5;
+    auto wall=std::make_shared<Mask>();
+    wall->base[0]=-16;wall->base[1]=-7;wall->base[2]=-16;probe.walls=wall;
+    unsigned samples=0;
+    double worst=0,blind=0;
+    for(int side:{0,2})for(double angle:{.004, .18, .55, .88, 1.3, 1.570796283083512})
+        for(float direction:{1.f,-1.f})for(float target:{-3.f,1.5f}) {
+            wall->count=0;std::memset(wall->bits,0,sizeof(wall->bits));
+            wall->Mark(16+(side==0),7,16+(side==2));
+            const float x=direction*float(std::cos(angle)),z=direction*float(std::sin(angle));
+            probe.target.normal[0]=x;probe.target.normal[2]=z;probe.target.speed=target;
+            probe.local.jets={probe.target};
+            const auto audit=Response(probe,true);
+            Check(audit.auditable && audit.closedAxes==(side==0 ? 1u:2u) && audit.contributing==1 &&
+                  !Response(probe).auditable,"only the reset secondary grid may use a blocked component");
+            probe.player=true;
+            Check(!Response(probe,true).auditable,"never infer primary advection history through a blocked face");
+            probe.player=false;
+            // Independent scalar reference for CsAdvect and CsProject:
+            // open-face masking happens after injection. Pressure cannot
+            // change the blocked component from zero before subtraction.
+            const double ux=3.25,uz=-1.75;
+            const double scale=WindowWidth(0,0,x,z,2)*(target-x*ux-z*uz);
+            const double cx=side==0 ? 0 : ux,cz=side==2 ? 0 : uz;
+            const double liveX=side==0 ? 0 : ux+x*scale,liveZ=side==2 ? 0 : uz+z*scale;
+            const double rx=(side==0 ? 0 : cx-.4)-ux,rz=(side==2 ? 0 : cz+.7)-uz;
+            const double measured=x*(liveX-cx)+z*(liveZ-cz);
+            const double partial=x*cx+z*cz;
+            const double full=partial-(side==0 ? x*rx : z*rz);
+            const double expected=audit.gain*(audit.target-full);
+            worst=(std::max)(worst,std::abs(measured-expected));
+            blind=(std::max)(blind,std::abs(measured-audit.gain*(audit.target-partial)));
+            ++samples;
+        }
+    wall->Mark(17,7,16);wall->Mark(16,7,17);
+    Check(!Response(probe,true).auditable && worst<.000001 && blind>.5,
+          "a fully hidden normal cannot pass the secondary gate");
+    std::printf("partial-face samples %u, worst %.9g, missing blocked component %.7f m/s\n",samples,worst,blind);
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -522,7 +564,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();OverlappingJets();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();OverlappingJets();MaskedResponse();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

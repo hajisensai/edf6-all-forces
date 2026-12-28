@@ -9,6 +9,11 @@
 
 namespace crew::gpufx::compute12 {
 enum class Mode : unsigned { Off,Proof,Native };
+// The game thread alone inspects session objects. An offline grant
+// is revoked by Reset or online entry, even if no view ran in between.
+bool Requested() noexcept;
+void SetOffline(bool allowed) noexcept;
+Mode RequestedMode() noexcept;
 enum class Kernel : unsigned { Advect,Diverge,Jacobi,Project,Clear,Shift,Spawn,Simulate,Cull,Cap,SortLocal,SortGlobal,SortMerge,Gather,Count };
 constexpr unsigned kKernels=static_cast<unsigned>(Kernel::Count);
 enum class Stage : unsigned { Slots,Air,Advance,View,Count };
@@ -19,7 +24,7 @@ struct Stats {
     const char* error=nullptr;
     long hr=0;
     unsigned epochs=0,refusals=0,mismatches=0;
-    unsigned shadowReads=0;
+    unsigned shadowReads=0,recovered=0;
     std::uint64_t verifiedBytes=0,firstDifference=0;
     std::uint64_t compared[kStages]{},published[kStages]{};
     std::uint64_t proof[kKernels]{},native[kKernels]{};
@@ -78,6 +83,9 @@ public:
     Solver& operator=(const Solver&)=delete;
     bool Init(ID3D11Device* device,Mode mode,const Program (&shaders)[kKernels]) noexcept;
     void Descriptions(const GpuDesc* data,unsigned count) noexcept;
+    void Remember(const BoundaryConstants& boundary) noexcept;
+    bool Authorize(ID3D11DeviceContext* context,bool clear,ID3D11Buffer* particles,
+                   ID3D11Buffer* air,unsigned domains) noexcept;
     void Block(const char* reason) noexcept;
     const Stats& Status() const noexcept {return stats_;}
     template<class Original>

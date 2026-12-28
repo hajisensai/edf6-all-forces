@@ -66,10 +66,27 @@ def observation(enabled: bool, player: bool = False):
             os.environ[key] = old
 
 
+FACE_SAMPLES = ('closed_axes', 'nx', 'nz', 'px', 'pz', 'rx', 'rz')
+
+
+def face_vectors(m, pre, residual):
+    """Raw horizontal components at one secondary-domain cell, if recorded."""
+    if not any(k in m for k in FACE_SAMPLES):
+        return None  # legacy evidence never supplied occluded components
+    closed = int(m['closed_axes'])
+    nx, nz, px, pz, rx, rz = (float(m[k]) for k in FACE_SAMPLES[1:])
+    if (closed not in (0, 1, 2, 3) or not all(map(math.isfinite, (nx, nz, px, pz, rx, rz)))
+            or not .99 < nx*nx+nz*nz < 1.01 or (closed & 1 and px) or (closed & 2 and pz)
+            or not math.isclose(nx*px+nz*pz, pre, rel_tol=1.e-6, abs_tol=.000015)
+            or not math.isclose(nx*rx+nz*rz, residual, rel_tol=1.e-6, abs_tol=.000015)):
+        raise ValueError('inconsistent raw GPU face vectors')
+    return closed, (nx, nz), (px, pz), (rx, rz)
+
+
 def window_readbacks(rows: list[str]) -> dict:
     """Pair only readbacks from the same probe cell and immutable pressure publication."""
     groups = {}
-    samples = natural = 0
+    samples = natural = invalid_vectors = 0
     for line in rows:
         if 'WIND gpu_window ' not in line:
             continue
@@ -100,11 +117,16 @@ def window_readbacks(rows: list[str]) -> dict:
                 if (not 0 < gain <= 1.01 or not math.isfinite(target) or int(m['contributing']) < 1):
                     continue
                 audit = (gain, target)
-            groups.setdefault(key, {})[mode] = (pre, post, when, count, refs, audit)
+            try:
+                vectors = face_vectors(m, pre, post)
+            except (KeyError, ValueError, OverflowError):
+                invalid_vectors += 1
+                continue
+            groups.setdefault(key, {})[mode] = (pre, post, when, count, refs, audit, vectors)
         except (KeyError, ValueError):
             continue
     matches = []
-    compared = mismatches = 0
+    compared = mismatches = partial_compared = 0
     for key, pair in groups.items():
         if len(pair) != 2:
             continue
@@ -115,31 +137,70 @@ def window_readbacks(rows: list[str]) -> dict:
             continue
         prediction = None
         desired = expected
+        reference = off[0]
+        raw = {}
+        visible = 1.
+        if live[6] is not None or off[6] is not None:
+            if live[6] is None or off[6] is None or live[6][:2] != off[6][:2]:
+                invalid_vectors += 1
+                continue
+            closed, normal, transport, residual = off[6]
+            if closed == 3 or live[5] is None:
+                continue
+            # Only a clean, reset secondary cell starts with zero local
+            # anomaly. On each closed positive face CsProject zeroes the
+            # projected component and then subtracts Background. Its raw
+            # residual is therefore exactly the negative ambient velocity.
+            # This reconstruction affects the prediction alone. The two
+            # measured velocities above are never modified.
+            blocked = [i for i in (0, 1) if closed & (1 << i)]
+            if any(residual[i] != live[6][3][i] for i in blocked):
+                invalid_vectors += 1
+                continue
+            visible = sum(normal[i]**2 for i in (0, 1) if i not in blocked)
+            if not visible > 0:
+                continue
+            reference -= sum(normal[i]*residual[i] for i in blocked)
+            raw = dict(closed_axes=closed, normal=normal, control_transport=transport, live_transport=live[6][2],
+                       control_residual=residual, live_residual=live[6][3], inferred_control_normal=reference)
         if live[5] is not None:
             gain, desired = live[5]
-            # The shader clamps each local velocity component to 12 m/s.
-            # Only compare responses for which no component can saturate.
-            predicted = gain * (desired-off[0])
-            if abs(predicted) < 11.9:
+            if raw and gain > visible+.000001:
+                invalid_vectors += 1
+                continue
+            # Bound the complete change before face masking, since
+            # CsAdvect clamps each local component to 12 m/s.
+            predicted = gain * (desired-reference)
+            if abs(predicted) < 11.9*visible:
                 prediction = predicted
                 compared += 1
+                partial_compared += int(bool(raw.get('closed_axes')))
                 if not math.isclose(delta, predicted, abs_tol=.000025, rel_tol=.00005):
                     mismatches += 1
                     continue
-        if (abs(delta) <= .00001 or delta*(desired-off[0]) <= 0 or abs(projected) <= .000001):
+        if raw and prediction is None:
+            continue
+        if (abs(delta) <= .00001 or delta*(desired-reference) <= 0 or abs(projected) <= .000001):
             continue
         matches.append(dict(serial=serial, building=owner, part=part, center=center, paired=paired,
                             nearby=nearby, unique=live[3], references=live[4], expected=expected,
                             control_pre=off[0], live_pre=live[0], projected_delta=projected,
-                            predicted_delta=prediction, measured_delta=delta))
+                            predicted_delta=prediction, measured_delta=delta, **raw))
     paired_serials = {m['serial'] for m in matches if m['paired'] == 1}
     return dict(source='offline_secondary', readbacks=samples, natural_player_peak=natural,
-                paired_serials=len(paired_serials), compared=compared, mismatches=mismatches, matches=matches)
+                paired_serials=len(paired_serials), compared=compared, partial_compared=partial_compared,
+                invalid_vectors=invalid_vectors, mismatches=mismatches, matches=matches)
 
 
-def window_gpu_evidence(entry: dict) -> bool:
+def window_gpu_evidence(entry: dict, partial: bool = False) -> bool:
+    if partial:
+        matched = {m['serial'] for m in entry.get('window_probe', {}).get('matches', ())
+                   if m['paired'] and m.get('closed_axes') in (1, 2) and m.get('predicted_delta') is not None}
+        if len(matched) < 2:
+            return False
     return (entry.get('window_probe', {}).get('paired_serials', 0) >= 2
             and not entry['window_probe'].get('mismatches', 0)
+            and not entry['window_probe'].get('invalid_vectors', 0)
             and entry.get('field_samples', 0) > 0
             and any(c.get('through_pairs', 0) > 0 and c.get('through_kg_s', 0) > 0
                     and c.get('flowing', 0) > 0 for c in entry.get('air', ())))
@@ -404,6 +465,8 @@ def main():
                          help='use a spare offline air domain and require matched real-window and control GPU readbacks')
     windows.add_argument('--require-player-window', action='store_true',
                          help='leave the player at spawn and verify real primary-domain window transport against a same-step control')
+    ap.add_argument('--require-partial-face', action='store_true',
+                    help='require repeated raw secondary-domain window samples with one blocked horizontal face')
     ap.add_argument('--require-decks', action='store_true',
                     help='require repeatable mass exchange on a measured ramp connecting two ventilated decks')
     ap.add_argument('--require-ramp-field', action='store_true',
@@ -416,6 +479,9 @@ def main():
     ap.add_argument('--stay', type=int, default=22)
     ap.add_argument('--ini', action='append', default=[])
     args = ap.parse_args()
+    if args.require_partial_face and args.require_player_window:
+        ap.error('--require-partial-face observes the reset secondary domain only')
+    args.require_window_gpu |= args.require_partial_face
     args.require_decks |= args.require_ramp_field
     missions = args.rows.split(',')
     def valid(row):
@@ -491,7 +557,8 @@ def main():
                     ini=('Debug=1', 'GpuFxProbe=1', 'WindSound=1', 'PerfProbe=1', *args.ini), during=during,
                     gate=gate, shots=str(out/'shots'), every=5, audible=False, nudge=False)
             finally:
-                if args.require_window_gpu and not any(window_gpu_evidence(entry) for entry in result['entries']):
+                if args.require_window_gpu and not any(window_gpu_evidence(entry, args.require_partial_face)
+                                                       for entry in result['entries']):
                     result.setdefault('error', 'no repeated matched GPU response at a verified through-flow window')
                 if args.require_player_window and not any(player_window_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no repeated verified GPU window response in the actual primary player field')

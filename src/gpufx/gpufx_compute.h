@@ -60,7 +60,7 @@ public:
 private:
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
     bool Make(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept;
-    compute12::Solver* Compute12() noexcept;
+    compute12::Solver* Compute12(ID3D11DeviceContext* dc,bool clear) noexcept;
     std::unique_ptr<compute12::Solver> native_;
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;

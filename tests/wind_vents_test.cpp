@@ -577,16 +577,68 @@ void ManyFaces(bool timing) {
     const auto first=f.out.At(0,1.5f,-1024).flow,last=f.out.At(0,1.5f,1024).flow;
     Check(Near(first.x,last.x) && last.x>f.out.At(0,1.5f,1023.5f).flow.x,
           "the last inlet and outlet carry the same flow as the first pair");
-    if(timing) {
-        using Clock=std::chrono::steady_clock;std::vector<double> times;double checksum=0;
-        for(int i=0;i<61;++i) {
-            const auto start=Clock::now();
-            checksum+=f.out.At(.25f,1.5f,float(i*31-pairs/2)).flow.x;
-            times.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count());
+    Fixture direct;
+    direct.scene=std::make_shared<Scene>(*f.scene);direct.in.buildings=direct.scene;direct.Atmosphere({6,0,0,0});
+    std::swap(direct.scene->openings[0],direct.scene->openings[2]);direct.Update();
+    for(float u:{-5.f,-4.2f,0.f,3.f,5.f})for(float y:{.75f,1.f,1.5f,2.f,2.5f,3.f,4.25f})
+        for(float z:{-1024.5f,-1024.375f,-1024.0f,-100.125f,-.5f,-.375f,0.f,.375f,.5f,16.625f,1023.75f,1024.5f}) {
+            const auto a=f.out.At(u,y,z).flow,b=direct.out.At(u,y,z).flow;
+            Check(Near(a.x,b.x,.000002f) && Near(a.y,b.y,.000002f) && Near(a.z,b.z,.000002f),
+                  "a regular profile row equals the same unordered full set at walls, corners and interior");
         }
-        std::sort(times.begin(),times.end());
-        std::printf("%zu indoor faces, sample median %.3f us, p95 %.3f us, sum %.5f\n",
-                    f.out.stats.spatialFaces,times[30],times[57],checksum);
+    if(timing) {
+        using Clock=std::chrono::steady_clock;
+        const auto measure=[&](const Snapshot& snapshot,const char* kind) {
+            constexpr int batch=64;
+            std::vector<double> times;double checksum=0;
+            for(int i=0;i<61;++i) {
+                const auto start=Clock::now();
+                for(int j=0;j<batch;++j)checksum+=snapshot.At(.25f,1.5f,float((i*batch+j)*31%pairs-pairs/2)).flow.x;
+                times.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count()/batch);
+            }
+            std::sort(times.begin(),times.end());
+            std::printf("%zu indoor faces, %s sample median %.3f us, p95 %.3f us, sum %.5f\n",
+                        snapshot.stats.spatialFaces,kind,times[30],times[57],checksum);
+            return checksum;
+        };
+        const auto ordered=measure(f.out,"regular"),unordered=measure(direct.out,"unordered");
+        Check(std::abs(ordered-unordered)<.0001,"the full pressure query benchmark has the same velocity checksum");
+    }
+}
+void RowBoundaries() {
+    // Reversed input order and exactly touching edges. Compare with the
+    // same geometry deliberately interleaved to force the direct solver.
+    for(bool reverse:{false,true}) {
+        Fixture row,reference;Shell(row,32.f);row.scene->openings.clear();
+        for(int i=0;i<64;++i)for(int side:{-1,1}) {
+            auto w=Window(5.f*side,2,(reverse ? -1.f:1.f)*(float(i)-31.5f),float(side),0);
+            w.width=1.f;row.scene->openings.push_back(w);
+        }
+        reference.scene=std::make_shared<Scene>(*row.scene);
+        reference.in.buildings=reference.scene;
+        std::swap(reference.scene->openings[0],reference.scene->openings[2]);
+        row.Atmosphere({-6,0,0,0});reference.Atmosphere({-6,0,0,0});
+        const auto compare=[&]() {
+            row.Update();reference.Update();
+            Check(row.out.stats.spatialFaces==2u*row.out.stats.open && row.out.stats.spatialFaces>0 &&
+                  row.out.stats.spatialFaces==reference.out.stats.spatialFaces &&
+                  row.out.stats.maxImbalance==reference.out.stats.maxImbalance,
+                  "a compressed representation never changes the pressure network");
+            for(int i=-128;i<=128;++i)for(float y:{1.f,1.5f,2.f,2.5f,3.f}) {
+                const auto a=row.out.At(-1.5f,y,.25f*i).flow,b=reference.out.At(-1.5f,y,.25f*i).flow;
+                Check(Near(a.x,b.x,.000002f) && Near(a.y,b.y,.000002f) && Near(a.z,b.z,.000002f),
+                      "shared boundaries count both half supports, including at reversed pitch");
+            }
+        };
+        compare();
+        // One last opening narrows, then it closes. Any partial match
+        // must fall back to evaluating all irregularly positioned faces.
+        row.Change();reference.Change();
+        row.scene->openings.back().width=reference.scene->openings.back().width=.375f;
+        compare();
+        row.Change();reference.Change();
+        row.scene->openings.back().open=reference.scene->openings.back().open=false;
+        compare();
     }
 }
 void ThroughFlow() {
@@ -1066,7 +1118,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

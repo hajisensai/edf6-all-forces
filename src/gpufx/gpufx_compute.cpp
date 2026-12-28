@@ -6,7 +6,6 @@
 #ifdef EDF6VehicleCrew_EXPORTS
 #include "../plugin_log.h"
 #include "../config.h"
-#include "../netprobe.h"
 #endif
 #include "gpufx_compile_defs.h"
 #include "../embedded_dxbc.h"
@@ -15,7 +14,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cwchar>
 #include <new>
 #include <cstring>
 #include <string>
@@ -785,14 +783,9 @@ bool ComputeSim::BinWindows(WindowTile (&bins)[128],const windflow::Ventilation&
     return true;
 }
 
-compute12::Solver* ComputeSim::Compute12() noexcept {
-    if(!native_||!native_->Status().ready)return nullptr;
-#ifdef EDF6VehicleCrew_EXPORTS
-    if(!Cfg().debug||!ConfirmedOfflineSession()) {
-        if(!native_->Status().blocked)native_->Block("offline session unconfirmed");
+compute12::Solver* ComputeSim::Compute12(ID3D11DeviceContext* dc,bool clear) noexcept {
+    if(!native_ || !native_->Authorize(dc,clear,particles_.Get(),flowBuffers_[0].Get(),flowLive_?domains_:0))
         return nullptr;
-    }
-#endif
     return native_.get();
 }
 
@@ -809,13 +802,7 @@ bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode req
     Reset();
     tried_=true;triedOn_=device;
 #ifdef EDF6VehicleCrew_EXPORTS
-    requested=compute12::Mode::Off;
-    wchar_t choice[16]{};
-    const auto n=GetEnvironmentVariableW(L"EDF6_GPUFX_COMPUTE12",choice,16);
-    if(Cfg().debug && n && n<16) {
-        if(!std::wcscmp(choice,L"proof"))requested=compute12::Mode::Proof;
-        else if(!std::wcscmp(choice,L"native"))requested=compute12::Mode::Native;
-    }
+    requested=Cfg().debug?compute12::RequestedMode():compute12::Mode::Off;
 #endif
     ready_=Make(device,compile,requested);
     if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;triedOn_=device;}
@@ -1010,7 +997,7 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
                     std::memcpy(post,static_cast<unsigned char*>(m.pData)+32,16);
                     const float speed=pre[0]*j.normal[0]+pre[2]*j.normal[2];
                     const float residual=post[0]*j.normal[0]+post[2]*j.normal[2];
-                    const auto predicted=boundary::Response(*shot);
+                    const auto predicted=boundary::Response(*shot,!shot->player && r.test.clean);
                     if(shot->player) {
                         const auto* q=shot->cell;
                         const auto* base=shot->walls->base;
@@ -1034,13 +1021,15 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
                         "center=(%.5f,%.5f,%.5f) paired=%u player_domains=%u natural=%u nearby=%zu "
                         "mode=%s unique=%u refs=%u masked=%u ready=%u clean=%u "
                         "expected=%.8f pre=%.8f residual=%.8f time=%.5f "
-                        "audit=%u contributing=%u gain=%.8f weighted=%.8f",
+                        "audit=%u contributing=%u gain=%.8f weighted=%.8f "
+                        "closed_axes=%u nx=%.9g nz=%.9g px=%.9g pz=%.9g rx=%.9g rz=%.9g",
                         static_cast<unsigned long long>(shot->serial),static_cast<unsigned long long>(shot->building),
                         shot->part,j.center[0],j.center[1],j.center[2],shot->paired ? 1u : 0u,r.reading.count,
                         r.test.primary,shot->local.jets.size(),r.test.control ? "control" : "live",
                         r.test.unique,r.test.references,shot->walls->Solid(16,7,16) ? 1u : 0u,
                         shot->ready ? 1u : 0u,r.test.clean ? 1u : 0u,j.speed,speed,residual,r.reading.when,
-                        predicted.auditable ? 1u : 0u,predicted.contributing,predicted.gain,predicted.target);
+                        predicted.auditable ? 1u : 0u,predicted.contributing,predicted.gain,predicted.target,
+                        predicted.closedAxes,j.normal[0],j.normal[2],pre[0],pre[2],post[0],post[2]);
                 }
 #endif
                 c->Unmap(r.staging.Get(),0);
@@ -1089,7 +1078,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
     bool steppedAir=false;
     Observation observed;
     const bool clear=f.clear || fresh_;
-    auto* const solver=Compute12();
+    auto* const solver=Compute12(c,clear);
     compute12::Grids grids{};
     const auto gridEpoch=windtexture::Epoch();
     if(clear || !f.ambient.grid || !f.ambient.grid->Valid())publishedGrid_.reset();
@@ -1357,6 +1346,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 return true;
             };
             if(!(solver?solver->Run(c,field,airReference):airReference()))return false;
+            if(native_)native_->Remember(environment);
             if(secondary){probeSerial_=observed.target->serial;controlNext_=!observed.control;}
             steppedAir=true;flowLive_=true;flowAt_=f.now;
             domains_=fields;
@@ -1451,7 +1441,7 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
         Unbind(c);
         return true;
     };
-    auto* const solver=Compute12();
+    auto* const solver=Compute12(c,false);
     if(!solver)return viewReference();
     const bool ok=solver->Run(c,draw,viewReference);
     Unbind(c);

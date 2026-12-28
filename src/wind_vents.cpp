@@ -690,6 +690,20 @@ class RoomDistribution {
             const double b=u>0 && u<length ? 1. : (u==0 || u==length ? .5 : 0.);
             return {b,m,t<=0 || t>=size ? 0. : std::clamp(u,0.,double(length))-m*t};
         }
+        // Exact sum of the same band translated by a constant pitch.
+        // Count the whole openings to the left and evaluate the one
+        // interval (or common boundary) containing the sample.
+        Section Row(double t,double size,float next,unsigned repeats) const noexcept {
+            const double step=double(next)-start,pitch=std::abs(step);
+            const double origin=step<0 ? start+step*(repeats-1) : start;
+            const double count=std::clamp(std::floor((t-origin)/pitch),0.,double(repeats-1));
+            const double u=t-(origin+count*pitch);
+            const double mean=double(length)*repeats/size;
+            const bool shared=pitch==length && ((u==0 && count>0) || (u==length && count+1<repeats));
+            const double b=(u>0 && u<length) || shared ? 1. : (u==0 || u==length) ? .5 : 0.;
+            const double filled=count*length+std::clamp(u,0.,double(length));
+            return {b,mean,t<=0 || t>=size ? 0. : filled-mean*t};
+        }
     };
     struct Profile {
         Band horizontal,vertical;
@@ -716,9 +730,35 @@ class RoomDistribution {
             return true;
         }
     };
-    struct Range {std::size_t first=0,end=0;bool regular=true;};
+    struct Range {std::size_t first=0,end=0;bool regular=true;unsigned repeats=1;};
+    static_assert(sizeof(std::size_t)<8 || sizeof(Range)==24,"repeat count fits the existing room stride");
     std::vector<Profile> faces;
     std::vector<Range> rooms;
+    // Compress only a provably identical repeated sequence of signed
+    // profiles. Check every face, including the last. Any unequal speed,
+    // stagger, overlap or missing opening keeps the direct evaluation.
+    unsigned Repeats(const Range& r) const noexcept {
+        const auto count=r.end-r.first;
+        if(count<64 || count>(std::numeric_limits<unsigned>::max)())return 1;
+        const auto* p=faces.data()+r.first;
+        const auto same=[](const Profile& a,const Profile& b) {
+            return a.alongX==b.alongX && a.outward==b.outward && a.speed==b.speed &&
+                   a.invReach2==b.invReach2 && a.horizontal.length==b.horizontal.length &&
+                   a.vertical.start==b.vertical.start && a.vertical.length==b.vertical.length;
+        };
+        std::size_t stride=1;
+        while(stride<=count/4 && !same(p[0],p[stride]))++stride;
+        if(stride>count/4 || count%stride)return 1;
+        for(std::size_t i=0;i<stride;++i) {
+            const auto& seed=p[i];
+            const double start=seed.horizontal.start;
+            const double step=double(p[i+stride].horizontal.start)-start;
+            if(std::abs(step)<seed.horizontal.length)return 1;
+            for(std::size_t j=i+stride,k=1;j<count;j+=stride,++k)
+                if(!same(seed,p[j]) || p[j].horizontal.start!=start+step*double(k))return 1;
+        }
+        return static_cast<unsigned>(count/stride);
+    }
 public:
     explicit RoomDistribution(Snapshot& snapshot) {
         const auto& bounds=*snapshot.chambers;
@@ -742,8 +782,9 @@ public:
             project(v.negative,v.jet,1.f);
             project(v.positive,v.jet,-1.f);
         }
-        for(const auto& room:rooms)if(room.end!=room.first) {
+        for(auto& room:rooms)if(room.end!=room.first) {
             if(!room.regular){++snapshot.stats.irregularRooms;continue;}
+            room.repeats=Repeats(room);
             ++snapshot.stats.spatialRooms;
             snapshot.stats.spatialFaces+=room.end-room.first;
         }
@@ -755,13 +796,17 @@ public:
         const double x=r.ax*px+r.az*pz-r.x0,z=r.ax*pz-r.az*px-r.z0,y=py-r.bottom;
         const double dx=r.x1-r.x0,dz=r.z1-r.z0,dy=r.top-r.bottom;
         double vx=0,vy=0,vz=0;
-        for(auto i=range.first;i<range.end;++i) {
+        const auto count=range.end-range.first;
+        const auto stride=range.repeats==1 ? count : count/range.repeats;
+        for(auto i=range.first;i<range.first+stride;++i) {
             const auto& face=faces[i];
             if(!face.speed)continue;
             const double depth=face.alongX ? dx : dz;
             const double pos=face.alongX ? x : z;
             const double d=std::clamp(face.outward>0 ? depth-pos : pos,0.,depth);
-            const auto a=face.horizontal.At(face.alongX ? z : x,face.alongX ? dz : dx);
+            const auto tangent=face.alongX ? z : x,span=face.alongX ? dz : dx;
+            const auto a=range.repeats==1 ? face.horizontal.At(tangent,span) :
+                         face.horizontal.Row(tangent,span,faces[i+stride].horizontal.start,range.repeats);
             const auto b=face.vertical.At(y,dy);
             // d increases inward. g decays on the jet's throw length
             // and reaches zero on the opposite wall. The normal velocity

@@ -201,31 +201,38 @@ inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& v
 // Only a probe uses this independent CPU evaluation. If all contributing
 // normals are parallel, a control sample's scalar projection is sufficient
 // to predict the live velocity shift, including the two window halves.
-// Never infer a missing tangential component from a blocked face.
+// The regular player grid can carry previous residual velocity. Its
+// blocked components stay unauditable. Only a clean, reset diagnostic
+// grid may use the blocked components of its measured GPU residual.
 struct WindowResponse {
     float gain=0,target=0;
-    unsigned contributing=0;
+    unsigned contributing=0,closedAxes=0;
     bool auditable=false;
 };
-inline WindowResponse Response(const windflow::WindowProbe& probe) noexcept {
+inline WindowResponse Response(const windflow::WindowProbe& probe,bool isolated=false) noexcept {
     WindowResponse out{};
     if(!probe.walls)return out;
     const auto& cells=*probe.walls;
     const auto& n=probe.target.normal;
     const auto* q=probe.cell;
-    if(!Observable(cells,n,q[0],q[1],q[2]))return out;
+    if(!Mask::Inside(q[0],q[1],q[2]) || cells.Solid(q[0],q[1],q[2]))return out;
+    const bool closedX=cells.Solid(q[0]+1,q[1],q[2]),closedZ=cells.Solid(q[0],q[1],q[2]+1);
+    out.closedAxes=(closedX ? 1u:0u)|(closedZ ? 2u:0u);
+    if((probe.player || !isolated) && ((n[0] && closedX) || (n[2] && closedZ)))return out;
+    const float visible=(closedX ? 0.f : n[0]*n[0])+(closedZ ? 0.f : n[2]*n[2]);
+    if(!(visible>0.f))return out;
     double weight=0,sum=0;
     for(const auto& j:probe.local.jets) {
         const float factor=WindowFactor(cells,j,q[0],q[1],q[2]);
         if(!(factor>0))continue;
         const auto* m=j.normal;
         const bool same=m[0]==n[0] && m[2]==n[2];
-        if(!same && (m[0]!=-n[0] || m[2]!=-n[2]))return {};
+        if(!same && (m[0]!=-n[0] || m[2]!=-n[2]))return out;
         sum+=double(factor)*(same ? j.speed : -j.speed);
         weight+=factor;++out.contributing;
     }
     if(weight>0) {
-        out.gain=float((std::min)(1.,weight)*(n[0]*n[0]+n[2]*n[2]));
+        out.gain=float((std::min)(1.,weight)*visible);
         out.target=float(sum/weight);out.auditable=true;
     }
     return out;
