@@ -2,7 +2,9 @@
 #define NOMINMAX
 #include <Windows.h>
 #include "stock_weapon_icon.h"
+#include "umbra_property.h"
 #include <cstdio>
+#include <initializer_list>
 
 namespace {
 namespace icon=crew::weaponicon;
@@ -22,6 +24,23 @@ void Run(unsigned char* image) {
         Check(icon::Same(image,piece),"verified native layout");
         auto other=piece;other.fnv^=1;
         Check(!icon::Same(image,other),"mismatched fingerprint refused");
+    }
+    namespace vis=crew::visibility;
+    for(const auto bad:{0,1,2,3}) {
+        int site=0;
+        const auto allow=vis::Known([&](unsigned rva,const unsigned char* bytes,std::size_t n) noexcept {
+            return ++site!=bad && !std::memcmp(image+rva,bytes,n);
+        });
+        Check(allow==(bad==0),"property publisher and original import signature");
+    }
+    int alive=0;
+    for(int property=-1;property<5;++property)for(bool enabled:{false,true}) {
+        int calls=0;
+        const auto invoke=[&](void* value,int p,bool e) noexcept {
+            ++calls;Check(value==&alive && p==property && e==enabled,"visibility flags preserved");
+        };
+        Check(!vis::Set(nullptr,property,enabled,invoke) && calls==0,"detached node never queues a null parent");
+        Check(vis::Set(&alive,property,enabled,invoke) && calls==1,"active node forwarded once");
     }
     if(failed)return;
     auto acquire=reinterpret_cast<icon::Lock>(image+icon::kLock);
