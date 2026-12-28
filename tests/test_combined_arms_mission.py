@@ -38,6 +38,30 @@ class CombinedArmsMissionTest(unittest.TestCase):
         proofs['fxaa'][0]['changed']=0
         self.assertEqual(p.tested_graphics(info),p.DX12)
 
+    def test_preview_checks_combined_release(self):
+        import steel_preview as p
+        states=['slots','air','advance','view']
+        flags=['NativeCompute12=1','NativeLeaf12=1','NativeMesh12=1','NativeFieldColor12=1','NativeCluster12=1']
+        deps=['NativeField12=1','NativeFieldShadow12=1','NativeFieldMulti12=1','NativePostShared12=1']
+        ready=dict(verified=True,problems=[])
+        compute=dict(ready,native_stages=list(states),fallback=0,mismatches=0)
+        foliage=dict(ready,paths={'billboard':dict(fallback=0,native=208)})
+        geometry=dict(field=dict(ready,last=dict(draws=2)),models=ready,colour=dict(ready,merged_reports=1))
+        clusters=dict(ready,complete=True,fallback=0)
+        receipt=dict(passes=ready,sha256='A',land_sha256='B',compute=compute,foliage=foliage,
+                     geometry=geometry,clusters=clusters)
+        info=dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,verified_shared_depth=True,
+                  tested_config=[*p.DX12,*flags,*deps,'NativePlant12=1','PerfProbe=1'])
+        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*flags,*deps)))
+        compute['native_stages'].remove('air')
+        foliage['paths']['billboard']['fallback']=1
+        clusters['complete']=False
+        geometry['colour']['merged_reports']=0
+        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*deps)))
+        geometry['colour']['merged_reports']=1
+        info['verified_shared_depth']=False
+        self.assertFalse(set(p.tested_graphics(info)).intersection(flags))
+
     def test_preview_only_places_checked_files_and_restores_after_error(self):
         import hashlib
         import json

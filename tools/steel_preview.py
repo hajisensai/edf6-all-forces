@@ -223,6 +223,33 @@ def tested_graphics(info: dict) -> tuple[str, ...]:
             allowed += ('NativeLighting12=1',)
         if published('sky'):
             allowed += ('NativeSky12=1',)
+        if published('decal'):
+            allowed += ('NativeDecal12=1',)
+
+        def accepted(stage):
+            return stage.get('verified') is True and stage.get('problems') == []
+
+        # Keep activation scoped to full on-device receipts. A shader that only
+        # compiled, or an offscreen comparison without submission, is not enough.
+        clusters = check.get('clusters', {})
+        if accepted(clusters) and clusters.get('complete') is True and not clusters.get('fallback', 1):
+            allowed += ('NativeCluster12=1',)
+        compute = check.get('compute', {})
+        if (accepted(compute) and not compute.get('fallback', 1) and not compute.get('mismatches', 1)
+                and {'slots', 'air', 'advance', 'view'} <= set(compute.get('native_stages', ()))):
+            allowed += ('NativeCompute12=1',)
+        leaves = check.get('foliage', {})
+        if (accepted(leaves) and any(r.get('native', 0) > 0 and not r.get('fallback', 1)
+                                     for r in leaves.get('paths', {}).values())):
+            allowed += ('NativeLeaf12=1',)
+        geometry = check.get('geometry', {})
+        if (info.get('verified_shared_depth') is True and
+                all(x in tested for x in ('NativeField12=1', 'NativeFieldShadow12=1', 'NativePostShared12=1',
+                                          'NativeFieldMulti12=1', 'NativeFieldColor12=1', 'NativeMesh12=1')) and
+                all(accepted(geometry.get(k, {})) for k in ('field', 'models', 'colour')) and
+                geometry['field'].get('last', {}).get('draws', 0) > 0 and
+                geometry['colour'].get('merged_reports', 0) > 0):
+            allowed += ('NativeFieldColor12=1', 'NativeMesh12=1')
         # A proof-only or single-sample-only run cannot qualify the interface.
         ui = check.get('interface', {})
         masks = ui.get('masks', {})
@@ -398,7 +425,9 @@ def launch_prepared(args,game,info,files,town):
         # also contains every HUD element. Require an independent full HUD
         # observation for this exact build before enabling its presenter.
         hud = info.get('hud_verification', {})
-        if (hud.get('sha256') != info['files'][PLUGINS[0]] or hud.get('verified') is not True):
+        if (hud.get('sha256') != info['files'][PLUGINS[0]] or hud.get('verified') is not True
+                or hud.get('direct') is not True or hud.get('problems') != []
+                or sum(item.get('visible') is True for item in hud.get('frames', [])) < 3):
             graphics = tuple('NativePresent12=0' if key=='NativePresent12=1' else key for key in graphics)
             print('本版尚未通过最终雷达及准星核对，保留日常交换链。')
         print('本局临时图形选项', ' '.join(graphics))
