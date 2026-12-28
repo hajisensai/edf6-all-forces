@@ -49,6 +49,8 @@ std::mutex change;
 void Begin(std::uint64_t stamp,bool render=true) noexcept {
     const std::lock_guard<std::mutex> guard(change);
     capturing=false;
+    const auto old=std::atomic_load(&published);
+    if(old && old->late)old->late->retired.store(true,std::memory_order_release);
     try {
         auto start=stamp ? std::make_shared<Builder>(stamp,render) : nullptr;
         std::atomic_store(&collecting,start);
@@ -82,6 +84,16 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     if(!guard.owns_lock() || build!=std::atomic_load(&collecting))return {};
     build->closed=true;
     capturing=false;
+    if(build->render && (build->capSkips || build->burstSkips) &&
+       build->vertices<geo::kMaxVertices && build->indices<geo::kMaxIndices && build->submitted<16384) {
+        try {
+            auto late=std::make_shared<geo::DeferredSurfaces>();
+            late->roomVertices=geo::kMaxVertices-build->vertices;
+            late->roomIndices=geo::kMaxIndices-build->indices;
+            late->roomPieces=16384-build->submitted;
+            build->shapes->late=std::move(late);
+        } catch(...) {} // the primary immutable binding is always available
+    }
     std::shared_ptr<const geo::Shapes> immutable=build->shapes;
     std::atomic_store(&published,immutable);
     std::atomic_store(&collecting,std::shared_ptr<Builder>{});

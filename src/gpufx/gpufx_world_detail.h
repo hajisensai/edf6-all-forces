@@ -88,11 +88,12 @@ struct DetailPlan {
     std::vector<Observed> observed;
     Vec3 observer{};
     std::uint64_t observedAt=0;
+    bool recovered=false; // frozen at survey start, including the naming cache
     bool Pending() const noexcept {return Requested() || !observed.empty();}
     bool SameObserved(const DetailPlan& other) const noexcept {
         if(observed.size()!=other.observed.size())return false;
         if(observed.empty())return true;
-        if(observedModels!=other.observedModels || !(Distance2(observer,other.observer)<=16.f))return false;
+        if(recovered!=other.recovered || observedModels!=other.observedModels || !(Distance2(observer,other.observer)<=16.f))return false;
         for(std::size_t i=0;i<observed.size();++i) {
             const auto& a=observed[i];
             const auto& b=other.observed[i];
@@ -110,8 +111,7 @@ struct DetailPlan {
         try {
             const auto it=owner->physical.find(key);
             if(it==owner->physical.end() || it->second.empty())return false;
-            const auto named=owner->names.find(key);
-            if(named==owner->names.end() || &named->second!=&model)return false;
+            if(owner->Resolve(key)!=&model)return false;
             auto& destination=afterLimit ? deferred : parts;
             destination.push_back({std::shared_ptr<const Surface>(owner,&model),&it->second,frame,placement,
                                    static_cast<unsigned>(emitted)});
@@ -129,11 +129,10 @@ struct DetailPlan {
     FineResult FinePart(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& surface,
                         const PartFrame& frame,const buildingdata::Part& expected,const buildingdata::Part& proxy,
                         const Placement& placement,const RigidMove* move,Vec3 eye,Mesh& out,std::size_t limit) {
-        if(!owner || !key || !surface.FineOnly() || !Matches(surface,frame,expected))return FineResult::rejected;
+        if(!owner || !key || !Matches(surface,frame,expected) || owner->Resolve(key)!=&surface ||
+           (!surface.FineOnly() && owner->names.count(key)))return FineResult::rejected;
         const auto physical=owner->physical.find(key);
-        const auto named=owner->names.find(key);
-        if(physical==owner->physical.end() || physical->second.empty() || named==owner->names.end() ||
-           &named->second!=&surface)return FineResult::rejected;
+        if(physical==owner->physical.end() || physical->second.empty())return FineResult::rejected;
         const auto begin=out.size();
         // A fine model can spend only the primary slots previously
         // occupied by its own DSTR proxy. A hollow or interior panel
@@ -166,9 +165,9 @@ struct DetailPlan {
                 if(r.data->present[k]!=(buildingair::geometry::drawn|buildingair::geometry::body))continue;
                 const auto& part=r.data->parts->at(k);
                 if(part.name.empty())continue;
-                const auto shape=observedModels->names.find(part.name);
-                if(shape==observedModels->names.end())continue;
-                if(additional.Defer(observedModels,part.name.c_str(),shape->second,part.frame,part.bounds,r.placement,observer))
+                const auto* shape=observedModels->Resolve(part.name.c_str(),recovered);
+                if(!shape)continue;
+                if(additional.Defer(observedModels,part.name.c_str(),*shape,part.frame,part.bounds,r.placement,observer))
                     additional.deferred.back().ownerIndex=static_cast<std::uint16_t>(guard->identities.size());
             }
             if(additional.deferred.size()!=before)guard->identities.push_back(r.identity);

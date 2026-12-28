@@ -1444,6 +1444,30 @@ void RollingTerrain() {
     CompleteDetail(late,changed);
     CHECK(!ticket && !destroyed->layer && destroyed->size()==200);
 }
+void DecodeFailures() {
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    Shapes shape;
+    auto& blocked=shape.physical[L"blocked"].emplace_back();
+    ff::Facade::Tile(blocked,1,1,2);
+    auto& valid=shape.physical[L"valid"].emplace_back();
+    ff::Facade::Tile(valid,0,0,.25f);
+    auto& broken=shape.physical[L"broken"].emplace_back();
+    ff::Facade::Tile(broken,0,0,.25f);
+    broken.indices[1]=998;
+    shape.physical[L"duplicate"]={};
+    shape.names[L"blocked"].invalid=true;
+    auto& large=shape.physical[L"large"].emplace_back();
+    for(int i=0;i<20;++i)ff::Facade::Tile(large,float(i),0,.2f);
+    shape.late=std::make_shared<DeferredSurfaces>();
+    shape.late->roomVertices=8;shape.late->roomIndices=12;shape.late->roomPieces=2;
+    DecodeDeferred(shape);
+    CHECK(shape.late->names.size()==1 && shape.late->rejected==1 && shape.late->limited==1);
+    CHECK(shape.Resolve(L"valid") && shape.Resolve(L"valid")->FineOnly());
+    CHECK(!shape.Resolve(L"duplicate") && !shape.Resolve(L"broken") && !shape.Resolve(L"large"));
+    CHECK(shape.Resolve(L"blocked")==&shape.names.at(L"blocked") && shape.names.at(L"blocked").invalid);
+    CHECK(shape.physical.at(L"large").front().indices.size()==120);
+    CHECK(shape.late->vertices==8 && shape.late->indices==12);
+}
 void ExtendedCachePressure() {
     namespace rt=crew::gpufx::rays;
     auto make=[](unsigned pageCount,float bias) {
@@ -1762,7 +1786,40 @@ void Capture() {
     CHECK(small && small->names.count(L"slat") && small->names.at(L"slat").FineOnly());
     CHECK(small && small->physical.count(L"slat") && small->physical.at(L"slat").front().indices.size()==3);
     put(80,vertices);
+    // A high copy cost can exhaust the 65 ms foreground budget even
+    // though the physically checked immutable vertices are already held.
+    {
+    raycache::Begin(141);
+    const auto lateBuild=std::atomic_load(&raycache::collecting);
+    lateBuild->copyMs=65;
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"late.mdb");
+    const auto late=settle(141);
+    CHECK(lateBuild->capSkips==1 && late && late->names.empty() && late->physical.size()==1);
+    CHECK(late && late->late && !late->Resolve(L"late"));
+    if(late && late->late) {
+        DecodeDeferred(*late);
+        const auto* shape=late->Resolve(L"late");
+        CHECK(shape && shape->sourceFaces==1 && !late->Resolve(L"late",false));
+        CHECK(late->late->vertices==3 && late->late->indices==3 && !late->late->limited);
+        auto previous=late->physical.at(L"late").front();
+        const buildingdata::Part bound{{0,0,0},{1,1,0},{.5f,.5f,0},1,1};
+        DetailPlan fallback;Mesh mesh;
+        CHECK(shape && fallback.FinePart(late,L"late",*shape,{},bound,bound,{{},buildingmotion::Orientation({})},
+            nullptr,{},mesh,100)==DetailPlan::FineResult::deferred);
+        CHECK(fallback.deferredFaces==1 && mesh.empty() && late->physical.at(L"late").front().indices==previous.indices);
+    }
+    raycache::Begin(142);
+    CHECK(late && late->late && late->late->retired.load() && !late->Resolve(L"late"));
+    const auto cancelled=std::atomic_load(&raycache::collecting);
+    cancelled->copyMs=66;
+    raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"another.mdb");
+    const auto previousMap=settle(142);
     raycache::Begin(41);
+    if(previousMap && previousMap->late) {
+        DecodeDeferred(*previousMap);
+        CHECK(!previousMap->HasLate() && previousMap->late->names.empty());
+    } else CHECK(false);
+    }
     put(28,130); // position buffer extends beyond the supplied bytes
     raycache::Capture(&handle,bytes.data());raycache::Name(&handle,L"bad.mdb");
     const auto corrupt=settle(41);
@@ -1895,7 +1952,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
