@@ -43,10 +43,12 @@ struct Ventilation {
 };
 // Explicit offline observation. This never occupies a human listener
 // slot, a terrain patch, a renderer view or an audio readback row.
+enum class WindowMode {off,secondary,player};
 struct WindowProbe {
     std::uint64_t serial=0,building=0;
     std::uint32_t part=0;
-    bool paired=false,ready=false;
+    bool paired=false,ready=false,player=false;
+    int cell[3]{16,7,16};
     Jet target{};
     Ventilation local;
     std::shared_ptr<const gpufx::boundary::Mask> walls;

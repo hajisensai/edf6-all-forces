@@ -79,7 +79,7 @@ private:
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;
     unsigned domains_=0;
-    ComPtr<ID3D11Buffer> walls_,openings_;
+    ComPtr<ID3D11Buffer> walls_,openings_,controlCell_;
     ComPtr<ID3D11ShaderResourceView> openingsSrv_;
     // Ranges refer to the current frame's immutable jet array by index.
     // Keep only integer spans between bucketing and the contiguous upload.

@@ -145,6 +145,53 @@ struct Mask {
     }
 };
 static_assert(sizeof(Mask)==2064);
+inline bool Observable(const Mask& mask,const float* normal,int x,int y,int z) noexcept {
+    return Mask::Inside(x,y,z) && !mask.Solid(x,y,z) &&
+           !(normal[0] && mask.Solid(x+1,y,z)) && !(normal[2] && mask.Solid(x,y,z+1));
+}
+inline float WindowFactor(const Mask& cells,const windflow::Jet& j,int i,int k,int l) noexcept {
+    if(!(std::abs(j.speed)>.0001f && j.reach>=1.f && j.halfHeight>0.f))return 0;
+    const float x=cells.base[0]+i,y=cells.base[1]+k,z=cells.base[2]+l;
+    const float vertical=std::clamp((std::min)(2.f*j.halfHeight,j.halfHeight+.5f-std::abs(y-j.center[1])),0.f,1.f);
+    if(!vertical)return 0;
+    const auto* n=j.normal;
+    const float dx=x-j.center[0],dz=z-j.center[2];
+    const float along=dx*n[0]+dz*n[2];
+    if(std::abs(along)>std::abs(n[0])+std::abs(n[2]))return 0;
+    const float plane[]={x-along*n[0],y,z-along*n[2]};
+    if(cells.Contains(plane))return 0;
+    return WindowWidth(dx,dz,n[0],n[2],j.halfWidth)*vertical;
+}
+struct WindowChoice {
+    const windflow::Jet* jet=nullptr; // borrowed during this survey only
+    int cell[3]{};
+};
+// A diagnostic on the real primary grid needs a supported, unmasked
+// receiving cell, not just an opening intersecting a workgroup bound.
+// Scan all active jets; this selection never filters the uploaded list.
+inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& vents) noexcept {
+    WindowChoice choice{};
+    float best=0;
+    for(const auto& j:vents.jets) {
+        const float nx=j.normal[0],nz=j.normal[2];
+        if(!(j.halfWidth>0 && j.halfHeight>0 && j.reach>=1.f && std::abs(j.speed)>.0001f) ||
+           !std::isfinite(j.center[0]+j.center[1]+j.center[2]+j.halfWidth+j.halfHeight+nx+nz+j.speed))continue;
+        const float half[]={std::abs(nz)*j.halfWidth+1.f,j.halfHeight+.5f,std::abs(nx)*j.halfWidth+1.f};
+        const int size[]={int(kWidth),int(kHeight),int(kDepth)};
+        int lo[3],hi[3];
+        for(unsigned d=0;d<3;++d) {
+            const float c=j.center[d]-mask.base[d];
+            lo[d]=int(std::ceil(std::clamp(c-half[d],0.f,float(size[d]))));
+            hi[d]=int(std::floor(std::clamp(c+half[d],-1.f,float(size[d]-1))));
+        }
+        for(int z=lo[2];z<=hi[2];++z)for(int y=lo[1];y<=hi[1];++y)for(int x=lo[0];x<=hi[0];++x) {
+            if(!Observable(mask,j.normal,x,y,z))continue;
+            const float score=std::abs(j.speed)*WindowFactor(mask,j,x,y,z);
+            if(score>best){best=score;choice={&j,{x,y,z}};}
+        }
+    }
+    return choice;
+}
 // Only a probe uses this independent CPU evaluation. If all contributing
 // normals are parallel, a control sample's scalar projection is sufficient
 // to predict the live velocity shift, including the two window halves.
@@ -159,20 +206,13 @@ inline WindowResponse Response(const windflow::WindowProbe& probe) noexcept {
     if(!probe.walls)return out;
     const auto& cells=*probe.walls;
     const auto& n=probe.target.normal;
-    if(cells.Solid(16,7,16) || (n[0] && cells.Solid(17,7,16)) || (n[2] && cells.Solid(16,7,17)))return out;
-    const float x=cells.base[0]+16,y=cells.base[1]+7,z=cells.base[2]+16;
+    const auto* q=probe.cell;
+    if(!Observable(cells,n,q[0],q[1],q[2]))return out;
     double weight=0,sum=0;
     for(const auto& j:probe.local.jets) {
-        if(std::abs(j.speed)<=.0001f || j.reach<1.f || !(j.halfHeight>0))continue;
-        const float vertical=std::clamp((std::min)(2.f*j.halfHeight,j.halfHeight+.5f-std::abs(y-j.center[1])),0.f,1.f);
-        if(!vertical)continue;
-        const auto* m=j.normal;
-        const float dx=x-j.center[0],dz=z-j.center[2];
-        const float factor=WindowWidth(dx,dz,m[0],m[2],j.halfWidth)*vertical;
+        const float factor=WindowFactor(cells,j,q[0],q[1],q[2]);
         if(!(factor>0))continue;
-        const float along=dx*m[0]+dz*m[2];
-        const float plane[]={x-along*m[0],y,z-along*m[2]};
-        if(cells.Contains(plane))continue;
+        const auto* m=j.normal;
         const bool same=m[0]==n[0] && m[2]==n[2];
         if(!same && (m[0]!=-n[0] || m[2]!=-n[2]))return {};
         sum+=double(factor)*(same ? j.speed : -j.speed);

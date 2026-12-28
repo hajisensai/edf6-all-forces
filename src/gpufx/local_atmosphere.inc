@@ -26,14 +26,40 @@ struct LocalWeather {
     unsigned count=0;
     windflow::Environment ambient;
     std::unique_ptr<boundary::Survey> probeSurvey;
+    std::uint64_t playerSurveySerial=0;
     void MeasureWindow(float now,bool single) noexcept {
-        if(!single || !ambient.grid || !optAir.load(std::memory_order_relaxed) ||
-           !windflow::runtime::WindowProbeAllowed()) {
+        const auto mode=single && ambient.grid && optAir.load(std::memory_order_relaxed) ?
+            windflow::runtime::WindowProbeMode() : windflow::WindowMode::off;
+        if(mode==windflow::WindowMode::off) {
             probeSurvey.reset();ambient.probe.reset();return;
         }
-        if(ambient.probe && ambient.probe->serial==ambient.grid->serial)return;
+        if(mode==windflow::WindowMode::secondary && ambient.probe && ambient.probe->serial==ambient.grid->serial)return;
         try {
-            auto sample=windflow::runtime::ObserveWindow(ambient.probe.get());
+            if(mode==windflow::WindowMode::player) {
+                // Use only the ordinary eye's own freshly surveyed mask
+                // and local openings. Never recenter it on a target.
+                ambient.probe.reset();probeSurvey.reset();
+                const auto& eye=nearField[0];
+                const auto& vents=ambient.windows[0];
+                const auto choice=boundary::PlayerWindow(eye.mask,vents);
+#ifdef EDF6VehicleCrew_EXPORTS
+                if(playerSurveySerial!=ambient.grid->serial) {
+                    playerSurveySerial=ambient.grid->serial;
+                    Log("WIND player_survey serial=%llu eye=(%.3f,%.3f,%.3f) ready=%u nearby=%zu supported=%u",
+                        static_cast<unsigned long long>(playerSurveySerial),eye.pos[0],eye.pos[1],eye.pos[2],
+                        eye.weather.ready ? 1u : 0u,vents.jets.size(),choice.jet ? 1u : 0u);
+                }
+#endif
+                if(!choice.jet || !eye.weather.ready)return;
+                auto sample=windflow::runtime::ObserveWindow(nullptr,choice.jet);
+                if(!sample || !sample->player || sample->serial!=ambient.grid->serial)return;
+                std::copy_n(choice.cell,3,sample->cell);
+                sample->local=vents;
+                sample->ready=true;sample->walls=std::make_shared<boundary::Mask>(eye.mask);
+                ambient.probe=std::move(sample);
+                return;
+            }
+            auto sample=windflow::runtime::ObserveWindow(ambient.probe.get(),nullptr);
             if(!sample){ambient.probe.reset();probeSurvey.reset();return;}
             const auto* p=sample->target.center;
             if(!probeSurvey || !ambient.probe || ambient.probe->building!=sample->building ||

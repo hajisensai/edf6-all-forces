@@ -88,6 +88,62 @@ class AirEvidence(unittest.TestCase):
             altered = re.sub(r'\b'+key+r'=\S+', bad, second[0])
             self.assertFalse(window_gpu_evidence(summary(first+[altered, second[1]])), bad)
 
+    def test_player_window_requires_real_primary_cell_and_same_step_control(self):
+        from atmosphere_run import summary, player_window_evidence, window_gpu_evidence
+        import re
+        base = AIR.splitlines()[0]
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        sample = ('WIND gpu_player source=player_primary serial=77 building=12 part=0 center=(225.0,13.0,-316.0) '
+                  'paired=0 player_domains=1 cell=(25,3,4) base=(200,10,-320) normal=(1,0) half=(.5,.125) '
+                  'nearby=9 unique=6 refs=41 masked=0 ready=1 expected=-0.2 control=0.2 pre=0.1 '
+                  'residual=-0.03 time=12.00 audit=1 contributing=1 gain=.25 weighted=-.2')
+        first = [base, ear, sample]
+        second = sample.replace('serial=77', 'serial=78')
+        good = summary(first+[second])
+        self.assertTrue(player_window_evidence(good))
+        self.assertFalse(window_gpu_evidence(good))
+        self.assertEqual(good['player_window']['matched_serials'], 2)
+        self.assertFalse(player_window_evidence(summary([base, sample, second])))
+        self.assertFalse(player_window_evidence(summary(first+[sample])))
+        for bad in ('source=offline_secondary', 'masked=1', 'player_domains=2', 'ready=0', 'control=nan',
+                    'pre=0.11', 'pre=0.2', 'audit=0', 'unique=0', 'gain=0', 'contributing=7',
+                    'cell=(40,3,4)', 'cell=(24,10,4)', 'base=(1200,10,-320)', 'normal=(0,0)'):
+            altered = re.sub(r'\b'+bad.split('=')[0]+r'=\S+', bad, second)
+            self.assertFalse(player_window_evidence(summary(first+[altered])), bad)
+        wrong = summary(first+[second, second.replace('pre=0.1', 'pre=0.16')])
+        self.assertEqual(wrong['player_window']['mismatches'], 1)
+        self.assertFalse(player_window_evidence(wrong))
+        self.assertFalse(player_window_evidence(summary([ear, sample, second])))
+
+    def test_new_map_excludes_old_readbacks_and_listener_but_keeps_transition_errors(self):
+        from atmosphere_run import scene_ready, summary
+        old = ['GPUFX world map OLD:', 'WIND listener=0 gpu=1 rel=0.3',
+               'WIND map serial=321', 'WIND sources serial=321 eligible=8',
+               'WIND player_survey serial=321 supported=1', 'DXR device lost']
+        new = ['GPUFX world map NEW:', 'WIND map serial=323',
+               'WIND sources serial=323 eligible=4', 'WIND player_survey serial=323 supported=1']
+        rows = old+new+['WIND player_survey serial=322 supported=1', 'WIND sources serial=322 eligible=8']
+        self.assertFalse(scene_ready('\n'.join(rows).encode()))
+        self.assertTrue(scene_ready('\n'.join(rows+[old[1]]).encode()))
+        info = summary(rows)
+        self.assertEqual(info['maps'], ['NEW'])
+        self.assertEqual(info['problems'], ['DXR device lost'])
+        self.assertEqual(info['listener_updates'], 0)
+        self.assertEqual(info['player_window']['surveys'], 1)
+        self.assertEqual([s['serial'] for s in info['wind_sources']], [323])
+
+    def test_probe_environment_restored_after_error(self):
+        import os
+        from unittest.mock import patch
+        from atmosphere_run import observation
+        key = 'EDF6_WIND_WINDOW_PROBE'
+        with patch.dict(os.environ, {key: 'old'}):
+            for secondary, player, expected in ((False, False, None), (True, False, '1'), (False, True, '2')):
+                with self.assertRaises(RuntimeError), observation(secondary, player):
+                    self.assertEqual(os.environ.get(key), expected)
+                    raise RuntimeError('interrupted')
+                self.assertEqual(os.environ[key], 'old')
+
     def test_sealed_gate_requires_real_matching_coverage(self):
         from atmosphere_run import sealed_evidence, summary
         row = AIR.splitlines()[0] + ' speed=4.25 rooms=21 bounded_rooms=3 sealed_halls=1 sealed_panes=12 sealed_m3=288.0'

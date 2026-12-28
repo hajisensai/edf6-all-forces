@@ -52,8 +52,8 @@ double NowMs() {return timeMs;}
 }
 
 namespace crew::windflow::runtime {
-bool WindowProbeAllowed() noexcept {return false;}
-std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe*) {return {};}
+WindowMode WindowProbeMode() noexcept {return WindowMode::off;}
+std::shared_ptr<WindowProbe> ObserveWindow(const WindowProbe*,const Jet*) {return {};}
 void View(const float* eye,unsigned slot,Environment& out) noexcept {
     auto& w=out.windows[slot];
     w.jets.resize(1);

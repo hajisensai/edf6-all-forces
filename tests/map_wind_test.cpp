@@ -365,6 +365,28 @@ void ObliqueWindows() {
     Check(!gpufx::boundary::Response(probe).auditable,"a crossing stream cannot be certified from one scalar");
     probe.local.jets.resize(1);walls->Mark(17,7,16);
     Check(!gpufx::boundary::Response(probe).auditable,"a blocked positive face needs a different reference");
+    WindowProbe local;local.player=true;
+    auto mask=std::make_shared<gpufx::boundary::Mask>();local.walls=mask;
+    mask->base[0]=200;mask->base[1]=10;mask->base[2]=-320;
+    auto far=probe.target;far.center[0]=1000;
+    local.local.jets.assign(4096,far);
+    auto here=probe.target;
+    here.center[0]=225;here.center[1]=13;here.center[2]=-316;
+    local.local.jets.push_back(here);
+    auto choice=gpufx::boundary::PlayerWindow(*mask,local.local);
+    Check(choice.jet==&local.local.jets.back() && choice.cell[0]==25 && choice.cell[1]==3 && choice.cell[2]==4,
+          "the actual primary eye can observe an off-centre cell past 4096 distant openings");
+    local.target=*choice.jet;std::copy_n(choice.cell,3,local.cell);
+    response=gpufx::boundary::Response(local);
+    Check(response.auditable && response.contributing==1 && response.gain==.25f && response.target==4.f,
+          "the control uses the selected primary cell and ordinary real window list");
+    mask->Mark(26,3,4);
+    Check(!gpufx::boundary::PlayerWindow(*mask,local.local).jet && !gpufx::boundary::Response(local).auditable,
+          "a workgroup overlap without an open face cannot pass as a live player hit");
+    mask->Mark(25,3,4);
+    Check(!gpufx::boundary::PlayerWindow(*mask,local.local).jet,"a blocked aperture is not a primary observation");
+    local.cell[0]=32;
+    Check(!gpufx::boundary::Response(local).auditable,"the reference rejects out-of-grid probe addresses");
     std::printf("aperture poses %u, worst cell %.9g, relative integral %.9g; old diagonal %.5g..%.5g\n",
                 tested,maxError,loss,oldMin,oldMax);
 }

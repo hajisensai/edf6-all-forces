@@ -50,12 +50,12 @@ def sealed_evidence(entry: dict) -> bool:
 
 
 @contextmanager
-def observation(enabled: bool):
+def observation(enabled: bool, player: bool = False):
     key = 'EDF6_WIND_WINDOW_PROBE'
     old = os.environ.get(key)
     try:
-        if enabled:
-            os.environ[key] = '1'
+        if enabled or player:
+            os.environ[key] = '2' if player else '1'
         else:
             os.environ.pop(key, None)
         yield
@@ -145,7 +145,88 @@ def window_gpu_evidence(entry: dict) -> bool:
                     and c.get('flowing', 0) > 0 for c in entry.get('air', ())))
 
 
+def player_readbacks(rows: list[str]) -> dict:
+    """One primary-domain advection pass and one control at the exact same state."""
+    compared = mismatches = 0
+    matches = []
+    surveyed = supported = 0
+    for line in rows:
+        if 'WIND player_survey ' in line:
+            surveyed += 1
+            supported += int(' supported=1' in line)
+        if 'WIND gpu_player ' not in line:
+            continue
+        m = dict(re.findall(r'(\w+)=([^\s]+)', line))
+        try:
+            if (m['source'] != 'player_primary' or m['player_domains'] != '1' or
+                    m['masked'] != '0' or m['ready'] != '1' or m['audit'] != '1'):
+                continue
+            serial, owner, part, paired = (int(m[k]) for k in ('serial', 'building', 'part', 'paired'))
+            nearby, count, refs, hits = (int(m[k]) for k in ('nearby', 'unique', 'refs', 'contributing'))
+            expected, control, live, residual, gain, target, when = (
+                float(m[k]) for k in ('expected', 'control', 'pre', 'residual', 'gain', 'weighted', 'time'))
+            base, center, (nx, nz), (width, height) = (
+                tuple(map(float, m[k].strip('()').split(','))) for k in ('base', 'center', 'normal', 'half'))
+            cell = tuple(map(int, m['cell'].strip('()').split(',')))
+            if (serial <= 0 or owner <= 0 or part < 0 or paired not in (0, 1) or
+                    not 0 < hits <= count <= nearby or refs < count or
+                    not 0 < gain <= 1.01 or not .99 < nx*nx+nz*nz < 1.01 or
+                    width <= 0 or height <= 0 or abs(expected) <= .0001 or
+                    not all(map(math.isfinite, (*base, *center, nx, nz, width, height, expected, control,
+                                               live, residual, gain, target, when))) or
+                    len(base) != 3 or len(center) != 3 or len(cell) != 3 or
+                    any(not 0 <= v < n for v, n in zip(cell, (32, 16, 32)))):
+                continue
+            # The recorded cell really must intersect this window's kernel.
+            x, y, z = (b+i-c for b, i, c in zip(base, cell, center))
+            if (abs(x*nx+z*nz) > abs(nx)+abs(nz)+.001 or abs(y) > height+.501 or
+                    abs(x*nz-z*nx) > width+abs(nx)+abs(nz)+.001):
+                continue
+            prediction, actual = gain*(target-control), live-control
+            if not .00001 < abs(prediction) < 11.9:
+                continue
+            compared += 1
+            if actual*prediction <= 0 or not math.isclose(actual, prediction, abs_tol=.000025, rel_tol=.00005):
+                mismatches += 1
+                continue
+            matches.append(dict(serial=serial, building=owner, part=part, paired=paired, center=center,
+                                base=base, cell=cell, nearby=nearby, unique=count, references=refs,
+                                control=control, live=live, projected_residual=residual,
+                                predicted_delta=prediction, measured_delta=actual, time=when))
+        except (KeyError, ValueError):
+            continue
+    return dict(source='player_primary', surveys=surveyed, supported=supported,
+                matched_serials=len({m['serial'] for m in matches}), compared=compared,
+                mismatches=mismatches, matches=matches)
+
+
+def player_window_evidence(entry: dict) -> bool:
+    probe = entry.get('player_window', {})
+    return (probe.get('matched_serials', 0) >= 2 and not probe.get('mismatches', 0)
+            and entry.get('field_samples', 0) > 0 and entry.get('listener_updates', 0) > 0
+            and any(c.get('flowing', 0) > 0 and c.get('open', 0) > 0 for c in entry.get('air', ())))
+
+
+def scene_ready(data: bytes) -> bool:
+    start = data.rfind(b'GPUFX world map ')
+    return start >= 0 and data.find(b'WIND listener=', start) >= 0
+
+
 def summary(rows: list[str]) -> dict:
+    # A mission command is issued while the previous map can still
+    # publish readbacks. Preserve transition failures but only accept
+    # measurements after the most recent actual world-map boundary.
+    all_rows = rows
+    start = next((i for i in range(len(rows)-1, -1, -1) if 'GPUFX world map ' in rows[i]), None)
+    if start is not None:
+        rows = rows[start:]
+        first = next((int(m[1]) for row in rows if (m := re.search(r'WIND map serial=(\d+)\b', row))), None)
+        if first is not None:
+            # Also reject a delayed GPU copy from an older publication.
+            rows = [row for row in rows if not (
+                (m := re.search(r'WIND (?:gpu_window|gpu_player|player_survey|sources) .*?\bserial=(\d+)\b', row))
+                and int(m[1]) < first)]
+
     def values(key):
         return [float(m[1]) for row in rows if 'WIND listener=' in row and
                 (m := re.search(r'\b' + key + r'=(-?[\d.]+)', row))]
@@ -208,6 +289,7 @@ def summary(rows: list[str]) -> dict:
     return {
         'air': fields,
         'window_probe': window_readbacks(rows),
+        'player_window': player_readbacks(rows),
         'wind_sources': [{k:float(v) for k,v in re.findall(r'(\w+)=(-?\d+(?:\.\d+)?)', row)}
                          for row in rows if 'WIND sources serial=' in row],
         'passages': [{k:int(v) for k,v in re.findall(r'([a-z_]+)=(\d+)',row)} for row in rows if 'AIR passages ' in row],
@@ -222,7 +304,7 @@ def summary(rows: list[str]) -> dict:
         'dxr_observed': sum(c for _, _, c, _ in rays),
         'offscreen_triangles': max([n for _, _, _, n in rays], default=0),
         'foliage': [row for row in rows if 'FOLIAGE ' in row],
-        'problems': [row for row in rows if any(x in row for x in ('CRASH unhandled', 'WIND source voice unavailable',
+        'problems': [row for row in all_rows if any(x in row for x in ('CRASH unhandled', 'WIND source voice unavailable',
                      'WIND stream submission refused', 'GPUFX GPU particles off:', 'DXR device lost'))],
     }
 
@@ -230,11 +312,14 @@ def summary(rows: list[str]) -> dict:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('out', type=Path)
-    ap.add_argument('--rows', default='14,51,120',help='stock indexes or edf41:ROW, separated by commas')
+    ap.add_argument('--rows', default='14,51,120',help='stock indexes, edf41:ROW or edf5:ROW, separated by commas')
     ap.add_argument('--require-air',action='store_true', help='check that every map has an active whole-map solver')
     ap.add_argument('--require-vent',action='store_true', help='the tour must contain a measured, flowing building aperture')
-    ap.add_argument('--require-window-gpu', action='store_true',
-                    help='use a spare offline air domain and require matched real-window and control GPU readbacks')
+    windows = ap.add_mutually_exclusive_group()
+    windows.add_argument('--require-window-gpu', action='store_true',
+                         help='use a spare offline air domain and require matched real-window and control GPU readbacks')
+    windows.add_argument('--require-player-window', action='store_true',
+                         help='leave the player at spawn and verify real primary-domain window transport against a same-step control')
     ap.add_argument('--require-sealed', action='store_true',
                     help='require an isolated six-face room with live air sampling and nonzero outside wind')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
@@ -247,16 +332,21 @@ def main():
     def valid(row):
         if re.fullmatch(r'\d{1,3}',row):
             return int(row)<147
+        if re.fullmatch(r'edf5:\d{1,3}',row):
+            return int(row.split(':')[1])<110
         return bool(re.fullmatch(r'edf41:\d{1,2}',row)) and int(row.split(':')[1])<89
     if not all(valid(row) for row in missions) or not args.crew.is_file():
-        ap.error('Expected stock or EDF 4.1 zero-based rows and the built crew DLL')
+        ap.error('Expected stock, EDF 4.1 or EDF 5 zero-based rows and the built crew DLL')
     out = args.out.resolve()
     game = gamedir.find_or_dev()
-    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu):
+    with gamelease.lease(game, 'Atmosphere verification'), observation(args.require_window_gpu, args.require_player_window):
         if drive.game_pids():
             raise RuntimeError('another game is running')
         out.mkdir(parents=True, exist_ok=False)
         with drive.test_mount(game):
+            for row in missions:
+                if ':' in row and not drive.mission_target(game, row)[1]:
+                    raise ValueError(f'no installed content id for {row}')
             paths = [Path(drive.plugins(game)) / name for name in ('EDF6VehicleCrew.dll', 'EDF6VehicleCrew.ini', 'EDF6Autopilot.dll')]
             before = list(map(digest, paths))
             log = perfrun.plugin_log(game)
@@ -273,17 +363,20 @@ def main():
                         deadline = time.monotonic()+115
                         while gate.state == drive.Gate.OPEN and time.monotonic() < deadline:
                             data = perfrun.run_log(log, mark) or b''
-                            if b'GPUFX world map ' in data and b'WIND listener=' in data:
+                            if scene_ready(data):
                                 break
                             time.sleep(.5)
                         else:
                             raise RuntimeError(f'no new map and listener on row {row}')
                         print(f'row {row}: scene and listener active', flush=True)
-                        time.sleep(2)
-                        drive.key(game, 'stick_up', 2300, gate)
-                        drive.key(game, 'look_right', 450, gate)
-                        drive.key(game, 'stick_right', 1700, gate)
-                        time.sleep(max(2, args.stay-7))
+                        if args.require_player_window:
+                            time.sleep(max(7, args.stay))
+                        else:
+                            time.sleep(2)
+                            drive.key(game, 'stick_up', 2300, gate)
+                            drive.key(game, 'look_right', 450, gate)
+                            drive.key(game, 'stick_right', 1700, gate)
+                            time.sleep(max(2, args.stay-7))
                         data = (perfrun.run_log(log, mark) or b'').decode('utf-8', errors='replace')
                         evidence = summary(data.splitlines())
                         if args.require_geometry:
@@ -291,7 +384,8 @@ def main():
                                 evidence['problems'].append('no DXR frames or offscreen triangles')
                             if not any(g['matches'] for g in evidence['geometry']):
                                 evidence['problems'].append('no exact MDB matches for this map')
-                        if args.require_air or args.require_vent or args.require_sealed or args.require_window_gpu:
+                        if (args.require_air or args.require_vent or args.require_sealed or
+                                args.require_window_gpu or args.require_player_window):
                             cells=evidence['air']
                             if len(cells)<2 or not any(c['surveyed'] and c['total']==c['nx']*c['nz'] for c in cells):
                                 evidence['problems'].append('missing whole-map velocity field or ground survey')
@@ -310,6 +404,8 @@ def main():
             finally:
                 if args.require_window_gpu and not any(window_gpu_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no repeated matched GPU response at a verified through-flow window')
+                if args.require_player_window and not any(player_window_evidence(entry) for entry in result['entries']):
+                    result.setdefault('error', 'no repeated verified GPU window response in the actual primary player field')
                 if args.require_sealed and not any(sealed_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no measured sealed volume isolated a live nonzero outdoor air sample')
                 if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 and c.get('intake_m3',0)+c.get('out_m3',0)>0

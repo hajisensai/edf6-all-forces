@@ -955,6 +955,13 @@ void ComputeSim::Unbind(ID3D11DeviceContext* c) noexcept {
     c->CSSetShader(nullptr,nullptr,0);
 }
 
+// Byte address for the diagnostic cell in the same layout as HLSL Cell().
+static D3D11_BOX ProbeCell(const windflow::WindowProbe& shot) noexcept {
+    const auto* q=shot.cell;
+    const UINT first=16u*((shot.player ? 0u : 16384u)+UINT(q[0]+32*(q[1]+16*q[2])));
+    return {first,0,0,first+16,1,1};
+}
+
 // Pull only the 16-byte cell by each local ear, not the field. Poll
 // old copies with DO_NOT_WAIT. A missed copy leaves the acoustic model on
 // its last valid sample and never inserts a CPU/GPU synchronization.
@@ -980,7 +987,26 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
                     const float speed=pre[0]*j.normal[0]+pre[2]*j.normal[2];
                     const float residual=post[0]*j.normal[0]+post[2]*j.normal[2];
                     const auto predicted=boundary::Response(*shot);
-                    Log("WIND gpu_window source=offline_secondary serial=%llu building=%llu part=%u "
+                    if(shot->player) {
+                        const auto* q=shot->cell;
+                        const auto* base=shot->walls->base;
+                        float control[4];
+                        std::memcpy(control,static_cast<unsigned char*>(m.pData)+48,16);
+                        const float off=control[0]*j.normal[0]+control[2]*j.normal[2];
+                        Log("WIND gpu_player source=player_primary serial=%llu building=%llu part=%u "
+                            "center=(%.5f,%.5f,%.5f) paired=%u player_domains=%u cell=(%d,%d,%d) "
+                            "base=(%.5f,%.5f,%.5f) normal=(%.8f,%.8f) half=(%.5f,%.5f) "
+                            "nearby=%zu unique=%u refs=%u masked=%u ready=%u "
+                            "expected=%.8f control=%.8f pre=%.8f residual=%.8f time=%.5f "
+                            "audit=%u contributing=%u gain=%.8f weighted=%.8f",
+                            static_cast<unsigned long long>(shot->serial),static_cast<unsigned long long>(shot->building),
+                            shot->part,j.center[0],j.center[1],j.center[2],shot->paired ? 1u : 0u,r.reading.count,
+                            q[0],q[1],q[2],base[0],base[1],base[2],j.normal[0],j.normal[2],
+                            j.halfWidth,j.halfHeight,shot->local.jets.size(),
+                            r.test.primary,r.test.references,shot->walls->Solid(q[0],q[1],q[2]) ? 1u : 0u,
+                            shot->ready ? 1u : 0u,j.speed,off,speed,residual,r.reading.when,
+                            predicted.auditable ? 1u : 0u,predicted.contributing,predicted.gain,predicted.target);
+                    } else Log("WIND gpu_window source=offline_secondary serial=%llu building=%llu part=%u "
                         "center=(%.5f,%.5f,%.5f) paired=%u player_domains=%u natural=%u nearby=%zu "
                         "mode=%s unique=%u refs=%u masked=%u ready=%u clean=%u "
                         "expected=%.8f pre=%.8f residual=%.8f time=%.5f "
@@ -1003,7 +1029,7 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
     auto& r=*freeSlot;
     if(!r.staging || (test.target && !r.extended)) {
         D3D11_BUFFER_DESC d{};
-        d.ByteWidth=test.target ? 48u : 32u;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.ByteWidth=test.target ? 64u : 32u;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Buffer> replacement;
         if(FAILED(device_->CreateBuffer(&d,nullptr,&replacement)))return;
         r.staging=std::move(replacement);r.extended=bool(test.target);
@@ -1011,8 +1037,8 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
     r.test=test;
     if(test.target && domains_==1) {
         // Dedicated slots never become rows of the published AirReading.
-        constexpr UINT center=16u*(16384+16+32*(7+16*16));
-        const D3D11_BOX cell{center,0,0,center+16,1,1};
+        const auto cell=ProbeCell(*test.target);
+        if(test.target->player)c->CopySubresourceRegion(r.staging.Get(),0,48,0,0,controlCell_.Get(),0,nullptr);
         c->CopySubresourceRegion(r.staging.Get(),0,16,0,0,flowBuffers_[1].Get(),0,&cell);
         c->CopySubresourceRegion(r.staging.Get(),0,32,0,0,flowBuffers_[0].Get(),0,&cell);
     }
@@ -1134,29 +1160,34 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             k.flowDt=step;
             k.sources=(std::min)(24u,f.sources.count);
             std::memcpy(k.spots,f.sources.spots,k.sources*sizeof(heatfield::Spot));
-            // A diagnostic occupies only the unused second fluid volume.
-            // It must not affect the active view count, wake an otherwise
-            // dormant primary solve, or feed particles or human ears.
+            // Never wake an otherwise dormant primary solve. The remote
+            // test occupies the unused second volume. The player test
+            // observes a cell of the original unmodified primary field.
             const auto& trial=f.ambient.probe;
             if(f.fields==1 && trial && trial->walls && trial->ready && f.ambient.grid &&
-               trial->serial==f.ambient.grid->serial && k.mapScale[0]>0.f) {
+               trial->serial==f.ambient.grid->serial && k.mapScale[0]>0.f &&
+               boundary::Mask::Inside(trial->cell[0],trial->cell[1],trial->cell[2]) &&
+               (!trial->player || (trial->local.jets.size()==f.ambient.windows[0].jets.size() &&
+                !trial->local.jets.empty() && !std::memcmp(trial->walls.get(),&f.walls[0],sizeof(f.walls[0])) &&
+                !std::memcmp(trial->local.jets.data(),f.ambient.windows[0].jets.data(),trial->local.jets.size()*sizeof(windflow::Jet))))) {
                 observed.target=trial;
-                observed.control=trial->serial==probeSerial_ && controlNext_;
-                for(unsigned i=0;i<k.sources;++i) {
+                observed.control=!trial->player && trial->serial==probeSerial_ && controlNext_;
+                for(unsigned i=0;!trial->player && i<k.sources;++i) {
                     const auto& spot=f.sources.spots[i];
                     const auto* center=trial->target.center;
                     const float x=spot.p[0]-center[0],y=spot.p[1]-center[1],z=spot.p[2]-center[2];
                     if(x*x+y*y+z*z<(spot.radius+32.f)*(spot.radius+32.f))observed.clean=false;
                 }
             }
-            const auto simulated=observed.target ? 2u : fields;
+            const bool secondary=observed.target && !trial->player;
+            const auto simulated=secondary ? 2u : fields;
             const windflow::Ventilation noWindows{};
             const auto& windowSet=[&](unsigned eye) -> const windflow::Ventilation& {
-                if(eye && observed.target)return observed.control ? noWindows : trial->local;
+                if(eye && secondary)return observed.control ? noWindows : trial->local;
                 return f.ambient.windows[eye];
             };
             for(unsigned eye=0;eye<simulated;++eye)for(int i=0;i<3;++i) {
-                const bool isolated=eye && observed.target;
+                const bool isolated=eye && secondary;
                 auto& origin=eye ? k.second[i] : k.origin[i];
                 origin=isolated ? trial->walls->base[i] :
                     f.fields ? f.walls[eye].base[i] : std::floor(f.eye[i])-(i==1 ? 6.f : 16.f);
@@ -1173,7 +1204,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             const float datum=f.ambient.grid && std::isfinite(f.ambient.grid->datum) ? f.ambient.grid->datum : 0.f;
             UINT used=0;
             for(unsigned eye=0;eye<simulated;++eye) {
-                environment.grids[eye]=eye && observed.target ? *trial->walls : f.walls[eye];
+                environment.grids[eye]=eye && secondary ? *trial->walls : f.walls[eye];
                 const auto start=used;
                 const float bottom=eye ? k.second[1] : k.origin[1];
                 for(unsigned y=0;y<boundary::kHeight;++y)
@@ -1189,7 +1220,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                     used+=static_cast<UINT>(n);
                     environment.ranges[eye][tile][1]=used;
                 }
-                if(eye && observed.target)observed.references=used-start;
+                if(observed.target && (eye || trial->player))observed.references=used-start;
             }
             if(used>openingCapacity_) {
                 const UINT capacity=used+(std::min)(used/2,UINT_MAX/UINT(sizeof(windflow::Jet))-used);
@@ -1220,10 +1251,33 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             }
             ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
             c->CSSetShaderResources(0,1,&windowView);
-            if(!Upload(c,walls_.Get(),environment))return fail();
             k.domains=simulated;
             if(!Upload(c,simCb_.Get(),k))return fail();
             auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated);};
+            if(observed.target && trial->player) {
+                // Same real camera, mask, heat spots, time and incoming
+                // Air. CsAdvect only writes Transport. Run it once with
+                // empty window ranges, then overwrite the whole scratch
+                // volume in the normal dispatch before touching pressure,
+                // Air, particles or audio. Read only this 16-byte cell.
+                if(!controlCell_) {
+                    D3D11_BUFFER_DESC d{};d.ByteWidth=16;d.Usage=D3D11_USAGE_DEFAULT;
+                    if(FAILED(device_->CreateBuffer(&d,nullptr,&controlCell_)))observed.target.reset();
+                }
+                if(observed.target) {
+                    auto blank=environment;
+                    std::memset(blank.ranges,0,sizeof(blank.ranges));
+                    if(Upload(c,walls_.Get(),blank)) {
+                        run(advect_.Get());
+                        ID3D11UnorderedAccessView* none=nullptr;
+                        c->CSSetUnorderedAccessViews(2,1,&none,nullptr);
+                        const auto cell=ProbeCell(*trial);
+                        c->CopySubresourceRegion(controlCell_.Get(),0,0,0,0,flowBuffers_[1].Get(),0,&cell);
+                        c->CSSetUnorderedAccessViews(2,1,air+1,nullptr);
+                    } else observed.target.reset();
+                }
+            }
+            if(!Upload(c,walls_.Get(),environment))return fail();
             run(advect_.Get());run(diverge_.Get());
             for(int i=0;i<10;++i) {
                 run(jacobi_.Get());
@@ -1231,7 +1285,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 c->CSSetUnorderedAccessViews(3,2,air+2,nullptr);
             }
             run(project_.Get());
-            if(observed.target){probeSerial_=observed.target->serial;controlNext_=!observed.control;}
+            if(secondary){probeSerial_=observed.target->serial;controlNext_=!observed.control;}
             steppedAir=true;flowLive_=true;flowAt_=f.now;
             domains_=fields;
             std::memcpy(flowOrigin_[0],k.origin,sizeof(k.origin));
