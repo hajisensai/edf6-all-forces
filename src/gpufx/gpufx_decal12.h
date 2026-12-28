@@ -36,19 +36,60 @@ struct Stats {
                !Differences() && (changed[0] || changed[1] || changed[2]);
     }
 };
+// Read-only lease for the sorted draw loop immediately following this
+// compute invocation on the same immediate context. A second invocation
+// always revokes it, even when the new command falls back to D3D11.
+class Surfaces {
+    friend class Renderer;
+    using Texture=Microsoft::WRL::ComPtr<ID3D11Texture2D>;
+    Texture original_[3],transfer_[3];
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+    Microsoft::WRL::ComPtr<ID3D12Device> device_;
+    UINT64 generation_=0,session_=0;
+    bool (*active_)(UINT64) noexcept=nullptr;
+    void Clear() noexcept {
+        ++generation_;
+        if(!context_)return;
+        context_.Reset();device_.Reset();
+        for(UINT i=0;i<3;++i){original_[i].Reset();transfer_[i].Reset();}
+        active_=nullptr;session_=0;
+    }
+public:
+    Surfaces() noexcept=default;
+    Surfaces(const Surfaces&)=delete;
+    Surfaces& operator=(const Surfaces&)=delete;
+    UINT64 Generation(ID3D11DeviceContext* c) const noexcept {
+        return c && context_.Get()==c && (!active_ || active_(session_))?generation_:0;
+    }
+    // The queue of the consumer must wait on a producer signal from
+    // this D3D11 context. Its earlier Wait(done11) precedes publication.
+    bool Borrow(ID3D11DeviceContext* c,UINT64 generation,UINT role,ID3D11Texture2D* source,
+                ID3D12Device* device,ID3D12Resource** output) const noexcept {
+        if(!output)return false;
+        *output=nullptr;
+        return generation && Generation(c)==generation && role<3 && source && original_[role].Get()==source &&
+               device && device_.Get()==device && post12::BorrowShared(transfer_[role].Get(),device,output);
+    }
+};
 class Renderer {
 public:
     Renderer() noexcept;
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
-    bool Run(ID3D11DeviceContext* dc,const Command& c,Stats& s) noexcept;
+    bool Run(ID3D11DeviceContext* dc,const Command& c,Stats& s,bool publish=false) noexcept;
+    const Surfaces& Published() const noexcept {return surfaces_;}
+    void Revoke() noexcept {surfaces_.Clear();}
     void Reset() noexcept;
 private:
     struct Impl;
+    Surfaces surfaces_;
     std::unique_ptr<Impl> state_;
     UINT attempts_=0;
 };
+void EnableMarks() noexcept;
+const Surfaces& ActiveSurfaces() noexcept;
+void ReleaseSurfaces() noexcept;
 }
 namespace crew {
 bool InstallNativeDecal12(bool enabled) noexcept;

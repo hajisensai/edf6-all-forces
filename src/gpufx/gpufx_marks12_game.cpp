@@ -1,6 +1,7 @@
 // Observe the already sorted mark draw, after material and input setup.
 // Indices 4/5 in the engine list skip the draw but still advance the loop.
 #include "gpufx_marks12.h"
+#include "gpufx_decal12.h"
 #include "gpufx_mesh12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
@@ -86,7 +87,7 @@ void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* c,UINT n,UINT first,INT base
     c->DrawIndexed(n,first,base);
     coverage::Count(site,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
-void End() noexcept {trace.End();}
+void End() noexcept {trace.End();decal12::ReleaseSurfaces();}
 bool Attach() noexcept {
     // Reproduce iterator advancement, including skips of dummy materials.
     // The call thunk contributes one return address. A non-final iteration
@@ -114,6 +115,7 @@ bool InstallNativeMarks12(bool enabled) noexcept {
     if(!enabled)return false;
     const auto verified=marks12::Verified();
     const bool ready=verified && marks12::Attach();
+    if(ready)decal12::EnableMarks();
     marks12::installed.store(ready,std::memory_order_release);
     Log("MARKS12 installed=%d verified=%d offlineOnly=1 survey=1",ready,verified);
     return ready;

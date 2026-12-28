@@ -26,6 +26,7 @@ constexpr Check checks[]={
 };
 std::atomic<UINT64> session{};
 std::atomic<bool> installed{};
+std::atomic<bool> exportMarks{};
 bool Allowed(UINT64 captured) noexcept {return (captured&1) && session.load(std::memory_order_acquire)==captured;}
 template<class T> T* Field(const Byte* object,UINT offset) noexcept {
     if(!object || !Readable(object+offset,sizeof(T*)))return nullptr;
@@ -38,6 +39,7 @@ struct Capture {
 };
 thread_local Capture pending;
 void Update(Byte* cb,Byte* native,const void* source) {
+    if(exportMarks.load(std::memory_order_acquire))ReleaseSurfaces();
     pending={};
     auto& c=pending.c;
     c.session=session.load(std::memory_order_acquire);c.allowed=Allowed;
@@ -74,7 +76,7 @@ struct Batch {
             }
         }
         Stats s;
-        const bool taken=valid && c.program && renderer.Run(dc,c,s);
+        const bool taken=valid && c.program && renderer.Run(dc,c,s,exportMarks.load(std::memory_order_acquire));
         if(s.executed)coverage::Count(site,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:
                                      s.original?coverage::Path::Proof12:coverage::Path::Extra12);
         if(s.original)coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
@@ -101,6 +103,7 @@ struct Batch {
 };
 thread_local Batch batch;
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
+    if(exportMarks.load(std::memory_order_acquire))batch.renderer.Revoke();
     if(installed.load(std::memory_order_acquire) && batch.Submit(dc,x,y,z))return;
     dc->Dispatch(x,y,z);coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
 }
@@ -111,6 +114,9 @@ bool Verify() noexcept {
     return true;
 }
 }
+void decal12::EnableMarks() noexcept {exportMarks.store(true,std::memory_order_release);}
+const decal12::Surfaces& decal12::ActiveSurfaces() noexcept {return batch.renderer.Published();}
+void decal12::ReleaseSurfaces() noexcept {batch.renderer.Revoke();}
 bool InstallNativeDecal12(bool enabled) noexcept {
     if(!enabled)return false;
     const bool verified=Verify();

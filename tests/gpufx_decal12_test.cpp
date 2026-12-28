@@ -27,6 +27,8 @@ bool Contracts() {
     }
     Renderer renderer;Stats s;
     REQUIRE(!renderer.Run(nullptr,c,s) && !s.executed);
+    REQUIRE(!renderer.Published().Generation(nullptr));
+    REQUIRE(!renderer.Published().Borrow(nullptr,1,0,nullptr,nullptr,nullptr));
     s.original=s.executed=true;s.failure=nullptr;s.w=3840;s.h=2160;s.compared=165888000;
     REQUIRE(!s.Exact());s.changed[2]=1;REQUIRE(s.Exact());s.different[0]=1;REQUIRE(!s.Exact());
     return true;
@@ -246,9 +248,33 @@ struct Fixture {
         REQUIRE(!engine.Run(dc,c,s) && !s.executed && !s.original);
         REQUIRE(Compare(1,false));engine.Reset();return true;
     }
+    bool Lease(Renderer& engine,bool proof) {
+        const auto& active=engine.Published();
+        const auto generation=active.Generation(dc);
+        if(proof)return !generation;
+        REQUIRE(generation && !active.Generation(nullptr));
+        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> parent;ComPtr<ID3D12Device> gpu;
+        HR(device->QueryInterface(IID_PPV_ARGS(&dxgi)));HR(dxgi->GetAdapter(&parent));
+        const auto create=crew::dx12::Entry<decltype(&D3D12CreateDevice)>(crew::post12::Runtime12(),"D3D12CreateDevice");
+        REQUIRE(create);HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&gpu)));
+        for(UINT i=0;i<3;++i) {
+            ComPtr<ID3D12Resource> returned;
+            auto* t=result[i].texture.Get();
+            REQUIRE(!active.Borrow(dc,generation-1,i,t,gpu.Get(),&returned));
+            REQUIRE(!active.Borrow(dc,generation,i,t,nullptr,&returned));
+            REQUIRE(!active.Borrow(dc,generation,i,expected[i].texture.Get(),gpu.Get(),&returned));
+            REQUIRE(!active.Borrow(dc,generation,(i+1)%3,t,gpu.Get(),&returned));
+            REQUIRE(active.Borrow(dc,generation,i,t,gpu.Get(),&returned));
+            const auto desc=returned->GetDesc();
+            REQUIRE(desc.Width==w && desc.Height==h && desc.Format==outputs[i]);
+        }
+        engine.Revoke();
+        ComPtr<ID3D12Resource> returned;
+        return !active.Generation(dc) && !active.Borrow(dc,generation,0,result[0].texture.Get(),gpu.Get(),&returned);
+    }
     bool Step(Renderer& engine,UINT seed,bool custom,bool split,bool proof) {
         const auto c=Bind(seed,custom,split);Stats s;
-        dc->Begin(query.Get());const bool ok=engine.Run(dc,c,s);dc->End(query.Get());
+        dc->Begin(query.Get());const bool ok=engine.Run(dc,c,s,true);dc->End(query.Get());
         std::printf("decal12 program=%u extent=%ux%u active=%ux%u direct=%X proof=%d native=%d "
                     "compared=%llu changed=%llu/%llu/%llu different=%llu/%llu/%llu first=%u/%u,%u,%u/%X/%X "
                     "approved=%d status=%s hr=%08lX\n",c.length,s.w,s.h,s.activeW,s.activeH,s.direct,
@@ -256,6 +282,7 @@ struct Fixture {
                     s.different[0],s.different[1],s.different[2],s.plane,s.firstX,s.firstY,s.lane,s.reference,
                     s.candidate,s.approved,s.failure?s.failure:"ok",s.hr);
         REQUIRE(ok && s.executed && s.original==proof && s.committed!=proof && !s.failure && s.approved);
+        REQUIRE(Lease(engine,proof));
         REQUIRE(s.direct==(shared?6u:0u) && s.copies12==(split?6u:3u));
         REQUIRE(proof?s.Exact():(!s.compared && s.reused));
         for(UINT i=0;i<3;++i) {
@@ -285,7 +312,6 @@ int main(int argc,char** argv) {
     if(argc<3 || (std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--hardware")))return 2;
     for(int i=3;i<argc;++i) {
         if(!std::strcmp(argv[i],"--matrix"))matrix=true;
-        else if(!std::strcmp(argv[i],"--matrix"))matrix=true;
         else if(!std::strcmp(argv[i],"--shared"))shared=true;
         else if(!std::strcmp(argv[i],"--4k"))fourK=true;
         else if(!std::strcmp(argv[i],"--sdk"))debug=true;

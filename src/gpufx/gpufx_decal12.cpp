@@ -425,8 +425,9 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-void Renderer::Reset() noexcept {state_.reset();attempts_=0;}
-bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexcept {
+void Renderer::Reset() noexcept {Revoke();state_.reset();attempts_=0;}
+bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s,bool publish) noexcept {
+    Revoke();
     s=Stats{};
     if(!c.Current())return Fail(s,"session",E_ABORT);
     Bound b;
@@ -447,7 +448,18 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Command& c,Stats& s) noexc
             return false;
         }
     }
-    return state_->Execute(c,b,s,attempts_);
+    const bool taken=state_->Execute(c,b,s,attempts_);
+    if(publish && taken && s.committed && s.approved && !s.failure && c.Current()) {
+        // Submit succeeded, the producer's D3D11 wait and every original
+        // output copy are already on the immediate-context timeline.
+        for(UINT i=0;i<3;++i) {
+            surfaces_.original_[i]=b.target[i];
+            surfaces_.transfer_[i]=state_->returned[i].host;
+        }
+        surfaces_.session_=c.session;surfaces_.active_=c.allowed;
+        surfaces_.device_=state_->device;surfaces_.context_=context;
+    }
+    return taken;
 }
 #undef DECAL_HR
 } // namespace crew::decal12
