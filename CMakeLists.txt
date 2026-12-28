@@ -3672,7 +3672,7 @@ set(EDF6_POST12_SOURCES src/gpufx/gpufx_post12.cpp src/gpufx/gpufx_post12_plan.c
 target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_post12_game.cpp
     src/gpufx/gpufx_field12_game.cpp src/gpufx/gpufx_field12.cpp src/gpufx/gpufx_field_color12.cpp
     src/gpufx/gpufx_mesh12.cpp
-    src/gpufx/gpufx_mesh12_game.cpp src/gpufx/gpufx_instance12_game.cpp
+    src/gpufx/gpufx_mesh12_game.cpp src/gpufx/gpufx_instance12_game.cpp src/gpufx/gpufx_instance12.cpp
     src/gpufx/gpufx_field_color12_targets.cpp
     src/gpufx/gpufx_field_color12_batch_game.cpp
     src/gpufx/gpufx_ui12.cpp src/gpufx/gpufx_ui12_game.cpp
@@ -3680,6 +3680,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_ao12.cpp src/gpufx/gpufx_ao12_game.cpp
     src/gpufx/gpufx_sky12.cpp src/gpufx/gpufx_sky12_game.cpp
     src/gpufx/gpufx_leaf12.cpp src/gpufx/gpufx_leaf12_game.cpp
+    src/gpufx/gpufx_cluster12.cpp src/gpufx/gpufx_cluster12_game.cpp
     src/gpufx/gpufx_lighting12.cpp src/gpufx/gpufx_lighting12_game.cpp
     src/gpufx/gpufx_fxaa12.cpp src/gpufx/gpufx_fxaa12_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
@@ -3743,6 +3744,12 @@ target_include_directories(gpufx_instance12_test PRIVATE src)
 target_compile_options(gpufx_instance12_test PRIVATE /W4 /WX /permissive- /utf-8)
 add_dependencies(offline_checks gpufx_instance12_test)
 add_test(NAME gpufx_instance12 COMMAND gpufx_instance12_test)
+# Receives the installed material programs from gpufx_instance12_native.py
+# over stdin. No original shaders are checked into the test executable.
+add_executable(gpufx_instance12_warp EXCLUDE_FROM_ALL tests/gpufx_instance12_warp.cpp src/gpufx/gpufx_instance12.cpp)
+target_include_directories(gpufx_instance12_warp PRIVATE src)
+target_link_libraries(gpufx_instance12_warp PRIVATE d3d11 d3dcompiler dxgi)
+target_compile_options(gpufx_instance12_warp PRIVATE /W4 /WX /permissive- /utf-8)
 add_executable(gpufx_sky12_test EXCLUDE_FROM_ALL tests/gpufx_sky12_test.cpp src/gpufx/gpufx_sky12.cpp)
 target_include_directories(gpufx_sky12_test PRIVATE src)
 target_link_libraries(gpufx_sky12_test PRIVATE d3d11 d3dcompiler)
@@ -3755,6 +3762,12 @@ target_link_libraries(gpufx_leaf12_test PRIVATE d3d11)
 target_compile_options(gpufx_leaf12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_leaf12_test)
 add_test(NAME gpufx_leaf12 COMMAND gpufx_leaf12_test)
+add_executable(gpufx_cluster12_test EXCLUDE_FROM_ALL tests/gpufx_cluster12_test.cpp src/gpufx/gpufx_cluster12.cpp)
+target_include_directories(gpufx_cluster12_test PRIVATE src)
+target_link_libraries(gpufx_cluster12_test PRIVATE d3d11)
+target_compile_options(gpufx_cluster12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_cluster12_test)
+add_test(NAME gpufx_cluster12 COMMAND gpufx_cluster12_test)
 add_executable(gpufx_lighting12_test EXCLUDE_FROM_ALL tests/gpufx_lighting12_test.cpp src/gpufx/gpufx_lighting12.cpp)
 target_include_directories(gpufx_lighting12_test PRIVATE src)
 target_link_libraries(gpufx_lighting12_test PRIVATE d3d11 d3dcompiler)

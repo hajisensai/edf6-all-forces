@@ -2,6 +2,8 @@
 // prepares the technique and binds every resource, including the dynamic
 // instance stream. No query, copy or readback is needed for the census.
 #include "gpufx_instance12_game.h"
+#include "gpufx_instance12.h"
+#include "gpufx_instance12_plan.h"
 #include "gpufx_instance12_logic.h"
 #include "gpufx_mesh12_session.h"
 #include "../edf_layout.h"
@@ -32,6 +34,8 @@ struct Layout {
 struct Group {
     ID3D11DeviceContext* dc=nullptr;
     unsigned pass=0,flags=0,copies=0,index=0,draws=0;
+    Hint hint{};
+    bool running=false;
 };
 struct Scene {
     Census survey{};
@@ -41,6 +45,74 @@ struct Scene {
 };
 thread_local Scene scene{};
 thread_local Group* group=nullptr;
+enum class Mode { inspect,proof,native };
+Mode mode=Mode::inspect;
+unsigned selectedPass=1;
+struct Trial {
+    Plan plan{};
+    Renderer renderer;
+    Evidence result{};
+    UINT64 since=0,native=0,commands=0,instances=0,replayed=0,busy=0;
+    bool retiring=false;
+    void Reset() noexcept {
+        retiring=!renderer.Retire();plan={};
+        native=commands=instances=replayed=busy=0;
+        since=GetTickCount64();
+    }
+    bool View(UINT index) noexcept {
+        if(retiring)retiring=!renderer.Retire();
+        if(retiring)return false;
+        // Proof-only runs and exhausted candidate sets have no further
+        // use for the private MRTs, shader objects or texture copies.
+        if(plan.halted || (!plan.qualified && plan.trials==Plan::budget)) {
+            retiring=!renderer.Retire();return false;
+        }
+        if(GetTickCount64()-since<4000)return false;
+        plan.Start(index);
+        return !plan.halted;
+    }
+    void Complete() noexcept {
+        const auto& e=result;
+        const bool unavailable=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;
+        replayed+=e.replayed;busy+=unavailable;
+        plan.Complete(e.qualified || e.published,mode==Mode::native,e.different!=0,unavailable);
+        if(e.published){++native;commands+=e.draws;instances+=e.instances;}
+        if((e.published && native>2 && native%120) || (unavailable && busy>2 && busy%120))return;
+        const char* status=e.failure?e.failure:e.published?"published":e.qualified?"identical":
+                           e.different?"different":"no coverage";
+        Log("INSTANCE12 result view=%u pass=%u width=%u height=%u slice=%u proof=%d attempts=%u "
+            "draws=%u instances=%llu indices=%llu issued=%u streams=%u textures=%u packed=%u "
+            "compared=%llu changed=%llu depth11=%llu depth12=%llu diff=%llu mask=%02X at=%u,%u "
+            "qualified=%d published=%d replay=%u native=%llu nativeDraws=%llu nativeInstances=%llu "
+            "replayed=%llu busy=%llu status=%s hr=%08lX",
+            plan.view,e.pass,e.width,e.height,e.slice,e.proof,plan.trials,e.draws,e.instances,e.indices,
+            e.submitted,e.streams,e.textures,e.packedBytes,e.bytes,e.changed,e.originalZ,e.candidateZ,
+            e.different,e.differentMask,e.x,e.y,e.qualified,e.published,e.replayed,native,commands,instances,
+            replayed,busy,status,e.hr);
+    }
+    bool Start(Group& g) noexcept {
+        if(!plan.Select(g.hint))return false;
+        if(renderer.Begin(g.dc,g.pass,!plan.qualified,result))return true;
+        Complete();return false;
+    }
+    void Finish(Group& g,bool cancel) noexcept {
+        if(!g.running)return;
+        g.running=false;
+        renderer.End(result,cancel);
+        Complete();
+    }
+    bool Take(Group& g,unsigned site,unsigned count,unsigned copies) noexcept {
+        if(!g.running)return false;
+        if(renderer.Capture(site,count,copies,result))return true;
+        // Replay the held prefix before the first unsupported command,
+        // while the owner still has its original instance data bound.
+        Finish(g,true);
+        return false;
+    }
+};
+thread_local Trial trial{};
+thread_local bool mayTry=false;
+
 
 template<class T> bool Get(ID3D11DeviceChild* object,const GUID& key,T& value) noexcept {
     UINT n=sizeof(T);
@@ -199,32 +271,51 @@ void Report() noexcept {
             r.count.calls,r.count.instances,r.count.peak,r.count.indices);
     }
 }
-bool CanInspect() noexcept {
+bool Active() noexcept {
     return ready.load(std::memory_order_acquire) && geometry12::ticket &&
-           scene.epoch==geometry12::ticket && scene.span && geometry12::Current();
+           scene.epoch==geometry12::ticket && geometry12::Current();
 }
 template<unsigned Site>
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT count,UINT copies,UINT first,INT base,UINT start) {
-    if(CanInspect()) {
-        auto* active=group;
-        if(active && dc && Eligible(Site,count,copies,first,base,start,active->copies,dc==active->dc)) {
+    if(auto* active=group) {
+        if(dc && Active() && Eligible(Site,count,copies,first,base,start,active->copies,dc==active->dc)) {
             ++active->draws;
-            Observe(dc,Site,count,copies,*active);
-        } else ++scene.survey.unbound;
-    }
+            if(mode==Mode::inspect)Observe(dc,Site,count,copies,*active);
+            else if(trial.Take(*active,Site,count,copies))return;
+        } else {
+            if(active->running)trial.Finish(*active,true);
+            ++scene.survey.unbound;
+        }
+    } else if(mode==Mode::inspect && scene.span && Active())++scene.survey.unbound;
     dc->DrawIndexedInstanced(count,copies,first,base,start);
     coverage::Count(Site,coverage::Op::DrawIndexedInstanced,coverage::Path::Game11);
 }
 void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* cache) {
     const auto original=reinterpret_cast<DrawGroup>(image+kLod);
-    if(!CanInspect() || !context){original(level,context,pass,copies,flags,cache);return;}
+    auto* previous=group;
+    if(previous) {
+        if(previous->running)trial.Finish(*previous,true);
+        group=nullptr;
+        __try {original(level,context,pass,copies,flags,cache);}
+        __finally {group=previous;}
+        return;
+    }
+    // pass 1 also contains a distinct Forward variant. That shader
+    // consumes the full light environment and writes just one colour.
+    const bool wanted=mode==Mode::inspect ? scene.span!=0 : mayTry && !flags && unsigned(pass)==selectedPass;
+    if(!wanted || !context || !Active()){original(level,context,pass,copies,flags,cache);return;}
     auto& c=scene.survey;
     Group active{At<ID3D11DeviceContext*>(context,8),unsigned(pass),unsigned(flags),copies,++c.groups};
-    auto* previous=group;
+    active.hint={level,copies};
     group=&active;
+    if(mode!=Mode::inspect)active.running=trial.Start(active);
     __try {original(level,context,pass,copies,flags,cache);}
     __finally {
         group=previous;
+        if(mode!=Mode::inspect) {
+            trial.Finish(active,AbnormalTermination()!=FALSE);
+            trial.plan.Learn(active.hint,active.draws);
+        }
         if(active.draws>c.largest)c.largest=active.draws;
     }
 }
@@ -282,12 +373,14 @@ bool InstallDraw() noexcept {
 
 void TagShader(ID3D11DeviceChild* shader,const void* data,SIZE_T length) noexcept {
     if(!ready.load(std::memory_order_acquire) || !shader || !data || length<32 || length>UINT_MAX)return;
+    if(mode!=Mode::inspect){KeepProgram(shader,data,length);return;}
     const Signature id{UINT(length),Stamp(data,length)};
     shader->SetPrivateData(kShader,sizeof(id),&id);
 }
 void TagLayout(ID3D11InputLayout* layout,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) noexcept {
     if(!ready.load(std::memory_order_acquire) || !layout || !elements || !count ||
        count>D3D11_IA_VERTEX_INPUT_STRUCTURE_ELEMENT_COUNT)return;
+    if(mode!=Mode::inspect){KeepLayout(layout,elements,count);return;}
     Layout result{};
     for(UINT i=0;i<count;++i) {
         const auto& source=elements[i];
@@ -307,7 +400,15 @@ bool Install(bool diagnostic) noexcept {
     if(!diagnostic || !image || ready.load(std::memory_order_acquire))return false;
     wchar_t value[12]{};
     const auto size=GetEnvironmentVariableW(L"EDF6_INSTANCE12",value,12);
-    if(size!=7 || std::wcscmp(value,L"inspect"))return false;
+    if(size==7 && !std::wcscmp(value,L"inspect"))mode=Mode::inspect;
+    else if(size==5 && !std::wcscmp(value,L"proof"))mode=Mode::proof;
+    else if(size==6 && !std::wcscmp(value,L"native"))mode=Mode::native;
+    else return false;
+    if(mode!=Mode::inspect) {
+        const auto n=GetEnvironmentVariableW(L"EDF6_INSTANCE12_PASS",value,12);
+        if(n!=1 || (value[0]!=L'0' && value[0]!=L'1' && value[0]!=L'3'))return false;
+        selectedPass=unsigned(value[0]-L'0');
+    }
     const bool programs=MaterialsMatch();
     const bool caller=MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu);
     const bool stream=MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);
@@ -318,8 +419,9 @@ bool Install(bool diagnostic) noexcept {
     const bool cached=owner && InstallDraw<kCached>();
     const bool material=cached && InstallDraw<kMaterial>();
     ready.store(material,std::memory_order_release);
-    Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1 checks=%d/%d/%d",
-        material,verified,owner,cached,material,programs,caller,stream);
+    Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1 checks=%d/%d/%d "
+        "proof=%d native=%d pass=%u",material && mode==Mode::inspect,verified,owner,cached,material,
+        programs,caller,stream,material && mode!=Mode::inspect,material && mode==Mode::native,selectedPass);
     return material;
 }
 void BeginView() noexcept {
@@ -327,6 +429,11 @@ void BeginView() noexcept {
     if(scene.epoch!=geometry12::ticket) {
         scene.epoch=geometry12::ticket;scene.span=scene.view=scene.layouts=0;
         scene.survey.Start();
+        if(mode!=Mode::inspect)trial.Reset();
+    }
+    if(mode!=Mode::inspect) {
+        mayTry=trial.View(++scene.view);
+        return;
     }
     const auto next=Window(++scene.view);
     if(next==scene.span)return;

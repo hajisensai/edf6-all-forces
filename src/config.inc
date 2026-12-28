@@ -119,6 +119,7 @@
     bool nativeCompute12=false;     // Offline native D3D12 particle and wind computation with verified GPU handoff
     bool nativeLeaf12=false;        // Validate leaf and billboard vertex generation before using native DX12 offline
     bool nativeSky12=false;         // Compute the original sky on native D3D12 after validating inputs and outputs offline
+    bool nativeCluster12=false;     // Build light cluster masks on native D3D12 after validating all three output buffers
     bool nativeLighting12=false;    // Native D3D12 main lighting after verifying each installed shader variant offline
     bool nativeFXAA12=false;        // Native D3D12 indexed FXAA on verified single-sample HDR targets in offline scenes
     bool nativeAO12=false;          // Native D3D12 ambient occlusion, verified at initial use during an offline scene
@@ -850,6 +851,7 @@
     n.nativeCompute12=ReadBool(L"NativeCompute12",n.nativeCompute12);
     n.nativeLeaf12=ReadBool(L"NativeLeaf12",n.nativeLeaf12);
     n.nativeSky12=ReadBool(L"NativeSky12",n.nativeSky12);
+    n.nativeCluster12=ReadBool(L"NativeCluster12",n.nativeCluster12);
     n.nativeLighting12=ReadBool(L"NativeLighting12",n.nativeLighting12);
     n.nativeFXAA12=ReadBool(L"NativeFXAA12",n.nativeFXAA12);
     n.nativeAO12=ReadBool(L"NativeAO12",n.nativeAO12);

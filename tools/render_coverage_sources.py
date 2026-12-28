@@ -32,10 +32,15 @@ OWNERS = {
     'foliage_native.inc': ['foliage_native.inc'],
     'gpufx_ao12.cpp': ['gpufx_ao12_game.cpp'],
     'gpufx_compute12.cpp': ['gpufx_compute12.cpp'],
+    'gpufx_instance12.cpp': ['gpufx_instance12.cpp'],
+    'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
+    'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
+    'gpufx_lighting12_observe.inc': ['gpufx_lighting12_observe.inc'],
     'gpufx_lighting12.cpp': ['gpufx_lighting12_game.cpp'],
     'gpufx_post12.cpp': ['gpufx_post12_game.cpp'],
     'gpufx_ui12.cpp': ['gpufx_ui12_game.cpp', 'gpufx_fxaa12_game.cpp'],
+    'gpufx_ui12_mask_check.inc': ['gpufx_ui12_game.cpp'],
     'gpufx_ui12_ms.inc': ['gpufx_ui12_ms_game.inc'],
     'gpufx_ui12_trails.inc': ['gpufx_ui12_trails_game.inc'],
     'gpufx_field_color12_batch.inc': ['gpufx_field_color12_batch.inc'],
@@ -93,7 +98,7 @@ def inspect(path, source):
             hint = 'forwarder'
         elif op == 'ExecuteCommandLists':
             hint = 'queue'
-        elif receiver == 'list':
+        elif receiver == 'list' or (receiver == 'cmd' and path.name == 'gpufx_instance12.cpp'):
             hint = 'record'
         else:
             hint = 'candidate'

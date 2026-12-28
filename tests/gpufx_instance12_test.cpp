@@ -1,6 +1,7 @@
 // No D3D device required. The scene census never treats a different
 // stream, a different draw call or different resource layout as a match.
-#include "gpufx/gpufx_instance12_logic.h"
+#include "gpufx/gpufx_instance12.h"
+#include "gpufx/gpufx_instance12_plan.h"
 #include "gpufx/gpufx_mesh12_session.h"
 #include <cstdio>
 #include <limits>
@@ -64,6 +65,44 @@ bool Test() {
     CHECK(c.used==kMaxRows && c.total.calls==kMaxRows+1 && c.total.indices==(kMaxRows+1)*6);
     s.layout.stamp=0;
     CHECK(c.Add(s,2,6,3,first) && !first && c.rows[0].count.calls==2);
+    for(const auto& program:supported) {
+        CHECK(Match(program.vs,program.ps)==&program);
+        auto wrong=program.vs;wrong.bytes+=4;
+        CHECK(!Match(wrong,program.ps));
+        CHECK(program.textures<=5 && program.constants[0]>=192 && program.constants[1]>=16);
+        CHECK(!program.colour || (program.constants[2]>=336 && program.textures>0));
+    }
+    Evidence proof{};
+    proof.width=3840;proof.height=2160;proof.pass=1;proof.draws=proof.submitted=2;
+    proof.bytes=331776000;proof.changed=42;proof.proof=true;
+    CHECK(proof.Exact());
+    --proof.bytes;CHECK(!proof.Exact());++proof.bytes;
+    proof.differentMask=0x80;CHECK(!proof.Exact());proof.differentMask=0;
+    proof.different=1;CHECK(!proof.Exact());proof.different=0;
+    proof.changed=0;CHECK(!proof.Exact());
+    proof.bytes=33177600;proof.pass=3;CHECK(!proof.Exact());
+    proof.originalZ=11;proof.candidateZ=10;CHECK(!proof.Exact());
+    proof.candidateZ=11;CHECK(proof.Exact());
+    proof.failure="cancel";CHECK(!proof.Exact());
+    int alpha=0,beta=1;
+    Hint one{&alpha,3},two{&beta,2};
+    Plan plan{};
+    plan.Start(1);plan.Learn(one,6);plan.Learn(two,9);plan.Learn(one,8);
+    CHECK(!plan.Select(two));
+    plan.Start(2);CHECK(!plan.Select(one) && plan.Select(two) && !plan.Select(two));
+    CHECK(plan.trials==1 && !plan.qualified);
+    plan.Complete(false,true,false,true);CHECK(plan.trials==0);
+    plan.Start(3);CHECK(plan.Select(two));plan.Complete(false,true,false,false);
+    plan.Learn(two,50);plan.Learn(one,6);
+    plan.Start(4);CHECK(!plan.Select(two) && !plan.Select(one));
+    plan.Start(33);plan.Learn(two,50);plan.Learn(one,6);
+    plan.Start(34);CHECK(plan.Select(one));plan.Complete(true,true,false,false);
+    CHECK(plan.qualified && !plan.halted && !plan.Select(one));
+    plan.Start(35);CHECK(plan.Select(one) && plan.trials==2);
+    plan.Complete(false,true,true,false);CHECK(plan.halted && !plan.qualified);
+    plan.Start(200);CHECK(!plan.Select(one));
+    plan={};plan.Start(1);plan.Learn(one,1);plan.Start(2);CHECK(plan.Select(one));
+    plan.Complete(true,false,false,false);CHECK(plan.halted);
     crew::geometry12::Session availability;
     std::uint64_t ticket=0;
     availability.RequireOffline();
