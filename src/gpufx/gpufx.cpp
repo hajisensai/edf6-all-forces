@@ -8,6 +8,7 @@
 #include "gpufx_sky12.h"
 #include "gpufx_leaf12.h"
 #include "gpufx_cluster12.h"
+#include "gpufx_decal12.h"
 #include "gpufx_fxaa12.h"
 #include "../netprobe.h"
 #include "gpufx_field12_game.h"
@@ -2886,6 +2887,8 @@ bool Install() noexcept {
             Log("RENDER DX12 sky unavailable: original binding or program mismatch");
         if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
             Log("RENDER DX12 AO unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeDecal12 && !InstallNativeDecal12(true))
+            Log("RENDER DX12 decals unavailable: program or setup mismatch");
         if(Cfg().enabled && Cfg().nativeCluster12 && !InstallNativeCluster12(true))
             Log("RENDER DX12 light clusters unavailable: input bindings or program mismatch");
         if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
@@ -2924,7 +2927,7 @@ void Tick() noexcept {
     const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
-        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || cpuTrace ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
         wantCompute ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
@@ -2940,6 +2943,7 @@ void Tick() noexcept {
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
     SetNativeCluster12Offline(sessionConfig.nativeCluster12 && offline);
+    SetNativeDecal12Offline(sessionConfig.nativeDecal12 && offline);
     SetNativeFXAA12Offline(sessionConfig.nativeFXAA12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
@@ -3174,6 +3178,7 @@ void Reset() noexcept {
     SetNativeAO12Offline(false);
     SetNativeLighting12Offline(false);
     SetNativeCluster12Offline(false);
+    SetNativeDecal12Offline(false);
     SetNativeFXAA12Offline(false);
     ResetNativeLayer12();
     ResetNativeAO12();
@@ -3181,6 +3186,7 @@ void Reset() noexcept {
     ResetNativeLeaf12();
     ResetNativeLighting12();
     ResetNativeCluster12();
+    ResetNativeDecal12();
     ResetNativeFXAA12();
     fieldcolor::RequestReset();
     ui12::RequestReset();
@@ -3263,6 +3269,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         ResetNativeLeaf12();
         ResetNativeLighting12();
         ResetNativeCluster12();
+        ResetNativeDecal12();
         ResetNativeFXAA12();
         fade=FadeReader{};
         stockProfile=StockProfile{};

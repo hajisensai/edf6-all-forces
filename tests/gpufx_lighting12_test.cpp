@@ -490,6 +490,8 @@ struct Fixture {
                         k,diag.observations[k],e.complete,e.Locked(),e.events,e.hostError,e.nativeError);
             REQUIRE(diag.observations[k] && e.complete && e.events && !e.Locked() && e.hostError);
         }
+        const auto& terms=diag.samples[0].trace[2];
+        REQUIRE(diag.observations[2] && terms.complete && !terms.Locked() && terms.hostError);
         REQUIRE(diag.pixels && diag.halves && diag.complete && !diag.published && !diag.repeat11 &&
                 !diag.repeat12 && diag.cross==discrepancy && CheckState(c));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.failure);

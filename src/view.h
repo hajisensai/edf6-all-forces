@@ -24,6 +24,9 @@ inline float UnlimitedViewDistance() noexcept { const float d=2.83f*DrawHalf();r
 inline float ViewDistanceWanted() noexcept { return Cfg().viewDistance<0.0f ? UnlimitedViewDistance() : Cfg().viewDistance; }
 inline float NearDrawDistance() noexcept { const float v=ViewDistanceWanted();return v>kStockFarClip ? v : kStockFarClip; }
 bool InstallViewDepth() noexcept; bool ViewDepthReady() noexcept; void ViewWriteNear(void* camera,float value) noexcept;
+// Borrow the bytes used by the live decal shader. No ownership transfer.
+// A pending or unsuccessful replacement reports no program.
+const unsigned char* ActiveDecalCompute(std::size_t& size) noexcept;
 // Release a near plane written through ViewWriteNear: while `written` is still the camera's value, the native baseline
 // the shared clip lease recorded before any plugin write comes back. A newer value of another owner (the map) is left.
 // Never a private snapshot of the camera: that may hold another layer's temporary value (the map's 0.5..5 m).

@@ -340,6 +340,23 @@ void InstallBuildingCullHooks() noexcept {
 
 bool ViewDepthReady() noexcept { return decalDepthReady.load(std::memory_order_acquire); }
 
+const unsigned char* ActiveDecalCompute(std::size_t& size) noexcept {
+    size=0;
+    if(!image)return nullptr;
+    if(decalDepthInstalled) {
+        // Only published after successful D3D11 creation. The vector is
+        // initialized before the hook and stays immutable thereafter.
+        if(!ViewDepthReady() || decalShader.empty())return nullptr;
+        size=decalShader.size();
+        return decalShader.data();
+    }
+    // Do not guess the original program if a different owner replaced
+    // the factory or any part of the transform/upload contract.
+    if(!NativeDepthContract() || !Readable(image+kDecalShaderBlob,decaldepth::kNativeSize))return nullptr;
+    size=decaldepth::kNativeSize;
+    return image+kDecalShaderBlob;
+}
+
 bool InstallViewDepth() noexcept {
     if(decalDepthInstalled)return true;
     InstallBuildingCullHooks();

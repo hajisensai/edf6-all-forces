@@ -1222,6 +1222,8 @@ add_executable(native_present_test EXCLUDE_FROM_ALL tests/native_present_test.cp
 target_include_directories(native_present_test PRIVATE src)
 target_link_libraries(native_present_test PRIVATE d3d11 dxgi user32)
 target_compile_options(native_present_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks native_present_test)
+add_test(NAME hud_msaa_pair COMMAND native_present_test --hud-warp)
 # Hardware and a real DXGI queue are required, run explicitly on the rendering host.
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -3681,6 +3683,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_sky12.cpp src/gpufx/gpufx_sky12_game.cpp
     src/gpufx/gpufx_leaf12.cpp src/gpufx/gpufx_leaf12_game.cpp
     src/gpufx/gpufx_cluster12.cpp src/gpufx/gpufx_cluster12_game.cpp
+    src/gpufx/gpufx_decal12.cpp src/gpufx/gpufx_decal12_game.cpp
     src/gpufx/gpufx_lighting12.cpp src/gpufx/gpufx_lighting12_game.cpp
     src/gpufx/gpufx_fxaa12.cpp src/gpufx/gpufx_fxaa12_game.cpp
     src/gpufx/gpufx_field_color12_native.cpp)
@@ -3768,6 +3771,12 @@ target_link_libraries(gpufx_cluster12_test PRIVATE d3d11)
 target_compile_options(gpufx_cluster12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_cluster12_test)
 add_test(NAME gpufx_cluster12 COMMAND gpufx_cluster12_test)
+add_executable(gpufx_decal12_test EXCLUDE_FROM_ALL tests/gpufx_decal12_test.cpp src/gpufx/gpufx_decal12.cpp)
+target_include_directories(gpufx_decal12_test PRIVATE src)
+target_link_libraries(gpufx_decal12_test PRIVATE d3d11)
+target_compile_options(gpufx_decal12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_decal12_test)
+add_test(NAME gpufx_decal12 COMMAND gpufx_decal12_test)
 add_executable(gpufx_lighting12_test EXCLUDE_FROM_ALL tests/gpufx_lighting12_test.cpp src/gpufx/gpufx_lighting12.cpp)
 target_include_directories(gpufx_lighting12_test PRIVATE src)
 target_link_libraries(gpufx_lighting12_test PRIVATE d3d11 d3dcompiler)
