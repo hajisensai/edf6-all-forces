@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'pylib'))
 import render_coverage as rc
 sys.path.insert(0, str(ROOT / 'tools'))
 import render_coverage_sources as scan
+import srcscan
 
 
 BEGIN = ('[12:34:56.789] RCOV begin version=1 goal=1 sites=52 tap=FFFFFFFFFFFFC '
@@ -146,6 +147,53 @@ class Coverage(unittest.TestCase):
         self.assertEqual([r['stage'] for r in rows],
                          ['candidate', 'candidate', 'record', 'queue', 'other-arity', 'candidate', 'candidate'])
         self.assertEqual([r['nearby'] for r in rows], [False, True, False, False, False, False, False])
+
+    def test_cpu_capture_has_no_gpu_query_dependency(self):
+        def compact(source):
+            return re.sub(r'\s+', '', srcscan.masked(source))
+
+        plugin = srcscan.read('src/plugin.cpp')
+        core = srcscan.read('src/render_coverage.cpp')
+        game = srcscan.read('src/gpufx/gpufx.cpp')
+        gpu = srcscan.read('src/gpufx/gpufx_gpu.cpp')
+        self.assertIn('coverage::Install(Cfg().enabled&&Cfg().debug);', compact(plugin))
+        self.assertLess(plugin.index('modules::InstallAll('), plugin.index('coverage::Install('))
+        tick = compact(srcscan.body(game, 'void Tick() noexcept'))
+        self.assertIn('constboolcpuTrace=sessionConfig.debug&&coverage::Requested();', tick)
+        self.assertRegex(tick, r'constbooloffline=sessionConfig.enabled&&\([^;]+\|\|cpuTrace\|\|[^;]*'
+                               r'\)&&ConfirmedOfflineSession\(\);')
+        self.assertIn('constbooldebugSession=offline&&cpuTrace;', tick)
+        self.assertIn('coverage::Tick(debugSession);', tick)
+        self.assertNotRegex(srcscan.masked(core), r'\b(?:CreateQuery|CreateQueryHeap|BeginQuery|'
+                                                 r'EndQuery|GetData|GetClockCalibration)\s*\(')
+        # A selected capture stays CPU-only during warm-up and after the
+        # final sample. Neither phase is represented by Enabled().
+        self.assertIn('detail::configured.store(true', core)
+        self.assertNotIn('detail::configured.store(false', core)
+        install = srcscan.body(core, 'bool Install(bool debugRequested) noexcept')
+        self.assertLess(install.index('!Prepare()'), install.index('configured.store(true'))
+        self.assertLess(install.index('configured.store(true'), install.index('phase.store(Phase::Ready'))
+
+        profile = srcscan.body(game, 'struct StockProfile')
+        make = compact(srcscan.body(profile, 'bool Make(ID3D11DeviceContext* context) noexcept'))
+        self.assertLess(make.index('if(coverage::Requested())returnfalse;'), make.index('CreateQuery('))
+        begin = compact(srcscan.body(game, 'void WorldBegin('))
+        end = compact(srcscan.body(game, 'void WorldEnd('))
+        self.assertIn('&&!coverage::Requested())stockProfile.ViewBegins(context);', begin)
+        self.assertIn('if(!coverage::Requested())stockProfile.ViewEnds(context);', end)
+        self.assertIn('if(stockProfile.state==0&&!coverage::Requested())stockProfile.state=1;', end)
+        self.assertIn('vp.profile=optProbe.load(std::memory_order_relaxed)&&!coverage::Requested();', end)
+
+        initialize = srcscan.body(gpu, 'bool Initialize(ID3D11DeviceContext* value) noexcept')
+        optional = srcscan.body(initialize, 'if(!crew::coverage::Requested())')
+        self.assertTrue(optional and optional.count('CreateQuery(') == initialize.count('CreateQuery(') > 0)
+        draw = compact(srcscan.body(gpu, 'bool Renderer::Draw('))
+        self.assertIn('if(!crew::coverage::Requested())s.ResolveTiming(context);', draw)
+        self.assertIn('constbooltimed=!crew::coverage::Requested()&&!timing.pending;', draw)
+        self.assertIn('constboolprofiled=timed&&view.profile&&', draw)
+        self.assertEqual(draw.count('if(timed){'), 2)
+        self.assertIn('if(timed){context->Begin(timing.disjoint.Get());', draw)
+        self.assertIn('if(timed){context->End(timing.pipeline.Get());', draw)
 
     def test_newest_session_independent(self):
         log = SAMPLE + SAMPLE[:4]

@@ -1867,14 +1867,18 @@ struct Renderer::Impl final {
         pv.Buffer.NumElements=kSmallUpload;
         if(SUCCEEDED(device->CreateBuffer(&pb,nullptr,&smallParticles)) &&
            FAILED(device->CreateShaderResourceView(smallParticles.Get(),&pv,&smallParticleView)))smallParticles.Reset();
-        D3D11_QUERY_DESC qd{};
-        for(auto& t:timing) {
-            qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
-            if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
-            qd.Query=D3D11_QUERY_TIMESTAMP;
-            if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)))return false;
-            qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
-            if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+        // This ring normally exists even without per-bucket profiling.
+        // A CPU coverage launch never allocates or polls GPU counters.
+        if(!crew::coverage::Requested()) {
+            D3D11_QUERY_DESC qd{};
+            for(auto& t:timing) {
+                qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+                if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
+                qd.Query=D3D11_QUERY_TIMESTAMP;
+                if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)))return false;
+                qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
+                if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+            }
         }
         order.resize(kMaxInstances);keys.resize(kMaxInstances);
         return true;
@@ -2185,7 +2189,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(viewports==0 || !(vp.Width>0.0f) || !(vp.Height>0.0f))
         vp=D3D11_VIEWPORT{0.0f,0.0f,static_cast<float>(cd.Width),static_cast<float>(cd.Height),0.0f,1.0f};
     st.viewport[0]=vp.TopLeftX;st.viewport[1]=vp.TopLeftY;st.viewport[2]=vp.Width;st.viewport[3]=vp.Height;
-    s.ResolveTiming(context);
+    if(!crew::coverage::Requested())s.ResolveTiming(context);
     st.gpuMs=s.gpuMs;st.pixelsShaded=s.pixelsShaded;
     for(int k=0;k<Stats::kBuckets;++k){st.bucketMs[k]=s.bucketMs[static_cast<std::size_t>(k)];st.bucketPixels[k]=s.bucketPixels[static_cast<std::size_t>(k)];}
     if(cd.Width>=Impl::kLumaBlock && cd.Height>=Impl::kLumaBlock)s.SampleLuma(context,color.Get(),cd,vp);
@@ -2347,7 +2351,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     context->Unmap(s.frameCb.Get(),0);
 
     Impl::Timing& timing=s.timing[static_cast<std::size_t>(s.timingNext)];
-    const bool timed=!timing.pending;
+    const bool timed=!crew::coverage::Requested() && !timing.pending;
     if(timed)timing.used=0;
     const bool profiled=timed && view.profile && [&]() noexcept {
         // A mark a batch, one before the GPU particles' compute and the last one after.

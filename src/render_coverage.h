@@ -24,11 +24,14 @@ void Stop() noexcept;
 // Only at quiescent teardown. Changed or foreign bytes stay untouched.
 bool RestoreStopped() noexcept;
 namespace detail {
-inline std::atomic<bool> listening{false};
+inline std::atomic<bool> configured{false},listening{false};
 void Record(unsigned source,Op op,Path path,unsigned calls) noexcept;
 void MarkWorld(const void* context,bool offline) noexcept;
 void Boundary(const void* chain,bool success) noexcept;
 }
+// The capture launch stays CPU-only from successful installation through
+// warm-up, recording and retirement. Enabled() only covers the live trace.
+inline bool Requested() noexcept {return detail::configured.load(std::memory_order_acquire);}
 inline bool Enabled() noexcept {return detail::listening.load(std::memory_order_relaxed);}
 // One event per terminal API call. Use the original instruction RVA when
 // known or zero when unattributed. Reused command lists count again on
@@ -48,6 +51,7 @@ inline bool Install(bool) noexcept {return false;}
 inline void Tick(bool) noexcept {}
 inline void Stop() noexcept {}
 inline bool RestoreStopped() noexcept {return true;}
+inline bool Requested() noexcept {return false;}
 inline bool Enabled() noexcept {return false;}
 inline void Count(unsigned,Op,Path,unsigned=1) noexcept {}
 inline void World(const void*,bool) noexcept {}

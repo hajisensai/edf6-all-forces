@@ -9,7 +9,7 @@ using U64=std::uint64_t;
 constexpr unsigned kMaxFrames=600;
 constexpr std::size_t kPaths=static_cast<unsigned>(Path::Count);
 constexpr std::size_t kOps=static_cast<unsigned>(Op::Count);
-constexpr unsigned Requested(const wchar_t* digits,std::size_t length) noexcept {
+constexpr unsigned FrameGoal(const wchar_t* digits,std::size_t length) noexcept {
     if(!digits || !length || length>3 || digits[0]==L'0')return 0;
     unsigned n=0;
     for(std::size_t i=0;i<length;++i) {

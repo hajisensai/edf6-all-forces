@@ -640,6 +640,7 @@ struct StockProfile {
     // The last resolved view: per bucket the draws, the cards, the GPU ms and the PS invocations.
     int draws[kBuckets]{},cardsDone[kBuckets]{};double ms[kBuckets]{},pixels[kBuckets]{};bool have=false;
     bool Make(ID3D11DeviceContext* context) noexcept {
+        if(coverage::Requested())return false;
         if(disjoint)return true;
         if(failed)return false;
         ComPtr<ID3D11Device> device;context->GetDevice(&device);
@@ -2908,10 +2909,11 @@ bool Install() noexcept {
 
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
+    const bool cpuTrace=sessionConfig.debug && coverage::Requested();
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
-        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 ||
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || cpuTrace ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
-    const bool debugSession=offline && sessionConfig.debug && sessionConfig.gpuFxProbe;
+    const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
@@ -3250,7 +3252,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;
     litCapture.Reset();
     ClearCollected();
-    if(inWorld && optProbe.load(std::memory_order_relaxed))stockProfile.ViewBegins(context);
+    if(inWorld && optProbe.load(std::memory_order_relaxed) && !coverage::Requested())stockProfile.ViewBegins(context);
 }
 
 void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
@@ -3296,7 +3298,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     } laser;
     if(!installed.load(std::memory_order_acquire) || view!=currentView || !inWorld) {inWorld=false;return;}
     inWorld=false;
-    stockProfile.ViewEnds(context);
+    if(!coverage::Requested())stockProfile.ViewEnds(context);
     if(probeReset.exchange(false,std::memory_order_acq_rel)){probe=Probe{};efsProbe=EfsProbe{};trailProbe=TrailProbe{};}
     // Poll old uploads even on a disabled view. A reset can also occur
     // between this early check and the locked publication handoff below.
@@ -3492,7 +3494,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         Stats st{};
         bool drew=false;
-        vp.profile=optProbe.load(std::memory_order_relaxed);
+        vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
@@ -3622,7 +3624,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
                 "lit 0xA40 %.3f %d %d %.2f, efs %.3f %d %d %.2f, trails %.3f %d %d %.2f",sp.ms[1],sp.draws[1],sp.cardsDone[1],sp.pixels[1]/screen,
                 sp.ms[2],sp.draws[2],sp.cardsDone[2],sp.pixels[2]/screen,sp.ms[3],sp.draws[3],sp.cardsDone[3],sp.pixels[3]/screen,sp.ms[4],sp.draws[4],
                 sp.cardsDone[4],sp.pixels[4]/screen,sp.ms[5],sp.draws[5],sp.cardsDone[5],sp.pixels[5]/screen);
-            if(stockProfile.state==0)stockProfile.state=1;
+            if(stockProfile.state==0 && !coverage::Requested())stockProfile.state=1;
         }
         const float* P=vp.proj;const float* V=vp.view;
         Log("GPUFX   P=[%.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.6f %.4f | %.4f %.4f %.6f %.4f] jitter x %.6f..%.6f y %.6f..%.6f",

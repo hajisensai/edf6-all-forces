@@ -232,11 +232,14 @@ bool Install(bool debugRequested) noexcept {
     if(!debugRequested || phase.load()!=Phase::Cold)return false;
     wchar_t text[8]{};
     const auto n=GetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",text,8);
-    requested=logic::Requested(text,n);
+    requested=logic::FrameGoal(text,n);
     if(!requested)return false;
     const auto ms=GetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",text,8);
     delayMs=!ms && GetLastError()==ERROR_ENVVAR_NOT_FOUND ? 0 : logic::Delay(text,ms);
     if(delayMs==logic::kInvalidDelay || !Prepare())return false;
+    // Timers skipped at GPU creation must remain disabled after a
+    // one-shot trace ends, including on the next mission in this process.
+    detail::configured.store(true,std::memory_order_release);
     phase.store(Phase::Ready,std::memory_order_release);
     return true;
 }

@@ -639,7 +639,8 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     // unloaded code.
     modules::InstallAll({heli,ground,iniPath});
     // Last installer only: do not compete with a validated native owner.
-    coverage::Install(Cfg().enabled && Cfg().debug && Cfg().gpuFxProbe);
+    // Software call coverage is independent of the GPU timer probe.
+    coverage::Install(Cfg().enabled && Cfg().debug);
     Log("LOAD complete (build %s)",EDF6_BUILD_ID);
     if(const unsigned n=edf::ProtectRestoreFailures())Log("PATCH %u code writes left their pages writable (the protection restore failed)",n);
     const edf::ClaimStats claims=edf::GetClaimStats();

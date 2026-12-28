@@ -25,10 +25,10 @@ void Log(const char* format,...) noexcept {
 namespace crew::coverage {
 using namespace logic;
 static bool Intervals() {
-    REQUIRE(!Requested(nullptr,0));
-    REQUIRE(!Requested(L"-1",2) && !Requested(L"001",3) && !Requested(L"0",1));
-    REQUIRE(Requested(L"1",1)==1 && Requested(L"600",3)==600);
-    REQUIRE(!Requested(L"601",3) && !Requested(L"1s",2));
+    REQUIRE(!FrameGoal(nullptr,0));
+    REQUIRE(!FrameGoal(L"-1",2) && !FrameGoal(L"001",3) && !FrameGoal(L"0",1));
+    REQUIRE(FrameGoal(L"1",1)==1 && FrameGoal(L"600",3)==600);
+    REQUIRE(!FrameGoal(L"601",3) && !FrameGoal(L"1s",2));
     REQUIRE(kSiteCount==53 && !Bit(Find(0xAABBCC)));
     REQUIRE(Delay(L"0",1)==0 && Delay(L"5000",4)==5000 && Delay(L"600000",6)==600000);
     REQUIRE(Delay(L"090",3)==kInvalidDelay && Delay(L"-10",3)==kInvalidDelay);
@@ -173,7 +173,7 @@ static bool Forward() {
     return true;
 }
 static bool Session(bool abort) {
-    REQUIRE(!Install(false) && !Enabled());
+    REQUIRE(!Install(false) && !Enabled() && !Requested());
     constexpr unsigned size=36495360;
     image=static_cast<Byte*>(VirtualAlloc(nullptr,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     REQUIRE(image);
@@ -186,17 +186,18 @@ static bool Session(bool abort) {
     REQUIRE(!Install(true)); // wrong PE date
     nt->FileHeader.TimeDateStamp=0x678CCB46;
     REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",L"600001"));
-    REQUIRE(!Install(true) && !Enabled() && !hooks.base);
+    REQUIRE(!Install(true) && !Enabled() && !Requested() && !hooks.base);
     REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE_DELAY_MS",abort ? L"600000" : nullptr));
     Owner(kSites[0].rva);
     REQUIRE(Install(true)); // all other sites are zeroed, so no code can be patched
+    REQUIRE(Requested() && !Enabled());
     REQUIRE(hooks.owned==1 && hooks.installed==0 && hooks.changed==kKnown-1 && !hooks.page);
     int c=0,chain=1;
     World(&c,true);Present(&chain,true);
     REQUIRE(!Enabled() && lines.empty());
     if(abort) {
         Tick(true);World(&c,true);Count(0,Op::Draw,Path::Game11);
-        REQUIRE(!Enabled() && lines.empty() && warmup.waiting);
+        REQUIRE(Requested() && !Enabled() && lines.empty() && warmup.waiting);
         Tick(false);
         REQUIRE(!warmup.waiting && !permitted);
         delayMs=0; // Resume this fixture immediately after testing revocation.
@@ -233,9 +234,10 @@ static bool Session(bool abort) {
         Present(&chain,true);
         REQUIRE(reported==2 && !Enabled());
     }
+    REQUIRE(Requested() && !Enabled());
     const auto before=lines.size();
     Stop();Present(&chain,true);
-    REQUIRE(lines.size()==before && RestoreStopped());
+    REQUIRE(lines.size()==before && RestoreStopped() && Requested());
     VirtualFree(image,0,MEM_RELEASE);
     image=nullptr;
     return true;
