@@ -636,6 +636,12 @@ def lifecycle(result: dict, text: str) -> bool:
                 check['matched_614'] = False
         result['field_colour'] = check
         problems.extend(check['problems'])
+    opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
+    layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
+    if layer or ao:
+        from native_pass_check import review
+        result['native_passes']=review(text,layer=layer,ao=ao)
+        problems.extend(result['native_passes']['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)

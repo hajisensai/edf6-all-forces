@@ -1684,7 +1684,7 @@ set_tests_properties(worldmap_pack PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8
 # Streaming-world hi-res data (docs/notes/streamworld-data.md): local grid maths, the EDWH file, the 32 m -> 4 m integer upsampling, the COG reader.
 add_test(NAME worldmap_hires COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_hires.py")
 set_tests_properties(worldmap_hires PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey streamworld_local_trip perf_surface earth_local_spawn streamworld_recovery earth_survey)
+foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey streamworld_local_trip perf_surface earth_local_spawn streamworld_recovery earth_survey native_pass_check)
     add_test(NAME ${earth_test} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_${earth_test}.py")
     set_tests_properties(${earth_test} PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 endforeach()
