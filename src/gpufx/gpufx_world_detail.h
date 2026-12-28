@@ -71,32 +71,43 @@ struct DetailPlan {
             }
         }
     };
-    std::vector<Part> parts;
-    std::size_t wanted=0;
+    std::vector<Part> parts,deferred;
+    std::size_t wanted=0,deferredFaces=0;
+    std::size_t Requested() const noexcept {return wanted+deferredFaces;}
     // Called only after ExactPart validated the current live pose, the
     // DSTR envelope and the source identity. Never reuse a moving island.
-    void Include(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& model,
-                 const PartFrame& frame,const Placement& placement,std::size_t emitted) noexcept {
-        if(!emitted || emitted>model.faces.size() || model.faces.size()>kMeshFaces ||
-           model.sourceFaces<=emitted || model.invalid || !owner || !key)return;
+    bool Include(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& model,
+                 const PartFrame& frame,const Placement& placement,std::size_t emitted,bool afterLimit=false) noexcept {
+        if((!afterLimit && !emitted) || emitted>model.faces.size() || model.faces.size()>kMeshFaces ||
+           model.sourceFaces<=emitted || model.invalid || !owner || !key)return false;
         try {
             const auto it=owner->physical.find(key);
-            if(it==owner->physical.end() || it->second.empty())return;
+            if(it==owner->physical.end() || it->second.empty())return false;
             const auto named=owner->names.find(key);
-            if(named==owner->names.end() || &named->second!=&model)return;
-            parts.push_back({std::shared_ptr<const Surface>(owner,&model),&it->second,frame,placement,
-                             static_cast<unsigned>(emitted)});
-            wanted+=model.sourceFaces-emitted;
-        } catch(...) {} // a failed optional allocation never removes the base mesh
+            if(named==owner->names.end() || &named->second!=&model)return false;
+            auto& destination=afterLimit ? deferred : parts;
+            destination.push_back({std::shared_ptr<const Surface>(owner,&model),&it->second,frame,placement,
+                                   static_cast<unsigned>(emitted)});
+            (afterLimit ? deferredFaces : wanted)+=model.sourceFaces-emitted;
+            return true;
+        } catch(...) {return false;}
+    }
+    bool Defer(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& model,
+               const PartFrame& frame,const buildingdata::Part& expected,const Placement& placement,Vec3 eye) noexcept {
+        if(!Matches(model,frame,expected) ||
+           !(Distance2(eye,placement.World(Point(expected.centre)))<=kReach*kReach))return false;
+        return Include(owner,key,model,frame,placement,0,true);
     }
     bool Same(const DetailPlan& other) const noexcept {
-        if(parts.size()!=other.parts.size() || wanted!=other.wanted)return false;
+        if(parts.size()!=other.parts.size() || wanted!=other.wanted ||
+           deferred.size()!=other.deferred.size() || deferredFaces!=other.deferredFaces)return false;
         for(std::size_t i=0;i<parts.size();++i)if(!parts[i].Same(other.parts[i]))return false;
+        for(std::size_t i=0;i<deferred.size();++i)if(!deferred[i].Same(other.deferred[i]))return false;
         return true;
     }
     std::shared_ptr<const Mesh> Build(const Mesh& base) const {
         auto room=ExtraRoom(base.size());
-        if(!wanted || base.size()>rays::kMaxExtra)return {};
+        if(!Requested() || base.size()>rays::kMaxExtra)return {};
         auto out=std::make_shared<Mesh>();
         out->reserve(base.size()+(std::min<std::size_t>)(room,wanted));
         out->insert(out->end(),base.begin(),base.end());
@@ -134,6 +145,20 @@ struct DetailPlan {
             try {out->layer=BuildStaticLayer(parts,skipped);}
             catch(...) {} // all already selected faces stay available
         }
+        if(deferredFaces) {
+            try {
+                // Never reorder earlier optional geometry when admitting
+                // a suffix. The original page limit remains the fallback.
+                auto layer=out->layer ? std::make_shared<rays::StaticLayer>(*out->layer) :
+                                        std::make_shared<rays::StaticLayer>();
+                StaticIntervals empty(std::vector<unsigned>(deferred.size(),0u));
+                const auto prior=layer->extra ? layer->extra->triangles : 0u;
+                const auto more=BuildExtraLayer(deferred,empty,layer->extra);
+                if(more && more->triangles>prior && more->triangles-prior<=deferredFaces) {
+                    layer->extra=more;out->layer=std::move(layer);
+                }
+            } catch(...) {} // preserve the already constructed layer
+        }
         if(out->size()==base.size() && !out->layer)return {};
         return out;
     }
@@ -149,7 +174,7 @@ inline void CompleteDetail(const Details& ticket,const std::shared_ptr<const Mes
 }
 template<class Start>
 inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& ticket,Start start) noexcept {
-    if(!base || !plan.wanted || base->size()>rays::kMaxExtra){ticket.reset();return;}
+    if(!base || !plan.Requested() || base->size()>rays::kMaxExtra){ticket.reset();return;}
     try {
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
            ticket->baseCount==base->size() && ticket->plan->Same(plan)) {

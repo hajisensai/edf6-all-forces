@@ -108,10 +108,11 @@ struct StaticIntervals {
 // Fill only gaps left by the guaranteed pool. Existing placements are
 // never prerequisites of, or charged against, the optional allocation.
 template<class Parts>
-rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base) {
+rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,const rays::ExtraSnapshot& prefix={}) {
     using namespace rays;
-    if(base.covered.size()!=parts.size())return {};
-    auto out=std::make_shared<ExtraLayer>();
+    if(base.covered.size()!=parts.size() || (prefix && prefix->Full()))return prefix;
+    auto out=prefix ? std::make_shared<ExtraLayer>(*prefix) : std::make_shared<ExtraLayer>();
+    const auto firstNew=out->pages.size();
     base.assigned.resize(parts.size(),0u);
     std::array<unsigned,kPageCount> order{},overlap{};
     for(unsigned i=0;i<base.count;++i) {
@@ -233,7 +234,7 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base) {
     if(!out->triangles)return {};
     // High instance reuse first when a constrained adapter admits only
     // a prefix of the planned resident set.
-    std::stable_sort(out->pages.begin(),out->pages.end(),[](const auto& a,const auto& b) {
+    std::stable_sort(out->pages.begin()+firstNew,out->pages.end(),[](const auto& a,const auto& b) {
         return a->poses.size()*a->faces.size()>b->poses.size()*b->faces.size();
     });
     return out;

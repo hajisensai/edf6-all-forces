@@ -115,11 +115,12 @@ struct Candidates {
         }
     };
     Row rows[kRootCeiling]{};
-    unsigned count=0;
+    unsigned count=0,offered=0;
     const unsigned limit;
     explicit Candidates(unsigned capacity=kCandidates) noexcept : limit((std::min)(capacity,kRootCeiling)) {}
     void Offer(std::uint32_t record,float d2) noexcept {
         if(!limit || !(d2>=0 && d2<=kReach*kReach))return;
+        ++offered;
         const Row candidate{d2,record};
         if(count==limit) {
             if(!(candidate<rows[0]))return;
@@ -209,17 +210,41 @@ inline bool AppendPart(const buildingdata::Part& p,const Placement& placement,
 // Re-evaluate both visibility and ownership for *this* observation.
 // A part whose island is no longer available must not snap back to
 // the transform it had before the collapse.
-template<class PoseOf,class Original>
+struct PartSurvey {
+    unsigned matched=0,absent=0,visual=0,missingPose=0,exact=0,empty=0,proxy=0,noProxy=0;
+    unsigned overflow=0,moving=0,deferred=0;
+};
+struct NoDeferred {
+    bool operator()(unsigned) const noexcept {return false;}
+};
+template<class PoseOf,class Original,class Deferred=NoDeferred>
 void AppendBuilding(Vec3 eye,const Placement& transform,const buildingdata::Model& model,std::size_t built,
         const std::vector<std::uint8_t>& present,const std::vector<std::uint8_t>& standing,PoseOf pose,
-        Mesh& out,std::size_t limit,Original original) {
+        Mesh& out,std::size_t limit,Original original,Deferred defer={},PartSurvey* survey=nullptr) {
     if(built>model.parts.size() || built>present.size() || built>standing.size())return;
-    for(unsigned k=0;k<built && out.size()+kBoxTriangles<=limit;++k) {
-        if(!present[k] || model.VisualOnly(k))continue;
+    if(survey)survey->matched+=static_cast<unsigned>(built);
+    for(unsigned k=0;k<built;++k) {
+        if(!present[k]){if(survey)++survey->absent;continue;}
+        if(model.VisualOnly(k)){if(survey)++survey->visual;continue;}
+        if(out.size()+kBoxTriangles>limit) {
+            // This building has already been bound. Keep the verified
+            // standing suffix for the worker without looking up a new
+            // actor or inventing a pose for an unsupported island.
+            if(!survey)break;
+            ++survey->overflow;
+            if(!standing[k])++survey->moving;
+            else if(defer(k))++survey->deferred;
+            continue;
+        }
         RigidMove move{};
-        if(!standing[k] && !pose(k,move))continue;
+        if(!standing[k] && !pose(k,move)){if(survey)++survey->missingPose;continue;}
         const auto* motion=standing[k] ? nullptr : &move;
-        if(!original(k,motion))AppendPart(model.parts[k],transform,motion,eye,out,limit);
+        const auto before=out.size();
+        if(original(k,motion)) {
+            if(survey){if(out.size()>before)++survey->exact;else ++survey->empty;}
+        } else if(AppendPart(model.parts[k],transform,motion,eye,out,limit)) {
+            if(survey)++survey->proxy;
+        } else if(survey)++survey->noProxy;
     }
 }
 template<class PoseOf>

@@ -1162,48 +1162,81 @@ void RayBuildings(Vec3 eye,gpufx::worldgeo::Mesh& out,gpufx::worldgeo::DetailPla
     std::size_t budget=available;
     const auto before=out.size();
     unsigned exact=0,dynamic=0;
+    geo::PartSurvey survey;
+    struct Audit {
+        unsigned visited=0,owner=0,removed=0,range=0,unknown=0,budget=0,unreadable=0,mismatch=0;
+        unsigned noShapes=0,noDescriptor=0,noName=0,noMatch=0,noIndices=0;
+    } audit;
     for(unsigned i=0;i<candidates.count && budget && out.size()+geo::kBoxTriangles<=limit;++i) {
+        ++audit.visited;
         const auto id=candidates.rows[i].record;
         Strong held;
         StreamPropView streamed;
         if(map && map->buildings.Find(id)) {
-            if(!rayIndex.Lock(id,held))continue;
+            if(!rayIndex.Lock(id,held)){++audit.owner;continue;}
         } else {
             unsigned actual=0;
             if(!StreamPropObject(id,held.object,held.control) || !Record(held.object,actual) || actual!=id ||
-               !StreamPropViewOf(id,streamed))continue;
+               !StreamPropViewOf(id,streamed)){++audit.owner;continue;}
         }
         Byte* object=held.object;
-        if(!Readable(object,0x1f8) || At<Byte>(object,0x188))continue;
+        if(!Readable(object,0x1f8) || At<Byte>(object,0x188)){++audit.removed;continue;}
         Vec3 pos{};float yaw=0;
-        if(!Placement(object,pos,yaw) || geo::Distance2(eye,pos)>geo::kReach*geo::kReach)continue;
+        if(!Placement(object,pos,yaw) || geo::Distance2(eye,pos)>geo::kReach*geo::kReach){++audit.range;continue;}
         const auto found=streamed.model ? Found{streamed.model,streamed.built} : ModelOf(map,id);
-        if(!found.model || !found.built || found.built>budget || Rejected(map,found.model))continue;
+        if(!found.model || !found.built){++audit.unknown;continue;}
+        if(found.built>budget){++audit.budget;continue;}
+        if(Rejected(map,found.model)){++audit.unknown;continue;}
         Event e{};e.object=object;e.preload=At<Byte*>(object,0x190);e.built=found.built;
-        if(!Readable(e.preload,0x328) || At<std::size_t>(e.preload,0x320)>budget+1)continue;
+        if(!Readable(e.preload,0x328)){++audit.unreadable;continue;}
+        if(At<std::size_t>(e.preload,0x320)>budget+1){++audit.budget;continue;}
         budget-=found.built;
         // Read-only match. A renderer miss must never call Reject, loosen
         // a part, change a collision binding, or affect a guest replay.
-        if(e.Match(*found.model,true))continue;
+        if(e.Match(*found.model,true)){++audit.mismatch;continue;}
         auto standing=e.present;
         ExcludeMovingBuildingParts(object,standing);
         const geo::Placement transform{pos,buildingmotion::Orientation({0,yaw,0})};
-        const auto original=[&](unsigned k,const buildingmotion::RigidMove* move) {
+        const auto source=[&](unsigned k,const buildingmotion::RigidMove* move,bool deferred) {
             const auto& src=streamed.model ? streamed.shapes : surfaces;
-            if(!src || src->names.empty())return false;
+            if(!src || src->names.empty()){++audit.noShapes;return false;}
             geo::PartFrame frame{};wchar_t name[128]{};
-            if(!RayDescriptor(e.native[k],frame,name))return false;
+            if(!RayDescriptor(e.native[k],frame,name)){++audit.noDescriptor;return false;}
             const auto it=src->names.find(name);
+            if(it==src->names.end()){++audit.noName;return false;}
+            const auto expected=geo::MeshEnvelope(*src,name,frame,found.model->parts[k]);
+            if(deferred) {
+                if(detail.Defer(src,name,it->second,frame,expected,transform,eye))return true;
+                ++audit.noMatch;return false;
+            }
             const auto begin=out.size();
-            if(it==src->names.end() ||
-               !geo::ExactPart(it->second,frame,geo::MeshEnvelope(*src,name,frame,found.model->parts[k]),
-                               transform,move,eye,out,limit))return false;
-            if(!move)detail.Include(src,name,it->second,frame,transform,out.size()-begin);
+            if(!geo::ExactPart(it->second,frame,expected,transform,move,eye,out,limit)) {
+                ++audit.noMatch;return false;
+            }
+            const auto emitted=out.size()-begin;
+            if(!move && emitted && it->second.sourceFaces>emitted &&
+               !detail.Include(src,name,it->second,frame,transform,emitted))++audit.noIndices;
             if(streamed.model)++dynamic;
             ++exact;return true;
         };
         geo::AppendBuilding(eye,transform,*found.model,e.built,e.present,standing,
-            [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,original);
+            [object](unsigned k,buildingmotion::RigidMove& move){return BuildingPartPose(object,k,move);},out,limit,
+            [&](unsigned k,const buildingmotion::RigidMove* move){return source(k,move,false);},
+            [&](unsigned k){return source(k,nullptr,true);},&survey);
+    }
+    if(Cfg().debug) {
+        static ULONGLONG lastSource=0;
+        const auto now=GameMs();
+        if(!lastSource || now<lastSource || now-lastSource>=5000) {
+            lastSource=now;
+            Log("GPUFX DXR source offered=%u selected=%u visited=%u owner=%u removed=%u range=%u unknown=%u budget=%u unreadable=%u mismatch=%u partLimit=%u used=%zu",
+                candidates.offered,candidates.count,audit.visited,audit.owner,audit.removed,audit.range,
+                audit.unknown,audit.budget,audit.unreadable,audit.mismatch,available,available-budget);
+            Log("GPUFX DXR parts matched=%u absent=%u visual=%u missingPose=%u exact=%u empty=%u proxy=%u noProxy=%u overflow=%u moving=%u deferred=%u deferredFaces=%zu noShapes=%u noDescriptor=%u noName=%u noMatch=%u noIndices=%u",
+                survey.matched,survey.absent,survey.visual,survey.missingPose,survey.exact,survey.empty,
+                survey.proxy,survey.noProxy,survey.overflow,survey.moving,survey.deferred,detail.deferredFaces,
+                audit.noShapes,audit.noDescriptor,audit.noName,audit.noMatch,audit.noIndices);
+        }
     }
     if(Cfg().debug && dynamic) {
         static ULONGLONG last=0;
@@ -1365,7 +1398,7 @@ void gpufx::worldgeo::Append(const float* eye,const std::shared_ptr<Mesh>& base,
                 const auto& layer=details->resolved->layer;
                 const auto appended=details->resolved->size()-details->baseCount;
                 const auto paged=layer ? layer->triangles : 0u;
-                const auto requested=details->plan->wanted;
+                const auto requested=details->plan->Requested();
                 Log("GPUFX DXR indexed parts=%zu base=%zu appended=%zu requested=%zu paged=%u unique=%u pages=%zu instances=%u confirmed=%u reusedPoses=%u reusedFaces=%u unplaced=%zu sharedPages=%u sharedFaces=%u",
                     details->plan->parts.size(),details->baseCount,appended,requested,paged,layer ? layer->unique : 0u,
                     layer ? layer->pages.size() : 0u,layer ? layer->instances : 0u,

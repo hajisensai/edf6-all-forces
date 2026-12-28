@@ -209,6 +209,7 @@ void Selection() {
     }
     roomy.Order();
     CHECK(!exhausted.count && roomy.count==kRootCeiling && roomy.rows[0].record==1);
+    CHECK(roomy.offered==199 && roomy.offered>roomy.count);
     CHECK(roomy.rows[roomy.count-1].record==kRootCeiling);
 }
 void Ownership() {
@@ -930,6 +931,63 @@ void StaticPages() {
     CHECK(full && full->layer && full->size()==base.size() && full->layer->triangles==ff::Facade::kFrame);
     CHECK(full && full->layer && full->layer->instances==1);
 }
+void DeferredStandingParts() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    ff::Facade wall;
+    CHECK(wall.Build());
+    const auto& surface=wall.owner->names.at(L"facade");
+    const buildingdata::Part envelope{{-50,-6,2},{11,6,2},{-19.5f,0,2},30,1};
+    const Placement placement{{45,5,2},buildingmotion::Orientation({})};
+    buildingdata::Model model;
+    model.parts={Panel(),envelope,envelope,envelope,envelope,envelope};
+    model.parts[5].hi[0]+=1;
+    model.visualOnly={0,0,0,1,0,0};
+    Mesh base(rt::kMaxExtra-12);
+    DetailPlan plan;
+    PartSurvey survey;
+    unsigned probed=0;
+    AppendBuilding({},placement,model,6,{1,1,0,1,1,1},{1,1,1,1,0,1},
+        [&](unsigned,RigidMove&){++probed;return false;},base,rt::kMaxExtra,
+        [](unsigned,const RigidMove*){return false;},[&](unsigned i) {
+            return plan.Defer(wall.owner,L"facade",surface,{},model.parts[i],placement,{});
+        },&survey);
+    CHECK(base.size()==rt::kMaxExtra && survey.matched==6 && !probed);
+    CHECK(survey.absent==1 && survey.visual==1 && survey.proxy==1 && survey.overflow==3);
+    CHECK(survey.deferred==1 && survey.moving==1 && !survey.exact && !survey.noProxy);
+    CHECK(!plan.wanted && plan.deferredFaces==ff::Facade::kTotal && plan.deferred.size()==1);
+    CHECK(!plan.Defer(wall.owner,L"facade",surface,{},envelope,placement,{1000,0,0}));
+    CHECK(!plan.Defer(wall.owner,L"missing",surface,{},envelope,placement,{}));
+    auto previous=plan;
+    CHECK(previous.Same(plan));
+    previous.deferred.front().placement.offset.x+=1.f;
+    CHECK(!previous.Same(plan));
+    const auto result=plan.Build(base);
+    CHECK(result && result->layer && result->layer->extra);
+    if(!result || !result->layer || !result->layer->extra)return;
+    CHECK(result->size()==base.size() && !std::memcmp(result->data(),base.data(),base.size()*sizeof(base.front())));
+    CHECK(result->layer->pages.empty() && result->layer->extra->triangles==ff::Facade::kTotal);
+    rt::PageReceipt receipt;
+    receipt.Submit(result,0,15,ff::Facade::kTotal);
+    receipt.Retire(14);CHECK(!result->extendedConfirmed.count.load());
+    receipt.Retire(15);CHECK(result->extendedConfirmed.count.load()==ff::Facade::kTotal);
+    // A previously admitted page cannot move back in the queue.
+    auto kept=std::make_shared<rt::ExtraLayer>();
+    auto page=std::make_shared<rt::Page>();
+    page->faces.push_back(LocalTriangle({0,0,1},{1,0,1},{0,1,1}));
+    page->poses.push_back(ModelPose(placement,{}));kept->Add(page);
+    StaticIntervals delayed(std::vector<unsigned>{0});
+    const auto expanded=BuildExtraLayer(plan.deferred,delayed,kept);
+    CHECK(expanded && expanded->pages.size()==2 && expanded->pages[0]==page);
+    CHECK(expanded && expanded->triangles==kept->triangles+plan.deferredFaces);
+    // Erasing the original source must invalidate the previous ticket.
+    Details ticket;
+    auto shared=std::make_shared<Mesh>(base);
+    Refine(shared,std::move(plan),ticket,[](const auto& t,const auto& b){CompleteDetail(t,b);return true;});
+    CHECK(ticket && ticket->resolved && ticket->resolved->layer);
+    Refine(shared,{},ticket,[](const auto&,const auto&){return false;});
+    CHECK(!ticket && !shared->layer);
+}
 void ReuseIndexedRanges() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
@@ -1074,6 +1132,69 @@ void ElasticResidency() {
     std::printf("DXR elastic residency: primary %u + optional %u, references %zu secondary pages %zu, %llu B\n",
         base.triangles,extra.triangles,extra.references.size(),extra.pages.size(),
         static_cast<unsigned long long>(small.bytes));
+}
+void ExtendedCachePressure() {
+    namespace rt=crew::gpufx::rays;
+    auto make=[](unsigned pageCount,float bias) {
+        auto layer=std::make_shared<rt::ExtraLayer>();
+        for(unsigned i=0;i<pageCount;++i) {
+            auto page=std::make_shared<rt::Page>();
+            page->faces.reserve(rt::kPageFaces);
+            for(unsigned j=0;j<rt::kPageFaces;++j) {
+                const float x=float(j%32),y=float(j/32);
+                page->faces.push_back(LocalTriangle({x,y,0},{x+1,y,0},{x,y+1,0}));
+            }
+            // Deliberately identical up to the final vertex.
+            page->faces.back().c[2]=float(i)+bias;
+            for(unsigned k=0;k<12;++k)
+                page->poses.push_back(ModelPose({{float(k),0,0},buildingmotion::Orientation({})},{}));
+            layer->Add(std::move(page));
+        }
+        return layer;
+    };
+    auto before=make(64,0);
+    CHECK(before->instances==768 && before->triangles==786432 && before->unique==65536);
+    const auto& a=*before->pages[0];
+    CHECK(a.geometryKey!=before->pages[1]->geometryKey);
+    auto collision=*before->pages[1];
+    collision.geometryKey=a.geometryKey;
+    CHECK(!a.SameGeometry(collision));
+    rt::ExtraCache cache;
+    for(unsigned i=0;i<16;++i) {
+        cache.Select(before,64,4);
+        CHECK(cache.built==4 && cache.active==(i+1)*4);
+    }
+    cache.Select(before,64,4);
+    CHECK(!cache.built && cache.instances==768);
+    std::weak_ptr<const rt::Page> old=before->pages.back();
+    before.reset();
+    auto after=make(64,100);
+    for(unsigned i=0;i<16;++i) {
+        cache.Select(after,64,4);
+        CHECK(cache.built==4 && cache.active==(i+1)*4);
+    }
+    CHECK(old.expired() && cache.instances==768);
+    auto tight=make(12,100);
+    cache.Select(tight,12,4);
+    CHECK(cache.active==12 && cache.instances==144 && !cache.built);
+    for(unsigned i=12;i<64;++i)CHECK(!cache.entries[i].page);
+    cache.Clear();
+    CHECK(!cache.layer && !cache.active && !cache.planned && !cache.instances && !cache.built);
+    // Old, new and split-view allocations are charged until retirement.
+    auto first=std::make_shared<rt::ResidencyAccount>();
+    auto second=std::make_shared<rt::ResidencyAccount>();
+    auto replacement=std::make_shared<rt::ResidencyAccount>();
+    {
+        auto submitted=std::make_shared<rt::ResidencyLease>();
+        CHECK(submitted->Acquire(first,rt::kMaxExtraLocal));
+        rt::ResidencyLease other,retry;
+        CHECK(other.Acquire(second,rt::kMaxExtraLocal));
+        CHECK(!retry.Acquire(replacement,65536) && !replacement->bytes.load());
+        submitted.reset();
+        CHECK(retry.Acquire(replacement,65536));
+    }
+    CHECK(!rt::ResidencyAccount::total.load() && !first->bytes.load() && !second->bytes.load() &&
+          !replacement->bytes.load());
 }
 void StableModelTails() {
     namespace rt=crew::gpufx::rays;
@@ -1420,7 +1541,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();ElasticResidency();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

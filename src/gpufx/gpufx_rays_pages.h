@@ -16,8 +16,29 @@ static_assert(sizeof(LocalFace)==36);
 struct Page {
     std::vector<LocalFace> faces;
     std::vector<Actor> poses;
+    std::uint64_t geometryKey=0;
+    // Computed before publication on the existing detail worker. An
+    // unequal key rejects a candidate cheaply; equality never authorizes
+    // reuse without checking the original vertex bytes as well.
+    void IndexGeometry() noexcept {
+        auto* p=reinterpret_cast<const unsigned char*>(faces.data());
+        auto remaining=faces.size()*sizeof(LocalFace);
+        std::uint64_t key=14695981039346656037ull;
+        while(remaining>=sizeof(std::uint64_t)) {
+            std::uint64_t word;
+            std::memcpy(&word,p,sizeof(word));
+            key=(key^word)*1099511628211ull;p+=sizeof(word);remaining-=sizeof(word);
+        }
+        if(remaining) {
+            std::uint64_t word=0;
+            std::memcpy(&word,p,remaining);
+            key=(key^word)*1099511628211ull;
+        }
+        geometryKey=key;
+    }
     bool SameGeometry(const Page& other) const noexcept {
         return this==&other || (faces.size()==other.faces.size() &&
+            (!geometryKey || !other.geometryKey || geometryKey==other.geometryKey) &&
             !std::memcmp(faces.data(),other.faces.data(),faces.size()*sizeof(LocalFace)));
     }
 };
@@ -33,9 +54,10 @@ struct ExtraLayer {
     std::vector<std::shared_ptr<const Page>> pages;
     unsigned instances=0,triangles=0,unique=0;
     bool Full() const noexcept {return pages.size()>=kExtraPageLimit || instances>=kMaxInstances;}
-    void Add(std::shared_ptr<const Page> page) {
+    void Add(std::shared_ptr<Page> page) {
         if(Full() || !page || page->faces.empty() || page->faces.size()>kPageFaces ||
            page->poses.empty() || page->poses.size()>kMaxInstances-instances)return;
+        page->IndexGeometry();
         pages.push_back(page);
         const auto count=static_cast<unsigned>(page->faces.size());
         instances+=static_cast<unsigned>(page->poses.size());
@@ -70,7 +92,7 @@ struct PageReceipt {
     unsigned triangles=0,extra=0;
     void Submit(const Snapshot& scene,unsigned active,std::uint64_t value,unsigned added=0) noexcept {
         if(signal){owner.reset();signal=0;}
-        if(!scene || !scene->layer || !value || !active || active>scene->layer->triangles)return;
+        if(!scene || !scene->layer || !value || (!active && !added) || active>scene->layer->triangles)return;
         if(!scene->layer->extra || added>scene->layer->extra->triangles || active!=scene->layer->triangles)added=0;
         if(active<=scene->confirmed.count.load(std::memory_order_relaxed) &&
            added<=scene->extendedConfirmed.count.load(std::memory_order_relaxed))return;
