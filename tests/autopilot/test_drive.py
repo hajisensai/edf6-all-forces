@@ -50,6 +50,77 @@ class QuietWatch:
         return 'desktop: quiet'
 
 
+class MixedFlightTest(unittest.TestCase):
+    flight = 'JET v=B fighter patrol y=41 clear=36 ceil=300 spd=89/210 real=77 vy=5'
+    log = '\n'.join(('registered EDF6VC_FixedWing: class -> OK',
+                     'FIXEDWING create object=C', 'FIXEDWING create object=D',
+                     'TESTBOARD v=A Helicopter410: the player put into it',
+                     'TESTBOARD: the player is aboard', flight,
+                     'SEAT v=A the player moved seat 0 -> 1',
+                     'HELI v=A the player is off: stock params back', flight,
+                     'SEAT v=A the player moved seat 1 -> 0',
+                     'HELI v=A player flight: top 65 m/s', flight,
+                     'WIND listener=0 velocity=8 aircraft=0 rho=1 rel=8 q=32'))
+
+    def test_switch_requires_one_real_roundtrip_and_another_flying_wing(self):
+        with use_test_drive():
+            import wind_flight_run as run
+        self.assertEqual(run.seat_switch_errors(self.log), [])
+        for old, new in [('seat 0 -> 1', 'seat 0 -> 2'), ('seat 1 -> 0', 'seat 2 -> 0'),
+                         ('the player is off:', 'no release'), ('player flight:', 'no pilot'),
+                         ('real=77', 'real=0'), ('JET v=B', 'JET v=A'), ('clear=36', 'clear=1'),
+                         ('stock params back\n'+self.flight, 'stock params back'),
+                         ('WIND listener', 'HELI v=B tune: stock\nWIND listener'),
+                         ('WIND listener', 'SEAT v=A the move 1 -> 0 faulted: reset\nWIND listener')]:
+            with self.subTest(old=old):
+                self.assertTrue(run.seat_switch_errors(self.log.replace(old, new)))
+
+    def test_switch_verifies_the_requested_build_while_mounted(self):
+        from contextlib import nullcontext
+        with use_test_drive():
+            import wind_flight_run as run
+        with tempfile.TemporaryDirectory() as folder:
+            temp=Path(folder)
+            plugin=temp/'Mods'/'Plugins'/'EDF6VehicleCrew.dll'
+            plugin.parent.mkdir(parents=True)
+            plugin.write_bytes(b'installed')
+            crew=temp/'current.dll'
+            crew.write_bytes(b'fresh')
+            for mount in (True,False):
+                out=temp/str(mount)
+                def session(*args, **options):
+                    self.assertFalse(options['audible'])
+                    self.assertFalse(options['nudge'])
+                    self.assertIn('TestBoardVehicle=Helicopter410',options['ini'])
+                    self.assertIn(f'{crew.resolve()}=Plugins/EDF6VehicleCrew.dll',options['place'])
+                    if mount:
+                        plugin.write_bytes(crew.read_bytes())
+                    options['during']()
+                    plugin.write_bytes(b'installed')
+                    return 0
+                with (patch.object(sys,'argv',['test',str(out),'--crew',str(crew),'--seat-switch','--mixed','--aircraft','heli']),
+                      patch.object(run.gamedir,'find_or_dev',return_value=folder),
+                      patch.object(run.gamelease,'lease',return_value=nullcontext()),
+                      patch.object(run.drive,'game_pids',return_value=[]),
+                      patch.object(run.drive,'test_mount',return_value=nullcontext()),
+                      patch.object(run.gen,'write_scenario',return_value=[]) as write,
+                      patch.object(run.gen,'restore_scenario') as restore,
+                      patch.object(run.drive,'run',side_effect=session),
+                      patch.object(run.drive,'key') as key, patch.object(run.time,'sleep'),
+                      patch.object(run.perfrun,'plugin_log',return_value=str(temp/'crew.log')),
+                      patch.object(run.perfrun,'log_mark',return_value=0),
+                      patch.object(run.perfrun,'run_log',return_value=self.log.encode()),
+                      redirect_stdout(io.StringIO())):
+                    self.assertEqual(run.main(),0 if mount else 1)
+                restore.assert_called_once_with(folder)
+                plan=write.call_args.args[1]
+                self.assertEqual(plan.friends,{'edf6tr_jet_fighter_mission':1})
+                self.assertIn('edf6tr_vehicle410_heli_mission',plan.vehicles)
+                self.assertEqual([k.args[1] for k in key.call_args_list],
+                                 ['31','32','31','space','space+stick_up'] if mount else [])
+                self.assertEqual(plugin.read_bytes(),b'installed')
+
+
 class DriverTest(unittest.TestCase):
     def test_install_explicit_probe_snapshot(self):
         snapshot = self.root / 'pinned.dll'

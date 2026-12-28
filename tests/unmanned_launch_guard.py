@@ -90,8 +90,9 @@ def main() -> int:
     dispatch = read(root, 'src/jet_dispatch.inc')
     frame = body(dispatch, r'void\s+JetPilotStep\s*\(')
     before(frame, r'if\s*\(\s*!IsJet\(vehicle\)\s*\)return', r'JetPropellers\(', 'fixed wing body gate')
-    before(frame, r'if\s*\(\s*!JetFliesItself\(vehicle\)\s*&&\s*!NpcDriver\(vehicle\)\s*\)return',
-           r'if\s*\(Cfg\(\)\.jetPilot\s*&&\s*OnlineRunsHere\(vehicle\)\)JetFrame\(vehicle\)', 'drone and authority gates')
+    before(frame, r'if\s*\(\s*!JetFliesItself\(vehicle\)\s*&&\s*!NpcDriver\(vehicle\)\s*\)\s*\{\s*JetPilotOff\(vehicle\);\s*return;\s*\}',
+           r'if\s*\(Cfg\(\)\.jetPilot\s*&&\s*OnlineRunsHere\(vehicle\)\)JetFrame\(vehicle\);\s*else\s+JetPilotOff\(vehicle\);',
+           'drone and authority gates release the last pilot command')
     if frame.count('JetFrame(') != 1:
         fail('JetPilotStep must issue a single flight update')
 

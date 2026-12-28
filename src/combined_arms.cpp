@@ -235,7 +235,7 @@ struct FindCsarHeli {
     static void __fastcall Visit(void* self, unsigned char* o) noexcept {
         auto* f = static_cast<FindCsarHeli*>(self);
         if (!o || !Readable(o, kPosition + 12) || o[kDead]) return;
-        if (!IsHelicopter(o)) return;
+        if (!UsesHelicopterPilot(o)) return;
         const float* p = reinterpret_cast<const float*>(o + kPosition);
         const float base = Dist2D(p[0], p[2], kCsarPadX, kCsarPadZ);
         const float field = Dist2D(p[0], p[2], kFieldPadX, kFieldPadZ);
@@ -277,7 +277,7 @@ bool FleetCurrent() noexcept {
 
 unsigned char* ResolveCsarHeli() noexcept {
     if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr)) {
-        if (Readable(csarHeliPtr, kPosition + 12) && !csarHeliPtr[kDead]) return csarHeliPtr;
+        if (Readable(csarHeliPtr, kPosition + 12) && !csarHeliPtr[kDead] && UsesHelicopterPilot(csarHeliPtr)) return csarHeliPtr;
         csarHeliPtr = nullptr;
         csarHeliRef = ObjRef{};
     }

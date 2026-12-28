@@ -6,6 +6,7 @@ void JetPilotStep(unsigned char* vehicle) noexcept {
     if(vehicle[kDead])return;
     NoteAirTraffic(vehicle,false);
     JetPropellers(vehicle);  // visual motion on replicas as well
-    if(!JetFliesItself(vehicle) && !NpcDriver(vehicle))return;
+    if(!JetFliesItself(vehicle) && !NpcDriver(vehicle)){JetPilotOff(vehicle);return;}
     if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);
+    else JetPilotOff(vehicle);
 }

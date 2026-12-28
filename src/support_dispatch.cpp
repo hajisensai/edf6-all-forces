@@ -1920,8 +1920,13 @@ bool SupportWithdrawVehicle(const void* vehicle) noexcept {
             Status(EDF_TR(L"支援车辆撤离中：返回入场点后离开战场"));
             return true;
         }
+        // A marked 506 can be a helicopter, gunship or transport plane.
+        // Use the same controller as AirArrival, including transportPlane
+        // (neither a jet catalog row nor a helicopter row).
+        SupportAircraft spec{};
+        if(!AircraftSpecOf(deployed->plan.catalogId,&spec))return false;
         Status(EDF_TR(L"支援飞机撤离中：飞离战场"));
-        return IsHelicopter(vehicle) ? HeliStartLeaving(vehicle) : JetWithdrawNow(vehicle,"withdrawn by a map order");
+        return spec.heli>=0 ? HeliStartLeaving(vehicle) : JetWithdrawNow(vehicle,"withdrawn by a map order");
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool SupportCatalogReachOf(int index,SupportCatalogReach& out) noexcept {

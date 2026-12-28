@@ -363,8 +363,20 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept {
     return true;
 }
 
+// Called by the game-thread pilot dispatcher, where the seat and
+// authority checks belong. The physics hook may still see a recent
+// timestamp after either changes. It must not consume the old command
+// or feed its solver impulse into a later takeover.
+void JetPilotOff(unsigned char* v) noexcept {
+    if(Jet* const j=FindJet(v)) {
+        j->m.ready=false;
+        j->flightSolver.valid=false;
+    }
+}
+
 bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     if(v[kDead])return PrimerCorpseStep(v,lin,ang);
+    if(!Cfg().enabled || !Cfg().jetPilot)return false;
     const ULONGLONG ms=GameMs();
     Jet* j=FindJet(v);
     if(!j || !j->m.ready || ms-j->seen>200)return false;

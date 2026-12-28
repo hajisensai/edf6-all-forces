@@ -325,6 +325,14 @@ const HeliType* TypeOf(const void* vehicle) noexcept {
     return nullptr;
 }
 
+// Keep the legacy 506 layout available to fuel, weapon and network
+// readers. A marked hull has a different controller, including a custom
+// hovering carrier whose pilot belongs to the jet registry.
+const HeliType* PilotTypeOf(const void* vehicle) noexcept {
+    const auto* t=TypeOf(vehicle);
+    return t && t->vtable==kVt506 && BodyOf(vehicle)!=PluginBody::none ? nullptr : t;
+}
+
 // Two references to one object (both taken from it while it lived).
 bool Same(const ObjRef& a,const ObjRef& b) noexcept { return a.obj==b.obj && a.ctrl==b.ctrl; }
 
@@ -2721,6 +2729,7 @@ bool GunBarrel(const unsigned char* v,const unsigned char* weapon,float* pos,flo
 }
 
 bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullptr; }
+bool UsesHelicopterPilot(const void* vehicle) noexcept { return PilotTypeOf(vehicle)!=nullptr; }
 
 // The takeoff cue (HeliCue): the player at the controls of a stock helicopter (not a plugin jet on a 506 body) with
 // it on the ground (contact bit 1). The lift per rotor speed +0x1610 and the mass factor +0x161C give the rotor that
@@ -2769,7 +2778,7 @@ stepfresh::Step cueStep=0;
 }  // namespace
 
 void HeliCueStep(unsigned char* v) noexcept {
-    if(!IsHelicopter(v) || BodyOf(v)!=PluginBody::none || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
+    if(!UsesHelicopterPilot(v) || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
     if(!(At<unsigned char>(v,kContact)&2))return;
     const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);
     if(!(lift>1e-3f) || !(mass>0.0f) || !std::isfinite(lift+mass))return;
@@ -2818,8 +2827,7 @@ void Tune(Heli& h,const unsigned char* v) noexcept {
 }  // namespace
 
 bool HeliCrewed(const void* vehicle) noexcept {
-    if(IsJet(vehicle) || IsSub(vehicle) || IsSazabi(vehicle) || IsDreadnought(vehicle))return false;   // flown by jet.cpp / subcarrier.cpp / sazabi.cpp / dreadnought.cpp
-    const HeliType* const type=TypeOf(vehicle);
+    const HeliType* const type=PilotTypeOf(vehicle);
     if(!type)return false;
     const ULONGLONG ms=GameMs();
     // Its own entry (started afresh), a free one, a gone object's at the same address or a stale one's: never
@@ -3653,7 +3661,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
     for(auto& r:rescues)if(r.phase!=RescuePhase::none && r.ref.Is(vehicle))r.seenFrame=GameFrame();   // RescueHeliAlive
     if(call.phase==CallPhase::assigned && call.ref.Is(vehicle))call.seenFrame=GameFrame();   // a peer's copy too (Replay)
     if(!profileOk || vehicle[kDead])return;
-    const bool stockHeli=!IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
+    const bool stockHeli=UsesHelicopterPilot(vehicle);
     if(stockHeli)NoteParked(vehicle);
     const bool npc=NpcDriver(vehicle);
     NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && npc);   // the NPC jets keep off it (jet.cpp)
@@ -3677,11 +3685,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     AssistOff(vehicle);   // an NPC in its seat again: Tune's stock is the heli's own
-    if(IsSub(vehicle))return;   // the submarine carrier: driven from the input hook (crew.cpp SubStep)
-    if(IsPlayerJet(vehicle))return;   // a player jet an NPC sat in (a stock squadmate): not flown as a heli
-    if(IsSazabi(vehicle))return;      // the Sazabi (sazabi.cpp): never flown as a heli
-    if(IsDreadnought(vehicle))return; // the Dreadnought (dreadnought.cpp): the same
-    if(!Cfg().heliPilot)return;
+    if(!stockHeli || !Cfg().heliPilot)return;
     Heli* h=Find(vehicle);
     if(!h){if(!HeliCrewed(vehicle))return;h=Find(vehicle);}   // a mission-spawned NPC heli (CreateFriend): fly it too
     if(!h)return;

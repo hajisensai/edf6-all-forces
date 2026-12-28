@@ -96,8 +96,8 @@ fn jet_call_ok(rel: &str, src: &Src) -> bool {
     }
     let pilot = compact(src.body("void JetPilotStep(unsigned char* vehicle)"));
     pilot.starts_with("{if(!IsJet(vehicle))return;")
-        && pilot.ends_with(concat!("if(!JetFliesItself(vehicle)&&!NpcDriver(vehicle))return;",
-                                  "if(Cfg().jetPilot&&OnlineRunsHere(vehicle))JetFrame(vehicle);}"))
+        && pilot.ends_with(concat!("if(!JetFliesItself(vehicle)&&!NpcDriver(vehicle)){JetPilotOff(vehicle);return;}",
+                                  "if(Cfg().jetPilot&&OnlineRunsHere(vehicle))JetFrame(vehicle);elseJetPilotOff(vehicle);}"))
         && re!(r"\bJetFrame\s*\(").find_iter(&src.mask).count() == 1
 }
 
@@ -365,13 +365,14 @@ mod tests {
     fn an_ungated_or_duplicate_jet_update_fails() {
         let file = "src/jet_dispatch.inc";
         let step = concat!("void JetPilotStep(unsigned char* vehicle) noexcept {if(!IsJet(vehicle))return;",
-                           "if(!JetFliesItself(vehicle) && !NpcDriver(vehicle))return;",
-                           "if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);}");
+                           "if(!JetFliesItself(vehicle) && !NpcDriver(vehicle)){JetPilotOff(vehicle);return;}",
+                           "if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);else JetPilotOff(vehicle);}");
         assert!(jet_call_ok(file, &Src::new(step)));
         assert!(!jet_call_ok("src/heli.cpp", &Src::new(step)));
         for bad in [step.replace("&& OnlineRunsHere(vehicle)", ""), step.replace("&& OnlineRunsHere", "|| OnlineRunsHere"),
                     step.replace("OnlineRunsHere(vehicle)", "OnlineRunsHere(other)"),
-                    step.replace("!NpcDriver(vehicle)", "false"), format!("{step} void Bad() {{ JetFrame (v); }}")] {
+                    step.replace("!NpcDriver(vehicle)", "false"), step.replace("else JetPilotOff(vehicle);", ""),
+                    step.replace("{JetPilotOff(vehicle);return;}", "return;"), format!("{step} void Bad() {{ JetFrame (v); }}")] {
             assert!(!jet_call_ok(file, &Src::new(&bad)));
         }
     }

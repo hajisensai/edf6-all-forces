@@ -25,12 +25,15 @@ bool IsJet(const void* vehicle) noexcept;          // a 506 body from an edf6tr_
 bool IsPrimerVehicle(const void* vehicle) noexcept;// ...a Primer creature's (an enemy: primer.cpp)
 bool JetInLine(const float* from,const float* to,const void* self) noexcept;   // a wingman in the way (no pass-through)
 void JetVehicle(unsigned char* vehicle) noexcept;
+// Drop a former NPC pilot's private command without altering replicated
+// input, the player's own command, or a hangar's hold.
+void JetPilotOff(unsigned char* vehicle) noexcept;
 void JetFrame(unsigned char* vehicle) noexcept;    // from JetPilotStep: NPC-crewed jets, and the plugin's launched drones
 bool JetFliesItself(const void* vehicle) noexcept; // one of the plugin's launched drones: flown with its seats empty (jet_internal.h Unmanned)
 // From the two pilot steps, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
 // traffic the NPC jets keep off (jet.cpp FlightSeparation).
 void NoteAirTraffic(const unsigned char* vehicle,bool npcHeli) noexcept;
-void JetPropellers(unsigned char* vehicle) noexcept; // from HeliFrame, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
+void JetPropellers(unsigned char* vehicle) noexcept; // from JetPilotStep, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
 void JetReap(const void* self) noexcept;           // deletes withdrawn jets; call from another object's update
 bool InstallJets() noexcept;
 // Debug provenance recorded at round creation. Zero outside an observed M101 gun pass.
