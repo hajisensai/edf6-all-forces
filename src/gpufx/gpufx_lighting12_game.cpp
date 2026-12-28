@@ -2,6 +2,7 @@
 // resource setup, commander's state cache, shader choice and unbinding.
 // Only the two mutually exclusive Dispatch sites are redirected.
 #include "gpufx_lighting12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -49,13 +50,10 @@ struct State {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0;
     Counter totals[3]{};
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {return renderer.TryRetire(dc);}
     bool Handle(ID3D11DeviceContext* dc,const Active& a,bool shadow,UINT x,UINT y,UINT z) noexcept {
         ++calls;
-        const auto generation=session.load(std::memory_order_acquire)>>1;
-        if(epoch!=generation) {
-            renderer.Reset();
-            epoch=generation;
-        }
+        epoch=a.sessionId>>1;
         if(!Allowed(a.sessionId)){++skipped;return false;}
         // Independent of the call-site guard, verify the actual shader,
         // target and native immediate context against their owning wrappers.
@@ -111,13 +109,17 @@ struct State {
         return consumed;
     }
 };
-thread_local State state;
+thread_local retire12::SessionOwner<State> state;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(!pending)state.Collect(dc,session.load(std::memory_order_acquire));
+}
 template<bool Shadow>
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
     auto* p=pending;
     if(p && !p->used && installed.load(std::memory_order_acquire)) {
         p->used=true;
-        if(state.Handle(dc,*p,Shadow,x,y,z))return;
+        if(Allowed(p->sessionId) && state.Use(dc,p->sessionId,
+            [&](State& run){return run.Handle(dc,*p,Shadow,x,y,z);}))return;
     }
     dc->Dispatch(x,y,z);
     coverage::Count(checks[Shadow?2:3].rva,coverage::Op::Dispatch,coverage::Path::Game11);
@@ -145,7 +147,7 @@ bool InstallNativeLighting12(bool enabled) noexcept {
     const bool verified=Verified();
     // A partial install falls through to stock: the call stubs are never
     // enabled until the entry trampoline and both branches are present.
-    const bool shadow=verified && InstallDispatch<true>();
+    const bool shadow=verified && retire12::Listen(&Collect) && InstallDispatch<true>();
     const bool plain=shadow && InstallDispatch<false>();
     if(shadow)coverage::Owner(checks[2].rva);
     if(plain)coverage::Owner(checks[3].rva);

@@ -3196,6 +3196,7 @@ void RevokeScene() noexcept {
     SetNativeCluster12Offline(false);
     SetNativeDecal12Offline(false);
     SetNativeFXAA12Offline(false);
+    ResetNativePost12();
 }
 
 void Reset() noexcept {

@@ -117,6 +117,7 @@ public:
     // True means that exactly one result is visible to later passes.
     // A false return leaves the original destination untouched.
     bool Run(ID3D11DeviceContext*,const Command&,Stats&) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

@@ -1,4 +1,5 @@
 #include "gpufx_post12.h"
+#include "gpufx_retire12.h"
 #include "dx12_device.h"
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
@@ -193,6 +194,7 @@ float4 Compose(float4 location:SV_Position):SV_Target {
 }
 
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     Key key;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
@@ -554,6 +556,7 @@ struct Renderer::Impl {
         if(!Bind(slot,index,ep,frame,plan,status))return false;
         for(unsigned i=0;i<plan.count;++i)
             std::memcpy(upload+kStride*(index*kMaxSteps+i),plan.steps[i].b2,kStride);
+        retirement.touched=true;
         Isolate restore(dc.Get(),isolated.Get());
         if(!status.directInputs)dc->CopyResource(input.Get(),ep.scene.Get());
         if(key.full) {
@@ -567,17 +570,21 @@ struct Renderer::Impl {
         if(!Check(queue->Wait(ready.Get(),readyValue),"post producer wait"))return false;
         ID3D12CommandList* lists[]={slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
+        retirement.unconfirmed=true;
         status.draws=1;status.dispatches=plan.count-status.draws;
         if(!Check(queue->Signal(done.Get(),next),"post consumer signal")) {
             // If the queue is still alive, drain its writes before the
             // caller can replay on the original textures. No exposure
             // value has been copied back to the host at this point.
             ++readyValue;
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),readyValue)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),readyValue))) {
                 ready->SetEventOnCompletion(readyValue,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<readyValue;
+            }
             return false;
         }
         slot.complete=serial=next;
+        retirement.unconfirmed=false;
         if(!Check(dc->Wait(done11.Get(),next),"post consumer wait")) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return false;
@@ -597,6 +604,15 @@ struct Renderer::Impl {
 
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    // The host's last exposure import and all tile reads have completed.
+    p.readyValue=0;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
@@ -614,6 +630,10 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     Plan plan{};
     if(!plan.Build(ep.key.w,ep.key.h,ep.key.sw,ep.key.sh,frame.settings)) {
         stats.failure="post parameters";return false;
+    }
+    if(state_ && state_->retirement.unconfirmed) {
+        stats.failure="post submission pending";stats.error=DXGI_ERROR_WAS_STILL_DRAWING;
+        return false;
     }
     if(state_ && state_->owner.Get()!=context)Reset();
     if(state_ && !(state_->key==ep.key)) {
@@ -633,7 +653,8 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
         stats.failure=state_->fault;stats.error=state_->error;
         // This includes lazy texture and descriptor allocations in Bind.
         // Drop partial GPU resources, retaining a marker to avoid retries.
-        if(state_->device && (!state_->serial || state_->done->GetCompletedValue()>=state_->serial)) {
+        if(state_->device && !state_->retirement.unconfirmed &&
+           (!state_->serial || state_->done->GetCompletedValue()>=state_->serial)) {
             state_.reset(new(std::nothrow) Impl);
             if(state_) {
                 state_->key=ep.key;state_->owner=context;

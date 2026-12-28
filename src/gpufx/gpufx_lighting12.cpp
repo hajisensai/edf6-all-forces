@@ -2,6 +2,7 @@
 // D3D11 supplies the already-bound inputs and receives one verified image.
 // Anonymous shared textures stay read/copy-only. The sole UAV is private.
 #include "gpufx_lighting12.h"
+#include "gpufx_retire12.h"
 #include <dxgi1_4.h>
 #include <cmath>
 #include <algorithm>
@@ -700,6 +701,7 @@ struct Packet {
 }
 
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3D11Device5> graphics;
@@ -1033,14 +1035,18 @@ struct Renderer::Impl {
         LIGHT_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* batch[]={p.prime.Get(),p.list.Get()};
         queue->ExecuteCommandLists(proof?2u:1u,batch+(proof?0:1));
+        retirement.unconfirmed=true;
         s.issued=true;s.copies12=p.copies12;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
-            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
+            if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1))) {
                 ready->SetEventOnCompletion(next+1,nullptr);
+                retirement.unconfirmed=ready->GetCompletedValue()<next+1;
+            }
             return Fail(s,"consumer signal",signal);
         }
         p.serial=serial=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
@@ -1049,6 +1055,7 @@ struct Renderer::Impl {
         return true;
     }
     bool Submit(Packet& p,const Bound& b,const Command& c,Proof* proof,Stats& s) noexcept {
+        retirement.touched=true;
         Isolation isolatedScope(dc.Get(),isolated.Get());
         if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
         for(auto slot:slots)if(b.images[slot].texture && !(s.sharedMask&(1u<<slot))) {
@@ -1134,6 +1141,14 @@ struct Renderer::Impl {
 
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))return false;
+    p.produced=0;
+    Reset();
+    return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) noexcept {
     auto& s=stats;s=Stats{};
@@ -1144,7 +1159,7 @@ bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) 
     if(!bound.Capture(context.Get(),command,s))return false;
     const bool changed=state_ && (state_->owner.Get()!=dc || state_->w!=s.w || state_->h!=s.h ||
                                   state_->bridge.count<s.tiles);
-    if(changed && state_->serial && state_->done->GetCompletedValue()<state_->serial)
+    if(changed && (state_->retirement.unconfirmed || (state_->serial && state_->done->GetCompletedValue()<state_->serial)))
         return Fail(s,"pending resize",DXGI_ERROR_WAS_STILL_DRAWING);
     if(changed || !state_) {
         std::unique_ptr<Impl> next(new(std::nothrow) Impl);
