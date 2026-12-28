@@ -1468,6 +1468,42 @@ void DecodeFailures() {
     CHECK(shape.physical.at(L"large").front().indices.size()==120);
     CHECK(shape.late->vertices==8 && shape.late->indices==12);
 }
+void AdaptiveSamples() {
+    // Exhaust all possible vote combinations in an 8 x 8 group. These
+    // are analytical upper bounds including secondary sun visibility.
+    for(unsigned sun=0;sun<=64;++sun)for(unsigned gi=0;gi<=64;++gi) {
+        const auto packed=sun+gi*256;
+        const auto direct=64/(std::max)(1u,packed&255u);
+        const auto indirect=64/(std::max)(1u,packed>>8);
+        CHECK(sun*direct+2*gi*indirect<=192);
+    }
+    const auto disk=[](unsigned index) {
+        const float k=float(index/2),angle=k*2.39996323f;
+        const float t=.125f+k*.381966011f;
+        const float r=((index&1) ? -1.f : 1.f)*std::sqrt(t-std::floor(t));
+        return Vec3{r*std::cos(angle),r*std::sin(angle),0};
+    };
+    for(unsigned j=0;j<64;j+=2) {
+        const auto a=disk(j),b=disk(j+1);
+        CHECK(Dot(a,a)<1.f && a.x==-b.x && a.y==-b.y);
+    }
+    // Same projection and opaque targets as the --adaptive fixture.
+    // The five original samples miss, the neighbour identifies an edge,
+    // and the first additional sample hits the object itself.
+    const auto atRail=[](unsigned y,float u,float v) {
+        const float dz=11.955f/(.8f-.6f*v);
+        const float x=.5f/18.f+(.6f+.8f*v)*dz;
+        const float h=(179.5f-y)/18.f-u*dz;
+        return x>8.98f && x<9.01f && h>-.09f && h<-.07f;
+    };
+    CHECK(!atRail(180,0.f,0.f) && atRail(181,0.f,0.f));
+    for(float u:{-.0065f,.0065f})for(float v:{-.0065f,.0065f})CHECK(!atRail(180,u,v));
+    CHECK(atRail(180,disk(0).x*.00919f,disk(0).y*.00919f));
+    const auto d=disk(0);
+    const float x=.5f/18.f-11.955f*d.x/std::sqrt(1-Dot(d,d));
+    CHECK(x>-4.55f && x<-4.43f);
+    static_assert(.5f/18.f<.07f && 1.5f/18.f>.07f && 1.5f/18.f<.095f);
+}
 void ExtendedCachePressure() {
     namespace rt=crew::gpufx::rays;
     auto make=[](unsigned pageCount,float bias) {
@@ -1952,7 +1988,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

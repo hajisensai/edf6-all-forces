@@ -11,6 +11,7 @@
 #include <vector>
 #include <algorithm>
 #include <array>
+#include <fstream>
 namespace {
 using Microsoft::WRL::ComPtr;
 using namespace crew::ui12;
@@ -120,6 +121,18 @@ bool TrailContracts(){
         // the same G/B, collapsing the strip on its common centre.
         CHECK(!std::memcmp(vertices[0]+3,vertices[i]+3,3*sizeof(float)));
     }
+    const auto area=[&](unsigned parameter){
+        double x[3]{},y[3]{};
+        for(UINT i=0;i<3;++i) {
+            const auto* v=vertices[i];
+            const auto angle=double(v[parameter+1]),radius=double(v[parameter+2]);
+            x[i]=v[0]+std::sin(angle)*radius;
+            y[i]=v[1]+std::cos(angle)*radius;
+        }
+        return std::abs((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]));
+    };
+    CHECK(area(stockSprite[1].AlignedByteOffset/sizeof(float))>1.);
+    CHECK(area(swappedSprite[1].AlignedByteOffset/sizeof(float))==0.);
     std::array<BYTE,billboardTableBytes> table{};
     const std::uintptr_t base=0x180000000ull;
     const UINT names[]={0x1769638,0x178BB20,0x178BB28},offsets[]={0,12,28};
@@ -156,10 +169,50 @@ bool TrailContracts(){
     bad=e;bad.different=bad.cluster=bad.noticeable=5;CHECK(!bad.Accepted());
     Blob program,errors;
     auto hr=D3DCompile(trails::compare,sizeof(trails::compare)-1,"trail proof",nullptr,nullptr,"main","cs_5_0",
-                      D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
+                      D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
     if(FAILED(hr) && errors)std::printf("%s\n",static_cast<const char*>(errors->GetBufferPointer()));
     CHECK(SUCCEEDED(hr));
     std::puts("billboard stream 0/12/28, footprint and HDR contracts passed");
+    return true;
+}
+// CPU-only receipt. Read the local PE as data, without creating a
+// graphics device or executing any code from the installation.
+bool NativeContracts(const wchar_t* path) {
+    std::ifstream file(path,std::ios::binary);
+    const auto fetch=[&](UINT64 offset,void* p,std::size_t n){
+        return bool(file.seekg(std::streamoff(offset)).read(static_cast<char*>(p),std::streamsize(n)));
+    };
+    IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS64 nt{};
+    CHECK(fetch(0,&dos,sizeof dos) && dos.e_magic==IMAGE_DOS_SIGNATURE && dos.e_lfanew>0);
+    CHECK(fetch(dos.e_lfanew,&nt,sizeof nt) && nt.Signature==IMAGE_NT_SIGNATURE &&
+          nt.OptionalHeader.Magic==IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+          nt.FileHeader.SizeOfOptionalHeader==sizeof(IMAGE_OPTIONAL_HEADER64) &&
+          nt.FileHeader.TimeDateStamp==0x678CCB46 && nt.FileHeader.NumberOfSections<=96);
+    const auto at=[&](UINT location,void* data,UINT bytes){
+        for(UINT i=0;i<nt.FileHeader.NumberOfSections;++i) {
+            IMAGE_SECTION_HEADER section{};
+            if(!fetch(UINT64(dos.e_lfanew)+sizeof(nt)+sizeof(section)*i,&section,sizeof section))return false;
+            if(location>=section.VirtualAddress &&
+               UINT64(location)+bytes<=UINT64(section.VirtualAddress)+section.SizeOfRawData)
+                return fetch(UINT64(section.PointerToRawData)+location-section.VirtualAddress,data,bytes);
+        }
+        return false;
+    };
+    BYTE layout[120]{},producer[0x243]{};
+    CHECK(at(0x1A9F118,layout,sizeof layout) && MatchBillboardLayout(layout,nt.OptionalHeader.ImageBase));
+    CHECK(at(0x1155ACC,producer,sizeof producer) && Stamp(producer,sizeof producer)==0xE783F275);
+    constexpr UINT nameRva[]={0x1769638,0x178BB20,0x178BB28};
+    constexpr UINT order[]={0,2,1};
+    for(UINT i=0;i<3;++i) {
+        char semantic[16]{};
+        const auto& input=stockSprite[order[i]];
+        UINT offset=UINT_MAX;
+        std::memcpy(&offset,layout+40*i+16,sizeof(offset));
+        CHECK(at(nameRva[i],semantic,sizeof(semantic)) &&
+              !std::memcmp(semantic,input.SemanticName,std::strlen(input.SemanticName)+1) &&
+              offset==input.AlignedByteOffset);
+    }
+    std::puts("installed billboard declaration and 0x1155CDE producer verified");
     return true;
 }
 struct Material {
@@ -460,7 +513,11 @@ bool Run(const wchar_t* path,bool debug) {
 } // namespace
 int wmain(int argc,wchar_t** argv) {
     if(!MaterialRedirects() || !TrailContracts())return 1;
-    if(argc==2 && !std::wcscmp(argv[1],L"--contracts"))return 0;
+    if(argc>=2 && !std::wcscmp(argv[1],L"--contracts")) {
+        if(argc==2)return 0;
+        if(argc==4 && !std::wcscmp(argv[2],L"--native"))return NativeContracts(argv[3])?0:1;
+        return 2;
+    }
     bool debug=false;const wchar_t* path=nullptr;
     for(int i=1;i<argc;++i) {
         if(!std::wcscmp(argv[i],L"--debug"))debug=true;

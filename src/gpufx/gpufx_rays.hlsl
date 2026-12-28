@@ -128,27 +128,74 @@ float3 Delta(float3 p,int2 pixel,int2 axis) {
     float3 a=Reconstruct(pixel+axis)-p,b=p-Reconstruct(pixel-axis);
     return abs(a.z)<abs(b.z) ? a : b;
 }
+// One 8x8 group shares a bounded amount of secondary work. The first
+// pass remains complete even if no lane requests an additional sample.
+// No samples survive a camera turn, a topology change or a mission exit.
+groupshared float4 evidence[64];
+groupshared uint requests[64];
+float2 DiscSample(uint j) {
+    // Deterministic antipodal pairs at different radii. The first pair
+    // probes between the disk centre and the original perimeter ring.
+    float pair=(float)(j>>1);
+    float angle=pair*2.39996323;
+    float2 direction=float2(cos(angle),sin(angle));
+    return direction*((j&1) ? -1 : 1)*sqrt(frac(.125+pair*.381966011));
+}
+uint2 TileShare(uint lane,float depth,float shade,float nearest,bool sun,bool diffuse,
+               inout bool sunEdge,inout bool diffuseEdge) {
+    evidence[lane]=float4(depth,sun ? shade : -1,diffuse ? nearest : -1,0);
+    GroupMemoryBarrierWithGroupSync();
+    uint2 xy=uint2(lane%8,lane/8);
+    uint4 adjacent=uint4(lane-(xy.x>0),lane+(xy.x<7),lane-8*(xy.y>0),lane+8*(xy.y<7));
+    [unroll] for(int k=0;k<4;++k) {
+        float4 other=evidence[adjacent[k]];
+        if(abs(depth-other.x)>max(.1,.03*depth))continue;
+        // Neighbours only decide where to trace. Never borrow their
+        // light, visibility or material across a gap.
+        sunEdge|=sun && other.y>=0 && abs(other.y-shade)>.05;
+        diffuseEdge|=diffuse && other.z>=0 && abs(other.z-nearest)>4.8;
+    }
+    // Independent pools keep a distant shadow from changing the
+    // number of indirect-light samples. Sixty-four votes fit per byte.
+    // One radiance hit may itself need a visibility query, so a tile
+    // performs at most 64 + 2*64 extra traversals.
+    requests[lane]=(sunEdge ? 1u : 0u)+(diffuseEdge ? 256u : 0u);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<8) {
+        uint row=0;
+        [unroll] for(uint j=0;j<8;++j)row+=requests[lane*8+j];
+        requests[lane*8]=row;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint total=0;
+    [unroll] for(uint i=0;i<8;++i)total+=requests[i*8];
+    uint directVotes=total&255u,bounceVotes=total>>8;
+    return uint2(64u/max(1u,directVotes),64u/max(1u,bounceVotes));
+}
 [RootSignature(BINDINGS)]
 [numthreads(8,8,1)]
-void Trace(uint3 id:SV_DispatchThreadID) {
-    if(id.x>=Width || id.y>=Height)return;
-    int2 at=int2(id.xy);
+void Trace(uint3 id:SV_DispatchThreadID,uint lane:SV_GroupIndex) {
+    bool inRange=id.x<Width && id.y<Height;
+    int2 at=int2(min(id.xy,uint2(Width-1,Height-1)));
     float3 p=Reconstruct(at);
     float depth=abs(p.z);
-    Result[at]=0;
-    if(!(depth>.03 && depth<2400))return;
-    float3 n=cross(Delta(p,at,int2(1,0)),Delta(p,at,int2(0,1)));
-    if(dot(n,n)<1e-18)return;
-    n=normalize(n);
+    if(inRange)Result[at]=0;
+    bool receiver=inRange && depth>.03 && depth<2400;
+    float3 n=receiver ? cross(Delta(p,at,int2(1,0)),Delta(p,at,int2(0,1))) : float3(0,0,1);
+    receiver=receiver && dot(n,n)>=1e-18;
+    n=receiver ? normalize(n) : float3(0,0,1);
     if(dot(p,n)>0)n=-n;
-    float3 eye=normalize(p);
+    float3 eye=receiver ? normalize(p) : float3(0,0,-1);
     float3 origin=p+n*clamp(depth*.002,.045,.85);
     float horizon=saturate(1-depth/2400);
     float cosine=saturate(dot(n,Sun.xyz));
     float shade=0;
-    if(cosine>.015 && Sun.w>.01) {
-        float3 tangent=normalize(cross(Sun.xyz,abs(Sun.z)<.9 ? float3(0,0,1) : float3(0,1,0)));
-        float3 bitangent=cross(Sun.xyz,tangent);
+    bool sun=receiver && cosine>.015 && Sun.w>.01;
+    float3 tangent=0,bitangent=0;
+    uint solarCount=depth<160 ? 5u : 4u;
+    if(sun) {
+        tangent=normalize(cross(Sun.xyz,abs(Sun.z)<.9 ? float3(0,0,1) : float3(0,1,0)));
+        bitangent=cross(Sun.xyz,tangent);
         // Finite sun disk, deterministic stratified samples.
         [unroll] for(int s=0;s<4;++s) {
             float2 disc=float2(s&1 ? 1:-1,s&2 ? 1:-1)*.0065;
@@ -169,24 +216,25 @@ void Trace(uint3 id:SV_DispatchThreadID) {
                 extra+=Blocked(origin,normalize(Sun.xyz+((j&2) ? radius : -radius)*axis),650) ? .25 : 0;
             }
             shade=unanimous ? (4*(shade+extra)+centre)/9 : .5*(shade+extra);
+            solarCount=unanimous ? 9u : 8u;
         }
-        shade*=saturate(Sun.w)*smoothstep(0,.35,cosine)*.28;
     }
     float3 basis=normalize(cross(n,abs(n.z)<.9 ? float3(0,0,1) : float3(0,1,0)));
     float3 other=cross(n,basis);
     float3 tint=0;
     float shadow=0;
-    if(depth<550) {
+    float nearest=48,farthest=0,secondMoment=0;
+    uint count=2;
+    if(receiver && depth<550) {
         // Two stable hemisphere directions. Hit radiance is the opaque world,
         // never our previous result; no recursive feedback or moving noise.
-        float nearest=48,farthest=0;
         [unroll] for(int s=0;s<2;++s) {
             float3 dir=normalize(n+.92*(s ? basis : -basis)+.52*(s ? -other : other));
             float hit;
             float3 flux=Radiance(origin,dir,48,hit);
             nearest=min(nearest,hit);farthest=max(farthest,hit);
             float weight=saturate(1-hit/48);
-            shadow+=.052*weight;
+            shadow+=.052*weight;secondMoment+=weight*weight;
             tint+=flux*weight;
         }
         // Resolve close occluders across the perpendicular pair, keeping
@@ -198,7 +246,7 @@ void Trace(uint3 id:SV_DispatchThreadID) {
                 float3 flux=Radiance(origin,dir,48,hit);
                 nearest=min(nearest,hit);farthest=max(farthest,hit);
                 float weight=saturate(1-hit/48);
-                shadow+=.052*weight;
+                shadow+=.052*weight;secondMoment+=weight*weight;
                 tint+=flux*weight;
             }
             // The four directions above lie on one ring. Look through
@@ -207,25 +255,61 @@ void Trace(uint3 id:SV_DispatchThreadID) {
             float normalHit;
             float3 normalLight=Radiance(origin,n,48,normalHit);
             float normalWeight=saturate(1-normalHit/48);
-            shadow+=.052*normalWeight;
+            shadow+=.052*normalWeight;secondMoment+=normalWeight*normalWeight;
             tint+=normalLight*normalWeight;
-            float count=5;
+            nearest=min(nearest,normalHit);farthest=max(farthest,normalHit);
+            count=5;
             if(max(farthest,normalHit)-min(nearest,normalHit)>4.8) {
                 [unroll] for(int k=0;k<4;++k) {
-                    float3 tangent=(k&1) ? other : basis;
+                    float3 radial=(k&1) ? other : basis;
                     float3 side=(k&1) ? -basis : other;
-                    float3 arc=1.018234*tangent+.282843*side;
+                    float3 arc=1.018234*radial+.282843*side;
                     float3 dir=normalize(n+((k&2) ? arc : -arc));
                     float hit;
                     float3 flux=Radiance(origin,dir,48,hit);
                     float weight=saturate(1-hit/48);
-                    shadow+=.052*weight;
+                    shadow+=.052*weight;secondMoment+=weight*weight;
                     tint+=flux*weight;
                 }
                 count+=4;
             }
-            shadow*=2/count;
-            tint*=2/count;
+        }
+    }
+    bool close=receiver && depth<160;
+    bool sunEdge=close && sun && shade>0 && shade<1;
+    bool diffuseEdge=close && farthest-nearest>4.8;
+    uint2 share=TileShare(lane,depth,shade,nearest,close && sun,close,sunEdge,diffuseEdge);
+    if(!receiver)return; // every lane has reached the final barrier
+    if(sunEdge) {
+        float sum=shade*solarCount;
+        [loop] for(uint j=0;j<share.x;++j) {
+            float2 d=DiscSample(j)*.00919;
+            sum+=Blocked(origin,normalize(Sun.xyz+d.x*tangent+d.y*bitangent),650) ? 1 : 0;
+            ++solarCount;
+            float mean=sum/solarCount;
+            if(j>=3 && mean*(1-mean)<=.01*solarCount)break;
+        }
+        shade=sum/solarCount;
+    }
+    shade*=saturate(Sun.w)*smoothstep(0,.35,cosine)*.28;
+    if(depth<550) {
+        if(diffuseEdge) {
+            [loop] for(uint k=0;k<share.y;++k) {
+                float2 d=DiscSample(k);
+                float3 dir=normalize(n*sqrt(max(0,1-dot(d,d)))+d.x*basis+d.y*other);
+                float hit;
+                float3 flux=Radiance(origin,dir,48,hit);
+                float weight=saturate(1-hit/48);
+                shadow+=.052*weight;secondMoment+=weight*weight;
+                tint+=flux*weight;
+                ++count;
+                float mean=shadow/(.052*count);
+                if(k>=3 && secondMoment/count-mean*mean<=.01*count)break;
+            }
+        }
+        if(close) {
+            shadow*=2.f/count;
+            tint*=2.f/count;
         }
         tint*=.095*sqrt(saturate(Surface[at].rgb));
         // An area emitter at a blast's ground contact. Occlusion includes

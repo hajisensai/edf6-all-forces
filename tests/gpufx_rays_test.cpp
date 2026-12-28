@@ -271,6 +271,38 @@ struct Runner {
         trial.light[3]=0;
         return gpu.Trace(trial,nullptr) && pixel(result);
     }
+    int adaptive() {
+        if(!init())return 71;
+        camera.environment[0]=camera.environment[1]=camera.environment[2]=.5f;
+        // The centre pixel's four corners and axial sun ray all miss
+        // this off-camera strip. Only its lower neighbour sees the
+        // discontinuity with the old angular pattern.
+        const Triangle rail[]{
+            {{8.98f,-.09f,2},{9.01f,-.07f,2},{9.01f,-.09f,2},{0,0,0}},
+            {{8.98f,-.09f,2},{8.98f,-.07f,2},{9.01f,-.07f,2},{0,0,0}}};
+        float sun[4]{},removed[4]{},bounce[4]{},turned[4]{},back[4]{};
+        if(!render(rail,2) || !pixel(sun) || !render(nullptr,0) || !pixel(removed))return 72;
+        // A black depth edge beside the receiver asks for extra work.
+        // Its colour cannot supply the observed red. The inner red
+        // patch lies between the normal and the old hemisphere ring.
+        const Triangle inner[]{
+            {{.07f,-.05f,2},{.095f,0,2},{.095f,-.05f,2},{0,0,0}},
+            {{.07f,-.05f,2},{.07f,0,2},{.095f,0,2},{0,0,0}},
+            {{-4.55f,-.06f,2},{-4.43f,0,2},{-4.43f,-.06f,2},{1,0,0}},
+            {{-4.55f,-.06f,2},{-4.55f,0,2},{-4.43f,0,2},{1,0,0}}};
+        camera.light[3]=0;
+        if(!render(inner,4) || !pixel(bounce))return 73;
+        camera.view[0]=camera.view[10]=-1.f;
+        if(!render(inner,4) || gpu.WorldRebuilt() || !pixel(turned))return 74;
+        camera.view[0]=camera.view[10]=1.f;
+        if(!render(inner,4) || gpu.WorldRebuilt() || !pixel(back))return 75;
+        std::printf("DXR adaptive: sun %.6f removed %.6f inner red %.6f green %.6f turn %.6f return %.6f\n",
+            sun[3],removed[3],bounce[0],bounce[1],turned[0],back[0]);
+        if(!(sun[3]>.005f && removed[3]==0 && bounce[0]>.001f && bounce[1]==0 && turned[0]==0 &&
+             !std::memcmp(bounce,back,sizeof(back))))return 76;
+        std::puts("DXR adaptive solar gap, inner hemisphere, turn and invalidation passed");
+        return 0;
+    }
     int residency(bool growth) {
         if(!init())return 51;
         namespace geo=crew::gpufx::worldgeo;
@@ -501,8 +533,9 @@ struct Runner {
 int main(int argc,char** argv) {
     const bool residency=argc==2 && !std::strcmp(argv[1],"--residency");
     const bool growth=argc==2 && !std::strcmp(argv[1],"--growth");
-    if(argc!=1 && !residency && !growth)return 64;
-    Runner r;const int result=(residency || growth) ? r.residency(growth) : r.run();
+    const bool adaptive=argc==2 && !std::strcmp(argv[1],"--adaptive");
+    if(argc!=1 && !residency && !growth && !adaptive)return 64;
+    Runner r;const int result=adaptive ? r.adaptive() : (residency || growth) ? r.residency(growth) : r.run();
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;
