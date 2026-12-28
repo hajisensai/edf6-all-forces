@@ -158,6 +158,7 @@ void Bindings(ID3D11DeviceContext* dc,Key& k) noexcept {
     } else k.write=D3D11_COLOR_WRITE_ENABLE_ALL;
     Widths(dc,true,k.vc);Widths(dc,false,k.pc);
 }
+#include "gpufx_ui12_hud_survey.inc"
 thread_local std::unique_ptr<Totals> totals;
 void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller,const Byte* state=nullptr) noexcept {
     if(!totals)totals.reset(new(std::nothrow) Totals);
@@ -167,7 +168,10 @@ void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller,cons
     Key k{};
     k.indexed=indexed;k.caller=Origin(caller,indexed,k.exactCaller);
     Bindings(dc,k);
-    if(bindings::active && bindings::trace.clearing && !k.deferred)++bindings::trace.drawsInside;
+    if(bindings::active && !k.deferred) {
+        if(bindings::trace.clearing)++bindings::trace.drawsInside;
+        hudsurvey::Observe(dc,k);
+    }
     if(state && !k.deferred)bindings::Inspect(dc,state,k.caller,k.vs,k.samples);
     totals->Add(k,n);
 }

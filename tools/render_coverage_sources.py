@@ -40,6 +40,7 @@ OWNERS = {
     'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
     'gpufx_lighting12.cpp': ['gpufx_lighting12_game.cpp'],
     'gpufx_post12.cpp': ['gpufx_post12_game.cpp'],
+    'gpufx_plant12.cpp': ['gpufx_plant12_game.cpp'],
     'gpufx_ui12.cpp': ['gpufx_ui12_game.cpp', 'gpufx_fxaa12_game.cpp'],
     'gpufx_ui12_mask_check.inc': ['gpufx_ui12_game.cpp'],
     'gpufx_ui12_ms.inc': ['gpufx_ui12_ms_game.inc'],
@@ -106,7 +107,8 @@ def inspect(path, source):
             hint = 'forwarder'
         elif op == 'ExecuteCommandLists':
             hint = 'queue'
-        elif receiver == 'list' or (receiver == 'cmd' and path.name == 'gpufx_instance12.cpp'):
+        elif receiver == 'list' or (path.name, receiver) in {
+                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_plant12.cpp', 'l')}:
             hint = 'record'
         else:
             hint = 'candidate'
