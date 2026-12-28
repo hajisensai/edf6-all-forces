@@ -159,14 +159,16 @@ void Bindings(ID3D11DeviceContext* dc,Key& k) noexcept {
     Widths(dc,true,k.vc);Widths(dc,false,k.pc);
 }
 thread_local std::unique_ptr<Totals> totals;
-void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller) noexcept {
+void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller,const Byte* state=nullptr) noexcept {
     if(!totals)totals.reset(new(std::nothrow) Totals);
     if(!totals)return;
     const auto now=epoch.load(std::memory_order_acquire);
     if(totals->generation!=now){totals->Flush();totals->generation=now;}
     Key k{};
     k.indexed=indexed;k.caller=Origin(caller,indexed,k.exactCaller);
-    Bindings(dc,k);totals->Add(k,n);
+    Bindings(dc,k);
+    if(state && !k.deferred)bindings::Inspect(dc,state,k.caller,k.vs,k.samples);
+    totals->Add(k,n);
 }
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) {
     if(enabled.load(std::memory_order_acquire)) {

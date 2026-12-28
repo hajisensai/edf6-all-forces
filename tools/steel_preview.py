@@ -394,6 +394,13 @@ def launch_prepared(args,game,info,files,town):
     requested = settings(args)
     if args.tested_graphics:
         graphics = tested_graphics(info)
+        # A pass-by-pass comparison cannot prove that the final backbuffer
+        # also contains every HUD element. Require an independent full HUD
+        # observation for this exact build before enabling its presenter.
+        hud = info.get('hud_verification', {})
+        if (hud.get('sha256') != info['files'][PLUGINS[0]] or hud.get('verified') is not True):
+            graphics = tuple('NativePresent12=0' if key=='NativePresent12=1' else key for key in graphics)
+            print('本版尚未通过最终雷达及准星核对，保留日常交换链。')
         print('本局临时图形选项', ' '.join(graphics))
         requested = (*graphics, *requested)
     with gamelease.lease(game, 'All Forces local preview'):

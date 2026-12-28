@@ -311,6 +311,26 @@ create, present = fconsts['kCreateCall'], fconsts['kPresentFlags']
 colour = fconsts['kColourCall']
 check(img[colour:colour+6] == farrays['kColourSig'] and img[colour-9:colour] == farrays['kColourArgs'],
       'GetBuffer(0) colour target call and arguments')
+# Both HUD queries must report the game colour's MSAA pair. The native
+# allocator copies 8 bytes from DXGI +0x1C into D3D11 +0x14. A later query
+# checks that same sample count and rebuilds the depth texture if needed.
+for name, site, sig in (('Allocate', 0x7034AE, '488b01ff5060'), ('Refresh', 0x705755, '488d55d7ff5060')):
+    raw = bytes.fromhex(sig)
+    check(fconsts['kHud'+name] == site and farrays['kHud'+name+'Sig'] == raw and
+          img[site:site+len(raw)] == raw, 'HUD GetDesc '+name)
+for start, size, expected in ((0x703480, 0xB2, 0x95587BF3), (0x70573B, 0xC6, 0x652C1251)):
+    h = 2166136261
+    for value in img[start:start+size]:
+        h = ((h ^ value)*16777619) & 0xffffffff
+    check(h == expected and f'HudSite(0x{start:X},0x{size:X},0x{expected:X})' in flip,
+          f'HUD site {start:X} full fingerprint')
+check(img[0x7034D5:0x7034DA] == bytes.fromhex('488b44247c') and
+      img[0x7034EF:0x7034F4] == bytes.fromhex('4889442444') and
+      img[0x70350C:0x703514] == bytes.fromhex('c74424402d000000') and
+      rel_target(0x703514, 5) == 0x1121E00, 'HUD D24S8 comes from the colour sample pair')
+check(img[0x705790:0x705793] == bytes.fromhex('8b4df3') and
+      rel_target(0x7057C7, 5) == 0x703480 and rel_target(0x7057FC, 5) == 0x112AA90,
+      'HUD refresh caches count and queues the colour/depth pair')
 iid = rip(colour-9, 7)
 check(img[iid:iid+16] == bytes.fromhex('f2aa156f08d2894e9ab4489535d34f9c'), 'GetBuffer requests ID3D11Texture2D')
 check(img[colour+6:colour+8] == bytes.fromhex('85c0') and img[0x1120F3C:0x1120F3F] == bytes.fromhex('ff5048'),

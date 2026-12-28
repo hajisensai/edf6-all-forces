@@ -29,6 +29,7 @@
 // frame as the display gets it, the HUD drawn. With FrameRateCap=0 nothing above is installed and the camcorder installs
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "swap_flip.h"
+#include "swap_flip_hud.h"
 #include "render_coverage.h"
 #include "config.h"
 #include "dx12_present.h"
@@ -117,6 +118,55 @@ ComPtr<ID3D11Texture2D> ColourOf(IDXGISwapChain* chain) noexcept {
     if(FAILED(chain->GetPrivateData(kMultisampleTarget,&size,target.GetAddressOf())))return {};
     return target;
 }
+// The game first draws the composited colour, then unbinds all targets
+// at 0x1126FCD. The HUD refresh compares SampleDesc.Count at 0x705790.
+// Its allocator copies the *whole* pair at 0x7034D5 into a D24S8 desc
+// and binds that depth view with the game colour at 0x7057FC. Reporting
+// the resolve buffer here makes this an invalid 8x RTV + 1x DSV pair.
+// Leave the actual swap chain, capture callers and original DSV untouched.
+constexpr unsigned kHudAllocate=0x7034AE,kHudRefresh=0x705755;
+constexpr unsigned char kHudAllocateSig[]={0x48,0x8B,0x01,0xFF,0x50,0x60};
+constexpr unsigned char kHudRefreshSig[]={0x48,0x8D,0x55,0xD7,0xFF,0x50,0x60};
+bool hudHooks=false;
+template<bool Allocate>
+HRESULT STDMETHODCALLTYPE HudDesc(IDXGISwapChain* chain,DXGI_SWAP_CHAIN_DESC* desc) noexcept {
+    const HRESULT hr=chain->GetDesc(desc);
+    if(FAILED(hr) || !desc || !hudHooks || desc->SampleDesc.Count!=1 ||
+       desc->SwapEffect!=DXGI_SWAP_EFFECT_FLIP_DISCARD)return hr;
+    auto colour=ColourOf(chain);
+    if(colour) {
+        D3D11_TEXTURE2D_DESC target{};colour->GetDesc(&target);
+        if(flip::HudDescription(*desc,target)) {
+            static std::atomic<bool> recorded{};
+            if(!recorded.load(std::memory_order_relaxed) && !recorded.exchange(true,std::memory_order_relaxed))
+                Log("FLIP HUD %s extent=%ux%u samples=%u/%u format=%u",
+                    Allocate?"allocate":"refresh",target.Width,target.Height,target.SampleDesc.Count,
+                    target.SampleDesc.Quality,unsigned(target.Format));
+        }
+    }
+    return hr;
+}
+bool HudSite(unsigned rva,unsigned length,unsigned expected) noexcept {
+    if(!Readable(image+rva,length))return false;
+    unsigned h=2166136261u;
+    for(unsigned i=0;i<length;++i)h=(h^image[rva+i])*16777619u;
+    return h==expected;
+}
+bool InstallHudSamples() noexcept {
+    // Validate both consumers before writing either. A partial redirect
+    // still delegates verbatim, and creation falls back to the blt chain.
+    if(!HudSite(0x703480,0xB2,0x95587BF3) || !HudSite(0x70573B,0xC6,0x652C1251) ||
+       !edf::Matches(image,kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig) ||
+       !edf::Matches(image,kHudRefresh,kHudRefreshSig,sizeof kHudRefreshSig))return false;
+    unsigned char allocate[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    // Restore lea rdx,[rbp-29h] displaced at the second GetDesc site.
+    unsigned char refresh[]={0x48,0x8D,0x55,0xD7,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    const auto a=reinterpret_cast<std::uintptr_t>(&HudDesc<true>);
+    const auto b=reinterpret_cast<std::uintptr_t>(&HudDesc<false>);
+    std::memcpy(allocate+2,&a,sizeof a);std::memcpy(refresh+6,&b,sizeof b);
+    return edf::RedirectToCode(image+kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig,allocate,sizeof allocate) &&
+           edf::RedirectToCode(image+kHudRefresh,kHudRefreshSig,sizeof kHudRefreshSig,refresh,sizeof refresh);
+}
 HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid,void** out) {
     if(index==0 && out && iid==__uuidof(ID3D11Texture2D)) {
         auto target=ColourOf(chain);
@@ -125,7 +175,7 @@ HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid
     return chain->GetBuffer(index,iid,out);
 }
 bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Texture2D** out) noexcept {
-    if(!colourHook || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
+    if(!colourHook || (desc.SampleDesc.Count>1 && !hudHooks) || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
        !(desc.BufferUsage&DXGI_USAGE_RENDER_TARGET_OUTPUT) ||
        (desc.BufferUsage&DXGI_USAGE_UNORDERED_ACCESS))return false;
     const auto format=desc.BufferDesc.Format;
@@ -363,6 +413,10 @@ bool InstallSwapFlip(bool flipModel) noexcept {
         std::memcpy(leaf+5,&fn,sizeof(fn));
         void* const stub=edf::AllocateNearCode(image+kColourCall,leaf,sizeof(leaf));
         colourHook=stub && callTo(kColourCall,stub,kColourSig);
+    }
+    if(colourHook) {
+        hudHooks=InstallHudSamples();
+        Log("FLIP HUD samples installed=%d",hudHooks);
     }
     return callTo(kCreateCall,createStub,kCreateSig);
 }

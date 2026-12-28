@@ -79,6 +79,7 @@ template<class View> D3D11_TEXTURE2D_DESC Shape(View* view) noexcept {
     return desc;
 }
 namespace trailgame {bool Try(ID3D11DeviceContext*,UINT,bool) noexcept;}
+#include "gpufx_ui12_bindings.inc"
 #include "gpufx_ui12_survey.inc"
 void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
     ComPtr<ID3D11VertexShader> vs;
@@ -267,6 +268,14 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     dc->Draw(n,first);
     coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
 }
+// At kDraw the verified producer loads rcx from [rbx+8]. Pass the
+// wrapper as a fourth argument only for the explicit binding survey.
+void STDMETHODCALLTYPE BindingDraw(ID3D11DeviceContext* dc,UINT n,UINT first,const Byte* state) {
+    if(enabled.load(std::memory_order_acquire))
+        survey::Observe(dc,n,false,_AddressOfReturnAddress(),state);
+    dc->Draw(n,first);
+    coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
+}
 void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
     using Stream=void(*)(Byte*,UINT,const void*,UINT);
     const auto original=reinterpret_cast<Stream>(image+kStream);
@@ -315,7 +324,12 @@ void Install(bool release) noexcept {
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
         (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
     const bool untouched=origin && !release && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
-    const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
+    if(origin)bindings::Install();
+    Byte traced[]={0x4C,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    const auto inspect=reinterpret_cast<std::uintptr_t>(&BindingDraw);
+    std::memcpy(traced+5,&inspect,sizeof inspect);
+    const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,
+        bindings::active?traced:thunk,bindings::active?sizeof traced:sizeof thunk);
     if(hooks) {
         coverage::Owner(kDraw+3);
         composite::Install();
