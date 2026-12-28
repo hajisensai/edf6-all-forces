@@ -2,6 +2,8 @@
 // sampler) on the same frame. Only an independent D3D12 image can be a
 // UAV. A failed interop handoff cannot publish a partial sky.
 #include "gpufx_sky12.h"
+#include "gpufx_sky12_math.h"
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <array>
@@ -482,6 +484,14 @@ struct Renderer::Impl {
                IID_PPV_ARGS(&signature)),"signature");
         D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};
         ps.pRootSignature=signature.Get();ps.CS={cmd.program,shader.size};
+        ComPtr<ID3DBlob> adjusted;
+        if(!software && desc.VendorId==0x10DE) {
+            constexpr UINT compileFlags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|
+                                 D3DCOMPILE_OPTIMIZATION_LEVEL3;
+            SKY_HR(D3DCompile(skyMath,sizeof(skyMath)-1,"sky_system",nullptr,nullptr,"main","cs_5_0",
+                   compileFlags,0,&adjusted,nullptr),"sky math");
+            ps.CS={adjusted->GetBufferPointer(),adjusted->GetBufferSize()};
+        }
         SKY_HR(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"sky PSO");
         if(!Sources(b,s))return false;
         D3D12_RESOURCE_DESC d{};

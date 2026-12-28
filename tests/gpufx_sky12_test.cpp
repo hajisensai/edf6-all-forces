@@ -1,6 +1,8 @@
 // Driver-independent contracts by default. --warp and --hardware read
 // only the sky CS blob from the user's local PE, never executing the DLL.
 #include "gpufx/gpufx_sky12.h"
+#include "gpufx/gpufx_sky12_math.h"
+#include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
 #include <cstdio>
@@ -13,6 +15,11 @@ using Microsoft::WRL::ComPtr;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("sky12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("sky12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
 bool Contracts() {
+    ComPtr<ID3DBlob> program,errors;
+    const auto hr=D3DCompile(skyMath,sizeof(skyMath)-1,"sky_system",nullptr,nullptr,"main","cs_5_0",
+        D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
+    if(FAILED(hr) && errors)std::puts(static_cast<const char*>(errors->GetBufferPointer()));
+    REQUIRE(SUCCEEDED(hr) && program);
     Command c;
     REQUIRE(!c.Groups());
     c.x=240;c.y=135;c.z=1;
@@ -112,18 +119,20 @@ struct Input {
             // Use defined compression modes in every generated block.
             if(d.Format==DXGI_FORMAT_BC6H_UF16)
                 for(UINT k=0;k<v.size();k+=16)v[k]=BYTE((v[k]&0xE0)|3);
-            if(d.Format==DXGI_FORMAT_BC7_UNORM)
+            if(d.Format==DXGI_FORMAT_BC7_UNORM || d.Format==DXGI_FORMAT_BC7_UNORM_SRGB)
                 for(UINT k=0;k<v.size();k+=16)v[k]|=0x40;
             data[i]={v.data(),w*bytes,w*h*bytes};
         }
     }
     bool Init(ID3D11Device* device,UINT slot,bool shared,DXGI_FORMAT cubeFormat,bool fixed,UINT seed) {
-        const bool bc=cubeFormat!=DXGI_FORMAT_R8G8B8A8_UNORM;
-        compressed=bc;
         const bool cube=slot==2;
+        const bool live=cubeFormat==DXGI_FORMAT_BC7_UNORM_SRGB;
+        const bool bc=live?cube:cubeFormat!=DXGI_FORMAT_R8G8B8A8_UNORM;
+        compressed=bc;
         const bool narrow=!cube || cubeFormat==DXGI_FORMAT_BC1_UNORM || cubeFormat==DXGI_FORMAT_BC1_UNORM_SRGB;
         bytes=bc?(narrow?8u:16u):(cube?4u:1u);
-        d.Width=slot==1?128:64;d.Height=64;d.MipLevels=3;d.ArraySize=cube?6u:1u;
+        d.Width=live?(cube?2048u:512u):slot==1?128u:64u;
+        d.Height=live?d.Width:64;d.MipLevels=live?1:3;d.ArraySize=cube?6u:1u;
         d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         d.Usage=fixed?D3D11_USAGE_IMMUTABLE:D3D11_USAGE_DEFAULT;
         if(cube)d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
@@ -134,10 +143,10 @@ struct Input {
         D3D11_SHADER_RESOURCE_VIEW_DESC desc{};desc.Format=d.Format;
         if(cube) {
             desc.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
-            desc.TextureCube.MostDetailedMip=1;desc.TextureCube.MipLevels=2;
+            desc.TextureCube.MostDetailedMip=live?0:1;desc.TextureCube.MipLevels=live?1:2;
         } else {
             desc.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
-            desc.Texture2D.MostDetailedMip=slot;desc.Texture2D.MipLevels=3-slot;
+            desc.Texture2D.MostDetailedMip=live?0:slot;desc.Texture2D.MipLevels=live?1:3-slot;
         }
         HR(device->CreateShaderResourceView(texture.Get(),&desc,&view));
         return !shared || crew::post12::AttachShared(texture.Get());
@@ -297,9 +306,13 @@ struct Fixture {
         REQUIRE(ok && s.approved && s.executed && s.original==proof && s.committed!=proof && !s.failure);
         REQUIRE(proof?s.Exact():!s.compared);
         REQUIRE(s.mask==(halo?7u:5u) && s.direct==(direct?(s.mask&3u):0u) && s.partial==partial);
-        const UINT blocks=images[0].compressed?(halo?24u:21u):0u;
-        REQUIRE(s.copies12==1+UINT(partial)+blocks*2 && s.copies11==1+UINT(partial)+
-                (direct?1u:(immutable && s.reused)?0u:blocks?blocks:halo?3u:2u));
+        UINT blocks=0,copies=0;
+        for(UINT i=0;i<3;++i)if(c.inputs[i] && !(s.direct&(1u<<i))) {
+            const UINT n=images[i].compressed?images[i].d.ArraySize*images[i].d.MipLevels:0u;
+            blocks+=n;
+            if(!immutable || !s.reused)copies+=n?n:1u;
+        }
+        REQUIRE(s.copies12==1+UINT(partial)+blocks*2 && s.copies11==1+UINT(partial)+copies);
         ComPtr<ID3D11ShaderResourceView> cube;dc->CSGetShaderResources(5,1,&cube);
         ComPtr<ID3D11Buffer> cb;dc->CSGetConstantBuffers(0,1,&cb);
         ComPtr<ID3D11UnorderedAccessView> out;dc->CSGetUnorderedAccessViews(0,1,&out);
@@ -349,6 +362,16 @@ int main(int argc,char** argv) {
                                 &level,1,D3D11_SDK_VERSION,&device,nullptr,&dc)))return debug?5:77;
     if(debug && !layers.Attach(device.Get()))return 5;
     bool ok=true;
+    if(matrix) {
+        // The observed residential scene uses two one-mip 512x512 R8
+        // masks and a one-mip 2048x2048 BC7 sRGB cube. Use independent
+        // synthetic pixels, including high-frequency cube boundaries.
+        Renderer engine;
+        Fixture live(original,device.Get(),dc.Get(),1920,1080,DXGI_FORMAT_R16G16B16A16_FLOAT);
+        ok=live.Init(false,DXGI_FORMAT_BC7_UNORM_SRGB) && live.Test(engine,false) &&
+           live.Step(engine,3,false) && live.Step(engine,4,false);
+        dc->ClearState();engine.Reset();
+    }
     for(UINT role=0;role<8 && ok;++role) {
         if(!matrix && (fourK?role!=4:role!=0))continue;
         const DXGI_FORMAT format=role==1?DXGI_FORMAT_R11G11B10_FLOAT:

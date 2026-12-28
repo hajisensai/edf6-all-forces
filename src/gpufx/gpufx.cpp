@@ -6,6 +6,7 @@
 #include "gpufx_lighting12.h"
 #include "gpufx_compute12.h"
 #include "gpufx_sky12.h"
+#include "gpufx_leaf12.h"
 #include "gpufx_fxaa12.h"
 #include "../netprobe.h"
 #include "gpufx_field12_game.h"
@@ -2898,6 +2899,8 @@ bool Install() noexcept {
             InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
+            if(Cfg().nativeLeaf12 && !InstallNativeLeaf12(true))
+                Log("RENDER DX12 foliage unavailable: input bindings or builder changed");
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2918,7 +2921,7 @@ void Tick() noexcept {
     const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 ||
-        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || cpuTrace ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || cpuTrace ||
         wantCompute ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
@@ -2929,6 +2932,7 @@ void Tick() noexcept {
     SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
     ui12::SetOffline((sessionConfig.nativeInterface12 || debugDraw) && offline);
     SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
+    SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
@@ -3161,6 +3165,7 @@ void Reset() noexcept {
     SetNativeMesh12Offline(false);
     ui12::SetOffline(false);
     SetNativeSky12Offline(false);
+    SetNativeLeaf12Offline(false);
     SetNativeLayer12Offline(false);
     SetNativeAO12Offline(false);
     SetNativeLighting12Offline(false);
@@ -3168,6 +3173,7 @@ void Reset() noexcept {
     ResetNativeLayer12();
     ResetNativeAO12();
     ResetNativeSky12();
+    ResetNativeLeaf12();
     ResetNativeLighting12();
     ResetNativeFXAA12();
     fieldcolor::RequestReset();
@@ -3248,6 +3254,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         ResetNativeLayer12();
         ResetNativeAO12();
         ResetNativeSky12();
+        ResetNativeLeaf12();
         ResetNativeLighting12();
         ResetNativeFXAA12();
         fade=FadeReader{};
