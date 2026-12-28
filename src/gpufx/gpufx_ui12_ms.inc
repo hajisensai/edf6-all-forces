@@ -646,7 +646,8 @@ struct SampleCompositor::State {
         hr=dc->Wait(done.alias.Get(),next);
         return SUCCEEDED(hr) || ms::Fail(e,"11 wait",hr);
     }
-    bool Run(const ms::Draw& c,bool allowCommit,SampleEvidence& e) noexcept {
+    bool Run(const ms::Draw& c,bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
+        if(!permit.Current())return ms::Fail(e,"session",E_ABORT);
         e.known=approved;
         if(approved && !allowCommit)return false;
         const auto complete=done.fence->GetCompletedValue();
@@ -666,7 +667,9 @@ struct SampleCompositor::State {
         dc->PSSetShader(transport.Get(),nullptr,0);
         dc->RSSetState(scissor.Get());
         for(UINT i=0;i<e.tiles;++i) {
+            if(!permit.Current()){ms::Fail(e,"session",E_ABORT);blocked=true;break;}
             if(!Issue(*frame,i,e)){blocked=true;break;}
+            if(!permit.Current()){ms::Fail(e,"session",E_ABORT);blocked=true;break;}
             const UINT y=i*ms::bandRows;
             const D3D11_RECT rect{0,LONG(y),LONG(key.w),LONG((std::min)(key.h,y+ms::bandRows))};
             dc->RSSetScissorRects(1,&rect);
@@ -700,8 +703,9 @@ bool SampleCompositor::Reset() noexcept {
     return true;
 }
 bool SampleCompositor::Take(ID3D11DeviceContext* context,const Pair& p,const SampleGeometry& geometry,
-                            bool allowCommit,SampleEvidence& e) noexcept {
+                            bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
     e={};ms::Draw c;
+    if(!permit.Current())return ms::Fail(e,"session",E_ABORT);
     if(!p.vs.data || !p.ps.data || !p.vs.bytes || !p.ps.bytes)return ms::Fail(e,"program bytes");
     if(!geometry.Rectangle())return ms::Fail(e,"rectangular transform");
     c.key.geometry=geometry;
@@ -712,6 +716,6 @@ bool SampleCompositor::Take(ID3D11DeviceContext* context,const Pair& p,const Sam
         if(!state_)return ms::Fail(e,"allocation",E_OUTOFMEMORY);
         if(!state_->Init(c,p,e)){state_.reset();return false;}
     }
-    return state_->Run(c,allowCommit,e);
+    return state_->Run(c,allowCommit,e,permit);
 }
 } // namespace crew::ui12

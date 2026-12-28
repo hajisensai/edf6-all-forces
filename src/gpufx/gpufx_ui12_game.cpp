@@ -8,6 +8,7 @@
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
+#include "../config.h"
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>
@@ -25,6 +26,12 @@ constexpr GUID kCode={0xb0db11ac,0xd2e0,0x4ccd,{0x88,0x59,0x2d,0x44,0xf7,0x58,0x
 struct Id {UINT stamp=0,bytes=0;};
 std::atomic<bool> enabled{};
 std::atomic<unsigned> epoch{};
+std::atomic<bool> offline{};
+bool official=false,telemetry=false;
+bool Current(UINT64 token) noexcept {
+    return offline.load(std::memory_order_acquire) &&
+           epoch.load(std::memory_order_acquire)==token;
+}
 constexpr UINT kVertex=0x1FE5260,kPixel=0x1FE54D0;
 constexpr UINT kVertexBytes=0x270,kPixelBytes=0x304;
 enum class Mode {Inspect,Proof,Native,Survey};
@@ -143,10 +150,23 @@ struct FullPass {
     Compositor renderer;
     unsigned generation=0;
     bool stopped=false,confirmed=false,retiring=false;
-    UINT64 tests=0,committed=0,reused=0,refused=0,uncovered=0;
+    UINT64 tests=0,committed=0,reused=0,refused=0;
+    void Report(const char* phase) const noexcept {
+        if(!telemetry)return;
+        for(UINT key=1;key<=renderer.Keys();++key) {
+            const auto& h=*renderer.History(key);
+            Log("UI12 maskKey generation=%u set=%u key=%u active=%u capacity=%u phase=%s "
+                "blend=%u/%u/%u depthFunc=%u first=%llu last=%llu calls=%llu proofs=%llu "
+                "submitted=%llu reused=%llu fallback=%llu approved=%d",
+                generation,renderer.Changes(),key,renderer.Keys(),Compositor::capacity,phase,
+                h.blend,h.source,h.destination,h.depth,h.first,h.last,h.calls,h.proofs,h.submitted,
+                h.reused,h.refused,h.approved);
+        }
+    }
     void Retire() noexcept {
+        Report("retire");
         retiring=!renderer.Reset();confirmed=stopped=false;
-        tests=committed=reused=refused=uncovered=0;
+        tests=committed=reused=refused=0;
     }
     void CheckReset() noexcept {
         const auto now=epoch.load(std::memory_order_acquire);
@@ -161,47 +181,44 @@ struct FullPass {
         dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
         const auto v=Identity(vs.Get()),p=Identity(ps.Get());
         if(v.stamp!=0x64957DBA || v.bytes!=kVertexBytes || p.stamp!=0x57B4C9AA || p.bytes!=kPixelBytes) {
-            if(!refused++)Log("UI12 refused fullscreen shaders %08X/%08X",v.stamp,p.stamp);
+            if(telemetry && !refused++)Log("UI12 refused fullscreen shaders %08X/%08X",v.stamp,p.stamp);
             return false;
         }
         FullQuad vertices;
         std::memcpy(vertices,d.vertices,sizeof(vertices));
         const Pair code{{image+kVertex,kVertexBytes},{image+kPixel,kPixelBytes}};
         Evidence e{};
-        const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e);
+        const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e,{Current,generation});
         if(e.proof && e.consumed)coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
         if(e.issued)coverage::Count(kDraw+3,coverage::Op::DrawInstanced,
             e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
         if(e.proof) {
             ++tests;
-            if(e.Exact())confirmed=true;
-            else {
-                confirmed=false;
-                if(e.failure || ++uncovered>=3)stopped=true;
-            }
-            Log("UI12 proof n=%llu extent=%ux%u samples=%u colour=%u depth=%u src=%u "
+            confirmed=e.Exact();
+            if(e.failure && selected==Mode::Proof)stopped=true;
+            if(telemetry)Log("UI12 proof n=%llu extent=%ux%u samples=%u colour=%u depth=%u src=%u "
                 "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX directSource=%d revalidated=%d",
                 tests,e.width,e.height,e.samples,e.colour,e.z,e.source,e.changed,e.changedZ,e.bytes,
                 e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr,e.directSource,e.revalidated);
-            // Alternating unrecognised view keys must not turn a developer
-            // proof into a permanent per-frame readback in split screen.
-            if(tests>4) {
-                stopped=true;retiring=!renderer.Reset();
-                Log("UI12 stopped unstable consecutive viewport keys");
-            }
+            Report("proof");
         }
-        if(e.committed) {
+        if(telemetry && e.committed) {
             ++committed;reused+=e.reused;
             if(committed==1 || !(committed%300))
                 Log("UI12 fullscreen submitted=%llu colour=%u depth=%u src=%u copies=%u "
                     "reused=%llu readback=%llu fallback=%llu known=%d directSource=%d",
                     committed,e.colour,e.z,e.source,(e.z?5u:3u)-unsigned(e.directSource),reused,e.bytes,refused,e.known,e.directSource);
         }
+        if(telemetry && e.committed && (committed==1 || !(committed%300)))Report("published");
         if(!taken) {
             ++refused;
-            if(refused<=3 || !(refused%600))
+            if(telemetry && (refused<=3 || !(refused%600)))
                 Log("UI12 fallback count=%llu reason=%s hr=%08lX",refused,e.failure?e.failure:"uncertified",e.hr);
-            if(e.hr!=DXGI_ERROR_WAS_STILL_DRAWING){stopped=true;retiring=!renderer.Reset();}
+            // A temporarily full queue, a rejected key or a fifth key
+            // must leave all independently certified siblings available.
+            if(!e.key && !e.saturated && e.hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
+                Report("error");stopped=true;retiring=!renderer.Reset();
+            }
         }
         return taken;
     }
@@ -217,20 +234,27 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
             coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
         }
+        if(selected!=Mode::Inspect && !offline.load(std::memory_order_acquire)) {
+            pass.CheckReset();
+            if(composite::active)composite::session.Reset();
+            dc->Draw(n,first);
+            coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
+            return;
+        }
         auto& totals=counter;
-        ++totals.draws;
+        if(telemetry)++totals.draws;
         const bool full=pending && n==pending->count && !first && pending->stride==20 &&
                         At<ID3D11DeviceContext*>(pending->native,8)==dc;
-        if(full)++totals.full;
+        if(telemetry && full)++totals.full;
         const bool survey=selected==Mode::Inspect;
         if(!survey)pass.CheckReset();
         if(composite::active)composite::session.Reset();
-        if((full && (totals.full<=3 || !(totals.full%600))) ||
-           (survey && (totals.draws<=256 || !(totals.draws%127))))Inspect(dc,n,first,full);
+        if(telemetry && ((full && (totals.full<=3 || !(totals.full%600))) ||
+           (survey && (totals.draws<=256 || !(totals.draws%127)))))Inspect(dc,n,first,full);
         if(full && !survey && pass.Handle(dc,*pending))return;
         if(composite::active && composite::current && !first && n==4 &&
            composite::session.Handle(dc,*composite::current))return;
-        if(totals.draws==1 || !(totals.draws%24000))
+        if(telemetry && (totals.draws==1 || !(totals.draws%24000)))
             Log("UI12 coverage draws=%llu full=%llu requests=%llu observed=%llu kinds=%u",
                 totals.draws,totals.full,totals.requests,totals.observed,totals.unique);
     }
@@ -243,9 +267,9 @@ void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
     const Dispatch current{state,vertices,count,stride};
     const auto* previous=pending;
     if(enabled.load(std::memory_order_acquire)) {
-        ++counter.requests;
+        if(telemetry)++counter.requests;
         pending=&current;
-        if(counter.requests==1)Log("UI12 fullscreen n=%u stride=%u",count,stride);
+        if(telemetry && counter.requests==1)Log("UI12 fullscreen n=%u stride=%u",count,stride);
     }
     __try {original(state,count,vertices,stride);}
     __finally {pending=previous;}
@@ -262,10 +286,12 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
 }
-void Install() noexcept {
+void Install(bool release) noexcept {
+    official=release;telemetry=!release || Cfg().debug || coverage::Requested();
     wchar_t mode[12]{};
-    const auto size=GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
-    if(size==7 && !std::wcscmp(mode,L"inspect"))selected=Mode::Inspect;
+    const auto size=release?0u:GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
+    if(release)selected=Mode::Native;
+    else if(size==7 && !std::wcscmp(mode,L"inspect"))selected=Mode::Inspect;
     else if(size==6 && !std::wcscmp(mode,L"survey"))selected=Mode::Survey;
     else if(size==5 && !std::wcscmp(mode,L"proof"))selected=Mode::Proof;
     else if(size==6 && !std::wcscmp(mode,L"native"))selected=Mode::Native;
@@ -288,5 +314,12 @@ void Install() noexcept {
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
 }
-void RequestReset() noexcept {epoch.fetch_add(1,std::memory_order_release);}
+void SetOffline(bool active) noexcept {
+    const bool was=offline.exchange(active,std::memory_order_acq_rel);
+    if(was && !active)epoch.fetch_add(1,std::memory_order_release);
+}
+void RequestReset() noexcept {
+    offline.store(false,std::memory_order_release);
+    epoch.fetch_add(1,std::memory_order_release);
+}
 } // namespace crew::ui12

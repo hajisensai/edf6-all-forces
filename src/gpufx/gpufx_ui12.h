@@ -23,6 +23,11 @@ struct IndexedQuad {
     UINT64 session=0;
     bool Current() const noexcept {return !allowed || allowed(session);}
 };
+struct Permit {
+    bool (*allowed)(UINT64) noexcept=nullptr;
+    UINT64 generation=0;
+    bool Current() const noexcept {return !allowed || allowed(generation);}
+};
 struct Evidence {
     const char* failure=nullptr;
     HRESULT hr=S_OK;
@@ -30,9 +35,27 @@ struct Evidence {
     UINT colour=0,z=0,source=0;
     UINT64 bytes=0,different=0,changed=0,changedZ=0;
     bool directSource=false,revalidated=false;
+    UINT key=0;
+    bool cached=false,saturated=false;
     bool proof=false,reused=false,consumed=false,committed=false,known=false,issued=false;
     bool Exact() const noexcept {
         return proof && consumed && !failure && hr==S_OK && bytes && !different && (changed || changedZ);
+    }
+};
+// Only four full draw signatures can be active for one attachment set.
+// Evidence belongs to one signature. A rejected key never poisons its siblings.
+struct MaskHistory {
+    UINT64 first=0,last=0,calls=0,proofs=0,submitted=0,reused=0,refused=0;
+    UINT blend=0,source=0,destination=0,depth=0,empty=0;
+    bool approved=false;
+    void Record(UINT64 ordinal,bool taken,const Evidence& e) noexcept {
+        if(!calls)first=ordinal;
+        last=ordinal;++calls;refused+=!taken;
+        if(e.proof && e.consumed) {
+            ++proofs;approved=e.Exact();
+            if(!approved && !e.failure)++empty;
+        }
+        if(e.committed){++submitted;reused+=e.reused;}
     }
 };
 // One immediate render thread. A false return means that the caller
@@ -40,17 +63,26 @@ struct Evidence {
 // exactly once, by either the observed reference or the replacement.
 class Compositor {
     struct State;
-    std::unique_ptr<State> state_;
+    static constexpr UINT capacity_=4;
+    std::unique_ptr<State> slots_[capacity_];
+    MaskHistory history_[capacity_]{};
+    UINT used_=0,changes_=0;
+    UINT64 ordinal_=0;
+    bool Retire() noexcept;
     bool privateOnly_=false;
     bool Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
-                const IndexedQuad* indexed,bool allowCommit,Evidence& out) noexcept;
+                const IndexedQuad* indexed,bool allowCommit,Evidence& out,Permit permit) noexcept;
 public:
+    static constexpr UINT capacity=capacity_;
+    UINT Keys() const noexcept {return used_;}
+    UINT Changes() const noexcept {return changes_;}
+    const MaskHistory* History(UINT key) const noexcept {return key && key<=used_?&history_[key-1]:nullptr;}
     Compositor() noexcept;
     ~Compositor() noexcept;
     Compositor(const Compositor&)=delete;
     Compositor& operator=(const Compositor&)=delete;
     bool Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
-              bool allowCommit,Evidence& out) noexcept;
+              bool allowCommit,Evidence& out,Permit permit={}) noexcept;
     bool TakeIndexed(ID3D11DeviceContext* dc,const Pair& code,const IndexedQuad& quad,
                      bool allowCommit,Evidence& out) noexcept;
     // False only while an already issued command still needs its private resources.

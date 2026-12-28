@@ -35,6 +35,6 @@ public:
     // The owner verifies both shader byte strings and the layout producer.
     // A false return leaves the complete, opaque stock Draw with the caller.
     bool Take(ID3D11DeviceContext* context,const Pair& code,const SampleGeometry& geometry,
-              bool allowCommit,SampleEvidence& e) noexcept;
+              bool allowCommit,SampleEvidence& e,Permit permit={}) noexcept;
 };
 } // namespace crew::ui12

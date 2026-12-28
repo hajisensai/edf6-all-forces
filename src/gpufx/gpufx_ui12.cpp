@@ -77,6 +77,26 @@ struct Key {
     FullQuad positions{};
     UINT16 indices[6]{};
     UINT indexed=0; // Key is compared by bytes. Avoid trailing bool padding.
+    bool FamilyOf(const Key& b) const noexcept {
+        return w==b.w && h==b.h && sw==b.sw && sh==b.sh && rt==b.rt && z==b.z &&
+               input==b.input && indexed==b.indexed;
+    }
+    bool Same(const Key& b) const noexcept {
+        // Ignore structure padding written by the driver, not any state
+        // that affects rasterization or sampling. Compare actual bytes for
+        // every float and the complete uploaded geometry, never a digest.
+        return FamilyOf(b) && mask==b.mask && stencil==b.stencil &&
+               !std::memcmp(&sampler,&b.sampler,sizeof(sampler)) &&
+               !std::memcmp(&blend,&b.blend,offsetof(D3D11_RENDER_TARGET_BLEND_DESC,RenderTargetWriteMask)+1) &&
+               !std::memcmp(&test,&b.test,offsetof(D3D11_DEPTH_STENCIL_DESC,StencilWriteMask)+1) &&
+               !std::memcmp(&test.FrontFace,&b.test.FrontFace,sizeof(test.FrontFace)) &&
+               !std::memcmp(&test.BackFace,&b.test.BackFace,sizeof(test.BackFace)) &&
+               !std::memcmp(&raster,&b.raster,sizeof(raster)) &&
+               !std::memcmp(&view,&b.view,sizeof(view)) && !std::memcmp(&clip,&b.clip,sizeof(clip)) &&
+               !std::memcmp(factors,b.factors,sizeof(factors)) &&
+               !std::memcmp(positions,b.positions,VertexBytes()) &&
+               (!indexed || !std::memcmp(indices,b.indices,sizeof(indices)));
+    }
     UINT VertexBytes() const noexcept {return indexed ? UINT(sizeof(IndexedQuad::vertices)) : UINT(sizeof(positions));}
 };
 struct Command {
@@ -87,6 +107,7 @@ struct Command {
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
     const IndexedQuad* indexed=nullptr;
+    Permit permit{};
     bool Capture(ID3D11DeviceContext* dc,const FullQuad& vertices,Evidence& out) noexcept {
         if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Refuse(out,"immediate");
         ComPtr<ID3D11GeometryShader> gs;
@@ -330,7 +351,7 @@ struct Compositor::State {
     bool approved=false,rejected=false,busy=false;
     bool Same(const Command& c,const Pair& code,ID3D11DeviceContext* context) const noexcept {
         return dc.Get()==context && c.layout.Get()==layout.Get() && c.vs.Get()==vs.Get() && c.ps.Get()==ps.Get() &&
-            !std::memcmp(&c.key,&key,sizeof key) && code.vs.data==original.vs.data && code.ps.data==original.ps.data &&
+            key.Same(c.key) && code.vs.data==original.vs.data && code.ps.data==original.ps.data &&
             code.vs.bytes==original.vs.bytes && code.ps.bytes==original.ps.bytes;
     }
     bool Complete() const noexcept {
@@ -351,7 +372,6 @@ struct Compositor::State {
     }
     bool Targets(const Command& command,bool mayBorrow,Evidence& e) noexcept {
         if(!Heap(inputs,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,true) ||
-           !Heap(filters,D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,true) ||
            !Heap(colours,D3D12_DESCRIPTOR_HEAP_TYPE_RTV))return Refuse(e,"view heaps");
         // Only a live SRV that the owner has already exported is eligible.
         // The source stays read-only. Neither game-owned attachment is imported.
@@ -374,6 +394,10 @@ struct Compositor::State {
             dsv.Format=key.z;dsv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
             device->CreateDepthStencilView(z.gpu.Get(),&dsv,depths->GetCPUDescriptorHandleForHeapStart());
         }
+        return true;
+    }
+    bool Streams(Evidence& e) noexcept {
+        if(!Heap(filters,D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,true))return Refuse(e,"sampler heap");
         D3D12_SAMPLER_DESC sampler{};
         const auto& s=key.sampler;
         sampler.Filter=D3D12_FILTER(s.Filter);
@@ -471,7 +495,21 @@ struct Compositor::State {
         D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return Refuse(e,"graphics queue",hr);
         if(!started.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return Refuse(e,"fences");
-        return Targets(c,mayBorrow,e) && Pipeline(runtime,e);
+        return Targets(c,mayBorrow,e) && Streams(e) && Pipeline(runtime,e);
+    }
+    // Share private attachments only when the device, dimensions, typed
+    // views and imported source match. No duplicate full-sized colour or
+    // depth allocations. A queue and its 11->12->11 waits preserve order
+    // even when different variants have lists in flight simultaneously.
+    bool Variant(const State& first,const Command& c,const Pair& code,Evidence& e) noexcept {
+        if(!first.key.FamilyOf(c.key) || !first.DirectMatches(c))return Refuse(e,"variant inputs");
+        key=c.key;original=code;vs=c.vs;ps=c.ps;layout=c.layout;
+        host=first.host;dc=first.dc;device=first.device;queue=first.queue;
+        inputs=first.inputs;colours=first.colours;depths=first.depths;
+        sampled=first.sampled;colour=first.colour;z=first.z;directView=first.directView;
+        if(!started.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))
+            return Refuse(e,"variant fences");
+        return Streams(e) && Pipeline(post12::Runtime12(),e);
     }
     bool Record(Packet& entry,Evidence& e) noexcept {
         if(entry.list){e.reused=true;return true;}
@@ -533,7 +571,7 @@ struct Compositor::State {
         Snapshot rgb,depth;
         e.proof=!approved;
         if(approved && !allowCommit)return false;
-        if(c.indexed && !c.indexed->Current())return Refuse(e,"session",E_ABORT);
+        if(!c.permit.Current() || (c.indexed && !c.indexed->Current()))return Refuse(e,"session",E_ABORT);
         if(e.proof && (!rgb.Init(host.Get(),c.colour.Get(),key.rt) ||
                       (c.depth && !depth.Init(host.Get(),c.depth.Get(),key.z)))) {
             rejected=true;return Refuse(e,"private reference");
@@ -561,7 +599,7 @@ struct Compositor::State {
         sequence=entry->sequence=next;
         hr=dc->Wait(done.alias.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait mask",hr);}
-        if(c.indexed && !c.indexed->Current())return Refuse(e,"session",E_ABORT);
+        if(!c.permit.Current() || (c.indexed && !c.indexed->Current()))return Refuse(e,"session",E_ABORT);
         if(e.proof) {
             // Reference remains the one and only draw on the host
             // image. A failed readback must never draw a second time.
@@ -601,52 +639,90 @@ struct Compositor::State {
 
 Compositor::Compositor() noexcept=default;
 Compositor::~Compositor() noexcept=default;
-bool Compositor::Reset() noexcept {
-    privateOnly_=false;
-    if(!state_)return true;
-    state_->busy=true;
-    if(state_->directView) {
-        // A command list owns the imported D3D12 resource until completion,
-        // but it never refers to either of these original D3D11 interfaces.
-        state_->directView.Reset();state_->sampled.host.Reset();
+bool Compositor::Retire() noexcept {
+    bool idle=true;
+    for(UINT i=0;i<used_;++i) {
+        auto& slot=*slots_[i];slot.busy=true;
+        if(slot.directView) {
+            // Lists keep the native import alive. Release all retained host
+            // views immediately so a swapchain recreation cannot be pinned.
+            slot.directView.Reset();slot.sampled.host.Reset();
+        }
+        if(!slot.Complete())idle=false;
     }
-    if(!state_->Complete())return false;
-    state_.reset();return true;
+    if(!idle)return false;
+    for(UINT i=0;i<used_;++i){slots_[i].reset();history_[i]={};}
+    used_=0;
+    return true;
+}
+bool Compositor::Reset() noexcept {
+    privateOnly_=false;changes_=0;ordinal_=0;
+    return Retire();
 }
 bool Compositor::Take(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
-                      bool allowCommit,Evidence& e) noexcept {
-    return Submit(dc,code,vertices,nullptr,allowCommit,e);
+                      bool allowCommit,Evidence& e,Permit permit) noexcept {
+    return Submit(dc,code,vertices,nullptr,allowCommit,e,permit);
 }
 bool Compositor::TakeIndexed(ID3D11DeviceContext* dc,const Pair& code,const IndexedQuad& quad,
                              bool allowCommit,Evidence& e) noexcept {
     const FullQuad empty{};
-    return Submit(dc,code,empty,&quad,allowCommit,e);
+    return Submit(dc,code,empty,&quad,allowCommit,e,{});
 }
 bool Compositor::Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad& vertices,
-                        const IndexedQuad* indexed,bool allowCommit,Evidence& e) noexcept {
+                        const IndexedQuad* indexed,bool allowCommit,Evidence& e,Permit permit) noexcept {
     e={};
+    if(!permit.Current())return Refuse(e,"session",E_ABORT);
     Command current;
+    current.permit=permit;
     current.indexed=indexed;
     if(!code.vs.data || !code.vs.bytes || !code.ps.data || !code.ps.bytes)return Refuse(e,"shader data");
     if(!current.Capture(dc,vertices,e))return false;
-    if(state_ && !state_->DirectMatches(current)) {
-        // A new SRV (even on the same allocation) or a recycled target
-        // invalidates the proof. Use private input for the rest of this
-        // view generation and prove it afresh, instead of thrashing when
-        // the renderer ping-pongs resource identities every frame.
-        privateOnly_=true;state_->busy=true;
+    const auto ordinal=++ordinal_;
+    // Changing the source identity invalidates *every* certificate that
+    // referred to the import. A private snapshot is re-proved for this
+    // generation. An alternating blend state needs no such invalidation.
+    if(used_) {
+        auto& first=*slots_[0];
+        const bool sourceChanged=!first.DirectMatches(current);
+        const bool shapes=first.dc.Get()!=dc || !first.key.FamilyOf(current.key);
+        const bool indexedChange=indexed && !first.Same(current,code,dc);
+        if(first.busy || sourceChanged || shapes || indexedChange) {
+            if(!indexed && changes_>=2) {
+                e.saturated=true;
+                return Refuse(e,"attachment change budget");
+            }
+            if(sourceChanged)privateOnly_=true;
+            if(!Retire())return Refuse(e,"view changed",DXGI_ERROR_WAS_STILL_DRAWING);
+            if(!indexed)++changes_;
+        }
     }
-    if(state_ && (state_->busy || !state_->Same(current,code,dc))) {
-        if(!state_->Complete())return Refuse(e,"view changed",DXGI_ERROR_WAS_STILL_DRAWING);
-        state_.reset();
-    }
-    if(!state_) {
-        state_.reset(new(std::nothrow) State);
-        if(!state_)return Refuse(e,"state allocation",E_OUTOFMEMORY);
-        if(!state_->Init(dc,current,code,!privateOnly_,e)){state_.reset();return false;}
+    UINT slot=0;
+    while(slot<used_ && !slots_[slot]->Same(current,code,dc))++slot;
+    e.cached=slot<used_;
+    if(!e.cached) {
+        if(used_==capacity_) {
+            e.saturated=true;
+            return Refuse(e,"mask key capacity");
+        }
+        std::unique_ptr<State> next(new(std::nothrow) State);
+        if(!next)return Refuse(e,"state allocation",E_OUTOFMEMORY);
+        if(used_) {
+            if(!next->Variant(*slots_[0],current,code,e))return false;
+        } else if(!next->Init(dc,current,code,!privateOnly_,e))return false;
+        slots_[slot]=std::move(next);++used_;
         e.revalidated=privateOnly_;
+        auto& h=history_[slot];
+        h.blend=current.key.blend.BlendEnable!=FALSE;
+        h.source=current.key.blend.SrcBlend;h.destination=current.key.blend.DestBlend;
+        h.depth=current.key.test.DepthFunc;
     }
-    return state_->Run(current,allowCommit,e);
+    e.key=slot+1;
+    auto& h=history_[slot];
+    auto& active=*slots_[slot];
+    const bool taken=active.Run(current,allowCommit,e);
+    h.Record(ordinal,taken,e);
+    if(!indexed && h.empty>=3)active.rejected=true;
+    return taken;
 }
 } // namespace crew::ui12
 
