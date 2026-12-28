@@ -82,6 +82,26 @@ class JourneyTests(unittest.TestCase):
             self.assertFalse(report['flights']['observed'])
             self.assertEqual(report['observed_s'],49.75)
 
+    def test_failure_preserves_independent_measurements(self):
+        source=sample()
+        label='SWORIGIN outside: 18 bodies, the first 303 flags=0x20082'
+        trace=source.replace('SWPRECISION epoch=1 ',label+'\nSWPRECISION epoch=1 ',1)
+        trace=trace.replace(' out=0 late=0',' out=18 late=0',3)
+        report=analyze(trace,1000000,0)
+        self.assertTrue(report['problems'])
+        self.assertEqual(report['total_metres'],2000000.)
+        self.assertEqual(report['physics']['outside_epochs'],3)
+        self.assertEqual(report['physics']['maximum_outside_bodies'],18)
+        self.assertEqual(report['physics']['first_outside_epoch'],1)
+        self.assertEqual(report['physics']['first_outside_slot'],303)
+        self.assertEqual(report['physics']['first_outside_flags'],'20082')
+        self.assertGreater(report['pool_hits'],0)
+        self.assertEqual(len(report['landings']),2)
+        self.assertEqual(report['roster']['maximum_outside'],0)
+        # A raw warning alone fails even if aggregate counters claim zero.
+        self.assertTrue(analyze(trace.replace(' out=18 ',' out=0 '),1000000,0)['problems'])
+        self.assertTrue(analyze(trace.replace(label,''),1000000,0)['problems'])
+
     def test_missing_or_mixed_evidence_fails(self):
         source=sample()
         self.assertTrue(analyze('',1000000,0)['problems'])

@@ -107,7 +107,7 @@ def _physics(lines, records, shifts, fail):
                 moved['out'] or moved['unresolved'] or moved['late'] or moved['objects'] < census.get('original',1) or
                 moved['flight_out'] or not 0 <= moved['flight_checked'] <= moved['rounds'] or
                 not 0 <= moved['flight_mm'] <= 7.813):
-            fail('an actor, collision or actual projectile was lost during translation')
+            fail('a rebase failed its body bounds, actor or projectile checks')
         checked += moved.get('flight_checked',0)
         shot_error = max(shot_error,moved.get('flight_mm',0))
         if len(group['SWSWEEP']) != int(bool(moved.get('rounds'))):
@@ -146,7 +146,7 @@ def analyze(text: str, distance: int, angle: int) -> dict:
             errors.append(problem)
 
     starts, ends = list(_START.finditer(text)), list(_END.finditer(text))
-    if len(starts) != 1 or len(ends) != 1 or starts[0].start() >= ends[0].start() or _FAIL.search(text):
+    if len(starts) != 1 or len(ends) != 1 or starts[0].start() >= ends[0].start():
         fail('expected a complete, isolated geographic journey without combat or recovery commands')
         return result
     lines = text[starts[0].start():].splitlines()
@@ -189,6 +189,12 @@ def analyze(text: str, distance: int, angle: int) -> dict:
             fail('missing or repeated '+name)
     if errors:
         return result
+    # A completed but failed crossing still contains useful terrain,
+    # lifetime and time-series evidence. Always reject every offending
+    # marker, but do not discard those independent measurements.
+    violations = list(dict.fromkeys(match[0] for match in _FAIL.finditer(text)))
+    if violations:
+        fail('journey contains failure or non-journey activity: '+', '.join(violations))
     begin,head = records['SWJOURNEY begin'][0]
     home,tail = records['SWJOURNEY home'][0]
     pivot,turn = records['SWRETURN start'][0]
@@ -204,6 +210,14 @@ def analyze(text: str, distance: int, angle: int) -> dict:
         fail('missing original observation windows or native landing intervals')
     result['roster'] = _roster([head]+[row for _,row in records['SWJOURNEY shift']]+[tail],fail)
     result['physics'],result['flights'],origins = _physics(lines, records, shifts, fail)
+    outside = [row for _,row in changes if row.get('out',0)>0]
+    first = re.search(r'SWORIGIN outside: (\d+) bodies, the first (\d+) flags=0x([\da-fA-F]+)',text)
+    result['physics'].update(
+        outside_epochs=len(outside),
+        maximum_outside_bodies=max((row['out'] for row in outside),default=0),
+        first_outside_epoch=outside[0].get('epoch') if outside else None,
+        first_outside_slot=int(first[2]) if first else None,
+        first_outside_flags=first[3] if first else None)
     if (not _required(turn,'epoch x z length dir_x dir_z speed') or
             not _required(last,'epoch x z origin_x origin_z gap') or
             any(not _required(row,'x z y ground surf') for row in (outbound,inbound))):

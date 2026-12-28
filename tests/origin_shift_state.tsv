@@ -1237,3 +1237,9 @@ src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根�
 src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
 src/gpufx/gpufx_ui12.cpp	Key	factors	vector	光栅混合常量，用于校验同一目标的颜色处理状态，与地形原点无关
 src/gpufx/gpufx_ui12.h	FullVertex	x,y,z,u,v	local	全屏顶点与纹理坐标，仅描述当前屏幕视口，不持有世界位置
+src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
+src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
+src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
+src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
+src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
+src/particle_ring.h	Emitter	center,extent	scratch	Prepare 在原版绘制前用本轮同一环中所有快照重算边界，不在插件内保存额外包围盒

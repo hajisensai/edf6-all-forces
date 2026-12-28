@@ -46,6 +46,7 @@
 #include "streamworld_point.h"
 #include "streamworld_origin_limits.h"
 #include "streamworld_journey.h"
+#include "streamworld_motion.h"
 #include "streamworld_outer.h"
 #include "ai_obstacle.h"
 #include "aistep_probe_logic.h"
@@ -353,7 +354,7 @@ double lastFrameMs=0.0,windowMaxMs=0.0;
 double frameWalkMs=0.0;   // of this frame: the probe's own reading of the heap (LapMemory), no part of windowMaxMs
 int windowPublishes=0;
 bool guestSaid=false;
-struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0; };
+struct Motion { bool have=false; double x=0,z=0; ULONGLONG ms=0; double vx=0,vz=0;sw::motion::Trail trail; };
 Motion playerMotion,vehicleMotion;
 // The blocks the player (on foot or in its vehicle) stands on this tick, and the points a warp put it on: laid this tick when
 // they are not live (LayStanding: built here, not by the worker), before the physics step that would let it fall.
@@ -1206,13 +1207,16 @@ bool LiveAt(double wx,double wz) noexcept { return ContactLive(sw::BlockOf(wx,wz
 
 // --- foci --------------------------------------------------------------------------------------------------------------
 void Track(Motion& m,double x,double z,ULONGLONG ms) noexcept {
-    if(m.have && std::hypot(x-m.x,z-m.z)>kJumpM) {   // a jump: no velocity from it
-        if(logs<kMostLogs){++logs;Log("STREAMWORLD a focus jumped %.0f m to (%.1f, %.1f)",std::hypot(x-m.x,z-m.z),x,z);}
-        m.vx=m.vz=0.0;
-    } else if(m.have && ms>m.ms) {
-        const double dt=static_cast<double>(ms-m.ms)*0.001;
-        if(dt<1.0){m.vx=(x-m.x)/dt;m.vz=(z-m.z)/dt;}
-    } else if(!m.have){m.vx=m.vz=0.0;}
+    const double dt=m.have && ms>=m.ms ? static_cast<double>(ms-m.ms)*.001 : -1.;
+    const bool fast=m.trail.confirmed;
+    if(!m.trail.Push(x-m.x,z-m.z,dt,m.vx,m.vz) && m.have) {
+        const double step=std::hypot(x-m.x,z-m.z);
+        if(step>kJumpM) {
+            if(logs<kMostLogs){++logs;Log("STREAMWORLD a focus jumped %.0f m to (%.1f, %.1f)",step,x,z);}
+        } else if(sw::motion::Ordinary(step,dt,fast)) {
+            m.vx=(x-m.x)/dt;m.vz=(z-m.z)/dt;
+        }
+    }
     m.have=true;m.x=x;m.z=z;m.ms=ms;
 }
 void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const float* p,Motion& m,double radius,int priority) {
@@ -1220,7 +1224,12 @@ void AddMover(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned,const 
     Track(m,wx,wz,GameMs());
     foci.push_back(sw::Focus{wx,wz,radius,priority});
     const double ax=wx+m.vx*kLookAheadS,az=wz+m.vz*kLookAheadS;
-    if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
+    if(m.trail.confirmed && radius>0.) {
+        sw::motion::Lead(wx,wz,m.vx,m.vz,CurrentWindow(),[&](const auto& key,unsigned rank) {
+            foci.push_back({sw::BlockCentreX(key),sw::BlockCentreZ(key),0.,sw::kCamera+1+static_cast<int>(rank)});
+        });
+    } else if(std::fabs(ax-wx)+std::fabs(az-wz)>1.0)
+        foci.push_back(sw::Focus{ax,az,(std::min)(radius,512.0),sw::kLive});
     pinned.insert(sw::BlockOf(wx,wz));
     if(priority==sw::kPlayer) {
         standing.push_back(sw::BlockOf(wx,wz));
@@ -3247,7 +3256,17 @@ void AwayStep(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& pinned) noexc
     if(!back) {
         std::memcpy(probe.home,h+kPosition,12);
         double lo[2],hi[2];
-        if(!sw::WindowRect(ProbeWindow(),lo,hi)){ProbeStop("away: no window");return;}
+        auto window=ProbeWindow();
+        // The offline local OSM verification must cross the 6144 m
+        // retention boundary. Keep every other departure unchanged.
+        if(globalGround && edits && placeBase.empty()) {
+            const auto* source=surface::WorldData(*edits);
+            if(source && source->earthOnly && source->local) {
+                window=CurrentWindow();
+                window.half=(std::min)(window.half,8192.);
+            }
+        }
+        if(!sw::WindowRect(window,lo,hi)){ProbeStop("away: no window");return;}
         dst[0]=static_cast<float>(hi[0]-400.0);dst[2]=static_cast<float>(hi[1]-400.0);
     } else std::memcpy(dst,probe.home,12);
     const double x=dst[0]+origin.x,z=dst[2]+origin.z;

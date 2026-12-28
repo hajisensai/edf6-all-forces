@@ -1036,7 +1036,7 @@ constexpr std::size_t kPropertySlot=29,kBodyProperty=0xDAB360,kWrapperId=0xF0,kW
 constexpr unsigned char kPropertyHead[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xDA,0x66,0x44,0x89,0x44,0x24,0x40};
 using Property=const unsigned char*(__fastcall*)(const unsigned char*,std::uint32_t,std::uint16_t,std::size_t);
 static MotionLink ObserveLink(const unsigned char* world,const unsigned char* body,std::uint32_t id,
-                              const std::vector<std::uintptr_t>& roots) noexcept {
+                              const std::vector<std::uintptr_t>& roots,bool attached=true,const void** matched=nullptr) noexcept {
     __try {
         const auto read=reinterpret_cast<Property>(image+kBodyProperty);
         const auto* slot=read(world+kWorldIface,id,0x8001,8);
@@ -1051,9 +1051,11 @@ static MotionLink ObserveLink(const unsigned char* world,const unsigned char* bo
         if(property && !Readable(property,8))return MotionLink::Unknown;
         const void* object=property ? At<const void*>(property,0) : nullptr;
         const bool listed=object && std::binary_search(roots.begin(),roots.end(),reinterpret_cast<std::uintptr_t>(object));
-        if(!body[0x88] || !(At<std::uint32_t>(body,kBodyFlags)&3u))return MotionLink::Stale;
-        return swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
-                                 At<std::uint32_t>(body,kBodyId),object,listed);
+        if((body[0x88]!=0)!=attached || !(At<std::uint32_t>(body,kBodyFlags)&3u))return MotionLink::Stale;
+        const auto state=swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
+                                           At<std::uint32_t>(body,kBodyId),object,listed);
+        if(matched && state==MotionLink::Listed)*matched=object;
+        return state;
     } __except(EXCEPTION_EXECUTE_HANDLER){return MotionLink::Unknown;}
 }
 
@@ -1076,6 +1078,8 @@ static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
         Readable(image+kWorldVtbl+kPropertySlot*8,8) &&
         At<const void*>(image,kWorldVtbl+kPropertySlot*8)==image+kBodyProperty;
 }
+
+#include "streamworld_shift_dormant.inc"
 
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
@@ -1142,6 +1146,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<ShiftSample> samples[2];
+    std::vector<dormant::Sample> inactive[2];
     std::vector<WorldBox> boxes[2];
     Anchors next[2];
     RoundTargets rounds;
@@ -1157,6 +1162,15 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         }
         if(from)PreparePlaced();
     } catch(...) { return false; }   // no memory: nothing moved yet
+    if(done && done->observeJourney && destination) {
+        try {
+            for(int w=0;w<2;++w)if(holders[w])
+                dormant::Before(holders[w],w,by,destination->epoch,inactive[w]);
+        } catch(...) {
+            inactive[0].clear();inactive[1].clear();
+            Log("SWDORM incomplete observation epoch=%u",destination->epoch);
+        }
+    }
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
     for(int w=0;w<2;++w) {
@@ -1170,6 +1184,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         PutBack(holders[w],kept[w]);
         m.kept+=static_cast<unsigned>(kept[w].size());
         MoveWorldBoxes(holders[w],by,boxes[w]);
+        if(destination && !inactive[w].empty())dormant::After(holders[w],w,by,destination->epoch,inactive[w]);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
     if(from) {
