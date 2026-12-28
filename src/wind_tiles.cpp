@@ -1,6 +1,7 @@
 // Coverage follows the exact terrain block lattice. No camera-space
 // address is retained here and no map handles are passed to the worker.
 #include "wind_tiles.h"
+#include "atmosphere.h"
 #include "streamworld_logic.h"
 #include <algorithm>
 #include <array>
@@ -103,12 +104,36 @@ template<class F> bool SourceTiles(const Force& f,const buildingair::Scene* scen
     for(int x=a.x;x<=b.x;++x)for(int z=a.z;z<=b.z;++z)visit(Key{x,z});
     return true;
 }
+// The same compact support as Solver::Sources. Seed at least one
+// receiving column per touched block before the wider neighbourhood.
+unsigned NearestColumn(const Force& f,Key key) noexcept {
+    const auto axis=[](double x) {
+        return unsigned(std::clamp(std::floor(x/spacing),0.,double(side-1)));
+    };
+    return axis(f.point[0]-sw::BlockOriginX(key))+side*axis(f.point[2]-sw::BlockOriginZ(key));
+}
+template<class F> void SourceColumns(const Force& f,Key key,F visit) {
+    const double r=std::clamp(double(f.radius),spacing,512.)/spacing;
+    const auto first=[&](double x) {
+        return unsigned(std::clamp(std::floor(x/spacing-r-.5)+1,0.,double(side)));
+    };
+    const auto end=[&](double x) {
+        return unsigned(std::clamp(std::ceil(x/spacing+r-.5),0.,double(side)));
+    };
+    const double x=f.point[0]-sw::BlockOriginX(key),z=f.point[2]-sw::BlockOriginZ(key);
+    const unsigned x0=first(x),z0=first(z),x1=end(x),z1=end(z);
+    for(unsigned j=z0;j<z1;++j)for(unsigned i=x0;i<x1;++i)visit(j*side+i);
+}
 struct Land {
     std::array<windground::Cell,cells> samples{};
-    unsigned cursor=0;
+    std::array<std::uint64_t,cells/64> seen{};
+    unsigned cursor=0,read=0;
     bool filled=false,changed=false;
-    // First visit samples the centre of each tile. Then visit all
-    // quadrants, recursively, never sweeping one edge before the rest.
+    bool Sampled(unsigned at) const noexcept {
+        return filled || (seen[at/64]&(std::uint64_t{1}<<(at%64)))!=0;
+    }
+    // The ordinary scan visits all quadrants recursively. Skip only
+    // columns which already consumed one of this scan's terrain reads.
     unsigned Index() const noexcept {
         unsigned x=side/2,z=side/2;
         for(unsigned i=cursor,b=side/2;b;i>>=2,b>>=1) {
@@ -165,10 +190,14 @@ struct TileSurvey::State {
         terrain.swap(incoming);
         layout=std::move(plan);dirty=true;
     }
-    bool ReadOne(Key key,Land& land) {
+    bool ReadOne(Key key,Land& land,unsigned requested=cells) {
         if(!available)return false;
+        const bool ordinary=requested==cells;
+        if(ordinary) {
+            while(!land.filled && land.Sampled(land.Index()))land.cursor=(land.cursor+1)%cells;
+        } else if(land.Sampled(requested))return true;
         --available;
-        const unsigned at=land.Index();
+        const unsigned at=ordinary ? land.Index() : requested;
         const double x=sw::BlockOriginX(key)+(at%side+.5)*spacing;
         const double z=sw::BlockOriginZ(key)+(at/side+.5)*spacing;
         windground::Cell sample;
@@ -182,9 +211,10 @@ struct TileSurvey::State {
         if(old.known!=sample.known || old.y!=sample.y || old.roughness!=sample.roughness) {
             old=sample;land.changed=dirty=true;
         }
-        if(++land.cursor==cells) {
-            land.cursor=0;
-            if(!land.filled){land.filled=true;--unfinished;}
+        if(ordinary)land.cursor=(land.cursor+1)%cells;
+        if(!land.filled) {
+            land.seen[at/64]|=std::uint64_t{1}<<(at%64);
+            if(++land.read==cells){land.filled=true;--unfinished;}
         }
         return true;
     }
@@ -309,21 +339,23 @@ struct TileSurvey::State {
         activity=nextActivity;
     }
     void Prime(const Input& frame) {
-        if(!probe || !available)return;
-        // A new valley can lie below the broad domain's reference floor.
-        // Seed source-bearing blocks first, then spend the remainder on
-        // ordinary terrain. No extra read budget and no invented height.
-        for(const auto& source:frame.forces) {
-            if(!available)break;
+        if(!probe || !available || !unfinished)return;
+        // A remote hilltop at the centre of a kilometre block cannot
+        // stand in for a newly lit valley. First cover every source
+        // block fairly, then fill the remaining kernel columns. The
+        // regular scan and both passes share the same 48-read budget.
+        for(int pass=0;pass<2 && available && unfinished;++pass)for(const auto& source:frame.forces) {
+            if(!available || !unfinished)break;
             SourceTiles(source,frame.buildings.get(),[&](Key key) {
                 auto it=terrain.find(key);
-                if(it!=terrain.end() && !it->second.cursor && !it->second.filled)
-                    ReadOne(key,it->second);
+                if(it==terrain.end() || it->second.filled || !available)return;
+                if(!pass)ReadOne(key,it->second,NearestColumn(source,key));
+                else SourceColumns(source,key,[&](unsigned at){if(available)ReadOne(key,it->second,at);});
             });
         }
         for(unsigned i=2;i<kWindRegions && available;++i)layout.regions[i].Each([&](Key key,unsigned,unsigned) {
             auto& land=terrain.at(key);
-            if(available && !land.cursor && !land.filled)ReadOne(key,land);
+            if(available && !land.read)ReadOne(key,land);
         });
     }
     void Collect(Input& frame) {
@@ -355,7 +387,7 @@ struct TileSurvey::State {
             if(probe && (h<=-2.f-radius || h>=AltitudeAboveGround(float(kLevels-1))+float(4u<<(kLevels-1))+radius)) {
                 SourceTiles(f,frame.buildings.get(),[&](Key key) {
                     const auto it=terrain.find(key);
-                    if(it!=terrain.end() && !it->second.cursor && !it->second.filled)cold=true;
+                    if(it!=terrain.end() && !it->second.Sampled(NearestColumn(f,key)))cold=true;
                 });
             }
             if(cold && frame.seconds-born<=4.){nextBatch.push_back({f,born});continue;}
@@ -565,6 +597,47 @@ struct TileSolver::State {
         });
         detail.initial=&seed;detail.timeAway=&age;
     }
+    void Diagnose(const Input& in,const Force& f,bool extra,Snapshot& publication) const {
+        auto& m=publication.stats.rejected;
+        if(m.serial)return;
+        m.serial=in.serial;m.pulse=f;m.overflow=extra;
+        const auto radius=(std::min)(f.radius,512.f);
+        // This path runs only for an unreceived event. Inspect the
+        // published terrain actually used by the solve, not newly loaded
+        // map data or a substitute altitude at the emitter.
+        SourceTiles(f,in.buildings.get(),[&](Key key) {
+            for(std::size_t n=0;n<layout.Size();++n) {
+                const auto& r=layout.At(n);
+                if(!r.Contains(key))continue;
+                if(n>=publication.detail.size()+publication.overflow.size())return;
+                const auto& g=n<publication.detail.size() ? publication.detail[n] :
+                              publication.overflow[n-publication.detail.size()];
+                const auto& survey=in.tiles->ground[n];
+                if(!g || !survey)return;
+                SourceColumns(f,key,[&](unsigned at) {
+                    const auto x=unsigned(key.x-r.start.x)*side+at%side;
+                    const auto z=unsigned(key.z-r.start.z)*side+at/side;
+                    const auto slot=z*g->nx+x;
+                    const float floor=g->values[slot].x;
+                    if(!m.columns)m.minimum=m.maximum=floor;
+                    m.minimum=(std::min)(m.minimum,floor);m.maximum=(std::max)(m.maximum,floor);
+                    ++m.columns;m.known+=survey->cells[slot].known;
+                    const float height=f.point[1]-floor;
+                    bool intersects=false;
+                    for(unsigned k=0;k<kLevels;++k) {
+                        const float level=AltitudeAboveGround(float(k));
+                        if(!(std::abs(level-height)<radius+float(4u<<k)))continue;
+                        intersects=true;
+                        if(in.datum+floor+level<atmo::kAirTop){++m.noOpenVolume;return;}
+                    }
+                    if(intersects)++m.vacuum;
+                    else if(height<0)++m.below;
+                    else ++m.above;
+                });
+                return;
+            }
+        });
+    }
     void Refine(const Input& in,Snapshot& publication) {
         const auto& request=*in.tiles;
         const bool move=!(layout==request.layout);
@@ -632,7 +705,10 @@ struct TileSolver::State {
             ++stats.eligible;
             if(extra)++stats.extraSources;
             if(missing)++stats.uncovered;
-            if(!received[i])++stats.noReceiver;
+            if(!received[i]) {
+                ++stats.noReceiver;
+                Diagnose(in,in.forces[i],extra,publication);
+            }
         }
         Prune(in.seconds);
         stats.tileAsleep=static_cast<unsigned>(stored.size());

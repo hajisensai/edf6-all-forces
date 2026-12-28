@@ -46,6 +46,15 @@ struct Input {
     std::size_t deferred=0,replayed=0,expired=0;
     std::shared_ptr<const TileRequest> tiles; // only populated for streaming domains
 };
+// The first actual rejection in a report interval. Counts refer to the
+// fine columns reached by the real kernel, never the overlapping parent.
+struct RejectedSource {
+    std::uint64_t serial=0;
+    Force pulse{};
+    unsigned columns=0,known=0,below=0,above=0,vacuum=0,noOpenVolume=0;
+    float minimum=0,maximum=0;
+    bool overflow=false;
+};
 struct Diagnostics {
     unsigned cells=0,known=0,obstructed=0,hot=0,buildings=0,apertures=0,open=0,flowing=0;
     float divergenceBefore=0.f,divergenceAfter=0.f,peakSpeed=0.f,maxHeat=0.f;
@@ -67,6 +76,7 @@ struct Diagnostics {
     unsigned tileRegions=0,tileActive=0,tileSurveyed=0,tileAsleep=0,tileRestored=0,tileRetained=0;
     double tileMs=0;
     std::size_t extraSources=0,extraBlocks=0,uncovered=0,noReceiver=0,eligible=0;
+    RejectedSource rejected;
     std::size_t deferred=0,replayed=0,expired=0;
     std::size_t seamColumns=0;
     double exchangedJ=0,exchangeErrorJ=0;

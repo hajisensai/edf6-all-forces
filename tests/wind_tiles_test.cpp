@@ -569,6 +569,70 @@ void ColdSources() {
     auto fresh=Step(solver,in);
     Check(!fresh->stats.replayed && !fresh->stats.appliedJ,"a pending pulse cannot leak into another mission");
 }
+windground::Result Basin(double x,double z,windground::Cell& c) noexcept {
+    ++probes;
+    const auto edge=[](double p) {
+        const double local=p-1024.*std::floor(p/1024.);
+        return (std::min)(std::abs(local-96.),std::abs(local-160.));
+    };
+    c={float(std::hypot(edge(x),edge(z))*.125),0,true};
+    return windground::Result::found;
+}
+void KernelSurvey() {
+    for(float start:{-131072.f,131072.f})for(float heat:{.25f,8.f}) {
+        Input in=Base();in.inflow={};
+        in.forces={{{start+128,2,128},2,{0,0,0,heat},0}};
+        const auto expected=ReferenceHeat(in.forces,start,0);
+        TileSurvey survey;TileSolver solver;
+        const float here[]={32,2,32};
+        auto baseline=probes;
+        survey.Update(here,nullptr,zero,Basin,true);
+        survey.Prepare(in);const auto snapshot=Step(solver,in);
+        const auto& d=snapshot->stats;
+        std::printf("cold basin X=%.0f pulse=%.2f, %zu unreceived, %.5f of %.5f J, %u reads\n",
+                    double(start),double(heat),d.noReceiver,d.appliedJ,expected->stats.appliedJ,probes-baseline);
+        Check(probes-baseline<=48 && !d.deferred && d.eligible==1 && !d.uncovered && !d.noReceiver &&
+              !d.rejected.serial && (d.extraSources==1)==(heat<1),
+              "the receiver survey stays inside the existing budget for fixed and overflow hillsides");
+        Check(std::abs(d.appliedJ-expected->stats.appliedJ)<.000001*expected->stats.appliedJ,
+              "all four real receiving columns were sampled before the first heat pulse");
+        // Targeted sampling cannot skip any of the other terrain cells.
+        for(unsigned i=0;i<160;++i)Survey(survey,in,here,nullptr,zero,Basin);
+        auto settled=Step(solver,in);
+        Check(settled->stats.tileSurveyed==settled->stats.tileActive*256 && !settled->stats.appliedJ,
+              "ordinary survey finishes every active block without replaying the pulse");
+    }
+}
+void ReceiverEvidence() {
+    const auto rejected=[](float y,float datum,bool obstructed,bool busy) {
+        auto in=Base();in.inflow={};in.datum=datum;
+        in.forces={{{131168,y,96},2,{0,0,0,.25f},0}};
+        if(obstructed) {
+            auto b=std::make_shared<buildingair::Scene>();
+            b->stamp=1;b->blocks={{1,0,{131168,12,96},{32,12,32}}};in.buildings=b;
+        }
+        TileSurvey survey;TileSolver solver;
+        Survey(survey,in,nullptr,nullptr,zero,busy ? Busy : Flat);
+        auto result=Step(solver,in);
+        if(busy) {
+            Check(result->stats.deferred==1 && !result->stats.noReceiver,"busy first read waits for terrain");
+            in.seconds+=5.;Survey(survey,in,nullptr,nullptr,zero,Busy);result=Step(solver,in);
+            Check(result->stats.expired==1,"report expired terrain wait without lifting the source");
+        }
+        const auto& d=result->stats;
+        const auto& m=d.rejected;
+        Check(d.noReceiver==1 && d.eligible==1 && !d.uncovered && !d.appliedJ && m.serial==in.serial &&
+              m.overflow && m.columns==1 && m.known==unsigned(!busy) && m.minimum==0 && m.maximum==0 &&
+              m.pulse.point[0]==131168 && m.pulse.point[1]==y && m.pulse.point[2]==96,
+              "a rejected source records its original mission position and actual receiving terrain");
+        return m;
+    };
+    Check(rejected(-12,0,false,false).below==1,"genuinely buried pulses stay buried");
+    Check(rejected(8000,0,false,false).above==1,"above-volume pulses stay outside the last layer");
+    Check(rejected(2,atmo::kAirTop,false,false).vacuum==1,"no mass in a vacuum");
+    Check(rejected(2,0,true,false).noOpenVolume==1,"an occupied air cell is not a missing horizontal region");
+    Check(rejected(-12,0,false,true).below==1,"a failed survey remains distinguishable from measured ground");
+}
 void SplitAndShift() {
     Input in=Base();
     TileSurvey survey;TileSolver solver;
@@ -623,7 +687,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

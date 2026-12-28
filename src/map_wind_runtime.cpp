@@ -79,10 +79,12 @@ struct Totals {
     std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
     std::size_t deferred=0,replayed=0,expired=0;
     double source=0,applied=0,limited=0,exchanged=0,exchangeError=0;
+    RejectedSource rejected;
     void Add(const Diagnostics& d) noexcept {
         eligible+=d.eligible;extra+=d.extraSources;
         deferred=(std::max)(deferred,d.deferred);replayed+=d.replayed;expired+=d.expired;
         missing+=d.uncovered;noReceiver+=d.noReceiver;
+        if(!rejected.serial && d.rejected.serial)rejected=d.rejected;
         peak=(std::max)(peak,d.extraBlocks);peakBytes=(std::max)(peakBytes,d.extraStateBytes);
         source+=d.sourceJ;applied+=d.appliedJ;limited+=d.limitedJ;
         exchanged+=d.exchangedJ;exchangeError+=d.exchangeErrorJ;
@@ -231,6 +233,14 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
         totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
         totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired);
+    if(const auto& r=totals.rejected;r.serial) {
+        const auto& pulse=r.pulse;
+        Log("WIND receiver serial=%llu rejected=%zu overflow=%u point=(%.5f,%.5f,%.5f) radius=%.5f "
+            "delta_K=%.6f expansion=%.6f known=%u/%u floor=(%.5f,%.5f) below=%u above=%u vacuum=%u no_open_volume=%u",
+            static_cast<unsigned long long>(r.serial),totals.noReceiver,r.overflow ? 1u:0u,
+            pulse.point[0],pulse.point[1],pulse.point[2],pulse.radius,pulse.impulse.heat,pulse.expansion,
+            r.known,r.columns,r.minimum,r.maximum,r.below,r.above,r.vacuum,r.noOpenVolume);
+    }
     totals={};
     if(!current->vents.empty()) {
         const auto& release=*std::max_element(current->vents.begin(),current->vents.end(),[](const Released& a,const Released& b) {
