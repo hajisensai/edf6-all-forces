@@ -45,6 +45,7 @@ struct Hit {
     Id id=kNoBodyId;
     float fraction=2.f;
     float point[3]{},normal[3]{};
+    Id key=0xFFFFFFFFu,material=0xFFFFu,tag=0,flags=0;
 };
 struct Result {
     Id id=kNoBodyId;

@@ -600,6 +600,6 @@ void Update() noexcept {
     sphere::count={};sphere::count.enabled=sphere::Compatible();
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 transfers=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
 }
 } // namespace islandprobe

@@ -10,7 +10,7 @@ using Body=sw::islands::Body;
 struct Survey {
     unsigned aimed=0,issued=0,across=0,bodies=0,hits=0,misses=0,mismatches=0,failed=0;
     double longest=0.,error=0.;
-    unsigned visits=0,routed=0,missed=0;
+    unsigned visits=0,routed=0,missed=0,strict=0,over2=0,projected=0;
 };
 bool Stock(const unsigned char* world,const scan::Request& q,const Id* ids,unsigned n,scan::Hit& hit) noexcept {
     // The world and the list path both use the stock nearest-hit
@@ -39,6 +39,8 @@ bool Stock(const unsigned char* world,const scan::Request& q,const Id* ids,unsig
         const auto count=At<Id>(col,0x0C);
         if(!count)return true;
         hit.id=At<Id>(col,0x78);
+        hit.key=At<Id>(col,0x7C);hit.material=At<std::uint16_t>(col,0x88);
+        hit.tag=At<Id>(col,0x8C);hit.flags=At<Id>(col,0x9C);
         hit.fraction=At<float>(col,0x50);
         if(count!=1 || !(hit.fraction>=0.f && hit.fraction<=1.f) || !Exact(world,hit.id))return false;
         for(unsigned j=0;j<3;++j) {
@@ -84,6 +86,7 @@ bool Compare(const unsigned char* world,const Directory& listing,const Body* ros
     if(!base || !capacity || capacity>kMostBodies || !Readable(base,std::size_t{capacity}*kBodySize)) {
         ++survey.failed;return false;
     }
+    scan::Hit answers[sw::islands::kLimit]{};
     std::vector<Id> candidates;
     const auto invoke=[&](const scan::Request& request,const Id* ids,unsigned count,scan::Hit& hit) {
         ++survey.visits;
@@ -93,7 +96,9 @@ bool Compare(const unsigned char* world,const Directory& listing,const Body* ros
             ++survey.missed;return false;
         }
         survey.routed+=count;
-        return Stock(world,request,candidates.data(),count,hit);
+        if(!Stock(world,request,candidates.data(),count,hit))return false;
+        answers[request.group]=hit;
+        return true;
     };
     const auto selected=scan::Nearest(listing,listing.frame,roster,n,ray,scratchpad,view,invoke);
     ++survey.issued;
@@ -103,13 +108,52 @@ bool Compare(const unsigned char* world,const Directory& listing,const Body* ros
     if(selected.id!=reference.id){++survey.mismatches;return false;}
     if(selected.id==sw::kNoBodyId){++survey.misses;return false;}
     const auto* entry=listing.Find(listing.frame,selected.id);
-    const double error=std::hypot(selected.point[0]-centre[0]-reference.point[0],selected.point[1]-reference.point[1],
-                                  selected.point[2]-centre[2]-reference.point[2]);
-    survey.error=(std::max)(survey.error,error);
-    if(!entry || entry->island!=selected.group || error>.002 || selected.fraction!=reference.fraction ||
-       !std::equal(std::begin(reference.normal),std::end(reference.normal),std::begin(selected.normal))) {
+    const auto* body=Exact(world,reference.id);
+    if(!entry || entry->island!=selected.group || !body || selected.group>=std::size(answers)) {
         ++survey.mismatches;return false;
     }
+    const auto& hit=answers[selected.group];
+    const bool fixed=(At<Id>(body,kBodyFlags)&1u)!=0;
+    const auto* rotation=reinterpret_cast<const float*>(body);
+    // The position origin is the high part read by the two native
+    // ray paths. Keep an independent record of the old 2 mm criterion.
+    const auto* basePoint=reinterpret_cast<const float*>(body+kBodyPos);
+    scan::Hit other;
+    auto verdict=scan::CompareRay(local,reference,hit,basePoint,fixed,other,rotation);
+    survey.error=(std::max)(survey.error,verdict.error);
+    survey.over2+=verdict.error>.002;
+    survey.strict+=verdict.legacy;
+    if(!verdict.legacy) {
+        // Removing only the selected body from a scratch list permits
+        // an independent nearest-obstruction check. No game list or
+        // collider is modified. Different triangles fail SameFace.
+        candidates.clear();
+        for(const auto& group:scratchpad.ids)for(const auto id:group)
+            if(id!=reference.id)candidates.push_back(id);
+        if(!candidates.empty() && !Stock(world,local,candidates.data(),static_cast<unsigned>(candidates.size()),other)) {
+            ++survey.failed;return false;
+        }
+        verdict=scan::CompareRay(local,reference,hit,basePoint,fixed,other,rotation);
+        const auto word=scan::Word;
+        Log("SWPROJECTION epoch=%u sample=%u full=%u selected=%u key=%u other_key=%u material=%u other_material=%u "
+            "tag=%u other_tag=%u flags=%u other_flags=%u normal=%d axes=%d t=%u u=%u competitor=%u next=%u "
+            "sx=%u sy=%u sz=%u ex=%u ey=%u ez=%u bx=%u by=%u bz=%u px=%u py=%u pz=%u qx=%u qy=%u qz=%u "
+            "nx=%u ny=%u nz=%u c0=%u c1=%u c2=%u c3=%u c4=%u c5=%u c6=%u c7=%u c8=%u "
+            "error_mm=%.6f bound_mm=%.6f clear=%d accepted=%d",
+            static_cast<unsigned>(listing.frame.step),survey.issued,reference.id,hit.id,reference.key,hit.key,
+            reference.material,hit.material,reference.tag,hit.tag,reference.flags,hit.flags,
+            std::equal(std::begin(reference.normal),std::end(reference.normal),std::begin(hit.normal)) ? 1 : 0,
+            fixed && scan::Rigid(rotation) ? 1 : 0,word(reference.fraction),word(hit.fraction),other.id,word(other.fraction),
+            word(local.start[0]),word(local.start[1]),word(local.start[2]),word(local.finish[0]),word(local.finish[1]),word(local.finish[2]),
+            word(basePoint[0]),word(basePoint[1]),word(basePoint[2]),word(reference.point[0]),word(reference.point[1]),word(reference.point[2]),
+            word(hit.point[0]),word(hit.point[1]),word(hit.point[2]),
+            word(hit.normal[0]),word(hit.normal[1]),word(hit.normal[2]),
+            word(rotation[0]),word(rotation[1]),word(rotation[2]),word(rotation[4]),word(rotation[5]),word(rotation[6]),
+            word(rotation[8]),word(rotation[9]),word(rotation[10]),verdict.error*1000.,verdict.limit*1000.,
+            verdict.clear ? 1 : 0,verdict.accepted ? 1 : 0);
+        survey.projected+=verdict.accepted;
+    }
+    if(!verdict.accepted){++survey.mismatches;return false;}
     ++survey.hits;
     return true;
 }
@@ -149,9 +193,9 @@ void Trace(const unsigned char* world,const Directory& listing,const Body* roste
     } catch(...){++survey.failed;}
     Log("SWISLAND_CAST epoch=%u groups=%u sites=%u issued=%u crossing=%u candidates=%u hits=%u misses=%u "
         "mismatch=%u failed=%u shared=1 longest=%.4f error_mm=%.4f ms=%.4f "
-        "rows=%u nodes=%u visits=%u routed=%u missed=%u",
+        "rows=%u nodes=%u visits=%u routed=%u missed=%u strict=%u over2=%u projected=%u",
         static_cast<unsigned>(listing.frame.step),listing.count,survey.aimed,survey.issued,survey.across,survey.bodies,
         survey.hits,survey.misses,survey.mismatches,survey.failed,survey.longest,survey.error*1000.,NowMs()-begin,
-        index.roots,index.nodes,survey.visits,survey.routed,survey.missed);
+        index.roots,index.nodes,survey.visits,survey.routed,survey.missed,survey.strict,survey.over2,survey.projected);
 }
 } // namespace direct

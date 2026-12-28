@@ -9,6 +9,7 @@
 #include "streamworld_island_plan.h"
 #include "streamworld_island_cast.h"
 #include "streamworld_island_tree.h"
+#include "streamworld_island_precision.h"
 #include <intrin.h>
 #include "streamworld_shift_logic.h"
 #include "object_update_pose_gate.h"
@@ -553,7 +554,7 @@ void Timeline() {
 } // namespace
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    Eligibility();OfflineOnly();UniqueMotions();Placement();islands::DirectoryLimits();
+    Eligibility();OfflineOnly();UniqueMotions();Placement();islands::DirectoryLimits();islands::Projection();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES)
         return failed ? 1 : 77;
     const auto module=LoadLibraryExA(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);

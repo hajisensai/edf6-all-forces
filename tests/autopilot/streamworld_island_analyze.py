@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import re
+import struct
 
 
 def _record(line):
@@ -202,7 +203,110 @@ def _sweeps(text,issues,total,required):
     return done
 
 
-def _casts(text,issues,required,trees):
+def _projection(data):
+    """Recompute the two float32 projections from the actual command bits."""
+    def real(i):
+        x=struct.unpack('<f',struct.pack('<I',i))[0]
+        if not math.isfinite(x):
+            raise ValueError('non-finite projection input')
+        return x
+
+    def word(x):
+        return struct.unpack('<I',struct.pack('<f',x))[0]
+
+    def f32(x):
+        return real(word(x))
+
+    def ulp(x):
+        k=word(abs(x))
+        return real(k+1)-real(k)
+
+    def plus(a,b):
+        if a==(0.,0.):
+            return b
+        if b==(0.,0.):
+            return a
+        value,error=a[0]+b[0],a[1]+b[1]
+        return value,error+.5*ulp(abs(value)+error)
+
+    def times(a,b):
+        value,error=a[0]*b,a[1]*abs(b)
+        return (value,error) if b in (0.,-1.,1.) else (value,error+.5*ulp(abs(value)+error))
+
+    def vector(tag):
+        return tuple(real(data[tag+axis]) for axis in 'xyz')
+
+    if (not 0<=data['full']<2**32 or data['full']&0xffffff==0xffffff or data['selected']!=data['full']
+            or data['key']==0xffffffff or any(data[k]!=data['other_'+k] for k in ('key','material','tag','flags'))
+            or any(data[k]!=1 for k in ('normal','axes','clear','accepted'))):
+        raise ValueError('surface identity changed')
+    t,u=real(data['t']),real(data['u'])
+    if not 0<=min(t,u)<=max(t,u)<=1 or abs(word(t)-word(u))>1:
+        raise ValueError('fraction not adjacent')
+    a,b,base,p,q,normal=(vector(k) for k in ('s','e','b','p','q','n'))
+    d=tuple(f32(v-w) for w,v in zip(a,b))
+    matrix=[real(data['c'+str(i)]) for i in range(9)]
+    if not .98<=sum(v*v for v in normal)<=1.02 or not sum(x*y for x,y in zip(d,normal)):
+        raise ValueError('invalid normal or direction')
+    for i in range(3):
+        for j in range(i+1):
+            dot=sum(matrix[3*i+k]*matrix[3*j+k] for k in range(3))
+            if not abs(dot-float(i==j))<1.e-5:
+                raise ValueError('non-rigid projection')
+    m=matrix
+    if (m[0]*m[4]-m[1]*m[3])*m[8]+(m[1]*m[5]-m[2]*m[4])*m[6]+(m[2]*m[3]-m[0]*m[5])*m[7]<=0:
+        raise ValueError('reflected basis')
+
+    def limits(fraction,point):
+        if matrix==[1.,0.,0.,0.,1.,0.,0.,0.,1.]:
+            result=[]
+            for start,translation,delta,hit in zip(a,base,d,point):
+                local=start-translation
+                increment=delta*fraction
+                subtotal=f32(local)+f32(increment)
+                projected=translation+f32(subtotal)
+                result.append(.5*(ulp(local)+ulp(increment)+ulp(subtotal)+max(ulp(projected),ulp(hit))))
+        else:
+            local=[]
+            for i in range(3):
+                pos=vel=(0.,0.)
+                for j in range(3):
+                    pos=plus(pos,times(plus((a[j],0.),(-base[j],0.)),matrix[3*i+j]))
+                    vel=plus(vel,times((d[j],0.),matrix[3*i+j]))
+                local.append(plus(pos,times(vel,fraction)))
+            result=[]
+            for j in range(3):
+                value=(0.,0.)
+                for i in range(3):
+                    value=plus(value,times(local[i],matrix[3*i+j]))
+                ideal,error=plus(value,(base[j],0.))
+                result.append(error+abs(ideal-(a[j]+d[j]*fraction)))
+        result=[min(.05,v) for v in result]
+        if any(abs(a[j]+d[j]*fraction-point[j])>result[j] for j in range(3)):
+            raise ValueError('position outside rounded projection')
+        return result
+
+    x,y=limits(t,p),limits(u,q)
+    budget=[x[i]+y[i]+abs(t-u)*abs(d[i]) for i in range(3)]
+    error=math.dist(p,q)
+    if any(abs(p[i]-q[i])>budget[i] for i in range(3)) or (error<=.002 and t==u):
+        raise ValueError('not a physical projection difference')
+    bound=math.hypot(*budget)
+    if abs(data['bound_mm']-bound*1000)>.000001 or abs(data['error_mm']-error*1000)>.000001:
+        raise ValueError('incorrect projection budget')
+    if data['competitor']!=0xffffffff:
+        nearest=real(data['next'])
+        if (not 0<=data['competitor']<2**32 or data['competitor']&0xffffff==0xffffff
+                or data['competitor']==data['full'] or nearest>1 or
+                (nearest-max(t,u))*math.hypot(*d)<=bound):
+            raise ValueError('nearer or ambiguous obstruction')
+    elif real(data['next'])!=2.:
+        raise ValueError('inconsistent absent competitor')
+    return error*1000
+
+
+def _casts(text,issues,required,trees,projection):
+    differences={}
     epochs={}
     groups={}
     active=False
@@ -218,6 +322,17 @@ def _casts(text,issues,required,trees):
                     groups[row['epoch']]=row['groups']
             except (KeyError,ValueError):
                 issues.append('missing native cast directory')
+        if 'SWPROJECTION ' in line:
+            try:
+                detail=_record(line)
+                epoch=detail['epoch']
+                sample=detail['sample']
+                if (not projection or not active or epoch in epochs or sample in differences.get(epoch,{})
+                        or not isinstance(sample,int) or sample<=0):
+                    raise ValueError('stale projection')
+                differences.setdefault(epoch,{})[sample]=_projection(detail)
+            except (KeyError,ValueError,OverflowError,TypeError,struct.error):
+                issues.append('unverified physical projection or nearer face')
         if 'SWISLAND_CAST ' not in line:
             continue
         try:
@@ -235,9 +350,17 @@ def _casts(text,issues,required,trees):
         if (r['epoch'] in epochs or r['epoch'] in groups or r['shared']!=1 or r['mismatch'] or r['failed']
                 or not 1<=n<=r['groups']<=4 or r['hits']+r['misses']!=r['issued']
                 or r['issued']<n*n or r['crossing']!=n*(n-1) or r['hits']<n
-                or r['candidates']<n+2*r['crossing'] or r['error_mm']>2.
+                or r['candidates']<n+2*r['crossing'] or (not projection and r['error_mm']>2.)
                 or (r['longest']>0)!=(n>1)):
             issues.append('world and per-group nearest collisions disagree')
+        if projection:
+            samples=differences.get(r['epoch'],{})
+            over=[v for v in samples.values() if v>2.]
+            if (not all(isinstance(r.get(k),int) and r[k]>=0 for k in ('strict','over2','projected'))
+                    or r['projected']!=len(samples) or r['strict']+r['projected']!=r['hits']
+                    or max(samples,default=0)>r['issued'] or len(over)!=r['over2']
+                    or abs(max(over,default=0.)-(r['error_mm'] if r['error_mm']>2. else 0.))>.0001):
+                issues.append('physical projection count or legacy statistic is inconsistent')
         if trees:
             fields='rows nodes visits routed missed'.split()
             if (not all(isinstance(r.get(k),int) and r[k]>=0 for k in fields)
@@ -246,13 +369,16 @@ def _casts(text,issues,required,trees):
                     or not n+2*r['crossing']<=r['visits']<=r['routed']):
                 issues.append('native SIMD tree and full roster candidates differ')
         epochs[r['epoch']]=r
-    if not epochs or {epoch:r['groups'] for epoch,r in epochs.items()}!=groups:
+    if set(differences)-set(epochs) or not epochs or {epoch:r['groups'] for epoch,r in epochs.items()}!=groups:
         issues.append('cast and directory epochs do not match')
     crossing=sum(r['crossing'] for r in epochs.values())
     if required and not crossing:
         issues.append('no bidirectional physical group comparison')
     return dict(translations=len(epochs),crossing=crossing,
                 routed_ids=sum(r.get('routed',0) for r in epochs.values()) if trees else None,
+                strict_hits=sum(r.get('strict',0) for r in epochs.values()) if projection else None,
+                over_2mm=sum(r.get('over2',0) for r in epochs.values()) if projection else None,
+                projected_hits=sum(len(v) for v in differences.values()) if projection else None,
                 verified_hits=sum(r['hits'] for r in epochs.values()),
                 longest=max((r['longest'] for r in epochs.values()),default=0.),
                 error_mm=max((r['error_mm'] for r in epochs.values()),default=0.))
@@ -506,7 +632,7 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('missing directory registration')
     world_casts=None
     if directory and begin.get('casts')==1:
-        world_casts=_casts(text,issues,require_casts,begin.get('trees')==1)
+        world_casts=_casts(text,issues,require_casts,begin.get('trees')==1,begin.get('projection')==1)
     elif require_casts or 'SWISLAND_CAST ' in text:
         issues.append('missing native cast registration')
     if require_trees and (not world_casts or not world_casts.get('routed_ids')):

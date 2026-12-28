@@ -124,6 +124,29 @@ class Islands(unittest.TestCase):
         audit=analyze(indexed,require_casts=True,require_trees=True)
         self.assertTrue(audit['verified'],audit)
         self.assertEqual(audit['world_casts']['routed_ids'],7)
+        component=('SWPROJECTION epoch=34 sample=4 full=2902458370 selected=2902458370 key=1201 other_key=1201 '
+                   'material=77 other_material=77 tag=15 other_tag=15 flags=2 other_flags=2 normal=1 axes=1 '
+                   't=1064304640 u=1064304641 competitor=4294967295 next=1073741824 '
+                   'sx=3363510272 sy=0 sz=0 ex=1216079872 ey=0 ez=0 bx=1213988864 by=0 bz=0 '
+                   'px=1214019584 py=0 pz=0 qx=1214019586 qy=0 qz=0 nx=3212836864 ny=0 nz=0 '
+                   'c0=1065353216 c1=0 c2=0 c3=0 c4=1065353216 c5=0 c6=0 c7=0 c8=1065353216 '
+                   'error_mm=31.250000 bound_mm=108.856201 clear=1 accepted=1')
+        listed=tree.replace('error_mm=0.0000','error_mm=31.2500')+' strict=3 over2=1 projected=1'
+        measured=indexed.replace('trees=1','trees=1 projection=1').replace(tree,component+'\n'+listed)
+        tested=analyze(measured,require_trees=True)
+        self.assertTrue(tested['verified'],tested)
+        self.assertEqual(tested['world_casts']['strict_hits'],3)
+        self.assertEqual(tested['world_casts']['projected_hits'],1)
+        self.assertEqual(tested['world_casts']['over_2mm'],1)
+        for old,new in ((component,''),(component,component+'\n'+component),('projection=1','projection=0'),
+                        ('other_key=1201','other_key=1200'),('strict=3','strict=4'),('over2=1','over2=0'),
+                        ('other_material=77','other_material=74'),('u=1064304641','u=1064304642'),
+                        ('bound_mm=108.856201','bound_mm=109.000000'),('qx=1214019586','qx=1214019590'),
+                        ('normal=1','normal=0'),('nx=3212836864','nx=0'),('axes=1','axes=0'),
+                        ('other_flags=2','other_flags=4'),('other_tag=15','other_tag=17'),('c4=1065353216','c4=0'),
+                        ('competitor=4294967295 next=1073741824','competitor=2902458372 next=1064304642')):
+            with self.subTest(projection=old):
+                self.assertFalse(analyze(measured.replace(old,new),require_trees=True)['verified'])
         self.assertFalse(analyze(run,require_trees=True)['verified'])
         for old,new in (('rows=10','rows=15'),('nodes=28','nodes=1'),('visits=6','visits=5'),
                         ('routed=7','routed=6'),('missed=0','missed=1'),('trees=1','trees=0')):

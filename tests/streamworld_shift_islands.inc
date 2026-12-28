@@ -533,6 +533,54 @@ void AssignRows(unsigned groups) {
     CHECK(!made.Rows(frame,active+1,stock+1,kLast,planned+1) && planned[1]==255);
     published=std::move(made);
 }
+void Projection() {
+    namespace q=plan::cast;
+    q::Request ray{};
+    ray.start[0]=-257120.f;ray.finish[0]=257952.f;ray.filter=12;
+    q::Hit first;
+    first.id=0xBA000003u;first.key=1201;first.material=77;first.tag=15;first.flags=2;
+    first.normal[0]=-1.f;first.fraction=.9375f;
+    q::Hit second=first;
+    second.fraction=std::nextafter(first.fraction,1.f);
+    const auto project=[&](float fraction){return ray.start[0]+(ray.finish[0]-ray.start[0])*fraction;};
+    first.point[0]=project(first.fraction);second.point[0]=project(second.fraction);
+    const float base[3]={225280.,0.,0.};
+    const auto verdict=q::CompareRay(ray,first,second,base,true,{});
+    CHECK(verdict.accepted && verdict.adjacent && !verdict.legacy && verdict.clear &&
+          verdict.error==.03125 && verdict.error<=verdict.limit);
+    CHECK(!q::CompareRay(ray,first,second,base,false,{}).accepted);
+    float turned[12]={0,0,-1,0, 0,1,0,0, 1,0,0,0};
+    CHECK(q::CompareRay(ray,first,second,base,true,{},turned).accepted);
+    turned[2]=1.f;CHECK(!q::CompareRay(ray,first,second,base,true,{},turned).accepted);
+    turned[2]=-.95f;CHECK(!q::CompareRay(ray,first,second,base,true,{},turned).accepted);
+    auto invalid=second;
+    invalid.id^=1u<<24;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;++invalid.key;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;invalid.normal[0]=1.f;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;++invalid.material;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;++invalid.tag;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;++invalid.flags;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;invalid.fraction=std::nextafter(second.fraction,1.f);
+    CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;invalid.point[2]=.004f;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    invalid=second;invalid.point[0]+=1.f;CHECK(!q::CompareRay(ray,first,invalid,base,true,{}).accepted);
+    // An intervening thin face, a face tied with the nearer hit and a
+    // second body just outside it by one tick are all ambiguous here.
+    auto blocker=first;
+    ++blocker.id;
+    for(float t:{.5f,first.fraction,second.fraction,std::nextafter(second.fraction,1.f)}) {
+        blocker.fraction=t;
+        CHECK(!q::CompareRay(ray,first,second,base,true,blocker).accepted);
+    }
+    blocker.fraction=.99f;
+    CHECK(q::CompareRay(ray,first,second,base,true,blocker).accepted);
+    ray.start[0]=-4.f;ray.finish[0]=4.f;
+    first.point[0]=project(first.fraction);second=first;second.point[0]+=.004f;
+    const float zero[3]{};
+    CHECK(!q::CompareRay(ray,first,second,zero,true,{}).accepted);
+    std::printf("projection: 515072m adjacent f32 fractions differ by %.4fmm (bound %.4fmm); earlier faces refused\n",
+                verdict.error*1000.,verdict.limit*1000.);
+}
 void DirectoryLimits() {
     using State=plan::Status;
     const auto make=[](unsigned index,double x,double z) {
