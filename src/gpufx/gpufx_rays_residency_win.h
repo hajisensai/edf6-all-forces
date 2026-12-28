@@ -88,12 +88,13 @@ struct PagePool {
     std::shared_ptr<ResidencyAccount> account;
     std::shared_ptr<PagePoolJob> pending;
     std::shared_ptr<ResidentSet> current;
-    ULONGLONG lastActive=0,checkAt=0;
+    ULONGLONG lastActive=0;
+    ResidencyReview review;
     PoolStatus status=PoolStatus::idle;
     ~PagePool(){Reset();}
     void Reset() noexcept {
         if(pending)pending->cancelled.store(true,std::memory_order_release);
-        pending.reset();current.reset();lastActive=checkAt=0;status=PoolStatus::idle;
+        pending.reset();current.reset();lastActive=0;review={};status=PoolStatus::idle;
     }
     std::shared_ptr<ResidentSet> Request(ID3D12Device5* device,UINT64 stride,unsigned demand,bool poses) noexcept {
         if(!demand && !poses && !current && !pending)return {};
@@ -110,10 +111,12 @@ struct PagePool {
             status=pending->status;
             if(pending->result)current=std::move(pending->result);
             else if(status==PoolStatus::pressure)current.reset();
-            pending.reset();checkAt=now+2000;
+            const auto admitted=current ? current->slots : 0u;
+            review.Arm(now,pending->requested,status==PoolStatus::available && admitted>=pending->requested);
+            pending.reset();
         }
-        if(!pending && now>=checkAt) {
-            checkAt=now+2000;
+        if(!pending && review.Due(now,demand,current ? current->slots : 0u)) {
+            review.Arm(now,demand,false);
             try {
                 if(!account)account=std::make_shared<ResidencyAccount>();
                 auto job=std::make_shared<PagePoolJob>();

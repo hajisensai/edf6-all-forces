@@ -1133,6 +1133,128 @@ void ElasticResidency() {
         base.triangles,extra.triangles,extra.references.size(),extra.pages.size(),
         static_cast<unsigned long long>(small.bytes));
 }
+void ResidencyReviewAndIdentity() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    rt::ResidencyReview review;
+    CHECK(review.Due(0,63,0));
+    review.Arm(100,63,true);
+    CHECK(!review.Due(349,109,63));
+    CHECK(review.Due(350,109,63));
+    CHECK(!review.Due(351,66,63));
+    CHECK(!review.Due(351,109,111));
+    review.Arm(400,109,false);
+    CHECK(!review.Due(2399,400,63) && review.Due(2400,400,63));
+
+    // The source is a real indexed list with a distinct depth for
+    // each placement. Compare complete vertex triplets, never counts
+    // alone. One full model is left beyond each of the 32 base pages.
+    using Key=std::array<float,9>;
+    const auto key=[](Vec3 a,Vec3 b,Vec3 c){return Key{a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z};};
+    std::vector<Key> original,low,high;
+    Mesh mesh;
+    DetailPlan plan;
+    for(unsigned n=0;n<35;++n) {
+        auto shape=std::make_shared<Shapes>();
+        auto& part=shape->physical[L"test"].emplace_back();
+        for(unsigned i=0;i<560;++i)ff::Facade::Tile(part,.5f*(i%32),.5f*(i/32),.5f);
+        auto& surface=shape->names[L"test"];
+        CHECK(surface.Add(part.vertices,part.indices.data(),part.indices.size(),false));
+        surface.Finish();
+        const Placement place{{0,0,10.f+n},buildingmotion::Orientation({})};
+        const buildingdata::Part envelope{{0,0,2},{16,9,2},{8,4.5f,2},30,1};
+        const auto initial=mesh.size();
+        CHECK(ExactPart(surface,{},envelope,place,nullptr,{},mesh,rt::kMaxExtra));
+        CHECK(mesh.size()-initial==96);
+        CHECK(plan.Include(shape,L"test",surface,{},place,mesh.size()-initial));
+        for(std::size_t k=0;k<part.indices.size();k+=3) {
+            const auto vertex=[&](unsigned j){return place.World(part.vertices[part.indices[k+j]]);};
+            original.push_back(key(vertex(0),vertex(1),vertex(2)));
+        }
+    }
+    for(const auto& t:mesh)low.push_back(key(Point(t.a),Point(t.b),Point(t.c)));
+    mesh.resize(rt::kMaxExtra);
+    const auto result=plan.Build(mesh);
+    CHECK(result && result->layer && result->layer->extra);
+    if(!result || !result->layer || !result->layer->extra)return;
+    const auto materialize=[&](std::vector<Key>& output,const rt::Page& page) {
+        for(const auto& pose:page.poses)for(const auto& face:page.faces) {
+            const auto transform=[&](const float* v) {
+                return Point(pose.centre)+Point(pose.axis[0])*v[0]+Point(pose.axis[1])*v[1]+Point(pose.axis[2])*v[2];
+            };
+            output.push_back(key(transform(face.a),transform(face.b),transform(face.c)));
+        }
+    };
+    for(const auto& p:result->layer->pages)materialize(low,*p);
+    constexpr std::uint64_t mib=1ull<<20;
+    const auto& extra=result->layer->extra;
+    CHECK(extra->pages.size()==3 && extra->references.empty());
+    const auto pressure=rt::PageAllowance(3,4096*mib,4090*mib,49152);
+    const auto spare=rt::PageAllowance(3,4096*mib,2048*mib,49152);
+    rt::ExtraCache cache;
+    cache.Select(extra,pressure.slots,4);
+    CHECK(!cache.active && !cache.instances && low.size()==36128);
+    high=low;
+    cache.Select(extra,spare.slots,4);
+    CHECK(cache.active==3);
+    for(unsigned i=0;i<cache.planned;++i) {
+        CHECK(cache.mapping[i]!=rt::ExtraCache::missing);
+        materialize(high,*cache.entries[cache.mapping[i]].page);
+    }
+    std::sort(original.begin(),original.end());std::sort(low.begin(),low.end());std::sort(high.begin(),high.end());
+    CHECK(original.size()==39200 && original==high);
+    CHECK(std::adjacent_find(original.begin(),original.end())==original.end());
+    CHECK(std::includes(original.begin(),original.end(),low.begin(),low.end()));
+    CHECK(std::includes(high.begin(),high.end(),low.begin(),low.end()));
+    std::printf("DXR exact source faces: low-budget %zu high-budget %zu original %zu\n",low.size(),high.size(),original.size());
+}
+void RollingTerrain() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    ff::Facade wall;CHECK(wall.Build());
+    Details ticket;
+    const auto collect=[&](const ff::Facade& source,unsigned room,float x,bool immediate) {
+        auto mesh=std::make_shared<Mesh>(rt::kMaxExtra-room-ff::Facade::kWing);
+        mesh->front().albedo[0]=float(room);
+        DetailPlan plan;
+        CHECK(source.Place(*mesh,plan,x));
+        CHECK(mesh->size()==rt::kMaxExtra-room);
+        Refine(mesh,std::move(plan),ticket,[&](const auto& current,const auto& base){
+            if(immediate)CompleteDetail(current,base);
+            return true;
+        });
+        return mesh;
+    };
+    std::shared_ptr<const Mesh> active=collect(wall,100,0,true);
+    CHECK(ticket && ticket->Promote(active));
+    CHECK(active->size()==rt::kMaxExtra && active->layer && active->layer->triangles==380);
+    const auto prior=active;
+    auto growing=collect(wall,70,0,false);
+    CHECK(ticket->baseCount==rt::kMaxExtra-70 && !ticket->ready.load());
+    CHECK(growing->size()==rt::kMaxExtra && growing->layer==prior->layer);
+    CHECK(growing->front().albedo[0]==70 && prior->front().albedo[0]==100);
+    CHECK(!std::memcmp(growing->data()+ticket->baseCount,prior->data()+rt::kMaxExtra-100,70*sizeof(rt::Triangle)));
+    CompleteDetail(ticket,growing);
+    CHECK(ticket->Promote(active) && active->size()==rt::kMaxExtra);
+    CHECK(active->layer && active->layer->triangles==410 && active->front().albedo[0]==70);
+    auto shrinking=collect(wall,160,0,false);
+    CHECK(shrinking->layer==active->layer && shrinking->size()==rt::kMaxExtra-90);
+    CompleteDetail(ticket,shrinking);
+    CHECK(ticket->Promote(active) && active->layer && active->layer->triangles==320);
+    CHECK(active->size()==rt::kMaxExtra && active->front().albedo[0]==160);
+    auto moved=collect(wall,110,5,false);
+    CHECK(!moved->layer && moved->size()==rt::kMaxExtra-110);
+    CompleteDetail(ticket,moved);
+    CHECK(ticket->Promote(active));
+    ff::Facade replacement;CHECK(replacement.Build());
+    const auto changed=collect(replacement,110,5,false);
+    CHECK(!changed->layer && changed->size()==rt::kMaxExtra-110);
+    auto late=ticket;
+    auto destroyed=std::make_shared<Mesh>(200);
+    Refine(destroyed,{},ticket,[](const auto&,const auto&){return false;});
+    CompleteDetail(late,changed);
+    CHECK(!ticket && !destroyed->layer && destroyed->size()==200);
+}
 void ExtendedCachePressure() {
     namespace rt=crew::gpufx::rays;
     auto make=[](unsigned pageCount,float bias) {
@@ -1541,7 +1663,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

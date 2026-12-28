@@ -105,12 +105,14 @@ struct DetailPlan {
         for(std::size_t i=0;i<deferred.size();++i)if(!deferred[i].Same(other.deferred[i]))return false;
         return true;
     }
-    std::shared_ptr<const Mesh> Build(const Mesh& base) const {
-        auto room=ExtraRoom(base.size());
-        if(!Requested() || base.size()>rays::kMaxExtra)return {};
+    std::shared_ptr<const Mesh> Build(const Mesh& base,std::size_t primaryCount) const {
+        // A provisional publication may already carry verified geometry
+        // after the fresh terrain. Never feed that suffix back as primary.
+        if(!Requested() || primaryCount>base.size() || primaryCount>rays::kMaxExtra)return {};
+        auto room=ExtraRoom(primaryCount);
         auto out=std::make_shared<Mesh>();
-        out->reserve(base.size()+(std::min<std::size_t>)(room,wanted));
-        out->insert(out->end(),base.begin(),base.end());
+        out->reserve(primaryCount+(std::min<std::size_t>)(room,wanted));
+        out->insert(out->end(),base.begin(),base.begin()+primaryCount);
         // A single very detailed model must not starve the other verified
         // buildings. Use a common fill level, then break ties in the
         // already stable near-to-far order of the source observations.
@@ -129,7 +131,7 @@ struct DetailPlan {
         // Repeated degenerate strips cannot consume unlimited CPU work.
         std::size_t steps=std::size_t(rays::kMaxExtra)*32;
         std::vector<unsigned> skipped;
-        bool overflow=wanted>ExtraRoom(base.size());
+        bool overflow=wanted>ExtraRoom(primaryCount);
         if(overflow) {
             try {skipped.reserve(parts.size());}
             catch(...) {overflow=false;}
@@ -159,16 +161,17 @@ struct DetailPlan {
                 }
             } catch(...) {} // preserve the already constructed layer
         }
-        if(out->size()==base.size() && !out->layer)return {};
+        if(out->size()==primaryCount && !out->layer)return {};
         return out;
     }
+    std::shared_ptr<const Mesh> Build(const Mesh& base) const {return Build(base,base.size());}
 };
 
 // The two sides of a ticket never access a mutable mesh concurrently.
 // A published result has a release/acquire edge. The worker never
 // references a camera, its ticket slot or a previous publication.
 inline void CompleteDetail(const Details& ticket,const std::shared_ptr<const Mesh>& base) noexcept {
-    try {ticket->resolved=ticket->plan->Build(*base);}
+    try {ticket->resolved=ticket->plan->Build(*base,ticket->baseCount);}
     catch(...) {ticket->resolved.reset();}
     ticket->ready.store(true,std::memory_order_release);
 }
@@ -176,27 +179,34 @@ template<class Start>
 inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& ticket,Start start) noexcept {
     if(!base || !plan.Requested() || base->size()>rays::kMaxExtra){ticket.reset();return;}
     try {
+        const auto primaryCount=base->size();
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
-           ticket->baseCount==base->size() && ticket->plan->Same(plan)) {
+           ticket->baseCount<=ticket->resolved->size() && ticket->plan->Same(plan)) {
             const auto& previous=*ticket->resolved;
             // An unchanged survey can publish the exact prior allocation.
             // No tail copy, new upload, or second comparison in the renderer.
-            if(!std::memcmp(previous.data(),base->data(),base->size()*sizeof(rays::Triangle))) {
+            if(ticket->baseCount==primaryCount && (!primaryCount ||
+               !std::memcmp(previous.data(),base->data(),primaryCount*sizeof(rays::Triangle)))) {
                 ticket->applied=false;
                 return;
             }
-            // Terrain may have changed even though every indexed part
-            // is identical. Carry only the verified tail to the new base.
-            base->insert(base->end(),previous.begin()+base->size(),previous.end());
+            // A different count changes the remaining LOD budget. Keep
+            // the old, disjoint static suffix while the worker recomputes
+            // that budget. No old terrain or dynamic pose is copied.
+            const auto keep=(std::min<std::size_t>)(ExtraRoom(primaryCount),previous.size()-ticket->baseCount);
+            const auto tail=previous.begin()+ticket->baseCount;
+            base->insert(base->end(),tail,tail+keep);
             base->layer=previous.layer;
-            ticket->resolved=base;
-            ticket->applied=true;
-            return;
+            if(ticket->baseCount==primaryCount) {
+                ticket->resolved=base;
+                ticket->applied=true;
+                return;
+            }
         }
         ticket.reset();
         auto next=std::make_shared<DetailTicket>();
         next->plan=std::make_shared<const DetailPlan>(std::move(plan));
-        next->baseCount=base->size();
+        next->baseCount=primaryCount;
         if(start(next,base))ticket=std::move(next);
     } catch(...) {ticket.reset();}
 }

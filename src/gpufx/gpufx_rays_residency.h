@@ -51,6 +51,24 @@ inline unsigned DemandPages(const ExtraSnapshot& layer,unsigned spare) noexcept 
     return needed;
 }
 
+// A small initial block can finish loading before the rest of a city.
+// Permit an earlier review only after a successful, fully funded request
+// followed by a material increase. Budget denial keeps the full backoff.
+struct ResidencyReview {
+    std::uint64_t periodic=0,earliest=0;
+    unsigned lastRequest=0;
+    void Arm(std::uint64_t now,unsigned demand,bool funded) noexcept {
+        periodic=now+2000;
+        earliest=funded ? now+250 : periodic;
+        lastRequest=demand;
+    }
+    bool Due(std::uint64_t now,unsigned demand,unsigned resident) const noexcept {
+        if(now>=periodic)return true;
+        const auto high=(std::max)(lastRequest,resident);
+        return now>=earliest && demand>high && demand-high>=(std::max)(kPageWrites,high/8);
+    }
+};
+
 // A pending replacement and already submitted older generations share
 // one account. A lease is destroyed after the two D3D12 resources, not
 // when a CPU publication is superseded.
