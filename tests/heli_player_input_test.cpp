@@ -360,6 +360,27 @@ int main() {
         Put<const void*>(inputVehicle,0,image+vt);
         Check(UsesHelicopterPilot(inputVehicle),"stock helicopter keeps its rotor and rescue controller");
     }
+    {
+        alignas(16) unsigned char rotor[0x2100]{},first[16]{},replacement[16]{};
+        Put<void*>(rotor,0,image+kVt410);Put<void*>(rotor,kSelfCtrl,first);
+        Put<int>(first,8,1);Put<int>(first,12,1);Put<int>(replacement,8,1);Put<int>(replacement,12,1);
+        WeakRef cached=ObjRef::Of(rotor);
+        Check(LivePilotHelicopter(cached) && At<int>(first,12)==2,"the rescue reference retains the accepted generation");
+        Put<void*>(rotor,kSelfCtrl,replacement);
+        Check(!LivePilotHelicopter(cached),"another live helicopter at the same address cannot inherit rescue orders");
+        cached=ObjRef::Of(rotor);
+        Check(At<int>(first,12)==1 && LivePilotHelicopter(cached),"a new search can bind the new helicopter independently");
+        rotor[kDead]=1;
+        Check(!LivePilotHelicopter(cached),"a wreck cannot receive a ferry command or appear as a live rescue");
+        rotor[kDead]=0;rotor[objref::kObjectFlags]=objref::kRemoved;
+        Check(!LivePilotHelicopter(cached),"a removed scene vehicle is no longer the rescue helicopter");
+        rotor[objref::kObjectFlags]=0;Put<void*>(rotor,0,image+kVt506);inputBody=PluginBody::jet;
+        Check(!LivePilotHelicopter(cached),"a marked aircraft is excluded even while the reference is fresh");
+        inputBody=PluginBody::none;Put<int>(replacement,8,0);
+        Check(!LivePilotHelicopter(cached),"expired identity is rejected before reading the vehicle");
+        cached.Reset();
+        Check(!LivePilotHelicopter(cached) && At<int>(replacement,12)==1,"reset drops the final cached weak reference");
+    }
     CheckMedicPermission();
     Check(!InstallPlayerAttitude() && !playerAttitudeNext,"unknown attitude entry leaves the hook off");
     std::memcpy(image+kPlayerAttitude,kPlayerAttitudeSig,sizeof(kPlayerAttitudeSig));

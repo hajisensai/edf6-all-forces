@@ -2730,6 +2730,9 @@ bool GunBarrel(const unsigned char* v,const unsigned char* weapon,float* pos,flo
 
 bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullptr; }
 bool UsesHelicopterPilot(const void* vehicle) noexcept { return PilotTypeOf(vehicle)!=nullptr; }
+bool LivePilotHelicopter(const ObjRef& ref) noexcept {
+    return objref::Alive(ref) && UsesHelicopterPilot(ref.obj);
+}
 
 // The takeoff cue (HeliCue): the player at the controls of a stock helicopter (not a plugin jet on a 506 body) with
 // it on the ground (contact bit 1). The lift per rotor speed +0x1610 and the mass factor +0x161C give the rotor that
@@ -3938,7 +3941,7 @@ constexpr ULONGLONG kFirstFrames=120;
 bool HeliAlive(unsigned char* v,const ObjRef& ref,ULONGLONG made,ULONGLONG seen) noexcept {
     const ULONGLONG frame=GameFrame();
     const bool recent=seen ? frame-seen<=kAliveFrames : frame-made<=kFirstFrames;
-    return recent && objref::Alive(ref) && ref.Is(v) && Readable(v,kSeats+8) && IsHelicopter(v);
+    return recent && ref.obj==v && LivePilotHelicopter(ref) && Readable(v,kSeats+8);
 }
 bool RescueHeliAlive(const Rescue& r) noexcept { return HeliAlive(r.vehicle,r.ref,r.launchFrame,r.seenFrame); }
 

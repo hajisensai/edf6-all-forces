@@ -12,6 +12,9 @@ bool IsHelicopter(const void* vehicle) noexcept;
 // Only vehicles flown by the helicopter controller. A 506-shaped NPC
 // aircraft or plugin hull shares seat and weapon layout but not flight.
 bool UsesHelicopterPilot(const void* vehicle) noexcept;
+struct ObjRef;
+// Validate the old identity before reading the current object at its address.
+bool LivePilotHelicopter(const ObjRef& ref) noexcept;
 // The player's board button pressed for them (the stock button's code: the nearest seat they may take in reach).
 void PressBoardButton(unsigned char* human) noexcept;
 // ...the same, but the player's own way: a seat an NPC holds is taken too (crew.cpp FindSeatHook bumps the NPC).
