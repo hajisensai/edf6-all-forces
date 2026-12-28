@@ -1687,7 +1687,7 @@ set_tests_properties(worldmap_pack PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8
 # Streaming-world hi-res data (docs/notes/streamworld-data.md): local grid maths, the EDWH file, the 32 m -> 4 m integer upsampling, the COG reader.
 add_test(NAME worldmap_hires COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_hires.py")
 set_tests_properties(worldmap_hires PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
-foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey streamworld_local_trip perf_surface earth_local_spawn streamworld_recovery earth_survey streamworld_island ui_sample_check compute_pass_check native_pass_check)
+foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey streamworld_local_trip perf_surface earth_local_spawn streamworld_recovery earth_survey streamworld_island ui_sample_check compute_pass_check cluster_pass_check native_pass_check)
     add_test(NAME ${earth_test} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_${earth_test}.py")
     set_tests_properties(${earth_test} PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 endforeach()
@@ -3682,6 +3682,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_ao12.cpp src/gpufx/gpufx_ao12_game.cpp
     src/gpufx/gpufx_sky12.cpp src/gpufx/gpufx_sky12_game.cpp
     src/gpufx/gpufx_leaf12.cpp src/gpufx/gpufx_leaf12_game.cpp
+    src/gpufx/gpufx_plant12.cpp src/gpufx/gpufx_plant12_game.cpp
     src/gpufx/gpufx_cluster12.cpp src/gpufx/gpufx_cluster12_game.cpp
     src/gpufx/gpufx_decal12.cpp src/gpufx/gpufx_decal12_game.cpp
     src/gpufx/gpufx_lighting12.cpp src/gpufx/gpufx_lighting12_game.cpp

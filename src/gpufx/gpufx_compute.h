@@ -34,7 +34,7 @@ public:
     }
 #ifndef EDF6VehicleCrew_EXPORTS
     bool OrderedDivergenceForTest() const noexcept {return previous_&&!previous_->divergence.empty();}
-    void CorruptNextComparisonForTest() noexcept {if(native_)native_->CorruptNextComparisonForTest();}
+    void CorruptNextComparisonForTest(unsigned offset=73) noexcept {if(native_)native_->CorruptNextComparisonForTest(offset);}
     bool ReadControlForTest(ID3D11DeviceContext* dc,std::vector<unsigned char>& out) noexcept {
         return ReadBuffer(dc,controlCell_.Get(),16,out);
     }
@@ -109,6 +109,7 @@ private:
     };
     struct WindField {
         Volume volumes[2];
+        std::weak_ptr<const windflow::Grid> uploaded;
         std::uint64_t serial=0;
         unsigned active=0;
         ID3D11ShaderResourceView* View() const noexcept {return volumes[active].view.Get();}
@@ -118,7 +119,7 @@ private:
     ComPtr<ID3D11SamplerState> gridSampler_;
     std::uint64_t gridUploads_=0;
     bool EnsureGridSampler() noexcept;
-    bool FillGrid(ID3D11DeviceContext* context,const windflow::Grid& grid,WindField& field) noexcept;
+    bool FillGrid(ID3D11DeviceContext* context,const std::shared_ptr<const windflow::Grid>& grid,WindField& field) noexcept;
     ComPtr<ID3D11Buffer> flowBuffers_[4];
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;

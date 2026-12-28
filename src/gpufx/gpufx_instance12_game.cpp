@@ -164,6 +164,48 @@ void Resource(ID3D11DeviceContext* dc,bool pixel,unsigned index,unsigned id) noe
     } else Log("INSTANCE12 binding id=%u stage=%s slot=%u dim=%u fmt=%u",id,stage,index,
                UINT(d.ViewDimension),UINT(d.Format));
 }
+// The single-target forward path shares the map geometry, but reads
+// a different environment and light volume. Only inspect bound metadata
+// at its real terminal; never export a shader or map a graphics resource.
+void ForwardBindings(ID3D11DeviceContext* dc,UINT id,const D3D11_BLEND_DESC& blend) noexcept {
+    for(UINT i=8;i<=10;++i)Resource(dc,true,i,id);
+    ComPtr<ID3D11DeviceContext1> context;
+    UINT first=0,count=0;
+    ComPtr<ID3D11Buffer> constants;
+    if(SUCCEEDED(dc->QueryInterface(IID_PPV_ARGS(&context))))
+        context->PSGetConstantBuffers1(3,1,&constants,&first,&count);
+    const auto cb=Buffer(constants.Get());
+    const auto& op=blend.RenderTarget[0];
+    Log("INSTANCE12 forward id=%u cb3=%u/%u/%u usage=%u flags=%X src=%u/%u dst=%u/%u op=%u/%u",
+        id,cb.ByteWidth,first,count,UINT(cb.Usage),cb.BindFlags,UINT(op.SrcBlend),UINT(op.SrcBlendAlpha),
+        UINT(op.DestBlend),UINT(op.DestBlendAlpha),UINT(op.BlendOp),UINT(op.BlendOpAlpha));
+    for(UINT i=5;i<=6;++i) {
+        ComPtr<ID3D11ShaderResourceView> input;
+        dc->PSGetShaderResources(i,1,&input);
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};if(input)input->GetDesc(&view);
+        UINT start=0,size=0,mip=0,levels=0;
+        if(view.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBEARRAY) {
+            const auto& range=view.TextureCubeArray;
+            start=range.First2DArrayFace;size=range.NumCubes*6;mip=range.MostDetailedMip;levels=range.MipLevels;
+        } else if(view.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBE) {
+            size=6;mip=view.TextureCube.MostDetailedMip;levels=view.TextureCube.MipLevels;
+        } else if(view.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2DARRAY) {
+            const auto& range=view.Texture2DArray;
+            start=range.FirstArraySlice;size=range.ArraySize;mip=range.MostDetailedMip;levels=range.MipLevels;
+        }
+        Log("INSTANCE12 forwardView id=%u slot=%u dim=%u format=%u slices=%u/%u mips=%u/%u",
+            id,i,UINT(view.ViewDimension),UINT(view.Format),start,size,mip,levels);
+    }
+    for(UINT i=0;i<4;++i) {
+        ComPtr<ID3D11SamplerState> sampler;
+        dc->PSGetSamplers(i,1,&sampler);
+        D3D11_SAMPLER_DESC d{};if(sampler)sampler->GetDesc(&d);
+        Log("INSTANCE12 forwardSampler id=%u slot=%u present=%d filter=%X uvw=%u/%u/%u cmp=%u "
+            "aniso=%u lod=%g/%g bias=%g",id,i,bool(sampler),UINT(d.Filter),UINT(d.AddressU),
+            UINT(d.AddressV),UINT(d.AddressW),UINT(d.ComparisonFunc),d.MaxAnisotropy,
+            double(d.MinLOD),double(d.MaxLOD),double(d.MipLODBias));
+    }
+}
 void Details(ID3D11DeviceContext* dc,const Sample& key,unsigned id,const Layout& layout,
              ID3D11Buffer* const* vertices,const UINT* offsets,ID3D11Buffer* ib,UINT start,
              ID3D11RenderTargetView* const* targets,ID3D11DepthStencilView* depth,UINT n,UINT instances) noexcept {
@@ -216,6 +258,7 @@ void Details(ID3D11DeviceContext* dc,const Sample& key,unsigned id,const Layout&
         stencil,UINT(rd.CullMode),rd.DepthBias,rd.ScissorEnable,mask,enables,writes);
     for(unsigned i=0;i<4;++i)Resource(dc,false,i,id);
     for(unsigned i=0;i<8;++i)Resource(dc,true,i,id);
+    if(key.pass==1 && key.flags==1 && key.targets==1)ForwardBindings(dc,id,bd);
     if(!layout.count || scene.layouts>=kMaxRows)return;
     for(unsigned i=0;i<scene.layouts;++i)if(scene.printed[i]==layout.stamp)return;
     scene.printed[scene.layouts++]=layout.stamp;

@@ -26,6 +26,16 @@ struct Difference {
     unsigned maxAt=0,maxUnits=0,max11=0,max12=0;
     double maxAbs=0;
 };
+struct Physics {
+    // Per comparison, maxima over both domains. Conservation bounds
+    // compare two solutions with the same open boundaries and sources.
+    double position=0,velocity=0,temperature=0,potential=0,divergence=0;
+    double massKg=0,heatJ=0,kineticJ=0,bias=0,drift=0,ratio=0;
+    double massRatio=0,heatRatio=0,kineticRatio=0;
+    unsigned invalid=0,discrete=0;
+    const char* refused=nullptr;
+    bool Accepted() const noexcept {return !refused;}
+};
 struct Stats {
     Mode mode=Mode::Off;
     const char* error=nullptr;
@@ -33,6 +43,8 @@ struct Stats {
     unsigned epochs=0,refusals=0,mismatches=0;
     unsigned differences=0;
     Difference difference[8]{};
+    Physics physics{},worst[kStages]{};
+    std::uint64_t changedWords[kStages]{},changedBytes[kStages]{},bounded[kStages]{};
     unsigned shadowReads=0,recovered=0;
     std::uint64_t verifiedBytes=0,firstDifference=0;
     // CPU bookkeeping of actual handoffs. An already proved pair can
@@ -107,16 +119,16 @@ public:
         const auto state=Begin(context,plan);
         if(state==Path::Published)return true;
         const bool ok=original();
-        if(state==Path::Compare)End(context,ok);
+        if(state==Path::Compare)End(plan,ok);
         return ok;
     }
 #ifndef EDF6VehicleCrew_EXPORTS
-    void CorruptNextComparisonForTest() noexcept;
+    void CorruptNextComparisonForTest(unsigned offset=73) noexcept;
 #endif
 private:
     enum class Path { Reference,Compare,Published };
     Path Begin(ID3D11DeviceContext*,const Plan&) noexcept;
-    void End(ID3D11DeviceContext*,bool) noexcept;
+    void End(const Plan&,bool) noexcept;
     struct Impl;
     Stats stats_{};
     std::unique_ptr<Impl> self_;

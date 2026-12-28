@@ -55,6 +55,27 @@ class ComputePassCheck(unittest.TestCase):
         self.assertFalse(review(RUN+rows("fallback=compute device hr=80004005 mismatches=0 first=0"),
                                 "native")["verified"])
 
+    def test_bounded_physical_differences(self):
+        row = ("bounded stage=1 epoch=1 n=1 changedWords=2 changedBytes=3 positionM=0 "
+               "velocityMps=5.96e-08 temperatureK=9.53e-07 potential=0 divergence=0 "
+               "massKg=8.47e-09 heatJ=0.00255 kineticJ=7.77e-08 biasMps=3.63789e-12 "
+               "driftM=1.81895e-13 massRatio=1e-06 heatRatio=0.0001 kineticRatio=0.0001 "
+               "worstRatio=0.015625 invalid=0 discrete=0")
+        second = row.replace("n=1 ", "n=2 ").replace("changedWords=2", "changedWords=5").replace("changedBytes=3", "changedBytes=8")
+        result = review(RUN+rows(row, second), "native")
+        self.assertTrue(result["verified"], result)
+        self.assertEqual(result["changedWords"], 5)
+        self.assertEqual(result["changedBytes"], 8)
+        self.assertEqual(result["worst"]["temperatureK"], 9.53e-7)
+        self.assertFalse(review(rows(INIT, row)+RUN, "native")["verified"])
+        self.assertFalse(review(RUN+rows(row, row), "native")["verified"])
+        for a, b in (("positionM=0", "positionM=3"), ("invalid=0", "invalid=1"), ("discrete=0", "discrete=1"),
+                     ("epoch=1", "epoch=2"), ("stage=1", "stage=2"), ("worstRatio=0.015625", "worstRatio=0"),
+                     ("velocityMps=5.96e-08", "velocityMps=0.1"), ("massRatio=1e-06", "massRatio=1.2"),
+                     ("kineticRatio=0.0001", "kineticRatio=inf"), ("heatRatio=0.0001", "heatRatio=1.3"),
+                     ("driftM=1.81895e-13", "driftM=0.001"), ("changedWords=2", "changedWords=0")):
+            self.assertFalse(review(RUN+rows(row.replace(a,b)), "native")["verified"], a)
+
     def test_region_diagnostics(self):
         event = ("diff stage=1 epoch=1 key=128 kernel=CsProject region=air bytes=524288 first=4 "
                  "offset=4 value11=3F800000 value12=3F800001 changedBytes=8 changedWords=7 nonfinite=0 "

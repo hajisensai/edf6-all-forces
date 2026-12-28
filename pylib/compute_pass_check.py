@@ -31,6 +31,43 @@ def _parse(body, keys):
     return fields
 
 
+_METRICS = ("positionM", "velocityMps", "temperatureK", "potential", "divergence", "massKg",
+            "heatJ", "kineticJ", "biasMps", "driftM", "massRatio", "heatRatio", "kineticRatio", "worstRatio")
+
+
+def _physics(fields, epoch, seen, previous):
+    f = _parse(fields, ("stage", "epoch", "n", "changedWords", "changedBytes", "invalid", "discrete", *_METRICS))
+    index = _number(f["stage"], 3)
+    item = {name: _number(f[name], _U64) for name in ("n", "changedWords", "changedBytes")}
+    if (index not in seen or _number(f["epoch"]) != epoch or f["invalid"] != "0" or f["discrete"] != "0" or
+            not 0 < item["n"] <= item["changedWords"] <= item["changedBytes"] <= 4*item["changedWords"]):
+        raise ValueError("missing approval or invalid bounded comparison")
+    for name in _METRICS:
+        if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?(?:e[+-]?[0-9]+)?", f[name]):
+            raise ValueError("malformed physics metric")
+        item[name] = value = float(f[name])
+        if not math.isfinite(value):
+            raise ValueError("nonfinite physics metric")
+    # Printed values are decimal snapshots of the same bounds used in C++.
+    # The normalized conservation values account for the actual air mass,
+    # thermal inventory and kinetic energy in each domain separately.
+    limits = dict(positionM=.0005, driftM=.0005, velocityMps=(128 if index == 1 else 4*200)*2**-23,
+                  temperatureK=512*2**-23, potential=512*2**-23, divergence=768*2**-23,
+                  massRatio=1, heatRatio=1, kineticRatio=1)
+    if item["worstRatio"] > 1 or any(item[k]/limit > item["worstRatio"]+1.e-8 for k, limit in limits.items()):
+        raise ValueError("out-of-bounds physics metric")
+    if index != 1 and any(item[k] for k in _METRICS[2:-1]):
+        raise ValueError("volume metrics on a non-volume stage")
+    if (index == 1 and item["positionM"]) or (index == 3 and item["velocityMps"]):
+        raise ValueError("invalid physics stage")
+    prior = previous.get(index, {})
+    if (item["n"] <= prior.get("n", 0) or any(item[k] < prior[k] for k in prior) or
+            item["changedWords"]-prior.get("changedWords", 0) < item["n"]-prior.get("n", 0)):
+        raise ValueError("non-monotonic physical comparison")
+    previous[index] = item
+    return index, item
+
+
 def review(text: str, mode: str) -> dict:
     """Require a matching device and same-epoch approval for every activation.
 
@@ -39,7 +76,8 @@ def review(text: str, mode: str) -> dict:
     first-use record represents one dispatch, one frame or all four stages.
     """
     problems, devices, fallbacks, restored = [], [], [], []
-    stages, differences = {}, []
+    stages, differences, bounded = {}, [], []
+    previous = {}
     current = None
     seen, live = set(), set()
     epoch = reads = total = mismatches = 0
@@ -98,6 +136,7 @@ def review(text: str, mode: str) -> dict:
                     raise ValueError("repeated initialization without a comparison")
                 current = dict(line=line_no, proofs=0, publications=0, bytes=0, proofReads=0, epoch=0)
                 devices.append(current)
+                previous = {}
                 seen, live = set(), set()
                 epoch = reads = total = 0
                 continue
@@ -105,6 +144,10 @@ def review(text: str, mode: str) -> dict:
             if not current:
                 raise ValueError("compute event before device initialization")
             event, _, fields = body.partition(" ")
+            if event == "bounded":
+                index, metrics = _physics(fields, epoch, seen, previous)
+                bounded.append(dict(line=line_no, device=len(devices), epoch=epoch, stage=_STAGES[index], **metrics))
+                continue
             if event not in ("verified", "native", "restored"):
                 raise ValueError("unknown compute event")
             if event == "restored":
@@ -170,7 +213,12 @@ def review(text: str, mode: str) -> dict:
     if mode == "native" and not live:
         fail("no verified native activation in the active epoch")
     native = [name for name in _STAGES if stages.get(name, {}).get("native")]
+    latest = {(row["device"], row["stage"]): row for row in bounded}
+    worst = {k: max((v[k] for v in latest.values()), default=0.0) for k in _METRICS}
     return dict(mode=mode, verified=not problems, problems=problems, installed=bool(devices),
+                physical=list(latest.values()), worst=worst,
+                changedWords=sum(v["changedWords"] for v in latest.values()),
+                changedBytes=sum(v["changedBytes"] for v in latest.values()),
                 devices=devices, restored=restored, stages=stages, native_stages=native,
                 proof_only=[name for name in _STAGES if name in stages and name not in native],
                 unobserved=[name for name in _STAGES if name not in stages],

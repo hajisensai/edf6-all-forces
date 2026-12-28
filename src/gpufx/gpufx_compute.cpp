@@ -1021,8 +1021,9 @@ bool ComputeSim::EnsureGridSampler() noexcept {
     }
     return true;
 }
-bool ComputeSim::FillGrid(ID3D11DeviceContext* c,const windflow::Grid& g,WindField& field) noexcept {
-    if(!EnsureGridSampler())return false;
+bool ComputeSim::FillGrid(ID3D11DeviceContext* c,const std::shared_ptr<const windflow::Grid>& grid,WindField& field) noexcept {
+    if(!grid || !EnsureGridSampler())return false;
+    const auto& g=*grid;
     if(field.serial!=g.serial) {
         const unsigned next=field.active^1u;
         Volume& volume=field.volumes[next];
@@ -1039,7 +1040,7 @@ bool ComputeSim::FillGrid(ID3D11DeviceContext* c,const windflow::Grid& g,WindFie
         }
         const UINT pitch=static_cast<UINT>(sizeof(windflow::Value))*g.nx;
         c->UpdateSubresource(volume.texture.Get(),0,nullptr,g.values.data(),pitch,pitch*g.nz);
-        field.active=next;field.serial=g.serial;++gridUploads_;
+        field.active=next;field.serial=g.serial;field.uploaded=grid;++gridUploads_;
     }
     return true;
 }
@@ -1260,7 +1261,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         if(f.now>now_ && EnsureGridSampler())c->CSSetSamplers(0,1,gridSampler_.GetAddressOf());
         if(const auto* grid=f.ambient.grid.get();grid && grid->Valid() && f.now>now_ &&
            std::isfinite(grid->dx+grid->dz+grid->minX+grid->minZ+f.ambient.moved[0]+f.ambient.moved[1]+f.ambient.moved[2]) &&
-           FillGrid(c,*grid,fields_[0])) {
+           FillGrid(c,f.ambient.grid,fields_[0])) {
             grids.values[0]=grid;
             k.mapCorner[0]=grid->minX+f.ambient.moved[0];
             k.mapCorner[1]=f.ambient.moved[1];
@@ -1275,7 +1276,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 // A stale fine field cannot override a new parent publication.
                 if(!detail || detail->serial!=grid->serial || !detail->Valid() ||
                    !std::isfinite(detail->dx+detail->dz+detail->minX+detail->minZ) ||
-                   !FillGrid(c,*detail,fields_[i+1]))continue;
+                   !FillGrid(c,f.ambient.detail[i],fields_[i+1]))continue;
                 grids.values[i+1]=detail;
                 views[i+1]=fields_[i+1].View();
                 k.fineCorner[i][0]=detail->minX+f.ambient.moved[0];
@@ -1534,8 +1535,20 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
         if(shared) {
             k.mapScale[0]=k.fineScale[0][0];k.mapScale[1]=k.fineScale[0][1];
         }
-        windtexture::Publish(publishedGrid_,gridEpoch,c,fields_[shared ? 1 : 0].View(),gridSampler_.Get(),
-                             shared ? k.fineCorner[0] : k.mapCorner,k.mapScale,fields_[0].serial,now_);
+        const auto index=shared?1u:0u;
+        const auto& field=fields_[index];
+        const auto& current=shared?f.ambient.detail[0]:f.ambient.grid;
+        const auto& volume=field.volumes[field.active];
+        // A new object spuriously reusing the serial is not the texture
+        // we uploaded. Keep the regular view, withhold its CPU peer.
+        auto uploaded=field.uploaded.lock();
+        if(gridEpoch!=windtexture::Epoch() || !uploaded || !uploaded->Valid() ||
+           uploaded.get()!=grids.values[index] || uploaded.get()!=current.get() ||
+           uploaded.owner_before(current) || current.owner_before(uploaded) ||
+           uploaded->serial!=field.serial || field.serial!=fields_[0].serial ||
+           uploaded->nx!=volume.nx || uploaded->nz!=volume.nz)uploaded.reset();
+        windtexture::Publish(publishedGrid_,gridEpoch,c,field.View(),gridSampler_.Get(),
+                             shared ? k.fineCorner[0] : k.mapCorner,k.mapScale,fields_[0].serial,now_,uploaded);
     } else if(advanced)publishedGrid_.reset();
     ReadWind(c,steppedAir,observed);
     return true;

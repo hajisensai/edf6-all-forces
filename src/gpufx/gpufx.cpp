@@ -7,6 +7,7 @@
 #include "gpufx_compute12.h"
 #include "gpufx_sky12.h"
 #include "gpufx_leaf12.h"
+#include "gpufx_plant12_game.h"
 #include "gpufx_cluster12.h"
 #include "gpufx_decal12.h"
 #include "gpufx_fxaa12.h"
@@ -2877,6 +2878,8 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
+        if(Cfg().enabled && Cfg().debug && Cfg().nativePlant12)
+            InstallNativePlant12(true);
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
             Cfg().nativeMesh12,Cfg().nativeInterface12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
@@ -2928,7 +2931,7 @@ void Tick() noexcept {
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
         sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute ||
+        wantCompute || (sessionConfig.debug && sessionConfig.nativePlant12) ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
@@ -2939,6 +2942,7 @@ void Tick() noexcept {
     ui12::SetOffline((sessionConfig.nativeInterface12 || debugDraw) && offline);
     SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
     SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
+    SetNativePlant12Offline(sessionConfig.debug && sessionConfig.nativePlant12 && offline);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
@@ -3174,6 +3178,7 @@ void Reset() noexcept {
     ui12::SetOffline(false);
     SetNativeSky12Offline(false);
     SetNativeLeaf12Offline(false);
+    SetNativePlant12Offline(false);
     SetNativeLayer12Offline(false);
     SetNativeAO12Offline(false);
     SetNativeLighting12Offline(false);
@@ -3184,6 +3189,7 @@ void Reset() noexcept {
     ResetNativeAO12();
     ResetNativeSky12();
     ResetNativeLeaf12();
+    ResetNativePlant12();
     ResetNativeLighting12();
     ResetNativeCluster12();
     ResetNativeDecal12();
@@ -3267,6 +3273,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         ResetNativeAO12();
         ResetNativeSky12();
         ResetNativeLeaf12();
+        ResetNativePlant12();
         ResetNativeLighting12();
         ResetNativeCluster12();
         ResetNativeDecal12();

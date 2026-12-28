@@ -3,6 +3,7 @@
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_instance12_game.h"
+#include "gpufx_plant12_game.h"
 #include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
@@ -47,6 +48,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
     const auto hr=device->CreateVertexShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnVertex(*out,bytes,length);
+        plant12::Tag(*out,bytes,length);
         instance12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnVertex(*out,bytes,length);
@@ -59,6 +61,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
     const auto hr=device->CreatePixelShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnPixel(*out,bytes,length);
+        plant12::Tag(*out,bytes,length);
         instance12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnPixel(*out,bytes,length);

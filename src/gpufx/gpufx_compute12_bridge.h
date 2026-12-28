@@ -1,6 +1,7 @@
 #pragma once
 #include "dx12_device.h"
 #include "gpufx_compute12.h"
+#include "gpufx_compute12_quality.h"
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -125,6 +126,7 @@ struct Bridge {
     Block outputs[8]{};
     UINT length=0,count=0,viewN=0;
     bool validPrefix=false;
+    HRESULT readStatus=S_OK;
     void Forget() noexcept {
         for(auto& block:outputs)block={};
         count=length=viewN=0;
@@ -269,8 +271,8 @@ struct Bridge {
             context->CopySubresourceRegion(b.target,0,b.offset,0,0,linear11.Get(),0,&box);
         }
     }
-    bool Compare(Stats& stats,bool inject,unsigned stage,unsigned key) noexcept {
-        stats.differences=0;
+    bool Compare(Stats& stats,unsigned inject,unsigned stage,unsigned key,const quality::Input& in) noexcept {
+        stats.physics={};stats.differences=0;stats.firstDifference=0;readStatus=S_OK;
         BindingScope restore(context.Get());
         const D3D11_BOX active{0,0,0,length,1,1};
         context->CopySubresourceRegion(nativeRead.Get(),0,0,0,0,linear11.Get(),0,&active);
@@ -280,25 +282,28 @@ struct Bridge {
             context->CopySubresourceRegion(originalRead.Get(),0,b.start,0,0,b.target,0,&box);
         }
         D3D11_MAPPED_SUBRESOURCE original{},candidate{};
-        if(FAILED(context->Map(originalRead.Get(),0,D3D11_MAP_READ,0,&original)))return false;
-        if(FAILED(context->Map(nativeRead.Get(),0,D3D11_MAP_READ,0,&candidate))) {
+        readStatus=context->Map(originalRead.Get(),0,D3D11_MAP_READ,0,&original);
+        if(FAILED(readStatus))return false;
+        readStatus=context->Map(nativeRead.Get(),0,D3D11_MAP_READ,0,&candidate);
+        if(FAILED(readStatus)) {
             context->Unmap(originalRead.Get(),0);return false;
         }
         ++stats.shadowReads;validPrefix=false;
-        bool equal=true;
+        bool complete=true;
+        UINT compared=0;
         const auto* first=static_cast<const Byte*>(original.pData);
         const auto* second=static_cast<const Byte*>(candidate.pData);
 #ifndef EDF6VehicleCrew_EXPORTS
         // Test the actual byte comparison and offset reporting. The
         // mapped resources stay read-only, and neither solver is changed.
         std::unique_ptr<Byte[]> changed;
-        if(inject && length && count) {
+        if(inject!=UINT_MAX && length && count) {
             changed.reset(new(std::nothrow) Byte[length]);
             if(changed) {
                 std::memcpy(changed.get(),second,length);
-                changed[(std::min)(outputs[0].bytes-1,73u)]^=1;
+                changed[(std::min)(outputs[0].bytes-1,inject)]^=1;
                 second=changed.get();
-            } else equal=false;
+            } else {readStatus=E_OUTOFMEMORY;complete=false;}
         }
 #else
         (void)inject;
@@ -309,19 +314,23 @@ struct Bridge {
             if(b.sorted) {
                 // Indirect args are packed first and compared in full.
                 UINT live=0;std::memcpy(&live,first+4,4);
-                if(live>viewN){equal=false;break;}
+                if(live>viewN){readStatus=E_INVALIDARG;complete=false;break;}
                 validPrefix=live!=0;bytes=live*static_cast<UINT>(sizeof(Instance));
             }
+            quality::Check(stats.physics,in,static_cast<Stage>(stage),key,i,first+b.start,second+b.start,bytes);
+            // Byte diagnostics are separate from physical acceptance.
+            // Even bit-identical floats must still be finite and in range.
             if(std::memcmp(first+b.start,second+b.start,bytes)!=0) {
                 auto& d=stats.difference[stats.differences++];
                 d=Inspect(b,stage,key,i,first+b.start,second+b.start,bytes);
-                if(equal)stats.firstDifference=d.first;
-                equal=false;
+                if(stats.differences==1)stats.firstDifference=d.first;
             }
-            if(equal)stats.verifiedBytes+=bytes;
+            compared+=bytes;
         }
         context->Unmap(nativeRead.Get(),0);context->Unmap(originalRead.Get(),0);
-        return equal;
+        if(!complete || !stats.physics.Accepted())return false;
+        stats.verifiedBytes+=compared;
+        return true;
     }
 };
 } // namespace crew::gpufx::compute12::detail

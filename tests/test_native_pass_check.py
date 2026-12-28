@@ -54,6 +54,22 @@ class NativePassCheck(unittest.TestCase):
             self.assertEqual(result['proofs']['fxaa'][0]['changed'],1824)
         self.assertFalse(review(FXAA,fxaa=True,lighting=True)['verified'])
 
+    def test_lighting_bounds_require_display_space_evidence(self):
+        current=('different=1 approved=1 verdict=bounded status=bounded hr=00000000 '
+                 'checked=465 missing=0 nonfinite=0 alphaDiff=0 leaks=0 rgbPixels=1 ratio=0.00215053763 '
+                 'noticeable=0 peakAbs=0.0001 peakRel=0.0003 peakDisplay=0.07 rms=0.000003 '
+                 'displayRms=0.0019 bias=0.00015 region=1 cluster=0 regionPower=0.0049')
+        text=lighting().replace('different=0 approved=1 status=identical hr=00000000',current)
+        text=text.replace('fallback=0 approved=1','fallback=0 approved=1 bounded=1 exact=0')
+        self.assertTrue(review(text,lighting=True)['verified'])
+        for k,bad in [('checked','10'),('missing','1'),('nonfinite','1'),('alphaDiff','1'),('leaks','1'),
+                      ('rgbPixels','2'),('ratio','0'),('peakAbs','nan'),('peakRel','0.1'),('peakDisplay','3'),
+                      ('displayRms','0.1'),('region','130'),('cluster','1'),('regionPower','5'),
+                      ('rms','-1'),('bias','0.02'),('verdict','exact'),('bounded','0'),('different','2791')]:
+            import re
+            changed=re.sub(r'\b'+k+r'=\S+',k+'='+bad,text)
+            self.assertFalse(review(changed,lighting=True)['verified'],k)
+
     def test_lighting_bindings(self):
         for token,change in [('views=837F','views=837E'),('shared=7F','shared=8F'),('cb=405','cb=404'),
                              ('cube=71','cube=0'),('shadow=41','shadow=0'),('ao=34','ao=0'),

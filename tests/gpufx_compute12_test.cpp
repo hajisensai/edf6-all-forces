@@ -2,7 +2,8 @@
 // --synthetic-hardware explicitly selects
 // the local hardware adapter for a separate byte comparison. No timing
 // queries or counters are created on either backend.
-// Every result comparison is byte-exact, never an image tolerance.
+// The WARP peer remains byte-exact on the same inputs. Exercise bounded
+// physical differences and exact decision fields independently.
 #include "gpufx/gpufx_compute.h"
 #include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_compute12_bridge.h"
@@ -262,6 +263,14 @@ void Basic(Software& host) {
         CHECK(x.published[index]==before.published[index]+rounds);
     }
     pair.CompareParticles();CHECK(pair.CompareView()>0);
+    const auto accepted=x.bounded[2];
+    const auto words=x.changedWords[2];
+    pair.port.CorruptNextComparisonForTest(0); // a single ULP in X, not a descriptor
+    f.recordCount=0;f.now+=.016f;
+    StartCount();pair.Step(f);CheckCount(2,1,0);
+    CHECK(x.bounded[2]==accepted+1 && x.changedWords[2]==words+1);
+    CHECK(x.differences==1 && x.firstDifference==0 && x.physics.position>0);
+    CHECK(x.physics.ratio<1 && !x.mismatches && !x.blocked);
     // Drain a final unobserved result at destruction. The DX11 tile
     // reader can still be live after the private list has retired.
     CHECK(pair.port.Prepare(pair.dc,pair.view,pair.proj,true,0));
@@ -326,6 +335,35 @@ void DivergenceOrder(Pair& pair,const SimFrame& f) {
     CHECK(reordered>0); // the edge case must actually reject reassociation
 }
 
+void WindLease(Pair& pair) {
+    SimFrame input{};input.clear=true;input.now=.05f;
+    input.ambient.grid=Grid(1001,9,-20,-32);
+    auto& sim=pair.stock;
+    CHECK(sim.Simulate(pair.dc,input));
+    const auto first=windtexture::Read(pair.dc,input.now);
+    CHECK(first && first->volume==input.ambient.grid);
+    input.clear=false;
+    const auto uploads=sim.GridUploads();
+    for(unsigned size:{9u,7u}) {
+        input.ambient.grid=Grid(1001,size,-20,-32);
+        input.now+=.05f;
+        CHECK(sim.Simulate(pair.dc,input));
+        const auto copy=windtexture::Read(pair.dc,input.now);
+        CHECK(copy && !copy->volume && sim.GridUploads()==uploads);
+    }
+    CHECK(first && first->volume && first->volume->serial==1001);
+    input.ambient.grid=Grid(1002,7,-20,-32);
+    input.ambient.detail[0]=Grid(1002,4,-4,-6);
+    input.now+=.05f;CHECK(sim.Simulate(pair.dc,input));
+    const auto fine=windtexture::Read(pair.dc,input.now);
+    CHECK(fine && fine->volume==input.ambient.detail[0] && fine->parameters.corner[0]==-4.f);
+    input.ambient.detail[1]=Grid(1002,5,-2,-3);
+    input.now+=.05f;CHECK(sim.Simulate(pair.dc,input));
+    const auto split=windtexture::Read(pair.dc,input.now);
+    CHECK(split && split->volume==input.ambient.grid && split->parameters.corner[0]==-20.f);
+    windtexture::Invalidate();CHECK(!windtexture::Read(pair.dc,input.now));
+}
+
 void AirCases(Software& host) {
     Pair pair;
     if(!pair.Init(host,Mode::Native)){CHECK(false);return;}
@@ -356,8 +394,8 @@ void AirCases(Software& host) {
     CHECK(result.native[static_cast<unsigned>(Kernel::Jacobi)]==40);
     CHECK(result.joinedAir==4 && result.handoffs==4);
     CHECK(result.publishedBytes==4ull*(kCells*2u*16u+2u*sizeof(GpuParticle)));
-    const auto air=result.published[1];f.now+=.001f;
-    pair.Step(f);CHECK(result.published[1]==air&&result.shadowReads==read);
+    const auto priorAir=result.published[1];f.now+=.001f;
+    pair.Step(f);CHECK(result.published[1]==priorAir&&result.shadowReads==read);
     // Small steps still sample the previous Air field and both
     // boundary masks. Joined spawns must use exactly the same residual.
     f.recordCount=1;f.records=&birth[1];
@@ -423,6 +461,33 @@ void AirCases(Software& host) {
         pair.CompareAir(2);pair.CompareProbe(*remote);
     }
     CHECK(!pair.port.Status12().mismatches && !pair.port.Status12().blocked);
+
+    // Two independently evolving solver states, 120 consecutive pairs
+    // of source-driven updates, reversing jets and a pressure projection
+    // at every step. Never reseed or replace either state in the loop.
+    f.ambient.probe.reset();f.clear=true;f.recordCount=2;f.records=birth;
+    f.fields=1;f.now=.05f;
+    const auto before=pair.port.Status12();
+    constexpr unsigned interval=120;
+    for(unsigned step=0;step<interval;++step) {
+        f.ambient.windows[0].jets[0].speed=(step/20)%2? -7.f:7.f;
+        f.sources.spots[0].power=(step/30)%2?-.0625f:.125f;
+        if(!pair.port.Simulate(pair.dc,f)){CHECK(false);return;}
+        f.now+=.06f;f.clear=false;f.recordCount=0;
+    }
+    const auto& after=pair.port.Status12();
+    CHECK(!after.blocked&&!after.mismatches&&after.epochs==before.epochs+1);
+    CHECK(after.compared[1]==before.compared[1]+interval);
+    CHECK(after.compared[2]==before.compared[2]+interval);
+    const unsigned jacobi=static_cast<unsigned>(Kernel::Jacobi);
+    CHECK(after.proof[jacobi]==before.proof[jacobi]+10*interval);
+    const auto& air=after.worst[1];
+    CHECK(air.ratio<=1&&air.massRatio<=1&&air.heatRatio<=1&&air.kineticRatio<=1);
+    CHECK(air.drift<=quality::position&&after.worst[2].position<=quality::position);
+    std::printf("physical steps=%u velocity=%.9g temperature=%.9g position=%.9g drift=%.9g "
+                "mass=%.9g heat=%.9g kinetic=%.9g\n",
+                interval,air.velocity,air.temperature,after.worst[2].position,air.drift,air.massKg,air.heatJ,air.kineticJ);
+    WindLease(pair);
 }
 void MaxSort(Software& host) {
     Pair pair;
@@ -626,6 +691,80 @@ bool Synthetic(Software& host) {
     return !mismatched;
 }
 
+
+void PhysicalLimits() {
+    namespace q=compute12::quality;
+    using Cell=std::array<float,4>;
+    std::vector<Cell> base(kCells),candidate(kCells);
+    BoundaryConstants walls{};
+    for(auto& row:walls.layers[0])row=crew::atmo::LayerAt(0);
+    SimConstants sim{};sim.domains=1;sim.flowDt=.1f;sim.now=.5f;
+    Plan p{Stage::Air};p.sim=&sim;p.walls=&walls;
+    q::Drift drift{};
+    const auto desc=Smoke();
+    q::Input in{&p,&desc,1,&drift};
+    const auto inspect=[&](unsigned index,const void* a,const void* b,unsigned bytes) {
+        Physics x{};
+        q::Check(x,in,p.stage,0,index,static_cast<const q::Byte*>(a),static_cast<const q::Byte*>(b),bytes);
+        return x;
+    };
+    const auto field=[&]() {
+        return inspect(0,base.data(),candidate.data(),kCells*sizeof(Cell));
+    };
+    base[22]={.5f,.15f,-.1f,1.5f};candidate=base;
+    candidate[22][1]=std::nextafter(base[22][1],1.f);
+    auto v=field();CHECK(v.Accepted()&&v.velocity>0&&v.ratio<1);
+    candidate[22][1]+=.001f;CHECK(!field().Accepted());
+    candidate=base;candidate[22][3]+=1.f;CHECK(!field().Accepted());
+    base[22][3]=1.e-6f;candidate=base;candidate[22][3]*=-1;
+    v=field();CHECK(!v.Accepted()&&v.temperature<q::temperature);
+    base[22][3]=candidate[22][3]=std::numeric_limits<float>::quiet_NaN();
+    v=field();CHECK(!v.Accepted()&&v.invalid);
+    base[22][3]=candidate[22][3]=61;CHECK(!field().Accepted());
+    base.assign(kCells,{});candidate=base;candidate[0][0]=1.e-8f;
+    walls.grids[0].Mark(0,0,0);
+    CHECK(!field().Accepted());
+    walls.grids[0]={};
+    // Every single cell obeys the pointwise envelope. Domain-wide
+    // bias, heat, mass and energy must still be detected independently.
+    candidate.assign(kCells,Cell{0,0,0,2.e-5f});
+    v=field();CHECK(!v.Accepted()&&v.temperature<q::temperature&&v.heatRatio>1);
+    candidate.assign(kCells,Cell{5.e-6f,0,0,0});
+    v=field();CHECK(!v.Accepted()&&v.velocity<q::wind&&v.kineticRatio>1);
+    for(auto& row:walls.layers[0])row=crew::atmo::LayerAt(11000);
+    base.assign(kCells,Cell{0,0,0,-120.f});
+    candidate.assign(kCells,Cell{0,0,0,-120.f+5.4e-5f});
+    v=field();CHECK(!v.Accepted()&&v.temperature<q::temperature&&v.massRatio>1);
+    // A coherent error allowed for one step accumulates into visible
+    // displacement if the same bias persists. No sensor or GPU timing.
+    drift={};base.assign(kCells,Cell{11,0,0,0});candidate.assign(kCells,Cell{11.f+1e-5f,0,0,0});
+    unsigned count=0;
+    for(;count<600;++count){v=field();if(!v.Accepted())break;}
+    CHECK(count>120&&count<600&&v.drift>q::position);
+    std::printf("drift negative rejected step=%u bias=%.9g drift=%.9g\n",count+1,v.bias,v.drift);
+    p.stage=Stage::Advance;sim.origin[2]=-12.f;
+    auto a=Emit(0).p;
+    a.pos[0]=.49999f;a.pos[1]=1.f;
+    auto b=a;
+    const auto particles=[&]() {return inspect(0,&a,&b,sizeof(a));};
+    b.pos[0]=std::nextafter(a.pos[0],1.f);CHECK(particles().Accepted());
+    b.pos[0]=.50001f;v=particles();CHECK(!v.Accepted()&&v.position<q::position&&v.discrete);
+    b=a;b.vel[0]+=.1f;CHECK(!particles().Accepted());
+    b=a;b.kill=sim.now;CHECK(!particles().Accepted());
+    b=a;b.serial^=1;CHECK(!particles().Accepted());
+    b=a;b.desc=kNoDesc;CHECK(!particles().Accepted());
+    b=a;b.stir=std::numeric_limits<float>::infinity();CHECK(!particles().Accepted());
+    p.stage=Stage::View;ViewConstants view{};view.n=1024;view.live=4;p.view=&view;
+    std::array<unsigned,4> args{4,4,0,0},fresh=args;
+    fresh[1]=3;CHECK(!inspect(0,&args,&fresh,sizeof(args)).Accepted());
+    fresh[1]=args[1]=5;CHECK(!inspect(0,&args,&fresh,sizeof(args)).Accepted());
+    std::array<unsigned,2048> keys{};auto shifted=keys;
+    shifted[10]=1;CHECK(!inspect(2,&keys,&shifted,sizeof(keys)).Accepted());
+    shifted=keys;shifted[7]=1;CHECK(!inspect(2,&keys,&shifted,sizeof(keys)).Accepted());
+    Instance old{};old.size=1;auto next=old;
+    next.frame=1;CHECK(!inspect(1,&old,&next,sizeof(old)).Accepted());
+}
+
 void ComparisonEdges() {
     // A one-ULP change at byte 4, signed zero, infinities and NaN payloads
     // must remain distinguishable. No epsilon or float-only equality.
@@ -656,8 +795,13 @@ int main(int argc,char** argv) {
     const bool synthetic=hardware || (argc==2&&!std::strcmp(argv[1],"--synthetic-warp"));
     validation=synthetic || (argc>1&&!std::strcmp(argv[1],"--debug"));
     const bool on12=argc>1&&!std::strcmp(argv[argc-1],"--on12");
+    if(argc==2&&!std::strcmp(argv[1],"--cpu")) {
+        ComparisonEdges();PhysicalLimits();
+        std::printf("compute12 CPU checks=%u failures=%u\n",checks,failures);
+        return failures?1:0;
+    }
     if(argc>3 || (argc==3&&(!validation||!on12)) || (argc==2&&!validation&&!on12&&!hardware))return 2;
-    Configuration();ComparisonEdges();
+    Configuration();ComparisonEdges();PhysicalLimits();
     if(validation&&!ValidationLayer()){std::puts("SKIP: D3D12 debug layer unavailable");return 77;}
     Software host;
     if(!host.Open(nullptr,hardware)) {

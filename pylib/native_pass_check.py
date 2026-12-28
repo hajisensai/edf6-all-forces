@@ -1,6 +1,7 @@
 """Check actual game output ownership. Comparison frames are never counted as native."""
 from __future__ import annotations
 
+import math
 import re
 
 _FIELDS = re.compile(r'\b(\w+)=([^\s]+)')
@@ -18,10 +19,38 @@ def _size(text):
     return x,y
 
 
+def _lighting_quality(v, pixels):
+    """Verify the original HDR image against the independently logged display-space limits."""
+    verdict=v['verdict']
+    names=('checked','missing','nonfinite','alphaDiff','leaks','rgbPixels','noticeable','region','cluster','different')
+    q={name:int(v[name]) for name in names}
+    q.update({name:float(v[name]) for name in ('ratio','peakAbs','peakRel','peakDisplay','rms','displayRms','bias','regionPower')})
+    if any(not math.isfinite(x) or x<0 for x in q.values()):
+        raise ValueError('negative or nonfinite lighting statistic')
+    n=q['rgbPixels']
+    if (q['checked']!=pixels or q['missing'] or q['nonfinite'] or q['alphaDiff'] or q['leaks']
+            or verdict not in ('exact','bounded') or v['status']!=verdict
+            or (verdict=='exact')!=(q['different']==0)
+            or not n<=q['different']<=n*6+3*(pixels-n) or not math.isclose(q['ratio'],n/pixels,rel_tol=1.e-8)
+            or q['peakAbs']>.25 or q['peakRel']>.025 or q['peakDisplay']>2
+            or n>max(1,pixels//400) or q['noticeable']>min(n,max(1,pixels//4000))
+            or q['region']>min(n,128) or bool(q['region'])!=bool(n)
+            or q['cluster']>min(q['region'],q['noticeable'],16) or q['regionPower']>4
+            or q['rms']>.001 or q['displayRms']>.02 or q['bias']>.0002+2./pixels):
+        raise ValueError('incomplete coverage, visible lighting deviation, or inconsistent receipt')
+    q['verdict']=verdict
+    return q
+
+
 def _proof(prefix,role,v):
     w,h = _size(v['extent'])
-    if int(v['hr'],16) or int(v['different']) or v['approved']!='1':
-        raise ValueError('not identical or not approved')
+    quality=None
+    if int(v['hr'],16) or v['approved']!='1':
+        raise ValueError('render target rejected')
+    if prefix=='LIGHTING12' and 'verdict' in v:
+        quality=_lighting_quality(v,w*h)
+    elif int(v['different']):
+        raise ValueError('difference without a valid field-specific receipt')
     if prefix=='SKY12':
         n=int(v['changedPixels'])
         bpp={10:8,24:4,26:4,28:4}[int(v['fmt'])]
@@ -42,7 +71,7 @@ def _proof(prefix,role,v):
     elif prefix in ('LAYER12','LIGHTING12'):
         n = int(v['changedPixels'])
         if (int(v['fmt'])!=10 or tuple(map(int,v['groups'].split('x')))!=((w+15)//16,(h+15)//16,1)
-                or int(v['compared'])!=w*h*8 or not 0<n<=w*h or v['status']!='identical'):
+                or int(v['compared'])!=w*h*8 or not 0<n<=w*h or (quality is None and v['status']!='identical')):
             raise ValueError('missing changed HDR pixels or incomplete comparison')
     else:
         x,y = _size(v['half'])
@@ -55,7 +84,9 @@ def _proof(prefix,role,v):
                 or clear and (changed[0] or changed[2])):
             raise ValueError('invalid occlusion chain, coverage or byte count')
         n=changed[1]
-    return dict(generation=int(v['generation']),number=int(v['n']),extent=v['extent'],bytes=int(v['compared']),changed=n)
+    record=dict(generation=int(v['generation']),number=int(v['n']),extent=v['extent'],bytes=int(v['compared']),changed=n)
+    if quality is not None:record['quality']=quality
+    return record
 
 
 def _lighting(role,v,stats):
@@ -101,7 +132,7 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                 continue
             if prefix not in installed:
                 raise ValueError('record before installation')
-            if (prefix=='LIGHTING12' and raw.startswith(('path ','transport ','delta ','mismatch '))) or (
+            if (prefix=='LIGHTING12' and raw.startswith(('path ','transport ','delta ','mismatch ','terms ','camera '))) or (
                     prefix=='AO12' and raw.startswith(('trace ','delta '))):
                 # Diagnostics describe a failed proof, not a new candidate.
                 # They never approve a path, even if a private repeat matched.
@@ -141,6 +172,11 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                     raise ValueError('invalid sky submission')
             elif prefix=='LIGHTING12':
                 _lighting(role,v,stats)
+                if 'quality' in verified[-1]:
+                    for verdict in ('exact','bounded'):
+                        stats[verdict]=int(v[verdict])
+                        if stats[verdict]!=sum(p['quality']['verdict']==verdict for p in verified):
+                            raise ValueError('incorrect lighting quality counts')
                 seen=sum(logs[r]['frames'] for r in _ROLE[prefix] if r!=role and r in logs)
                 if stats['calls']<stats['skipped']+stats['frames']+seen:
                     raise ValueError('lighting branches counted twice')

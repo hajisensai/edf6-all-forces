@@ -1,8 +1,8 @@
 // Isolated one-world experiment only. Run the actual EDF.dll 0x678CCB46
 // motion-to-capsule bounds, seven layer assignment and masks, SIMD
 // tree queries, capsule ray intersection, pair scheduler, overlap traversal and pair collector.
-// We supply the small prebuilt leaves, query filter, a prescribed
-// constant-speed track and the receiving query vector. No live step,
+// We supply the query filter and velocity. 0xE531F0 integrates the
+// physical motion and orientation in the private image. No live step,
 // AI, damage dispatch, solver or claim of a functioning world plug-in.
 namespace islands {
 constexpr unsigned kCells=3,kPerCell=7,kRows=kCells*kPerCell,kLast=5;
@@ -647,6 +647,50 @@ void TreePressure() {
     std::printf("native SIMD tree lookup: %u rows, %u nodes, %u queries, %u matches, no pool writes\n",
                 index.roots,index.nodes,runs,contacts);
 }
+void Advance(Byte* moving) {
+    // 0xDF737F uses this integration kernel on ordered linear and
+    // angular rates with four copies of the same interval. Advance the
+    // physical centre and orientation, with no substitute for a solver.
+    alignas(16) const float dt[]={1.f/60.f,1.f/60.f,1.f/60.f,1.f/60.f};
+    using Integrate=void(__fastcall*)(const void*,const void*,const void*,void*);
+    reinterpret_cast<Integrate>(image+0xE531F0)(moving+0x60,moving+0x70,dt,moving);
+}
+void Attitude() {
+    auto* moving=moves[kLast];
+    At<double>(moving,0x10)=.125;
+    At<double>(moving,0x18)=32.25;
+    At<double>(moving,0x20)=-.375;
+    At<float>(moving,0x60)=120.f;
+    At<float>(moving,0x64)=-30.f;
+    At<float>(moving,0x68)=180.f;
+    At<float>(moving,0x74)=.5f;
+    alignas(16) Byte same[0x80]{};
+    std::memcpy(same,moving,sizeof same);
+    double east=0.,north=0.;
+    Update(kLast);
+    for(unsigned step=1;step<=240;++step) {
+        Advance(same);Advance(moving);Update(kLast);
+        if(step%30==0) {
+            alignas(16) float by[]={east ? 65536.f : -65536.f,0.f,north ? -32768.f : 32768.f,0.f};
+            const auto was=PoseOf(kLast);
+            ShiftRange(pool.world,by,kLast,kLast+1,kLast,kLast+1);
+            CHECK(was.NativeTranslation(PoseOf(kLast),by));
+            east-=by[0];north-=by[2];
+        }
+        CHECK(Owner(kLast) && At<double>(moving,0x10)+east==.125+step*2. &&
+              At<double>(moving,0x18)==32.25-step*.5 && At<double>(moving,0x20)+north==-.375+step*double(180.f*(1.f/60.f)));
+        CHECK(At<double>(moving,0x10)+east==At<double>(same,0x10) &&
+              At<double>(moving,0x18)==At<double>(same,0x18) && At<double>(moving,0x20)+north==At<double>(same,0x20));
+        CHECK(!std::memcmp(same,moving,16) && !std::memcmp(same+0x60,moving+0x60,32));
+    }
+    CHECK(!east && !north && std::abs(At<float>(moving,4)-std::sin(1.))<.0001 &&
+          std::abs(At<float>(moving,12)-std::cos(1.))<.0001);
+    std::printf("native integration: 240 oblique travel samples, 8 orthogonal shifts, yaw quaternion %.6f/%.6f\n",
+                At<float>(moving,4),At<float>(moving,12));
+    std::memset(moving,0,16);At<float>(moving,0x0C)=1.f;
+    std::memset(moving+0x60,0,32);
+    At<double>(moving,0x18)=32.25;At<double>(moving,0x20)=0.;
+}
 void Track() {
     // The actors at both ends have deliberately identical local poses.
     // Assigning the right cell must matter for queries and pair tests.
@@ -704,9 +748,9 @@ void Track() {
                 const float local=float(start-anchor);
                 for(unsigned c=0;c<kCells;++c)CHECK(Query(int(c),local,1.f).Has(kLast)==(c==next));
             }
-            // One known 60 Hz segment. Position is prescribed; AABB,
-            // candidate generation and prior-contact rejection are native.
-            At<double>(moves[kLast],0x10)+=double(At<float>(moves[kLast],0x60))/60.;
+            // Prescribe the linear rate. The native kernel integrates
+            // the same double motion that the real bounds task reads.
+            Advance(moves[kLast]);
             Update(kLast);Publish();
             const auto candidate=Collide();
             CHECK(!candidate.foreign && candidate.total==candidate.travel[target]);
@@ -756,6 +800,7 @@ void Run() {
     Initialize();
     if(!failed)Precision();
     if(!failed)TreePressure();
+    if(!failed)Attitude();
     if(!failed)Track();
     if(!failed)exchangetest::Run();
     shapes=nullptr;systemSlot=nullptr;cpu=nullptr;

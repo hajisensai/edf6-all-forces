@@ -97,6 +97,13 @@ struct Slot {
     std::uint64_t fence=0;
     UINT next=0;
     Byte* mapped=nullptr;
+    bool recording=false;
+    HRESULT Close() noexcept {
+        if(!recording||!list)return E_UNEXPECTED;
+        recording=false;
+        return list->Close();
+    }
+    void Cancel() noexcept {if(recording)Close();}
     bool Make(ID3D12Device* d) noexcept {
         if(!alloc) {
             D3D12_DESCRIPTOR_HEAP_DESC desc{};
@@ -115,6 +122,7 @@ struct Slot {
             std::memset(mapped,0,Aligned(sizeof(BoundaryConstants),256));
         }
         if(!list || !mapped || FAILED(alloc->Reset())||FAILED(list->Reset(alloc.Get(),nullptr)))return false;
+        recording=true;
         for(auto& g:grids)g.Reset();
         next=Aligned(sizeof(BoundaryConstants),256);
         return true;
@@ -176,6 +184,7 @@ struct Solver::Impl {
     ComPtr<ID3D12PipelineState> shader[kKernels];
     ComPtr<ID3D12Resource> buffers[StorageCount];
     Bridge bridge;
+    quality::Drift drift{};
     Slot ring[kInFlight];
     Volume volume[kTextures];
     GpuDesc descriptions[kDescs]{};
@@ -187,7 +196,8 @@ struct Solver::Impl {
     std::bitset<8192> proven[kStages];
     std::bitset<kStages> loggedProof,loggedNative;
     unsigned key=0,stage=0,dispatch[kKernels]{};
-    bool scene=false,flowValid=false,inject=false,joined=false;
+    unsigned inject=UINT_MAX;
+    bool scene=false,flowValid=false,joined=false;
     HRESULT hr=S_OK;
     const char* problem=nullptr;
 
@@ -249,7 +259,7 @@ struct Solver::Impl {
         for(auto& s:proven)s.reset();
         loggedProof.reset();loggedNative.reset();
         for(auto& v:volume)v=Volume{};
-        boundary={};flowValid=false;scene=true;
+        boundary={};drift={};flowValid=false;scene=true;
         problem=nullptr;hr=S_OK;
     }
     void Table(Slot& s,const Plan& p,UINT index,UINT start=0,UINT n=0,bool flip=false) noexcept {
@@ -307,7 +317,7 @@ struct Solver::Impl {
         bool kills=false;
         for(unsigned i=0;i<p.recordCount;++i) {
             const auto& r=p.records[i];
-            if(r.slot>=kGpuParticles||written[r.slot]||(!r.op&&r.p.desc!=kNoDesc&&r.p.desc>=initialized))
+            if(r.op>kRecordKill||r.slot>=kGpuParticles||written[r.slot]||(!r.op&&r.p.desc!=kNoDesc&&r.p.desc>=initialized))
                 return Fail("invalid or duplicate particle slot");
             written.set(r.slot);kills|=r.op!=0;
             low=(std::min)(low,r.slot);high=(std::max)(high,r.slot+1);
@@ -427,7 +437,7 @@ struct Solver::Impl {
                              p.sim->count*static_cast<UINT>(sizeof(GpuParticle)),p.particles);
     }
     bool Approved(const Stats& stats,unsigned which,unsigned category) const noexcept {
-        return stats.mode==Mode::Native && !inject && which<kStages &&
+        return stats.mode==Mode::Native && inject==UINT_MAX && which<kStages &&
                category<proven[which].size() && proven[which][category];
     }
     bool CanJoin(const Stats& stats,const Plan& p) const noexcept {
@@ -521,7 +531,7 @@ struct Solver::Impl {
         }
         bridge.Pack(list);
         for(auto& u:buffers)Transition(list,u.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
-        return Check(list->Close(),"compute list close");
+        return Check(s.Close(),"compute list close");
     }
     void Count(Stats& stats,bool proof) noexcept {
         auto& counts=proof?stats.proof:stats.native;
@@ -574,13 +584,15 @@ struct Solver::Impl {
         bridge.Open(list);
         auto* const gpu=buffers[id].Get();
         if(!bridge.Import(list,host,gpu,bytes) || !bridge.Export(list,gpu,0,bytes,host)) {
-            list->Close();
+            s.Cancel();
             return Fail("restore inputs");
         }
         Transition(list,gpu,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
         bridge.Pack(list);
-        if(!Check(list->Close(),"restore list close") || !Submit(s))return false;
-        if(!bridge.Compare(stats,false,static_cast<unsigned>(Stage::Count),id==Air?1u:0u)) {
+        if(!Check(s.Close(),"restore list close") || !Submit(s))return false;
+        const quality::Input check{nullptr,descriptions,initialized,nullptr};
+        if(!bridge.Compare(stats,UINT_MAX,static_cast<unsigned>(Stage::Count),id==Air?1u:0u,check)) {
+            if(FAILED(bridge.readStatus))return Fail("restore readback",bridge.readStatus);
             ++stats.mismatches;
             return Fail("restore round trip");
         }
@@ -607,7 +619,7 @@ struct Solver::Impl {
         auto& s=ring[slotNumber%kInFlight];
         if(!Retired(context,s))return false;
         if(!Record(s,p,stats)) {
-            if(s.list)s.list->Close();
+            s.Cancel();
             return false;
         }
         prove=!Approved(stats,stage,key);
@@ -722,14 +734,29 @@ Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
 #endif
     return Path::Published;
 }
-void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
+void Solver::End(const Plan& plan,bool ok) noexcept {
     if(!self_->Fresh()){self_->bridge.Forget();return;}
     if(!ok){Block("reference refused");return;}
-    const bool injected=std::exchange(self_->inject,false);
-    if(!self_->bridge.Compare(stats_,injected,self_->stage,self_->key)) {
-        ++stats_.mismatches;Block("compute bytes");return;
+    const auto injected=std::exchange(self_->inject,UINT_MAX);
+    const quality::Input input{&plan,self_->descriptions,self_->initialized,&self_->drift};
+    const auto stage=self_->stage;
+    if(!self_->bridge.Compare(stats_,injected,stage,self_->key,input)) {
+        if(FAILED(self_->bridge.readStatus)) {
+            stats_.hr=self_->bridge.readStatus;Block("compute readback");return;
+        }
+        ++stats_.mismatches;
+        Block(stats_.physics.refused?stats_.physics.refused:"compute bytes");
+        return;
     }
-    ++stats_.compared[self_->stage];
+    ++stats_.compared[stage];
+    quality::Accumulate(stats_.worst[stage],stats_.physics);
+    if(stats_.differences) {
+        ++stats_.bounded[stage];
+        for(unsigned i=0;i<stats_.differences;++i) {
+            stats_.changedWords[stage]+=stats_.difference[i].changedWords;
+            stats_.changedBytes[stage]+=stats_.difference[i].changedBytes;
+        }
+    }
     // An all-empty draw validates its args but no actual instance.
     // Leave the view in proof mode until a non-empty prefix matched.
     if(self_->stage!=static_cast<unsigned>(Stage::View)||self_->bridge.validPrefix)
@@ -740,9 +767,21 @@ void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
         self_->loggedProof.set(self_->stage);
         Log("GPUFX COMPUTE12 verified stage=%u epoch=%u bytes=%llu",self_->stage,stats_.epochs,stats_.verifiedBytes);
     }
+    if(stats_.differences) {
+        const auto& w=stats_.worst[stage];
+        const auto n=stats_.bounded[stage];
+        if(stats_.mode==Mode::Native || !(n&(n-1)) || stats_.physics.ratio>=w.ratio)
+            Log("GPUFX COMPUTE12 bounded stage=%u epoch=%u n=%llu changedWords=%llu changedBytes=%llu "
+                "positionM=%.9g velocityMps=%.9g temperatureK=%.9g potential=%.9g divergence=%.9g "
+                "massKg=%.9g heatJ=%.9g kineticJ=%.9g biasMps=%.9g driftM=%.9g "
+                "massRatio=%.9g heatRatio=%.9g kineticRatio=%.9g worstRatio=%.9g invalid=0 discrete=0",
+                stage,stats_.epochs,n,stats_.changedWords[stage],stats_.changedBytes[stage],w.position,w.velocity,
+                w.temperature,w.potential,w.divergence,w.massKg,w.heatJ,w.kineticJ,w.bias,w.drift,
+                w.massRatio,w.heatRatio,w.kineticRatio,w.ratio);
+    }
 #endif
 }
 #ifndef EDF6VehicleCrew_EXPORTS
-void Solver::CorruptNextComparisonForTest() noexcept {if(self_)self_->inject=true;}
+void Solver::CorruptNextComparisonForTest(unsigned offset) noexcept {if(self_)self_->inject=offset;}
 #endif
 } // namespace crew::gpufx::compute12
