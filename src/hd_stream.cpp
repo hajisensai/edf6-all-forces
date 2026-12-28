@@ -7,6 +7,7 @@
 #include "hd_stream_logic.h"
 #include "hd_stream_pool.h"
 #include "hd_stream_scratch.h"
+#include "hd_stream_release.h"
 #include <memory>
 #include "config.h"
 #include "edf_layout.h"
@@ -41,6 +42,9 @@ struct Trace {
     ULONGLONG started=0;
     LONGLONG ioTicks=0,waitTicks=0;
     unsigned reads=0,polls=0,fallback=0;
+    unsigned released=0,early=0;
+    std::uint64_t releaseBytes=0,earlyBytes=0;
+    bool cleared=false;
     unsigned batches=0,errors=0,biggest=0,total=0,taken=0,finished=0,unmapped=0;
     Report peak{};
     Timer read[kRanks]{},done[kRanks]{};
@@ -63,6 +67,7 @@ struct IoTimer {
 };
 struct IoSample {unsigned polls=0,fallback=0;LONGLONG ticks=0;bool measure=false;};
 thread_local IoSample* current=nullptr;
+thread_local decoded::Receipt receipt{};
 void* stockSleep=nullptr;
 double msPerTick=0.;
 LONGLONG Now() noexcept {
@@ -95,6 +100,13 @@ std::uintptr_t __fastcall ReadDds(void* archive,void* buffer,std::uint32_t* size
     std::uint64_t generation=0;
     __try {result=scratchio::Read(archive,buffer,size,index,generation);}
     __finally {current=previous;}
+    if(receipt.request) {
+        const bool completed=!previous && (result&255u) && size;
+        __try {
+            receipt.Read(archive,buffer,completed ? *size : 0,index,
+                         epoch.load(std::memory_order_acquire),completed);
+        } __except(EXCEPTION_EXECUTE_HANDLER){receipt={};}
+    }
     // A finished batch need never pin its largest compressed member for
     // the rest of the mission. Never drop the slot under the queue lock.
     if(drained && generation) {
@@ -214,6 +226,7 @@ void AuditDone(const Queue& q) noexcept {
     const auto now=GetTickCount64();
     AcquireSRWLockExclusive(&traceLock);
     auto& t=trace;
+    if(t.started)t.cleared=true;
     if(t.started)for(unsigned k=0;k<kRanks;++k)if(n[k]) {
         t.done[k].Add(now-t.started,n[k]);
         t.finished+=n[k];
@@ -257,7 +270,8 @@ void InstallSharing() noexcept {
     if(!active.load(std::memory_order_acquire) || sharing.load())return;
     const bool installed=InstallShareHooks();
     sharing.store(installed,std::memory_order_release);
-    Log("HDSTREAM static MRAB material sharing=%d",installed ? 1 : 0);
+    Log("HDSTREAM static MRAB material sharing=%d decoded_release=%d model_rab=%d",
+        installed ? 1 : 0,installed && releaseReady ? 1 : 0,installed ? 1 : 0);
 }
 void SceneOver() noexcept {
     epoch.fetch_add(1,std::memory_order_release);
@@ -307,6 +321,8 @@ void Frame() noexcept {
     }
     Log("HDSTREAM elapsed_ms=%llu batches=%u tasks=%u taken=%u applied=%u unknown=%u errors=%u",
         now>=t.started ? now-t.started : 0ULL,t.batches,t.total,t.taken,t.finished,t.unmapped,t.errors);
+    if(t.released)Log("HDSTREAM decoded release jobs=%u cumulative_bytes=%llu before_first_clear=%u bytes_before_first_clear=%llu",
+                      t.released,static_cast<unsigned long long>(t.releaseBytes),t.early,static_cast<unsigned long long>(t.earlyBytes));
     if(t.reads)Log("HDSTREAM io reads=%u polls=%u fallback=%u ms=%.2f wait_ms=%.2f",t.reads,t.polls,t.fallback,
         static_cast<double>(t.ioTicks)*msPerTick,static_cast<double>(t.waitTicks)*msPerTick);
     for(unsigned k=0;k<kRanks;++k)if(t.expected[k])
