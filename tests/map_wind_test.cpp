@@ -390,6 +390,70 @@ void ObliqueWindows() {
     std::printf("aperture poses %u, worst cell %.9g, relative integral %.9g; old diagonal %.5g..%.5g\n",
                 tested,maxError,loss,oldMin,oldMax);
 }
+// Independent interval clipping of the exact finite segment against
+// each cell slab. A point contact does not constitute an open area.
+bool IntersectsCell(const Jet& j,double x,double y,double z) {
+    if(std::abs(y-j.center[1])>=.5+j.halfHeight)return false;
+    double low=-j.halfWidth,high=j.halfWidth;
+    const auto clip=[&](double p,double direction) {
+        if(direction==0)return std::abs(p)<=.5;
+        double a=(p-.5)/direction,b=(p+.5)/direction;
+        if(a>b)std::swap(a,b);
+        low=(std::max)(low,a);high=(std::min)(high,b);
+        return low<high;
+    };
+    return clip(x-j.center[0],j.normal[2]) && clip(z-j.center[2],-j.normal[0]);
+}
+void VoxelOpening() {
+    gpufx::boundary::Mask closed{};
+    closed.base[0]=-16;closed.base[1]=-7;closed.base[2]=-16;
+    for(int z=10;z<=22;++z)for(int x=10;x<=22;++x)for(int y=5;y<=9;++y)closed.Mark(x,y,z);
+    int extra=0,missed=0,matched=0,poses=0;
+    Ventilation vents;vents.jets.resize(1);
+    auto& jet=vents.jets.front();
+    jet.speed=3;jet.reach=4;
+    for(double angle:{0.,5.,15.,30.,39.5,45.,60.,75.,85.,90.}) {
+        const double theta=angle*.0174532925199433;
+        jet.normal[0]=angle==90 ? 0.f : float(std::cos(theta));
+        jet.normal[2]=angle==0 ? 0.f : float(std::sin(theta));
+        for(float w:{.205f,.5f,.9f,1.55f,2.75f})for(float x:{-.41f,-.2f,-.03f,.19f,.4f,.5f})
+            for(float z:{-.37f,-.175f,.01f,.215f,.42f,.5f}) {
+                jet.halfWidth=w;jet.halfHeight=.5f;jet.center[0]=x;jet.center[2]=z;
+                jet.center[1]=x==.5f ? .005f : 0.f;
+                auto mask=closed;
+                const auto cleared=mask.Open(vents);
+                if(mask.count+cleared!=closed.count || mask.Open(vents))Check(false,"opening twice must be idempotent");
+                ++poses;
+                for(int iz=10;iz<=22;++iz)for(int ix=10;ix<=22;++ix)for(int iy=5;iy<=9;++iy) {
+                    const bool hit=IntersectsCell(jet,ix-16.,iy-7.,iz-16.);
+                    const bool opened=!mask.Solid(ix,iy,iz);
+                    if(hit && opened)++matched;
+                    else if(hit)++missed;
+                    else if(opened)++extra;
+                }
+            }
+    }
+    std::printf("voxel poses %d, exact intersections %d, extra %d, missed %d\n",poses,matched,extra,missed);
+    Check(matched>4000 && !missed && !extra,"oblique aperture opens only its finite intersected cells");
+    // A rotated parking structure from NW_JYOUSUICITY. Mark the entire
+    // layer solid so the check does not assume a camera actually hit a
+    // particular wall. The frame corners are outside the finite segment.
+    gpufx::boundary::Mask layer;
+    layer.base[0]=-32;layer.base[2]=-70;
+    for(int z=0;z<32;++z)for(int x=0;x<32;++x)layer.Mark(x,10,z);
+    jet.center[0]=-16.614071f;jet.center[1]=9.851562f;jet.center[2]=-53.290779f;
+    jet.normal[0]=-.771625f;jet.normal[2]=-.636078f;
+    jet.halfWidth=2.75f;jet.halfHeight=.8515625f;
+    const auto original=layer;
+    Check(layer.Open(vents)==8 && layer.Solid(15,10,16) && layer.Solid(17,10,14) && !layer.Solid(16,10,17),
+          "the measured angled portal keeps both frame corners solid");
+    jet.normal[0]*=-1;jet.normal[2]*=-1;
+    auto shifted=original;
+    const float move[]={32768,128,-65536};
+    shifted.MoveOrigin(move);vents.MoveOrigin(move);
+    Check(shifted.Open(vents)==8 && !std::memcmp(shifted.bits,layer.bits,sizeof(layer.bits)),
+          "reversing the normal and moving the local origin keep the same opening cells");
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -408,7 +472,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

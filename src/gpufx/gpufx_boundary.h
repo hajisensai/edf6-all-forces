@@ -73,22 +73,28 @@ struct Mask {
         const unsigned before=count;
         for(const auto& j:vents.jets) {
             if(!count)break;
-            const float x=j.center[0]-base[0],y=j.center[1]-base[1],z=j.center[2]-base[2];
-            const float a=j.normal[0],b=j.normal[2];
+            const double x=double(j.center[0])-base[0],y=double(j.center[1])-base[1],z=double(j.center[2])-base[2];
+            const double a=j.normal[0],b=j.normal[2];
             if(!std::isfinite(x+y+z+a+b+j.halfWidth+j.halfHeight) ||
-               !(a*a+b*b>.96f && a*a+b*b<1.04f && j.halfWidth>0.f && j.halfHeight>0.f))continue;
-            const float normal=.52f*(std::fabs(a)+std::fabs(b))+.03f;
-            const float lateral=j.halfWidth+.49f,vertical=j.halfHeight+.49f;
-            const float ex=normal*std::fabs(a)+lateral*std::fabs(b);
-            const float ez=normal*std::fabs(b)+lateral*std::fabs(a);
-            const auto lower=[](float n,int extent){return static_cast<int>(std::ceil(std::clamp(n,0.f,float(extent))));};
-            const auto upper=[](float n,int extent){return static_cast<int>(std::floor(std::clamp(n,-1.f,float(extent-1))));};
-            const int x0=lower(x-ex,kWidth),x1=upper(x+ex,kWidth);
-            const int y0=lower(y-vertical,kHeight),y1=upper(y+vertical,kHeight);
-            const int z0=lower(z-ez,kDepth),z1=upper(z+ez,kDepth);
+               !(a*a+b*b>.96 && a*a+b*b<1.04 && j.halfWidth>0.f && j.halfHeight>0.f))continue;
+            // Exact separating axes for a finite horizontal segment and
+            // a one-metre square: X, Z and the aperture normal. An end
+            // point or corner alone has zero area. A plane lying exactly
+            // on an axial cell face spans both adjacent voxels.
+            const auto first=[](double p,int n,bool strict) {
+                return int(std::clamp(strict ? std::floor(p)+1 : std::ceil(p),0.,double(n)));
+            };
+            const auto last=[](double p,int n,bool strict) {
+                return int(std::clamp(strict ? std::ceil(p)-1 : std::floor(p),-1.,double(n-1)));
+            };
+            const double ex=.5+std::abs(b)*j.halfWidth,ez=.5+std::abs(a)*j.halfWidth;
+            const double ey=.5+j.halfHeight,normal=.5*(std::abs(a)+std::abs(b));
+            const int x0=first(x-ex,kWidth,b!=0),x1=last(x+ex,kWidth,b!=0);
+            const int y0=first(y-ey,kHeight,true),y1=last(y+ey,kHeight,true);
+            const int z0=first(z-ez,kDepth,a!=0),z1=last(z+ez,kDepth,a!=0);
+            if(y0>y1)continue;
             for(int iz=z0;iz<=z1;++iz)for(int ix=x0;ix<=x1;++ix) {
-                const float u=float(ix)-x,v=float(iz)-z;
-                if(std::fabs(u*a+v*b)>normal || std::fabs(u*b-v*a)>lateral)continue;
+                if(a && b && std::abs((ix-x)*a+(iz-z)*b)>=normal)continue;
                 for(int iy=y0;iy<=y1;++iy) {
                     auto& w=bits[iy+iz*kHeight];
                     const auto bit=1u<<ix;
