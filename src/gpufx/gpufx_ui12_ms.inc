@@ -30,8 +30,9 @@ using Target=ComPtr<ID3D11RenderTargetView>;
 bool Fail(SampleEvidence& e,const char* why,HRESULT hr=E_INVALIDARG) noexcept {
     e.failure=why;e.hr=hr;return false;
 }
-bool Compile(const char* source,const char* profile,Blob& b,SampleEvidence& e) noexcept {
-    const auto hr=D3DCompile(source,std::strlen(source),"ui12_ms",nullptr,nullptr,"main",profile,
+bool Compile(const char* source,const char* profile,Blob& b,SampleEvidence& e,
+             const D3D_SHADER_MACRO* macros=nullptr) noexcept {
+    const auto hr=D3DCompile(source,std::strlen(source),"ui12_ms",macros,nullptr,"main",profile,
                              D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&b,nullptr);
     return SUCCEEDED(hr) || Fail(e,profile,hr);
 }
@@ -223,8 +224,11 @@ struct Draw {
 };
 
 // Private replay is necessary only until the first non-empty, exact proof.
-// A second MS surface is needed solely for destinations lacking an SRV.
-// Both it and the single-sample resolve images die with this stack frame.
+// If the host has no SRV, first test every sample of the candidate for
+// bit equality with its resolve. Only a fully uniform result is allowed
+// to use this lossless reference. A single unequal sample requires the
+// second full 8x surface. Both paths still check all eight stock samples
+// and the real hardware resolve independently before any approval.
 constexpr char compareShader[]=R"(
 Texture2DMS<float4,8> reference:register(t0);
 Texture2DMS<float4,8> candidate:register(t1);
@@ -238,7 +242,12 @@ groupshared uint n,d,r;
  uint w,h,s;candidate.GetDimensions(w,h,s);
  if(all(p<uint2(w,h))) {
   uint diff=0;
+#ifdef UNIFORM_REFERENCE
+  float4 value=resolved.Load(int3(p,0));
+  [unroll]for(uint i=0;i<8;++i)diff+=any(candidate.Load(p,i)!=value);
+#else
   [unroll]for(uint i=0;i<8;++i)diff+=any(candidate.Load(p,i)!=reference.Load(p,i));
+#endif
   InterlockedAdd(n,1);
   if(diff)InterlockedAdd(d,diff);
   if(any(resolved.Load(int3(p,0))!=baseline.Load(int3(p,0))))InterlockedAdd(r,1);
@@ -255,7 +264,7 @@ struct Proof {
     Texture trial,mirror,resolve[2];
     Target output;
     View inputs[4];
-    ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11ComputeShader> shader,uniform;
     ComPtr<ID3D11Buffer> counters,readback;
     ComPtr<ID3D11UnorderedAccessView> results;
     bool Init(ID3D11Device* device,const Draw& c,SampleEvidence& e) noexcept {
@@ -265,14 +274,21 @@ struct Proof {
         if(FAILED(hr))return Fail(e,"compare program",hr);
         D3D11_TEXTURE2D_DESC d{};c.dest->GetDesc(&d);
         const bool direct=(d.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0;
+        e.proofBytes=UINT64(d.Width)*d.Height*40;
+        if(!direct) {
+            const D3D_SHADER_MACRO macros[]={{"UNIFORM_REFERENCE","1"},{nullptr,nullptr}};
+            bytecode.Reset();
+            if(!Compile(compareShader,"cs_5_0",bytecode,e,macros))return false;
+            hr=device->CreateComputeShader(bytecode->GetBufferPointer(),bytecode->GetBufferSize(),nullptr,&uniform);
+            if(FAILED(hr))return Fail(e,"uniform comparison",hr);
+        }
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format=colour;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DMS;
         d.Format=colour;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;d.MiscFlags=0;
         if(FAILED(hr=device->CreateTexture2D(&d,nullptr,&trial)) ||
            FAILED(hr=device->CreateRenderTargetView(trial.Get(),nullptr,&output)) ||
            FAILED(hr=device->CreateShaderResourceView(trial.Get(),&srv,&inputs[1])) ||
-           (!direct && FAILED(hr=device->CreateTexture2D(&d,nullptr,&mirror))) ||
-           FAILED(hr=device->CreateShaderResourceView(direct?c.dest.Get():mirror.Get(),&srv,&inputs[0])))
+           (direct && FAILED(hr=device->CreateShaderResourceView(c.dest.Get(),&srv,&inputs[0]))))
             return Fail(e,"proof target",hr);
         d.SampleDesc={1,0};
         for(UINT i=0;i<2;++i) {
@@ -294,20 +310,55 @@ struct Proof {
         auto* dc=c.dc.Get();
         Isolation scope(dc,scratch);
         if(mirror)dc->CopyResource(mirror.Get(),c.dest.Get());
-        if(!stage)dc->ResolveSubresource(resolve[1].Get(),0,trial.Get(),0,colour);
-        dc->ResolveSubresource(resolve[0].Get(),0,c.dest.Get(),0,colour);
+        else if(stage!=2 && uniform)dc->CopyResource(trial.Get(),c.dest.Get());
+        if(stage==2 || (!stage && !uniform && !mirror))
+            dc->ResolveSubresource(resolve[1].Get(),0,trial.Get(),0,colour);
+        if(stage!=2)dc->ResolveSubresource(resolve[0].Get(),0,c.dest.Get(),0,colour);
         const UINT zero[4]{};
         dc->ClearUnorderedAccessViewUint(results.Get(),zero);
-        dc->CSSetShader(shader.Get(),nullptr,0);
-        ID3D11ShaderResourceView* srv[]={inputs[0].Get(),inputs[1].Get(),inputs[2].Get(),inputs[3].Get()};
+        dc->CSSetShader(uniform?uniform.Get():shader.Get(),nullptr,0);
+        ID3D11ShaderResourceView* srv[]={inputs[0].Get(),inputs[1].Get(),inputs[stage==2?3:2].Get(),inputs[3].Get()};
         dc->CSSetShaderResources(0,4,srv);
         dc->CSSetUnorderedAccessViews(0,1,results.GetAddressOf(),nullptr);
         dc->Dispatch((c.key.w+7)/8,(c.key.h+7)/8,1);++e.comparisons;
         dc->ClearState();
-        dc->CopySubresourceRegion(readback.Get(),0,stage*16,0,0,counters.Get(),0,nullptr);
+        dc->CopySubresourceRegion(readback.Get(),0,(stage&1)*16,0,0,counters.Get(),0,nullptr);
+    }
+    bool Reference(const Draw& c,ID3DDeviceContextState* scratch,SampleEvidence& e) noexcept {
+        if(!uniform)return true;
+        Compare(c,scratch,2,e);
+        D3D11_MAPPED_SUBRESOURCE r{};
+        auto hr=c.dc->Map(readback.Get(),0,D3D11_MAP_READ,0,&r);
+        if(FAILED(hr))return Fail(e,"uniform counters",hr);
+        UINT v[4]{};if(r.pData)std::memcpy(v,r.pData,sizeof(v));
+        c.dc->Unmap(readback.Get(),0);
+        if(v[0]!=e.width*e.height || v[1]!=v[0]*8 || v[3])return Fail(e,"incomplete uniform check",E_FAIL);
+        e.validated=v[1];e.mixed=v[2];
+        if(!v[2]){e.proofStorage=1;return true;}
+        // At least one mixed pixel. Keep the original trial surface intact
+        // and compare against a second true 8x copy, exactly as in the SRV path.
+        uniform.Reset();e.proofStorage=2;
+        ComPtr<ID3D11Device> host;c.dc->GetDevice(&host);
+        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;ComPtr<IDXGIAdapter3> a;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        const UINT64 extra=UINT64(e.width)*e.height*32;
+        const UINT64 need=extra+(UINT64(128)<<20);
+        MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
+        if((GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<need) ||
+           (SUCCEEDED(host.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter.As(&a)) &&
+            SUCCEEDED(a->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) && info.Budget &&
+            (info.CurrentUsage>=info.Budget || info.Budget-info.CurrentUsage<need)))
+            return Fail(e,"mixed sample proof budget",E_OUTOFMEMORY);
+        D3D11_TEXTURE2D_DESC d{};trial->GetDesc(&d);
+        if(FAILED(hr=host->CreateTexture2D(&d,nullptr,&mirror)) ||
+           FAILED(hr=host->CreateShaderResourceView(mirror.Get(),nullptr,&inputs[0])))
+            return Fail(e,"mixed sample copy",hr);
+        e.proofBytes+=extra;
+        return true;
     }
     void Finish(const Draw& c,ID3DDeviceContextState* scratch,SampleEvidence& e) noexcept {
         auto* dc=c.dc.Get();
+        if(!Reference(c,scratch,e))return;
         Compare(c,scratch,0,e);
         // This is the only reference draw on the live image. After this
         // point even a device/readback failure must be reported consumed.
@@ -376,11 +427,9 @@ struct SampleCompositor::State {
                (!directSource || (sampled.host.Get()==c.source.Get() &&
                    post12::BorrowShared(c.source.Get(),device.Get(),&current) && current.Get()==sampled.gpu.Get()));
     }
-    bool Budget(IDXGIAdapter* adapter,const ms::Draw& c,SampleEvidence& e) noexcept {
-        D3D11_TEXTURE2D_DESC target{};c.dest->GetDesc(&target);
-        const bool direct=(target.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0;
+    bool Budget(IDXGIAdapter* adapter,SampleEvidence& e) noexcept {
         const UINT64 reserve=UINT64(128)<<20;
-        const UINT64 need=batch.LogicalBytes(key.w,key.h,e.rows)+UINT64(key.w)*key.h*(direct?40:72)+
+        const UINT64 need=batch.LogicalBytes(key.w,key.h,e.rows)+UINT64(key.w)*key.h*40+
                           (directSource?0:UINT64(key.sw)*key.sh*8)+reserve;
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
         if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<need)
@@ -551,7 +600,7 @@ struct SampleCompositor::State {
         auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
         if(FAILED(hr))return ms::Fail(e,"device",hr);
         directSource=post12::BorrowShared(c.source.Get(),device.Get(),&sampled.gpu);
-        if(!Budget(adapter.Get(),c,e))return false;
+        if(!Budget(adapter.Get(),e))return false;
         // NativeInterface12 can run independently of any exporting post pass.
         // Keep normal render targets intact and snapshot the current HDR data
         // once on D3D11 when there is no live, same-device shared import.

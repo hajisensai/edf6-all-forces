@@ -93,6 +93,16 @@ class SampleCheck(unittest.TestCase):
                 'proofs=1 fallback=0 transferBytes=4032 readback=0\n')
         self.assertTrue(review(text, 'native')['verified'])
 
+    def test_uniform_proof_requires_every_sample(self):
+        for storage, copies, validated, mixed in [(0, 40, 0, 0), (1, 40, 16588800, 0), (2, 72, 16588800, 7)]:
+            tag = (f' proofStorage={storage} proofBytes={copies*2073600} checks={2 if not storage else 3} '
+                   f'validated={validated} mixed={mixed}')
+            text = PROOF.rstrip() + tag
+            self.assertTrue(review(text, 'proof')['verified'])
+            self.assertFalse(review(text.replace(f'proofBytes={copies*2073600}', 'proofBytes=0'), 'proof')['verified'])
+            self.assertFalse(review(text.replace(f'validated={validated}', 'validated=16588799'), 'proof')['verified'])
+            self.assertFalse(review(text.replace(f'mixed={mixed}', f'mixed={0 if mixed else 1}'), 'proof')['verified'])
+
     def test_private_hdr_input_reverified_and_sized(self):
         for direct, size in [(1, 0), (0, 16588800)]:
             tag = f' input=1920x1080 directSource={direct} sourceBytes={size}'
@@ -156,6 +166,14 @@ class SampleCheck(unittest.TestCase):
         for suffix in ['UI12 stopped unstable consecutive viewport keys', 'UI12 fallback count=1 reason=busy']:
             self.assertFalse(review_mask_keys(text+suffix)['verified'])
         self.assertFalse(review_mask_keys('\n'.join(text.splitlines()[:-1]))['verified'])
+
+    def test_mask_comparison_is_full_even_when_readback_is_small(self):
+        compact = self.mask_log().replace('hr=00000000', 'hr=00000000 checks=2 cpuBytes=32')
+        self.assertTrue(review_mask_keys(compact)['verified'])
+        for before, after in [('checks=2', 'checks=1'), ('cpuBytes=32', 'cpuBytes=0'),
+                              ('compared=756', 'compared=755'), ('changed=10/1', 'changed=0/0'),
+                              ('changed=10/1', 'changed=505/0'), ('changed=10/1', 'changed=0/253')]:
+            self.assertFalse(review_mask_keys(compact.replace(before, after))['verified'], after)
 
     def test_legacy_mask_has_no_key_claim(self):
         result = review_mask_keys('UI12 fullscreen submitted=300 known=1\n')

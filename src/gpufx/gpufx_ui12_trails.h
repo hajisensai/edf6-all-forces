@@ -17,7 +17,7 @@ struct TrailEvidence {
     const char* failure=nullptr;
     HRESULT hr=S_OK;
     UINT width=0,height=0,texture=0,mips=0,depth=0,src=0,dst=0,variant=0;
-    UINT changed=0,different=0,pixels=0,checks=0,unpacked=0;
+    UINT changed=0,different=0,pixels=0,checks=0,unpacked=0,decodeDispatches=0;
     bool proof=false,submitted=false,packed=false,direct=false,consumed=false,published=false,waiting=false;
     bool Exact() const noexcept {
         return proof && consumed && !failure && changed && !different && pixels && pixels==width*height;

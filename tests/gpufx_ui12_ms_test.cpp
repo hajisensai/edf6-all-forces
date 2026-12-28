@@ -255,7 +255,15 @@ struct Fixture {
                 if(phase==2)CHECK(e.exceptions>0);
                 std::printf("one list exceptions=%u capacity=%u logicalBytes=%llu\n",e.exceptions,e.maximum,e.transferBytes);
             }
-            if(phase==0 || phase==2)CHECK(e.Exact() && e.comparisons==2 && !e.committed);
+            if(phase==0 || phase==2) {
+                CHECK(e.Exact() && !e.committed);
+                CHECK(e.comparisons==(h==127?3u:2u));
+                CHECK(e.proofStorage==(h!=127?0u:phase==0?1u:2u));
+                CHECK(e.proofBytes==UINT64(w)*h*(e.proofStorage==2?72u:40u));
+                CHECK(e.validated==(h==127?e.samples:0u));
+                CHECK((e.mixed!=0)==(h==127 && phase==2));
+                std::printf("storage=%u bytes=%llu comparisons=%u\n",e.proofStorage,e.proofBytes,e.comparisons);
+            }
             if(e.proof)CHECK(e.Exact() && (phase==0 || phase==2 || phase==4));
             else {CHECK(e.committed && !e.comparisons && !e.samples);++published;}
             std::vector<UINT> ours,stock;

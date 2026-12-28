@@ -109,16 +109,19 @@ struct Surface {
         if(z)dc->CopyResource(readZ.Get(),z.Get());
     }
 };
-bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,UINT pitch,UINT h) {
+bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,UINT pitch,UINT h,UINT64* diff=nullptr) {
     if(!a && !b)return true;
     CHECK(a && b);
     D3D11_MAPPED_SUBRESOURCE x{},y{};
     CALL(dc->Map(a,0,D3D11_MAP_READ,0,&x));
     CALL(dc->Map(b,0,D3D11_MAP_READ,0,&y));
     bool equal=true;
-    for(UINT i=0;i<h;++i)if(std::memcmp(static_cast<unsigned char*>(x.pData)+x.RowPitch*i,
-                                        static_cast<unsigned char*>(y.pData)+y.RowPitch*i,pitch)) {
-        std::printf("first different row %u\n",i);equal=false;break;
+    for(UINT i=0;i<h;++i) {
+        const auto* p=static_cast<const BYTE*>(x.pData)+x.RowPitch*i;
+        const auto* q=static_cast<const BYTE*>(y.pData)+y.RowPitch*i;
+        if(!std::memcmp(p,q,pitch))continue;
+        if(!diff){std::printf("first different row %u\n",i);equal=false;break;}
+        for(UINT j=0;j<pitch;++j)*diff+=p[j]!=q[j];
     }
     dc->Unmap(b,0);dc->Unmap(a,0);
     return equal;
@@ -251,6 +254,13 @@ struct Scene {
             if(consumer){DrawState(true);dc->Draw(6,0);}
             expected.Read(dc.Get());
             actual.Start(dc.Get(),pass);
+            UINT64 changed=0,changedZ=0;
+            if(seed==1) {
+                // Independent reference for the compact proof's byte totals.
+                actual.Read(dc.Get());
+                CHECK(Compare(dc.Get(),actual.readRgb.Get(),expected.readRgb.Get(),pitch,height,&changed));
+                CHECK(Compare(dc.Get(),actual.readZ.Get(),expected.readZ.Get(),width*4,height,&changedZ));
+            }
             DrawState();
             Evidence e{};
             if(!renderer.Take(dc.Get(),material.code,quad,true,e)) {
@@ -263,6 +273,9 @@ struct Scene {
                 CHECK(e.proof && e.Exact() && e.known && !e.committed && e.changed);
                 CHECK(!expected.z || e.changedZ);
                 CHECK(e.bytes==UINT64(pitch+(expected.z?width*4u:0u))*height);
+                CHECK(e.comparisons==(colour==DXGI_FORMAT_R16G16B16A16_FLOAT && depth==DXGI_FORMAT_D32_FLOAT?2u:0u));
+                CHECK(e.changed==changed && e.changedZ==changedZ);
+                std::printf("proof bytes=%llu checks=%u changed=%llu/%llu\n",e.bytes,e.comparisons,e.changed,e.changedZ);
                 ++references;
             } else {
                 CHECK(!e.proof && !e.bytes && e.known && e.committed);

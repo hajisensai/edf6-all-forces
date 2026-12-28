@@ -75,7 +75,7 @@ struct Fixture {
     ComPtr<ID3D11VertexShader> vs[2];
     ComPtr<ID3D11PixelShader> ps[2];
     ComPtr<ID3D11InputLayout> ia[2];
-    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11SamplerState> sampler,deep;
     ComPtr<ID3D11RasterizerState> rs;
     ComPtr<ID3D11BlendState> mix[2];
     ComPtr<ID3D11DepthStencilState> states[2];
@@ -123,6 +123,8 @@ struct Fixture {
         D3D11_SAMPLER_DESC s{};s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
         s.ComparisonFunc=D3D11_COMPARISON_NEVER;s.MaxAnisotropy=1;s.MaxLOD=FLT_MAX;s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         HR(d->CreateSamplerState(&s,&sampler));
+        s.MinLOD=9.25f;
+        HR(d->CreateSamplerState(&s,&deep));
         D3D11_RASTERIZER_DESC raster{};raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;
         raster.DepthClipEnable=raster.ScissorEnable=TRUE;HR(d->CreateRasterizerState(&raster,&rs));
         D3D11_TEXTURE2D_DESC desc{};desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
@@ -144,6 +146,7 @@ struct Fixture {
         desc.Width=desc.Height=64;desc.MipLevels=7;
         for(UINT i=0;i<5;++i) {
             desc.Format=formats[i];
+            desc.Width=i==2?32:64;desc.Height=i==2?4096:64;desc.MipLevels=i==2?13:7;
             HR(d->CreateTexture2D(&desc,nullptr,&albedo[i]));HR(d->CreateShaderResourceView(albedo[i].Get(),nullptr,&srv[i]));
         }
         return true;
@@ -161,15 +164,17 @@ struct Fixture {
         dc->RSSetViewports(1,&vp);dc->RSSetState(rs.Get());dc->RSSetScissorRects(1,&rect);
         dc->VSSetShader(vs[particle].Get(),nullptr,0);dc->PSSetShader(ps[particle].Get(),nullptr,0);
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);dc->IASetInputLayout(ia[particle].Get());
-        for(UINT mip=0;mip<7;++mip) {
-            const UINT size=64>>mip;
-            const UINT pitch=index>=2?((size+3)/4)*(index==2?8:16):size*4;
-            std::vector<BYTE> image(std::size_t(pitch)*(index>=2?(size+3)/4:size));
+        D3D11_TEXTURE2D_DESC shape{};albedo[index]->GetDesc(&shape);
+        for(UINT mip=0;mip<shape.MipLevels;++mip) {
+            const UINT width=(std::max)(1u,shape.Width>>mip);
+            const UINT height=(std::max)(1u,shape.Height>>mip);
+            const UINT pitch=index>=2?((width+3)/4)*(index==2?8:16):width*4;
+            std::vector<BYTE> image(std::size_t(pitch)*(index>=2?(height+3)/4:height));
             for(UINT j=0;j<image.size();++j)image[j]=BYTE(43+3*j+phase*5+mip*7);
             if(index==4)for(UINT j=0;j<image.size();j+=16)image[j]=0x40;
             dc->UpdateSubresource(albedo[index].Get(),mip,nullptr,image.data(),pitch,0);
         }
-        dc->PSSetShaderResources(0,1,srv[index].GetAddressOf());dc->PSSetSamplers(0,1,sampler.GetAddressOf());
+        dc->PSSetShaderResources(0,1,srv[index].GetAddressOf());dc->PSSetSamplers(0,1,index==2?deep.GetAddressOf():sampler.GetAddressOf());
         FLOAT camera[152]{},world[16]{},tint[8]{.91f,.72f,.96f,.7f,1};
         camera[0]=camera[5]=camera[10]=camera[32]=camera[37]=camera[42]=camera[47]=1;
         camera[48]=camera[53]=camera[58]=camera[63]=1;camera[27]=-1;
@@ -238,7 +243,8 @@ struct Fixture {
                                 "result=%s hr=%08lx\n",shared,k,e.proof,e.changed,e.different,e.direct,e.submitted,
                                 e.failure?e.failure:"ok",e.hr);
                 CHECK(taken && e.consumed && e.direct==shared && e.submitted && e.packed);
-                CHECK(e.unpacked==(k>=2?7u:0u));
+                CHECK(e.unpacked==(k==2?13u:k>=2?7u:0u));
+                CHECK(e.decodeDispatches==(k==2?2u:k>=2?1u:0u));
                 if(!phase)CHECK(e.Exact() && e.checks==2 && !e.published);
                 else CHECK(e.published && !e.checks && !e.proof);
                 ComPtr<ID3D11RenderTargetView> r;ComPtr<ID3D11DepthStencilView> dsv;

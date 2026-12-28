@@ -32,12 +32,14 @@ bool Compile(const char* src,Blob& out,TrailEvidence& e) noexcept {
 // still perform all filtering in 12, checked by an exact HDR comparison.
 constexpr char unpack[]=R"(
 Texture2D<float4> source:register(t0);
-RWTexture2D<float4> target:register(u0);
+RWTexture2D<float4> target[8]:register(u0);
 [numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID) {
- uint w,h,sw,sh;target.GetDimensions(w,h);source.GetDimensions(sw,sh);
- if(any(p>=uint2(w,h)))return;
- uint mip=firstbithigh(max(sw,sh))-firstbithigh(max(w,h));
- target[p]=source.Load(int3(p,mip));
+ uint w,h,sw,sh,count;target[0].GetDimensions(w,h);source.GetDimensions(0,sw,sh,count);
+ uint first=firstbithigh(max(sw,sh))-firstbithigh(max(w,h));
+ [unroll]for(uint i=0;i<8;++i) {
+  uint2 size=max(uint2(w,h)>>i,1u);
+  if(first+i<count && all(p<size))target[i][p]=source.Load(int3(p,first+i));
+ }
 })";
 constexpr char parameters[]=R"(
 cbuffer Camera:register(b0){uint4 camera[36];}
@@ -646,10 +648,15 @@ struct Trails::State {
         if(texture.key.Compressed()) {
             dc->CSSetShader(decode.Get(),nullptr,0);
             dc->CSSetShaderResources(0,1,c.textureView.GetAddressOf());
-            for(UINT i=0;i<texture.key.mips;++i) {
-                dc->CSSetUnorderedAccessViews(0,1,texture.levels[i].GetAddressOf(),nullptr);
+            // Consecutive UAVs refer to disjoint mip levels. Every texel
+            // is decoded by the original D3D11 texture unit exactly once.
+            for(UINT i=0;i<texture.key.mips;i+=8) {
+                ID3D11UnorderedAccessView* levels[8]{};
+                const UINT n=(std::min)(8u,texture.key.mips-i);
+                for(UINT j=0;j<n;++j)levels[j]=texture.levels[i+j].Get();
+                dc->CSSetUnorderedAccessViews(0,8,levels,nullptr);
                 dc->Dispatch(((std::max)(1u,texture.key.w>>i)+7)/8,((std::max)(1u,texture.key.h>>i)+7)/8,1);
-                ++e.unpacked;
+                e.unpacked+=n;++e.decodeDispatches;
             }
             dc->ClearState();
         } else dc->CopyResource(texture.copy.host.Get(),c.source.Get());

@@ -88,11 +88,13 @@ struct Session {
             ++tests;
             if(telemetry)Log("UI12 MS proof=%llu extent=%ux%u samples=%u pixels=%u changed=%u different=%u resolvedDifferent=%u "
                 "accepted=%d consumed=%d tiles=%u/%u result=%s hr=%08lX batch=%d lists=%u imports=%u "
-                "metadataCount=%u metadataCapacity=%u overflow=%u transferBytes=%llu input=%ux%u directSource=%d sourceBytes=%llu",
+                "metadataCount=%u metadataCapacity=%u overflow=%u transferBytes=%llu input=%ux%u directSource=%d sourceBytes=%llu "
+                "proofStorage=%u proofBytes=%llu checks=%u validated=%u mixed=%u",
                 tests,e.width,e.height,e.samples,e.pixels,
                 e.changed,e.different,e.resolvedDifferent,e.Exact(),e.consumed,e.returned,e.tiles,
                 e.failure?e.failure:e.Exact()?"exact":"empty",e.hr,e.batch,e.lists,e.imports,e.exceptions,
-                e.maximum,e.overflow,e.transferBytes,e.sourceWidth,e.sourceHeight,e.directSource,e.sourceBytes);
+                e.maximum,e.overflow,e.transferBytes,e.sourceWidth,e.sourceHeight,e.directSource,e.sourceBytes,
+                e.proofStorage,e.proofBytes,e.comparisons,e.validated,e.mixed);
             if(e.failure || tests>=5 || (selected==Mode::Proof && e.Exact()))stopped=true;
         }
         if(telemetry && e.committed) {

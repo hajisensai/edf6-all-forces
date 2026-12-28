@@ -71,7 +71,7 @@ void Count(const TrailEvidence& e,bool indexed) noexcept {
     if(e.proof && e.consumed)Count(origin,indexed?Op::DrawIndexed:Op::Draw,Path::Game11);
     if(e.submitted)Count(origin,indexed?Op::DrawIndexedInstanced:Op::DrawInstanced,
                            e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12);
-    Count(origin,Op::Dispatch,Path::Bridge11,UINT(e.packed)+e.unpacked);
+    Count(origin,Op::Dispatch,Path::Bridge11,UINT(e.packed)+e.decodeDispatches);
     Count(origin,Op::Dispatch,Path::Proof11,e.checks);
 }
 struct Session {
@@ -79,22 +79,22 @@ struct Session {
     UINT generation=0;
     bool retiring=false,stopped=false;
     UINT64 requests=0,eligible=0,proofs=0,accepted=0,published=0,shared=0,stock=0,other=0;
-    UINT64 indexed=0,particles=0,privateDepth=0,expanded=0;
+    UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0;
     void Reset() noexcept {
         const auto now=epoch.load(std::memory_order_acquire);
         if(now!=generation) {
             if(eligible)Report("retire");
             generation=now;stopped=false;retiring=!backend.Reset();
             requests=eligible=proofs=accepted=published=shared=stock=other=0;
-            indexed=particles=privateDepth=expanded=0;
+            indexed=particles=privateDepth=expanded=decoded=0;
         } else if(retiring)retiring=!backend.Reset();
     }
     void Report(const char* stage) const noexcept {
         Log("UI12 trails summary generation=%u stage=%s requests=%llu eligible=%llu other=%llu "
             "proofs=%llu accepted=%llu published=%llu indexed=%llu particles=%llu shared=%llu "
-            "privateDepth=%llu expandedMips=%llu stock=%llu",
+            "privateDepth=%llu expandedMips=%llu stock=%llu decodeDispatches=%llu",
             generation,stage,requests,eligible,other,proofs,accepted,published,indexed,particles,shared,
-            privateDepth,expanded,stock);
+            privateDepth,expanded,stock,decoded);
     }
     bool Handle(ID3D11DeviceContext* dc,const Request& r) noexcept {
         if(stopped || retiring || !r.state || At<ID3D11DeviceContext*>(r.state,8)!=dc || !Current(r.generation))return false;
@@ -125,7 +125,7 @@ struct Session {
         }
         if(e.published) {
             ++published;indexed+=t.Indexed();particles+=t.Particle();shared+=e.direct;
-            privateDepth+=e.depth!=0;expanded+=e.unpacked;
+            privateDepth+=e.depth!=0;expanded+=e.unpacked;decoded+=e.decodeDispatches;
         } else if(!taken) {
             ++stock;
             if(!e.waiting && (stock<=4 || !(stock%1000)))

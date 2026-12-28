@@ -35,7 +35,7 @@ struct Evidence {
     UINT colour=0,z=0,source=0;
     UINT64 bytes=0,different=0,changed=0,changedZ=0;
     bool directSource=false,revalidated=false;
-    UINT key=0;
+    UINT key=0,comparisons=0;
     bool cached=false,saturated=false;
     bool proof=false,reused=false,consumed=false,committed=false,known=false,issued=false;
     bool Exact() const noexcept {

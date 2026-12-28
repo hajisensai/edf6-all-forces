@@ -3,6 +3,7 @@
 // D3D12 touches only private surfaces. D3D11 owns all original resources,
 // including the DSV compression state used by subsequent game draws.
 #include "gpufx_ui12.h"
+#include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -293,6 +294,7 @@ struct Snapshot {
         return valid;
     }
 };
+#include "gpufx_ui12_mask_check.inc"
 struct Link {
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D11Fence> alias;
@@ -391,7 +393,13 @@ struct Compositor::State {
             sampled.host=command.source;
             directView=command.sampledView;
         } else if(!sampled.Create(host.Get(),device.Get(),key.sw,key.sh,key.input,false))return Refuse(e,"input bridge");
-        if(!colour.Create(host.Get(),device.Get(),key.w,key.h,key.rt,false))return Refuse(e,"colour bridge");
+        const auto format=(!key.indexed && key.rt==DXGI_FORMAT_R16G16B16A16_FLOAT && key.z==DXGI_FORMAT_D32_FLOAT) ?
+            DXGI_FORMAT_R16G16B16A16_TYPELESS:key.rt;
+        if(!colour.Create(host.Get(),device.Get(),key.w,key.h,format,false)) {
+            colour={};
+            if(format==key.rt || !colour.Create(host.Get(),device.Get(),key.w,key.h,key.rt,false))
+                return Refuse(e,"colour bridge");
+        }
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srv.Format=key.input;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
@@ -584,11 +592,26 @@ struct Compositor::State {
         e.proof=!approved;
         if(approved && !allowCommit)return false;
         if(!c.permit.Current() || (c.indexed && !c.indexed->Current()))return Refuse(e,"session",E_ABORT);
-        if(e.proof && (!rgb.Init(host.Get(),c.colour.Get(),key.rt) ||
+        MaskCheck compare;
+        const bool hdrProof=e.proof && !key.indexed && key.rt==DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                            key.z==DXGI_FORMAT_D32_FLOAT;
+        if(hdrProof && !MaskCheck::Reserve(key.w,key.h,1)) {
+            rejected=true;return Refuse(e,"mask proof budget",E_OUTOFMEMORY);
+        }
+        const bool compact=hdrProof && compare.Init(host.Get(),colour.host.Get(),z.host.Get());
+        // Never hold a partially allocated GPU proof alongside a legacy
+        // capture on a device lacking one of the typed views.
+        if(hdrProof && !compact) {
+            compare={};
+            if(!MaskCheck::Reserve(key.w,key.h,3)) {
+                rejected=true;return Refuse(e,"mask readback budget",E_OUTOFMEMORY);
+            }
+        }
+        if(e.proof && !compact && (!rgb.Init(host.Get(),c.colour.Get(),key.rt) ||
                       (c.depth && !depth.Init(host.Get(),c.depth.Get(),key.z)))) {
             rejected=true;return Refuse(e,"private reference");
         }
-        if(e.proof) {
+        if(e.proof && !compact) {
             dc->CopyResource(rgb.before.Get(),c.colour.Get());
             if(c.depth)dc->CopyResource(depth.before.Get(),c.depth.Get());
         }
@@ -618,6 +641,7 @@ struct Compositor::State {
         if(e.proof) {
             // Reference remains the one and only draw on the host
             // image. A failed readback must never draw a second time.
+            if(compact)compare.Compare(dc.Get(),c,e,0);
             if(key.indexed) {
                 // Validate the published texture too. Restore every
                 // original pixel before blending the reference.
@@ -627,13 +651,20 @@ struct Compositor::State {
                 dc->DrawIndexed(6,0,0);
             } else dc->Draw(6,0);
             e.consumed=true;
-            dc->CopyResource(rgb.actual.Get(),c.colour.Get());
-            if(!key.indexed)dc->CopyResource(rgb.trial.Get(),colour.host.Get());
-            if(c.depth) {
-                dc->CopyResource(depth.actual.Get(),c.depth.Get());
-                dc->CopyResource(depth.trial.Get(),z.host.Get());
+            bool read=false;
+            if(compact) {
+                compare.Compare(dc.Get(),c,e,1);
+                read=compare.Read(dc.Get(),e);
+            } else {
+                dc->CopyResource(rgb.actual.Get(),c.colour.Get());
+                if(!key.indexed)dc->CopyResource(rgb.trial.Get(),colour.host.Get());
+                if(c.depth) {
+                    dc->CopyResource(depth.actual.Get(),c.depth.Get());
+                    dc->CopyResource(depth.trial.Get(),z.host.Get());
+                }
+                read=rgb.Compare(dc.Get(),e,false) && (!c.depth || depth.Compare(dc.Get(),e,true));
             }
-            if(!rgb.Compare(dc.Get(),e,false) || (c.depth && !depth.Compare(dc.Get(),e,true))) {
+            if(!read) {
                 Refuse(e,"readback");rejected=true;
             } else if(e.different) {
                 Refuse(e,"different",E_FAIL);rejected=true;

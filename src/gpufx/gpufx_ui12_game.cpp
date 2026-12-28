@@ -192,6 +192,7 @@ struct FullPass {
         Evidence e{};
         const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e,{Current,generation});
         if(e.proof && e.consumed)coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
+        if(e.comparisons)coverage::Count(kDraw+3,coverage::Op::Dispatch,coverage::Path::Proof11,e.comparisons);
         if(e.issued)coverage::Count(kDraw+3,coverage::Op::DrawInstanced,
             e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
         if(e.proof) {
@@ -199,9 +200,9 @@ struct FullPass {
             confirmed=e.Exact();
             if(e.failure && selected==Mode::Proof)stopped=true;
             if(telemetry)Log("UI12 proof n=%llu extent=%ux%u samples=%u colour=%u depth=%u src=%u "
-                "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX directSource=%d revalidated=%d",
+                "changed=%llu/%llu compared=%llu different=%llu approved=%d consumed=%d result=%s hr=%08lX directSource=%d revalidated=%d checks=%u cpuBytes=%llu",
                 tests,e.width,e.height,e.samples,e.colour,e.z,e.source,e.changed,e.changedZ,e.bytes,
-                e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr,e.directSource,e.revalidated);
+                e.different,e.Exact(),e.consumed,e.failure?e.failure:e.Exact()?"identical":"no coverage",e.hr,e.directSource,e.revalidated,e.comparisons,e.comparisons?UINT64(32):3*e.bytes);
             Report("proof");
         }
         if(telemetry && e.committed) {

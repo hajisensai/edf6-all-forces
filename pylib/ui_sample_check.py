@@ -143,8 +143,18 @@ def review(text: str, mode: str) -> dict:
                 samples += total
                 pixels += count
                 changed += touched
-                proofs.append(dict(number=n, extent=extent, samples=total, pixels=count,
-                                   changed=touched, tiles=bands, line=line_no))
+                detail = dict(number=n, extent=extent, samples=total, pixels=count,
+                              changed=touched, tiles=bands, line=line_no)
+                storage = ('proofStorage', 'proofBytes', 'checks', 'validated', 'mixed')
+                if any(k in f for k in storage):
+                    detail.update({k: _number(f, k) for k in storage})
+                    layout_id = detail['proofStorage']
+                    if (layout_id not in (0, 1, 2) or detail['checks'] != (3 if layout_id else 2) or
+                            detail['proofBytes'] != count*(72 if layout_id == 2 else 40) or
+                            detail['validated'] != (total if layout_id else 0) or detail['mixed'] > total or
+                            bool(detail['mixed']) != (layout_id == 2)):
+                        raise ValueError('unverified sample storage or partial comparison')
+                proofs.append(detail)
             elif body.startswith('published='):
                 count = _number(f, 'published')
                 draws = _number(f, 'nativeDraws')
@@ -186,6 +196,28 @@ def review(text: str, mode: str) -> dict:
                 batch=batch, lists=lists, imports=imports, metadataCount=metadata, metadataCapacity=capacity,
                 source=source[0] if source else None, directSource=source[1] if source else None,
                 sourceBytes=source[2] if source else 0)
+
+
+def _mask_comparison(f):
+    w, h = _dimensions(f)
+    colour, depth = _number(f, 'colour'), _number(f, 'depth')
+    cb = {2: 16, 10: 8, 16: 8, 24: 4, 26: 4, 28: 4, 29: 4, 34: 4, 41: 4,
+          54: 2, 56: 2, 61: 1, 87: 4, 91: 4}[colour]
+    db = {0: 0, 40: 4, 55: 2}[depth]
+    size = _number(f, 'compared')
+    changed = f['changed'].split('/')
+    if len(changed) != 2:
+        raise ValueError('missing mask colour or depth coverage')
+    c, z = (_number(changed, i) for i in range(2))
+    if (f['samples'] != '1' or f['different'] != '0' or f['approved'] != '1' or
+            f['consumed'] != '1' or f['hr'] != '00000000' or f['result'] != 'identical' or
+            size != w*h*(cb+db) or c > w*h*cb or z > w*h*db or not c+z):
+        raise ValueError('uncertified mask output')
+    if 'checks' in f or 'cpuBytes' in f:
+        checks = _number(f, 'checks')
+        if (checks not in (0, 2) or (checks and (colour, depth) != (10, 40)) or
+                _number(f, 'cpuBytes') != (32 if checks else 3*size)):
+            raise ValueError('invalid raw mask comparison count')
 
 
 def _mask_group(rows, event, prior):
@@ -268,9 +300,7 @@ def review_mask_keys(text: str, mode: str = 'native') -> dict:
                     raise ValueError('missing preceding mask report')
                 f = _fields(body.split(' ', 1)[1])
                 if body.startswith('proof n='):
-                    if (f['samples'] != '1' or f['different'] != '0' or f['approved'] != '1' or
-                            f['consumed'] != '1' or f['hr'] != '00000000' or f['result'] != 'identical'):
-                        raise ValueError('uncertified mask output')
+                    _mask_comparison(f)
                     event = ('proof', f)
                 else:
                     fallback = max(fallback, _number(f, 'fallback'))
