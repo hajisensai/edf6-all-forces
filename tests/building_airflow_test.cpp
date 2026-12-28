@@ -252,6 +252,67 @@ void Opposed() {
     job.records=std::make_shared<const Job::Records>(Job::Records{make(2,3)});++job.revision;
     auto d=compiler.Build(job,[]{return false;});
     CHECK(d->scene->openings.size()==2 && !d->scene->openings[0].opposite && !d->scene->openings[1].opposite);
+    // A foreign placement between two validated apertures must also
+    // participate in the clear-path proof. The individual native checks
+    // and the cached copy of the source building stay intact.
+    auto streamed=std::make_shared<geo::Shapes>();
+    streamed->physical[L"panel"]=Wall(); // deliberately differs from the primary archive
+    Quad(models->physical[L"panel"],-3.f,3.f,0.f,4.f);
+    Quad(streamed->physical[L"edge"],.80f,.82f,1.1f,1.4f);
+    geo::IndexedPiece diagonal;
+    // Its bounding box crosses a corner of the passage, but every point
+    // of the triangle remains outside the opening.
+    diagonal.vertices={{.70f,2.90f,0},{1.5f,2.2f,0},{1.5f,2.9f,0}};
+    diagonal.indices={0,1,2};
+    streamed->physical[L"corner"].push_back(diagonal);
+    auto host=make(2,0);
+    const auto neighbour=[&](const wchar_t* name,bool secondary,unsigned char flags,float side=0.f) {
+        auto other=std::make_shared<Observation>();
+        other->id=9001;other->streamed=secondary;other->world=host->world;
+        if(secondary)other->shapes=streamed;
+        const auto& source=secondary ? streamed : models;
+        auto section=PartOf(name,source->physical.at(name));
+        other->world.offset=host->world.World({side,0,0});
+        other->parts=std::make_shared<const std::vector<Part>>(std::vector<Part>{section});
+        other->present={flags};return other;
+    };
+    const auto insert=[&](std::shared_ptr<Observation> other,bool reversed=false) {
+        Job::Records batch{host,std::move(other)};
+        if(reversed)std::reverse(batch.begin(),batch.end());
+        job.records=std::make_shared<const Job::Records>(std::move(batch));++job.revision;
+        return compiler.Build(job,[]{return false;});
+    };
+    const auto paired=[&](const Published& view,bool expected) {
+        std::size_t seen=0;
+        for(const auto& w:view.scene->openings)if(w.building==host->id) {
+            ++seen;CHECK(w.open);CHECK(bool(w.opposite)==expected);
+            CHECK(!w.opposite || view.scene->openings.at(w.opposite-1).building==w.building);
+        }
+        CHECK(seen==2);
+    };
+    auto clear=insert(neighbour(L"panel",false,0));
+    for(const auto& p:clear->probes)p.check->clear=true;
+    ++job.revision;clear=compiler.Build(job,[]{return false;});
+    paired(*clear,true);
+    for(auto flags:{body,drawn,static_cast<unsigned char>(drawn|body)}) {
+        auto obstructed=insert(neighbour(L"panel",false,flags));
+        paired(*obstructed,false);
+        ++job.revision;paired(*compiler.Build(job,[]{return false;}),false);
+    }
+    paired(*clear,true); // previous publication cannot be mutated
+    paired(*insert(neighbour(L"panel",true,3)),true); // the foreign frame has a real gap
+    paired(*insert(neighbour(L"panel",true,3,.5f)),false); // offset jamb
+    paired(*insert(neighbour(L"corner",true,3)),true);
+    paired(*insert(neighbour(L"corner",true,3,-.4f)),false);
+    paired(*insert(neighbour(L"edge",true,3),true),false);
+    paired(*insert(neighbour(L"edge",true,3,1.f)),true);
+    auto unknown=neighbour(L"panel",true,3);unknown->shapes.reset();
+    paired(*insert(unknown),false); // no proof, do not retain a clear connection
+    for(const auto offset:{Vec3{32768,-128,-16384},Vec3{-516000,0,8192},Vec3{}}) {
+        job.shift=offset;
+        paired(*insert(neighbour(L"edge",true,3)),false);
+        paired(*insert(neighbour(L"panel",false,0)),true);
+    }
 }
 void Collision() {
     Opening w{};w.width=2;w.height=1.5f;w.normal[2]=1;w.center[1]=1.75f;

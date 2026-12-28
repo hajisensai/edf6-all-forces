@@ -803,6 +803,27 @@ void VerifiedRoute() {
                   "rebased endpoint, interior and both half-stream samples remain bit identical");
         }
     }
+    // A separate placement in the middle can lie beyond both short
+    // collision probes. A blocked beam is no longer a through route,
+    // while each endpoint still has its independent verified pressure.
+    const auto owner=job.records->front();
+    auto barrier=std::make_shared<g::Observation>();
+    barrier->id=97;barrier->parts=parts;barrier->world=owner->world;
+    barrier->world.offset.z=13;barrier->present={0,3};
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{owner,barrier});
+    view=publish();
+    Check(confirm(Collision::clear)==2 && !f.out.through && !f.out.stats.alignedPairs &&
+          !f.out.stats.clearPairs && !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
+          f.out.stats.open==2 && f.out.stats.flowing==2 && f.out.vents.size()==before.vents.size() &&
+          f.out.stats.maxImbalance<.0001f && Near(f.out.At(.25f,1.5f,0).flow.z,6),
+          "a foreign obstruction cancels the measured channel without closing the verified exterior windows");
+    for(std::size_t i=0;i<f.out.vents.size();++i)
+        Check(!std::memcmp(&before.vents[i].jet,&f.out.vents[i].jet,sizeof(Jet)),
+              "every single-window flux survives withdrawal of an obstructed path");
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{owner});
+    view=publish();
+    Check(f.out.stats.throughPairs==1 && f.out.stats.throughMassRate==before.stats.throughMassRate &&
+          Near(f.out.At(.25f,1.5f,0).flow.z,old.z),"stream-out restores the host's unobstructed channel");
     // The former add-then-subtract conversion moved real submillimetre
     // aperture edges in ruined city maps, even without losing the pair.
     auto movedBuilding=std::make_shared<g::Observation>(*state(false)->front());
