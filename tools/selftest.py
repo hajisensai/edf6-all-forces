@@ -7312,9 +7312,14 @@ def map_wired() -> None:
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
                                       'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp']), f'a new key reader: make it give way to the map ({readers})'
     vent = srcscan.function(src('src/wind_runtime.cpp'), 'HearOne')
-    assert srcscan.has(vent, 'const bool pressed=i==0 && VentPressed();')
-    assert srcscan.has(vent, 'if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) { m.vent=!m.vent;')
-    assert vent.index('m.vent=!m.vent;') < vent.index('m.pressed=pressed;'), 'ignore a press held across a map transition'
+    assert srcscan.has(vent, 'const int key=wind::CanopyKey(Cfg().windCanopyKey,armed,offline,pilot,cockpit);')
+    assert srcscan.has(vent, 'm.canopy.Update(i==0 && VentPressed(key),[]() noexcept {return !MapHoldsKeys() && !GamePaused();})')
+    # A denied edge is consumed. Releasing the menu while holding the key
+    # cannot turn it into an accepted press, and every new seat starts held.
+    canopy = src('src/wind_canopy.h')
+    assert srcscan.has(canopy, 'bool open=false,held=true;')
+    assert srcscan.has(canopy, 'const bool edge=down && !held; held=down; if(!edge || !allow())return false; open=!open;')
+    assert srcscan.has(src('src/wind_runtime.cpp'), 'm.frame=0;m.canopy.held=true;')
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert re.search(r'if\(!InFront\(\) \|\| MapHoldsKeys\(\)\)\{[^;]*;(?:[^;]*;){0,4}?\s*in\.ntyped=0;\s*return in;', src('src/armory.cpp')), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'

@@ -4,6 +4,7 @@
 #include "dx12_present.h"
 #include "swap_flip_hud.h"
 #include <cstring>
+#include <d3dcompiler.h>
 #include <cstdio>
 #include <initializer_list>
 using Microsoft::WRL::ComPtr;
@@ -13,8 +14,78 @@ namespace {
 #define REQUIRE(cond) do { if(!(cond)) { std::printf("failed line %d: %s\n",__LINE__,#cond);return false; } } while(false)
 #define OK(call) do { const HRESULT status_=(call); if(FAILED(status_)){std::printf("line %d %s hr=%08lX\n",__LINE__,#call,status_);return false;} } while(false)
 constexpr UINT width=320,height=180;
+// Rendering only a cleared colour would not detect the original bug:
+// ClearRenderTargetView can succeed even when the OM rejected both views.
+// Draw a clipped green panel through the stock D24S8 stencil and read it
+// after the same 8x resolve used for presentation.
+bool HudPixels(ID3D11Device* d,ID3D11DeviceContext* dc,ID3D11RenderTargetView* target,
+               const D3D11_TEXTURE2D_DESC& image) {
+    static constexpr char hlsl[]=R"(
+float4 panel(uint i:SV_VertexID):SV_Position {
+ return float4((i&1)?0.5:-0.5,(i&2)?-0.5:0.5,0.5,1);
+}
+float4 full(uint i:SV_VertexID):SV_Position {
+ return float4((i&1)?1:-1,(i&2)?-1:1,0.5,1);
+}
+float4 green():SV_Target{return float4(0,1,0,1);}
+)";
+    static const auto compiler=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto compile=crew::dx12::Entry<decltype(&D3DCompile)>(compiler,"D3DCompile");
+    REQUIRE(compile);
+    ComPtr<ID3DBlob> codes[3];const char* entry[]={"panel","full","green"};
+    for(UINT i=0;i<3;++i)
+        OK(compile(hlsl,sizeof(hlsl)-1,"hud_pair",nullptr,nullptr,entry[i],i==2?"ps_5_0":"vs_5_0",0,0,&codes[i],nullptr));
+    ComPtr<ID3D11VertexShader> panel,full;
+    ComPtr<ID3D11PixelShader> green;
+    OK(d->CreateVertexShader(codes[0]->GetBufferPointer(),codes[0]->GetBufferSize(),nullptr,&panel));
+    OK(d->CreateVertexShader(codes[1]->GetBufferPointer(),codes[1]->GetBufferSize(),nullptr,&full));
+    OK(d->CreatePixelShader(codes[2]->GetBufferPointer(),codes[2]->GetBufferSize(),nullptr,&green));
+    D3D11_DEPTH_STENCIL_DESC st{};
+    st.DepthFunc=D3D11_COMPARISON_ALWAYS;st.StencilEnable=TRUE;st.StencilReadMask=st.StencilWriteMask=0xff;
+    st.FrontFace={D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_REPLACE,D3D11_COMPARISON_ALWAYS};
+    st.BackFace=st.FrontFace;
+    ComPtr<ID3D11DepthStencilState> mark,read;
+    OK(d->CreateDepthStencilState(&st,&mark));
+    st.FrontFace.StencilPassOp=D3D11_STENCIL_OP_KEEP;st.FrontFace.StencilFunc=D3D11_COMPARISON_EQUAL;
+    st.BackFace=st.FrontFace;
+    OK(d->CreateDepthStencilState(&st,&read));
+    D3D11_BLEND_DESC b{};auto& m=b.RenderTarget[0];
+    m.SrcBlend=m.SrcBlendAlpha=D3D11_BLEND_ONE;m.DestBlend=m.DestBlendAlpha=D3D11_BLEND_ZERO;
+    m.BlendOp=m.BlendOpAlpha=D3D11_BLEND_OP_ADD;m.RenderTargetWriteMask=0;
+    ComPtr<ID3D11BlendState> stencilOnly;OK(d->CreateBlendState(&b,&stencilOnly));
+    const D3D11_VIEWPORT vp{0,0,float(image.Width),float(image.Height),0,1};
+    const float blue[]={0,0,1,1};
+    dc->ClearRenderTargetView(target,blue);
+    dc->RSSetViewports(1,&vp);
+    dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    dc->VSSetShader(panel.Get(),nullptr,0);dc->PSSetShader(green.Get(),nullptr,0);
+    dc->OMSetDepthStencilState(mark.Get(),0x0D);dc->OMSetBlendState(stencilOnly.Get(),nullptr,UINT_MAX);
+    dc->Draw(4,0);
+    dc->VSSetShader(full.Get(),nullptr,0);dc->OMSetDepthStencilState(read.Get(),0x0D);
+    dc->OMSetBlendState(nullptr,nullptr,UINT_MAX);dc->Draw(4,0);
+    dc->ClearState();
+    ComPtr<ID3D11Resource> game;target->GetResource(&game);
+    auto desc=image;desc.SampleDesc={1,0};
+    ComPtr<ID3D11Texture2D> resolve,staging;
+    if(image.SampleDesc.Count>1) {
+        OK(d->CreateTexture2D(&desc,nullptr,&resolve));
+        dc->ResolveSubresource(resolve.Get(),0,game.Get(),0,image.Format);
+    }
+    desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    OK(d->CreateTexture2D(&desc,nullptr,&staging));
+    dc->CopyResource(staging.Get(),resolve?resolve.Get():game.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};OK(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
+    const auto pixel=[&](UINT x,UINT y) {
+        return reinterpret_cast<const UINT*>(static_cast<const BYTE*>(map.pData)+y*map.RowPitch)[x];
+    };
+    const bool exact=pixel(image.Width/2,image.Height/2)==0xff00ff00u && pixel(0,0)==0xffff0000u &&
+                     pixel(image.Width-1,image.Height-1)==0xffff0000u;
+    dc->Unmap(staging.Get(),0);
+    REQUIRE(exact);
+    return true;
+}
 bool HudPair(ID3D11Device* d,ID3D11DeviceContext* dc,ID3D11RenderTargetView* rtv,
-             const DXGI_SWAP_CHAIN_DESC& present,const D3D11_TEXTURE2D_DESC& image) {
+             const DXGI_SWAP_CHAIN_DESC& present,const D3D11_TEXTURE2D_DESC& image,bool draw=false) {
     auto game=present;
     REQUIRE(crew::flip::HudDescription(game,image)==(image.SampleDesc.Count>1));
     auto expected=present;expected.SampleDesc=image.SampleDesc;
@@ -35,6 +106,7 @@ bool HudPair(ID3D11Device* d,ID3D11DeviceContext* dc,ID3D11RenderTargetView* rtv
     dc->OMGetRenderTargets(1,&boundColour,&boundDepth);
     REQUIRE(boundColour.Get()==rtv && boundDepth.Get()==depth.Get());
     dc->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1.f,0);
+    if(draw)REQUIRE(HudPixels(d,dc,rtv,image));
     dc->OMSetRenderTargets(0,nullptr,nullptr);
     return true;
 }
@@ -56,7 +128,7 @@ bool HudWarp() {
         ComPtr<ID3D11Texture2D> colour;
         ComPtr<ID3D11RenderTargetView> target;
         OK(d->CreateTexture2D(&image,nullptr,&colour));OK(d->CreateRenderTargetView(colour.Get(),nullptr,&target));
-        REQUIRE(HudPair(d.Get(),dc.Get(),target.Get(),present,image));
+        REQUIRE(HudPair(d.Get(),dc.Get(),target.Get(),present,image,true));
         auto wrong=present;wrong.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
         REQUIRE(!crew::flip::HudDescription(wrong,image) && wrong.SampleDesc.Count==1);
         for(unsigned i=0;i<6;++i) {
@@ -69,7 +141,7 @@ bool HudWarp() {
             if(i==5)altered.MipLevels=2;
             REQUIRE(!crew::flip::HudDescription(desc,altered) && !std::memcmp(&desc,&present,sizeof(desc)));
         }
-        std::printf("HUD WARP %ux%u samples=%u/%u colour+depth bound\n",
+        std::printf("HUD WARP %ux%u samples=%u/%u colour+depth bound, stencil pixels exact\n",
                     image.Width,image.Height,pattern.Count,pattern.Quality);
     }
     return true;
