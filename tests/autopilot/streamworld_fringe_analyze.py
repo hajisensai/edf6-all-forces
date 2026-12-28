@@ -567,6 +567,10 @@ def lifecycle(result: dict, text: str) -> bool:
             check = colour_consumer(text,prefix,mode)
             result[key] = check
             problems.extend(check['problems'])
+    if result.get('ui12_ms') or 'UI12 MS installed=' in text:
+        from ui_sample_check import review as review_ms
+        result['ui12_samples']=review_ms(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        problems.extend(result['ui12_samples']['problems'])
     if 'NativeFieldColor12=1' in result.get('ini',[]) or 'FIELDCOLOR12 batchSubmit ' in text:
         check = field_batch_evidence(text)
         result['field_batches'] = check

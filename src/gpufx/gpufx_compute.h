@@ -10,6 +10,7 @@
 // indirect draw's arguments (CsGather): the Renderer draws them with its own VS / PsOurs (DrawInstancedIndirect).
 #pragma once
 #include "gpufx_disturb.h"
+#include "gpufx_compute12.h"
 #include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_wind_texture.h"
@@ -25,7 +26,18 @@ public:
     using CompileFn=pD3DCompile;
     // Shaders and buffers on `device` (feature level 11_0: cs_5_0). False: Failure() says why (no GPU particles).
     // Built once a device: a call with another device rebuilds on it (the first Simulate then empties every slot).
-    bool Init(ID3D11Device* device,CompileFn compile) noexcept;
+    bool Init(ID3D11Device* device,CompileFn compile,compute12::Mode requested=compute12::Mode::Off) noexcept;
+    const compute12::Stats& Status12() const noexcept {
+        static const compute12::Stats off{};
+        return native_?native_->Status():off;
+    }
+#ifndef EDF6VehicleCrew_EXPORTS
+    void CorruptNextComparisonForTest() noexcept {if(native_)native_->CorruptNextComparisonForTest();}
+    bool ReadFlowForTest(ID3D11DeviceContext* dc,unsigned index,unsigned domains,std::vector<unsigned char>& out) noexcept {
+        return index<4 && domains>=1 && domains<=2 &&
+            ReadBuffer(dc,flowBuffers_[index].Get(),compute12::kCells*domains*(index<2?16u:8u),out);
+    }
+#endif
     bool Ready() const noexcept { return ready_; }
     const char* Failure() const noexcept { return failure_; }
     void Reset() noexcept;
@@ -47,7 +59,9 @@ public:
 
 private:
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
-    bool Make(ID3D11Device* device,CompileFn compile) noexcept;
+    bool Make(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept;
+    compute12::Solver* Compute12() noexcept;
+    std::unique_ptr<compute12::Solver> native_;
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;
     ComPtr<ID3D11Device> device_,triedOn_;   // triedOn_: the device Init last tried (held: its address not reused)
@@ -74,6 +88,7 @@ private:
     std::shared_ptr<windtexture::Binding> publishedGrid_;
     ComPtr<ID3D11SamplerState> gridSampler_;
     std::uint64_t gridUploads_=0;
+    bool EnsureGridSampler() noexcept;
     bool FillGrid(ID3D11DeviceContext* context,const windflow::Grid& grid,WindField& field) noexcept;
     ComPtr<ID3D11Buffer> flowBuffers_[4];
     ComPtr<ID3D11UnorderedAccessView> flow_[4];

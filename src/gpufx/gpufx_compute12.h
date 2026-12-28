@@ -1,0 +1,102 @@
+#pragma once
+// The compute path consumes the same compiled bytecode and the same packed
+// constants as ComputeSim. All GPU state is private to one owning device.
+#include "gpufx_gpusim.h"
+#include "../atmosphere.h"
+#include <d3d11.h>
+#include <array>
+#include <memory>
+
+namespace crew::gpufx::compute12 {
+enum class Mode : unsigned { Off,Proof,Native };
+enum class Kernel : unsigned { Advect,Diverge,Jacobi,Project,Clear,Shift,Spawn,Simulate,Cull,Cap,SortLocal,SortGlobal,SortMerge,Gather,Count };
+constexpr unsigned kKernels=static_cast<unsigned>(Kernel::Count);
+enum class Stage : unsigned { Slots,Air,Advance,View,Count };
+constexpr unsigned kStages=static_cast<unsigned>(Stage::Count);
+struct Program {const void* data=nullptr;std::size_t bytes=0;};
+struct Stats {
+    Mode mode=Mode::Off;
+    const char* error=nullptr;
+    long hr=0;
+    unsigned epochs=0,refusals=0,mismatches=0;
+    unsigned shadowReads=0;
+    std::uint64_t verifiedBytes=0,firstDifference=0;
+    std::uint64_t compared[kStages]{},published[kStages]{};
+    std::uint64_t proof[kKernels]{},native[kKernels]{};
+    bool ready=false,blocked=false;
+};
+struct SimConstants {
+    float now,prev;std::uint32_t count,records;float wind[3];std::uint32_t disturbers;
+    float origin[3],flowDt,offset[3];std::uint32_t sources;
+    heatfield::Spot spots[24];
+    float second[3];unsigned domains;
+    float shift2[3],pad;
+    Advection travel;float travelPad[2];
+    float mapCorner[4],mapScale[4];
+    float fineCorner[windflow::kWindRegions][4],fineScale[windflow::kWindRegions][4];
+};
+struct ViewConstants {
+    float view[16];
+    float projScale;std::uint32_t lookNegZ;float budget;std::uint32_t n;
+    std::uint32_t frames,live;float now;std::uint32_t pad;
+    Advection travel;float travelPad[2];
+};
+struct SortConstants {std::uint32_t k,j,pad[2];};
+struct BoundaryConstants {
+    boundary::Mask grids[boundary::kViews];
+    atmo::AirLayer layers[boundary::kViews][boundary::kHeight];
+    std::uint32_t ranges[2][128][2];
+};
+constexpr unsigned kTextures=1+windflow::kWindRegions;
+constexpr unsigned kChunk=8192,kCells=32*16*32;
+struct Grids {const windflow::Grid* values[kTextures]{};};
+// A narrowly scoped borrow. The plan, constant blocks and host endpoints
+// live only until Run returns. Neither native storage nor a proof entry
+// retains any game, wind, window or view pointers.
+struct Plan {
+    Stage stage;
+    const SimConstants* sim=nullptr;
+    const BoundaryConstants* walls=nullptr;
+    const ViewConstants* view=nullptr;
+    Grids grids{};
+    bool clear=false,shift=false,controlled=false,secondary=false;
+    float offset[3]{};
+    const SpawnRecord* records=nullptr;
+    unsigned recordCount=0;
+    const Disturber* disturbers=nullptr;
+    const windflow::Jet* jets=nullptr;
+    unsigned jetCount=0,probeByte=0;
+    ID3D11Buffer* particles=nullptr;
+    ID3D11Buffer* air[4]{},*control=nullptr;
+    ID3D11Buffer* sorted=nullptr,*arguments=nullptr,*keys=nullptr,*cover=nullptr,*hist=nullptr,*misc=nullptr;
+};
+class Solver final {
+public:
+    Solver() noexcept;
+    ~Solver();
+    Solver(const Solver&)=delete;
+    Solver& operator=(const Solver&)=delete;
+    bool Init(ID3D11Device* device,Mode mode,const Program (&shaders)[kKernels]) noexcept;
+    void Descriptions(const GpuDesc* data,unsigned count) noexcept;
+    void Block(const char* reason) noexcept;
+    const Stats& Status() const noexcept {return stats_;}
+    template<class Original>
+    bool Run(ID3D11DeviceContext* context,const Plan& plan,Original&& original) noexcept {
+        const auto state=Begin(context,plan);
+        if(state==Path::Published)return true;
+        const bool ok=original();
+        if(state==Path::Compare)End(context,ok);
+        return ok;
+    }
+#ifndef EDF6VehicleCrew_EXPORTS
+    void CorruptNextComparisonForTest() noexcept;
+#endif
+private:
+    enum class Path { Reference,Compare,Published };
+    Path Begin(ID3D11DeviceContext*,const Plan&) noexcept;
+    void End(ID3D11DeviceContext*,bool) noexcept;
+    struct Impl;
+    Stats stats_{};
+    std::unique_ptr<Impl> self_;
+};
+} // namespace crew::gpufx::compute12

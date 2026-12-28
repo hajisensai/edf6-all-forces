@@ -1,0 +1,216 @@
+#pragma once
+#include "dx12_device.h"
+#include "gpufx_compute12.h"
+#include <algorithm>
+#include <cstring>
+
+// No CPU copy on an accepted frame. Export the private DX12 buffers to
+// a shared one-tile-wide surface. CopyTiles makes exactly the same bytes
+// available to the DX11 draw, indirect args and the acoustic readbacks.
+// A tile is one 128 x 128 R32_UINT square. A wider surface would reorder
+// scan lines from different tiles in the linear result.
+namespace crew::gpufx::compute12::detail {
+using Microsoft::WRL::ComPtr;
+using Byte=unsigned char;
+constexpr UINT kTile=65536,kSide=128,kPitch=kSide*4;
+constexpr UINT kBytes=kGpuParticles*static_cast<UINT>(sizeof(GpuParticle));
+constexpr UINT kTiles=kBytes/kTile;
+static_assert(kTiles*kTile==kBytes && kTiles*kSide<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+inline bool Buffer(ID3D12Device* d,UINT bytes,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_FLAGS flags,
+                   ID3D12Resource** dst) noexcept {
+    D3D12_HEAP_PROPERTIES props{};props.Type=heap;props.CreationNodeMask=props.VisibleNodeMask=1;
+    D3D12_RESOURCE_DESC r{};r.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+    r.Width=bytes;r.Height=1;r.MipLevels=r.DepthOrArraySize=1;
+    r.SampleDesc.Count=1;r.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;r.Flags=flags;
+    const auto state=heap==D3D12_HEAP_TYPE_UPLOAD?D3D12_RESOURCE_STATE_GENERIC_READ:D3D12_RESOURCE_STATE_COMMON;
+    return SUCCEEDED(d->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&r,state,nullptr,IID_PPV_ARGS(dst)));
+}
+inline void Transition(ID3D12GraphicsCommandList* list,ID3D12Resource* resource,
+                       D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after) noexcept {
+    D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
+    list->ResourceBarrier(1,&b);
+}
+struct BindingScope {
+    ID3D11DeviceContext* context;
+    ID3D11UnorderedAccessView* views[8]{};
+    explicit BindingScope(ID3D11DeviceContext* c) noexcept:context(c) {
+        c->CSGetUnorderedAccessViews(0,8,views);
+        ID3D11UnorderedAccessView* none[8]{};
+        c->CSSetUnorderedAccessViews(0,8,none,nullptr);
+    }
+    ~BindingScope() {
+        context->CSSetUnorderedAccessViews(0,8,views,nullptr);
+        for(auto* v:views)if(v)v->Release();
+    }
+};
+struct Block {
+    ID3D11Buffer* target=nullptr;
+    UINT start=0,offset=0,bytes=0;
+    bool sorted=false;
+};
+struct Bridge {
+    ComPtr<ID3D11Device5> owner;
+    ComPtr<ID3D11DeviceContext4> context;
+    ComPtr<ID3D12Resource> linear12,shared12;
+    ComPtr<ID3D11Texture2D> shared11,tiled;
+    ComPtr<ID3D11Buffer> pool,linear11,nativeRead,originalRead;
+    ComPtr<ID3D12Fence> before,done;
+    ComPtr<ID3D11Fence> before11,done11;
+    Block outputs[8]{};
+    UINT length=0,count=0,viewN=0;
+    bool validPrefix=false;
+    void Forget() noexcept {
+        for(auto& block:outputs)block={};
+        count=length=viewN=0;
+    }
+    std::uint64_t value=0;
+    bool Fence(ID3D12Device* d,ComPtr<ID3D12Fence>& local,ComPtr<ID3D11Fence>& remote) noexcept {
+        HANDLE handle=nullptr;
+        if(FAILED(d->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&local))) ||
+           FAILED(d->CreateSharedHandle(local.Get(),nullptr,GENERIC_ALL,nullptr,&handle)))return false;
+        const auto hr=owner->OpenSharedFence(handle,IID_PPV_ARGS(&remote));
+        CloseHandle(handle);return SUCCEEDED(hr);
+    }
+    bool Init(ID3D11Device* base,ID3D12Device* d) noexcept {
+        if(FAILED(base->QueryInterface(IID_PPV_ARGS(&owner))))return false;
+        ComPtr<ID3D11DeviceContext> immediate;
+        owner->GetImmediateContext(&immediate);
+        if(!immediate || FAILED(immediate.As(&context)))return false;
+        D3D11_FEATURE_DATA_D3D11_OPTIONS1 options{};
+        D3D11_FEATURE_DATA_FORMAT_SUPPORT2 format{DXGI_FORMAT_R32_UINT,0};
+        if(FAILED(base->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS1,&options,sizeof(options))) ||
+           options.TiledResourcesTier<D3D11_TILED_RESOURCES_TIER_1 ||
+           FAILED(base->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2,&format,sizeof(format))) ||
+           !(format.OutFormatSupport2&D3D11_FORMAT_SUPPORT2_TILED))return false;
+        if(!Fence(d,before,before11)||!Fence(d,done,done11) ||
+           !Buffer(d,kBytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_NONE,&linear12))return false;
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width=kSide;desc.Height=kSide*kTiles;desc.MipLevels=desc.DepthOrArraySize=1;
+        desc.Format=DXGI_FORMAT_R32_UINT;desc.SampleDesc.Count=1;
+        desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        HANDLE h=nullptr;
+        if(FAILED(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_SHARED,&desc,D3D12_RESOURCE_STATE_COMMON,
+                                              nullptr,IID_PPV_ARGS(&shared12))) ||
+           FAILED(d->CreateSharedHandle(shared12.Get(),nullptr,GENERIC_ALL,nullptr,&h)))return false;
+        const auto opened=owner->OpenSharedResource1(h,IID_PPV_ARGS(&shared11));
+        CloseHandle(h);
+        if(FAILED(opened))return false;
+        D3D11_TEXTURE2D_DESC actual{};shared11->GetDesc(&actual);
+        if(actual.Width!=kSide||actual.Height!=kSide*kTiles||actual.Format!=desc.Format||actual.SampleDesc.Count!=1)return false;
+        D3D11_TEXTURE2D_DESC t{};t.Width=kSide;t.Height=kSide*kTiles;
+        t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;t.Format=DXGI_FORMAT_R32_UINT;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE;t.MiscFlags=D3D11_RESOURCE_MISC_TILED;
+        D3D11_BUFFER_DESC b{};b.ByteWidth=kBytes;b.MiscFlags=D3D11_RESOURCE_MISC_TILE_POOL;
+        if(FAILED(base->CreateBuffer(&b,nullptr,&pool))||FAILED(base->CreateTexture2D(&t,nullptr,&tiled)))return false;
+        D3D11_PACKED_MIP_DESC packed{};D3D11_TILE_SHAPE shape{};D3D11_SUBRESOURCE_TILING sub{};
+        UINT tiles=0,number=1;
+        owner->GetResourceTiling(tiled.Get(),&tiles,&packed,&shape,&number,0,&sub);
+        if(tiles!=kTiles||number!=1||packed.NumPackedMips||shape.WidthInTexels!=kSide||shape.HeightInTexels!=kSide||
+           shape.DepthInTexels!=1||sub.WidthInTiles!=1||sub.HeightInTiles!=kTiles||sub.DepthInTiles!=1||
+           sub.StartTileIndexInOverallResource)return false;
+        constexpr UINT start=0;
+        const D3D11_TILED_RESOURCE_COORDINATE origin{};
+        const D3D11_TILE_REGION_SIZE all{kTiles,FALSE,0,0,0};
+        if(FAILED(context->UpdateTileMappings(tiled.Get(),1,&origin,&all,pool.Get(),1,nullptr,&start,&kTiles,0)))return false;
+        b.MiscFlags=0;
+        if(FAILED(base->CreateBuffer(&b,nullptr,&linear11)))return false;
+        b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        return SUCCEEDED(base->CreateBuffer(&b,nullptr,&nativeRead))&&SUCCEEDED(base->CreateBuffer(&b,nullptr,&originalRead));
+    }
+    void Open(ID3D12GraphicsCommandList* list) noexcept {
+        count=length=viewN=0;
+        Transition(list,linear12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+    bool Export(ID3D12GraphicsCommandList* list,ID3D12Resource* src,UINT first,UINT bytes,
+                ID3D11Buffer* target,UINT at=0,bool sorted=false) noexcept {
+        if(!target||!src||!bytes||count>=8||length>kBytes||bytes>kBytes-length||
+           static_cast<UINT64>(first)+bytes>src->GetDesc().Width)return false;
+        D3D11_BUFFER_DESC desc{};target->GetDesc(&desc);
+        ComPtr<ID3D11Device> host;target->GetDevice(&host);
+        if(desc.Usage!=D3D11_USAGE_DEFAULT||desc.CPUAccessFlags||host.Get()!=owner.Get()||
+           at>desc.ByteWidth||bytes>desc.ByteWidth-at)return false;
+        for(unsigned i=0;i<count;++i)if(outputs[i].target==target)return false;
+        outputs[count++]={target,length,at,bytes,sorted};
+        Transition(list,src,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(linear12.Get(),length,src,first,bytes);
+        Transition(list,src,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        length+=bytes;return true;
+    }
+    UINT Tiles() const noexcept {return (length+kTile-1)/kTile;}
+    void Pack(ID3D12GraphicsCommandList* list) noexcept {
+        Transition(list,linear12.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(list,shared12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION src{},dst{};
+        src.pResource=linear12.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kSide,Tiles()*kSide,1,kPitch};
+        dst.pResource=shared12.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+        Transition(list,shared12.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
+        Transition(list,linear12.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+    }
+    bool Before(ID3D12CommandQueue* q) noexcept {
+        ++value;
+        if(FAILED(context->Signal(before11.Get(),value)))return false;
+        context->Flush();
+        return SUCCEEDED(q->Wait(before.Get(),value));
+    }
+    bool Receive(ID3D12CommandQueue* q) noexcept {
+        if(FAILED(q->Signal(done.Get(),value))||FAILED(context->Wait(done11.Get(),value)))return false;
+        const D3D11_BOX box{0,0,0,kSide,Tiles()*kSide,1};
+        context->CopySubresourceRegion(tiled.Get(),0,0,0,0,shared11.Get(),0,&box);
+        const D3D11_TILED_RESOURCE_COORDINATE origin{};
+        const D3D11_TILE_REGION_SIZE region{Tiles(),FALSE,0,0,0};
+        context->CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+        return SUCCEEDED(owner->GetDeviceRemovedReason());
+    }
+    void Publish() noexcept {
+        BindingScope restore(context.Get());
+        for(UINT i=0;i<count;++i) {
+            const auto& b=outputs[i];
+            const D3D11_BOX box{b.start,0,0,b.start+b.bytes,1,1};
+            context->CopySubresourceRegion(b.target,0,b.offset,0,0,linear11.Get(),0,&box);
+        }
+    }
+    bool Compare(Stats& stats,bool inject) noexcept {
+        BindingScope restore(context.Get());
+        const D3D11_BOX active{0,0,0,length,1,1};
+        context->CopySubresourceRegion(nativeRead.Get(),0,0,0,0,linear11.Get(),0,&active);
+        for(UINT i=0;i<count;++i) {
+            const auto& b=outputs[i];
+            const D3D11_BOX box{b.offset,0,0,b.offset+b.bytes,1,1};
+            context->CopySubresourceRegion(originalRead.Get(),0,b.start,0,0,b.target,0,&box);
+        }
+        D3D11_MAPPED_SUBRESOURCE original{},candidate{};
+        if(FAILED(context->Map(originalRead.Get(),0,D3D11_MAP_READ,0,&original)))return false;
+        if(FAILED(context->Map(nativeRead.Get(),0,D3D11_MAP_READ,0,&candidate))) {
+            context->Unmap(originalRead.Get(),0);return false;
+        }
+        ++stats.shadowReads;validPrefix=false;
+        bool equal=true;
+        const auto* first=static_cast<const Byte*>(original.pData);
+        const auto* second=static_cast<const Byte*>(candidate.pData);
+        for(UINT i=0;i<count&&equal;++i) {
+            const auto& b=outputs[i];
+            UINT bytes=b.bytes;
+            if(b.sorted) {
+                // Indirect args are packed first and compared in full.
+                UINT live=0;std::memcpy(&live,first+4,4);
+                if(live>viewN){equal=false;break;}
+                validPrefix=live!=0;bytes=live*static_cast<UINT>(sizeof(Instance));
+            }
+            if(inject||std::memcmp(first+b.start,second+b.start,bytes)!=0) {
+                UINT j=0;
+                if(!inject)while(j<bytes&&first[b.start+j]==second[b.start+j])++j;
+                stats.firstDifference=b.start+j;
+                equal=false;
+            }
+            if(equal)stats.verifiedBytes+=bytes;
+        }
+        context->Unmap(nativeRead.Get(),0);context->Unmap(originalRead.Get(),0);
+        return equal;
+    }
+};
+} // namespace crew::gpufx::compute12::detail

@@ -501,6 +501,71 @@ struct Fixture {
         std::printf("lighting12 negative proof refused=%llu empty=3 aborted=1 retained=1\n",discrepancy);
         return true;
     }
+    // Distinct in-range values per pixel exercise the driver's floating
+    // calculations. Flat clears can hide differences at half boundaries.
+    bool Pattern(UINT seed) {
+        const auto bits=[&](UINT n) {
+            seed=seed*1664525u+1013904223u;
+            return (seed>>8)%n;
+        };
+        for(auto i:{0u,1u,5u,6u}) {
+            std::vector<UINT> rgb(w*h);
+            for(auto& value:rgb) {
+                const UINT r=0x200+bits(0x1b0),g=0x200+bits(0x1b0),b=0x100+bits(0xd0);
+                value=r|(g<<11)|(b<<22);
+            }
+            dc->UpdateSubresource(input[i].image.Get(),0,nullptr,rgb.data(),w*4,0);
+        }
+        for(auto i:{2u,3u,4u,9u}) {
+            D3D11_TEXTURE2D_DESC t{};input[i].image->GetDesc(&t);
+            const UINT channels=i==2 || i==4?4u:2u;
+            std::vector<UINT16> data(t.Width*t.Height*channels);
+            for(UINT n=0;n<t.Width*t.Height;++n){
+                auto* texel=data.data()+n*channels;
+                for(UINT k=0;k<2;++k)texel[k]=UINT16(0x2800+bits(0x10f0));
+                if(i==2 || i==4) {
+                    texel[0]|=UINT16(bits(2)<<15);texel[1]|=UINT16(bits(2)<<15);
+                    texel[2]=UINT16(i==2?0xbb00+bits(0x100):0x3c00+bits(0x400));
+                    texel[3]=0x3c00;
+                }
+            }
+            dc->UpdateSubresource(input[i].image.Get(),0,nullptr,data.data(),t.Width*channels*2,0);
+        }
+        D3D11_TEXTURE2D_DESC t{};input[15].image->GetDesc(&t);
+        t.Format=DXGI_FORMAT_R32_FLOAT;t.ArraySize=1;t.BindFlags=0;
+        std::vector<float> depth(t.Width*t.Height);
+        for(auto& v:depth)v=bits(1000)*.001f;
+        ComPtr<ID3D11Texture2D> surface;
+        D3D11_SUBRESOURCE_DATA initial{depth.data(),t.Width*4,0};
+        HR(d->CreateTexture2D(&t,&initial,&surface));
+        for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(input[15].image.Get(),i,0,0,0,surface.Get(),0,nullptr);
+        return true;
+    }
+    bool Gradient(Renderer& renderer) {
+        bool exact=true;
+        for(auto role:{Program::shadow,Program::base,Program::alternate}) {
+            REQUIRE(Fill(1,false) && Pattern(37721));
+            const auto orig=Bind(role,stock);dc->Dispatch(orig.x,orig.y,orig.z);
+            const auto c=Bind(role,target);
+            Stats s;
+            REQUIRE(renderer.Run(dc,c,s) && s.original && !s.committed && CheckState(c));
+            UInt64 sum=0;REQUIRE(Compare(sum) && sum);
+            const auto& diag=s.diagnosis;
+            std::printf("lighting12 gradient p=%u approved=%d diff=%llu changed=%llu sum=%llu "
+                        "d11=%llu d12=%llu cross=%llu ulp=%u adjacent=%u transport=%x bad=%x "
+                        "floats=%d status=%s\n",unsigned(role),s.approved,s.different,s.changed,sum,
+                        diag.repeat11,diag.repeat12,diag.cross,diag.maxUlp,diag.adjacent,diag.inputs,diag.badInputs,
+                        diag.checkedFloats,diag.failure?diag.failure:"ok");
+            for(unsigned n=0;n<diag.halves && n<diag.limit;++n) {
+                const auto& v=diag.samples[n];
+                std::printf("delta x=%u y=%u c=%u h11=%04x h12=%04x f11=%08x f12=%08x\n",v.x,v.y,v.channel,
+                            v.reference,v.candidate,v.float11,v.float12);
+            }
+            exact&=s.Exact() && s.approved;
+            if(s.different)REQUIRE(!s.approved && diag.complete && diag.checkedInputs && diag.checkedFloats);
+        }
+        return exact;
+    }
     bool Test(Renderer& renderer) {
         for(UINT i=0;i<(w>1024?2u:4u);++i)
             for(auto p:{Program::base,Program::shadow,Program::alternate})REQUIRE(Step(renderer,p,i,i==0));
@@ -520,13 +585,14 @@ int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if(!Contracts())return 1;
     if(argc==1){std::puts("lighting12 contracts passed");return 0;}
-    bool shared=false,fourK=false,debug=false,gbv=false,edges=false;
+    bool shared=false,fourK=false,debug=false,gbv=false,edges=false,gradient=false;
     if(argc<3 || (std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--hardware")))return 2;
     for(int i=3;i<argc;++i) {
         if(!std::strcmp(argv[i],"--shared"))shared=true;
         else if(!std::strcmp(argv[i],"--4k"))fourK=true;
         else if(!std::strcmp(argv[i],"--sdk"))debug=true;
         else if(!std::strcmp(argv[i],"--edges"))edges=true;
+        else if(!std::strcmp(argv[i],"--gradient"))gradient=true;
         else if(!std::strcmp(argv[i],"--gbv"))gbv=debug=true;
         else return 2;
     }
@@ -544,8 +610,8 @@ int main(int argc,char** argv) {
     {
         Renderer renderer;
         Fixture test(original,device.Get(),dc.Get(),fourK?3840:640,fourK?2160:360,shared);
-        ok=test.Init() && test.Test(renderer);
-        if(ok && !fourK) {
+        ok=test.Init() && (gradient?test.Gradient(renderer):test.Test(renderer));
+        if(ok && !fourK && !gradient) {
             Fixture odd(original,device.Get(),dc.Get(),317,201,shared);
             ok=odd.Init() && odd.Test(renderer) && (!edges || odd.Edges(renderer));
         }

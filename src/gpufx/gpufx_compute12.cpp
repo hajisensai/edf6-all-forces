@@ -1,0 +1,548 @@
+// Native peer of gpufx_compute.cpp. It owns all fourteen original kernels.
+// The DX11 resources remain a complete rollback state at every stage,
+// including the intermediate clear/shift/spawn and volume boundaries.
+#include "gpufx_compute12_bridge.h"
+#include "gpufx_compile_defs.h"
+#include "../render_coverage.h"
+#ifdef EDF6VehicleCrew_EXPORTS
+#include "../plugin_log.h"
+#endif
+#include <bitset>
+#include <new>
+#include <utility>
+
+namespace crew::gpufx::compute12 {
+using namespace detail;
+namespace {
+enum Storage : unsigned { Particles,Instances,Cover,Keys,Sorted,Histogram,Misc,Arguments,
+                          Air,Transport,Pressure0,Pressure1,StorageCount };
+constexpr UINT kVolumeCells=kCells*2;
+struct Layout {UINT stride,num;};
+constexpr Layout layouts[StorageCount]={
+    {sizeof(GpuParticle),kGpuParticles},{sizeof(Instance),kGpuParticles},{4,kGpuParticles},
+    {8,kGpuParticles},{sizeof(Instance),kGpuParticles},{0,kCoverBuckets},{0,4},{0,4},
+    {16,kVolumeCells},{16,kVolumeCells},{8,kVolumeCells},{8,kVolumeCells}};
+constexpr unsigned kTables=8,kViews=18,kInFlight=8;
+constexpr UINT kConstantBytes=32768;
+static_assert(kTables*kChunk==kGpuParticles && kTextures==7);
+static_assert(kBytes>=kGpuParticles*(sizeof(Instance)+8+4)+16+8+kCoverBuckets*4);
+constexpr UINT Aligned(UINT n,UINT a) noexcept {return (n+a-1u)&~(a-1u);}
+constexpr UINT Groups(UINT n,UINT group) noexcept {return (n+group-1)/group;}
+struct Upload {
+    ComPtr<ID3D12Resource> resource;
+    UINT bytes=0;
+    bool Reserve(ID3D12Device* d,UINT request) noexcept {
+        if(resource && bytes>=request)return true;
+        if(!request)return false;
+        ComPtr<ID3D12Resource> fresh;
+        if(!Buffer(d,request,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_FLAG_NONE,&fresh))return false;
+        resource=std::move(fresh);bytes=request;
+        return true;
+    }
+    bool Set(ID3D12Device* d,const void* src,UINT size) noexcept {
+        if(!size)return true;
+        if(!src || !Reserve(d,size))return false;
+        const D3D12_RANGE empty{};
+        void* out=nullptr;
+        if(FAILED(resource->Map(0,&empty,&out)))return false;
+        std::memcpy(out,src,size);
+        const D3D12_RANGE used{0,size};
+        resource->Unmap(0,&used);
+        return true;
+    }
+};
+struct Volume {
+    ComPtr<ID3D12Resource> field;
+    UINT nx=0,nz=0;
+    std::uint64_t serial=0;
+};
+struct Slot {
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    Upload inputs,descs,disturbers,cb,wind[kTextures];
+    ComPtr<ID3D12Resource> grids[kTextures];
+    std::uint64_t fence=0;
+    UINT next=0;
+    Byte* mapped=nullptr;
+    bool Make(ID3D12Device* d) noexcept {
+        if(!alloc) {
+            D3D12_DESCRIPTOR_HEAP_DESC desc{};
+            desc.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            desc.NumDescriptors=kTables*kViews;desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            if(FAILED(d->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&heap))) ||
+               !cb.Reserve(d,kConstantBytes) ||
+               FAILED(d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&alloc))) ||
+               FAILED(d->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,alloc.Get(),nullptr,
+                                           IID_PPV_ARGS(&list)))||FAILED(list->Close()))return false;
+            const D3D12_RANGE empty{};void* data=nullptr;
+            if(FAILED(cb.resource->Map(0,&empty,&data)))return false;
+            mapped=static_cast<Byte*>(data);
+            // b3 may be unused before the first solve. The histogram
+            // reset consumes the same range of zeros as the null cbvs.
+            std::memset(mapped,0,Aligned(sizeof(BoundaryConstants),256));
+        }
+        if(!list || !mapped || FAILED(alloc->Reset())||FAILED(list->Reset(alloc.Get(),nullptr)))return false;
+        for(auto& g:grids)g.Reset();
+        next=Aligned(sizeof(BoundaryConstants),256);
+        return true;
+    }
+    ~Slot() {if(mapped)cb.resource->Unmap(0,nullptr);}
+    template<class T> bool Bind(unsigned reg,const T& data) noexcept {
+        constexpr auto bytes=Aligned(sizeof(T),256);
+        if(reg>3||next>kConstantBytes-bytes)return false;
+        std::memcpy(mapped+next,&data,sizeof(T));
+        list->SetComputeRootConstantBufferView(reg,cb.resource->GetGPUVirtualAddress()+next);
+        next+=bytes;
+        return true;
+    }
+};
+bool UploadGrid(ID3D12Device* device,Slot& slot,Volume& v,unsigned i,const windflow::Grid& grid) noexcept {
+    if(!grid.Valid())return false;
+    if(v.serial!=grid.serial || v.nx!=grid.nx || v.nz!=grid.nz || !v.field) {
+        D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.SampleDesc.Count=1;d.MipLevels=1;
+        d.Width=grid.nx;d.Height=grid.nz;d.DepthOrArraySize=windflow::kLevels+1;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT f{};UINT64 bytes=0;
+        device->GetCopyableFootprints(&d,0,1,0,&f,nullptr,nullptr,&bytes);
+        auto& upload=slot.wind[i];
+        if(!bytes||bytes>UINT_MAX || !upload.Reserve(device,static_cast<UINT>(bytes)))return false;
+        const UINT pitch=grid.nx*sizeof(windflow::Value);
+        const auto* data=reinterpret_cast<const Byte*>(grid.values.data());
+        const D3D12_RANGE none{};void* ptr=nullptr;
+        if(FAILED(upload.resource->Map(0,&none,&ptr)))return false;
+        auto* out=static_cast<Byte*>(ptr)+f.Offset;
+        for(UINT y=0;y<grid.nz*(windflow::kLevels+1);++y)
+            std::memcpy(out+static_cast<std::size_t>(y)*f.Footprint.RowPitch,data+y*pitch,pitch);
+        upload.resource->Unmap(0,nullptr);
+        // A previous slot may still sample its old allocation. Keep that
+        // allocation pinned until the corresponding command list retires.
+        if(!v.field||v.nx!=grid.nx||v.nz!=grid.nz) {
+            D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
+            hp.CreationNodeMask=hp.VisibleNodeMask=1;
+            ComPtr<ID3D12Resource> fresh;
+            if(FAILED(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COPY_DEST,
+                                                       nullptr,IID_PPV_ARGS(&fresh))))return false;
+            v.field=std::move(fresh);
+        } else Transition(slot.list.Get(),v.field.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION src{},dst{};
+        src.pResource=upload.resource.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint=f;dst.pResource=v.field.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        slot.list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+        Transition(slot.list.Get(),v.field.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        v.serial=grid.serial;v.nx=grid.nx;v.nz=grid.nz;
+    }
+    slot.grids[i]=v.field;
+    return true;
+}
+} // namespace
+
+struct Solver::Impl {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> shader[kKernels];
+    ComPtr<ID3D12Resource> buffers[StorageCount];
+    Bridge bridge;
+    Slot ring[kInFlight];
+    Volume volume[kTextures];
+    GpuDesc descriptions[kDescs]{};
+    unsigned initialized=0;
+    BoundaryConstants boundary{};
+    UINT stride=0,slotNumber=0;
+    UINT64 submitted=0;
+    std::bitset<8192> proven[kStages];
+    unsigned key=0,stage=0,dispatch[kKernels]{};
+    bool scene=false,flowValid=false,inject=false;
+    HRESULT hr=S_OK;
+    const char* problem=nullptr;
+
+    ~Impl() {
+        if(!submitted||!device||FAILED(device->GetDeviceRemovedReason()))return;
+        auto* const dc=bridge.context.Get();
+        // The final CopyTiles consumes the tile pool after the 12 fence.
+        // Let the last DX11 reader retire before releasing that mapping.
+        if(dc&&SUCCEEDED(bridge.owner->GetDeviceRemovedReason()) &&
+           SUCCEEDED(dc->Signal(bridge.before11.Get(),bridge.value+1))) {
+            dc->Flush();bridge.before->SetEventOnCompletion(bridge.value+1,nullptr);
+        }
+        if(bridge.done->GetCompletedValue()<submitted)bridge.done->SetEventOnCompletion(submitted,nullptr);
+    }
+    bool Fail(const char* where,HRESULT reason=E_FAIL) noexcept {problem=where;hr=reason;return false;}
+    bool Check(HRESULT result,const char* where) noexcept {return SUCCEEDED(result)||Fail(where,result);}
+    bool Init(ID3D11Device* host,const Program (&code)[kKernels]) noexcept {
+        static HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
+        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
+        if(!create||!serialize)return Fail("DX12 runtime");
+        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
+        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        if(!Check(host->QueryInterface(IID_PPV_ARGS(&dxgi)),"DXGI host") ||
+           !Check(dxgi->GetAdapter(&adapter),"same adapter") ||
+           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"compute device") ||
+           !Check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"compute queue"))return false;
+        if(!bridge.Init(host,device.Get()))return Fail("shared resource handoff");
+        D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,10,0,0,0},
+                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,8,0,0,10}};
+        D3D12_ROOT_PARAMETER params[5]{};
+        for(UINT i=0;i<4;++i){params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;params[i].Descriptor={i,0};}
+        params[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[4].DescriptorTable={2,ranges};
+        D3D12_STATIC_SAMPLER_DESC sampler{};
+        sampler.Filter=D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;sampler.MaxAnisotropy=1;
+        sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        D3D12_ROOT_SIGNATURE_DESC signature{};
+        signature.NumParameters=5;signature.pParameters=params;signature.NumStaticSamplers=1;signature.pStaticSamplers=&sampler;
+        ComPtr<ID3DBlob> binary;
+        if(!Check(serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&binary,nullptr),"compute root serializer")||
+           !Check(device->CreateRootSignature(0,binary->GetBufferPointer(),binary->GetBufferSize(),IID_PPV_ARGS(&root)),
+                  "compute root"))return false;
+        for(unsigned i=0;i<kKernels;++i) {
+            if(!code[i].data || !code[i].bytes)return Fail("missing compute bytecode");
+            D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={code[i].data,code[i].bytes};
+            if(!Check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&shader[i])),"compute pipeline"))return false;
+        }
+        for(unsigned i=0;i<StorageCount;++i) {
+            const auto& v=layouts[i];const auto size=v.num*(v.stride?v.stride:4u);
+            if(!Buffer(device.Get(),size,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                       &buffers[i]))return Fail("private compute buffers");
+        }
+        stride=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        return true;
+    }
+    void ResetScene() noexcept {
+        for(auto& s:proven)s.reset();
+        for(auto& v:volume)v=Volume{};
+        boundary={};flowValid=false;scene=true;
+        problem=nullptr;hr=S_OK;
+    }
+    void Table(Slot& s,const Plan& p,UINT index,UINT start=0,UINT n=0,bool flip=false) noexcept {
+        auto handle=s.heap->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr+=static_cast<SIZE_T>(index)*kViews*stride;
+        const bool air=p.stage==Stage::Air,particles=p.stage==Stage::Advance,view=p.stage==Stage::View;
+        const auto structured=[&](ID3D12Resource* src,UINT width,UINT count,UINT first) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            sd.Buffer.StructureByteStride=width;sd.Buffer.FirstElement=first;
+            sd.Buffer.NumElements=count?count:1u;
+            device->CreateShaderResourceView(count?src:nullptr,&sd,handle);
+            handle.ptr+=stride;
+        };
+        structured(s.inputs.resource.Get(),air?sizeof(windflow::Jet):sizeof(SpawnRecord),air?p.jetCount:n,start);
+        structured(s.descs.resource.Get(),sizeof(GpuDesc),(particles||view)?initialized:0,0);
+        structured(s.disturbers.resource.Get(),sizeof(Disturber),particles?p.sim->disturbers:0,0);
+        for(unsigned i=0;i<kTextures;++i) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+            sd.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sd.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;
+            sd.Texture3D.MipLevels=1;
+            device->CreateShaderResourceView(s.grids[i].Get(),&sd,handle);handle.ptr+=stride;
+        }
+        const unsigned objects[]={Particles,view ? Instances:Air,view ? Cover:Transport,view ? Keys:flip?Pressure1:Pressure0,
+                                 view ? Sorted:flip?Pressure0:Pressure1,Histogram,Misc,Arguments};
+        for(const auto dst:objects) {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;
+            u.Format=layouts[dst].stride?DXGI_FORMAT_UNKNOWN:DXGI_FORMAT_R32_UINT;
+            u.Buffer.NumElements=layouts[dst].num;u.Buffer.StructureByteStride=layouts[dst].stride;
+            device->CreateUnorderedAccessView(buffers[dst].Get(),nullptr,&u,handle);handle.ptr+=stride;
+        }
+    }
+    void Use(Slot& s,UINT index) const noexcept {
+        auto handle=s.heap->GetGPUDescriptorHandleForHeapStart();
+        handle.ptr+=static_cast<UINT64>(index)*kViews*stride;
+        s.list->SetComputeRootDescriptorTable(4,handle);
+    }
+    void Dispatch(Slot& s,Kernel k,UINT x,UINT y=1,UINT z=1) noexcept {
+        const unsigned op=static_cast<unsigned>(k);
+        s.list->SetPipelineState(shader[op].Get());
+        s.list->Dispatch(x,y,z);
+        ++dispatch[op];
+        // s0 and all CBVs are immutable throughout a dispatch. A UAV
+        // barrier orders every producing pass before its first consumer.
+        D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        s.list->ResourceBarrier(1,&barrier);
+    }
+    bool Slots(Slot& s,const Plan& p) noexcept {
+        if(!p.sim||(!p.clear&&!p.shift&&!p.recordCount)||p.recordCount>kGpuParticles||
+           (p.clear&&p.shift)||(p.recordCount&&!p.records))return Fail("particle record range");
+        UINT low=(p.clear||p.shift)?0u:kGpuParticles;
+        UINT high=(p.clear||p.shift)?kGpuParticles:0u;
+        std::bitset<kGpuParticles> written;
+        bool kills=false;
+        for(unsigned i=0;i<p.recordCount;++i) {
+            const auto& r=p.records[i];
+            if(r.slot>=kGpuParticles||written[r.slot]||(!r.op&&r.p.desc!=kNoDesc&&r.p.desc>=initialized))
+                return Fail("invalid or duplicate particle slot");
+            written.set(r.slot);kills|=r.op!=0;
+            low=(std::min)(low,r.slot);high=(std::max)(high,r.slot+1);
+        }
+        key=static_cast<unsigned>(p.clear)+2u*p.shift+4u*kills+8u*Groups(p.recordCount,kChunk);
+        if(!s.inputs.Set(device.Get(),p.records,p.recordCount*static_cast<UINT>(sizeof(SpawnRecord))))return Fail("record upload");
+        SimConstants cb=*p.sim;cb.count=kGpuParticles;
+        Table(s,p,0,0,(std::min)(kChunk,p.recordCount));Use(s,0);
+        if(p.clear||p.shift) {
+            if(p.shift)std::memcpy(cb.wind,p.offset,sizeof(cb.wind));
+            if(!s.Bind(0,cb))return Fail("clear or shift constants");
+            Dispatch(s,p.clear?Kernel::Clear:Kernel::Shift,Groups(kGpuParticles,256));
+            cb=*p.sim;
+        }
+        for(UINT at=0;at<p.recordCount;at+=kChunk) {
+            const auto n=(std::min)(kChunk,p.recordCount-at);
+            if(at){Table(s,p,at/kChunk,at,n);Use(s,at/kChunk);}
+            cb.records=n;
+            if(!s.Bind(0,cb))return Fail("spawn constants");
+            Dispatch(s,Kernel::Spawn,Groups(n,256));
+        }
+        constexpr UINT bytes=sizeof(GpuParticle);
+        return bridge.Export(s.list.Get(),buffers[Particles].Get(),low*bytes,(high-low)*bytes,p.particles,low*bytes);
+    }
+    bool Wind(Slot& s,const Plan& p) noexcept {
+        if(!p.sim)return Fail("simulation constants");
+        key=0;
+        for(unsigned i=0;i<kTextures;++i) {
+            const bool active=i?p.sim->fineScale[i-1][0]>0.f:p.sim->mapScale[0]>0.f;
+            const auto* grid=p.grids.values[i];
+            if(!active)continue;
+            if(grid && volume[i].field && (volume[i].nx!=grid->nx || volume[i].nz!=grid->nz)) {
+                if(volume[i].serial==grid->serial)return Fail("wind shape changed without publication");
+                proven[static_cast<unsigned>(Stage::Air)].reset();
+                proven[static_cast<unsigned>(Stage::Advance)].reset();
+            }
+            if(!grid || (i&&(!p.grids.values[0]||p.grids.values[0]->serial!=grid->serial))||
+               !UploadGrid(device.Get(),s,volume[i],i,*grid))return Fail("wind grid");
+            key|=1u<<i;
+        }
+        if(!s.Bind(0,*p.sim))return Fail("wind constants");
+        if(p.sim->domains==2)key|=128;
+        return true;
+    }
+    bool Solve(Slot& s,const Plan& p) noexcept {
+        if(!Wind(s,p))return false;
+        if(!p.walls||!p.sim->domains||p.sim->domains>2||p.sim->sources>24||
+           p.jetCount>UINT_MAX/sizeof(windflow::Jet)||(p.jetCount&&!p.jets))return Fail("volume range");
+        const UINT cells=p.sim->domains*kCells;
+        for(UINT eye=0;eye<p.sim->domains;++eye)for(UINT tile=0;tile<128;++tile) {
+            const auto* interval=p.walls->ranges[eye][tile];
+            if(interval[0]>interval[1]||interval[1]>p.jetCount)return Fail("window interval");
+        }
+        if(!s.inputs.Set(device.Get(),p.jets,p.jetCount*static_cast<UINT>(sizeof(windflow::Jet))))return Fail("windows upload");
+        key|=p.jetCount?256u:0u;key|=p.sim->sources?512u:0u;
+        if(p.walls->grids[0].count||p.walls->grids[1].count)key|=1024;
+        if(p.secondary)key|=2048;
+        if(p.controlled)key|=4096;
+        Table(s,p,0);Table(s,p,1,0,0,true);
+        Use(s,0);
+        const auto run=[&](Kernel op){Dispatch(s,op,4,4,8*p.sim->domains);};
+        if(p.controlled) {
+            if(p.probeByte>cells*16-16||(p.probeByte&15u))return Fail("control cell");
+            auto blank=*p.walls;std::memset(blank.ranges,0,sizeof(blank.ranges));
+            if(!s.Bind(3,blank))return Fail("control constants");
+            run(Kernel::Advect);
+            if(!bridge.Export(s.list.Get(),buffers[Transport].Get(),p.probeByte,16,p.control))
+                return Fail("control output");
+        }
+        if(!s.Bind(3,*p.walls))return Fail("boundary constants");
+        run(Kernel::Advect);run(Kernel::Diverge);
+        for(unsigned pass=0;pass<10;++pass) {
+            Use(s,pass&1u);
+            run(Kernel::Jacobi);
+        }
+        Use(s,0);run(Kernel::Project);
+        for(unsigned i=0;i<4;++i)
+            if(!bridge.Export(s.list.Get(),buffers[Air+i].Get(),0,cells*layouts[Air+i].stride,p.air[i]))
+                return Fail("volume output");
+        boundary=*p.walls;flowValid=true;
+        return true;
+    }
+    bool Integrate(Slot& s,const Plan& p) noexcept {
+        if(!Wind(s,p))return false;
+        if(!p.sim->count || p.sim->count>kGpuParticles || p.sim->disturbers>kMostDisturbers ||
+            (p.sim->flowDt>0.f&&(!flowValid || !p.sim->domains || p.sim->domains>2)))return Fail("simulation range");
+        if(p.sim->disturbers)key|=256;
+        if(p.sim->flowDt>0.f)key|=512;
+        unsigned span=0;
+        while(span<7 && p.sim->count>(static_cast<unsigned>(kSimGroup)<<span))++span;
+        key|=span<<10;
+        if(!s.disturbers.Set(device.Get(),p.disturbers,p.sim->disturbers*static_cast<UINT>(sizeof(Disturber)))||
+           !s.Bind(3,boundary))return Fail("disturber upload");
+        Table(s,p,0);Use(s,0);
+        Dispatch(s,Kernel::Simulate,Groups(p.sim->count,kSimGroup));
+        return bridge.Export(s.list.Get(),buffers[Particles].Get(),0,
+                             p.sim->count*static_cast<UINT>(sizeof(GpuParticle)),p.particles);
+    }
+    bool View(Slot& s,const Plan& p) noexcept {
+        const auto* v=p.view;
+        if(!v||!v->live||v->n<1024||v->n>kGpuParticles||(v->n&(v->n-1))||v->live>v->n)return Fail("view range");
+        key=v->n/1024 + (v->budget>0.f?128u:0u) + (v->lookNegZ?256u:0u);
+        if(!s.Bind(1,*v))return Fail("view constants");
+        auto* const list=s.list.Get();
+        auto* const hist=buffers[Histogram].Get();
+        Transition(list,hist,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(hist,0,s.cb.resource.Get(),0,kCoverBuckets*4);
+        Transition(list,hist,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Table(s,p,0);Use(s,0);
+        const auto n=v->n;bridge.viewN=n;
+        Dispatch(s,Kernel::Cull,Groups(n,256));
+        Dispatch(s,Kernel::Cap,1);
+        Dispatch(s,Kernel::SortLocal,Groups(n,1024));
+        for(UINT k=2048;k<=n;k<<=1) {
+            for(UINT j=k>>1;j>=1024;j>>=1) {
+                if(!s.Bind(2,SortConstants{k,j,{0,0}}))return Fail("sort constants");
+                Dispatch(s,Kernel::SortGlobal,Groups(n/2,256));
+            }
+            if(!s.Bind(2,SortConstants{k,512,{0,0}}))return Fail("merge constants");
+            Dispatch(s,Kernel::SortMerge,Groups(n,1024));
+        }
+        Dispatch(s,Kernel::Gather,Groups(n,256));
+        // Compare all defined outputs. The untouched tail of Out has no
+        // consumers. Args[1] determines the exact sorted prefix to verify.
+        return bridge.Export(list,buffers[Arguments].Get(),0,16,p.arguments)&&
+               bridge.Export(list,buffers[Sorted].Get(),0,n*static_cast<UINT>(sizeof(Instance)),p.sorted,0,true)&&
+               bridge.Export(list,buffers[Keys].Get(),0,n*8,p.keys)&&bridge.Export(list,buffers[Cover].Get(),0,n*4,p.cover)&&
+               bridge.Export(list,hist,0,kCoverBuckets*4,p.hist)&&bridge.Export(list,buffers[Misc].Get(),0,8,p.misc);
+    }
+    bool Record(Slot& s,const Plan& p) noexcept {
+        if(!s.Make(device.Get()))return Fail("compute list");
+        auto* list=s.list.Get();
+        ID3D12DescriptorHeap* heaps[]={s.heap.Get()};list->SetDescriptorHeaps(1,heaps);
+        list->SetComputeRootSignature(root.Get());
+        for(UINT i=0;i<4;++i)list->SetComputeRootConstantBufferView(i,s.cb.resource->GetGPUVirtualAddress());
+        bridge.Open(list);
+        if((p.stage==Stage::Advance||p.stage==Stage::View)&&
+           !s.descs.Set(device.Get(),descriptions,initialized*static_cast<UINT>(sizeof(GpuDesc))))
+            return Fail("description upload");
+        for(auto& u:buffers)Transition(list,u.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        std::memset(dispatch,0,sizeof(dispatch));
+        stage=static_cast<unsigned>(p.stage);
+        bool ok=false;
+        switch(p.stage) {
+        case Stage::Slots:ok=Slots(s,p);break;
+        case Stage::Air:ok=Solve(s,p);break;
+        case Stage::Advance:ok=Integrate(s,p);break;
+        case Stage::View:ok=View(s,p);break;
+        default:break;
+        }
+        if(!ok||!bridge.length||key>=proven[0].size()) {
+            if(!problem)Fail("unsupported compute outputs");
+            return false;
+        }
+        bridge.Pack(list);
+        for(auto& u:buffers)Transition(list,u.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
+        return Check(list->Close(),"compute list close");
+    }
+    void Count(Stats& stats,bool proof) noexcept {
+        auto& counts=proof?stats.proof:stats.native;
+        unsigned total=0;
+        for(unsigned i=0;i<kKernels;++i){counts[i]+=dispatch[i];total+=dispatch[i];}
+        coverage::Count(0,coverage::Op::Dispatch,proof?coverage::Path::Proof12:coverage::Path::Extra12,total);
+    }
+    bool Execute(ID3D11DeviceContext* context,const Plan& p,Stats& stats,bool& prove) noexcept {
+        if(context!=bridge.context.Get() || FAILED(bridge.owner->GetDeviceRemovedReason()) ||
+           FAILED(device->GetDeviceRemovedReason()))return Fail("compute device identity");
+        if(!scene)return Fail("missing scene clear");
+        auto& s=ring[slotNumber%kInFlight];
+        const auto complete=bridge.done->GetCompletedValue();
+        if(complete==UINT64_MAX)return Fail("compute removed",DXGI_ERROR_DEVICE_REMOVED);
+        if(complete<s.fence) {
+            // The ring may wrap while an older list still owns an upload
+            // or descriptor table. Retire only that specific submission.
+            context->Flush();
+            if(!Check(bridge.done->SetEventOnCompletion(s.fence,nullptr),"retire upload"))return false;
+        }
+        if(!Record(s,p)) {
+            if(s.list)s.list->Close();
+            return false;
+        }
+        prove=stats.mode==Mode::Proof || inject || !proven[stage][key];
+        if(!bridge.Before(queue.Get()))return Fail("producer fence");
+        ID3D12CommandList* lists[]={s.list.Get()};queue->ExecuteCommandLists(1,lists);
+        ++slotNumber;
+        if(!bridge.Receive(queue.Get())) {
+            Count(stats,true);
+            // No host buffer has been published. Retire this private
+            // submit even if the first consumer signal was rejected.
+            if(SUCCEEDED(device->GetDeviceRemovedReason())&&SUCCEEDED(queue->Signal(bridge.done.Get(),bridge.value))) {
+                bridge.done->SetEventOnCompletion(bridge.value,nullptr);
+            }
+            return Fail("consumer fence");
+        }
+        s.fence=submitted=bridge.value;
+        Count(stats,prove);
+        return true;
+    }
+};
+
+Solver::Solver() noexcept=default;
+Solver::~Solver()=default;
+bool Solver::Init(ID3D11Device* host,Mode mode,const Program (&code)[kKernels]) noexcept {
+    self_.reset();stats_={};stats_.mode=mode;
+    if(!host||mode==Mode::Off)return false;
+    auto p=std::unique_ptr<Impl>(new(std::nothrow) Impl);
+    if(!p){Block("compute allocation");return false;}
+    if(!p->Init(host,code)){stats_.hr=p->hr;Block(p->problem);return false;}
+    self_=std::move(p);stats_.ready=true;
+#ifdef EDF6VehicleCrew_EXPORTS
+    Log("GPUFX COMPUTE12 mode=%s shaders=%u shared=1",mode==Mode::Proof?"proof":"native",kKernels);
+#endif
+    return true;
+}
+void Solver::Descriptions(const GpuDesc* data,unsigned n) noexcept {
+    if(!self_)return;
+    if(!data||n>kDescs){Block("description count");return;}
+    if(n>self_->initialized || std::memcmp(self_->descriptions,data,n*sizeof(GpuDesc))!=0) {
+        self_->proven[static_cast<unsigned>(Stage::View)].reset();
+        self_->proven[static_cast<unsigned>(Stage::Advance)].reset();
+    }
+    std::memcpy(self_->descriptions,data,n*sizeof(GpuDesc));
+    self_->initialized=(std::max)(n,self_->initialized);
+}
+void Solver::Block(const char* reason) noexcept {
+    stats_.error=reason;stats_.blocked=true;++stats_.refusals;
+    if(self_)self_->bridge.Forget();
+#ifdef EDF6VehicleCrew_EXPORTS
+    Log("GPUFX COMPUTE12 fallback=%s hr=%08lX mismatches=%u first=%llu",reason?reason:"unknown",
+        stats_.hr,stats_.mismatches,stats_.firstDifference);
+#endif
+}
+Solver::Path Solver::Begin(ID3D11DeviceContext* c,const Plan& p) noexcept {
+    if(!self_)return Path::Reference;
+    if(p.clear&&p.stage==Stage::Slots) {
+        self_->ResetScene();++stats_.epochs;
+        stats_.blocked=false;stats_.hr=S_OK;stats_.error=nullptr;
+    }
+    if(stats_.blocked)return Path::Reference;
+    bool proof=false;
+    if(!self_->Execute(c,p,stats_,proof)) {
+        stats_.hr=self_->hr;Block(self_->problem);return Path::Reference;
+    }
+    if(proof)return Path::Compare;
+    self_->bridge.Publish();self_->bridge.Forget();
+    ++stats_.published[self_->stage];
+#ifdef EDF6VehicleCrew_EXPORTS
+    if(stats_.published[self_->stage]==1)
+        Log("GPUFX COMPUTE12 native stage=%u epoch=%u proofReads=%u",self_->stage,stats_.epochs,stats_.shadowReads);
+#endif
+    return Path::Published;
+}
+void Solver::End(ID3D11DeviceContext*,bool ok) noexcept {
+    if(!ok){Block("reference refused");return;}
+    const bool injected=std::exchange(self_->inject,false);
+    if(!self_->bridge.Compare(stats_,injected)) {
+        ++stats_.mismatches;Block("compute bytes");return;
+    }
+    ++stats_.compared[self_->stage];
+    // An all-empty draw validates its args but no actual instance.
+    // Leave the view in proof mode until a non-empty prefix matched.
+    if(self_->stage!=static_cast<unsigned>(Stage::View)||self_->bridge.validPrefix)
+        self_->proven[self_->stage].set(self_->key);
+    self_->bridge.Forget();
+#ifdef EDF6VehicleCrew_EXPORTS
+    if(stats_.compared[self_->stage]==1)
+        Log("GPUFX COMPUTE12 verified stage=%u epoch=%u bytes=%llu",self_->stage,stats_.epochs,stats_.verifiedBytes);
+#endif
+}
+#ifndef EDF6VehicleCrew_EXPORTS
+void Solver::CorruptNextComparisonForTest() noexcept {if(self_)self_->inject=true;}
+#endif
+} // namespace crew::gpufx::compute12

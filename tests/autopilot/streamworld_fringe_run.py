@@ -626,6 +626,10 @@ def main() -> int:
             if mode not in ('inspect','proof','native')+extra:
                 ap.error(f'unsupported {option} mode')
             result[name] = mode
+    if os.environ.get('EDF6_UI12_MS')=='1':
+        if result.get('ui12_mode') not in ('native','proof'):
+            ap.error('EDF6_UI12_MS requires EDF6_UI12=proof or native')
+        result['ui12_ms']=True
     if mesh := os.environ.get('EDF6_MESH12',''):
         result['mesh12_mode'] = mesh
         if clip := os.environ.get('EDF6_MESH12_CLIP',''):
