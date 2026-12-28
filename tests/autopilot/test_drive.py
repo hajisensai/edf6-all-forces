@@ -62,6 +62,50 @@ class MixedFlightTest(unittest.TestCase):
                      'HELI v=A player flight: top 65 m/s', flight,
                      'WIND listener=0 velocity=8 aircraft=0 rho=1 rel=8 q=32'))
 
+    def test_transient_canopy_key_and_cockpit_only_cycle(self):
+        with use_test_drive():
+            import wind_flight_run as run
+        with patch.dict('os.environ',{'EDF6_TEST_CANOPY_KEY':'previous'}):
+            with run.canopy_session(True):
+                self.assertEqual(run.os.environ['EDF6_TEST_CANOPY_KEY'],'219')
+            self.assertEqual(run.os.environ['EDF6_TEST_CANOPY_KEY'],'previous')
+            with self.assertRaises(RuntimeError),run.canopy_session(False):
+                self.assertNotIn('EDF6_TEST_CANOPY_KEY',run.os.environ)
+                raise RuntimeError('interrupted')
+            self.assertEqual(run.os.environ['EDF6_TEST_CANOPY_KEY'],'previous')
+
+        closed='WIND listener=0 velocity=110 open=0.00 aircraft=1 cockpit=1 vent=0 seat=0 vehicle=A'
+        opened=closed.replace('open=0.00','open=1.00').replace('vent=0','vent=1')
+        low='WIND jet loops EAS=400 km/h share=52 q=6000 exposure=0.28 side=0 listener=0'
+        high=low.replace('0.28','1.00')
+        first='WIND acoustic canopy open v=A seat=0 cockpit=1 key=0xDB probe=1'
+        second=first.replace('open','closed')
+        good='\n'.join(('WIND canopy probe virtual=1 offlineLaunch=1',
+                        'TESTBOARD v=A EDF6VC_FixedWing: the player put into it',
+                        'PJET v=A boarded: fighter, hp 1400/1400, parked at (0,3,0)',
+                        'WIND canopy binding saved=0x0 selected=0xDB v=A seat=0 mark=7201',
+                        closed,low,first,opened,high,second,closed,low,'FP off (key 0x56)'))
+        self.assertEqual(run.canopy_cycle_errors(good,'fighter'),[])
+        for old,new in ((first,second),(second,''),('parked at','air at'),('mark=7201','mark=7202'),
+                        ('offlineLaunch=1','offlineLaunch=0'),(opened,opened.replace('cockpit=1','cockpit=0')),
+                        (opened,opened.replace('vehicle=A','vehicle=B')),(high,low),
+                        (first,'FP off (key 0x56)\n'+first),(second,second+'\n'+first),
+                        (second+'\n'+closed,second+'\n'+opened)):
+            with self.subTest(old=old):
+                self.assertTrue(run.canopy_cycle_errors(good.replace(old,new),'fighter'))
+
+    def test_combat_requires_enemy_identity_and_ammo_decrease(self):
+        with use_test_drive():
+            import wind_flight_run as run
+        report='\n'.join(("JET v=BB is the enemy's: team 1",
+                           'JET v=AA fighter chase y=80 clear=75 real=89 vy=5 target=BB(air) dist=80 guns=999 msl=4',
+                           'JET v=BB fighter chase y=81 clear=76 real=87 vy=5 target=AA(air) dist=80 guns=999 msl=4',
+                           'JET v=AA fighter chase y=82 clear=77 real=88 vy=5 target=BB(air) dist=75 guns=992 msl=4'))
+        self.assertEqual(run.combat_errors(report),[])
+        for old,new in (('team 1','team 2'),('guns=992','guns=999'),('target=BB','target=CC'),('real=87','real=0')):
+            with self.subTest(old=old):
+                self.assertTrue(run.combat_errors(report.replace(old,new)))
+
     def test_switch_requires_one_real_roundtrip_and_another_flying_wing(self):
         with use_test_drive():
             import wind_flight_run as run
@@ -92,6 +136,8 @@ class MixedFlightTest(unittest.TestCase):
                     self.assertFalse(options['audible'])
                     self.assertFalse(options['nudge'])
                     self.assertIn('TestBoardVehicle=Helicopter410',options['ini'])
+                    self.assertNotIn('WindCanopyKey=219',options['ini'])
+                    self.assertNotIn('EDF6_TEST_CANOPY_KEY',run.os.environ)
                     self.assertIn(f'{crew.resolve()}=Plugins/EDF6VehicleCrew.dll',options['place'])
                     if mount:
                         plugin.write_bytes(crew.read_bytes())
