@@ -3,6 +3,7 @@
 #include "gpufx/gpufx_instance12.h"
 #include "gpufx/gpufx_instance12_plan.h"
 #include "gpufx/gpufx_instance12_chain.h"
+#include "gpufx/gpufx_retire12.h"
 #include "gpufx/gpufx_mesh12_session.h"
 #include <cstdio>
 #include <limits>
@@ -11,6 +12,72 @@ namespace {
 using namespace crew::instance12;
 unsigned tests=0;
 #define CHECK(x) do {++tests;if(!(x)){std::printf("failure at %u: %s\n",__LINE__,#x);return false;}}while(0)
+struct SimulatedFence {
+    UINT64 value=0;
+    UINT64 GetCompletedValue() const noexcept {return value;}
+};
+struct SimulatedQueue {
+    UINT64 target=0;
+    unsigned attempts=0,flushes=0;
+    bool reject=false;
+    int Signal(SimulatedFence*,UINT64 value) noexcept {
+        ++attempts;
+        if(reject)return -1;
+        target=value;return 0;
+    }
+    void Flush() noexcept {++flushes;}
+};
+struct QueuedImages {
+    static inline unsigned releases=0;
+    ID3D11DeviceContext* owner=nullptr;
+    bool drawing=false;
+    SimulatedQueue commands{};
+    SimulatedFence ready{},done{};
+    crew::retire12::ReturnFence tail{};
+    bool TryRetire(ID3D11DeviceContext* dc) noexcept {
+        return !drawing && tail.Poll(dc,owner,&commands,&ready,&ready,&done,UINT64(73));
+    }
+    ~QueuedImages(){++releases;}
+};
+bool TestRetirement() {
+    using Owner=crew::retire12::ThreadOwner<QueuedImages>;
+    int left=0,right=0;
+    auto* const dc=reinterpret_cast<ID3D11DeviceContext*>(&left);
+    auto* const other=reinterpret_cast<ID3D11DeviceContext*>(&right);
+    Owner scope;
+    auto* old=scope.Acquire(dc);
+    CHECK(old);old->owner=dc;old->drawing=true;
+    scope.Defer();
+    CHECK(!scope && !Owner::Collect(dc) && !old->commands.attempts);
+    old->drawing=false;
+    CHECK(!Owner::Collect(other) && !Owner::Collect(dc) && !old->commands.attempts);
+    old->done.value=73;old->tail.unconfirmed=true;
+    CHECK(!Owner::Collect(dc) && !old->commands.attempts);
+    old->tail.unconfirmed=false;old->commands.reject=true;
+    CHECK(!Owner::Collect(dc) && old->commands.attempts==1 && !old->commands.flushes);
+    old->commands.reject=false;
+    CHECK(!Owner::Collect(dc) && old->commands.target==76 && old->commands.flushes==1);
+    old->ready.value=75;
+    CHECK(!Owner::Collect(dc) && old->commands.attempts==2);
+    QueuedImages* second=nullptr;
+    {
+        Owner temporary;
+        second=temporary.Acquire(dc);
+        CHECK(second && second!=old);
+        second->owner=dc;second->done.value=73;
+    }
+    // Destruction can hand the slot off, never poll it or release it.
+    CHECK(!QueuedImages::releases && !second->commands.attempts);
+    CHECK(!scope.Acquire(dc) && second->commands.target==76);
+    CHECK(!Owner::Collect(other));
+    old->ready.value=76;
+    CHECK(Owner::Collect(dc)==1 && QueuedImages::releases==1);
+    CHECK(!Owner::Collect(dc));
+    second->ready.value=76;
+    CHECK(Owner::Collect(dc)==1 && QueuedImages::releases==2);
+    CHECK(!Owner::Collect(dc));
+    return true;
+}
 bool Test() {
     CHECK(Window(7)==0 && Window(8)==8 && Window(8+kSteps-1)==8 && !Window(8+kSteps));
     CHECK(Window(120)==120 && Window(600)==600 && Window(1800)==1800 && Window(3600)==3600);
@@ -232,7 +299,7 @@ bool Test() {
 }
 }
 int main() {
-    if(!Test())return 1;
+    if(!Test() || !TestRetirement())return 1;
     std::printf("instance12 admission and census: %u checks passed\n",tests);
     return 0;
 }

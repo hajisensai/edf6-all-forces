@@ -7,6 +7,7 @@
 #include "gpufx_instance12_chain.h"
 #include "gpufx_instance12_logic.h"
 #include "gpufx_mesh12_session.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../frame_pacing.h"
 #include "../frame_material_redirect.h"
@@ -52,32 +53,34 @@ thread_local Group* group=nullptr;
 enum class Mode { inspect,proof,native };
 Mode mode=Mode::inspect;
 unsigned selectedPass=1;
+using RendererOwner=retire12::ThreadOwner<Renderer>;
 struct Trial {
     Plan plan{};
-    Renderer renderer;
+    // A TLS destructor may run under the loader lock. The owner can
+    // only hand its reserved slot to a later render-thread sweep there.
+    RendererOwner renderer;
     Evidence result{};
     UINT64 since=0,native=0,commands=0,instances=0,replayed=0,busy=0;
-    bool retiring=false;
+    bool running=false;
     void Reset() noexcept {
-        retiring=!renderer.Retire();plan={};
+        renderer.Defer();plan={};
         native=commands=instances=replayed=busy=0;
         since=GetTickCount64();
     }
     bool View(UINT index) noexcept {
-        if(retiring)retiring=!renderer.Retire();
-        if(retiring)return false;
+        if(running)return false;
         // Proof-only runs and exhausted candidate sets have no further
         // use for the private MRTs, shader objects or texture copies.
         if(plan.halted || (!plan.qualified && plan.trials==Plan::budget)) {
-            retiring=!renderer.Retire();return false;
+            renderer.Defer();return false;
         }
         if(GetTickCount64()-since<4000)return false;
         const bool previouslyQualified=plan.qualified;
         plan.Start(index);
         // A vanished list loses its qualification. It must not retain
         // a private copy of the previous view indefinitely.
-        if(previouslyQualified && !plan.qualified)retiring=!renderer.Retire();
-        return !retiring && !plan.halted;
+        if(previouslyQualified && !plan.qualified)renderer.Defer();
+        return !plan.halted;
     }
     void Complete() noexcept {
         const auto& e=result;
@@ -90,7 +93,7 @@ struct Trial {
         if(e.published){++native;commands+=e.draws;instances+=e.instances;}
         // The CPU proof already consumed its staging rows. A failed or
         // proof-only run has no production owner for the retained MRTs.
-        if(!unavailable && (!plan.qualified || plan.halted))retiring=!renderer.Retire();
+        if(!unavailable && (!plan.qualified || plan.halted))renderer.Defer();
         if((e.published && native>2 && native%120) || (unavailable && busy>2 && busy%120))return;
         const char* status=e.failure?e.failure:e.published?"published":
                            e.qualified?(e.Exact()?"identical":"colour rounding"):
@@ -111,18 +114,23 @@ struct Trial {
     }
     bool Start(Group& g) noexcept {
         if(!plan.Select(g.hint))return false;
-        if(renderer.Begin(g.dc,g.pass,!plan.qualified,result))return true;
-        Complete();return false;
+        running=true;
+        auto* backend=renderer.Acquire(g.dc);
+        if(!backend) {
+            result={};result.pass=g.pass;result.proof=!plan.qualified;
+            result.failure="retirement pending";result.hr=DXGI_ERROR_WAS_STILL_DRAWING;
+        } else if(backend->Begin(g.dc,g.pass,!plan.qualified,result))return true;
+        running=false;Complete();return false;
     }
     void Finish(Group& g,bool cancel) noexcept {
         if(!g.running)return;
         g.running=false;
-        renderer.End(result,cancel);
-        Complete();
+        renderer->End(result,cancel);
+        running=false;Complete();
     }
     bool Take(Group& g,unsigned site,unsigned count,unsigned copies) noexcept {
         if(!g.running)return false;
-        if(renderer.Capture(site,count,copies,result,g.upload))return true;
+        if(renderer->Capture(site,count,copies,result,g.upload))return true;
         // Replay the held prefix before the first unsupported command,
         // while the owner still has its original instance data bound.
         Finish(g,true);
@@ -409,6 +417,12 @@ struct Ordered {
     }
 };
 thread_local Ordered span;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    if(!dc)return;
+    if(!trial.running && !group && !span.chain.call && trial.renderer && !Active())
+        trial.renderer.Defer();
+    RendererOwner::Collect(dc);
+}
 template<unsigned K>
 UINT MapLoop(Byte* holder,Byte* item,UINT variant,void* callback,Byte* context,void* palette,UINT pass) {
     const auto invoke=reinterpret_cast<MapDraw>(image+kMapDraw);
@@ -649,6 +663,9 @@ bool Install(bool diagnostic) noexcept {
     const bool caller=MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu);
     const bool stream=MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);
     const bool verified=programs && caller && stream;
+    if(verified && mode!=Mode::inspect && !retire12::Listen(&Collect)) {
+        Log("INSTANCE12 unavailable: retirement registry full");return false;
+    }
     bool changed=false;
     const bool owner=verified && RedirectCall(image+kOwnerSite,image+kLod,
         reinterpret_cast<void*>(&GroupHook),changed) && changed;
@@ -666,6 +683,7 @@ bool Install(bool diagnostic) noexcept {
 }
 void BeginView() noexcept {
     if(!ready.load(std::memory_order_acquire))return;
+    if(mode!=Mode::inspect && trial.running && (group || span.chain.inside || !span.chain.call))return;
     if(!geometry12::ticket || !geometry12::Current()) {
         // Offline permission is revoked on another thread. Resources
         // are retired only here, on their original render thread. An
@@ -674,7 +692,7 @@ void BeginView() noexcept {
         mayTry=false;
         if(group || (wide && span.chain.inside))return;
         if(wide && span.chain.call)span.Close(true);
-        if(mode!=Mode::inspect && (scene.epoch || trial.retiring))trial.Reset();
+        if(mode!=Mode::inspect && scene.epoch && !trial.running)trial.Reset();
         scene.epoch=0;
         return;
     }

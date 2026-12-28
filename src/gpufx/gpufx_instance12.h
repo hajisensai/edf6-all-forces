@@ -72,7 +72,8 @@ public:
     // already visible. Held native draws are replayed on any failure.
     void End(Evidence& e,bool cancel=false) noexcept;
     bool Qualified() const noexcept;
-    bool Retire() noexcept;
+    bool Retire() noexcept; // standalone fixtures after their readback
+    bool TryRetire(ID3D11DeviceContext* current) noexcept; // only on the owning render callback
 private:
     struct State;
     std::unique_ptr<State> state;

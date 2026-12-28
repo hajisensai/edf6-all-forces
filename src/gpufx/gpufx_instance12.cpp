@@ -3,6 +3,7 @@
 // Only private images are ever bound to the D3D12 queue.
 #include "gpufx_instance12.h"
 #include "gpufx_mesh12_session.h"
+#include "gpufx_retire12.h"
 #include "gpufx_shared12.h"
 #include "../render_coverage.h"
 #include <d3dcompiler.h>
@@ -233,6 +234,8 @@ void KeepLayout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* input,
 
 struct Renderer::State {
     ComPtr<ID3D11Device5> host;
+    ComPtr<ID3D11DeviceContext> owner;
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11ComputeShader> copy;
@@ -291,6 +294,7 @@ struct Renderer::State {
         INSTANCE_HR(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&out)),"descriptor heap");return true;
     }
     bool Init(ID3D11DeviceContext* context,Evidence& e) noexcept {
+        owner=context;
         const auto runtime=post12::Runtime12();
         const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
@@ -727,6 +731,7 @@ struct Renderer::State {
         }
         // The same b2 storage can be overwritten by a sibling material.
         // Freeze before the next game instruction can update it.
+        retirement.touched=true;
         dc->CopyResource(snapshot.Get(),actual.Get());
         p.data[CB+i].buffer=snapshot;p.data[CB+i].bytes=b.ByteWidth;return true;
     }
@@ -815,6 +820,7 @@ struct Renderer::State {
                 snapshot.bytes=data.bytes;snapshot.stride=stride;
             }
             const D3D11_BOX range{data.offset,0,0,data.offset+data.bytes,1,1};
+            retirement.touched=true;
             dc->CopySubresourceRegion(snapshot.buffer.Get(),0,0,0,0,data.buffer.Get(),0,&range);
             data.buffer=snapshot.buffer;data.offset=0;
             if(i<2)p.matrices[i]=snapshot.view;
@@ -1230,6 +1236,20 @@ bool Renderer::Qualified() const noexcept {
     return state && !state->broken && !state->proof.empty() && geometry12::Current() &&
            state->epoch==geometry12::ticket;
 }
+bool Renderer::TryRetire(ID3D11DeviceContext* current) noexcept {
+    if(!state)return true;
+    auto& s=*state;
+    if(!current || current!=s.owner.Get() || s.active)return false;
+    // The consumer fence only closes the DX12 side. Keep the complete
+    // object until the original immediate context also finishes the
+    // return copies (or the frozen fallback after a rejected run).
+    if(s.unsignalled && !s.Idle())return false;
+    s.retirement.unconfirmed=s.unsignalled;
+    if(!s.retirement.Poll(current,s.owner.Get(),s.dc.Get(),s.ready.Get(),s.start11.Get(),
+                          s.done.Get(),s.serial))return false;
+    s.serial=0;s.unsignalled=false;
+    state.reset();return true;
+}
 bool Renderer::Retire() noexcept {
     if(!state)return true;
     if(state->active || !state->Idle())return false;
@@ -1239,8 +1259,9 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e) n
     e={};e.pass=pass;e.proof=proof;
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !geometry12::Current() ||
        (pass!=0 && pass!=1 && pass!=3 && !e.Forward()))return Fail(e,"scope");
+    if(state && (state->epoch!=geometry12::ticket || state->owner.Get()!=dc ||
+                 state->lit!=e.Forward() || state->retirement.tail))return Fail(e,"owner changed",E_ABORT);
     if(state && (state->active || !state->Idle()))return Fail(e,"busy",DXGI_ERROR_WAS_STILL_DRAWING);
-    if(state && (state->epoch!=geometry12::ticket || state->dc.Get()!=dc || state->lit!=e.Forward()))state.reset();
     if(!proof && !Qualified())return Fail(e,"proof required");
     if(!state) {
         std::unique_ptr<State> fresh(new(std::nothrow) State);
