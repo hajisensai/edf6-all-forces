@@ -7,6 +7,7 @@
 #include <Windows.h>
 #include "streamworld_shift_reserve.h"
 #include "streamworld_island_plan.h"
+#include "streamworld_island_cast.h"
 #include "object_update_pose_gate.h"
 #include "edf41_hitlayer.h"
 #include <array>

@@ -43,6 +43,54 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
+def _casts(text,issues,required):
+    epochs={}
+    groups={}
+    active=False
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if 'SWISLAND_DIR ' in line:
+            try:
+                row=_record(line)
+                if row.get('world')==0:
+                    groups[row['epoch']]=row['groups']
+            except (KeyError,ValueError):
+                issues.append('missing native cast directory')
+        if 'SWISLAND_CAST ' not in line:
+            continue
+        try:
+            r=_record(line)
+        except ValueError:
+            issues.append('malformed native cast')
+            continue
+        fields='epoch groups sites issued crossing candidates hits misses mismatch failed shared'.split()
+        if (not active or not all(isinstance(r.get(k),int) and r[k]>=0 for k in fields)
+                or not all(isinstance(r.get(k),(int,float)) and 0<=r[k]<math.inf
+                           for k in ('longest','error_mm','ms'))):
+            issues.append('invalid native cast data')
+            continue
+        n=r['sites']
+        if (r['epoch'] in epochs or r['epoch'] in groups or r['shared']!=1 or r['mismatch'] or r['failed']
+                or not 1<=n<=r['groups']<=4 or r['hits']+r['misses']!=r['issued']
+                or r['issued']<n*n or r['crossing']!=n*(n-1) or r['hits']<n
+                or r['candidates']<n+2*r['crossing'] or r['error_mm']>2.
+                or (r['longest']>0)!=(n>1)):
+            issues.append('world and per-group nearest collisions disagree')
+        epochs[r['epoch']]=r
+    if not epochs or {epoch:r['groups'] for epoch,r in epochs.items()}!=groups:
+        issues.append('cast and directory epochs do not match')
+    crossing=sum(r['crossing'] for r in epochs.values())
+    if required and not crossing:
+        issues.append('no bidirectional physical group comparison')
+    return dict(translations=len(epochs),crossing=crossing,
+                verified_hits=sum(r['hits'] for r in epochs.values()),
+                longest=max((r['longest'] for r in epochs.values()),default=0.),
+                error_mm=max((r['error_mm'] for r in epochs.values()),default=0.))
+
+
 def _directories(text,issues,required):
     """Read the two holders at real physical translations, including the empty accessory table."""
     keys=('epoch world slots added inactive fixed boxes empty linked unlisted independent anonymous '
@@ -118,7 +166,7 @@ def _directories(text,issues,required):
 
 
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
-            require_arrival=False,require_directory=False) -> dict:
+            require_arrival=False,require_directory=False,require_casts=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -263,6 +311,18 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
                 or not s['contacts']+s['arrivals']<=s['registered']<=s['offered_hits']<=s['recordings']
                 or any(serial>s.get('born',0) for serial,_ in arrivals)):
             issues.append('missing or inconsistent reinforcement evidence')
+    if begin and begin.get('batch'):
+        fields=('scans scanned empty_seen unobserved_empty steps rays original missing lost empty '
+                'before_shape cleared').split()
+        if (begin.get('witness')!=1 or begin['batch']!=1
+                or not all(isinstance(s.get(k),int) and s[k]>=0 for k in fields)
+                or not all(isinstance(s.get(k),(float,int)) and 0<=s[k]<math.inf
+                           for k in ('scan_ms','replay_ms','peak_ms'))
+                or s['cleared']!=1 or s['scans']>s['steps'] or s['peak_ms']>s['replay_ms']+.0001
+                or s['empty_seen']+s['unobserved_empty']+s['original']+s['missing']!=s['rays']
+                or not s['before_shape']<=s['scanned']<=s['rays']+s['lost']+s['empty']
+                or (s['scanned'] and not s['scans'])):
+            issues.append('incomplete pre-shape batch or lifetime accounting')
     if require_arrival and not arrivals:
         issues.append('no confirmed reinforcement in hit recorder')
     if require_contact and not contacts:
@@ -276,7 +336,12 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         directory=_directories(text,issues,require_directory)
     elif require_directory or 'SWISLAND_DIR ' in text:
         issues.append('missing directory registration')
-    return dict(problems=issues,verified=not issues,directory=directory,accepted=hits,actor_hits=actors,
+    world_casts=None
+    if directory and begin.get('casts')==1:
+        world_casts=_casts(text,issues,require_casts)
+    elif require_casts or 'SWISLAND_CAST ' in text:
+        issues.append('missing native cast registration')
+    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
                 missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
@@ -291,11 +356,12 @@ if __name__=='__main__':
     parser.add_argument('--require-partition',action='store_true')
     parser.add_argument('--require-arrival',action='store_true')
     parser.add_argument('--require-directory',action='store_true')
+    parser.add_argument('--require-casts',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
-                   require_directory=args.require_directory)
+                   require_directory=args.require_directory,require_casts=args.require_casts)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

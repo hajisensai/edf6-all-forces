@@ -2,7 +2,8 @@
 
 Only file bytes are mapped, entirely inside Unicorn. The fixture supplies the
 heap, thread scratch, locks, three configuration callbacks and query sink.
-EDF builds each SIMD tree and performs all inserts, moves, queries and removes.
+EDF builds each SIMD tree, moves each body and handles queries, including
+map-ray occlusion and a true finite-radius projectile sweep.
 This is not a live-world replacement or a damage simulation.
 """
 from __future__ import annotations
@@ -116,7 +117,7 @@ class Memory:
 
         self.m.hook_add(unicorn.UC_HOOK_CODE, run, begin=address, end=address)
 
-    def call(self, entry, *args):
+    def call(self, entry, *args, limit=200000):
         sp = STACK+0xff008
         self.q(sp, DONE)
         for i, r in enumerate(PARAMS):
@@ -124,7 +125,7 @@ class Memory:
         for i, value in enumerate(args[4:]):
             self.q(sp+0x28+8*i, value)
         self.m.reg_write(SP, sp)
-        self.m.emu_start(self.base+entry, DONE, count=200000)
+        self.m.emu_start(self.base+entry, DONE, count=limit)
         if self.failure:
             raise self.failure
         check(self.m.reg_read(IP)==DONE, f'{entry:#x} did not complete')
@@ -201,17 +202,24 @@ def verify_rays(vm, phase, bodies, identifiers, region, stale):
     q(base+0x20f1930, shapes)
     call(0xd9e510, shapes+0x18)
     check(q(shapes+0x2c0)==base+0xd98cd0, 'native capsule dispatcher missing')
-    owner, world, group, shape = allocate(512), allocate(0x1000), allocate(256), allocate(128)
+    owner, world, group, shape = allocate(512)+0x10, allocate(0x1000), allocate(256), allocate(128)
     q(owner+0x58, world)
     q(world+0x20, base+0x18bc9c0)
     q(world+0x38, bodies)
     d(world+0x40, 8)
     q(world+0x4d8, group)
     q(world+0x4e0, phase)
-    q(group, base+0x18bbfc0)
-    # The two layer rows needed by this fixture: damage and terrain.
-    d(group+0x24+4*13, 1<<7 | 1<<15)
-    d(group+0x24+4*22, 1<<15)
+    # Exact original layer lookup, including class-11 projectile
+    # contact versus class-12 world occlusion.
+    holder = allocate(32)
+
+    def make_filter(size, *_):
+        check(size==0xb0, 'unexpected native filter allocation')
+        return group
+
+    vm.external(base+0x97a6b0, make_filter)
+    call(0x105510, holder)
+    check(q(holder+8)==group and q(group)==base+0x18bbfc0, 'wrong original group')
     b(shape+0x18, 2)
     scalar(shape+0x20, .22)
     d(shape+0x40, 16)
@@ -264,6 +272,103 @@ def verify_rays(vm, phase, bodies, identifiers, region, stale):
           'the original generation check did not distinguish the replacement')
     check(cast(13, [stale])==identifiers[5], 'unchecked list no longer behaves as expected')
     print('WorldRay, RayToBodies, unregistered child, nearest hit and stale generation verified')
+
+    # Build the real projectile commands, including the native sphere
+    # constructor. Only the supplied process-local scratch and inputs are
+    # synthetic. No game-side code or damage function is installed.
+    dispatcher = allocate(0x36b8)
+    call(0xe5ae60, dispatcher, 0, limit=2000000)
+    q(world+0x520, dispatcher)
+    request = allocate(32)
+    q(request, dispatcher)
+    q(request+8, group)
+    # The inline sphere's vertices are relative to shape+0x40. Keep
+    # the complete extra storage, separate from the command's targets.
+    core, command, ball, targets = allocate(0xc00), allocate(0xb0), allocate(0x180), allocate(64)
+    q(base+0x20b2958, owner-0x10)
+    q(core+0x990, sink)
+    q(core+0x20, ball)
+    scalar(core+0xbe0, .1)
+    q(core+0x8d8, ids)
+    d(core+0x894, 11)   # original actor mask
+    q(core+0x8f0, base+0x1768b78)
+    b(core+0x8c0, 1)
+    q(core+0x8c8, ids)
+    d(core+0x890, 12)   # original world mask
+    q(command+0x30, targets)
+    d(command+0x3c, 0x80000008)
+    d(shape+0x44, 2)
+    # The type-4 opposing wall consists of two actual EDF triangle
+    # intersections, with their common diagonal on the centre line.
+    wall = allocate(0x180)
+    b(wall+0x18, 4)
+    d(wall+0x40, 16)
+    d(wall+0x44, 4)
+    m.mem_write(wall+0x50, struct.pack('<12f', 0.,-1.,-1., 0.,-1.,1., 0.,1.,1., 0.,1.,-1.))
+    before = dict(vm.blocks)
+
+    def narrow(chosen, start, stop, z):
+        # This is a targeted cast on a previously resolved batch.
+        # The body transforms here are in the selected chart's frame.
+        for i, ident in enumerate(chosen):
+            check(call(0xdac200, world+0x20, ident), 'invalid generation before sweep')
+            d(ids+i*4, ident)
+        d(core+0x8e0, len(chosen))
+        d(core+0x8d0, len(chosen))
+        d(core+0xaf4, 0)
+        m.mem_write(core+0x8a0, struct.pack('<8f', start,1.,z,1.,stop,1.,z,1.))
+        check(call(0x231840, core, command)&255==1, 'ray command not built')
+        call(0x11a77c0, request, core+0x8f0, command+0x40, targets, len(chosen))
+        call(0x234d20, core)
+        check(d(core+0xaf4)&4 and d(core+0x8fc)==1, 'wall did not shorten the shape cast')
+        check(call(0x231720, core, command)&255==1 and q(command+0x40)==ball and
+              b(ball+0x18)==1 and d(command+0xa0)==11 and d(command+0xa4)==50 and
+              d(command+0x38)==len(chosen), 'shape command not built')
+        call(0x11a8a90, request, sink, command+0x40, targets, len(chosen))
+        check(before==vm.blocks and q(vm.pool+0x18)==vm.scratch, 'sweep scratch leak')
+        return d(core+0x968), d(sink+0x78)
+
+    maximum = 0.
+    total = 0
+    for area in (0, 1):
+        actor, surface = area+1, area+3
+        p, fixed = bodies+actor*0xb0, bodies+surface*0xb0
+        foreign = 4-area
+        other = bodies+foreign*0xb0
+        q(fixed+0x78, wall)
+        q(other+0x78, wall)
+        selected = [i for s,i in identifiers.items() if region[s]==area]
+        for shift in (-258048., 0., 258048.):
+            scalar(p+0x30, shift+.02*actor)
+            centre = scalar(p+0x30)
+            for direction in (-1., 1.):
+                start, stop = shift-direction, shift+direction
+                for z in (0., .24, .33):
+                    for blocked in (False, True):
+                        scalar(fixed+0x30, shift+(-.6 if blocked else .6)*direction)
+                        boundary = scalar(fixed+0x30)
+                        w, hit = narrow(selected, start, stop, z)
+                        total += 1
+                        check(w==identifiers[surface] and scalar(core+0x8b0)==boundary,
+                              'wrong wall generation or endpoint')
+                        if blocked or z>.32:
+                            check(hit==0xffffff, 'penetrated the wall or exceeded combined radius')
+                            continue
+                        check(hit==identifiers[actor], 'wrong actor on swept contact')
+                        side = (.32**2-z*z)**.5
+                        t = (centre-direction*side-start)/(boundary-start)
+                        error = abs(scalar(sink+0x30)-(centre-direction*side*.22/.32))
+                        maximum = max(maximum,error)
+                        check(error<=.008 and abs(scalar(sink+0x50)-t)<.0001 and
+                              abs(scalar(sink+0x40)+direction*side/.32)<.001,
+                              'sphere time, projected position or normal changed')
+                        # The other island has a wall in front at the same
+                        # local pose. Passing it through as an ordinary
+                        # slot incorrectly blocks this close hit.
+                        scalar(other+0x30, shift-.6*direction)
+                        stray = narrow(selected+[identifiers[foreign]], start, stop, z)
+                        check(stray==(identifiers[foreign],0xffffff), 'cross-layer control did not block')
+    print(f'{total} stock ray/triangle/ball sweeps, maximum projected error {maximum*1000:.4f} mm')
     return fixture
 
 

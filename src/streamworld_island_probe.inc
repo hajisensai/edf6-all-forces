@@ -34,6 +34,8 @@ struct Count {
     unsigned empty=0,original=0,matched=0,mismatches=0,actors=0,fixed=0,occluded=0,otherCell=0;
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
     unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
+    unsigned scans=0,scanned=0,emptySeen=0;
+    double sweepMs=0.,replayMs=0.,worstMs=0.;
     unsigned recordings=0,offeredHits=0,registered=0,arrivals=0,crossedArrivals=0;
     unsigned routed=0,groups=0,candidates=0,groupHits=0,multi=0,foreign=0,chosenAway=0,ties=0,routeErrors=0,multiHit=0;
 };
@@ -41,7 +43,7 @@ Count total;
 std::vector<Flight> batch;
 unsigned used=0;
 DWORD thread=0;
-bool fault=false;
+bool fault=false,swept=false;
 
 bool Requested() noexcept {
     wchar_t text[16]{};
@@ -119,6 +121,11 @@ bool Shooter(const ObjRef& who) noexcept {
 void Capture(const unsigned char* core,const void* wrapper,const float* start,const float* end,unsigned step) noexcept {
     if(!TryAcquireSRWLockShared(&lock))return;
     if(thread==GetCurrentThreadId() && !fault && Eligible()) {
+        if(used && batch[0].step!=step) {
+            total.lost+=used;
+            for(unsigned i=0;i<used;++i)batch[i].Clear();
+            used=0;swept=false;
+        }
         ++total.casts;
         do {
             if(!core || !start || !end || !Readable(core,kCorePos+0x45) ||
@@ -182,35 +189,64 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
     ReleaseSRWLockShared(&lock);
 }
 
-// 0x238053 finishes the original ray batch, 0x234D20 clamps the
-// following shape sweep. 0x232A55 then clears both collectors before
-// the outer Step returns. Capture the actual result in the intervening
-// existing debug Build, or the original hit recorder for ray-only casts.
+// Native order is 0x238053 (whole ray batch), 0x234D20 (read and
+// clamp each result), then the first 0x2382B6 Build. At that barrier
+// the results for ray-only projectiles are also present. An ordinary
+// HitSeen is later: preceding projectiles may already have passed their
+// 0x232A55 clears. Never infer an empty result for those other bullets.
+bool Live(const Flight& s,const unsigned char* core) noexcept {
+    return s.epoch==originEpoch && objref::ExistsHeld(s.round) && Shooter(s.shooter) &&
+           Readable(core,0xBC5) && At<int>(core,0xAF8)==s.age &&
+           At<const void*>(core,0x9A8)==s.shooter.ObjPtr() && At<const void*>(core,0x9B0)==s.shooter.Ctrl() &&
+           At<Id>(core,0x890)==s.filter;
+}
+void Raw(Flight& s,const unsigned char* core,const unsigned char* world,bool late) noexcept {
+    if(s.captured || !core[0x8C0] || !core[0x8C1] || !At<unsigned>(core,0x8D0))return;
+    const int n=At<int>(core,0x8FC);
+    if(n==0){s.captured=true;return;}
+    if(n!=1)return;
+    const Id hit=At<Id>(core,0x968);
+    const float fraction=At<float>(core,0x940);
+    const auto* p=reinterpret_cast<const float*>(core+0x920);
+    if(!Exact(world,hit) || std::find(s.offered.begin(),s.offered.end(),hit)==s.offered.end() ||
+       !(fraction>=0.f && fraction<=1.f) || !std::isfinite(p[0]+p[1]+p[2]))return;
+    s.impactX=origin.x+p[0];s.impactY=origin.y+p[1];s.impactZ=origin.z+p[2];
+    s.raw=hit;s.captured=true;
+    if(late)++total.atHit;else ++total.atBuild;
+}
+void BeforeShape() noexcept {
+    if(swept || !used)return;
+    const auto* world=World();
+    if(!world)return;
+    swept=true;
+    const auto begin=NowMs();
+    ++total.scans;
+    for(unsigned i=0;i<used;++i) {
+        auto& s=batch[i];
+        if(s.captured || !s.round.ObjPtr())continue;
+        const auto* core=s.round.Obj()+kBulletCore;
+        if(!Live(s,core))continue;
+        Raw(s,core,world,false);
+        total.scanned+=s.captured;
+    }
+    total.sweepMs+=NowMs()-begin;
+}
 void Witness(const unsigned char* core,const Id* contact,const float* point) noexcept {
     if(!core || !TryAcquireSRWLockShared(&lock))return;
-    if(thread==GetCurrentThreadId() && !fault && Eligible())for(unsigned i=0;i<used;++i) {
+    if(thread!=GetCurrentThreadId() || fault || !Eligible()) {
+        ReleaseSRWLockShared(&lock);return;
+    }
+    if(!contact) {
+        BeforeShape();
+        ReleaseSRWLockShared(&lock);return;
+    }
+    for(unsigned i=0;i<used;++i) {
         auto& s=batch[i];
-        if(core!=s.round.Obj()+kBulletCore || s.epoch!=originEpoch || !objref::ExistsHeld(s.round) ||
-           !Shooter(s.shooter) || !Readable(core,0xBC5) || At<int>(core,0xAF8)!=s.age ||
-           At<const void*>(core,0x9A8)!=s.shooter.ObjPtr() || At<const void*>(core,0x9B0)!=s.shooter.Ctrl() ||
-           At<Id>(core,0x890)!=s.filter)continue;
+        if(!s.round.ObjPtr() || core!=s.round.Obj()+kBulletCore || !Live(s,core))continue;
         const auto* world=World();
         if(!world)break;
-        if(!s.captured && core[0x8C0]) {
-            const int n=At<int>(core,0x8FC);
-            if(n==1) {
-                const Id hit=At<Id>(core,0x968);
-                const float fraction=At<float>(core,0x940);
-                const auto* p=reinterpret_cast<const float*>(core+0x920);
-                if(Exact(world,hit) && std::find(s.offered.begin(),s.offered.end(),hit)!=s.offered.end() &&
-                   fraction>=0.f && fraction<=1.f && std::isfinite(p[0]+p[1]+p[2])) {
-                    s.impactX=origin.x+p[0];s.impactY=origin.y+p[1];s.impactZ=origin.z+p[2];
-                    s.raw=hit;s.captured=true;
-                    if(contact)++total.atHit;else ++total.atBuild;
-                }
-            } else if(!n)s.captured=true;
-        }
-        if(!contact || !point || !Readable(contact,4) || !Readable(point,12) ||
+        Raw(s,core,world,true);
+        if(!point || !Readable(contact,4) || !Readable(point,12) ||
            !std::isfinite(point[0]+point[1]+point[2]))break;
         ++total.recordings;
         const Id id=*contact;
@@ -419,7 +455,7 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
         total.multi+=split.domains>1;total.foreign+=split.foreign;total.ties+=split.ties;
         total.chosenAway+=split.closest.Present() && split.destination!=s.source;
     }
-    if(!reference && chosen==sw::kNoBodyId){total.unobservedEmpty+=!s.captured;return;}
+    if(!reference && chosen==sw::kNoBodyId){total.unobservedEmpty+=!s.captured;total.emptySeen+=s.captured;return;}
     total.original+=reference;
     if(!reference || chosen==sw::kNoBodyId) {
         if(!s.captured)++total.missing;else ++total.mismatches;
@@ -456,6 +492,7 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
 void Complete(unsigned step) noexcept {
     if(!TryAcquireSRWLockShared(&lock))return;
     if(thread==GetCurrentThreadId()) {
+        const auto begin=NowMs();
         const bool idle=ObjectQueryWindowIdle();
         if(!idle)total.pendingWrites+=used;
         const auto* world=Eligible() && !fault && idle ? World() : nullptr;
@@ -465,13 +502,16 @@ void Complete(unsigned step) noexcept {
             else ++total.lost;
             batch[i].Clear();
         }
-        used=0;
+        used=0;swept=false;
         for(auto it=launched.begin();it!=launched.end();) {
             const auto& flight=it->second;
             if(!world || !objref::ExistsHeld(flight.round) || !objref::ExistsHeld(flight.shooter) ||
                step-flight.lastStep>120u)it=launched.erase(it);
             else ++it;
         }
+        const auto ms=NowMs()-begin;
+        total.replayMs+=ms;
+        total.worstMs=(std::max)(total.worstMs,ms);
     }
     ReleaseSRWLockShared(&lock);
 }
@@ -483,7 +523,8 @@ sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
     serial=session;
     return priorDirectories;
 }
-constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories};
+#include "streamworld_island_cast.inc"
+constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories,&direct::Trace};
 } // namespace
 
 void Stop() noexcept {
@@ -498,14 +539,18 @@ void Stop() noexcept {
         "born=%u unbound=%u changed=%u other_epoch=%u expanded=%u pending_writes=%u "
         "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u "
         "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u "
-        "recordings=%u offered_hits=%u registered=%u arrivals=%u crossed_arrivals=%u",
+        "recordings=%u offered_hits=%u registered=%u arrivals=%u crossed_arrivals=%u "
+        "scans=%u scanned=%u empty_seen=%u scan_ms=%.4f replay_ms=%.4f peak_ms=%.4f cleared=%d",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
         total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
         total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak,
         total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors,
-        total.recordings,total.offeredHits,total.registered,total.arrivals,total.crossedArrivals);
-    used=0;thread=0;
+        total.recordings,total.offeredHits,total.registered,total.arrivals,total.crossedArrivals,
+        total.scans,total.scanned,total.emptySeen,total.sweepMs,total.replayMs,total.worstMs,
+        launched.empty() && batch.empty() && !priorDirectories[0].count && !priorDirectories[1].count &&
+            !observer.load(std::memory_order_acquire) ? 1 : 0);
+    used=0;swept=false;thread=0;
 }
 void Update() noexcept {
     if(!Eligible()){Stop();fault=false;return;}
@@ -516,6 +561,6 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1",originEpoch,thread);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1",originEpoch,thread);
 }
 } // namespace islandprobe

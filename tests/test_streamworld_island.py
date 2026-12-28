@@ -113,6 +113,33 @@ class Islands(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertFalse(analyze(p.replace(old,new),require_directory=True)['verified'])
 
+        survey=('SWISLAND_CAST epoch=34 groups=2 sites=2 issued=4 crossing=2 candidates=7 hits=4 misses=0 '
+                'mismatch=0 failed=0 shared=1 longest=516000.0000 error_mm=0.0000 ms=1.2000')
+        run=p.replace('directory=1','directory=1 casts=1').replace(primary,survey+'\n'+primary)
+        result=analyze(run,require_casts=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['world_casts']['crossing'],2)
+        self.assertFalse(analyze(p,require_casts=True)['verified'])
+        for old,new in ((survey,''),(survey,survey+'\n'+survey),('groups=2 sites','groups=3 sites'),
+                        ('sites=2','sites=0'),('candidates=7','candidates=5'),('shared=1','shared=0'),
+                        ('failed=0','failed=1'),('crossing=2','crossing=1'),('hits=4','hits=3'),
+                        ('issued=4','issued=3'),('516000.0000','0.0000'),('error_mm=0.0000','error_mm=2.1')):
+            with self.subTest(old=old):
+                self.assertFalse(analyze(run.replace(old,new),require_casts=True)['verified'])
+
+    def test_batch(self):
+        p=CASE.replace('thread=22','thread=22 witness=1 batch=1').replace('rays=1','rays=3')
+        p+=' before_shape=1 before_reset=0 contacts=0 crossed_contacts=0 missing=0 unobserved_empty=1 peak=2'
+        p+=' scans=1 scanned=2 empty_seen=1 cleared=1 scan_ms=0.0001 replay_ms=0.0100 peak_ms=0.0050'
+        result=analyze(p)
+        self.assertTrue(result['verified'],result)
+        for old,new in (('scans=1','scans=0'),('scanned=2','scanned=0'),('scans=1','scans=4'),
+                        ('peak_ms=0.0050','peak_ms=0.1000'),('scan_ms=0.0001','scan_ms=-0.1'),
+                        ('cleared=1','cleared=0'),('empty_seen=1','empty_seen=2'),
+                        ('unobserved_empty=1','unobserved_empty=0')):
+            with self.subTest(old=old):
+                self.assertFalse(analyze(p.replace(old,new))['verified'])
+
     def test_coverage(self):
         same=CASE.replace('fired=33','fired=34').replace('other_epoch=1','other_epoch=0')
         self.assertTrue(analyze(same)['verified'])

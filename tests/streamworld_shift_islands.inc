@@ -307,7 +307,7 @@ bool Transfer(U id,unsigned destination,double anchor) {
 // tree group and sees native first-hit position, normal and full body ID.
 struct RayResult {
     U id=0;
-    float fraction=2.f,at=0.f,normal=0.f;
+    float fraction=2.f,at=0.f,normal=0.f,p[3]{},n[3]{};
     unsigned calls=0;
 };
 struct RayCollector {
@@ -325,9 +325,10 @@ void __fastcall RayHit(RayCollector* collector,Byte* hit) {
     CHECK(f>=0.f && f<=1.f);
     if(f>=r.fraction)return;
     r.fraction=f;r.id=At<U>(hit,0x48);r.at=At<float>(hit,0);r.normal=At<float>(hit,0x10);
+    for(unsigned i=0;i<3;++i){r.p[i]=At<float>(hit,4*i);r.n[i]=At<float>(hit,0x10+4*i);}
     for(auto& value:collector->limit)value=f;
 }
-RayResult Cast(unsigned region,float from,float to,float z,U info=AreaLayer()) {
+RayResult DirectedRay(unsigned region,const float* from,const float* to,U info) {
     const void* receiver[]={nullptr,nullptr,nullptr,nullptr,reinterpret_cast<void*>(&RayHit)};
     const void* gate[]={nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,
                        reinterpret_cast<void*>(&AllowBody),reinterpret_cast<void*>(&AllowTree)};
@@ -338,15 +339,22 @@ RayResult Cast(unsigned region,float from,float to,float z,U info=AreaLayer()) {
     At<std::uint16_t>(q,0x10)=0xffff;
     At<U>(q,0x14)=info;
     q[0x20]=1;q[0x22]=0xfb;
-    At<float>(q,0x30)=from;At<float>(q,0x34)=32.25f;At<float>(q,0x38)=z;
-    At<float>(q,0x40)=to-from;At<float>(q,0x4C)=1.f;
-    At<float>(q,0x50)=1.f/(to-from);
-    At<float>(q,0x54)=1.e28f;At<float>(q,0x58)=1.e28f;
+    for(int i=0;i<3;++i) {
+        const float delta=to[i]-from[i];
+        At<float>(q,0x30+4*i)=from[i];
+        At<float>(q,0x40+4*i)=delta;
+        At<float>(q,0x50+4*i)=delta ? 1.f/delta : 1.e28f;
+    }
+    At<float>(q,0x4C)=1.f;
     using Ray=void(__fastcall*)(void*,void*,void*,void*);
     reinterpret_cast<Ray>(image+0x16020B0)(phase,q,&out,scratch);
     return out.result;
 }
 
+RayResult Cast(unsigned region,float from,float to,float z,U info=AreaLayer()) {
+    const float a[]={from,32.25f,z},b[]={to,32.25f,z};
+    return DirectedRay(region,a,b,info);
+}
 // Clip a global segment to the occupied interval of each cell before
 // projecting into floats. All hits below are native capsule contacts;
 // only distance ordering and the coordinate conversion are ours.
@@ -411,6 +419,76 @@ void StrikeChecks() {
 }
 namespace plan=crew::streamworld::islands;
 plan::Directory published;
+void Directed(const std::vector<plan::Body>& input,const plan::Directory& snapshot) {
+    namespace line=plan::cast;
+    const auto project=[](unsigned group,const plan::Area&,line::Chart& chart) {
+        if(group>=kCells)return false;
+        chart={origins[group],0.,true};
+        return true;
+    };
+    const auto native=[](const line::Request& part,const U* ids,unsigned length,line::Hit& hit) {
+        for(unsigned i=0;i<length;++i) {
+            const U slot=ids[i]&0xFFFFFFu;
+            if(!Owner(slot) || cell[slot]!=part.group || active[slot]!=ids[i])return false;
+        }
+        const auto found=DirectedRay(part.group,part.start,part.finish,part.filter);
+        if(found.id) {
+            hit.id=found.id;hit.fraction=found.fraction;
+            for(unsigned i=0;i<3;++i){hit.point[i]=found.p[i];hit.normal[i]=found.n[i];}
+        }
+        return true;
+    };
+    line::Scratch scratch;
+    const auto run=[&](line::Path ray){
+        return line::Nearest(snapshot,snapshot.frame,input.data(),input.size(),ray,scratch,project,native);
+    };
+    const line::Path path{{-16.,32.25,0.},{kDistance+16.,32.25,0.},AreaLayer()};
+    auto ray=path;
+    for(int travel:{1,-1}) {
+        const auto a=run(ray);
+        CHECK(a.complete && a.searched==snapshot.count && a.hits==snapshot.count && a.offered==kLast);
+        // A returning body can coincide with the right-hand actor.
+        // Keep the native first contact, including that exact tie.
+        CHECK(a.id==Identifier(travel>0 ? 3 : 2));
+        CHECK(WorldRay(ray.start[0],ray.finish[0]).id==a.id);
+        CHECK(std::abs(a.point[0]-(ray.start[0]+a.fraction*(ray.finish[0]-ray.start[0])))<.002);
+        CHECK(a.normal[0]*travel<-.999f);
+        auto diagonal=ray;
+        diagonal.start[2]=-.1;diagonal.finish[2]=.1;
+        const auto oblique=run(diagonal);
+        CHECK(oblique.complete && oblique.id==a.id && oblique.hits==snapshot.count);
+        auto surface=ray;
+        surface.filter=MapLayer();
+        const auto fixed=run(surface);
+        CHECK(fixed.complete && fixed.hits==2 && fixed.id==Identifier(travel>0 ? 3 : 4));
+        for(unsigned i=0;i<3;++i)std::swap(ray.start[i],ray.finish[i]);
+    }
+    ray.start[2]=ray.finish[2]=.24;
+    const auto miss=run(ray);
+    CHECK(miss.complete && !miss.hits && miss.id==crew::streamworld::kNoBodyId);
+    ray.start[2]=ray.finish[2]=3.;
+    const auto clear=run(ray);
+    CHECK(clear.complete && !clear.offered && !clear.hits);
+    if(snapshot.count==3) {
+        ray=path;ray.start[0]=64.;
+        const auto middle=run(ray);
+        CHECK(middle.complete && middle.searched==2 && middle.hits==2 && middle.id==Identifier(kLast));
+        CHECK(std::abs(middle.point[0]-Absolute(kLast)+.22)<.003);
+    }
+    const auto wrong=[&](line::Hit invalid){
+        return line::Nearest(snapshot,snapshot.frame,input.data(),input.size(),path,scratch,project,
+            [&](const line::Request&,const U*,unsigned,line::Hit& hit){hit=invalid;return true;});
+    };
+    line::Hit bad;
+    bad.id=Identifier(1)^0x01000000u;bad.fraction=.5f;
+    CHECK(!wrong(bad).complete);
+    bad.id=Identifier(1);
+    CHECK(!wrong(bad).complete);
+    auto stale=input;stale.back().id^=1u<<24;
+    CHECK(!line::Nearest(snapshot,snapshot.frame,stale.data(),stale.size(),path,scratch,project,native).complete);
+    auto wrongFrame=snapshot.frame;++wrongFrame.step;
+    CHECK(!line::Nearest(snapshot,wrongFrame,input.data(),input.size(),path,scratch,project,native).complete);
+}
 void AssignRows(unsigned groups) {
     std::vector<plan::Body> input;
     Byte stock[kLast+1]{},planned[kLast+1]{};
@@ -448,6 +526,7 @@ void AssignRows(unsigned groups) {
     // The planner's rows feed the same native scheduler, overlap and
     // filtered queries as the hand-computed control trajectory.
     Publish(planned);
+    Directed(input,made);
     CHECK(Collide().foreign==0);
     planned[1]=255;
     stock[kLast]=static_cast<Byte>((stock[kLast]+1)%kPerCell);

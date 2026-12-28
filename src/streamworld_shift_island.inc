@@ -65,7 +65,7 @@ bool Extents(const unsigned char* body,bool box,const void* actor,double x,doubl
 }
 bool Census(const unsigned char* world,ledger::Frame frame,double x,double z,
             const std::vector<std::uintptr_t>& roots,const ledger::Directory& before,
-            ledger::Directory& made,Report& r) {
+            ledger::Directory& made,Report& r,std::vector<ledger::Body>& input) {
     if(!world || Holder(static_cast<int>(frame.world))!=world)return false;
     const auto* base=At<const unsigned char*>(world,kBodies);
     r.slots=BodyCount(world);
@@ -73,7 +73,6 @@ bool Census(const unsigned char* world,ledger::Frame frame,double x,double z,
     if(!r.slots){r.status=ledger::Status::Ready;return true;}
     const bool stock=Layers(world,r);
     std::vector<Native> refs;
-    std::vector<ledger::Body> input;
     std::vector<Id> ids;
     std::map<std::uintptr_t,unsigned> owners;
     for(unsigned i=0;i<r.slots;++i) {
@@ -152,15 +151,17 @@ void Observe(unsigned char* const* holders,const float* by,const streamworld::Or
     if(!previous)return;
     ledger::Directory next[2];
     Report reports[2];
+    std::vector<ledger::Body> roster[2];
     const bool stable=rootCheck && ObjectQueryWindowIdle() && holders[0] && holders[1] && holders[0]!=holders[1];
     bool complete=stable;
     for(unsigned w=0;stable && w<2;++w) {
         try {
-            if(!Census(holders[w],{sessionID,dest.epoch,w},dest.x+by[0],dest.z+by[2],roots,previous[w],next[w],reports[w]))
+            if(!Census(holders[w],{sessionID,dest.epoch,w},dest.x+by[0],dest.z+by[2],roots,previous[w],next[w],reports[w],roster[w]))
                 complete=false;
         } catch(...) {reports[w].status=ledger::Status::NoMemory;complete=false;}
     }
     complete=complete && ObjectQueryWindowIdle() && reports[0].added;
+    if(complete)profile->trace(holders[0],next[0],roster[0].data(),reports[0].added);
     for(unsigned w=0;w<2;++w) {
         const auto& r=reports[w];
         Log("SWISLAND_DIR epoch=%u world=%u slots=%u added=%u inactive=%u fixed=%u boxes=%u empty=%u linked=%u "

@@ -803,6 +803,11 @@ src/streamworld_objects.cpp	Run	player	mission	地图物体探针（开发命令
 src/streamworld_objects_logic.h	Request	rowYaw	vector	朝向角
 src/streamworld_objects_logic.h	Part	v3,v4	local	部件在模型里的向量
 src/streamworld_objects_logic.h	FragmentIn	pos	scratch	拼片段时的入参，写进片段后即弃
+src/streamworld_island_cast.h	Path	start,finish	scratch	同一物理步内按绝对水平位置构造的查询，垂直轴采用当前世界基准
+src/streamworld_island_cast.h	Request	start,finish	scratch	当次分区的局部原生射线，禁止跨过原点移动保存
+src/streamworld_island_cast.h	Hit	point,normal	scratch	原生最近命中回传的局部位置和法线，在当前物理步还原
+src/streamworld_island_cast.h	Result	fraction,point	scratch	各区命中还原至当前请求的世界水平位置和全程进度
+src/streamworld_island_cast.h	Result	normal	vector	各分区共用方向基，法线不平移
 src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
 src/streamworld_island_route.h	Hit	at	scratch	同一射线、同一原点的分组复验结果，当帧与未分组命中逐分量对照
 src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置

@@ -1,0 +1,123 @@
+// Read-only physical check on the current publication. The current game
+// still stores both ends in one coordinate frame. Use exactly that frame
+// (including its float rounding) for the direct and per-area results.
+// Only the independent native-image test places islands at different
+// local anchors. Never shift any gameplay coordinates in this code.
+namespace direct {
+namespace scan=sw::islands::cast;
+using Directory=sw::islands::Directory;
+using Body=sw::islands::Body;
+struct Survey {
+    unsigned aimed=0,issued=0,across=0,bodies=0,hits=0,misses=0,mismatches=0,failed=0;
+    double longest=0.,error=0.;
+};
+bool Stock(const unsigned char* world,const scan::Request& q,const Id* ids,unsigned n,scan::Hit& hit) noexcept {
+    // The world and the list path both use the stock nearest-hit
+    // collector, not a first-overlap or a synthetic hit.
+    if(!world || !ObjectQueryWindowIdle() || World()!=world || q.radius!=0. || (ids!=nullptr)!=(n!=0))return false;
+    __try {
+        const auto* sys=At<const unsigned char*>(image,kHavokGlobal);
+        if(!sys || !Readable(sys,0x70) || At<const void*>(sys,kHolder)!=world)return false;
+        for(unsigned i=0;i<n;++i) {
+            const auto* body=Exact(world,ids[i]);
+            if(!body || !body[0x88])return false;
+            const auto* shape=At<const unsigned char*>(body,kBodyShape);
+            if(!shape || !Readable(shape,0x20))return false;
+        }
+        alignas(16) Input in{};
+        for(unsigned j=0;j<3;++j){in.from[j]=q.start[j];in.to[j]=q.finish[j];}
+        in.from[3]=in.to[3]=1.f;in.filter=q.filter;
+        alignas(16) unsigned char col[0xA0]{};
+        Put<const void*>(col,0,image+kCollector);
+        reinterpret_cast<void(__fastcall*)(void*)>(image+kReset)(col);
+        using All=void(__fastcall*)(const void*,void*,const Input*);
+        using Subset=void(__fastcall*)(const void*,void*,const Input*,const Id*,int);
+        if(!n)reinterpret_cast<All>(image+0x11A7EE0)(sys+0x10,col,&in);
+        else reinterpret_cast<Subset>(image+0x11A7480)(sys+0x10,col,&in,ids,static_cast<int>(n));
+        if(!ObjectQueryWindowIdle() || World()!=world)return false;
+        const auto count=At<Id>(col,0x0C);
+        if(!count)return true;
+        hit.id=At<Id>(col,0x78);
+        hit.fraction=At<float>(col,0x50);
+        if(count!=1 || !(hit.fraction>=0.f && hit.fraction<=1.f) || !Exact(world,hit.id))return false;
+        for(unsigned j=0;j<3;++j) {
+            hit.point[j]=At<float>(col,0x30+4*j);hit.normal[j]=At<float>(col,0x40+4*j);
+            if(!std::isfinite(hit.point[j]+hit.normal[j]))return false;
+        }
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+struct Ground {
+    bool found=false;
+    double east=0.,height=0.,north=0.;
+};
+bool Compare(const unsigned char* world,const Directory& listing,const Body* roster,unsigned n,
+             const scan::Path& ray,scan::Scratch& scratchpad,Survey& survey,scan::Hit& reference) {
+    scan::Request local;
+    const double centre[]={origin.x,0.,origin.z};
+    for(unsigned i=0;i<3;++i) {
+        local.start[i]=static_cast<float>(ray.start[i]-centre[i]);
+        local.finish[i]=static_cast<float>(ray.finish[i]-centre[i]);
+    }
+    local.filter=ray.filter;
+    if(!Stock(world,local,nullptr,0,reference)){++survey.failed;return false;}
+    const auto view=[](unsigned,const sw::islands::Area&,scan::Chart& basis){
+        basis={origin.x,origin.z,false};return true;
+    };
+    const auto invoke=[&](const scan::Request& request,const Id* ids,unsigned count,scan::Hit& hit) {
+        return count && Stock(world,request,ids,count,hit);
+    };
+    const auto selected=scan::Nearest(listing,listing.frame,roster,n,ray,scratchpad,view,invoke);
+    ++survey.issued;
+    survey.bodies+=selected.offered;
+    survey.across+=selected.searched>1;
+    if(!selected.complete){++survey.failed;return false;}
+    if(selected.id!=reference.id){++survey.mismatches;return false;}
+    if(selected.id==sw::kNoBodyId){++survey.misses;return false;}
+    const auto* entry=listing.Find(listing.frame,selected.id);
+    const double error=std::hypot(selected.point[0]-centre[0]-reference.point[0],selected.point[1]-reference.point[1],
+                                  selected.point[2]-centre[2]-reference.point[2]);
+    survey.error=(std::max)(survey.error,error);
+    if(!entry || entry->island!=selected.group || error>.002 || selected.fraction!=reference.fraction ||
+       !std::equal(std::begin(reference.normal),std::end(reference.normal),std::begin(selected.normal))) {
+        ++survey.mismatches;return false;
+    }
+    ++survey.hits;
+    return true;
+}
+void Trace(const unsigned char* world,const Directory& listing,const Body* roster,unsigned count) noexcept {
+    if(thread!=GetCurrentThreadId() || fault || !Eligible() || listing.frame.world || !count ||
+       listing.frame.scene!=session || listing.frame.step!=originEpoch+1u || !ObjectQueryWindowIdle())return;
+    Survey survey;
+    const auto begin=NowMs();
+    try {
+        Ground sites[sw::islands::kLimit]{};
+        scan::Scratch scratchpad;
+        const auto tryFloor=[&](Id id,Key key) {
+            const auto* row=listing.Find(listing.frame,id);
+            if(!row || row->island>=std::size(sites) || sites[row->island].found)return;
+            const double x=sw::BlockOriginX(key)+417.25,z=sw::BlockOriginZ(key)+291.75;
+            const double top=HavokTop()-16.;
+            scan::Hit reference;
+            const scan::Path vertical{{x,top,z},{x,-top,z},22};
+            if(!Compare(world,listing,roster,count,vertical,scratchpad,survey,reference))return;
+            const auto* touched=listing.Find(listing.frame,reference.id);
+            if(!touched || touched->island!=row->island){++survey.mismatches;return;}
+            sites[row->island]={true,x,reference.point[1],z};
+            ++survey.aimed;
+        };
+        for(const auto& b:blocks)if(b.live && b.resolved)tryFloor(b.bodyId,b.at);
+        for(const auto& p:reservefloor::residents)if(p.second.active)tryFloor(p.second.tile.binding.id,p.first);
+        for(const auto& a:sites)if(a.found)for(const auto& b:sites)if(b.found && &a!=&b) {
+            survey.longest=(std::max)(survey.longest,std::hypot(b.east-a.east,b.north-a.north));
+            const scan::Path diagonal{{a.east,a.height+2.,a.north},{b.east,b.height-2.,b.north},12};
+            scan::Hit reference;
+            Compare(world,listing,roster,count,diagonal,scratchpad,survey,reference);
+        }
+    } catch(...){++survey.failed;}
+    Log("SWISLAND_CAST epoch=%u groups=%u sites=%u issued=%u crossing=%u candidates=%u hits=%u misses=%u "
+        "mismatch=%u failed=%u shared=1 longest=%.4f error_mm=%.4f ms=%.4f",
+        static_cast<unsigned>(listing.frame.step),listing.count,survey.aimed,survey.issued,survey.across,survey.bodies,
+        survey.hits,survey.misses,survey.mismatches,survey.failed,survey.longest,survey.error*1000.,NowMs()-begin);
+}
+} // namespace direct
