@@ -5,6 +5,7 @@
 #include "streamworld_impact.h"
 #include "streamworld_island_route.h"
 #include "streamworld_island_floor.h"
+#include "streamworld_island_residence.h"
 #include "fuze.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_round_walk.h"
@@ -727,6 +728,50 @@ void TerrainSweep() {
     }
     std::printf("sweep      %u/2500 first impacts matched dense reference\n",matched);
 }
+void FloorDelivery() {
+    namespace region=sw::islands;
+    sw::Window window{{0.,0.,0.},261220.,100.};
+    std::array<region::Area,4> areas;
+    for(unsigned i=0;i<4;++i) {
+        areas[i].size=1;
+        areas[i].x=i%2 ? 204800. : -204800.;
+        areas[i].z=i>=2 ? 204800. : -204800.;
+    }
+    region::Residence staged;
+    sw::FootingScan flat;
+    sw::Occupancy excess;
+    for(unsigned i=0;i<8192;++i) {
+        const auto index=i%4;
+        const auto& area=areas[index];
+        const double x=area.x+(i%17)*sw::kBlock-(i%3==0 ? .015625 : 0.);
+        const double z=area.z-(i%13)*sw::kBlock+(i%7==0 ? .015625 : 0.);
+        const bool playing=i%67==0;
+        const bool absent=i%37==0;
+        flat.Add(excess,window,x,z,playing);
+        staged.Push(window,x,z,playing,absent ? region::kLimit : index,absent ? nullptr : &area,i%13==0);
+    }
+    auto expected=excess;
+    flat.Materialize(expected);
+    Check(expected.actors.size()>64 && !expected.players.empty(),"crowd exercises the same overflow path");
+    Check(staged.Commit(window,flat,excess) && staged.groups==4 && staged.plain && staged.riders &&
+          staged.routed+staged.plain==8192,"all actor claims retain their source priority");
+    flat.Materialize(excess);
+    Check(expected.actors==excess.actors && expected.players==excess.players,"regional and ordinary physical occupancy agree");
+    sw::FootingScan original;
+    sw::Occupancy none;
+    original.Add(none,window,-.125,0.,true);
+    region::Residence changed;
+    changed.Push(window,-.125,0.,false,0,&areas[0],false);
+    Check(!changed.Commit(window,original,none) && changed.invalid && original.count==1 && original.rows[0].player,
+          "never downgrade an occupied player's floor");
+    region::Residence bad;
+    auto shifted=areas[1];shifted.x+=.001;
+    bad.Push(window,-.125,0.,true,1,&shifted,false);
+    Check(!bad.Commit(window,original,none) && bad.invalid && original.rows[0].key.x==-1,"non-grid anchor refused");
+    region::Residence empty;
+    empty.Push(window,900000.,10.,true,3,&areas[3],false);
+    Check(!empty.Commit(window,original,none) && original.count==1,"outside actor cannot displace an active resident");
+}
 void FloorChecks() {
     namespace hk=terraindig::hk;
     namespace ledger=sw::islands;
@@ -857,7 +902,7 @@ void RouteChecks() {
     }
 }
 void Run() {
-    FloorChecks();RouteChecks();
+    FloorDelivery();FloorChecks();RouteChecks();
     edits->SetBase(std::make_shared<Terrain>());
     Salvo();DeferredSweeps();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }

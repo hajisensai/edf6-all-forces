@@ -37,6 +37,7 @@
 #include "streamworld_island_tree.h"
 #include "streamworld_island_precision.h"
 #include "streamworld_island_dispatch.h"
+#include "streamworld_island_residence.h"
 #include "streamworld_island_floor.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_spare.h"
@@ -1442,6 +1443,8 @@ struct BattleScan {
     sw::Window window;
     sw::Occupancy ground;
     sw::FootingScan footing;
+    std::unique_ptr<sw::islands::Residence> groups;
+    const islandprobe::Observer* dispatcher=nullptr;
     bool onlyFooting=false;
     // Classification is a property of the vtable during this locked
     // walk. Player/rider status is always tested per actor.
@@ -1464,16 +1467,17 @@ struct BattleScan {
 };
 struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
 void __fastcall BattleIgnore(void*) noexcept {}
-void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
+template<bool grouped> void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
     scan.footing.Add(scan.ground,scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
+    if constexpr(grouped)scan.dispatcher->claim(*scan.groups,scan.window,o,p[0]+origin.x,p[2]+origin.z,playerActor);
     if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
     if(!scan.onlyFooting && std::abs(p[0])<=scan.window.half && std::abs(p[2])<=scan.window.half)
         scan.actors.Add(p[0]+origin.x,p[2]+origin.z);
     if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
         scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o),playerActor});
 }
-void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
+template<bool grouped> void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
     if(!o)return;
     BattleScan& scan=*visitor->scan;
     __try {
@@ -1487,10 +1491,10 @@ void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexc
                 scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
             return;
         }
-        BattlePoint(scan,o,participant);
+        BattlePoint<grouped>(scan,o,participant);
         if(participant) {
             ++scan.players;
-            if(const auto* v=PlayerVehicle(o))BattlePoint(scan,v,true);
+            if(const auto* v=PlayerVehicle(o))BattlePoint<grouped>(scan,v,true);
         } else if(!scan.onlyFooting) {
             const int team=At<int>(o,kTeam);
             const float hp=At<float>(o,kHp);
@@ -1499,20 +1503,28 @@ void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexc
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
 }
-const void* const kBattleVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit)};
+const void* const kBattleVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<false>)};
+const void* const kIslandVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<true>)};
 bool ScanBattle(BattleScan& scan) noexcept {
     scan.local=PlayerHuman();
     auto* mgr=At<unsigned char*>(image,kBattleManager);
     if(!mgr || !Readable(mgr,0x50) || !team_walk::WalkRows(mgr) ||
        !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
+    if((scan.onlyFooting || scan.bodies) && islandprobe::installed.load(std::memory_order_acquire)) {
+        scan.dispatcher=islandprobe::observer.load(std::memory_order_acquire);
+        if(scan.dispatcher && scan.dispatcher->residency())scan.groups.reset(new(std::nothrow) sw::islands::Residence);
+    }
     auto* guard=reinterpret_cast<CRITICAL_SECTION*>(mgr+8);
     if(!TryEnterCriticalSection(guard))return false;
-    BattleVisitor visitor{kBattleVtable,&scan};
+    BattleVisitor visitor{scan.groups ? kIslandVtable : kBattleVtable,&scan};
     __try {
         reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kBattleWalk)(mgr,&visitor);
     } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
     LeaveCriticalSection(guard);
-    return !scan.failed && At<void*>(image,kBattleManager)==mgr;
+    const bool valid=!scan.failed && At<void*>(image,kBattleManager)==mgr;
+    if(valid && scan.groups && scan.dispatcher==islandprobe::observer.load(std::memory_order_acquire))
+        scan.dispatcher->commit(*scan.groups,scan.window,scan.footing,scan.ground,scan.onlyFooting);
+    return valid;
 }
 sw::Occupancy lastGround;
 ULONGLONG lastBattleLog=0;

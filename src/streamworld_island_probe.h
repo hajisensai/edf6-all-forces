@@ -5,7 +5,12 @@
 #include <cstdint>
 #include <cstddef>
 
-namespace crew::streamworld::islands {struct Directory;struct Body;}
+namespace crew::streamworld {
+struct Window;
+struct FootingScan;
+struct Occupancy;
+namespace islands {struct Directory;struct Body;struct Residence;}
+}
 namespace crew::islandprobe {
 using BodyId=std::uint32_t;
 struct Emission {
@@ -21,6 +26,10 @@ struct Dispatch {
 };
 inline std::atomic<const Dispatch*> installed{nullptr};
 struct Observer {
+    bool (*residency)() noexcept;
+    void (*claim)(streamworld::islands::Residence&,const streamworld::Window&,const unsigned char*,double,double,bool) noexcept;
+    void (*commit)(streamworld::islands::Residence&,const streamworld::Window&,streamworld::FootingScan&,
+                   streamworld::Occupancy&,bool) noexcept;
     unsigned (*route)(const Emission&,BodyId*) noexcept;
     void (*loaded)(const Emission&,const BodyId*,unsigned) noexcept;
     void (*begin)(const void*,const void*,unsigned) noexcept;

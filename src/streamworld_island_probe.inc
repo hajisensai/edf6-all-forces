@@ -610,7 +610,8 @@ sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
 }
 #include "streamworld_island_cast.inc"
 #include "streamworld_island_dispatch.inc"
-constexpr Observer callbacks{&loading::Route,&loading::Loaded,&early::Begin,&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
+#include "streamworld_island_residence.inc"
+constexpr Observer callbacks{&residence::Ready,&residence::Claim,&residence::Commit,&loading::Route,&loading::Loaded,&early::Begin,&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
 } // namespace
 
 void Stop() noexcept {
@@ -621,6 +622,7 @@ void Stop() noexcept {
     std::vector<Flight>{}.swap(batch);
     scratch={};
     for(auto& dir:priorDirectories)dir={};
+    residence::Stop();
     loading::Stop();
     handoff::Reset(true);
     sphere::Finish();
@@ -658,7 +660,7 @@ void Update() noexcept {
     observer.store(&callbacks,std::memory_order_release);
     const bool applying=installed.load(std::memory_order_acquire)!=nullptr;
     Log("SWISLAND begin offline=1 read_only=%d epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 "
-        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d",
-        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0);
+        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d residence=%d",
+        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0);
 }
 } // namespace islandprobe

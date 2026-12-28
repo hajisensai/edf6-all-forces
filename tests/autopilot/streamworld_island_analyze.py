@@ -44,6 +44,59 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
+def _residence(text,issues,required):
+    active=False
+    published={}
+    samples=set()
+    done=None
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if active and 'SWTRANSFER apply ' in line and 'published=1' in line:
+            try:
+                commit=_record(line)
+                published[commit['epoch']]=commit['groups']
+            except (KeyError,ValueError):
+                issues.append('resident transfer lacks a directory')
+        if 'SWRESIDE ' not in line:
+            continue
+        if not active or done is not None:
+            issues.append('stale residence sample')
+        try:
+            r=_record(line)
+        except ValueError:
+            issues.append('invalid residence sample')
+            continue
+        if not all(isinstance(v,int) and v>=0 for v in r.values()):
+            issues.append('invalid floor count')
+            continue
+        if 'SWRESIDE done ' in line:
+            done=r
+        elif 'SWRESIDE batch ' in line:
+            keys='epoch groups cells routes fallback players riders physics committed'.split()
+            if (any(k not in r for k in keys) or r['epoch'] not in published or r['committed']!=1
+                    or not 0<r['groups']<=published[r['epoch']] or r['physics']>1
+                    or not 0<r['cells']<=r['routes']+r['fallback']
+                    or not max(r['groups'],r['players'],r['riders'])<=r['routes']):
+                issues.append('unowned or conflicted physical occupancy')
+            else:
+                samples.add(r['epoch'])
+        else:
+            issues.append('unknown ground transfer')
+    d=done or {}
+    keys='scans shared before dual routes fallback players riders failed stale'.split()
+    if (not samples or any(k not in d for k in keys) or d['failed']
+            or d['scans']!=d['shared']+d['before']+d['stale']
+            or d['dual']>d['shared']+d['before']
+            or d['routes']<max(d['riders'],d['players'],d['shared']+d['before'])):
+        issues.append('incomplete physical floor submission')
+    if required and (samples!=set(published) or not all(d.get(k) for k in ('before','shared','dual','players','riders'))):
+        issues.append('no completed multi-region and mounted floor delivery')
+    return done
+
+
 def _dispatch(text,issues,required):
     active=False
     header=done=None
@@ -585,7 +638,7 @@ def _directories(text,issues,required):
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
             require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False,
             require_transfers=False,require_trees=False,require_seats=False,require_birth=False,
-            require_dispatch=False) -> dict:
+            require_dispatch=False,require_residence=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -784,7 +837,13 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         dispatch=_dispatch(text,issues,require_dispatch)
     elif require_dispatch or 'SWDISPATCH ' in text or (begin and begin.get('dispatch')):
         issues.append('absent or unauthorized command dispatch')
+    residence=None
+    if dispatch and begin.get('residence')==1:
+        residence=_residence(text,issues,require_residence)
+    elif require_residence or 'SWRESIDE ' in text or (begin and begin.get('residence')):
+        issues.append('missing residence registration')
     return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,births=births,
+                residence=residence,
                 dispatch=dispatch,
                 sweeps=sweeps,transfers=transfers,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
@@ -808,6 +867,7 @@ if __name__=='__main__':
     parser.add_argument('--require-birth',action='store_true')
     parser.add_argument('--require-seats',action='store_true')
     parser.add_argument('--require-dispatch',action='store_true')
+    parser.add_argument('--require-residence',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
@@ -815,6 +875,7 @@ if __name__=='__main__':
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
                    require_directory=args.require_directory,require_casts=args.require_casts,
                    require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees,
-                   require_birth=args.require_birth,require_seats=args.require_seats,require_dispatch=args.require_dispatch)
+                   require_birth=args.require_birth,require_seats=args.require_seats,require_dispatch=args.require_dispatch,
+                   require_residence=args.require_residence)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

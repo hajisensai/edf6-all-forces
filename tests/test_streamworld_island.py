@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/'autopilot'))
-from streamworld_island_analyze import _dispatch,analyze
+from streamworld_island_analyze import _dispatch,_residence,analyze
 
 
 DETAIL=('SWISLAND ray epoch=34 fired=33 serial=1 step=101 age=1 team=0 source=(1000,0) cell=(1000,0) '
@@ -198,6 +198,22 @@ class Islands(unittest.TestCase):
         for old,new in ((event,''),(complete,''),('delayed=2','delayed=1'),('prior=100','prior=101'),
                         ('age=1','age=0'),('remaining=0','remaining=1'),('failed=0','failed=1')):
             self.assertFalse(analyze(p.replace(old,new),require_birth=True)['verified'])
+
+    def test_residence(self):
+        publish='SWTRANSFER apply epoch=34 groups=2 published=1'
+        sample='SWRESIDE batch epoch=34 groups=2 cells=4 routes=43 fallback=2 players=1 riders=1 physics=1 committed=1'
+        total='SWRESIDE done scans=3 shared=1 before=2 dual=3 routes=129 fallback=6 players=3 riders=3 failed=0 stale=0'
+        cut='\n'.join(('SWISLAND begin offline=1 dispatch=1',publish,sample,total,'SWISLAND done'))
+        issues=[]
+        self.assertEqual(_residence(cut,issues,True)['routes'],129)
+        self.assertEqual(issues,[])
+        for old,new in ((publish,''),(sample,''),(total,''),('committed=1','committed=0'),
+                        ('before=2','before=1'),('groups=2 cells','groups=3 cells'),('cells=4','cells=60'),
+                        ('riders=3','riders=0'),('players=3','players=0'),('failed=0','failed=1')):
+            with self.subTest(old=old):
+                bad=[]
+                _residence(cut.replace(old,new),bad,True)
+                self.assertTrue(bad)
 
     def test_command_dispatch(self):
         begin='SWDISPATCH installed ray=1 sphere=1 original=1'
