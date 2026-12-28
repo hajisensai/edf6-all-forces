@@ -877,6 +877,25 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
     return False
 
 
+def _finish_late_exit(pid: int, allowance: int = 90) -> bool:
+    """Keep our lease during a slow, already requested exit. Never send another input.
+
+    This only protects cleanup. The observation still fails its original deadline.
+    A different or additional process can't be assumed to belong to this run.
+    """
+    if pid <= 0:
+        return False
+    for second in range(allowance + 1):
+        active = game_pids()
+        if not active:
+            print(f'late shutdown completed after {second} more seconds, keeping timeout verdict')
+            return True
+        if active != [pid] or second == allowance:
+            return False
+        time.sleep(1)
+    return False
+
+
 def commit_of(row: str) -> float:
     return float(row.split('commit ')[1].split(' MB')[0])
 
@@ -1001,7 +1020,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         print(f'commit peak sampled {peak:.0f} MB, process peak commit {reported_peak:.0f} MB')
         print('last:', mem_rows[-1] if mem_rows else None)
         if game_pids():
-            print(f'the game did not exit in {quit_wait} s: left running, the plugin stays installed')
+            print(f'the game did not exit in {quit_wait} s', flush=True)
+            if not isinstance(started, gamelaunch.Game) or not _finish_late_exit(started.pid):
+                print('game left running, no further commands or file changes')
             return 1
         return 0 if not cycle or cycled == 'done' else 1
     finally:

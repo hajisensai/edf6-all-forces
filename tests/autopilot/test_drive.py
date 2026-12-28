@@ -701,6 +701,19 @@ class DriverTest(unittest.TestCase):
         kept = self.plugins / (drive.NAME + '.placed') / 'Plugins__EDF6VehicleCrew.dll'
         self.assertEqual(kept.read_bytes(), b'installed plugin')
 
+    def test_late_exit_wait_is_owned_and_bounded(self):
+        for snapshots, result, seconds in (([[8], [8], []], True, 2),
+                                             ([[8], [8], [8]], False, 2),
+                                             ([[8], [8, 9]], False, 1),
+                                             ([[9]], False, 0), ([[]], True, 0)):
+            with patch.object(drive, 'game_pids', side_effect=snapshots), \
+                    patch.object(drive.time, 'sleep') as nap, patch.object(drive, 'command') as send, \
+                    patch.object(drive, 'restore_placed') as restore:
+                self.assertEqual(drive._finish_late_exit(8, 2), result)
+                self.assertEqual(nap.call_count, seconds)
+                send.assert_not_called()
+                restore.assert_not_called()
+
     def test_a_game_that_outlives_the_run_is_put_back_by_restore(self):
         """The game still running at the run's end (quit_wait passed): nothing is touched then, everything the run put
         there (the placed plugin, the ini, a new SGO, the loadout, the autopilot) is recorded on disk, a new install is

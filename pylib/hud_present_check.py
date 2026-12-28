@@ -1,4 +1,4 @@
-"""Verify the three independent HUD regions in a fixed outdoor fixture.
+"""Verify the HUD in the fixed vehicle and infantry fixtures.
 
 Only analyzes project-local, already captured frames. Never reads the desktop.
 The masks are conservative tests for a missing overlay, not pixel references.
@@ -23,13 +23,40 @@ def _readout(im, rect):
     return green,cyan
 
 
-def regions(im):
+def _reticle(im, infantry):
+    width,height=im.size
+    pixels=im.load()
+    count=0
+    # Infantry uses the fixed red reticle. The tank reticle has a thin
+    # white ring over a green aiming reference, with a different radius.
+    for y in range(round(.45*height),round(.55*height),max(1,height//720)):
+        for x in range(round(.47*width),round(.53*width),max(1,width//1280)):
+            r,g,b=pixels[x,y][:3]
+            dx,dy=x*1280/width-640,y*720/height-360
+            radius=dx*dx+dy*dy
+            if infantry:
+                count+=80<=radius<=1120 and r>=146 and min(r-b,r-g)>95
+            else:
+                count+=36<=radius<=180 and min(r,g,b)>200 and max(r,g,b)-min(r,g,b)<40
+    return count
+
+
+def regions(im, layout='tank'):
     if im.mode not in ('RGB','RGBA') or min(im.size)<600:
         raise ValueError('unsupported HUD capture')
-    radar=_readout(im,(.765,0,1,.36))[0]
-    armour=_readout(im,(0,.67,.35,1))[0]
-    weapon=_readout(im,(.35,.85,.67,1))[1]
-    return dict(radar=radar,armour=armour,weapon=weapon,visible=radar>=250 and armour>=100 and weapon>=50)
+    if layout not in ('infantry','tank'):
+        raise ValueError('unknown HUD layout')
+    infantry=layout=='infantry'
+    radar=_readout(im,(.765,0,1,.32))[0]
+    if infantry:
+        armour=_readout(im,(0,0,.355,.245))[0]
+        weapon=_readout(im,(.74,.77,1,.975))[0]
+    else:
+        armour=_readout(im,(0,.67,.35,1))[0]
+        weapon=_readout(im,(.35,.85,.67,1))[1]
+    reticle=_reticle(im,infantry)
+    return dict(radar=radar,armour=armour,weapon=weapon,reticle=reticle,
+                visible=radar>=250 and armour>=100 and weapon>=50 and reticle>=(85 if infantry else 13))
 
 
 def assess(text: str, frames: list[dict], *, direct: bool=True) -> dict:
@@ -59,13 +86,13 @@ def assess(text: str, frames: list[dict], *, direct: bool=True) -> dict:
                 surfaces=[dict(extent=x,samples=y,format=z) for x,y,z in sorted(used)])
 
 
-def read_run(directory: Path, text: str, *, direct: bool=True) -> dict:
+def read_run(directory: Path, text: str, *, direct: bool=True, layout: str='tank') -> dict:
     from PIL import Image
     frames=[]
     for path in sorted((directory/'shots').glob('*.png')):
         if not re.fullmatch(r'\d+\.\d+s\.png',path.name) or float(path.stem[:-1])<15:
             continue
         with Image.open(path) as im:
-            result=regions(im)
+            result=regions(im,layout)
         frames.append(dict(name=path.name,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),**result))
-    return assess(text,frames,direct=direct)
+    return dict(layout=layout,**assess(text,frames,direct=direct))
