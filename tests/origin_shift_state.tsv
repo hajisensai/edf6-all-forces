@@ -808,6 +808,10 @@ src/streamworld_island_cast.h	Request	start,finish	scratch	当次分区的局部
 src/streamworld_island_cast.h	Hit	point,normal	scratch	原生最近命中回传的局部位置和法线，在当前物理步还原
 src/streamworld_island_cast.h	Result	fraction,point	scratch	各区命中还原至当前请求的世界水平位置和全程进度
 src/streamworld_island_cast.h	Result	normal	vector	各分区共用方向基，法线不平移
+src/streamworld_island_exchange.inc	Actor	next,hp	scratch	本次原生搬移前预计的根位置和生命值，通过移交后原地清零
+src/streamworld_island_exchange.inc	Part	expected	scratch	当前交换事务中刚体高低位平移后的预计位置，提交或拒绝时清空
+src/streamworld_island_exchange.inc	Part	extents	scratch	本次原生包围盒按位移重置的预计位置，只在这次搬移前后核对
+src/streamworld_island_exchange.inc	Round	current,previous	scratch	本次物理事务预计的两个弹道端点，提交和失败路径都不跨帧持有
 src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
 src/streamworld_island_route.h	Hit	at,normal	scratch	同一射弹、同一原点的分组复验结果，当帧与未分组命中及法线逐分量对照
 src/streamworld_island_ball.inc	Command	axes	vector	原版球扫的单位姿态，不带平移

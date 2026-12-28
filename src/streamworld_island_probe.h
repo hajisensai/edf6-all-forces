@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cstddef>
 
 namespace crew::streamworld::islands {struct Directory;struct Body;}
 namespace crew::islandprobe {
@@ -13,6 +14,8 @@ struct Observer {
     streamworld::islands::Directory* (*directories)(std::uint64_t&) noexcept;
     void (*trace)(const unsigned char*,const streamworld::islands::Directory&,
                   const streamworld::islands::Body*,unsigned) noexcept;
+    bool (*exchange)(bool,const streamworld::islands::Directory&,const float*,
+                     unsigned char* const*,std::size_t) noexcept;
 };
 inline std::atomic<const Observer*> observer{nullptr};
 } // namespace crew::islandprobe

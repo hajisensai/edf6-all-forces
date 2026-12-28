@@ -1097,13 +1097,14 @@ static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
 // it debris, nor should a sleeping fragment automatically pin a sector.
-static void ObserveMotions(unsigned char* const* holders,const float* by,const streamworld::OriginEpoch& dest) noexcept {
+static void ObserveMotions(islandaudit::Pending& handover,unsigned char* const* holders,const float* by,
+                           const streamworld::OriginEpoch& dest) noexcept {
     const auto epoch=dest.epoch;
     LARGE_INTEGER start;QueryPerformanceCounter(&start);
     try {
         std::vector<std::uintptr_t> roots;
         const bool property=MotionRoots(roots);
-        islandaudit::Observe(holders,by,dest,roots,property);
+        islandaudit::Observe(handover,holders,by,dest,roots,property);
         for(int w=0;w<2;++w) {
             const auto* world=holders[w];
             if(!world)continue;
@@ -1157,7 +1158,8 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     FlushObjectUpdates();
-    if(done && done->observeMotions && destination)ObserveMotions(holders,by,*destination);
+    islandaudit::Pending handover;
+    if(done && done->observeMotions && destination)ObserveMotions(handover,holders,by,*destination);
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<ShiftSample> samples[2];
@@ -1188,6 +1190,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
             Log("SWDORM incomplete observation epoch=%u",destination->epoch);
         }
     }
+    handover.Prepare(by,rounds);
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
     for(int w=0;w<2;++w) {
@@ -1215,6 +1218,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     if(destination)pointOrigin.store(point::Origin(destination->x,destination->z),std::memory_order_release);
     MoveGameSide(by,m,!keepBox,rounds,done,bounds[0].hi[0]);
     TellOriginShifted(by);
+    handover.Publish(by,rounds);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
         const Oob o=OobOf(holders[0]);

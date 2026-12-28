@@ -43,6 +43,100 @@ def _real_hit(r,origins):
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
 
 
+def _transfers(text,issues,required):
+    """Pair actual native shift transactions and their first subsequent queries."""
+    primary={}
+    before={}
+    after={}
+    published=set()
+    casts=set()
+    carried=0
+    done=None
+    active=False
+    shared='epoch groups actors original bodies moved rounds'.split()
+    faults='actor_faults body_faults pose_faults velocity_faults shot_faults'.split()
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if active and 'SWISLAND_DIR ' in line:
+            try:
+                d=_record(line)
+                if d.get('world')==0:
+                    primary[d['epoch']]=d
+            except (KeyError,ValueError):
+                issues.append('invalid physical transfer table')
+        if active and 'SWORIGIN epoch=' in line:
+            origin=re.search(r'SWORIGIN epoch=(\d+) .*?\brounds=(\d+)',line)
+            if origin:
+                epoch=int(origin[1])
+                if epoch in primary:
+                    if epoch not in after or before.get(epoch,{}).get('active',0)>int(origin[2]):
+                        issues.append('physical shift lacks the matching active publication')
+                    published.add(epoch)
+        if 'SWTRANSFER ' not in line:
+            continue
+        kind=line.partition('SWTRANSFER ')[2].partition(' ')[0]
+        if done is not None or not active:
+            issues.append('transfer outside the observation window')
+        try:
+            r=_record(line)
+        except ValueError:
+            issues.append('malformed transfer')
+            continue
+        if not all(isinstance(v,int) and v>=0 for v in r.values()):
+            issues.append('invalid transfer label')
+            continue
+        if kind=='done':
+            done=r
+            continue
+        epoch=r.get('epoch')
+        if epoch not in primary:
+            issues.append('transfer outside a physical epoch')
+            continue
+        table=primary[epoch]
+        if kind=='prepare':
+            if (epoch in before or epoch in published or not all(k in r for k in shared+['ready','active','unbound'])
+                    or not 0<r['original']<=r['actors']<=r['bodies']<=table.get('added',0)
+                    or not r['groups']==table.get('groups') or r['moved']>r['actors']
+                    or r['active']!=r['unbound']+r['rounds'] or r['ready']!=1):
+                issues.append('unprepared or stale actor and round transfer')
+                continue
+            before[epoch]=r
+        elif kind=='apply':
+            if (epoch not in before or epoch in after or epoch in published or r.get('published')!=1
+                    or any(r.get(k)!=before[epoch][k] for k in shared) or any(r.get(k)!=0 for k in faults)):
+                issues.append('movement or identity changed inside a native transfer')
+                continue
+            after[epoch]=r
+        elif kind=='cast':
+            stamp=(r.get('serial'),r.get('step'))
+            if (epoch not in published or epoch not in after or stamp in casts
+                    or not all(k in r for k in ('serial','step','group','witness','ids','carried','fired'))
+                    or not r['serial'] or not r['step'] or r['group']>=4 or not 0<r['ids']<=4096
+                    or r['witness']>=2**32 or r['witness']&0xffffff==0xffffff or r['fired']>epoch
+                    or r['carried'] not in (0,1) or (r['carried'] and (r['fired']==epoch or not after[epoch]['rounds']))):
+                issues.append('unverified transferred native-query identity')
+                continue
+            casts.add(stamp)
+            carried+=r['carried']
+        else:
+            issues.append('unknown transfer phase')
+    fields='attempts accepted declined switched decisions owned dispatched carried fallback wrong clear'.split()
+    d=done or {}
+    if (not primary or set(primary)!=published or published!=set(after) or set(before)!=set(after)
+            or any(k not in d for k in fields) or d['declined'] or d['wrong'] or d['clear']!=1
+            or not d['attempts']==d['accepted']==len(after) or d['switched']!=sum(x['moved'] for x in after.values())
+            or not min(8,d['dispatched'])<=len(casts)<=d['dispatched']<=d['owned']<=d['decisions']
+            or not min(24,d['carried'])<=carried<=d['carried']<=d['dispatched']
+            or d['dispatched']+d['fallback']!=d['decisions']):
+        issues.append('physical handoff transaction did not close')
+    if required and (not d.get('switched') or not carried):
+        issues.append('no observed actor reassignment or previously airborne dispatch')
+    return d
+
+
 def _sweeps(text,issues,total,required):
     records={}
     samples=set()
@@ -108,7 +202,7 @@ def _sweeps(text,issues,total,required):
     return done
 
 
-def _casts(text,issues,required):
+def _casts(text,issues,required,trees):
     epochs={}
     groups={}
     active=False
@@ -144,6 +238,13 @@ def _casts(text,issues,required):
                 or r['candidates']<n+2*r['crossing'] or r['error_mm']>2.
                 or (r['longest']>0)!=(n>1)):
             issues.append('world and per-group nearest collisions disagree')
+        if trees:
+            fields='rows nodes visits routed missed'.split()
+            if (not all(isinstance(r.get(k),int) and r[k]>=0 for k in fields)
+                    or r['missed'] or not r['groups']<=r['rows']<=7*r['groups']
+                    or r['nodes']<2*r['rows'] or r['routed']!=r['candidates']
+                    or not n+2*r['crossing']<=r['visits']<=r['routed']):
+                issues.append('native SIMD tree and full roster candidates differ')
         epochs[r['epoch']]=r
     if not epochs or {epoch:r['groups'] for epoch,r in epochs.items()}!=groups:
         issues.append('cast and directory epochs do not match')
@@ -151,6 +252,7 @@ def _casts(text,issues,required):
     if required and not crossing:
         issues.append('no bidirectional physical group comparison')
     return dict(translations=len(epochs),crossing=crossing,
+                routed_ids=sum(r.get('routed',0) for r in epochs.values()) if trees else None,
                 verified_hits=sum(r['hits'] for r in epochs.values()),
                 longest=max((r['longest'] for r in epochs.values()),default=0.),
                 error_mm=max((r['error_mm'] for r in epochs.values()),default=0.))
@@ -231,7 +333,8 @@ def _directories(text,issues,required):
 
 
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
-            require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False) -> dict:
+            require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False,
+            require_transfers=False,require_trees=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -403,15 +506,23 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('missing directory registration')
     world_casts=None
     if directory and begin.get('casts')==1:
-        world_casts=_casts(text,issues,require_casts)
+        world_casts=_casts(text,issues,require_casts,begin.get('trees')==1)
     elif require_casts or 'SWISLAND_CAST ' in text:
         issues.append('missing native cast registration')
+    if require_trees and (not world_casts or not world_casts.get('routed_ids')):
+        issues.append('missing physical SIMD traversal')
     sweeps=None
     if begin and begin.get('balls')==1:
         sweeps=_sweeps(text,issues,s,require_sweeps)
     elif require_sweeps or 'SWBALL ' in text:
         issues.append('missing moving-body query registration')
-    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,sweeps=sweeps,accepted=hits,actor_hits=actors,
+    transfers=None
+    if directory and begin.get('transfers')==1:
+        transfers=_transfers(text,issues,require_transfers)
+    elif require_transfers or 'SWTRANSFER ' in text:
+        issues.append('missing transfer registration')
+    return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,
+                sweeps=sweeps,transfers=transfers,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
                 missing_records=gaps,multi_domain_hits=multi,foreign_hits=away,begin=begin,totals=summary)
@@ -428,12 +539,14 @@ if __name__=='__main__':
     parser.add_argument('--require-directory',action='store_true')
     parser.add_argument('--require-casts',action='store_true')
     parser.add_argument('--require-sweeps',action='store_true')
+    parser.add_argument('--require-transfers',action='store_true')
+    parser.add_argument('--require-trees',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
                    require_crossing=args.require_crossing,require_actor=args.require_actor,require_contact=args.require_contact,
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
                    require_directory=args.require_directory,require_casts=args.require_casts,
-                   require_sweeps=args.require_sweeps)
+                   require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

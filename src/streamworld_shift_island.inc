@@ -142,14 +142,32 @@ bool Census(const unsigned char* world,ledger::Frame frame,double x,double z,
     }
     return true;
 }
-void Observe(unsigned char* const* holders,const float* by,const streamworld::OriginEpoch& dest,
+struct Pending {
+    const islandprobe::Observer* observer=nullptr;
+    ledger::Directory proposed[2];
+    ledger::Directory* current=nullptr;
+    bool ready=false;
+    void Prepare(const float* by,const RoundTargets& rounds) noexcept {
+        if(!current || !observer)return;
+        ready=observer->exchange(false,proposed[0],by,rounds.cores.data(),rounds.cores.size());
+    }
+    void Publish(const float* by,const RoundTargets& rounds) noexcept {
+        if(!current || !observer)return;
+        const bool transferred=observer->exchange(true,proposed[0],by,rounds.cores.data(),rounds.cores.size());
+        for(unsigned i=0;i<2;++i) {
+            if(ready && transferred)current[i]=std::move(proposed[i]);
+            else current[i]={};
+        }
+    }
+};
+void Observe(Pending& handover,unsigned char* const* holders,const float* by,const streamworld::OriginEpoch& dest,
              const std::vector<std::uintptr_t>& roots,bool rootCheck) noexcept {
     const auto* profile=islandprobe::observer.load(std::memory_order_acquire);
     if(!profile)return;
     std::uint64_t sessionID=0;
     auto* const previous=profile->directories(sessionID);
     if(!previous)return;
-    ledger::Directory next[2];
+    auto& next=handover.proposed;
     Report reports[2];
     std::vector<ledger::Body> roster[2];
     const bool stable=rootCheck && ObjectQueryWindowIdle() && holders[0] && holders[1] && holders[0]!=holders[1];
@@ -169,7 +187,9 @@ void Observe(unsigned char* const* holders,const float* by,const streamworld::Or
             "groups=%u handoffs=%u reach=%.4f status=%u complete=%d",
             dest.epoch,w,r.slots,r.added,r.inactive,r.fixed,r.boxes,r.empty,r.attached,r.unlisted,r.independent,r.anonymous,
             r.bad,r.layerCount,r.masks,r.checked,r.overlap,r.areas,r.handoffs,r.maxReach,static_cast<unsigned>(r.status),complete ? 1 : 0);
-        if(complete)previous[w]=std::move(next[w]);else previous[w]={};
+        if(!complete)previous[w]={};
     }
+    // Only the post-shift callback can publish the new roster.
+    if(complete){handover.current=previous;handover.observer=profile;}
 }
 } // namespace islandaudit

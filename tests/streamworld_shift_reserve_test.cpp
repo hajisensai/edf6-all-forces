@@ -8,6 +8,9 @@
 #include "streamworld_shift_reserve.h"
 #include "streamworld_island_plan.h"
 #include "streamworld_island_cast.h"
+#include "streamworld_island_tree.h"
+#include <intrin.h>
+#include "streamworld_shift_logic.h"
 #include "object_update_pose_gate.h"
 #include "edf41_hitlayer.h"
 #include <array>
@@ -48,6 +51,7 @@ constexpr Region kSites[]={
     {0x106370,0x1063EA,0x7657B11F234CA3EBull},
     {0x1606300,0x1606550,0xEB2A6DBFB84BD7E7ull},
     {0x15FB510,0x15FBA74,0x55D21AA9ED8E989Dull},
+    {0x1AFE010,0x1AFE550,0x9200F0F2B83B1021ull},
     {0x1605CC0,0x1605DBF,0x71B036F2B898745Eull},
     {0x1604960,0x1604B2D,0xFC8191C6A65EEFBEull},
     {0x14CA680,0x14CA740,0x81B8B4BDE06A4169ull},
@@ -89,7 +93,7 @@ bool Compatible() {
 template<unsigned Count> struct Compact {
     static_assert(Count<32);
     alignas(16) Byte world[0x1000]{},body[Count+1][0xB0]{},wrapper[Count+1][0x110]{};
-    alignas(16) Byte map[4][16]{},records[2][48]{},actor[Count+1][64]{};
+    alignas(16) Byte map[4][16]{},records[2][48]{},actor[Count+1][0x400]{};
     Word present[2]{};
     void* value[2][Count+1]{};
     void Body(Byte* owner,Word id) {
@@ -278,7 +282,9 @@ void ShiftRange(Byte* table,const float* by,U first,U last,U motionStart,U motio
     reinterpret_cast<void(__fastcall*)(void*,void*)>(image+0xE84620)(task,context);
 }
 void World::Shift(const float* by) {ShiftRange(table,by,0,kSlots,0,kMotions);}
+namespace exchangetest {void Run();}
 #include "streamworld_shift_islands.inc"
+#include "streamworld_shift_transfer.inc"
 void InstalledGate() {
     namespace mt=crew::objmt;
     static_assert(mt::kPoseGate==rs::kPoseSite && mt::kPoseFunction==rs::kPoseEntry);

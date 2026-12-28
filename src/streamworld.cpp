@@ -34,6 +34,7 @@
 #include "streamworld_island_route.h"
 #include "streamworld_island_plan.h"
 #include "streamworld_island_cast.h"
+#include "streamworld_island_tree.h"
 #include "streamworld_island_floor.h"
 #include "terrain_blast_queue.h"
 #include "streamworld_spare.h"

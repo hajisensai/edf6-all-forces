@@ -10,6 +10,7 @@ using Body=sw::islands::Body;
 struct Survey {
     unsigned aimed=0,issued=0,across=0,bodies=0,hits=0,misses=0,mismatches=0,failed=0;
     double longest=0.,error=0.;
+    unsigned visits=0,routed=0,missed=0;
 };
 bool Stock(const unsigned char* world,const scan::Request& q,const Id* ids,unsigned n,scan::Hit& hit) noexcept {
     // The world and the list path both use the stock nearest-hit
@@ -51,7 +52,21 @@ struct Ground {
     bool found=false;
     double east=0.,height=0.,north=0.;
 };
+// The native AABB query only walks our local pages and reads body
+// generations. 0x1605CC0 sees a null query filter and flags=1 on
+// our private collector, so it does not request game callbacks or
+// distance sorting. Never pass it an unchecked CPU table or node.
+bool Walk(const void* offset,const void* box,const void* context,unsigned root) noexcept {
+    __try {
+        const auto* cpu=At<const unsigned char*>(image,0x20B8470);
+        if(!cpu || !Readable(cpu,0x24))return false;
+        using Function=void(__fastcall*)(const void*,const void*,const void*,unsigned);
+        reinterpret_cast<Function>(image+0x15FB510)(offset,box,context,root);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 bool Compare(const unsigned char* world,const Directory& listing,const Body* roster,unsigned n,
+             const sw::islands::tree::Index& index,
              const scan::Path& ray,scan::Scratch& scratchpad,Survey& survey,scan::Hit& reference) {
     scan::Request local;
     const double centre[]={origin.x,0.,origin.z};
@@ -64,8 +79,21 @@ bool Compare(const unsigned char* world,const Directory& listing,const Body* ros
     const auto view=[](unsigned,const sw::islands::Area&,scan::Chart& basis){
         basis={origin.x,origin.z,false};return true;
     };
+    const auto* base=At<const unsigned char*>(world,kBodies);
+    const auto capacity=At<Id>(world,kBodyCount);
+    if(!base || !capacity || capacity>kMostBodies || !Readable(base,std::size_t{capacity}*kBodySize)) {
+        ++survey.failed;return false;
+    }
+    std::vector<Id> candidates;
     const auto invoke=[&](const scan::Request& request,const Id* ids,unsigned count,scan::Hit& hit) {
-        return count && Stock(world,request,ids,count,hit);
+        ++survey.visits;
+        if(!count || !index.Visit(listing,listing.frame,roster,base,capacity,request.group,ray,candidates,Walk) ||
+           candidates.size()!=count || !std::equal(candidates.begin(),candidates.end(),ids) ||
+           World()!=world || At<const void*>(world,kBodies)!=base || At<Id>(world,kBodyCount)!=capacity) {
+            ++survey.missed;return false;
+        }
+        survey.routed+=count;
+        return Stock(world,request,candidates.data(),count,hit);
     };
     const auto selected=scan::Nearest(listing,listing.frame,roster,n,ray,scratchpad,view,invoke);
     ++survey.issued;
@@ -89,8 +117,12 @@ void Trace(const unsigned char* world,const Directory& listing,const Body* roste
     if(thread!=GetCurrentThreadId() || fault || !Eligible() || listing.frame.world || !count ||
        listing.frame.scene!=session || listing.frame.step!=originEpoch+1u || !ObjectQueryWindowIdle())return;
     Survey survey;
+    sw::islands::tree::Index index;
     const auto begin=NowMs();
     try {
+        if(!index.Build(listing,roster,count)) {
+            Log("SWISLAND_TREE refused epoch=%u",static_cast<unsigned>(listing.frame.step));return;
+        }
         Ground sites[sw::islands::kLimit]{};
         scan::Scratch scratchpad;
         const auto tryFloor=[&](Id id,Key key) {
@@ -100,7 +132,7 @@ void Trace(const unsigned char* world,const Directory& listing,const Body* roste
             const double top=HavokTop()-16.;
             scan::Hit reference;
             const scan::Path vertical{{x,top,z},{x,-top,z},22};
-            if(!Compare(world,listing,roster,count,vertical,scratchpad,survey,reference))return;
+            if(!Compare(world,listing,roster,count,index,vertical,scratchpad,survey,reference))return;
             const auto* touched=listing.Find(listing.frame,reference.id);
             if(!touched || touched->island!=row->island){++survey.mismatches;return;}
             sites[row->island]={true,x,reference.point[1],z};
@@ -112,12 +144,14 @@ void Trace(const unsigned char* world,const Directory& listing,const Body* roste
             survey.longest=(std::max)(survey.longest,std::hypot(b.east-a.east,b.north-a.north));
             const scan::Path diagonal{{a.east,a.height+2.,a.north},{b.east,b.height-2.,b.north},12};
             scan::Hit reference;
-            Compare(world,listing,roster,count,diagonal,scratchpad,survey,reference);
+            Compare(world,listing,roster,count,index,diagonal,scratchpad,survey,reference);
         }
     } catch(...){++survey.failed;}
     Log("SWISLAND_CAST epoch=%u groups=%u sites=%u issued=%u crossing=%u candidates=%u hits=%u misses=%u "
-        "mismatch=%u failed=%u shared=1 longest=%.4f error_mm=%.4f ms=%.4f",
+        "mismatch=%u failed=%u shared=1 longest=%.4f error_mm=%.4f ms=%.4f "
+        "rows=%u nodes=%u visits=%u routed=%u missed=%u",
         static_cast<unsigned>(listing.frame.step),listing.count,survey.aimed,survey.issued,survey.across,survey.bodies,
-        survey.hits,survey.misses,survey.mismatches,survey.failed,survey.longest,survey.error*1000.,NowMs()-begin);
+        survey.hits,survey.misses,survey.mismatches,survey.failed,survey.longest,survey.error*1000.,NowMs()-begin,
+        index.roots,index.nodes,survey.visits,survey.routed,survey.missed);
 }
 } // namespace direct

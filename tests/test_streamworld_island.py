@@ -119,6 +119,16 @@ class Islands(unittest.TestCase):
         result=analyze(run,require_casts=True)
         self.assertTrue(result['verified'],result)
         self.assertEqual(result['world_casts']['crossing'],2)
+        tree=survey+' rows=10 nodes=28 visits=6 routed=7 missed=0'
+        indexed=run.replace('directory=1','directory=1 trees=1').replace(survey,tree)
+        audit=analyze(indexed,require_casts=True,require_trees=True)
+        self.assertTrue(audit['verified'],audit)
+        self.assertEqual(audit['world_casts']['routed_ids'],7)
+        self.assertFalse(analyze(run,require_trees=True)['verified'])
+        for old,new in (('rows=10','rows=15'),('nodes=28','nodes=1'),('visits=6','visits=5'),
+                        ('routed=7','routed=6'),('missed=0','missed=1'),('trees=1','trees=0')):
+            with self.subTest(tree=old):
+                self.assertFalse(analyze(indexed.replace(old,new),require_trees=True)['verified'])
         self.assertFalse(analyze(p,require_casts=True)['verified'])
         for old,new in ((survey,''),(survey,survey+'\n'+survey),('groups=2 sites','groups=3 sites'),
                         ('sites=2','sites=0'),('candidates=7','candidates=5'),('shared=1','shared=0'),
@@ -126,6 +136,28 @@ class Islands(unittest.TestCase):
                         ('issued=4','issued=3'),('516000.0000','0.0000'),('error_mm=0.0000','error_mm=2.1')):
             with self.subTest(old=old):
                 self.assertFalse(analyze(run.replace(old,new),require_casts=True)['verified'])
+
+        prepare=('SWTRANSFER prepare epoch=34 groups=2 actors=2 original=1 bodies=3 moved=1 active=1 '
+                 'unbound=0 rounds=1 ready=1')
+        apply=('SWTRANSFER apply epoch=34 groups=2 actors=2 original=1 bodies=3 moved=1 rounds=1 actor_faults=0 '
+               'body_faults=0 pose_faults=0 velocity_faults=0 shot_faults=0 published=1')
+        cast='SWTRANSFER cast epoch=34 fired=33 serial=1 step=101 group=1 witness=2902458370 ids=2 carried=1'
+        total=('SWTRANSFER done attempts=1 accepted=1 declined=0 switched=1 decisions=2 owned=2 '
+               'dispatched=1 carried=1 fallback=1 wrong=0 clear=1')
+        events='\n'.join((prepare,apply,physical+' rounds=2',cast))
+        run=p.replace('directory=1','directory=1 transfers=1').replace(physical,events)
+        run=run.replace('SWISLAND done ',total+'\nSWISLAND done ')
+        result=analyze(run,require_transfers=True)
+        self.assertTrue(result['verified'],result)
+        self.assertEqual(result['transfers']['carried'],1)
+        for old,new in ((prepare,''),(apply,''),(cast,''),(total,''),('ready=1','ready=0'),
+                        ('active=1','active=2'),('rounds=2','rounds=0'),('published=1','published=0'),
+                        ('actor_faults=0','actor_faults=1'),('velocity_faults=0','velocity_faults=1'),
+                        ('shot_faults=0','shot_faults=1'),('switched=1','switched=0'),
+                        ('carried=1','carried=0'),('fired=33','fired=34'),('clear=1','clear=0'),
+                        ('fallback=1','fallback=0'),(cast,cast+'\n'+cast)):
+            with self.subTest(transfer=old):
+                self.assertFalse(analyze(run.replace(old,new),require_transfers=True)['verified'])
 
     def test_sphere(self):
         record=('SWISLAND arrival epoch=34 fired=33 serial=1 step=101 age=1 team=0 target_team=1 '

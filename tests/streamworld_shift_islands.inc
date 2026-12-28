@@ -581,6 +581,72 @@ void DirectoryLimits() {
     CHECK(!plan::Mask(28,1,mask) && !plan::Mask(0,128,mask));
     std::printf("single-world directory: 8192 bodies, 4 islands; refused fifth island, generation and seam controls\n");
 }
+void TreePressure() {
+    namespace tree=plan::tree;
+    namespace scan=plan::cast;
+    static constexpr unsigned n=8192;
+    std::vector<Byte> poolBytes((n+1)*0xB0);
+    std::vector<plan::Body> input;
+    for(unsigned i=0;i<n;++i) {
+        const double x=1024000.*double(i%2)-512000.+double((i/4)%64)*7.25;
+        const double z=1024000.*double((i/2)%2)-512000.+double(i/256)*6.125;
+        plan::Body part{(0xBAu<<24)|(i+1),0,0,(i/4)%7,{}};
+        part.bounds.Add(x-1.25,z-1.5);part.bounds.Add(x+1.25,z+1.5);
+        input.push_back(part);
+        At<U>(poolBytes.data()+(i+1)*0xB0,0x50)=part.id;
+    }
+    const auto unchanged=poolBytes;
+    plan::Directory dir,blank;
+    const plan::Frame frame{274,19,0};
+    CHECK(plan::Build(frame,input,blank,dir)==plan::Status::Ready && dir.count==4);
+    tree::Index index;
+    CHECK(index.Build(dir,input.data(),input.size()) && index.roots==28 && index.nodes>1000);
+    const auto visit=[](const void* ref,const void* box,const void* args,unsigned root) {
+        using Query=void(__fastcall*)(const void*,const void*,const void*,unsigned);
+        reinterpret_cast<Query>(image+0x15FB510)(ref,box,args,root);return true;
+    };
+    std::vector<U> actual,wanted;
+    auto seed=817220u;
+    const auto random=[&](){seed=1664525u*seed+1013904223u;return double(seed)/4294967296.;};
+    unsigned runs=0,contacts=0;
+    for(unsigned pass=0;pass<2;++pass) {
+        int regs[4]{};
+        __cpuid(regs,1);
+        if(pass && !(regs[2]&(1<<9)))break;
+        At<U>(cpuData,0x20)=pass ? 0x820000u : 0u;
+        for(unsigned sample=0;sample<64;++sample)for(unsigned g=0;g<plan::kLimit;++g) {
+            const auto& area=dir.areas[g].bounds;
+            const auto x=area.lo[0],z=area.lo[1];
+            const double p[]={x+random()*512.,32.,z+random()*255.};
+            scan::Path ray{{p[0],p[1],p[2]},{x+random()*512.,31.,z+random()*255.},12,random()};
+            if(sample==0)ray={{x-1.,10.,z-1.},{area.hi[0]+1.,10.,area.hi[1]+1.},22};
+            if(sample==1)ray={{x,0.,z-1.},{x,40.,z-1.},12};
+            if(sample==2)ray={{-900000.,0.,-900000.},{900000.,0.,900000.},11};
+            if(sample==3)ray={{area.hi[0]+1.,3.,area.hi[1]+1.},{x-1.,0.,area.hi[1]+1.},11};
+            if(sample==4)ray={{x-4096.,10.,z-4096.},{x-512.,10.,z-512.},13};
+            wanted.clear();
+            for(unsigned j=0;j<n;++j)if(dir.entries[j].island==g) {
+                scan::Interval span;
+                if(scan::Clip(ray,input[j].bounds,span))wanted.push_back(input[j].id);
+            }
+            CHECK(index.Visit(dir,frame,input.data(),poolBytes.data(),n+1,g,ray,actual,visit));
+            CHECK(actual==wanted);
+            if(failed)return;
+            ++runs;contacts+=static_cast<unsigned>(wanted.size());
+        }
+    }
+    At<U>(cpuData,0x20)=0;
+    CHECK(poolBytes==unchanged);
+    const auto g=dir.entries[0].island;
+    const scan::Path test{{-512000.,32.,-512000.},{-512000.,-32.,-512000.},22};
+    CHECK(index.Visit(dir,frame,input.data(),poolBytes.data(),n+1,g,test,actual,visit) && actual.size()==1);
+    At<U>(poolBytes.data()+0xB0,0x50)^=1u<<24;
+    CHECK(!index.Visit(dir,frame,input.data(),poolBytes.data(),n+1,g,test,actual,visit));
+    CHECK(!index.Visit(dir,{274,20,0},input.data(),poolBytes.data(),n+1,g,test,actual,visit));
+    CHECK(!index.Visit(dir,frame,input.data(),poolBytes.data(),n,g,test,actual,visit));
+    std::printf("native SIMD tree lookup: %u rows, %u nodes, %u queries, %u matches, no pool writes\n",
+                index.roots,index.nodes,runs,contacts);
+}
 void Track() {
     // The actors at both ends have deliberately identical local poses.
     // Assigning the right cell must matter for queries and pair tests.
@@ -689,7 +755,9 @@ void Run() {
     cpu=cpuData;systemSlot=systemData;shapes=shapeTable;
     Initialize();
     if(!failed)Precision();
+    if(!failed)TreePressure();
     if(!failed)Track();
+    if(!failed)exchangetest::Run();
     shapes=nullptr;systemSlot=nullptr;cpu=nullptr;
 }
 } // namespace islands

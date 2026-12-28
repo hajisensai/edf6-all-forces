@@ -12,7 +12,7 @@ using Id=std::uint32_t;
 struct Launch {
     WeakRef round,shooter;
     Key source{};
-    unsigned epoch=0,lastStep=0,serial=0;
+    unsigned epoch=0,lastStep=0,serial=0,carried=0;
     Id filter=0;
 };
 std::map<const void*,Launch> launched;
@@ -25,7 +25,7 @@ struct Flight {
     double from[3]{},to[3]{};
     double impactX=0.,impactY=0.,impactZ=0.;
     Id raw=sw::kNoBodyId;
-    bool captured=false,contact=false,arrival=false;
+    bool captured=false,contact=false,arrival=false,carried=false;
     std::vector<Id> offered;
     struct Sphere {
         WeakRef target;
@@ -70,6 +70,9 @@ bool Compatible() noexcept {
         if(At<const void*>(image,kCollector+i*8)!=image+kSlots[i])return false;
     struct Code {unsigned first,end;std::uint64_t digest;};
     constexpr Code code[]={
+        {0x15FB510,0x15FBA74,0x55D21AA9ED8E989Dull},
+        {0x1605CC0,0x1605DBF,0x71B036F2B898745Eull},
+        {0x1AFE010,0x1AFE550,0x9200F0F2B83B1021ull},
         {0x1062A0,0x106368,0xC90EA20D22599245ull},
         {0x106370,0x1063EA,0x7657B11F234CA3EBull},
         {0xDAB360,0xDAB3F9,0xD1E1A4A52F786C96ull},
@@ -187,6 +190,7 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
             s.raw=sw::kNoBodyId;s.captured=s.contact=s.arrival=false;
             s.step=step;s.epoch=originEpoch;s.team=At<int>(actor,kTeam);s.age=firing.age;
             s.source=seed.source;s.fired=seed.epoch;s.serial=seed.serial;s.filter=seed.filter;
+            s.carried=s.fired!=s.epoch && seed.carried==s.epoch;
             const double offset[]={origin.x,origin.y,origin.z};
             for(unsigned i=0;i<3;++i){s.from[i]=offset[i]+start[i];s.to[i]=offset[i]+end[i];}
             try {s.offered.assign(list,list+n);}
@@ -198,6 +202,9 @@ void Capture(const unsigned char* core,const void* wrapper,const float* start,co
     ReleaseSRWLockShared(&lock);
 }
 
+sw::islands::Directory priorDirectories[2];
+std::uint64_t session=0;
+#include "streamworld_island_exchange.inc"
 bool Destination(const unsigned char* world,Id id,Key& key) noexcept;
 sw::route::Scratch scratch;
 #include "streamworld_island_ball.inc"
@@ -465,10 +472,12 @@ void Inspect(Flight& s,unsigned step,const unsigned char* world) noexcept {
     const bool reference=s.captured && raw!=sw::kNoBodyId;
     if(reference && !Exact(world,raw)){++total.lost;return;}
     alignas(16) Sink sink{};
-    sink.world=world;sink.ray=&s;sink.ids=ids;sink.count=n;
+    const bool transferred=handoff::Select(s,world,ids,n);
+    sink.world=world;sink.ray=&s;sink.ids=transferred ? handoff::tickets.data() : ids;sink.count=n;
     Id all=sw::kNoBodyId;
     if(!Replay(input,sink,&all)){fault=true;++total.faults;return;}
     if(sink.invalid || world!=World() || originEpoch!=s.epoch){++total.lost;return;}
+    if(transferred)handoff::Used(s,n);
     ++total.rays;
     const Id chosen=At<int>(sink.result,0xC) ? At<Id>(sink.result,0x78) : sw::kNoBodyId;
     const auto split=Partition(input,sink);
@@ -544,15 +553,13 @@ void Complete(unsigned step) noexcept {
     ReleaseSRWLockShared(&lock);
 }
 // Only requested from MoveEverything with the stream lock already held.
-sw::islands::Directory priorDirectories[2];
-std::uint64_t session=0;
 sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
     if(thread!=GetCurrentThreadId() || fault || !Eligible())return nullptr;
     serial=session;
     return priorDirectories;
 }
 #include "streamworld_island_cast.inc"
-constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories,&direct::Trace};
+constexpr Observer callbacks{&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
 } // namespace
 
 void Stop() noexcept {
@@ -562,6 +569,7 @@ void Stop() noexcept {
     std::vector<Flight>{}.swap(batch);
     scratch={};
     for(auto& dir:priorDirectories)dir={};
+    handoff::Reset(true);
     sphere::Finish();
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
         "original=%u matched=%u mismatch=%u actors=%u fixed=%u occluded=%u other_cell=%u faults=%u "
@@ -588,9 +596,10 @@ void Update() noexcept {
     if(fault){Stop();return;}
     if(thread || !probe.rearSeeded)return;
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
+    handoff::Reset(false);
     sphere::count={};sphere::count.enabled=sphere::Compatible();
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
+    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 transfers=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
 }
 } // namespace islandprobe
