@@ -143,6 +143,44 @@ struct ResidencyLease {
     }
 };
 
+// Keep the same mapped byte range. On an idle queue the unused part
+// of a small page can stage additional work. A minimum charge also
+// bounds the number of BLAS builds even for one-triangle pages.
+struct PageQuota {
+    static constexpr unsigned faces=kPageWrites*kPageFaces;
+    static constexpr unsigned minimum=kPageFaces/4;
+    static constexpr unsigned maxWrites=faces/minimum;
+    unsigned remaining=0,charge=kPageFaces;
+    static constexpr unsigned Aligned(unsigned n) noexcept {return (n+3u)&~3u;}
+    static constexpr PageQuota Legacy(unsigned writes) noexcept {
+        return {(std::min)(kPageWrites,writes)*kPageFaces,kPageFaces};
+    }
+    bool Consume(unsigned n) noexcept {
+        if(!n || n>kPageFaces)return false;
+        const auto amount=(std::max)(charge,Aligned(n));
+        if(amount>remaining)return false;
+        remaining-=amount;return true;
+    }
+    static PageQuota After(const PageCache& core,bool idle) noexcept {
+        if(!idle)return Legacy(core.info.active==core.info.planned ? kPageWrites-core.info.built : 0);
+        PageQuota quota{faces,minimum};
+        for(unsigned i=0;i<core.info.built;++i) {
+            const auto& page=core.entries[core.writes[i]].page;
+            if(!page || !quota.Consume(static_cast<unsigned>(page->faces.size())))return {};
+        }
+        return quota;
+    }
+};
+struct PageStaging {
+    std::array<unsigned,kPageWrites> primary{};
+    std::array<unsigned,PageQuota::maxWrites> extra{};
+    unsigned used=0;
+    bool Add(unsigned count,unsigned& offset) noexcept {
+        if(!count || count>kPageFaces || PageQuota::Aligned(count)>PageQuota::faces-used)return false;
+        offset=static_cast<unsigned>(used*sizeof(LocalFace));used+=PageQuota::Aligned(count);return true;
+    }
+    std::size_t Size() const noexcept {return used*sizeof(LocalFace);}
+};
 // Cache the secondary BLAS independently. Reuse is conditional on exact
 // vertex bytes. No driver resource or heap allocation in this scheduler.
 struct ExtraCache {
@@ -150,7 +188,7 @@ struct ExtraCache {
     using Entry=PageCache::Entry;
     std::array<Entry,kExtraPageLimit> entries{};
     std::array<unsigned,kExtraPageLimit> mapping{};
-    std::array<unsigned,kPageWrites> writes{};
+    std::array<unsigned,PageQuota::maxWrites> writes{};
     ExtraSnapshot layer;
     unsigned planned=0,active=0,built=0,instances=0;
     std::uint64_t serial=0;
@@ -184,6 +222,9 @@ struct ExtraCache {
         return poses==added.instances;
     }
     void Select(const ExtraSnapshot& next,unsigned capacity,unsigned remainingWrites) noexcept {
+        Select(next,capacity,PageQuota::Legacy(remainingWrites));
+    }
+    void Select(const ExtraSnapshot& next,unsigned capacity,PageQuota quota) noexcept {
         built=0;
         const auto needed=next ? (std::min)({capacity,kExtraPageLimit,static_cast<unsigned>(next->pages.size())}) : 0u;
         if(next==layer && planned==needed && active==planned)return;
@@ -203,8 +244,9 @@ struct ExtraCache {
             // arrays from arbitrarily many previous views.
             for(auto& e:entries)if(e.used!=serial)e.page.reset();
         }
-        for(unsigned i=0;i<planned && built<(std::min)(remainingWrites,kPageWrites);++i) {
+        for(unsigned i=0;i<planned && built<writes.size();++i) {
             if(mapping[i]!=missing)continue;
+            if(!quota.Consume(static_cast<unsigned>(layer->pages[i]->faces.size())))break;
             unsigned oldest=0;
             for(unsigned j=1;j<capacity && j<kExtraPageLimit;++j)
                 if(entries[j].used<entries[oldest].used)oldest=j;

@@ -271,6 +271,43 @@ struct Runner {
         trial.light[3]=0;
         return gpu.Trace(trial,nullptr) && pixel(result);
     }
+    int packed() {
+        if(!init())return 91;
+        namespace geo=crew::gpufx::worldgeo;
+        auto scene=std::make_shared<Scene>();
+        auto layer=std::make_shared<StaticLayer>();
+        auto extra=std::make_shared<ExtraLayer>();
+        const auto page=[](unsigned count,float z,float dx) {
+            auto p=std::make_shared<Page>();
+            p->faces.push_back(geo::LocalTriangle({-20,-6.75f,z},{20,-6.75f,z},{20,6.75f,z}));
+            p->faces.push_back(geo::LocalTriangle({-20,-6.75f,z},{20,6.75f,z},{-20,6.75f,z}));
+            for(unsigned i=2;i<count;++i) {
+                const auto x=50.f+i;
+                p->faces.push_back(geo::LocalTriangle({x,0,z},{x,1,z},{x+1,0,z}));
+            }
+            p->poses.push_back(geo::ModelPose({{dx,0,0},buildingmotion::Orientation({})},{}));
+            return p;
+        };
+        for(unsigned i=0;i<4;++i)layer->Add(page(3+i,5.f+i,200));
+        for(unsigned i=0;i<12;++i)extra->Add(page(3+i,13.f-i,i==11 ? 0.f : 200.f));
+        layer->extra=extra;scene->layer=layer;
+        float sample[4]{};
+        unsigned peak=0;
+        for(unsigned i=0;i<80;++i) {
+            if(!render(scene->data(),0,10.f,nullptr,0,scene) || !pixel(sample))return 92;
+            peak=(std::max)(peak,gpu.Pages().addedBuilds);
+            if(gpu.Pages().addedPages==12 || scene->extendedStatus.count.load()>=3)break;
+            Sleep(3);
+        }
+        if(!render(scene->data(),0,10.f,nullptr,0,scene) || gpu.Pages().addedBuilds || !pixel(sample))return 93;
+        std::printf("DXR packed: base=%u extra=%u builtTogether=%u confirmed=%u shadow=%.6f\n",
+            gpu.Pages().active,gpu.Pages().addedPages,peak,scene->extendedConfirmed.count.load(),sample[3]);
+        if(peak!=12 || gpu.Pages().active!=4 || scene->extendedConfirmed.count.load()!=102 || sample[3]<.25f)return 94;
+        gpu.RetireScene(true);
+        if(gpu.History() || gpu.Pages().extraBytes)return 95;
+        std::puts("DXR variable-size page upload and retirement passed");
+        return 0;
+    }
     int wide() {
         if(!init())return 81;
         namespace geo=crew::gpufx::worldgeo;
@@ -574,8 +611,10 @@ int main(int argc,char** argv) {
     const bool growth=argc==2 && !std::strcmp(argv[1],"--growth");
     const bool adaptive=argc==2 && !std::strcmp(argv[1],"--adaptive");
     const bool wide=argc==2 && !std::strcmp(argv[1],"--wide");
-    if(argc!=1 && !residency && !growth && !adaptive && !wide)return 64;
-    Runner r;const int result=wide ? r.wide() : adaptive ? r.adaptive() : (residency || growth) ? r.residency(growth) : r.run();
+    const bool packed=argc==2 && !std::strcmp(argv[1],"--packed");
+    if(argc!=1 && !residency && !growth && !adaptive && !wide && !packed)return 64;
+    Runner r;const int result=packed ? r.packed() : wide ? r.wide() : adaptive ? r.adaptive() :
+                              (residency || growth) ? r.residency(growth) : r.run();
     if(result && result!=77)std::printf("failed at %d, %s (0x%08lX), DX11 removed=%08lX\n",result,
         r.gpu.Failure() ? r.gpu.Failure() : "unexpected sample",r.gpu.Error(),r.d ? r.d->GetDeviceRemovedReason() : 0L);
     return result;

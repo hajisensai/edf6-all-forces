@@ -197,10 +197,17 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
             active.clear();
             for(const auto& span:source.gaps)if(span.from<=first && span.to>=last)active.push_back(span.row);
             if(active.empty())continue;
-            if(active.size()>1 && (last-first)*active.size()>kPageFaces) {
-                // A common interval is decoded once, even when the
-                // surrounding gaps have different LOD boundaries.
-                for(auto begin=first;begin<last && !out->Full();) {
+            const bool common=active.size()>1 && (last-first)*active.size()>kPageFaces;
+            // A singleton can keep complete chunks in model space at no
+            // additional page cost. Its leading fragment still shares
+            // space with small world-space parts. Near either budget
+            // limit retain the original admission order.
+            const unsigned full=(last-first)/kPageFaces;
+            const bool stable=active.size()==1 && full && out->pages.size()+full+2<=kExtraPageLimit &&
+                              out->instances+full+2<=kMaxInstances;
+            const auto localFirst=common ? first : stable ? last-full*kPageFaces : last;
+            if(localFirst<last) {
+                for(auto begin=localFirst;begin<last && !out->Full();) {
                     const auto end=begin+1+(last-begin-1)%kPageFaces;
                     auto page=std::make_shared<Page>();
                     page->faces.reserve(end-begin);
@@ -218,10 +225,11 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
                     out->Add(std::move(page));
                     begin=end;
                 }
-            } else for(unsigned row:active) {
+            }
+            if(first<localFirst)for(unsigned row:active) {
                 const auto& p=parts[row];
                 const auto world=[&](const float* v){return p.placement.World(p.frame.Place(Point(v)));};
-                for(auto j=first;j<last && !out->Full();++j) {
+                for(auto j=first;j<localFirst && !out->Full();++j) {
                     if(!loose) {
                         loose=std::make_shared<Page>();
                         loose->faces.reserve(kPageFaces);loose->poses.push_back(identity);

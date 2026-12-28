@@ -1468,6 +1468,55 @@ void DecodeFailures() {
     CHECK(shape.physical.at(L"large").front().indices.size()==120);
     CHECK(shape.late->vertices==8 && shape.late->indices==12);
 }
+void BoundedPageUploads() {
+    namespace rt=crew::gpufx::rays;
+    const auto page=[](unsigned n,unsigned id) {
+        auto p=std::make_shared<rt::Page>();
+        p->faces.resize(n);p->faces.back().a[0]=float(id);
+        p->poses.push_back(ModelPose({{},buildingmotion::Orientation({})},{}));
+        return p;
+    };
+    auto first=std::make_shared<rt::StaticLayer>();
+    auto more=std::make_shared<rt::ExtraLayer>();
+    for(unsigned i=0;i<4;++i)first->Add(page(i+1,i));
+    for(unsigned i=0;i<20;++i)more->Add(page(i+1,i));
+    rt::PageCache core;
+    CHECK(core.Select(first) && core.info.built==4);
+    rt::ExtraCache added;
+    added.Select(more,20,rt::PageQuota::After(core,false));
+    CHECK(!added.built);
+    added.Select(more,20,rt::PageQuota::After(core,true));
+    CHECK(added.built==12 && added.active==12);
+    rt::PageStaging batch;
+    for(unsigned i=0;i<core.info.built;++i)
+        CHECK(batch.Add(i+1,batch.primary[i]));
+    for(unsigned i=0;i<added.built;++i) {
+        CHECK(batch.Add(i+1,batch.extra[i]));
+        CHECK(batch.extra[i]%16==0);
+    }
+    CHECK(batch.Size()<=4096*sizeof(rt::LocalFace));
+    CHECK(core.Select(first) && !core.info.built);
+    added.Select(more,20,rt::PageQuota::After(core,true));
+    CHECK(added.built==8 && added.active==20);
+    auto full=std::make_shared<rt::ExtraLayer>();
+    for(unsigned i=0;i<12;++i)full->Add(page(1024,i));
+    added.Select(full,12,rt::PageQuota::After(core,true));
+    CHECK(added.built==4 && added.active==4);
+    for(unsigned n=1;n<=1024;++n) {
+        rt::PageStaging upload;
+        auto budget=rt::PageQuota::After(core,true);
+        unsigned used=0;
+        while(budget.Consume(n)) {
+            unsigned offset=0;
+            CHECK(upload.Add(n,offset) && offset%16==0);
+            CHECK(offset+std::size_t(n)*sizeof(rt::LocalFace)<=rt::kPageWrites*rt::kPageFaces*sizeof(rt::LocalFace));
+            ++used;
+        }
+        CHECK(used>=4 && used<=rt::PageQuota::maxWrites);
+    }
+    unsigned offset=0;
+    CHECK(!batch.Add(0,offset) && !batch.Add(1025,offset));
+}
 void CombinedTreeBudget() {
     namespace rt=crew::gpufx::rays;
     constexpr std::size_t world=rt::kMaxExtra*sizeof(rt::Triangle);
@@ -1690,6 +1739,20 @@ void StableModelTails() {
     CHECK(cache.Select(distant) && cache.info.built==1 && cache.info.triangles==4240);
     CHECK(cache.Select(both) && !cache.info.built && cache.info.triangles==8336);
     CHECK(cache.Select(close) && !cache.info.built && cache.info.triangles==4096);
+    const auto singleton=[&](float dx) {
+        DetailPlan lone;
+        const Placement position{{dx,0,0},buildingmotion::Orientation({})};
+        CHECK(lone.Defer(owner,L"multi",surface,{},envelope,position,{}));
+        StaticIntervals omitted(std::vector<unsigned>{0});
+        return BuildExtraLayer(lone.deferred,omitted);
+    };
+    rt::ExtraCache extra;
+    const auto origin=singleton(0),shift=singleton(35);
+    extra.Select(origin,3,4);
+    CHECK(extra.active==3 && extra.built==3);
+    extra.Select(shift,3,4);
+    CHECK(extra.active==3 && extra.built==1);
+    CHECK(shift->triangles==2144 && shift->unique==2144);
     std::printf("DXR LOD change: 2 shared pages, 1 new page, %u faces from %u unique triangles\n",
         both->triangles,both->unique);
 }
@@ -2034,7 +2097,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();CombinedTreeBudget();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();BoundedPageUploads();CombinedTreeBudget();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

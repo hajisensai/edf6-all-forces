@@ -129,7 +129,7 @@ struct Bridge::Impl {
     bool validExtra=false;
     ActorCoverage coverage;
     SceneLifetime lifetime;
-    bool pendingRelease=false;
+    bool pendingRelease=false,queueIdle=false;
     Snapshot world;
     UINT64 revision=0;
     bool rebuilt=false;
@@ -492,7 +492,7 @@ struct Bridge::Impl {
         const auto activeLimit=pool.upper ? (std::max)(pool.upper->capacity,coverage.capacity) : coverage.capacity;
         const bool settled=pages.info.active==pages.info.planned;
         auto* extended=s.extended ? &s.extended->cache : nullptr;
-        if(extended)extended->Select(extra,s.extended->slots,settled ? kPageWrites-pages.info.built : 0);
+        if(extended)extended->Select(extra,s.extended->slots,PageQuota::After(pages,queueIdle));
         BindBanks(s);
         pages.info.addedPages=extended ? extended->active : 0u;
         pages.info.addedBuilds=extended ? extended->built : 0u;
@@ -551,6 +551,15 @@ struct Bridge::Impl {
         top.NumDescs=others+actorCount;
         top.InstanceDescs=layout.external ? s.actorSource->GetGPUVirtualAddress() :
             s.source->GetGPUVirtualAddress()+layout.offset;
+        PageStaging stage;
+        for(unsigned i=0;i<pages.info.built;++i) {
+            const auto n=pages.entries[pages.writes[i]].page->faces.size();
+            if(!stage.Add(static_cast<unsigned>(n),stage.primary[i]))return Ok(E_INVALIDARG,"DXR primary page range");
+        }
+        for(unsigned i=0;i<pages.info.addedBuilds;++i) {
+            const auto n=extended->entries[extended->writes[i]].page->faces.size();
+            if(!stage.Add(static_cast<unsigned>(n),stage.extra[i]))return Ok(E_INVALIDARG,"DXR extra page range");
+        }
         D3D12_RANGE read{};
         void* data=nullptr;
         if(!Ok(s.source->Map(0,&read,&data),"camera upload"))return false;
@@ -619,19 +628,18 @@ struct Bridge::Impl {
         if(snapshot && extra)snapshot->invalidExtra.count.store(withdrawn,std::memory_order_relaxed);
         for(unsigned i=0;i<pages.info.addedBuilds;++i) {
             const auto& faces=extended->entries[extended->writes[i]].page->faces;
-            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+(pages.info.built+i)*kPageBytes,
+            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+stage.extra[i],
                         faces.data(),faces.size()*sizeof(LocalFace));
         }
         for(unsigned i=0;i<pages.info.built;++i) {
             const auto& faces=pages.entries[pages.writes[i]].page->faces;
-            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+i*kPageBytes,faces.data(),faces.size()*sizeof(LocalFace));
+            std::memcpy(static_cast<unsigned char*>(data)+kPageOffset+stage.primary[i],faces.data(),faces.size()*sizeof(LocalFace));
         }
         if(upload) {
             std::memcpy(static_cast<unsigned char*>(data)+kExtraOffset,triangles,bytes);
             s.uploaded=revision;
         }
-        const auto totalWrites=pages.info.built+pages.info.addedBuilds;
-        const auto payload=totalWrites ? kPageOffset+totalWrites*kPageBytes :
+        const auto payload=stage.used ? kPageOffset+stage.Size() :
             upload ? kExtraOffset+bytes : 0;
         const auto baseEnd=layout.external ? sizeof(camera) : layout.offset+sizeof(desc)*top.NumDescs;
         const D3D12_RANGE written{0,(std::max<UINT64>)(payload,baseEnd)};
@@ -667,7 +675,7 @@ struct Bridge::Impl {
             for(unsigned i=0;i<pages.info.built;++i) {
                 const unsigned slot=pages.writes[i];
                 const auto size=pages.entries[slot].page->faces.size()*sizeof(LocalFace);
-                list->CopyBufferRegion(pageVertices.Get(),slot*kPageBytes,s.source.Get(),kPageOffset+i*kPageBytes,size);
+                list->CopyBufferRegion(pageVertices.Get(),slot*kPageBytes,s.source.Get(),kPageOffset+stage.primary[i],size);
             }
             copy=Change(pageVertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
             list->ResourceBarrier(1,&copy);
@@ -685,7 +693,7 @@ struct Bridge::Impl {
                 }
                 const auto size=extended->entries[slot].page->faces.size()*sizeof(LocalFace);
                 list->CopyBufferRegion(dest,location.local*kPageBytes,s.source.Get(),
-                    kPageOffset+(pages.info.built+i)*kPageBytes,size);
+                    kPageOffset+stage.extra[i],size);
             }
             for(unsigned i=0;i<s.extended->layout.count;++i)if(touched[i]) {
                 auto copy=Change(s.extended->banks[i]->vertices.Get(),D3D12_RESOURCE_STATE_COPY_DEST,readOnly);
@@ -946,6 +954,7 @@ ID3D11RenderTargetView* Bridge::Prepare(ID3D11DeviceContext* c) noexcept {
     s.reason=S_OK;
     const UINT64 done=s.fence->GetCompletedValue();
     if(done==UINT64_MAX){s.Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");return nullptr;}
+    s.queueIdle=done>=s.serial;
     s.CollectRetired(done);
     for(auto& slot:s.slots) {
         slot.receipt.Retire(done);slot.actors.Retire(done,s.coverage);
