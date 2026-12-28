@@ -502,6 +502,87 @@ void CrossRegionTransport() {
                     double(strength),axis,double(speed),worst,exchange);
     }
 }
+void WeakCrosswind() {
+    // Two consecutive 26-step / seven-pulse windows, as in the 516 km
+    // trace. The archive does not contain every per-cell temperature,
+    // so explicitly control the crosswind and source here.
+    double worst=0,largestProjection=0;
+    for(float wind:{.1f,-.3f})for(float sign:{1.f,-1.f}) {
+        Input in=Base();in.bounds={-260970,-260970,521940,521940,0,16,16};
+        in.datum=38;in.dt=.19f;in.inflow={wind,0,.45f,0};
+        const float eye[]={32,2,32};
+        TileSurvey survey;TileSolver solver;
+        double repaid=0;
+        for(int batch=0;batch<2;++batch) {
+            double q=0,raw=0,loss=0,leg=0,charged=0,received=0,compensation=0;
+            std::size_t pulses=0,faces=0;
+            for(int i=0;i<26;++i) {
+                if(i%4==0)in.forces.push_back({{wind>0 ? 2018.f:2038.f,2,536+float(i%7)},21,{0,0,0,sign*6.4f},0});
+                Survey(survey,in,eye);const auto frame=Step(solver,in);
+                const auto& d=frame->stats;
+                pulses+=d.eligible;faces+=d.transferCount;
+                q+=d.exchangedJ;raw+=d.projectionErrorJ;loss+=d.exchangeErrorJ;
+                leg+=d.chargeErrorJ;received+=d.creditedJ;charged+=d.debitedJ;compensation+=d.lowChangeJ;
+                repaid+=d.returnedJ;
+                double saved=0;
+                const auto inspect=[&](const Grid& g) {
+                    unsigned previous=0;
+                    for(const auto& h:g.remainder) {
+                        const auto layer=h.slot%kLevels,col=h.slot/kLevels;
+                        if(h.slot<previous || col>=g.nx*g.nz)Check(false,"a precision term belongs to one actual cell");
+                        previous=h.slot+1;
+                        const auto temperature=g.values[(layer+1)*g.nx*g.nz+col].heat;
+                        const auto next=std::nextafter(std::abs(temperature),std::numeric_limits<float>::infinity());
+                        constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+                        const auto altitude=g.datum+g.values[col].x+AltitudeAboveGround(float(layer));
+                        const double cap=cp*atmo::Density(altitude)*g.dx*g.dz*double(4u<<layer);
+                        if(!(std::isfinite(h.sampleJ+h.savedJ) && h.sampleJ==h.savedJ &&
+                             std::abs(h.sampleJ)<=.50001*cap*(next-std::abs(temperature))))
+                            Check(false,"the low word must be sub-ULP energy, never an arbitrary balancing number");
+                        saved+=std::abs(h.savedJ);
+                    }
+                };
+                for(const auto& g:frame->detail)if(g)inspect(*g);
+                for(const auto& g:frame->overflow)inspect(*g);
+                Check(saved==d.storedJ && !d.lowLimitJ && d.recoveryErrorJ<.00002,
+                      "actual stored low words, recovery and range limits agree");
+            }
+            Check(pulses==7 && faces>0 && q>0 && raw>.00001*q+.026,
+                  "the old independent float writes would reject this physically meaningful weak transfer");
+            Check(loss<.00001*q+.026 && leg<.00001*q+.026 && std::abs(raw-compensation)<loss+.00001 &&
+                  std::abs(received-q)<leg+.00001 && std::abs(charged-q)<leg+.00001 &&
+                  std::abs(received-charged)<loss+.00001,
+                  "both actual state changes match the requested signed flux at the original limit");
+            worst=(std::max)(worst,(std::max)(loss,leg)/q);
+            largestProjection=(std::max)(largestProjection,raw/q);
+        }
+        Check(repaid>0,"repeated sub-float transfers eventually change the stored float temperatures");
+    }
+    std::printf("weak shared faces, worst float-only residual %.9g, physical %.9g\n",largestProjection,worst);
+}
+void RecoverSubcellHeat() {
+    // An isolated prior low word with no input or live exchange must
+    // feed the solver, rather than merely reducing a diagnostic.
+    for(double energy:{-36.5,42.75})for(float sleep:{0.f,7.f}) {
+        Input in=Base();in.bounds={0,0,1024,1024,0,16,16};in.inflow={};in.dt=.19f;in.datum=38;
+        Solver solver;Solver::Refinement detail;
+        std::vector<Value> initial(256*kLevels);
+        std::vector<float> age(256,sleep);
+        Solver::ThermalPatch history;
+        history[0].levels.assign(256,0.f);
+        history[0].remainder.push_back({104*kLevels+3,energy});
+        detail.initial=&initial;detail.timeAway=&age;detail.history=&history;
+        Tick(in);const auto fresh=solver.Step(in,&detail);
+        const auto expected=energy*std::exp(-.041*(sleep+in.dt));
+        double actual=Joules(*fresh->grid);
+        for(const auto& low:fresh->grid->remainder)actual+=low.sampleJ;
+        Check(!fresh->stats.sourceJ && !fresh->stats.exchangedJ && !fresh->stats.lowLimitJ &&
+              std::abs(actual-expected)<.000001*std::abs(expected) &&
+              std::abs(fresh->stats.returnedJ-std::abs(expected))<.000001*std::abs(expected) &&
+              fresh->grid->values[4*256+104].heat*energy>0,
+              "a restored thermal correction cools once at the right cell and produces a measurable signed change");
+    }
+}
 void RankedPair() {
     Input in=Base();in.bounds={-1024,-1024,2048,2048,0,32,32};in.inflow={30,0,0,0};
     // Two independent 2 x 2 hot domains meet along x=133120. A third
@@ -976,7 +1057,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();RestoredCapacity();TravelGrowth();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();WeakCrosswind();RecoverSubcellHeat();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();RestoredCapacity();TravelGrowth();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

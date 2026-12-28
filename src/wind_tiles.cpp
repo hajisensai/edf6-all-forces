@@ -475,7 +475,13 @@ struct Sleeping {
     // Check after shared faces have settled. A previously cold block
     // may have received heat from a neighbouring domain in this step.
     void Finish(const Grid& grid,unsigned x,unsigned z) {
-        if(std::none_of(fluid.begin(),fluid.end(),[&](Value v){return v.heat!=heat.reference;})) {
+        heat.remainder.clear();
+        for(const auto& r:grid.remainder)if(r.savedJ) {
+            const auto column=r.slot/kLevels,px=column%grid.nx,pz=column/grid.nx;
+            if(px<x || px>=x+side || pz<z || pz>=z+side)continue;
+            heat.remainder.push_back({((pz-z)*side+px-x)*kLevels+r.slot%kLevels,r.savedJ});
+        }
+        if(heat.remainder.empty() && std::none_of(fluid.begin(),fluid.end(),[&](Value v){return v.heat!=heat.reference;})) {
             heat={};return;
         }
         heat.levels.resize(cells);
@@ -529,24 +535,63 @@ public:
                 &block->second.fluid[k*cells+e.z%side*side+e.x%side].heat;
         }
     }
-    void Apply(Diagnostics& stats) noexcept {
+    // Different grids share a face. The state of a warm boundary cell
+    // is the float sent to the GPU plus a sparse low word measured in
+    // joules. A corner has one account, even if two faces exchange heat.
+    static HeatRemainder& Low(Solver::BoundaryColumn& edge,unsigned k) {
+        auto& grid=*edge.grid;
+        auto& tails=grid.remainder;
+        const unsigned slot=(edge.z*grid.nx+edge.x)*kLevels+k;
+        if(tails.empty() || tails.back().slot<slot) {
+            tails.push_back({slot});return tails.back();
+        }
+        auto it=std::lower_bound(tails.begin(),tails.end(),slot,
+            [](const HeatRemainder& c,unsigned target){return c.slot<target;});
+        if(it==tails.end() || it->slot!=slot)it=tails.insert(it,HeatRemainder{slot});
+        return *it;
+    }
+    struct Change {double high,low,full;};
+    static Change Transfer(float& temperature,double& low,double capacity,double q) noexcept {
+        const double before=temperature,prior=low;
+        const double next=before+(prior+q)/capacity;
+        temperature=float(next);
+        low=(next-temperature)*capacity;
+        const double high=(temperature-before)*capacity;
+        return {high,low-prior,high+(low-prior)};
+    }
+    void Apply(Diagnostics& stats) {
         stats.seamColumns=pairs.size();
         for(const auto& p:pairs)for(unsigned k=0;k<kLevels;++k) {
-            const auto& a=edges[p.a][p.ia].layer[k];const auto& b=edges[p.b][p.ib].layer[k];
-            if(!a.saved || !b.saved || !(a.capacity>0 && b.capacity>0))continue;
-            // Both accounts use the same signed joules. If a cell is
-            // saturated, leave any excess with the donor, never discard it.
-            const double low=(std::max)(((std::max)(*a.sample,*a.saved)-60.)*a.capacity,
-                                         (-30.-(std::min)(*b.sample,*b.saved))*b.capacity);
-            const double high=(std::min)(((std::min)(*a.sample,*a.saved)+30.)*a.capacity,
-                                          (60.-(std::max)(*b.sample,*b.saved))*b.capacity);
-            const double q=std::clamp(a.joules-b.joules,low,high);
+            auto& left=edges[p.a][p.ia];auto& right=edges[p.b][p.ib];
+            const auto& a=left.layer[k];const auto& b=right.layer[k];
+            const double proposed=a.joules-b.joules;
+            if(!proposed || !a.saved || !b.saved || !(a.capacity>0 && b.capacity>0))continue;
+            auto& x=Low(left,k);auto& y=Low(right,k);
+            // Work in joules throughout the limiter. In particular the
+            // low words are energies, not another temperature increment.
+            const auto lo=(std::max)({(*a.sample-60.)*a.capacity+x.sampleJ,(*a.saved-60.)*a.capacity+x.savedJ,
+                                      (-30.-*b.sample)*b.capacity-y.sampleJ,(-30.-*b.saved)*b.capacity-y.savedJ});
+            const auto hi=(std::min)({(*a.sample+30.)*a.capacity+x.sampleJ,(*a.saved+30.)*a.capacity+x.savedJ,
+                                      (60.-*b.sample)*b.capacity-y.sampleJ,(60.-*b.saved)*b.capacity-y.savedJ});
+            if(lo>hi)continue;
+            const double q=std::clamp(proposed,lo,hi);
             if(!q)continue;
-            const double x=*a.sample,y=*b.sample;
-            *a.sample=float(x-q/a.capacity);*a.saved=float(*a.saved-q/a.capacity);
-            *b.sample=float(y+q/b.capacity);*b.saved=float(*b.saved+q/b.capacity);
+            const auto A=Transfer(*a.sample,x.sampleJ,a.capacity,-q);
+            const auto B=Transfer(*b.sample,y.sampleJ,b.capacity,q);
+            const auto C=Transfer(*a.saved,x.savedJ,a.capacity,-q);
+            const auto D=Transfer(*b.saved,y.savedJ,b.capacity,q);
+            ++stats.transferCount;
             stats.exchangedJ+=std::abs(q);
-            stats.exchangeErrorJ+=std::abs((*a.sample-x)*a.capacity+(*b.sample-y)*b.capacity);
+            // Verify both independently reconstructed state changes and
+            // both legs against the requested debit and credit. Keep the
+            // raw display-only imbalance visible as a separate measure.
+            stats.debitedJ-=q>0 ? C.full : D.full;
+            stats.creditedJ+=q>0 ? D.full : C.full;
+            stats.projectionErrorJ+=std::abs(A.high+B.high);
+            stats.lowChangeJ+=std::abs(A.low+B.low);
+            stats.exchangeErrorJ+=(std::max)(std::abs(A.full+B.full),std::abs(C.full+D.full));
+            stats.chargeErrorJ+=(std::max)({std::abs(A.full+q),std::abs(B.full-q),
+                                           std::abs(C.full+q),std::abs(D.full-q)});
         }
     }
 };
@@ -713,11 +758,22 @@ struct TileSolver::State {
                 stats.tileSurveyed+=fine->stats.known;
                 stats.sourceJ+=fine->stats.sourceJ;stats.appliedJ+=fine->stats.appliedJ;
                 stats.limitedJ+=fine->stats.limitedJ;
+                stats.returnedJ+=fine->stats.returnedJ;
+                stats.lowLimitJ+=fine->stats.lowLimitJ;
+                stats.recoveryErrorJ+=fine->stats.recoveryErrorJ;
             }
         }
         seams.Apply(stats);
         stats.extraBlocks=spill.size();
         stats.extraStateBytes=spill.size()*(sizeof(Sleeping)+cells*(kLevels+1)*sizeof(Value));
+        const auto account=[&](const Grid& grid) {
+            for(const auto& r:grid.remainder)stats.storedJ+=std::abs(r.savedJ);
+        };
+        for(const auto& g:publication.detail)if(g)account(*g);
+        for(const auto& g:publication.overflow) {
+            account(*g);
+            stats.extraStateBytes+=g->remainder.capacity()*sizeof(HeatRemainder);
+        }
         for(std::size_t i=0;i<layout.extra.size() && i<publication.overflow.size();++i)
             layout.extra[i].Each([&](Key key,unsigned x,unsigned z) {
                 auto& block=spill.at(key);

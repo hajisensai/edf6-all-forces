@@ -262,6 +262,39 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual(legacy['problems'], [])
         self.assertEqual(summary([])['wind_continuity']['status'], 'unobserved')
 
+    def test_shared_face_energy_uses_joules_and_rejects_both_original_failures(self):
+        from atmosphere_run import seam_problem, summary, wind_numbers
+        # Original measured totals from two 26-step sections of the
+        # 516 km trace. These old samples have no low-word evidence.
+        samples = [(372, 2336646243.196505, 2336646285.077565, -41.881061, 7221121.533110, 383.897811),
+                   (398, 2537896653.846688, 2537896696.149120, -42.302433, 6569237.063997, 411.967088)]
+        lines = []
+        for serial, source, applied, rounding, q, error in samples:
+            lines += [f'WIND map serial={serial} grid=96x10x96 bounds=(-260970,-260970,521940,521940) '
+                      'terrain=9216/9216 obstacles=20 houses=11 open=0/0 flowing=0 lost=0 failures=0',
+                      f'WIND sources serial={serial} steps=26 eligible=7 overflow=0 uncovered=0 no_receiver=0 '
+                      f'source_J={source} applied_J={applied} limited_J=0 roundoff_J={rounding} unprocessed=0 '
+                      f'expired=0 seam_J={q} seam_error_J={error} continuity=1 streamed=1 generation=3']
+        result = summary(lines)
+        self.assertEqual(result['wind_continuity']['status'], 'failed')
+        self.assertEqual(result['problems'], [f'unbalanced shared-face heat at {s[0]}' for s in samples])
+        # Explicitly synthetic new-format sample. Recovering only a
+        # displayed error or only one endpoint cannot satisfy the check.
+        receipt = wind_numbers('steps=26 seam_J=100000 seam_error_J=0.00001 seam_precision=2 seam_pairs=320 '
+                               'seam_debit_J=100000.00001 seam_credit_J=100000 seam_leg_J=0.00001 '
+                               'seam_float_error_J=50.003 seam_low_change_J=50.003 seam_return_J=0.6 '
+                               'seam_peak_J=4.1 seam_clipped_J=0 seam_recovery_error_J=0.00001')
+        self.assertIsNone(seam_problem(receipt))
+        for key, value in [('seam_pairs', 0), ('seam_debit_J', 100000.2), ('seam_credit_J', 99999.9),
+                           ('seam_leg_J', 1.1), ('seam_error_J', 1.1), ('seam_clipped_J', 1.1),
+                           ('seam_low_change_J', 0.), ('seam_recovery_error_J', 1.1), ('seam_peak_J', -1.),
+                           ('seam_float_error_J', float('nan')), ('seam_precision', 1)]:
+            self.assertIsNotNone(seam_problem({**receipt, key: value}), key)
+        for key in ('seam_precision', 'seam_low_change_J', 'seam_credit_J', 'seam_return_J'):
+            self.assertIsNotNone(seam_problem({k: v for k, v in receipt.items() if k != key}), key)
+        bad_source = summary([lines[0], lines[1].replace('roundoff_J=-41.881061', 'roundoff_J=0')])
+        self.assertIn('unbalanced source heat at 372', bad_source['problems'])
+
     def test_first_report_of_complete_largest_set_and_receiver_diagnostics(self):
         from atmosphere_run import summary
         lines = ['[23:59:59.000] GPUFX world map TEST:', '[00:00:01.000] AIR passages pending=0 invalid=0 '

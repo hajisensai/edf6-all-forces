@@ -81,6 +81,8 @@ struct Totals {
     std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
     std::size_t deferred=0,replayed=0,expired=0;
     double source=0,applied=0,limited=0,exchanged=0,exchangeError=0;
+    double debit=0,credit=0,projection=0,lowChange=0,leg=0,highReturn=0,heldPeak=0,clipped=0,recovery=0;
+    std::size_t transfers=0;
     RejectedSource rejected;
     void Add(const Diagnostics& d) noexcept {
         eligible+=d.eligible;extra+=d.extraSources;
@@ -90,6 +92,9 @@ struct Totals {
         peak=(std::max)(peak,d.extraBlocks);peakBytes=(std::max)(peakBytes,d.extraStateBytes);
         source+=d.sourceJ;applied+=d.appliedJ;limited+=d.limitedJ;
         exchanged+=d.exchangedJ;exchangeError+=d.exchangeErrorJ;
+        transfers+=d.transferCount;debit+=d.debitedJ;credit+=d.creditedJ;
+        projection+=d.projectionErrorJ;lowChange+=d.lowChangeJ;leg+=d.chargeErrorJ;
+        highReturn+=d.returnedJ;heldPeak=(std::max)(heldPeak,d.storedJ);clipped+=d.lowLimitJ;recovery+=d.recoveryErrorJ;
     }
 };
 Totals totals;
@@ -244,13 +249,16 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,restored,retained,d.tileMs);
     if(d.tileRegions || totals.eligible)Log("WIND sources serial=%llu steps=%u eligible=%zu overflow=%zu peak_blocks=%zu "
         "uncovered=%zu no_receiver=%zu source_J=%.6f applied_J=%.6f limited_J=%.6f roundoff_J=%.6f "
-        "peak_state_bytes=%zu retries=%u unprocessed=%llu seam_J=%.6f seam_error_J=%.6f "
-        "deferred_peak=%zu replayed=%zu expired=%zu continuity=1 streamed=%u generation=%llu",
+        "peak_state_bytes=%zu retries=%u unprocessed=%llu seam_J=%.9f seam_error_J=%.9f "
+        "deferred_peak=%zu replayed=%zu expired=%zu continuity=1 streamed=%u generation=%llu "
+        "seam_precision=2 seam_pairs=%zu seam_debit_J=%.9f seam_credit_J=%.9f seam_leg_J=%.9f "
+        "seam_float_error_J=%.9f seam_low_change_J=%.9f seam_return_J=%.9f seam_peak_J=%.9f seam_clipped_J=%.9f seam_recovery_error_J=%.9f",
         static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
         totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
         totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired,activeStream ? 1u : 0u,
-        static_cast<unsigned long long>(current->mission));
+        static_cast<unsigned long long>(current->mission),totals.transfers,totals.debit,totals.credit,totals.leg,
+        totals.projection,totals.lowChange,totals.highReturn,totals.heldPeak,totals.clipped,totals.recovery);
     if(const auto& r=totals.rejected;r.serial) {
         const auto& pulse=r.pulse;
         Log("WIND receiver serial=%llu rejected=%zu overflow=%u point=(%.5f,%.5f,%.5f) radius=%.5f "

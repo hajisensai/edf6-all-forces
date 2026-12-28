@@ -14,6 +14,14 @@ struct Value {
     float x=0,y=0,z=0,heat=0; // velocity m/s, temperature anomaly K
 };
 static_assert(sizeof(Value)==16);
+// The GPU view remains float4. Only a cell which has actually exchanged
+// heat across a solver boundary can have a sub-float thermal state.
+// Both low words are joules. The saved one includes room ventilation,
+// unlike the published measurement. Slot=(z*nx+x)*kLevels+layer.
+struct HeatRemainder {
+    unsigned slot=0;
+    double sampleJ=0,savedJ=0;
+};
 struct Grid {
     std::uint64_t serial=0;            // unique per publication including across missions
     unsigned nx=0,nz=0;
@@ -24,6 +32,7 @@ struct Grid {
     // use the same AGL, relative to bilinear ground. Absolute air velocity.
     // At or above last layer sample the top layer. Outside, use outermost cell.
     std::vector<Value> values;
+    std::vector<HeatRemainder> remainder;
     bool Valid() const noexcept {
         return serial && nx>1 && nz>1 && nx<=kMaxX && nz<=kMaxZ && dx>0 && dz>0 &&
                values.size()==(kLevels+1)*nx*nz;

@@ -360,6 +360,37 @@ def wind_numbers(line: str) -> dict:
     return result
 
 
+SEAM_DETAIL = ('seam_pairs', 'seam_debit_J', 'seam_credit_J', 'seam_leg_J',
+               'seam_float_error_J', 'seam_low_change_J', 'seam_return_J',
+               'seam_peak_J', 'seam_clipped_J', 'seam_recovery_error_J')
+
+
+def seam_problem(s: dict) -> str | None:
+    """Check actual paired energies in J. Legacy float-only measurements retain their original limit."""
+    nominal, error = s['seam_J'], s['seam_error_J']
+    limit = .001*s['steps'] + .00001*nominal
+    if error > limit:
+        return 'unbalanced shared-face heat'
+    if 'seam_precision' not in s and not any(k in s for k in SEAM_DETAIL):
+        return None
+    if s.get('seam_precision') != 2 or not all(
+            isinstance(s.get(k), (int, float)) and math.isfinite(s[k]) and s[k] >= 0 for k in SEAM_DETAIL):
+        return 'incomplete shared-face precision evidence'
+    count, debit, credit, leg, raw, correction, _, _, clipped, recovery = (s[k] for k in SEAM_DETAIL)
+    if not isinstance(count, int) or (not count and any((nominal, error, debit, credit, leg, raw, correction))):
+        return 'inconsistent shared-face transfer count'
+    # Each reported quantity is rounded to 1e-9 J. Allow only the
+    # arithmetic precision of accumulating the measured legs as doubles,
+    # never an increase of the physical acceptance limit above.
+    eps = min(limit, 3.e-9 + 2*(count+1)*math.ulp(max(1., nominal, debit, credit, raw, correction)))
+    if max(leg, recovery, clipped) > limit:
+        return 'unbalanced shared-face leg or recovery'
+    if (abs(debit-credit) > error+eps or max(abs(debit-nominal), abs(credit-nominal)) > leg+eps
+            or abs(raw-correction) > error+eps):
+        return 'inconsistent shared-face debit, credit or low word'
+    return None
+
+
 def wind_continuity(rows: list[str], fields: list[dict], sources: list[dict]) -> dict:
     """Keep positive evidence, missing time and contradictory measurements separate."""
     growth = [wind_numbers(r) for r in rows if 'WIND expanded ' in r]
@@ -369,7 +400,9 @@ def wind_continuity(rows: list[str], fields: list[dict], sources: list[dict]) ->
     # Summed observations remain useful on old logs, but cannot certify
     # completeness or the portion of the launch outside these windows.
     observed = {k: sum(s[k] for s in sources if k in s) for k in (
-        'steps', 'eligible', 'overflow', 'no_receiver', 'uncovered', 'expired', 'source_J', 'applied_J', 'limited_J')
+        'steps', 'eligible', 'overflow', 'no_receiver', 'uncovered', 'expired', 'source_J', 'applied_J', 'limited_J',
+        'seam_J', 'seam_error_J', 'seam_pairs', 'seam_debit_J', 'seam_credit_J', 'seam_leg_J',
+        'seam_float_error_J', 'seam_low_change_J', 'seam_return_J', 'seam_clipped_J', 'seam_recovery_error_J')
         if any(k in s for s in sources)}
     result = dict(schema=schema, reports=len(reports), expansions=growth, rejected=rejected, observed=observed,
                   verified_intervals=0, verified_steps=0, verified_growth=0, verified_nonzero_carry=0, limited_growth=0,
@@ -407,9 +440,10 @@ def wind_continuity(rows: list[str], fields: list[dict], sources: list[dict]) ->
                 max(s['overflow'], s['no_receiver'], s['uncovered']) > s['eligible']):
             errors.append(f'inconsistent source counts at {serial}')
         remainder = s['source_J']-s['applied_J']-s['limited_J']
-        if (abs(remainder-s['roundoff_J']) > .000005 or abs(remainder) > .00001*(1+s['source_J'])
-                or s['seam_error_J'] > .001*s['steps']+.00001*s['seam_J']):
-            errors.append(f'unbalanced source or shared-face heat at {serial}')
+        if abs(remainder-s['roundoff_J']) > .000005 or abs(remainder) > .00001*(1+s['source_J']):
+            errors.append(f'unbalanced source heat at {serial}')
+        if reason := seam_problem(s):
+            errors.append(f'{reason} at {serial}')
         if s['uncovered'] or s['unprocessed'] or s['expired']:
             errors.append(f'uncovered, unprocessed or expired impulse at {serial}')
         if s['no_receiver']:

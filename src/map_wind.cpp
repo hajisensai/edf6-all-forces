@@ -1254,12 +1254,60 @@ struct Solver::State {
         }
         if(overflow)LimitHeatFlux(dt,moving);
     }
+    // Bring a previous step's below-ULP energy back into the actual
+    // solver state. A change of terrain/pore uses the current mass. A
+    // parked block cools for its time away in addition to this step.
+    // Remainders can accumulate to a visible increment on a later tick
+    // even when each pulse in isolation would round to zero.
+    void RecoverHeat(const Refinement& detail,bool first,float rain,Grid& grid,Diagnostics& stats) {
+        constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+        const auto restore=[&](unsigned x,unsigned z,unsigned k,double energy,double age) {
+            if(energy==0.)return;
+            const auto i=At(x,k,z);
+            const auto& l=strata[k];
+            double q=energy*l.loss;
+            if(age>0)q*=std::exp(-age*(.041+.21*Safe(rain,0.f,1.f)));
+            const auto rho=AirTable().At(datum+floor[(z+1)*row+x+1].ground+l.h).rho;
+            const double capacity=cp*rho*dx*dz*l.dy*pore[i];
+            if(!(capacity>0 && pore[i]>.00001f)){stats.lowLimitJ+=std::abs(q);return;}
+            auto& temperature=fluid[i].heat;
+            const double start=temperature;
+            const double allowed=std::clamp(q,(-30.-start)*capacity,(60.-start)*capacity);
+            const double next=start+allowed/capacity;
+            temperature=float(next);
+            // Compare actual state before and after, independently of
+            // the nominal exchange. The low word is never a source.
+            const double low=(next-temperature)*capacity;
+            const double converted=(temperature-start)*capacity;
+            stats.returnedJ+=std::abs(converted);
+            stats.recoveryErrorJ+=std::abs(converted+low-allowed);
+            stats.lowLimitJ+=std::abs(q-allowed);
+            if(low)grid.remainder.push_back({(z*domain.nx+x)*kLevels+k,low,low});
+        };
+        if(!first) {
+            for(const auto& c:last->grid->remainder) {
+                const auto column=c.slot/kLevels;
+                restore(column%domain.nx,column/domain.nx,c.slot%kLevels,c.savedJ,0.);
+            }
+        } else if(detail.history && detail.timeAway) {
+            constexpr unsigned side=ThermalTile::side;
+            const auto cols=domain.nx/side,rows=domain.nz/side;
+            for(unsigned j=0;j<rows;++j)for(unsigned i=0;i<cols;++i)
+                for(const auto& c:(*detail.history)[j*cols+i].remainder) {
+                    const auto column=c.slot/kLevels;
+                    const auto x=i*side+column%side,z=j*side+column/side;
+                    const auto age=(*detail.timeAway)[z*domain.nx+x];
+                    if(age>=0)restore(x,z,c.slot%kLevels,c.savedJ,age);
+                }
+            std::sort(grid.remainder.begin(),grid.remainder.end(),[](const auto& a,const auto& b){return a.slot<b.slot;});
+        }
+    }
     // Couple a room back to the surrounding atmosphere. The current
     // publication is already projected. Mix into persistent state for the
     // *next* advection and pressure solve, never into the read-only grid.
     // These are aperture fluxes and scale with air volume, not another
     // copy of the high-speed plume sampled by a listener near the sill.
-    void MixVents(float dt,Diagnostics& stats,const std::vector<Released>& openings) noexcept {
+    void MixVents(float dt,Diagnostics& stats,const std::vector<Released>& openings,Grid* pending=nullptr) noexcept {
         for(const auto& r:openings) {
             if(r.internal)continue;
             const auto& j=r.jet;
@@ -1289,6 +1337,19 @@ struct Solver::State {
                 a.x+=nx*change;a.z+=nz*change;
                 if(j.speed>0.f) {
                     a.heat=Mix(a.heat,j.heat,mix);
+                    if(pending && !pending->remainder.empty()) {
+                        // Ventilation replaces this share of the saved
+                        // state's air. The published sample is unchanged.
+                        const auto key=(rowZ*domain.nx+col)*kLevels+k;
+                        auto& v=pending->remainder;
+                        auto it=std::lower_bound(v.begin(),v.end(),key,[](const auto& tail,unsigned id){return tail.slot<id;});
+                        if(it!=v.end() && it->slot==key) {
+                            it->savedJ*=1.-mix;
+                            if((a.heat>=60 && it->savedJ>0) || (a.heat<=-30 && it->savedJ<0)) {
+                                stats.lowLimitJ+=std::abs(it->savedJ);it->savedJ=0;
+                            }
+                        }
+                    }
                     stats.outflow+=volume;
                 } else stats.intake+=volume;
                 a=Limit(a);
@@ -1380,17 +1441,21 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
               detail ? detail->received : nullptr,result->stats);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
-    if(detail)s.TransportHeat(dt,detail->neighbours);
+    if(detail) {
+        s.TransportHeat(dt,detail->neighbours);
+        if(first ? detail->history!=nullptr : !s.last->grid->remainder.empty())
+            s.RecoverHeat(*detail,first,in.rain,*grid,result->stats);
+    }
     s.Store(*grid,result->stats);
     if(detail && detail->neighbours)for(auto& edge:*detail->neighbours)for(unsigned k=0;k<kLevels;++k) {
+        edge.grid=grid.get();
         auto& flux=edge.layer[k];
         flux.sample=&grid->values[(k+1)*s.surface+edge.z*s.domain.nx+edge.x].heat;
         flux.saved=&s.fluid[s.At(edge.x,k,edge.z)].heat;
     }
+    if(detail && detail->vents)s.MixVents(dt,result->stats,*detail->vents,grid.get());
     result->grid=std::move(grid);
-    if(detail) {
-        if(detail->vents)s.MixVents(dt,result->stats,*detail->vents);
-    } else {
+    if(!detail) {
         s.vents.Step(in,s.exterior,*result);
         s.MixVents(dt,result->stats,result->vents);
         IndexVents(*result);
@@ -1398,7 +1463,8 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     result->stats.costMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     // A room or a neighbouring tile can change the saved temperature
     // after publication, even if every published anomaly was zero.
-    s.thermal=result->stats.maxHeat>0 || result->stats.outflow>0 || (detail && detail->neighbours);
+    s.thermal=result->stats.maxHeat>0 || result->stats.outflow>0 ||
+              !result->grid->remainder.empty() || (detail && detail->neighbours);
     s.prepared=true;s.last=result;
     return result;
 }

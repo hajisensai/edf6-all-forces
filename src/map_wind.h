@@ -86,6 +86,9 @@ struct Diagnostics {
     std::size_t deferred=0,replayed=0,expired=0;
     std::size_t seamColumns=0;
     double exchangedJ=0,exchangeErrorJ=0;
+    double projectionErrorJ=0,lowChangeJ=0,chargeErrorJ=0,debitedJ=0,creditedJ=0;
+    double returnedJ=0,storedJ=0,lowLimitJ=0,recoveryErrorJ=0;
+    std::size_t transferCount=0;
     std::size_t extraStateBytes=0; // compact state plus one current publication, excluding common workspace
     double sourceJ=0,appliedJ=0,limitedJ=0; // absolute sensible heat, counted at fine resolution only
 };
@@ -174,6 +177,7 @@ public:
     struct BoundaryColumn {
         unsigned x=0,z=0;
         int direction=0; // outward +X/-X = +/-1, +Z/-Z = +/-2
+        Grid* grid=nullptr; // unpublished, valid until the worker settles all faces
         struct Flux {
             double joules=0,capacity=0;
             float* sample=nullptr;
@@ -189,9 +193,11 @@ public:
         struct Cut {unsigned slot;float pore;};
         std::vector<float> levels;
         std::vector<Cut> cuts;
+        struct Low {unsigned slot;double savedJ;};
+        std::vector<Low> remainder;
         float reference=0;
         std::size_t Bytes() const noexcept {
-            return levels.capacity()*sizeof(float)+cuts.capacity()*sizeof(Cut);
+            return levels.capacity()*sizeof(float)+cuts.capacity()*sizeof(Cut)+remainder.capacity()*sizeof(Low);
         }
     };
     using ThermalPatch=std::array<ThermalTile,(kMaxX/ThermalTile::side)*(kMaxZ/ThermalTile::side)>;
