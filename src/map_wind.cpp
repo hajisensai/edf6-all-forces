@@ -170,14 +170,45 @@ Sample Snapshot::At(float x,float y,float z,bool windows) const noexcept {
     Sample s{SampleGrid(*grid,x,y,z),0};
     // All interior tile seams are ordinary adjacent cells. At just the
     // outside of a refined region blend into the continuing parent field.
-    if(detail[0])for(const auto& patch:detail) {
-        if(!patch)continue;
-        const float a=(x-patch->minX)/patch->dx,b=(z-patch->minZ)/patch->dz;
-        const float edge=(std::min)((std::min)(a,float(patch->nx)-a),(std::min)(b,float(patch->nz)-b));
-        if(edge<=0.f)continue;
-        const float w=Sat(edge*.5f);
-        s.flow=Mix(s.flow,SampleGrid(*patch,x,y,z),w*w*(3.f-2.f*w));
-        break;
+    if(detail[0] || stats.tileRegions) {
+        const auto owner=[&](float px,float pz) -> const Grid* {
+            const auto inside=[&](const Grid& g) {
+                return px>=g.minX && px<g.minX+g.dx*g.nx && pz>=g.minZ && pz<g.minZ+g.dz*g.nz;
+            };
+            for(const auto& patch:detail)if(patch && inside(*patch))return patch.get();
+            for(const auto& patch:overflow)if(inside(*patch))return patch.get();
+            return nullptr;
+        };
+        if(const auto* patch=owner(x,z)) {
+            const float a=(x-patch->minX)/patch->dx,b=(z-patch->minZ)/patch->dz;
+            float edge=(std::min)((std::min)(a,float(patch->nx)-a),(std::min)(b,float(patch->nz)-b));
+            auto sample=SampleGrid(*patch,x,y,z);
+            if(edge<2.f && !overflow.empty()) {
+                // A neighbour across a refinement edge is still fine
+                // air. Only a true outside boundary blends to the parent.
+                const auto outside=[&](float distance,float px,float pz) {
+                    return distance<2.f && owner(px,pz) ? 2.f : distance;
+                };
+                edge=(std::min)({outside(a,patch->minX-.5f*patch->dx,z),
+                    outside(patch->nx-a,patch->minX+(patch->nx+.5f)*patch->dx,z),
+                    outside(b,x,patch->minZ-.5f*patch->dz),
+                    outside(patch->nz-b,x,patch->minZ+(patch->nz+.5f)*patch->dz)});
+                bool joined=false;
+                const float i=std::floor(a-.5f),j=std::floor(b-.5f);
+                const auto at=[&](float xx,float zz) {
+                    const float px=patch->minX+(i+.5f+xx)*patch->dx;
+                    const float pz=patch->minZ+(j+.5f+zz)*patch->dz;
+                    const auto* g=owner(px,pz);
+                    if(g && g!=patch)joined=true;
+                    return g ? SampleGrid(*g,px,y,pz) : s.flow;
+                };
+                const float u=a-.5f-i,v=b-.5f-j;
+                const auto stitched=Mix(Mix(at(0,0),at(1,0),u),Mix(at(0,1),at(1,1),u),v);
+                if(joined)sample=stitched;
+            }
+            const float w=Sat(edge*.5f);
+            s.flow=Mix(s.flow,sample,w*w*(3.f-2.f*w));
+        }
     }
     if(!windows)return s;
     const auto chamber=ChamberAt(x,y,z);
@@ -670,12 +701,15 @@ struct Solver::State {
             }
         }
     }
-    void Sources(const std::vector<Force>& sources,const buildingair::Scene* scene) {
-        for(const auto& f:sources) {
+    void Sources(const std::vector<Force>& sources,const buildingair::Scene* scene,
+                 std::vector<unsigned char>* received,Diagnostics& stats) {
+        for(std::size_t index=0;index<sources.size();++index) {
+            const auto& f=sources[index];
             const float x=f.point[0]-domain.minX,z=f.point[2]-domain.minZ,h=f.point[1];
             const float r=Safe(f.radius,0.f,512.f);
             if(!(r>.01f) || !std::isfinite(x+z+h+f.expansion+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat) ||
-                x< -r || z< -r || x>domain.width+r || z>domain.depth+r)continue;
+                x< -(std::max)(r,dx) || z< -(std::max)(r,dz) ||
+                x>domain.width+(std::max)(r,dx) || z>domain.depth+(std::max)(r,dz))continue;
             // A directly enclosed impulse belongs to the independent
             // indoor volume. Do not also heat the overlying outside cell.
             if(scene && !scene->enclosures.empty() && std::any_of(scene->enclosures.begin(),scene->enclosures.end(),
@@ -704,8 +738,22 @@ struct Solver::State {
                     a.x+=factor*(f.impulse.x+du*radial);
                     a.y+=factor*(f.impulse.y+dy*radial);
                     a.z+=factor*(f.impulse.z+dv*radial);
+                    const float before=a.heat;
                     a.heat+=factor*f.impulse.heat;
                     a=Limit(a);
+                    if(received && index<received->size()) {
+                        (*received)[index]=1;
+                        if(f.impulse.heat!=0.f) {
+                            constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+                            const auto rho=AirTable().At(datum+floor[(j+1)*row+i+1].ground+layer.h).rho;
+                            const double capacity=cp*rho*dx*dz*layer.dy*pore[at];
+                            const double imposed=std::abs(double(factor)*f.impulse.heat)*capacity;
+                            const double accepted=std::abs(double(a.heat)-before)*capacity;
+                            stats.sourceJ+=imposed;stats.appliedJ+=accepted;
+                            const double raw=before+double(factor)*f.impulse.heat;
+                            stats.limitedJ+=std::abs(raw-std::clamp(raw,-30.,60.))*capacity;
+                        }
+                    }
                 }
             }
         }
@@ -934,7 +982,8 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     s.Weather(in,dt,first);
     if(detail)s.Refine(*detail,in,first);
     s.Advect(in,dt,detail!=nullptr);
-    s.Sources(detail && detail->forces ? *detail->forces : in.forces,in.buildings.get());
+    s.Sources(detail && detail->forces ? *detail->forces : in.forces,in.buildings.get(),
+              detail ? detail->received : nullptr,result->stats);
     s.Flux(dt,result->stats);
     s.Project(dt,result->stats,!detail && in.buildings && !in.buildings->openings.empty());
     if(detail)s.TransportHeat(dt);

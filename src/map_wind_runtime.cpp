@@ -31,7 +31,8 @@ struct Engine {
     std::unique_ptr<Input> request;
     std::shared_ptr<const Snapshot> published;
     std::atomic<std::uint64_t> generation{0};
-    std::atomic<unsigned> failures{0};
+    std::atomic<unsigned> failures{0},retries{0};
+    std::atomic<std::uint64_t> unprocessed{0};
     static DWORD WINAPI Run(void* ctx) noexcept {
         auto& self=*static_cast<Engine*>(ctx);
         std::unique_ptr<TileSolver> solver;
@@ -44,14 +45,23 @@ struct Engine {
                 job=std::move(self.request);
             }
             if(job->mission!=self.generation.load())continue;
-            try {
-                if(!solver)solver=std::make_unique<TileSolver>();
-                auto result=solver->Step(*job);
-                if(result && result->mission==self.generation.load())
-                    std::atomic_store(&self.published,std::move(result));
-            } catch(...) {
-                solver.reset();
-                ++self.failures;
+            for(unsigned attempt=0;attempt<2;++attempt) {
+                try {
+                    if(!solver)solver=std::make_unique<TileSolver>();
+                    auto result=solver->Step(*job);
+                    if(result && result->mission==self.generation.load())
+                        std::atomic_store(&self.published,std::move(result));
+                    break;
+                } catch(const std::bad_alloc&) {
+                    // Free all transient and sleeping state before
+                    // retrying the unchanged, still unpublished batch.
+                    solver.reset();
+                    if(!attempt){++self.retries;continue;}
+                } catch(...) {solver.reset();}
+                ++self.failures;self.unprocessed+=job->forces.size();
+                Log("WIND worker failed serial=%llu unprocessed=%zu",
+                    static_cast<unsigned long long>(job->serial),job->forces.size());
+                break;
             }
         }
     }
@@ -63,6 +73,17 @@ Area active{};
 float moved[3]{};
 std::shared_ptr<const Snapshot> current;
 SourceBatch batch;
+struct Totals {
+    std::size_t eligible=0,extra=0,peak=0,missing=0,noReceiver=0,peakBytes=0;
+    double source=0,applied=0,limited=0;
+    void Add(const Diagnostics& d) noexcept {
+        eligible+=d.eligible;extra+=d.extraSources;
+        missing+=d.uncovered;noReceiver+=d.noReceiver;
+        peak=(std::max)(peak,d.extraBlocks);peakBytes=(std::max)(peakBytes,d.extraStateBytes);
+        source+=d.sourceJ;applied+=d.appliedJ;limited+=d.limitedJ;
+    }
+};
+Totals totals;
 unsigned submissions=0,submittedForces=0,joined=0,restored=0,retained=0;
 double foreground=0,peak=0;
 unsigned calls=0;
@@ -93,7 +114,7 @@ void Renew() noexcept {
         engine->generation.store(generation);
         std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
     }
-    active={};current.reset();lastDispatch=lastReport=0;
+    active={};current.reset();lastDispatch=lastReport=0;totals={};
     batch.data.clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
     windground::Reset();tileSurvey.Reset();
 }
@@ -133,6 +154,7 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
         // Transfers happen for one solve only. A periodic diagnostic that
         // reports the last solve alone misses almost all block crossings.
         restored+=current->stats.tileRestored;retained+=current->stats.tileRetained;
+        totals.Add(current->stats);
         ++joined;
     }
     if(lastDispatch && now-lastDispatch<kStepMs)return;
@@ -181,6 +203,13 @@ void Report(std::uint64_t now,const float* eye) noexcept {
     }
     if(d.tileRegions)Log("WIND tiles regions=%u active=%u surveyed=%u asleep=%u restored=%u retained=%u work_ms=%.3f",
         d.tileRegions,d.tileActive,d.tileSurveyed,d.tileAsleep,restored,retained,d.tileMs);
+    if(d.tileRegions || totals.eligible)Log("WIND sources serial=%llu steps=%u eligible=%zu overflow=%zu peak_blocks=%zu "
+        "uncovered=%zu no_receiver=%zu source_J=%.6f applied_J=%.6f limited_J=%.6f roundoff_J=%.6f "
+        "peak_state_bytes=%zu retries=%u unprocessed=%llu",
+        static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
+        totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
+        totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()));
+    totals={};
     if(!current->vents.empty()) {
         const auto& release=*std::max_element(current->vents.begin(),current->vents.end(),[](const Released& a,const Released& b) {
             return std::fabs(a.jet.speed)<std::fabs(b.jet.speed);

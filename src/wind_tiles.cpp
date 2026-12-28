@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace crew::windflow {
@@ -43,9 +44,18 @@ struct Region {
 };
 struct Layout {
     std::array<Region,kWindRegions> regions{};
+    std::vector<Region> extra; // CPU-owned spill patches, disjoint from every primary region
     unsigned count=0;
+    std::size_t Size() const noexcept {return regions.size()+extra.size();}
+    const Region& At(std::size_t i) const noexcept {
+        return i<regions.size() ? regions[i] : extra[i-regions.size()];
+    }
+    bool Primary(Key key) const noexcept {
+        for(const auto& r:regions)if(r.Contains(key))return true;
+        return false;
+    }
     bool operator==(const Layout& o) const noexcept {
-        return count==o.count && regions==o.regions;
+        return count==o.count && regions==o.regions && extra==o.extra;
     }
     bool Occupied(const Region& r) const noexcept {
         return r.Overlaps(regions[0]) || r.Overlaps(regions[1]);
@@ -70,6 +80,22 @@ struct Layout {
         a.cols+=dx;a.rows+=dz;b={};count=1;
     }
 };
+// The source kernel has at least one cell of horizontal support, even
+// for a 2 m jet. Include every block containing a cell centre with
+// positive weight, including diagonal neighbours and negative origins.
+template<class F> bool SourceTiles(const Force& f,const buildingair::Scene* scene,F visit) {
+    const auto& p=f.point;
+    if(!(std::abs(p[0])<=1.e8f && std::abs(p[2])<=1.e8f && f.radius>.01f &&
+         std::isfinite(p[1]+f.radius+f.impulse.x+f.impulse.y+f.impulse.z+f.impulse.heat+f.expansion)))return false;
+    if(!f.impulse.heat && !f.impulse.x && !f.impulse.y && !f.impulse.z && !f.expansion)return false;
+    if(scene)for(const auto& room:scene->enclosures)if(room.Contains(p[0],p[1],p[2]))return false;
+    const double radius=std::clamp(double(f.radius),spacing,512.);
+    const auto low=[&](double x){return (std::floor((x-radius)/spacing-.5)+1.5)*spacing;};
+    const auto high=[&](double x){return (std::ceil((x+radius)/spacing-.5)-.5)*spacing;};
+    const auto a=sw::BlockOf(low(p[0]),low(p[2])),b=sw::BlockOf(high(p[0]),high(p[2]));
+    for(int x=a.x;x<=b.x;++x)for(int z=a.z;z<=b.z;++z)visit(Key{x,z});
+    return true;
+}
 struct Land {
     std::array<windground::Cell,cells> samples{};
     unsigned cursor=0;
@@ -89,7 +115,7 @@ struct Land {
 
 struct TileRequest {
     Layout layout;
-    std::array<std::shared_ptr<const windground::Map>,kWindRegions> ground;
+    std::vector<std::shared_ptr<const windground::Map>> ground;
 };
 
 struct TileSurvey::State {
@@ -102,28 +128,29 @@ struct TileSurvey::State {
     TileProbe probe=nullptr;
     struct ActivityState {double hotAt=0.,chosenAt=0.;float strength=0;};
     std::array<ActivityState,kActivityPatches> activity{};
+    std::map<Key,double> lastHeating;
     std::size_t next=0,unfinished=0;
     bool dirty=false;
-    void Move(const Layout& plan) {
+    void Move(Layout plan) {
         std::map<Key,Land> incoming;
         // Complete every allocation before extracting the old nodes.
         // If a memory-constrained frame cannot grow its survey, the
         // previous order must still point to valid terrain on retry.
         std::size_t total=0;
-        for(const auto& region:plan.regions)region.Each([&](Key key,unsigned,unsigned) {
+        for(std::size_t i=0;i<plan.Size();++i)plan.At(i).Each([&](Key key,unsigned,unsigned) {
             if(!terrain.count(key))incoming.try_emplace(key);
             ++total;
         });
         order.reserve(total);
         order.clear();next=unfinished=0;
-        for(const auto& region:plan.regions)region.Each([&](Key key,unsigned,unsigned) {
+        for(std::size_t i=0;i<plan.Size();++i)plan.At(i).Each([&](Key key,unsigned,unsigned) {
             if(auto old=terrain.extract(key);!old.empty())incoming.insert(std::move(old));
             auto& land=incoming.at(key);
             order.push_back({key,&land});
             if(!land.filled)++unfinished;
         });
         terrain.swap(incoming);
-        layout=plan;dirty=true;
+        layout=std::move(plan);dirty=true;
     }
     bool ReadOne(Key key,Land& land) {
         const unsigned at=land.Index();
@@ -155,6 +182,39 @@ struct TileSurvey::State {
             auto& land=*entry.data;
             if(land.filled && unfinished)continue;
             if(!ReadOne(entry.key,land))break;
+        }
+    }
+    void Overflow(const Input& frame,Layout& plan) {
+        // Keep exactly the blocks reached by the original impulses.
+        // Ranking controls GPU residency only. It cannot reject a force.
+        const auto now=frame.seconds;
+        for(const auto& f:frame.forces)
+            SourceTiles(f,frame.buildings.get(),[&](Key k) {
+                if(!plan.regions[0].Contains(k) && !plan.regions[1].Contains(k))lastHeating[k]=now;
+                else lastHeating.erase(k);
+            });
+        std::set<Key> pending;
+        for(auto it=lastHeating.begin();it!=lastHeating.end();) {
+            if(now<it->second || now-it->second>4.){it=lastHeating.erase(it);continue;}
+            if(!plan.Primary(it->first))pending.insert(it->first);
+            ++it;
+        }
+        plan.extra.clear();
+        // Merge only full, unused rectangles. A hole between two groups
+        // is never simulated twice and no region spans a vacant corridor.
+        while(!pending.empty()) {
+            const auto start=*pending.begin();
+            unsigned cols=1,rows=1;
+            while(cols<kMaxX/side && pending.count({start.x+int(cols),start.z}))++cols;
+            while(rows<kMaxZ/side) {
+                unsigned x=0;
+                while(x<cols && pending.count({start.x+int(x),start.z+int(rows)}))++x;
+                if(x!=cols)break;
+                ++rows;
+            }
+            const Region r{start,cols,rows};
+            r.Each([&](Key k,unsigned,unsigned){pending.erase(k);});
+            plan.extra.push_back(r);
         }
     }
     // Cover independent distant sources. A new region cannot overlap
@@ -228,14 +288,28 @@ struct TileSurvey::State {
             for(unsigned j=0;j<kWindRegions;++j)if(j!=slot+2 && patch.Overlaps(plan.regions[j]))patch={f.key,1,1};
             plan.regions[slot+2]=patch;nextActivity[slot]={now,now,f.power};
         }
+        Overflow(frame,plan);
         if(plan==layout){activity=nextActivity;return;}
-        Move(plan);
+        Move(std::move(plan));
         activity=nextActivity;
         if(probe) {
-            bool available=true;
-            for(unsigned i=2;i<kWindRegions;++i)plan.regions[i].Each([&](Key key,unsigned,unsigned) {
+            // Reserve at most four initial reads in addition to the 44
+            // regular terrain samples. Prioritize the actual source block
+            // over its support halo. Busy reads resume on the next tick.
+            unsigned remaining=4;
+            for(const auto& source:sources) {
+                if(!remaining)break;
+                const auto it=terrain.find(source.key);
+                if(it==terrain.end() || it->second.cursor || it->second.filled)continue;
+                --remaining;
+                if(!ReadOne(it->first,it->second))return;
+            }
+            for(std::size_t i=2;i<layout.Size() && remaining;++i)layout.At(i).Each([&](Key key,unsigned,unsigned) {
                 auto& land=terrain.at(key);
-                if(available && !land.cursor && !land.filled)available=ReadOne(key,land);
+                if(remaining && !land.cursor && !land.filled) {
+                    --remaining;
+                    if(!ReadOne(key,land))remaining=0;
+                }
             });
         }
     }
@@ -243,10 +317,11 @@ struct TileSurvey::State {
         if(!dirty)return;
         auto request=std::make_shared<TileRequest>();
         request->layout=layout;
-        for(unsigned i=0;i<layout.regions.size();++i) {
-            const auto& r=layout.regions[i];
+        request->ground.resize(layout.Size());
+        for(std::size_t i=0;i<layout.Size();++i) {
+            const auto& r=layout.At(i);
             if(!r.cols)continue;
-            if(latest && r==latest->layout.regions[i]) {
+            if(latest && i<latest->layout.Size() && r==latest->layout.At(i)) {
                 bool changed=false;
                 r.Each([&](Key key,unsigned,unsigned){changed=changed || terrain.at(key).changed;});
                 if(!changed) {
@@ -276,17 +351,17 @@ void TileSurvey::Update(const float* first,const float* second,const float* move
     plan.Eye(first,moved);plan.Eye(second,moved);plan.Resolve();
     // During a transient loss of the player or the camera, the cells
     // still advance. Only a genuine mission end resets this survey.
-    if(!plan.count) {
-        if(state_)state_->probe=probe;
-        return;
-    }
     if(!state_)state_=std::make_unique<State>();
     state_->probe=probe;
+    if(!plan.count){state_->Read(deadline);return;}
     for(unsigned i=2;i<kWindRegions;++i) {
         const auto& hot=state_->layout.regions[i];
         if(!plan.Occupied(hot))plan.regions[i]=hot;
     }
-    if(!(state_->layout==plan))state_->Move(plan);
+    if(plan.regions!=state_->layout.regions || plan.count!=state_->layout.count) {
+        for(const auto& old:state_->layout.extra)if(!plan.Occupied(old))plan.extra.push_back(old);
+        state_->Move(std::move(plan));
+    }
     state_->Read(deadline);
 }
 void TileSurvey::Prepare(Input& frame) {
@@ -304,14 +379,16 @@ struct Sleeping {
 struct TileSolver::State {
     Solver outer;
     std::array<std::unique_ptr<Solver>,kWindRegions> patches;
-    std::map<Key,Sleeping> stored;
+    std::map<Key,Sleeping> stored,spill;
+    std::unique_ptr<Solver> scratch;
+    std::vector<unsigned char> received;
     std::shared_ptr<const Snapshot> last;
     Layout layout;
     // Reused across region changes, not allocated on stationary steps.
     std::vector<Value> seed;
     std::vector<float> age;
     void Clear() {
-        patches={};stored.clear();layout={};last.reset();
+        patches={};stored.clear();spill.clear();scratch.reset();layout={};last.reset();
     }
     void Save(const Layout& next) {
         for(unsigned n=0;n<patches.size();++n) {
@@ -335,7 +412,7 @@ struct TileSolver::State {
             stored.erase(oldest);
         }
     }
-    void Resume(const Region& r,Solver::Refinement& detail,Diagnostics& stats,double since) {
+    void Resume(const Region& r,Solver::Refinement& detail,Diagnostics& stats,double since,bool extra,bool changed) {
         const unsigned nx=r.cols*side,surface=nx*r.rows*side;
         seed.resize(surface*kLevels);
         age.assign(surface,-1.f);
@@ -345,14 +422,16 @@ struct TileSolver::State {
             const auto& block=it->second;
             float elapsed=float(since-block.when);
             if(elapsed>sleepSeconds)return;
-            if(elapsed>.00001f)++stats.tileRestored;else {elapsed=0.f;++stats.tileRetained;}
+            if(elapsed>.00001f)++stats.tileRestored;
+            else {elapsed=0.f;if(changed)++stats.tileRetained;}
             for(unsigned j=0;j<side;++j) {
                 const unsigned offset=(z+j)*nx+x;
                 std::fill_n(age.data()+offset,side,elapsed);
                 for(unsigned k=0;k<kLevels;++k)
                     std::copy_n(block.fluid.data()+(k*side+j)*side,side,seed.data()+k*surface+offset);
             }
-            stored.erase(it);
+            if(extra)spill.insert(stored.extract(it));
+            else stored.erase(it);
         });
         detail.initial=&seed;detail.timeAway=&age;
     }
@@ -360,12 +439,19 @@ struct TileSolver::State {
         const auto& request=*in.tiles;
         const bool move=!(layout==request.layout);
         auto& stats=publication.stats;
+        received.assign(in.forces.size(),0);
+        // A spill block keeps only compact fluid, sharing one solver's
+        // pressure workspace across all transient regions.
+        stored.merge(spill);
         if(move && last)Save(request.layout);
-        const auto previous=layout;
-        layout=request.layout;
-        for(unsigned n=0;n<patches.size();++n) {
-            const auto& r=layout.regions[n];
-            if(!r.cols){patches[n].reset();continue;}
+        const auto previous=layout.regions;
+        if(move)layout=request.layout;
+        publication.overflow.reserve(layout.extra.size());
+        for(std::size_t n=0;n<layout.Size();++n) {
+            const auto& r=layout.At(n);
+            const bool extra=n>=patches.size();
+            auto& solver=extra ? scratch : patches[n];
+            if(!r.cols){solver.reset();continue;}
             ++stats.tileRegions;
             stats.tileActive+=r.cols*r.rows;
             Input child;
@@ -374,19 +460,44 @@ struct TileSolver::State {
             child.dt=in.dt;child.inflow=in.inflow;child.rain=in.rain;child.datum=in.datum;
             child.buildings=in.buildings;child.ground=request.ground[n];
             Solver::Refinement detail;
-            detail.forces=&in.forces;
+            detail.forces=&in.forces;detail.received=&received;
             // Import the PREVIOUS exterior. This step's local sources
             // must not be replayed on top of themselves after a move.
             detail.exterior=last ? last->grid.get() : nullptr;
             detail.vents=&publication.vents;
-            if(!(r==previous.regions[n]))
-                Resume(r,detail,stats,in.seconds-(std::min)(in.dt,.35f));
-            if(!patches[n])patches[n]=std::make_unique<Solver>();
-            auto fine=patches[n]->Step(child,&detail);
+            if(extra || !(r==previous[n]))
+                Resume(r,detail,stats,in.seconds-(std::min)(in.dt,.35f),extra,move);
+            if(!solver)solver=std::make_unique<Solver>();
+            auto fine=solver->Step(child,&detail);
             if(fine) {
-                publication.detail[n]=fine->grid;
+                if(extra) {
+                    publication.overflow.push_back(fine->grid);
+                    r.Each([&](Key key,unsigned x,unsigned z) {
+                        auto& block=spill[key];
+                        if(solver->CopyFlow(x,z,side,block.fluid.data()))block.when=in.seconds;
+                        else spill.erase(key);
+                    });
+                } else publication.detail[n]=fine->grid;
                 stats.tileSurveyed+=fine->stats.known;
+                stats.sourceJ+=fine->stats.sourceJ;stats.appliedJ+=fine->stats.appliedJ;
+                stats.limitedJ+=fine->stats.limitedJ;
             }
+        }
+        stats.extraBlocks=spill.size();
+        stats.extraStateBytes=spill.size()*(sizeof(Sleeping)+cells*(kLevels+1)*sizeof(Value));
+        if(layout.extra.empty())scratch.reset();
+        for(std::size_t i=0;i<in.forces.size();++i) {
+            bool extra=false,missing=false;
+            if(!SourceTiles(in.forces[i],in.buildings.get(),[&](Key k) {
+                if(!layout.Primary(k)) {
+                    extra=true;
+                    if(!spill.count(k))missing=true;
+                }
+            }))continue;
+            ++stats.eligible;
+            if(extra)++stats.extraSources;
+            if(missing)++stats.uncovered;
+            if(!received[i])++stats.noReceiver;
         }
         Prune(in.seconds);
         stats.tileAsleep=static_cast<unsigned>(stored.size());
@@ -399,7 +510,7 @@ std::shared_ptr<const Snapshot> TileSolver::Step(const Input& in) {
     const auto coarse=s.outer.Step(in);
     if(!coarse)return {};
     if(!in.tiles) {
-        if(s.layout.count)s.Clear();
+        if(s.layout.count || !s.layout.extra.empty() || (s.last && s.last->stats.tileRegions))s.Clear();
         // A camera can join a battle already in progress. Keep its
         // previous coarse state as a physically meaningful initial field.
         s.last=coarse;

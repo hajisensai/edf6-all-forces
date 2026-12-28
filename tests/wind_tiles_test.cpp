@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <set>
 
 namespace {
 using namespace crew;
@@ -258,6 +259,96 @@ void RemoteBurst() {
     Check(result && std::fabs(Heat(*result->grid)-Heat(g))<.0001,
           "ranking does not replace the individual thermal sources supplied to a refined solve");
 }
+double FineHeat(const Snapshot& snap) {
+    double sum=0;
+    std::set<std::pair<float,float>> occupied;
+    const auto add=[&](const Grid& g) {
+        Check(g.dx==64 && g.dz==64 && g.serial==snap.grid->serial,"overflow preserves the same grid and step");
+        for(unsigned z=0;z<g.nz;z+=16)for(unsigned x=0;x<g.nx;x+=16)
+            Check(occupied.emplace(g.minX+x*g.dx,g.minZ+z*g.dz).second,"a fine block has exactly one owner");
+        sum+=Heat(g);
+    };
+    for(const auto& g:snap.detail)if(g)add(*g);
+    for(const auto& g:snap.overflow)add(*g);
+    Check(occupied.size()==snap.stats.tileActive,"published blocks equal the active count");
+    return sum;
+}
+std::shared_ptr<const Snapshot> ReferenceHeat(const std::vector<Force>& sources,float x,float z) {
+    auto state=Base();state.inflow={};state.forces=sources;
+    state.bounds={x,z,2048,2048,0,32,32};Tick(state);
+    Solver solver;Solver::Refinement detail;
+    std::vector<unsigned char> received(sources.size());
+    detail.received=&received;
+    return solver.Step(state,&detail);
+}
+void Overflow() {
+    Input in=Base();in.inflow={};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={32,2,32};
+    // The fifth and later impulse sites are outside the entire parent
+    // field, and one is below the normal ranking threshold.
+    for(int i=0;i<8;++i) {
+        const float x=float(131072+i*8192+416);
+        in.forces.push_back({{x,2,-15968},20,{0,0,0,24},0});
+    }
+    in.forces.push_back({{-196192,2,416},2,{0,0,0,.1f},0});
+    const auto original=in.forces;
+    Survey(survey,in,eye);auto first=Step(solver,in);
+    const auto& d=first->stats;
+    Check(d.eligible==9 && d.extraSources==5 && d.extraBlocks==5 && first->overflow.size()==5 &&
+          !d.uncovered && !d.noReceiver,"all distant sources beyond four slots have fine receivers");
+    const auto unit=ReferenceHeat({original[0]},131072,-16384);
+    const auto tiny=ReferenceHeat({original.back()},-196608,0);
+    const double expected=8*Heat(*unit->grid)+Heat(*tiny->grid);
+    const double referenceJ=8*unit->stats.sourceJ+tiny->stats.sourceJ;
+    const double initial=FineHeat(*first);
+    Check(std::abs(initial-expected)<.00001*expected && std::abs(d.sourceJ-referenceJ)<.000001*referenceJ &&
+          std::abs(d.appliedJ-referenceJ)<.000001*referenceJ && !Heat(*first->grid),
+          "distant fine heat agrees with isolated solves, without adding a parent copy");
+    for(const auto& f:original)
+        Check(first->At(f.point[0],2,f.point[2]).flow.heat>0,"each out-of-map plume is queryable");
+    Survey(survey,in,eye);auto steady=Step(solver,in);
+    Check(!steady->stats.sourceJ && !steady->stats.appliedJ && FineHeat(*steady)<initial &&
+          FineHeat(*steady)>.98*initial,"steady overflow cools, without replaying an input");
+    const auto& target=original.back();
+    const auto prior=steady->At(target.point[0],2,target.point[2]).flow.heat;
+    Survey(survey,in,target.point);auto joined=Step(solver,in);
+    Check(joined->detail[0] && joined->stats.extraBlocks==4 && !joined->stats.sourceJ &&
+          joined->At(target.point[0],2,target.point[2]).flow.heat>prior*.95f,
+          "a camera takes over a spill block without a second injection");
+    Check(FineHeat(*joined)<initial && FineHeat(*joined)>.95*initial,"crossing between residency classes conserves heat");
+    const auto originalHeat=first->At(target.point[0],2,target.point[2]).flow.heat;
+    in.seconds+=5.;Survey(survey,in,target.point);auto expired=Step(solver,in);
+    Check(expired->overflow.empty() && expired->stats.tileAsleep>=4 &&
+          first->At(target.point[0],2,target.point[2]).flow.heat==originalHeat,
+          "expired spill domains release workspace and retain older snapshots unchanged");
+    std::printf("distant source coverage %zu extra %zu blocks %zu, heat %.6f / %.6f J\n",
+                d.eligible,d.extraSources,d.extraBlocks,d.appliedJ,referenceJ);
+}
+void SeamEnergy() {
+    Input in=Base();in.inflow={};in.bounds={-1024,-1024,2048,2048,0,32,32};
+    TileSurvey survey;TileSolver solver;
+    const float eye[]={32,2,32};
+    // The nominal radius is smaller than the distance to the edge.
+    // Bilinear support still reaches a centre on either side of x=2048.
+    in.forces={{{2058,2,544},2,{0,0,0,.35f},0},{{2040,2,544},2,{0,0,0,.25f},0}};
+    const auto reference=ReferenceHeat(in.forces,1024,0);
+    Survey(survey,in,eye);auto field=Step(solver,in);
+    Check(field->stats.extraSources==2 && field->stats.extraBlocks==1 && !field->stats.uncovered &&
+          !field->stats.noReceiver,"two overlapping kernels share one overflow block");
+    const double observed=FineHeat(*field),expected=Heat(*reference->grid);
+    Check(std::abs(observed-expected)<.0001*expected &&
+          std::abs(field->stats.sourceJ-reference->stats.sourceJ)<.000001*field->stats.sourceJ,
+          "parent-edge and spill cell heat equals the same two unsplit sources");
+    Check(field->At(2048,2,544).flow.heat>0 &&
+          std::abs(field->At(2047.999f,2,544).flow.heat-field->At(2048.001f,2,544).flow.heat)<.000001f,
+          "air samples have no thermal hole at an overflow seam");
+    in.forces={{{32,2,32},64,{0,0,0,500},0},{{32,2,32},64,{0,0,0,500},0}};
+    Survey(survey,in,eye);auto hot=Step(solver,in);
+    const auto& d=hot->stats;
+    Check(d.sourceJ>d.appliedJ && d.limitedJ>0 &&
+          std::abs(d.sourceJ-d.appliedJ-d.limitedJ)<1.e-6*d.sourceJ,"physical temperature limits are separately accounted");
+}
 void SplitAndShift() {
     Input in=Base();
     TileSurvey survey;TileSolver solver;
@@ -312,7 +403,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();SplitAndShift();Cost();
+    FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

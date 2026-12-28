@@ -63,6 +63,9 @@ struct Diagnostics {
     double costMs=0;
     unsigned tileRegions=0,tileActive=0,tileSurveyed=0,tileAsleep=0,tileRestored=0,tileRetained=0;
     double tileMs=0;
+    std::size_t extraSources=0,extraBlocks=0,uncovered=0,noReceiver=0,eligible=0;
+    std::size_t extraStateBytes=0; // compact state plus one current publication, excluding common workspace
+    double sourceJ=0,appliedJ=0,limitedJ=0; // absolute sensible heat, counted at fine resolution only
 };
 struct Sample {
     Value flow{};
@@ -105,6 +108,7 @@ struct Snapshot {
     std::shared_ptr<const ThroughField> through;
     // Slots 0 and 1 belong to cameras, the rest to distant sources.
     std::array<std::shared_ptr<const Grid>,kWindRegions> detail{};
+    std::vector<std::shared_ptr<const Grid>> overflow; // independent CPU refinements, no GPU slot limit
     std::vector<unsigned> starts; // flattened horizontal grid -> [first,last)
     // All arguments and results in persistent room space except explicitly
     // local coordinates in Nearby. Only Nearby grows its caller-owned buffer.
@@ -130,6 +134,7 @@ public:
         const Grid* exterior=nullptr;
         const std::vector<Released>* vents=nullptr;
         const std::vector<Force>* forces=nullptr; // borrow the parent's immutable list
+        std::vector<unsigned char>* received=nullptr; // OR across disjoint fine cells
         // When the active footprint changes, resume the old cells.
         // timeAway < 0 marks new ground that takes ambient conditions.
         const std::vector<Value>* initial=nullptr;  // y,z,x
