@@ -53,6 +53,9 @@ def ready(text: str, name: str, cave: bool) -> bool:
 
 def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     """Separate a shader inventory, covered byte comparison and actual native publishing."""
+    if prefix=='UI12' and requested=='survey':
+        from native_pass_check import ui_survey
+        return ui_survey(text)
     joint = prefix == 'MESHCOLOR12' and requested in ('jointproof','joint')
     publish_requested = requested in ('native','joint')
     approved_group = None
@@ -601,7 +604,7 @@ def lifecycle(result: dict, text: str) -> bool:
     for prefix,key in (('UI12','ui12'),('MESHCOLOR12','mesh_colour')):
         mode = result.get(key+'_mode')
         if not mode and prefix=='UI12':
-            marker = re.search(r'\bUI12 installed=\d+ verified=\d+ mode=(native|proof|inspect)',text)
+            marker = re.search(r'\bUI12 installed=\d+ verified=\d+ mode=(native|proof|inspect|survey)',text)
             if marker:
                 mode = marker[1]
         if not mode and prefix=='MESHCOLOR12':
@@ -638,9 +641,10 @@ def lifecycle(result: dict, text: str) -> bool:
         problems.extend(check['problems'])
     opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
     layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
-    if layer or ao:
+    lighting,fxaa=opts.get('nativelighting12')=='1',opts.get('nativefxaa12')=='1'
+    if layer or ao or lighting or fxaa:
         from native_pass_check import review
-        result['native_passes']=review(text,layer=layer,ao=ao)
+        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa)
         problems.extend(result['native_passes']['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (

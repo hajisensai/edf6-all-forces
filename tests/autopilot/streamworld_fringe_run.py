@@ -622,7 +622,8 @@ def main() -> int:
     for option,name in (('EDF6_UI12','ui12_mode'),('EDF6_MESH_COLOR12','mesh_colour_mode')):
         mode = os.environ.get(option,'')
         if mode and mode!='0':
-            if mode not in ('inspect','proof','native') and not (name=='mesh_colour_mode' and mode in ('joint','jointproof')):
+            extra=('survey',) if name=='ui12_mode' else ('joint','jointproof')
+            if mode not in ('inspect','proof','native')+extra:
                 ap.error(f'unsupported {option} mode')
             result[name] = mode
     if mesh := os.environ.get('EDF6_MESH12',''):

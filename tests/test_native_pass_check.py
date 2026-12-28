@@ -1,6 +1,6 @@
 """A proof and a real publication are required in every measured pass."""
 import unittest
-from native_pass_check import review
+from native_pass_check import review, ui_survey
 
 
 def layer(name,direct):
@@ -23,7 +23,68 @@ FILTER = ('AO12 installed=1 verified=1 constants=1 commands=1 offlineOnly=1\n'
           'totalDispatches=5 reused=1 extent=1920x1080 half=960x540 copies=1/2 status=active hr=00000000 calls=2 skipped=0 filter=2 clear=0\n')
 
 
+def lighting(role='shadow'):
+    flag=role=='shadow'
+    data=f"views={'837F' if flag else '37F'} shared=7F buffers=7C00 cb=405 cube=71 ao=34 shadow={41*flag} "
+    data+=f"packed=262144 tiles=4 copies=3/65 slot=-1 type=0 fmt=0 stride=0 "
+    return ('LIGHTING12 installed=1 verified=1 shadow=1 plain=1 offlineOnly=1\n'
+            f'LIGHTING12 proof {role} generation=3 n=1 extent=31x15 fmt=10 groups=2x1x1 '
+            f'compared=3720 changedPixels=100 different=0 approved=1 status=identical hr=00000000\n'
+            f'LIGHTING12 {role} generation=3 frames=1 native=0 proof=1 fallback=0 approved=1 reused=0 '
+            f'extent=31x15 {data}status=proof hr=00000000 calls=2 skipped=1\n'
+            f'LIGHTING12 {role} generation=3 frames=2 native=1 proof=1 fallback=0 approved=1 reused=1 '
+            f'extent=31x15 {data}status=active hr=00000000 calls=3 skipped=1\n')
+
+
+FXAA = ('FXAA12 installed=1 verified=1 offlineOnly=1\n'
+        'FXAA12 proof generation=3 n=1 extent=31x15 fmt=10/10 samples=1 indices=6 direct=1 '
+        'compared=3720 changed=1824 different=0 approved=1 status=identical hr=00000000\n'
+        'FXAA12 generation=3 frames=1 native=0 proof=1 fallback=0 approved=1 extent=31x15 fmt=10/10 '
+        'samples=1 indices=6 direct=0 reused=0 status=identical hr=00000000 calls=2 skipped=1\n'
+        'FXAA12 generation=3 frames=2 native=1 proof=1 fallback=0 approved=1 extent=31x15 fmt=10/10 '
+        'samples=1 indices=6 direct=1 reused=1 status=active hr=00000000 calls=3 skipped=1\n')
+
+
 class NativePassCheck(unittest.TestCase):
+    def test_full_native_passes(self):
+        for role in ('base','shadow','alternate'):
+            result=review(LAYERS+FILTER+lighting(role)+FXAA,layer=True,ao=True,lighting=True,fxaa=True)
+            self.assertTrue(result['verified'],result)
+            self.assertEqual(set(result['paths']),{'alpha','history','filter',role,'fxaa'})
+            self.assertEqual(result['proofs']['fxaa'][0]['changed'],1824)
+        self.assertFalse(review(FXAA,fxaa=True,lighting=True)['verified'])
+
+    def test_lighting_bindings(self):
+        for token,change in [('views=837F','views=837E'),('shared=7F','shared=8F'),('cb=405','cb=404'),
+                             ('cube=71','cube=0'),('shadow=41','shadow=0'),('ao=34','ao=0'),
+                             ('buffers=7C00','buffers=7D00'),('tiles=4','tiles=3'),
+                             ('shadow=1','shadow=0'),('plain=1','plain=0'),('calls=3','calls=2'),
+                             ('compared=3720','compared=3719'),('different=0','different=1'),
+                             ('native=1','native=0'),('approved=1','approved=0')]:
+            self.assertFalse(review(lighting().replace(token,change),lighting=True)['verified'],token)
+        self.assertFalse(review(lighting().replace(' shadow generation',' base generation'),lighting=True)['verified'])
+        null=lighting('base').replace('views=37F','views=7F').replace('cube=71','cube=0').replace('ao=34','ao=0')
+        self.assertTrue(review(null.replace('buffers=7C00 cb=405','buffers=0 cb=5'),lighting=True)['verified'])
+
+    def test_ui_inventory_is_never_a_submission(self):
+        t=('UI12 installed=1 verified=1 mode=survey\n'
+           'UI12 survey summary thread=4 generation=3 calls=6 Draw=4 DrawIndexed=2 '
+           'mask=1 solid=1 texture=2 glyph=2 other=0 zero=1 single=1 multi=3 eight=3 unknownTarget=0 '
+           'deferred=1 composite=2 runs8=1 longest8=3 groups=5 overflow=0 indirect=2\n')
+        self.assertEqual(ui_survey(t)['submitted'],0)
+        self.assertTrue(ui_survey(t)['verified'])
+        for a,b in [('calls=6','calls=0'),('Draw=4','Draw=5'),('multi=3','multi=2'),('glyph=2','glyph=4'),
+                    ('eight=3','eight=4'),('overflow=0','overflow=1'),('survey','native')]:
+            self.assertFalse(ui_survey(t.replace(a,b))['verified'])
+        self.assertFalse(ui_survey(t+'UI12 fullscreen submitted=1')['verified'])
+
+    def test_indexed_fxaa(self):
+        for token,change in [('samples=1','samples=8'),('indices=6','indices=12'),('fmt=10/10','fmt=10/28'),
+                             ('changed=1824','changed=3721'),('changed=1824','changed=0'),('different=0','different=1'),
+                             ('direct=1','direct=3'),('native=1','native=0'),('proof=1','proof=2'),
+                             ('approved=1','approved=0'),('status=active','status=identical')]:
+            self.assertFalse(review(FXAA.replace(token,change),fxaa=True)['verified'],token)
+
     def test_verified_paths(self):
         result=review(LAYERS+FILTER,layer=True,ao=True)
         self.assertTrue(result['verified'],result)

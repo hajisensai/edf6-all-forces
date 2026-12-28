@@ -11,6 +11,8 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <intrin.h>
+#include <new>
 
 namespace crew::ui12 {
 namespace {
@@ -23,7 +25,7 @@ std::atomic<bool> enabled{};
 std::atomic<unsigned> epoch{};
 constexpr UINT kVertex=0x1FE5260,kPixel=0x1FE54D0;
 constexpr UINT kVertexBytes=0x270,kPixelBytes=0x304;
-enum class Mode {Inspect,Proof,Native};
+enum class Mode {Inspect,Proof,Native,Survey};
 Mode selected=Mode::Inspect;
 unsigned Stamp(const void* data,std::size_t size) noexcept {
     const auto* bytes=static_cast<const Byte*>(data);
@@ -66,6 +68,7 @@ template<class View> D3D11_TEXTURE2D_DESC Shape(View* view) noexcept {
     }
     return desc;
 }
+#include "gpufx_ui12_survey.inc"
 void Inspect(ID3D11DeviceContext* dc,UINT count,UINT start,bool full) noexcept {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -202,6 +205,11 @@ thread_local FullPass pass;
 
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
+        if(selected==Mode::Survey) {
+            survey::Observe(dc,n,false,_AddressOfReturnAddress());
+            dc->Draw(n,first);
+            return;
+        }
         auto& totals=counter;
         ++totals.draws;
         const bool full=pending && n==pending->count && !first && pending->stride==20 &&
@@ -235,7 +243,7 @@ void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
 
 void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(!enabled.load(std::memory_order_acquire) || !shader || !code || !length || length>0x100000)return;
-    if(selected!=Mode::Inspect) {
+    if(selected!=Mode::Inspect && selected!=Mode::Survey) {
         const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
         const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
         if(!vertex && !pixel)return;
@@ -247,6 +255,7 @@ void Install() noexcept {
     wchar_t mode[12]{};
     const auto size=GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
     if(size==7 && !std::wcscmp(mode,L"inspect"))selected=Mode::Inspect;
+    else if(size==6 && !std::wcscmp(mode,L"survey"))selected=Mode::Survey;
     else if(size==5 && !std::wcscmp(mode,L"proof"))selected=Mode::Proof;
     else if(size==6 && !std::wcscmp(mode,L"native"))selected=Mode::Native;
     else return;
@@ -259,11 +268,13 @@ void Install() noexcept {
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto dest=reinterpret_cast<std::uintptr_t>(&Draw);
     std::memcpy(thunk+2,&dest,sizeof dest);
-    const bool hooks=verified && RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) &&
-        changed && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
+    const bool origin=verified && (selected==Mode::Survey ?
+        (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
+        (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
+    const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
     enabled.store(hooks,std::memory_order_release);
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
-        selected==Mode::Proof?"proof":selected==Mode::Native?"native":"inspect");
+        selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
 }
 void RequestReset() noexcept {epoch.fetch_add(1,std::memory_order_release);}
 } // namespace crew::ui12
