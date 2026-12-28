@@ -1636,6 +1636,15 @@ void ResetStreamWorldShift() noexcept {
     run=Run{};
     CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);
 }
+// DeckPoint calls the existing lookup through a different return site,
+// so the original direct caller and this path are mutually exclusive.
+extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_EarthFriendPointV1(const void* list,float* pose) noexcept {
+    if(!list || !pose || !pointsReady.load(std::memory_order_acquire))return;
+    const auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
+    if(!mgr || mgr+missionpoint::kPoints!=list)return;
+    StreamWorldSeatCreation(pose,static_cast<unsigned>(point::Actor::friendUnit),
+                            pointOrigin.load(std::memory_order_acquire));
+}
 }  // namespace crew
 
 // The autopilot's `probe swshift <args>` (tests/autopilot/autopilot.cpp): any thread. False when the arguments do not
