@@ -929,6 +929,59 @@ void StaticPages() {
     CHECK(full && full->layer && full->size()==base.size() && full->layer->triangles==ff::Facade::kFrame);
     CHECK(full && full->layer && full->layer->instances==1);
 }
+void ReuseIndexedRanges() {
+    namespace rt=crew::gpufx::rays;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    // Sixteen independent owner meshes. Each has two retained LOD
+    // suffixes and a distant copy which had no BLAS slot left. The two
+    // resident suffixes overlap, so the distant copy may use only one.
+    Mesh base;
+    DetailPlan plan;
+    for(unsigned model=0;model<16;++model) {
+        ff::Facade facade;
+        CHECK(facade.Build());
+        for(unsigned i=0;i<7;++i) {
+            CHECK(facade.Place(base,plan,float(i),{},float(model)));
+            CHECK(facade.Place(base,plan,150.f+float(i),{},float(model)));
+        }
+        CHECK(facade.Place(base,plan,360.f,{},float(model)));
+    }
+    CHECK(plan.parts.size()==240 && plan.wanted==121728);
+    base.resize(rt::kMaxExtra);
+    const auto result=plan.Build(base);
+    CHECK(result && result->layer && result->size()==base.size());
+    if(!result || !result->layer)return;
+    const auto& layer=*result->layer;
+    CHECK(layer.pages.size()==rt::kPageCount && layer.unique==16128);
+    CHECK(layer.reusedPoses==16 && layer.reusedFaces==8448);
+    CHECK(layer.triangles==121344 && layer.instances==240);
+    CHECK(layer.triangles<=plan.wanted && !std::memcmp(base.data(),result->data(),base.size()*sizeof(rt::Triangle)));
+    auto previous=std::make_shared<rt::StaticLayer>();
+    for(const auto& page:layer.pages) {
+        auto old=std::make_shared<rt::Page>(*page);
+        if(page->faces.size()==528) {
+            CHECK(old->poses.size()==8 && old->poses.back().centre[0]==360.f);
+            old->poses.pop_back();
+        } else CHECK(page->faces.size()==480 && page->poses.size()==7);
+        previous->Add(old);
+    }
+    CHECK(previous->triangles==112896 && previous->unique==layer.unique);
+    rt::PageCache cache;
+    for(unsigned i=0;i<rt::kPageCount;i+=rt::kPageWrites)CHECK(cache.Select(previous));
+    CHECK(cache.info.triangles==previous->triangles);
+    CHECK(cache.Select(result->layer) && !cache.info.built && cache.info.triangles==layer.triangles);
+    CHECK(cache.Select(previous) && !cache.info.built && cache.info.triangles==previous->triangles);
+    // No admission is allowed to override a full TLAS placement count.
+    StaticIntervals intervals(std::vector<unsigned>(plan.parts.size()));
+    auto page=std::make_shared<rt::Page>(*layer.pages.front());
+    intervals.Record(plan.parts.front().surface.get(),page,96,576);
+    rt::StaticLayer full;
+    full.instances=rt::kPageInstances;
+    intervals.Reuse(plan.parts,full);
+    CHECK(full.reusedPoses==0 && full.instances==rt::kPageInstances);
+    std::printf("DXR shared ranges: %u -> %u placements, %u -> %u faces, %u unique, %zu pages\n",
+        previous->instances,layer.instances,previous->triangles,layer.triangles,layer.unique,layer.pages.size());
+}
 void Bounded() {
     Surface a{},b{};
     a.bounds.Add({0,0,0});b.bounds.Add({1,0,0});
@@ -1229,7 +1282,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();ReuseIndexedRanges();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -22,6 +22,68 @@ inline rays::LocalFace LocalTriangle(Vec3 a,Vec3 b,Vec3 c) noexcept {
     Store(face.a,a);Store(face.b,b);Store(face.c,c);
     return face;
 }
+// A model used at several distance tiers has the same source triangles
+// but different primary prefixes. Track exact indexed intervals until
+// the layer is sealed. A new placement can reuse an existing BLAS only
+// when its whole interval is absent from that placement's other geometry.
+struct StaticIntervals {
+    static_assert(rays::kPageCount<=32);
+    struct Range {
+        const Surface* surface=nullptr;
+        std::shared_ptr<rays::Page> page;
+        unsigned begin=0,end=0;
+    };
+    std::array<Range,rays::kPageCount> ranges{};
+    unsigned count=0;
+    std::vector<unsigned> covered;
+    explicit StaticIntervals(const std::vector<unsigned>& skipped) noexcept {
+        try {covered=skipped;} catch(...) {}
+    }
+    void Record(const Surface* surface,const std::shared_ptr<rays::Page>& page,std::size_t begin,std::size_t end) noexcept {
+        if(covered.empty() || count==ranges.size())return;
+        ranges[count++]={surface,page,static_cast<unsigned>(begin),static_cast<unsigned>(end)};
+    }
+    void Mark(unsigned row,std::size_t end) noexcept {
+        if(!covered.empty())covered[row]=static_cast<unsigned>(end);
+    }
+    template<class Parts>
+    void Reuse(const Parts& parts,rays::StaticLayer& layer) {
+        if(!count || covered.empty() || layer.instances>=rays::kPageInstances)return;
+        std::array<unsigned,rays::kPageCount> order{},overlap{};
+        for(unsigned i=0;i<count;++i) {
+            order[i]=i;
+            const auto& a=ranges[i];
+            for(unsigned j=0;j<count;++j) {
+                const auto& b=ranges[j];
+                if(a.surface==b.surface && a.begin<b.end && b.begin<a.end)overlap[i]|=1u<<j;
+            }
+        }
+        std::sort(order.begin(),order.begin()+count,[&](unsigned a,unsigned b) {
+            const auto n=ranges[a].page->faces.size(),m=ranges[b].page->faces.size();
+            return n!=m ? n>m : a<b;
+        });
+        // Largest disjoint contribution first. Never remove a placement
+        // or a page. The original near-to-far ordering breaks ties.
+        std::vector<unsigned> assigned(parts.size());
+        for(unsigned k=0;k<count;++k) {
+            const auto i=order[k];
+            const auto& r=ranges[i];
+            for(unsigned row=0;row<parts.size();++row) {
+                if(layer.instances==rays::kPageInstances)return;
+                const auto& p=parts[row];
+                if(p.surface.get()!=r.surface || covered[row]>r.begin ||
+                   (assigned[row]&overlap[i]) || r.end>p.surface->sourceFaces)continue;
+                r.page->poses.push_back(ModelPose(p.placement,p.frame));
+                assigned[row]|=1u<<i;
+                ++layer.instances;
+                ++layer.reusedPoses;
+                layer.triangles+=r.end-r.begin;
+                layer.reusedFaces+=r.end-r.begin;
+            }
+        }
+    }
+};
+
 template<class Parts>
 rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& skipped) {
     using namespace rays;
@@ -50,6 +112,8 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
         return (a.rows.size()-1)*a.count>(b.rows.size()-1)*b.count;
     });
     auto layer=std::make_shared<StaticLayer>();
+    const auto demand=loose;
+    StaticIntervals intervals(skipped);
     std::vector<unsigned> residual;
     Mesh scratch;
     std::size_t steps=std::size_t(kPageFaces)*kPageCount*32;
@@ -83,7 +147,11 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
                 page->faces.push_back(LocalTriangle(Point(t.a),Point(t.b),Point(t.c)));
             }
             page->poses.reserve(n);
-            for(auto row:g.rows)page->poses.push_back(ModelPose(parts[row].placement,parts[row].frame));
+            for(auto row:g.rows) {
+                page->poses.push_back(ModelPose(parts[row].placement,parts[row].frame));
+                intervals.Mark(row,end);
+            }
+            intervals.Record(parts[first].surface.get(),page,j,end);
             layer->Add(std::move(page));
         }
         loose=after;
@@ -113,11 +181,16 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
             }
             const auto& t=scratch[k];
             page->faces.push_back(LocalTriangle(world(t.a),world(t.b),world(t.c)));
+            intervals.Mark(i,k+1);
             if(page->faces.size()==kPageFaces)layer->Add(std::move(page));
         }
     }
     if(page)layer->Add(std::move(page));
     if(layer->pages.empty())return {};
+    if(layer->triangles<demand) {
+        try {intervals.Reuse(parts,*layer);}
+        catch(...) {} // retain the already complete primary and page set
+    }
     return layer;
 }
 } // namespace crew::gpufx::worldgeo

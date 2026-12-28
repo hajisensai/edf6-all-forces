@@ -24,6 +24,7 @@ struct Page {
 struct StaticLayer {
     std::vector<std::shared_ptr<const Page>> pages;
     unsigned instances=0,triangles=0,unique=0;
+    unsigned reusedPoses=0,reusedFaces=0;
     void Add(std::shared_ptr<const Page> page) {
         if(!page || page->faces.empty() || page->poses.empty() ||
            page->faces.size()>kPageFaces || pages.size()>=kPageCount ||
