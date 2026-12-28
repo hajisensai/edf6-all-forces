@@ -754,6 +754,72 @@ void GrowFineTiles() {
           !warm->stats.noReceiver && warm->At(-300000,-1022,416).flow.heat>0,
           "a deferred off-grid event is not discarded when the parent grows");
 }
+void RevisingTerrain() {
+    const auto ground=[](float y,unsigned version) {
+        auto map=std::make_shared<windground::Map>();
+        map->nx=map->nz=32;map->revision=version;map->cells.assign(32*32,{y,.1f,true});
+        return map;
+    };
+    const auto setup=[&](float oldLevel,float delta) {
+        auto in=Base();in.streamed=true;in.dt=.001f;in.inflow={};
+        in.bounds={0,0,2048,2048,0,32,32};in.ground=ground(oldLevel,1);
+        in.forces={{{992,oldLevel+2,992},2,{0,0,0,delta},0}};
+        return in;
+    };
+    double worst=0;
+    for(bool fine:{false,true})for(float pulse:{-12.f,12.f})for(float initial:{0.f,3210.f}) {
+        Solver solver;
+        Solver::Refinement nested;
+        const auto* detail=fine ? &nested : nullptr;
+        auto in=setup(initial,pulse);
+        Tick(in);auto origin=solver.Step(in,detail);
+        const auto original=Joules(*origin->grid);
+        const double cooling=std::exp(-.041*in.dt);
+        in.forces.clear();
+        double expected=original;
+        for(float next:{38.f,720.f,25.f,-135.f,initial}) {
+            in.ground=ground(next,unsigned(in.serial+1));Tick(in);
+            const auto measured=solver.Step(in,detail);
+            expected*=cooling;
+            const auto error=std::abs((Joules(*measured->grid)-expected)/expected);
+            worst=(std::max)(worst,error);
+            Check(error<.000002 && !measured->stats.grewFromWidth,
+                  "successive terrain refinements preserve cold and hot sensible energy without a domain move");
+        }
+        Check(Joules(*origin->grid)==original,"recalibration does not alter the previous ground or its thermal state");
+    }
+    Solver partial;
+    auto occupied=setup(0,15);
+    auto wall=std::make_shared<buildingair::Scene>();wall->stamp=2;
+    wall->blocks={{1,0,{992,8,992},{16,8,32}}};occupied.buildings=wall;
+    Tick(occupied);auto before=partial.Step(occupied);
+    occupied.forces.clear();occupied.ground=ground(50,2);Tick(occupied);auto after=partial.Step(occupied);
+    const double available=.5*Joules(*before->grid)*std::exp(-.041*occupied.dt);
+    Check(before->stats.obstructed && !after->stats.obstructed &&
+          std::abs(Joules(*after->grid)-available)<.000002*available,
+          "the old partial air volume cannot fill an open cell with twice its energy");
+    for(float sign:{-1.f,1.f}) {
+        Solver limits;auto in=setup(0,sign*100000.f);
+        Tick(in);limits.Step(in);in.forces.clear();in.ground=ground(8000,2);Tick(in);
+        const auto high=limits.Step(in);
+        Check(high && high->stats.maxHeat<=(sign>0 ? 60.f:30.f) && high->stats.maxHeat>29.f,
+              "a smaller mass still observes the absolute temperature range");
+        in.ground=ground(atmo::kAirTop,3);Tick(in);
+        const auto vacuum=limits.Step(in);
+        Check(!vacuum->stats.maxHeat && !vacuum->stats.peakSpeed,"no mass remains to receive heat in a vacuum");
+    }
+    Solver baseline,revising;
+    auto first=setup(100,15);
+    Tick(first);baseline.Step(first);revising.Step(first);first.forces.clear();Tick(first);
+    auto second=first;second.ground=ground(100,2);
+    Check(Same(*baseline.Step(first)->grid,*revising.Step(second)->grid),
+          "unchanged cells remain bit-identical after a survey publication");
+    Solver buried;auto now=setup(0,15);
+    now.forces.clear();Tick(now);buried.Step(now);
+    now.ground=ground(50,2);now.forces={{{992,2,992},2,{0,0,0,15},0}};Tick(now);
+    Check(!buried.Step(now)->stats.maxHeat,"ground refinement never lifts a newly injected underground impulse");
+    std::printf("successive on-grid ground revisions: worst relative drift %.9g\n",worst);
+}
 void TravelGrowth() {
     // Successive actual outer extents of the 516 km Shinjuku flight.
     // Use a controlled, unchanged terrain and stationary mission-space
@@ -845,7 +911,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();TravelGrowth();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();TravelGrowth();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

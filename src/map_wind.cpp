@@ -479,7 +479,7 @@ struct Solver::State {
     std::array<Value,kLevels> ambient{};
     std::vector<Obstacle> boxes;
     unsigned known=0,solid=0;
-    bool prepared=false,streamed=false;
+    bool prepared=false,streamed=false,thermal=false;
     VentSolver vents;
     std::shared_ptr<const Snapshot> last;
     unsigned At(unsigned x,unsigned y,unsigned z) const noexcept {
@@ -639,6 +639,32 @@ struct Solver::State {
         }
     }
 
+    // A provisional ground estimate can change to a measured elevation
+    // without an air step or a new heat source. Keep the existing
+    // sensible anomaly in that column, accounting for the mass change
+    // of its actual open volume. New emitters are still tested against
+    // the new ground at their unchanged world position.
+    void CorrectTerrainHeat(bool oldPores) noexcept {
+        const auto& previous=last->grid->values;
+        const unsigned nx=domain.nx,nz=domain.nz;
+        for(unsigned z=0;z<nz;++z)for(unsigned x=0;x<nx;++x) {
+            const float oldLevel=previous[z*nx+x].x,newLevel=floor[(z+1)*row+x+1].ground;
+            if(oldLevel==newLevel)continue;
+            for(unsigned k=0;k<kLevels;++k) {
+                const auto i=At(x,k,z);
+                auto& excess=fluid[i].heat;
+                const auto reference=ambient[k].heat;
+                if(excess==reference)continue;
+                const auto& l=strata[k];
+                const double was=oldPores ? pressure[i] : 1.;
+                const double mass0=was*AirTable().At(datum+oldLevel+l.h).rho;
+                const double mass1=double(pore[i])*AirTable().At(datum+newLevel+l.h).rho;
+                if(!(mass1>0 && pore[i]>.00001f)){excess=0;continue;}
+                if(mass0==mass1)continue;
+                excess=Safe(float(reference+(double(excess)-reference)*mass0/mass1),-30.f,60.f);
+            }
+        }
+    }
     void Buildings(const buildingair::Scene* scene) {
         boxes.clear();
         stamp=scene ? scene->stamp : 0;revision=scene ? scene->GeometryVersion() : 0;
@@ -1302,9 +1328,15 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
     const bool terrain=first || s.terrainRevision!=(in.ground ? in.ground->revision : 0);
     const bool shape=first || s.stamp!=(in.buildings ? in.buildings->stamp : 0) ||
         s.revision!=(in.buildings ? in.buildings->GeometryVersion() : 0);
+    const bool correcting=!first && terrain && (streamed || detail) && s.thermal;
+    const bool oldPores=correcting && s.varyingRows;
+    // Pressure is reinitialized before projection. Use it only when the
+    // previous geometry really did contain partially occupied cells.
+    if(oldPores)std::copy(s.pore.begin(),s.pore.end(),s.pressure.begin());
     if(terrain)s.Terrain(in);
     if(shape)s.Buildings(in.buildings.get());
     if(terrain || shape)s.Geometry();
+    if(correcting)s.CorrectTerrainHeat(oldPores);
     const float dt=std::clamp(in.dt,.001f,.35f);
     result->mission=in.mission;result->seconds=in.seconds;
     result->structureStamp=s.stamp;result->structureRevision=in.buildings ? in.buildings->revision : 0;
@@ -1333,6 +1365,9 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
         IndexVents(*result);
     }
     result->stats.costMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    // A room or a neighbouring tile can change the saved temperature
+    // after publication, even if every published anomaly was zero.
+    s.thermal=result->stats.maxHeat>0 || result->stats.outflow>0 || (detail && detail->neighbours);
     s.prepared=true;s.last=result;
     return result;
 }
