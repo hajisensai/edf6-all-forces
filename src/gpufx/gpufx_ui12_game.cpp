@@ -10,6 +10,7 @@
 #include "../plugin_log.h"
 #include "../render_coverage.h"
 #include "../config.h"
+#include "../frame_pacing.h"
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>

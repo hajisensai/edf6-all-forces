@@ -1,5 +1,6 @@
 #pragma once
 #include "gpufx_instance12_logic.h"
+#include "gpufx_instance12_forward.h"
 #include "dx12_device.h"
 #include <memory>
 
@@ -11,11 +12,17 @@ struct Program {
     UINT constants[4]; // VS b0,b2 and PS b0,b2
     UINT textures;     // PS t2+ / s0+
     bool colour;
+    bool lighting=false;
+    unsigned Samplers() const noexcept {return lighting?forward::filters:textures;}
 };
+// SND_BRDF_MAP_COMMON Forward_Instancing. Its VS sees b0/b2 and
+// two structured buffers. Its PS additionally reads b3 and t5..t10.
+inline constexpr Program kForward{{7288,0x4D0AB2EEu},{16396,0xEDEA5C30u},{608,48,608,48},5,true,true};
 inline constexpr Program supported[]={
 #include "gpufx_instance12_programs.inc"
 };
 inline const Program* Match(Signature vs,Signature ps) noexcept {
+    if(kForward.vs==vs && kForward.ps==ps)return &kForward;
     for(const auto& p:supported)if(p.vs==vs && p.ps==ps)return &p;
     return nullptr;
 }
@@ -32,14 +39,22 @@ struct Evidence {
     UINT64 originalZ=0,candidateZ=0;
     bool proof=false,published=false,qualified=false;
     ColourDelta delta{};
+    UINT lightBytes=0,cubeFaces=0,shadowSlices=0,alphaChanged=0;
+    bool Forward() const noexcept {return pass==forward::stage;}
+    unsigned Colours() const noexcept {return pass==1?7u:Forward()?1u:0u;}
+    unsigned PixelBytes() const noexcept {return pass==1?40u:Forward()?12u:4u;}
+    unsigned First() const noexcept {return Colours()?0u:7u;}
+    unsigned Next(unsigned i) const noexcept {return Forward() && !i?7u:i+1;}
+    bool Accepts(const Program& p) const noexcept {return bool(Colours())==p.colour && Forward()==p.lighting;}
     bool Full() const noexcept {
         if(failure || !proof || !draws || draws!=submitted || !width || !height || delta.visibilityChanges)return false;
-        if(bytes!=UINT64(width)*height*(pass==1 ? 40 : 4))return false;
-        return pass==1 ? changed!=0 : originalZ && originalZ==candidateZ;
+        if(bytes!=UINT64(width)*height*PixelBytes() || alphaChanged)return false;
+        if(Forward() && (lightBytes!=230912 || !cubeFaces || !shadowSlices))return false;
+        return Colours() ? changed!=0 : originalZ && originalZ==candidateZ;
     }
     bool Exact() const noexcept {return Full() && !different && !differentMask;}
     bool Compatible() const noexcept {
-        return Exact() || (pass==1 && Full() && delta.Safe(different,differentMask));
+        return Exact() || (Colours() && Full() && (!Forward() || differentMask==1) && delta.Safe(different,differentMask));
     }
 };
 class Renderer final {

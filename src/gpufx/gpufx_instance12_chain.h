@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include "gpufx_instance12_forward.h"
 
 namespace crew::instance12 {
 // Every audited loop advances at [node+0x18], then returns directly to
@@ -10,7 +11,8 @@ struct Loop {
 inline constexpr Loop kLoops[]={
     {0x170D81,0x2F,0xF831F4DEu,0x170DA2,0},{0x170DD0,0x2F,0x5B750CFAu,0x170DF1,0},
     {0x171063,0x32,0xA5286906u,0x171087,1},{0x1710D0,0x32,0xE8692CBCu,0x1710F4,1},
-    {0x1714C0,0x32,0x52D6778Du,0x1714E4,3},{0x171510,0x32,0xC08FBDBDu,0x171534,3}};
+    {0x1714C0,0x32,0x52D6778Du,0x1714E4,3},{0x171510,0x32,0xC08FBDBDu,0x171534,3},
+    {0x170F10,0x32,0x2CD2A753u,forward::call,forward::stage}};
 constexpr bool KnownUnit(unsigned table,unsigned method) noexcept {
     return (table==0x176B9F0 && method==0x1701D0) || (table==0x178FCC0 && method==0x170250);
 }
@@ -34,7 +36,7 @@ struct Chain {
         inside=false;return keep;
     }
     bool Allows(const void* dc,int which,unsigned flags) const noexcept {
-        return inside && context==dc && !flags && unsigned(which)==pass;
+        return inside && context==dc && forward::Accept(pass,unsigned(which),pass,flags);
     }
 };
 } // namespace crew::instance12

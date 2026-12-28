@@ -52,7 +52,16 @@ void Install() noexcept {
     wchar_t value[4]{};
     if(official || (selected!=Mode::Native && selected!=Mode::Proof) ||
        GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",value,4)!=1 || value[0]!=L'1')return;
-    bool verified=Match(0x11544F0,0x3F4,0x48FF0535) && Match(0x11548F0,0x540,0x31F9DD40) &&
+    // Preserve all original bytes except the two known five-byte calls
+    // to 0x1151330. A replacement must be the pacer's registered exact
+    // target, including all five owner claims and the sealed thunk.
+    const bool plain=Match(0x11544F0,0x3F4,0x48FF0535);
+    const bool indexed=Match(0x11548F0,0x540,0x31F9DD40);
+    const bool first=plain || (FrameMaterialRedirect(0x1154736) &&
+        Match(0x11544F0,0x246,0x769EC03C) && Match(0x115473B,0x1A9,0xAA71F6BC));
+    const bool second=indexed || (FrameMaterialRedirect(0x1154B46) &&
+        Match(0x11548F0,0x256,0x055B5F42) && Match(0x1154B4B,0x2E5,0xED344517));
+    bool verified=first && second && Match(0x1151330,0x7D,0x30D1530E) &&
                   Match(0x1155ACC,0x243,0xE783F275) && Match(streamIndexed,0x56,0x6BE7F834);
     for(const auto& p:programs)
         verified=verified && Match(p.vertex,p.vsBytes,p.vsHash) && Match(p.pixel,p.psBytes,p.psHash);
@@ -62,8 +71,8 @@ void Install() noexcept {
     active=terminal && Hook(ribbon,kStream,reinterpret_cast<void*>(&Strip)) &&
         Hook(indexedRibbon,streamIndexed,reinterpret_cast<void*>(&IndexedStrip<indexedRibbon>)) &&
         Hook(sprite,streamIndexed,reinterpret_cast<void*>(&IndexedStrip<sprite>));
-    Log("UI12 trails installed=%d verified=%d indexed=%d mode=%s offlineOnly=1",
-        active,verified,terminal,selected==Mode::Native?"native":"proof");
+    Log("UI12 trails installed=%d verified=%d indexed=%d mode=%s offlineOnly=1 original=%d/%d verifiedSites=%d/%d",
+        active,verified,terminal,selected==Mode::Native?"native":"proof",plain,indexed,first,second);
 }
 void Count(const TrailEvidence& e,bool indexed) noexcept {
     using coverage::Count;using coverage::Op;using coverage::Path;

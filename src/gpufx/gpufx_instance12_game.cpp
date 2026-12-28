@@ -8,6 +8,7 @@
 #include "gpufx_instance12_logic.h"
 #include "gpufx_mesh12_session.h"
 #include "../edf_layout.h"
+#include "../frame_pacing.h"
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
@@ -90,12 +91,14 @@ struct Trial {
             "compared=%llu changed=%llu depth11=%llu depth12=%llu diff=%llu mask=%02X at=%u,%u "
             "qualified=%d published=%d replay=%u native=%llu nativeDraws=%llu nativeInstances=%llu "
             "replayed=%llu busy=%llu uploads=%u frozen=%u rounded=%llu unsafe=%llu visibility=%llu "
-            "maxSteps=%u roundedBytes=%llu epoch=%llu status=%s hr=%08lX",
+            "maxSteps=%u roundedBytes=%llu epoch=%llu lights=%u faces=%u shadows=%u alphaDiff=%u "
+            "hostPass=%u variant=%u status=%s hr=%08lX",
             plan.view,e.pass,e.width,e.height,e.slice,e.proof,plan.trials,e.draws,e.instances,e.indices,
             e.submitted,e.streams,e.textures,e.packedBytes,e.bytes,e.changed,e.originalZ,e.candidateZ,
             e.different,e.differentMask,e.x,e.y,e.qualified,e.published,e.replayed,native,commands,instances,
             replayed,busy,e.uploads,e.frozenBytes,e.delta.roundingPixels,e.delta.unsafePixels,
-            e.delta.visibilityChanges,e.delta.maxSteps,e.delta.roundedBytes,scene.epoch,status,e.hr);
+            e.delta.visibilityChanges,e.delta.maxSteps,e.delta.roundedBytes,scene.epoch,e.lightBytes,e.cubeFaces,
+            e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr);
     }
     bool Start(Group& g) noexcept {
         if(!plan.Select(g.hint))return false;
@@ -386,7 +389,7 @@ struct Ordered {
         auto* dc=At<ID3D11DeviceContext*>(context,8);
         if(!dc || (run.dc && run.dc!=dc))return false;
         if(!run.dc) {
-            run.dc=dc;run.pass=unsigned(pass);run.flags=flags;
+            run.dc=dc;run.pass=selectedPass;run.flags=flags;
             // A site is only a planner key. All real inputs, every
             // material and the target slice are checked in Capture.
             run.hint={image+chain.call,LayerKey(dc,pass)};
@@ -405,7 +408,7 @@ UINT MapLoop(Byte* holder,Byte* item,UINT variant,void* callback,Byte* context,v
     auto& order=span.chain;
     const bool selected=wide && mayTry && Active();
     const bool eligible=selected && !group && !order.inside && where.pass==selectedPass &&
-                        pass==where.pass && variant==pass && KnownUnits(item,next);
+        forward::Accept(selectedPass,pass,variant,UINT(where.pass==forward::stage)) && KnownUnits(item,next);
     if(selected){++span.survey.items;span.survey.refused+=!eligible;}
     if(order.call && (!eligible || !order.Follows(where,holder,context,item)))span.Close(true);
     if(!eligible || !order.Start(where,holder,context,item,next))
@@ -446,7 +449,8 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
     }
     // pass 1 also contains a distinct Forward variant. That shader
     // consumes the full light environment and writes just one colour.
-    const bool wanted=mode==Mode::inspect ? scene.span!=0 : mayTry && !flags && unsigned(pass)==selectedPass;
+    const bool wanted=mode==Mode::inspect ? scene.span!=0 :
+        mayTry && forward::Accept(selectedPass,unsigned(pass),selectedPass,unsigned(flags));
     if(!wanted || !context || !Active()) {
         if(wide && span.chain.call)span.Close(true);
         original(level,context,pass,copies,flags,cache);return;
@@ -461,7 +465,8 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
         } else {span.Close(true);original(level,context,pass,copies,flags,cache);}
         return;
     }
-    Group active{At<ID3D11DeviceContext*>(context,8),unsigned(pass),unsigned(flags),copies,++c.groups};
+    const UINT effective=mode==Mode::inspect?unsigned(pass):selectedPass;
+    Group active{At<ID3D11DeviceContext*>(context,8),effective,unsigned(flags),copies,++c.groups};
     active.hint={level,copies};
     group=&active;
     if(mode!=Mode::inspect)active.running=trial.Start(active);
@@ -478,9 +483,8 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
 bool MatchesSpan(UINT rva,UINT bytes,UINT expected) noexcept {
     return edf::Readable(image+rva,bytes) && Stamp(image+rva,bytes)==expected;
 }
-// The frame pacer has already validated and redirected the material
-// handler at 0x10FF77C. Verify its claim, near thunk and shared in-module
-// callback instead of accepting an arbitrary E8 in this five-byte range.
+// The constant uploader can be installed by the palette owner.
+// Verify the claim, near thunk and the actual code module before use.
 const void* OwnedCallback(unsigned rva,const char* source) noexcept {
     const auto* site=image+rva;
     if(!edf::Readable(site,5) || site[0]!=0xE8)return nullptr;
@@ -501,9 +505,9 @@ const void* OwnedCallback(unsigned rva,const char* source) noexcept {
 bool MaterialsMatch() noexcept {
     if(MatchesSpan(kLod,0x240,0x22C723A8u))return true;
     if(!MatchesSpan(kLod,0x15C,0x73A3B783u) || !MatchesSpan(0x10FF781,0xDF,0xE0D200BDu))return false;
-    const auto* material=OwnedCallback(0x10FF77C,"frame_pacing.cpp");
-    if(!material || material!=OwnedCallback(0x10FF59C,"frame_pacing.cpp") ||
-       material!=OwnedCallback(0x10FF8FE,"frame_pacing.cpp"))return false;
+    // Ask the owner to verify its successful install, unchanged thunk
+    // and exact ApplyMaterial destination at this particular call.
+    if(!FrameMaterialRedirect(0x10FF77C))return false;
     // Preserve the dispatcher's own signatures too. The palette module
     // can own the one constant upload after InstallMaterials succeeded.
     return MatchesSpan(0x1151330,0x7D,0x30D1530Eu) && MatchesSpan(0x1145000,0x180,0x3FF71187u) &&
@@ -528,6 +532,7 @@ bool InstallLoops() noexcept {
     case 0:return InstallLoop<0>() && InstallLoop<1>();
     case 1:return InstallLoop<2>() && InstallLoop<3>();
     case 3:return InstallLoop<4>() && InstallLoop<5>();
+    case forward::stage:return InstallLoop<6>();
     default:return false;
     }
 }
@@ -580,12 +585,15 @@ bool Install(bool diagnostic) noexcept {
     else return false;
     if(mode!=Mode::inspect) {
         const auto n=GetEnvironmentVariableW(L"EDF6_INSTANCE12_PASS",value,12);
-        if(n!=1 || (value[0]!=L'0' && value[0]!=L'1' && value[0]!=L'3'))return false;
+        if(n!=1 || (value[0]!=L'0' && value[0]!=L'1' && value[0]!=L'3' && value[0]!=L'5'))return false;
         selectedPass=unsigned(value[0]-L'0');
     }
     const auto chainLength=GetEnvironmentVariableW(L"EDF6_INSTANCE12_CHAIN",value,12);
     if(chainLength && (chainLength!=1 || (value[0]!=L'0' && value[0]!=L'1')))return false;
     const bool requestWide=mode!=Mode::inspect && (!chainLength || value[0]==L'1');
+    // The forward technique must be reached via its distinct audited
+    // map loop. Never infer a forward submission from the pass alone.
+    if(selectedPass==forward::stage && !requestWide)return false;
     const bool programs=MaterialsMatch();
     const bool caller=MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu);
     const bool stream=MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);

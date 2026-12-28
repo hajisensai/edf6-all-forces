@@ -20,13 +20,19 @@ constexpr GUID kIdentifier={0x1bb7bf57,0x07a2,0x4569,{0x9c,0xdd,0xe2,0x99,0xca,0
 constexpr GUID kCode={0x8a94c55b,0xa217,0x4055,{0x89,0xd8,0xd8,0x55,0x5c,0xf2,0x0d,0xa2}};
 constexpr GUID kDeclaration={0xfc50136d,0xe230,0x4d24,{0x9a,0x28,0xde,0x7b,0x64,0xb0,0xf4,0x4d}};
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxBytes=kPitch*D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-constexpr UINT kMaxTextures=5,kMaxDraws=256,kFields=9;
-constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5;
+constexpr UINT kMaxTextures=5,kMaxDraws=256,kFields=14;
+constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5,EXTRA=9,LIGHT=10;
+static_assert(LIGHT+forward::lightSlots==kFields);
 constexpr UINT kStripe=256;
 constexpr DXGI_FORMAT kFormats[]={DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,
     DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT,
     DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_D32_FLOAT};
-constexpr UINT WidthOf(UINT i) noexcept {return i==2 || i==4 ? 8 : 4;}
+UINT WidthOf(UINT i,const Evidence& e) noexcept {
+    return i==2 || i==4 || (!i && e.Forward()) ? 8 : 4;
+}
+DXGI_FORMAT OutputFormat(UINT i,const Evidence& e) noexcept {
+    return !i && e.Forward()?DXGI_FORMAT_R16G16B16A16_FLOAT:kFormats[i];
+}
 constexpr char kCopy[]=
     "ByteAddressBuffer bytes:register(t0); RWTexture2D<uint> image:register(u0);"
     "[numthreads(64,1,1)] void main(uint3 p:SV_DispatchThreadID){"
@@ -105,6 +111,7 @@ struct Image {
     ComPtr<ID3D12Resource> blocks,linear;
     DXGI_FORMAT block=DXGI_FORMAT_UNKNOWN;
     D3D11_TEXTURE2D_DESC desc{};
+    UINT first=0,slices=1;
 };
 struct ProgramState {
     ComPtr<ID3D11VertexShader> vs;
@@ -137,7 +144,7 @@ struct Material {
 };
 struct Packet {
     UINT origin=0,count=0,instances=0,program=0,upload=0,firstInstance=0;
-    ComPtr<ID3D11ShaderResourceView> owners[2];
+    ComPtr<ID3D11ShaderResourceView> owners[2],lights[forward::lightSlots];
     ComPtr<ID3D11Buffer> instanceData;
     UINT stride[2]{};
     DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
@@ -153,7 +160,7 @@ struct Snapshot {
     ComPtr<ID3D11ShaderResourceView> view;
     UINT bytes=0,stride=0;
 };
-struct Frozen {ComPtr<ID3D11Buffer> constants[4];Snapshot dynamic[3];};
+struct Frozen {ComPtr<ID3D11Buffer> constants[5];Snapshot dynamic[3];};
 struct Seal {
     UINT origin=0,count=0,instances=0,program=0,pass=0,slice=0;
     UINT stride[2]{},bytes[kFields]{},vertexOffset=0,indexOffset=0;
@@ -163,7 +170,7 @@ struct Seal {
     FLOAT factors[4]{};
     ComPtr<ID3D11Buffer> vb,ib;
     ComPtr<ID3D11ShaderResourceView> matrices[2];
-    ComPtr<ID3D11ShaderResourceView> textures[kMaxTextures];
+    ComPtr<ID3D11ShaderResourceView> textures[kMaxTextures],lights[forward::lightSlots];
     ComPtr<ID3D11SamplerState> samplers[kMaxTextures];
     void Save(const Packet& p,const Evidence& e) noexcept {
         origin=p.origin;count=p.count;instances=p.instances;program=p.program;pass=e.pass;slice=e.slice;
@@ -173,6 +180,7 @@ struct Seal {
         vb=p.data[VB].buffer;ib=p.data[IB].buffer;
         vertexOffset=p.data[VB].offset;indexOffset=p.data[IB].offset;
         for(UINT i=0;i<2;++i)matrices[i]=p.owners[i];
+        for(UINT i=0;i<forward::lightSlots;++i)lights[i]=p.lights[i];
         for(UINT i=0;i<kMaxTextures;++i){textures[i]=p.material[i].view;samplers[i]=p.material[i].sampler;}
     }
     bool Matches(const Packet& p,const Evidence& e) const noexcept {
@@ -184,6 +192,7 @@ struct Seal {
            std::memcmp(factors,p.factors,sizeof(factors)) || std::memcmp(&vp,&p.vp,sizeof(vp)) ||
            std::memcmp(&rect,&p.rect,sizeof(rect)))return false;
         for(UINT i=0;i<kFields;++i)if(bytes[i]!=p.data[i].bytes)return false;
+        for(UINT i=0;i<forward::lightSlots;++i)if(lights[i].Get()!=p.lights[i].Get())return false;
         for(UINT i=0;i<kMaxTextures;++i)if(textures[i].Get()!=p.material[i].view.Get() ||
             samplers[i].Get()!=p.material[i].sampler.Get())return false;
         return true;
@@ -192,12 +201,12 @@ struct Seal {
 } // namespace
 
 void KeepProgram(ID3D11DeviceChild* object,const void* bytes,SIZE_T length) noexcept {
-    if(!object || !bytes || length<32 || length>16384)return;
+    if(!object || !bytes || length<32 || length>kForward.ps.bytes)return;
     const Signature id{UINT(length),Stamp(bytes,length)};
-    for(const auto& known:supported)if(known.vs==id || known.ps==id) {
-        if(SUCCEEDED(object->SetPrivateData(kCode,id.bytes,bytes)))object->SetPrivateData(kIdentifier,sizeof(id),&id);
-        return;
-    }
+    bool allowed=kForward.vs==id || kForward.ps==id;
+    if(!allowed)for(const auto& known:supported)if(known.vs==id || known.ps==id){allowed=true;break;}
+    if(allowed && SUCCEEDED(object->SetPrivateData(kCode,id.bytes,bytes)))
+        object->SetPrivateData(kIdentifier,sizeof(id),&id);
 }
 void KeepLayout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* input,UINT n) noexcept {
     if(!object || !input || !n || n>32)return;
@@ -227,6 +236,9 @@ struct Renderer::State {
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11ComputeShader> copy;
+    ComPtr<ID3D11Buffer> padding;
+    bool lit=false;
+    UINT descriptors=2+kMaxTextures;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
@@ -299,23 +311,26 @@ struct Renderer::State {
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
         INSTANCE_HR(host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                                                   nullptr,&isolated),"isolation");
+        lit=e.Forward();
+        if(lit)descriptors+=forward::lightSlots+1;
         const D3D12_DESCRIPTOR_RANGE ranges[]={
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures,2,0,0},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,kMaxTextures,0,0,0}};
-        D3D12_ROOT_PARAMETER params[7]{};
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures+(lit?forward::lightSlots:0u),2,0,0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,kMaxTextures,0,0,0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,3,0,0}};
+        D3D12_ROOT_PARAMETER params[8]{};
         for(UINT i=0;i<4;++i) {
             params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
             params[i].Descriptor={2*(i&1),0};
             params[i].ShaderVisibility=i<2 ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        for(UINT i=0;i<3;++i) {
+        for(UINT i=0;i<(lit?4u:3u);++i) {
             params[i+4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             params[i+4].DescriptorTable={1,&ranges[i]};
             params[i+4].ShaderVisibility=i ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_VERTEX;
         }
         D3D12_ROOT_SIGNATURE_DESC signature{};
-        signature.NumParameters=7;signature.pParameters=params;
+        signature.NumParameters=lit?8:7;signature.pParameters=params;
         signature.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ComPtr<ID3DBlob> code;
         INSTANCE_HR(serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"root serialization");
@@ -330,22 +345,29 @@ struct Renderer::State {
         viewStep=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         samplerStep=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
         rtStep=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        return Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,kMaxDraws*(kMaxTextures+2),true,resources,e) &&
+        if(lit) {
+            static constexpr Byte zero[forward::lightingView-forward::lightingBytes]{};
+            const D3D11_SUBRESOURCE_DATA init{zero,0,0};
+            D3D11_BUFFER_DESC d{};d.ByteWidth=sizeof(zero);d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+            d.Usage=D3D11_USAGE_IMMUTABLE;
+            INSTANCE_HR(host->CreateBuffer(&d,&init,&padding),"CB3 zero tail");
+        }
+        return Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,kMaxDraws*descriptors,true,resources,e) &&
                Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,kMaxDraws*kMaxTextures,true,samplers,e) &&
                Heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV,7,false,rtvs,e) &&
                Heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1,false,dsvs,e);
     }
     bool Build(Packet& p,ProgramState& state,Evidence& e) {
         for(UINT i=0;i<pipelines.size();++i)if(state.Same(pipelines[i].key)) {
-            p.program=i;return pipelines[i].program->colour==(e.pass==1) || Fail(e,"wrong pass");
+            p.program=i;return e.Accepts(*pipelines[i].program) || Fail(e,"wrong pass");
         }
         Signature vs{},ps{};
         Declaration decl{};
         if(!Read(state.vs.Get(),kIdentifier,vs) || !Read(state.ps.Get(),kIdentifier,ps))return Fail(e,"shader id");
         const auto* program=Match(vs,ps);
-        if(!program || program->colour!=(e.pass==1))return Fail(e,"shader pair");
+        if(!program || !e.Accepts(*program))return Fail(e,"shader pair");
         if(!Read(state.input.Get(),kDeclaration,decl) || !decl.count || decl.count>32)return Fail(e,"vertex declaration");
-        Byte vertex[16384]{},fragment[16384]{};
+        Byte vertex[16384]{},fragment[kForward.ps.bytes]{};
         UINT vb=vs.bytes,pb=ps.bytes;
         if(vb>sizeof(vertex) || pb>sizeof(fragment) || FAILED(state.vs->GetPrivateData(kCode,&vb,vertex)) ||
            FAILED(state.ps->GetPrivateData(kCode,&pb,fragment)) || vb!=vs.bytes || pb!=ps.bytes ||
@@ -405,10 +427,10 @@ struct Renderer::State {
             }
         }
         if(b.AlphaToCoverageEnable)return Fail(e,"alpha coverage");
-        if(e.pass==1) {
-            d.NumRenderTargets=7;d.BlendState.IndependentBlendEnable=b.IndependentBlendEnable;
-            for(UINT i=0;i<7;++i) {
-                d.RTVFormats[i]=kFormats[i];
+        if(e.Colours()) {
+            d.NumRenderTargets=e.Colours();d.BlendState.IndependentBlendEnable=b.IndependentBlendEnable;
+            for(UINT i=0;i<e.Colours();++i) {
+                d.RTVFormats[i]=OutputFormat(i,e);
                 auto& out=d.BlendState.RenderTarget[i];
                 const auto& in=b.RenderTarget[b.IndependentBlendEnable?i:0];
                 out.RenderTargetWriteMask=state.blend ? in.RenderTargetWriteMask : 15;
@@ -438,27 +460,27 @@ struct Renderer::State {
                     IID_PPV_ARGS(&result)),"native buffer");return true;
     }
     bool PrepareTargets(Evidence& e) noexcept {
-        for(UINT i=e.pass==1?0u:7u;i<8;++i) {
+        for(UINT i=e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
             ComPtr<ID3D11Resource> resource;
             if(i==7) {
                 D3D11_DEPTH_STENCIL_VIEW_DESC v{};dsv->GetDesc(&v);
                 const bool array=v.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-                if(v.Format!=kFormats[i] || v.Flags || (array ? (v.Texture2DArray.ArraySize!=1 ||
+                if(v.Format!=OutputFormat(i,e) || v.Flags || (array ? (v.Texture2DArray.ArraySize!=1 ||
                    v.Texture2DArray.MipSlice) : (v.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D || v.Texture2D.MipSlice)))
                     return Fail(e,"D32 view");
                 p.slice=e.slice=array ? v.Texture2DArray.FirstArraySlice : 0;
                 dsv->GetResource(&resource);
             } else {
                 D3D11_RENDER_TARGET_VIEW_DESC v{};targets[i]->GetDesc(&v);
-                if(v.Format!=kFormats[i] || v.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || v.Texture2D.MipSlice)
+                if(v.Format!=OutputFormat(i,e) || v.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || v.Texture2D.MipSlice)
                     return Fail(e,"G-buffer view");
                 p.slice=0;targets[i]->GetResource(&resource);
             }
             INSTANCE_HR(resource.As(&p.source),"output texture");
             D3D11_TEXTURE2D_DESC d{};p.source->GetDesc(&d);
             if(d.MipLevels!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality || d.ArraySize<=p.slice ||
-               d.Usage!=D3D11_USAGE_DEFAULT || d.Format!=(i==7 ? DXGI_FORMAT_R32_TYPELESS : kFormats[i]))
+               d.Usage!=D3D11_USAGE_DEFAULT || d.Format!=(i==7 ? DXGI_FORMAT_R32_TYPELESS : OutputFormat(i,e)))
                 return Fail(e,"output shape");
             if(!e.width){e.width=d.Width;e.height=d.Height;}
             if(e.width!=d.Width || e.height!=d.Height)return Fail(e,"output extent");
@@ -466,13 +488,13 @@ struct Renderer::State {
         if(!e.proof && (acceptedWidth!=e.width || acceptedHeight!=e.height))return Fail(e,"extent changed");
         // The live depth and colour are never opened by the other API.
         // D3D11 owns the seed and the final ordered return copies.
-        const UINT64 volume=UINT64(e.width)*e.height*(e.pass==1?40u:4u);
+        const UINT64 volume=UINT64(e.width)*e.height*e.PixelBytes();
         if(volume>UINT64(384)*1024*1024)return Fail(e,"private target budget");
         MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
-        const UINT64 temporary=e.proof ? UINT64(e.width)*e.height*12 : 0;
+        const UINT64 temporary=e.proof ? UINT64(e.width)*e.height*(lit?16u:12u) : 0;
         if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<temporary+(planes[7].work.host?0:volume))
             return Fail(e,"temporary proof memory",E_OUTOFMEMORY);
-        for(UINT i=e.pass==1?0u:7u;i<8;++i) {
+        for(UINT i=e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
             if(p.work.host) {
                 D3D11_TEXTURE2D_DESC old{};p.work.host->GetDesc(&old);
@@ -482,7 +504,7 @@ struct Renderer::State {
             D3D11_TEXTURE2D_DESC d{};
             d.Width=e.width;d.Height=e.height;
             d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
-            d.Format=i==7 ? DXGI_FORMAT_R32_TYPELESS : kFormats[i];
+            d.Format=i==7 ? DXGI_FORMAT_R32_TYPELESS : OutputFormat(i,e);
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE | (i==7 ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET);
             Link work;
             if(!work.Create(host.Get(),device.Get(),d,e))return false;
@@ -496,14 +518,14 @@ struct Renderer::State {
             }
             p.work=std::move(work);
         }
-        const UINT first=e.pass==1?0u:7u;
+        const UINT first=e.First();
         if(e.proof) {
             D3D11_TEXTURE2D_DESC d{};planes[first].work.host->GetDesc(&d);
             d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             INSTANCE_HR(host->CreateTexture2D(&d,nullptr,&before),"initial staging");
         }
         Scope scope(dc.Get(),isolated.Get());
-        for(UINT i=first;i<8;++i) {
+        for(UINT i=first;i<8;i=e.Next(i)) {
             auto& p=planes[i];
             dc->CopySubresourceRegion(p.work.host.Get(),0,0,0,0,p.source.Get(),p.slice,nullptr);
         }
@@ -517,7 +539,7 @@ struct Renderer::State {
         bool same=view && (!dsv || dsv.Get()==view.Get());
         for(UINT i=0;i<8;++i) {
             ComPtr<ID3D11RenderTargetView> retained;retained.Attach(rt[i]);
-            if(e.pass==1 && i<7) {
+            if(i<e.Colours()) {
                 if(!retained || (dsv && targets[i].Get()!=retained.Get()))same=false;
                 if(!dsv)targets[i]=retained;
             } else if(retained)same=false;
@@ -545,40 +567,101 @@ struct Renderer::State {
         }
     }
     static UINT Blocks(UINT size,UINT mip) noexcept {return (std::max)(1u,((size>>mip)+3)/4);}
-    bool PrepareImage(Material& m,Evidence& e) {
+    bool Lighting(Packet& p,Evidence& e) {
+        if(!Constant(p,4,forward::lightingBytes,e))return false;
+        UINT total=0;
+        for(UINT i=0;i<forward::lightSlots;++i) {
+            auto& view=p.lights[i];
+            dc->PSGetShaderResources(7+i,1,&view);
+            if(!view)return Fail(e,"missing light grid");
+            D3D11_SHADER_RESOURCE_VIEW_DESC d{};view->GetDesc(&d);
+            const bool ext=d.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
+            if(d.Format!=DXGI_FORMAT_UNKNOWN || (ext ? d.BufferEx.Flags!=0 :
+               d.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER))return Fail(e,"light view");
+            const auto first=ext ? d.BufferEx.FirstElement : d.Buffer.FirstElement;
+            const auto elements=ext ? d.BufferEx.NumElements : d.Buffer.NumElements;
+            auto& block=p.data[LIGHT+i];
+            ComPtr<ID3D11Resource> r;view->GetResource(&r);
+            INSTANCE_HR(r.As(&block.buffer),"light storage");
+            const auto b=Describe(block.buffer.Get());
+            if(!(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) ||
+               !forward::Structured(i,b.StructureByteStride,first,elements,b.ByteWidth))return Fail(e,"light range");
+            // The audited map loop updates instance data only. Crossing
+            // a light-grid change ends this run before the new drawing.
+            if(!draws.empty() && draws.front().lights[i].Get()!=view.Get())return Fail(e,"light set changed");
+            block.offset=first*b.StructureByteStride;block.bytes=elements*b.StructureByteStride;
+            total+=block.bytes;
+        }
+        e.lightBytes=total;
+        return true;
+    }
+    bool ForwardImage(const Material& m,Image& image,bool shadow,Evidence& e) noexcept {
+        const auto& d=image.desc;
+        const auto& v=m.desc;
+        if(shadow) {
+            const auto& a=v.Texture2DArray;
+            if(v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2DARRAY || v.Format!=DXGI_FORMAT_R32_FLOAT ||
+               d.Format!=DXGI_FORMAT_R32_TYPELESS || d.MipLevels!=1 || a.MostDetailedMip || a.MipLevels!=1 ||
+               d.BindFlags!=(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL) ||
+               !forward::Shadow(a.FirstArraySlice,a.ArraySize,d.ArraySize))
+                return Fail(e,"shadow view");
+            image.slices=d.ArraySize;e.shadowSlices=a.ArraySize;
+            return true;
+        }
+        const bool array=v.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+        if((!array && v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE) || d.Width!=d.Height ||
+           d.Format!=DXGI_FORMAT_BC6H_UF16 || v.Format!=d.Format || !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE) ||
+           d.BindFlags!=D3D11_BIND_SHADER_RESOURCE)return Fail(e,"environment cube");
+        const auto first=array?v.TextureCubeArray.First2DArrayFace:0u;
+        const auto count=array?v.TextureCubeArray.NumCubes:1u;
+        const auto mip=array?v.TextureCubeArray.MostDetailedMip:v.TextureCube.MostDetailedMip;
+        const auto levels=array?v.TextureCubeArray.MipLevels:v.TextureCube.MipLevels;
+        if(!forward::Cube(first,count,d.ArraySize,mip,levels,d.MipLevels))return Fail(e,"environment range");
+        image.first=first;image.slices=e.cubeFaces=6*count;
+        return true;
+    }
+    bool PrepareImage(Material& m,UINT slot,Evidence& e) {
         ComPtr<ID3D11Resource> src11;m.view->GetResource(&src11);
         ComPtr<ID3D11Texture2D> source;
         INSTANCE_HR(src11.As(&source),"sampled texture");
-        for(UINT i=0;i<images.size();++i)if(images[i].source.Get()==source.Get()){m.image=i;return true;}
-        if(!e.proof)return Fail(e,"texture generation");
         Image a{};a.source=source;
         auto& d=a.desc;source->GetDesc(&d);
-        if(d.SampleDesc.Count!=1 || d.SampleDesc.Quality || d.ArraySize!=1 || !d.MipLevels ||
+        const bool layered=lit && slot>=forward::materialSlots;
+        if(d.SampleDesc.Count!=1 || d.SampleDesc.Quality || !d.MipLevels ||
            d.MipLevels>D3D12_REQ_MIP_LEVELS || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE) ||
-           d.CPUAccessFlags || d.BindFlags!=D3D11_BIND_SHADER_RESOURCE ||
-           (d.MiscFlags&(D3D11_RESOURCE_MISC_TEXTURECUBE|D3D11_RESOURCE_MISC_RESOURCE_CLAMP)))
-            return Fail(e,"material image");
-        if(!post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
+           d.CPUAccessFlags || (d.MiscFlags&D3D11_RESOURCE_MISC_RESOURCE_CLAMP))return Fail(e,"material image");
+        if(layered) {
+            if(!ForwardImage(m,a,slot==4,e))return false;
+        } else if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
+                  d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || (d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE))
+            return Fail(e,"material view");
+        for(UINT i=0;i<images.size();++i)if(images[i].source.Get()==source.Get() &&
+            images[i].first==a.first && images[i].slices==a.slices){m.image=i;return true;}
+        if(!e.proof)return Fail(e,"texture generation");
+        if(layered || !post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
             a.block=Block(d.Format);
             D3D11_TEXTURE2D_DESC link=d;link.Usage=D3D11_USAGE_DEFAULT;
+            link.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(a.block!=DXGI_FORMAT_UNKNOWN) {
-                link.Width=Blocks(d.Width,0);link.Height=0;link.MipLevels=1;link.Format=a.block;
-                for(UINT i=0;i<d.MipLevels;++i)link.Height+=Blocks(d.Height,i);
+                link.Width=Blocks(d.Width,0);link.Height=0;link.MipLevels=1;link.ArraySize=1;link.Format=a.block;
+                for(UINT i=0;i<d.MipLevels;++i)link.Height+=Blocks(d.Height,i)*a.slices;
+                if(link.Height>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)return Fail(e,"block extent");
             }
-            const UINT64 allowance=UINT64(link.Width)*link.Height*(a.block==DXGI_FORMAT_UNKNOWN ? 16u : 48u);
+            const UINT64 allowance=UINT64(link.Width)*link.Height*link.ArraySize*
+                (a.block==DXGI_FORMAT_UNKNOWN ? (layered?4u:16u) : 48u);
             if(allowance>UINT64(192)*1024*1024-textureBytes)return Fail(e,"texture allocation budget");
             if(!a.copy.Create(host.Get(),device.Get(),link,e))return false;
             if(a.block!=DXGI_FORMAT_UNKNOWN) {
                 a.blocks=std::move(a.copy.gpu);
                 D3D12_RESOURCE_DESC native{};native.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
                 native.Width=d.Width;native.Height=d.Height;native.Format=d.Format;
-                native.MipLevels=UINT16(d.MipLevels);native.DepthOrArraySize=1;native.SampleDesc.Count=1;
+                native.MipLevels=UINT16(d.MipLevels);native.DepthOrArraySize=UINT16(a.slices);native.SampleDesc.Count=1;
                 D3D12_HEAP_PROPERTIES props{};props.Type=D3D12_HEAP_TYPE_DEFAULT;
                 props.CreationNodeMask=props.VisibleNodeMask=1;
                 INSTANCE_HR(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&native,common,nullptr,
                     IID_PPV_ARGS(&a.copy.gpu)),"BC texture");
                 UINT64 bytes=0;
-                device->GetCopyableFootprints(&native,0,d.MipLevels,0,nullptr,nullptr,nullptr,&bytes);
+                device->GetCopyableFootprints(&native,0,d.MipLevels*a.slices,0,nullptr,nullptr,nullptr,&bytes);
                 if(!bytes || bytes==UINT64_MAX || !Allocate(bytes,a.linear,e))return Fail(e,"BC footprint");
             }
             textureBytes+=allowance;
@@ -589,8 +672,9 @@ struct Renderer::State {
         if(!a.copy.host)return;
         if(!a.blocks){dc->CopyResource(a.copy.host.Get(),a.source.Get());return;}
         UINT y=0;
-        for(UINT i=0;i<a.desc.MipLevels;++i) {
-            dc->CopySubresourceRegion(a.copy.host.Get(),0,0,y,0,a.source.Get(),i,nullptr);
+        for(UINT slice=0;slice<a.slices;++slice)for(UINT i=0;i<a.desc.MipLevels;++i) {
+            const auto index=D3D11CalcSubresource(i,a.first+slice,a.desc.MipLevels);
+            dc->CopySubresourceRegion(a.copy.host.Get(),0,0,y,0,a.source.Get(),index,nullptr);
             y+=Blocks(a.desc.Height,i);
         }
     }
@@ -598,23 +682,25 @@ struct Renderer::State {
         auto* cmd=list.Get();
         if(!a.blocks){Move(cmd,a.copy.gpu.Get(),common,pixel);return;}
         const auto desc=a.copy.gpu->GetDesc();
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT offsets[D3D12_REQ_MIP_LEVELS]{};
-        device->GetCopyableFootprints(&desc,0,desc.MipLevels,0,offsets,nullptr,nullptr,nullptr);
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT offsets[D3D12_REQ_MIP_LEVELS*forward::maxSlices];
+        const UINT total=UINT(desc.MipLevels)*a.slices;
+        device->GetCopyableFootprints(&desc,0,total,0,offsets,nullptr,nullptr,nullptr);
         Move(cmd,a.blocks.Get(),common,src);Move(cmd,a.linear.Get(),common,dst);
         D3D12_TEXTURE_COPY_LOCATION tex{},buf{};
         tex.pResource=a.blocks.Get();tex.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         buf.pResource=a.linear.Get();buf.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         UINT y=0;
-        for(UINT i=0;i<desc.MipLevels;++i) {
+        for(UINT i=0;i<total;++i) {
             auto& b=buf.PlacedFootprint;
             b=offsets[i];b.Footprint.Format=a.block;
-            b.Footprint.Width=Blocks(a.desc.Width,i);b.Footprint.Height=Blocks(a.desc.Height,i);
+            const UINT mip=i%desc.MipLevels;
+            b.Footprint.Width=Blocks(a.desc.Width,mip);b.Footprint.Height=Blocks(a.desc.Height,mip);
             const D3D12_BOX region{0,y,0,b.Footprint.Width,y+b.Footprint.Height,1};
             cmd->CopyTextureRegion(&buf,0,0,0,&tex,&region);y+=b.Footprint.Height;
         }
         Move(cmd,a.blocks.Get(),src,common);Move(cmd,a.linear.Get(),dst,src);
         Move(cmd,a.copy.gpu.Get(),common,dst);tex.pResource=a.copy.gpu.Get();
-        for(UINT i=0;i<desc.MipLevels;++i) {
+        for(UINT i=0;i<total;++i) {
             tex.SubresourceIndex=i;buf.PlacedFootprint=offsets[i];
             cmd->CopyTextureRegion(&tex,0,0,0,&buf,nullptr);
         }
@@ -623,13 +709,14 @@ struct Renderer::State {
 
     bool Constant(Packet& p,UINT i,UINT minimum,Evidence& e) {
         if(!minimum)return true;
-        const UINT index=2*(i&1u);
+        const UINT index=i==4?3u:2*(i&1u);
         ComPtr<ID3D11Buffer> actual;
         UINT first=0,slots=0;
         if(i<2)dc->VSGetConstantBuffers1(index,1,&actual,&first,&slots);
         else dc->PSGetConstantBuffers1(index,1,&actual,&first,&slots);
         const auto b=Describe(actual.Get());
         if(first || slots<minimum/16 || b.ByteWidth<minimum || b.ByteWidth>65536 ||
+           (i==4 && b.ByteWidth!=forward::lightingBytes) ||
            b.ByteWidth%16 || b.BindFlags!=D3D11_BIND_CONSTANT_BUFFER)return Fail(e,"constant range");
         if(frozen.size()<=draws.size())frozen.emplace_back();
         auto& snapshot=frozen[draws.size()].constants[i];
@@ -741,13 +828,18 @@ struct Renderer::State {
             auto& input=p.data[i];
             if(!input.bytes)continue;
             input.copy=true;
-            if(i<CB)for(const auto& earlier:draws) {
+            if(i<CB || i>=LIGHT)for(const auto& earlier:draws) {
                 const auto& item=earlier.data[i];
                 if(item.buffer.Get()==input.buffer.Get() && item.bytes==input.bytes && item.offset==input.offset) {
                     input.at=item.at;input.copy=false;break;
                 }
             }
             if(!input.copy)continue;
+            if(i>=LIGHT) {
+                const auto pos=forward::Place(bytes,forward::Stride(i-LIGHT),input.bytes,kMaxBytes);
+                if(pos==UINT_MAX)return Fail(e,"light descriptor alignment");
+                bytes=pos;
+            }
             if(input.bytes>kMaxBytes-bytes)return Fail(e,"instance page full");
             input.at=bytes;
             bytes=(bytes+input.bytes+255u)&~255u;
@@ -791,13 +883,16 @@ struct Renderer::State {
         for(UINT i=0;i<2;++i)p.owners[i]=p.matrices[i];
         if(!Freeze(p,e))return false;
         for(UINT i=0;i<4;++i)if(!Constant(p,i,pipe.program->constants[i],e))return false;
+        if(lit && !Lighting(p,e))return false;
         for(UINT i=0;i<pipe.program->textures;++i) {
             auto& m=p.material[i];
-            dc->PSGetShaderResources(2+i,1,&m.view);dc->PSGetSamplers(i,1,&m.sampler);
-            if(!m.sampler || !m.view)return Fail(e,"material missing");
+            dc->PSGetShaderResources(2+i,1,&m.view);
+            if(i<pipe.program->Samplers())dc->PSGetSamplers(i,1,&m.sampler);
+            if(!m.view || (i<pipe.program->Samplers() && !m.sampler))return Fail(e,"material missing");
+            if(lit && i>=forward::materialSlots && !draws.empty() &&
+               m.view.Get()!=draws.front().material[i].view.Get())return Fail(e,"lighting view changed");
             m.view->GetDesc(&m.desc);
-            if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D)return Fail(e,"material view");
-            if(!PrepareImage(m,e))return false;
+            if(!PrepareImage(m,i,e))return false;
         }
         if(!Output(e))return false;
         if(!e.proof && (draws.size()>=proof.size() || !proof[draws.size()].Matches(p,e)))
@@ -818,7 +913,7 @@ struct Renderer::State {
         Scope scope(dc.Get(),isolated.Get());
         ID3D11RenderTargetView* rt[7]{};
         for(UINT i=0;i<7;++i)rt[i]=targets[i].Get();
-        dc->OMSetRenderTargets(e.pass==1?7:0,e.pass==1?rt:nullptr,dsv.Get());
+        dc->OMSetRenderTargets(e.Colours(),e.Colours()?rt:nullptr,dsv.Get());
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for(auto& p:draws) {
             const auto& pipe=pipelines[p.program];const auto& s=pipe.key;
@@ -836,9 +931,13 @@ struct Renderer::State {
                 dc->VSSetConstantBuffers(2*i,1,p.data[CB+i].buffer.GetAddressOf());
                 dc->PSSetConstantBuffers(2*i,1,p.data[CB+2+i].buffer.GetAddressOf());
             }
+            if(lit) {
+                dc->PSSetConstantBuffers(3,1,p.data[EXTRA].buffer.GetAddressOf());
+                for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(i+7,1,p.lights[i].GetAddressOf());
+            }
             for(UINT i=0;i<pipe.program->textures;++i) {
                 dc->PSSetShaderResources(i+2,1,p.material[i].view.GetAddressOf());
-                dc->PSSetSamplers(i,1,p.material[i].sampler.GetAddressOf());
+                if(i<pipe.program->Samplers())dc->PSSetSamplers(i,1,p.material[i].sampler.GetAddressOf());
             }
             dc->DrawIndexedInstanced(p.count,p.instances,0,0,0);++e.replayed;
             coverage::Count(p.origin,coverage::Op::DrawIndexedInstanced,coverage::Path::Game11);
@@ -870,7 +969,9 @@ struct Renderer::State {
             auto& data=p.data[i];
             if(!data.copy)continue;
             const D3D11_BOX range{data.offset,0,0,data.offset+data.bytes,1,1};
-            dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at,0,0,data.buffer.Get(),0,i>=CB ? nullptr : &range);
+            dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at,0,0,data.buffer.Get(),0,
+                                      i>=CB && i<LIGHT ? nullptr : &range);
+            if(i==EXTRA)dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at+data.bytes,0,0,padding.Get(),0,nullptr);
         }
         dc->CSSetShader(copy.Get(),nullptr,0);
         dc->CSSetShaderResources(0,1,atlas.input.GetAddressOf());
@@ -887,7 +988,7 @@ struct Renderer::State {
         const auto base=atlas.geometry->GetGPUVirtualAddress();
         for(UINT i=0;i<4;++i)if(p.data[CB+i].bytes)
             cmd->SetGraphicsRootConstantBufferView(i,base+p.data[CB+i].at);
-        const UINT start=id*(2+kMaxTextures);
+        const UINT start=id*descriptors;
         auto cpu=resources->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=start*viewStep;
         auto gpu=resources->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=start*viewStep;
         auto sample=samplers->GetCPUDescriptorHandleForHeapStart();sample.ptr+=id*kMaxTextures*samplerStep;
@@ -915,9 +1016,29 @@ struct Renderer::State {
             if(i<pipe.program->textures) {
                 const auto& m=p.material[i];
                 input=images[m.image].copy.gpu.Get();
-                v.Format=m.desc.Format;v.Texture2D.MipLevels=m.desc.Texture2D.MipLevels;
-                v.Texture2D.MostDetailedMip=m.desc.Texture2D.MostDetailedMip;
-                D3D11_SAMPLER_DESC a{};m.sampler->GetDesc(&a);
+                v.Format=m.desc.Format;
+                if(lit && i==3) {
+                    // Reflection declares TextureCube, not an array index.
+                    // The private resource starts at the original view's
+                    // first face and retains every cube and mip in range.
+                    const bool array=m.desc.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+                    v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBE;
+                    v.TextureCube.MipLevels=array?m.desc.TextureCubeArray.MipLevels:m.desc.TextureCube.MipLevels;
+                    v.TextureCube.MostDetailedMip=array?m.desc.TextureCubeArray.MostDetailedMip:
+                        m.desc.TextureCube.MostDetailedMip;
+                    v.TextureCube.ResourceMinLODClamp=0;
+                } else if(lit && i==4) {
+                    const auto& shadow=m.desc.Texture2DArray;
+                    v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                    v.Texture2DArray={shadow.MostDetailedMip,shadow.MipLevels,
+                        shadow.FirstArraySlice,shadow.ArraySize,0,0};
+                } else {
+                    v.Texture2D.MipLevels=m.desc.Texture2D.MipLevels;
+                    v.Texture2D.MostDetailedMip=m.desc.Texture2D.MostDetailedMip;
+                }
+            }
+            if(i<pipe.program->Samplers()) {
+                D3D11_SAMPLER_DESC a{};p.material[i].sampler->GetDesc(&a);
                 desc.Filter=D3D12_FILTER(a.Filter);
                 desc.AddressU=D3D12_TEXTURE_ADDRESS_MODE(a.AddressU);desc.AddressV=D3D12_TEXTURE_ADDRESS_MODE(a.AddressV);
                 desc.AddressW=D3D12_TEXTURE_ADDRESS_MODE(a.AddressW);
@@ -927,6 +1048,22 @@ struct Renderer::State {
             }
             device->CreateShaderResourceView(input,&v,cpu);cpu.ptr+=viewStep;
             device->CreateSampler(&desc,sample);sample.ptr+=samplerStep;
+        }
+        if(lit) {
+            for(UINT i=0;i<forward::lightSlots;++i) {
+                const auto& data=p.data[LIGHT+i];
+                D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+                view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+                view.Buffer.StructureByteStride=forward::Stride(i);
+                view.Buffer.FirstElement=data.at/forward::Stride(i);
+                view.Buffer.NumElements=data.bytes/forward::Stride(i);
+                device->CreateShaderResourceView(atlas.geometry.Get(),&view,cpu);cpu.ptr+=viewStep;
+            }
+            const D3D12_CONSTANT_BUFFER_VIEW_DESC cb{base+p.data[EXTRA].at,forward::lightingView};
+            device->CreateConstantBufferView(&cb,cpu);
+            gpu.ptr+=(kMaxTextures+forward::lightSlots)*viewStep;
+            cmd->SetGraphicsRootDescriptorTable(7,gpu);
         }
         const auto& r=p.vp;
         const D3D12_VIEWPORT view{r.TopLeftX,r.TopLeftY,r.Width,r.Height,r.MinDepth,r.MaxDepth};
@@ -953,14 +1090,14 @@ struct Renderer::State {
         cmd->CopyTextureRegion(&to,0,0,0,&from,&box);
         Move(cmd,atlas.packed.gpu.Get(),src,common);Move(cmd,atlas.geometry.Get(),dst,read);
         for(auto& a:images)RecordImage(a);
-        for(UINT i=e.pass==1?0u:7u;i<8;++i)Move(cmd,planes[i].work.gpu.Get(),common,i==7?depth:render);
+        for(UINT i=e.First();i<8;i=e.Next(i))Move(cmd,planes[i].work.gpu.Get(),common,i==7?depth:render);
         cmd->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]={resources.Get(),samplers.Get()};cmd->SetDescriptorHeaps(2,heaps);
         const auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart(),view=dsvs->GetCPUDescriptorHandleForHeapStart();
-        cmd->OMSetRenderTargets(e.pass==1?7:0,e.pass==1?&rtv:nullptr,TRUE,&view);
+        cmd->OMSetRenderTargets(e.Colours(),e.Colours()?&rtv:nullptr,TRUE,&view);
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for(UINT i=0;i<draws.size();++i)Emit(i,draws[i]);
-        for(UINT i=e.pass==1?0u:7u;i<8;++i)Move(cmd,planes[i].work.gpu.Get(),i==7?depth:render,common);
+        for(UINT i=e.First();i<8;i=e.Next(i))Move(cmd,planes[i].work.gpu.Get(),i==7?depth:render,common);
         for(auto& a:images)Move(cmd,a.copy.gpu.Get(),pixel,common);
         Move(cmd,atlas.geometry.Get(),read,common);
         INSTANCE_HR(cmd->Close(),"close list");return true;
@@ -975,7 +1112,7 @@ struct Renderer::State {
         ComPtr<ID3D11Texture2D> actual,candidate;
         INSTANCE_HR(host->CreateTexture2D(&d,nullptr,&actual),"original readback");
         INSTANCE_HR(host->CreateTexture2D(&d,nullptr,&candidate),"candidate readback");
-        const bool visible=i==(e.pass==1?0u:7u);
+        const bool visible=i==e.First();
         for(UINT y=0;y<e.height;y+=d.Height) {
             const auto n=(std::min)(d.Height,e.height-y);
             const D3D11_BOX area{0,y,0,e.width,y+n,1};
@@ -991,7 +1128,7 @@ struct Renderer::State {
                     return Fail(e,"proof mapping",hr);
                 }
             }
-            const UINT width=WidthOf(i);
+            const UINT width=WidthOf(i,e);
             for(UINT row=0;row<n;++row) {
                 auto line=[&](UINT k,UINT offset){return static_cast<const Byte*>(m[k].pData)+SIZE_T(offset)*m[k].RowPitch;};
                 const auto* a=line(0,row);const auto* b=line(1,row);
@@ -1001,7 +1138,13 @@ struct Renderer::State {
                     const auto* prior=reinterpret_cast<const UINT*>(line(2,y+row));
                     for(UINT x=0;x<e.width;++x) {
                         if(i==7){e.originalZ+=original[x]!=prior[x];e.candidateZ+=replay[x]!=prior[x];}
-                        else {
+                        else if(lit) {
+                            // RGB visibility and alpha have separate contracts.
+                            const auto* baseline=line(2,y+row)+width*x;
+                            const bool live=std::memcmp(a+width*x,baseline,6)!=0;
+                            const bool candidateChanged=std::memcmp(b+width*x,baseline,6)!=0;
+                            e.changed+=live;e.delta.visibilityChanges+=live!=candidateChanged;
+                        } else {
                             const bool live=original[x]!=prior[x],candidateChanged=replay[x]!=prior[x];
                             e.changed+=live;e.delta.visibilityChanges+=live!=candidateChanged;
                         }
@@ -1018,7 +1161,10 @@ struct Renderer::State {
                     UINT changes=0;
                     for(UINT lane=0;lane<width;++lane)changes+=left[lane]!=right[lane];
                     e.different+=changes;
-                    e.delta.Record(i,left,right,changes);
+                    if(lit && !i) {
+                        e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
+                        e.delta.Record(4,left,right,changes); // RGBA16F
+                    } else e.delta.Record(i,left,right,changes);
                 }
             }
             for(UINT k=0;k<count;++k)dc->Unmap(in[k],0);
@@ -1048,7 +1194,7 @@ struct Renderer::State {
         hr=dc->Wait(end11.Get(),next);
         if(FAILED(hr)){broken=true;return Fail(e,"consumer wait",hr);}
         if(e.proof) {
-            for(UINT i=e.pass==1?0u:7u;i<8;++i)if(!Compare(i,e))return false;
+            for(UINT i=e.First();i<8;i=e.Next(i))if(!Compare(i,e))return false;
             if(e.Compatible() && geometry12::Current() && epoch==geometry12::ticket) {
                 std::vector<Seal> nextProof(draws.size());
                 for(UINT i=0;i<draws.size();++i)nextProof[i].Save(draws[i],e);
@@ -1060,7 +1206,7 @@ struct Renderer::State {
         // All fallible work precedes this point. The immediate stream
         // owns every destination and no failure can replay a partial set.
         e.published=true;
-        for(UINT i=e.pass==1?0u:7u;i<8;++i) {
+        for(UINT i=e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
             dc->CopySubresourceRegion(p.source.Get(),p.slice,0,0,0,p.work.host.Get(),0,nullptr);
         }
@@ -1092,9 +1238,9 @@ bool Renderer::Retire() noexcept {
 bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e) noexcept {
     e={};e.pass=pass;e.proof=proof;
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !geometry12::Current() ||
-       (pass!=0 && pass!=1 && pass!=3))return Fail(e,"scope");
+       (pass!=0 && pass!=1 && pass!=3 && !e.Forward()))return Fail(e,"scope");
     if(state && (state->active || !state->Idle()))return Fail(e,"busy",DXGI_ERROR_WAS_STILL_DRAWING);
-    if(state && (state->epoch!=geometry12::ticket || state->dc.Get()!=dc))state.reset();
+    if(state && (state->epoch!=geometry12::ticket || state->dc.Get()!=dc || state->lit!=e.Forward()))state.reset();
     if(!proof && !Qualified())return Fail(e,"proof required");
     if(!state) {
         std::unique_ptr<State> fresh(new(std::nothrow) State);

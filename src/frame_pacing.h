@@ -4,6 +4,9 @@
 
 namespace crew {
 bool InstallFramePacing() noexcept;
+// Read-only verification for other users of a material call. An owner
+// claim alone cannot prove that the original redirect actually succeeded.
+bool FrameMaterialRedirect(unsigned rva) noexcept;
 // The game thread's spin on the render fence 0x111CC20 made a wait on its event.
 bool InstallRenderFence() noexcept;
 // The render fence's waits completed so far (each: the render thread has run every draw the game thread recorded before

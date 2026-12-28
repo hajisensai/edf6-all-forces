@@ -1,6 +1,7 @@
 // WARP exercises the complete upload / depth / HDR publication path.
 // --native <installed EDF.dll> tests the two byte-verified game programs.
 #include "gpufx/gpufx_ui12_trails.h"
+#include "frame_material_redirect.h"
 #include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
@@ -14,6 +15,44 @@ using Microsoft::WRL::ComPtr;
 using namespace crew::ui12;
 #define CHECK(expr) do{if(!(expr)){std::printf("UI12 trails failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do{const auto hr_=(expr);if(FAILED(hr_)){std::printf("UI12 trails %08lx line %d: %s\n",hr_,__LINE__,#expr);return false;}}while(0)
+// Plain data only. Never map or execute a stub. Verify both rel32 signs,
+// all owner bytes, a refused registration and an exact callback address.
+bool MaterialRedirects() {
+    using crew::pacing::IsMaterialRedirect;
+    using crew::pacing::MaterialThunk;
+    BYTE bytes[128]{};
+    auto* call=bytes+48;
+    constexpr std::uintptr_t target=0x1234567887654321ull;
+    const auto readable=[&](const BYTE* p,unsigned n) noexcept {
+        return p>=bytes && p<=bytes+sizeof(bytes)-n;
+    };
+    for(const int offset:{-48,16}) {
+        auto* thunk=call+5+offset;
+        call[0]=0xe8;std::memcpy(call+1,&offset,sizeof(offset));
+        thunk[0]=0x48;thunk[1]=0xb8;
+        std::memcpy(thunk+2,&target,sizeof(target));thunk[10]=0xff;thunk[11]=0xe0;
+        CHECK(MaterialThunk(call)==thunk);
+        const auto valid=[&](const BYTE* registered,int invalid,bool sealed,std::uintptr_t callback) {
+            const auto owner=[&](const BYTE* p) noexcept {
+                return p-call==invalid?"foreign.cpp":"frame_pacing.cpp";
+            };
+            return IsMaterialRedirect(call,registered,callback,owner,readable,
+                                      [=](const void*) noexcept {return sealed;});
+        };
+        CHECK(valid(thunk,-1,true,target));
+        CHECK(!valid(nullptr,-1,true,target) && !valid(thunk,-1,false,target));
+        CHECK(!valid(thunk,-1,true,target+1) && !valid(thunk+1,-1,true,target));
+        for(int i=0;i<5;++i) {
+            CHECK(!valid(thunk,i,true,target));
+            call[i]^=1;CHECK(!valid(thunk,-1,true,target));call[i]^=1;
+        }
+        for(int i=0;i<12;++i) {
+            thunk[i]^=1;CHECK(!valid(thunk,-1,true,target));thunk[i]^=1;
+        }
+    }
+    std::puts("material redirects: registered callback only, foreign ownership and changed bytes rejected");
+    return true;
+}
 constexpr char shader[]=R"(
 cbuffer Camera:register(b0){float4 camera[36];}
 cbuffer Object:register(b1){float4 world[3];}
@@ -318,6 +357,8 @@ bool Run(const wchar_t* path,bool debug) {
 }
 } // namespace
 int wmain(int argc,wchar_t** argv) {
+    if(!MaterialRedirects())return 1;
+    if(argc==2 && !std::wcscmp(argv[1],L"--contracts"))return 0;
     bool debug=false;const wchar_t* path=nullptr;
     for(int i=1;i<argc;++i) {
         if(!std::wcscmp(argv[i],L"--debug"))debug=true;
