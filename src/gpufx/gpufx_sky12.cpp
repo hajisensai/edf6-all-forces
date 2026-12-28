@@ -214,7 +214,7 @@ struct Blocks {
     struct Plane {UINT x=0,y=0,w=0,h=0;D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};};
     Plane planes[90]{}; // at most 6 faces and 15 mip levels
     UINT count=0;
-    UINT64 staging=0;
+    FaceStaging staging;
     D3D11_TEXTURE2D_DESC atlas{};
     D3D12_RESOURCE_DESC shape{};
     ComPtr<ID3D12Resource> raw,texture;
@@ -246,17 +246,16 @@ struct Blocks {
                 p.w=dim(d.Width,mip);p.h=dim(d.Height,mip);y+=p.h;
                 UINT64 length=0;
                 device->GetCopyableFootprints(&shape,count,1,0,&p.layout,nullptr,nullptr,&length);
-                if(!length || length>UINT_MAX)return Fail(s,"BC footprint");
-                p.layout.Offset=staging;
-                staging+=(length+511)&~UINT64(511);++count;
+                if(!staging.Place(mip,length,p.layout.Offset))return Fail(s,"BC footprint");
+                ++count;
             }
         }
-        bytes+=staging+UINT64(atlas.Width)*atlas.Height*(narrow?8:16);
+        bytes+=staging.capacity+UINT64(atlas.Width)*atlas.Height*(narrow?8:16);
         return true;
     }
     bool Allocate(ID3D12Device* device,Stats& s) noexcept {
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
-        D3D12_RESOURCE_DESC b{};b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;b.Width=staging;
+        D3D12_RESOURCE_DESC b{};b.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;b.Width=staging.capacity;
         b.Height=b.SampleDesc.Count=b.DepthOrArraySize=b.MipLevels=1;b.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         SKY_HR(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&b,D3D12_RESOURCE_STATE_COMMON,
                nullptr,IID_PPV_ARGS(&raw)),"BC staging");
@@ -274,26 +273,26 @@ struct Blocks {
     void Record(ID3D12GraphicsCommandList* list,ID3D12Resource* shared,Transition move) const noexcept {
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON,from=D3D12_RESOURCE_STATE_COPY_SOURCE,
                        to=D3D12_RESOURCE_STATE_COPY_DEST;
-        move(shared,common,from);move(raw.Get(),common,to);
+        move(shared,common,from);move(raw.Get(),common,to);move(texture.Get(),common,to);
         D3D12_TEXTURE_COPY_LOCATION in{},transfer{},out{};
         in.pResource=shared;in.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         transfer.pResource=raw.Get();transfer.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         out.pResource=texture.Get();out.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        for(UINT i=0;i<count;++i) {
+        FaceStaging::Record(shape.DepthOrArraySize,shape.MipLevels,[&](UINT i){
             const auto& p=planes[i];
             const D3D12_BOX region{p.x,p.y,0,p.x+p.w,p.y+p.h,1};
             transfer.PlacedFootprint=p.layout;
             auto& fp=transfer.PlacedFootprint.Footprint;
             fp.Width=p.w;fp.Height=p.h;fp.Format=atlas.Format;
             list->CopyTextureRegion(&transfer,0,0,0,&in,&region);
-        }
-        move(shared,from,common);move(raw.Get(),to,from);move(texture.Get(),common,to);
-        for(UINT i=0;i<count;++i) {
+        },[&](UINT i){
             transfer.PlacedFootprint=planes[i].layout;
             out.SubresourceIndex=i;
             list->CopyTextureRegion(&out,0,0,0,&transfer,nullptr);
-        }
-        move(raw.Get(),from,common);move(texture.Get(),to,common);
+        },[&](bool reading){
+            move(raw.Get(),reading?to:from,reading?from:to);
+        });
+        move(shared,from,common);move(raw.Get(),from,common);move(texture.Get(),to,common);
     }
 };
 struct Bridge {

@@ -139,8 +139,42 @@ bool Contracts() {
     return true;
 }
 }
+bool StageChecks() {
+    FaceStaging staging;
+    UINT64 offset=0;
+    REQUIRE(!staging.Place(0,0,offset) && !staging.Place(0,UINT64_MAX,offset) && !staging.Place(15,32,offset));
+    for(UINT face=0;face<6;++face) {
+        REQUIRE(staging.Place(0,4194304,offset) && !offset);
+    }
+    REQUIRE(staging.capacity==4194304 && 6*4194304-staging.capacity==20971520);
+    for(const UINT faces:{1u,6u})for(const UINT mips:{1u,3u,15u}) {
+        FaceStaging chain;
+        UINT64 start[90]{},length[90]{};
+        for(UINT i=0;i<faces*mips;++i) {
+            const UINT mip=i%mips;
+            length[i]=mip?257u-mip:513u;
+            REQUIRE(chain.Place(mip,length[i],start[i]));
+            REQUIRE(start[i]==(mip?1024u+512u*(mip-1):0u));
+        }
+        REQUIRE(chain.capacity==1024u+512u*(mips-1));
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(chain.capacity));
+        bool reading=false,valid=true;
+        UINT filled=0,loaded=0,barriers=0;
+        FaceStaging::Record(faces,mips,[&](UINT i) {
+            valid=valid && !reading && i==filled && loaded/mips==i/mips;
+            ++filled;
+            std::memset(bytes.data()+start[i],int(i+1),static_cast<std::size_t>(length[i]));
+        },[&](UINT i) {
+            valid=valid && reading && i==loaded && filled==(i/mips+1)*mips;
+            for(UINT64 j=0;j<length[i];++j)valid=valid && bytes[start[i]+j]==i+1;
+            ++loaded;
+        },[&](bool next){valid=valid && next!=reading;reading=next;++barriers;});
+        REQUIRE(valid && reading && barriers==faces*2-1 && filled==faces*mips && loaded==filled);
+    }
+    return true;
+}
 bool Contracts() {
-    REQUIRE(lifetime::Contracts());
+    REQUIRE(lifetime::Contracts() && StageChecks());
     ComPtr<ID3DBlob> program,errors;
     const auto hr=D3DCompile(skyMath,sizeof(skyMath)-1,"sky_system",nullptr,nullptr,"main","cs_5_0",
         D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);
