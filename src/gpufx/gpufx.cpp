@@ -1,5 +1,7 @@
 #include "gpufx.h"
 #include "gpufx_post12.h"
+#include "gpufx_layer12.h"
+#include "../netprobe.h"
 #include "gpufx_field12_game.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_field_color12_batch.h"
@@ -2868,6 +2870,8 @@ bool Install() noexcept {
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
+        if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
+            Log("RENDER DX12 layers disabled: alpha or history contract differs");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2893,6 +2897,7 @@ bool Install() noexcept {
 }
 
 void Tick() noexcept {
+    SetNativeLayer12Offline(Cfg().enabled && Cfg().nativeLayer12 && ConfirmedOfflineSession());
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
@@ -3115,6 +3120,8 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void Reset() noexcept {
+    SetNativeLayer12Offline(false);
+    ResetNativeLayer12();
     fieldcolor::RequestReset();
     ui12::RequestReset();
     mesh12::RequestReset();
@@ -3190,6 +3197,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         worldContext=context;
         renderer.Reset();
         ResetNativePost12();
+        ResetNativeLayer12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
