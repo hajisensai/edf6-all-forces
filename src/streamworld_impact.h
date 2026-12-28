@@ -21,7 +21,8 @@ struct Axis {
     void Cross(double t) noexcept {if(next<=t)next+=step;}
 };
 template<class Resident>
-Impact Crossed(const GroundState& ground,const Window& w,const double* p,const double* q,Resident resident) {
+Impact Crossed(const GroundState& ground,const Window& w,const double* p,const double* q,Resident resident,
+               bool includeExterior=false) {
     const double dx=q[0]-p[0],dy=q[1]-p[1],dz=q[2]-p[2];
     if(!std::isfinite(dx+dy+dz) || (dx==0. && dy==0. && dz==0.) ||
        std::abs(dx)>2.*w.half || std::abs(dz)>2.*w.half ||
@@ -38,7 +39,7 @@ Impact Crossed(const GroundState& ground,const Window& w,const double* p,const d
         const auto key=BlockOf(mx,mz);
         if(!have || key!=last) {
             last=key;have=true;
-            check=InWindow(w,key) && !resident(key);
+            check=(includeExterior || InWindow(w,key)) && !resident(key);
         }
         if(check && end>begin) {
             const double x0=std::floor(mx/kCell)*kCell,z0=std::floor(mz/kCell)*kCell;
@@ -129,7 +130,7 @@ class Flights {
         double at[3]{};
         std::uint64_t pass=0;
         std::uint32_t age=0;
-        bool taken=false;
+        bool taken=false,deferred=false;
     };
     std::unordered_map<const void*,Flight> records;
     std::uint64_t pass=0;
@@ -148,8 +149,18 @@ public:
     }
     std::size_t Size() const noexcept {return records.size();}
     template<class Capture,class Test>
-    bool Observe(const void* object,std::uint32_t age,const double* at,bool watch,Capture hold,Test test) {
+    bool Observe(const void* object,std::uint32_t age,const double* at,bool watch,const Origin& origin,
+                 const float* tail,bool deferred,Capture hold,Test test) {
         if(!watch && records.empty())return false;
+        // 0x234B35 can advance +B80 without querying a collision.
+        // While that happens +BB0 remains the actual next cast start.
+        // At 0x235E64 a completed step replaces it with the new head.
+        // Project the saved origin through the native float conversion
+        // before comparing. Never splice a changed seed into a sweep.
+        const auto matches=[&](const double* p) noexcept {
+            return tail && static_cast<float>(p[0]-origin.x)==tail[0] &&
+                   static_cast<float>(p[1]-origin.y)==tail[1] && static_cast<float>(p[2]-origin.z)==tail[2];
+        };
         auto it=records.find(object);
         if(it!=records.end()) {
             Flight& f=it->second;
@@ -159,14 +170,30 @@ public:
                 if(f.pass==pass)return f.taken;
                 f.pass=pass;
                 if(f.taken)return true;
-                // Only a single completed native step has an unambiguous
-                // segment. Never cut across turns, warps or a stale gap.
-                if(age==f.age+1u && test(f.at,at)){f.taken=true;return true;}
+                const bool next=age==f.age+1u;
+                if(deferred) {
+                    if((next || age==f.age) && matches(f.at)) {
+                        f.at[0]=origin.x+tail[0];f.at[1]=origin.y+tail[1];f.at[2]=origin.z+tail[2];
+                        f.age=age;f.deferred=true;return false;
+                    }
+                    records.erase(it);return false;
+                }
+                // A deferred range is valid only with every intervening
+                // age observed on this identity and its last query done.
+                if(f.deferred) {
+                    if(!next || !matches(at)){records.erase(it);return false;}
+                    f.at[0]=origin.x+static_cast<float>(f.at[0]-origin.x);
+                    f.at[1]=origin.y+static_cast<float>(f.at[1]-origin.y);
+                    f.at[2]=origin.z+static_cast<float>(f.at[2]-origin.z);
+                }
+                if(next && test(f.at,at,f.deferred)){f.taken=true;return true;}
                 if(!watch){records.erase(it);return false;}
             }
         }
         if(it==records.end()) {
-            if(!watch)return false;
+            // Only the original age-zero spawn can seed an observed
+            // pending cast without a previous confirmed identity.
+            if(!watch || (deferred && (age!=0 || !matches(at))))return false;
             auto ref=hold(object);
             if(!ref)return false;
             it=records.try_emplace(object).first;
@@ -174,7 +201,7 @@ public:
         }
         auto& f=it->second;
         std::memcpy(f.at,at,sizeof f.at);
-        f.age=age;f.pass=pass;
+        f.age=age;f.pass=pass;f.deferred=deferred;
         return false;
     }
 };

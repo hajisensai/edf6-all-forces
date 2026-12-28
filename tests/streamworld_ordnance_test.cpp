@@ -134,6 +134,7 @@ void Reset(std::size_t count) {
     for(auto& f:fixtures) {
         Put(previous,0,f.node);Put(f.node,kNodeCore,f.body+kBulletCore);
         Put(f.body+kBulletCore,kCoreFlags,std::uint32_t{0x610});
+        Put(f.body+kBulletCore,volley::kContactStep,std::uint8_t{1});
         Put(f.body+kBulletCore,volley::kFlightLife,std::int32_t{2400});
         f.Place(100,50,350,550,-10,0);
         previous=f.node;
@@ -171,6 +172,63 @@ void Salvo() {
     Reset(1);windowHalf=2148;
     fixtures[0].Place(2051,.01f,300,1,-10,0);Collect();
     Check(taken==1,"landed outside physical tile cover this step");
+}
+void DeferredSweeps() {
+    for(int fault=0;fault<14;++fault) {
+        Reset(1);fullyLoaded=false;
+        auto& f=fixtures.front();
+        auto* core=f.body+kBulletCore;
+        const auto step=[&](unsigned age,bool pending,float from,float to) {
+            f.Place(float(100.+age*2.-origin.x),to,float(176.-origin.z),120,-240,0);
+            Put(core,volley::kFlightAge,age);
+            Put(core,volley::kContactStep,static_cast<unsigned char>(!pending));
+            Put(core,volley::kLastCast,float((pending ? 100. : 100.+age*2.)-origin.x));
+            Put(core,volley::kLastCast+4,from);
+            Put(core,volley::kLastCast+8,float(176.-origin.z));
+            Collect();
+        };
+        // Original 0x233BD0 and 0x235D50: age changes even when
+        // +BC4 suppresses the cast, and a shift moves both endpoints.
+        step(0,true,2.f,2.f);
+        step(1,true,2.f,-2.f);
+        Check(!taken && volley::totals.swept==0,"no speculative blast before the first native cast");
+        origin={-24576.,0.,6144.};
+        switch(fault) {
+        case 1:Put(f.body,0x30,std::uint32_t{2});break;
+        case 2:++mapLoads;break;
+        case 3:Put(core,kCoreFlags,std::uint32_t{0x600});break;
+        case 4:Put(core,volley::kIgnoreFlight,std::uint8_t{1});break;
+        case 5:unreadable=core+volley::kLastCast;break;
+        case 6:Put(core,kCoreFlags,std::uint32_t{0x8610});break;
+        default:break;
+        }
+        step(fault==7 ? 5u : 2u,true,fault==8 ? 3.f : 2.f,-6.f);
+        Check(!taken && volley::totals.swept==0,"a second deferred step cannot claim an untested contact");
+        Put(core,kCoreFlags,std::uint32_t{0x610});
+        Put(core,volley::kIgnoreFlight,std::uint8_t{0});unreadable=nullptr;
+        if(fault==9)Put(core,0x6D8,std::uint64_t{1});
+        if(fault==10)Put(core,0x7B8,std::uint64_t{1});
+        if(fault==11)resident.insert({0,0});
+        if(fault==12)Put(core,volley::kFlightKind,std::uint32_t{1});
+        step(3,false,fault==13 ? -6.f : -10.f,-10.f);
+        Check(taken==(fault ? 0 : 1),"only an issued same-generation completed cast is eligible");
+        if(!fault)Check(volley::totals.swept==1,"the full three-step cast delivered a single terrain contact");
+    }
+    Reset(1);windowHalf=2148;fullyLoaded=false;
+    auto* core=fixtures[0].body+kBulletCore;
+    Put(core,volley::kContactStep,std::uint8_t{0});
+    fixtures[0].Place(2140,4,300,1000,-10,0);
+    std::memcpy(core+volley::kLastCast,core+kCorePos,12);
+    Collect();
+    Check(taken==0,"the outermost origin also waits for the native cast");
+    fixtures[0].Place(2156,-2,300,1000,-10,0);
+    Put(core,volley::kFlightAge,1);Collect();
+    Check(taken==0,"an unresolved exterior sweep cannot create a crater early");
+    fixtures[0].Place(2172,-4,300,1000,-10,0);
+    std::memcpy(core+volley::kLastCast,core+kCorePos,12);
+    Put(core,volley::kFlightAge,2);Put(core,volley::kContactStep,std::uint8_t{1});
+    Collect();Collect();
+    Check(taken==1 && volley::totals.recovered==1,"deferred exterior impact is taken exactly once after the cast");
 }
 void Fuzes() {
     for(const bool edge:{false,true}) {
@@ -669,7 +727,7 @@ void TerrainSweep() {
 }
 void Run() {
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
+    Salvo();DeferredSweeps();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }
 } // namespace
 } // namespace crew
