@@ -33,6 +33,35 @@ float Relative(const unsigned char* parent,const unsigned char* child,float* out
     for(int j=0;j<3;++j)out[j]=delta[0]*m[4*j]+delta[1]*m[4*j+1]+delta[2]*m[4*j+2];
     return Magnitude2(delta);
 }
+// Keep the original hkHalf high words and enough digits to round-trip
+// the motion vectors. In the full-cast path 0xEC4F1A..0xEC503D writes
+// angular and linear displacement per step to +28/+34. Point velocity
+// (0xDF6A50) instead uses the final +60/+70 values. Sample both; do
+// not substitute either set of values in the solver.
+void Kinematics(const unsigned char* world,const Track& track,unsigned part,
+                const unsigned char* body,bool peer) noexcept {
+    __try {
+        const auto index=At<unsigned>(body,0x80);
+        const auto* motions=At<const unsigned char*>(world,0x178);
+        if(!motions || !index || index>=At<unsigned>(world,0x180) || index>=0x100000u)return;
+        const auto* motion=motions+std::size_t{index}*0x80;
+        float q[4],v[8],integrated[6],point[3];
+        double center[3];
+        unsigned short inv[4];
+        std::memcpy(q,motion,sizeof q);std::memcpy(center,motion+0x10,sizeof center);
+        std::memcpy(integrated,motion+0x28,sizeof integrated);std::memcpy(inv,motion+0x40,sizeof inv);
+        std::memcpy(v,motion+0x60,sizeof v);std::memcpy(point,body+0x30,sizeof point);
+        Log("PERF PRIMERKIN owner=%08X mark=%.0f first_body=%X age=%u part=%u side=%s id=%X motion=%u "
+            "root=%X flags=%X dt=%.9g origin=%.9g,%.9g,%.9g com=%.17g,%.17g,%.17g q=%.9g,%.9g,%.9g,%.9g "
+            "inverse=%04X,%04X,%04X,%04X v=%.9g,%.9g,%.9g w=%.9g,%.9g,%.9g "
+            "step_v=%.9g,%.9g,%.9g step_w=%.9g,%.9g,%.9g",
+            track.owner,track.mark,track.ids[0],track.age,part,peer ? "peer" : "self",At<unsigned>(body,0x50),index,
+            At<unsigned>(motion,0x48),At<unsigned>(body,0x54),At<float>(world,0x560),point[0],point[1],point[2],
+            center[0],center[1],center[2],q[0],q[1],q[2],q[3],unsigned(inv[0]),unsigned(inv[1]),unsigned(inv[2]),
+            unsigned(inv[3]),v[0],v[1],v[2],v[4],v[5],v[6],integrated[3],integrated[4],integrated[5],
+            integrated[0],integrated[1],integrated[2]);
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 // Contact IDs and keys are captured in the native worker's event.
 // Resolve a peer only after graph completion, using its complete ID.
 // The two transforms below are the post-step poses, not TOI poses.
@@ -43,6 +72,7 @@ void ReportPeer(const unsigned char* world,const Track& track,unsigned part,
         const auto* peer=Body(world,c.peer);
         const auto* self=Body(world,track.ids[part]);
         if(!peer || !self)return;
+        Kinematics(world,track,part,peer,true);
         const auto* shape=At<const unsigned char*>(peer,0x78);
         const auto* owner=CollisionOwner(world,c.peer&0xFFFFFFu);
         const auto vt=owner ? At<std::uintptr_t>(owner,0)-reinterpret_cast<std::uintptr_t>(image) : 0u;
@@ -128,12 +158,17 @@ bool Observe(const unsigned char* world,Track& track,Cutoffs cuts={}) noexcept {
     float center[3],bladeGap=-1.f,wheelGap=-1.f,travel=0.f;
     std::memcpy(center,root+0x30,sizeof center);
     const bool showFilters=!track.age || events || track.age==900 || track.age==kLastStep;
+    // At most four full snapshots per tracked death. Otherwise only
+    // the existing PRIMERPEER endpoints, in the existing part walk.
+    const bool jointSample=cuts.mask && (events&(2u|4u|32u|64u));
+    if(jointSample || pass.contacts.peer)Kinematics(world,track,0,root,false);
     unsigned live=1,filters[kBodies]{};
     if(showFilters)filters[0]=At<unsigned>(root,0x8C);
     for(unsigned i=1;i<kBodies;++i) {
         const auto* part=i==2 ? hub : i==7 ? tail : Body(world,track.ids[i]);
         if(!part)continue;
         live|=1u<<i;
+        if(jointSample || (cuts.part==i && cuts.helper.peer))Kinematics(world,track,i,part,false);
         if(showFilters)filters[i]=At<unsigned>(part,0x8C);
         const auto range=i==2 || i==7 ? Magnitude2(local[i]) : Relative(root,part,local[i]);
         if(range>extent2)extent2=range;

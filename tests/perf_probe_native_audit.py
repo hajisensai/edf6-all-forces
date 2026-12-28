@@ -235,6 +235,17 @@ assert binary[0xEC1661:0xEC1669] == bytes.fromhex('440f2985c0050000')
 assert binary[0xEC1B85:0xEC1B95] == bytes.fromhex('440f29ad900a0000440f2985a00a0000')
 # The post-step center of mass is written as three doubles.
 assert binary[0xEC2B38:0xEC2B4A] == bytes.fromhex('410f1145100f288d10040000f2410f114d20')
+# Post-step observations use the live world motion count, native
+# step and inverse-step vectors and the actual hkHalf inverse mass.
+assert binary[0xDAB499:0xDAB4A2] == bytes.fromhex('8b8180010000894218')
+assert binary[0xEC1643:0xEC1669] == bytes.fromhex(
+    '450f108060050000498bb830050000410f10b8700500004889bdc0000000440f2985c0050000')
+assert binary[0xEC4F60:0xEC4F79] == bytes.fromhex('0f299d800600000f599d60060000410f105528f2410f104d38')
+assert binary[0xEC4F95:0xEC4F9F] == bytes.fromhex('410f115528410f135d38')
+assert binary[0xEC5038:0xEC5042] == bytes.fromhex('410f115d28410f135538')
+assert binary[0xDF6A54:0xDF6A61] == bytes.fromhex('0f1059700f104110f20f104920')
+assert binary[0xDF6B01:0xDF6B12] == bytes.fromhex('0f587960410f11380f283c244883c428c3')
+assert binary[0x11B141D:0x11B142D] == bytes.fromhex('f20f104040660f61d00f57c00fc6d2ff')
 assert binary[0xEC1C27:0xEC1C3E] == bytes.fromhex('8b4064f30f1185280100008985f0000000899dec0c0000')
 assert binary[0xEC29D4:0xEC29E9] == bytes.fromhex('0f2885900a00000f58c6410f47d40f2985900a0000')
 assert binary[0xEC2B4A:0xEC2B5B] == bytes.fromhex('0f2885900a0000410f2ec00f8347210000')

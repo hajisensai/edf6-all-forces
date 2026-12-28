@@ -17,6 +17,7 @@ import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import stage_steel_primer as stage  # noqa: E402
 import primer_joint_review as review  # noqa: E402
+import primer_momentum as momentum  # noqa: E402
 import vcobjects as vc  # noqa: E402
 
 MAIN = 'RagDollProxys.body'
@@ -95,6 +96,30 @@ class Portable(unittest.TestCase):
             review.surfaces(dict(expected_surface=first['surface']), small)
         with self.assertRaisesRegex(ValueError, 'inconsistent'):
             review.surfaces({}, dict(surface=first['surface'], swap_surface=small['swap_surface']))
+
+    def test_mass_weighted_joint_momentum_and_contact_velocity(self):
+        def record(i):
+            return dict(id=f'{i:X}', root=f'{i:X}', motion=str(i), dt='0.016666667', flags='600CA',
+                        q='0,0,0,1', com=f'{i},0,0', inverse='3F80,3F80,3F80,3F00', v='0,2,0',
+                        w='0,0,3', step_v='0,1,0', step_w='0,0,2')
+        states = [momentum.Motion.read(record(i)) for i in range(1, 9)]
+        measured = momentum.totals(states)
+        self.assertEqual(measured['mass'], 16.)
+        self.assertEqual(measured['momentum'], [0., 32., 0.])
+        self.assertEqual(measured['angular_momentum_about_com'], [0., 0., 24.])
+        self.assertEqual(measured['kinetic_energy'], 68.)
+        contact = dict(body='1', peer='2', event10='2,0,0', event20='0,1,0', flags='2000E')
+        speeds = momentum.point_measurements(contact, states[0], states[1])
+        self.assertEqual(speeds['point_speed_normal'], 3.)
+        self.assertEqual(speeds['step_com_speed_normal'], -1.)
+        self.assertIsNone(momentum.point_measurements(contact, states[0], None))
+        self.assertEqual(momentum.point_measurements({**contact, 'flags':'1'}, states[0], None)['point_speed_normal'], 5.)
+        with self.assertRaises(ValueError):
+            momentum.point_measurements(contact, states[0], states[2])
+        for invalid in (states[:-1], [*states[:-1], states[0]],
+                        [*states[:-1], momentum.Motion.read({**record(8), 'flags':'600CE'})]):
+            with self.assertRaises(ValueError):
+                momentum.totals(invalid)
 
     def test_primary_offsets_unchanged_and_all_parts_invert(self):
         self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)

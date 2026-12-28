@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 
 import _paths  # noqa: F401
+import primer_momentum as momentum
 
 PARENTS = (0, 1, 1, 3, 3, 3, 3, 1)
 KINDS = {'7012': 'centipede', '7013': 'dragonfly', '7031': 'hawkmoth', '7032': 'emperor', '7033': 'butterfly'}
@@ -119,7 +120,7 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
             pending = []
         elif '] PERF PRIMER' in line:
             name, _, data = line.split('] PERF PRIMER', 1)[1].partition(' ')
-            if name in ('DEATH', 'JOINT', 'FILTER', 'MOTION', 'PEER'):
+            if name in ('DEATH', 'JOINT', 'FILTER', 'MOTION', 'PEER', 'KIN'):
                 pending.append((name, dict(FIELDS.findall(data))))
     _require(seen == periods and seen, 'missing measurement periods')
     tracks, decisions = {}, {}
@@ -134,11 +135,19 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
             ids = _words(row['bodies'])
             _require(row['parts'] == '8' and len({v & 0xFFFFFF for v in ids}) == 8 and
                      all(v and v & 0xFFFFFF != 0xFFFFFF for v in ids), f'invalid body set {key}')
-            tracks[key] = dict(ids=ids, mark=row['mark'], samples={}, filters={}, contacts=[])
+            tracks[key] = dict(ids=ids, mark=row['mark'], samples={}, filters={}, contacts=[], states={})
         elif key in tracks:
             t, age = tracks[key], int(row['age'])
             _require(t['mark'] == row['mark'], f'changed actor mark {key}')
-            if name == 'PEER':
+            if name == 'KIN':
+                i, side = int(row['part']), row['side']
+                slot = (side, i)
+                states = t['states'].setdefault(age, {})
+                _require(0 <= i < 8 and side in ('peer', 'self') and slot not in states, 'invalid kinematics slot')
+                state = momentum.Motion.read(row)
+                _require(side == 'peer' or t['ids'][i] == state.id, 'different body generation in motion record')
+                states[slot] = state
+            elif name == 'PEER':
                 i = int(row['part'])
                 _require(0 <= i < 8 and t['ids'][i] == int(row['body'], 16), f'changed body generation {key}')
                 t['contacts'].append(row)
@@ -147,7 +156,7 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
                 _require(age not in target and row['live'] == 'FF', f'duplicate age or incomplete body set {key}')
                 target[age] = row
     _require(tracks and (not treatment or decisions.keys() == tracks.keys()), 'missing death or change decisions')
-    observations, classes = [], collections.Counter()
+    observations, classes, groups = [], collections.Counter(), []
     counts = collections.Counter()
     for key, track in tracks.items():
         samples, snapshots = track['samples'], track['filters']
@@ -181,19 +190,37 @@ def analyze(lines, periods, treatment, strict=False, hull=None):
                 counts['late_samples'] += 1
                 counts['late_readbacks'] += int(age in snapshots)
                 _require(not strict or age in snapshots, f'missing late readback {key}')
+        for age, states in track['states'].items():
+            _require(age in samples, f'orphan kinematics {key}')
+            if all(('self', i) in states for i in range(8)):
+                values = [states['self', i] for i in range(8)]
+                group = momentum.totals(values)
+                groups.append(dict(body=key[1], owner=key[0], age=age, **group))
         for row in track['contacts']:
             age = int(row['age'])
             _require(age in samples, f'missing motion {key}')
             sample = samples[age]
             label = 'peer' if row['part'] == '0' else 'least_peer'
             _require(row['peer'] == sample[label] and int(row['peer'], 16), f'unpaired contact {key}')
-            observations.append(peer_sample(row, hull))
+            observation = peer_sample(row, hull)
+            part = int(row['part'])
+            states = track['states'].get(age, {})
+            source = states.get(('self', part))
+            if source:
+                observation['speeds'] = momentum.point_measurements(row, source, states.get(('peer', part)))
+                prior = track['states'].get(age-1, {}).get(('self', part))
+                if prior and prior.id == source.id and prior.motion == source.motion:
+                    travel = momentum.difference(source.com, prior.com)
+                    step = [v*source.dt for v in source.step_v]
+                    observation['measured_step_m'] = math.hypot(*travel)
+                    observation['step_residual_m'] = math.dist(step, travel)
+            observations.append(observation)
         counts['motion_records'] += len(samples)
         counts['filter_records'] += len(snapshots)
         counts['spinning'] += any(int(row['events']) & 2 for row in samples.values())
         counts['limit_steps'] += int(samples[max(samples)]['limit_steps'])
     return dict(treatment=treatment, periods=len(periods), deaths=len(tracks), applied=len(decisions),
-                counts=dict(counts), first_limits=dict(classes), contacts=observations)
+                counts=dict(counts), first_limits=dict(classes), contacts=observations, momentum=groups)
 
 
 def surfaces(run, report):
