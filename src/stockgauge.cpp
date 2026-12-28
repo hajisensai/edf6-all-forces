@@ -42,6 +42,7 @@
 #include "transport.h"
 #include "memory.h"
 #include "stock_armor_hud.h"
+#include "stock_weapon_icon.h"
 #include "enemy_control.h"
 #include <cmath>
 #include <cwchar>
@@ -126,6 +127,44 @@ using UpdateFn=void(__fastcall*)(unsigned char*,void*);
 using CastFn=void*(__cdecl*)(void*,long,void*,void*,int);
 UpdateFn nextUpdate=nullptr,nextArmor=nullptr;
 bool gaugeOk=false,fuelOk=false,armorOk=false,weaponRootOk=false;
+
+// At 0x8329B3 the non-vehicle layout writes through a second,
+// separately locked widget even when it acquired no control block.
+// Delay only its WeaponIcon branch until the binding exists. Never
+// invent a widget or take ownership of the game's lookup result.
+thread_local weaponicon::Frame* iconFrame=nullptr;
+thread_local bool waitingForIcon=false;
+void __fastcall WeaponLayout(unsigned char* g,void* context) {
+    weaponicon::Frame lease(iconFrame,g,reinterpret_cast<weaponicon::Release>(image+weaponicon::kRelease));
+    reinterpret_cast<UpdateFn>(image+weaponicon::kLayout)(g,context);
+}
+weaponicon::Ref* __fastcall FindIcon(void* owner,weaponicon::Ref* out,const void* key) {
+    auto* g=static_cast<unsigned char*>(owner);
+    bool deferred=false;
+    auto* result=weaponicon::Find(iconFrame,owner,out,key,g+weaponicon::kImage,
+        reinterpret_cast<weaponicon::Lock>(image+weaponicon::kLock),
+        reinterpret_cast<weaponicon::Lookup>(image+weaponicon::kSymbol),deferred);
+    if(deferred) {
+        g[kGaugeDirty]=1;
+        if(!waitingForIcon)Log("GAUGE WeaponIcon deferred layout=%d child=%d control=%d",
+            iconFrame!=nullptr,At<const void*>(g,weaponicon::kImage)!=nullptr,
+            At<const void*>(g,weaponicon::kImage+8)!=nullptr);
+    } else if(waitingForIcon)Log("GAUGE WeaponIcon binding reacquired symbol=%d",result->object!=nullptr);
+    waitingForIcon=deferred;
+    return result;
+}
+bool InstallIconGuard() noexcept {
+    for(const auto& piece:weaponicon::kVersion)
+        if(!Readable(image+piece.at,piece.size) || !weaponicon::Same(image,piece))return false;
+    auto** slot=reinterpret_cast<void**>(image+weaponicon::kSlot);
+    if(!Readable(slot,sizeof *slot) || *slot!=image+weaponicon::kLayout)return false;
+    // The outer slot alone is a transparent forwarding call. Only arm
+    // the optional symbol lookup after that scope is guaranteed.
+    if(!PatchVtableSlot(slot,image+weaponicon::kLayout,reinterpret_cast<void*>(&WeaponLayout)))return false;
+    bool changed=false;
+    return RedirectCall(image+weaponicon::kCall,image+weaponicon::kSymbol,reinterpret_cast<void*>(&FindIcon),changed);
+}
+
 
 // The armor gauges' holds (stock_armor_hud.h), in the mission `armorGeneration` (ResetStockGauges begins another).
 maphud::Record armorHolds[armorhud::kGauges]{};
@@ -327,6 +366,8 @@ bool InstallStockGauges() noexcept {
     if(current!=image+kUpdate)Log("HOOK stockgauge: chaining onto %p (another plugin)",current);
     nextUpdate=reinterpret_cast<UpdateFn>(current);
     gaugeOk=PatchVtableSlot(reinterpret_cast<void**>(image+kUpdateSlot),current,reinterpret_cast<void*>(&UpdateHook));
+    const bool guarded=gaugeOk && InstallIconGuard();
+    Log("HOOK stockgauge WeaponIcon lifetime=%d",guarded);
     weaponRootOk=gaugeOk && AllMatch(kWeaponRootSigs,std::size(kWeaponRootSigs));
     Log("HOOK stockgauge gauge=%d weaponRoot=%d (the weapon gauges give way while the player controls an enemy)",gaugeOk,weaponRootOk);
     return gaugeOk;
