@@ -4775,7 +4775,8 @@ void StreamWorldFarShells(bool dig) noexcept {
                 float local[4];
                 sw::FarCentre(f,datum,local);
                 const double x=local[0]+datum.x,z=local[2]+datum.z;
-                if(PlacedAt(x,z) || StreamedBlastAt(x,local[1]+datum.y,z,static_cast<float>(f.radius)))continue;
+                if(PlacedAt(x,z) || StreamedBlastAt(x,local[1]+datum.y,z,static_cast<float>(f.radius)) ||
+                   sw::impact::ReachesCold(*edits,datum.y,x,local[1]+datum.y,z,f.radius,ContactLive))continue;
             }
             const std::uint32_t seq=DigAt(f.x,f.z,f.radius,f.depth);
             if(seq)++farDug;
@@ -4811,12 +4812,14 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
             terraindig::Params params;
             params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
             const float depth=terraindig::CentreDepth(b,params,0);
-            if(depth>0.0f && StreamedBlastAt(wx,wy,wz,radius)) {
+            const bool live=depth>0.f && StreamedBlastAt(wx,wy,wz,radius);
+            if(live || (depth>0.f && !sw::fringe::WhollyNative(landscape.get(),wx,wz,radius) &&
+                        sw::impact::ReachesCold(*edits,origin.y,wx,wy,wz,radius,ContactLive))) {
                 const std::uint32_t seq=DigAt(wx,wz,radius,depth);
                 if(seq && (probe.run!=Run::kIdle || logs<kMostLogs)) {
                     if(probe.run==Run::kIdle)++logs;
-                    Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=1 blast=1",seq,wx,wz,static_cast<double>(radius),
-                        static_cast<double>(depth));
+                    Log("SWDIG seq=%u x=%.2f z=%.2f radius=%.2f depth=%.2f live=%d blast=1",seq,wx,wz,static_cast<double>(radius),
+                        static_cast<double>(depth),live ? 1 : 0);
                 }
             }
         }

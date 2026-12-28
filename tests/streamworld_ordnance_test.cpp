@@ -3,6 +3,7 @@
 // are used. No calls into the game and no dummy physics conversion.
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
+#include "fuze.h"
 #include "streamworld_round_walk.h"
 #include <array>
 #include <chrono>
@@ -36,7 +37,10 @@ template<class T> void Put(unsigned char* at,std::size_t off,T value) noexcept {
     std::memcpy(at+off,&value,sizeof(value));
 }
 bool Readable(const void* p,std::size_t){return p && p!=unreadable;}
-bool Bursts(const unsigned char* core) {return At<float>(core,kCoreBurst)>0;}
+bool Bursts(const unsigned char* core) {
+    return (At<std::uint32_t>(core,kCoreFlags)&fuze::kAreaOnHit) || At<float>(core,kCoreBurst)>0.f ||
+           At<float>(core,kCoreBlast)>0.f;
+}
 // A held generation stands in for the native weak control block.
 struct ObjRef {
     const void* object=nullptr;
@@ -128,6 +132,8 @@ void Reset(std::size_t count) {
     auto* previous=head;
     for(auto& f:fixtures) {
         Put(previous,0,f.node);Put(f.node,kNodeCore,f.body+kBulletCore);
+        Put(f.body+kBulletCore,kCoreFlags,std::uint32_t{0x610});
+        Put(f.body+kBulletCore,volley::kFlightLife,std::int32_t{2400});
         f.Place(100,50,350,550,-10,0);
         previous=f.node;
     }
@@ -164,6 +170,53 @@ void Salvo() {
     Reset(1);windowHalf=2148;
     fixtures[0].Place(2051,.01f,300,1,-10,0);Collect();
     Check(taken==1,"landed outside physical tile cover this step");
+}
+void Fuzes() {
+    for(const bool edge:{false,true}) {
+        for(int type=0;type<17;++type) {
+            Reset(1);windowHalf=2148;fullyLoaded=false;
+            auto& f=fixtures.front();
+            auto* core=f.body+kBulletCore;
+            if(edge)f.Place(2140,4,300,1000,-10,0);
+            else {f.Place(100,2,100,120,-240,0);Collect();Put(core,volley::kFlightAge,1);f.Place(102,-2,100,120,-240,0);}
+            switch(type) {
+            case 0:Put(core,kCoreFlags,fuze::HitFlags(0x610,true,false));break;
+            case 1:Put(core,kCoreFlags,std::uint32_t{0x630});break;
+            case 2:Put(core,kCoreFlags,std::uint32_t{0x620});break;
+            case 3:Put(core,kCoreFlags,std::uint32_t{0x610});Put(core,0xB04,2);break;
+            case 4:Put(core,0xB04,3);break;
+            case 5:Put(core,0x6D8,std::uint64_t{1});break;
+            case 6:Put(core,0x7B8,std::uint64_t{1});break;
+            case 7:Put(core,0xB00,1);break;
+            case 8:Put(core,kCoreDamage,NAN);break;
+            case 9:Put(core,kCoreDamage,0.f);break;
+            case 10:Put(core,kCoreBurst,NAN);break;
+            case 11:Put(core,kCoreBurst,0.f);Put(core,kCoreBlast,24.f);break;
+            case 12:Put(core,kCoreBurst,1001.f);break;
+            case 13:Put(core,volley::kFlightLife,1);break;
+            case 14:Put(core,volley::kFlightAge,-1);break;
+            case 15:Put(core,0xB04,3);Put(core,kCoreFlags,std::uint32_t{0x650});break;
+            default:break;
+            }
+            const auto before=f;
+            Collect();
+            Check(taken==(type>=15 ? 1 : 0),"only the native on-impact route receives a terrain delivery");
+            if(type<15)Check(!std::memcmp(&before,&f,sizeof f) && !volley::flights.Size(),
+                              "native timer, disarmed missile, prior contact and invalid state kept untouched");
+        }
+    }
+    Reset(1);fullyLoaded=false;
+    auto& f=fixtures[0];
+    auto* core=f.body+kBulletCore;
+    f.Place(100,2,100,120,-240,0);f.Lock(-11200,12350);
+    Put(core,kCoreFlags,fuze::HitFlags(0x610,true,false));
+    Check(Includes(Collect(),-11200,12350) && !volley::flights.Size(),"unarmed missile still requests the native target");
+    Put(core,kCoreFlags,fuze::HitFlags(0x610,true,true));Put(core,volley::kFlightAge,1);
+    f.Place(102,-2,100,120,-240,0);Collect();
+    Check(!taken,"arming cannot retroactively claim an earlier unarmed sweep");
+    Put(core,volley::kFlightLife,2);
+    Check(volley::BeforeExpiry(core,0x610,1./60.) && !volley::BeforeExpiry(core,0x610,1.01/60.) &&
+          volley::BeforeExpiry(core,0x410,1.),"last step reaches collision before expiry, disabled stock age remains native");
 }
 void Sweep() {
     Reset(37);
@@ -426,6 +479,47 @@ void Unloaded() {
     Check(taken==1000 && !volley::flights.Size(),"one delivery per shot without a pool limit");
     std::printf("collector  1000 shots, resident %.1f us, unloaded %.1f us (synthetic)\n",covered,gap);
 }
+void ColdArrival() {
+    struct Ground final:sw::Terrain {
+        double At(double x,double z) const noexcept override{return 5824.+.02*x+.03*z;}
+        bool Native(double x,double) const noexcept override{return x>=128.;}
+        double BlockLift(const sw::BlockKey& key) const noexcept override{return key.x<0 ? 1664. : 2048.;}
+    };
+    sw::Edits ground;
+    ground.SetBase(std::make_shared<Ground>());
+    Check(ground.Apply({1,0,-4.,-4.,17.,4.}),"prior cold crater");
+    struct Slot {sw::BlockKey at;bool live;const std::uint16_t* storage;float bodyY;};
+    std::array<sw::BlockBuild,4> floor;
+    std::vector<Slot> tiles;
+    constexpr double datum=4050.5;
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z) {
+        auto& block=floor[tiles.size()];
+        sw::BuildBlock(ground,{x,z},datum,block);
+        tiles.push_back({block.key,true,block.q.data(),float(sw::kBodyY+block.heightShift)});
+    }
+    const auto onlyCold=[](sw::BlockKey){return false;};
+    const auto hot=[](sw::BlockKey){return true;};
+    for(int i=-24;i<=24;++i)for(int j=-9;j<=9;++j)for(double r:{2.2,5.,38.}) {
+        const double x=i*2.701,z=j*2.523,y=5824.+j*1.82;
+        const bool real=sw::fringe::ReachesPool(tiles,nullptr,datum,x,y,z,r);
+        Check(real==sw::impact::ReachesCold(ground,datum,x,y,z,r,onlyCold),
+              "actual area reaches the same cold and built samples, including lift and edited seams");
+    }
+    Check(!sw::impact::ReachesCold(ground,datum,222.,5824.,22.,21.,onlyCold),"authored area is not claimed");
+    Check(!sw::impact::ReachesCold(ground,datum,0.,5824.,0.,9.,hot),"a loaded blast does not receive a second delivery");
+    Check(!sw::impact::ReachesCold(ground,datum,-4.,6000.,-4.,2.,onlyCold),"an elevated explosion has no ground contact");
+    sw::FarShell timer{-4.,-4.,20.,1.,100,5824.,2.f,1};
+    const sw::Origin rebased{32768.,datum,-24576.};
+    float centre[4]{};
+    sw::FarCentre(timer,rebased,centre);
+    Check(sw::impact::ReachesCold(ground,datum,centre[0]+rebased.x,centre[1]+datum,centre[2]+rebased.z,timer.radius,onlyCold),
+          "timer uses the actual world centre after an origin change");
+    sw::FarQueue<sw::FarShell> due;
+    Check(due.Push(timer) && due.Push(timer) && due.TakeDue(99).empty() && due.TakeDue(100).size()==2 &&
+          due.TakeDue(100).empty(),"same-time distinct arrivals delivered once each");
+    Check(due.Push(timer),"late arrival queued");
+    due.Clear();Check(due.TakeDue(101).empty(),"mission exit cancels pending impacts");
+}
 void TerrainSweep() {
     namespace contact=sw::impact;
     struct TestLand final:sw::Terrain {
@@ -483,7 +577,7 @@ void TerrainSweep() {
 }
 void Run() {
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Sweep();Homing();IndexAndReach();Truth();TerrainSweep();Unloaded();
+    Salvo();Fuzes();Sweep();Homing();IndexAndReach();Truth();ColdArrival();TerrainSweep();Unloaded();
 }
 } // namespace
 } // namespace crew

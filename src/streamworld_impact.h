@@ -84,6 +84,41 @@ bool TouchesLive(const FarShell& shot,const Blocks& blocks) noexcept {
     return false;
 }
 
+// An actual stock area dispatch (including timer expiry) may reach
+// ground that has not been built yet. Use BuildBlock's exact deck,
+// local lift and quantized vertices and the same sphere inequality as
+// ReachesPool. The caller owns one event, not one per touched block.
+template<class Resident>
+bool ReachesCold(const GroundState& ed,double datum,double x,double y,double z,double radius,Resident resident) {
+    if(!(radius>0. && radius<=kMaxEditRadius && std::abs(x)<1.e9 && std::abs(z)<1.e9) ||
+       !std::isfinite(y+datum))return false;
+    const auto* land=ed.BaseTerrain().get();
+    const auto first=BlockOf(x-radius,z-radius),last=BlockOf(x+radius,z+radius);
+    for(int col=first.x;col<=last.x;++col)for(int row=first.z;row<=last.z;++row) {
+        const BlockKey key{col,row};
+        if(resident(key))continue;
+        const double ox=BlockOriginX(key),oz=BlockOriginZ(key);
+        const int i0=(std::max)(0,int(std::ceil((x-radius-ox)/kCell)));
+        const int i1=(std::min)(kCells,int(std::floor((x+radius-ox)/kCell)));
+        const int j0=(std::max)(0,int(std::ceil((z-radius-oz)/kCell)));
+        const int j1=(std::min)(kCells,int(std::floor((z+radius-oz)/kCell)));
+        if(i0>i1 || j0>j1)continue;
+        const double lift=ed.BlockLift(key);
+        for(int j=j0;j<=j1;++j) {
+            const double wz=oz+j*kCell,dz=z-wz,left=radius*radius-dz*dz;
+            for(int i=i0;i<=i1;++i) {
+                const double wx=ox+i*kCell,dx=x-wx;
+                if(dx*dx>=left || (land && land->Native(wx,wz)))continue;
+                const double deck=land ? land->Deck(wx,wz) : ed.Base(wx,wz);
+                const auto q=QuantizeNear(deck-ed.Dig(wx,wz)-(datum+lift));
+                const double dy=y-datum-double(static_cast<float>(kBodyY+lift))-double(Dequantize(q));
+                if(dy*dy+dx*dx<=left)return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Each loan holds only a weak control block. An address alone never
 // identifies a projectile. Drop the trace when it disappears from the
 // current list, including rounds which hit a real object and expired.
