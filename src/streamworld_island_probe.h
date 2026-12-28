@@ -1,4 +1,4 @@
-// Optional read-only observations of the stock bullet batch. No
+// Opt-in offline observations and checked command routing. No
 // subscriber for ordinary play, even on streamed or network maps.
 #pragma once
 #include <atomic>
@@ -7,7 +7,22 @@
 
 namespace crew::streamworld::islands {struct Directory;struct Body;}
 namespace crew::islandprobe {
+using BodyId=std::uint32_t;
+struct Emission {
+    const unsigned char* core;
+    const unsigned char* command;
+    const unsigned char* wrapper;
+    const BodyId* ids;
+    unsigned count,step;
+    bool sphere;
+};
+struct Dispatch {
+    bool (*verify)(unsigned first,unsigned& site,unsigned char* original) noexcept;
+};
+inline std::atomic<const Dispatch*> installed{nullptr};
 struct Observer {
+    unsigned (*route)(const Emission&,BodyId*) noexcept;
+    void (*loaded)(const Emission&,const BodyId*,unsigned) noexcept;
     void (*begin)(const void*,const void*,unsigned) noexcept;
     void (*capture)(const unsigned char*,const void*,const float*,const float*,unsigned) noexcept;
     void (*witness)(const unsigned char*,const std::uint32_t*,const float*) noexcept;

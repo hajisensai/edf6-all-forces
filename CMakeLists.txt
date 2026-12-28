@@ -1689,6 +1689,7 @@ set_tests_properties(worldmap_pack PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8
 # Streaming-world hi-res data (docs/notes/streamworld-data.md): local grid maths, the EDWH file, the 32 m -> 4 m integer upsampling, the COG reader.
 add_test(NAME worldmap_hires COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_worldmap_hires.py")
 set_tests_properties(worldmap_hires PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+add_test(NAME field_colour_availability COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/field_colour_availability_test.py")
 foreach(earth_test IN ITEMS worlddem_fetch worldcover_fetch streamworld_journey streamworld_local_trip perf_surface earth_local_spawn streamworld_recovery earth_survey streamworld_island ui_sample_check compute_pass_check cluster_pass_check native_pass_check hud_present_check)
     add_test(NAME ${earth_test} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_${earth_test}.py")
     set_tests_properties(${earth_test} PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
@@ -3287,6 +3288,15 @@ target_compile_options(bullet_expand_cull_test PRIVATE /W4 /WX /utf-8 /permissiv
 add_dependencies(offline_checks bullet_expand_cull_test)
 add_test(NAME bullet_expand_cull COMMAND bullet_expand_cull_test "${EDF6_NATIVE_DLL}")
 set_tests_properties(bullet_expand_cull PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(streamworld_island_load_test EXCLUDE_FROM_ALL tests/streamworld_island_load_test.cpp)
+target_include_directories(streamworld_island_load_test PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(streamworld_island_load_test PRIVATE edf6common)
+target_compile_options(streamworld_island_load_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks streamworld_island_load_test)
+foreach(mode IN ITEMS normal observe dispatch)
+    add_test(NAME streamworld_island_load_${mode} COMMAND streamworld_island_load_test "${EDF6_NATIVE_DLL}" "${mode}")
+    set_tests_properties(streamworld_island_load_${mode} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
 # A build worker's culling registrations against the game's own writers, run and clear (src/cull_queue.cpp) in a private EDF.dll mapping.
 add_executable(cull_queue_test EXCLUDE_FROM_ALL tests/cull_queue_test.cpp)
 target_include_directories(cull_queue_test PRIVATE src common)

@@ -22,7 +22,7 @@ bool Compatible() noexcept {
         if(!Readable(image+part.first,part.end-part.first))return false;
         std::uint64_t h=0xcbf29ce484222325ull;
         for(unsigned i=part.first;i<part.end;++i)h=(h^image[i])*1099511628211ull;
-        if(h!=part.digest){Log("SWBALL unsupported code=0x%X",part.first);return false;}
+        if(h!=part.digest && !Patched(part.first,part.end,part.digest)){Log("SWBALL unsupported code=0x%X",part.first);return false;}
     }
     return true;
 }

@@ -318,16 +318,16 @@ bool Inside(const sw::Extent& area,double x,double z) noexcept {
 // preserving the game list's order and duplicates. Never hand out a
 // partial cohort. The caller retains the untouched game path on any
 // changed or external member. Birth and death need no special delay.
-bool Select(const Flight& s,const unsigned char* world,const Id* ids,unsigned n) noexcept {
+bool Select(const Flight& s,const unsigned char* world,const Id* ids,unsigned n,bool census=true) noexcept {
     const auto& table=priorDirectories[0];
     const auto frame=table.frame;
     if(!originEpoch || frame.step!=originEpoch || frame.scene!=session || frame.world || !table.count)return false;
-    ++counts.selections;
+    if(census)++counts.selections;
     const auto* owner=active.Find(s.shooter.ObjPtr());
     if(!owner || owner->life.Ctrl()!=s.shooter.Ctrl() || !Owns(active,*owner,world))return false;
     const auto* source=table.Find(frame,owner->witness);
     if(!source || source->island!=owner->group || source->island>=island::kLimit)return false;
-    ++counts.owned;
+    if(census)++counts.owned;
     const auto& area=table.areas[source->island].bounds;
     if(!Inside(area,s.from[0],s.from[2]) || !Inside(area,s.to[0],s.to[2]))return false;
     tickets.clear();

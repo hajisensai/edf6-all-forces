@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/'autopilot'))
-from streamworld_island_analyze import analyze
+from streamworld_island_analyze import _dispatch,analyze
 
 
 DETAIL=('SWISLAND ray epoch=34 fired=33 serial=1 step=101 age=1 team=0 source=(1000,0) cell=(1000,0) '
@@ -198,6 +198,30 @@ class Islands(unittest.TestCase):
         for old,new in ((event,''),(complete,''),('delayed=2','delayed=1'),('prior=100','prior=101'),
                         ('age=1','age=0'),('remaining=0','remaining=1'),('failed=0','failed=1')):
             self.assertFalse(analyze(p.replace(old,new),require_birth=True)['verified'])
+
+    def test_command_dispatch(self):
+        begin='SWDISPATCH installed ray=1 sphere=1 original=1'
+        apply='SWTRANSFER apply epoch=34 published=1'
+        cast=('SWDISPATCH load epoch=34 serial=1 step=101 group=1 witness=2902458370 sphere=0 '
+              'carried=1 source=3 command=2 checked=1')
+        sweep=cast.replace('sphere=0','sphere=1').replace('source=3','source=2')
+        end=('SWDISPATCH done offers=4 issued=2 loaded=2 ray=1 sphere=1 carried=2 full=1 reduced=1 '
+             'removed=1 verified=1 blocked=0 errors=0 changed=0 unclaimed=2 peak=3 pending=0')
+        events='\n'.join((begin,'SWISLAND begin offline=1 dispatch=1 read_only=0',apply,
+                          cast,sweep,end,'SWISLAND done'))
+        issues=[]
+        self.assertEqual(_dispatch(events,issues,True)['loaded'],2)
+        self.assertFalse(issues)
+        for old,new in ((begin,''),(end,''),(apply,''),(sweep,''),(cast,cast+'\n'+cast),
+                        ('checked=1','checked=0'),('verified=1','verified=0'),('pending=0','pending=1'),
+                        ('source=2','source=3'),('loaded=2','loaded=3'),('changed=0','changed=1'),
+                        ('errors=0','errors=1'),('blocked=0','blocked=1')):
+            with self.subTest(old=old):
+                failures=[]
+                _dispatch(events.replace(old,new),failures,True)
+                self.assertTrue(failures)
+        self.assertFalse(analyze(CASE,require_dispatch=True)['verified'])
+        self.assertFalse(analyze(CASE.replace('read_only=1','read_only=0 dispatch=1'))['verified'])
 
     def test_sphere(self):
         record=('SWISLAND arrival epoch=34 fired=33 serial=1 step=101 age=1 team=0 target_team=1 '

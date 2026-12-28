@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <cwchar>
+#include <memory>
 #include <new>
 #include <vector>
 
@@ -738,8 +740,9 @@ Sample* SampleOf(Thread& t,const unsigned char* core) noexcept {
     return nullptr;
 }
 
+#include "streamworld_island_load.inc"
 // The batch's step-3 build call (debug only). Not noexcept: the build's and the casts' exceptions go on.
-std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
+template<bool dispatch> std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
     if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
         audit->witness(core,nullptr,nullptr);
     if(Thread* const t=self)
@@ -748,10 +751,11 @@ std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
             m->core=nullptr;
             if(counting)Flush(t->stats);
         }
-    return reinterpret_cast<BuildFn>(image+kBuild)(core,cmd);
+    if constexpr(dispatch)return islandload::Build<kBuild>(core,cmd);
+    else return reinterpret_cast<BuildFn>(image+kBuild)(core,cmd);
 }
 // The batch's ray build call (debug only): right after the bullet's step 1. The sample stays for its step-3 build.
-std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
+template<bool dispatch> std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
     if(Thread* const t=self)
         if(Sample* const m=SampleOf(*t,core))
             if(!m->rayDone) {
@@ -759,7 +763,8 @@ std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
                 ShadowRay(*t,*m,core,cmd);
                 if(counting)Flush(t->stats);
             }
-    return reinterpret_cast<BuildFn>(image+kRayBuild)(core,cmd);
+    if constexpr(dispatch)return islandload::Build<kRayBuild>(core,cmd);
+    else return reinterpret_cast<BuildFn>(image+kRayBuild)(core,cmd);
 }
 
 // `mov rcx,rbp; mov rdx,rdi; mov r8d,esi; call [rip+11h] (Expand); mov rax,image+0x109FED; jmp rax`: in addBody's frame
@@ -824,6 +829,32 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }  // namespace
 
 namespace {
+void InstallIslandDispatch() noexcept {
+    if(!shadowing || !islandload::Requested())return;
+    using namespace islandload;
+    if(!NativeCodeMatches(kStorage) || !CallsTo(kRay,kLoad) || !CallsTo(kSphere,kLoad)) {
+        Log("SWDISPATCH refused native argument reader");return;
+    }
+    const auto prepare=[](Site& site,unsigned address,void* replacement) {
+        site.address=address;site.target=replacement;
+        std::memcpy(site.before,image+address,5);
+        bool changed=false;
+        const bool ok=edf::RedirectCall(image+address,image+kLoad,replacement,changed);
+        if(changed)std::memcpy(site.after,image+address,5);
+        return ok && changed && site.Owned();
+    };
+    if(prepare(sites[0],kRay,reinterpret_cast<void*>(&Load<false>)) &&
+       prepare(sites[1],kSphere,reinterpret_cast<void*>(&Load<true>))) {
+        islandprobe::installed.store(&islandload::link,std::memory_order_release);
+        Log("SWDISPATCH installed ray=1 sphere=1 original=1");return;
+    }
+    // No subscription can be installed until both arguments are owned.
+    // Even a failure to undo leaves the remaining bridge stock-only.
+    bool restored=true;
+    for(const auto& site:sites)if(site.address && site.Owned())
+        restored=edf::PatchCode(image+site.address,site.after,site.before,5) && restored;
+    Log("SWDISPATCH refused argument calls restored=%d",restored ? 1 : 0);
+}
 // SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls and the ragdoll's direct writes of a
 // part's on byte (all or none: without them the copies are checked on every use, as ExpandCull alone).
 void InstallSweepIndex() noexcept {
@@ -906,14 +937,18 @@ bool InstallBulletExpandCull() noexcept {
         if(ok)++n;
     }
     for(const unsigned site:kCastCalls)ok=ok && redirect(site,kCast,reinterpret_cast<void*>(&BulletCast));
-    if(ok && shadowing)ok=redirect(kBuildCall,kBuild,reinterpret_cast<void*>(&Build)) &&
-                          redirect(kRayBuildCall,kRayBuild,reinterpret_cast<void*>(&RayBuild));
+    if(ok && shadowing) {
+        const bool route=islandload::Requested();
+        ok=redirect(kBuildCall,kBuild,route ? reinterpret_cast<void*>(&Build<true>) : reinterpret_cast<void*>(&Build<false>)) &&
+           redirect(kRayBuildCall,kRayBuild,route ? reinterpret_cast<void*>(&RayBuild<true>) : reinterpret_cast<void*>(&RayBuild<false>));
+    }
     if(ok) {
         installed=true;
         Log("EXPANDCULL bullets' sweeps put only the parts they can reach in their lists (ini ExpandCull, now %d; cut once the "
             "damage settle is chained)%s",Cfg().expandCull ? 1 : 0,
             shadowing ? " (shadow check: every 256th cast and the first after every 8th settle, its step-3 and ray lists)" : "");
         InstallSweepIndex();
+        InstallIslandDispatch();
         return true;
     }
     const bool undone=Undo(done,n);

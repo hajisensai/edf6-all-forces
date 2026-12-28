@@ -43,7 +43,7 @@ struct Count {
     unsigned lines=0,faults=0,born=0,unbound=0,changed=0,otherEpoch=0,expanded=0,pendingWrites=0;
     unsigned atBuild=0,atHit=0,contacts=0,crossedContacts=0,missing=0,unobservedEmpty=0,peak=0;
     unsigned scans=0,scanned=0,emptySeen=0;
-    unsigned floorChecks=0,compound=0,rejected=0;
+    unsigned floorChecks=0,compound=0,rejected=0,parked=0;
     double sweepMs=0.,replayMs=0.,worstMs=0.;
     unsigned recordings=0,offeredHits=0,registered=0,arrivals=0,crossedArrivals=0;
     unsigned routed=0,groups=0,candidates=0,groupHits=0,multi=0,foreign=0,chosenAway=0,ties=0,routeErrors=0,multiHit=0;
@@ -56,14 +56,31 @@ bool fault=false,swept=false;
 
 bool Requested() noexcept {
     wchar_t text[16]{};
-    return GetEnvironmentVariableW(L"EDF6_SW_ISLANDS",text,16)==7 &&
-           std::wcscmp(text,L"observe")==0;
+    const auto n=GetEnvironmentVariableW(L"EDF6_SW_ISLANDS",text,16);
+    return (n==7 && std::wcscmp(text,L"observe")==0) ||
+           (n==8 && std::wcscmp(text,L"dispatch")==0 && installed.load(std::memory_order_acquire));
 }
 bool Eligible() noexcept {
     return phase==Phase::kLive && probe.run==Run::kStraight && probe.req.battle &&
            probe.req.engage && !probe.req.hit && Cfg().debug && !InSession() && OnlineHostOnly();
 }
+bool Patched(unsigned first,unsigned end,std::uint64_t expected) noexcept {
+    const auto* bridge=installed.load(std::memory_order_acquire);
+    if(!bridge)return false;
+    unsigned site=0;
+    unsigned char bytes[5]{};
+    if(!bridge->verify(first,site,bytes) || site<first || site>=end || end-site<sizeof bytes)return false;
+    std::uint64_t digest=0xcbf29ce484222325ull;
+    for(unsigned i=first;i<end;++i) {
+        const auto value=i>=site && i-site<sizeof bytes ? bytes[i-site] : image[i];
+        digest=(digest^value)*1099511628211ull;
+    }
+    return digest==expected;
+}
 bool Compatible() noexcept {
+    if(installed.load(std::memory_order_acquire) &&
+       (!Patched(0x231720,0x231839,0x5124E22565D3BCF3ull) || !Patched(0x231840,0x2318DF,0x96C38DF7A8A77646ull)))
+        return false;
     if(!MapRayReady() || !Matches(kRearOwner,kRearOwnerHead,sizeof kRearOwnerHead) ||
        !Readable(image+kCollector,sizeof(kSlots)*2))return false;
     for(unsigned i=0;i<std::size(kSlots);++i)
@@ -85,7 +102,7 @@ bool Compatible() noexcept {
         {0x1607D70,0x1607DE0,0x145E33C301E59F43ull},
         {0xDAB7C0,0xDAB7C8,0xDDCDC0048890A168ull},
         {0xDABB00,0xDABB08,0xA57BE011E80863Dull},
-        {0x11AA620,0x11AA64C,0xA48660FD22E41482ull},
+        {0x11AA620,0x11AA747,0xEC6986C0684E2931ull},
         {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
         {0xD93980,0xD939E4,0x94343A9EA1D2D57Full},
         {0xFDF00,0xFDF78,0x4D95ECF0BA1CE66Bull},
@@ -99,7 +116,7 @@ bool Compatible() noexcept {
         if(!Readable(image+part.first,part.end-part.first))return false;
         std::uint64_t h=0xcbf29ce484222325ull;
         for(unsigned i=part.first;i<part.end;++i)h=(h^image[i])*1099511628211ull;
-        if(h!=part.digest) {
+        if(h!=part.digest && !Patched(part.first,part.end,part.digest)) {
             unsigned site=0,count=0;
             unsigned char original[10]{};
             if(VerifyObjectQueryGate(part.first,site,count,original) && site>=part.first && site<part.end &&
@@ -406,15 +423,28 @@ bool Destination(const unsigned char* world,Id id,Key& key) noexcept {
     if(At<Id>(body,kBodyFlags)&1u) {
         for(const auto& b:blocks)if(b.resolved && b.bodyId==id) {
             Id active=0;
-            if(!b.live || !BodyLive(b.body,world,&active) || active!=id)return Reject(id,"publication");
-            const float location[]={static_cast<float>(sw::BlockOriginX(b.at)-origin.x),b.bodyY,
-                                    static_cast<float>(sw::BlockOriginZ(b.at)-origin.z)};
+            if(!BodyLive(b.body,world,&active) || active!=id)return Reject(id,"publication");
+            float location[]={static_cast<float>(sw::BlockOriginX(b.at)-origin.x),b.bodyY,
+                              static_cast<float>(sw::BlockOriginZ(b.at)-origin.z)};
+            if(!b.live) {
+                const auto index=static_cast<std::size_t>(&b-blocks.data());
+                std::memcpy(location,body+kBodyPos,sizeof location);
+                if(!stream || index>=stream->slots.size() || !b.storage ||
+                   !Readable(b.storage,sw::kSamples*sw::kSamples*sizeof(std::uint16_t)) ||
+                   !sw::islands::Parked(location,stream->slots[index].park,origin.x,origin.z,b.storage,stream->flatQ))
+                    return Reject(id,"park",static_cast<unsigned>(index));
+            }
             const auto read=[](const void* p,std::size_t size){return Readable(p,size);};
             const auto answer=sw::islands::CheckFloor(body,id,b.rootShape,b.shape,b.storage,image+kFieldGeomVtbl,location,read);
             if(answer!=sw::islands::Floor::Valid)return Reject(id,"field",static_cast<unsigned>(answer));
             ++total.floorChecks;
             total.compound+=b.rootShape!=b.shape;
-            key=b.at;
+            if(b.live)key=b.at;
+            else {
+                key=sw::BlockOf(origin.x+location[0],origin.z+location[2]);
+                if(++total.parked<=4)Log("SWISLAND_PARK epoch=%u id=%u slot=%zu physical=(%d,%d) flat=1",originEpoch,id,
+                    static_cast<std::size_t>(&b-blocks.data()),key.x,key.z);
+            }
             return true;
         }
         for(const auto& pair:reservefloor::residents)if(pair.second.tile.binding.id==id) {
@@ -579,7 +609,8 @@ sw::islands::Directory* Directories(std::uint64_t& serial) noexcept {
     return priorDirectories;
 }
 #include "streamworld_island_cast.inc"
-constexpr Observer callbacks{&early::Begin,&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
+#include "streamworld_island_dispatch.inc"
+constexpr Observer callbacks{&loading::Route,&loading::Loaded,&early::Begin,&Capture,&Witness,&Complete,&Directories,&direct::Trace,&handoff::ExchangeOwned};
 } // namespace
 
 void Stop() noexcept {
@@ -590,6 +621,7 @@ void Stop() noexcept {
     std::vector<Flight>{}.swap(batch);
     scratch={};
     for(auto& dir:priorDirectories)dir={};
+    loading::Stop();
     handoff::Reset(true);
     sphere::Finish();
     Log("SWISLAND done steps=%u casts=%u source=%u stale=%u lost=%u skipped=%u unsupported=%u rays=%u empty=%u "
@@ -598,14 +630,14 @@ void Stop() noexcept {
         "before_shape=%u before_reset=%u contacts=%u crossed_contacts=%u missing=%u unobserved_empty=%u peak=%u "
         "routed=%u groups=%u candidates=%u group_hits=%u multi=%u multi_hits=%u foreign=%u away=%u ties=%u route_errors=%u "
         "recordings=%u offered_hits=%u registered=%u arrivals=%u crossed_arrivals=%u "
-        "floor_checks=%u compound=%u rejects=%u scans=%u scanned=%u empty_seen=%u scan_ms=%.4f replay_ms=%.4f peak_ms=%.4f cleared=%d",
+        "floor_checks=%u compound=%u rejects=%u parked=%u scans=%u scanned=%u empty_seen=%u scan_ms=%.4f replay_ms=%.4f peak_ms=%.4f cleared=%d",
         total.steps,total.casts,total.source,total.stale,total.lost+used,total.skipped,total.unsupported,total.rays,total.empty,
         total.original,total.matched,total.mismatches,total.actors,total.fixed,total.occluded,total.otherCell,total.faults,
         total.born,total.unbound,total.changed,total.otherEpoch,total.expanded,total.pendingWrites,
         total.atBuild,total.atHit,total.contacts,total.crossedContacts,total.missing,total.unobservedEmpty,total.peak,
         total.routed,total.groups,total.candidates,total.groupHits,total.multi,total.multiHit,total.foreign,total.chosenAway,total.ties,total.routeErrors,
         total.recordings,total.offeredHits,total.registered,total.arrivals,total.crossedArrivals,
-        total.floorChecks,total.compound,total.rejected,total.scans,total.scanned,total.emptySeen,total.sweepMs,total.replayMs,total.worstMs,
+        total.floorChecks,total.compound,total.rejected,total.parked,total.scans,total.scanned,total.emptySeen,total.sweepMs,total.replayMs,total.worstMs,
         launched.empty() && batch.empty() && !priorDirectories[0].count && !priorDirectories[1].count &&
             !observer.load(std::memory_order_acquire) ? 1 : 0);
     used=0;swept=false;thread=0;
@@ -619,8 +651,14 @@ void Update() noexcept {
     if(!Compatible() || !World()){Log("SWISLAND refused version or world");fault=true;return;}
     handoff::Reset(false);
     sphere::count={};sphere::count.enabled=sphere::Compatible();
+    if(installed.load(std::memory_order_acquire) && !sphere::count.enabled) {
+        Log("SWDISPATCH refused native sphere query");fault=true;return;
+    }
     total={};++session;thread=GetCurrentThreadId();
     observer.store(&callbacks,std::memory_order_release);
-    Log("SWISLAND begin offline=1 read_only=1 epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d",originEpoch,thread,sphere::count.enabled ? 1 : 0);
+    const bool applying=installed.load(std::memory_order_acquire)!=nullptr;
+    Log("SWISLAND begin offline=1 read_only=%d epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 "
+        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d",
+        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0);
 }
 } // namespace islandprobe

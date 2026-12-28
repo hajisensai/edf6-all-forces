@@ -1,4 +1,4 @@
-"""Read-only audit for the opt-in native island experiment.
+"""Audit for the opt-in native island observations and command dispatch.
 
 This checks only the independently observed rays. It never replaces
 the mission, engagement, HP, motion, landing or origin checks.
@@ -42,6 +42,72 @@ def _real_hit(r,origins):
             0<r['allowed']<=r['offered']<=4096 and 0<=r['excluded']<r['visited'] and
             r['actor'] in (0,1) and r['fixed'] in (0,1) and r['same']==1 and
             0<=r['original']<2**32 and r['original']&0xffffff!=0xffffff and r['selected']==r['original'])
+
+
+def _dispatch(text,issues,required):
+    active=False
+    header=done=None
+    seen=set()
+    shifted=set()
+    reduced=carried=0
+    for line in text.splitlines():
+        if 'SWISLAND begin ' in line:
+            active=True
+        if 'SWISLAND done ' in line:
+            active=False
+        if active and 'SWTRANSFER apply ' in line and 'published=1' in line:
+            try:
+                shifted.add(_record(line)['epoch'])
+            except (ValueError,KeyError):
+                issues.append('missing active command publication')
+        if 'SWDISPATCH ' not in line:
+            continue
+        kind=line.partition('SWDISPATCH ')[2].partition(' ')[0]
+        try:
+            fields=_record(line)
+        except ValueError:
+            issues.append('malformed dispatch')
+            continue
+        if not all(isinstance(x,int) and x>=0 for x in fields.values()):
+            issues.append('invalid command fields')
+            continue
+        if kind=='installed':
+            if header is not None or active or any(fields.get(k)!=1 for k in ('ray','sphere','original')):
+                issues.append('unverified command hooks')
+            header=fields
+        elif not active or done is not None:
+            issues.append('command outside the scheduled batch')
+        elif kind=='load':
+            keys='epoch serial step group witness sphere carried source command checked'.split()
+            d=fields
+            if (any(k not in d for k in keys) or d['epoch'] not in shifted or not d['serial'] or not d['step']
+                    or d['witness']>=2**32 or d['witness']&0xffffff==0xffffff or d['group']>=4
+                    or d['sphere']>1 or d['carried']>1 or d['checked']!=1 or not 0<d['command']<=d['source']<=4096
+                    or (d['sphere'] and d['source']!=d['command'])):
+                issues.append('invalid native command or truncated actor sweep')
+                continue
+            stamp=(d['serial'],d['step'],d['sphere'])
+            if stamp in seen:
+                issues.append('multiple fills for the same command')
+            seen.add(stamp)
+            reduced+=d['source']>d['command']
+            carried+=d['carried']
+        elif kind=='done':
+            done=fields
+        else:
+            issues.append('native dispatch rejected')
+    d=done or {}
+    fields='offers issued loaded ray sphere carried full reduced removed verified blocked errors changed unclaimed peak pending'.split()
+    if (not header or any(k not in d for k in fields) or any(d[k] for k in ('blocked','errors','changed','pending'))
+            or not min(8,d['loaded'])<=len(seen)<=d['loaded']==d['issued']<=d['offers']
+            or d['loaded']!=d['ray']+d['sphere'] or d['full']+d['reduced']!=d['loaded']
+            or d['unclaimed']+d['issued']>d['offers'] or d['peak']>4096
+            or not min(16,d['reduced'])<=reduced<=d['reduced']==d['verified']<=d['removed']
+            or not min(8,d['carried'])<=carried<=d['carried']<=d['loaded']):
+        issues.append('failed command lifetime or completeness')
+    if required and not (d.get('ray') and d.get('sphere') and reduced and carried):
+        issues.append('no complete physical dispatch with a proven clearance')
+    return done
 
 
 def _births(text,issues,s,required):
@@ -518,7 +584,8 @@ def _directories(text,issues,required):
 
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
             require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False,
-            require_transfers=False,require_trees=False,require_seats=False,require_birth=False) -> dict:
+            require_transfers=False,require_trees=False,require_seats=False,require_birth=False,
+            require_dispatch=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -551,7 +618,9 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
             if begin is not None or summary is not None or not started:
                 issues.append('unexpected start')
             begin=f
-            if f.get('offline')!=1 or f.get('read_only')!=1 or not isinstance(f.get('epoch'),int):
+            mode=f.get('dispatch',0)
+            if (f.get('offline')!=1 or mode not in (0,1) or f.get('read_only')!=1-mode or
+                    not isinstance(f.get('epoch'),int)):
                 issues.append('missing explicit offline observation evidence')
             else:
                 origins.add(f['epoch'])
@@ -710,7 +779,13 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         births=_births(text,issues,s,require_birth)
     elif require_birth or 'SWBIRTH ' in text:
         issues.append('missing birth observation')
+    dispatch=None
+    if begin and begin.get('dispatch')==1 and transfers and sweeps and world_casts:
+        dispatch=_dispatch(text,issues,require_dispatch)
+    elif require_dispatch or 'SWDISPATCH ' in text or (begin and begin.get('dispatch')):
+        issues.append('absent or unauthorized command dispatch')
     return dict(problems=issues,verified=not issues,directory=directory,world_casts=world_casts,births=births,
+                dispatch=dispatch,
                 sweeps=sweeps,transfers=transfers,accepted=hits,actor_hits=actors,
                 crossed_hits=through,registered_contacts=len(contacts),contact_crossings=contact_crossings,
                 reinforcement_hits=len(arrivals),arrival_crossings=arrival_crossings,
@@ -732,6 +807,7 @@ if __name__=='__main__':
     parser.add_argument('--require-trees',action='store_true')
     parser.add_argument('--require-birth',action='store_true')
     parser.add_argument('--require-seats',action='store_true')
+    parser.add_argument('--require-dispatch',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
@@ -739,6 +815,6 @@ if __name__=='__main__':
                    require_partition=args.require_partition,require_arrival=args.require_arrival,
                    require_directory=args.require_directory,require_casts=args.require_casts,
                    require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees,
-                   require_birth=args.require_birth,require_seats=args.require_seats)
+                   require_birth=args.require_birth,require_seats=args.require_seats,require_dispatch=args.require_dispatch)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))

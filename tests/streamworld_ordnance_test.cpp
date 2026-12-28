@@ -789,6 +789,15 @@ void FloorChecks() {
     Put<float>(body,0x30,at[0]);
     Put<const void*>(body,0x78,leaf);
     Check(status(leaf)==Reason::Valid,"the same direct field is also a valid root");
+    const float park[]={-2560.f,-2400.f,-512.f};
+    const float displaced[]={-3584.f,-2400.f,512.f};
+    std::vector<std::uint16_t> cold(sw::kSamples*sw::kSamples,117);
+    Check(ledger::Parked(park,park,0.,0.,cold.data(),117),"original cold physical slot");
+    Check(ledger::Parked(displaced,park,1024.,-1024.,cold.data(),117),"physically shifted cold slot");
+    Check(!ledger::Parked(displaced,park,0.,-1024.,cold.data(),117),"unexplained partial displacement");
+    Check(!ledger::Parked(at,at,0.,0.,cold.data(),117),"a spawn-height body is no park");
+    cold.back()=118;
+    Check(!ledger::Parked(park,park,0.,0.,cold.data(),117),"even the last sample must be the untouched underlay");
 }
 void RouteChecks() {
     namespace route=sw::route;

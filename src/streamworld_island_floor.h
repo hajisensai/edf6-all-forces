@@ -2,9 +2,20 @@
 // leaf and storage, which need not be the root stored at body+0x78.
 // Pure identity check on the current publication. Never modifies Havok.
 #pragma once
-#include "terrain_destruct_logic.h"
+#include "streamworld_logic.h"
 
 namespace crew::streamworld::islands {
+// Cold pool slots are already present in Havok before publication.
+// Their flat underground geometry may be offered by a conservative
+// broadphase box. Validate the exact parking pose and all samples, keep
+// that candidate in the physical query, and never claim its future tile.
+inline bool Parked(const float* now,const float* park,double east,double north,
+                   const std::uint16_t* field,std::uint16_t flat) noexcept {
+    if(!now || !park || !field || !(park[1]<kSpawnRayEnd) || now[1]!=park[1])return false;
+    const bool local=now[0]==park[0] && now[2]==park[2];
+    const bool moved=double(now[0])+east==park[0] && double(now[2])+north==park[2];
+    return (local || moved) && std::all_of(field,field+kSamples*kSamples,[flat](auto q){return q==flat;});
+}
 enum class Floor {Valid,Generation,Root,Origin,Leaf,Storage,Transform};
 template<class Read>
 Floor CheckFloor(const unsigned char* body,std::uint32_t id,const unsigned char* root,
