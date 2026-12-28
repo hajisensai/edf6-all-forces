@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_mesh12_coverage.h"
 #include "../hd_stream.h"
 #include "gpufx_mesh12_paint.h"
 #include "gpufx_mesh12_paint_plan.h"
@@ -305,7 +306,7 @@ struct Run {
                 result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields,result.clipped,result.textures,result.pages);
         }
     }
-    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
+    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,unsigned origin,bool terrain=false,
              std::size_t event=0,MarkDepth commit=nullptr) noexcept {
         auto& t=*total;
         const bool measure=!pass && ordered && scene.plan.history;
@@ -323,7 +324,7 @@ struct Run {
             open=true;
         }
         Stats why{};
-        if(!scene.renderer.Capture(n,why)) {
+        if(!scene.renderer.Capture(n,why,origin)) {
             // Preserve submission order. Finish the accepted prefix
             // before the original unsupported material can write Z.
             if(diagnose && t.rejects<256)Material(dc,pass);
@@ -346,6 +347,7 @@ thread_local Run span{};
 thread_local Sequence sequence{};
 thread_local const void* fieldOwner=nullptr;
 thread_local bool firstFieldDraw=false;
+template<unsigned Origin>
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
     if(collecting && !current) {
         if(dc!=collecting || start || base) {
@@ -353,9 +355,12 @@ void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT bas
                 paintControl.InvalidArguments();
             } else if(paintControl.active)paintControl.Abort("draw arguments changed");
         } else if(inspectColour)census.Record(dc,n);
-        else if(paintControl.Take(dc,n))return;
+        else if(paintControl.Take(dc,n,Origin))return;
     }
-    if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
+    if(!current || !current->Add(dc,n,start,base,Origin)) {
+        dc->DrawIndexed(n,start,base);
+        coverage::geometry::Original(Origin);
+    }
 }
 void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag) {
     const auto draw=reinterpret_cast<LodFn>(image+kLod);
@@ -560,7 +565,7 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
         }
         span.first=true;
     }
-    return span.Add(dc,count,0,0,true,event,mark);
+    return span.Add(dc,count,0,0,coverage::geometry::field,true,event,mark);
 }
 void EndRun() noexcept {
     sequence={};fieldOwner=nullptr;firstFieldDraw=false;
@@ -647,10 +652,19 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
     constexpr Byte indexed[]={0x48,0x8b,0x01,0xff,0x50,0x60};
     constexpr Byte tail[]={0xe9,0x36,0xfc,0xff,0xff};
     const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
-    const auto index=reinterpret_cast<std::uintptr_t>(&Indexed);
+    const auto installIndexed=[&](unsigned site,unsigned origin,std::uintptr_t entry) {
+        if(!Dispatch(site,indexed,sizeof(indexed),0,entry))return false;
+        // A later hook can fail independently. This one still forwards
+        // the actual DrawIndexed and must not be installed twice.
+        coverage::Owner(origin);
+        return true;
+    };
     const bool hooks=verified && Dispatch(0x115EF5D,first,sizeof(first),4,layout) &&
         Dispatch(0x115F539,second,sizeof(second),3,layout) &&
-        Dispatch(0x10FF556,indexed,sizeof(indexed),0,index) && Dispatch(0x10FF5C1,indexed,sizeof(indexed),0,index) &&
+        installIndexed(0x10FF556,coverage::geometry::modelA,
+            reinterpret_cast<std::uintptr_t>(&Indexed<coverage::geometry::modelA>)) &&
+        installIndexed(0x10FF5C1,coverage::geometry::modelB,
+            reinterpret_cast<std::uintptr_t>(&Indexed<coverage::geometry::modelB>)) &&
         Dispatch(0x1104165,tail,sizeof(tail),0,reinterpret_cast<std::uintptr_t>(&Lod),edf::Branch::kJump);
     enabled[0]=hooks && (proof || mainDepth);
     enabled[1]=hooks && (proof || shadowDepth);

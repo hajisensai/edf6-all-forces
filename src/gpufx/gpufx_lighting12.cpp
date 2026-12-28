@@ -2,6 +2,7 @@
 // D3D11 supplies the already-bound inputs and receives one verified image.
 // Anonymous shared textures stay read/copy-only. The sole UAV is private.
 #include "gpufx_lighting12.h"
+#include "../render_coverage.h"
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <atomic>
@@ -863,7 +864,7 @@ struct Renderer::Impl {
         dc->Flush();
         LIGHT_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* batch=p.list.Get();
-        queue->ExecuteCommandLists(1,&batch);s.copies12=p.copies12;
+        queue->ExecuteCommandLists(1,&batch);s.issued=true;s.copies12=p.copies12;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))
@@ -1062,6 +1063,7 @@ struct Renderer::Impl {
             if(!c.Current())return Fail(s,"world changed",E_ABORT);
             dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
             dc->Dispatch(c.x,c.y,c.z);
+            coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
             dc->CSSetUnorderedAccessViews(0,1,&c.target,nullptr);
             Isolation scope(dc.Get(),isolated.Get());
             for(UINT i=0;i<n;++i) {
@@ -1086,6 +1088,7 @@ struct Renderer::Impl {
         if(!Record(wideList,b,c,reads,s,target.Get()))return false;
         if(!c.Current())return Fail(s,"world changed",E_ABORT);
         if(!Drain(wideList,s))return false;
+        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
         Audit samples(*this);
         if(!samples.Init(n*512,s) || !samples.Begin(target.Get(),s))return false;
         D3D12_TEXTURE_COPY_LOCATION from{},out{};
@@ -1129,6 +1132,7 @@ struct Renderer::Impl {
         if(!c.Current())return Fail(s,"world changed",E_ABORT);
         dc->CSSetUnorderedAccessViews(0,1,privateView.GetAddressOf(),nullptr);
         dc->Dispatch(c.x,c.y,c.z);
+        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
         dc->CSSetUnorderedAccessViews(0,1,&c.target,nullptr);
         Isolation scope(dc.Get(),isolated.Get());
         if(!proof.Distance(dc.Get(),b.target.Get(),proof.before.Get(),c,s,diag.repeat11))return false;
@@ -1136,6 +1140,7 @@ struct Renderer::Impl {
         // The first proof has already completed on the GPU. Reuse the
         // very same list and data, without a second upload or publication.
         if(!Kick(p,s)){closed=true;return false;}
+        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
         return proof.Distance(dc.Get(),proof.published.Get(),returned.host.Get(),c,s,diag.repeat12) &&
                proof.Distance(dc.Get(),proof.before.Get(),returned.host.Get(),c,s,diag.cross);
     }

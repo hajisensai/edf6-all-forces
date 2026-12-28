@@ -4,6 +4,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <atomic>
 #include <cstring>
 
@@ -62,6 +63,11 @@ struct Batch {
         ui12::Evidence e{};
         const bool same=Field<ID3D11DeviceContext>(p.context,8)==dc;
         const bool taken=same && renderer.Run(dc,d,e);
+        if(e.issued) {
+            if(e.consumed && e.proof)coverage::Count(drawSite+4,coverage::Op::DrawIndexed,coverage::Path::Game11);
+            coverage::Count(drawSite+4,coverage::Op::DrawIndexedInstanced,
+                e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
+        }
         ++frames;
         const char* status=!same?"context":e.failure?e.failure:e.committed?"active":e.Exact()?"identical":"zero coverage";
         if(e.consumed && e.proof) {
@@ -88,6 +94,7 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* dc,UINT count,UINT start
         if(batch.Take(*pending,dc,count,start,base))return;
     }
     dc->DrawIndexed(count,start,base);
+    coverage::Count(drawSite+4,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
 bool VerifiedCode() noexcept {
     if(!image)return false;
@@ -105,6 +112,7 @@ bool InstallNativeFXAA12(bool enabled) noexcept {
     const auto method=reinterpret_cast<std::uintptr_t>(&DrawIndexed);
     std::memcpy(forward+6,&method,sizeof(method));
     bool active=verified && edf::RedirectToCode(image+drawSite,original,sizeof(original),forward,sizeof(forward));
+    if(active)coverage::Owner(drawSite+4);
     for(auto site:callers) {
         bool changed=false;
         active=active && RedirectCall(image+site,image+pass,reinterpret_cast<void*>(&Pass),changed) && changed;

@@ -42,6 +42,7 @@
 #include "gpufx/gpufx_foliage.h"
 #include "map_wind_runtime.h"
 #include "gpufx/foliage_render.h"
+#include "render_coverage.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
 #include "terrain_placement.h"

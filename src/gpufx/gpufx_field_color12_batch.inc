@@ -177,6 +177,8 @@ struct Batch::Impl {
         for(UINT i=0;i<work.count;++i) {
             if(proof)dc->Begin(copyQuery[i].Get());
             packets[i].Play(dc,rt,depth);
+            if(proof)coverage::geometry::FieldReference();
+            else coverage::geometry::Original(coverage::geometry::field);
             if(proof)dc->End(copyQuery[i].Get());
         }
         if(!proof)result.replayed=work.count;

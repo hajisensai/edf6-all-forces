@@ -27,7 +27,7 @@ struct Command {
 struct Stats {
     UINT w=0,h=0;
     bool sourceDirect=false,priorDirect=false,reused=false;
-    bool original=false,committed=false,approved=false;
+    bool issued=false,original=false,committed=false,approved=false;
     unsigned copies11=0,copies12=0;
     std::uint64_t compared=0,changed=0,different=0;
     const char* failure=nullptr;

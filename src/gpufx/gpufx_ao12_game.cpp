@@ -5,6 +5,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <atomic>
 #include <cstring>
 
@@ -145,6 +146,7 @@ void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
         return;
     }
     dc->Dispatch(x,y,z);
+    coverage::Count(dispatch[unsigned(K)],coverage::Op::Dispatch,coverage::Path::Game11);
 }
 void Record(Capture* command,Arguments* args) {
     pending=command;
@@ -184,6 +186,14 @@ struct Execution {
         Stats s;
         const bool consumed=!capture.failure && renderer.Run(capture.dc,f,s);
         if(!consumed)Arguments::Stock(&args);
+        if(s.issued && coverage::Enabled()) {
+            // Stock and fallback already execute through Dispatch<K>. The recording
+            // attempt suppressed that call and is never a submission by itself.
+            for(UINT step=0;step<f.plan.count;++step) {
+                coverage::Count(dispatch[unsigned(f.plan.At(step))],coverage::Op::Dispatch,
+                                s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+            }
+        }
         const auto clear=f.plan.Clear();
         auto& t=paths[unsigned(clear)];
         ++t.frames;
@@ -242,7 +252,9 @@ template<Kernel K> bool Redirect() noexcept {
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto fn=reinterpret_cast<std::uintptr_t>(&Dispatch<K>);
     std::memcpy(thunk+2,&fn,sizeof(fn));
-    return edf::RedirectToCode(image+dispatch[unsigned(K)],original,sizeof(original),thunk,sizeof(thunk))!=nullptr;
+    const bool ok=edf::RedirectToCode(image+dispatch[unsigned(K)],original,sizeof(original),thunk,sizeof(thunk))!=nullptr;
+    if(ok)coverage::Owner(dispatch[unsigned(K)]);
+    return ok;
 }
 }
 bool InstallNativeAO12(bool enabled) noexcept {

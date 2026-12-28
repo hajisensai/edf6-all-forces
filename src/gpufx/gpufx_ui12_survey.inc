@@ -172,12 +172,15 @@ void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT bas
     if(enabled.load(std::memory_order_acquire) && selected==Mode::Survey)
         Observe(dc,n,true,_AddressOfReturnAddress());
     dc->DrawIndexed(n,start,base);
+    coverage::Count(indexedSite+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
 bool InstallIndexed() noexcept {
     constexpr Byte expected[]={0x48,0x8B,0x01,0xFF,0x50,0x60};
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto fn=reinterpret_cast<std::uintptr_t>(&Indexed);
     std::memcpy(thunk+2,&fn,sizeof(fn));
-    return edf::RedirectToCode(image+indexedSite,expected,sizeof(expected),thunk,sizeof(thunk))!=nullptr;
+    const bool hooked=edf::RedirectToCode(image+indexedSite,expected,sizeof(expected),thunk,sizeof(thunk))!=nullptr;
+    if(hooked)coverage::Owner(indexedSite+3);
+    return hooked;
 }
 } // namespace survey

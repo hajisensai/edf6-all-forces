@@ -567,6 +567,7 @@ struct Renderer::Impl {
         if(!Check(queue->Wait(ready.Get(),readyValue),"post producer wait"))return false;
         ID3D12CommandList* lists[]={slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
+        status.draws=1;status.dispatches=plan.count-status.draws;
         if(!Check(queue->Signal(done.Get(),next),"post consumer signal")) {
             // If the queue is still alive, drain its writes before the
             // caller can replay on the original textures. No exposure
@@ -589,7 +590,6 @@ struct Renderer::Impl {
             status.exposureImports=1;
             std::memcpy(status.finalConstants,plan.steps[plan.count-1].b2,sizeof(status.finalConstants));
         }
-        status.draws=1;status.dispatches=plan.count-status.draws;
         status.privateScratch=privateScratch;status.scratchBytes=scratchBytes;
         return true;
     }

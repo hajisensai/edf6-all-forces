@@ -5,6 +5,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <atomic>
 #include <cstring>
 
@@ -73,6 +74,11 @@ struct State {
         Stats s{};
         const bool match=valid && shadows==shadow && dc && Field<ID3D11DeviceContext>(a.native,8)==dc;
         const bool consumed=match && renderer.Run(dc,c,s);
+        if(s.issued) {
+            const auto origin=checks[shadow?2:3].rva;
+            if(s.original)coverage::Count(origin,coverage::Op::Dispatch,coverage::Path::Game11);
+            coverage::Count(origin,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        }
         auto& t=totals[i];
         ++t.frames;
         if(s.original) {
@@ -122,6 +128,7 @@ void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
         if(state.Handle(dc,*p,Shadow,x,y,z))return;
     }
     dc->Dispatch(x,y,z);
+    coverage::Count(checks[Shadow?2:3].rva,coverage::Op::Dispatch,coverage::Path::Game11);
 }
 
 template<bool Shadow>
@@ -148,6 +155,8 @@ bool InstallNativeLighting12(bool enabled) noexcept {
     // enabled until the entry trampoline and both branches are present.
     const bool shadow=verified && InstallDispatch<true>();
     const bool plain=shadow && InstallDispatch<false>();
+    if(shadow)coverage::Owner(checks[2].rva);
+    if(plain)coverage::Owner(checks[3].rva);
     const bool entry=plain && edf::DetourEntry(image+checks[0].rva,head,sizeof(head),reinterpret_cast<void*>(&Pass),&stock);
     installed.store(entry,std::memory_order_release);
     Log("LIGHTING12 installed=%d verified=%d shadow=%d plain=%d offlineOnly=1",entry,verified,shadow,plain);

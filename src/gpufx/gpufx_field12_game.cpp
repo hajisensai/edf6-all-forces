@@ -1,4 +1,5 @@
 #include "gpufx_field12_game.h"
+#include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
@@ -547,6 +548,7 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
     }
     // The original call sets StartIndex and BaseVertex to zero.
     c->DrawIndexed(n,0,0);
+    coverage::geometry::Original(coverage::geometry::field);
 }
 // Sample only in the existing developer probe. Identify the actual
 // direct callbacks between field runs before considering any new merge.
@@ -682,6 +684,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const bool depthEnd=(probe || depthVerified) && mainSites && redirect(kEndCall,kEnd,reinterpret_cast<void*>(&End));
     const bool shadowEnd=shadowVerified && redirect(kShadowEndCall,kEnd,reinterpret_cast<void*>(&End));
     const bool ok=(depthEnd || shadowEnd) && edf::RedirectToCode(image+kIndexed,call,sizeof(call),entry,sizeof(entry));
+    if(ok)coverage::Owner(coverage::geometry::field);
     observe=ok && probe && depthEnd;
     trackDepth=observe && GetEnvironmentVariableW(L"EDF6_FIELD_COLOR12_COMPARE",nullptr,0)>1;
     wchar_t prior[2]{};

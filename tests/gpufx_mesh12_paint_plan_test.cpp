@@ -69,7 +69,7 @@ struct Renderer {
         if(busy){stats.error=DXGI_ERROR_WAS_STILL_DRAWING;return false;}
         return compare || verified;
     }
-    bool Capture(unsigned indices,Stats& problem) {
+    bool Capture(unsigned indices,Stats& problem,unsigned=0) {
         if(rows.size()==changeAt) {
             problem.rebind="texture";changeAt=UINT_MAX;verified=false;return false;
         }

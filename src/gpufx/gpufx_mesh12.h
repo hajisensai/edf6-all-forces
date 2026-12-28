@@ -135,7 +135,7 @@ public:
     // owned by their original queue. No CPU fence wait is introduced.
     bool Retire() noexcept;
     void RetireColour(bool release=false) noexcept;
-    bool Capture(UINT count,Stats& stats) noexcept;
+    bool Capture(UINT count,Stats& stats,unsigned origin=0) noexcept;
     // A successful proof Capture was drawn once by D3D11 on the real
     // surface. Native captures are consumed by this queue or reproduced
     // by the frozen D3D11 bindings if the submission is cancelled.

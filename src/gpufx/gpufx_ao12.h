@@ -80,7 +80,7 @@ struct Stats {
     bool checkedStock=false;
     const char* traceFailure=nullptr;
     HRESULT traceHR=S_OK;
-    bool original=false,approved=false,committed=false,reused=false;
+    bool issued=false,original=false,approved=false,committed=false,reused=false;
     const char* failure=nullptr;
     HRESULT hr=S_OK;
     bool Exact(const Plan& p) const noexcept {

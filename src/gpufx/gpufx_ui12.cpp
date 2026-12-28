@@ -555,6 +555,7 @@ struct Compositor::State {
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait source",hr);}
         ID3D12CommandList* list=entry->list.Get();
         queue->ExecuteCommandLists(1,&list);
+        e.issued=true;
         hr=queue->Signal(done.fence.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"signal mask",hr);}
         sequence=entry->sequence=next;

@@ -64,6 +64,7 @@
 //  - The camera's first row points to the screen's left (measured: a grip at +x drew on the left), so every "right" the
 //    ini and the motion speak of is mirrored into it here (x, yaw and roll negated).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "render_coverage.h"
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
 #include "render_record.h"
@@ -2691,6 +2692,7 @@ void __fastcall MeshHook(void* mesh,void* ctx,int pass,std::uint8_t flag,void* c
             // with EQUAL would heat a coplanar fragment which native LESS rejected. Capture restores GPU state.
             thermal::CaptureIndexed(context,count,0,0);
             context->DrawIndexed(count,0,0);
+            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
         }
     }
     if(cache) {

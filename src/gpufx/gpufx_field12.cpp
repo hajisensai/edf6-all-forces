@@ -1,4 +1,5 @@
 #include "gpufx_field12.h"
+#include "gpufx_mesh12_coverage.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -396,6 +397,7 @@ struct Renderer::Impl {
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
         context->Dispatch(kWords/64,layout.rows,1);
+        coverage::geometry::Pack(frame.compare);
         context->ClearState();
     }
     bool Execute(ID3D11Texture2D* target,UINT subresource,const Frame& frame,Stats& stats) noexcept {
@@ -431,10 +433,12 @@ struct Renderer::Impl {
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
-        if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
-        slot.complete=serial=next;
-        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
+        if(signalled)slot.complete=serial=next;
+        const bool publish=signalled && Check(context->Wait(done11.Get(),serial),"field consumer wait");
+        if(publish)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        coverage::geometry::Submitted(coverage::geometry::field,UINT(frame.draws.size()),frame.compare,publish);
+        if(!publish)return false;
         if(frame.compare) {
             if(!Check(done->SetEventOnCompletion(serial,nullptr),"field probe completion") ||
                !Check(device->GetDeviceRemovedReason(),"field probe device"))return false;

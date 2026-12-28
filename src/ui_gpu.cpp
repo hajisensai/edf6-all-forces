@@ -1,4 +1,5 @@
 // See ui_gpu.h.
+#include "render_coverage.h"
 #include "ui_gpu.h"
 #include "ui_fit.h"
 
@@ -221,6 +222,7 @@ struct Renderer::Impl {
         ID3D11ShaderResourceView* views[1]={view};
         context->PSSetShaderResources(0,1,views);
         context->Draw(4,0);
+        crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
     }
     void Draw(const float (&xy)[4][2],const float* texels,std::uint32_t argb,ID3D11ShaderResourceView* view,
               bool repeated=false) noexcept {

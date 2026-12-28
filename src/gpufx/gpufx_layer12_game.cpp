@@ -5,6 +5,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <atomic>
 #include <cstring>
 
@@ -79,6 +80,11 @@ struct State {
         Stats s{};
         const bool match=dc && Field<ID3D11DeviceContext>(active.native,8)==dc;
         const bool consumed=match && renderer.Run(dc,c,s);
+        if(s.issued) {
+            const auto origin=sites[i].dispatch;
+            if(s.original)coverage::Count(origin,coverage::Op::Dispatch,coverage::Path::Game11);
+            coverage::Count(origin,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        }
         auto& t=totals[i];
         ++t.frames;
         if(s.original) {
@@ -108,6 +114,7 @@ void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
         if(state.Handle(dc,*p,x,y,z))return;
     }
     dc->Dispatch(x,y,z);
+    coverage::Count(sites[unsigned(R)].dispatch,coverage::Op::Dispatch,coverage::Path::Game11);
 }
 
 template<Role R>
@@ -118,8 +125,10 @@ bool Install() noexcept {
     const auto fn=reinterpret_cast<std::uintptr_t>(&Dispatch<R>);
     std::memcpy(thunk+2,&fn,sizeof(fn));
     bool changed=false;
-    return RedirectCall(image+site.call,image+site.pass,reinterpret_cast<void*>(&Pass<R>),changed) && changed &&
+    const bool hooked=RedirectCall(image+site.call,image+site.pass,reinterpret_cast<void*>(&Pass<R>),changed) && changed &&
            edf::RedirectToCode(image+site.dispatch,dispatch,sizeof(dispatch),thunk,sizeof(thunk));
+    if(hooked)coverage::Owner(site.dispatch);
+    return hooked;
 }
 bool Verified() noexcept {
     if(!image)return false;

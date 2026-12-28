@@ -1,0 +1,207 @@
+// CPU-only tests. No D3D object, GPU queue, game DLL or swap chain is
+// created. The receiver below is just a typed, private forwarding mock.
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#include <thread>
+#include <string>
+#include <vector>
+#include "../src/render_coverage.cpp"
+
+namespace {
+std::vector<std::string> lines;
+int checks=0;
+#define REQUIRE(x) do {++checks;if(!(x)){std::printf("failed line %d: %s\n",__LINE__,#x);return false;}}while(0)
+}
+namespace crew {
+unsigned char* image=nullptr;
+void Log(const char* format,...) noexcept {
+    char data[1024]{};
+    va_list args;va_start(args,format);
+    std::vsnprintf(data,sizeof(data),format,args);va_end(args);
+    lines.emplace_back(data);
+}
+}
+namespace crew::coverage {
+using namespace logic;
+static bool Intervals() {
+    REQUIRE(!Requested(nullptr,0));
+    REQUIRE(!Requested(L"-1",2) && !Requested(L"001",3) && !Requested(L"0",1));
+    REQUIRE(Requested(L"1",1)==1 && Requested(L"600",3)==600);
+    REQUIRE(!Requested(L"601",3) && !Requested(L"1s",2));
+    REQUIRE(kSiteCount==52 && !Bit(Find(0xAABBCC)));
+    unsigned count[kOps]{};
+    for(unsigned i=0;i<kSiteCount;++i) {
+        REQUIRE(Find(kSites[i].rva)==i);
+        ++count[unsigned(kSites[i].op)];
+    }
+    REQUIRE(count[unsigned(Op::Draw)]==2 && count[unsigned(Op::DrawIndexed)]==16 &&
+            count[unsigned(Op::DrawIndexedInstanced)]==10 && count[unsigned(Op::Dispatch)]==24);
+    Frame<4> f;
+    for(unsigned i=0;i<kOps;++i)f.Add(i+1,Op(i),Path(i%kPaths),3);
+    U64 n=0,unassigned=0;
+    f.Each([&](const Row& r){n+=r.count;if(!r.source)unassigned+=r.count;});
+    REQUIRE(f.calls==kOps*3 && n==f.calls && f.overflow==unassigned && f.used==4);
+    f.Clear();
+    REQUIRE(!f.calls && !f.overflow && !f.used);
+    f.Add(1,Op::DrawAuto,Path::Game11,0);
+    f.Add(7,Op::Dispatch,Path::Game11,0xFFFFFFFFu);
+    f.Add(7,Op::Dispatch,Path::Game11,1);
+    REQUIRE(f.calls==0x100000000ull && f.used==1);
+    f.Add(9,Op(255),Path(255));
+    REQUIRE(f.rows[1].op==Op::Unknown && f.rows[1].path==Path::Unknown);
+
+    Interval block;
+    int a=1,b=2,ctx=3,ctx2=4;
+    unsigned emitted=0;
+    U64 calls=0,uncertain=0,overlap=0;
+    auto send=[&](unsigned frame,const Frame<>& row) {
+        emitted=frame;calls=row.calls;uncertain=row.untrusted;overlap=row.conflict;
+    };
+    block.Mark(&ctx);
+    block.Raw(kSites[1],&ctx);
+    REQUIRE(block.End(&a,true,send)==Boundary::Seed && !emitted);
+    block.Resolved(0,0x100,Op::Draw,Path::Game11,42);
+    REQUIRE(block.End(&a,true,send)==Boundary::NoWorld && !emitted);
+    block.Mark(&ctx);
+    REQUIRE(block.End(&b,true,send)==Boundary::Switch && !emitted);
+    block.Mark(&ctx2);
+    REQUIRE(block.End(&b,true,send)==Boundary::Switch && !emitted);
+    block.Mark(&ctx2);
+    REQUIRE(block.End(&b,false,send)==Boundary::Failed && !emitted);
+    REQUIRE(block.End(&b,true,send)==Boundary::Seed && !emitted);
+    block.Mark(&ctx2);
+    block.Raw(kSites[1],&ctx2);
+    block.Resolved(Bit(1),kSites[1].rva,kSites[1].op,Path::Game11,1);
+    block.Raw(kSites[1],&ctx);
+    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Native12,10);
+    block.Resolved(Bit(1),kSites[1].rva,Op::DrawIndexedInstanced,Path::Native12,10);
+    REQUIRE(block.End(&b,true,send)==Boundary::Complete && emitted==1 && calls==22);
+    REQUIRE(uncertain==1 && overlap==1 && block.losses==3 && block.menu==1);
+    block.Mark(&ctx2);
+    REQUIRE(block.End(&b,true,send)==Boundary::Complete && emitted==2 && !calls);
+    return true;
+}
+
+struct Fake {
+    void** methods;
+    unsigned hits=0;
+    UINT a=0,b=0,c=0,d=0,e=0;
+    static void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* context,UINT x,UINT y) {auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;}
+    static void STDMETHODCALLTYPE Index(ID3D11DeviceContext* context,UINT x,UINT y,INT z) {
+        auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;f->c=UINT(z);
+    }
+    static void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* context,UINT x,UINT y,UINT z) {
+        auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;f->c=z;
+    }
+    static void STDMETHODCALLTYPE Instances(ID3D11DeviceContext* context,UINT x,UINT y,UINT z,INT w,UINT u) {
+        auto* f=reinterpret_cast<Fake*>(context);++f->hits;f->a=x;f->b=y;f->c=z;f->d=UINT(w);f->e=u;
+    }
+};
+static bool Forward() {
+    void* functions[kSiteCount]{};
+    Relays(functions,std::make_integer_sequence<unsigned,kSiteCount>{});
+    void* methods[42]{};
+    methods[12]=reinterpret_cast<void*>(&Fake::Index);
+    methods[13]=reinterpret_cast<void*>(&Fake::Draw);
+    methods[20]=reinterpret_cast<void*>(&Fake::Instances);
+    methods[41]=reinterpret_cast<void*>(&Fake::Dispatch);
+    Fake mock{methods};
+    auto* receiver=reinterpret_cast<ID3D11DeviceContext*>(&mock);
+    for(unsigned i=0;i<kSiteCount;++i) {
+        const auto& s=kSites[i];
+        Byte leaf[kStride]{};
+        Patch local{};
+        REQUIRE(Leaf(leaf,local,s,functions[i]));
+        const bool tail=s.shape==Shape::TailBP || s.shape==Shape::TailStack || s.shape==Shape::TailR13;
+        if(tail) {
+            const auto slot=s.op==Op::Dispatch ? 41 : s.op==Op::Draw ? 13 : 12;
+            REQUIRE(local.leaf[slot]==functions[i]);
+            REQUIRE(s.patch+s.length<s.rva);
+        } else REQUIRE(s.patch+s.length==s.guard+s.extent);
+        switch(s.op) {
+        case Op::Draw:
+            reinterpret_cast<decltype(&Fake::Draw)>(functions[i])(receiver,23,19);break;
+        case Op::DrawIndexed:
+            reinterpret_cast<decltype(&Fake::Index)>(functions[i])(receiver,23,19,-17);
+            REQUIRE(mock.c==UINT(-17));break;
+        case Op::Dispatch:
+            reinterpret_cast<decltype(&Fake::Dispatch)>(functions[i])(receiver,23,19,21);
+            REQUIRE(mock.c==21);break;
+        case Op::DrawIndexedInstanced:
+            reinterpret_cast<decltype(&Fake::Instances)>(functions[i])(receiver,23,19,17,-29,23);
+            REQUIRE(mock.c==17 && mock.d==UINT(-29) && mock.e==23);break;
+        default:return false;
+        }
+        REQUIRE(mock.hits==i+1 && mock.a==23 && mock.b==19);
+    }
+    return true;
+}
+static bool Session(bool abort) {
+    REQUIRE(!Install(false) && !Enabled());
+    constexpr unsigned size=36495360;
+    image=static_cast<Byte*>(VirtualAlloc(nullptr,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    REQUIRE(image);
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
+    dos->e_magic=IMAGE_DOS_SIGNATURE;dos->e_lfanew=256;
+    auto* nt=reinterpret_cast<IMAGE_NT_HEADERS64*>(image+256);
+    nt->Signature=IMAGE_NT_SIGNATURE;nt->FileHeader.Machine=IMAGE_FILE_MACHINE_AMD64;
+    nt->OptionalHeader.SizeOfImage=size;
+    REQUIRE(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",L"2"));
+    REQUIRE(!Install(true)); // wrong PE date
+    nt->FileHeader.TimeDateStamp=0x678CCB46;
+    Owner(kSites[0].rva);
+    REQUIRE(Install(true)); // all other sites are zeroed, so no code can be patched
+    REQUIRE(hooks.owned==1 && hooks.installed==0 && hooks.changed==kKnown-1 && !hooks.page);
+    int c=0,chain=1;
+    World(&c,true);Present(&chain,true);
+    REQUIRE(!Enabled() && lines.empty());
+    Tick(true);World(nullptr,true);
+    REQUIRE(!Enabled() && lines.empty());
+    World(&c,false);World(&c,true);
+    REQUIRE(!Enabled() && lines.empty());
+    Tick(true);World(&c,true);
+    REQUIRE(Enabled() && lines.size()==1);
+    Count(0,Op::Draw,Path::Unknown,198);
+    Present(&chain,true);
+    REQUIRE(reported==0);
+    World(&c,true);
+    Count(kSites[0].rva,Op::DrawIndexed,Path::Game11,2);
+    Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Native12,3);
+    Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Proof12,11);
+    Count(kSites[0].rva,Op::Dispatch,Path::Bridge11,1);
+    Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11,4);
+    std::thread worker([](){Count(0,Op::DispatchRays,Path::Extra12,7);});
+    worker.join();
+    Present(&chain,true);
+    REQUIRE(reported==1);
+    World(&c,true);
+    if(abort) {
+        Tick(false);
+        REQUIRE(!Enabled());
+        Count(7,Op::Dispatch,Path::Game11);
+        World(&c,true);Present(&chain,true);
+        REQUIRE(reported==1);
+    } else {
+        for(unsigned i=0;i<140;++i)Count(i+1,Op::DrawInstanced,Path::Extra11);
+        Count(0,Op::ExecuteIndirect,Path::Unknown);
+        Present(&chain,true);
+        REQUIRE(reported==2 && !Enabled());
+    }
+    const auto before=lines.size();
+    Stop();Present(&chain,true);
+    REQUIRE(lines.size()==before && RestoreStopped());
+    VirtualFree(image,0,MEM_RELEASE);
+    image=nullptr;
+    return true;
+}
+} // namespace crew::coverage
+
+int main(int argc,char** argv) {
+    using namespace crew::coverage;
+    const bool abort=argc>1 && !std::strcmp(argv[1],"--abort");
+    if(!Intervals() || !Forward() || !Session(abort))return 1;
+    if(argc>1)for(const auto& line:lines)std::puts(line.c_str());
+    std::printf("render coverage CPU: %d checks passed\n",checks);
+    return 0;
+}

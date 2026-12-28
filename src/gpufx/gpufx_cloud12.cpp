@@ -1,4 +1,5 @@
 #include "gpufx_cloud12.h"
+#include "../render_coverage.h"
 #include "dx12_device.h"
 #include "gpufx_shared12.h"
 #include <cstring>
@@ -479,6 +480,13 @@ struct Cloud12::Impl {
         if(count)commands[lists++]=s.groundList.Get();
         if(capture)commands[lists++]=s.packList.Get();
         queue->ExecuteCommandLists(lists,commands);
+        if(coverage::Enabled()) {
+            coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Extra12);
+            if(capture)coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Bridge12);
+            if(count && ground && ground->patches)for(const auto& patch:*ground->patches)
+                coverage::Count(0,patch->moving?coverage::Op::DrawInstanced:coverage::Op::DrawIndexedInstanced,
+                                coverage::Path::Extra12);
+        }
         if(ground)ground->drawn=count;
         if(pack)pack->drawn=capture;
         if(!Check(queue->Signal(done.Get(),next),"DX12 cloud signal")){failure=fault;return false;}

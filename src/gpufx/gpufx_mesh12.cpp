@@ -1,4 +1,5 @@
 #include "gpufx_mesh12.h"
+#include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_clip.h"
 #include "gpufx_mesh12_paint.h"
 #include "gpufx_shared12.h"
@@ -253,6 +254,7 @@ struct Pipeline {
     ComPtr<ID3D12PipelineState> native;
 };
 struct BatchDraw {
+    unsigned origin=0;
     std::unique_ptr<ColourBindings> paint;
     clip::Vertex vertexType{};
     clip::Pixel pixel{};
@@ -699,8 +701,8 @@ struct Renderer::Impl {
 #include "gpufx_mesh12_blocks.inc"
 #include "gpufx_mesh12_clip.inc"
 #include "gpufx_mesh12_paint.inc"
-    bool Capture(UINT count,Stats& s) noexcept {
-        BatchDraw d{};d.count=count;
+    bool Capture(UINT count,Stats& s,unsigned origin) noexcept {
+        BatchDraw d{};d.count=count;d.origin=origin;
         if(!count || count%3)return Fail(s,"index count");
         dc->VSGetShader(&d.vs,nullptr,nullptr);dc->PSGetShader(&d.ps,nullptr,nullptr);
         if(painting) {
@@ -817,6 +819,7 @@ struct Renderer::Impl {
         activeClips+=draws.back().pixel.Clips();
         if(proof) {
             dc->DrawIndexed(count,0,0);
+            coverage::geometry::Original(origin);
             if(painting && splitAfter && draws.size()==splitAfter) {
                 // The stock draw has executed at its original site.
                 // Preserve only RT0 at the verified model boundary.
@@ -866,6 +869,7 @@ struct Renderer::Impl {
             dc->IASetVertexBuffers(0,1,d.vb.GetAddressOf(),&d.stride,&offset);
             dc->IASetIndexBuffer(d.ib.Get(),d.index,0);
             dc->DrawIndexed(d.count,0,0);
+            coverage::geometry::Original(d.origin);
         }
     }
     // Reuse one DX11 scratch buffer and one DX12 geometry buffer.
@@ -1029,6 +1033,7 @@ struct Renderer::Impl {
             dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
             dc->CSSetUnorderedAccessViews(0,1,sheets[p].packed.GetAddressOf(),nullptr);
             dc->Dispatch(kWidth/64,page.rows,1);
+            coverage::geometry::Pack(proof);
             dc->ClearState();
         }
     }
@@ -1318,11 +1323,11 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     r.active=true;r.proof=proof;
     return true;
 }
-bool Renderer::Capture(UINT count,Stats& s) noexcept {
+bool Renderer::Capture(UINT count,Stats& s,unsigned origin) noexcept {
     if(!state_ || !state_->active)return Fail(s,"not in LOD");
     if(state_->closed)return Fail(s,"closed prefix");
     const auto originals=state_->images.size();
-    if(state_->Capture(count,s))return true;
+    if(state_->Capture(count,s,origin))return true;
     while(state_->images.size()>originals)state_->images.pop_back();
     if(s.rebind)state_->invalidated=true;
     state_->closed=true;
@@ -1338,7 +1343,13 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
         r.Distribution(s);
-        if(!cancel && !r.Submit(s) && s.executed)r.broken=true;
+        if(!cancel) {
+            const bool ok=r.Submit(s);
+            if(s.executed) {
+                coverage::geometry::MeshSubmitted(r.draws,r.proof,r.painting || s.copiedDepth);
+                if(!ok)r.broken=true;
+            }
+        }
         if(!s.copiedDepth && !r.proof && !(r.painting && s.executed)){r.Replay();s.replayed=true;}
     }
     r.Clear();

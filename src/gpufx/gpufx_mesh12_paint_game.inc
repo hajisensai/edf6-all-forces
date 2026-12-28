@@ -276,7 +276,7 @@ struct ColourControl {
             if(resumed)Report();
         }
     }
-    bool Take(ID3D11DeviceContext* dc,UINT count) noexcept {
+    bool Take(ID3D11DeviceContext* dc,UINT count,unsigned origin=0) noexcept {
         ++draws;indices+=count;
         const auto draw=ordinal++;
         // Some later effects also request pass 1 on a temporary DSV.
@@ -319,7 +319,7 @@ struct ColourControl {
             Boundary("model order changed");return false;
         }
         Stats problem{};
-        if(!renderer.Capture(count,problem)) {
+        if(!renderer.Capture(count,problem,origin)) {
             if(!checking && problem.rebind){Rebind(problem,captured,count);return false;}
             UINT id=0;
             paint::Supported(dc,&id);
@@ -370,10 +370,10 @@ struct ColourPass : ColourControl {
             second->Open(level,dc,reserved || !discover ? nullptr : model);
         }
     }
-    bool Take(ID3D11DeviceContext* dc,UINT n) noexcept {
-        if(ColourControl::Take(dc,n))return true;
+    bool Take(ID3D11DeviceContext* dc,UINT n,unsigned origin=0) noexcept {
+        if(ColourControl::Take(dc,n,origin))return true;
         if(delegated){++linkedDraws;linkedIndices+=n;}
-        return second && second->Take(dc,n);
+        return second && second->Take(dc,n,origin);
     }
     void Close(bool ordered) noexcept {
         ColourControl::Close(ordered && linked);

@@ -29,6 +29,7 @@
 // frame as the display gets it, the HUD drawn. With FrameRateCap=0 nothing above is installed and the camcorder installs
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "swap_flip.h"
+#include "render_coverage.h"
 #include "config.h"
 #include "dx12_present.h"
 #include "edf_layout.h"
@@ -174,12 +175,14 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags
         const auto submitted=presenter->Submit(chain);
         if(FAILED(submitted)) {
             if(!failedCalls++)Log("PRESENT12 submission failed hr=%08lX",submitted);
+            coverage::Present(chain,false);
             return submitted;
         }
         if(presenter->Frames()==1 || !(presenter->Frames()%600))
             Log("PRESENT12 direct frames=%llu ring_waits=%u",presenter->Frames(),presenter->Waits());
     }
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
+    coverage::Present(chain,hr==S_OK && !(flags&DXGI_PRESENT_TEST));
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
     ++windowCalls;

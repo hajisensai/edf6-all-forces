@@ -316,7 +316,7 @@ struct Renderer::Impl {
         dc->Flush();
         LAYER_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();
-        queue->ExecuteCommandLists(1,&list);
+        queue->ExecuteCommandLists(1,&list);s.issued=true;
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),next+1)))

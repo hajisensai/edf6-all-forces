@@ -2,6 +2,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <d3d11.h>
 #include <cstring>
 
@@ -157,8 +158,17 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
         post12::Stats stats{};
         const bool resolved=c.Resolve(Full,r,native,target,source);
         const bool ok=resolved && pass.renderer.Run(c.context,programs,c.frame,stats);
-        if(ok){c.Finish(native,stats);++pass.drawn;}
-        else ++pass.failed;
+        if(ok) {
+            c.Finish(native,stats);
+            ++pass.drawn;
+        } else ++pass.failed;
+        if(stats.draws) {
+            const auto path=ok ? coverage::Path::Native12 : coverage::Path::Extra12;
+            // A full chain can execute a blur kernel repeatedly. These are actual
+            // command counts for the holder, not inferred calls at a single site.
+            coverage::Count(Full?kFull:kPlain,coverage::Op::Dispatch,path,stats.dispatches);
+            coverage::Count(Full?kFull:kPlain,coverage::Op::DrawInstanced,path,stats.draws);
+        }
         if constexpr(Full) {
             pass.exports+=stats.exposureExports;
             pass.imports+=stats.exposureImports;

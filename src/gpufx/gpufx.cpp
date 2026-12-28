@@ -2,6 +2,7 @@
 #include "gpufx_post12.h"
 #include "gpufx_layer12.h"
 #include "gpufx_ao12.h"
+#include "../render_coverage.h"
 #include "gpufx_lighting12.h"
 #include "gpufx_fxaa12.h"
 #include "../netprobe.h"
@@ -207,7 +208,7 @@ DWORD WINAPI FlipbookThread(void*) {
 }
 
 // ---- render thread ----
-std::atomic<bool> installed{false};
+std::atomic<bool> installed{false},coverageOffline{false};
 Renderer renderer;
 ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
@@ -2908,7 +2909,11 @@ bool Install() noexcept {
 void Tick() noexcept {
     const auto& sessionConfig=Cfg();
     const bool offline=sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
-        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12) && ConfirmedOfflineSession();
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 ||
+        (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
+    const bool debugSession=offline && sessionConfig.debug && sessionConfig.gpuFxProbe;
+    coverageOffline.store(debugSession,std::memory_order_release);
+    coverage::Tick(debugSession);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
@@ -3135,6 +3140,8 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
 }
 
 void Reset() noexcept {
+    coverageOffline.store(false,std::memory_order_release);
+    coverage::Tick(false);
     SetNativeLayer12Offline(false);
     SetNativeAO12Offline(false);
     SetNativeLighting12Offline(false);
@@ -3231,6 +3238,8 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     }
     nativepool::Begin(context);
     currentView=view;inWorld=MainView(view);observed=false;
+    if(inWorld && context && context==worldContext.Get() && coverageOffline.load(std::memory_order_acquire))
+        coverage::World(context,true);
     D3D11_VIEWPORT area{};
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);

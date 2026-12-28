@@ -30,7 +30,7 @@ struct Evidence {
     UINT colour=0,z=0,source=0;
     UINT64 bytes=0,different=0,changed=0,changedZ=0;
     bool directSource=false,revalidated=false;
-    bool proof=false,reused=false,consumed=false,committed=false,known=false;
+    bool proof=false,reused=false,consumed=false,committed=false,known=false,issued=false;
     bool Exact() const noexcept {
         return proof && consumed && !failure && hr==S_OK && bytes && !different && (changed || changedZ);
     }

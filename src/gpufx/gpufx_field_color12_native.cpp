@@ -1,4 +1,5 @@
 #include "gpufx_field_color12_batch.h"
+#include "gpufx_mesh12_coverage.h"
 #include "gpufx_shared12.h"
 #include "../plugin_log.h"
 #include <atomic>
@@ -787,6 +788,7 @@ struct Renderer::State {
             set(dest,reference.sharedView.Get());
             context->Begin(reference.sharedQuery.Get());
             context->DrawIndexed(frame.count,0,0);
+            coverage::geometry::FieldReference();
             context->End(reference.sharedQuery.Get());
             set(original,originalDepth.Get());
             Scope reset(context.Get(),isolated.Get());
@@ -795,6 +797,7 @@ struct Renderer::State {
         set(dest,reference.dsv.Get());
         context->Begin(reference.privateQuery.Get());
         context->DrawIndexed(frame.count,0,0);
+        coverage::geometry::FieldReference();
         context->End(reference.privateQuery.Get());
         set(original,originalDepth.Get());
         if(captureDepth) {
@@ -1048,6 +1051,7 @@ struct Renderer::State {
         const bool measured=check && ok;
         if(measured)context->Begin(ref.liveQuery.Get());
         context->DrawIndexed(frame.count,0,0);
+        coverage::geometry::Original(coverage::geometry::field);
         stats.original=true;
         if(measured)context->End(ref.liveQuery.Get());
         if(!measured)return ok;
@@ -1113,6 +1117,7 @@ struct Renderer::State {
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
         context->Dispatch(kWords/64,work.rows,1);
+        coverage::geometry::Pack(verify);
         context->ClearState();
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
@@ -1123,6 +1128,7 @@ struct Renderer::State {
         // live sequence, including on signal, device or consumer failure.
         work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
+        coverage::geometry::Submitted(coverage::geometry::field,work.count,verify);
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait")) {

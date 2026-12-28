@@ -6,6 +6,7 @@
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <wrl/client.h>
 #include <atomic>
 #include <cstring>
@@ -167,6 +168,9 @@ struct FullPass {
         const Pair code{{image+kVertex,kVertexBytes},{image+kPixel,kPixelBytes}};
         Evidence e{};
         const bool taken=renderer.Take(dc,code,vertices,selected==Mode::Native,e);
+        if(e.proof && e.consumed)coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
+        if(e.issued)coverage::Count(kDraw+3,coverage::Op::DrawInstanced,
+            e.committed?coverage::Path::Native12:coverage::Path::Proof12);
         if(e.proof) {
             ++tests;
             if(e.Exact())confirmed=true;
@@ -208,6 +212,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
         if(selected==Mode::Survey) {
             survey::Observe(dc,n,false,_AddressOfReturnAddress());
             dc->Draw(n,first);
+            coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
         }
         auto& totals=counter;
@@ -225,6 +230,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
                 totals.draws,totals.full,totals.requests,totals.observed,totals.unique);
     }
     dc->Draw(n,first);
+    coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
 }
 void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
     using Stream=void(*)(Byte*,UINT,const void*,UINT);
@@ -272,6 +278,7 @@ void Install() noexcept {
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
         (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
     const bool hooks=origin && edf::RedirectToCode(image+kDraw,draw,sizeof draw,thunk,sizeof thunk);
+    if(hooks)coverage::Owner(kDraw+3);
     enabled.store(hooks,std::memory_order_release);
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
