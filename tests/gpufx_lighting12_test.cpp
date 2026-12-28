@@ -467,6 +467,12 @@ struct Fixture {
                     "cross=%llu complete=%d reason=%s hr=%08lX\n",
                     diag.pixels,diag.halves,diag.published,diag.repeat11,diag.repeat12,diag.cross,diag.complete,
                     diag.failure?diag.failure:"ok",diag.hr);
+        std::printf("lighting12 transfers checked=%d masks=%x bad=%x bytes=%llu diff=%llu floats=%d "
+                    "h11=%04x h12=%04x f11=%08x f12=%08x\n",
+                    diag.checkedInputs,diag.inputs,diag.badInputs,diag.checkedBytes,diag.differentBytes,diag.checkedFloats,
+                    diag.samples[0].reference,diag.samples[0].candidate,diag.samples[0].float11,diag.samples[0].float12);
+        REQUIRE(diag.checkedInputs && diag.checkedFloats && !diag.badInputs && !diag.differentBytes &&
+                diag.inputs==0x405ff7f && diag.checkedBytes>s.packedBytes && diag.samples[0].float11!=diag.samples[0].float12);
         REQUIRE(diag.pixels && diag.halves && diag.complete && !diag.published && !diag.repeat11 &&
                 !diag.repeat12 && diag.cross==discrepancy && CheckState(c));
         REQUIRE(!renderer.Run(dc,c,s) && !s.original && !s.committed && s.failure);

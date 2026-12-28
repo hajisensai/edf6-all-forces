@@ -89,10 +89,13 @@ struct State {
                     label,d.pixels,d.halves,d.channels[0],d.channels[1],d.channels[2],d.channels[3],d.adjacent,d.maxUlp,
                     d.zero,d.subnormal,d.nonfinite,d.published,d.repeat11,d.repeat12,d.cross,d.complete,
                     d.failure?d.failure:d.complete?"complete":"skipped",d.hr);
+                Log("LIGHTING12 transport %s inputs=%X bad=%X bytes=%llu different=%llu checked=%d floats=%d",
+                    label,d.inputs,d.badInputs,d.checkedBytes,d.differentBytes,d.checkedInputs,d.checkedFloats);
                 for(unsigned n=0;n<d.limit && n<d.halves;++n) {
                     const auto& v=d.samples[n];
-                    Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X",label,v.x,v.y,v.channel,
-                        v.reference,v.candidate);
+                    Log("LIGHTING12 delta %s x=%u y=%u channel=%u h11=%04X h12=%04X f11=%08X f12=%08X",
+                        label,v.x,v.y,v.channel,
+                        v.reference,v.candidate,v.float11,v.float12);
                 }
             }
         } else if(s.committed) {

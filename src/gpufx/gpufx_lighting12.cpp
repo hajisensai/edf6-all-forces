@@ -762,7 +762,9 @@ struct Renderer::Impl {
         s.slot=-1;s.format=s.type=0;
         return true;
     }
-    bool Record(Packet& p,const Bound& b,const Command& c,ID3D12Resource* const* images,Stats& s) noexcept {
+    bool Record(Packet& p,const Bound& b,const Command& c,ID3D12Resource* const* images,Stats& s,
+                ID3D12Resource* preciseTarget=nullptr) noexcept {
+        auto* output=preciseTarget?preciseTarget:work.Get();
         p=Packet{};p.key=b.key;p.plan=b.plan;
         auto& shader=pipelines[unsigned(c.kind)];
         if(!shader) {
@@ -794,7 +796,7 @@ struct Renderer::Impl {
             v.Buffer.NumElements=span.bytes?span.bytes/strides[i]:1;
             device->CreateShaderResourceView(span.bytes?bridge.packed.Get():nullptr,&v,handle(10+i));
         }
-        device->CreateUnorderedAccessView(work.Get(),nullptr,nullptr,handle(uavSlot));
+        device->CreateUnorderedAccessView(output,nullptr,nullptr,handle(uavSlot));
         for(UINT i=0;i<3;++i) {
             const auto& span=b.plan.cb[i];
             D3D12_CONSTANT_BUFFER_VIEW_DESC v{bridge.packed->GetGPUVirtualAddress()+span.dst,span.stride};
@@ -838,15 +840,19 @@ struct Renderer::Impl {
             const auto a=images[i]->GetDesc();
             p.copies12+=a.DepthOrArraySize*a.MipLevels*(mirrors[i].raw?2u:1u);
         }
-        inputs(true);barrier(work.Get(),common,uav);
+        inputs(true);barrier(output,common,uav);
         ID3D12DescriptorHeap* heaps[]={p.views.Get(),p.samplers.Get()};
         list->SetDescriptorHeaps(2,heaps);list->SetComputeRootSignature(root.Get());
         list->SetComputeRootDescriptorTable(0,p.views->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootDescriptorTable(1,p.samplers->GetGPUDescriptorHandleForHeapStart());
         list->Dispatch(c.x,c.y,c.z);
-        inputs(false);barrier(bridge.packed.Get(),packedRead,common);barrier(work.Get(),uav,src);
-        barrier(returned.gpu.Get(),common,dest);list->CopyResource(returned.gpu.Get(),work.Get());
-        barrier(returned.gpu.Get(),dest,common);barrier(work.Get(),src,common);
+        inputs(false);barrier(bridge.packed.Get(),packedRead,common);
+        if(preciseTarget)barrier(output,uav,common);
+        else {
+            barrier(output,uav,src);
+            barrier(returned.gpu.Get(),common,dest);list->CopyResource(returned.gpu.Get(),output);
+            barrier(returned.gpu.Get(),dest,common);barrier(output,src,common);
+        }
         LIGHT_HR(list->Close(),"close");
         return true;
     }
@@ -887,6 +893,215 @@ struct Renderer::Impl {
         if(proof) {
             dc->CopyResource(proof->published.Get(),b.target.Get());
             dc->CopyResource(b.target.Get(),proof->before.Get());
+        }
+        return true;
+    }
+    // These methods are reached only after rejecting a complete frame.
+    // They cannot publish a result, select a program or change an approval.
+    bool Drain(Packet& p,Stats& s) noexcept {
+        if(!Kick(p,s)){closed=true;return false;}
+        LIGHT_HR(done->SetEventOnCompletion(p.serial,nullptr),"audit fence");
+        LIGHT_HR(device->GetDeviceRemovedReason(),"audit device");
+        return true;
+    }
+    struct Audit {
+        Impl& owner;
+        Packet batch;
+        ComPtr<ID3D12Resource> readback;
+        void* mapped=nullptr;
+        explicit Audit(Impl& impl) noexcept:owner(impl){}
+        void Unmap() noexcept {
+            if(!mapped)return;
+            const D3D12_RANGE none{0,0};
+            readback->Unmap(0,&none);mapped=nullptr;
+        }
+        ~Audit() noexcept {Unmap();}
+        bool Init(UINT64 bytes,Stats& s) noexcept {
+            if(!bytes || bytes>128ull<<20 || !owner.Budget(2*bytes,s))
+                return Fail(s,"audit budget",E_OUTOFMEMORY);
+            D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;
+            heap.CreationNodeMask=heap.VisibleNodeMask=1;
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            d.Width=bytes;d.Height=d.SampleDesc.Count=1;d.DepthOrArraySize=d.MipLevels=1;
+            LIGHT_HR(owner.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&d,dest,nullptr,
+                     IID_PPV_ARGS(&readback)),"audit readback");
+            LIGHT_HR(owner.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                     IID_PPV_ARGS(&batch.allocator)),"audit allocator");
+            return true;
+        }
+        void Change(ID3D12Resource* input,D3D12_RESOURCE_STATES oldState,D3D12_RESOURCE_STATES next) noexcept {
+            D3D12_RESOURCE_BARRIER step{};step.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            step.Transition={input,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,oldState,next};
+            batch.list->ResourceBarrier(1,&step);
+        }
+        bool Begin(ID3D12Resource* input,Stats& s) noexcept {
+            Unmap();
+            if(batch.list){
+                LIGHT_HR(batch.allocator->Reset(),"audit reset allocator");
+                LIGHT_HR(batch.list->Reset(batch.allocator.Get(),nullptr),"audit reset");
+            } else {
+                LIGHT_HR(owner.device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,batch.allocator.Get(),
+                         nullptr,IID_PPV_ARGS(&batch.list)),"audit list");
+            }
+            Change(input,common,src);
+            return true;
+        }
+        bool Finish(ID3D12Resource* input,Stats& s) noexcept {
+            Change(input,src,common);
+            LIGHT_HR(batch.list->Close(),"audit close");
+            if(!owner.Drain(batch,s))return false;
+            LIGHT_HR(readback->Map(0,nullptr,&mapped),"audit map");
+            return true;
+        }
+        const BYTE* At(UINT64 offset) const noexcept {return static_cast<const BYTE*>(mapped)+offset;}
+        static void Compare(Diagnosis& d,UINT slot,const BYTE* a,const BYTE* b,UINT64 n) noexcept {
+            d.inputs|=1u<<slot;d.checkedBytes+=n;
+            if(!std::memcmp(a,b,n))return;
+            d.badInputs|=1u<<slot;
+            for(UINT64 i=0;i<n;++i)d.differentBytes+=a[i]!=b[i];
+        }
+        bool Buffers(const Bound& b,Diagnosis& d,Stats& s) noexcept {
+            auto& x=owner.bridge;
+            D3D11_BUFFER_DESC t{};
+            t.ByteWidth=x.count*tileBytes;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Buffer> host;
+            LIGHT_HR(owner.graphics->CreateBuffer(&t,nullptr,&host),"audit host buffer");
+            if(!Begin(x.packed.Get(),s))return false;
+            batch.list->CopyBufferRegion(readback.Get(),0,x.packed.Get(),0,t.ByteWidth);
+            const auto each=[&](auto f) {
+                for(UINT i=0;i<3;++i)if(b.plan.cb[i].bytes)f(b.plan.cb[i],b.constants11[i].Get(),16+constants[i]);
+                for(UINT i=0;i<5;++i)if(b.plan.srv[i].bytes)f(b.plan.srv[i],b.lights[i].Get(),10+i);
+            };
+            each([&](const Span& range,ID3D11Buffer* in,UINT){
+                const D3D11_BOX box{range.src,0,0,range.src+range.bytes,1,1};
+                owner.dc->CopySubresourceRegion(host.Get(),0,range.dst,0,0,in,0,&box);
+            });
+            if(!Finish(x.packed.Get(),s))return false;
+            D3D11_MAPPED_SUBRESOURCE data{};
+            LIGHT_HR(owner.dc->Map(host.Get(),0,D3D11_MAP_READ,0,&data),"audit host buffer map");
+            each([&](const Span& range,ID3D11Buffer*,UINT slot){
+                Compare(d,slot,static_cast<const BYTE*>(data.pData)+range.dst,At(range.dst),range.bytes);
+            });
+            owner.dc->Unmap(host.Get(),0);
+            return true;
+        }
+        bool Images(UINT slot,const Image& image,ID3D12Resource* input,const Command& c,Diagnosis& d,Stats& s) noexcept {
+            auto t=image.shape;
+            t.ArraySize=1;t.MiscFlags=0;t.BindFlags=0;
+            t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;t.Usage=D3D11_USAGE_STAGING;
+            ComPtr<ID3D11Texture2D> host;
+            LIGHT_HR(owner.graphics->CreateTexture2D(&t,nullptr,&host),"audit host slice");
+            const auto shape=input->GetDesc();
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[15]{};
+            UINT64 sizes[15]{};UINT rows[15]{};
+            owner.device->GetCopyableFootprints(&shape,0,t.MipLevels,0,layout,rows,sizes,nullptr);
+            for(UINT slice=0;slice<image.shape.ArraySize;++slice){
+                if(!c.Current())return Fail(s,"world changed",E_ABORT);
+                if(!Begin(input,s))return false;
+                D3D12_TEXTURE_COPY_LOCATION out{},from{};
+                out.pResource=readback.Get();out.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                for(UINT m=0;m<t.MipLevels;++m){
+                    from.SubresourceIndex=slice*t.MipLevels+m;out.PlacedFootprint=layout[m];
+                    batch.list->CopyTextureRegion(&out,0,0,0,&from,nullptr);
+                    owner.dc->CopySubresourceRegion(host.Get(),m,0,0,0,image.texture.Get(),from.SubresourceIndex,nullptr);
+                }
+                if(!Finish(input,s))return false;
+                for(UINT m=0;m<t.MipLevels;++m){
+                    D3D11_MAPPED_SUBRESOURCE data{};
+                    LIGHT_HR(owner.dc->Map(host.Get(),m,D3D11_MAP_READ,0,&data),"audit host slice map");
+                    const auto pitch=layout[m].Footprint.RowPitch;
+                    if(sizes[m]>data.RowPitch || sizes[m]>pitch) {
+                        owner.dc->Unmap(host.Get(),m);return Fail(s,"audit pitch");
+                    }
+                    for(UINT row=0;row<rows[m];++row)
+                        Compare(d,slot,static_cast<const BYTE*>(data.pData)+row*data.RowPitch,
+                                At(layout[m].Offset+row*pitch),sizes[m]);
+                    owner.dc->Unmap(host.Get(),m);
+                }
+            }
+            return true;
+        }
+    };
+    bool Inputs(const Packet& p,const Bound& b,const Command& c,Diagnosis& d,Stats& s) noexcept {
+        // One face at a time bounds readback size even on large shadow and
+        // cube arrays. Compare data only, excluding both APIs' row padding.
+        Isolation scope(dc.Get(),isolated.Get());
+        UINT64 largest=bridge.count*tileBytes;
+        for(auto i:slots)if(p.reads[i]){
+            const auto shape=p.reads[i]->GetDesc();
+            UINT64 bytes=0;
+            device->GetCopyableFootprints(&shape,0,shape.MipLevels,0,nullptr,nullptr,nullptr,&bytes);
+            if(!bytes || bytes==UINT64_MAX)return Fail(s,"audit footprints");
+            largest=(std::max)(largest,bytes);
+        }
+        Audit check(*this);
+        if(!check.Init(largest,s) || !check.Buffers(b,d,s))return false;
+        for(auto i:slots)if(p.reads[i] && !check.Images(i,b.images[i],p.reads[i].Get(),c,d,s))return false;
+        return true;
+    }
+    bool Floats(const Packet& p,const Bound& b,const Command& c,Diagnosis& d,Stats& s) noexcept {
+        // All three programs declare u0 as a write-only float4. Keep the
+        // same instruction stream and read just the divergent channels
+        // before half conversion. Never save images or replace a result.
+        constexpr auto wide=DXGI_FORMAT_R32G32B32A32_FLOAT;
+        const auto n=(std::min)(d.limit,d.halves);
+        if(!n || !Budget(UInt64(w)*h*16+(1u<<20),s))return false;
+        const auto pos=[](const Difference& v){return D3D11_BOX{v.x,v.y,0,v.x+1,v.y+1,1};};
+        {
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width=w;t.Height=h;t.SampleDesc.Count=t.MipLevels=t.ArraySize=1;
+            t.Format=wide;t.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> target,host;
+            ComPtr<ID3D11UnorderedAccessView> output;
+            LIGHT_HR(graphics->CreateTexture2D(&t,nullptr,&target),"audit float11");
+            LIGHT_HR(graphics->CreateUnorderedAccessView(target.Get(),nullptr,&output),"audit float11 UAV");
+            t.Width=1;t.Height=n;t.BindFlags=0;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            LIGHT_HR(graphics->CreateTexture2D(&t,nullptr,&host),"audit float11 samples");
+            if(!c.Current())return Fail(s,"world changed",E_ABORT);
+            dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
+            dc->Dispatch(c.x,c.y,c.z);
+            dc->CSSetUnorderedAccessViews(0,1,&c.target,nullptr);
+            Isolation scope(dc.Get(),isolated.Get());
+            for(UINT i=0;i<n;++i) {
+                const auto box=pos(d.samples[i]);
+                dc->CopySubresourceRegion(host.Get(),0,0,i,0,target.Get(),0,&box);
+            }
+            D3D11_MAPPED_SUBRESOURCE data{};
+            LIGHT_HR(dc->Map(host.Get(),0,D3D11_MAP_READ,0,&data),"audit float11 map");
+            for(UINT i=0;i<n;++i) {
+                auto& v=d.samples[i];
+                std::memcpy(&v.float11,static_cast<BYTE*>(data.pData)+i*data.RowPitch+v.channel*4,4);
+            }
+            dc->Unmap(host.Get(),0);
+        }
+        Isolation scope(dc.Get(),isolated.Get());
+        auto shape=Description(w,h,wide);shape.Flags=D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        ComPtr<ID3D12Resource> target;
+        if(!Allocate(shape,false,&target,s))return false;
+        ID3D12Resource* reads[16]{};
+        for(auto i:slots)reads[i]=p.reads[i].Get();
+        Packet wideList;s.sharedMask=p.key.mask;
+        if(!Record(wideList,b,c,reads,s,target.Get()))return false;
+        if(!c.Current())return Fail(s,"world changed",E_ABORT);
+        if(!Drain(wideList,s))return false;
+        Audit samples(*this);
+        if(!samples.Init(n*512,s) || !samples.Begin(target.Get(),s))return false;
+        D3D12_TEXTURE_COPY_LOCATION from{},out{};
+        from.pResource=target.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        out.pResource=samples.readback.Get();out.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        out.PlacedFootprint.Footprint={wide,1,1,1,256};
+        for(UINT i=0;i<n;++i) {
+            const auto& v=d.samples[i];
+            D3D12_BOX box{v.x,v.y,0,v.x+1,v.y+1,1};
+            out.PlacedFootprint.Offset=i*512;
+            samples.batch.list->CopyTextureRegion(&out,0,0,0,&from,&box);
+        }
+        if(!samples.Finish(target.Get(),s))return false;
+        for(UINT i=0;i<n;++i){
+            auto& v=d.samples[i];
+            std::memcpy(&v.float12,samples.At(i*512+v.channel*4),4);
         }
         return true;
     }
@@ -982,6 +1197,12 @@ struct Renderer::Impl {
                 Stats scratch;
                 auto& diag=s.diagnosis;
                 diag.complete=Diagnose(*packet,b,c,proof,diag,scratch);
+                if(diag.complete && c.Current()) {
+                    proof=Proof{};
+                    diag.checkedInputs=Inputs(*packet,b,c,diag,scratch);
+                    if(diag.checkedInputs && !diag.badInputs && c.Current())
+                        diag.checkedFloats=Floats(*packet,b,c,diag,scratch);
+                }
                 diag.failure=scratch.failure;diag.hr=scratch.hr;
             }
         } else if(s.Exact() && c.Current())approval->approved=s.approved=true;

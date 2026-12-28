@@ -63,13 +63,16 @@ struct Command {
 };
 struct Difference {
     unsigned x=0,y=0,channel=0,reference=0,candidate=0;
+    unsigned float11=0,float12=0;
 };
 struct Diagnosis {
     static constexpr unsigned limit=6;
     unsigned pixels=0,halves=0,channels[4]{},adjacent=0,maxUlp=0,zero=0,subnormal=0,nonfinite=0;
     Difference samples[limit]{};
     UInt64 published=0,repeat11=0,repeat12=0,cross=0;
-    bool complete=false;
+    bool complete=false,checkedInputs=false,checkedFloats=false;
+    unsigned inputs=0,badInputs=0;
+    UInt64 checkedBytes=0,differentBytes=0;
     const char* failure=nullptr;
     HRESULT hr=S_OK;
     void Observe(unsigned x,unsigned y,unsigned channel,unsigned reference,unsigned candidate) noexcept;
