@@ -108,7 +108,8 @@ struct StaticIntervals {
 // Fill only gaps left by the guaranteed pool. Existing placements are
 // never prerequisites of, or charged against, the optional allocation.
 template<class Parts>
-rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,const rays::ExtraSnapshot& prefix={}) {
+rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,const rays::ExtraSnapshot& prefix={},
+                                   std::size_t* remaining=nullptr) {
     using namespace rays;
     if(base.covered.size()!=parts.size() || (prefix && prefix->Full()))return prefix;
     auto out=prefix ? std::make_shared<ExtraLayer>(*prefix) : std::make_shared<ExtraLayer>();
@@ -177,7 +178,8 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
     const auto identity=ModelPose({{},buildingmotion::Orientation({})},{});
     std::vector<unsigned> cuts,active;
     Mesh local;
-    std::size_t steps=kMaxIndices;
+    std::size_t fallback=kMaxIndices;
+    auto& steps=remaining ? *remaining : fallback;
     for(const auto& source:sources) {
         if(out->Full() || !steps)break;
         auto model=parts[source.gaps.front().row];
@@ -241,7 +243,7 @@ rays::ExtraSnapshot BuildExtraLayer(const Parts& parts,StaticIntervals& base,con
 }
 
 template<class Parts>
-rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& skipped) {
+rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& skipped,std::size_t* remaining=nullptr) {
     using namespace rays;
     if(parts.size()!=skipped.size())return {};
     struct Group {
@@ -352,7 +354,7 @@ rays::Layer BuildStaticLayer(const Parts& parts,const std::vector<unsigned>& ski
         try {
             intervals.Reuse(parts,*layer);
             if(layer->triangles<demand) {
-                const auto extra=BuildExtraLayer(parts,intervals);
+                const auto extra=BuildExtraLayer(parts,intervals,{},remaining);
                 if(extra && extra->triangles<=demand-layer->triangles)layer->extra=extra;
             }
         } catch(...) {} // retain the already complete primary and page set

@@ -989,6 +989,87 @@ void FineOnlyFaces() {
     mixed.Finish(&small);
     CHECK(!mixed.FineOnly() && mixed.faces.size()==1);
 }
+void ObservedCasters() {
+    namespace rt=crew::gpufx::rays;
+    namespace air=crew::buildingair::geometry;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    ff::Facade wall;CHECK(wall.Build());
+    const auto& surface=wall.owner->names.at(L"facade");
+    const buildingdata::Part envelope{{-50,-6,2},{11,6,2},{-19.5f,0,2},30,1};
+    const Placement placement{{45,5,2},buildingmotion::Orientation({})};
+    constexpr unsigned record=73;
+    auto observed=std::make_shared<air::Observation>();
+    auto desc=std::make_shared<std::vector<air::Part>>(5);
+    for(auto& part:*desc){part.name=L"facade";part.bounds=envelope;}
+    desc->back().bounds.hi[0]+=2.f; // mismatched descriptor
+    observed->parts=desc;observed->id=record+1;
+    observed->present={3,1,2,0,3}; // live, removed, invisible, moving, mismatch
+    auto makeOwner=[](unsigned id){
+        auto owner=std::make_shared<rt::ObservedOwner>(rt::ObservationStamp::Read(id));
+        owner->Confirm(100,true);return owner;
+    };
+    auto owner=makeOwner(record);
+    CHECK(owner->Admit(2250) && !owner->Admit(2251) && owner->Current(2251));
+    DetailPlan plan;
+    plan.observedModels=wall.owner;plan.observedAt=100;
+    plan.observed.push_back({observed,owner,placement});
+    Mesh base(4);
+    const auto only=plan.Build(base);
+    CHECK(only && only->layer && only->layer->guard);
+    if(!only || !only->layer || !only->layer->guard)return;
+    CHECK(only->layer->observedRoots==1 && only->layer->observedParts==1);
+    CHECK(only->layer->observedAdded==576 && only->layer->ExtraAt(100)->triangles==576);
+    CHECK(!only->layer->ExtraAt(2600)); // owner observation expired
+    owner=makeOwner(record);plan.observed.front().identity=owner;
+    const Placement retained{{105,0,0},buildingmotion::Orientation({})};
+    CHECK(plan.Defer(wall.owner,L"facade",surface,{},envelope,retained,{}));
+    const auto both=plan.Build(base);
+    CHECK(both && both->layer && both->layer->guard && both->layer->priorExtra);
+    if(!both || !both->layer || !both->layer->priorExtra)return;
+    CHECK(both->layer->priorExtra->triangles==576 && both->layer->ExtraAt(100)->triangles==1152);
+    CHECK(both->layer->extra->pages.front()==both->layer->priorExtra->pages.front());
+    owner->Confirm(2000,false);
+    CHECK(both->layer->ExtraAt(3000)->triangles==1152);
+    owner->Confirm(4300,false);
+    CHECK(both->layer->ExtraAt(6099)->triangles==1152);
+    CHECK(both->layer->ExtraAt(6100)->triangles==576); // owner alone cannot renew the pose
+    auto fresh=makeOwner(record);
+    plan.observed.front().identity=fresh;
+    const auto frame=plan.Build(base);
+    CHECK(frame->layer->ExtraAt(100)->triangles==1152);
+    auto racing=rt::ObservationStamp::Read(record);
+    rt::ObservationStamp::Revoke(record);
+    CHECK(!racing.Replace() && !fresh->Current(100));
+    CHECK(frame->layer->ExtraAt(100)==frame->layer->priorExtra);
+    const auto afterDamage=plan.Build(base);
+    CHECK(afterDamage && afterDamage->layer && !afterDamage->layer->guard &&
+          afterDamage->layer->extra->triangles==576);
+    // A known current owner still needs the correct record and map.
+    plan.observed.front().identity=makeOwner(record+1);
+    CHECK(plan.Build(base)->layer->extra->triangles==576);
+    plan.observed.front().identity=makeOwner(record);
+    plan.observed.front().placement.offset.x=900.f;
+    CHECK(plan.Build(base)->layer->extra->triangles==576);
+    plan.observed.front().placement=placement;
+    const auto beforeShift=plan.Build(base);
+    CHECK(beforeShift->layer->ExtraAt(100)->triangles==1152);
+    rt::ObservationStamp::Reset();
+    CHECK(beforeShift->layer->ExtraAt(100)==beforeShift->layer->priorExtra);
+    auto oldPass=makeOwner(record);
+    auto stamp=oldPass->stamp;CHECK(stamp.Replace());
+    CHECK(!oldPass->Current(100) && stamp.Current());
+    rt::ObservationStamp::Revoke(record+rt::ObservationStamp::kLanes);
+    CHECK(!stamp.Current());
+    // Dropped data cannot survive a mission transition or a late job.
+    plan.observed.front().identity=makeOwner(record);
+    auto source=std::make_shared<Mesh>(base);
+    Details ticket;
+    Refine(source,std::move(plan),ticket,[](const auto&,const auto&){return true;});
+    rt::ObservationStamp::Reset();
+    CompleteDetail(ticket,source);
+    CHECK(ticket->resolved && ticket->resolved->layer && !ticket->resolved->layer->guard &&
+          ticket->resolved->layer->extra->triangles==576);
+}
 void DeferredStandingParts() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
@@ -1729,7 +1810,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

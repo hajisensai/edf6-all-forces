@@ -4,6 +4,7 @@
 #pragma once
 #include "gpufx_world_mesh.h"
 #include "gpufx_world_geometry_pages.h"
+#include "../building_airflow_state.h"
 #include <cstring>
 
 namespace crew::gpufx::worldgeo {
@@ -74,6 +75,31 @@ struct DetailPlan {
     std::vector<Part> parts,deferred;
     std::size_t wanted=0,deferredFaces=0;
     std::size_t Requested() const noexcept {return wanted+deferredFaces;}
+    // Static roots already observed by the existing physical inspection.
+    // Only immutable descriptors and copied draw/body flags leave the
+    // simulation thread. The native owner binding is never published.
+    struct Observed {
+        std::shared_ptr<const buildingair::geometry::Observation> data;
+        rays::ObservedIdentity identity;
+        Placement placement;
+    };
+    std::shared_ptr<const Shapes> observedModels;
+    std::vector<Observed> observed;
+    Vec3 observer{};
+    std::uint64_t observedAt=0;
+    bool Pending() const noexcept {return Requested() || !observed.empty();}
+    bool SameObserved(const DetailPlan& other) const noexcept {
+        if(observed.size()!=other.observed.size())return false;
+        if(observed.empty())return true;
+        if(observedModels!=other.observedModels || !(Distance2(observer,other.observer)<=16.f))return false;
+        for(std::size_t i=0;i<observed.size();++i) {
+            const auto& a=observed[i];
+            const auto& b=other.observed[i];
+            if(a.data!=b.data || a.identity!=b.identity || !a.identity || !a.identity->Current(other.observedAt) ||
+               std::memcmp(&a.placement,&b.placement,sizeof(Placement)))return false;
+        }
+        return true;
+    }
     // Called only after ExactPart validated the current live pose, the
     // DSTR envelope and the source identity. Never reuse a moving island.
     bool Include(const std::shared_ptr<const Shapes>& owner,const wchar_t* key,const Surface& model,
@@ -122,6 +148,47 @@ struct DetailPlan {
             Include(owner,key,surface,frame,placement,out.size()-begin,true);
         return FineResult::primary;
     }
+    void AppendObserved(Mesh& result,std::size_t& remaining) const {
+        if(!observedModels || observed.empty() || !remaining ||
+           (result.layer && result.layer->extra && result.layer->extra->Full()))return;
+        auto guard=std::make_shared<rays::ObservationGuard>();
+        DetailPlan additional;
+        unsigned examined=0;
+        for(const auto& r:observed) {
+            if(!r.identity || !r.identity->Current(observedAt) || !r.data || r.data->streamed ||
+               r.data->id!=std::uint64_t(r.identity->stamp.record)+1 || !r.data->parts ||
+               r.data->present.size()!=r.data->parts->size())continue;
+            const auto before=additional.deferred.size();
+            for(std::size_t k=0;k<r.data->present.size() && examined<rays::kMaxInstances;++k) {
+                ++examined;
+                if(r.data->present[k]!=(buildingair::geometry::drawn|buildingair::geometry::body))continue;
+                const auto& part=r.data->parts->at(k);
+                if(part.name.empty())continue;
+                const auto shape=observedModels->names.find(part.name);
+                if(shape==observedModels->names.end())continue;
+                additional.Defer(observedModels,part.name.c_str(),shape->second,part.frame,part.bounds,r.placement,observer);
+            }
+            if(additional.deferred.size()!=before)guard->identities.push_back(r.identity);
+            if(examined>=rays::kMaxInstances)break;
+        }
+        if(!additional.deferredFaces || !guard->Current(observedAt))return;
+        auto layer=result.layer ? std::make_shared<rays::StaticLayer>(*result.layer) :
+                                  std::make_shared<rays::StaticLayer>();
+        const auto previous=layer->extra ? layer->extra->triangles : 0u;
+        StaticIntervals empty(std::vector<unsigned>(additional.deferred.size(),0u));
+        auto next=BuildExtraLayer(additional.deferred,empty,layer->extra,&remaining);
+        if(!next || next->triangles<=previous || next->triangles-previous>additional.deferredFaces ||
+           !guard->Current(observedAt))return;
+        layer->beforeObservation=result.layer;
+        layer->priorExtra=layer->extra;
+        layer->extra=std::move(next);
+        layer->observedRoots=static_cast<unsigned>(guard->identities.size());
+        layer->observedParts=static_cast<unsigned>(additional.deferred.size());
+        layer->observedFaces=static_cast<unsigned>(additional.deferredFaces);
+        layer->observedAdded=layer->extra->triangles-previous;
+        layer->guard=std::move(guard);
+        result.layer=std::move(layer);
+    }
     bool Same(const DetailPlan& other) const noexcept {
         if(parts.size()!=other.parts.size() || wanted!=other.wanted ||
            deferred.size()!=other.deferred.size() || deferredFaces!=other.deferredFaces)return false;
@@ -132,7 +199,8 @@ struct DetailPlan {
     std::shared_ptr<const Mesh> Build(const Mesh& base,std::size_t primaryCount) const {
         // A provisional publication may already carry verified geometry
         // after the fresh terrain. Never feed that suffix back as primary.
-        if(!Requested() || primaryCount>base.size() || primaryCount>rays::kMaxExtra)return {};
+        if(!Pending() || primaryCount>base.size() || primaryCount>rays::kMaxExtra)return {};
+        std::size_t remaining=kMaxIndices;
         auto room=ExtraRoom(primaryCount);
         auto out=std::make_shared<Mesh>();
         out->reserve(primaryCount+(std::min<std::size_t>)(room,wanted));
@@ -168,7 +236,7 @@ struct DetailPlan {
             if(overflow)skipped.push_back(part.emitted+static_cast<unsigned>(out->size()-before));
         }
         if(overflow) {
-            try {out->layer=BuildStaticLayer(parts,skipped);}
+            try {out->layer=BuildStaticLayer(parts,skipped,&remaining);}
             catch(...) {} // all already selected faces stay available
         }
         if(deferredFaces) {
@@ -182,11 +250,17 @@ struct DetailPlan {
                 for(const auto& item:deferred)emitted.push_back(item.emitted);
                 StaticIntervals empty(emitted);
                 const auto prior=layer->extra ? layer->extra->triangles : 0u;
-                const auto more=BuildExtraLayer(deferred,empty,layer->extra);
+                std::size_t suffixBudget=kMaxIndices;
+                const auto more=BuildExtraLayer(deferred,empty,layer->extra,&suffixBudget);
+                remaining=(std::min)(remaining,suffixBudget);
                 if(more && more->triangles>prior && more->triangles-prior<=deferredFaces) {
                     layer->extra=more;out->layer=std::move(layer);
                 }
             } catch(...) {} // preserve the already constructed layer
+        }
+        if(!observed.empty()) {
+            try {AppendObserved(*out,remaining);}
+            catch(...) {} // inspection extensions can never replace the guaranteed scene
         }
         if(out->size()==primaryCount && !out->layer)return {};
         return out;
@@ -204,15 +278,16 @@ inline void CompleteDetail(const Details& ticket,const std::shared_ptr<const Mes
 }
 template<class Start>
 inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& ticket,Start start) noexcept {
-    if(!base || !plan.Requested() || base->size()>rays::kMaxExtra){ticket.reset();return;}
+    if(!base || !plan.Pending() || base->size()>rays::kMaxExtra){ticket.reset();return;}
     try {
         const auto primaryCount=base->size();
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
            ticket->baseCount<=ticket->resolved->size() && ticket->plan->Same(plan)) {
             const auto& previous=*ticket->resolved;
+            const bool sameObserved=ticket->plan->SameObserved(plan);
             // An unchanged survey can publish the exact prior allocation.
             // No tail copy, new upload, or second comparison in the renderer.
-            if(ticket->baseCount==primaryCount && (!primaryCount ||
+            if(sameObserved && ticket->baseCount==primaryCount && (!primaryCount ||
                !std::memcmp(previous.data(),base->data(),primaryCount*sizeof(rays::Triangle)))) {
                 ticket->applied=false;
                 return;
@@ -223,8 +298,9 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
             const auto keep=(std::min<std::size_t>)(ExtraRoom(primaryCount),previous.size()-ticket->baseCount);
             const auto tail=previous.begin()+ticket->baseCount;
             base->insert(base->end(),tail,tail+keep);
-            base->layer=previous.layer;
-            if(ticket->baseCount==primaryCount) {
+            base->layer=!sameObserved && previous.layer && previous.layer->guard ?
+                previous.layer->beforeObservation : previous.layer;
+            if(sameObserved && ticket->baseCount==primaryCount) {
                 ticket->resolved=base;
                 ticket->applied=true;
                 return;

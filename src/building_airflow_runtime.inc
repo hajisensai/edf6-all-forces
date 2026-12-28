@@ -62,7 +62,9 @@ bool StartAirBuildings() {
     airWorker=worker.release();
     return true;
 }
-using AirSlot=air::ObservationSlot<std::array<const void*,5>>;
+struct AirSlot : air::ObservationSlot<std::array<const void*,5>> {
+    std::shared_ptr<gpufx::rays::ObservedOwner> rayOwner;
+};
 struct AirState {
     std::uint64_t epoch=1,revision=0,stamp=0;
     Vec3 shift{};
@@ -84,6 +86,7 @@ struct AirState {
         } catch(...) {++retries;throw;}
     }
     void Reset() {
+        gpufx::rays::ObservationStamp::Reset();
         const auto old=epoch;
         const auto version=revision;
         *this=AirState{};epoch=old+1;revision=version;
@@ -96,7 +99,11 @@ struct AirState {
         // Streamed records can be reused even at the same addresses.
         // The native unregistration is the end of this generation.
         auto it=slots.find(record);
-        if(it!=slots.end() && it->second.Forget())dirty=true;
+        if(it!=slots.end()) {
+            if(it->second.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            it->second.rayOwner.reset();
+            if(it->second.Forget())dirty=true;
+        }
     }
     bool Inspect(unsigned record,AirSlot& slot,std::size_t& cost) {
         Strong ref;
@@ -145,9 +152,37 @@ struct AirState {
         const auto it=slots.find(record);
         if(it==slots.end())return;
         auto& slot=it->second;
-        if(!Inspect(record,slot,cost) && slot.data) {
-            slot=AirSlot{};dirty=true;
+        auto sourceStamp=gpufx::rays::ObservationStamp::Read(record);
+        const auto prior=slot.data;
+        bool ok=false;
+        try {ok=Inspect(record,slot,cost);}
+        catch(...) {
+            gpufx::rays::ObservationStamp::Revoke(record);
+            slot.rayOwner.reset();throw;
         }
+        if(!ok) {
+            if(slot.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            if(slot.data){slot=AirSlot{};dirty=true;}
+            return;
+        }
+        // Only the simulation thread owns these slots. Any concurrent
+        // removal or damage invalidates this observation independently
+        // of the air solver's pending record queue.
+        if(prior && prior!=slot.data) {
+            slot.rayOwner.reset();
+            if(!sourceStamp.Replace())return;
+        }
+        if(!Cfg().gpuFx || !Cfg().gpuFxRayTracing) {
+            if(slot.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            slot.rayOwner.reset();return;
+        }
+        if(!slot.data || slot.data->streamed || !sourceStamp.Current())return;
+        try {
+            const auto clockMs=GetTickCount64();
+            if(!slot.rayOwner || !slot.rayOwner->Current(clockMs))
+                slot.rayOwner=std::make_shared<gpufx::rays::ObservedOwner>(sourceStamp);
+            slot.rayOwner->Confirm(clockMs,true);
+        } catch(...) {slot.rayOwner.reset();}
     }
     void Prioritize(const float* a,const float* b,ULONGLONG now) {
         if(lastSort && now-lastSort<450)return;
@@ -206,6 +241,8 @@ void AirStreaming(unsigned record) noexcept {
     } catch(...) {}
 }
 void AirDirty(unsigned record) noexcept {
+    // Can be called off the game thread. Never read a slot here.
+    gpufx::rays::ObservationStamp::Revoke(record);
     try {
         std::lock_guard<std::mutex> guard(airStreamLock);
         airDamage.Push(record);
@@ -219,6 +256,7 @@ void ClearAirBuildings() noexcept {
     } catch(...) {}
 }
 void ShiftAirBuildings(const float* off) noexcept {
+    gpufx::rays::ObservationStamp::Reset();
     airState.shift=airState.shift+airgeo::Point(off);airState.dirty=true;
 }
 OriginShiftHook airHook(&ShiftAirBuildings);

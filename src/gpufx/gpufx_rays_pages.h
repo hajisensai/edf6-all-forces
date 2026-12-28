@@ -3,6 +3,7 @@
 // its model-local vertices until that slot is reused in queue order.
 #pragma once
 #include "gpufx_rays.h"
+#include "gpufx_rays_observation.h"
 #include <array>
 #include <cstring>
 
@@ -67,7 +68,13 @@ struct ExtraLayer {
 };
 using ExtraSnapshot=std::shared_ptr<const ExtraLayer>;
 struct StaticLayer {
-    ExtraSnapshot extra;
+    ExtraSnapshot extra,priorExtra;
+    std::shared_ptr<const StaticLayer> beforeObservation;
+    ObservationGuardRef guard;
+    unsigned observedRoots=0,observedParts=0,observedFaces=0,observedAdded=0;
+    ExtraSnapshot ExtraAt(std::uint64_t now) const noexcept {
+        return !guard || guard->Current(now) ? extra : priorExtra;
+    }
     std::vector<std::shared_ptr<const Page>> pages;
     unsigned instances=0,triangles=0,unique=0;
     unsigned reusedPoses=0,reusedFaces=0,sharedPages=0,sharedFaces=0;

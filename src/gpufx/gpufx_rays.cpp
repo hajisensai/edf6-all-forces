@@ -53,6 +53,7 @@ struct Slot {
     // Even a replaced or retired pool stays alive for every submitted
     // command list that references it, until that slot's GPU fence.
     std::shared_ptr<ResidentSet> extended;
+    ObservationGuardRef observations;
     ActorReceipt actors;
     unsigned reserved=0,delivered=0;
     ComPtr<ID3D12Resource> actorSource;
@@ -161,7 +162,7 @@ struct Bridge::Impl {
         for(auto& slot:slots) {
             // Receipts contain weak CPU references. The upload heaps and
             // their completion fences still belong to the original slots.
-            slot.receipt={};slot.actors={};slot.uploaded=slot.retry=slot.retryExtra=0;
+            slot.receipt={};slot.actors={};slot.observations.reset();slot.uploaded=slot.retry=slot.retryExtra=0;
             if(slot.extended)pendingRelease=true;
             if(slot.actorSource) {
                 pendingRelease=true;
@@ -451,7 +452,8 @@ struct Bridge::Impl {
         const auto next=pageBlas && snapshot ? snapshot->layer : Layer{};
         if(next!=pages.layer)validExtra=next && ExtraCache::Valid(*next);
         if(!pages.Select(next))return false;
-        const auto extra=validExtra && next ? next->extra : ExtraSnapshot{};
+        const auto extra=validExtra && next ? next->ExtraAt(GetTickCount64()) : ExtraSnapshot{};
+        s.observations.reset();
         const auto spare=actorCount<coverage.capacity ? coverage.capacity-actorCount : 0u;
         const auto demand=DemandPages(extra,spare);
         s.extended=pool.Request(device.Get(),pageStride,demand,extra && spare && !extra->references.empty());
@@ -568,6 +570,8 @@ struct Bridge::Impl {
             const auto slot=extended->mapping[i];
             if(slot==ExtraCache::missing)continue;
             const auto& page=*extra->pages[i];
+            if(next->guard && extra==next->extra && (!next->priorExtra || i>=next->priorExtra->pages.size()))
+                s.observations=next->guard;
             for(const auto& pose:page.poses) {
                 if(!additional)break;
                 append(kExtraTag+slot*kPageFaces,s.extended->blas->GetGPUVirtualAddress()+slot*pageStride,
@@ -730,15 +734,18 @@ struct Bridge::Impl {
             const UINT64 done=fence->GetCompletedValue();
             if(done==UINT64_MAX)return Ok(DXGI_ERROR_DEVICE_REMOVED,"DXR device lost");
             shown=nullptr;
+            const auto now=GetTickCount64();
             for(auto& slot:slots)
                 if(lifetime.Current(slot.complete) && slot.complete<=done &&
-                   (!shown || slot.complete>shown->complete))shown=&slot;
+                   (!shown || slot.complete>shown->complete) &&
+                   (!slot.observations || slot.observations->Current(now)))shown=&slot;
             // A cold start, slow device or busy ring still presents the
             // current frame. Never queue a DX11 wait for a late ray pass.
             valid=shown && serial-shown->complete<=2;
         } else {
             if(!Ok(context->Wait(sharedFence.Get(),serial),"DX11 wait"))return false;
-            shown=&s;valid=true;
+            shown=&s;
+            valid=!s.observations || s.observations->Current(GetTickCount64());
         }
         return true;
     }
