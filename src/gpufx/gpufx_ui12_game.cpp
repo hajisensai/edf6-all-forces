@@ -5,6 +5,7 @@
 #include "gpufx_ui12.h"
 #include "gpufx_ui12_ms.h"
 #include "gpufx_ui12_trails.h"
+#include "gpufx_ui12_hud.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -79,6 +80,7 @@ template<class View> D3D11_TEXTURE2D_DESC Shape(View* view) noexcept {
     }
     return desc;
 }
+namespace hudgame {void Flush() noexcept;}
 namespace trailgame {bool Try(ID3D11DeviceContext*,UINT,bool) noexcept;}
 #include "gpufx_ui12_bindings.inc"
 #include "gpufx_ui12_survey.inc"
@@ -231,6 +233,7 @@ struct FullPass {
 thread_local FullPass pass;
 #include "gpufx_ui12_ms_game.inc"
 #include "gpufx_ui12_trails_game.inc"
+#include "gpufx_ui12_hud_game.inc"
 
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
     if(enabled.load(std::memory_order_acquire)) {
@@ -240,6 +243,7 @@ void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT n,UINT first) {
             coverage::Count(kDraw+3,coverage::Op::Draw,coverage::Path::Game11);
             return;
         }
+        if(hudgame::active && hudgame::state.Take(dc,n,first))return;
         if(selected!=Mode::Inspect && !offline.load(std::memory_order_acquire)) {
             pass.CheckReset();
             if(composite::active)composite::session.Reset();
@@ -297,7 +301,8 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(selected!=Mode::Inspect && selected!=Mode::Survey) {
         const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
         const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
-        if(!vertex && !pixel && !composite::MatchShader(code,length) && !trailgame::MatchShader(code,length))return;
+        if(!vertex && !pixel && !composite::MatchShader(code,length) && !trailgame::MatchShader(code,length) &&
+           !hudgame::MatchShader(code,length))return;
     }
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
@@ -334,12 +339,17 @@ void Install(bool release) noexcept {
     if(hooks) {
         coverage::Owner(kDraw+3);
         composite::Install();
-        if(untouched)trailgame::Install();
+        if(untouched){trailgame::Install();hudgame::Install();}
     }
     enabled.store(hooks,std::memory_order_release);
     Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
 }
+bool NeedsHudSource() noexcept {return enabled.load(std::memory_order_acquire) && hudgame::active;}
+void BeginHud(const void* native) noexcept {
+    if(NeedsHudSource())hudgame::state.Begin(static_cast<const Byte*>(native));
+}
+void EndHud() noexcept {if(NeedsHudSource())hudgame::state.End();}
 void SetOffline(bool active) noexcept {
     const bool was=offline.exchange(active,std::memory_order_acq_rel);
     if(was && !active)epoch.fetch_add(1,std::memory_order_release);

@@ -774,3 +774,4 @@ bool Compositor::Submit(ID3D11DeviceContext* dc,const Pair& code,const FullQuad&
 
 #include "gpufx_ui12_ms.inc"
 #include "gpufx_ui12_trails.inc"
+#include "gpufx_ui12_hud.inc"

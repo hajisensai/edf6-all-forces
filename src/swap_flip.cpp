@@ -30,6 +30,7 @@
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "swap_flip.h"
 #include "swap_flip_hud.h"
+#include "gpufx/gpufx_ui12_game.h"
 #include "render_coverage.h"
 #include "config.h"
 #include "dx12_present.h"
@@ -206,6 +207,12 @@ bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Text
     d.MipLevels=1;d.ArraySize=1;d.SampleDesc=desc.SampleDesc;d.Format=format;
     d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
     if(desc.BufferUsage&DXGI_USAGE_SHADER_INPUT)d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+    if(ui12::NeedsHudSource() && d.SampleDesc.Count==8 && d.SampleDesc.Quality==UINT_MAX &&
+       d.Format==DXGI_FORMAT_R8G8B8A8_UNORM && !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
+        auto trial=d;trial.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+        if(SUCCEEDED(dev->CreateTexture2D(&trial,nullptr,out)))return true;
+        Log("FLIP HUD optional SRV unavailable, keeping the original render target");
+    }
     return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,out));
 }
 

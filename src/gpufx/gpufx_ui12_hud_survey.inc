@@ -7,18 +7,28 @@ struct State {
     D3D11_DEPTH_STENCILOP_DESC front{},back{};
     UINT srcAlpha=0,dstAlpha=0,opAlpha=0,op=0,blend=0,cull=0,scissor=0,ms=0;
 };
-struct Family {State value{};UINT64 calls=0,run=0,longest=0;};
+struct Family {
+    State value{};UINT64 calls=0,run=0,longest=0,changes=0;
+    UINT minimum=UINT_MAX,maximum=0,last=0;
+};
 struct Census {
     Family groups[96]{};
     UINT count=0,prior=UINT_MAX;
     UINT64 calls=0,overflow=0;
-    void Record(const State& s) noexcept {
+    void Record(State s) noexcept {
+        // The radar advances its stencil reference every frame. Keep
+        // that dynamic value in the observations, not in the group key.
+        const auto reference=s.ref;s.ref=0;
         ++calls;
         UINT id=0;
         while(id<count && std::memcmp(&groups[id].value,&s,sizeof s))++id;
         if(id==std::size(groups)){++overflow;prior=UINT_MAX;return;}
         auto& g=groups[id];
         if(id==count){g.value=s;++count;}
+        if(reference<g.minimum)g.minimum=reference;
+        if(reference>g.maximum)g.maximum=reference;
+        if(g.calls && g.last!=reference)++g.changes;
+        g.last=reference;
         ++g.calls;g.run=prior==id?g.run+1:1;
         if(g.run>g.longest)g.longest=g.run;
         prior=id;
@@ -26,12 +36,12 @@ struct Census {
             const auto& f=s.front;const auto& b=s.back;
             Log("UI12 hudState group=%u site=%X vs=%08X ps=%08X topo=%u stride=%u indexed=%u "
                 "depth=%u/%u/%u stencil=%u/%u/%X/%X front=%u/%u/%u/%u back=%u/%u/%u/%u "
-                "blend=%u/%u alpha=%u/%u/%u cull=%u scissor=%u ms=%u calls=%llu run=%llu overflow=%llu",
+                "blend=%u/%u alpha=%u/%u/%u cull=%u scissor=%u ms=%u calls=%llu run=%llu overflow=%llu refs=%u/%u changes=%llu",
                 id,s.site,s.vs,s.ps,s.topology,s.stride,s.indexed,s.depth,s.write,s.func,
-                s.stencil,s.ref,s.readMask,s.writeMask,
+                s.stencil,reference,s.readMask,s.writeMask,
                 f.StencilFunc,f.StencilFailOp,f.StencilDepthFailOp,f.StencilPassOp,
                 b.StencilFunc,b.StencilFailOp,b.StencilDepthFailOp,b.StencilPassOp,
-                s.blend,s.op,s.srcAlpha,s.dstAlpha,s.opAlpha,s.cull,s.scissor,s.ms,g.calls,g.longest,overflow);
+                s.blend,s.op,s.srcAlpha,s.dstAlpha,s.opAlpha,s.cull,s.scissor,s.ms,g.calls,g.longest,overflow,g.minimum,g.maximum,g.changes);
         }
     }
 };
