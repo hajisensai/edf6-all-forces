@@ -16,6 +16,7 @@ import hkfile  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import stage_steel_primer as stage  # noqa: E402
+import primer_joint_review as review  # noqa: E402
 import vcobjects as vc  # noqa: E402
 
 MAIN = 'RagDollProxys.body'
@@ -44,6 +45,47 @@ class Portable(unittest.TestCase):
                 stage.stage_lookahead(Path('missing'), distance=invalid)
             with self.assertRaisesRegex(ValueError, 'prediction distance'):
                 collision.primer_lookahead_shape(b'', distance=invalid)
+
+    def test_joint_review_rejects_mask_drift_mixed_generation_and_missing_evidence(self):
+        old = ','.join(f'{0x10006 | (i+1)<<5:X}' for i in range(8))
+        fixed = ','.join(f'{0x10006 | (i+1)<<5 | p<<10:X}' for i, p in enumerate(review.PARENTS))
+        tag = 'owner=12 mark=7012 first_body=1000001'
+        lines = [
+            f'[] PERF PRIMERJOINT {tag} group=2 status=applied before={old}',
+            f'[] PERF PRIMERDEATH {tag} kind=centipede parts=8 bodies=1000001,2,3,4,5,6,7,8',
+            f'[] PERF PRIMERMOTION {tag} age=0 live=FF quality=13 events=0 limit_steps=0',
+            f'[] PERF PRIMERFILTER {tag} age=0 live=FF filters={fixed} peer=0 peer_part=-2 peer_flags=0',
+            f'[] PERF PRIMERMOTION {tag} age=900 live=FF quality=13 events=4 limit_steps=1 peer=2000009',
+            f'[] PERF PRIMERFILTER {tag} age=900 live=FF filters={fixed} peer=2000009 peer_part=-1 peer_flags=2000E',
+            '[] PERF160 period=8',
+        ]
+        summary = review.analyze(lines, {8}, True, strict=True)
+        self.assertEqual(summary['first_limits'], {'keyframed': 1})
+        self.assertEqual(summary['counts']['verified_before'], 1)
+        self.assertEqual(summary['counts']['late_readbacks'], 1)
+        for index, after in ((0, lines[0].replace('applied', 'rejected')), (0, lines[0].replace(old, fixed)),
+                             (3, lines[3].replace('1000001', '2000001')), (5, lines[5].replace(fixed, old)),
+                             (5, lines[5].replace('peer_part=-1', 'peer_part=1')), (5, ''), (6, '')):
+            with self.subTest(index=index, after=after), self.assertRaises(ValueError):
+                review.analyze([*lines[:index], after, *lines[index+1:]], {8}, True, strict=True)
+
+    def test_post_step_hull_coordinates_require_the_actual_root_and_geometry(self):
+        row = dict(body='3003656', peer='1004F65', peer_root='1004F65', peer_owner='ABCDEF', vt='17C6900',
+                   age='24', shape='11', key_bits='2', estimated_keys='2', parts='77', filter='AE0427',
+                   lo='-1,-8,-3', hi='6,2,7', axes='0,0,-1/0,1,0/1,0,0', xyz='10,20,30',
+                   self_axes='1,0,0/0,1,0/0,0,1', self_xyz='14,19,28', relative='2,-1,4',
+                   velocity='0,0,3', peer_key='7FFFFFFF', event10='14,19,28')
+        model = dict(parts=77, bits=2, origin=(0, 5, 0), bounds=((-1,-8,-3), (6,2,7)),
+                     boxes=[None, ((0,-3,0), (6,1,5))])
+        sample = review.peer_sample(row, model)
+        self.assertEqual(sample['hull_leaf'], 1)
+        self.assertEqual(sample['event_model'], [2., 4., 4.])
+        self.assertEqual(sample['event_to_end_box_m'], 0.)
+        for field, other in [('peer_root','2004F65'), ('vt','17DB238'), ('parts','1'), ('hi','6,2,8')]:
+            self.assertNotIn('hull_leaf', review.peer_sample({**row, field: other}, model))
+        for field, other in [('peer_key','40000000'), ('relative','1,-1,4')]:
+            with self.assertRaises(ValueError):
+                review.peer_sample({**row, field: other}, model)
 
     def test_primary_offsets_unchanged_and_all_parts_invert(self):
         self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)

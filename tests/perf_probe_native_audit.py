@@ -253,6 +253,25 @@ assert binary[0xEC71AB:0xEC71F9] == bytes.fromhex(
 assert binary[0xEC7261:0xEC726D] == bytes.fromhex('050100800041890641ff4508')
 assert binary[0xEC72A7:0xEC72B8] == bytes.fromhex('668911c74102000405004489410c897908')
 assert binary[0xEC72FB:0xEC7306] == bytes.fromhex('895974f30f115970897178')
+# Keys and IDs are not parallel arrays. R14 points to the descriptor
+# whose body is the moving side (+0x0C). Its key is EBX (+0x74),
+# compared against the descriptor then passed as argument six.
+assert binary[0xEC736D:0xEC737E] == bytes.fromhex('4c8bb42418010000488b5510493b16743d')
+assert binary[0xEC73BB:0xEC73C1] == bytes.fromhex('413b5e187438')
+assert binary[0xEC73E4:0xEC73F9] == bytes.fromhex('895c2428488b80a00400004889442420e8f7f6ffff')
+assert binary[0xEC6AF0:0xEC6B16] == bytes.fromhex(
+    '48895c2420565741574883ec30488b01488bda33ff4d8bf8488bf1488b50788b442478894118')
+# MovingFortress+0xB00 is its ragdoll and +0x1A8C selects the layer.
+assert binary[0x4C12FE:0x4C131E] == bytes.fromhex(
+    '488d96e0050000488d9e000b0000488bcbe8aca1220033d2488bcbe802862200')
+assert binary[0x4CBADD:0x4CBB04] == bytes.fromhex(
+    '8b918c1a000085d2740c83fa017518ba07000000eb05ba110000004881c1000b0000e81cd82100')
+# Type metadata stores both the native member's name and its offset.
+for slot, name, offset in ((0x1896488, 'numShapeKeyBits', 0x1C), (0x18A3A50, 'aabb', 0x70),
+                            (0x18A3D48, 'estimatedNumShapeKeys', 0x98)):
+    label = struct.unpack_from('<Q', binary, slot)[0] - pe.OPTIONAL_HEADER.ImageBase
+    assert binary[label:label+len(name)+1] == name.encode() + b'\0'
+    assert struct.unpack_from('<H', binary, slot+8)[0] == offset
 call(0xE81F41, 0x12FE480)
 assert binary[0x12FE480:0x12FE48A] == bytes.fromhex('448b52084403510c744f')
 checked += 3
