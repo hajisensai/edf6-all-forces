@@ -26,6 +26,8 @@ import stage_steel_primer
 
 PLUGINS = ('Plugins/EDF6VehicleCrew.dll', 'Plugins/EDF6AutoTurret.dll',
            'Plugins/EDF6LandBattleship.dll', 'Plugins/EDF6VehicleCrew.worldcover.bin')
+DEM = 'Plugins/EDF6VehicleCrew.worlddem.bin'
+COVER = PLUGINS[-1]
 MAP = 'MAP/AF_STEELTIDE.MAC'
 INI = 'Plugins/EDF6VehicleCrew.ini'
 DX12 = ('NativePresent12=1', 'NativeCloud12=1', 'NativePost12=1', 'FrameD3D12=0')
@@ -44,7 +46,10 @@ def archive_parts(archive: Path, game: Path):
         if info.get('version') != 1 or not info.get('engine') or digest(game/'EDF.dll') != info['engine']:
             raise ValueError('原版 EDF.dll 与实测版本不一致。')
         files = {}
-        for name in PLUGINS:
+        members = (*PLUGINS, DEM) if DEM in info['files'] else PLUGINS
+        if set(info['files']) != set(members):
+            raise ValueError('压缩包中含有清单以外的插件。')
+        for name in members:
             if z.namelist().count(name) != 1 or z.getinfo(name).file_size > 256*1024*1024:
                 raise ValueError('文件清单异常 ' + name)
             raw = z.read(name)
@@ -52,6 +57,67 @@ def archive_parts(archive: Path, game: Path):
                 raise ValueError('候选包校验失败 ' + name)
             files[name] = raw
     return info, files
+
+
+def geographic_assets(args, info: dict, files: dict, root: Path) -> None:
+    """All preprocessing is done before acquiring the game. Networking is opt-in."""
+    if args.krumlov:
+        from earth_local_files import validate
+        if args.region or args.earth is not None:
+            raise ValueError('街区示例已有固定的经纬度和地理包。')
+        args.earth = (48.8107,14.3150)
+        raw, built = root/'urban-raw'/'krumlov',root/'urban-local'
+        dem, cover = raw/Path(DEM).name, raw/Path(COVER).name
+        paths, seen = validate(built,dem,*args.earth)
+        expected = info.get('local_sample',{})
+        if (not expected or digest(dem)!=expected.get('dem') or digest(cover)!=expected.get('cover')
+                or digest(built/'survey.json')!=expected.get('survey') or seen['hash']!=expected.get('hash')
+                or seen['buildings']!=expected.get('buildings') or seen['groups']!=expected.get('groups')):
+            raise ValueError('本地街区与实测版本不一致。')
+        trial = {DEM:dem.read_bytes(), COVER:cover.read_bytes()}
+        if any(hashlib.sha256(trial[k]).hexdigest() != expected[key] for k,key in ((DEM,'dem'),(COVER,'cover'))):
+            raise ValueError('读取地理包时检测到内容变化。')
+        checked = json.loads((built/'survey.json').read_bytes())['files']
+        for dest,path in paths.items():
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != checked[path.name]['sha256']:
+                raise ValueError('读取街区时检测到内容变化。')
+            trial[dest] = data
+        files.update(trial)
+        print(f'克鲁姆洛夫有 {seen["buildings"]} 栋建筑记录，其中部分楼高按地图层数估算。')
+        return
+    if not args.region:
+        return
+    if not args.earth or DEM not in info.get('files',{}):
+        raise ValueError('地表预取需要有增量高程功能的版本和 --earth LAT LON。')
+    import worlddem_fetch as dem
+    import worldcover_fetch as esa
+    a,b = args.earth
+    if not (-90 < a < 90 and -180 <= b <= 180):
+        raise ValueError('请选择两极以外的有效经纬度。')
+    online = args.region == 'online'
+    if online:
+        print('将向公开数据服务请求该地区的图幅和字节范围，可据此推测约略位置。')
+    with tempfile.TemporaryDirectory(prefix='edf6-earth-') as temp:
+        out = Path(temp)
+        # The base land cover includes all earlier packaged sites. Keep
+        # it intact if any required file or centre fails validation.
+        base = out/'base.bin'
+        base.write_bytes(files[COVER])
+        heights = dem.build(root/'earth-cog',out,a,b,online=online)
+        grid = dem.read_center(out/dem.PACK,a,b)
+        cover = esa.build(root/'esa-any'/'cache',out,a,b,online=online,base=base)
+        staged = {}
+        for name,receipt in ((DEM,heights),(COVER,cover)):
+            payload = (out/Path(name).name).read_bytes()
+            if len(payload)>256*1024**2 or hashlib.sha256(payload).hexdigest()!=receipt['sha256']:
+                raise ValueError('区域数据未通过完整性核对。')
+            staged[name] = payload
+        files.update(staged)
+    print(f'本次地形中心约 {grid["raw_m"]:.2f} 米，30 米图块 {heights["glo30"]} 个，90 米图块 {heights["glo90"]} 个。')
+    print(f'地表分类命中 {cover["matched"]}/{cover["requested"]} 块，优先使用已安装测区内的原始地形。')
+    if heights['missing']:
+        print(f'周边缺少 {heights["missing"]} 块高程，缺失处保留原有地形。')
 
 
 def tested_graphics(info: dict) -> tuple[str, ...]:
@@ -133,8 +199,10 @@ def session(game: str, files: dict):
     """Mount only a fixed allow-list. Keep changed user data under the normal recovery policy."""
     mods = Path(game)/'Mods'
     drive.require_closed()
+    from earth_local_files import allowed
+    additional = set(files).difference((*PLUGINS, DEM, MAP, INI, *stage_steel_primer.FRAME_FILES))
     if (drive.anything_left(game) or (mods/'Plugins/EDF6Autopilot.dll').exists()
-            or set(files).difference((*PLUGINS, MAP, INI, *stage_steel_primer.FRAME_FILES))):
+            or any(not allowed(k) for k in additional)):
         raise RuntimeError('存在未还原的测试或未知文件，未写入候选版。')
     for name in files:
         if (mods/name).resolve() != mods.resolve()/name:
@@ -171,44 +239,52 @@ def main():
     parser.add_argument('--shared', action='store_true')
     parser.add_argument('--field', action='store_true')
     parser.add_argument('--shadow', action='store_true')
+    parser.add_argument('--region',choices=('offline','online'),help='cache-only or opt-in regional elevation and land-cover fetch')
+    parser.add_argument('--krumlov',action='store_true',help='load the verified local town and its matching terrain')
     parser.add_argument('--menu', action='store_true')
     parser.add_argument('--earth', nargs=2, type=float, metavar=('LAT', 'LON'))
     args = parser.parse_args()
     if args.menu:
-        if args.play or args.test_restore or args.earth or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
+        if args.play or args.test_restore or args.earth or args.region or args.krumlov or args.tested_graphics or args.dx12 or args.shared or args.field or args.shadow:
             parser.error('--menu cannot be mixed with a preset')
         print('EDF6 全军出击 · 本地试用')
-        print('1  沿用日常显示与帧率设置    2  DX12 分段试用    3  地理起点    4  只检查挂载和还原    0  退出')
-        choice = input('选择 0–4  ').strip()
+        print('1  日常设置    2  DX12 分段试用    3  本地地理起点    4  仅检查挂载和还原')
+        print('5  克鲁姆洛夫街区    6  在线预取附近地形    7  从已有缓存预取附近地形    0  退出')
+        print('只有选项 6 会联网预取公开地形和地表。请求的图幅与范围能反映大致区域，下载上限 72 MiB。')
+        choice = input('选择 0–7  ').strip()
         if choice == '0':
             return
-        if choice not in ('1','2','3','4'):
-            parser.error('请选择 0–4。')
+        if choice not in ('1','2','3','4','5','6','7'):
+            parser.error('请选择 0–7。')
         args.play = choice != '4'
         args.test_restore = choice == '4'
         args.tested_graphics = choice == '2'
-        if choice == '3':
+        args.krumlov = choice == '5'
+        args.region = {'6':'online','7':'offline'}.get(choice)
+        if choice in ('3','6','7'):
             try:
                 args.earth = (float(input('纬度（北正南负）  ')),float(input('经度（东正西负）  ')))
             except ValueError:
                 parser.error('请输入十进制度数。')
-            print('进入基础试验场 AF_STREAM_RANGE 即可使用所选地理起点。')
+        if args.earth or args.krumlov:
+            print('进入离线基础试验场 AF_STREAM_RANGE 即可使用所选地理起点。')
     if args.tested_graphics and (args.dx12 or args.shared or args.field or args.shadow):
         parser.error('--tested-graphics selects its own graphics switches')
-    requested = settings(args)
     game = gamedir.find_or_dev()
     info, files = archive_parts(args.archive, Path(game))
+    geographic_assets(args, info, files, Path(__file__).resolve().parents[1]/'build')
+    requested = settings(args)
     if args.tested_graphics:
         graphics = tested_graphics(info)
         print('本局临时图形选项', ' '.join(graphics))
         requested = (*graphics, *requested)
-    if not (args.play or args.test_restore):
-        prepare(Path(game)/allforces_launch.AF_DIR, info, files, requested)
-        print('只读校验通过，未启动或更改游戏。')
-        return
     with gamelease.lease(game, 'All Forces local preview'):
         if not (Path(game)/allforces_launch.AF_DIR).is_dir() or allforces_launch.is_mounted(game):
             raise RuntimeError('请先结束现有挂载，日常安装保持原样。')
+        if not (args.play or args.test_restore):
+            prepare(Path(game)/allforces_launch.AF_DIR, info, files, requested)
+            print('只读校验通过，未启动或更改游戏。')
+            return
         with drive.test_mount(game):
             prepare(Path(game)/'Mods', info, files, requested)
             with session(game, files):
