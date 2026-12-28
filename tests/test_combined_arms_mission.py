@@ -38,6 +38,24 @@ class CombinedArmsMissionTest(unittest.TestCase):
         proofs['fxaa'][0]['changed']=0
         self.assertEqual(p.tested_graphics(info),p.DX12)
 
+    def test_present_requires_both_displays_from_the_delivered_pair(self):
+        import steel_preview as p
+        files = {p.PLUGINS[0]: 'a', p.PLUGINS[2]: 'b'}
+        def check(tank, infantry):
+            return p.verified_hud(dict(files=files, hud_layouts=dict(tank=tank, infantry=infantry)))
+        frames = [dict(visible=True, sha256=str(i), radar=290, armour=145, weapon=120, reticle=92)
+                  for i in range(3)]
+        tank = dict(layout='tank', verified=True, direct=True, problems=[], frames=frames, sha256='a',
+                    land_sha256='b', log_sha256='tank')
+        infantry = dict(tank, layout='infantry', log_sha256='infantry')
+        self.assertTrue(check(tank, infantry))
+        self.assertFalse(check(tank, tank))
+        for change in (dict(layout='tank'), dict(sha256='stale'), dict(land_sha256='stale'),
+                       dict(frames=[frames[0]]*3), dict(log_sha256='tank'), dict(direct=False),
+                       dict(frames=frames + [dict(visible=False)]),
+                       dict(frames=[dict(row, reticle=15) for row in frames])):
+            self.assertFalse(check(tank, dict(infantry, **change)))
+
     def test_preview_checks_combined_release(self):
         import steel_preview as p
         states=['slots','air','advance','view']

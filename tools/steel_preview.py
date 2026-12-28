@@ -417,6 +417,33 @@ def main():
         launch_prepared(args,game,info,files,town)
 
 
+def verified_hud(info: dict) -> bool:
+    """Reject stale or incomplete evidence for either independently captured layout."""
+    files = info.get('files', {})
+    layouts = info.get('hud_layouts', {})
+    if not isinstance(layouts, dict) or set(layouts) != {'tank', 'infantry'}:
+        return False
+    identities = set()
+    for label, hud in layouts.items():
+        if (not isinstance(hud, dict) or hud.get('layout') != label
+                or not files.get(PLUGINS[0]) or not files.get(PLUGINS[2])
+                or hud.get('sha256') != files[PLUGINS[0]] or hud.get('land_sha256') != files[PLUGINS[2]]
+                or hud.get('verified') is not True or hud.get('direct') is not True
+                or hud.get('problems') != [] or not hud.get('log_sha256')):
+            return False
+        identities.add(hud['log_sha256'])
+        frames = hud.get('frames', [])
+        if not frames or frames[-1].get('visible') is not True:
+            return False
+        qualified = {row.get('sha256') for row in frames if row.get('visible') is True
+                     and row.get('radar', 0) >= 250 and row.get('armour', 0) >= 100
+                     and row.get('weapon', 0) >= 50
+                     and row.get('reticle', 0) >= (85 if label == 'infantry' else 13)}
+        if len(qualified - {None, ''}) < 3:
+            return False
+    return len(identities) == 2
+
+
 def launch_prepared(args,game,info,files,town):
     requested = settings(args)
     if args.tested_graphics:
@@ -424,10 +451,7 @@ def launch_prepared(args,game,info,files,town):
         # A pass-by-pass comparison cannot prove that the final backbuffer
         # also contains every HUD element. Require an independent full HUD
         # observation for this exact build before enabling its presenter.
-        hud = info.get('hud_verification', {})
-        if (hud.get('sha256') != info['files'][PLUGINS[0]] or hud.get('verified') is not True
-                or hud.get('direct') is not True or hud.get('problems') != []
-                or sum(item.get('visible') is True for item in hud.get('frames', [])) < 3):
+        if not verified_hud(info):
             graphics = tuple('NativePresent12=0' if key=='NativePresent12=1' else key for key in graphics)
             print('本版尚未通过最终雷达及准星核对，保留日常交换链。')
         print('本局临时图形选项', ' '.join(graphics))
