@@ -211,22 +211,22 @@ struct Fixture {
         dc->Unmap(staging.Get(),0);
         return true;
     }
-    bool Exercise(Material& material) {
+    bool Exercise(Material& material,bool batch) {
         const Pair code=material.code;
         SampleEvidence e{};
         CHECK(Begin(0));
         dc->OMSetBlendState(blend.Get(),nullptr,UINT_MAX);
-        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e) && !e.consumed && !e.issued && e.failure);
+        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e,{},batch) && !e.consumed && !e.issued && e.failure);
         dc->OMSetBlendState(nullptr,nullptr,127);
-        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e) && !e.consumed && !e.issued && e.failure);
+        CHECK(!renderer.Take(dc.Get(),code,geometry,true,e,{},batch) && !e.consumed && !e.issued && e.failure);
         dc->OMSetBlendState(nullptr,nullptr,UINT_MAX);
         auto slanted=geometry;slanted.points[0].x+=.02f;
-        CHECK(!renderer.Take(dc.Get(),code,slanted,true,e) && !e.issued && !e.consumed);
+        CHECK(!renderer.Take(dc.Get(),code,slanted,true,e,{},batch) && !e.issued && !e.consumed);
         slanted=geometry;slanted.world[1]=.0001f;
-        CHECK(!renderer.Take(dc.Get(),code,slanted,true,e) && !e.issued && !e.consumed);
+        CHECK(!renderer.Take(dc.Get(),code,slanted,true,e,{},batch) && !e.issued && !e.consumed);
         if(material.wrong) {
             const Pair bad{code.vs,Data(material.wrong.Get())};
-            const bool ran=renderer.Take(dc.Get(),bad,geometry,true,e);
+            const bool ran=renderer.Take(dc.Get(),bad,geometry,true,e,{},batch);
             std::printf("lost sample negative proof=%u changed=%u mismatched=%u reason=%s hr=%08lx\n",
                         e.proof,e.changed,e.different,e.failure?e.failure:"none",e.hr);
             CHECK(ran && e.proof && e.consumed && !e.known && !e.committed && e.different && !e.Exact() && State());
@@ -239,12 +239,18 @@ struct Fixture {
                 sampled.Reset();HR(device->CreateShaderResourceView(source.Get(),nullptr,&sampled));
                 dc->PSSetShaderResources(0,1,sampled.GetAddressOf());
             }
-            const bool ran=renderer.Take(dc.Get(),code,geometry,true,e);
+            const bool ran=renderer.Take(dc.Get(),code,geometry,true,e,{},batch);
             std::printf("8x %ux%u phase=%u proof=%u native=%u changed=%u samples=%u pixels=%u diff=%u/%u "
                         "tiles=%u returned=%u reason=%s hr=%08lx\n",w,h,phase,e.proof,e.committed,e.changed,e.samples,
                         e.pixels,e.different,e.resolvedDifferent,e.issued,e.returned,e.failure?e.failure:"ok",e.hr);
             CHECK(ran && e.consumed && e.known && e.tiles==(h+255)/256 && e.issued==e.tiles &&
                   e.returned==e.tiles && e.packed==1 && State());
+            CHECK(e.batch==batch && e.lists==(batch?1u:e.tiles) && e.imports==e.lists && !e.overflow);
+            if(batch && e.proof) {
+                CHECK(e.maximum && e.exceptions<=e.maximum);
+                if(phase==2)CHECK(e.exceptions>0);
+                std::printf("one list exceptions=%u capacity=%u logicalBytes=%llu\n",e.exceptions,e.maximum,e.transferBytes);
+            }
             if(phase==0 || phase==2)CHECK(e.Exact() && e.comparisons==2 && !e.committed);
             if(e.proof)CHECK(e.Exact() && (phase==0 || phase==2 || phase==4));
             else {CHECK(e.committed && !e.comparisons && !e.samples);++published;}
@@ -299,7 +305,8 @@ bool Run(const wchar_t* path,bool debug) {
     for(unsigned i=0;i<2;++i) {
         Fixture f;
         CHECK(f.Init(device.Get(),dc.Get(),material.code,i?127:519,i==0));
-        CHECK(f.Exercise(material));
+        CHECK(f.Exercise(material,false));
+        CHECK(f.Exercise(material,true));
     }
     dc->ClearState();dc->Flush();
     if(debug) {

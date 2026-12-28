@@ -61,6 +61,30 @@ class SampleCheck(unittest.TestCase):
                      NATIVE.split('\n', 1)[1], NATIVE.replace('UI12 installed=', 'OTHER installed=')]:
             self.assertFalse(review(text, 'native')['verified'])
 
+    def test_one_list_compares_and_accounts_for_every_frame(self):
+        text = (PROOF.replace('mode=proof', 'mode=native').replace('rows=256', 'rows=256 batch=1')
+                .replace('hr=00000000', 'hr=00000000 batch=1 lists=1 imports=1 metadataCount=3 '
+                         'metadataCapacity=96128 overflow=0 transferBytes=30720000'))
+        for n in range(1, 4):
+            text += (f'UI12 MS published={n} requests={n+1} extent=1920x1080 samples=8 bandRows=256 '
+                     f'nativeDraws={5*n} reused=1 proofs=1 fallback=0 transferBytes=30720000 '
+                     f'readback=0 batch=1 lists={n} imports={n}\n')
+        result = review(text, 'native')
+        self.assertTrue(result['verified'], result)
+        self.assertTrue(result['batch'])
+        self.assertEqual(result['published'], 3)
+        self.assertEqual(result['nativeDraws'], 15)
+        self.assertEqual(result['imports'], 3)
+        self.assertEqual(result['lists'], 3)
+        self.assertEqual(result['metadataCount'], 3)
+        for token, change in [('lists=2', 'lists=10'), ('imports=3', 'imports=2'),
+                              ('metadataCount=3', 'metadataCount=96129'), ('overflow=0', 'overflow=1'),
+                              ('metadataCapacity=96128', 'metadataCapacity=0'), ('batch=1', 'batch=0'),
+                              ('transferBytes=30720000', 'transferBytes=31457280')]:
+            self.assertFalse(review(text.replace(token, change), 'native')['verified'], token)
+        gap = '\n'.join(line for line in text.splitlines() if 'published=2 ' not in line)
+        self.assertFalse(review(gap, 'native')['verified'])
+
     def test_small_output_part_band(self):
         text = ('UI12 installed=1 verified=1 mode=native\nUI12 MS installed=1 verified=1 mode=native rows=256\n'
                 'UI12 MS proof=1 extent=7x9 samples=504 pixels=63 changed=5 different=0 resolvedDifferent=0 '

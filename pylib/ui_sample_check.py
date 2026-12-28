@@ -36,6 +36,16 @@ def _dimensions(fields):
     return w, h
 
 
+def _layout(w, h, batch):
+    rows = min(_ROWS_PER_BAND, h)
+    if not batch:
+        return 64*w*rows, 0
+    pitch = max(512, (w + 63)//64*64)
+    maximum = min(w*h, 32*(w+h)+128)
+    headers = 1 + (h+31)//32 + (8*maximum+pitch-1)//pitch
+    return 32*w*rows + 4*pitch*(h+2*headers), maximum
+
+
 def review(text: str, mode: str) -> dict:
     """Read one plugin run. Native counters are cumulative, never additive per line."""
     problems = []
@@ -48,6 +58,8 @@ def review(text: str, mode: str) -> dict:
     last_proof = 0
     prior = 0
     witnessed = False
+    batch = False
+    metadata = capacity = lists = imports = 0
 
     def fail(reason):
         if len(problems) < 24:
@@ -68,6 +80,11 @@ def review(text: str, mode: str) -> dict:
                 if (hook in hooks or f['installed'] != '1' or f['verified'] != '1' or
                         f['mode'] != mode or (sample and _number(f, 'rows') != _ROWS_PER_BAND)):
                     raise ValueError(f'inconsistent {hook} installation')
+                if sample:
+                    flag = f.get('batch', '0')
+                    if flag not in ('0', '1'):
+                        raise ValueError('invalid one-list switch')
+                    batch = flag == '1'
                 hooks.add(hook)
                 continue
             if hooks != {'UI', 'MS'}:
@@ -76,8 +93,12 @@ def review(text: str, mode: str) -> dict:
                 fallback += 1
                 raise ValueError('stock fallback or unexpected program')
             f = _fields(body)
+            if f.get('batch', '0') != str(int(batch)):
+                raise ValueError('changed submission mode')
             w, h = _dimensions(f)
             bands = (h + _ROWS_PER_BAND - 1) // _ROWS_PER_BAND
+            logical, maximum = _layout(w, h, batch)
+            expected_lists = 1 if batch else bands
             if extent and extent != f['extent']:
                 raise ValueError('mixed output extents in one validation run')
             if body.startswith('proof='):
@@ -95,11 +116,20 @@ def review(text: str, mode: str) -> dict:
                         f['accepted'] != '1' or f['consumed'] != '1' or
                         f['result'] != 'exact' or f['hr'] != '00000000'):
                     raise ValueError('incomplete, empty, out-of-order or unequal 8x comparison')
+                if batch or any(s in f for s in ('lists', 'imports', 'metadataCount', 'metadataCapacity',
+                                                  'overflow', 'transferBytes')):
+                    exceptions = _number(f, 'metadataCount')
+                    if (_number(f, 'metadataCapacity') != maximum or exceptions > maximum or
+                            _number(f, 'overflow') or _number(f, 'transferBytes') != logical or
+                            _number(f, 'lists') != expected_lists or _number(f, 'imports') != expected_lists):
+                        raise ValueError('invalid sample storage or comparison commands')
+                    metadata += exceptions
+                    capacity = maximum
                 last_proof = n
                 witnessed = False
                 extent = f['extent']
                 rows = min(h, _ROWS_PER_BAND)
-                size = 64*w*rows
+                size = logical
                 samples += total
                 pixels += count
                 changed += touched
@@ -119,6 +149,12 @@ def review(text: str, mode: str) -> dict:
                         failed or mapped or calls != count + last_proof or draws != count*bands or
                         count <= prior or (not prior and count != 1)):
                     raise ValueError('invalid or unproved native publication')
+                if batch and count != prior+1:
+                    raise ValueError('missing one-list publication')
+                if batch or 'lists' in f or 'imports' in f:
+                    lists, imports = _number(f, 'lists'), _number(f, 'imports')
+                    if lists != count*expected_lists or imports != lists:
+                        raise ValueError('incomplete command submission or transfer')
                 published, native_draws, requests = count, draws, calls
                 prior = count
                 witnessed = True
@@ -136,4 +172,5 @@ def review(text: str, mode: str) -> dict:
                 extent=extent, proofs=proofs, proof_count=len(proofs), published=published,
                 submitted=published, requests=requests, nativeDraws=native_draws, samples=samples,
                 pixels=pixels, changed=changed, different=different, resolvedDifferent=resolved_diff,
-                bandRows=rows, transferBytes=size, readback=readback, fallback=fallback)
+                bandRows=rows, transferBytes=size, readback=readback, fallback=fallback,
+                batch=batch, lists=lists, imports=imports, metadataCount=metadata, metadataCapacity=capacity)

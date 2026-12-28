@@ -15,12 +15,16 @@ struct SampleEvidence {
     const char* failure=nullptr;
     HRESULT hr=S_OK;
     UINT width=0,height=0,rows=0,tiles=0,issued=0,returned=0,packed=0,comparisons=0;
+    UINT lists=0,imports=0,exceptions=0,maximum=0,overflow=0;
+    UINT64 transferBytes=0;
+    bool batch=false;
     UINT samples=0,pixels=0,changed=0,different=0,resolvedDifferent=0;
     bool proof=false,known=false,consumed=false,committed=false,reused=false;
     bool Exact() const noexcept {
         return proof && consumed && !failure && hr==S_OK && changed && !different &&
                !resolvedDifferent && width && height && pixels==width*height && samples==8*pixels &&
-               issued==tiles && returned==tiles;
+               issued==tiles && returned==tiles && lists==(batch?1u:tiles) && imports==lists &&
+               !overflow && exceptions<=maximum;
     }
 };
 class SampleCompositor {
@@ -35,6 +39,6 @@ public:
     // The owner verifies both shader byte strings and the layout producer.
     // A false return leaves the complete, opaque stock Draw with the caller.
     bool Take(ID3D11DeviceContext* context,const Pair& code,const SampleGeometry& geometry,
-              bool allowCommit,SampleEvidence& e,Permit permit={}) noexcept;
+              bool allowCommit,SampleEvidence& e,Permit permit={},bool batch=false) noexcept;
 };
 } // namespace crew::ui12

@@ -75,6 +75,7 @@ float4 main(float4 pos:SV_Position,uint s:SV_SampleIndex):SV_Target {
  return float4(q&255,(q>>8)&255,(q>>16)&255,q>>24)/255.0;
 })";
 static_assert(bandRows==256);
+#include "gpufx_ui12_ms_batch.inc"
 struct Isolation {
     ID3D11DeviceContext4* dc;
     ComPtr<ID3DDeviceContextState> previous;
@@ -351,6 +352,7 @@ struct SampleCompositor::State {
     ComPtr<ID3D12PipelineState> draw,send;
     ComPtr<ID3D12DescriptorHeap> inputs,filters,outputs;
     Resource tile,stream;
+    ms::Batch batch;
     Link ready,done;
     ms::Frame frames[3];
     UINT64 sequence=0;
@@ -377,7 +379,7 @@ struct SampleCompositor::State {
         D3D11_TEXTURE2D_DESC target{};c.dest->GetDesc(&target);
         const bool direct=(target.BindFlags&D3D11_BIND_SHADER_RESOURCE)!=0;
         const UINT64 reserve=UINT64(128)<<20;
-        const UINT64 need=UINT64(key.w)*(e.rows*64+key.h*(direct?40:72))+reserve;
+        const UINT64 need=batch.LogicalBytes(key.w,key.h,e.rows)+UINT64(key.w)*key.h*(direct?40:72)+reserve;
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
         if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<need)
             return ms::Fail(e,"proof commit budget",E_OUTOFMEMORY);
@@ -400,7 +402,7 @@ struct SampleCompositor::State {
     }
     bool Host(SampleEvidence& e) noexcept {
         ms::Blob cs,pixel;
-        if(!ms::Compile(ms::packShader,"cs_5_0",cs,e) || !ms::Compile(ms::importShader,"ps_5_0",pixel,e))return false;
+        if(!ms::Compile(ms::packShader,"cs_5_0",cs,e) || !ms::Compile(e.batch?ms::compactImport:ms::importShader,"ps_5_0",pixel,e))return false;
         const auto level=host->GetFeatureLevel();
         const UINT flags=(host->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
@@ -417,7 +419,8 @@ struct SampleCompositor::State {
         if(FAILED(hr=host->CreateBuffer(&b,nullptr,&raw)) ||
            FAILED(hr=host->CreateShaderResourceView(raw.Get(),&v,&dataView)))return ms::Fail(e,"strip copy",hr);
         if(!Share(packed,ms::words,1,DXGI_FORMAT_R32_UINT,D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE,e) ||
-           !Share(carrier,key.w*2,e.rows,ms::carrier,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,e))return false;
+           !Share(carrier,e.batch?batch.pitch:key.w*2,e.batch?key.h+batch.metaRows:e.rows,
+                  e.batch?DXGI_FORMAT_R32_UINT:ms::carrier,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,e))return false;
         if(FAILED(hr=host->CreateUnorderedAccessView(packed.host.Get(),nullptr,&bits)) ||
            FAILED(hr=host->CreateShaderResourceView(carrier.host.Get(),nullptr,&carrierView)))
             return ms::Fail(e,"bridge views",hr);
@@ -429,9 +432,10 @@ struct SampleCompositor::State {
         return SUCCEEDED(device->CreateDescriptorHeap(&d,IID_PPV_ARGS(&out)));
     }
     bool Native(SampleEvidence& e) noexcept {
-        if(!Heap(inputs,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,2,true) ||
+        if(!Heap(inputs,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,e.batch?3:2,true) ||
            !Heap(filters,D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,1,true) ||
            !Heap(outputs,D3D12_DESCRIPTOR_HEAP_TYPE_RTV,2,false))return ms::Fail(e,"descriptor heaps");
+        if(e.batch && !batch.Create(device.Get(),inputs.Get(),e))return false;
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
         d.Width=ms::step;d.Height=1;d.DepthOrArraySize=d.MipLevels=1;
@@ -474,7 +478,7 @@ struct SampleCompositor::State {
         if(!serialize)return ms::Fail(e,"root signature entry");
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0}};
-        D3D12_ROOT_PARAMETER args[5]{};
+        D3D12_ROOT_PARAMETER args[7]{};
         for(UINT i=0;i<3;++i) {
             args[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
             args[i].Descriptor.ShaderRegister=i;
@@ -485,7 +489,13 @@ struct SampleCompositor::State {
             args[i+3].DescriptorTable={1,&ranges[i]};args[i+3].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         }
         D3D12_ROOT_SIGNATURE_DESC signature{};
-        signature.NumParameters=5;signature.pParameters=args;
+        if(e.batch) {
+            args[5].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+            args[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;args[5].Constants={3,0,4};
+            args[6].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+            args[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;args[6].Descriptor.ShaderRegister=1;
+        }
+        signature.NumParameters=e.batch?7:5;signature.pParameters=args;
         signature.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ms::Blob bytes;
         auto hr=serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr);
@@ -519,9 +529,9 @@ struct SampleCompositor::State {
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&draw));
         if(FAILED(hr))return ms::Fail(e,"8x program",hr);
         ms::Blob v,f;
-        if(!ms::Compile(ms::coverShader,"vs_5_0",v,e) || !ms::Compile(ms::exportShader,"ps_5_0",f,e))return false;
+        if(!ms::Compile(ms::coverShader,"vs_5_0",v,e) || !ms::Compile(e.batch?ms::compactExport:ms::exportShader,"ps_5_0",f,e))return false;
         p.InputLayout={};p.VS={v->GetBufferPointer(),v->GetBufferSize()};p.PS={f->GetBufferPointer(),f->GetBufferSize()};
-        p.SampleDesc={1,0};p.RTVFormats[0]=ms::carrier;
+        p.SampleDesc={1,0};p.RTVFormats[0]=e.batch?DXGI_FORMAT_R32_UINT:ms::carrier;
         raster={};raster.FillMode=D3D12_FILL_MODE_SOLID;raster.CullMode=D3D12_CULL_MODE_NONE;
         raster.DepthClipEnable=TRUE;
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&send));
@@ -535,6 +545,7 @@ struct SampleCompositor::State {
         const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(post12::Runtime12(),"D3D12CreateDevice");
         if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return ms::Fail(e,"adapter");
+        if(e.batch)batch.Plan(key.w,key.h);
         if(!Budget(adapter.Get(),c,e))return false;
         auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
         if(FAILED(hr))return ms::Fail(e,"device",hr);
@@ -571,9 +582,11 @@ struct SampleCompositor::State {
         sampleView.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         for(UINT i=0;i<e.tiles;++i) {
             const UINT y=i*ms::bandRows,height=(std::min)(ms::bandRows,key.h-y);
-            hr=device->CreateCommandList(0,direct,frame.allocator.Get(),draw.Get(),IID_PPV_ARGS(&frame.work[i]));
-            if(FAILED(hr))return ms::Fail(e,"commands",hr);
-            auto* list=frame.work[i].Get();
+            if(!e.batch || !i) {
+                hr=device->CreateCommandList(0,direct,frame.allocator.Get(),draw.Get(),IID_PPV_ARGS(&frame.work[i]));
+                if(FAILED(hr))return ms::Fail(e,"commands",hr);
+            }
+            auto* list=frame.work[e.batch?0:i].Get();
             if(!i) {
                 Transition(list,packed.gpu.Get(),idle,read);
                 Transition(list,stream.Get(),idle,write);
@@ -584,10 +597,16 @@ struct SampleCompositor::State {
                 list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
                 Transition(list,packed.gpu.Get(),read,idle);
             }
-            Transition(list,stream.Get(),i?idle:write,vertex);
-            Transition(list,sampled.gpu.Get(),idle,shader);
-            Transition(list,carrier.gpu.Get(),idle,rt);
-            list->SetGraphicsRootSignature(root.Get());list->SetDescriptorHeaps(2,heaps);
+            if(!e.batch || !i) {
+                Transition(list,stream.Get(),i?idle:write,vertex);
+                Transition(list,sampled.gpu.Get(),idle,shader);
+                Transition(list,carrier.gpu.Get(),idle,rt);
+                list->SetGraphicsRootSignature(root.Get());list->SetDescriptorHeaps(2,heaps);
+                if(e.batch) {
+                    Transition(list,batch.additional.Get(),idle,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    batch.Begin(list,device.Get(),sampleView);
+                }
+            } else list->SetPipelineState(draw.Get());
             const auto va=stream->GetGPUVirtualAddress();
             list->SetGraphicsRootConstantBufferView(0,va);list->SetGraphicsRootConstantBufferView(1,va+768);
             list->SetGraphicsRootConstantBufferView(2,va+1024);
@@ -610,12 +629,22 @@ struct SampleCompositor::State {
             list->SetPipelineState(send.Get());
             list->SetGraphicsRootDescriptorTable(3,sampleView);
             list->OMSetRenderTargets(1,&payloadTarget,FALSE,nullptr);
-            viewport={0,0,float(key.w*2),float(height),0,1};clip.right*=2;
+            if(e.batch) {
+                viewport={0,float(batch.metaRows+y),float(key.w),float(height),0,1};
+                clip.top=LONG(batch.metaRows+y);clip.bottom=LONG(batch.metaRows+y+height);
+            } else {viewport={0,0,float(key.w*2),float(height),0,1};clip.right*=2;}
             list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&clip);
             list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list->DrawInstanced(3,1,0,0);
             Transition(list,tile.Get(),shader,rt);
-            Transition(list,carrier.gpu.Get(),rt,idle);
+            if(e.batch) {
+                if(i+1<e.tiles)continue;
+                Transition(list,batch.additional.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,read);
+                Transition(list,carrier.gpu.Get(),rt,write);
+                batch.Copy(list,carrier.gpu.Get());
+                Transition(list,batch.additional.Get(),read,idle);
+                Transition(list,carrier.gpu.Get(),write,idle);
+            } else Transition(list,carrier.gpu.Get(),rt,idle);
             Transition(list,sampled.gpu.Get(),shader,idle);
             Transition(list,stream.Get(),vertex,idle);
             if(FAILED(hr=list->Close()))return ms::Fail(e,"close",hr);
@@ -640,7 +669,7 @@ struct SampleCompositor::State {
         dc->Flush();
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return ms::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.work[i].Get();
-        queue->ExecuteCommandLists(1,&list);++e.issued;
+        queue->ExecuteCommandLists(1,&list);++e.lists;e.issued+=e.batch?e.tiles:1;
         if(FAILED(hr=queue->Signal(done.fence.Get(),next)))return ms::Fail(e,"12 signal",hr);
         sequence=f.sequence=next;
         hr=dc->Wait(done.alias.Get(),next);
@@ -648,6 +677,7 @@ struct SampleCompositor::State {
     }
     bool Run(const ms::Draw& c,bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
         if(!permit.Current())return ms::Fail(e,"session",E_ABORT);
+        e.maximum=batch.maximum;e.transferBytes=batch.LogicalBytes(key.w,key.h,e.rows);
         e.known=approved;
         if(approved && !allowCommit)return false;
         const auto complete=done.fence->GetCompletedValue();
@@ -665,27 +695,33 @@ struct SampleCompositor::State {
             dc->OMSetRenderTargets(1,proof.output.GetAddressOf(),nullptr);
         }
         dc->PSSetShader(transport.Get(),nullptr,0);
-        dc->RSSetState(scissor.Get());
-        for(UINT i=0;i<e.tiles;++i) {
+        if(!e.batch)dc->RSSetState(scissor.Get());
+        const UINT lists=e.batch?1:e.tiles;
+        for(UINT i=0;i<lists;++i) {
             if(!permit.Current()){ms::Fail(e,"session",E_ABORT);blocked=true;break;}
             if(!Issue(*frame,i,e)){blocked=true;break;}
             if(!permit.Current()){ms::Fail(e,"session",E_ABORT);blocked=true;break;}
-            const UINT y=i*ms::bandRows;
-            const D3D11_RECT rect{0,LONG(y),LONG(key.w),LONG((std::min)(key.h,y+ms::bandRows))};
-            dc->RSSetScissorRects(1,&rect);
+            if(!e.batch) {
+                const UINT y=i*ms::bandRows;
+                const D3D11_RECT rect{0,LONG(y),LONG(key.w),LONG((std::min)(key.h,y+ms::bandRows))};
+                dc->RSSetScissorRects(1,&rect);
+            }
             dc->PSSetShaderResources(0,1,carrierView.GetAddressOf());
-            dc->Draw(4,0);++e.returned;
+            dc->Draw(4,0);++e.imports;e.returned+=e.batch?e.tiles:1;
             dc->PSSetShaderResources(0,1,c.input.GetAddressOf());
         }
         dc->PSSetShader(c.ps.Get(),nullptr,0);
-        dc->RSSetScissorRects(c.count,c.count?c.rects:nullptr);
-        dc->RSSetState(c.raster.Get());
+        if(!e.batch) {
+            dc->RSSetScissorRects(c.count,c.count?c.rects:nullptr);
+            dc->RSSetState(c.raster.Get());
+        }
         if(e.proof)dc->OMSetRenderTargets(1,c.output.GetAddressOf(),nullptr);
         // If a queue failed mid-frame, the original opaque, unpredicated
         // draw overwrites every sample that any earlier band could write.
         if(blocked)return false;
         if(e.proof) {
             proof.Finish(c,scratch.Get(),e);
+            if(e.batch)batch.Validate(host.Get(),dc.Get(),carrier.host.Get(),e);
             e.known=approved=e.Exact();
             blocked=e.failure!=nullptr;
         } else e.committed=e.consumed=true;
@@ -703,14 +739,14 @@ bool SampleCompositor::Reset() noexcept {
     return true;
 }
 bool SampleCompositor::Take(ID3D11DeviceContext* context,const Pair& p,const SampleGeometry& geometry,
-                            bool allowCommit,SampleEvidence& e,Permit permit) noexcept {
-    e={};ms::Draw c;
+                            bool allowCommit,SampleEvidence& e,Permit permit,bool batch) noexcept {
+    e={};e.batch=batch;ms::Draw c;
     if(!permit.Current())return ms::Fail(e,"session",E_ABORT);
     if(!p.vs.data || !p.ps.data || !p.vs.bytes || !p.ps.bytes)return ms::Fail(e,"program bytes");
     if(!geometry.Rectangle())return ms::Fail(e,"rectangular transform");
     c.key.geometry=geometry;
     if(!c.Capture(context,e))return false;
-    if(state_ && !state_->Matches(c,p) && !Reset())return ms::Fail(e,"source changed",DXGI_ERROR_WAS_STILL_DRAWING);
+    if(state_ && (state_->batch.Enabled()!=batch || !state_->Matches(c,p)) && !Reset())return ms::Fail(e,"source changed",DXGI_ERROR_WAS_STILL_DRAWING);
     if(!state_) {
         state_.reset(new(std::nothrow) State);
         if(!state_)return ms::Fail(e,"allocation",E_OUTOFMEMORY);
