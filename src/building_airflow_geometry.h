@@ -2,6 +2,7 @@
 // low-area and transparent faces the rendering LOD is allowed to drop.
 #pragma once
 #include "building_airflow.h"
+#include "building_airflow_ramps.h"
 #include "gpufx/gpufx_world_mesh.h"
 #include <map>
 #include <string_view>
@@ -37,6 +38,7 @@ struct Profile {
     std::vector<Gap> holes;
     std::vector<Slab> slabs;       // one continuous floor or ceiling
     std::vector<Course> courses;   // four continuous walls, no assumed floor
+    std::vector<Ramp> ramps;       // geometric connections, not sealed chambers
     std::vector<std::pair<std::size_t,std::size_t>> opposed;
     // A separate mesh used for a door or window is a measured fitting.
     // It can report a closed window, never create a passage on its own.
@@ -44,7 +46,6 @@ struct Profile {
     Gap fitting{};
 };
 using Library=std::map<std::wstring,Profile,std::less<>>;
-struct Face { Vec3 a,b,c; };
 struct Edge {float at,low,high;};
 struct Plane {
     Vec3 normal{};
@@ -447,6 +448,12 @@ inline Profile Inspect(std::wstring_view key,const geo::PhysicalModel& model) {
         }
     }
     Connect(result,spatial);
+    if(result.holes.size()>1) {
+        const auto limits=std::minmax_element(result.holes.begin(),result.holes.end(),[](const Gap& a,const Gap& b) {
+            return a.center.y<b.center.y;
+        });
+        if(limits.second->center.y-limits.first->center.y>=.9f)ramps::Measure(faces,result.ramps);
+    }
     return result;
 }
 }  // namespace crew::buildingair::geometry

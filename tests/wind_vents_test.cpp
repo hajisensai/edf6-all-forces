@@ -285,6 +285,59 @@ void SourceDistrict(bool timing) {
         std::printf("4096 sources, 1028 rooms including pressure exchange, median %.2f us\n",costs[6]);
     }
 }
+void RampNetwork() {
+    const auto decks=[](Fixture& f,float width) {
+        f.scene->blocks={Box(0,3.5f,0,5,3.5f,5)};
+        f.scene->openings={Window(-5,1.5f,0,-1,0),Window(5,5.5f,0,1,0)};
+        f.scene->ramps={{1,0,0,3,4,7,width,3,8,0,0,1,0}};
+    };
+    Fixture f;decks(f,4);f.Update();
+    const auto& d=f.out.stats;
+    Check(d.deckZones==2 && d.rampLinks==1 && d.pressureRooms==2 && !d.indoorLinks && !d.sealedHalls &&
+          !f.out.chambers && !d.rampMass && !d.flowing && f.out.vents.size()==4,
+          "open storeys neither manufacture rooms nor draw a window jet on the ramp");
+    Check(std::abs(d.rampArea-12.*8./std::hypot(8.,4.))<1.e-6,
+          "the ramp throat area is perpendicular to the actual incline");
+    f.Atmosphere({6,0,0,0});f.Update();
+    const double forward=d.rampMass;
+    Check(f.JetAt(0).speed<0 && f.JetAt(2).speed>0 && forward>0 && d.maxImbalance<.0001f &&
+          std::abs(forward+f.JetAt(0).speed*4.*atmo::Density(1.5f)*f.in.dt)<.00001,
+          "all intake from the lower window reaches the upper exhaust through the ramp");
+    Check(f.out.ramps.size()==1 && f.out.ramps[0].lowOpen==1 && f.out.ramps[0].highOpen==1 &&
+          f.out.ramps[0].up==forward && !f.out.ramps[0].down && f.out.ramps[0].area==d.rampArea,
+          "the reported positive mass is directed up the incline");
+    Fixture narrow;decks(narrow,.5f);narrow.Atmosphere({6,0,0,0});narrow.Update();
+    Check(narrow.out.stats.rampMass>0 && narrow.out.stats.rampMass<forward*.75,
+          "narrower measured clearance throttles the two-storey exchange");
+    f.Atmosphere({-6,0,0,0});f.Update();
+    Check(f.JetAt(0).speed>0 && f.JetAt(2).speed<0 && d.rampMass>0 && d.maxImbalance<.0001f,
+          "a reversed exterior gradient reverses both ramp endpoints");
+    Check(f.out.ramps.size()==1 && f.out.ramps[0].down==d.rampMass && !f.out.ramps[0].up,
+          "the reversed mass carries no remnant of the old direction");
+    f.Atmosphere({6,0,0,0});f.Pulse(1.5f,28.f);f.Update();f.Update();
+    Check(f.JetAt(2).heat>0 && f.JetAt(2).heat<28 && d.maxImbalance<.0001f,
+          "an indoor pulse reaches the other storey only through the same mass flow");
+    Fixture blocked;decks(blocked,4);
+    auto foreign=Box(0,3.5f,0,1,2,1);foreign.building=9;
+    blocked.scene->blocks.push_back(foreign);blocked.Update();
+    Check(!blocked.out.stats.rampLinks && !blocked.out.stats.deckZones && blocked.out.ramps.empty(),
+          "a separate object intruding into the route withdraws the claim");
+    blocked.Change();
+    blocked.scene->ramps.push_back({1,0,4,7,8,11,4,3,8,24,0,1,0});blocked.Update();
+    Check(!blocked.out.stats.deckZones && !blocked.out.stats.rampLinks,
+          "an orphaned lower deck is not silently merged with a surviving upper pair");
+    blocked.Change();blocked.scene->ramps.pop_back();
+    blocked.scene->blocks.pop_back();blocked.scene->geometryRevision=5;
+    blocked.Atmosphere({6,0,0,0});blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.rampMass>0,"removing the obstruction restores the route");
+    blocked.Change();blocked.scene->openings[1].open=false;blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.open==1 &&
+          blocked.out.stats.rampMass<.000001 && !blocked.out.stats.flowing,
+          "a collision-only window closure keeps the real ramp but removes forced flow");
+    blocked.Change();blocked.scene->openings[1].open=true;blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.rampMass>0,
+          "a collision-only refresh does not duplicate or lose a ramp");
+}
 void DoorNetwork() {
     Fixture f;
     f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
@@ -926,7 +979,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

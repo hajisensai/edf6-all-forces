@@ -59,6 +59,8 @@ struct Diagnostics {
     unsigned varyingRows=0;
     std::size_t coefficientBytes=0; // reserved pressure factors and row lookup, excluding the fluid state
     double interRoomMass=0; // kg transported between rooms over this solve
+    unsigned deckZones=0,rampLinks=0;
+    double rampArea=0,rampMass=0; // m² normal to incline, kg exchanged this solve
     // Air volume exchanged with the exterior over this solver step, m^3.
     double intake=0,outflow=0;
     double costMs=0;
@@ -93,6 +95,15 @@ struct Released {
     bool internal=false;   // shared by adjacent rooms, never an exterior air source
     unsigned negative=0,positive=0; // one-based chamber on each side of the opening normal
 };
+// One measured inter-deck connection, in mission coordinates. Keep it
+// separate from facade jets, pressure chambers and interior wall doors.
+struct RampFlow {
+    std::uint64_t building=0;
+    std::uint32_t part=0;
+    float x=0,z=0,low=0,lowRoof=0,high=0,highRoof=0;
+    std::size_t lowOpen=0,highOpen=0;
+    double area=0,up=0,down=0; // m² normal to the slope, kg over the step
+};
 class LocalIndex;
 class FootprintIndex;
 class RoomDistribution;
@@ -104,6 +115,7 @@ struct Snapshot {
     double seconds=0;
     Diagnostics stats{};
     std::vector<Released> vents;
+    std::vector<RampFlow> ramps;
     std::shared_ptr<const LocalIndex> ventCells;
     std::shared_ptr<const std::vector<Chamber>> chambers;
     std::shared_ptr<const FootprintIndex> chamberIndex;

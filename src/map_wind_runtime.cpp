@@ -191,13 +191,20 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         "open=%u/%u flowing=%u jet=%.3f imbalance=%.6f speed=%.2f heated=%u dT=%.2f divergence=%.7f/%.7f "
         "steps=%u/%u impulses=%u lost=%u failures=%u work_ms=%.3f collect_us=%.2f peak_us=%.2f intake_m3=%.3f out_m3=%.3f rooms=%u internal=%u transferred_kg=%.4f datum=%.3f pressure_rows=%u coeff_kib=%.2f "
         "spatial_rooms=%zu spatial_faces=%zu irregular_rooms=%zu clear_pairs=%zu/%zu through_pairs=%zu through_kg_s=%.6f bounded_rooms=%zu "
-        "sealed_halls=%zu sealed_panes=%zu sealed_m3=%.2f",
+        "sealed_halls=%zu sealed_panes=%zu sealed_m3=%.2f deck_zones=%u ramp_links=%u ramp_m2=%.6f ramp_kg=%.8f",
         static_cast<unsigned long long>(grid.serial),grid.nx,kLevels,grid.nz,grid.minX,grid.minZ,grid.dx*grid.nx,grid.dz*grid.nz,
         d.known,grid.nx*grid.nz,d.obstructed,d.buildings,d.open,d.apertures,d.flowing,d.maxWindowSpeed,d.maxImbalance,d.peakSpeed,
         d.hot,d.maxHeat,d.divergenceBefore,d.divergenceAfter,joined,submissions,submittedForces,batch.skipped,engine->failures.load(),
         d.costMs,foreground/(std::max)(calls,1u),peak,d.intake,d.outflow,d.pressureRooms,d.indoorLinks,d.interRoomMass,grid.datum,
         d.varyingRows,double(d.coefficientBytes)/1024.,d.spatialRooms,d.spatialFaces,d.irregularRooms,d.clearPairs,d.alignedPairs,
-        d.throughPairs,d.throughMassRate,current->roomAir.size(),d.sealedHalls,d.sealedPanes,d.sealedVolume);
+        d.throughPairs,d.throughMassRate,current->roomAir.size(),d.sealedHalls,d.sealedPanes,d.sealedVolume,
+        d.deckZones,d.rampLinks,d.rampArea,d.rampMass);
+    for(const auto& r:current->ramps) {
+        Log("WIND ramp serial=%llu building=%llu part=%u x=%.5f z=%.5f low=%.5f low_roof=%.5f "
+            "high=%.5f high_roof=%.5f low_open=%zu high_open=%zu area=%.8f up_kg=%.10f down_kg=%.10f",
+            static_cast<unsigned long long>(grid.serial),static_cast<unsigned long long>(r.building),r.part,
+            r.x,r.z,r.low,r.lowRoof,r.high,r.highRoof,r.lowOpen,r.highOpen,r.area,r.up,r.down);
+    }
     if(d.sealedHalls && current->chambers && d.sealedHalls<=current->chambers->size()) {
         const auto& room=(*current->chambers)[current->chambers->size()-d.sealedHalls];
         const float u=.5f*(room.x0+room.x1),v=.5f*(room.z0+room.z1),y=.5f*(room.bottom+room.top);

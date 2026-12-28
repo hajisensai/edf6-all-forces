@@ -212,6 +212,46 @@ def scene_ready(data: bytes) -> bool:
     return start >= 0 and data.find(b'WIND listener=', start) >= 0
 
 
+def deck_evidence(entry: dict, require_player: bool = False) -> bool:
+    """Confirm a repeated signed transfer between two actually vented decks."""
+    if not (entry.get('listener_updates', 0) and entry.get('field_samples', 0)):
+        return False
+    samples = {}
+    players = {(m['serial'], m['building'], m['part'])
+               for m in entry.get('player_window', {}).get('matches', ())} if require_player else set()
+    for cell in entry.get('air', ()):
+        count = cell.get('ramp_links', 0)
+        links = cell.get('ramps', ())
+        if not count and not links:
+            continue
+        if not (count == len(links) and 2 <= cell.get('deck_zones', 0) <= cell.get('rooms', 0)
+                and 0 <= cell.get('imbalance', 1) < .0001 and cell.get('serial', 0) > 0
+                and not cell.get('failures', 1) and not cell.get('lost', 1)):
+            return False
+        total = area = 0.
+        seen = set()
+        for link in links:
+            identity = (link['building'], link['part'], link['x'], link['z'], link['low'], link['high'])
+            if (identity in seen or link['serial'] != cell['serial'] or link['building'] <= 0 or link['part'] < 0
+                    or not link['low'] < link['low_roof'] <= link['high'] < link['high_roof']
+                    or not link['area'] > 0 or min(link['up_kg'], link['down_kg']) < 0
+                    or min(link['low_open'], link['high_open']) < 0
+                    or link['low_open']+link['high_open'] > cell.get('open', 0)):
+                return False
+            seen.add(identity)
+            area += link['area']
+            total += link['up_kg']+link['down_kg']
+            if require_player and (link['serial'], link['building'], link['part']) not in players:
+                continue
+            if (link['low_open'] and link['high_open'] and cell.get('flowing', 0)
+                    and link['up_kg']+link['down_kg'] > 1e-7):
+                samples.setdefault(identity, set()).add(link['serial'])
+        if (not math.isclose(area, cell.get('ramp_m2', 0), abs_tol=1.e-6+count*1.e-8)
+                or not math.isclose(total, cell.get('ramp_kg', 0), abs_tol=1.e-8+count*1.e-10)):
+            return False
+    return any(len(s) >= 2 for s in samples.values())
+
+
 def summary(rows: list[str]) -> dict:
     # A mission command is issued while the previous map can still
     # publish readbacks. Preserve transition failures but only accept
@@ -224,7 +264,7 @@ def summary(rows: list[str]) -> dict:
         if first is not None:
             # Also reject a delayed GPU copy from an older publication.
             rows = [row for row in rows if not (
-                (m := re.search(r'WIND (?:gpu_window|gpu_player|player_survey|sources) .*?\bserial=(\d+)\b', row))
+                (m := re.search(r'WIND (?:gpu_window|gpu_player|player_survey|sources|ramp) .*?\bserial=(\d+)\b', row))
                 and int(m[1]) < first)]
 
     def values(key):
@@ -239,6 +279,17 @@ def summary(rows: list[str]) -> dict:
     for row in rows:
         if 'GPUFX world map ' in row:
             current = None
+        if 'WIND ramp serial=' in row and current is not None:
+            raw = dict(re.findall(r'(\w+)=([^\s]+)', row))
+            try:
+                link = {k: int(raw[k]) for k in ('serial', 'building', 'part', 'low_open', 'high_open')}
+                link.update({k: float(raw[k]) for k in ('x', 'z', 'low', 'low_roof', 'high', 'high_roof',
+                                                       'area', 'up_kg', 'down_kg')})
+                if all(map(math.isfinite, link.values())):
+                    current.setdefault('ramps', []).append(link)
+            except (KeyError, ValueError, OverflowError):
+                pass
+            continue
         if 'WIND sealed center=' in row and current is not None:
             probe = re.search(r'WIND sealed center=\(([^)]+)\) isolated=(\d+) room=\(([^)]+)\) '
                               r'ambient=\(([^)]+)\) dT=(\S+)', row)
@@ -270,11 +321,12 @@ def summary(rows: list[str]) -> dict:
         # dual-open passages and actual shared mass flow are independent
         # observations. Keep absent counters absent on older builds.
         for key in ('rooms', 'internal', 'pressure_rows', 'spatial_rooms', 'spatial_faces',
-                    'irregular_rooms', 'bounded_rooms', 'through_pairs', 'sealed_halls', 'sealed_panes'):
+                    'irregular_rooms', 'bounded_rooms', 'through_pairs', 'sealed_halls', 'sealed_panes',
+                    'deck_zones', 'ramp_links'):
             number = re.search(r'\b' + key + r'=(\d+)(?=\s|$)', row)
             if number:
                 data[key] = int(number[1])
-        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s', 'sealed_m3'):
+        for key in ('transferred_kg', 'datum', 'coeff_kib', 'through_kg_s', 'sealed_m3', 'ramp_m2', 'ramp_kg'):
             number = re.search(r'\b' + key + r'=(-?\d+(?:\.\d+)?)(?=\s|$)', row)
             if number:
                 data[key] = float(number[1])
@@ -320,6 +372,8 @@ def main():
                          help='use a spare offline air domain and require matched real-window and control GPU readbacks')
     windows.add_argument('--require-player-window', action='store_true',
                          help='leave the player at spawn and verify real primary-domain window transport against a same-step control')
+    ap.add_argument('--require-decks', action='store_true',
+                    help='require repeatable mass exchange on a measured ramp connecting two ventilated decks')
     ap.add_argument('--require-sealed', action='store_true',
                     help='require an isolated six-face room with live air sampling and nonzero outside wind')
     ap.add_argument('--crew', type=Path, default=Path(perfrun.DEFAULT_DLL))
@@ -385,7 +439,7 @@ def main():
                             if not any(g['matches'] for g in evidence['geometry']):
                                 evidence['problems'].append('no exact MDB matches for this map')
                         if (args.require_air or args.require_vent or args.require_sealed or
-                                args.require_window_gpu or args.require_player_window):
+                                args.require_window_gpu or args.require_player_window or args.require_decks):
                             cells=evidence['air']
                             if len(cells)<2 or not any(c['surveyed'] and c['total']==c['nx']*c['nz'] for c in cells):
                                 evidence['problems'].append('missing whole-map velocity field or ground survey')
@@ -406,6 +460,9 @@ def main():
                     result.setdefault('error', 'no repeated matched GPU response at a verified through-flow window')
                 if args.require_player_window and not any(player_window_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no repeated verified GPU window response in the actual primary player field')
+                if args.require_decks and not any(deck_evidence(entry, args.require_player_window)
+                                                  for entry in result['entries']):
+                    result.setdefault('error', 'no repeated balanced transfer between two verified ventilated decks')
                 if args.require_sealed and not any(sealed_evidence(entry) for entry in result['entries']):
                     result.setdefault('error', 'no measured sealed volume isolated a live nonzero outdoor air sample')
                 if args.require_vent and not any(entry['vents'] and any(c['flowing'] and c.get('jet',0)>0 and c.get('intake_m3',0)+c.get('out_m3',0)>0

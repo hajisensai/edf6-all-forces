@@ -79,6 +79,78 @@ void Geometry() {
     CHECK(angle.holes.size()==1);
     if(!angle.holes.empty())CHECK(Close(angle.holes[0].normal.x,std::sin(.61f)));
 }
+void InclinedDecks() {
+    geo::PhysicalModel model;
+    const auto patch=[&](float z0,float z1,float y0,float y1,bool roof) {
+        geo::IndexedPiece p;
+        p.vertices={{-2,y0,z0},{-2,y1,z1},{2,y1,z1},{2,y0,z0}};
+        p.indices=roof ? std::vector<std::uint16_t>{2,1,0,3,2,0} : std::vector<std::uint16_t>{0,1,2,0,2,3};
+        model.push_back(std::move(p));
+    };
+    // A continuous double-panel slope, including both independent
+    // horizontal landings, and one window opening on each storey.
+    patch(-4,0,0,2,false);patch(0,4,2,4,false);patch(-4,4,3,7,true);
+    for(float y:{0.f,4.f}) {
+        const float z=y>0 ? 4.f : -4.f,other=y>0 ? 8.f : -8.f;
+        patch((std::min)(z,other),(std::max)(z,other),y,y,false);
+        patch((std::min)(z,other),(std::max)(z,other),y+3,y+3,true);
+        for(auto p:Wall()) {
+            for(auto& v:p.vertices){v.y+=y;v.z=other;}
+            model.push_back(std::move(p));
+        }
+    }
+    const auto profile=Inspect(L"decks",model);
+    CHECK(profile.holes.size()==2 && profile.ramps.size()==1);
+    if(profile.ramps.empty())return;
+    const auto& r=profile.ramps.front();
+    CHECK(r.floor0==0 && r.floor1==4 && r.roof0==3 && r.roof1==7 && r.depth==24);
+    auto changed=model;
+    changed[0].indices={0,1,2,0,1,2};
+    CHECK(Inspect(L"one half drawn twice",changed).ramps.empty());
+    changed=model;changed.erase(changed.begin()+3);
+    CHECK(Inspect(L"no lower landing",changed).ramps.empty());
+    changed=model;changed.erase(changed.begin()+2);
+    CHECK(Inspect(L"no roof",changed).ramps.empty());
+    changed=model;
+    for(auto& v:changed[1].vertices)if(v.z==0)v.z=.0001f;
+    CHECK(Inspect(L"broken seam",changed).ramps.empty());
+    changed=model;Quad(changed,-2,-1.5f,2,5);
+    const auto intrusion=Inspect(L"column",changed);
+    CHECK(intrusion.ramps.size()==1 && intrusion.ramps[0].u0==-1.5f && intrusion.ramps[0].u1==2);
+    changed=model;Quad(changed,-2,2,2,5);
+    CHECK(Inspect(L"wall",changed).ramps.empty());
+    changed=model;Quad(changed,-2,2,0,3,-4);
+    CHECK(Inspect(L"closed lower entrance",changed).ramps.empty());
+    changed=model;Quad(changed,-2,2,4,7,4);
+    CHECK(Inspect(L"closed upper entrance",changed).ramps.empty());
+    changed=model;
+    for(auto& p:changed)for(auto& v:p.vertices){const auto x=v.x;v.x=v.z;v.z=-x;}
+    const auto rotated=Inspect(L"rotated",changed);
+    CHECK(rotated.ramps.size()==1 && !rotated.ramps[0].acrossX);
+    auto models=std::make_shared<geo::Shapes>();
+    models->physical[L"decks"]=model;
+    Quad(models->physical[L"obstruction"],-2,2,2,5);
+    auto parts=std::make_shared<std::vector<Part>>();
+    for(const auto* key:{L"decks",L"obstruction"})parts->push_back(PartOf(key,models->physical.at(key)));
+    Job job{};job.models=models;job.epoch=33;job.stamp=14;
+    Compiler compiler;
+    const auto submit=[&](unsigned char collision) {
+        auto b=std::make_shared<Observation>();b->id=1;b->parts=parts;b->present={3,collision};
+        b->world.axes=buildingmotion::Orientation({0,.47f,0});b->world.offset={42,-8,13};
+        ++job.revision;job.records=std::make_shared<const Job::Records>(Job::Records{b});
+        return compiler.Build(job,[]{return false;});
+    };
+    const auto valid=submit(0);
+    CHECK(valid->scene->ramps.size()==1 && valid->scene->ramps[0].lower==-8 &&
+          valid->scene->ramps[0].upper==-4 && valid->scene->enclosures.empty());
+    CHECK(submit(1)->scene->ramps.empty());
+    CHECK(submit(2)->scene->ramps.empty());
+    CHECK(submit(3)->scene->ramps.empty());
+    job.shift={32768,-64,-65536};
+    const auto restored=submit(0);
+    CHECK(restored->scene->ramps.size()==1 && restored->scene->ramps[0].lower==-8 &&
+          restored->scene->ramps[0].upper==-4 && valid->scene->ramps.size()==1);
+}
 void FullFacade() {
     geo::PhysicalModel model;
     for(int y=0;y<20;++y)for(int x=0;x<20;++x) {
@@ -370,7 +442,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
+    Geometry();InclinedDecks();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

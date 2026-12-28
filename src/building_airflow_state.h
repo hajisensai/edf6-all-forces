@@ -36,6 +36,7 @@ struct Parcel {
     std::vector<Block> blocks;
     std::vector<Opening> openings;
     std::vector<Enclosure> enclosures;
+    std::vector<RampLink> ramps;
     std::vector<Ref> probes;
 };
 struct Published {
@@ -246,6 +247,60 @@ public:
     }
 };
 
+// A route measured on the main mesh may still contain another
+// independently destructible part. Ask its own fitted triangles. A
+// missing shape never authorizes a passage through its occupied bounds.
+template<class Lookup,class Original>
+inline void AddRamps(const Observation& b,unsigned part,const Profile& profile,
+                     Parcel& out,Lookup lookup,Original original) {
+    if(profile.ramps.empty())return;
+    const auto& parts=*b.parts;
+    const auto& frame=parts[part].frame;
+    const auto& q=frame.attitude;
+    if(q.x!=0 || q.y!=0 || q.z!=0 || std::abs(q.w)!=1.f || b.world.axes.y.y!=1.f)return;
+    const auto at=frame.local;
+    const float ground=b.world.offset.y+at.y;
+    const auto vented=[&](float low,float high) {
+        for(const auto& p:out.probes) {
+            const auto& w=out.openings[p.index];
+            if(w.part==part && w.center[1]-.5f*w.height>=ground+low &&
+               w.center[1]+.5f*w.height<=ground+high)return true;
+        }
+        return false;
+    };
+    for(const auto& r:profile.ramps) {
+        if(!vented(r.floor0,r.roof0) || !vented(r.floor1,r.roof1))continue;
+        bool clear=true;
+        for(std::size_t i=0;i<parts.size() && clear;++i) {
+            if(i==part || !b.present[i])continue;
+            const auto& p=parts[i];
+            const auto lo=Point(p.bounds.lo)-at,hi=Point(p.bounds.hi)-at;
+            if(r.U(hi)+geo::kTolerance<r.u0 || r.U(lo)-geo::kTolerance>r.u1 ||
+               r.V(hi)+geo::kTolerance<r.v0 || r.V(lo)-geo::kTolerance>r.v1 ||
+               hi.y+geo::kTolerance<(std::min)(r.floor0,r.floor1) ||
+               lo.y-geo::kTolerance>(std::max)(r.roof0,r.roof1))continue;
+            const auto* mesh=original(p.name);
+            const auto* fitted=mesh ? lookup(p.name) : nullptr;
+            if(!fitted || !geo::Fits(fitted->bounds,p.frame,b.shapes ?
+                geo::MeshEnvelope(*b.shapes,p.name.c_str(),p.frame,p.bounds) : p.bounds)) {clear=false;break;}
+            const auto tri=[&](Vec3 a,Vec3 c,Vec3 d) {
+                clear=!r.Interferes({p.frame.Place(a)-at,p.frame.Place(c)-at,p.frame.Place(d)-at});
+                return clear;
+            };
+            for(const auto& m:*mesh)if(!geo::WalkFaces(m.vertices,m.indices.data(),m.indices.size(),m.strip,tri) || !clear) {
+                clear=false;break;
+            }
+        }
+        if(!clear)continue;
+        const float u=.5f*(r.u0+r.u1),v=.5f*(r.v0+r.v1),run=r.v1-r.v0;
+        const auto center=b.world.World(at+(r.acrossX ? Vec3{u,0,v} : Vec3{v,0,u}));
+        const auto axis=r.acrossX ? b.world.axes.x : b.world.axes.z;
+        out.ramps.push_back({b.id,part,ground+(std::min)(r.floor0,r.floor1),ground+(std::min)(r.roof0,r.roof1),
+            ground+(std::max)(r.floor0,r.floor1),ground+(std::max)(r.roof0,r.roof1),
+            r.u1-r.u0,float(r.depth/run),run,center.x,center.z,axis.x,axis.z});
+    }
+}
+
 // Account for *all* neighbours, including a drawn pane without a physical
 // body and a body whose draw slot has just been switched off.
 template<class Lookup,class Original>
@@ -305,6 +360,7 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
             }
             result.openings.push_back(opening);
         }
+        AddRamps(b,k,*profile,result,lookup,original);
         for(const auto& pair:profile->opposed) {
             const auto ia=placed[pair.first],ib=placed[pair.second];
             if(!ia || !ib)continue;
@@ -328,6 +384,15 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
     }
     if(!standing.set)return {};
     envelope.Finish(b,result,lookup,original);
+    // Do not remap another storey, a separate structure or a verified
+    // cross-facade corridor into this partial pressure model.
+    if(!result.ramps.empty())for(const auto& ref:result.probes) {
+        const auto& o=result.openings[ref.index];
+        const float low=o.center[1]-.5f*o.height,high=o.center[1]+.5f*o.height;
+        if(o.opposite || std::none_of(result.ramps.begin(),result.ramps.end(),[&](const RampLink& r) {
+            return o.part==r.part && ((low>=r.lower && high<=r.lowerRoof) || (low>=r.upper && high<=r.upperRoof));
+        })) {result.ramps.clear();break;}
+    }
     // An independently drawn window over a solid wall stays sealed even
     // after its own part shatters. Record the measured panel, never drill
     // a new window into the backing geometry.
@@ -381,6 +446,7 @@ inline void Append(const Parcel& p,Scene& out,std::vector<Ref>& probes) {
     const auto shift=Point(out.origin);
     const auto base=out.openings.size();
     out.enclosures.insert(out.enclosures.end(),p.enclosures.begin(),p.enclosures.end());
+    out.ramps.insert(out.ramps.end(),p.ramps.begin(),p.ramps.end());
     for(auto b:p.blocks) {
         Store(b.center,Point(b.center)+shift);out.blocks.push_back(b);
     }

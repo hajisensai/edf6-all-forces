@@ -132,6 +132,30 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual(info['player_window']['surveys'], 1)
         self.assertEqual([s['serial'] for s in info['wind_sources']], [323])
 
+    def test_deck_transfer_requires_area_mass_timing_and_matching_primary(self):
+        from atmosphere_run import deck_evidence, summary
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        fields = [row+' rooms=2 imbalance=0.000001 deck_zones=2 ramp_links=1 ramp_m2=10.2 ramp_kg=0.012'
+                  for row in AIR.splitlines()]
+        ramp = ('WIND ramp serial=1 building=6526 part=0 x=-23 z=44 low=4 low_roof=7.2 high=8 high_roof=11.2 '
+                'low_open=3 high_open=2 area=10.2 up_kg=0.010 down_kg=0.002')
+        first, second = [ear, fields[0], ramp], [fields[1], ramp.replace('serial=1', 'serial=28')]
+        data = summary(first+second)
+        self.assertTrue(deck_evidence(data))
+        self.assertFalse(deck_evidence(data, True))
+        data['player_window']['matches'] = [dict(serial=i, building=6526, part=0) for i in (1, 28)]
+        self.assertTrue(deck_evidence(data, True))
+        data['player_window']['matches'][0]['part'] = 1
+        self.assertFalse(deck_evidence(data, True))
+        for invalid in (first, first+first, first+[second[0]], first+second+[second[1]], first[1:]+second,
+                        first+[second[0].replace('ramp_kg=0.012', 'ramp_kg=0.01'), second[1]],
+                        first+[second[0].replace('imbalance=0.000001', 'imbalance=0.1'), second[1]]):
+            self.assertFalse(deck_evidence(summary(invalid)))
+        for before, after in (('low_open=3', 'low_open=0'), ('high_open=2', 'high_open=0'),
+                              ('serial=28', 'serial=26'), ('high=8', 'high=6'), ('area=10.2', 'area=11.0'),
+                              ('up_kg=0.010', 'up_kg=nan'), ('building=6526', 'building=6527')):
+            self.assertFalse(deck_evidence(summary(first+[second[0], second[1].replace(before, after)])), after)
+
     def test_probe_environment_restored_after_error(self):
         import os
         from unittest.mock import patch

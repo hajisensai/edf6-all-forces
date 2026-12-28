@@ -31,6 +31,16 @@ struct Enclosure {
         return y>bottom && y<top && u>x0 && u<x1 && v>z0 && v<z1;
     }
 };
+// A measured open ramp between two decks. Its inclined air passage is
+// continuous between real floor/ceiling pairs. This does not establish
+// an airtight perimeter. Coordinates are in the fixed mission frame.
+struct RampLink {
+    std::uint64_t building=0;
+    std::uint32_t part=0;
+    float lower=0,lowerRoof=0,upper=0,upperRoof=0;
+    float width=0,height=0,run=0; // clear width and vertical gap, horizontal distance
+    float x=0,z=0,ux=1,uz=0;      // centre and unit transverse direction
+};
 struct Scene {
     std::uint64_t stamp=0,revision=0;
     // Sum of local displacements passed to OriginShiftHook for this scene.
@@ -39,6 +49,7 @@ struct Scene {
     std::vector<Block> blocks;
     std::vector<Opening> openings;
     std::vector<Enclosure> enclosures;
+    std::vector<RampLink> ramps;
     // Only verified open/closed results can change while this value
     // remains nonzero and equal. Any placement, damage, model or origin
     // change issues another version. Unversioned producers rebuild.
