@@ -21,6 +21,7 @@
 #include "streamworld_shift_logic.h"
 #include "streamworld_shift_exposure.h"
 #include "streamworld_shift_reserve.h"
+#include "streamworld_shift_recovery.h"
 #include "streamworld_anchor.h"
 #include "streamworld_origin_limits.h"
 #include "streamworld_point.h"
@@ -41,6 +42,7 @@
 #include "origin_shift.h"
 #include "objref.h"
 #include "plugin_log.h"
+#include "config.h"
 #include "scene.h"
 #include "scene_object.h"
 #include <Windows.h>
@@ -1625,7 +1627,11 @@ bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+namespace {
+#include "streamworld_shift_recovery.inc"
+}
 void StreamWorldShiftTick() noexcept {
+    recover::Poll();
     if(run.phase==Phase::kIdle && creepRun.phase==CreepPhase::kIdle && creepPending.load(std::memory_order_acquire)) {
         creepPending.store(false,std::memory_order_release);
         creepRun.phase=CreepPhase::kScene;creepRun.since=GameMs();
@@ -1650,6 +1656,8 @@ void StreamWorldShiftTick() noexcept {
 }
 
 void ResetStreamWorldShift() noexcept {
+    if(recover::watch.active)recover::Finish("scene_ended");
+    else recover::Finish(nullptr);
     pointOrigin.store(0,std::memory_order_release);
     tracedOrigin.store(0,std::memory_order_relaxed);
     if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
@@ -1672,6 +1680,11 @@ extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_EarthFriendPointV1
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_ProbeGunnersOffV1() { return creep::Off(creep::kAutoTurret); }   // aimlink.h kGunnersOff
 
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
+    if(args && !std::strcmp(args,"recovery")) {
+        crew::recover::requested.store(true,std::memory_order_release);
+        crew::Log("SWRECOVER requested read_only=1");
+        return true;
+    }
     if(args && !std::strcmp(args,"creep")) {   // the creeping tank probe
         crew::creepPending.store(true,std::memory_order_release);
         crew::Log("SWCREEP request queued");
