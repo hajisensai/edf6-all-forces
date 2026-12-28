@@ -454,6 +454,56 @@ void VoxelOpening() {
     Check(shifted.Open(vents)==8 && !std::memcmp(shifted.bits,layer.bits,sizeof(layer.bits)),
           "reversing the normal and moving the local origin keep the same opening cells");
 }
+void OverlappingJets() {
+    Snapshot field;
+    auto grid=std::make_shared<Grid>();
+    grid->serial=1;grid->nx=grid->nz=16;grid->minX=grid->minZ=-16;grid->dx=grid->dz=2;
+    grid->values.resize(256*(kLevels+1));field.grid=grid;
+    std::fill(grid->values.begin()+256,grid->values.end(),Value{-2,.5f,7,3});
+    const auto assign=[&](std::vector<Released> jets) {
+        field.vents=std::move(jets);
+        field.starts.assign(257,unsigned(field.vents.size()));field.starts.front()=0;
+    };
+    Released first{};auto& a=first.jet;
+    a.center[1]=2;a.normal[0]=1;a.halfHeight=a.halfWidth=1;a.reach=6;a.speed=5;a.heat=12;
+    assign({first});
+    const auto single=field.At(3,2,0);
+    Check(Near(single.flow.x,1.5f) && Near(single.flow.z,7) && Near(single.flow.heat,7.5f),
+          "one half-strength plume retains the original ambient component");
+    assign(std::vector<Released>(4097,first));
+    const auto repeated=field.At(3,2,0);
+    Check(!std::memcmp(&single.flow,&repeated.flow,sizeof(Value)) && single.whistle==repeated.whistle,
+          "duplicating identical weak samples neither lengthens the jet nor adds heat");
+    auto second=first;second.jet.speed=-5;second.jet.heat=-2;
+    assign({first,second});
+    const auto still=field.At(0,2,0);
+    Check(!still.flow.x && still.flow.z==7 && still.flow.heat==5 && still.whistle>0,
+          "opposing jets cancel their momentum and share their temperature without losing sound");
+    second.jet.normal[0]=0;second.jet.normal[2]=1;
+    assign({first,second});
+    auto crossing=field.At(0,2,0).flow;
+    Check(Near(crossing.x,5) && Near(crossing.z,-5) && crossing.y==.5f && crossing.heat==5,
+          "orthogonal apertures impose independent signed velocities");
+    assign({second,first});auto reversed=field.At(0,2,0).flow;
+    Check(!std::memcmp(&crossing,&reversed,sizeof(Value)),"crossing jets do not pick the first opening as a winner");
+    first.jet.center[2]=-1;second.jet.center[2]=1;second.jet.normal[0]=1;second.jet.normal[2]=0;
+    assign({first,second});
+    const auto left=field.At(0,2,-.00001f),right=field.At(0,2,.00001f);
+    std::printf("two opposing plumes at +/- 0.01 mm: velocity gap %.8f, heat gap %.8f\n",
+                double(left.flow.x-right.flow.x),double(left.flow.heat-right.flow.heat));
+    Check(std::abs(left.flow.x-right.flow.x)<.001f && std::abs(left.flow.heat-right.flow.heat)<.001f,
+          "the dominance crossover is continuous across competing windows");
+    first.jet.center[2]=second.jet.center[2]=0;
+    first.jet.normal[0]=second.jet.normal[0]=std::sqrt(1.f-.0001f);
+    first.jet.normal[2]=.01f;second.jet.normal[2]=-.01f;
+    first.jet.speed=36;second.jet.speed=-36;
+    std::vector<Released> tower;
+    for(unsigned i=0;i<4096;++i)tower.push_back(i%2 ? first : second);
+    assign(std::move(tower));
+    const auto bounded=field.At(0,2,0).flow;
+    Check(std::abs(bounded.x)<.001 && bounded.z>7 && bounded.z<8 && Near(bounded.heat,5),
+          "near-parallel opposed directions cannot amplify the weak transverse velocity");
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -472,7 +522,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();OverlappingJets();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

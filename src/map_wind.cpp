@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <utility>
 #if defined(_M_X64) || defined(__SSE2__)
 #include <xmmintrin.h>
@@ -61,6 +62,57 @@ struct SquareSample {
 inline unsigned Cell(float x,unsigned n) noexcept {
     return unsigned(std::clamp(x,0.f,float(n-1)));
 }
+// Several finite plumes can meet outside a window. Only instantiate
+// the aggregate on the second actual hit. A single jet keeps its exact
+// scalar update, and empty cells do not evaluate a mixing matrix.
+struct JetMix {
+    const Jet* first=nullptr;
+    float peak=0,firstNormal=0,firstHeat=0;
+    struct Sum {
+        double dx=0,dz=0,total=0,heat=0,xx=0,xz=0,zz=0;
+        void Include(const Jet& j,float normal,float weight,float temperature,const Value& base) noexcept {
+            const float nx=j.normal[0],nz=j.normal[2];
+            const float change=normal-(base.x*nx+base.z*nz)*weight;
+            dx+=change*nx;dz+=change*nz;
+            total+=weight;heat+=temperature;
+            xx+=double(weight)*nx*nx;xz+=double(weight)*nx*nz;zz+=double(weight)*nz*nz;
+        }
+    };
+    std::optional<Sum> inputs;
+    void Add(const Jet& j,const Value& p,const Value& base) noexcept {
+        const float d=p.x*j.normal[0]+p.z*j.normal[2];
+        const float weight=Sat(std::fabs(d)/std::fabs(j.speed));
+        if(!(weight>0))return;
+        if(!first){first=&j;firstNormal=d;firstHeat=p.heat;peak=weight;return;}
+        if(!inputs)inputs.emplace().Include(*first,firstNormal,peak,firstHeat,base);
+        inputs->Include(j,d,weight,p.heat,base);
+        peak=(std::max)(peak,weight);
+    }
+    void Apply(Value& flow,bool distributed) const noexcept {
+        if(!first)return;
+        if(!inputs) {
+            if(!distributed) {
+                const auto& n=first->normal;
+                const float ambient=flow.x*n[0]+flow.z*n[2];
+                const float change=firstNormal-ambient*peak;
+                flow.x+=change*n[0];flow.z+=change*n[2];
+            }
+            flow.heat=flow.heat*(1.f-peak)+firstHeat;
+            return;
+        }
+        const auto& sum=*inputs;
+        if(!distributed) {
+            // Largest eigenvalue of sum(coverage * n n^T). Parallel
+            // streams share one normal, independent axes retain their
+            // strengths. Never invert a weak transverse eigenvalue.
+            const double skew=sum.xx-sum.zz;
+            const double norm=.5*(sum.xx+sum.zz+std::sqrt(skew*skew+4*sum.xz*sum.xz));
+            const double blend=peak/(std::max)(double(peak),norm);
+            flow.x=float(flow.x+blend*sum.dx);flow.z=float(flow.z+blend*sum.dz);
+        }
+        flow.heat=float(flow.heat*(1.f-peak)+peak*sum.heat/sum.total);
+    }
+};
 template<class F> void Visit(const Snapshot& s,float x,float z,float distance,F visitor) noexcept {
     if(s.vents.empty() || !s.grid || !s.grid->Valid())return;
     if(s.ventCells && s.ventCells->Visit(s.vents.size(),x,z,distance,
@@ -288,8 +340,7 @@ Sample Snapshot::BaseAt(float x,float y,float z,bool windows) const noexcept {
     // Indoor velocity already includes every signed face. The short
     // jets still provide a local sound and temperature profile. Outside
     // a measured room, preserve the ambient tangential velocity.
-    float best=0;
-    const auto base=s.flow;
+    JetMix mix;
     Visit(*this,x,z,kJetRadius,[&](const Released& source){
         if(chamber && chamber!=source.negative && chamber!=source.positive)return;
         const auto& jet=source.jet;
@@ -308,19 +359,10 @@ Sample Snapshot::BaseAt(float x,float y,float z,bool windows) const noexcept {
                 if(!inside(source.negative) && !inside(source.positive))return;
             } else if(side<0 && !inside(source.negative))return;
         }
-        const float d=p.flow.x*jet.normal[0]+p.flow.z*jet.normal[2];
-        if(std::fabs(d)>best) {
-            best=std::fabs(d);
-            const float k=Sat(best/std::fabs(jet.speed));
-            if(!distributed) {
-                const float ambient=base.x*jet.normal[0]+base.z*jet.normal[2];
-                s.flow.x=base.x+(d-ambient*k)*jet.normal[0];
-                s.flow.z=base.z+(d-ambient*k)*jet.normal[2];
-            }
-            if(!linked)s.flow.heat=base.heat*(1.f-k)+p.flow.heat;
-        }
         s.whistle=(std::max)(s.whistle,p.whistle);
+        if(!linked)mix.Add(jet,p.flow,s.flow);
     });
+    mix.Apply(s.flow,distributed);
     return s;
 }
 void Snapshot::Nearby(const float* local,const float* moved,Ventilation& out) const noexcept {

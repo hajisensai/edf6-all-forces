@@ -1256,3 +1256,4 @@ src/havok_primer_approach.h	Capture	linear,angular	vector	当前物理步连续�
 src/gpufx/gpufx_ao12.h	Difference	first,peak	local	遮蔽回读首差和峰值对应的屏幕像素位置及通道，不属于任务世界坐标
 src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠两端，以同一原点转为双精度世界位置，仅留本弹步
 src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用
+src/map_wind.cpp	JetMix.Sum	dx,dz,total,heat,xx,xz,zz	scratch	单次开口流速查询的法向速度增量、面积权重、温差与方向矩阵，不保留空间位置

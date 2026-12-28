@@ -2,6 +2,7 @@
 #include "building_airflow_geometry.h"
 #include "wind_spatial.h"
 #include <atomic>
+#include <unordered_map>
 
 namespace crew::buildingair::geometry {
 constexpr unsigned char drawn=1,body=2;
@@ -32,6 +33,59 @@ struct ObservationSlot {
     bool Forget() noexcept {
         if(!data)return false;
         data.reset();binding={};return true;
+    }
+};
+// A pending notification asks the simulation thread to read the
+// latest state of a record. Repeated IDs can share that read. The sparse
+// index is optional and only built for bursts, never on ordinary steps.
+class PendingRecords {
+    using Page=std::array<std::uint64_t,4>;
+    using Pages=std::unordered_map<unsigned,Page>;
+    std::unique_ptr<Pages> index;
+    std::vector<unsigned> pending;
+    bool indexed=false,linear=false;
+    static std::uint64_t& Word(Pages& table,unsigned record) {
+        return table[record>>8][(record>>6)&3u];
+    }
+    static std::uint64_t Bit(unsigned record) noexcept {return std::uint64_t{1}<<(record&63u);}
+    bool Append(unsigned record) {
+        if(!pending.empty() && pending.back()==record)return false;
+        if(linear || pending.size()<16) {
+            if(std::find(pending.begin(),pending.end(),record)!=pending.end())return false;
+            pending.push_back(record);return true;
+        }
+        if(!indexed) {
+            if(!index)index=std::make_unique<Pages>();
+            for(auto r:pending)Word(*index,r)|=Bit(r);
+            indexed=true;
+        }
+        auto& word=Word(*index,record);
+        if(word&Bit(record))return false;
+        pending.push_back(record);word|=Bit(record);return true;
+    }
+public:
+    struct Counts {std::size_t peak=0,combined=0,fallback=0,lost=0;} counts;
+    void Push(unsigned record) noexcept {
+        bool added=false;
+        try {added=Append(record);}
+        catch(...) {
+            // Free the optional fast index before retrying. The ordered
+            // list is the authority even if a page could not be created.
+            index.reset();linear=true;indexed=false;++counts.fallback;
+            try {added=Append(record);}catch(...){++counts.lost;return;}
+        }
+        if(!added)++counts.combined;
+        counts.peak=(std::max)(counts.peak,pending.size());
+    }
+    void Take(std::vector<unsigned>& destination) noexcept {
+        if(pending.empty() || !destination.empty())return;
+        destination.swap(pending);
+        if(indexed)index->clear();
+        indexed=linear=false;
+    }
+    void Reset() noexcept {
+        counts={};indexed=linear=false;
+        index.reset();std::vector<unsigned>().swap(pending);
     }
 };
 // A probe is private to one generation of one building. Only the game

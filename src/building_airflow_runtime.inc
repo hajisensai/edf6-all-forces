@@ -69,14 +69,19 @@ struct AirState {
     std::shared_ptr<const terraindig::Destruct> map;
     std::shared_ptr<const airgeo::Shapes> models;
     std::unordered_map<unsigned,AirSlot> slots;
-    std::vector<unsigned> records,urgent,nearby;
-    std::size_t cursor=0,nearCursor=0;
+    std::vector<unsigned> records,urgent,nearby,streamed;
+    std::size_t cursor=0,nearCursor=0,staticCursor=0,streamCursor=0,retries=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
     air::ProbeSweep survey;
     std::shared_ptr<const air::Job::Records> frozen;
     bool dirty=false,openingsChanged=false;
     void Register(unsigned record) {
-        if(slots.try_emplace(record).second)records.push_back(record);
+        try {
+            const auto entry=slots.try_emplace(record);
+            if(!entry.second)return;
+            try {records.push_back(record);}
+            catch(...) {slots.erase(entry.first);throw;}
+        } catch(...) {++retries;throw;}
     }
     void Reset() {
         const auto old=epoch;
@@ -192,27 +197,26 @@ struct AirState {
 };
 AirState airState;
 std::mutex airStreamLock;
-std::vector<unsigned> airStreaming;
-std::vector<unsigned> airDamage;
+air::PendingRecords airStreaming,airDamage;
 void AirStreaming(unsigned record) noexcept {
     try {
         StreamPropView prop;
         if(!StreamPropViewOf(record,prop) || !prop.model)return;
         std::lock_guard<std::mutex> guard(airStreamLock);
-        if(airStreaming.size()<16384)airStreaming.push_back(record);
+        airStreaming.Push(record);
     } catch(...) {}
 }
 void AirDirty(unsigned record) noexcept {
     try {
         std::lock_guard<std::mutex> guard(airStreamLock);
-        if(airDamage.size()<512 && (airDamage.empty() || airDamage.back()!=record))airDamage.push_back(record);
+        airDamage.Push(record);
     } catch(...) {}
 }
 void ClearAirBuildings() noexcept {
     try {
         airState.Reset();
         std::lock_guard<std::mutex> guard(airStreamLock);
-        airStreaming.clear();airDamage.clear();
+        airStreaming.Reset();airDamage.Reset();
     } catch(...) {}
 }
 void ShiftAirBuildings(const float* off) noexcept {
@@ -229,17 +233,25 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
         if(state.map!=map) {
             const auto shift=state.shift;
             state.Reset();state.map=map;state.shift=shift;
-            if(map)for(const auto& p:map->buildings.placements)state.Register(p.record);
         }
-        std::vector<unsigned> streamed;
+        // The cursor advances only after registration succeeds. A
+        // transient allocation failure cannot strand a partially drained
+        // map or leave an ID indexed but missing from the survey order.
+        if(map)while(state.staticCursor<map->buildings.placements.size()) {
+            state.Register(map->buildings.placements[state.staticCursor].record);
+            ++state.staticCursor;
+        }
         {
             std::unique_lock<std::mutex> guard(airStreamLock,std::try_to_lock);
             if(guard.owns_lock()) {
-                streamed.swap(airStreaming);
-                if(state.urgent.empty())state.urgent.swap(airDamage);
+                airStreaming.Take(state.streamed);
+                airDamage.Take(state.urgent);
             }
         }
-        for(auto r:streamed)state.Register(r);
+        while(state.streamCursor<state.streamed.size()) {
+            state.Register(state.streamed[state.streamCursor]);++state.streamCursor;
+        }
+        state.streamed.clear();state.streamCursor=0;
         if(state.records.empty() || !MapRayReady() || !StartAirBuildings())return {};
         state.stamp=map ? map->hash : ~state.epoch;
         const auto now=GameMs();
@@ -274,6 +286,15 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
             }
             Log("AIR buildings: %zu indexed, %zu blocks, %zu openings and fittings, %zu clear of %zu collision candidates",
                 state.slots.size(),result->scene->blocks.size(),result->scene->openings.size(),clear,result->probes.size());
+            air::PendingRecords::Counts streams{},damage{};
+            {
+                std::unique_lock<std::mutex> guard(airStreamLock,std::try_to_lock);
+                if(guard.owns_lock()){streams=airStreaming.counts;damage=airDamage.counts;}
+            }
+            if(streams.peak || damage.peak || streams.lost || damage.lost || state.retries)
+                Log("AIR records stream_peak=%zu damage_peak=%zu combined=%zu fallback=%zu lost=%zu retries=%zu",
+                    streams.peak,damage.peak,streams.combined+damage.combined,streams.fallback+damage.fallback,
+                    streams.lost+damage.lost,state.retries);
             if(result->streams)Log("AIR streamed buildings=%zu parts=%zu verified_mdb=%zu",
                                     result->streams,result->parts,result->measured);
             Log("AIR passages pending=%zu invalid=%zu jamb_missing=%zu jamb_offset=%zu blocked=%zu partial=%zu clear=%zu",

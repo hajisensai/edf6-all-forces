@@ -151,6 +151,32 @@ void InclinedDecks() {
     CHECK(restored->scene->ramps.size()==1 && restored->scene->ramps[0].lower==-8 &&
           restored->scene->ramps[0].upper==-4 && valid->scene->ramps.size()==1);
 }
+void NotificationBursts() {
+    PendingRecords queue;
+    std::vector<unsigned> batch;
+    // A single slot can change many times before the consumer takes
+    // the next batch. Distinct registrations still reach the end.
+    for(unsigned i=0;i<70000;++i)queue.Push(i%7);
+    for(unsigned i=7;i<40000;++i)queue.Push(i);
+    for(auto id:{0xffffffffu,0x80000001u,0x80000002u,0xfffffffeu})queue.Push(id);
+    for(unsigned i=0;i<40000;++i)queue.Push(i);
+    queue.Take(batch);
+    CHECK(batch.size()==40004 && queue.counts.peak==40004 && queue.counts.combined==109993);
+    CHECK(!queue.counts.lost && !queue.counts.fallback);
+    if(batch.size()!=40004)return;
+    for(unsigned i=0;i<40000;++i)if(batch[i]!=i)CHECK(false);
+    CHECK(batch[40000]==0xffffffffu && batch.back()==0xfffffffeu);
+    queue.Push(7);queue.Push(7);queue.Take(batch);
+    CHECK(batch.size()==40004);
+    batch.clear();queue.Take(batch);
+    CHECK(batch.size()==1 && batch[0]==7);
+    batch.clear();
+    for(unsigned i=0;i<2065;++i)queue.Push(i*511u);
+    queue.Take(batch);
+    CHECK(batch.size()==2065 && batch.back()==2064u*511u);
+    batch.clear();queue.Push(42);queue.Reset();queue.Take(batch);
+    CHECK(batch.empty() && !queue.counts.peak && !queue.counts.combined);
+}
 void FullFacade() {
     geo::PhysicalModel model;
     for(int y=0;y<20;++y)for(int x=0;x<20;++x) {
@@ -495,7 +521,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();InclinedDecks();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
+    Geometry();InclinedDecks();NotificationBursts();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }
