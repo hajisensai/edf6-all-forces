@@ -3,6 +3,7 @@
 #include "gpufx_compute12.h"
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 // No CPU copy on an accepted frame. Export the private DX12 buffers to
 // a shared one-tile-wide surface. CopyTiles makes exactly the same bytes
@@ -222,6 +223,21 @@ struct Bridge {
         bool equal=true;
         const auto* first=static_cast<const Byte*>(original.pData);
         const auto* second=static_cast<const Byte*>(candidate.pData);
+#ifndef EDF6VehicleCrew_EXPORTS
+        // Test the actual byte comparison and offset reporting. The
+        // mapped resources stay read-only, and neither solver is changed.
+        std::unique_ptr<Byte[]> changed;
+        if(inject && length && count) {
+            changed.reset(new(std::nothrow) Byte[length]);
+            if(changed) {
+                std::memcpy(changed.get(),second,length);
+                changed[(std::min)(outputs[0].bytes-1,73u)]^=1;
+                second=changed.get();
+            } else equal=false;
+        }
+#else
+        (void)inject;
+#endif
         for(UINT i=0;i<count&&equal;++i) {
             const auto& b=outputs[i];
             UINT bytes=b.bytes;
@@ -231,9 +247,9 @@ struct Bridge {
                 if(live>viewN){equal=false;break;}
                 validPrefix=live!=0;bytes=live*static_cast<UINT>(sizeof(Instance));
             }
-            if(inject||std::memcmp(first+b.start,second+b.start,bytes)!=0) {
+            if(std::memcmp(first+b.start,second+b.start,bytes)!=0) {
                 UINT j=0;
-                if(!inject)while(j<bytes&&first[b.start+j]==second[b.start+j])++j;
+                while(j<bytes&&first[b.start+j]==second[b.start+j])++j;
                 stats.firstDifference=b.start+j;
                 equal=false;
             }

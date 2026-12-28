@@ -118,6 +118,50 @@ class Publication(unittest.TestCase):
         self.assertFalse(verify(old)['verified'])
         self.assertFalse(verify([s for s in old if ' superseded ' not in s])['verified'])
 
+    def test_real_disappearance_needs_complete_sequential_visits(self):
+        split = rebind(5, 1, 2, 1).replace('reason=texture', 'reason=opaque boundary slot=4294967295')
+        prefix = [HEADER, proof(1), submit(2, 1), proof(3, lane=1), submit(4, 3, lane=1),
+                  split+' lostOrder=1']
+        visits = [event('absent', v, generation=1, proofView=1, serial=v, streak=v-5, lists=1, entries=6,
+                        expected=6, actors=4, consumed=4, groups=2, single=2, multiple=0, excluded=0,
+                        unsupported=0, duplicates=0, unlinked=4, delegated=4, peerView=3, peerCommit=v,
+                        peerBatches=v-3, peerDraws=(v-3)*4, peerIndices=(v-3)*30, attempts=1, discarded=0,
+                        **totals(1)) for v in range(6, 9)]
+        end = event('retiredMissing', 8, generation=1, proofView=1, serial=8, streak=3, retired=1,
+                    renewed=0, **totals(1))
+        rows = prefix+visits+[end]
+        result = verify(rows)
+        self.assertTrue(result['verified'], result['problems'])
+        self.assertEqual((result['renewed'], len(result['retired_missing'])), (0, 1))
+        self.assertEqual(result['rebinds'][0]['outcome'], 'retired_missing')
+        self.assertFalse(verify(rows[:-1])['verified'])
+        for i in range(len(visits)):
+            self.assertFalse(verify(prefix+visits[:i]+visits[i+1:]+[end])['verified'])
+        for before, after in (
+                ('serial=7', 'serial=6'), ('view=7', 'view=6'), ('streak=2', 'streak=1'),
+                ('proofView=1', 'proofView=4'), ('generation=1', 'generation=2'),
+                ('lists=1', 'lists=2'), ('entries=6', 'entries=5'), ('consumed=4', 'consumed=3'),
+                ('single=2', 'single=1'), ('multiple=0', 'multiple=1'), ('excluded=0', 'excluded=1'),
+                ('unsupported=0', 'unsupported=1'), ('duplicates=0', 'duplicates=1'),
+                ('unlinked=4', 'unlinked=5'), ('peerView=3', 'peerView=1'),
+                ('peerCommit=7', 'peerCommit=6'), ('peerBatches=4', 'peerBatches=3'),
+                ('peerDraws=16', 'peerDraws=15'), ('peerIndices=120', 'peerIndices=121'),
+                ('attempts=1', 'attempts=2'), ('discarded=0', 'discarded=1'),
+                ('native=4', 'native=8'), ('nativeIndices=30', 'nativeIndices=31')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, visits[1])
+                self.assertFalse(verify(prefix+[visits[0], visits[1].replace(before, after), visits[2], end])['verified'])
+        self.assertFalse(verify(prefix[:-1]+[split]+visits+[end])['verified'])
+        self.assertFalse(verify(prefix[:-1]+[prefix[-1].replace('opaque boundary', 'texture')]+visits+[end])['verified'])
+        self.assertFalse(verify(rows[:-1]+[end.replace('renewed=0', 'renewed=1')])['verified'])
+        # A newly available pair is independent of the missing one.
+        start = event('candidate', 10, models=2, draws=4, indices=30)
+        fresh = [start, proof(11, 1, 1), submit(12, 11, 1, 2)]
+        self.assertTrue(verify(rows+fresh)['verified'])
+        self.assertFalse(verify(rows+fresh[1:])['verified'])
+        self.assertFalse(verify(rows+[start, fresh[-1]])['verified'])
+        self.assertFalse(verify(rows+fresh[:2]+[submit(12, 11, 1, 2, 1)])['verified'])
+
 
 if __name__ == '__main__':
     unittest.main()

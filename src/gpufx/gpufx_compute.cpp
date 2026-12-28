@@ -783,6 +783,13 @@ bool ComputeSim::BinWindows(WindowTile (&bins)[128],const windflow::Ventilation&
     return true;
 }
 
+bool ComputeSim::Owns(ID3D11DeviceContext* c) const noexcept {
+    if(!ready_ || !c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
+    ComPtr<ID3D11Device> owner;
+    c->GetDevice(&owner);
+    return owner && owner.Get()==device_.Get();
+}
+
 compute12::Solver* ComputeSim::Compute12(ID3D11DeviceContext* dc,bool clear) noexcept {
     if(!native_ || !native_->Authorize(dc,clear,particles_.Get(),flowBuffers_[0].Get(),flowLive_?domains_:0))
         return nullptr;
@@ -790,6 +797,10 @@ compute12::Solver* ComputeSim::Compute12(ID3D11DeviceContext* dc,bool clear) noe
 }
 
 bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept {
+#ifdef EDF6VehicleCrew_EXPORTS
+    const auto& config=Cfg();
+    requested=compute12::RequestedMode(config.debug,config.nativeCompute12);
+#endif
     // Tried once a device, as the Renderer is made once a device: another device (the old one lost, the game's made
     // anew) builds everything again on it; the same one answers what it answered. A device removed since is not ready
     // (nothing of it can run) until a new device comes.
@@ -797,15 +808,13 @@ bool ComputeSim::Init(ID3D11Device* device,CompileFn compile,compute12::Mode req
         if(ready_ && device && FAILED(device->GetDeviceRemovedReason())) {
             Reset();tried_=true;triedOn_=device;failure_="the device was removed";
         }
+        if(ready_)Select(requested);
         return ready_;
     }
     Reset();
     tried_=true;triedOn_=device;
-#ifdef EDF6VehicleCrew_EXPORTS
-    const auto& config=Cfg();
-    requested=compute12::RequestedMode(config.debug,config.nativeCompute12);
-#endif
-    ready_=Make(device,compile,requested);
+    ready_=Make(device,compile);
+    if(ready_)Select(requested);
     if(!ready_){const char* why=failure_;Reset();failure_=why;tried_=true;triedOn_=device;}
     fresh_=ready_;   // the new buffers hold nothing known: the first Simulate empties every slot
     return ready_;
@@ -815,7 +824,26 @@ void ComputeSim::Reset() noexcept {
     *this=ComputeSim{};
 }
 
-bool ComputeSim::Make(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept {
+void ComputeSim::Select(compute12::Mode requested) noexcept {
+    if(selected_==requested)return;
+    // Never recreate the authoritative DX11 simulation on an INI change.
+    // The new peer must recover from those buffers and pass fresh proofs.
+    selected_=requested;
+    native_.reset();
+    if(requested==compute12::Mode::Off || !previous_)return;
+    native_.reset(new(std::nothrow) compute12::Solver);
+    if(!native_)return;
+    compute12::Program programs[compute12::kKernels]{};
+    for(unsigned i=0;i<compute12::kKernels;++i) {
+        const auto& code=previous_->code[i];
+        programs[i]={code->GetBufferPointer(),code->GetBufferSize()};
+    }
+    if(!native_->Init(device_.Get(),requested,programs))return;
+    if(previous_->initialized)native_->Descriptions(previous_->descriptions,previous_->initialized);
+    if(flowLive_)native_->Remember(previous_->boundary);
+}
+
+bool ComputeSim::Make(ID3D11Device* device,CompileFn compile) noexcept {
     try {
 #ifdef EDF6_EMBED_DXBC
         (void)compile;
@@ -833,8 +861,8 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile,compute12::Mode req
             {"CsClear",&clear_},{"CsShift",&shift_},{"CsSpawn",&spawn_},{"CsSimulate",&simulate_},{"CsCull",&cull_},{"CsCap",&cap_},
             {"CsSortLocal",&sortLocal_},{"CsSortGlobal",&sortGlobal_},{"CsSortMerge",&sortMerge_},{"CsGather",&gather_}};
         static_assert(std::size(entries)==compute12::kKernels);
-        dxbc::Code owner[compute12::kKernels]{};
-        compute12::Program programs[compute12::kKernels]{};
+        // Failure to keep the optional peer state never disables DX11.
+        previous_.reset(new(std::nothrow) PreviousInputs);
         for(const Entry& e:entries) {
             dxbc::Code code;
 #ifdef EDF6_EMBED_DXBC
@@ -852,11 +880,7 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile,compute12::Mode req
                 return false;
             }
 #endif
-            if(requested!=compute12::Mode::Off) {
-                const auto index=static_cast<std::size_t>(&e-entries);
-                owner[index]=code;
-                programs[index]={code->GetBufferPointer(),code->GetBufferSize()};
-            }
+            if(previous_)previous_->code[static_cast<std::size_t>(&e-entries)]=code;
             if(FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,e.cs->GetAddressOf()))) {
                 failure_="a compute shader was refused";
                 return false;
@@ -914,10 +938,6 @@ bool ComputeSim::Make(ID3D11Device* device,CompileFn compile,compute12::Mode req
         if(FAILED(device->CreateBuffer(&cb,nullptr,&viewCb_))){failure_="a constant buffer was refused";return false;}
         cb.ByteWidth=sizeof(SortConstants);
         if(FAILED(device->CreateBuffer(&cb,nullptr,&sortCb_))){failure_="a constant buffer was refused";return false;}
-        if(requested!=compute12::Mode::Off) {
-            native_.reset(new(std::nothrow) compute12::Solver);
-            if(native_)native_->Init(device,requested,programs);
-        }
         return true;
     } catch(...) { failure_="out of memory";return false; }
 }
@@ -1067,11 +1087,16 @@ void ComputeSim::ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation&
 }
 
 bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
-    if(!ready_ || !c)return false;
+    if(!Owns(c))return false;
     if(f.descs && f.descCount>0 && (f.clear || fresh_ || f.descVersion!=descVersion_)) {
         D3D11_BOX box{0,0,0,static_cast<UINT>(sizeof(GpuDesc))*static_cast<UINT>((std::min)(f.descCount,kDescs)),1,1};
         c->UpdateSubresource(descs_.Get(),0,&box,f.descs,0,0);
-        if(native_)native_->Descriptions(f.descs,static_cast<unsigned>((std::min)(f.descCount,kDescs)));
+        const auto count=static_cast<unsigned>((std::min)(f.descCount,kDescs));
+        if(previous_) {
+            std::memcpy(previous_->descriptions,f.descs,count*sizeof(GpuDesc));
+            previous_->initialized=(std::max)(count,previous_->initialized);
+        }
+        if(native_)native_->Descriptions(f.descs,count);
         descVersion_=f.descVersion;
     }
     // A new device's slots hold nothing the pool wrote (the particles it still counts are lost: never drawn, their
@@ -1347,6 +1372,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 return true;
             };
             if(!(solver?solver->Run(c,field,airReference):airReference()))return false;
+            if(previous_)previous_->boundary=environment;
             if(native_)native_->Remember(environment);
             if(secondary){probeSerial_=observed.target->serial;controlNext_=!observed.control;}
             steppedAir=true;flowLive_=true;flowAt_=f.now;
@@ -1402,7 +1428,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
 }
 
 bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float proj[16],bool lookNegZ,float budget) noexcept {
-    if(!ready_ || !c || highWater_<=0)return false;
+    if(!Owns(c) || highWater_<=0 || !view || !proj)return false;
     int n=1024;
     while(n<highWater_)n<<=1;
     sortN_=n;
@@ -1450,15 +1476,17 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
 }
 
 bool ComputeSim::ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept {
+    if(!Owns(c) || !b || !bytes)return false;
     try {
         D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Buffer> staging;
         if(FAILED(device_->CreateBuffer(&d,nullptr,&staging)))return false;
         D3D11_BOX box{0,0,0,bytes,1,1};
         c->CopySubresourceRegion(staging.Get(),0,0,0,0,b,0,&box);
+        out.resize(bytes); // no allocation can throw between Map and Unmap
         D3D11_MAPPED_SUBRESOURCE m{};
         if(FAILED(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)))return false;
-        out.assign(static_cast<const unsigned char*>(m.pData),static_cast<const unsigned char*>(m.pData)+bytes);
+        std::memcpy(out.data(),m.pData,bytes);
         c->Unmap(staging.Get(),0);
         return true;
     } catch(...) { return false; }

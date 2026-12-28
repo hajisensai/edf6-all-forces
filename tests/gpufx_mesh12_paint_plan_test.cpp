@@ -526,6 +526,79 @@ bool StableAndEmpty() {
     CHECK(ctl.rebinds==1 && ctl.replays==1 && output==std::vector<unsigned>({3,9,6}));
     return true;
 }
+bool MissingGroup() {
+    ColourPass pass;
+    int wall1=0,wall2=0;
+    const void* together[]{&a,&b,&wall2,&c,&q};
+    const void* apart[]{&a,&wall1,&b,&wall2,&c,&q};
+    const std::vector<unsigned> expected{3,6,9,12,15,18};
+    auto frame=[&](bool split,bool obscured=false) {
+        Next(pass);
+        const auto* list=split ? apart : together;
+        const unsigned count=split ? 6u : 5u;
+        for(unsigned i=0;i<count;++i) {
+            const auto* item=list[i];
+            const bool wall=item==&wall1 || item==&wall2;
+            if(!pass.order.Before(&commander,&device,list,count,item,wall ? Role::barrier : Role::actor))
+                pass.Boundary("opaque boundary");
+            if(wall)continue;
+            CHECK(pass.order.Consume(&device,1)==item);
+            if(item==&a)Draw(pass,item,{3,6});
+            else if(item==&b)Draw(pass,item,{9,12});
+            else Draw(pass,item,{item==&c ? 15u : 18u});
+        }
+        pass.order.obscured=obscured;
+        pass.EndList();
+        return output==expected && !pass.stop && (!pass.second || !pass.second->stop);
+    };
+    trace=true;events.clear();
+    for(unsigned i=0;i<8;++i)CHECK(frame(false));
+    CHECK(pass.second && pass.second->batches==1 && pass.batches==5);
+    CHECK(frame(true) && pass.rebinds==1 && pass.replays==2);
+    // Two samples and an incomplete third cannot establish a loss.
+    CHECK(frame(true) && frame(true) && frame(true,true));
+    CHECK(frame(true) && !pass.retiredMissing && !pass.resolved && !pass.loss.streak);
+    CHECK(frame(true) && frame(true) && frame(true));
+    CHECK(pass.retiredMissing==1 && pass.resolved==1 && !pass.renewed && !pass.superseded);
+    CHECK(!pass.renderer.verified && !pass.plan.selected.count && pass.batches==5);
+    CHECK(pass.second->batches==9 && !pass.second->rebinds && pass.second->approved==1);
+    // New eligibility must reacquire an independent proof. The peer
+    // continues using its original proof for all these views.
+    for(unsigned i=0;i<3;++i){CHECK(frame(false));CHECK(pass.batches==5);}
+    CHECK(pass.approved==2 && pass.firstAfterProof && frame(false));
+    CHECK(pass.batches==6 && !pass.renewed && pass.second->batches==13 && pass.second->approved==1);
+    CHECK(events.find("MESHCOLOR12 retiredMissing ")!=std::string::npos);
+    pass.Report();pass.second->Report();trace=false;
+    return true;
+}
+bool IncompleteVisits() {
+    opaque::Visit valid{1,12,12,4,4,true};
+    CHECK(valid.Complete());
+    for(unsigned mutation=0;mutation<5;++mutation) {
+        auto bad=valid;
+        if(!mutation)bad.known=false;
+        if(mutation==1)bad.lists=2;
+        if(mutation==2)--bad.entries;
+        if(mutation==3)--bad.consumed;
+        if(mutation==4)bad.actors=bad.consumed=0;
+        CHECK(!bad.Complete());
+    }
+    opaque::Plan::Census good{};
+    good.groups=good.single=2;good.unlinked=good.delegated=7;
+    CHECK(good.OnlySingles());
+    for(unsigned mutation=0;mutation<7;++mutation) {
+        auto bad=good;
+        if(!mutation)bad.groups=bad.single=0;
+        if(mutation==1)--bad.single;
+        if(mutation==2)++bad.multiple;
+        if(mutation==3)++bad.excluded;
+        if(mutation==4)++bad.unsupported;
+        if(mutation==5)++bad.duplicates;
+        if(mutation==6)--bad.delegated;
+        CHECK(!bad.OnlySingles());
+    }
+    return true;
+}
 bool SessionTransitions() {
     namespace gate=crew::geometry12;
     for(unsigned mask=0;mask<32;++mask)
@@ -574,7 +647,8 @@ int main() {
     colourMode=Mode::native;
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
        !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
-       !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() || !SessionTransitions())return 1;
+       !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() ||
+       !MissingGroup() || !IncompleteVisits() || !SessionTransitions())return 1;
     std::puts("Opaque coverage, replay, independent groups, generation and offline transitions passed.");
     return 0;
 }

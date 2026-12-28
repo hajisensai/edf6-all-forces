@@ -32,6 +32,9 @@ class _Run:
         self.models = self.restored = self.resolved = self.renewed = 0
         self.replacement = None
         self.attempts = self.reports = self.retired = 0
+        self.discarded = self.last_commit = 0
+        self.loss = self.restart = None
+        self.visits, self.retired_missing = [], []
         self.proofs, self.excluded, self.rebinds, self.superseded = [], [], [], []
         self.stats = {}
 
@@ -64,6 +67,12 @@ class _Run:
         self.account(v)
         group = self.shape(v)
         generation, models, draws, _, _ = group
+        self.loss = None
+        self.visits.clear()
+        if self.restart is not None:
+            _require(self.restart == (generation, models, draws, group[3]) and view > self.view,
+                     'fresh candidate required after group retirement')
+            self.restart = None
         width, height = map(int, v['size'].split('x'))
         left, right = map(int, v['depth'].split('/'))
         size, pixels, split, early, late = _numbers(v, 'bytes', 'coverage', 'split', 'prefixPixels', 'suffixPixels')
@@ -106,7 +115,7 @@ class _Run:
                  'superseded generation has an intervening publication')
         self.replacement = (view, previous, following, held, self.totals)
 
-    def rebind(self, v, view):
+    def rebind(self, v, view, body):
         _require(self.publish and self.group and view > self.view, 'replacement without an active proof')
         held = self.replay(v)
         self.account(v)
@@ -120,11 +129,17 @@ class _Run:
             self.superseded.append(dict(lane=self.lane, generation=previous, next=following,
                                         proof_view=self.proof_view, view=view, captured=held,
                                         replayed=held, batches=self.totals[0]))
-            if previous:
+            if previous and self.resolved != previous:
                 _require(self.rebinds[-1]['outcome'] == 'pending', 'already resolved generation')
                 self.rebinds[-1]['outcome'] = 'superseded'
             self.resolved = previous
         _require(self.resolved == previous, 'unresolved previous generation')
+        self.loss = None
+        self.visits.clear()
+        if v.get('lostOrder') == '1':
+            _require(self.ledger and self.published and ' reason=opaque boundary slot=' in body,
+                     'only a published group split by a real boundary can retire')
+            self.loss = (following, self.proof_view, self.attempts, self.discarded)
         self.replacement = self.group = None
         self.published = False
         self.rebinds.append(dict(lane=self.lane, number=following, view=view, captured=held,
@@ -152,6 +167,55 @@ class _Run:
         self.published = True
         self.reports += 1
         self.last_submit, self.view = count, view
+        self.last_commit = view
+
+    def absent(self, v, view, peer):
+        """An absent pair cannot waive a failed image proof or a changed material."""
+        _require(self.loss and self.loss == _numbers(v, 'generation', 'proofView', 'attempts', 'discarded') and
+                 view > self.view and not self.group and self.resolved+1 == len(self.rebinds),
+                 'no pending broken model interval')
+        self.account(v)
+        entries, expected, actors, consumed = _numbers(v, 'entries', 'expected', 'actors', 'consumed')
+        groups, single, multiple = _numbers(v, 'groups', 'single', 'multiple')
+        _require(v['lists'] == '1' and 0 < groups == single <= actors == consumed <= entries == expected <= 65536 and
+                 not multiple and _numbers(v, 'excluded', 'unsupported', 'duplicates') == (0, 0, 0),
+                 'incomplete or eligible opaque list')
+        unlinked, delegated = _numbers(v, 'unlinked', 'delegated')
+        tag, commit, batches, draws, indices = _numbers(v, 'peerView', 'peerCommit', 'peerBatches',
+                                                        'peerDraws', 'peerIndices')
+        _require(unlinked == delegated, 'unexplained opaque rows')
+        if delegated:
+            _require(peer and peer.group and peer.published and peer.group[2] == delegated and
+                     tag == peer.proof_view and commit == view >= peer.view and
+                     (batches > peer.totals[0] or peer.last_commit == view),
+                     'missing other-lane ownership evidence')
+            peer.account(dict(batches=batches, native=draws, nativeIndices=indices))
+            peer.last_commit = view
+        else:
+            _require(not any((tag, commit, batches, draws, indices)), 'unclaimed other-lane metadata')
+        serial, streak = _numbers(v, 'serial', 'streak')
+        if streak == 1:
+            self.visits.clear()
+        _require(serial and 1 <= streak == len(self.visits)+1 <= 3 and
+                 (not self.visits or serial == self.visits[-1]['serial']+1),
+                 'non-consecutive missing group evidence')
+        self.visits.append(dict(view=view, serial=serial, entries=entries, actors=actors,
+                                singles=single, delegated=delegated))
+        self.view = view
+
+    def retire_missing(self, v, view):
+        _require(self.loss and self.loss[:2] == _numbers(v, 'generation', 'proofView') and
+                 not self.group and len(self.visits) == int(v['streak']) == 3 and view == self.view and
+                 int(v['serial']) == self.visits[-1]['serial'] and int(v['renewed']) == self.renewed and
+                 int(v['retired']) == len(self.retired_missing)+1 and self.rebinds[-1]['outcome']=='pending',
+                 'missing evidence for interval retirement')
+        self.account(v)
+        self.retired_missing.append(dict(lane=self.lane, generation=self.loss[0],
+                                         proof_view=self.loss[1], visits=self.visits.copy()))
+        self.rebinds[-1]['outcome'] = 'retired_missing'
+        self.resolved = self.loss[0]
+        self.loss, self.restart = None, ()
+        self.visits.clear()
 
     def coverage(self, v):
         stats = {k:int(n) for k, n in v.items() if n.isdecimal()}
@@ -166,6 +230,7 @@ class _Run:
                      stats['proof'] == self.attempts and stats['approved'] == len(self.proofs) and
                      stats['rebinds'] == len(self.rebinds) and stats['renewed'] == self.renewed and
                      stats['superseded'] == len(self.superseded) and stats['resolved'] == self.resolved and
+                     stats.get('retiredMissing', 0) == len(self.retired_missing) and
                      stats['replayed'] == self.restored and stats['submittedModels'] == self.models and
                      (not self.publish or not stats['stop']) and
                      (self.resolved == len(self.rebinds) or stats['waiting'] == 1),
@@ -179,11 +244,16 @@ class _Run:
                          'primary draw denominator changed')
         self.stats = stats
 
-    def consume(self, event, body, v):
+    def consume(self, event, body, v, peer):
         _require(not self.replacement or event == 'rebind', 'missing immediate rebind after supersession')
+        _require(len(self.visits) < 3 or event == 'retiredMissing', 'missing interval retirement marker')
         if event == 'coverage':
             self.coverage(v)
             return
+        if event == 'candidate' and self.restart is not None:
+            _require(int(v['view']) > self.view, 'stale candidate after retirement')
+            self.restart = (len(self.rebinds), *_numbers(v, 'models', 'draws', 'indices'))
+            self.view = int(v['view'])
         if event in ('candidate', 'scan', 'discover'):
             return
         view = int(v['view'])
@@ -192,7 +262,11 @@ class _Run:
         elif event == 'superseded':
             self.replace_unused(v, view)
         elif event == 'rebind':
-            self.rebind(v, view)
+            self.rebind(v, view, body)
+        elif event == 'absent':
+            self.absent(v, view, peer)
+        elif event == 'retiredMissing':
+            self.retire_missing(v, view)
         elif event == 'submitted':
             self.submit(v, view)
         elif event == 'departed':
@@ -209,6 +283,11 @@ class _Run:
                      view >= self.view and int(v['generation']) == len(self.rebinds),
                      'invalid interrupted private proof')
             self.view = view
+            self.loss = None
+            self.visits.clear()
+            self.discarded += 1
+            if self.restart is not None:
+                self.restart = ()
         elif event == 'excluded':
             _require(self.excluded and self.excluded[-1]['view'] == view and
                      int(v['generation']) == len(self.rebinds), 'unverified model exclusion')
@@ -250,7 +329,7 @@ def verify_mesh_colour(text: str, requested: str) -> dict:
                 view = int(v['view'])
                 _require(view not in proof_views, 'multiple full comparisons in one view')
                 proof_views.add(view)
-            runs[lane].consume(event, body, v)
+            runs[lane].consume(event, body, v, runs.get(1-lane))
         except (ValueError, KeyError) as exc:
             errors.append(f'{event}: {exc}')
             break
@@ -268,7 +347,7 @@ def verify_mesh_colour(text: str, requested: str) -> dict:
         # the entire draw stream, including rows delegated to lane 1.
         for key in ('native', 'nativeIndices', 'batches', 'merged', 'submittedModels', 'replayed',
                     'proof', 'approved', 'renewed', 'rebinds', 'superseded', 'resolved',
-                    'emptyProofs', 'partialProofs', 'discarded', 'reusedLists', 'failed', 'departed'):
+                    'emptyProofs', 'partialProofs', 'discarded', 'reusedLists', 'failed', 'departed', 'retiredMissing'):
             stats[key] = sum(run.stats.get(key, 0) for run in records)
         stats.pop('lane', None)
         for key, source in (('draws', 'streamDraws'), ('indices', 'streamIndices')):
@@ -283,4 +362,4 @@ def verify_mesh_colour(text: str, requested: str) -> dict:
                 last=sum(run.last_submit for run in records), stats=stats, rebinds=rebinds,
                 renewed=sum(run.renewed for run in records), superseded=gather('superseded'),
                 merged_proofs=len(proofs), merged_reports=reports, excluded=gather('excluded'),
-                lanes=[run.stats for run in records if run.stats])
+                retired_missing=gather('retired_missing'), lanes=[run.stats for run in records if run.stats])

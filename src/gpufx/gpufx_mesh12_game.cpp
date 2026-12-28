@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_instance12_game.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
 #include "../hd_stream.h"
@@ -389,7 +390,10 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     const void* model=nullptr;
     if(joinedColour) {
         model=paintControl.order.Consume(ctx,pass);
-        if(!colour || previous || collecting)model=nullptr;
+        if(!colour || previous || collecting) {
+            if(model)paintControl.order.obscured=true;
+            model=nullptr;
+        }
         if(!model)paintControl.Boundary("outside opaque sequence");
     }
     if(previous) {
@@ -441,7 +445,10 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
 HRESULT STDMETHODCALLTYPE LayoutHook(ID3D11Device* device,const D3D11_INPUT_ELEMENT_DESC* elements,
                                      UINT count,const void* code,SIZE_T bytes,ID3D11InputLayout** out) noexcept {
     const auto hr=device->CreateInputLayout(elements,count,code,bytes,out);
-    if(SUCCEEDED(hr) && out && *out)TagLayout(*out,elements,count);
+    if(SUCCEEDED(hr) && out && *out) {
+        TagLayout(*out,elements,count);
+        instance12::TagLayout(*out,elements,count);
+    }
     return hr;
 }
 
@@ -492,6 +499,7 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
     if(!order.started && (!count || count>opaque::Order::maxLength ||
        !list || !Readable(list,count*sizeof(void*))))list=nullptr;
     auto role=opaque::Role::barrier;
+    if(thermalOverride || !item || pass!=1 || collecting || current)order.obscured=true;
     if(pass==1 && !thermalOverride && item && !collecting && !current && scene.Fresh()) {
         // +18 is a pure append. The stock grass collector checks
         // pass!=0 and returns immediately. Neither gets a model ticket.
@@ -509,8 +517,7 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
 }
 void EndOpaque() noexcept {
     if(!installed.load(std::memory_order_acquire) || !joinedColour)return;
-    paintControl.Boundary("opaque pass ended");
-    paintControl.order={};
+    paintControl.EndList();
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;

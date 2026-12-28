@@ -24,6 +24,10 @@ struct ColourControl {
     bool* viewProof=nullptr;
     const ColourControl* primary=nullptr;
     UINT partialProofs=0,scans=0;
+    UINT retiredMissing=0,lastCommit=0;
+    struct Loss {
+        UINT proof=0,attempts=0,discarded=0,streak=0;
+    } loss;
     bool retiring=false,waitForStream=false,firstAfterProof=false;
     bool checking=false,active=false,stop=false,used=false,visible=false,found=false,linked=false;
 
@@ -33,11 +37,11 @@ struct ColourControl {
             "batches=%llu native=%llu nativeIndices=%llu replayed=%llu failed=%u stop=%d reusedLists=%llu "
             "rebinds=%u renewed=%u waiting=%d pendingViews=%u merged=%llu submittedModels=%llu departed=%u "
             "linkedDraws=%llu linkedIndices=%llu discarded=%u emptyProofs=%u partialProofs=%u "
-            "lane=%u superseded=%u resolved=%u streamDraws=%llu streamIndices=%llu",
+            "lane=%u superseded=%u resolved=%u streamDraws=%llu streamIndices=%llu retiredMissing=%u",
             scene.views,models,draws,indices,proofs,approved,batches,native,nativeIndices,replays,failed,stop,reused,
             rebinds,renewed,retiring || waitForStream || resolved!=rebinds,pendingViews,merged,submittedModels,departed,
             linkedDraws,linkedIndices,discarded,emptyProofs,partialProofs,lane,superseded,resolved,
-            stream.draws,stream.indices);
+            stream.draws,stream.indices,retiredMissing);
     }
     void Abort(const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
         if(active){renderer.End(stats,true);active=false;}
@@ -87,14 +91,19 @@ struct ColourControl {
             Abort("unresolved generation");return;
         }
         if(stats.replayed)replays+=captured;
+        // Only a previously published group broken by a real ordering
+        // boundary can disappear. Material and image failures cannot
+        // be reclassified as an empty scene.
+        const bool lost=joinedColour && batches>proofBatches && !std::strcmp(change.rebind,"opaque boundary");
+        loss=lost ? Loss{proofView,proofs,discarded,0} : Loss{};
         ++rebinds;
         Log("MESHCOLOR12 rebind view=%u ordinal=%u indices=%u reason=%s slot=%u old=%ux%u/%u "
             "new=%ux%u/%u captured=%u replayed=%u generation=%u lane=%u proofView=%u previous=%u "
-            "recorded=%u executed=%d copiedDepth=%d batches=%llu native=%llu nativeIndices=%llu",
+            "recorded=%u executed=%d copiedDepth=%d batches=%llu native=%llu nativeIndices=%llu lostOrder=%d",
             scene.views,draw,count,change.rebind,
             change.changedSlot,change.oldWidth,change.oldHeight,change.oldMips,
             change.newWidth,change.newHeight,change.newMips,captured,replayed,rebinds,lane,proofView,certified,
-            stats.draws,stats.executed,stats.copiedDepth,batches,native,nativeIndices);
+            stats.draws,stats.executed,stats.copiedDepth,batches,native,nativeIndices,lost);
         proofView=0;
         Report();
     }
@@ -127,6 +136,7 @@ struct ColourControl {
         if(renderer.ColourQualified()){retiring=true;RetireBinding("device");}
         if(plan.selected.count || renderer.ColourQualified())Report();
         plan.Clear();order={};
+        loss={};lastCommit=0;
         ordinal=captured=scanPause=0;owner=actor=nullptr;context=nullptr;linked=false;
         checking=active=used=visible=found=false;retiring=waitForStream=firstAfterProof=false;
         // A material or device failure stays latched. A previous
@@ -161,7 +171,7 @@ struct ColourControl {
             if(lane && scanPause)--scanPause;
             else {
                 const auto& profile=plan.census;
-                if(lane && !profile.multiple)scanPause=32;
+                if(lane && !profile.multiple && resolved==rebinds)scanPause=32;
                 if(++scans<=12 || scans%300==0)
                     Log("MESHCOLOR12 scan view=%u groups=%u single=%u multiple=%u excluded=%u maxModels=%u "
                         "maxDraws=%u barriers=%u unsupported=%u unlinked=%u empty=%u duplicates=%u best=%u/%u lane=%u",
@@ -185,6 +195,37 @@ struct ColourControl {
         if(!model || (context && context!=dc))Boundary("opaque context changed");
         if(model && !plan.selected.count)plan.EnterActor(model);
         owner=level;actor=model ? model : level;context=dc;linked=model!=nullptr;ordinal=0;++models;
+    }
+    void ReviewMissing(const opaque::Visit& visit,UINT serial,const ColourControl* peer) noexcept {
+        if(!loss.proof || resolved==rebinds)return;
+        const auto& profile=plan.census;
+        const bool assigned=profile.delegated && peer && peer->lastCommit==scene.views &&
+            peer->proofView && !peer->firstAfterProof && peer->plan.selected.count==profile.delegated;
+        if(!scene.Fresh() || !visible || stop || active || used || scanPause || retiring || waitForStream ||
+           proofView || renderer.ColourQualified() || plan.selected.count || plan.run.count ||
+           proofs!=loss.attempts || discarded!=loss.discarded || !visit.Complete() ||
+           !profile.OnlySingles() || (profile.delegated && !assigned)) {
+            loss.streak=0;return;
+        }
+        ++loss.streak;
+        Log("MESHCOLOR12 absent view=%u lane=%u generation=%u proofView=%u serial=%u streak=%u "
+            "lists=%u entries=%u expected=%u actors=%u consumed=%u groups=%u single=%u multiple=%u "
+            "excluded=%u unsupported=%u duplicates=%u unlinked=%u delegated=%u peerView=%u peerCommit=%u peerBatches=%llu "
+            "peerDraws=%llu peerIndices=%llu attempts=%u discarded=%u batches=%llu native=%llu nativeIndices=%llu",
+            scene.views,lane,rebinds,loss.proof,serial,loss.streak,visit.lists,visit.entries,visit.expected,
+            visit.actors,visit.consumed,profile.groups,profile.single,profile.multiple,profile.excluded,
+            profile.unsupported,profile.duplicates,profile.unlinked,profile.delegated,assigned ? peer->proofView : 0u,
+            assigned ? peer->lastCommit : 0u,assigned ? peer->batches : 0ull,assigned ? peer->native : 0ull,
+            assigned ? peer->nativeIndices : 0ull,
+            proofs,discarded,batches,native,nativeIndices);
+        if(loss.streak<3)return;
+        // Do not revoke the other run, transfer its proof, or claim a
+        // resumption. The next group must start with fresh observations.
+        resolved=rebinds;++retiredMissing;
+        Log("MESHCOLOR12 retiredMissing view=%u lane=%u generation=%u proofView=%u serial=%u streak=%u "
+            "retired=%u renewed=%u batches=%llu native=%llu nativeIndices=%llu",
+            scene.views,lane,rebinds,loss.proof,serial,loss.streak,retiredMissing,renewed,batches,native,nativeIndices);
+        loss={};plan.ResetChoices();Report();
     }
     void Close(bool ordered) noexcept {
         // A verified AnimationModel can have no opaque mesh at this LOD.
@@ -262,7 +303,7 @@ struct ColourControl {
             if(stats.failure || !stats.executed || !stats.copiedDepth || stats.replayed) {
                 Abort(stats.failure ? stats.failure : "submission",stats.error);return;
             }
-            ++batches;native+=stats.draws;nativeIndices+=stats.indices;reused+=stats.reusedCommands;
+            ++batches;native+=stats.draws;nativeIndices+=stats.indices;reused+=stats.reusedCommands;lastCommit=scene.views;
             merged+=plan.selected.models>1;submittedModels+=plan.selected.models;
             const bool resumed=resolved!=rebinds;
             if(resumed) {
@@ -348,7 +389,20 @@ struct ColourControl {
 struct ColourPass : ColourControl {
     std::unique_ptr<ColourControl> second;
     bool proofTaken=false,delegated=false;
+    opaque::Visit visit;
+    UINT serial=0;
+    void EndList() noexcept {
+        Boundary("opaque pass ended");
+        visit.Finish(order);order={};
+    }
     void BeginView() noexcept {
+        if(visit.lists || order.started || visible) {
+            ++serial;
+            if(order.started)visit.known=false;
+            ReviewMissing(visit,serial,second.get());
+            if(second)second->ReviewMissing(visit,serial,this);
+        }
+        visit={};
         proofTaken=delegated=false;viewProof=&proofTaken;
         ColourControl::BeginView();
         if(!second && joinedColour && colourMode==Mode::native && batches && !stop) {
@@ -358,6 +412,7 @@ struct ColourPass : ColourControl {
         if(second)second->BeginView();
     }
     void Invalidate() noexcept {
+        visit={};
         ColourControl::Invalidate();
         if(second)second->Invalidate();
     }
@@ -378,7 +433,9 @@ struct ColourPass : ColourControl {
     bool Take(ID3D11DeviceContext* dc,UINT n,unsigned origin=0) noexcept {
         if(ColourControl::Take(dc,n,origin))return true;
         if(delegated){++linkedDraws;linkedIndices+=n;}
-        return second && second->Take(dc,n,origin);
+        const bool accepted=second && second->Take(dc,n,origin);
+        if(accepted && delegated)++plan.census.delegated;
+        return accepted;
     }
     void Close(bool ordered) noexcept {
         ColourControl::Close(ordered && linked);

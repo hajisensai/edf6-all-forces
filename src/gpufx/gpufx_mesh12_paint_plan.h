@@ -17,7 +17,9 @@ struct Order {
     const void* pending=nullptr;
     const void* const* list=nullptr;
     std::size_t next=0,length=0;
+    unsigned issued=0,consumed=0;
     bool started=false,valid=false,ticket=false;
+    bool obscured=false;
     static constexpr std::size_t maxLength=65536;
 
     bool Before(const void* system,const void* native,const void* const* entries,
@@ -32,13 +34,32 @@ struct Order {
         if(valid)++next;
         const bool contiguous=valid && !ticket && role!=Role::barrier;
         ticket=valid && role==Role::actor;
+        issued+=ticket;
         pending=ticket ? object : nullptr;
         return contiguous;
     }
     const void* Consume(const void* native,int pass) noexcept {
         const auto* matched=ticket && native==context && pass==1 ? pending : nullptr;
+        consumed+=matched!=nullptr;
         ticket=false;pending=nullptr;
         return matched;
+    }
+};
+
+// Negative evidence needs a complete ordered visit. A partial command,
+// a masked callback, a missing actor ticket or multiple lists cannot
+// establish that an old pair is gone from the view.
+struct Visit {
+    unsigned lists=0,expected=0,entries=0,actors=0,consumed=0;
+    bool known=false;
+    void Finish(const Order& order) noexcept {
+        ++lists;
+        known=order.started && order.valid && !order.obscured && !order.ticket;
+        expected=unsigned(order.length);entries=unsigned(order.next);
+        actors=order.issued;consumed=order.consumed;
+    }
+    bool Complete() const noexcept {
+        return lists==1 && known && expected && expected==entries && actors && actors==consumed;
     }
 };
 
@@ -116,7 +137,11 @@ struct Plan {
     Choice selected,last,best,run;
     struct Census {
         unsigned groups=0,single=0,multiple=0,excluded=0,maxModels=0,maxDraws=0;
-        unsigned barriers=0,unsupported=0,unlinked=0,empty=0,duplicates=0;
+        unsigned barriers=0,unsupported=0,unlinked=0,empty=0,duplicates=0,delegated=0;
+        bool OnlySingles() const noexcept {
+            return groups && groups==single && !multiple && !excluded && !unsupported && !duplicates &&
+                   delegated==unlinked;
+        }
     } census;
     bool requireMultiple=false;
     unsigned missing=0;

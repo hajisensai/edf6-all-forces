@@ -1,7 +1,7 @@
-// The stock light kernel permits reassociation. On the tested NVIDIA
-// adapter the DX11 backend computes the two scalar factors first, while
-// the DX12 backend scales the RGB vector twice. Preserve that rounding
-// point. Read every expression and literal from the verified local code.
+// The stock light kernel permits reassociation. Applying the product of
+// the two scalars to RGB matched the DX11 test images on the affected
+// adapter. Each live binding still requires its own bitwise comparison.
+// Derive expressions and exact literals from the verified local program.
 // No shader, assembly text or generated source is written to disk.
 namespace material {
 struct Unsupported {};

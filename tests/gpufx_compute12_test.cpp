@@ -2,12 +2,24 @@
 // Every result comparison is byte-exact, never an image tolerance.
 #include "gpufx/gpufx_compute.h"
 #include "gpufx/dx12_device.h"
+#include "render_coverage.h"
 #include <d3d11sdklayers.h>
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <cstdio>
 #include <memory>
 #include <vector>
+
+#if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
+namespace crew::coverage::detail {
+unsigned calls[static_cast<unsigned>(Path::Count)]{},invalid=0;
+void Record(unsigned source,Op op,Path path,unsigned n) noexcept {
+    if(source || op!=Op::Dispatch || !n ||
+       (path!=Path::Extra11 && path!=Path::Proof12 && path!=Path::Extra12)){++invalid;return;}
+    calls[static_cast<unsigned>(path)]+=n;
+}
+} // namespace crew::coverage::detail
+#endif
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -16,6 +28,26 @@ using namespace crew::gpufx::compute12;
 unsigned failures=0,checks=0;
 #define CHECK(expr) do {++checks;if(!(expr)){++failures;std::printf("FAIL line %d %s\n",__LINE__,#expr);}}while(0)
 
+void StartCount() {
+#if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
+    using namespace crew::coverage;
+    std::memset(detail::calls,0,sizeof(detail::calls));
+    detail::invalid=0;
+    detail::listening.store(true);
+#endif
+}
+void CheckCount(unsigned reference,unsigned proof,unsigned native) {
+#if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
+    using namespace crew::coverage;
+    detail::listening.store(false);
+    CHECK(!detail::invalid);
+    CHECK(detail::calls[static_cast<unsigned>(Path::Extra11)]==reference);
+    CHECK(detail::calls[static_cast<unsigned>(Path::Proof12)]==proof);
+    CHECK(detail::calls[static_cast<unsigned>(Path::Extra12)]==native);
+#else
+    (void)reference;(void)proof;(void)native;
+#endif
+}
 bool validation=false;
 template<class Message,class Queue>
 void Messages(Queue* queue,const char* label) {
@@ -134,6 +166,9 @@ struct Pair {
     std::size_t Draw(float budget,bool negative=true) {
         CHECK(stock.Prepare(dc,view,proj,negative,budget));
         CHECK(port.Prepare(dc,view,proj,negative,budget));
+        return CompareView();
+    }
+    std::size_t CompareView() {
         std::vector<Instance> expected,actual;
         CHECK(stock.ReadDrawn(dc,expected)&&port.ReadDrawn(dc,actual));
         CHECK(Equal(expected,actual));return actual.size();
@@ -163,6 +198,32 @@ void Basic(Software& host) {
     Diagnostics(pair.port);
     const auto& x=pair.port.Status12();CHECK(!x.blocked&&!x.mismatches);
     CHECK(x.published[0]&&x.published[2]&&x.published[3]);
+
+    // Queue far enough ahead to reuse every command allocator several
+    // times. No test-side readback or explicit flush inside the burst.
+    const auto before=x;
+    constexpr unsigned rounds=19;
+    for(unsigned i=0;i<rounds;++i) {
+        f.now+=.016f;
+        f.records=&born[i+10];
+        pair.view[12]=.005f*i;
+        CHECK(pair.stock.Simulate(pair.dc,f));
+        CHECK(pair.port.Simulate(pair.dc,f));
+        CHECK(pair.stock.Prepare(pair.dc,pair.view,pair.proj,true,0));
+        CHECK(pair.port.Prepare(pair.dc,pair.view,pair.proj,true,0));
+    }
+    CHECK(x.shadowReads==before.shadowReads&&!x.blocked&&!x.mismatches);
+    for(const auto stage:{Stage::Slots,Stage::Advance,Stage::View}) {
+        const auto index=static_cast<unsigned>(stage);
+        CHECK(x.published[index]==before.published[index]+rounds);
+    }
+    pair.CompareParticles();CHECK(pair.CompareView()>0);
+    // Drain a final unobserved result at destruction. The DX11 tile
+    // reader can still be live after the private list has retired.
+    CHECK(pair.port.Prepare(pair.dc,pair.view,pair.proj,true,0));
+    SetOffline(false);
+    pair.port.Reset();CHECK(!pair.port.Ready()&&!pair.port.Status12().ready);
+    SetOffline(true);
 }
 
 std::shared_ptr<crew::windflow::Grid> Grid(unsigned serial,unsigned size,float x,float z) {
@@ -208,19 +269,40 @@ void AirCases(Software& host) {
     disturbance.a[2]=disturbance.b[2]=disturbance.center[2]=-8;
     disturbance.b[1]=1;disturbance.reach=45;
     f.disturbers=&disturbance;f.disturberCount=1;
-    f.now=.05f;f.clear=true;pair.Step(f);pair.CompareAir(2);
+    f.now=.05f;f.clear=true;StartCount();pair.Step(f);CheckCount(32,16,0);pair.CompareAir(2);
     Diagnostics(pair.port);
     f.clear=false;f.recordCount=0;
     const auto read=pair.port.Status12().shadowReads;
     for(unsigned i=0;i<4;++i) {
         f.now+=.06f;
-        pair.Step(f);pair.CompareAir(2);
+        StartCount();pair.Step(f);CheckCount(14,0,14);pair.CompareAir(2);
     }
     const auto& result=pair.port.Status12();
     CHECK(!result.blocked&&result.mismatches==0&&result.published[1]==4&&result.shadowReads==read);
     CHECK(result.native[static_cast<unsigned>(Kernel::Jacobi)]==40);
     const auto air=result.published[1];f.now+=.001f;
     pair.Step(f);CHECK(result.published[1]==air&&result.shadowReads==read);
+    // Refresh all seven sampled volumes while the previous command
+    // lists may still be reading them. Verify only after the burst.
+    const auto snapshot=result;
+    constexpr unsigned updates=9;
+    for(unsigned i=0;i<updates;++i) {
+        auto coarse=Grid(100+i,9,-20,-32);
+        for(auto& v:coarse->values)v.z+=.27f*i;
+        f.ambient.grid=coarse;
+        for(unsigned j=0;j<kTextures-1;++j) {
+            auto region=Grid(100+i,4+j,-11.f+20.f*j,-18.f);
+            for(auto& v:region->values)v.x-=.08f*i;
+            f.ambient.detail[j]=region;
+        }
+        f.now+=.06f;
+        CHECK(pair.stock.Simulate(pair.dc,f));CHECK(pair.port.Simulate(pair.dc,f));
+    }
+    CHECK(result.shadowReads==snapshot.shadowReads&&!result.blocked&&!result.mismatches);
+    CHECK(result.published[1]==snapshot.published[1]+updates);
+    CHECK(result.published[2]==snapshot.published[2]+updates);
+    CHECK(pair.stock.GridUploads()==pair.port.GridUploads());
+    pair.CompareAir(2);pair.CompareParticles();
     // Refresh the same-size coarse texture then switch the footprint.
     // Drop one stale fine volume entirely before replacing all slots.
     f.ambient.grid=Grid(32,9,-20,-32);
@@ -286,10 +368,25 @@ void FailureCases(Software& host) {
     pair.Step(f);CHECK(pair.Draw(0)==1);CHECK(pair.Draw(0)==1);
     CHECK(x.published[3]==1);
     const auto before=x.shadowReads;
+    Software other;
+    if(!other.Open()){CHECK(false);return;}
+    ComPtr<ID3D11DeviceContext> deferred;
+    CHECK(SUCCEEDED(host.device->CreateDeferredContext(0,&deferred)));
+    std::vector<GpuParticle> particles;
+    std::vector<Instance> instances;
+    for(auto* foreign:{other.context.Get(),deferred.Get()}) {
+        CHECK(!pair.port.Simulate(foreign,f));
+        CHECK(!pair.port.Prepare(foreign,pair.view,pair.proj,true,0));
+        CHECK(!pair.port.ReadParticles(foreign,particles));
+        CHECK(!pair.port.ReadDrawn(foreign,instances));
+    }
+    CHECK(x.shadowReads==before&&x.published[3]==1&&!x.blocked);
     pair.port.CorruptNextComparisonForTest();
-    f.recordCount=0;f.now+=.1f;pair.Step(f);
+    f.recordCount=0;f.now+=.1f;
+    StartCount();pair.Step(f);CheckCount(2,1,0);
     CHECK(x.blocked&&x.mismatches==1&&x.shadowReads==before+1);
-    f.now+=.1f;pair.Step(f);CHECK(pair.Draw(0)==1);
+    CHECK(x.firstDifference==73);
+    f.now+=.1f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(10,0,0);
     CHECK(x.published[3]==1&&x.shadowReads==before+1);
     f.clear=true;pair.Step(f);
     CHECK(!x.blocked&&x.epochs==2);
@@ -299,12 +396,13 @@ void FailureCases(Software& host) {
     SpawnRecord duplicates[2]={birth,birth};f.recordCount=2;f.records=duplicates;
     pair.Step(f);
     CHECK(x.blocked&&x.refusals==2);
-    pair.port.Reset();CHECK(!pair.port.Ready()&&!pair.port.Status12().ready);
-    Software other;
-    if(!other.Open()){CHECK(false);return;}
+    // A new device must rebuild from an old blocked instance without
+    // requiring its caller to pre-emptively destroy or clear anything.
     CHECK(pair.Init(other,Mode::Proof));
-    f.clear=true;f.recordCount=1;pair.Step(f);
-    CHECK(pair.Draw(0)==1&&pair.Draw(0)==1);
+    CHECK(!pair.port.Status12().blocked&&!pair.port.Status12().epochs&&!pair.port.Status12().mismatches);
+    CHECK(!pair.port.Simulate(host.context.Get(),f));
+    f.clear=true;f.recordCount=1;StartCount();pair.Step(f);
+    CHECK(pair.Draw(0)==1&&pair.Draw(0)==1);CheckCount(22,11,0);
     CHECK(!pair.port.Status12().blocked&&!pair.port.Status12().published[3]);
     CHECK(pair.port.Status12().compared[3]==2);
     pair.port.Reset();pair.stock.Reset();other.Inspect();
@@ -347,11 +445,43 @@ void OfflineLifecycle(Software& host) {
     pair.Step(f);pair.CompareAir(2);
     CHECK(x.epochs==4 && x.recovered==3 && !x.blocked && !x.mismatches);
     Diagnostics(pair.port);
+    // Simulate hot-reload with the same host device. Never force an
+    // artificial clear, a descriptor change or a fresh air step.
+    f.clear=false;f.recordCount=0;f.descs=nullptr;
+    const auto clock=pair.port.Clock();
+    CHECK(pair.port.Init(host.device.Get(),nullptr,Mode::Off));
+    CHECK(pair.port.Clock()==clock && pair.port.HighWater()==1 && !pair.port.Status12().ready);
+    f.now+=.06f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(36,0,0);
+    CHECK(pair.port.Init(host.device.Get(),nullptr,Mode::Proof));
+    f.now+=.001f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(10,5,0);
+    CHECK(pair.port.Status12().recovered==1);
+    f.now+=.001f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(10,5,0);
+    CHECK(!pair.port.Status12().blocked&&!pair.port.Status12().published[3]);
+    CHECK(pair.port.Init(host.device.Get(),nullptr,Mode::Native));
+    f.now+=.06f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(36,18,0);
+    const auto reads=pair.port.Status12().shadowReads;
+    CHECK(pair.port.Init(host.device.Get(),nullptr,Mode::Native));
+    f.now+=.06f;StartCount();pair.Step(f);CHECK(pair.Draw(0)==1);CheckCount(18,0,18);
+    pair.CompareAir(2);
+    CHECK(!pair.port.Status12().blocked&&pair.port.Status12().recovered==1);
+    CHECK(reads==pair.port.Status12().shadowReads);
+}
+
+void Configuration() {
+    // Tests run in a private process. A normal run covers the native
+    // developer override, --debug covers strict proof winning over INI.
+    CHECK(SetEnvironmentVariableW(L"EDF6_GPUFX_COMPUTE12",validation?L"proof":L"native"));
+    CHECK(!Requested(false,false)&&RequestedMode(false,false)==Mode::Off);
+    CHECK(Requested(false,true)&&RequestedMode(false,true)==Mode::Native);
+    CHECK(Requested(true,false)&&Requested(true,true));
+    CHECK(RequestedMode(true,false)==(validation?Mode::Proof:Mode::Native));
+    CHECK(RequestedMode(true,true)==(validation?Mode::Proof:Mode::Native));
 }
 
 } // namespace
 int main(int argc,char** argv) {
     validation=argc>1&&!std::strcmp(argv[1],"--debug");
+    Configuration();
     if(validation&&!ValidationLayer()){std::puts("SKIP: D3D12 debug layer unavailable");return 77;}
     Software host;
     if(!host.Open()){std::puts("SKIP: Windows WARP unavailable");return 77;}

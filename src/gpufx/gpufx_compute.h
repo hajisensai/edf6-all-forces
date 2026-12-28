@@ -11,6 +11,7 @@
 #pragma once
 #include "gpufx_disturb.h"
 #include "gpufx_compute12.h"
+#include "../embedded_dxbc.h"
 #include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_wind_texture.h"
@@ -59,8 +60,23 @@ public:
 
 private:
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
-    bool Make(ID3D11Device* device,CompileFn compile,compute12::Mode requested) noexcept;
+    bool Make(ID3D11Device* device,CompileFn compile) noexcept;
+    // The INI may be reloaded after the first simulation or between
+    // views on the same device. Keep only immutable code and the two
+    // CPU inputs that are not supplied on every simulation/view.
+    struct PreviousInputs {
+        dxbc::Code code[compute12::kKernels]{};
+        GpuDesc descriptions[kDescs]{};
+        unsigned initialized=0;
+        compute12::BoundaryConstants boundary{};
+    };
+    std::unique_ptr<PreviousInputs> previous_;
+    compute12::Mode selected_=compute12::Mode::Off;
+    void Select(compute12::Mode requested) noexcept;
     compute12::Solver* Compute12(ID3D11DeviceContext* dc,bool clear) noexcept;
+    // Device recreation is a full Init, never an implicit switch
+    // through a stale context passed to one isolated call.
+    bool Owns(ID3D11DeviceContext* c) const noexcept;
     std::unique_ptr<compute12::Solver> native_;
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;

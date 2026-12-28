@@ -2,6 +2,7 @@
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_game.h"
+#include "gpufx_instance12_game.h"
 #include "gpufx_ui12_game.h"
 #include "gpufx_field12.h"
 #include "gpufx_field_color12.h"
@@ -46,6 +47,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
     const auto hr=device->CreateVertexShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnVertex(*out,bytes,length);
+        instance12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnVertex(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
@@ -57,6 +59,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
     const auto hr=device->CreatePixelShader(bytes,length,classes,out);
     if(SUCCEEDED(hr) && out && *out && !classes) {
         mesh12::OnPixel(*out,bytes,length);
+        instance12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnPixel(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
@@ -685,6 +688,7 @@ void BeginNativeField12View() noexcept {
     usedView[0]=usedView[1]=false;
     if(trackDepth){early.clear();tracked=true;}
     if(!geometry12::Current())return;
+    instance12::BeginView();
     if(enabled[0])captures[0].NextView();
     if(enabled[1])captures[1].NextView();
 }
@@ -771,6 +775,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         const bool ready=mesh12::Install(observe,enabled[0],enabled[1],
             field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep),release);
         releaseColour=release && ready;
+        instance12::Install(probe && ready);
     }
     if((observe || interface12) && shaders)ui12::Install(interface12);
     if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);
