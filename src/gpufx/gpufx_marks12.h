@@ -1,5 +1,6 @@
 #pragma once
-#include "gpufx_shared12.h"
+#include "gpufx_decal12.h"
+#include "gpufx_instance12_logic.h"
 #include <memory>
 
 namespace crew::marks12 {
@@ -39,6 +40,46 @@ struct Survey {
     D3D11_VIEWPORT vp{};
     bool predicate=false,geometry=false;
     const Material* Observe(ID3D11DeviceContext* c) noexcept;
+};
+struct Request {
+    ID3D11DeviceContext* context=nullptr;
+    UINT indices=0;
+    const decal12::Surfaces* surfaces=nullptr;
+    UINT64 session=0;
+    bool (*allowed)(UINT64) noexcept=nullptr;
+    bool (*layout)(ID3D11InputLayout*,UINT) noexcept=nullptr;
+    bool Current() const noexcept {return !allowed || allowed(session);}
+};
+struct Stats {
+    UINT recorded=0,original=0,executed=0,committed=0,mask=0,width=0,height=0,inputs=0,uploads=0,bytes=0;
+    UINT64 compared=0,changed=0,different=0;
+    UINT differing=0,x=0,y=0,plane=0;
+    instance12::ColourDelta colour;
+    bool proof=false,approved=false;
+    HRESULT hr=S_OK;
+    const char* failure=nullptr;
+    bool Qualified() const noexcept {
+        return proof && recorded && original==recorded && executed==recorded && !committed && mask &&
+               compared==UINT64(width)*height*28 && changed && !failure &&
+               (!different || colour.Safe(different,differing));
+    }
+};
+// Add retains a complete, replayable draw only on success. A rejected
+// command drains all earlier commands through their original states.
+// The owner draws that command on D3D11 and passes through to list end.
+class Renderer {
+    struct Impl;
+    std::unique_ptr<Impl> state_;
+public:
+    Renderer() noexcept;
+    ~Renderer() noexcept;
+    Renderer(const Renderer&)=delete;
+    Renderer& operator=(const Renderer&)=delete;
+    bool Add(const Request& command,Stats& s) noexcept;
+    void Finish(Stats& s) noexcept;
+    void Cancel(Stats& s) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
+    void Reset() noexcept;
 };
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept;
 }

@@ -1,6 +1,7 @@
 #include "gpufx_plant12.h"
 #include "../wind_grid.h"
 #include "gpufx_shared12.h"
+#include "gpufx_retire12.h"
 #include <algorithm>
 #include <new>
 #include <cstring>
@@ -557,6 +558,7 @@ struct Packet {
 };
 }
 struct Renderer::Impl {
+    retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext> owner;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -885,6 +887,7 @@ struct Renderer::Impl {
         return true;
     }
     bool Submit(Packet& p,const Draw& b,const Request& r,const Authority& auth,Proof* check,Stats& s) noexcept {
+        retirement.touched=true;
         Isolation guard(dc.Get(),isolated.Get());
         b.plan.Copy(dc.Get(),linear.Get());
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
@@ -905,6 +908,7 @@ struct Renderer::Impl {
         // Last reversible point. The bound material, grid and game-thread
         // permission must still match before submitting any shared output.
         if(!auth.Current() || wt::Read(r.context,r.time).get()!=r.binding)return Fail(s,"expired handoff",E_ABORT);
+        retirement.unconfirmed=true;
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);s.executed=true;
         // The original targets may use alpha blending. A successfully
         // submitted list can never be issued a second time on D3D11.
@@ -917,10 +921,13 @@ struct Renderer::Impl {
         if(FAILED(signal)) {
             ++producer;
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(queue->Signal(ready.Get(),producer)) &&
-               SUCCEEDED(ready->SetEventOnCompletion(producer,nullptr)))publish();
+               SUCCEEDED(ready->SetEventOnCompletion(producer,nullptr))) {
+                retirement.unconfirmed=false;publish();
+            }
             return Fail(s,"consumer signal",signal);
         }
         serial=p.complete=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(done->SetEventOnCompletion(next,nullptr)))publish();
@@ -979,13 +986,20 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
+bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
+    if(!state_)return true;
+    auto& p=*state_;
+    if(!p.retirement.Poll(context,p.owner.Get(),p.dc.Get(),p.ready.Get(),p.ready11.Get(),p.done.Get(),p.serial))
+        return false;
+    p.producer=0;Reset();return true;
+}
 void Renderer::Reset() noexcept {state_.reset();}
 bool Renderer::Run(Kind kind,const Request& r,const Authority& auth,Stats& s) noexcept {
     s=Stats{};
     if(!auth.Current())return Fail(s,"inactive",E_ABORT);
     Draw b;
     if(!b.Capture(kind,r,s))return false;
-    if(state_ && state_->owner.Get()!=r.context)Reset();
+    if(state_ && (state_->owner.Get()!=r.context || state_->retirement.tail))return Fail(s,"context retiring",E_ABORT);
     if(!state_) {
         state_.reset(new(std::nothrow) Impl);
         if(!state_)return Fail(s,"state",E_OUTOFMEMORY);

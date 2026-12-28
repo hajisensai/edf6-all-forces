@@ -1,10 +1,15 @@
 #include "gpufx_marks12.h"
+#include "gpufx_retire12.h"
+#include <algorithm>
+#include <new>
+#include <vector>
 #include <cstring>
 
 namespace crew::marks12 {
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr GUID marker{0x55d0a290,0x9335,0x4c19,{0x9c,0xd4,0x33,0x95,0x0f,0x63,0xc9,0x41}};
+constexpr GUID code{0xec7bfd2d,0x9776,0x481c,{0x90,0x3f,0x25,0xcc,0x00,0x5c,0x60,0x54}};
 UINT Width(ID3D11Buffer* source) noexcept {
     if(!source)return 0;
     D3D11_BUFFER_DESC d{};source->GetDesc(&d);return d.ByteWidth;
@@ -29,7 +34,8 @@ const Material* Match(UINT vertex,UINT pixel) noexcept {
 }
 void Remember(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept {
     const auto* program=Identify(bytes,length);
-    if(shader && program)shader->SetPrivateData(marker,sizeof(UINT),&program->hash);
+    if(shader && program && SUCCEEDED(shader->SetPrivateData(code,UINT(length),bytes)))
+        shader->SetPrivateData(marker,sizeof(UINT),&program->hash);
 }
 UINT Shader(ID3D11DeviceChild* shader) noexcept {
     UINT result=0,bytes=sizeof(result);
@@ -105,4 +111,5 @@ const Material* Survey::Observe(ID3D11DeviceContext* c) noexcept {
     c->RSGetViewports(&viewports,nullptr);if(viewports==1)c->RSGetViewports(&viewports,&vp);
     return Match(vertex,pixel);
 }
+#include "gpufx_marks12_native.inc"
 }

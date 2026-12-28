@@ -1,5 +1,6 @@
 #include "gpufx_plant12.h"
 #include "gpufx_mesh12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -62,7 +63,8 @@ struct Report {
     }
 };
 thread_local Report report;
-thread_local Renderer renderer;
+thread_local retire12::SessionOwner<Renderer> renderer;
+void Collect(ID3D11DeviceContext* c) noexcept {renderer.Collect(c,session.load(std::memory_order_acquire));}
 }
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept {
     if(installed.load(std::memory_order_acquire))Remember(shader,bytes,size);
@@ -70,7 +72,7 @@ void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept {
 bool Take(Kind kind,const Request& r) noexcept {
     if(!installed.load(std::memory_order_acquire) || unsigned(kind)>2 || r.pass>2)return false;
     const auto active=session.load(std::memory_order_acquire);
-    if(report.generation!=(active>>1)){renderer.Reset();report=Report{};report.generation=active>>1;}
+    if(report.generation!=(active>>1)){report=Report{};report.generation=active>>1;}
     if(!(active&1))return false;
     report.Observe(kind,r);
     auto& t=report.paths[unsigned(kind)][r.pass];
@@ -81,7 +83,10 @@ bool Take(Kind kind,const Request& r) noexcept {
         r.context->IAGetInputLayout(&layout);
         if(!mesh12::FieldLayout(layout.Get(),24))s.failure="unknown grass layout";
     }
-    const bool taken=!s.failure && renderer.Run(kind,r,{active,&Allowed},s);
+    const bool taken=!s.failure && renderer.Use(r.context,active,[&](Renderer& native) noexcept {
+        return native.Run(kind,r,{active,&Allowed},s);
+    });
+    if(!taken && !s.failure)s.failure="retiring";
     if(s.executed) {
         coverage::Count(site,coverage::Op::DrawIndexedInstanced,
             s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
@@ -110,7 +115,7 @@ bool Take(Kind kind,const Request& r) noexcept {
 }
 bool InstallNativePlant12(bool enabled) noexcept {
     if(!enabled)return false;
-    const bool verified=plant12::Verified();
+    const bool verified=plant12::Verified() && retire12::Listen(&plant12::Collect);
     plant12::installed.store(verified,std::memory_order_release);
     Log("PLANT12 installed=%d offlineOnly=1 survey=0 privateDepth=1 sharedColour=1",verified);
     return verified;

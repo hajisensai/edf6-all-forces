@@ -3,6 +3,7 @@
 #include "gpufx_marks12.h"
 #include "gpufx_decal12.h"
 #include "gpufx_mesh12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -78,16 +79,84 @@ struct Trace {
     }
 };
 thread_local Trace trace;
+bool Allowed(UINT64 token) noexcept {
+    return (token&1u) && session.load(std::memory_order_acquire)==token;
+}
+struct Batch {
+    Renderer renderer;
+    Stats pending{};
+    UINT64 generation=0,lists=0,calls=0,published=0,proofs=0,fallback=0,extra=0;
+    UINT commands=0,passed=0,profiles=0;
+    bool blocked=false;
+    bool TryRetire(ID3D11DeviceContext* c) noexcept {return !commands && renderer.TryRetire(c);}
+    bool Add(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {
+        const auto active=session.load(std::memory_order_acquire);
+        if(!commands) {
+            if(generation!=(active>>1)) {
+                generation=active>>1;lists=calls=published=proofs=fallback=extra=profiles=0;
+                trace={};trace.generation=generation;
+            }
+            if(!(active&1))return false;
+        }
+        ++commands;
+        if(c && Allowed(active))trace.Record(c,n);
+        if(blocked){++passed;return false;}
+        if(!c || !Allowed(active) || (active>>1)!=generation || first || base) {
+            renderer.Cancel(pending);
+            pending.failure="session or arguments";
+        } else if(renderer.Add({c,n,&decal12::ActiveSurfaces(),active,&Allowed,&mesh12::FieldLayout},pending))return true;
+        ++passed;blocked=true;
+        return false;
+    }
+    void End() noexcept {
+        if(!commands)return;
+        auto& s=pending;
+        if(!blocked)renderer.Finish(s);
+        if(s.original)coverage::Count(site,coverage::Op::DrawIndexed,coverage::Path::Game11,s.original);
+        if(s.executed)coverage::Count(site,coverage::Op::DrawIndexedInstanced,
+            s.proof?coverage::Path::Proof12:s.committed?coverage::Path::Native12:coverage::Path::Extra12,s.executed);
+        ++lists;calls+=commands;published+=s.committed;
+        if(s.proof)proofs+=s.original;else fallback+=s.original;
+        fallback+=passed;if(s.executed && !s.proof && !s.committed)extra+=s.executed;
+        if(s.committed)profiles|=s.mask;
+        const auto* status=s.failure?s.failure:s.proof?"proof":"active";
+        if(s.proof)Log("MARKS12 proof generation=%llu list=%llu draws=%u recorded=%u original=%u executed=%u "
+            "profiles=%02X inputs=%02X extent=%ux%u compared=%llu changed=%llu different=%llu slots=%X "
+            "first=%u/%u,%u approved=%d status=%s hr=%08lX rounded=%llu unsafe=%llu visibility=%llu maxSteps=%u",
+            generation,lists,commands,s.recorded,s.original,
+            s.executed,s.mask,s.inputs,s.width,s.height,s.compared,s.changed,s.different,s.differing,s.plane,
+            s.x,s.y,s.approved,status,s.hr,s.colour.roundingPixels,s.colour.unsafePixels,s.colour.visibilityChanges,
+            s.colour.maxSteps);
+        if(s.proof || lists<=3 || (s.committed && published==s.committed) || !(lists%300))
+            Log("MARKS12 draw generation=%llu lists=%llu calls=%llu native=%llu proof=%llu fallback=%llu extra=%llu "
+                "profiles=%02X last=%u/%u recorded=%u inputs=%02X textures=%u bytes=%u status=%s hr=%08lX",
+                generation,lists,calls,published,proofs,fallback,extra,profiles,s.committed,commands,s.recorded,
+                s.inputs,s.uploads,s.bytes,status,s.hr);
+        blocked=false;passed=commands=0;pending={};
+    }
+};
+thread_local retire12::SessionOwner<Batch> batch;
+void Collect(ID3D11DeviceContext* c) noexcept {
+    const auto* live=batch.Get();
+    if(!live || !live->commands)batch.Collect(c,session.load(std::memory_order_acquire));
+}
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {
-    const auto id=session.load(std::memory_order_acquire);
-    if(installed.load(std::memory_order_acquire) && (id&1) && c && !first && !base) {
-        if(trace.generation!=(id>>1)){trace={};trace.generation=id>>1;}
-        trace.Record(c,n);
+    if(installed.load(std::memory_order_acquire)) {
+        if(auto* current=batch.Get();current && current->commands) {
+            // Keep this owner until the verified loop exit, even when
+            // permission changes. Add will replay the pending prefix.
+            if(current->Add(c,n,first,base))return;
+        } else if(batch.Use(c,session.load(std::memory_order_acquire),
+                  [&](Batch& b) noexcept {return b.Add(c,n,first,base);}))return;
     }
     c->DrawIndexed(n,first,base);
     coverage::Count(site,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
-void End() noexcept {trace.End();decal12::ReleaseSurfaces();}
+void End() noexcept {
+    if(!installed.load(std::memory_order_acquire))return;
+    if(auto* current=batch.Get())current->End();
+    trace.End();decal12::ReleaseSurfaces();
+}
 bool Attach() noexcept {
     // Reproduce iterator advancement, including skips of dummy materials.
     // The call thunk contributes one return address. A non-final iteration
@@ -114,10 +183,10 @@ void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept {
 bool InstallNativeMarks12(bool enabled) noexcept {
     if(!enabled)return false;
     const auto verified=marks12::Verified();
-    const bool ready=verified && marks12::Attach();
+    const bool ready=verified && retire12::Listen(&marks12::Collect) && marks12::Attach();
     if(ready)decal12::EnableMarks();
     marks12::installed.store(ready,std::memory_order_release);
-    Log("MARKS12 installed=%d verified=%d offlineOnly=1 survey=1",ready,verified);
+    Log("MARKS12 installed=%d verified=%d offlineOnly=1 survey=0 ordered=1",ready,verified);
     return ready;
 }
 void SetNativeMarks12Offline(bool value) noexcept {
