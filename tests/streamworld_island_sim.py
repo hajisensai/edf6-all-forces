@@ -168,6 +168,105 @@ class Memory:
             check(self.blocks.pop(data)==size, 'allocation size changed')
 
 
+def verify_rays(vm, phase, bodies, identifiers, region, stale):
+    """The same complete world and targeted entry points as the observer."""
+    m, base, call = vm.m, vm.base, vm.call
+    q, d, b = vm.q, vm.d, vm.b
+    fixture = {}
+
+    def allocate(size):
+        block = vm.alloc(size)
+        fixture[block] = size
+        return block
+
+    def scalar(at, value=None):
+        if value is None:
+            return struct.unpack('<f', m.mem_read(at, 4))[0]
+        m.mem_write(at, struct.pack('<f', value))
+
+    # Only the allocator and destructor of the temporary scratch
+    # objects are supplied. The original 0xDD1590 builds each copy.
+    template, table = allocate(0x1000), allocate(32)
+    q(base+0x20f1d00, template)
+    q(template+0x8a0, table)
+    q(template+0x8a8, 0x110)
+    q(template+0x8b0, 1)
+    q(table+0x10, EXTERNAL+0x400)
+
+    def reclaim(obj, *_):
+        check(vm.blocks.pop(obj)==0x110, 'unexpected scratch size')
+
+    vm.external(EXTERNAL+0x400, reclaim)
+    shapes = allocate(0x10040)
+    q(base+0x20f1930, shapes)
+    call(0xd9e510, shapes+0x18)
+    check(q(shapes+0x2c0)==base+0xd98cd0, 'native capsule dispatcher missing')
+    owner, world, group, shape = allocate(512), allocate(0x1000), allocate(256), allocate(128)
+    q(owner+0x58, world)
+    q(world+0x20, base+0x18bc9c0)
+    q(world+0x38, bodies)
+    d(world+0x40, 8)
+    q(world+0x4d8, group)
+    q(world+0x4e0, phase)
+    q(group, base+0x18bbfc0)
+    # The two layer rows needed by this fixture: damage and terrain.
+    d(group+0x24+4*13, 1<<7 | 1<<15)
+    d(group+0x24+4*22, 1<<15)
+    b(shape+0x18, 2)
+    scalar(shape+0x20, .22)
+    d(shape+0x40, 16)
+    scalar(shape+0x54, -.5)
+    scalar(shape+0x60, .5)
+    for slot in identifiers:
+        p = bodies+slot*0xb0
+        for off in (0, 0x14, 0x28):
+            scalar(p+off, 1.)
+        scalar(p+0x30, .02*slot)
+        scalar(p+0x34, 1.)
+        q(p+0x78, shape)
+        d(p+0x8c, 7 if slot in (1, 2, 5) else 15)
+    ids, ray, sink = allocate(48), allocate(48), allocate(160)
+    q(sink, base+0x1768b78)
+    before = dict(vm.blocks)
+
+    def cast(layer, chosen, z=0.):
+        m.mem_write(ray, struct.pack('<8fII', -1.,1.,z,1.,1.,1.,z,1.,layer,0))
+        call(0xfdf00, sink)
+        if chosen is None:
+            call(0x11a7ee0, owner, sink, ray)
+        else:
+            for i, ident in enumerate(chosen):
+                d(ids+4*i, ident)
+            call(0x11a7480, owner, sink, ray, ids, len(chosen))
+        check(before==vm.blocks and q(vm.pool+0x18)==vm.scratch, 'ray scratch leak')
+        ident = d(sink+0x78)
+        if ident!=0xffffff:
+            expected = .02*(ident & 0xffffff)-.22
+            check(abs(scalar(sink+0x30)-expected)<1.e-5 and
+                  abs(scalar(sink+0x50)-(expected+1.)/2.)<1.e-5 and scalar(sink+0x40)<-.999,
+                  'incorrect position, flight fraction or normal')
+        return ident
+
+    check(cast(13, None)==identifiers[1], 'unfiltered mixed-island control')
+    for area in (0, 1):
+        selected = [i for s,i in identifiers.items() if region[s]==area]
+        check(cast(13, selected)==identifiers[area+1], 'incorrect attack owner')
+        check(cast(22, selected)==identifiers[area+3], 'map ray hit a person')
+        check(cast(13, selected, .24)==0xffffff, 'capsule near miss')
+        flag = bodies+0xb0*(area+1)+0x88
+        b(flag, 0)
+        check(cast(13, selected)==identifiers[area+1], 'unregistered group member missing')
+        b(flag, 1)
+    # Deliberate negative control. The raw native list reader chooses
+    # by slot. Querying a retired generation without first validating
+    # the supplied ID would silently select its replacement.
+    check(not call(0xdac200, world+0x20, stale) and call(0xdac200, world+0x20, identifiers[5]),
+          'the original generation check did not distinguish the replacement')
+    check(cast(13, [stale])==identifiers[5], 'unchecked list no longer behaves as expected')
+    print('WorldRay, RayToBodies, unregistered child, nearest hit and stale generation verified')
+    return fixture
+
+
 def verify(image):
     vm = Memory(image)
     m, base, alloc, call = vm.m, vm.base, vm.alloc, vm.call
@@ -325,6 +424,7 @@ def verify(image):
     check_roster()
     check_visibility(assigned)
     check(gone not in visible(2), 'old generation survived')
+    before.update(verify_rays(vm, phase, bodies, identifiers, assigned, gone))
     call(0x16001d0, phase)
     check(q(config+16)==1 and vm.blocks==before, 'teardown did not restore ownership')
     print(f'streamworld islands: {ROWS} native trees, {moves} transfers checked before and after sync, '
