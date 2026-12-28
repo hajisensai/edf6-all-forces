@@ -1,7 +1,8 @@
-// Windows-only read-only private EDF.dll mapping. The stock shift
-// task, full 18-part dispatch, state machine, transform calculation,
-// pending-add check and instance refresh all execute unchanged. Only
-// the receiving Havok interface is represented by an isolated recorder.
+// Windows-only private EDF.dll mapping, no entry point. The stock
+// shift, 18-part dispatch, transform, pending-add check and instance
+// refresh execute unchanged against a receiving test interface.
+// Isolated lookup and island fixtures also run native query and tree
+// code against local data. No game, on-disk change or live pointers.
 #define NOMINMAX
 #include <Windows.h>
 #include "streamworld_shift_reserve.h"
@@ -21,6 +22,120 @@ unsigned checks=0,failed=0;
 #define CHECK(c) do {++checks;if(!(c)){if(++failed<=20)std::printf("FAIL %d %s\n",__LINE__,#c);}}while(0)
 Byte* image=nullptr;
 template<class T> T& At(Byte* p,std::size_t offset) {return *reinterpret_cast<T*>(p+offset);}
+// A full body ID identifies a generation in *one* holder. Run
+// the original property lookup, wrapper resolution and object
+// resolution on two isolated property tables. No test replacement
+// functions and no copies taken from a live scene. The data pointer
+// belongs only to this private, uninitialized image.
+namespace lookup {
+using Word=std::uint32_t;
+struct Region {unsigned start,end;std::uint64_t hash;};
+constexpr Region kSites[]={
+    {0x1062A0,0x106368,0xC90EA20D22599245ull},
+    {0x106370,0x1063EA,0x7657B11F234CA3EBull},
+    {0x1606300,0x1606550,0xEB2A6DBFB84BD7E7ull},
+    {0x15FB510,0x15FBA74,0x55D21AA9ED8E989Dull},
+    {0x1605CC0,0x1605DBF,0x71B036F2B898745Eull},
+    {0x1604960,0x1604B2D,0xFC8191C6A65EEFBEull},
+    {0x14CA680,0x14CA740,0x81B8B4BDE06A4169ull},
+    {0x14C2B10,0x14C4472,0x61C83E180B8E890Dull},
+    {0x1600DB0,0x1600F78,0xE1B5EB43D602D0ABull},
+    {0x12D8700,0x12D8751,0x20DDB7B4C0EF86CCull},
+    {0xD9E510,0xDA00FA,0x828EF38E322B08F5ull},
+    {0xE48C70,0xE48DE3,0x38421BD05860243Full},
+    {0xE48E40,0xE49069,0x14133A6BA6C7BA91ull},
+    {0xE53330,0xE53B28,0xC1E0AF662D864FF6ull},
+    {0xDE96C0,0xDE9740,0x24A5E6D5BCE4C02Cull},
+    {0xDD2A80,0xDD2BE4,0x3B61E3F009B42B3Dull},
+    {0xD98A80,0xD98B3B,0x39C66CC4BFDA2A0Aull},
+    {0x108260,0x1082DD,0x5AFA5A44AF88BDB4ull},
+    {0x11AD2E0,0x11AD340,0xD69F3A18130C4667ull},
+    {0xDAC200,0xDAC234,0x52B86E4E8BFBCCCEull},
+    {0xDAB360,0xDAB3F9,0xD1E1A4A52F786C96ull},
+    {0xE3E770,0xE3E7E1,0x44DF076A08030DF3ull}
+};
+bool Compatible() {
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image);
+    auto* pe=reinterpret_cast<IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
+    if(pe->FileHeader.TimeDateStamp!=0x678CCB46 || pe->OptionalHeader.SizeOfImage<0x20F1938 ||
+       At<Byte*>(image,0x18BC9C0+13*8)!=image+0xDAC200 ||
+       At<Byte*>(image,0x18BC9C0+29*8)!=image+0xDAB360 ||
+       At<Byte*>(image,0x1C21450+0x70)!=image+0x1606300 ||
+       At<Byte*>(image,0x1C21818+8)!=image+0x1600DB0)return false;
+    for(const auto& block:kSites) {
+        std::uint64_t h=0xCBF29CE484222325ull;
+        for(unsigned i=block.start;i<block.end;++i)h=(h^image[i])*1099511628211ull;
+        if(h!=block.hash)return false;
+    }
+    return true;
+}
+template<unsigned Count> struct Compact {
+    static_assert(Count<32);
+    alignas(16) Byte world[0x1000]{},body[Count+1][0xB0]{},wrapper[Count+1][0x110]{};
+    alignas(16) Byte map[4][16]{},records[2][48]{},actor[Count+1][64]{};
+    Word present[2]{};
+    void* value[2][Count+1]{};
+    void Body(Byte* owner,Word id) {
+        At<void*>(owner,0x58)=world;
+        At<void*>(world,0x20)=image+0x18BC9C0;
+        At<void*>(world,0x38)=body;
+        At<Word>(world,0x40)=Count+1;
+        const unsigned slot=id&0xFFFFFFu;
+        if(!slot || slot>Count){CHECK(false);return;}
+        At<Word>(body[slot],0x50)=id;
+        At<Word>(body[slot],0x54)=2;
+        At<Word>(wrapper[slot],0xF0)=id;
+        At<void*>(wrapper[slot],0x100)=owner;
+        At<void*>(world,0xD8)=map;
+        At<Word>(world,0xE4)=3;
+        std::memset(map,0xff,sizeof map);
+        for(unsigned i=0;i<2;++i) {
+            Word key=i ? 0x8001u : 0u;
+            Word row=(_byteswap_ulong(key*0x9E3779B1u)&3u);
+            if(i && !row)++row;
+            At<std::uint16_t>(map[row],0)=static_cast<std::uint16_t>(key);
+            At<void*>(map[row],8)=records[i];
+            At<void*>(records[i],8)=&present[i];
+            At<Word>(records[i],0x18)=Count+1;
+            present[i]|=1u<<slot;
+            At<void*>(records[i],0x20)=value[i];
+            value[i][slot]=i ? static_cast<void*>(wrapper[slot]) : static_cast<void*>(actor[slot]);
+        }
+    }
+};
+void Run() {
+    alignas(16) Byte system[0xD00]{};
+    Compact<1> a,b;
+    auto* primary=system+0x10;
+    auto* accessory=system+0x130;
+    const auto resolve=reinterpret_cast<const void*(__fastcall*)(Word)>(image+0x108260);
+    const auto entry=reinterpret_cast<const void*(__fastcall*)(Byte*,Word)>(image+0x11AD2E0);
+    auto& current=At<Byte*>(image,0x20B2958);
+    CHECK(!current);
+    if(current)return;
+    current=system;
+    unsigned conflicts=0,missing=0;
+    for(unsigned gen=0;gen<256;++gen) {
+        Word id=1u+(gen<<24);
+        Word other=id^0x40000000u;
+        a.Body(primary,id);b.Body(accessory,id);
+        CHECK(entry(primary,id)==a.wrapper[1]);
+        CHECK(entry(accessory,id)==b.wrapper[1]);
+        CHECK(resolve(id)==a.actor[1]);
+        conflicts+=resolve(id)!=b.actor[1];
+        b.Body(accessory,other);
+        CHECK(entry(accessory,other)==b.wrapper[1]);
+        CHECK(entry(primary,other)==nullptr);
+        CHECK(resolve(other)==nullptr);
+        missing+=resolve(other)==nullptr;
+        CHECK(resolve(id)==a.actor[1]);
+        CHECK(resolve(0xFFFFFFFFu)==nullptr);
+    }
+    current=nullptr;
+    CHECK(conflicts==256 && missing==256);
+    std::printf("primary and accessory lookup: 256 generations, exact-ID collisions=%u other-generation inaccessible=%u\n",conflicts,missing);
+}
+} // namespace lookup
 void Identity(float* m,float x,float y,float z) {
     std::memset(m,0,64);
     m[0]=m[5]=m[10]=m[15]=1.f;m[12]=x;m[13]=y;m[14]=z;
@@ -62,7 +177,7 @@ unsigned Index(U id) {
 Byte* __fastcall Lookup(void*,U id) {return scene.bodies[kFirst+Index(id)];}
 void __fastcall Quality(void*,U id,U,U,U) {CHECK(Index(id)<rs::count);}
 void __fastcall Mass(void*,U id,float,U) {CHECK(Index(id)<rs::count);}
-void __fastcall ResetMotion(void*,U id,U) {CHECK(Index(id)<rs::count);}
+void __fastcall ActivateBody(void*,U id,U) {CHECK(Index(id)<rs::count);}
 void __fastcall Transform(void*,U id,const void*,const double* p,U) {
     const auto i=Index(id);
     CHECK(scene.bodies[kFirst+i][0x88]==0);
@@ -92,7 +207,7 @@ void World::Reset() {
     write[17]=reinterpret_cast<void*>(&Transform);
     write[31]=reinterpret_cast<void*>(&Mass);
     write[37]=reinterpret_cast<void*>(&Quality);
-    write[41]=reinterpret_cast<void*>(&ResetMotion);
+    write[41]=reinterpret_cast<void*>(&ActivateBody);
     read[14]=image+0xDAC150;read[16]=reinterpret_cast<void*>(&Lookup);
     At<void*>(table,0x18)=write;At<void*>(table,0x20)=read;
     At<void*>(table,0x38)=bodies;At<U>(table,0x40)=kSlots;
@@ -127,7 +242,7 @@ void World::Reset() {
         m[0x5F]=1;
     }
 }
-void World::Shift(const float* by) {
+void ShiftRange(Byte* table,const float* by,U first,U last,U motionStart,U motionEnd) {
     // One worker with three native task streams. Range cursor, pose
     // split and both AABB paths are executed by EDF.dll itself.
     alignas(64) Byte task[0x1B10]{},context[64]{},keys[128]{};
@@ -140,10 +255,13 @@ void World::Shift(const float* by) {
         At<int>(q,4)=1;At<int>(q,8)=128;At<int>(q,12)=1;
         At<void*>(q,0x40)=keys;At<int>(q,0x48)=2;
         At<void*>(q,0x490)=work[i];At<int>(q,0x498)=1;
-        work[i][1]=i==0 ? kMotions : kSlots;
+        work[i][0]=i==0 ? motionStart : first;
+        work[i][1]=i==0 ? motionEnd : last;
     }
     reinterpret_cast<void(__fastcall*)(void*,void*)>(image+0xE84620)(task,context);
 }
+void World::Shift(const float* by) {ShiftRange(table,by,0,kSlots,0,kMotions);}
+#include "streamworld_shift_islands.inc"
 void InstalledGate() {
     namespace mt=crew::objmt;
     static_assert(mt::kPoseGate==rs::kPoseSite && mt::kPoseFunction==rs::kPoseEntry);
@@ -397,6 +515,11 @@ int main(int argc,char** argv) {
     if(hdr->FileHeader.TimeDateStamp!=0x678CCB46 || hdr->OptionalHeader.SizeOfImage<0x20B2958 || !rs::Version(image) || rs::Mismatch(image)) {
         std::puts("FAIL: reserved ragdoll native path differs");return 1;
     }
+    if(!lookup::Compatible()) {
+        std::puts("FAIL: native body and owner query differs");return 1;
+    }
+    lookup::Run();
+    islands::Run();
     InstalledGate();
     scene.Reset();Pending();
     std::puts("pending and generation controls checked");
