@@ -20,6 +20,7 @@
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
 #include "streamworld_shift_exposure.h"
+#include "streamworld_shift_reserve.h"
 #include "streamworld_anchor.h"
 #include "streamworld_origin_limits.h"
 #include "streamworld_point.h"
@@ -1080,6 +1081,7 @@ static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
 }
 
 #include "streamworld_shift_dormant.inc"
+#include "streamworld_shift_standby.inc"
 
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
@@ -1162,7 +1164,9 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         }
         if(from)PreparePlaced();
     } catch(...) { return false; }   // no memory: nothing moved yet
+    standby::Transaction reserved;
     if(done && done->observeJourney && destination) {
+        reserved.Begin(holders[0]);
         try {
             for(int w=0;w<2;++w)if(holders[w])
                 dormant::Before(holders[w],w,by,destination->epoch,inactive[w]);
@@ -1185,6 +1189,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         m.kept+=static_cast<unsigned>(kept[w].size());
         MoveWorldBoxes(holders[w],by,boxes[w]);
         if(destination && !inactive[w].empty())dormant::After(holders[w],w,by,destination->epoch,inactive[w]);
+        if(w==0 && done && done->observeJourney && destination)reserved.End(holders[w],by,destination->epoch);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
     if(from) {

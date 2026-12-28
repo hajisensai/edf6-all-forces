@@ -1243,3 +1243,5 @@ src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生�
 src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
 src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
 src/particle_ring.h	Emitter	center,extent	scratch	Prepare 在原版绘制前用本轮同一环中所有快照重算边界，不在插件内保存额外包围盒
+src/streamworld_shift_reserve.h	Pose	high,low,box,previous	scratch	同帧记录未加入骨体的高低位与两套边界，原生位移前后逐项对照
+src/streamworld_shift_reserve.h	Pose	centre	scratch	仅本次调用内读取本体独占的运动中心，不跨帧保存
