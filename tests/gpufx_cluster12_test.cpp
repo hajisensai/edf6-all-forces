@@ -17,8 +17,17 @@ bool Contracts() {
     c.x=c.z=1;c.y=cells;c.count=maxLights;
     REQUIRE(c.Valid());++c.count;REQUIRE(!c.Valid());c.count=0;--c.y;REQUIRE(!c.Valid());
     Stats s;s.executed=s.original=true;s.compared=outputBytes;s.inputCompared=inputBytes;
-    REQUIRE(!s.Exact(0));s.changed[1]=4;REQUIRE(s.Exact(0));
-    s.hostCount=s.nativeCount=6;REQUIRE(s.Exact(6) && !s.Exact(0));
+    REQUIRE(!s.Exact(0));s.changed[1]=4;REQUIRE(!s.Exact(0));
+    s.controlExecuted=s.controlOriginal=true;
+    s.control.compared=outputBytes;s.control.inputCompared=inputBytes;
+    for(auto& v:s.control.changed)v=cells*4;
+    REQUIRE(s.Exact(0) && !s.Exact(1));
+    --s.control.changed[0];REQUIRE(!s.Exact(0));++s.control.changed[0];
+    ++s.control.maskErrors;REQUIRE(!s.Exact(0));s.control.maskErrors=0;
+    ++s.flagErrors;REQUIRE(!s.Exact(0));s.flagErrors=0;
+    s.hostCount=s.nativeCount=6;REQUIRE(!s.Exact(6));
+    s.controlExecuted=s.controlOriginal=false;
+    REQUIRE(s.Exact(6) && !s.Exact(0));
     s.returnedDifferent=1;REQUIRE(!s.Exact(6));s.returnedDifferent=0;
     s.inputDifferent=1;REQUIRE(!s.Exact(6));s.inputDifferent=0;
     s.different=1;REQUIRE(!s.Exact(6));
@@ -221,9 +230,19 @@ struct Fixture {
         REQUIRE(!engine.Run(dc,c,s) && !s.executed);
         engine.Reset();
         c=Prepare(0,2,true);
-        REQUIRE(engine.Run(dc,c,s) && s.original && !s.approved && !s.different &&
+        REQUIRE(engine.Run(dc,c,s) && s.original && s.Exact(0) && s.approved && !s.committed &&
                 !s.changed[0] && !s.changed[1] && !s.changed[2]);
-        REQUIRE(!engine.Run(dc,c,s) && !s.executed);
+        REQUIRE(s.controlExecuted && s.controlOriginal && !s.inputSeedErrors &&
+                s.control.changed[0]==512 && s.control.changed[1]==512 && s.control.changed[2]==512);
+        std::printf("cluster12 empty original=%u private=%u flags=%u/%u/%u maskErrors=%u exact=1\n",
+            s.compared,s.control.compared,s.control.changed[0],s.control.changed[1],
+            s.control.changed[2],s.control.maskErrors);
+        Snapshot check;
+        REQUIRE(check.Make(device));
+        check.Capture(dc,outputs,reference,0,2);REQUIRE(check.Same(dc));
+        c=Prepare(0,3);
+        REQUIRE(engine.Run(dc,c,s) && s.committed && !s.original && !s.controlExecuted);
+        check.Capture(dc,outputs,reference,0,3);REQUIRE(check.Same(dc));
         return true;
     }
     bool Test(Renderer& engine,bool matrix) {
@@ -267,6 +286,11 @@ struct Fixture {
         std::puts("cluster12 batch=6 exact=6 immediate=0 retire=1");
         auto c=Prepare(maxLights,37);Stats s;
         REQUIRE(engine.Run(dc,c,s) && s.Exact(maxLights));
+        // Populated proof cannot authorize even one empty batch.
+        c=Prepare(0,38);
+        REQUIRE(engine.Run(dc,c,s) && s.original && s.Exact(0) && s.controlExecuted && !s.committed);
+        c=Prepare(maxLights,39);
+        REQUIRE(engine.Run(dc,c,s) && s.committed && !s.controlExecuted);
         return true;
     }
 };

@@ -49,11 +49,16 @@ void Update(Byte* cb,Byte* native,const void* data) {
 struct Batch {
     Renderer renderer;
     UINT64 epoch=0,calls=0,skipped=0,frames=0,proof=0,approved=0,fallback=0,native=0,reused=0,empty=0,lights=0;
+    UINT64 ticket[2]{},byKind[2]{},controls=0;
+    bool published[2]{};
     bool Take(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) noexcept {
         ++calls;
         const auto p=current;current={};
         const auto active=session.load(std::memory_order_acquire);
-        if(epoch!=(active>>1)){renderer.Reset();epoch=active>>1;}
+        if(epoch!=(active>>1)){
+            renderer.Reset();epoch=active>>1;ticket[0]=ticket[1]=0;
+            published[0]=published[1]=false;
+        }
         if(!(active&1)){++skipped;return false;}
         ++frames;
         Command c{};
@@ -73,23 +78,47 @@ struct Batch {
         if(s.executed)coverage::Count(site,coverage::Op::Dispatch,
             s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
         if(s.original)coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
+        if(s.controlExecuted)coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
+        if(s.controlOriginal)coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
         const char* status=!valid?"capture":s.failure?s.failure:s.original?"proof":"active";
+        const auto profile=unsigned(c.count!=0);
+        const char* kind=profile?"populated":"empty";
+        const bool publish=s.committed && !published[profile];
         if(s.original) {
-            ++proof;approved+=s.approved;
+            ++proof;approved+=s.approved;++byKind[profile];
+            ticket[profile]=s.approved?proof:0;published[profile]=false;
             Log("CLUSTER12 proof generation=%llu n=%llu lights=%u host=%u native=%u groups=%ux%ux%u "
                 "inputs=%u inputDifferent=%u returnedDifferent=%u compared=%u changed=%u/%u/%u "
-                "different=%u first=%u/%08X/%08X approved=%d status=%s hr=%08lX",
+                "different=%u first=%u/%08X/%08X approved=%d status=%s hr=%08lX kind=%s flagErrors=%u maskErrors=%u",
                 epoch,proof,c.count,s.hostCount,s.nativeCount,x,y,z,s.inputCompared,s.inputDifferent,
                 s.returnedDifferent,s.compared,s.changed[0],s.changed[1],s.changed[2],s.different,
-                s.first,s.reference,s.candidate,s.approved,status,s.hr);
+                s.first,s.reference,s.candidate,s.approved,status,s.hr,kind,s.flagErrors,s.maskErrors);
+            if(!profile) {
+                const auto& q=s.control;
+                controls+=s.controlOriginal;
+                Log("CLUSTER12 control generation=%llu n=%llu kind=empty executed=%d reference=%d host=%u native=%u "
+                    "inputs=%u inputDifferent=%u seedErrors=%u returnedDifferent=%u compared=%u changed=%u/%u/%u "
+                    "different=%u flagErrors=%u maskErrors=%u approved=%d",
+                    epoch,proof,s.controlExecuted,s.controlOriginal,q.hostCount,q.nativeCount,q.inputCompared,
+                    q.inputDifferent,s.inputSeedErrors,q.returnedDifferent,q.compared,q.changed[0],q.changed[1],
+                    q.changed[2],q.different,q.flagErrors,q.maskErrors,s.approved);
+            }
         } else if(s.committed) {
             ++native;reused+=s.reused;empty+=c.count==0;lights+=c.count;
+            if(publish) {
+                published[profile]=true;
+                Log("CLUSTER12 publish generation=%llu n=%llu kind=%s count=%u frame=%llu native=%llu "
+                    "outputs=3 bytes=%u executed=%d original=%d control=%d",
+                    epoch,ticket[profile],kind,c.count,frames,native,outputBytes,s.executed,s.original,
+                    s.controlExecuted || s.controlOriginal);
+            }
         } else ++fallback;
-        if(s.original || (s.committed && native==1) || (!taken && fallback<=3) || frames%1800==0)
+        if(s.original || publish || (!taken && fallback<=3) || frames%1800==0)
             Log("CLUSTER12 generation=%llu frames=%llu native=%llu proof=%llu fallback=%llu approved=%llu "
-                "count=%u lights=%llu empty=%llu reused=%llu copies=%u/%u status=%s hr=%08lX calls=%llu skipped=%llu",
+                "count=%u lights=%llu empty=%llu reused=%llu copies=%u/%u status=%s hr=%08lX calls=%llu skipped=%llu "
+                "populated=%llu emptyProof=%llu populatedProof=%llu controls=%llu",
                 epoch,frames,native,proof,fallback,approved,c.count,lights,empty,reused,s.copies11,s.copies12,
-                status,s.hr,calls,skipped);
+                status,s.hr,calls,skipped,native-empty,byKind[0],byKind[1],controls);
         return taken;
     }
 };

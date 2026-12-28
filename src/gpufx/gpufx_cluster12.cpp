@@ -127,6 +127,10 @@ struct Snapshot {
             for(UINT j=0;j<outputBytes;++j) {
                 s.changed[j/planeBytes]+=host[historyAt+j]!=expected[j];
                 s.returnedDifferent+=returned[j]!=native[resultOffset+j];
+                if(!c.count) {
+                    if(j%cellBytes>=cellBytes-4)s.flagErrors+=expected[j]!=0;
+                    else s.maskErrors+=expected[j]!=host[historyAt+j];
+                }
                 if(returned[j]==expected[j])continue;
                 if(!s.different) {
                     s.first=j;
@@ -142,6 +146,7 @@ struct Snapshot {
         if(FAILED(hr))return Fail(s,"native map",hr);
         if(c.count!=s.hostCount || c.count!=s.nativeCount)return Fail(s,"count",E_FAIL);
         if(s.inputDifferent || s.returnedDifferent)return Fail(s,"transfer",E_FAIL);
+        if(s.flagErrors || s.maskErrors)return Fail(s,"empty contract",E_FAIL);
         return !s.different || Fail(s,"mask",E_FAIL);
     }
 };
@@ -180,7 +185,7 @@ struct Renderer::Impl {
     Packet packets[16];
     UINT64 serial=0,producer=0;
     UINT unchanged=0;
-    bool approved=false,closed=false,empty=false;
+    bool approved[2]{},rejected[2]{},closed=false;
     ~Impl() noexcept {
         // A pool release can unmap a tile still queued for copy-back
         // after the D3D12 completion signal. Drain on the owning D3D11
@@ -408,34 +413,99 @@ struct Renderer::Impl {
         }
         return true;
     }
+    bool EmptyControl(const Bound& live,const Command& c,Packet& packet,const Snapshot& original,Stats& s) noexcept {
+        // Clone the three original 128-cell arrays. Only the last DWORD
+        // of each row differs: the shader must clear it for an empty
+        // list, and may not touch any of the other 64 words.
+        Bound privateBound;
+        ComPtr<ID3D11UnorderedAccessView> views11[3];
+        for(UINT i=0;i<3;++i)privateBound.data[i]=live.data[i];
+        std::unique_ptr<BYTE[]> seed(new(std::nothrow) BYTE[outputBytes]);
+        if(!seed)return Fail(s,"empty seed",E_OUTOFMEMORY);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        CLUSTER_HR(dc->Map(original.input.Get(),0,D3D11_MAP_READ,0,&mapped),"empty source");
+        std::memcpy(seed.get(),static_cast<const BYTE*>(mapped.pData)+historyAt,outputBytes);
+        dc->Unmap(original.input.Get(),0);
+        for(UINT axis=0;axis<3;++axis) {
+            auto* data=seed.get()+planeBytes*axis;
+            for(UINT row=0;row<cells;++row)
+                std::memset(data+cellBytes*(row+1)-4,0xA4+axis,4);
+            D3D11_BUFFER_DESC d{};live.data[axis+3]->GetDesc(&d);
+            const D3D11_SUBRESOURCE_DATA init{data,0,0};
+            CLUSTER_HR(graphics->CreateBuffer(&d,&init,&privateBound.data[axis+3]),"empty clone");
+            D3D11_UNORDERED_ACCESS_VIEW_DESC view{};c.out[axis]->GetDesc(&view);
+            CLUSTER_HR(graphics->CreateUnorderedAccessView(privateBound.data[axis+3].Get(),&view,&views11[axis]),
+                       "empty clone UAV");
+        }
+        if(!c.Current() || done->GetCompletedValue()<packet.complete)return Fail(s,"empty inactive",E_ABORT);
+        Stats proof;
+        Snapshot scratch;
+        if(!scratch.Init(graphics.Get(),proof))return Fail(s,proof.failure,proof.hr);
+        const bool submitted=Submit(packet,privateBound,c,&scratch,proof);
+        s.controlExecuted=proof.executed;
+        if(!submitted)return Fail(s,proof.failure,proof.hr);
+        Scope scope(dc.Get(),isolated.Get());
+        ID3D11UnorderedAccessView* targets[]={views11[0].Get(),views11[1].Get(),views11[2].Get()};
+        dc->CSSetShader(c.cs,nullptr,0);
+        dc->CSSetConstantBuffers(0,1,c.cb);dc->CSSetConstantBuffers(2,1,c.cb+1);
+        dc->CSSetShaderResources(0,1,&c.lights);
+        dc->CSSetUnorderedAccessViews(0,3,targets,nullptr);
+        dc->Dispatch(c.x,c.y,c.z);s.controlOriginal=true;
+        dc->ClearState();
+        Snapshot::Capture(dc.Get(),scratch.actual.Get(),privateBound);
+        if(!c.Current())return Fail(s,"empty cancelled",E_ABORT);
+        const bool compared=scratch.Compare(dc.Get(),readback.Get(),c,proof);
+        s.control=static_cast<const Comparison&>(proof);
+        if(!compared)return Fail(s,proof.failure,proof.hr);
+        D3D11_MAPPED_SUBRESOURCE a{},b{};
+        CLUSTER_HR(dc->Map(original.input.Get(),0,D3D11_MAP_READ,0,&a),"real inputs");
+        const auto hr=dc->Map(scratch.input.Get(),0,D3D11_MAP_READ,0,&b);
+        if(FAILED(hr)){dc->Unmap(original.input.Get(),0);return Fail(s,"control inputs",hr);}
+        const auto* x=static_cast<const BYTE*>(a.pData);
+        const auto* y=static_cast<const BYTE*>(b.pData);
+        for(UINT i=0;i<3;++i)
+            s.inputSeedErrors+=std::memcmp(x+offsets[i],y+offsets[i],lengths[i])!=0;
+        s.inputSeedErrors+=std::memcmp(y+historyAt,seed.get(),outputBytes)!=0;
+        dc->Unmap(scratch.input.Get(),0);dc->Unmap(original.input.Get(),0);
+        return !s.inputSeedErrors || Fail(s,"control contents",E_FAIL);
+    }
     bool Execute(const Bound& b,const Command& c,Stats& s) noexcept {
-        if(closed)return Fail(s,"unapproved",E_FAIL);
-        if(!approved && empty && !c.count)return Fail(s,"empty list",S_FALSE);
+        const auto profile=unsigned(c.count!=0);
+        if(closed || rejected[profile])return Fail(s,"unapproved",E_FAIL);
+        const bool live=approved[profile];
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(graphics->GetDeviceRemovedReason()) || FAILED(device->GetDeviceRemovedReason())) {
             closed=true;return Fail(s,"device lost",DXGI_ERROR_DEVICE_REMOVED);
         }
         Packet* chosen=nullptr;
         for(auto& p:packets)if(p.complete<=completed) {
-            if(p.list && p.verifying==!approved){chosen=&p;s.reused=true;break;}
+            if(p.list && p.verifying==!live){chosen=&p;s.reused=true;break;}
             if(!chosen || p.complete<chosen->complete)chosen=&p;
         }
         if(!chosen)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
         Snapshot test;
-        if(!approved && !test.Init(graphics.Get(),s)){closed=true;return false;}
-        if(!s.reused && !Record(*chosen,!approved,s)){closed=true;return false;}
+        if(!live && !test.Init(graphics.Get(),s)){closed=true;return false;}
+        if(!s.reused && !Record(*chosen,!live,s)){closed=true;return false;}
         if(!c.Current())return Fail(s,"session",E_ABORT);
-        if(!Submit(*chosen,b,c,approved?nullptr:&test,s)){closed=true;return false;}
-        if(approved){s.committed=s.approved=true;return true;}
+        if(!Submit(*chosen,b,c,live?nullptr:&test,s)){closed=true;return false;}
+        if(live){s.committed=s.approved=true;return true;}
         dc->Dispatch(c.x,c.y,c.z);s.original=true;
-        Scope scope(dc.Get(),isolated.Get());
-        Snapshot::Capture(dc.Get(),test.actual.Get(),b);
-        if(!c.Current() || !test.Compare(dc.Get(),readback.Get(),c,s))closed=true;
-        else if(s.Exact(c.count))s.approved=approved=true;
-        else {
+        {
+            Scope scope(dc.Get(),isolated.Get());
+            Snapshot::Capture(dc.Get(),test.actual.Get(),b);
+            if(!c.Current() || !test.Compare(dc.Get(),readback.Get(),c,s)) {
+                rejected[profile]=true;return true;
+            }
+        }
+        if(!c.count && !EmptyControl(b,c,*chosen,test,s)) {
+            rejected[profile]=true;return true;
+        }
+        if(s.Exact(c.count))s.approved=approved[profile]=true;
+        else if(!c.count) {
+            Fail(s,"control coverage",E_FAIL);rejected[profile]=true;
+        } else {
             Fail(s,"unchanged",S_FALSE);
-            if(!c.count)empty=true;
-            else if(++unchanged>=3)closed=true;
+            if(++unchanged>=3)rejected[profile]=true;
         }
         return true;
     }

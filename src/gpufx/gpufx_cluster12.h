@@ -25,17 +25,29 @@ struct Command {
     bool Current() const noexcept {return !allowed || allowed(session);}
     constexpr bool Valid() const noexcept {return x==1 && y==cells && z==1 && count<=maxLights;}
 };
-struct Stats {
-    bool executed=false,original=false,committed=false,approved=false,reused=false;
+struct Comparison {
     UINT hostCount=0,nativeCount=0,inputCompared=0,inputDifferent=0,returnedDifferent=0;
     UINT compared=0,different=0,changed[3]{},first=0,reference=0,candidate=0;
+    UINT flagErrors=0,maskErrors=0;
+    bool Same(UINT count) const noexcept {
+        return compared==outputBytes && !different && inputCompared==inputBytes &&
+               !inputDifferent && !returnedDifferent && hostCount==count && nativeCount==count &&
+               !flagErrors && !maskErrors;
+    }
+};
+struct Stats : Comparison {
+    bool executed=false,original=false,committed=false,approved=false,reused=false;
+    bool controlExecuted=false,controlOriginal=false;
+    Comparison control;
+    UINT inputSeedErrors=0;
     UINT copies11=0,copies12=0;
     HRESULT hr=S_OK;
     const char* failure=nullptr;
     bool Exact(UINT count) const noexcept {
-        return executed && original && !failure && compared==outputBytes && !different &&
-               inputCompared==inputBytes && !inputDifferent && !returnedDifferent &&
-               hostCount==count && nativeCount==count && (changed[0] || changed[1] || changed[2]);
+        if(!executed || !original || failure || !Same(count))return false;
+        if(count)return !controlExecuted && !controlOriginal && (changed[0] || changed[1] || changed[2]);
+        return controlExecuted && controlOriginal && !inputSeedErrors && control.Same(0) &&
+               control.changed[0]==cells*4 && control.changed[1]==cells*4 && control.changed[2]==cells*4;
     }
 };
 class Renderer {

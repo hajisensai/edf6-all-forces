@@ -32,6 +32,8 @@ OWNERS = {
     'foliage_native.inc': ['foliage_native.inc'],
     'gpufx_ao12.cpp': ['gpufx_ao12_game.cpp'],
     'gpufx_compute12.cpp': ['gpufx_compute12.cpp'],
+    'gpufx_cluster12.cpp': ['gpufx_cluster12_game.cpp'],
+    'gpufx_decal12.cpp': ['gpufx_decal12_game.cpp'],
     'gpufx_instance12.cpp': ['gpufx_instance12.cpp'],
     'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
@@ -75,6 +77,13 @@ def inspect(path, source):
         other = path.with_name(owner)
         target = text if other == path else masked(other.read_text(encoding='utf-8-sig')) if other.is_file() else ''
         uses_alias = re.search(r'\busing\s+coverage::Count\s*;', target) and re.search(r'\bCount\s*\(', target)
+        if path.name == 'gpufx_cluster12.cpp' and 'controlOriginal' in text:
+            # The empty-light counterexample submits a second independent
+            # record and dispatches its own reference on a private target.
+            # Require both paths before linking this file in the inventory.
+            if not all(re.search(rf'\b{field}\b[^;]*\b{kind}\b', target)
+                       for field, kind in [('controlOriginal', 'Proof11'), ('controlExecuted', 'Proof12')]):
+                continue
         if MARKER.search(target) or uses_alias:
             markers.append(owner)
     for hit in CALL.finditer(text):
