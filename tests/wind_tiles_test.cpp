@@ -113,6 +113,47 @@ void ElevationEnergy() {
         Check(expected*pulse>0 && worst<.000002,"terrain and vertical transfer conserve signed sensible energy");
     }
 }
+void SaturatedTransport() {
+    double worst=0;
+    unsigned poses=0;
+    for(float slope:{0.f,40.f})for(float wind:{-30.f,0.f,30.f})
+        for(float heat:{-1000.f,500.f,1000.f})for(float expansion:{-5.f,0.f,20.f}) {
+            auto in=Base();in.datum=4200;in.bounds={0,0,2048,2048,0,32,32};
+            in.inflow={wind,0,0,0};
+            auto ground=std::make_shared<windground::Map>();
+            ground->revision=1;ground->nx=ground->nz=32;
+            for(int z=0;z<32;++z)for(int x=0;x<32;++x)
+                ground->cells.push_back({slope*(x-15),0,true});
+            in.ground=ground;
+            in.forces={{{992,8,992},128,{0,0,0,heat},expansion}};
+            Solver solver;Solver::Refinement detail;
+            std::vector<unsigned char> received(1);
+            detail.received=&received;
+            Tick(in);const auto field=solver.Step(in,&detail);
+            Check(field && received[0] && field->stats.limitedJ>0 && field->stats.appliedJ>0,
+                  "the emitter really did saturate the receiver at the source");
+            const double target=std::copysign(field->stats.appliedJ,heat);
+            const auto drift=std::abs((Joules(*field->grid)-target)/target);
+            Check(drift<.000001,"heat accepted from the source is not clipped again during transport");
+            worst=(std::max)(worst,drift);
+            for(const auto& cell:field->grid->values)
+                if(!(cell.heat>=-30 && cell.heat<=60))Check(false,"finite-volume temperature exceeded its bounds");
+            // The pressure scratch arrays are reused after flux limiting.
+            // A fresh workspace resuming this exact flow must be identical.
+            ++poses;
+            if(poses%9)continue;
+            std::vector<Value> history(32u*32*kLevels);
+            std::vector<float> age(32u*32,0.f);
+            Check(solver.CopyFlow(0,0,32,history.data()),"copy the post-limit state");
+            in.forces.clear();Tick(in);
+            const auto follow=solver.Step(in,&detail);
+            Solver other;detail.initial=&history;detail.timeAway=&age;
+            const auto fresh=other.Step(in,&detail);
+            Check(follow && fresh && Same(*follow->grid,*fresh->grid),
+                  "heat limits cannot leak into the next pressure solve");
+        }
+    std::printf("saturated transport poses %u, maximum relative drift %.9g\n",poses,worst);
+}
 void AirLimit() {
     Input in=Base();in.datum=atmo::kAirTop;in.bounds={0,0,2048,2048,0,32,32};
     in.forces={{{992,8,992},8,{0,0,0,10},0}};
@@ -582,7 +623,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();RankedPair();ColdSources();SplitAndShift();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }

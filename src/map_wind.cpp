@@ -856,6 +856,62 @@ struct Solver::State {
         stats.divergenceBefore=std::sqrt(stats.divergenceBefore/stats.cells);
         stats.divergenceAfter=std::sqrt(stats.divergenceAfter/stats.cells);
     }
+    // A source can fill a cell right up to the temperature bound. In
+    // that case even a CFL-safe transfer into thinner air can overflow a
+    // receiver. Use one symmetric face limiter, never independent clipping
+    // at the two ends. Pressure has already been projected. Its two spent
+    // buffers now hold the fractions rejected for warming and cooling;
+    // zero in the open halos means the exterior can exchange freely.
+    void LimitHeatFlux(float dt,const std::array<bool,kLevels>& moving) noexcept {
+        std::fill(pressure.begin(),pressure.end(),0.f);
+        std::fill(nextPressure.begin(),nextPressure.end(),0.f);
+        const auto visit=[&](unsigned i,unsigned k,auto pass) {
+            const auto rate=[&](float f,unsigned a,unsigned b) {
+                return f*(f>=0.f ? transport[a].x : transport[b].x);
+            };
+            const auto& v=tentative[i];
+            const auto h=strata[k].invY;
+            pass(i-1,rate(tentative[i-1].u,i-1,i)*ix);
+            pass(i+1,-rate(v.u,i,i+1)*ix);
+            pass(i-row,rate(tentative[i-row].w,i-row,i)*iz);
+            pass(i+row,-rate(v.w,i,i+row)*iz);
+            pass(i-plane,rate(tentative[i-plane].v,i-plane,i)*h);
+            pass(i+plane,-rate(v.v,i,i+plane)*h);
+        };
+        const auto cells=[&](auto pass) {
+            for(unsigned k=0;k<kLevels;++k)if(moving[k]) {
+                for(unsigned z=0;z<domain.nz;++z)for(unsigned i=At(0,k,z),end=i+domain.nx;i<end;++i)
+                    if(pore[i]>.00001f)pass(i,k);
+            }
+        };
+        cells([&](unsigned i,unsigned k) {
+            double positive=0,negative=0;
+            visit(i,k,[&](unsigned,float q) {
+                if(q>0)positive+=q;
+                else negative-=q;
+            });
+            if(!(positive || negative))return;
+            auto& v=transport[i];
+            if(v.y<0.f)v.y=AirTable().At(datum+floor[i-(k+1)*plane].ground+strata[k].h).rho;
+            const double capacity=double(v.y)*pore[i]/dt;
+            const auto reject=[](double rate,double room) {
+                return rate>room && rate>0 ? float(std::clamp(1.-room/rate,0.,1.)) : 0.f;
+            };
+            pressure[i]=reject(positive,(60.-v.heat)*capacity);
+            nextPressure[i]=reject(negative,(v.heat+30.)*capacity);
+        });
+        cells([&](unsigned i,unsigned k) {
+            const auto& v=transport[i];
+            if(!(v.y>0.f))return;
+            double net=0;
+            visit(i,k,[&](unsigned neighbour,float q) {
+                const float denied=q>0.f ? (std::max)(pressure[i],nextPressure[neighbour]) :
+                                           (std::max)(nextPressure[i],pressure[neighbour]);
+                net+=q*(1.-denied);
+            });
+            fluid[i].heat=Safe(float(v.heat+dt*net/(double(v.y)*pore[i])),-30.f,60.f);
+        });
+    }
     void TransportHeat(float dt,std::vector<BoundaryColumn>* neighbours) noexcept {
         // Upwind finite-volume transport. The two cells sharing a face
         // see precisely the same rate in opposite directions, even at
@@ -872,6 +928,8 @@ struct Solver::State {
             return AirTable().At(datum+floor[i-(k+1)*plane].ground+strata[k].h).rho;
         };
         std::array<bool,kLevels+2> active{};
+        std::array<bool,kLevels> moving{};
+        bool overflow=false;
         for(unsigned k=0;k<kLevels;++k) {
             const auto& l=strata[k];
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
@@ -927,6 +985,7 @@ struct Solver::State {
                 transfer.joules=cp*area*dt*(std::max)(0.,outward)*transport[i].x;
             }
             if(!changing)continue; // Project already stored the zero anomaly.
+            moving[k]=true;
             for(unsigned z=0;z<nz;++z)for(unsigned i=At(0,k,z),end=i+nx;i<end;++i) {
                 if(pore[i]<=.00001f)continue;
                 if(k+1u==kLevels)halo(i+plane,i);
@@ -939,9 +998,12 @@ struct Solver::State {
                                  (rate(f.v,i,i+plane)-rate(tentative[i-plane].v,i-plane,i))*h;
                 if(hOut==0)continue;
                 const auto rho=transport[i].y>=0 ? transport[i].y : density(i,k);
-                fluid[i].heat=rho>0.f ? Safe(transport[i].heat-dt*hOut/(pore[i]*rho),-30.f,60.f) : 0.f;
+                const float next=rho>0.f ? transport[i].heat-dt*hOut/(pore[i]*rho) : 0.f;
+                fluid[i].heat=Safe(next,-30.f,60.f);
+                if(fluid[i].heat!=next)overflow=true;
             }
         }
+        if(overflow)LimitHeatFlux(dt,moving);
     }
     // Couple a room back to the surrounding atmosphere. The current
     // publication is already projected. Mix into persistent state for the
