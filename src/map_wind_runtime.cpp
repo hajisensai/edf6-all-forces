@@ -6,6 +6,7 @@
 #include "netprobe.h"
 #include "wind_vents.h"
 #include "wind_tiles.h"
+#include "wind_completions.h"
 #include "world_altitude.h"
 #include "config.h"
 #include "edf41classes.h"
@@ -25,12 +26,13 @@ namespace crew::windflow::runtime {
 namespace {
 constexpr unsigned kStepMs=175;
 using Clock=std::chrono::steady_clock;
+struct Work : Input {CompletedSteps::Ticket receipt;};
 struct Engine {
     std::mutex lock;
     std::condition_variable ready;
     bool stop=false;
     HANDLE thread=nullptr;
-    std::unique_ptr<Input> request;
+    std::unique_ptr<Work> request;
     std::shared_ptr<const Snapshot> published;
     std::atomic<std::uint64_t> generation{0};
     std::atomic<unsigned> failures{0},retries{0};
@@ -39,7 +41,7 @@ struct Engine {
         auto& self=*static_cast<Engine*>(ctx);
         std::unique_ptr<TileSolver> solver;
         for(;;) {
-            std::unique_ptr<Input> job;
+            std::unique_ptr<Work> job;
             {
                 std::unique_lock<std::mutex> guard(self.lock);
                 self.ready.wait(guard,[&]{return self.stop || self.request;});
@@ -51,8 +53,10 @@ struct Engine {
                 try {
                     if(!solver)solver=std::make_unique<TileSolver>();
                     auto result=solver->Step(*job);
-                    if(result && result->mission==self.generation.load())
+                    if(result && result->mission==self.generation.load()) {
+                        if(job->receipt)job->receipt->Finish(*result);
                         std::atomic_store(&self.published,std::move(result));
+                    } else if(job->receipt)job->receipt->Failed();
                     break;
                 } catch(const std::bad_alloc&) {
                     // Free all transient and sleeping state before
@@ -60,6 +64,7 @@ struct Engine {
                     solver.reset();
                     if(!attempt){++self.retries;continue;}
                 } catch(...) {solver.reset();}
+                if(job->receipt)job->receipt->Failed();
                 ++self.failures;self.unprocessed+=job->forces.size();
                 Log("WIND worker failed serial=%llu unprocessed=%zu",
                     static_cast<unsigned long long>(job->serial),job->forces.size());
@@ -98,7 +103,8 @@ struct Totals {
     }
 };
 Totals totals;
-unsigned submissions=0,submittedForces=0,joined=0,restored=0,retained=0;
+CompletedSteps completions;
+unsigned submissions=0,submittedForces=0,joined=0,observed=0,restored=0,retained=0;
 double foreground=0,peak=0;
 unsigned calls=0;
 
@@ -129,7 +135,8 @@ void Renew() noexcept {
         std::atomic_store(&engine->published,std::shared_ptr<const Snapshot>{});
     }
     active={};activeDatum=0;activeStream=false;current.reset();lastDispatch=lastReport=0;totals={};
-    batch.data.clear();batch.skipped=0;submissions=submittedForces=joined=calls=restored=retained=0;foreground=peak=0;
+    completions.Clear();
+    batch.data.clear();batch.skipped=0;submissions=submittedForces=joined=observed=calls=restored=retained=0;foreground=peak=0;
     windground::Reset();tileSurvey.Reset();
 }
 Area Bounds(bool& streamed) noexcept {
@@ -172,20 +179,21 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     auto fresh=std::atomic_load(&engine->published);
     if(fresh && fresh->mission==generation && (!current || current->grid->serial!=fresh->grid->serial)) {
         current=std::move(fresh);
-        // Transfers happen for one solve only. A periodic diagnostic that
-        // reports the last solve alone misses almost all block crossings.
-        restored+=current->stats.tileRestored;retained+=current->stats.tileRetained;
-        totals.Add(current->stats);
-        ++joined;
-        if(const auto& d=current->stats;d.grewFromWidth>0 && Cfg().debug) {
-            const auto& g=*current->grid;
-            Log("WIND expanded serial=%llu previous=(%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) "
-                "active=%u surveyed=%u asleep=%u restored=%u retained=%u eligible=%zu "
-                "carry_in_J=%.8f carry_out_J=%.8f carry_limited_J=%.8f carry_absolute_J=%.8f generation=%llu",
-                static_cast<unsigned long long>(g.serial),d.grewFromWidth,d.grewFromDepth,g.minX,g.minZ,g.nx*g.dx,g.nz*g.dz,
-                d.tileActive,d.tileSurveyed,d.tileAsleep,d.tileRestored,d.tileRetained,d.eligible,
-                d.carryInJ,d.carryOutJ,d.carryLimitedJ,d.carryAbsoluteJ,static_cast<unsigned long long>(current->mission));
-        }
+        ++observed;
+        completions.Observe(*current,[](const CompletedSteps::Record& step) {
+            const auto& d=step.stats;
+            restored+=d.tileRestored;retained+=d.tileRetained;
+            totals.Add(d);++joined;
+            if(d.grewFromWidth>0 && Cfg().debug) {
+                const auto& g=step.bounds;
+                Log("WIND expanded serial=%llu previous=(%.1f,%.1f) bounds=(%.1f,%.1f,%.1f,%.1f) "
+                    "active=%u surveyed=%u asleep=%u restored=%u retained=%u eligible=%zu "
+                    "carry_in_J=%.8f carry_out_J=%.8f carry_limited_J=%.8f carry_absolute_J=%.8f generation=%llu",
+                    static_cast<unsigned long long>(step.serial),d.grewFromWidth,d.grewFromDepth,g.minX,g.minZ,g.width,g.depth,
+                    d.tileActive,d.tileSurveyed,d.tileAsleep,d.tileRestored,d.tileRetained,d.eligible,
+                    d.carryInJ,d.carryOutJ,d.carryLimitedJ,d.carryAbsoluteJ,static_cast<unsigned long long>(step.mission));
+            }
+        });
     }
     if(lastDispatch && now-lastDispatch<kStepMs)return;
     if(!first && !PlayAreaMeasured() && !structures)return;
@@ -193,7 +201,7 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     // step, retain the accumulated forces and retry on the next game tick.
     std::unique_lock<std::mutex> guard(engine->lock,std::try_to_lock);
     if(!guard.owns_lock() || engine->request || engine->stop)return;
-    auto frame=std::make_unique<Input>();
+    auto frame=std::make_unique<Work>();
     frame->mission=generation;frame->serial=++serial;frame->bounds=area;
     frame->dt=lastDispatch ? float(now-lastDispatch)*.001f : kStepMs*.001f;
     frame->seconds=double(now)*.001;frame->rain=rain;
@@ -201,6 +209,7 @@ void Step(std::uint64_t now,const wind::Vec& wind,float rain,const float* first,
     frame->inflow={wind.x,wind.y,wind.z,0};
     frame->ground=floor;frame->buildings=structures;frame->forces=batch.data;
     tileSurvey.Prepare(*frame);
+    if(Cfg().debug)frame->receipt=completions.Begin(generation,frame->serial);
     submittedForces+=static_cast<unsigned>(batch.data.size());
     batch.data.clear();++submissions;
     engine->request=std::move(frame);lastDispatch=now;
@@ -252,13 +261,14 @@ void Report(std::uint64_t now,const float* eye) noexcept {
         "peak_state_bytes=%zu retries=%u unprocessed=%llu seam_J=%.9f seam_error_J=%.9f "
         "deferred_peak=%zu replayed=%zu expired=%zu continuity=1 streamed=%u generation=%llu "
         "seam_precision=2 seam_pairs=%zu seam_debit_J=%.9f seam_credit_J=%.9f seam_leg_J=%.9f "
-        "seam_float_error_J=%.9f seam_low_change_J=%.9f seam_return_J=%.9f seam_peak_J=%.9f seam_clipped_J=%.9f seam_recovery_error_J=%.9f",
+        "seam_float_error_J=%.9f seam_low_change_J=%.9f seam_return_J=%.9f seam_peak_J=%.9f seam_clipped_J=%.9f seam_recovery_error_J=%.9f "
+        "observed=%u receipt_fallback=%zu",
         static_cast<unsigned long long>(grid.serial),joined,totals.eligible,totals.extra,totals.peak,totals.missing,
         totals.noReceiver,totals.source,totals.applied,totals.limited,totals.source-totals.applied-totals.limited,
         totals.peakBytes,engine->retries.load(),static_cast<unsigned long long>(engine->unprocessed.load()),
         totals.exchanged,totals.exchangeError,totals.deferred,totals.replayed,totals.expired,activeStream ? 1u : 0u,
         static_cast<unsigned long long>(current->mission),totals.transfers,totals.debit,totals.credit,totals.leg,
-        totals.projection,totals.lowChange,totals.highReturn,totals.heldPeak,totals.clipped,totals.recovery);
+        totals.projection,totals.lowChange,totals.highReturn,totals.heldPeak,totals.clipped,totals.recovery,observed,completions.MissingStorage());
     if(const auto& r=totals.rejected;r.serial) {
         const auto& pulse=r.pulse;
         Log("WIND receiver serial=%llu rejected=%zu overflow=%u point=(%.5f,%.5f,%.5f) radius=%.5f "
@@ -279,7 +289,7 @@ void Report(std::uint64_t now,const float* eye) noexcept {
             static_cast<unsigned long long>(release.building),release.part,j.center[0],j.center[1],j.center[2],j.normal[0],j.normal[2],
             2.f*j.halfWidth,2.f*j.halfHeight,j.speed,j.reach,dist);
     }
-    calls=joined=submissions=submittedForces=batch.skipped=restored=retained=0;foreground=peak=0.;
+    calls=joined=observed=submissions=submittedForces=batch.skipped=restored=retained=0;foreground=peak=0.;
 }
 } // namespace
 

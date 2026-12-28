@@ -1,6 +1,7 @@
 // Streaming domain tests. Real pressure, transport, opening and terrain
 // survey paths. The only stand-in is the immutable terrain read callback.
 #include "wind_tiles.h"
+#include "wind_completions.h"
 #include "atmosphere.h"
 #include <algorithm>
 #include <chrono>
@@ -1038,6 +1039,57 @@ void SplitAndShift() {
     Survey(survey,in,a,b,zero,Contour);
     Check(Step(solver,in)->stats.tileRegions==1,"merging views releases the separate volume");
 }
+void CompletedWhileBusy() {
+    CompletedSteps pending;
+    const auto result=[](std::uint64_t mission,std::uint64_t serial,double heat) {
+        Snapshot s;s.mission=mission;
+        auto g=std::make_shared<Grid>();g->serial=serial;g->nx=g->nz=96;
+        g->dx=g->dz=64;g->minX=g->minZ=-3072;
+        s.grid=g;s.stats.eligible=1;s.stats.sourceJ=heat;
+        if(serial==2){s.stats.grewFromWidth=4096;s.stats.transferCount=2;s.stats.exchangedJ=86.5;}
+        return s;
+    };
+    std::vector<CompletedSteps::Record> seen;
+    const auto accept=[&](const auto& r){seen.push_back(r);};
+    auto first=pending.Begin(1,1);
+    auto a=result(1,1,3);first->Finish(a);
+    pending.Observe(a,accept);
+    auto second=pending.Begin(1,2),third=pending.Begin(1,3);
+    std::weak_ptr<const Grid> released;
+    {
+        auto b=result(1,2,15);
+        second->Finish(b);released=b.grid;
+    }
+    Check(released.expired(),"a skipped draw never pins its full wind volume for diagnostics");
+    auto c=result(1,3,5);third->Finish(c);
+    auto fourth=pending.Begin(1,4);
+    auto d=result(1,4,7);fourth->Finish(d);
+    pending.Observe(c,accept);
+    Check(seen.size()==3 && seen[1].serial==2 && seen[2].serial==3 &&
+          seen[1].stats.sourceJ+seen[2].stats.sourceJ==20 &&
+          seen[1].bounds.width==6144 && seen[1].stats.grewFromWidth==4096 && seen[1].stats.exchangedJ==86.5,
+          "two completed jobs retain their real heat and expansion while the consumer receives only the latest field");
+    pending.Observe(a,accept);pending.Observe(c,accept);
+    Check(seen.size()==3,"an older or repeated publication cannot double-charge the interval");
+    pending.Observe(d,accept);
+    Check(seen.size()==4 && seen.back().serial==4,"a concurrently completed newer field waits until observed");
+    pending.Begin(1,5)->Failed();
+    auto f=result(1,6,17);pending.Begin(1,6)->Finish(f);
+    pending.Observe(f,accept);
+    Check(seen.size()==5 && seen.back().serial==6 && seen.back().stats.sourceJ==17,
+          "a failed job remains a real serial gap, not a fabricated solve");
+    auto late=pending.Begin(1,7);
+    pending.Clear();
+    auto next=pending.Begin(2,8);
+    auto retired=result(1,7,300);late->Finish(retired);pending.Observe(retired,accept);
+    auto now=result(2,8,19);next->Finish(now);pending.Observe(now,accept);
+    Check(seen.size()==6 && seen.back().mission==2 && seen.back().stats.sourceJ==19,
+          "a late result from a retired mission cannot flow into its successor");
+    pending.Begin(2,9)->Finish(result(2,12,100));
+    pending.Observe(result(2,11,2),accept);
+    Check(seen.size()==7 && seen.back().serial==11 && seen.back().stats.sourceJ==2,
+          "an unmatched receipt cannot invent work when switching on debug after a gap");
+}
 void Cost() {
     Input in=Base();in.bounds={-65536,-65536,131072,131072,0,96,96};
     TileSurvey survey;TileSolver solver;
@@ -1057,7 +1109,7 @@ void Cost() {
 } // namespace
 
 int main() {
-    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();WeakCrosswind();RecoverSubcellHeat();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();RestoredCapacity();TravelGrowth();SplitAndShift();Cost();
+    ElevationEnergy();SaturatedTransport();AirLimit();FixedAndOpenings();Crossing();Dormancy();JoinWarmMap();Altitude();RemoteActivity();RemoteBurst();Overflow();SeamEnergy();CrossRegionTransport();WeakCrosswind();RecoverSubcellHeat();RankedPair();ColdSources();KernelSurvey();ReceiverEvidence();GrowDomain();GrowFineTiles();RevisingTerrain();RestoredCapacity();TravelGrowth();SplitAndShift();CompletedWhileBusy();Cost();
     std::printf("wind tiles: %u checks passed\n",checks);
     return 0;
 }
