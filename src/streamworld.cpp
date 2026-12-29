@@ -3741,7 +3741,8 @@ void ShiftOrigin() noexcept {
 }
 
 void LiveTick() noexcept {
-    std::vector<sw::Focus> foci;
+    static std::vector<sw::Focus> foci;
+    foci.clear();
     std::set<sw::BlockKey> pinned;
     standing.clear();
     if(unsigned char* const human=PlayerHuman()) {
@@ -3780,8 +3781,9 @@ void LiveTick() noexcept {
         HoldStep(foci,pinned);
     else if(probe.run!=Run::kIdle)TankStep(foci,pinned);
     // The plan over the active slots.
-    std::vector<sw::Slot> slots;
-    slots.reserve(activeSlots.size());
+    static std::vector<sw::Slot> slots;
+    slots.clear();
+    if(slots.capacity()<activeSlots.size())slots.reserve(activeSlots.size());
     for(int s:activeSlots)slots.push_back(planSlots[static_cast<std::size_t>(s)]);
     const sw::Window w=CurrentWindow();
     held.insert(pinned.begin(),pinned.end());
@@ -3789,7 +3791,8 @@ void LiveTick() noexcept {
     int urgent=0;
     for(const auto& k:standing)if(!ContactLive(k))++urgent;
     const sw::PlanResult r=sw::Plan(foci,slots,held,sw::PlanParams{kMaxOpsPerFrame+urgent,512.0},&w);
-    lastFoci=foci;lastHeld=held;
+    lastFoci.assign(foci.begin(),foci.end());
+    lastHeld=std::move(held);
     // Over budget (§7.3): the plan recycled every block no one stands on and no focus needs more, and still some wanted block
     // has no slot. Nothing more is done (no unit is put to sleep): said, with what holds the pool.
     if(!r.unmet.empty()) {
@@ -3798,7 +3801,7 @@ void LiveTick() noexcept {
         if(!unmetSaidAt || ms-unmetSaidAt>=kUnmetSayMs) {
             unmetSaidAt=ms;
             Log("STREAMWORLD over budget: %zu wanted blocks have no slot (first (%d,%d)); %zu slots, %zu blocks held (the player's %zu, "
-                "the living units' %zu), %zu foci; %u ticks so",r.unmet.size(),r.unmet[0].x,r.unmet[0].z,slots.size(),held.size(),pinned.size(),
+                "the living units' %zu), %zu foci; %u ticks so",r.unmet.size(),r.unmet[0].x,r.unmet[0].z,slots.size(),lastHeld.size(),pinned.size(),
                 lastUnits,foci.size(),unmetTicks);
         }
     }

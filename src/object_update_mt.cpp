@@ -290,10 +290,17 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
     const bool ufo515=Original(kUfo515Path) && capture(kRegisterUfo515);
     const bool nephila=Original(kNephilaPath) && capture(kRegisterNephila);
-    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d",
-        humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila);
+    const bool deiroiFoot=Original(kDeiroiFootPath) && capture(kRegisterDeiroiFoot);
+    const bool missile=Original(kMissilePath) && capture(kRegisterMissile);
+    const bool deiroi=Original(kDeiroiPath) && capture(kRegisterDeiroi);
+    const bool ufoCarrier=Original(kUfoCarrierPath) && capture(kRegisterUfoCarrier);
+    const bool ufoMother511=Original(kUfoMother511Path) && capture(kRegisterUfoMother511);
+    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d "
+        "deiroiFoot=%d missile=%d deiroi=%d ufoCarrier=%d ufoMother511=%d",
+        humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila,deiroiFoot,missile,deiroi,ufoCarrier,ufoMother511);
     Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
-    installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila;
+    installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila ||
+        deiroiFoot || missile || deiroi || ufoCarrier || ufoMother511;
     bool vehicleSync=false,fortressSync=false;
     if(installed && engine.stock.reader) {
         const bool sample=Cfg().debug && Cfg().perfCombat && Cfg().perfProbe<2;

@@ -3,7 +3,7 @@
 // buffer has an independent shared texture, command allocator and list.
 // No D3D11On12, CPU pixel staging or cross-adapter transfers.
 #pragma once
-#include "gpufx/dx12_device.h"
+#include "gpufx/dx12_hub.h"
 #include <dxgi1_5.h>
 #include <atomic>
 #include <new>
@@ -92,20 +92,12 @@ class Presenter final : public IUnknown {
         colour_=colour;
         ComPtr<ID3D11Device> owner;
         colour->GetDevice(&owner);
-        ComPtr<IDXGIDevice> dx;
-        ComPtr<IDXGIAdapter> adapter;
         ComPtr<ID3D11DeviceContext> context;
         owner->GetImmediateContext(&context);
-        if(FAILED(owner.As(&graphics_)) || FAILED(context.As(&context_)) ||
-           FAILED(owner.As(&dx)) || FAILED(dx->GetAdapter(&adapter)))return E_NOINTERFACE;
-        static const auto library=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(library,"D3D12CreateDevice");
-        if(!create)return E_NOINTERFACE;
-        HRESULT hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device_));
+        if(FAILED(owner.As(&graphics_)) || FAILED(context.As(&context_)))return E_NOINTERFACE;
+        HRESULT hr=dx12::Hub::Acquire(owner.Get(),device_,direct_);
         if(FAILED(hr))return hr;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr=device_->CreateCommandQueue(&q,IID_PPV_ARGS(&direct_))) ||
-           FAILED(hr=device_->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&ready_))) ||
+        if(FAILED(hr=device_->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&ready_))) ||
            FAILED(hr=device_->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&done_))))return hr;
         HANDLE handle=nullptr;
         if(FAILED(hr=device_->CreateSharedHandle(ready_.Get(),nullptr,GENERIC_ALL,nullptr,&handle)))return hr;

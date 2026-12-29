@@ -2496,10 +2496,25 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     st.ray12Failure=st.cloud12Failure ? st.cloud12Failure : "DX12 pack surface";
                 ComPtr<ID3D11ShaderResourceView> shared;
                 if(!st.ray12Packed && (cd.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC source{};
-                    source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
-                    source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
-                    s.device->CreateShaderResourceView(color.Get(),&source,&shared);
+                    // Cache the per-texture HDR SRV in COM private data so we do not
+                    // allocate/destroy an ID3D11ShaderResourceView every single frame.
+                    static constexpr GUID kHdrRaySrv={0x6a9d2341,0x7bc2,0x49ef,{0x91,0x0c,0x34,0x8a,0xde,0x11,0x67,0x2f}};
+                    UINT srvBytes=sizeof(ID3D11ShaderResourceView*);
+                    if(SUCCEEDED(color->GetPrivateData(kHdrRaySrv,&srvBytes,shared.GetAddressOf())) &&
+                       srvBytes==sizeof(ID3D11ShaderResourceView*) && shared) {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC existing{};
+                        shared->GetDesc(&existing);
+                        if(existing.Format!=rtvDesc.Format || existing.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
+                           existing.Texture2D.MipLevels!=1 || existing.Texture2D.MostDetailedMip!=rtvDesc.Texture2D.MipSlice)
+                            shared.Reset();
+                    }
+                    if(!shared) {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC source{};
+                        source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+                        source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
+                        if(SUCCEEDED(s.device->CreateShaderResourceView(color.Get(),&source,&shared)) && shared)
+                            (void)color->SetPrivateDataInterface(kHdrRaySrv,shared.Get());
+                    }
                 }
                 if(!st.ray12Packed && !shared && s.PrepareScene(cd,rtvDesc)) {
                     context->CopyResource(s.sceneCopy.Get(),color.Get());

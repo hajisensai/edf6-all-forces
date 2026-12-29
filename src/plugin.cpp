@@ -623,8 +623,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
         return false;
     }
     StartSaveBackup();   // the saves copied before the game reads them (tools/save_backup.py), whatever follows
-    image=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
+    const HMODULE edfModule=GetModuleHandleW(L"EDF.dll");
+    image=edf::IdentifyImage(edfModule);
     if(!image){Log("REFUSED: unsupported EDF.dll");return false;}
+    edf::RegisterReadOnlyImage(edfModule);
     if(!CheckProfile()){Log("REFUSED: unexpected EDF.dll code");return false;}
     edf::SetClaimConflictSink(&LogClaimConflict);   // before the first patch
     // Checks first, patching nothing: a refusal above, or a module found off here, leaves the game as it was.
@@ -648,6 +650,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
 BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
     if(reason==DLL_PROCESS_ATTACH){crew::module=instance;DisableThreadLibraryCalls(instance);}
     else if(reason==DLL_PROCESS_DETACH) {
+        edf::BeginMemoryDetach();
         crew::gpufx::rays::BeginDetach();
         crew::StopBlastPropagation();   // its worker out of its loop (an event set: nothing waited for under the loader lock)
         edf::logfile::Flush();          // process exit: the last kFlushMs of lines (log.h)

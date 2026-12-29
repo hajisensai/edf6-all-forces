@@ -201,7 +201,7 @@ struct Scan {
 void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
     auto& sc=*static_cast<Scan*>(ctx);
     const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(object)+kPosition);
-    if(!std::isfinite(root[0]+root[1]+root[2]))root=lock;
+    if(!ram::IsFinite(root[0]+root[1]+root[2]))root=lock;
     if(sc.bounds.Apart(root,lock))return;
     const float* m=reinterpret_cast<const float*>(sc.v+kMatrix);
     const Rammer& r=*sc.r;
@@ -215,7 +215,7 @@ void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
             if(sc.nearestPart<0 || gap<sc.nearest){sc.nearest=gap;sc.nearestPart=i;}
             continue;
         }
-        const float closing=std::fmax(ram::Closing(s.at,s.vel,at),ram::Closing(s.at,s.velPrev,at));
+        const float closing=ram::FastMax(ram::Closing(s.at,s.vel,at),ram::Closing(s.at,s.velPrev,at));
         if(closing<kLeastClosing)continue;
         // One contact an enemy: its fastest part.
         int k=0;

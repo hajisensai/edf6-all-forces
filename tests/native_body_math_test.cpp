@@ -764,6 +764,174 @@ bool MotionIndexTiming() {
     return restored && stockIds==indexIds && hits==128 && edf::At<int>(library,0x48)==rows;
 }
 
+bool LockConeCases() {
+    using LockConeFn=bool(__fastcall*)(float*,const unsigned char*,const unsigned char*);
+    const auto stock=reinterpret_cast<LockConeFn>(image+kLockConeFn);
+    const auto fast=Redirected<LockConeFn>(kLockConeCalls[0]);
+    if(fast==stock)return false;
+    for(const unsigned site:kLockConeCalls)
+        if(Redirected<LockConeFn>(site)==stock)return false;
+
+    // Populate EDF.dll's atan2f import slot (0x1756450) and team relation table (0x20B2978) on the private mapping.
+    constexpr unsigned kAtan2Slot=0x1756450,kRelationGlobal=0x20B2978;
+    DWORD protAtan=0,protRel=0;
+    if(!VirtualProtect(image+kAtan2Slot,8,PAGE_READWRITE,&protAtan))return false;
+    if(!VirtualProtect(image+kRelationGlobal,8,PAGE_READWRITE,&protRel)) {
+        DWORD ignored=0;
+        VirtualProtect(image+kAtan2Slot,8,protAtan,&ignored);
+        return false;
+    }
+    const auto savedAtan=edf::At<void*>(image,kAtan2Slot);
+    const auto savedRel=edf::At<void*>(image,kRelationGlobal);
+    static float(*const atan2Ptr)(float,float)=static_cast<float(*)(float,float)>(&std::atan2);
+    edf::Put(image,kAtan2Slot,reinterpret_cast<void*>(atan2Ptr));
+
+    // Minimal relation table matching 0x22DC10: [[0x20B2978]+0x38] + team*0x38 -> [+0x18] = uint32[targetTeam].
+    std::uint32_t relRow[4]{0,2,1,2};
+    unsigned char teamEntries[4*0x38]{};
+    for(unsigned t=0;t<4;++t)edf::Put(teamEntries+t*0x38,0x18,relRow+0);
+    unsigned char relManager[0x40]{};
+    edf::Put(relManager,0x38,teamEntries+0);
+    edf::Put(image,kRelationGlobal,relManager+0);
+
+    const auto check=[&]() -> bool {
+        alignas(16) unsigned char owner[0x340]{};
+        alignas(16) unsigned char target[0x40]{};
+        alignas(16) unsigned char cone[0x80]{};
+        std::mt19937 rng(0x22DF30);
+        auto rf=[&](float lo,float hi) {
+            return lo+(hi-lo)*(static_cast<float>(rng()&0xFFFFu)/65535.0f);
+        };
+        unsigned passed=0;
+        for(unsigned i=0;i<4000;++i) {
+            std::memset(owner,0,sizeof(owner));
+            std::memset(target,0,sizeof(target));
+            std::memset(cone,0,sizeof(cone));
+            edf::Put(owner,0x2E8,static_cast<std::uint8_t>(i%17==0 ? 1 : 0));
+            edf::Put(owner,0x314,static_cast<std::int32_t>(i%4));
+            edf::Put(target,0,static_cast<std::uint32_t>(i%3));
+            edf::Put(target,8,owner+0);
+            edf::Put(target,0x29,static_cast<std::uint8_t>(i%19==0 ? 0 : 1));
+            edf::Put(target,0x2A,static_cast<std::uint8_t>(i%23==0 ? 0 : 1));
+            edf::Put(target,0x20,i%29==0 ? 2.5f : 1.0f);
+
+            // Orthonormal basis from yaw/pitch/roll + translation.
+            const float ya=rf(-3.14159f,3.14159f),pa=rf(-1.2f,1.2f);
+            const float cy=std::cos(ya),sy=std::sin(ya),cp=std::cos(pa),sp=std::sin(pa);
+            const float r0[4]={cy,0.0f,-sy,0.0f};
+            const float r1[4]={sy*sp,cp,cy*sp,0.0f};
+            const float r2[4]={sy*cp,-sp,cy*cp,0.0f};
+            const float org[4]={rf(-100.0f,100.0f),rf(-20.0f,20.0f),rf(-100.0f,100.0f),1.0f};
+            std::memcpy(cone+0x00,r0,16);
+            std::memcpy(cone+0x10,r1,16);
+            std::memcpy(cone+0x20,r2,16);
+            std::memcpy(cone+0x30,org,16);
+            const float maxYaw=(i%11==0) ? 1.8f : (i%7==0 ? 0.0f : rf(0.05f,1.45f));
+            const float maxPitch=(i%13==0) ? 1.7f : rf(0.05f,1.45f);
+            edf::Put(cone,0x40,maxYaw);
+            edf::Put(cone,0x44,maxPitch);
+            edf::Put(cone,0x50,rf(10.0f,500.0f));
+            edf::Put(cone,0x54,static_cast<std::uint32_t>(i%4));
+            edf::Put(cone,0x58,static_cast<std::uint8_t>(i%5==0 ? 1u : 3u));
+
+            // Mix of near-boundary, inside, behind, zero-offset, and far positions.
+            float tx,ty,tz;
+            if(i%31==0) {
+                tx=org[0];ty=org[1];tz=org[2];
+            } else if(i%4==0) {
+                const float z=rf(1.0f,300.0f);
+                const float angY=maxYaw*(0.998f+0.004f*(static_cast<float>(i%5)/4.0f));
+                const float angP=maxPitch*(0.998f+0.004f*(static_cast<float>((i/5)%5)/4.0f));
+                const float lx=z*std::tan((std::min)(angY,1.49f))*(i&1 ? 1.0f : -1.0f);
+                const float ly=z*std::tan((std::min)(angP,1.49f))*(i&2 ? 1.0f : -1.0f);
+                tx=org[0]+r0[0]*lx+r1[0]*ly+r2[0]*z;
+                ty=org[1]+r0[1]*lx+r1[1]*ly+r2[1]*z;
+                tz=org[2]+r0[2]*lx+r1[2]*ly+r2[2]*z;
+            } else {
+                tx=org[0]+rf(-400.0f,400.0f);
+                ty=org[1]+rf(-400.0f,400.0f);
+                tz=org[2]+rf(-400.0f,400.0f);
+            }
+            edf::Put(target,0x10,tx);edf::Put(target,0x14,ty);edf::Put(target,0x18,tz);edf::Put(target,0x1C,1.0f);
+
+            float outStock[8]{},outFast[8]{};
+            std::memset(outStock,0x5A,sizeof(outStock));
+            std::memset(outFast,0x5A,sizeof(outFast));
+            const bool a=stock(outStock,target,cone);
+            const bool b=fast(outFast,target,cone);
+            if(a!=b || std::memcmp(outStock,outFast,sizeof(outStock))!=0)return false;
+            passed+=a;
+        }
+        std::printf("lock cone lockstep: 4000 cases (%u in-cone hits) bit-identical\n",passed);
+        return passed>100;
+    };
+
+    const bool valid=check();
+    edf::Put(image,kAtan2Slot,savedAtan);
+    edf::Put(image,kRelationGlobal,savedRel);
+    DWORD ignored=0;
+    const bool r1=VirtualProtect(image+kAtan2Slot,8,protAtan,&ignored)!=FALSE;
+    const bool r2=VirtualProtect(image+kRelationGlobal,8,protRel,&ignored)!=FALSE;
+    return valid && r1 && r2;
+}
+
+struct FakeQueryContext {
+    const void* const* vtable;
+    std::vector<HRESULT> results;
+    std::vector<UINT> seenFlags;
+    std::uint64_t pixelValue=12345;
+    unsigned index=0;
+};
+
+HRESULT STDMETHODCALLTYPE FakeGetData(void* self,void*,void* pData,UINT dataSize,UINT flags) {
+    auto* const ctx=static_cast<FakeQueryContext*>(self);
+    ctx->seenFlags.push_back(flags);
+    if(dataSize!=8)return E_INVALIDARG;
+    const HRESULT hr=ctx->index<ctx->results.size() ? ctx->results[ctx->index++] : S_OK;
+    if(hr==S_OK)std::memcpy(pData,&ctx->pixelValue,8);
+    return hr;
+}
+
+bool OcclusionQueryCases() {
+    const auto fast=Redirected<StockOcclQueryFn>(kOcclQueryCall);
+    if(fast==reinterpret_cast<StockOcclQueryFn>(image+kOcclQueryFn))return false;
+    // Slot 29 (0xE8 / 8) is ID3D11DeviceContext::GetData.
+    const void* vtable[32]{};
+    vtable[29]=reinterpret_cast<const void*>(&FakeGetData);
+    FakeQueryContext fakeCtx{vtable,{},{},98765,0};
+    alignas(16) unsigned char renderer[0x2A00]{};
+    alignas(16) unsigned char renderCtx[0x20]{};
+    edf::Put(renderCtx,8,&fakeCtx);
+    void* queryWrap[2]{reinterpret_cast<void*>(0x1234),nullptr};
+    std::uint64_t pixels=0;
+
+    // 1. Immediate S_OK: DONOTFLUSH, 1 call, returns true + pixels.
+    fakeCtx.results={S_OK};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+    if(!fast(renderer,queryWrap,renderCtx,&pixels,0) || pixels!=98765 ||
+       fakeCtx.seenFlags.size()!=1 || fakeCtx.seenFlags[0]!=D3D11_ASYNC_GETDATA_DONOTFLUSH)return false;
+
+    // 2. Non-blocking S_FALSE: DONOTFLUSH, 1 call, zero flushes, returns false.
+    fakeCtx.results={S_FALSE};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=77;
+    if(fast(renderer,queryWrap,renderCtx,&pixels,0) ||
+       fakeCtx.seenFlags.size()!=1 || fakeCtx.seenFlags[0]!=D3D11_ASYNC_GETDATA_DONOTFLUSH)return false;
+
+    // 3. Blocking wait: DONOTFLUSH -> single flush (0) -> DONOTFLUSH -> DONOTFLUSH -> S_OK.
+    fakeCtx.results={S_FALSE,S_FALSE,S_FALSE,S_OK};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+    if(!fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=98765 ||
+       fakeCtx.seenFlags.size()!=4 ||
+       fakeCtx.seenFlags[0]!=D3D11_ASYNC_GETDATA_DONOTFLUSH ||
+       fakeCtx.seenFlags[1]!=0u ||
+       fakeCtx.seenFlags[2]!=D3D11_ASYNC_GETDATA_DONOTFLUSH ||
+       fakeCtx.seenFlags[3]!=D3D11_ASYNC_GETDATA_DONOTFLUSH)return false;
+
+    // 4. Device removed (0x887A0005/6/7): zeros outPixels and returns false.
+    for(HRESULT err:{static_cast<HRESULT>(0x887A0005u),static_cast<HRESULT>(0x887A0006u),static_cast<HRESULT>(0x887A0007u)}) {
+        fakeCtx.results={err};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=555;
+        if(fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=0)return false;
+    }
+    return edf::At<LONG>(renderer,0x29F0)==0;
+}
+
 }
 
 int main(int argc,char** argv) {
@@ -813,6 +981,14 @@ int main(int argc,char** argv) {
         std::puts("FAIL: shared motion index timing run returned different IDs");
         return 1;
     }
-    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate and quaternion skip ok");
+    if(!LockConeCases()) {
+        std::puts("FAIL: lock-on cone fast path differs from stock 0x22DF30");
+        return 1;
+    }
+    if(!OcclusionQueryCases()) {
+        std::puts("FAIL: occlusion query fast path flush/wait policy mismatch");
+        return 1;
+    }
+    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone and occlusion query ok");
     return 0;
 }

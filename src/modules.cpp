@@ -33,9 +33,31 @@ struct PhaseRanges {
 };
 constexpr PhaseRanges phases{};
 static_assert(phases.starts[kVehiclePhaseCount]==kStepCount,"unindexed vehicle phase");
+// Compact per-(phase, vehicle class) entry lists computed at compile time so RunVehicle
+// skips unrelated class callbacks without entering GuardedVehicle SEH wrappers.
+constexpr std::size_t kVehicleClassSlots=28;   // crew.cpp kClasses[0..26] + kFixedWingClass(27)
+static_assert(kStepCount<=255,"vehicle step index fits in uint8_t");
+struct ClassDispatch {
+    std::uint8_t indices[kVehiclePhaseCount][kVehicleClassSlots][kStepCount]{};
+    std::uint8_t counts[kVehiclePhaseCount][kVehicleClassSlots]{};
+    constexpr ClassDispatch() {
+        for(std::size_t p=0;p<kVehiclePhaseCount;++p) {
+            for(std::size_t c=0;c<kVehicleClassSlots;++c) {
+                std::uint8_t n=0;
+                const std::uint32_t bit=1u<<c;
+                for(std::size_t i=phases.starts[p];i<phases.starts[p+1];++i) {
+                    if(kVehicleSteps[i].classes & bit)indices[p][c][n++]=static_cast<std::uint8_t>(i);
+                }
+                counts[p][c]=n;
+            }
+        }
+    }
+};
+constexpr ClassDispatch classDispatch{};
 // The last fault's code and where (an EDF.dll RVA when `inGame`): the module's off line names it, the logged one or not.
 struct Faults { unsigned count; ULONGLONG loggedAt; DWORD code; bool inGame; std::uintptr_t at; } faults[kModuleCount]{};
 FaultStreak tickStreaks[kTickCount]{},stepStreaks[kStepCount]{};
+ULONGLONG stepLastFrame[kStepCount]{};
 perfprobe::work::Cost tickCosts[kTickCount]{},vehicleCosts[kStepCount]{};
 bool off[kModuleCount]{};   // taken off this mission (the game thread's: the passes and the mission's start run there)
 
@@ -112,10 +134,18 @@ void RunVehicle(VehiclePhase phase,unsigned char* v,int cls,bool enabled) noexce
     const bool timed=cfg.debug && cfg.perfProbe;
     const auto p=static_cast<std::size_t>(phase);
     if(p>=kVehiclePhaseCount)return;
-    for(std::size_t i=phases.starts[p];i<phases.starts[p+1];++i) {
+    const bool indexed=cls>=0 && static_cast<std::size_t>(cls)<kVehicleClassSlots;
+    const std::size_t count=indexed ? classDispatch.counts[p][cls] : (phases.starts[p+1]-phases.starts[p]);
+    const auto* const list=indexed ? classDispatch.indices[p][cls] : nullptr;
+    for(std::size_t k=0;k<count;++k) {
+        const std::size_t i=indexed ? list[k] : (phases.starts[p]+k);
         const auto& e=kVehicleSteps[i];
         const auto m=static_cast<std::size_t>(e.id);
         if(!(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;
+        if(e.flags & kOncePerFrame) {
+            if(stepLastFrame[i]==frame)continue;
+            stepLastFrame[i]=frame;
+        }
         if(creep::Off(creep::kSteps) && e.id!=Id::kGroundDrive)continue;   // the probe's (creep_probe.h)
         const LONGLONG start=timed ? perfprobe::work::Now() : 0;
         if(stepStreaks[i].Run(frame,GuardedVehicle(e,v,cls)))Disable(m,"kVehicleSteps",i);
@@ -151,6 +181,7 @@ void ClearFaults() noexcept {
     for(auto& f:faults)f=Faults{};
     for(auto& s:tickStreaks)s=FaultStreak{};
     for(auto& s:stepStreaks)s=FaultStreak{};
+    for(auto& f:stepLastFrame)f=0;
     for(auto& o:off)o=false;
     AcquireSRWLockExclusive(&noticeLock);
     noticeAt=0;

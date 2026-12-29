@@ -17,14 +17,36 @@
         // Original SRV aliases are strictly read-only. Never repurpose
         // one as a scratch texture. The dispatcher preserves the bytes
         // of all mips, including compressed and sRGB views.
-        if(!post12::BorrowShared(source.Get(),device.Get(),&alias.texture)) {
-            for(const auto& slot:slots)for(const auto& old:slot.materials)if(old.transfer && !alias.transfer) {
-                const auto prior=old.texture->GetDesc();
-                if(prior.Width!=d.Width || prior.Height!=d.Height || prior.MipLevels!=d.MipLevels ||
-                   prior.Format!=d.Format)continue;
-                bool used=false;
-                for(const auto& activeImage:images)used|=activeImage.image.texture.Get()==old.texture.Get();
-                if(!used)alias=old;
+        bool borrowed=post12::BorrowShared(source.Get(),device.Get(),&alias.texture);
+        if(!borrowed && d.Usage==D3D11_USAGE_IMMUTABLE) {
+            // D3D11_USAGE_IMMUTABLE contents can never change after creation;
+            // reuse the DX12 texture uploaded on a prior submit on the same hub.
+            ComPtr<ID3D12Resource> cached;
+            UINT sz=sizeof(ID3D12Resource*);
+            if(SUCCEEDED(source->GetPrivateData(kImmutableTexture12,&sz,cached.GetAddressOf())) &&
+               sz==sizeof(ID3D12Resource*) && cached) {
+                ComPtr<ID3D12Device> owner;
+                const auto cd=cached->GetDesc();
+                if(SUCCEEDED(cached->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get()==device.Get() &&
+                   cd.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && cd.Width==d.Width && cd.Height==d.Height &&
+                   cd.MipLevels==d.MipLevels && cd.Format==d.Format && cd.DepthOrArraySize==1 &&
+                   cd.SampleDesc.Count==1) {
+                    alias.texture=std::move(cached);
+                    borrowed=true;
+                }
+            }
+            if(!borrowed)entry.cacheImmutable=true;
+        }
+        if(!borrowed) {
+            if(!entry.cacheImmutable) {
+                for(const auto& slot:slots)for(const auto& old:slot.materials)if(old.transfer && !alias.transfer) {
+                    const auto prior=old.texture->GetDesc();
+                    if(prior.Width!=d.Width || prior.Height!=d.Height || prior.MipLevels!=d.MipLevels ||
+                       prior.Format!=d.Format)continue;
+                    bool used=false;
+                    for(const auto& activeImage:images)used|=activeImage.image.texture.Get()==old.texture.Get();
+                    if(!used)alias=old;
+                }
             }
             if(!alias.transfer && BlockTransport(d.Format)!=DXGI_FORMAT_UNKNOWN) {
                 if(!BlockLink(d,alias,s))return false;

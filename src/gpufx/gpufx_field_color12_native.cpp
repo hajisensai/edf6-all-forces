@@ -464,23 +464,16 @@ struct Renderer::State {
         return Check(device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&output)),"field graphics PSO");
     }
     bool Init(const Bindings& binding) {
-        static const HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Check(E_NOINTERFACE,"field DX12 runtime");
+        const HMODULE runtime=post12::Runtime12();
         ComPtr<ID3D11Device> base;owner->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
         const auto level=base->GetFeatureLevel();
         const UINT flags=(base->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         ComPtr<ID3DBlob> bridge;
         if(!Check(owner.As(&context),"field context4") || !Check(base.As(&graphics),"field device5") ||
            !Check(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"field context state") ||
-           !Check(base.As(&dxgi),"field DXGI") || !Check(dxgi->GetAdapter(&adapter),"field adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"field device") ||
-           !Check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"field queue") ||
+           !Check(dx12::Hub::Acquire(base.Get(),device,queue),"field DX12 shared hub") ||
            !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,binding) ||
            !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
                   D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
@@ -607,40 +600,43 @@ struct Renderer::State {
         } else if(!Check(slot.allocator->Reset(),"field allocator reset") ||
                   !Check(slot.list->Reset(slot.allocator.Get(),pso.Get()),"field list reset"))return false;
         auto* list=slot.list.Get();
-        using State=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
         constexpr auto src=D3D12_RESOURCE_STATE_COPY_SOURCE,dst=D3D12_RESOURCE_STATE_COPY_DEST;
         constexpr auto draw=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto write=D3D12_RESOURCE_STATE_DEPTH_WRITE;
-        auto change=[&](ID3D12Resource* resource,State from,State to) {
-            D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
-            list->ResourceBarrier(1,&b);
-        };
+        constexpr auto rt=D3D12_RESOURCE_STATE_RENDER_TARGET;
+        constexpr auto texture=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        dx12::BarrierBatch<16> barriers;
         if(z.gpu) {
-            change(z.gpu.Get(),common,src);change(depth.Get(),common,dst);
+            barriers.Transition(list,z.gpu.Get(),common,src);
+            barriers.Transition(list,depth.Get(),common,dst);
+        } else barriers.Transition(list,depth.Get(),common,write);
+        barriers.Transition(list,atlas.gpu.Get(),common,src);
+        barriers.Transition(list,geometry.Get(),common,dst);
+        for(auto& surface:colours)barriers.Transition(list,surface.gpu.Get(),common,rt);
+        for(UINT i=0;i<key.shader.arrays;++i)barriers.Transition(list,arrays[i].gpu.Get(),common,texture);
+        barriers.Flush(list);
+        if(z.gpu) {
             list->CopyResource(depth.Get(),z.gpu.Get());
             if(captureDepth) {
                 InitialDepth(list,z.gpu.Get(),initial);
-                change(depth.Get(),dst,src);
+                barriers.Transition(list,depth.Get(),dst,src);
+                barriers.Flush(list);
                 InitialDepth(list,depth.Get(),initialDSV);
-                change(depth.Get(),src,write);
-            } else change(depth.Get(),dst,write);
-        } else change(depth.Get(),common,write);
-        change(atlas.gpu.Get(),common,src);change(geometry.Get(),common,dst);
+            }
+        }
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
         from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         to.pResource=geometry.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWords,work.rows,1,kPitch};
         const D3D12_BOX region{0,0,0,kWords,work.rows,1};
         list->CopyTextureRegion(&to,0,0,0,&from,&region);
-        change(geometry.Get(),dst,draw);change(atlas.gpu.Get(),src,common);
+        if(z.gpu)barriers.Transition(list,depth.Get(),captureDepth ? src : dst,write);
+        barriers.Transition(list,geometry.Get(),dst,draw);
+        barriers.Transition(list,atlas.gpu.Get(),src,common);
+        barriers.Flush(list);
         const auto gpu=geometry->GetGPUVirtualAddress();
 
-        constexpr auto rt=D3D12_RESOURCE_STATE_RENDER_TARGET;
-        constexpr auto texture=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        for(auto& surface:colours)change(surface.gpu.Get(),common,rt);
-        for(UINT i=0;i<key.shader.arrays;++i)change(arrays[i].gpu.Get(),common,texture);
         list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]={slot.resources.Get(),slot.samplers.Get()};
         list->SetDescriptorHeaps(2,heaps);
@@ -670,18 +666,23 @@ struct Renderer::State {
         if(findCoverage) {
             list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,work.count,readSamples.Get(),0);
         }
-        for(auto& surface:colours)change(surface.gpu.Get(),rt,common);
-        for(UINT i=0;i<key.shader.arrays;++i)change(arrays[i].gpu.Get(),texture,common);
+        for(auto& surface:colours)barriers.Transition(list,surface.gpu.Get(),rt,common);
+        for(UINT i=0;i<key.shader.arrays;++i)barriers.Transition(list,arrays[i].gpu.Get(),texture,common);
         if(z.gpu) {
-            change(depth.Get(),write,src);change(z.gpu.Get(),src,dst);
-            list->CopyResource(z.gpu.Get(),depth.Get());
-            change(z.gpu.Get(),dst,common);change(depth.Get(),src,common);
-        } else change(depth.Get(),write,common);
-        if(verification) {
-            change(geometry.Get(),draw,src);
-            list->CopyBufferRegion(trace.Get(),0,geometry.Get(),0,UINT64(work.rows)*kPitch);
-            change(geometry.Get(),src,common);
-        } else change(geometry.Get(),draw,common);
+            barriers.Transition(list,depth.Get(),write,src);
+            barriers.Transition(list,z.gpu.Get(),src,dst);
+        } else barriers.Transition(list,depth.Get(),write,common);
+        if(verification)barriers.Transition(list,geometry.Get(),draw,src);
+        else barriers.Transition(list,geometry.Get(),draw,common);
+        barriers.Flush(list);
+        if(z.gpu)list->CopyResource(z.gpu.Get(),depth.Get());
+        if(verification)list->CopyBufferRegion(trace.Get(),0,geometry.Get(),0,UINT64(work.rows)*kPitch);
+        if(z.gpu) {
+            barriers.Transition(list,z.gpu.Get(),dst,common);
+            barriers.Transition(list,depth.Get(),src,common);
+        }
+        if(verification)barriers.Transition(list,geometry.Get(),src,common);
+        barriers.Flush(list);
         return Check(list->Close(),"terrain list close");
     }
     // A one-shot diagnostic only. Snapshot both resources with the same

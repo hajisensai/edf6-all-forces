@@ -28,8 +28,15 @@ struct Surface {
 };
 struct Geometry {
     ComPtr<ID3D12Resource> data;
+    unsigned char* mapped=nullptr;
     UINT64 capacity=0;
     std::vector<std::weak_ptr<const scars::Patch>> patches;
+    ~Geometry() noexcept {
+        if(mapped && data) {
+            const D3D12_RANGE none{};
+            data->Unmap(0,&none);
+        }
+    }
     bool Matches(const scars::Visible& visible) const noexcept {
         if(!data || patches.size()!=visible.size())return false;
         for(std::size_t i=0;i<visible.size();++i)
@@ -179,21 +186,12 @@ struct Cloud12::Impl {
         return Check(device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&pipeline)),"DX12 cloud graphics PSO");
     }
     bool Init(ID3D11DeviceContext* ctx,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes) noexcept {
-        static const HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Check(E_NOINTERFACE,"DX12 cloud runtime");
+        const HMODULE runtime=dx12::Runtime();
         ComPtr<ID3D11Device> base;
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
         ctx->GetDevice(&base);
-        D3D12_COMMAND_QUEUE_DESC direct{};
-        direct.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(!Check(base.As(&graphics),"DX11 cloud device5") ||
            !Check(ctx->QueryInterface(IID_PPV_ARGS(&context)),"DX11 cloud context4") ||
-           !Check(base.As(&dxgi),"DX11 cloud DXGI") ||
-           !Check(dxgi->GetAdapter(&adapter),"DX11 cloud adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"DX12 cloud device") ||
-           !Check(device->CreateCommandQueue(&direct,IID_PPV_ARGS(&queue)),"DX12 cloud direct queue") ||
+           !Check(dx12::Hub::Acquire(base.Get(),device,queue),"DX12 cloud shared hub") ||
            !Fence(ready,signal11) || !Fence(done,wait11) || !Pipeline(runtime,vs,vsBytes,ps,psBytes) ||
            !Texture(cloud,width,height,kCloudFormat))return false;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -319,14 +317,15 @@ struct Cloud12::Impl {
             d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=(bytes+65535)&~UINT64(65535);
             d.Height=d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
             ComPtr<ID3D12Resource> data;
+            const D3D12_RANGE noRead{};
+            void* mapped=nullptr;
             if(FAILED(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                     nullptr,IID_PPV_ARGS(&data))))return false;
-            stream.data=std::move(data);stream.capacity=d.Width;
+                                                     nullptr,IID_PPV_ARGS(&data))) ||
+               FAILED(data->Map(0,&noRead,&mapped)))return false;
+            if(stream.mapped && stream.data)stream.data->Unmap(0,&noRead);
+            stream.data=std::move(data);stream.mapped=static_cast<unsigned char*>(mapped);stream.capacity=d.Width;
         }
-        D3D12_RANGE read{};
-        void* mapped=nullptr;
-        if(FAILED(stream.data->Map(0,&read,&mapped)))return false;
-        auto* dst=static_cast<unsigned char*>(mapped);
+        auto* dst=stream.mapped;
         for(const auto& p:visible) {
             const auto vb=p->vertices.size()*16;
             std::memcpy(dst,p->vertices.data(),vb);dst+=vb;
@@ -336,8 +335,6 @@ struct Cloud12::Impl {
             }
             if(!moving)stream.patches.emplace_back(p);
         }
-        const D3D12_RANGE written{0,SIZE_T(bytes)};
-        stream.data->Unmap(0,&written);
         if(!moving)lastStream=slot.stream;
         return true;
     }

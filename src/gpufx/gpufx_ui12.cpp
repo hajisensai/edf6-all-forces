@@ -505,18 +505,12 @@ struct Compositor::State {
     bool Init(ID3D11DeviceContext* context,const Command& c,const Pair& code,bool mayBorrow,Evidence& e) noexcept {
         key=c.key;original=code;vs=c.vs;ps=c.ps;layout=c.layout;
         ComPtr<ID3D11Device> base;
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
         owner=context;context->GetDevice(&base);
-        if(!base || FAILED(base.As(&host)) || FAILED(context->QueryInterface(IID_PPV_ARGS(&dc))) ||
-           FAILED(base.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)))return Refuse(e,"graphics context");
+        if(!base || FAILED(base.As(&host)) || FAILED(context->QueryInterface(IID_PPV_ARGS(&dc))))
+            return Refuse(e,"graphics context");
         const auto runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Refuse(e,"native entry");
-        auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
-        if(FAILED(hr))return Refuse(e,"native device",hr);
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return Refuse(e,"graphics queue",hr);
+        auto hr=dx12::Hub::Acquire(base.Get(),device,queue);
+        if(FAILED(hr))return Refuse(e,"native hub",hr);
         if(!started.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return Refuse(e,"fences");
         return Targets(c,mayBorrow,e) && Streams(e) && Pipeline(runtime,e);
     }

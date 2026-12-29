@@ -2497,6 +2497,10 @@ void ArrivalTestCall() noexcept {
 void SupportActorFrame(const void* actor) noexcept {
     if(!actor)return;
     SeeFrame(actor);
+    static ULONGLONG actorFrame=~0ull;
+    const ULONGLONG f=GameFrame();
+    if(actorFrame==f)return;
+    actorFrame=f;
     PlayAreaTick();
     SupportDispatchTick();
 }

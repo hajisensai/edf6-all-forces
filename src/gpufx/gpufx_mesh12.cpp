@@ -20,6 +20,7 @@ using Microsoft::WRL::ComPtr;
 constexpr GUID kCode={0x55f825e7,0x84ca,0x420f,{0xa6,0xac,0x4f,0x19,0xc0,0x58,0xa5,0xe2}};
 constexpr GUID kType={0xc00b35e1,0x0491,0x4d53,{0xad,0xda,0x07,0x63,0xc9,0xf8,0x18,0x38}};
 constexpr GUID kLayout={0xa46553c5,0x8d4e,0x46bc,{0xaa,0x47,0x72,0x50,0x02,0xee,0x43,0x1f}};
+constexpr GUID kImmutableTexture12={0x7e4c19b2,0x3a64,0x4d8c,{0x92,0x51,0x4a,0x19,0xe6,0x83,0x0c,0xf4}};
 
 template<class T>
 bool Read(ID3D11DeviceChild* object,const GUID& key,T& out) noexcept {
@@ -200,6 +201,7 @@ struct Sampled {
 struct Sample {
     ComPtr<ID3D11Texture2D> original;
     Sampled image;
+    bool cacheImmutable=false;
 };
 struct Material {
     D3D11_SHADER_RESOURCE_VIEW_DESC diffuse{},damage{};
@@ -449,7 +451,9 @@ struct Slot {
         if(!rows || rows!=size || depth.Get()!=target || commands.size()!=draws.size() ||
            materials.size()!=images.size())return false;
         for(std::size_t i=0;i<images.size();++i)
-            if(materials[i].texture.Get()!=images[i].image.texture.Get())return false;
+            if(materials[i].texture.Get()!=images[i].image.texture.Get() ||
+               (materials[i].blocks!=nullptr)!=(images[i].image.blocks!=nullptr) ||
+               (materials[i].transfer!=nullptr)!=(images[i].image.transfer!=nullptr))return false;
         std::size_t next=0;
         for(std::size_t i=0;i<draws.size();++i) {
             if(!commands[i].Same(Encoded(draws[i])))return false;
@@ -514,18 +518,12 @@ struct Renderer::Impl {
     }
     bool Init(ID3D11DeviceContext* original,Stats& s) noexcept {
         const auto runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"DX12 runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"DX12 runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;original->GetDevice(&base);
         MESH12_CHECK(original->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
         MESH12_CHECK(base.As(&host),"device5");
-        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
-        MESH12_CHECK(base.As(&dxgi),"DXGI");
-        MESH12_CHECK(dxgi->GetAdapter(&adapter),"adapter");
-        MESH12_CHECK(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device");
-        D3D12_COMMAND_QUEUE_DESC desc{};desc.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        MESH12_CHECK(device->CreateCommandQueue(&desc,IID_PPV_ARGS(&queue)),"queue");
+        MESH12_CHECK(dx12::Hub::Acquire(base.Get(),device,queue),"shared hub");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         const auto level=base->GetFeatureLevel();
         const UINT flags=(base->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) ?
@@ -1091,18 +1089,13 @@ struct Renderer::Impl {
             MESH12_CHECK(device->CreateCommandList(0,direct,slot.allocator.Get(),nullptr,IID_PPV_ARGS(&slot.list)),"list");
         } else MESH12_CHECK(slot.list->Reset(slot.allocator.Get(),nullptr),"list reset");
         auto* list=slot.list.Get();
-        using StateType=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE;
         constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
         const auto read=D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|
             (activeClips ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
-        auto barrier=[&](ID3D12Resource* r,StateType a,StateType b) {
-            D3D12_RESOURCE_BARRIER t{};t.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            t.Transition={r,r==slot.depth.Get() ? slice : D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};
-            list->ResourceBarrier(1,&t);
-        };
+        dx12::BarrierBatch<32> barriers;
         auto* geometry=slot.scratch.geometry.Get();
-        barrier(slot.depth.Get(),common,depth);
+        barriers.Transition(list,slot.depth.Get(),common,depth,slice);
         const auto gpu=geometry->GetGPUVirtualAddress();
         list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]{slot.palettes.Get(),slot.samplers.Get()};
@@ -1110,23 +1103,25 @@ struct Renderer::Impl {
         D3D12_CPU_DESCRIPTOR_HANDLE sampler{};
         D3D12_GPU_DESCRIPTOR_HANDLE sampleTable{};
         const auto sampleIncrement=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-        if(activeClips) {
-            sampler=slot.samplers->GetCPUDescriptorHandleForHeapStart();
-            sampleTable=slot.samplers->GetGPUDescriptorHandleForHeapStart();
-            for(const auto& texture:slot.materials)SampleBarrier(list,texture,barrier);
-        }
-        auto cb=slot.palettes->GetCPUDescriptorHandleForHeapStart();
-        auto table=slot.palettes->GetGPUDescriptorHandleForHeapStart();
-        const auto increment=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         if(painting) {
             for(UINT i=0;i<7;++i) {
                 slot.rt.resources[i]=destinations.output[i];
                 auto* output=slot.rt.resources[i].Get();
                 device->CreateRenderTargetView(output,nullptr,slot.rt.views[i]);
-                barrier(output,common,D3D12_RESOURCE_STATE_RENDER_TARGET);
+                barriers.Transition(list,output,common,D3D12_RESOURCE_STATE_RENDER_TARGET);
             }
-            list->OMSetRenderTargets(7,slot.rt.views,FALSE,&slot.view);
-        } else list->OMSetRenderTargets(0,nullptr,FALSE,&slot.view);
+        }
+        if(activeClips) {
+            sampler=slot.samplers->GetCPUDescriptorHandleForHeapStart();
+            sampleTable=slot.samplers->GetGPUDescriptorHandleForHeapStart();
+            for(const auto& texture:slot.materials)SampleBarrier(list,texture,barriers);
+        }
+        barriers.Flush(list);
+        auto cb=slot.palettes->GetCPUDescriptorHandleForHeapStart();
+        auto table=slot.palettes->GetGPUDescriptorHandleForHeapStart();
+        const auto increment=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if(painting)list->OMSetRenderTargets(7,slot.rt.views,FALSE,&slot.view);
+        else list->OMSetRenderTargets(0,nullptr,FALSE,&slot.view);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const D3D12_RECT clip{0,0,LONG(target.width),LONG(target.height)};
         list->RSSetScissorRects(1,&clip);
@@ -1139,14 +1134,18 @@ struct Renderer::Impl {
                 // remain bound across this transition.
                 auto* input=slot.sheets[page].shared.Get();
                 const UINT height=slot.pages[page].rows;
-                barrier(input,common,src);barrier(geometry,page ? read : common,dst);
+                barriers.Transition(list,input,common,src);
+                barriers.Transition(list,geometry,page ? read : common,dst);
+                barriers.Flush(list);
                 D3D12_TEXTURE_COPY_LOCATION from{},to{};
                 from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
                 to.pResource=geometry;to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
                 to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,height,1,kPitch};
                 const D3D12_BOX region{0,0,0,kWidth,height,1};
                 list->CopyTextureRegion(&to,0,0,0,&from,&region);
-                barrier(input,src,common);barrier(geometry,dst,read);
+                barriers.Transition(list,input,src,common);
+                barriers.Transition(list,geometry,dst,read);
+                barriers.Flush(list);
                 ++page;
             }
             const auto& d=slot.commands[i];
@@ -1170,9 +1169,12 @@ struct Renderer::Impl {
             list->DrawIndexedInstanced(d.count,1,0,0,0);
         }
         for(const auto& texture:slot.materials)
-            barrier(texture.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,common);
-        if(painting)for(auto& colour:slot.rt.resources)barrier(colour.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,common);
-        barrier(slot.depth.Get(),depth,common);barrier(geometry,read,common);
+            barriers.Transition(list,texture.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,common);
+        if(painting)for(auto& colour:slot.rt.resources)
+            barriers.Transition(list,colour.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,common);
+        barriers.Transition(list,slot.depth.Get(),depth,common,slice);
+        barriers.Transition(list,geometry,read,common);
+        barriers.Flush(list);
         MESH12_CHECK(list->Close(),"close");
         // Private proof targets are released after comparison. Live
         // commands can be reused only while the complete material seal,
@@ -1242,6 +1244,13 @@ struct Renderer::Impl {
         MESH12_CHECK(queue->Signal(done.Get(),next),"consumer signal");
         serial=slot.done=next;
         retirement.unconfirmed=false;
+        // Now that the upload command list is queued on the shared FIFO queue,
+        // cache immutable DX12 textures on their source D3D11 textures so
+        // subsequent submits skip the D3D11->DX12 multi-hop copy completely.
+        for(const auto& item:images) {
+            if(item.cacheImmutable && item.original && item.image.texture)
+                (void)item.original->SetPrivateDataInterface(kImmutableTexture12,item.image.texture.Get());
+        }
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             // Complete a submitted write before releasing the host

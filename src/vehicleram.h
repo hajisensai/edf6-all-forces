@@ -54,6 +54,10 @@ inline int NearestCharge(const float* radii,const bool* ready,int n,float radius
 }
 
 inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+// Fast IEEE-754 finite/min/max helpers without UCRT _fdtest_inline classification overhead.
+inline bool IsFinite(float x) noexcept { return std::fabs(x)<=3.402823466e+38f; }
+inline float FastMin(float a,float b) noexcept { return a<b ? a : b; }
+inline float FastMax(float a,float b) noexcept { return a>b ? a : b; }
 
 // A part's box: in the vehicle's axes (x aside, y up, z forward: the rows of veh+0x60), its centre `centre` m from its
 // anchor (a bone's origin, or the vehicle's own), `half` m each way.
@@ -157,10 +161,13 @@ struct BodyBounds {
         if(!usable)return false;
         // Beyond the local-world range keep the original floating-point
         // slab calculations, including for a segment spanning a huge gap.
-        for(int j=0;j<3;++j)
-            if(!(std::fabs(root[j])<=kLimit && std::fabs(lock[j])<=kLimit))return false;
-        for(int j=0;j<3;++j)
-            if((root[j]<lo[j] && lock[j]<lo[j]) || (root[j]>hi[j] && lock[j]>hi[j]))return true;
+        // Test horizontal axes first (X, Z) since they reject ~99% of distant enemies.
+        if(!(std::fabs(root[0])<=kLimit && std::fabs(lock[0])<=kLimit &&
+             std::fabs(root[2])<=kLimit && std::fabs(lock[2])<=kLimit &&
+             std::fabs(root[1])<=kLimit && std::fabs(lock[1])<=kLimit))return false;
+        if((root[0]<lo[0] && lock[0]<lo[0]) || (root[0]>hi[0] && lock[0]>hi[0]))return true;
+        if((root[2]<lo[2] && lock[2]<lo[2]) || (root[2]>hi[2] && lock[2]>hi[2]))return true;
+        if((root[1]<lo[1] && lock[1]<lo[1]) || (root[1]>hi[1] && lock[1]>hi[1]))return true;
         return false;
     }
 };
@@ -177,17 +184,20 @@ inline bool Touches(const float* m,const float* centre,const Box& box,float pad,
     for(int i=0;i<3;++i) {
         const float lo=-box.half[i]-pad,hi=box.half[i]+pad,d=b[i]-a[i];
         if(std::fabs(d)<1e-6f) {
-            if(a[i]<lo || a[i]>hi)return false;
+            if(!(a[i]>=lo && a[i]<=hi))return false;
             continue;
         }
-        const float u=(lo-a[i])/d,w=(hi-a[i])/d;
-        t0=std::fmax(t0,std::fmin(u,w));t1=std::fmin(t1,std::fmax(u,w));
-        if(t0>t1)return false;
+        const float invD=1.0f/d;
+        const float u=(lo-a[i])*invD,w=(hi-a[i])*invD;
+        const float mn=FastMin(u,w),mx=FastMax(u,w);
+        if(mn>t0)t0=mn;
+        if(mx<t1)t1=mx;
+        if(!(t0<=t1))return false;
     }
     // The body's point nearest the centre: the segment's parameter of the centre's projection, clamped onto the segment.
     const float d[3]={rb[0]-ra[0],rb[1]-ra[1],rb[2]-ra[2]};
     const float dd=Dot(d,d);
-    const float t=dd>1e-8f ? std::fmin(1.0f,std::fmax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
+    const float t=dd>1e-8f ? FastMin(1.0f,FastMax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
     for(int i=0;i<3;++i)at[i]=root[i]+d[i]*t;
     return true;
 }
@@ -197,7 +207,7 @@ inline float Gap(const float* centre,const float* root,const float* lock) noexce
     const float ra[3]={root[0]-centre[0],root[1]-centre[1],root[2]-centre[2]};
     const float d[3]={lock[0]-root[0],lock[1]-root[1],lock[2]-root[2]};
     const float dd=Dot(d,d);
-    const float t=dd>1e-8f ? std::fmin(1.0f,std::fmax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
+    const float t=dd>1e-8f ? FastMin(1.0f,FastMax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
     const float g[3]={ra[0]+d[0]*t,ra[1]+d[1]*t,ra[2]+d[2]*t};
     return std::sqrt(Dot(g,g));
 }

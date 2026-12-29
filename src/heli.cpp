@@ -830,16 +830,17 @@ bool IsSoldier(const unsigned char* o,bool held) noexcept {
 
 void AddFriend(FriendList& l,const unsigned char* o) noexcept {
     // The System holds the soldier's own fields until the next release.
-    // The separate ride weak pointer still needs a live control-block check.
+    // Check dead and HP threshold BEFORE touching the separate ride control
+    // block so full-HP soldiers never trigger a working-set query.
     const bool held=stepobj::Trusted(o);
     if(!IsSoldier(o,held) || (!held && !Readable(o,kHumanVehicleCtrl+8)) || o[kDead])return;
+    const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
+    if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
     const auto ride=At<const unsigned char*>(o,kHumanVehicleCtrl);
     if(ride) {
         const auto vehicle=At<const void*>(o,kHumanVehicleCtrl-sizeof(void*));
         if((stepobj::ControlOf(vehicle)==ride || Readable(ride,0x10)) && At<std::int32_t>(ride,8)!=0)return;
     }
-    const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
-    if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
     const float* p=reinterpret_cast<const float*>(o+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return;
     if(l.f.size()<=static_cast<std::size_t>(l.n))l.f.resize(l.f.empty() ? 64 : l.f.size()*2);
@@ -853,21 +854,22 @@ void __fastcall VisitFriend(FriendVisitor* self,const unsigned char* object) noe
 }
 const void* const kFriendVisitorVtable[]={reinterpret_cast<const void*>(&VisitorNone),reinterpret_cast<const void*>(&VisitFriend)};
 
-struct FriendsCache { ULONGLONG frame; std::int32_t team; bool ok; FriendList list; };
-FriendsCache friendsCache{};
+struct FriendsCache { ULONGLONG frame; bool ok; FriendList list; };
+FriendsCache friendsCache[kMaxTeam]{};
 
 // This frame's hurt friends of `team` (walked once a frame per team), or nullptr when the walk is not there.
 const FriendList* FriendsNow(std::int32_t team) noexcept {
     if(!visitOk || team<0 || team>=kMaxTeam)return nullptr;
     const ULONGLONG frame=GameFrame();
-    if(friendsCache.ok && friendsCache.frame==frame && friendsCache.team==team)return &friendsCache.list;
-    friendsCache.ok=false;friendsCache.frame=frame;friendsCache.team=team;friendsCache.list.n=0;
+    auto& entry=friendsCache[team];
+    if(entry.ok && entry.frame==frame)return &entry.list;
+    entry.ok=false;entry.frame=frame;entry.list.n=0;
     const auto teams=At<void*>(image,edf::kTeamManager);
     if(!teams)return nullptr;
-    FriendVisitor visitor{kFriendVisitorVtable,&friendsCache.list};
+    FriendVisitor visitor{kFriendVisitorVtable,&entry.list};
     reinterpret_cast<VisitFriendsFn>(image+kVisitFriends)(teams,team,&visitor);
-    friendsCache.ok=true;
-    return &friendsCache.list;
+    entry.ok=true;
+    return &entry.list;
 }
 
 // f(object, aim point, share of its HP) for every hurt friend of `v`'s side (a vehicle nobody owns: the player's).
@@ -4851,7 +4853,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
-    friendsCache.ok=false;friendsCache.list.n=0;
+    for(auto& fc:friendsCache){fc.ok=false;fc.list.n=0;}
     ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};
     for(auto& a:assists)a=Assist{};
