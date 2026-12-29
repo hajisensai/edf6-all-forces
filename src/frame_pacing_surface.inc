@@ -8,14 +8,15 @@ using Microsoft::WRL::ComPtr;
 using Byte=unsigned char;
 constexpr auto full=pacing::kMeasureExtent;
 constexpr unsigned kPhysical=0x1183310,kVisible=0x1183260,kContent=0x11832A0;
+constexpr unsigned kOriginX=0x1183250,kOriginY=0x1183290;
 constexpr unsigned kFrameEnd=0x11A30BC;
 bool requested=false;
 std::atomic<bool> active{false};
 struct Snapshot {
-    Size source,client;
+    Size source,client,visible,content,offset;
     HWND window=nullptr;
     unsigned mode=0;
-    bool device=false;
+    bool device=false,wide=false;
 } setup;
 
 bool Requested() noexcept {
@@ -43,6 +44,14 @@ Size Original(unsigned getter) noexcept {
     Size result{};
     reinterpret_cast<ReadSize>(image+getter)(&result.w,&result.h);
     return result;
+}
+using ReadOrigin=unsigned(*)();
+Size WindowOrigin() noexcept {
+    return {reinterpret_cast<ReadOrigin>(image+kOriginX)(),reinterpret_cast<ReadOrigin>(image+kOriginY)()};
+}
+bool PhysicalUnchanged() noexcept {
+    return Original(kPhysical)==setup.source && (!setup.wide ||
+           (Original(kVisible)==setup.visible && Original(kContent)==setup.content && WindowOrigin()==setup.offset));
 }
 bool HiddenWindow(HWND window,Size& size) noexcept {
     RECT client{},bounds{};
@@ -87,6 +96,36 @@ constexpr Site kSites[]={
     {0x118D8B5,0x11832A0,0x6DEAB048},
     {0x118E988,0x11832A0,0xA6E0D7D9},
 };
+// Extra visual consumers for a wide hidden client. Never redirect the
+// coordinate getters themselves. Input at 0x8150D5, 0x8150E4, 0x967DCE,
+// 0x96A5CF and the saved option and monitor paths remain physical.
+constexpr Site kOrigins[]={
+    // End viewport, application frame rectangles and HUD clipping.
+    {0xF7F37,0x1183290,0xE5DED7E9},
+    {0xF7F3E,0x1183250,0xDF12CED1},
+    {0x705851,0x1183290,0x6E815E32},
+    {0x705858,0x1183250,0xF2013691},
+    {0x705BAB,0x1183290,0x6A7784A4},
+    {0x705BB2,0x1183250,0xBF787FF4},
+    {0x7D90B7,0x1183250,0x1AB27829},
+    {0x7D90BE,0x1183290,0x7FF7904B},
+    // Swap-chain setup, renderer state and mode rechecks.
+    {0x111B373,0x1183290,0x8D7C7501},
+    {0x111B37B,0x1183250,0xB1C0E634},
+    {0x111BE6A,0x1183290,0xC728418B},
+    {0x111BE72,0x1183250,0xCC110FF7},
+    {0x111C62F,0x1183290,0x48DB7EE8},
+    {0x111C636,0x1183250,0x9BEC0006},
+    {0x111C8AC,0x1183290,0x9A54F785},
+    {0x111C8B3,0x1183250,0x545FA0B7},
+    // Camera and final UI viewport. All 20 sites are verified before
+    // writing even the first extent call, since their guards overlap.
+    {0x118D8C7,0x1183290,0x988F5933},
+    {0x118D8CE,0x1183250,0xAA5607EE},
+    {0x118E99A,0x1183290,0x34DC4161},
+    {0x118E9A1,0x1183250,0x480D8384},
+};
+static_assert(std::size(kOrigins)==20);
 bool Fingerprint(unsigned start,unsigned length,unsigned expected) noexcept {
     if(!Readable(image+start,length))return false;
     unsigned hash=2166136261u;
@@ -107,6 +146,19 @@ bool KnownLayout() noexcept {
     }
     return true;
 }
+bool KnownOrigins() noexcept {
+    if(!Fingerprint(kOriginX,16,0x1343E885) || !Fingerprint(kOriginY,16,0xAD79AAD1) ||
+       !Fingerprint(0x111B369,26,0x87D24D91) || !Fingerprint(0x11997B3,51,0x16FDA19B))return false;
+    for(const auto& site:kOrigins)if(!Fingerprint(site.call-8,18,site.fingerprint)) {
+        Log("PERF SURFACE refused reason=changed-origin rva=%X",site.call);
+        return false;
+    }
+    return true;
+}
+template<unsigned Getter>
+unsigned MeasureOrigin() noexcept {
+    return active.load(std::memory_order_acquire) ? 0u : reinterpret_cast<ReadOrigin>(image+Getter)();
+}
 void AuditFrame() noexcept;
 template<unsigned Getter,bool FrameEnd=false>
 void Measure(unsigned* w,unsigned* h) noexcept {
@@ -126,10 +178,17 @@ bool Arm(void* renderer,void* params) noexcept {
     setup.window=At<HWND>(params,8);
     setup.mode=At<unsigned>(params,0x24);
     setup.source=Original(kPhysical);
-    const auto viewport=Original(kVisible),content=Original(kContent);
+    setup.visible=Original(kVisible);setup.content=Original(kContent);
+    setup.wide=setup.source==pacing::kWideClient;
+    if(setup.wide && !KnownOrigins()) {
+        Log("PERF SURFACE refused reason=wide-layout");
+        return false;
+    }
+    setup.offset=setup.wide ? WindowOrigin() : Size{};
     const bool hidden=HiddenWindow(setup.window,setup.client),offline=OfflineLaunch();
     const auto samples=At<unsigned>(params,0x10),quality=At<unsigned>(params,0x14);
-    const bool ready=pacing::MeasurementWindow(setup.source,viewport,content,setup.mode,samples,quality,hidden,offline);
+    const bool ready=pacing::MeasurementWindow(setup.source,setup.visible,setup.content,setup.mode,samples,quality,
+                                               hidden,offline,setup.client,setup.offset);
     Log("PERF SURFACE request=3840x2160x8 source=%ux%u client=%ux%u mode=%u samples=%u quality=%08X "
         "hidden=%d driver=%d eligible=%d",setup.source.w,setup.source.h,setup.client.w,setup.client.h,
         setup.mode,samples,quality,hidden,offline,ready);
@@ -142,6 +201,13 @@ bool Arm(void* renderer,void* params) noexcept {
         bool changed=false;
         if(!edf::RedirectCall(image+site.call,image+site.getter,reinterpret_cast<void*>(handler),changed) || !changed) {
             Log("PERF SURFACE refused reason=site rva=%X",site.call);return false;
+        }
+    }
+    if(setup.wide)for(const auto& site:kOrigins) {
+        const ReadOrigin handler=site.getter==kOriginX ? &MeasureOrigin<kOriginX> : &MeasureOrigin<kOriginY>;
+        bool changed=false;
+        if(!edf::RedirectCall(image+site.call,image+site.getter,reinterpret_cast<void*>(handler),changed) || !changed) {
+            Log("PERF SURFACE refused reason=origin-site rva=%X",site.call);return false;
         }
     }
     active.store(true,std::memory_order_release);
@@ -177,8 +243,14 @@ void ReportDevice(void* renderer,bool made) noexcept {
     Size client{},wrapper{};
     UINT samples=0;DXGI_FORMAT format{};
     const bool held=Surface(At<const Byte*>(renderer,0xA0),wrapper,samples,format);
-    const bool same=HiddenWindow(setup.window,client) && client==setup.client && Original(kPhysical)==setup.source;
-    setup.device=held && wrapper==full && samples==8 && format==colour.Format &&
+    const bool same=HiddenWindow(setup.window,client) && client==setup.client && PhysicalUnchanged();
+    // The renderer stores top and left at 0x50 and 0x54 respectively.
+    const Size origin{At<unsigned>(renderer,0x54),At<unsigned>(renderer,0x50)};
+    if(setup.wide)Log("PERF SURFACE isolate=%ux%u visible=%ux%u content=%ux%u offset=%u,%u "
+                      "visual=%ux%u origin=%u,%u sites=%u",setup.source.w,setup.source.h,
+                      setup.visible.w,setup.visible.h,setup.content.w,setup.content.h,setup.offset.w,setup.offset.h,
+                      internal.w,internal.h,origin.w,origin.h,unsigned(std::size(kOrigins)));
+    setup.device=(!setup.wide || origin==Size{}) && held && wrapper==full && samples==8 && format==colour.Format &&
         desc.OutputWindow==setup.window && desc.SampleDesc.Count==1 && physical.Format==desc.BufferDesc.Format &&
         colour.Format==physical.Format && physical.Width==full.w &&
         pacing::MeasurementResult(internal,{colour.Width,colour.Height},colour.SampleDesc.Count,
@@ -237,13 +309,18 @@ void AuditFrame() noexcept {
     const Size render{At<unsigned>(slot,0x44),At<unsigned>(slot,0x48)};
     const Size area{At<unsigned>(slot,0x3C),At<unsigned>(slot,0x40)};
     Size client{};
-    const bool same=HiddenWindow(setup.window,client) && client==setup.client && Original(kPhysical)==setup.source;
+    const Size origin{At<unsigned>(slot,0x34),At<unsigned>(slot,0x38)};
+    const Size screen{At<unsigned>(image+kRenderer,0x54),At<unsigned>(image+kRenderer,0x50)};
+    const bool same=HiddenWindow(setup.window,client) && client==setup.client && PhysicalUnchanged();
     const auto hdr=CountPlanes(slot,0x68,3,full,DXGI_FORMAT_R16G16B16A16_FLOAT)+
                    CountPlanes(slot,0xD0,2,full,DXGI_FORMAT_R16G16B16A16_FLOAT);
     const auto depth=CountPlanes(slot,0x110,2,full,DXGI_FORMAT_R32_TYPELESS);
     const auto mrt=CountPlanes(buffers,0x18,8,full,DXGI_FORMAT_UNKNOWN);
     const auto half=CountPlanes(scratch,0xBD8,4,{full.w/2,full.h/2},DXGI_FORMAT_R16G16B16A16_FLOAT);
-    const bool valid=same && area==full && render==full && hdr==5 && depth==2 && mrt==8 && half==4;
+    const bool valid=same && area==full && render==full && hdr==5 && depth==2 && mrt==8 && half==4 &&
+                     (!setup.wide || (origin==Size{} && screen==Size{}));
+    if(setup.wide && (valid || !reported))
+        Log("PERF SURFACE slotOrigin=%u,%u screenOrigin=%u,%u physical=%d",origin.w,origin.h,screen.w,screen.h,same);
     if(valid || !reported)Log("PERF SURFACE targets=%ux%u rect=%ux%u hdr=%u/5 depth=%u/2 gbuffer=%u/8 "
         "scratch=%u/4 half=1920x1080 client=%ux%u unchanged=%d offline=1 verified=%d",render.w,render.h,
         area.w,area.h,hdr,depth,mrt,half,client.w,client.h,same,valid);

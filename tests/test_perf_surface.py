@@ -1,5 +1,6 @@
 """Offline checks for the native render-size witnesses, without launching a game."""
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -70,6 +71,39 @@ class PerfSurfaceTests(unittest.TestCase):
         self.assertEqual(actual['mode'], 0)
         self.assertEqual(actual['source'], actual['device'])
         self.assertTrue(review(stamped(ROWS + ['PERF OTHER verified=0', 'FIELD12 refused unrelated']))['verified'])
+
+    def test_hidden_wide_can_only_use_verified_zero_origin(self):
+        origin = 'PERF SURFACE slotOrigin=0,0 screenOrigin=0,0 physical=1'
+        for visible, x in [('1920x1080',512),('2944x1080',0)]:
+            isolation = (f'PERF SURFACE isolate=2944x1080 visible={visible} content=1920x1080 '
+                         f'offset={x},0 visual=3840x2160 origin=0,0 sites=20')
+            rows=[]
+            for row in ROWS:
+                if row == DEVICE:
+                    rows.append(isolation)
+                if row == TARGETS:
+                    rows.append(origin)
+                rows.append(row.replace('source=1920x1080','source=2944x1080')
+                            .replace('client=1920x1080','client=2944x1080'))
+            accepted=review(stamped(rows))
+            self.assertTrue(accepted['verified'],accepted)
+            self.assertEqual(accepted['isolated']['offset'],[x,0])
+            self.assertEqual(accepted['origins'],3)
+            for field,value in [('offset',f'{512-x},0'),('sites','19'),('visual','2944x1080'),
+                                ('origin','512,0'),('content','2944x1080'),('visible','3840x2160')]:
+                self.reject([re.sub(r'\b'+field+r'=\S+',field+'='+value,r) if r==isolation else r for r in rows])
+            for key,value in [('slotOrigin=0','slotOrigin=512'),('screenOrigin=0','screenOrigin=512'),
+                              ('physical=1','physical=0')]:
+                self.reject([r.replace(key,value) for r in rows])
+            for key,value in [('client=2944x1080','client=1920x1080'),('mode=2','mode=0'),
+                              ('hidden=1','hidden=0'),('driver=1','driver=0')]:
+                self.reject([r.replace(key,value) for r in rows])
+            self.reject([r for r in rows if r!=isolation])
+            one_less=rows.copy();one_less.remove(origin)
+            self.reject(one_less)
+            self.reject(rows+[origin])
+            self.reject(rows+[isolation])
+            self.reject(ROWS+[isolation])
 
     def test_every_required_stage(self):
         self.assertFalse(review('')['verified'])

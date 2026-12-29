@@ -29,14 +29,27 @@ struct TrialExtent {
     constexpr bool operator==(TrialExtent b) const noexcept {return w==b.w && h==b.h;}
 };
 constexpr TrialExtent kMeasureExtent{3840,2160};
+constexpr TrialExtent kWideClient{2944,1080};
+// The game centres 16:9 content independently of its physical window.
+// When letterbox is enabled, x/y are offsets inside the physical window.
+// When disabled, the visible viewport is the full physical size and the
+// two original offset getters return zero. Require the complete tuple.
+constexpr bool WideSurface(TrialExtent raw,TrialExtent client,TrialExtent visible,
+                           TrialExtent content,TrialExtent offset,unsigned mode) noexcept {
+    return mode==2 && raw==kWideClient && client==raw && content==TrialExtent{1920,1080} &&
+           ((visible==content && offset==TrialExtent{512,0}) || (visible==raw && offset==TrialExtent{}));
+}
 constexpr bool MeasurementSurface(bool explicitRequest,bool enabled,bool debug,bool measuring,
                                   bool native,bool translated,bool samples,bool driver,bool vr) noexcept {
     return explicitRequest && enabled && debug && measuring && native && !translated && !samples && driver && !vr;
 }
 constexpr bool MeasurementWindow(TrialExtent raw,TrialExtent viewport,TrialExtent content,unsigned mode,
-                                 unsigned samples,unsigned quality,bool hidden,bool offline) noexcept {
-    return hidden && offline && (mode==0 || mode==2) && samples==8 && quality==0xffffffffu &&
-           raw==viewport && raw==content && (raw==TrialExtent{1920,1080} || raw==kMeasureExtent);
+                                 unsigned samples,unsigned quality,bool hidden,bool offline,
+                                 TrialExtent client={},TrialExtent offset={}) noexcept {
+    if(!hidden || !offline || samples!=8 || quality!=0xffffffffu)return false;
+    if(raw==kWideClient)return WideSurface(raw,client,viewport,content,offset,mode);
+    return (mode==0 || mode==2) && raw==viewport && raw==content && offset==TrialExtent{} &&
+           (raw==TrialExtent{1920,1080} || raw==kMeasureExtent);
 }
 constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigned sourceSamples,
                                  TrialExtent chain,TrialExtent back,unsigned outputSamples,

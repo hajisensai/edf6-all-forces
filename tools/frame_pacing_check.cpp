@@ -41,6 +41,20 @@ void SurfaceMeasurement() {
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0,true,true),"foreign sample pattern");
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,false,true),"visible window");
     Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,true,false),"not an offline launch");
+    // Observe the physical 16:9 content, both possible visible regions
+    // and their *different* physical origins. Only rendering uses 0,0.
+    constexpr TrialExtent wide=kWideClient,bar{512,0};
+    for(unsigned cropped=0;cropped<2;++cropped)for(unsigned mask=0;mask<512;++mask) {
+        const auto visible=cropped ? desktop : wide;
+        const auto offset=cropped ? bar : TrialExtent{};
+        const bool allowed=MeasurementWindow(wide,mask&1 ? visible : other,mask&2 ? desktop : wide,
+            mask&4 ? 2 : 0,mask&8 ? 8 : 4,mask&16 ? 0xffffffffu : 0,(mask&32)!=0,(mask&64)!=0,
+            mask&128 ? wide : desktop,mask&256 ? offset : TrialExtent{256,0});
+        Expect(allowed==(mask==511),"hidden wide client requires a coherent original layout",mask,cropped);
+    }
+    Expect(!MeasurementWindow(wide,desktop,desktop,2,8,0xffffffffu,true,true,wide,{}),"missing side bars");
+    Expect(!MeasurementWindow(wide,wide,desktop,2,8,0xffffffffu,true,true,wide,bar),"raw viewport with offset");
+    Expect(!MeasurementWindow(wide,wide,wide,2,8,0xffffffffu,true,true,wide,{}),"unverified native crop");
     for(unsigned mask=0;mask<256;++mask) {
         const bool ok=MeasurementResult(mask&1 ? full : desktop,mask&2 ? full : desktop,mask&4 ? 8 : 1,
             mask&8 ? full : desktop,mask&16 ? full : desktop,mask&32 ? 1 : 8,mask&64,mask&128);
