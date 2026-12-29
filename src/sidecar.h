@@ -5,6 +5,7 @@
 #include <cstdint>
 
 namespace crew {
+void PrepareRideWarp(unsigned char* human,const float* pos) noexcept;
 // sidecar.cpp: the sidecar motorcycle (EDF6VC_SIDECAR.SGO, docs/re/sidecar-re.md): a Freed bike whose second rider stands
 // in the sidecar on foot (their own weapons), held there by the plugin. SidecarFrame after the stock input (the held
 // gunner put back, an NPC gunner taken in, the bike driven for the player in the sidecar); SidecarBoard from the board

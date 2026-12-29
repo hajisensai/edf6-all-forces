@@ -37,6 +37,20 @@
 #include "seat_class.h"
 
 #include <atomic>
+#include <unordered_map>
+#include "scene.h"
+#include "vhud.h"
+#include "boarding_entrance.h"
+#include "boarding.h"
+#include "objref.h"
+#include "boarding_motion.h"
+#include "body506.h"
+#include "wing_energy.h"
+#include "outfit41.h"
+#include "enemy_control_pad.h"
+#include <cwchar>
+#include "boarding_rig.h"
+#include "fp_view.h"
 
 namespace crew {
 namespace {
@@ -78,6 +92,8 @@ using SeatBuildFn=void(__fastcall*)(unsigned char*,void*);
 using SetCasStateFn=bool(__fastcall*)(void*,std::int32_t,const wchar_t*,std::int32_t);
 using NormalizeFn=void*(__fastcall*)(float*);
 std::atomic<int> widenedSaid{0},fallbackSaid{0},liftSaid{0};
+
+#include "boarding_motion.inc"
 
 // The riders on a bench pose with a lift (the game thread's: the ride state's entry and the human's update).
 struct Lifted { const unsigned char* rider; const void* seat; const seatclass::BenchLift* lift; };
@@ -147,6 +163,14 @@ void* __fastcall PlaceRider(float* matrix) {
 }
 }  // namespace
 
+void ClearBoardingMotion() noexcept {
+    access::moves.clear();wingenergy::Clear();boardrig::Reset();
+#if defined(EDF6VehicleCrew_EXPORTS)
+    access::drivers.clear();
+    access::LoadWingProfile();
+#endif
+}
+
 bool InstallAllClassesRide() noexcept {
     bool build=false,pose=false;
     __try {
@@ -164,6 +188,8 @@ bool InstallAllClassesRide() noexcept {
     poses=poses && RedirectCall(image+kRiderPlaceCall,image+kNormalize,reinterpret_cast<void*>(&PlaceRider),changed);
     Log("ALLCLASS seat build %s, ride pose and bench lift %s (AllClassesRide=%d)",seats ? "hooked" : build ? "NOT hooked" : "not as read: not hooked",
         poses ? "hooked" : pose ? "NOT hooked" : "not as read: not hooked",Cfg().allClassesRide ? 1 : 0);
+    const bool entry=poses && access::Install();
+    Log("BOARDING ride transitions and entry marks %s",entry ? "hooked" : "unavailable");
     return seats;
 }
 }  // namespace crew

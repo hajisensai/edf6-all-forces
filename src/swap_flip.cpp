@@ -116,6 +116,33 @@ ComPtr<ID3D11Texture2D> ColourOf(IDXGISwapChain* chain) noexcept {
     if(FAILED(chain->GetPrivateData(kMultisampleTarget,&size,target.GetAddressOf())))return {};
     return target;
 }
+// HUD depth construction copies the swap chain sample description (0x7034D5)
+// into the D24S8 texture at 0x703514. A flip buffer is single sampled, while
+// the actual scene RTV can be multisampled. Match that exact resource, per chain.
+constexpr unsigned kHudDescCall=0x7034AE,kDummyDescCall=0x1120DE2;
+// Secondary viewports construct a dummy colour buffer from that same swap
+// description. Its DSV is the HUD DSV too, so both consumers must agree.
+constexpr unsigned char kDummyDescArgs[]={0x48,0x8B,0x03,0x48,0x8D,0x55,0xE7};
+constexpr unsigned char kDummyDescSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x60};
+constexpr unsigned char kHudDescSig[]={0x48,0x8B,0x01,0xFF,0x50,0x60};
+constexpr unsigned char kHudDescArgs[]={0x48,0x8D,0x54,0x24,0x60,0x48,0x8B,0xD9,0x48,0x8B,0x48,0x20};
+constexpr unsigned char kHudSamples[]={0x48,0x8B,0x44,0x24,0x7C};
+HRESULT STDMETHODCALLTYPE HudDesc(IDXGISwapChain* chain,DXGI_SWAP_CHAIN_DESC* desc) noexcept {
+    const auto hr=chain->GetDesc(desc);
+    if(SUCCEEDED(hr) && desc){
+        auto colour=ColourOf(chain);
+        if(colour){
+            D3D11_TEXTURE2D_DESC actual{};
+            colour->GetDesc(&actual);
+            desc->BufferDesc.Width=actual.Width;
+            desc->BufferDesc.Height=actual.Height;
+            desc->SampleDesc=actual.SampleDesc;
+            Log("HUD depth matches colour %ux%u samples=%u quality=%u",actual.Width,actual.Height,
+                actual.SampleDesc.Count,actual.SampleDesc.Quality);
+        }
+    }
+    return hr;
+}
 HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid,void** out) {
     if(index==0 && out && iid==__uuidof(ID3D11Texture2D)) {
         auto target=ColourOf(chain);
@@ -330,6 +357,14 @@ void SwapFlipWait() noexcept {
     if(object)WaitForSingleObject(object,kWaitMs);
 }
 
+// This command clears the seven G-buffer colour views only (mask 0x1FC).
+// The engine restores its depth binding in the next command at 0x1125777.
+// Do not pair these single-sample views with the multisampled UI depth.
+static void ClearColours(void* renderer,UINT count,void* targets,void*) noexcept {
+    using Bind=void(__fastcall*)(void*,UINT,void*,void*);
+    reinterpret_cast<Bind>(image+0x113E710)(renderer,count,targets,nullptr);
+}
+
 bool InstallSwapFlip(bool flipModel) noexcept {
     nativeRequested=Cfg().nativePresent12 && !Cfg().frameD3D12;
     if(!edf::Matches(image,kCreateCall,kCreateSig,sizeof(kCreateSig)) ||
@@ -352,6 +387,24 @@ bool InstallSwapFlip(bool flipModel) noexcept {
     // fires. None of it is tested on the real game: players keep the game's blt chain (sync interval 1 is enough for
     // the display's refresh rate).
     if(!flipModel)return true;
+    if(!edf::Matches(image,kDummyDescCall-sizeof(kDummyDescArgs),kDummyDescArgs,sizeof(kDummyDescArgs)) ||
+       !edf::Matches(image,kDummyDescCall,kDummyDescSig,sizeof(kDummyDescSig)) ||
+       !edf::Matches(image,kHudDescCall-sizeof(kHudDescArgs),kHudDescArgs,sizeof(kHudDescArgs)) ||
+       !edf::Matches(image,kHudDescCall,kHudDescSig,sizeof(kHudDescSig)) ||
+       !edf::Matches(image,0x7034D5,kHudSamples,sizeof(kHudSamples)))return false;
+    constexpr unsigned char args[]={0x4C,0x8B,0x8B,0xC8,6,0,0,0x4C,0x8D,0x44,0x24,0x48,0xBA,7,0,0,0,0x49,0x8B,0xCC};
+    constexpr unsigned char mask[]={0xC7,0x44,0x24,0x28,0xFC,1,0,0};
+    bool patched=false;
+    if(!edf::Matches(image,0x11256DD,args,sizeof(args)) || !edf::Matches(image,0x1125722,mask,sizeof(mask)) ||
+       !edf::RedirectCall(image+0x11256F1,image+0x113E710,reinterpret_cast<void*>(&ClearColours),patched))return false;
+    const auto hud=reinterpret_cast<std::uintptr_t>(&HudDesc);
+    std::memcpy(jump+2,&hud,sizeof(hud));
+    const auto hudStub=edf::AllocateNearCode(image+kHudDescCall,jump,sizeof(jump));
+    if(!hudStub || !callTo(kHudDescCall,hudStub,kHudDescSig))return false;
+    unsigned char dummy[]={0x48,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(dummy+5,&hud,sizeof(hud));
+    auto dummyStub=edf::AllocateNearCode(image+kDummyDescCall,dummy,sizeof(dummy));
+    if(!dummyStub || !callTo(kDummyDescCall,dummyStub,kDummyDescSig))return false;
     if(edf::Matches(image,kColourCall-sizeof(kColourArgs),kColourArgs,sizeof(kColourArgs)) &&
        edf::Matches(image,kColourCall,kColourSig,sizeof(kColourSig))) {
         // Restore the displaced rcx=rbx (chain), preserve edx/r8/r9.

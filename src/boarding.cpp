@@ -28,6 +28,10 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "boarding.h"
+#include "boarding_motion.h"
+#include "body506.h"
+#include "vhud.h"
+#include "sidecar.h"
 #include "local_rider.h"
 #include "heli.h"
 #include "jet.h"
@@ -115,6 +119,134 @@ bool Seated(const unsigned char* human,const unsigned char* v) noexcept {
     return false;
 }
 
+// A real local press surveys under the engine's own team visitor. No native seat
+// ownership, AI ejection, drive input or online Ride event until the commit.
+struct Entry {
+    LocalRider owner;
+    WeakRef vehicle;
+    unsigned index=0;
+};
+static_assert(LocalRider::kCount==std::size(accessmotion::claims));
+Entry entries[LocalRider::kCount]{};
+void EndEntry(int slot,const char* reason) noexcept {
+    auto& c=accessmotion::claims[slot];
+    if(c.rider && Cfg().debug)Log("BOARDING transition %s slot=%d seat=%u elapsed=%llu",reason,slot,
+                                entries[slot].index,GameMs()-c.start);
+    c={};
+    entries[slot]=Entry{};
+}
+void ConfigureEntrance(accessmotion::Profile& p,const unsigned char* v,unsigned index){
+    if(index!=0)return;
+    using namespace accessmotion;
+    const auto* name=VehicleClassName(v);
+    if(!name)return;
+    if(!std::strcmp(name,"403_Tank")){p.route=Route::rearDeck;p.seconds=p.action==Action::fly ? 1.48f : 2.10f;}
+    if(!std::strcmp(name,"503_Bike")){p.route=Route::saddle;p.action=Action::mount;p.seconds=1.25f;}
+    if(!std::strcmp(name,"504_begaruta")){p.route=Route::footwell;p.seconds=1.95f;}
+    if(!std::strcmp(name,"506_Helicopter") && !IsJet(v) && !IsSub(v)){p.route=Route::lowDoor;p.seconds=1.40f;}
+    if(!std::strcmp(name,"Car")){
+        auto* door=BoneRecord506(v+kModelInst506,L"door_r");
+        if(!door)return;
+        const bool big=std::fabs(At<float>(door,kBoneLocal506+48))>1.f;
+        p.route=big ? Route::tractorCab : Route::keiCab;p.action=Action::step;p.seconds=big ? 1.90f : 1.56f;
+    }
+}
+bool Destination(accessmotion::Claim& c,const unsigned char* v,unsigned index) noexcept {
+    float point[3],radius;
+    if(!SeatPoint(v,index,point,&radius))return false;
+    const auto* seat=static_cast<const unsigned char*>(c.seat);
+    const auto* seatWorld=reinterpret_cast<const float*>(seat+0x270);
+    const auto* vehicleWorld=reinterpret_cast<const float*>(v+0x60);
+    // A stationary vehicle may not have propagated the seat until its first rider.
+    // Never animate toward an uninitialised matrix or the map origin.
+    float d=0.f;
+    for(int i=0;i<3;++i){const float x=point[i]-seatWorld[12+i];d+=x*x;}
+    const bool locator=std::isfinite(d) && d<2500.f && seatWorld[15]==1.f &&
+                        std::fabs(seatWorld[5])>0.3f;
+    std::memcpy(c.destination,locator ? seatWorld : vehicleWorld,64);
+    if(!locator){
+        std::memcpy(c.destination+12,point,12);
+        if(c.enclosed){
+            c.destination[12]=(point[0]+vehicleWorld[12])*0.5f;
+            c.destination[14]=(point[2]+vehicleWorld[14])*0.5f;
+        }
+    }
+    if(c.profile.route!=accessmotion::Route::ordinary){
+        std::memcpy(c.destination,vehicleWorld,64);
+        std::memcpy(c.destination+12,point,12);
+        if(c.profile.route==accessmotion::Route::saddle)
+            std::memcpy(c.destination+12,locator ? seatWorld+12 : vehicleWorld+12,12);
+    }
+    for(float x:c.destination)if(!std::isfinite(x))return false;
+    if(c.profile.action==accessmotion::Action::mount){
+        const auto* l=BoneRecord506(v+kModelInst506,L"te_ik_l");
+        const auto* r=BoneRecord506(v+kModelInst506,L"te_ik_r");
+        c.hasGrips=l && r;
+        if(c.hasGrips){
+            std::memcpy(c.grips,l+kBoneWorld506+48,12);
+            std::memcpy(c.grips+3,r+kBoneWorld506+48,12);
+        }
+    }
+    return true;
+}
+using ButtonFn=void(__fastcall*)(unsigned char*);
+constexpr unsigned kManualPress=0x59B423,kNativeButton=0x56D700;
+void __fastcall ManualPress(unsigned char* h) {
+    const auto button=reinterpret_cast<ButtonFn>(image+kNativeButton);
+    LocalRider who;
+    if(!accessmotion::installed || !Cfg().enabled || !h || !HumanOnFoot(h) || !who.Bind(ObjRef::Of(h))){
+        button(h);return;
+    }
+    const int slot=who.index;
+    auto& c=accessmotion::claims[slot];
+    if(c.rider){
+        EndEntry(slot,"cancelled by rider");
+        return;
+    }
+    if(BoardButtonBlocked(h))return;
+    accessmotion::survey={h};
+    button(h);
+    const auto pick=accessmotion::survey;
+    accessmotion::survey={};
+    auto* v=pick.vehicle;
+    if(!v || !HumanOnFoot(h) || pick.seat>=SeatCount(v))return;
+    auto& e=entries[slot];
+    e.owner=who;e.vehicle=ObjRef::Of(v);e.index=pick.seat;
+    if(!e.vehicle){EndEntry(slot,"vehicle missing");return;}
+    auto* seat=SeatAt(v,e.index);
+    c.rider=h;c.vehicle=v;c.seat=seat;c.start=GameMs();c.enclosed=!seat[0x254];
+    c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(h,0x31C));
+    ConfigureEntrance(c.profile,v,e.index);
+    std::memcpy(c.origin,h+kPosition,12);
+    if(!Destination(c,v,e.index) || !c.approach.Start(c.origin,c.destination,c.profile)){
+        EndEntry(slot,"invalid entrance");return;
+    }
+    if(Cfg().debug)Log("BOARDING transition reserved slot=%d seat=%u seconds=%.2f",slot,e.index,c.profile.seconds);
+}
+void AdvanceEntries() noexcept {
+    for(int i=0;i<LocalRider::kCount;++i){
+        auto& c=accessmotion::claims[i];
+        if(!c.rider)continue;
+        auto& e=entries[i];
+        auto* h=e.owner.Current();
+        auto* v=e.vehicle.Obj();
+        if(!Cfg().enabled || !h || !HumanOnFoot(h) || h[kDead] || !objref::Alive(e.vehicle) ||
+           v[kDead] || e.index>=SeatCount(v) || SeatAt(v,e.index)!=c.seat || BoardButtonBlocked(h)){
+            EndEntry(i,"interrupted");continue;
+        }
+        const auto* p=reinterpret_cast<const float*>(h+kPosition);
+        float d=0.f;
+        for(int j=0;j<3;++j){const float dx=p[j]-c.origin[j];d+=dx*dx;}
+        if(!(d<0.81f) || !Destination(c,v,e.index)){EndEntry(i,"moved away");continue;}
+        if(static_cast<float>(GameMs()-c.start)<1000.f*c.profile.seconds)continue;
+        c.committing=true;
+        only=v;
+        PressBoardButtonBumping(h);
+        only=nullptr;
+        EndEntry(i,Seated(h,v) ? "committed" : "seat no longer available");
+    }
+}
+
 // One press with the player's position on seat `i`'s riding point; true when they are in `v` after it.
 bool PressOn(unsigned char* human,unsigned char* v,unsigned i) noexcept {
     float at[3],reach=0.0f;
@@ -122,6 +254,7 @@ bool PressOn(unsigned char* human,unsigned char* v,unsigned i) noexcept {
     float* const pos=reinterpret_cast<float*>(human+kPosition);
     float was[3];
     std::memcpy(was,pos,12);
+    PrepareRideWarp(human,at);
     std::memcpy(pos,at,12);
     only=v;
     PressBoardButtonBumping(human);
@@ -256,7 +389,18 @@ void __fastcall HitDamageHook(void* damage,const void* target,void* info) {
 }
 }  // namespace
 
+bool ReadDriverEntrance(accessmotion::Claim& c,const unsigned char* v,const unsigned char* human,
+                        bool select) noexcept {
+    if(!v || v[kDead] || !SeatCount(v) || SeatAt(const_cast<unsigned char*>(v),0)!=c.seat)return false;
+    if(select){
+        c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(human,0x31C));
+        ConfigureEntrance(c.profile,v,0);
+    }
+    return c.profile.route!=accessmotion::Route::ordinary && Destination(c,v,0);
+}
+
 void BoardingTick() noexcept {
+    AdvanceEntries();
     if(!ready)return;
     // The gun's rounds are its owner's only with the gun on; a request of the plugin's own (BoardingRequest: the
     // Dreadnought's hangars, the tests) presses on whatever the gun's setting.
@@ -315,6 +459,8 @@ bool BoardingRequest(unsigned char* v) noexcept {
 bool BoardingReady() noexcept { return ready; }
 
 void ResetBoarding() noexcept {
+    for(int i=0;i<LocalRider::kCount;++i)EndEntry(i,"mission reset");
+    accessmotion::survey={};
     for(auto& boarding:requests)boarding=Boarding{};   // the mission's objects are gone
     shooter.store(nullptr,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&askLock);
@@ -324,6 +470,11 @@ void ResetBoarding() noexcept {
 }
 
 bool InstallBoarding() noexcept {
+    bool modified=false;
+    if(BoardButtonReady() && Matches(0x59B420,reinterpret_cast<const unsigned char*>("\x48\x8B\xCB"),3)){
+        const bool ok=RedirectCall(image+kManualPress,image+kNativeButton,reinterpret_cast<void*>(&ManualPress),modified);
+        Log("BOARDING staged manual input=%d",ok);
+    }
     const bool profile=TaggedOk();
     if(profile && BoardButtonReady()) {
         nextHitDamage=reinterpret_cast<HitDamageFn>(image+kHitDamage);

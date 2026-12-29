@@ -39,6 +39,7 @@ enum class ShapeType : std::uint32_t {
     crack=7,      // ground cracks and scorch, projected on the scene within the slab pos + x u + y v +- p.w along the
                   // plane normal: p.x seed, p.y cells across the radius, p.z scorch (0..1 darkening); core.w crack half
                   // width (fraction of a cell)
+    plasmaStrip=12, // u = segment, v and core = endpoint tangents, p = start/end UV, power, phase
     fabric=11,    // lit quad: u, v and core.xyz are its bilinear axes, p=(world face normal, fabric amount)
     history=10,   // weak point origin, p=(cue age, rewind age, story fade age, unused)
     liquid=9,     // horizontal water tile: p=(puddle, seconds, rain, drift phase 1); soft = drift phase 2
