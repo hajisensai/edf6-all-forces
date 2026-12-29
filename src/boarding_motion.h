@@ -9,7 +9,7 @@ struct Profile { float seconds, rise, lean; Action action=Action::step; };
 inline Profile Choose(const char* type,std::uint32_t mask) noexcept {
     const auto has=[&](const char* part){return type && std::strstr(type,part);};
     Profile p{0.85f,0.32f,0.24f};
-    if(has("Bike"))p={0.65f,0.31f,0.18f,Action::mount};
+    if(has("Bike"))p={0.94f,0.32f,0.18f,Action::mount};
     else if(has("Fortress"))p={2.f,0.4f,0.08f,Action::lift};
     else if(has("Robo") || has("egaruta") || has("nix"))p={1.2f,0.62f,0.23f,Action::climb};
     else if(has("Tank") || has("Flak") || has("Rocket"))p={1.3f,0.86f,0.34f,Action::climb};
@@ -22,22 +22,8 @@ inline Profile Choose(const char* type,std::uint32_t mask) noexcept {
 inline float Smooth(float x) noexcept {
     return x<=0.f ? 0.f : x>=1.f ? 1.f : x*x*(3.f-2.f*x);
 }
-struct Angles { float thigh,knee,shoulder,elbow,swing; };
 inline float Pulse(float t,float begin,float peak,float end) noexcept {
     return Smooth((t-begin)/(peak-begin))*Smooth((end-t)/(end-peak));
-}
-inline Angles Pose(Action action,bool left,float t) noexcept {
-    const float early=Pulse(t,0.f,0.32f,0.74f),late=Pulse(t,0.21f,0.61f,1.f);
-    const float step=left ? early : late;
-    const float reach=left ? late : early;
-    const float both=Pulse(t,0.f,0.42f,1.f);
-    switch(action){
-    case Action::mount:return {0.46f*step,-0.68f*step,-0.35f*both,-0.18f*both,left ? 0.f : 0.88f*late};
-    case Action::lift:return {0.22f*step,-0.38f*both,-0.82f*both,-0.31f*both,0.f};
-    case Action::fly:return {0.24f*late,-0.59f*both,-0.19f*reach,-0.32f*late,0.f};
-    case Action::climb:return {1.04f*step,-1.19f*step,-0.85f*reach,-0.61f*step,0.f};
-    default:return {0.72f*step,-0.9f*step,-0.46f*reach,-0.34f*step,0.f};
-    }
 }
 struct Move {
     Profile profile{};
@@ -66,7 +52,7 @@ struct Move {
         const float travel=leaving ? Smooth((1.f-phase-begin)/(end-begin)) :
                                     1.f-Smooth((phase-begin)/(end-begin));
         const float lift=Smooth(phase*2.f)*Smooth((1.f-phase)*2.f);
-        const float angle=profile.lean*lift;
+        const float angle=profile.lean*.32f*lift;
         const float c=std::cos(angle),s=std::sin(angle);
         for(int j=0;j<3;++j){
             out[12+j]+=travel*(local[0]*seat[j]+local[1]*seat[4+j]+local[2]*seat[8+j]);
@@ -77,12 +63,35 @@ struct Move {
             const float t=leaving ? 1.f-phase : phase;
             const float entryHeight=leaving ? seat[13] : seat[13]+local[1];
             const float hatchHeight=leaving ? seat[13]+local[1] : seat[13];
-            const float clearance=entryHeight+1.8f+profile.rise*0.6f;
-            const float above=clearance>hatchHeight+0.7f ? clearance : hatchHeight+0.7f;
+            const float clearance=entryHeight+1.39f+profile.rise*0.53f;
+            const float above=clearance>hatchHeight+0.46f ? clearance : hatchHeight+0.46f;
             out[13]=entryHeight+(above-entryHeight)*Smooth(t/0.47f)+(hatchHeight-above)*Smooth((t-0.7f)/0.3f);
             const float side=local[0]<0.f ? -1.f : 1.f;
             for(int j=0;j<3;++j)out[12+j]+=side*seat[j]*0.88f*lift;
         }else out[13]+=profile.rise*lift;
+        const float u=leaving ? 1.f-phase : phase;
+        const float load=Pulse(u,0.f,0.16f,0.36f);
+        const float tuck=Pulse(u,0.42f,0.73f,1.f);
+        out[13]-=.24f*load+.33f*tuck;
+        if(profile.action==Action::mount){
+            // Keep the pelvis over the supporting leg until the far boot clears the saddle.
+            const float startY=leaving ? seat[13] : seat[13]+local[1];
+            const float endY=leaving ? seat[13]+local[1] : seat[13];
+            const float saddle=std::fmax(startY+.13f,endY);
+            out[13]=startY+(saddle-startY)*Smooth(u/.58f)+.22f*Pulse(u,.18f,.58f,.9f)
+                        -.085f*load+(endY-saddle)*Smooth((u-.86f)/.14f);
+        }
+        if(profile.action==Action::step && enclosed){
+            // Duck into a side door and turn from the step to the seat.
+            const float yaw=-std::atan2(local[0],-local[2])*Pulse(u,0.f,.33f,.88f);
+            const float co=std::cos(yaw),si=std::sin(yaw);
+            for(int j=0;j<3;++j){
+                const float axis=out[j];
+                out[j]=axis*co-out[8+j]*si;
+                out[8+j]=axis*si+out[8+j]*co;
+            }
+            out[13]-=.43f*Smooth((u-.37f)/.45f);
+        }
     }
 };
 

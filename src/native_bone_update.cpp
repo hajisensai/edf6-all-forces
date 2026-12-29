@@ -1,6 +1,8 @@
 #include "native_bone_update.h"
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "close_combat.h"
+#include "boarding_rig.h"
+#include "wing_energy.h"
 #endif
 #include "native_bone_range.h"
 #include "native_bone_upload.h"
@@ -241,6 +243,7 @@ void* __fastcall DrawPalette(unsigned char* skeleton,void* context,const unsigne
     const auto* records=edf::At<const unsigned char*>(skeleton,kRecords);
     const auto* pose=edf::At<const float*>(list,8);
 #if defined(EDF6VehicleCrew_EXPORTS)
+    wingenergy::Capture(records,pose,count);
     if constexpr(Lod) {
         if(count>=distant::kMinBones && count<=distant::kMaxBones &&
            distant::Submit(skeleton,records,pose,count,context,&WriteExact<Upload::Skin>))return nullptr;
@@ -273,6 +276,15 @@ void StockSync(unsigned char* skeleton) noexcept {
     reinterpret_cast<SyncFn>(image+kCopyPose)(skeleton);
     reinterpret_cast<SyncFn>(image+kBounds)(skeleton);
 }
+#if defined(EDF6VehicleCrew_EXPORTS)
+// Bake the result once for this scene recording. Colour, depth, shadow and
+// translucent passes must all consume the same sample, even across a game step.
+__declspec(noinline) void ApplyBoarding(const boardrig::Sample& sample,const unsigned char* records,float* pose,int count) noexcept {
+    alignas(16) float out[256*16];
+    if(boardrig::Compose(sample,records,pose,count,out))
+        std::memcpy(pose,out,static_cast<std::size_t>(count)*64);
+}
+#endif
 void __fastcall SyncPose(unsigned char* skeleton) noexcept {
 #if defined(EDF6VehicleCrew_EXPORTS)
     closecombat::ComposeForDraw(skeleton);
@@ -293,13 +305,20 @@ void __fastcall SyncPose(unsigned char* skeleton) noexcept {
     // 0x11005E4 exits immediately for clean bounds. A model with an
     // authored bound uses 0x1100608 once, clearing dirty before the copy.
     // In both cases every joint is still copied for this recording.
-    if(!skeleton[0xB0])return CopyPoseAvx(records,pose,static_cast<int>(count));
-    if(model[0xF0]==1) {
+    if(!skeleton[0xB0])CopyPoseAvx(records,pose,static_cast<int>(count));
+    else if(model[0xF0]==1) {
         reinterpret_cast<SyncFn>(image+kBounds)(skeleton);
-        return CopyPoseAvx(records,pose,static_cast<int>(count));
+        CopyPoseAvx(records,pose,static_cast<int>(count));
+    }else{
+        skeleton[0xB0]=0;
+        BoundsPoseAvx(skeleton,records,pose,static_cast<int>(count),edf::At<int>(model,0x48)==0);
     }
-    skeleton[0xB0]=0;
-    BoundsPoseAvx(skeleton,records,pose,static_cast<int>(count),edf::At<int>(model,0x48)==0);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(stepfresh::Fresh(boardrig::last.load(std::memory_order_acquire),1)){
+        boardrig::Sample sample;
+        if(boardrig::Get(skeleton,records,sample))ApplyBoarding(sample,records,pose,static_cast<int>(count));
+    }
+#endif
 }
 }
 bool BeginPaletteView() noexcept {

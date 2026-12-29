@@ -882,7 +882,16 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 11u) {
+    if(s.type==12u){
+        float t=c.x<0 ? s.p.x : s.p.y;
+        float3 e=c.x<0 ? cv : ShapeView(s.pos+s.u);
+        float3 tangent=mul(float4(c.x<0 ? s.v : s.core.xyz,0),View).xyz;
+        float3 normal=cross(tangent,e);
+        float r=lerp(lerp(.07,.10,s.p.z),.02,t)*lerp(.30,1.0,smoothstep(0,.18,t));
+        normal=dot(normal,normal)>1e-9 ? normalize(normal) : float3(1,0,0);
+        vp=e+normal*(c.y*r*1.06);
+        o.local=float4(c.y,t,0,0);
+    } else if (s.type == 11u) {
         vp = ShapeView(s.pos+c.x*s.u+c.y*s.v+(c.x*c.y)*s.core.xyz);
         o.local=float4(c,0,0);
     } else if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
@@ -1318,6 +1327,20 @@ float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+    if(s.type==12u){
+        float x=i.local.x,t=i.local.y;
+        float vis=ShapeVisible(i.pos.xy,abs(i.vpos.z),s.soft);
+        float across=abs(x);
+        float edge=1-smoothstep(.62,.78,across);
+        float strands=cos(25*x+1.4*sin(5*t-6.283185*s.p.w));
+        float filament=pow(saturate(0.5+0.5*strands),5);
+        float flux=(.19+.16*s.p.z)*(.63+.37*smoothstep(.0,.18,t));
+        float a=vis*(1-smoothstep(.82,1.0,t))*flux;
+        float3 purple=float3(.40,.14,.65),white=float3(1,.72,1.25);
+        float3 band=lerp(purple,white,saturate(.52-.53*across+filament*.7));
+        float halo=pow(saturate(1-across),2);
+        return float4((band*edge*.51+white*halo*.105)*a,edge*a*.32);
+    }
     if(s.type==11u) {
         // A real scene surface at the interpolated fabric depth. Draw
         // both sides of the open tube. Cloth transmits a little sunlight.

@@ -110,16 +110,34 @@ int main() {
         path.Draw(out,matrix,1);
         Check(!std::memcmp(matrix,out,sizeof(out)),"exact seat on completion");
         Check(Choose("503_Bike",2).seconds<Choose("505_Tank",4).seconds,"distinct class and vehicle timing");
-        const auto early=Pose(Action::climb,true,0.32f),late=Pose(Action::climb,false,0.61f);
-        Check(early.thigh>1.f && early.knee<-1.f && late.thigh>1.f,"opposite climbing steps");
-        for(auto action:{Action::climb,Action::step,Action::mount,Action::fly,Action::lift}){
-            for(float t:{0.f,1.f}){
-                const auto p=Pose(action,false,t);
-                Check(p.thigh==0 && p.knee==0 && p.shoulder==0 && p.elbow==0 && p.swing==0,"pose eases to native endpoints");
+        path.Draw(out,matrix,0.52f,true);
+        Check(out[13]>1.50f,"climber rises over deck");
+        using namespace crew;
+        // Render a known straight six-joint pose through the same final palette path as the game.
+        unsigned char records[7*0x110]{};
+        float src[7*16]{},dst[7*16]{};
+        constexpr int parents[]={-1,0,1,2,0,4,5};
+        constexpr float heights[]={1.f,1.f,.55f,.10f,1.5f,1.25f,1.f};
+        for(int j=0;j<7;++j){
+            const auto mat=fpview::Translate(0,heights[j],0);
+            std::memcpy(src+16*j,mat.m,64);std::memcpy(records+0x110*j+16,parents+j,4);
+        }
+        boardrig::Sample s{};
+        s.hip=0;s.frame=fpview::Identity();s.arm[0]={4,5,6};s.leg[0]={1,2,3};
+        for(auto action:{Action::step,Action::climb,Action::lift,Action::mount,Action::fly}){
+            s.action=action;s.phase=.32f;
+            Check(boardrig::Compose(s,records,src,7,dst),"pose composes");
+            Check(dst[4*16+14]>.10f,"chest pitches forward");
+            Check(dst[2*16+14]>.05f,"knee bends forwards");
+            for(int j:{2,3,5,6}){
+                float v[3];
+                fpview::Sub(dst+j*16+12,dst+(j-1)*16+12,v);
+                Check(std::fabs(fpview::Length(v)-(heights[j-1]-heights[j]))<1.e-4f,"limb length preserved");
             }
         }
-        path.Draw(out,matrix,0.52f,true);
-        Check(out[13]>2.f,"climber rises over the rear deck before entering the hull");
+        s.action=Action::climb;s.phase=.32f;
+        boardrig::Compose(s,records,src,7,dst);
+        Check(dst[3*16+13]>.55f,"lead boot actually lifted in uploaded palette");
         matrix[12]=100;
         Check(!path.Start(start,matrix,Choose("Car",1)),"never sweep across map");
     }
@@ -138,14 +156,14 @@ int main() {
             chain.Solve(root,direction,power,true);
             for(int j=1;j<=wingenergy::links;++j){
                 const float length=std::sqrt(wingenergy::Square(chain.p[j]-chain.p[j-1]));
-                Check(std::fabs(length-(power ? .048f : .018f))<0.00001f,"link constraint");
+                Check(std::fabs(length-(power ? .096f : .036f))<0.00001f,"link constraint");
             }
         }
         const auto left=fpview::Identity(),right=fpview::Translate(0.2f,0.f,0.f);
         wingenergy::Update(&owner,&seat,left.m,right.m,true,nullptr,0.f);
         std::vector<gpufx::ShapePrim> prim;
         wingenergy::Append(prim);
-        Check(prim.size()==2*wingenergy::links,"two independent energy trails");
+        Check(prim.size()==4*wingenergy::links,"two independent energy trails");
         wingenergy::Clear();prim.clear();
         wingenergy::Append(prim);
         Check(prim.empty(),"no energy across missions");

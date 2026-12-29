@@ -58,12 +58,7 @@ void __fastcall Exit(void* model,bool visible) {
     reinterpret_cast<Show>(image+kShow)(model,visible);
 }
 
-// SetWorld composes the owning local records into their children synchronously.
-// Restore the locals before the next CAS evaluation so no offset accumulates.
 struct Articulation {
-    struct Edit { unsigned char* rec; float local[16]; std::int32_t dirty; };
-    Edit edits[8]{};
-    int used=0;
     static void Turn(float* local,int a,int b,float angle) noexcept {
         const float c=std::cos(angle),s=std::sin(angle);
         for(int i=0;i<3;++i){
@@ -72,93 +67,36 @@ struct Articulation {
             x=x*c+y*s;y=y*c-keep*s;
         }
     }
-    void Bend(const unsigned char* inst,const wchar_t* name,float angle,bool leg,float swing=0.f) noexcept {
-        auto* rec=BoneRecord506(inst,name);
-        if(!rec || used>=8)return;
-        auto& edit=edits[used++];
-        edit.rec=rec;edit.dirty=At<std::int32_t>(rec,8);
-        auto* local=reinterpret_cast<float*>(rec+kBoneLocal506);
-        std::memcpy(edit.local,local,64);
-        Turn(local,leg ? 0 : 1,leg ? 1 : 2,angle);
-        if(swing!=0.f)Turn(local,1,2,swing);
-        Put<std::int32_t>(rec,8,1);
-    }
-    void Apply(const unsigned char* inst,const Transit& m,float phase) noexcept {
-        for(int i=0;i<2;++i){
-            const bool left=i==0;
-            wrists[i]=BoneRecord506(inst,left ? L"te_l" : L"te_r");
-            const auto a=accessmotion::Pose(m.path.profile.action,left,m.leaving ? 1.f-phase : phase);
-            Bend(inst,left ? L"momo_l" : L"momo_r",a.thigh,true,a.swing);
-            Bend(inst,left ? L"sune_l" : L"sune_r",a.knee,true);
-            Bend(inst,left ? L"jowan0_l" : L"jowan0_r",a.shoulder,false);
-            Bend(inst,left ? L"kawan0_l" : L"kawan0_r",a.elbow,false);
-        }
-    }
-    static fpview::M4 World(const unsigned char* rec) noexcept {
-        fpview::M4 m{};
-        std::memcpy(m.m,rec+kBoneWorld506,64);
-        return m;
-    }
-    static void LocalRotation(unsigned char* rec,const fpview::M4& m) noexcept {
-        // Preserve each class's actual bone lengths and all translation channels.
-        for(unsigned i=0;i<3;++i)std::memcpy(rec+kBoneLocal506+i*16,m.m+i*4,12);
-    }
-    bool Hands(const float* base,const float* target,const float* grips,float phase,
-               accessmotion::Action action) noexcept {
-        if(used!=8 || phase<=0.f || phase>=1.f)return false;
-        bool changed=false;
-        for(int side=0;side<2;++side){
-            const bool left=side==0;
-            const float sign=left ? 1.f : -1.f;
-            const float amount=action==accessmotion::Action::mount ?
-                accessmotion::Smooth(phase*3.f) : accessmotion::Pulse(phase,left ? 0.f : 0.12f,
-                                                                      left ? 0.31f : 0.52f,0.96f);
-            if(amount<=0.f)continue;
-            auto* upper=edits[side*4+2].rec;
-            auto* fore=edits[side*4+3].rec;
-            const auto shoulder=World(upper),elbow=World(fore);
-            auto* hand=wrists[side];
-            if(!hand)continue;
-            const auto wrist=World(hand);
-            float aim[3],pole[3];
-            for(int j=0;j<3;++j){
-                // Contact relative to the moving entrance, with native grip positions on bikes.
-                const float extent=shoulder.m[12+j]+base[8+j]*0.34f+base[j]*(sign*0.10f);
-                const float rung=extent+base[4+j]*(0.14f-0.34f*phase);
-                const float point=grips ? grips[3*side+j] : rung+(target[12+j]-base[12+j])*0.075f;
-                aim[j]=wrist.m[12+j]+(point-wrist.m[12+j])*amount;
-                pole[j]=base[j]*sign*0.64f-base[4+j];
-            }
-            fpview::M4 foreDelta{},upperDelta{},inverse{},parentInv{};
-            // Reverse the chain: the shoulder stays fixed and only the requested wrist is clamped.
-            if(!fpview::ArmChainTo(wrist.m+12,elbow.m+12,shoulder.m+12,shoulder.m+12,aim,pole,
-                                   &foreDelta,&upperDelta))continue;
-            fpview::M4 local{};
-            std::memcpy(local.m,upper+kBoneLocal506,64);
-            if(!fpview::InverseAffine(shoulder,&inverse))continue;
-            parentInv=fpview::Mul(inverse,local);
-            const auto newUpper=fpview::Mul(shoulder,upperDelta);
-            const auto newFore=fpview::Mul(elbow,foreDelta);
-            if(!fpview::InverseAffine(newUpper,&inverse))continue;
-            const auto a=fpview::Mul(newUpper,parentInv),b=fpview::Mul(newFore,inverse);
-            if(!fpview::Finite(a) || !fpview::Finite(b))continue;
-            LocalRotation(upper,a);
-            LocalRotation(fore,b);
-            changed=true;
-        }
-        return changed;
-    }
-    const unsigned char* wrists[2]{};
-    ~Articulation(){
-        while(used){
-            const auto& edit=edits[--used];
-            std::memcpy(edit.rec+kBoneLocal506,edit.local,64);
-            Put<std::int32_t>(edit.rec,8,edit.dirty);
-        }
-    }
 };
 
-void PublishEnergy(unsigned char* human,unsigned char* inst) noexcept {
+fpview::M4 Snapshot(unsigned char* human,unsigned char* inst,const float* base,const Transit& m,float t,const float* grips) noexcept {
+    boardrig::Sample s{};
+    s.tick=stepfresh::Now();s.instance=inst;
+    const auto* records=At<const unsigned char*>(inst,kInstBones506);
+    if(!records)return fpview::Identity();
+    s.records=records;s.phase=m.leaving ? 1.f-t : t;s.action=m.path.profile.action;s.hidden=m.enclosed;
+    s.fromSide=m.path.local[0];
+    std::memcpy(s.frame.m,base,64);
+    if(grips){s.hasGrips=true;std::memcpy(s.grips,grips,24);}
+    const auto index=[&](const wchar_t* name){
+        auto* rec=BoneRecord506(inst,name);
+        return rec ? static_cast<int>((rec-records)/0x110) : -1;
+    };
+    s.hip=index(L"koshi");
+    s.leg[0]={index(L"momo_l"),index(L"sune_l"),index(L"ashi_l")};
+    s.leg[1]={index(L"momo_r"),index(L"sune_r"),index(L"ashi_r")};
+    s.arm[0]={index(L"jowan0_l"),index(L"kawan0_l"),index(L"te_l")};
+    s.arm[1]={index(L"jowan0_r"),index(L"kawan0_r"),index(L"te_r")};
+    const auto* list=At<const unsigned char* const*>(human,0x1950);
+    const auto count=At<std::uint64_t>(human,0x1960);
+    if(list && count<=32 && Readable(list,count*8))
+        for(std::uint64_t i=0;i<count && i<12;++i)if(list[i])s.weapons[i]=list[i]+0xF30;
+    boardrig::Publish(s);
+    if(s.hip<0)return fpview::Identity();
+    return boardrig::Chest(s,reinterpret_cast<const float*>(records+0x110*s.hip+kBoneWorld506+48));
+}
+
+void PublishEnergy(unsigned char* human,unsigned char* inst,const fpview::M4* bend=nullptr) noexcept {
     if(!Cfg().enabled || !Cfg().gpuFx || At<unsigned>(human,kRiderClass)!=2 || human[0x2E8])return;
     const auto* l=BoneRecord506(inst,L"e41_arc_l");
     if(!l)return;
@@ -171,9 +109,15 @@ void PublishEnergy(unsigned char* human,unsigned char* inst) noexcept {
     }
     const auto* booster=pulse>0.f ? BoneRecord506(inst,L"booster_center") : nullptr;
     const bool thrust=human[0xD77] || pulse>0.05f;
-    wingenergy::Update(human,At<const void*>(inst,kInstBones506),
-        reinterpret_cast<const float*>(l+kBoneWorld506),reinterpret_cast<const float*>(r+kBoneWorld506),thrust,
-        booster ? reinterpret_cast<const float*>(booster+kBoneWorld506) : nullptr,pulse);
+    const auto anchor=[&](const unsigned char* rec){
+        fpview::M4 mat;
+        std::memcpy(mat.m,rec+kBoneWorld506,64);
+        return bend ? fpview::Mul(mat,*bend) : mat;
+    };
+    const auto a=anchor(l),b=anchor(r),unit=booster ? anchor(booster) : fpview::Identity();
+    const auto* records=At<const unsigned char*>(inst,kInstBones506);
+    const auto slot=[&](const unsigned char* rec){return rec ? static_cast<int>((rec-records)/0x110) : -1;};
+    wingenergy::Update(human,records,a.m,b.m,thrust,booster ? unit.m : nullptr,pulse,slot(l),slot(r),slot(booster));
 }
 
 void __fastcall Model(void* model,const float* world) {
@@ -186,17 +130,15 @@ void __fastcall Model(void* model,const float* world) {
             PublishEnergy(human,static_cast<unsigned char*>(instance));
     };
     const auto climb=[&](const Transit& m,const float* base,const float* target,float t,const float* grips){
-        Articulation joints;
-        joints.Apply(static_cast<const unsigned char*>(model),m,t);
+        (void)target;
         reinterpret_cast<Upload>(image+kUpload)(model,base);
-        if(joints.Hands(base,target,grips,m.leaving ? 1.f-t : t,m.path.profile.action))
-            reinterpret_cast<Upload>(image+kUpload)(model,base);
-        PublishEnergy(human,static_cast<unsigned char*>(model));
+        const auto bend=Snapshot(human,static_cast<unsigned char*>(model),base,m,t,grips);
+        PublishEnergy(human,static_cast<unsigned char*>(model),&bend);
     };
     if(const auto* c=accessmotion::For(human);c && !c->committing && !human[0x2E8]){
         Transit approach{};
         const float t=static_cast<float>(GameMs()-c->start)/(1000.f*c->profile.seconds);
-        approach.path=c->approach;
+        approach.path=c->approach;approach.enclosed=c->enclosed;
         alignas(16) float poseWorld[16];
         approach.path.Draw(poseWorld,c->destination,t,c->enclosed);
         climb(approach,poseWorld,c->destination,t,c->hasGrips ? c->grips : nullptr);
