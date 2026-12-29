@@ -28,6 +28,7 @@
 // The Present's leaf is also what the camcorder's capture needs (camcorder_capture.cpp, SwapFlipBeforePresent): the
 // frame as the display gets it, the HUD drawn. With FrameRateCap=0 nothing above is installed and the camcorder installs
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
+#include "render_transfer11.h"
 #include "swap_flip.h"
 #include "swap_flip_hud.h"
 #include "gpufx/gpufx_ui12_game.h"
@@ -236,7 +237,7 @@ void ResolveColour(IDXGISwapChain* chain) noexcept {
     colour->GetDevice(&dev);
     ComPtr<ID3D11DeviceContext> context;
     dev->GetImmediateContext(&context);
-    context->ResolveSubresource(back.Get(),0,colour.Get(),0,a.Format);
+    crew::coverage::Host11(crew::coverage::HostStage::flip,context).ResolveSubresource(back.Get(),0,colour.Get(),0,a.Format);
     static bool logged=false;
     if(!logged){logged=true;Log("FLIP resolved %ux%u MSAA %u to presentation buffer",a.Width,a.Height,a.SampleDesc.Count);}
 }

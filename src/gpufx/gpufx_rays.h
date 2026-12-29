@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include "gpufx_rays_observation.h"
+#include "gpufx_scene12.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -131,12 +132,13 @@ public:
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
                const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={},
-               const ActorSnapshot& actorSnapshot={}) noexcept;
+               const ActorSnapshot& actorSnapshot={},const scene12::Packed* native=nullptr) noexcept;
     // The latest completed result in async mode. Reproject it using this
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;
     unsigned Age() const noexcept;
     bool WorldRebuilt() const noexcept;
+    scene12::History NativeHistory() const noexcept;
     ID3D11ShaderResourceView* Result() const noexcept;
     ID3D11ShaderResourceView* Input() const noexcept;
     const char* Failure() const noexcept;

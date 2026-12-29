@@ -2,6 +2,7 @@
 #pragma once
 #include "../terrain_scars.h"
 #include "gpufx_retire12.h"
+#include "gpufx_scene12.h"
 #include <cstddef>
 #include <memory>
 
@@ -33,6 +34,20 @@ public:
         std::size_t vsBytes=0,psBytes=0;
         bool drawn=false;
         const char* failure=nullptr;
+        scene12::Packed completion;
+    };
+    struct Atmosphere {
+        ID3D11Texture2D* colour=nullptr;
+        const float* viewport=nullptr;
+        const void* frame=nullptr;
+        const void* vs=nullptr;
+        const void* ps=nullptr;
+        std::size_t vsBytes=0,psBytes=0;
+        scene12::History rays;
+        bool useHistory=false,clouds=false;
+        // Once submitted the original blend must not run a second time.
+        bool submitted=false,returned=false;
+        const char* failure=nullptr;
     };
     static constexpr unsigned width=640,height=360;
     static constexpr std::size_t frameBytes=512;
@@ -50,7 +65,8 @@ public:
     ID3D11ShaderResourceView* DepthView() const noexcept;
     // Submit as soon as depth is final, then queue the consumer wait only
     // when the haze composite actually needs this view's output.
-    bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr,RayPack* pack=nullptr) noexcept;
+    bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr,RayPack* pack=nullptr,bool drawCloud=true) noexcept;
+    bool Composite(Atmosphere& air) noexcept;
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept;
 
     static void Collect(ID3D11DeviceContext* context) noexcept;

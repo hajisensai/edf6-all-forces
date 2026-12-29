@@ -1,9 +1,11 @@
+#include "../render_transfer11.h"
 #include "gpufx_cloud12.h"
 #include <atomic>
 #include "../render_coverage.h"
 #include "dx12_device.h"
 #include "gpufx_shared12.h"
 #include <cstring>
+#include <cmath>
 #include <new>
 
 namespace crew::gpufx {
@@ -59,6 +61,10 @@ struct Slot {
     D3D12_GPU_DESCRIPTOR_HANDLE sourceGpu{};
     D3D12_VIEWPORT groundViewport{};
     bool groundRecorded=false,packRecorded=false;
+    ComPtr<ID3D12CommandAllocator> airAllocator;
+    ComPtr<ID3D12GraphicsCommandList> airList;
+    ComPtr<ID3D12Resource> destination,historyInput,historyLight;
+    ComPtr<ID3D12Fence> historyFence;
     UINT64 submitted=0;
 };
 D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* texture,D3D12_RESOURCE_STATES from,
@@ -86,6 +92,11 @@ struct Cloud12::Impl {
     ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12PipelineState> groundPipeline;
     ComPtr<ID3D12PipelineState> packPipeline;
+    ComPtr<ID3D12RootSignature> airSignature;
+    ComPtr<ID3D12PipelineState> airPipeline;
+    ComPtr<ID3D12DescriptorHeap> airViews,airTargets;
+    UINT cursor=0,last=0;
+    bool canCompose=false,hasCloud=false;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC groundState{};
     std::weak_ptr<Geometry> lastStream;
     ComPtr<ID3D12DescriptorHeap> views,targets;
@@ -205,7 +216,7 @@ struct Cloud12::Impl {
         props.Type=D3D12_HEAP_TYPE_UPLOAD;
         props.CreationNodeMask=props.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC d{};
-        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=kFrames*frameBytes;
+        d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=2*kFrames*frameBytes;
         d.Height=d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         D3D12_RANGE empty{};
         void* data=nullptr;
@@ -244,6 +255,7 @@ struct Cloud12::Impl {
         return Check(s.list->Close(),"DX12 cloud close");
     }
     bool Prepare(UINT w,UINT h,DXGI_FORMAT format,const char*& failure) noexcept {
+        canCompose=false;
         if(fault){failure=fault;return false;}
         const UINT64 completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) || FAILED(graphics->GetDeviceRemovedReason())) {
@@ -462,8 +474,11 @@ struct Cloud12::Impl {
         slot.packRecorded=true;
         return true;
     }
-    bool Submit(const void* frame,const char*& failure,Ground* ground,RayPack* pack) noexcept {
-        const auto index=serial%kFrames;
+    #include "gpufx_atmosphere12.inc"
+    bool Submit(const void* frame,const char*& failure,Ground* ground,RayPack* pack,bool drawCloud) noexcept {
+        canCompose=false;
+        if(pack){pack->completion={};pack->drawn=false;}
+        const auto index=cursor;
         Slot& s=slots[index];
         const UINT64 completed=done->GetCompletedValue();
         if(completed==UINT64_MAX){failure=fault="DX12 cloud device removed";return false;}
@@ -483,17 +498,18 @@ struct Cloud12::Impl {
         // the output and its next depth copy, so both textures can be reused
         // across frames and eyes without a CPU wait or a second depth image.
         const UINT64 next=serial+1;
-        if(!Check(context->Signal(signal11.Get(),next),"DX11 cloud signal")){failure=fault;return false;}
-        context->Flush();
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::cloud,context).Signal(signal11.Get(),next),"DX11 cloud signal")){failure=fault;return false;}
+        crew::coverage::Host11(crew::coverage::HostStage::cloud,context).Flush();
         if(!Check(queue->Wait(ready.Get(),next),"DX12 cloud wait")){failure=fault;return false;}
-        ID3D12CommandList* commands[3]{s.list.Get()};
-        UINT lists=1;
+        ID3D12CommandList* commands[3]{};
+        UINT lists=0;
+        if(drawCloud)commands[lists++]=s.list.Get();
         if(count)commands[lists++]=s.groundList.Get();
         if(capture)commands[lists++]=s.packList.Get();
-        queue->ExecuteCommandLists(lists,commands);
+        if(lists)queue->ExecuteCommandLists(lists,commands);
         retirement.unconfirmed=true;
         if(coverage::Enabled()) {
-            coverage::Count(crew::coverage::Channel::cloud,coverage::Op::DrawInstanced,coverage::Path::Extra12);
+            if(drawCloud)coverage::Count(crew::coverage::Channel::cloud,coverage::Op::DrawInstanced,coverage::Path::Extra12);
             if(capture)coverage::Count(crew::coverage::Channel::ray_pack,coverage::Op::DrawInstanced,coverage::Path::Bridge12);
             if(count && ground && ground->patches)for(const auto& patch:*ground->patches)
                 coverage::Count(crew::coverage::Channel::scars,patch->moving?coverage::Op::DrawInstanced:coverage::Op::DrawIndexedInstanced,
@@ -503,11 +519,14 @@ struct Cloud12::Impl {
         if(pack)pack->drawn=capture;
         if(!Check(queue->Signal(done.Get(),next),"DX12 cloud signal")){failure=fault;return false;}
         s.submitted=serial=next;
+        if(capture)pack->completion={pack->destination,done.Get(),next};
+        last=index;cursor=(index+1)%kFrames;
+        hasCloud=drawCloud;canCompose=true;
         retirement.unconfirmed=false;
         return true;
     }
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept {
-        if(!Check(context->Wait(wait11.Get(),serial),"DX11 cloud wait")){failure=fault;return nullptr;}
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::cloud,context).Wait(wait11.Get(),serial),"DX11 cloud wait")){failure=fault;return nullptr;}
         return cloud.srv.Get();
     }
 };
@@ -558,8 +577,14 @@ bool Cloud12::Prepare(ID3D11DeviceContext* context,unsigned w,unsigned h,unsigne
 }
 ID3D11Texture2D* Cloud12::Depth() const noexcept {return impl_->depth.alias.Get();}
 ID3D11ShaderResourceView* Cloud12::DepthView() const noexcept {return impl_->depth.srv.Get();}
-bool Cloud12::Submit(const void* frame,const char*& failure,Ground* ground,RayPack* pack) noexcept {
-    return impl_->Submit(frame,failure,ground,pack);
+bool Cloud12::Submit(const void* frame,const char*& failure,Ground* ground,RayPack* pack,bool drawCloud) noexcept {
+    return impl_->Submit(frame,failure,ground,pack,drawCloud);
+}
+bool Cloud12::Composite(Atmosphere& air) noexcept {
+    if(!impl_ || generation_!=cloudGeneration.load(std::memory_order_acquire)) {
+        air.failure="retired cloud view";return false;
+    }
+    return impl_->Composite(air);
 }
 ID3D11ShaderResourceView* Cloud12::Acquire(const char*& failure) noexcept {return impl_->Acquire(failure);}
 } // namespace crew::gpufx

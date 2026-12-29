@@ -578,17 +578,120 @@ static int NativeScars(bool hardware,bool translated,bool large) {
     return failures ? 1 : 0;
 }
 
+// The exact post-scar HDR target is the input to both branches. Require
+// the same changed footprint and alpha. RGB may round by one FP16 code in
+// a touched channel; count both the range and the total visible error.
+static bool EqualAir(const std::vector<std::uint16_t>& before,
+                     const std::vector<std::uint16_t>& reference,
+                     const std::vector<std::uint16_t>& result,UINT w,UINT h,UINT left,UINT right) {
+    if(!w || !h || left>=right || right>w || before.size()!=std::size_t(w)*h*4 ||
+       reference.size()!=before.size() || result.size()!=before.size())return false;
+    unsigned visible=0,rounded=0;
+    double square=0;
+    const auto display=[](unsigned b) {
+        const int exponent=(b>>10)&31,sign=(b&0x8000)?-1:1;
+        const double value=sign*std::ldexp(double((b&1023)+(exponent ? 1024 : 0)),exponent ? exponent-25 : -24);
+        return 255.*value/(1.+std::abs(value));
+    };
+    for(std::size_t i=0;i<reference.size();i+=4) {
+        if(result[i+3]!=before[i+3] || reference[i+3]!=before[i+3])return false;
+        const auto x=(i/4)%w;
+        bool changed=false,candidate=false,rounding=false;
+        for(int channel=0;channel<3;++channel) {
+            const auto a=reference[i+channel],b=result[i+channel],c=before[i+channel];
+            if((a&0x7c00)==0x7c00 || (b&0x7c00)==0x7c00)return false;
+            if((a==c)!=(b==c))return false;
+            changed|=a!=c;candidate|=b!=c;
+            if(a==b)continue;
+            if(std::abs(int(a)-int(b))!=1)return false;
+            const auto delta=display(a)-display(b);
+            if(std::abs(delta)>.5)return false;
+            square+=delta*delta;rounding=true;
+        }
+        if(changed!=candidate || ((x<left || x>=right) && changed))return false;
+        visible+=changed;rounded+=rounding;
+    }
+    return visible && rounded<=(std::max)(1u,visible/16) && square<=.0625+.0004*visible;
+}
+static int NativeAtmosphere(bool hardware) {
+    constexpr unsigned w=320,h=180;
+    using Words=std::vector<std::uint16_t>;
+    Words original(16,0x3000),good=original;
+    good[0]=0x3456;
+    CHECK(EqualAir(original,good,good,4,1,0,2));
+    auto bad=good;bad[0]++;
+    CHECK(EqualAir(original,good,bad,4,1,0,2));
+    for(unsigned i:{0u,1u,3u,12u}) {
+        bad=good;bad[i]=i ? 0x3001 : original[0];
+        CHECK(!EqualAir(original,good,bad,4,1,0,2));
+    }
+    bad=good;bad[0]=0x7e01;
+    CHECK(!EqualAir(original,good,bad,4,1,0,2));
+    unsigned passed=0,fallback=0;
+    for(const bool shared:{false,true}) {
+        Rig rig;Renderer renderer(Renderer::TimingMode::disabled);
+        if(!rig.Make(hardware,false,w,h,shared))return 3;
+        auto* const c=rig.context.Get();
+        ViewParams v{};
+        v.view[0]=v.view[5]=v.view[10]=v.view[15]=1.f;
+        v.proj[0]=1;
+        v.haze[0]=.004f;v.haze[1]=1.f/384;v.haze[3]=4200;
+        v.hazeColor[0]=.4f;v.hazeColor[1]=.8f;v.hazeColor[2]=.65f;
+        v.cloud[0]=80;v.cloud[1]=140;v.cloud[3]=1200;
+        for(const auto format:{DXGI_FORMAT_D32_FLOAT,DXGI_FORMAT_D16_UNORM,DXGI_FORMAT_D24_UNORM_S8_UINT}) {
+            if(!rig.MakeDepth(format))return 4;
+            for(UINT k=0;k<4;++k) {
+                const bool reverse=k==2;
+                Perspective(v.proj,reverse?4000.f:.5f,reverse?.5f:4000.f);
+                v.cloud[2]=k==0 ? 0.f:k==1 ? .8f:k==2 ? -.8f:1.f;
+                v.bounceCount=k==1 ? 1u : 0u;
+                v.bounce[0][2]=-22;v.bounce[0][3]=60;v.bounce[0][4]=.26f;
+                const UINT x=k==3 ? w/2 : 0;
+                const D3D11_VIEWPORT vp{float(x),0,float(w-x),float(h),0,1};
+                const float clear[4]={.08f,.18f,.26f,.375f};
+                auto render=[&](bool native) {
+                    v.nativeCloud=native;v.nativeAtmosphere=native;
+                    c->ClearRenderTargetView(rig.rtv.Get(),clear);
+                    c->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,
+                                             k==3 ? 1.f : DepthFromViewZ(v.proj,-24.f),0);
+                    c->OMSetRenderTargets(1,rig.rtv.GetAddressOf(),rig.dsv.Get());c->RSSetViewports(1,&vp);
+                    Stats stats{};
+                    CHECK(renderer.Draw(c,rig.depth.Get(),format,v,nullptr,0,&stats));
+                    CHECK(stats.atmosphereAttempted==native);
+                    if(native) {
+                        const bool supported=shared && format!=DXGI_FORMAT_D24_UNORM_S8_UINT;
+                        if(supported!=stats.atmosphere12)
+                            std::printf("atmosphere mismatch shared=%u format=%u scene=%u reason=%s\n",UINT(shared),UINT(format),k,
+                                        stats.atmosphereFailure?stats.atmosphereFailure:"unexpected native");
+                        CHECK(supported==stats.atmosphere12);
+                        if(stats.atmosphere12)++passed;else ++fallback;
+                    }
+                    return rig.ReadRaw();
+                };
+                c->ClearRenderTargetView(rig.rtv.Get(),clear);
+                const auto previous=rig.ReadRaw();
+                const auto all=render(false);
+                const auto test=render(true);
+                CHECK(EqualAir(previous,all,test,w,h,x,w));
+            }
+        }
+    }
+    CHECK(passed==8 && fallback==16);
+    std::printf("native atmosphere shared=%u fallback=%u failures=%u\n",passed,fallback,unsigned(failures));
+    return failures?1:0;
+}
+
 // Read the full input paired with the completed trace. This catches a
 // missing mark, wrong slot or stale camera even at pixels where lighting
 // happens to be unchanged. No readback is part of normal game rendering.
-static int NativeRayPack(bool translated) {
+static int NativeRayPack(bool translated,bool compositeAir=false) {
     constexpr UINT w=rays::kWidth,h=rays::kHeight;
     const rays::Triangle box[]={
         {{-20,-6.75f,2},{20,6.75f,2},{20,-6.75f,2},{1,.08f,.01f}},
         {{-20,-6.75f,2},{-20,6.75f,2},{20,6.75f,2},{1,.08f,.01f}}};
     unsigned native=0,fallback=0,async=0;
     for(bool shared:{false,true}) {
-        Rig rig;Renderer renderer;
+        Rig rig;Renderer renderer(Renderer::TimingMode::disabled);
         if(!rig.Make(true,translated,w,h,shared) || !rig.MakeDepth(DXGI_FORMAT_D32_FLOAT))return 3;
         auto* c=rig.context.Get();
         ViewParams v{};
@@ -632,6 +735,7 @@ static int NativeRayPack(bool translated) {
         std::vector<std::uint16_t> blank;
         for(;scene<4;++scene) {
             v.scars=scene ? &marks : nullptr;
+            if(compositeAir)v.cloud[2]=(scene==1 || scene==3) ? 0.f:.46f;
             if(scene==3) {
                 v.eyeIndex=1;
                 if(const int rc=warm())return rc;
@@ -641,12 +745,15 @@ static int NativeRayPack(bool translated) {
             const unsigned trials=shared && scene==2 ? 12u : 3u;
             for(unsigned trial=0;trial<trials;++trial) {
                 v.nativeRayPack=trial!=0;v.nativeScars=trial!=0 && scene>=2;
+                v.nativeAtmosphere=compositeAir && trial!=0;
                 v.rayMode=trial>=2 ? 1 : 2;
                 Stats stats{};
                 if(!draw(stats) || !stats.rayComposed || !stats.rayQueued || !renderer.RayInput(v.eyeIndex))return 7;
                 if(trial && shared) {
                     if(stats.ray12Failure)std::printf("pack failed %s\n",stats.ray12Failure);
-                    CHECK(stats.ray12Packed && !stats.ray12Failure);
+                    CHECK(stats.ray12Packed && stats.ray12Direct && !stats.ray12Failure);
+                    if(compositeAir && !stats.atmosphere12)std::printf("history blend refused: %s\n",stats.atmosphereFailure?stats.atmosphereFailure:"unreported");
+                    CHECK(stats.atmosphere12==compositeAir && stats.atmosphereHistory==compositeAir);
                     CHECK(stats.scars12Drawn==(scene>=2 ? 1u : 0u));
                     ++native;
                 } else if(trial) {
@@ -678,6 +785,9 @@ static int NativeRayPack(bool translated) {
 
 int main(int argc,char** argv) {
     if(argc>1) {
+        if(argc==2 && std::strcmp(argv[1],"--scene12-warp")==0)return NativeAtmosphere(false);
+        if(argc==2 && std::strcmp(argv[1],"--scene12")==0)return NativeAtmosphere(true);
+        if(argc==2 && std::strcmp(argv[1],"--scene12-rays")==0)return NativeRayPack(false,true);
         if(argc==2 && std::strcmp(argv[1],"--native-ray-pack")==0)return NativeRayPack(false);
         if(argc==2 && std::strcmp(argv[1],"--native-ray-pack-on12")==0)return NativeRayPack(true);
         if(argc==2 && std::strcmp(argv[1],"--native-scars")==0)return NativeScars(true,false,false);

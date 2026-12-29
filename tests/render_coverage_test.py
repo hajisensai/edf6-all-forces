@@ -27,7 +27,8 @@ SAMPLE = [BEGIN, OPS1, 'other log line', OPS2, FRAME, END]
 class Coverage(unittest.TestCase):
     def test_cpp_enum_order(self):
         header = (ROOT / 'src/render_coverage.h').read_text(encoding='utf-8-sig')
-        for name, expected in [('Op', rc.OPS), ('Path', rc.PATHS), ('Channel',rc.CHANNELS)]:
+        for name, expected in [('Op', rc.OPS), ('Path', rc.PATHS), ('Channel',rc.CHANNELS),
+                               ('HostStage',rc.HOST_STAGES), ('HostOp',rc.HOST_OPS)]:
             body = re.search(rf'enum class {name}\s*:\s*unsigned char\s*{{([^}}]+)}}', header)[1]
             self.assertEqual(tuple(x.strip() for x in body.split(',')), expected + ('Count',))
 
@@ -139,6 +140,39 @@ class Coverage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc.parse([begin,packet.replace('FF000002',bad),close,END])
         self.assertIn('zero-RVA', '\n'.join(rc.report(s)))
+
+    def test_v5_transfers_are_separate_from_work_and_issuance(self):
+        begin = ('RCOV begin version=5 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                 'owner=0 changed=0 failed=0 thread=7 delayMs=0 waitedMs=0')
+        packet = 'RCOV ops frame=1 part=1 data=113EE08.1.9.1,FF000004.2.0.6,'
+        credit = 'RCOV published frame=1 part=1 data=113EE08.9.128.1,'
+        host = 'RCOV host11 frame=1 part=1 data=7.8.1,11.0.1,11.5.1,11.6.1,11.7.1,'
+        close = ('RCOV frame id=1 worlds=1 calls=7 rows=2 parts=1 untrusted=0 other=0 spill=0 conflict=0 '
+                 'credits=1 creditParts=1 badCredit=0 transfers=5 hostRows=5 hostParts=1 failedSync=1 otherHost=2')
+        rows = [begin,packet,credit,host,close,END]
+        s = rc.parse(rows)
+        self.assertEqual(s['totals']['calls'],7)
+        self.assertEqual(s['totals']['tagged'],6)
+        self.assertEqual(s['totals']['replaced_inputs'],128)
+        self.assertEqual(s['host11']['data'],2)
+        self.assertEqual(s['host11']['synchronization'],3)
+        self.assertEqual(s['host11']['failed_sync'],1)
+        self.assertEqual(s['host11']['excluded'],2)
+        self.assertEqual(s['host11']['by_stage']['model'],{'Flush':1})
+        self.assertEqual(s['host11']['by_stage']['hud']['Signal'],1)
+        self.assertEqual(rc.parse(rows[:-2])['partial_chunks'],3)
+        self.assertEqual(rc.parse(rows[:-2])['host11']['data'],0)
+        for before,after in [('7.8.1','11.5.1'), ('7.8.1','11.9.1'), ('7.8.1','33.0.1'),
+                            ('7.8.1','7.8.0'), ('7.8.1','7.8.5'), ('11.7.1,','11.7.1'),
+                            ('hostRows=5','hostRows=6'), ('hostParts=1','hostParts=2'),
+                            ('transfers=5','transfers=4'), ('failedSync=1','failedSync=3'),
+                            ('version=5','version=4')]:
+            with self.subTest(change=after),self.assertRaises(ValueError):
+                rc.parse([line.replace(before,after) for line in rows])
+        for bad in ([begin,host,packet,credit,close,END],[begin,packet,credit,close,END],
+                    [begin,packet,host,credit,close,END]):
+            with self.assertRaises(ValueError):
+                rc.parse(bad)
 
     def test_v2_opaque_and_invalid_lists(self):
         header = ('RCOV begin version=2 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
@@ -265,11 +299,11 @@ class Coverage(unittest.TestCase):
         self.assertIn('constbooltimed=!coverage::Requested()&&s.begin&&!s.timing;',compact(voxel))
 
         initialize = srcscan.body(gpu, 'bool Initialize(ID3D11DeviceContext* value) noexcept')
-        optional = srcscan.body(initialize, 'if(!crew::coverage::Requested())')
+        optional = srcscan.body(initialize, 'if(!crew::coverage::Requested() && allowQueries)')
         self.assertTrue(optional and optional.count('CreateQuery(') == initialize.count('CreateQuery(') > 0)
         draw = compact(srcscan.body(gpu, 'bool Renderer::Draw('))
-        self.assertIn('if(!crew::coverage::Requested())s.ResolveTiming(context);', draw)
-        self.assertIn('constbooltimed=!crew::coverage::Requested()&&!timing.pending;', draw)
+        self.assertIn('if(!crew::coverage::Requested()&&s.allowQueries)s.ResolveTiming(context);', draw)
+        self.assertIn('constbooltimed=!crew::coverage::Requested()&&s.allowQueries&&!timing.pending;', draw)
         self.assertIn('constboolprofiled=timed&&view.profile&&', draw)
         self.assertEqual(draw.count('if(timed){'), 3)
         self.assertIn('if(timed){timing.used=0;timing.soot=false;}',draw)
