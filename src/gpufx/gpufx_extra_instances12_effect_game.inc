@@ -9,6 +9,7 @@ thread_local retire12::SessionOwner<effect::Pass> session{"efs-quad"};
 struct Report {
     UINT64 epoch=0,calls=0,stock=0,approved=0,proofs=0,native=0,images=0,fallback=0,other=0;
     UINT last=0,next=0,failures=0;
+    UINT64 activeReceipt=0;
     bool halted=false;
     bool Try(ID3D11DeviceContext* dc,UINT count,UINT copies) noexcept {
         if(!dc || !geometry12::ticket || !geometry12::Current())return false;
@@ -22,8 +23,9 @@ struct Report {
         const auto& e=result.packet;
         const auto& q=result.hdr;
         if(e.proof && result.consumed)++proofs;
+        const bool first=e.published && activeReceipt!=approved;
         if(e.qualified){++approved;failures=0;halted=!publish;}
-        else if(e.published){++native;images+=copies;}
+        else if(e.published){++native;images+=copies;activeReceipt=approved;}
         else if(e.submitted && !e.proof)++other;
         if(!taken)++fallback;
         if(!e.published)++stock;
@@ -33,13 +35,14 @@ struct Report {
             if((result.checked && q.Reject()) || ++failures>=8)halted=true;
             next=view+7;
         }
-        if(e.proof || calls<=3 || !(calls%120) || (e.published && native==1)) {
+        if(e.proof || calls<=3 || !(calls%120) || first) {
             Log("EFS12 draw epoch=%llu view=%u profile=%u count=%u copies=%u calls=%llu original=%llu native=%llu "
                 "proofs=%llu approved=%llu fallback=%llu extra=%llu instances=%llu proof=%d checked=%d "
                 "submitted=%u published=%d width=%u height=%u topology=%u ib=%u mask=%X format=%u depth=%X "
                 "blend=%X constants=%u/%u/%u/%u/%u streams=%u/%u/%u/%u lights=%u/%u/%u/%u maps=%u packed=%u "
                 "pixels=%u changed=%u drawn=%u delta=%u missing=%u added=%u alpha=%u nonfinite=%u "
-                "leaks=%u peak=%.8g stopped=%d status=%s hr=%08X",
+                "leaks=%u peak=%.9g peakAbs=%.9g peakRel=%.9g noticeable=%u energy=%u cluster=%u overflow=%u "
+                "checks=%u stopped=%d status=%s hr=%08X",
                 epoch,view,result.profile,count,copies,calls,stock,native,proofs,approved,fallback,other,images,
                 e.proof,result.checked,e.submitted,e.published,e.width,e.height,result.topology,result.indexWidth,
                 result.mask,result.format,result.depthFlags,result.blend,
@@ -47,7 +50,8 @@ struct Report {
                 result.structured[0],result.structured[1],result.structured[2],result.structured[3],
                 result.structured[4],result.structured[5],result.structured[6],result.structured[7],result.images,
                 e.packedBytes,q.pixels,q.changed,q.drawn,q.different,q.missing,q.extra,q.alpha,q.nonfinite,
-                q.leaks,double(q.peakDisplay),halted,e.failure?e.failure:e.published?"active":e.qualified?
+                q.leaks,double(q.peakDisplay),double(q.peakAbs),double(q.peakRel),q.noticeable,q.power,q.cluster,
+                q.overflow,q.checks,halted,e.failure?e.failure:e.published?"active":e.qualified?
                 q.Verdict():"not captured",UINT(e.hr));
         }
         return taken;

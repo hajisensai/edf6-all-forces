@@ -65,6 +65,7 @@ UINT Constant(ID3D11DeviceContext* dc,bool ps,UINT slot) noexcept {
 struct Report {
     UINT64 calls=0,groups=0,proof=0,native=0,replayed=0,rejected=0,extra=0;
     UINT64 uploaded=0,busy=0,issued=0,instances=0,indices=0,frames=0,breaks=0;
+    UINT64 receipt=0,publishedReceipt=0;
     UINT seen=0,shaders[16][2]{};
     void Inspect(ID3D11DeviceContext* dc,UINT pass,UINT site,UINT n,UINT copies) noexcept {
         if(!verbose || seen==16)return;
@@ -176,6 +177,9 @@ struct Batch {
             r.native+=e.submitted;++r.issued;
             r.instances+=e.instances;r.indices+=e.indices;r.uploaded+=e.uploads;
         } else if(!e.proof)r.extra+=e.submitted;
+        const bool first=e.published && r.publishedReceipt!=r.receipt;
+        if(e.qualified)++r.receipt;
+        if(e.published)r.publishedReceipt=r.receipt;
         if(e.qualified || e.published) {
             lane->qualified=true;lane->failures=0;lane->selectedAt=view;
             keep=true;
@@ -194,15 +198,17 @@ struct Batch {
                 lane->retry=view+(e.failure?15u:5u);
             }
         }
-        if(e.proof || (e.published && r.issued==1) || (!busy && e.failure && r.rejected<=6)) {
+        if(e.proof || first || (!busy && e.failure && r.rejected<=6)) {
             Log("DEBRIS12 batch epoch=%llu lane=%u pass=%u view=%u proof=%d qualified=%d published=%d "
                 "draws=%u submitted=%u replayed=%u copies=%llu indices=%llu uploads=%u packed=%u frozen=%u "
                 "extent=%ux%u targets=%u slice=%u compared=%llu changed=%llu delta=%llu visibility=%llu alpha=%u "
-                "mask=%02X z=%llu/%llu status=%s hr=%08X",
+                "mask=%02X z=%llu/%llu receipt=%llu inputPass=%u unsafe=%llu steps=%u rounded=%llu "
+                "bridges=%u/%u status=%s hr=%08X",
                 scene->token,id,range.pass,view,e.proof,e.qualified,e.published,e.draws,e.submitted,e.replayed,
                 e.instances,e.indices,e.uploads,e.packedBytes,e.frozenBytes,e.width,e.height,e.Colours(),e.slice,
                 e.bytes,e.changed,e.different,e.delta.visibilityChanges,e.alphaChanged,e.differentMask,e.originalZ,e.candidateZ,
-                e.failure?e.failure:e.published?"active":e.qualified?"checked":"empty",UINT(e.hr));
+                r.receipt,MaterialPass(range.pass),e.delta.unsafePixels,e.delta.maxSteps,e.delta.roundedBytes,
+                e.seedCopies,e.returnCopies,e.failure?e.failure:e.published?"active":e.qualified?"checked":"empty",UINT(e.hr));
         }
     }
     void Finish(bool cancel) noexcept {
@@ -231,9 +237,11 @@ struct Batch {
         if(r.frames==1 || r.frames%120==0 || (e.published && r.issued==1)) {
             Log("DEBRIS12 summary epoch=%llu lane=%u pass=%u frames=%llu groups=%llu calls=%llu "
                 "proof=%llu native=%llu submitted=%llu replayed=%llu rejected=%llu busy=%llu extra=%llu "
-                "interruptions=%llu uploads=%llu instances=%llu indices=%llu choice=%u peak=%u halted=%d",
+                "interruptions=%llu uploads=%llu instances=%llu indices=%llu choice=%u peak=%u "
+                "receipts=%llu publishedReceipt=%llu halted=%d",
                 scene->token,id,range.pass,r.frames,r.groups,r.calls,r.proof,r.native,r.issued,r.replayed,
-                r.rejected,r.busy,r.extra,r.breaks,r.uploaded,r.instances,r.indices,plan.size,plan.peak,lane->halted);
+                r.rejected,r.busy,r.extra,r.breaks,r.uploaded,r.instances,r.indices,plan.size,plan.peak,
+                r.receipt,r.publishedReceipt,lane->halted);
         }
     }
     bool Capture(ID3D11DeviceContext* dc,UINT site,UINT count,UINT copies,UINT first,INT base,UINT start) noexcept {
