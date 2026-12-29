@@ -225,10 +225,15 @@ void MakeImage() {
     crew::image=static_cast<Byte*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     CHECK(crew::image);
 }
+void __fastcall InstanceVisit(Byte*,Byte*,std::uint32_t,std::uint32_t,std::uint8_t,void*) {}
+void DrainVisit() noexcept {}
 void TestInstall() {
     MakeImage();
     Byte* const im=crew::image;
     FillForTest(im);
+    CHECK(!RegisterInstanceDraw(nullptr,DrainVisit) && !RegisterInstanceDraw(InstanceVisit,nullptr));
+    CHECK(RegisterInstanceDraw(InstanceVisit,DrainVisit));
+    CHECK(!RegisterInstanceDraw(InstanceVisit,DrainVisit) && !InstanceDrawReady());
     void** const slot=reinterpret_cast<void**>(im+0x176B9F8);
     const std::size_t sites[4]={0x175039,0x175F44,0x175E60,0x11A3066};
     Byte was[4][5];
@@ -244,6 +249,17 @@ void TestInstall() {
     CHECK(InstallRender() && RenderReady() && *slot!=im+0x1701D0);
     for(int i=0;i<4;++i)CHECK(im[sites[i]]==0xE8 && std::memcmp(was[i],im+sites[i],5));
     CHECK(InstallRender());                              // twice is once
+    CHECK(InstanceDrawReady() && !RegisterInstanceDraw(InstanceVisit,DrainVisit));
+    Byte unit[0x38]{};
+    const void* const table=im+0x176B9F0;
+    const auto writer=*slot;
+    CHECK(InspectUnitWriter(table,writer,unit)==UnitWriter::original);
+    CHECK(InspectUnitWriter(im+0x178FCC0,writer,unit)==UnitWriter::foreign);
+    CHECK(InspectUnitWriter(table,im+0x1701D0,unit)==UnitWriter::foreign);
+    CHECK(InspectUnitWriter(table,writer,nullptr)==UnitWriter::foreign);
+    *slot=im+0x1701D0;
+    CHECK(InspectUnitWriter(table,writer,unit)==UnitWriter::foreign);
+    *slot=writer;
 }
 
 constexpr int kSide=256,kWorkers=4;

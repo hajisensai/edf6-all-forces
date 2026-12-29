@@ -720,7 +720,7 @@ void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
     if(main.preference && !main.preference->observed)main.sample=true;
 }
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
-                          bool meshes,bool interface12,bool materials,bool hud12,bool trails12) noexcept {
+                          bool meshes,bool interface12,bool materials,bool hud12,bool trails12,bool instances) noexcept {
     if(!image)return false;
     bool materialReady=false;
     if(materials) {
@@ -735,8 +735,13 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     const bool wantUI=interface12 || hud12 || trails12;
     const bool uiReady=wantUI && InstallShaderSites();
     if(uiReady)ui12::Install(interface12,hud12,trails12);
-    if(!probe && !enable && !shadow)return (materialReady || uiReady) &&
-        (!materials || materialReady) && (!wantUI || uiReady);
+    // Instance layout tagging is independent of opaque ground batching.
+    // The session must be guarded even when only this channel is enabled.
+    if(instances)geometry12::session.RequireOffline();
+    const bool instanceReady=instances && InstallShaderSites() && mesh12::InstallLayoutsOnly() &&
+        instance12::Install(false,true);
+    if(!probe && !enable && !shadow)return (materialReady || uiReady || instanceReady) &&
+        (!materials || materialReady) && (!wantUI || uiReady) && (!instances || instanceReady);
     if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||
        !retire12::Listen(&fieldcolor::Batch::Collect))return false;
     if(meshes || probe)geometry12::session.RequireOffline();
@@ -808,7 +813,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         const bool ready=mesh12::Install(observe,enabled[0],enabled[1],
             field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep),release);
         releaseColour=release && ready;
-        instance12::Install(probe && ready);
+        if(!instances)instance12::Install(probe && ready);
     }
     if(observe && !wantUI && shaders)ui12::Install();
     if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);

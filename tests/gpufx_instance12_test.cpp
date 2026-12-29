@@ -78,6 +78,39 @@ bool TestRetirement() {
     CHECK(!Owner::Collect(dc));
     return true;
 }
+bool TestLanes() {
+    CHECK(kAllPasses==0x2b && !PassBit(2) && !PassBit(UINT_MAX));
+    CHECK(Variant(0,0)==0 && Variant(1,0)==1 && Variant(3,0)==3 && Variant(1,1)==5);
+    CHECK(!PassBit(Variant(5,0)) && !PassBit(Variant(0,1)) && !PassBit(Variant(3,1)));
+    for(unsigned i=0;i<=7;++i)for(unsigned j=0;j<=kShadowSlices+1;++j) {
+        const unsigned lane=Lane(i,j);
+        CHECK((lane!=kNoLane)==(PassBit(i) && j && j<=(i==3?kShadowSlices:1u)));
+        if(lane!=kNoLane)CHECK(PassOf(lane)==i);
+    }
+    const unsigned targets[]={0,1,5,3,3,3,3};
+    static_assert(std::size(targets)==kLanes);
+    Plan plans[kLanes]{};
+    int source=1;
+    for(unsigned index=0;index<kLanes;++index) {
+        auto& p=plans[index];const auto layer=index<3?1u:index-2;
+        CHECK(Lane(targets[index],layer)==index);
+        p.Start(1);p.Learn({&source,layer},173);
+        p.Start(2);CHECK(p.Select({&source,layer}));
+        p.Complete(true,true,false,false);
+    }
+    plans[3].Complete(false,true,true,false);
+    plans[2].Complete(false,true,false,false,true);
+    plans[4].Complete(false,true,false,true);
+    for(unsigned index=0;index<kLanes;++index) {
+        auto& p=plans[index];const auto layer=index<3?1u:index-2;
+        p.Start(3);
+        CHECK(p.Select({&source,layer})==(index!=3 && index!=2));
+        CHECK(p.qualified==(index!=3 && index!=2));
+    }
+    CHECK(Lane(3,1)!=Lane(0,1) && Lane(5,1)!=Lane(1,1));
+    CHECK(Lane(3,2)!=Lane(3,1) && Lane(3,0)==kNoLane);
+    return true;
+}
 bool Test() {
     CHECK(Window(7)==0 && Window(8)==8 && Window(8+kSteps-1)==8 && !Window(8+kSteps));
     CHECK(Window(120)==120 && Window(600)==600 && Window(1800)==1800 && Window(3600)==3600);
@@ -299,7 +332,7 @@ bool Test() {
 }
 }
 int main() {
-    if(!Test() || !TestRetirement())return 1;
+    if(!Test() || !TestRetirement() || !TestLanes())return 1;
     std::printf("instance12 admission and census: %u checks passed\n",tests);
     return 0;
 }

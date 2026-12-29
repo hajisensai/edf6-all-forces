@@ -12,7 +12,7 @@
 #include "../frame_pacing.h"
 #include "../frame_material_redirect.h"
 #include "../native_bone_update.h"
-
+#include "../voxel_render.h"
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
@@ -25,7 +25,7 @@ namespace crew::instance12 {
 namespace {
 using Microsoft::WRL::ComPtr;
 using Byte=unsigned char;
-using DrawGroup=void(*)(Byte*,Byte*,int,UINT,Byte,void*);
+using DrawGroup=voxel::InstanceDraw;
 std::atomic<bool> ready{false};
 constexpr GUID kShader={0x11636631,0x276a,0x4b62,{0xa3,0x73,0xc6,0x87,0x5f,0x05,0xae,0x63}};
 constexpr GUID kLayout={0x4f328093,0x74b5,0x40a2,{0xa1,0xe4,0xdf,0x11,0xbc,0xf1,0x68,0xe3}};
@@ -40,6 +40,7 @@ struct Layout {
 struct Group {
     ID3D11DeviceContext* dc=nullptr;
     unsigned pass=0,flags=0,copies=0,index=0,draws=0,upload=0;
+    unsigned lane=0,cached=0;
     Hint hint{};
     bool running=false;
 };
@@ -48,25 +49,27 @@ struct Scene {
     unsigned view=0,span=0,layouts=0;
     unsigned printed[kMaxRows]{};
     std::uint64_t epoch=0;
+    bool proofTaken=false;
 };
 thread_local Scene scene{};
 thread_local Group* group=nullptr;
 enum class Mode { inspect,proof,native };
 Mode mode=Mode::inspect;
-unsigned selectedPass=1;
-using RendererOwner=retire12::ThreadOwner<Renderer>;
+unsigned selectedPass=1,passMask=0;
+// Lanes have independent seals. A pending owner may outlive a scene until
+// both command queues retire. The pool is shared by every viewport.
+using RendererOwner=retire12::ThreadOwner<Renderer,kLanes+1>;
 struct Trial {
     Plan plan{};
     // A TLS destructor may run under the loader lock. The owner can
     // only hand its reserved slot to a later render-thread sweep there.
     RendererOwner renderer{"instances"};
     Evidence result{};
-    UINT64 since=0,native=0,commands=0,instances=0,replayed=0,busy=0;
-    bool running=false;
+    UINT64 native=0,commands=0,instances=0,replayed=0,busy=0,cached=0;
+    bool running=false,mayTry=false;
     void Reset() noexcept {
         renderer.Defer();plan={};
-        native=commands=instances=replayed=busy=0;
-        since=GetTickCount64();
+        native=commands=instances=replayed=busy=cached=0;mayTry=false;
     }
     bool View(UINT index) noexcept {
         if(running)return false;
@@ -75,7 +78,6 @@ struct Trial {
         if(plan.halted || (!plan.qualified && plan.trials==Plan::budget)) {
             renderer.Defer();return false;
         }
-        if(GetTickCount64()-since<4000)return false;
         const bool previouslyQualified=plan.qualified;
         plan.Start(index);
         // A vanished list loses its qualification. It must not retain
@@ -83,7 +85,7 @@ struct Trial {
         if(previouslyQualified && !plan.qualified)renderer.Defer();
         return !plan.halted;
     }
-    void Complete() noexcept {
+    void Complete(const Group& run) noexcept {
         const auto& e=result;
         const bool unavailable=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;
         replayed+=e.replayed;busy+=unavailable;
@@ -91,7 +93,7 @@ struct Trial {
         const bool refresh=!e.proof && e.failure && !e.submitted && !unavailable &&
                            geometry12::Current() && plan.qualified;
         plan.Complete(e.qualified || e.published,mode==Mode::native,incompatible,unavailable,refresh);
-        if(e.published){++native;commands+=e.draws;instances+=e.instances;}
+        if(e.published){++native;commands+=e.draws;instances+=e.instances;cached+=run.cached;}
         // The CPU proof already consumed its staging rows. A failed or
         // proof-only run has no production owner for the retained MRTs.
         if(!unavailable && (!plan.qualified || plan.halted))renderer.Defer();
@@ -105,29 +107,32 @@ struct Trial {
             "qualified=%d published=%d replay=%u native=%llu nativeDraws=%llu nativeInstances=%llu "
             "replayed=%llu busy=%llu uploads=%u frozen=%u rounded=%llu unsafe=%llu visibility=%llu "
             "maxSteps=%u roundedBytes=%llu epoch=%llu lights=%u faces=%u shadows=%u alphaDiff=%u "
-            "hostPass=%u variant=%u status=%s hr=%08lX",
+            "hostPass=%u variant=%u status=%s hr=%08lX lane=%u cachedDraws=%llu materialDraws=%llu",
             plan.view,e.pass,e.width,e.height,e.slice,e.proof,plan.trials,e.draws,e.instances,e.indices,
             e.submitted,e.streams,e.textures,e.packedBytes,e.bytes,e.changed,e.originalZ,e.candidateZ,
             e.different,e.differentMask,e.x,e.y,e.qualified,e.published,e.replayed,native,commands,instances,
             replayed,busy,e.uploads,e.frozenBytes,e.delta.roundingPixels,e.delta.unsafePixels,
             e.delta.visibilityChanges,e.delta.maxSteps,e.delta.roundedBytes,scene.epoch,e.lightBytes,e.cubeFaces,
-            e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr);
+            e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr,run.lane,cached,commands-cached);
     }
     bool Start(Group& g) noexcept {
-        if(!plan.Select(g.hint))return false;
+        // All lanes can publish together, but only one lane can initiate
+        // a full-image proof during a view. Skip before charging a trial.
+        if(!mayTry || (!plan.qualified && scene.proofTaken) || !plan.Select(g.hint))return false;
+        if(!plan.qualified)scene.proofTaken=true;
         running=true;
         auto* backend=renderer.Acquire(g.dc);
         if(!backend) {
             result={};result.pass=g.pass;result.proof=!plan.qualified;
             result.failure="retirement pending";result.hr=DXGI_ERROR_WAS_STILL_DRAWING;
         } else if(backend->Begin(g.dc,g.pass,!plan.qualified,result))return true;
-        running=false;Complete();return false;
+        running=false;Complete(g);return false;
     }
     void Finish(Group& g,bool cancel) noexcept {
         if(!g.running)return;
         g.running=false;
         renderer->End(result,cancel);
-        running=false;Complete();
+        running=false;Complete(g);
     }
     bool Take(Group& g,unsigned site,unsigned count,unsigned copies) noexcept {
         if(!g.running)return false;
@@ -138,7 +143,7 @@ struct Trial {
         return false;
     }
 };
-thread_local Trial trial{};
+thread_local Trial trials[kLanes];
 thread_local bool mayTry=false;
 
 
@@ -343,14 +348,14 @@ void Report() noexcept {
     }
 }
 bool Active() noexcept {
-    return ready.load(std::memory_order_acquire) && geometry12::ticket &&
+    return ready.load(std::memory_order_acquire) && voxel::InstanceDrawReady() && geometry12::ticket &&
            scene.epoch==geometry12::ticket && geometry12::Current();
 }
 using MapDraw=UINT(*)(Byte*,Byte*,UINT,void*,Byte*,void*,UINT);
 constexpr UINT kMapDraw=0x175EE0;
 bool wide=false;
 enum class Reason : UINT {accepted,nested,arguments,stage,cycle,count,shortList,unknownTable,
-                          unknownWriter,longList,unreadable,total};
+                          unknownWriter,longList,unreadable,fractured,total};
 struct Units {
     UINT64 ordinary=0,nodes=0,moving=0;
     UINT64 rejected[UINT(Reason::total)]{};
@@ -382,8 +387,13 @@ Reason KnownUnits(const Byte* item,const Byte*& after,Units& diag) noexcept {
                 if(table==image+0x176B9F0)++diag.ordinary;
                 else ++diag.nodes;
             } else {
-                diag.lastTable=Relative(table);diag.lastMethod=Relative(method);
-                return Reason::unknownWriter;
+                const auto writer=voxel::InspectUnitWriter(table,method,unit);
+                if(writer==voxel::UnitWriter::fractured)return Reason::fractured;
+                if(writer!=voxel::UnitWriter::original) {
+                    diag.lastTable=Relative(table);diag.lastMethod=Relative(method);
+                    return Reason::unknownWriter;
+                }
+                ++diag.moving;
             }
             unit=At<const Byte*>(unit,0x10);
         }
@@ -403,28 +413,32 @@ struct Survey {
     UINT64 items=0,refused=0,lists=0,broken=0,draws=0;
     UINT largest=0;
     bool announced=false;
-    void Report(UINT view) noexcept {
+    void Report(UINT view,unsigned variant) noexcept {
         if(!items || (announced && view%600))return;
         announced=true;
+        unsigned proofs=0;
+        for(unsigned i=0;i<kLanes;++i)if(PassOf(i)==variant)proofs+=trials[i].plan.trials;
         Log("INSTANCE12 range view=%u pass=%u items=%llu unknown=%llu lists=%llu interrupted=%llu "
-            "draws=%llu longest=%u proofs=%u",view,selectedPass,items,refused,lists,broken,draws,largest,trial.plan.trials);
+            "draws=%llu longest=%u proofs=%u",view,variant,items,refused,lists,broken,draws,largest,proofs);
         Log("INSTANCE12 units view=%u pass=%u original=%llu motionWriter=%llu nodes=%llu "
             "nested=%llu arguments=%llu stage=%llu cycle=%llu count=%llu shortList=%llu "
-            "table=%llu writer=%llu longList=%llu unreadable=%llu lastTable=%X lastMethod=%X",
-            view,selectedPass,units.ordinary,units.moving,units.nodes,units.Hits(Reason::nested),
+            "table=%llu writer=%llu longList=%llu unreadable=%llu lastTable=%X lastMethod=%X fractured=%llu",
+            view,variant,units.ordinary,units.moving,units.nodes,units.Hits(Reason::nested),
             units.Hits(Reason::arguments),units.Hits(Reason::stage),units.Hits(Reason::cycle),
             units.Hits(Reason::count),units.Hits(Reason::shortList),units.Hits(Reason::unknownTable),
             units.Hits(Reason::unknownWriter),units.Hits(Reason::longList),units.Hits(Reason::unreadable),
-            units.lastTable,units.lastMethod);
+            units.lastTable,units.lastMethod,units.Hits(Reason::fractured));
     }
 };
 struct Ordered {
-    Survey survey{};
+    Survey surveys[forward::stage+1]{};
     Chain chain{};
     Group run{};
     void Close(bool cancel) noexcept {
+        auto& trial=trials[run.lane];
         if(run.running)trial.Finish(run,cancel);
         if(chain.call) {
+            auto& survey=surveys[chain.pass];
             ++survey.lists;survey.broken+=cancel;survey.draws+=run.draws;
             if(!cancel && run.draws) {
                 if(run.draws>survey.largest)survey.largest=run.draws;
@@ -438,21 +452,30 @@ struct Ordered {
         auto* dc=At<ID3D11DeviceContext*>(context,8);
         if(!dc || (run.dc && run.dc!=dc))return false;
         if(!run.dc) {
-            run.dc=dc;run.pass=selectedPass;run.flags=flags;
+            const auto layer=LayerKey(dc,pass);
+            const auto selected=Lane(chain.pass,layer);
+            if(selected==kNoLane)return false;
+            run.dc=dc;run.pass=chain.pass;run.flags=flags;run.lane=selected;
             // A site is only a planner key. All real inputs, every
             // material and the target slice are checked in Capture.
-            run.hint={image+chain.call,LayerKey(dc,pass)};
-            run.running=trial.Start(run);
+            run.hint={image+chain.call,layer};
+            run.running=trials[selected].Start(run);
         }
         run.copies=copies;run.index=serial;
         return true;
     }
 };
 thread_local Ordered span;
+void Drain() noexcept {
+    // A replacement part causes additional draws inside the stock list.
+    // Do not postpone any earlier mesh past that uncontrolled boundary.
+    if(group && group->running)trials[group->lane].Finish(*group,true);
+    if(span.chain.call)span.Close(true);
+}
 void Collect(ID3D11DeviceContext* dc) noexcept {
     if(!dc)return;
-    if(!trial.running && !group && !span.chain.call && trial.renderer && !Active())
-        trial.renderer.Defer();
+    if(!group && !span.chain.call && !Active())
+        for(auto& trial:trials)if(!trial.running && trial.renderer)trial.renderer.Defer();
     RendererOwner::Collect(dc);
 }
 template<unsigned K>
@@ -461,13 +484,13 @@ UINT MapLoop(Byte* holder,Byte* item,UINT variant,void* callback,Byte* context,v
     const auto& where=kLoops[K];
     const Byte* next=nullptr;
     auto& order=span.chain;
-    const bool selected=wide && mayTry && Active();
+    const bool selected=wide && mayTry && (passMask&PassBit(where.pass)) && Active();
     bool eligible=false;
     if(selected) {
-        auto& stats=span.survey;
+        auto& stats=span.surveys[where.pass];
         const auto reason=group || order.inside ? Reason::nested :
             !holder || !context || !item ? Reason::arguments :
-            where.pass!=selectedPass || !forward::Accept(selectedPass,pass,variant,UINT(where.pass==forward::stage)) ?
+            !forward::Accept(where.pass,pass,variant,UINT(where.pass==forward::stage)) ?
                 Reason::stage : KnownUnits(item,next,stats.units);
         eligible=reason==Reason::accepted;
         ++stats.items;
@@ -489,22 +512,22 @@ template<unsigned Site>
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT count,UINT copies,UINT first,INT base,UINT start) {
     if(auto* active=group) {
         if(dc && Active() && Eligible(Site,count,copies,first,base,start,active->copies,dc==active->dc)) {
-            ++active->draws;
+            ++active->draws;active->cached+=Site==kCached;
             if(mode==Mode::inspect)Observe(dc,Site,count,copies,*active);
-            else if(trial.Take(*active,Site,count,copies))return;
+            else if(trials[active->lane].Take(*active,Site,count,copies))return;
         } else {
-            if(active->running)trial.Finish(*active,true);
+            if(active->running)trials[active->lane].Finish(*active,true);
             ++scene.survey.unbound;
         }
     } else if(mode==Mode::inspect && scene.span && Active())++scene.survey.unbound;
     dc->DrawIndexedInstanced(count,copies,first,base,start);
     coverage::Count(Site,coverage::Op::DrawIndexedInstanced,coverage::Path::Game11);
 }
-void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* cache) {
+void __fastcall GroupHook(Byte* level,Byte* context,UINT pass,UINT copies,Byte flags,void* cache) {
     const auto original=reinterpret_cast<DrawGroup>(image+kLod);
     auto* previous=group;
     if(previous) {
-        if(previous->running)trial.Finish(*previous,true);
+        if(previous->running)trials[previous->lane].Finish(*previous,true);
         group=nullptr;
         __try {original(level,context,pass,copies,flags,cache);}
         __finally {group=previous;}
@@ -512,15 +535,15 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
     }
     // pass 1 also contains a distinct Forward variant. That shader
     // consumes the full light environment and writes just one colour.
-    const bool wanted=mode==Mode::inspect ? scene.span!=0 :
-        mayTry && forward::Accept(selectedPass,unsigned(pass),selectedPass,unsigned(flags));
+    const auto variant=Variant(pass,unsigned(flags));
+    const bool wanted=mode==Mode::inspect ? scene.span!=0 : mayTry && (passMask&PassBit(variant));
     if(!wanted || !context || !Active()) {
         if(wide && span.chain.call)span.Close(true);
         original(level,context,pass,copies,flags,cache);return;
     }
     auto& c=scene.survey;
     if(wide) {
-        if(span.Accept(context,pass,copies,flags,++c.groups)) {
+        if(span.Accept(context,int(pass),copies,flags,++c.groups)) {
             group=&span.run;
             span.run.upload=c.groups;
             __try {original(level,context,pass,copies,flags,cache);}
@@ -528,8 +551,14 @@ void GroupHook(Byte* level,Byte* context,int pass,UINT copies,Byte flags,void* c
         } else {span.Close(true);original(level,context,pass,copies,flags,cache);}
         return;
     }
-    const UINT effective=mode==Mode::inspect?unsigned(pass):selectedPass;
+    const UINT effective=mode==Mode::inspect?pass:variant;
     Group active{At<ID3D11DeviceContext*>(context,8),effective,unsigned(flags),copies,++c.groups};
+    if(mode!=Mode::inspect) {
+        if(!active.dc) {original(level,context,pass,copies,flags,cache);return;}
+        active.lane=Lane(effective,LayerKey(active.dc,int(pass)));
+        if(active.lane==kNoLane){original(level,context,pass,copies,flags,cache);return;}
+    }
+    auto& trial=trials[active.lane];
     active.hint={level,copies};
     group=&active;
     if(mode!=Mode::inspect)active.running=trial.Start(active);
@@ -627,19 +656,21 @@ bool InstallLoops(ChainAudit& audit) noexcept {
         if(PaletteWriteRedirect(write,thunk,callback))audit.writer="palette";
         else {audit.writer="unknown";audit.Reject(9,write,"upload_owner");}
     }
+    if(audit.mask)return false;
     for(UINT i=0;i<sizeof(kLoops)/sizeof(*kLoops);++i) {
         const auto& loop=kLoops[i];
-        if(loop.pass==selectedPass && !MatchesSpan(loop.start,loop.bytes,loop.stamp))
+        if((passMask&PassBit(loop.pass)) && !MatchesSpan(loop.start,loop.bytes,loop.stamp)) {
             audit.Reject(10+i,loop.start,"loop_signature");
+            passMask&=~PassBit(loop.pass);
+        }
     }
-    if(audit.mask)return false;
-    switch(selectedPass) {
-    case 0:return InstallLoop<0>(audit) && InstallLoop<1>(audit);
-    case 1:return InstallLoop<2>(audit) && InstallLoop<3>(audit);
-    case 3:return InstallLoop<4>(audit) && InstallLoop<5>(audit);
-    case forward::stage:return InstallLoop<6>(audit);
-    default:return false;
-    }
+    // An unavailable stage stays stock. A partially installed pair of
+    // loops also stays stock because each wrapper checks the active mask.
+    if((passMask&PassBit(0)) && !(InstallLoop<0>(audit) && InstallLoop<1>(audit)))passMask&=~PassBit(0);
+    if((passMask&PassBit(1)) && !(InstallLoop<2>(audit) && InstallLoop<3>(audit)))passMask&=~PassBit(1);
+    if((passMask&PassBit(3)) && !(InstallLoop<4>(audit) && InstallLoop<5>(audit)))passMask&=~PassBit(3);
+    if((passMask&PassBit(forward::stage)) && !InstallLoop<6>(audit))passMask&=~PassBit(forward::stage);
+    return passMask!=0;
 }
 template<unsigned Site>
 bool InstallDraw() noexcept {
@@ -680,25 +711,30 @@ void TagLayout(ID3D11InputLayout* layout,const D3D11_INPUT_ELEMENT_DESC* element
     result.count=count;result.stamp=Stamp(result.data,sizeof(Element)*count);
     layout->SetPrivateData(kLayout,sizeof(result),&result);
 }
-bool Install(bool diagnostic) noexcept {
-    if(!diagnostic || !image || ready.load(std::memory_order_acquire))return false;
+bool Install(bool diagnostic,bool release) noexcept {
+    if((!diagnostic && !release) || !image || ready.load(std::memory_order_acquire))return false;
     wchar_t value[12]{};
-    const auto size=GetEnvironmentVariableW(L"EDF6_INSTANCE12",value,12);
-    if(size==7 && !std::wcscmp(value,L"inspect"))mode=Mode::inspect;
+    const auto size=release ? 0u : GetEnvironmentVariableW(L"EDF6_INSTANCE12",value,12);
+    if(release)mode=Mode::native;
+    else if(size==7 && !std::wcscmp(value,L"inspect"))mode=Mode::inspect;
     else if(size==5 && !std::wcscmp(value,L"proof"))mode=Mode::proof;
     else if(size==6 && !std::wcscmp(value,L"native"))mode=Mode::native;
     else return false;
     if(mode!=Mode::inspect) {
-        const auto n=GetEnvironmentVariableW(L"EDF6_INSTANCE12_PASS",value,12);
-        if(n!=1 || (value[0]!=L'0' && value[0]!=L'1' && value[0]!=L'3' && value[0]!=L'5'))return false;
-        selectedPass=unsigned(value[0]-L'0');
+        const auto n=release ? 0u : GetEnvironmentVariableW(L"EDF6_INSTANCE12_PASS",value,12);
+        if(release || (n==3 && !std::wcscmp(value,L"all"))) {
+            selectedPass=UINT_MAX;passMask=kAllPasses;
+        } else {
+            if(n!=1 || value[0]<L'0' || value[0]>L'5')return false;
+            selectedPass=unsigned(value[0]-L'0');passMask=PassBit(selectedPass);
+            if(!passMask)return false;
+        }
     }
-    const auto chainLength=GetEnvironmentVariableW(L"EDF6_INSTANCE12_CHAIN",value,12);
+    const auto chainLength=release ? 0u : GetEnvironmentVariableW(L"EDF6_INSTANCE12_CHAIN",value,12);
     if(chainLength && (chainLength!=1 || (value[0]!=L'0' && value[0]!=L'1')))return false;
     const bool requestWide=mode!=Mode::inspect && (!chainLength || value[0]==L'1');
-    // The forward technique must be reached via its distinct audited
-    // map loop. Never infer a forward submission from the pass alone.
-    if(selectedPass==forward::stage && !requestWide)return false;
+    if((passMask&PassBit(forward::stage)) && !requestWide)return false;
+    const unsigned requestMask=passMask;
     const bool programs=MaterialsMatch();
     const bool caller=MatchesSpan(0x175BF0,0x2E0,0x2D24F60Du) && MatchesSpan(0x175E40,0x32,0x4636139Cu);
     const bool stream=MatchesSpan(0x113D250,0x129,0xA20D8608u) && MatchesSpan(0x113EE40,0x1F,0x9C59FD2Eu);
@@ -706,14 +742,16 @@ bool Install(bool diagnostic) noexcept {
     if(verified && mode!=Mode::inspect && !retire12::Listen(&Collect)) {
         Log("INSTANCE12 unavailable: retirement registry full");return false;
     }
-    bool changed=false;
-    const bool owner=verified && RedirectCall(image+kOwnerSite,image+kLod,
-        reinterpret_cast<void*>(&GroupHook),changed) && changed;
+    // 0x175E60 must remain the voxel renderer's one audited call.
+    // Register before its setup. Its hook dispatches to us only for
+    // ordinary meshes, and drains any held prefix before custom geometry.
+    const bool owner=verified && voxel::RegisterInstanceDraw(&GroupHook,&Drain);
     const bool cached=owner && InstallDraw<kCached>();
     const bool material=cached && InstallDraw<kMaterial>();
     ChainAudit audit{};
     wide=material && requestWide && InstallLoops(audit);
-    if(requestWide)Log("INSTANCE12 chain=%d pass=%u writer=%s errors=%08X",wide,selectedPass,audit.writer,audit.mask);
+    if(requestWide)Log("INSTANCE12 chain=%d pass=%u writer=%s errors=%08X requested=%02X enabled=%02X",
+        wide,selectedPass,audit.writer,audit.mask,requestMask,wide?passMask:0u);
     const bool installed=material && (!requestWide || wide);
     ready.store(installed,std::memory_order_release);
     Log("INSTANCE12 inspect=%d verified=%d groups=%d cached=%d material=%d offlineOnly=1 checks=%d/%d/%d "
@@ -723,7 +761,7 @@ bool Install(bool diagnostic) noexcept {
 }
 void BeginView() noexcept {
     if(!ready.load(std::memory_order_acquire))return;
-    if(mode!=Mode::inspect && trial.running && (group || span.chain.inside || !span.chain.call))return;
+    if(mode!=Mode::inspect && (group || span.chain.inside))return;
     if(!geometry12::ticket || !geometry12::Current()) {
         // Offline permission is revoked on another thread. Resources
         // are retired only here, on their original render thread. An
@@ -732,7 +770,7 @@ void BeginView() noexcept {
         mayTry=false;
         if(group || (wide && span.chain.inside))return;
         if(wide && span.chain.call)span.Close(true);
-        if(mode!=Mode::inspect && scene.epoch && !trial.running)trial.Reset();
+        if(mode!=Mode::inspect && scene.epoch)for(auto& trial:trials)if(!trial.running)trial.Reset();
         scene.epoch=0;
         return;
     }
@@ -740,12 +778,17 @@ void BeginView() noexcept {
     if(scene.epoch!=geometry12::ticket) {
         scene.epoch=geometry12::ticket;scene.span=scene.view=scene.layouts=0;
         scene.survey.Start();
-        if(mode!=Mode::inspect)trial.Reset();
-        if(wide)span.survey={};
+        if(mode!=Mode::inspect)for(auto& trial:trials)trial.Reset();
+        if(wide)for(auto& survey:span.surveys)survey={};
     }
     if(mode!=Mode::inspect) {
-        mayTry=trial.View(++scene.view);
-        if(wide)span.survey.Report(scene.view);
+        ++scene.view;scene.proofTaken=false;mayTry=false;
+        for(unsigned i=0;i<kLanes;++i) {
+            auto& trial=trials[i];
+            trial.mayTry=(passMask&PassBit(PassOf(i))) && trial.View(scene.view);
+            mayTry|=trial.mayTry;
+        }
+        if(wide)for(unsigned i=0;i<=forward::stage;++i)span.surveys[i].Report(scene.view,i);
         return;
     }
     const auto next=Window(++scene.view);

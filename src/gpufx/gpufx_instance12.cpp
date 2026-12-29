@@ -1,7 +1,9 @@
-// Instanced map draws retain the original input layout, coded techniques,
-// two structured VS inputs, all material views and the original draw order.
+// Preserve the original layout, material views and draw order. Map
+// instances read two VS buffers; ModelDebrisManager instead supplies a
+// rigid 32-byte IA transform and starts its PS texture table at t0.
 // Only private images are ever bound to the D3D12 queue.
 #include "gpufx_instance12.h"
+#include "dx12_hub.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_retire12.h"
 #include "gpufx_shared12.h"
@@ -64,7 +66,7 @@ struct Attribute {
 struct Declaration {
     Attribute attributes[32]{};
     UINT count=0;
-    bool second=false;
+    bool second=false,map=false,rigid=false;
 };
 struct Scope {
     ID3D11DeviceContext4* dc;
@@ -169,7 +171,7 @@ struct Seal {
     D3D11_VIEWPORT vp{};
     D3D11_RECT rect{};
     FLOAT factors[4]{};
-    ComPtr<ID3D11Buffer> vb,ib;
+    ComPtr<ID3D11Buffer> vb,ib,rigidStream;
     ComPtr<ID3D11ShaderResourceView> matrices[2];
     ComPtr<ID3D11ShaderResourceView> textures[kMaxTextures],lights[forward::lightSlots];
     ComPtr<ID3D11SamplerState> samplers[kMaxTextures];
@@ -179,20 +181,28 @@ struct Seal {
         std::memcpy(stride,p.stride,sizeof(stride));std::memcpy(factors,p.factors,sizeof(factors));
         for(UINT i=0;i<kFields;++i)bytes[i]=p.data[i].bytes;
         vb=p.data[VB].buffer;ib=p.data[IB].buffer;
+        if(e.debris)rigidStream=p.instanceData;
         vertexOffset=p.data[VB].offset;indexOffset=p.data[IB].offset;
         for(UINT i=0;i<2;++i)matrices[i]=p.owners[i];
         for(UINT i=0;i<forward::lightSlots;++i)lights[i]=p.lights[i];
         for(UINT i=0;i<kMaxTextures;++i){textures[i]=p.material[i].view;samplers[i]=p.material[i].sampler;}
     }
     bool Matches(const Packet& p,const Evidence& e) const noexcept {
-        if(origin!=p.origin || count!=p.count || instances!=p.instances || program!=p.program ||
+        if(e.debris) {
+            if(!rigidStream || !extra_instances12::Reusable(origin,p.upload,rigidStream.Get()==p.instanceData.Get(),
+                instances,bytes[STREAM],p.instances,p.data[STREAM].bytes,p.stride[1],p.data[STREAM].offset))return false;
+        } else if(instances!=p.instances)return false;
+        if(origin!=p.origin || count!=p.count || program!=p.program ||
            pass!=e.pass || slice!=e.slice || format!=p.format || vb.Get()!=p.data[VB].buffer.Get() ||
            ib.Get()!=p.data[IB].buffer.Get() || vertexOffset!=p.data[VB].offset || indexOffset!=p.data[IB].offset ||
            matrices[0].Get()!=p.owners[0].Get() || matrices[1].Get()!=p.owners[1].Get() ||
            std::memcmp(stride,p.stride,sizeof(stride)) ||
            std::memcmp(factors,p.factors,sizeof(factors)) || std::memcmp(&vp,&p.vp,sizeof(vp)) ||
            std::memcmp(&rect,&p.rect,sizeof(rect)))return false;
-        for(UINT i=0;i<kFields;++i)if(bytes[i]!=p.data[i].bytes)return false;
+        for(UINT i=0;i<kFields;++i) {
+            if(e.debris && i==STREAM)continue; // Copy count and both lengths checked above.
+            if(bytes[i]!=p.data[i].bytes)return false;
+        }
         for(UINT i=0;i<forward::lightSlots;++i)if(lights[i].Get()!=p.lights[i].Get())return false;
         for(UINT i=0;i<kMaxTextures;++i)if(textures[i].Get()!=p.material[i].view.Get() ||
             samplers[i].Get()!=p.material[i].sampler.Get())return false;
@@ -202,9 +212,10 @@ struct Seal {
 } // namespace
 
 void KeepProgram(ID3D11DeviceChild* object,const void* bytes,SIZE_T length) noexcept {
-    if(!object || !bytes || length<32 || length>kForward.ps.bytes)return;
+    if(!object || !bytes || length<32 || length>maxPixelBytes)return;
     const Signature id{UINT(length),Stamp(bytes,length)};
     bool allowed=kForward.vs==id || kForward.ps==id;
+    if(!allowed)for(const auto& known:rigidPrograms)if(known.vs==id || known.ps==id){allowed=true;break;}
     if(!allowed)for(const auto& known:supported)if(known.vs==id || known.ps==id){allowed=true;break;}
     if(allowed && SUCCEEDED(object->SetPrivateData(kCode,id.bytes,bytes)))
         object->SetPrivateData(kIdentifier,sizeof(id),&id);
@@ -213,6 +224,8 @@ void KeepLayout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* input,
     if(!object || !input || !n || n>32)return;
     Declaration declaration{};
     bool position=false,indices=false;
+    UINT rigidElements=0;
+    bool transform=true;
     for(UINT i=0;i<n;++i) {
         const auto& d=input[i];auto& a=declaration.attributes[i];
         if(d.InputSlot>1 || !d.SemanticName || d.Format==DXGI_FORMAT_UNKNOWN ||
@@ -222,14 +235,25 @@ void KeepLayout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* input,
         std::memcpy(a.name,d.SemanticName,bytes);
         a.index=d.SemanticIndex;a.slot=d.InputSlot;a.offset=d.AlignedByteOffset;
         a.step=d.InstanceDataStepRate;a.format=d.Format;
-        if(a.slot)declaration.second=true;
+        if(a.slot) {
+            declaration.second=true;
+            // These are the two float4 records stored at +0x390/+0x3A0
+            // by the debris producer. Do not accept a skinned map stream.
+            static constexpr const char* names[]={"INSTANCING_rotation_xyzw","INSTANCING_trans_xyz_scale_w"};
+            if(rigidElements>=2 || a.index || a.format!=DXGI_FORMAT_R32G32B32A32_FLOAT ||
+               (a.offset!=16*rigidElements && a.offset!=D3D11_APPEND_ALIGNED_ELEMENT) ||
+               _stricmp(a.name,names[rigidElements]))transform=false;
+            ++rigidElements;
+        }
         if(!a.slot && !a.index) {
             position|=!_stricmp(a.name,"POSITION");
             indices|=!_stricmp(a.name,"BLENDINDICES");
         }
     }
     declaration.count=n;
-    if(position && indices)object->SetPrivateData(kDeclaration,sizeof(declaration),&declaration);
+    declaration.map=position && indices;
+    declaration.rigid=position && transform && rigidElements==2;
+    if(declaration.map || declaration.rigid)object->SetPrivateData(kDeclaration,sizeof(declaration),&declaration);
 }
 
 struct Renderer::State {
@@ -240,8 +264,9 @@ struct Renderer::State {
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11ComputeShader> copy;
     ComPtr<ID3D11Buffer> padding;
-    bool lit=false;
-    UINT descriptors=2+kMaxTextures;
+    bool lit=false,rigid=false;
+    UINT descriptors=2+kMaxTextures,acceptedColours=0;
+    UINT MaterialSlot(UINT i) const noexcept {return rigid?i:2+i;}
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
@@ -296,30 +321,25 @@ struct Renderer::State {
     bool Init(ID3D11DeviceContext* context,Evidence& e) noexcept {
         owner=context;
         const auto runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(e,"DX12 runtime");
+        if(!serialize)return Fail(e,"DX12 runtime");
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
         INSTANCE_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
         INSTANCE_HR(base.As(&host),"device5");
-        INSTANCE_HR(base.As(&dxgi),"DXGI");
-        INSTANCE_HR(dxgi->GetAdapter(&adapter),"adapter");
-        INSTANCE_HR(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device");
+        INSTANCE_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared hub");
         D3D12_COMMAND_QUEUE_DESC q{};
         q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        INSTANCE_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
         if(!Fence(ready,start11,e) || !Fence(done,end11,e))return false;
         const auto level=base->GetFeatureLevel();
         const UINT flags=base->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
         INSTANCE_HR(host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                                                   nullptr,&isolated),"isolation");
-        lit=e.Forward();
+        lit=e.Forward();rigid=e.debris;
         if(lit)descriptors+=forward::lightSlots+1;
         const D3D12_DESCRIPTOR_RANGE ranges[]={
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures+(lit?forward::lightSlots:0u),2,0,0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures+(lit?forward::lightSlots:0u),MaterialSlot(0),0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,kMaxTextures,0,0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,3,0,0}};
         D3D12_ROOT_PARAMETER params[8]{};
@@ -368,10 +388,11 @@ struct Renderer::State {
         Signature vs{},ps{};
         Declaration decl{};
         if(!Read(state.vs.Get(),kIdentifier,vs) || !Read(state.ps.Get(),kIdentifier,ps))return Fail(e,"shader id");
-        const auto* program=Match(vs,ps);
+        const auto* program=Match(vs,ps,rigid);
         if(!program || !e.Accepts(*program))return Fail(e,"shader pair");
         if(!Read(state.input.Get(),kDeclaration,decl) || !decl.count || decl.count>32)return Fail(e,"vertex declaration");
-        Byte vertex[16384]{},fragment[kForward.ps.bytes]{};
+        if(!(rigid?decl.rigid:decl.map))return Fail(e,"instance layout family");
+        Byte vertex[16384]{},fragment[maxPixelBytes]{};
         UINT vb=vs.bytes,pb=ps.bytes;
         if(vb>sizeof(vertex) || pb>sizeof(fragment) || FAILED(state.vs->GetPrivateData(kCode,&vb,vertex)) ||
            FAILED(state.ps->GetPrivateData(kCode,&pb,fragment)) || vb!=vs.bytes || pb!=ps.bytes ||
@@ -576,7 +597,7 @@ struct Renderer::State {
         UINT total=0;
         for(UINT i=0;i<forward::lightSlots;++i) {
             auto& view=p.lights[i];
-            dc->PSGetShaderResources(7+i,1,&view);
+            dc->PSGetShaderResources(MaterialSlot(kMaxTextures+i),1,&view);
             if(!view)return Fail(e,"missing light grid");
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};view->GetDesc(&d);
             const bool ext=d.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
@@ -758,6 +779,10 @@ struct Renderer::State {
         if(!width || ib.offset%width || !(desc.BindFlags&D3D11_BIND_INDEX_BUFFER) ||
            UINT64(p.count)*width+ib.offset>desc.ByteWidth)return Fail(e,"index range");
         ib.bytes=p.count*width;
+        if(rigid) {
+            return (pipe.second && extra_instances12::Copies(p.instances,p.stride[1],p.data[STREAM].bytes)) ||
+                   Fail(e,"debris stream");
+        }
         for(UINT i=0;i<2;++i) {
             auto& v=p.matrices[i];
             dc->VSGetShaderResources(i,1,&v);
@@ -854,8 +879,19 @@ struct Renderer::State {
     }
     bool Capture(UINT origin,UINT count,UINT instances,Evidence& e,UINT upload) {
         if(!active || !count || !instances || count%3 || draws.size()>=kMaxDraws ||
-           (origin!=kMaterial && origin!=kCached) || !geometry12::Current() ||
-           epoch!=geometry12::ticket)return Fail(e,"draw scope");
+           (rigid ? (!extra_instances12::Terminal(origin) || !upload) : (origin!=kMaterial && origin!=kCached)) ||
+           rigid!=e.debris || !geometry12::Current() || epoch!=geometry12::ticket)return Fail(e,"draw scope");
+        if(rigid && !dsv && e.pass==1) {
+            // Debris uses five outputs. Some views also bind the two
+            // untouched auxiliary targets. Preserve the full bound mask.
+            ID3D11RenderTargetView* rt[8]{};
+            dc->OMGetRenderTargets(8,rt,nullptr);
+            UINT mask=0;
+            for(UINT i=0;i<8;++i)if(rt[i]){mask|=1u<<i;rt[i]->Release();}
+            if(!extra_instances12::Targets(mask))return Fail(e,"debris MRT layout");
+            e.rigidTargets=mask==0x1F?5u:7u;
+            if(!e.proof && acceptedColours!=e.Colours())return Fail(e,"debris target count changed");
+        }
         Packet p{};p.origin=origin;p.count=count;p.instances=instances;
         ProgramState bound;
         dc->VSGetShader(&bound.vs,nullptr,nullptr);dc->PSGetShader(&bound.ps,nullptr,nullptr);
@@ -892,7 +928,7 @@ struct Renderer::State {
         if(lit && !Lighting(p,e))return false;
         for(UINT i=0;i<pipe.program->textures;++i) {
             auto& m=p.material[i];
-            dc->PSGetShaderResources(2+i,1,&m.view);
+            dc->PSGetShaderResources(MaterialSlot(i),1,&m.view);
             if(i<pipe.program->Samplers())dc->PSGetSamplers(i,1,&m.sampler);
             if(!m.view || (i<pipe.program->Samplers() && !m.sampler))return Fail(e,"material missing");
             if(lit && i>=forward::materialSlots && !draws.empty() &&
@@ -939,10 +975,10 @@ struct Renderer::State {
             }
             if(lit) {
                 dc->PSSetConstantBuffers(3,1,p.data[EXTRA].buffer.GetAddressOf());
-                for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(i+7,1,p.lights[i].GetAddressOf());
+                for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(MaterialSlot(kMaxTextures+i),1,p.lights[i].GetAddressOf());
             }
             for(UINT i=0;i<pipe.program->textures;++i) {
-                dc->PSSetShaderResources(i+2,1,p.material[i].view.GetAddressOf());
+                dc->PSSetShaderResources(MaterialSlot(i),1,p.material[i].view.GetAddressOf());
                 if(i<pipe.program->Samplers())dc->PSSetSamplers(i,1,p.material[i].sampler.GetAddressOf());
             }
             dc->DrawIndexedInstanced(p.count,p.instances,0,0,0);++e.replayed;
@@ -1005,9 +1041,11 @@ struct Renderer::State {
             const UINT stride=i?64:32;
             D3D12_SHADER_RESOURCE_VIEW_DESC v{};
             v.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            v.Buffer.FirstElement=block.at/stride;v.Buffer.NumElements=block.bytes/stride;
+            // The rigid vertex program has no SRVs. Populate explicit
+            // null descriptors instead of inheriting the preceding model.
+            v.Buffer.FirstElement=block.at/stride;v.Buffer.NumElements=rigid?1u:block.bytes/stride;
             v.Buffer.StructureByteStride=stride;
-            device->CreateShaderResourceView(atlas.geometry.Get(),&v,cpu);
+            device->CreateShaderResourceView(rigid?nullptr:atlas.geometry.Get(),&v,cpu);
             cpu.ptr+=viewStep;gpu.ptr+=viewStep;
         }
         cmd->SetGraphicsRootDescriptorTable(5,gpu);cmd->SetGraphicsRootDescriptorTable(6,filters);
@@ -1170,7 +1208,10 @@ struct Renderer::State {
                     if(lit && !i) {
                         e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
                         e.delta.Record(4,left,right,changes); // RGBA16F
-                    } else e.delta.Record(i,left,right,changes);
+                    } else {
+                        if(rigid && (i==2 || i==4))e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
+                        e.delta.Record(i,left,right,changes);
+                    }
                 }
             }
             for(UINT k=0;k<count;++k)dc->Unmap(in[k],0);
@@ -1204,7 +1245,8 @@ struct Renderer::State {
             if(e.Compatible() && geometry12::Current() && epoch==geometry12::ticket) {
                 std::vector<Seal> nextProof(draws.size());
                 for(UINT i=0;i<draws.size();++i)nextProof[i].Save(draws[i],e);
-                proof.swap(nextProof);acceptedWidth=e.width;acceptedHeight=e.height;e.qualified=true;
+                proof.swap(nextProof);acceptedWidth=e.width;acceptedHeight=e.height;
+                acceptedColours=e.Colours();e.qualified=true;
             }
             return true;
         }
@@ -1255,12 +1297,12 @@ bool Renderer::Retire() noexcept {
     if(state->active || !state->Idle())return false;
     state.reset();return true;
 }
-bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e) noexcept {
-    e={};e.pass=pass;e.proof=proof;
+bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e,bool debris) noexcept {
+    e={};e.pass=pass;e.proof=proof;e.debris=debris;
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || !geometry12::Current() ||
        (pass!=0 && pass!=1 && pass!=3 && !e.Forward()))return Fail(e,"scope");
     if(state && (state->epoch!=geometry12::ticket || state->owner.Get()!=dc ||
-                 state->lit!=e.Forward() || state->retirement.tail))return Fail(e,"owner changed",E_ABORT);
+                 state->lit!=e.Forward() || state->rigid!=debris || state->retirement.tail))return Fail(e,"owner changed",E_ABORT);
     if(state && (state->active || !state->Idle()))return Fail(e,"busy",DXGI_ERROR_WAS_STILL_DRAWING);
     if(!proof && !Qualified())return Fail(e,"proof required");
     if(!state) {
@@ -1292,9 +1334,12 @@ void Renderer::End(Evidence& e,bool cancel) noexcept {
         try {s.Issue(e);}
         catch(...){Fail(e,"proof capacity",E_OUTOFMEMORY);}
     }
-    if(e.submitted)for(const auto& packet:s.draws)
+    if(e.submitted)for(const auto& packet:s.draws) {
         coverage::Count(packet.origin,coverage::Op::DrawIndexedInstanced,
             e.proof?coverage::Path::Proof12:e.published?coverage::Path::Native12:coverage::Path::Extra12);
+        if(e.published && !e.proof)
+            coverage::Published(packet.origin,coverage::Op::DrawIndexedInstanced,1,1);
+    }
     s.Replay(e);
     s.Clear();
 }
