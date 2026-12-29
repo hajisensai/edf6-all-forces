@@ -1279,3 +1279,5 @@ src/gpufx/gpufx_compute12_quality.h	Flux	air,mass,heat,energy,absoluteHeat,momen
 src/gpufx/gpufx_lighting12.cpp	Comparison	linearPower,displayPower,signedError	local	逐像素计算的线性光强误差、显示误差及颜色通道偏差，均不使用世界坐标
 src/gpufx/gpufx_compute12.h	Plan	offset	scratch	本次 GPU 计算调度内的原点位移差，只持续至 Run 返回
 src/streamworld_island_probe.inc	Flight	impactX,impactY,impactZ	world	同一真实原生命中在清空前记录其双精度世界坐标，仅保存到本次弹步结束
+src/gpufx/gpufx_lit12.h	Vertex	position,normal,parameters	frame	原版光照粒子顶点仅借用至本次索引绘制返回。gpufx_lit12_game.cpp 的 Indexed 在退出时还原上层引用。
+src/gpufx/gpufx_ui12_trails.h	BillboardVertex	centre,frame,angle,radius	frame	当前粒子流的顶点布局。每次绘制从原版读取中心、纹理帧、旋转角和半径，跨原点不保留上次输入。
