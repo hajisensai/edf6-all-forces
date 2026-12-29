@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from render_lifetime import by_mission
+
 
 _ROWS = re.compile(r'\bUI12 (MS(?: |$)|(?=installed=))(.*)$')
 _NUMBER = re.compile(r'(?:0|[1-9][0-9]{0,19})')
@@ -47,6 +49,12 @@ def _layout(w, h, batch):
 
 
 def review(text: str, mode: str) -> dict:
+    """Each scene must supply its own eight-sample proof and publication."""
+    return by_mission(text, lambda part: _samples(part,mode),
+                      install=r'\bUI12 (?:MS )?installed=', activity=r'\bUI12 MS (?!installed=)')
+
+
+def _samples(text: str, mode: str) -> dict:
     """Read one plugin run. Native counters are cumulative, never additive per line."""
     problems = []
     hooks = set()

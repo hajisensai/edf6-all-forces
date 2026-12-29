@@ -569,8 +569,10 @@ def lifecycle(result: dict, text: str) -> bool:
                             f"expected {slots}/{slots}, observed {span['released']}")
     # Old runs may predate capture of the explicit developer switches. Require
     # their own installation records before interpreting native submissions.
+    opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
+    interface=opts.get('nativeinterface12')=='1'
     for prefix,key in (('UI12','ui12'),('MESHCOLOR12','mesh_colour')):
-        mode = result.get(key+'_mode')
+        mode = 'native' if interface and prefix=='UI12' else result.get(key+'_mode')
         if not mode and prefix=='UI12':
             marker = re.search(r'\bUI12 installed=\d+ verified=\d+ mode=(native|proof|inspect|survey)',text)
             if marker:
@@ -581,16 +583,23 @@ def lifecycle(result: dict, text: str) -> bool:
                 mode = (('joint' if marker[1]=='1' else 'jointproof') if marker[2]=='1'
                         else ('native' if marker[1]=='1' else 'proof'))
         if mode:
-            check = colour_consumer(text,prefix,mode)
+            if prefix=='UI12':
+                from render_lifetime import by_mission
+                check = by_mission(text, lambda part: colour_consumer(part,prefix,mode),
+                                   install=r'\bUI12 installed=', activity=r'\bUI12 (?:survey summary|coverage|proof|fullscreen|inspect)')
+            else:
+                check = colour_consumer(text,prefix,mode)
             result[key] = check
             problems.extend(check['problems'])
-    if 'UI12 maskKey ' in text:
+    if interface or 'UI12 maskKey ' in text:
         from ui_sample_check import review_mask_keys
-        result['ui12_keys']=review_mask_keys(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        result['ui12_keys']=review_mask_keys(text,result.get('ui12',{}).get('mode') or result.get('ui12_mode',''))
+        if interface and not result['ui12_keys']['available']:
+            problems.append('missing UI mask key inventory')
         problems.extend(result['ui12_keys']['problems'])
-    if result.get('ui12_ms') or 'UI12 MS installed=' in text:
+    if interface or result.get('ui12_ms') or 'UI12 MS installed=' in text:
         from ui_sample_check import review as review_ms
-        result['ui12_samples']=review_ms(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        result['ui12_samples']=review_ms(text,result.get('ui12',{}).get('mode') or result.get('ui12_mode',''))
         problems.extend(result['ui12_samples']['problems'])
     if 'NativeFieldColor12=1' in result.get('ini',[]) or 'FIELDCOLOR12 batchSubmit ' in text:
         check = field_batch_evidence(text)
@@ -615,7 +624,6 @@ def lifecycle(result: dict, text: str) -> bool:
                 check['matched_614'] = False
         result['field_colour'] = check
         problems.extend(check['problems'])
-    opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
     layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
     lighting,fxaa=opts.get('nativelighting12')=='1',opts.get('nativefxaa12')=='1'
     sky=opts.get('nativesky12')=='1'
@@ -635,11 +643,8 @@ def lifecycle(result: dict, text: str) -> bool:
     materials=[name for name in ('marks','plant') if opts.get('native'+name+'12')=='1']
     if materials:
         from material_pass_check import review as review_materials
-        receipt=result['material12']=review_materials(text)
+        receipt=result['material12']=review_materials(text,materials)
         problems.extend(receipt['problems'])
-        for name in materials:
-            if not receipt[name]['published']:
-                problems.append('missing native material publication for '+name)
     compute_mode=result.get('compute12_mode') or ('native' if opts.get('nativecompute12')=='1' else '')
     if compute_mode or 'GPUFX COMPUTE12 ' in text:
         from compute_pass_check import review as review_compute

@@ -15,6 +15,20 @@ NATIVE = PROOF.replace('mode=proof', 'mode=native') + FIRST + LATER
 
 
 class SampleCheck(unittest.TestCase):
+    def test_new_scene_starts_its_own_proof_and_counter(self):
+        setup = ''.join(NATIVE.splitlines(keepends=True)[:2])
+        rows = NATIVE[len(setup):]
+        first = setup+'STREAMWORLD map A: first\n'+rows+'STREAMWORLD map B: second\n'
+        capture = review(first+rows, 'native')
+        self.assertTrue(capture['verified'], capture)
+        self.assertEqual([s['submitted'] for s in capture['scopes']], [300,300])
+        for broken in ('', FIRST + LATER, rows.replace('proof=1', 'proof=2'),
+                       rows.replace('different=0','different=8'), PROOF, NATIVE):
+            result = review(first+broken, 'native')
+            self.assertFalse(result['verified'],broken)
+        self.assertEqual(review(first,'native')['state'],'unobserved')
+        self.assertFalse(review(first.replace('tiles=5/5','tiles=3/5')+rows,'native')['verified'])
+
     def test_comparison_never_becomes_a_publication(self):
         result = review(PROOF, 'proof')
         self.assertTrue(result['verified'], result)

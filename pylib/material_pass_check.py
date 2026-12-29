@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from render_lifetime import by_mission
+
 _TAG = re.compile(r"\b(PLANT12|MARKS12|MATERIAL12|FIELDCOLOR12|RCOV) (.+)$")
 _SITES = ("15EC6D", "15EF57", "15F227")
 _MRT = (26, 26, 10, 34, 10, 26, 26)
@@ -104,8 +106,15 @@ def _plant_inputs(site, info, buffers, outputs, extent):
         _need(mrt[:5] == _MRT[:5], "wrong deferred attachments")
 
 
-def review(text: str) -> dict:
+def review(text: str, required=()) -> dict:
     """Count only published work. Unseen materials remain explicitly unobserved."""
+    return by_mission(text,lambda part:_review(part,required),
+                      install=r'\b(?:(?:PLANT12|MARKS12) installed=|MATERIAL12 shaders=)',
+                      activity=r'\b(?:PLANT12|MARKS12) (?!installed=)',
+                      generations=r'\b(PLANT12|MARKS12) .*?\bgeneration=(\d+)')
+
+
+def _review(text, requested):
     problems = []
     installed, extents, observed = set(), {}, {}
     proofs, tickets, summaries, reports = [], {}, {}, {}
@@ -335,6 +344,9 @@ def review(text: str) -> dict:
                             last=[fields for key, fields in reports.items() if key[0] == kind])
     if not any(phases.values()):
         bad("no real native material publication")
+    for name in requested:
+        if not result[name]["published"]:
+            bad("missing native material publication for "+name)
     for kind in ("plant", "marks"):
         result[kind]["verified"] = result[kind]["published"] and not problems
     result.update(verified=not problems, problems=problems, proofs=proofs, coverage=coverage,

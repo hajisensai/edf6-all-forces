@@ -54,6 +54,45 @@ class NativePassCheck(unittest.TestCase):
             self.assertEqual(result['proofs']['fxaa'][0]['changed'],1824)
         self.assertFalse(review(FXAA,fxaa=True,lighting=True)['verified'])
 
+    def test_per_map_receipts_never_carry_across_a_reload(self):
+        setup, _, first = FILTER.partition('\n')
+        second = first.replace('generation=2', 'generation=5')
+        text = (setup+'\nSTREAMWORLD map NW_A: first\n'+first+
+                'STREAMWORLD map NW_B: second\n'+second)
+        result = review(text, ao=True)
+        self.assertTrue(result['verified'], result)
+        self.assertEqual([(r['map'],r['index'],r['epoch'],r['state']) for r in result['scopes']['AO12']],
+                         [('NW_A',0,2,'verified'),('NW_B',1,5,'verified')])
+        self.assertEqual(result['paths']['filter']['native'], 1)
+        for broken in (second.replace('generation=5','generation=2'),
+                       second.replace('generation=5','generation=1'),
+                       second.replace('generation=5','generation=0'),
+                       second.replace('generation=5','generation=5 generation=8'),
+                       second.replace('n=1 ', 'n=2 '), second.splitlines()[-1],
+                       '\n'.join(second.splitlines()[:2]), setup+'\n'+second,
+                       second.replace('approved=1', 'approved=0'),
+                       second.replace('dispatches=5','dispatches=4')):
+            bad = review(text.replace(second,broken), ao=True)
+            self.assertFalse(bad['verified'],broken)
+            self.assertTrue(bad['scopes']['AO12'][0]['verified'],broken)
+            self.assertFalse(bad['scopes']['AO12'][-1]['verified'],broken)
+        stale = review(text.replace('STREAMWORLD map NW_B: second\n',
+                                    'STREAMWORLD map NW_B: second\nSTREAMWORLD map NW_A: third\n'),ao=True)
+        self.assertFalse(stale['verified'])
+        self.assertEqual(stale['unobserved'],[dict(index=1,map='NW_B',channel='AO12')])
+        self.assertTrue(stale['scopes']['AO12'][2]['verified'])
+        self.assertFalse(review(text.replace(first,''), ao=True)['verified'])
+        empty = review(text.replace(second,''),ao=True)
+        self.assertEqual(empty['paths'], {})
+        self.assertFalse(empty['verified'])
+
+    def test_each_new_admission_requires_both_layers_and_new_publications(self):
+        fresh=LAYERS[len(INIT):].replace('generation=3','generation=7')
+        self.assertTrue(review(LAYERS + fresh,layer=True)['verified'])
+        self.assertFalse(review(LAYERS + fresh.split('LAYER12 proof history')[0],layer=True)['verified'])
+        self.assertFalse(review(LAYERS + fresh + LAYERS[len(INIT):],layer=True)['verified'])
+        self.assertFalse(review(LAYERS.replace('different=0','different=1') + fresh,layer=True)['verified'])
+
     def test_lighting_bounds_require_display_space_evidence(self):
         current=('different=1 approved=1 verdict=bounded status=bounded hr=00000000 '
                  'checked=465 missing=0 nonfinite=0 alphaDiff=0 leaks=0 rgbPixels=1 ratio=0.00215053763 '
