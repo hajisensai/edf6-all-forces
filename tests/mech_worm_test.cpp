@@ -18,10 +18,28 @@ int main(){
     for(unsigned i=0;i<512;i++)CHECK((s.trail[i]-before.trail[i]).len()<.001f)
     CHECK(hit({-9,0,0},{9,0,0},{},1)<.5f)
     CHECK(hit({-9,2,0},{9,2,0},{},1)>1)
-    Transit t;CHECK(t.take() && !t.take() && biteDamage(1000)==800)
-    CHECK(!t.step(3,true) && !t.step(5,false) && t.held)
-    CHECK(t.step(.01f,true) && !t.take())
-    t.step(7,true); CHECK(t.take())
+    for(int i=0;i<segments;++i){
+        CHECK(std::abs(segmentCentre(i)+6.5f*sizeAt(i)-joint(i+1))<.001f)
+    }
+    CHECK(fits(11.5f,9.2f,29.5f) && !fits(76,64,468))
+    CHECK(cutDepth(12,0)==0 && cutDepth(4,0)==7 && cutDepth(-20,0)==16)
+    for(float dt:{.005f,.017f,.099f,.7f,7.f}){
+        Transit t;CHECK(!t.take(0) && t.take(1000) && !t.take(1200))
+        const float expected[]={400,180,120,70,30};
+        CHECK(t.nextDamage()==400 && t.nextDamage()==0)
+        int count=1;float total=400;
+        for(float time=0;time<12;time+=dt){
+            CHECK(!t.step(dt,false))
+            while(float d=t.nextDamage()){
+                CHECK(count<5 && d==expected[count])
+                CHECK(t.distance>=crushAt[count])
+                ++count;total+=d;
+            }
+        }
+        CHECK(t.held && count==5 && total==800 && t.nextDamage()==0)
+        CHECK(t.step(.01f,true) && !t.take(500))
+        t.step(7,true); CHECK(t.take(500) && t.nextDamage()==200)
+    }
     Health h;h.damage(1,3500);CHECK(h.life==97000 && h.speed()==.92f)
     h.damage(1,700);h.damage(1,100000);CHECK(h.life==91000)
     h.damage(2,3200);CHECK(h.stagger>0 && h.drill()==.96f)

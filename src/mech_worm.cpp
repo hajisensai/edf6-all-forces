@@ -12,6 +12,13 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "sidecar.h"
+#include "objref.h"
+#include "gravity.h"
+#include "terrain_destruct.h"
+#include "fleet_escort.h"
+#include "game_message.h"
+#include "soldier_identity.h"
+#include "gpufx/gpufx_shapes.h"
 #include <Windows.h>
 #include <algorithm>
 #include <atomic>
@@ -22,8 +29,6 @@
 namespace crew::worm {
 namespace {
 constexpr float kPi=3.14159265358979323846f;
-constexpr float kSegStep=13.5f;
-constexpr float kFirstSegDist=18.0f;
 constexpr float kHeadRadius=14.0f;
 constexpr float kSegBaseRadius=13.0f;
 constexpr float kMiniRadius=2.4f;
@@ -50,8 +55,8 @@ Basis MakeBasis(V dir) noexcept {
     Basis b{};
     b.fwd=dir.unit();
     const V ref=std::fabs(b.fwd.y)<0.92f ? V{0,1,0} : V{0,0,1};
-    b.right=ref.cross(b.fwd).unit();
-    b.up=b.fwd.cross(b.right).unit();
+    b.right=b.fwd.cross(ref).unit();
+    b.up=b.right.cross(b.fwd).unit();
     return b;
 }
 
@@ -106,6 +111,7 @@ void QueueHitSpark(V p,bool big) noexcept {
 struct TrackedShot {
     unsigned char* round=nullptr;
     const void* vtbl=nullptr;
+    ObjRef identity{};
     V prev{};
 };
 
@@ -128,7 +134,14 @@ struct WorldState {
     float phaseTime=0.0f;
     float spinAngle=0.0f;
     float jawOpen=0.0f;
-    float miniSpawnTimer=12.0f;
+    float emerge[segments]{};
+    int launched[segments]{};
+    V previousMouth{},lastDig{},safe{},aim{};
+    bool digStarted=false,hasMouth=false;
+    float tailWait=0,gate=0,shipCd=0,scan=0;
+    int passes=0;
+    ObjRef passenger{},driver{};
+    bool vehicle=false,lethal=false;
     float hitFlash[segments]{};
     V dir{1,0,0};
     V breachTarget{};
@@ -185,14 +198,154 @@ void SteerToward(V& dir,V desired,float maxTurnRad) noexcept {
     dir=(cur*(1.0f-t)+want*t).unit();
 }
 
-void ApplyPlayerDamage(unsigned char* human,float dmg) noexcept {
-    if(!human || dmg<=0.0f)return;
-    __try {
-        if(!Readable(human,kHp+4))return;
-        const float hp=At<float>(human,kHp);
-        const float next=(std::max)(0.0f,hp-dmg);
-        Put<float>(human,kHp,next);
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+// Same damage message and hit record as commander.cpp. Dispatch outside stateLock:
+// native callbacks may synchronously spawn another round.
+struct HitQueue {
+    struct Entry { ObjRef who{}; float amount=0; V at{}; };
+    Entry items[24]{};
+    unsigned count=0;
+    void add(const void* obj,float amount,V at){
+        if(obj && count<24 && std::isfinite(amount) && amount>0)
+            items[count++]={ObjRef::Of(obj),amount,at};
+    }
+    void deliver() const noexcept {
+        constexpr unsigned char sig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
+        if(!count || !Matches(0x1DA480,sig,sizeof(sig)))return;
+        for(unsigned i=0;i<count;i++){
+            const auto& e=items[i];
+            if(!objref::Alive(e.who))continue;
+            alignas(16) unsigned char gdi[0x90]{};
+            alignas(16) float record[12]={e.at.x,e.at.y,e.at.z,1,0,1};
+            std::memcpy(gdi+0x30,record,16);
+            Put<int>(gdi,0x24,-1);
+            Put<float>(gdi,0x50,e.amount);
+            Put<void*>(gdi,0x78,record);
+            reinterpret_cast<bool(__fastcall*)(void*,std::uint32_t,void*)>(image+0x1DA480)(
+                const_cast<void*>(e.who.obj),kMsgDamage,gdi);
+        }
+    }
+};
+
+V location(const void* o){
+    const auto* f=reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition);
+    return {f[0],f[1],f[2]};
+}
+V hullPoint(const fleetescort::Hull& h,V from){
+    const float along=std::clamp((from.x-h.x)*h.fx+(from.z-h.z)*h.fz,-182.f,182.f);
+    const float across=std::clamp((from.x-h.x)*h.fz-(from.z-h.z)*h.fx,-32.f,32.f);
+    const float x=h.x+h.fx*along+h.fz*across,z=h.z+h.fz*along-h.fx*across;
+    return {x,GroundAt(x,z,from.y)+14,z};
+}
+bool ShipTarget(V from,V& out){
+    if(!fleetescort::enabled)return false;
+    float best=600;
+    for(const auto& h:fleetescort::hulls){
+        if(h.fx*h.fx+h.fz*h.fz<.9f)continue;
+        const V p=hullPoint(h,from);
+        if((p-from).len()<best){best=(p-from).len();out=p;}
+    }
+    return best<600;
+}
+struct BiteScan {
+    V mouth;
+    HitQueue* hits;
+    static void visit(void* ctx,const void* o,const float*){
+        auto& b=*static_cast<BiteScan*>(ctx);
+        if(!o || !Readable(o,kPosition+12) || !Readable(o,kHpMax+4) || At<unsigned char>(o,kDead))return;
+        const V p=location(o);
+        const float hp=At<float>(o,kHpMax);
+        if(At<const void*>(o,0)==image+0x17C6900 && st.shipCd<=0 && fleetescort::enabled){
+            // LandShip's own marker, not every MovingFortress on the map.
+            using FindKey=const void*(*)(const void*,const wchar_t*);
+            if(!reinterpret_cast<FindKey>(image+0x528A0)(static_cast<const unsigned char*>(o)+0xA0,L"edf6vc_land_battleship"))return;
+            V impact;
+            if(ShipTarget(b.mouth,impact) && (impact-b.mouth).len()<22 && (impact-p).len()<280){
+                b.hits->add(o,hp*.075f,impact);
+                QueueHitSpark(impact,true);st.shipCd=7;
+            }
+        }else if((b.mouth-p).len()<10 && IsPlayerClassSoldier(o) && !At<const void*>(o,kHumanPad) && HumanOnFoot(static_cast<const unsigned char*>(o))){
+            b.hits->add(o,hp*2,p);
+        }
+    }
+};
+void Dig(V mouth){
+    if(st.digStarted && (mouth-st.lastDig).len()<6)return;
+    int material=0;
+    float y=0;
+    if(!TerrainGroundAt(mouth.x,mouth.z,mouth.y,&y,&material) || std::fabs(y-mouth.y)>13)return;
+    const float depth=cutDepth(mouth.y,y);
+    if(depth<=0)return;
+    const float centre[]={mouth.x,y,mouth.z};
+    TerrainMeltAt(centre,13.f,depth,true,false,true);
+    st.lastDig=mouth;st.digStarted=true;
+    QueueDirtBurst({mouth.x,y,mouth.z},12);
+}
+bool fitVehicle(unsigned char* vehicle){
+    float mid[3],half[3];
+    return gravity::VehicleBox(vehicle,mid,half) && fits(half[0]*2,half[1]*2,half[2]*2);
+}
+bool MovePassenger(unsigned char* o,V point,bool vehicle){
+    if(vehicle){
+        V d=point-location(o);
+        const float delta[]={d.x,d.y,d.z};
+        return gravity::ShiftVehicle(o,delta);
+    }
+    const float p[]={point.x,point.y,point.z};
+    return WarpHuman(o,p);
+}
+void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt,HitQueue& hits){
+    auto& t=st.transit;
+    auto* vehicle=foot?nullptr:At<unsigned char*>(human,kHumanVehicleCtrl-sizeof(void*));
+    auto* o=foot?human:vehicle;
+    if(t.held && (!alive || !st.driver.Is(human) || !objref::Alive(st.passenger) || !st.passenger.Is(o))){
+        if(alive && foot && st.driver.Is(human))MovePassenger(human,st.safe,false);
+        t.held=false;t.cooldown=6;st.lethal=false;
+    }
+    if(!t.held){
+        t.step(dt,false);
+        if(!alive || !o || st.phase==Phase::Dying || t.cooldown>0 || st.jawOpen<.55f ||
+            hit(st.hasMouth?st.previousMouth:mouth,mouth,riderPos,kHeadRadius)>1 || !Readable(o,kHpMax+4))return;
+        const float maxHp=At<float>(o,kHpMax);
+        if(!foot && !fitVehicle(o)){
+            hits.add(o,maxHp*.075f,mouth);t.cooldown=6;return;
+        }
+        if(!t.take(maxHp))return;
+        st.driver=ObjRef::Of(human);st.passenger=ObjRef::Of(o);st.vehicle=!foot;st.lethal=false;
+        st.safe=riderPos;st.safe.y=GroundAt(riderPos.x,riderPos.z,riderPos.y)+(!foot?9.f:2.f);
+        st.tailWait=0;
+    }
+    const V tail=st.spine.at(tailJoint);
+    const V exit=tail-(st.spine.at(tailJoint-6)-tail).unit()*24;
+    float floor=0;
+    const bool valid=t.distance>=pathLength-6 && MapGroundNear(exit.x,exit.z,exit.y,&floor,true) && std::isfinite(floor);
+    const bool clear=valid && exit.y>floor+3 && tail.y>GroundAt(tail.x,tail.z,tail.y)+3;
+    if(t.distance>=pathLength)st.tailWait+=dt;
+    const bool rescue=st.phase==Phase::Dying || st.tailWait>=6;
+    bool exited=t.step(dt,(clear && st.tailWait>=.45f) || rescue);
+    // Map the distance budget from the cutter face to the last joint.
+    const float through=t.distance-28;
+    V point=through<0 ? st.spine.head-st.dir*through : st.spine.at(through);
+    if(!exited && clear && t.distance>=pathLength && st.tailWait<.45f){
+        point=tail+(exit-tail)*(st.tailWait/.45f);
+    }
+    if(exited){
+        point=valid?V{exit.x,floor+(foot?2.f:9.f),exit.z}:st.safe;
+        st.gate=1;
+    }
+    if(!MovePassenger(o,point,st.vehicle)){
+        MovePassenger(o,st.safe,st.vehicle);t.held=false;t.cooldown=6;exited=true;
+    }
+    // The controller cannot transport a dead ragdoll. Reserve the lethal
+    // point until the casualty has been placed at the exit.
+    while(float damage=t.nextDamage()){
+        if(!st.lethal){
+            const float hp=At<float>(o,kHp);
+            if(hp<=damage){st.lethal=true;damage=(std::max)(0.f,hp-1);}
+            hits.add(o,damage,point);
+            Log("MECHWORM swallow pulse=%d distance=%.1f amount=%.1f",t.pulse,t.distance,damage);
+        }
+    }
+    if(exited && st.lethal){hits.add(o,At<float>(o,kHp)+1,point);st.lethal=false;}
 }
 
 void ProcessShots() noexcept {
@@ -201,7 +354,7 @@ void ProcessShots() noexcept {
         bool keep=false;
         __try {
             unsigned char* const r=ts.round;
-            if(!Readable(r,kRoundCore+kCorePos+12) || At<const void*>(r,0)!=ts.vtbl) {
+            if(!objref::Exists(ts.identity) || !Readable(r,kRoundCore+kCorePos+12) || At<const void*>(r,0)!=ts.vtbl) {
                 ts=TrackedShot{};
                 continue;
             }
@@ -216,6 +369,9 @@ void ProcessShots() noexcept {
             if(!std::isfinite(dmg) || dmg<=0.0f)dmg=40.0f;
 
             float bestT=2.0f;
+            const V mouth=st.spine.head+st.dir*27.5f;
+            const float headHit=hit(ts.prev,cur,mouth,11);
+            if(headHit<=1)bestT=headHit;
             int hitSeg=-1;
             int hitMini=-1;
             for(int i=0;i<segments;++i) {
@@ -229,7 +385,17 @@ void ProcessShots() noexcept {
                 if(t>=0.0f && t<=1.0f && t<bestT){bestT=t;hitSeg=-1;hitMini=m;}
             }
 
-            if(hitSeg>=0) {
+            if(hitSeg<0 && hitMini<0 && headHit<=1){
+                const bool open=st.jawOpen>.65f;
+                const V contact=ts.prev+(cur-ts.prev)*headHit;
+                const V arm=contact-mouth;
+                const bool centre=arm.cross(st.dir).len()<4 && arm.dot(st.dir)>0;
+                st.health.life-=dmg*(open?(centre?5.f:2.f):.05f);
+                QueueHitSpark(contact,false);
+                Put<std::uint32_t>(core,kCoreFlags,flags|kFlagDead);
+                Put<std::int32_t>(core,kCoreAge,At<std::int32_t>(core,kCoreLife));
+                ts=TrackedShot{};
+            }else if(hitSeg>=0) {
                 const bool wasIntact=st.health.plate[hitSeg]<3200.0f;
                 const bool coreWasAlive=st.health.core[hitSeg]<1600.0f;
                 st.health.damage(hitSeg,dmg);
@@ -270,17 +436,18 @@ void BuildFrame(Frame& out) noexcept {
     const float headFlash=st.hitFlash[0]>0.0f ? 2.0f : 1.0f;
 
     PushInstance(out,MakeInstance(Head,headPos,headBasis,1.0f,0.0f,0.0f,headFlash));
-    PushInstance(out,MakeInstance(Disc,headPos+headBasis.fwd*24.0f,headBasis,1.0f,st.spinAngle,0.0f,1.0f));
+    PushInstance(out,MakeInstance(Disc,headPos+headBasis.fwd*27.5f,headBasis,1.0f,st.spinAngle,0.0f,1.0f));
     PushInstance(out,MakeInstance(Grinder,headPos+headBasis.fwd*17.5f,headBasis,1.0f,-st.spinAngle*1.7f,0.0f,1.0f));
 
     for(int j=0;j<6;++j) {
         const float roll=static_cast<float>(j)*(2.0f*kPi/6.0f);
-        const float pitch=0.12f+0.55f*st.jawOpen;
-        PushInstance(out,MakeInstance(Jaw,headPos+headBasis.fwd*22.0f,headBasis,1.0f,roll,pitch,1.0f));
+        const float pitch=1.74533f*st.jawOpen;
+        const V axis=headBasis.up*std::cos(roll+st.spinAngle)-headBasis.right*std::sin(roll+st.spinAngle);
+        PushInstance(out,MakeInstance(Jaw,headPos+headBasis.fwd*29.1f+axis*10.4f,headBasis,1.0f,roll+st.spinAngle,pitch,1.0f));
     }
 
     for(int i=0;i<segments;++i) {
-        const float d=kFirstSegDist+static_cast<float>(i)*kSegStep;
+        const float d=segmentCentre(i);
         const V p=st.spine.at(d);
         const V prev=st.spine.at((std::max)(0.0f,d-4.0f));
         const V next=st.spine.at(d+4.0f);
@@ -299,14 +466,15 @@ void BuildFrame(Frame& out) noexcept {
         }
     }
 
-    const V tailPos=st.spine.at(pathLength);
-    const V tailPrev=st.spine.at(pathLength-6.0f);
+    const V tailPos=st.spine.at(tailJoint);
+    const V tailPrev=st.spine.at(tailJoint-6.0f);
     const Basis tailBasis=MakeBasis(tailPrev-tailPos);
     PushInstance(out,MakeInstance(Tail,tailPos,tailBasis,0.72f,0.0f,0.0f,1.0f));
-    const float gateOpen=st.transit.held && st.transit.distance>pathLength*0.75f ? 0.85f : 0.12f;
-    for(int g=0;g<4;++g) {
-        const float roll=static_cast<float>(g)*(0.5f*kPi);
-        PushInstance(out,MakeInstance(Gate,tailPos-tailBasis.fwd*14.0f,tailBasis,0.72f,roll,-gateOpen,1.0f));
+    const float gateOpen=(st.transit.held && st.transit.distance>pathLength*0.75f) || st.gate>0 ? 0.85f : 0.f;
+    for(int g=0;g<6;++g) {
+        const float roll=static_cast<float>(g)*(kPi/3);
+        const V axis=tailBasis.up*std::cos(roll)-tailBasis.right*std::sin(roll);
+        PushInstance(out,MakeInstance(Gate,tailPos+(axis*4.23f-tailBasis.fwd*14.4f)*.72f,tailBasis,0.72f,roll,-gateOpen,1.0f));
     }
 
     for(const MiniWorm& mw:st.minis) {
@@ -315,17 +483,20 @@ void BuildFrame(Frame& out) noexcept {
         const Basis mb=MakeBasis(mh-mw.spine.at(1.5f));
         const float mfl=mw.flash>0.0f ? 2.0f : 1.0f;
         PushInstance(out,MakeInstance(Mini,mh,mb,1.0f,0.0f,0.0f,mfl));
-        for(int t=0;t<4;++t) {
-            const float roll=static_cast<float>(t)*(0.5f*kPi);
-            PushInstance(out,MakeInstance(Tooth,mh+mb.fwd*1.4f,mb,1.0f,roll,0.28f,mfl));
+        for(int t=0;t<6;++t) {
+            const float roll=static_cast<float>(t)*(kPi/3);
+            const V axis=mb.up*std::cos(roll)-mb.right*std::sin(roll);
+            PushInstance(out,MakeInstance(Tooth,mh+mb.fwd*1.84f+axis*.88f,mb,1.0f,roll,(mw.biteCd>2.2f || mw.biteCd<.3f)?.91f:0.f,mfl));
         }
         for(int s=0;s<kMiniLinks;++s) {
-            const float d=2.0f+static_cast<float>(s)*1.8f;
+            const float d=1.25f+static_cast<float>(s)*1.9f;
+            if(mw.phase*22.f/3.5f<d-.85f)continue;
             const V sp=mw.spine.at(d);
             const Basis sb=MakeBasis(mw.spine.at(d-1.0f)-mw.spine.at(d+1.0f));
             PushInstance(out,MakeInstance((s%2==1) ? Fin : Link,sp,sb,1.0f,0.0f,0.0f,mfl));
         }
-        const float td=2.0f+static_cast<float>(kMiniLinks)*1.8f;
+        const float td=11.9f;
+        if(mw.phase*22.f/3.5f<td-.2f)continue;
         const V tp=mw.spine.at(td);
         const Basis tb=MakeBasis(mw.spine.at(td-1.0f)-tp);
         PushInstance(out,MakeInstance(Tip,tp,tb,1.0f,0.0f,0.0f,mfl));
@@ -346,6 +517,11 @@ bool Active() noexcept {
     return activeFlag.load(std::memory_order_acquire);
 }
 
+int TransitPulse() noexcept {
+    // Read by CombinedArmsTick on this same game thread.
+    return st.transit.held?st.transit.pulse:0;
+}
+
 void Snapshot(Frame& frame) noexcept {
     AcquireSRWLockShared(&stateLock);
     frame=published;
@@ -361,10 +537,11 @@ void Shot(unsigned char* round) noexcept {
     const void* vtbl=nullptr;
     V pos{};
     __try {
-        if(!Readable(round,kRoundCore+kCorePos+12))return;
+        if(!Readable(round,kRoundCore+kCorePos+12) || !gravity::IsA(round,0x2022E80))return;
         vtbl=At<const void*>(round,0);
         unsigned char* const core=round+kRoundCore;
-        if(At<std::uint32_t>(core,kCoreFlags)&kFlagDead)return;
+        const int team=At<int>(core,0xA00);
+        if((team!=0 && team!=2) || (At<std::uint32_t>(core,kCoreFlags)&kFlagDead))return;
         pos={At<float>(core,kCorePos),At<float>(core,kCorePos+4),At<float>(core,kCorePos+8)};
     } __except(EXCEPTION_EXECUTE_HANDLER) { return; }
 
@@ -372,16 +549,18 @@ void Shot(unsigned char* round) noexcept {
     TrackedShot& slot=st.shots[st.shotCursor];
     slot.round=round;
     slot.vtbl=vtbl;
+    slot.identity=ObjRef::Of(round);
     slot.prev=pos;
     st.shotCursor=(st.shotCursor+1)%kMaxTrackedShots;
     ReleaseSRWLockExclusive(&stateLock);
 }
 
 void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
-    if(!human || !pos)return;
+    if(!human || !pos || !std::isfinite(pos[0]+pos[1]+pos[2]))return;
     const ULONGLONG now=GameMs();
     const bool paused=GamePaused();
     const V playerPos{pos[0],pos[1],pos[2]};
+    HitQueue hits{};
 
     AcquireSRWLockExclusive(&stateLock);
     if(!st.initialized) {
@@ -398,7 +577,7 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
         const float g=GroundAt(startX,startZ,playerPos.y);
         st.dir=(V{playerPos.x-startX,0.0f,playerPos.z-startZ}).unit();
         st.spine.start(V{startX,g-28.0f,startZ},st.dir);
-        for(int i=0;i<segments;++i)st.segPos[i]=st.spine.at(kFirstSegDist+static_cast<float>(i)*kSegStep);
+        for(int i=0;i<segments;++i)st.segPos[i]=st.spine.at(segmentCentre(i));
         BuildFrame(published);
         activeFlag.store(true,std::memory_order_release);
         Log("MECHWORM spawned at (%.0f, %.0f, %.0f)",startX,g-28.0f,startZ);
@@ -418,7 +597,8 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
     }
     st.lastMs=now;
 
-    if(dt>0.0f) {
+    if(dt>0.0f && drawnFrames.load(std::memory_order_relaxed)) {
+        st.shipCd-=dt;st.scan-=dt;st.gate-=dt;
         st.phaseTime+=dt;
         st.spinAngle+=dt*(st.health.stagger>0.0f ? 1.5f : 5.2f);
         if(st.health.stagger>0.0f)st.health.stagger=(std::max)(0.0f,st.health.stagger-dt);
@@ -439,26 +619,29 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
             Log("MECHWORM defeated");
         }
 
-        V goal=playerPos;
+        V focus=st.transit.held?st.safe:playerPos;
+        if(st.passes%3==1 && !st.transit.held)ShipTarget(st.spine.head,focus);
+        V goal=focus;
         float speed=34.0f*st.health.speed();
         float turnRate=0.95f;
 
         switch(st.phase) {
         case Phase::Burrow: {
             speed=28.0f*st.health.speed()*st.health.drill();
-            goal=V{playerPos.x,groundY-26.0f,playerPos.z};
-            const float horiz=std::hypot(playerPos.x-st.spine.head.x,playerPos.z-st.spine.head.z);
+            goal=V{focus.x,groundY-26.0f,focus.z};
+            const float horiz=std::hypot(focus.x-st.spine.head.x,focus.z-st.spine.head.z);
             if(horiz<135.0f && st.phaseTime>3.5f) {
                 st.phase=Phase::Breach;
                 st.phaseTime=0.0f;
-                st.breachTarget=V{playerPos.x,groundY+48.0f,playerPos.z};
+                st.aim=focus;
+                st.breachTarget=focus+(focus-st.spine.head).unit()*110.f;
             }
             break;
         }
         case Phase::Breach: {
             speed=42.0f*st.health.speed();
             turnRate=1.25f;
-            goal=st.breachTarget;
+            goal=(st.aim-st.spine.head).dot(st.dir)>18 ? st.aim : st.breachTarget;
             if((st.breachTarget-st.spine.head).len()<28.0f || st.phaseTime>4.5f) {
                 st.phase=Phase::Dive;
                 st.phaseTime=0.0f;
@@ -467,9 +650,9 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
         }
         case Phase::Dive: {
             speed=38.0f*st.health.speed();
-            goal=V{playerPos.x,groundY-32.0f,playerPos.z};
+            goal=V{st.spine.head.x+st.dir.x*30,groundY-32.0f,st.spine.head.z+st.dir.z*30};
             if(st.spine.head.y<groundY-20.0f && st.phaseTime>2.0f) {
-                st.phase=Phase::Burrow;
+                ++st.passes;st.phase=Phase::Burrow;
                 st.phaseTime=0.0f;
             }
             break;
@@ -477,7 +660,7 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
         case Phase::Dying: {
             speed=18.0f;
             goal=V{st.spine.head.x+st.dir.x*40.0f,groundY-90.0f,st.spine.head.z+st.dir.z*40.0f};
-            if(st.phaseTime>6.0f) {
+            if(st.phaseTime>6.0f && !st.transit.held) {
                 published.count=0;
                 activeFlag.store(false,std::memory_order_release);
                 ReleaseSRWLockExclusive(&stateLock);
@@ -487,54 +670,41 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
         }
         }
 
+        if(st.transit.held && st.phase!=Phase::Dying){
+            goal=st.spine.head+V{st.dir.x*90,groundY+36-st.spine.head.y,st.dir.z*90};
+            speed=(std::max)(speed,38.f);
+        }
         SteerToward(st.dir,goal-st.spine.head,turnRate*dt);
         st.spine.step(st.spine.head+st.dir*(speed*dt));
 
         const float headDist=(playerPos-st.spine.head).len();
-        const float targetJaw=(st.phase==Phase::Breach || headDist<60.0f) ? 1.0f : 0.15f;
+        const float targetJaw=(st.health.stagger>0 || st.phase==Phase::Breach || headDist<60.0f) ? 1.0f : 0.15f;
         st.jawOpen+=(targetJaw-st.jawOpen)*(std::min)(1.0f,dt*4.0f);
 
-        for(int i=0;i<segments;++i)st.segPos[i]=st.spine.at(kFirstSegDist+static_cast<float>(i)*kSegStep);
+        for(int i=0;i<segments;++i)st.segPos[i]=st.spine.at(segmentCentre(i));
 
-        // Swallow / transit channel for on-foot player when bitten by the head.
-        if(st.phase!=Phase::Dying && alive && foot && !st.transit.held && headDist<kHeadRadius) {
-            if(st.transit.take()) {
-                float maxHp=1000.0f;
-                __try {
-                    if(Readable(human,kHpMax+4))maxHp=At<float>(human,kHpMax);
-                } __except(EXCEPTION_EXECUTE_HANDLER) {}
-                ApplyPlayerDamage(human,biteDamage(maxHp));
+        const V mouth=st.spine.head+st.dir*27.5f;
+        if(st.phase!=Phase::Dying){
+            Dig(mouth);
+            if(st.scan<=0 && st.jawOpen>.55f){
+                BiteScan b{mouth,&hits};
+                VisitEnemiesOf(1,BiteScan::visit,&b);st.scan=.12f;
             }
         }
-        if(st.transit.held) {
-            const V tailP=st.spine.at(pathLength);
-            const float tailG=GroundAt(tailP.x,tailP.z,tailP.y);
-            const bool clear=tailP.y>tailG+4.0f;
-            const bool exited=st.transit.step(dt,clear);
-            if(alive) {
-                V warpP=st.spine.at(st.transit.distance);
-                if(exited) {
-                    const V tailDir=(st.spine.at(pathLength-6.0f)-tailP).unit();
-                    warpP=tailP-tailDir*18.0f;
-                    const float ejG=GroundAt(warpP.x,warpP.z,warpP.y);
-                    if(warpP.y<ejG+2.5f)warpP.y=ejG+2.5f;
-                }
-                const float wp[3]={warpP.x,warpP.y,warpP.z};
-                WarpHuman(human,wp);
-            } else {
-                st.transit.held=false;
-            }
-        }
-
-        // Mini-worm swarm management.
-        if(st.phase!=Phase::Dying) {
-            st.miniSpawnTimer-=dt;
-            if(st.miniSpawnTimer<=0.0f) {
-                st.miniSpawnTimer=18.0f;
-                const V tailP=st.spine.at(pathLength);
-                const float tg=GroundAt(tailP.x,tailP.z,playerPos.y);
-                SpawnMini(V{tailP.x,(std::max)(tailP.y,tg+2.0f),tailP.z},playerPos-tailP);
-            }
+        Carry(human,playerPos,foot,alive,mouth,dt,hits);
+        st.previousMouth=mouth;st.hasMouth=true;
+        // Broods are housed in the plate; destroying the exposed core
+        // before the next launch cancels the remaining drones.
+        for(int i=0;i<segments && st.phase!=Phase::Dying;i++){
+            if(st.health.plate[i]<3200 || st.health.core[i]>=1600 || st.launched[i]>=3)continue;
+            st.emerge[i]+=dt;
+            if(st.emerge[i]<.55f+.9f*st.launched[i])continue;
+            const float d=segmentCentre(i);
+            const Basis b=MakeBasis(st.spine.at(d-2)-st.spine.at(d+2));
+            const int slot=st.launched[i]++-1;
+            const float ang=slot*1.0123f;
+            const V radial=b.up*std::cos(ang)-b.right*std::sin(ang);
+            SpawnMini(st.segPos[i]+(b.fwd*(3.45f*slot)+radial*9.8f)*sizeAt(i),radial);
         }
         for(MiniWorm& mw:st.minis) {
             if(!mw.alive)continue;
@@ -543,11 +713,17 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
             mw.phase+=dt*3.5f;
             const float mg=GroundAt(mw.spine.head.x,mw.spine.head.z,playerPos.y);
             const V target{playerPos.x,(std::max)(playerPos.y+1.2f,mg+1.5f)+std::sin(mw.phase)*2.5f,playerPos.z};
-            SteerToward(mw.dir,target-mw.spine.head,2.4f*dt);
+            if(mw.phase>2.6f)SteerToward(mw.dir,target-mw.spine.head,2.4f*dt);
             mw.spine.step(mw.spine.head+mw.dir*(22.0f*dt));
-            if(alive && mw.biteCd<=0.0f && (playerPos-mw.spine.head).len()<kMiniRadius+1.2f) {
-                ApplyPlayerDamage(human,80.0f);
-                mw.biteCd=1.8f;
+            if(alive && !st.transit.held && mw.phase>4 && mw.biteCd<=0 && (playerPos-mw.spine.head).len()<110){
+                V from=mw.spine.head+mw.dir*1.12f;
+                V end=from+mw.dir*110;
+                gpufx::shapes::Beam beam{};
+                std::memcpy(beam.from,&from,12);std::memcpy(beam.to,&end,12);
+                beam.radius=.19f;beam.color[0]=1;beam.color[1]=.07f;beam.color[2]=.01f;
+                beam.env={.22f,.02f,.09f};gpufx::shapes::Spawn(beam);
+                if(foot && hit(from,end,playerPos+V{0,1,0},1.4f)<=1)hits.add(human,80,playerPos);
+                mw.biteCd=2.6f;
             }
         }
 
@@ -556,5 +732,6 @@ void Tick(unsigned char* human,const float* pos,bool foot,bool alive) noexcept {
 
     BuildFrame(published);
     ReleaseSRWLockExclusive(&stateLock);
+    hits.deliver();
 }
 }  // namespace crew::worm
