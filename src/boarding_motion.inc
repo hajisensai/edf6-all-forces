@@ -18,9 +18,36 @@ struct Transit {
 std::unordered_map<unsigned char*,Transit> moves;
 bool active=false;
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+// The stock dismount clears the seat pointer before restoring the character.
+// Bind the vehicle while it still owns the seat. Never reuse a cached world
+// transform after the vehicle has moved or been destroyed.
+struct Driver {
+    WeakRef vehicle;
+    const void* owner=nullptr;
+    accessmotion::Claim route{};
+};
+std::unordered_map<unsigned char*,Driver> drivers;
+void RememberDriver(unsigned char* h){
+    drivers.erase(h);
+    auto* vehicle=At<const unsigned char*>(h,0x1548);
+    if(!active || !Cfg().enabled || !vehicle)return;
+    accessmotion::Claim c{};
+    c.seat=At<const void*>(h,kRiderSeat);
+    if(!ReadDriverEntrance(c,vehicle,h,true))return;
+    auto& d=drivers[h];
+    d.owner=At<const void*>(h,kSelfCtrl);
+    d.vehicle=ObjRef::Of(vehicle);
+    d.route=c;
+}
+#endif
+
 void __fastcall Enter(void* model,bool visible) {
     auto* human=static_cast<unsigned char*>(model)-0x860;
     moves.erase(human);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    RememberDriver(human);
+#endif
     if(auto* c=accessmotion::For(human);c && c->committing && c->seat==At<const void*>(human,kRiderSeat)){
         reinterpret_cast<Show>(image+kShow)(model,visible);
         return;
@@ -33,6 +60,9 @@ void __fastcall Enter(void* model,bool visible) {
         m.control=At<const void*>(human,kRiderVehicle);
         m.enclosed=m.hidden=!visible;
         m.path.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(human,kRiderClass));
+#if defined(EDF6VehicleCrew_EXPORTS)
+        if(const auto it=drivers.find(human);it!=drivers.end())m.path.profile=it->second.route.profile;
+#endif
         std::memcpy(m.origin,human+0x90,sizeof(m.origin));
         visible=true;
     }
@@ -52,7 +82,17 @@ void __fastcall Exit(void* model,bool visible) {
         m.enclosed=seat && Readable(seat+0x254,1) && !seat[0x254];
         m.path.profile=accessmotion::Choose(vehicle && Readable(vehicle,8) ? VehicleClassName(vehicle) : nullptr,
                                             At<std::uint32_t>(human,kRiderClass));
-        m.path.profile.seconds*=0.68f;
+#if defined(EDF6VehicleCrew_EXPORTS)
+        auto driver=drivers.find(human);
+        if(driver!=drivers.end() && driver->second.owner==At<const void*>(human,kSelfCtrl) &&
+           objref::Alive(driver->second.vehicle)){
+            const auto& d=driver->second;
+            m.vehicle=d.vehicle.obj;m.control=d.vehicle.ctrl;m.seat=d.route.seat;
+            m.path.profile=d.route.profile;
+            m.enclosed=m.path.profile.route!=accessmotion::Route::saddle;
+        }
+#endif
+        m.path.profile.seconds*=0.78f;
         std::memcpy(m.origin,human+0x610,sizeof(m.origin));
     }
     reinterpret_cast<Show>(image+kShow)(model,visible);
@@ -69,14 +109,14 @@ struct Articulation {
     }
 };
 
-fpview::M4 Snapshot(unsigned char* human,unsigned char* inst,const float* base,const Transit& m,float t,const float* grips) noexcept {
+fpview::M4 Snapshot(unsigned char* human,unsigned char* inst,const float* base,const float* target,const Transit& m,float t,const float* grips) noexcept {
     boardrig::Sample s{};
     s.tick=stepfresh::Now();s.instance=inst;
     const auto* records=At<const unsigned char*>(inst,kInstBones506);
     if(!records)return fpview::Identity();
     s.records=records;s.phase=m.leaving ? 1.f-t : t;s.action=m.path.profile.action;s.hidden=m.enclosed;
-    s.fromSide=m.path.local[0];
-    std::memcpy(s.frame.m,base,64);
+    s.fromSide=m.path.local[0];s.route=m.path.profile.route;
+    std::memcpy(s.frame.m,base,64);std::memcpy(s.fixture.m,target,64);
     if(grips){s.hasGrips=true;std::memcpy(s.grips,grips,24);}
     const auto index=[&](const wchar_t* name){
         auto* rec=BoneRecord506(inst,name);
@@ -96,6 +136,43 @@ fpview::M4 Snapshot(unsigned char* human,unsigned char* inst,const float* base,c
     return boardrig::Chest(s,reinterpret_cast<const float*>(records+0x110*s.hip+kBoneWorld506+48));
 }
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+void LoadWingProfile() noexcept {
+    wchar_t path[MAX_PATH]{};
+    if(wcscpy_s(path,ConfigPath()))return;
+    auto* dot=std::wcsrchr(path,L'.');
+    if(!dot || wcscpy_s(dot,MAX_PATH-static_cast<std::size_t>(dot-path),L".wing41.ini"))return;
+    const auto read=[&](const wchar_t* section,wingenergy::Profile& p){
+        const auto num=[&](const wchar_t* key,float lo,float hi,float& out){
+            wchar_t text[80]{};
+            GetPrivateProfileStringW(section,key,L"",text,80,path);
+            wchar_t* end=nullptr;
+            out=std::wcstof(text,&end);
+            return end!=text && !*end && out>=lo && out<=hi;
+        };
+        p.source=GetPrivateProfileIntW(section,L"ColorSource",0,path);
+        p.iterations=GetPrivateProfileIntW(section,L"Iterations",0,path);
+        wchar_t rgba[128]{};
+        GetPrivateProfileStringW(section,L"RGBA",L"",rgba,128,path);
+        if(swscanf_s(rgba,L"%f,%f,%f,%f",p.rgba,p.rgba+1,p.rgba+2,p.rgba+3)!=4)return false;
+        for(float x:p.rgba)if(!(x>=0.f && x<=16.f))return false;
+        return p.iterations>=1 && p.iterations<=32 && p.source>=0 && p.source<=2 &&
+            num(L"LinkLength",.001f,.30f,p.length) && num(L"RootWidth",.001f,.5f,p.width) &&
+            num(L"TipWidth",0.f,.5f,p.tip) && num(L"Pulse",0.f,8.f,p.pulse) &&
+            num(L"Launch",0.f,1.f,p.launch) && num(L"Inertia",0.f,1.f,p.inertia) &&
+            num(L"Gravity",0.f,.1f,p.gravity) && num(L"Drag",0.f,1.f,p.drag) &&
+            num(L"Noise",0.f,1.f,p.noise) && num(L"Decay",0.f,1.f,p.decay) &&
+            num(L"Carry",0.f,1.f,p.carry);
+    };
+    wingenergy::Profiles cfg{};
+    cfg.loaded=read(L"Ground",cfg.ground) && read(L"Flight",cfg.flight);
+    wingenergy::settings=cfg;
+    if(!cfg.loaded)Log("WING41 missing or invalid .wing41.ini, emitter off");
+    else if(Cfg().debug)Log("WING41 profile ground=%d flight=%d lengths=%.3f/%.3f",cfg.ground.source,
+                           cfg.flight.source,cfg.ground.length,cfg.flight.length);
+}
+#endif
+
 void PublishEnergy(unsigned char* human,unsigned char* inst,const fpview::M4* bend=nullptr) noexcept {
     if(!Cfg().enabled || !Cfg().gpuFx || At<unsigned>(human,kRiderClass)!=2 || human[0x2E8])return;
     const auto* l=BoneRecord506(inst,L"e41_arc_l");
@@ -109,6 +186,18 @@ void PublishEnergy(unsigned char* human,unsigned char* inst,const fpview::M4* be
     }
     const auto* booster=pulse>0.f ? BoneRecord506(inst,L"booster_center") : nullptr;
     const bool thrust=human[0xD77] || pulse>0.05f;
+    if(!wingenergy::settings.loaded)return;
+    auto style=thrust ? wingenergy::settings.flight : wingenergy::settings.ground;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(style.source && IsPlayer(human)){
+        float rgb[3]{};
+        if(Outfit41WingChip(At<int>(human,enemy_control::kHumanLocalPad),style.source,rgb)){
+            const float peak=std::fmax(.001f,std::fmax(style.rgba[0],std::fmax(style.rgba[1],style.rgba[2])));
+            const float scale=peak/std::fmax(.01f,std::fmax(rgb[0],std::fmax(rgb[1],rgb[2])));
+            for(int k=0;k<3;++k)style.rgba[k]=fpview::Clamp(rgb[k]*scale,0.f,16.f);
+        }
+    }
+#endif
     const auto anchor=[&](const unsigned char* rec){
         fpview::M4 mat;
         std::memcpy(mat.m,rec+kBoneWorld506,64);
@@ -117,7 +206,7 @@ void PublishEnergy(unsigned char* human,unsigned char* inst,const fpview::M4* be
     const auto a=anchor(l),b=anchor(r),unit=booster ? anchor(booster) : fpview::Identity();
     const auto* records=At<const unsigned char*>(inst,kInstBones506);
     const auto slot=[&](const unsigned char* rec){return rec ? static_cast<int>((rec-records)/0x110) : -1;};
-    wingenergy::Update(human,records,a.m,b.m,thrust,booster ? unit.m : nullptr,pulse,slot(l),slot(r),slot(booster));
+    wingenergy::Update(human,records,a.m,b.m,thrust,booster ? unit.m : nullptr,pulse,slot(l),slot(r),slot(booster),&style);
 }
 
 void __fastcall Model(void* model,const float* world) {
@@ -130,9 +219,8 @@ void __fastcall Model(void* model,const float* world) {
             PublishEnergy(human,static_cast<unsigned char*>(instance));
     };
     const auto climb=[&](const Transit& m,const float* base,const float* target,float t,const float* grips){
-        (void)target;
         reinterpret_cast<Upload>(image+kUpload)(model,base);
-        const auto bend=Snapshot(human,static_cast<unsigned char*>(model),base,m,t,grips);
+        const auto bend=Snapshot(human,static_cast<unsigned char*>(model),base,target,m,t,grips);
         PublishEnergy(human,static_cast<unsigned char*>(model),&bend);
     };
     if(const auto* c=accessmotion::For(human);c && !c->committing && !human[0x2E8]){
@@ -151,6 +239,29 @@ void __fastcall Model(void* model,const float* world) {
                       At<const void*>(human,kRiderVehicle)==m.control;
     const auto now=GameMs();
     const float phase=static_cast<float>(now-m.start)/(1000.f*m.path.profile.seconds);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    auto driver=drivers.find(human);
+    if(driver!=drivers.end() && phase<1.f && (m.leaving || riding) && Cfg().enabled && !human[0x2E8]){
+        auto& d=driver->second;
+        if(d.owner==At<const void*>(human,kSelfCtrl) && objref::Alive(d.vehicle) &&
+           ReadDriverEntrance(d.route,d.vehicle.Obj(),human,false)){
+            auto& c=d.route;
+            if(m.pending){
+                m.path.profile=c.profile;
+                if(m.leaving)m.path.profile.seconds*=.78f;
+                const float* origin=m.leaving ? world+12 : m.origin;
+                m.pending=!m.path.Start(origin,c.destination,m.path.profile);
+            }
+            if(!m.pending){
+                alignas(16) float actual[16];
+                m.path.Draw(actual,c.destination,phase,m.enclosed,m.leaving);
+                climb(m,actual,c.destination,phase,c.hasGrips ? c.grips : nullptr);
+                return;
+            }
+        }
+    }
+    if(m.leaving && driver!=drivers.end())drivers.erase(driver);
+#endif
     if((m.leaving ? !At<const void*>(human,kRiderSeat) : riding) && !human[0x2E8] &&
        Cfg().enabled && phase<1.f && (!m.pending || m.path.Start(m.origin,world,m.path.profile))){
         m.pending=false;
@@ -189,7 +300,7 @@ void __fastcall CarWorld(void* inst,const float* world){
     float rest[16];
     std::memcpy(rest,local,64);
     const auto flag=At<std::int32_t>(door,8);
-    const float open=accessmotion::Smooth(phase/0.24f)*accessmotion::Smooth((1.f-phase)/0.26f);
+    const float open=accessmotion::Open(phase);
     Articulation::Turn(local,2,0,1.25f*open);
     if(Cfg().debug && open>0.98f){
         static ULONGLONG logged=0;
@@ -230,6 +341,9 @@ bool Install() noexcept {
     const bool doors=active && Matches(0x65A6F9,car,sizeof(car)) &&
                      hook(0x65A704,kUpload,reinterpret_cast<void*>(&CarWorld));
     Log("BOARDING carriage door=%d",doors);
+#if defined(EDF6VehicleCrew_EXPORTS)
+    LoadWingProfile();
+#endif
     accessmotion::installed=active;
     return active;
 }

@@ -135,6 +135,22 @@ void EndEntry(int slot,const char* reason) noexcept {
     c={};
     entries[slot]=Entry{};
 }
+void ConfigureEntrance(accessmotion::Profile& p,const unsigned char* v,unsigned index){
+    if(index!=0)return;
+    using namespace accessmotion;
+    const auto* name=VehicleClassName(v);
+    if(!name)return;
+    if(!std::strcmp(name,"403_Tank")){p.route=Route::rearDeck;p.seconds=p.action==Action::fly ? 1.48f : 2.10f;}
+    if(!std::strcmp(name,"503_Bike")){p.route=Route::saddle;p.action=Action::mount;p.seconds=1.25f;}
+    if(!std::strcmp(name,"504_begaruta")){p.route=Route::footwell;p.seconds=1.95f;}
+    if(!std::strcmp(name,"506_Helicopter") && !IsJet(v) && !IsSub(v)){p.route=Route::lowDoor;p.seconds=1.40f;}
+    if(!std::strcmp(name,"Car")){
+        auto* door=BoneRecord506(v+kModelInst506,L"door_r");
+        if(!door)return;
+        const bool big=std::fabs(At<float>(door,kBoneLocal506+48))>1.f;
+        p.route=big ? Route::tractorCab : Route::keiCab;p.action=Action::step;p.seconds=big ? 1.90f : 1.56f;
+    }
+}
 bool Destination(accessmotion::Claim& c,const unsigned char* v,unsigned index) noexcept {
     float point[3],radius;
     if(!SeatPoint(v,index,point,&radius))return false;
@@ -154,6 +170,12 @@ bool Destination(accessmotion::Claim& c,const unsigned char* v,unsigned index) n
             c.destination[12]=(point[0]+vehicleWorld[12])*0.5f;
             c.destination[14]=(point[2]+vehicleWorld[14])*0.5f;
         }
+    }
+    if(c.profile.route!=accessmotion::Route::ordinary){
+        std::memcpy(c.destination,vehicleWorld,64);
+        std::memcpy(c.destination+12,point,12);
+        if(c.profile.route==accessmotion::Route::saddle)
+            std::memcpy(c.destination+12,locator ? seatWorld+12 : vehicleWorld+12,12);
     }
     for(float x:c.destination)if(!std::isfinite(x))return false;
     if(c.profile.action==accessmotion::Action::mount){
@@ -194,6 +216,7 @@ void __fastcall ManualPress(unsigned char* h) {
     auto* seat=SeatAt(v,e.index);
     c.rider=h;c.vehicle=v;c.seat=seat;c.start=GameMs();c.enclosed=!seat[0x254];
     c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(h,0x31C));
+    ConfigureEntrance(c.profile,v,e.index);
     std::memcpy(c.origin,h+kPosition,12);
     if(!Destination(c,v,e.index) || !c.approach.Start(c.origin,c.destination,c.profile)){
         EndEntry(slot,"invalid entrance");return;
@@ -365,6 +388,16 @@ void __fastcall HitDamageHook(void* damage,const void* target,void* info) {
     }
 }
 }  // namespace
+
+bool ReadDriverEntrance(accessmotion::Claim& c,const unsigned char* v,const unsigned char* human,
+                        bool select) noexcept {
+    if(!v || v[kDead] || !SeatCount(v) || SeatAt(const_cast<unsigned char*>(v),0)!=c.seat)return false;
+    if(select){
+        c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(human,0x31C));
+        ConfigureEntrance(c.profile,v,0);
+    }
+    return c.profile.route!=accessmotion::Route::ordinary && Destination(c,v,0);
+}
 
 void BoardingTick() noexcept {
     AdvanceEntries();

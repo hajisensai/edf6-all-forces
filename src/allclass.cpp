@@ -41,9 +41,14 @@
 #include "scene.h"
 #include "vhud.h"
 #include "boarding_entrance.h"
+#include "boarding.h"
+#include "objref.h"
 #include "boarding_motion.h"
 #include "body506.h"
 #include "wing_energy.h"
+#include "outfit41.h"
+#include "enemy_control_pad.h"
+#include <cwchar>
 #include "boarding_rig.h"
 #include "fp_view.h"
 
@@ -158,7 +163,13 @@ void* __fastcall PlaceRider(float* matrix) {
 }
 }  // namespace
 
-void ClearBoardingMotion() noexcept { access::moves.clear();wingenergy::Clear();boardrig::Reset(); }
+void ClearBoardingMotion() noexcept {
+    access::moves.clear();wingenergy::Clear();boardrig::Reset();
+#if defined(EDF6VehicleCrew_EXPORTS)
+    access::drivers.clear();
+    access::LoadWingProfile();
+#endif
+}
 
 bool InstallAllClassesRide() noexcept {
     bool build=false,pose=false;

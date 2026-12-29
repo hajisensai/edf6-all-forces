@@ -112,6 +112,34 @@ int main() {
         Check(Choose("503_Bike",2).seconds<Choose("505_Tank",4).seconds,"distinct class and vehicle timing");
         path.Draw(out,matrix,0.52f,true);
         Check(out[13]>1.50f,"climber rises over deck");
+        // Sweep all four approaches instead of only checking the final seat.
+        bool clear=true,cab=true,saddle=true,reverse=true;
+        for(int j=0;j<=1000;++j){
+            const float t=j/1000.f;
+            for(int side:{-1,1}){
+                const Point from{.2f*side,0.f,0.f};
+                for(bool jet:{false,true}){
+                    const auto q=Track(Route::rearDeck,from,t,jet).p;
+                    // Rear wall and counterweight, measured relative to the door.
+                    if(q.z>.81f && q.z<1.94f && std::fabs(q.x)<1.95f)clear=false;
+                    if(q.z>2.f && q.y<1.10f)clear=false;
+                }
+                const auto on=Track(Route::saddle,{side*1.3f,0.f,0.f},t,false).p;
+                if(std::fabs(on.x)<.24f && on.y<.10f)saddle=false;
+                for(auto type:{Route::tractorCab,Route::keiCab}){
+                    const auto pt=Track(type,from,t,false).p;
+                    if(pt.x>.54f && pt.x<.96f && Open(t)<.98f)cab=false;
+                }
+                Move route{};route.profile.route=Route::rearDeck;route.local[0]=from.x;
+                float walk[16],off[16];
+                route.Draw(walk,matrix,t,true,false);route.Draw(off,matrix,1.f-t,true,true);
+                for(unsigned k=0;k<16;++k)if(std::fabs(walk[k]-off[k])>.0001f)reverse=false;
+            }
+        }
+        Check(clear,"403 root clears the rear wall and counterweight before traversing");
+        Check(cab,"cab doorway traversed only while open");
+        Check(saddle,"hips clear the saddle before crossing");
+        Check(reverse,"dismount follows the same route in reverse");
         using namespace crew;
         // Render a known straight six-joint pose through the same final palette path as the game.
         unsigned char records[7*0x110]{};
@@ -153,10 +181,13 @@ int main() {
         wingenergy::Chain chain{};
         const wingenergy::V root{0.f,2.f,0.f},direction{0.f,0.f,-1.f};
         for(float power:{0.f,1.f}){
-            chain.Solve(root,direction,power,true);
+            auto& profile=wingenergy::settings.flight;
+            profile.length=power ? .048f : .018f;profile.iterations=4;
+            profile.rgba[1]=1.f;profile.width=.1f;profile.tip=.02f;
+            chain.Solve(root,direction,profile,true);
             for(int j=1;j<=wingenergy::links;++j){
                 const float length=std::sqrt(wingenergy::Square(chain.p[j]-chain.p[j-1]));
-                Check(std::fabs(length-(power ? .096f : .036f))<0.00001f,"link constraint");
+                Check(std::fabs(length-profile.length)<0.00001f,"link constraint");
             }
         }
         const auto left=fpview::Identity(),right=fpview::Translate(0.2f,0.f,0.f);
@@ -164,6 +195,8 @@ int main() {
         std::vector<gpufx::ShapePrim> prim;
         wingenergy::Append(prim);
         Check(prim.size()==4*wingenergy::links,"two independent energy trails");
+        Check(!prim.empty() && prim[0].color[0]==0 && prim[0].color[1]==1 && prim[0].p[2]==.1f,
+              "SGO colour and width reach the shader payload");
         wingenergy::Clear();prim.clear();
         wingenergy::Append(prim);
         Check(prim.empty(),"no energy across missions");

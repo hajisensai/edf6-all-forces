@@ -5,6 +5,9 @@
 #include <cstdint>
 
 namespace crew {
+namespace accessmotion {struct Claim;}
+bool ReadDriverEntrance(accessmotion::Claim& sample,const unsigned char* v,const unsigned char* human,
+                        bool select) noexcept;
 struct LocalRider;
 struct ObjRef;
 // boarding.cpp: the player into it (the boarding gun's path). False, logged: not taken on (the boarding hook not in, no

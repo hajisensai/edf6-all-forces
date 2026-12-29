@@ -95,6 +95,9 @@ def main() -> int:
     with open(out_json, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.write('\n')
+    if a.equipment and 'OBJECT/EDF41_P_WINGDIVER.SGO' in files:
+        import wing41_profile
+        wing41_profile.extract(a.edf41, os.path.join(a.out, 'Plugins'))
     print(f'{out_json}: {len(data["classes"])} classes, {len(files)} files ({sum(map(len, files.values())) / 1e6:.1f} MB)')
     for c in data['classes']:
         r = c['report']

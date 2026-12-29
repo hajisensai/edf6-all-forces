@@ -66,7 +66,7 @@ def locators(key, legacy, stock, source, target):
 def energy_roots(target, source, legacy, settings):
     """Only anchors belong in the mesh. The original energy trails are simulated at runtime."""
     from scipy.spatial.transform import Rotation
-    if settings[0] != 15 or [a[0] for a in settings[1:]] != [0.018, 0.048]:
+    if len(settings) != 3 or settings[0] != 15 or any(len(row) != 12 for row in settings[1:]):
         raise ValueError('unknown PaleWing trail settings')
     neck = mdb.bone_named(source, 'kubi')
     bind = np.array(mdb.bind_world(source)[neck]).reshape(4, 4)
