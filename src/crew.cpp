@@ -62,6 +62,7 @@
 #include "drivegear.h"
 #include "aim_line_want.h"
 #include "boarding_entrance.h"
+#include "boarding_motion.h"
 #include "mission_crew.h"
 #include "ground_snap.h"
 #include "origin_shift.h"
@@ -646,6 +647,14 @@ unsigned char* GunshipSeat(unsigned char* v,void* human) noexcept {
     });
 }
 
+// Sample stock vehicles in the native player visitor. Uncrewed vehicles need no plugin State.
+struct NearbyDoor {
+    stepfresh::Step stamp=0;
+    const void* owner=nullptr;
+    BoardingEntrance mark{};
+    const void* vehicle=nullptr;
+};
+NearbyDoor nearby{};
 unsigned char* __fastcall FindSeatHook(void* vehicle,void* human) {
     EnsureInputs();   // the board button in the first mission (with no prompt hook nor mission start hooked)
     const int cls=ClassOf(vehicle);
@@ -666,10 +675,59 @@ unsigned char* __fastcall FindSeatHook(void* vehicle,void* human) {
         __try { sidecar=SidecarBoard(static_cast<unsigned char*>(vehicle),static_cast<unsigned char*>(human)); } __except(EXCEPTION_EXECUTE_HANDLER) {}
         if(sidecar)return nullptr;
     }
+    auto& survey=accessmotion::survey;
+    auto* claim=accessmotion::For(human);
+    if((human && survey.rider==human) || (claim && claim->committing)){
+        auto* v=static_cast<unsigned char*>(vehicle);
+        auto* h=static_cast<unsigned char*>(human);
+        if(!v || v[kDead] || IsSub(v) || (IsJet(v) && !PlayerJetBoardable(v)))return nullptr;
+        const auto count=SeatCount(v);
+        for(unsigned i=0;i<count;++i){
+            auto* chosen=SeatAt(v,i);
+            if(claim && (claim->vehicle!=v || claim->seat!=chosen))continue;
+            if(accessmotion::Taken(chosen,human))continue;
+            if(GunshipCrewSeats(v) && i!=GunshipBoardSeat())continue;
+            const bool empty=SeatRider(chosen)==Rider::none;
+            if(!empty && (!Cfg().bump || BumpSuppressed() ||
+               (SeatRider(chosen)!=Rider::dummy && !NpcCanYieldSeat(chosen))))continue;
+            const auto fits=[&]{return reinterpret_cast<CanRideSeatFn>(image+kCanRideSeat)(v,human,chosen);};
+            if(!WithTeamField(v,OwnTeam(v),[&]{return empty ? fits() : WithDummiesHidden(v,fits);}))continue;
+            if(claim){
+                if(!empty && !Bump(v,i))return nullptr;
+                if(!WithTeamField(v,OwnTeam(v),fits))return nullptr;
+                reinterpret_cast<ReserveSeatFn>(image+kReserveSeat)(v,human,chosen);
+                return chosen;
+            }
+            float point[3],reach;
+            if(!SeatPoint(v,i,point,&reach))continue;
+            const float* here=reinterpret_cast<const float*>(h+kPosition);
+            const float x=here[0]-point[0],y=here[1]-point[1],z=here[2]-point[2];
+            const float distance=x*x+y*y+z*z;
+            if(std::isfinite(distance) && (!survey.vehicle || distance<survey.distance))
+                survey={human,v,i,distance};
+        }
+        return nullptr;
+    }
     if(Cfg().enabled && Cfg().bump && !BumpSuppressed()) {
         unsigned char* crewSeat=nullptr;
         __try { crewSeat=GunshipSeat(static_cast<unsigned char*>(vehicle),human); } __except(EXCEPTION_EXECUTE_HANDLER) {}
         if(crewSeat)return crewSeat;
+    }
+    // Select the indicated native entrance on multi-seat vehicles. Check the seat again
+    // in the active visitor and let the stock path handle changed occupancy and NPC yields.
+    if(Cfg().enabled && nearby.owner==human && nearby.vehicle==vehicle && nearby.mark.inReach &&
+       !BoardingOnly() && !BumpSuppressed() &&
+       stepfresh::Fresh(nearby.stamp,stepfresh::Now(),stepfresh::kEveryStep)){
+        auto* v=static_cast<unsigned char*>(vehicle);
+        const unsigned slot=nearby.mark.seat;
+        if(slot<SeatCount(v) && !IsJet(v) && !IsSub(v)){
+            auto* chosen=SeatAt(v,slot);
+            if(SeatRider(chosen)==Rider::none &&
+               reinterpret_cast<CanRideSeatFn>(image+kCanRideSeat)(v,human,chosen)){
+                reinterpret_cast<ReserveSeatFn>(image+kReserveSeat)(v,human,chosen);
+                return chosen;
+            }
+        }
     }
     auto seat=originalFindSeat(vehicle,human);
     if(seat || !Cfg().enabled || !Cfg().bump || BumpSuppressed())return seat;
@@ -729,6 +787,39 @@ void DoorLog(const unsigned char* v,const unsigned char* human,bool prompt) noex
         who[2],std::sqrt(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]),prompt ? "shows" : "does not show");
 }
 
+void SampleDoor(unsigned char* v,unsigned char* human) noexcept {
+    const auto now=stepfresh::Now();
+    if(nearby.stamp!=now || nearby.owner!=human)nearby={now,human,{}};
+    if(v[kDead] || human[kDead])return;
+    const auto* pos=reinterpret_cast<const float*>(human+kPosition);
+    const auto mask=At<std::uint32_t>(human,0x31C);
+    auto& best=nearby.mark;
+    for(unsigned i=0;i<SeatCount(v);++i){
+        auto* seat=SeatAt(v,i);
+        const auto flags=At<std::uint32_t>(seat,0x30)&At<std::uint32_t>(seat,0x34);
+        if(!(mask&flags))continue;
+        const auto team=At<std::int32_t>(v,kTeam);
+        if(team!=kTeamVehicle && team!=At<std::int32_t>(human,kTeam) && !(flags&0x80))continue;
+        const auto who=SeatRider(seat);
+        const bool full=accessmotion::Taken(seat,human) || (who!=Rider::none && !(Cfg().bump && !BumpSuppressed() &&
+                        (who==Rider::dummy || NpcCanYieldSeat(seat))));
+        float point[3],reach;
+        if(!SeatPoint(v,i,point,&reach) || !std::isfinite(reach) || reach<=0.f)continue;
+        const float x=point[0]-pos[0],y=point[1]-pos[1],z=point[2]-pos[2];
+        const float d=std::sqrt(x*x+y*y+z*z);
+        if(!std::isfinite(d) || d>reach+12.f)continue;
+        if(full && d>reach+2.f)continue;
+        const bool usable=!full && d<reach;
+        if(best.of && best.full!=full && full)continue;
+        if(best.of && best.full==full && (best.inReach!=usable ? best.inReach : best.distance<=d))continue;
+        std::memcpy(best.at,point,12);
+        best.reach=reach;best.distance=d;best.inReach=usable;
+        nearby.vehicle=v;
+        best.seat=i;best.gun=i && At<std::uint64_t>(seat,kSeatWeaponCount)>0;best.full=full;
+        best.of=reinterpret_cast<std::uintptr_t>(v)*8u+i;
+    }
+}
+
 // The on-foot ride prompt, once per object per frame for every human on foot.
 void __fastcall PromptHook(void* functor,void* object) {
     originalPrompt(functor,object);
@@ -737,6 +828,7 @@ void __fastcall PromptHook(void* functor,void* object) {
         auto f=static_cast<unsigned char*>(functor);
         auto human=At<unsigned char*>(f,kFunctorHuman);
         if(!IsPlayer(human))return;
+        if(accessmotion::For(human)){f[kFunctorResult]=0;return;}
         SeePlayer(reinterpret_cast<const float*>(human+kPosition),At<std::int32_t>(human,kTeam));
         EnsureInputs();    // first mission frame: every plugin has loaded by now
         // `object`: a member of the team the manager walks (0x5E11D0) under its lock (0x5E1207 call 0x50BC0): live for
@@ -750,11 +842,12 @@ void __fastcall PromptHook(void* functor,void* object) {
         const bool body506=Heli506Vtable(vtable);
         // DoorLog only reads this vehicle. Reuse the immediate boarding
         // check for the bump gate without retaining a result across frames.
-        const bool logJet=Cfg().debug && body506 && IsJet(object);
-        const bool allowed=logJet && PlayerJetBoardable(object);
-        if(allowed)DoorLog(static_cast<const unsigned char*>(object),human,f[kFunctorResult]!=0);
-        if(!Cfg().bump || BumpSuppressed() || f[kFunctorResult] || ClassOfVtable(vtable)<0 ||
-           (body506 && ((IsJet(object) && !(logJet ? allowed : PlayerJetBoardable(object))) || IsSub(object))))return;
+        const bool jet=body506 && IsJet(object);
+        const bool allowed=jet && PlayerJetBoardable(object);
+        if(Cfg().debug && allowed)DoorLog(static_cast<const unsigned char*>(object),human,f[kFunctorResult]!=0);
+        if(ClassOfVtable(vtable)<0 || (jet && !allowed) || (body506 && IsSub(object)))return;
+        SampleDoor(static_cast<unsigned char*>(object),human);
+        if(!Cfg().bump || BumpSuppressed() || f[kFunctorResult])return;
         auto v=static_cast<unsigned char*>(object);
         bool any=false;
         for(unsigned i=0;i<SeatCount(v);++i)any=any || SeatRider(SeatAt(v,i))==Rider::dummy || NpcCanYieldSeat(SeatAt(v,i));
@@ -1343,8 +1436,10 @@ bool KnownVehicle(const void* object) noexcept {
     return Readable(object,8) && KnownVehicleVtable(At<const void*>(object,0));
 }
 
+bool EntranceHudReady() noexcept { return originalPrompt && HudReady(); }
+
 bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
-    if(!out || !Cfg().enabled || !(Cfg().playerJet || Cfg().dreadnought))return false;
+    if(!out || !Cfg().enabled)return false;
     __try {
         const auto* human=PlayerHuman();
         if(!human || human[kDead])return false;
@@ -1352,6 +1447,23 @@ bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
         if(riding && At<std::int32_t>(riding,8)>0)return false;
         const auto mask=At<std::uint32_t>(human,0x31C);
         const auto* pos=reinterpret_cast<const float*>(human+kPosition);
+        if(accessmotion::For(human)){*out={};out->entering=true;return true;}
+        out->entering=false;
+        if(nearby.owner==human && nearby.mark.of &&
+           stepfresh::Fresh(nearby.stamp,stepfresh::Now(),stepfresh::kEveryStep)){
+            *out=nearby.mark;
+            if(Cfg().debug){
+                static std::uint64_t previous=0;
+                const auto key=out->of*4u+(out->inReach ? 1u : 0u)+(out->full ? 2u : 0u);
+                if(previous!=key){
+                    Log("BOARDING entrance seat=%u reach=%.2f distance=%.2f ready=%d full=%d",out->seat,
+                        out->reach,out->distance,out->inReach,out->full);
+                    previous=key;
+                }
+            }
+            return true;
+        }
+        if(!(Cfg().playerJet || Cfg().dreadnought))return false;
         // m: a seat's entrance marked within this of the player; the 500 m Dreadnought's door (by its right side's
         // middle, on the ground) within kShipEntrance: its other entrance, the bridge, is reached from that door (the
         // user, 2026-10-25: 「缺少蓝色的入口提示」: it is no IsJet, so its door had never been marked)
@@ -1379,6 +1491,7 @@ bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
                 if(!std::isfinite(d) || d>=best || d>=most*most)continue;
                 best=d;found=true;
                 std::memcpy(out->at,point,12);out->reach=reach;out->distance=std::sqrt(d);out->inReach=d<=reach*reach;
+                out->seat=i;out->gun=i && At<std::uint64_t>(seat,kSeatWeaponCount)>0;out->full=false;
                 out->hail=out->coming=false;out->of=reinterpret_cast<std::uintptr_t>(v)*8u+i;
             }
         }
@@ -1402,12 +1515,14 @@ const char* VehicleClassName(const void* vehicle) noexcept {
 // next mission's, so the step count would stand still and keep every last-step stamp fresh in the menus. The scene's
 // handoffs are stale from here on, and the magnified sight lets the window's wheel go (map.cpp WheelProc).
 void SceneOver() noexcept {
+    ClearBoardingMotion();nearby={};
     stepfresh::NewMission(traversals.steps);
     TakeScopeWheel(false);
 }
 
 // A new mission (mission.cpp MissionStart): the last mission's vehicles are gone, their lines with them.
 void ResetCrew() noexcept {
+    ClearBoardingMotion();nearby={};
     closecombat::ResetWalkers();
     frameClock.Reset();tickFrame=0;++missionCount;
     stepfresh::NewMission(traversals.steps);   // nothing handed over in the last mission is fresh (step_fresh.h)

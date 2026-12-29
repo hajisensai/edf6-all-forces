@@ -244,6 +244,14 @@ void HeliReap(void const *) noexcept{unexpectedHook();return;}
 void RescueTick(void) noexcept{unexpectedHook();return;}
 void HudSee(unsigned char *) noexcept{unexpectedHook();return;}
 void HudPublish(void) noexcept{unexpectedHook();return;}
+namespace closecombat {
+WalkerInput::WalkerInput(unsigned char*) noexcept {}
+void WalkerInput::Restore(unsigned char*) noexcept {}
+void WalkerFrame(unsigned char*) noexcept {}
+void ResetWalkers() noexcept {}
+}
+void ClearBoardingMotion() noexcept{}
+bool HudReady() noexcept{return true;}
 void UseTextLanguage() noexcept{}   // crew.cpp's SharedFrameTick sets the words' language (hud.cpp, not linked here)
 bool PlayerStockOwnSight(void const *) noexcept{unexpectedHook();return {};}
 void StockHudFrame(unsigned char *) noexcept{unexpectedHook();return;}
@@ -352,7 +360,18 @@ int main(){
     Check(calls==0,"a launched drone left by the player is never given an NPC crew");
     Setup();Occupy(0,testDummy);Time(20000);Crew(testVehicle,0);
     Check(calls==0 && SeatRider(SeatAt(testVehicle,0))==Rider::dummy,"mission NPC is retained untouched");
-    Setup();Crew(testVehicle,0);testJet=true;BoardingEntrance entry{};
+    Setup();BoardingEntrance entry{};
+    std::memcpy(testHuman+kPosition,testDoor,12);
+    SampleDoor(testVehicle,testHuman);
+    Check(PlayerBoardingEntrance(&entry) && entry.inReach,"ordinary uncrewed vehicle uses actual seat locator");
+    nearby={};Put<unsigned>(testSeats,0x30,0);
+    Put<std::uint64_t>(testSeats+kSeatStride,kSeatWeaponCount,1);
+    SampleDoor(testVehicle,testHuman);
+    Check(PlayerBoardingEntrance(&entry) && entry.seat==1 && entry.gun,"closed driver entry skipped for gun seat");
+    nearby={};Put<int>(testVehicle,kTeam,7);
+    SampleDoor(testVehicle,testHuman);
+    Check(!PlayerBoardingEntrance(&entry),"enemy seats do not publish an entry");
+    Setup();Crew(testVehicle,0);testJet=true;
     Check(PlayerBoardingEntrance(&entry) && entry.distance>30.0f && !entry.inReach,"large aircraft entrance appears before stock prompt reach");
     Check(entry.at[0]==testDoor[0] && entry.at[2]==testDoor[2],"entrance uses native locator instead of hull origin");
     Put<float>(testHuman,kPosition,30.3f);Put<float>(testHuman,kPosition+8,1.8f);

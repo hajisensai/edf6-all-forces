@@ -1,4 +1,8 @@
 #include "gpufx_gpu.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "../config.h"
+#include "../plugin_log.h"
+#endif
 #include "gpufx_cloud12.h"
 #include "../mech_worm.h"
 #include "gpufx_compute.h"
@@ -835,6 +839,7 @@ cbuffer ShapeFrame : register(b4) {
 struct Shape { float3 pos; uint type; float3 u; float soft; float3 v; float fade; float4 color; float4 core; float4 p; };
 StructuredBuffer<Shape> Shapes : register(t15);
 Texture2D<float4> SceneColor : register(t16);
+Texture2D<float> PaleMask : register(t14);
 static const float kShapePi = 3.14159265;
 
 struct SV {
@@ -882,7 +887,16 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 11u) {
+    if(s.type==12u){
+        float t=c.x<0 ? s.p.x : s.p.y;
+        float3 e=c.x<0 ? cv : ShapeView(s.pos+s.u);
+        float3 tangent=mul(float4(c.x<0 ? s.v : s.core.xyz,0),View).xyz;
+        float3 normal=cross(tangent,e);
+        float r=lerp(s.p.z,s.p.w,t);
+        normal=dot(normal,normal)>1e-9 ? normalize(normal) : float3(1,0,0);
+        vp=e+normal*(c.y*r*1.06);
+        o.local=float4(c.y,t,c.x<0 ? s.fade : s.core.w,0);
+    } else if (s.type == 11u) {
         vp = ShapeView(s.pos+c.x*s.u+c.y*s.v+(c.x*c.y)*s.core.xyz);
         o.local=float4(c,0,0);
     } else if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
@@ -1318,6 +1332,13 @@ float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+    if(s.type==12u){
+        float x=i.local.x,t=i.local.y;
+        float vis=ShapeVisible(i.pos.xy,abs(i.vpos.z),s.soft);
+        float mask=PaleMask.SampleLevel(Linear,float2(x*.5+.5,t),0);
+        float energy=mask*vis*i.local.z;
+        return float4(s.color.rgb*energy*.32,saturate(s.color.a*energy));
+    }
     if(s.type==11u) {
         // A real scene surface at the interpolated fabric depth. Draw
         // both sides of the open tube. Cloth transmits a little sunlight.
@@ -1616,6 +1637,34 @@ struct Renderer::Impl final {
     // Kind::shape: its shaders and constants, the primitives' buffer (grown to fit, never capped), and the copy of
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
+    ComPtr<ID3D11ShaderResourceView> paleMask;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    bool LoadPaleMask() noexcept {
+        wchar_t path[MAX_PATH]{};
+        if(wcscpy_s(path,ConfigPath()))return false;
+        auto* dot=wcsrchr(path,L'.');
+        if(!dot || wcscpy_s(dot,MAX_PATH-static_cast<std::size_t>(dot-path),L".wing41.r8"))return false;
+        HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        constexpr DWORD bytes=256*512;
+        auto* data=static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(),0,bytes));
+        DWORD got=0;
+        bool valid=data && GetFileSize(f,nullptr)==bytes && ReadFile(f,data,bytes,&got,nullptr) && got==bytes;
+        CloseHandle(f);
+        if(valid){
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=256;desc.Height=512;desc.ArraySize=1;desc.MipLevels=1;
+            desc.Format=DXGI_FORMAT_R8_UNORM;desc.Usage=D3D11_USAGE_IMMUTABLE;
+            desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA payload{data,256,bytes};
+            ComPtr<ID3D11Texture2D> texture;
+            valid=SUCCEEDED(device->CreateTexture2D(&desc,&payload,&texture)) &&
+                  SUCCEEDED(device->CreateShaderResourceView(texture.Get(),nullptr,&paleMask));
+        }
+        if(data)HeapFree(GetProcessHeap(),0,data);
+        return valid;
+    }
+#endif
     ComPtr<ID3D11VertexShader> hazeVs;
     ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
     dxbc::Code hazeVsCode,cloudCode,rayCode;
@@ -1768,6 +1817,9 @@ struct Renderer::Impl final {
         }
         if(FAILED(device->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)))return false;
         {
+#if defined(EDF6VehicleCrew_EXPORTS)
+            Log("WING41 mask=%d",LoadPaleMask());
+#endif
             dxbc::Code shapeVsCode,shapePsCode;
             if(!Compile("ShapeVs","vs_5_0",shapeVsCode) || !Compile("ShapePs","ps_5_0",shapePsCode) ||
                FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
@@ -2663,6 +2715,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 ID3D11ShaderResourceView* sv[]={s.shapeView.Get(),sceneCopied ? s.sceneView.Get() : nullptr};
                 context->VSSetShaderResources(15,1,sv);
                 context->PSSetShaderResources(15,2,sv);
+                context->PSSetShaderResources(14,1,s.paleMask.GetAddressOf());
                 context->VSSetShader(s.shapeVs.Get(),nullptr,0);
                 context->PSSetShader(s.shapePs.Get(),nullptr,0);
                 context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);

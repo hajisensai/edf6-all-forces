@@ -33,6 +33,7 @@
 #include "gpufx_lights.h"
 #include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
+#include "../wing_energy.h"
 #include "gpufx_shockring.h"
 #include "gpufx_shot.h"
 #include "gpufx_sim.h"
@@ -3400,6 +3401,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         // Prepare shapes and beams in parallel with the stock batches; submit them last.
         shapes::Take(renderShapes);
+        if(enabled)wingenergy::Append(renderShapes);
         renderShapes.insert(renderShapes.end(),renderWater.begin(),renderWater.end());
         if(enabled)indicators.Draw(vp.view,vp.proj,renderShapes);
         frame.Draw(vp.view,renderShapes);

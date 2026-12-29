@@ -27,6 +27,7 @@
 // 情况", not only switch) the whole ride in a vehicle with more than one seat, SeatSwitch off or online too: reading the
 // seats moves nothing. The keys that move them (or the online lock) ride along only for kPromptMs after boarding and
 // after a move, while the key is held, and kRefusedMs after a refusal; SeatList off, the line is shown only then.
+#include "boarding_motion.h"
 #include "edf/input_source.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -132,6 +133,7 @@ bool KeyDown(int vk) noexcept {
 }
 
 SeatHolder HolderOf(const unsigned char* seat,const unsigned char* human) noexcept {
+    if(accessmotion::Taken(seat,human))return SeatHolder::other;
     switch(SeatRider(seat)) {
         case Rider::none: return SeatHolder::empty;
         case Rider::dummy: return SeatHolder::npc;

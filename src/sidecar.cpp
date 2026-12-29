@@ -130,7 +130,8 @@ constexpr int kMaxSidecars=16;
 struct Sidecar {
     ObjRef ref;
     ULONGLONG seen,npcScanAt,loggedAt,throttleAt,frame;
-    bool marked;                  // has the marker bone (else a stock Freed bike: left alone)
+    bool marked;                  // has the marker bone
+    bool parked;                  // empty stationary Freed: support it until the rider takes control
     ObjRef gunner;                // who stands in the sidecar (none: empty)
     bool gunnerPlayer;
     float lastHeight;             // height above the moving tub, not world height
@@ -533,6 +534,10 @@ void __fastcall PassengerBlastDamage(void* damage,const void* target,void* info)
 }
 }  // namespace
 
+void PrepareRideWarp(unsigned char* human,const float* pos) noexcept {
+    ResetOutfitForJump(human,pos);
+}
+
 bool SidecarBulletPass(const void* owner,const void* target,const void* ownerCtrl) noexcept {
     if(!owner || !target || !ownerCtrl || !ok || !Cfg().sidecar)return false;
     PassengerPair match{};
@@ -589,9 +594,14 @@ void SidecarFrame(unsigned char* v) noexcept {
         return;
     }
     Sidecar* sp=EntryFor(v,ms);
-    if(!sp || !sp->marked)return;
+    if(!sp)return;
     Sidecar& s=*sp;
     s.seen=ms;s.body=At<const void*>(v,kChassisBody);
+    if(!sp->marked){
+        const auto* vel=reinterpret_cast<const float*>(v+kChassisVel);
+        s.parked=Cfg().enabled && SeatCount(v) && SeatRider(SeatAt(v,0))==Rider::none && Dot(vel,vel)<0.25f;
+        return;
+    }
     if(s.frame==GameFrame())return;
     s.frame=GameFrame();
     if(s.gunner)Hold(s,v);
@@ -692,10 +702,11 @@ std::uintptr_t __fastcall MoveIntent(void* human) noexcept {
 void SidecarLevel(const void* body,float* w) noexcept {
     if(!ok || !Cfg().sidecar || !body || !w)return;
     for(const auto& s:sidecars) {
-        if(s.body!=body || !s.marked)continue;
+        if(s.body!=body || (!s.marked && !s.parked))continue;
         __try {
             const auto v=static_cast<const unsigned char*>(s.ref.obj);
-            if(!s.ref.Is(v))return;
+            if(!s.ref.Is(v) || v[kDead])return;
+            if(!s.marked && (!Cfg().enabled || !SeatCount(v) || SeatRider(SeatAt(const_cast<unsigned char*>(v),0))!=Rider::none))return;
             const float* f=Row(v,2);const float* u=Row(v,1);
             // Level: the world's up with the forward part taken off; the roll is the turn about forward from it to up.
             float lv[3]={-f[1]*f[0],1.0f-f[1]*f[1],-f[1]*f[2]};
