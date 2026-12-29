@@ -456,6 +456,10 @@ void EntranceMark(void* drawer,void* ctx,Text* text,const float* vp,float width,
                   const BoardingEntrance& e,Line* lines,int* at) noexcept {
     // A seat directly underneath the camera can project below the viewport.
     // Show the seat just above the native button prompt without repeating its instructions.
+    if(e.entering){
+        Label(text,lines,at,width*0.5f,height*0.73f,1,kLineScale*1.25f,kHud,L"%ls",Tr(Tx::boardingCancel));
+        return;
+    }
     if(!e.hail && (e.full || e.inReach)){
         Label(text,lines,at,width*0.5f,height*0.40f,1,kLineScale*1.25f,kHud,L"%ls  %ls",
               Tr(e.seat==0 ? Tx::seatDriver : e.gun ? Tx::seatGun : Tx::seatOther),

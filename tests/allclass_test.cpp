@@ -123,6 +123,33 @@ int main() {
         matrix[12]=100;
         Check(!path.Start(start,matrix,Choose("Car",1)),"never sweep across map");
     }
+    {
+        using namespace crew;
+        int owner=0,other=0,seat=0;
+        auto& c=accessmotion::claims[0];
+        c.rider=&owner;c.seat=&seat;
+        Check(accessmotion::For(&owner)==&c && !accessmotion::For(&other),"claim owner");
+        Check(accessmotion::Taken(&seat,&other) && !accessmotion::Taken(&seat,&owner),"NPC and other rider excluded");
+        c={};
+        Check(!accessmotion::Taken(&seat,&other),"release on cancellation");
+        wingenergy::Chain chain{};
+        const wingenergy::V root{0.f,2.f,0.f},direction{0.f,0.f,-1.f};
+        for(float power:{0.f,1.f}){
+            chain.Solve(root,direction,power,true);
+            for(int j=1;j<=wingenergy::links;++j){
+                const float length=std::sqrt(wingenergy::Square(chain.p[j]-chain.p[j-1]));
+                Check(std::fabs(length-(power ? .048f : .018f))<0.00001f,"link constraint");
+            }
+        }
+        const auto left=fpview::Identity(),right=fpview::Translate(0.2f,0.f,0.f);
+        wingenergy::Update(&owner,&seat,left.m,right.m,true,nullptr,0.f);
+        std::vector<gpufx::ShapePrim> prim;
+        wingenergy::Append(prim);
+        Check(prim.size()==2*wingenergy::links,"two independent energy trails");
+        wingenergy::Clear();prim.clear();
+        wingenergy::Append(prim);
+        Check(prim.empty(),"no energy across missions");
+    }
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"private image");

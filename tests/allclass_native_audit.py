@@ -89,4 +89,8 @@ for name, start in [('upload', 0x575812), ('rings', 0xF7998), ('hide', 0x57AE9D)
     body = access.split('const unsigned char ' + name + '[]=' + '{', 1)[1].split('}', 1)[0]
     signature = bytes(int(byte, 0) for byte in body.split(','))
     assert at(start, len(signature)) == signature
+assert at(0x65A6F9, 11) == bytes.fromhex('488d5360488d8be00e0000')
+assert rel32_target(0x65A704) == 0x1100B90
+assert at(0x59B417, 12) == bytes.fromhex('4438bb780d00007408488bcb')
+assert rel32_target(0x59B423) == 0x56D700
 print('allclass native audit: ok')

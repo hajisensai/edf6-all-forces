@@ -63,49 +63,25 @@ def locators(key, legacy, stock, source, target):
         raise ValueError('equipment rewrite changed events')
     return result
 
-def tails(md, source, settings, legacy, detail):
-    """Skin a pair of tapered locks to the existing EDF6 secondary hair bodies.
-    The original locators and strand dimensions come from PaleWing, not P506."""
-    names = [md.name_of(b.name) for b in md.bones]
-    head, rear, tip = (names.index(n) for n in ('head', 'hair_rear0', 'hair_rear1'))
-    mesh, = [me for me in md.objects[0].meshes if md.name_of(md.materials[me.material].name) == 'hair']
-    layout = [(e.fmt, e.offset) for e in mesh.elems]
-    if layout != [(7, 0), (7, 8), (7, 16), (7, 24), (12, 32), (1, 40), (21, 56)] or mesh.vsize != 60:
-        raise ValueError('unexpected PaleWing hair format')
-    neck = next(b for b in source.bones if source.name_of(b.name) == 'kubi')
-    bind = np.array(mdb.bind_world(source)[neck.index]).reshape(4, 4)
-    roots = {l.name: (np.array(l.a) @ bind)[:3] for i, l in mab.mab_locators(legacy)
-             if not i and l.name in ('hair_l', 'hair_r')}
-    count, _, strand = settings
-    length = count*strand[0]
-    rings, sides = ((count, 10), (9, 7), (6, 5))[detail]
-    vertices, indices = bytearray(mesh.vdata), bytearray(mesh.indices)
-    for sign, name in ((1, 'hair_l'), (-1, 'hair_r')):
-        root = roots[name]
-        def centre(t):
-            return root + length*np.array([sign*(0.15*t+0.065*np.sin(t*np.pi)),
-                                           -0.74*t*t, -0.62*t-0.12*np.sin(t*np.pi)])
-        for j in range(rings+1):
-            t = j/rings
-            tangent = centre(t+0.001)-centre(t-0.001)
-            tangent /= np.linalg.norm(tangent)
-            width = np.cross(tangent, [0, 1, 0])
-            width /= np.linalg.norm(width)
-            depth = np.cross(tangent, width)
-            radius = (strand[1][0]*(1-t)+strand[1][1]*t)*0.5
-            radius *= (0.54+0.46*min(1., t*6))*min(1., (1-t)*6+0.07)
-            w0 = max(0., 1-3*t)
-            w2 = max(0., (3*t-1)/2)
-            for k in range(sides+1):
-                theta = 2*np.pi*k/sides
-                normal = width*np.cos(theta)+depth*np.sin(theta)
-                across = np.cross(tangent, normal)
-                position = centre(t)+normal*radius
-                n = len(vertices)//mesh.vsize
-                vertices.extend(struct.pack('<16e2f4f4B', *position, 1, *normal, 1, *tangent, 1,
-                                            *across, 1, 0.05+0.20*k/sides, 0.02+0.9*t,
-                                            w0, 1-w0-w2, w2, 0, head, rear, tip, 0))
-                if j and k:
-                    a = n-sides-2
-                    indices.extend(struct.pack('<6H', a, a+1, n, a, n, n-1))
-    mesh.vdata, mesh.indices = bytes(vertices), bytes(indices)
+def energy_roots(target, source, legacy, settings):
+    """Only anchors belong in the mesh. The original energy trails are simulated at runtime."""
+    from scipy.spatial.transform import Rotation
+    if settings[0] != 15 or [a[0] for a in settings[1:]] != [0.018, 0.048]:
+        raise ValueError('unknown PaleWing trail settings')
+    neck = mdb.bone_named(source, 'kubi')
+    bind = np.array(mdb.bind_world(source)[neck]).reshape(4, 4)
+    roots = {l.name: l for i, l in mab.mab_locators(legacy) if not i and l.name in ('hair_l', 'hair_r')}
+    for side in ('l', 'r'):
+        loc = roots['hair_'+side]
+        pos = np.eye(4)
+        pos[:3, :3] = Rotation.from_euler('xyz', loc.c[:3]).as_matrix().T
+        pos[3] = loc.a
+        world = pos @ bind
+        at = mdb.insert_bone(target, 'e41_arc_'+side, 'head')
+        b = target.bones[at]
+        parent = np.array(mdb.bind_world(target)[b.parent]).reshape(4, 4)
+        b.local = (world @ np.linalg.inv(parent)).flatten().tolist()
+        b.inv_bind = mdb.inverse_affine(world.flatten().tolist())
+    target.names = [target.name_of(b.name) for b in target.bones]
+    for i, b in enumerate(target.bones):
+        b.name = i

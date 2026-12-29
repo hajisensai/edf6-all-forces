@@ -248,7 +248,7 @@ class Pairing:
     folded: dict[str, str] = field(default_factory=dict)   # 4.1-only bone -> the EDF6 bone it folded into (MAX_BONES)
 
 
-def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str], *, equipment=False) -> Pairing:
+def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str], *, equipment=False, reserved=()) -> Pairing:
     """Pairs every 4.1 bone in `used` (the names weighted by any of the class's models). ValueError when a weighted
     bone has no paired ancestor, or a pair is beyond PAIR_REACH."""
     n41 = names(md41)
@@ -259,6 +259,8 @@ def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str], *, equipment=
     distance: dict[str, float] = {}
     for i, n in enumerate(n41):
         target = None
+        if equipment and n.startswith('otherFinger'):
+            continue
         for pat, rep in spec.exceptions + COMMON:
             if re.fullmatch(pat, n):
                 target = re.sub(pat, rep, n)
@@ -287,6 +289,9 @@ def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str], *, equipment=
             if j < 0:
                 raise ValueError(f'{spec.key}: weighted 4.1 bone {n} has no paired ancestor')
     taken = {k.lower() for k in n6}
+    if equipment:
+        # The shared player CAS also addresses bones absent from the P50x model.
+        taken.update(n.lower() for n in reserved)
     for i in sorted(need):                   # 4.1 stores bones parent first
         n = n41[i]
         p = n41[md41.bones[i].parent]
@@ -305,14 +310,10 @@ def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str], *, equipment=
             src = name[4:] if name.startswith('e41_') and name[4:] in n41 else name
             to6[src] = folded[src] = up
         added, parent_of = [], {}
-    elif len(base.bones) + len(added) > MAX_BONES:
-        # Retain both complete flight assemblies. Only fold paired peripheral leaves.
-        leaves = [n for n in added if n.startswith(('footPanel_', 'footJoint_', 'breast_', 'aux_arm_'))]
-        if len(base.bones)+len(added)-len(leaves) > MAX_BONES or set(leaves) & set(parent_of.values()):
-            raise ValueError('equipment skeleton exceeds bone budget')
-        for name in leaves:
-            to6[name] = folded[name] = parent_of.pop(name)
-            added.remove(name)
+    elif equipment and len(base.bones)+len(added)+2 > 256:
+        # BLENDINDICES are bytes. The character shaders index CB1[3072] at three float4s
+        # per transform. MAX_BONES describes stock content only.
+        raise ValueError('equipment skeleton exceeds the vertex index format')
     return Pairing(to6, added, parent_of, distance, folded)
 
 
@@ -641,17 +642,20 @@ def build(spec: Spec, read41: Callable[[str], bytes], read6: Callable[[str], byt
         if [x for x in nm if x not in n_main]:
             raise ValueError(f'{spec.key}: a LOD has bones the body lacks')
         used |= {nm[i] for i in weighted(md)}
-    pairing = pair(main, base, spec, used, equipment=equipment)
+    reserved = ()
+    if equipment:
+        import cas_pose
+        stock_cas = read6(rel_of(dsgo.to_py(dsgo.parse(stock).root.get('animation_model'))[1]))
+        reserved = cas_pose.CasPose(stock_cas).names
+    pairing = pair(main, base, spec, used, equipment=equipment, reserved=reserved)
     pose = solve_pose(main, base, pairing)
     skel = skeleton(base, main, pairing, pose)
-    out_models = [build_model(skel, md, base, pairing, pose) for md in models41]
     if equipment:
         import outfit_equipment
         legacy = bytes.fromhex(sgo41['animation_model'][2][4:])
         if spec.key == 'wingdiver':
-            for detail, model in enumerate(out_models):
-                outfit_equipment.tails(model, main, sgo41['pale_hair_physics_setting'], legacy, detail)
-                bounds(model)
+            outfit_equipment.energy_roots(skel, main, legacy, sgo41['pale_hair_physics_setting'])
+    out_models = [build_model(skel, md, base, pairing, pose) for md in models41]
     stem = spec.out.lower()
     names_out = [f'{stem}.mdb'] + [f'{stem}-lod{k + 1}.mdb' for k in range(len(models41) - 1)]
     lo, high = _texture_members(rab41, models41)
@@ -684,7 +688,7 @@ def build(spec: Spec, read41: Callable[[str], bytes], read6: Callable[[str], byt
         battle = f'OBJECT/{spec.out}.SGO'
         doc = dsgo.parse(files[battle])
         am = doc.root.get('animation_model').items
-        motion, tracks = outfit_motion.graft(read6(rel_of(am[1])), read41(rel_of(sgo41['animation_model'][1])),
+        motion, tracks = outfit_motion.graft(stock_cas, read41(rel_of(sgo41['animation_model'][1])),
                                              main, skel, pairing.added)
         am[1] = f'app:/Object/{spec.out}.cas'
         am[2].data = outfit_equipment.locators(spec.key, legacy, am[2].data, main, skel)

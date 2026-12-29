@@ -62,6 +62,7 @@
 #include "drivegear.h"
 #include "aim_line_want.h"
 #include "boarding_entrance.h"
+#include "boarding_motion.h"
 #include "mission_crew.h"
 #include "ground_snap.h"
 #include "origin_shift.h"
@@ -674,6 +675,39 @@ unsigned char* __fastcall FindSeatHook(void* vehicle,void* human) {
         __try { sidecar=SidecarBoard(static_cast<unsigned char*>(vehicle),static_cast<unsigned char*>(human)); } __except(EXCEPTION_EXECUTE_HANDLER) {}
         if(sidecar)return nullptr;
     }
+    auto& survey=accessmotion::survey;
+    auto* claim=accessmotion::For(human);
+    if((human && survey.rider==human) || (claim && claim->committing)){
+        auto* v=static_cast<unsigned char*>(vehicle);
+        auto* h=static_cast<unsigned char*>(human);
+        if(!v || v[kDead] || IsSub(v) || (IsJet(v) && !PlayerJetBoardable(v)))return nullptr;
+        const auto count=SeatCount(v);
+        for(unsigned i=0;i<count;++i){
+            auto* chosen=SeatAt(v,i);
+            if(claim && (claim->vehicle!=v || claim->seat!=chosen))continue;
+            if(accessmotion::Taken(chosen,human))continue;
+            if(GunshipCrewSeats(v) && i!=GunshipBoardSeat())continue;
+            const bool empty=SeatRider(chosen)==Rider::none;
+            if(!empty && (!Cfg().bump || BumpSuppressed() ||
+               (SeatRider(chosen)!=Rider::dummy && !NpcCanYieldSeat(chosen))))continue;
+            const auto fits=[&]{return reinterpret_cast<CanRideSeatFn>(image+kCanRideSeat)(v,human,chosen);};
+            if(!WithTeamField(v,OwnTeam(v),[&]{return empty ? fits() : WithDummiesHidden(v,fits);}))continue;
+            if(claim){
+                if(!empty && !Bump(v,i))return nullptr;
+                if(!WithTeamField(v,OwnTeam(v),fits))return nullptr;
+                reinterpret_cast<ReserveSeatFn>(image+kReserveSeat)(v,human,chosen);
+                return chosen;
+            }
+            float point[3],reach;
+            if(!SeatPoint(v,i,point,&reach))continue;
+            const float* here=reinterpret_cast<const float*>(h+kPosition);
+            const float x=here[0]-point[0],y=here[1]-point[1],z=here[2]-point[2];
+            const float distance=x*x+y*y+z*z;
+            if(std::isfinite(distance) && (!survey.vehicle || distance<survey.distance))
+                survey={human,v,i,distance};
+        }
+        return nullptr;
+    }
     if(Cfg().enabled && Cfg().bump && !BumpSuppressed()) {
         unsigned char* crewSeat=nullptr;
         __try { crewSeat=GunshipSeat(static_cast<unsigned char*>(vehicle),human); } __except(EXCEPTION_EXECUTE_HANDLER) {}
@@ -767,8 +801,8 @@ void SampleDoor(unsigned char* v,unsigned char* human) noexcept {
         const auto team=At<std::int32_t>(v,kTeam);
         if(team!=kTeamVehicle && team!=At<std::int32_t>(human,kTeam) && !(flags&0x80))continue;
         const auto who=SeatRider(seat);
-        const bool full=who!=Rider::none && !(Cfg().bump && !BumpSuppressed() &&
-                        (who==Rider::dummy || NpcCanYieldSeat(seat)));
+        const bool full=accessmotion::Taken(seat,human) || (who!=Rider::none && !(Cfg().bump && !BumpSuppressed() &&
+                        (who==Rider::dummy || NpcCanYieldSeat(seat))));
         float point[3],reach;
         if(!SeatPoint(v,i,point,&reach) || !std::isfinite(reach) || reach<=0.f)continue;
         const float x=point[0]-pos[0],y=point[1]-pos[1],z=point[2]-pos[2];
@@ -794,6 +828,7 @@ void __fastcall PromptHook(void* functor,void* object) {
         auto f=static_cast<unsigned char*>(functor);
         auto human=At<unsigned char*>(f,kFunctorHuman);
         if(!IsPlayer(human))return;
+        if(accessmotion::For(human)){f[kFunctorResult]=0;return;}
         SeePlayer(reinterpret_cast<const float*>(human+kPosition),At<std::int32_t>(human,kTeam));
         EnsureInputs();    // first mission frame: every plugin has loaded by now
         // `object`: a member of the team the manager walks (0x5E11D0) under its lock (0x5E1207 call 0x50BC0): live for
@@ -1412,6 +1447,8 @@ bool PlayerBoardingEntrance(BoardingEntrance* out) noexcept {
         if(riding && At<std::int32_t>(riding,8)>0)return false;
         const auto mask=At<std::uint32_t>(human,0x31C);
         const auto* pos=reinterpret_cast<const float*>(human+kPosition);
+        if(accessmotion::For(human)){*out={};out->entering=true;return true;}
+        out->entering=false;
         if(nearby.owner==human && nearby.mark.of &&
            stepfresh::Fresh(nearby.stamp,stepfresh::Now(),stepfresh::kEveryStep)){
             *out=nearby.mark;

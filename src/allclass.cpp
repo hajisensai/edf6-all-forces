@@ -43,6 +43,8 @@
 #include "boarding_entrance.h"
 #include "boarding_motion.h"
 #include "body506.h"
+#include "wing_energy.h"
+#include "fp_view.h"
 
 namespace crew {
 namespace {
@@ -155,7 +157,7 @@ void* __fastcall PlaceRider(float* matrix) {
 }
 }  // namespace
 
-void ClearBoardingMotion() noexcept { access::moves.clear(); }
+void ClearBoardingMotion() noexcept { access::moves.clear();wingenergy::Clear(); }
 
 bool InstallAllClassesRide() noexcept {
     bool build=false,pose=false;

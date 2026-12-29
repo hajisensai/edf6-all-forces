@@ -47,7 +47,8 @@ def graft(stock, legacy, source, target, added):
     old = {source.name_of(b.name): np.array(b.local).reshape(4, 4) for b in source.bones}
     new = {target.name_of(b.name): np.array(b.local).reshape(4, 4) for b in target.bones}
     # Child-local row transforms need the change of parent coordinates only for absolute tracks.
-    corrections = {n: np.linalg.solve(old[n], new[n]) for n in added}
+    aliases = {n.removeprefix('e41_'): n for n in added}
+    corrections = {n: np.linalg.solve(old[src_name], new[n]) for src_name, n in aliases.items()}
     channels = []
     lookup = {}
     rows = []
@@ -59,7 +60,7 @@ def graft(stock, legacy, source, target, added):
         if not donor:
             continue
         for bone, *indices in donor.tracks:
-            name = src.names[bone]
+            name = aliases.get(src.names[bone])
             if name not in corrections:
                 continue
             if name not in names:

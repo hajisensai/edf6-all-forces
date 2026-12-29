@@ -85,4 +85,36 @@ struct Move {
         }else out[13]+=profile.rise*lift;
     }
 };
+
+// Only the local soldier button performs a survey. The native team walk owns
+// the candidates for its duration. Acquire strong identity outside the walk.
+struct Survey {
+    void* rider=nullptr;
+    unsigned char* vehicle=nullptr;
+    unsigned seat=0;
+    float distance=0.f;
+};
+inline Survey survey{};
+struct Claim {
+    const void* rider=nullptr;
+    const void* vehicle=nullptr;
+    const void* seat=nullptr;
+    std::uint64_t start=0;
+    Profile profile{};
+    float origin[3]{};
+    Move approach{};
+    float destination[16]{};
+    bool enclosed=false,committing=false,hasGrips=false;
+    float grips[6]{};
+};
+inline Claim claims[4]{};
+inline Claim* For(const void* rider) noexcept {
+    if(rider)for(auto& c:claims)if(c.rider==rider)return &c;
+    return nullptr;
+}
+inline bool Taken(const void* seat,const void* requester) noexcept {
+    for(const auto& c:claims)if(c.rider && c.rider!=requester && c.seat==seat)return true;
+    return false;
+}
+inline bool installed=false;
 }

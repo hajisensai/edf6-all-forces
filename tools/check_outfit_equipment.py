@@ -47,6 +47,25 @@ def check(folder: Path):
         if len(models) != 3 or outfit41.check_archive(archive, [f.name for f in models]):
             raise ValueError(f'{key}: invalid archive')
         names = set.intersection(*(set(outfit41.names(mdb.mdb_read(f.data))) for f in models))
+        if row['report']['folded']:
+            raise ValueError(f'{key}: equipment folded into parent bones')
+        if key == 'wingdiver':
+            if not {'e41_arc_l', 'e41_arc_r', 'booster_center', 'aux_arm_l', 'aux_arm_r',
+                    'booster_wingTailT_l', 'booster_wingTailB_r'} <= names:
+                raise ValueError('missing PaleWing energy or equipment anchors')
+            # The emissive pair is drawn separately. Reject any extra mesh vertices,
+            # including solid extensions of the short hair, at all three distances.
+            old = outfit41.sgo.load(data=original(spec.edf41_sgo))
+            archive41, body, lods = outfit41.model_entry(old['animation_model'][0])
+            raw41 = mdb.rab_read(original(outfit41.rel_of(archive41)))
+            for level, source in enumerate([body]+[f for f, _ in lods]):
+                raw = outfit41._member(raw41, source).data
+                model = mdb.mdb_read(outfit41.mdb_legacy.mdb_from_legacy(raw))
+                expected = sum(mesh.nverts for obj in model.objects for mesh in obj.meshes)
+                member = spec.out.lower()+('' if not level else f'-lod{level}')+'.mdb'
+                actual = mdb.mdb_read(outfit41._member(rab, member).data)
+                if sum(mesh.nverts for obj in actual.objects for mesh in obj.meshes) != expected:
+                    raise ValueError(f'{member}: geometry differs from the source count')
         tally = {}
         for a, b in zip(before.clips, after.clips):
             if ((a.name, a.loop, a.frames, a.duration, a.step) != (b.name, b.loop, b.frames, b.duration, b.step)
