@@ -214,7 +214,7 @@ def durability(kind: int) -> float:
 
 def _debris(kind: int, slope: int, *, stem: str | None = None) -> building_hk.Debris:
     """A piece a tree, its body the box of the trunk and the crown's core."""
-    name = f'{building_hk.part_stem(stem or stem_of(kind, slope), 0)}_hk'
+    name = f'{building_hk.part_stem(stem or stem_of(kind, slope))}_hk'
     bones, bodies, children, parts = [], [], [], []
     for k, (foot, one) in enumerate(members(kind, slope)):
         bone = f'{name}{k:03d}'
@@ -235,14 +235,14 @@ def _debris(kind: int, slope: int, *, stem: str | None = None) -> building_hk.De
 
 def _pack(name: str, files: tuple, models: dict[str, object], count: int, tris: int) -> bg.Pack:
     data, used, resident = files
-    return bg.Pack(name, bg._prefix(name), data, models, used, resident, count, tris, {})
+    return bg.Pack(name, bg._prefix(name), data, models, used, resident, count, tris)
 
 
 def trees_pack(donor_mad: bytes) -> bg.Pack:
     """TREES_PACK: the same bytes for every place."""
     meshes, bodies, debris, models = [], [], [], {}
     for kind, slope in variants():
-        ps = building_hk.part_stem(stem_of(kind, slope), 0)
+        ps = building_hk.part_stem(stem_of(kind, slope))
         ms = members(kind, slope)
         parts = _joined([_moved(p, foot) for foot, one in ms for p in tree_parts(one, True)])
         trunks = [_moved(trunk(one), foot) for foot, one in ms]
@@ -259,7 +259,8 @@ def model_rows() -> dict[str, dict]:
     out = {}
     for kind, slope in variants():
         stem, size = stem_of(kind, slope), size_of(kind, slope)
-        ps = building_hk.part_stem(stem, 0)
+        ps = building_hk.part_stem(stem)
+        # `structure` and y0 / y1: nothing reads them, the model pack's .WOODS tables hold them (with_trunks compares)
         out[stem] = {'pack': TREES_PACK, 'lod': '', 'structure': None, 'size': size, 'small': True,
                      'parts': [{'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb', 'hk_hkt': f'{ps}_hk.hkt',
                                 'y0': 0.0, 'y1': size[1]}]}

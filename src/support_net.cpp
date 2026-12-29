@@ -47,11 +47,11 @@
 #include "enemy_control_protocol.h"
 #include "runeblade.h"
 #include "terrain_destruct.h"
-#include "building_structure_runtime.h"
 #include "airdrop.h"
 #include "support_arrival.h"
 #include "combined_arms.h"
 #include "fortress_aa.h"
+#include "voxel_runtime.h"
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -316,7 +316,7 @@ void RegisterPluginChannels() noexcept {
     put(RuneBladeMeleeNetChannel(),plugin_net::laneInput);
     put(ZwRingGunNetChannel(),plugin_net::laneOther);
     put(TerrainDestructNetChannel(),plugin_net::laneBulk);
-    put(BuildingNetChannel(),plugin_net::laneBulk);
+    put(voxel::VoxelNetChannel(),plugin_net::laneBulk);
     put(AirdropNetChannel(),plugin_net::laneSupport);
     put(ArrivalNetChannel(),plugin_net::laneSupport);
     put(CombinedArmsNetChannel(),plugin_net::laneVehicle);

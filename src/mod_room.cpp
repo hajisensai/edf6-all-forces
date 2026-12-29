@@ -263,7 +263,7 @@ void ExplainTerrainRefusal(bool missingOrBad,std::uint64_t host,std::uint64_t mi
     if(missingOrBad)
         swprintf_s(text,EDF_TR(L"无法读取房间的地形破坏数据指纹（AF_TERRAIN），无法加入房间。\n\n请双方安装同一版本的全军出击安装包后再联机。"));
     else
-        swprintf_s(text,EDF_TR(L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016llX%ls），无法加入房间。\n\n"
+        swprintf_s(text,EDF_TR(L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者不一致（开房者 %016llX，本机 %016llX%ls），无法加入房间。\n\n"
                           L"请双方安装同一版本的全军出击安装包后再联机。"),
                    static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? EDF_TR(L"：本机未安装") : L"");
     char key[96]{};

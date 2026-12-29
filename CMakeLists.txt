@@ -167,7 +167,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/plans/feature-vehicle-shield.md).
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_wreck_group.cpp src/building_sync.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_views.cpp src/building_wreck_group.cpp)
 # The origin shift probe, run only on the autopilot's `probe swshift` (src/streamworld_shift.cpp; the pure part
 # src/streamworld_shift_logic.h, tools/streamworld_shift_check.cpp; docs/re/streamworld-re.md §9.1).
 target_sources(EDF6VehicleCrew PRIVATE src/streamworld_shift.cpp)
@@ -324,6 +324,16 @@ add_custom_target(edf6_build_id
     BYPRODUCTS "${CMAKE_BINARY_DIR}/generated/build_id.h"
     COMMENT "Recording the build's commit" VERBATIM)
 add_dependencies(EDF6VehicleCrew edf6_build_id)
+# generated/voxel_rules.h: which shapes the voxel buildings get, as one number (cmake/voxel_rules.cmake), for who is let into a room.
+set(EDF6_VOXEL_RULES src/voxel_carve.cpp src/voxel_structure.cpp src/voxel_boxes.cpp src/voxel_codec.cpp src/voxel_forms.cpp src/voxel_source.cpp
+    src/voxel_stock.cpp src/voxel_types.h src/voxel_core.h src/voxel_core_detail.h src/voxel_forms.h src/voxel_source.h src/voxel_stock.h)
+set(_voxel_rules ${EDF6_VOXEL_RULES})
+list(TRANSFORM _voxel_rules PREPEND "${CMAKE_SOURCE_DIR}/")
+add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/generated/voxel_rules.h"
+    COMMAND "${CMAKE_COMMAND}" "-DSRC=${CMAKE_SOURCE_DIR}" "-DFILES=${EDF6_VOXEL_RULES}" "-DOUT=${CMAKE_BINARY_DIR}/generated/voxel_rules.h"
+            -P "${CMAKE_SOURCE_DIR}/cmake/voxel_rules.cmake"
+    DEPENDS ${_voxel_rules} "${CMAKE_SOURCE_DIR}/cmake/voxel_rules.cmake" COMMENT "Numbering the voxel buildings' rules" VERBATIM)
+target_sources(EDF6VehicleCrew PRIVATE "${CMAKE_BINARY_DIR}/generated/voxel_rules.h")
 target_include_directories(EDF6VehicleCrew PRIVATE third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(EDF6VehicleCrew PRIVATE xaudio2 sapi ole32)
 target_compile_options(EDF6VehicleCrew PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -370,9 +380,13 @@ endif()
 # the texture encoders, PNG's scanline filters, 3D Recast NavMesh baker):
 # pylib/edf6native.py loads them with ctypes, tools/build_release.py bundles the DLL. Each is a port of a Python
 # reference that stays the fallback (tests/test_native_*.py: the same bytes).
+# The voxel buildings' judge (native/voxel_bake.cpp, voxel_hold.cpp) is no port: it is the plugin's own core.
+set(EDF6_VOXEL_CORE src/voxel_carve.cpp src/voxel_structure.cpp src/voxel_boxes.cpp src/voxel_codec.cpp src/voxel_forms.cpp)
 # MODULE, not SHARED: nothing links it, and SHARED libraries are the game's plugins (selftest pack_ships_every_plugin).
-add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp native/underlay.cpp native/navbake.cpp native/hkcms_native.cpp native/nav_clip.cpp native/cockpit_ray.cpp)
-target_link_libraries(edf6cmpl PRIVATE recast)
+add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp native/underlay.cpp native/navbake.cpp native/hkcms_native.cpp native/nav_clip.cpp native/cockpit_ray.cpp
+            native/voxel_bake.cpp native/voxel_hold.cpp native/voxel_measure.cpp src/voxel_source.cpp src/voxel_stock.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(edf6cmpl PRIVATE src native)
+target_link_libraries(edf6cmpl PRIVATE recast cabinet)
 target_compile_options(edf6cmpl PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(edf6cmpl PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pylib")
 set(INSTALL_TILES_DLL "${CMAKE_BINARY_DIR}/pylib/edf_tiles.dll")
@@ -2093,6 +2107,12 @@ add_test(NAME streamworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURC
 add_test(NAME world_fit_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/world_fit_analyze_test.py")
 # The whole big world's verdict (tests/autopilot/bigworld_analyze.py) and its run script's missions, on a made-up launch.
 add_test(NAME bigworld_analyze COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/bigworld_analyze_test.py")
+# The voxel buildings' probe and acceptance (docs/plan-2026-12-22-voxel-buildings.md §10, §11): the verdicts on made-up launches,
+# held to the rows tests/autopilot/voxel_probe.cpp writes; the runner's photo handshake, mission and map check without the game.
+add_test(NAME voxel_judge COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_judge.py")
+add_test(NAME voxel_probe_run COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_probe_run.py")
+add_test(NAME voxel_city_run COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_city_run.py")
+add_test(NAME bigworld_voxel COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bigworld_voxel.py")
 # The AI's step read on the game's own city map (tests/autopilot/stock_ai_step.py): its missions and its reading, on made-up rows.
 add_test(NAME stock_ai_step COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/stock_ai_step_test.py")
 add_dependencies(offline_checks pjet_turn_sim)
@@ -2528,7 +2548,7 @@ add_library(EDF6Autopilot MODULE EXCLUDE_FROM_ALL tests/autopilot/autopilot.cpp 
             tests/autopilot/wdenergy_probe.cpp tests/autopilot/hector_probe.cpp tests/autopilot/players_probe.cpp
             tests/autopilot/plasma_probe.cpp tests/autopilot/building_probe.cpp tests/autopilot/mushroom_probe.cpp
             tests/autopilot/umbra_probe.cpp tests/autopilot/heap_probe.cpp tests/autopilot/physics_probe.cpp
-            tests/autopilot/audio_mute.cpp)
+            tests/autopilot/audio_mute.cpp tests/autopilot/voxel_probe.cpp)
 target_include_directories(EDF6Autopilot PRIVATE third_party/EDFModLoader)
 target_link_libraries(EDF6Autopilot PRIVATE edf6common psapi ole32)
 target_include_directories(EDF6Autopilot PRIVATE common)
@@ -2568,28 +2588,189 @@ target_include_directories(ground_scorch_test PRIVATE src common)
 target_compile_options(ground_scorch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ground_scorch_test)
 add_test(NAME ground_scorch COMMAND ground_scorch_test)
-add_executable(building_voxel_motion_test tests/building_voxel_motion_test.cpp)
-target_compile_options(building_voxel_motion_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(offline_checks building_voxel_motion_test)
-add_test(NAME building_voxel_motion COMMAND building_voxel_motion_test)
-# How a collapse's storeys move from their release into the native's pieces, and what a blast gives the part it breaks off
-# (src/building_voxel_motion.h SweepGroup / DebrisMotion, src/building_blast_push.h; docs/re/building-collapse-re.md §6.9).
-add_executable(building_collapse_motion_test tests/building_collapse_motion_test.cpp)
-target_include_directories(building_collapse_motion_test PRIVATE src)
-target_compile_options(building_collapse_motion_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(offline_checks building_collapse_motion_test)
-add_test(NAME building_collapse_motion COMMAND building_collapse_motion_test)
-# One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/re/building-collapse-re.md §6.8).
+# One building's wreck in one collision group (src/building_wreck_group_logic.h, docs/building-collapse-re.md §6.8).
 add_executable(building_wreck_group_test tests/building_wreck_group_test.cpp)
 target_compile_options(building_wreck_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks building_wreck_group_test)
 add_test(NAME building_wreck_group COMMAND building_wreck_group_test)
 add_test(NAME building_wreck_group_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/building_wreck_group_guard.py")
-add_executable(building_sync_test tests/building_sync_test.cpp src/building_sync.cpp)
-target_include_directories(building_sync_test PRIVATE src common)
-target_compile_options(building_sync_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_dependencies(offline_checks building_sync_test)
-add_test(NAME building_sync COMMAND building_sync_test)
+# The voxel buildings' interfaces (src/voxel_*.h; docs/plan-2026-12-22-voxel-buildings.md).
+add_executable(voxel_contract_test tests/voxel_contract_test.cpp)
+target_include_directories(voxel_contract_test PRIVATE src common)
+target_compile_options(voxel_contract_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_contract_test)
+add_test(NAME voxel_contract COMMAND voxel_contract_test)
+# Their core: what an event takes out, what holds, the collision's boxes, the bytes (src/voxel_core.h).
+foreach(part carve structure rubble boxes codec forms)
+    add_executable(voxel_${part}_test tests/voxel_${part}_test.cpp ${EDF6_VOXEL_CORE})
+    target_include_directories(voxel_${part}_test PRIVATE src)
+    target_compile_options(voxel_${part}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_dependencies(offline_checks voxel_${part}_test)
+    add_test(NAME voxel_${part} COMMAND voxel_${part}_test)
+endforeach()
+# Their collision and what falls off them (src/voxel_collision.h, src/voxel_motion.h), against a port that records.
+foreach(part collision motion)
+    add_executable(voxel_${part}_test tests/voxel_${part}_test.cpp src/voxel_collision.cpp src/voxel_motion.cpp src/voxel_motion_rules.cpp
+        ${EDF6_VOXEL_CORE})
+    target_include_directories(voxel_${part}_test PRIVATE src common)
+    target_compile_options(voxel_${part}_test PRIVATE /W4 /WX /utf-8 /permissive-)
+    add_dependencies(offline_checks voxel_${part}_test)
+    add_test(NAME voxel_${part} COMMAND voxel_${part}_test)
+endforeach()
+# What the runtime decides by sums alone (src/voxel_runtime.h, below its line).
+add_executable(voxel_schedule_test tests/voxel_schedule_test.cpp src/voxel_schedule.cpp)
+target_include_directories(voxel_schedule_test PRIVATE src common)
+target_compile_options(voxel_schedule_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_schedule_test)
+add_test(NAME voxel_schedule COMMAND voxel_schedule_test)
+# The game's side of it compiled with the offline checks too; only the plugin links it.
+add_library(voxel_havok_compile OBJECT src/voxel_havok.cpp)
+target_include_directories(voxel_havok_compile PRIVATE src common third_party/EDFModLoader)
+target_compile_options(voxel_havok_compile PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_havok_compile)
+# The shapes themselves, made by the real EDF.dll's functions, against the matter they stand for.
+add_executable(voxel_shape_native_test EXCLUDE_FROM_ALL tests/voxel_shape_native_test.cpp src/voxel_havok_shape.cpp src/voxel_collision.cpp src/voxel_motion_rules.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(voxel_shape_native_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(voxel_shape_native_test PRIVATE edf6common)
+target_compile_options(voxel_shape_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_shape_native_test)
+add_test(NAME voxel_shape_native COMMAND voxel_shape_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(voxel_shape_native PROPERTIES SKIP_RETURN_CODE 77)
+# The voxel surface's compute shaders (src/voxel_shaders.h), compiled here: whatever builds src/voxel_surface.cpp calls
+# edf6_voxel_shaders(<target>) to have their bytecode, voxel_shaders_code.inc.
+add_executable(voxel_shader_compile EXCLUDE_FROM_ALL tools/voxel_shader_compile.cpp)
+target_include_directories(voxel_shader_compile PRIVATE src common)
+target_link_libraries(voxel_shader_compile PRIVATE d3dcompiler)
+target_compile_options(voxel_shader_compile PRIVATE /W4 /WX /utf-8 /permissive-)
+set(EDF6_VOXEL_SHADERS "${CMAKE_BINARY_DIR}/generated/voxel/voxel_shaders_code.inc")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated/voxel")
+add_custom_command(OUTPUT "${EDF6_VOXEL_SHADERS}"
+  COMMAND voxel_shader_compile "${EDF6_VOXEL_SHADERS}"
+  DEPENDS voxel_shader_compile
+  COMMENT "Compiling the voxel surface's shaders" VERBATIM)
+add_custom_target(voxel_shaders_code DEPENDS "${EDF6_VOXEL_SHADERS}")
+function(edf6_voxel_shaders target)
+  add_dependencies(${target} voxel_shaders_code)
+  target_include_directories(${target} PRIVATE "${CMAKE_BINARY_DIR}/generated/voxel")
+endfunction()
+# The voxel buildings' surface: the plan and the compute shaders, run on WARP (src/voxel_surface*.cpp, src/voxel_shaders.h).
+add_executable(voxel_surface_test EXCLUDE_FROM_ALL tests/voxel_surface_test.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp src/voxel_collision.cpp
+    src/voxel_motion.cpp src/voxel_motion_rules.cpp ${EDF6_VOXEL_CORE})
+edf6_voxel_shaders(voxel_surface_test)
+# The voxel buildings in the plugin (src/voxel_runtime.h; docs/plan-2026-12-22-voxel-buildings.md).
+target_sources(EDF6VehicleCrew PRIVATE src/voxel_runtime.cpp src/voxel_mark.cpp src/voxel_hits.cpp src/voxel_world.cpp src/voxel_selfcheck.cpp src/voxel_yard.cpp src/voxel_work.cpp src/voxel_litter.cpp
+    src/voxel_city.cpp src/voxel_prebake.cpp src/voxel_origin.cpp src/voxel_stock.cpp
+    src/voxel_schedule.cpp src/voxel_source.cpp src/voxel_net.cpp src/voxel_collision.cpp src/voxel_havok.cpp src/voxel_havok_shape.cpp src/voxel_motion.cpp
+    src/voxel_motion_rules.cpp src/voxel_render.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp ${EDF6_VOXEL_CORE})
+target_link_libraries(EDF6VehicleCrew PRIVATE cabinet)
+edf6_voxel_shaders(EDF6VehicleCrew)
+target_include_directories(voxel_surface_test PRIVATE src common)
+target_link_libraries(voxel_surface_test PRIVATE d3d11 dxguid)
+target_compile_options(voxel_surface_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_surface_test)
+foreach(part plan reach formed level city planes versions bodies stray slant5 slant10 slant30 slant45 gable outlines1 outlines2 tall hits30 hits46 hits80 many2 many26 many39 battered pixels blast)
+  add_test(NAME voxel_surface_${part} COMMAND voxel_surface_test ${part})
+  set_tests_properties(voxel_surface_${part} PROPERTIES TIMEOUT 170)
+endforeach()
+# A stock building's bodies stray and their look, over memory laid out as 0x157580 and 0x17C9F0 leave it (src/voxel_stock_look.h).
+add_executable(voxel_stock_look_test EXCLUDE_FROM_ALL tests/voxel_stock_look_test.cpp)
+target_include_directories(voxel_stock_look_test PRIVATE src common)
+target_link_libraries(voxel_stock_look_test PRIVATE edf6common)
+target_compile_options(voxel_stock_look_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_stock_look_test)
+add_test(NAME voxel_stock_look COMMAND voxel_stock_look_test)
+# The surface in the game's passes (src/voxel_render.cpp): its pure half, and the hooks run on WARP over a renderer laid out as the
+# game's, four recording threads at once; then the sites against the real EDF.dll.
+add_executable(voxel_render_test EXCLUDE_FROM_ALL tests/voxel_render_test.cpp src/voxel_render.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp)
+edf6_voxel_shaders(voxel_render_test)
+target_compile_definitions(voxel_render_test PRIVATE EDF6_VOXEL_RENDER_TEST)
+target_include_directories(voxel_render_test PRIVATE src common)
+target_link_libraries(voxel_render_test PRIVATE edf6common d3d11 dxguid d3dcompiler)
+target_compile_options(voxel_render_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_render_test)
+foreach(part logic install draw fault)
+  add_test(NAME voxel_render_${part} COMMAND voxel_render_test ${part})
+  set_tests_properties(voxel_render_${part} PROPERTIES TIMEOUT 170)
+endforeach()
+add_test(NAME voxel_render_sites COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/voxel_render_sites_test.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(voxel_render_sites PROPERTIES SKIP_RETURN_CODE 77)
+# The fracture material (pylib/voxel_fracture.py): its numbers against src/voxel_shaders.h, the tiles repeating, the mdb read back.
+add_test(NAME voxel_fracture COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_fracture.py")
+# The packs' names as the plugin reads and asks them (src/map_pack_names.h), and the fracture pack from its generator to that lookup.
+add_executable(map_pack_names_test EXCLUDE_FROM_ALL tests/map_pack_names_test.cpp)
+target_include_directories(map_pack_names_test PRIVATE src)
+target_compile_options(map_pack_names_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks map_pack_names_test)
+add_test(NAME map_pack_names COMMAND map_pack_names_test)
+add_test(NAME voxel_fracture_pack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/voxel_fracture_pack_test.py" "$<TARGET_FILE:map_pack_names_test>")
+set_tests_properties(voxel_fracture_pack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 170)
+# The damaged buildings and their frame (src/voxel_yard.h, src/voxel_work.h): what is met is what is drawn, tick by tick.
+add_executable(voxel_yard_test tests/voxel_yard_test.cpp src/voxel_hits.cpp src/voxel_selfcheck.cpp src/voxel_yard.cpp src/voxel_work.cpp src/voxel_litter.cpp src/voxel_schedule.cpp src/voxel_source.cpp src/voxel_origin.cpp src/voxel_net.cpp
+    src/voxel_collision.cpp src/voxel_motion.cpp src/voxel_motion_rules.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp ${EDF6_VOXEL_CORE})
+edf6_voxel_shaders(voxel_yard_test)
+target_include_directories(voxel_yard_test PRIVATE src common)
+target_link_libraries(voxel_yard_test PRIVATE d3d11 dxguid)
+target_compile_options(voxel_yard_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_yard_test)
+foreach(part hole stock heard late broken apart midway turned demolished veiled wade stuck leaving melted falls leaves people room remote kept fault refused dug sunken cellars basement full cut again leaning sinks forms hang fire budget turns decided timeup lies lieshigh cheap self pictures strays heaps lanes nearest sunk origin relaid inside wayout first)
+  add_test(NAME voxel_yard_${part} COMMAND voxel_yard_test ${part})
+  set_tests_properties(voxel_yard_${part} PROPERTIES TIMEOUT 170)
+endforeach()
+set_tests_properties(voxel_yard_heaps PROPERTIES TIMEOUT 300)       # its pictures are drawn on the processor: 110 to 170 s beside another test
+# The same of any building, the installed game's and all the generated ones (tools/voxel_break.py): by hand; what it found stays as cases of voxel_yard_test.
+add_executable(voxel_break_check EXCLUDE_FROM_ALL tests/voxel_break_check.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp src/voxel_collision.cpp
+    src/voxel_motion.cpp src/voxel_motion_rules.cpp ${EDF6_VOXEL_CORE})
+edf6_voxel_shaders(voxel_break_check)
+target_include_directories(voxel_break_check PRIVATE src common tests)
+target_link_libraries(voxel_break_check PRIVATE d3d11 dxguid)
+target_compile_options(voxel_break_check PRIVATE /W4 /WX /utf-8 /permissive-)
+# Pictures of the same surface without the game (tools/voxel_surface_shot.py): by hand, no test.
+add_executable(voxel_surface_shot EXCLUDE_FROM_ALL tools/voxel_surface_shot.cpp src/voxel_surface.cpp src/voxel_surface_plan.cpp)
+edf6_voxel_shaders(voxel_surface_shot)
+target_include_directories(voxel_surface_shot PRIVATE src common)
+target_link_libraries(voxel_surface_shot PRIVATE d3d11 dxguid d3dcompiler)
+target_compile_options(voxel_surface_shot PRIVATE /W4 /WX /utf-8 /permissive-)
+# The stock blast mark kept off them, and the soot in its place (src/voxel_mark.h).
+add_executable(voxel_mark_test EXCLUDE_FROM_ALL tests/voxel_mark_test.cpp src/voxel_mark.cpp src/gpufx/gpufx_shapes.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(voxel_mark_test PRIVATE src common)
+target_link_libraries(voxel_mark_test PRIVATE edf6common)
+target_compile_options(voxel_mark_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_mark_test)
+add_test(NAME voxel_mark COMMAND voxel_mark_test)
+# Where a building's cells come from (src/voxel_source.h): from a recipe; and what the installer bakes from a stock one.
+add_executable(voxel_source_test tests/voxel_source_test.cpp src/voxel_source.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(voxel_source_test PRIVATE src)
+target_compile_options(voxel_source_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_source_test edf6cmpl)
+add_test(NAME voxel_source COMMAND voxel_source_test)
+add_test(NAME voxel_bake COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_bake.py")
+# The pure part of their probe (tests/autopilot/voxel_probe.cpp).
+add_executable(voxel_probe_logic_test tests/voxel_probe_logic_test.cpp)
+target_include_directories(voxel_probe_logic_test PRIVATE tests src common)
+target_compile_options(voxel_probe_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_probe_logic_test)
+add_test(NAME voxel_probe_logic COMMAND voxel_probe_logic_test)
+# The whole of the city's run without the game: the probe itself on a made town, from its command to its last row, and the judge on those.
+add_executable(voxel_probe_city_test EXCLUDE_FROM_ALL tests/voxel_probe_city_test.cpp)
+target_include_directories(voxel_probe_city_test PRIVATE tests src common)
+target_link_libraries(voxel_probe_city_test PRIVATE edf6common d3d11 dxguid)
+target_compile_options(voxel_probe_city_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_probe_city_test)
+add_test(NAME voxel_probe_city COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/voxel_probe_city_run_test.py" "$<TARGET_FILE:voxel_probe_city_test>")
+add_test(NAME voxel_stock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_voxel_stock.py")
+add_test(NAME make_voxel_stock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_make_voxel_stock.py")
+# The game's own buildings: made before they are hit (src/voxel_prebake.h), and found in their map (src/voxel_city.h).
+add_executable(voxel_prebake_test EXCLUDE_FROM_ALL tests/voxel_prebake_test.cpp src/voxel_prebake.cpp)
+target_include_directories(voxel_prebake_test PRIVATE src common)
+target_compile_options(voxel_prebake_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_prebake_test)
+add_test(NAME voxel_prebake COMMAND voxel_prebake_test)
+add_executable(voxel_city_test EXCLUDE_FROM_ALL tests/voxel_city_test.cpp src/voxel_city.cpp src/step_objects_hook.cpp src/voxel_prebake.cpp src/voxel_origin.cpp src/voxel_stock.cpp src/voxel_source.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(voxel_city_test PRIVATE src common)
+target_link_libraries(voxel_city_test PRIVATE edf6common cabinet)
+target_compile_options(voxel_city_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_city_test edf6cmpl)
+add_test(NAME voxel_city COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/voxel_city_test.py" "$<TARGET_FILE:voxel_city_test>")
 add_executable(terrain_grass_test tests/terrain_grass_test.cpp)
 target_include_directories(terrain_grass_test PRIVATE src common)
 target_compile_options(terrain_grass_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -2678,7 +2859,22 @@ target_compile_options(streamworld_props_check PRIVATE /W4 /WX /utf-8 /permissiv
 set_target_properties(streamworld_props_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_dependencies(offline_checks streamworld_props_check)
 add_test(NAME streamworld_props_check COMMAND streamworld_props_check)
-# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/re/streamworld-objects-re.md).
+# What they decide by the voxel buildings (src/streamworld_props_voxel.h), and that the runtime does decide by it.
+add_executable(streamworld_props_voxel_test EXCLUDE_FROM_ALL tests/streamworld_props_voxel_test.cpp src/voxel_origin.cpp src/voxel_source.cpp ${EDF6_VOXEL_CORE})
+target_include_directories(streamworld_props_voxel_test PRIVATE src common)
+target_link_libraries(streamworld_props_voxel_test PRIVATE edf6common)
+target_compile_options(streamworld_props_voxel_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks streamworld_props_voxel_test)
+add_test(NAME streamworld_props_voxel COMMAND streamworld_props_voxel_test)
+add_test(NAME streamworld_props_voxel_guard COMMAND "${EDF6_GUARDS}" --root "${CMAKE_SOURCE_DIR}" streamworld_props_voxel_guard)
+# The game behind the voxel buildings (src/voxel_world.cpp) over a game that is not there: who is where, once a frame and after a move.
+add_executable(voxel_world_test EXCLUDE_FROM_ALL tests/voxel_world_test.cpp src/voxel_world.cpp)
+target_include_directories(voxel_world_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(voxel_world_test PRIVATE edf6common)
+target_compile_options(voxel_world_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks voxel_world_test)
+add_test(NAME voxel_world COMMAND voxel_world_test)
+# The map model renderer's arrays grown under a running draw (src/render_arrays.cpp, docs/streamworld-objects-re.md).
 add_executable(render_arrays_check EXCLUDE_FROM_ALL tools/render_arrays_check.cpp)
 target_compile_options(render_arrays_check PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(render_arrays_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -4258,6 +4454,16 @@ target_sources(EDF6VehicleCrew PRIVATE src/carrier_drone_net.cpp src/support_sou
 edf6_feedback_fixture(carrier_drone_net_test carrier_drone_net tests/carrier_drone_net_test.cpp)
 target_sources(carrier_drone_net_test PRIVATE src/carrier_drone_net.cpp)
 edf6_feedback_fixture(support_source_test support_source tests/support_source_test.cpp)
+# The voxel buildings online (src/voxel_net.h): a host and its guests with the real core on a net that loses, doubles and
+# reorders, and on the same room. Every case: ctest --test-dir build -R ^voxel_net_
+edf6_feedback_fixture(voxel_net_test voxel_net_wire tests/voxel_net_test.cpp wire)
+target_sources(voxel_net_test PRIVATE src/voxel_net.cpp ${EDF6_VOXEL_CORE} src/support_protocol.cpp)
+foreach(_voxel_net_case state gap closed join run bus roles)
+  add_test(NAME voxel_net_${_voxel_net_case} COMMAND voxel_net_test ${_voxel_net_case})
+endforeach()
+foreach(_voxel_net_seed 1 2 3 4)
+  add_test(NAME voxel_net_loss_${_voxel_net_seed} COMMAND voxel_net_test loss ${_voxel_net_seed})
+endforeach()
 # The online channels on a room of machines in one process (tests/netbus_fixture.h: 1 host + 3 guests over a stand-in for
 # EDF6Coop's extension transport; docs/notes/support-network.md 「离线多端测试总线」): every case `ctest --test-dir build -R ^netbus_`.
 edf6_feedback_fixture(netbus_test netbus_bus tests/netbus_test.cpp bus)

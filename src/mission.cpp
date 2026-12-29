@@ -63,6 +63,7 @@
 #include "commander.h"
 #include "texture_pool.h"
 #include "module.h"
+#include "voxel_runtime.h"
 #include <iterator>
 
 namespace crew {
@@ -139,6 +140,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
+        voxel::VoxelBuildingsSceneOver(); // the damaged buildings' bodies, draws and surfaces, before the Preloads they stand in for (voxel_runtime.h)
         StreamWorldPropsSceneOver(); // the streamed props' Preloads freed while their map is still there (streamworld_props.h)
         mappacks::SceneOver();       // ...then their map packs closed: the next place needs the slots (map_packs.h)
         RenderArraysSceneOver();     // the map renderer's outgrown arrays, after the last builder of the scene (render_arrays.h)

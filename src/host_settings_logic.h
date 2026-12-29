@@ -35,7 +35,7 @@
 // leaves the room (room_pack.cpp). In this word rather than a key of its own: this process already publishes
 // EDF6COOP_MEMBER_ATTRIBUTE_MAX_KEYS (16) distinct keys.
 // Word v7 (2026-11-30, room protocol 37) adds g=, this member's installed terrain dig data (terrain_destruct.h
-// TerrainDestructFingerprint: every Mods\MAP\*.DESTRUCT's name and hash, 16 upper-case hex digits, 0 none): a guest
+// TerrainDestructFingerprint: every Mods\MAP\*.DESTRUCT's name and hash, the voxel cities', 16 upper-case hex digits, 0 none): a guest
 // digs by its host's events on its own copy of the map's data, so a guest whose g= is not its host's leaves the room
 // with the reason said (room_pack.cpp) rather than dig other craters than the host's.
 //
@@ -88,7 +88,9 @@ inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|k
 // (room_pack.h TerrainDestructRefusal), so a host digging then would leave that guest's ground whole where the host's is
 // dug: the host's gate (TerrainMemberRefusal) closes terrain destruction for the whole room instead (room protocol 38).
 inline constexpr std::uint32_t kStateRoomDig=0x80000000u;
-inline constexpr std::uint32_t kStateBuildingPhysics=0x40000000u;
+// The host's buildings break by voxels, and the hooks for it are in place (building_structure_runtime.h): a guest whose hooks are not
+// would stand where the host's walls are and walk where its floors are gone, so it leaves the room (room_pack.cpp).
+inline constexpr std::uint32_t kStateVoxelBuildings=0x40000000u;
 // The host's ExplosionModel (blast_wave.h): set in a word whose ini has it on. A guest plays by its host's bit
 // (ExplosionModelAtSync), so a damage settled late on one machine and at once on another never mixes in one room.
 inline constexpr std::uint32_t kStateExplosionModel=0x20000000u;

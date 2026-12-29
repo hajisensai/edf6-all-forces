@@ -11,6 +11,7 @@
 #include "edf/step_objects.h"
 #include "edf/step_prefetch.h"
 #include "object_update_mt.h"
+#include "voxel_runtime.h"
 
 namespace crew {
 namespace {
@@ -42,13 +43,17 @@ void __fastcall FlushRelease(void* system) {
     reinterpret_cast<SystemFn>(image+kRelease)(system);
     stepobj::Released(false);
 }
+// Every way out of a scene comes by here (a mission's end, a retry, another map, the title, the game's end), and both Havok worlds go
+// in it: what has bodies in them, or holds an object that has, lets go first.
 void __fastcall Teardown(void* system) {
+    voxel::VoxelBuildingsWorldOver();
     stepobj::Releasing();
     reinterpret_cast<SystemFn>(image+kTeardown)(system);
     stepobj::Released(false);
     stepobj::Close();   // the scene's lists are empty: the next frame's release reopens
 }
 
+bool hooked=false;
 struct Site { unsigned rva,target; void* hook; };
 
 bool CallsTarget(const Site& s) noexcept {
@@ -79,7 +84,9 @@ bool InstallStepObjects() noexcept {
         return false;
     }
     stepobj::Install(reinterpret_cast<const void* const*>(image+gameframe::kSystem));
+    hooked=true;
     Log("STEPOBJ release sites=%u teardown sites=%u",static_cast<unsigned>(1+kFlushCount),static_cast<unsigned>(kTeardownCount));
     return true;
 }
+bool TeardownsHooked() noexcept { return hooked; }
 }  // namespace crew

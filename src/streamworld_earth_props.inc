@@ -101,7 +101,7 @@ struct SurveyModels {
             views[i]=sp::SingleStoreyView(t);
             // Every slab in one structural building belongs to the same
             // checked pack. Never request additional archives or debris.
-            if(geometry && (source.Structure(i) || views[i])) {
+            if(geometry && views[i]) {
                 for(std::uint32_t k=0;k<t.parts;++k) {
                     const auto u16=sp::WideString(t.PartName(k,sp::kNameMdb));
                     const auto* key=reinterpret_cast<const wchar_t*>(u16.c_str());
@@ -129,6 +129,7 @@ struct EarthRead {
     SurveySpot requested;
     double x=0,z=0;
     std::shared_ptr<sp::LiveTable> rows;
+    sp::Origins recipes;
     std::shared_ptr<const sp::OpenGround> open;
     std::vector<std::string> packs;
     std::shared_ptr<mappacks::PreparedPlace> index;
@@ -177,6 +178,8 @@ DWORD WINAPI ReadEarthWorker(void* arg) noexcept {
     try {
         if(r.requested && !r.cancel.load(std::memory_order_acquire))
             r.rows=ReadEarthProps(r.folder,*r.world,r.x,r.z,r.packs,&r.cancel);
+        std::string badRecipe;
+        if(r.rows && !sp::OriginsOf(*r.rows,true,&r.recipes,&badRecipe))r.rows.reset();
         if(!r.cancel.load(std::memory_order_acquire) && (!r.requested || r.rows)) {
             const double start=NowMs();
             if(r.rows)r.open=std::make_shared<const sp::OpenGround>(r.rows);

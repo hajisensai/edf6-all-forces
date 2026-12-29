@@ -154,6 +154,25 @@ def _segments_cross(a, b, c, d) -> bool:  # noqa: ANN001
     return o1 * o2 < 0 and o3 * o4 < 0
 
 
+def first_crossing(a: np.ndarray, b: np.ndarray, block: int = 1 << 20) -> tuple[int, int] | None:
+    """The first two (i, then j > i) of the edges a[i] -> b[i] that cross, as _segments_cross; whole numbers under 2^29."""
+    a, b = np.asarray(a, np.int64).reshape(-1, 2), np.asarray(b, np.int64).reshape(-1, 2)
+    if len(a) and max(int(np.abs(a).max()), int(np.abs(b).max())) >= 1 << 29:
+        raise ValueError('an outline too far out')
+
+    def side(p, q, r):  # noqa: ANN001, ANN202
+        return np.sign((q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]))
+    rows = max(1, block // max(1, len(a)))
+    for i in range(0, len(a), rows):
+        p, q, c, d = a[i:i + rows, None], b[i:i + rows, None], a[None, i:], b[None, i:]
+        hit = (side(p, q, c) * side(p, q, d) < 0) & (side(c, d, p) * side(c, d, q) < 0)
+        hit &= np.arange(hit.shape[1]) > np.arange(len(hit))[:, None]
+        if hit.any():
+            n = int(hit.argmax()) if hit.any(1)[0] else int(np.flatnonzero(hit.any(1))[0]) * hit.shape[1] + int(hit[hit.any(1)][0].argmax())
+            return i + n // hit.shape[1], i + n % hit.shape[1]
+    return None
+
+
 def self_intersects(ring: np.ndarray) -> bool:
     n = len(ring)
     for i in range(n):

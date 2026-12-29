@@ -45,6 +45,19 @@ constexpr std::uint16_t kColumnCapacity=UINT16_MAX;
 inline std::uint16_t AvailableLayers(float height,float floor) noexcept {
     return static_cast<std::uint16_t>(std::clamp((height-floor)/kVoxelHeight,0.0f,static_cast<float>(kColumnCapacity)));
 }
+// When something that was not found is looked for again, by the game's frames: half a second after, then ever later, up to every ten.
+class LookAgain {
+public:
+    bool Due(std::uint64_t frame) const noexcept { return !wait_ || frame>=next_; }
+    bool Failed(std::uint64_t frame) noexcept {         // true: the first time
+        const bool first=!wait_;
+        wait_=first ? 30 : (std::min)(wait_*2,std::uint64_t{600});
+        next_=frame+wait_;
+        return first;
+    }
+private:
+    std::uint64_t next_=0,wait_=0;
+};
 constexpr float kExitGrade=0.70f;  // rise/run a crater wall may add to the ground's own slope, about 35 degrees
 constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a stock u16 leaf
 

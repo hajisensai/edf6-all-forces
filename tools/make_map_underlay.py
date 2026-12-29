@@ -311,7 +311,7 @@ def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup | dict[str, str
 
 
 def build_map(maps: Maps, name: str, stats: bool = False, clone: bool | None = None,
-              read: Callable[[str], bytes | None] | None = None, stock: tuple[str, ...] | None = None
+              read: Callable[[str], bytes | None] | None = None
               ) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
     game's ledger): first make each city ground block placed several times one model per placement (pylib/map_clone.py;
@@ -326,24 +326,10 @@ def build_map(maps: Maps, name: str, stats: bool = False, clone: bool | None = N
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
     if clone is None:
         clone = clonable(ledger.Ledger(maps.root), name)
-    # The stock-only conversion writes all three map files together under this installer owner,
-    # so uninstall restores the native building and its archives together.
-    import building_split
-    split = bool(clone and building_split.candidates(bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))))
-    if split:
-        basis = stock if stock is not None else stock_basis(ledger.Ledger(maps.root), name)
-        split = set(basis) == {'MAC', 'MAD', 'RAB'}
-    needs_rab = split or map_underlay.MapLookup.from_mac(mac).blocks
+    needs_rab = map_underlay.MapLookup.from_mac(mac).blocks
     archive = read(f'{name}.RAB') if needs_rab else None
-    original = mac
-    if split and archive is not None:
-        mac, archive, mad = building_split.convert(mac, archive, mad)
     with map_underlay.decoded():
-        baseline, output, report = _build_map(name, mad, mac, archive, stats, clone)
-    if baseline is not None and original != mac:
-        report.files.setdefault('MAC', mac)
-        report.files.setdefault('RAB', archive)
-    return baseline, output, report
+        return _build_map(name, mad, mac, archive, stats, clone)
 
 
 def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool,
@@ -495,7 +481,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock),
                              lambda n: maps.digest(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
     if check:
-        mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read, stock=spec.stock)
+        mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read)
         if mad is None:
             return name, time.perf_counter() - started, out, None, None, False
         problems, stats = map_underlay.verify(out)
@@ -511,7 +497,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
         cached = value is not None and value.get('why') is None
         writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
-        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
+        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read)
         if mad is None:
             value = {'why': out}
         else:

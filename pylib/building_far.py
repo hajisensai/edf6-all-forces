@@ -3,7 +3,7 @@ docs/notes/streamworld-props.md §8.2; docs/notes/streamworld-buildings.md §far
 
 A group is the buildings of one grid cell (FAR_CELL m) of one stream block, cut in halves along its longer side while
 it has more than FAR_MOST members or its footprints span more than FAR_DIAG_MAX. Its low model is one .mdb in the group's frame: origin at the group's pos (the
-members' centroid, y the lowest member's ground), y 0 the ground, every member's LOD parts turned by its yaw and moved to its
+members' centroid, y the lowest member's ground), y 0 the ground, every member's parts over the ground, those it has near, turned by its yaw and moved to its
 place relative to that origin, their bottoms pushed down by their own skirt, at least FAR_SKIRT m
 (cover the ground's ups and downs). No collision,
 no _lod, its own stem (never a building's). Groups with the same members' shapes at the same offsets share a model.

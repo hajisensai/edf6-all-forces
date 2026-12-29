@@ -38,6 +38,14 @@ bool ChainVtableSlot(void** slot,void* hook,void** next,const char* owner) noexc
     return false;
 }
 
+bool ChainVtableSlots(const VtableHook* hooks,std::size_t count,const char* owner) noexcept {
+    std::size_t done=0;
+    while(done<count && ChainVtableSlot(hooks[done].slot,hooks[done].hook,hooks[done].next,owner))++done;
+    if(done==count)return true;
+    while(done-->0)PatchVtableSlot(hooks[done].slot,hooks[done].hook,*hooks[done].next,Claim::kLayered,owner);
+    return false;
+}
+
 namespace {
 // PatchCode's write, its bytes claimed by the caller already (one claim a patch: a conflict is told once).
 bool WriteCode(unsigned char* at,const unsigned char* expected,const unsigned char* replacement,std::size_t size) noexcept {

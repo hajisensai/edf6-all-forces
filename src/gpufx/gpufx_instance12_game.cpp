@@ -12,7 +12,7 @@
 #include "../frame_pacing.h"
 #include "../frame_material_redirect.h"
 #include "../native_bone_update.h"
-#include "../building_motion_runtime.h"
+
 #include "../memory.h"
 #include "../plugin_log.h"
 #include "../render_coverage.h"
@@ -381,11 +381,6 @@ Reason KnownUnits(const Byte* item,const Byte*& after,Units& diag) noexcept {
             if(KnownUnit(UINT(table-image),Relative(method))) {
                 if(table==image+0x176B9F0)++diag.ordinary;
                 else ++diag.nodes;
-            } else if(BuildingInstanceWriter(table,method)) {
-                // DrawUnit first calls the verified original writer,
-                // then edits the instance pose. Keep that invocation in
-                // place: Capture freezes t0 only AFTER the real update.
-                ++diag.moving;
             } else {
                 diag.lastTable=Relative(table);diag.lastMethod=Relative(method);
                 return Reason::unknownWriter;

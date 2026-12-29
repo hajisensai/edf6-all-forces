@@ -11,9 +11,7 @@
 //    whose order does not matter, serialised and hashed like streamworld::Edits (the same room channel carries both);
 //  - PrefetchBlocks: the blocks whose props are made ready ahead (their packs opened, Preloads built) before the
 //    terrain block itself is published;
-//  - a template's structure (v4): the storeys of a generated building as a DSTR model (building_structure_data.h), a
-//    plain stack (storey k carries k + 1), that the plugin's storey-by-storey collapse runs on (docs/notes/streamworld-props.md
-//    §9); BuildFor rebuilds such a prop as the storeys still carried.
+//  - a template's voxel recipe (v7): what voxel_source.h makes the building's cells of (its bytes only; voxel_runtime.h).
 #pragma once
 #include "building_structure_data.h"
 #include <algorithm>
@@ -36,12 +34,12 @@ namespace sw=crew::streamworld;
 
 // ---------------------------------------------------------------------------------------------------- the table
 constexpr char kMagic[4]={'S','W','P','R'};
-constexpr std::uint32_t kVersion=7;
-constexpr std::size_t kHeadBytes=32,kTemplateHead=860,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
+constexpr std::uint32_t kVersion=9;
+constexpr std::size_t kHeadBytes=32,kTemplateHead=864,kPartBytes=836,kBucketBytes=16,kPropBytes=48,kFarBytes=40;
 constexpr std::size_t kNameBytes=48;
 constexpr int kWide=64;                        // UTF-16 units a name field, the terminator included
 constexpr std::size_t kRecordBytes=0x48;
-constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostStructure=1u<<16,kMostBuckets=1u<<16,kMostProps=1u<<20,kMostFars=1u<<20;
+constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostRecipe=1u<<16,kMostBuckets=1u<<16,kMostProps=1u<<20,kMostFars=1u<<20;
 constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
 // The template's hull (the AI's obstacle, docs/notes/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
 // (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
@@ -53,8 +51,8 @@ constexpr double kMostStemRadius=10.0;
 constexpr std::size_t kStemBytes=12;
 constexpr double kPi=3.14159265358979323846;
 // Template head fields.
-constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTStructure=28,kTName=32,
-                      kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664,kTStems=856;
+constexpr std::size_t kTSize=0,kTParts=4,kTSgo=8,kTDefType=12,kTDurability=16,kTEntryC=20,kTHullCount=24,kTReserved=28,kTName=32,
+                      kTDefName=80,kTRecord=208,kTEntryNames=280,kTHull=664,kTStems=856,kTRecipe=860;
 // Part fields.
 constexpr std::size_t kPKind=0,kPF1C=4,kPF24=8,kPF2C=12,kPFlags=16,kPV3=20,kPV4=32,kPRot=48,kPMode=64,kPNames=68;
 // The part's six names in map.mapo order (+4 collision, +0x14 _hk model, +0x18 _hk collision, +0x20 model, +0x28 /
@@ -85,29 +83,6 @@ inline bool EndsMosb(const unsigned char* p) noexcept {
         if(lower!=static_cast<unsigned char>(tail[i]))return false;
     }
     return true;
-}
-// A template's structure (its bytes past the SGO): null when it is a DSTR model of the template's parts stacked one on
-// the next (model part k = template part k; part 0 alone on the ground; contact k: part k carries k + 1, nothing else;
-// every part a solid type-0 shell of the template part's kind), else what breaks the rule. `out` gets the model.
-inline const char* StoreyStructure(const unsigned char* data,std::size_t bytes,const unsigned char* parts,std::uint32_t count,
-                                   buildingdata::Model& out) {
-    buildingdata::Reader r(data,bytes);
-    buildingdata::Model m;
-    if(!buildingdata::ParseModel(r,m) || r.Remaining())return "a template's structure is not one DSTR model";
-    if(m.parts.size()!=count || m.links.size()+1!=count)return "a template's structure does not have its parts (a contact each storey)";
-    for(std::uint32_t k=0;k<count;++k) {
-        std::int32_t kind;
-        std::memcpy(&kind,parts+static_cast<std::size_t>(k)*kPartBytes,4);
-        if(m.VisualOnly(k) || (m.parts[k].anchored!=0)!=(k==0))return "a template's structure: not part 0 alone on the ground (or a visual part)";
-        if(m.sourceModes[k]!=static_cast<std::uint16_t>(kind) || (m.sourceModes[k]&255u)!=0)
-            return "a template's structure: a part is not a type-0 shell of the template part's kind";
-        if(k+1<count) {
-            const auto& l=m.links[k];
-            if(l.a!=k || l.b!=k+1 || l.kind!=buildingdata::kACarriesB)return "a template's structure: contact k is not part k carrying k + 1";
-        }
-    }
-    out=std::move(m);
-    return nullptr;
 }
 inline bool NameOk(const unsigned char* p) noexcept {
     std::size_t n=0;
@@ -143,7 +118,7 @@ struct Far {
 // A template inside the table's bytes (valid while the Table lives).
 struct TemplateView {
     const unsigned char* at=nullptr;
-    std::uint32_t size=0,parts=0,sgoBytes=0,structureBytes=0;
+    std::uint32_t size=0,parts=0,sgoBytes=0,recipeBytes=0;
     std::int32_t defType=0;
     float durability=0.0f,entryC=0.0f;
     std::uint32_t hull=0,stems=0;
@@ -156,10 +131,10 @@ struct TemplateView {
     const unsigned char* Part(std::uint32_t k) const noexcept { return at+kTemplateHead+static_cast<std::size_t>(k)*kPartBytes; }
     const unsigned char* PartName(std::uint32_t k,int i) const noexcept { return Part(k)+kPNames+static_cast<std::size_t>(i)*2*kWide; }
     const unsigned char* Sgo() const noexcept { return at+kTemplateHead+static_cast<std::size_t>(parts)*kPartBytes; }
-    // The storeys' DSTR model (structureBytes long; 0: none, the prop breaks the stock way only).
-    const unsigned char* Structure() const noexcept { return Sgo()+sgoBytes; }
     // Trunk i: x, z, radius.
-    void Stem(std::uint32_t i,float out[3]) const noexcept { std::memcpy(out,Structure()+structureBytes+static_cast<std::size_t>(i)*kStemBytes,kStemBytes); }
+    void Stem(std::uint32_t i,float out[3]) const noexcept { std::memcpy(out,Sgo()+sgoBytes+static_cast<std::size_t>(i)*kStemBytes,kStemBytes); }
+    // The voxel recipe (recipeBytes long; 0: none, the building never breaks by voxels).
+    const unsigned char* Recipe() const noexcept { return Sgo()+sgoBytes+static_cast<std::size_t>(stems)*kStemBytes; }
 };
 
 class Table {
@@ -173,7 +148,7 @@ public:
         Index();
         return true;
     }
-    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();structures_.clear();byId_.clear();spill_=0.; }
+    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();byId_.clear();spill_=0.; }
     bool Empty() const noexcept { return bytes_.empty(); }
     bool VisualOnly(std::size_t i) const noexcept {
         return i<templates_.size() && !CheckFarTemplate(templates_[i]);
@@ -268,10 +243,6 @@ public:
         props_.swap(props);fars_.swap(fars);buckets_.swap(buckets);byId_.swap(ids);spill_=spill;
         return true;
     }
-    // The template's storey structure (null: none).
-    const buildingdata::Model* Structure(std::size_t tpl) const noexcept {
-        return tpl<structures_.size() && !structures_[tpl].parts.empty() ? &structures_[tpl] : nullptr;
-    }
     // A prop by id (its index into PropAt; -1 none).
     std::int64_t PropNamed(std::uint64_t id) const noexcept {
         const auto it=std::lower_bound(byId_.begin(),byId_.end(),id,[](const std::pair<std::uint64_t,std::uint32_t>& e,std::uint64_t key){return e.first<key;});
@@ -291,17 +262,20 @@ private:
         t.at=p;
         t.size=Get<std::uint32_t>(p+kTSize);t.parts=Get<std::uint32_t>(p+kTParts);t.sgoBytes=Get<std::uint32_t>(p+kTSgo);
         t.defType=Get<std::int32_t>(p+kTDefType);t.durability=Get<float>(p+kTDurability);t.entryC=Get<float>(p+kTEntryC);
-        t.hull=Get<std::uint32_t>(p+kTHullCount);t.structureBytes=Get<std::uint32_t>(p+kTStructure);t.stems=Get<std::uint32_t>(p+kTStems);
+        t.hull=Get<std::uint32_t>(p+kTHullCount);t.stems=Get<std::uint32_t>(p+kTStems);
+        t.recipeBytes=Get<std::uint32_t>(p+kTRecipe);
         return t;
     }
     static const char* CheckTemplate(const unsigned char* p,std::size_t room) noexcept {
         using detail::Get;
         if(room<kTemplateHead)return "a template runs past its section";
         const TemplateView t=ViewAt(p);
-        const std::uint64_t need=kTemplateHead+static_cast<std::uint64_t>(t.parts)*kPartBytes+t.sgoBytes+t.structureBytes+static_cast<std::uint64_t>(t.stems)*kStemBytes;
-        if(t.parts<1 || t.parts>kMostParts || t.sgoBytes>kMostSgo || t.structureBytes>kMostStructure || t.stems>kMostStems || t.size%16 ||
-           t.size<need || t.size>room)
-            return "a template's size, part count, SGO, structure or trunk count is wrong";
+        const std::uint64_t need=kTemplateHead+static_cast<std::uint64_t>(t.parts)*kPartBytes+t.sgoBytes+
+                                 static_cast<std::uint64_t>(t.stems)*kStemBytes+t.recipeBytes;
+        if(t.parts<1 || t.parts>kMostParts || t.sgoBytes>kMostSgo || t.stems>kMostStems || t.recipeBytes>kMostRecipe ||
+           t.size%16 || t.size<need || t.size>room)
+            return "a template's size, part count, SGO, trunk count or recipe size is wrong";
+        if(Get<std::uint32_t>(p+kTReserved))return "a template's reserved field is not 0";
         if(t.hull>kMostHull || t.hull==1 || t.hull==2)return "a template's hull is not 0 or 3..16 points";
         for(std::uint32_t i=0;i<kMostHull*3;++i) {
             const float v=Get<float>(p+kTHull+std::size_t{i}*4);
@@ -329,10 +303,6 @@ private:
             if(detail::WideField(t.PartName(k,kNameMdb))<=0)return "a part has no model (+0x20)";
         }
         if(t.sgoBytes && std::memcmp(t.Sgo(),"SGO\0",4)!=0)return "a template's SGO does not start with SGO";
-        if(t.structureBytes) {
-            buildingdata::Model m;
-            if(const char* w=detail::StoreyStructure(t.Structure(),t.structureBytes,t.Part(0),t.parts,m))return w;
-        }
         for(std::uint32_t i=0;i<t.stems;++i) {
             float v[3];
             t.Stem(i,v);
@@ -345,7 +315,7 @@ private:
     // A far group's template: a low model and nothing else (no hull, no `_gr` ground, no collision, no `_hk` pieces).
     static const char* CheckFarTemplate(const TemplateView& t) noexcept {
         if(t.hull || t.stems)return "a far template has a hull or trunks";
-        if(t.structureBytes)return "a far template has a structure";
+        if(t.recipeBytes)return "a far template has a voxel recipe";
         for(int i=0;i<3;++i)if(detail::WideField(t.EntryName(i))!=0)return "a far template has a map.mapo entry name (a _gr ground)";
         for(std::uint32_t k=0;k<t.parts;++k)
             for(int i:{kNameHkt,kNameHkMdb,kNameHkHkt})
@@ -355,7 +325,7 @@ private:
     static const char* Check(const std::vector<unsigned char>& b) noexcept {
         using detail::Get;
         if(b.size()<kHeadBytes || std::memcmp(b.data(),kMagic,4)!=0 || Get<std::uint32_t>(b.data()+4)!=kVersion)
-            return "not an SWPR version 7 file";
+            return "not an SWPR version 9 file";
         const std::uint32_t nt=Get<std::uint32_t>(b.data()+8),nb=Get<std::uint32_t>(b.data()+12),np=Get<std::uint32_t>(b.data()+16),
                             tbytes=Get<std::uint32_t>(b.data()+20),nf=Get<std::uint32_t>(b.data()+24);
         if(Get<std::uint32_t>(b.data()+28))return "the header's reserved field is not 0";
@@ -454,11 +424,6 @@ private:
         const std::uint32_t nt=Get<std::uint32_t>(b+8),nb=Get<std::uint32_t>(b+12),np=Get<std::uint32_t>(b+16),tbytes=Get<std::uint32_t>(b+20);
         std::size_t at=kHeadBytes;
         for(std::uint32_t i=0;i<nt;++i){templates_.push_back(ViewAt(b+at));at+=templates_.back().size;}
-        structures_.resize(nt);
-        for(std::uint32_t i=0;i<nt;++i) {
-            const TemplateView& t=templates_[i];
-            if(t.structureBytes)detail::StoreyStructure(t.Structure(),t.structureBytes,t.Part(0),t.parts,structures_[i]);
-        }
         const unsigned char* const buckets=b+kHeadBytes+tbytes;
         for(std::uint32_t i=0;i<nb;++i) {
             const unsigned char* const q=buckets+std::size_t{i}*kBucketBytes;
@@ -486,7 +451,6 @@ private:
     }
     std::vector<unsigned char> bytes_;
     std::vector<TemplateView> templates_;
-    std::vector<buildingdata::Model> structures_;                  // per template (no parts: none)
     std::vector<std::pair<std::uint64_t,std::uint32_t>> byId_;     // (prop id, index), by id
     std::vector<Bucket> buckets_;
     std::vector<Prop> props_;
@@ -529,7 +493,7 @@ inline void TemplateNeeds(const TemplateView& t,std::vector<NeedName>& out) {
 // true hull still bounds the descriptor, independently of any parsed MDB.
 // This one-part view is strictly for air and reflection, never for damage.
 inline std::shared_ptr<const buildingdata::Model> SingleStoreyView(const TemplateView& t) {
-    if(t.parts!=1 || t.structureBytes || t.stems || t.hull<3 || t.defType!=1 ||
+    if(t.parts!=1 || t.stems || t.hull<3 || t.defType!=1 ||
        detail::WideField(t.PartName(0,kNameHkt))<=0 || detail::WideField(t.PartName(0,kNameMdb))<=0)return {};
     buildingdata::Part p{};
     for(std::uint32_t i=0;i<t.hull;++i) {
@@ -826,9 +790,9 @@ inline int NewEvents(const State& known,const Seen& now,float durability,float h
     if(was-hp>=hpStep*durability && hp<was){out[n]=StateEvent{};out[n].kind=EventKind::kHp;out[n].hp=hp;++n;}
     return n;
 }
-// A standing single another machine felled falls here too: the room has it destroyed, and nothing else plays its fall
-// (`managed`: the storey collapse's, whose falls BULD plays).
-inline bool FollowsFall(const State& room,bool managed) noexcept { return room.destroyed && !managed; }
+// A standing single another machine felled falls here too: the room has it destroyed, and nothing else plays its fall. (One broken by
+// voxels waits for the host's events of it, FollowStep.)
+inline bool FollowsFall(const State& room) noexcept { return room.destroyed; }
 // Whether a single is marked as one there is nothing of (never built, nothing to follow): its state builds nothing (Build::none)
 // and nothing of it is here (`idle`). One still being built or standing is not: a fall another machine reports has to be played
 // on it first (Fall), and it is asked again once it is gone. `was`: marked already.
@@ -836,8 +800,8 @@ inline bool NothingOf(bool buildsNothing,bool idle,bool was) noexcept { return b
 // What a single makes of the room's fall of it.
 enum class Fall : std::uint8_t { kNone,kWait,kNow };   // nothing to do; asked again (not standing yet); falls now
 struct Standing { bool nothing=false,fell=false,ruin=false,building=false,placed=false; };   // NothingOf's; fell here; built destroyed; queued or ready
-inline Fall FallOf(const State& room,bool managed,const Standing& s) noexcept {
-    if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room,managed))return Fall::kNone;
+inline Fall FallOf(const State& room,const Standing& s) noexcept {
+    if(s.nothing || s.fell || s.ruin || !(s.building || s.placed) || !FollowsFall(room))return Fall::kNone;
     return s.placed ? Fall::kNow : Fall::kWait;
 }
 // The template part the j-th part of what was built is: the j-th part `omit` kept (-1: none, j past them).
@@ -865,10 +829,7 @@ template<class Drawn,class Entry> std::uint64_t BrokenMask(std::uint32_t parts,s
 
 // What a prop is built as from its state: nothing (destroyed and the template has no `_gr` ground: nothing of it is
 // left standing), or the template with the parts in `omit` left out (destroyed: every part, the `_gr` ground alone --
-// the stock end state, docs/notes/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
-// A template with a storey structure keeps the storeys still carried: from the lowest one broken off up, none is
-// (the collapse's end state, whatever of it was still falling when the block went); all of them gone is destroyed.
-// Its omit is so always the top storeys: the Preload's part j is the template's part j.
+// the stock end state, docs/streamworld-props.md §3), and the hp to write after the object is made (< 0: the def's).
 struct Build { bool none=false; std::uint64_t omit=0; float hp=-1.0f; bool destroyed=false; };
 inline Build BuildFor(const TemplateView& t,const State& s) noexcept {
     Build b;
@@ -881,16 +842,6 @@ inline Build BuildFor(const TemplateView& t,const State& s) noexcept {
         return b;
     }
     b.omit=s.broken&all;
-    if(t.structureBytes && b.omit) {
-        std::uint32_t low=0;
-        while(!(b.omit>>low&1u))++low;
-        b.omit=all&~((std::uint64_t{1}<<low)-1);
-        if(b.omit==all) {
-            b.destroyed=true;b.hp=0.0f;
-            b.none=detail::WideField(t.EntryName(0))<=0;
-            return b;
-        }
-    }
     if(b.omit==all){b.omit&=~std::uint64_t{1};}   // every part broken off but not destroyed: the first stays (the root)
     b.hp=s.hp;
     return b;
@@ -1034,7 +985,7 @@ inline bool PrepNow(bool was,bool leftNear,double dNow,const NearParams& np) noe
     return was && !leftNear ? dNow<=np.radius+np.prep+np.leave : dNow<=np.radius+np.prep;
 }
 // A member's state that the far model cannot show: destroyed, or a part broken off.
-inline bool Marked(const State& s) noexcept { return s.destroyed || s.broken; }
+inline bool Marked(const State& s,bool voxels=false) noexcept { return s.destroyed || s.broken || voxels; }     // `voxels`: broken by voxels (voxel_runtime.h VoxelMarked)
 // What a unit shows (placed, or being placed): singles its members as props, far its far group's model. Handing over
 // (near to far or back) the outgoing side stays until the incoming one is in: `singlesIn` every member that can be
 // built placed, `farIn` the far model placed.
@@ -1512,13 +1463,14 @@ inline RoomDo RoomNext(bool unit,bool person,std::int64_t alone,std::int64_t tri
 // empty tank, the player on foot, an ant), and the player aboard, for whom it stays down however long: kRoomPersonMs, then their tank is put
 // beside it and it comes up within kRoomLeftTicks. `ms`: since the building was let come up; `placed`: it is up; `left`: ticks since the
 // player was put beside it (< 0: not yet); `out`: somebody was put out for it (by then, for the player's).
-enum class RoomKind { goes, person };
+enum class RoomKind { goes, person, stays };   // stays: the building is broken so that they can walk out of it (`probe swprops room=4`): up at once, nobody touched
 enum class RoomEnd { going, good, bad };
 struct RoomSeen { bool placed=false,out=false,inside=false; std::uint64_t ms=0; std::int64_t left=-1; };
 inline constexpr std::uint64_t kRoomGoesMs=5000,kRoomPersonMs=45000;
 inline constexpr std::int64_t kRoomLeftTicks=5;   // a step for the tank, one for who is in it, two for a unit put out after them, one to be seen
 inline RoomEnd RoomOf(RoomKind k,const RoomSeen& s) noexcept {
     const auto end=[](bool good){return good ? RoomEnd::good : RoomEnd::bad;};
+    if(k==RoomKind::stays)return s.placed || s.out ? end(!s.out) : s.ms>kRoomGoesMs ? RoomEnd::bad : RoomEnd::going;
     if(k==RoomKind::goes)return s.placed ? end(s.out && !s.inside) : s.ms>kRoomGoesMs ? RoomEnd::bad : RoomEnd::going;
     if(s.out || (s.placed && s.left<0))return RoomEnd::bad;
     if(s.placed)return end(!s.inside && s.left<=kRoomLeftTicks);

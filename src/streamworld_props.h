@@ -8,8 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
-namespace buildingdata { struct Model; }
+namespace buildingdata {struct Model;}
+namespace crew::voxel { class Origin; }
 namespace crew {
 // terrain_destruct.cpp's map preload hook (beside StreamWorldMapLoading): `name` the map's upper-case name.
 void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept;
@@ -53,9 +55,21 @@ void StreamWorldPropsHolds(int lap) noexcept;
 void StreamWorldPropsState(std::uint32_t seq,double x,double z,const unsigned char* data,std::size_t size) noexcept;
 void StreamWorldPropsStatesClear() noexcept;
 
-// The storey collapse (building_structure_runtime.cpp, docs/notes/streamworld-props.md §9) on a laid-out prop whose template
-// has a structure. Its Preload's record (+0x3C) is this machine's (the map's records + its slot): another machine's
-// differs, so the room names it by its prop id (BuildingId: 2^63 | id).
+// Game thread, voxel buildings: slot 15 of Structure is this module's from here on, whose props it is told of or whose building it is
+// (voxel_runtime.h OnDemolished). Once is enough. False: the code there is not the game's.
+bool StreamWorldHookCollapse() noexcept;
+// Game thread, voxel buildings: the stock's own collapse of a prop's object that was to come down as voxels and cannot, whatever
+// its destroyed flag says by now (voxel_yard.h World::Fell). One of the map's own too.
+void StreamWorldPropFell(unsigned char* object,const float at[3]) noexcept;
+// Game thread, voxel buildings: nothing is left of the single of this key, laid out here or not: it is destroyed for the room.
+// The host's to tell, as the watch's own finds are.
+void StreamWorldPropGone(std::uint64_t key) noexcept;
+// Game thread, voxel buildings: where the single of this key (voxel::Placement::building) stands, laid out here or not, and what it is
+// made of. False: no such prop, one the voxels have nothing of, or one that is destroyed or broken for the room.
+bool StreamWorldPropSite(std::uint64_t key,float position[3],float rotation[4],std::shared_ptr<const voxel::Origin>* of) noexcept;
+}  // namespace crew
+
+namespace crew {
 struct StreamPropBuilding {
     const ::buildingdata::Model* model=nullptr;   // the template's storeys (alive while the prop is registered)
     std::uint32_t built=0;                        // its first `built` storeys are the Preload's parts 0.. (the rest fell)
@@ -71,20 +85,5 @@ struct StreamPropView : StreamPropBuilding {
 };
 bool StreamPropViewOf(std::uint32_t record,StreamPropView& out) noexcept;
 // Any thread: the record the prop is laid out under here (false: not laid out now).
-bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept;
-// The prop's storey count from the table (0: no such prop, or no structure).
-std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept;
-// Game thread: a strong reference to the prop's object (`control`'s use count taken: the caller drops it), false when
-// it has none alive.
 bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept;
-
-// The stream objects probe's generated buildings (streamworld_objects.cpp, tests/autopilot/streamworld_objects_run.py):
-// registered beside the laid-out props, so the storey collapse finds them the same way (StreamPropBuildingOf / RecordOf
-// / Storeys / Object). Game thread. Add before the Preload is made (its ctor asks for the model), Object once it is
-// placed, Drop when the object goes. `id` < 2^63 and not a table prop's; `model` the caller's, alive until Drop. False:
-// no room (kMostProbeBuildings), or the record or id taken.
-constexpr int kMostProbeBuildings=16;
-bool StreamPropProbeAdd(std::uint32_t record,std::uint64_t id,const ::buildingdata::Model* model) noexcept;
-void StreamPropProbeObject(std::uint32_t record,void* object,unsigned char* control) noexcept;
-void StreamPropProbeDrop(std::uint32_t record) noexcept;
-}  // namespace crew
+}

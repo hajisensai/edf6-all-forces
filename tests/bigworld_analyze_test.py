@@ -496,7 +496,7 @@ want = [run.drive.CLASSES[held]] * 2 if held else ['below normal', 'normal']
 check(said == want, f'the class asked for is the class found (the job\'s, {held:#x}, when it holds one): {said}')
 check(default and run.drive.run_options(['range', '--normal-priority'])[1]['normal_priority'], 'below normal is the default; drive.py takes the option too')
 
-check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 1, 1, 2, 2], 'every stage has its mission, in order')
+check(set(run.MISSION_OF) == set(ba.ALL) == set(ba.FIRST) | set(ba.VOXEL_PROBES) and [run.MISSION_OF[s] for s in ba.ALL] == [0, 0, 0, 0, 3, 0, 1, 1, 1, 1, 1, 2, 2, 0, 1, 1], 'every stage has its mission, in order')
 
 # --- a stage that can no longer come to its end ---
 import machine_load
@@ -570,8 +570,8 @@ class Played(run.Stages):
         return self.wait(lambda: got is None, 5.0, lambda: got)
 
 
-keep = run.drive.game_pids
-run.drive.game_pids = lambda: [1]
+keep, keep_build, kept_in = run.drive.game_pids, run.BUILD, tempfile.TemporaryDirectory()
+run.drive.game_pids, run.BUILD = lambda: [1], kept_in.name
 try:
     late = Played(('track', 'battle', 'win'), {'battle': bw.Stuck('its map never came', 'mission')})
     late()
@@ -629,7 +629,8 @@ try:
     check(stopping.asked_for == ['battle'] and 'could not be stopped' in stopping.done['win']['why'], f'one that does not stop: said, not refused stoppingr: {stopping.done["win"]}')
     run.STOP_S, run.drive.command = keep_s, kept_command
 finally:
-    run.drive.game_pids = keep
+    run.drive.game_pids, run.BUILD = keep, keep_build
+    kept_in.cleanup()
 machine = late.done['place']['machine']
 check(set(machine) == {'before', 'over'} and machine['before']['ram_gb'] > 0 and machine['before']['commit_free_gb'] <= machine['before']['commit_gb'] and machine['before']['top'], f'the machine {machine}')
 a = {'at': 0.0, 'ram': (1 << 30, 4 << 30), 'commit': (0, 8 << 30), 'processes': {(0, 0): ('idle', 0.0), (4, 1): ('game', 5.0), (5, 1): ('cl.exe', 1.0), (6, 1): ('gone', 9.0)}}

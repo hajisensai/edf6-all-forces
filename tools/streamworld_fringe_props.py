@@ -63,12 +63,12 @@ def _catalog(mad: bytes) -> tuple[dict[str, bytes], dict, list[str]]:
     near, bodies, fragments = [], [], []
     for k, (_, radius, _, _) in enumerate(trees.SIZES):
         stem = f'aff_tree_{k:02d}'
-        ps = building_hk.part_stem(stem, 0)
+        ps = building_hk.part_stem(stem)
         near.append((ps, list(trees.tree_parts(k, True))))
         bodies.append(hkcms_build.Body(f'{ps}.{ps}', bg.collision_triangles([trees.trunk(k)])))
         fragments.append(trees._debris(k, 0, stem=stem))
         distant.append((f'aff_view_{len(names):02d}', list(trees.tree_parts(k, False))))
-        table['models'][stem] = dict(pack=TREES, lod='', structure=None, size=trees.size_of(k, 0), small=True,
+        table['models'][stem] = dict(pack=TREES, lod='', size=trees.size_of(k, 0), small=True,
                                      trunks=[[0., 0., radius]],
                                      parts=[dict(mdb=f'{ps}.mdb', hkt=f'{ps}.hkt', hk_mdb=f'{ps}_hk.mdb', hk_hkt=f'{ps}_hk.hkt')])
         names.append(f'tree_{k:02d}')

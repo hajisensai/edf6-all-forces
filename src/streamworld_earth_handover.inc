@@ -74,6 +74,7 @@ void EarthStep() {
         return;
     }
     table.swap(job->rows);
+    origins.swap(job->recipes);
     openGround.swap(job->open);
     pendingTable=table;
     ReleaseSRWLockExclusive(&pendingLock);

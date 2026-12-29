@@ -14,7 +14,7 @@ cmake --build build --target EDF6VehicleCrew EDF6Autopilot rip_sampler
 
 ## 声音
 
-默认静音，加 `--audible` 才出声，出声前先问用户。`drive.py run`、`live.py`、`smokecap_run.py`、`building_scenario.py`、`gunpunch_run.py`、`tools/perfrun.py`、`tools/combined_bench.py` 都是同一个开关；分步跑用 `drive.py install --audible`。
+默认静音，加 `--audible` 才出声，出声前先问用户。`drive.py run`、`live.py`、`smokecap_run.py`、`tools/perfrun.py`、`tools/combined_bench.py` 都是同一个开关；分步跑用 `drive.py install --audible`。
 
 - 做法（`tests/autopilot/audio_mute.cpp`）：Autopilot 加载时接管本进程的 `IAudioRenderClient::ReleaseBuffer`，给每个音频包加 `AUDCLNT_BUFFERFLAGS_SILENT`。游戏和插件的播放时序不变；不碰会话音量、系统音量和存档里的音量设置，所以不会影响之后正常玩。
 - 自证：每 50 毫秒读一次本进程音频会话的峰值，每 10 秒写一行 `AUDIO muted peak=0.000 sessions=… reads=… packets=…`。

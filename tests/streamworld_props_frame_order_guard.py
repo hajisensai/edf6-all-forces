@@ -112,7 +112,7 @@ fetch = srcscan.function(src, 'Prefetch')
 bring = srcscan.function(src, 'BringBack')
 check(bring and srcscan.calls(hooks, 'BringBack') and srcscan.calls(fetch, 'BringBack'), 'a block being let go, published or in the prefetch\'s reach, is brought back')
 check(not re.search(r'\bagain\s*=\s*(?:true|false)|\bb\.again\b', srcscan.masked(src)), 'nothing waits for the teardown\'s end to begin again')
-check(srcscan.calls(bring, 'BackSt') and re.search(r'statesSeen\s*=\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
+check(srcscan.calls(bring, 'BackSt') and re.search(r'b\.marksOf\.Forget\(\);\s*b\.followed\s*=\s*0', srcscan.masked(bring)),
       'BringBack: every item by BackSt, and the falls recorded meanwhile gone through again')
 check(not srcscan.calls(bring, 'FreeItem') and not srcscan.calls(bring, 'TakeDown') and
       re.search(r'RuinAtOnce\s*\([^;]*\)\s*\)\s*\{[^}]*LeaveCulling[^}]*unseen\s*=\s*true', srcscan.masked(bring)), 'BringBack takes nothing down: what fell meanwhile leaves the draw at once')
@@ -143,7 +143,7 @@ check(re.search(r'StepMore\([^\n]*&& BatchDone\(', srcscan.function(src, 'Stream
 for name in ('FeetStep', 'AttachStep'):
     check(srcscan.order(srcscan.function(src, name), 'RoomFor', 'Attach'), f'{name}: no building attached before RoomFor')
 room = srcscan.function(src, 'RoomFor')
-check(room and all(srcscan.calls(room, f) for f in ('ShutsIn', 'WayOut', 'OutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'RoomNext')) and 'FloorAt' in room and
+check(room and all(srcscan.calls(room, f) for f in ('Shuts', 'WayOut', 'OutRound', 'WarpHuman', 'StreamWorldBodies', 'WhoIsIn', 'PutOut', 'RoomNext')) and 'FloorAt' in room and
       srcscan.calls(srcscan.function(src, 'FloorAt'), 'MapGroundNear') and not srcscan.calls(room, 'StreamWorldBaseGround'),
       'RoomFor: the player and the units put out on real ground (craters, bridges), one that cannot be waited for, not for ever')
 way = srcscan.function(src, 'OutRound')

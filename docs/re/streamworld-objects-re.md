@@ -80,7 +80,7 @@ cinfo 是插件自己填的，所以 `0x1169B0` 的 idx（对插件 mapb 片段�
 
 ### 3.1 新文件
 
-`src/streamworld_objects.{h,cpp}`。不新增 hook：全是插件主动调用。只复用 `src/building_structure_runtime.h` / `src/building_sync.h` 的破坏回放，把它们的 `record` 换成下文的稳定 id。
+`src/streamworld_objects.{h,cpp}`。不新增 hook：全是插件主动调用。破坏的回放走流式物件自己的状态通道（`src/streamworld_net.h`），按下文的稳定 id。
 
 ### 3.2 要调的原版函数
 
@@ -122,7 +122,7 @@ struct StreamObj {
 
 ### 3.5 破坏状态的衔接
 
-- 改动表（按稳定 id 记）：`{ destroyed : bool, brokenParts : bitset（Structure 部件，对应 Preload +0x310 数组下标）, collapseDone : bool }`。写入点就是插件现有的破坏回调（`building_structure_runtime` 的 Break / Group 事件）。
+- 改动表（按稳定 id 记）：`{ destroyed : bool, brokenParts : bitset（Structure 部件，对应 Preload +0x310 数组下标）, collapseDone : bool }`。写入点是流式物件自己的状态通道。
 - 回收前不用额外抓取：改动表在破坏发生时就已更新。
 - 重新生成：`destroyed` 的整栋**不生成**（原版倒塌后也只剩临时 CrashModel 碎块，不留常驻残骸，见 `building-collapse-re.md`）；部分损坏的生成后立即静默回放部件破坏（不出特效、不计碎块预算，复用 `Replay::waiting` 的「对象还没到」语义）。
 - 原版地图件（非流式）照旧按 mapb 记录号；两套 id 不混用，流式 id 的高位置标志位。
@@ -130,14 +130,13 @@ struct StreamObj {
 ### 3.6 联机标识
 
 - `id = FNV-1a64(数据版本, 块坐标 cx, cz, 块内序号)`；数据版本 = 流式数据文件头的哈希，并入 `destruct-format.md` 的房间指纹 `g=`。指纹不一致由房主拒绝进房，不做兼容分支。
-- 破坏消息沿用 `building_sync` 的 Group / Break / Fx，把 `record` 字段扩成 64 位 id（协议变更，所需版本号一起抬）。
+- 破坏消息走流式物件的状态通道，楼的标识是 64 位 id。
 - 原版的网络组同步不覆盖流式件（不在组里）；所有状态都由插件通道（`src/plugin_net.h`）同步。房主权威：客人生成某块时向房主要该块改动表的快照。
 
 ### 3.7 安装侧产出
 
 - `Mods\MAP\<图名>.STREAM.OBJ`（新格式，版本号写进头）：每块一段 mapb 片段 + mapo 片段（mapo `+0x2C` 恒为 0），外加块索引表 `{cx, cz, 偏移, 件数}`。
 - 流式件用到的 `.mosb` / `.mdx` / 贴图写进**该图自己的 MAD / RAB**（按地点生成真实建筑时一起写）。这样中途查资源走的是 MapResource 原生的查找链（§6 第 1 项要实机证实）。
-- 每个流式 Structure 的 DSTR 部件数据进 `.DESTRUCT`（键用稳定 id），让插件的部件级破坏能对上。
 - 资源或数据文件缺失：记一行日志，流式件功能不出动，不回退。
 
 ### 3.8 每帧预算（M，要实测定）
@@ -180,7 +179,7 @@ struct StreamObj {
 - 部件名是宽字符；ctor 在 `0x157D88` 给部件名接 `.hkt`（`0x176A8C0`）后用类型串 `L"hkt"`（`0x176AB48`）调 `0x18DD30(cache, &out, name, type, 0)`，返回 `shared_ptr`（16 字节）；空就跳过碰撞（`0x157E8C`）。
 - cinfo 实测布局：`0x125AF0(cinfo, mapoEntry, 记录号)`；第二遍在 `0x11AB07..0x11AB2F` 填 +0x30 MapMgr、+0x38 属性（`0x52720`）、+0x40 记录、+0x48 def、+0x60 Preload。栈上 cinfo 后面紧接别的变量，大小 ≥ 0x68。
 - 工厂 `0x111C50(objmgr, out, matrix, cinfo)` 的输出是 **weak_ptr**（场景持有对象；第二遍在 `0x11AB58` 起用 `lock cmpxchg` 把它升成强引用）。cinfo+0x20 被工厂指向自己栈上的局部，只在工厂内有效。
-- Preload_Structure 字段：+8 MapMgr、+0x10 属性、+0x18 mapo 条目、+0x20 记录、+0x28 def、+0x3C 记录号（`building_structure_runtime` 按它查 `buildings.Find`；探针给 ≥ 原版记录数，查不到，楼走原版破坏）、+0xC0 / +0x180 / +0x240 渲染对象（umbra 句柄在各自 +0x10，`0x11B2870` 判非零即已注册）、+0x310 部件数组、+0x320 部件数。
+- Preload_Structure 字段：+8 MapMgr、+0x10 属性、+0x18 mapo 条目、+0x20 记录、+0x28 def、+0x3C 记录号（体素楼按它查；探针给 ≥ 原版记录数，查不到，楼走原版破坏）、+0xC0 / +0x180 / +0x240 渲染对象（umbra 句柄在各自 +0x10，`0x11B2870` 判非零即已注册）、+0x310 部件数组、+0x320 部件数。
 - (b) 模型选 `ksm_ym_parkbridge01`（NW_KOUSOUBLD601 的 `ksm_nw_pbridge01.mosb`，记录 3638；类型 1 建筑、耐久 50、单部件，带 `_lod.mdb` 无 lod2）：测试场地图 ig_Heigen601 的 MAD / RAB 里都没有这个名字（离线扫过），能真正考到「开图后按名查一个本图没引用的模型」；单部件，可以沿用 (a) 的部件结构只换名字。SGO 属性串借用 (a) 的那条（地图属性，非模型专属）。
 - 探针序列（2026-12-14 第二轮实机后更正：slot 0 之前要先登记 `MapMgr+0xD8`，§5.2）：先等场景就绪——测试场任务（RangePlace）、玩家、地图射线、MapMgr 四件、相机（`edf41c::CameraNow` 有画面且水平朝向长度 ≥ 0.1）全部满足并连续保持 3 s，最多等 60 s，超时 `SWOBJ stop: waited N s for <缺的那项>`；就绪写 `SWOBJ tag=ready waited_ms=`。第一轮实机在开始后 86 ms 因相机还没有画面就停了（2026-12-14），所以这些都是等待而非停止；只有签名核对失败、地图没有单部件 `.mosb`、会话中这类永久条件立即停。随后游戏线程按 Preload ctor 的顺序用 `0x18DD30` 预查它要的全部资源（`swobj::PreloadNeeds`：`.mdb` 主模型、`_lod.mdb` / lod2 用类型 `L"mb"`，`.hkt` 用 `L"hkt"`；命中即载入并持有到本轮 Preload 建完，任何一项落空就不进工作线程，写 `SWOBJ tag=skip reason=not_in_pack missing=<名字>`，该模型判 u1=`not_in_pack`，§5.3）→ 工作线程（或游戏线程，`thread=both` 时第二轮）`0x111020` 建 Preload → 游戏线程 `0x125AF0` + cinfo + `0x111C50` + `MapMgr+0xD8` 登记（`0x112ED0`，再用 `0x11E790` 读回核对）+ Preload slot 0 → 射线（向下射线止于地面点上方 0.5 m，§5.4）/ umbra / 本轮自己的 body 计数（§5.5）→ 对 0 号楼 `edf41c::Blast` → `0x118A1B0` Delete → 等 weak_ptr 过期 → 删掉自己的 `MapMgr+0xD8` 节点（`0x1243D0`）→ 释放 Preload → 同一位置再来一轮。每次原版调用前写一行 `SWOBJ tag=enter what=...` 并立即落盘：游戏死了看日志最后一行。
 
@@ -207,7 +206,7 @@ struct StreamObj {
 
 ### 5.4 向下射线为什么是 0（测量方法错）
 
-第三轮模型 a：`ray_across=4` 而 `ray_down=0`，两轮都是。`BuildingRay` 用查询层 27（0x1B），原版建筑件（Preload_Structure，`0x157EA7`）和地面件（Preload_Fmex，`0x152EA7`）的碰撞层都由 `0x106120` 给出（0x11），射线过滤对两者一视同仁。探针原先向下射到地面点下方 5 m：放楼之前就打中地面，`rayBefore` 为真，`onlyNew` 把每个位置都排除了，楼顶有没有碰撞根本没被量到。改为向下射线止于地面点上方 0.5 m（`kRoofClear`，放楼前后同一段），横向射线不变。
+第三轮模型 a：`ray_across=4` 而 `ray_down=0`，两轮都是。`BuildingRay` 用查询层 27（0x1B），原版建筑件（Preload_Structure，`0x157BBF`，层 0xF；更正：此前按 `0x157EA7` 写成 0x11，见 [voxel-havok-re.md](voxel-havok-re.md)）和地面件（Preload_Fmex，`0x152EA7`，层 0x11）都在射线的层表行里，射线过滤对两者一视同仁。探针原先向下射到地面点下方 5 m：放楼之前就打中地面，`rayBefore` 为真，`onlyNew` 把每个位置都排除了，楼顶有没有碰撞根本没被量到。改为向下射线止于地面点上方 0.5 m（`kRoofClear`，放楼前后同一段），横向射线不变。
 
 ### 5.5 body 计数回不到零：是场景的，不是泄漏
 

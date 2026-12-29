@@ -55,6 +55,7 @@
 #include "support_call.h"
 #include "transport.h"
 #include "body506.h"
+#include "finite.h"
 #include "ground_snap.h"
 #include "heli.h"
 #include "memory.h"
@@ -319,6 +320,12 @@ void ResetOutfitForJump(unsigned char* human,const float* pos) noexcept {
 
 // The game's warp of a human's character controller to pos, as the ride exit does.
 void Warp(unsigned char* human,const float* pos) noexcept {
+    if(!Finite(pos,3)) {                         // Havok's broad phase never comes back from one (finite.h)
+        static std::atomic<unsigned> count{0};
+        const unsigned n=count.fetch_add(1)+1;
+        if(WorthALine(n))Log("WARP refused: (%g,%g,%g) is no place (no. %u)",pos[0],pos[1],pos[2],n);
+        return;
+    }
     ResetOutfitForJump(human,pos);
     alignas(16) float t[16]={1.0f,0.0f,0.0f,0.0f, 0.0f,1.0f,0.0f,0.0f, 0.0f,0.0f,1.0f,0.0f, pos[0],pos[1],pos[2],1.0f};
     reinterpret_cast<WarpFn>(image+kWarp)(human+kHumanCtrl,t);
@@ -559,7 +566,10 @@ bool SidecarBulletPass(const void* owner,const void* target,const void* ownerCtr
 }
 
 bool WarpHuman(unsigned char* human,const float* pos) noexcept {
-    if(!warpOk || !human)return false;
+    if(!warpOk || !human || !Finite(pos,3)) {
+        if(warpOk && human)Warp(human,pos);      // says so
+        return false;
+    }
     Warp(human,pos);
     return true;
 }

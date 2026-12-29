@@ -52,6 +52,11 @@ check(srcscan.calls(srcscan.function(hook, 'FrameRelease'), 'Released') and 'Rel
 mission = srcscan.read('src/mission.cpp', ROOT)
 check(srcscan.calls(srcscan.function(mission, 'ReleaseGroupHook'), 'Close'),
       'mission.cpp ReleaseGroupHook: the scene\'s end closes stepobj')
+# The worlds go inside the stock's teardown: who has bodies there lets go before it, and is off where that cannot be known.
+check(srcscan.order(srcscan.function(hook, 'Teardown'), 'VoxelBuildingsWorldOver', 'Releasing'), 'step_objects_hook.cpp Teardown: the voxel buildings let go first')
+runtime = srcscan.read('src/voxel_runtime.cpp', ROOT)
+check(srcscan.calls(srcscan.function(runtime, 'VoxelBuildingsWorldOver'), 'Clear'), 'voxel_runtime.cpp VoxelBuildingsWorldOver lets go of all')
+check(srcscan.calls(srcscan.function(runtime, 'InstallVoxelBuildings'), 'TeardownsHooked'), 'voxel_runtime.cpp: no voxel buildings without the teardown\'s hooks')
 table = srcscan.read('src/module_table.h', ROOT)
 check('&Install<&InstallStepObjects>' in srcscan.code(table), 'module_table.h installs the step objects at load')
 

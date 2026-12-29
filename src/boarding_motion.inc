@@ -28,6 +28,18 @@ struct Driver {
     accessmotion::Claim route{};
 };
 std::unordered_map<unsigned char*,Driver> drivers;
+// Scene callbacks and the origin handoff run on the game thread. The
+// approach path itself is seat-local. Move only its world-space inputs.
+edf::OriginShiftHook boardingShift([](const float* off) noexcept {
+    const auto moveClaim=[off](accessmotion::Claim& c) {
+        edf::AddOffset(c.origin,off);
+        edf::AddOffset(c.destination+12,off);
+        if(c.hasGrips){edf::AddOffset(c.grips,off);edf::AddOffset(c.grips+3,off);}
+    };
+    for(auto& c:accessmotion::claims)if(c.rider)moveClaim(c);
+    for(auto& pair:drivers)moveClaim(pair.second.route);
+    for(auto& pair:moves)edf::AddOffset(pair.second.origin,off);
+});
 void RememberDriver(unsigned char* h){
     drivers.erase(h);
     auto* vehicle=At<const unsigned char*>(h,0x1548);

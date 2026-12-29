@@ -4,12 +4,9 @@
 
 namespace crew {
 bool InstallBuildingWreckGroups() noexcept;                    // false: not this EDF.dll
-std::uint32_t BuildingWreckGroup(std::uint32_t record) noexcept;   // game thread; 0: no world
-void BuildingWreckJoin(void* body,std::uint32_t record) noexcept;  // game thread: a part that came loose, one body of it
-void BuildingWreckLeave(void* body) noexcept; // game thread: that body stands as placed again
+std::uint32_t NewBuildingWreck() noexcept;                     // a group for a building that goes now; 0: no world
 void BuildingWreckQueue(const void* init,std::uint32_t group) noexcept;
 std::uint32_t BuildingWreckTake(const void* init) noexcept;
-void BuildingWreckGone(std::uint32_t record) noexcept;
 void ResetBuildingWrecks() noexcept;
 // Around the native's build of one CrashModel on this thread: the group its ctor gets (0: one of its own, as stock).
 struct BuildingWreckScope {

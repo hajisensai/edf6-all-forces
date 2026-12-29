@@ -99,6 +99,7 @@
 #include "thread_watch.h"
 #include "heap_census.h"
 #include "heap_trace.h"
+#include "voxel_runtime.h"
 #include "world.h"
 #include <Windows.h>
 #include "map_spawn.h"
@@ -1140,6 +1141,13 @@ void PutBackAll(const char* why) noexcept {
 }
 
 // --- the edits ---------------------------------------------------------------------------------------------------------
+// The voxel buildings over it look whether they still stand on something (queued there: any lock may be held here).
+std::map<std::uint32_t,sw::Event> priorDigs;
+void TellDug(const sw::Event& e) noexcept {
+    const auto at=[](double v,double o) noexcept { return static_cast<float>(v-o); };
+    voxel::OnGroundChanged(at(e.x-e.radius-sw::kCell,origin.x),at(e.z-e.radius-sw::kCell,origin.z),
+                           at(e.x+e.radius+sw::kCell,origin.x),at(e.z+e.radius+sw::kCell,origin.z));
+}
 // Room has already validated the sequence and inserted the event. Keep
 // the complete wire ledger there. Publish only its spatial projection to
 // the workers, with the map's immutable height field attached.
@@ -1149,6 +1157,8 @@ void ApplyEvent(const sw::Event& e) noexcept {
     auto next=std::make_shared<sw::GroundState>(RoomGround());
     next->SetBase(edits->BaseTerrain());
     edits=std::move(next);
+    priorDigs[e.seq]=e;
+    TellDug(e);
     for(int s=0;s<poolCount;++s) {
         if(!planSlots[static_cast<std::size_t>(s)].used)continue;
         const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
@@ -1162,6 +1172,9 @@ void ReplaceEdits(const sw::Edits& all) noexcept {
     reservefloor::Mark(nullptr);
     auto next=std::make_shared<sw::GroundState>(all);
     next->SetBase(edits->BaseTerrain());   // the ground is the map's, the table the room's
+    for(const auto& kv:priorDigs)if(!all.Has(kv.first))TellDug(kv.second);
+    for(const auto& kv:all.All())TellDug(kv.second);
+    priorDigs=all.All();
     edits=std::move(next);
     for(int s=0;s<poolCount;++s)
         if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
@@ -4730,6 +4743,19 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
 
 void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_order_release); }
 
+bool StreamWorldDugGround(float x,float z,float* height) noexcept {
+    if(!StreamWorldTakesBlasts())return false;
+    *height=static_cast<float>(sw::SurfaceY(*edits,origin.y,x+origin.x,z+origin.z)-origin.y);
+    return std::isfinite(*height);
+}
+bool StreamWorldDugIn(float lowX,float lowZ,float highX,float highZ) noexcept {
+    if(!StreamWorldTakesBlasts() || edits->Count()==0)return false;
+    const double x0=lowX+origin.x,z0=lowZ+origin.z,x1=highX+origin.x,z1=highZ+origin.z;
+    for(std::int32_t bx=sw::BlockIndex(x0);bx<=sw::BlockIndex(x1);++bx)for(std::int32_t bz=sw::BlockIndex(z0);bz<=sw::BlockIndex(z1);++bz)
+        if(const auto* const in=room.Table().EventsIn(sw::BlockKey{bx,bz}))
+            for(const sw::Event& e:*in)if(e.x+e.radius>=x0 && e.x-e.radius<=x1 && e.z+e.radius>=z0 && e.z-e.radius<=z1)return true;
+    return false;
+}
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
 namespace {
@@ -5079,6 +5105,7 @@ void ResetStreamWorld() noexcept {
     FreeRetired(true);
     entered.clear();
     for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
+    priorDigs.clear();
     edits=std::make_shared<sw::GroundState>();
     // the host's next run (its digs numbered from 1 under it, announced by the next tick's hash round); a guest's table
     // cleared and its host asked for the new run's (streamworld_net.h)

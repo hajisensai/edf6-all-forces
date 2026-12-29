@@ -198,6 +198,17 @@ static void Paths() {
     CHECK(set.Alive(h));   // a ribbon lives until released
 }
 
+static void Soots() {
+    ShapeSet set;
+    Soot d{};d.center[1]=2.0f;d.radius=5.0f;d.wall[2]=1.0f;d.seed=9u;d.env={10.0f,0.0f,0.0f};
+    const Handle h=set.Add(d);
+    const float to[3]{7.0f,2.0f,0.0f};
+    CHECK(set.Move(h,to));
+    std::vector<ShapePrim> v;set.Build(v);
+    CHECK(v.size()==1 && v[0].type==static_cast<std::uint32_t>(ShapeType::soot));
+    CHECK(Near(v[0].pos[0],7.0f) && Near(v[0].u[2],1.0f) && Near(v[0].p[0],5.0f) && Near(v[0].p[1],d.dark) && Near(v[0].p[2],9.0f));
+    CHECK(Near(v[0].color[0]+v[0].core[0],0.0f));      // it only darkens
+}
 static void Cracks() {
     GroundCrack k{};k.glowLife=2.0f;
     CHECK(Near(CrackHeat(k,0.0f),1.0f) && Near(CrackHeat(k,1.0f),0.25f) && Near(CrackHeat(k,3.0f),0.0f));
@@ -248,6 +259,7 @@ int main() {
     Arcs();
     Paths();
     Cracks();
+    Soots();
     Inverse();
     Determinism();
     if(failures){std::printf("gpufx_shapes: %d failure(s)\n",failures);return 1;}

@@ -455,7 +455,6 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0x6B5A86200D7B0445ull,L"Engine exceeds base level: "},   // 引擎等级高于底座请求：
     {0x6B82DB1E1DE3781Full,L"Crouch"},   // 蹲伏
     {0x6BC6B0ABCAC4D3C8ull,L"Enter Second Form"},   // 进入第二形态
-    {0x6BCFF44506ABE0F8ull,L"Your terrain destruction data (Mods\\MAP\\*.DESTRUCT) differs from the host's (host %016llX, you %016llX%ls), so craters would differ between players online. You have left the room.\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致（开房者 %016llX，本机 %016...
     {0x6CE2892D88DC0B6Bull,L"Loadout changed. You are no longer ready."},   // 装备改了，已取消准备
     {0x6CF6E4113DEE6B26ull,L"Protector L"},   // 防护者 L
     {0x6D3A225887864553ull,L"Attach / Detach"},   // 吸附／脱离
@@ -844,6 +843,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0xBFE7E74A78950307ull,L"Fencers have no backpack weapon: "},   // 剑兵没有背包武器：
     {0xBFE9D39AFAD9DC6Eull,L"On"},   // 已开启
     {0xBFFFB8A98EE258CBull,L"Wing Diver (Thunder Bow)"},   // 飞翼潜行兵（雷弓）
+    {0xC0211175F2675685ull,L"Your terrain destruction data (Mods\\MAP\\*.DESTRUCT, VOXEL_STOCK.VXST) differs from the host's (host %016llX, you %016llX%ls), so craters would differ between players online. You have left the room.\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者的不一致（开房...
     {0xC03A8C6F9A9E7F76ull,L"Choose unit (%d / %d ready)"},   // 选择出击编队（已就绪 %d / %d）
     {0xC09721CDAFDD84B7ull,L"HE Shell"},   // HE 榴弹
     {0xC0C3F794FB292A03ull,L"Step and Chop Left"},   // 踏步左劈
@@ -904,6 +904,7 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0xCAD6B499BE3B9DBAull,L"Previous support route still being checked"},   // 上一项支援仍在核实入场路线
     {0xCADD283A139C3B39ull,L"Unknown class: "},   // 未知兵种：
     {0xCB702284C201F74Cull,L"EDF6Coop declined the preset. Copy available on clipboard."},   // EDF6Coop 没收下分享（剪贴板里有）
+    {0xCB80E0FEA643DAC6ull,L"Cannot join: your terrain destruction data (Mods\\MAP\\*.DESTRUCT, VOXEL_STOCK.VXST) differs from the host's (host %016llX, you %016llX%ls).\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者不一致（开房者...
     {0xCB8F9060B44FFF13ull,L"Vehicles withdrawing to their entry point"},   // 支援车辆撤离中：返回入场点后离开战场
     {0xCBAB33F5665B1F90ull,L"Change Call"},   // 换呼叫
     {0xCBD0DA0C59E5B35Full,L"Room invite codes, direct codes and Steam invite links"},   // 支持房间邀请码、直连码和 Steam 邀请链接
@@ -1091,7 +1092,6 @@ inline constexpr Entry kPack_en[]={   // en: 1131
     {0xF603AEEF3F21B140ull,L"Heavy Mortar"},   // 重型臼炮
     {0xF6772811A2639766ull,L"Armored Kraken WW"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"Host preset requires %ls. Support held. Run installer menu 7 after exiting."},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
-    {0xF709552DB633AB4Full,L"Cannot join: your terrain destruction data (Mods\\MAP\\*.DESTRUCT) differs from the host's (host %016llX, you %016llX%ls).\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
     {0xF75B27B9C2978BA0ull,L"My Depth Crawler"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"Player list or connection changed. Spawn interrupted."},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 Hector HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
@@ -1588,7 +1588,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0x6B5A86200D7B0445ull,L"引擎等級高於底座請求："},   // 引擎等级高于底座请求：
     {0x6B82DB1E1DE3781Full,L"蹲伏"},   // 蹲伏
     {0x6BC6B0ABCAC4D3C8ull,L"進入第二形態"},   // 进入第二形态
-    {0x6BCFF44506ABE0F8ull,L"本機的地形破壞資料（Mods\\MAP\\*.DESTRUCT）與開房者的不一致（開房者 %016llX，本機 %016llX%ls），聯機時雙方炸出的彈坑會不同，已退出房間。\n\n請雙方安裝同一版本的全軍出擊安裝包後再聯機。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致（开房者 %016llX，本机 %016...
     {0x6CE2892D88DC0B6Bull,L"裝備改了，已取消準備"},   // 装备改了，已取消准备
     {0x6CF6E4113DEE6B26ull,L"防護者 L"},   // 防护者 L
     {0x6D3A225887864553ull,L"吸附／脫離"},   // 吸附／脱离
@@ -1977,6 +1976,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0xBFE7E74A78950307ull,L"劍兵沒有揹包武器："},   // 剑兵没有背包武器：
     {0xBFE9D39AFAD9DC6Eull,L"已開啟"},   // 已开启
     {0xBFFFB8A98EE258CBull,L"飛翼潛行兵（雷弓）"},   // 飞翼潜行兵（雷弓）
+    {0xC0211175F2675685ull,L"本機的地形破壞資料（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）與開房者的不一致（開房者 %016llX，本機 %016llX%ls），聯機時雙方炸出的彈坑會不同，已退出房間。\n\n請雙方安裝同一版本的全軍出擊安裝包後再聯機。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者的不一致（开房...
     {0xC03A8C6F9A9E7F76ull,L"選擇出擊編隊（已就緒 %d / %d）"},   // 选择出击编队（已就绪 %d / %d）
     {0xC09721CDAFDD84B7ull,L"HE 榴彈"},   // HE 榴弹
     {0xC0C3F794FB292A03ull,L"踏步左劈"},   // 踏步左劈
@@ -2037,6 +2037,7 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0xCAD6B499BE3B9DBAull,L"上一項支援仍在核實入場路線"},   // 上一项支援仍在核实入场路线
     {0xCADD283A139C3B39ull,L"未知兵種："},   // 未知兵种：
     {0xCB702284C201F74Cull,L"EDF6Coop 沒收下分享（剪貼簿裡有）"},   // EDF6Coop 没收下分享（剪贴板里有）
+    {0xCB80E0FEA643DAC6ull,L"本機的地形破壞資料（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）與開房者不一致（開房者 %016llX，本機 %016llX%ls），無法加入房間。\n\n請雙方安裝同一版本的全軍出擊安裝包後再聯機。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者不一致（开房者...
     {0xCB8F9060B44FFF13ull,L"支援車輛撤離中：返回入場點後離開戰場"},   // 支援车辆撤离中：返回入场点后离开战场
     {0xCBAB33F5665B1F90ull,L"換呼叫"},   // 换呼叫
     {0xCBD0DA0C59E5B35Full,L"支援房間邀請碼、直連碼和 Steam 邀請連結"},   // 支持房间邀请码、直连码和 Steam 邀请链接
@@ -2224,7 +2225,6 @@ inline constexpr Entry kPack_zh_TW[]={   // zh-TW: 1131
     {0xF603AEEF3F21B140ull,L"重型臼炮"},   // 重型臼炮
     {0xF6772811A2639766ull,L"裝甲克拉肯 WW（飛）"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"開房者的武器預設需要 %ls，本機沒有：本次支援未出動；退出遊戲後執行安裝器選單 7 即可生成"},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
-    {0xF709552DB633AB4Full,L"本機的地形破壞資料（Mods\\MAP\\*.DESTRUCT）與開房者不一致（開房者 %016llX，本機 %016llX%ls），無法加入房間。\n\n請雙方安裝同一版本的全軍出擊安裝包後再聯機。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
     {0xF75B27B9C2978BA0ull,L"我召喚的·深淵爬行戰車"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"聯機參與者或連線已變化，本次生成中斷"},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 赫克託 HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
@@ -2721,7 +2721,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0x6B5A86200D7B0445ull,L"エンジンのレベルがベース要請より高いです："},   // 引擎等级高于底座请求：
     {0x6B82DB1E1DE3781Full,L"しゃがむ"},   // 蹲伏
     {0x6BC6B0ABCAC4D3C8ull,L"第2形態へ移行"},   // 进入第二形态
-    {0x6BCFF44506ABE0F8ull,L"このPCの地形破壊データ（Mods\\MAP\\*.DESTRUCT）がホストと一致しないため（ホスト %016llX、このPC %016llX%ls）、オンラインでは双方でクレーターが異なってしまいます。ルームから退出しました。\n\n双方とも同じバージョンの全軍出撃インストールパッケージをインストールしてからオンラインでプレイしてください。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致（开房者 %016llX，本机 %016...
     {0x6CE2892D88DC0B6Bull,L"装備を変更したため、準備を解除しました"},   // 装备改了，已取消准备
     {0x6CF6E4113DEE6B26ull,L"プロテクター L"},   // 防护者 L
     {0x6D3A225887864553ull,L"吸着／離脱"},   // 吸附／脱离
@@ -3110,6 +3109,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0xBFE7E74A78950307ull,L"フェンサーにはバックパック武器がありません："},   // 剑兵没有背包武器：
     {0xBFE9D39AFAD9DC6Eull,L"オン"},   // 已开启
     {0xBFFFB8A98EE258CBull,L"ウイングダイバー（サンダーボウ）"},   // 飞翼潜行兵（雷弓）
+    {0xC0211175F2675685ull,L"このPCの地形破壊データ（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）がホストと一致しないため（ホスト %016llX、このPC %016llX%ls）、オンラインでは双方でクレーターが異なってしまいます。ルームから退出しました。\n\n双方とも同じバージョンの全軍出撃インストールパッケージをインストールしてからオンラインでプレイしてください。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者的不一致（开房...
     {0xC03A8C6F9A9E7F76ull,L"出撃編隊を選択（準備完了 %d / %d）"},   // 选择出击编队（已就绪 %d / %d）
     {0xC09721CDAFDD84B7ull,L"HE 榴弾"},   // HE 榴弹
     {0xC0C3F794FB292A03ull,L"踏み込み左チョップ"},   // 踏步左劈
@@ -3170,6 +3170,7 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0xCAD6B499BE3B9DBAull,L"前回の支援がまだ進入ルートを確認中です"},   // 上一项支援仍在核实入场路线
     {0xCADD283A139C3B39ull,L"不明な兵科："},   // 未知兵种：
     {0xCB702284C201F74Cull,L"EDF6Coop が共有を受け付けませんでした（クリップボードにあります）"},   // EDF6Coop 没收下分享（剪贴板里有）
+    {0xCB80E0FEA643DAC6ull,L"このPCの地形破壊データ（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）がホストと一致しません（ホスト %016llX、このPC %016llX%ls）。ルームに参加できません。\n\n双方とも同じバージョンの全軍出撃インストールパッケージをインストールしてからオンラインでプレイしてください。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者不一致（开房者...
     {0xCB8F9060B44FFF13ull,L"支援車両が撤退中：進入地点に戻ってから戦場を離れます"},   // 支援车辆撤离中：返回入场点后离开战场
     {0xCBAB33F5665B1F90ull,L"要請を変更"},   // 换呼叫
     {0xCBD0DA0C59E5B35Full,L"招待コード、直接接続コード、Steam招待リンクに対応"},   // 支持房间邀请码、直连码和 Steam 邀请链接
@@ -3357,7 +3358,6 @@ inline constexpr Entry kPack_ja[]={   // ja: 1131
     {0xF603AEEF3F21B140ull,L"重迫撃砲"},   // 重型臼炮
     {0xF6772811A2639766ull,L"装甲クラーケン WW（飛行）"},   // 装甲克拉肯 WW（飞）
     {0xF68BE4E2F7C54E7Cull,L"ホストの武器プリセットには %ls が必要ですが、このPCにはありません：今回の支援は出動しません。ゲーム終了後にインストーラーのメニュー7を実行すると生成されます"},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
-    {0xF709552DB633AB4Full,L"このPCの地形破壊データ（Mods\\MAP\\*.DESTRUCT）がホストと一致しません（ホスト %016llX、このPC %016llX%ls）。ルームに参加できません。\n\n双方とも同じバージョンの全軍出撃インストールパッケージをインストールしてからオンラインでプレイしてください。"},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
     {0xF75B27B9C2978BA0ull,L"自分が召喚した·ディープクロウラー"},   // 我召唤的·深渊爬行战车
     {0xF7751937DDDFC007ull,L"オンライン参加者または接続が変化したため、今回の生成は中断されました"},   // 联机参与者或连接已变化，本次生成中断
     {0xF7A8FD8137EFB1E9ull,L"4.1 ヘクトル HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC

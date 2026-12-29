@@ -18,7 +18,6 @@
 #include "streamworld_props_logic.h"
 #include "streamworld_objects.h"
 #include "streamworld_objects_logic.h"
-#include "building_structure_runtime.h"
 #include "cull_queue.h"
 #include "camcorder.h"
 #include "camcorder_capture.h"
@@ -35,7 +34,6 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "scene_object.h"
-#include "streamworld_props.h"
 #include "thread_watch.h"
 #include "worker_end.h"
 #include <Windows.h>
@@ -113,9 +111,9 @@ constexpr std::size_t kUpdateCount=0x458;
 constexpr int kPerFrame=4;                                  // Preloads / objects a frame on the game thread (§4)
 constexpr ULONGLONG kSceneMs=60000,kReadyMs=3000,kSettleMs=1500,kDamageMs=1000,kExpireMs=15000,kReleaseMs=500,kWorkerMs=60000,
                     kDrainMs=120000;
-// The down ray ends kRoofClear over the slot's ground point: the map's ground pieces carry the buildings' collision layer
-// (Preload_Fmex and Preload_Structure both take filter 0x106120, 0x152EA7 / 0x157EA7), so a ray down to the ground meets
-// it on the building layer too (docs/re/streamworld-objects-re.md §5.4).
+// The down ray ends kRoofClear over the slot's ground point: the ray meets the map's ground pieces (Preload_Fmex,
+// 0x152EA7: layer 0x11) as it does the buildings (Preload_Structure, 0x157BBF: 0xF), so one down to the ground meets
+// that too (docs/streamworld-objects-re.md §5.4).
 constexpr float kRayUp=300.0f,kRoofClear=0.5f,kRayAcross=40.0f,kRayAcrossHeight=2.0f;
 // A building's origin need not be under its roof (a courtyard block's or an L's middle is open: the generated buildings,
 // docs/notes/streamworld-buildings.md): the down ray then misses a building that has a roof. So a second ray goes down just
@@ -462,78 +460,6 @@ struct Run {
 };
 Run run;
 
-// --- the probe's storey buildings (Request::pack's STOREYS file, swobj::FindStoreys) ---
-// Model b's generated buildings registered with the storey collapse (streamworld_props.h StreamPropProbeAdd) while
-// their Preloads and objects are out: added before the Preload is made, the object given once placed, dropped before
-// the object's weak reference is let go (ExpireStep), on Stop and before the next run's models replace these.
-struct Storeyed {
-    buildingdata::Model model[1+swobj::kMostRow];   // [0] model b on the grid, [1 + k] the row's slot k
-    bool has[1+swobj::kMostRow]{};
-    std::uint32_t records[swobj::kMostBuildings]{};
-    bool added[swobj::kMostBuildings]{};
-};
-Storeyed storeyed;
-void StoreysDrop(int slot) noexcept {
-    if(!storeyed.added[slot])return;
-    StreamPropProbeDrop(storeyed.records[slot]);
-    storeyed.added[slot]=false;
-}
-void StoreysDropAll() noexcept { for(int i=0;i<swobj::kMostBuildings;++i)StoreysDrop(i); }
-int StoreysModel(int slot) noexcept { return run.req.rowCount>0 ? 1+slot : 0; }
-// <game>\Mods\MAP\<pack>.<ext> whole (false: not there or unreadable).
-bool ReadPackFile(const char* pack,const wchar_t* ext,std::vector<unsigned char>& out) noexcept {
-    wchar_t path[MAX_PATH];
-    const DWORD n=GetModuleFileNameW(nullptr,path,static_cast<DWORD>(MAX_PATH));
-    wchar_t* slash=n && n<MAX_PATH ? wcsrchr(path,L'\\') : nullptr;
-    if(!slash)return false;
-    *slash=0;
-    wchar_t full[MAX_PATH];
-    if(_snwprintf_s(full,_TRUNCATE,L"%ls\\Mods\\MAP\\%hs.%ls",path,pack,ext)<0)return false;
-    const HANDLE f=CreateFileW(full,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(f==INVALID_HANDLE_VALUE)return false;
-    LARGE_INTEGER size{};
-    bool ok=GetFileSizeEx(f,&size) && size.QuadPart>0 && size.QuadPart<=swobj::kStoreysMost;
-    if(ok) {
-        try { out.assign(static_cast<std::size_t>(size.QuadPart),0); } catch(...) { ok=false; }
-    }
-    DWORD got=0;
-    ok=ok && ReadFile(f,out.data(),static_cast<DWORD>(out.size()),&got,nullptr) && got==out.size();
-    CloseHandle(f);
-    return ok;
-}
-// The storey structures of model b's generated buildings from the pack's STOREYS file (none: they are left to the
-// native, logged). Game thread, before the first LayOut of model b; nothing registered (StoreysDropAll first).
-void LoadStoreys() noexcept {
-    for(bool& h:storeyed.has)h=false;
-    if(!run.req.pack[0] || !run.req.modelB)return;
-    std::vector<unsigned char> data;
-    if(!ReadPackFile(run.req.pack,L"STOREYS",data)) {
-        Log("SWOBJ tag=storeys file=none pack=%s (model b's buildings are not the storey collapse's)",run.req.pack);
-        return;
-    }
-    const auto one=[&](int k,const char* stem,int parts) {
-        if(parts<2)return;
-        std::size_t at=0;
-        std::uint32_t bytes=0;
-        const swobj::Storeys f=swobj::FindStoreys(data.data(),data.size(),stem,at,bytes);
-        if(f!=swobj::Storeys::kFound) {
-            Log("SWOBJ tag=storeys model=%d stem=%s %s",k,stem,f==swobj::Storeys::kBad ? "file malformed" : "not in the file");
-            return;
-        }
-        std::vector<unsigned char> kinds(static_cast<std::size_t>(parts)*crew::swprops::kPartBytes,0);   // every probe part is kind 0
-        buildingdata::Model m;
-        if(const char* why=crew::swprops::detail::StoreyStructure(data.data()+at,bytes,kinds.data(),static_cast<std::uint32_t>(parts),m)) {
-            Log("SWOBJ tag=storeys model=%d stem=%s refused: %s",k,stem,why);
-            return;
-        }
-        storeyed.model[k]=std::move(m);
-        storeyed.has[k]=true;
-        Log("SWOBJ tag=storeys model=%d stem=%s parts=%d",k,stem,parts);
-    };
-    if(run.req.rowCount)for(int k=0;k<run.req.rowCount;++k)one(1+k,run.req.rowStem[k],run.req.rowParts[k]);
-    else one(0,run.req.stemB,run.req.stemBParts);
-}
-
 const char* ModelName(int m) noexcept { return m==0 ? "a" : "b"; }
 
 // A game call about to run, written out at once: when the game dies in it, this is the log's last SWOBJ line. A call on
@@ -574,7 +500,6 @@ void DropHeld() noexcept {
 
 void Stop(const char* why) noexcept {
     if(why)Log("SWOBJ stop: %s",why);
-    TraceBuildingCollapse(false);
     if(run.worker) {
         workerend::WaitOver(run.worker);   // the run given up (a probe's, never play): what it builds from is let go below
         cullqueue::Drop(workerCulling);
@@ -590,7 +515,6 @@ void Stop(const char* why) noexcept {
     run.packId=-1;
     run.drain=-1;
     CamcorderScriptOff();
-    StoreysDropAll();
     // Preloads, objects and fragments still out are left as they are: an object may still read its Preload and its
     // fragment (MapObject +0x190 / +0x1B8..), and the map's teardown may run before anything here could release them.
     run.phase=Phase::kIdle;
@@ -760,16 +684,6 @@ bool LayOut() noexcept {
             Log("SWOBJ stop: the fragment for slot %d does not fit (SGO out of reach)",i);
             return false;
         }
-        StoreysDrop(i);
-        if(run.m==1 && storeyed.has[StoreysModel(i)]) {
-            // Before the Preload is made: its ctor asks the storey collapse for the record's model (PreloadBodyModes).
-            const buildingdata::Model& model=storeyed.model[StoreysModel(i)];
-            if(StreamPropProbeAdd(s.local,s.external,&model)) {
-                storeyed.records[i]=s.local;
-                storeyed.added[i]=true;
-                Log("SWOBJ tag=storeys slot=%d record=%u id=%u parts=%zu",i,s.local,s.external,model.parts.size());
-            } else Log("SWOBJ tag=storeys slot=%d record=%u refused (record or id taken, or no room)",i,s.local);
-        }
         s.rayBefore=RoofRay(s);
     }
     return true;
@@ -857,7 +771,6 @@ bool Place(Slot& s) noexcept {
     s.object=weak;
     if(!weak.ptr){s.placeUs=UsSince(t0);return false;}
     if(!MapRegister(s)){s.placeUs=UsSince(t0);return false;}
-    if(storeyed.added[&s-run.slots])StreamPropProbeObject(s.local,weak.ptr,weak.ctrl);
     Mark("attach",run.m,static_cast<int>(&s-run.slots));
     reinterpret_cast<PreloadSlotFn>(At<void**>(s.preload.ptr,0)[0])(s.preload.ptr);
     s.placeUs=UsSince(t0);
@@ -919,26 +832,25 @@ void ProbeSceneStep() noexcept {
     swobj::StemNames(run.req.stemB,b.part);
     b.part.kind=0;b.part.f1C=0.0f;b.part.f24=-1.0f;
     std::memset(b.part.v3,0,sizeof b.part.v3);
-    if(run.req.stemBParts>0) {   // a generated building: its slab parts, each the same but for the names
+    if(run.req.stemBParts>0) {   // parts of its own names, each the same but for them
         b.partCount=run.req.stemBParts;
         for(int q=0;q<b.partCount;++q) {
             b.PartAt(q)=b.part;
-            swobj::SlabNames(run.req.stemB,q,b.PartAt(q));
+            swobj::PartNames(run.req.stemB,q,b.PartAt(q));
         }
     }
     std::swprintf(b.defName,swobj::kNameLen,L"%hs.mosb",run.req.stemB);
     for(int k=0;k<run.req.rowCount;++k) {
-        // N slab parts `<stem>_sK` (a generated building) or the one part named by the stem itself.
+        // N parts `<stem>_sK` or the one part named by the stem itself.
         run.rowPartCount[k]=run.req.rowParts[k]>0 ? run.req.rowParts[k] : 1;
         for(int q=0;q<run.rowPartCount[k];++q) {
             run.rowPart[k][q]=b.part;
-            if(run.req.rowParts[k]>0)swobj::SlabNames(run.req.rowStem[k],q,run.rowPart[k][q]);
+            if(run.req.rowParts[k]>0)swobj::PartNames(run.req.rowStem[k],q,run.rowPart[k][q]);
             else swobj::StemNames(run.req.rowStem[k],run.rowPart[k][q]);
         }
         std::swprintf(run.rowDef[k],swobj::kNameLen,L"%hs.mosb",run.req.rowStem[k]);
         Log("SWOBJ tag=row slot=%d stem=%s yaw=%.1f parts=%d",k,run.req.rowStem[k],run.req.rowYaw[k],run.rowPartCount[k]);
     }
-    LoadStoreys();
     run.stats[0].asked=run.req.modelA;
     run.stats[1].asked=run.req.modelB;
     Log("SWOBJ tag=scene records=%u stock_record=%u a=%ls a_part=%ls b=%ls b_part=%ls sgo=%p",run.map.records,stock.stockRecord,
@@ -1347,24 +1259,18 @@ void SettleStep() noexcept {
     AfterVerify();
 }
 
-// Building 0 hit: an area of Request::radius at Request::hitY over its ground point; registered with the storey collapse,
-// one of Request::storeyRadius at storeyHitY (its lowest storey alone).
+// Building 0 hit: an area of Request::radius at Request::hitY over its ground point.
 void Hit() noexcept {
     ModelStats& ms=run.stats[run.m];
     const Slot& s=run.slots[0];
     const auto o=static_cast<const unsigned char*>(s.object.ptr);
     ms.hpBefore=At<float>(o,kObjHp);
-    ms.storeys=storeyed.added[0] ? storeyed.model[StoreysModel(0)].parts.size() : 0;
     ms.stockDestroyedBefore=StockDestroyed(run.map);
-    const bool storey=storeyed.added[0];
-    const float radius=storey ? run.req.storeyRadius : run.req.radius,y=storey ? run.req.storeyHitY : run.req.hitY;
-    const float at[3]={s.pos[0],s.pos[1]+y,s.pos[2]};
-    // The collapse's own lines (BUILDING CRACK / RELEASE / FX / DEBRIS) whatever ini Debug says, until the round's delete.
-    TraceBuildingCollapse(true);
+    const float at[3]={s.pos[0],s.pos[1]+run.req.hitY,s.pos[2]};
     Mark("blast",run.m,0);
-    ms.damaged=edf41c::Blast(PlayerHuman(),at,radius,run.req.damage);
-    Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f y=%.1f storey=%d dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,
-        ms.hpBefore,radius,y,storey ? 1 : 0,run.req.damage,ms.stockDestroyedBefore);
+    ms.damaged=edf41c::Blast(PlayerHuman(),at,run.req.radius,run.req.damage);
+    Log("SWOBJ tag=damage model=%s blast=%d hp=%.1f r=%.1f y=%.1f dmg=%.0f stock_destroyed=%ld",ModelName(run.m),ms.damaged ? 1 : 0,
+        ms.hpBefore,run.req.radius,run.req.hitY,run.req.damage,ms.stockDestroyedBefore);
 }
 
 // The verify done: building 0 hit in the first round, else on to the delete. Shooting, the hit is photographed as it
@@ -1446,13 +1352,12 @@ void DamageStep() noexcept {
     ms.hpAfter=alive ? At<float>(o,kObjHp) : 0.0f;
     ms.destroyed=!alive || At<unsigned char>(o,kObjDestroyed)!=0;
     ms.stockDestroyedAfter=StockDestroyed(run.map);
-    ms.runtimeParts=BuildingModelParts(BuildingId(s.local));
     // What is left of building 0 after the hit: its rays (down / across, as at the verify) and the round's own bodies.
     const Rays r0=RaysNow(1,false);
     Line l;
-    l.Add("SWOBJ tag=damaged model=%s alive=%d destroyed=%d hp=%.1f stock_destroyed=%ld runtime_parts=%zu runtime_on=%d ray_down0=%d "
-          "ray_across0=%d own_bodies=%d",ModelName(run.m),alive ? 1 : 0,ms.destroyed ? 1 : 0,ms.hpAfter,ms.stockDestroyedAfter,ms.runtimeParts,
-          BuildingModeInEffect() ? 1 : 0,r0.down,r0.across,OwnBodies());
+    l.Add("SWOBJ tag=damaged model=%s alive=%d destroyed=%d hp=%.1f stock_destroyed=%ld ray_down0=%d "
+          "ray_across0=%d own_bodies=%d",ModelName(run.m),alive ? 1 : 0,ms.destroyed ? 1 : 0,ms.hpAfter,ms.stockDestroyedAfter,
+          r0.down,r0.across,OwnBodies());
     AddState(l);
     Log("%s",l.text);
     if(Shooting())StartShots("damaged",0,&GoDelete);
@@ -1460,7 +1365,6 @@ void DamageStep() noexcept {
 }
 
 void DeleteStep() noexcept {
-    TraceBuildingCollapse(false);
     RoundStats& st=Stats();
     int asked=0;
     for(int i=0;i<run.req.n;++i) {
@@ -1538,7 +1442,6 @@ void UndrawStep() noexcept {
     for(int i=0;i<run.req.n;++i) {
         Slot& s=run.slots[i];
         if(s.object.ctrl && Alive(s.object.ctrl)){++kept;continue;}
-        StoreysDrop(i);   // before its weak reference goes: the registration reads it
         if(s.object.ctrl){DropWeak(s.object.ctrl);s.object=Shared{};}
         MapUnregister(s);
         if(s.preload.ctrl) {
@@ -1585,7 +1488,6 @@ void Begin() noexcept {
     pending.store(false,std::memory_order_release);
     ReleaseSRWLockExclusive(&requestLock);
     if(run.block || run.worker){Log("SWOBJ request refused: an earlier run's Preloads are still out");return;}
-    StoreysDropAll();
     run.~Run();
     new(&run) Run{};
     run.req=r;
@@ -1648,7 +1550,6 @@ void StreamWorldObjectsTick() noexcept {
 void ResetStreamWorldObjects() noexcept {
     if(run.phase!=Phase::kIdle)Log("SWOBJ stop: reset during the run (the mission ended, or the module was turned off)%s%s",
                                    run.inCall ? " in " : "",run.inCall ? run.inCall : "");
-    TraceBuildingCollapse(false);
     if(run.worker) {
         workerend::WaitOver(run.worker);   // the mission's end: the map it reads goes next
         cullqueue::Drop(workerCulling);

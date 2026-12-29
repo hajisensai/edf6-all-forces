@@ -28,6 +28,9 @@ bool InstallGlyphLock() noexcept;
 bool InstallBodyBox() noexcept;                    // body_box.cpp: before InstallMissiles and InstallJets
 // body_box.cpp: physics body (wrapper) `body`'s world box, min xyz then max xyz; false without one
 bool BodyWorldBox(const void* body,float* box) noexcept;
+// The same along the way a body lies on the level (x, z), and that way (body_box.cpp).
+bool BodyLevelAxis(const void* body,float* axis) noexcept;
+bool BodyBoxAlong(const void* body,const float* axis,float* box) noexcept;
 // physics.cpp: stock EDF6 physics defects, patched at load (needs a game restart to toggle)
 bool InstallPhysics() noexcept;
 // body_quality.cpp: ragdolls and the car chassis moved to hknp body qualities that cast (ini BodyQualityUpgrade, live).

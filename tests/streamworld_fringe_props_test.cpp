@@ -98,14 +98,14 @@ void Tour(const std::vector<unsigned char>& bytes) {
             sw::BlockKey idBlock{};
             Check(sp::DistrictBlock(p.id,idBlock) && idBlock==key,"network ID round trip");
             Check(p.yaw>=-3.142f && p.yaw<=3.142f,"canonical angle");
-            if(!building.id && host->Structure(p.tpl)){building=p;region=key;}
+            if(!building.id && host->Template(p.tpl).recipeBytes){building=p;region=key;}
             if(!tree.id && host->Template(p.tpl).stems)tree=p;
         }
     }
     const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-began).count();
     Check(tree.id && building.id && loaded.size()>50,"generated actual houses and trees");
-    const auto floors=host->Storeys(building.id);
-    Check(floors>1 && !host->Storeys(tree.id),"storey reconstruction");
+    sp::Prop recovered{};
+    Check(host->FindProp(building.id,recovered) && recovered.tpl==building.tpl && !host->Template(tree.tpl).recipeBytes,"recipe reconstruction");
     const auto open=sp::OpenGround(guest,[guest](const sw::BlockKey& key,std::vector<sp::Prop>& out){guest->Copies(key,out);});
     double x=0,z=0;
     Check(open.Of(building.x,building.z,x,z) && (x!=building.x || z!=building.z),"spawn avoids an unloaded building");
@@ -118,13 +118,13 @@ void Tour(const std::vector<unsigned char>& bytes) {
     Check(sp::NewEvents({},grazed,hp,0.f,late)==1,"last watch captures it on departure");
     late[0].id=building.id;late[0].seq=1;
     Check(state.Apply(late[0]),"small HP update retained");
-    Check(state.Apply({2,building.id,sp::EventKind::kBroken,0.f,2}),"storey hit recorded");
+    Check(state.Apply({2,building.id,sp::EventKind::kHp,grazed.hp,0}),"repeat HP update recorded");
     Check(state.Apply({3,tree.id,sp::EventKind::kDestroyed,0.f,0}),"tree removal recorded");
     const auto sync=state.Serialize();
     sp::States received;
     Check(received.Deserialize(sync.data(),sync.size()) && received.Count()==3,"late join restores events");
     host->Release(region);
-    Check(!host->Find(region).count && host->Storeys(building.id)==floors,"collapse remains addressable off screen");
+    Check(!host->Find(region).count && host->FindProp(building.id,recovered) && recovered.tpl==building.tpl,"collapse remains addressable off screen");
     Check(host->Prepare({-50,27}),"unrelated block reuses the cache location");
     Check(host->Prepare(region),"return loads original block");
     for(auto it=loaded.rbegin();it!=loaded.rend();++it) {
@@ -138,14 +138,14 @@ void Tour(const std::vector<unsigned char>& bytes) {
             const auto now=sp::BuildFor(guest->Template(q.tpl),received.Of(q.id));
             if(q.id==tree.id)Check(now.none && now.destroyed,"destroyed tree stays gone");
             else if(q.id==building.id) {
-                Check(now.hp==grazed.hp && !now.none && now.omit==((std::uint64_t{1}<<floors)-2),"HP and only supported storeys return");
-                const auto tier=sp::UnitShow(true,false,sp::Marked(received.Of(q.id)),true,false);
+                Check(now.hp==grazed.hp && !now.none && !now.omit,"HP returns without hiding a voxel building");
+                const auto tier=sp::UnitShow(true,false,sp::Marked(received.Of(q.id),true),true,false);
                 Check(tier.singles && !tier.farModel,"no intact far model over a damaged building");
             } else Check(!now.none && !now.omit && now.hp<0,"unaffected building or tree");
         }
     }
     guest->LeaveAll();
-    Check(!guest->Find(region).count && guest->Storeys(building.id)==floors,"mission cache release");
+    Check(!guest->Find(region).count && guest->FindProp(building.id,recovered) && recovered.tpl==building.tpl,"mission cache release");
     // Terrain cooks, script spawns and slot recycling can coincide. Put
     // conflicting keys into the same direct cache location on purpose.
     std::vector<sp::Prop> expected;

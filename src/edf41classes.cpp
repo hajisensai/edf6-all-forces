@@ -5,6 +5,7 @@
 #include "edf41classes.h"
 #include "edf41_bullet_model_logic.h"
 #include "edf/host.h"
+#include "finite.h"
 #include "gpufx/gpufx.h"
 
 #include "objref.h"
@@ -472,6 +473,15 @@ bool LeaveModelList(void* bullet,std::int32_t life=1) noexcept {
 bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept { return FireMade(owner,matrix,b,nullptr); }
 bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexcept {
     if(made)*made=nullptr;
+    // A blast or a bullet nowhere never leaves Havok's broad phase again (finite.h).
+    if(!matrix || !Finite(matrix,3) || !Finite(matrix+4,3) || !Finite(matrix+8,3) || !Finite(matrix+12,3) ||
+        !EachFinite(b.speed,b.damage,b.size,b.hitStop,b.explosion,b.gravity,b.radiusFactor,b.speedFactor)) {
+        static std::atomic<unsigned> count{0};
+        const unsigned n=count.fetch_add(1)+1;
+        if(WorthALine(n))Log("BULLET %ls refused: not finite at (%g,%g,%g) speed=%g damage=%g explosion=%g (no. %u)",b.factory,
+            matrix ? matrix[12] : 0.0f,matrix ? matrix[13] : 0.0f,matrix ? matrix[14] : 0.0f,b.speed,b.damage,b.explosion,n);
+        return false;
+    }
     void* mgr=Manager();
     void* factory=mgr ? reinterpret_cast<GetFactoryFn>(image+kFactoryByName)(mgr,b.factory) : nullptr;
     if(!factory) { Fail("a bullet class EDF6 does not register"); return false; }

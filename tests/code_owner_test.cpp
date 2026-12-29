@@ -103,6 +103,13 @@ void Vtables() {
     Check(!edf::PatchVtableSlot(&table[0],reinterpret_cast<void*>(&HookA),reinterpret_cast<void*>(&HookB),edf::Claim::kSole,
                                 "src/three.cpp") && seen.size()==1 && seen[0].first=="one.cpp" && seen[0].second=="three.cpp",
           "a second sole patch of the slot: a conflict");
+    // Several that belong together: the second cannot be hooked, so the first is not left hooked alone.
+    void* pair[2]={reinterpret_cast<void*>(&HookA),nullptr};
+    void* nexts[2]{};
+    const edf::VtableHook both[]={{&pair[0],reinterpret_cast<void*>(&HookChain),&nexts[0]},{&pair[1],reinterpret_cast<void*>(&HookB),&nexts[1]}};
+    Check(!edf::ChainVtableSlots(both,2) && pair[0]==reinterpret_cast<void*>(&HookA) && !pair[1] && nexts[0]==reinterpret_cast<void*>(&HookA),"none of them");
+    pair[1]=reinterpret_cast<void*>(&HookA);
+    Check(edf::ChainVtableSlots(both,2) && pair[0]==reinterpret_cast<void*>(&HookChain) && pair[1]==reinterpret_cast<void*>(&HookB),"both of them");
     edf::ResetClaims();
 }
 

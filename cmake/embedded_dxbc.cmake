@@ -8,7 +8,7 @@ if(EDF6_ENABLE_DXBC AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
     add_custom_command(OUTPUT "${_dxbc_dir}/dxbc_recipes.inc"
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/dxbc_recipes.py"
                 "${_dxbc_dir}/dxbc_recipes.inc"
-        DEPENDS tools/dxbc_recipes.py ${_dxbc_sources} src/gpufx/mech_worm_gpu.inc
+        DEPENDS tools/dxbc_recipes.py src/gpufx/gpufx_soot.inc ${_dxbc_sources} src/gpufx/mech_worm_gpu.inc
         COMMENT "Collecting DX11 shader sources and entry points" VERBATIM)
     add_executable(edf6_dxbc_bake EXCLUDE_FROM_ALL tools/bake_dxbc.cpp "${_dxbc_dir}/dxbc_recipes.inc")
     target_include_directories(edf6_dxbc_bake PRIVATE src "${_dxbc_dir}")

@@ -173,7 +173,7 @@ GDI（GameDamageInfo）里和爆炸有关的字段：+0x10/+0x18 攻击者 weak_
   - slot18 / 48 OnDamaged（来自上面的结算）
   - MissionScriptBVMImplement slot0
   - 动画事件函数指针
-- building_structure_runtime 的 RootDecision：`0x126922` 在 `0x1267A0`（slot13）里，后者从 slot9 `0x127160` 到达，
+- 槽 13 的根碰撞判定：`0x126922` 在 `0x1267A0`（slot13）里，后者从 slot9 `0x127160` 到达，
   而 slot9 又由 `0x543920` 调用，所以在游戏线程。
 - 插件侧仍按「可能被别的线程调用」加固：
   - blast_present 的 Keep 不再投射线，地面探测挪到 tick。

@@ -12,16 +12,16 @@ import streamworld_props as swp
 
 def sample() -> bytes:
     hull = tuple((x, y, z) for y in (0., 8.) for x, z in ((-4., -3.), (4., -3.), (4., 3.), (-4., 3.)))
-    structure = swp.storey_structure(
-        [((-4., k, -3.), (4., k+4., 3.), (0., k+2., 0.), 96.) for k in (0., 4.)],
-        [((0., 4., 0.), [(-4., -3.), (4., -3.), (4., 3.), (-4., 3.)], 48.)], [0, 0])
+    import voxel_recipe
+    recipe = voxel_recipe.pack(voxel_recipe.Recipe(
+        [[(-4000, -3000), (4000, -3000), (4000, 3000), (-4000, 3000)]], 0, 0, 4000, 2))
     templates = []
     for use in ('farm', 'house', 'shop', 'tree'):
         tree = use == 'tree'
         for far in (False, True):
             name = ('far_' if far else '') + use + '_00'
             parts = []
-            for i in range(1 if tree or far else 2):
+            for i in range(1):
                 stem = f'{name}_{i}'
                 names = [''] * 6
                 if not far:
@@ -33,7 +33,7 @@ def sample() -> bytes:
             templates.append(swp.Template(name=name, def_name=f'{name}.mosb', def_type=6 if tree and not far else 1,
                                           durability=100., record=bytes(swp.RECORD), entry_names=('', '', ''), entry_c=100.,
                                           parts=tuple(parts), sgo=b'SGO\0'+bytes(28), hull=() if far else hull,
-                                          structure=structure if not tree and not far else b'',
+                                          recipe=recipe if not tree and not far else b'',
                                           stems=((0., 0., .3),) if tree and not far else ()))
     return swp.write(templates, [])
 

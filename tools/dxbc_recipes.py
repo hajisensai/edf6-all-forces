@@ -61,6 +61,7 @@ def recipes() -> str:
                               ('gpufx_compute', 'gpufx/gpufx_compute.cpp', 'kCompute')):
         code = (SRC/path).read_text(encoding='utf-8')
         if unit == 'gpufx':
+            code = code.replace('#include "gpufx_soot.inc"', (SRC/'gpufx/gpufx_soot.inc').read_text(encoding='utf-8'))
             code += (SRC/'gpufx/mech_worm_gpu.inc').read_text(encoding='utf-8')
         entries = compute_entries(code) if unit == 'gpufx_compute' else render_entries(code)
         if not entries or len(entries) != len(set(entries)):

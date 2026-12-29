@@ -3,9 +3,7 @@
 
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.
-Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey (the
-unit the storey-by-storey collapse drops, docs/re/building-collapse-re.md §6.6), and the pack stays near v1's size
-(a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/notes/streamworld-buildings.md). Every piece is
+Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey, and the pack stays near v1's size (a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/streamworld-buildings.md). Every piece is
   * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece at its body's position (local; inverse bind the inverse: the CrashModel puts
@@ -90,7 +88,6 @@ class Debris:
     mapo: tuple[str, list[tuple[str, int, bytes, bytes]]]   # the +0x58 entry (mapo_hk.write)
     cells: tuple[int, int]
     slabs: int
-    ys: list[float] = field(default_factory=list)   # the slab boundaries (slabs + 1 heights, 0 .. the wall height)
 
 
 def clip(poly: np.ndarray, axis: int, value: float, keep_above: bool) -> np.ndarray:
@@ -158,7 +155,8 @@ def boundary(polys: list[np.ndarray]) -> list[tuple[np.ndarray, np.ndarray]]:
 
 def loops(edges: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
     """The boundary edges chained into closed rings, collinear corners dropped (a straight side split where the cut
-    triangles met it is one side again): counter-clockwise outlines, clockwise holes."""
+    triangles met it is one side again) until there are none: the tip of a spike gone, its foot is there twice.
+    Counter-clockwise outlines, clockwise holes."""
     def key(p: np.ndarray) -> tuple:
         return (round(float(p[0]) / KEY), round(float(p[1]) / KEY))
     nxt: dict[tuple, list[tuple[np.ndarray, np.ndarray]]] = {}
@@ -174,14 +172,17 @@ def loops(edges: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray]:
                 del nxt[k]
             ring.append(p)
             k = key(q)
-        r = np.array(ring, np.float64)
-        keep = []
-        for i in range(len(r)):
-            a, b, c = r[i - 1], r[i], r[(i + 1) % len(r)]
-            if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-9:
-                keep.append(i)
-        if len(keep) >= 3:
-            out.append(r[keep])
+        r, before = [(float(p[0]), float(p[1])) for p in ring], 0
+        while len(r) >= 3 and len(r) != before:
+            before, i = len(r), 0
+            while i < len(r):
+                a, b, c = r[i - 1], r[i], r[(i + 1) % len(r)]
+                if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) > 1e-9:
+                    i += 1
+                else:
+                    del r[i]
+        if len(r) >= 3:
+            out.append(np.array(r, np.float64))
     return out
 
 
@@ -296,42 +297,13 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
             rec, tail = mapo_hk.child_bytes(pts, value)
             children.append((bname.lower(), len(pts), rec, tail))
     parts = [a.arrays() for a in (facade, roof, cut_wall, cut_slab) if a.tris]
-    return Debris(name, bones, parts, bodies, (f'{name}.hkt', children), (len(xs) - 1, len(zs) - 1), slabs, ys)
+    return Debris(name, bones, parts, bodies, (f'{name}.hkt', children), (len(xs) - 1, len(zs) - 1), slabs)
 
 
-def part_stem(stem: str, k: int) -> str:
-    """The stem of the template part holding slab k (docs/notes/streamworld-buildings.md "部件"): its model `<it>.mdb`, its
-    collision key `<it>.hkt`, its debris `<it>_hk.mdb` / `<it>_hk.hkt`."""
-    return f'{stem}_s{k}'
-
-
-def slab_debris(d: Debris, stem: str) -> list[Debris]:
-    """`d` (one piece a slab: cells (1, 1)) cut into one Debris per slab, named `<stem>_s<k>_hk`: the piece alone as bone
-    `<name>000` (bone 1), its body `<name>.<name>_col|<bone>` and its own map.mapo +0x58 entry, so every template part
-    has its own `_hk` pair and the stock CrashModel breaks that slab only."""
-    if d.cells != (1, 1) or len(d.bones) != d.slabs:
-        raise ValueError(f'{d.name}: {len(d.bones)} pieces over {d.slabs} slabs in {d.cells} cells: not a piece a slab')
-    out: list[Debris] = []
-    for k in range(d.slabs):
-        name = f'{part_stem(stem, k)}_hk'
-        bone = f'{name}000'
-        parts = []
-        for pt in d.parts:
-            mine = pt.bone == k + 1                         # a piece's vertices are its own (no sharing across pieces)
-            keep = mine[pt.tris].all(axis=1)
-            if not keep.any():
-                continue
-            used = np.flatnonzero(mine)
-            remap = np.full(len(mine), -1, np.int64)
-            remap[used] = np.arange(len(used))
-            parts.append(SimpleNamespace(tex=pt.tex, pos=pt.pos[used], nrm=pt.nrm[used], uv=pt.uv[used],
-                                         bone=np.ones(len(used), np.int64), tris=remap[pt.tris[keep]]))
-        b = d.bodies[k]
-        body = hkcms_build.Piece(f'{name}.{name}_col|{bone}', b.points, b.position, b.radius)
-        _, n_pts, rec, tail = d.mapo[1][k]
-        child = (bone.lower(), n_pts, rec, tail)
-        out.append(Debris(name, [bone], parts, [body], (f'{name}.hkt', [child]), (1, 1), 1, [d.ys[k], d.ys[k + 1]]))
-    return out
+def part_stem(stem: str) -> str:
+    """The stem of a model's one template part (docs/streamworld-buildings.md "部件"): its model `<it>.mdb`, its collision
+    key `<it>.hkt`, its debris `<it>_hk.mdb` / `<it>_hk.hkt`."""
+    return f'{stem}_s0'
 
 
 IDENT = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]

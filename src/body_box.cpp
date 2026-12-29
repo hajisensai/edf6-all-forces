@@ -27,7 +27,9 @@ bool InstallBodyBox() noexcept {
     return ok;
 }
 
-bool BodyWorldBox(const void* wrapper,float* out) noexcept {
+// `axis`: the level direction (x, z) the box's first side is along, its third square to it, both round the world's origin; null: the world's own.
+// Null `out`: `axis` is set to the way the body itself lies on the level, by whichever of its axes is the most level.
+static bool Box(const void* wrapper,float* axis,float* out) noexcept {
     if(!ok)return false;
     __try {
         const auto body=static_cast<const unsigned char*>(wrapper);
@@ -40,12 +42,27 @@ bool BodyWorldBox(const void* wrapper,float* out) noexcept {
         const void* transform=vt[kTransformSlot](iface,At<std::uint32_t>(body,kBodyId));
         const auto table=At<const unsigned char*>(image,kAabbTable);
         if(!transform || !table)return false;
+        const float* const columns=static_cast<const float*>(transform);     // three axes and the place, 4 floats each
+        if(!out) {
+            float best=0;
+            for(int c=0;c<3;++c)if(const float level=std::hypot(columns[c*4],columns[c*4+2]);level>best){best=level;axis[0]=columns[c*4]/level;axis[1]=columns[c*4+2]/level;}
+            return best>0.5f && std::isfinite(axis[0]+axis[1]);
+        }
+        alignas(16) float turned[16];
+        for(int i=0;i<16;++i)turned[i]=columns[i];
+        if(axis)for(int c=0;c<4;++c) {
+            const float x=columns[c*4],z=columns[c*4+2];
+            turned[c*4]=x*axis[0]+z*axis[1];turned[c*4+2]=z*axis[0]-x*axis[1];
+        }
         const auto aabb=At<AabbFn>(table,static_cast<std::size_t>(shape[0x18])*0x100+0x18);
         alignas(16) float box[8]{};
-        aabb(shape,transform,box);
+        aabb(shape,turned,box);
         for(int k=0;k<3;++k){out[k]=box[k];out[3+k]=box[4+k];}
         for(int k=0;k<6;++k)if(!std::isfinite(out[k]))return false;
         return out[0]<=out[3] && out[1]<=out[4] && out[2]<=out[5];
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+bool BodyWorldBox(const void* wrapper,float* out) noexcept { return Box(wrapper,nullptr,out); }
+bool BodyLevelAxis(const void* wrapper,float* axis) noexcept { return Box(wrapper,axis,nullptr); }
+bool BodyBoxAlong(const void* wrapper,const float* axis,float* out) noexcept { return Box(wrapper,const_cast<float*>(axis),out); }
 }  // namespace crew

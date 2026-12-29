@@ -67,7 +67,7 @@ public:
             while(k<choices.size() && std::strncmp(kinds[k],n,std::strlen(kinds[k]))!=0)++k;
             if(k==choices.size() || std::string("far_")+n!=farT.Name() ||
                !nearT.hull || !VisualOnly(i+1) || farT.parts!=1 ||
-               (k==3)!=(nearT.stems>0))return false;
+               (k==3)!=(nearT.stems>0) || (k!=3)!=(nearT.recipeBytes>0))return false;
             for(std::uint32_t j=0;j<nearT.parts;++j)
                 if(!detail::WideField(nearT.PartName(j,kNameHkt)) ||
                    !detail::WideField(nearT.PartName(j,kNameHkMdb)) ||
@@ -182,22 +182,19 @@ public:
     const Far& FarAt(std::size_t i) const noexcept {
         return land_ ? districts_[i/kRows]->farRows[i%kRows] : Table::FarAt(i);
     }
-    std::uint32_t Storeys(std::uint64_t id) const {
-        const auto count=[this](std::uint16_t t) {
-            const auto* m=Structure(t);
-            return m ? static_cast<std::uint32_t>(m->parts.size()) : 0u;
-        };
+    // A remote voxel event may arrive when the owning district is unloaded.
+    // Copy from the deterministic parcel before the cache can recycle it.
+    bool FindProp(std::uint64_t id,Prop& out) const {
         if(!land_) {
             const auto i=Table::PropNamed(id);
-            return i<0 ? 0 : count(Table::PropAt(static_cast<std::size_t>(i)).tpl);
+            if(i<0)return false;
+            out=Table::PropAt(static_cast<std::size_t>(i));return true;
         }
         sw::BlockKey key{};
-        if(!DistrictBlock(id,key))return 0;
-        // The host may report a collapse outside this machine's loaded ring.
-        // Validate against the very same parcel as a returning player would.
+        if(!DistrictBlock(id,key))return false;
         const auto parcel=Lookup(key);
-        for(const auto& p:parcel->rows)if(p.id==id)return count(p.tpl);
-        return 0;
+        for(const auto& p:parcel->rows)if(p.id==id){out=p;return true;}
+        return false;
     }
 };
 // Combine a salvo's predictions by 64 m squares. The circumscribing disc

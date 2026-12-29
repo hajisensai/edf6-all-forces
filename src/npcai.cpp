@@ -4195,6 +4195,7 @@ void MoveSoldier(Soldier& s,const float* off) noexcept {
     }
 }
 OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& memo:floorMemo)memo.frame=~ULONGLONG{0};  // coordinates and hash both changed
     for(auto& s:soldiers)if(s.ref)MoveSoldier(s,off);
     for(auto& q:squads) {
         if(q.routeActive)AddOffset(q.routePoint,off);

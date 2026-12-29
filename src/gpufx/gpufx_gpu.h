@@ -101,6 +101,7 @@ struct Batch {
     int depthFunc=0;
     const ShapePrim* shapes=nullptr;   // Kind::shape
     int count=0;
+    bool soot=false;                   // Kind::shape, soot alone: timed by itself in every Draw (Stats::sootMs)
     // Kind::smoke only: the GPU particles (gpufx_compute.h) instead of `instances`: culled, thinned to `fillBudget`
     // screens and sorted back to front on the GPU, drawn indirect (`count` ignored).
     bool gpu=false;
@@ -159,6 +160,10 @@ struct ViewParams {
     // nearest shot::kMostSeen this view sees.
     const shot::Prim* shock=nullptr;
     int shockCount=0;
+    // The fifth target of the opaque pass (view position in xyz, the object's id in w) and its view's format: soot lies on what the
+    // stock's marks lie on, the map's own (id 1), never on people or vehicles. Null: no soot is drawn.
+    ID3D11Texture2D* ids=nullptr;
+    unsigned idsFormat=0;
     float clock=0.0f;   // seconds, the haze's noise
 };
 
@@ -229,6 +234,7 @@ struct Stats {
     const char* rayFailure=nullptr;
     long rayError=0;
     int shapesDrawn=0;
+    float sootMs=-1.0f;     // the last resolved GPU time of a Draw's soot (Batch::soot; -1: none yet)
     int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
     int shockDrawn=0;       // the guns' rings and puffs drawn
     bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)

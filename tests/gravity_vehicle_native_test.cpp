@@ -73,8 +73,12 @@ void __fastcall MoveSlot(void*,std::uint32_t id,const double* to,int) {
 }
 void __fastcall Aabb(const void* shape,const void* transform,float* out) {
     const auto& s=*static_cast<const Shape*>(shape);
-    const float* const at=reinterpret_cast<const float*>(static_cast<const unsigned char*>(transform)+0x30);
-    for(int i=0;i<3;++i){out[i]=at[i]+s.lo[i];out[4+i]=at[i]+s.hi[i];}
+    const float* const m=static_cast<const float*>(transform);      // its three axes, its place
+    for(int i=0;i<3;++i) {
+        float mid=m[12+i],half=0;
+        for(int c=0;c<3;++c){mid+=m[c*4+i]*(s.lo[c]+s.hi[c])*0.5f;half+=std::fabs(m[c*4+i])*(s.hi[c]-s.lo[c])*0.5f;}
+        out[i]=mid-half;out[4+i]=mid+half;
+    }
 }
 
 const Part kTank[]={
@@ -127,6 +131,7 @@ struct Vehicle {
             unsigned char* const b=bodies[i].bytes;
             Put<std::uint32_t>(b,0xF0,static_cast<std::uint32_t>(i));
             Put<const void*>(b,0x100,wrap);
+            for(std::size_t k=0;k<3;++k)Put<float>(world.data[i].bytes,k*0x14,1.0f);
             for(int k=0;k<3;++k) {
                 Put<float>(world.data[i].bytes,0x30+4*static_cast<std::size_t>(k),place[k]+p.at[k]);
                 world.shape[i].lo[k]=p.lo[k]-p.at[k];
@@ -137,6 +142,16 @@ struct Vehicle {
         }
     }
     void Mode(std::size_t i,int motion) { Put<std::uint32_t>(world.data[i].bytes,0x54,motion==1 ? 4u : motion==0 ? 1u : 0u); }
+    void Turn(const float* place,float yaw) {        // all of it round its own place
+        const float c=std::cos(yaw),s=std::sin(yaw);
+        for(std::size_t i=0;i<bodies.size();++i) {
+            float* const m=reinterpret_cast<float*>(world.data[i].bytes);
+            for(int k=0;k<4;++k) {
+                const float x=m[k*4]-(k==3 ? place[0] : 0),z=m[k*4+2]-(k==3 ? place[2] : 0);
+                m[k*4]=c*x+s*z+(k==3 ? place[0] : 0);m[k*4+2]=c*z-s*x+(k==3 ? place[2] : 0);
+            }
+        }
+    }
     float Where(std::size_t i,int k) const { return At<float>(world.data[i].bytes,0x30+4*static_cast<std::size_t>(k)); }
 };
 // An ant (GiantAnt) with its cling controller's ball, `turn` its controller's quaternion: its up is that of what it stands on.
@@ -152,7 +167,7 @@ struct Ant {
         Put<const void*>(ctrl,0x10,body.bytes);
         Put<float>(ctrl,0xB0,radius);
         std::memcpy(ctrl+0x40,turn,16);
-        for(std::size_t k=0;k<3;++k)Put<float>(world.data[0].bytes,0x30+4*k,place[k]);
+        for(std::size_t k=0;k<3;++k){Put<float>(world.data[0].bytes,k*0x14,1.0f);Put<float>(world.data[0].bytes,0x30+4*k,place[k]);}
     }
     float Centre(std::size_t k) const { return At<float>(world.data[0].bytes,0x30+4*k); }
 };
@@ -304,6 +319,12 @@ int main(int argc,char** argv) {
         Check(g::VehicleBox(v.o,mid,half,&why),"the tank's box");
         Check(Same(half[0],2.02f) && Same(half[1],1.485f) && Same(half[2],5.39f) && Same(mid[0],100.0f) && Same(mid[1],6.545f) && Same(mid[2],-197.67f),
               "round all of it: tracks, hull and barrel");
+        float girth=0,tall=0;
+        Check(g::VehicleGirth(v.o,&girth,&tall) && Same(girth,2.02f) && Same(tall,2.97f),"what it goes through lengthways");
+        v.Turn(place,0.7f);
+        Check(g::VehicleBox(v.o,mid,half,&why) && half[0]>4.5f && g::VehicleGirth(v.o,&girth,&tall) && Same(girth,2.02f) && Same(tall,2.97f),"no wider for standing askew");
+        v.Turn(place,-0.7f);
+        Check(g::VehicleBox(v.o,mid,half,&why) && Same(half[0],2.02f),"and turned back");
         Check(g::ShiftVehicle(v.o,by,&why) && world.moves==static_cast<int>(kTankParts),"moved, each of its 22 bodies once");
         bool all=true;
         for(std::size_t i=0;i<kTankParts;++i)for(int k=0;k<3;++k)all=all && Same(v.Where(i,k),place[k]+kTank[i].at[k]+by[k]);

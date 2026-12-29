@@ -58,6 +58,7 @@
 #include "plasma_probe.h"
 #include "players_probe.h"
 #include "umbra_probe.h"
+#include "voxel_probe.h"
 #include "heap_probe.h"
 #include "audio_mute.h"
 #include "physics_probe.h"
@@ -1252,6 +1253,8 @@ void RunCommand(const char* text) noexcept {
             gunpunchWaiting=true;
             GunPunchForward();
         }
+        else if(named && !std::strcmp(what,"voxel"))   // "probe voxel start out=DIR [items=P1,...]" | "probe voxel ack NAME"
+            Log("PROBE voxel taken=%d",autopilot::VoxelProbeCommand(image,&Log,&HoldKey,std::strstr(text,"voxel")+5));
         else if(named && !std::strcmp(what,"heap")) {   // "probe heap [N]": counting from the Nth cycle left (default 2)
             int from=2;
             sscanf_s(text,"%*s %*s %d",&from);
@@ -1352,6 +1355,7 @@ DWORD WINAPI Loop(void*) {
         autopilot::UmbraProbeTick();
         autopilot::PlayersProbeTick();
         autopilot::PhysicsProbeTick();
+        autopilot::VoxelProbeTick();
         Sleep(15);
     }
 }

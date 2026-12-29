@@ -123,7 +123,6 @@ struct AirState {
         cost+=found.built;
         std::vector<unsigned char> live;
         if(!Readable(event.preload,0x328) || event.Match(*found.model,false,&live))return false;
-        ExcludeMovingBuildingParts(ref.object,live);
         live.resize(found.built);
         const auto id=placed ? std::uint64_t{record}+1 : (kStreamedBuilding|prop.id);
         const AirSlot::Binding binding{ref.control,ref.object,event.preload,At<const Byte*>(ref.object,0x1c0),found.model};

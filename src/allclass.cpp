@@ -44,6 +44,7 @@
 #include "boarding.h"
 #include "objref.h"
 #include "boarding_motion.h"
+#include "origin_shift.h"
 #include "body506.h"
 #include "wing_energy.h"
 #include "outfit41.h"

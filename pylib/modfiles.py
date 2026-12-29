@@ -19,6 +19,12 @@ PROCESS = 'EDF6.exe'
 STEAM_APP = 2291060
 
 
+def profile(game: str) -> str:
+    """The folder our installation is in: beside Mods while it is not mounted (tools/allforces_launch.py), else Mods."""
+    resting = os.path.join(game, AF_DIR)
+    return resting if os.path.isdir(resting) else os.path.join(game, 'Mods')
+
+
 def game_running(process: str = PROCESS) -> bool:
     return bool(pids_of(process, processes()))
 

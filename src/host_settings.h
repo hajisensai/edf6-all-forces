@@ -17,7 +17,6 @@ void HostSettingsMissionSync() noexcept;
 void HostSettingsOfflineMission() noexcept;
 // The values to play by (any thread; cheap): the host's as a guest whose host published them, else this machine's ini.
 bool VanillaRecruitInEffect() noexcept;
-bool HostBuildingPhysicsEnabled() noexcept;
 bool NpcFreeSquadCoverInEffect() noexcept;
 // The scoped weapons' spread (scope_spread.cpp, every player round): the host's ScopeSpread* as a guest whose host
 // published them, else this machine's ini.

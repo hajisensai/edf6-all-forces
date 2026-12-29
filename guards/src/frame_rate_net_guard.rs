@@ -40,7 +40,6 @@ const PLUGIN_SENDERS: &[&str] = &[
     "ammo_ballistics.cpp",    // IFFZ: on a press or after kRefreshMs from AmmoBallisticsTick
     "barrage.cpp",
     "blackhole.cpp",          // as ultimate.cpp: start / end once a show, a keep every kKeepMs (GetTickCount64)
-    "building_sync.cpp",      // Guest polls from TerrainDestructTick at nextPoll; host replies only in Receive.
     "combined_arms.cpp",      // Module tick + plugin_net pump; host roster broadcasts paced by 500 ms wall clock.
     "floatgun.cpp",
     "gravity_net.cpp",
@@ -58,6 +57,10 @@ const PLUGIN_SENDERS: &[&str] = &[
     "vehicler_logistics.cpp", // VehiclerLogisticsTick (the module tick, a logic frame), state paced by kStateGapMs /
                               // kStateKeepMs, and from the plugin_net pump (Receive, Joined) and zw_vehicle_dispatch's
                               // transaction (the support tick)
+    "voxel_runtime.cpp",      // VoxelBuildingsTick (the same module tick as voxel_world.cpp): a guest's word that it has no
+                              // voxel buildings, once a second (GetTickCount64) while the host still has them on
+    "voxel_world.cpp",        // VoxelBuildingsTick (module tick kAfterHudPublish): the host's switch once a second, the
+                              // ledger's events, hashes and poses by voxel_net.h's seconds (GetTickCount64)
     "zw_ringgun.cpp",         // ZwRingGunTick from ZwVehicleGearTick (module tick kAfterHudPublish, SharedFrameTick: once a
                               // logic frame); a shot a zwring::Fire clock step (kInterval logic frames) held
 ];
@@ -169,9 +172,12 @@ pub fn run(r: &Repo) -> Res {
     let senders = files(&|n, t| n != "plugin_net.cpp" && re!(r"plugin_net::(?:Send|Broadcast|SendHost)\(").is_match(t));
     known(r, &senders, PLUGIN_SENDERS, "plugin_net senders are the reviewed ones (check its driver)")?;
     known(r, PLUGIN_SENDERS, &senders, "every reviewed plugin_net sender still sends (gone: drop it)")?;
-    let building = files(&|_, t| t.contains("buildingnet::Tick("));
-    r.need(building == ["terrain_destruct.cpp"] && get("terrain_destruct.cpp")?.body_re(re!(r"\bTerrainDestructTick\s*\(")).contains("buildingnet::Tick("),
-           format!("building state polling is driven only by the terrain logic tick: {building:?}"))?;
+    let yard = files(&|_, t| re!(r"\byard\.Tick\(").is_match(t));
+    let vr = get("voxel_runtime.cpp")?;
+    r.need(yard == ["voxel_runtime.cpp"] && vr.body_re(re!(r"(?m)^void Tick\s*\(")).contains("yard.Tick(")
+               && vr.body_re(re!(r"\bvoid VoxelBuildingsTick\s*\(")).contains("Tick(now)")
+               && not_after(re!(r"Tick\(now\)"), &vr.code, |c| qualified(c) || c == '.' || c == '>').len() == 1,
+           format!("the buildings' ledger is driven only by the voxel module tick: {yard:?}"))?;
     let ring = files(&|_, t| !not_after(re!(r"ZwRingGunTick\(\);"), t, qualified).is_empty());
     r.need(ring == ["zw_vehicle_gear.cpp"] && get("module_table.h")?.code.contains("{TP::kAfterHudPublish,Id::kZwVehicleGear,PROFILE_WRAPPED(Call,ZwVehicleGearTick)}"),
            format!("the V9 ring gun sends from the module tick only (ZwVehicleGearTick, SharedFrameTick): {ring:?}"))?;

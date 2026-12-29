@@ -620,8 +620,12 @@ def _range_ground(x, z):
     return (q.astype('f4') * np.float32(HEIGHT_SCALE) + np.float32(HEIGHT_OFFSET)).astype('f8') + BODY_Y
 
 
-def ground_range_plants(mac: bytes, field: bytes) -> bytes:
-    """MAPO has absolute root heights independent of the sunk donor's placement."""
+BURIED_M = 60.
+
+
+def ground_range_plants(mac: bytes, field: bytes, bare=None) -> bytes:
+    """MAPO has absolute root heights independent of the sunk donor's placement. `bare(x, z)`: where none is to be seen; those stand
+    BURIED_M under the ground (a test's field: the count is the field's, none can be left out)."""
     import fmex
 
     def surface(x, z):
@@ -631,7 +635,8 @@ def ground_range_plants(mac: bytes, field: bytes) -> bytes:
         def at(dx, dz):
             return _range_ground((i+dx)*int(CELL), (j+dz)*int(CELL))
         a, b, c, d = at(0, 0), at(1, 0), at(0, 1), at(1, 1)
-        return np.where(u+v <= 1, a+u*(b-a)+v*(c-a), d+(1-u)*(c-d)+(1-v)*(b-d)) - .055
+        y = np.where(u+v <= 1, a+u*(b-a)+v*(c-a), d+(1-u)*(c-d)+(1-v)*(b-d)) - .055
+        return y if bare is None else np.where(bare(x, z), y - BURIED_M, y)
 
     marc = bigmap.Marc.parse(mac)
     mb = bigmap.MapB(marc.get('map.mapb'))
@@ -651,7 +656,7 @@ def ground_range_plants(mac: bytes, field: bytes) -> bytes:
     return marc.build()
 
 
-def range_assets(root: str) -> dict[str, bytes]:
+def range_assets(root: str, bare=None) -> dict[str, bytes]:
     import mdb
     import rootcpk
 
@@ -667,7 +672,7 @@ def range_assets(root: str) -> dict[str, bytes]:
     errors = problems(pool)
     if errors:
         raise ValueError('; '.join(errors[:5]))
-    pool[MAP_FILE] = ground_range_plants(pool[MAP_FILE], stock('IG_HEIGEN507_2.FMB'))
+    pool[MAP_FILE] = ground_range_plants(pool[MAP_FILE], stock('IG_HEIGEN507_2.FMB'), bare)
     source = MAP_FILE.removesuffix('.MAC')
     files = {'MAP/' + name.replace(source, RANGE_MAP): data for name, data in pool.items()}
     # Terrain shaders resolve colour and normals by *map* stem, including LODs.

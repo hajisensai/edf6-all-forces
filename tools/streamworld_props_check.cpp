@@ -6,6 +6,7 @@
 //                                                       (tests/streamworld_props_test.py compares it with Python's)
 #include "streamworld_props_logic.h"
 #include "streamworld_earth_travel.h"
+#include "../tests/streamworld_props_fixture.h"
 #include "thread_cpu.h"
 #include "thread_watch.h"
 #include "heap_census.h"
@@ -13,7 +14,6 @@
 #include "worker_end.h"
 #include "streamworld_packs.h"
 #include "streamworld_walk_logic.h"
-#include "streamworld_fall_logic.h"
 #include "ai_ground_logic.h"
 #include "map_packs_logic.h"
 #include <algorithm>
@@ -27,6 +27,7 @@
 #include <vector>
 
 namespace {
+using namespace swpropstest;
 namespace sp=crew::swprops;
 namespace sw=crew::streamworld;
 int failures=0,checks=0;
@@ -49,100 +50,7 @@ bool WideIs(const unsigned char* p,const char* s) {
     }
 }
 
-// --- a small writer (the format again, independently of the parser) ---
-void Put(std::vector<unsigned char>& b,const void* p,std::size_t n) { const auto* c=static_cast<const unsigned char*>(p);b.insert(b.end(),c,c+n); }
-template<class T> void PutV(std::vector<unsigned char>& b,T v) { Put(b,&v,sizeof v); }
-void PutWide(std::vector<unsigned char>& b,const char* s) {
-    unsigned char f[2*sp::kWide]{};
-    for(std::size_t i=0;s[i] && i<sp::kWide-1;++i)f[2*i]=static_cast<unsigned char>(s[i]);
-    Put(b,f,sizeof f);
-}
-struct TPart { const char* names[6]; bool v3=true,v4=false,rot=false; std::int32_t mode=0,kind=0; };
-struct TTemplate {
-    const char* name;
-    const char* defName;
-    const char* entry[3];
-    std::vector<TPart> parts;
-    std::size_t sgo=0;
-    std::vector<float> hull={-5,0,-5, 5,0,-5, 5,0,5, -5,0,5, -5,20,-5, 5,20,-5, 5,20,5, -5,20,5};   // x y z each
-    std::vector<unsigned char> structure={};
-    std::vector<float> stems={};   // x z radius each
-    int type=1;
-};
-std::vector<unsigned char> TemplateBytes(const TTemplate& t) {
-    std::vector<unsigned char> body;
-    for(const TPart& p:t.parts) {
-        PutV<std::int32_t>(body,p.kind);PutV<float>(body,0.0f);PutV<float>(body,-1.0f);PutV<float>(body,0.0f);
-        PutV<std::uint32_t>(body,(p.v3 ? 1u : 0u)|(p.v4 ? 2u : 0u)|(p.rot ? 4u : 0u));
-        const float v3[3]={0,0,16},v4[4]={1,1,1,0};
-        const float rot[4]={0,0.6f,0,p.rot ? 0.8f : 0.0f};
-        Put(body,v3,12);Put(body,v4,16);Put(body,rot,16);PutV(body,p.mode);
-        for(const char* n:p.names)PutWide(body,n ? n : "");
-    }
-    if(t.sgo) {
-        std::vector<unsigned char> s(t.sgo);
-        std::memcpy(s.data(),"SGO\0",4);
-        for(std::size_t i=4;i<s.size();++i)s[i]=static_cast<unsigned char>(i*7);
-        Put(body,s.data(),s.size());
-    }
-    if(!t.structure.empty())Put(body,t.structure.data(),t.structure.size());
-    if(!t.stems.empty())Put(body,t.stems.data(),t.stems.size()*sizeof(float));
-    const std::size_t size=(sp::kTemplateHead+body.size()+15)&~std::size_t{15};
-    std::vector<unsigned char> b;
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(size));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.parts.size()));
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.sgo));PutV<std::int32_t>(b,t.type);PutV<float>(b,300.0f);PutV<float>(b,1000.0f);
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.hull.size()/3));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.structure.size()));
-    unsigned char name[sp::kNameBytes]{};
-    std::memcpy(name,t.name,std::strlen(t.name));
-    Put(b,name,sizeof name);
-    PutWide(b,t.defName);
-    unsigned char rec[sp::kRecordBytes]{};
-    const float rot[3]={0,90,0};
-    std::memcpy(rec+0x10,rot,12);
-    rec[0x20]=3;
-    Put(b,rec,sizeof rec);
-    for(const char* e:t.entry)PutWide(b,e ? e : "");
-    std::vector<float> hull(t.hull);
-    hull.resize(sp::kMostHull*3,0.0f);
-    Put(b,hull.data(),hull.size()*sizeof(float));
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(t.stems.size()/3));
-    Put(b,body.data(),body.size());
-    b.resize(size);
-    return b;
-}
-struct TProp { std::uint64_t id; double x,dy,z; float yaw; std::uint16_t tpl; float scale=1.0f; std::uint32_t group=0; };
-struct TFar { double x,dy,z; float yaw; std::uint16_t tpl; std::uint32_t members; };
-std::vector<unsigned char> TableBytes(const std::vector<TTemplate>& ts,std::vector<TProp> props,const std::vector<TFar>& fars={}) {
-    std::vector<unsigned char> section;
-    for(const TTemplate& t:ts){const auto tb=TemplateBytes(t);section.insert(section.end(),tb.begin(),tb.end());}
-    std::sort(props.begin(),props.end(),[](const TProp& a,const TProp& b){
-        const sw::BlockKey ka=sw::BlockOf(a.x,a.z),kb=sw::BlockOf(b.x,b.z);
-        return ka<kb || (ka==kb && a.id<b.id);
-    });
-    std::vector<std::pair<sw::BlockKey,std::uint32_t>> buckets;
-    for(const TProp& p:props) {
-        const sw::BlockKey k=sw::BlockOf(p.x,p.z);
-        if(buckets.empty() || buckets.back().first!=k)buckets.emplace_back(k,0);
-        ++buckets.back().second;
-    }
-    std::vector<unsigned char> b;
-    Put(b,"SWPR",4);PutV<std::uint32_t>(b,sp::kVersion);PutV<std::uint32_t>(b,static_cast<std::uint32_t>(ts.size()));
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(buckets.size()));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(props.size()));
-    PutV<std::uint32_t>(b,static_cast<std::uint32_t>(section.size()));PutV<std::uint32_t>(b,static_cast<std::uint32_t>(fars.size()));
-    PutV<std::uint32_t>(b,0);
-    Put(b,section.data(),section.size());
-    std::uint32_t first=0;
-    for(const auto& bk:buckets){PutV(b,bk.first.x);PutV(b,bk.first.z);PutV(b,first);PutV(b,bk.second);first+=bk.second;}
-    for(const TProp& p:props) {
-        PutV(b,p.id);PutV(b,p.x);PutV(b,p.dy);PutV(b,p.z);PutV(b,p.yaw);PutV(b,p.scale);PutV(b,p.tpl);
-        PutV<std::uint16_t>(b,0);PutV<std::uint32_t>(b,p.group);
-    }
-    for(const TFar& f:fars) {
-        PutV(b,f.x);PutV(b,f.dy);PutV(b,f.z);PutV(b,f.yaw);PutV(b,f.tpl);PutV<std::uint16_t>(b,0);PutV(b,f.members);
-        PutV<std::uint32_t>(b,0);
-    }
-    return b;
-}
+unsigned ByteSum(const unsigned char* p,std::size_t n) { unsigned s=0;for(std::size_t i=0;i<n;++i)s=s*31+p[i];return s; }
 std::vector<TTemplate> Sample() {
     TTemplate a{"bd7040_a","com_ym_bd7040.mosb",{"ym_bd7040_gr.mdb","ym_bd7040_gr.hkt",nullptr},{},64};
     a.parts.push_back(TPart{{"p1.hkt","p1_hk.mdb","p1_hk.hkt","p1.mdb","p1_lod.mdb",nullptr},true,true});
@@ -627,31 +535,30 @@ void EventDataChecks() {
     Check(sp::NewEvents(known,{false,300.0f},300.0f,0.05f,out)==0,"untouched: no event");
     {
         // A guest fells a prop: it reports the fall; the host takes the event and its standing one follows; the one that
-        // reported has nothing more to say; the storey collapse's are BULD's.
+        // reported has nothing more to say.
         sp::States room;
         sp::StateEvent fall[2];
         Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==1,"a guest's fall: one event");
         fall[0].id=77;fall[0].seq=9;
-        Check(!sp::FollowsFall(room.Of(77),false),"the host's stands until the event");
+        Check(!sp::FollowsFall(room.Of(77)),"the host's stands until the event");
         room.Apply(fall[0]);
-        Check(sp::FollowsFall(room.Of(77),false) && !sp::FollowsFall(room.Of(77),true) && !sp::FollowsFall(room.Of(78),false),
-              "the event taken: a standing one falls, a managed or another one does not");
+        Check(sp::FollowsFall(room.Of(77)) && !sp::FollowsFall(room.Of(78)),"the event taken: a standing one falls, another one does not");
         Check(sp::NewEvents(room.Of(77),{true,0.0f},300.0f,0.05f,fall)==0,"its own fall then: no event again");
-        // The same for a prop with no `_gr` ground and no storeys (a tree, a one-storey house): destroyed it builds nothing,
+        // The same for a prop with no `_gr` ground (a tree, a generated house): destroyed it builds nothing,
         // yet the one standing here has to fall all the same.
         sp::Table t;
         t.Parse(TableBytes(Sample(),SampleProps()),nullptr);
         const sp::TemplateView& tree=t.Template(1);
-        Check(!tree.structureBytes && sp::BuildFor(tree,room.Of(77)).none && !sp::BuildFor(tree,room.Of(78)).none,"a tree felled builds nothing");
+        Check(sp::BuildFor(tree,room.Of(77)).none && !sp::BuildFor(tree,room.Of(78)).none,"a tree felled builds nothing");
         sp::Standing here;
         here.placed=true;
         here.nothing=sp::NothingOf(sp::BuildFor(tree,room.Of(77)).none,false,false);
-        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNow,"a tree standing here that another machine felled falls here");
-        Check(sp::FallOf(room.Of(77),true,here)==sp::Fall::kNone && sp::FallOf(room.Of(78),false,here)==sp::Fall::kNone,"not a managed one, nor one that stands");
+        Check(sp::FallOf(room.Of(77),here)==sp::Fall::kNow,"a tree standing here that another machine felled falls here");
+        Check(sp::FallOf(room.Of(78),here)==sp::Fall::kNone,"not one that stands");
         here.placed=false;here.building=true;
-        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kWait,"still being built: asked again once it stands");
+        Check(sp::FallOf(room.Of(77),here)==sp::Fall::kWait,"still being built: asked again once it stands");
         here.building=false;here.placed=true;here.fell=true;
-        Check(sp::FallOf(room.Of(77),false,here)==sp::Fall::kNone,"fallen here already: not again");
+        Check(sp::FallOf(room.Of(77),here)==sp::Fall::kNone,"fallen here already: not again");
         Check(sp::NothingOf(true,true,false) && sp::NothingOf(true,false,true) && !sp::NothingOf(false,true,true),
               "nothing of it: gone or never here; the room's states cleared bring it back");
     }
@@ -703,93 +610,56 @@ void BuildForChecks() {
     Check(b.none,"destroyed and no _gr ground: nothing built");
 }
 
-// A stack of `n` storeys (4 m each, 10 x 10 m) as a template's structure: part k carries k + 1. `edit` breaks a rule.
-std::vector<unsigned char> Storeys(std::uint32_t n,int edit=0) {
-    namespace bd=::buildingdata;
-    std::vector<unsigned char> b;
-    PutV<std::uint32_t>(b,n);PutV<std::uint32_t>(b,n-1);PutV<std::uint32_t>(b,4*(n-1));PutV<std::uint32_t>(b,0);
-    for(std::uint32_t k=0;k<n;++k) {
-        const float y=4.0f*static_cast<float>(k);
-        bd::Part p{{-5,y,-5},{5,y+4,5},{0,y+2,0},100.0f,k==0 ? 1u : 0u};
-        if(edit==1 && k==1)p.anchored=1;                  // a second part on the ground
-        if(edit==4)p.anchored|=(k+1)<<16;                 // each part its own kind, (k + 1) << 8: matching Tower's
-        if(edit==2 && k==1)p.anchored|=1u<<9;             // mode 2 (a fitting), not the part's kind 0
-        PutV(b,p);
-    }
-    for(std::uint32_t k=0;k+1<n;++k) {
-        bd::Contact c{k,k+1,{0,4.0f*static_cast<float>(k+1),0},4*k,4,bd::kACarriesB,100.0f};
-        if(edit==3 && k==0)c.kind=bd::kBCarriesA;        // upside down
-        PutV(b,c);
-    }
-    for(std::uint32_t k=0;k+1<n;++k)for(float x:{-5.0f,5.0f})for(float z:{-5.0f,5.0f})PutV(b,bd::Point{x,z});
-    return b;
-}
-TTemplate Tower(std::uint32_t n,int edit=0) {
-    TTemplate t{"gen_tower","gen_tower.mosb",{nullptr,nullptr,nullptr},{},32};
-    for(std::uint32_t k=0;k<n;++k)t.parts.push_back(TPart{{"s.hkt","s_hk.mdb","s_hk.hkt","s.mdb",nullptr,nullptr},true,false});
-    if(edit==4)for(std::uint32_t k=0;k<n;++k)t.parts[k].kind=static_cast<std::int32_t>((k+1)<<8);
-    t.structure=Storeys(n,edit);
+// A generated building's template: one part, no `_gr` ground.
+TTemplate House() {
+    TTemplate t{"gen_house","gen_house.mosb",{nullptr,nullptr,nullptr},{},32};
+    t.parts.push_back(TPart{{"s.hkt",nullptr,nullptr,"s.mdb",nullptr,nullptr},true,false});
     return t;
 }
-void StructureChecks() {
-    namespace bd=::buildingdata;
-    sp::Table t;
+void HouseChecks() {
     const char* why=nullptr;
-    Check(t.Parse(TableBytes({Tower(5)},{{11,10.0,0.0,10.0,0.0f,0},{4,20.0,0.0,10.0,0.0f,0}}),&why),"a 5-storey structure parses");
-    const bd::Model* m=t.Structure(0);
-    Check(m && m->parts.size()==5 && m->links.size()==4 && t.Template(0).structureBytes==Storeys(5).size(),"its model: 5 parts, 4 contacts");
-    Check(t.PropNamed(11)>=0 && t.PropAt(static_cast<std::size_t>(t.PropNamed(11))).id==11 && t.PropNamed(4)>=0 &&
-          t.PropNamed(5)<0,"a prop by its id (the room's building id names it)");
-    sp::Table plain;
-    plain.Parse(TableBytes(Sample(),SampleProps()),nullptr);
-    Check(!plain.Structure(0) && !plain.Structure(1),"a stock template has none");
-    for(int edit:{1,2,3}) {
-        Check(!Parses(TableBytes({Tower(5,edit)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"a structure that is not a plain stack is refused");
+    sp::Table t;
+    Check(t.Parse(TableBytes({House()},{{11,10.0,0.0,10.0,0.0f,0},{4,20.0,0.0,10.0,0.0f,0}}),&why),"a generated house parses");
+    Check(t.PropNamed(11)>=0 && t.PropAt(static_cast<std::size_t>(t.PropNamed(11))).id==11 && t.PropNamed(4)>=0 && t.PropNamed(5)<0,"a prop by its id");
+    Check(!Parses(TableBytes({House()},{{(std::uint64_t{1}<<63)|11,10.0,0.0,10.0,0.0f,0}}),&why) && why && std::strstr(why,"top bit"),"a prop id with its top bit set is refused");
+    auto bytes=TableBytes({House()},{{11,10.0,0.0,10.0,0.0f,0}});
+    bytes[sp::kHeadBytes+sp::kTReserved]=1;
+    Check(!Parses(bytes,&why) && why && std::strstr(why,"reserved"),"what an older file's template had after its model is refused");
+    bytes[sp::kHeadBytes+sp::kTReserved]=0;bytes[4]=8;
+    Check(!Parses(bytes,&why),"an older version is refused");
+    TTemplate voxel=House();voxel.recipe={1,2,3,4,5};
+    {
+        const auto table=TableBytes({voxel},{{11,10.0,0.0,10.0,0.0f,0}});
+        sp::Table own;
+        Check(own.Parse(table,&why) && own.Template(0).recipeBytes==5 && own.Template(0).Recipe()[4]==5,"a voxel recipe");
     }
-    Check(Parses(TableBytes({Tower(5,4)},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"every part's own kind is read, not only part 0's");
-    TTemplate swapped=Tower(5,4);swapped.parts[3].kind=0;
-    Check(!Parses(TableBytes({swapped},{{11,10.0,0.0,10.0,0.0f,0}}),&why),"an upper part of another kind than its storey is refused");
-    TTemplate shortOne=Tower(5);shortOne.structure=Storeys(4);
-    Check(!Parses(TableBytes({shortOne},{{11,10.0,0.0,10.0,0.0f,0}})),"a structure of fewer parts than the template is refused");
-    TTemplate one=Tower(1);one.structure=Storeys(2);one.structure.resize(16+44);
-    Check(!Parses(TableBytes({one},{{11,10.0,0.0,10.0,0.0f,0}})),"a 1-part structure is refused");
-    TTemplate trail=Tower(3);trail.structure.push_back(0);
-    Check(!Parses(TableBytes({trail},{{11,10.0,0.0,10.0,0.0f,0}})),"a byte past the model is refused");
-    Check(!Parses(TableBytes({Tower(3)},{{(std::uint64_t{1}<<63)|11,10.0,0.0,10.0,0.0f,0}}),&why) && why && std::strstr(why,"top bit"),
-          "a prop id with its top bit set is refused");
-    TTemplate farTower=Tower(2);farTower.hull.clear();
-    for(auto& p:farTower.parts){p.names[0]=nullptr;p.names[1]=nullptr;p.names[2]=nullptr;}
-    Check(!Parses(TableBytes({farTower},{{11,10.0,0.0,10.0,0.0f,0,1.0f,1}},{{10.0,0.0,10.0,0.0f,0,1}})),"a far template with a structure is refused");
+    {
+        TTemplate both=voxel;both.stems={1.0f,2.0f,0.3f, -4.0f,0.5f,0.24f};   // what the two version 7s had at one offset
+        TTemplate after=House();after.name="gen_after";
+        const auto table=TableBytes({both,after},{{11,10.0,0.0,10.0,0.0f,0},{12,20.0,0.0,10.0,0.0f,1}});
+        sp::Table own;
+        const bool read=own.Parse(table,&why);
+        float v[3]{};
+        if(read)own.Template(0).Stem(1,v);
+        Check(read && own.Template(0).stems==2 && v[0]==-4.0f && v[1]==0.5f && v[2]==0.24f && own.Template(0).recipeBytes==5 &&
+              own.Template(0).Recipe()[0]==1 && own.Template(0).Recipe()[4]==5 && own.Template(1).parts==1,"trunks and a voxel recipe in one template, and the next one after them");
+    }
+    TTemplate distant=House();distant.name="gen_distant";distant.hull.clear();distant.parts[0].names[0]=nullptr;
+    const auto farTable=[&]{return TableBytes({House(),distant},{{11,10.0,0.0,10.0,0.0f,0,1.0f,1}},{{10.0,0.0,10.0,0.0f,1,1}});};
+    Check(Parses(farTable(),&why),"a far template: a model alone");
+    distant.recipe={1};
+    Check(!Parses(farTable(),&why) && why && std::strstr(why,"voxel recipe"),"a far template with a voxel recipe is refused");
+    voxel.recipe.resize(sp::kMostRecipe+1);
+    Check(!Parses(TableBytes({voxel},{{11,10.0,0.0,10.0,0.0f,0}})),"a recipe past its size is refused");
 
-    // The end state a prop is rebuilt as: the storeys still carried, from the lowest broken off up none.
+    Check(!sp::Marked(sp::State{}) && sp::Marked(sp::State{},true),"broken by voxels a member is shown as itself, not by its far group");
+
     const sp::TemplateView& tv=t.Template(0);
     sp::State s;
-    sp::Build b=sp::BuildFor(tv,s);
-    Check(!b.omit && !b.destroyed,"untouched: every storey");
-    s.broken=1u<<2;
-    b=sp::BuildFor(tv,s);
-    Check(b.omit==0x1c && !b.destroyed,"storey 2 broken off: 2..4 left out (the ones it carried fell)");
-    s.broken=(1u<<3)|(1u<<1);
-    b=sp::BuildFor(tv,s);
-    Check(b.omit==0x1e,"storeys 1 and 3: from 1 up");
-    for(std::uint32_t j=0;j<1;++j)Check(sp::TemplatePart(5,b.omit,j)==static_cast<int>(j),"the kept storeys are the template's parts in order");
-    s.broken=1;
-    b=sp::BuildFor(tv,s);
-    Check(b.destroyed && b.omit==0x1f && b.none && b.hp==0.0f,"the ground storey broken: all of it gone, destroyed (no _gr: nothing built)");
-
-    // The storeys' dependence: the one carrying the others goes, everything above it is unsupported as one group, and
-    // the collapse's bands go bottom first (the plugin's queue releases them in that order).
-    std::vector<std::uint8_t> active(5,1);
-    active[1]=0;
-    const auto lost=bd::Unsupported(*m,active,bd::SupportRules{});
-    Check(lost.size()==1 && lost[0].parts==std::vector<std::uint32_t>({2,3,4}),"storey 1 gone: 2, 3, 4 unsupported together");
-    active.assign(5,1);active[3]=0;
-    const auto top=bd::Unsupported(*m,active,bd::SupportRules{});
-    Check(top.size()==1 && top[0].parts==std::vector<std::uint32_t>({4}),"storey 3 gone: only 4 falls; 0..2 still stand");
-    const auto bands=bd::SplitByHeight(*m,lost[0],4.0f);
-    bool upward=bands.size()>=2;
-    for(std::size_t i=1;i<bands.size();++i)upward=upward && m->parts[bands[i].parts.front()].centre[1]>m->parts[bands[i-1].parts.front()].centre[1];
-    Check(upward,"split by height: the bands go up storey by storey");
+    Check(!sp::BuildFor(tv,s).omit && !sp::BuildFor(tv,s).destroyed,"untouched: all of it");
+    s.destroyed=true;
+    const sp::Build b=sp::BuildFor(tv,s);
+    Check(b.destroyed && b.omit==1 && b.none && b.hp==0.0f,"destroyed (no _gr): nothing built");
 }
 void PrefetchChecks() {
     sp::LeadParams lp;
@@ -1021,13 +891,13 @@ void TearChecks() {
         back();out(30000,false);
         Check(b.until==33000,"live when the player goes: held");
     }
-    {   // felled while nobody was there: what is left of it at once, the storey collapse's own falls left to it
+    {   // felled while nobody was there: what is left of it at once
         sp::State fell;fell.destroyed=true;
         const sp::Standing stands{false,false,false,false,true},ready{false,false,false,true,false},ruin{false,false,true,false,true};
-        Check(sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,stands)),"standing, felled meanwhile: no collapse played for who comes back");
-        Check(!sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(sp::State{},false,stands)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,true,stands)) &&
-              !sp::RuinAtOnce(ItemSt::kReady,sp::FallOf(fell,false,ready)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,false,ruin)),
-              "whole, managed, not standing yet or a ruin already: left as it is");
+        Check(sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,stands)),"standing, felled meanwhile: no collapse played for who comes back");
+        Check(!sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(sp::State{},stands)) &&
+              !sp::RuinAtOnce(ItemSt::kReady,sp::FallOf(fell,ready)) && !sp::RuinAtOnce(ItemSt::kPlaced,sp::FallOf(fell,ruin)),
+              "whole, not standing yet or a ruin already: left as it is");
     }
     {   // a hundred of them at once: the tick's share each, the nearest first, none of them forgotten or taken twice
         struct Fallen { double dist; int id; };
@@ -1173,6 +1043,9 @@ void WardChecks() {
         Check(of(K::goes,false,false,true,40)==E::going && of(K::goes,true,true,false,60)==E::good && of(K::goes,true,true,true,60)==E::bad &&
               of(K::goes,true,false,true,10016)==E::bad && of(K::goes,true,false,false,60)==E::bad && of(K::goes,false,true,false,5001)==E::bad,
               "put out and up at once, an empty tank too: not over them, not by their own walking off, not late");
+        Check(of(K::stays,false,false,true,40)==E::going && of(K::stays,true,false,true,60)==E::good && of(K::stays,true,false,false,60)==E::good &&
+              of(K::stays,true,true,false,60)==E::bad && of(K::stays,false,true,false,60)==E::bad && of(K::stays,false,false,true,5001)==E::bad,
+              "a building they can walk out of: up at once over them, nobody put out");
         Check(of(K::person,false,false,true,45000)==E::going && of(K::person,true,false,true,10016)==E::bad && of(K::person,false,true,true,9000)==E::bad &&
               of(K::person,false,false,false,45016,1)==E::going && of(K::person,true,false,false,45032,2)==E::good && of(K::person,true,false,true,45032,2)==E::bad &&
               of(K::person,false,false,false,45200,6)==E::bad,"the player aboard: down for as long as they stay, nobody put out, up as soon as they have left");
@@ -1907,8 +1780,8 @@ int FileMode(const char* path) {
         const bool built=sp::BuildPropFragment(buf.data(),buf.size(),tv,pl,o);
         double hullSum=0.0;
         for(std::uint32_t h=0;h<tv.hull;++h){float v[3];tv.HullPoint(h,v);hullSum+=static_cast<double>(v[0])+v[1]+v[2];}
-        std::printf("template %s parts=%u sgo=%u structure=%u/%zu needs=%zu fragment=%d hull=%u/%.3f\n",tv.Name(),tv.parts,tv.sgoBytes,
-                    tv.structureBytes,t.Structure(i) ? t.Structure(i)->parts.size() : 0,needs.size(),
+        std::printf("template %s parts=%u sgo=%u recipe=%u/%u needs=%zu fragment=%d hull=%u/%.3f\n",tv.Name(),tv.parts,tv.sgoBytes,
+                    tv.recipeBytes,ByteSum(tv.Recipe(),tv.recipeBytes),needs.size(),
                     built ? 1 : 0,tv.hull,hullSum);
     }
     for(const sp::Bucket& k:t.Buckets()) {
@@ -2068,64 +1941,6 @@ void WalkChecks() {
     Check(w::Plan({a,box(90,25.5,130,40)},{0,0},3,13.0).empty() && w::Plan({a,box(90,28,130,40)},{0,0},3,13.0).size()==2,
           "walk: no end inside or against another prop");
 }
-// The storeys probe's burst: before a wall, never on it nor in the middle. The house of the run where nothing came of
-// either hit: 19 x 13.5 m turned 85 degrees, 3.2 m of reach; its walls a shell.
-void FallShotChecks() {
-    namespace w=crew::swwalk;
-    namespace f=crew::swfall;
-    constexpr double kReach=3.2;
-    const auto gap=[](const std::vector<w::Point>& walls,w::Point p) {   // m to the nearest wall
-        double least=1e30;
-        for(std::size_t i=0;i<walls.size();++i) {
-            const auto a=walls[i],b=walls[(i+1)%walls.size()];
-            const double ex=b.x-a.x,ez=b.z-a.z,s=std::clamp(((p.x-a.x)*ex+(p.z-a.z)*ez)/(ex*ex+ez*ez),0.0,1.0);
-            least=(std::min)(least,std::hypot(p.x-a.x-s*ex,p.z-a.z-s*ez));
-        }
-        return least;
-    };
-    const auto rayAt=[](const std::vector<w::Point>& walls) {
-        return [&walls](w::Point a,w::Point b) {
-            const double len=std::hypot(b.x-a.x,b.z-a.z),dx=(b.x-a.x)/len,dz=(b.z-a.z)/len;
-            double first=-1.0;
-            for(std::size_t i=0;i<walls.size();++i) {
-                const auto p=walls[i],q=walls[(i+1)%walls.size()];
-                const double ex=q.x-p.x,ez=q.z-p.z,det=ex*dz-ez*dx;
-                if(std::fabs(det)<1e-9)continue;
-                const double t=(ex*(p.z-a.z)-ez*(p.x-a.x))/det,u=(dx*(p.z-a.z)-dz*(p.x-a.x))/det;
-                if(t>=0.0 && t<=len && u>=0.0 && u<=1.0 && (first<0.0 || t<first))first=t;
-            }
-            return first;
-        };
-    };
-    const double c=std::cos(-1.478),s=std::sin(-1.478);
-    std::vector<w::Point> house;
-    for(const auto& p:{w::Point{-9.5,-6.75},w::Point{9.5,-6.75},w::Point{9.5,6.75},w::Point{-9.5,6.75}})
-        house.push_back({p.x*c+p.z*s-27.925,-p.x*s+p.z*c+57.255});
-    const auto o=w::OutlineOf(house);
-    Check(gap(house,{-27.925,57.255})>kReach,"storeys: under the middle of the house no wall is in reach");
-    const auto one=f::Before(o,{0,10},static_cast<std::size_t>(-1),rayAt(house));
-    Check(one.found && std::fabs(gap(house,one.at)-f::kStandOff)<1e-6 && w::Depth(o,one.at)<0.0 && std::fabs(one.wall)<1e-6,
-          "storeys: the first burst is a metre before the nearest wall");
-    const auto two=f::Before(o,{0,10},one.side,rayAt(house));
-    Check(two.found && two.side!=one.side && std::fabs(gap(house,two.at)-f::kStandOff)<1e-6 && w::Depth(o,two.at)<0.0,
-          "storeys: the second before another one");
-    // Watched from before that wall, over the roof, the whole height within some 60 degrees below the horizon; 100 m tall too.
-    for(const double high:{9.6,100.0}) {
-        float eye[3],look[3];
-        f::View(o,one,-13.0,high,eye,look);
-        const w::Point e{eye[0],eye[2]};
-        const double away=gap(house,e),down=(eye[1]-look[1])/std::hypot(eye[0]-look[0],eye[2]-look[2]);
-        Check(w::Depth(o,e)<0.0 && away>high && eye[1]>-13.0+high+10.0 && look[1]>-13.0 && look[1]<-13.0+high && down>0.2 && down<1.7 &&
-              w::Depth(o,{look[0],look[2]})>0.0,"storeys: the view is outside, over the roof, on the building's middle");
-    }
-    // An L: the outline's slanted side stands before an open corner; the burst goes to the wall behind it.
-    const std::vector<w::Point> ell={{0,0},{20,0},{20,8},{8,8},{8,20},{0,20}};
-    const auto lo=w::OutlineOf(ell);
-    const auto in=f::Before(lo,{40,40},static_cast<std::size_t>(-1),rayAt(ell));
-    Check(in.found && in.wall>1.0 && gap(ell,in.at)>0.5 && gap(ell,in.at)<=f::kStandOff+1e-6,"storeys: a wall behind the outline is the one hit");
-    Check(!f::Before(o,{0,10},static_cast<std::size_t>(-1),[](w::Point,w::Point){return -1.0;}).found &&
-          !f::Before(w::Outline{},{0,0},0,rayAt(house)).found,"storeys: no wall found, no burst");
-}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -2161,12 +1976,11 @@ int main(int argc,char** argv) {
     LandingChecks();
     PackSlotChecks();
     SceneEndChecks();
-    StructureChecks();
+    HouseChecks();
     PackListChecks();
     WatchChecks();
     GroundChecks();
     WalkChecks();
-    FallShotChecks();
     std::printf("streamworld_props_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }
