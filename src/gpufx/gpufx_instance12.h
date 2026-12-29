@@ -52,7 +52,7 @@ struct Evidence {
     UINT width=0,height=0,slice=0,streams=0,textures=0,packedBytes=0,frozenBytes=0,uploads=0;
     UINT differentMask=0,x=0,y=0;
     UINT64 instances=0,indices=0,bytes=0,different=0,changed=0;
-    UINT64 originalZ=0,candidateZ=0;
+    UINT64 originalZ=0,candidateZ=0,unusedPoseBytes=0;
     bool proof=false,published=false,qualified=false;
     ColourDelta delta{};
     UINT lightBytes=0,cubeFaces=0,shadowSlices=0,alphaChanged=0;

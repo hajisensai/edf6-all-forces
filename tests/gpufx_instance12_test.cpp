@@ -79,6 +79,17 @@ bool TestRetirement() {
     return true;
 }
 bool TestLanes() {
+    CHECK(PoseElements(9000,1,true,true)==256);
+    CHECK(PoseElements(9000,1,true,true,1)==9000);
+    CHECK(PoseElements(9000,0,true,true)==9000);
+    CHECK(PoseElements(9000,2,true,true)==9000);
+    CHECK(PoseElements(9000,1,false,true)==9000);
+    CHECK(PoseElements(9000,1,true,false)==9000);
+    for(unsigned width:{1u,255u,256u,257u,9000u,UINT_MAX}) {
+        const auto clipped=PoseElements(width,1,true,true);
+        CHECK(clipped<=width && clipped<=256);
+        for(unsigned byte=0;byte<256;++byte)CHECK((byte<width)==(byte<clipped));
+    }
     CHECK(kAllPasses==0x2b && !PassBit(2) && !PassBit(UINT_MAX));
     CHECK(Variant(0,0)==0 && Variant(1,0)==1 && Variant(3,0)==3 && Variant(1,1)==5);
     CHECK(!PassBit(Variant(5,0)) && !PassBit(Variant(0,1)) && !PassBit(Variant(3,1)));

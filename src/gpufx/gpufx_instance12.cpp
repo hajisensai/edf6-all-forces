@@ -133,11 +133,11 @@ struct Pipeline {
     ProgramState key;
     ComPtr<ID3D12PipelineState> pso;
     const Program* program=nullptr;
-    bool second=false,scissor=false;
+    bool second=false,scissor=false,byteIndex=false;
 };
 struct Data {
     ComPtr<ID3D11Buffer> buffer;
-    UINT offset=0,bytes=0,at=0;
+    UINT offset=0,bytes=0,at=0,unused=0;
     bool copy=false;
 };
 struct Material {
@@ -471,6 +471,11 @@ struct Renderer::State {
         }
         Pipeline pipeline{};
         pipeline.key=state;pipeline.program=program;pipeline.second=decl.second;pipeline.scissor=r.ScissorEnable!=FALSE;
+        for(UINT i=0;!rigid && i<decl.count;++i) {
+            const auto& a=decl.attributes[i];
+            if(!a.slot && !a.index && !_stricmp(a.name,"BLENDINDICES"))
+                pipeline.byteIndex=a.format==DXGI_FORMAT_R8G8B8A8_UINT;
+        }
         INSTANCE_HR(device->CreateGraphicsPipelineState(&d,IID_PPV_ARGS(&pipeline.pso)),"instanced PSO");
         p.program=UINT(pipelines.size());
         pipelines.emplace_back(std::move(pipeline));return true;
@@ -838,7 +843,8 @@ struct Renderer::State {
             if(!v)return Fail(e,"instance matrices");
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};v->GetDesc(&d);
             // MapRenderer binds structured BUFFEREX views, with no RAW
-            // interpretation. Preserve the exact first element and range.
+            // interpretation. Preserve the original base and validate the
+            // complete view even if the proven shader cannot reach its tail.
             const bool extended=d.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
             if(d.Format!=DXGI_FORMAT_UNKNOWN || (extended ? d.BufferEx.Flags!=0 :
                d.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER))return Fail(e,"matrix view");
@@ -852,7 +858,8 @@ struct Renderer::State {
             if(!elements || !(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) ||
                b.StructureByteStride!=stride || (UINT64(first)+elements)*stride>b.ByteWidth)
                 return Fail(e,"matrix range");
-            sb.offset=first*stride;sb.bytes=elements*stride;
+            const auto live=i ? elements : PoseElements(elements,p.instances,pipe.byteIndex,!rigid);
+            sb.offset=first*stride;sb.bytes=live*stride;sb.unused=(elements-live)*stride;
         }
         return true;
     }
@@ -915,6 +922,7 @@ struct Renderer::State {
                 }
             }
             if(!input.copy)continue;
+            if(i==SB)e.unusedPoseBytes+=input.unused;
             if(i>=LIGHT) {
                 const auto pos=forward::Place(bytes,forward::Stride(i-LIGHT),input.bytes,kMaxBytes);
                 if(pos==UINT_MAX)return Fail(e,"light descriptor alignment");

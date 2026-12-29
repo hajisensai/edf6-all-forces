@@ -17,6 +17,15 @@ inline unsigned Stamp(const void* bytes,std::size_t size) noexcept {
     for(std::size_t i=0;i<size;++i)h=StampByte(h,p[i]);
     return h;
 }
+// Every admitted map VS has exactly two t0 reads (both halves of a
+// float4 pair). Their single address is SV_InstanceID * b2.x + the
+// first BLENDINDICES component. With zero StartInstanceLocation and
+// a single copy, the integer index is bounded by its unsigned byte
+// input regardless of the bone count constant. Multiple copies and
+// every other layout still consume the complete original view.
+constexpr unsigned PoseElements(unsigned elements,unsigned copies,bool byteIndex,bool map,unsigned start=0) noexcept {
+    return !start && map && copies==1 && byteIndex && elements>256 ? 256u : elements;
+}
 struct Signature {
     unsigned bytes=0,stamp=0;
     bool operator==(Signature b) const noexcept {return bytes==b.bytes && stamp==b.stamp;}

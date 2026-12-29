@@ -43,6 +43,25 @@ def metadata():
     return result
 
 
+def validate_pose_reads(assembly):
+    """Check the single-copy addressing bound against every admitted VS."""
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    require(any(re.match(r'//\s+BLENDINDICES\s+0\s+xyzw\s+1\s+NONE\s+int\s+x$', row)
+                for row in lines), 'Unrecognized bone input')
+    indices = [match[1] for row in lines if (match := re.fullmatch(r'dcl_input_sgv (v\d+\.x), instance_id', row))]
+    require(len(indices) == 1, 'Missing or ambiguous instance input')
+    reads = [i for i, row in enumerate(lines) if re.search(r'\bt0\b', row)
+             and not row.startswith(('//', 'dcl_resource_structured '))]
+    require(len(reads) == 2 and reads[0] > 0 and reads[1] == reads[0]+1, 'Unexpected pose reads')
+    require(lines[reads[0]-1] == f'imad r0.x, {indices[0]}, cb2[0].x, v1.x', 'Unexpected pose address')
+    for index, offset in zip(reads, (0, 16)):
+        load = lines[index]
+        require(load.startswith('ld_structured_indexable(structured_buffer, stride=32)') and
+                load.endswith(f', r0.x, l({offset}), t0.xyzw'), 'Unexpected pose load')
+    require(not re.search(r'\) r0\.', lines[reads[0]]),
+            'Pose address overwritten before the second load')
+
+
 def run(args):
     sys.path.insert(0, str(args.tools))
     from edf6shader.rootcpk import Game
@@ -50,12 +69,17 @@ def run(args):
     from edf6shader.dxbc import disassemble
     game = Game(str(args.game), 'DX11.cpk')
     actual, files = set(), {}
+    forward = False
     for folder, name in sorted(game.cpk.index):
         if not name.startswith('SND_BRDF_MAP_') or not name.endswith('.SGO'):
             continue
         groups = {}
         for shader in ShaderSgo(game.read(folder, name)).shaders:
             technique = shader.path[0]
+            if technique == 'Forward_Instancing' and name == 'SND_BRDF_MAP_COMMON.SGO' and shader.profile[0] == 'v':
+                require((len(shader.data), stamp(shader.data)) == (7288,0x4D0AB2EE), 'Forward VS contract')
+                validate_pose_reads(disassemble(shader.data))
+                forward = True
             if technique not in ('ZPass_Instancing', 'Deferred_Instancing'):
                 continue
             stage = shader.profile[0]
@@ -69,6 +93,7 @@ def run(args):
             require(textures == list(range(2, 2 + len(textures))) and len(textures) <= 5, name)
             require(samplers == list(range(len(textures))), name)
             if stage == 'v':
+                validate_pose_reads(asm)
                 require('dcl_resource_structured t0, 32' in asm and 'dcl_resource_structured t1, 64' in asm, name)
             colour = technique == 'Deferred_Instancing'
             groups.setdefault(colour, {})[stage] = (shader.data, constants, len(textures))
@@ -78,6 +103,7 @@ def run(args):
             actual.add((len(vs), stamp(vs), len(ps), stamp(ps), v.get(0, 0), v.get(2, 0),
                         p.get(0, 0), p.get(2, 0), count, colour))
             files[(name[13:-4], colour)] = (vs, ps)
+    require(forward, 'Missing forward program')
     require(actual == metadata(), 'Instance VS/PS, CB, or resource ABI changed')
     print(f'Checked {len(actual)} distinct local programs across {len(files)} material stages', flush=True)
     if not args.warp:

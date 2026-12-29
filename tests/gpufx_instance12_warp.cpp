@@ -38,7 +38,8 @@ struct Fixture {
     ComPtr<ID3D11ShaderResourceView> structured[2],tex;
     ComPtr<ID3D11SamplerState> sampler;
     UINT pass=0,nIndices=3,nInstances=3;
-    bool colour=false,map=false;
+    bool colour=false,map=false,rigid=false;
+    UINT targetCount=7;
     unsigned sharedMask=0;
 
     bool Buffer(ID3D11Buffer** result,const void* data,UINT bytes,UINT bind,UINT stride=0) {
@@ -71,6 +72,9 @@ struct Fixture {
             values[i].point[0]=(i/3)&1u ? -x : x;
             values[i].point[1]=i%3==1?.78f:-.78f;
             values[i].point[2]=.48f;
+            // Exercise the highest possible unsigned-byte index, not
+            // only a degenerate zero-weight/zero-index sample.
+            if(sharedMask==0x7F)values[i].indices[0]=255;
             indices[i]=static_cast<unsigned short>(i);
         }
         CHECK(Buffer(&vertex,values,sizeof(values),D3D11_BIND_VERTEX_BUFFER));
@@ -97,24 +101,30 @@ struct Fixture {
     }
     bool MapMatrices() {
         std::vector<float> poses(9000*8);
-        poses[3]=poses[7]=1;
-        float basis[16]{};for(UINT i=0;i<4;++i)basis[5*i]=1;
+        const UINT target=sharedMask==0x7F ? 255u:0u;
+        poses[8*target+3]=poses[8*target+7]=1;
+        std::vector<float> basis(16*(target+1));
+        for(UINT i=0;i<4;++i)basis[16*target+5*i]=1;
         for(UINT i=0;i<2;++i) {
             D3D11_BUFFER_DESC b{};b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
             b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.StructureByteStride=i?64:32;
-            b.ByteWidth=i?64:288000;
-            D3D11_SUBRESOURCE_DATA raw{i?basis:poses.data(),0,0};
+            b.ByteWidth=i?64*(target+1):288000;
+            D3D11_SUBRESOURCE_DATA raw{i?basis.data():poses.data(),0,0};
             HR(device->CreateBuffer(&b,&raw,&transforms[i]));
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};
-            d.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;d.BufferEx.NumElements=i?1:9000;
+            d.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;d.BufferEx.NumElements=i?target+1:9000;
             HR(device->CreateShaderResourceView(transforms[i].Get(),&d,&structured[i]));
         }
         return true;
     }
+#include "gpufx_extra_instances12_warp.inc"
     bool Init(const Bytes& v,const Bytes& p,UINT selected,UINT fixture) {
-        pass=selected;colour=pass==1;
-        const bool bc=fixture==1;
-        map=fixture>=2;
+        rigid=fixture==5 || fixture==6;
+        CHECK(fixture<=6);
+        pass=selected;colour=pass==1 || (rigid && pass==forward::stage);
+        targetCount=colour ? (pass==forward::stage?1u:fixture==5?5u:7u) : 0u;
+        const bool bc=fixture==1 || (rigid && fixture==5);
+        map=fixture>=2 && !rigid;
         sharedMask=fixture==3?0x7Fu:fixture==4?0x6Fu:0u;
         CHECK(!sharedMask || colour);
         if(map){nIndices=48;nInstances=1;}
@@ -139,6 +149,7 @@ struct Fixture {
             {"INSTANCING_change_color",0,f3,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
             {"INSTANCING_interior_random_seed",0,DXGI_FORMAT_R32_FLOAT,1,12,D3D11_INPUT_PER_INSTANCE_DATA,1}};
         if(map) {CHECK(MapLayout(v));}
+        else if(rigid) {CHECK(DebrisLayout(v));}
         else {
             HR(device->CreateInputLayout(elements,UINT(std::size(elements)),v.data(),v.size(),&layout));
             KeepLayout(layout.Get(),elements,UINT(std::size(elements)));
@@ -148,31 +159,31 @@ struct Fixture {
         const float colours[][4]={{0,0,0,0},{.95f,.25f,.5f,1},{.1f,1,.5f,1},{1,1,1,1}};
         if(!map) {
             CHECK(Buffer(&vertex,vertices,sizeof(vertices),D3D11_BIND_VERTEX_BUFFER));
-            CHECK(Buffer(&stream,colours,sizeof(colours),D3D11_BIND_VERTEX_BUFFER));
+            if(!rigid)CHECK(Buffer(&stream,colours,sizeof(colours),D3D11_BIND_VERTEX_BUFFER));
             CHECK(Buffer(&index,indices,sizeof(indices),D3D11_BIND_INDEX_BUFFER));
         }
         float camera[152]{},material[32]{};
         for(UINT k=0;k<9;++k)for(UINT i=0;i<4;++i)camera[k*16+i*5]=1;
         for(auto& value:material)value=1;
-        const UINT bones=1;std::memcpy(material,&bones,sizeof(bones));
+        const UINT bones=1;if(!rigid)std::memcpy(material,&bones,sizeof(bones));
         CHECK(Buffer(&world,camera,sizeof(camera),D3D11_BIND_CONSTANT_BUFFER));
-        CHECK(Buffer(&mat,material,map?48u:UINT(sizeof(material)),D3D11_BIND_CONSTANT_BUFFER));
+        CHECK(Buffer(&mat,material,map?48u:rigid?80u:UINT(sizeof(material)),D3D11_BIND_CONSTANT_BUFFER));
         const float poses[][8]={{0,0,0,0,0,0,0,0},{0,0,0,1,-.55f,0,0,1},
                                 {0,0,0,1,0,0,0,1},{0,0,0,1,.55f,0,0,1}};
         float basis[2][16]{};for(UINT i=0;i<4;++i)basis[1][5*i]=1;
         if(map){CHECK(MapMatrices());}
-        else {
+        else if(!rigid) {
             CHECK(Buffer(&transforms[0],poses,sizeof(poses),D3D11_BIND_SHADER_RESOURCE,32));
             CHECK(Buffer(&transforms[1],basis,sizeof(basis),D3D11_BIND_SHADER_RESOURCE,64));
         }
-        if(!map)for(UINT i=0;i<2;++i) {
+        if(!map && !rigid)for(UINT i=0;i<2;++i) {
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};
             d.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;d.Buffer.FirstElement=1;d.Buffer.NumElements=i?1:3;
             HR(device->CreateShaderResourceView(transforms[i].Get(),&d,&structured[i]));
         }
         for(UINT i=colour ? 0u:7u;i<8;++i) {
             D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;
-            d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Format=formats[i];
+            d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Format=pass==forward::stage && !i?DXGI_FORMAT_R16G16B16A16_FLOAT:formats[i];
             d.BindFlags=i==7?D3D11_BIND_DEPTH_STENCIL:D3D11_BIND_RENDER_TARGET;
             if(pass==3)d.ArraySize=4;
             const bool share=(sharedMask&(1u<<i))!=0;
@@ -213,7 +224,7 @@ struct Fixture {
         sd.MaxAnisotropy=1;sd.ComparisonFunc=D3D11_COMPARISON_ALWAYS;sd.MaxLOD=10;
         HR(device->CreateSamplerState(&sd,&sampler));
         ID3D11RenderTargetView* coloursOut[7]{};for(UINT i=0;i<7;++i)coloursOut[i]=rtv[i].Get();
-        dc->OMSetRenderTargets(colour?7:0,colour?coloursOut:nullptr,dsv.Get());
+        dc->OMSetRenderTargets(targetCount,colour?coloursOut:nullptr,dsv.Get());
         D3D11_RASTERIZER_DESC rd{};rd.CullMode=D3D11_CULL_NONE;rd.FillMode=D3D11_FILL_SOLID;
         rd.ScissorEnable=TRUE;rd.DepthClipEnable=TRUE;
         if(map)rd.CullMode=D3D11_CULL_FRONT;
@@ -224,16 +235,17 @@ struct Fixture {
         dc->IASetInputLayout(layout.Get());
         dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11Buffer* verticesIn[]={vertex.Get(),stream.Get()};
-        const UINT strides[]={map?64u:UINT(sizeof(Vertex)),map?0u:16u},offsets[]={0,map?275024u:16u};
+        const UINT strides[]={map?64u:UINT(sizeof(Vertex)),map?0u:rigid?32u:16u},offsets[]={0,map?275024u:rigid?32u:16u};
         dc->IASetVertexBuffers(0,2,verticesIn,strides,offsets);
         dc->IASetIndexBuffer(index.Get(),DXGI_FORMAT_R16_UINT,0);
         dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
         dc->VSSetConstantBuffers(0,1,world.GetAddressOf());dc->PSSetConstantBuffers(0,1,world.GetAddressOf());
         dc->VSSetConstantBuffers(2,1,mat.GetAddressOf());dc->PSSetConstantBuffers(2,1,mat.GetAddressOf());
         for(UINT i=0;i<2;++i)dc->VSSetShaderResources(i,1,structured[i].GetAddressOf());
-        for(UINT i=0;i<5;++i) {
-            dc->PSSetShaderResources(i+2,1,tex.GetAddressOf());dc->PSSetSamplers(i,1,sampler.GetAddressOf());
+        for(UINT i=0;i<(rigid?3u:5u);++i) {
+            dc->PSSetShaderResources(rigid?i:i+2,1,tex.GetAddressOf());dc->PSSetSamplers(i,1,sampler.GetAddressOf());
         }
+        if(rigid && pass==forward::stage)CHECK(DebrisLights());
         if(map) {
             CHECK(MapTexture(2,DXGI_FORMAT_BC7_UNORM));
             CHECK(MapTexture(3,DXGI_FORMAT_BC5_UNORM));
@@ -268,7 +280,7 @@ struct Fixture {
                 HR(dc->Map(stage[i].Get(),slice,D3D11_MAP_READ,0,&m));
                 for(UINT y=0;y<height;++y) {
                     const auto* line=static_cast<const unsigned char*>(m.pData)+y*m.RowPitch;
-                    bytes.insert(bytes.end(),line,line+width*(i==2 || i==4 ? 8 : 4));
+                    bytes.insert(bytes.end(),line,line+width*(i==2 || i==4 || (pass==forward::stage && !i) ? 8 : 4));
                 }
                 dc->Unmap(stage[i].Get(),slice);
             }
@@ -276,6 +288,7 @@ struct Fixture {
         return true;
     }
     bool Verify() {
+        if(rigid)return DebrisVerify();
         Renderer renderer;
         Evidence e;
         CHECK(!renderer.Begin(dc.Get(),pass,false,e));
@@ -308,6 +321,7 @@ struct Fixture {
         CHECK(e.Exact() && renderer.Qualified() && !e.published && e.qualified);
         const bool direct=sharedMask==0x7F;
         CHECK(e.aliasReady==direct && !e.direct && e.seedCopies==(colour ? 8u:1u) && !e.returnCopies);
+        CHECK(e.unusedPoseBytes==(map ? 288000u-8192u : 0u));
         CHECK(e.slice==(pass==3?2u:0u) && e.streams==(map?1u:3u));
         CHECK(Read(trial) && baseline==trial);
         Clear();
@@ -369,7 +383,7 @@ struct Fixture {
 };
 bool Input(Bytes& data) {
     UINT n=0;
-    if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>16384)return false;
+    if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>maxPixelBytes)return false;
     data.resize(n);
     return std::fread(data.data(),1,n,stdin)==n;
 }
