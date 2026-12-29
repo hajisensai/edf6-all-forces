@@ -454,12 +454,19 @@ void VehicleContacts(void* drawer,void* ctx,Text* text,const float* vp,float wid
 // this beside their outer hull/wing: an origin-centred hint would direct the player to the wrong place.
 void EntranceMark(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,
                   const BoardingEntrance& e,Line* lines,int* at) noexcept {
+    // A seat directly underneath the camera can project below the viewport.
+    // Show the seat just above the native button prompt without repeating its instructions.
+    if(!e.hail && (e.full || e.inReach)){
+        Label(text,lines,at,width*0.5f,height*0.40f,1,kLineScale*1.25f,kHud,L"%ls  %ls",
+              Tr(e.seat==0 ? Tx::seatDriver : e.gun ? Tx::seatGun : Tx::seatOther),
+              e.full ? Tr(Tx::holderTaken) : L"");
+        return;
+    }
     float x,y,depth;
     if(!Project(vp,e.at,width,height,&x,&y,&depth) || x<0.0f || x>width || y<0.0f || y>height)return;
     const float* colour=e.inReach ? kHud : kCyan;
-    Arc(drawer,ctx,x,y,13.0f*s,0.0f,kTurn,2.0f*s,24,colour);
-    Seg(drawer,ctx,x-20.0f*s,y,x-14.0f*s,y,2.0f*s,colour);
-    Seg(drawer,ctx,x+14.0f*s,y,x+20.0f*s,y,2.0f*s,colour);
+    Seg(drawer,ctx,x-9.f*s,y-12.f*s,x,y-3.f*s,2.5f*s,colour);
+    Seg(drawer,ctx,x+9.f*s,y-12.f*s,x,y-3.f*s,2.5f*s,colour);
     const float tx=vec::Clamp(x,160.0f*s,width-160.0f*s),ty=vec::Clamp(y+30.0f*s,30.0f*s,height-30.0f*s);
     const int metres=static_cast<int>(std::ceil(e.distance));
     // Kept on the screen as the 2D line was (clamped in): its place moved there, the plate standing on it.
@@ -468,7 +475,6 @@ void EntranceMark(void* drawer,void* ctx,Text* text,const float* vp,float width,
     const float dx=0.0f,dy=0.0f;
     if(e.hail && e.coming)WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingHailing),metres);
     else if(e.hail){wchar_t key[32];KeyName(Cfg().playerJetHailKey,key,32);WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingHail),key,metres);}
-    else if(e.inReach)WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,L"%ls",Tr(Tx::boardingReady));
     else WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingEntry),metres);
 }
 constexpr float kCellW=112.0f,kCellH=48.0f;   // px at 1080 lines: a strip's cell

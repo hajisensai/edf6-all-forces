@@ -28,6 +28,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "boarding.h"
+#include "sidecar.h"
 #include "local_rider.h"
 #include "heli.h"
 #include "jet.h"
@@ -122,6 +123,7 @@ bool PressOn(unsigned char* human,unsigned char* v,unsigned i) noexcept {
     float* const pos=reinterpret_cast<float*>(human+kPosition);
     float was[3];
     std::memcpy(was,pos,12);
+    PrepareRideWarp(human,at);
     std::memcpy(pos,at,12);
     only=v;
     PressBoardButtonBumping(human);

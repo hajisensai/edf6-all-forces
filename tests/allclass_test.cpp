@@ -23,6 +23,10 @@
 namespace crew {
 unsigned char* image=nullptr;
 Config testConfig{};
+unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { return nullptr; }
+ULONGLONG GameMs() noexcept { return 0; }
+bool EntranceHudReady() noexcept { return true; }
+const char* VehicleClassName(const void*) noexcept { return "Car"; }
 const Config& Cfg() noexcept { return testConfig; }
 void Log(const char*,...) noexcept {}
 }  // namespace crew
@@ -92,6 +96,33 @@ constexpr std::uint32_t kClasses[4]={1,2,4,8};   // game_object_vehicle_mask: R,
 }  // namespace
 
 int main() {
+    {
+        using namespace crew::accessmotion;
+        Move path{};
+        float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1},out[16]{};
+        const float start[3]={8,0,0};
+        Check(path.Start(start,matrix,Choose("505_Tank",1)),"entry begins within reach");
+        path.Draw(out,matrix,0);
+        Check(out[12]==8 && out[13]==0,"starts at rider");
+        matrix[12]=12;
+        path.Draw(out,matrix,0.5f);
+        Check(out[12]==11 && out[13]>0.6f && out[6]>0,"moving vehicle, rise and lean");
+        path.Draw(out,matrix,1);
+        Check(!std::memcmp(matrix,out,sizeof(out)),"exact seat on completion");
+        Check(Choose("503_Bike",2).seconds<Choose("505_Tank",4).seconds,"distinct class and vehicle timing");
+        const auto early=Pose(Action::climb,true,0.32f),late=Pose(Action::climb,false,0.61f);
+        Check(early.thigh>1.f && early.knee<-1.f && late.thigh>1.f,"opposite climbing steps");
+        for(auto action:{Action::climb,Action::step,Action::mount,Action::fly,Action::lift}){
+            for(float t:{0.f,1.f}){
+                const auto p=Pose(action,false,t);
+                Check(p.thigh==0 && p.knee==0 && p.shoulder==0 && p.elbow==0 && p.swing==0,"pose eases to native endpoints");
+            }
+        }
+        path.Draw(out,matrix,0.52f,true);
+        Check(out[13]>2.f,"climber rises over the rear deck before entering the hull");
+        matrix[12]=100;
+        Check(!path.Start(start,matrix,Choose("Car",1)),"never sweep across map");
+    }
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"private image");

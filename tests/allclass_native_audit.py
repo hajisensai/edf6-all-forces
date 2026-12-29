@@ -81,4 +81,12 @@ assert at(0x62DD21, 11) == bytes.fromhex('8b47042386 1c03000085 07'.replace(' ',
 assert at(0x6293A4, 7) == bytes.fromhex('c74334ffffffff')
 # 0x116C2D0: the name to an index (0x11664F0), -1: return false before any state is set.
 assert at(0x116C2EA, 10) == bytes.fromhex('e801a2ffff83f8ff7512')
+access = (ROOT / 'src' / 'boarding_motion.inc').read_text(encoding='utf-8')
+for site, target in ((0x575820, 0x1100B90), (0x57AE75, 0x6C04B0), (0x57AE9F, 0x6C04B0),
+                     (0x57B1E8, 0x6C04B0), (0xF79A2, 0xF8EF0)):
+    assert rel32_target(site) == target and f'hook(0x{site:X},' in access
+for name, start in [('upload', 0x575812), ('rings', 0xF7998), ('hide', 0x57AE9D), ('exitPose', 0x57B1DF)]:
+    body = access.split('const unsigned char ' + name + '[]=' + '{', 1)[1].split('}', 1)[0]
+    signature = bytes(int(byte, 0) for byte in body.split(','))
+    assert at(start, len(signature)) == signature
 print('allclass native audit: ok')

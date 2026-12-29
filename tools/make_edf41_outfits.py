@@ -3,6 +3,11 @@
 
   python -B tools/make_edf41_outfits.py [--edf41 DIR] [--edf6 DIR] [--only ranger]
 
+  python -B tools/make_edf41_outfits.py --equipment --out build/equipment
+  python -B tools/check_outfit_equipment.py build/equipment
+
+The local equipment build adds a per-class CAS and retargeted effect locators.
+It requires SciPy and both games. Keep all output local, outside the distribution tree.
 Every class of outfit41.SPECS goes through the same pipeline; a class it refuses is left out and said why. The files
 are new names only (OBJECT/EDF41_P_<CLASS>.SGO / .MRAB, MENUOBJECT/EDF41_P_<CLASS>.SGO): nothing stock is replaced, the
 plugin hands the game these paths for the local player who picked the outfit (src/outfit41.cpp).
@@ -38,14 +43,14 @@ def reader(root: str):
     return read
 
 
-def build(edf41: str, edf6: str, only: tuple[str, ...] = ()) -> tuple[dict, dict[str, bytes]]:
+def build(edf41: str, edf6: str, only: tuple[str, ...] = (), *, equipment=False) -> tuple[dict, dict[str, bytes]]:
     read41, read6 = reader(edf41), reader(edf6)
     classes, skipped, files = [], [], {}
     for key, spec in outfit41.SPECS.items():
         if only and key not in only:
             continue
         try:
-            res = outfit41.build(spec, read41, read6)
+            res = outfit41.build(spec, read41, read6, equipment=equipment)
             arch = res.files[f'OBJECT/{spec.out}.MRAB']
             models = [f.name for f in __import__('mdb').rab_read(arch).files if f.name.lower().endswith('.mdb')]
             faults = outfit41.check_archive(arch, models)
@@ -70,10 +75,15 @@ def main() -> int:
     ap.add_argument('--edf6', default=edf6)
     ap.add_argument('--out', help='write outfits/ and outfits.json under this folder instead of edf41port/')
     ap.add_argument('--only', action='append', default=[], metavar='CLASS', help=f'one of {sorted(outfit41.SPECS)}')
+    ap.add_argument('--equipment', action='store_true', help='build local equipment motion and MABs from both games')
     a = ap.parse_args()
+    if a.equipment and not a.out:
+        ap.error('--equipment requires a local --out directory')
     if not a.edf41:
         ap.error('EDF4.1 not found: set EDF41_DIR or pass --edf41')
-    data, files = build(a.edf41, a.edf6, tuple(a.only))
+    data, files = build(a.edf41, a.edf6, tuple(a.only), equipment=a.equipment)
+    if a.equipment and data["skipped"]:
+        raise ValueError(data["skipped"])
     out_json, out_files = (os.path.join(a.out, 'outfits.json'), os.path.join(a.out, 'outfits')) if a.out else (OUT, FILES)
     shutil.rmtree(out_files, ignore_errors=True)
     for rel, b in rabpool.pack(files).items():
