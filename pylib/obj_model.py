@@ -682,36 +682,71 @@ def skins_by_reference(part: Part, ref: list[RefTri], bone_map: Callable[[int], 
 
 # ------------------------------------------------------------------------------------------ meshes
 
+def _tangent_frames_np(part: Part):  # noqa: ANN202
+    """Vectorized tangent_frames returning (pos, nrm, uv, t, b) float64 arrays."""
+    import numpy as np
+    nv = len(part.verts)
+    pos = np.array([v.pos for v in part.verts], dtype=np.float64).reshape(nv, 3)
+    nrm = np.array([v.normal for v in part.verts], dtype=np.float64).reshape(nv, 3)
+    uv = np.array([v.uv for v in part.verts], dtype=np.float64).reshape(nv, 2)
+    T = np.zeros((nv, 3), dtype=np.float64)
+    B = np.zeros((nv, 3), dtype=np.float64)
+    if part.tris:
+        tri = np.asarray(part.tris, dtype=np.int64)
+        i0, i1, i2 = tri[:, 0], tri[:, 1], tri[:, 2]
+        e1 = pos[i1] - pos[i0]
+        e2 = pos[i2] - pos[i0]
+        du1 = uv[i1, 0] - uv[i0, 0]
+        dv1 = uv[i1, 1] - uv[i0, 1]
+        du2 = uv[i2, 0] - uv[i0, 0]
+        dv2 = uv[i2, 1] - uv[i0, 1]
+        det = du1 * dv2 - du2 * dv1
+        ok = np.abs(det) >= 1e-12
+        if ok.any():
+            s = np.where(det[ok] > 0.0, 1.0, -1.0)[:, None]
+            tu = (e1[ok] * dv2[ok, None] - e2[ok] * dv1[ok, None]) * s
+            tv = (e2[ok] * du1[ok, None] - e1[ok] * du2[ok, None]) * s
+            idx_ok = tri[ok]
+            for c in range(3):
+                np.add.at(T, idx_ok[:, c], tu)
+                np.add.at(B, idx_ok[:, c], tv)
+    t_proj = T - nrm * np.einsum('ij,ij->i', nrm, T)[:, None]
+    tn = np.sqrt(np.einsum('ij,ij->i', t_proj, t_proj))
+    good_t = tn > 1e-12
+    t = np.zeros((nv, 3), dtype=np.float64)
+    t[good_t] = t_proj[good_t] / tn[good_t, None]
+    if not good_t.all():
+        bad = ~good_t
+        up = np.where(np.abs(nrm[bad, 1:2]) < 0.9, np.array([[0.0, 1.0, 0.0]]), np.array([[1.0, 0.0, 0.0]]))
+        ft = np.cross(nrm[bad], up)
+        ftn = np.sqrt(np.einsum('ij,ij->i', ft, ft))
+        fg = ftn > 1e-12
+        t_fb = np.zeros_like(ft)
+        t_fb[fg] = ft[fg] / ftn[fg, None]
+        t[bad] = t_fb
+    b_proj = B - nrm * np.einsum('ij,ij->i', nrm, B)[:, None]
+    bn = np.sqrt(np.einsum('ij,ij->i', b_proj, b_proj))
+    good_b = bn > 1e-12
+    b = np.zeros((nv, 3), dtype=np.float64)
+    b[good_b] = b_proj[good_b] / bn[good_b, None]
+    need_b = (~good_b) | (np.abs(np.einsum('ij,ij->i', b, t)) > 0.999)
+    if need_b.any():
+        fb = np.cross(nrm[need_b], t[need_b])
+        fbn = np.sqrt(np.einsum('ij,ij->i', fb, fb))
+        fg = fbn > 1e-12
+        b_fb = np.zeros_like(fb)
+        b_fb[fg] = fb[fg] / fbn[fg, None]
+        b[need_b] = b_fb
+    return pos, nrm, uv, t, b
+
+
 def tangent_frames(part: Part) -> list[tuple[Vec3, Vec3]]:
     """Per vertex (tangent, binormal): the UV gradients dP/du, dP/dv summed over its triangles (area weighted), made
     perpendicular to the normal; a vertex without usable UVs gets any perpendicular pair."""
-    T = [(0.0, 0.0, 0.0)] * len(part.verts)
-    B = [(0.0, 0.0, 0.0)] * len(part.verts)
-    for t in part.tris:
-        v0, v1, v2 = (part.verts[i] for i in t)
-        e1, e2 = sub(v1.pos, v0.pos), sub(v2.pos, v0.pos)
-        du1, dv1 = v1.uv[0] - v0.uv[0], v1.uv[1] - v0.uv[1]
-        du2, dv2 = v2.uv[0] - v0.uv[0], v2.uv[1] - v0.uv[1]
-        det = du1 * dv2 - du2 * dv1
-        if abs(det) < 1e-12:
-            continue
-        s = 1.0 if det > 0 else -1.0                 # area weighting without the UV-area scale
-        tu = scale(sub(scale(e1, dv2), scale(e2, dv1)), s)
-        tv = scale(sub(scale(e2, du1), scale(e1, du2)), s)
-        for i in t:
-            T[i] = add(T[i], tu)
-            B[i] = add(B[i], tv)
-    out = []
-    for v, t, b in zip(part.verts, T, B):
-        n = v.normal
-        t = norm(sub(t, scale(n, dot(n, t))))
-        if t == (0.0, 0.0, 0.0):
-            t = norm(cross(n, (0.0, 1.0, 0.0) if abs(n[1]) < 0.9 else (1.0, 0.0, 0.0)))
-        b = norm(sub(b, scale(n, dot(n, b))))
-        if b == (0.0, 0.0, 0.0) or abs(dot(b, t)) > 0.999:
-            b = norm(cross(n, t))
-        out.append((t, b))
-    return out
+    if not part.verts:
+        return []
+    _pos, _nrm, _uv, t, b = _tangent_frames_np(part)
+    return list(zip((tuple(r) for r in t.tolist()), (tuple(r) for r in b.tolist())))
 
 
 def _row(elems: list, v: Vertex, tb: tuple[Vec3, Vec3], skin: Skin) -> list[tuple[float, ...]]:
@@ -741,6 +776,67 @@ def _row(elems: list, v: Vertex, tb: tuple[Vec3, Vec3], skin: Skin) -> list[tupl
             raise ObjError(f'vertex element {e.name}: format {e.fmt} wants more components')
         row[-1] = row[-1][:{1: 4, 4: 3, 7: 4, 12: 2, 21: 4}[e.fmt]]
     return row
+
+
+def _pack_part_vertices(elems: list, vsize: int, part: Part, skins: list[Skin]):  # noqa: ANN202
+    """Pack every vertex of `part` into a (N, vsize) uint8 buffer and return (raw_bytes, pos_packed (N, 3))."""
+    import numpy as np
+    nv = len(part.verts)
+    pos, nrm, uv, t, b = _tangent_frames_np(part)
+    buf = np.zeros((nv, vsize), dtype=np.uint8)
+    ones = np.ones((nv, 1), dtype=np.float64)
+    # Build skin arrays (fast-path when all skins are uniform single-bone rigid).
+    bones_arr = None
+    weights_arr = None
+
+    def ensure_skins() -> None:
+        nonlocal bones_arr, weights_arr
+        if bones_arr is not None:
+            return
+        bones_arr = np.zeros((nv, 4), dtype=np.uint8)
+        weights_arr = np.zeros((nv, 4), dtype=np.float64)
+        if nv and all(len(s) == 1 for s in skins):
+            bones_arr[:, 0] = [s[0][0] for s in skins]
+            weights_arr[:, 0] = [s[0][1] for s in skins]
+        else:
+            for i, s in enumerate(skins):
+                for j, (bi, wi) in enumerate(s):
+                    bones_arr[i, j] = bi
+                    weights_arr[i, j] = wi
+
+    fmt_spec = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4), 12: ('<f4', 2), 21: ('<u1', 4)}
+    pos_packed = None
+    for e in elems:
+        n = e.name.lower()
+        dt, cnt = fmt_spec[e.fmt]
+        if n == 'position':
+            src = np.hstack((pos, ones)) if cnt == 4 else pos
+        elif n == 'normal':
+            src = np.hstack((nrm, ones)) if cnt == 4 else nrm
+        elif n == 'tangent':
+            src = np.hstack((t, ones)) if cnt == 4 else t
+        elif n == 'binormal':
+            src = np.hstack((b, ones)) if cnt == 4 else b
+        elif n == 'texcoord':
+            if cnt > 2:
+                raise ObjError(f'vertex element {e.name}: format {e.fmt} wants more components')
+            src = uv[:, :cnt]
+        elif n == 'blendweight':
+            ensure_skins()
+            src = weights_arr[:, :cnt]
+        elif n == 'blendindices':
+            ensure_skins()
+            src = bones_arr[:, :cnt]
+        else:
+            raise ObjError(f'vertex element {e.name} of the template layout is not handled')
+        if src.shape[1] < cnt:
+            raise ObjError(f'vertex element {e.name}: format {e.fmt} wants more components')
+        arr = np.ascontiguousarray(src[:, :cnt], dtype=dt)
+        if n == 'position':
+            pos_packed = arr[:, :3]
+        raw = arr.view(np.uint8).reshape(nv, -1)
+        buf[:, e.offset:e.offset + raw.shape[1]] = raw
+    return buf.tobytes(), pos_packed
 
 
 def precise_positions(mesh: Mesh) -> Mesh:
@@ -782,6 +878,7 @@ def build_meshes(template: Mesh, pieces: list[tuple[Part, list[Skin]]], material
     if not any(e.name.lower() == 'blendindices' for e in template.elems):
         raise ObjError('the template mesh is not skinned')
     template = position_layout(template, max(extent, reach(p for p, _s in pieces)))
+    import numpy as np
     out: list[Mesh] = []
     rows: list[bytes] = []
     idx: list[int] = []
@@ -795,28 +892,43 @@ def build_meshes(template: Mesh, pieces: list[tuple[Part, list[Skin]]], material
         rows, idx, infl = [], [], 1
 
     seen: set[tuple[bytes, bytes, bytes]] = set()
-    e = next(x for x in template.elems if x.name.lower() == 'position')
-    at = ({1: '<4f', 4: '<3f', 7: '<4e'}[e.fmt], e.offset)
+    vsize = template.vsize
     for part, skins in pieces:
         if len(skins) != len(part.verts) or any(not s or len(s) > 4 for s in skins):
             raise ObjError(f'{part.name}: one skin of 1..4 influences per vertex needed')
-        frames = tangent_frames(part)
-        packed: dict[int, bytes] = {}
-
-        def vertex(i: int) -> bytes:
-            if i not in packed:
-                packed[i] = pack_vertex(template.elems, template.vsize, _row(template.elems, part.verts[i], frames[i], skins[i]))
-            return packed[i]
+        if not part.tris:
+            continue
+        raw_bytes, pos_packed = _pack_part_vertices(template.elems, vsize, part, skins)
+        tri_arr = np.asarray(part.tris, dtype=np.int64)
+        pa, pb, pc = pos_packed[tri_arr[:, 0]], pos_packed[tri_arr[:, 1]], pos_packed[tri_arr[:, 2]]
+        degen = np.all(pa == pb, axis=1) | np.all(pb == pc, axis=1) | np.all(pa == pc, axis=1)
+        keep_idx = np.flatnonzero(~degen)
+        if not len(keep_idx):
+            continue
+        packed = [raw_bytes[i * vsize:(i + 1) * vsize] for i in range(len(part.verts))]
         remap: dict[int, int] = {}
-        for t in drawn_triangles(part.tris, vertex, at, seen):
-            if len(rows) + sum(i not in remap for i in t) > MAX_VERTS:
+        skin_lens = [len(s) for s in skins]
+        for ti in keep_idx.tolist():
+            a_i, b_i, c_i = part.tris[ti]
+            ra, rb, rc = packed[a_i], packed[b_i], packed[c_i]
+            r0 = (ra, rb, rc)
+            r1 = (rb, rc, ra)
+            r2 = (rc, ra, rb)
+            key = r0 if r0 <= r1 and r0 <= r2 else (r1 if r1 <= r2 else r2)
+            if key in seen:
+                continue
+            seen.add(key)
+            need = (a_i not in remap) + (b_i not in remap) + (c_i not in remap)
+            if len(rows) + need > MAX_VERTS:
                 flush()
                 remap = {}
-            for i in t:
+            for i in (a_i, b_i, c_i):
                 if i not in remap:
                     remap[i] = len(rows)
-                    rows.append(vertex(i))
-                    infl = max(infl, len(skins[i]))
+                    rows.append(packed[i])
+                    sl = skin_lens[i]
+                    if sl > infl:
+                        infl = sl
                 idx.append(remap[i])
     flush()
     return out

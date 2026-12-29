@@ -82,11 +82,11 @@ class NavigationInstallTest(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import Mock
 
+        import land_battleship_mission as pack
         import ledger
         import modfiles
         import rebuild_navigation as nav
 
-        pack = nav.landship
         name = pack.PLAIN
         assets = [f'MAP/{name}.MAC', f'MAP/{name}.MAD', *nav._paths(name).values()]
         files = {path: path.encode() for path in assets}
@@ -137,6 +137,7 @@ class NavigationInstallTest(unittest.TestCase):
 
     def test_dedicated_owner_is_not_a_general_writer(self) -> None:
         from unittest.mock import Mock
+        import land_battleship_mission as pack
         import ledger
         import rebuild_navigation as nav
 
@@ -144,7 +145,7 @@ class NavigationInstallTest(unittest.TestCase):
         maps.names.return_value = ['ANOTHER']
         maps.key.return_value = 'geometry'
         with tempfile.TemporaryDirectory() as root, patch.object(nav.nav_geometry, 'Maps', return_value=maps):
-            ledger.Ledger(root).put(nav.landship.OWNER, 'MAP/ANOTHER.NAVMESH.HKT', b'private')
+            ledger.Ledger(root).put(pack.OWNER, 'MAP/ANOTHER.NAVMESH.HKT', b'private')
             try:
                 with self.assertRaisesRegex(ValueError, 'ANOTHER'):
                     nav.install(root)
@@ -164,13 +165,13 @@ class NavigationInstallTest(unittest.TestCase):
         maps.read.side_effect = lambda name: (name.encode(), str(version[name]).encode())
         version = {'STOCK': 1, 'PORT': 1, 'EDF41': 1}
 
-        def bake(mac, mad, *_):
+        def bake(mac, mad, *_, **__):
             return {ext: mac + mad + ext.encode() for ext in nav.FILES}
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {mapcache.ENV: root + '/cache'}), \
                 patch.object(nav.nav_geometry, 'Maps', return_value=maps), \
-                patch.object(nav.make_map_underlay, 'workers', return_value=1), \
-                patch.object(nav.edf41_maps, 'navigation', side_effect=bake) as cooked:
+                patch.object(nav, '_workers', return_value=(1, 1)), \
+                patch.object(nav.import_navmesh, 'bake_map_navigation', side_effect=bake) as cooked:
             port = 'MAP/PORT.NAVMESH.HKT'
             led = ledger.Ledger(root)
             led.put('edf5dlc', port, b'donor')

@@ -58,3 +58,79 @@ def use(root: str) -> None:
     global DEFAULT_GAME
     DEFAULT_GAME = os.path.normpath(root)
     default.cache_clear()
+
+
+MAP_ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk', 'DX11.cpk')
+MAP_OVERLAY_ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')
+_PACK_INDEX_HEADER = b'EDF6 map pack index 1\n'
+
+
+class MapArchives:
+    """Read-only access to every MAP/ member across a game's CPK archives (without importing edf41_maps)."""
+
+    def __init__(self, root: str, archives: tuple[str, ...] = MAP_ARCHIVES) -> None:
+        self.at: dict[str, Game] = {}
+        for name in archives:
+            if os.path.isfile(os.path.join(root, name)):
+                game = Game(root, name)
+                for folder, file in game.cpk.index:
+                    if folder.upper() == 'MAP':
+                        self.at.setdefault(file.upper(), game)
+
+    def read(self, name: str) -> bytes:
+        return self.at[name.upper()].read('MAP', name.upper())
+
+    def fingerprint(self, name: str) -> list[int]:
+        entry = self.at[name.upper()].cpk.index[('MAP', name.upper())]
+        return [entry['ExtractSize'], entry['CRC']]
+
+
+class MapOverlay:
+    """Mods/MAP overlaid on the stock MAP/ CPK archives (lightweight base shared by nav_geometry / streamworld)."""
+
+    def __init__(self, root: str, archives: tuple[str, ...] = MAP_OVERLAY_ARCHIVES) -> None:
+        self.root = root
+        self.mods = os.path.join(root, 'Mods', 'MAP')
+        self.stock: dict[str, tuple[cpk.Cpk, str]] = {}
+        for archive in archives:
+            c = cpk.Cpk(os.path.join(root, archive))
+            for _d, name in c.names('MAP'):
+                if name.upper() in self.stock:
+                    raise ValueError(f'MAP/{name} is in {archive} and in {self.stock[name.upper()][0].path}')
+                self.stock[name.upper()] = (c, name)
+
+    def _entry(self, name: str) -> tuple[cpk.Cpk, dict] | None:
+        got = self.stock.get(name.upper())
+        return None if got is None else (got[0], got[0].index[('MAP', got[1])])
+
+    def read_stock(self, name: str) -> bytes | None:
+        got = self._entry(name)
+        if got is None:
+            return None
+        c, e = got
+        data = c.stored(e)
+        return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
+
+    def read(self, name: str, stock: bool = False) -> bytes | None:
+        path = os.path.join(self.mods, name)
+        if stock:
+            return self.read_stock(name)
+        if os.path.isfile(path):
+            with open(path, 'rb') as f:
+                return f.read()
+        return self.read_stock(name)
+
+    def names(self) -> list[str]:
+        out = {n[:-4] for n in self.stock if n.endswith('.MAD')}
+        if os.path.isdir(self.mods):
+            packs: set[str] = set()
+            entries = os.listdir(self.mods)
+            for fn in entries:
+                if fn.upper().endswith('.IDX'):
+                    with open(os.path.join(self.mods, fn), 'rb') as f:
+                        if f.read(len(_PACK_INDEX_HEADER)) == _PACK_INDEX_HEADER:
+                            packs.add(fn.upper()[:-4])
+            out |= {n.upper()[:-4] for n in entries if n.upper().endswith('.MAD')} - packs
+        out.discard('AF_STREAM_RANGE')
+        out.discard('AF_STEELTIDE')
+        return sorted(out)

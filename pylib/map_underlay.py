@@ -535,11 +535,11 @@ class Shapes:
         ty = t.item(item)[0]
         if ty == 'hknpCompressedMeshShape':
             if _DECODED is None:
-                return hkcms.Cms(t, self.buf, item).triangles(), True
+                return hkcms.Cms.fast_triangles(t, self.buf, item), True
             key = hkcms.Cms.content(t, self.buf, item)
             tri = _DECODED.get(key)
             if tri is None:
-                tri = _DECODED[key] = hkcms.Cms(t, self.buf, item).triangles()
+                tri = _DECODED[key] = hkcms.Cms.fast_triangles(t, self.buf, item)
                 tri.flags.writeable = False
             return tri, True
         if ty == 'hknpCompoundShape':

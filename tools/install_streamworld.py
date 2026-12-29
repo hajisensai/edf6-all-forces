@@ -7,18 +7,24 @@ writer and the exact original bytes, including generated underlays.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import types
+from typing import Iterable
 
 import _paths  # noqa: F401
 from i18n import tr
 import ledger
 import make_map_underlay
+import modfiles
 from modfiles import atomic_write, sha256, sha256_file
+import procpriority
 import streamworld
 import streamworld_manifest as manifest
 
@@ -49,6 +55,18 @@ def _hashes(files: dict[str, bytes]) -> dict[str, str]:
     return {rel: sha256(data) for rel, data in files.items()}
 
 
+@lru_cache(maxsize=1)
+def _recipe() -> str:
+    """Code + native recipe for streamworld extension & common assets."""
+    import buildcache
+    import coderecipe
+    return sha256((coderecipe.recipe('install_streamworld', 'install_streamworld') + ':' + buildcache.native_recipe()).encode())
+
+
+def _hash_workers() -> int:
+    return min(8, max(2, procpriority.usable_cores()))
+
+
 def _directory(root, mods):
     return Path(root) / ('Mods' if mods is None else mods)
 
@@ -56,9 +74,13 @@ def _directory(root, mods):
 def _names(maps: make_map_underlay.Maps) -> tuple[str, ...]:
     # Maps.names already excludes resource packs with a pack .IDX. A
     # place's stream is an alias of AF_STREAM_RANGE, never its own map.
+    # Maps.names omits STEEL so map_underlay skips it, but streamworld extends it.
     folder = Path(maps.mods)
+    candidates = list(maps.names())
+    if STEEL not in candidates and (folder / f'{STEEL}.MAD').is_file():
+        candidates.append(STEEL)
     names = []
-    for name in maps.names():
+    for name in candidates:
         if name == streamworld.RANGE_MAP or name.startswith(('AF_PLACE_', 'AF_FRINGE_')):
             continue
         if not _STEM.fullmatch(name) or name == SHARED:
@@ -175,16 +197,100 @@ class Context:
                                                     self.maps.read_stock(streamworld.COLLISION_FILE))
         return self._donor
 
+    def _stock_sha(self, leaf: str) -> str | None:
+        """SHA-256 of stock CPK `leaf`, using mapcache.stock_sha when backed by real CPKs."""
+        key = leaf.upper()
+        entry = self.maps.stock.get(key)
+        if entry is None:
+            return None
+        if isinstance(entry, tuple):
+            return self.maps.digest(leaf, stock=True)
+        data = self.maps.read_stock(leaf)
+        return sha256(data) if data is not None else None
+
     def common(self) -> dict[str, bytes]:
         if self._shared is None:
             import streamworld_atlas
             import streamworld_fringe_props
-            files = {'MAP/' + name: value for name, value in streamworld_fringe_props.build(self.game_dir).items()}
-            files.update(streamworld_atlas.build(self.game_dir, mods=self.mods.resolve()))
-            _check_set(SHARED, files)
+            files = None
+            real_fns = (type(streamworld_fringe_props.build) is types.FunctionType
+                        and type(streamworld_atlas.build) is types.FunctionType
+                        and isinstance(self.maps.stock.get('IG_HEIGEN601.MAD'), tuple))
+            memo = None
+            memo_ctx = None
+            if real_fns:
+                import building_gen as bg
+                import mapcache
+                import streamworld_props_buildings as sw_buildings
+                range_rab = self.mods / 'MAP' / 'AF_STREAM_RANGE.RAB'
+                memo_ctx = {
+                    'recipe': _recipe(),
+                    'mad': self._stock_sha(bg.DONOR_MAD),
+                    'mac': self._stock_sha(f'{sw_buildings.DONOR_MAP}.MAC'),
+                    'range_rab': ledger.disk_sha(str(self.mods), str(range_rab)) if range_rab.is_file() else None,
+                }
+                memo = mapcache.Memo('streamworld_common')
+                hit = memo.lookup(SHARED, memo_ctx, mapcache.Recorder(lambda _: None))
+                if isinstance(hit, dict):
+                    try:
+                        _check_set(SHARED, hit)
+                        files = hit
+                    except ValueError:
+                        files = None
+            if files is None:
+                files = {'MAP/' + name: value for name, value in streamworld_fringe_props.build(self.game_dir).items()}
+                files.update(streamworld_atlas.build(self.game_dir, mods=self.mods.resolve()))
+                _check_set(SHARED, files)
+                if memo is not None and memo_ctx is not None:
+                    memo.store(SHARED, memo_ctx, {}, files, trimmed=False)
             self._shared = files
             self._props_hash = manifest.fnv(files[PROPS])
         return dict(self._shared)
+
+    def _source_identity(self, book: ledger.Ledger, name: str, rows: dict[str, dict]) -> dict[str, str | None]:
+        """Compute _identity(_source(name)) without re-reading GBs of verified backups or stock CPKs."""
+        if name not in self._names:
+            raise ValueError(f'Not an extendable map: {name}')
+        ident: dict[str, str | None] = {}
+        for ext in ('MAC', 'MAD', 'DESTRUCT'):
+            leaf = f'{name}.{ext}'
+            rel = 'MAP/' + leaf
+            row = rows.get(rel)
+            if row:
+                if row['owner'] == OWNER:
+                    digest = self._stock_sha(leaf)
+                else:
+                    old_rel = _backup(name, rel)
+                    if book.state(old_rel) == ledger.CURRENT and book.files[ledger.key(old_rel)]['sha'] == row['before']:
+                        digest = row['before']
+                    else:
+                        old = self.mods / old_rel
+                        data = (old if old.is_file() else self.mods / rel).read_bytes()
+                        digest = sha256(data)
+                        if digest != row['before']:
+                            raise ValueError(f'{name}: original {ext} checksum mismatch')
+            else:
+                path = self.mods / rel
+                if path.is_file():
+                    digest = ledger.disk_sha(book.mods, str(path))
+                else:
+                    digest = self._stock_sha(leaf)
+            if ext != 'DESTRUCT' and not digest:
+                raise ValueError(f'Missing {leaf}')
+            ident[ext] = digest
+        if name == STEEL:
+            rel = f'MAP/{name}.MAC'
+            row = rows.get(rel)
+            if row:
+                if row['owner'] == OWNER:
+                    mac_bytes = self.maps.read_stock(f'{name}.MAC')
+                else:
+                    old = self.mods / _backup(name, rel)
+                    mac_bytes = (old if old.is_file() else self.mods / rel).read_bytes()
+            else:
+                mac_bytes = self.maps.read(f'{name}.MAC')
+            ident['FMB'] = sha256(_encode(plain_fingerprints(mac_bytes, self.mods / 'MAP', self.game_dir)))
+        return ident
 
     @property
     def props_hash(self) -> int:
@@ -405,7 +511,7 @@ def _commit(book, name, files, written, *, sources=None):
     # A complete undo record precedes every write to a map file. The
     # activation sidecar is the last file published, regardless of input order.
     record = _record(name)
-    _save_undo(book, record, _encode(dict(version=VERSION, name=name, files=rows, sources=sources)))
+    _save_undo(book, record, _encode(dict(version=VERSION, name=name, files=rows, sources=sources, recipe=_recipe())))
     for rel in sorted(files, key=lambda r: (r.endswith('.STREAM'), not r.endswith('.FMB'), r)):
         row = rows[rel]
         if sha256_file(book.disk(rel)) != row['before']:
@@ -494,7 +600,7 @@ def _verify_pool(game_dir, book):
     if problem:
         raise ValueError(problem)
     pool = [f'MAP/{streamworld.file_name(i)}' for i in range(streamworld.POOL)]
-    book.hash_ahead(pool, 3)
+    book.hash_ahead(pool, _hash_workers())
     for rel in pool:
         if book.state(rel) != ledger.CURRENT or streamworld.OWNER not in book.owners(rel):
             raise ValueError(f'Missing or edited streaming terrain block: {rel}')
@@ -510,38 +616,90 @@ def _check_templates(book, name, files):
             raise ValueError(f'{name}: added block does not match the verified common pool')
 
 
+def _rows_intact(book: ledger.Ledger, name: str, rows: dict[str, dict]) -> bool:
+    for rel, row in rows.items():
+        if book.owners(rel) != [row['owner']] or book.files[ledger.key(rel)]['sha'] != row['after']:
+            return False
+        if book.state(rel) != ledger.CURRENT:
+            return False
+        if row['before']:
+            backup = _backup(name, rel)
+            if book.state(backup) != ledger.CURRENT or book.files[ledger.key(backup)]['sha'] != row['before']:
+                return False
+    return True
+
+
+def _common_current(book: ledger.Ledger, common: dict[str, bytes]) -> bool:
+    try:
+        rows = _receipt(book, SHARED)
+    except ValueError:
+        return False
+    if _hashes(common) != {rel: row['after'] for rel, row in rows.items() if rel.startswith('MAP/')}:
+        return False
+    return _rows_intact(book, SHARED, rows)
+
+
+def _map_current(book: ledger.Ledger, ctx: Context, name: str, prepared, *, check_recipe: bool = True) -> bool:
+    try:
+        rows = _receipt(book, name)
+    except ValueError:
+        return False
+    if name == STEEL and not _extra(name) <= rows.keys():
+        return False
+    if not _rows_intact(book, name, rows):
+        return False
+    receipt = json.loads(Path(book.disk(_record(name))).read_bytes())
+    if check_recipe and receipt.get('recipe') not in (None, _recipe()):
+        return False
+    try:
+        sources = ctx._source_identity(book, name, rows)
+    except ValueError:
+        return False
+    if receipt.get('sources') != sources:
+        return False
+    if prepared is not None:
+        stamp_path = Path(prepared) / _record(name)
+        if not stamp_path.is_file():
+            return False
+        stamp = json.loads(stamp_path.read_bytes())
+        if stamp.get('version') != VERSION or stamp.get('sources') != sources:
+            return False
+        desired = stamp['outputs']
+        _check_set(name, desired)
+        if desired != {rel: row['after'] for rel, row in rows.items() if rel.startswith('MAP/')}:
+            return False
+    return True
+
+
+def _hash_records_ahead(book: ledger.Ledger, names: Iterable[str]) -> None:
+    rels: list[str] = []
+    for name in names:
+        rec = _record(name)
+        rels.append(rec)
+        if name != SHARED:
+            rels.append(f'MAP/{name}.DESTRUCT')
+        p = Path(book.disk(rec))
+        if p.is_file():
+            try:
+                rows = json.loads(p.read_bytes()).get('files', {})
+            except (OSError, ValueError):
+                continue
+            for rel, row in rows.items():
+                rels.append(rel)
+                if isinstance(row, dict) and row.get('before'):
+                    rels.append(_backup(name, rel))
+    if rels:
+        book.hash_ahead(rels, _hash_workers())
+
+
 def _current(book, ctx, common, prepared):
     names = _record_names(book)
     if not names or set(names) != {SHARED, *ctx.names()}:
         return False
-    for name in names:
-        rows = _receipt(book, name)
-        if name == STEEL and not _extra(name) <= rows.keys():
-            return False
-        desired = None
-        if name == SHARED:
-            desired = _hashes(common)
-        else:
-            sources = ctx._identity(ctx._source(name))
-            receipt = json.loads(Path(book.disk(_record(name))).read_bytes())
-            if receipt.get('sources') != sources:
-                return False
-            if prepared is not None:
-                stamp = json.loads((Path(prepared) / _record(name)).read_bytes())
-                if stamp.get('version') != VERSION or stamp.get('sources') != sources:
-                    return False
-                desired = stamp['outputs']
-                _check_set(name, desired)
-        if desired and desired != {rel: row['after'] for rel, row in rows.items() if rel.startswith('MAP/')}:
-            return False
-        for rel, row in rows.items():
-            if book.owners(rel) != [row['owner']] or book.files[ledger.key(rel)]['sha'] != row['after']:
-                return False
-            if book.state(rel) != ledger.CURRENT:
-                return False
-            if row['before'] and book.state(_backup(name, rel)) != ledger.CURRENT:
-                return False
-    return True
+    _hash_records_ahead(book, names)
+    if not _common_current(book, common):
+        return False
+    return all(_map_current(book, ctx, name, prepared) for name in names if name != SHARED)
 
 
 @lru_cache(maxsize=1)
@@ -562,15 +720,15 @@ def _worker_prepare(game_dir, props_hash, name):
     return _prepare_one(_worker_context(game_dir, props_hash), name)
 
 
-def _prepared_maps(ctx, prepared, workers):
-    names = ctx.names()
-    if prepared is None and workers > 1 and len(names) > 1:
+def _prepared_maps(ctx, prepared, workers, names=None):
+    todo = tuple(ctx.names() if names is None else names)
+    if prepared is None and workers > 1 and len(todo) > 1:
         import model_workers
-        jobs = [(_worker_prepare, (ctx.game_dir, ctx.props_hash, name), name) for name in names]
+        jobs = [(_worker_prepare, (ctx.game_dir, ctx.props_hash, name), name) for name in todo]
         # ordered_jobs bounds both outstanding work and resident results.
         yield from model_workers.ordered_jobs(jobs, workers)
         return
-    for name in names:
+    for name in todo:
         if prepared is None:
             yield _prepare_one(ctx, name)
         else:
@@ -581,12 +739,38 @@ def _prepared_maps(ctx, prepared, workers):
             del result
 
 
+def remove_maps(game_dir, names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Restore only the specified maps, leaving _COMMON and all other maps intact."""
+    targets = [n for n in sorted(set(names)) if n != SHARED]
+    if not targets:
+        return [], []
+    book = ledger.Ledger(os.fspath(game_dir))
+    if STEEL in targets:
+        rollback_map(game_dir)
+        book = ledger.Ledger(os.fspath(game_dir))
+    installed = set(_record_names(book))
+    targets = [n for n in targets if n in installed]
+    if not targets:
+        return [], []
+    _hash_records_ahead(book, targets)
+    groups = [(name, _receipt(book, name)) for name in targets]
+    for name, rows in groups:
+        _check_undo(book, name, rows)
+    deleted, kept = [], []
+    for name, rows in groups:
+        dropped, left = _undo(book, name, rows)
+        deleted.extend(dropped)
+        kept.extend(left)
+    return deleted, kept
+
+
 def install(game_dir, *, prepared=None, say=print, workers=1) -> list[str]:
     """Install all effective maps. The caller holds the normal Mods mount and game lock.
 
     An optional staging directory is produced with Context.stage_common and
     Context.stage. Every map is checked against the actual source under this
-    mount before it is published. A failed map undoes the whole new overlay.
+    mount before it is published. When _COMMON is already current, only missing
+    or changed maps are rebuilt; a failed fresh install undoes the whole overlay.
     """
     root = os.fspath(game_dir)
     ctx = Context(root)
@@ -598,12 +782,57 @@ def install(game_dir, *, prepared=None, say=print, workers=1) -> list[str]:
     files = ctx.common()
     if prepared is not None and _load_stage(prepared, SHARED, {}) != files:
         raise ValueError('Staged streaming library differs from the installed base')
-    if _current(book, ctx, files, prepared):
-        return []
+    recorded = _record_names(book) if book.owned_by(OWNER) else []
+    if recorded:
+        _hash_records_ahead(book, recorded)
+    # Try incremental path when _COMMON is already intact and no Steel Tide upgrade checkpoint is pending.
+    incremental = bool(recorded) and SHARED in recorded and _pending(book) is None and _common_current(book, files)
+    if incremental:
+        name_set = set(names)
+        kept: set[str] = set()
+        stale: list[str] = []
+        for rec_name in recorded:
+            if rec_name == SHARED:
+                continue
+            if rec_name in name_set and _map_current(book, ctx, rec_name, prepared):
+                kept.add(rec_name)
+            else:
+                stale.append(rec_name)
+        todo = [n for n in names if n not in kept]
+        if not stale and not todo:
+            return []
+        if stale:
+            try:
+                remove_maps(root, stale)
+            except ValueError:
+                incremental = False
+            else:
+                book = ledger.Ledger(root)
+                ctx = Context(root)
+                ctx._shared = dict(files)
+                ctx._props_hash = manifest.fnv(files[PROPS])
+                names = ctx.names()
+                todo = [n for n in names if n not in kept]
+        if incremental:
+            written: list[str] = []
+            committed: list[str] = []
+            try:
+                for i, (name, sources, result) in enumerate(_prepared_maps(ctx, prepared, workers, todo), 1):
+                    say(f'  [{i}/{len(todo)}] {name}')
+                    _commit(book, name, result, written, sources=sources)
+                    committed.append(name)
+                    del result
+            except BaseException:
+                if committed:
+                    remove_maps(root, committed)
+                raise
+            return written
     if book.owned_by(OWNER):
         remove(root)
         book = ledger.Ledger(root)
         ctx = Context(root)
+        ctx._shared = dict(files)
+        ctx._props_hash = manifest.fnv(files[PROPS])
         names = ctx.names()
     written = []
     try:
@@ -625,7 +854,376 @@ def run(game_dir):
         return
     print(tr('为已完成导航的地图装入流式地形……', 'Installing streamed terrain on the finished maps...'), flush=True)
     import model_workers
-    return install(game_dir, workers=model_workers.group_workers())
+    cores = procpriority.usable_cores()
+    budget = max(1, 2 * (cores - procpriority.game_cores(cores)))
+    workers = model_workers.workers_for(budget, model_workers.available_memory(), 8, 1024**3)
+    return install(game_dir, workers=workers)
+
+
+@dataclass
+class KeepPlan:
+    """Installed streamworld maps verified unchanged across the upcoming install."""
+    maps: frozenset[str] = frozenset()
+    pre_shas: dict[str, str] = field(default_factory=dict)
+    base_shas: dict[str, dict[str, str]] = field(default_factory=dict)
+
+
+def _pre_owner(book: ledger.Ledger, rows: dict[str, dict], name: str, ext: str) -> str | None:
+    rel = f'MAP/{name}.{ext}'
+    if rel in rows:
+        owner = rows[rel]['owner']
+        return make_map_underlay.OWNER if owner == OWNER else owner
+    return make_map_underlay._basis(book, rel)[0]
+
+
+def _underlay_matches(root: str, book: ledger.Ledger, maps: make_map_underlay.Maps, name: str,
+                      rows: dict[str, dict], sources: dict[str, str | None],
+                      base_shas: dict[str, str] | None = None) -> bool:
+    import mapcache
+    mad_owner = _pre_owner(book, rows, name, 'MAD')
+    if mad_owner is None:
+        return False
+    owners3 = {_pre_owner(book, rows, name, e) for e in ('MAC', 'RAB', 'MAD')}
+    clonable = len(owners3) == 1 and None not in owners3
+    stock = tuple(ext for ext in ('MAD', 'MAC', 'RAB') if _pre_owner(book, rows, name, ext) == make_map_underlay.OWNER)
+    keep = mad_owner != make_map_underlay.OWNER
+    ctx = mapcache.context('map_underlay', clone=clonable, stock=list(stock))
+    memo = mapcache.Memo('underlay')
+
+    def pre_disk_sha(ext: str) -> str | None:
+        rel = f'MAP/{name}.{ext}'
+        if rel in rows:
+            return rows[rel]['before']
+        p = os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}')
+        return ledger.disk_sha(book.mods, p) if os.path.isfile(p) else None
+
+    def ext_of(n: str) -> str:
+        return n.rsplit('.', 1)[-1].upper()
+
+    def pre_digest(n: str) -> object:
+        e = ext_of(n)
+        if n.upper() == f'{name}.{e}':
+            if e in stock:
+                return maps.digest(n, stock=True)
+            if base_shas is not None and e in base_shas:
+                return base_shas[e]
+            if e in ('MAC', 'MAD'):
+                return sources.get(e)
+        return maps.digest(n, e in stock)
+
+    rec = mapcache.Recorder(lambda n: None, pre_digest)
+    value = memo.lookup(name, ctx, rec)
+    if value is not None:
+        if value.get('why') is not None:
+            return base_shas is None
+        outs = value['outs']
+        if base_shas is not None:
+            for ext in {*base_shas, *outs}:
+                want = (sha256(outs[ext][1]) if outs[ext][0] == 'data' else outs[ext][1]) if ext in outs else base_shas[ext]
+                if pre_disk_sha(ext) != want:
+                    return False
+            return True
+        for ext, (kind, val) in outs.items():
+            want = sha256(val) if kind == 'data' else val
+            if pre_disk_sha(ext) != want:
+                return False
+        return True
+    if base_shas is not None:
+        return False
+    # Custom map whose post-underlay MAC/MAD/RAB are on disk (stored as settled outputs in mapcache).
+    settled_rec = mapcache.Recorder(lambda n: None, pre_digest)
+    settled = memo.settled(name, ctx, settled_rec)
+    return settled is not None and settled.get('why') is None
+
+
+def _destruct_matches(root: str, book: ledger.Ledger, dd_inputs, overrides: dict[str, int],
+                      name: str, rows: dict[str, dict], sources: dict[str, str | None]) -> bool:
+    import make_destruct_data as mdd
+    import mapcache
+    rel = f'MAP/{name}.DESTRUCT'
+    if book.owners(rel) != [mdd.OWNER] or book.state(rel) != ledger.CURRENT:
+        return False
+    want_sha = sources.get('DESTRUCT')
+    if not want_sha or book.files[ledger.key(rel)]['sha'] != want_sha:
+        return False
+    mac_row = rows.get(f'MAP/{name}.MAC')
+    mac_in_mods = (mac_row is not None and mac_row['before'] is not None) or (
+        mac_row is None and f'{name}.MAC' in dd_inputs.local)
+    info = None
+    if f'{name}.MAPINFO.JSON' in dd_inputs.local:
+        try:
+            with open(dd_inputs.local[f'{name}.MAPINFO.JSON'], encoding='utf-8') as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            return False
+    kind = mdd.KIND_IMPORTED if info is not None else mdd.KIND_MOD if mac_in_mods else mdd.KIND_STOCK
+    ctx = mapcache.context('destruct_data', kind=kind, info=info, overrides=overrides)
+
+    def pre_digest(member: str):
+        up = member.upper()
+        if up == f'{name}.MAC':
+            return sources.get('MAC')
+        if up == f'{name}.MAD':
+            return sources.get('MAD')
+        return dd_inputs.digest(member)
+
+    hit = mapcache.Memo('destruct').lookup(name, ctx, mapcache.Recorder(lambda _: None, pre_digest))
+    return isinstance(hit, bytes) and sha256(hit) == want_sha
+
+
+def _nav_matches(book: ledger.Ledger, nav_maps, nav_recipe: str, name: str,
+                 rows: dict[str, dict], sources: dict[str, str | None]) -> bool:
+    import rebuild_navigation as rnav
+    donor = nav_maps.donor(name)
+    inputs: dict[str, object] = {}
+    for ext in ('MAC', 'MAD'):
+        file = f'{name}.{ext}'
+        rel = f'MAP/{file}'
+        row = rows.get(rel)
+        if row is not None:
+            inputs[file] = row['before'] if row['before'] is not None else nav_maps.e6.fingerprint(file)
+        else:
+            inputs[file] = nav_maps._fingerprint(file)
+    for suffix in ('NAVMESH.HKT', 'NAVMESH_H.HKT'):
+        file = f'{donor}.{suffix}'
+        inputs[file] = nav_maps.e6.fingerprint(file)
+    geo_key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    key = sha256((nav_recipe + geo_key).encode())
+    return rnav._current(book, name, key)
+
+
+def prepare_incremental(game_dir, *, planned: str, cache, root41: str | None,
+                        material_compat: bool, include_fleet: bool) -> KeepPlan:
+    """Keep provably unchanged streamworld maps intact across an install, undoing only maps that may change.
+
+    Falls back cleanly to full remove(game_dir) whenever _COMMON, the shared pool, MapUnderlay, or any
+    global invariant changed or is damaged."""
+    root = os.fspath(game_dir)
+    book = ledger.Ledger(root)
+    if not book.owned_by(OWNER):
+        return KeepPlan()
+    if (not make_map_underlay.wanted(planned)
+            or streamworld.range_problem(root)
+            or not streamworld.range_assets_current(root, book)
+            or _pending(book) is not None):
+        remove(root)
+        return KeepPlan()
+    try:
+        _verify_pool(root, book)
+        ctx = Context(root)
+        common = ctx.common()
+    except Exception:
+        remove(root)
+        return KeepPlan()
+    recorded = _record_names(book)
+    if SHARED not in recorded:
+        remove(root)
+        return KeepPlan()
+    _hash_records_ahead(book, recorded)
+    if not _common_current(book, common):
+        remove(root)
+        return KeepPlan()
+
+    import edf41_maps
+    import edf5_dlc
+    import make_destruct_data as mdd
+    import make_xm_maps
+    import map_import
+    import mapcache
+    import nav_geometry
+    import obj_model
+    import rebuild_navigation as rnav
+
+    # Parallel pre-hash of nav receipts/meshes & RABs for all installed maps.
+    map_names = [n for n in recorded if n != SHARED]
+    extra_rels = [f'MAP/{n}.{ext}' for n in map_names for ext in ('RAB', *rnav.FILES)] + [
+        rnav._receipt(n) for n in map_names]
+    book.hash_ahead(extra_rels, _hash_workers())
+
+    # Prepare upstream metadata once.
+    reg5 = edf5_dlc.registry() or {}
+    groups5 = reg5.get('groups', {})
+    files5 = reg5.get('files', {})
+    xm_folder = obj_model.model_dir(make_xm_maps.MODEL_DIR)
+    xm_maps = make_xm_maps._index(xm_folder)
+    im_maps = map_import._index(obj_model.model_dir(map_import.MODEL_DIR))
+    custom_claims = (set(groups5) | set(edf41_maps.MAPS) | set(xm_maps) | set(im_maps))
+    stamp41 = modfiles.load_json(os.path.join(root, 'Mods', edf41_maps.STAMP), {}) if root41 else {}
+    e41 = None
+    if root41:
+        try:
+            e41 = edf41_maps.Archives(root41)
+            if e41.why:
+                e41 = None
+        except Exception:
+            e41 = None
+    e6_maps = None
+    if xm_maps:
+        try:
+            e6_maps = edf41_maps.Archives(root)
+        except Exception:
+            e6_maps = None
+    dd_inputs = mdd.MapInputs(root)
+    dd_overrides = mdd.load_overrides()
+    nav_maps = nav_geometry.Maps(root)
+    nav_recipe = json.dumps(mapcache.context('rebuild_navigation', 'rebuild_navigation'), sort_keys=True)
+    ctx_names = set(ctx.names())
+
+    kept: set[str] = set()
+    dirty: list[str] = []
+    all_pre_shas: dict[str, str] = {}
+    all_base_shas: dict[str, dict[str, str]] = {}
+
+    for name in map_names:
+        if name not in ctx_names or not _map_current(book, ctx, name, None):
+            dirty.append(name)
+            continue
+        rows = _receipt(book, name)
+        receipt = json.loads(Path(book.disk(_record(name))).read_bytes())
+        sources = receipt.get('sources') or {}
+        pre_shas = {ledger.key(rel): row['before'] for rel, row in rows.items() if row['before'] is not None}
+        base_owners = {row['owner'] for rel, row in rows.items()
+                       if rel in (f'MAP/{name}.MAC', f'MAP/{name}.MAD')} - {OWNER, make_map_underlay.OWNER}
+
+        # Special dedicated map: AF_STEELTIDE (no underlay, no destruct, dedicated nav).
+        if name == STEEL:
+            if base_owners != {'land-battleship'} or not include_fleet:
+                dirty.append(name)
+                continue
+            try:
+                import install_landship
+                fleet_files = install_landship.prepare(root, install_landship.payload())
+                ok = True
+                for rel, raw in fleet_files.items():
+                    k = ledger.key(rel)
+                    want = sha256(raw)
+                    have = pre_shas[k] if k in pre_shas else ledger.disk_sha(book.mods, book.disk(rel))
+                    if have != want or book.owners(rel) != ['land-battleship']:
+                        ok = False
+                        break
+                if ok and not rnav._dedicated(book)[1]:
+                    kept.add(name)
+                    all_pre_shas.update(pre_shas)
+                else:
+                    dirty.append(name)
+            except Exception:
+                dirty.append(name)
+            continue
+
+        # Check upstream writer stability.
+        base_for_underlay: dict[str, str] | None = None
+        upstream_ok = False
+        if not base_owners:
+            upstream_ok = name not in custom_claims
+        elif base_owners == {edf41_maps.OWNER}:
+            if e41 is not None and name in edf41_maps.MAPS:
+                try:
+                    upstream_ok = edf41_maps._current(
+                        book, stamp41, name, edf41_maps._source(name, e41),
+                        material_compat=material_compat, defer_navigation=True)
+                except Exception:
+                    upstream_ok = False
+        elif base_owners <= {'bigmap', 'mushroom_district', 'tide_reef'} and len(base_owners) == 1:
+            grp = next(iter(base_owners))
+            try:
+                upstream_ok = cache.current(grp, shas_override=pre_shas)
+            except Exception:
+                upstream_ok = False
+        elif base_owners == {edf5_dlc.OWNER}:
+            grp = groups5.get(name)
+            if isinstance(grp, dict) and grp.get('kind') == 'map':
+                base_map: dict[str, str] = {}
+                ok = True
+                for rel in grp.get('files', ()):
+                    entry = files5.get(rel)
+                    if not entry or edf5_dlc.OWNER not in book.owners(rel):
+                        ok = False
+                        break
+                    folder, _, fname = rel.replace('\\', '/').partition('/')
+                    stem, dot, ext = fname.rpartition('.')
+                    is_primary = folder.upper() == 'MAP' and '/' not in fname and bool(dot) and stem.upper() == name
+                    ext_u = ext.upper()
+                    if is_primary:
+                        base_map[ext_u] = entry['sha']
+                    if not (is_primary and ext_u in ('MAC', 'MAD', 'RAB')):
+                        if ledger.disk_sha(book.mods, book.disk(rel)) != entry['sha'] and not rnav.finalized(book, rel):
+                            ok = False
+                            break
+                if ok:
+                    base_for_underlay = base_map
+                    upstream_ok = True
+        elif base_owners == {make_xm_maps.OWNER}:
+            entry = xm_maps.get(name)
+            if entry is not None and e6_maps is not None and xm_folder is not None:
+                try:
+                    pack_items = list(entry['files'].items())
+                    with ThreadPoolExecutor(min(8, max(1, len(pack_items)))) as ex:
+                        digests = list(ex.map(sha256_file, [os.path.join(xm_folder, fn) for fn, _ in pack_items]))
+                    if all(got == want for (_, want), got in zip(pack_items, digests)):
+                        base_map = {}
+                        for fn, sha in pack_items:
+                            stem, dot, ext = fn.rpartition('.')
+                            if dot and stem.upper() == name:
+                                base_map[ext.upper()] = sha
+                        donor = entry['donor']
+                        ok = True
+                        for w in entry['weathers']:
+                            for ext in ('MAE', 'RAB'):
+                                rel = f'MAP/{name}_{w}.{ext}'
+                                want = sha256(e6_maps.read(f'{donor}_{w}.{ext}'))
+                                if make_xm_maps.OWNER not in book.owners(rel) or ledger.disk_sha(book.mods, book.disk(rel)) != want:
+                                    ok = False
+                                    break
+                            if not ok:
+                                break
+                        if ok:
+                            for n_sfx in make_xm_maps.NAVMESH:
+                                rel = f'MAP/{name}.{n_sfx}'
+                                if make_xm_maps.OWNER not in book.owners(rel):
+                                    ok = False
+                                    break
+                                if not rnav.finalized(book, rel):
+                                    want = (entry['files'][f'{name}.{n_sfx}'] if f'{name}.{n_sfx}' in entry['files']
+                                            else sha256(e6_maps.read(f'{donor}.{n_sfx}')))
+                                    if ledger.disk_sha(book.mods, book.disk(rel)) != want:
+                                        ok = False
+                                        break
+                        if ok:
+                            base_for_underlay = base_map
+                            upstream_ok = True
+                except Exception:
+                    upstream_ok = False
+
+        if not upstream_ok:
+            dirty.append(name)
+            continue
+
+        # Check downstream stages (underlay, destruct, navigation) against pre-streamworld geometry.
+        try:
+            if (not _underlay_matches(root, book, ctx.maps, name, rows, sources, base_for_underlay)
+                    or not _destruct_matches(root, book, dd_inputs, dd_overrides, name, rows, sources)
+                    or not _nav_matches(book, nav_maps, nav_recipe, name, rows, sources)):
+                dirty.append(name)
+                continue
+        except Exception:
+            dirty.append(name)
+            continue
+
+        kept.add(name)
+        all_pre_shas.update(pre_shas)
+        if base_for_underlay is not None:
+            all_base_shas[name] = base_for_underlay
+
+    if not kept:
+        remove(root)
+        return KeepPlan()
+    if dirty:
+        try:
+            remove_maps(root, dirty)
+        except Exception:
+            remove(root)
+            return KeepPlan()
+    return KeepPlan(maps=frozenset(kept), pre_shas=all_pre_shas, base_shas=all_base_shas)
 
 
 _SWAP = f'{ROOT}/UPGRADE/{STEEL}'
@@ -823,7 +1421,10 @@ def remove(game_dir) -> tuple[list[str], list[str]]:
     """Restore all original writers before navigation, regeneration or uninstall."""
     rollback_map(game_dir)
     book = ledger.Ledger(os.fspath(game_dir))
-    groups = [(name, _receipt(book, name)) for name in _record_names(book)]
+    names = _record_names(book)
+    if names:
+        _hash_records_ahead(book, names)
+    groups = [(name, _receipt(book, name)) for name in names]
     for name, rows in groups:
         _check_undo(book, name, rows)
     deleted, kept = [], []

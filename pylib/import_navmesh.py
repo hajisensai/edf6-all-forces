@@ -347,24 +347,23 @@ def _parse_nvbk(raw: bytes) -> list[dict]:
 
 
 def _build_section_edges(polys: list[list[int]], nverts: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    starts = np.empty(len(polys), dtype='<i4')
-    nverts_arr = np.empty(len(polys), dtype='<i2')
-    ea_list: list[int] = []
-    eb_list: list[int] = []
-    ef_list: list[int] = []
-    cur = 0
-    for fi, loop in enumerate(polys):
-        k = len(loop)
-        starts[fi] = cur
-        nverts_arr[fi] = k
-        for j in range(k):
-            ea_list.append(loop[j])
-            eb_list.append(loop[(j + 1) % k])
-            ef_list.append(fi)
-        cur += k
-    edge_a = np.asarray(ea_list, dtype='<i4')
-    edge_b = np.asarray(eb_list, dtype='<i4')
-    edge_face = np.asarray(ef_list, dtype='<i4')
+    nf = len(polys)
+    nverts_arr = np.fromiter(map(len, polys), dtype='<i2', count=nf)
+    counts = nverts_arr.astype(np.int64)
+    total = int(counts.sum())
+    starts = np.empty(nf, dtype='<i4')
+    if nf:
+        starts[0] = 0
+        if nf > 1:
+            np.cumsum(counts[:-1], out=starts[1:])
+    edge_a = np.fromiter(itertools.chain.from_iterable(polys), dtype='<i4', count=total)
+    if total:
+        edge_b = np.roll(edge_a, -1)
+        edge_b[starts + counts - 1] = edge_a[starts]
+        edge_face = np.repeat(np.arange(nf, dtype='<i4'), counts)
+    else:
+        edge_b = np.empty(0, dtype='<i4')
+        edge_face = np.empty(0, dtype='<i4')
     opposite = np.full(len(edge_a), -1, dtype='<i4')
     if len(edge_a):
         # Directed half-edge matching: opposite of (u -> v) is (v -> u).
@@ -613,9 +612,10 @@ def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8
         raise ValueError(f'tile ({tile["tx"]}, {tile["tz"]}) has {nf} faces, exceeding Havok u16 BVH limit (32768); reduce tile_size_m or increase cell_size')
 
     # Face centroids for 3D spatial clustering (keeps multi-story floors in distinct clusters).
-    fcentres = np.empty((nf, 3), dtype='<f4')
-    for fi, loop in enumerate(polys):
-        fcentres[fi] = verts[loop].mean(axis=0)
+    if nf:
+        fcentres = (np.add.reduceat(verts[edge_a], starts, axis=0) / nverts_arr[:, None].astype('<f4')).astype('<f4')
+    else:
+        fcentres = np.empty((0, 3), dtype='<f4')
 
     bx = np.floor((fcentres[:, 0] - tile['bmin'][0]) / cluster_xy).astype(np.int64)
     by = np.floor((fcentres[:, 1] - tile['bmin'][1]) / cluster_y).astype(np.int64)
@@ -739,7 +739,30 @@ def divided(ring: np.ndarray, most: int = MAX_EDGES) -> list[list[int]]:
     """A convex ring (x, z), points along its sides allowed, as rings of `most` points at most: cut across from point to point, the
     shortest way that leaves neither part with over three quarters of them. A part no cut goes through without leaving a sliver
     stays as it is. Places in `ring`; a ring keeps its winding."""
-    out, todo = [], [list(range(len(ring)))]
+    n = len(ring)
+    if n <= most:
+        return [list(range(n))]
+    import edf6native
+    lib = edf6native.lib()
+    if lib is not None:
+        xz = np.ascontiguousarray(ring, dtype=np.float64)
+        max_polys = max(4, n)
+        max_verts = max(32, 3 * n)
+        out_verts = np.empty(max_verts, dtype='<i4')
+        out_counts = np.empty(max_polys, dtype='<i4')
+        got = lib.edf6_nav_divide_ring(
+            xz.ctypes.data, ctypes.c_int32(n), ctypes.c_int32(most), ctypes.c_double(THIN),
+            out_verts.ctypes.data, out_counts.ctypes.data,
+            ctypes.c_int32(max_verts), ctypes.c_int32(max_polys),
+        )
+        if got > 0:
+            res: list[list[int]] = []
+            cur = 0
+            for c in out_counts[:got].tolist():
+                res.append(out_verts[cur:cur + c].tolist())
+                cur += c
+            return res
+    out, todo = [], [list(range(n))]
     while todo:
         p = todo.pop()
         k = len(p)
@@ -766,11 +789,20 @@ def divided(ring: np.ndarray, most: int = MAX_EDGES) -> list[list[int]]:
 def divide(tile: dict) -> None:
     """The tile's faces, and the states they are in, with MAX_EDGES sides."""
     states = tile.get('face_data')
+    verts = np.asarray(tile['verts'])
     polys, owners = [], []
+    changed = False
     for f, loop in enumerate(tile['polys']):
-        for part in divided(np.asarray(tile['verts'])[loop][:, [0, 2]]):
+        if len(loop) <= MAX_EDGES:
+            polys.append(loop)
+            owners.append(f)
+            continue
+        changed = True
+        for part in divided(verts[loop][:, [0, 2]]):
             polys.append([loop[k] for k in part])
             owners.append(f)
+    if not changed:
+        return
     tile['polys'] = polys
     if states is not None:
         tile['face_data'] = np.asarray(states)[owners]
@@ -1520,3 +1552,43 @@ def verify(blob: bytes) -> int:
                             raise ValueError(f'graph streamingSet ({au},{bu}) node index out of range')
 
     return total_faces
+
+
+NAVMESH = ('NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD')
+
+
+def bake_map_navigation(mac: bytes, mad: bytes, donor: str, e6, *, max_threads: int = 3) -> dict[str, bytes]:
+    """Bake the same geometry for both agent sizes, including bridges and cave floors at different Y."""
+    import nav_buildings
+    import nav_obstacles
+    import nvmd
+    buildings = nav_buildings.extract(mac, mad)
+    vertices, triangles = map_triangles(mac, mad, blockers={b.record for b in buildings if b.hulls})
+    # Recast's greedy polygon merge compares every remaining pair on every step.
+    # A dense, wide mountain can have enormous contours. Keep its triangulation.
+    dense = len(triangles) > 2_500_000 and max(np.ptp(vertices[:, 0]), np.ptp(vertices[:, 2])) > 3000
+    heights = {b.record: b.height for b in buildings}
+    metadata = b''
+
+    def partition(tiles, cfg):
+        nonlocal metadata
+        nav_obstacles.partition(tiles, buildings, cfg.agent_radius)
+        used = {int(v) for t in tiles if 'records' in t for v in np.unique(t['records']) if v >= 0}
+        metadata, states = nvmd.obstacles(section_count(tiles), {i: heights[i] for i in used})
+        for t in tiles:
+            records = t.pop('records', None)
+            if records is not None:
+                t['face_data'] = np.array([states.get(int(v), 1) for v in records], dtype='<i4')
+
+    files = {}
+    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+        # Map conversions are themselves parallel. Bound each worker's concurrent Recast tiles.
+        cfg = BakeConfig(large=large, max_threads=max_threads, max_verts_per_poly=3 if dense else 6)
+        mesh = bake_triangles(vertices, triangles, large=large, config=cfg, partition=partition)
+        hkt_bytes = hkt(e6.read(f'{donor}.{suffix}.HKT'), mesh)
+        if verify(hkt_bytes) != mesh.total_faces or nvmd.verify_pair(hkt_bytes, metadata) != mesh.total_faces:
+            raise ValueError(f'{suffix}: navigation face count changed during serialization')
+        nvmd.validate(metadata, expected_sections=len(mesh.sections))
+        files[f'{suffix}.HKT'] = hkt_bytes
+        files[f'{suffix}.NVMD'] = metadata
+    return files
