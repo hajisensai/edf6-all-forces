@@ -14,7 +14,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SELECTION = (('COMMON', (0, 1, 3)), ('OBJECT', (0, 1, 3)), ('BUILD_BASIC', (0, 1)), ('OBJECT_CLIP', (0, 1)), ('LOD', (0, 1)))
+SELECTION = (('COMMON', (0, 1, 3)), ('OBJECT', (0, 1, 3)), ('BUILD_BASIC', (0, 1)), ('OBJECT_CLIP', (0, 1)), ('LOD', (0, 1)),
+             ('MAP_BUILD_BASIC', (0, 1)), ('MAP_BUILD_SPOTDIRT', (1,)), ('FARMAP_BASIC', (0, 3)))
 
 
 def stamp(data):
@@ -29,15 +30,17 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def metadata():
-    table = ROOT / 'src/gpufx/gpufx_instance12_programs.inc'
+def metadata(forward=False):
+    table = ROOT / 'src/gpufx' / ('gpufx_instance12_forward_programs.inc' if forward else
+                                  'gpufx_instance12_programs.inc')
     result = set()
     for line in table.read_text(encoding='utf-8-sig').splitlines():
         if not line.strip() or line.startswith('//'):
             continue
         values = re.findall(r'0x[0-9A-F]+|\d+|true|false', line)
-        require(len(values) == 10, 'Unexpected program declaration')
-        row = tuple(int(x, 0) for x in values[:-1]) + (values[-1] == 'true',)
+        require(len(values) == (14 if forward else 10), 'Unexpected program declaration')
+        require(all(x in ('true','false') for x in values[9:]), 'Unexpected material flags')
+        row = tuple(int(x, 0) for x in values[:9]) + tuple(x == 'true' for x in values[9:])
         require(row not in result, 'Duplicate declaration')
         result.add(row)
     return result
@@ -69,17 +72,40 @@ def run(args):
     from edf6shader.dxbc import disassemble
     game = Game(str(args.game), 'DX11.cpk')
     actual, files = set(), {}
-    forward = False
+    forward = set()
     for folder, name in sorted(game.cpk.index):
-        if not name.startswith('SND_BRDF_MAP_') or not name.endswith('.SGO'):
+        if not name.startswith(('SND_BRDF_MAP_', 'SND_MAP_', 'SND_FARMAP_')) or not name.endswith('.SGO'):
             continue
-        groups = {}
+        groups, lit = {}, {}
         for shader in ShaderSgo(game.read(folder, name)).shaders:
             technique = shader.path[0]
             if technique == 'Forward_Instancing' and name == 'SND_BRDF_MAP_COMMON.SGO' and shader.profile[0] == 'v':
                 require((len(shader.data), stamp(shader.data)) == (7288,0x4D0AB2EE), 'Forward VS contract')
                 validate_pose_reads(disassemble(shader.data))
-                forward = True
+                forward.add((len(shader.data), stamp(shader.data)))
+            if technique == 'Forward_Instancing' and 'WATER' not in name and name not in (
+                    'SND_BRDF_MAP_COMMON.SGO', 'SND_FARMAP_SIMPLE.SGO'):
+                stage=shader.profile[0]
+                asm=disassemble(shader.data)
+                constants={int(k):int(v)*16 for k,v in
+                           re.findall(r'dcl_constantbuffer CB(\d+)\[(\d+)\], immediateIndexed', asm)}
+                if stage=='v':
+                    validate_pose_reads(asm)
+                    require(set(constants).issubset((0,2,10)) and constants.get(10,64)==64,name)
+                    lit[stage]=(len(shader.data),stamp(shader.data),constants)
+                else:
+                    tex=[(int(k),t) for t,k in re.findall(r'dcl_resource_(\w+) [^\n]+? t(\d+)',asm)]
+                    sampler=[int(k) for k in re.findall(r'dcl_sampler s(\d+)',asm)]
+                    lights=[(int(k),int(t)) for k,t in re.findall(r'dcl_resource_structured t(\d+), (\d+)',asm)]
+                    n=len(tex)
+                    require(stage=='p' and 5<=n<=7 and set(constants)=={0,2},name)
+                    dynamic=re.findall(r'dcl_constantbuffer CB(\d+)\[(\d+)\], dynamicIndexed',asm)
+                    require(dynamic==[('3','25')],name)
+                    require([k for k,_ in tex]==list(range(2,2+n)) and all(t=='texture2d' for _,t in tex[:-2]) and
+                            tex[-2][1] in ('texturecube','texturecubearray') and tex[-1][1]=='texture2darray', name)
+                    require(sampler==list(range(n-1)) and
+                            lights==list(zip(range(2+n,6+n),(64,260,260,260))),name)
+                    lit[stage]=(len(shader.data),stamp(shader.data),constants,n,tex[-2][1]=='texturecubearray')
             if technique not in ('ZPass_Instancing', 'Deferred_Instancing'):
                 continue
             stage = shader.profile[0]
@@ -90,22 +116,27 @@ def run(args):
             require(set(constants).issubset((0, 2)), name)
             textures = [int(k) for k in re.findall(r'dcl_resource_texture2d [^\n]+ t(\d+)', asm)]
             samplers = [int(k) for k in re.findall(r'dcl_sampler s(\d+)', asm)]
-            require(textures == list(range(2, 2 + len(textures))) and len(textures) <= 5, name)
+            require(textures == list(range(2, 2 + len(textures))) and len(textures) <= 6, name)
             require(samplers == list(range(len(textures))), name)
             if stage == 'v':
                 validate_pose_reads(asm)
                 require('dcl_resource_structured t0, 32' in asm and 'dcl_resource_structured t1, 64' in asm, name)
             colour = technique == 'Deferred_Instancing'
             groups.setdefault(colour, {})[stage] = (shader.data, constants, len(textures))
+        if lit:
+            vb,vs,v=lit['v']
+            pb,ps,p,n,cube=lit['p']
+            forward.add((vb,vs,pb,ps,v[0],v[2],p[0],p[2],n,True,True,False,10 in v,cube))
         for colour, pair in groups.items():
             vs, v, _ = pair['v']
             ps, p, count = pair['p']
             actual.add((len(vs), stamp(vs), len(ps), stamp(ps), v.get(0, 0), v.get(2, 0),
                         p.get(0, 0), p.get(2, 0), count, colour))
-            files[(name[13:-4], colour)] = (vs, ps)
-    require(forward, 'Missing forward program')
+            key=name[13:-4] if name.startswith('SND_BRDF_MAP_') else name[4:-4]
+            files[(key, colour)] = (vs, ps)
+    require(forward == (metadata(True) | {(7288,0x4D0AB2EE)}), 'Forward program ABI changed')
     require(actual == metadata(), 'Instance VS/PS, CB, or resource ABI changed')
-    print(f'Checked {len(actual)} distinct local programs across {len(files)} material stages', flush=True)
+    print(f'Checked {len(actual)} depth/colour programs across {len(files)} stages, {len(forward)} forward', flush=True)
     if not args.warp:
         return
     selection = list(SELECTION)

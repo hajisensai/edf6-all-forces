@@ -36,7 +36,8 @@ def line(lane, native=0, **changes):
                  hr='00000000', cachedDraws=native*2, materialDraws=native*5,
                  sharedMRT=int(stage==1 and not native), direct=int(bool(direct)),
                  targetsIn=1 if direct or depth else 8 if stage==1 else 2,
-                 targetsOut=(1 if direct or depth else 2) if native else 0)
+                 targetsOut=(1 if direct or depth else 2) if native else 0,
+                 samplerSets=1, samplerWrites=0 if native else 5)
     attrs.update(changes)
     return f'INSTANCE12 result pass={stage} '+' '.join(f'{k}={v}' for k,v in attrs.items())+'\n'
 
@@ -50,6 +51,10 @@ class Evidence(unittest.TestCase):
         self.assertTrue(good['verified'], good)
         self.assertEqual(good['native_draws'], 4200)
         self.assertTrue(review(ALL.replace('version=3', 'version=4'))['verified'])
+        updated = ALL.replace('samplerSets=1', 'samplerSlots=7 samplerSets=1').replace('samplerWrites=5','samplerWrites=7')
+        self.assertTrue(review(updated.replace('faces=6', 'faces=48'))['verified'])
+        self.assertFalse(review(updated.replace('faces=6', 'faces=46'))['verified'])
+        self.assertFalse(review(updated.replace('samplerWrites=7', 'samplerWrites=5'))['verified'])
         self.assertFalse(review(ALL.replace('version=3', 'version=2'))['verified'])
         wrong = ALL.replace('version=3', 'version=4').replace('10FF736.3.3.3','10FF736.3.5.3')
         self.assertFalse(review(wrong)['verified'])
@@ -61,6 +66,9 @@ class Evidence(unittest.TestCase):
                        ALL.replace(line(4),line(4,slice=0)),
                        ALL.replace(line(3),line(3,depth11=0)),
                        ALL.replace(line(1),line(1,sharedMRT=0)),
+                       ALL.replace(line(1),line(1,samplerWrites=0)),
+                       ALL.replace(line(1,1),line(1,1,samplerWrites=1)),
+                       ALL.replace(line(1,1),line(1,1,samplerSets=2)),
                        ALL.replace(line(2),line(2,lights=0)),
                        ALL.replace(line(1,1),line(1,1,targetsOut=7)),
                        ALL.replace(line(1,1),line(1,1,materialDraws=2)),
@@ -78,6 +86,17 @@ class Evidence(unittest.TestCase):
         for item in (dict(alphaDiff=1),dict(maxSteps=2),dict(unsafe=1),dict(visibility=1),dict(mask='80'),
                      dict(mask='40'),dict(roundedBytes=3),dict(changed=0)):
             self.assertFalse(review(ALL.replace(line(1),line(1,**{**changes,**item})))['verified'])
+
+    def test_independent_epochs(self):
+        inside = WINDOW.replace('RCOV frame', line(0, 1)+'RCOV frame')
+        split = INSTALL+line(0)+inside+line(1,epoch=9)+line(1,1,epoch=9)
+        aggregate = review(split, ('0','1'))
+        self.assertEqual(aggregate['active'], ['0'])
+        self.assertFalse(aggregate['verified'])
+        self.assertTrue(review(split, ('0',))['verified'])
+        self.assertFalse(review(split, ('1',), epoch=9)['verified'])
+        self.assertTrue(review(split, ('1',), epoch=9, receipt=False)['verified'])
+        self.assertFalse(review(split.replace('RCOV end',line(2,epoch=7)+'RCOV end'), ('0',))['verified'])
 
     def test_prefix_must_replay(self):
         def fail(n):

@@ -9,9 +9,10 @@
             {"BINORMAL",0,f3,0,40,a,0},{"TANGENT",0,f3,0,52,a,0},
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0},
             {"INSTANCING_rotation_xyzw",0,f4,1,0,b,1},
-            {"INSTANCING_trans_xyz_scale_w",0,f4,1,16,b,1}};
+            {"INSTANCING_trans_xyz_scale_w",0,f4,1,16,b,1},
+            {"TEXCOORD",1,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0}};
         if(!colour){fields[1]=fields[5];fields[2]=fields[6];}
-        const UINT count=colour?7u:3u;
+        const UINT count=colour?(Stamp(v.data(),v.size())==0x7773442Bu?8u:7u):3u;
         HR(device->CreateInputLayout(fields,count,v.data(),v.size(),&layout));
         KeepLayout(layout.Get(),fields,count);
         D3D11_BUFFER_DESC d{};

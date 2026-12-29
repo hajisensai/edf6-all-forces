@@ -8,7 +8,9 @@ namespace crew::instance12::forward {
 constexpr unsigned stage=5,call=0x170F34;
 constexpr unsigned lightSlots=4,materialSlots=3,images=5,filters=4;
 constexpr unsigned lightingBytes=400,lightingView=512;
-constexpr unsigned maxSlices=18;
+// Limit the *actual* staging by its packed footprint. An array can
+// contain more than three cubes even if the view references only one.
+constexpr unsigned maxSlices=2046; // largest complete cube array in 2048 array slices
 constexpr unsigned Stride(unsigned i) noexcept {return !i?64:i<lightSlots?260:0;}
 constexpr unsigned Elements(unsigned i) noexcept {return !i?2048:i<lightSlots?128:0;}
 constexpr unsigned Bytes(unsigned i) noexcept {return Stride(i)*Elements(i);}

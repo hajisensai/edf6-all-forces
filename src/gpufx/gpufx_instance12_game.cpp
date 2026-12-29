@@ -134,14 +134,15 @@ struct Trial {
             "replayed=%llu busy=%llu uploads=%u frozen=%u rounded=%llu unsafe=%llu visibility=%llu "
             "maxSteps=%u roundedBytes=%llu epoch=%llu lights=%u faces=%u shadows=%u alphaDiff=%u "
             "hostPass=%u variant=%u status=%s hr=%08lX lane=%u cachedDraws=%llu materialDraws=%llu "
-            "sharedMRT=%d direct=%d targetsIn=%u targetsOut=%u omittedPoseBytes=%llu",
+            "sharedMRT=%d direct=%d targetsIn=%u targetsOut=%u omittedPoseBytes=%llu samplerSets=%u samplerWrites=%u samplerSlots=%u vs=%08X ps=%08X",
             plan.view,e.pass,e.width,e.height,e.slice,e.proof,plan.trials,e.draws,e.instances,e.indices,
             e.submitted,e.streams,e.textures,e.packedBytes,e.bytes,e.changed,e.originalZ,e.candidateZ,
             e.different,e.differentMask,e.x,e.y,e.qualified,e.published,e.replayed,native,commands,instances,
             replayed,busy,e.uploads,e.frozenBytes,e.delta.roundingPixels,e.delta.unsafePixels,
             e.delta.visibilityChanges,e.delta.maxSteps,e.delta.roundedBytes,scene.epoch,e.lightBytes,e.cubeFaces,
             e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr,run.lane,cached,commands-cached,
-            e.aliasReady,e.direct,e.seedCopies,e.returnCopies,e.unusedPoseBytes);
+            e.aliasReady,e.direct,e.seedCopies,e.returnCopies,e.unusedPoseBytes,e.samplerSets,e.samplerWrites,
+            SamplerTables::slots,e.vsId,e.psId);
     }
     bool Start(Group& g) noexcept {
         // All lanes can publish together, but only one lane can initiate

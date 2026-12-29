@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <vector>
+#include <array>
 #include <utility>
 namespace crew::instance12 {
 // The application supplies a group identity only as a scheduling hint.
@@ -64,7 +65,25 @@ struct Mark {
             indices==b.indices && copies==b.copies;
     }
 };
-inline constexpr unsigned kBatchLimit=256;
+// One immutable sampler table per distinct *ordered* vector. Its
+// entries are owned by the proof packets until the renderer commits
+// the corresponding seals. The fixed heap stays below 2048 slots.
+inline constexpr unsigned kBatchLimit=1024;
+struct SamplerTables {
+    static constexpr unsigned slots=7,capacity=256;
+    using Row=std::array<const void*,slots>;
+    Row entries[capacity]{};
+    unsigned used=0;
+    bool Select(const Row& key,unsigned& index,bool& write) noexcept {
+        write=false;
+        for(unsigned i=0;i<used;++i)if(entries[i]==key) {
+            index=i;return true;
+        }
+        if(used==capacity)return false;
+        write=true;
+        index=used;entries[used++]=key;return true;
+    }
+};
 struct Range {
     Mark first;
     unsigned draws=0;

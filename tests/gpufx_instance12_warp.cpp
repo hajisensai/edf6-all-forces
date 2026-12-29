@@ -2,7 +2,9 @@
 // on stdin by gpufx_instance12_native.py from the owner's local archive.
 // There is no hardware fallback, exported shader data or game process.
 #include "gpufx/gpufx_instance12.h"
+#include "gpufx/gpufx_instance12_plan.h"
 #include "gpufx/gpufx_extra_instances12_transport.h"
+#include "gpufx/gpufx_extra_instances12_effect.h"
 #include "gpufx/gpufx_shared12.h"
 #include <dxgi1_4.h>
 #include <cstdio>
@@ -147,6 +149,7 @@ struct Fixture {
             {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0},
             {"TEXCOORD",1,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0},
             {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0},
+            {"TEXCOORD",3,DXGI_FORMAT_R32G32_FLOAT,0,64,a,0},
             {"INSTANCING_change_color",0,f3,1,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
             {"INSTANCING_interior_random_seed",0,DXGI_FORMAT_R32_FLOAT,1,12,D3D11_INPUT_PER_INSTANCE_DATA,1}};
         if(map) {CHECK(MapLayout(v));}
@@ -243,7 +246,7 @@ struct Fixture {
         dc->VSSetConstantBuffers(0,1,world.GetAddressOf());dc->PSSetConstantBuffers(0,1,world.GetAddressOf());
         dc->VSSetConstantBuffers(2,1,mat.GetAddressOf());dc->PSSetConstantBuffers(2,1,mat.GetAddressOf());
         for(UINT i=0;i<2;++i)dc->VSSetShaderResources(i,1,structured[i].GetAddressOf());
-        for(UINT i=0;i<(rigid?3u:5u);++i) {
+        for(UINT i=0;i<(rigid?4u:SamplerTables::slots);++i) {
             dc->PSSetShaderResources(rigid?i:i+2,1,tex.GetAddressOf());dc->PSSetSamplers(i,1,sampler.GetAddressOf());
         }
         if(rigid && pass==forward::stage)CHECK(DebrisLights());
@@ -322,6 +325,7 @@ struct Fixture {
         CHECK(e.Exact() && renderer.Qualified() && !e.published && e.qualified);
         const bool direct=sharedMask==0x7F;
         CHECK(e.aliasReady==direct && !e.direct && e.seedCopies==(colour ? 8u:1u) && !e.returnCopies);
+        CHECK(e.samplerSets==1 && e.samplerWrites==SamplerTables::slots);
         CHECK(e.unusedPoseBytes==(map ? 288000u-8192u : 0u));
         CHECK(e.slice==(pass==3?2u:0u) && e.streams==(map?1u:3u));
         CHECK(Read(trial) && baseline==trial);
@@ -331,6 +335,7 @@ struct Fixture {
         renderer.End(e);
         CHECK(e.published && !e.failure && !e.replayed && !e.bytes && e.submitted==2);
         CHECK(e.direct==direct && e.seedCopies==(colour && !direct ? 8u:1u) && e.seedCopies==e.returnCopies);
+        CHECK(e.samplerSets==1 && !e.samplerWrites);
         std::printf("map targets mask=%02X direct=%d copies=%u/%u\n",sharedMask,e.direct,e.seedCopies,e.returnCopies);
         CHECK(Read(trial) && baseline==trial);
         ComPtr<ID3D11Buffer> restored;
@@ -383,6 +388,7 @@ struct Fixture {
     }
 };
 #include "gpufx_extra_instances12_pages.inc"
+#include "gpufx_extra_instances12_effect_warp.inc"
 bool Input(Bytes& data) {
     UINT n=0;
     if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>maxPixelBytes)return false;
@@ -398,6 +404,11 @@ int main(int argc,char** argv) {
     if(std::fread(params,sizeof(UINT),2,stdin)!=2)return 77;
     Bytes vs,ps;
     if(!Input(vs) || !Input(ps))return 1;
+    if(params[1]==7) {
+        QuadFixture quad;
+        if(!quad.InitQuad(vs,ps,params[0]) || !quad.Test())return 1;
+        std::puts("EFS native instanced proof, publication, occupancy and retirement passed");return 0;
+    }
     Fixture fixture;
     if(!fixture.Init(vs,ps,params[0],params[1]) || !fixture.Verify())return 1;
     std::puts("instanced WARP proof, publish, state, mismatch and cancellation passed");return 0;

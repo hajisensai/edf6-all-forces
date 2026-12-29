@@ -126,7 +126,7 @@ def _read(text):
                      0 < number('uploads') <= number('draws') and 0 < number('frozen') <= number('packed'),
                      'wrong slice or incomplete submission')
             if stage == 5:
-                _require(number('lights') == 230912 and number('faces') in (6, 12, 18)
+                _require(number('lights') == 230912 and 6 <= number('faces') <= 2046 and number('faces') % 6 == 0
                          and number('shadows') in (1, 2), 'missing forward environment')
             identity = tuple(number(k) for k in ('width', 'height', 'slice', 'draws', 'instances',
                                                   'indices', 'streams', 'textures'))
@@ -150,6 +150,15 @@ def _read(text):
                 _require(not any(number(k) for k in ('compared', 'changed', 'depth11', 'depth12')),
                          'readback on publication')
                 row['witnessed'] = True
+            if 'samplerSets' in obj:
+                sets = number('samplerSets')
+                slots = number('samplerSlots') if 'samplerSlots' in obj else 5
+                _require(slots in (5,7) and 0 < sets <= min(256, number('draws')) and number('samplerWrites') ==
+                         (slots*sets if number('proof') else 0), 'sampler table mismatch')
+                if number('proof'):
+                    row['tables'] = sets
+                else:
+                    _require(row.get('tables') == sets, 'unknown sampler table')
             if 'direct' in obj:
                 direct = number('direct')
                 _require(direct in (0, 1) and number('sharedMRT') in (0, 1), 'unknown colour ownership')
@@ -165,19 +174,42 @@ def _read(text):
     return ledger, stops
 
 
-def review(text: str, required=_EXPECTED, *, publication=True, direct=False, receipt=True):
+def _window_epoch(text, epochs):
+    # The independent census is deliberately shorter than a scene and
+    # may end before a later mission starts. It cannot credit that mission.
+    if len(epochs) == 1:
+        return next(iter(epochs))
+    start = text.find('RCOV begin ')
+    stop = text.find('RCOV end ', start)
+    _require(0 <= start < stop, 'no complete coverage boundaries')
+    hits = [(m.start(), int(m[1])) for m in
+            re.finditer(r'\bINSTANCE12 result [^\n]*?\bepoch=(\d+)', text)]
+    inside = {n for where, n in hits if start <= where <= stop}
+    if not inside:
+        before = [n for where, n in hits if where < start]
+        after = [n for where, n in hits if where > stop]
+        if before and after and before[-1] == after[0]:
+            inside.add(before[-1])
+    _require(len(inside) == 1, 'ambiguous coverage epoch')
+    return next(iter(inside))
+
+
+def review(text: str, required=_EXPECTED, *, publication=True, direct=False, receipt=True, epoch=None):
     errors, campaigns, spans = [], [], {}
+    window_epoch = None
     stops = Counter()
     try:
         ledger, stops = _read(text)
-        for (epoch, lane), summary in sorted(ledger.items()):
-            campaigns.append(dict(epoch=epoch, lane=lane, **summary))
+        for (recorded, lane), summary in sorted(ledger.items()):
+            campaigns.append(dict(epoch=recorded, lane=lane, **summary))
         _require(campaigns, 'no proof attempts')
         if receipt:
             records = parse(text.splitlines())
             _require(records['sessions'] == 1 and records['finished'] and not records['partial_chunks'] and
                      records['begin']['version'] >= 3 and not records['totals']['badCredit'],
                      'incomplete independent coverage record')
+            window_epoch = _window_epoch(text, {c['epoch'] for c in campaigns})
+            _require(epoch in (None,window_epoch), 'selected epoch has no independent census')
             for site in records['sites']:
                 if site['rva'] not in _SITES:
                     continue
@@ -190,16 +222,23 @@ def review(text: str, required=_EXPECTED, *, publication=True, direct=False, rec
                 _require(sum(r['replaced_inputs'] for r in spans.values()) > 0, 'no publication inside RCOV')
     except (ValueError, KeyError) as err:
         errors.append(str(err))
-    active = {c['lane'] for c in campaigns if c['proofs'] and (not publication or c['witnessed'])}
+    epochs = sorted({c['epoch'] for c in campaigns})
+    if epoch is None:
+        epoch = window_epoch if receipt else (epochs[-1] if epochs else None)
+    selected = [c for c in campaigns if c['epoch'] == epoch]
+    if not selected:
+        errors.append('selected epoch unavailable')
+    active = {c['lane'] for c in selected if c['proofs'] and (not publication or c['witnessed'])}
     missing = set(required) - active
     if missing:
         errors.append('missing qualified lanes: ' + ', '.join(sorted(missing)))
-    if direct and not any(c['direct'] for c in campaigns):
+    if direct and not any(c['direct'] for c in selected):
         errors.append('missing direct MRT submission')
     return dict(verified=not errors, problems=errors, observations=campaigns, fallback=dict(stops),
                 active=sorted(active), coverage=spans,
-                native_draws=sum(row['nativeDraws'] for row in campaigns),
-                replayed=sum(row['replayed'] for row in campaigns))
+                epoch=epoch, coverage_epoch=window_epoch,
+                native_draws=sum(row['nativeDraws'] for row in selected),
+                replayed=sum(row['replayed'] for row in selected))
 
 
 if __name__ == '__main__':
@@ -209,10 +248,12 @@ if __name__ == '__main__':
     parser.add_argument('--direct', action='store_true')
     parser.add_argument('--proof', action='store_true')
     parser.add_argument('--json', type=Path)
+    parser.add_argument('--epoch', type=int)
+    parser.add_argument('--without-census', action='store_true', help='Only inspect the per-stage receipts')
     args = parser.parse_args()
     source = args.source / 'vehiclecrew.log' if args.source.is_dir() else args.source
     reviewed = review(source.read_text(encoding='utf8', errors='replace'), args.lanes.split(','),
-                      publication=not args.proof, direct=args.direct)
+                      publication=not args.proof, direct=args.direct, epoch=args.epoch, receipt=not args.without_census)
     payload = json.dumps(reviewed, ensure_ascii=False, indent=2)
     if args.json:
         args.json.write_text(payload + '\n', encoding='utf8')

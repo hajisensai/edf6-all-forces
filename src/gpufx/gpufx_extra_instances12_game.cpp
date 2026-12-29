@@ -3,10 +3,12 @@
 // terminal draw sites are eligible, with order bounded by the callback.
 #include "gpufx_extra_instances12_game.h"
 #include "gpufx_extra_instances12_logic.h"
+#include "gpufx_extra_instances12_effect.h"
 #include "gpufx_instance12.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_retire12.h"
 #include "../edf_layout.h"
+#include "../config.h"
 #include "../memory.h"
 #include "../frame_pacing.h"
 #include "../plugin_log.h"
@@ -96,8 +98,9 @@ struct Report {
 struct Lane {
     instance12::Renderer renderer;
     Plan plan{};
+    History history{};
     Report report{};
-    UINT last=0,retry=0,failures=0,expires=0;
+    UINT last=0,retry=0,failures=0,selectedAt=0;
     bool qualified=false,halted=false,retiring=false;
     void Release() noexcept {qualified=false;retiring=true;}
     bool Retire(ID3D11DeviceContext* dc) noexcept {
@@ -148,8 +151,8 @@ struct Batch {
     UINT technique=0,id=0;
     Evidence e{};
     bool started=false,failed=false,keep=false;
-    bool Enter(Byte* context,UINT pass) noexcept {
-        if(!Permitted() || pass>3 || !(mask&(1u<<pass)) || !context || !Readable(context,16))return false;
+    bool Enter(Byte* object,Byte* context,UINT pass) noexcept {
+        if(!Permitted() || !object || pass>3 || !(mask&(1u<<pass)) || !context || !Readable(context,16))return false;
         auto* dc=At<ID3D11DeviceContext*>(context,8);
         if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
         id=LaneOf(dc,pass);
@@ -160,7 +163,7 @@ struct Batch {
         if(scene->dc!=dc || scene->token!=geometry12::ticket)return false;
         lane=&scene->lanes_[id];native=context;
         if(lane->halted || !lane->Retire(dc))return false;
-        lane->last=view;lane->plan.Open();++lane->report.frames;
+        lane->last=view;lane->history.Begin(lane->plan,reinterpret_cast<std::uintptr_t>(object),view);++lane->report.frames;
         return true;
     }
     void Record() noexcept {
@@ -174,7 +177,7 @@ struct Batch {
             r.instances+=e.instances;r.indices+=e.indices;r.uploaded+=e.uploads;
         } else if(!e.proof)r.extra+=e.submitted;
         if(e.qualified || e.published) {
-            lane->qualified=true;lane->failures=0;
+            lane->qualified=true;lane->failures=0;lane->selectedAt=view;
             keep=true;
             if(mode==Mode::proof){lane->halted=true;lane->Release();}
         } else if(busy) {
@@ -217,8 +220,13 @@ struct Batch {
         if(!ok || range.inside || surface)Abort();
         else Finish(!lane->plan.Complete());
         auto& plan=lane->plan;
-        if(!failed && plan.size && !plan.attempted && lane->qualified)lane->Release();
-        if(mode!=Mode::inspect)plan.Learn(keep && !failed);
+        const bool preserve=plan.Preserve(keep,failed,view,lane->selectedAt);
+        if(!preserve && lane->qualified)lane->Release();
+        if(mode!=Mode::inspect) {
+            plan.Learn(preserve);
+            if(!preserve && plan.size)lane->selectedAt=view;
+            lane->history.End(plan);
+        }
         auto& r=lane->report;
         if(r.frames==1 || r.frames%120==0 || (e.published && r.issued==1)) {
             Log("DEBRIS12 summary epoch=%llu lane=%u pass=%u frames=%llu groups=%llu calls=%llu "
@@ -238,7 +246,12 @@ struct Batch {
         if(report.frames<=3 || mode==Mode::inspect || e.failure)report.Inspect(dc,range.pass,site,count,copies);
         if(mode==Mode::inspect)return false;
         auto& plan=lane->plan;
-        const auto take=plan.Observe({reinterpret_cast<std::uintptr_t>(surface),technique,site,count});
+        // The owner can release its first instance and choose another
+        // representative next frame. Keep the mesh identity, not that
+        // representative. Stream, shaders and bindings are sealed below.
+        const auto* geometry=At<const Byte*>(surface,0);
+        const auto token=geometry?At<std::uintptr_t>(geometry,0x58):0;
+        const auto take=plan.Observe({token,technique,site,count});
         if(take==Plan::Action::Cancel){Abort();return false;}
         if(take==Plan::Action::Stock)return false;
         if(take==Plan::Action::Begin) {
@@ -291,7 +304,7 @@ void __fastcall Manager(Byte* object,Byte* context,UINT pass) {
     auto* previous=active;
     if(previous)previous->Abort();
     Batch scope{};
-    if(previous || !scope.Enter(context,pass)){call(object,context,pass);return;}
+    if(previous || !scope.Enter(object,context,pass)){call(object,context,pass);return;}
     active=&scope;
     __try {call(object,context,pass);}
     __finally {
@@ -322,9 +335,11 @@ bool Redirect(UINT site,UINT target,void* hook) noexcept {
     bool changed=false;
     return RedirectCall(image+site,image+target,hook,changed) && changed;
 }
+#include "gpufx_extra_instances12_effect_game.inc"
 } // namespace
 
 void TagShader(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept {
+    if(quad::installed.load(std::memory_order_acquire))instance12::effect::Tag(shader,bytes,length);
     if(!ready.load(std::memory_order_acquire) || !shader || !bytes || length<32 || length>UINT_MAX)return;
     instance12::KeepProgram(shader,bytes,length);
     if(verbose) {
@@ -336,10 +351,11 @@ void TagLayout(ID3D11InputLayout* layout,const D3D11_INPUT_ELEMENT_DESC* input,U
     if(ready.load(std::memory_order_acquire))instance12::KeepLayout(layout,input,n);
 }
 void BeginView() noexcept {
-    if(ready.load(std::memory_order_acquire) && !active)++view;
+    if((ready.load(std::memory_order_acquire) || quad::installed.load(std::memory_order_acquire)) && !active)++view;
 }
 bool Install(bool diagnostic,bool release) noexcept {
     if(!image || (!diagnostic && !release) || ready.load(std::memory_order_acquire))return false;
+    quad::Attach(diagnostic,release);
     wchar_t value[16]{};
     if(release)mode=Mode::native;
     else {
@@ -349,7 +365,7 @@ bool Install(bool diagnostic,bool release) noexcept {
         else if(n==6 && !std::wcscmp(value,L"native"))mode=Mode::native;
         else return false;
     }
-    mask=0xF;verbose=diagnostic || coverage::Requested();
+    mask=0xF;verbose=diagnostic || Cfg().debug || coverage::Requested();
     if(!release) {
         const auto n=GetEnvironmentVariableW(L"EDF6_DEBRIS12_PASS",value,16);
         if(n) {

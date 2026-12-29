@@ -6,11 +6,13 @@
 #include "gpufx_instance12.h"
 #include "gpufx_instance12_plan.h"
 #include "gpufx_extra_instances12_transport.h"
+#include "gpufx_extra_instances12_effect.h"
 #include "dx12_hub.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_retire12.h"
 #include "gpufx_shared12.h"
 #include "../render_coverage.h"
+#include "../render_transfer11.h"
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <array>
@@ -26,9 +28,10 @@ constexpr GUID kIdentifier={0x1bb7bf57,0x07a2,0x4569,{0x9c,0xdd,0xe2,0x99,0xca,0
 constexpr GUID kCode={0x8a94c55b,0xa217,0x4055,{0x89,0xd8,0xd8,0x55,0x5c,0xf2,0x0d,0xa2}};
 constexpr GUID kDeclaration={0xfc50136d,0xe230,0x4d24,{0x9a,0x28,0xde,0x7b,0x64,0xb0,0xf4,0x4d}};
 constexpr UINT kMaxBytes=extra_instances12::transport::limit;
-constexpr UINT kMaxTextures=5,kMaxDraws=kBatchLimit,kFields=14;
-constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5,EXTRA=9,LIGHT=10;
-static_assert(LIGHT+forward::lightSlots==kFields);
+constexpr UINT kMaxTextures=SamplerTables::slots,kMaxDraws=kBatchLimit,kFields=15;
+static_assert(kMaxTextures*SamplerTables::capacity<=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
+constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5,EXTRA=9,LIGHT=10,AUX=14;
+static_assert(LIGHT+forward::lightSlots==AUX && AUX+1==kFields);
 constexpr UINT kStripe=256;
 constexpr DXGI_FORMAT kFormats[]={DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,
     DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -106,6 +109,7 @@ struct Image {
     DXGI_FORMAT block=DXGI_FORMAT_UNKNOWN;
     D3D11_TEXTURE2D_DESC desc{};
     UINT first=0,slices=1;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> offsets;
 };
 struct ProgramState {
     ComPtr<ID3D11VertexShader> vs;
@@ -149,13 +153,15 @@ struct Packet {
     Data data[kFields];
     ComPtr<ID3D11ShaderResourceView> matrices[2];
     Material material[kMaxTextures];
+    UINT samplerSet=0;
+    bool writeSamplers=false;
 };
 struct Snapshot {
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11ShaderResourceView> view;
     UINT bytes=0,stride=0;
 };
-struct Frozen {ComPtr<ID3D11Buffer> constants[5];Snapshot dynamic[3];};
+struct Frozen {ComPtr<ID3D11Buffer> constants[6];Snapshot dynamic[3];};
 struct Seal {
     UINT origin=0,count=0,instances=0,program=0,pass=0,slice=0;
     UINT stride[2]{},bytes[kFields]{},vertexOffset=0,indexOffset=0;
@@ -167,8 +173,10 @@ struct Seal {
     ComPtr<ID3D11ShaderResourceView> matrices[2];
     ComPtr<ID3D11ShaderResourceView> textures[kMaxTextures],lights[forward::lightSlots];
     ComPtr<ID3D11SamplerState> samplers[kMaxTextures];
+    UINT samplerSet=0;
     void Save(const Packet& p,const Evidence& e) noexcept {
         origin=p.origin;count=p.count;instances=p.instances;program=p.program;pass=e.pass;slice=e.slice;
+        samplerSet=p.samplerSet;
         format=p.format;vp=p.vp;rect=p.rect;
         std::memcpy(stride,p.stride,sizeof(stride));std::memcpy(factors,p.factors,sizeof(factors));
         for(UINT i=0;i<kFields;++i)bytes[i]=p.data[i].bytes;
@@ -207,9 +215,10 @@ void KeepProgram(ID3D11DeviceChild* object,const void* bytes,SIZE_T length) noex
     if(!object || !bytes || length<32 || length>maxPixelBytes)return;
     const Signature id{UINT(length),Stamp(bytes,length)};
     bool allowed=kForward.vs==id || kForward.ps==id;
+    if(!allowed)for(const auto& known:forwardPrograms)if(known.vs==id || known.ps==id){allowed=true;break;}
     if(!allowed)for(const auto& known:rigidPrograms)if(known.vs==id || known.ps==id){allowed=true;break;}
     if(!allowed)for(const auto& known:supported)if(known.vs==id || known.ps==id){allowed=true;break;}
-    if(allowed && SUCCEEDED(object->SetPrivateData(kCode,id.bytes,bytes)))
+    if(!allowed || SUCCEEDED(object->SetPrivateData(kCode,id.bytes,bytes)))
         object->SetPrivateData(kIdentifier,sizeof(id),&id);
 }
 void KeepLayout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* input,UINT n) noexcept {
@@ -256,8 +265,10 @@ struct Renderer::State : Images {
     bool lit=false,rigid=false,shared=false;
     UINT descriptors=2+kMaxTextures,acceptedColours=0;
     UINT MaterialSlot(UINT i) const noexcept {return rigid?i:2+i;}
-    ImageKind Kind(UINT i) const noexcept {
-        return !lit || i<forward::materialSlots?ImageKind::Colour:i==3?ImageKind::Environment:ImageKind::Shadow;
+    static ImageKind Kind(const Program& code,UINT i) noexcept {
+        if(!code.lighting || i<code.Materials())return ImageKind::Colour;
+        if(i==code.textures-1)return ImageKind::Shadow;
+        return code.cubeArray ? ImageKind::ReflectionArray:ImageKind::Environment;
     }
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
@@ -273,6 +284,7 @@ struct Renderer::State : Images {
     std::vector<Frozen> frozen;
     std::vector<Pipeline> pipelines;
     std::vector<Seal> proof;
+    SamplerTables filtersByState;
     ComPtr<ID3D11Texture2D> before;
     UINT cursor=0,acceptedWidth=0,acceptedHeight=0,viewStep=0,samplerStep=0,rtStep=0;
     UINT64 epoch=0,serial=0;
@@ -288,24 +300,8 @@ struct Renderer::State : Images {
     ~State() noexcept {
         if(!Idle() && !unsignalled && SUCCEEDED(device->GetDeviceRemovedReason()) &&
            SUCCEEDED(host->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
-    }
-    bool Fence(ComPtr<ID3D12Fence>& gpu,ComPtr<ID3D11Fence>& cpu,Evidence& e) noexcept {
-        HANDLE handle=nullptr;
-        INSTANCE_HR(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&gpu)),"fence");
-        INSTANCE_HR(device->CreateSharedHandle(gpu.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"share fence");
-        const auto hr=host->OpenSharedFence(handle,IID_PPV_ARGS(&cpu));
-        CloseHandle(handle);
-        INSTANCE_HR(hr,"open fence");
-        return true;
-    }
-    bool Heap(D3D12_DESCRIPTOR_HEAP_TYPE type,UINT count,bool visible,
-              ComPtr<ID3D12DescriptorHeap>& out,Evidence& e) noexcept {
-        D3D12_DESCRIPTOR_HEAP_DESC desc{};
-        desc.Type=type;desc.NumDescriptors=count;
-        if(visible)desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        INSTANCE_HR(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&out)),"descriptor heap");return true;
     }
     bool Init(ID3D11DeviceContext* context,Evidence& e) noexcept {
         owner=context;
@@ -331,7 +327,7 @@ struct Renderer::State : Images {
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures+(lit?forward::lightSlots:0u),MaterialSlot(0),0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,kMaxTextures,0,0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,3,0,0}};
-        D3D12_ROOT_PARAMETER params[8]{};
+        D3D12_ROOT_PARAMETER params[9]{};
         for(UINT i=0;i<4;++i) {
             params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
             params[i].Descriptor={2*(i&1),0};
@@ -343,7 +339,9 @@ struct Renderer::State : Images {
             params[i+4].ShaderVisibility=i ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_VERTEX;
         }
         D3D12_ROOT_SIGNATURE_DESC signature{};
-        signature.NumParameters=lit?8:7;signature.pParameters=params;
+        params[8].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[8].Descriptor={10,0};params[8].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+        signature.NumParameters=lit?(rigid?8:9):7;signature.pParameters=params;
         signature.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ComPtr<ID3DBlob> code;
         INSTANCE_HR(serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"root serialization");
@@ -363,7 +361,7 @@ struct Renderer::State : Images {
             INSTANCE_HR(host->CreateBuffer(&d,&init,&padding),"CB3 zero tail");
         }
         return Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,kMaxDraws*descriptors,true,resources,e) &&
-               Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,kMaxDraws*kMaxTextures,true,samplers,e) &&
+               Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,SamplerTables::capacity*kMaxTextures,true,samplers,e) &&
                Heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV,7,false,rtvs,e) &&
                Heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1,false,dsvs,e);
     }
@@ -375,7 +373,9 @@ struct Renderer::State : Images {
         Declaration decl{};
         if(!Read(state.vs.Get(),kIdentifier,vs) || !Read(state.ps.Get(),kIdentifier,ps))return Fail(e,"shader id");
         const auto* program=Match(vs,ps,rigid);
-        if(!program || !e.Accepts(*program))return Fail(e,"shader pair");
+        if(!program || !e.Accepts(*program)) {
+            e.vsId=vs.stamp;e.psId=ps.stamp;return Fail(e,"shader pair");
+        }
         if(!Read(state.input.Get(),kDeclaration,decl) || !decl.count || decl.count>32)return Fail(e,"vertex declaration");
         if(!(rigid?decl.rigid:decl.map))return Fail(e,"instance layout family");
         Byte vertex[16384]{},fragment[maxPixelBytes]{};
@@ -581,10 +581,10 @@ struct Renderer::State : Images {
         Scope scope(dc.Get(),isolated.Get());
         for(UINT i=firstCopy;i<8;i=e.Next(i)) {
             auto& p=planes[i];
-            dc->CopySubresourceRegion(p.work.host.Get(),0,0,0,0,p.source.Get(),p.slice,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(p.work.host.Get(),0,0,0,0,p.source.Get(),p.slice,nullptr);
             ++e.seedCopies;
         }
-        if(before)dc->CopySubresourceRegion(before.Get(),0,0,0,0,planes[first].source.Get(),planes[first].slice,nullptr);
+        if(before)crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(before.Get(),0,0,0,0,planes[first].source.Get(),planes[first].slice,nullptr);
         return true;
     }
     bool Output(Evidence& e) noexcept {
@@ -604,12 +604,13 @@ struct Renderer::State : Images {
         dsv=view;
         return PrepareTargets(e);
     }
-    bool Lighting(Packet& p,Evidence& e) {
+    bool Lighting(Packet& p,const Program& program,Evidence& e) {
+        if(program.auxiliary && !Constant(p,5,64,e))return false;
         if(!Constant(p,4,forward::lightingBytes,e))return false;
         UINT total=0;
         for(UINT i=0;i<forward::lightSlots;++i) {
             auto& view=p.lights[i];
-            dc->PSGetShaderResources(MaterialSlot(kMaxTextures+i),1,&view);
+            dc->PSGetShaderResources(MaterialSlot(program.textures+i),1,&view);
             if(!view)return Fail(e,"missing light grid");
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};view->GetDesc(&d);
             const bool ext=d.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
@@ -634,10 +635,10 @@ struct Renderer::State : Images {
     }
     bool Constant(Packet& p,UINT i,UINT minimum,Evidence& e) {
         if(!minimum)return true;
-        const UINT index=i==4?3u:2*(i&1u);
+        const UINT index=i==5?10u:i==4?3u:2*(i&1u);
         ComPtr<ID3D11Buffer> actual;
         UINT first=0,slots=0;
-        if(i<2)dc->VSGetConstantBuffers1(index,1,&actual,&first,&slots);
+        if(i<2 || i==5)dc->VSGetConstantBuffers1(index,1,&actual,&first,&slots);
         else dc->PSGetConstantBuffers1(index,1,&actual,&first,&slots);
         const auto b=Describe(actual.Get());
         if(first || slots<minimum/16 || b.ByteWidth<minimum || b.ByteWidth>65536 ||
@@ -653,8 +654,9 @@ struct Renderer::State : Images {
         // The same b2 storage can be overwritten by a sibling material.
         // Freeze before the next game instruction can update it.
         retirement.touched=true;
-        dc->CopyResource(snapshot.Get(),actual.Get());
-        p.data[CB+i].buffer=snapshot;p.data[CB+i].bytes=b.ByteWidth;return true;
+        crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopyResource(snapshot.Get(),actual.Get());
+        auto& address=p.data[i==5?AUX:CB+i];
+        address.buffer=snapshot;address.bytes=b.ByteWidth;return true;
     }
     bool Geometry(Packet& p,const Pipeline& pipe,Evidence& e) noexcept {
         ID3D11Buffer* streams[2]{};
@@ -748,7 +750,7 @@ struct Renderer::State : Images {
             }
             const D3D11_BOX range{data.offset,0,0,data.offset+data.bytes,1,1};
             retirement.touched=true;
-            dc->CopySubresourceRegion(snapshot.buffer.Get(),0,0,0,0,data.buffer.Get(),0,&range);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(snapshot.buffer.Get(),0,0,0,0,data.buffer.Get(),0,&range);
             data.buffer=snapshot.buffer;data.offset=0;
             if(i<2)p.matrices[i]=snapshot.view;
             e.frozenBytes+=data.bytes;
@@ -761,7 +763,7 @@ struct Renderer::State : Images {
             auto& input=p.data[i];
             if(!input.bytes)continue;
             input.copy=true;
-            if(i<CB || i>=LIGHT)for(const auto& earlier:draws) {
+            if(i<CB || (i>=LIGHT && i<AUX))for(const auto& earlier:draws) {
                 const auto& item=earlier.data[i];
                 if(item.buffer.Get()==input.buffer.Get() && item.bytes==input.bytes && item.offset==input.offset) {
                     input.at=item.at;input.copy=false;break;
@@ -769,7 +771,7 @@ struct Renderer::State : Images {
             }
             if(!input.copy)continue;
             if(i==SB)e.unusedPoseBytes+=input.unused;
-            if(i>=LIGHT) {
+            if(i>=LIGHT && i<AUX) {
                 const auto pos=forward::Place(bytes,forward::Stride(i-LIGHT),input.bytes,kMaxBytes);
                 if(pos==UINT_MAX)return Fail(e,"light descriptor alignment");
                 bytes=pos;
@@ -828,20 +830,30 @@ struct Renderer::State : Images {
         for(UINT i=0;i<2;++i)p.owners[i]=p.matrices[i];
         if(!Freeze(p,e))return false;
         for(UINT i=0;i<4;++i)if(!Constant(p,i,pipe.program->constants[i],e))return false;
-        if(lit && !Lighting(p,e))return false;
+        if(lit && !Lighting(p,*pipe.program,e))return false;
         for(UINT i=0;i<pipe.program->textures;++i) {
             auto& m=p.material[i];
             dc->PSGetShaderResources(MaterialSlot(i),1,&m.view);
             if(i<pipe.program->Samplers())dc->PSGetSamplers(i,1,&m.sampler);
             if(!m.view || (i<pipe.program->Samplers() && !m.sampler))return Fail(e,"material missing");
-            if(lit && i>=forward::materialSlots && !draws.empty() &&
-               m.view.Get()!=draws.front().material[i].view.Get())return Fail(e,"lighting view changed");
             m.view->GetDesc(&m.desc);
-            if(!PrepareImage(m,Kind(i),e))return false;
+            if(!PrepareImage(m,Kind(*pipe.program,i),e))return false;
         }
         if(!Output(e))return false;
-        if(!e.proof && (draws.size()>=proof.size() || !proof[draws.size()].Matches(p,e)))
-            return Fail(e,"binding changed");
+        if(e.proof) {
+            SamplerTables::Row key{};
+            for(UINT i=0;i<kMaxTextures;++i)key[i]=p.material[i].sampler.Get();
+            if(!filtersByState.Select(key,p.samplerSet,p.writeSamplers))return Fail(e,"sampler heap full");
+        } else {
+            if(draws.size()>=proof.size() || !proof[draws.size()].Matches(p,e))
+                return Fail(e,"binding changed");
+            // The complete SRV and sampler identities were checked by
+            // Matches. Their descriptors stay valid until a new proof;
+            // input buffers and current material data are still live.
+            p.samplerSet=proof[draws.size()].samplerSet;
+            if(p.samplerSet>=filtersByState.used)return Fail(e,"invalid sampler seal");
+        }
+        e.samplerSets=filtersByState.used;
         if(!Place(p,e))return false;
         draws.emplace_back(std::move(p));
         e.streams|=pipe.second ? 3u : 1u;
@@ -878,7 +890,8 @@ struct Renderer::State : Images {
             }
             if(lit) {
                 dc->PSSetConstantBuffers(3,1,p.data[EXTRA].buffer.GetAddressOf());
-                for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(MaterialSlot(kMaxTextures+i),1,p.lights[i].GetAddressOf());
+                for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(MaterialSlot(pipe.program->textures+i),1,p.lights[i].GetAddressOf());
+                if(pipe.program->auxiliary)dc->VSSetConstantBuffers(10,1,p.data[AUX].buffer.GetAddressOf());
             }
             for(UINT i=0;i<pipe.program->textures;++i) {
                 dc->PSSetShaderResources(MaterialSlot(i),1,p.material[i].view.GetAddressOf());
@@ -899,14 +912,14 @@ struct Renderer::State : Images {
             auto& data=p.data[i];
             if(!data.copy)continue;
             const D3D11_BOX range{data.offset,0,0,data.offset+data.bytes,1,1};
-            dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at,0,0,data.buffer.Get(),0,
-                                      i>=CB && i<LIGHT ? nullptr : &range);
-            if(i==EXTRA)dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at+data.bytes,0,0,padding.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(atlas.raw.Get(),0,data.at,0,0,data.buffer.Get(),0,
+                                      ((i>=CB && i<LIGHT) || i==AUX) ? nullptr : &range);
+            if(i==EXTRA)crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(atlas.raw.Get(),0,data.at+data.bytes,0,0,padding.Get(),0,nullptr);
         }
         atlas.Upload(dc.Get());
     }
 
-    void Emit(UINT id,const Packet& p) noexcept {
+    void Emit(UINT id,const Packet& p,Evidence& e) noexcept {
         const auto& pipe=pipelines[p.program];
         auto* cmd=list.Get();
         cmd->SetPipelineState(pipe.pso.Get());
@@ -916,8 +929,8 @@ struct Renderer::State : Images {
         const UINT start=id*descriptors;
         auto cpu=resources->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=start*viewStep;
         auto gpu=resources->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=start*viewStep;
-        auto sample=samplers->GetCPUDescriptorHandleForHeapStart();sample.ptr+=id*kMaxTextures*samplerStep;
-        auto filters=samplers->GetGPUDescriptorHandleForHeapStart();filters.ptr+=id*kMaxTextures*samplerStep;
+        auto sample=samplers->GetCPUDescriptorHandleForHeapStart();sample.ptr+=p.samplerSet*kMaxTextures*samplerStep;
+        auto filters=samplers->GetGPUDescriptorHandleForHeapStart();filters.ptr+=p.samplerSet*kMaxTextures*samplerStep;
         cmd->SetGraphicsRootDescriptorTable(4,gpu);
         for(UINT i=0;i<2;++i) {
             const auto& block=p.data[SB+i];
@@ -932,7 +945,8 @@ struct Renderer::State : Images {
             cpu.ptr+=viewStep;gpu.ptr+=viewStep;
         }
         cmd->SetGraphicsRootDescriptorTable(5,gpu);cmd->SetGraphicsRootDescriptorTable(6,filters);
-        for(UINT i=0;i<kMaxTextures;++i) {
+        if(!e.proof)cpu.ptr+=kMaxTextures*viewStep;
+        else for(UINT i=0;i<kMaxTextures;++i) {
             D3D12_SHADER_RESOURCE_VIEW_DESC v{};
             v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
             v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=1;
@@ -943,8 +957,10 @@ struct Renderer::State : Images {
             if(i<pipe.program->textures) {
                 const auto& m=p.material[i];
                 input=images[m.image].copy.gpu.Get();
-                DescribeView(m,Kind(i),v);
+                DescribeView(m,Kind(*pipe.program,i),v);
             }
+            device->CreateShaderResourceView(input,&v,cpu);cpu.ptr+=viewStep;
+            if(!p.writeSamplers)continue;
             if(i<pipe.program->Samplers()) {
                 D3D11_SAMPLER_DESC a{};p.material[i].sampler->GetDesc(&a);
                 desc.Filter=D3D12_FILTER(a.Filter);
@@ -954,10 +970,15 @@ struct Renderer::State : Images {
                 desc.ComparisonFunc=D3D12_COMPARISON_FUNC(a.ComparisonFunc);
                 std::memcpy(desc.BorderColor,a.BorderColor,sizeof(desc.BorderColor));desc.MinLOD=a.MinLOD;desc.MaxLOD=a.MaxLOD;
             }
-            device->CreateShaderResourceView(input,&v,cpu);cpu.ptr+=viewStep;
             device->CreateSampler(&desc,sample);sample.ptr+=samplerStep;
+            ++e.samplerWrites;
         }
         if(lit) {
+            // Light buffers follow each program's texture table, not
+            // the largest possible table. The descriptor heap remains
+            // fixed-stride across mixed forward materials.
+            const auto extra=kMaxTextures-pipe.program->textures;
+            cpu.ptr-=extra*viewStep;
             for(UINT i=0;i<forward::lightSlots;++i) {
                 const auto& data=p.data[LIGHT+i];
                 D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -968,6 +989,17 @@ struct Renderer::State : Images {
                 view.Buffer.NumElements=data.bytes/forward::Stride(i);
                 device->CreateShaderResourceView(atlas.geometry.Get(),&view,cpu);cpu.ptr+=viewStep;
             }
+            for(UINT i=0;i<extra;++i) {
+                if(e.proof) {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
+                    empty.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+                    empty.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    empty.Buffer.NumElements=1;empty.Buffer.StructureByteStride=64;
+                    device->CreateShaderResourceView(nullptr,&empty,cpu);
+                }
+                cpu.ptr+=viewStep;
+            }
+            if(!rigid)cmd->SetGraphicsRootConstantBufferView(8,base+p.data[pipe.program->auxiliary?AUX:CB].at);
             const D3D12_CONSTANT_BUFFER_VIEW_DESC cb{base+p.data[EXTRA].at,forward::lightingView};
             device->CreateConstantBufferView(&cb,cpu);
             gpu.ptr+=(kMaxTextures+forward::lightSlots)*viewStep;
@@ -997,7 +1029,7 @@ struct Renderer::State : Images {
         const auto rtv=rtvs->GetCPUDescriptorHandleForHeapStart(),view=dsvs->GetCPUDescriptorHandleForHeapStart();
         cmd->OMSetRenderTargets(e.Colours(),e.Colours()?&rtv:nullptr,TRUE,&view);
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        for(UINT i=0;i<draws.size();++i)Emit(i,draws[i]);
+        for(UINT i=0;i<draws.size();++i)Emit(i,draws[i],e);
         for(UINT i=e.First();i<8;i=e.Next(i))Move(cmd,planes[i].work.gpu.Get(),i==7?depth:render,common);
         for(auto& a:images)Move(cmd,a.copy.gpu.Get(),pixel,common);
         Move(cmd,atlas.geometry.Get(),read,common);
@@ -1017,8 +1049,8 @@ struct Renderer::State : Images {
         for(UINT y=0;y<e.height;y+=d.Height) {
             const auto n=(std::min)(d.Height,e.height-y);
             const D3D11_BOX area{0,y,0,e.width,y+n,1};
-            dc->CopySubresourceRegion(actual.Get(),0,0,0,0,target.source.Get(),target.slice,i==7?nullptr:&area);
-            dc->CopySubresourceRegion(candidate.Get(),0,0,0,0,target.work.host.Get(),0,i==7?nullptr:&area);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(actual.Get(),0,0,0,0,target.source.Get(),target.slice,i==7?nullptr:&area);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(candidate.Get(),0,0,0,0,target.work.host.Get(),0,i==7?nullptr:&area);
             ID3D11Texture2D* in[]={actual.Get(),candidate.Get(),before.Get()};
             D3D11_MAPPED_SUBRESOURCE m[3]{};
             const UINT count=visible?3:2;
@@ -1080,8 +1112,8 @@ struct Renderer::State : Images {
         Scope isolate(dc.Get(),isolated.Get());
         Pack();
         const auto next=serial+1;
-        INSTANCE_HR(dc->Signal(start11.Get(),next),"producer signal");
-        dc->Flush();
+        INSTANCE_HR(crew::coverage::Host11(crew::coverage::HostStage::instances,dc).Signal(start11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::instances,dc).Flush();
         INSTANCE_HR(queue->Wait(ready.Get(),next),"producer wait");
         if(!geometry12::Current() || epoch!=geometry12::ticket)return Fail(e,"session",E_ABORT);
         ID3D12CommandList* commands[]={list.Get()};queue->ExecuteCommandLists(1,commands);
@@ -1097,7 +1129,7 @@ struct Renderer::State : Images {
             if(!e.direct || unsignalled || FAILED(device->GetDeviceRemovedReason()))
                 return Fail(e,"consumer signal",hr);
         }
-        hr=dc->Wait(end11.Get(),next);
+        hr=crew::coverage::Host11(crew::coverage::HostStage::instances,dc).Wait(end11.Get(),next);
         if(FAILED(hr)) {
             broken=true;
             if(!e.direct || FAILED(device->GetDeviceRemovedReason()) ||
@@ -1122,7 +1154,7 @@ struct Renderer::State : Images {
         e.published=true;
         for(UINT i=e.direct?7u:e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
-            dc->CopySubresourceRegion(p.source.Get(),p.slice,0,0,0,p.work.host.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(p.source.Get(),p.slice,0,0,0,p.work.host.Get(),0,nullptr);
             ++e.returnCopies;
         }
         return true;
@@ -1133,6 +1165,7 @@ struct Renderer::State : Images {
         for(auto& p:planes)p.source.Reset();
     }
 };
+#include "gpufx_extra_instances12_effect.inc"
 #undef INSTANCE_HR
 
 Renderer::Renderer() noexcept=default;
@@ -1183,7 +1216,7 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e,bo
     if(s.broken)return Fail(e,"retired queue");
     if(proof) {
         s.DropShared();
-        s.proof.clear();s.images.clear();s.textureBytes=0;s.pipelines.clear();
+        s.proof.clear();s.images.clear();s.textureBytes=0;s.pipelines.clear();s.filtersByState.used=0;
         s.acceptedWidth=s.acceptedHeight=0;
     }
     s.active=true;

@@ -13,25 +13,35 @@ struct Program {
     UINT constants[4]; // VS b0,b2 and PS b0,b2
     UINT textures;     // PS t2+ / s0+
     bool colour;
-    bool lighting=false,debris=false;
-    unsigned Samplers() const noexcept {return lighting?forward::filters:textures;}
+    bool lighting=false,debris=false,auxiliary=false,cubeArray=false;
+    constexpr unsigned Samplers() const noexcept {return lighting ? textures-1 : textures;}
+    constexpr unsigned Materials() const noexcept {return lighting ? textures-2 : textures;}
 };
 // SND_BRDF_MAP_COMMON Forward_Instancing. Its VS sees b0/b2 and
 // two structured buffers. Its PS additionally reads b3 and t5..t10.
 inline constexpr Program kForward{{7288,0x4D0AB2EEu},{16396,0xEDEA5C30u},{608,48,608,48},5,true,true};
+inline constexpr Program forwardPrograms[]={
+#include "gpufx_instance12_forward_programs.inc"
+};
 inline constexpr Program supported[]={
 #include "gpufx_instance12_programs.inc"
 };
-// SND_DEBRIS_COMMON_BASIC and SND_DEBRIS_CHARA_BASIC. The IA delivers
+// The common, item and debris rigid programmes all read the original IA
 // quaternion, translation and scale; the VS consumes b0 and no bone SRVs.
 // PS material slots start at t0. Forward uses t3/t4 and t5..t8.
 inline constexpr Program rigidPrograms[]={
     {{3844,0x30F54C59u},{452,0x99EA4772u},{192,0,0,0},0,false,false,true},
+    {{4976,0x256275BEu},{5212,0x0B391C92u},{192,0,336,48},3,true,false,true},
+    {{4976,0x256275BEu},{5416,0x942732B2u},{192,0,336,64},3,true,false,true},
+    {{4976,0x256275BEu},{5608,0xB2803E22u},{192,0,336,64},2,true,false,true},
+    {{5068,0x7773442Bu},{5348,0xAD93128Fu},{192,0,336,48},4,true,false,true},
+    {{5252,0x2DBA2F59u},{16416,0xB04CFDD2u},{576,0,608,48},5,true,true,true},
+    {{5252,0x2DBA2F59u},{16592,0x312D5645u},{576,0,608,64},5,true,true,true},
     {{4976,0x256275BEu},{5968,0xE76FD372u},{192,0,336,80},3,true,false,true},
     {{4976,0x256275BEu},{5992,0x55EE0B48u},{192,0,336,80},3,true,false,true},
     {{5252,0x2DBA2F59u},{17020,0xAF26A8FFu},{576,0,608,80},5,true,true,true}
 };
-inline constexpr UINT maxPixelBytes=17020;
+inline constexpr UINT maxPixelBytes=19252;
 static_assert(kForward.ps.bytes<=maxPixelBytes && forward::stage==extra_instances12::forwardStage);
 inline const Program* Match(Signature vs,Signature ps,bool debris=false) noexcept {
     if(debris) {
@@ -39,6 +49,7 @@ inline const Program* Match(Signature vs,Signature ps,bool debris=false) noexcep
         return nullptr;
     }
     if(kForward.vs==vs && kForward.ps==ps)return &kForward;
+    for(const auto& p:forwardPrograms)if(p.vs==vs && p.ps==ps)return &p;
     for(const auto& p:supported)if(p.vs==vs && p.ps==ps)return &p;
     return nullptr;
 }
@@ -55,12 +66,12 @@ struct Evidence {
     UINT64 originalZ=0,candidateZ=0,unusedPoseBytes=0;
     bool proof=false,published=false,qualified=false;
     ColourDelta delta{};
-    UINT lightBytes=0,cubeFaces=0,shadowSlices=0,alphaChanged=0;
+    UINT lightBytes=0,cubeFaces=0,shadowSlices=0,alphaChanged=0,vsId=0,psId=0;
     bool debris=false;
     // The first proof and the D32 attachment always use private storage.
     // A direct run becomes irreversible when the native list is submitted.
     bool direct=false,aliasReady=false;
-    UINT seedCopies=0,returnCopies=0;
+    UINT seedCopies=0,returnCopies=0,samplerSets=0,samplerWrites=0;
     bool MayReplay() const noexcept {return !proof && !published && !(direct && submitted);}
     unsigned rigidTargets=7;
     bool Forward() const noexcept {return pass==forward::stage;}

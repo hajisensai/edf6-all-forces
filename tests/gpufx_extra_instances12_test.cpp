@@ -3,6 +3,7 @@
 #include "gpufx/gpufx_instance12.h"
 #include "gpufx/gpufx_extra_instances12_logic.h"
 #include "gpufx/gpufx_extra_instances12_transport.h"
+#include "gpufx/gpufx_extra_instances12_effect.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -37,11 +38,42 @@ bool PageLayout() {
     return true;
 }
 
+bool QuadContracts() {
+    namespace q=crew::instance12::effect;
+    CHECK(q::Request(6,2,0,0,0) && !q::Request(6,0,0,0,0));
+    CHECK(!q::Request(6,1,1,0,0) && !q::Request(6,1,0,-1,0) && !q::Request(6,1,0,0,1));
+    CHECK(!q::Request(0,2,0,0,0) && !q::Request(2,2,0,0,0));
+    CHECK(!q::Recognize(nullptr,0) && !q::Recognize(&q::profiles,0));
+    for(const auto& p:q::profiles) {
+        CHECK(q::Pair(p.vs.id,p.ps.id)==&p);
+        CHECK(p.Textures()==UINT(1+2*p.lit+p.soft) && p.Samplers()==UINT(1+p.lit));
+        CHECK(p.Constants(0)==576 && p.Constants(1)==160 && p.Constants(2)==608);
+        CHECK(p.Constants(3)==(p.lit?192u:p.soft?160u:0u) && p.Constants(4)==(p.lit?400u:0u));
+        for(const auto& m:q::profiles)if(m.lit!=p.lit)CHECK(!q::Pair(p.vs.id,m.ps.id));
+        auto altered=p.vs.id;altered.bytes+=4;CHECK(!q::Pair(altered,p.ps.id));
+        altered=p.ps.id;altered.stamp^=1;CHECK(!q::Pair(p.vs.id,altered));
+    }
+    constexpr UINT strides[]={16,48,64,16};
+    for(UINT i=0;i<4;++i) {
+        const auto step=strides[i];
+        CHECK(q::VertexRange(i,step,1,2,3*step,2));
+        CHECK(!q::VertexRange(i,step,1,2,3*step-1,2));
+        CHECK(!q::VertexRange(i,step,UINT_MAX,1000,UINT_MAX,2));
+        CHECK(!q::VertexRange(i,step+4,0,2,4*step,2));
+        CHECK(!q::VertexRange(i,step,0,0,4*step,2));
+        CHECK(q::VertexRange(i,step,0,1,step,2)==(i==0 || i==3));
+    }
+    return true;
+}
+
 bool Contracts() {
     CHECK(Stage(0)==0 && Stage(1)==1 && Stage(2)==5 && Stage(3)==3);
     CHECK(Stage(4)==invalid && Stage(5)==invalid && Stage(invalid)==invalid);
     CHECK(Targets(31) && Targets(127) && !Targets(63) && !Targets(111) && !Targets(255));
     int one=1,two=2;
+    Range shadow{};
+    CHECK(shadow.Start(&one,3) && !shadow.Enter(&one,3,1) && shadow.Enter(&one,0,1));
+    CHECK(shadow.pass==3 && shadow.Allows(&one,uncached,42,1,0,0,0));
     Range set{};
     CHECK(!set.Start(nullptr,1) && !set.Start(&one,9));
     CHECK(!set.Enter(&one,1,3) && set.Start(&one,1) && !set.Start(&one,0));
@@ -102,6 +134,23 @@ bool Contracts() {
 Hint Id(unsigned n) {return {n,4,uncached,3};}
 bool Planner() {
     Plan plan;using A=Plan::Action;
+    {
+        History history;Plan alternating;
+        for(unsigned epoch=1;epoch<8;++epoch)for(unsigned managerId=1;managerId<6;++managerId) {
+            history.Begin(alternating,managerId,epoch);
+            CHECK(alternating.prior==(epoch==1?0u:2u));
+            if(epoch>1)CHECK(alternating.previous[0]==Id(managerId));
+            alternating.Observe(Id(managerId));alternating.Observe(Id(managerId+20));
+            alternating.Learn(false);history.End(alternating);
+        }
+        CHECK(alternating.size==2);
+        alternating.Open();CHECK(alternating.Observe(Id(10))==A::Stock);
+        CHECK(alternating.Preserve(false,false,11,9));
+        CHECK(!alternating.Preserve(false,true,11,9));
+        CHECK(!alternating.Preserve(false,false,70,9));
+        CHECK(alternating.Preserve(true,false,100,12));
+        history.Begin(alternating,3,122);CHECK(!alternating.prior);
+    }
     auto warm=[&](unsigned left,unsigned right) {
         plan.Open();
         plan.Observe(Id(left));
@@ -165,6 +214,17 @@ struct Original {
         sections.resize(nt.FileHeader.NumberOfSections);
         CHECK(File(UINT64(dos.e_lfanew)+sizeof(nt),sections.data(),sections.size()*sizeof(IMAGE_SECTION_HEADER)));
         for(const auto& r:regions)CHECK(Match(r));
+        namespace q=crew::instance12::effect;
+        for(const auto& r:q::control)CHECK(Match(r));
+        UINT64 quad=0;
+        CHECK(Read(q::table,&quad,8) && quad==nt.OptionalHeader.ImageBase+q::draw);
+        for(const auto& profile:q::profiles)for(const auto* p:{&profile.vs,&profile.ps}) {
+            std::vector<BYTE> bytes(p->id.bytes);
+            CHECK(Read(p->rva,bytes.data(),bytes.size()));
+            const auto* identity=q::Recognize(bytes.data(),bytes.size());
+            CHECK(identity && identity->id==p->id);
+            bytes[4]^=1;CHECK(!q::Recognize(bytes.data(),bytes.size()));
+        }
         CHECK(Match(dispatch));
         UINT64 value=0;
         CHECK(Read(table,&value,8) && value==nt.OptionalHeader.ImageBase+manager);
@@ -183,7 +243,7 @@ struct Original {
 };
 }
 int main(int argc,char** argv) {
-    if(!Contracts() || !Planner() || !PageLayout())return 1;
+    if(!Contracts() || !Planner() || !PageLayout() || !QuadContracts())return 1;
     if(argc!=1) {
         if(argc!=3 || std::strcmp(argv[1],"--programs"))return 2;
         Original game;

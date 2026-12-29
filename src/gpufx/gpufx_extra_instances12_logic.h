@@ -12,6 +12,9 @@ inline constexpr unsigned drawMaterial=0x10FF980,materialCall=0x11040D4;
 inline constexpr unsigned cached=0x10FF9EC,uncached=0x10FFA6C;
 inline constexpr unsigned stride=32,forwardStage=5;
 inline constexpr unsigned invalid=(std::numeric_limits<unsigned>::max)();
+// 0x2FCA53..0x2FCA8D keeps stage 3 on the manager for shadow
+// ownership, but passes zero to the shared Z material selector.
+constexpr unsigned MaterialPass(unsigned pass) noexcept {return pass==3?0:pass;}
 constexpr bool Terminal(unsigned site) noexcept {return site==cached || site==uncached;}
 constexpr unsigned Stage(unsigned pass) noexcept {
     // 0x1110490 resolves 3 to a Z technique and 2 to the forward list.
@@ -46,7 +49,7 @@ struct Range {
         context=dc;pass=stage;return true;
     }
     bool Enter(const void* dc,unsigned stage,unsigned n) noexcept {
-        if(!context || context!=dc || pass!=stage || !n || n>invalid/stride || inside || upload==invalid)return false;
+        if(!context || context!=dc || MaterialPass(pass)!=stage || !n || n>invalid/stride || inside || upload==invalid)return false;
         inside=true;copies=n;++upload;
         return true;
     }
@@ -87,6 +90,12 @@ struct Plan {
     }
     bool Complete() const noexcept {return size && next==size && !aborted;}
     void Stop() noexcept {aborted=true;}
+    // Managers with different lists can be invoked interleaved in a
+    // single view. A nonmatching invocation cannot invalidate a receipt
+    // belonging to a different, still-visible manager.
+    bool Preserve(bool keep,bool failed,unsigned sceneView,unsigned selectedAt) const noexcept {
+        return !failed && size && (keep || (!attempted && sceneView-selectedAt<=60));
+    }
     // A missing element never permits processing the tail out of order.
     // Path selection is bounded even for scenes with thousands of pieces.
     void Learn(bool keep) noexcept {
@@ -105,6 +114,35 @@ struct Plan {
         }
         for(unsigned i=0;i<used;++i)previous[i]=current[i];
         prior=used;
+    }
+};
+// Only scheduling data is retained here. A manager address is an
+// opaque comparison value, never dereferenced after its own invocation.
+struct History {
+    static constexpr unsigned slots=12;
+    struct Previous {
+        std::uintptr_t owner=0;
+        unsigned view=0,used=0;
+        Plan::List items{};
+    };
+    std::array<Previous,slots> recent{};
+    unsigned index=0;
+    void Begin(Plan& plan,std::uintptr_t owner,unsigned now) noexcept {
+        unsigned gap=0;
+        for(unsigned i=0;i<slots;++i) {
+            auto& item=recent[i];
+            if(owner && item.owner==owner && item.view!=now) {index=i;break;}
+            const auto age=now-item.view;
+            if((!item.owner && gap!=invalid) || age>gap) {index=i;gap=item.owner?age:invalid;}
+        }
+        auto& item=recent[index];
+        plan.prior=item.owner==owner && now-item.view<=60 ? item.used:0;
+        for(unsigned i=0;i<plan.prior;++i)plan.previous[i]=item.items[i];
+        item.owner=owner;item.view=now;plan.Open();
+    }
+    void End(const Plan& plan) noexcept {
+        auto& item=recent[index];item.used=plan.used;
+        for(unsigned i=0;i<item.used;++i)item.items[i]=plan.current[i];
     }
 };
 struct Region {unsigned start,bytes,identity;};

@@ -1,7 +1,7 @@
 // Included in the instance renderer. Geometry and effect sprites use
 // different shader tables, but preserve exactly the same texture views,
 // slice/mip ranges, allocation budget and BC storage on both devices.
-enum class ImageKind { Colour,Environment,Shadow,Depth };
+enum class ImageKind { Colour,Environment,Shadow,ViewPosition,ReflectionArray };
 struct Images {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -9,6 +9,22 @@ struct Images {
     ComPtr<ID3D12GraphicsCommandList> list;
     std::vector<Image> images;
     UINT64 textureBytes=0;
+    bool Fence(ComPtr<ID3D12Fence>& gpu,ComPtr<ID3D11Fence>& cpu,Evidence& e) noexcept {
+        HANDLE handle=nullptr;
+        INSTANCE_HR(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&gpu)),"fence");
+        INSTANCE_HR(device->CreateSharedHandle(gpu.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"share fence");
+        const auto hr=host->OpenSharedFence(handle,IID_PPV_ARGS(&cpu));
+        CloseHandle(handle);
+        INSTANCE_HR(hr,"open fence");
+        return true;
+    }
+    bool Heap(D3D12_DESCRIPTOR_HEAP_TYPE type,UINT count,bool visible,
+              ComPtr<ID3D12DescriptorHeap>& out,Evidence& e) noexcept {
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type=type;desc.NumDescriptors=count;
+        if(visible)desc.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        INSTANCE_HR(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&out)),"descriptor heap");return true;
+    }
     bool Allocate(UINT64 bytes,ComPtr<ID3D12Resource>& result,Evidence& e) noexcept {
         D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
         heap.CreationNodeMask=heap.VisibleNodeMask=1;
@@ -71,13 +87,15 @@ struct Images {
         if(d.SampleDesc.Count!=1 || d.SampleDesc.Quality || !d.MipLevels ||
            d.MipLevels>D3D12_REQ_MIP_LEVELS || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE) ||
            d.CPUAccessFlags || (d.MiscFlags&D3D11_RESOURCE_MISC_RESOURCE_CLAMP))return Fail(e,"material image");
-        if(kind==ImageKind::Depth) {
+        if(kind==ImageKind::ViewPosition) {
             if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
                d.MipLevels!=1 || m.desc.Texture2D.MostDetailedMip || m.desc.Texture2D.MipLevels!=1 ||
-               m.desc.Format!=DXGI_FORMAT_R32_FLOAT || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
-               (d.Format!=DXGI_FORMAT_R32_TYPELESS && d.Format!=DXGI_FORMAT_R32_FLOAT))
-                return Fail(e,"effect depth input");
+               d.Format!=m.desc.Format || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
+               (d.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT && d.Format!=DXGI_FORMAT_R32G32B32A32_FLOAT))
+                return Fail(e,"effect position image");
         } else if(layered) {
+            if(kind==ImageKind::ReflectionArray && m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBEARRAY)
+                return Fail(e,"reflection array view");
             if(!ForwardImage(m,a,kind==ImageKind::Shadow,e))return false;
         } else if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
                   d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || (d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE))
@@ -95,7 +113,7 @@ struct Images {
                 if(link.Height>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)return Fail(e,"block extent");
             }
             const UINT64 allowance=UINT64(link.Width)*link.Height*link.ArraySize*
-                (a.block==DXGI_FORMAT_UNKNOWN ? (layered?4u:16u) : 48u);
+                (a.block==DXGI_FORMAT_UNKNOWN ? (kind==ImageKind::Shadow?4u:16u) : 48u);
             if(allowance>UINT64(192)*1024*1024-textureBytes)return Fail(e,"texture allocation budget");
             if(!a.copy.Create(host.Get(),device.Get(),link,e))return false;
             if(a.block!=DXGI_FORMAT_UNKNOWN) {
@@ -108,7 +126,11 @@ struct Images {
                 INSTANCE_HR(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&native,common,nullptr,
                     IID_PPV_ARGS(&a.copy.gpu)),"BC texture");
                 UINT64 bytes=0;
-                device->GetCopyableFootprints(&native,0,d.MipLevels*a.slices,0,nullptr,nullptr,nullptr,&bytes);
+                // Large probe arrays are common in residential scenes.
+                // Allocate exactly the live mip/face set on the heap,
+                // under the existing image budget, never on the stack.
+                a.offsets.resize(d.MipLevels*a.slices);
+                device->GetCopyableFootprints(&native,0,d.MipLevels*a.slices,0,a.offsets.data(),nullptr,nullptr,&bytes);
                 if(!bytes || bytes==UINT64_MAX || !Allocate(bytes,a.linear,e))return Fail(e,"BC footprint");
             }
             textureBytes+=allowance;
@@ -117,11 +139,11 @@ struct Images {
     }
     void RefreshImage(Image& a) noexcept {
         if(!a.copy.host)return;
-        if(!a.blocks){dc->CopyResource(a.copy.host.Get(),a.source.Get());return;}
+        if(!a.blocks){crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopyResource(a.copy.host.Get(),a.source.Get());return;}
         UINT y=0;
         for(UINT slice=0;slice<a.slices;++slice)for(UINT i=0;i<a.desc.MipLevels;++i) {
             const auto index=D3D11CalcSubresource(i,a.first+slice,a.desc.MipLevels);
-            dc->CopySubresourceRegion(a.copy.host.Get(),0,0,y,0,a.source.Get(),index,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(a.copy.host.Get(),0,0,y,0,a.source.Get(),index,nullptr);
             y+=Blocks(a.desc.Height,i);
         }
     }
@@ -129,9 +151,8 @@ struct Images {
         auto* cmd=list.Get();
         if(!a.blocks){Move(cmd,a.copy.gpu.Get(),common,pixel);return;}
         const auto desc=a.copy.gpu->GetDesc();
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT offsets[D3D12_REQ_MIP_LEVELS*forward::maxSlices];
+        const auto* offsets=a.offsets.data();
         const UINT total=UINT(desc.MipLevels)*a.slices;
-        device->GetCopyableFootprints(&desc,0,total,0,offsets,nullptr,nullptr,nullptr);
         Move(cmd,a.blocks.Get(),common,src);Move(cmd,a.linear.Get(),common,dst);
         D3D12_TEXTURE_COPY_LOCATION tex{},buf{};
         tex.pResource=a.blocks.Get();tex.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -156,7 +177,11 @@ struct Images {
 
     static void DescribeView(const Material& m,ImageKind kind,D3D12_SHADER_RESOURCE_VIEW_DESC& v) noexcept {
         v.Format=m.desc.Format;
-        if(kind==ImageKind::Environment) {
+        if(kind==ImageKind::ReflectionArray) {
+            const auto& r=m.desc.TextureCubeArray;
+            v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            v.TextureCubeArray={r.MostDetailedMip,r.MipLevels,0,r.NumCubes,0};
+        } else if(kind==ImageKind::Environment) {
             // Reflection declares TextureCube, not an array index.
             // The private resource starts at the original view's
             // first face and retains every cube and mip in range.

@@ -79,6 +79,24 @@ bool TestRetirement() {
     return true;
 }
 bool TestContiguous() {
+    SamplerTables tables;
+    int filters[SamplerTables::capacity+1]{};
+    bool write=false;
+    unsigned index=0;
+    const SamplerTables::Row first{filters,filters+1,nullptr,filters+3,nullptr};
+    for(unsigned i=0;i<kBatchLimit;++i) {
+        CHECK(tables.Select(first,index,write) && !index && write==(i==0) && tables.used==1);
+    }
+    auto permuted=first;std::swap(permuted[0],permuted[1]);
+    CHECK(tables.Select(permuted,index,write) && index==1 && write);
+    for(unsigned i=2;i<SamplerTables::capacity;++i) {
+        auto key=first;key[4]=filters+i;
+        CHECK(tables.Select(key,index,write) && index==i && write);
+    }
+    auto excess=first;excess[4]=filters+SamplerTables::capacity;
+    CHECK(!tables.Select(excess,index,write) && !write);
+    CHECK(tables.Select(first,index,write) && !index && !write);
+    tables.used=0;CHECK(tables.Select(first,index,write) && !index && write);
     ListHistory history;
     MarkList fresh;
     auto append=[&](unsigned begin,unsigned end,unsigned bad=UINT_MAX) {
@@ -107,10 +125,10 @@ bool TestContiguous() {
     append(1,2);append(900,901);append(2,170);
     CHECK(history.Select(fresh).draws==116);
     // More than one command page. A long list is not rejected in full.
-    history={};append(0,987);CHECK(!history.Select(fresh).draws);
-    append(0,987);
+    history={};append(0,kBatchLimit+107);CHECK(!history.Select(fresh).draws);
+    append(0,kBatchLimit+107);
     CHECK(history.Select(fresh).draws==kBatchLimit);
-    append(0,987,33);
+    append(0,kBatchLimit+107,33);
     auto longTail=history.Select(fresh);
     CHECK(longTail.first.item==84 && longTail.draws==kBatchLimit);
     append(0,MarkList::maximum+17);
@@ -227,7 +245,7 @@ bool Test() {
         CHECK(Match(program.vs,program.ps)==&program);
         auto wrong=program.vs;wrong.bytes+=4;
         CHECK(!Match(wrong,program.ps));
-        CHECK(program.textures<=5 && program.constants[0]>=192 && program.constants[1]>=16);
+        CHECK(program.textures<=SamplerTables::slots && program.constants[0]>=192 && program.constants[1]>=16);
         CHECK(!program.colour || (program.constants[2]>=336 && program.textures>0));
     }
     Evidence handoff{};
@@ -337,6 +355,15 @@ bool Test() {
     CHECK(!plan.qualified && plan.choice==one && !plan.rejected);
     plan.Start(30);CHECK(!plan.Select(one));
     plan.Start(34);CHECK(plan.Select(one) && plan.trials==2);
+    static_assert(std::size(supported)==103 && std::size(forwardPrograms)==12);
+    for(const auto& program:forwardPrograms) {
+        CHECK(Match(program.vs,program.ps)==&program);
+        CHECK(!Match(program.vs,program.ps,true));
+        CHECK(program.ps.bytes<=maxPixelBytes && program.lighting && !program.debris);
+        CHECK(program.textures>=5 && program.textures<=SamplerTables::slots);
+        CHECK(program.Materials()+2==program.textures && program.Samplers()==program.textures-1);
+        CHECK(program.auxiliary==program.cubeArray);
+    }
     CHECK(Match(kForward.vs,kForward.ps)==&kForward);
     CHECK(!Match(kForward.vs,supported[0].ps));
     CHECK(kForward.ps.bytes>16384 && kForward.Samplers()==4 && kForward.textures==5);
@@ -347,7 +374,9 @@ bool Test() {
     CHECK(forward::Cube(0,3,18,0,6,6) && forward::Cube(6,2,18,1,5,6));
     CHECK(!forward::Cube(5,1,18,0,1,6) && !forward::Cube(6,3,18,0,6,6));
     CHECK(!forward::Cube(0,1,18,6,1,6) && !forward::Cube(0,0,18,0,6,6));
-    CHECK(!forward::Cube(0,1,24,0,6,6));
+    CHECK(forward::Cube(0,1,24,0,6,6));
+    CHECK(forward::Cube(24,4,48,0,6,6) && forward::Cube(0,341,2046,0,1,1));
+    CHECK(!forward::Cube(0,342,2052,0,1,1) && !forward::Cube(24,5,48,0,1,1));
     CHECK(forward::Shadow(0,2,2) && forward::Shadow(1,1,2));
     CHECK(!forward::Shadow(1,2,2) && !forward::Shadow(0,1,3));
     UINT bytes=0,offset=288000;
