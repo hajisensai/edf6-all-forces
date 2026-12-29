@@ -94,11 +94,15 @@ def run(args):
     for material, passes in selection:
         for num in passes:
             vs, ps = files[material, num == 1]
-            block = struct.pack('<II', num, 2 if material == 'COMMON' else int(material == 'BUILD_BASIC'))
-            for code in (vs, ps):
-                block += struct.pack('<I', len(code)) + code
-            print(f'WARP {material} pass={num}', flush=True)
-            subprocess.run([str(args.warp.resolve())], input=block, timeout=30, check=True)
+            modes = [2 if material == 'COMMON' else int(material == 'BUILD_BASIC')]
+            if material == 'COMMON' and num == 1 and args.shared:
+                modes.extend([3, 4])
+            for fixture in modes:
+                block = struct.pack('<II', num, fixture)
+                for code in (vs, ps):
+                    block += struct.pack('<I', len(code)) + code
+                print(f'WARP {material} pass={num} fixture={fixture}', flush=True)
+                subprocess.run([str(args.warp.resolve())], input=block, timeout=30, check=True)
 
 
 if __name__ == '__main__':
@@ -106,5 +110,6 @@ if __name__ == '__main__':
     parser.add_argument('--tools', type=Path, required=True, help='Local edf6-shader-tools checkout')
     parser.add_argument('--game', type=Path, required=True, help='Local folder containing DX11.cpk')
     parser.add_argument('--warp', type=Path, help='Explicit gpufx_instance12_warp executable')
+    parser.add_argument('--shared', action='store_true', help='Also verify complete and incomplete shared G-buffers')
     parser.add_argument('--all-programs', action='store_true', help='Exercise every audited pair once on WARP')
     run(parser.parse_args())

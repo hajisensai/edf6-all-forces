@@ -173,6 +173,13 @@ bool Test() {
         CHECK(program.textures<=5 && program.constants[0]>=192 && program.constants[1]>=16);
         CHECK(!program.colour || (program.constants[2]>=336 && program.textures>0));
     }
+    Evidence handoff{};
+    CHECK(handoff.MayReplay());
+    handoff.direct=true;CHECK(handoff.MayReplay());
+    handoff.submitted=17;CHECK(!handoff.MayReplay());
+    handoff.direct=false;CHECK(handoff.MayReplay());
+    handoff.published=true;CHECK(!handoff.MayReplay());
+    handoff.published=false;handoff.proof=true;CHECK(!handoff.MayReplay());
     Evidence proof{};
     proof.width=3840;proof.height=2160;proof.pass=1;proof.draws=proof.submitted=2;
     proof.bytes=331776000;proof.changed=42;proof.proof=true;
@@ -256,6 +263,7 @@ bool Test() {
     const std::uint64_t a=0x3bff,b=0x3c00;
     drift.delta.Record(2,reinterpret_cast<const unsigned char*>(&a),reinterpret_cast<const unsigned char*>(&b),2);
     CHECK(drift.Compatible() && !drift.Exact());
+    drift.alphaChanged=1;CHECK(!drift.Compatible());drift.alphaChanged=0;
     drift.delta.visibilityChanges=1;CHECK(!drift.Compatible());drift.delta.visibilityChanges=0;
     drift.differentMask|=0x80;CHECK(!drift.Compatible());drift.differentMask=4;
     ++drift.different;CHECK(!drift.Compatible());--drift.different;

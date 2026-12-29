@@ -2,6 +2,7 @@
 // on stdin by gpufx_instance12_native.py from the owner's local archive.
 // There is no hardware fallback, exported shader data or game process.
 #include "gpufx/gpufx_instance12.h"
+#include "gpufx/gpufx_shared12.h"
 #include <dxgi1_4.h>
 #include <cstdio>
 #include <cstring>
@@ -38,6 +39,7 @@ struct Fixture {
     ComPtr<ID3D11SamplerState> sampler;
     UINT pass=0,nIndices=3,nInstances=3;
     bool colour=false,map=false;
+    unsigned sharedMask=0;
 
     bool Buffer(ID3D11Buffer** result,const void* data,UINT bytes,UINT bind,UINT stride=0) {
         D3D11_BUFFER_DESC d{};d.ByteWidth=bytes;d.BindFlags=bind;d.StructureByteStride=stride;
@@ -112,7 +114,9 @@ struct Fixture {
     bool Init(const Bytes& v,const Bytes& p,UINT selected,UINT fixture) {
         pass=selected;colour=pass==1;
         const bool bc=fixture==1;
-        map=fixture==2;
+        map=fixture>=2;
+        sharedMask=fixture==3?0x7Fu:fixture==4?0x6Fu:0u;
+        CHECK(!sharedMask || colour);
         if(map){nIndices=48;nInstances=1;}
         D3D_FEATURE_LEVEL level{};
         HR(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
@@ -171,7 +175,13 @@ struct Fixture {
             d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Format=formats[i];
             d.BindFlags=i==7?D3D11_BIND_DEPTH_STENCIL:D3D11_BIND_RENDER_TARGET;
             if(pass==3)d.ArraySize=4;
+            const bool share=(sharedMask&(1u<<i))!=0;
+            if(share) {
+                d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+                d.MiscFlags=crew::post12::kSharedFlags;
+            }
             HR(device->CreateTexture2D(&d,nullptr,&out[i]));
+            if(share)CHECK(crew::post12::AttachShared(out[i].Get()));
             if(i==7) {
                 D3D11_DEPTH_STENCIL_VIEW_DESC z{};z.Format=DXGI_FORMAT_D32_FLOAT;
                 z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
@@ -187,7 +197,7 @@ struct Fixture {
                 }
                 HR(device->CreateDepthStencilView(out[i].Get(),&z,&dsv));
             } else HR(device->CreateRenderTargetView(out[i].Get(),nullptr,&rtv[i]));
-            d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             HR(device->CreateTexture2D(&d,nullptr,&stage[i]));
         }
         D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=8;td.MipLevels=4;td.ArraySize=td.SampleDesc.Count=1;
@@ -296,6 +306,8 @@ struct Fixture {
                     "mask=%02X at=%u,%u status=%s hr=%08lX\n",pass,e.submitted,e.instances,e.bytes,e.changed,
                     e.originalZ,e.candidateZ,e.different,e.differentMask,e.x,e.y,e.failure?e.failure:"complete",e.hr);
         CHECK(e.Exact() && renderer.Qualified() && !e.published && e.qualified);
+        const bool direct=sharedMask==0x7F;
+        CHECK(e.aliasReady==direct && !e.direct && e.seedCopies==(colour ? 8u:1u) && !e.returnCopies);
         CHECK(e.slice==(pass==3?2u:0u) && e.streams==(map?1u:3u));
         CHECK(Read(trial) && baseline==trial);
         Clear();
@@ -303,6 +315,8 @@ struct Fixture {
         CHECK(take(false) && take(true));
         renderer.End(e);
         CHECK(e.published && !e.failure && !e.replayed && !e.bytes && e.submitted==2);
+        CHECK(e.direct==direct && e.seedCopies==(colour && !direct ? 8u:1u) && e.seedCopies==e.returnCopies);
+        std::printf("map targets mask=%02X direct=%d copies=%u/%u\n",sharedMask,e.direct,e.seedCopies,e.returnCopies);
         CHECK(Read(trial) && baseline==trial);
         ComPtr<ID3D11Buffer> restored;
         UINT stride=0,offset=0;
@@ -323,6 +337,24 @@ struct Fixture {
         renderer.End(e,true);
         CHECK(e.replayed==2 && !e.published && !e.submitted);
         CHECK(Read(trial) && baseline==trial);
+        if(direct) {
+            // A same-shaped replacement target is not covered by the proof.
+            // A stale descriptor must never write into the old framebuffer.
+            D3D11_TEXTURE2D_DESC desc{};out[4]->GetDesc(&desc);
+            ComPtr<ID3D11Texture2D> other;
+            ComPtr<ID3D11RenderTargetView> alternate;
+            HR(device->CreateTexture2D(&desc,nullptr,&other));
+            CHECK(crew::post12::AttachShared(other.Get()));
+            HR(device->CreateRenderTargetView(other.Get(),nullptr,&alternate));
+            ID3D11RenderTargetView* views[7]{};
+            for(UINT i=0;i<7;++i)views[i]=rtv[i].Get();
+            views[4]=alternate.Get();dc->OMSetRenderTargets(7,views,dsv.Get());
+            CHECK(renderer.Begin(dc.Get(),pass,false,e));
+            CHECK(!take(false));
+            renderer.End(e);CHECK(e.failure && !e.submitted && !e.published && !e.replayed);
+            views[4]=rtv[4].Get();dc->OMSetRenderTargets(7,views,dsv.Get());
+            CHECK(Read(trial) && trial==baseline);
+        }
         // No changed pixel is not a proof. Keep the old host contents
         // even though an empty scissor also agrees byte for byte.
         const D3D11_RECT empty{4,4,4,4};dc->RSSetScissorRects(1,&empty);

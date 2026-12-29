@@ -26,10 +26,10 @@ inline constexpr Program supported[]={
 // quaternion, translation and scale; the VS consumes b0 and no bone SRVs.
 // PS material slots start at t0. Forward uses t3/t4 and t5..t8.
 inline constexpr Program rigidPrograms[]={
-    {{3844,0x30F54C59u},{452,0x99EA4772u},{608,0,0,0},0,false,false,true},
-    {{4976,0x256275BEu},{5968,0xE76FD372u},{608,0,608,80},3,true,false,true},
-    {{4976,0x256275BEu},{5992,0x55EE0B48u},{608,0,608,80},3,true,false,true},
-    {{5252,0x2DBA2F59u},{17020,0xAF26A8FFu},{608,0,608,80},5,true,true,true}
+    {{3844,0x30F54C59u},{452,0x99EA4772u},{192,0,0,0},0,false,false,true},
+    {{4976,0x256275BEu},{5968,0xE76FD372u},{192,0,336,80},3,true,false,true},
+    {{4976,0x256275BEu},{5992,0x55EE0B48u},{192,0,336,80},3,true,false,true},
+    {{5252,0x2DBA2F59u},{17020,0xAF26A8FFu},{576,0,608,80},5,true,true,true}
 };
 inline constexpr UINT maxPixelBytes=17020;
 static_assert(kForward.ps.bytes<=maxPixelBytes && forward::stage==extra_instances12::forwardStage);
@@ -57,6 +57,11 @@ struct Evidence {
     ColourDelta delta{};
     UINT lightBytes=0,cubeFaces=0,shadowSlices=0,alphaChanged=0;
     bool debris=false;
+    // The first proof and the D32 attachment always use private storage.
+    // A direct run becomes irreversible when the native list is submitted.
+    bool direct=false,aliasReady=false;
+    UINT seedCopies=0,returnCopies=0;
+    bool MayReplay() const noexcept {return !proof && !published && !(direct && submitted);}
     unsigned rigidTargets=7;
     bool Forward() const noexcept {return pass==forward::stage;}
     unsigned Colours() const noexcept {return pass==1?(debris?rigidTargets:7u):Forward()?1u:0u;}

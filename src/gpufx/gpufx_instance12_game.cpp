@@ -89,7 +89,7 @@ struct Trial {
         const auto& e=result;
         const bool unavailable=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;
         replayed+=e.replayed;busy+=unavailable;
-        const bool incompatible=e.different && !e.Compatible();
+        const bool incompatible=(e.different && !e.Compatible()) || (e.direct && e.submitted && !e.published);
         const bool refresh=!e.proof && e.failure && !e.submitted && !unavailable &&
                            geometry12::Current() && plan.qualified;
         plan.Complete(e.qualified || e.published,mode==Mode::native,incompatible,unavailable,refresh);
@@ -107,13 +107,15 @@ struct Trial {
             "qualified=%d published=%d replay=%u native=%llu nativeDraws=%llu nativeInstances=%llu "
             "replayed=%llu busy=%llu uploads=%u frozen=%u rounded=%llu unsafe=%llu visibility=%llu "
             "maxSteps=%u roundedBytes=%llu epoch=%llu lights=%u faces=%u shadows=%u alphaDiff=%u "
-            "hostPass=%u variant=%u status=%s hr=%08lX lane=%u cachedDraws=%llu materialDraws=%llu",
+            "hostPass=%u variant=%u status=%s hr=%08lX lane=%u cachedDraws=%llu materialDraws=%llu "
+            "sharedMRT=%d direct=%d targetsIn=%u targetsOut=%u",
             plan.view,e.pass,e.width,e.height,e.slice,e.proof,plan.trials,e.draws,e.instances,e.indices,
             e.submitted,e.streams,e.textures,e.packedBytes,e.bytes,e.changed,e.originalZ,e.candidateZ,
             e.different,e.differentMask,e.x,e.y,e.qualified,e.published,e.replayed,native,commands,instances,
             replayed,busy,e.uploads,e.frozenBytes,e.delta.roundingPixels,e.delta.unsafePixels,
             e.delta.visibilityChanges,e.delta.maxSteps,e.delta.roundedBytes,scene.epoch,e.lightBytes,e.cubeFaces,
-            e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr,run.lane,cached,commands-cached);
+            e.shadowSlices,e.alphaChanged,e.Forward()?1u:e.pass,e.pass,status,e.hr,run.lane,cached,commands-cached,
+            e.aliasReady,e.direct,e.seedCopies,e.returnCopies);
     }
     bool Start(Group& g) noexcept {
         // All lanes can publish together, but only one lane can initiate

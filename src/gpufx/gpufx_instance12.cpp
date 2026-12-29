@@ -1,7 +1,8 @@
 // Preserve the original layout, material views and draw order. Map
 // instances read two VS buffers; ModelDebrisManager instead supplies a
 // rigid 32-byte IA transform and starts its PS texture table at t0.
-// Only private images are ever bound to the D3D12 queue.
+// After an independent private proof, a complete G-buffer can be
+// written through its original shared allocations. D32 stays private.
 #include "gpufx_instance12.h"
 #include "dx12_hub.h"
 #include "gpufx_mesh12_session.h"
@@ -264,7 +265,7 @@ struct Renderer::State {
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11ComputeShader> copy;
     ComPtr<ID3D11Buffer> padding;
-    bool lit=false,rigid=false;
+    bool lit=false,rigid=false,shared=false;
     UINT descriptors=2+kMaxTextures,acceptedColours=0;
     UINT MaterialSlot(UINT i) const noexcept {return rigid?i:2+i;}
     ComPtr<ID3D12Device> device;
@@ -484,6 +485,42 @@ struct Renderer::State {
         INSTANCE_HR(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,common,nullptr,
                     IID_PPV_ARGS(&result)),"native buffer");return true;
     }
+    void DropShared() noexcept {
+        if(!shared)return;
+        for(UINT i=0;i<7;++i)planes[i].work={};
+        shared=false;
+    }
+    bool ShareValidatedOutputs(const Evidence& e) noexcept {
+        // Never mix live and scratch colours. Only the exact seven
+        // single-sample map targets from this completed proof qualify.
+        if(!e.qualified || !e.proof || e.debris || e.pass!=1 || e.Colours()!=7 || !Idle())return false;
+        Link links[7]{};
+        for(UINT i=0;i<7;++i) {
+            const auto& p=planes[i];
+            if(p.slice || !p.source)return false;
+            auto& link=links[i];
+            link.host=p.source;
+            if(!post12::BorrowShared(link.host.Get(),device.Get(),link.gpu.GetAddressOf()))return false;
+            const auto desc=link.gpu->GetDesc();
+            constexpr auto required=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                                     D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+            if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format!=OutputFormat(i,e) ||
+               desc.Width!=e.width || desc.Height!=e.height || desc.SampleDesc.Count!=1 ||
+               desc.SampleDesc.Quality || desc.DepthOrArraySize!=1 || desc.MipLevels!=1 ||
+               (desc.Flags&required)!=required)return false;
+            for(UINT j=0;j<i;++j)
+                if(links[j].host.Get()==link.host.Get() || links[j].gpu.Get()==link.gpu.Get())return false;
+        }
+        // Compare has already mapped every candidate output. No command
+        // can still read the old descriptor set or private render targets.
+        auto handle=rtvs->GetCPUDescriptorHandleForHeapStart();
+        for(UINT i=0;i<7;++i) {
+            planes[i].work=std::move(links[i]);
+            device->CreateRenderTargetView(planes[i].work.gpu.Get(),nullptr,handle);
+            handle.ptr+=rtStep;
+        }
+        shared=true;return true;
+    }
     bool PrepareTargets(Evidence& e) noexcept {
         for(UINT i=e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
@@ -511,15 +548,26 @@ struct Renderer::State {
             if(e.width!=d.Width || e.height!=d.Height)return Fail(e,"output extent");
         }
         if(!e.proof && (acceptedWidth!=e.width || acceptedHeight!=e.height))return Fail(e,"extent changed");
-        // The live depth and colour are never opened by the other API.
-        // D3D11 owns the seed and the final ordered return copies.
-        const UINT64 volume=UINT64(e.width)*e.height*e.PixelBytes();
+        if(shared) {
+            if(e.proof || e.pass!=1 || e.debris || e.Colours()!=7)return Fail(e,"wrong alias pass");
+            for(UINT i=0;i<7;++i) {
+                auto& p=planes[i];
+                ComPtr<ID3D12Resource> alias;
+                if(p.source.Get()!=p.work.host.Get() ||
+                   !post12::BorrowShared(p.source.Get(),device.Get(),alias.GetAddressOf()) ||
+                   alias.Get()!=p.work.gpu.Get())return Fail(e,"MRT identity changed");
+            }
+            e.direct=true;
+        }
+        const UINT64 volume=UINT64(e.width)*e.height*(e.direct?4u:e.PixelBytes());
         if(volume>UINT64(384)*1024*1024)return Fail(e,"private target budget");
         MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
         const UINT64 temporary=e.proof ? UINT64(e.width)*e.height*(lit?16u:12u) : 0;
-        if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<temporary+(planes[7].work.host?0:volume))
+        const auto firstCopy=e.direct ? 7u:e.First();
+        if(e.proof && (!GlobalMemoryStatusEx(&memory) ||
+            memory.ullAvailPageFile<temporary+volume+(128ull<<20)))
             return Fail(e,"temporary proof memory",E_OUTOFMEMORY);
-        for(UINT i=e.First();i<8;i=e.Next(i)) {
+        for(UINT i=firstCopy;i<8;i=e.Next(i)) {
             auto& p=planes[i];
             if(p.work.host) {
                 D3D11_TEXTURE2D_DESC old{};p.work.host->GetDesc(&old);
@@ -550,9 +598,10 @@ struct Renderer::State {
             INSTANCE_HR(host->CreateTexture2D(&d,nullptr,&before),"initial staging");
         }
         Scope scope(dc.Get(),isolated.Get());
-        for(UINT i=first;i<8;i=e.Next(i)) {
+        for(UINT i=firstCopy;i<8;i=e.Next(i)) {
             auto& p=planes[i];
             dc->CopySubresourceRegion(p.work.host.Get(),0,0,0,0,p.source.Get(),p.slice,nullptr);
+            ++e.seedCopies;
         }
         if(before)dc->CopySubresourceRegion(before.Get(),0,0,0,0,planes[first].source.Get(),planes[first].slice,nullptr);
         return true;
@@ -951,7 +1000,7 @@ struct Renderer::State {
         return true;
     }
     void Replay(Evidence& e) noexcept {
-        if(!dc || draws.empty() || e.proof || e.published)return;
+        if(!dc || draws.empty() || !e.MayReplay())return;
         Scope scope(dc.Get(),isolated.Get());
         ID3D11RenderTargetView* rt[7]{};
         for(UINT i=0;i<7;++i)rt[i]=targets[i].Get();
@@ -1209,7 +1258,7 @@ struct Renderer::State {
                         e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
                         e.delta.Record(4,left,right,changes); // RGBA16F
                     } else {
-                        if(rigid && (i==2 || i==4))e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
+                        if(i==2 || i==4)e.alphaChanged+=std::memcmp(left+6,right+6,2)!=0;
                         e.delta.Record(i,left,right,changes);
                     }
                 }
@@ -1230,16 +1279,22 @@ struct Renderer::State {
         ID3D12CommandList* commands[]={list.Get()};queue->ExecuteCommandLists(1,commands);
         e.submitted=e.draws;
         auto hr=queue->Signal(done.Get(),next);
-        if(FAILED(hr)) {
-            // No live target was submitted. The private objects must
-            // remain pinned until the queue has released them.
-            broken=true;serial=next;unsignalled=true;
-            Idle();
-            return Fail(e,"consumer signal",hr);
-        }
         serial=next;
+        if(FAILED(hr)) {
+            // The seven live colours, if present, cannot be replayed.
+            // Re-establish the consumer marker before returning private
+            // depth. An unconfirmed submission keeps its owner pinned.
+            broken=true;unsignalled=true;
+            Idle();
+            if(!e.direct || unsignalled || FAILED(device->GetDeviceRemovedReason()))
+                return Fail(e,"consumer signal",hr);
+        }
         hr=dc->Wait(end11.Get(),next);
-        if(FAILED(hr)){broken=true;return Fail(e,"consumer wait",hr);}
+        if(FAILED(hr)) {
+            broken=true;
+            if(!e.direct || FAILED(device->GetDeviceRemovedReason()) ||
+               FAILED(done->SetEventOnCompletion(next,nullptr)))return Fail(e,"consumer wait",hr);
+        }
         if(e.proof) {
             for(UINT i=e.First();i<8;i=e.Next(i))if(!Compare(i,e))return false;
             if(e.Compatible() && geometry12::Current() && epoch==geometry12::ticket) {
@@ -1247,16 +1302,20 @@ struct Renderer::State {
                 for(UINT i=0;i<draws.size();++i)nextProof[i].Save(draws[i],e);
                 proof.swap(nextProof);acceptedWidth=e.width;acceptedHeight=e.height;
                 acceptedColours=e.Colours();e.qualified=true;
+                e.aliasReady=ShareValidatedOutputs(e);
             }
             return true;
         }
-        if(!geometry12::Current() || epoch!=geometry12::ticket)return Fail(e,"stale proof",E_ABORT);
-        // All fallible work precedes this point. The immediate stream
-        // owns every destination and no failure can replay a partial set.
+        // A live list was authorized immediately before execution.
+        // Its depth must follow the colours even if a reset arrived
+        // during the handoff. A fully private batch remains revocable.
+        if(!e.direct && (!geometry12::Current() || epoch!=geometry12::ticket))
+            return Fail(e,"stale proof",E_ABORT);
         e.published=true;
-        for(UINT i=e.First();i<8;i=e.Next(i)) {
+        for(UINT i=e.direct?7u:e.First();i<8;i=e.Next(i)) {
             auto& p=planes[i];
             dc->CopySubresourceRegion(p.source.Get(),p.slice,0,0,0,p.work.host.Get(),0,nullptr);
+            ++e.returnCopies;
         }
         return true;
     }
@@ -1315,6 +1374,7 @@ bool Renderer::Begin(ID3D11DeviceContext* dc,UINT pass,bool proof,Evidence& e,bo
     auto& s=*state;
     if(s.broken)return Fail(e,"retired queue");
     if(proof) {
+        s.DropShared();
         s.proof.clear();s.images.clear();s.textureBytes=0;s.pipelines.clear();
         s.acceptedWidth=s.acceptedHeight=0;
     }
