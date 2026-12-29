@@ -1357,7 +1357,9 @@ struct Solver::State {
     // *next* advection and pressure solve, never into the read-only grid.
     // These are aperture fluxes and scale with air volume, not another
     // copy of the high-speed plume sampled by a listener near the sill.
-    void MixVents(float dt,Diagnostics& stats,const std::vector<Released>& openings,Grid* pending=nullptr) noexcept {
+    void MixVents(float elapsed,Diagnostics& stats,const std::vector<Released>& openings,Grid* pending=nullptr) noexcept {
+        if(openings.empty())return;
+        const float dt=VentSolver::Interval(elapsed);
         for(const auto& r:openings) {
             if(r.internal)continue;
             const auto& j=r.jet;
@@ -1503,11 +1505,11 @@ std::shared_ptr<const Snapshot> Solver::Step(const Input& in,const Refinement* d
         flux.sample=&grid->values[(k+1)*s.surface+edge.z*s.domain.nx+edge.x].heat;
         flux.saved=&s.fluid[s.At(edge.x,k,edge.z)].heat;
     }
-    if(detail && detail->vents)s.MixVents(dt,result->stats,*detail->vents,grid.get());
+    if(detail && detail->vents)s.MixVents(in.dt,result->stats,*detail->vents,grid.get());
     result->grid=std::move(grid);
     if(!detail) {
         s.vents.Step(in,s.exterior,*result);
-        s.MixVents(dt,result->stats,result->vents);
+        s.MixVents(in.dt,result->stats,result->vents);
         IndexVents(*result);
     }
     result->stats.costMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();

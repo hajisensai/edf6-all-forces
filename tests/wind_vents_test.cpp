@@ -1006,6 +1006,83 @@ void SealedHall() {
     Check(f.out.At(32,6,-48).isolated && !f.out.At(32,6,-48).flow.heat,
           "a replacement shell cannot resurrect discarded thermal history");
 }
+void LongThermalPath() {
+    // A pressure-driven series of full doors has a triangular thermal
+    // system. Solve its exact recurrence directly from the published
+    // signed volume rates, independently of the iterative network.
+    constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+    double worst=0,energy=0;
+    for(const float direction:{-1.f,1.f})for(const float dt:{.175f,.35f,1.f,2.f})
+    for(const unsigned count:{49u,64u,128u}) {
+        Fixture f;f.in.dt=dt;f.Atmosphere({direction*55.f,0,0,50});
+        constexpr float pitch=1.25f,width=2.4f,height=3.f;
+        const float extent=.5f*pitch*count;
+        f.grid->minX=-extent-2.f;f.grid->dx=(2*extent+4)/16.f;
+        f.scene->blocks={Box(0,height*.5f,0,extent,height*.5f,width*.5f)};
+        f.scene->openings={Window(-extent,1.5f,0,-1,0),Window(extent,1.5f,0,1,0,1)};
+        for(unsigned i=1;i<count;++i) {
+            const float x=pitch*i-extent;
+            f.scene->blocks.push_back(Box(x,1.5f,0,.05f,1.5f,width*.5f,1+i));
+            f.scene->openings.push_back(Window(x,1.5f,0,1,0,1+i));
+        }
+        for(auto& o:f.scene->openings){o.width=width-.3f;o.height=height-.5f;}
+        for(unsigned i=0;i<f.pressure.size();++i)f.pressure[i]=direction*(i%16<8 ? 300.f : -300.f);
+        f.Update();
+        Check(f.out.stats.indoorLinks==count-1 && f.out.stats.pressureRooms==count &&
+              f.out.stats.maxImbalance<.0001f && f.out.vents.size()==2*(count+1),
+              "every doorway of a long pressure path carries its own two balanced fluxes");
+        const auto layer=atmo::LayerAt(1.5f);
+        std::vector<double> incoming(count);
+        double supplied=0,stored=0,outside=0;
+        for(const auto& v:f.out.vents) {
+            const auto& j=v.jet;
+            const auto to=j.speed>0 ? v.positive:v.negative,from=j.speed>0 ? v.negative:v.positive;
+            const double mass=dt*4.*j.halfWidth*j.halfHeight*std::abs(j.speed)*layer.DensityAt(j.heat);
+            if(to)incoming.at(to-1)+=mass;
+            if(!from)supplied+=mass*j.heat;
+            else if(!to)outside+=mass*f.out.roomAir.at(from-1).heat;
+            else Check(int(to)-int(from)==int(direction),"one-way heat advances in the measured flow direction");
+        }
+        double expected=50;
+        for(unsigned i=0;i<count;++i) {
+            const unsigned k=direction>0 ? i : count-1-i;
+            const double mass=double(layer.rho)*f.out.chambers->at(k).volume;
+            expected*=incoming[k]/(mass+incoming[k]);
+            const auto t=f.out.roomAir[k].heat;
+            stored+=mass*t;
+            worst=(std::max)(worst,std::abs(expected-t));
+            Check(t>=0 && t<=50 && std::abs(expected-t)<.00001,
+                  "the implicit solution reaches every resolved room without a 48-step truncation");
+        }
+        const double imbalance=cp*std::abs(supplied-outside-stored);
+        energy=(std::max)(energy,imbalance);
+        Check(supplied>0 && imbalance<cp*supplied*1.e-6,"each internal energy transfer cancels at the building boundary");
+    }
+    std::printf("long thermal paths worst %.9g K, %.6g J imbalance\n",worst,energy);
+}
+void WindowInterval() {
+    for(const float elapsed:{.00025f,.175f,.35f,.5f,1.75f,2.f,4.f}) {
+        Fixture f;f.scene->blocks.clear();
+        f.in.dt=elapsed;f.in.bounds={-64,-64,128,128,0,16,16};
+        f.in.inflow={12,0,0,0};f.in.serial=1;f.in.seconds=elapsed;
+        Solver map,local;
+        const auto field=map.Step(f.in);
+        Check(field && field->stats.flowing==2 && field->vents.size()==4,"two verified exterior openings at every tested cadence");
+        double entered=0,exited=0;
+        for(const auto& r:field->vents) {
+            const auto& j=r.jet;
+            const double volume=4.*j.halfWidth*j.halfHeight*std::abs(j.speed)*(std::min)(2.f,elapsed);
+            (j.speed>0 ? exited:entered)+=volume;
+        }
+        Solver::Refinement detail;detail.vents=&field->vents;
+        const auto fine=local.Step(f.in,&detail);
+        for(const auto* p:{field.get(),fine.get()})Check(p && std::abs(p->stats.intake-entered)<1.e-6*entered &&
+              std::abs(p->stats.outflow-exited)<1.e-6*exited,
+              "both exterior levels integrate the exact volume for the interval solved by the room");
+    }
+    Check(!VentSolver::Interval(-1.f) && !VentSolver::Interval(std::numeric_limits<float>::infinity()),
+          "invalid elapsed time does not exchange indoor air");
+}
 void NetworkStress(int trials) {
     unsigned seed=22551;
     const auto random=[&]() {seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
@@ -1204,7 +1281,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();SealedSources();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();SealedSources();LongThermalPath();WindowInterval();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

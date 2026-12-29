@@ -21,6 +21,9 @@ public:
     VentSolver(const VentSolver&)=delete;
     VentSolver& operator=(const VentSolver&)=delete;
 
+    // Both sides of a measured opening use this same time span.
+    // The outdoor transport CFL restriction does not truncate a window.
+    static float Interval(float elapsed) noexcept;
     // pressure: kLevels planes of air pressure offsets (Pa), no ground
     // plane. output.grid already contains the outdoor velocity and heat.
     // Each emitted jet covers a half aperture. Positive flow points out.

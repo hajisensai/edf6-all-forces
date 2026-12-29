@@ -644,9 +644,24 @@ struct Network {
         for(auto& d:b.passages)emit(d.port,d.a,&d);
         for(const auto& n:nodes)stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
         if(!(dt>0))return;
-        // Implicit upwind mixing. The donor's temperature is shared by
-        // both rooms on every iteration and all rooms advance together.
-        for(int pass=0;pass<48;++pass) {
+        // Implicit upwind mixing. Each room retains m/(m+dt*in)
+        // of its initial air. The infinity norm of the iteration matrix
+        // is at most one minus the smallest retained fraction, even in
+        // a closed cycle. Bound the error of the new iterate by both the
+        // propagated input range and the measured change divided by that
+        // fraction. A long passage cannot stop at a fixed room count.
+        constexpr double precision=1.e-7;
+        double bound=90.,retained=1.; // all initial anomalies lie in [-30,60] K
+        for(std::size_t i=0;i<nodes.size();++i) {
+            auto& n=nodes[i];
+            // The pressure workspaces are no longer live. The diagonal
+            // and RHS below both refer to the same implicit exchange.
+            const double mass=n.rho*b.zones[i].volume;
+            n.diagonal=mass+dt*n.incoming;
+            n.base=mass*b.zones[i].heat;
+            retained=(std::min)(retained,mass/n.diagonal);
+        }
+        for(;;) {
             for(auto& n:nodes)n.energy=n.ambient;
             for(const auto& d:b.passages) {
                 auto& a=nodes[d.a];auto& c=nodes[d.b];
@@ -656,14 +671,12 @@ struct Network {
                 }
             }
             double error=0;
-            for(std::size_t i=0;i<nodes.size();++i) {
-                auto& n=nodes[i];const auto& room=b.zones[i];
-                if(!(n.incoming>0))continue;
-                const double m=n.rho*room.volume;
-                const double computed=(m*room.heat+dt*n.energy)/(m+dt*n.incoming);
+            for(auto& n:nodes)if(n.incoming>0) {
+                const double computed=(n.base+dt*n.energy)/n.diagonal;
                 error=(std::max)(error,std::abs(n.temperature-computed));n.temperature=computed;
             }
-            if(error<1.e-7)break;
+            bound-=bound*retained;
+            if(error<=precision*retained || bound<=precision)break;
         }
         for(std::size_t i=0;i<nodes.size();++i)b.zones[i].heat=float(nodes[i].temperature);
     }
@@ -1171,6 +1184,9 @@ struct VentSolver::State {
         }
     }
 };
+float VentSolver::Interval(float elapsed) noexcept {
+    return std::isfinite(elapsed) ? std::clamp(elapsed,0.f,2.f) : 0.f;
+}
 VentSolver::VentSolver()=default;
 VentSolver::~VentSolver()=default;
 VentSolver::VentSolver(VentSolver&&) noexcept=default;
@@ -1207,7 +1223,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     if(s.chambers)output.roomAir.resize(s.chambers->size());
     stats.apertures=s.apertures;stats.open=s.open;
     output.vents.reserve(2ull*s.open);
-    const float dt=std::isfinite(input.dt) ? std::clamp(input.dt,0.f,2.f) : 0.f;
+    const float dt=Interval(input.dt);
     if(dt>0) {
         // Building fabric slowly cools the air; ventilation below removes
         // a separate, measured amount of heat determined by intake mass.
