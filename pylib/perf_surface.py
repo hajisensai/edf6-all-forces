@@ -166,3 +166,60 @@ def review(text: str) -> dict:
                 isolated=isolated, origins=origins,
                 targets=targets, viewports=viewports, unchanged=bool(unchanged and requests and devices and targets),
                 offline=bool(offline and requests and targets), first=first, last=last, mode=mode, presented=presented)
+
+
+# Separate verification for a bounded RCOV interval. The existing whole-run
+# review above retains all of its periodic and swap-chain requirements.
+_EDGE_TARGET = re.compile(
+    rf"RVIEW targets=(before|after) extent={_FULL} rect={_FULL} hdr=5/5 depth=2/2 gbuffer=8/8 "
+    rf"scratch=4/4 slot=0,0 renderer=0,0 client=({_SIZE}) physical=1 offline=1 verified=1")
+_EDGE_OUTPUT = re.compile(
+    rf"RVIEW output=(before|after) chain={_FULL}x1 buffers=2/2 flip=4 windowed=1 colour={_FULL}x8 "
+    rf"format=(10|24|28|87) quality=FFFFFFFF viewport={_FULL} origin=0,0 count=1 sameContext=1 verified=1")
+
+
+def review_window(text: str) -> dict:
+    """Require live measurements around one trace, independently of later map transitions."""
+    lines = text.splitlines()
+    events = []
+    clients, formats = set(), set()
+    issues = []
+    for index, line in enumerate(lines):
+        if 'RVIEW ' not in line and 'RCOV ' not in line:
+            continue
+        body = _TIME.sub('',line.strip().lstrip('\ufeff'))
+        if hit := _EDGE_TARGET.fullmatch(body):
+            events.append(('targets-'+hit[1], index))
+            clients.add(hit[2])
+        elif hit := _EDGE_OUTPUT.fullmatch(body):
+            events.append(('output-'+hit[1], index))
+            formats.add(hit[2])
+        elif 'RVIEW ' in body:
+            issues.append(f'invalid RCOV surface observation at line {index+1}')
+        elif body.startswith('RCOV begin '):
+            events.append(('begin',index))
+        elif body.startswith('RCOV end '):
+            events.append(('end',index))
+    expected = ['targets-before','output-before','begin','end','targets-after','output-after']
+    if [tag for tag,_ in events] != expected:
+        issues.append('missing, repeated or unordered RCOV surface observations')
+        return dict(verified=False,problems=issues,scope='window')
+    # No synthetic replacement of an incomplete periodic witness. Only
+    # observations up to and including the independent after-edge count.
+    prefix = '\n'.join(lines[:events[-1][1]+1])
+    setup = review(prefix)
+    issues.extend(setup['problems'])
+    direct = re.findall(r'PRESENT12 direct 3840x2160 source_samples=8 format=(10|24|28|87) status=00000000 active',prefix)
+    if clients != {setup['client']} or len(direct) != 1 or formats != set(direct):
+        issues.append('changed client or presentation format at RCOV edges')
+    from render_coverage import parse
+    try:
+        trace = parse(lines)
+        end = trace['end'] or {}
+        if (not trace['finished'] or trace['sessions'] != 1 or any(f['worlds'] != 1 for f in trace['frames'])
+                or any(end.get(k) for k in ('losses','otherWorld','otherPresent','menu'))):
+            issues.append('incomplete or interrupted view during RCOV')
+    except ValueError:
+        issues.append('unparseable RCOV frame ledger')
+    return dict(verified=not issues,scope='window',problems=issues,observations={k:n+1 for k,n in events},
+                client=setup['client'],source=setup['source'],device=setup['device'],presentation=setup['presented'])

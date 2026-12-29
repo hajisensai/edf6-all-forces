@@ -1,3 +1,4 @@
+#include "render_transfer11.h"
 #include "render_coverage.h"
 #include "fp_skin_gpu.h"
 #include "plugin_log.h"
@@ -37,7 +38,7 @@ bool Read(ID3D11Device* device,ID3D11Buffer* source,std::vector<unsigned char>& 
     ComPtr<ID3D11Buffer> staging;
     if(FAILED(device->CreateBuffer(&desc,nullptr,&staging)))return false;
     ComPtr<ID3D11DeviceContext> immediate;device->GetImmediateContext(&immediate);
-    immediate->CopyResource(staging.Get(),source);
+    crew::coverage::Host11(crew::coverage::HostStage::skin,immediate).CopyResource(staging.Get(),source);
     bytes.resize(desc.ByteWidth);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if(FAILED(immediate->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))return false;

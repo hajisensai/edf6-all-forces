@@ -1,6 +1,7 @@
 // Native peer of gpufx_compute.cpp. It owns all fourteen original kernels.
 // The DX11 resources remain a complete rollback state at every stage,
 // including the intermediate clear/shift/spawn and volume boundaries.
+#include "../render_transfer11.h"
 #include "gpufx_compute12_bridge.h"
 #include "dx12_hub.h"
 #include "gpufx_compile_defs.h"
@@ -208,8 +209,8 @@ struct Solver::Impl {
         // The final CopyTiles consumes the tile pool after the 12 fence.
         // Let the last DX11 reader retire before releasing that mapping.
         if(dc&&SUCCEEDED(bridge.owner->GetDeviceRemovedReason()) &&
-           SUCCEEDED(dc->Signal(bridge.before11.Get(),bridge.value+1))) {
-            dc->Flush();bridge.before->SetEventOnCompletion(bridge.value+1,nullptr);
+           SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::compute,dc).Signal(bridge.before11.Get(),bridge.value+1))) {
+            crew::coverage::Host11(crew::coverage::HostStage::compute,dc).Flush();bridge.before->SetEventOnCompletion(bridge.value+1,nullptr);
         }
         if(bridge.done->GetCompletedValue()<submitted)bridge.done->SetEventOnCompletion(submitted,nullptr);
     }
@@ -550,7 +551,7 @@ struct Solver::Impl {
         if(complete<s.fence) {
             // Reuse a submission only after the upload and descriptor
             // table have actually finished on the direct queue.
-            context->Flush();
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).Flush();
             if(!Check(bridge.done->SetEventOnCompletion(s.fence,nullptr),"retire upload"))return false;
         }
         return true;

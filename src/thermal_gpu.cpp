@@ -1,3 +1,4 @@
+#include "render_transfer11.h"
 #include "render_coverage.h"
 #include "thermal_gpu.h"
 
@@ -834,8 +835,8 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
     context->Unmap(state.surfaceConstants.Get(),0);
     ID3D11Buffer* cb=state.surfaceConstants.Get();
     context->PSSetConstantBuffers(1,1,&cb);
-    context->CopyResource(state.colorCopy.Get(), color.Get());
-    context->CopyResource(state.depthCopy.Get(), state.sceneDepth.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopyResource(state.colorCopy.Get(), color.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopyResource(state.depthCopy.Get(), state.sceneDepth.Get());
     ID3D11RenderTargetView* target = targets[0].Get();
     context->OMSetRenderTargets(1, &target, nullptr);
     context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
@@ -917,7 +918,7 @@ bool Renderer::NightVision(ID3D11DeviceContext* context, const NightLook& look) 
     // The same isolation as Composite: the native pipeline bindings are swapped out whole and come back untouched.
     ScopedContextState restore(state.context1.Get(), state.isolatedState.Get());
     context->ClearState();
-    context->CopySubresourceRegion(slot->texture.Get(), 0, box.left, box.top, 0, color.Get(), 0, &box);
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopySubresourceRegion(slot->texture.Get(), 0, box.left, box.top, 0, color.Get(), 0, &box);
     ID3D11RenderTargetView* target = targets[0].Get();
     context->OMSetRenderTargets(1, &target, nullptr);
     context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);

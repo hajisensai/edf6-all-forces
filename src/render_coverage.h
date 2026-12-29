@@ -22,6 +22,17 @@ enum class Channel : unsigned char {
     ambient_occlusion, clusters, ray_dispatch, scars, ray_pack, cloud, haze, trails,
     gpufx_inline, particle_indirect, refraction, Count
 };
+// Host transfers have their own render-thread window. They are never
+// reported as draws/dispatches or a measure of device completion.
+enum class HostStage : unsigned char {
+    effects, cloud, rays, present, flip, terrain, terrain_color, model, instances, shared_pages,
+    ui, hud, msaa, trails, compute, occlusion, cluster, decal, fxaa, layer, leaf, lighting, marks,
+    plant, sky, post, voxel, thermal, pip, skin, retirement, world, material, Count
+};
+enum class HostOp : unsigned char {
+    CopyResource, CopySubresourceRegion, CopyStructureCount, CopyTiles, ResolveSubresource,
+    UpdateSubresource, Signal, Wait, Flush, Count
+};
 constexpr unsigned kChannelPrefix=0xFF000000u;
 constexpr unsigned Tag(Channel channel) noexcept {
     return channel!=Channel::unknown && unsigned(channel)<unsigned(Channel::Count)
@@ -41,6 +52,7 @@ namespace detail {
 inline std::atomic<bool> configured{false},listening{false};
 void Record(unsigned source,Op op,Path path,unsigned calls) noexcept;
 void Publication(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept;
+void HostTransfer(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept;
 void MarkWorld(const void* context,bool offline) noexcept;
 void Boundary(const void* chain,bool success) noexcept;
 }

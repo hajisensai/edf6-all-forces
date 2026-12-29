@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_post12.h"
 #include "gpufx_retire12.h"
 #include "../edf_layout.h"
@@ -152,7 +153,7 @@ struct Command {
         context->VSSetShader(nullptr,nullptr,0);
         ID3D11SamplerState* sampler=nullptr;
         context->CSSetSamplers(0,1,&sampler);
-        context->UpdateSubresource(finalCB,0,nullptr,stats.finalConstants,0,0);
+        crew::coverage::Host11(crew::coverage::HostStage::post,context).UpdateSubresource(finalCB,0,nullptr,stats.finalConstants,0,0);
         context->CSSetConstantBuffers(2,1,&finalCB);
         Put<void*>(native,0x9C0,nullptr);Put<void*>(native,0x990,nullptr);
         Put<void*>(native,0xC48,nullptr);Put(native,0xF08,finalCB);

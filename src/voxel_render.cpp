@@ -1,5 +1,6 @@
 // Voxel buildings: the surface in the game's own passes (voxel_render.h says how and on which threads; the parts that need no
 // game are in voxel_render_logic.h). Addresses: EDF.dll TimeDateStamp 0x678CCB46, docs/voxel-render-re.md.
+#include "render_transfer11.h"
 #include "voxel_render_logic.h"
 #include "voxel_stock_look.h"
 #include "edf_layout.h"
@@ -590,7 +591,7 @@ bool Ask(ID3D11DeviceContext* context,Model& m) noexcept {
         c.source[k]->GetDesc(&d);
         d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;d.StructureByteStride=0;
         if(FAILED(device->CreateBuffer(&d,nullptr,&c.staging[k])))return false;
-        context->CopyResource(c.staging[k].Get(),c.source[k].Get());
+        crew::coverage::Host11(crew::coverage::HostStage::voxel,context).CopyResource(c.staging[k].Get(),c.source[k].Get());
     }
     return true;
 }

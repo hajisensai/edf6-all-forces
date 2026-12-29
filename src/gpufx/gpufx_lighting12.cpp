@@ -1,6 +1,7 @@
 // Execute the game's original light programs on a native D3D12 list.
 // D3D11 supplies the already-bound inputs and receives one verified image.
 // Anonymous shared textures stay read/copy-only. The sole UAV is private.
+#include "../render_transfer11.h"
 #include "gpufx_lighting12.h"
 #include "gpufx_retire12.h"
 #include <dxgi1_4.h>
@@ -495,7 +496,7 @@ struct Proof {
         for(UINT y=0;y<s.h;y+=stripe) {
             if(!c.Current())return Fail(s,"world-changed",E_ABORT);
             const D3D11_BOX band{0,y,0,s.w,(std::min)(s.h,y+stripe),1};
-            for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(rows[i].Get(),0,0,0,0,sources[i],0,&band);
+            for(UINT i=0;i<3;++i)crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopySubresourceRegion(rows[i].Get(),0,0,0,0,sources[i],0,&band);
             D3D11_MAPPED_SUBRESOURCE data[3]{};
             for(UINT i=0;i<3;++i) {
                 const auto hr=dc->Map(rows[i].Get(),0,D3D11_MAP_READ,0,&data[i]);
@@ -567,17 +568,17 @@ struct Mirror {
     Transport plan;
     ID3D12Resource* Image() const noexcept {return texture?texture.Get():shared.gpu.Get();}
     void Copy(ID3D11DeviceContext4* dc,ID3D11Texture2D* input,Stats& s) const noexcept {
-        if(!texture){dc->CopyResource(shared.host.Get(),input);++s.copies11;return;}
+        if(!texture){crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(shared.host.Get(),input);++s.copies11;return;}
         const auto shape=texture->GetDesc();
         plan.Each(shape,[&](UINT id,UINT x,UINT y,UINT,UINT){
             // A depth-bound source must be copied as a whole subresource
             // into an equal-size image before it can enter the atlas.
             if(depthSlice) {
                 const auto level=id%shape.MipLevels;
-                dc->CopySubresourceRegion(depthSlice.Get(),level,0,0,0,input,id,nullptr);
-                dc->CopySubresourceRegion(shared.host.Get(),0,x,y,0,depthSlice.Get(),level,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopySubresourceRegion(depthSlice.Get(),level,0,0,0,input,id,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopySubresourceRegion(shared.host.Get(),0,x,y,0,depthSlice.Get(),level,nullptr);
                 ++s.copies11;
-            } else dc->CopySubresourceRegion(shared.host.Get(),0,x,y,0,input,id,nullptr);
+            } else crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopySubresourceRegion(shared.host.Get(),0,x,y,0,input,id,nullptr);
             ++s.copies11;
         });
     }
@@ -669,14 +670,14 @@ struct Transfer {
         auto region=[&](const Span& a,ID3D11Buffer* from){
             if(!a.bytes)return;
             const D3D11_BOX box{a.src,0,0,a.src+a.bytes,1,1};
-            dc->CopySubresourceRegion(linear.Get(),0,a.dst,0,0,from,0,&box);++s.copies11;
+            crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopySubresourceRegion(linear.Get(),0,a.dst,0,0,from,0,&box);++s.copies11;
         };
         for(UINT i=0;i<3;++i)region(b.plan.cb[i],b.constants11[i].Get());
         for(UINT i=0;i<5;++i)region(b.plan.srv[i],b.lights[i].Get());
         const D3D11_TILED_RESOURCE_COORDINATE zero{};
         const D3D11_TILE_REGION_SIZE area{count,FALSE,0,0,0};
-        dc->CopyTiles(tile.Get(),&zero,&area,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-        dc->CopyResource(atlas.host.Get(),tile.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyTiles(tile.Get(),&zero,&area,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+        crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(atlas.host.Get(),tile.Get());
         s.copies11+=2;
     }
 };
@@ -750,11 +751,11 @@ struct Renderer::Impl {
         // producer, even if the consumer was never submitted.
         if(!dc || !device)return;
         if(produced && ready && ready->GetCompletedValue()<produced && SUCCEEDED(graphics->GetDeviceRemovedReason())) {
-            dc->Flush();ready->SetEventOnCompletion(produced,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).Flush();ready->SetEventOnCompletion(produced,nullptr);
         }
         if(serial && done && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
            SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
     }
     bool Budget(UInt64 bytes,Stats& s) const noexcept {
@@ -1049,9 +1050,9 @@ struct Renderer::Impl {
     }
     bool Kick(Packet& p,bool proof,Stats& s) noexcept {
         const auto next=serial+1;
-        LIGHT_HR(dc->Signal(ready11.Get(),next),"producer signal");
+        LIGHT_HR(crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).Signal(ready11.Get(),next),"producer signal");
         produced=next;
-        dc->Flush();
+        crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).Flush();
         LIGHT_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* batch[]={p.prime.Get(),p.list.Get()};
         queue->ExecuteCommandLists(proof?2u:1u,batch+(proof?0:1));
@@ -1067,7 +1068,7 @@ struct Renderer::Impl {
         }
         p.serial=serial=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
@@ -1077,7 +1078,7 @@ struct Renderer::Impl {
     bool Submit(Packet& p,const Bound& b,const Command& c,Proof* proof,Stats& s) noexcept {
         retirement.touched=true;
         Isolation isolatedScope(dc.Get(),isolated.Get());
-        if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
+        if(proof)crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(proof->before.Get(),b.target.Get());
         for(auto slot:slots)if(b.images[slot].texture && !(s.sharedMask&(1u<<slot))) {
             mirrors[slot].Copy(dc.Get(),b.images[slot].texture.Get(),s);
         }
@@ -1086,10 +1087,10 @@ struct Renderer::Impl {
         if(!c.Current())return Fail(s,"world changed",E_ABORT);
         // Full coverage is guaranteed by the verified thread-group
         // layout and t0 dimensions. Only this copy publishes to the host.
-        dc->CopyResource(b.target.Get(),returned.host.Get());++s.copies11;
+        crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(b.target.Get(),returned.host.Get());++s.copies11;
         if(proof) {
-            dc->CopyResource(proof->published.Get(),b.target.Get());
-            dc->CopyResource(b.target.Get(),proof->before.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(proof->published.Get(),b.target.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(b.target.Get(),proof->before.Get());
         }
         return true;
     }

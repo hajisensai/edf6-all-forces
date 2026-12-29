@@ -145,7 +145,7 @@ class Audit(unittest.TestCase):
 
     def test_multiscene_split(self):
         m,r=fixture()
-        r2=b'ignored scene\r\n'
+        r2=b'MESH12 coverage pass=0 views=1 native=12 replayed=991 refused=0\r\n'
         m['targets'].append(dict(map='other',mission='range:8'))
         m['entries'].append(dict(target=m['targets'][1],problems=[],entered=True))
         m['render_capture']['log_sha256']=digest(r+r2)
@@ -153,6 +153,7 @@ class Audit(unittest.TestCase):
         observed=report.audit(m,r+r2)
         self.assertTrue(observed['verified'])
         self.assertEqual(observed['identity']['map'],'A')
+        self.assertEqual(next(r for r in observed['latest_counters'] if 'MESH12 coverage' in r['label'])['replayed'],71)
         cut=r.index(b'RCOV end')
         for name,pair in enumerate((r[:cut],r[cut:]+r2)):
             m['render_capture']['scenes'][name].update(length=len(pair),log_sha256=digest(pair))
@@ -178,6 +179,21 @@ class Audit(unittest.TestCase):
         self.assertFalse(combined['verified'])
         self.assertIn('无记录','\\n'.join(report.markdown(combined)))
         self.assertFalse(report.compare(item,report.audit(*fixture(control=True)))['matched'])
+
+    def test_transfer_accounting_never_rewrites_draw_coverage(self):
+        def v5(raw):
+            return (raw.replace(b'version=3',b'version=5')
+                       .replace(b'RCOV frame id=',b'RCOV host11 frame=1 part=1 data=7.0.4,7.3.5,8.8.6,\r\nRCOV frame id=')
+                       .replace(b'badCredit=0',b'badCredit=0 transfers=15 hostRows=3 hostParts=1 failedSync=0 otherHost=0'))
+        observed=report.audit(*fixture(edit=v5))
+        self.assertTrue(observed['verified'],observed['problems'])
+        self.assertEqual(observed['trace']['totals']['calls'],36)
+        self.assertEqual(observed['trace']['host11']['data'],9)
+        self.assertEqual(observed['trace']['host11']['synchronization'],6)
+        self.assertEqual(observed['trace']['host11']['by_stage']['model']['CopyTiles'],5)
+        other=report.audit(*fixture(edit=lambda raw:v5(raw).replace(b'otherHost=0',b'otherHost=1')))
+        self.assertFalse(other['verified'])
+        self.assertEqual(other['trace']['totals'],observed['trace']['totals'])
 
     def test_same_size_different_format_is_not_a_match(self):
         other=report.audit(*fixture('B',edit=lambda r:r.replace(b'format=28',b'format=87')))

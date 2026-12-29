@@ -90,9 +90,9 @@ struct Controls {
         ms::Isolation scope(dc,scratch);
         if(!stage) {
             const UINT zero[4]{};dc->ClearUnorderedAccessViewUint(results.Get(),zero);
-            dc->ResolveSubresource(images.resolve[0].Get(),0,c.dest.Get(),0,ms::colour);
+            crew::coverage::Host11(crew::coverage::HostStage::hud,dc).ResolveSubresource(images.resolve[0].Get(),0,c.dest.Get(),0,ms::colour);
         }
-        dc->ResolveSubresource(images.resolve[1].Get(),0,images.trial.Get(),0,ms::colour);
+        crew::coverage::Host11(crew::coverage::HostStage::hud,dc).ResolveSubresource(images.resolve[1].Get(),0,images.trial.Get(),0,ms::colour);
         ID3D11ShaderResourceView* srv[]={images.inputs[0].Get(),images.inputs[1].Get(),
                                          images.inputs[2].Get(),images.inputs[3].Get()};
         dc->CSSetShader(shaders[stage].Get(),nullptr,0);
@@ -102,7 +102,7 @@ struct Controls {
         dc->ClearState();
         if(stage) {
             const D3D11_BOX box{0,0,0,bytes,1,1};
-            dc->CopySubresourceRegion(readback.Get(),0,0,0,0,data.Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::hud,dc).CopySubresourceRegion(readback.Get(),0,0,0,0,data.Get(),0,&box);
         }
     }
     bool Read(ID3D11DeviceContext* dc,BatchEvidence& e) noexcept {

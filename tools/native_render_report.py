@@ -95,6 +95,9 @@ def _trace_info(trace):
         diagnostics.append('multi-view capture')
     if any(f['calls'] == 0 for f in trace['frames']):
         diagnostics.append('empty frame')
+    host = trace.get('host11')
+    if host and (host['failed_sync'] or host['excluded']):
+        diagnostics.append('failed or untrusted host transfer calls')
     by_site = {}
     channels = trace.get('channels', {})
     tagged_main = {p: sum(s['by_path'][p] for s in channels.values()) for p in ('Game11','Native12')}
@@ -140,6 +143,7 @@ def _trace_info(trace):
     info = dict(scope=trace['scope'], version=trace['begin']['version'], frames=n,
                 goal=trace['begin']['goal'], delay=trace['begin'].get('delayMs'),
                 end=end, catalog=trace['catalog'], totals=totals, sites=list(by_site.values()), channels=channels,
+                host11=host,
                 missing_original_counts=unresolved, chain_api=holder,
                 support11=sum(totals['by_path'][k] for k in ('Extra11','Bridge11','Proof11')))
     return info, diagnostics
@@ -174,6 +178,7 @@ def _identity(meta, raw, trace, text, problems):
     if not targets or targets != meta.get('targets') or any(not e.get('entered') or e.get('problems') for e in entries):
         problems.append('unverified scene')
     index = 0 if len(entries) == 1 else None
+    one_scene = None
     ini = {}
     for item in meta.get('ini', ()):
         key, sep, value = item.partition('=')
@@ -217,6 +222,7 @@ def _identity(meta, raw, trace, text, problems):
                 problems.append('in-session INI changed')
             if b'RCOV begin ' in data and b'RCOV end ' in data:
                 observed.append(number)
+                one_scene=data
         if len(observed) == 1 and observed[0] < len(entries):
             index = observed[0]
         else:
@@ -225,7 +231,16 @@ def _identity(meta, raw, trace, text, problems):
     direct = re.findall(r'\bPRESENT12 direct ([1-9]\d*x[1-9]\d*) source_samples=([1-9]\d*) format=(\d+) '
                         r'status=00000000 active\b', text)
     output = f'{direct[0][0]}x{direct[0][1]} fmt={direct[0][2]}' if len(direct) == 1 else None
-    if not surface['verified']:
+    window = None
+    if 'RVIEW ' in text:
+        # A later map cannot supply missing evidence for an earlier one.
+        window = perf_surface.review_window(text)
+        if one_scene is None or one_scene.count(b'RVIEW ') != 4:
+            window['verified'] = False
+            window['problems'].append('camera receipts outside this scene')
+        if not window['verified']:
+            problems.append('4K/8x RCOV surface witnesses invalid')
+    elif not surface['verified']:
         problems.append('full 4K/8x surface evidence unavailable')
     target = (targets[index] or {}) if index is not None and targets else {}
     group = dict(crew=crew, fleet=capture.get('fleet_sha256') or fleet.get('active_sha256'),
@@ -233,16 +248,24 @@ def _identity(meta, raw, trace, text, problems):
                  engine=capture.get('engine_sha256'))
     profile = dict(active=capture.get('active_ini_sha256'), environment=capture.get('environment_sha256'),
                    window=(trace['begin']['goal'],trace['begin'].get('delayMs')),
-                   output=output, surface=surface['verified'], version=trace['begin']['version'])
+                   output=output, surface=(window or surface)['verified'], version=trace['begin']['version'],
+                   edge_checks=bool(window))
     if not target.get('map') or not target.get('mission'):
         problems.append('scene lacks map or mission identity')
-    return dict(map=target.get('map'), mission=target.get('mission'), scene_index=index,
+    identity = dict(map=target.get('map'), mission=target.get('mission'), scene_index=index,
                 scene_count=len(entries), fixture_sha256=_signature(target), surface=surface['verified'], output=output,
-                builds=group, profile_sha256=_signature(profile), routes=flags,
+                window_surface=window, builds=group, profile_sha256=_signature(profile), routes=flags,
                 before_ini=capture.get('before_ini_sha256'), baseline_sha256=_signature(dict(
                     before=capture.get('before_ini_sha256'), settings=options,
                     environment=profile['environment'], window=profile['window'], surface=profile['surface'],
-                    output=output, version=profile['version'])))
+                    output=output, edge_checks=profile['edge_checks'], version=profile['version'])))
+    # A later camera can reset the counters or reuse a lane number. Never
+    # label its final cumulative record as an observation of the first.
+    if len(entries) == 1:
+        return identity,text
+    if index is not None and one_scene and capture['scenes'][index].get('log_sha256') == _sha(one_scene):
+        return identity,one_scene.decode('utf-8-sig',errors='replace')
+    return identity,''
 
 
 def audit(metadata, raw: bytes) -> dict:
@@ -252,18 +275,18 @@ def audit(metadata, raw: bytes) -> dict:
         # A load failure has no denominator. Retain a diagnostic entry in
         # a multi-run review instead of fabricating a zero-traffic frame.
         problems = ['no RCOV sample before driver failure']
-        identity = _identity(metadata,raw,{'begin':{'goal':None,'version':None}},text,problems)
+        identity,_ = _identity(metadata,raw,{'begin':{'goal':None,'version':None}},text,problems)
         return dict(identity=identity, source_sha256=_sha(raw), trace=None,
                     latest_counters=[], problems=problems, verified=False)
     trace = rc.parse(text.splitlines())
     facts, problems = _trace_info(trace)
-    identity = _identity(metadata, raw, trace, text, problems)
+    identity,scene_text = _identity(metadata, raw, trace, text, problems)
     if trace['begin']['version'] < 3:
         problems.append('no independent replacement receipts')
     if facts['missing_original_counts']:
         problems.append('uncounted native-to-original mapping')
     return dict(identity=identity, source_sha256=_sha(raw), trace=facts,
-                latest_counters=_snapshots(text), problems=problems, verified=not problems)
+                latest_counters=_snapshots(scene_text), problems=problems, verified=not problems)
 
 
 def load_run(path: Path) -> dict:
@@ -389,6 +412,8 @@ def markdown(report):
         yield ''
         surface = ident.get('output') or '未识别'
         yield f"实际呈现源 {surface}。完整 4K/8× 核验{'通过' if ident['surface'] else '未通过或缺少记录'}。"
+        if ident.get('window_surface'):
+            yield '同场调用窗口前后独立设备与视口核验' + ('通过。' if ident['window_surface']['verified'] else '未通过。')
         if not f:
             yield '启动或加载中断，未记录完整调用窗口。'
             yield ''
@@ -438,6 +463,22 @@ def markdown(report):
             yield ''
             yield from _table(['通道',*rc.PATHS],
                               [[k, *(s['by_path'][p] for p in rc.PATHS)] for k,s in f['channels'].items()])
+        host=f['host11']
+        if host is not None:
+            yield ''
+            yield '### D3D11 上下文 · 搬运与同步'
+            yield ''
+            yield (f"显式搬运 {host['data']:,} 次，同步 {host['synchronization']:,} 次，其中围栏错误 "
+                   f"{host['failed_sync']:,} 次，另有其他线程或上下文 {host['excluded']:,} 次。")
+            yield '这些调用已从 D3D11 API 返回。只含已标记入口，不推算字节量或 GPU 完成时间，不与绘制和派发重复累计。'
+            yield ''
+            yield from _table(['通道', *rc.HOST_OPS],
+                              [[name, *(values.get(op,0) for op in rc.HOST_OPS)]
+                               for name,values in host['by_stage'].items()])
+            yield ''
+        else:
+            yield '旧版没有独立的 D3D11 搬运与同步记录。'
+            yield ''
         snapshots=run['latest_counters']
         if snapshots:
             yield ''

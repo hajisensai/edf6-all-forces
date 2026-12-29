@@ -262,17 +262,56 @@ void ReportDevice(void* renderer,bool made) noexcept {
         desc.SampleDesc.Count,static_cast<unsigned long long>(physical.Width),physical.Height,physical.SampleDesc.Count,
         client.w,client.h,same,setup.device);
 }
+// Two extra, read-only surveys bracket the bounded software sample.
+// Re-read the swap chain and both D3D12 resources on its render thread.
+// This has its own log namespace and cannot fill a missing whole-run sample.
+void WindowOutput(ID3D11DeviceContext* dc,unsigned edge,const D3D11_VIEWPORT& vp,UINT count,bool correct) noexcept {
+    auto* chain=At<IDXGISwapChain*>(image+kRenderer,kRendererChain);
+    DXGI_SWAP_CHAIN_DESC desc{};
+    ComPtr<ID3D11Texture2D> source;
+    ComPtr<ID3D12Resource> back[2];
+    const char* label=edge==1 ? "before" : "after";
+    if(!chain || FAILED(chain->GetDesc(&desc)) || FAILED(CaptureBackBuffer(chain,&source)) || !source ||
+       desc.BufferCount!=2 || FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back[0]))) || !back[0] ||
+       FAILED(chain->GetBuffer(1,IID_PPV_ARGS(&back[1]))) || !back[1] || back[0].Get()==back[1].Get()) {
+        Log("RVIEW output=%s verified=0",label);return;
+    }
+    ComPtr<ID3D11Device> owner;
+    ComPtr<ID3D11DeviceContext> context;
+    source->GetDevice(&owner);
+    if(owner)owner->GetImmediateContext(&context);
+    D3D11_TEXTURE2D_DESC c{};source->GetDesc(&c);
+    unsigned matched=0;
+    for(const auto& slot:back) {
+        const auto surface=slot->GetDesc();
+        if(surface.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && surface.Width==full.w &&
+           surface.Height==full.h && surface.Format==c.Format && surface.DepthOrArraySize==1 &&
+           surface.MipLevels==1 && surface.SampleDesc.Count==1 && !surface.SampleDesc.Quality)++matched;
+    }
+    const bool valid=correct && matched==2 && context.Get()==dc && desc.OutputWindow==setup.window &&
+        desc.Windowed && desc.SwapEffect==DXGI_SWAP_EFFECT_FLIP_DISCARD && desc.SampleDesc.Count==1 &&
+        !desc.SampleDesc.Quality && desc.BufferDesc.Width==full.w && desc.BufferDesc.Height==full.h &&
+        c.Width==full.w && c.Height==full.h && c.MipLevels==1 && c.ArraySize==1 &&
+        c.Format==desc.BufferDesc.Format && c.SampleDesc.Count==8 && c.SampleDesc.Quality==UINT_MAX;
+    Log("RVIEW output=%s chain=%ux%ux%u buffers=%u/%u flip=%u windowed=%d colour=%ux%ux%u "
+        "format=%u quality=%08X viewport=%.0fx%.0f origin=%.0f,%.0f count=%u sameContext=%d verified=%d",
+        label,desc.BufferDesc.Width,desc.BufferDesc.Height,desc.SampleDesc.Count,matched,desc.BufferCount,
+        unsigned(desc.SwapEffect),desc.Windowed,c.Width,c.Height,c.SampleDesc.Count,unsigned(c.Format),
+        c.SampleDesc.Quality,double(vp.Width),double(vp.Height),double(vp.TopLeftX),double(vp.TopLeftY),count,
+        context.Get()==dc,valid);
+}
 void Viewport(ID3D11DeviceContext* dc,const void* commander) noexcept {
     if(!dc || !commander || At<unsigned>(commander,0xE4)!=0)return;
     D3D11_VIEWPORT vp{};UINT count=1;
     dc->RSGetViewports(&count,&vp);
     const bool correct=count==1 && vp.TopLeftX==0.f && vp.TopLeftY==0.f &&
                        vp.Width==float(full.w) && vp.Height==float(full.h);
-    if(correct || wantViewport.exchange(false,std::memory_order_acq_rel)) {
-        wantViewport.store(false,std::memory_order_release);
+    const auto edge=windowEdge.exchange(0,std::memory_order_acq_rel);
+    if(wantViewport.exchange(false,std::memory_order_acq_rel)) {
         Log("PERF SURFACE viewport=%.0fx%.0f origin=%.0f,%.0f count=%u verified=%d",
             double(vp.Width),double(vp.Height),double(vp.TopLeftX),double(vp.TopLeftY),count,correct);
     }
+    if(edge)WindowOutput(dc,edge,vp,count,correct);
 }
 unsigned CountPlanes(const Byte* owner,unsigned first,unsigned count,Size expected,DXGI_FORMAT format) noexcept {
     if(!owner)return 0;
@@ -288,12 +327,18 @@ void AuditFrame() noexcept {
     // Game thread, after the frame has been handed to the renderer.
     // Read actual texture descriptors only from the live primary slot.
     static unsigned frame=0;
-    static bool reported=false;
-    if(++frame%((reported) ? 600u : 30u))return;
+    static bool reported=false,seen=false,sentBefore=false,sentAfter=false;
+    const bool regular=++frame%((reported) ? 600u : 30u)==0;
+    const bool capture=coverage::Requested(),recording=capture && coverage::Enabled();
+    if(recording)seen=true;
+    const bool before=capture && !seen && !sentBefore && regular;
+    const bool after=capture && seen && !recording && !sentAfter && !windowEdge.load(std::memory_order_acquire);
+    if(!regular && !after)return;
     if(!ConfirmedOfflineSession()) {
         if(InSession()) {
             active.store(false,std::memory_order_release);
             wantViewport.store(false,std::memory_order_release);
+            windowEdge.store(0,std::memory_order_release);
             Log("PERF SURFACE refused reason=network");
         }
         return;
@@ -319,6 +364,16 @@ void AuditFrame() noexcept {
     const auto half=CountPlanes(scratch,0xBD8,4,{full.w/2,full.h/2},DXGI_FORMAT_R16G16B16A16_FLOAT);
     const bool valid=same && area==full && render==full && hdr==5 && depth==2 && mrt==8 && half==4 &&
                      (!setup.wide || (origin==Size{} && screen==Size{}));
+    if(before || after) {
+        const bool exact=valid && origin==Size{} && screen==Size{};
+        Log("RVIEW targets=%s extent=%ux%u rect=%ux%u hdr=%u/5 depth=%u/2 gbuffer=%u/8 "
+            "scratch=%u/4 slot=%u,%u renderer=%u,%u client=%ux%u physical=%d offline=1 verified=%d",
+            before?"before":"after",render.w,render.h,area.w,area.h,hdr,depth,mrt,half,
+            origin.w,origin.h,screen.w,screen.h,client.w,client.h,same,exact);
+        if(before)sentBefore=true;else sentAfter=true;
+        if(exact)windowEdge.store(before?1u:2u,std::memory_order_release);
+    }
+    if(!regular)return;
     if(setup.wide && (valid || !reported))
         Log("PERF SURFACE slotOrigin=%u,%u screenOrigin=%u,%u physical=%d",origin.w,origin.h,screen.w,screen.h,same);
     if(valid || !reported)Log("PERF SURFACE targets=%ux%u rect=%ux%u hdr=%u/5 depth=%u/2 gbuffer=%u/8 "

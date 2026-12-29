@@ -24,7 +24,7 @@ ARITY = {'Draw': 2, 'DrawIndexed': 3, 'DrawInstanced': 4, 'DrawIndexedInstanced'
          'Dispatch': 3, 'DispatchIndirect': 2, 'ExecuteIndirect': 6,
          'DispatchRays': 1, 'DispatchMesh': 3, 'ExecuteCommandList': 2, 'ExecuteCommandLists': 2}
 CALL = re.compile(r'->\s*(' + '|'.join(ARITY) + r')\s*\(')
-MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|Pack|MeshSubmitted|Submitted))\s*\(')
+MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|MeshSubmitted|Submitted))\s*\(')
 # Some calls have a single owner outside the command recorder. Keep an explicit
 # index here to make missing owner markers and new, unreviewed code visible.
 OWNERS = {
@@ -49,6 +49,8 @@ OWNERS = {
     'gpufx_ui12_hud.inc': ['gpufx_ui12_hud_game.inc'],
     'gpufx_ui12_hud_plan.inc': ['gpufx_ui12_hud_game.inc'],
     'gpufx_ui12_trails.inc': ['gpufx_ui12_trails_game.inc'],
+    'gpufx_ui12_trails_decode.inc': ['gpufx_ui12_trails_game.inc'],
+    'gpufx_ui12_hud_check.inc': ['gpufx_ui12_hud_game.inc'],
     'gpufx_field_color12_batch.inc': ['gpufx_field_color12_batch.inc'],
     'gpufx_field_color12_native.cpp': ['gpufx_field_color12_native.cpp'],
     'gpufx_field12.cpp': ['gpufx_field12.cpp'],

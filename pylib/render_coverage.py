@@ -20,6 +20,13 @@ OPS = ('Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'DrawAuto
        'ExecuteIndirect', 'DispatchRays', 'DispatchMesh', 'CommandList', 'Unknown')
 PATHS = ('Game11', 'Native12', 'Extra11', 'Extra12', 'Bridge11', 'Bridge12', 'Proof11', 'Proof12', 'Unknown')
 OPAQUE = frozenset(('ExecuteIndirect', 'CommandList', 'Unknown'))
+HOST_STAGES = ('effects', 'cloud', 'rays', 'present', 'flip', 'terrain', 'terrain_color', 'model', 'instances',
+               'shared_pages', 'ui', 'hud', 'msaa', 'trails', 'compute', 'occlusion', 'cluster', 'decal', 'fxaa',
+               'layer', 'leaf', 'lighting', 'marks', 'plant', 'sky', 'post', 'voxel', 'thermal', 'pip', 'skin',
+               'retirement', 'world', 'material')
+HOST_OPS = ('CopyResource', 'CopySubresourceRegion', 'CopyStructureCount', 'CopyTiles', 'ResolveSubresource',
+            'UpdateSubresource', 'Signal', 'Wait', 'Flush')
+SYNC = frozenset(('Signal','Wait','Flush'))
 CHANNEL_PREFIX = 0xFF000000
 CHANNELS = ('unknown', 'first_person', 'skin', 'thermal_capture', 'thermal_composite', 'night_vision',
             'scope_pip', 'overlay', 'voxel_range', 'voxel_surface', 'mech_worm', 'particles', 'weather',
@@ -74,6 +81,7 @@ FIELDS = {
     'begin': 'version goal sites tap owner changed failed thread',
     'ops': 'frame part data',
     'published': 'frame part data',
+    'host11': 'frame part data',
     'frame': 'id worlds calls rows parts untrusted other spill conflict',
     'end': 'frames goal reason losses menu otherWorld otherPresent lateOwners',
 }
@@ -90,10 +98,12 @@ def require(ok, text):
 def fields(record, version=None):
     tag, *pairs = record.split()
     expected = FIELDS.get(tag, '').split()
-    if tag == 'begin' and pairs and pairs[0] in ('version=2', 'version=3', 'version=4'):
+    if tag == 'begin' and pairs and pairs[0] in ('version=2', 'version=3', 'version=4', 'version=5'):
         expected += ['delayMs', 'waitedMs']
-    if tag == 'frame' and version in (3, 4):
+    if tag == 'frame' and version in (3, 4, 5):
         expected += ['credits', 'creditParts', 'badCredit']
+        if version == 5:
+            expected += ['transfers','hostRows','hostParts','failedSync','otherHost']
     require(expected and [p.partition('=')[0] for p in pairs] == expected,
             'Unexpected or truncated RCOV fields')
     values = {}
@@ -133,6 +143,17 @@ def decode_publications(packet):
         yield [rva, OPS[op], inputs, issued]
 
 
+def decode_transfers(packet):
+    require(packet.endswith(',') and len(packet) < 780, 'Truncated or oversized transport chunk')
+    for entry in packet[:-1].split(','):
+        match = re.fullmatch(r'([0-9]{1,2})\.([0-9]{1,2})\.([1-9][0-9]{0,19})', entry)
+        require(match, 'Invalid D3D11 transport record')
+        stage, op, count = map(int, match.groups())
+        require(stage < len(HOST_STAGES) and op < len(HOST_OPS) and count <= MAX_U64,
+                'Invalid transport stage, API or count')
+        yield [HOST_STAGES[stage], HOST_OPS[op], count]
+
+
 def measure(rows):
     by_path = dict.fromkeys(PATHS, 0)
     by_op = {}
@@ -156,8 +177,8 @@ def measure(rows):
 
 def session(records, sites):
     begin = end = None
-    frames, rows, credits = [], [], []
-    part = credit_part = 0
+    frames, rows, credits, host = [], [], [], []
+    part = credit_part = host_part = 0
     for line, record in records:
         try:
             require(end is None, 'Records after RCOV end')
@@ -167,7 +188,7 @@ def session(records, sites):
                     # The register-indirect ExecuteCommandList is absent in v1.
                     # Remove it before interpreting subsequent site mask bits.
                     sites = {rva: site for rva, site in sites.items() if site.op != 'CommandList'}
-                elif f['version'] in (2, 3, 4):
+                elif f['version'] in (2, 3, 4, 5):
                     require(f['delayMs'] <= 600000 and f['waitedMs'] >= f['delayMs'],
                             'Trace began before the requested delay')
                 else:
@@ -183,25 +204,32 @@ def session(records, sites):
                 continue
             require(begin is not None, 'Missing RCOV begin')
             if tag == 'end':
-                require(part == credit_part == 0 and len(frames) == f['frames'] and begin['goal'] == f['goal'] and
+                require(part == credit_part == host_part == 0 and len(frames) == f['frames'] and begin['goal'] == f['goal'] and
                         f['reason'] in ('complete', 'stopped', 'offline_exit') and
                         (f['reason'] == 'complete') == (len(frames) == f['goal']), 'Inconsistent RCOV end')
                 end = f
                 continue
             require(len(frames) < begin['goal'], 'Extra frame')
             if tag == 'ops':
-                require(not credit_part and f['frame'] == len(frames) + 1 and f['part'] == part + 1,
+                require(not host_part and not credit_part and f['frame'] == len(frames) + 1 and f['part'] == part + 1,
                         'Missing, reordered or duplicate chunk')
                 rows.extend(decode_rows(f['data']))
                 require(len(rows) <= 256 + len(OPS) * len(PATHS), 'Too many rows in one frame')
                 part += 1
                 continue
             if tag == 'published':
-                require(begin['version'] in (3, 4) and part and f['frame'] == len(frames) + 1 and
+                require(begin['version'] >= 3 and not host_part and part and f['frame'] == len(frames) + 1 and
                         f['part'] == credit_part + 1, 'Missing or duplicate publication chunk')
                 credits.extend(decode_publications(f['data']))
                 require(len(credits) <= min(256, len(rows)), 'Too many publication rows')
                 credit_part += 1
+                continue
+            if tag == 'host11':
+                require(begin['version'] == 5 and f['frame'] == len(frames) + 1 and f['part'] == host_part+1,
+                        'Missing or duplicate transport chunk')
+                host.extend(decode_transfers(f['data']))
+                require(len(host) <= len(HOST_OPS)*len(HOST_STAGES), 'Too many transport rows')
+                host_part += 1
                 continue
             require(f['id'] == len(frames) + 1 and f['worlds'] and f['rows'] == len(rows) and
                     part == f['parts'] and f['calls'] == sum(r[3] for r in rows), 'Incomplete frame')
@@ -223,7 +251,14 @@ def session(records, sites):
                             'Unknown, repeated or unfunded publication')
                     priced.add(key)
                 f['publications'] = credits
-            if begin['version'] == 4:
+            if begin['version'] == 5:
+                require(f['hostRows'] == len(host) and f['hostParts'] == host_part and
+                        f['transfers'] == sum(n for _,_,n in host) and
+                        f['failedSync'] <= sum(n for _,op,n in host if op in ('Signal','Wait')),
+                        'Incomplete transport record')
+                require(len({(stage,op) for stage,op,_ in host}) == len(host), 'Duplicate transport row')
+                f['host11'] = host
+            if begin['version'] >= 4:
                 # The uniqueness check above sees the original wire keys.
                 # Multiple plugin channels can report identical APIs.
                 f['channels'] = []
@@ -238,7 +273,7 @@ def session(records, sites):
             require(f['untrusted'] <= summary['by_path']['Unknown'] and f['spill'] <= summary['no_rva'],
                     'Missing untrusted or unattributed rows')
             frames.append({**f, **summary, 'events': rows})
-            rows, part, credits, credit_part = [], 0, [], 0
+            rows, part, credits, credit_part, host, host_part = [], 0, [], 0, [], 0
         except ValueError as e:
             raise ValueError(f'line {line}: {e}') from e
     require(begin is not None, 'Missing RCOV begin')
@@ -271,7 +306,20 @@ def session(records, sites):
                         credited_native=sum(covered.values()),
                         uncredited_native=sum(s['uncredited_native'] for s in details))
     channels = {}
-    if begin['version'] == 4:
+    if begin['version'] == 5:
+        by_stage = {}
+        by_api = Counter()
+        for f in frames:
+            for stage,op,n in f['host11']:
+                by_api[op] += n
+                by_stage.setdefault(stage, Counter())[op] += n
+        channels['host11'] = dict(by_stage={k:dict(v) for k,v in sorted(by_stage.items())},
+                                 by_api=dict(by_api),
+                                 data=sum(v for k,v in by_api.items() if k not in SYNC),
+                                 synchronization=sum(v for k,v in by_api.items() if k in SYNC),
+                                 failed_sync=sum(f['failedSync'] for f in frames),
+                                 excluded=sum(f['otherHost'] for f in frames))
+    if begin['version'] >= 4:
         tagged = {}
         for frame in frames:
             for channel, path, op, n in frame['channels']:
@@ -283,7 +331,7 @@ def session(records, sites):
     return {
         **channels, 'scope': 'observed_calls_only',
         'finished': bool(end and end['reason'] == 'complete'),
-        'begin': begin, 'end': end, 'partial_chunks': part + credit_part, 'frames': frames,
+        'begin': begin, 'end': end, 'partial_chunks': part + credit_part + host_part, 'frames': frames,
         'catalog': dict(Counter(disposition.values())), 'sites': details,
         'totals': {**measure(all_rows), **evidence,
                    **{k: sum(f[k] for f in frames) for k in ('calls', 'untrusted', 'other', 'spill', 'conflict')}},
@@ -349,6 +397,16 @@ def report(result):
     for op, counts in totals['by_op'].items():
         yield f'| {op} | ' + ' | '.join(str(counts.get(p, 0)) for p in PATHS) + ' |'
     yield ''
+    if 'host11' in result:
+        api = result['host11']
+        yield (f"Separate D3D11 transport sample: {api['data']} data calls, "
+               f"{api['synchronization']} synchronization calls, {api['failed_sync']} failed fence calls, "
+               f"{api['excluded']} other contexts/threads. No completion or byte counts inferred.")
+        yield '| Stage | ' + ' | '.join(HOST_OPS) + ' |'
+        yield '|---|' + '---:|' * len(HOST_OPS)
+        for name, values in api['by_stage'].items():
+            yield '| ' + name + ' | ' + ' | '.join(str(values.get(op,0)) for op in HOST_OPS) + ' |'
+        yield ''
     if result.get('channels'):
         yield 'Plugin channels below are included in the zero-RVA totals, not additional calls.'
         yield '| Channel | ' + ' | '.join(PATHS) + ' |'

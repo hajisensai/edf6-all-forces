@@ -108,7 +108,7 @@ struct Batch {
         Texture header;
         auto hr=host->CreateTexture2D(&d,nullptr,&header);
         if(FAILED(hr))return Fail(e,"sample header",hr);
-        const D3D11_BOX region{0,0,0,4,1,1};dc->CopySubresourceRegion(header.Get(),0,0,0,0,texture,0,&region);
+        const D3D11_BOX region{0,0,0,4,1,1};crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopySubresourceRegion(header.Get(),0,0,0,0,texture,0,&region);
         D3D11_MAPPED_SUBRESOURCE view{};
         if(FAILED(hr=dc->Map(header.Get(),0,D3D11_MAP_READ,0,&view)))return Fail(e,"sample header read",hr);
         UINT data[4]{};

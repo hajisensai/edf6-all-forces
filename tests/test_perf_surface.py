@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
-from perf_surface import review  # noqa: E402
+from perf_surface import review, review_window  # noqa: E402
 
 REQUEST = ('PERF SURFACE request=3840x2160x8 source=1920x1080 client=1920x1080 mode=2 samples=8 '
            'quality=FFFFFFFF hidden=1 driver=1 eligible=1')
@@ -104,6 +104,38 @@ class PerfSurfaceTests(unittest.TestCase):
             self.reject(rows+[origin])
             self.reject(rows+[isolation])
             self.reject(ROWS+[isolation])
+
+    def test_independent_render_window_requires_two_live_edges(self):
+        targets = ('RVIEW targets=before extent=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
+                   'scratch=4/4 slot=0,0 renderer=0,0 client=1920x1080 physical=1 offline=1 verified=1')
+        output = ('RVIEW output=before chain=3840x2160x1 buffers=2/2 flip=4 windowed=1 colour=3840x2160x8 '
+                  'format=28 quality=FFFFFFFF viewport=3840x2160 origin=0,0 count=1 sameContext=1 verified=1')
+        census = ['RCOV begin version=3 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                  'owner=0 changed=0 failed=0 thread=7 delayMs=0 waitedMs=0',
+                  'RCOV ops frame=1 part=1 data=10FF7AE.0.3.4,',
+                  'RCOV frame id=1 worlds=1 calls=4 rows=1 parts=1 untrusted=0 other=0 '
+                  'spill=0 conflict=0 credits=0 creditParts=0 badCredit=0',
+                  'RCOV end frames=1 goal=1 reason=complete losses=0 menu=0 otherWorld=0 otherPresent=0 lateOwners=0']
+        edges=[targets,output,*census,targets.replace('before','after'),output.replace('before','after')]
+        valid=START+[TARGETS,VIEW]+edges
+        self.assertTrue(review_window(stamped(valid))['verified'])
+        # Later travel left no camera in the second epoch. This must
+        # not turn the full-run checker green, nor taint an earlier trace.
+        later=valid+[present(600),present(1200),TARGETS,VIEW]
+        self.assertFalse(review(stamped(later))['verified'])
+        self.assertTrue(review_window(stamped(later))['verified'])
+        for edge in edges:
+            changed=valid.copy()
+            changed.remove(edge)
+            self.assertFalse(review_window(stamped(changed))['verified'],edge)
+        for before,after in [('sameContext=1','sameContext=0'),('format=28','format=24'),('flip=4','flip=3'),
+                             ('buffers=2/2','buffers=1/2'),('slot=0,0','slot=512,0'),('viewport=3840','viewport=1920'),
+                             ('physical=1','physical=0'),('gbuffer=8/8','gbuffer=7/8'),('client=1920','client=2944'),
+                             ('worlds=1','worlds=2'),('losses=0','losses=1')]:
+            modified=START+[TARGETS,VIEW]+[e.replace(before,after) for e in edges]
+            self.assertFalse(review_window(stamped(modified))['verified'],(before,after))
+        self.assertFalse(review_window(stamped(valid+[output]))['verified'])
+        self.assertFalse(review_window(stamped(valid[1:]))['verified'])
 
     def test_every_required_stage(self):
         self.assertFalse(review('')['verified'])

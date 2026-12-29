@@ -9,6 +9,8 @@ using U64=std::uint64_t;
 constexpr unsigned kMaxFrames=600;
 constexpr std::size_t kPaths=static_cast<unsigned>(Path::Count);
 constexpr std::size_t kOps=static_cast<unsigned>(Op::Count);
+constexpr unsigned kHostStages=unsigned(HostStage::Count),kHostOps=unsigned(HostOp::Count);
+static_assert(kHostStages<100 && kHostOps<100);
 constexpr unsigned FrameGoal(const wchar_t* digits,std::size_t length) noexcept {
     if(!digits || !length || length>3 || digits[0]==L'0')return 0;
     unsigned n=0;
@@ -106,8 +108,20 @@ struct Frame {
     unsigned short slots[Capacity]{};
     U64 spill[kPaths][kOps]{};
     U64 calls=0,overflow=0,untrusted=0,conflict=0,badCredit=0;
+    U64 host[kHostStages][kHostOps]{};
+    U64 transfers=0,failedSync=0,otherHost=0;
     unsigned used=0,worlds=0;
+    void Host(HostStage stage,HostOp op,bool failed,bool same) noexcept {
+        if(!same || unsigned(stage)>=kHostStages || unsigned(op)>=kHostOps) {
+            ++otherHost;return;
+        }
+        ++host[unsigned(stage)][unsigned(op)];
+        ++transfers;
+        if(failed)++failedSync;
+    }
     void Clear() noexcept {
+        if(transfers)std::memset(host,0,sizeof(host));
+        transfers=failedSync=otherHost=0;
         if(overflow)std::memset(spill,0,sizeof(spill));
         if(used)std::memset(slots,0,sizeof(slots));
         calls=overflow=untrusted=conflict=badCredit=0;
@@ -171,6 +185,9 @@ struct Interval {
         if(armed && context!=next)changed=true;
         context=next;
         if(armed)++frame.worlds;
+    }
+    void Host(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept {
+        if(armed)frame.Host(stage,op,failed,receiver && context==receiver);
     }
     void Raw(const Site& site,const void* receiver,bool recognized=true) noexcept {
         if(!armed)return;

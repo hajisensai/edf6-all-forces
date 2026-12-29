@@ -37,8 +37,8 @@ struct Shadow {
     void Upload(ID3D11DeviceContext4* dc,const Draw& c,TrailEvidence& e) const noexcept {
         const auto& data=c.material.streams;
         for(UINT i=0;i<data.layers;++i) {
-            dc->CopySubresourceRegion(slice.Get(),0,0,0,0,c.shadow.Get(),i+data.first,nullptr);
-            dc->CopySubresourceRegion(stack.host.Get(),0,0,i*data.shadowHeight,0,slice.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopySubresourceRegion(slice.Get(),0,0,0,0,c.shadow.Get(),i+data.first,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopySubresourceRegion(stack.host.Get(),0,0,i*data.shadowHeight,0,slice.Get(),0,nullptr);
             e.copies11+=2;++e.shadowCopies;
         }
     }

@@ -55,7 +55,7 @@ struct Transfers {
         const auto copy=[&](const Inputs::Span& part,UINT dst,ID3D11Buffer* source) {
             if(!part.bytes)return;
             const D3D11_BOX box{part.src,0,0,part.src+part.bytes,1,1};
-            dc->CopySubresourceRegion(linear.Get(),0,dst,0,0,source,0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopySubresourceRegion(linear.Get(),0,dst,0,0,source,0,&box);
             ++e.copies11;
         };
         for(UINT i=0;i<6;++i)copy(c.input.cb[i],Inputs::constant[i],c.cb[i].Get());
@@ -63,9 +63,9 @@ struct Transfers {
         const UINT count=c.input.Tiles();
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
         const D3D11_TILE_REGION_SIZE area{count,FALSE,0,0,0};
-        dc->CopyTiles(tiles.Get(),&origin,&area,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+        crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyTiles(tiles.Get(),&origin,&area,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
         const D3D11_BOX region{0,0,0,Inputs::side,Inputs::side*count,1};
-        dc->CopySubresourceRegion(shared.host.Get(),0,0,0,0,tiles.Get(),0,&region);
+        crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopySubresourceRegion(shared.host.Get(),0,0,0,0,tiles.Get(),0,&region);
         e.copies11+=2;e.packed=true;e.packedBytes=c.input.used;
     }
     void Copy(ID3D12GraphicsCommandList* list,const Inputs& input) const noexcept {

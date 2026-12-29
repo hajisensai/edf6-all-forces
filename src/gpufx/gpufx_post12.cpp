@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_post12.h"
 #include "gpufx_retire12.h"
 #include "dx12_device.h"
@@ -156,13 +157,13 @@ struct ExposureCopy {
         constexpr D3D11_BOX pixel{0,0,0,1,1,1},first{0,0,0,4,1,1};
         if(exporting) {
             const D3D11_BOX selected{ep.exposureOffset,0,0,ep.exposureOffset+4,1,1};
-            dc->CopySubresourceRegion(linear.Get(),0,0,0,0,ep.exposure.Get(),0,&selected);
-            dc->CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-            dc->CopySubresourceRegion(word,0,0,0,0,tile.Get(),0,&pixel);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopySubresourceRegion(linear.Get(),0,0,0,0,ep.exposure.Get(),0,&selected);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopySubresourceRegion(word,0,0,0,0,tile.Get(),0,&pixel);
         } else {
-            dc->CopySubresourceRegion(tile.Get(),0,0,0,0,word,0,&pixel);
-            dc->CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
-            dc->CopySubresourceRegion(ep.exposure.Get(),0,ep.exposureOffset,0,0,linear.Get(),0,&first);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopySubresourceRegion(tile.Get(),0,0,0,0,word,0,&pixel);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopyTiles(tile.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+            crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopySubresourceRegion(ep.exposure.Get(),0,ep.exposureOffset,0,0,linear.Get(),0,&first);
         }
     }
 };
@@ -225,11 +226,11 @@ struct Renderer::Impl {
             // In particular, releasing a tile pool can unmap a tile that
             // is still queued for that copy. Retire the mapping on its
             // own context at destruction only, not on individual draws.
-            if(bridge.tile && SUCCEEDED(dc->Signal(ready11.Get(),readyValue+1))) {
-                dc->Flush();
+            if(bridge.tile && SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::post,dc).Signal(ready11.Get(),readyValue+1))) {
+                crew::coverage::Host11(crew::coverage::HostStage::post,dc).Flush();
                 ready->SetEventOnCompletion(readyValue+1,nullptr);
             } else if(serial && done->GetCompletedValue()<serial) {
-                dc->Flush();
+                crew::coverage::Host11(crew::coverage::HostStage::post,dc).Flush();
                 done->SetEventOnCompletion(serial,nullptr);
             }
         }
@@ -569,15 +570,15 @@ struct Renderer::Impl {
             std::memcpy(upload+kStride*(index*kMaxSteps+i),plan.steps[i].b2,kStride);
         retirement.touched=true;
         Isolate restore(dc.Get(),isolated.Get());
-        if(!status.directInputs)dc->CopyResource(input.Get(),ep.scene.Get());
+        if(!status.directInputs)crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopyResource(input.Get(),ep.scene.Get());
         if(key.full) {
             bridge.Copy(dc.Get(),ep,exposure.Get(),true);
             status.exposureExports=1;
         }
         const auto next=serial+1;
         readyValue=next;
-        if(!Check(dc->Signal(ready11.Get(),readyValue),"post producer signal"))return false;
-        dc->Flush();
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::post,dc).Signal(ready11.Get(),readyValue),"post producer signal"))return false;
+        crew::coverage::Host11(crew::coverage::HostStage::post,dc).Flush();
         if(!Check(queue->Wait(ready.Get(),readyValue),"post producer wait"))return false;
         ID3D12CommandList* lists[]={slot.list.Get()};
         queue->ExecuteCommandLists(1,lists);
@@ -596,13 +597,13 @@ struct Renderer::Impl {
         }
         slot.complete=serial=next;
         retirement.unconfirmed=false;
-        if(!Check(dc->Wait(done11.Get(),next),"post consumer wait")) {
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::post,dc).Wait(done11.Get(),next),"post consumer wait")) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return false;
         }
         // A direct output is already in the host texture. The next producer
         // signal follows both reads, even if the two eyes share a queue.
-        if(!status.directOutputs)dc->CopyResource(ep.result.Get(),output.Get());
+        if(!status.directOutputs)crew::coverage::Host11(crew::coverage::HostStage::post,dc).CopyResource(ep.result.Get(),output.Get());
         if(key.full) {
             bridge.Copy(dc.Get(),ep,exposure.Get(),false);
             status.exposureImports=1;

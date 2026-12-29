@@ -1,4 +1,5 @@
 // Voxel buildings: the surface's buffers (voxel_surface.h, the D3D11 half). Who may call what, and when: the header.
+#include "render_transfer11.h"
 #include "voxel_surface.h"
 #include "render_coverage.h"
 #include "voxel_shaders.h"
@@ -590,7 +591,7 @@ SurfaceStep Surface::State::Move(ID3D11DeviceContext* context,std::uint32_t* qua
     context->CSSetUnorderedAccessViews(0,1,none,nullptr);       // copied into: not while bound
     for(const Copy& c:b.copies) {
         const D3D11_BOX box{c.from*quadBytes,0,0,(c.from+c.quads)*quadBytes,1,1};
-        context->CopySubresourceRegion(w.next.parts[b.part].pages[b.page]->memory.buffer.Get(),0,c.to*quadBytes,0,0,
+        crew::coverage::Host11(crew::coverage::HostStage::voxel,context).CopySubresourceRegion(w.next.parts[b.part].pages[b.page]->memory.buffer.Get(),0,c.to*quadBytes,0,0,
                                        last.parts[b.part].pages[c.page]->memory.buffer.Get(),0,&box);
         *quads+=c.quads/8;                                      // a copy against the computing of it: about
     }
@@ -752,7 +753,7 @@ SurfaceStep Surface::Step(ID3D11DeviceContext* context,float budgetMs) noexcept 
     context->CSSetShader(nullptr,nullptr,0);
     if(timed){context->End(s.end.Get());context->End(s.disjoint.Get());s.timing=true;s.timed=quads;}
     if(r==SurfaceStep::failed)return s.Fail();
-    if(r==SurfaceStep::done){context->CopyResource(s.strayRead.Get(),s.stray.Get());s.strayAsked=true;}
+    if(r==SurfaceStep::done){crew::coverage::Host11(crew::coverage::HostStage::voxel,context).CopyResource(s.strayRead.Get(),s.stray.Get());s.strayAsked=true;}
     ++s.work->steps;
     s.work->longest=(std::max)(s.work->longest,Since(start));
     if(r==SurfaceStep::done) {
