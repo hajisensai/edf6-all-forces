@@ -18,7 +18,7 @@ bool Trail::Valid() const noexcept {
 namespace trails {
 using Blob=ComPtr<ID3DBlob>;
 using Srv=ComPtr<ID3D11ShaderResourceView>;
-constexpr UINT variants=24,sources=16,flights=32;
+constexpr UINT variants=materialSlots,sources=16,flights=32;
 constexpr UINT capacity=UploadPage::capacity;
 bool Fail(TrailEvidence& e,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
     e.failure=reason;e.hr=hr;return false;
@@ -141,18 +141,21 @@ struct Draw {
         }
         return true;
     }
-    bool Streams(const Trail& t,TrailEvidence& e) noexcept {
+    bool Streams(const Trail& t,TrailEvidence& e,bool beforeUpload) noexcept {
         ComPtr<ID3D11Buffer> vb;
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         UINT stride=0,start=0;
         dc->IAGetInputLayout(&layout);
         dc->IAGetPrimitiveTopology(&topology);
-        dc->IAGetVertexBuffers(0,1,&vb,&stride,&start);
-        if(!layout || !vb || stride!=t.stride || topology!=D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)
-            return Fail(e,"strip layout");
-        D3D11_BUFFER_DESC b{};vb->GetDesc(&b);
-        if(b.ByteWidth<stride*t.count || start>b.ByteWidth-stride*t.count)return Fail(e,"strip range");
-        if(t.Indexed()) {
+        if(!layout || topology!=D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)return Fail(e,"strip topology");
+        D3D11_BUFFER_DESC b{};
+        if(!beforeUpload) {
+            dc->IAGetVertexBuffers(0,1,&vb,&stride,&start);
+            if(!vb || stride!=t.stride)return Fail(e,"strip layout");
+            vb->GetDesc(&b);
+            if(b.ByteWidth<stride*t.count || start>b.ByteWidth-stride*t.count)return Fail(e,"strip range");
+        }
+        if(!beforeUpload && t.Indexed()) {
             ComPtr<ID3D11Buffer> ib;DXGI_FORMAT f{};
             dc->IAGetIndexBuffer(&ib,&f,&start);
             if(!ib || f!=DXGI_FORMAT_R16_UINT)return Fail(e,"index format");
@@ -258,10 +261,10 @@ struct Draw {
         material.blend=b;
         return true;
     }
-    bool Capture(ID3D11DeviceContext* c,const Trail& t,TrailEvidence& e) noexcept {
+    bool Capture(ID3D11DeviceContext* c,const Trail& t,TrailEvidence& e,bool beforeUpload) noexcept {
         if(!c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE || FAILED(c->QueryInterface(IID_PPV_ARGS(&dc))))
             return Fail(e,"immediate");
-        if(!Streams(t,e) || !Targets(e) || !SourceView(e))return false;
+        if(!Streams(t,e,beforeUpload) || !Targets(e) || !SourceView(e))return false;
         ComPtr<ID3D11RasterizerState> rs;
         dc->RSGetState(&rs);
         auto& raster=material.raster;
@@ -379,11 +382,11 @@ struct Check {
         auto* dc=c.dc.Get();
         {
             ms::Isolation scope(dc,scratch);
-            dc->CopyResource(before.Get(),c.dest.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(before.Get(),c.dest.Get());
         }
         c.Original(t);e.consumed=true;
         ms::Isolation scope(dc,scratch);
-        if(after)dc->CopyResource(after.Get(),c.dest.Get());
+        if(after)crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(after.Get(),c.dest.Get());
         const UINT zero[4]{};
         dc->ClearUnorderedAccessViewUint(output.Get(),zero);
         dc->CSSetShader(cs.Get(),nullptr,0);
@@ -391,7 +394,7 @@ struct Check {
         dc->CSSetShaderResources(0,3,images);
         dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
         dc->Dispatch((e.width+7)/8,(e.height+7)/8,1);++e.checks;dc->ClearState();
-        dc->CopyResource(staging.Get(),counts.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(staging.Get(),counts.Get());
         D3D11_MAPPED_SUBRESOURCE result{};
         const auto hr=dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&result);
         if(FAILED(hr)){Fail(e,"readback",hr);return;}
@@ -760,20 +763,20 @@ struct Trails::State {
             if(texture.compressed) {
                 UINT y=0;
                 for(UINT i=0;i<texture.key.mips;++i) {
-                    dc->CopySubresourceRegion(texture.copy.host.Get(),0,0,y,0,c.source.Get(),i,nullptr);
+                    crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopySubresourceRegion(texture.copy.host.Get(),0,0,y,0,c.source.Get(),i,nullptr);
                     y+=texture.key.Rows(i);++e.copies11;
                 }
             } else {
-                dc->CopyResource(texture.copy.host.Get(),c.source.Get());++e.copies11;
+                crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(texture.copy.host.Get(),c.source.Get());++e.copies11;
             }
         }
         // The original depth allocation never crosses the API boundary.
-        if(p.key.depth)dc->CopyResource(depth.host.Get(),c.z.Get());
-        if(e.proof || !e.direct)dc->CopyResource(privateTarget.host.Get(),c.dest.Get());
+        if(p.key.depth)crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(depth.host.Get(),c.z.Get());
+        if(e.proof || !e.direct)crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(privateTarget.host.Get(),c.dest.Get());
         const auto next=sequence+1;
-        auto hr=dc->Signal(ready.alias.Get(),next);
+        auto hr=crew::coverage::Host11(crew::coverage::HostStage::trails,dc).Signal(ready.alias.Get(),next);
         if(FAILED(hr))return trails::Fail(e,"11 signal",hr);
-        dc->Flush();
+        crew::coverage::Host11(crew::coverage::HostStage::trails,dc).Flush();
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return trails::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.Commands().Get();
         if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);
@@ -791,13 +794,13 @@ struct Trails::State {
         if(!e.proof) {
             if(!e.direct) {
                 if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);
-                dc->CopyResource(c.dest.Get(),privateTarget.host.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::trails,dc).CopyResource(c.dest.Get(),privateTarget.host.Get());
             }
             e.published=e.consumed=true;
         }
         return true;
     }
-    bool Run(trails::Draw& c,const Pair& code,const Trail& t,bool allow,TrailEvidence& e) noexcept {
+    bool Run(trails::Draw& c,const Pair& code,const Trail& t,bool allow,TrailEvidence& e,bool beforeUpload) noexcept {
         if(post12::BorrowShared(c.dest.Get(),device.Get(),&c.direct)) {
             const auto shape=c.direct->GetDesc();
             constexpr auto required=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
@@ -806,6 +809,7 @@ struct Trails::State {
                 shape.SampleDesc.Count==1 && Compatible(shape.Format,ms::hdr) && (shape.Flags&required)==required &&
                 (!direct || direct.Get()==c.direct.Get());
         }
+        if(beforeUpload && !e.direct)return false;
         c.material.direct=e.direct;
         const auto& data=c.material.streams;
         if(data.layers && t.shadowAccess) {
@@ -820,7 +824,15 @@ struct Trails::State {
             }
         }
         trails::Program* p=nullptr;
-        if(!Program(c,code,p,e))return false;
+        if(beforeUpload) {
+            for(UINT i=0;i<programs;++i) {
+                auto& prior=programsByKey[i];
+                if(prior.approved && !prior.failed && prior.Same(c,code)) {
+                    p=&prior;e.variant=i+1;break;
+                }
+            }
+            if(!p)return false;
+        } else if(!Program(c,code,p,e))return false;
         if(p->failed || (p->approved && !allow)){e.waiting=true;return false;}
         if(p->skip){--p->skip;e.waiting=true;return false;}
         const auto complete=done.fence->GetCompletedValue();
@@ -830,6 +842,7 @@ struct Trails::State {
             f=&slot;e.pageDraws=slot.page.draws;e.uploadBytes=t.Size();break;
         }
         if(!f)return trails::Fail(e,"in flight",DXGI_ERROR_WAS_STILL_DRAWING);
+        if(beforeUpload && !p->approved)return false;
         e.proof=!p->approved;
         trails::Check proof;
         if(!Views(c,e) || (e.proof && !proof.Init(host.Get(),privateTarget.host.Get(),c.dest.Get(),e)) || !Record(*f,*p,c,t,e)) {
@@ -840,7 +853,8 @@ struct Trails::State {
             if(!t.shadowAccess || !t.shadowAccess(c.request,&still) || still.Get()!=p->borrowedShadow.Get())
                 return trails::Fail(e,"shadow view changed",E_ABORT);
         }
-        if(!Issue(*f,*p,c,e)){blocked=true;return e.consumed;}
+        if(!Issue(*f,*p,c,e)){blocked=true;e.bypassed=beforeUpload && e.consumed;return e.consumed;}
+        e.bypassed=beforeUpload && e.consumed;
         if(e.proof) {
             proof.Finish(c,t,scratch.Get(),e);++p->attempts;
             p->approved=e.Accepted();p->failed=e.failure || (p->attempts>=10 && !p->approved);
@@ -868,12 +882,20 @@ bool Trails::Reset() noexcept {
     state_.reset();return true;
 }
 bool Trails::Take(ID3D11DeviceContext* dc,const Pair& code,const Trail& t,bool allowCommit,TrailEvidence& e,Permit permit) noexcept {
+    return Consume(dc,code,t,allowCommit,e,permit,false);
+}
+bool Trails::BeforeUpload(ID3D11DeviceContext* dc,const Pair& code,const Trail& t,TrailEvidence& e,Permit permit) noexcept {
+    return Consume(dc,code,t,true,e,permit,true);
+}
+bool Trails::Consume(ID3D11DeviceContext* dc,const Pair& code,const Trail& t,bool allowCommit,TrailEvidence& e,Permit permit,bool beforeUpload) noexcept {
     e={};
     if(!code.vs.data || !code.vs.bytes || !code.ps.data || !code.ps.bytes || !t.Valid())
         return trails::Fail(e,"material or stream");
     if(!permit.Current())return trails::Fail(e,"session",E_ABORT);
     trails::Draw current;current.permit=permit;
-    if(!current.Capture(dc,t,e))return false;
+    if(beforeUpload && (!state_ || state_->blocked || state_->owner.Get()!=dc || !state_->direct))return false;
+    if(!current.Capture(dc,t,e,beforeUpload))return false;
+    if(beforeUpload && (state_->dc.Get()!=current.dc.Get() || state_->width!=e.width || state_->height!=e.height))return false;
     if(state_ && (state_->blocked || state_->dc.Get()!=current.dc.Get() ||
                   state_->width!=e.width || state_->height!=e.height) && !Reset())
         return trails::Fail(e,"resizing",DXGI_ERROR_WAS_STILL_DRAWING);
@@ -883,6 +905,6 @@ bool Trails::Take(ID3D11DeviceContext* dc,const Pair& code,const Trail& t,bool a
         state_->owner=dc;
         if(!state_->Init(current,e)){state_.reset();return false;}
     }
-    return state_->Run(current,code,t,allowCommit,e);
+    return state_->Run(current,code,t,allowCommit,e,beforeUpload);
 }
 } // namespace crew::ui12

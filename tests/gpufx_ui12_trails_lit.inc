@@ -175,7 +175,15 @@ struct LitFixture {
         CHECK(!f.renderer.Take(f.dc.Get(),shaders,f.t,true,e) && !e.submitted && !e.consumed);
         for(UINT phase=0;phase<4;++phase) {
             CHECK(Bind(f,phase,!phase));
-            const bool got=f.renderer.Take(f.dc.Get(),shaders,f.t,true,e);
+            const bool early=f.shared && phase;
+            if(early) {
+                ID3D11Buffer* emptyBuffer=nullptr;const UINT zero=0;
+                f.dc->IASetVertexBuffers(0,1,&emptyBuffer,&zero,&zero);
+                f.dc->IASetIndexBuffer(nullptr,DXGI_FORMAT_R16_UINT,0);
+            }
+            const bool got=early?f.renderer.BeforeUpload(f.dc.Get(),shaders,f.t,e,{})
+                                :f.renderer.Take(f.dc.Get(),shaders,f.t,true,e);
+            CHECK(e.bypassed==early);
             std::printf("lit12 direct=%u vertex=%u phase=%u coverage=%u/%u errors=%u/%u lightMask=%x "
                 "published=%u hr=%08lX reason=%s\n",e.direct,vertex,phase,e.changed,e.drawn,e.different,e.missing,
                 e.lightMask,e.published,e.hr,e.failure?e.failure:"ok");

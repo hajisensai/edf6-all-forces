@@ -15,6 +15,7 @@ struct BatchEvidence {
     UINT proofDraws=0,proofCells=0,proofFull=0;
     UINT countedBatches=0,countedInputs=0,countedDraws=0,dirty=0,full=0,uncertain=0;
     UINT captured=0,indirect=0,reference=0,bridge11=0,bridge12=0,compared=0;
+    UINT plans=0,streamTiles=0;
     UINT samples=0,pixels=0,changed=0,affected=0,sampleErrors=0,pixelErrors=0;
     UINT family=0,letters=0,copies=0;
     UINT roundedSamples=0,roundedPixels=0,outside=0,alpha=0,peakRGB=0;

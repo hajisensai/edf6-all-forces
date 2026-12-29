@@ -335,6 +335,17 @@ struct Scene {
         std::memcpy(map.pData,pts,sizeof(pts));dc->Unmap(vb.Get(),0);
         const UINT stride=20,offset=0;dc->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);return true;
     }
+    bool Transport(const BatchEvidence& e) {
+        // This is a proof of GPU work submissions, not an assumption that
+        // all dispatches have a nonzero thread-group count.
+        if(!e.plans)return !e.lists && !e.indirect && !e.bridge11 && !e.bridge12 && !e.returned;
+        const UINT bytes=e.letters?64*1536+e.letters*28:e.captured*1536;
+        CHECK(e.plans==1 && e.streamTiles==(bytes+65535)/65536);
+        CHECK(e.lists<=e.tiles && e.bridge11==e.lists && e.bridge12==2*e.lists);
+        CHECK(e.indirect==(e.radar?e.captured:1u)*e.lists);
+        if(e.published)CHECK(e.returned==e.lists && e.lists==e.tiles);
+        return true;
+    }
     bool Radar(Material& m,bool stencil) {
         BatchEvidence e{};
         static UINT guard=0,revoke=0;
@@ -359,6 +370,7 @@ struct Scene {
             }
             if(test==5)revoke=5;
             batch.Flush(true,e,true);
+            CHECK(Transport(e));
             std::printf("radar=%u test=%u captured=%u proof=%u approved=%u published=%u indirect=%u stock=%u "
                         "sampleErrors=%u pixelErrors=%u result=%s\n",marker,test,e.captured,e.proof,e.approved,
                         e.published,e.indirect,e.reference,e.sampleErrors,e.pixelErrors,e.error?e.error:"ok");
@@ -457,6 +469,7 @@ struct Scene {
             }
             if(test==6)revoke=5;
             batch.Flush(true,e,true);
+            CHECK(Transport(e));
             std::printf("glyph=%u test=%u count=%u vertices=%u pageCopies=%u proof=%u approved=%u published=%u "
                         "errors=%u/%u outside=%u alpha=%u result=%s\n",e.family,test,e.captured,e.letters,
                         e.copies,e.proof,e.approved,e.published,e.sampleErrors,e.pixelErrors,e.outside,e.alpha,e.error?e.error:"ok");
@@ -505,6 +518,7 @@ struct Scene {
             if(trial==4)expire=5; // one returned band, a second issued
             if(trial==5)expire=1; // no list submitted
             batch.Flush(true,e,true);
+            CHECK(Transport(e));
             std::printf("HUD trial=%u strips=%u proof=%u approved=%u published=%u ref=%u execute=%u bands=%u "
                         "changed=%u error=%u/%u reason=%s hr=%08lx\n",
                         trial,e.captured,e.proof,e.approved,e.published,e.reference,e.indirect,e.returned,e.changed,

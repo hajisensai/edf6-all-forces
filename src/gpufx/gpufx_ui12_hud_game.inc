@@ -30,9 +30,10 @@ void Count(const hud::BatchEvidence& e) noexcept {
     Count(source,Op::Draw,Path::Game11,e.reference);
     Count(source,Op::ExecuteIndirect,e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12,e.indirect);
     if(e.published && e.indirect)coverage::Published(source,Op::ExecuteIndirect,e.captured,e.indirect);
-    Count(source,Op::DrawInstanced,Path::Bridge12,e.bridge12);
-    Count(source,Op::Draw,Path::Bridge11,e.returned);
-    Count(source,Op::Dispatch,Path::Bridge11,e.bridge11);
+    Count(source,Op::ExecuteIndirect,Path::Bridge12,e.bridge12);
+    Count(source,Op::Dispatch,Path::Bridge12,e.plans);
+    Count(source,Op::DrawInstancedIndirect,Path::Bridge11,e.returned);
+    Count(source,Op::DispatchIndirect,Path::Bridge11,e.bridge11);
     Count(source,Op::Dispatch,Path::Proof11,e.compared);
 }
 struct Run {
@@ -49,20 +50,26 @@ struct Run {
     ID3D11DeviceContext* context=nullptr;
     UINT64 attempted=0,captured=0,published=0,stock=0,proofs=0,accepted=0,groups=0,indirect=0,refused=0;
     UINT64 checked=0,inputs=0,draws=0,dirty=0,full=0,broad=0;
-    void Report() const noexcept {
+    UINT64 plans=0,streamTiles=0,imports=0,exports=0;
+    UINT64 outlines=0,plain=0;
+    void Report(bool retired=false) const noexcept {
         if(!telemetry)return;
         Log("UI12 hud summary generation=%u attempted=%llu captured=%llu published=%llu stock=%llu refused=%llu "
             "proofs=%llu accepted=%llu batches=%llu indirect=%llu checkedBatches=%llu checkedInputs=%llu "
             "actualDraws=%llu occupiedCells=%llu totalCells=%llu conservative=%llu radar=%llu radarBatches=%llu "
-            "glyph=%llu glyphBatches=%llu glyphVertices=%llu copies=%llu",
+            "glyph=%llu glyphBatches=%llu glyphVertices=%llu copies=%llu "
+            "plans12=%llu streamTiles=%llu packIndirect11=%llu returnIndirect11=%llu "
+            "panel=%llu outline=%llu plain=%llu retired=%d",
             generation,attempted,captured,published,stock,refused,proofs,accepted,groups,indirect,
-            checked,inputs,draws,dirty,full,broad,markers,markerBatches,labels,labelBatches,vertices,snapshots);
+            checked,inputs,draws,dirty,full,broad,markers,markerBatches,labels,labelBatches,vertices,snapshots,
+            plans,streamTiles,imports,exports,published-markers-labels,outlines,plain,retired);
     }
     void Flush() noexcept {
         if(!renderer.Pending())return;
         hud::BatchEvidence e{};
         renderer.Flush(selected==Mode::Native,e,telemetry);
         Count(e);stock+=e.reference;snapshots+=e.copies;
+        plans+=e.plans;streamTiles+=e.streamTiles;imports+=e.bridge11;exports+=e.returned;
         checked+=e.countedBatches;inputs+=e.countedInputs;draws+=e.countedDraws;
         dirty+=e.dirty;full+=e.full;broad+=e.uncertain;
         if(e.proof) {
@@ -82,7 +89,10 @@ struct Run {
         if(e.published) {
             published+=e.captured;indirect+=e.indirect;
             if(e.radar){markers+=e.captured;++markerBatches;}
-            if(e.letters){labels+=e.captured;vertices+=e.letters;++labelBatches;}
+            if(e.letters) {
+                labels+=e.captured;vertices+=e.letters;++labelBatches;
+                if(e.family==2)outlines+=e.captured;else plain+=e.captured;
+            }
             ++groups;
             if(groups<=2 || !(groups%300) || (e.radar && markerBatches==1) || (e.letters && labelBatches==1) ||
                (!e.radar && !e.letters && groups-markerBatches-labelBatches==1))Report();
@@ -96,7 +106,7 @@ struct Run {
     }
     bool TryRetire(ID3D11DeviceContext* dc) noexcept {
         if(layer || context || renderer.Pending() || !renderer.TryRetire(dc))return false;
-        if(attempted)Report();
+        if(attempted)Report(true);
         return true;
     }
     void Begin(const Byte* owner) noexcept {

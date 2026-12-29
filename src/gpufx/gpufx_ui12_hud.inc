@@ -5,20 +5,18 @@
 // D24S8 is never imported, copied or written. A constant read-only stencil
 // test, where present, runs unchanged on the final per-sample transfer.
 #include "gpufx_ui12_hud.h"
+#include "../render_transfer11.h"
+#include "gpufx_extra_instances12_transport.h"
 
 namespace crew::ui12::hud {
 namespace {
 using Buffer=ComPtr<ID3D11Buffer>;
-constexpr UINT pitch=1536,words=pitch/4;
+namespace pages=crew::extra_instances12::transport;
+constexpr UINT pitch=1536;
+static_assert(limit*pitch==9*pages::tile);
 constexpr UINT offsets[]={0,768,1024,1280},lengths[]={608,64,16,48};
 constexpr UINT band=ms::bandRows;
 #include "gpufx_ui12_hud_regions.inc"
-constexpr char packParams[]=R"(
-ByteAddressBuffer input:register(t0);
-RWTexture2D<uint> data:register(u0);
-[numthreads(64,1,1)] void main(uint2 p:SV_DispatchThreadID) {
- data[p]=input.Load(4*(384*p.y+p.x));
-})";
 constexpr char packSamples[]=R"(
 Texture2DMS<float4,8> input:register(t0);
 Texture2D<uint> plan:register(t1);
@@ -27,10 +25,11 @@ cbuffer Slice:register(b0){uint row,width,height,padding;}
 uint pack(float4 c) {
  uint4 v=uint4(round(saturate(c)*255));return v.x|(v.y<<8)|(v.z<<16)|(v.w<<24);
 }
-[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID) {
+[numthreads(16,16,1)] void main(uint2 local:SV_GroupThreadID,uint3 group:SV_GroupID) {
+ uint n=group.x;
+ uint cell=plan.Load(int3(n&127,3+(row>>8)*110+46+(n>>7),0));
+ uint2 p=uint2(cell&511,cell>>9)*16+local;
  if(any(p>=uint2(width,height)))return;
- uint column=p.x>>4;
- if(!(plan.Load(int3(column&127,1+(row>>8)*46+(column>>7),0))&(1u<<(p.y>>4))))return;
  uint2 source=uint2(p.x,p.y+row);
  data[uint2(p.x*2,p.y)]=uint4(pack(input.Load(source,0)),pack(input.Load(source,1)),
                              pack(input.Load(source,2)),pack(input.Load(source,3)));
@@ -258,7 +257,8 @@ struct Inputs {
 };
 struct Flight {
     ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> work[32];
+    ComPtr<ID3D12GraphicsCommandList> prefix,work[32];
+    Resource parameters;
     UINT64 sequence=0;
     UINT recorded=0,report=0;
     Part kind=Part::Panel;
@@ -288,28 +288,29 @@ struct Collector::State {
     UINT64 textVersion=0;
     UINT letters=0,copies=0;
     TextRange ranges[maxText]{};
-    Buffer textData,textRestore;
+    Buffer textRestore;
     Texture frozen;
     bool immutable=false;
     UINT64 sequence=0;
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3DDeviceContextState> scratch;
-    ComPtr<ID3D11ComputeShader> pack,packColour;
+    ComPtr<ID3D11ComputeShader> packColour;
     ComPtr<ID3D11VertexShader> cover;
     ComPtr<ID3D11PixelShader> transfer;
     ComPtr<ID3D11RasterizerState> cut,replayClip;
-    Buffer stream,restore[3],slice[32],dimensions;
+    Buffer stream,restore[3],slice[32],args11;
+    pages::Atlas atlas;
     Bridge commands;
     Resource arguments;
     ms::View planInput;
-    ComPtr<ID3D11UnorderedAccessView> planOutput;
-    ComPtr<ID3D11ComputeShader> planner;
-    ComPtr<ID3D12CommandSignature> indirect;
-    ms::View raw,samples,returned;
+    ComPtr<ID3D12RootSignature> computeRoot;
+    ComPtr<ID3D12PipelineState> planner;
+    ComPtr<ID3D12CommandSignature> indirect,cells;
+    ms::View samples,returned;
     ms::Proof proof;
     Controls controls;
-    ComPtr<ID3D11UnorderedAccessView> wordsOut,colourOut;
-    Bridge constants,carrier;
+    ComPtr<ID3D11UnorderedAccessView> colourOut;
+    Bridge carrier;
     Resource native,tile;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -334,14 +335,16 @@ struct Collector::State {
                Fail(e,"bridge alias");
     }
     bool Host(BatchEvidence& e) noexcept {
-        ms::Blob input,copy,vs,ps;
-        if(!Compile(packParams,"cs_5_0",input,e) || !Compile(packSamples,"cs_5_0",copy,e) ||
-           !Compile(ms::coverShader,"vs_5_0",vs,e) || !Compile(sparseReturn,"ps_5_0",ps,e))return false;
+        ms::Blob copy,vs,ps;
+        const D3D_SHADER_MACRO hostProgram[]={{"HOST","1"},{nullptr,nullptr}};
+        SampleEvidence status{};
+        if(!ms::Compile(cellVertex,"vs_5_0",vs,status,hostProgram))return Fail(e,"cell cover",status.hr);
+        if(!Compile(packSamples,"cs_5_0",copy,e) || !Compile(sparseReturn,"ps_5_0",ps,e))return false;
         const auto level=host->GetFeatureLevel();
         const UINT flags=(host->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         auto hr=host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),nullptr,&scratch);
-        if(FAILED(hr) || FAILED(hr=host->CreateComputeShader(input->GetBufferPointer(),input->GetBufferSize(),nullptr,&pack)) ||
+        if(FAILED(hr) ||
            FAILED(hr=host->CreateComputeShader(copy->GetBufferPointer(),copy->GetBufferSize(),nullptr,&packColour)) ||
            FAILED(hr=host->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&cover)) ||
            FAILED(hr=host->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&transfer)))
@@ -351,14 +354,12 @@ struct Collector::State {
         auto replay=key.rs;replay.ScissorEnable=TRUE;
         if(FAILED(hr=host->CreateRasterizerState(&r,&cut)) || FAILED(hr=host->CreateRasterizerState(&replay,&replayClip)))
             return Fail(e,"transfer clipping",hr);
-        D3D11_BUFFER_DESC b{};b.BindFlags=D3D11_BIND_VERTEX_BUFFER|D3D11_BIND_SHADER_RESOURCE;
-        b.ByteWidth=limit*pitch;b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-        D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_R32_TYPELESS;
-        v.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;v.BufferEx.NumElements=limit*words;v.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
+        D3D11_BUFFER_DESC b{};b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.ByteWidth=limit*pitch;
         if(FAILED(hr=host->CreateBuffer(&b,nullptr,&stream)) ||
-           FAILED(hr=host->CreateShaderResourceView(stream.Get(),&v,&raw)) ||
            FAILED(hr=host->CreateShaderResourceView(key.colour.Get(),nullptr,&samples)))
             return Fail(e,"recording buffer",hr);
+        b={};b.ByteWidth=pages::tile;b.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+        if(FAILED(hr=host->CreateBuffer(&b,nullptr,&args11)))return Fail(e,"host indirect arguments",hr);
         b={};b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         for(UINT i=0;i<3;++i) {
             b.ByteWidth=lengths[i];
@@ -371,26 +372,24 @@ struct Collector::State {
             if(FAILED(hr=host->CreateBuffer(&b,&init,&slice[i])))return Fail(e,"band constants",hr);
         }
         constexpr UINT share=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
-        if(!Share(constants,words,limit,DXGI_FORMAT_R32_UINT,share,e) ||
-           !Share(carrier,key.width*2,rows,ms::carrier,share|D3D11_BIND_RENDER_TARGET,e))return false;
-        if(FAILED(hr=host->CreateUnorderedAccessView(constants.host.Get(),nullptr,&wordsOut)) ||
-           FAILED(hr=host->CreateUnorderedAccessView(carrier.host.Get(),nullptr,&colourOut)) ||
+        if(!Share(carrier,key.width*2,rows,ms::carrier,share|D3D11_BIND_RENDER_TARGET,e))return false;
+        if(FAILED(hr=host->CreateUnorderedAccessView(carrier.host.Get(),nullptr,&colourOut)) ||
            FAILED(hr=host->CreateShaderResourceView(carrier.host.Get(),nullptr,&returned)))
             return Fail(e,"bridge views",hr);
         return true;
     }
     bool Native(BatchEvidence& e) noexcept {
         D3D12_DESCRIPTOR_HEAP_DESC h{};
-        h.NumDescriptors=3+icons;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        h.NumDescriptors=4+icons;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         auto hr=device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&textures));
         h.NumDescriptors=2;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         if(FAILED(hr) || FAILED(hr=device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&targets))))
             return Fail(e,"descriptor heap",hr);
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
-        D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=limit*pitch;
-        d.Height=d.SampleDesc.Count=1;d.DepthOrArraySize=d.MipLevels=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        hr=device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&native));
-        if(FAILED(hr))return Fail(e,"native stream",hr);
+        if(FAILED(hr=atlas.Ensure(host.Get(),key.dc.Get(),device.Get(),limit*pitch)))
+            return Fail(e,"GPU tile transport",hr);
+        atlas.raw=stream;native=atlas.geometry;
+        D3D12_RESOURCE_DESC d{};d.DepthOrArraySize=d.MipLevels=1;
         d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=key.width;d.Height=rows;d.Format=ms::colour;
         d.SampleDesc={8,UINT_MAX};d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         hr=device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&tile));
@@ -408,7 +407,7 @@ struct Collector::State {
     bool Pipeline(BatchEvidence& e) noexcept {
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(post12::Runtime12(),"D3D12SerializeRootSignature");
         if(!serialize)return Fail(e,"root signature entry");
-        D3D12_ROOT_PARAMETER args[6]{};
+        D3D12_ROOT_PARAMETER args[7]{};
         for(UINT i=0;i<3;++i) {
             args[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;args[i].Descriptor.ShaderRegister=i;
             args[i].ShaderVisibility=i<2?D3D12_SHADER_VISIBILITY_VERTEX:D3D12_SHADER_VISIBILITY_ALL;
@@ -418,11 +417,13 @@ struct Collector::State {
         args[3].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC signature{};
         args[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;args[4].Descriptor.ShaderRegister=1;
-        args[4].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        args[4].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
         D3D12_DESCRIPTOR_RANGE sampleRange{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0};
         args[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         args[5].DescriptorTable={1,&sampleRange};args[5].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
-        signature.NumParameters=6;signature.pParameters=args;
+        args[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        args[6].Constants={3,0,2};args[6].ShaderVisibility=D3D12_SHADER_VISIBILITY_VERTEX;
+        signature.NumParameters=7;signature.pParameters=args;
         signature.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ms::Blob rawRoot;
         auto hr=serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&rawRoot,nullptr);
@@ -449,7 +450,7 @@ struct Collector::State {
         mix.BlendOpAlpha=D3D12_BLEND_OP(b.BlendOpAlpha);
         basePipeline=p;
         ms::Blob vs,read,write;
-        if(!Compile(ms::coverShader,"vs_5_0",vs,e) || !Compile(sparseImport,"ps_5_0",read,e) ||
+        if(!Compile(cellVertex,"vs_5_0",vs,e) || !Compile(sparseImport,"ps_5_0",read,e) ||
            !Compile(sparseExport,"ps_5_0",write,e))return false;
         p.InputLayout={};p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};
         raster={};raster.FillMode=D3D12_FILL_MODE_SOLID;raster.CullMode=D3D12_CULL_MODE_NONE;
@@ -575,7 +576,7 @@ struct Collector::State {
         SampleEvidence result{};
         if(!proof.Init(host.Get(),c,result)){proof={};return Fail(e,result.failure,result.hr);}
         if(!controls.Init(host.Get(),key.width,key.height,e)){proof={};controls={};return false;}
-        key.dc->CopyResource(proof.trial.Get(),key.colour.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::hud,key.dc).CopyResource(proof.trial.Get(),key.colour.Get());
         return true;
     }
     void Capture(const Inputs& input,Part part,const Icon& icon,UINT vertices,UINT64 version) noexcept {
@@ -584,20 +585,20 @@ struct Collector::State {
             // Each page update brackets the native copy with a new epoch.
             // A preceding run owns its private version until it has drained.
             if(textSource.Get()!=icon.source.Get() || textVersion!=version) {
-                key.dc->CopyResource(page.shared.host.Get(),icon.source.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::hud,key.dc).CopyResource(page.shared.host.Get(),icon.source.Get());
                 textSource=icon.source;textVersion=version;++copies;
             }
             ranges[used]={textStart+letters*28,vertices,{}};
             letters+=vertices;
         }
         if(part==Part::Icon && (!immutable || !used))
-            key.dc->CopyResource(snapshots[used/2].shared.host.Get(),icon.source.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::hud,key.dc).CopyResource(snapshots[used/2].shared.host.Get(),icon.source.Get());
         for(UINT i=0;i<4;++i) {
             const UINT start=i==3?input.offset:0;
             const UINT size=i==3?Stride(part)*vertices:i==2 && IsText(part)?48u:lengths[i];
             const D3D11_BOX box{start,0,0,start+size,1,1};
             const UINT where=i==3 && IsText(part)?ranges[used].offset:used*pitch+offsets[i];
-            key.dc->CopySubresourceRegion(stream.Get(),0,where,0,0,input.buffers[i].Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::hud,key.dc).CopySubresourceRegion(stream.Get(),0,where,0,0,input.buffers[i].Get(),0,&box);
         }
         // On proof frames the real state, original vertex stream, and
         // original constant bindings produce the authoritative draw now.
@@ -630,7 +631,7 @@ struct Collector::State {
                 const UINT start=row*pitch+offsets[i];
                 const bool extra=i==2 && IsText(kind);
                 const D3D11_BOX box{start,0,0,start+(extra?48u:lengths[i]),1,1};
-                dc->CopySubresourceRegion(extra?textRestore.Get():restore[i].Get(),0,0,0,0,stream.Get(),0,&box);
+                crew::coverage::Host11(crew::coverage::HostStage::hud,dc).CopySubresourceRegion(extra?textRestore.Get():restore[i].Get(),0,0,0,0,stream.Get(),0,&box);
             }
             const auto part=radar?Member(true,row):kind;
             const auto& x=programs[unsigned(part)];
@@ -655,8 +656,8 @@ struct Collector::State {
         auto hr=f.allocator?f.allocator->Reset():device->CreateCommandAllocator(type,IID_PPV_ARGS(&f.allocator));
         if(FAILED(hr))return Fail(e,"allocator",hr);
         f.recorded=0;
-        const auto idle=D3D12_RESOURCE_STATE_COMMON,read=D3D12_RESOURCE_STATE_COPY_SOURCE,
-                   write=D3D12_RESOURCE_STATE_COPY_DEST,shader=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        if(!Prefix(f,e))return false;
+        const auto idle=D3D12_RESOURCE_STATE_COMMON,shader=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                    vertex=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,rt=D3D12_RESOURCE_STATE_RENDER_TARGET;
         auto a=targets->GetCPUDescriptorHandleForHeapStart(),b=a;
         b.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -673,21 +674,9 @@ struct Collector::State {
                 D3D12_RESOURCE_BARRIER barrier{};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
                 barrier.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};list->ResourceBarrier(1,&barrier);
             };
-            if(!i) {
-                move(constants.gpu.Get(),idle,read);move(native.Get(),idle,write);
-                D3D12_TEXTURE_COPY_LOCATION src{},dst{};
-                src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;src.pResource=constants.gpu.Get();
-                dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.pResource=native.Get();
-                dst.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,words,limit,1,pitch};
-                list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);move(constants.gpu.Get(),read,idle);
-                move(commands.gpu.Get(),idle,read);move(arguments.Get(),idle,write);
-                src.pResource=commands.gpu.Get();dst.pResource=arguments.Get();
-                dst.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,planWidth,1+tiles*planRows,1,planBytes};
-                list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);move(commands.gpu.Get(),read,idle);
-            }
-            const auto execute=D3D12_RESOURCE_STATES(shader|D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-            move(arguments.Get(),i?idle:write,execute);
-            move(native.Get(),i?idle:write,vertex);move(carrier.gpu.Get(),idle,shader);
+            const auto execute=D3D12_RESOURCE_STATES(shader|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|
+                                                     D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+            move(arguments.Get(),idle,execute);move(native.Get(),idle,vertex);move(carrier.gpu.Get(),idle,shader);
             ID3D12DescriptorHeap* heaps[]={textures.Get(),filters.Get()};
             list->SetGraphicsRootSignature(root.Get());list->SetDescriptorHeaps(radar || IsText(kind)?2u:1u,heaps);
             if(radar || IsText(kind)) {
@@ -695,14 +684,17 @@ struct Collector::State {
                 if(IsText(kind))filter.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
                 list->SetGraphicsRootDescriptorTable(5,filter);
             }
-            const UINT64 section=UINT64(1+i*planRows)*planBytes;
+            const UINT extent[]={key.width,h};
+            list->SetGraphicsRoot32BitConstants(6,2,extent,0);
+            const UINT64 section=UINT64(headerRows+i*planRows)*planBytes;
             list->SetGraphicsRootShaderResourceView(4,arguments->GetGPUVirtualAddress()+section);
             list->SetGraphicsRootDescriptorTable(3,loadView);
             D3D12_VIEWPORT viewport{0,0,float(key.width),float(h),0,1};
             D3D12_RECT clip{0,0,LONG(key.width),LONG(h)};
             list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&clip);
             list->OMSetRenderTargets(1,&a,FALSE,nullptr);
-            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list->ExecuteIndirect(cells.Get(),1,arguments.Get(),2*planBytes+i*16,nullptr,0);
             const auto& v=key.vp;
             viewport={v.TopLeftX,v.TopLeftY-float(y),v.Width,v.Height,v.MinDepth,v.MaxDepth};
             clip=key.clip;
@@ -743,7 +735,8 @@ struct Collector::State {
             list->OMSetRenderTargets(1,&b,FALSE,nullptr);
             viewport={0,0,float(key.width*2),float(h),0,1};clip={0,0,LONG(key.width*2),LONG(h)};
             list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&clip);
-            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);list->DrawInstanced(3,1,0,0);
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list->ExecuteIndirect(cells.Get(),1,arguments.Get(),2*planBytes+i*16,nullptr,0);
             move(tile.Get(),shader,rt);move(carrier.gpu.Get(),rt,idle);move(native.Get(),vertex,idle);
             move(arguments.Get(),execute,idle);
             if(FAILED(hr=entry->Close()))return Fail(e,"close",hr);
@@ -752,13 +745,7 @@ struct Collector::State {
     }
     bool Transfer(Flight& f,ID3D11RenderTargetView* target,BatchEvidence& e,bool track) noexcept {
         auto* dc=key.dc.Get();ms::Isolation scope(dc,scratch.Get());
-        dc->CSSetShader(pack.Get(),nullptr,0);dc->CSSetShaderResources(0,1,raw.GetAddressOf());
-        dc->CSSetUnorderedAccessViews(0,1,wordsOut.GetAddressOf(),nullptr);
-        // Font triangles follow the constant records in the variable-length
-        // arena. Passing only the label count here would omit every vertex.
-        const UINT activeRows=IsText(kind)?(textStart+letters*28+pitch-1)/pitch:used;
-        dc->Dispatch(words/64,activeRows,1);++e.bridge11;
-        dc->ClearState();Build(f,e,track);
+        if(!Build(f,e,track))return false;
         for(UINT i=0;i<tiles;++i) {
             if(!key.permit.Current())return Fail(e,"revoked",E_ABORT);
             dc->CSSetShader(packColour.Get(),nullptr,0);
@@ -767,31 +754,21 @@ struct Collector::State {
             dc->CSSetShaderResources(1,1,planInput.GetAddressOf());
             dc->CSSetUnorderedAccessViews(0,1,colourOut.GetAddressOf(),nullptr);
             const UINT y=i*band,h=(std::min)(band,key.height-y);
-            dc->Dispatch((key.width+7)/8,(h+7)/8,1);++e.bridge11;
+            dc->DispatchIndirect(args11.Get(),planBytes+i*16);++e.bridge11;
             dc->ClearState();
-            const auto next=sequence+1;
-            auto hr=dc->Signal(ready.alias.Get(),next);
-            if(FAILED(hr))return Fail(e,"11 signal",hr);
-            dc->Flush();if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return Fail(e,"12 wait",hr);
-            ID3D12CommandList* item=f.work[i].Get();queue->ExecuteCommandLists(1,&item);
-            retirement.unconfirmed=true;++e.lists;e.indirect+=radar?used:1;e.bridge12+=2;
-            if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
-                ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
-                retirement.unconfirmed=ready.fence->GetCompletedValue()<next+1;
-                return Fail(e,"12 signal",hr);
-            }
-            sequence=f.sequence=next;retirement.unconfirmed=false;
-            if(FAILED(hr=done.Wait(device.Get(),dc,next)))return Fail(e,"11 wait",hr);
+            if(!Submit(f.work[i].Get(),f,e,false))return false;
             if(!key.permit.Current())return Fail(e,"revoked",E_ABORT);
-            const D3D11_VIEWPORT vp{0,0,float(key.width),float(key.height),0,1};
+            const D3D11_VIEWPORT vp{0,float(y),float(key.width),float(h),0,1};
             const D3D11_RECT rect{0,LONG(y),LONG(key.width),LONG(y+h)};
             dc->RSSetViewports(1,&vp);dc->RSSetScissorRects(1,&rect);dc->RSSetState(cut.Get());
             dc->OMSetRenderTargets(1,&target,key.dsv.Get());dc->OMSetDepthStencilState(key.test.Get(),key.ref);
             dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             dc->VSSetShader(cover.Get(),nullptr,0);dc->PSSetShader(transfer.Get(),nullptr,0);
+            dc->VSSetConstantBuffers(0,1,slice[i].GetAddressOf());
+            dc->VSSetShaderResources(0,1,planInput.GetAddressOf());
             dc->PSSetShaderResources(0,1,returned.GetAddressOf());
             dc->PSSetShaderResources(1,1,planInput.GetAddressOf());
-            dc->Draw(3,0);++e.returned;dc->ClearState();
+            dc->DrawInstancedIndirect(args11.Get(),2*planBytes+i*16);++e.returned;dc->ClearState();
         }
         return true;
     }

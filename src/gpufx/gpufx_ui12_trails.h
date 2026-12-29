@@ -5,6 +5,7 @@
 #include "gpufx_ui12_trails_inputs.h"
 #include "gpufx_lit12.h"
 #include "gpufx_lighting12_shadow.h"
+#include "gpufx_ui12_trails_upload.h"
 #include "gpufx_retire12.h"
 #include <cstdint>
 #include <algorithm>
@@ -62,7 +63,7 @@ struct TrailEvidence {
     UINT changed=0,drawn=0,different=0,pixels=0,checks=0,unpacked=0,decodeDispatches=0;
     UINT pageDraws=0,uploadOffset=0,uploadBytes=0,copies11=0,packedBytes=0;
     UINT lightMask=0,shadowCopies=0;
-    bool borrowedShadow=false;
+    bool borrowedShadow=false,bypassed=false;
     UINT missing=0,extra=0,alpha=0,nonfinite=0,leaks=0,noticeable=0,cluster=0,power=0,overflow=0;
     float peakAbs=0,peakRel=0,peakDisplay=0;
     bool cached=false,proof=false,submitted=false,packed=false,direct=false,consumed=false,published=false,waiting=false;
@@ -94,6 +95,7 @@ namespace trails {
 // A command allocator can hold several closed recordings, but must not be
 // reset until the last one has finished. Leave pending geometry in place.
 // Limit both bytes and recordings per page to bound allocator high water.
+inline constexpr UINT materialSlots=24;
 struct UploadPage {
     static constexpr UINT capacity=4096*52+8192*2,limit=16;
     UINT used=0,draws=0;
@@ -167,6 +169,7 @@ float3 display(float3 v) {
 class Trails {
     struct State;
     std::unique_ptr<State> state_;
+    bool Consume(ID3D11DeviceContext*,const Pair&,const Trail&,bool,TrailEvidence&,Permit,bool) noexcept;
 public:
     Trails() noexcept;
     ~Trails() noexcept;
@@ -175,5 +178,8 @@ public:
     bool CanRetire(ID3D11DeviceContext*) noexcept;
     bool Reset() noexcept;
     bool Take(ID3D11DeviceContext*,const Pair&,const Trail&,bool allowCommit,TrailEvidence&,Permit permit={}) noexcept;
+    // Called only after the source ABI and both ring capacities have been
+    // checked. Proof and indirect publication always need the original tail.
+    bool BeforeUpload(ID3D11DeviceContext*,const Pair&,const Trail&,TrailEvidence&,Permit) noexcept;
 };
 }

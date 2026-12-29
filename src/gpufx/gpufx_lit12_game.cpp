@@ -24,6 +24,7 @@ struct Source {
 thread_local const Source* pending=nullptr;
 std::atomic<bool> installed{};
 std::atomic<Receiver> receiver{};
+std::atomic<EarlyReceiver> early{};
 bool Match(UINT rva,UINT size,UINT expected) noexcept {
     if(!Readable(image+rva,size))return false;
     UINT hash=2166136261u;
@@ -47,7 +48,11 @@ void Indexed(Byte* state,UINT count,const void* data,UINT stride,UINT format,UIN
     const Source source{state,{static_cast<const Vertex*>(data),indices,count,n},ui12::OfflineEpoch()};
     const auto* saved=pending;
     pending=!format && state && stride==sizeof(Vertex) && ui12::Allowed(source.epoch) && source.strip.Valid()?&source:nullptr;
-    __try {draw(state,count,data,stride,format,n,indices);}
+    __try {
+        const auto before=early.load(std::memory_order_acquire);
+        if(!pending || !before || !before(state,source.strip,source.epoch))
+            draw(state,count,data,stride,format,n,indices);
+    }
     __finally {pending=saved;}
 }
 struct Texture {
@@ -129,7 +134,10 @@ struct Session {
 };
 thread_local Session trace;
 }
-void SetReceiver(Receiver callback) noexcept {receiver.store(callback,std::memory_order_release);}
+void SetReceiver(Receiver callback,EarlyReceiver before) noexcept {
+    receiver.store(callback,std::memory_order_release);
+    early.store(before,std::memory_order_release);
+}
 bool Install(bool publish) noexcept {
     if(installed.load(std::memory_order_acquire))return true;
     const bool checked=Verified();
