@@ -471,6 +471,15 @@ bool Fail(Stats& s,const char* why,HRESULT hr=E_INVALIDARG) noexcept {
 #define MESH12_CHECK(expr,why) do {const auto hr_=(expr);if(FAILED(hr_))return Fail(s,why,hr_);}while(0)
 } // namespace
 
+struct Renderer::Approved {
+    std::vector<Seal> rows;
+    // Object identity, retained solely by this renderer generation and
+    // its packets. A recycled address cannot resurrect an old receipt.
+    std::shared_ptr<const UINT> identity;
+    std::weak_ptr<const UINT> lease;
+    std::uint64_t epoch=0;
+    UINT width=0,height=0;
+};
 struct Renderer::Impl {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
@@ -492,6 +501,19 @@ struct Renderer::Impl {
     Destinations destinations;
     ComPtr<ID3D12DescriptorHeap> rtHeap;
     std::vector<Seal> approval;
+    std::shared_ptr<const UINT> identity;
+    std::vector<std::shared_ptr<const Approved>> archive;
+    std::shared_ptr<const Approved> currentPacket;
+    void Prune() noexcept {
+        archive.erase(std::remove_if(archive.begin(),archive.end(),
+            [](const auto& p){return p->lease.expired();}),archive.end());
+    }
+    std::size_t packetOffset=0;
+    bool Accepts(const Approved& p) const noexcept {
+        return p.identity && p.identity==identity && p.epoch==geometry12::ticket && geometry12::Current() &&
+               !p.rows.empty() && p.rows.size()<=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels &&
+               p.width && p.height;
+    }
     UINT approvedWidth=0,approvedHeight=0,splitAfter=0;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
@@ -812,7 +834,9 @@ struct Renderer::Impl {
         if(painting) {
             if(!CaptureColours(d,s))return false;
             if(!proof) {
-                s.rebind=ix>=approval.size() ? "draws" : approval[ix].Changed(d,frozen,s);
+                const auto& rows=currentPacket ? currentPacket->rows : approval;
+                const auto local=ix-packetOffset;
+                s.rebind=local>=rows.size() ? "draws" : rows[local].Changed(d,frozen,s);
                 if(s.rebind)return Fail(s,"unqualified colour binding");
             }
         }
@@ -1277,6 +1301,7 @@ struct Renderer::Impl {
         closed=false;pages.clear();packedBytes=0;placement={};
         for(auto& stage:stages)stage.Reset();
         if(painting)destinations=Destinations{};
+        currentPacket.reset();packetOffset=0;
     }
 };
 Renderer::Renderer() noexcept=default;
@@ -1295,6 +1320,47 @@ bool Renderer::ColourQualified() const noexcept {
     return state_ && state_->painting && !state_->retiring && !state_->invalidated &&
            !state_->broken && !state_->approval.empty();
 }
+bool Renderer::SaveColour(Certificate& packet) noexcept {
+    if(!ColourQualified() || state_->active || !geometry12::Current() || !state_->proof)return false;
+    auto& r=*state_.Get();
+    try {
+        if(!r.identity)r.identity=std::make_shared<UINT>(0u);
+        auto result=std::make_shared<Approved>();
+        result->identity=r.identity;result->epoch=geometry12::ticket;
+        result->width=r.approvedWidth;result->height=r.approvedHeight;
+        auto lease=std::make_shared<UINT>(0u);
+        result->lease=lease;
+        r.Prune();r.archive.push_back(result);
+        result->rows.swap(r.approval);
+        packet.packet_=result;packet.lease_=std::move(lease);
+    }catch(...) {return false;}
+    return true;
+}
+bool Renderer::BeginVerified(ID3D11DeviceContext* dc,const Certificate& packet,Stats& s) noexcept {
+    const auto p=packet.packet_.lock();
+    if(!p || !packet.lease_ || p->lease.lock()!=packet.lease_) {
+        s.rebind="expired";return Fail(s,"empty model certificate");
+    }
+    if(!Start(dc,false,s,true,true,false,p.get()))return false;
+    auto& r=*state_.Get();
+    r.approvedWidth=p->width;r.approvedHeight=p->height;
+    r.currentPacket=p;r.packetOffset=0;
+    return true;
+}
+bool Renderer::AppendVerified(const Certificate& packet) noexcept {
+    const auto stored=packet.packet_.lock();
+    if(!stored || !packet.lease_ || stored->lease.lock()!=packet.lease_ || !state_)return false;
+    auto& r=*state_.Get();
+    const auto& p=*stored;
+    if(!r.active || r.proof || r.invalidated || !r.currentPacket || r.closed || !r.Accepts(p) ||
+       r.draws.size()!=r.packetOffset+r.currentPacket->rows.size() ||
+       r.draws.size()+p.rows.size()>D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels ||
+       p.width!=r.approvedWidth || p.height!=r.approvedHeight)return false;
+    // Every preceding model is complete. Frozen draw references now
+    // retain that entire prefix independently of the lookup table.
+    r.packetOffset=r.draws.size();r.currentPacket=stored;
+    return true;
+}
 void Renderer::Collect(ID3D11DeviceContext* context) noexcept {
     decltype(state_)::Collect(context);
 }
@@ -1305,15 +1371,20 @@ void Renderer::RetireColour(bool release) noexcept {
     if(!state_ || !state_->painting || state_->active)return;
     if(release || state_->retiring){Retire();return;}
     const auto completed=state_->done->GetCompletedValue();
-    if(!state_->approval.empty())return;
+    state_->Prune();
+    if(!state_->approval.empty() || !state_->archive.empty())return;
     for(auto& slot:state_->slots)if(slot.done<=completed) {
         slot.rows=0;
         for(auto& output:slot.rt.resources)output.Reset();
     }
 }
-bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,bool reserve) noexcept {
+bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,bool reserve,
+                     const Approved* approved) noexcept {
     s=Stats{};s.painting=colour;
-    if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
+    if(approved) {
+        if(!state_ || !colour || proof || !state_->painting || state_->retiring || state_->owner!=dc ||
+           !state_->Accepts(*approved)){s.rebind="epoch";return Fail(s,"stale model certificate");}
+    } else if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
     if(state_ && dc!=state_->owner)state_.Defer();
@@ -1342,6 +1413,7 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
         r.invalidated=false;r.approval.clear();
         for(auto& slot:r.slots)slot.rows=0;
     }
+    if(approved)r.invalidated=false;
     r.active=true;r.proof=proof;
     return true;
 }
@@ -1362,7 +1434,8 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
         if(!cancel && !geometry12::Current()){s.interrupted=true;cancel=true;}
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
         if(r.invalidated)cancel=true;
-        if(!cancel && r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
+        const auto expected=r.currentPacket ? r.packetOffset+r.currentPacket->rows.size() : r.approval.size();
+        if(!cancel && r.painting && !r.proof && expected!=r.draws.size()) {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
         r.Distribution(s);

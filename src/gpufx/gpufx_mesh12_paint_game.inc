@@ -497,4 +497,39 @@ struct ColourPass : ColourControl {
         if(second)++second->ordinal;
     }
 };
-thread_local ColourPass paintControl;
+#include "gpufx_mesh12_stream.inc"
+// Retain the historical diagnostic paths for the explicit proof and
+// inspection fixtures. The release path owns a single streaming queue.
+bool streamColour=false;
+struct PaintDispatch : ColourPass {
+    ColourStream stream;
+    void EndList() noexcept {
+        if(!streamColour)return ColourPass::EndList();
+        stream.Boundary("opaque pass ended");order={};
+    }
+    void BeginView() noexcept {
+        if(!streamColour)return ColourPass::BeginView();
+        stream.BeginView();order={};
+    }
+    void Invalidate() noexcept {
+        if(!streamColour)return ColourPass::Invalidate();
+        stream.Invalidate();order={};
+    }
+    bool Retire() noexcept {return streamColour ? stream.Retire() : ColourPass::Retire();}
+    void Open(const void* level,ID3D11DeviceContext* dc,const void* model) noexcept {
+        if(streamColour)stream.Open(level,dc,model);else ColourPass::Open(level,dc,model);
+    }
+    bool Take(ID3D11DeviceContext* dc,UINT n,unsigned origin=0) noexcept {
+        return streamColour ? stream.Take(dc,n,origin) : ColourPass::Take(dc,n,origin);
+    }
+    void Close(bool ordered) noexcept {
+        if(streamColour)stream.Close(ordered);else ColourPass::Close(ordered);
+    }
+    void Boundary(const char* reason) noexcept {
+        if(streamColour)stream.Boundary(reason);else ColourPass::Boundary(reason);
+    }
+    void InvalidArguments() noexcept {
+        if(streamColour)stream.InvalidArguments();else ColourPass::InvalidArguments();
+    }
+};
+thread_local PaintDispatch paintControl;

@@ -18,6 +18,7 @@
 #include "../fp_skin_gpu.h"
 #include "../thermal.h"
 #include <atomic>
+#include <unordered_map>
 #include <wrl/client.h>
 #include <cstring>
 #include <cwchar>
@@ -523,8 +524,10 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
         else if(FirstPersonNativeAnimationDraw(vt))role=opaque::Role::actor;
     }
     if(!order.Before(system,native,list,count,object,role)) {
-        ++paintControl.plan.census.barriers;
-        if(paintControl.second)++paintControl.second->plan.census.barriers;
+        if(!streamColour) {
+            ++paintControl.plan.census.barriers;
+            if(paintControl.second)++paintControl.second->plan.census.barriers;
+        }
         paintControl.Boundary("opaque boundary");
     }
 }
@@ -763,14 +766,15 @@ bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool rel
             if(joinedColour)colourMode=size==10 ? Mode::proof : Mode::native;
             else Log("MESHCOLOR12 joint unavailable: changed opaque dispatcher");
         }
+        streamColour=release && joinedColour && colourMode==Mode::native;
         if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d joint=%d ledger=%u lanes=%u grassNoop=%d",
-            colourMode==Mode::native,joinedColour,joinedColour ? 2u : 1u,
-            joinedColour && colourMode==Mode::native ? 2u : 1u,opaqueGrassNoop);
+            colourMode==Mode::native,joinedColour,streamColour ? 3u : joinedColour ? 2u : 1u,
+            !streamColour && joinedColour && colourMode==Mode::native ? 2u : 1u,opaqueGrassNoop);
     }
     const bool ready=hooks && (!release || (joinedColour && dense && grouped[0] && grouped[1]));
     if(!ready) {
         enabled[0]=enabled[1]=grouped[0]=grouped[1]=joinedColour=false;
-        colourMode=Mode::off;
+        colourMode=Mode::off;streamColour=false;
     }
     streamDepth=ready && release && !proof;
     installed.store(ready,std::memory_order_release);

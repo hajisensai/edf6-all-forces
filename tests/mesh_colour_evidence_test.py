@@ -225,5 +225,59 @@ class Publication(unittest.TestCase):
                 self.assertFalse(verify(rows+broken)['verified'])
 
 
+class StreamedModelEvidence(unittest.TestCase):
+    header = 'MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1 ledger=3 lanes=1 grassNoop=1'
+    certified = ('MESHCOLOR12 certified view={v} ticket={t} draws=2 indices=9 textures=3 '
+                 'size=64x32 bytes=81920 coverage=250 depth=15/15 mask=00 different=0 delta=0 hr=00000000')
+    sample = [header, certified.format(v=2,t=1), certified.format(v=3,t=2),
+           'MESHCOLOR12 adjacent view=4 first=1 second=2 models=2 draws=4 indices=18 directDepth=0 '
+           'depthCopies=2 shared=7F readback=0',
+           'MESHCOLOR12 recovered view=5 captured=1 recorded=1 replayed=1 executed=0 copiedDepth=0',
+           'MESHCOLOR12 receipts ticket=1 first=4 last=4 uses=1 draws=2 indices=9',
+           'MESHCOLOR12 release ticket=1 view=5 absent=0',
+           'MESHCOLOR12 receipts ticket=2 first=4 last=5 uses=2 draws=4 indices=18',
+           'MESHCOLOR12 stream views=5 epoch=6 draws=16 indices=72 linked=13 original=5 tested=4 '
+           'replayed=1 batches=2 merged=1 submittedModels=3 native=6 nativeIndices=27 savedTransfers=1 '
+           'reusedLists=0 busy=0 revoked=1 expired=0 hidden=0 unsupported=0 cancelled=1 attempts=2 approved=2 '
+           'failed=0 stopped=0']
+
+    def test_live_records_only(self):
+        result=verify(self.sample)
+        self.assertTrue(result['verified'],result['problems'])
+        self.assertEqual((result['stats']['native'],result['stats']['original'],result['stats']['replayed']),
+                         (6,5,1))
+        self.assertEqual((result['merged_reports'],len(result['proofs'])),(1,2))
+        for index in range(len(self.sample)):
+            rows=self.sample.copy()
+            del rows[index]
+            self.assertFalse(verify(rows)['verified'],index)
+        self.assertFalse(verify_mesh_colour('\n'.join(self.sample),'jointproof')['verified'])
+
+    def test_mutated_and_stale_evidence(self):
+        for index,a,b in [
+                (1,'depth=15/15','depth=15/16'),(1,'indices=9','indices=10'),
+                (1,'coverage=250','coverage=0'),(1,'view=2','view=3'),
+                (2,'ticket=2','ticket=1'),(2,'bytes=81920','bytes=81919'),
+                (3,'directDepth=0','directDepth=1'),(3,'readback=0','readback=1'),
+                (3,'depthCopies=2','depthCopies=4'),(3,'shared=7F','shared=7E'),
+                (3,'second=2','second=1'),(3,'view=4','view=3'),
+                (3,'models=2','models=3'),(3,'draws=4','draws=6'),
+                (4,'executed=0','executed=1'),(4,'replayed=1','replayed=0'),
+                (4,'captured=1','captured=2'),(5,'first=4','first=2'),
+                (5,'uses=1','uses=2'),(6,'view=5','view=3'),
+                (7,'ticket=2','ticket=1'),(7,'last=5','last=4'),(7,'draws=4','draws=5'),
+                (8,'native=6','native=7'),(8,'original=5','original=3'),(8,'tested=4','tested=3'),
+                (8,'submittedModels=3','submittedModels=2'),(8,'merged=1','merged=2'),
+                (8,'savedTransfers=1','savedTransfers=0'),(8,'failed=0','failed=1'),
+                (8,'stopped=0','stopped=1')]:
+            with self.subTest(index=index,field=a):
+                rows=self.sample.copy()
+                self.assertIn(a,rows[index])
+                rows[index]=rows[index].replace(a,b)
+                self.assertFalse(verify(rows)['verified'])
+        self.assertFalse(verify(self.sample+['MESHCOLOR12 receipts ticket=1 first=8 last=8 uses=1 draws=2 indices=9'])['verified'])
+        self.assertFalse(verify(self.sample+[self.sample[-1]+' failed=0'])['verified'])
+
+
 if __name__ == '__main__':
     unittest.main()

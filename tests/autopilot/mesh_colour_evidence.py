@@ -438,10 +438,158 @@ class _Isolated:
                     nativeIndices=self.totals[2], replayed=self.replayed, depth_bytes=self.depth_bytes)
 
 
+def _streamed(text: str, requested: str) -> dict:
+    """Reconstruct the per-ticket publication accounts of a dynamic stream.
+
+    A ticket exists only after a visible proof on all seven MRTs and
+    depth. Never infer work from a still-live certificate, allocator
+    activity or GPU commands that were rolled back to the host.
+    """
+    errors, active, retired, discarded, proofs = [], {}, [], [], []
+    installed = False
+    issued = uses = submitted = indices = tested = replayed = cancelled = 0
+    previous_view = previous_receipt = previous_attempt = 0
+    reports = 0
+    stats = {}
+    adjacent = []
+    rollbacks = []
+    first_report = 0
+    monotone = ('views', 'epoch', 'draws', 'indices', 'linked', 'original', 'tested', 'replayed',
+                'batches', 'merged', 'submittedModels', 'native', 'nativeIndices', 'savedTransfers',
+                'reusedLists', 'busy', 'revoked', 'expired', 'hidden', 'unsupported', 'cancelled',
+                'attempts', 'approved', 'failed', 'stopped')
+    for line in text.splitlines():
+        if 'MESHCOLOR12 ' not in line:
+            continue
+        body = line.split('MESHCOLOR12 ', 1)[1]
+        event = body.partition(' ')[0]
+        pairs = re.findall(r'\b(\w+)=([^\s]+)', body)
+        v = dict(pairs)
+        try:
+            _require(len(pairs) == len(v), 'duplicate stream field')
+            if event.startswith('inspect='):
+                _require(not installed and requested == 'joint' and
+                         _numbers(v, 'inspect', 'proof', 'publish', 'joint', 'ledger', 'lanes') ==
+                         (0, 1, 1, 1, 3, 1), 'invalid native streaming installation')
+                installed = True
+                continue
+            _require(installed, 'unregistered stream')
+            if event == 'receipts':
+                key, first, last, n, draws, total = _numbers(v, 'ticket', 'first', 'last', 'uses', 'draws', 'indices')
+                _require(key in active, 'receipt for unproved or released model')
+                pkt = active[key]
+                _require(first > max(pkt['last'], previous_view) and first <= last and
+                         0 < n <= last-first+1 and (n > 1 or first == last) and
+                         draws == pkt['draws']*n and total == pkt['indices']*n,
+                         'receipt overlaps a prior use or differs from proved rows')
+                pkt['uses'] += n
+                pkt['last'] = last
+                for row in adjacent:
+                    if key in row['pending'] and first <= row['view'] <= last:
+                        row['pending'].remove(key)
+                uses += n
+                submitted += draws
+                indices += total
+                previous_receipt = max(previous_receipt,last)
+                continue
+            view = int(v['views' if event == 'stream' else 'view'])
+            _require(view >= previous_view and view > 0, 'stream event before last accounting boundary')
+            if event == 'certified':
+                key, draws, total, textures, size, changed, delta, invalid = _numbers(
+                    v, 'ticket', 'draws', 'indices', 'textures', 'bytes', 'coverage', 'delta', 'different')
+                width, height = map(int, v['size'].split('x'))
+                d0, d1 = map(int, v['depth'].split('/'))
+                pixels = width*height
+                _require(view > previous_attempt and 0 < draws <= 256 and 3*draws <= total <= 0xffffffff and
+                         not total%3 and textures > 0 and 0 < width <= 16384 and 0 < height <= 16384 and
+                         size == pixels*40 and 0 <= d0 == d1 <= pixels and 0 <= changed <= pixels and
+                         int(v['hr'],16) == int(v['mask'],16) == delta == invalid == 0 and
+                         bool(key) == bool(changed), 'incomplete or differing model comparison')
+                tested += draws
+                previous_attempt = view
+                if not key:
+                    discarded.append(dict(view=view,draws=draws,indices=total))
+                    continue
+                _require(key == issued+1, 'missing or reused model ticket')
+                issued = key
+                current = dict(view=view, generation=key, draws=draws, indices=total, textures=textures,
+                               width=width, height=height, bytes=size, changes=changed, models=1, uses=0, last=view)
+                proofs.append(current)
+                active[key] = current
+            elif event == 'release':
+                key, absent = _numbers(v, 'ticket', 'absent')
+                _require(key in active and absent <= 1 and view >= active[key]['last'], 'release before use or twice')
+                retired.append(dict(view=view,ticket=key,absent=absent,uses=active[key]['uses']))
+                del active[key]
+            elif event == 'adjacent':
+                a, b, models, draws, total = _numbers(v, 'first', 'second', 'models', 'draws', 'indices')
+                _require(a != b and a in active and b in active and 2 <= models <= draws <= 256 and
+                         _numbers(v, 'directDepth', 'depthCopies', 'readback') == (0,2,0) and v['shared']=='7F',
+                         'invalid adjacent ownership or direct depth write')
+                one,two = active[a],active[b]
+                _require(view > max(one['view'],two['view']) and (one['width'],one['height']) ==
+                         (two['width'],two['height']), 'adjacent submission with stale or mixed targets')
+                remainder = draws-one['draws']-two['draws']
+                extra = total-one['indices']-two['indices']
+                _require(remainder >= models-2 and extra >= 3*remainder and not extra%3 and
+                         (models>2 or remainder == extra == 0), 'invalid adjacent shape')
+                adjacent.append(dict(view=view,first=a,second=b,models=models,draws=draws,indices=total,pending=[a,b]))
+            elif event == 'recovered':
+                captured, recorded, original, executed, copied = _numbers(v, 'captured', 'recorded',
+                                                                          'replayed', 'executed', 'copiedDepth')
+                _require(captured == recorded == original <= 256 and not executed and not copied,
+                         'incomplete replay or replay after submission')
+                replayed += original
+                cancelled += 1
+                rollbacks.append(dict(view=view,draws=original))
+            elif event == 'stream':
+                now = dict(zip(monotone, _numbers(v,*monotone)))
+                _require(all(now[k] >= stats.get(k,0) for k in monotone) and
+                         view >= max(previous_attempt,previous_receipt) and not now['stopped'] and not now['failed'],
+                         'regressing or failed model stream')
+                _require(issued == now['approved'] and now['attempts']==issued+len(discarded) and
+                         now['hidden']==len(discarded) and now['tested']>=tested and
+                         now['revoked']==sum(not x['absent'] for x in retired) and
+                         now['expired']==sum(x['absent'] for x in retired) and
+                         now['cancelled']>=cancelled and now['replayed']==replayed,
+                         'inconsistent proof, retirement or replay counts')
+                _require((now['native'],now['nativeIndices'],now['submittedModels'])==(submitted,indices,uses) and
+                         submitted + replayed + now['original'] + now['tested'] == now['draws'] and
+                         submitted + replayed + now['tested'] <= now['linked'] <= now['draws'] and
+                         indices <= now['indices'] and now['batches']+now['savedTransfers']==uses and
+                         now['reusedLists'] <= now['batches'] and
+                         len(adjacent) <= now['merged'] <= min(now['batches'],now['savedTransfers']) and
+                         bool(now['merged']) == bool(adjacent) and all(not r['pending'] for r in adjacent),
+                         'missing independent publication, uncovered adjacent packet or duplicate input')
+                stats = now
+                reports += 1
+                previous_view = view
+                if not first_report and now['merged']:
+                    first_report = view
+            else:
+                raise ValueError('unexpected model stream event')
+        except (ValueError, KeyError) as exc:
+            errors.append(f'{event}: {exc}')
+            break
+    if not installed or not adjacent or not first_report:
+        errors.append('no verified native adjacent submission')
+    # A capture can stop between reports. The last closed interval is
+    # the defensible lower bound. Later proofs never count as use.
+    closed = [r for r in adjacent if r['view'] <= previous_view and not r['pending']]
+    return dict(verified=not errors,mode=requested,ledger=3,problems=['MESHCOLOR12 '+e for e in errors],
+                proofs=proofs,attempts=stats.get('attempts',0),reports=reports,last=previous_view,stats=stats,
+                rebinds=[x for x in retired if not x['absent']],renewed=0,superseded=[],
+                merged_proofs=len(closed),merged_reports=stats.get('merged',0),excluded=discarded,
+                retired_missing=[x for x in retired if x['absent']],isolated={},availability=[],
+                lanes=[stats] if stats else [],adjacent=closed,rollbacks=rollbacks)
+
+
 def verify_mesh_colour(text: str, requested: str) -> dict:
     """Check legacy strict proofs and the two-run, explicit replacement ledger."""
     if requested not in ('joint', 'jointproof'):
         raise ValueError('unknown joint renderer mode')
+    if re.search(r'\bMESHCOLOR12 inspect=[^\r\n]*\bledger=3\b',text):
+        return _streamed(text,requested)
     publish = requested == 'joint'
     errors, runs, proof_views = [], {}, set()
     isolated = _Isolated()
