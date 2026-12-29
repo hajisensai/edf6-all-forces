@@ -502,7 +502,7 @@ class Shapes:
     def __init__(self, hkt: bytes) -> None:
         self.tag = t = hktag.Tag(hkt)
         self.buf = bytearray(hkt)
-        self.inst = t.size('hknpShapeInstance')      # (building_split / make_destruct_data walk instances with them)
+        self.inst = t.size('hknpShapeInstance')      # (make_destruct_data walks instances with them)
         self.io = {m: t.offset('hknpShapeInstance', m) for m in ('rotation', 'translation', 'scale', 'shape')}
         self.unknown: dict[str, int] = {}
         self.cache: dict[int, tuple[np.ndarray, bool]] = {}

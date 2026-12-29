@@ -161,7 +161,7 @@ def cut(game: str, donor: str, models: list[str], name: str, members: list[str] 
     donor_rab = read(f'{donor}.RAB')
     rab = build_rab(donor_rab, models) if models else _empty_rab(donor_rab)
     donor_mad = read(f'{donor}.MAD')
-    mad = build_mad(donor_mad, models, frozenset(m.lower() for m in bodiless)) if models else _empty_mad(donor_mad)
+    mad = build_mad(donor_mad, models, frozenset(m.lower() for m in bodiless)) if models else empty_mad(donor_mad)
     return {f'{name}.MAC': mac, f'{name}.RAB': rab, f'{name}.MAD': mad,
             f'{name}.IDX': map_pack_index.write(map_pack_index.entries(mac, rab, mad))}
 
@@ -171,7 +171,7 @@ def _empty_rab(raw: bytes) -> bytes:
     return mdb.rab_write(mdb.Rab(rab.version, rab.folders, []))
 
 
-def _empty_mad(raw: bytes) -> bytes:
+def empty_mad(raw: bytes) -> bytes:
     marc = bigmap.Marc.parse(raw)
     tf = hkfile.read(marc.get('collision.hkt'))
     system, cinfos = map_underlay._cinfos(tf)

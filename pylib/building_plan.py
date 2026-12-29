@@ -72,7 +72,7 @@ def load(data: bytes) -> Plan:
     d = _doc(data)
     if d.get('format') != FORMAT or d.get('version') != VERSION:
         raise ValueError(f'not a place\'s buildings: {d.get("format")!r} v{d.get("version")!r}')
-    shapes = [bg.Shape(tuple(tuple(tuple(v) for v in r) for r in s[0]), *s[1:]) for s in d['shapes']]
+    shapes = [bg.Shape(bg.uncrossed(tuple(tuple(tuple(v) for v in r) for r in s[0])), *s[1:]) for s in d['shapes']]
     placed = []
     for source, k, e, n, yaw, ground, dy in d['placed']:
         s = shapes[k]

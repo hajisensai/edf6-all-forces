@@ -948,6 +948,7 @@ def asset_groups(planned: str) -> list[Asset]:
         ('emc', tr('EMC 蓄力光束', 'EMC charged beam'), (), None),
         ('ultimate', tr('终极支援「天罚」特效', 'Ultimate support "Judgement" effects'), (), None),
         ('barrage', tr('远程炮击弹药', 'Long-range barrage shells'), (), None),
+        ('voxel_fracture', tr('体素楼断面材质', 'Voxel buildings\' cut faces'), (), None),
         *((kind, label, (), None) for kind, label in make_tracked_combat.LABELS.items() if kind not in make_emp.KINDS),
         ('emp', tr('无畏舰副炮炮台（中型、短管、长管；三者共用一个模型包）',
                    'Dreadnought secondary-turret emplacements (mid, short, long; one model archive for the three)'), (), None),
@@ -1067,6 +1068,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_edf5_campaign
     import make_emc
     import make_ultimate
+    import make_voxel_fracture
+    import make_voxel_stock
     import make_barrage
     import make_tracked_combat
     import make_emp
@@ -1152,8 +1155,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     assets = asset_groups(planned)
     built = build_assets(cache, assets)
     clock.lap(tr('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)'))
-    optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage = (
-        built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage'))
+    optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage, fracture = (
+        built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'voxel_fracture'))
     tracked = {kind: built[kind] for kind in tracked_kinds}
     cars = {kind: built[kind] for kind in make_xmorph.CARS}
     xmorph = {kind: built[kind] for kind in xmorph_kinds}
@@ -1212,6 +1215,12 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for name, why in skipped_wb:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap(tr('真实地点的建筑和树林', 'Real places\' buildings and woods'))
+    cities = build_asset(cache, make_voxel_stock, tr('原版城市的体素楼（首次约几分钟）', 'The stock cities\' buildings as voxels (some minutes the first time)'))
+    if cities is not None:
+        for path in make_voxel_stock.install(game, cities):
+            print(tr('写入', 'Writing'), path)
+        cache.record(make_voxel_stock.OWNER, cities)
+    clock.lap(tr('原版城市的体素楼', 'Stock cities as voxels'))
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
@@ -1233,6 +1242,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
             (make_emc.install(game, emc) if emc is not None else []) + \
             (make_ultimate.install(game, ult) if ult is not None else []) + \
             (make_barrage.install(game, barrage) if barrage is not None else []) + \
+            (make_voxel_fracture.install(game, fracture) if fracture is not None else []) + \
             [path for kind, files in tracked.items() if files is not None
              for path in make_tracked_combat.install(game, files, kind)] + \
             (make_emp.install(game, emp) if emp is not None else []) + \
@@ -1618,6 +1628,8 @@ def uninstall(game: str) -> None:
     import make_drill
     import make_emc
     import make_ultimate
+    import make_voxel_fracture
+    import make_voxel_stock
     import make_barrage
     import make_tracked_combat
     import make_emp
@@ -1710,7 +1722,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, make_tide_reef.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, worldbuildings_pack.remove, worldhires_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_real_jets.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_voxel_fracture.remove, make_voxel_stock.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, fortress_aa.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, make_tide_reef.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, worldbuildings_pack.remove, worldhires_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:
@@ -2462,13 +2474,17 @@ def check_package() -> int:
         import nvmd
         importlib.import_module('nav_geometry')
         assert all(callable(fn) for fn in (rebuild_navigation.install, rebuild_navigation.uninstall, rebuild_navigation.check))
-        assert buildcache.recipes()['rebuild_navigation']
+        made = buildcache.recipes()
+        assert made['rebuild_navigation'] and made['voxel_stock']
         floor = np.array([[0, 0, 0], [0, 0, 32], [32, 0, 32], [32, 0, 0]], dtype=np.float32)
         faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
         for large in (False, True):
             mesh = import_navmesh.bake_triangles(floor, faces, large=large)
             assert mesh.total_faces > 0
             nvmd.validate(nvmd.sections(len(mesh.sections)), expected_sections=len(mesh.sections))
+    import make_voxel_stock   # the stock cities' voxels: the plugin's own core in edf6cmpl.dll, bake and read back
+    assert make_voxel_stock.OWNER in ledger.OWNERS and make_voxel_stock.OWNER in buildcache.GROUPS
+    make_voxel_stock.vs.check_package()
     import installer_ui   # the installer window: its page and pywebview's WebView2 engine with pythonnet
     window = installer_ui.check_package()
     print(f'EDF6VC_PACKAGE_OK cockpit families=4 tracked_collision=1 {window}')

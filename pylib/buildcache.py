@@ -20,7 +20,7 @@ from coderecipe import MODULE_FOLDERS, RECIPES, _PARSED, digests, source_modules
 from modfiles import atomic_write, sha256, sha256_file
 
 MANIFEST = '.edf6vc_builds.json'
-GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'bigmap', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'real_jets', 'dolls', 'proteus', 'optics', 'aura_vehicles')
+GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'voxel_fracture', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'bigmap', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'real_jets', 'dolls', 'proteus', 'optics', 'aura_vehicles')
 MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'sazabi', 'dreadnought': 'dreadnought', 'c130': 'c130', 'helicarrier': 'helicarrier', 'real_jets': 'real_jets', 'dolls': ('doll_nailong', 'doll_tomori'), 'jets': 'arsenal_bird', 'vulcan': 'wt_m163', 'bmpt': 'wt_bmpt', 'quadvulcan': 'wt_m163', 'tunguska': 'wt_tunguska',
                 'pzh2000': 'wt_pzh2000', 'sturmtiger': 'wt_sturmtiger',
                 'emp': 'dreadnought', 'ciws_phalanx': 'emp_phalanx', 'flak88': 'emp_flak88', 'apocalypse': 'wt_apocalypse', 'tos1': 'wt_tos1',
@@ -42,6 +42,7 @@ MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
 # every install before (the vehicles' collision fitting and textures: 99 to 175 s of an unchanged reinstall, 2026-12-02).
 ZW_GROUPS = ('zwclass', 'airraider', 'zwvehicle')
 GROUPS += ('mushroom_district', 'tide_reef')
+GROUPS += ('voxel_stock',)   # the stock cities as voxels (tools/make_voxel_stock.py): every map archive, and the plugin's own core
 MODEL_INPUTS['mushroom_district'] = ('mushroom_district', 'mushroom_giant')
 MODEL_INPUTS['tide_reef'] = 'tide_reef'
 GROUPS += ZW_GROUPS
@@ -74,7 +75,9 @@ def tool(group: str) -> Any:
 
 
 def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
-    return digests(root, {group: generator(group) for group in groups})
+    """The generators' recipes; the stock cities' voxels are made by the plugin's own core too (voxel_digest)."""
+    made = digests(root, {group: generator(group) for group in groups})
+    return {group: made[group] + voxel_digest(root) if group == 'voxel_stock' else made[group] for group in made}
 
 
 NATIVE = 'native'   # source_recipes' entry for the native helpers' sources (native/: pylib/edf6native.py's DLL)
@@ -90,6 +93,21 @@ def native_digest(root: str) -> str:
         if path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc', '.rs') and path.is_file():
             h.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
     return h.hexdigest()
+
+
+def voxel_digest(root: str) -> str:
+    """Of VOXEL_SOURCES; a tree of Python alone has none of them, as native_digest's."""
+    import hashlib
+    h = hashlib.sha256()
+    for path in (Path(root, name) for name in VOXEL_SOURCES):
+        if path.is_file():
+            h.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+    return h.hexdigest()
+
+
+# What the grids are made by. The forms are not in the file (pylib/voxel_stock.py). Each named whole: tools/test_domains.py reads them.
+VOXEL_SOURCES = ('native/voxel_bake.cpp', 'native/voxel_bake.h', 'native/voxel_hold.cpp', 'src/voxel_carve.cpp', 'src/voxel_codec.cpp', 'src/voxel_core.h',
+                 'src/voxel_core_detail.h', 'src/voxel_source.cpp', 'src/voxel_source.h', 'src/voxel_structure.cpp', 'src/voxel_types.h')
 
 
 def source_recipes(root: str) -> dict[str, str]:
@@ -157,7 +175,7 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
         city = Path(game) / 'Chunk02.cpk'
         stamp = city.stat()
         result['city_archive'] = [str(city.resolve()), stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns]
-    if group in ('mushroom_district', 'tide_reef'):
+    if group in ('mushroom_district', 'tide_reef', 'voxel_stock'):
         import edf41_maps
         result['map_archives'] = {}
         for name in edf41_maps.ARCHIVES:

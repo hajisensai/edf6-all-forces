@@ -875,7 +875,7 @@ EDF5 任务的引导线改为跟随脚本点名的目标。转角会比原版的
 
 测试场选 M045 平原时用独立地图 `AF_STREAM_RANGE`（`testrange/gen.py` 从玩家自己的游戏归档生成），带 `Mods/MAP/AF_STREAM_RANGE.STREAM`。插件（`src/streamworld.cpp`）进关时把 100 块 1 km 地形块铺到人物、载具和落点周围，按程序地形加弹坑表重建渲染和碰撞，块回收后再来坑还在，改动随房间同步。平原没有固定边界：物理世界 ±65 公里，玩家飞得更远时房主让全房一起换坐标原点；飞行高度上限约 32 公里，空气随高度变稀。实机（单机）已跑通飞行、着陆和换原点；联机还没有实测。一条命令验收：`python tests/autopilot/bigworld_run.py`（[docs/streamworld-re.md](docs/streamworld-re.md) §14.7）。
 
-地图带 `Mods/MAP/<地图名>.PROPS` 时，建筑随地形块进出：近处逐栋可破坏，远处是合并低模，被毁的回来时仍是毁的，生成的楼逐层坍塌（`src/streamworld_props.cpp`，ini `StreamWorldProps` 默认开）。真实地形与楼的数据工具链见 [docs/streamworld-data.md](docs/streamworld-data.md)、[docs/streamworld-buildings.md](docs/streamworld-buildings.md)。
+地图带 `Mods/MAP/<地图名>.PROPS` 时，建筑随地形块进出：近处逐栋可破坏，远处是合并低模，被毁的回来时仍是毁的，生成的楼按体素破洞、坍塌（`src/streamworld_props.cpp`，ini `StreamWorldProps` 默认开）。真实地形与楼的数据工具链见 [docs/streamworld-data.md](docs/streamworld-data.md)、[docs/streamworld-buildings.md](docs/streamworld-buildings.md)。
 
 设计、协议和验证见 [docs/streamworld-re.md](docs/streamworld-re.md) §12 与 [docs/streamworld-props.md](docs/streamworld-props.md)。
 

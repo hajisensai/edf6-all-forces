@@ -11,24 +11,25 @@ its block is published and takes it out when the block goes.
 
 Fixed little-endian; offsets are from the file's start:
 
-  header     32 bytes  magic b'SWPR', u32 version (7), u32 templates, u32 buckets, u32 props, u32 template bytes
+  header     32 bytes  magic b'SWPR', u32 version (9), u32 templates, u32 buckets, u32 props, u32 template bytes
                        (the template section's size), u32 far groups, u32 reserved (0)
   templates  back to back from byte 32, each 16-aligned in size:
              u32 size, u32 parts (1..kMostParts), u32 SGO bytes, i32 def type (the stock def +0), f32 durability (def
-             +0x18), f32 entry +0xC, u32 hull points (0 or 3..16), u32 structure bytes (0: none); 48 bytes name (the template's key in this table, ASCII
+             +0x18), f32 entry +0xC, u32 hull points (0 or 3..16), u32 reserved (0); 48 bytes name (the template's key in this table, ASCII
              [A-Za-z0-9_.-] 1..47, NUL-padded, unique); 64 UTF-16 units def name (<stem>.mosb: stock structures
              only, the factory 0x111C50 / Preload_Structure path); 0x48 bytes the stock
              record (def / position / linked list / GUID zero: the plugin writes those); 3 x 64 UTF-16 units the
              map.mapo entry's names (+0x10 the `_gr` model, +0x14 its collision, +0x18; all empty is valid: no ruin
              ground, the prop leaves nothing when destroyed); 16 x f32 x, y, z the hull (the template's own frame:
-             before the prop's yaw, from its base; |v| <= 1000; the AI's obstacle, the unused slots 0); u32 trunks (0..16); then each
+             before the prop's yaw, from its base; |v| <= 1000; the AI's obstacle, the unused slots 0); u32 trunks (0..16),
+             u32 voxel recipe bytes (0: none); then each
              part, 836 bytes (the _hk names may be empty: no debris pieces):
              i32 kind, f32 +0x1C, +0x24, +0x2C, u32 vectors (bit 0: +0xC vec3 present, bit 1: +0x10 vec4 present, bit 2:
              +8 rotation present), f32 vec3[3], f32 vec4[4], f32 rotation[4] (a unit quaternion x, y, z, w), i32 +0x38, 6 x 64 UTF-16 units names (+4 collision, +0x14 _hk model, +0x18 _hk collision,
-             +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); then the structure
-             (docs/streamworld-props.md §9: one DSTR model of the parts as storeys, part k carrying k + 1, part 0 alone
-             on the ground, each a type-0 shell of its part's kind; none in a far template); then the trunks, 3 x f32 each: x, z, radius in the
-             template's own frame (a tree's or a clump's: what of it stands in one's way; none in a far template); zero padding
+             +0x20 model, +0x28 / +0x30 LODs; empty = none); then the SGO bytes (a whole SGO file); then the trunks, 3 x f32 each: x, z, radius in the
+             template's own frame (a tree's or a clump's: what of it stands in one's way; none in a far template); then the voxel recipe
+             (pylib/voxel_recipe.py pack, src/voxel_source.h ReadRecipe: with one the building breaks by voxels, src/voxel_runtime.h; none in a
+             far template); zero padding
   buckets    16 bytes each: i32 bx, i32 bz (block = floor(world / 1024)), u32 first prop, u32 count; sorted by (bx, bz),
              no two alike, none empty, their props back to back in bucket order covering the whole prop array
   props      48 bytes each: u64 id (stable, unique, never 0, top bit clear: the destruction state and the room's events
@@ -41,7 +42,6 @@ Fixed little-endian; offsets are from the file's start:
              (0); by block
 
   template_of(mac, record, name) -> Template      resources(template) -> {'mb': [...], 'hkt': [...]}
-  storey_structure(storeys, contacts, kinds) -> bytes     structure_problems(blob, parts) -> [str]
   write(templates, props, fars=()) -> bytes      read(data) -> Table      problems(data) -> [str] (empty: valid)
   (Prop.far and Table's props' far: an index into the fars given / Table.fars, -1 none; write orders the groups by
   block and renumbers)
@@ -54,7 +54,7 @@ import struct
 from dataclasses import dataclass, field
 
 MAGIC = b'SWPR'
-VERSION = 7                     # 7: the trunks; 6: the parts' rotation and +0x38 (5 stood a stock building's turned parts unturned); 5: the parts' v3 / v4 are the stock's (4's were read 12 / 16 bytes on: every object 16 m off its place)
+VERSION = 9                     # 9: no storeys' structure (the voxels break a building); 8: the trunks and the voxel recipe (two builds each wrote one of them as a 7, at the same offset); 6: the parts' rotation and +0x38 (5 stood a stock building's turned parts unturned); 5: the parts' v3 / v4 are the stock's (4's were read 12 / 16 bytes on: every object 16 m off its place)
 BLOCK = 1024.0
 NAME_BYTES = 48
 WIDE = 64                       # UTF-16 units a name field, the terminator included
@@ -65,8 +65,8 @@ MOST_PARTS = 64
 MOST_STEMS = 16
 MOST_STEM_RADIUS = 10.0
 MOST_SGO = 1 << 20
-MOST_STRUCTURE = 1 << 16
-ID_TOP = 1 << 63                 # never in a prop's id (building_structure_runtime.h BuildingId)
+MOST_RECIPE = 1 << 16
+ID_TOP = 1 << 63                 # never in a prop's id (src/voxel_types.h BuildingKey)
 MOST_BUCKETS = 1 << 16
 MOST_PROPS = 1 << 20
 MOST_FARS = 1 << 20
@@ -76,13 +76,13 @@ RECORD = 0x48
 REC_ZERO = ((0x00, 4), (0x04, 12), (0x2C, 4), (0x34, 16))   # def, position, linked list, GUID: the plugin's to write
 
 HEAD = struct.Struct('<4sIIIIIII')
-THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{3 * MOST_HULL}fI')
+THEAD = struct.Struct(f'<IIIiffII{NAME_BYTES}s{2 * WIDE}s{RECORD}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{3 * MOST_HULL}fII')
 PART = struct.Struct(f'<ifffI3f4f4fi{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s{2 * WIDE}s')
 STEM = struct.Struct('<fff')
 BUCKET = struct.Struct('<iiII')
 PROP = struct.Struct('<QdddffHHI')
 FAR = struct.Struct('<dddfHHII')
-assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size, FAR.size) == (32, 860, 836, 16, 48, 40)
+assert (HEAD.size, THEAD.size, PART.size, BUCKET.size, PROP.size, FAR.size) == (32, 864, 836, 16, 48, 40)
 
 # the part's name fields (index into Part.names), as map.mapo has them
 P_HKT, P_HK_MDB, P_HK_HKT, P_MDB, P_LOD1, P_LOD2 = range(6)
@@ -115,8 +115,8 @@ class Template:
     parts: tuple[Part, ...]
     sgo: bytes
     hull: tuple[tuple[float, float, float], ...] = ()   # the AI's obstacle: 0 or 3..16 points, own frame, from the base
-    structure: bytes = b''                   # the storeys' DSTR model (storey_structure; b'': none)
     stems: tuple[tuple[float, float, float], ...] = ()  # the trunks: x, z, radius, own frame
+    recipe: bytes = b''                      # its cells' recipe (pylib/voxel_recipe.py pack; b'': none, never taken over)
 
 
 @dataclass(frozen=True)
@@ -250,66 +250,6 @@ def template_of(mac, record: int, name: str) -> Template:
 
 
 # ------------------------------------------------------------------------------------------------ checks
-# ------------------------------------------------------------------------------------------------ structure
-# DSTR v10 model arrays (docs/destruct-format.md; src/building_structure_data.h ParseModel)
-S_PART = struct.Struct('<10fI')        # lo[3] hi[3] centre[3] mass, anchored (bit 0 ground, bits 8..23 the MAPO mode)
-S_LINK = struct.Struct('<II3fIIIf')    # a b spot[3] first count kind area
-S_POINT = struct.Struct('<ff')
-A_CARRIES_B = 1
-
-
-def storey_structure(storeys, contacts, kinds) -> bytes:  # noqa: ANN001
-    """The structure of a stack of storeys: storeys[k] = (lo xyz, hi xyz, centre xyz, mass > 0) in the template's frame,
-    contacts[k] = (spot xyz, [(x, z), ...] >= 3 points, area >= 0) where storey k carries k + 1, kinds[k] the template
-    part k's kind (its MAPO mode, a type-0 shell)."""
-    n = len(storeys)
-    assert n >= 2 and len(contacts) == n - 1 and len(kinds) == n
-    parts = b''.join(S_PART.pack(*lo, *hi, *c, m, (1 if k == 0 else 0) | ((kinds[k] & 0xFFFF) << 8))
-                     for k, (lo, hi, c, m) in enumerate(storeys))
-    links, points = b'', []
-    for k, (spot, poly, area) in enumerate(contacts):
-        links += S_LINK.pack(k, k + 1, *spot, len(points), len(poly), A_CARRIES_B, area)
-        points += poly
-    return struct.pack('<4I', n, n - 1, len(points), 0) + parts + links + b''.join(S_POINT.pack(*q) for q in points)
-
-
-def structure_problems(blob: bytes, parts) -> list[str]:  # noqa: ANN001
-    """The rules src/streamworld_props_logic.h StoreyStructure holds (empty: valid)."""
-    if len(blob) > MOST_STRUCTURE:
-        return [f'structure {len(blob)} bytes (at most {MOST_STRUCTURE})']
-    if len(blob) < 16:
-        return ['structure shorter than its counts']
-    n, nc, ns, na = struct.unpack_from('<4I', blob)
-    if n != len(parts) or n < 2 or nc != n - 1:
-        return [f'structure: {n} parts / {nc} contacts for {len(parts)} parts (a contact each storey)']
-    if len(blob) != 16 + n * S_PART.size + nc * S_LINK.size + ns * S_POINT.size + na * 16:
-        return ['structure: its size does not match its counts']
-    out = []
-    for k in range(n):
-        *v, mass, anchored = S_PART.unpack_from(blob, 16 + k * S_PART.size)
-        lo, hi, c = v[0:3], v[3:6], v[6:9]
-        if not all(math.isfinite(x) for x in (*v, mass)) or mass <= 0 or any(not lo[d] <= c[d] <= hi[d] for d in range(3)):
-            out.append(f'structure: part {k}: not finite, no mass, or its centre outside its box')
-        if anchored & 0xFF0000FE or (anchored & 1) != (k == 0):
-            out.append(f'structure: part {k}: not part 0 alone on the ground')
-        mode = (anchored >> 8) & 0xFFFF
-        if mode != parts[k].kind & 0xFFFF or mode & 0xFF:
-            out.append(f'structure: part {k}: mode {mode:#x} is not a type-0 shell of the part kind {parts[k].kind:#x}')
-    at = 16 + n * S_PART.size
-    for k in range(nc):
-        a, b, *spot, first, count, kind, area = S_LINK.unpack_from(blob, at + k * S_LINK.size)
-        if (a, b, kind) != (k, k + 1, A_CARRIES_B):
-            out.append(f'structure: contact {k} is not part {k} carrying {k + 1}')
-        if count < 3 or first + count > ns or not all(math.isfinite(x) for x in (*spot, area)) or not area >= 0:
-            out.append(f'structure: contact {k}: its points / spot / area')
-    pts = struct.unpack_from(f'<{2 * ns}f', blob, at + nc * S_LINK.size)
-    if not all(math.isfinite(x) for x in pts):
-        out.append('structure: a support point is not finite')
-    if na:
-        out.append('structure: anchors (the ground part rests on its whole footprint)')
-    return out
-
-
 def _template_problems(i: int, t: Template) -> list[str]:
     out = []
     where = f'template {i} ({t.name!r})'
@@ -330,8 +270,8 @@ def _template_problems(i: int, t: Template) -> list[str]:
     if len(t.stems) > MOST_STEMS or not all(len(s) == 3 and all(math.isfinite(c) and abs(c) <= MOST_HULL_COORD for c in s)
                                             and 0 < s[2] <= MOST_STEM_RADIUS for s in t.stems):
         out.append(f'{where}: trunks {t.stems}')
-    if t.structure:
-        out += [f'{where}: {w}' for w in structure_problems(t.structure, t.parts)]
+    if len(t.recipe) > MOST_RECIPE:
+        out.append(f'{where}: recipe {len(t.recipe)} bytes (at most {MOST_RECIPE})')
     if not (math.isfinite(t.durability) and t.durability > 0.0) or not math.isfinite(t.entry_c):
         out.append(f'{where}: durability {t.durability} / entry +0xC {t.entry_c}')
     if len(t.record) != RECORD or any(any(t.record[a:a + n]) for a, n in REC_ZERO):
@@ -357,8 +297,8 @@ def _far_template_problems(i: int, t: Template) -> list[str]:
     out = []
     if t.hull or t.stems:
         out.append(f'{where}: a hull or trunks (a far model is no obstacle)')
-    if t.structure:
-        out.append(f'{where}: a structure (a far model does not collapse)')
+    if t.recipe:
+        out.append(f'{where}: a voxel recipe (a far model is never hit)')
     if any(t.entry_names):
         out.append(f'{where}: map.mapo entry names (a far model has no _gr ground)')
     if any(p.names[k] for p in t.parts for k in (P_HKT, P_HK_MDB, P_HK_HKT)):
@@ -427,12 +367,12 @@ def _template_bytes(t: Template) -> bytes:
                           *(p.rot or (0.0, 0.0, 0.0, 0.0)), p.mode,
                           *(_wide(n) for n in p.names))
     body += t.sgo
-    body += t.structure
     body += b''.join(STEM.pack(*s) for s in t.stems)
+    body += t.recipe
     size = _align(THEAD.size + len(body))
     hull = [c for v in t.hull for c in v] + [0.0] * (3 * (MOST_HULL - len(t.hull)))
-    head = THEAD.pack(size, len(t.parts), len(t.sgo), t.def_type, t.durability, t.entry_c, len(t.hull), len(t.structure),
-                      t.name.encode('ascii'), _wide(t.def_name), t.record, *(_wide(n) for n in t.entry_names), *hull, len(t.stems))
+    head = THEAD.pack(size, len(t.parts), len(t.sgo), t.def_type, t.durability, t.entry_c, len(t.hull), 0,
+                      t.name.encode('ascii'), _wide(t.def_name), t.record, *(_wide(n) for n in t.entry_names), *hull, len(t.stems), len(t.recipe))
     return head + bytes(body) + bytes(size - THEAD.size - len(body))
 
 
@@ -483,11 +423,12 @@ def write(templates: list[Template], props: list[Prop], fars: list[Far] | tuple 
 def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | None, int, list[str]]:
     if at + THEAD.size > end:
         return None, end, [f'template {i}: past the section']
-    (size, nparts, nsgo, dtype, dur, entc, nhull, nst, raw_name, dname, rec, e0, e1, e2, *hull, nstem) = THEAD.unpack_from(data, at)
-    need = THEAD.size + nparts * PART.size + nsgo + nst + nstem * STEM.size
-    if size % 16 or size < need or at + size > end or nparts > MOST_PARTS or nsgo > MOST_SGO or nst > MOST_STRUCTURE or nstem > MOST_STEMS:
-        return None, end, [f'template {i}: size {size} for {nparts} parts, {nsgo} SGO and {nst} structure bytes']
-    bad = []
+    (size, nparts, nsgo, dtype, dur, entc, nhull, reserved, raw_name, dname, rec, e0, e1, e2, *hull, nstem, nrec) = THEAD.unpack_from(data, at)
+    need = THEAD.size + nparts * PART.size + nsgo + nstem * STEM.size + nrec
+    if (size % 16 or size < need or at + size > end or nparts > MOST_PARTS or nsgo > MOST_SGO or nstem > MOST_STEMS or
+            nrec > MOST_RECIPE):
+        return None, end, [f'template {i}: size {size} for {nparts} parts, {nsgo} SGO, {nstem} trunks and {nrec} recipe bytes']
+    bad = [f'template {i}: reserved {reserved}'] if reserved else []
     if nhull > MOST_HULL:
         return None, end, [f'template {i}: {nhull} hull points']
     if any(v != 0.0 or math.copysign(1.0, v) < 0 for v in hull[3 * nhull:]):
@@ -518,7 +459,6 @@ def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | N
         parts.append(Part(kind, tuple(pn), f1c, f24, f2c, tuple(v[5:8]) if flags & 1 else None,
                           tuple(v[8:12]) if flags & 2 else None, tuple(v[12:16]) if flags & 4 else None, v[16]))
     blob = data[p:p + nsgo]
-    structure = data[p + nsgo:p + nsgo + nst]
     if any(data[at + need:at + size]):
         bad.append(f'template {i}: padding not 0')
     try:
@@ -526,8 +466,8 @@ def _read_template(data: bytes, at: int, end: int, i: int) -> tuple[Template | N
     except UnicodeDecodeError:
         name = repr(nm)
     t = Template(name, wides[0], dtype, dur, rec, (wides[1], wides[2], wides[3]), entc, tuple(parts), blob,
-                 tuple(tuple(hull[3 * k:3 * k + 3]) for k in range(nhull)), structure,
-                 tuple(STEM.unpack_from(data, p + nsgo + nst + k * STEM.size) for k in range(nstem)))
+                 tuple(tuple(hull[3 * k:3 * k + 3]) for k in range(nhull)),
+                 tuple(STEM.unpack_from(data, p + nsgo + k * STEM.size) for k in range(nstem)), data[at + need - nrec:at + need])
     return t, at + size, bad + _template_problems(i, t)
 
 

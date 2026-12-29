@@ -11,6 +11,9 @@ accepts, and hands back what it does not (tests/test_native_*.py compare the two
   underlay.cpp     map_underlay._surface / _quad_min / _lower / _gather (the map underlays' height fields)
   bc7.cpp          bc7.encode_level (texfile_accel.bc7_dds)    (the external models' colour maps; no Python fallback:
                                                                bc7.py is the definition, far too slow to install with)
+  voxel_bake.cpp   voxel_bake.judge, _touched, _open, _hollows, _grounded (whether a baked building holds: the plugin's own Solve and
+                                                               Sound, src/voxel_*.cpp; its surfaces' cells and what is open
+                                                               from outside; no Python twin, no fallback)
 
 lib() -> the CDLL, or None. Found beside the frozen installer's modules (build_release bundles it) or in a dev
 checkout's build/pylib. A DLL there that does not load raises, every time: never half native, half Python.
@@ -49,6 +52,31 @@ _PROTOTYPES = {
     'edf6_png_unfilter': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)),
     'edf6_navbake_tiles': (ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t))),
     'edf6_navbake_free': (None, (ctypes.c_void_p,)),
+    'edf6_voxel_sound': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+                                        ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)),
+    'edf6_voxel_settle': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t,
+                                         ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)),
+    'edf6_voxel_forms_hash': (ctypes.c_uint64, (ctypes.c_char_p, ctypes.c_size_t)),
+    'edf6_voxel_islands': (ctypes.c_ssize_t, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)),
+    'edf6_voxel_build': (ctypes.c_size_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t))),
+    'edf6_voxel_hold': (ctypes.c_int, (*(ctypes.c_void_p,) * 7, ctypes.c_int32, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, *(ctypes.POINTER(ctypes.c_size_t),) * 3, ctypes.c_char_p)),
+    'edf6_voxel_halves': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)),
+    'edf6_voxel_encode': (ctypes.c_ssize_t, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_voxel_touch': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)),
+    'edf6_voxel_open': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                       ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_void_p)),
+    'edf6_voxel_stock_find': (ctypes.c_int32, (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t)),
+    'edf6_voxel_stock': (ctypes.c_ssize_t, (ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t), ctypes.c_char_p)),
+    'edf6_voxel_forms': (ctypes.c_ssize_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_voxel_solids': (ctypes.c_ssize_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                             ctypes.POINTER(ctypes.c_size_t))),
+    'edf6_voxel_lacking': (ctypes.c_ssize_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                              ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_voxel_measure': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                          ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t))),
+    'edf6_voxel_apart': (ctypes.c_double, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_voxel_hollows': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p)),
+    'edf6_voxel_grounded': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)),
 }
 
 

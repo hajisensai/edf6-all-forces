@@ -89,53 +89,8 @@ int main() {
         Check(!ParseRequest("row=a,b,c,d,e,f,g",q,&why),"a row over six");
         Check(!ParseRequest("models=a row=a",q,&why),"a row without model b");
         Check(!ParseRequest("shot=1",q,&why) && !ParseRequest("row=a shot=2",q,&why),"shot needs a row, and is 0 or 1");
-        Check(ParseRequest("",q,&why) && q.hitY==3.0f && q.radius==8.0f && q.storeyRadius>=3.0f &&
-              q.storeyHitY+q.storeyRadius<3.0f && q.storeyHitY+q.storeyRadius>0.0f,
-              "the storey hit by default: a building-breaking blast (3 m and more) whose top stays in a 3 m storey");
-        Check(ParseRequest("sr=3 sy=-10",q,&why) && q.storeyRadius==3.0f && q.storeyHitY==-10.0f && q.radius==8.0f && q.hitY==3.0f &&
-              !ParseRequest("sr=2.9",q,&why) && !ParseRequest("sr=101",q,&why) && !ParseRequest("sy=-11",q,&why) &&
-              !ParseRequest("sy=201",q,&why) && !ParseRequest("sy=x",q,&why) && !ParseRequest("hity=1",q,&why),
-              "the storey hit's keys: sr 3..100 m, sy -10..200 m, apart from r");
+        Check(ParseRequest("",q,&why) && q.hitY==3.0f && q.radius==8.0f && !ParseRequest("sr=3",q,&why) && !ParseRequest("hity=1",q,&why),"the hit's size by default");
         {
-            // The probe's storeys file (tools/swobj_pack.py storeys_file): "SWST", version, count, then stem[48] + bytes + blob.
-            const auto file=[](std::initializer_list<std::pair<const char*,std::string>> models,std::uint32_t version=kStoreysVersion) {
-                std::string b("SWST",4);
-                const auto u32=[&](std::uint32_t v){b.append(reinterpret_cast<const char*>(&v),4);};
-                u32(version);
-                u32(static_cast<std::uint32_t>(models.size()));
-                for(const auto& m:models) {
-                    std::string name(m.first);
-                    name.resize(kStemMax,'\0');
-                    b+=name;
-                    u32(static_cast<std::uint32_t>(m.second.size()));
-                    b+=m.second;
-                }
-                return b;
-            };
-            const auto find=[](const std::string& b,const char* stem,std::string* blob=nullptr) {
-                std::size_t at=0;
-                std::uint32_t bytes=0;
-                const Storeys f=FindStoreys(reinterpret_cast<const unsigned char*>(b.data()),b.size(),stem,at,bytes);
-                if(f==Storeys::kFound && blob)*blob=b.substr(at,bytes);
-                return f;
-            };
-            const std::string two=file({{"a_0","AAAA"},{"b_1",std::string("BB\0B",4)}});
-            std::string blob;
-            Check(find(two,"b_1",&blob)==Storeys::kFound && blob==std::string("BB\0B",4),"storeys: a model's structure found");
-            Check(find(two,"a_0",&blob)==Storeys::kFound && blob=="AAAA" && find(two,"c_2")==Storeys::kNone && find(two,"a")==Storeys::kNone,
-                  "storeys: the stem matched whole, none for another");
-            Check(find(file({}),"a_0")==Storeys::kNone,"storeys: an empty file names none");
-            Check(find(file({{"a_0","AAAA"}},2),"a_0")==Storeys::kBad && find("SWSX"+two.substr(4),"a_0")==Storeys::kBad,
-                  "storeys: another version or magic is malformed");
-            Check(find(two.substr(0,two.size()-1),"a_0")==Storeys::kBad && find(two+"x","a_0")==Storeys::kBad,
-                  "storeys: a short or a long file is malformed (even with the stem found first)");
-            std::string unterminated=two;
-            std::fill_n(unterminated.begin()+12,kStemMax,'s');
-            Check(find(unterminated,"b_1")==Storeys::kBad,"storeys: a stem without its NUL is malformed");
-            std::string huge=file({{"a_0","AAAA"}});
-            const std::uint32_t big=0xFFFFFFF0u;
-            std::memcpy(&huge[12+kStemMax],&big,4);
-            Check(find(huge,"a_0")==Storeys::kBad,"storeys: a size past the file is malformed");
             Check(kBurstShots==3 && kBurstMs[0]==500 && kBurstMs[1]==1000 && kBurstMs[2]==2000 && std::strcmp(kBurstLabels[2],"hit20")==0,
                   "the burst: 0.5 / 1 / 2 s after the hit (pylib/building_shots.py BURST)");
         }
@@ -144,21 +99,20 @@ int main() {
         // autopilot's hand-over (probe_args.h) into the plugin's parse.
         static const char kRowLine[]="probe swobj n=4 d=200 models=ab thread=both b=edf6bldpk_sample_0000 "
             "row=edf6bldpk_sample_0000@0#6,edf6bldpk_sample_0001@30#2,edf6bldpk_sample_0002@0#7,edf6bldpk_sample_0000@90#6 "
-            "spacing=70 shot=1 sy=-0.5 sr=3.2 pack=EDF6BLDPK_SAMPLE cycles=0";
+            "spacing=70 shot=1 pack=EDF6BLDPK_SAMPLE cycles=0";
         char args[autopilot::kProbeArgsMax];
         Check(autopilot::ProbeArgs(kRowLine,"swobj",args,sizeof(args)) && std::strncmp(args,"n=4 ",4)==0 &&
               std::strlen(args)==std::strlen(kRowLine)-12,"the row line's arguments handed over whole");
         Request c;
         Check(ParseRequest(args,c,&why) && c.rowCount==4 && c.shot && c.spacing==70.0f && std::strcmp(c.pack,"EDF6BLDPK_SAMPLE")==0 &&
-              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f && c.rowParts[2]==7 && c.storeyHitY==-0.5f &&
-              c.storeyRadius==3.2f && c.radius==8.0f,"the row line parsed by the plugin");
+              std::strcmp(c.rowStem[3],"edf6bldpk_sample_0000")==0 && c.rowYaw[3]==90.0f && c.rowParts[2]==7 && c.radius==8.0f,"the row line parsed by the plugin");
         char small[160];
         Check(!autopilot::ProbeArgs(kRowLine,"swobj",small,sizeof(small)) && small[0]==0,"too long for the buffer: not handed over cut");
         Check(!autopilot::ProbeArgs("probe swobjx n=4",  "swobj",args,sizeof(args)) && !autopilot::ProbeArgs("probes swobj",
               "swobj",args,sizeof(args)),"another probe's name is not this one");
         Check(autopilot::ProbeArgs("probe  swobj",  "swobj",args,sizeof(args)) && args[0]==0,"no arguments: an empty request");
         // The longest request a row can make (six stems of the longest, every yaw 4 characters, every other key) fits.
-        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 sr=10.5 sy=-10.5 spacing=100 shot=1 "
+        std::string longest="probe swobj n=16 d=200 models=ab thread=worker dur=100000 dmg=100000 r=10 spacing=100 shot=1 "
                             "b=" + std::string(39,'s') + " bparts=16 pack=" + std::string(39,'P') + " cycles=50 row=";
         for(int i=0;i<kMostRow;++i)longest+=(i ? "," : "")+std::string(39,'s')+"@-360#16";
         Check(longest.size()<autopilot::kProbeArgsMax && autopilot::ProbeArgs(longest.c_str(),"swobj",args,sizeof(args)),
@@ -261,7 +215,7 @@ int main() {
         FragmentIn many=in;
         many.partCount=7;
         for(int k=0;k<7;++k) {
-            SlabNames("edf6bldpk_sample_0002",k,many.PartAt(k));
+            PartNames("edf6bldpk_sample_0002",k,many.PartAt(k));
             many.PartAt(k).kind=k;
             many.PartAt(k).v3[2]=16.0f;
             many.PartAt(k).v4[0]=0.25f*static_cast<float>(k);
@@ -348,13 +302,6 @@ int main() {
     m[1].stockDestroyedAfter=4;
     Check(std::strcmp(VerdictU4(m,2),"stock_hit")==0,"u4 a stock object went with it");
     m[1].stockDestroyedAfter=3;
-    m[1].runtimeParts=2;
-    Check(std::strcmp(VerdictU4(m,2),"runtime_took_it")==0,"u4 the runtime took it");
-    m[1].storeys=6;m[1].runtimeParts=6;
-    Check(std::strcmp(VerdictU4(m,2),"safe")==0,"u4 registered with the storey collapse: the runtime's to take");
-    m[1].runtimeParts=0;
-    Check(std::strcmp(VerdictU4(m,2),"runtime_missed_it")==0,"u4 registered, the runtime does not have it");
-    m[1].storeys=0;
     m[1].notInPack=true;
     Check(std::strcmp(VerdictU1(m[1]),"not_in_pack")==0 && std::strcmp(VerdictU3(m,2),"clean")==0 &&
           std::strcmp(VerdictU4(m,2),"safe")==0,"u1 not in the pack; u3 / u4 on model a alone");

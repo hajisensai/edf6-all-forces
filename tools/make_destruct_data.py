@@ -62,7 +62,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 13                # each MDX mesh carries its own surface hardness
+VERSION = 14                # no building models: a building breaks by its voxels (VOXEL_STOCK.VXST)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x80
 SECTIONS = 11               # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers, props, prop keys:
@@ -480,7 +480,6 @@ class Report:
     props: int = 0                       # rocks and grown models a crater takes (DESTRUCT props)
     size: int = 0
     notes: list[str] = field(default_factory=list)
-    native_buildings: list[str] = field(default_factory=list)   # building_geometry.encode: models left out, one line each
 
 
 def _colour_array(name: str, rab) -> bytes:  # noqa: ANN001
@@ -491,22 +490,6 @@ def _colour_array(name: str, rab) -> bytes:  # noqa: ANN001
     if len(cols) == 1:
         return next(iter(cols.values())).data
     raise ValueError(f'{name}.RAB: no single terrain colour array ({sorted(cols)})')
-
-
-def mad_body_models(mad: bytes | None) -> set[str]:
-    """The model names (body name before the first '.', lower case) of the bodies of a MAD's hknp physics file; empty for
-    no MAD or an older Havok one (no field to dig towards, see ground_gaps)."""
-    import bigmap
-    import hkfile
-    if mad is None:
-        return set()
-    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    if hkt[4:8] != b'TAG0':                      # EDF4.1's 2014 packfile / EDF5's 2015 tagfile: no hknp bodies
-        return set()
-    tf = hkfile.read(hkt)
-    if tf.find_root_variant('hknpPhysicsSceneData') is None:
-        return set()
-    return {b.name.split('.', 1)[0].lower() for b in hkfile.Physics(tf).bodies() if b.shape is not None}
 
 
 def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
@@ -603,9 +586,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             if mb.def_type(k) == 1 and ext == 'mdx' and map_underlay.ROCK_PROP.search(stem):
                 rock_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
     rab = None
-    buildings = any(mb.def_type(mb.def_index(i)) in (1, 11)
-                    and mb.def_name(mb.def_index(i)).lower().endswith('.mosb') for i in others)
-    if pieces or mdx_recs or buildings:
+    if pieces or mdx_recs:
         rab_raw = read(f'{name}.RAB')
         if rab_raw is None:
             raise ValueError(f'{name}.RAB is missing')
@@ -684,7 +665,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     else:
         rect = [0.0, 0.0, 0.0, 0.0]
     # ground gaps (the installed MAD: Mods/MAP's, underlaid at install time, wins over the archive's)
-    mad = read(f'{name}.MAD') if pieces or buildings else None
+    mad = read(f'{name}.MAD') if pieces else None
     if mad is not None:
         for stem, lists in ground_gaps(mad, set(pieces)).items():
             pieces[stem].gaps = lists
@@ -756,9 +737,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         rep.covered = len(covers)
         rep.props = sum(len(v) for v in props.values())
         rep.covered_samples = sum(c.samples for c in covers.values())
-    import building_geometry
-    topology = building_geometry.encode(mb, mo, rab, mad_body_models(mad), rep.native_buildings) if buildings else b''
-    data = pack(kind, rect, pieces, winst, boxes, covers, topology, props)
+    data = pack(kind, rect, pieces, winst, boxes, covers, props)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
     rep.mdx_blocks = sum(1 for p in pieces.values() if p.kind == PIECE_MDX)
@@ -780,7 +759,7 @@ def file_hash(data: bytes) -> int:
 
 
 def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list,
-         covers: dict | None = None, topology: bytes = b'', props: dict | None = None) -> bytes:
+         covers: dict | None = None, props: dict | None = None) -> bytes:
     """`covers`: mapb record -> pylib/dig_cover.Cover of the placements with covered field samples; `props`: mapb
     record -> the pylib/dig_cover.Prop standing on its field."""
     order = sorted(pieces)
@@ -849,12 +828,11 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         body += b'\0' * (-len(body) % 4)
     counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh, len(cover) // 4,
               len(prop) // PROP.size, len(prop_keys) // 4)
-    building_at = HEADER + len(body) if topology else 0
-    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, building_at, 0, *rect)
+    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, 0, *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
     head += b'\0' * (HEADER - len(head))
-    out = bytearray(head + bytes(body) + topology)
+    out = bytearray(head + bytes(body))
     struct.pack_into('<Q', out, HASH_AT, file_hash(bytes(out)))
     return bytes(out)
 
@@ -1048,10 +1026,10 @@ _ARCHIVES: dict[str, tuple] = {}   # game -> (archive identities, indexed MAP me
 class MapInputs:
     """One view of the MAP folder. Read and digest resolve a member through the same case-insensitive inventory."""
 
-    def __init__(self, game: str) -> None:
+    def __init__(self, game: str, mods: str | None = None) -> None:
         import edf41_maps
         self.game = game
-        self.mods = os.path.join(game, 'Mods')
+        self.mods = mods or os.path.join(game, 'Mods')
         directory = os.path.join(self.mods, 'MAP')
         self.local = {item.upper(): os.path.join(directory, item)
                       for item in (os.listdir(directory) if os.path.isdir(directory) else [])}
@@ -1100,10 +1078,10 @@ class MapInputs:
         return mapcache.stock_sha(archive.path, f'MAP/{key}', where, lambda: self.archives.read(key), measured)
 
 
-def maps_of(game: str, only: str | None = None) -> tuple[list[tuple[str, int, MapInputs, dict | None]], list[tuple[str, str]]]:
+def maps_of(game: str, only: str | None = None, mods: str | None = None) -> tuple[list[tuple[str, int, MapInputs, dict | None]], list[tuple[str, str]]]:
     """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win) but its object packs'. Mods/MAP is listed
     now: a reader sees the files there at this call (the underlay's, written as its maps finish: `job`)."""
-    read = MapInputs(game)
+    read = MapInputs(game, mods)
     local = read.local
     if only is None:
         names = sorted({n[:-4] for n in (*read.archives.at, *local) if n.endswith('.MAC')}
@@ -1142,20 +1120,18 @@ def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info:
         # A map this tool cannot read is a bug in the tool (or a broken install), not something to skip: a map
         # without its DESTRUCT file has no terrain destruction at run time, silently.
         raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
-    for line in rep.native_buildings:
-        say_default(f'{n}: {line}')
     return data
 
 
-def job(game: str, name: str) -> tuple[bytes, bool | str]:
+def job(game: str, name: str, mods: str | None = None) -> tuple[bytes, bool | str]:
     """(map `name`'s DESTRUCT, where it came from: True the installer's memo, 'site' the test site, False built here):
     built from the files as they are now, or the memo's value for the very same files read (pylib/mapcache.py: each
     file the build reads, by its bytes, the map's kind and mapinfo, the hardness overrides and this tool's code), else
     the test site's (pylib/prebuilt.py: a build of this code over the same bytes; then kept in the memo too). Built
-    under `installer.py seed`, it is uploaded there."""
+    under `installer.py seed`, it is uploaded there. `mods`: the profile whose maps are read, if not the game's Mods."""
     import mapcache
     import prebuilt
-    got = next(((kind, read, info) for n, kind, read, info in maps_of(game, only=name)[0] if n == name), None)
+    got = next(((kind, read, info) for n, kind, read, info in maps_of(game, only=name, mods=mods)[0] if n == name), None)
     if got is None:
         raise RuntimeError(f'{name}: no MAC any more (DESTRUCT)')
     kind, read, info = got
@@ -1197,8 +1173,6 @@ def build_all(game: str, names: list[str] | None = None,
             data, rep = build(n, read, kind, overrides, info)
         except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
             raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
-        for line in rep.native_buildings:
-            say(f'{n}: {line}')
         files[f'MAP/{n}.DESTRUCT'] = data
         reps.append(rep)
     return files, reps, skipped

@@ -153,10 +153,11 @@ EVERYTHING = {
 # (blind_scans): one neither declared here nor run only by EVERYTHING's tests fails it.
 SCANNED: dict[str, tuple[str, ...]] = {
     'tests/autopilot/streamworld_place.py::ground_files': (),        # the model pack's folder (not tracked)
-    'tests/autopilot/building_scenario.py::saves': (),          # the user's save folder
+    'tests/autopilot/voxel_probe_run.py::field_files': (),       # the run's own made buildings (build/voxel_probe, not tracked)
     'tests/perfrun_test.py::scenario_files': (),                # a temporary game folder's mission
     'tests/save_backup_test.py::<module>': (),                  # a temporary save folder
     'tests/test_worldmap_pack.py::DeveloperFolder': (),         # the developer's model folder (not tracked)
+    'tools/voxel_check.py::generated': (),                      # the model pack's plans (not tracked)
     'tools/selftest.py::_cmake_plugins': ('CMakeLists.txt', '*/CMakeLists.txt'),
     'tools/selftest.py::edf41_outfits_shipped': ('edf41port/outfits/*',),   # edf41_outfits.FILES
     'tools/selftest.py::edf5_dlc_shipped': ('edf5port/dlc/*',),             # edf5_dlc.DLC

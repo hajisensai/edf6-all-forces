@@ -16,6 +16,10 @@ bool PatchVtableSlot(void** slot,void* expected,void* replacement,Claim kind=Cla
 // hook must call through, before the slot is written (the game may call the hook at once). False when the
 // slot is empty or changed under us; `*next` is then null.
 bool ChainVtableSlot(void** slot,void* hook,void** next,const char* owner=__builtin_FILE()) noexcept;
+// The same of several that belong together: all of them, or none (those written are put back, last first; their `next` stays, for who is in
+// the hook by then).
+struct VtableHook { void** slot;void* hook;void** next; };
+bool ChainVtableSlots(const VtableHook* hooks,std::size_t count,const char* owner=__builtin_FILE()) noexcept;
 // Writes `replacement` over `size` code bytes at `at`, only while they are `expected` (true when they already
 // are `replacement`), and flushes the instruction cache.
 bool PatchCode(unsigned char* at,const unsigned char* expected,const unsigned char* replacement,std::size_t size,

@@ -5,7 +5,7 @@ The model pack's folder MODEL_DIR (the developer's tools/worldmap_buildings.py p
   INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}
 and the terrain's folder (tools/worldhires_pack.py) the AF_PLACE_<ID>.WOODS tables and the EDF6WOOD_* packs. For every place
 that has its terrain the installer makes, into Mods/MAP as this tool's (ledger owner OWNER),
-  EDF6BLD_<ID>_*          the map packs its buildings are in: a part a storey, collision, debris, far groups
+  EDF6BLD_<ID>_*          the map packs its buildings are in: models, collision, debris, far groups
   AF_PLACE_<ID>.PROPS     the table of both kinds of objects (pylib/streamworld_props.py)
   AF_PLACE_<ID>.PACKS     the names, sizes and CRC-32s of all of these and of the woods' packs (src/streamworld_packs.h): the
                           room's fingerprint, and what a place's load checks the files against

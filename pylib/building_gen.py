@@ -4,10 +4,9 @@ A footprint (pylib/building_footprints.py: rings in the site frame, heights, roo
   * a MODEL: walls (one quad per ring edge, a concrete skirt below the ground line for slopes), a roof (flat: the polygon
     ear-clipped with its holes; gabled / hipped on rectangles, hipped on the other outlines without a hole: building_roof), procedural facade / roof textures (one tile = one bay x
     one storey), as map_build writes X-Morph's static models (one kind-2 bone, one object, a mesh per material);
-    a LOD (`<stem>_lod.mdb`: the outer ring at 1 m, no skirt, no holes, one facade and one roof material);
     a collision body `<stem>.<stem>` (hknpCompressedMeshShape of the main mesh, hkcms_build, like the stock buildings'
-    main bodies); the `_hk` debris (pylib/building_hk.py: storey slabs x cells, a `<stem>_hk.mdb` bone, a convex body
-    of `<stem>_hk.hkt` and a map.mapo +0x58 child per piece);
+    main bodies); the `_hk` debris the stock breaks it into where the voxels do not have it (pylib/building_hk.py: storey
+    slabs x cells, a bone, a convex body and a map.mapo +0x58 child per piece); a voxel recipe (pylib/voxel_recipe.py);
   * a PLACEMENT: the model's origin at the footprint's minimum-area-rectangle centre, on the highest ground under the
     footprint, turned about +Y.
 Footprints of the same shape (rings quantised in their own rectangle frame, height, roof, style, tint, skirt) share a
@@ -48,12 +47,15 @@ import mapo_hk
 import mdb
 import texfile
 import texfile_accel
+import voxel_recipe
 
 FORMAT = 'EDF6 building objects'
 VERSION = 5                       # 2: the models' `_hk` debris pair; 3: a model is a part a storey slab (+ its structure);
                                   # 4: `dy`, an object's and a far group's height over the runtime's ground at its pos;
                                   # 5: a debris bone at its body's position (all at the model's origin before: the
-                                  # pieces' rigid bodies started in the ground, off what was drawn)
+                                  # pieces' rigid bodies started in the ground, off what was drawn).
+                                  # A building's row has one part since (the voxels break it) and no `structure`: the
+                                  # trees' rows are as they were, and the model pack's .WOODS tables with them
 DATA_VERSION = 4                  # in every stable id: bump when the same input would place different objects
 BLOCK = 1024.0                    # the stream block (pylib/streamworld.py BLOCK)
 QUANT = 0.25                      # m: ring vertices in their rectangle frame
@@ -75,7 +77,6 @@ MERGE_SKIRTS = (4.0, 12.0, SKIRT_MAX)  # m: deeper is free (the same quads, unde
 ID_MASK = (1 << 63) - 1
 ROOF_CORNERS = 16                 # an outline of more is flat
 FAR_ID_BASE = 0x40000000           # far group ids: stable_id(cx, cz, FAR_ID_BASE + k), apart from the objects'
-LOD_TOL = 1.0
 DONOR_MAD = map_build.DONOR_MAD
 
 # facade styles: (tile painter, tints)
@@ -251,6 +252,67 @@ def _canon_ring(q: np.ndarray) -> tuple:
     return tuple(tuple(int(v) for v in q[(k + i) % len(q)]) for i in range(len(q)))
 
 
+MOST_CORNERS = 4096                 # of all rings of a plan: src/voxel_source.cpp kMostCorners (the real places' have 211 at the most)
+MOST_PAIRS = 1 << 26                # of edges looked at before an outline is given up
+
+
+def uncrossed(rings: tuple) -> tuple:
+    """Quantised rings none of whose edges cross. Rounding the corners of a sliver to the lattice can lay one side of it over
+    the other (or a hole's edge over the outline's): where two edges cross, both get the lattice point nearest to it as a
+    corner, and what is no wider than nothing then goes: a hole that lies along the outline is a notch in it. Rings that do
+    not cross come back as they are; one that is there twice (Prague's data has such a court) once."""
+    once = dict.fromkeys(tuple(r) for r in rings)
+    if len(once) != len(rings):
+        rings = tuple(once)
+    out, pairs = [list(r) for r in rings], 0
+    for _ in range(1000):
+        edges = [(k, i, r[i], r[(i + 1) % len(r)]) for k, r in enumerate(out) for i in range(len(r))]
+        pairs += len(edges) ** 2
+        if len(edges) > MOST_CORNERS:
+            raise ValueError('an outline of too many corners')
+        if pairs > MOST_PAIRS:
+            break
+        hit = bf.first_crossing([e[2] for e in edges], [e[3] for e in edges])
+        if hit is None:
+            return tuple(_canon_ring(np.array(r)) for r in out) if out != [list(r) for r in rings] else rings
+        hit = tuple(edges[k] for k in hit)
+        (_, _, a, b), (_, _, c, d) = hit
+        # a + (b - a) t / whole, whole numbers up to the rounding
+        whole = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])
+        t = (c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])
+        if whole < 0:
+            whole, t = -whole, -t
+        at = tuple(a[k] + (2 * (b[k] - a[k]) * t + whole) // (2 * whole) for k in (0, 1))
+        for k, i, *_ in sorted((e[:2] for e in hit), reverse=True):       # the later corner first: the numbers before it stay
+            out[k].insert(i + 1, at)
+        for k in {e[0] for e in hit}:
+            out[k] = _spikeless(out[k])
+        for hole in [r for r in out[1:] if len(r) >= 3]:
+            way = {(hole[i - 1], hole[i]): i for i in range(len(hole))}
+            i = next((i for i in range(len(out[0])) if (out[0][i], out[0][i - 1]) in way), None)
+            if i is not None:                                             # the outline round to there, the hole round to here
+                j = way[out[0][i], out[0][i - 1]]
+                out[0] = _spikeless(out[0][i:] + out[0][:i] + (hole[j:] + hole[:j])[1:-1])
+                out.remove(hole)
+        if len(out[0]) < 3:
+            raise ValueError('an outline that is nothing once its crossings are gone')
+        out = out[:1] + [r for r in out[1:] if len(r) >= 3]
+    raise ValueError('an outline that goes on crossing itself')
+
+
+def _spikeless(ring: list) -> list:
+    """Without repeated corners, corners on a straight edge and edges that go out and straight back."""
+    i = 0
+    while len(ring) >= 3 and i < len(ring):
+        a, b, c = ring[i - 1], ring[i], ring[(i + 1) % len(ring)]
+        if _cross2(a, b, c) == 0:
+            ring.pop(i)
+            i = max(0, i - 2)
+        else:
+            i += 1
+    return ring if len(ring) >= 3 and all(_cross2(ring[k - 1], ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))) else ring[:2]
+
+
 def _cross2(o, a, b) -> float:  # noqa: ANN001
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
@@ -289,8 +351,27 @@ def _bridge(outer: list, hole: list, others: list) -> list:
     return outer[:best + 1] + ring + outer[best:]
 
 
+def _strips(outer: np.ndarray, holes: list[np.ndarray]) -> np.ndarray:
+    """triangulate, for rings that may touch but not cross: from corner to corner along b, what lies between two sides."""
+    sides = [(*(p if p[1] < q[1] else q), *(q if p[1] < q[1] else p)) for r in (outer, *holes)
+             for p, q in zip(np.asarray(r).tolist(), np.roll(r, -1, 0).tolist()) if p[1] != q[1]]
+    levels = sorted({b for r in (outer, *holes) for _, b in np.asarray(r).tolist()})
+    out = []
+    for low, high in zip(levels, levels[1:]):
+        # where each side is at the strip's bottom and top; what comes to the same in both is one
+        at = sorted({tuple(a0 if b == b0 else a1 if b == b1 else a0 + (a1 - a0) * (b - b0) / (b1 - b0) for b in (low, high))
+                     for a0, b0, a1, b1 in sides if b0 <= low and b1 >= high}, key=sum)
+        for (p, q), (r, s) in zip(at, at[1:]):
+            mid = ((p + q + r + s) / 4, (low + high) / 2)
+            if bf.point_in_ring(mid, np.asarray(outer)) and not any(bf.point_in_ring(mid, np.asarray(h)) for h in holes):
+                out += [t for t in (((p, low), (r, low), (s, high)), ((p, low), (s, high), (q, high))) if _cross2(*t) > 1e-9]
+    return np.array(out, np.float64).reshape(-1, 3, 2)
+
+
 def triangulate(outer: np.ndarray, holes: list[np.ndarray] = ()) -> np.ndarray:
-    """Triangles (k, 3, 2) of a polygon (outer CCW, holes CW) by ear clipping (holes bridged in first). CCW triangles."""
+    """Triangles (k, 3, 2) of a polygon (outer CCW, holes CW) by ear clipping (holes bridged in first). CCW triangles.
+    Every ear is the way round it should be, so together they cover the polygon once, unless a corner that is none had to go
+    (corners on one another, on a side or on a bridge): such a polygon is cut in strips."""
     poly = [tuple(p) for p in outer]
     todo = [[tuple(p) for p in h] for h in sorted(holes, key=lambda r: -float(r[:, 0].max()))]
     while todo:
@@ -324,12 +405,15 @@ def triangulate(outer: np.ndarray, holes: list[np.ndarray] = ()) -> np.ndarray:
             idx.pop(k)
             cut = True
             break
-        if not cut:      # only degenerate (collinear) corners left: drop one
-            idx.pop(0)
-    if len(idx) == 3:
-        a, b, c = (poly[i] for i in idx)
-        if _cross2(a, b, c) > 1e-9:
-            out.append((a, b, c))
+        if not cut:      # a corner on a straight line may go
+            k = next((k for k in range(n) if abs(_cross2(poly[idx[k - 1]], poly[idx[k]], poly[idx[(k + 1) % n]])) <= 1e-9), None)
+            if k is None:
+                return _strips(outer, holes)
+            idx.pop(k)
+    if len(idx) != 3 or _cross2(*(poly[i] for i in idx)) < -1e-9:
+        return _strips(outer, holes)
+    if _cross2(*(poly[i] for i in idx)) > 1e-9:
+        out.append(tuple(poly[i] for i in idx))
     return np.array(out, np.float64).reshape(-1, 3, 2)
 
 
@@ -489,8 +573,8 @@ def facade_tex(s: Shape) -> str:
     return f'{s.style}_{s.tint}'
 
 
-def model_parts(s: Shape, lod: bool = False) -> list[SimpleNamespace]:
-    """The meshes of a Shape: facade, roof, base (skirt) parts; the LOD: outer ring simplified, no skirt."""
+def model_parts(s: Shape) -> list[SimpleNamespace]:
+    """The meshes of a Shape: facade, roof, base (skirt) parts."""
     storeys = max(1, round(s.height / STOREY_M))
     sh = s.height / storeys
 
@@ -498,101 +582,17 @@ def model_parts(s: Shape, lod: bool = False) -> list[SimpleNamespace]:
         return (s.height - y) / sh
     facade, roof, base = Part(facade_tex(s)), Part(s.roof_tex), Part(BASE)
     outer = s.outer()
-    holes = [] if lod else s.holes()
-    if lod:
-        o = bf.clean_ring(bf.simplify(outer, LOD_TOL))
-        outer = o if len(o) >= 3 and bf.area(o) > 0 else outer
-    for r in [outer] + holes:
+    for r in [outer] + s.holes():
         _walls(facade, r, 0.0, s.height, storeys, v_of)
-        if not lod:
-            _walls(base, r, -s.skirt, 0.0, storeys, lambda y: -y / STOREY_M)
-    if lod:
-        _flat_roof(roof, outer, [], s.height + s.roof_height / 2)
-    else:
-        _roof(roof, facade, s, outer, v_of)
+        _walls(base, r, -s.skirt, 0.0, storeys, lambda y: -y / STOREY_M)
+    _roof(roof, facade, s, outer, v_of)
     return [p.arrays() for p in (facade, roof, base) if p.tris]
 
 
-def _flat_cap(part: Part, outer: np.ndarray, holes: list[np.ndarray], y: float, up: bool) -> None:
-    """The footprint's polygon at height y, facing up (a slab's ceiling, seen once the slab above is gone) or down (its
-    floor, seen once the slab below is gone)."""
-    n = np.array([0.0, 1.0 if up else -1.0, 0.0])
-    for t in triangulate(outer, holes):
-        t = t if up else t[::-1]
-        part.tri(np.array([_p3(q[0], y, q[1]) for q in t]), n, t / 8.0)
-
-
-def slab_parts(s: Shape, ys: list[float], k: int) -> list[SimpleNamespace]:
-    """The meshes of storey slab k of a Shape (`ys`: the slab boundaries, building_hk.Debris.ys; slab k covers ys[k] ..
-    ys[k + 1]): its walls (the facade, the texture rows of the whole model), the skirt under slab 0, its ceiling (the
-    broken-face texture) unless it is the top, its floor unless it is the bottom, the roof on the top. Vertices stay in
-    the building's frame (the part's offset is 0), so the slabs together are `model_parts`."""
-    storeys = max(1, round(s.height / STOREY_M))
-    sh = s.height / storeys
-    last = len(ys) - 2
-
-    def v_of(y: float) -> float:
-        return (s.height - y) / sh
-    facade, roof, base, cap = Part(facade_tex(s)), Part(s.roof_tex), Part(BASE), Part(cut_tex(s.roof_tex))
-    outer, holes = s.outer(), s.holes()
-    for r in [outer] + holes:
-        _walls(facade, r, ys[k], ys[k + 1], storeys, v_of)
-        if k == 0:
-            _walls(base, r, -s.skirt, 0.0, storeys, lambda y: -y / STOREY_M)
-    if k < last:
-        _flat_cap(cap, outer, holes, ys[k + 1], True)
-    if k > 0:
-        _flat_cap(cap, outer, holes, ys[k], False)
-    if k == last:
-        _roof(roof, facade, s, outer, v_of)
-    return [p.arrays() for p in (facade, roof, base, cap) if p.tris]
-
-
-def _centroid(ring: np.ndarray) -> np.ndarray:
-    """The area centroid of a ring (counter-clockwise or not)."""
-    x, y = ring[:, 0], ring[:, 1]
-    x1, y1 = np.roll(x, -1), np.roll(y, -1)
-    c = x * y1 - x1 * y
-    a = c.sum() / 2
-    if abs(a) < 1e-9:
-        return ring.mean(0)
-    return np.array([((x + x1) * c).sum(), ((y + y1) * c).sum()]) / (6 * a)
-
-
-MASS_PER_M3 = 1.0                 # a slab's mass: footprint area x its height x this (only the ratios matter)
-
-
-def structure_data(s: Shape, ys: list[float]) -> dict:
-    """What the plugin's storey-by-storey collapse needs of a model with more than one slab (pylib/streamworld_props.py
-    storey_structure; template frame: x = a, z = -b, y up from the ground): per slab its box, mass centre and mass, per
-    contact k (slab k carries slab k + 1: the upper slab's whole footprint lies on the lower's) its spot (the footprint's
-    centre at the boundary height), the support polygon (the footprint's convex hull: the runtime hulls the points
-    itself) and the area."""
-    outer = s.outer()
-    lo, hi = outer.min(0), outer.max(0)
-    area = s.area()
-    # the footprint's centroid: the outer ring's, the courtyards' taken out by their areas
-    oa = abs(bf.area(outer))
-    num = _centroid(outer) * oa
-    for h in s.holes():
-        num = num - _centroid(h) * abs(bf.area(h))
-    c = num / max(area, 1e-9)
-    cx, cz = float(np.clip(c[0], lo[0], hi[0])), float(np.clip(-c[1], -hi[1], -lo[1]))
-    n = len(ys) - 1
-    storeys = []
-    for k in range(n):
-        y0, y1 = ys[k], ys[k + 1]
-        top = y1 + (s.roof_height if k == n - 1 and s.roof != 'flat' else 0.0)
-        mid = (y0 + y1) / 2
-        storeys.append({'lo': [round(float(lo[0]), 4), round(y0, 4), round(float(-hi[1]), 4)],
-                        'hi': [round(float(hi[0]), 4), round(top, 4), round(float(-lo[1]), 4)],
-                        'centre': [round(cx, 4), round(mid, 4), round(cz, 4)],
-                        'mass': round(area * (y1 - y0) * MASS_PER_M3, 4)})
-    hull = _hull(outer)
-    poly = [[round(float(q[0]), 4), round(float(-q[1]), 4)] for q in hull]
-    contacts = [{'spot': [round(cx, 4), round(ys[k + 1], 4), round(cz, 4)], 'poly': poly, 'area': round(area, 4)}
-                for k in range(n - 1)]
-    return {'storeys': storeys, 'contacts': contacts}
+def far_parts(s: Shape) -> list[SimpleNamespace]:
+    """What a far group has of a Shape (building_far.merged_parts): all that stands over the ground, as it is near. Neighbours share their walls:
+    any other roof than the near one's lies in the next house's (2026-12-24). The skirt is the walls', pushed down there."""
+    return [p for p in model_parts(s) if p.tex != BASE]
 
 
 def collision_triangles(parts: list[SimpleNamespace]) -> np.ndarray:
@@ -671,7 +671,7 @@ def place(fp: bf.Footprint, region: str, ground, merge: float | None = None) -> 
             if (bf.area(r2) > 0) != (k == 0):
                 r2 = r2[::-1]
             clean.append(_canon_ring(np.round(r2 / quant).astype(np.int64)))
-        return tuple(clean[:1] + sorted(clean[1:])), quant, a
+        return uncrossed(tuple(clean[:1] + sorted(clean[1:]))), quant, a
     # of the four quarter turns, the one with the smallest rings: one model for an outline whatever its min_rect turn
     rings, unit, angle = min((rings_at(t) for t in range(4)), key=lambda c: c[0])
     shape_rings = [np.array(r, np.float64) for r in rings]
@@ -789,7 +789,6 @@ class Pack:
     resident: int                 # bytes: the uncompressed models, the HD textures, the MAD
     objects: int
     triangles: int
-    slabs: dict[str, list[float]] = field(default_factory=dict)    # stem -> its slab boundaries (a part a slab)
 
 
 @dataclass
@@ -877,22 +876,17 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
     meshes: list[tuple[str, list[SimpleNamespace]]] = []       # (mdb name, parts)
     bodies = []
     debris: list[building_hk.Debris] = []
-    slabs: dict[str, list[float]] = {}
     tris = 0
     if far is None:
         for s, stem in stems.items():
-            # a model is its storey slabs, a template part each: the slab's walls / floor / ceiling (roof on the top), its
-            # own collision body and its own `_hk` piece. No LOD: far away the far group stands in (the props runtime,
-            # docs/streamworld-buildings.md "部件"); a LOD on one part would draw the whole building again
-            d = building_hk.pieces(s, stem)
-            slabs[stem] = d.ys
-            for k, sd in enumerate(building_hk.slab_debris(d, stem)):
-                ps = building_hk.part_stem(stem, k)
-                parts = slab_parts(s, d.ys, k)
-                tris += sum(len(pt.tris) for pt in parts)
-                meshes.append((ps, parts))
-                bodies.append(hkcms_build.Body(f'{ps}.{ps}', collision_triangles(parts)))
-                debris.append(sd)
+            # one template part. No LOD: far away the far group stands in (the props runtime,
+            # docs/streamworld-buildings.md "部件")
+            ps = building_hk.part_stem(stem)
+            parts = model_parts(s)
+            tris += sum(len(pt.tris) for pt in parts)
+            meshes.append((ps, parts))
+            bodies.append(hkcms_build.Body(f'{ps}.{ps}', collision_triangles(parts)))
+            debris.append(building_hk.pieces(s, ps))
     else:                                                      # far low models (building_far): no collision
         for stem, parts in far.items():
             tris += sum(len(pt.tris) for pt in parts)
@@ -900,7 +894,7 @@ def build_pack(name: str, placed: list[Placed], donor_mad: bytes, log=print,  # 
     out, used, resident = pack_files(name, meshes, bodies, debris, donor_mad, texture_dds)
     what = f'{len(placed)} objects, {len(stems)} models' if far is None else f'{len(far)} far models'
     log(f'  {name}: {what}, {sum(map(len, out.values())) / 1e6:.2f} MB')
-    return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris, slabs), of
+    return Pack(name, prefix, out, {v: k for k, v in stems.items()}, used, resident, len(placed), tris), of
 
 
 MAPO_HDR_INTS = 24
@@ -982,17 +976,13 @@ class Generator:
         for pk in packs:
             for stem, s in pk.models.items():
                 o, lo, hi = s.outer(), s.outer().min(0), s.outer().max(0)
-                ys = pk.slabs[stem]
-                parts = []
-                for k in range(len(ys) - 1):
-                    ps = building_hk.part_stem(stem, k)
-                    parts.append({'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb',
-                                  'hk_hkt': f'{ps}_hk.hkt', 'y0': round(ys[k], 4), 'y1': round(ys[k + 1], 4)})
-                models[stem] = {'pack': pk.name, 'lod': '', 'parts': parts, 'structure': structure_data(s, ys)
-                                if len(parts) > 1 else None,
+                ps = building_hk.part_stem(stem)
+                models[stem] = {'pack': pk.name, 'lod': '',
+                                'parts': [{'mdb': f'{ps}.mdb', 'hkt': f'{ps}.hkt', 'hk_mdb': f'{ps}_hk.mdb',
+                                           'hk_hkt': f'{ps}_hk.hkt'}],
                                 'size': [round(float(hi[0] - lo[0]), 2), round(s.height + s.roof_height, 2),
                                          round(float(hi[1] - lo[1]), 2)], 'vertices': len(o), 'roof': s.roof,
-                                'style': s.style}
+                                'style': s.style, 'voxel': voxel_recipe.pack(voxel_recipe.of_shape(s)).hex()}
         far_rows, far_diag = self._far(packs, models, oid) if self.far else ([], [])
         table = {'format': FORMAT, 'version': VERSION, 'data_version': DATA_VERSION, 'site': self.site,
                  'frame': dict(self.frame, axes='x=-east y=up z=north; yaw_deg CCW from above (R_y right-handed)'),
@@ -1042,7 +1032,7 @@ class Generator:
                 key = building_far.layout_key(g)
                 if key not in stem_of:
                     stem_of[key] = f'{prefix}_f{len(stem_of):03d}'
-                    far[stem_of[key]] = building_far.merged_parts(g, lambda s: model_parts(s, lod=True))
+                    far[stem_of[key]] = building_far.merged_parts(g, far_parts)
                 k = index[g.block] = index.get(g.block, -1) + 1
                 x, y, z = g.pos
                 rows.append({'id': f'{stable_id(*g.block, FAR_ID_BASE + k):016x}', 'model': stem_of[key],
@@ -1145,6 +1135,7 @@ def validate(res: Result) -> list[str]:
             hkt = f'{key.split("/", 1)[1]}.hkt'
             problems += building_hk.problems(key, m, g.get(hkt, []), mapo.get(hkt))
     stems = [o['model'] for blk in res.table['blocks'] for o in blk['objects']]
+    problems += [f'{s}: no voxel recipe' for s in sorted(set(stems)) if not res.table['models'][s].get('voxel')]
     pack_of = {o['model']: o['pack'] for blk in res.table['blocks'] for o in blk['objects']}
     uniq = sorted(set(stems))
     rows = res.table['models']
@@ -1154,17 +1145,10 @@ def validate(res: Result) -> list[str]:
     for s in uniq:
         m = rows[s]
         if m['lod']:
-            problems.append(f'{s}: a LOD on a part-per-slab model draws the building twice')
-        n = len(m['parts'])
-        if not 1 <= n <= building_hk.MOST_PIECES or (n > 1) != (m['structure'] is not None):
-            problems.append(f'{s}: {n} parts, structure {m["structure"] is not None}')
-        if m['structure'] is not None and (len(m['structure']['storeys']) != n
-                                           or len(m['structure']['contacts']) != n - 1):
-            problems.append(f'{s}: structure over {len(m["structure"]["storeys"])} storeys / '
-                            f'{len(m["structure"]["contacts"])} contacts for {n} parts')
-        for k, pt in enumerate(m['parts']):
-            if pt['mdb'] != f'{building_hk.part_stem(s, k)}.mdb' or pt['y0'] >= pt['y1'] or (k and pt['y0'] != m['parts'][k - 1]['y1']):
-                problems.append(f'{s}: part {k} {pt}')
+            problems.append(f'{s}: a LOD: far away the far group stands in')
+        if [pt['mdb'] for pt in m['parts']] != [f'{building_hk.part_stem(s)}.mdb']:
+            problems.append(f'{s}: parts {m["parts"]}')
+        for pt in m['parts']:
             for kind, nm in (('mb', pt['mdb']), ('hkt', pt['hkt']), ('mb', pt['hk_mdb']), ('hkt', pt['hk_hkt'])):
                 got = owner.get((kind, nm))
                 if got != pack_of[s]:
@@ -1203,8 +1187,9 @@ def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
 
 # ------------------------------------------------------------------------------------------------ built-in samples
 def sample_footprints() -> list[bf.Footprint]:
-    """Three footprints with no download behind them (tests, the in-game probe's small pack): an L-shaped block of
-    flats, a gabled house turned 30 degrees, a courtyard block (a hole)."""
+    """Four footprints with no download behind them (tests, the in-game probe's small pack): an L-shaped block of
+    flats, a gabled house turned 30 degrees, a courtyard block (a hole), a plain box (the
+    voxel probe's: its front is one flat wall, its roof whole)."""
     def ring(pts, dx: float, dy: float, turn: float = 0.0) -> np.ndarray:  # noqa: ANN001
         c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
         p = np.array(pts, np.float64)
@@ -1217,6 +1202,8 @@ def sample_footprints() -> list[bf.Footprint]:
                      2, 'house', None, 'sample'),
         bf.Footprint('sample:court', ring([(0, 0), (40, 0), (40, 30), (0, 30)], -70.0, -10.0),
                      [ring([(12, 10), (12, 20), (28, 20), (28, 10)], -70.0, -10.0)], 21.0, 'flat', 0.0, 6, 'other', None,
+                     'sample'),
+        bf.Footprint('sample:box', ring([(0, 0), (24, 0), (24, 22), (0, 22)], 60.0, 40.0), [], 18.0, 'flat', 0.0, 6, 'apartments', None,
                      'sample'),
     ]
     return [f for f in (bf.normalise(fp, st) for fp in out) if f is not None]
