@@ -1,5 +1,5 @@
 // The stock air delivery probe of the test-only autopilot (tests/autopilot/airdrop_probe.cpp): what the game's own
-// vehicle request hands its transport container, read at run time (docs/airdrop-vehicle-re.md).
+// vehicle request hands its transport container, read at run time (docs/re/airdrop-vehicle-re.md).
 #pragma once
 #include <Windows.h>
 

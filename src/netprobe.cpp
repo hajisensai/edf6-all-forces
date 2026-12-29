@@ -1,4 +1,4 @@
-// The online probe (Debug=1 only; docs/online-re.md): for a two-machine test of the multi-crew gunship, once a
+// The online probe (Debug=1 only; docs/re/online-re.md): for a two-machine test of the multi-crew gunship, once a
 // second per helicopter-class vehicle (506 / 409 / 410 / base: the plugin's jets and gunship are 506 bodies) while a
 // session is on, which machine runs it and how its pose replication stands. Nothing is written.
 //   online   0x7748F0: a session is on (its member table has us); offline the probe says nothing
@@ -14,8 +14,8 @@
 //            weight (+0x1D70, 0.07 per frame, ramping to 1.0 after 15 frames), settled (+0x1D74), and how far the
 //            body is from the last received / sent position (+0x1D60)
 //   tx       the pose's send throttle (+0x1D80: countdown, interval, min, max frames; +0x1D90 the fast flag),
-//            the send rate statics could not find (docs/online-re.md section 4)
-// The ground vehicles (CarBase / TankBase: main slot 51 0x672AD0, docs/online-re.md section 4.6) get the same row as
+//            the send rate statics could not find (docs/re/online-re.md section 4)
+// The ground vehicles (CarBase / TankBase: main slot 51 0x672AD0, docs/re/online-re.md section 4.6) get the same row as
 // `NET ground`: auth / op / reg as above, ai = veh+0x1A bit 8 (the native AI list: the writer then sends no velocity),
 // seat0 = seat 0 rider's net word (-1 none), rx = how far the body is from the last received position (+0x2630) and
 // its settled flags (+0x2650 position, +0x2651 rotation; set once corrected, cleared by each packet), stale = slot 51's
@@ -27,6 +27,7 @@
 #include "netprobe.h"
 #include "gunnerrecoil.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "memory.h"
 #include "edf/step_objects.h"
 #include "edf/host.h"
@@ -173,8 +174,9 @@ void ReportGround(unsigned char* v,bool host) noexcept {
 // the plugin then does what it does offline, as it did before the online gates (AutoCrew, its damage, its pilots); an
 // unknown session state never switches them off for a player who is not online at all.
 namespace {
-// The session's flag, read through the game's mode graph (each link asked Readable: only here, once a period).
-bool ReadSession() noexcept {
+// Match a specific, known session mode. A missing link or changed graph
+// proves neither online nor offline. The hot online query remains cached.
+bool SessionMatches(bool wantOnline) noexcept {
     const auto* base=image;
     if(!SessionCodeKnown(base))return false;
     __try {
@@ -201,20 +203,22 @@ bool ReadSession() noexcept {
            At<std::int32_t>(manager,kCurrentMode)!=current || At<std::uint64_t>(manager,kModeCount)!=count ||
            At<const void*>(manager,kModeTable)!=table || At<const void*>(entry,0)!=mode ||
            At<const void*>(mode,kModeRaw)!=raw || At<std::int32_t>(raw,kRawRelative)!=relative)return false;
-        return online;
+        return online==wantOnline;
     } __except(SessionReadFault(GetExceptionCode())) {return false;}
 }
+bool ReadSession() noexcept { return SessionMatches(true); }
 stepobj::PerPeriod<bool> session;
 }  // namespace
 
 // Once a frame (stepobj's period, edf/step_objects.h): the session does not start or end within one; asked ~100 times a
 // soldier a step it was six Readables each.
 bool InSession() noexcept { return stepobj::Once(session,&ReadSession); }
+bool ConfirmedOfflineSession() noexcept { return SessionMatches(false); }
 
 void NetProbe(unsigned char* v) noexcept {
     if(!Cfg().debug)return;
-    const bool heli=IsHelicopter(v);
-    if(!heli && !IsGround(v))return;
+    const bool air=IsHelicopter(v) || aircraft::Dedicated(v);
+    if(!air && !IsGround(v))return;
     const bool online=InSession();
     if(!online) {
         if(lastOnline!=0){lastOnline=0;Log("NET session off");}
@@ -222,7 +226,7 @@ void NetProbe(unsigned char* v) noexcept {
     }
     if(!checked) {
         checked=SigsMatch() ? 1 : -1;
-        if(checked<0)Log("NET probe off: the session functions do not match docs/online-re.md");
+        if(checked<0)Log("NET probe off: the session functions do not match docs/re/online-re.md");
     }
     if(checked<0)return;
     const bool due=Due(v,GetTickCount64());
@@ -233,8 +237,8 @@ void NetProbe(unsigned char* v) noexcept {
         const bool host=reinterpret_cast<IsHostFn>(image+kIsHost)(nullptr);
         if(!InSession())return;
         if(lastOnline!=1){lastOnline=1;Log("NET session on, this machine %s the host",host ? "is" : "is not");}
-        if(due && heli && Readable(v+kTxFast,1))Report(v,host);
-        if(due && !heli && Readable(v+kGroundTxPos,16))ReportGround(v,host);
+        if(due && air && Readable(v+kTxFast,1))Report(v,host);
+        if(due && !air && Readable(v+kGroundTxPos,16))ReportGround(v,host);
     } __except(SessionReadFault(GetExceptionCode())) {}
 }
 }  // namespace crew

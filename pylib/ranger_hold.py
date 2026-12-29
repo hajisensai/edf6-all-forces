@@ -1,5 +1,5 @@
 """The Ranger's shotguns held as its rifles are (user 2026-11-10, test site #32: "突击兵握持霰弹枪的姿势很怪 几乎是左
-手臂90度弯曲握持 建议改成和突击步枪差不多的姿势"; maintainer: "32 改，应该改的都改"; docs/feedback-2026-11-10-shotgun-grip.md).
+手臂90度弯曲握持 建议改成和突击步枪差不多的姿势"; maintainer: "32 改，应该改的都改"; docs/feedback/feedback-2026-11-10-shotgun-grip.md).
 
 How a Ranger holds a weapon is five names in its weapon SGO (edf5port.HOLD_NAMES): BaseAnimation (the stance the arms
 keep), AimAnimation, ChangeAnimation, ReloadAnimation and the recoil clip (custom_parameter[0] of a Weapon_BasicShoot

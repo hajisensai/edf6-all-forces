@@ -1,4 +1,4 @@
-// The Balam's impact marker (501_FortressRobo: V515 Retro Balam, V605 Barga Cannon; docs/feature-barga-aim.md): the
+// The Balam's impact marker (501_FortressRobo: V515 Retro Balam, V605 Barga Cannon; docs/plans/feature-barga-aim.md): the
 // pure part, checked offline by tools/barga_aim_check.cpp. barga_aim.cpp reads the vehicle each frame and fills a
 // Readout; hud.cpp BargaAimMarks projects it.
 //  - the combo: which attack may start next (0x60F570's rule without the inputs: the attack it follows is the current

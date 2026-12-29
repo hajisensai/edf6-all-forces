@@ -1,4 +1,4 @@
-// The Rune Blade at runtime (runeblade.h; the design: docs/newclass-re/runeblade-plan.md §2).
+// The Rune Blade at runtime (runeblade.h; the design: docs/re/newclass/runeblade-plan.md §2).
 //  - The frame: AssultSoldier's live vtable slot 5 chained (edf::ChainVtableSlot, as vehicler_foot.cpp: the new classes'
 //    clones copy every slot they do not own before each object is made). Only a ZwRuneBlade's frame (its vptr the clone's,
 //    soldier::zwVtables[1]: one compare) does anything. On its own machine (+0x128 bit 0 clear) the frame's jump press /

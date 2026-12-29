@@ -1,4 +1,4 @@
-// The room's origin moved (src/streamworld_shift.cpp StreamWorldMoveLocal, docs/streamworld-re.md §14): every local position of
+// The room's origin moved (src/streamworld_shift.cpp StreamWorldMoveLocal, docs/re/streamworld-re.md §14): every local position of
 // the game has `off` added at once, between two physics steps, on the game thread; in ordinary play too, not only in a probe.
 // A module that keeps local positions over a frame (where a craft was last frame, a post, a goal, a burst still travelling)
 // names what moves them here, at namespace scope: OriginShiftHook hook(&Moved). A position another thread reads is moved under

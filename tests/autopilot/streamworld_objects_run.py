@@ -1,4 +1,4 @@
-"""One command for the stream world objects probe (docs/streamworld-objects-re.md §4, §6; src/streamworld_objects.cpp):
+"""One command for the stream world objects probe (docs/re/streamworld-objects-re.md §4, §6; src/streamworld_objects.cpp):
 mounts All Forces (tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in, enters the empty test range
 (ig_Heigen601's plain) in the background (tests/autopilot/drive.py run) and asks `probe swobj n=N d=D models=ab
 thread=T`: the plugin lays N buildings on a grid D m ahead of the camera, model a (a single-part .mosb of the open map,
@@ -25,7 +25,7 @@ read from the pack's *.buildings.json).
 --row STEM@YAW,... (with --pack-dir; a generated building's slot gets `#N` parts, N from the pack's *.buildings.json;
 `sample`: the sample pack's L block at 0, the house at 30, the courtyard block at 0
 and the L again at 90): model b is that row of the pack's models, each turned its yaw, along world +x 70 m apart.
---shots DIR (with --row): the orientation shots (docs/streamworld-buildings.md): each slot surveyed by down rays and
+--shots DIR (with --row): the orientation shots (docs/notes/streamworld-buildings.md): each slot surveyed by down rays and
 photographed from a fixed view from the south once empty, once built and (building 0) once hit; the photos are moved
 from the game's Captures folder into DIR and judged (pylib/building_shots.py: which turn / mirror of each model the
 collision and the picture show, against the generator's frame), DIR/judged-*.png with the expected outline in green

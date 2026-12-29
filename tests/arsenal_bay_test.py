@@ -1,5 +1,5 @@
 """The Arsenal Bird's drone bays and dock clear its airframe (src/jet_internal.h kArsenalCarrier; feedback
-docs/feedback-2026-11-28-arsenal-bird.md 「无人机好像甚至放出的时候会顶到本地」): python tests/arsenal_bay_test.py, exit 1 on a
+docs/feedback/feedback-2026-11-28-arsenal-bird.md 「无人机好像甚至放出的时候会顶到本地」): python tests/arsenal_bay_test.py, exit 1 on a
 failure, 77 (skipped) with no game or no model pack (pylib/salvo_model.py: the Arsenal Bird and its M101 are made from it).
 
 Its airframe is pylib/aircraft_collision.py's cells of its model, about the model's box centre (the vehicle's position,

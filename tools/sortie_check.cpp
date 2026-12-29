@@ -1,5 +1,5 @@
 // The sorties' geometry offline (src/sortie_plan.h as src/jet_sortie.cpp and src/heli.cpp fly them;
-// docs/plan-2026-10-25-strikes.md §1.2):
+// docs/plans/plan-2026-10-25-strikes.md §1.2):
 //  - the pass line: along the heading through the mark, a formation's aircraft keeping their places abreast (at most
 //    kMaxOffset across), along it negative short of the mark;
 //  - a gun run's line: two ground points or a heading make the request, and the bomb gap spreads a load over the line;

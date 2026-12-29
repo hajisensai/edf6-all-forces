@@ -1,4 +1,4 @@
-"""One command for the origin shift probe (docs/streamworld-re.md §9.1 step 0; src/streamworld_shift.cpp): for each
+"""One command for the origin shift probe (docs/re/streamworld-re.md §9.1 step 0; src/streamworld_shift.cpp): for each
 world size (ini BigWorld, one launch each; the test range is streamed, its world always +-65636 (src/bigworld_logic.h), so any
 other size wants a mission on a map that is not: --mission) it mounts All Forces
 (tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in, enters the empty test range in the background

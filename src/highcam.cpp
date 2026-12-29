@@ -1,9 +1,9 @@
-// The high camera's toggle (README 高视角; docs/camera-re.md §5): while the player drives a vehicle turretcam.cpp places
+// The high camera's toggle (docs/manual 高视角; docs/re/camera-re.md §5): while the player drives a vehicle turretcam.cpp places
 // the camera of, a key (ini HighCamKey, 'L') or pad button (ini HighCamButton, R3) switches between the vehicle's view and
 // an observation view over the current weapon's real predicted endpoint. Which vehicles offer it (HighCamClass): 1 those with an indirect-fire
 // weapon (the Katyusha, the self-propelled howitzer), 2 also the big ones (turretcam.cpp TurretCamLarge: a camera rig
 // kLargeRig m long or more: the Titan, the drill tank, the Proteus, the big mechs), 3 every vehicle turretcam.cpp serves.
-//  - How (H, docs/camera-re.md §3b): the riding camera follows the seat's MAB camera locators, not the vehicle's
+//  - How (H, docs/re/camera-re.md §3b): the riding camera follows the seat's MAB camera locators, not the vehicle's
 //    game_object_camera_setting (the block this file used to rewrite, +0x170 / +0x180: never read while riding: the
 //    old high view did nothing). turretcam.cpp now places the riding camera, the high view as one of its rigs; this
 //    file keeps the player's choice and tells it (HighCamOn), and the HUD its hint (PlayerHighCam).
@@ -33,7 +33,7 @@
 
 namespace crew {
 namespace {
-// The seat's input (docs/stores-re.md §4): 1 = a pad (0 keyboard and mouse), the pad's button bits.
+// The seat's input (docs/re/stores-re.md §4): 1 = a pad (0 keyboard and mouse), the pad's button bits.
 constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8;
 // An indirect-fire weapon: marked lofted (the Katyusha's rockets) or ground (the howitzer's shells) and its rounds
 // living at least this many frames (the howitzer 1200, the Katyusha 1500; the stock-class guns that share the ground

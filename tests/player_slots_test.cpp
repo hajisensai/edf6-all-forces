@@ -1,5 +1,5 @@
 // The player's weapon slots a preset switches (src/player_slots.h), offline: slot counts and categories per class as
-// docs/loadout-re.md §1.2 lists them (read from wlist::kWeaponSlotRules), and a switch's plan writing only owned rows of the right category.
+// docs/re/loadout-re.md §1.2 lists them (read from wlist::kWeaponSlotRules), and a switch's plan writing only owned rows of the right category.
 #include "../src/player_slots.h"
 #include <cstdio>
 #include <cstdlib>
@@ -16,7 +16,7 @@ using namespace crew::playerslots;
 
 int main() {
     Check(SlotsOf(0)==4 && SlotsOf(1)==4 && SlotsOf(2)==5 && SlotsOf(3)==6 && SlotsOf(4)==2 && SlotsOf(5)==3 && SlotsOf(6)==0 && SlotsOf(-1)==0,"slot counts");
-    // the plugin's classes (docs/plan-2026-11-28-new-classes-impl.md §1)
+    // the plugin's classes (docs/plans/plan-2026-11-28-new-classes-impl.md §1)
     Check(SlotsOf(4)==2 && SlotAccepts(4,0,400) && SlotAccepts(4,1,401) && !SlotAccepts(4,0,401) &&
                         !SlotAccepts(4,1,0),"vehicler: 400 vehicle, 401 pistol");
     Check(SlotsOf(5)==3 && SlotAccepts(5,0,500) && SlotAccepts(5,1,501) && SlotAccepts(5,2,502) &&

@@ -1,4 +1,4 @@
-// The map model renderer's shared arrays, grown while a frame is drawn from them (render_arrays.cpp, docs/streamworld-objects-re.md).
+// The map model renderer's shared arrays, grown while a frame is drawn from them (render_arrays.cpp, docs/re/streamworld-objects-re.md).
 // The renderer (0x16DD90's object, one a map renderer) keeps three arrays every render object of the map names by index: the groups
 // (one a model part, +0xB0, 0x30 bytes each), the colour scales (+0x68) and the rotations (+0x88), 0x10 bytes each. Building a render
 // object appends to them under the renderer's lock; a full one is copied to a new block of twice the room and freed. The render thread

@@ -1,4 +1,4 @@
-// The EMC's charged beam without the game (src/emc_plan.h as the plugin uses it; docs/emc-re.md):
+// The EMC's charged beam without the game (src/emc_plan.h as the plugin uses it; docs/re/emc-re.md):
 //  - the trigger's cycle: a held trigger fires on the frame the charge time ends, the beam lasts its seconds, a charge
 //    let go drains and fires nothing, a trigger held through a beam and its rearm does not start the next, no rounds no charge;
 //  - the damage budget: a beam spends a stock burst's rounds and carries their damage, every round its share, the
@@ -177,7 +177,7 @@ void SweepChecks() {
         Check(std::fabs(r.blast-c.w.hill)<0.5f,"the end blast on the ground the beam ends on");
     }
     // 2026-10-11 22:28:43: 35 break charges fired through a block, the line beyond open to its reach: no blast. The blast
-    // goes on the last building it passed through (README), kept after the charges bring the block down.
+    // goes on the last building it passed through (docs/manual), kept after the charges bring the block down.
     const Sweep block=Fire(Row(5,100.0f,40.0f,20.0f,1500.0f,-1.0f),2.5f,20000.0f);
     Check(block.allDown && std::fabs(block.blast-260.0f)<0.5f,
           "through a block into open air: the blast on the last building (260 m), kept after the block is down");

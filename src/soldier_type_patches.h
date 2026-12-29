@@ -1,4 +1,4 @@
-// The tables the game indexes by the soldier type (slot 83) in battle, made to hold types 4 and 5 (docs/newclass-re/inject.md
+// The tables the game indexes by the soldier type (slot 83) in battle, made to hold types 4 and 5 (docs/re/newclass/inject.md
 // §2, §3, §6; plan §1, §2 B):
 //  - the HUD nameplate table 0x806FE0 (HUD+0xB0): reserved and resized for 6 entries instead of 4, entries 4 / 5 filled after the
 //    stock fill (V orange, S blue-purple), so the HUD's read of entry [type] stays inside the table;

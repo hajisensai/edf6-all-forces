@@ -1,6 +1,6 @@
 #pragma once
 // Which bullet classes a plugin-made bullet (FireMade, no model) must take off the per-frame model list
-// (docs/plugin-bullet-model-re.md). Pure: no game, no Windows.
+// (docs/re/plugin-bullet-model-re.md). Pure: no game, no Windows.
 //
 // A scene object with +0x1A bit 0 set sits on the scene manager's list +0x420, whose pass (0x11978D0) calls the object's
 // vtable slot 3 every frame. Some bullet classes' slot 3 poses the bullet's model there (0x1100B90 writes [model+0xB0])

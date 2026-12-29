@@ -1,6 +1,6 @@
 // First person on foot (firstperson.cpp; the user, 2026-10-12: "a proper first-person game's view", the stock body not
-// shown, arms and weapon as a viewmodel, the stock moves kept, online in sync). RE: docs/fp-render-re.md,
-// docs/fp-soldier-re.md. Everything here is this machine's picture: the body, its animation, where the shots leave from
+// shown, arms and weapon as a viewmodel, the stock moves kept, online in sync). RE: docs/re/fp-render-re.md,
+// docs/re/fp-soldier-re.md. Everything here is this machine's picture: the body, its animation, where the shots leave from
 // and the aim the network carries stay the game's; only a local round's direction is turned onto the crosshair's point
 // (FirstPersonAimShot, fp_aim.h).
 #pragma once
@@ -15,7 +15,7 @@ bool InstallFirstPerson() noexcept;   // at load, before InstallMap (the map's c
 void FirstPersonShot(const unsigned char* weapon) noexcept;
 // Game thread, before a round of `weapon` from its muzzle entry `muzzle` (the same hook, ahead of the stock shot): a
 // local, unreplayed round of the weapon in this machine's first-person player's hand is turned from the real muzzle onto
-// the point the view's centre meets (fp_aim.h Converge; docs/fp-soldier-re.md §2.5): the entry's shot rows are
+// the point the view's centre meets (fp_aim.h Converge; docs/re/fp-soldier-re.md §2.5): the entry's shot rows are
 // rewritten for that round, FirstPersonAimRestore puts them back after it. False (rows untouched): not such a round.
 struct FpShotAim { float* rows; float saved[12]; };
 bool FirstPersonAimShot(unsigned char* weapon,unsigned muzzle,bool replay,FpShotAim* out) noexcept;
@@ -77,6 +77,6 @@ bool FirstPersonScreens(CockpitScreens* out,const unsigned char* human) noexcept
 int LocalPlayers(unsigned char** out,int most) noexcept;
 // Render thread: the local player whose camera submitted the frame `view` (a world view's parameter block: its native
 // view at +0x20) is drawn with, first person or not; null when no camera's recent submit is it, or two players' are
-// (docs/fp-render-re.md 2026-10-17: the block is reused for shadow cascades and both viewports, only its value tells).
+// (docs/re/fp-render-re.md 2026-10-17: the block is reused for shadow cascades and both viewports, only its value tells).
 const void* LocalViewPlayer(const void* view) noexcept;
 }  // namespace crew

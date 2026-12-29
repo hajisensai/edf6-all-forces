@@ -20,7 +20,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import time
 from typing import Callable, Iterator
 
@@ -35,7 +34,6 @@ PLUGIN_REL = os.path.join('Plugins', 'EDF6VehicleCrew.dll')
 STEAM_URL = 'steam://rungameid/2291060'
 START_TIMEOUT = 120.0
 POLL_INTERVAL = 1.5
-CREATE_NO_WINDOW = 0x08000000
 
 
 def _paths(game: str) -> tuple[str, str, str, str, str]:
@@ -52,16 +50,7 @@ def edf6_running() -> bool:
     """True when EDF6.exe is currently running on Windows."""
     if os.name != 'nt':
         return False
-    try:
-        out = subprocess.check_output(
-            ['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            timeout=5,
-        ).decode('utf-8', 'replace')
-        return 'edf6.exe' in out.lower()
-    except (OSError, subprocess.SubprocessError):
-        return False
+    return modfiles.game_running()
 
 
 def is_mounted(game: str) -> bool:
@@ -159,6 +148,24 @@ def _restore_ini(ini_path: str, state: dict) -> None:
                 pass
 
 
+def _rename_profile(source: str, target: str) -> None:
+    """Retry short Windows sharing conflicts only while this is the same directory."""
+    initial = os.stat(source, follow_symlinks=False)
+    for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 0.0):
+        try:
+            os.rename(source, target)
+            return
+        except OSError as exc:
+            if (not delay or getattr(exc, 'winerror', None) not in (5, 32, 33)
+                    or not initial.st_ino or os.path.lexists(target)):
+                raise
+            time.sleep(delay)
+            # A replaced source, vanished source or new destination belongs to
+            # another operation. Never substitute a copy or change permissions.
+            if os.path.lexists(target) or not os.path.samestat(initial, os.stat(source, follow_symlinks=False)):
+                raise
+
+
 def unmount(game: str) -> bool:
     """Restore Mods-AllForces and the player's original Mods + ModLoader.ini. Returns True if unmounted."""
     if not game or not os.path.isdir(game):
@@ -170,11 +177,14 @@ def unmount(game: str) -> bool:
     if os.path.exists(mods):
         if not os.path.exists(af):
             if _has_any_file(mods):
-                os.rename(mods, af)
+                _rename_profile(mods, af)
             else:
                 shutil.rmtree(mods, ignore_errors=True)
-    if os.path.exists(backup) and not os.path.exists(mods):
-        os.rename(backup, mods)
+    if os.path.exists(backup):
+        if os.path.lexists(mods):
+            raise RuntimeError(tr('切换目录时 Mods 已被其他进程重建，保留备份和恢复记录。',
+                                  'Mods reappeared during the profile switch. Kept the backup and recovery record.'))
+        _rename_profile(backup, mods)
     if state.get('ini_touched'):
         _restore_ini(ini_path, state)
     try:
@@ -230,9 +240,9 @@ def mount(game: str, *, for_game: bool = False) -> None:
     try:
         if not legacy_af:
             if had_vanilla_mods:
-                os.rename(mods, backup)
+                _rename_profile(mods, backup)
             if os.path.exists(af):
-                os.rename(af, mods)
+                _rename_profile(af, mods)
             else:
                 os.makedirs(mods, exist_ok=True)
         if for_game:
@@ -297,16 +307,19 @@ def launch_and_wait(
             start_fn()
         else:
             os.startfile(STEAM_URL)  # type: ignore[attr-defined]
+        # Vanilla's files go back only on a clear "not running": a question that failed (None) is asked again.
+        def running() -> bool | None:
+            try:
+                return running_fn()
+            except OSError:
+                return None
+
         deadline = time.monotonic() + start_timeout
-        appeared = False
-        while time.monotonic() < deadline:
-            if running_fn():
-                appeared = True
-                break
+        while not (now := running()):
+            if now is False and time.monotonic() >= deadline:
+                return
             time.sleep(poll_interval)
-        if not appeared:
-            return
         report('running')
-        while running_fn():
+        while running() is not False:
             time.sleep(poll_interval)
         report('restoring')

@@ -91,7 +91,8 @@ public:
         return (cellMask[bit/64] & (1ull<<(bit%64)))!=0;
     }
     bool Covers(const void* mgr,std::uint64_t key) const noexcept { return built && mgr==manager && key==frame; }
-    void Drop() noexcept { built=false; }
+    // Game thread, like Build: stop testing old members for cell changes on a step without a grid.
+    void Drop() noexcept { built=false;std::memset(cellMask,0,sizeof(cellMask)); }
 
     // Every team's set, walked as the stock walk does (in order), into its grid of `cell` m (any size: the queries'
     // bounds hold for every cell). Under the manager's lock.

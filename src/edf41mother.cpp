@@ -1,5 +1,5 @@
 // EDF4.1's UfoMother301 (the mothership) and its four part classes as the plugin's own scene object classes
-// (docs/edf41-ufomother301.md; the 4.1 behaviour read from EDF41.exe, the EDF6 calls from EDF.dll: src/edf41classes.h).
+// (docs/notes/edf41-ufomother301.md; the 4.1 behaviour read from EDF41.exe, the EDF6 calls from EDF.dll: src/edf41classes.h).
 //
 //  - The hull is built by UfoCarrier508's constructor under a cloned vtable (slot 1 the deleting destructor, 5 Update, 9 OnMessage,
 //    16 the damage filter): the carrier's base keeps doing what 4.1's base did for the hull (route following, durability, the encounter),
@@ -21,7 +21,7 @@
 //    cannons by index), the generators (0x20100, +0x48 the hatch index).
 // Sounds are 4.1's SEPRESET entries (the hull SGO's edf41_se, tools/make_edf41_objects.py se41_table) on the cues EDF6 ships in
 // tikyuu4_en_MotherShip.acb; effects EDF6's EffectGenUtil. 4.1's sound throttle: one sound of each of 6 kinds per 16 frames.
-//  - The hull's own 4.1 life (docs/edf41-ufomother301.md 补完规格 6, 补完 2026-10-15): its main state machine (closed / open
+//  - The hull's own 4.1 life (docs/notes/edf41-ufomother301.md 补完规格 6, 补完 2026-10-15): its main state machine (closed / open
 //    or show / open: the 16 exhaust vents on, 540 frames after a hit with the main cannon gone it hides the weak point for 30 s),
 //    the hit (slot 18 replaced: 64 frames of fire bursts, the damage sound at the hit point, a white flash), 4.1's death in three
 //    sequences (10 s of big explosions, the free fall until the ground is within 300, 2 s, then deleted with its parts) in place
@@ -136,7 +136,7 @@ bool MotherPrims() noexcept {
 using DrawFn=void(__fastcall*)(void*,void*);
 using DamagedFn=void(__fastcall*)(void*,void*);
 
-// ---- the rest poses (src/edf41mother_pose.h; docs/feedback-2026-10-17-edf41-mother.md) ----------------------------------------
+// ---- the rest poses (src/edf41mother_pose.h; docs/feedback/feedback-2026-10-17-edf41-mother.md) ----------------------------------------
 // The game's own setters of a CAS player (cas, player index, value; H): speed +0x100 (0x116DF20, as EDF6_Martian's death 0x479677
 // stops its main player) and time +0xE8 (0x116DF40). SetState (0x116BFC0) resets the time, never the speed. Players: an array of
 // 0x160 at *(cas + 0x60), the clip length at +0xF0. The main player: EventAnimationObject cas +0x8F0, index [+0xC80];
@@ -556,7 +556,7 @@ void DropPart(void* o) noexcept {
 // frames, sizes 16 -> 24, white (2,2,2) from alpha 0.35 to 0), straight along the direction the frame gives.
 // The emitters are on by default (ini Edf41MotherForce bit 2048 = EffectGenUtil puffs instead). The exit crash first blamed on
 // them (EDF.dll+0x7ADCFB / 0x7ADCEE, 2026-10-16) was edf41sound's weapon bank reference outliving the sound system: fixed there
-// (ReleaseWeaponBank, docs/edf41-classes.md 12). The emitters only changed whether the exit got far enough to show it.
+// (ReleaseWeaponBank, docs/notes/edf41-classes.md 12). The emitters only changed whether the exit got far enough to show it.
 // Freeing: an emitter is stepped (Vents, hull Update) and drawn (HullDraw) by this file only, under `lock`; a dropped hull's
 // emitters wait kVentGraveFrames hull updates in the graveyard (a submitted draw is not reused by a frame in flight), then go
 // through their own deleting destructor (vt[0](e, 1) = 0x301460: texture handles 0x1120820, buffers, operator delete 0x300).
@@ -2143,7 +2143,7 @@ std::uint64_t __fastcall PartUpdate(void* self,void* dt) {
 }
 
 // The damage message (game_message.h kMsgDamage, slot 9 0x54A530's case 0 -> ApplyDamage): the damage queue 0x543920 sends it for
-// a direct hit and for each object of an area damage alike (docs/damage-stats-re.md, docs/edf41-uforobo.md).
+// a direct hit and for each object of an area damage alike (docs/re/damage-stats-re.md, docs/notes/edf41-uforobo.md).
 std::uint64_t __fastcall PartMessage(void* self,std::uint32_t msg,void* data) {
     const float before=F(self,kDurabilityAt);
     const std::uint64_t r=reinterpret_cast<MessageFn>(partClass.orig[kSlotMessage])(self,msg,data);
@@ -2201,7 +2201,7 @@ void CreateHull(void* info) noexcept {
     SpawnParts(obj,hulls[obj]);
 }
 
-// ---- online (src/edf41net.h; docs/edf41-ufomother301.md 3.5, docs/edf41-classes.md 联机) ---------------------------------------
+// ---- online (src/edf41net.h; docs/notes/edf41-ufomother301.md 3.5, docs/notes/edf41-classes.md 联机) ---------------------------------------
 // Every machine runs the script, so every machine makes the hull (the script gives it the game's network identity, the host's),
 // and its factory makes the same parts in the same order. The hull's own pose travels as UfoCarrier508's (its NetworkObject
 // slots 7 / 8: the position every 60 frames, the hull's base moves it on every machine along the same route); its spin and the

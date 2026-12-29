@@ -14,6 +14,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import support_config as sc  # noqa: E402
 import support_loadout as sl  # noqa: E402
+import fixed_wing  # noqa: E402
+import sgo  # noqa: E402
 
 checks = 0
 
@@ -47,6 +49,57 @@ def refused(fn, *args) -> bool:
     return False
 
 
+def check_fixed_wings() -> None:
+    class InstalledJet:
+        def __init__(self, name: str, data: bytes):
+            self.name, self.data = name, data
+
+        def read(self, folder: str, file: str) -> bytes:
+            assert (folder, file) == ('OBJECT', self.name)
+            return self.data
+
+    check(fixed_wing.FACTORY == 'EDF6VC_FixedWing' and
+          fixed_wing.LOADOUTS == {'PFIGHTER': 7201., 'PSTRIKE': 7202.}, 'dedicated fixed-wing factories and marks')
+    native = read('src/aircraft_class.h')
+    registered = re.findall(r'\b(?:kName|kVehicleClass)\s*\[\s*\]\s*=\s*L?"([^"]+)"', native)
+    check(registered == [fixed_wing.FACTORY] * 2, 'SGO, native scene factory and vehicle class names match')
+    check({float(m) for m in re.findall(r'\bmark\s*==\s*(\d+(?:\.\d*)?)f?', native)} == set(fixed_wing.MARKS.values()),
+          'native dedicated player marks match both generator recipes')
+    for body, mark in (('PFIGHTER', 7201.), ('PSTRIKE', 7202.), ('FIGHTER', 7002.)):
+        base = sl.BODIES[body][0]
+        guns = [[name, [.01, .02]] for name in (*sl.GUN_FILES, 'app:/weapon/extra.sgo', sl.FUEL)]
+        setup = [[1.], [mark], [1.], guns]
+        aircraft = {'xgs_scene_object_class': fixed_wing.LEGACY, 'vehicle_setup': setup, 'mission_setup': setup,
+                    'vehicle_weapon_setting': [['gun_l', 0], ['gun_r', 0], ['rack', 0], ['tank', -1]],
+                    'vehicle_riding_position': [['door', 'seat', 'seat', '505_TANK_DRIVER', 15]],
+                    'animation_model': [['app:/object/test.mrab', 'test.mdb'], 'app:/object/test.cas']}
+        load = sl.Loadout(body)
+        source = sgo.write(258, aircraft)
+        made = sl.jet_sgo(None, InstalledJet(base, source), load)
+        sl.check_vehicle(made, source, load)
+        result = sgo.load(data=made)
+        want = fixed_wing.FACTORY if body in fixed_wing.LOADOUTS else fixed_wing.LEGACY
+        check(result['xgs_scene_object_class'] == want and
+              result['mission_setup'][1][0] == result['vehicle_setup'][1][0] == mark, f'{body}: correct factory and mark')
+        check(sl.jet_sgo(None, InstalledJet(base, made), load) == made, f'{body}: stable when the source is already current')
+        if body in fixed_wing.LOADOUTS:
+            current = sgo.write(258, dict(aircraft, xgs_scene_object_class=fixed_wing.FACTORY))
+            for spec in ('AAM_M:4,AAM_S:2', 'AGM:6,RKT:38,MK82:6,AAM_S:2'):
+                armed = sl.parse_vehicle(spec, body)
+                rebuilt = sl.jet_sgo(None, InstalledJet(base, source), armed)
+                sl.check_vehicle(rebuilt, source, armed)
+                check(rebuilt == sl.jet_sgo(None, InstalledJet(base, current), armed),
+                      f'{body} {spec}: legacy and current source produce identical network variants')
+            for field in ('mission_setup', 'vehicle_setup'):
+                wrong = dict(aircraft, **{field: [setup[0], [7002.], *setup[2:]]})
+                check(refused_with(ValueError, sl.jet_sgo, None, InstalledJet(base, sgo.write(258, wrong)), load),
+                      f'{body}: refuse a mismatched {field} mark')
+            bad = dict(aircraft, xgs_scene_object_class='Vehicle505_Tank')
+            check(refused_with(ValueError, sl.jet_sgo, None, InstalledJet(base, sgo.write(258, bad)), load),
+                  f'{body}: refuse another class')
+
+
+check_fixed_wings()
 header = read('src/support_loadout.h')
 kinds = re.findall(r'\{SupportWeapon::(\w+),L"(\w+)",(?:N_\()?L"([^"]+)"\)?\}', header)
 check([(n, label) for _, n, label in kinds] == [(n, label) for n, label, _ in sl.KINDS], 'kind names and labels equal the plugin\'s')
@@ -219,7 +272,7 @@ for bad in ('EDF6VC_NPC_RIFLE_X_X.SGO', 'EDF6VC_LO_TANK_C000000000000C81.SGO', '
             'EDF6VC_NPC_RIFLE_X_X_AWEAPON261.SGO', 'EDF6VC_NPC_RIFLE_X_X_.SGO'):
     check(sl.decode_name(bad) is None, f'{bad} makes no file')
 
-# Backpack weapons (src/npc_pack_table.h; docs/npc-backpack-re.md): the same table, grammar, names and verdicts.
+# Backpack weapons (src/npc_pack_table.h; docs/re/npc-backpack-re.md): the same table, grammar, names and verdicts.
 pack_table = read('src/npc_pack_table.h')
 rows = re.findall(r'\{(\d+),L"(\w+)",(\d),PackUse::(\w+),(\d+),([\d.]+)f,([\d.]+)f,L"([^"]+)"\}', pack_table)
 check([(int(c), n, int(k), u, int(cat), float(lift), float(area), label) for c, n, k, u, cat, lift, area, label in rows] ==
@@ -242,7 +295,7 @@ check(sl.decode_name('edf6vc_npc_thunderbow_l_1e3a8a_x_pweapon216.sgo') == ('npc
 check(wanted('[VehicleCrew]\r\nSupportPreset_SQUAD=rifle+aHandGrenade01*4,lance+pWeapon216\r\n') ==
       ['EDF6VC_NPC_RIFLE_L_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_RIFLE_X_X_AHANDGRENADE01.SGO', 'EDF6VC_NPC_LANCE_L_X_X_PWEAPON216.SGO'],
       'a pack alone wants its file (a leader every four)')
-# A Fencer's two hands (#R:L, 2026-11-21; docs/feature-npc-weapon-tier.md 2.5): the same rows, grammar and verdicts as the
+# A Fencer's two hands (#R:L, 2026-11-21; docs/plans/feature-npc-weapon-tier.md 2.5): the same rows, grammar and verdicts as the
 # plugin (tests/support_loadout_test.cpp FencerHands), and no file for them (they are weapon words, not a look).
 inc_hands = sorted(int(r) for r in re.findall(r'^\s*\{(\d+),L"\w+"\},', read('src/npc_tiers.inc').split('kFencerHands')[1], re.M))
 check(len(inc_hands) == 216 and [r for r in range(2000) if sl.fencer_hand(r)] == inc_hands,
@@ -299,7 +352,7 @@ shipped = read('EDF6VehicleCrew.ini')
 check(re.search(r'SupportPreset_[A-Z_]+=[a-z]', shipped) and re.search(r'SupportVehicle_[A-Z_]+=[A-Z]', shipped) and
       'SupportTankRounds' not in shipped, 'the shipped ini documents both keys (and no retired one)')
 
-# Crew colours (stage 5; docs/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
+# Crew colours (stage 5; docs/plans/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
 menu = read('src/room_menu.h')
 crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),(?:N_\()?L"[^"]+"\)?,\d+,true\}', menu)
 check([s[2:-1] if s.startswith('L"') else sl.MISSION for s in crew_specs] == list(sl.CREW_KEYS),
@@ -414,7 +467,6 @@ except Exception as e:   # no game on this machine (CI): the text checks above s
     print(f'support_loadout_ini_test: no game ({e}); generated files not checked')
     game = None
 if game is not None:
-    import sgo
     real = rootcpk.DEFAULT_GAME
     # the fighter's base (sl.BODIES: the support fighter in its Dreadnought model, tools/make_dreadnought.py) installed
     jets_installed = os.path.isfile(os.path.join(real, 'Mods', 'OBJECT', sl.BODIES['FIGHTER'][0]))

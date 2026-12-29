@@ -1,4 +1,4 @@
-// A jet engine's lever online (jet_lever_net.cpp, docs/feature-wt-sound.md 「联机」; the user's rule, 2026-10-20: 「所有功能都要
+// A jet engine's lever online (jet_lever_net.cpp, docs/plans/feature-wt-sound.md 「联机」; the user's rule, 2026-10-20: 「所有功能都要
 // 支持联机」): pure, no game, no transport (tests/jet_lever_net_test.cpp runs it).
 // Why: a registered jet (a stock mission's NPC-flown aircraft, a player's jet) is run by one machine (online_authority.h
 // RunsHere); on every other its copy moves by native replication, with no flight of the plugin's, so no lever: its engine

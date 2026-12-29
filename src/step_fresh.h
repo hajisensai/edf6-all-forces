@@ -1,8 +1,8 @@
-// Cross-thread / cross-hook handoff freshness by the scene step, not the wall clock (docs/step-freshness.md).
+// Cross-thread / cross-hook handoff freshness by the scene step, not the wall clock (docs/notes/step-freshness.md).
 //
 // A publisher stamps its data with the step it published it in (stepfresh::Now()); a reader takes the data as current
 // while that stamp is within `lag` steps of the step now. The step is a scene traversal the plugin saw run (crew.cpp
-// SeeFrame: one each time crew::GameFrame(), System +0xCE0 extended, moves), at most 3 a frame (docs/perf-probe-re.md
+// SeeFrame: one each time crew::GameFrame(), System +0xCE0 extended, moves), at most 3 a frame (docs/re/perf-probe-re.md
 // §1), mirrored here so every thread reads the same count. Not GameFrame() itself: +CE0 is incremented at the top of
 // System::update's step loop (0x1198FD0), before the pause test skips the scene (0x11990C0), so it runs on under the
 // pause menu; this count stands still there, and a readout published before the pause is as fresh after it.
@@ -10,7 +10,7 @@
 // Why not a wall-clock window (GetTickCount64 / GameMs <= 200..500 ms): a slow frame (stress:100, 204 ms a frame; a
 // load hitch) ages a readout past the window although its publisher ran in the very last step, and the HUD drops it
 // for a frame. A step count only moves when the scene steps, so "published in the last step or so" holds at any frame
-// rate, and with frame pacing's n = 0 frames (docs/unlimited-fps-re.md §4.3) the draw keeps the last step's data.
+// rate, and with frame pacing's n = 0 frames (docs/re/unlimited-fps-re.md §4.3) the draw keeps the last step's data.
 //
 // What each thread sees:
 //  - game thread (vehicle input, Think, the shared frame tick, the camera step): Now() is the step being run. A reader

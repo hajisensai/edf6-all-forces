@@ -1,4 +1,4 @@
-"""Writes the EMC's charged beam (src/emc.cpp, docs/emc-re.md, pylib/vcobjects.py EMC_*) into <game>/Mods/OBJECT:
+"""Writes the EMC's charged beam (src/emc.cpp, docs/re/emc-re.md, pylib/vcobjects.py EMC_*) into <game>/Mods/OBJECT:
 
   EDF6VC_EMC_BEAM.SGO    the beam: the satellite laser made thick and blue, a round a frame, penetrating
   EDF6VC_EMC_SIGHT.SGO   the charge's glow: the same thin and dim, silent, no damage

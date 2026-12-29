@@ -12,7 +12,7 @@
 #include "edf_layout.h"
 
 // The one native all-team walk every resolver of object references makes (net_object_resolve.h). Static RE
-// (docs/mission-participants-native.md): 5E0C80 visits every team's GameObjects with no HP or dead-state filter, a player
+// (docs/notes/mission-participants-native.md): 5E0C80 visits every team's GameObjects with no HP or dead-state filter, a player
 // soldier keeps its User bound at +1ED0 (its control block +1ED8 live) dead or alive (dead / revivable players are in
 // every sealed participant snapshot, mission_participants.cpp), and only a scene-deleted actor (+18 bit 2) leaves.
 namespace crew {

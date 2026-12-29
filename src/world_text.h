@@ -1,4 +1,4 @@
-// World text (docs/world-text-re.md §5 / §6): a label of the HUD standing in the world as a hologram plate, drawn by the
+// World text (docs/re/world-text-re.md §5 / §6): a label of the HUD standing in the world as a hologram plate, drawn by the
 // game's own text draw (0x113C520) with a world matrix as its `m` and the camera's viewProj written into the renderer's
 // projection (core+0x2F0, the view core+0x330 an identity), so the GPU puts every glyph's corners through the real
 // perspective.
@@ -17,11 +17,11 @@
 // facing the camera, and past that, for reading, its metres grown with the depth so its height on the screen stays at
 // least kFarLeast of the 2D label's (and at most kNearMost up close), as the plate would be seen square on (one seen at a
 // slant shows shorter or narrower, never grown for it). The font scale the glyphs are rasterized at stays the
-// label's nominal one snapped to the glyph cache's grid (docs/hud-re.md §2.1, kTextScaleStep), whatever the depth: every
+// label's nominal one snapped to the glyph cache's grid (docs/re/hud-re.md §2.1, kTextScaleStep), whatever the depth: every
 // other factor is in `m` (a font scale changing with the depth would move through the cache's sizes as the label moves).
 //
-// Conventions (docs/world-text-re.md §4): row-major 4x4, row vectors (p' = p x M, the 4th row the translation); the
-// camera's viewProj as the plugin has it (docs/hud-re.md §0): clip[k] = x*vp[k] + y*vp[4+k] + z*vp[8+k] + vp[12+k]; the
+// Conventions (docs/re/world-text-re.md §4): row-major 4x4, row vectors (p' = p x M, the 4th row the translation); the
+// camera's viewProj as the plugin has it (docs/re/hud-re.md §0): clip[k] = x*vp[k] + y*vp[4+k] + z*vp[8+k] + vp[12+k]; the
 // screen in viewport pixels, x right, y down; the world's Y up, +Z north. The text's local space: x right, y down, a unit
 // a glyph pixel at its font scale, z 0. The game's handedness is read off the viewProj (Frame::hand), never assumed.
 //
@@ -167,7 +167,7 @@ inline float SizeFactor(float depth,float ref) noexcept {
     return k<kFarLeast ? kFarLeast : k>kNearMost ? kNearMost : k;
 }
 
-// A font scale on the glyph cache's grid (docs/hud-re.md §2.1): the nearest grid point, one step at least.
+// A font scale on the glyph cache's grid (docs/re/hud-re.md §2.1): the nearest grid point, one step at least.
 inline float Snap(float scale,float step) noexcept {
     const float snapped=std::round(scale/step)*step;
     return snapped>step ? snapped : step;

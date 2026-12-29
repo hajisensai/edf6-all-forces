@@ -1,6 +1,7 @@
 #include "scene.h"
 #include "ground_navigation.h"
 #include "nav_changes.h"
+#include "stream_navigation.h"
 #include "heli.h"
 namespace crew {
 namespace {
@@ -43,6 +44,34 @@ bool RefreshGround(State& state) noexcept {
     return false;
 }
 template<class State>
+bool PendingFloor(State& state,const float* from,npc::navigation::Point to,float radius,std::uint64_t ms,
+                  streamnav::Resident& available) noexcept {
+    if(!streamnav::access.ready)return false;
+    const float target[3]={to.x,to.y,to.z};
+    // Validate delayed coasting as well as a newly computed path. Losing a
+    // block is not a wall, and a previously cached edge is not proof that
+    // its physics is still installed.
+    if(streamnav::Segment(from,target,radius,ms,available))return false;
+    state.checked=false;
+    return true;
+}
+template<class State>
+npc::navigation::Point PursuitGoal(const State& state,npc::navigation::Point from,npc::navigation::Point goal,
+    float stop,npc::navigation::Profile p) noexcept {
+    // A moving vehicle on rolling terrain can change its height every
+    // step. Do not throw away a partially searched, distant leg if both
+    // destinations still require the same heading to within a cell.
+    // Near the target, on a turn or a new order the exact goal wins.
+    if(!state.initialized || state.failed || !p.ahead || !(p.horizon>0.f) ||
+       (state.length && !state.searchingAhead) || state.stop!=stop)return goal;
+    const auto old=state.goal;
+    const float x=old.x-from.x,z=old.z-from.z,dx=goal.x-from.x,dz=goal.z-from.z;
+    const float range=2.f*p.horizon+(std::max)(0.f,stop);
+    if(!(x*x+z*z>range*range && dx*dx+dz*dz>range*range))return goal;
+    if((x*dx+z*dz)*p.cell<=std::fabs(x*dz-z*dx)*p.horizon)return goal;
+    return old;
+}
+template<class State>
 npc::navigation::Result Navigate(State& state,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,Hull hull) noexcept {
     using namespace npc::navigation;
@@ -54,9 +83,36 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
     if(!hull.clear)hull.object=nullptr;
     // A route searched round another body (or round none) is not this one's: search again (Begin).
     if(state.hull!=hull.object){state.hull=hull.object;state.initialized=false;}
+    const Point here{from[0],from[1],from[2]},destination{to[0],to[1],to[2]};
+    Point goal=destination;
+    const bool onGraph=streamnav::Native(from);
+    const bool exiting=onGraph && !streamnav::Native(to);
+    // On Steel Tide the original graph itself spans several kilometres.
+    // A vehicle's bounded grid cannot cover even the original apron in
+    // one route. Keep short entries and ordinary static maps unchanged.
+    const float dx=destination.x-here.x,dz=destination.z-here.z;
+    const bool onward=!profile.ahead && (!profile.horizon || profile.horizon>2.f*profile.cell) &&
+                      dx*dx+dz*dz>128.f*128.f;
+    const bool longOrder=onGraph && !exiting && onward && streamnav::access.active && streamnav::access.active();
+    const bool outdoor=!onGraph || exiting || longOrder;
+    if(outdoor && Finite(here) && Finite(destination)) {
+        streamnav::Scout(from,to,192.f,ms,exiting);
+        // Admission has its own short proof. Onward routes that would
+        // otherwise run out of the finite grid continue in checked legs.
+        if(onward) {
+            if(!profile.horizon)profile.horizon=64.f;
+            profile.ahead=true;
+        }
+        goal=PursuitGoal(state,here,destination,stop,profile);
+    }
+    streamnav::Resident available;
     auto edge=[&](Point a,Point b,Point& out) noexcept {
         const float distance=Horizontal(a,b);
         if(distance>profile.cell*3.0f)return Edge::blocked;
+        if(streamnav::access.ready) {
+            const float first[3]={a.x,a.y,a.z},second[3]={b.x,b.y,b.z};
+            if(!streamnav::Segment(first,second,profile.radius,ms,available))return Edge::pending;
+        }
         const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/0.5f)));
         // 16 floor/clearance queries plus four water queries; with the vehicles' bodies (Hull), its four centre-line
         // sweeps (WalkEdge), each in up to two pieces (OutsideCircle) of up to kHullHits rays. The worst is what the edge
@@ -101,9 +157,11 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
         return walkable ? Edge::open : waterUnknown ? Edge::pending : Edge::blocked;
     };
     Point next{};
-    const Result result=npc::navigation::Navigate(state,{from[0],from[1],from[2]},{to[0],to[1],to[2]},stop,ms,next,edge,profile);
+    const Result result=npc::navigation::Navigate(state,here,goal,stop,ms,next,edge,profile);
+    if(outdoor)state.target=destination;
     // A physics commit during a sweep must not publish a waypoint from mixed floors.
-    if(result!=Result::pending && RefreshGround(state)) {
+    if(result!=Result::pending && (RefreshGround(state) ||
+       (result==Result::moving && PendingFloor(state,from,next,profile.radius,ms,available)))) {
         waypoint[0]=from[0];waypoint[1]=from[1];waypoint[2]=from[2];return Result::pending;
     }
     waypoint[0]=next.x;waypoint[1]=next.y;waypoint[2]=next.z;return result;
@@ -120,6 +178,11 @@ npc::navigation::Result GroundCoast(npc::navigation::State& state,const float* f
     npc::navigation::Point next{};
     const auto result=npc::navigation::Coast(state,{from[0],from[1],from[2]},{to[0],to[1],to[2]},stop,
         hull.clear ? hull.object : nullptr,ms,next);
+    streamnav::Resident available;
+    if(result==npc::navigation::Result::moving && PendingFloor(state,from,next,state.profile.radius,ms,available)) {
+        waypoint[0]=from[0];waypoint[1]=from[1];waypoint[2]=from[2];
+        return npc::navigation::Result::pending;
+    }
     waypoint[0]=next.x;waypoint[1]=next.y;waypoint[2]=next.z;return result;
 }
 npc::navigation::Result GroundNavigate(npc::navigation::RouteState& state,const float* from,const float* to,float stop,

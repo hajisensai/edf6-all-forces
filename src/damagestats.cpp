@@ -1,5 +1,5 @@
-// The damage statistics (damagestats.h; README 伤害统计). Every HP change the damage pipeline makes ends in one function,
-// 0x547C30(obj, GameDamageInfo*) (docs/damage-stats-re.md §5; the only call 0x54A586): hooked at its head, it reads the
+// The damage statistics (damagestats.h; docs/manual 伤害统计). Every HP change the damage pipeline makes ends in one function,
+// 0x547C30(obj, GameDamageInfo*) (docs/re/damage-stats-re.md §5; the only call 0x54A586): hooked at its head, it reads the
 // object's HP and death byte before and after and books the difference against its source and target (damage_stats.h).
 //  - The target: the object; an enemy by its SGO name (obj+0x08's resource key; the RTTI class when it has none), the
 //    player's side by group (me, my vehicle, the other players, allied soldiers, allied vehicles).
@@ -14,6 +14,7 @@
 //    attack): the attacker itself names the source (an enemy's kind is its weapon).
 // 0x54A586 itself is left alone: subcarrier.cpp checks that its call still reaches 0x547C30 (DamageCallReaches).
 #include "edf_layout.h"
+#include "close_combat.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_work_probe.h"
@@ -21,6 +22,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "mech_worm.h"
 #include "ammo_ballistics.h"
 #include "jet.h"
 #include "dmgnum.h"
@@ -42,7 +44,7 @@ namespace {
 using hudtext::Tr;
 using hudtext::Tx;
 
-// EDF.dll (TimeDateStamp 0x678CCB46, docs/damage-stats-re.md).
+// EDF.dll (TimeDateStamp 0x678CCB46, docs/re/damage-stats-re.md).
 constexpr unsigned kDamage=0x547C30,kSpawn=0x1194280,kSpawnCall=0x69799F,kSettle=0x543920,kArea=0x542860;
 constexpr unsigned kSettleCalls[]={0x232702,0x23426F},kAreaCalls[]={0x23250E,0x5425D6,0x5427BF};
 // 0x547C30's first 14 bytes (mov rax,rsp; mov [rax+18h],rbx; push rbp/rsi/rdi/r12/r13): whole instructions, nothing
@@ -197,13 +199,23 @@ const unsigned char* WeaponOfParam(const unsigned char* param) noexcept {
     }
     return nullptr;
 }
-void TagRound(unsigned char* round,const unsigned char* param) noexcept {
-    const unsigned char* w=WeaponOfParam(param);
+void TagRound(unsigned char* round,const unsigned char* w) noexcept {
     if(!w || !Readable(round,kRoundOwnerCtrl+8))return;
     Tag t{round,At<const void*>(round,0),At<const void*>(round,kRoundOwner),0,dmgstat::Side::ally,{},w,nullptr,0};
     if(Cfg().debug)t.dronePass=M101PassOfGun(w,&t.drone);
     const auto owner=At<unsigned char*>(round,kRoundOwner);
     if(owner && Readable(owner,kTeam+4))t.side=EnemyTeam(At<std::int32_t>(owner,kTeam)) ? dmgstat::Side::enemy : SideOf(owner,w);
+    if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud))) {
+        auto& events=perfprobe::work::combat;
+        switch(t.side) {
+        case dmgstat::Side::me:
+        case dmgstat::Side::myVehicle:events.player.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::squad:events.squad.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::support:events.support.fetch_add(1,std::memory_order_relaxed);break;
+        case dmgstat::Side::enemy:events.enemy.fetch_add(1,std::memory_order_relaxed);break;
+        default:break;
+        }
+    }
     WeaponName(w,t.name,dmgstat::kNameLen);
     if(!tags.Allocate("DAMAGE round tags"))return;
     AcquireSRWLockExclusive(&tagLock);
@@ -343,6 +355,23 @@ void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const Af
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownWeapon));
         }
         const dmgstat::Group group=GroupOf(obj,objTeam,target,_countof(target));
+        // Bites, webs and other non-weapon attacks need not have a tagged round.
+        if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud)) && !b.dead && change>0.0f && side==dmgstat::Side::enemy &&
+           group!=dmgstat::Group::enemy && group!=dmgstat::Group::neutral) {
+            // A tagged projectile names its weapon, not the enemy. Only identify
+            // the live owner verified by TagOf. The ordinary damage page keeps
+            // the weapon name and anonymous blasts stay unattributed.
+            wchar_t owner[dmgstat::kNameLen]{};
+            const wchar_t* kind=nullptr;
+            if(Cfg().perfCombat && attacker) {
+                if(named==2)kind=source;
+                else if(tag && tag->owner==attacker) {
+                    __try { KindName(attacker,owner,_countof(owner));kind=owner; }
+                    __except(EXCEPTION_EXECUTE_HANDLER) {}
+                }
+            }
+            perfprobe::work::combat.Hit(kind);
+        }
         const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!b.dead && a.dead,
                              static_cast<std::uint32_t>(GameMs()-missionAt)};
         AcquireSRWLockExclusive(&lock);
@@ -435,7 +464,7 @@ float TargetHp(const void* o) noexcept {
     const float hp=o ? At<float>(o,kHp) : 0.0f;
     return std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
 }
-// The stock's spawner classes (0x5E1960's dynamic casts, docs/ground-ai-re.md): the motherships that drop the swarm,
+// The stock's spawner classes (0x5E1960's dynamic casts, docs/re/ground-ai-re.md): the motherships that drop the swarm,
 // the nests and hills, the generators, the teleportation ships' anchors, the egg sacs. A cache by vtable (game thread:
 // npcai.cpp Gather is its only asker), the class's hierarchy walked once.
 bool KeyTarget(const void* o) noexcept {
@@ -477,6 +506,12 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
             if(bookHit)Record(obj,gdi,b,a,change,source);
             if(credit)NoteKill(obj,a,source);
         }
+        if(!b.dead && change>0 && a.attacker) {
+            // Ram charges are area damage and must not freeze the opposite fist.
+            if(a.attacker==closecombat::fists.source.load() && Readable(gdi,0x5C) && At<float>(gdi,0x58)<=0.0f)
+                closecombat::fists.Hit(a.attacker,obj);
+            closecombat::runes.Hit(a.attacker,obj);
+        }
         NoteWasted(obj,a,b);
         if(Cfg().enabled)NoteTactical(obj,a,b);
     }
@@ -485,12 +520,14 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
+    if(round && worm::Active())worm::Shot(round);
     const bool ammoOn=AmmoBallisticsActive();
     if(round && param && (On() || VehiclerLogisticsWanted() || ammoOn)) {
         const unsigned char* weapon=nullptr;
         __try {
-            TagRound(round,param);
-            if(ammoOn)weapon=WeaponOfParam(param);
+            const auto* source=WeaponOfParam(param);
+            TagRound(round,source);
+            if(ammoOn)weapon=source;
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
         if(weapon)AmmoOnSpawn(round,weapon);
     }
@@ -573,6 +610,7 @@ bool InstallDamageStats() noexcept {
 }
 
 void ResetDamageStats() noexcept {
+    perfprobe::work::combat.Clear();
     LogDamageNumbers();
     AcquireSRWLockExclusive(&tagLock);
     for(auto& t:tags)t=Tag{};

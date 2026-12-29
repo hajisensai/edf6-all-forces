@@ -1,4 +1,4 @@
-// The HQ's mission pack switch (src/pack_switch.cpp, docs/pack-switch-re.md): its pure side, no game
+// The HQ's mission pack switch (src/pack_switch.cpp, docs/re/pack-switch-re.md): its pure side, no game
 // (tests/pack_switch_test.cpp).
 //  - Step: which mode Q / E (LB / RB) go to: the next offline story mode (ModeList item 8 = 0 and item 10 = 0, the ones
 //    the mission-pack dialog lists) the player may select, in the ModeList's order, round the end;

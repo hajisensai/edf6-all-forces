@@ -1,6 +1,6 @@
 """EDF4.1's SK mission maps (the sk_* ones, a heightfield `<model>_fld2mgrid.shfb` for ground) in EDF6's form: the
 terrain a map piece of EDF6's own kind, an FMB mesh (pylib/fmb_build.py) with its collision in the map's MAD
-(pylib/hkcms_build.py). tools/edf41_maps.py calls this for the maps in SK_MAPS; docs/edf41-sk-terrain.md has the
+(pylib/hkcms_build.py). tools/edf41_maps.py calls this for the maps in SK_MAPS; docs/notes/edf41-sk-terrain.md has the
 research (what EDF6 has, what the field holds, every choice and what is open).
 
   terrain(mac, rab, e6, map_name) -> Terrain      the MAC / RAB edited, the FMB, and the lattice the collision needs
@@ -373,7 +373,7 @@ def model_triangles(rab: mdb.Rab, model: str) -> np.ndarray | None:
 def object_bodies(hkt41: bytes, rab: bytes) -> tuple[list[hkcms_build.Body], list[str]]:
     """The object collision of a 4.1 map as EDF6 bodies: for every body name the 4.1 MAD holds whose model the RAB has,
     one body (the first of its names) with all the model's triangles: the map loader finds an object's bodies by the
-    model prefix of their names ('<model>.', docs/map-format.md) and places them all with the object's matrix, so a
+    model prefix of their names ('<model>.', docs/notes/map-format.md) and places them all with the object's matrix, so a
     model's pieces are one body here (the union is the same). Returns the bodies and the models the RAB does not hold (their bodies are left out)."""
     r = mdb.rab_read(rab)
     have = {f.name.lower()[:-4] for f in r.files if f.name.lower().endswith('.mdb')}

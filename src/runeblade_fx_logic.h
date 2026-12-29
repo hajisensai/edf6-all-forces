@@ -1,4 +1,4 @@
-// The Rune Blade's effects, the pure part (docs/plan-2026-11-28-zero-worldline-gear.md §2; the runtime runeblade_fx.cpp;
+// The Rune Blade's effects, the pure part (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2; the runtime runeblade_fx.cpp;
 // the shapes gpufx/gpufx_shapes.h): what each moment of the arms becomes, as gpufx shape descriptors. No game, no Windows
 // (tests/runeblade_fx_test.cpp).
 // One look for every arm: ether blue-violet light (kEther) with a whitish core and edge (kEdge).
@@ -50,7 +50,7 @@ inline sh::RuneDisc Rune(V3 at,V3 normal,float radius,float life) noexcept {
     sh::RuneDisc d;
     Set(d.center,at);Set(d.normal,normal);d.radius=radius;
     Copy(d.color,kEther);Copy(d.core,kEdge);
-    d.intensity=5.0f;d.lineWidth=kRuneLine;d.spin=1.6f;d.revealTime=0.12f;d.seed=SeedOf(at);
+    d.intensity=2.1f;d.lineWidth=kRuneLine;d.spin=1.6f;d.revealTime=0.12f;d.seed=SeedOf(at);
     d.rotation=sh::Unit(d.seed,3u)*2.0f*sh::kPi;
     d.env={life,0.03f,life*0.5f};
     return d;
@@ -83,6 +83,8 @@ inline sh::RuneDisc HitRune(const Hit& h) noexcept {
     return d;
 }
 inline sh::GlowSphere HitGlow(const Hit& h) noexcept {
+    if(h.effect==Effect::trail || h.effect==Effect::thrust)
+        return Glow(h.at,std::fmin(0.38f,h.radius*0.16f),0.13f,0.75f);
     return Glow(h.at,h.effect==Effect::burst ? h.radius*0.7f : h.radius*0.35f,0.3f,h.effect==Effect::burst ? 4.0f : 2.5f);
 }
 
@@ -97,8 +99,8 @@ inline sh::Arc SlashArc(V3 pos,float yaw,int stage) noexcept {
     Set(a.startDir,stage==2 ? Mul(right,-1.0f) : right);
     a.radius=stage==3 ? 3.2f : 2.4f;
     a.start=-0.2f;a.sweep=stage==2 ? -2.6f : stage==3 ? 3.4f : 2.6f;
-    a.thickness=stage==3 ? 0.24f : 0.18f;
-    Copy(a.color,kEther);Copy(a.core,kEdge);a.intensity=6.0f;a.sweepTime=0.07f;
+    a.thickness=stage==3 ? 0.15f : 0.10f;
+    Copy(a.color,kEther);Copy(a.core,kEdge);a.intensity=2.6f;a.sweepTime=0.12f;
     a.env={0.3f,0.0f,0.2f};
     return a;
 }
@@ -106,7 +108,7 @@ inline sh::Arc SlashArc(V3 pos,float yaw,int stage) noexcept {
 inline sh::Arc TrailArc(const Strike& s,float yaw) noexcept {
     const V3 centre=Add(s.from,Mul(s.dir,s.length*0.5f));
     sh::Arc a=SlashArc(Add(Add(centre,Mul(Flat(yaw),-kTrailReach)),{0.0f,-0.2f,0.0f}),yaw,3);
-    a.radius=kTrailReach+kTrailRadius;a.intensity=4.5f;
+    a.radius=kTrailReach+kTrailRadius;a.intensity=1.5f;
     a.env={static_cast<float>(kTrailDelay+kTrailFrames)/60.0f,0.02f,0.2f};
     return a;
 }
@@ -119,40 +121,40 @@ inline sh::RuneDisc ChargeRing(V3 tip,V3 look,int i,int level) noexcept {
     sh::RuneDisc d=Rune(Add(tip,Mul(look,0.35f*static_cast<float>(i))),look,0.35f+0.15f*static_cast<float>(i),
                         static_cast<float>(kLanceFull)/60.0f+2.0f);
     const float speed=2.0f+3.0f*static_cast<float>(level<1 ? 1 : level>3 ? 3 : level);
-    d.spin=(i==1 ? -speed : speed);d.revealTime=0.2f;d.intensity=4.0f+static_cast<float>(level);
+    d.spin=(i==1 ? -speed : speed);d.revealTime=0.2f;d.intensity=0.8f+0.35f*static_cast<float>(level);
     d.seed=static_cast<std::uint32_t>(0x52554E45u+static_cast<std::uint32_t>(i));
     return d;
 }
 inline sh::Ribbon DashRibbon() noexcept {
     sh::Ribbon r;
-    r.radius=0.55f;r.coreWidth=0.25f;Copy(r.color,kEther);Copy(r.core,kEdge);r.intensity=5.0f;r.persist=0.6f;r.minStep=0.3f;
+    r.radius=0.25f;r.coreWidth=0.18f;Copy(r.color,kEther);Copy(r.core,kEdge);r.intensity=1.8f;r.persist=0.42f;r.minStep=0.3f;
     r.env={static_cast<float>(kLanceFrames)/60.0f+1.0f,0.0f,0.4f};
     return r;
 }
 
 // ---- M4 ----
 inline sh::GlowSphere MeteorCore(V3 at) noexcept {
-    sh::GlowSphere g=Glow(at,1.6f,static_cast<float>(kSmashMost)/60.0f+1.0f,4.0f);
-    g.hardness=0.7f;
+    sh::GlowSphere g=Glow(at,0.62f,static_cast<float>(kSmashMost)/60.0f+1.0f,1.25f);
+    g.hardness=0.20f;
     return g;
 }
 inline sh::Ribbon MeteorTrail() noexcept {
     sh::Ribbon r=DashRibbon();
-    r.radius=1.1f;r.persist=0.45f;r.intensity=6.0f;
+    r.radius=0.36f;r.persist=0.30f;r.intensity=1.6f;
     r.env={static_cast<float>(kSmashMost)/60.0f+1.0f,0.0f,0.4f};
     return r;
 }
 // The landing: one rune circle a little wider than the first wave's hit, spinning in; its cracks over the whole reach.
 inline sh::RuneDisc SmashRune(V3 at,float radius) noexcept {
     sh::RuneDisc d=Rune(Add(at,{0.0f,0.2f,0.0f}),{0.0f,1.0f,0.0f},radius*1.2f,1.6f);
-    d.revealTime=0.25f;d.lineWidth=0.008f;d.spin=0.6f;d.intensity=6.0f;
+    d.revealTime=0.25f;d.lineWidth=0.008f;d.spin=0.6f;d.intensity=1.7f;
     return d;
 }
 inline sh::GroundCrack SmashCrack(V3 at,float radius) noexcept {
     sh::GroundCrack c;
     Set(c.center,at);c.radius=radius+kSmashGrow*static_cast<float>(kSmashWaves-1);
-    c.thickness=2.0f;c.cells=6.0f;c.crackWidth=0.07f;
-    Copy(c.color,kEther);Copy(c.core,kEdge);c.intensity=4.0f;c.glowLife=kCrackGlow;c.scorch=0.35f;c.seed=SeedOf(at);
+    c.thickness=0.72f;c.cells=7.0f;c.crackWidth=0.035f;
+    Copy(c.color,kEther);Copy(c.core,kEdge);c.intensity=1.15f;c.glowLife=kCrackGlow;c.scorch=0.35f;c.seed=SeedOf(at);
     c.env={kCrackGlow+2.0f,0.05f,1.5f};
     return c;
 }

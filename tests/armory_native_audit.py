@@ -1,5 +1,5 @@
 """整备's own native addresses (src/armory.cpp, src/armory_presets.cpp) against the real EDF.dll, read as a file (never
-loaded, the game never touched). docs/armory-re.md §1 / §2 and docs/loadout-re.md §1 / §8.1:
+loaded, the game never touched). docs/re/armory-re.md §1 / §2 and docs/re/loadout-re.md §1 / §8.1:
 
   - armory.cpp: every signature InstallArmory compares is the bytes at its address; the two Draw slots are slot 2 of
     ui::HUiHQMain's / ui::HUiRoom's vtables (RTTI names) and both hold HUiBase::Draw 0x7FA970 in the file; the draw

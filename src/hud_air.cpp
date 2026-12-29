@@ -31,7 +31,7 @@ void JetControls(Line& line,const PlayerJetReadout& j) noexcept {
     AircraftControls(line,j.keys,j.stores,j.storeButton,j.targetButton,guided,j.stores>0 && Cfg().playerJetFlares>0);
 }
 
-// The gunship's gun with the player at it (playerjet_crew.inc, README 炮舰机): the cross where a round of the picked gun
+// The gunship's gun with the player at it (playerjet_crew.inc, docs/manual 炮舰机): the cross where a round of the picked gun
 // fired now lands (where the screen's centre meets the ground), red out of its reach; under it the gun (SHELLS, CANNON
 // or GATLING in brackets, the others there named after it, in the switch's order), the range and READY or the gun's
 // wait; a cyan square
@@ -866,7 +866,7 @@ void FighterHud(void* drawer,void* ctx,Text* text,const float* vp,float width,fl
 
 // With the flight HUD on (ini PlayerJetFlightHud; the user, 2026-10-05: "飞机底部的旧hud可以删了吧") the old cockpit
 // panel goes: its speed, height, climb and g are the HUD's boxes (SpeedAltBoxes), its HP the game's own vehicle bar,
-// its key list the README's, its warnings the annunciator's and the HUD's symbols (2026-10-06: "只留挂载和告警").
+// its key list the docs/manual's, its warnings the annunciator's and the HUD's symbols (2026-10-06: "只留挂载和告警").
 // What only it showed stays, as HUD text without a panel under the HUD's centre: one line of the throttle, the fuel (the
 // stock gauge's FUEL panel gone, stockgauge.cpp), the stores (the picked one in brackets) and the flares, and over it on
 // the takeoff roll its cue (TakeoffCue). The stores are the loadout strip under it (their pictures, names and rounds;

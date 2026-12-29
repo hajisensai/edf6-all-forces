@@ -152,7 +152,7 @@ def model(game):
     graft.copy_texture_members(output, city, [t.filename for t in host.textures if t.filename.lower() in {f.name.lower() for f in city.files}])
     # Map assets use an extra final .lod mip: every texture is re-paired to the vehicle loader's HD/.lod contract
     # (cockpits.add_textures -> texfile.texture_pair). The BC7_UNORM window glass stays BC7 (alpha kept; texfile
-    # reads DX10 BC7 since docs/model-quality-1121-bc7.md); a texture texfile refuses, and the fpr maps, become RGBA.
+    # reads DX10 BC7 since docs/notes/model-quality-1121-bc7.md); a texture texfile refuses, and the fpr maps, become RGBA.
     for texture in host.textures:
         member = next((f for f in output.files if f.name.lower() == texture.filename.lower()), None)
         if member is None:continue
@@ -222,7 +222,7 @@ def collision(game, members):
 
 def closed_driver(mab: bytes, locator: str) -> bytes:
     """The driver locator's MAB parameters with DispCharacter 0: a closed car hides its rider, as every stock closed
-    seat does (docs/all-classes-ride-re.md: the ride state's entry HumanBase 0x57ADF0 reads seat+0x254, filled from the
+    seat does (docs/re/all-classes-ride-re.md: the ride state's entry HumanBase 0x57ADF0 reads seat+0x254, filled from the
     seat locator's SGO by the seat's constructor 0x62B664). The V512's driver shows its rider (1, an open kei truck):
     in the sedan the seated soldier's helmet, backpack and radio aerial came out through the roof (feedback
     2026-10-17). Only that integer changes: the Animation, every locator and offset stay the truck's."""

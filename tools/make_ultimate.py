@@ -1,4 +1,4 @@
-"""Writes the ultimate strike's effect files (src/ultimate.cpp, docs/plan-2026-10-19-ultimate.md, pylib/vcobjects.py ULT_*)
+"""Writes the ultimate strike's effect files (src/ultimate.cpp, docs/plans/plan-2026-10-19-ultimate.md, pylib/vcobjects.py ULT_*)
 into <game>/Mods/OBJECT:
 
   EDF6VC_ULT_BOLT.SGO    a lightning bolt: a short blue-white flash with a crack

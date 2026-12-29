@@ -1,4 +1,4 @@
-// The Rune Blade's ether gauge (docs/newclass-re/runeblade-plan.md §1.4; included by hud.cpp inside namespace hudi): a bar
+// The Rune Blade's ether gauge (docs/re/newclass/runeblade-plan.md §1.4; included by hud.cpp inside namespace hudi): a bar
 // under the crosshair while this machine's player is a Rune Blade, its level / max, cyan; amber while depleted; the glide
 // and the steps taken since leaving the ground beside it. Nothing while not a Rune Blade (RuneBladeHudNow: none fresh).
 void RuneBladeHud(void* drawer,void* ctx,Text* text,float width,float height,float s,Line* lines,int* at) noexcept {

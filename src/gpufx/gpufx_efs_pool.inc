@@ -1,4 +1,4 @@
-// Included by gpufx.cpp. Native EFS draws and transient compute inputs. See docs/gpufx-re.md.
+// Included by gpufx.cpp. Native EFS draws and transient compute inputs. See docs/re/gpufx-re.md.
 // Ktaro's EfsBufferPool v1.0.0 suggested these draw families and sites.
 // Keep real EDF shared owners and DEFAULT buffers. No fake control block,
 // no global creator detour and no change to the renderer's release path.

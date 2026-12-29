@@ -112,7 +112,7 @@ int main() {
         Check(EnemyModels(live.data(),out,8)==1 && out[0]==live.data()+0x630,"a model of a cloned AnimationModel vtable");
         edf::asks=0;
         Check(EnemyModelsLive(live.data(),out,8)==1 && out[0]==live.data()+0x630 && EnemyModelLive(live.data())==live.data()+0x630 &&
-              EnemyFamilyLive(live.data())==Family::kOther,"live: the same models and family");
+              SignatureLive(live.data())!=Signature::unknown && EnemyFamilyLive(live.data())==Family::kOther,"live: the same models and family");
         Check(edf::asks==0,"live: a resolved object vtable and model vtable ask Readable nothing");
         edf::asks=0;
         Check(EnemyModels(live.data(),out,8)==1,"checked: the same model");

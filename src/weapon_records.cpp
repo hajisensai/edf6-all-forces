@@ -1,4 +1,4 @@
-// Weapon records past 2048 (docs/loadout-re.md 8.8; the layout and the pure part: src/weapon_records_logic.h).
+// Weapon records past 2048 (docs/re/loadout-re.md 8.8; the layout and the pure part: src/weapon_records_logic.h).
 //
 // Relocation ported from "EDF6 WeaponLimit" v1.0, Copyright (c) 2026 AnonymousHello, MIT License (the full notice:
 // third_party/EDF6WeaponLimit/LICENSE). Its persistence (a polling thread OR-merging into a file), its signature
@@ -20,12 +20,12 @@
 //      the weapon select screen's snapshot (0x8B49B1): its two reads of the snapshot's table (0x8B4F70, 0x8B51A0, both
 //      reached only after that copy in the same call) are redirected to a copy of the relocated table made there.
 //    The one such copy left as it is: the screen's write-back 0x8BD7FE (the whole block from its snapshot): it touches
-//    the old table only, which nothing reads before MirrorToBlock rewrites it (docs/loadout-re.md 8.8).
+//    the old table only, which nothing reads before MirrorToBlock rewrites it (docs/re/loadout-re.md 8.8).
 //  - The sidecar (MAIN.GST.edf6vc next to MAIN.GST): written when the save job's write of MAIN.GST succeeds (0x7C228B
 //    -> 0x7B9990), read when the load job copies MAIN.GST into the block, deleted with MAIN.GST (the two DeleteFileW
 //    calls 0x7B69F1, 0x7B7FEB). The paths are the game's own: its CreateFileW calls in the read (0x7B90CD) and the
 //    write (0x7B9C28) are wrapped to remember them per thread.
-// The network: nothing to do. Rooms check content numbers (docs/loadout-re.md 8.5), member records carry weapon ids
+// The network: nothing to do. Rooms check content numbers (docs/re/loadout-re.md 8.5), member records carry weapon ids
 // as int32 and the equipped weapons' stars by value (0x78E9A0 reads them from the relocated table: patched).
 #include "weapon_records.h"
 #include "vehicle_request_selection.h"

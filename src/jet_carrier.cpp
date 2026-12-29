@@ -47,7 +47,7 @@ constexpr float kOrbitLead=0.5f,kLaunchSpeed=6.0f;
 constexpr float kDockHold=300.0f,kEvadeShift=180.0f,kEvadeHit=0.01f;
 constexpr ULONGLONG kLaunchHoldMs=1200,kEvadeMs=5000,kEvadeGapMs=6000;
 
-// A doll drone carries a doll (docs/decoy-blast-re.md 2; which one: doll_logic.h): a Decoy object made with
+// A doll drone carries a doll (docs/re/decoy-blast-re.md 2; which one: doll_logic.h): a Decoy object made with
 // the drone the way the Recruiter's core makes it (InitParam@Decoy, team 4, which only the enemy is hostile
 // to: they go for it), which sings and dances on its own (its SGO's random_action) and follows the matrix
 // the plugin keeps for it (dolls[], set as Decoy+0x10D0 by Decoy_Setup) kDollBelow under the drone,
@@ -78,7 +78,7 @@ using DecoySetupFn=void(__fastcall*)(void*,const float*,float,std::int32_t);
 
 // Doll `i`'s matrix: kDollBelow under drone `v`, upright, its nose's heading; its feet never under the ground (or the
 // roof) beneath the drone, `clear` (GroundClearance) under it (the user, 2026-10-05: "人偶无人机的人偶会穿到地里面").
-// The doll has no body of its own (the Decoy copies this matrix every frame, docs/decoy-blast-re.md), so this is the
+// The doll has no body of its own (the Decoy copies this matrix every frame, docs/re/decoy-blast-re.md), so this is the
 // one place that keeps it out of the ground: a drone flies down to 1 m (HoldOffGround), lands, parks, docks under a
 // carrier set down.
 void DollPose(int i,const unsigned char* v,float clear) noexcept {

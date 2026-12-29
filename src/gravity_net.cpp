@@ -179,7 +179,7 @@ void FlightTick(ULONGLONG now) noexcept {
 }
 
 // A peer's flight state: this machine's copy steered onto the grabber's (its place and velocity). The game has no pose of
-// these to replicate and the plugin no reversed pose write (docs/gravity-re.md §11, 推测): a velocity that closes the gap
+// these to replicate and the plugin no reversed pose write (docs/re/gravity-re.md §11, 推测): a velocity that closes the gap
 // (kSteer, at most kMostSteer more than the grabber's) is what every copy gets, never a jump.
 void Steer(In& r,const gravity_net::Grab& g,ULONGLONG now) noexcept {
     if(!r.flight)return;

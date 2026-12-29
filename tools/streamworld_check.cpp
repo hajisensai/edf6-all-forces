@@ -1,4 +1,4 @@
-// The streamed world's pure logic offline (src/streamworld_logic.h; docs/streamworld-re.md §9.2):
+// The streamed world's pure logic offline (src/streamworld_logic.h; docs/re/streamworld-re.md §9.2):
 //  - the base ground: bit-identical for the same input (fixed gold values), within +-153 m, the shared edge of neighbouring
 //    blocks bit-identical, its u16 values too;
 //  - the edit table: a dig survives its block being recycled and rebuilt, events in any order give the same hash and the
@@ -10,6 +10,10 @@
 //
 //   cmake --build build --target streamworld_check && build\streamworld_check.exe
 #include "streamworld_logic.h"
+#include "streamworld_update.h"
+#include "streamworld_deck_cache.h"
+#include "streamworld_spare.h"
+#include "streamworld_surface.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -129,6 +133,80 @@ std::vector<Event> Sequence() {
 }
 
 void EditsTests() {
+    {
+        // A concave map with a bay inside the DESTRUCT rectangle. A blast
+        // centred on the placed shore crosses into streamed terrain.
+        fringe::Profile p;
+        p.x0=p.z0=-80.;p.x1=p.z1=80.;p.cols=p.rows=9;
+        p.core.assign(81,4.f);p.mask.assign(81,1);
+        for(unsigned j=3;j<=5;++j)for(unsigned i=5;i<9;++i)p.mask[j*9+i]=0;
+        auto coast=std::make_shared<fringe::Landscape>(p);
+        Check(coast->Valid() && coast->Native(0,0) && !coast->Native(20,0),"concave mixed perimeter");
+        struct LiveTile { bool live; BlockKey at; const std::uint16_t* storage;float bodyY=float(kBodyY); };
+        std::vector<std::uint16_t> samples(kSamples*kSamples,QuantizeNear(4.0));
+        std::array<LiveTile,1> active{{{true,{0,0},samples.data()}}};
+        Check(fringe::WhollyNative(coast.get(),-40,0,12) && !fringe::WhollyNative(coast.get(),-4,0,16),
+              "interior fast rejection respects the bay");
+        const auto reaches=[&](double x,double y,double r) {
+            return fringe::ReachesPool(active,coast.get(),65.,x,y,0.,r);
+        };
+        Check(reaches(-4,69,16),"a blast over native ground reaches the live block across a seam");
+        Check(!reaches(-40,69,12) && !reaches(-2,69,3),"the lowered native underlay is not editable");
+        Check(!reaches(-4,95,16) && !reaches(-4,42,16),"no phantom edit from an air burst or a cave below the pool");
+        Check(!reaches(-11,78,16),"a sphere grazing a coast does not dig the full horizontal cylinder");
+        Check(!reaches(-4,69,-16) && !reaches(20,69,std::nan("")),"malformed radius rejected before indexing");
+        active[0].live=false;
+        Check(!reaches(-4,69,16),"parked blocks receive no live-ground impact");
+        active[0].live=true;
+        active[0].storage=nullptr;
+        Check(!reaches(-4,69,16),"a lost field is never read");
+        Edits mixed;mixed.SetBase(coast);
+        Check(mixed.Apply(Ev(1,0,0,64.,3.)),"an overlapping event keeps its full radius");
+        Check(mixed.Dig(0,0)==0. && mixed.Sample(0,0)==mixed.Base(0,0) &&
+              surface::FarDig(mixed,0,0,32.)==0.,"native ground has only its placed edit owner");
+        Check(mixed.Dig(20,0)>0 && surface::FarDig(mixed,20,0,32.)>0,
+              "both grids dig the bay inside the original bounding box");
+        Event nearBay=Ev(2,44.,0.,48.,1.);nearBay.shape=kRidge;
+        Check(mixed.Apply(nearBay) && mixed.Dig(20,0)>0 && !mixed.Dig(0,0),
+              "a raised bank on the streamed side cannot cross onto native soil");
+        Edits visitor;visitor.SetBase(coast);
+        const auto bytes=mixed.Serialize();
+        Check(visitor.Deserialize(bytes.data(),bytes.size()) && visitor.Hash()==mixed.Hash() &&
+              Same(visitor.Dig(20,0),mixed.Dig(20,0)) && !visitor.Dig(0,0),"join restores the same two owners");
+        p.mask.clear();p.streamedCore=true;
+        auto apron=std::make_shared<fringe::Landscape>(p);
+        mixed.SetBase(apron);
+        Check(apron->Valid() && mixed.Dig(0,0)==3. && surface::FarDig(mixed,0,0,32.)==3.,
+              "a fully streamed core remains editable");
+    }
+    {
+        Edits earth;
+        Event ridge=Ev(1,1024.0,-108.0,40.0,.64);
+        ridge.shape=kRidge;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-.75,"an ant's bank raises by three layers");
+        Check(earth.Sample(1024,-108)==earth.Base(1024,-108)+.75,"a bank is above its original grade");
+        Check(surface::FarDig(earth,1024,-108,32)==-.75,"the coarse grid raises the same bank");
+        std::vector<double> left,right;
+        earth.FinalGrid({0,-1},left);earth.FinalGrid({1,-1},right);
+        const std::size_t line=static_cast<std::size_t>(kCells-27)*kSamples;
+        Check(Same(left[line+kCells],right[line]) && Same(left[line+kCells],earth.Sample(1024,-108)),
+              "a raised seam is shared by both blocks");
+        ridge.seq=2;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-.75,"repeat banks do not stack");
+        ridge.seq=3;ridge.depth=3.5;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==-1.,"historical shape bytes cannot raise more than a metre");
+        const auto bytes=earth.Serialize();
+        Edits guest;
+        Check(guest.Deserialize(bytes.data(),bytes.size()) && guest.Hash()==earth.Hash() && guest.Dig(1024,-108)==-1.,
+              "the received table rebuilds the bank");
+        Check(earth.Apply(Ev(4,1024,-108,40,2.5)) && earth.Dig(1024,-108)==2.5,"an impact removes a bank");
+        ridge.seq=5;
+        Check(earth.Apply(ridge) && earth.Dig(1024,-108)==2.5 && surface::FarDig(earth,1024,-108,32)==2.5,
+              "fresh banks cannot fill an existing hole");
+        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=1;
+        Check(earth.Apply(mouth) && earth.Dig(1200,-108)==3.25 && surface::FarDig(earth,1200,-108,32)==3.25,
+              "mouths still dig");
+    }
     Edits ref;
     const std::vector<Event> seq=Sequence();
     for(const Event& e:seq)Check(ref.Apply(e),"event accepted");
@@ -214,8 +292,91 @@ bool Assigned(const std::vector<Slot>& slots,const BlockKey& k) {
 }
 int CountUsed(const std::vector<Slot>& slots) { int n=0;for(const Slot& s:slots)n+=s.used;return n; }
 
+void PlanOrder() {
+    const auto point=[](int x,int priority) {return Focus{(x+.5)*kBlock,.5*kBlock,0.,priority};};
+    {
+        // Every key below would map to one bucket with x & 15 and z & 15.
+        // All are actually resident, including the negative half of the ring.
+        std::vector<Slot> slots;
+        std::vector<Focus> foci;
+        for(int i=0;i<kFleetPoolSlots;++i) {
+            const BlockKey key{16*(i%12-6),16*(i/12-6)};
+            slots.push_back({true,key});
+            foci.push_back({BlockCentreX(key),BlockCentreZ(key),0.,kShell});
+        }
+        Check(Covered(foci,slots,nullptr),"all 144 aliased fleet keys remain visible");
+        const auto missing=slots[17].key;
+        slots[17]={false,{-301,404}};
+        const auto r=Plan(foci,slots,{missing},{});
+        Check(!Covered(foci,slots,nullptr) && r.ops.size()==1 && r.ops[0].slot==17 && !r.ops[0].hadOld &&
+              r.ops[0].from==slots[17].key && r.ops[0].to==missing,"a vacant slot keeps its old key and is never pinned");
+        ApplyOps(slots,r.ops);
+        Check(Covered(foci,slots,nullptr),"a published key is visible on the next invocation");
+        for(int i=0;i<200;++i)slots.push_back({true,{-13,i}});
+        Check(Covered(foci,slots,nullptr),"oversized pools still resolve all keys");
+        slots[17].used=false;
+        Check(!Covered(foci,slots,nullptr),"an oversized pool does not cover an absent key");
+    }
+    {
+        const std::vector<Slot> slots{{true,{-9,0}},{false,{4,2}},{true,{6,0}},{true,{7,0}}};
+        const std::vector<Focus> foci{point(3,kShell),point(7,kCamera),point(-2,kPlayer),point(0,kLive),
+                                      point(-4,kFooting),point(-2,kCamera)};
+        const std::set<BlockKey> pins{{-9,0}};
+        const auto limited=Plan(foci,slots,pins,{1,512.});
+        Check(limited.ops.size()==1 && limited.ops[0].slot==1 && limited.ops[0].to==BlockKey{-4,0} &&
+              limited.deferred==std::vector<BlockKey>{{-2,0},{0,0}} && limited.unmet==std::vector<BlockKey>{{3,0}},
+              "deferred reservations consume slots in focus order before unmet requests");
+        const auto all=Plan(foci,slots,pins,{9,512.});
+        Check(all.ops.size()==3 && all.ops[0].slot==1 && all.ops[1].slot==2 && all.ops[2].slot==3 &&
+              all.ops[2].from==BlockKey{7,0} && all.ops[2].to==BlockKey{0,0} && all.deferred.empty() &&
+              all.unmet==limited.unmet,"free then unrequested then lower-priority resident slot");
+        for(const int cap:{0,-1}) {
+            const auto none=Plan(foci,slots,pins,{cap,512.});
+            Check(none.ops.empty() && none.deferred==std::vector<BlockKey>{{-4,0},{-2,0},{0,0}} &&
+                  none.unmet==limited.unmet,"non-positive caps preserve reservations and unmet order");
+        }
+        const auto empty=Plan(foci,{},pins,{});
+        Check(empty.ops.empty() && empty.deferred.empty() &&
+              empty.unmet==std::vector<BlockKey>{{-4,0},{-2,0},{0,0},{3,0},{7,0}},
+              "an empty pool reports every unique request in priority order");
+    }
+    {
+        // A focus wholly outside the window still contributes to the keep
+        // test, exactly at its radius plus hysteresis.
+        const Window w{{},1024.,0.};
+        const std::vector<Slot> slots{{true,{1,0}},{true,{-5,0}}};
+        std::vector<Focus> foci{point(0,kPlayer),point(-7,kCamera)};
+        foci[1].radius=1036.;
+        const auto held=Plan(foci,slots,{},{2,500.},&w);
+        foci[1].radius=std::nextafter(1036.,0.);
+        const auto released=Plan(foci,slots,{},{2,500.},&w);
+        Check(held.ops.size()==1 && held.ops[0].slot==0 && released.ops.size()==1 && released.ops[0].slot==1,
+              "exact keep radius and its preceding double select different slots");
+        const auto tied=Plan({point(0,kLive)},{{true,{3,0}},{true,{-3,0}}},{},{});
+        Check(tied.ops.size()==1 && tied.ops[0].slot==0,"equal distances preserve the first slot");
+        const auto identical=Plan({point(0,kPlayer),point(-7,kCamera)},{{true,{-7,0}},{true,{-7,0}}},{},{});
+        Check(identical.ops.size()==1 && identical.ops[0].slot==0,"duplicate resident ranks preserve the first slot");
+        const auto higher=Plan({point(0,kCamera),point(-7,kPlayer)},{{true,{-7,0}}},{},{});
+        Check(higher.ops.empty() && higher.unmet==std::vector<BlockKey>{{0,0}},
+              "only a better request can displace a required resident");
+    }
+}
+
 void Ring() {
     const PlanParams pp;
+    {
+        const std::vector<Focus> f{{-512.0,-512.0,0.0,kPlayer},{-1.0,-1.0,1.0,kShell}};
+        std::vector<Slot> slots{{true,{-1,-1}},{true,{0,-1}},{true,{-1,0}},{false,{0,0}}};
+        Check(Covered(f,slots,nullptr),"already covered: a circle misses the corner of its bounding box");
+        slots[1]={true,{16,-1}};
+        Check(!Covered(f,slots,nullptr) && !Plan(f,slots,{},pp).ops.empty(),"a hash collision cannot cover a missing block on the seam");
+        Window window{};
+        window.origin.x=-2*kBlock;
+        window.half=2*kBlock;window.margin=0;
+        Check(Covered(f,slots,&window),"blocks wholly beyond the physics window need no assignment");
+        slots[0].used=false;
+        Check(!Covered(f,slots,&window),"an unused slot is not ground under a focus");
+    }
     // One focus flown 50 km: its own block is always assigned, the cap holds.
     {
         std::vector<Slot> slots(kPoolSlots);
@@ -335,18 +496,19 @@ void Impacts() {
 void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
 void PutF32(std::vector<unsigned char>& b,float f) { std::uint32_t v;std::memcpy(&v,&f,4);PutU32(b,v); }
 // pylib/streamworld.py pack_stream's layout, written here by hand.
-std::vector<unsigned char> StreamBytes() {
+std::vector<unsigned char> StreamBytes(int count=kPoolSlots) {
     std::vector<unsigned char> b={'E','D','S','W'};
-    PutU32(b,kPoolVersion);PutU32(b,kPoolSlots);PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
+    PutU32(b,kPoolVersion);PutU32(b,static_cast<unsigned>(count));PutU32(b,25);PutF32(b,1024.0f);PutF32(b,4.0f);PutU32(b,kSamples);
     PutF32(b,kHeightOffset);PutF32(b,kHeightScale);b.push_back(0xFF);b.push_back(0x1F);b.push_back(0);b.push_back(0);
-    for(int k=0;k<kPoolSlots;++k) {
+    for(int k=0;k<count;++k) {
         char model[32]={},body[64]={};
         std::snprintf(model,sizeof model,"edf6sw_blk_%02d",k);
         std::snprintf(body,sizeof body,"edf6sw_blk_%02d.edf6sw_blk_%02d_edf6underlay0",k,k);
         b.insert(b.end(),model,model+32);b.insert(b.end(),body,body+64);
         const bool ring=k<25;
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k/5) : -2560.0f+1024.0f*static_cast<float>(k%5));
-        PutF32(b,-2400.0f+400.0f*static_cast<float>(k/25));
+        PutF32(b,k<kPoolSlots ? -2400.0f+400.0f*static_cast<float>(k/25)
+                              : -2200.0f+400.0f*static_cast<float>((k-kPoolSlots)/25));
         PutF32(b,ring ? -2560.0f+1024.0f*static_cast<float>(k%5) : -2560.0f+1024.0f*static_cast<float>((k%25)/5));
         PutU32(b,0);
     }
@@ -465,6 +627,13 @@ void WinWaveChecks() {
 
 void Runtime() {
     // The STREAM file: the installer's layout reads, anything else is refused with a reason.
+    {
+        const auto full=StreamBytes(kFleetPoolSlots), invalid=StreamBytes(kFleetPoolSlots-1);
+        StreamFile fleet;const char* detail="";
+        Check(ParseStream(full.data(),full.size(),fleet,&detail) && fleet.slots.size()==144 &&
+              std::strcmp(fleet.slots.back().model,"edf6sw_blk_143")==0,"extended battle slots read",detail);
+        Check(!ParseStream(invalid.data(),invalid.size(),fleet,&detail),"unsupported intermediate pool size rejected");
+    }
     std::vector<unsigned char> s=StreamBytes();
     StreamFile f;const char* why="";
     Check(s.size()==40+112*kPoolSlots && ParseStream(s.data(),s.size(),f,&why),"the installer's STREAM file reads",why);
@@ -682,6 +851,70 @@ void Runtime() {
     Check(ParseProbe("straight",q,&why) && q.kind==ProbeRequest::kStraight && q.dist==50000.0 && q.alt==30.0 && q.shiftAt==8192.0 &&
           ParseProbe("straight dist=20000 speed=300 alt=100 shiftat=4096",q,&why) && q.dist==20000.0 && q.speed==300.0 && q.alt==100.0 &&
           q.shiftAt==4096.0,"probe straight: defaults and options");
+    Check(ParseProbe("straight terrain=1",q,&why) && q.terrainOnly && ParseProbe("straight",q,&why) && !q.terrainOnly &&
+          !ParseProbe("straight terrain=2",q,&why),"explicit surface-only traversal leaves range vehicles alone");
+    Check(ParseProbe("straight dist=96000 terrain=1",q,&why) && q.terrainOnly && q.dist==96000 &&
+          !ParseProbe("straight dist=130000 terrain=1",q,&why),"long terrain-only test crosses the regional boundary");
+    Check(ParseProbe("straight dist=180000 speed=800 terrain=1 battle=1 hit=1",q,&why) && q.battle && q.hit &&
+          !ParseProbe("straight hit=1",q,&why) && !ParseProbe("straight dist=220000 battle=1",q,&why),
+          "rear combat diagnostic is opt-in and bound to the long battle crossing");
+    Check(ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1",q,&why) && q.engage && !q.hit &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1 hit=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4001 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight engage=1",q,&why),"passive mission test cannot issue damage or bypass normal crossing limits");
+    Check(ParseProbe("straight dist=320000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=480000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=520000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=320000 speed=8000 terrain=1 battle=1 hit=1",q,&why),"outer-tier test controls");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1",q,&why) && q.reserve &&
+          !ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=54000 speed=800 reserve=1",q,&why),"independent floor test is isolated");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 pressure=1",q,&why) && q.pressure &&
+          !ParseProbe("straight dist=54000 speed=800 terrain=1 reserve=1 pressure=1",q,&why) &&
+          !ParseProbe("straight dist=54000 speed=800 terrain=1 pressure=1 hit=1",q,&why),"physical overflow test is separate");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 projectiles=1",q,&why) && q.projectiles &&
+          !ParseProbe("straight dist=54000 terrain=1 projectiles=1 pressure=1",q,&why) &&
+          !ParseProbe("straight dist=180000 terrain=1 projectiles=1 engage=1 battle=1",q,&why),
+          "two real shots are separate from passive and synthetic controls");
+    Check(ParseProbe("straight dist=54000 speed=800 terrain=1 projectiles=1 seam=1",q,&why) && q.seam &&
+          !ParseProbe("straight dist=54000 terrain=1 seam=1",q,&why),"cross-tile test cannot inject an unpaired blast");
+    Check(ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 angle=270",q,&why) &&
+          q.dirX==0. && q.dirZ== -1. &&
+          ParseProbe("straight dist=720000 speed=11313 terrain=1 battle=1 engage=1 angle=45",q,&why) &&
+          std::abs(q.dirX*q.dist-509116.88)<.01 && std::abs(q.dirZ*q.dist-509116.88)<.01 &&
+          !ParseProbe("straight dist=720000 speed=11314 terrain=1 battle=1 engage=1 angle=45",q,&why) &&
+          !ParseProbe("straight dist=720000 speed=8000 terrain=1 battle=1 engage=1 angle=30",q,&why) &&
+          ParseProbe("straight dist=512000 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=516000 speed=8000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=516001 speed=8000 terrain=1 battle=1 engage=1",q,&why) &&
+          ParseProbe("straight dist=728000 speed=11313 terrain=1 battle=1 engage=1 angle=45 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=728000 speed=11313 terrain=1 battle=1 engage=1 angle=44 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=728001 speed=11313 terrain=1 battle=1 engage=1 angle=45 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=8000 terrain=1 battle=1 engage=1 angle=360",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=500000 speed=800 terrain=1 battle=1 engage=1 hit=1 return=1",q,&why) &&
+          ParseProbe("straight dist=720000 speed=11313 terrain=1 battle=1 engage=1 angle=225 return=1",q,&why) &&
+          q.returnTrip && q.dirX<0. && q.dirZ<0. &&
+          ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why) && q.roundSync &&
+          !ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why),
+          "diagonal route still obeys both proven axis limits");
+    Check(ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 angle=0",q,&why) &&
+          q.journey && q.returnTrip && !q.battle && q.dirX==1. &&
+          ParseProbe("straight dist=2000000 speed=8000 terrain=1 journey=1 return=1 angle=270",q,&why) && q.dirZ== -1. &&
+          ParseProbe("straight dist=5000000 speed=8000 terrain=1 journey=1 return=1 angle=225",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 hit=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=5000001 speed=8000 terrain=1 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8001 terrain=1 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 battle=1 return=1 engage=1",q,&why),
+          "empty range journeys cannot bypass battle crossing controls or fire a round");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }
@@ -755,7 +988,7 @@ void FarShellTests() {
                 }
     std::snprintf(d,sizeof(d),"%d of %d; one lands at local x=%.0f z=%.0f",past,shots,worstX,worstZ);
     Check(shots>100 && past==shots,"the probe's shot is taken past every window",d);
-    // the queue: due in landing order, refused past its size or unusable
+    // the queue: due in landing order; invalid rows refused
     FarShells q;
     Check(q.Push(FarShell{10.0,0.0,20.0,4.0,300}) && q.Push(FarShell{20.0,0.0,20.0,4.0,100}) && q.Push(FarShell{30.0,0.0,20.0,4.0,900}),"queued");
     Check(!q.Push(FarShell{0.0,0.0,0.0,4.0,1}) && !q.Push(FarShell{0.0,0.0,5.0,0.0,1}) && !q.Push(FarShell{std::nan(""),0.0,5.0,1.0,1}),
@@ -765,10 +998,27 @@ void FarShellTests() {
     Check(q.TakeDue(500).empty() && q.TakeDue(900).size()==1 && q.Size()==0,"each taken once");
     FarShells full;
     std::size_t in2=0;
-    for(std::size_t i=0;i<kMostFarShells+5;++i)in2+=full.Push(FarShell{1.0,1.0,5.0,1.0,i}) ? 1u : 0u;
-    Check(in2==kMostFarShells,"at most kMostFarShells queued");
+    constexpr std::size_t salvo=32768;
+    for(std::size_t i=0;i<salvo;++i)in2+=full.Push(FarShell{double(i),1.0,5.0,1.0,1+(i%2)}) ? 1u : 0u;
+    Check(in2==salvo && full.Size()==salvo && full.TakeDue(0).empty(),"large combat salvo retained at full scale");
+    auto first=full.TakeDue(1),second=full.TakeDue(2);
+    bool ordered=first.size()==salvo/2 && second.size()==salvo/2;
+    for(std::size_t i=0;ordered && i<salvo/2;++i)
+        ordered=first[i].x==double(2*i) && second[i].x==double(2*i+1);
+    Check(ordered && !full.Size() && full.TakeDue(5).empty(),"same-time hits stable, once only");
+    Check(!full.Push(FarShell{1.,2.,std::numeric_limits<double>::infinity(),1.,42}),"invalid radius refused");
+    Check(full.Push(FarShell{1.,2.,4.,0.,42,5.,300.f,2}),"damage survives a zero crater depth");
     full.Clear();
     Check(full.Size()==0,"cleared");
+    FarShell returning{83333.,-2700.,25.,4.,3500,1200.,100.f,3};
+    Window leaving{{0.,0.,0.},65636.,100.},arriving{{40960.,1600.,0.},65636.,100.};
+    Check(!Reentered(returning,leaving,true,true) && Reentered(returning,arriving,true,true) &&
+          !Reentered(returning,arriving,false,true) && !Reentered(returning,arriving,true,false),
+          "arrivals recheck ownership, terrain probes and cold blocks cannot touch native actors");
+    float local[4]{};
+    FarCentre(returning,arriving.origin,local);
+    Check(local[0]==42373.f && local[1]==-400.f && local[2]==-2700.f && local[3]==1.f,
+          "world-space blast converts once under the new epoch");
     // the crater it digs: the edit table's, so the block built there (when it is laid) has it
     Edits dug;
     const double before=dug.Sample(5000.0,0.0);
@@ -792,6 +1042,291 @@ void RangeGrass() {
     Check(h==kRangeGrass,"the range's samples are those its grass is set on");
 }
 
+// The worker sees only a spatial snapshot. Compare both sampling paths
+// to a full sequence-ordered walk, including negative subcells and the
+// half-cell footprint of distant vertices. Keep old views across writes.
+double ReferenceCut(const Edits& edits,double x,double z,double cell) {
+    std::int64_t fixed=0;
+    double sum=0,bank=0;
+    for(const auto& item:edits.All()) {
+        const auto& e=item.second;
+        if(e.radius<cell*.5)continue;
+        const double dx=x-e.x,dz=z-e.z;
+        const double t=std::max(0.,std::sqrt(dx*dx+dz*dz)-cell*.5)/e.radius;
+        if(!(t<1.))continue;
+        const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+        if(e.shape&kRidge)bank=std::max(bank,RidgeHeight(d));
+        else if(!cell)fixed+=static_cast<std::int64_t>(std::llround(d*65536.));
+        else sum+=d;
+    }
+    if(!cell)sum=double(fixed)/65536.;
+    return !sum && bank>0 ? -bank : sum;
+}
+void IndexedGround() {
+    Edits ed;
+    GroundState previous;
+    std::vector<double> saved;
+    std::uint32_t state=113;
+    auto random=[&](){state=state*1664525u+1013904223u;return state;};
+    for(unsigned i=1;i<=2048;++i) {
+        Event e{};
+        e.seq=i%2 ? (i+1)/2 : 2049-i/2;
+        e.x=int(random()%4097)-2048;e.z=int(random()%4097)-2048;
+        if(i%33==0)e.x=-1024;
+        if(i%47==0)e.z=0;
+        e.radius=i%19==0 ? 1000. : (2.+(random()%80));
+        e.depth=(1.+random()%31)/16.;
+        if(i%7==0)e.shape=kRidge;
+        Check(ed.Apply(e),"accept unordered unique edits");
+        if(i==1024) {
+            previous=ed;
+            for(int j=-32;j<33;++j)saved.push_back(ed.Dig(j*64.,-1024.));
+        }
+    }
+    for(int j=-32;j<33;++j)
+        Check(Same(previous.Dig(j*64.,-1024.),saved[static_cast<unsigned>(j+32)]),"old snapshot frozen after more edits");
+    const GroundState snapshot=ed;
+    for(int i=0;i<2500;++i) {
+        const double x=i%5 ? double(int(random()%8192)-4096)+.25 : 64.*(i%65-32);
+        const double z=i%4 ? double(int(random()%8192)-4096)-.125 : 1024.*(i%5-2);
+        Check(Same(snapshot.Dig(x,z),ReferenceCut(ed,x,z,0)),"fine cut equals full sequence");
+        for(const double cell:{32.,128.})
+            Check(Same(surface::FarDig(snapshot,x,z,cell),ReferenceCut(ed,x,z,cell)),"distant cut equals full sequence");
+    }
+    const auto bytes=ed.Serialize();
+    ed.Clear();
+    Check(!ed.Count() && !ed.Dig(-512,0) && snapshot.Count()==2048,"clear leaves queued builds valid");
+    Check(ed.Deserialize(bytes.data(),bytes.size()) && ed.Serialize()==bytes,"snapshot did not change wire bytes");
+    for(unsigned n:{0u,1u,8u,64u,65u,110u,1500u}) {
+        Window w{};w.half=65536.;w.origin.x=-65536.;
+        Occupancy reference,tail;
+        FootingScan scan;
+        for(unsigned k=0;k<n;++k) {
+            const double x=k%2 ? -65536.+(int(random()%121)-60)*kBlock : -65536.;
+            const double z=(int(random()%121)-60)*kBlock;
+            const bool player=k%31==0;
+            reference.Add(w,x,z,player);
+            scan.Add(tail,w,x,z,player);
+        }
+        scan.Add(tail,w,NAN,0,true);
+        Check(scan.AllLive(tail,[](const BlockKey&){return false;})==reference.actors.empty(),"only empty grounding can skip every missing key");
+        scan.Materialize(tail);
+        Check(tail.actors==reference.actors && tail.players==reference.players,"player and NPC pins match even on overflow");
+    }
+}
+// Compare incremental publication against independent fresh builds.
+// Include edits across the 128 m leaf edges, 1024 m block seams, raised
+// banks, overlapping blasts, a draped road and a water edge.
+void DeckReuseTests() {
+    struct Base final:Terrain {
+        mutable unsigned reads=0;
+        double bias=0.;
+        double At(double x,double z) const noexcept override {return bias+x/4096.+z/8192.;}
+        double Deck(double x,double z) const noexcept override {++reads;return At(x,z)-(z<0. ? 3.75 : 0.);}
+        double BlockLift(const BlockKey& k) const noexcept override {return k.x<0 ? 32. : 0.;}
+    };
+    auto land=std::make_shared<Base>();
+    Edits ledger;ledger.SetBase(land);
+    DeckCache cache;
+    BlockScratch workA,workB;
+    BlockBuild one,two;
+    bool found=false;
+    const auto compare=[&](BlockKey key,const BlockBase* layer,double y) {
+        BuildBlock(ledger,key,y,one,workA);
+        BuildBlock(ledger,key,y,two,workB,layer);
+        Check(one.q==two.q && workA.heights==workB.heights && workA.depths==workB.depths &&
+              one.verts.size()==two.verts.size() && !std::memcmp(one.verts.data(),two.verts.data(),one.verts.size()*sizeof(terraindig::Vertex)) &&
+              !std::memcmp(one.lo,two.lo,sizeof one.lo) && !std::memcmp(one.hi,two.hi,sizeof one.hi),
+              "cached immutable deck matches live heights, normals, bounds and height field");
+    };
+    const BlockKey tile{-2,-1};
+    const auto* layer=cache.Read(ledger.BaseTerrain(),tile,found);
+    Check(layer && !found && land->reads==(kSamples+2)*(kSamples+2) && DeckCache::kBytes<=4u*1024*1024,"cold deck and bounded memory");
+    const auto before=land->reads;
+    Check(cache.Read(ledger.BaseTerrain(),tile,found)==layer && found && before==land->reads,"warm access skips terrain evaluation");
+    for(unsigned i=1;i<=6;++i) {
+        Event e{i,0,-2048.+i*16.,-964.,30.,.5};
+        if(i%2)e.shape=kRidge;
+        Check(ledger.Apply(e),"the worker sees a newer edit generation");
+        compare(tile,cache.Read(ledger.BaseTerrain(),tile,found),15.+i);
+        Check(found,"material and ground edits retain only the static layer");
+    }
+    compare({2,0},layer,13.);  // wrong key cannot substitute old geography
+    const auto owner=std::shared_ptr<const Terrain>(land.get(),[](const Terrain*){});
+    cache.Read(owner,tile,found);
+    Check(!found,"a distinct control block at the same terrain address starts cold");
+    auto moved=std::make_shared<Base>();moved->bias=124.;
+    ledger.SetBase(moved);
+    compare(tile,layer,13.);   // old terrain cannot supply a new mission
+    for(int i=0;i<8;++i)cache.Read(ledger.BaseTerrain(),{i,1},found);
+    cache.Read(ledger.BaseTerrain(),{0,1},found);
+    Check(!found,"cycle beyond the bounded hot working set");
+    Check(!cache.Read({},tile,found) && !found,"no stale base for an empty job");
+}
+
+// Each independently active site is supported by physical tiles. Check
+// the finite occupancy ceiling rather than counting one site per actor.
+void SectorPressure() {
+    struct Profile {int pool;bool core;};
+    for(const auto profile:{Profile{kSmallPoolSlots,false},Profile{kPoolSlots,true},Profile{kFleetPoolSlots,false}}) {
+        const int room=profile.pool-surface::kFarTiles;
+        const Window w{{0.,0.,0.},130148.,100.};
+        const Focus player{24590.,26628.,1536.,kPlayer};
+        const auto ring=BlocksFor(player);
+        const int fixed=static_cast<int>(ring.size())+(profile.core ? 16 : 0);
+        for(int side:{1,3}) {
+            const int count=(room-fixed)/(side*side);
+            std::vector<Slot> slots(room);
+            for(int traversal:{0,1,0}) {
+                std::set<BlockKey> pins;
+                std::vector<Focus> f{player};
+                std::vector<BlockKey> standing;
+                Occupancy present;
+                present.Add(w,player.x,player.z,true);
+                if(profile.core)AppendCore(f,pins,&standing);
+                for(int n=0;n<count;++n)for(int r=0;r<side;++r)for(int c=0;c<side;++c) {
+                    // Widely separated (8 km pitch), flip to another
+                    // district and return, semantically reusing every slot.
+                    const int bx=-118+8*(n%16)+c,bz=-116+8*(n/16)+r+traversal*140;
+                    for(int actor=0;actor<20;++actor)present.Add(w,(bx+.25)*kBlock+actor,(bz+.5)*kBlock,false);
+                }
+                present.Append(f,pins,standing);
+                Check(present.actors.size()==static_cast<std::size_t>(count*side*side+1),"contact cells deduplicate whole squads");
+                const auto r=Plan(f,slots,pins,{room,512.},&w);
+                ApplyOps(slots,r.ops);
+                Check(r.unmet.empty() && r.deferred.empty(),"the complete district fits with player ring and mission points");
+                for(const auto& k:standing)
+                    Check(std::any_of(slots.begin(),slots.end(),[&](const Slot& q){return q.used && q.key==k;}),
+                          "every current actor and mission spawn keeps its physical tile");
+                for(const auto& k:ring)
+                    Check(std::any_of(slots.begin(),slots.end(),[&](const Slot& q){return q.used && q.key==k;}),"player ring stays complete");
+            }
+            std::printf("residency  %d ground slots, %d reserved for player and script, %d disjoint %dx%d sites\n",
+                        room,fixed,count,side,side);
+        }
+        std::set<BlockKey> pins;
+        std::vector<Slot> slots;
+        for(int i=0;i<room;++i){const BlockKey k{-110+i,80};pins.insert(k);slots.push_back({true,k});}
+        const auto full=Plan({{500.,500.,0.,kFooting}},slots,pins,{room,512.},&w);
+        Check(full.ops.empty() && full.unmet.size()==1,"a full pool reports pressure without stealing any occupied floor");
+    }
+}
+void PublicationTests() {
+    for(std::uint32_t gen=0;gen<256;++gen) {
+        const auto id=(gen<<24u)|437u;
+        Check(ActiveBodyId(437,id,0x8600ca,true)==id,"the dispatch body includes all eight generation bits");
+        Check(ActiveBodyId(438,id,0x8600ca,true)==kNoBodyId && ActiveBodyId(437,id,0x8600ca,false)==kNoBodyId &&
+              ActiveBodyId(437,id,0,true)==kNoBodyId,"wrong slot, pending and freed bodies cannot dispatch");
+    }
+    namespace up=crew::streamworld::update;
+    int owner=0,shape=0,storageId=0;
+    const spare::Binding binding{&owner,&shape,&storageId,0xAB000017u,0x11,42,0};
+    Check(binding.Matches(binding),"spare belongs to the original world");
+    auto stale=binding;stale.id=0x11000017u;
+    Check(!binding.Matches(stale),"same slot different body generation");
+    stale=binding;stale.world=&shape;Check(!binding.Matches(stale),"retired world");
+    stale=binding;stale.shape=&owner;Check(!binding.Matches(stale),"swapped shape");
+    stale=binding;stale.samples=&shape;Check(!binding.Matches(stale),"reused storage");
+    stale=binding;++stale.material;Check(!binding.Matches(stale),"changed material");
+    stale=binding;++stale.filter;Check(!binding.Matches(stale),"changed ray layer");
+    stale=binding;++stale.quality;Check(!binding.Matches(stale),"changed quality");
+    constexpr BlockKey key{-1,-1};
+    auto cover=std::make_shared<surface::Surface>();
+    cover->blocks.resize(surface::kNearBlocks*surface::kNearBlocks);
+    for(auto& c:cover->blocks)c.depth.resize(surface::kNodes*surface::kNodes);
+    auto& c=cover->blocks[(key.z-surface::kNearFirst)*surface::kNearBlocks+key.x-surface::kNearFirst];
+    c.cls.assign(surface::kNodes*surface::kNodes,surface::kGrass);
+    c.tint.assign(surface::kTintNodes*surface::kTintNodes*3,120);
+    for(int z=30;z<51;++z)for(int x=45;x<55;++x) {
+        c.cls[z*surface::kNodes+x]=surface::kWater;
+        c.depth[z*surface::kNodes+x]=100;
+    }
+    surface::Road road;
+    road.flags=surface::kLine;road.width=9.;
+    road.pts.push_back({0,2048});road.pts.push_back({16384,2048});
+    c.roads.push_back(road);
+    Edits ledger;
+    BlockBuild last;
+    surface::Dressing old;
+    const auto build=[&](BlockBuild& b,surface::Dressing& d) {
+        BlockScratch work;
+        BuildBlock(ledger,key,kRangeOriginY,b,work);
+        surface::Dress(ledger,cover.get(),key,kRangeOriginY,b,d,nullptr,&work);
+        surface::Cover3(b,d);
+        std::vector<std::uint16_t> separate;
+        spare::Grid(ledger,key,kRangeOriginY,separate);
+        Check(separate==b.q,"nonresident physical samples match full rendered ground byte for byte");
+    };
+    build(last,old);
+    auto storage=last.q;
+    constexpr std::size_t total=kSamples*kSamples;
+    Check(!up::Changed(storage.data(),last.q.data(),true).Any(),"no range for an unchanged grid");
+    Check(up::Changed(storage.data(),last.q.data(),false).Samples()==total,"full grid for a relocated tile");
+    auto change=storage;
+    for(int p:{0,kCells,kCells*kSamples,kSamples*kSamples-1,129*kSamples+128}) {
+        change[p]^=1;
+        const auto box=up::Changed(storage.data(),change.data(),true);
+        Check(box.Samples()==(p==129*kSamples+128 ? 9u : 4u),"single height sample and neighbouring cells");
+        change[p]^=1;
+    }
+    up::Pending pending;
+    Check(pending.mask==up::kAll,"fresh slots own no prior geometry");
+    pending.Published();
+    std::uint32_t gen=1;
+    unsigned reused=0,fresh=0,materials=0,regions=0;
+    auto flush=[&] {
+        BlockBuild now;
+        surface::Dressing next;
+        build(now,next);
+        const up::Source src{pending.mask,gen};
+        Check(src.Valid(true,gen),"source generation matches");
+        Check(pending.mask==up::kAll || (!src.Valid(false,gen) && !src.Valid(true,gen+1)),"changed slot or basis cannot share");
+        const auto region=up::Changed(storage.data(),now.q.data(),true);
+        region.Write(storage.data(),now.q.data());
+        Check(storage==now.q,"one native update reproduces the full grid");
+        regions+=region.Samples();
+        if(next.splat!=old.splat)++materials;
+        for(int k=0;k<kLeaves;++k) {
+            if(pending.mask&up::Leaf(k)){++fresh;continue;}
+            ++reused;
+            const auto offset=static_cast<std::size_t>(k)*kLeafVerts;
+            Check(std::memcmp(last.verts.data()+offset,now.verts.data()+offset,sizeof(terraindig::Vertex)*kLeafVerts)==0,
+                  "reused vertices and derivative normals exactly match");
+            const auto& a=old.leaf[k];const auto& b=next.leaf[k];
+            Check(a.verts.size()==b.verts.size() && (a.verts.empty() ||
+                  std::memcmp(a.verts.data(),b.verts.data(),a.verts.size()*sizeof(terraindig::Vertex))==0),"road and water vertices unchanged");
+            for(int m=0;m<surface::kMeshKinds;++m)Check(a.index[m]==b.index[m],"road and water indices unchanged");
+            Check(last.lo[k]==now.lo[k] && last.hi[k]==now.hi[k],"culling bounds unchanged");
+            Check(old.mixed[k]==next.mixed[k],"material shader variant unchanged");
+            constexpr int per=surface::kSplatCells/kLeavesPerSide;
+            for(int j=0;j<per;++j) {
+                const auto at=((k/kLeavesPerSide*per+j)*surface::kSplatCells+k%kLeavesPerSide*per)*surface::kSplatRecord;
+                Check(std::memcmp(old.splat.data()+at,next.splat.data()+at,per*surface::kSplatRecord)==0,"unaltered material records match");
+            }
+        }
+        last=std::move(now);old=std::move(next);
+        ++gen;pending.Published();
+    };
+    const auto add=[&](unsigned id,double x,double z,double radius,double depth,std::uint8_t kind=0) {
+        const Event e{id,kind,BlockOriginX(key)+x,BlockOriginZ(key)+z,radius,depth};
+        Check(ledger.Apply(e),"accepted local event");
+        pending.Add(true,up::Affected(key,e));
+    };
+    add(3,128,128,24,4);flush();
+    add(5,4,512,4,3);add(4,388,300,32,2);flush();
+    add(2,1028,804,2,1);flush();  // just the normal at the block's last vertex
+    add(10,640,128,5,1,kRidge);add(8,780,128,7,1,kRidge);add(9,657,127,3,1);flush();
+    add(1,-4,32,2,3);add(6,128,-4,6,2);add(7,1024,1024,5,2);flush();
+    add(11,700,712,30,.0001);flush();  // normals can change even when every quantized sample remains identical
+    Check(reused>300 && fresh>0 && materials>0,"sparse edits reuse geometry and bind a new splat");
+    Check(regions<total*3,"sparse updates touch less than half the full collision samples");
+    pending.Add(true,up::Leaf(63));
+    pending.Add(false,up::Leaf(0));
+    Check(pending.mask==up::kAll,"slot moved while edits were pending");
+    Check(up::Affected(key,Event{42,0,100000.,100000.,20.,1.})==0,"far impact cannot change a local block");
+    std::printf("edits      reused %u of %u leaf geometries, refreshed %u of %u samples\n",
+                reused,reused+fresh,regions,static_cast<unsigned>(total*6));
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -801,7 +1336,12 @@ int main(int argc,char** argv) {
     Levels();
     Edges();
     EditsTests();
+    IndexedGround();
+    PublicationTests();
+    DeckReuseTests();
+    SectorPressure();
     Ring();
+    PlanOrder();
     Impacts();
     FarShellTests();
     Runtime();

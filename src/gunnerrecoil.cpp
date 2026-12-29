@@ -1,4 +1,4 @@
-// A remote gunner's recoil on the vehicle's authority (docs/online-re.md §10; docs/recoil-re.md for the recoil itself).
+// A remote gunner's recoil on the vehicle's authority (docs/re/online-re.md §10; docs/re/recoil-re.md for the recoil itself).
 //
 // A vehicle gun's body recoil is added to the hull's rigid body by the machine whose copy of the gun fired that frame
 // (fire 0x696FD0 sets weapon+0xBD4 = 1 and +0xBD8 = FireRecoil at 0x6982A5; VehicleBase slot 5 0x630250 then calls the
@@ -164,7 +164,7 @@ bool InstallGunnerRecoil() noexcept {
           && edf::Matches(image,0x690540,kStoreShotsSig,sizeof(kStoreShotsSig))
           && edf::Matches(image,0x69056D,kOperatorTestSig,sizeof(kOperatorTestSig));
     } __except(EXCEPTION_EXECUTE_HANDLER) { sigs=false; }
-    if(!sigs){Log("GUNNER RECOIL off: the weapon message path is not the one read (docs/online-re.md §10)");return false;}
+    if(!sigs){Log("GUNNER RECOIL off: the weapon message path is not the one read (docs/re/online-re.md §10)");return false;}
     int hooked=0;
     for(int i=0;i<kRecoilClassCount;++i) {
         auto vt=reinterpret_cast<void**>(image+kRecoilClasses[i].vtable);

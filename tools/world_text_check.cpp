@@ -1,4 +1,4 @@
-// The world text's math (src/world_text.h, docs/world-text-re.md §5 / §6) checked offline, through cameras of both
+// The world text's math (src/world_text.h, docs/re/world-text-re.md §5 / §6) checked offline, through cameras of both
 // handednesses (the test's D3D-like one and the game's, whose right looking north is east, -X: map_cam.h Right):
 //  - the camera's frame read off a viewProj (plain, off-centre / jittered, rolled, zoomed, the map's), its eye;
 //  - a plate made square on to the camera (yaw and pitch, no roll) reads left to right and top down there at its 2D

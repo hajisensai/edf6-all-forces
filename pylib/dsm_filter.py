@@ -1,4 +1,4 @@
-"""The hi-res heights' ground (docs/streamworld-data.md section 3.4). Copernicus DEM GLO-30 is a radar SURFACE model: a pixel over a
+"""The hi-res heights' ground (docs/notes/streamworld-data.md section 3.4). Copernicus DEM GLO-30 is a radar SURFACE model: a pixel over a
 town or a wood is the roofs or the tree tops. The game stands real buildings on this height, so the bumps they made in it
 have to go first. ground() is a progressive morphological filter (after Zhang et al. 2003) on the 32 m nodes:
 

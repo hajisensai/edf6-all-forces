@@ -1,4 +1,4 @@
-// Helicopter pilot. EDF.dll has no helicopter flight AI (docs/heli-input-re.md): a heli with the
+// Helicopter pilot. EDF.dll has no helicopter flight AI (docs/re/heli-input-re.md): a heli with the
 // stock NPC rider in seat 0 just sits there. So for every heli with an NPC pilot (crewed by this plugin
 // or spawned with one by the mission), after the
 // stock input (slot 55) has filled the input block, we overwrite it:
@@ -33,6 +33,7 @@
 // dropped at a new mission (ResetHelis, with the player's track and the rescue) and reused only once its heli
 // has not been flown for kStaleMs: a full table takes on no new heli rather than drop a live one.
 #include "edf/input_source.h"
+#include "edf/step_objects.h"
 #include "origin_shift.h"
 #include "soldier_factory.h"
 #include "step_fresh.h"
@@ -41,6 +42,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "plugin_body.h"
+#include "aircraft_class.h"
 #include "dreadnought.h"
 #include "heli.h"
 #include "insect_effects.h"
@@ -86,6 +88,7 @@
 #include "log_once.h"
 #include "profile_sigs.h"
 #include "firstperson.h"
+#include "gun_shake.h"
 #include "gpufx/gpufx.h"
 #include "aircraft_obstacle_logic.h"
 #include "patches.h"
@@ -143,7 +146,7 @@ constexpr float kBulletSpeed=240.0f; // m/s: a gun's round speed when its weapon
 // leaves margin for the ~1.5 s (kStopLag) it travels before the nose comes up and the brake bites.
 constexpr float kTopSpeed=17.0f;
 constexpr float kStopDecel=1.2f,kStopLag=1.5f;
-// Tune: slot 57 reads the flight params every frame (docs/aircraft-re.md): per frame the horizontal
+// Tune: slot 57 reads the flight params every frame (docs/re/aircraft-re.md): per frame the horizontal
 // velocity goes v = d*(1-b)*v + b*k*stick, so full stick tops out at b*k/(1-d*(1-b)) and gets there with a
 // time constant of 1/(1-d*(1-b)) frames (the 506: 18.5 m/s, 12.8 s, so ~1.3 m/s^2 at most: too slow to
 // circle anything). With heliSpeed above that, b and k are rewritten for heliSpeed m/s with a
@@ -153,7 +156,7 @@ constexpr float kStopDecel=1.2f,kStopLag=1.5f;
 constexpr std::size_t kDamp=0x1614,kSpeedGain=0x162C,kBlend=0x1630,kMaxYaw=0x1634,kYawSmooth=0x1638;
 // The vertical damping (heli_movement [0][2]), the tilt smoothing (vehicle_setup[1][6]) and the rotor's up / down rates
 // (heli_roter [1] / [2], R+4 / R+8 of the rotor at +0x1BC8: 0x656744 / 0x656770), its idle (R+0xC, 0x651EE1):
-// docs/aircraft-re.md §1.
+// docs/re/aircraft-re.md §1.
 constexpr std::size_t kVertDamp=0x1618,kTiltSmooth=0x1644,kRotorUp=0x1BCC,kRotorDown=0x1BD0,kRotorIdle=0x1BD4;
 constexpr float kTunedYawSmooth=0.005f,kStopShare=0.8f;
 // Attack: strafing runs. The guns are fixed along the nose, the nose dips 35 deg * forward stick, and
@@ -181,7 +184,7 @@ constexpr float kAimOff=0.6f;        // rad (35 deg): it aims only with the nose
 constexpr float kAimWall=25.0f,kLosSlack=3.0f,kLosClimb=4.0f,kLosSink=1.5f,kLosMax=40.0f;
 // Contact: veh+0x1580 bit 1 is set by any contact whose normal points up, not only the ground: a heli
 // sitting on another one has it too, and slot 57 then ignores its tilt, yaw and horizontal input (see
-// docs/heli-input-re.md 2a). In the 15:44 round a 506 and a 409 running in on one target at heights 3 m
+// docs/re/heli-input-re.md 2a). In the 15:44 round a 506 and a 409 running in on one target at heights 3 m
 // apart met at 30 m and hung there together for 45 s. So the runs stack like the formation (kGroupStep
 // per flight, kWingLift per wing), targets are shared out (kShareTarget), and a heli in contact more than
 // kGroundContact above the ground (a ray) is perched on another body: the higher of the two climbs
@@ -207,7 +210,7 @@ constexpr float kTurretReach=70.0f;
 // dry. Short of that the guns fire kBurstMs bursts with kBurstRest between.
 constexpr ULONGLONG kReloadGunMs=8000,kReloadAltMs=15000,kBurstMs=2000,kBurstRest=1000;
 constexpr float kMissileMin=50.0f;   // m: no missile closer than this
-// The store: an unguided weapon on the missile byte (holder 2, docs/heli-input-re.md 2b) of a nose-gun heli that strafes:
+// The store: an unguided weapon on the missile byte (holder 2, docs/re/heli-input-re.md 2b) of a nose-gun heli that strafes:
 // the N9 Eros Blaze's, Vulture ZA's and ZAM's twin napalm gun (V_506HELI_NAPALM01: a NapalmBullet01 at 3 m/frame,
 // AmmoGravityFactor 1, FireAccuracy 0.2 rad, bursts of 6) and the Eros No. 6's napalm drop pod (V_506HELI_UNDER_NAPALM01:
 // 0.1 m/frame along FireVector (0,-1,0), AmmoGravityFactor 2, AmmoOwnerMove 1). Until 2026-10-06 it was fired as if it
@@ -288,7 +291,7 @@ constexpr float kGunshipRadius=90.0f,kGunshipHeight=40.0f,kGunshipSpeed=10.0f;
 // circle it flies round a target, how far below it its turret gun fires on its own (0: no turret), and how it
 // fires (the nose bytes veh+0x2020/0x2021, or the 410's door gun blocks), and its rotor's radius (rotor_clear.h: the
 // walls it keeps its blades off).
-// Rotor radii: the 506's disc 4.76 m (docs/player-jet-re.md, its ragdoll); the 410's 20 m across (kReach410); the 409's
+// Rotor radii: the 506's disc 4.76 m (docs/re/player-jet-re.md, its ragdoll); the 410's 20 m across (kReach410); the 409's
 // is not measured, taken a little over the 506's.
 constexpr float kRotor506=4.8f,kRotor409=5.0f,kRotor410=10.0f;
 // Its clean mass (store_burden.h kHeliMass*: what its stores weigh it against, HeliMass).
@@ -313,8 +316,21 @@ const HeliType kHeliTypes[]={
 const HeliType* TypeOf(const void* vehicle) noexcept {
     if(!Readable(vehicle,8))return nullptr;
     const auto vtable=At<const unsigned char*>(vehicle,0);
-    for(const auto& t:kHeliTypes)if(vtable==image+t.vtable)return &t;
+    for(const auto& t:kHeliTypes)if(vtable==image+t.vtable) {
+        // The separate wing table never matches. Old 7201/7202 aircraft
+        // still use the 506 table and need the same rotor exclusion.
+        if(t.vtable==kVt506 && aircraft::Dedicated(vehicle))return nullptr;
+        return &t;
+    }
     return nullptr;
+}
+
+// Keep the legacy 506 layout available to fuel, weapon and network
+// readers. A marked hull has a different controller, including a custom
+// hovering carrier whose pilot belongs to the jet registry.
+const HeliType* PilotTypeOf(const void* vehicle) noexcept {
+    const auto* t=TypeOf(vehicle);
+    return t && t->vtable==kVt506 && BodyOf(vehicle)!=PluginBody::none ? nullptr : t;
 }
 
 // Two references to one object (both taken from it while it lived).
@@ -325,7 +341,7 @@ using sigs::kHeliSignatures;   // profile_sigs.h
 bool profileOk=false;
 bool deleteOk=false;   // HeliReap may delete with the game's Delete (CheckHeliProfile)
 
-// Obstacle avoidance casts rays at the map: terrain and buildings, never units (docs/raycast-re.md).
+// Obstacle avoidance casts rays at the map: terrain and buildings, never units (docs/re/raycast-re.md).
 // EDF.dll's wrapper of the Havok ray cast takes the world wrapper *(image+kHavokGlobal)+0x10, the ray
 // (filter 0x16: layer 22, the game's map layer) and a stack collector: count at +0x0C, point at +0x30,
 // fraction of the segment at +0x50, flags at +0x9C. Layer 22 also meets other bodies (the 15:06 round:
@@ -347,23 +363,9 @@ struct alignas(16) RayInput { float from[4],to[4]; std::uint32_t filter,unk24; s
 static_assert(sizeof(RayInput)==0x30,"EdfRayInput");
 struct alignas(16) RayHits { unsigned char raw[0xA0]; };
 
-// Metres along a->b to the nearest terrain/building, or -1 with none (or no physics world). `hit`
-// receives the point. `any`: the nearest hit of any kind instead (log only); `flags` gets its flags.
-// `filter`: the ray's collision filter (its layer; kMapLayer the game's map ray).
-constexpr std::uint32_t kMapLayer=0x16;
-constexpr std::uint32_t kObjectLayer=0x0B;   // the bullets' object layer (ObjectRay)
-// `normal`: the hit's normal (collector +0x40; whose side it faces: map_floor.h Learn). `body`: the hit body's id
-// (collector +0x78, docs/raycast-re.md §2.2).
-float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,std::uint32_t* flags=nullptr,
-              std::uint32_t filter=kMapLayer,float* normal=nullptr,std::uint32_t* body=nullptr) noexcept {
-    if(!rayOk)return -1.0f;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return -1.0f;
-    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
-    RayHits col{};
-    *reinterpret_cast<const void**>(col.raw)=image+(any ? kHitVtbl : kGroundVtbl);
-    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
-    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
+// The ground and object collectors use the same result layout.
+inline float ReadRayHit(const RayHits& col,const float* a,const float* b,float* hit,std::uint32_t* flags,
+                        float* normal,std::uint32_t* body) noexcept {
     if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return -1.0f;
     const float f=*reinterpret_cast<const float*>(col.raw+0x50);
     if(!std::isfinite(f) || f<0.0f || f>1.0f)return -1.0f;
@@ -375,8 +377,28 @@ float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,st
     return f*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
 }
 
+// Metres along a->b to the nearest terrain/building, or -1 with none (or no physics world). `hit`
+// receives the point. `any`: the nearest hit of any kind instead (log only); `flags` gets its flags.
+// `filter`: the ray's collision filter (its layer; kMapLayer the game's map ray).
+constexpr std::uint32_t kMapLayer=0x16;
+constexpr std::uint32_t kObjectLayer=0x0B;   // the bullets' object layer (ObjectRay)
+// `normal`: the hit's normal (collector +0x40; whose side it faces: map_floor.h Learn). `body`: the hit body's id
+// (collector +0x78, docs/re/raycast-re.md §2.2).
+float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,std::uint32_t* flags=nullptr,
+              std::uint32_t filter=kMapLayer,float* normal=nullptr,std::uint32_t* body=nullptr) noexcept {
+    if(!rayOk)return -1.0f;
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return -1.0f;
+    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
+    RayHits col{};
+    *reinterpret_cast<const void**>(col.raw)=image+(any ? kHitVtbl : kGroundVtbl);
+    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
+    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
+    return ReadRayHit(col,a,b,hit,flags,normal,body);
+}
+
 // What a hit body is (map_floor.h Body): its flags read from hknpWorld's body array. The world is *(g+0x68)+0x20
-// (docs/raycast-re.md §1), checked by its vtable (hknpWorld 0x18BC9C0) whose slot 16 must still be the body getter
+// (docs/re/raycast-re.md §1), checked by its vtable (hknpWorld 0x18BC9C0) whose slot 16 must still be the body getter
 // 0xDAB170 (kBodySignatures); the body must be live (flags & 3) and carry the id asked for (slot 13 0xDAC200's test).
 // Anything else is unknown (map_floor.h Fixed takes it as the map, the old answer).
 constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldGetBody=0xDAB170,kBodyMotionType=0x11B19AD;
@@ -389,27 +411,32 @@ const Signature kBodySignatures[]={
     {kBodyMotionType,{0x8B,0x48,0x54,0xF6,0xC1,0x01,0x74,0x04,0x33,0xC0},10},
 };
 bool bodyOk=false;
-// The world's body of that id, null when there is none (or the world is not as read).
-const unsigned char* FindBody(std::uint32_t id) noexcept {
-    if(!bodyOk)return nullptr;
+// A slot is only an address calculation. The ID at +0x50 also has
+// generation bits (0xDAC200 compares the entire word).
+const unsigned char* BodySlot(std::uint32_t index) noexcept {
+    if(!bodyOk || index>=0xFFFFFFu)return nullptr;
     const auto g=At<unsigned char*>(image,kHavokGlobal);
     if(!Readable(g,0x70))return nullptr;
     const auto holder=At<unsigned char*>(g,0x68);
     if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return nullptr;
     const unsigned char* world=holder+0x20;
     if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return nullptr;
-    const std::uint32_t index=id&0xFFFFFFu;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(index==0xFFFFFFu || index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
+    if(index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyFlags)&3u) ? b : nullptr;
+}
+// Never promote a saved hit to the object currently occupying its slot.
+const unsigned char* FindBody(std::uint32_t id) noexcept {
+    const auto b=BodySlot(id&0xFFFFFFu);
+    return b && At<std::uint32_t>(b,kBodyId)==id ? b : nullptr;
 }
 mapfloor::Body BodyKind(std::uint32_t id) noexcept {
     const unsigned char* const b=FindBody(id);
     return b ? mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags)) : mapfloor::Body::unknown;
 }
 
-// Water (docs/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
+// Water (docs/re/water-re.md): not map geometry (a layer-22 ray over the sea finds the seabed) but trigger
 // bodies on layer 25 that the map load makes, one per water area, kept in MoveAreaManager's std::list at
 // mgr+0x30 (mgr = *(image+kMoveAreas)-8; a node: +0 next, +0x10 the area; the area's body id at
 // *(area+0x58)+0xF0). Each frame the game finds a soldier's water surface with a vertical ray cast against
@@ -567,7 +594,7 @@ struct Heli {
     // A squad's transport (HeliKeep, transport.cpp): it stays theirs until WITHDRAW; out of fuel or ammo (its door guns
     // are the squad's to fire) it does not leave on its own, only badly damaged.
     bool keep;
-    // A sortie (HeliSortie, docs/plan-2026-10-25-strikes.md §1.2; SortieFly): its pass at the mark (sortieLine through it),
+    // A sortie (HeliSortie, docs/plans/plan-2026-10-25-strikes.md §1.2; SortieFly): its pass at the mark (sortieLine through it),
     // begun at sortieAt, at whom its missiles went (seen by holder 2's rounds, sortieMissileLeft last frame; struck: each
     // another), the circle counted (sortieLap, turning sortieTurn); this frame's nose point (sortieFace).
     SortiePass sortie;
@@ -732,7 +759,8 @@ StepPoints* SidePoints(std::int32_t team) noexcept {
     });
     return &s;
 }
-template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr) noexcept {
+template<bool Flight=false,class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,const bool* stop=nullptr,
+                                      const enemypoints::HelicopterFilter* flight=nullptr) noexcept {
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
     std::uint64_t nodes=0;
@@ -741,8 +769,15 @@ template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f,cons
         // Workers and early-out queries retain the live walk. A short probe should not
         // force a complete collection. Full scans share the gunners' native-step key.
         if(sceneStepOwner && !stop) {
-            if(const auto* s=SidePoints(team)) {
+            if(auto* s=SidePoints(team)) {
                 if(!s->ok)return false;
+                if constexpr(Flight) {
+                    if(flight && s->points.size()>=8) {
+                        s->EnsurePacked();
+                        enemypoints::FlightCandidates(s->points,s->blocks,v,*flight,static_cast<F&&>(f));
+                        return true;
+                    }
+                }
                 enemypoints::Visit(s->points,v,static_cast<F&&>(f));
                 return true;
             }
@@ -765,10 +800,10 @@ template<class F> bool ForEachEnemy(const unsigned char* v,F&& f,const bool* sto
 // hit it first: a heal for the enemy, or nothing; not checked which).
 // Friends: the soldiers (the four classes, the player's and the NPCs') of every team friendly to the heli's, through the
 // game's own walk 0x5E11D0(team manager, team, functor): under the manager's lock (EnterCriticalSection: reentrant), slot 1
-// (functor, object) for each object of each team whose relation to `team` is 1 (the board button's walk, docs/rescue-re.md).
+// (functor, object) for each object of each team whose relation to `team` is 1 (the board button's walk, docs/re/rescue-re.md).
 // On foot only (a soldier in a vehicle takes no rounds, the vehicle does), alive, below kHurt of its HP (GameObjectBase
 // +0x2F4 / +0x2F8, as a vehicle's). Walked once a frame for every medic (FriendsNow).
-constexpr std::size_t kWeaponDamage=0x89C;   // AmmoDamage (the SGO reader 0x68A920 at 0x68D6E3, docs/boarding-re.md)
+constexpr std::size_t kWeaponDamage=0x89C;   // AmmoDamage (the SGO reader 0x68A920 at 0x68D6E3, docs/re/boarding-re.md)
 constexpr unsigned kVisitFriends=0x5E11D0;
 const unsigned char kVisitFriendsSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
 constexpr unsigned kSoldierVts[]={0x17CDF28,0x17D0FF8,0x17CF5B8,0x17CF100};   // Ranger, Wing Diver, Fencer, Air Raider
@@ -776,7 +811,7 @@ constexpr float kHurt=0.97f;        // below this share of its HP a friend is hu
 constexpr float kAimOver=0.3f;      // m over a soldier's origin (its feet) the gunners aim: the healing round bursts there
 constexpr float kHurtWeight=200.0f; // m a friend counts farther per share of its HP it still has (the most hurt first)
 constexpr float kEnemyClear=5.0f;   // m: no healing round passes this near an enemy's lock point (plus the round's blast)
-constexpr std::size_t kWeaponBlast=0x8B0;   // AmmoExplosion, the blast radius (0x68D82F, docs/heli-input-re.md)
+constexpr std::size_t kWeaponBlast=0x8B0;   // AmmoExplosion, the blast radius (0x68D82F, docs/re/heli-input-re.md)
 bool visitOk=false;                  // 0x5E11D0 is the walk read above (CheckHeliProfile)
 
 struct Friend { const void* object; float aim[3]; float share; };
@@ -786,19 +821,26 @@ struct FriendList { std::vector<Friend> f; int n=0; };
 struct FriendVisitor { const void* const* vtable; FriendList* list; };
 using VisitFriendsFn=void(__fastcall*)(void*,std::int32_t,FriendVisitor*);
 
-bool IsSoldier(const unsigned char* o) noexcept {
-    if(!Readable(o,8))return false;
+bool IsSoldier(const unsigned char* o,bool held) noexcept {
+    if(!held && !Readable(o,8))return false;
     const auto vt=At<const unsigned char*>(o,0);
     for(const auto r:kSoldierVts)if(vt==image+r)return true;
     return soldier::IsZwVtable(vt);   // classes 4 / 5 (their own vtables, src/soldier_factory.h)
 }
 
 void AddFriend(FriendList& l,const unsigned char* o) noexcept {
-    if(!IsSoldier(o) || !Readable(o,kHumanVehicleCtrl+8) || o[kDead])return;
-    const auto ride=At<const unsigned char*>(o,kHumanVehicleCtrl);
-    if(ride && Readable(ride,0x10) && At<std::int32_t>(ride,8)!=0)return;   // in a vehicle (0x56D700's own test)
+    // The System holds the soldier's own fields until the next release.
+    // Check dead and HP threshold BEFORE touching the separate ride control
+    // block so full-HP soldiers never trigger a working-set query.
+    const bool held=stepobj::Trusted(o);
+    if(!IsSoldier(o,held) || (!held && !Readable(o,kHumanVehicleCtrl+8)) || o[kDead])return;
     const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
     if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
+    const auto ride=At<const unsigned char*>(o,kHumanVehicleCtrl);
+    if(ride) {
+        const auto vehicle=At<const void*>(o,kHumanVehicleCtrl-sizeof(void*));
+        if((stepobj::ControlOf(vehicle)==ride || Readable(ride,0x10)) && At<std::int32_t>(ride,8)!=0)return;
+    }
     const float* p=reinterpret_cast<const float*>(o+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return;
     if(l.f.size()<=static_cast<std::size_t>(l.n))l.f.resize(l.f.empty() ? 64 : l.f.size()*2);
@@ -812,21 +854,22 @@ void __fastcall VisitFriend(FriendVisitor* self,const unsigned char* object) noe
 }
 const void* const kFriendVisitorVtable[]={reinterpret_cast<const void*>(&VisitorNone),reinterpret_cast<const void*>(&VisitFriend)};
 
-struct FriendsCache { ULONGLONG frame; std::int32_t team; bool ok; FriendList list; };
-FriendsCache friendsCache{};
+struct FriendsCache { ULONGLONG frame; bool ok; FriendList list; };
+FriendsCache friendsCache[kMaxTeam]{};
 
 // This frame's hurt friends of `team` (walked once a frame per team), or nullptr when the walk is not there.
 const FriendList* FriendsNow(std::int32_t team) noexcept {
     if(!visitOk || team<0 || team>=kMaxTeam)return nullptr;
     const ULONGLONG frame=GameFrame();
-    if(friendsCache.ok && friendsCache.frame==frame && friendsCache.team==team)return &friendsCache.list;
-    friendsCache.ok=false;friendsCache.frame=frame;friendsCache.team=team;friendsCache.list.n=0;
+    auto& entry=friendsCache[team];
+    if(entry.ok && entry.frame==frame)return &entry.list;
+    entry.ok=false;entry.frame=frame;entry.list.n=0;
     const auto teams=At<void*>(image,edf::kTeamManager);
     if(!teams)return nullptr;
-    FriendVisitor visitor{kFriendVisitorVtable,&friendsCache.list};
+    FriendVisitor visitor{kFriendVisitorVtable,&entry.list};
     reinterpret_cast<VisitFriendsFn>(image+kVisitFriends)(teams,team,&visitor);
-    friendsCache.ok=true;
-    return &friendsCache.list;
+    entry.ok=true;
+    return &entry.list;
 }
 
 // f(object, aim point, share of its HP) for every hurt friend of `v`'s side (a vehicle nobody owns: the player's).
@@ -939,6 +982,7 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     // The one shot entry of every weapon class: the first person's kick and recoil take each round here (the muzzle
     // flash it used to wait for is missing on many weapons). It reads only this machine's first-person state.
     FirstPersonShot(weapon);
+    GunShakeShot(weapon);   // the player's own vehicle's gun: the picture's kick by calibre (gun_shake.h)
 }
 
 // The hook on the shot entry, shared: its own prologue check only, so the first person (InstallShotEntry) installs it
@@ -978,11 +1022,13 @@ bool Medic(const unsigned char* v) noexcept {
 // any other: the enemies. held() says whether it is no target of its after all: an enemy its fire is wasted on
 // (WastedFire). Asked by f only after its own cheap range checks: HoldFire costs region scans, a lock and maybe a
 // plan's raycasts, and nearly every enemy is out of range.
-template<class F> bool ForEachTarget(bool medic,const unsigned char* v,F&& f) noexcept {
+template<class F> bool ForEachTarget(bool medic,const unsigned char* v,const enemypoints::HelicopterFilter& flight,F&& f) noexcept {
     if(medic)return ForEachHurtFriend(v,[&](const void* o,const float* a,float share) noexcept {
         f(o,a,share*kHurtWeight,[]() noexcept { return false; });
     });
-    return ForEachEnemy(v,[&](const void* o,const float* a) noexcept { f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); }); });
+    return ForEachEnemyOf<true>(At<std::int32_t>(v,kTeam),v,[&](const void* o,const float* a) noexcept {
+        f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); });
+    },nullptr,&flight);
 }
 
 // Would a healing round of `weapon` from `from` to `to` pass within kEnemyClear of an enemy, or burst with one in its blast?
@@ -1026,7 +1072,10 @@ bool PickTarget(Heli& h,const unsigned char* v,const float* around,const float* 
     for(const auto& o:helis)if(&o!=&h && o.ref && now-o.seen<2000 && o.target)claimed[claims++]=o.target;
     const bool turning=!circler && speed>3.0f;
     const float heading=turning ? std::atan2(h.vel[0],h.vel[2]) : 0.0f;
-    const bool walked=ForEachTarget(h.medic,v,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
+    const float landingRange=landing ? Cfg().heliRange : 0.0f;
+    const enemypoints::HelicopterFilter flight{{from,around,range*range,h.target.obj,h.focus.obj,&bestObject,&best},
+        player.pos,landingRange*landingRange,landing ? &landing->nearby : nullptr};
+    const bool walked=ForEachTarget(h.medic,v,flight,[&](const void* object,const float* a,float extra,auto&& held) noexcept {
         if(landing)landing->Visit(a);
         if(focusSeen)return;
         // The map's focus order (Heli::focus): this one, past its post's range and before any other (a held one dropped).
@@ -1467,17 +1516,57 @@ float RoofBelow(const float* at,float top,bool any=false,std::uint32_t* flags=nu
     return CastRay(a,b,hit,any,flags)>=0.0f ? hit[1] : -1e9f;
 }
 
-// The rotor's clearance (rotor_clear.h) on the map ray: last, so no push before it sends the blades into a wall.
-rotorclear::Result RotorClear(const float* pos,const float* vel,float rotor,float stopDecel,float* want,float* height,
-                              bool climb,float push) noexcept {
-    const float top=(pos[1]>*height ? pos[1] : *height)+kRoofProbe;
-    return rotorclear::Clear(pos,vel,rotor,stopDecel,want,height,climb,
-        [](const float* a,const float* b,float* hit,float* normal){ return CastRay(a,b,hit,false,nullptr,kMapLayer,normal); },
-        [top](const float* at){ return RoofBelow(at,top); },push);
+// Combined map + giant monster/carrier hull ray for NPC helicopter avoidance: nearest surface wins.
+float HeliObstacleRay(const float* a,const float* b,const void* self,float* hit=nullptr,float* normal=nullptr,
+                      obstacle::HullHit* hullOut=nullptr) noexcept {
+    float mapHit[3]{},mapNorm[3]{};
+    const float mapDist=CastRay(a,b,mapHit,false,nullptr,kMapLayer,mapNorm);
+    obstacle::HullHit hull{};
+    const float hullDist=AircraftObstacleRayEx(a,b,self,nullptr,&hull);
+    if(hullDist>=0.0f && (mapDist<0.0f || hullDist<=mapDist)) {
+        if(hit)std::memcpy(hit,hull.point,12);
+        if(normal) {
+            if(hull.hasNormal)std::memcpy(normal,hull.normal,12);
+            else {normal[0]=normal[1]=normal[2]=0.0f;}
+        }
+        if(hullOut)*hullOut=hull;
+        return hullDist;
+    }
+    if(hullOut)*hullOut=obstacle::HullHit{};
+    if(mapDist>=0.0f) {
+        if(hit)std::memcpy(hit,mapHit,12);
+        if(normal)std::memcpy(normal,mapNorm,12);
+    }
+    return mapDist;
 }
 
-Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,float rotor) noexcept {
+// The rotor's clearance (rotor_clear.h) on both map geometry and giant monster/carrier hulls: last, so no push
+// before it sends the blades into a wall or ship shell.
+rotorclear::Result RotorClear(const void* self,const float* pos,const float* vel,float rotor,float stopDecel,float* want,
+                              float* height,bool climb,float push) noexcept {
+    const float top=(pos[1]>*height ? pos[1] : *height)+kRoofProbe;
+    return rotorclear::Clear(pos,vel,rotor,stopDecel,want,height,climb,
+        [self](const float* a,const float* b,float* hit,float* normal) noexcept {
+            return HeliObstacleRay(a,b,self,hit,normal);
+        },
+        [self,top,pos](const float* at) noexcept {
+            float roof=RoofBelow(at,top);
+            const float a[3]={at[0],top,at[2]},b[3]={at[0],pos[1]-40.0f,at[2]};
+            obstacle::HullHit hull{};
+            if(AircraftObstacleRayEx(a,b,self,nullptr,&hull)>=0.0f && (!hull.hasBox || hull.box[1]<=pos[1]+2.0f)) {
+                const float hullTop=hull.hasBox ? hull.box[4] : hull.point[1];
+                if(hullTop>roof)roof=hullTop;
+            }
+            return roof;
+        },push);
+}
+
+Avoidance AvoidMap(const void* self,const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,
+                   float rotor,bool logDue) noexcept {
     Avoidance r{-1.0f,-1.0f,-1e9f,-1e9f,0,{-1.0f,{0.0f,0.0f},0,-1e9f}};
+    // Landing uses the downward hit only for FlyLog. SenseFrame still checks contact
+    // and Avoid still runs the rotor wall rays on every step, including low rescues.
+    if(land && !logDue)return r;
     const float down[3]={pos[0],pos[1]-kRoofProbe*2.0f,pos[2]};
     float hit[3];
     if(CastRay(pos,down,hit)>=0.0f) {
@@ -1495,32 +1584,61 @@ Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,b
     const float look=speed*kLookAhead>kLookMin ? speed*kLookAhead : kLookMin;
     const float top=(pos[1]>*height ? pos[1] : *height)+kRoofProbe;
     const float ahead[3]={pos[0]+dir[0]*look,0,pos[2]+dir[2]*look};
-    const float roof=RoofBelow(ahead,top);
+    float roof=RoofBelow(ahead,top);
+    {
+        const float topPt[3]={ahead[0],top,ahead[2]},botPt[3]={ahead[0],pos[1]-40.0f,ahead[2]};
+        obstacle::HullHit hullRoof{};
+        if(AircraftObstacleRayEx(topPt,botPt,self,nullptr,&hullRoof)>=0.0f && (!hullRoof.hasBox || hullRoof.box[1]<=pos[1]+2.0f)) {
+            const float hullTop=hullRoof.hasBox ? hullRoof.box[4] : hullRoof.point[1];
+            if(hullTop>roof)roof=hullTop;
+        }
+    }
     r.roof=roof;
-    if(Cfg().debug)r.anyRoof=RoofBelow(ahead,top,true,&r.anyFlags);
+    if(logDue)r.anyRoof=RoofBelow(ahead,top,true,&r.anyFlags);
     if(*height<roof+kGroundClear)*height=roof+kGroundClear;
-    // Walls: straight ahead and to both sides.
+    // Walls & giant monster/carrier hulls: straight ahead and to both sides.
     float dist[3];
+    obstacle::HullHit centerHull{};
     for(int i=0;i<3;++i) {
         const float a=static_cast<float>(i-1)*kAvoidSide,c=std::cos(a),s=std::sin(a);
         const float d[3]={dir[0]*c+dir[2]*s,0,dir[2]*c-dir[0]*s};
         const float end[3]={pos[0]+d[0]*look,pos[1],pos[2]+d[2]*look};
-        dist[i]=CastRay(pos,end,i==1 ? hit : nullptr);
+        dist[i]=HeliObstacleRay(pos,end,self,i==1 ? hit : nullptr,nullptr,i==1 ? &centerHull : nullptr);
     }
     const float centre=dist[1];
+    bool hullDetourApplied=false;
     if(centre>=0.0f) {
         r.ahead=centre;
-        const float beyond[3]={hit[0]+dir[0]*3.0f,0,hit[2]+dir[2]*3.0f};
-        const float wall=RoofBelow(beyond,top);
-        if(*height<wall+kRoofClear)*height=wall+kRoofClear;
         const float room=centre-kAvoidStop-rotor;   // from the disc's edge
         const float allowed=room>0.0f ? std::sqrt(2.0f*stopDecel*room) : 0.0f;
         const float into=Dot2(want,dir);
         if(into>allowed){want[0]-=dir[0]*(into-allowed);want[2]-=dir[2]*(into-allowed);}
+        if(centerHull.hasBox) {
+            const float groundY=r.clear>=0.0f ? pos[1]-r.clear : -1e9f;
+            const bool floatingAbove=groundY>-1e8f && centerHull.box[1]-groundY>30.0f && pos[1]<centerHull.box[1]+5.0f;
+            if(floatingAbove) {
+                const float underCap=centerHull.box[1]-rotor-6.0f;
+                if(*height>underCap && underCap>groundY+kGroundClear)*height=underCap;
+            } else if(centerHull.box[4]-pos[1]<35.0f) {
+                if(*height<centerHull.box[4]+kRoofClear)*height=centerHull.box[4]+kRoofClear;
+            }
+            // Steer cleanly toward the nearer outer horizontal edge of the wide hull instead of sliding on its center.
+            const float rx=dir[2],rz=-dir[0];
+            const float cx=0.5f*(centerHull.box[0]+centerHull.box[3]),cz=0.5f*(centerHull.box[2]+centerHull.box[5]);
+            const float relCross=(pos[0]-cx)*rx+(pos[2]-cz)*rz;
+            const float side=relCross>=0.0f ? 1.0f : -1.0f;
+            const float push=18.0f*(1.0f-centre/look);
+            want[0]+=rx*side*push;want[2]+=rz*side*push;
+            hullDetourApplied=true;
+        } else {
+            const float beyond[3]={hit[0]+dir[0]*3.0f,0,hit[2]+dir[2]*3.0f};
+            const float wall=RoofBelow(beyond,top);
+            if(*height<wall+kRoofClear)*height=wall+kRoofClear;
+        }
     }
     // Veer to the clearer side (a side with no hit is clear for the whole look).
     const float left=dist[0]<0.0f ? look : dist[0],rightSide=dist[2]<0.0f ? look : dist[2];
-    if(centre>=0.0f || left<look || rightSide<look) {
+    if(!hullDetourApplied && (centre>=0.0f || left<look || rightSide<look)) {
         const float side=left>rightSide ? -1.0f : 1.0f;   // -1: toward the first ray (negative angle)
         const float s=std::sin(side*kAvoidSide*3.0f),c=std::cos(side*kAvoidSide*3.0f);   // 90 deg off
         const float perp[3]={dir[0]*c+dir[2]*s,0,dir[2]*c-dir[0]*s};
@@ -1534,11 +1652,11 @@ Avoidance AvoidMap(const float* pos,const float* vel,float* want,float* height,b
 // `rotor`: its rotor's radius (HeliType::rotor). Landing (and low over the sea) it keeps its blades off the walls but
 // does not climb over them; `push`: the share of the rotor's push out of them it takes (rotorclear::PushShare: none
 // landing or lifting off).
-Avoidance Avoid(const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,float rotor,
-                float push) noexcept {
+Avoidance Avoid(const void* self,const float* pos,const float* vel,float* want,float* height,bool land,float stopDecel,
+                float rotor,float push,bool logDue) noexcept {
     if(!Cfg().heliAvoid || !rayOk)return Avoidance{-1.0f,-1.0f,-1e9f,-1e9f,0,{-1.0f,{0.0f,0.0f},0,-1e9f}};
-    Avoidance r=AvoidMap(pos,vel,want,height,land,stopDecel,rotor);
-    r.rotor=RotorClear(pos,vel,rotor,stopDecel,want,height,!land,push);
+    Avoidance r=AvoidMap(self,pos,vel,want,height,land,stopDecel,rotor,logDue);
+    r.rotor=RotorClear(self,pos,vel,rotor,stopDecel,want,height,!land,push);
     return r;
 }
 
@@ -1681,8 +1799,10 @@ void DoorGun(Door& g,const ObjRef& share,bool refill,unsigned char* v,int i,bool
     float gravity=At<float>(weapon,kWeaponGravity);
     if(!std::isfinite(gravity) || gravity<0.0f)gravity=0.0f;
     const void* best=nullptr;float bestScore=0.0f,bestAt[3]{};
+    const enemypoints::HelicopterFilter flight{{gp,nullptr,0.0f,g.target.obj,share.obj,&best,&bestScore},
+        nullptr,0.0f,nullptr,range};
     if(std::isfinite(speed) && speed>1.0f)
-        ForEachTarget(heals,v,[&](const void* object,const float* p,float extra,auto&& held) noexcept {
+        ForEachTarget(heals,v,flight,[&](const void* object,const float* p,float extra,auto&& held) noexcept {
             const float d[3]={p[0]-gp[0],p[1]-gp[1],p[2]-gp[2]};
             const float dist=std::sqrt(Dot3(d,d));
             float err[2],axis[2];
@@ -1782,7 +1902,7 @@ const char* LeaveReason(const Heli& h,const unsigned char* v,const Loadout& l) n
     return !h.keep && armed && left==0 ? "out of ammo" : nullptr;
 }
 
-// ---- Sea rescue (docs/rescue-re.md) ----
+// ---- Sea rescue (docs/re/rescue-re.md) ----
 // A local player on foot below Cfg().rescueBelow for kWetMs, with a submarine carrier out (SubDeck): this machine
 // asks for the support catalog's rescue entry at the swimmer (support_call.h SupportRescueAt, 2026-10-09, the user:
 // 「给救援加一个支援目录项，走正规的呼叫支援流程」). The support deployment plans it as any air support (an entry at
@@ -1983,7 +2103,7 @@ struct Sense {
 // the guard orbit its state (the log's).
 struct Want { float vel[3],height,off; Orbit orbit; float orbitShift; };
 // What the controller gave the inputs, for the fire and the log.
-struct Control { float stickF,stickL,throttle,rotor,yaw,offYaw; Avoidance avoid; };
+struct Control { float stickF,stickL,throttle,rotor,yaw,offYaw; Avoidance avoid; bool logDue; };
 // What the guns did, for the log.
 struct Shot { bool gun,missile; float miss,cone; };
 
@@ -2215,11 +2335,11 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     if(Ferrying(h))s.land=FerryLands(h) && Dist2(pos,h.ferryAt)<kFerryLandNear;   // a ferry lands on its point, nowhere else
     h.grounded=s.grounded;
 
-    // The map between it and the target, and a wall along the nose (see kAimWall).
+    // The map between it and the target, and a wall or giant hull along the nose (see kAimWall).
     s.hidden=s.wallAhead=false;
     if(s.engage && Cfg().heliAvoid && rayOk) {
         const float nosePt[3]={pos[0]+fwd[0]*kAimWall,pos[1],pos[2]+fwd[2]*kAimWall};
-        s.wallAhead=!h.extend && CastRay(pos,nosePt)>=0.0f;
+        s.wallAhead=!h.extend && HeliObstacleRay(pos,nosePt,v)>=0.0f;
         const float seen=CastRay(pos,s.lead);
         s.hidden=seen>=0.0f && seen<s.dist-kLosSlack;
     }
@@ -2400,10 +2520,11 @@ Control Steer(Heli& h,const Sense& s,Mode mode,Want& w) noexcept {
         w.height=pos[1]+(above ? kUnstick : -kUnstick);
     }
     Control c{};
+    c.logDue=Cfg().debug && s.ms-h.loggedAt>1000;
     // The rotor's push out of a wall: none landing, on the ground or lifting off, eased in after (rotor_clear.h PushShare).
     const float push=rotorclear::PushShare(land,s.grounded ? 0 : s.ms-h.groundAt,kLiftOffMs);
-    c.avoid=Avoid(pos,h.vel,w.vel,&w.height,land || (mode==Mode::rescue && s.rescueLow),h.stopDecel,
-                  h.type ? h.type->rotor : kRotor506,push);
+    c.avoid=Avoid(s.v,pos,h.vel,w.vel,&w.height,land || (mode==Mode::rescue && s.rescueLow),h.stopDecel,
+                  h.type ? h.type->rotor : kRotor506,push,c.logDue);
     if((s.follow || s.engage) && !Guard(h) && !Leaving(h))std::memcpy(h.hold,pos,12);
 
     // Horizontal: the stick for the wanted velocity (full stick flies h.top) plus kBrakeGain per m/s it is
@@ -2552,7 +2673,7 @@ void FlyLog(Heli& h,const Sense& s,Mode mode,const Want& w,const Control& c,cons
             w.orbit.angle*180.0f/kPi,w.orbit.want*180.0f/kPi,w.orbit.place,w.orbit.count,std::sqrt(Dot2(h.vel,h.vel)),w.orbit.speed,pos[1],
             w.height,s.engage ? h.target.obj : nullptr,s.engage ? Dist2(pos,s.aim) : 0.0f);
     }
-    if(!Cfg().debug || ms-h.loggedAt<=1000)return;
+    if(!c.logDue)return;
     h.loggedAt=ms;
     const float speed=std::sqrt(Dot2(h.vel,h.vel)),aimedLead=Dist2(s.aim,s.lead);
     const Avoidance& a=c.avoid;
@@ -2675,6 +2796,10 @@ bool GunBarrel(const unsigned char* v,const unsigned char* weapon,float* pos,flo
 }
 
 bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullptr; }
+bool UsesHelicopterPilot(const void* vehicle) noexcept { return PilotTypeOf(vehicle)!=nullptr; }
+bool LivePilotHelicopter(const ObjRef& ref) noexcept {
+    return objref::Alive(ref) && UsesHelicopterPilot(ref.obj);
+}
 
 // The takeoff cue (HeliCue): the player at the controls of a stock helicopter (not a plugin jet on a 506 body) with
 // it on the ground (contact bit 1). The lift per rotor speed +0x1610 and the mass factor +0x161C give the rotor that
@@ -2682,7 +2807,7 @@ bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullpt
 // while it took +0x1610 for 70).
 namespace {
 
-// ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/aircraft-re.md §2「挂载重量」) ----
+// ---- A stock helicopter's stores weigh it (test hub #39; store_burden.h, docs/re/aircraft-re.md §2「挂载重量」) ----
 // Its mass over clean: seat 0's stores (stores.cpp ReadStores: the rounds left and the pylons they were loaded on) and
 // the soldiers aboard (SeatedCrewMass) over its class's clean mass (HeliType::mass). 1 for a plugin body (jet.cpp and the others weigh their own: BurdenOf), a
 // craft that is no stock helicopter, or an empty one.
@@ -2706,7 +2831,7 @@ burden::HeliFlight FlightNow(const unsigned char* v) noexcept {
     f.lift*=AirLift(v);
     return f;
 }
-// The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/aircraft-re.md「玩家鼠标飞行」's table): the 409
+// The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/re/aircraft-re.md「玩家鼠标飞行」's table): the 409
 // Nereid an AH-64D, the 410 Brute a CH-47F, the 506 class by its lift (heli_movement: the Eros 34, the Heron 602 70) a
 // light MD 530F or a heavy Mi-24V.
 constexpr float kHeavyLift=52.0f/60.0f;   // +0x1610 (lift / 60) between the Eros's 34 and the Heron's 70
@@ -2723,7 +2848,7 @@ stepfresh::Step cueStep=0;
 }  // namespace
 
 void HeliCueStep(unsigned char* v) noexcept {
-    if(!IsHelicopter(v) || BodyOf(v)!=PluginBody::none || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
+    if(!UsesHelicopterPilot(v) || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
     if(!(At<unsigned char>(v,kContact)&2))return;
     const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);
     if(!(lift>1e-3f) || !(mass>0.0f) || !std::isfinite(lift+mass))return;
@@ -2772,8 +2897,7 @@ void Tune(Heli& h,const unsigned char* v) noexcept {
 }  // namespace
 
 bool HeliCrewed(const void* vehicle) noexcept {
-    if(IsJet(vehicle) || IsSub(vehicle) || IsSazabi(vehicle) || IsDreadnought(vehicle))return false;   // flown by jet.cpp / subcarrier.cpp / sazabi.cpp / dreadnought.cpp
-    const HeliType* const type=TypeOf(vehicle);
+    const HeliType* const type=PilotTypeOf(vehicle);
     if(!type)return false;
     const ULONGLONG ms=GameMs();
     // Its own entry (started afresh), a free one, a gone object's at the same address or a stale one's: never
@@ -2933,7 +3057,7 @@ void PlayerAssist(unsigned char* v,bool hoverMode=false,bool mouse=false) noexce
 //  2. the attitude controller: the yaw onto the aim's heading through the native yaw lag's inverse (aim::PlayerYawInput;
 //     + grows the heading angle with a positive max yaw rate, aim::YawSign), the pitch and roll the disk's tilt
 //     (PlayerAttitudeHook hands them to the attitude function alone);
-//  3. the native input block: forward / lateral the stick that makes the stock velocity law (docs/aircraft-re.md §2) take
+//  3. the native input block: forward / lateral the stick that makes the stock velocity law (docs/re/aircraft-re.md §2) take
 //     the model's step (heliwt::Accel: the tilt's thrust, the drag, the climb's trade; heliwt::NativeStick), the throttle
 //     the collective through the rotor lag's inverse (aim::CollectiveThrottle), on the actuators PlayerMouseTune quickens.
 // PlayerAssist runs first (its k the model's authority). On the ground (OnGround:
@@ -3064,7 +3188,7 @@ bool InstallPlayerAttitude() noexcept {
 // The stock helicopters' physics step (HelicopterBase 0x6519A0, H: the 506's slot 57 0x61B710, the 409's 0x64AF90 and the
 // 410's 0x64D870 each call it first; HelicopterBase's own slot 57 is it). It reads the lift per rotor speed +0x1610
 // (0x651F29: vy' = lerp(1, +0x1618, t) vy + rotor x +0x1610) and the blend +0x1630 (0x651E91: v' = d v + b (k stick - d v))
-// each frame and writes neither (docs/aircraft-re.md §1-2), so a craft's stores weigh it for the step alone
+// each frame and writes neither (docs/re/aircraft-re.md §1-2), so a craft's stores weigh it for the step alone
 // (store_burden.h Weighed): the fields hold its own again as the step returns. Prologue (15 bytes, no rip-relative
 // operand): mov rax,rsp; mov [rax+10h],rbx; mov [rax+18h],rsi; mov [rax+20h],rdi.
 constexpr std::size_t kHeliPhysics=0x6519A0,kHeliPhysicsCopied=15;
@@ -3428,7 +3552,7 @@ void PlayerHeli(unsigned char* v) noexcept {
     }
     if(Cfg().heliFlightHud || p->flying || Cfg().warnAudio)PublishHud(*p,v,pos,grounded,clear,keys);   // the aim's square drawn either way
 }
-// ---- Online: the NPC pilot's flight where the heli's authority is, its stick everywhere (docs/online-re.md §4-5) ----
+// ---- Online: the NPC pilot's flight where the heli's authority is, its stick everywhere (docs/re/online-re.md §4-5) ----
 // The heli's replication sends seat 0's stick block (mask 4, slot 7 0x6559D0) from the machine that runs it, and every
 // other machine's copy flies on that stick through the stock flight law (slot 55 copies it to the input block while seat
 // 0 has a rider, slot 51 0x651F90 pulls the body to the pose it was sent). The plugin's pilot writes the input block
@@ -3512,7 +3636,7 @@ unsigned char* PilotViewDir(const unsigned char* seat,const float* start) noexce
     const ULONGLONG ms=GameMs();
     const unsigned char* const pilot=view.seat;
     if(!Cfg().enabled || !Cfg().heliMouseAim || !v || !pilot || ms-view.ms>250 ||
-       !view.ref.Is(v) || v[kDead] || !SeatCount(v) || SeatAt(v,0)!=pilot || SeatRider(pilot)!=Rider::player ||
+       !view.ref.Is(v) || v[kDead] || aircraft::Dedicated(v) || !SeatCount(v) || SeatAt(v,0)!=pilot || SeatRider(pilot)!=Rider::player ||
        At<unsigned char>(pilot,kSeatPad)!=0 || edf::RemoteRider(At<const unsigned char*>(pilot,kSeatRider))) {
         pilotCamera={};return nullptr;
     }
@@ -3602,16 +3726,18 @@ int RescueTakeoffPads(float (*out)[3],int most) noexcept {
 }
 
 void HeliFrame(unsigned char* vehicle) noexcept {
+    if(IsJet(vehicle))return;
     SupportAircraftFrame(vehicle);   // one of the support's arriving from off the map (jet_spawn.cpp): any machine, any pilot
     for(auto& r:rescues)if(r.phase!=RescuePhase::none && r.ref.Is(vehicle))r.seenFrame=GameFrame();   // RescueHeliAlive
     if(call.phase==CallPhase::assigned && call.ref.Is(vehicle))call.seenFrame=GameFrame();   // a peer's copy too (Replay)
     if(!profileOk || vehicle[kDead])return;
-    const bool stockHeli=!IsJet(vehicle) && !IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
+    const bool stockHeli=UsesHelicopterPilot(vehicle);
     if(stockHeli)NoteParked(vehicle);
-    NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && NpcDriver(vehicle));   // the NPC jets keep off it (jet.cpp)
+    const bool npc=NpcDriver(vehicle);
+    NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && npc);   // the NPC jets keep off it (jet.cpp)
     // NPC gunners have their own firing authority. A remote player pilot must not suppress host/local NPC door
     // gunners; the native weapon messages replicate their shots. NPC pilots already call DoorGun through Fly.
-    if(stockHeli && SeatCount(vehicle)>0 && !NpcDriver(vehicle))CrewDoorGuns(vehicle);
+    if(stockHeli && SeatCount(vehicle)>0 && !npc)CrewDoorGuns(vehicle);
     // Online, a stock heli another machine runs is flown there: here it flies on the stick it sends (Replay).
     if(stockHeli && SeatCount(vehicle)>0 && Replica(vehicle)) {
         if(Heli* h=Find(vehicle))Restore(*h,vehicle);
@@ -3620,16 +3746,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     ReplicaOff(vehicle);
-    // A jet's propellers (the Arsenal Bird's) turn on every machine, whoever runs it and whoever flies it: before the
-    // branches below, which leave out another machine's copies and the player's.
-    if(IsJet(vehicle))JetPropellers(vehicle);
-    // The plugin's launched drones have no one aboard (jet_internal.h Unmanned): flown as its NPC-piloted jets are.
-    if(IsJet(vehicle) && JetFliesItself(vehicle)) {
-        AssistOff(vehicle);
-        if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);
-        return;
-    }
-    if(!NpcDriver(vehicle)) {   // only NPC pilots
+    if(!npc) {   // only NPC pilots
         if(Heli* h=Find(vehicle))Restore(*h,vehicle);
         if(stockHeli && SeatCount(vehicle)>0 && SeatRider(SeatAt(vehicle,0))==Rider::player) {
             PlayerHeli(vehicle);
@@ -3638,13 +3755,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     AssistOff(vehicle);   // an NPC in its seat again: Tune's stock is the heli's own
-    // The plugin's jets: its own copies, flown on every machine (OnlineRunsHere); a registered one only where it is run.
-    if(IsJet(vehicle)){if(Cfg().jetPilot && OnlineRunsHere(vehicle))JetFrame(vehicle);return;}
-    if(IsSub(vehicle))return;   // the submarine carrier: driven from the input hook (crew.cpp SubStep)
-    if(IsPlayerJet(vehicle))return;   // a player jet an NPC sat in (a stock squadmate): not flown as a heli
-    if(IsSazabi(vehicle))return;      // the Sazabi (sazabi.cpp): never flown as a heli
-    if(IsDreadnought(vehicle))return; // the Dreadnought (dreadnought.cpp): the same
-    if(!Cfg().heliPilot)return;
+    if(!stockHeli || !Cfg().heliPilot)return;
     Heli* h=Find(vehicle);
     if(!h){if(!HeliCrewed(vehicle))return;h=Find(vehicle);}   // a mission-spawned NPC heli (CreateFriend): fly it too
     if(!h)return;
@@ -3897,7 +4008,7 @@ constexpr ULONGLONG kFirstFrames=120;
 bool HeliAlive(unsigned char* v,const ObjRef& ref,ULONGLONG made,ULONGLONG seen) noexcept {
     const ULONGLONG frame=GameFrame();
     const bool recent=seen ? frame-seen<=kAliveFrames : frame-made<=kFirstFrames;
-    return recent && objref::Alive(ref) && ref.Is(v) && Readable(v,kSeats+8) && IsHelicopter(v);
+    return recent && ref.obj==v && LivePilotHelicopter(ref) && Readable(v,kSeats+8);
 }
 bool RescueHeliAlive(const Rescue& r) noexcept { return HeliAlive(r.vehicle,r.ref,r.launchFrame,r.seenFrame); }
 
@@ -4366,23 +4477,70 @@ float MapFixedRayBody(const float* a,const float* b,float* hit,std::uint32_t* bo
     if(body)*body=d<0.0f ? 0xFFFFFFFFu : last;
     return d;
 }
-// The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/bullet-pass-re.md
+static float LayerRayNormal(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body,
+                            float* normal) noexcept;
+
+// The nearest object body along a->b: layer 11, the one the bullets' object query filters with (docs/re/bullet-pass-re.md
 // §2 step 1b), with the plain nearest-hit collector (kHitVtbl: every hit, not the ground filter's). Metres to it, -1 with
-// none; `hit` the point, `body` its id (collector +0x78, 24 bits; docs/raycast-re.md §2.2).
+// none; `hit` the point, `body` its complete id (collector +0x78, including the generation).
 float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) noexcept {
-    return LayerRay(a,b,kObjectLayer,hit,body);
+    return LayerRayNormal(a,b,kObjectLayer,hit,body,nullptr);
 }
 
-static float ObjectHullRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
-    // kGetBody(world = *(image+kHavokGlobal)+0x10, id): the met body's wrapper (as gravity.cpp BodyOf), for its box.
-    constexpr unsigned kBodyObject=0x108260,kTeleportShip=0x17C9DC0,kGetBody=0x11AD2E0;
-    static const unsigned char kOwnerHead[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
-    static const unsigned char kOwnerCall[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};
+// Unions every active ragdoll rigid body of a UfoCarrier / UfoCarrier508 (inline ragdoll at +0xB60: parts array +0x78,
+// count +0x88, stride 0xC0, active byte +0xA4, Havok body wrapper +0x50; verified in 0x4F7BE3 -> 0x6ED800) so hitting
+// any single wing or hatch of a 200 m 4.1/5/6 transport ship gives the entire ship's 3D world envelope.
+static bool CarrierRagdollBox(const void* owner,float* box,bool seedValid) noexcept {
+    constexpr std::size_t kRagdoll=0xB60,kParts=0x78,kCount=0x88,kStride=0xC0,kWrapper=0x50,kActive=0xA4;
+    if(!Readable(owner,kRagdoll+kCount+8))return seedValid;
+    const auto* rag=static_cast<const unsigned char*>(owner)+kRagdoll;
+    const auto* parts=At<const unsigned char*>(rag,kParts);
+    const auto count=At<std::uint64_t>(rag,kCount);
+    if(!parts || count==0 || count>64 || !Readable(parts,static_cast<std::size_t>(count)*kStride))return seedValid;
+    bool have=seedValid;
+    __try {
+        for(std::uint64_t i=0;i<count;++i) {
+            const auto* part=parts+static_cast<std::size_t>(i)*kStride;
+            if(!At<unsigned char>(part,kActive))continue;
+            const void* w=At<const void*>(part,kWrapper);
+            float pb[6];
+            if(!w || !BodyWorldBox(w,pb) || !obstacle::ValidBox(pb))continue;
+            if(!have){std::memcpy(box,pb,sizeof(pb));have=true;}
+            else obstacle::UnionBox(box,pb);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    return have;
+}
+
+static bool BodyBoxOfId(std::uint32_t body,float* box) noexcept {
+    constexpr unsigned kGetBody=0x11AD2E0;
     static const unsigned char kGetBodyHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x8B,0xDA,0x48,
                                                0x8B,0x49,0x58,0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
+    static const bool getOk=Matches(kGetBody,kGetBodyHead,sizeof(kGetBodyHead));
+    if(!getOk)return false;
+    const auto g=At<unsigned char*>(image,kHavokGlobal);
+    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return false;
+    const void* wrapper=nullptr;
+    __try { wrapper=reinterpret_cast<void*(__fastcall*)(void*,std::uint32_t)>(image+kGetBody)(g+0x10,body); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return wrapper && BodyWorldBox(wrapper,box) && obstacle::ValidBox(box);
+}
+
+static void OrientOutwardNormal(const float* raw,const float* rayUnit,float* out,bool& hasNormal) noexcept {
+    const float nl=vec::Len(raw);
+    if(!(nl>0.1f) || !std::isfinite(nl)){hasNormal=false;out[0]=out[1]=out[2]=0.0f;return;}
+    const float sign=vec::Dot(raw,rayUnit)>0.0f ? -1.0f : 1.0f;
+    for(int k=0;k<3;++k)out[k]=raw[k]/nl*sign;
+    hasNormal=true;
+}
+
+static float ObjectHullRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
+                           obstacle::HullHit* out) noexcept {
+    constexpr unsigned kBodyObject=0x108260,kUfoCarrier=0x17C9930,kTeleportShip=0x17C9DC0;
+    static const unsigned char kOwnerHead[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
+    static const unsigned char kOwnerCall[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};
     static const bool ownerOk=Matches(kBodyObject,kOwnerHead,sizeof(kOwnerHead)) &&
-                              Matches(kBodyObject+11,kOwnerCall,sizeof(kOwnerCall)) &&
-                              Matches(kGetBody,kGetBodyHead,sizeof(kGetBodyHead));
+                              Matches(kBodyObject+11,kOwnerCall,sizeof(kOwnerCall));
     if(!ownerOk)return -1.0f;
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     const float length=vec::Len(d);
@@ -4390,61 +4548,91 @@ static float ObjectHullRay(const float* a,const float* b,const void* aircraft,co
     const float unit[3]={d[0]/length,d[1]/length,d[2]/length};
     float from[3]={a[0],a[1],a[2]};
     using BodyOwner=const void*(__fastcall*)(std::uint32_t);
-    for(int i=0;i<8;++i) {
-        float at[3];std::uint32_t body=0;
-        if(ObjectRay(from,b,at,&body)<0.0f)return -1.0f;
+    for(int i=0;i<16;++i) {
+        float at[3],rawNorm[3]{};std::uint32_t body=0;
+        if(LayerRayNormal(from,b,kObjectLayer,at,&body,rawNorm)<0.0f)return -1.0f;
         const float delta[3]={at[0]-a[0],at[1]-a[1],at[2]-a[2]};
         const float along=vec::Dot(delta,unit);
         if(!(along>=0.0f && along<=length))return -1.0f;
         const void* owner=nullptr;
         __try { owner=reinterpret_cast<BodyOwner>(image+kBodyObject)(body); }
         __except(EXCEPTION_EXECUTE_HANDLER) {}
-        // A vehicle, a teleport ship, or any other object whose met body is a giant by its own world box (aircraft_obstacle_logic.h
-        // BigBox: an Erginus's leg, a frog, a mothership's hull; the user, 2026-11-30: 「飞机不会自动避让实体，他会直接撞上去」).
-        // The jet's ray runs at its own height, so a small enemy under it is never met; only what it would fly into is.
-        const auto big=[&]() noexcept {
-            const auto g=At<unsigned char*>(image,kHavokGlobal);
-            if(!Readable(g,0x70) || !At<const void*>(g,0x68))return false;
-            const void* wrapper=nullptr;
-            __try { wrapper=reinterpret_cast<void*(__fastcall*)(void*,std::uint32_t)>(image+kGetBody)(g+0x10,body); }
-            __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
-            float box[6];
-            return wrapper && BodyWorldBox(wrapper,box) && obstacle::BigBox(box);
-        };
-        if(owner && owner!=aircraft && owner!=intentionalTarget && Readable(owner,8) &&
-           (At<const void*>(owner,0)==image+kTeleportShip || KnownVehicle(owner) || big())) {
-            std::memcpy(hit,at,12);
-            return along;
+        if(owner && owner!=aircraft && owner!=intentionalTarget && Readable(owner,8)) {
+            const void* const vt=At<const void*>(owner,0);
+            const bool isCarrier=vt==image+kTeleportShip || vt==image+kUfoCarrier;
+            const bool isVehicle=!isCarrier && KnownVehicle(owner);
+            float box[6]{};
+            bool hasBox=BodyBoxOfId(body,box);
+            if(isCarrier)hasBox=CarrierRagdollBox(owner,box,hasBox);
+            if(isCarrier || isVehicle || (hasBox && obstacle::BigBox(box))) {
+                if(out) {
+                    std::memcpy(out->point,at,12);
+                    OrientOutwardNormal(rawNorm,unit,out->normal,out->hasNormal);
+                    out->owner=owner;
+                    out->hasBox=hasBox;
+                    if(hasBox)std::memcpy(out->box,box,sizeof(box));
+                }
+                return along;
+            }
         }
-        if(along+0.05f>=length)return -1.0f;
-        for(int axis=0;axis<3;++axis)from[axis]=at[axis]+unit[axis]*0.05f;
+        if(along+0.10f>=length)return -1.0f;
+        for(int axis=0;axis<3;++axis)from[axis]=at[axis]+unit[axis]*0.10f;
     }
     return -1.0f;
 }
-float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
-    const float object=ObjectHullRay(a,b,aircraft,intentionalTarget,hit);
+float AircraftObstacleRayEx(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
+                            obstacle::HullHit* out) noexcept {
+    obstacle::HullHit local{};
+    obstacle::HullHit& dst=out ? *out : local;
+    dst=obstacle::HullHit{};
+    const float object=ObjectHullRay(a,b,aircraft,intentionalTarget,&dst);
     if(!bodyOk)return object;
-    return obstacle::NearestHull(object,hit,
-        [&](float* point,std::uint32_t* body) {return CastRay(a,b,point,false,nullptr,kMapLayer,nullptr,body);},
-        [](std::uint32_t id) {return BodyKind(id)==mapfloor::Body::moving;});
+    const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+    const float len=vec::Len(d);
+    const float unit[3]={len>1e-4f ? d[0]/len : 0.0f,len>1e-4f ? d[1]/len : 0.0f,len>1e-4f ? d[2]/len : 1.0f};
+    return obstacle::NearestHull(object,dst,
+        [&](float* point,float* normal,std::uint32_t* body) noexcept {
+            float raw[3]{};
+            const float dist=CastRay(a,b,point,false,nullptr,kMapLayer,raw,body);
+            if(dist>=0.0f) {
+                bool ok=false;
+                OrientOutwardNormal(raw,unit,normal,ok);
+            }
+            return dist;
+        },
+        [](std::uint32_t id) noexcept { return BodyKind(id)==mapfloor::Body::moving; },
+        [](std::uint32_t id,float* box) noexcept { return BodyBoxOfId(id,box); });
 }
-bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
+    obstacle::HullHit res{};
+    const float dist=AircraftObstacleRayEx(a,b,aircraft,intentionalTarget,&res);
+    if(dist>=0.0f && hit)std::memcpy(hit,res.point,12);
+    return dist;
+}
+static bool DescribeBody(const unsigned char* b,std::uint32_t id,HavokBody* out) noexcept {
     constexpr std::size_t kPlace=0x30,kFilter=0x8C;   // hknpBody: its transform's translation, its filter info (0x11B1240)
-    const unsigned char* const b=FindBody(id);
-    if(!b)return false;
+    if(!b || !out)return false;
     const mapfloor::Body kind=mapfloor::BodyOf(At<std::uint32_t>(b,kBodyFlags));
     if(kind==mapfloor::Body::unknown)return false;
-    out->id=id&0xFFFFFFu;out->filter=At<std::uint32_t>(b,kFilter);
+    out->id=id;out->filter=At<std::uint32_t>(b,kFilter);
     std::memcpy(out->at,b+kPlace,sizeof out->at);
     out->kind=kind==mapfloor::Body::fixed ? "fixed" : "moving";
     return true;
 }
-bool HavokBodyAdded(std::uint32_t id) noexcept {
-    const unsigned char* const b=FindBody(id);
+bool HavokBodyAt(std::uint32_t id,HavokBody* out) noexcept {
+    return DescribeBody(FindBody(id),id,out);
+}
+bool HavokBodyAtSlot(std::uint32_t slot,HavokBody* out) noexcept {
+    const auto b=BodySlot(slot);
     if(!b)return false;
+    const auto id=At<std::uint32_t>(b,kBodyId);
+    return (id&0xFFFFFFu)==slot && DescribeBody(b,id,out);
+}
+bool HavokBodyAdded(std::uint32_t id) noexcept {
+    if(!FindBody(id))return false;
     __try {
         void* const world=At<unsigned char*>(At<unsigned char*>(image,kHavokGlobal),0x68)+0x20;   // read by FindBody
-        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,At<std::uint32_t>(b,kBodyId))!=0;
+        return reinterpret_cast<int(__fastcall*)(void*,std::uint32_t)>(At<void* const*>(world,0)[0x70/8])(world,id)!=0;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 std::uint32_t HavokBodyCount() noexcept {
@@ -4453,22 +4641,14 @@ std::uint32_t HavokBodyCount() noexcept {
     if(!holder || !Readable(holder+0x20,kWorldBodyCount+4) || At<const unsigned char*>(holder+0x20,0)!=image+kWorldVtbl)return 0;
     return At<std::uint32_t>(holder+0x20,kWorldBodyCount);
 }
+static float LayerRayNormal(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body,
+                            float* normal) noexcept {
+    // Same nearest-hit collector as an unfiltered CastRay. Its +0x78
+    // is passed verbatim to 0x108260 / 0x11AD2E0 and damage filters.
+    return CastRay(a,b,hit,true,nullptr,filter,normal,body);
+}
 float LayerRay(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body) noexcept {
-    if(!rayOk)return -1.0f;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return -1.0f;
-    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
-    RayHits col{};
-    *reinterpret_cast<const void**>(col.raw)=image+kHitVtbl;
-    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
-    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
-    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return -1.0f;
-    const float f=*reinterpret_cast<const float*>(col.raw+0x50);
-    if(!std::isfinite(f) || f<0.0f || f>1.0f)return -1.0f;
-    if(hit)std::memcpy(hit,col.raw+0x30,12);
-    if(body)*body=*reinterpret_cast<const std::uint32_t*>(col.raw+0x78)&0xFFFFFFu;
-    const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
-    return f*std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+    return LayerRayNormal(a,b,filter,hit,body,nullptr);
 }
 // The floor along a map ray (map_floor.h): the hits on a triangle's back skipped once the normals are known to be the
 // triangles' own. Learned from the player's floor (LearnMapNormals): `own` is kept for the run (it is the engine's, not
@@ -4484,7 +4664,7 @@ float FloorHit(const float* from,const float* to,float* hit,float* normal) noexc
 }
 // The same past the hits on moving bodies (map_floor.h FixedHit): the map ray (layer 22) also meets layer 17, where the
 // scene objects' ragdolls, an Earth Eater's parts, a UfoRobo's corpse lie (map_floor.h Body); none of them is ground to
-// stand a unit on or to lift a soldier onto (docs/map-redesign-re-spawns.md G2).
+// stand a unit on or to lift a soldier onto (docs/re/map-redesign-re-spawns.md G2).
 float GroundHit(const float* from,const float* to,float* hit,float* normal) noexcept {
     return mapfloor::FixedHit(from,to,
         [](const float* a,const float* b,float* p,float* n,std::uint32_t* body){ return CastRay(a,b,p,false,nullptr,kMapLayer,n,body); },
@@ -4529,8 +4709,8 @@ bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
     return mapfloor::Near(top,bottom,y,mapNormals,&GroundHit,room,h) && std::isfinite(*h);
 }
 // Layer 27 (filter 0x1B) collides with layers 15, 16, 17, 18 and 20 alone (the CollisionFilter ctor 0x105510's pair
-// table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
-// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
+// table, docs/re/emc-re.md §3): the layers the map objects' creation code puts buildings on and, 17, the ground
+// (Preload_Fmex 0x152EA7), not 19 / 26 (docs/re/raycast-re.md §3). With the plain nearest-hit collector: every hit on those layers.
 float BuildingRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit,true,nullptr,0x1B); }
 Sea SeaAt(float x,float z,float* surface) noexcept { return SeaProbe(x,z,surface); }
 
@@ -4547,9 +4727,11 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
     auto* const side=SidePoints(At<std::int32_t>(vehicle,kTeam));
     if(!side)return nullptr;
     auto& s=*side;
-    if(s.ok && !s.packed) {
-        enemypoints::Pack(s.points,s.blocks);
-        s.packed=true;
+    if(s.ok && !s.watched) {
+        // A heli may already have packed the copy. Keep the first gunner's
+        // or jet's WatchTarget calls at exactly the same point in the step.
+        s.EnsurePacked();
+        s.watched=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
         for(const enemypoints::Point& p:s.points)WatchTarget(p.object);
     }
@@ -4671,6 +4853,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
+    for(auto& fc:friendsCache){fc.ok=false;fc.list.n=0;}
     ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};
     for(auto& a:assists)a=Assist{};

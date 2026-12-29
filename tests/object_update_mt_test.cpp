@@ -37,15 +37,22 @@ struct alignas(16) Havok {
     unsigned char head[0x18];
     void** worldVt;    // +0x18
     void** motionVt;   // +0x20
-    unsigned char mid[0x128-0x28];
+    unsigned char preBodies[0x38-0x28];
+    unsigned char* packedBodies;
+    unsigned bodyCount;
+    unsigned char mid[0x128-0x44];
     int* table128;     // +0x128
     unsigned char gap[8];
     int* table138;     // +0x138
-    unsigned char tail[0x40];
+    unsigned char tail[0x178-0x140];
+    unsigned char* packedMotions;
+    unsigned motionCount;
 };
 #pragma warning(pop)
 static_assert(offsetof(Havok,worldVt)==0x18 && offsetof(Havok,motionVt)==0x20 && offsetof(Havok,table128)==0x128 && offsetof(Havok,table138)==0x138);
 static_assert(offsetof(Record,motion)==0x80);
+static_assert(offsetof(Havok,packedBodies)==0x38 && offsetof(Havok,bodyCount)==0x40);
+static_assert(offsetof(Havok,packedMotions)==0x178 && offsetof(Havok,motionCount)==0x180);
 
 struct World {
     unsigned char* base;
@@ -64,7 +71,21 @@ void* WorldState(void*,unsigned motion) noexcept {return &world->states[motion%k
 void WorldActivate(void*,unsigned id,int a,int b) noexcept {Put('A');Put(id);Put(a);Put(b);}
 void WorldDeactivate(void*,const unsigned* ids,int n,int b) noexcept {Put('D');Put(n);Put(b);for(int i=0;i<n;++i)Put(ids[i]);}
 void WorldSetPose(void*,unsigned id,const float* m,const double* pos,int flag) noexcept {Put('P');Put(id);PutBytes(m,48);PutBytes(pos,32);Put(flag);}
-void WorldOther(void*,unsigned id,const void*,const void*,int) noexcept {Put('X');Put(id);}
+unsigned velocityCalls=0;
+float* nextBind=nullptr;
+void WorldOther(void*,unsigned id,const void* linear,const void* angular,int flag) noexcept {
+    Put('X');Put(id);PutBytes(linear,16);PutBytes(angular,16);Put(flag);
+    ++velocityCalls;
+    if(nextBind){nextBind[12]+=512.f;nextBind=nullptr;}
+    // mimic a writer changing a shared motion. A later body using the
+    // same motion must observe this write during its own rest check.
+    if(world->h->packedBodies) {
+        const auto* record=world->h->packedBodies+(id&0xFFFFFF)*std::size_t{0xB0};
+        const auto motion=At<unsigned>(record,0x80);
+        auto* state=world->h->packedMotions+motion*std::size_t{0x80};
+        std::memcpy(state+0x60,linear,16);
+    }
+}
 void* worldVtable[64]{};
 void* motionVtable[64]{};
 
@@ -177,6 +198,28 @@ Layout Build(World& w,unsigned seed,unsigned count,unsigned maxParts,bool faultP
     return out;
 }
 
+// Keep the actual stock hknpWorld reader and its +70/+80/+F8 slots.
+// Use a private world writer to capture both detached transforms and
+// live linear/angular velocity updates without entering a game world.
+Layout WithNativeReader(World& w,unsigned count=160,unsigned maxParts=40) {
+    const auto l=Build(w,53,count,maxParts,false);
+    auto& h=*w.h;
+    h.motionVt=reinterpret_cast<void**>(image+kReader);
+    h.packedBodies=static_cast<unsigned char*>(w.Take(kIds*0xB0));
+    h.packedMotions=static_cast<unsigned char*>(w.Take(kIds*0x80));
+    h.bodyCount=kIds;h.motionCount=kIds;
+    for(unsigned i=0;i<kIds;++i) {
+        auto* record=h.packedBodies+i*0xB0;
+        std::memcpy(record,&w.records[i],0xB0);
+        std::memcpy(record+0x50,&i,sizeof(i));
+        record[0x54]=2;
+        record[0x88]=static_cast<unsigned char>(i%3!=0);
+        std::memcpy(h.packedMotions+i*0x80,&w.states[i],0x80);
+    }
+    velocityCalls=0;
+    return l;
+}
+
 struct Snapshot { std::vector<unsigned char> memory,log; };
 Snapshot Take(const World& w) {return {std::vector<unsigned char>(w.base,w.base+w.size),calls};}
 bool Same(const Snapshot& a,const Snapshot& b,const char* what) {
@@ -192,9 +235,10 @@ void RunStock(const Layout& l) {
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
     for(auto* c:l.containers)stock(c);
 }
-void RunEngine(Engine& e,const Layout& l) {
+void RunEngine(Engine& e,const Layout& l,unsigned mode=0) {
     e.Open();
-    for(auto* c:l.containers)e.Register(c);
+    unsigned index=0;
+    for(auto* c:l.containers)e.Register(c,mode==1 || (mode==2 && (++index&1)));
     e.Close();
 }
 
@@ -281,7 +325,7 @@ void Equivalence(World& w) {
             CHECK(!Same(ref,Take(w),"negative control (expected)"),"comparison cannot tell a skipped container");
         }
         for(const unsigned threads:{0u,1u,8u}) {
-            for(const bool shadow:{false,true}) {
+            for(unsigned mode:{0u,1u,2u})for(const bool shadow:{false,true}) {
                 auto* const e=new Engine();
                 CHECK(e->Init(image,threads),"engine init");
                 unsigned mismatches=0;
@@ -290,9 +334,11 @@ void Equivalence(World& w) {
                 const Layout l=Build(w,23,400,24,false);
                 calls.clear();
                 _mm_setcsr(csr);
-                RunEngine(*e,l);
+                RunEngine(*e,l,mode);
                 _mm_setcsr(saved);
                 CHECK(Same(ref,Take(w),"engine"),"engine with %u threads (MXCSR %X, shadow %d) differs from stock",threads,csr,shadow);
+                CHECK(e->stats.captures==(mode==1 ? 400u : mode==2 ? 200u : 0u) && !e->stats.captureFallback,
+                      "capture count %u, mode %u",e->stats.captures,mode);
                 CHECK(e->stats.committed==l.containers.size() && e->stats.handedBack==0,"committed %u of %zu",e->stats.committed,l.containers.size());
                 CHECK(!shadow || (e->stats.shadowed>0 && mismatches==0 && e->stats.mismatches==0),"shadow %u checked %u mismatched",e->stats.shadowed,mismatches);
                 e->Shutdown();
@@ -303,8 +349,351 @@ void Equivalence(World& w) {
     std::puts("register + commit: 400 containers identical to stock (memory and Havok calls), 0/1/8 threads, 2 MXCSR modes, shadow clean");
 }
 
+void NativeReader(World& w) {
+    const unsigned saved=_mm_getcsr();
+    for(const unsigned controls:{0x1F80u,0x9FC0u,0x3F80u}) {
+        _mm_setcsr(controls);
+        const auto stock=WithNativeReader(w);
+        calls.clear();
+        RunStock(stock);
+        const auto ref=Take(w);
+        const auto expected=velocityCalls;
+        CHECK(expected>0,"active bodies reached the native velocity solve");
+        for(const unsigned method:{0u,1u,2u,3u}) {
+            Engine e;
+            CHECK(e.Init(image,method ? 4u : 0u),"engine for stock reader paths");
+            CHECK(e.stock.bodyQuaternion && e.stock.bodyMove && e.stock.reader,"optional signatures present");
+            e.shadowEvery=4;
+            if(method==2)e.stock.bodyQuaternion=nullptr;
+            if(method==3)e.stock.reader=nullptr;
+            const auto l=WithNativeReader(w);
+            calls.clear();
+            RunEngine(e,l,method==0 ? 0u : 1u);
+            CHECK(velocityCalls==expected && Same(ref,Take(w),"active bodies"),
+                  "stock reader differs, path %u, MXCSR %#x",method,controls);
+            const auto& b=e.stats.bodies;
+            CHECK(b.unchanged && (method==3 ? b.direct==0 : b.direct==b.unchanged+b.prepared+b.native),
+                  "unexpected direct read count for stock reader path %u",method);
+            CHECK(method==2 ? !b.prepared && b.native>expected : b.prepared>expected && !b.native,
+                  "active and detached calls on the selected rotation path %u",method);
+            CHECK(!e.disabled && !e.stats.mismatches && e.stats.committed==l.containers.size(),
+                  "native reader did not preserve signed callback order");
+            e.Shutdown();
+        }
+    }
+    _mm_setcsr(0x1F80);
+    {
+        const auto l=WithNativeReader(w);
+        Engine e;
+        CHECK(e.Init(image,0),"late MXCSR fixture");
+        // A different rounding mode at commit must re-enter the full
+        // setter. Unmasked exceptions must disable speculative work.
+        e.Open();
+        for(auto* c:l.containers)e.Register(c,true);
+        _mm_setcsr(0x3F80);
+        e.Close();
+        CHECK(e.stats.bodies.native && !e.stats.bodies.prepared,"wrong control word reused a quaternion");
+        _mm_setcsr(0x1F00);
+        const auto disabled=RotationControls(e.stock);
+        _mm_setcsr(0x1F80);
+        CHECK(!disabled,"unmasked invalid-operation exception still speculates");
+        e.Shutdown();
+    }
+    {
+        Engine e;
+        CHECK(e.Init(image,0),"changed reader slots");
+        const auto l=WithNativeReader(w);
+        e.stock.readMotion=nullptr;
+        RunEngine(e,l,1);
+        CHECK(!e.stats.bodies.direct && e.stats.bodies.prepared,"changed slot ignored by stock reader guard");
+        e.Shutdown();
+    }
+    _mm_setcsr(saved);
+    std::puts("native reader: active velocities and detached transforms identical, 3 MXCSR controls, 4 paths");
+}
+
+unsigned nodeCalls=0;
+void ForwardNode(void* compound,void* node,const void* matrix) {
+    ++nodeCalls;
+    reinterpret_cast<NodeWrite>(image+kSetNodeMatrix)(compound,node,matrix);
+}
+
+void ImmediateBodies(World& w) {
+    const auto stock=ResolveStock(image);
+    const auto saved=_mm_getcsr();
+    for(unsigned controls:{0x1F80u,0x9FC0u,0x3F80u})for(bool native:{false,true}) {
+        const auto setup=[&]() {return native ? WithNativeReader(w) : Build(w,53,160,40,false);};
+        _mm_setcsr(controls);
+        const auto initial=setup();
+        calls.clear();
+        RunStock(initial);
+        const auto ref=Take(w);
+        const auto same=setup();
+        calls.clear();nodeCalls=0;
+        BodyStats stats{};
+        for(auto* c:same.containers)Immediate(stock,c,&ForwardNode,stats);
+        CHECK(nodeCalls && Same(ref,Take(w),"synchronous body stream"),"synchronous stream changed at MXCSR %x",controls);
+        CHECK(native ? stats.direct!=0 : stats.direct==0,"foreign motion reader not preserved");
+    }
+    _mm_setcsr(saved);
+    const auto prepare=[&]() -> unsigned char* {
+        const auto l=WithNativeReader(w,8,24);
+        for(auto* c:l.containers) {
+            const auto n=At<std::uint64_t>(c,kCPartCount);
+            if(n<2)continue;
+            auto* const parts=At<unsigned char*>(c,kCParts);
+            for(std::uint64_t i=0;i<n;++i) {
+                auto* const p=parts+i*kPartStride;
+                p[kPartActive]=static_cast<unsigned char>(i<2);
+                if(i>=2)continue;
+                const unsigned mode=2,id=static_cast<unsigned>(i)+1;
+                std::memcpy(p+kPartMode,&mode,4);
+                std::memcpy(At<unsigned char*>(p,kPartBody)+kBodyId,&id,4);
+                const float moving=1.0f;
+                std::memcpy(w.h->packedMotions+((id*7)%kIds)*0x80+0x60,&moving,4);
+            }
+            nextBind=At<float*>(parts+kPartStride,kPartBind);
+            return c;
+        }
+        return nullptr;
+    };
+    auto* c=prepare();
+    CHECK(c,"two active bodies available");
+    if(!c)return;
+    calls.clear();stock.bonesToProxies(c);
+    CHECK(!nextBind && velocityCalls==2,"first callback changed the later bind");
+    const auto ref=Take(w);
+    c=prepare();
+    BodyStats stats{};
+    calls.clear();Immediate(stock,c,stock.setNodeMatrix,stats);
+    CHECK(!nextBind && velocityCalls==2 && Same(ref,Take(w),"write before next bind"),
+          "next body must see a binding changed by the preceding callback");
+    std::puts("synchronous vehicle/fortress: live bindings, original velocity and node writes, 3 MXCSR controls");
+}
+
+void SmallPoseWake(World& w) {
+    // A real semaphore with the worker deliberately held outside the
+    // whole window. This makes both the signal count and the in-order
+    // game-thread rescue deterministic, even on a single-core runner.
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"sleeping worker fixture");return;}
+    const auto l=Build(w,51,5,8,false);
+    calls.clear();RunStock(l);
+    const auto ref=Take(w);
+    Build(w,51,5,8,false);
+    calls.clear();
+    e.threadCount=1;
+    e.sleepers.store(1);
+    e.Open();
+    e.Register(l.containers[0],true);
+    CHECK(e.Backlog() && e.pending==1 && e.stats.heldSignals==1 && !e.stats.wakeCalls &&
+          WaitForSingleObject(e.nap,0)==WAIT_TIMEOUT,"single frozen task is published without a wake");
+    e.Flush(Reason::kBoxQuery);
+    CHECK(!e.pending && !e.Backlog() && e.stats.committed==1 && e.stats.ranByGame==1,
+          "same original query boundary even with sleeping workers");
+    e.Register(l.containers[1],true);
+    e.Register(l.containers[2],true);
+    CHECK(e.pending==2 && e.stats.wakeCalls==1 && !e.sleepers.load() &&
+          WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"second pending pose signals the sleeper exactly once");
+    e.Flush(Reason::kDelete);
+    e.sleepers.store(1);
+    e.Register(l.containers[3],false);
+    CHECK(e.stats.wakeCalls==2 && WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"live input always wakes immediately");
+    e.Flush(Reason::kPlugin);
+    e.sleepers.store(1);
+    e.Register(l.containers[4],true);
+    e.Close();
+    CHECK(e.stats.committed==5 && e.stats.ranByGame==5 && e.stats.heldSignals==3 &&
+          Same(ref,Take(w),"wake policy"),"all work and original callback order retained");
+    const auto large=Build(w,41,32,96,false);
+    unsigned char* big=nullptr;
+    for(auto* c:large.containers)if(At<std::uint64_t>(c,kCPartCount)>80){big=c;break;}
+    CHECK(big,"large body fixture");
+    if(big) {
+        e.Open();
+        e.Register(big,true);
+        CHECK(e.tasks[0].r.actionCount>Engine::kSmallPose && e.stats.wakeCalls==3 &&
+              WaitForSingleObject(e.nap,0)==WAIT_OBJECT_0,"large captured pose always wakes immediately");
+        e.Close();
+    }
+    e.threadCount=0;
+    e.sleepers.store(0);
+    e.Shutdown();
+    std::puts("small poses: first job claimable, second wakes, live and large jobs wake immediately");
+}
+
+void SparseArena() {
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"sparse arena init");return;}
+    MEMORY_BASIC_INFORMATION info{};
+    CHECK(e.arena.size==Engine::kArenaBytes && e.shadowArena.size==Engine::kShadowArenaBytes,
+          "full size reserved for both arenas");
+    CHECK(e.arena.committed.load()==4*Arena::kBlock && !e.shadowArena.committed.load(),
+          "only the 256 KiB hot prefix is committed");
+    CHECK(VirtualQuery(e.arena.base,&info,sizeof(info)) && info.State==MEM_COMMIT &&
+          info.RegionSize>=4*Arena::kBlock,"initial prefix is writable storage");
+    CHECK(VirtualQuery(e.arena.base+4*Arena::kBlock,&info,sizeof(info)) && info.State==MEM_RESERVE,
+          "unreached main arena has no commit charge");
+    CHECK(VirtualQuery(e.shadowArena.base,&info,sizeof(info)) && info.State==MEM_RESERVE,
+          "disabled reference checks cost no committed data pages");
+    constexpr unsigned threads=8;
+    constexpr std::size_t bytes=2*Arena::kBlock-16;
+    std::array<unsigned char*,threads> results{};
+    std::thread workers[threads];
+    std::atomic<bool> go{false};
+    for(unsigned i=0;i<threads;++i)workers[i]=std::thread([&,i]{
+        while(!go.load(std::memory_order_acquire))_mm_pause();
+        results[i]=static_cast<unsigned char*>(e.arena.Take(bytes));
+        if(results[i])std::memset(results[i],static_cast<int>(i+1),bytes);
+    });
+    go.store(true,std::memory_order_release);
+    for(auto& worker:workers)worker.join();
+    for(unsigned i=0;i<threads;++i) {
+        const auto* p=results[i];
+        CHECK(p && p[0]==i+1 && p[bytes-1]==i+1 &&
+              std::all_of(p,p+bytes,[i](unsigned char b){return b==i+1;}),
+              "separate committed chunk %u",i);
+    }
+    CHECK(e.arena.committed.load()==threads*2*Arena::kBlock,"worker growth commits just the required blocks");
+    CHECK(!e.arena.Take(Engine::kArenaBytes) && !e.arena.Take(~std::size_t{0}),"arena exhaustion hands back");
+    e.arena.used.store(0);
+    CHECK(e.arena.Take(bytes)==e.arena.base && e.arena.committed.load()==threads*2*Arena::kBlock,
+          "next batch reuses existing pages at the same address");
+    CHECK(e.shadowArena.Take(sizeof(Result)) && e.shadowArena.committed.load()==Arena::kBlock,
+          "first reference lazily commits one block");
+    CHECK(!e.shadowArena.Grow(e.shadowArena.size+1),"cannot grow beyond reserved shadow space");
+    e.Shutdown();
+    CHECK(!e.arena.committed.load() && !e.shadowArena.committed.load(),"both arenas released");
+    std::puts("sparse arena: 256 KiB initial commit, full 18 MiB capacity, parallel extensions and reuse");
+}
+
+void DetachedPose(World& w) {
+    Engine e;
+    CHECK(e.Init(image,0),"capture fixture init");
+    const auto l=Build(w,97,300,40,false);
+    std::vector<Result> reference(l.containers.size());
+    e.Open();
+    for(std::size_t i=0;i<l.containers.size();++i) {
+        e.Register(l.containers[i],true);
+        auto& result=reference[i];
+        result.status=Compute(e.stock,l.containers[i],result,e.shadowArena);
+    }
+    // Poison every live pose, node, body and container. The worker must
+    // finish using only its frozen input, even when no worker ran yet.
+    DWORD was=0;
+    const auto bytes=(w.used+4095)&~std::size_t{4095};
+    CHECK(VirtualProtect(w.base,bytes,PAGE_NOACCESS,&was),"hide native input");
+    unsigned index=0,finished=0;
+    while(e.TryClaim(index)) {
+        e.Run(index);
+        const auto& result=e.tasks[index].r;
+        CHECK(result.status==kOk && SameResult(result,reference[index],nullptr),
+              "captured result changed for inaccessible game data, task %u",index);
+        ++finished;
+    }
+    DWORD ignored;
+    CHECK(VirtualProtect(w.base,bytes,was,&ignored),"restore native input");
+    CHECK(finished==l.containers.size(),"finished %u captured tasks",finished);
+    e.Close();
+    CHECK(e.stats.committed==finished && !e.stats.handedBack,"all captured tasks committed");
+    e.Shutdown();
+    CHECK(!e.tasks && !e.pendingSet && !e.arena.base,"fixture releases task storage");
+    std::puts("captured compute: 300 frozen inputs bit-identical with all native memory inaccessible");
+}
+
+// HumanBase can advance a pose during the async window. The worker and
+// Havok must see the registration pose. A corrupt snapshot must still
+// fail the reference check and go back to the native path.
+void FrozenRepose(World& w) {
+    enum class Change { kAnimation,kCorrupt,kRebind };
+    for(const auto change:{Change::kAnimation,Change::kCorrupt,Change::kRebind}) {
+        Engine e;
+        CHECK(e.Init(image,0),"repose engine init");
+        e.shadowEvery=1;
+        const auto l=Build(w,97,40,24,false);
+        unsigned char* c=nullptr;
+        float* bone=nullptr;
+        float* binding=nullptr;
+        for(auto* current:l.containers) {
+            const auto count=At<std::uint64_t>(current,kCPartCount);
+            auto* const parts=At<unsigned char*>(current,kCParts);
+            for(std::uint64_t i=0;i<count;++i) {
+                auto* p=parts+i*kPartStride;
+                if(!p[kPartActive])continue;
+                const auto mode=At<unsigned>(p,kPartMode);
+                if(mode!=1 && mode!=2)continue;
+                if(mode==2) {
+                    binding=At<float*>(p,kPartBind);
+                    bone=reinterpret_cast<float*>(At<unsigned char*>(At<const void*>(binding,0x40),0)+0xB0);
+                    c=current;
+                }
+                break;
+            }
+            if(c)break;
+        }
+        CHECK(c && bone,"repose fixture has a body target");
+        if(!c || !bone){e.Shutdown();return;}
+        calls.clear();
+        if(change==Change::kRebind){bone[12]+=1000.0f;binding[12]+=100.0f;}
+        e.stock.bonesToProxies(c);
+        if(change==Change::kAnimation)bone[12]+=1000.0f;
+        const auto ref=Take(w);
+        Build(w,97,40,24,false);
+        calls.clear();
+        e.Open();
+        e.Register(c,true);
+        if(change==Change::kCorrupt)e.tasks[0].inputs.bones[0].matrix[12]+=1000.0f;
+        else bone[12]+=1000.0f;
+        if(change==Change::kRebind)binding[12]+=100.0f;
+        e.Close();
+        CHECK(Same(ref,Take(w),"repose"),"registration pose or native fallback lost");
+        if(change!=Change::kAnimation) {
+            CHECK(e.stats.mismatches==1 && e.stats.handedBack==1 && e.disabled && !e.stats.committed &&
+                  !e.stats.poseAdvanced,"corrupt snapshot or changed bind was accepted");
+        } else {
+            CHECK(e.stats.captureChecked==1 && e.stats.poseAdvanced==1 && !e.stats.mismatches &&
+                  !e.stats.handedBack && !e.disabled,"advance misidentified as mismatch");
+        }
+        e.Shutdown();
+    }
+    std::puts("repose: animation preserved, corruption and simultaneous binding changes rejected");
+}
+
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
 void HandBack(World& w) {
+    {
+        // A corruption detected while Register flushes a duplicate must
+        // immediately stop that very registration from publishing work.
+        Engine e;
+        CHECK(e.Init(image,0),"duplicate hand-back init");
+        const auto l=Build(w,31,40,24,true);
+        DWORD old=0;
+        CHECK(VirtualProtect(l.faultBind,4096,PAGE_READWRITE|PAGE_GUARD,&old),"duplicate guard");
+        e.Open();
+        e.Register(l.containers[0]);
+        e.Register(l.containers[0]);
+        CHECK(e.disabled && !e.open && !e.pending && e.stats.faults==1 &&
+              e.stats.registered==1 && e.stats.inlineCalls==1 && e.stats.handedBack==1,
+              "fault during duplicate flush immediately disables publication");
+        e.Close();e.Shutdown();
+    }
+    {
+        calls.clear();
+        RunStock(Build(w,31,40,24,false));
+        const auto ref=Take(w);
+        Engine e;
+        CHECK(e.Init(image,0),"storage fallback init");
+        // No arena storage at all is equivalent to a request that the
+        // OS cannot satisfy. The original call must still run in order.
+        e.arena.size=0;
+        const auto l=Build(w,31,40,24,false);
+        calls.clear();
+        RunEngine(e,l,1);
+        CHECK(e.stats.captureFallback && e.stats.overflows==e.stats.captureFallback &&
+              e.stats.captureFallback+e.stats.committed==l.containers.size() &&
+              Same(ref,Take(w),"storage pressure"),"preserve native output without scratch storage");
+        e.Shutdown();
+    }
     {
         calls.clear();
         RunStock(Build(w,31,40,24,true));
@@ -329,12 +718,16 @@ void HandBack(World& w) {
         const Snapshot ref=Take(w);
         auto* const e=new Engine();
         CHECK(e->Init(image,2),"engine init");
-        const Layout l=Build(w,37,3,1200,false);
-        calls.clear();
-        RunEngine(*e,l);
-        CHECK(Same(ref,Take(w),"overflow"),"overflow hand-back differs from stock");
-        unsigned big=0;for(auto* c:l.containers)big+=At<std::uint64_t>(c,kCPartCount)>kMaxParts;
-        CHECK(e->stats.overflows==big,"overflows %u, containers over the limit %u",e->stats.overflows,big);
+        for(const bool capture:{false,true}) {
+            const Layout l=Build(w,37,3,1200,false);
+            calls.clear();
+            e->stats.Reset();
+            RunEngine(*e,l,capture ? 1u : 0u);
+            CHECK(Same(ref,Take(w),"overflow"),"overflow hand-back differs from stock");
+            unsigned big=0;for(auto* c:l.containers)big+=At<std::uint64_t>(c,kCPartCount)>kMaxParts;
+            CHECK(e->stats.overflows==big,"overflows %u, containers over the limit %u",e->stats.overflows,big);
+            CHECK(e->stats.captureFallback==(capture ? big : 0u),"overflow fallback captured exactly once");
+        }
         e->Shutdown();delete e;
     }
     std::puts("hand-back: worker fault (guard page) and part overflow run the stock code, results identical");
@@ -456,12 +849,66 @@ void Signatures() {
     for(const auto& r:kCodeRanges)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"fingerprint EDF+0x%X",r.begin);
     CHECK(!std::memcmp(image+kWindowOpen,kCallLock,5) && !std::memcmp(image+kWindowClose,kCallUnlock,5),"window calls");
     CHECK(!std::memcmp(image+kRegisterInsect,kCallInsect,5) && !std::memcmp(image+kRegisterHuman,kCallHuman,5),"register calls");
+    for(const auto& r:kHumanoidPath)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"humanoid path EDF+%X",r.begin);
+    CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
+    const CodeRange hordePaths[]{kBasicAnimPath,kUfo507Path,kUfo515Path,kNephilaPath};
+    CHECK(OriginalSequence(image,hordePaths),"horde enemy slot5 paths");
+    for(const unsigned site:{kRegisterBasicAnim,kRegisterUfo507,kRegisterUfo515,kRegisterNephila})
+        CHECK(image[site]==0xE8 && site+5+static_cast<unsigned>(At<std::int32_t>(image,site+1))==kBonesToProxies,
+              "horde register call EDF+0x%X",site);
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
-    std::printf("signatures: %zu code ranges, 4 calls, %u gate sites match\n",std::size(kCodeRanges),kGateCount);
+    CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode),"ordered body and motion signatures");
+    const CodeRange syncPaths[]{kVehiclePath,kFortressPath};
+    CHECK(OriginalSequence(image,syncPaths) && !std::memcmp(image+kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)) &&
+          image[kImmediateFortress]==0xE8 && image[kNodeWrite]==0xE8,"vehicle tail and synchronous fortress calls");
+    const CodeRange changed[]{{kBodyQuaternion,0x98BF22,kRotationCode[1].fnv^1ull}};
+    CHECK(!OriginalSequence(image,changed),"modified conversion refused");
+    CHECK(At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
+          At<unsigned char*>(image+kReader,0xF8)==image+kReadMotion,"native reader slots");
+    std::printf("signatures: %zu code ranges, all proxy calls and %u gate sites match\n",
+                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(hordePaths)+std::size(kRotationCode)+std::size(kMotionCode)+std::size(syncPaths),kGateCount);
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}
-void Timing(World& w) {
+// Keep the same published actions for both commit routes. The
+// benchmark includes live velocity writes, detached-body transforms,
+// rest checks and node callbacks, but no new registration or worker time.
+void CommitTiming(World& w) {
+    const auto l=WithNativeReader(w,600,40);
+    Engine e;
+    if(!e.Init(image,0)){CHECK(false,"commit timing init");return;}
+    e.Open();
+    for(auto* c:l.containers)e.Register(c,true);
+    unsigned index=0;
+    while(e.TryClaim(index))e.Run(index);
+    CHECK(e.pending==l.containers.size(),"commit timing keeps every body");
+    Stock wrappers=e.stock;
+    wrappers.reader=nullptr;wrappers.bodyQuaternion=nullptr;
+    auto run=[&](const Stock& route) {
+        BodyStats report{};
+        calls.clear();
+        for(unsigned i=0;i<e.pending;++i)Commit(route,e.tasks[i].c,e.tasks[i].r,report);
+        return report;
+    };
+    run(wrappers);
+    const auto native=run(wrappers);
+    const auto ref=calls;
+    const auto prepared=run(e.stock);
+    CHECK(calls==ref && native.native==prepared.prepared && native.unchanged==prepared.unchanged &&
+          prepared.direct==prepared.prepared+prepared.unchanged,"same exact body calls in timing fixture");
+    std::array<double,5> a{},b{};
+    for(unsigned round=0;round<5;++round)for(unsigned pass=0;pass<2;++pass) {
+        const auto fast=(round^pass)&1;
+        const auto t0=std::chrono::steady_clock::now();
+        for(unsigned rep=0;rep<8;++rep)run(fast ? e.stock : wrappers);
+        (fast ? b : a)[round]=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-t0).count()/8;
+    }
+    std::printf("body commit: %u reads, %u rotated, %u unchanged; wrappers %.1f us -> prepared %.1f us (median of five)\n",
+                prepared.direct,prepared.prepared,prepared.unchanged,Median(a),Median(b));
+    e.Close();e.Shutdown();
+}
+
+void Timing(World& w,bool capture) {
     const Layout l=Build(w,53,600,16,false);
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
     auto* const e=new Engine();
@@ -475,7 +922,7 @@ void Timing(World& w) {
             calls.clear();
             const auto t0=std::chrono::steady_clock::now();
             for(unsigned rep=0;rep<10;++rep) {
-                if((pass^round)&1){e->Open();for(auto* c:l.containers)e->Register(c);e->Close();}
+                if((pass^round)&1){e->Open();for(auto* c:l.containers)e->Register(c,capture);e->Close();}
                 else for(auto* c:l.containers)stock(c);
             }
             const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count()/10;
@@ -485,8 +932,11 @@ void Timing(World& w) {
     const double compute=static_cast<double>(e->stats.computeTicks.load());
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);
     const double commitMs=static_cast<double>(e->stats.commitTicks)*1000/static_cast<double>(f.QuadPart)/50,computeMs=compute*1000/static_cast<double>(f.QuadPart)/50;
-    std::printf("timing: 600 containers a frame, stock %.3f ms -> registered + %u workers %.3f ms (median of five); "
-                "of which compute %.3f ms (parallel, summed over threads), serial commit %.3f ms\n",Median(a),workers,Median(b),computeMs,commitMs);
+    CHECK(e->stats.committed==30000 && e->stats.captures==(capture ? 30000u : 0u) && !e->stats.handedBack,
+          "timing used all requested tasks without a native fallback");
+    std::printf("timing (%s): 600 containers a frame, stock %.3f ms -> registered + %u workers %.3f ms (median of five); "
+                "of which compute %.3f ms (parallel, summed over threads), serial commit %.3f ms\n",
+                capture ? "captured" : "live",Median(a),workers,Median(b),computeMs,commitMs);
     e->Shutdown();delete e;
 }
 }  // namespace
@@ -514,9 +964,17 @@ int main(int argc,char** argv) {
     Signatures();
     PureCompute(w);
     Equivalence(w);
+    NativeReader(w);
+    ImmediateBodies(w);
+    SmallPoseWake(w);
+    SparseArena();
+    DetachedPose(w);
+    FrozenRepose(w);
     HandBack(w);
     Triggers(w);
-    Timing(w);
+    CommitTiming(w);
+    Timing(w,false);
+    Timing(w,true);
     if(failures){std::printf("object update multithread: %d failures\n",failures);return 1;}
     std::puts("object update multithread: all checks passed");
     return 0;

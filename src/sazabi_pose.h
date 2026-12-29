@@ -2,7 +2,7 @@
 // tools/sazabi_pose_view.py renders what it writes onto the real model). Every sz_ bone of pylib/sazabi_model.py's
 // skeleton is bound level (identity rotation at its joint), so the local matrix the plugin writes (bone record +0x70)
 // is a rotation's three rows over the bind translation, or a translation of its own (Pose::pos). The engine composes
-// world = local x parent's world (docs/sazabi-re.md §2).
+// world = local x parent's world (docs/re/sazabi-re.md §2).
 //
 // Conventions (row vectors, v' = v M, the rows of M the images of x, y, z; the model's axes x left, y up, z forward):
 //   a child's model rotation = its local rotation x its parent's model rotation (applied first, then the parent's);
@@ -124,6 +124,7 @@ inline M3 Align(const float* a,const float* b) {
 // network carries are its own (sazabi_net.h Pose); the rest every machine works out for itself (sazabi.cpp Pose: from the
 // velocity, the turn and the arms' state it holds anyway), so sazabi_anim.h's animator runs the same on every machine.
 struct PoseInput {
+    float cutTarget[3]{};   // locked surface, in root space; zero for free swings
     float t=0.0f;           // s, the mech's own clock (idle breathing)
     float gait=0.0f;        // rad, the flight's walk phase (sent; sazabi_anim.h steps its own, Anim::phase)
     float stride=0.0f;      // 0 standing .. 1 a full run (sent; the animator reads move instead)
@@ -290,7 +291,7 @@ constexpr float kBoostThigh=15.0f,kBoostKnee=25.0f;
 // (sazabi_arms.inc Tomahawk times it and strikes mid-strike; sazabi_anim.h draws it). 0 the diagonal cut (its wind-up
 // also draws the tomahawk off the shield when it was put away), 1 the slash across, 2 the overhead chop.
 struct SwingTime { float secs[3]; };
-inline constexpr SwingTime kCombo[3]={{{0.30f,0.12f,0.22f}},{{0.16f,0.10f,0.22f}},{{0.22f,0.12f,0.40f}}};
+inline constexpr SwingTime kCombo[3]={{{0.36f,0.21f,0.21f}},{{0.16f,0.19f,0.21f}},{{0.31f,0.24f,0.42f}}};
 // swing `c`'s length (s), and where its wind-up ends and its strike ends (u).
 inline float SwingSec(int c) { const SwingTime& w=kCombo[c<0 ? 0 : c>2 ? 2 : c]; return w.secs[0]+w.secs[1]+w.secs[2]; }
 inline float WindEnd(int c) { const SwingTime& w=kCombo[c<0 ? 0 : c>2 ? 2 : c]; return w.secs[0]/SwingSec(c); }

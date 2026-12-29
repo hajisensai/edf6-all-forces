@@ -1,6 +1,6 @@
 // The squads that follow a player get in and out with that player, and the seats are handed out by distance -- the pure
 // part (src/npcai.cpp drives it; tools/ride_along_check.cpp checks it offline). No game, no Windows.
-// Test site #45 (2026-11-10, the maintainer: 「45 做」; docs/feedback-2026-11-10-wheel-follow.md):
+// Test site #45 (2026-11-10, the maintainer: 「45 做」; docs/feedback/feedback-2026-11-10-wheel-follow.md):
 //  - 「玩家登上载具时，跟随的 NPC 自动上车坐乘客座，玩家下车时 NPC 自动跟随下车」: a recruited squad with no order of its own
 //    (it marches round its player: mapcmd Order::none) is sent into the vehicle its player has just got into -- the
 //    passenger seats first, then the gunners'; never the driver's (the player chose the vehicle and who drives it). Those
@@ -9,7 +9,7 @@
 //    While the player stays in, the squad is offered the seats again every kRetryMs (a seat given up, a member that
 //    came late), until a map order is given to the squad: from then on it is the player's (quiet) until the player's
 //    vehicle changes again.
-//  - 「运兵车和运输直升机与 NPC 协同 … NPC 不抢载具、自动分配」 (its least part, docs/plan-2026-11-10-transport-coop.md): a
+//  - 「运兵车和运输直升机与 NPC 协同 … NPC 不抢载具、自动分配」 (its least part, docs/plans/plan-2026-11-10-transport-coop.md): a
 //    squad's members get the seats nearest them, not the first free seat in member order; the seats a member of another
 //    squad is walking to stay reserved for it (npcai.cpp Reserved) and are not offered.
 //  - 「首次情境提示 … 在图标位置显示「按 M 键进行指挥」」: the first time the player on foot comes near a squad the map can

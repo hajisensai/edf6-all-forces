@@ -1,6 +1,6 @@
 """The installer's and the tools' language, for everything they show the player (prompts, questions, progress, errors).
 
-The maintainer, 2026-11-10: 「同时支持一下英文版本」; 2026-12-11: more languages to come (docs/i18n.md). The languages
+The maintainer, 2026-11-10: 「同时支持一下英文版本」; 2026-12-11: more languages to come (docs/notes/i18n.md). The languages
 are i18n/languages.json's (the plugins' too); the language follows Windows' display language (Simplified Chinese,
 Traditional Chinese, Japanese, ...: the matching language when it has one, else English); `installer.py --lang CODE`
 (or EDF6_LANG=CODE) overrides it. The choice is put in the environment (ENV) so the processes the installer starts

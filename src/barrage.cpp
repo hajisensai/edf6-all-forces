@@ -1,4 +1,4 @@
-// The long-range barrages (docs/plan-2026-10-25-strikes.md §1.1; the user, 2026-10-25: 「攻击都做，实现方案可以随你」): a
+// The long-range barrages (docs/plans/plan-2026-10-25-strikes.md §1.1; the user, 2026-10-25: 「攻击都做，实现方案可以随你」): a
 // barrage entry of the map's support bar (tools/calls.py brings 'barrage', airstrike.cpp kStrikes; since 2026-10-26 no
 // weapon) starts one at the point clicked (airstrike.cpp SupportStrikeAt); BarrageTick fires its rounds as
 // src/barrage_plan.h planned them, and every round is flown along its curve by the plugin. Its area is warned of on the
@@ -35,6 +35,7 @@
 #include "barrage_net.h"
 #include "barrage_net_protocol.h"
 #include "barrage_plan.h"
+#include "barrage_stream.h"
 #include "command_identity.h"   // SenderIsPlayer
 #include "edf41classes.h"   // WeakRef
 #include "heli.h"           // MapRay, VisitEnemiesOf
@@ -64,7 +65,7 @@ using barrage::Kind;
 using barrage::Round;
 using barrage::kMaxRounds;
 
-// RocketBullet01 (RTTI .?AVRocketBullet01@@): its update and what it does with its core (docs/plan-2026-10-25-strikes.md §1.1).
+// RocketBullet01 (RTTI .?AVRocketBullet01@@): its update and what it does with its core (docs/plans/plan-2026-10-25-strikes.md §1.1).
 constexpr std::size_t kVtable=0x17A38E8,kSlotUpdate=5;
 constexpr unsigned kUpdate=0x287E40,kCoreStepCall=0x287F4A,kBirthHit=0x231EEF;
 // MissileBullet01 computes the oriented model from its own m/frame velocity, then uses 0x235540 to pass the
@@ -140,8 +141,8 @@ void Finish(int i,const char* why) noexcept {
     s.on=false;s.by=nullptr;
 }
 
-// The height of what stands at (x, z) (terrain or a roof), from well over the marked point's height down; `y` with none.
-float Top(float x,float z,float y) noexcept { return groundsnap::Height(x,y,z,2500.0f,1500.0f,&MapFixedRay); }
+// A placed roof or terrain wins. Beyond loaded tiles, use the pending surface.
+float Top(float x,float z,float y) noexcept { return barrage::PlanHeight(x,z,y,&MapFixedRay,&StreamWorldForecastHeight); }
 
 // The guided rockets' aims: the enemies of the caller's side within kGuidedReach of the mark, nearest it first.
 struct Aims {
@@ -884,6 +885,9 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
         setup.target[1],setup.target[2],s.n,static_cast<float>(s.end)/60.0f,s.damage,
         s.kind==Kind::guided ? (aims.n ? ", aimed at enemies" : ", no enemy near: round the mark") : "");
     if(!s.n)return BarrageResult::noRounds;
+    // Replayed calls use the same path as the caller. No occupancy is
+    // booked by a request that failed validation or made no rounds.
+    StreamWorldHoldLocal(setup.target,barrage::Footprint(setup.target,s.rounds,s.n),60000);
     WarnBarrage(kind,setup.target,heading,s.end,steel);
     if(s.kind==Kind::ether)RuneBeaconShow(setup.target,s.rounds,s.n);   // its pillars' light, every machine
     if(!caller)return BarrageResult::noCaller;   // the warning alone (a peer's barrage with nothing here to fire it)
@@ -899,7 +903,6 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,
     }
     std::int32_t team=0;
     __try { team=At<std::int32_t>(caller,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return BarrageResult::noCaller;}
-    if(at)StreamWorldHoldLocal(at,256.0f,60000);   // the streamed ground under the barrage while its rounds come down
     return Start(kind,caller,team,at,heading,damage,IsPlayer(caller),steel);
 }
 

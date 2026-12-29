@@ -1,4 +1,4 @@
-// The jets' sorties (docs/plan-2026-10-25-strikes.md §1.2; the user's strike list, 2026-10-25: 「打一轮就走」): a sortie
+// The jets' sorties (docs/plans/plan-2026-10-25-strikes.md §1.2; the user's strike list, 2026-10-25: 「打一轮就走」): a sortie
 // call's jets (tools/calls.py `sortie`, its SupportAircraft::sortie: ActivateSupportAircraft, jet_spawn.cpp) come in from
 // off the map through the support deployment as every call's, make one pass of their kind at the mark and withdraw
 // (Away follows the sortie heading to the mission boundary, where the dispatcher deletes it with its crew). Their

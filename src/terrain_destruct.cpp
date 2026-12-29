@@ -1,5 +1,5 @@
 // Terrain destruction (ini TerrainDestruction; the pure part is terrain_destruct_logic.h, the data Mods\MAP\<NAME>.DESTRUCT
-// written by the installer, docs/destruct-format.md). A blast (the area damage 0x542860, its GDI in rcx: +0x30 centre,
+// written by the installer, docs/notes/destruct-format.md). A blast (the area damage 0x542860, its GDI in rcx: +0x30 centre,
 // +0x50 damage, +0x58 radius, +0x60 demolition flags) digs the terrain piece it lands on. The host computes
 // CentreDepth from the ability to break buildings, damage, radius and terrain hardness. Blasts without demolition
 // capability, damage or radius leave the terrain intact. A crater is f(map, event): the host numbers each piece's
@@ -8,7 +8,7 @@
 // periodic hash round repairs a guest's piece that differs with the host's grid (terrain_destruct_net.h, channel TDIG).
 //
 // What is changed, per placed piece (only pieces placed once on the map: TerrainShare draws every placement of an FMB
-// from one decode, docs/map-redesign-re-fmbrt.md conclusion 3):
+// from one decode, docs/re/map-redesign-re-fmbrt.md conclusion 3):
 //  - render: the leaf chunk L (0x10D8A0's block +0x10) is drawn through L+0xF8. The original geometry is copied on the
 //    CPU when the chunk is built (calls 0x10C940 / 0x10C9A0 into 0x10D8A0, the device in rdx); a dug leaf is rebuilt
 //    on the depth grid (Rebuild: subdivided, normals recomputed) into a new chunk image G (a copy of L with its own
@@ -32,14 +32,24 @@
 #include "map_data_fingerprint.h"
 #include "voxel_rules.h"
 #include "terrain_destruct.h"
+#include "wind_ground_sources.h"
 #include "blast_effects.h"
 #include "streamworld.h"
+#include "streamworld_fringe.h"
 #include "streamworld_props.h"
 #include "edf41.h"
 #include "terrain_destruct_logic.h"
+#include "terrain_blast_queue.h"
 #include "terrain_grass.h"
+#include "gpufx/gpufx_foliage.h"
+#include "map_wind_runtime.h"
+#include "gpufx/foliage_render.h"
+#include "render_coverage.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
+#include "terrain_placement.h"
+#include "gpufx/gpufx_world_geometry.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include "terrain_props.h"
 #include "building_structure_runtime.h"
 #include "building_ground_index.h"
@@ -112,12 +122,13 @@ constexpr std::size_t kChunkSize=0x190,kChunkSelf=0xF8,kChunkVb=0x140,kChunkMesh
 // OBB handed to umbra, the world matrix; 0x11B30C0 places a render object's umbra object by such an OBB.
 constexpr std::size_t kChunkBox=0x10,kChunkRender=0x30,kChunkObb=0xB0,kChunkWorld=0x100,kUmbraPlace=0x11B30C0;
 const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
-// Havok (docs/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
+// Havok (docs/re/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
 constexpr std::size_t kHavokGlobal=0x20B2958;
 constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
 const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
-constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x20,kBodySize=0xB0,kBodyPos=0x30,
-                      kBodyId=0x50,kBodyShape=0x78;
+constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x20,kBodyPos=0x30;
+using terraindig::hk::kBodySize;
+using terraindig::hk::kBodyShape;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
                       kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
 // Compounds and their instances (the merged model compound that holds the underlay, the ground compounds): the walk is
@@ -127,12 +138,12 @@ using terraindig::hk::kInstanceEnabled;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
 constexpr int kMostShallowLogs=8;   // blasts too small to dig (HostBlasts): kept off kMostLogs' budget
-constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
+constexpr std::size_t kMostHeard=256;   // debug key, melt and mute requests only, not actual area blasts
 constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
 // The game thread's share of a dig, per tick: the dug geometry built by the redraw worker published until its budget
 // is spent (at least one each tick: a large leaf's buffers take what they take).
 constexpr double kPublishBudgetMs=2.0;
-// City model blocks (docs/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
+// City model blocks (docs/re/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
 // material, MDB mesh header, p6) -> char, called from 0x1106360 alone (0x1106435). The mesh record (0x70): +0x18 the
 // index count, +0x58 the geometry object (0x140; +0x50 its shared_ptr control block, left alone), both read each frame
 // by the draw (DrawIndexed from index 0); +0x60 the topology (4 list, 5 strip). The geometry object: VB wrapper +0x00,
@@ -228,6 +239,14 @@ struct GroundPieces {
     explicit GroundPieces(std::shared_ptr<const terraindig::Destruct> owner):map(std::move(owner)),index(*map) {}
 };
 std::shared_ptr<GroundPieces> groundPieces;
+// Game-thread snapshot. This is acquired at the same time as PlaceBlocks,
+// before taking placeLock. A sample on a concave coastline can be in the
+// DESTRUCT rectangle yet outside the actual authored ground.
+std::shared_ptr<const terraindig::Destruct> blocksOf;
+std::shared_ptr<const streamworld::fringe::Landscape> nativeTerrain;
+bool PlacedSample(const terraindig::Destruct& d,float x,float z) noexcept {
+    return !nativeTerrain || blocksOf.get()!=&d || nativeTerrain->Native(x,z);
+}
 struct FloorRect {float x0,z0,x1,z1;};
 std::vector<FloorRect> changedFloors;   // game thread: told on (voxel::OnGroundChanged) after releasing placeLock
 
@@ -238,7 +257,8 @@ struct Field {
     std::uint16_t* storage=nullptr;
     std::int32_t resX=0,resZ=0;
     float hScale=0,hOff=0,yBase=0;
-    std::uint32_t body=0;           // the world's body holding `top`
+    std::uint32_t body=terraindig::hk::kInvalidBody;   // full ID of the body holding `top`
+    const unsigned char* world=nullptr;                // identity only, never dereferenced
 };
 struct Published {
     unsigned char* chunk=nullptr;   // L (a block: null)
@@ -266,7 +286,7 @@ struct Placed {
     std::uint32_t instance=0,piece=0;
     float m[16]={};
     std::shared_ptr<const terraindig::Destruct> d;
-    bool resolved=false,usable=false;
+    bool resolved=false,usable=false,fieldAway=false;
     bool levelled=false;   // its height field was found (Levelled): the ground is asked for whether or not it is dug here
     terraindig::LookAgain unlevelled;   // it was not, yet: its body may still be on its way into the world
     bool block=false;   // a city model block (no Fmex: placed from the DESTRUCT instance, PlaceBlocks)
@@ -424,8 +444,34 @@ std::map<std::pair<std::uint64_t,std::size_t>,std::list<RedrawJob>::iterator> qu
 std::vector<Redrawn> done;
 bool workerUp=false;
 using ScarKey=std::pair<std::uint64_t,std::size_t>;
-std::map<ScarKey,std::shared_ptr<const scars::Patch>> scarPatches;
+std::map<ScarKey,terraindig::PlacedScar> scarPatches;
 std::mutex scarLock;
+// Game thread. The renderer also reads this under scarLock. Placement
+// matrices, DESTRUCT box tests, damage messages, jobs and the building
+// foundation index never change coordinate systems when the room moves.
+terraindig::PlacementFrame terrainFrame;
+void MoveTerrainFrame(const float* off) noexcept {
+    // A late peer may first see a placed field while its fixed body is
+    // parked at the edge of the physics window. A lookup at that time
+    // must not permanently consume the ledger's events. Retry once at
+    // the next origin, never on each tick. Resolved fields keep their
+    // original samples and their progress.
+    if(!terrainFrame.AtHome()) {
+        AcquireSRWLockExclusive(&placeLock);
+        for(auto& entry:placed) {
+            auto& p=entry.second;
+            if(!p.fieldAway || p.usable)continue;
+            p.resolved=p.fieldAway=false;
+            p.chunks.clear();p.leaves.clear();p.blocks.clear();
+            p.applied={};
+        }
+        ReleaseSRWLockExclusive(&placeLock);
+    }
+    const std::lock_guard<std::mutex> lock(scarLock);
+    if(off)terrainFrame.MoveOrigin(off);
+    else terrainFrame={};
+    for(auto& entry:scarPatches)entry.second.local.reset();
+}
 
 // Rebuild only emits new vertices for ground that was cut. Take the exact rendered triangles (including MDB's
 // rounded vertex positions). Interpolate the burn depth on the very same grid diagonal as the excavation.
@@ -681,7 +727,8 @@ std::deque<Redrawn> ready;   // built, not yet published (placeLock)
 struct Heard { float centre[3]; float radius,damage; std::uint16_t demolitionFlags; bool model; };   // model: blast_effects.h decides its crater
 SRWLOCK heardLock=SRWLOCK_INIT;
 std::vector<Heard> heard;
-std::vector<terraindig::Seen> seen;
+terraindig::blast::Recent seen;
+std::size_t failedBlasts=0;
 // The exhaust plumes' melting (TerrainMeltAt, plume_heat.cpp): a crater of a depth worked out by the plume's physics,
 // dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
 static_assert(plume::kMeltLayer==terraindig::kVoxelHeight,"a plume melt event is one voxel layer");
@@ -694,12 +741,13 @@ struct Muted { float centre[3]; ULONGLONG frame; };
 std::vector<Muted> muted;
 constexpr ULONGLONG kMutedFrames=3;
 constexpr float kMutedReach=0.1f;   // m: the bullet's centre against the asked one (a still bullet moves 0.001 m a frame)
-// The room's origin moved (origin_shift.h): what was heard and not yet dug. The placed pieces, their craters and scars are
-// an ordinary map's, whose origin never moves (a streamed map has no .DESTRUCT: tools/make_destruct_data.py).
+// The queued hits and the stream API are local. A host converts a hit to
+// map coordinates only as it enters the placed terrain ledger.
 OriginShiftHook originShift([](const float* off) noexcept {
+    MoveTerrainFrame(off);
     AcquireSRWLockExclusive(&heardLock);
     for(Heard& h:heard)AddOffset(h.centre,off);
-    for(terraindig::Seen& s:seen)AddOffset(s.centre,off);
+    seen.Each([&](terraindig::Seen& s) noexcept {AddOffset(s.centre,off);});
     for(Melt& m:melts)AddOffset(m.centre,off);
     for(Muted& m:muted)AddOffset(m.centre,off);
     ReleaseSRWLockExclusive(&heardLock);
@@ -722,6 +770,9 @@ bool Upright(const float* m) noexcept {
     const float d01=m[0]*m[4]+m[1]*m[5]+m[2]*m[6],d02=m[0]*m[8]+m[1]*m[9]+m[2]*m[10];
     return std::fabs(d01)<1e-3f && std::fabs(d02)<1e-3f && std::fabs(m[5]-1.0f)<1e-3f && std::isfinite(m[12]+m[13]+m[14]);
 }
+
+template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
+#include "gpufx/gpufx_world_cache.inc"
 
 // ------------------------------------------------------------------------------------------- the map's preload
 std::wstring GameDir() {
@@ -795,6 +846,10 @@ void MapLoading(const wchar_t* path) {
     if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);meshFilter.swap(meshes);}
     else{destruct.reset();filter.clear();meshFilter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
+    // Physical openings use the complete indexed models even when no
+    // GPUFX device exists. The smaller rendering selection is optional.
+    raycache::Begin(load==terraindig::Load::ok && !d->buildings.placements.empty() && Cfg().enabled ? d->hash : 0,
+                    Cfg().gpuFx && Cfg().gpuFxRayTracing);
     if(load==terraindig::Load::ok)
         Log("TERRAINDIG map %ls: %zu FMB pieces (%zu placed once, dug), %zu model blocks (%zu placed once, dug), %zu placements, "
             "hash %016llx",name.c_str(),fmb,fmbOnce,blocks,blocksOnce,d->instances.size(),static_cast<unsigned long long>(d->hash));
@@ -813,7 +868,6 @@ void __fastcall PreloadHook(void* mgr,const wchar_t* path,std::int32_t group,std
 bool Digging() noexcept { return Cfg().terrainDestruction || (plugin_net::Ready() && !OnlineHostOnly()); }
 
 // ------------------------------------------------------------------------------------- the chunk build: a CPU copy
-template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
 
 std::shared_ptr<LeafCopy> CopyLeaf(void* device,const unsigned char* payload) {
     if(!Readable(payload,0x30))return nullptr;
@@ -880,7 +934,7 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     return r;
 }
 
-// A model block's mesh as its MDB has it (the mesh header, docs/map-redesign-re-mdxground.md: flags[0] != 0 a strip,
+// A model block's mesh as its MDB has it (the mesh header, docs/re/map-redesign-re-mdxground.md: flags[0] != 0 a strip,
 // +0x0C the layout, +0x10 u16 stride, +0x12 u16 its element count, +0x14 vertices, +0x1C the vertex bytes, +0x20 u16
 // indices, +0x24 them, every offset from the header; a layout element 0x10: format, offset, channel, its name's offset
 // from the element), when it is one of meshFilter's: the counts, the stride and the decoded positions' box its MeshLeaf's.
@@ -943,6 +997,9 @@ std::shared_ptr<BlockCopy> CopyBlock(unsigned char* rec,void* device,unsigned ch
 }
 char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,const unsigned char* hdr,void* a6) {
     const char r=reinterpret_cast<MeshBuildFn>(image+kMeshBuild)(rec,device,a3,a4,hdr,a6);
+    if(r==1 && a4)raycache::Capture(static_cast<unsigned char*>(a4)-kMeshBuildResOff,hdr);
+    else if(auto* active=gpufx::worldgeo::streamedLoad)
+        active->FailedBuild(a4 ? static_cast<unsigned char*>(a4)-kMeshBuildResOff : nullptr);
     AcquireSRWLockShared(&dataLock);
     const bool wanted=!meshFilter.empty(),held=blockCopies.count(rec)!=0;
     ReleaseSRWLockShared(&dataLock);
@@ -960,7 +1017,11 @@ char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,
 // part before the last dot, lower case), what ResolveBlockMeshes matches a piece by.
 void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const wchar_t* name) {
     void* r=reinterpret_cast<HolderCtorFn>(image+kHolderCtor)(holder,archive,res,name);
-    if(!res || !name)return r;
+    if(!res || !name) {
+        if(auto* active=gpufx::worldgeo::streamedLoad)++active->nullHolder;
+        return r;
+    }
+    raycache::Name(res,name);
     AcquireSRWLockShared(&dataLock);
     const bool ours=!blockCopies.empty() && std::any_of(blockCopies.begin(),blockCopies.end(),
                                                          [&](const auto& e){ return e.second->res==res; });
@@ -1092,7 +1153,14 @@ void ReleaseChunks(Placed& p) noexcept {
     p.published.clear();
 }
 const unsigned char* HavokWorld() noexcept;
-const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept;
+const unsigned char* Body(const unsigned char* world,std::uint32_t id,const void* shape=nullptr) noexcept;
+// Pending restoration can outlive a placement. Check its original
+// world, body generation and root shape before touching stored pointers.
+bool FieldCurrent(const Field& f) noexcept {
+    if(!f.world || !f.top)return false;
+    const auto world=HavokWorld();
+    return world==f.world && Body(world,f.body,f.top);
+}
 // Destroys cached collision pairs / contact manifolds on `bodyId` and wakes sleeping bodies in its region (hknpWorld write
 // interface slot 47 = 0xE4F1D0(world+0x18, bodyId, 0) -> 0xDAC370 -> collisionCacheManager::destroyCollisionCachesForBodies).
 // Required whenever a compound instance's kInstanceEnabled bit changes, else narrowphase (0xED5C5C) dereferences null m_shape
@@ -1106,7 +1174,8 @@ void RebuildBody(const unsigned char* world,std::uint32_t bodyId) noexcept {
 // Havok as it was (placeLock held; the game thread, outside the physics step): the field's samples and the ground mesh
 // instances' flags.
 void PutBack(Undo& u) noexcept {
-    if(u.field.storage && u.si1>=0) {
+    if(!u.Empty() && !FieldCurrent(u.field)){u=Undo{};return;}
+    if(!u.samples.empty() && u.field.storage && u.si1>=0) {
         for(const auto& s:u.samples)u.field.storage[s.first]=s.second;
         reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(u.field.shape,u.si0,u.sj0,u.si1,u.sj1);
     }
@@ -1176,6 +1245,7 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
 // is put back whole first (its records and their geometry go with it), its Havok undo handed to the tick, and it is
 // resolved again on its next dig (a model loaded again builds new records); the records' copies go.
 void* __fastcall ModelResDtorHook(unsigned char* self,unsigned flags) {
+    raycache::Drop(self);
     AcquireSRWLockShared(&dataLock);
     const bool any=!blockCopies.empty(),named=resNames.count(self)!=0;
     ReleaseSRWLockShared(&dataLock);
@@ -1227,12 +1297,12 @@ const unsigned char* HavokWorld() noexcept {
     const unsigned char* world=holder+0x20;
     return At<const unsigned char*>(world,0)==image+kWorldVtbl ? world : nullptr;
 }
-const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept {
-    const std::uint32_t index=id&0xFFFFFFu;
+const unsigned char* Body(const unsigned char* world,std::uint32_t id,const void* shape) noexcept {
+    const std::uint32_t index=id&terraindig::hk::kSlotMask;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(!bodies || index>=At<std::uint32_t>(world,kWorldBodyCount))return nullptr;
+    if(!bodies || index==terraindig::hk::kSlotMask || index>=At<std::uint32_t>(world,kWorldBodyCount))return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
-    return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
+    return Readable(b,kBodySize) && terraindig::hk::SameBody(b,id,shape) ? b : nullptr;
 }
 // The piece's height field underlay: the field in the placement's space that is the one the installer wrote for the
 // piece's model (Piece::field: its first sample, steps and samples; terraindig::FieldIs). The field is one instance of
@@ -1262,6 +1332,8 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
     for(std::uint32_t k=0;bodies && k<count && k<0x400000;++k) {
         const unsigned char* b=bodies+static_cast<std::size_t>(k)*kBodySize;
         if(!Readable(b,kBodySize))continue;
+        const auto id=terraindig::hk::BodyIdAtSlot(b,k);
+        if(id==terraindig::hk::kInvalidBody)continue;
         auto* top=At<unsigned char*>(b,kBodyShape);
         if(!top)continue;
         terraindig::hk::Pose pose;
@@ -1284,8 +1356,9 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
             bool aligned=true;
             for(int col=0;col<3;++col)for(int e=0;e<3;++e)aligned=aligned && std::fabs(at.r[col*4+e]-p.m[col*4+e])<1e-3f;
             if(!aligned)return;
-            float local[3];
-            ToModel(p.m,at.t,local);
+            float local[3],room[3];
+            terrainFrame.ToRoom(at.t,room);
+            ToModel(p.m,room,local);
             if(std::fabs(local[1])>1.0f)return;
             ++fs->aligned;
             if(!terraindig::FieldIs(want,local[0],local[2],s[0],s[2],resX,resZ)) {
@@ -1295,7 +1368,7 @@ bool FindField(Placed& p,FieldSearch* fs) noexcept {
                 return;
             }
             if(++fs->matching>1)return;
-            p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1],k};
+            p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1],id,world};
             p.grid={local[0],local[2],s[0],s[2],resX,resZ};
         });
     }
@@ -1362,13 +1435,14 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
 }
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
-    p.resolved=true;
+    p.resolved=true;p.fieldAway=false;
     const double t0=NowMs();
     const terraindig::Piece& c=p.d->pieces[p.piece];
     if(p.block) {
         if(!ResolveBlockMeshes(p))return false;
         FieldSearch fs;
         if(!FindField(p,&fs)) {
+            p.fieldAway=!terrainFrame.AtHome();
             char what[96];
             std::snprintf(what,sizeof what," (block %s)",terraindig::PieceName(*p.d,c));
             LogNoField(p,what,fs);
@@ -1405,6 +1479,7 @@ bool Resolve(Placed& p) noexcept {
     }
     FieldSearch fs;
     if(!FindField(p,&fs)) {
+        p.fieldAway=!terrainFrame.AtHome();
         LogNoField(p,"",fs);
         return false;
     }
@@ -1481,7 +1556,8 @@ void UpdateGrass(Placed& p,const std::vector<std::uint32_t>& changedSurfaceKeys)
 // replaces the renderer's storage, replay the current terrain state on its new IDs.
 void RefreshGrass() {
     if(!grassWanted) {
-        if(!grassHook || placed.empty() || !Digging())return;
+        const auto& cfg=Cfg();
+        if(!grassHook || ((placed.empty() || !Digging()) && !(cfg.enabled && cfg.windSound)))return;
         grassWanted=true;   // start reading roots during the map's first frames, before the first crater
     }
     const auto root=At<const unsigned char*>(image,0x20B2990);
@@ -1575,7 +1651,7 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
 
 // The leaf's culling box grown over its dug geometry. L's model-space box (+0x10 centre, +0x20 half extents) and the
 // umbra object's OBB (+0xB0, rows: half x / y / z times the world matrix's rows +0x100, then the centre placed) are
-// the stock build's, tight on the original vertices (docs/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
+// the stock build's, tight on the original vertices (docs/re/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
 // deep and more) is culled whenever only the crater is in view, the ground under the player not drawn at all while
 // its collision holds him (live 2026-12-10). The render object L+0x30 passes the OBB to umbra through 0x11B30C0
 // (Object::setObjectToCellMatrix, and the object's bounding sphere +0x50..+0x64), the call the game makes for every
@@ -1834,7 +1910,10 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
             r.x0=(std::min)(r.x0,world[0]);r.x1=(std::max)(r.x1,world[0]);
             r.z0=(std::min)(r.z0,world[2]);r.z1=(std::max)(r.z1,world[2]);
         }
-        navchanges::Changed(r.x0,r.z0,r.x1,r.z1);   // collision changed on guests and snapshot repairs too
+        // Navigation uses the current local bounds. The foundation index
+        // below, like the installed grids it refers to, is in room space.
+        navchanges::Changed(terrainFrame.Local(0,r.x0),terrainFrame.Local(2,r.z0),
+                            terrainFrame.Local(0,r.x1),terrainFrame.Local(2,r.z1));
         if(OnlineHostOnly())changedFloors.push_back(r);
     }
     Enqueue(std::move(dj));
@@ -1888,7 +1967,7 @@ void PublishRedrawn() noexcept {
         } else drawn=p->block ? PublishBlock(*p,r.leaf,r.b,r.draw.front()) : Publish(*p,r.leaf,r.v,r.draw);
         if(drawn) {
             const std::lock_guard<std::mutex> lock(scarLock);
-            if(r.scar)scarPatches[{r.epoch,r.leaf}]=std::move(r.scar);
+            if(r.scar)scarPatches[{r.epoch,r.leaf}]={std::move(r.scar),{}};
             else scarPatches.erase({r.epoch,r.leaf});
         }
         if(!drawn || Cfg().debug)
@@ -1904,7 +1983,7 @@ bool Apply(const terraindig::Event& e) noexcept {
     if(it==placed.end()){if(logs++<kMostLogs)Log("TERRAINDIG event %u: instance %u not placed here",e.seq,e.instance);return false;}
     Placed& p=it->second;
     const double t0=NowMs();
-    if(!Resolve(p))return false;
+    if(!Resolve(p) || !FieldCurrent(p.undo.field))return false;
     terraindig::Blast b{};
     ToModel(p.m,e.centre,b.centre);
     b.radius=e.radius;b.damage=e.damage;b.opening=e.opening;b.ridge=e.ridge;
@@ -1941,7 +2020,7 @@ bool Apply(const terraindig::Event& e) noexcept {
             const int j=static_cast<int>(std::round((z-p.grid.z0)/p.grid.sz));
             if(GridSurface(p,i,j,x,z)==-INFINITY && !p.brokenPaving.count(terraindig::Key(i,j)))return true;
         }
-        const bool no=terraindig::NoDig(*p.d,w[0],w[2]);
+        const bool no=terraindig::NoDig(*p.d,w[0],w[2]) || !PlacedSample(*p.d,w[0],w[2]);
         why.noDig+=no ? 1 : 0;
         return no;
     };
@@ -1982,7 +2061,7 @@ bool Apply(const terraindig::Event& e) noexcept {
 
 // The placement's whole grid set to the room's (placeLock held): a snapshot of the host's, or whole again (empty).
 void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexcept {
-    if(!Resolve(p))return;
+    if(!Resolve(p) || !FieldCurrent(p.undo.field))return;
     const float floor=p.undo.field.hOff+p.undo.field.yBase;
     for(const auto& row:target) {
         const int i=static_cast<int>(row.first&0xffffu),j=static_cast<int>(row.first>>16);
@@ -2006,11 +2085,11 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 
 // ------------------------------------------------------------------------------------------------- the blast hook
 // Weapon overrides (0x23B45C, 0x23B550, 0x23B63E) have already set or cleared the native building-damage bits.
-// Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
+// Use those final flags even for bullets sharing the same radius and damage (docs/re/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
     BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
     voxel::OnBlast(gdi);     // the buildings that break by voxels, dig or no dig (voxel_runtime.h)
-    if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
+    if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
     Heard h{};
     h.model=BlastModelOwnsCrater(gdi);
     std::memcpy(h.centre,gdi+0x30,12);
@@ -2025,8 +2104,11 @@ extern "C" void OnArea(const unsigned char* gdi) noexcept {
         const float dx=m.centre[0]-h.centre[0],dy=m.centre[1]-h.centre[1],dz=m.centre[2]-h.centre[2];
         twice=twice || dx*dx+dy*dy+dz*dz<=kMutedReach*kMutedReach;
     }
-    for(const auto& o:seen)twice=twice || terraindig::Same(o,s);
-    if(!twice && heard.size()<kMostHeard){heard.push_back(h);seen.push_back(s);}
+    if(twice) {
+        // An explicit mute must not be bypassed by the fallback for
+        // a returning shell whose native area call never reached us.
+        if(auto* call=terraindig::blast::Dispatch::Current(gdi))call->suppressed=true;
+    } else if(terraindig::blast::Record(heard,seen,h,s)==terraindig::blast::Result::NoMemory)++failedBlasts;
     ReleaseSRWLockExclusive(&heardLock);
 }
 
@@ -2083,6 +2165,8 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
+    if(after.otherData!=before.otherData && logs++<kMostLogs)
+        Log("TERRAINDIG message from peer %u belongs to a different map: current ground and run unchanged",peer);
     if(after.mismatches!=before.mismatches)
         Log("TERRAINDIG hash round: %u placed pieces differ from the host's: their grids asked for",after.mismatches-before.mismatches);
     if(after.snapshots!=before.snapshots)Log("TERRAINDIG snapshot from the host taken (%u so far)",after.snapshots);
@@ -2111,6 +2195,7 @@ void NetReset() noexcept { node.RoomReset();StreamWorldNetReset(); }
 void BringAll() noexcept {
     for(auto& entry:placed) {
         Placed& p=entry.second;
+        if(p.fieldAway)continue;
         node.Bring(p.instance,p.applied,[&p](const terraindig::Depths& d){ SetDepths(p,d,d.empty() ? "whole again" : "the host's grid"); },
                    [](const terraindig::Event& e){ Apply(e); });
         if(p.usable)node.Book().Checkpoint(p.instance,p.applied,p.depths);
@@ -2186,6 +2271,9 @@ void DesyncKey() noexcept {
 void HostModelBlast(const Heard& h) noexcept {
     BlastGround g;
     if(!BlastModelCrater(h.centre,h.radius,&g))return;
+    // BlastModelCrater casts in the current physics world. Every event
+    // from this charge (bowl, lip and collapse) shares its map position.
+    terrainFrame.ToRoom(g.ground,g.ground);
     const auto d=CurrentDestruct();
     if(!d)return;
     auto dig=[&](const terraindig::Event& t) {
@@ -2242,8 +2330,9 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
     if(!d)return;
     terraindig::Params params;
     params.scale=Cfg().terrainDestructScale;params.damageRef=Cfg().terrainDestructDamageRef;
-    for(const Heard& h:blasts) {
+    for(Heard h:blasts) {
         if(h.model){HostModelBlast(h);continue;}
+        terrainFrame.ToRoom(h.centre,h.centre);
         AcquireSRWLockExclusive(&placeLock);
         for(auto& entry:placed) {
             Placed& p=entry.second;
@@ -2283,7 +2372,8 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
 void HostMelts(const std::vector<Melt>& list) noexcept {
     const auto d=CurrentDestruct();
     if(!d)return;
-    for(const Melt& m:list) {
+    for(Melt m:list) {
+        terrainFrame.ToRoom(m.centre,m.centre);
         AcquireSRWLockExclusive(&placeLock);
         for(auto& entry:placed) {
             Placed& p=entry.second;
@@ -2335,6 +2425,15 @@ std::atomic<std::uint64_t> fingerprint{0};
 std::atomic<bool> fingerprintComputed{false};
 }  // namespace
 
+#include "gpufx/foliage_native.inc"
+
+float gpufx::foliage::Density(const float* position) noexcept {
+    // Read only from the game thread. A partial index would make wind
+    // volume change with the order in which a map happened to load.
+    const float tips=grass && grass->indexed==grass->count ? grass->index.Density(position) : 0.f;
+    return tips>=1.f ? 1.f : tips+(1.f-tips)*terrainprops::TreeDensity(position);
+}
+
 std::uint64_t TerrainDestructFingerprint() noexcept {
     if(!fingerprintComputed.load(std::memory_order_acquire)) {
         const std::uint64_t v=ComputeFingerprint();
@@ -2351,7 +2450,9 @@ void scars::InView(const float* view,const float* proj,Visible& out) {
     scorch::AppendVisible(frustum,out);
     VisibleAntDebris(frustum,out);
     const std::lock_guard<std::mutex> lock(scarLock);
-    for(const auto& entry:scarPatches)if(frustum.Contains(*entry.second))out.push_back(entry.second);
+    const auto room=terraindig::RoomFrustum(frustum,terrainFrame);
+    for(auto& entry:scarPatches)
+        if(room.Contains(*entry.second.room))out.push_back(entry.second.ForView(terrainFrame));
 }
 
 namespace {
@@ -2365,7 +2466,7 @@ bool ClosedOver(const Placed& p,float x,float z) noexcept {
 // Every ground piece there is over a point, `see`n with its heights there (world y). The game thread, placeLock held: a piece nobody has
 // dug or asked yet is looked up now. How far it got with the one it got farthest with.
 template<class See> GroundKnown GroundOver(const std::shared_ptr<GroundPieces>& ground,float x,float z,See see) noexcept {
-    const auto* const over=ground ? ground->index.At(x,z) : nullptr;
+    const auto* const over=ground && PlacedSample(*ground->map,x,z) ? ground->index.At(x,z) : nullptr;
     GroundKnown is=GroundKnown::nowhere;
     if(!over)return is;
     const auto got=[&](GroundKnown v) { is=(std::max)(is,v); };
@@ -2400,11 +2501,14 @@ void TerrainBuildingGround(float y,GroundPoint* points,std::size_t count) noexce
     AcquireSRWLockExclusive(&placeLock);
     for(GroundPoint* p=points;p<points+count;++p) {
         bool any=false;
-        const GroundKnown is=GroundOver(ground,p->x,p->z,[&](buildingground::Heights h){
-            if(!buildingground::Layer(y,kReach,h,any,p->height))return;
+        float x=p->x,z=p->z,grade=y;
+        terrainFrame.ToRoom(x,grade,z);
+        const GroundKnown is=GroundOver(ground,x,z,[&](buildingground::Heights h){
+            if(!buildingground::Layer(grade,kReach,h,any,p->height))return;
             any=true;
             p->dug=h.current<h.original-terraindig::kVoxelHeight*0.5f;
         });
+        if(any)p->height=terrainFrame.Local(1,p->height);
         p->is=any ? GroundKnown::yes : is;
     }
     ReleaseSRWLockExclusive(&placeLock);
@@ -2413,13 +2517,24 @@ bool TerrainGroundUnder(float x,float z,float low,float high,float& height) noex
     bool any=false;
     const auto ground=std::atomic_load(&groundPieces);
     AcquireSRWLockExclusive(&placeLock);
+    const float span=high-low;
+    terrainFrame.ToRoom(x,low,z);high=low+span;
     GroundOver(ground,x,z,[&](buildingground::Heights h){ if(h.current>=low && h.current<=high && (!any || h.current>height)){height=h.current;any=true;} });
+    if(any)height=terrainFrame.Local(1,height);
     ReleaseSRWLockExclusive(&placeLock);
     return any;
 }
 static int QuerySurface(float x,float z,float y,bool strict,float* original=nullptr) noexcept {
+    if(!installed)return strict ? -1 : plume::kSoil;
+    // Query the active pool before taking a placement lock. On an
+    // extended map the stream rejects the whole authored region.
+    float current=0,base=0;int kind=0;
+    if(StreamWorldTakesBlasts() && StreamWorldSurfaceAt(x,z,current,base,kind))
+        return terraindig::StreamMaterial(y,current,base,kind,strict,original,kFieldMismatch);
     const auto d=CurrentDestruct();
-    if(!d || !installed)return strict ? -1 : plume::kSoil;
+    if(!d)return strict ? -1 : plume::kSoil;
+    terrainFrame.ToRoom(x,y,z);
+    if(!PlacedSample(*d,x,z))return strict ? -1 : plume::kSoil;
     if(strict && terraindig::NoDig(*d,x,z))return -1;
     const bool footprint=terraindig::HardFootprint(*d,x,z);
     if(footprint && !strict)return plume::kConcrete;
@@ -2440,7 +2555,7 @@ static int QuerySurface(float x,float z,float y,bool strict,float* original=null
         const float gap=Surface(p,m[0],m[2],&top) ? std::fabs(top-dug-m[1]) : 1e6f;
         if(gap>=bestGap)continue;
         bestGap=gap;
-        if(original)*original=y+top-m[1];
+        if(original)*original=terrainFrame.Local(1,y+top-m[1]);
         best=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
     }
     ReleaseSRWLockExclusive(&placeLock);
@@ -2457,9 +2572,172 @@ int TerrainSurfaceAt(float x,float z,float y) noexcept {
 int SurveyedSurfaceAt(float x,float z,float y) noexcept {
     return QuerySurface(x,z,y,true);
 }
+std::shared_ptr<const gpufx::worldgeo::Shapes> gpufx::worldgeo::BuildingMeshes(std::uint64_t stamp) noexcept {
+    try {return raycache::Snapshot(stamp);} catch(...) {return {};}
+}
+bool gpufx::worldgeo::ListName(const wchar_t* source,wchar_t (&key)[128]) noexcept {
+    return ReadName(source,key,[](const wchar_t* p,std::size_t n) noexcept {return Readable(p,n);});
+}
+
+// Only already-resident CPU copies. Do not resolve a physics field, wait for
+// the redraw worker or touch any GPU buffer to prepare secondary rays.
+void gpufx::worldgeo::AppendTerrain(Vec3 eye,Mesh& out,std::size_t limit) {
+    if(!installed || out.size()>=limit)return;
+    // Broad-phase culling is in map coordinates. Only the submitted
+    // triangles are translated into the local camera's coordinates.
+    Vec3 roomEye=eye;
+    terrainFrame.ToRoom(roomEye.x,roomEye.y,roomEye.z);
+    struct Leaf {
+        std::shared_ptr<const LeafCopy> copy;
+        float matrix[16]{};
+        Vec3 local{};
+        float d2=0;
+    };
+    std::array<Leaf,24> nearby{};
+    unsigned count=0,checks=0;
+    float world[3];Store(world,roomEye);
+    if(TryAcquireSRWLockShared(&placeLock)) {
+        for(const auto& e:placed) {
+            const auto& p=e.second;
+            if(++checks>2048)break;
+            if(!p.usable || !p.layers || !p.d || p.instance>=p.d->instances.size())continue;
+            const auto& in=p.d->instances[p.instance];
+            if(Gap2(roomEye,Point(in.wlo),Point(in.whi))>128.f*128.f)continue;
+            float at[3];ToModel(p.m,world,at);
+            for(std::size_t k=0;k<p.leaves.size() && k<p.chunks.size();++k) {
+                if(++checks>2048)break;
+                const auto& copy=p.leaves[k];
+                if(!copy || p.published.count(p.chunks[k]))continue;  // a crater replaced this leaf
+                const float d2=Gap2(Point(at),Point(copy->lo),Point(copy->hi));
+                if(!(d2<=128.f*128.f))continue;
+                unsigned index=count;
+                if(count<nearby.size())++count;
+                else {
+                    index=0;
+                    for(unsigned j=1;j<count;++j)if(nearby[j].d2>nearby[index].d2)index=j;
+                    if(d2>=nearby[index].d2)continue;
+                }
+                auto& leaf=nearby[index];leaf.copy=copy;leaf.local=Point(at);leaf.d2=d2;
+                std::memcpy(leaf.matrix,p.m,sizeof(leaf.matrix));
+                terrainFrame.ToLocal(leaf.matrix+12);
+            }
+        }
+        ReleaseSRWLockShared(&placeLock);
+    }
+    std::sort(nearby.begin(),nearby.begin()+count,[](const Leaf& a,const Leaf& b){return a.d2<b.d2;});
+    // Replacement surfaces contain the actual post-dig triangles and are
+    // in world space. A removed patch is never held for the next view.
+    std::array<std::shared_ptr<const scars::Patch>,24> scarsHere{};
+    unsigned n=0;
+    {
+        const std::unique_lock<std::mutex> lock(scarLock,std::try_to_lock);
+        if(lock.owns_lock())for(const auto& item:scarPatches) {
+            const auto& p=item.second.room;
+            if(p && Gap2(roomEye,Point(p->lo.data()),Point(p->hi.data()))<=128.f*128.f)scarsHere[n++]=p;
+            if(n==scarsHere.size())break;
+        }
+    }
+    const auto stop=(std::min)(limit,out.size()+512);
+    const auto localPoint=[](const float* p) {
+        return Vec3{terrainFrame.Local(0,p[0]),terrainFrame.Local(1,p[1]),terrainFrame.Local(2,p[2])};
+    };
+    std::size_t scanned=0;
+    for(unsigned k=0;k<n && out.size()<stop;++k) {
+        const auto& p=*scarsHere[k];
+        for(std::size_t j=0;j+2<p.indices.size() && out.size()<stop && ++scanned<=2048;j+=3) {
+            const auto a=p.indices[j],b=p.indices[j+1],c=p.indices[j+2];
+            if(a>=p.vertices.size() || b>=p.vertices.size() || c>=p.vertices.size())continue;
+            GroundFace(eye,p.vertices[a].xyz,p.vertices[b].xyz,p.vertices[c].xyz,localPoint,{.09f,.072f,.057f},out);
+        }
+    }
+    for(unsigned i=0;i<count && out.size()<limit && scanned<8192;++i) {
+        const auto& leaf=nearby[i];const auto& copy=*leaf.copy;
+        const auto& s=copy.surface;
+        if(!s.nx || !s.nz)continue;
+        auto transform=[&](const float* p){float v[3];ToWorld(leaf.matrix,p,v);return Point(v);};
+        auto visit=[&](int x,int z) {
+            if(x<0 || x>=s.nx || z<0 || z>=s.nz || out.size()>=limit || scanned>=8192)return;
+            const auto cell=static_cast<std::size_t>(z)*s.nx+x;
+            for(auto j=s.first[cell];j<s.first[cell+1] && out.size()<limit && ++scanned<=8192;++j) {
+                const auto& r=s.refs[j];
+                const auto& indices=copy.meshes[r.mesh];
+                const auto* a=copy.verts[indices[r.at]].p;
+                const auto* b=copy.verts[indices[r.at+1]].p;
+                const auto* c=copy.verts[indices[r.at+2]].p;
+                // The surface index repeats a triangle in every touched
+                // cell. Visit it exactly once, in its centroid's cell.
+                if(s.Cell((a[0]+b[0]+c[0])/3.f,s.x0,s.cx,s.nx)!=x ||
+                   s.Cell((a[2]+b[2]+c[2])/3.f,s.z0,s.cz,s.nz)!=z)continue;
+                GroundFace(eye,a,b,c,transform,leaf.copy->hardness>=2 ? Vec3{.24f,.23f,.21f} : Vec3{.19f,.15f,.1f},out);
+            }
+        };
+        const int x=s.Cell(leaf.local.x,s.x0,s.cx,s.nx),z=s.Cell(leaf.local.z,s.z0,s.cz,s.nz);
+        visit(x,z);
+        for(int r=1;r<=16 && r<(std::max)(s.nx,s.nz) && out.size()<limit && scanned<8192;++r) {
+            for(int u=-r;u<=r;++u){visit(x+u,z-r);visit(x+u,z+r);}
+            for(int v=1-r;v<r;++v){visit(x-r,z+v);visit(x+r,z+v);}
+        }
+    }
+}
+// The global airflow sweep must never Resolve an inactive piece, build an
+// index, or hold up map loading. Use the indexed copies already made for
+// the dig. If there is no such copy the caller samples static collision.
+windground::Result windground::PlacedFloor(float x,float z,float& y,int& material) noexcept {
+    if(!installed)return Result::missing;
+    x=terrainFrame.Room(0,x);z=terrainFrame.Room(2,z);
+    if(!TryAcquireSRWLockShared(&dataLock))return Result::busy;
+    const auto active=destruct;
+    ReleaseSRWLockShared(&dataLock);
+    if(!active || !PlacedSample(*active,x,z))return Result::missing;
+    if(!TryAcquireSRWLockShared(&placeLock))return Result::busy;
+    float highest=-INFINITY;
+    // A map with more instances than this uses the fixed-world acceleration
+    // structure. Do not choose a surface from only part of an overlapping set.
+    if(placed.size()<=64)for(const auto& e:placed) {
+        const auto& p=e.second;
+        if(!p.usable || !p.layers || p.d!=active || p.instance>=active->instances.size())continue;
+        const auto& in=active->instances[p.instance];
+        if(x<in.wlo[0] || x>in.whi[0] || z<in.wlo[2] || z>in.whi[2])continue;
+        const float at[3]={x,p.m[13],z};
+        float pos[3];ToModel(p.m,at,pos);
+        int hardness=2;
+        if(!LowestOver(*p.layers,pos[0],pos[2],&pos[1],&hardness))continue;
+        pos[1]-=terraindig::grass::RootDepth(p.grid,p.depths,pos[0],pos[2]);
+        float world[3];ToWorld(p.m,pos,world);
+        if(!std::isfinite(world[1]) || world[1]<=highest)continue;
+        if(!p.block) {
+            // FMB cells keep layer IDs, not per-mesh hardness. Preserve the
+            // tile index instead of rescanning every leaf and every building.
+            p.layers->bounds.At(pos[0],pos[2],[&](std::size_t i){
+                for(const auto& g:p.layers->leaves[i]->grids) {
+                    if(g.layer.empty() || g.cx<=0.f || g.cz<=0.f)continue;
+                    const float a=std::floor((pos[0]-g.ox)/g.cx),b=std::floor((pos[2]-g.oz)/g.cz);
+                    if(!(a>=0 && a<g.cols && b>=0 && b<g.rows))continue;
+                    const auto id=static_cast<std::size_t>(b)*g.cols+static_cast<std::size_t>(a);
+                    if(id<g.layer.size())hardness=terraindig::Hardness(*active,p.piece,g.layer[id]);
+                    break;
+                }
+            });
+        }
+        highest=world[1];material=plume::SurfaceFromTerrain(hardness,p.block,false);
+    }
+    ReleaseSRWLockShared(&placeLock);
+    if(!std::isfinite(highest))return Result::missing;
+    y=terrainFrame.Local(1,highest);
+    return Result::found;
+}
+
 bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexcept {
+    if(!installed || !groundY || !surface)return false;
+    float current=0,base=0;int kind=0;
+    if(StreamWorldTakesBlasts() && StreamWorldSurfaceAt(x,z,current,base,kind)) {
+        *groundY=current;*surface=kind;
+        return true;
+    }
     const auto d=CurrentDestruct();
-    if(!d || !installed || !groundY || !surface)return false;
+    if(!d)return false;
+    terrainFrame.ToRoom(x,y,z);
+    if(!PlacedSample(*d,x,z))return false;
     const bool footprint=terraindig::HardFootprint(*d,x,z);
     float bestGap=INFINITY;
     AcquireSRWLockExclusive(&placeLock);
@@ -2477,7 +2755,7 @@ bool TerrainGroundAt(float x,float z,float y,float* groundY,int* surface) noexce
         const float gap=std::fabs(now-m[1]);
         if(gap>=bestGap)continue;
         bestGap=gap;
-        *groundY=y+now-m[1];
+        *groundY=terrainFrame.Local(1,y+now-m[1]);
         *surface=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,footprint);
     }
     ReleaseSRWLockExclusive(&placeLock);
@@ -2538,11 +2816,12 @@ bool InstallTerrainDestruct() noexcept {
                        edf::RedirectCall(image+kBvmSite,image+kPreload,reinterpret_cast<void*>(&PreloadHook),changed);
     const bool area=preload && InstallArea();   // last: nothing is heard before the rest is in
     installed=area;
-    if(area)Log("HOOK building structures=%d",InstallBuildingStructure());
+    if(area && InstallBuildingStructure())BeginBuildingViews();
     if(area)terrainprops::Install();   // the props a crater takes; without it they stay (logged)
     grassHook=area && Matches(kGrassSubmitSite-sizeof kGrassArgs,kGrassArgs,sizeof kGrassArgs) &&
         edf::RedirectCall(image+kGrassSubmitSite,image+kGrassSubmit,reinterpret_cast<void*>(&GrassSubmitHook),changed);
     if(area && !grassHook)Log("TERRAINDIG grass visibility hook unavailable on this build");
+    if(grassHook)Log("FOLIAGE grass render hook=%d",gpufx::foliage::Install());
     Log("HOOK terrain destruct=%d (attach=%d dtor=%d build=%d blocks=%d preload=%d area=%d)",installed,attach,dtor,build,blocks,
         preload,area);
     return installed;
@@ -2552,10 +2831,10 @@ namespace {
 // The map's model blocks placed (the game thread; no object of the game's stands for one: each DESTRUCT instance of a
 // block placed once, upright, at its record's pos and yaw, the map loader's convention 0x1169B0 that
 // tools/terrain_check.place has: x' = c x + s z, z' = -s x + c z). Done once per loaded DESTRUCT.
-std::shared_ptr<const terraindig::Destruct> blocksOf;
 void PlaceBlocks() noexcept {
     const auto d=CurrentDestruct();
     if(d==blocksOf)return;
+    nativeTerrain=d ? StreamWorldFringeLoading() : nullptr;
     AcquireSRWLockExclusive(&placeLock);
     for(auto it=placed.begin();it!=placed.end();) {
         if(!it->second.block){++it;continue;}
@@ -2651,6 +2930,7 @@ void TakeProps() noexcept {
                 r.centre[0]=world[0];r.centre[2]=world[2];
             }
             if(std::hypot(r.centre[0]-r.anchor[0],r.centre[2]-r.anchor[2])<0.5f)r.centre[0]=r.anchor[0]-1.0f;
+            terrainFrame.ToLocal(r.anchor);terrainFrame.ToLocal(r.centre);
             asks.push_back(r);
             which.push_back(index);
         }
@@ -2688,7 +2968,13 @@ void TakeProps() noexcept {
 }  // namespace
 
 void TerrainDestructSceneOver() noexcept {
+    raycache::Begin(0);
     changedFloors.clear();
+    MoveTerrainFrame(nullptr);
+    AcquireSRWLockExclusive(&heardLock);
+    heard.clear();seen.clear();failedBlasts=0;melts.clear();muted.clear();
+    ReleaseSRWLockExclusive(&heardLock);
+    ClearBuildingViews();
     ResetBuildingWrecks();
     scorch::Scene(false);
     if(!installed)return;
@@ -2698,20 +2984,22 @@ void TerrainDestructSceneOver() noexcept {
     AcquireSRWLockExclusive(&placeLock);
     placed.clear();byFmex.clear();
     ReleaseSRWLockExclusive(&placeLock);
-    blocksOf.reset();
+    blocksOf.reset();nativeTerrain.reset();
 }
 
 void ResetTerrainDestruct() noexcept {
     changedFloors.clear();
+    MoveTerrainFrame(nullptr);
+    ClearBuildingViews();
     ResetBuildingWrecks();
     scorch::Scene(true);
     AcquireSRWLockExclusive(&heardLock);
-    heard.clear();seen.clear();melts.clear();muted.clear();
+    heard.clear();seen.clear();failedBlasts=0;melts.clear();muted.clear();
     ReleaseSRWLockExclusive(&heardLock);
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
     navchanges::Reset();   // a retry can keep the map and skip its .mac preload
-    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/terrain-props-re.md): none is gone.
+    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/re/terrain-props-re.md): none is gone.
     ForgetProps();
     // The host's next run: its events numbered from 1 again under it, announced at once (TerrainDestructTick); a guest
     // drops the last run's ledger and asks its host for the run.
@@ -2722,8 +3010,10 @@ void ResetTerrainDestruct() noexcept {
 }
 
 void TerrainDestructTick() noexcept {
+    TickBuildingViews();
     scorch::Tick();
     if(!installed){DebugKey();DesyncKey();return;}   // a press says why nothing digs
+    terrainprops::RetireFallenTrees();
     // What leaving pieces left in Havok, put back before anything digs again.
     AcquireSRWLockExclusive(&placeLock);
     PutBackPending();
@@ -2737,35 +3027,44 @@ void TerrainDestructTick() noexcept {
     blasts.swap(heard);
     melted.swap(melts);
     const ULONGLONG now=GameFrame();
-    seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
+    const auto allocationFailures=failedBlasts;
+    failedBlasts=0;
+    seen.Expire(now);
     muted.erase(std::remove_if(muted.begin(),muted.end(),[now](const Muted& m){ return m.frame+kMutedFrames<now; }),muted.end());
     ReleaseSRWLockExclusive(&heardLock);
+    if(allocationFailures)Log("TERRAINDIG no memory for %zu blast observations",allocationFailures);
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
     const bool refused=RoomRefuses();
-    // A streamed map: its ground is the stream's blocks (streamworld.cpp's edit table, the room's: streamworld_net.h), the
-    // placed pieces' dig is not run; the room refusing, nothing of it digs either.
-    if(StreamWorldTakesBlasts()) {
-        if(!refused) {
-            for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
-            for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth);
-        }
-        StreamWorldFarShells(!refused);   // the shells taken over past the window: their craters, when they would have landed
-        blasts.clear();melted.clear();
+    if(!refused)node.RefreshData(); // the map can finish loading after the room announced its run
+    // A blast can straddle the authored map and its streamed extension.
+    // Route the full radius to both owners, each clips to its terrain. No
+    // centre-only test and no consumption of the other owner's event.
+    const bool streaming=StreamWorldTakesBlasts();
+    const auto targets=terraindig::Targets(streaming,streaming && StreamWorldKeepsPlacedTerrain(),
+                                           Cfg().terrainDestruction,OnlineHostOnly(),refused);
+    if(targets.streamed) {
+        for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
+        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.ridge);
     }
+    // Still drain shells when disabled or refused, so old impacts never
+    // replay on re-enabling the map or admitting a new peer.
+    if(streaming)StreamWorldFarShells(targets.streamed);
     // The room's check holding again mid-mission (the host: a member that held it read right, or left): the guests
     // missed nothing dug (the host dug nothing meanwhile) but hellos it dropped meanwhile; a round now hands every guest
     // the run and the dug pieces, and one that lacks some asks for their grids (terrain_destruct_net.h).
     const bool reopened=wasRefused && !refused;
     wasRefused=refused;
-    if(OnlineHostOnly() && Cfg().terrainDestruction && !refused){HostBlasts(blasts);HostMelts(melted);}
+    if(targets.placed){HostBlasts(blasts);HostMelts(melted);}
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
     RefreshGrass();
     PublishRedrawn();
     ReleaseSRWLockExclusive(&placeLock);
     TakeProps();
-    for(const auto& r:changedFloors)voxel::OnGroundChanged(r.x0,r.z0,r.x1,r.z1);
+    for(const auto& r:changedFloors)
+        voxel::OnGroundChanged(terrainFrame.Local(0,r.x0),terrainFrame.Local(2,r.z0),
+                          terrainFrame.Local(0,r.x1),terrainFrame.Local(2,r.z1));
     changedFloors.clear();
     // The host's hash round: its run (even with nothing dug) and each dug piece's (seq, hash) to every guest, which
     // takes the run (a new one: its pieces whole) and asks for the grid of a piece that differs or that it lacks. The
@@ -2795,3 +3094,5 @@ plugin_net::Channel TerrainDestructNetChannel() noexcept {
     return c;
 }
 }  // namespace crew
+
+namespace crew { std::shared_ptr<const terraindig::Destruct> BuildingViewMap() noexcept {return CurrentDestruct();} }

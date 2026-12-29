@@ -1,5 +1,5 @@
 // The 506 body's shared tools (body506.cpp): what the owners of the plugin's 506 bodies (subcarrier.cpp,
-// playerjet.cpp; jet.cpp has its own copies until it switches, docs/review-fix-plan.md) do the same way.
+// playerjet.cpp; jet.cpp has its own copies until it switches, docs/plans/review-fix-plan.md) do the same way.
 // Game thread only, under the caller's __try.
 #pragma once
 #include <Windows.h>
@@ -12,7 +12,7 @@ bool HelicopterWebbed(const void* vehicle) noexcept;
 void ClearHelicopterWebs() noexcept;
 // Metres the ground (terrain, buildings: map rays) is under `p`, negative under the ground (the surface over
 // it), kNoGround with none seen (off the map's edge). Water is not seen: the map ray goes through it to the
-// seabed (docs/water-re.md, layer 22).
+// seabed (docs/re/water-re.md, layer 22).
 constexpr float kNoGround=-1e9f;
 float GroundClearance(const float* p) noexcept;
 // The ceiling the stock input holds every body under (*(*(image+0x20B2998)+0x3C)), 1e9 with none.
@@ -52,7 +52,7 @@ constexpr std::uint32_t kMsgWater=0x10000025,kMsgDie=0x1000000F;
 bool Body506MessageOk() noexcept;   // the slot 9 hook is in
 // The vehicle's death as the game delivers it: message 0x1000000F through its own message slot, which the 506
 // passes to the vehicle handler 0x62ECB0, whose death step 0x6329B0 kicks every seat, sets HP 0 and the dead
-// byte and starts the wreck (docs/player-jet-re.md §4). False when that path did not check out at install:
+// byte and starts the wreck (docs/re/player-jet-re.md §4). False when that path did not check out at install:
 // the caller must then not leave the vehicle half dead.
 bool Die506(unsigned char* v) noexcept;
 bool Die506Ok() noexcept;

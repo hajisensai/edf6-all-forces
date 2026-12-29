@@ -698,6 +698,10 @@ bool QueueWalkingAcceptedGun(const NativeLease& l,unsigned key,unsigned phase,st
         return Push(*s,e);
     } __except(EXCEPTION_EXECUTE_HANDLER){if(auto* s=Find(l))s->faulted=true;return false;}
 }
+bool WalkingHasAcceptedAim() noexcept {
+    for(const auto& s:walking_net::streams)if(s.pointOwned || s.pendingAction)return true;
+    return false;
+}
 bool WalkingAcceptedAimPoint(const void* root,float out[3]) noexcept {
     using namespace walking_net;if(!out)return false;
     __try {

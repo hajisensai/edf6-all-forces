@@ -1,4 +1,4 @@
-"""Audit src/supportunit.cpp's signatures against the supported EDF.dll (docs/supportunit-allies-re.md).
+"""Audit src/supportunit.cpp's signatures against the supported EDF.dll (docs/re/supportunit-allies-re.md).
 
 Static only: reads the PE file, does not load or run it. Checks that the hook site is the one
 SupportUnitBullet01 ctor store KittopiaCreator's AOB names (the AOB unique in .text), that the ctor

@@ -12,7 +12,7 @@
 //  - the lens camera aimed as viewport 0's camera, at the lens's field; taken off viewport 3 at the submit;
 //  - a resize, the mission's cameras going (recreated), a split screen, viewport 3 in use, a camera that never joins:
 //    refused once, logged, until the mission's reset (which lets the weak reference go).
-// Not the game: whether the engine renders viewport 3 as docs/scope-pip-re.md §4 reads it is for the game (§7).
+// Not the game: whether the engine renders viewport 3 as docs/re/scope-pip-re.md §4 reads it is for the game (§7).
 #include "../src/scope_lens.cpp"
 #include <cstddef>
 #include <cstdio>

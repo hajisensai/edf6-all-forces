@@ -1,5 +1,7 @@
 // Production sound dispatch with stand-in vehicle memory and recording audio voices.
 // No game process, audio device or installed files are used.
+#include "../src/fp_vehicle.cpp"
+#include "../src/wind_runtime.cpp"
 #include "../src/jetsound.cpp"
 #include <cmath>
 #include <cstdio>
@@ -18,6 +20,14 @@ void RaiseFault() noexcept {
 ULONGLONG nowMs=1000,nowFrame=60;
 crew::Config config{};
 crew::jetsound::State flight{};
+crew::wind::Vec ambient{};
+crew::wind::Frame submitted{};
+unsigned char* pilots[2]{};
+crew::wind::Vec sampledAt[2]{};
+unsigned stations=1;
+const char* className="EDF6VC_FixedWing";
+bool inCabin=true,sightUp=false;
+bool paused=false;
 bool playerState=false,npcState=false,occupied=false,leverHeard=false;
 float vehicleMark=0.0f;
 int lastCue=-1;
@@ -49,10 +59,34 @@ int Run(TaskFn fn,void* ctx,int count,Fault* fault) noexcept {
 namespace edf {
 bool Readable(const void* p,std::size_t,bool) noexcept {return p!=nullptr;}
 bool Matches(const unsigned char*,std::size_t,const unsigned char*,std::size_t) noexcept {return true;}
-unsigned SeatCount(const unsigned char*) noexcept {return 1;}
+unsigned SeatCount(const unsigned char*) noexcept {return stations;}
 Rider SeatRider(const unsigned char*,const unsigned char*) noexcept {return occupied ? Rider::player : Rider::none;}
 }
 namespace crew {
+namespace gpufx {
+wind::Vec FlightWind(const float*) noexcept {return ambient;}
+wind::Field WindAt(const float* at,const void* rider,const void*) noexcept {
+    sampledAt[rider==pilots[1] ? 1 : 0]=wind::Vector(at);
+    wind::Field f{};f.air=ambient;return f;
+}
+}
+int LocalPlayers(unsigned char** out,int most) noexcept {
+    int i=0;
+    for(;i<most && i<2 && pilots[i];++i)out[i]=pilots[i];
+    return i;
+}
+unsigned char* PlayerHuman() noexcept {return pilots[0];}
+bool GamePaused() noexcept {return paused;}
+// No game network or input handoff is present in this fixture.
+bool ConfirmedOfflineSession() noexcept {return false;}
+bool MapHoldsKeys() noexcept {return false;}
+bool KnownVehicle(const void*) noexcept {return true;}
+bool IsHelicopter(const void*) noexcept {return false;}
+bool HumanOnFoot(const unsigned char* h) noexcept {return !At<const void*>(h,kHumanVehicleCtrl);}
+bool PlayerRotorCraft(const void*) noexcept {return false;}
+bool FirstPersonVehicleView(const void*,unsigned) noexcept {return inCabin;}
+bool SightZoomMounted(const void*) noexcept {return sightUp;}
+const char* VehicleClassName(const void*) noexcept {return className;}
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return config;}
 ULONGLONG GameMs() noexcept {return nowMs;}
@@ -69,6 +103,7 @@ namespace jet {
 Jet* FindJet(const unsigned char*) noexcept {if(jetFaults)RaiseFault();return npcState ? &npc : nullptr;}
 }
 namespace audio {
+void SubmitWind(const wind::Frame& f) noexcept {submitted=f;}
 bool Start() noexcept {return true;}
 void PlayOnce(int clip,const Heard&) noexcept {++shots;lastCue=clip;}
 int OpenWtLoop(int group) noexcept {
@@ -103,10 +138,10 @@ int VoicesOf(unsigned char* p) noexcept {
 }
 int main() {
     using namespace crew;
-    std::vector<unsigned char> fakeImage(0x20B3000),vehicle(0x3000),seat(kSeatStride),soundSystem(0x100);
+    std::vector<unsigned char> fakeImage(0x20B3000),vehicle(0x3000),seat(2*kSeatStride),soundSystem(0x100);
     image=fakeImage.data();
     // The camera (Tick): the sound system's listener 0 at the origin, looking down its rows.
-    float cam[kListenerFloats]{};
+    float cam[kListenerFloats*2]{};
     cam[4]=cam[9]=cam[14]=cam[19]=1.0f;
     Put<const float*>(soundSystem.data(),kListeners,cam);Put<std::uint64_t>(soundSystem.data(),kListenerCount,1);
     Put<unsigned char*>(image,kSoundSystem,soundSystem.data());
@@ -121,6 +156,103 @@ int main() {
     body(v,0.0f);
     sigOk=true;hasListener=true;
     listener[4]=listener[9]=listener[14]=listener[19]=1.0f;
+    {
+        std::vector<unsigned char> one(0x2000),two(0x2000);
+        pilots[0]=one.data();pilots[1]=two.data();
+        Put<std::uint64_t>(soundSystem.data(),kListenerCount,2);
+        std::memcpy(cam+kListenerFloats,cam,kListenerFloats*sizeof(float));
+        cam[kListenerFloats+4]=cam[kListenerFloats+14]=-1.f;
+        config.windSound=config.jetSoundWind=true;
+        ambient={8,0,0};
+        auto update=[] {++nowFrame;nowMs+=16;WindTick();};
+        update();
+        Check(submitted.listeners==2 && submitted.ears[0].side>.99f && submitted.ears[1].side<-.99f,
+              "two listeners use their individual inverse cameras");
+        const auto first=submitted.history[0],second=submitted.history[1];
+        pilots[0][kDead]=1;update();
+        Check(submitted.listeners==1 && first!=second && submitted.history[0]==second &&
+              submitted.ears[0].side<-.99f,"a dead first listener cannot take the second listener's wind");
+        pilots[0][kDead]=0;occupied=true;
+        Put<void*>(pilots[0],kHumanVehicleCtrl-8,v);Put<void*>(pilots[0],kHumanVehicleCtrl,seat.data());
+        Put<void*>(seat.data(),kSeatRider,pilots[0]);
+        update();
+        Check(submitted.listeners==2 && wind::flight[0].Matches(v,seat.data()) &&
+              submitted.ears[0].exposure<.3f,"the seat owns the sealed cockpit");
+        {
+            // Real VehicleEye and VehicleScreens over the installer markers.
+            // Both views follow a gun, but only the second seat is exposed.
+            stations=2;
+            std::vector<unsigned char> bones(6*0x110);
+            auto marker=[&](int id,const wchar_t* name,float x) {
+                auto* p=bones.data()+0x110*id;
+                Put<const wchar_t*>(p,0,name);
+                for(int k=0;k<4;++k)Put<float>(p,0xB0+20*k,1.f);
+                Put<float>(p,0xB0+48,x);
+            };
+            marker(0,L"vc_eye_0",15.f);marker(1,L"vc_gaze_0",15.f);
+            marker(2,L"vc_scr_0_sensor_400x300",15.f);
+            marker(3,L"vc_eye_1",-3.f);marker(4,L"vc_gaze_1",-3.f);
+            marker(5,L"vc_scr_1_status_160x100",-3.f);
+            Put<void*>(v,0xEE0+0x10,bones.data());Put<int>(v,0xEE0+0x20,6);
+            Put<void*>(pilots[1],kHumanVehicleCtrl-8,v);Put<void*>(pilots[1],kHumanVehicleCtrl,seat.data());
+            Put<void*>(seat.data()+kSeatStride,kSeatRider,pilots[1]);
+            update();
+            Check(submitted.listeners==2 && submitted.ears[0].exposure<.3f && submitted.ears[1].exposure>.99f,
+                  "remote station operator stays inside, open gunner hears the outside on the same hull");
+            Check(sampledAt[0].x==0.f && sampledAt[1].x==-3.f,
+                  "remote operator hears cabin air instead of the distant gun camera's muzzle blast");
+            listenerMotion[1].canopy.open=true;
+            const auto old=listenerMotion[1].history;
+            Put<void*>(seat.data(),kSeatRider,pilots[1]);Put<void*>(seat.data()+kSeatStride,kSeatRider,pilots[0]);
+            update();
+            Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f &&
+                  listenerMotion[1].history!=old && !listenerMotion[1].canopy.open,"seat swap resets canopy and wind history");
+            marker(4,L"vc_other",-3.f);marker(5,L"vc_scr_1_weapons_160x110",-3.f);
+            update();
+            Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f,
+                  "legacy shield and grips open station recognized without a gaze marker");
+            marker(5,L"vc_scr_1_weapons_160x100",-3.f);update();
+            Check(submitted.ears[0].exposure<.3f,"a regular weapons dashboard is enclosed");
+            inCabin=false;sightUp=true;update();
+            Check(submitted.ears[0].exposure<.3f && submitted.ears[1].exposure>.99f,
+                  "one rider's mounted optic leaves the other rider's external camera alone");
+            inCabin=true;sightUp=false;
+            Put<void*>(v,0xEE0+0x10,nullptr);Put<int>(v,0xEE0+0x20,0);
+            Put<void*>(seat.data(),kSeatRider,pilots[0]);Put<void*>(seat.data()+kSeatStride,kSeatRider,nullptr);
+            Put<void*>(pilots[1],kHumanVehicleCtrl-8,nullptr);Put<void*>(pilots[1],kHumanVehicleCtrl,nullptr);
+            stations=1;className="503_Bike";update();
+            Check(submitted.ears[0].exposure>.99f,"old bike stays exposed without a cockpit kit");
+            className="EDF6VC_FixedWing";update();
+        }
+        auto& canopy=listenerMotion[0].canopy;
+        // The same press cannot reopen a canopy on entering a new seat.
+        canopy.Update(false,[]() noexcept {return true;});
+        Check(canopy.Update(true,[]() noexcept {return true;}) && canopy.open,"one pilot button edge");
+        Check(!canopy.Update(true,[]() noexcept {return true;}) && canopy.open,"a held key stays latched");
+        update();
+        Check(submitted.ears[0].exposure>.99f,"the pilot opened the canopy");
+        paused=true;update();
+        Check(!submitted.listeners && !wind::flight[0].craft,"pausing releases PCM and aircraft samples");
+        paused=false;update();
+        Check(submitted.listeners==2 && submitted.ears[0].exposure>.99f,"pause preserves the canopy state");
+        Put<float>(v,kPosition,20.f);update();
+        Check(submitted.ears[0].speed==8.f && listenerMotion[0].velocity.Speed()==0.f,
+              "a position jump leaves ambient wind, no artificial rush");
+        config.windSound=false;update();
+        Check(!submitted.listeners && wind::flight[0].craft==v,"the jet can sample pressure without an ambient voice");
+        config.jetSoundWind=false;update();
+        Check(!wind::flight[0].craft && !listenerMotion[0].owner,"disabling the last source clears its history");
+        config.windSound=config.jetSoundWind=true;update();
+        Put<void*>(pilots[0],kHumanVehicleCtrl,two.data());update();
+        Check(!wind::flight[0].craft && submitted.listeners==1,"a replacement control block invalidates the old pilot");
+        config.enabled=false;update();
+        Check(!submitted.listeners && !wind::flight[0].craft && !wind::flight[1].craft,"plugin disable releases all streams");
+        config.enabled=true;config.jetSoundWind=false;
+        pilots[0]=pilots[1]=nullptr;occupied=false;ambient={};
+        Put<void*>(seat.data(),kSeatRider,nullptr);Put<float>(v,kPosition,0.0f);
+        Put<std::uint64_t>(soundSystem.data(),kListenerCount,1);
+        ResetWind();
+    }
     {
         Sound pass{};
         const float before[3]={-30,100,0},after[3]={140,100,0};
@@ -140,6 +272,18 @@ int main() {
         SonicPass(pass,before,true,.016f,9000);
         SonicPass(pass,before,true,.016f,15000);
         Check(shots==start+2,"only one cockpit cue per crossing");
+        Sound cross{};
+        cross.own=true;
+        cross.speed=cross.vel[0]=350.0f;
+        ambient={22,0,0};
+        SonicPass(cross,before,true,.016f,16000);
+        Check(!cross.supersonic && shots==start+2,"a tailwind keeps a fast ground track subsonic");
+        cross.speed=cross.vel[0]=330.0f;
+        ambient={-22,0,0};
+        const float farPilot[3]={4000,100,0};
+        SonicPass(cross,farPilot,true,.016f,16100);
+        Check(cross.supersonic && shots==start+3,"a headwind crosses Mach 1 in the other local cockpit");
+        ambient={};
         shots=start;lastCue=-1;
     }
     JetSound(v);
@@ -397,6 +541,38 @@ int main() {
         Check(OpenOf(wt::k_jet_wind_low)+OpenOf(wt::k_jet_wind_high)==0,"JetSoundWind 0: the wind closed at once");
         config.jetSoundWind=true;
         cam[2]=0.0f;Put<float>(v,kPosition+8,0.0f);
+        frameOn();
+        Check(rows[0]->s.speed==0.f && rows[0]->s.g==1.f && !rows[0]->s.supersonic,
+              "a position reset adds neither overload nor an apparent Mach crossing");
+        rows[0]->s.lastBoom=0;
+        Put<float>(v,kPosition+8,6.f);frameOn();
+        Check(rows[0]->s.speed==360.f && rows[0]->s.g==1.f && !rows[0]->s.lastBoom,
+              "the first real velocity after a placement is a baseline, not a crossing");
+    }
+    {
+        ResetJetSound();
+        // Two cockpits travelling together, looking in opposite directions.
+        // Whichever vehicle was stepped last cannot steal the other's bank.
+        body(jetAt(0),0.f);body(jetAt(1),40.f);
+        wind::Cue left{},right{};
+        left.q=right.q=.5f*atmo::kRho0*250.f*250.f;
+        left.exposure=right.exposure=1.f;left.side=-1.f;right.side=1.f;
+        wind::flight[0]={jetAt(1),left,seat.data()};
+        wind::flight[1]={jetAt(0),right,seat.data()};
+        frames(300,0,2);
+        const int a=airVoice[0][1]-1,b=airVoice[1][1]-1;
+        Check(a>=0 && b>=0 && a!=b && used[a] && used[b] && lastSet[a].side<-.99f && lastSet[b].side>.99f,
+              "both local pilots hear their own airflow through separate banks");
+        wind::flight[0].cue.q=0.f;
+        frames(1,0,2);
+        Check(!airVoice[0][1] && airVoice[1][1]==b+1 && b>=0 && used[b],
+              "the first cockpit going quiet leaves the second untouched");
+        config.jetSoundWind=false;
+        frames(1,0,2);
+        Check(!airVoice[0][1] && !airVoice[1][1],"both wind banks close on hot disable");
+        config.jetSoundWind=true;
+        for(auto& ear:wind::flight)ear={};
+        ResetJetSound();
     }
     Check(jetair::OverloadAt(1.0f)==0.0f && jetair::OverloadAt(6.0f)>0.0f && jetair::OverloadAt(9.0f)>jetair::OverloadAt(6.0f),
           "the airframe: none at 1 g, louder the more g");

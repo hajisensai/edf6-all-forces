@@ -1,4 +1,4 @@
-// Debug=1 only: what the first minute of a Vehicle_Car's physics looks like (docs/edf41-bike-re.md 「悬空」). The 408
+// Debug=1 only: what the first minute of a Vehicle_Car's physics looks like (docs/re/edf41-bike-re.md 「悬空」). The 408
 // came out of every call and the debug spawn hanging in the air (2026-10-19 / 10-21 user logs), and no log line said
 // why. For each Car (the 408 and the stock V512 with the same class) this writes, at its first frames and then every
 // ten seconds: the vehicle's position, its speed from the last sample, and its clearance over the map below; at a

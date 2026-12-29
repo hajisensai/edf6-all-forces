@@ -1,5 +1,5 @@
 """The real buildings (tools/worldmap_buildings.py: packs + its object table JSON) as a site's props table
-(pylib/streamworld_props.py, docs/streamworld-props.md §6), so the props runtime places them.
+(pylib/streamworld_props.py, docs/notes/streamworld-props.md §6), so the props runtime places them.
 
   templates  one per (model, durability): def `<stem>.mosb`, one part (the JSON's `parts`: `<stem>_s0.mdb` = the
              building's model + collision key `<stem>_s0.hkt`, and its debris pair `<stem>_s0_hk.mdb` / `.hkt`,
@@ -10,8 +10,8 @@
              centre on the ground: x +-w/2, z +-d/2, y 0..h);
   props      one per object: id its hex, x / z its position, yaw its yaw_deg in radians (the same right-handed R_y the
              props runtime's YawMatrix turns by), dy its dy: the object stands on the highest ground under its footprint,
-             the runtime puts a prop dy over the streamed base ground under its position (docs/streamworld-props.md §6);
-  far groups the JSON's optional `far` list (docs/streamworld-props.md §8): one group per entry, its `model` a far
+             the runtime puts a prop dy over the streamed base ground under its position (docs/notes/streamworld-props.md §6);
+  far groups the JSON's optional `far` list (docs/notes/streamworld-props.md §8): one group per entry, its `model` a far
              model of `models` (`<stem>.mdb`, optional `<stem>_lod.mdb`, no `hkt`: no collision), one far template per
              far model (the donor's part with the model alone: no hull, no `_gr`), the group at its `pos` (its dy) turned
              by its `yaw_deg`, its `members` the object ids it stands in for (each in one group at most, all in the

@@ -1,4 +1,4 @@
-"""Offline view of the tanks' coaxial machine guns (pylib/vcobjects.py COAX_MOUNTS, docs/coax-feedback-2026-10-11.md):
+"""Offline view of the tanks' coaxial machine guns (pylib/vcobjects.py COAX_MOUNTS, docs/feedback/coax-feedback-2026-10-11.md):
 each stock tank's model from Root.cpk (read only) with its coax model hung on the holder bone as the game hangs a
 weapon (the bone's bind world), the main gun's muzzle and the coax's muzzle locator marked, in the game's right-handed
 frame (+x the vehicle's LEFT: nothing drawn mirrored). And the face map the coax ports were measured with: for each

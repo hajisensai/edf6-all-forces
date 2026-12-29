@@ -1,4 +1,4 @@
-"""Whether the physics worlds keep what the game puts into them, from EDF6VehicleCrew.log rows (docs/bigworld-re.md §5):
+"""Whether the physics worlds keep what the game puts into them, from EDF6VehicleCrew.log rows (docs/re/bigworld-re.md §5):
 
   - worlds     every mission's `BIGWORLD world filter=1 events=1 modifiers=3 layers=32` (src/bigworld.cpp SayFit, its first frame):
                the group filter in both worlds with EDF.dll's own layer table, the debris event, the three contact modifiers; the

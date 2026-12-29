@@ -1,4 +1,4 @@
-"""glTF 2.0 scenes as new EDF6 maps (docs/map-import.md is the user guide; docs/plan-2026-11-29-map-redesign.md layer C).
+"""glTF 2.0 scenes as new EDF6 maps (docs/notes/map-import.md is the user guide; docs/plans/plan-2026-11-29-map-redesign.md layer C).
 
 A map is a glTF file (.gltf / .glb, read by pylib/gltf.py: standard library and numpy only) and a map.json beside it.
 The nodes say what each mesh becomes, by name:
@@ -59,7 +59,7 @@ DEFAULT_HARDNESS = 1
 COLOR_SIZE = 512          # the ground colour array's slice size (stock arrays: 512 / 1024)
 GROUND_TOL = 0.05         # metres: FMB vertices vs the ground collision read back (both the one lattice: quantisation)
 OBJECT_TOL = 0.05         # metres: a model's render vertices vs its own collision read back
-MOVE_LIMIT_Y = 500.0      # the template's move_limit half height (IG_TEST_BLUEFLD, docs/map-edge-re.md)
+MOVE_LIMIT_Y = 500.0      # the template's move_limit half height (IG_TEST_BLUEFLD, docs/re/map-edge-re.md)
 
 say_default: Callable[[str], None] = print
 
@@ -238,7 +238,7 @@ class Scene:
         return lo, hi
 
 
-def yaw_matrix(deg: float):  # noqa: ANN201 - (3, 3): the mapb record's rot y (docs/xmorph-maps.md: local +X -> (cos, 0, -sin))
+def yaw_matrix(deg: float):  # noqa: ANN201 - (3, 3): the mapb record's rot y (docs/notes/xmorph-maps.md: local +X -> (cos, 0, -sin))
     import numpy as np
     c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
     return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
@@ -884,7 +884,7 @@ def _vec(p) -> tuple[bytes, ...]:  # noqa: ANN001
 
 
 def map_rmpa(template_rmpa: bytes, sc: Scene) -> bytes:
-    """The template's map.rmpa with its move_limit rectangle (centre v0, half size v1: docs/map-edge-re.md) over the
+    """The template's map.rmpa with its move_limit rectangle (centre v0, half size v1: docs/re/map-edge-re.md) over the
     ground lattice: the player cannot walk off the ground's edge."""
     import rmpa_legacy
     t, _ = rmpa_legacy.decode6(template_rmpa)

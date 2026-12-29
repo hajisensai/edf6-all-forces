@@ -1,4 +1,4 @@
-// The explosion model's travelling shock ring (src/blast_present.cpp; docs/plan-2026-12-16-explosion-model.md §8): one ring
+// The explosion model's travelling shock ring (src/blast_present.cpp; docs/plans/plan-2026-12-16-explosion-model.md §8): one ring
 // of the shot layers' pale fast puffs (l.ring) in the horizontal plane at the front's radius, and when the burst is low a
 // ring of the ground dust layer (l.groundDust) on the ground there. The caller asks for one of these each time the real
 // front (the arrival table: blast_present_logic.h FrontRadius) has gone a step out; the front's passing is the rings in
@@ -22,7 +22,7 @@ struct ShockRingEvent {
 
 // Returns the particles spawned. lod: the caller's (distance and load); a far ring is fewer, bigger puffs.
 template<class P>
-int SpawnShockRing(P& pool,const LayerDescs& l,Rng& rng,const ShockRingEvent& e,float lod) noexcept {
+int SpawnShockRing(P& pool,const LayerDescs& l,Rng& rng,const ShockRingEvent& e,float lod,float dustYield=1.f) noexcept {
     if(!(e.count>0) || !(e.radius>0.0f) || !(lod>0.0f) || !std::isfinite(lod) || !std::isfinite(e.radius))return 0;
     const float grow=LodGrow(lod);
     const int n=(std::max)(6,static_cast<int>(static_cast<float>(e.count)*std::clamp(lod,0.0f,1.0f)+0.5f));
@@ -35,7 +35,7 @@ int SpawnShockRing(P& pool,const LayerDescs& l,Rng& rng,const ShockRingEvent& e,
         made+=pool.Spawn(l.ring,at,v,rng,grow*e.scale)>=0;
     }
     if(std::isfinite(e.ground)) {
-        const int m=(std::max)(4,n/2);
+        const int m=static_cast<int>(float((std::max)(4,n/2))*std::clamp(dustYield,0.f,1.f)+.5f);
         for(int i=0;i<m;++i) {
             const float t=6.2831853f*(static_cast<float>(i)+rng.Unit())/static_cast<float>(m);
             const float c=std::cos(t),s=std::sin(t);

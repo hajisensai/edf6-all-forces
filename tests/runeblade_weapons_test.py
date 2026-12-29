@@ -1,4 +1,4 @@
-"""The Rune Blade's weapon rows (tools/zw_weapons.py, docs/newclass-re/runeblade-weapons-plan.md): every weapon of plan §2.2 /
+"""The Rune Blade's weapon rows (tools/zw_weapons.py, docs/re/newclass/runeblade-weapons-plan.md): every weapon of plan §2.2 /
 §2.3 in its slot, the marks equal to src/runeblade_weapons_logic.h's and apart from every other registry's, the rows whose
 run time is not in yet unowned, and, when Root.cpk is at hand, their SGOs and text rows built from the stock templates.
 Plain asserts: python tests/runeblade_weapons_test.py"""
@@ -69,7 +69,7 @@ for n in zw.RUNE_MARKS.values():
 
 # the hand bone (zw.hold_on_body): the Fencer templates' suffixed 'arms' is no bone of the Ranger body, whose one weapon
 # set has no suffix (0x68AF70); a weapon without that bone has weapon +0xE88 null and 0x68FD28 reads 0xB0 at the mission
-# start (docs/feedback-1129-newclass-crash.md)
+# start (docs/feedback/feedback-1129-newclass-crash.md)
 import dsgo  # noqa: E402
 
 
@@ -95,7 +95,7 @@ zw.hold_on_body(nothing)
 check(nothing.items == [], 'a row without ModelConstraint (Weapon_Accessory) untouched')
 
 # the backpack (F): a support-1 slot's weapon is fired by the backpack input only, which casts it to Weapon_Sub
-# (0x5A1D70 / 0x59E6FD, docs/npc-backpack-re.md 2.1); a Weapon_Throw there never fires. The support flags here are
+# (0x5A1D70 / 0x59E6FD, docs/re/npc-backpack-re.md 2.1); a Weapon_Throw there never fires. The support flags here are
 # the C++ class table's (src/soldier_classes_logic.h kClasses), and every tuned row of those categories takes its class
 # from a stock Weapon_Sub (Tune.sub_from)
 classes = (ROOT / 'src' / 'soldier_classes_logic.h').read_text(encoding='utf-8')

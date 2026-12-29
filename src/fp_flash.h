@@ -1,4 +1,4 @@
-// The first person's muzzle flash size and brightness (firstperson.cpp FlashCreateHook; RE docs/fp-render-re.md §5.2), no
+// The first person's muzzle flash size and brightness (firstperson.cpp FlashCreateHook; RE docs/re/fp-render-re.md §5.2), no
 // game state: tools/fp_flash_check.cpp runs it on a document built offline.
 // A flash class's constructor reads its look from the weapon's SGO list MuzzleFlash_CustomParameter, handed over in the
 // flash's parameter block (weapon+0x488) at +0x40 (= weapon+0x4C8): a document handle {doc, node index} (variant tag 2,

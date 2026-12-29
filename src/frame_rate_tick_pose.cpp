@@ -1,4 +1,4 @@
-// R1 of the unlimited frame rate (docs/unlimited-fps-re.md §4.3.2, "R1"): the hit reaction re-posed a soldier's body
+// R1 of the unlimited frame rate (docs/re/unlimited-fps-re.md §4.3.2, "R1"): the hit reaction re-posed a soldier's body
 // inside the tick, while the render thread may be drawing it.
 //
 // The race (H, assembly). System::Update records the frame's draw commands (0x1198FA4 -> 0x11978D0) before its tick loop,

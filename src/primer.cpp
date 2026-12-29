@@ -1,7 +1,7 @@
-// The Primers' creatures (docs/primer-plan.md): enemies made of the plugin's 506 bodies, in models of their own
+// The Primers' creatures (docs/plans/primer-plan.md): enemies made of the plugin's 506 bodies, in models of their own
 // (pylib/centipede_model.py, pylib/dragonfly_model.py), placed by a mission like any jet (CreateFriend) and turned
 // to the enemy's team on their first frame and every frame after (PrimerTeam: a vehicle's team is its riders',
-// and RideAi seats a friend: docs/swarm-team-re.md). Their moving parts are posed every frame (src/primer_pose.h).
+// and RideAi seats a friend: docs/re/swarm-team-re.md). Their moving parts are posed every frame (src/primer_pose.h).
 //  - The centipede (EDF6VC_CENTIPEDE, mark 7012). Each one fights alone: on the ground it crawls at the player
 //    in a weave, circles them close and spits plasma when its head is on them. Linked, centipedes are one long
 //    creature: a lone one (or a short one's front) makes for the tail of a longer one near it and joins it there;
@@ -24,6 +24,7 @@
 #include "origin_shift.h"
 #include "ground_snap.h"
 #include "primer_pose.h"
+#include "havok_primer_watch.h"
 #include <cstdio>
 #include <cwchar>
 #include "config.h"
@@ -33,6 +34,13 @@
 #include "insect_effects.h"
 #include "jet.h"
 #include "online_authority.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "layout.h"
+#include "netprobe.h"
+#include "combined_arms.h"
+#include "collision_group_native.h"
+#include "primer_joint_filter.h"
+#endif
 
 namespace crew {
 namespace jet {
@@ -60,7 +68,7 @@ constexpr float kStingSpeed=90.0f,kStingReach=520.0f,kStingMost=1.25f,kGravityLo
 // A writhing one's nose swings kWritheYaw rad each way at kWritheYawHz.
 // The blood (爆浆): the stock insects' splash, the global EffectGenUtil's (its pointer at kEffectGen, made at the
 // game's start, its textures app:/Effect/basic.rab, there in every mission), called as the giant ant calls it
-// (docs/primer-plan.md 爆浆): kBloodHit at a hit's point (scale min(4, damage x 0.1): the ant's, its BloodScale 1),
+// (docs/plans/primer-plan.md 爆浆): kBloodHit at a hit's point (scale min(4, damage x 0.1): the ant's, its BloodScale 1),
 // kBloodBurst along the body and kBloodPool under it on death. It makes objects in the object manager and draws on
 // a global random number: called only from a creature's frame (the game's update), never from the physics step
 // or the damage message, which only note the hit.
@@ -212,6 +220,7 @@ void Pose(Jet& j,unsigned char* v,const primer::PoseBone* bones,int n,const floa
         primer::TurnLocal2(s.poseBind[i],bones[i].axis,angle[i],bones[i].axis2,angle2 ? angle2[i] : 0.0f,local,
                            scale ? scale[i] : 1.0f);
         std::memcpy(s.poseRec[i]+kBoneLocal506,local,64);
+        Put<std::int32_t>(s.poseRec[i],8,1);
     }
 }
 
@@ -220,13 +229,14 @@ void Pose(Jet& j,unsigned char* v,const primer::PoseBone* bones,int n,const floa
 void AimPart(Jet& j,const unsigned char* v,int k,const float* dir) noexcept {
     PrimerState& s=j.primer;
     if(!s.posed || !s.poseRec[k])return;
-    if(!dir){std::memcpy(s.poseRec[k]+kBoneLocal506,s.poseBind[k],64);return;}
+    if(!dir){std::memcpy(s.poseRec[k]+kBoneLocal506,s.poseBind[k],64);Put<std::int32_t>(s.poseRec[k],8,1);return;}
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     const float local[3]={dir[0]*m[0]+dir[1]*m[1]+dir[2]*m[2],dir[0]*m[4]+dir[1]*m[5]+dir[2]*m[6],
                           dir[0]*m[8]+dir[1]*m[9]+dir[2]*m[10]};
     alignas(16) float out[16];
     primer::AimLocal(s.poseBind[k],local,out);
     std::memcpy(s.poseRec[k]+kBoneLocal506,out,64);
+    Put<std::int32_t>(s.poseRec[k],8,1);
 }
 
 // The splash functions, checked once (their heads, and the hit's texture name where its lea r8 reads it);
@@ -994,12 +1004,12 @@ void PrimerTeam(unsigned char* v,int team) noexcept {
 }  // namespace jet
 
 // Its damage message (body506's hook, before the stock handler): a centipede growing its head back takes
-// CentipedeWoundDamage times the damage (the hit's GameDamageInfo +0x50, docs/subcarrier-re.md §8.1, put back right
+// CentipedeWoundDamage times the damage (the hit's GameDamageInfo +0x50, docs/re/subcarrier-re.md §8.1, put back right
 // after the stock handler: that copy is the queue's own). Every other message, and every other jet, as it came.
 bool PrimerMessage(unsigned char* v,std::uint32_t msg,void* data,MessageRestore* restore) noexcept {
     constexpr std::size_t kDamage=0x50;
     if(msg!=kMsgDamage || !data || !Cfg().enabled || !Cfg().primer || v[kDead])return false;
-    constexpr std::size_t kHitPoint=0x30;   // the round's point of impact or the blast's centre (docs/subcarrier-re.md §8.1)
+    constexpr std::size_t kHitPoint=0x30;   // the round's point of impact or the blast's centre (docs/re/subcarrier-re.md §8.1)
     jet::Jet* const j=jet::FindJet(v);
     if(!j || !jet::IsPrimer(*j))return false;
     float* const damage=reinterpret_cast<float*>(static_cast<unsigned char*>(data)+kDamage);
@@ -1072,6 +1082,40 @@ struct Corpse {
 };
 Corpse corpses[kCorpses];
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "primer_joint_filter.inc"
+#endif
+// Correlate a dead creature with its later continuous casts. The 506
+// vtable alone cannot distinguish an insect from an aircraft.
+unsigned FlightBodyId(const unsigned char* vehicle) noexcept {
+    __try {
+        const auto* wrapper=At<const unsigned char*>(vehicle,kBody);
+        return wrapper ? At<unsigned>(wrapper,0xF0) : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+}
+void ReportDeath(const Jet& j) noexcept {
+    __try {
+        const auto* v=j.Vehicle();
+        const auto* parts=At<const unsigned char*>(v,0x1398);
+        const auto n=At<std::size_t>(v,0x13A8);
+        if(!parts || n>64)return;
+        unsigned ids[8]{};
+        for(std::size_t i=0;i<n && i<8;++i) {
+            const auto* wrapper=At<const unsigned char*>(parts+i*0xC0,0x50);
+            if(wrapper)ids[i]=At<unsigned>(wrapper,0xF0);
+        }
+        Log("PERF PRIMERDEATH owner=%08X mark=%.0f kind=%s parts=%zu bodies=%X,%X,%X,%X,%X,%X,%X,%X "
+            "flight_body=%X command_speed=%.2f command_spin=%.2f",
+            static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),At<float>(v,0x162C),KindOf(j).name,n,
+            ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7],
+            FlightBodyId(v),Len(j.m.vel),Len(j.m.omega));
+#if defined(EDF6VehicleCrew_EXPORTS)
+        if(n==8)perfprobe::FollowPrimerDeath(static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(v)),
+                                             At<float>(v,0x162C),ids);
+#endif
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
 void Bury(Corpse& c) noexcept {
     DropRef(c.ref);
     c=Corpse{};
@@ -1081,6 +1125,10 @@ void Bury(Corpse& c) noexcept {
 bool PrimerDied(const Jet& j) noexcept {
     const PrimerState& s=j.primer;
     if(!Alive(j.ref) || !j.Vehicle()[kDead])return false;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    jointtrial::Run(j);
+#endif
+    if(Cfg().debug && Cfg().perfCombat)ReportDeath(j);
     BleedOut(j,j.Vehicle());   // Release runs from the update (Sweep): the game's thread
 
     Corpse* slot=nullptr;
@@ -1146,6 +1194,8 @@ bool PrimerCorpseStep(unsigned char* v,float* lin,float* ang) noexcept {
             alignas(16) float local[16];
             primer::TurnLocal2(c.bind[i],bones[i].axis,a[i],bones[i].axis2,b[i],local,scale[i]);
             std::memcpy(c.rec[i]+kBoneLocal506,local,64);
+            // 0x1100010 requires rec+8 == 1 to rebuild bone world from local * parent.world in 0x62E7D0 -> 0x1100B90.
+            Put<std::int32_t>(c.rec[i],8,1);
         }
         return true;
     }

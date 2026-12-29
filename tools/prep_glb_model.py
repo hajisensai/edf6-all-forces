@@ -6,7 +6,7 @@
                        origin), triangles
         model.json     the parts (role, material), the materials (texture files), the pivots (the turret's turning
                        axis, the guns' trunnion, their mouths, a rotor's axis), the source and its licence
-        textures/      each material's base colour at its own size (no limit of ours: docs/texture-quality.md), its
+        textures/      each material's base colour at its own size (no limit of ours: docs/notes/texture-quality.md), its
                        normal map where it has one (<name>_normal.png, DirectX green: Model.normal_green), its
                        roughness / metalness (<name>_rm.png) and occlusion (<name>_occ.png) maps (pylib/pbr_maps.py)
         LICENSE.txt    the attribution the licence asks for
@@ -79,7 +79,7 @@ class Model:
     # A launcher's tube mouths: True puts the 2 x 2 grid of mouths at the guns' front in pivots['tubes'] (the
     # emplacement's missile holder fires from them).
     tubes: bool = False
-    # Its normal maps' green, measured (texfile_accel.green_down_score, docs/texture-quality.md): 'down' DirectX (as the
+    # Its normal maps' green, measured (texfile_accel.green_down_score, docs/notes/texture-quality.md): 'down' DirectX (as the
     # game's), 'up' OpenGL; required when its materials have normal maps (a download's own, whatever glTF says).
     normal_green: str = ''
 
@@ -263,7 +263,7 @@ def _emissive(mat: gltf.Material, out_dir: str, name: str, albedo: str) -> dict:
     the whole material: glTF's emissiveFactor is uniform) and 'light', its glow per unit of albedo: the factor (times
     KHR_materials_emissive_strength, gltf.read) over the albedo's linear mean, channel by channel. A glow on a channel
     the albedo has none of cannot be drawn so, nor an emissiveTexture (its colour need not be the albedo's): both
-    refused, no source has them (docs/xmorph-redo-1121.md)."""
+    refused, no source has them (docs/notes/xmorph-redo-1121.md)."""
     from PIL import Image
     if not any(c > 0.0 for c in mat.emissive):
         return {}

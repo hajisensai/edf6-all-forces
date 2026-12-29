@@ -5,6 +5,7 @@
 #include "cannon_fx.h"
 #include "edf_layout.h"
 #include "memory.h"
+#include "edf/gun_link.h"
 #include <cstring>
 namespace crew::enemy_native {
 #ifdef ENEMY_CONTROL_GUN_FACTORY_TEST
@@ -24,6 +25,8 @@ NativeBeamStepProvider beamSteps[kProviders]{};unsigned beamStepCount=0;Site bea
 NativeBeamRefreshProvider beams[kProviders]{};unsigned beamCount=0;bool beamInstalled=false;unsigned char beamBytes[11]{};
 NativeUnitFactoryProvider units[kProviders]{};unsigned unitCount=0;Site sites[kSites]{};unsigned siteCount=0;
 Site gunSite{kGunSite};unsigned char* installedImage=nullptr;
+static_assert(kGunSite==edf::gunlink::kSite && kGun==edf::gunlink::kNative);
+edf::gunlink::Owner gunOwner;
 using Gun=void(__fastcall*)(void*,const float*,std::uint64_t*);
 using Unit=void*(__fastcall*)(void*,const float*,void*,void*);
 using Beam=void(__fastcall*)(void*);
@@ -61,14 +64,21 @@ void FaultGun(const void* holder) noexcept {
 void FaultUnit(const void* factory,const void* descriptor) noexcept {
     for(unsigned i=0;i<unitCount;++i)if(units[i].Fault)units[i].Fault(factory,descriptor);
 }
-void __fastcall GunRelay(void* holder,const float* matrix,std::uint64_t* seed) {
+// False is the sole "unclaimed" result. A refusal, conflict or
+// ownership fault must not be retried by a peer or by the base game.
+bool TryGun(void* holder,const float* matrix,std::uint64_t* seed) {
     const NativeGunFactoryProvider* selected=nullptr;unsigned matches=0;
     __try {for(unsigned i=0;i<gunCount;++i)if(guns[i].Owns(holder)){selected=guns+i;++matches;}}
-    __except(EXCEPTION_EXECUTE_HANDLER){FaultGun(holder);return;}
-    if(matches>1){FaultGun(holder);return;}
-    if(!selected){Fn<Gun>(kGun)(holder,matrix,seed);return;} // preserve unowned native exceptions too
+    __except(EXCEPTION_EXECUTE_HANDLER){FaultGun(holder);return true;}
+    if(matches>1){FaultGun(holder);return true;}
+    if(!selected)return false;
     __try {selected->Invoke(holder,matrix,seed);}
     __except(EXCEPTION_EXECUTE_HANDLER){FaultGun(holder);}
+    return true;
+}
+void __fastcall GunRelay(void* holder,const float* matrix,std::uint64_t* seed) {
+    if(TryGun(holder,matrix,seed) || gunOwner.Handled(holder,matrix,seed))return;
+    Fn<Gun>(kGun)(holder,matrix,seed); // preserve native exception behavior
 }
 void* DispatchUnit(void* manager,const float* matrix,void* factory,void* descriptor) {
     const NativeUnitFactoryProvider* selected=nullptr;unsigned matches=0;
@@ -139,8 +149,25 @@ bool RegisterNativeUnitFactoryCallsite(std::uint32_t rva) noexcept {
     if(siteCount==kSites || !Call(rva,kUnit))return false;sites[siteCount++].rva=rva;return true;
 }
 bool InstallNativeGunFactoryDispatcher() noexcept {
-    using namespace native_factory;__try {return gunCount && Codes() && Install(gunSite,kGun,reinterpret_cast<void*>(&GunRelay));}
-    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    using namespace native_factory;
+    __try {
+        if(!gunCount || !Codes() || !Readable(image+kGunSite,5) || image[kGunSite]!=0xE8)return false;
+        if(gunSite.installed)return Relay(gunSite);
+        if(Call(kGunSite,kGun)) {
+            if(!Install(gunSite,kGun,reinterpret_cast<void*>(&GunRelay)))return false;
+            gunOwner.Record(image,reinterpret_cast<void*>(&GunRelay));
+            return true;
+        }
+        // The fleet owns this exact E8. Keep its live target and use
+        // the same byte and thunk checks for all provider readiness.
+        void* first=nullptr;
+        if(!edf::gunlink::Join(image,edf::gunlink::kFleet,true,first))return false;
+        std::memcpy(gunSite.relay,image+kGunSite,sizeof(gunSite.relay));
+        gunSite.function=first;
+        gunSite.installed=true;
+        installedImage=image;
+        return Relay(gunSite);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool InstallNativeUnitFactoryDispatcher() noexcept {
     using namespace native_factory;__try {
@@ -215,3 +242,14 @@ void InvokeOriginalNativeGunFactory(void* holder,const float* matrix,std::uint64
 void* InvokeOriginalNativeUnitFactory(void* manager,const float* matrix,void* factory,void* descriptor) {return native_factory::Fn<native_factory::Unit>(native_factory::kUnit)(manager,matrix,factory,descriptor);}
 void* DispatchNativeUnitFactory(void* manager,const float* matrix,void* factory,void* descriptor) {return native_factory::UnitRelay(manager,matrix,factory,descriptor);}
 }
+
+#ifndef ENEMY_CONTROL_GUN_FACTORY_TEST
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_AcceptGunV1(
+    const void* site,const void* thunk,const void* target,bool attach) noexcept {
+    return crew::enemy_native::native_factory::gunOwner.Admit(edf::gunlink::kFleet,site,thunk,target,attach);
+}
+extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_TryGunV1(
+    void* holder,const float* matrix,std::uint64_t* seed) {
+    return crew::enemy_native::native_factory::TryGun(holder,matrix,seed);
+}
+#endif

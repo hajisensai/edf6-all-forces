@@ -1,4 +1,4 @@
-// The plugins' keys in the game's own key config (keyconfig.cpp; common/edf/keybind.h, docs/keyconfig-re.md §7).
+// The plugins' keys in the game's own key config (keyconfig.cpp; common/edf/keybind.h, docs/re/keyconfig-re.md §7).
 #pragma once
 #include "config.h"
 

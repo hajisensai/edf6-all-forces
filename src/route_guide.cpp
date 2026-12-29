@@ -5,7 +5,7 @@
 // the AngelScript DispRouteGuideToArea[EX] factory 0x1A7EDC (the snapshot registration 0x5C5FE0 too), DispRouteGuideToObject[EX]
 // 0x1B4528, and the EDF5 scripts' BVM native 1200 0x21F681. Each call is redirected to a wrapper that runs the
 // constructor and then sets the guide's fields (routeguide::Corrected); the frame's update reads them every frame.
-// Docs: docs/route-guide-re.md. All addresses are RVAs into EDF.dll 0x678CCB46.
+// Docs: docs/re/route-guide-re.md. All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"

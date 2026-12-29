@@ -1,6 +1,6 @@
 // The gravity operations' and the float guns' online sharing (gravity_net.cpp, floatgun.cpp; the user, 2026-10-20: 「只在离线时
 // 生效，联机时插件改的速度不会同步。不可接受」): pure, no game, no transport.
-// Why every machine applies the same moves (docs/gravity-re.md §11, static RE 2026-10-20): every machine runs its own copy of
+// Why every machine applies the same moves (docs/re/gravity-re.md §11, static RE 2026-10-20): every machine runs its own copy of
 // every object and its own physics; an owner sends poses for its characters only when they walk (an insect or berserker in
 // the air sends none), corpses, containers, map objects and debris are never replicated, and the game's own knockback is
 // "the machine that settles the hit broadcasts the velocity, every copy replays it" (GiantAnt message 9). So a grab is a
@@ -23,7 +23,7 @@
 // Other objects go by their native network ID
 // (support_soldier.h ReadNativeObjectId), all zero for one without it (a debris piece, a body of an unregistered object):
 // found by the grab's ray and position instead, and, thrown, steered on every copy by its grabber's flight states (the
-// game replicates no pose of these: docs/gravity-re.md §11).
+// game replicates no pose of these: docs/re/gravity-re.md §11).
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,5 @@
 // The long-range barrages offline (src/barrage_plan.h as src/barrage.cpp plans and flies them;
-// docs/plan-2026-10-25-strikes.md §1.1):
+// docs/plans/plan-2026-10-25-strikes.md §1.1):
 //  - every kind plans its rounds, under kMaxRounds, none leaving before the call;
 //  - the replay: the same call (point, heading, seed) gives the same plan, another seed another scatter;
 //  - the curves: each round leaves its launcher and reaches its point, no jump between frames, shells over their chord;
@@ -10,6 +10,7 @@
 //
 //   cmake --build build --target barrage_check && build\barrage_check.exe        exit code 0: every check passed
 #include "../src/barrage_plan.h"
+#include "../src/barrage_stream.h"
 #include <cmath>
 #include <cstdio>
 
@@ -190,6 +191,35 @@ void Shapes() {
     Check(row,"ether: a row of pillars straight down, a step apart along the heading, a gap apart after the delay");
 }
 
+void Streaming() {
+    const auto roof=[](const float*,const float*,float* hit){hit[1]=126.f;return 1.f;};
+    const auto miss=[](const float*,const float*,float*){return -1.f;};
+    int forecasts=0;
+    const auto sample=[&](float x,float z,float& y){
+        ++forecasts;y=242.f;return x==13150.f && z==-1201.f;
+    };
+    Check(PlanHeight(13150.f,-1201.f,42.f,roof,sample)==126.f && !forecasts,"real roof wins over predicted ground");
+    Check(PlanHeight(13150.f,-1201.f,42.f,miss,sample)==242.f && forecasts==1,"outer unloaded terrain supplied to plan");
+    Check(PlanHeight(110.f,-1201.f,42.f,miss,sample)==42.f,"native void has no substitute floor");
+    Round r[kMaxRounds];
+    bool all=true,wideCluster=false,wideCreeping=false;
+    for(int steel=0;steel<2;++steel)for(int k=0;k<kKinds;++k)for(unsigned seed=1;seed<=12;++seed) {
+        auto setup=At(20510.f,-22017.f,seed);
+        setup.worldHalf=65636.f;setup.steel=steel!=0;
+        const auto kind=static_cast<Kind>(k);
+        const int n=PlanOf(kind,setup,r);
+        const float radius=Footprint(setup.target,r,n);
+        all=all && n>0 && radius>=256.f && radius<=512.f;
+        for(int i=0;i<n;++i) {
+            const double dx=double(r[i].to[0])-setup.target[0],dz=double(r[i].to[2])-setup.target[2];
+            if(std::hypot(dx,dz)+r[i].blast>radius)all=false;
+        }
+        if(kind==Kind::cluster && steel && radius>280.f)wideCluster=true;
+        if(kind==Kind::creeping && steel && radius>400.f)wideCreeping=true;
+    }
+    Check(all && wideCluster && wideCreeping,"all regular and Steel Tide impact areas covered by one ground request");
+}
+
 void Edge() {
     Round r[kMaxRounds];
     bool inside=true;
@@ -209,6 +239,7 @@ int main() {
     Curves();
     Shapes();
     Edge();
+    Streaming();
     std::printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n",failures);
     return failures ? 1 : 0;
 }

@@ -1,4 +1,4 @@
-// The plugin's NPC AI, its pure part (docs/npc-ai-design.md): the decisions a soldier, a squad and a ground vehicle
+// The plugin's NPC AI, its pure part (docs/notes/npc-ai-design.md): the decisions a soldier, a squad and a ground vehicle
 // make each frame, with no game and no Windows, so tools/npc_ai_check.cpp can run them offline. The game side
 // (src/npcai.cpp) reads the world into these structs, calls these functions and writes the result into the stock
 // AI's own outputs.
@@ -57,7 +57,7 @@ inline float SegmentDist(const float* a,const float* b,const float* p,float* alo
     return Len(c);
 }
 
-// --- A soldier's intent block (docs/npc-ai-design.md §3.1) ---
+// --- A soldier's intent block (docs/notes/npc-ai-design.md §3.1) ---
 // The look a soldier is given towards world direction `dir` as the stock AI gives it (0x5A2B50 at 0x5A2FFB): 0x4E100
 // turns the direction into (pitch = -atan2(dy, horizontal), yaw = atan2(dx, dz)); d60 = wrap(pitch - cur pitch) x gain,
 // d64 = wrap(yaw - cur yaw) x gain, each clamped to `most` rad a frame. False for a zero direction.
@@ -100,7 +100,7 @@ inline void RollStick(float x,float z,float side,float* ox,float* oz) noexcept {
     *ox=s*ax;*oz=std::fabs(z)>1e-6f ? rz : 0.0f;
 }
 
-// --- Script control (A, docs/npc-ai-design.md §4.2) ---
+// --- Script control (A, docs/notes/npc-ai-design.md §4.2) ---
 // What the stock fields say of a unit: its route (+0x4A8), its root leader (up +0x548) the local player or an NPC with
 // a route, its fixed position (+0x380 bit 15), a direction order's frames (+0x4E0), the explorer a Navigation one
 // (an escort), it has an NPC leader at all.

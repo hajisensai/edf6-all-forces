@@ -1,4 +1,4 @@
-"""The world map's places (docs/plan-2026-11-10-worldmap.md §3): every game map a mission loads -> one real place on
+"""The world map's places (docs/plans/plan-2026-11-10-worldmap.md §3): every game map a mission loads -> one real place on
 Earth, so each mission's marker stands on a real location and the route to the next mission runs between real places.
 
 The games never name a real location (EDF6's briefings: "city", "town", "mountains", "Base 251"; tools/make_worldmap.py
@@ -18,7 +18,7 @@ import math
 
 REGIONS = ('hokkaido', 'tohoku', 'kanto', 'chubu', 'kansai', 'chugoku', 'kyushu', 'europe', 'africa')
 JAPAN_REGIONS = REGIONS[:7]
-# The base map, the one place its layout and paths are written (docs/plan-2026-11-10-worldmap.md §2): the whole Earth
+# The base map, the one place its layout and paths are written (docs/plans/plan-2026-11-10-worldmap.md §2): the whole Earth
 # from NASA Blue Marble's eight 500 m tiles (240 px / degree, 86400 x 43200 px), a JPEG tile pyramid the plugin decodes
 # itself (WIC) and draws (D3D11), so every place on Earth stays sharp when zoomed in (maintainer 2026-11-11: places
 # abroad, the whole globe in high resolution, JPEG).

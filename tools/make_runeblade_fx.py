@@ -1,5 +1,5 @@
-"""The Rune Blade's (ZwRuneBlade, type 5) shared effect art (docs/plan-2026-11-28-zero-worldline-gear.md §2: 「所有武器共用一套
-光阵贴图和光痕材质，按武器换尺寸和颜色强度」; docs/newclass-re/runeblade-look-plan.md): one rune circle drawn once and one
+"""The Rune Blade's (ZwRuneBlade, type 5) shared effect art (docs/plans/plan-2026-11-28-zero-worldline-gear.md §2: 「所有武器共用一套
+光阵贴图和光痕材质，按武器换尺寸和颜色强度」; docs/re/newclass/runeblade-look-plan.md): one rune circle drawn once and one
 light-trail strip drawn once, each put in as a few objects that differ only in size and colour strength:
 
   Mods/OBJECT/ZW_RUNE_<VARIANT>.MRAB / .SGO      (VARIANTS: FOOT, BACK, HIT, BURST: the circle; TRAIL: the strip)
@@ -49,7 +49,7 @@ class Variant:
     use: str
 
 
-# Sizes at scale 1 (docs/newclass-re/runeblade-look-plan.md §2 lists who uses which): the plugin scales them per weapon.
+# Sizes at scale 1 (docs/re/newclass/runeblade-look-plan.md §2 lists who uses which): the plugin scales them per weapon.
 VARIANTS: dict[str, Variant] = {
     'FOOT': Variant('FOOT', 'circle', (1.3, 1.3), (2.4, 2.2, 4.0, 0.0), (1.2, 0.5, 3.4, 0.0), '踏阵：脚下光阵（起飞、每次踏阵）'),
     'BACK': Variant('BACK', 'circle', (1.0, 1.0), (2.0, 1.8, 3.6, 0.0), (1.0, 0.4, 3.0, 0.0), '飞行时背后光阵'),

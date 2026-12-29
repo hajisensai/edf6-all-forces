@@ -1,14 +1,15 @@
-"""The real places' ground from the model pack into Mods (docs/streamworld-data.md section 4.10).
+"""The real places' ground from the model pack into Mods (docs/notes/streamworld-data.md section 4.10).
 
 The model pack's folder MODEL_DIR (the developer's tools/worldmap_hires.py pack) holds
   PACK_FILE               the hi-res world data (EDWH): every site's imagery and ground heights, the coarse world
   AF_PLACE_<ID>.STREAM    a mission place's binding (pylib/streamworld.py Place): base map, site, origin, data hash
   SURFACE_FILE            what covers the ground there (EDWS, tools/worldmap_surface.py pack): classes, water, colours, roads
+  WORLDCOVER_FILE         optional verified EDWC v1 native WorldCover tiles (tools/worldcover_cache.py)
   AF_PLACE_<ID>.WOODS     a place's woods as an object table (pylib/building_plan.py): tools/worldbuildings_pack.py makes the
                           place's PROPS of it and of its buildings, this tool only checks it
   EDF6WOOD_*              the map packs the woods are in (MAC / RAB / MAD / IDX, all four)
   INDEX_FILE              {'version': VERSION, 'files': {name: {'sha256', 'size'}}}: every file of the kinds above
-The installer copies PACK_FILE and SURFACE_FILE to Mods/Plugins and the others but the WOODS to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
+The installer copies the indexed world data files to Mods/Plugins and the others but the WOODS to Mods/MAP as this tool's (ledger owner OWNER) and makes sure of
 the one base map all places stand on (pylib/streamworld.py range_assets). Nothing is computed here: the numbers every machine of a
 room must share were made once, by the developer's pack run.
 
@@ -40,6 +41,8 @@ MODEL_DIR = 'worldmap_hires'
 PACK_FILE = 'EDF6VehicleCrew.worldhires.bin'
 PACK_REL = 'Plugins/' + PACK_FILE         # under Mods (src/streamworld.cpp kSitePackFile)
 SURFACE_FILE = 'EDF6VehicleCrew.worldsurface.bin'
+WORLDCOVER_FILE = 'EDF6VehicleCrew.worldcover.bin'
+WORLD_FILES = (PACK_FILE, SURFACE_FILE, WORLDCOVER_FILE)
 INDEX_FILE = 'worldmap_hires.json'
 VERSION = 3               # 2: the surface pack and the places' objects; 3: the woods as tables, not PROPS
 WOOD_PREFIX = 'EDF6WOOD_'
@@ -51,7 +54,7 @@ def label() -> str:
 
 
 def _rel(name: str) -> str:
-    return ('Plugins/' if name in (PACK_FILE, SURFACE_FILE) else 'MAP/') + name
+    return ('Plugins/' if name in WORLD_FILES else 'MAP/') + name
 
 
 def _is_place(name: str, kind: str) -> bool:
@@ -78,11 +81,13 @@ def is_woods_of(name: str, place: str) -> bool:
 
 
 def _whole(names: set[str]) -> bool:
-    """The two world files, a STREAM and a WOODS for every place, the four files of every pack, nothing else."""
+    """A complete v3 pack, optionally with the native land-cover archive.
+    A listed archive must pass the same size and SHA-256 checks as every other file."""
     places = {n[:-7] for n in names if _is_place(n, '.STREAM')}
     packs = {n[:-4] for n in names if _is_pack(n)}
-    return bool(places) and names == {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', building_plan.WOODS_KIND)),
-                                      *(p + k for p in packs for k in PACK_KINDS)}
+    expected = {PACK_FILE, SURFACE_FILE, *(p + k for p in places for k in ('.STREAM', building_plan.WOODS_KIND)),
+                *(p + k for p in packs for k in PACK_KINDS)}
+    return bool(places) and (names == expected or names == expected | {WORLDCOVER_FILE})
 
 
 def write_index(folder: str) -> None:
@@ -90,7 +95,7 @@ def write_index(folder: str) -> None:
     Between the hi-res pack's run and the surface's the set is not whole: no index then, so nothing half made is installed."""
     building_plan.write_sources(folder)
     names = sorted(n for n in os.listdir(folder)
-                   if n in (PACK_FILE, SURFACE_FILE) or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
+                   if n in WORLD_FILES or _is_place(n, '.STREAM') or _is_place(n, building_plan.WOODS_KIND) or _is_pack(n))
     path = os.path.join(folder, INDEX_FILE)
     if not _whole(set(names)):
         if os.path.isfile(path):
@@ -100,6 +105,24 @@ def write_index(folder: str) -> None:
     files = {n: {'sha256': sha256_file(os.path.join(folder, n)), 'size': os.path.getsize(os.path.join(folder, n))} for n in names}
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         json.dump({'version': VERSION, 'files': files}, f, indent=1)
+
+
+_STAT_SHA: dict[tuple[str, int, int], str] = {}
+
+
+def _cached_sha(path: str) -> str | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)
+    hit = _STAT_SHA.get(key)
+    if hit is not None:
+        return hit
+    digest = sha256_file(path)
+    if digest is not None:
+        _STAT_SHA[key] = digest
+    return digest
 
 
 def checked(folder: str | None) -> tuple[dict[str, str], str | None]:
@@ -116,10 +139,23 @@ def checked(folder: str | None) -> tuple[dict[str, str], str | None]:
     if not isinstance(files, dict) or index.get('version') != VERSION or not _whole(set(files)) or any(
             os.path.basename(n) != n for n in files):
         return {}, tr('{where} 与安装器不配套', '{where} does not match the installer').format(where=where)
+    items = list(files.items())
+    paths = [os.path.join(folder, name) for name, _ in items]
+    # Fast size check first before hashing ~480 MB in parallel.
+    for (name, entry), path in zip(items, paths):
+        if not os.path.isfile(path) or os.path.getsize(path) != entry.get('size'):
+            return {}, tr('模型包里的 {name} 缺失或内容不对', '{name} in the model pack is missing or holds other bytes').format(
+                name=f'{MODEL_DIR}/{name}')
+    from concurrent.futures import ThreadPoolExecutor
+    workers = min(8, os.cpu_count() or 4, max(1, len(paths)))
+    if workers > 1:
+        with ThreadPoolExecutor(workers) as ex:
+            digests = list(ex.map(_cached_sha, paths))
+    else:
+        digests = [_cached_sha(p) for p in paths]
     out = {}
-    for name, entry in files.items():
-        path = os.path.join(folder, name)
-        if not os.path.isfile(path) or os.path.getsize(path) != entry.get('size') or sha256_file(path) != entry.get('sha256'):
+    for (name, entry), path, got in zip(items, paths, digests):
+        if got != entry.get('sha256'):
             return {}, tr('模型包里的 {name} 缺失或内容不对', '{name} in the model pack is missing or holds other bytes').format(
                 name=f'{MODEL_DIR}/{name}')
         out[name] = path
@@ -130,6 +166,7 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     led = ledger.Ledger(root)
     found, why = checked(obj_model.model_dir(MODEL_DIR))
     if why is None:
+        led.hash_ahead([_rel(n) for n in found if not _is_place(n, building_plan.WOODS_KIND)], min(8, os.cpu_count() or 4))
         taken = next((n for n in found if led.blocked(OWNER, _rel(n))), None)
         if taken:
             why = tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
@@ -138,15 +175,20 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     written: list[str] = []
     keep: set[str] = set()
     if why is None:
-        base = streamworld.range_assets(root)
-        written += led.put_files(OWNER, base)
-        keep |= {ledger.key(rel) for rel in base}
+        kept_base = streamworld.range_assets_current(root, led, OWNER)
+        if kept_base is not None:
+            keep |= kept_base
+        else:
+            base = streamworld.range_assets(root)
+            written += led.put_files(OWNER, base)
+            streamworld.remember_range_assets(root, base)
+            keep |= {ledger.key(rel) for rel in base}
         for name, path in found.items():
             if _is_place(name, building_plan.WOODS_KIND):
                 continue
             rel = _rel(name)
             keep.add(ledger.key(rel))
-            if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256_file(path):
+            if ledger.key(rel) in mine and ledger.disk_sha(led.mods, led.disk(rel)) == _cached_sha(path):
                 continue
             with open(path, 'rb') as f:
                 led.put(OWNER, rel, f.read(), written=written)

@@ -20,7 +20,7 @@ using SelectedHp=float(__fastcall*)(void*,int,int);
 using WriteInteger=void(__fastcall*)(void*,unsigned);
 std::atomic<bool> installed{false};
 
-// 线下护甲上限（docs/weapon-level-cap-re.md §4c）：原版护甲上限 0xD8130 只有联机代码在用（会话 0x7865A0、出击发送
+// 线下护甲上限（docs/re/weapon-level-cap-re.md §4c）：原版护甲上限 0xD8130 只有联机代码在用（会话 0x7865A0、出击发送
 // 0x78EA9C、房间界面 0x902783；0xAC1A0 是丢弃结果的脚本绑定），线下模式的成员 7 元素 7 又是整数 0，线下没有可挂的原版
 // 读取点。所以线下在本文件已有的 HP 换算点（玩家建造 0x5A40CB 与三处装备状态）按同一上限换算：上限取同内容号联机模式
 // 的成员 7 元素 7，由原版 0xE06B0 按本关难度与进度插值（0xE06B0 只读 cfg+0x18 的模式节点，给它一个只有 +0x18 的 cfg），

@@ -205,7 +205,7 @@ for body in extra:
         folder,file=path.removeprefix('app:/').split('/',1)
         assert g.read(folder,file),(body,path)
     if body.startswith('N607_'):
-        # docs/feature-npc-weapon-tier.md 2.5: a support Fencer's second hand replaces the template's second load (index
+        # docs/plans/feature-npc-weapon-tier.md 2.5: a support Fencer's second hand replaces the template's second load (index
         # 1, its AI shield), the weapon of WeaponSet 1; WeaponSet 0 holds index 0 (support_soldier.cpp LoadWeaponHook).
         loads,sets=r['soldier_load_weapon'],r['soldier_weapon_slot']
         assert len(loads)>=2 and 'shield' in loads[1].lower(),(body,loads)

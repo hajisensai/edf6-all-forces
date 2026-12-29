@@ -1,4 +1,4 @@
-// NPC jets (docs/jet-plan.md). The game has no fighter, so a jet is a Vehicle506_Helicopter body (rigid
+// NPC jets (docs/plans/jet-plan.md). The game has no fighter, so a jet is a Vehicle506_Helicopter body (rigid
 // body and .cas collision, HP, weapons on the "body" bone, the stock crash and wreck) spawned from a
 // derived SGO (testrange/gen.py: edf6tr_jet_*, tools/make_jets.py: EDF6VC_JET_*), told apart by its speed gain k
 // (veh+0x162C), which the derived SGO sets to its body's mark (jet_internal.h kBodies, 7001-7011: no stock heli is
@@ -64,6 +64,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
         for(float* p:{j.anchor,j.m.prevPos,j.m.obstAt,j.t.tgtPrev,j.t.outAt,j.carrier.evadeTo,j.carrier.order,j.primer.last,
                       j.primer.frameStart,j.primer.diveTo,j.primer.bloodAt,j.m.escape.start,j.t.aim,j.bay.bombAt,j.sortie.shotPoint,
                       j.sortie.mark,j.sortie.line.at,j.ferryLine.at,j.followAt,j.escortTrack.last,j.cmd.at})AddOffset(p,off);
+        if(j.m.obstHasBox){AddOffset(j.m.obstBox,off);AddOffset(j.m.obstBox+3,off);}
         if(j.primer.hunt==2)AddOffset(j.primer.dartTo,off);   // a point only while darting; at hunt 3 an axis (primer.cpp)
         for(auto& p:j.primer.trail)AddOffset(p,off);
         for(auto& s:j.carrier.transaction)AddOffset(s.order,off);
@@ -78,7 +79,7 @@ constexpr float kThrownHover=12.0f;    // m a thrown charge drone hovers over wh
 // Below this share of its HP it withdraws (Leave; the way out and the delete: jet_flight.cpp Away).
 constexpr float kWithdrawHp=0.25f;
 constexpr float kFerryAlt=150.0f;   // m over its point a ferry (the paratroop plane) flies: the stick under canopies ~25 s
-// The map's edge (docs/map-edge-re.md): the heli input (slot 55, 0x6543A0) clamps the body into the
+// The map's edge (docs/re/map-edge-re.md): the heli input (slot 55, 0x6543A0) clamps the body into the
 // mission's move area shrunk by veh+kAreaInset (0x5A9E50) and teleports it back, every frame, so a jet at
 // the edge stopped dead and slid flank first. A jet's inset is set to kNoInset (the box grown 1e6 m: no
 // clamp; the stock bombers are never clamped either). Out there the Havok broadphase ends at 3000 m a
@@ -299,7 +300,7 @@ OriginShiftHook airTrafficShift([](const float* off) noexcept { for(AirCraft& a:
 bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
-    spread::Mate mates[kMaxJets+kMaxAirTraffic];int count=0;
+    spread::Separation pass(pos,j.m.vel,static_cast<int>(&j-jets));
     const bool hostile=j.hostileBody;
     const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
     const flightplan::Size mine=j.trafficSize;
@@ -316,20 +317,17 @@ void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULO
             room=flightplan::TrafficWant(mine,o.trafficSize);
         }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;m.want=room;
+        pass.Consider(p,o.m.vel,i,room);
     }
     // The helicopters and the players' aircraft: traffic, kept off by both sizes; below every jet's wing, so it gives way
     // in full (Separate's share).
     const ULONGLONG frame=GameFrame();
     for(const auto& a:airTraffic) {
         if(!AirTrafficLive(a,frame) || a.v==j.ref.obj)continue;
-        spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,a.pos,12);std::memcpy(m.vel,a.vel,12);m.wing=-1;m.want=flightplan::TrafficWant(mine,a.size);
+        pass.Consider(a.pos,a.vel,-1,flightplan::TrafficWant(mine,a.size));
     }
-    if(!count)return;
     float share=1.0f;
-    if(spread::Separate(pos,j.m.vel,static_cast<int>(&j-jets),mates,count,want,&share))*speed*=share;
+    if(pass.Finish(want,&share))*speed*=share;
 }
 
 // s a charge drone leads its target by (Rotor): 1 / Hover's vertical gain (its wantV[1]: half the gap a second).
@@ -339,7 +337,7 @@ constexpr float kChargeLead=2.0f;
 // station, a charge at its target; leaving, along `want` (Away's way out, climbing). A carrier's nacelles follow
 // its thrust; the Arsenal Bird's propellers turn (Props).
 void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos,const float* anchor,const float* want,float height,
-           float hp,float hpMax,float dt,ULONGLONG ms) noexcept {
+           float clear,float hp,float hpMax,float dt,ULONGLONG ms) noexcept {
     float goal[3]={anchor[0],height,anchor[2]},face[3];
     float climb=kHoverClimb,speed=kind.cruise;
     bool faced=false;
@@ -370,6 +368,7 @@ void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos
         float hit[3];
         if(MapRay(top,bottom,hit)>=0.0f && goal[1]<hit[1]+kMinAlt*2.0f)goal[1]=hit[1]+kMinAlt*2.0f;
     }
+    RotorAvoid(j,kind,mother,pos,clear,goal,&speed,ms);
     if(!faced)std::memcpy(face,j.t.target ? j.t.aim : goal,12);
     // A carrier that never hovers (the Arsenal Bird) flies along its track, banking into its turns (Cruise), leaving too.
     if(kind.weapon==Weapon::drones && !CarrierOf(kind.role).hovers)Cruise(j,kind,v,pos,goal,speed,climb,dt);
@@ -801,6 +800,18 @@ bool JetCommand(const void* vehicle,const Command& c,const ObjRef& focus,const O
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
+#include "jet_dispatch.inc"
+
+void JetVehicle(unsigned char* v) noexcept {
+    if(!HooksOk() || !Heli506Vtable(At<const void*>(v,0)))return;
+    if(!Cfg().perfProbe || !perfprobe::work::gameThread){JetPilotStep(v);return;}
+    static unsigned seed=46283;
+    seed=seed*1664525u+1013904223u;
+    const bool was=perfprobe::work::sampleAir;
+    perfprobe::work::sampleAir=(seed>>29)==0;
+    __try {JetPilotStep(v);} __finally {perfprobe::work::sampleAir=was;}
+}
+
 void JetFrame(unsigned char* v) noexcept {
     using perfprobe::work::Air;
     perfprobe::work::AirClock timer;
@@ -817,7 +828,7 @@ void JetFrame(unsigned char* v) noexcept {
         return;
     }
     // A metadata parent never owns a real local player's control; playerjet.cpp flies that player's carrier.
-    if(PlayerJetHolds(v))return;
+    if(PlayerJetHolds(v)){JetPilotOff(v);return;}
     if(staged && ((staged->supportMetadata && !CarrierMetadataReady(*staged,GameMs())) ||
                   (staged->supportDrone && !OnlineRunsHere(v)))) {
         // Registered remote copies keep native network physics and no local AI or latched fire.
@@ -947,7 +958,7 @@ void JetFrame(unsigned char* v) noexcept {
     timer.Mark(Air::Formation);
     // SPRINT (the map's Z): its afterburner -- the speed it asks for raised past its saturated thrust (Wing: JetFlames burns).
     if(ms<j->burnUntil && kind.flight!=FlightModel::rotor)speed*=mapcmd::kAfterburnerSpeed;
-    if(kind.flight==FlightModel::rotor)Rotor(*j,kind,v,mother,pos,anchor,want,height,hp,hpMax,dt,ms);
+    if(kind.flight==FlightModel::rotor)Rotor(*j,kind,v,mother,pos,anchor,want,height,clear,hp,hpMax,dt,ms);
     else Wing(*j,kind,v,pos,clear,nose,want,speed,dt,ms);
     HoldOffGround(*j,pos,clear,dt,ms);
     timer.Mark(Air::JetMotion);

@@ -1,4 +1,4 @@
-"""Source guard: every plugin-made bullet goes through the model-list check (docs/plugin-bullet-model-re.md).
+"""Source guard: every plugin-made bullet goes through the model-list check (docs/re/plugin-bullet-model-re.md).
 
 FireMade (src/edf41classes.cpp) builds an InitParam with no model (+0x190), so the bullet it spawns must leave the
 manager's per-frame model list when its class poses an unchecked model; doing it in FireMade covers every caller

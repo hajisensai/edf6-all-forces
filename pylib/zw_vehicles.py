@@ -1,4 +1,4 @@
-"""The Vehicler's (class 4, ZwVehicler) vehicles (docs/newclass-re/vehicler-plan.md §1.2, plan-2026-11-28-zero-worldline-gear
+"""The Vehicler's (class 4, ZwVehicler) vehicles (docs/re/newclass/vehicler-plan.md §1.2, plan-2026-11-28-zero-worldline-gear
 §1): one entry per vehicle its vehicle slot can carry. Its weapon row (tools/zw_weapons.py, category 400) is only the
 tag of the choice; the vehicle is the plugin's own Mods/OBJECT SGO here, made by tools/make_zw_vehicles.py from a
 stock hull, and src/zw_vehicles.inc (tools/gen_zw_vehicles.py) tells the plugin which row is which vehicle.
@@ -8,7 +8,7 @@ levels and store kinds call_weapons and gen_stores build from; these are no requ
 guns. Their own registry keeps them out of every request path.
 
 Models: V1..V3 are their War Thunder models (`model`: a pylib/wt_tracked.py kind, models/wt_hstvl / wt_m247 / wt_mbt70,
-docs/zw-vehicler-models.md) on the native V603 skeleton, as make_tracked_combat builds the M163 / PzH 2000: the hull is the
+docs/notes/zw-vehicler-models.md) on the native V603 skeleton, as make_tracked_combat builds the M163 / PzH 2000: the hull is the
 stock Vehicle603_Flak (V603_FLAK.SGO) for all three (the V505 tank has no external-model pipeline: zw-vehicler-models.md
 "V1 / V3 的底盘"), its two native gun holders on the model's barrels; a one-barrel gun's pair fires in turn on it
 (`alternate`: src/twin_cadence.h, twin_barrels). The later ones are still their stock hull's (`state` 'placeholder');
@@ -16,7 +16,7 @@ stock Vehicle603_Flak (V603_FLAK.SGO) for all three (the V505 tank has no extern
 
   setup        the vehicle_setup = mission_setup the plugin applies (support_spawn ApplyMissionSetup: 0x62D6E0 reads
                mission_setup): [0] [durability, damage] multipliers, [1][1] the top speed in m/s and [1][2] the drive
-               force factor (TankBase 0x67FB00, docs/vehicle-top-speed-re.md), [2] the guns
+               force factor (TankBase 0x67FB00, docs/re/vehicle-top-speed-re.md), [2] the guns
   envelope     (half width, half length, height) about the native origin in metres, the stock MDB's bounds rounded out
                (src/support_spawn.h kSupportVehicles does the same; tests/zw_vehicles_test.py reads them back)
   curve        the stock request curve its guns' damage goes by with the support level (src/support_level.h Curve,
@@ -58,7 +58,7 @@ UNLOCKS = ('start', 'mid', 'late', 'final')
 # 'skim' the hovercraft's slide in turns (V5, src/zw_hover.cpp), 'saucer' the level hover flight and the 360-degree gun
 # ring (V9, src/zw_hover.cpp / src/zw_ringgun.cpp).
 BEHAVIORS = ('', 'heat', 'fallout', 'skim', 'saucer')
-# V5's cushion (docs/newclass-re/vehicler-v4v9-plan.md): the 505's springs given 0.8 m more rest length (the hull rides that
+# V5's cushion (docs/re/newclass/vehicler-v4v9-plan.md): the 505's springs given 0.8 m more rest length (the hull rides that
 # much higher over the same stiffness) and 0.9 m of travel down (the stock 0: a wheel reaches into a crater, not off it).
 V5_RIDE = (1.4, 0.9)
 

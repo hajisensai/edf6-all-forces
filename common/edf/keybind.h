@@ -1,4 +1,4 @@
-// The plugins' keys kept in the game's own key store (docs/keyconfig-re.md, docs/plan-2026-10-25-keybinds.md §4): one
+// The plugins' keys kept in the game's own key store (docs/re/keyconfig-re.md, docs/plans/plan-2026-10-25-keybinds.md §4): one
 // table both plugins read (EDF6VehicleCrew src/keyconfig.cpp, EDF6AutoTurret autoturret/src/plugin.cpp), the game's key
 // codes and their Windows virtual keys, and the store's layout. No Windows, no game: tests/keybind_test.cpp runs it.
 //
@@ -174,6 +174,7 @@ inline constexpr Slot kSlots[]={
     {0x87,12,10,Owner::crew,L"CameraPhotoKey",0x7A},
     {0x88,12,11,Owner::crew,L"CameraRecordKey",0x13},
     {0x89,11,7,Owner::crew,L"AmmoFuzeKey",0x50},
+    {0x8A,13,9,Owner::crew,L"WindCanopyKey",0},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;
@@ -202,8 +203,8 @@ constexpr int MarkerSteps(std::int32_t marker) noexcept {
 // FreeLookKey onto it). A key the player set is kept. A store seeded after a step (its ini has the new defaults) skips it.
 struct Move { unsigned char action; int fromVk; int toVk; };
 struct Step { const Move* moves; int count; };
-// 2026-11-10 (docs/feedback-2026-11-10-freeview-key.md): free look off the middle button, which on the drive page is the
-// stock row that sounds the Grape's horn (docs/keyconfig-re.md §8), onto C; the high view off C onto L.
+// 2026-11-10 (docs/feedback/feedback-2026-11-10-freeview-key.md): free look off the middle button, which on the drive page is the
+// stock row that sounds the Grape's horn (docs/re/keyconfig-re.md §8), onto C; the high view off C onto L.
 inline constexpr Move kMoves1110[]={{0x59,0x43,0x4C},{0x58,0x04,0x43}};
 inline constexpr Move kMoves1126[]={{0x80,0x24,0x48}};
 // 2026-12-17: h呼叫降落默认关闭 (PlayerJetHailKey 0x48 -> 0).

@@ -1,5 +1,5 @@
 // The Andryusha's incendiary cluster rockets without the game (src/andryusha.cpp fuses and splits them, tools/andryusha_check.cpp
-// checks this; docs/andryusha-re.md; test site #37). No EDF.dll in here.
+// checks this; docs/re/andryusha-re.md; test site #37). No EDF.dll in here.
 //  - A carrier is the Katyusha's rocket (GrenadeBullet01, tools/make_katyusha.py ANDRYUSHA_ROCKETS) told apart by its
 //    AmmoHitSizeAdjust: the weapon's SGO writes kMarkImpactBits, the plugin turns the weapon's copy into kMarkAirburstBits and
 //    back (the rider's fuse switch), and each round carries the one it was fired with (its core copies it at birth).

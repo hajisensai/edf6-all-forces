@@ -1,4 +1,4 @@
-// 整备方案 at run time: armory_presets.h. EDF.dll 0x678CCB46 RVAs (docs/loadout-re.md §1, §8; docs/armory-re.md §4).
+// 整备方案 at run time: armory_presets.h. EDF.dll 0x678CCB46 RVAs (docs/re/loadout-re.md §1, §8; docs/re/armory-re.md §4).
 #include "armory_presets.h"
 #include "config.h"
 #include "hudtext.h"

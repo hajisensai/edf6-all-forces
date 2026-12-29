@@ -2,7 +2,7 @@
 // (playerjet.cpp kKinds fighter/strike + playerjet_kinds.h kBoardable wings), under three inputs from level flight at the
 // cruise throttle's speed: a pad's right stick full over (Roll's coordinated turn), the keys (D to roll, W to pull once
 // the path is banked 90 deg), and the mouse's aim put 90 deg right (AimSteer). It prints, per kind: the time the path's
-// bank (PJet::up) and the visible body (BodyAttitude, the seat camera rides the body: docs/camera-re.md §1) take to
+// bank (PJet::up) and the visible body (BodyAttitude, the seat camera rides the body: docs/re/camera-re.md §1) take to
 // reach 90 deg, the heading turned after 1 s and 3 s, the sustained turn rate, and the worst body-vs-path lag. A small
 // aim step (kStepDeg) shows how much the path banks for a few degrees of correction.
 // `pjet_turn_sim` = the code before 2026-10-06; `--fix` = the plugin's now (src/pjet_handling.h, the same functions

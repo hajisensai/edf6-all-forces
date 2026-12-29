@@ -1,5 +1,5 @@
 // The map view's marks (split from hud.cpp; the HUD's overview is hud.cpp's head). Owned by the map command
-// subsystem (map.cpp / mapcmd.cpp; README 地图): the grid, compass and scale, the pins, the squad panel, the command
+// subsystem (map.cpp / mapcmd.cpp; docs/manual 地图): the grid, compass and scale, the pins, the squad panel, the command
 // card's buttons (MapButtons), MapCommands, the legend, the support bar and its panels, the damage statistics' page
 // (hud_stats.inc), the marks of the command hint, the question marks and the support warnings, the order banners.
 #include "hud_internal.h"
@@ -27,7 +27,7 @@ void CommandHintMark(void* drawer,void* ctx,Text* text,const float* vp,float wid
     WorldLabel(text,lines,at,vp,width,height,on,WorldKey(kWorldCommandHint,h.of),0.0f,0.0f,1,kLineScale,kCyan,Tr(Tx::cmdHintPressKey),key);
 }
 
-// --- The map view's marks (map.cpp; README 地图, docs/camera-re.md §8): drawn over the real world the map's camera
+// --- The map view's marks (map.cpp; docs/manual 地图, docs/re/camera-re.md §8): drawn over the real world the map's camera
 // shows, in place of every other HUD element while it is open: a ground grid (its lines a round step apart, through the
 // player, labelled with their distance from the player and the side: north is the world's +z, east its -x, the game's
 // level right of +z), the north arrow, a scale bar, the player, the squad, friendly vehicles, aircraft and carriers, the
@@ -380,7 +380,7 @@ const wchar_t* MapGoalWord(std::uint8_t kind) noexcept {
     default: return nullptr;
     }
 }
-// The squad panel (docs/npc-ai-design.md §6.1), the map's right edge under the title band: a row a squad (the number key
+// The squad panel (docs/notes/npc-ai-design.md §6.1), the map's right edge under the title band: a row a squad (the number key
 // that picks it, its class, members alive, what it is doing, its order), selected rows white, a script's grey.
 const wchar_t* MapOrderWord(Order o) noexcept {
     switch(o) {
@@ -2407,7 +2407,7 @@ bool MapScreen(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     }
     return true;
 }
-// The Q marks (qmark.cpp; the user's Q, docs/npc-ai-design.md §6.3): an enemy marked has a diamond round it, a point on
+// The Q marks (qmark.cpp; the user's Q, docs/notes/npc-ai-design.md §6.3): an enemy marked has a diamond round it, a point on
 // the ground a ring with a cross; this machine's player's amber with MARK and the distance, a teammate's in its player
 // slot's colour with its player's name (the game's name tag's; P<n> when it could not be read, ALLY when its slot is not
 // known here) and the distance. The teammates' are drawn first: ours

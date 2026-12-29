@@ -460,7 +460,7 @@ void Springs() {
 }
 }  // namespace
 
-// The hold is the weapon's, not the world's (docs/fp-render-re.md §17; the user, 2026-10-18: centred facing east or
+// The hold is the weapon's, not the world's (docs/re/fp-render-re.md §17; the user, 2026-10-18: centred facing east or
 // west, off to the right with the arms showing facing north or south; a twitch walking and jumping). A rifle of two
 // bone boxes (body and magazine, the native records' half sizes and centres) held by a soldier facing `heading`, its
 // third-person animation turning it by `sway` (pitch, yaw) in the hand; the camera faces `heading` too. Returns the

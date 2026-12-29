@@ -9,7 +9,7 @@
 //    (OnMessage(msg, data)) replaced, every other slot a counting stub to the stock function as the file has it (not the live
 //    table, which other hooks may have patched). Slot 0 is no destructor: EventAnimationObject's 0x5B6BB0 and UfoCarrier508's
 //    0x54B010 use rdx as a pointer (0x5B6BB0 builds the string "EventAnimationObject" first; slot 0 is the snapshot slot by
-//    docs/swarm-team-re.md, inferred). The destructors are slot 1: 0x5B64F0 / 0x4F8A70 (rcx this, edx flags; the members, the
+//    docs/re/swarm-team-re.md, inferred). The destructors are slot 1: 0x5B64F0 / 0x4F8A70 (rcx this, edx flags; the members, the
 //    base destructor, then `test bl,1` and operator delete of 0xC90 / 0x1630), checked by their bytes (kDtors).
 //  - SGO nodes of the object's own SGO (object+0xA0; EDF.dll 0x528A0), child objects made from an SGO path (0x11945E0), CAS
 //    states, matrices, and bullets (0x1194280 with an InitParam built by the game's own constructor 0x1001D0).
@@ -102,7 +102,7 @@ struct Bullet {
     float gravity=0.0f;           // +0xE0 (4.1 +0xA0)
     float radiusFactor=-1.0f;     // +0xC4 collision radius factor (4.1 +0x80); < 0: the default
     float speedFactor=-1.0f;      // +0xC8 (4.1 +0x84); < 0: the default
-    // (added for the classes whose slot 3 poses a model every frame, docs/plugin-bullet-model-re.md 4) the model's reference
+    // (added for the classes whose slot 3 poses a model every frame, docs/re/plugin-bullet-model-re.md 4) the model's reference
     // block, as a weapon's InitParam holds it at +0x190 (counts at +0 and +4, the model at +8; the InitParam keeps a
     // reference of its own, FireMade takes it). Used for a bullet living longer than one frame (edf41_bullet_model_logic.h
     // PlanOf); null: a model-less bullet of such a class leaves the per-frame model list.
@@ -120,7 +120,7 @@ struct Bullet {
     const wchar_t* hitCue=nullptr;
     const SeParams* hitCueParams=nullptr;
     // (added for plume_heat.cpp's building melt) InitParam +0x90, the bullet's team (GDI +0x24: whom the stock filters
-    // let it hurt, docs/plume-heat.md 5); < 0: the owner's (+0x314). -1 itself is never written: it turns the filters off.
+    // let it hurt, docs/notes/plume-heat.md 5); < 0: the owner's (+0x314). -1 itself is never written: it turns the filters off.
     std::int32_t team=-2;
 };
 // One bullet along the matrix's +Z from its position, owned by `owner` (its team and weak pointer); false when the
@@ -140,7 +140,7 @@ bool NearestPlayer(const float* from,float* out) noexcept;
 // `startBack`: how far short of the point the bullet starts (20 m; a small one starts it inside a shell that covers the point).
 void DevShoot(const void* object,const float* point,unsigned salt=0,float startBack=20.0f) noexcept;
 
-// ---- EDF6 primitives (docs/edf41-classes.md section 2, read from EDF.dll; H unless noted) -----------------------------------
+// ---- EDF6 primitives (docs/notes/edf41-classes.md section 2, read from EDF.dll; H unless noted) -----------------------------------
 // Object bases: EventAnimationObject model +0x5C0, skeleton +0x660, ragdoll +0xAA0; UfoCarrier508 model +0x650, skeleton +0x6F0,
 // ragdoll +0xB60.
 constexpr std::size_t kEaoModel=0x5C0,kEaoSkeleton=0x660,kEaoRagdoll=0xAA0;
@@ -247,7 +247,7 @@ void SetLockPoint(void* lockPoint,const float* pos) noexcept;
 void Smoke(const float* pos,float size) noexcept;
 void Quake(const float* pos,float strength,float radius) noexcept;
 // Area damage of `owner` (its team and weak pointer) at `pos`: a GrenadeBullet01 with custom parameter #0 = 1 (it explodes when
-// its life ends, docs/decoy-blast-re.md 1.4), still, 1 frame of life, blast radius `radius` (InitParam +0xB0), `damage`. Its
+// its life ends, docs/re/decoy-blast-re.md 1.4), still, 1 frame of life, blast radius `radius` (InitParam +0xB0), `damage`. Its
 // explosion is drawn too.
 bool Blast(void* owner,const float* pos,float radius,float damage) noexcept;
 // Blast without the stock explosion drawn (no fireball, shake, scorch or light; the damage is the same): GrenadeBullet01's
@@ -313,7 +313,7 @@ void SmallBurst(const float* pos,const float* dir,float size) noexcept;
 // effect object (a gunbattery::ChargeEffect, an emitter) should destroy it here, and any counted reference into a game cache (a sound
 // bank: edf41sound's ReleaseWeaponBank) must be given back here: the stock owners all give theirs back inside that destructor, before
 // it deletes the sound system, and a reference still held afterwards crashes the exit in the bank cache's atexit destructor
-// (EDF+0x7ADCFB against the nulled sound system; docs/edf41-classes.md 12). Up to 16 callbacks.
+// (EDF+0x7ADCFB against the nulled sound system; docs/notes/edf41-classes.md 12). Up to 16 callbacks.
 void AtGameShutdown(void(*fn)() noexcept) noexcept;
 // True once the shutdown callbacks above have run, right before the application destructor. The scene objects may be
 // destroyed after that, inside it, when the sound system (and the managers it deletes) is gone: a destructor wrapper then only

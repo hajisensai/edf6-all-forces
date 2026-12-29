@@ -70,7 +70,10 @@ class Whole(unittest.TestCase):
         some = town()
         field = chosen(some)
         ids = {h.record: h.record for h in some}
-        bars = city.rail(some, field, ids, ids, lambda r: np.array(next(boxes(h) for h in some if h.record == r)))
+        geometry = {h.record: np.asarray(boxes(h)) for h in some}
+        bars = city.rail(some, field, ids, ids, lambda r: triangles(geometry[r]) / vr.UNIT,
+                         matter_of=lambda r: geometry[r])
+        self.assertIsNotNone(bars)
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, 'city.txt'), 'w', encoding='utf-8', newline='\n') as f:
                 f.write(city.spec(field, bars))
@@ -89,7 +92,24 @@ class Whole(unittest.TestCase):
         self.assertEqual(code, 0, rows[-12:])
         self.assertFalse([r for r in rows if ' fault ' in r or ' stop: ' in r or 'numberless' in r or 'why=late' in r or 'shot-missed' in r])
         verdicts = judge.city(rows, [*made.PLUGIN[:-1], '2 VOXEL off: its world goes'], painted(rows))
-        self.assertEqual({v.item: v.answer for v in verdicts if v.answer != judge.YES}, {'look': judge.NODATA}, '\n'.join([*(v.line() for v in verdicts), *rows]))
+        # The test town's broken faces are all in shade. Missing direct
+        # sunlight must not pass as measured contrast.
+        self.assertEqual({v.item: v.answer for v in verdicts if v.answer != judge.YES},
+                         {'break': judge.NODATA, 'tone': judge.NODATA}, [v.line() for v in verdicts])
+        self.assertEqual(judge.conclude(verdicts, False)[0], 1)
+        # Add a synthetic sunlit panel to the left of the same test photo.
+        # Keep the measured directions and samples of the original panel.
+        lit = []
+        for row in rows:
+            if 'VXCITY tone ' not in row or ' lit=0 ' not in row:
+                continue
+            header, coords = row.split(' at=')
+            points = [tuple(map(float, pt.split(':'))) for pt in coords.split(',') if pt]
+            lit.append(header.replace(' lit=0 ', ' lit=1 ') + ' at=' +
+                       ','.join(f'{x * .25:.6f}:{y:.6f}' for x, y in points))
+        paired = rows + lit
+        verdicts = judge.city(paired, [*made.PLUGIN[:-1], '2 VOXEL off: its world goes'], painted(paired))
+        self.assertEqual({v.item: v.answer for v in verdicts if v.answer != judge.YES}, {'break': judge.NODATA}, [v.line() for v in verdicts])
         self.assertEqual(judge.conclude(verdicts, False)[0], 0)
         self.assertEqual([r.split()[-1] for r in rows if 'VXPROBE shot ' in r], ['city-whole', 'city-hole', 'city-fall-before', 'city-fall'])
         self.assertTrue(any('VXACC foreign at=close pixels=' in r and ' places=0 ' not in r for r in rows), 'the tree was never seen')

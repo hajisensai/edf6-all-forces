@@ -1,5 +1,6 @@
+#include "../src/close_combat_logic.h"
 // The Nix's torso hold (src/nix_twist.h, as src/nix.cpp runs it) against a stand-in of the stock update's order,
-// without the game (docs/nix-re.md §2-3):
+// without the game (docs/re/nix-re.md §2-3):
 //  - the frame begins with the vehicle's matrix built from the heading h (0x645530): the frame is drawn at h;
 //  - the plugin's hold moves the yaw axis back by the heading's change since the last update (nix.cpp Before);
 //  - the stock aim step adds the mouse (stand-in: the input times a rate, no smoothing) and clamps at the axis' stops
@@ -174,6 +175,31 @@ void AimRows() {
 }  // namespace
 
 int main() {
+    auto verify=[](bool ok,const char* label,float got,float want) {
+        if(!ok){std::printf("FAIL %s got %.3f expected %.3f\n",label,got,want);++failures;}
+    };
+    namespace cc=crew::closecombat;
+    for(int hz:{30,60,144}) {
+        const float dt=1.0f/hz;
+        cc::Sequence attack;
+        attack.Advance(true,dt);
+        verify(attack.stage==0,"punch starts",static_cast<float>(attack.stage),0);
+        for(int i=0;i<3;++i) {
+            const auto& cut=cc::cuts[i];
+            const auto ready=cc::Punch(i,0,-0.35f),drive=cc::Punch(i,cut.wind+cut.live,-0.35f);
+            verify(ready.shoulder==0 && drive.elbow>0.8f && drive.lean>0.2f,"forearm follows through",drive.elbow,0.8f);
+            verify(!cc::ContactWindow(i,0) && cc::ContactWindow(i,cut.wind+0.6f*cut.live) &&
+                   !cc::ContactWindow(i,cut.wind+cut.live+cut.recover),"contact only in stroke",0,0);
+            for(int tick=0;tick<hz && attack.elapsed<cut.wind;++tick)attack.Advance(false,dt);
+            const float frozen=attack.elapsed;
+            const bool first=attack.Impact();
+            attack.Advance(true,dt);
+            verify(first && !attack.Impact() && frozen==attack.elapsed,"one hitstop per attack",attack.elapsed,frozen);
+            for(int tick=0;tick<hz*2 && attack.stage==i;++tick)attack.Advance(false,dt);
+            const int want=i==2 ? -1 : i+1;
+            verify(attack.stage==want,"queued combo consumes one press",static_cast<float>(attack.stage),static_cast<float>(want));
+        }
+    }
     LegsUnderStillMouse();
     MouseAlone();
     MouseWhileTurning();

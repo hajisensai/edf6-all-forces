@@ -1,7 +1,7 @@
 #pragma once
 // The plugin's own crash dump (2026-10-18: testers' reports #19 / #20 of a crash came with no dump at all; Windows
 // writes one only where HKLM\...\Windows Error Reporting\LocalDumps exists, which a tester's machine does not have,
-// and nothing in the plugin wrote one). docs/feedback-2026-10-18-crash-dump.md.
+// and nothing in the plugin wrote one). docs/feedback/feedback-2026-10-18-crash-dump.md.
 //
 // What it catches, from any thread of the game:
 //  - an exception nobody handles (the top-level filter): an access violation, a C++ exception no catch took, a stack

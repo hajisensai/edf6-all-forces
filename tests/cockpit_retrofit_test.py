@@ -127,7 +127,7 @@ for field in (rt.ci.HEADING,rt.ci.PITCH,rt.ci.ALT):
         assert reach>=window+shift-1e-6 and reach+shift<=outer+1e-6,'the card covers the window and hides behind the bezel'
 print('compass card, attitude card and altimeter faces passed')
 
-# A block's fields on the cells its panel can carry (2026-10-21, docs/feedback-2026-10-21-attitude-indicator.md): a
+# A block's fields on the cells its panel can carry (2026-10-21, docs/feedback/feedback-2026-10-21-attitude-indicator.md): a
 # cell the panel cannot carry gives its place to the next one (the least needed fields run out, never one in the
 # middle), and the attitude indicator takes the carried cell nearest the line of sight.
 P,S,A,C=rt.ci.PITCH,rt.ci.SPEED,rt.ci.ALT,rt.ci.CLIMB
@@ -137,7 +137,7 @@ assert [(i,f) for i,f,_,_ in got]==[(0,P),(1,A),(3,S)],got
 assert rt.placed_fields((S,A,C),cells)==[(i,f,c,d) for (i,c,d),f in zip(cells,(S,A,C))],'without an attitude: grid order'
 
 # Every fighter's first person (its eye frame is the camera's: firstperson.cpp Ride) shows an attitude indicator: the
-# game's view is pi/4 high (docs/view-distance-re.md), so a dial's face must lie within 22.5 degrees above or below
+# game's view is pi/4 high (docs/re/view-distance-re.md), so a dial's face must lie within 22.5 degrees above or below
 # the line of sight and 36.4 degrees aside (16:9). Before the fix the F-16's were 34 and 40 degrees under it, out of
 # view (the user, 2026-10-21: 「飞机的地平线角度表盘没显示」).
 import math
@@ -168,7 +168,7 @@ def check_f16_dials(kit):
 
 # Every pilot's station (a kit with a flight display) has a head-up glass on its line of sight, where the plugin draws
 # the conformal horizon, the ladder and the flight readouts (hud.cpp HeadUpGlass): the F-16's combiner, the Apache's
-# and the UH-60M's helmet display, the C-130J's HUD (docs/feedback-2026-10-21-attitude-indicator.md). The rule is the
+# and the UH-60M's helmet display, the C-130J's HUD (docs/feedback/feedback-2026-10-21-attitude-indicator.md). The rule is the
 # kits' data, checked here for every kit, not per aircraft.
 pilots=0
 fighters={'jet_f16','jet_f16_narrow'}

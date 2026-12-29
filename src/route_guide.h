@@ -1,7 +1,7 @@
 // The stock route guide (class RouteGuide, the scrolling arrow strip a mission draws from the player to where it
 // sends them): the pure part of route_guide.cpp, no game memory (tests/route_guide_test.cpp).
 // The game finds the route on the Havok navmesh (its corners hug the walls), then the strip's builder spoils it
-// (0x5C7990, docs/route-guide-re.md):
+// (0x5C7990, docs/re/route-guide-re.md):
 //  - it drops every corner within +0x194 (15 m) of the route's start and every one within +0x198 (7 m) of the last
 //    kept, so the strip runs straight from the player to a corner farther on, across the building corner between;
 //  - with +0x1A0 false (every stock caller) it draws a Hermite curve through the middles of the legs (0x5CA140), the
@@ -16,7 +16,7 @@
 #include <cstdint>
 
 namespace routeguide {
-// RouteGuide's fields (the InitParam copied to +0x120, docs/route-guide-re.md §1).
+// RouteGuide's fields (the InitParam copied to +0x120, docs/re/route-guide-re.md §1).
 constexpr std::uint32_t kMode=0x150,kTarget=0x168,kNearDrop=0x194,kMergeDrop=0x198,kPolyline=0x1A0,kSmoothing=0x2D8;
 enum : std::uint32_t { kModeNone=0,kModeObject=1,kModeArea=2 };
 // A corner this close to the start or to the last kept one is still dropped: the strip's segments need some length

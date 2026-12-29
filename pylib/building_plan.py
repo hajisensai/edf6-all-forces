@@ -1,4 +1,4 @@
-"""One real place's buildings as shipped data, and the packs the installer makes of them (docs/streamworld-buildings.md "安装").
+"""One real place's buildings as shipped data, and the packs the installer makes of them (docs/notes/streamworld-buildings.md "安装").
 
 The developer's tools/worldmap_buildings.py pack turns outlines and ground heights into a plan: which model stands where, how
 deep its skirt goes, which far group it is in. The player's installer (tools/worldbuildings_pack.py) makes the models,

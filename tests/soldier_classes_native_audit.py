@@ -5,7 +5,7 @@ with pylib/sgo.py.
 
 Always: a stock-like CONFIG.SGO written with pylib/sgo.py goes through the plugin's extension (soldier_classes_test
 --extend); pylib/sgo.py reads the result back and it is the input's classes 0..3 and categories, unchanged, plus the
-plan's classes 4 / 5 and five categories (docs/plan-2026-11-28-new-classes-impl.md 1), written out here independently.
+plan's classes 4 / 5 and five categories (docs/plans/plan-2026-11-28-new-classes-impl.md 1), written out here independently.
 With the game (read only; skipped without it):
 - every byte sequence soldier_classes.cpp checks is EDF.dll's, the redirected calls call 0x528A0 / 0xE34D0 and
   0xE34D0 is `[[rcx+0x20]+4]`;

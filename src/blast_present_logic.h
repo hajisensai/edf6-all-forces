@@ -1,4 +1,4 @@
-// What the explosion model shows and lets hear of a burst's travel (docs/plan-2026-12-16-explosion-model.md §8), the
+// What the explosion model shows and lets hear of a burst's travel (docs/plans/plan-2026-12-16-explosion-model.md §8), the
 // pure half (no game, no Windows; tests/blast_present_logic_test.cpp):
 //   - the front's radius at a time since the burst (the free-field arrival table inverted), for the picture's ring;
 //   - the ring's steps: which radii get a ring of puffs between two frames, and each ring's puff scale and count;

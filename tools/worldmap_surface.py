@@ -1,4 +1,4 @@
-"""Developer tool: what covers the ground of the mission places (docs/streamworld-data.md section 10): the land cover, the
+"""Developer tool: what covers the ground of the mission places (docs/notes/streamworld-data.md section 10): the land cover, the
 imagery's colours, water, roads and woods, packed for the game's streamed world.
 
   python -B tools/worldmap_surface.py fetch PLACE ... | all        ESA WorldCover (byte ranges of its COGs) and OpenStreetMap
@@ -9,7 +9,7 @@ imagery's colours, water, roads and woods, packed for the game's streamed world.
                                                                surface pack: pack, that tool's pack, then this), the index anew
   python -B tools/worldmap_surface.py preview PLACE ... --out DIR  PNGs of what the game would draw (pylib/worldsurface_preview.py)
 
-Sources (no account, no key; licences in docs/streamworld-data.md section 6):
+Sources (no account, no key; licences in docs/notes/streamworld-data.md section 6):
   ESA WorldCover 10 m 2021 v200   https://esa-worldcover.s3.eu-central-1.amazonaws.com/ (CC BY 4.0)
   OpenStreetMap                   https://overpass-api.de/api/interpreter (ODbL 1.0)
 Downloads and products live OUTSIDE the repository. Everything downloaded is untrusted data: read as a raster or as JSON,

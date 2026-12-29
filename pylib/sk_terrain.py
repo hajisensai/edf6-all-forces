@@ -1,6 +1,6 @@
 """EDF4.1's SK terrain (`<model>_fld2mgrid.shfb`, the heightfield of the sk_* mission maps) read into arrays.
 
-EDF6 has no counterpart of this class (EDF.dll holds no SHFB loader; its terrain is an FMB mesh, docs/fmb-format.md):
+EDF6 has no counterpart of this class (EDF.dll holds no SHFB loader; its terrain is an FMB mesh, docs/notes/fmb-format.md):
 tools/edf41_maps.py turns the field into EDF6 terrain (pylib/fmb_build.py, pylib/hkcms_build.py). Layout, read from
 EDF41.exe (the endian fixup 0x1400F37A0 names every field, the terrain constructor 0x1400F4B00 and the vertex shader
 embedded at 0x9C6030 say what the arrays are) and checked against the placed objects of SK_HEIGEN02:

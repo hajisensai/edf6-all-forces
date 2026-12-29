@@ -1,6 +1,6 @@
 // The ultimate strike's show without the game (src/ultimate.cpp drives it, tools/ultimate_check.cpp checks it; no EDF.dll in
 // here): its timeline in frames, the seeded random stream every machine replays it from, and what each frame of it fires
-// (docs/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也没关系」).
+// (docs/plans/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也没关系」).
 //   charge  the sky darkens; the magic circles open one by one and the rune column (ultimate_runes.h: Small Magic's
 //           "Explosion" look, the maintainer 2026-11-28) stacks up from the ground a layer at a time
 //   storm   lightning bolts from the lowest sky circle all over the area, a burst where each lands, the column still
@@ -344,7 +344,7 @@ inline int BurstsAt(std::uint64_t seed,int frame,Burst* out,int most) noexcept {
 }
 
 // ---- the looks ----
-// A player, 2026-10-31 (docs/feedback-2026-10-31-ultimate-fx.md): 「天罚导弹的爆炸光效持续过久 使用后几乎需要一段时间……才会
+// A player, 2026-10-31 (docs/feedback/feedback-2026-10-31-ultimate-fx.md): 「天罚导弹的爆炸光效持续过久 使用后几乎需要一段时间……才会
 // 恢复」. Every burst's round (BurstsAt) is a SolidBullet01 charge with its blast radius (pylib/vcobjects.py ult_rounds: the
 // gunship's charge), whose own explosion is the burst seen; before, each burst drew a stock effect on top of it as well (an
 // Explosion(20) for each of ~1000 bolt landings, a 110 m StencilLight 8 frames long for every bolt, ...). Now the bursts'

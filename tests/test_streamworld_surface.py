@@ -7,13 +7,17 @@ A made-up place: hills, a lake and a river from OpenStreetMap shapes, a sea and 
 crossing roads, a bridge, a wood with a house in it."""
 from __future__ import annotations
 
+import io
 import json
+import struct
 import math
+import mmap
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 import numpy as np
@@ -22,6 +26,10 @@ sys.dont_write_bytecode = True
 
 import geoproj  # noqa: E402
 import hires_format as hf  # noqa: E402
+import obj_model  # noqa: E402
+import worldhires_pack  # noqa: E402
+import worldcover_cache as wc  # noqa: E402
+import worldmap  # noqa: E402
 import streamworld as sw  # noqa: E402
 import worldsurface as ws  # noqa: E402
 import worldsurface_preview as wv  # noqa: E402
@@ -219,6 +227,33 @@ class Place(unittest.TestCase):
         for out in (a, b):
             run('block', self.site, self.stream, self.cover, 0, -1, out, 500, -300, 40, 6)
         self.assertEqual(read(a), read(b))
+
+    def test_lazy_cover_classes_share_nodes_without_loading_the_place(self) -> None:
+        points = [(-6144,-6144),(-6144,-6144),(-3200,0),(-1024.25,-700),
+                  (-1024,-700),(-1023.75,-700),(480,-620),(880,880),(1024,1024),(6144,6144)]
+        row = run("classat",self.cover,"gamma",E0,N0,*(v for pt in points for v in pt))
+        self.assertEqual(row.returncode,0,row.stdout)
+        result = [[int(v) for v in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual([pair[1] for pair in result[:2]], [0,1])
+        for (x,z),(kind,_) in zip(points,result):
+            i,j = (math.floor((v+6144)/8+.5) for v in (x,z))
+            self.assertEqual(kind,self.s.cls[j,i])
+        self.assertEqual(run("classat",self.cover,"gamma",E0+4,N0,0,0).returncode,1)
+        self.assertEqual(run("classat",self.cover,"gamma",E0,N0,6144.25,0).returncode,1)
+
+    def test_lazy_cover_rejects_bad_data_without_poisoning_other_blocks(self) -> None:
+        table = ws.Pack(self.data).places["gamma"][6]
+        offset,size,*_ = ws.ENTRY.unpack_from(self.data,table)
+        damaged = bytearray(self.data)
+        damaged[offset+size//2] ^= 0x40
+        file = self.write("cover-damaged.bin",bytes(damaged))
+        self.assertEqual(run("classat",file,"gamma",E0,N0,-6144,-6144).returncode,1)
+        self.assertEqual(run("classat",file,"gamma",E0,N0,0,0).returncode,0)
+        malformed = bytearray(self.data)
+        struct.pack_into("<Q",malformed,table,table)
+        bad = run("classat",self.write("cover-overlap.bin",bytes(malformed)),"gamma",E0,N0,0,0)
+        self.assertEqual(bad.returncode,1)
+        self.assertIn("invalid EDWS index",bad.stdout)
 
     def test_the_plugin_reads_the_file(self) -> None:
         r = run('load', self.cover, 'gamma', E0, N0)
@@ -463,6 +498,540 @@ class Place(unittest.TestCase):
         self.assertGreater(len(np.unique(b.list())), 2)
         self.assertTrue((b.weights().sum(-1) == 255).all())
         self.assertTrue(all(len(v) == 0 for v in b.own))
+
+
+class CachedWorldCover(unittest.TestCase):
+    """No developer data required. Exercise sparse native TIFF blocks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name,wc.PACK)
+        self.north = 90*wc.DENSITY
+        self.width = 360*wc.DENSITY
+        self.codes = [10,20,30,40,50,60,70,80,90,95,100,0,201]
+        rows = [(0,10),(wc.SIDE,20),(wc.SHEET-160,30),(wc.SHEET,40),(self.width-160,50)]
+        credit = wc.CREDIT.encode("utf8")
+        start = wc.HEADER.size + len(rows)*wc.ENTRY.size + len(credit)
+        table,blocks = bytearray(),bytearray()
+        for x,code in rows:
+            data = bytearray([code])*wc.SIDE**2
+            if not x:
+                data[:len(self.codes)] = bytes(self.codes)
+            tile = zlib.compress(data)
+            table += wc.ENTRY.pack(x,self.north,start+len(blocks),len(tile),zlib.crc32(tile))
+            blocks += tile
+        head = wc.HEADER.pack(b"EDWC",1,wc.SIDE,wc.DENSITY,wc.SHEET,len(rows),wc.ENTRY.size,len(credit),
+                              wc.HEADER.size,start+len(blocks),zlib.crc32(table),zlib.crc32(credit),2021,200)
+        self.data = bytearray(head+table+credit+blocks)
+
+    def query(self,*xs):
+        with open(self.path,"wb") as dst:
+            dst.write(self.data)
+        coords = [(-.5/wc.DENSITY,(x+.5)/wc.DENSITY-180) for x in xs]
+        return run("worldclass",self.path,*(v for coord in coords for v in coord))
+
+    def test_all_codes_partial_tiff_edges_date_line_and_cold_cache(self):
+        row = self.query(*range(len(self.codes)),0,1023,1024,2048,35999,36000,self.width-1)
+        self.assertEqual(row.returncode,0,row.stdout)
+        pairs = [list(map(int,line.split())) for line in row.stdout.splitlines()]
+        expected = [ws.COVER_CLASS.get(code,-1) if code else -1 for code in self.codes]
+        expected += [ws.TREE,ws.TREE,ws.SHRUB,-1,ws.GRASS,ws.CROP,ws.BUILT]
+        self.assertEqual([a for a,_ in pairs],expected)
+        self.assertEqual(pairs[0][1],-1)
+        self.assertEqual(pairs[len(self.codes)][1],ws.TREE)
+        seam = run("worldclass",self.path,0,-180,0,180,"nan",0,91,0)
+        self.assertEqual([int(line.split()[0]) for line in seam.stdout.splitlines()],[ws.TREE,ws.TREE,-1,-1])
+
+    def test_directory_credit_and_payload_damage(self):
+        for i in (0,28,48,wc.HEADER.size,wc.HEADER.size+5*wc.ENTRY.size):
+            self.data[i] ^= 1
+            self.assertEqual(self.query(0).returncode,1)
+            self.data[i] ^= 1
+        self.data[-2] ^= 1
+        damaged = self.query(self.width-1,0,self.width-1)
+        self.assertEqual(damaged.returncode,0,damaged.stdout)
+        self.assertEqual([int(line.split()[0]) for line in damaged.stdout.splitlines()],[-1,ws.TREE,-1])
+
+    def test_local_cache_discovery_obeys_the_model_roots(self):
+        root = os.path.dirname(self.path)
+        folder = os.path.join(root,"worldmap","surface")
+        source = os.path.join(folder,"raw","0000000000_ESA_WorldCover_10m_2021_v200_N33E138_Map.tif")
+        os.makedirs(source)
+        for file in (os.path.join(folder,"manifest.jsonl"),os.path.join(source,"0_65536.bin")):
+            with open(file,"wb") as dst:
+                dst.write(b"fixture")
+        with mock.patch.object(obj_model,"model_roots",return_value=[root]), mock.patch.dict(
+                os.environ,{"EDF6_WORLDCOVER_CACHE":"","EDF6_WORLDHIRES":""}):
+            self.assertEqual(wc.discover(),wc.Path(folder))
+            os.environ["EDF6_WORLDCOVER_CACHE"] = os.path.join(root,"missing")
+            with self.assertRaises(FileNotFoundError):
+                wc.discover()
+
+    def test_optional_v3_archive_obeys_the_same_integrity_checks(self):
+        wp = worldhires_pack
+        root = os.path.dirname(self.path)
+        base = {wp.PACK_FILE,wp.SURFACE_FILE,"AF_PLACE_TEST.STREAM","AF_PLACE_TEST.WOODS"}
+        for name in base:
+            with open(os.path.join(root,name),"wb") as dst:
+                dst.write(name.encode())
+        wp.write_index(root)
+        self.assertEqual(set(wp.checked(root)[0]),base)
+        self.assertEqual(wc.PACK,wp.WORLDCOVER_FILE)
+        self.assertEqual(wp._rel(wc.PACK),"Plugins/"+wc.PACK)
+        with open(self.path,"wb") as dst:
+            dst.write(self.data)
+        wp.write_index(root)
+        self.assertEqual(set(wp.checked(root)[0]),base | {wc.PACK})
+        self.assertFalse(wp._whole(base | {"unknown.bin"}))
+        self.assertFalse(wp._whole((base-{wp.SURFACE_FILE}) | {wc.PACK}))
+        with open(self.path,"r+b") as dst:
+            dst.write(b"BAD!")
+        self.assertIsNotNone(wp.checked(root)[1])
+
+    def test_footprint_excludes_tiff_padding(self):
+        full = wc.footprint(0,self.north)
+        clipped = wc.footprint(wc.SHEET-160,self.north)
+        self.assertAlmostEqual(clipped/full,160/wc.SIDE)
+        self.assertAlmostEqual(wc.footprint(0,self.north-wc.SHEET+35*wc.SIDE)/full,160/wc.SIDE,delta=.000001)
+
+
+class LocalElevationSurface(unittest.TestCase):
+    """Missing EDWM must not remove the independent EDWG or EDWC layers."""
+    @classmethod
+    def setUpClass(cls):
+        from test_streamworld_site import IncrementalDelta, synthetic
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = wc.Path(tmp.name)
+        cls.pack = root / "terrain.bin"
+        cls.pack.write_bytes(synthetic(global_grid=True))
+        cls.dem = root / "EDF6VehicleCrew.worlddem.bin"
+        cls.dem.write_bytes(IncrementalDelta.archive([(2880,1440,IncrementalDelta.block(-82.5))]))
+        cls.lat,cls.lon = IncrementalDelta.geo(2880,1440)
+        cls.water = root / wc.PACK
+        # A real-class water node must outrank optical inference even in
+        # a below-sea-level inland depression and without a base photo.
+        tile = zlib.compress(bytes([80])*wc.SIDE**2)
+        credit = wc.CREDIT.encode("utf8")
+        start = wc.HEADER.size+wc.ENTRY.size+len(credit)
+        entry = wc.ENTRY.pack(180*wc.DENSITY,90*wc.DENSITY,start,len(tile),zlib.crc32(tile))
+        header = wc.HEADER.pack(b"EDWC",1,wc.SIDE,wc.DENSITY,wc.SHEET,1,wc.ENTRY.size,len(credit),
+                                wc.HEADER.size,start+len(tile),zlib.crc32(entry),zlib.crc32(credit),2021,200)
+        cls.water.write_bytes(header+entry+credit+tile)
+
+    def block(self,lat,lon,cover="-"):
+        row = run("earthblock",self.pack,"-",lat,lon,0,0,"-",cover,self.dem)
+        self.assertEqual(row.returncode,0,row.stdout)
+        geometry,material = row.stdout.splitlines()
+        keys = geometry.split()
+        block = dict(zip(keys[::2],map(float,keys[1::2])))
+        data = {k:int(v) for k,v in (item.split("=") for item in material.split())}
+        self.assertEqual((block["photos"],block["clipped"],data["dem_ready"]),(0.,0.,1))
+        self.assertLess(block["error"],.032)
+        return block,data
+
+    def test_dry_valley_and_explicit_water_keep_the_same_physical_altitude(self):
+        valley,dry = self.block(self.lat,self.lon)
+        lake,water = self.block(self.lat,self.lon,self.water)
+        self.assertEqual((valley["origin"],lake["origin"]),(-82.5,-82.5))
+        self.assertNotEqual(dry["class"],ws.WATER)
+        self.assertEqual(water["class"],ws.WATER)
+
+    def test_a_distant_survey_cannot_lift_or_dry_the_ocean(self):
+        for lon in (-180,180):
+            sea,material = self.block(0,lon,self.water)
+            self.assertEqual(sea["origin"],0.)
+            self.assertEqual(material["class"],ws.WATER)
+
+
+class GeographicSurface(unittest.TestCase):
+    """Optional native checks against the same EDWH / EDWM installed by the existing tools."""
+    @classmethod
+    def setUpClass(cls) -> None:
+        folder = os.environ.get('EDF6_WORLDHIRES') or obj_model.model_dir(worldhires_pack.MODEL_DIR)
+        atlas = os.environ.get('EDF6_WORLDMAP_TEX') or obj_model.model_dir(worldmap.TEXTURE_DIR)
+        if not folder or not atlas:
+            raise unittest.SkipTest("no developer geography archives")
+        cls.height = os.path.join(folder, worldhires_pack.PACK_FILE)
+        cls.picture = os.path.join(atlas, os.path.basename(worldmap.TILES_FILE))
+        cls.cover = os.path.join(folder, "EDF6VehicleCrew.worldsurface.bin")
+        cls.raster = os.environ.get("EDF6_WORLDCOVER") or os.path.join(folder,wc.PACK)
+        if not (os.path.isfile(cls.height) and os.path.isfile(cls.picture)):
+            raise unittest.SkipTest("the paired global terrain and image archives are not installed")
+
+    def paint(self, *points):
+        row = run("earthpaint", self.height, self.picture, *(v for p in points for v in p))
+        self.assertEqual(row.returncode, 0, row.stdout)
+        rows = [[float(value) for value in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual(len(rows),len(points))
+        return rows
+
+    def track(self, origin, *points, cover=None, raster=None):
+        args = ("placetrack",origin) if isinstance(origin,str) else ("earthtrack",*origin)
+        extra = [raster] if raster else []
+        row = run(args[0],self.height,self.picture,cover or self.cover,*extra,*args[1:],
+                  *(v for pt in points for v in pt))
+        self.assertEqual(row.returncode,0,row.stdout)
+        rows = [[float(v) for v in line.split()] for line in row.stdout.splitlines()]
+        self.assertEqual(len(rows),len(points))
+        for rec in rows:
+            self.assertLess(abs(rec[4]-rec[5]),.032,rec)
+        return rows
+
+    def test_missing_blue_marble_preserves_regional_colour_roads_and_classes(self):
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS road archive")
+        fields = []
+        for photo in (self.picture,"-"):
+            row = run("earthblock",self.height,photo,35.69073,139.69252,0,0,self.cover,
+                      self.raster,os.path.join(os.path.dirname(self.height),"EDF6VehicleCrew.worlddem.bin"))
+            self.assertEqual(row.returncode,0,row.stdout)
+            geometry,material = row.stdout.splitlines()
+            parts = geometry.split()
+            block = dict(zip(parts[::2],map(float,parts[1::2])))
+            self.assertEqual(block["photos"]>0,photo!="-")
+            self.assertGreater(block["roads"],0)
+            fields.append((block["origin"],block["roads"],block["paint"],material))
+        self.assertEqual(fields[0],fields[1])
+
+    def test_free_coordinate_roads_use_measured_source_blocks(self):
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS vector road archive")
+        def block(lat,lon,bx,*args):
+            row = run("earthblock",self.height,self.picture,lat,lon,bx,0,*args)
+            self.assertEqual(row.returncode,0,row.stdout)
+            fields = row.stdout.split()
+            return dict(zip(fields[::2],map(float,fields[1::2])))
+        for x in (0,-1):
+            measured = block(35.69073,139.69252,x,self.cover)
+            plain = block(35.69073,139.69252,x)
+            self.assertGreater(measured["roads"],0)
+            self.assertGreater(measured["paint"],0)
+            self.assertEqual((plain["roads"],plain["paint"]),(0,0))
+            for k in ("origin","error","clipped","splat"):
+                self.assertEqual(measured[k],plain[k])
+            self.assertEqual(measured["dropped"],0)
+        for lon in (-180,180):
+            self.assertEqual(block(0,lon,0,self.cover)["roads"],0)
+
+    def test_free_geographic_models_keep_every_member_after_reprojection(self):
+        folder = os.environ.get("EDF6_WORLD_PROPS")
+        if not folder:
+            self.skipTest("set EDF6_WORLD_PROPS to the installed MAP directory")
+        def models(lat,lon,x=0,z=0):
+            result = run("earthprops",self.height,folder,lat,lon,x,z)
+            self.assertEqual(result.returncode,0,result.stdout)
+            return result.stdout.split()
+        for lat,lon,name in [(35.69073,139.69252,"shinjuku"),(50.087,14.421,"prague")]:
+            row = models(lat,lon)
+            self.assertEqual(row[0],name)
+            self.assertGreater(int(row[1]),0)
+            self.assertLess(float(row[6]),.002)
+            with open(os.path.join(folder,sw.place_map(name)+".PROPS"),"rb") as f:
+                head = struct.unpack("<4s7I",f.read(32))
+                self.assertEqual((int(row[2]),int(row[3])),(head[4],head[6]))
+            self.assertEqual(models(lat,lon,0,140000),["outside"])
+            self.assertEqual(models(lat,lon),row)
+        self.assertEqual(models(0,180),["outside"])
+        self.assertEqual(models(0,-180),["outside"])
+
+    def test_shinjuku_player_spawn_avoids_the_building_and_parked_pool(self):
+        folder = os.environ.get("EDF6_WORLD_PROPS")
+        if not folder:
+            self.skipTest("set EDF6_WORLD_PROPS to the installed MAP directory")
+        # The actual game's ini stores both numbers as float32. The
+        # range spawn intersects this installed building before its first
+        # collision body has appeared. The parked slab is 1200 m below.
+        lat,lon = map(lambda v:float(np.float32(v)),(35.69073,139.69252))
+        actual = run("earthspawn",self.height,folder,lat,lon,-251.74,224.76)
+        self.assertEqual(actual.returncode,0,actual.stdout)
+        fields = actual.stdout.splitlines()[0].split()
+        self.assertIn("obstacle 606864405872730996 bd_shinjuku_m1_0_0023",actual.stdout)
+        self.assertEqual(fields[5],"1")
+        x,z,feet = map(float,fields[7:10])
+        surface,datum = float(fields[11]),float(fields[13])
+        self.assertAlmostEqual(surface,42.5116,delta=.003)
+        self.assertAlmostEqual(feet-surface,.01,delta=.0001)
+        self.assertGreater(feet-(datum-1200.),1200.)
+        self.assertLess(math.hypot(x+251.74,z-224.76),2.)
+        repeat = run("earthspawn",self.height,folder,lat,lon,x,z)
+        self.assertEqual(repeat.returncode,0,repeat.stdout)
+        self.assertEqual(repeat.stdout.split()[5],"0")
+        row, = self.track((lat,lon),(x,z,0,0))
+        self.assertAlmostEqual(row[5],surface,delta=.001)
+
+    def test_optional_native_land_cover_matches_separate_zlib_reader(self):
+        if not os.path.isfile(self.raster):
+            self.skipTest("no optional native WorldCover tiles")
+        coords,expected = [],[]
+        with open(self.raster,"rb") as src:
+            head = wc.HEADER.unpack(src.read(wc.HEADER.size))
+            entries = list(wc.ENTRY.iter_unpack(src.read(head[5]*wc.ENTRY.size)))
+            note = json.loads(src.read(head[7]))
+            self.assertEqual(len(entries),note["tiles"])
+            self.assertIn("CC BY 4.0",note["attribution"])
+            self.assertAlmostEqual(sum(wc.footprint(x,y) for x,y,*_ in entries),note["footprint_km2"],delta=.00051)
+            # Sample selected tiles. Never materialise a complete TIFF.
+            for x,y,pos,size,crc in entries[::max(1,len(entries)//28)]:
+                src.seek(pos)
+                packed = src.read(size)
+                self.assertEqual(zlib.crc32(packed),crc)
+                data = zlib.decompress(packed)
+                w,h = (min(wc.SIDE,wc.SHEET-a%wc.SHEET) for a in (x,y))
+                for i,j in ((0,0),(w//2,h//2),(w-1,h-1)):
+                    code = data[j*wc.SIDE+i]
+                    expected.append(ws.COVER_CLASS.get(code,-1) if code else -1)
+                    coords.extend((90-(y+j+.5)/wc.DENSITY,(x+i+.5)/wc.DENSITY-180))
+        result = run("worldclass",self.raster,*coords)
+        self.assertEqual(result.returncode,0,result.stdout)
+        self.assertEqual([int(line.split()[0]) for line in result.stdout.splitlines()],expected)
+
+    def test_optional_worldcover_does_not_move_terrain_or_replace_local_roads(self):
+        if not (os.path.isfile(self.raster) and os.path.isfile(self.cover)):
+            self.skipTest("no native WorldCover and EDWS pair")
+        points = [(x,0,x,0) for x in range(-16384,16385,1024)]
+        extended = self.track((35.3606,138.7274),*points,raster=self.raster)
+        old = self.track((35.3606,138.7274),*points)
+        self.assertTrue(any(a[11]>=0 and b[11]<0 for a,b in zip(extended,old)))
+        for a,b in zip(extended,old):
+            self.assertEqual(a[:6],b[:6])
+            self.assertEqual(a[7:11],b[7:11])
+            if b[11]>=0:
+                self.assertEqual(a[11],b[11])
+        # OSM's authored asphalt outranks WorldCover's urban pixel.
+        road, = self.track((35.17,136.908),(0,0,0,0),raster=self.raster)
+        self.assertEqual(road[6],ws.ASPHALT)
+
+    def test_prague_transition_uses_one_weight_for_two_native_grids_and_photos(self) -> None:
+        from functools import lru_cache
+        from PIL import Image
+
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        src = open(self.picture,"rb")
+        self.addCleanup(src.close)
+        idx = next(i for i,s in enumerate(pack.sites) if s["id"]=="prague")
+        s = pack.sites[idx]
+        ground = hf.SiteGround(pack,idx,0,0)
+        start = sum(max(1,2**(level-1)) * 2**level for level in range(worldmap.TILE_LEVELS-1))
+
+        @lru_cache(maxsize=8)
+        def tile(regional,x,y):
+            if regional:
+                data = pack.image(idx,x,y)
+            else:
+                src.seek(16+12*(start+y*64+x))
+                offset,size = struct.unpack("<QI",src.read(12))
+                src.seek(offset)
+                data = src.read(size)
+            return Image.open(io.BytesIO(data))
+
+        def colour(regional,x,y):
+            side = 512 if regional else worldmap.TILE
+            i,j = math.floor(x),math.floor(y)
+            return sum(np.array(tile(regional,a//side,b//side).getpixel((a%side,b%side))) *
+                       (1-abs(x-a)) * (1-abs(y-b)) for a in (i,i+1) for b in (j,j+1))
+
+        @lru_cache(maxsize=4)
+        def dem(x,y):
+            return pack.coarse_chunk(x,y)
+
+        # Survey interior, 5.12 km image tile boundary, each side of
+        # the 2.56 km feather and the unmodified ETOPO/Blue Marble grid.
+        samples = [4992,5120,5248,*range(17408,20992,128)]
+        points = [(x,0,1024*(x//1024),0) for x in samples]
+        rows = self.track((s["lat0"],s["lon0"]),*points)
+        mixed = 0
+        for row in rows:
+            lat,lon = row[2:4]
+            a,b = (lon+180)*60-.5,(90-lat)*60-.5
+            ix,iy = int(a),int(b)
+            coarse = sum(max(0,int(dem(x//256,y//256)[y%256,x%256])) *
+                         (1-abs(a-x)) * (1-abs(b-y)) for x in (ix,ix+1) for y in (iy,iy+1))
+            rgb = colour(False,4*a+1.5,4*b+1.5)
+            u,v = geoproj.tm_forward(lat,lon,s["lat0"],s["lon0"])
+            east = round((float(u)-s["e_min"])*256)/256
+            south = round((s["n_min"]+s["ny"]*hf.BLOCK_M-float(v))*256)/256
+            t = min(65536,max(0,int(east*65536/s["feather_m"])))
+            weight = ((t*t*(3*65536-2*t))>>32)/65536
+            self.assertEqual(row[10],int(weight>0))
+            if weight:
+                i,j = math.floor(east/4),math.floor(south/4)
+                fx,fz = east/4-i,south/4-j
+                q,r,m,n = hf.upsample16(ground.q,i+8,j+8,2,2).ravel()/65536
+                fine = q+fx*(r-q)+fz*(m-q) if fx+fz<=1 else n+(1-fx)*(m-n)+(1-fz)*(r-n)
+                coarse += (fine-coarse)*weight
+                rgb += (colour(True,east/10-.5,south/10-.5)-rgb)*weight
+                mixed += int(weight<1)
+            self.assertAlmostEqual(row[4],coarse,delta=.005,msg=row)
+            self.assertLessEqual(max(abs(rgb-row[7:10])),5,msg=row)
+        self.assertGreaterEqual(mixed,18)
+        self.assertEqual((rows[0][10],rows[-1][10]),(1,0))
+
+    def test_named_origin_enters_another_survey_through_the_projection_change(self) -> None:
+        path = os.path.join(os.path.dirname(self.height),sw.place_map("aso")+".STREAM")
+        if not os.path.isfile(path):
+            self.skipTest("no authored Aso mission file")
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        idx = next(i for i,s in enumerate(pack.sites) if s["id"]=="fukuoka")
+        s = pack.sites[idx]
+        ground = hf.SiteGround(pack,idx,0,0)
+        zlist = [81916,*range(81920,90113,512),90116]
+        rows = self.track(path,*[(61440,z,61440,z//1024*1024) for z in zlist])
+        for row in rows:
+            e,n = geoproj.tm_forward(*row[2:4],s["lat0"],s["lon0"])
+            self.assertEqual(row[10],1)
+            self.assertAlmostEqual(row[4],ground.height(-float(e),float(n)),delta=.01,msg=row)
+        for a,b in ((rows[0],rows[1]),(rows[-2],rows[-1])):
+            self.assertLess(abs(a[4]-b[4]),2.)
+            self.assertLess(max(abs(np.array(a[7:10])-b[7:10])),50)
+
+    def test_poles_share_a_single_colour_and_elevation(self) -> None:
+        for sign in (-1,1):
+            rows = self.paint(*[(sign*90,lon) for lon in (-180,-168.5,-30,0,56.6,112.2357,180)])
+            self.assertEqual(len({tuple(row[2:7]) for row in rows}),1)
+            # Cross the singularity from a non-polar origin. The two
+            # geographical longitudes differ by 180 at the same pole.
+            d = sign * math.radians(.001) * 6371008.8
+            before,after = self.track((sign*89.999,37),(0,d-.02,0,0),(0,d+.02,0,0))
+            self.assertAlmostEqual(abs(before[3]-after[3]),180,delta=.00001)
+            self.assertLess(abs(before[4]-after[4]),.001)
+            self.assertEqual(before[6:12],after[6:12])
+
+    def test_tracks_revisit_the_same_ground_after_multiple_origin_shifts(self) -> None:
+        for origin in [(35.3606,138.7274),(0,180),(89.999,33),(-89.999,-160)]:
+            # Positions remain exactly representable as camera-relative
+            # float coordinates. Re-enter after a long round trip and
+            # exercise the same cache with positive and negative origins.
+            points = [(0,0),(-1024,512),(5120,0),(-86528,256),(96512,-1024),
+                      (40_030_228,0),(-40_030_228,0),(0,0)]
+            def legs(offset):
+                return [(x,z,(x//1024+offset)*1024,(z//1024-offset)*1024) for x,z in points]
+            rows = self.track(origin,*legs(0),*legs(28),*legs(-32))
+            width = len(points)
+            for i in range(width):
+                self.assertEqual(rows[i][:12],rows[i+width][:12])
+                self.assertEqual(rows[i][:12],rows[i+2*width][:12])
+            self.assertEqual(rows[0][:12],rows[width-1][:12])
+            if origin[1]==180:
+                self.assertLess(rows[1][3],-179)
+                self.assertGreater(rows[2][3],179)
+            if origin[0]==35.3606:
+                for row in rows[5:7]:
+                    self.assertEqual(row[10],1)
+                    self.assertLess(abs(row[4]-rows[0][4]),.4)
+
+    def test_free_origins_read_the_measured_land_cover_and_keep_photo_colour(self) -> None:
+        if not os.path.isfile(self.cover):
+            self.skipTest("no EDWS cover archive")
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        places = list(pack.places.items())
+        points = [(p['lat'],p['lon']) for _,p in places]
+        raw = self.paint(*points)
+        survey = run("earthsurvey",self.height,self.picture,self.cover,*(v for pt in points for v in pt))
+        self.assertEqual(survey.returncode,0,survey.stdout)
+        measured = [[float(v) for v in line.split()] for line in survey.stdout.splitlines()]
+        self.assertEqual(len(measured),len(places))
+        different = 0
+        with open(self.cover,"rb") as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
+            surface = ws.Pack(data)
+            for (name,_),original,row in zip(places,raw,measured):
+                expected = int(surface.block(name,0,0).cls[0,0])
+                self.assertEqual(row[9],expected,name)
+                self.assertEqual(row[3],expected,name)
+                self.assertEqual(row[2],original[2],name)
+                self.assertEqual(row[4:7],original[4:7],name)
+                different += int(original[3]!=expected)
+        self.assertGreater(different,len(places)//2)
+
+    def test_global_tints_wrap_and_use_actual_photographs(self) -> None:
+        # Choose an exact EDWM pixel centre in the Sahara. Use an independent
+        # JPEG reader for comparison; no resampling or input modification.
+        from PIL import Image
+        x, y = 44400, 14400
+        point = 90-(y+.5)/240, (x+.5)/240-180
+        frame, repeat, west, east = self.paint(point, point, (0,-180), (0,180))
+        self.assertEqual(frame[7], 1)
+        self.assertEqual(frame,repeat)
+        self.assertEqual(west[2:],east[2:])
+        self.assertEqual(west[3],ws.CLASSES.index('water'))
+        self.assertEqual(frame[-1],0)
+        size = worldmap.TILE
+        start = sum(max(1,2**(level-1)) * (2**level) for level in range(worldmap.TILE_LEVELS-1))
+        index = start+(y//size)*64+x//size
+        with open(self.picture,'rb') as src:
+            src.seek(16+12*index)
+            offset, count = struct.unpack('<QI',src.read(12))
+            src.seek(offset)
+            with Image.open(io.BytesIO(src.read(count))) as tile:
+                expected = tile.getpixel((x%size, y%size))
+        self.assertTrue(np.all(np.abs(np.asarray(expected) - frame[4:7]) <= 4), (frame,expected))
+
+    def test_detail_height_follows_survey_across_tile_edges(self) -> None:
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        for name in ("chiyoda","akiyoshi","prague"):
+            index = next(i for i,s in enumerate(pack.sites) if s["id"]==name)
+            s = pack.sites[index]
+            # Project an interior point and points spanning a shared edge.
+            points = [(0,0),(5116,24),(5120,24),(5124,24),(-870.25,13.5)]
+            origins = [geoproj.tm_inverse(x,y,s["lat0"],s["lon0"]) for x,y in points]
+            ground = hf.SiteGround(pack,index,0,0)
+            for row,(x,y) in zip(self.paint(*origins),points):
+                self.assertEqual(row[-1],1)
+                self.assertAlmostEqual(row[2],ground.height(-x,y),delta=.001)
+
+    def test_all_free_origins_use_their_own_survey_in_overlaps(self) -> None:
+        pack = hf.Pack(self.height)
+        self.addCleanup(pack.close)
+        ground = None
+        current = -1
+        places = list(pack.places.items())
+        rows = self.paint(*[(loc['lat'],loc['lon']) for _,loc in places])
+        for (name,loc),row in zip(places,rows):
+            self.assertEqual(row[-1],1,name)
+            index = loc['site']
+            if current != index:
+                current = index
+                ground = hf.SiteGround(pack,index,0,0)
+            site = pack.sites[index]
+            e,n = geoproj.tm_forward(loc['lat'],loc['lon'],site['lat0'],site['lon0'])
+            x,z = round(-float(e)*256)/256,round(float(n)*256)/256
+            self.assertAlmostEqual(row[2],ground.height(x,z),delta=.001,msg=name)
+
+    def test_low_land_ice_and_sea(self) -> None:
+        land, sea, ice, fuji = self.paint((52.09,5.1),(-27,-20),(-89.9,120),(35.3606,138.7274))
+        self.assertEqual(land[2],0.)
+        self.assertNotEqual(land[3],ws.CLASSES.index('water'))
+        self.assertEqual(sea[3],ws.CLASSES.index('water'))
+        self.assertEqual(ice[3],ws.CLASSES.index('snow'))
+        self.assertEqual(fuji[-1],1)
+        self.assertGreater(fuji[2],3700.)
+        for lat,lon in ((35.3606,138.7274),(0,180),(52.09,5.1),(-90,180),(90,-180)):
+            r = run("earthblock",self.height,self.picture,lat,lon,0,0)
+            self.assertEqual(r.returncode,0,r.stdout)
+            fields = r.stdout.split()
+            self.assertEqual(fields[5],'0')
+            self.assertLess(float(fields[7]),.032)
+            self.assertGreater(int(fields[9]),0)
+            self.assertLessEqual(int(fields[9]),64)
+            self.assertEqual(int(fields[11]),128*128*80)
+
+    def test_broken_image_index_does_not_alias_real_tiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            file = os.path.join(tmp,'overlap.bin')
+            with open(self.picture,'rb') as src:
+                head = bytearray(src.read(16+2731*12))
+            # The first entry points back into the directory.
+            struct.pack_into('<QI',head,16,32,128)
+            with open(file,'wb') as dst:
+                dst.write(head)
+            row=run("earthpaint",self.height,file,0,0)
+            self.assertEqual(row.returncode,1)
+            self.assertIn('invalid EDWM imagery index',row.stdout)
 
 
 if __name__ == '__main__':

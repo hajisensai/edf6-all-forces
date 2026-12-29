@@ -64,19 +64,56 @@ inline bool AxisControls(const unsigned char* axis,const int* chain,int length) 
 // hull, or a mount without that axis); -1 when the mount's ancestry or the pivot cannot be read. (The weapon's own
 // matrix, weapon+0x150, is not it: 0x633DD0 copies the holder's attach bone there, the muzzle's offset is from that.)
 constexpr std::size_t kBoneOrigin=0xE0;
-inline int AxisPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,int axis,float* pivot) noexcept {
-    __try {
-        if(!vehicle || !seat || axis<0 || axis>1 || !Readable(holder,kHolderBone+8) || !Readable(vehicle+kVehicleModel,kCount+4))return -1;
+// Local to one gun read. Both axes depend on the very same attachment
+// chain. Do not retain native record addresses past this stack frame.
+struct Attachment {
+    const unsigned char* records;
+    int depth,ancestors[256];
+    bool Read(const unsigned char* vehicle,const unsigned char* holder) noexcept {
+        if(!vehicle || !Readable(holder,kHolderBone+8))return false;
         const auto model=vehicle+kVehicleModel;
-        const int bone=BoneIndex(model,At<const void*>(holder,kHolderBone));int ancestors[256];
-        if(bone<0)return -1;
-        const int depth=Chain(model,bone,ancestors);if(!depth)return -1;
+        const int bone=BoneIndex(model,At<const void*>(holder,kHolderBone));
+        if(bone<0)return false;
+        records=At<const unsigned char*>(model,kRecords);
+        depth=Chain(model,bone,ancestors);
+        return depth>0;
+    }
+    int Pivot(const unsigned char* seat,int axis,float* out) const noexcept {
         const int k=AxisBone(seat+kSeatAim+kAimAxes+static_cast<std::size_t>(axis)*kAxisStride,ancestors,depth);
         if(k<0)return 0;
-        const auto record=At<const unsigned char*>(model,kRecords)+ancestors[k]*kStride;
-        std::memcpy(pivot,record+kBoneOrigin,12);
-        return std::isfinite(pivot[0]+pivot[1]+pivot[2]) ? 1 : -1;
+        std::memcpy(out,records+ancestors[k]*kStride+kBoneOrigin,12);
+        return std::isfinite(out[0]+out[1]+out[2]) ? 1 : -1;
+    }
+};
+inline int AxisPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,int axis,float* pivot) noexcept {
+    __try {
+        Attachment chain;
+        if(!seat || axis<0 || axis>1 || !chain.Read(vehicle,holder))return -1;
+        return chain.Pivot(seat,axis,pivot);
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+struct Pivots {int pitch=-1,yaw=-1;};
+inline Pivots GunPivots(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,
+                        float* pitch,bool needYaw) noexcept {
+    Pivots out;
+    __try {
+        Attachment chain;
+        if(!seat || !chain.Read(vehicle,holder))return out;
+        out.pitch=chain.Pivot(seat,1,pitch);
+        if(needYaw) {
+            float origin[3];
+            out.yaw=chain.Pivot(seat,0,origin);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        // Keep an already verified pitch if the yaw mapping faulted.
+        // When the first read failed the independent yaw path still gets
+        // the same guarded attempt as two separate AxisPivot calls.
+        if(needYaw && out.pitch==-1) {
+            float origin[3];
+            out.yaw=AxisPivot(vehicle,seat,holder,0,origin);
+        }
+    }
+    return out;
 }
 inline int YawPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,float* pivot) noexcept {
     return AxisPivot(vehicle,seat,holder,0,pivot);

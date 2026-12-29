@@ -1,4 +1,4 @@
-"""Read the supported EDF.dll and prove the sync load probe's anchors (src/sync_load_probe.cpp, docs/sync-load-re.md):
+"""Read the supported EDF.dll and prove the sync load probe's anchors (src/sync_load_probe.cpp, docs/re/sync-load-re.md):
 the four call sites inside the resource cache's get-or-load 0x84E80 are near calls to the stock functions its constants
 name, every byte signature it checks at install matches, the read in the miss branch is the reader factory [0x2005540]
 then Open (+8) and the blocking Wait(0) (+0x10), the hit and the not-found branches jump to the exit the probe chains,

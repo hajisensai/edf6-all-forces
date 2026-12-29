@@ -4,7 +4,7 @@
 // A room on one of our mission packs (DLC 65..71, mission_packs.h) also carries the
 // pack's identity (AF_PACK): a guest checks it before the native JoinLobby, so a
 // different pack definition or a row this machine lacks is refused with a dialog
-// instead of a black screen or the wrong mission (docs/mod-room-isolation.md).
+// instead of a black screen or the wrong mission (docs/notes/mod-room-isolation.md).
 #include "coop_attr.h"
 #include "mod_room.h"
 #include "coop_extension_api.h"
@@ -305,7 +305,7 @@ void JoinRoom(void* h,const JoinOptions* o,void* client,Callback cb) {
         // A synthetic handle is not EOS's: its persisted attributes (AF_PACK included) are Coop's to read, which this
         // plugin cannot do here. EDF6Coop (from hajisensai/edf-coop-stable#36) asks EDF6AF_RoomPackCompatible itself
         // before it lets such a room in (REJOIN, its virtual room, the full-lobby fallback), and that refusal shows the
-        // same dialog; an older EDF6Coop does not (docs/mod-room-isolation.md).
+        // same dialog; an older EDF6Coop does not (docs/notes/mod-room-isolation.md).
         Log("ROOM join allowed: route=coop-virtual (the mission pack is EDF6Coop's to check: EDF6AF_RoomPackCompatible)");
         return join(h,o,client,cb);
     }

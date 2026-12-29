@@ -1,4 +1,4 @@
-"""The panoramic cockpits (pylib/cockpit_kits_mech.py BOOT_STEPS, docs/feature-panoramic-cockpit.md), no game needed:
+"""The panoramic cockpits (pylib/cockpit_kits_mech.py BOOT_STEPS, docs/plans/feature-panoramic-cockpit.md), no game needed:
 every mech pilot's pod and the Kepler's gunner pod are panoramic, Nix's a half dome; a full pod's boot tiles cover its
 walls whole (dark until they light: nothing of the world before its step), a half pod's only the walls ahead of the eye
 and its back stays plated; each glow is nearer the eye than its tile; the steps are the plugin's

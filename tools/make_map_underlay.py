@@ -1,6 +1,6 @@
 """A height field under every map's FMB ground (map redesign task A3, pylib/map_underlay.py): what gets pushed through
 the ground's thickness-less triangles lands on a second surface CLEAR under it (the field's quads; dispatch COMPOSITE,
-docs/map-redesign-re-underlay-crash.md), instead of falling out of the world.
+docs/re/map-redesign-re-underlay-crash.md), instead of falling out of the world.
 
 Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of ARCHIVES (most are in
 Chunk02.cpk; NW_HAIKYO601 and the EDF base's rooms are in Root.cpk, EDFROOM601 in Chunk01.cpk) and the maps the
@@ -149,6 +149,8 @@ class Maps:
             out |= {n.upper()[:-4] for n in os.listdir(self.mods) if n.upper().endswith('.MAD')} - map_pack_index.packs(self.mods)
         # This private map supplies its own movable collision bodies.
         out.discard('AF_STREAM_RANGE')
+        # Steel Tide supplies its own matching collision, terrain and navigation set.
+        out.discard('AF_STEELTIDE')
         return sorted(out)
 
 
@@ -603,9 +605,13 @@ def threads(count: int) -> int:
     return max(1, min(map_underlay.THREADS_MAX, _cores() // max(1, count)))
 
 
-def _worker_start(threads_each: int = 1, down: Any = None, uploading: Any = None) -> None:
+def _worker_start(threads_each: int = 1, down: Any = None, uploading: Any = None,
+                  recipes: dict[str, str] | None = None) -> None:
     procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
     map_underlay.THREADS = threads_each
+    if recipes:
+        import coderecipe
+        coderecipe.seed_recipes(recipes)
     if down is not None:   # the pool's one flag of the test site out of reach (pylib/prebuilt.py share_down)
         import prebuilt
         prebuilt.share_down(down, uploading)
@@ -624,6 +630,7 @@ class _Pool:
 
     def __enter__(self) -> _Pool:
         if self.count > 1:
+            import coderecipe
             import prebuilt
             spawn = multiprocessing.get_context('spawn')
             down = spawn.Event()   # the site out of reach: one timeout for the whole pool, not one a process
@@ -631,9 +638,13 @@ class _Pool:
             prebuilt.share_down(down, uploading)
             self.stack.callback(prebuilt.share_down, None)
             self.stack.enter_context(model_workers._one_blas_thread())   # set before the workers spawn
+            seeded = {
+                'map_underlay': coderecipe.recipe('map_underlay', 'make_map_underlay'),
+                'destruct_data': coderecipe.recipe('destruct_data', 'make_destruct_data'),
+            }
             self.pool = self.stack.enter_context(ProcessPoolExecutor(
                 max_workers=self.count, mp_context=spawn, initializer=_worker_start,
-                initargs=(threads(self.count), down, uploading)))
+                initargs=(threads(self.count), down, uploading, seeded)))
         else:
             map_underlay.THREADS = threads(1)
         return self
@@ -689,22 +700,36 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
     return written, skipped
 
 
-def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, destruct: bool) \
+def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, destruct: bool,
+             skip: set[str] | frozenset[str] = frozenset()) \
         -> tuple[list[str], list[tuple[str, str]], tuple[list[str], list[tuple[str, str]]] | None]:
     """`underlay`: every map underlaid; `destruct`: every map's DESTRUCT (tools/make_destruct_data.py) too, in the same
     pool: a map the underlay builds gets its DESTRUCT once its underlay is written (the DESTRUCT reads it), the others
     from the start. (underlay's paths written, its [(map, why not)], DESTRUCT's (paths written, skipped) or None.)
-    Each finished map is said (`say`) with its time, or that the installer's memo had it (pylib/mapcache.py)."""
+    Each finished map is said (`say`) with its time, or that the installer's memo had it (pylib/mapcache.py).
+    `skip`: maps whose streamworld overlay was verified unchanged before the install (kept intact; their existing
+    `mapunderlay` and `destruct` files remain owned)."""
     import make_destruct_data
     led = ledger.Ledger(root)
     written: list[str] = []
     skipped: list[tuple[str, str]] = []
     wanted: set[str] = set()
     owner_of: dict[str, str] = {}
+    skip_u = {n.upper() for n in skip}
     if underlay:
         names = Maps(root).names()
-        led.hash_ahead([f'MAP/{name}.{ext}' for name in names for ext in ('MAD', 'MAC', 'RAB')], workers(len(names)))
-        for name in names:
+        active = [name for name in names if name.upper() not in skip_u]
+        if skip_u:
+            mine = set(led.owned_by(OWNER))
+            for name in names:
+                if name.upper() in skip_u:
+                    for ext in ('MAC', 'RAB', 'MAD'):
+                        k = ledger.key(f'MAP/{name}.{ext}')
+                        if k in mine:
+                            wanted.add(k)
+        if active:
+            led.hash_ahead([f'MAP/{name}.{ext}' for name in active for ext in ('MAD', 'MAC', 'RAB')], workers(len(active)))
+        for name in active:
             owner, why = _basis(led, f'MAP/{name}.MAD')
             if owner is None:
                 skipped.append((name, why))
@@ -713,56 +738,63 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
     specs = {name: Spec(clonable(led, name), stock_basis(led, name), owner != OWNER,
                         ledger.measured(led.mods, _mods_files(root, name))) for name, owner in owner_of.items()}
     dd_names, dd_skipped = make_destruct_data.plan(root) if destruct else ([], [])
+    if skip_u:
+        dd_names = [n for n in dd_names if n.upper() not in skip_u]
     dd_files: dict[str, bytes] = {}
     maps = _maps(root)
     order = sorted(specs, key=lambda n: -maps.size(n))
     total = len(order) + len(dd_names)
-    count = workers(total)
-    say(tr(f'  {len(order)} 张地图的托底' + (f'、{len(dd_names)} 张的地形破坏数据' if destruct else '') + f'，{count} 个进程',
-           f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
-           + f', {count} processes'))
-    done = 0
     built = {'underlay': [0, 0, 0], 'destruct': [0, 0, 0]}   # [from the memo, from the test site, built]
+    if total:
+        count = workers(total)
+        say(tr(f'  {len(order)} 张地图的托底' + (f'、{len(dd_names)} 张的地形破坏数据' if destruct else '') + f'，{count} 个进程',
+               f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
+               + f', {count} processes'))
+        done = 0
 
-    def source(cached: bool | str) -> int:
-        return 1 if cached == SITE else 0 if cached else 2
+        def source(cached: bool | str) -> int:
+            return 1 if cached == SITE else 0 if cached else 2
 
-    def said(cached: bool | str, seconds: float) -> tuple[str, str]:
-        return (('（测试站）', '(test site)') if cached == SITE else ('（缓存）', '(cached)') if cached
-                else (f'{seconds:.1f} 秒', f'{seconds:.1f} s'))
-    with _Pool(count) as pool:
-        for name in order:
-            pool.submit(_job, root, name, specs[name], False)
-        for name in dd_names:
-            if name not in specs:
-                pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
-        for fn, got in pool.results():
-            done += 1
-            if fn is _destruct_job:
-                name, seconds, data, cached = got
-                dd_files[f'MAP/{name}.DESTRUCT'] = data
-                built['destruct'][source(cached)] += 1
+        def said(cached: bool | str, seconds: float) -> tuple[str, str]:
+            return (('（测试站）', '(test site)') if cached == SITE else ('（缓存）', '(cached)') if cached
+                    else (f'{seconds:.1f} 秒', f'{seconds:.1f} s'))
+        with _Pool(count) as pool:
+            for name in order:
+                pool.submit(_job, root, name, specs[name], False)
+            for name in dd_names:
+                if name not in specs:
+                    pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
+            for fn, got in pool.results():
+                done += 1
+                if fn is _destruct_job:
+                    name, seconds, data, cached = got
+                    dd_files[f'MAP/{name}.DESTRUCT'] = data
+                    built['destruct'][source(cached)] += 1
+                    zh, en = said(cached, seconds)
+                    say(tr(f'  [{done}/{total}] {name} 地形破坏数据 {zh}', f'  [{done}/{total}] {name} destruction data {en}'))
+                    continue
+                name, seconds, why, rep, writes, cached = got
+                built['underlay'][source(cached)] += 1
                 zh, en = said(cached, seconds)
-                say(tr(f'  [{done}/{total}] {name} 地形破坏数据 {zh}', f'  [{done}/{total}] {name} destruction data {en}'))
-                continue
-            name, seconds, why, rep, writes, cached = got
-            built['underlay'][source(cached)] += 1
-            zh, en = said(cached, seconds)
-            say(tr(f'  [{done}/{total}] {name} 托底 {zh}', f'  [{done}/{total}] {name} underlay {en}'))
-            if why is not None:
-                skipped.append((name, why))
-            else:
-                _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
-            if name in dd_names:
-                pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
+                say(tr(f'  [{done}/{total}] {name} 托底 {zh}', f'  [{done}/{total}] {name} underlay {en}'))
+                if why is not None:
+                    skipped.append((name, why))
+                else:
+                    _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
+                if name in dd_names:
+                    pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
     u, d = built['underlay'], built['destruct']
-    say(tr(f'  托底 {u[0]} 张来自缓存、{u[2]} 张重算；'
-           f'地形破坏数据 {d[0]} 张来自缓存、{d[1]} 张从测试站下载、{d[2]} 张重算',
-           f'  Underlay: {u[0]} maps from the memo, {u[2]} built; '
-           f'destruction data: {d[0]} from the memo, {d[1]} from the test site, {d[2]} built'))
+    if skip_u and not total:
+        say(tr(f'  托底与地形破坏数据：{len(skip_u)} 张地图均未变化，全部跳过',
+               f'  Underlay and destruction data: all {len(skip_u)} maps unchanged, skipped'))
+    else:
+        say(tr(f'  托底 {u[0]} 张来自缓存、{u[2]} 张重算；'
+               f'地形破坏数据 {d[0]} 张来自缓存、{d[1]} 张从测试站下载、{d[2]} 张重算',
+               f'  Underlay: {u[0]} maps from the memo, {u[2]} built; '
+               f'destruction data: {d[0]} from the memo, {d[1]} from the test site, {d[2]} built'))
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
-    dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
+    dd = make_destruct_data.commit(root, dd_files, dd_skipped, keep=skip_u) if destruct else None
     if underlay:
         why_not = {}
         for name, why in skipped:
@@ -873,7 +905,8 @@ def wanted(ini_text: str) -> bool:
     return True
 
 
-def run(root: str, on: bool, cache: Any = None, destruct: bool = False) -> None:
+def run(root: str, on: bool, cache: Any = None, destruct: bool = False, *,
+        skip: set[str] | frozenset[str] = frozenset()) -> None:
     """The installer's step (after every other writer of Mods/MAP, after the build cache has recorded their outputs);
     `destruct`: with every map's DESTRUCT (tools/make_destruct_data.py) built in the same pool, each map's after its
     underlay (written whether the underlay is on or off)."""
@@ -895,7 +928,8 @@ def run(root: str, on: bool, cache: Any = None, destruct: bool = False) -> None:
         print(tr('生成每张地图的地形破坏数据（Mods/MAP/<地图>.DESTRUCT：地形块、层硬度、禁挖区）……',
                  'Building the terrain destruction data of every map (Mods/MAP/<map>.DESTRUCT: ground pieces, layer '
                  'hardness, no-dig areas)...'), flush=True)
-    written, skipped, dd = _install(root, lambda line: print(line, flush=True), cache, underlay=on, destruct=destruct)
+    written, skipped, dd = _install(root, lambda line: print(line, flush=True), cache, underlay=on, destruct=destruct,
+                                    skip=skip if on else frozenset())
     for path in written:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped:

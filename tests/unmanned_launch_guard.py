@@ -1,5 +1,5 @@
 """Source guard of the plugin's launched aircraft and their crews: python tests/unmanned_launch_guard.py [--root DIR],
-exit 1 on a failure. Since the real crews (2026-10-08, docs/real-npc-crew.md) no soldier is made inside a vehicle and none
+exit 1 on a failure. Since the real crews (2026-10-08, docs/notes/real-npc-crew.md) no soldier is made inside a vehicle and none
 can walk aboard one made in the air; the plugin's launches waited for a pilot that never came, and fell (2026-10-09 log:
 six doll drones driver=0, seats=[-], under the ground and on down from 40 km). What it holds in place:
   - jet_internal.h Unmanned is the drones' roles (drone, blast, doll) and nothing crewed; a body row is unmanned by its role
@@ -8,7 +8,7 @@ six doll drones driver=0, seats=[-], under the ground and on down from 40 km). W
   - jet_spawn.cpp Launch refuses a crewed body before it makes anything (crewed aircraft come through the support
     deployment, made with their real crew inside: support_dispatch.cpp BoardAirborne);
   - jet_spawn.cpp SpawnJet asks soldiers aboard (SeatNpcRider) only for a crewed body; a drone gets the native init alone;
-  - heli.cpp HeliFrame flies a jet that JetFliesItself before its "only NPC pilots" gate, behind JetPilot and OnlineRunsHere;
+  - JetPilotStep flies autonomous jets without a seated NPC, behind JetPilot and OnlineRunsHere;
   - crew.cpp Crew never recruits for a drone (JetFliesItself before SeatNpcRider), nor playerjet_board.inc HandBack;
   - the paths that need "it flies itself here" (CrewedPilot, ResumeNpc, CommandVehicleLive) take a drone as flown.
 """
@@ -84,15 +84,17 @@ def main() -> int:
         fail('jet_spawn.cpp SpawnJet: a drone loses its native init (PrepareNpcVehicle(v,true))')
 
     heli = read(root, 'src/heli.cpp')
-    frame = body(heli, r'void\s+HeliFrame\s*\(\s*unsigned\s+char\*')
-    gate = re.search(r'if\s*\(\s*IsJet\s*\(\s*vehicle\s*\)\s*&&\s*JetFliesItself\s*\(\s*vehicle\s*\)\s*\)\s*\{', frame)
-    if not gate:
-        fail('heli.cpp HeliFrame: no IsJet && JetFliesItself branch')
-    else:
-        before(frame, re.escape(gate.group(0)), r'if\s*\(\s*!\s*NpcDriver\s*\(\s*vehicle\s*\)\s*\)', 'heli.cpp HeliFrame')
-        branch = body(frame[gate.start():], re.escape('if'))
-        if not re.search(r'Cfg\(\)\.jetPilot\s*&&\s*OnlineRunsHere\s*\(\s*vehicle\s*\)\s*\)\s*JetFrame\s*\(\s*vehicle\s*\)', branch):
-            fail('heli.cpp HeliFrame: the drone branch does not fly it behind JetPilot and OnlineRunsHere')
+    rotor = body(heli, r'void\s+HeliFrame\s*\(')
+    if 'JetFrame(' in rotor or 'JetPilotStep(' in rotor:
+        fail('rotor step must not fly a jet')
+    dispatch = read(root, 'src/jet_dispatch.inc')
+    frame = body(dispatch, r'void\s+JetPilotStep\s*\(')
+    before(frame, r'if\s*\(\s*!IsJet\(vehicle\)\s*\)return', r'JetPropellers\(', 'fixed wing body gate')
+    before(frame, r'if\s*\(\s*!JetFliesItself\(vehicle\)\s*&&\s*!NpcDriver\(vehicle\)\s*\)\s*\{\s*JetPilotOff\(vehicle\);\s*return;\s*\}',
+           r'if\s*\(Cfg\(\)\.jetPilot\s*&&\s*OnlineRunsHere\(vehicle\)\)JetFrame\(vehicle\);\s*else\s+JetPilotOff\(vehicle\);',
+           'drone and authority gates release the last pilot command')
+    if frame.count('JetFrame(') != 1:
+        fail('JetPilotStep must issue a single flight update')
 
     crew = read(root, 'src/crew.cpp')
     crew_fn = body(crew, r'void\s+Crew\s*\(\s*unsigned\s+char\*\s*vehicle\s*,\s*int\s+cls\s*\)')

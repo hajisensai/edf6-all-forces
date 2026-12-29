@@ -44,7 +44,11 @@ template<unsigned N> inline Bounds Box(const float* p) noexcept {
 // used to reject non-finite data and the exact last vertex load.
 template<> inline Bounds Box<8>(const float* p) noexcept {
     const auto a=_mm_loadu_ps(p),b=_mm_loadu_ps(p+3),c=_mm_loadu_ps(p+6),d=_mm_loadu_ps(p+9);
-    const auto e=_mm_loadu_ps(p+12),f=_mm_loadu_ps(p+15),g=_mm_loadu_ps(p+18),h=Last(p+21);
+    const auto e=_mm_loadu_ps(p+12),f=_mm_loadu_ps(p+15),g=_mm_loadu_ps(p+18);
+    // The final four floats contain the entire last vertex and one
+    // preceding component. Shift that component out, without a
+    // partial stack store or any access past the packed triples.
+    const auto h=_mm_castsi128_ps(_mm_srli_si128(_mm_castps_si128(_mm_loadu_ps(p+20)),4));
     const auto low=_mm_min_ps(_mm_min_ps(_mm_min_ps(a,b),_mm_min_ps(c,d)),_mm_min_ps(_mm_min_ps(e,f),_mm_min_ps(g,h)));
     const auto high=_mm_max_ps(_mm_max_ps(_mm_max_ps(a,b),_mm_max_ps(c,d)),_mm_max_ps(_mm_max_ps(e,f),_mm_max_ps(g,h)));
     const auto first=_mm_add_ps(_mm_add_ps(_mm_add_ps(a,b),c),d);
@@ -119,18 +123,31 @@ inline SweptFace Sweep(const float* a,unsigned na,const Query& q) noexcept {
 // collector limit and the final verdict are never reused.
 static_assert(offsetof(Query,translation)==80);
 struct LastFace {
-    unsigned count=0;
     float points[12];
     unsigned char transform[offsetof(Query,translation)];
     SweptFace sweep;
     Directions directions;
-    unsigned seen=0,reused=0;
+    unsigned count=0,seen=0,reused=0;
     bool ready=false;
+    // Compare all 116 or 128 key bytes with SSE2. Triangles end at byte 36,
+    // so overlap the middle and last vector rather than fetching a fourth vertex.
+    bool Matches(const float* a,unsigned na,const Query& query) const noexcept {
+        const auto diff=[](const void* p,const void* q) {
+            return _mm_xor_si128(_mm_loadu_si128(static_cast<const __m128i*>(p)),
+                                 _mm_loadu_si128(static_cast<const __m128i*>(q)));
+        };
+        const unsigned tail=na==3 ? 5 : 8;
+        const auto ab=_mm_or_si128(diff(points,a),diff(points+4,a+4));
+        const auto* q=reinterpret_cast<const unsigned char*>(&query);
+        const auto cd=_mm_or_si128(diff(points+tail,a+tail),diff(transform,q));
+        const auto ef=_mm_or_si128(diff(transform+16,q+16),diff(transform+32,q+32));
+        const auto gh=_mm_or_si128(diff(transform+48,q+48),diff(transform+64,q+64));
+        const auto changed=_mm_or_si128(_mm_or_si128(ab,cd),_mm_or_si128(ef,gh));
+        return _mm_movemask_epi8(_mm_cmpeq_epi32(changed,_mm_setzero_si128()))==0xffff;
+    }
     void Update(const float* a,unsigned na,const Query& query) noexcept {
         ++seen;
-        if(count==na && !std::memcmp(points,a,32) &&
-           (na==3 ? !std::memcmp(points+8,a+8,4) : !std::memcmp(points+8,a+8,16)) &&
-           !std::memcmp(transform,&query,sizeof(transform))) {
+        if(count==na && Matches(a,na,query)) {
             ++reused;
             return;
         }

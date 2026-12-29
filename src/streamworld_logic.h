@@ -1,4 +1,4 @@
-// The streamed world's pure logic (docs/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
+// The streamed world's pure logic (docs/re/streamworld-re.md §2, §7, §9.2): no Windows, no game, standard library only.
 //  - coordinates: world positions are doubles; a block is 1024 m (ix, iz); the physics window's coordinate is the world's
 //    minus the origin;
 //  - Height(wx, wz): the base ground (Ground: with the level areas, what everything reads), a deterministic procedural noise. Integer hashes and fixed-point interpolation, so
@@ -25,6 +25,7 @@
 #include <cstring>
 #include <cwctype>
 #include <limits>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -42,6 +43,7 @@ constexpr double kCell=4.0;                    // m, the sample spacing
 constexpr int kCells=256;                      // cells per side
 constexpr int kSamples=kCells+1;               // 257 samples per side
 constexpr int kPoolSlots=100;                  // full 10 x 10 window at BigWorld=6000
+constexpr int kFleetPoolSlots=144;            // extra simultaneous ordnance corridors on Steel Tide
 constexpr int kSmallPoolSlots=30;             // installed compact range
 constexpr double kRangeOriginY=45875.0/65536.0-0.8;  // authored apron and mission spawn, identical on every peer
 constexpr float kHeightOffset=-500.0f;         // u16 storage: height = q * scale + offset
@@ -128,7 +130,7 @@ inline double Height(double wx,double wz) noexcept { return static_cast<double>(
 // Bit for bit on every machine: the weight is IEEE + - * / on the inputs (no libm), truncated to 2^-16 once, and the
 // blend is integer arithmetic on the 2^-16 m heights; areas apply in table order (a later one over an earlier one).
 struct LevelArea { double x0,z0,x1,z1,feather; std::int64_t y16; };
-// The test range (IG_HEIGEN601, docs/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
+// The test range (IG_HEIGEN601, docs/re/streamworld-re.md §11.2), both at the y the mission's points were made for, so the
 // origin's y (the ground under the spawning player = the player's y) stays near 0 and the game's y near the world's:
 //  - the rear airfield (combined_arms_logic.h: runway centre (0, -1240), ends +-400, the CSAR pad (280, -1320) at a
 //    hard-coded y 12): the field at 12;
@@ -163,6 +165,16 @@ class Terrain {
 public:
     virtual ~Terrain()=default;
     virtual double At(double wx,double wz) const noexcept=0;
+    // Mixed areas keep one edit owner per sample. The precise DSTR
+    // surface, including its craters, belongs to the original map.
+    virtual bool Native(double,double) const noexcept {return false;}
+    // A native mission keeps its own interior floor. Its surrounding
+    // height field has to pass below that floor at the overlap.
+    virtual double Deck(double wx,double wz) const noexcept {return At(wx,wz);}
+    // Presentation and collision can translate their 4 km height field
+    // together without changing any actor, mission or navigation coordinate.
+    virtual double HeightShift() const noexcept {return 0.0;}
+    virtual double BlockLift(const BlockKey&) const noexcept {return HeightShift();}
 };
 inline double GroundOf(const Terrain* t,double wx,double wz) noexcept { return t ? t->At(wx,wz) : Ground(wx,wz); }
 
@@ -184,12 +196,20 @@ inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>
 
 // ---------------------------------------------------------------------------------------------------- the edit table
 constexpr double kMaxEditRadius=1000.0;
+constexpr std::uint8_t kRidge=2u; // same bit as a placed terrain TDIG event
 struct Event {
     std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
-    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits (carried, not used by the base ground)
+    std::uint8_t shape=0;    // terraindig opening / ridge / paving bits
     double x=0,z=0;          // world centre
     double radius=0,depth=0; // m; depth at the centre
 };
+// Same four-layer cap and nearest quarter metre as a raised column in
+// terraindig::DigGrid. A later bank never fills a hole or stacks on an
+// earlier bank. All normal (lowering) event depths retain their old bits.
+inline double RidgeHeight(double add) noexcept {
+    const int layers=std::clamp(static_cast<int>(static_cast<float>(add)/terraindig::kVoxelHeight+.5f),0,4);
+    return static_cast<double>(layers)*terraindig::kVoxelHeight;
+}
 constexpr std::size_t kEventBytes=4+1+8*4;
 constexpr char kEditMagic[4]={'S','W','E','D'};
 constexpr std::uint32_t kEditVersion=1;
@@ -207,17 +227,177 @@ inline bool ValidEvent(const Event& e) noexcept {
            std::fabs(e.x)<1e9 && std::fabs(e.z)<1e9;
 }
 
-class Edits {
+// Only the ordered room ledger owns all events. Readers (terrain, air,
+// route and fire prediction) receive a small immutable projection of it.
+// Copying a view copies at most 32 region handles. On the next write,
+// detach only the changed path. Jobs in flight keep their original samples.
+class GroundState {
+    using List=std::vector<Event>;
+    static constexpr unsigned kSplit=16; // 64 m subcells
+    static constexpr double kWidth=kBlock/kSplit;
+    struct Row {std::shared_ptr<List> cells[kSplit];};
+    struct Tile {
+        std::shared_ptr<Row> rows[kSplit];
+        std::shared_ptr<List> broad;
+        double largest=0;
+    };
+    using Region=std::map<BlockKey,std::shared_ptr<Tile>>;
+    std::shared_ptr<Region> regions_[32];
+    std::shared_ptr<const Terrain> base_;
+    std::size_t count_=0;
+
+    static unsigned Group(BlockKey k) noexcept {
+        return (static_cast<unsigned>(k.x)*7u+static_cast<unsigned>(k.z)*19u)&31u;
+    }
+    static unsigned CellOf(double offset) noexcept {
+        return static_cast<unsigned>(std::clamp(offset/kWidth,0.,double(kSplit-1)));
+    }
+    const Tile* Find(BlockKey k) const noexcept {
+        const auto* group=regions_[Group(k)].get();
+        if(!group)return nullptr;
+        const auto it=group->find(k);
+        return it==group->end() ? nullptr : it->second.get();
+    }
+    template<class T> static T& Write(std::shared_ptr<T>& ref) {
+        if(!ref)ref=std::make_shared<T>();
+        else if(ref.use_count()!=1)ref=std::make_shared<T>(*ref);
+        return *ref;
+    }
+    static void Insert(std::shared_ptr<List>& bucket,const Event& e) {
+        auto& v=Write(bucket);
+        if(v.empty() || v.back().seq<e.seq)v.push_back(e);
+        else v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
+    }
+    struct Cut {
+        std::int64_t sum=0;
+        double bank=0;
+        void Add(const Event& e,double x,double z) noexcept {
+            const double dx=x-e.x,dz=z-e.z;
+            if(std::fabs(dx)>e.radius || std::fabs(dz)>e.radius)return;
+            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
+            if(!(t<1.0))return;
+            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(d));
+            else sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
+        }
+        double Depth() const noexcept {
+            return !sum && bank>0 ? -bank : static_cast<double>(sum)*(1.0/65536.0);
+        }
+    };
+    template<class Visit>
+    static void Ordered(const List* narrow,const List* broad,Visit&& visit) noexcept {
+        if(!narrow || !broad) {
+            for(const auto& e:*(narrow ? narrow : broad))visit(e);
+            return;
+        }
+        auto a=narrow->begin(),b=broad->begin();
+        while(a!=narrow->end() && b!=broad->end()) {
+            if(a->seq<b->seq)visit(*a++);
+            else visit(*b++);
+        }
+        while(a!=narrow->end())visit(*a++);
+        while(b!=broad->end())visit(*b++);
+    }
+protected:
+    void ResetIndex() noexcept {
+        count_=0;
+        for(auto& region:regions_)region.reset();
+    }
+    void IndexEvent(const Event& e) {
+        // A far vertex with half-spacing h considers only craters with
+        // radius >= h and samples them out to radius+h. Twice the radius
+        // therefore covers both levels of detail and both sides of a seam.
+        const double reach=2.*e.radius;
+        const auto first=BlockOf(e.x-reach,e.z-reach),last=BlockOf(e.x+reach,e.z+reach);
+        for(int bx=first.x;bx<=last.x;++bx)for(int bz=first.z;bz<=last.z;++bz) {
+            const BlockKey key{bx,bz};
+            auto& t=Write(Write(regions_[Group(key)])[key]);
+            t.largest=(std::max)(e.radius,t.largest);
+            if(e.radius>kWidth) {Insert(t.broad,e);continue;}
+            const double x=e.x-BlockOriginX(key),z=e.z-BlockOriginZ(key);
+            const unsigned x0=CellOf(x-reach),x1=CellOf(x+reach);
+            const unsigned z0=CellOf(z-reach),z1=CellOf(z+reach);
+            for(unsigned j=z0;j<=z1;++j) {
+                auto& row=Write(t.rows[j]);
+                for(unsigned i=x0;i<=x1;++i)Insert(row.cells[i],e);
+            }
+        }
+        ++count_;
+    }
 public:
-    // The ground the digs are taken off (null: the test range's). The map's, not the room's: Clear and Deserialize keep it,
-    // Serialize and Hash leave it out (the room's messages carry the map's own hash, streamworld_net.h).
-    void SetBase(std::shared_ptr<const Terrain> t) noexcept { base_=std::move(t); }
-    const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept { return base_; }
-    double Base(double wx,double wz) const noexcept { return GroundOf(base_.get(),wx,wz); }
+    void SetBase(std::shared_ptr<const Terrain> t) noexcept {base_=std::move(t);}
+    const std::shared_ptr<const Terrain>& BaseTerrain() const noexcept {return base_;}
+    double HeightShift() const noexcept {return base_ ? base_->HeightShift() : 0.0;}
+    double BlockLift(const BlockKey& key) const noexcept {return base_ ? base_->BlockLift(key) : 0.0;}
+    double Base(double wx,double wz) const noexcept {return GroundOf(base_.get(),wx,wz);}
+    std::size_t Count() const noexcept {return count_;}
+    bool MayHaveEdits(BlockKey k) const noexcept {return Find(k)!=nullptr;}
+    // One candidate per sequence at a point. Merge large and local edits
+    // in host order so the floating sum for distant tiles is bit-stable.
+    template<class Visit>
+    void Near(double x,double z,double minRadius,Visit visit) const noexcept {
+        if(!count_)return;
+        const auto key=BlockOf(x,z);
+        const auto* t=Find(key);
+        if(!t || t->largest<minRadius)return;
+        const auto* row=t->rows[CellOf(z-BlockOriginZ(key))].get();
+        const auto* narrow=row ? row->cells[CellOf(x-BlockOriginX(key))].get() : nullptr;
+        const auto* broad=t->broad.get();
+        if((!narrow && !broad) || (base_ && base_->Native(x,z)))return;
+        Ordered(narrow,broad,visit);
+    }
+    double Dig(double wx,double wz) const noexcept {
+        Cut cut;
+        Near(wx,wz,0.,[&](const Event& e){cut.Add(e,wx,wz);});
+        return cut.Depth();
+    }
+    // The near block needs one extra sample on each side for normals. Visit
+    // the same ordered lists as Dig once per 64 m cell, including the cells
+    // across the four seams. Each grid point belongs to just one such cell.
+    void BlockDepths(BlockKey key,std::vector<double>& depths) const {
+        if(!count_){depths.clear();return;}
+        constexpr int stride=kSamples+2,side=kCells/static_cast<int>(kSplit);
+        static_assert(side*kCell==kWidth,"the edit index must align with the height grid");
+        depths.assign(stride*stride,0.);
+        const double ox=BlockOriginX(key),oz=BlockOriginZ(key);
+        for(int row=-side;row<=kCells;row+=side)for(int col=-side;col<=kCells;col+=side) {
+            const int left=(std::max)(col,-1),right=(std::min)(col+side-1,kSamples);
+            const int top=(std::max)(row,-1),bottom=(std::min)(row+side-1,kSamples);
+            const double x=ox+left*kCell,z=oz+top*kCell;
+            const auto k=BlockOf(x,z);
+            const auto* t=Find(k);
+            if(!t)continue;
+            const auto* r=t->rows[CellOf(z-BlockOriginZ(k))].get();
+            const auto* local=r ? r->cells[CellOf(x-BlockOriginX(k))].get() : nullptr;
+            if(!local && !t->broad)continue;
+            Cut cells[side][side]{};
+            Ordered(local,t->broad.get(),[&](const Event& e) {
+                // Round outwards. The exact double-precision circle test is
+                // shared with scalar queries even right next to the rim.
+                const int x0=(std::max)(left,static_cast<int>(std::floor((e.x-ox-e.radius)/kCell)));
+                const int x1=(std::min)(right,static_cast<int>(std::ceil((e.x-ox+e.radius)/kCell)));
+                const int z0=(std::max)(top,static_cast<int>(std::floor((e.z-oz-e.radius)/kCell)));
+                const int z1=(std::min)(bottom,static_cast<int>(std::ceil((e.z-oz+e.radius)/kCell)));
+                for(int j=z0;j<=z1;++j)for(int i=x0;i<=x1;++i)
+                    cells[j-top][i-left].Add(e,ox+i*kCell,oz+j*kCell);
+            });
+            for(int j=top;j<=bottom;++j)for(int i=left;i<=right;++i) {
+                const double d=cells[j-top][i-left].Depth();
+                if(d!=0. && (!base_ || !base_->Native(ox+i*kCell,oz+j*kCell)))
+                    depths[static_cast<std::size_t>(j+1)*stride+(i+1)]=d;
+            }
+        }
+    }
+    double Sample(double wx,double wz) const {return Base(wx,wz)-Dig(wx,wz);}
+};
+
+class Edits : public GroundState {
+public:
     // Registers the event in every block its box touches. False (nothing done) when invalid or its seq was applied.
     bool Apply(const Event& e) {
         if(!ValidEvent(e) || all_.count(e.seq))return false;
         all_.emplace(e.seq,e);
+        IndexEvent(e);
         const std::int32_t x0=BlockIndex(e.x-e.radius),x1=BlockIndex(e.x+e.radius),z0=BlockIndex(e.z-e.radius),z1=BlockIndex(e.z+e.radius);
         for(std::int32_t bx=x0;bx<=x1;++bx)
             for(std::int32_t bz=z0;bz<=z1;++bz) {
@@ -226,32 +406,15 @@ public:
             }
         return true;
     }
-    std::size_t Count() const noexcept { return all_.size(); }
     // Every event in seq order; the highest seq (0: none).
     const std::map<std::uint32_t,Event>& All() const noexcept { return all_; }
     std::uint32_t Head() const noexcept { return all_.empty() ? 0u : all_.rbegin()->first; }
     bool Has(std::uint32_t seq) const { return all_.count(seq)!=0; }
-    void Clear() { all_.clear();byBlock_.clear(); }
+    void Clear() { all_.clear();byBlock_.clear();ResetIndex(); }
     const std::vector<Event>* EventsIn(const BlockKey& k) const {
         const auto it=byBlock_.find(k);
         return it==byBlock_.end() ? nullptr : &it->second;
     }
-    // The total dig at a world point, m (>= 0).
-    double Dig(double wx,double wz) const {
-        const auto it=byBlock_.find(BlockOf(wx,wz));
-        if(it==byBlock_.end())return 0.0;
-        std::int64_t sum=0;   // 2^-16 m, per event rounded, so the sum does not depend on the order
-        for(const Event& e:it->second) {
-            const double dx=wx-e.x,dz=wz-e.z;
-            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
-            if(!(t<1.0))continue;
-            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
-            sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
-        }
-        return static_cast<double>(sum)*(1.0/65536.0);
-    }
-    // The final ground: base - digs.
-    double Sample(double wx,double wz) const { return Base(wx,wz)-Dig(wx,wz); }
     void FinalGrid(const BlockKey& k,std::vector<double>& out) const {
         out.resize(static_cast<std::size_t>(kSamples)*kSamples);
         const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
@@ -292,7 +455,6 @@ public:
         return terraindig::Fnv1a64(b.data(),b.size());
     }
 private:
-    std::shared_ptr<const Terrain> base_;
     std::map<std::uint32_t,Event> all_;
     std::map<BlockKey,std::vector<Event>> byBlock_;
 };
@@ -303,6 +465,13 @@ struct Window { Origin origin; double half=3000.0,margin=100.0; };
 inline bool InWindow(const Window& w,const BlockKey& k) noexcept {
     const double x0=BlockOriginX(k)-w.origin.x,z0=BlockOriginZ(k)-w.origin.z,in=w.half-w.margin;
     return x0>=-in && x0+kBlock<=in && z0>=-in && z0+kBlock<=in;
+}
+// hknpWorld's array is indexed by 24 low bits. Its body lookup (slot
+// 13, 0xDAC200) compares the full ID including the generation at +0x50.
+// The added check at 0xDAC150 additionally tests +0x88.
+constexpr std::uint32_t kNoBodyId=0xFFFFFFFFu;
+constexpr std::uint32_t ActiveBodyId(std::uint32_t index,std::uint32_t id,std::uint32_t flags,bool added) noexcept {
+    return index<0xFFFFFFu && (id&0xFFFFFFu)==index && (flags&3u) && added ? id : kNoBodyId;
 }
 // ---------------------------------------------------------------------------------------------------- the block ring
 enum Priority : int { kFooting=-1,kPlayer=0,kLive=1,kShell=2,kCamera=3 };
@@ -327,6 +496,45 @@ struct Occupancy {
             if(std::find(standing.begin(),standing.end(),k)==standing.end())standing.push_back(k);
             // Preload adjoining ground before a remote rider crosses a seam.
             if(players.count(k))foci.push_back({x,z,kBlock,kPlayer});
+        }
+    }
+};
+// An invocation-local buffer for the two pre-physics visits and the
+// shared update. Compact a dense crowd before constructing any sorted
+// sets. The very rare overflow still visits every block via Occupancy.
+struct FootingScan {
+    struct Cell {BlockKey key;bool player;};
+    static constexpr unsigned kRows=64;
+    std::uint8_t slots[128]{};
+    Cell rows[kRows]{};
+    unsigned count=0;
+    void Add(Occupancy& excess,const Window& window,double x,double z,bool player) {
+        if(!(std::fabs(x-window.origin.x)<=window.half && std::fabs(z-window.origin.z)<=window.half))return;
+        const auto k=BlockOf(x,z);
+        unsigned pos=(static_cast<unsigned>(k.x)*31u+static_cast<unsigned>(k.z))&127u;
+        while(slots[pos]) {
+            auto& cell=rows[slots[pos]-1];
+            if(cell.key==k) {cell.player|=player;return;}
+            pos=(pos+1)&127u;
+        }
+        if(!InWindow(window,k))return;
+        if(count==kRows) {
+            excess.actors.insert(k);
+            if(player)excess.players.insert(k);
+            return;
+        }
+        rows[count]={k,player};
+        slots[pos]=static_cast<std::uint8_t>(++count);
+    }
+    template<class HasBlock> bool AllLive(const Occupancy& extra,HasBlock live) const noexcept {
+        if(!extra.actors.empty())return false;
+        for(unsigned i=0;i<count;++i)if(!live(rows[i].key))return false;
+        return true;
+    }
+    void Materialize(Occupancy& to) const {
+        for(unsigned i=0;i<count;++i) {
+            to.actors.insert(rows[i].key);
+            if(rows[i].player)to.players.insert(rows[i].key);
         }
     }
 };
@@ -378,11 +586,14 @@ struct Rank {
         return key<o.key;
     }
 };
-inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+inline double NearestSquared(const Focus& f,const BlockKey& k) noexcept {
     const double x0=BlockOriginX(k),z0=BlockOriginZ(k);
     const double dx=f.x<x0 ? x0-f.x : f.x>x0+kBlock ? f.x-(x0+kBlock) : 0.0;
     const double dz=f.z<z0 ? z0-f.z : f.z>z0+kBlock ? f.z-(z0+kBlock) : 0.0;
-    return std::sqrt(dx*dx+dz*dz);
+    return dx*dx+dz*dz;
+}
+inline double NearestDistance(const Focus& f,const BlockKey& k) noexcept {
+    return std::sqrt(NearestSquared(f,k));
 }
 inline double CentreDistance(const Focus& f,const BlockKey& k) noexcept {
     const double dx=f.x-BlockCentreX(k),dz=f.z-BlockCentreZ(k);
@@ -401,73 +612,186 @@ inline std::vector<BlockKey> BlocksFor(const Focus& f) {
     return out;
 }
 
-// What to do this frame. `slots`: the pool (its size is the budget). `pinned`: assigned blocks with something alive on
-// them (never recycled). Needed blocks are ranked (priority, the focus's own block first, nearest); each missing one
-// takes a free slot, else the farthest unpinned block outside every focus's keep range, else the farthest in a keep
-// range but not needed, else a needed block of lower rank. Nothing left: it is unmet.
+namespace detail {
+// Index a snapshot of the assigned slots, including negative world keys.
+// A collision probes the next bucket, so blocks sixteen tiles apart no
+// longer evict one another. Unusually large test pools use a linear lookup.
+class SlotIndex {
+    static constexpr unsigned kBuckets=512;
+    static_assert(kFleetPoolSlots<kBuckets/2);
+    const std::vector<Slot>& slots_;
+    std::uint16_t rows_[kBuckets]{};
+    static unsigned Hash(BlockKey k) noexcept {
+        return (static_cast<unsigned>(k.x)*0x9E3779B9u+static_cast<unsigned>(k.z)*0x85EBCA77u)>>23;
+    }
+public:
+    explicit SlotIndex(const std::vector<Slot>& slots) noexcept:slots_(slots) {
+        if(slots.size()>kBuckets/2)return;
+        for(std::size_t s=0;s<slots.size();++s)if(slots[s].used) {
+            unsigned i=Hash(slots[s].key);
+            while(rows_[i])i=(i+1)&(kBuckets-1);
+            rows_[i]=static_cast<std::uint16_t>(s+1);
+        }
+    }
+    bool Has(BlockKey k) const noexcept {
+        if(slots_.size()>kBuckets/2) {
+            for(const auto& s:slots_)if(s.used && s.key==k)return true;
+            return false;
+        }
+        for(unsigned i=Hash(k);rows_[i];i=(i+1)&(kBuckets-1))
+            if(slots_[rows_[i]-1].key==k)return true;
+        return false;
+    }
+};
+
+inline bool AllCovered(const std::vector<Focus>& foci,const SlotIndex& slots,const Window* window) noexcept {
+    for(const auto& f:foci) {
+        if(!std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>=0.0 && f.radius<=4*kBlock))return false;
+        const auto under=BlockOf(f.x,f.z);
+        if(f.radius==0.) {
+            if(!slots.Has(under) && (!window || InWindow(*window,under)))return false;
+            continue;
+        }
+        const auto x0=BlockIndex(f.x-f.radius),x1=BlockIndex(f.x+f.radius);
+        const auto z0=BlockIndex(f.z-f.radius),z1=BlockIndex(f.z+f.radius);
+        for(std::int64_t x=x0;x<=x1;++x)for(std::int64_t z=z0;z<=z1;++z) {
+            const BlockKey k{static_cast<std::int32_t>(x),static_cast<std::int32_t>(z)};
+            if(slots.Has(k) || (window && !InWindow(*window,k)))continue;
+            if(k==under || NearestDistance(f,k)<=f.radius)return false;
+        }
+    }
+    return true;
+}
+
+// Empty slots are used first. For occupied slots the ordering is independent
+// of which request we are processing. A requested block may only be recycled
+// for a strictly better request. Stable ties go to the lowest slot number.
+struct Reclaim {
+    int slot;
+    bool keep;
+    double distance;
+    const Rank* wanted;
+    // All zero-radius requests have the same keep threshold. Taking
+    // sqrt on their minimum squared distance preserves rounding and ties.
+    void Measure(BlockKey key,const std::vector<Focus>& foci,double hysteresis) noexcept {
+        double point2=std::numeric_limits<double>::infinity();
+        bool point=false;
+        for(const auto& f:foci) {
+            if(f.radius==0.) {
+                point2=(std::min)(point2,NearestSquared(f,key));
+                point=true;
+            } else {
+                const double d=NearestDistance(f,key);
+                distance=(std::min)(distance,d);
+                if(d<=f.radius+hysteresis)keep=true;
+            }
+        }
+        if(point) {
+            const double d=std::sqrt(point2);
+            distance=(std::min)(distance,d);
+            if(d<=hysteresis)keep=true;
+        }
+    }
+    bool operator<(const Reclaim& b) const noexcept {
+        if(wanted || b.wanted) {
+            if(!wanted || !b.wanted)return !wanted;
+            if(*wanted<*b.wanted)return false;
+            if(*b.wanted<*wanted)return true;
+        } else {
+            if(keep!=b.keep)return !keep;
+            if(distance!=b.distance)return distance>b.distance;
+        }
+        return slot<b.slot;
+    }
+};
+} // namespace detail
+
+inline bool Covered(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const Window* window) noexcept {
+    if(foci.empty() || slots.empty())return foci.empty();
+    return detail::AllCovered(foci,detail::SlotIndex(slots),window);
+}
+
+// Make one plan from the initial slots. Reserving a slot for a deferred
+// move also consumes it. Keep all distance comparisons in metres, including
+// the rounding at exact hysteresis and priority ties.
 inline PlanResult Plan(const std::vector<Focus>& foci,const std::vector<Slot>& slots,const std::set<BlockKey>& pinned,const PlanParams& pp,
                        const Window* window=nullptr) {
     using detail::Rank;
     PlanResult res;
-    std::map<BlockKey,Rank> need;
+    if(foci.empty())return res;
+    const detail::SlotIndex assigned(slots);
+    if(detail::AllCovered(foci,assigned,window))return res;
+    std::vector<Rank> need;
+    need.reserve(foci.size()+32);
     for(const Focus& f:foci) {
+        if(!std::isfinite(f.x) || !std::isfinite(f.z))continue;
         const BlockKey under=BlockOf(f.x,f.z);
-        std::vector<BlockKey> bs=BlocksFor(f);
-        if(std::find(bs.begin(),bs.end(),under)==bs.end() && std::isfinite(f.x) && std::isfinite(f.z))bs.push_back(under);
-        for(const BlockKey& k:bs) {
-            if(window && !InWindow(*window,k))continue;   // nothing can be placed there
-            Rank r;r.priority=f.priority;r.notUnder=k==under ? 0 : 1;r.nearest=detail::NearestDistance(f,k);r.centre=detail::CentreDistance(f,k);r.key=k;
-            const auto it=need.find(k);
-            if(it==need.end())need.emplace(k,r);else if(r<it->second)it->second=r;
+        const auto request=[&](BlockKey k,double distance) {
+            if(window && !InWindow(*window,k))return;
+            const Rank r{f.priority,k==under ? 0 : 1,distance,detail::CentreDistance(f,k),k};
+            need.push_back(r);
+        };
+        // BlocksFor plus the block under the focus, without a temporary
+        // vector for each subject. Even an invalid radius keeps its centre.
+        if(!(f.radius>0. && f.radius<=1.e6)) {
+            request(under,detail::NearestDistance(f,under));
+            continue;
+        }
+        const auto a=BlockOf(f.x-f.radius,f.z-f.radius),b=BlockOf(f.x+f.radius,f.z+f.radius);
+        for(std::int64_t x=a.x;x<=b.x;++x)for(std::int64_t z=a.z;z<=b.z;++z) {
+            const BlockKey k{static_cast<std::int32_t>(x),static_cast<std::int32_t>(z)};
+            const double distance=detail::NearestDistance(f,k);
+            if(distance<=f.radius || k==under)request(k,distance);
         }
     }
+    // First per key is its highest priority request. The vector stays
+    // fixed from here on, so resident ranks can be referenced directly.
+    std::sort(need.begin(),need.end(),[](const Rank& a,const Rank& b) {
+        return a.key==b.key ? a<b : a.key<b.key;
+    });
+    need.erase(std::unique(need.begin(),need.end(),[](const Rank& a,const Rank& b){return a.key==b.key;}),need.end());
     std::vector<Rank> order;
-    for(const auto& kv:need)order.push_back(kv.second);
+    order.reserve(need.size());
+    for(const auto& r:need)if(!assigned.Has(r.key))order.push_back(r);
     std::sort(order.begin(),order.end());
-
-    std::map<BlockKey,int> held;
-    for(std::size_t s=0;s<slots.size();++s)if(slots[s].used)held.emplace(slots[s].key,static_cast<int>(s));
-    // The distance of a held block to the nearest focus, and whether any keep range reaches it.
-    const auto farness=[&](const BlockKey& k,bool* keep) {
-        double best=std::numeric_limits<double>::infinity();
-        bool kept=false;
-        for(const Focus& f:foci) {
-            const double d=detail::NearestDistance(f,k);
-            best=std::min(best,d);
-            if(d<=f.radius+pp.hysteresis)kept=true;
-        }
-        *keep=kept;
-        return best;
-    };
-    std::vector<char> reserved(slots.size(),0);
-    for(const Rank& m:order) {
-        if(held.count(m.key))continue;
-        int pick=-1;
-        for(std::size_t s=0;s<slots.size() && pick<0;++s)if(!slots[s].used && !reserved[s])pick=static_cast<int>(s);
-        if(pick<0) {
-            int bestClass=3;double bestFar=-1.0;Rank bestRank;
-            for(std::size_t s=0;s<slots.size();++s) {
-                if(!slots[s].used || reserved[s] || pinned.count(slots[s].key))continue;
-                const BlockKey& k=slots[s].key;
-                bool keep=false;
-                const double far=farness(k,&keep);
-                const auto nit=need.find(k);
-                int cls=nit!=need.end() ? 2 : keep ? 1 : 0;
-                if(cls==2 && !(m<nit->second))continue;   // only a needed block ranked below the wanted one may go
-                bool better=false;
-                if(pick<0 || cls<bestClass)better=true;
-                else if(cls==bestClass) {
-                    if(cls==2)better=bestRank<nit->second;
-                    else better=far>bestFar;
+    std::size_t freeSlot=0,next=0;
+    bool ranked=false;
+    std::vector<detail::Reclaim> reclaim;
+    for(std::size_t i=0;i<order.size();++i) {
+        const auto& m=order[i];
+        while(freeSlot<slots.size() && slots[freeSlot].used)++freeSlot;
+        int pick;
+        if(freeSlot<slots.size())pick=static_cast<int>(freeSlot++);
+        else {
+            if(!ranked) {
+                ranked=true;
+                reclaim.reserve(slots.size());
+                for(std::size_t s=0;s<slots.size();++s) {
+                    const auto& slot=slots[s];
+                    if(!slot.used || pinned.count(slot.key))continue;
+                    const auto it=std::lower_bound(need.begin(),need.end(),slot.key,
+                        [](const Rank& a,BlockKey key){return a.key<key;});
+                    detail::Reclaim row{static_cast<int>(s),false,std::numeric_limits<double>::infinity(),
+                                        it==need.end() || it->key!=slot.key ? nullptr : &*it};
+                    // A resident request is compared only by rank. For the
+                    // other blocks compute the closest focus once per plan.
+                    if(!row.wanted)row.Measure(slot.key,foci,pp.hysteresis);
+                    reclaim.push_back(row);
                 }
-                if(better) {pick=static_cast<int>(s);bestClass=cls;bestFar=far;if(cls==2)bestRank=nit->second;}
+                const auto take=(std::min)(reclaim.size(),order.size()-i);
+                std::partial_sort(reclaim.begin(),reclaim.begin()+take,reclaim.end());
             }
+            // Once the best remaining slot is ineligible, all subsequent
+            // (lower-priority) requests will be ineligible as well.
+            if(next>=reclaim.size() || (reclaim[next].wanted && !(m<*reclaim[next].wanted))) {
+                res.unmet.push_back(m.key);
+                continue;
+            }
+            pick=reclaim[next++].slot;
         }
-        if(pick<0) {res.unmet.push_back(m.key);continue;}
-        reserved[static_cast<std::size_t>(pick)]=1;
-        if(static_cast<int>(res.ops.size())>=pp.maxOps) {res.deferred.push_back(m.key);continue;}
-        Op op;op.slot=pick;op.hadOld=slots[static_cast<std::size_t>(pick)].used;op.from=slots[static_cast<std::size_t>(pick)].key;op.to=m.key;
-        res.ops.push_back(op);
+        if(static_cast<int>(res.ops.size())>=pp.maxOps){res.deferred.push_back(m.key);continue;}
+        const auto& prior=slots[static_cast<std::size_t>(pick)];
+        res.ops.push_back({pick,prior.used,prior.key,m.key});
     }
     return res;
 }
@@ -479,7 +803,7 @@ inline void ApplyOps(std::vector<Slot>& slots,const std::vector<Op>& ops) {
 struct Impact { bool hit=false; double t=0,x=0,y=0,z=0; };
 // p + v t + a t^2 / 2 against the final ground (Edits::Sample): marched in steps of at most `step` s and 16 m, then
 // bisected. No hit within tMax: hit=false. Starting at or under the ground: hit at t=0.
-inline Impact PredictImpact(const Edits& ed,const double p[3],const double v[3],const double a[3],double tMax,double step=0.1) {
+inline Impact PredictImpact(const GroundState& ed,const double p[3],const double v[3],const double a[3],double tMax,double step=0.1) {
     Impact out;
     if(!(tMax>0.0) || !(step>0.0))return out;
     const auto pos=[&](double t,double q[3]) { for(int i=0;i<3;++i)q[i]=p[i]+v[i]*t+0.5*a[i]*t*t; };
@@ -507,7 +831,7 @@ inline Impact PredictImpact(const Edits& ed,const double p[3],const double v[3],
 }
 
 // ---------------------------------------------------------------------------------------------------- the runtime's ground
-// (src/streamworld.cpp, docs/streamworld-re.md §9.4). Local = world - origin; a live block's body and render piece both
+// (src/streamworld.cpp, docs/re/streamworld-re.md §9.4). Local = world - origin; a live block's body and render piece both
 // sit at (block origin - origin.x, kBodyY, block origin z - origin.z): its box, kBodyY + [-500, 3500], inside the stock
 // +-3000 physics world (y 0 would put its top at 3500, past it). A sample stores the local height less kBodyY, rounded to
 // the nearest step (the dig's terraindig::Quantize floors: up to a whole step under; the streamed ground is judged
@@ -532,7 +856,8 @@ inline double FoldHeight(double a,double b,double c,double d,double fx,double fz
 }
 // The streamed ground's world height at (wx, wz) as a ray finds it: the four samples around (each the final ground,
 // stored as the block stores it under this origin's y), the cell's fold. The samples are on the world's 4 m grid.
-inline double SurfaceY(const Edits& ed,double originY,double wx,double wz) {
+inline double SurfaceY(const GroundState& ed,double originY,double wx,double wz) {
+    originY+=ed.BlockLift(BlockOf(wx,wz));
     const double gx=std::floor(wx/kCell),gz=std::floor(wz/kCell);
     const double x0=gx*kCell,z0=gz*kCell;
     const auto at=[&](double x,double z) { return StoredLocal(QuantizeNear(ed.Sample(x,z)-originY))+originY; };
@@ -552,10 +877,10 @@ inline bool WindowRect(const Window& w,double lo[2],double hi[2]) noexcept {
     return true;
 }
 // ---------------------------------------------------------------------------------------------------- shells leaving the window
-// docs/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
+// docs/re/streamworld-re.md §7.4, §11.14. The window's ground is WindowRect; past it there is no collision (no block is laid
 // outside the window), so a shell landing there would fly on through where the ground is until its life ends: no burst, no
-// crater. Such a shell is taken over: deleted, its crater dug when it would have landed. Nothing outside the window is
-// simulated, so no damage is settled there (the burst would find no one).
+// crater. Take over the shell until arrival, when its physical owner is
+// looked up again. A rebase or a new district may bring it back in range.
 enum class FarCall : int { kLeave,kWait,kTake };
 // A bursting shell at local `p` (m) with velocity `v` (m/s), `im` its predicted impact (world, PredictImpact against the
 // final ground), `tick` s the frame's step:
@@ -587,7 +912,7 @@ inline FarCall FarShellCall(const Window& w,const double p[3],const double v[3],
 // window runs into its hills. Started as high as the first path that comes down past the ground. !ok: none up to kFarTop.
 struct FarLob { bool ok=false;double p[3]{},v[3]{},a[3]{},target[2]{}; };
 constexpr double kFarFlightS=10.0,kFarTop=3000.0;
-inline FarLob LobPast(const Edits& ed,const Window& w,double x,double z,double dist) {
+inline FarLob LobPast(const GroundState& ed,const Window& w,double x,double z,double dist) {
     FarLob f;
     const double side=w.half+w.origin.x,t=kFarFlightS;
     f.target[0]=std::max(x+dist,side+1500.0);f.target[1]=z;
@@ -604,30 +929,55 @@ inline FarLob LobPast(const Edits& ed,const Window& w,double x,double z,double d
 }
 // A taken shell's crater: world (x, z), the blast's radius and centre depth (terraindig::CentreDepth), when it would have
 // landed (ms, the caller's clock).
-struct FarShell { double x=0,z=0,radius=0,depth=0; std::uint64_t due=0; };
-constexpr std::size_t kMostFarShells=1024;   // a barrage's worth many times over; more: refused (said by the caller)
-class FarShells {
+struct FarShell {
+    double x=0,z=0,radius=0,depth=0;
+    std::uint64_t due=0;
+    double y=0;
+    float damage=0;
+    std::uint16_t flags=0;
+};
+// A round can leave one physics window and land in another after a
+// player flight or a host expansion. Use the landing *epoch*, not the
+// point's local coordinates at departure. No owner or damage pointer
+// from a published native entity is used by this calculation.
+inline bool Reentered(const FarShell& f,const Window& w,bool source,bool loaded) noexcept {
+    return source && loaded && f.damage>0 && f.radius>0 && f.radius<=kMaxEditRadius &&
+           std::isfinite(f.y) && LandsInside(w,f.x,f.z);
+}
+inline void FarCentre(const FarShell& f,const Origin& o,float local[4]) noexcept {
+    local[0]=static_cast<float>(f.x-o.x);local[1]=static_cast<float>(f.y-o.y);
+    local[2]=static_cast<float>(f.z-o.z);local[3]=1.f;
+}
+// One ordered node per accepted shell. The game can sustain more than
+// 1024 concurrent rounds. Expiry is O(1) when no shot is due and arrivals
+// with the same timestamp retain their capture order. Reserve the entire
+// delivery batch before removing anything, so OOM leaves the queue intact.
+template<class Shot> class FarQueue {
 public:
-    bool Push(const FarShell& f) {
-        if(q_.size()>=kMostFarShells || !std::isfinite(f.x) || !std::isfinite(f.z) || !(f.radius>0.0) || !(f.depth>0.0))return false;
-        q_.push_back(f);
+    bool Push(Shot f) {
+        if(!std::isfinite(f.x+f.y+f.z+f.radius+f.depth+f.damage) ||
+           !(f.radius>0.0) || f.depth<0 || f.damage<0 || !(f.depth>0 || f.damage>0))return false;
+        const auto due=f.due;
+        q_.emplace(due,std::move(f));
         return true;
     }
-    // The ones due by `now`, in the order they land (then as taken), taken off the queue.
-    std::vector<FarShell> TakeDue(std::uint64_t now) {
-        std::vector<FarShell> due;
-        for(const FarShell& f:q_)if(f.due<=now)due.push_back(f);
-        q_.erase(std::remove_if(q_.begin(),q_.end(),[now](const FarShell& f){ return f.due<=now; }),q_.end());
-        std::stable_sort(due.begin(),due.end(),[](const FarShell& a,const FarShell& b){ return a.due<b.due; });
+    std::vector<Shot> TakeDue(std::uint64_t now) {
+        std::vector<Shot> due;
+        if(q_.empty() || q_.begin()->first>now)return due;
+        const auto end=q_.upper_bound(now);
+        due.reserve(static_cast<std::size_t>(std::distance(q_.begin(),end)));
+        for(auto it=q_.begin();it!=end;++it)due.push_back(std::move(it->second));
+        q_.erase(q_.begin(),end);
         return due;
     }
-    std::size_t Size() const noexcept { return q_.size(); }
-    void Clear() noexcept { q_.clear(); }
+    std::size_t Size() const noexcept {return q_.size();}
+    void Clear() noexcept {q_.clear();}
 private:
-    std::vector<FarShell> q_;
+    std::multimap<std::uint64_t,Shot> q_;
 };
+using FarShells=FarQueue<FarShell>;
 // ---------------------------------------------------------------------------------------------------- the STREAM file
-// pylib/streamworld.py (docs/streamworld-re.md §11, docs/streamworld-data.md §4.10), two kinds behind one 40-byte header
+// pylib/streamworld.py (docs/re/streamworld-re.md §11, docs/notes/streamworld-data.md §4.10), two kinds behind one 40-byte header
 // '<4sIIIffIffHH' (the version the kind's own, the last word the kind):
 //  - kPool, a map's own: 112 bytes a slot '<32s64s3fI', the ground the test range's;
 //  - kPlace, a real place: no slots; the base map whose pool and files it uses, the hi-res pack's site, the place's world origin
@@ -689,7 +1039,7 @@ inline bool ParseStream(const unsigned char* p,std::size_t n,StreamFile& out,con
     f.kind=static_cast<std::uint16_t>(p[38]|p[39]<<8);
     if(f.kind>kStreamPlace)return fail("neither a pool's nor a place's");
     if(f.version!=(f.kind==kStreamPool ? kPoolVersion : kPlaceVersion))return fail("version is not the runtime's: an old install, install again");
-    if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
+    if(f.kind==kStreamPool && ((f.count!=kPoolSlots && f.count!=kSmallPoolSlots && f.count!=kFleetPoolSlots) || f.ring>f.count))return fail("slot count is not the runtime's");
     if(f.block!=static_cast<float>(kBlock) || f.cell!=static_cast<float>(kCell) || f.samples!=static_cast<std::uint32_t>(kSamples))
         return fail("block / cell / samples are not the runtime's");
     if(f.offset!=kHeightOffset || f.scale!=kHeightScale)return fail("height quantisation is not the runtime's");
@@ -739,18 +1089,42 @@ constexpr int kLeafCells=32,kLeafSide=kLeafCells+1,kLeavesPerSide=kCells/kLeafCe
 constexpr int kLeafVerts=kLeafSide*kLeafSide;
 struct BlockBuild {
     BlockKey key;
+    double heightShift=0.0;                       // Y offset of the whole block, shared by all its leaves and body
     std::vector<std::uint16_t> q;                 // kSamples^2, row-major (j * kSamples + i): the height field's storage
     std::vector<terraindig::Vertex> verts;        // kLeaves * kLeafVerts, leaf lr*8+lc first
     float lo[kLeaves]={},hi[kLeaves]={};          // each leaf's model y range
 };
-inline void BuildBlock(const Edits& ed,const BlockKey& k,double originY,BlockBuild& out) {
+struct BlockScratch {
+    std::vector<double> heights,depths;
+};
+// A borrowed immutable layer from the worker's bounded hot-block cache.
+// The job holds the corresponding terrain while this view is consumed.
+struct BlockBase {
+    BlockKey key{};
+    const Terrain* terrain=nullptr;
+    std::vector<double> y;
+};
+inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out,BlockScratch& work,
+                       const BlockBase* base=nullptr) {
     out.key=k;
+    out.heightShift=ed.BlockLift(k);
+    originY+=out.heightShift;
     constexpr int kRing=kSamples+2;   // one sample more on each side for the normals
-    std::vector<double> h(static_cast<std::size_t>(kRing)*kRing);
+    auto& h=work.heights;
+    h.resize(static_cast<std::size_t>(kRing)*kRing);
+    ed.BlockDepths(k,work.depths);
+    const auto* land=ed.BaseTerrain().get();
+    const auto* deck=base && land && base->key==k && base->terrain==land && base->y.size()==kRing*kRing ?
+        base->y.data() : nullptr;
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     for(int j=0;j<kRing;++j)
         for(int i=0;i<kRing;++i)
-            h[static_cast<std::size_t>(j)*kRing+i]=ed.Sample(ox+(i-1)*kCell,oz+(j-1)*kCell)-originY;
+        {
+            const double x=ox+(i-1)*kCell,z=oz+(j-1)*kCell;
+            const auto at=static_cast<std::size_t>(j)*kRing+i;
+            const double dig=work.depths.empty() ? 0. : work.depths[at];
+            h[at]=(deck ? deck[at] : land ? land->Deck(x,z) : ed.Base(x,z))-dig-originY;
+        }
     out.q.resize(static_cast<std::size_t>(kSamples)*kSamples);
     for(int j=0;j<kSamples;++j)
         for(int i=0;i<kSamples;++i)
@@ -775,6 +1149,10 @@ inline void BuildBlock(const Edits& ed,const BlockKey& k,double originY,BlockBui
             out.lo[leaf]=lo;out.hi[leaf]=hi;
         }
 }
+inline void BuildBlock(const GroundState& ed,const BlockKey& k,double originY,BlockBuild& out) {
+    BlockScratch work;
+    BuildBlock(ed,k,originY,out,work);
+}
 // A leaf's place in the block from its model box (the chunk's L+0x10 centre, +0x20 half): -1 when it is not one.
 inline int LeafOf(float cx,float cz,float hx,float hz) noexcept {
     const float side=static_cast<float>(kLeafCells*kCell);
@@ -787,7 +1165,7 @@ inline int LeafOf(float cx,float cz,float hx,float hz) noexcept {
 
 // The umbra object box (fieldshare.cpp CopyChunk, the game's own): rows k = half k * world row k, row 3 = centre over
 // the world matrix + w (the constant at EDF+0x1765B90) * its row 3. False when any value is not finite or past
-// `most` (umbra's space library is ruined by a wild box: docs/feedback-2026-10-25-greymap.md).
+// `most` (umbra's space library is ruined by a wild box: docs/feedback/feedback-2026-10-25-greymap.md).
 inline bool ObbOf(const float centre[3],const float half[3],const float world[16],const float w[4],float obb[16],float most=1e6f) noexcept {
     for(int i=0;i<4;++i) {
         obb[i]=half[0]*world[i];
@@ -836,6 +1214,14 @@ struct ProbeRequest {
     int slots=9,digs=3;
     double hold=10.0;   // s at least the focus holds still on its filled ring before it flies (then till the memory settles)
     double shiftAt=8192.0;   // straight
+    static constexpr double kAxisMetres=516000.,kJourneyMetres=5000000.;
+    bool journey=false;         // unoccupied geographic range, independent of named rear battles
+    unsigned angle=0;          // degrees from positive world X towards Z
+    bool roundSync=false;      // offline, observe a naturally fired round through a one-block rebase
+    bool returnTrip=false;     // after the complete observation, revisit the same living squad
+    double dirX=1.,dirZ=0.;
+    bool terrainOnly=false;   // ordinary missions have no range vehicle placement service
+    bool battle=false,hit=false,engage=false,reserve=false,pressure=false,projectiles=false,seam=false; // offline resident, contact or strictly passive combat test
     int tow=0;          // 1: the player's soldier is towed round the track (its velocity written, as the parachute's): the
                         // foci are the game's own (the player and its 3 s look-ahead), the camera and the move area
                         // follow a real object
@@ -936,10 +1322,45 @@ inline bool ParseProbe(const char* args,ProbeRequest& out,const char** why) {
             double v=0;
             if(!number(&v))return fail("straight: a value is not a number");
             if(key=="dist")r.dist=v;else if(key=="speed")r.speed=v;else if(key=="alt")r.alt=v;else if(key=="shiftat")r.shiftAt=v;
-            else return fail("straight: unknown option (dist speed alt shiftat)");
+            else if(key=="terrain" && (v==0. || v==1.))r.terrainOnly=v!=0.;
+            else if(key=="journey" && (v==0. || v==1.))r.journey=v!=0.;
+            else if(key=="battle" && (v==0. || v==1.))r.battle=v!=0.;
+            else if(key=="hit" && (v==0. || v==1.))r.hit=v!=0.;
+            else if(key=="engage" && (v==0. || v==1.))r.engage=v!=0.;
+            else if(key=="reserve" && (v==0. || v==1.))r.reserve=v!=0.;
+            else if(key=="pressure" && (v==0. || v==1.))r.pressure=v!=0.;
+            else if(key=="projectiles" && (v==0. || v==1.))r.projectiles=v!=0.;
+            else if(key=="seam" && (v==0. || v==1.))r.seam=v!=0.;
+            else if(key=="roundsync" && (v==0. || v==1.))r.roundSync=v!=0.;
+            else if(key=="return" && (v==0. || v==1.))r.returnTrip=v!=0.;
+            else if(key=="angle" && v>=0. && v<360. && std::floor(v)==v)r.angle=static_cast<unsigned>(v);
+            else return fail("straight: unknown option (dist speed alt shiftat angle terrain journey battle hit engage return roundsync reserve pressure projectiles seam)");
         }
-        if(!(r.dist>0 && r.dist<=60000) || !(r.speed>0 && r.speed<=800) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
-            return fail("straight: a value out of range (dist 60000 at most: the tank left at the start stays in the box)");
+        if(r.seam && !r.projectiles)return fail("straight: seam requires the isolated paired projectile test");
+        const int tests=int(r.reserve)+int(r.pressure)+int(r.projectiles);
+        if(tests && (!r.terrainOnly || r.battle || r.hit || r.engage || r.dist!=54000. || tests!=1))
+            return fail("straight: each floor probe requires a separate 54 km offline terrain test");
+        if(r.hit && !r.battle)return fail("straight: the damage check requires a battle crossing");
+        if(r.engage && (!r.battle || !r.terrainOnly || r.hit || r.dist<180000.))
+            return fail("straight: engage needs a 180 km terrain battle crossing with no test hit");
+        if(r.roundSync && (!r.returnTrip || r.dist<320000.))return fail("straight: roundsync requires a 320 km or longer passive return trip");
+        if(r.journey && (!r.terrainOnly || !r.returnTrip || r.battle || r.hit || r.engage || r.roundSync ||
+                         tests || r.seam || r.dist<=ProbeRequest::kAxisMetres))
+            return fail("straight: journey needs a separate long geographic return trip without a battle");
+        if(r.returnTrip && !r.engage && !r.journey)return fail("straight: return requires a passive battle or an empty-range journey");
+        if(r.angle && ((!r.battle && !r.journey) || !r.terrainOnly))
+            return fail("straight: route angles require a geographic crossing");
+        const double radians=double(r.angle)*(3.14159265358979323846/180.);
+        r.dirX=r.angle==90 || r.angle==270 ? 0. : std::cos(radians);
+        r.dirZ=r.angle==0 || r.angle==180 ? 0. : std::sin(radians);
+        const double axial=(std::max)(std::fabs(r.dirX),std::fabs(r.dirZ));
+        const double farthest=r.journey ? ProbeRequest::kJourneyMetres : r.battle ? (r.terrainOnly ? 728000. : 200000.) : r.terrainOnly ? 120000. : 60000.;
+        // Preserve the proven per-axis speed and the contact margin.
+        // 728 km is a diagonal route, never 728 km along a single axis.
+        if(!r.journey && r.dist*axial>ProbeRequest::kAxisMetres+.0001)return fail("straight: route exceeds 516 km on a horizontal axis");
+        const double fastest=r.journey ? 8000. : r.engage ? (r.dist>ProbeRequest::kAxisMetres ? 8000./axial : r.dist>=320000. ? 8000. : 4000.) : 800.;
+        if(!(r.dist>0 && r.dist<=farthest) || !(r.speed>0 && r.speed<=fastest) || !(r.alt>=2 && r.alt<=2000) || !(r.shiftAt>=2048 && r.shiftAt<=32768))
+            return fail("straight: invalid distance, speed, altitude or shift threshold");
     } else if(word("racetrack")) {
         r.kind=ProbeRequest::kTrack;
         for(;;) {

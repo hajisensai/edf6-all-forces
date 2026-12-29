@@ -16,13 +16,17 @@ constexpr std::uint64_t kHolderRifle=0,kHolderMissile=1;
 constexpr float kRifleInterval=0.5f,kMissileInterval=2.5f;     // s: their SGOs' FireInterval (30, 150 frames)
 constexpr float kAimRange=800.0f;                              // m: the reticle's farthest
 // the tomahawk
-constexpr float kAxeAhead=11.0f,kAxeReach=17.0f,kAxeHigh=16.0f;
+constexpr float kAxeAhead=8.8f;
 constexpr int kAxeMostHits=6;
+constexpr int kBladeSamples=8;
+constexpr float kAxeChargeSec=0.65f,kAxeHoldAt=0.24f;
+constexpr float kCutDamage[]={1.0f,1.2f,2.0f,3.0f};
+constexpr float kCutPause[]={0.065f,0.085f,0.140f,0.180f};
 // the cannon
 constexpr int kMegaBeams=5;
-constexpr float kMegaFan[kMegaBeams]={-18.0f,-9.0f,0.0f,9.0f,18.0f};   // deg either side of the chest's aim
+constexpr float kMegaFan[kMegaBeams]={-13.0f,-6.5f,0.0f,6.5f,13.0f};   // deg either side of the chest's aim
 constexpr float kChargeSec=2.0f,kChargeLeast=0.25f,kMegaSec=1.5f,kCannonCool=6.0f,kMegaRange=700.0f;
-constexpr float kMegaSize=8.0f,kGlowThin=0.6f,kGlowThick=4.0f;
+constexpr float kMegaSize=2.15f,kGlowThin=0.32f,kGlowThick=1.45f;
 // the funnels: their flight is sazabi_funnels.h's; the enemies they go for are within kFunnelRange of the mech, kept
 // in kFunnelSlots slots (an enemy keeps its slot while it lives: a funnel keeps its target)
 constexpr int kFunnelCount=sazabi::funnels::kCount,kFunnelSlots=4;
@@ -61,7 +65,7 @@ struct Arms {
     float megaDamage=0.0f,megaYaw[kMegaBeams]{};
     RoundObj glow{},mega[kMegaBeams]{};
     Funnel funnels[kFunnelCount];
-    const void* funnelSlot[kFunnelSlots]{};   // the enemies the funnels go for (FlyFunnels)
+    WeakRef funnelSlot[kFunnelSlots]{};   // the enemies the funnels go for (FlyFunnels)
     bool funnelsOut=false;                    // some were out last frame (their homecoming logged)
     std::int32_t rifleAmmo=-1,missileAmmo=-1,missiles=0;
     float rifleSince=1e3f,missileSince=1e3f,lockProgress=0.0f;
@@ -77,7 +81,10 @@ struct Arms {
     ObjRef axeTarget{}; // one weak for the whole combo
     float hitStop=0.0f,axePoint[3]{};
     bool axeFocus=false,bladeReady=false;
-    float lastBlade[3]{};
+    float lastBlade[kBladeSamples][3]{},lastSwing=0,axeHeld=0,kickLeft=0;
+    bool cutLogged=false,cutLanded=false,chargingAxe=false,heavy=false,lunging=false,axeDashHeld=false;
+    int bladeCombo=-1,contacted=0;
+    ObjRef contacts[kAxeMostHits]{}; // each holds one weak until ClearCut
     ObjRef lockOnTarget{}; // owns one weak via AssignLockTarget; clear before overwriting Arms/Mech
     bool lockOn=false,lockKeyHeld=false;
     float flick=0.0f,flickCool=0.0f,lockHidden=0.0f;

@@ -1,4 +1,4 @@
-// Commanding the plugin's NPC units from the map view (README 地图 → 指挥 NPC; the user, 2026-10-06: "在地图上可以指挥
+// Commanding the plugin's NPC units from the map view (docs/manual 地图 → 指挥 NPC; the user, 2026-10-06: "在地图上可以指挥
 // npc", "操作 需要一个框选吧"). While the map (map.cpp) is open:
 //  - the units: the helis the plugin flies (heli.cpp), its jets, rotor carriers and drones with no carrier (jet.cpp), the
 //    Depth Crawlers it drives (ground.cpp) -- each module lists the ones that take an order now (mapcmd.h);

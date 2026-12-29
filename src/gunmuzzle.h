@@ -1,5 +1,5 @@
 // The gunship's muzzle, the pure part (no game, no Windows: tools/gunship_muzzle_check.cpp includes it alone; jet_bay.cpp
-// fires the gunship's shells and cannon from it). README 炮舰机的机炮; the user, 2026-10-06: 「炮舰机的机炮会打到自己身上」.
+// fires the gunship's shells and cannon from it). docs/manual 炮舰机的机炮; the user, 2026-10-06: 「炮舰机的机炮会打到自己身上」.
 //
 // The rounds used to leave from the vehicle's origin (veh+0x90): the airframe box's centre (below), 52 m across the
 // bomber401's wings (pylib/jet_models.py model_box('bomber401')). (Until 2026-11-10 this said the belly's floor, which no
@@ -12,15 +12,15 @@
 // The muzzle now: where the line from the airframe box's centre to the aim leaves that box grown by `clear` each way (the
 // whole model's box: wings, nose and tail, in the vehicle's axes). The grown box is convex, so the rest of the line to the
 // aim stays outside it, whatever the attitude: no round crosses its own airframe. `clear` is the round's hit radius
-// (AmmoSize x AmmoHitSizeAdjust, docs/carrier-laser-re.md §3) and kMargin: its hit sphere stays clear of the airframe all
-// the way, without leaning on the bullets' owner test (docs/bullet-pass-re.md §3.2, which spares the shooter itself).
+// (AmmoSize x AmmoHitSizeAdjust, docs/re/carrier-laser-re.md §3) and kMargin: its hit sphere stays clear of the airframe all
+// the way, without leaning on the bullets' owner test (docs/re/bullet-pass-re.md §3.2, which spares the shooter itself).
 #pragma once
 #include <cmath>
 
 namespace gunmuzzle {
 // A box in the vehicle's axes (x aside, y up, z forward: the rows of veh+0x60), around the vehicle's origin. That origin
 // (veh+0x90) is the collision box's centre (heli_rigid_body[0]): the native state callback puts the model's root at the
-// object matrix less that centre (docs/player-jet-re.md §15.2, the 2026-10-08 correction; pylib/vcobjects.py seat_camera),
+// object matrix less that centre (docs/re/player-jet-re.md §15.2, the 2026-10-08 correction; pylib/vcobjects.py seat_camera),
 // and a gunship's collision box is its whole model's box (vcobjects.jet_sgo: aircraft_collision.model_key), so its
 // airframe stands centred on the vehicle's origin (tools/make_jets.py muzzle_airframe, check_rigid_centre).
 struct Airframe { float centre[3],half[3]; };
@@ -124,7 +124,7 @@ inline float InsideLength(const float* m,const Airframe& a,const float* from,con
 // box's edge back in. Launch picks the start for the path as it is relative to the airframe, Clears follows it frame by
 // frame (the airframe moved and turned on as it flies) and holds any round whose hit sphere would touch the airframe.
 //
-// A round (docs/carrier-laser-re.md §3: #5 speed, #6 AmmoGravityFactor; docs/hud-re.md: a frame v += g, p += v): its speed
+// A round (docs/re/carrier-laser-re.md §3: #5 speed, #6 AmmoGravityFactor; docs/re/hud-re.md: a frame v += g, p += v): its speed
 // (m a frame), how far it falls (m a frame per frame: the gravity factor x the world's gravity / 3600) and its hit radius.
 struct Round { float speed,fall,hit; };
 // The gunship's three: make_jets.py CANNON_SPEED and GATLING_SPEED, no fall; the stock shell DEMOGUNSHIPFIREE25 #5 8 m a

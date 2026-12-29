@@ -1,4 +1,4 @@
-// mapcmd.cpp: commanding the plugin's NPC units from the map view (README 地图 → 指挥 NPC; the user, 2026-10-06:
+// mapcmd.cpp: commanding the plugin's NPC units from the map view (docs/manual 地图 → 指挥 NPC; the user, 2026-10-06:
 // "在地图上可以指挥npc", "操作 需要一个框选吧"). The map (map.cpp) calls MapCommandFrame each frame it is open; hud.cpp
 // hands it the map's view (MapCommandView) and draws its readout.
 // The orders themselves are the AI modules' state (heli.cpp, jet.cpp, ground.cpp): each takes a command at the one
@@ -51,7 +51,7 @@ struct CommandUnit { const void* v; const char* name; Command now; bool air; flo
     // `decoys` it has decoys left (DECOY: a jet's flares). SMOKE retired (no unit has smoke of its own).
     bool holdFire=false,high=false,sprints=false,decoys=false;
     bool boards=false;      // a vehicle squads get into at all (npcai.h NpcBoardable; never a jet): BOARD's (mapcmd.cpp Carrier)
-    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): `goal` its npcgoal::Kind (0 none), `goalDrives`
+    // Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md): `goal` its npcgoal::Kind (0 none), `goalDrives`
     // the goal drives it now (no order of the player's on it: the map draws it and names it AUTO), `goalAt` its point.
     std::uint8_t goal=0; bool goalDrives=false; float goalAt[3]{};
     bool withdraws=false;   // an aircraft a support call brought (heli.cpp / jet.cpp): WITHDRAW sends it off the field; a
@@ -73,7 +73,7 @@ int GroundCommandUnits(CommandUnit* out,int most) noexcept;
 bool HeliCommand(const void* v,const Command& c,const ObjRef& focus={}) noexcept;
 bool JetCommand(const void* v,const Command& c,const ObjRef& focus={},const ObjRef& requester={}) noexcept;
 bool GroundCommand(const void* v,const Command& c) noexcept;
-// npcai.cpp: the NPC soldiers' squads (one unit a squad, its leader's address; docs/npc-ai-design.md §5, §6), every one
+// npcai.cpp: the NPC soldiers' squads (one unit a squad, its leader's address; docs/notes/npc-ai-design.md §5, §6), every one
 // the frame saw (a script's too, locked), and an order to one.
 int SquadCommandUnits(CommandUnit* out,int most) noexcept;
 bool SquadCommand(const void* leader,const Command& c) noexcept;

@@ -1,4 +1,4 @@
-// What covers the streamed ground, pure part (docs/streamworld-data.md section 10, docs/streamworld-re.md section 13): no Windows,
+// What covers the streamed ground, pure part (docs/notes/streamworld-data.md section 10, docs/re/streamworld-re.md section 13): no Windows,
 // no game, so tools/streamworld_surface_check.cpp drives all of it.
 //  - Surface: a real place's cover (EDF6VehicleCrew.worldsurface.bin, pylib/worldsurface.py): class, water depth, imagery
 //    colour, roads; the test range has none (RangeCorner stands in);
@@ -13,6 +13,7 @@
 // first four only and is drawn with the 4 layer shader.
 #pragma once
 #include "streamworld_site.h"
+#include "streamworld_fringe.h"
 
 #include <array>
 #include <unordered_map>
@@ -101,7 +102,7 @@ constexpr double kRoadUnit=1.0/16.0;
 constexpr double kMaxDepth=1.2;
 enum RoadKind : std::uint8_t { kRoadAsphalt=0,kRoadDirt=1 };
 enum RoadFlag : std::uint8_t { kBridge=1,kLine=2 };
-struct Road { std::uint8_t kind=0,flags=0; double width=0; std::vector<std::array<std::int16_t,2>> pts; };   // 1/16 m, block frame
+using Road=site::EarthRoad;
 struct Cover {
     std::vector<std::uint8_t> cls,depth,tint;   // kNodes^2, kNodes^2 (cm), kTintNodes^2 x 3
     std::vector<Road> roads;
@@ -111,6 +112,9 @@ public:
     std::vector<Cover> blocks;                  // kNearBlocks^2, z rows of x
     std::vector<std::uint8_t> farWater,farRgb;  // kFarNodes^2; x 3
     std::uint64_t hash=0;
+    std::uint64_t localBytes=0;
+    unsigned localCrc=0,localRoads=0,localWet=0,localBuilt=0;
+    bool localProps=false;
     const Cover* At(const BlockKey& k) const noexcept {
         const int i=k.x-kNearFirst,j=k.z-kNearFirst;
         return i<0 || j<0 || i>=kNearBlocks || j>=kNearBlocks ? nullptr : &blocks[static_cast<std::size_t>(j)*kNearBlocks+i];
@@ -138,6 +142,9 @@ class SurfaceTerrain final : public Terrain {
 public:
     SurfaceTerrain(std::shared_ptr<const Terrain> heights,std::shared_ptr<const Surface> cover) noexcept
         : heights_(std::move(heights)),cover_(std::move(cover)) {}
+    double BlockLift(const BlockKey& key) const noexcept override {return heights_ ? heights_->BlockLift(key) : 0.;}
+    double HeightShift() const noexcept override {return heights_ ? heights_->HeightShift() : 0.0;}
+    const site::SiteTerrain* Site() const noexcept {return dynamic_cast<const site::SiteTerrain*>(heights_.get());}
     double At(double wx,double wz) const noexcept override { return GroundOf(heights_.get(),wx,wz)-cover_->Depth(wx,wz); }
 private:
     std::shared_ptr<const Terrain> heights_;
@@ -169,7 +176,8 @@ inline bool Roads(const unsigned char* p,std::size_t n,std::vector<Road>& out) {
 }
 }  // namespace detail
 // The place's cover out of the pack; `why` when it cannot be had. e0 / n0: the place's origin its heights were made for.
-inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::int32_t e0,std::int32_t n0) {
+inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::int32_t e0,std::int32_t n0,
+                   unsigned localCrc=0,std::uint64_t localBytes=0) {
     Loaded r;
     char text[192];
     const auto fail=[&](const char* f,int a=0,int b=0) { std::snprintf(text,sizeof text,f,a,b);r.why=std::string("the real places' cover (EDF6VehicleCrew.worldsurface.bin): ")+text;r.surface.reset();return r; };
@@ -223,10 +231,33 @@ inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::
         if(!detail::Roads(raw.data()+2*kGrid+kTint,bytes-2*kGrid-kTint,c.roads))return fail("block %d's roads cannot be read",k);
     }
     if(v!=detail::U64(rec+64))return fail("its data is not what its place table says");
+    if(localBytes) {
+        s->localBytes=localBytes;s->localCrc=localCrc;s->localProps=name[14]=='B';
+        for(int j=0;j<kNearBlocks;++j)for(int i=0;i<kNearBlocks;++i) {
+            const auto& c=s->blocks[std::size_t(j)*kNearBlocks+i];
+            s->localRoads+=static_cast<unsigned>(c.roads.size());
+            for(const auto& road:c.roads)
+                if(road.flags&~unsigned(kLine|kBridge))return fail("unsupported local road flags");
+            for(int y=0;y<kNodes;++y)for(int x=0;x<kNodes;++x) {
+                const auto at=std::size_t(y)*kNodes+x;
+                const auto kind=c.cls[at];
+                if((kind && kind!=kWater && kind!=kAsphalt && kind!=kPaint && kind!=kBuilt) || (kind==kWater)!=(c.depth[at]>0))
+                    return fail("invalid local road or water mask");
+                if(kind==kWater && x<kNodes-1 && y<kNodes-1)++s->localWet;
+                if(kind==kBuilt && x<kNodes-1 && y<kNodes-1)++s->localBuilt;
+                if((!x && i) || (!y && j)) {
+                    const auto& prev=s->blocks[std::size_t((!x && i) ? j*kNearBlocks+i-1 : (j-1)*kNearBlocks+i)];
+                    const auto k=(!x && i) ? at+kNodes-1 : at+kNodes*(kNodes-1);
+                    if(prev.cls[k]!=kind || prev.depth[k]!=c.depth[at])return fail("discontinuous local mask");
+                }
+            }
+        }
+    }
     s->hash=v;
     r.surface=std::move(s);
     return r;
 }
+#include "streamworld_earth_local.inc"
 // The pack's tables in one number (every place's hash is in them): the room's data fingerprint. False: not an EDWS file.
 inline bool PackFingerprint(const Reader& read,std::uint64_t size,std::uint64_t* out) {
     unsigned char h[kHeadBytes];
@@ -238,6 +269,9 @@ inline bool PackFingerprint(const Reader& read,std::uint64_t size,std::uint64_t*
     *out=site::Fnv(site::Fnv(14695981039346656037ull,h,8),b.data(),b.size());
     return true;
 }
+
+#include "streamworld_earth_cover.inc"
+#include "streamworld_worldcover.inc"
 
 // ---------------------------------------------------------------------------------------------------- the splat grid
 // One 0x50 record a cell: the list's index, 12 unused bytes, the corners (i, j), (i+1, j), (i, j+1), (i+1, j+1), 16 weights each.
@@ -291,6 +325,19 @@ struct Dressing {
     int dropped=0;                               // polygons a leaf had no index left for
 };
 
+// CPU staging only. The worker uploads the vertices and material records
+// synchronously, then keeps these allocations for its next job. Published
+// height storage, leaf bounds and render resources never enter the cache.
+struct UploadScratch {
+    BlockScratch samples;
+    std::vector<terraindig::Vertex> vertices;
+    std::vector<std::uint8_t> splat;
+    void Exchange(BlockBuild& b,Dressing& d) noexcept {
+        b.verts.swap(vertices);
+        d.splat.swap(splat);
+    }
+};
+
 // ---------------------------------------------------------------------------------------------------- the corners' look
 constexpr double kCraterDeep=0.3;                // m dug: bare earth from here on
 constexpr double kSteep=0.75;                    // rise over run: a slope no plant holds
@@ -301,7 +348,7 @@ inline Corner Look(int cls,const std::uint8_t rgb[3],double dug,double slope) no
     if(cls==kAsphalt)to(80,80,82,0.75);
     else if(cls==kWater)to(52,84,98,0.5);
     else if(slope>kSteep && (cls==kTree || cls==kShrub || cls==kGrass || cls==kCrop || cls==kMoss)){cls=kBare;to(118,110,98,0.35);}
-    if(dug>kCraterDeep && cls!=kWater){cls=kBare;to(104,84,62,0.8);}
+    if(std::fabs(dug)>kCraterDeep && cls!=kWater){cls=kBare;to(104,84,62,0.8);}
     Corner k;
     k.cls=static_cast<std::uint8_t>(cls);k.w=Mix(c,cls);
     return k;
@@ -386,8 +433,10 @@ private:
         if(kLeafVerts+m.verts.size()+p.size()>65535){++out_.dropped;return;}
         const terraindig::Vertex* v=g_.data()+static_cast<std::size_t>(leaf)*kLeafVerts+static_cast<std::size_t>(r)*kLeafSide+c;
         const terraindig::Vertex* q[4]={v,v+1,v+kLeafSide,v+kLeafSide+1};
-        std::uint16_t at[16];
-        const std::size_t n=std::min<std::size_t>(p.size(),16);   // a quad cut by nine lines has at most 13 corners
+        std::uint16_t at[20];
+        // A projected quad can additionally be cut by the four source
+        // survey edges before entering this block and its cell folds.
+        const std::size_t n=std::min<std::size_t>(p.size(),20);
         for(std::size_t k=0;k<n;++k) {
             // corners on 1/256 m, and one vertex for all the pieces that meet in it
             const auto qx=static_cast<std::int64_t>(std::floor(p[k].x*256.0+0.5)),qz=static_cast<std::int64_t>(std::floor(p[k].z*256.0+0.5));
@@ -412,7 +461,7 @@ private:
     std::vector<P2> poly_,row_,cell_,half_,tmp_;
     std::unordered_map<std::uint64_t,std::uint16_t> seen_[kLeaves];
 };
-inline void LayRoad(const Road& r,Draper& d) {
+template<class Target> inline void LayRoad(const Road& r,Target& d) {
     const std::size_t n=r.pts.size();
     std::vector<P2> p(n);
     for(std::size_t k=0;k<n;++k)p[k]={r.pts[k][0]*kRoadUnit,r.pts[k][1]*kRoadUnit};
@@ -452,10 +501,63 @@ inline void LayRoad(const Road& r,Draper& d) {
     }
 }
 
+// EDWS stores each road run in every 1 km source block it touches,
+// including the neighbouring segments required to form a miter join.
+// Clip the original ribbon and paint to *that* block before reprojecting.
+// This preserves dash phase and widths without drawing overlaps twice.
+class ProjectedRoads {
+    const site::DetailAtlas::Frame& frame_;
+    Draper& destination_;
+    double ox_,oz_,sourceX_=0,sourceZ_=0;
+    std::vector<P2> polygon_,scratch_;
+public:
+    ProjectedRoads(const site::DetailAtlas::Frame& frame,Draper& target,double ox,double oz)
+        : frame_(frame),destination_(target),ox_(ox),oz_(oz) {}
+    void Lay(const P2* q,std::size_t n,double lift,MeshKind kind) {
+        polygon_.assign(q,q+n);
+        Clip(polygon_,scratch_,-1,0,0);Clip(polygon_,scratch_,1,0,kBlock);
+        Clip(polygon_,scratch_,0,-1,0);Clip(polygon_,scratch_,0,1,kBlock);
+        if(polygon_.size()<3)return;
+        for(auto& p:polygon_) {
+            double x=0,z=0;
+            if(!frame_.ToWorld(sourceX_+p.x,sourceZ_+p.z,x,z))return;
+            p={x-ox_,z-oz_};
+        }
+        destination_.Lay(polygon_.data(),polygon_.size(),lift,kind);
+    }
+    void Read(const site::EarthCover& cover) {
+        double x0=1.e30,x1=-1.e30,z0=1.e30,z1=-1.e30;
+        for(int j=0;j<=2;++j)for(int i=0;i<=2;++i) {
+            double x=0,z=0;
+            frame_.ToLocal(ox_+.5*i*kBlock,oz_+.5*j*kBlock,x,z);
+            if(!(std::abs(x)<1.e6 && std::abs(z)<1.e6))return;
+            x0=(std::min)(x0,x);x1=(std::max)(x1,x);
+            z0=(std::min)(z0,z);z1=(std::max)(z1,z);
+        }
+        // Include a small margin for the curvature of projected edges.
+        const auto lo=BlockOf(x0-1.,z0-1.),hi=BlockOf(x1+1.,z1+1.);
+        std::vector<Road> roads;
+        for(int j=(std::max)(lo.z,kNearFirst);j<=hi.z && j<kNearFirst+kNearBlocks;++j)
+            for(int i=(std::max)(lo.x,kNearFirst);i<=hi.x && i<kNearFirst+kNearBlocks;++i) {
+                if(!cover.Roads(frame_.CoverId(),i,j,roads))continue;
+                sourceX_=i*kBlock;sourceZ_=j*kBlock;
+                for(const auto& road:roads)LayRoad(road,*this);
+            }
+    }
+};
+inline void GeographicRoads(const site::SiteTerrain& data,const BlockKey& key,Draper& target) {
+    if(!data.earth || !data.details || !data.imagery || !data.imagery->Cover())return;
+    const double x=BlockCentreX(key),z=BlockCentreZ(key);
+    const auto frame=data.details->Nearest(*data.earth,x,z,data.e0,data.n0,data.LocalSheet(x,z),
+                                           (-kNearFirst+1)*kBlock,true);
+    if(!frame)return;
+    ProjectedRoads(frame,target,BlockOriginX(key),BlockOriginZ(key)).Read(*data.imagery->Cover());
+}
+
 // ---------------------------------------------------------------------------------------------------- a near block
 // The water's surface at a block's 8 m nodes, world m: over a wet node its heights less kWaterDrop, over a dry one the lowest
 // wet neighbour's (so the sheet runs level into its bank and is lost in it). NaN: no water near.
-inline void WaterLevel(const Edits& ed,const Surface& s,const BlockKey& k,std::vector<double>& out) {
+inline void WaterLevel(const GroundState& ed,const Surface& s,const BlockKey& k,std::vector<double>& out) {
     constexpr int side=kNodes+2;
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
     std::vector<double> wet(static_cast<std::size_t>(side)*side,std::numeric_limits<double>::quiet_NaN());
@@ -477,11 +579,119 @@ inline void WaterLevel(const Edits& ed,const Surface& s,const BlockKey& k,std::v
             out[static_cast<std::size_t>(j)*kNodes+i]=v;
         }
 }
-// The near block's splat, water and roads over its built ground. `s` null: the test range.
-inline void Dress(const Edits& ed,const Surface* s,const BlockKey& k,double originY,const BlockBuild& b,Dressing& out) {
+// Ordinary maps use the existing surface's layer numbers and road draper.
+// No synthetic site pack, bounded array of block addresses or render-only
+// ground is needed for their outskirts.
+inline void FringeLook(const fringe::Cover& c,int* cls,std::uint8_t rgb[3]) noexcept {
+    constexpr Class classes[]={kTree,kShrub,kGrass,kCrop,kBuilt,kBare,kWater,kAsphalt};
+    *cls=classes[static_cast<unsigned>(c.material)];
+    std::copy(c.rgb.begin(),c.rgb.end(),rgb);
+}
+inline void LayAvenue(const fringe::Avenue& a,double ox,double oz,Draper& draper) {
+    Road r;
+    r.width=a.width;
+    r.flags=static_cast<std::uint8_t>(a.main ? kLine : 0);
+    for(double t:{a.lo,a.hi}) {
+        const double x=(a.alongX ? t : a.axis)-ox,z=(a.alongX ? a.axis : t)-oz;
+        // The maximum span is one intersection past either end of the
+        // block. Dashes are placed before clipping along the block edge.
+        r.pts.push_back({static_cast<std::int16_t>(std::floor(x/kRoadUnit+.5)),
+                         static_cast<std::int16_t>(std::floor(z/kRoadUnit+.5))});
+    }
+    LayRoad(r,draper);
+}
+inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3],
+                    const site::SiteTerrain* data=nullptr,bool allowIO=false) noexcept;
+// The real colour atlas stops at its edge, the elevation data continues.
+// Keep a neutral land material in the latter and identify sea using the
+// unedited height. A crater inland does not reclassify a site as ocean.
+inline void ElevationLook(double ground,int* cls,std::uint8_t rgb[3]) noexcept {
+    const bool wet=ground<=0.;
+    *cls=wet ? kWater : kGrass;
+    rgb[0]=wet ? 52 : 110;rgb[1]=wet ? 84 : 113;rgb[2]=wet ? 98 : 89;
+}
+inline bool InAtlas(double x,double z) noexcept {
+    return std::fabs(x)<=kFarHalf && std::fabs(z)<=kFarHalf;
+}
+inline const site::SiteTerrain* WorldData(const GroundState& ground) noexcept {
+    const auto* p=ground.BaseTerrain().get();
+    if(const auto* covered=dynamic_cast<const SurfaceTerrain*>(p))return covered->Site();
+    return dynamic_cast<const site::SiteTerrain*>(p);
+}
+// Beyond the authored ESA/OSM atlas, retain the actual NASA colour.
+// These are coarse visual material estimates, never buildings or roads.
+// The signed ETOPO bed survives decoding so a zero-height coastal plain
+// does not become an ocean just because the pack rounds to 4 m steps.
+inline int EarthMaterial(const std::uint8_t rgb[3],double ground,std::int64_t signedBed) noexcept {
+    const int r=rgb[0],g=rgb[1],b=rgb[2];
+    const int low=(std::min)({r,g,b}),high=(std::max)({r,g,b});
+    if(ground<=0. && (b>r+6 && (b+6>=g || g>r+15)))return kWater;
+    if(ground<=0. && signedBed<0 && (b>=r || high<35))return kWater;
+    if(low>=160 && high-low<=45)return kSnow;
+    if(g>r+7 && g>b+8)return g<85 ? kTree : kShrub;
+    if(r>g+10 && g>=b+8)return kBare;
+    if(ground>3000. && high-low<24)return kBare;
+    return kGrass;
+}
+inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double x,double z,double ground,
+                      int* cls,std::uint8_t rgb[3],bool allowIO) noexcept {
+    ElevationLook(ground,cls,rgb);
+    if(!data || !data->earth)return;
+    double lat=0,lon=0;
+    if(!data->Geo(x,z,lat,lon))return;
+    // ETOPO retains negative bathymetry, GLO also measures exposed
+    // land below sea level. A signed coarse bed alone cannot flood
+    // the latter. Explicit water classes and blue imagery still win.
+    const bool depression=ground<0. && data->BelowSea(x,z,lat,lon,allowIO);
+    if(depression)ElevationLook(1.,cls,rgb);
+    if(!data->imagery) {
+        if(data->local)LocalLook(*data->local,x,z,cls);
+        return;
+    }
+    const bool global=data->imagery->Sample(lat,lon,rgb,allowIO);
+    int measured=-1;
+    const bool precise=data->details && data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,
+                                                            lat,lon,rgb,allowIO,&measured,data->LocalSheet(x,z));
+    if(measured<0)measured=data->imagery->WorldClass(lat,lon,allowIO);
+    if(!global && !precise && measured<0) {
+        if(data->local)LocalLook(*data->local,x,z,cls);
+        return;
+    }
+    std::int64_t bed=0;
+    if(measured<0 && ground<=0. && !depression && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
+    *cls=measured>=0 && measured<kClasses ? measured : EarthMaterial(rgb,ground,bed);
+    if(data->local)LocalLook(*data->local,x,z,cls);
+    if(!cover)return;
+    const double outside=(std::max)(std::abs(x),std::abs(z))-kFarHalf;
+    if(outside>=2048.)return;
+    int oldClass=kGrass;
+    std::uint8_t old[3]{};
+    FarLook(cover,x,z,kFarNode,&oldClass,old);
+    const double weight=double(site::FeatherWeight(std::int64_t(outside),2048))/65536.;
+    for(int k=0;k<3;++k)rgb[k]=Blend(old[k],rgb[k],weight);
+    if(weight<.5 && measured<0 && oldClass!=kWater && *cls!=kWater)*cls=oldClass;
+}
+// Wind and collision-related material requests use only already decoded
+// pixels. They must not wait for a worker to read/decode another JPEG.
+inline void WorldLook(const GroundState& ed,const Surface* cover,double x,double z,double ground,
+                      int* cls,std::uint8_t rgb[3]) noexcept {
+    WorldLook(WorldData(ed),cover,x,z,ground,cls,rgb,false);
+}
+// The near block's splat, water and roads over its built ground. Both
+// optional inputs null: the procedural range. A real site takes precedence.
+inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,double originY,const BlockBuild& b,Dressing& out,
+                  const fringe::Landscape* land=nullptr,const BlockScratch* work=nullptr) {
+    if(s || (land && !land->Valid()))land=nullptr;
+    originY+=b.heightShift;
     const Cover* c=s ? s->At(k) : nullptr;
+    site::EarthImage::DecodeBatch imageryBatch;
+    const auto* siteData=WorldData(ed);
+    const bool siteWithoutAtlas=!s && siteData;
+    const bool coastal=land && land->Data().kind==fringe::Kind::Coast;
+    std::vector<std::uint8_t> wetMask;
+    if(coastal)wetMask.resize(static_cast<std::size_t>(kNodes)*kNodes);
     const double ox=BlockOriginX(k),oz=BlockOriginZ(k);
-    const bool dug=ed.EventsIn(k)!=nullptr;
+    const bool dug=ed.MayHaveEdits(k);
     out.cells=kSplatCells;out.cell=kNode;
     std::vector<Corner> corners(static_cast<std::size_t>(kNodes)*kNodes);
     for(int j=0;j<kNodes;++j)
@@ -489,20 +699,40 @@ inline void Dress(const Edits& ed,const Surface* s,const BlockKey& k,double orig
             const double x=ox+i*kNode,z=oz+j*kNode;
             int cls=kGrass;
             std::uint8_t rgb[3];
-            if(c){cls=c->cls[static_cast<std::size_t>(j)*kNodes+i];TintAt(*c,i*kNode,j*kNode,rgb);}
-            else RangeLook(x,z,&cls,rgb);
             const int gi=std::min(i*2,kCells-1),gj=std::min(j*2,kCells-1),leaf=(gj/kLeafCells)*kLeavesPerSide+gi/kLeafCells;
             const terraindig::Vertex& v=b.verts[static_cast<std::size_t>(leaf)*kLeafVerts+static_cast<std::size_t>(j*2-(gj/kLeafCells)*kLeafCells)*kLeafSide+(i*2-(gi/kLeafCells)*kLeafCells)];
+            if(c){cls=c->cls[static_cast<std::size_t>(j)*kNodes+i];TintAt(*c,i*kNode,j*kNode,rgb);}
+            else if(land) {
+                const auto cover=land->Paint(x,z,double(v.p[1])+originY+kBodyY);
+                FringeLook(cover,&cls,rgb);
+                if(coastal)wetMask[static_cast<std::size_t>(j)*kNodes+i]=cover.water ? 1 : 0;
+            } else if(s && InAtlas(x,z))FarLook(s,x,z,kFarNode,&cls,rgb,siteData,true);
+            else if(s || siteWithoutAtlas)WorldLook(siteData,s,x,z,ed.Base(x,z),&cls,rgb,true);
+            else RangeLook(x,z,&cls,rgb);
             const double ny=v.n[1],slope=ny>0.0 ? std::sqrt(std::max(0.0,1.0-ny*ny))/ny : 10.0;
             // an edge's node reads the crater of either block: Dig looks the point's own block up, whose events reach it
-            corners[static_cast<std::size_t>(j)*kNodes+i]=Look(cls,rgb,dug || i==kNodes-1 || j==kNodes-1 ? ed.Dig(x,z) : 0.0,slope);
+            const double depth=work ? (work->depths.empty() ? 0. :
+                work->depths[static_cast<std::size_t>(j*2+1)*(kSamples+2)+(i*2+1)]) :
+                (dug || i==kNodes-1 || j==kNodes-1 ? ed.Dig(x,z) : 0.0);
+            corners[static_cast<std::size_t>(j)*kNodes+i]=Look(cls,rgb,depth,slope);
         }
     Splat(corners,out.cells,out.splat,out.mixed);
-    if(!c)return;
+    if(!c && !land && !siteData)return;
     Draper draper(b.verts,out);
-    for(const Road& r:c->roads)LayRoad(r,draper);
+    const auto* wetSurface=s;
+    const auto* layer=c;
+    if(!c && !land && siteData) {
+        GeographicRoads(*siteData,k,draper);
+        wetSurface=siteData->local.get();
+        if(!wetSurface || !(layer=wetSurface->At(k)))return;
+    }
+    if(layer)for(const Road& r:layer->roads)LayRoad(r,draper);
+    if(land)for(const auto& a:land->Roads(k))LayAvenue(a,ox,oz,draper);
+    if(!layer && !coastal)return;
     std::vector<double> level;
-    WaterLevel(ed,*s,k,level);
+    if(layer)WaterLevel(ed,*wetSurface,k,level);
+    else level.assign(wetMask.size(),land->Sea());
+    const auto& depth=layer ? layer->depth : wetMask;
     constexpr int per=kLeafCells/2;
     for(int leaf=0;leaf<kLeaves;++leaf) {
         const int lc=leaf%kLeavesPerSide,lr=leaf/kLeavesPerSide;
@@ -524,8 +754,9 @@ inline void Dress(const Edits& ed,const Surface* s,const BlockKey& k,double orig
         };
         for(int j=0;j<per;++j)
             for(int i=0;i<per;++i) {
-                const auto wet=[&](int a,int d) { return c->depth[static_cast<std::size_t>(lr*per+j+d)*kNodes+lc*per+i+a]>0; };
+                const auto wet=[&](int a,int d) { return depth[static_cast<std::size_t>(lr*per+j+d)*kNodes+lc*per+i+a]>0; };
                 if(!wet(0,0) && !wet(1,0) && !wet(0,1) && !wet(1,1))continue;
+                if(land && land->Native(ox+(lc*per+i+.5)*kNode,oz+(lr*per+j+.5)*kNode))continue;
                 if(m.verts.size()+kLeafVerts+4>65535){++out.dropped;continue;}
                 const std::uint16_t a=node(i,j),b1=node(i+1,j),c1=node(i,j+1),d=node(i+1,j+1);
                 for(const std::uint16_t n:{a,b1,c1,d,c1,b1})m.index[kMeshSplat].push_back(n);
@@ -539,7 +770,7 @@ inline void Cover3(BlockBuild& b,const Dressing& d) noexcept {
 }
 
 // ---------------------------------------------------------------------------------------------------- the far ground
-// Five of the pool's pieces, drawn by the near camera (the far camera's pass draws no FMB: docs/streamworld-re.md section 13):
+// Five of the pool's pieces, drawn by the near camera (the far camera's pass draws no FMB: docs/re/streamworld-re.md section 13):
 // four of 8192 m on 32 m cells round the player, one of 32768 m on 128 m cells. A tile's leaf is hidden where finer ground
 // lies over it: a 32 m tile's leaf is one near block, the 128 m tile's leaf 4 x 4 of the 32 m tiles' leaves.
 constexpr int kFarTiles=5,kFarMid=4;
@@ -563,41 +794,61 @@ inline FarTile FarAt(int n,double px,double pz) noexcept {
     return t;
 }
 // The dig a coarse vertex shows: the deepest its half cell reaches, craters under half a cell across left out (a few pixels).
-inline double FarDig(const Edits& ed,double wx,double wz,double cell) noexcept {
-    double sum=0;
-    for(const auto& kv:ed.All()) {
-        const Event& e=kv.second;
-        if(e.radius<cell*0.5)continue;
-        const double dx=wx-e.x,dz=wz-e.z,d=std::max(0.0,std::sqrt(dx*dx+dz*dz)-cell*0.5)/e.radius;
-        if(d<1.0)sum+=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(d)));
-    }
-    return sum;
+inline double FarDig(const GroundState& ed,double wx,double wz,double cell) noexcept {
+    double sum=0,bank=0;
+    ed.Near(wx,wz,cell*.5,[&](const Event& e) {
+        if(e.radius<cell*0.5)return;
+        const double dx=wx-e.x,dz=wz-e.z;
+        if(std::fabs(dx)>e.radius+.5*cell || std::fabs(dz)>e.radius+.5*cell)return;
+        const double d=std::max(0.0,std::sqrt(dx*dx+dz*dz)-cell*0.5)/e.radius;
+        if(!(d<1.0))return;
+        const double add=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(d)));
+        if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(add));
+        else sum+=add;
+    });
+    return !sum && bank>0 ? -bank : sum;
 }
 inline bool FarTouched(const FarTile& t,const Event& e) noexcept {
     const double x0=t.x*kBlock,z0=t.z*kBlock,s=t.Side(),r=e.radius+2.0*t.cell;
     return e.radius>=t.cell*0.5 && e.x+r>x0 && e.x-r<x0+s && e.z+r>z0 && e.z-r<z0+s;
 }
-inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3]) noexcept {
+inline void FarLook(const Surface* s,double wx,double wz,int cell,int* cls,std::uint8_t rgb[3],
+                    const site::SiteTerrain* data,bool allowIO) noexcept {
     *cls=kGrass;
     if(!s){int c;RangeLook(wx,wz,&c,rgb);return;}
-    if(cell<kFarNode)
+    const bool mapped=data && data->imagery && data->imagery->HasWorldCover();
+    if(cell<kFarNode || mapped)
         if(const Cover* c=s->At(BlockOf(wx,wz))) {
             const BlockKey k=BlockOf(wx,wz);
             const double x=wx-BlockOriginX(k),z=wz-BlockOriginZ(k);
             TintAt(*c,x,z,rgb);
-            if(c->cls[static_cast<std::size_t>(z/kNode)*kNodes+static_cast<std::size_t>(x/kNode)]==kWater)*cls=kWater;
+            const auto nearKind=c->cls[static_cast<std::size_t>(z/kNode)*kNodes+static_cast<std::size_t>(x/kNode)];
+            if(mapped || nearKind==kWater)*cls=nearKind;
             return;
         }
     const int i=std::clamp(static_cast<int>(std::floor((wx+kFarHalf)/kFarNode+0.5)),0,kFarNodes-1);
     const int j=std::clamp(static_cast<int>(std::floor((wz+kFarHalf)/kFarNode+0.5)),0,kFarNodes-1);
     const std::size_t at=static_cast<std::size_t>(j)*kFarNodes+i;
     std::memcpy(rgb,s->farRgb.data()+3*at,3);
-    if(s->farWater[at])*cls=kWater;
+    if(s->farWater[at]){*cls=kWater;return;}
+    // The EDWS outer grid stores only water and colour. Fill its
+    // remaining land classes from the native geographic cover atlas.
+    double lat=0,lon=0;
+    if(mapped && data->Geo(wx,wz,lat,lon)) {
+        const int kind=data->imagery->WorldClass(lat,lon,allowIO);
+        if(kind>=0 && kind<kClasses)*cls=kind;
+    }
 }
 // The tile's ground: BlockBuild's vertices on the tile's cells (heights not quantised: it has no collision; the water's own
 // surface where there is water), its splat a record a cell, and a skirt round every leaf (kMeshSplat: a cell's depth down,
 // both ways round), so finer ground beside it shows no gap.
-inline void BuildFar(const Edits& ed,const Surface* s,const FarTile& t,double originY,BlockBuild& b,Dressing& out) {
+inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,double originY,BlockBuild& b,Dressing& out,
+                     const fringe::Landscape* land=nullptr) {
+    if(s || (land && !land->Valid()))land=nullptr;
+    b.heightShift=0.;
+    site::EarthImage::DecodeBatch imageryBatch;
+    const auto* siteData=WorldData(ed);
+    const bool siteWithoutAtlas=!s && siteData;
     const double ox=t.x*kBlock,oz=t.z*kBlock,cell=t.cell;
     constexpr int ring=kSamples+2;
     std::vector<double> h(static_cast<std::size_t>(ring)*ring),dug(h.size());
@@ -608,8 +859,21 @@ inline void BuildFar(const Edits& ed,const Surface* s,const FarTile& t,double or
             const std::size_t at=static_cast<std::size_t>(j)*ring+i;
             const double x=ox+(i-1)*cell,z=oz+(j-1)*cell;
             dug[at]=FarDig(ed,x,z,cell);
-            h[at]=ed.Base(x,z)+(s ? s->Depth(x,z) : 0.0)-dug[at]-originY-kBodyY;
-            FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at]);
+            if(land) {
+                const double bed=land->DeckFor(x,z,cell)-dug[at];
+                const auto c=land->Paint(x,z,bed);
+                h[at]=(c.water ? land->Sea() : bed)-originY-kBodyY;
+                FringeLook(c,&cls[at],&rgb[3*at]);
+            } else {
+                const double ground=ed.Base(x,z);
+                h[at]=ground+(s ? s->Depth(x,z) : 0.0)-dug[at]-originY-kBodyY;
+                if(siteWithoutAtlas || (s && !InAtlas(x,z))) {
+                    WorldLook(siteData,s,x,z,ground,&cls[at],&rgb[3*at],true);
+                    // EDWS may describe a high lake or reservoir. Its
+                    // unedited water surface is at the DEM, not sea level.
+                    if(cls[at]==kWater)h[at]=ground+(siteData && siteData->local ? siteData->local->Depth(x,z) : 0.)-originY-kBodyY;
+                } else FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at],siteData,true);
+            }
         }
     b.key=BlockKey{t.x,t.z};
     b.q.clear();
@@ -623,7 +887,7 @@ inline void BuildFar(const Edits& ed,const Surface* s,const FarTile& t,double or
         for(int i=0;i<kSamples;++i) {
             const std::size_t at=static_cast<std::size_t>(j+1)*ring+i+1;
             Corner k=Look(cls[at],&rgb[3*at],dug[at],0.0);
-            if(k.cls!=kWater && k.cls!=kGrass)k.cls=kGrass;     // one detail from afar: its mean is all that is seen
+            if(!siteData && k.cls!=kWater && k.cls!=kGrass)k.cls=kGrass;
             corners[static_cast<std::size_t>(j)*kSamples+i]=k;
         }
     Splat(corners,out.cells,out.splat,out.mixed);

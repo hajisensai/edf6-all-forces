@@ -86,7 +86,7 @@ for values in entries:
         assert binary[at]==0xE9 and at+5+struct.unpack_from('<i',binary,at+1)[0]==dtor,(hex(thunk),'secondary destructor')
 print('native muzzle matrix ownership and 10 flash classes destructor routes passed')
 
-# The flash's creation (firstperson.cpp FlashCreateHook, docs/fp-render-re.md §5): the shot entry 0x696FD0 hands it the
+# The flash's creation (firstperson.cpp FlashCreateHook, docs/re/fp-render-re.md §5): the shot entry 0x696FD0 hands it the
 # muzzle's matrix through weapon+0x4C0 (0x697FB4) and calls the factory with r9 = weapon+0x488 (0x697FD0). The only
 # other +0x4C0 written just before a factory call is the vehicle weapons' 0x6B124C.
 imagebase=pe.OPTIONAL_HEADER.ImageBase
@@ -118,7 +118,7 @@ def rtti(vt):
     return binary[td+0x10:td+0x80].split(b'\0')[0].decode()
 def reaches(fn,at,target):
     assert binary[at] in (0xE8,0xE9) and at+5+struct.unpack_from('<i',binary,at+1)[0]==target,(hex(fn),hex(at))
-# The classes' fire slots and the local fire 0x690CC0 they reach (docs/fp-render-re.md §5.1).
+# The classes' fire slots and the local fire 0x690CC0 they reach (docs/re/fp-render-re.md §5.1).
 for cls,vt,slot,fn,at,target in (
         ('Weapon_BasicShoot',0x17E36E0,16,0x69AA10,0x69AA27,0x690CC0),('Weapon_HeavyShoot',0x17E3F18,16,0x69E050,0x69E073,0x69AA10),
         ('Weapon_ChargeShoot',0x17E3AF0,16,0x69C260,0x69C277,0x690CC0),('Weapon_Gatling',0x17E3D50,16,0x69D320,0x69D337,0x690CC0),
@@ -129,7 +129,7 @@ for cls,vt,slot,fn,at,target in (
     assert struct.unpack_from('<Q',binary,vt+8*slot)[0]-imagebase==fn,(cls,'fire slot')
     reaches(fn,at,target)
 reaches(0x690CC0,0x690D54,0x696FD0)
-# The local fire's send (heli.cpp ShotSendHook, docs/fp-soldier-re.md §2.5): 0x698500 builds the shot rows (0x690D1C),
+# The local fire's send (heli.cpp ShotSendHook, docs/re/fp-soldier-re.md §2.5): 0x698500 builds the shot rows (0x690D1C),
 # 0x694910 sends them (0x690D3B, its only caller; the full-mode test is its own), then the shot entry spawns the round
 # (0x690D54) with nothing between but its argument setup, so the turn made at the send is the one the entry takes.
 reaches(0x690CC0,0x690D1C,0x698500)
@@ -241,7 +241,7 @@ if (game/'Root.cpk').is_file():
                     assert mesh.vsize in (60,64) and weights.fmt==1 and weights.offset==mesh.vsize-20
                     assert indices.fmt==21 and indices.offset==mesh.vsize-4
         print(stem,'base/LOD arm bones and skin declarations passed (each draw uses its own palette ordering)')
-# 2026-11-10 (docs/fp-soldier-re.md §2.5 / §8): the shot's rows the first person turns (firstperson.cpp kShotRows,
+# 2026-11-10 (docs/re/fp-soldier-re.md §2.5 / §8): the shot's rows the first person turns (firstperson.cpp kShotRows,
 # AimShot) and the third person's shown weapon it follows (kWeaponShown, Hands).
 call=lambda site,target:binary[site]==0xE8 and site+5+struct.unpack_from('<i',binary,site+1)[0]==target
 assert value('kShotRows')==0x50 and value('kWeaponShown')==0x78C

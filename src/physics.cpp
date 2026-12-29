@@ -1,4 +1,4 @@
-// Stock EDF6 physics defects the plugin corrects at load (docs/re-notes.md, "vanilla collision").
+// Stock EDF6 physics defects the plugin corrects at load (docs/re/re-notes.md, "vanilla collision").
 // EDF5 ran Havok hkp: vehicles were hkpVehicleInstance bodies and the terrain was welded, and a character
 // pushed by a dynamic body was limited to maxForce. EDF6 moved to hknp with game-side wheels; the vehicle
 // chassis lost the motion welding and the character's vertical contacts lost the force limit on the way.

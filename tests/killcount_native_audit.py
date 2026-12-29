@@ -1,5 +1,5 @@
 """Read-only PE audit of what src/killcount.cpp (the EDF4.1 kill counters in the battle record) rests on, on the real
-EDF.dll (docs/kill-counter-re.md).
+EDF.dll (docs/re/kill-counter-re.md).
 
 python tests/killcount_native_audit.py /path/to/EDF.dll
 Does not load or execute the DLL. Missing input (or capstone) returns skip code 77.

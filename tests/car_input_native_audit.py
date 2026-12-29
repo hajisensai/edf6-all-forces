@@ -1,9 +1,9 @@
 """Read-only audit: the seat inputs the stock vehicle classes read, against the keys the plugin gives their add-on
 weapons (src/payload.cpp FreeSecondary / SwitchButton, src/config.h VehicleFire4Button, pylib/vcobjects.py STOCK_MOUNTS).
 
-The player, 2026-11-08 (docs/feedback-2026-11-08-grape-keys.md): on the Grape 「LT and LB are assigned to forward and
+The player, 2026-11-08 (docs/feedback/feedback-2026-11-08-grape-keys.md): on the Grape 「LT and LB are assigned to forward and
 reverse movement ... you cannot move forward unless you keep firing the coaxial machine gun, and you cannot move backward
-unless you change your weapon loadout」. Pinned (docs/stock-payload-re.md §2.1):
+unless you change your weapon loadout」. Pinned (docs/re/stock-payload-re.md §2.1):
   - the Car (vtable 0x17E01B0, slot 55 0x65A390, its player path 0x65A548..0x65A61C) reads seat +0x2E0 as its
     throttle, button 0x10 (LB) as its brake, 0x01 (A) its handbrake, 0x40 (L3) its horn; 0x20 (RB) calls its slot 83,
     a bare `ret 0`; it tests no other button;
@@ -72,7 +72,7 @@ for at in (0x65A505, 0x65A5C4):
     assert data(at, 8) == bytes.fromhex('f687e8020000' '20' '74'), hex(at)   # test 0x20; je
     assert data(at + 9, 12) == bytes.fromhex('488b03' '488bcb' 'ff9098020000'), hex(at)   # call [vtable+0x298]: slot 83
 CAR_READS = {'trigger2': True, 0x01: 'handbrake', 0x10: 'brake', 0x40: 'horn'}   # 0x20: slot 83, nothing
-# Whose buttons, and when the horn (2026-11-10, docs/feedback-2026-11-10-grape-l3.md): the player path reads the seat
+# Whose buttons, and when the horn (2026-11-10, docs/feedback/feedback-2026-11-10-grape-l3.md): the player path reads the seat
 # at [veh+0x608] (common/edf/layout.h kSeats: seat 0, the driver) and tests L3 only when the vehicle has a horn
 # (+0x29B0). The 607 / 60X trucks run the same input (crew.cpp kClasses).
 assert data(0x65A475, 7) == bytes.fromhex('488bb908060000'), 'rdi = [veh+0x608]: seat 0'
@@ -80,7 +80,7 @@ assert data(0x65A5FC, 7) == bytes.fromhex('80bbb029000000'), 'the horn only with
 for vt in (0x17DCAB0, 0x17DCFB8):
     assert slot(vt, 55) == 0x65A390, f'{vt:#x} shares the Car input'
 
-# --- The keyboard: which key-config action feeds which seat input (docs/keyconfig-re.md §8)
+# --- The keyboard: which key-config action feeds which seat input (docs/re/keyconfig-re.md §8)
 # HumanBase 0x572DF0 fills the seat inputs from row (seat +0x2B4) of the key objects, 7 of 0x18 bytes each:
 # +0x940 -> +0x2E0, +0x958 -> +0x2E4, +0x970 -> bit 0x10, +0x988 -> bit 0x20, +0x9A0 -> bit 0x01, +0x9B8 -> bit 0x40,
 # +0x9D0 -> bit 0x08 (row 3 only).

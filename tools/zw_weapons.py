@@ -1,4 +1,4 @@
-"""The new player classes' weapon rows (docs/plan-2026-11-28-new-classes-impl.md §1, §3 stage 1): 载具手 (class 4,
+"""The new player classes' weapon rows (docs/plans/plan-2026-11-28-new-classes-impl.md §1, §3 stage 1): 载具手 (class 4,
 ZwVehicler) and 刻印剑士 (class 5, ZwRuneBlade), as rows of the shared weapon table that tools/call_weapons.py stacks
 after the call weapons and the ported ones (ported_weapons.py), in the same transaction and manifest: kept where an
 install put them by id, a placeholder on uninstall (EDF6VC_RETIRED_<id>, its template's stock row) like those.
@@ -12,10 +12,10 @@ class's default weapon has to be owned, or the stock 0xDC550 rewrites the slot. 
 (column 6 empty; plan §3 stage 4 is the unlock). The SGOs are built at install from the player's Root.cpk (the stock
 templates below, edited), so no game file is in this repository:
   none rows  the stock aSupportNone's (Weapon_Accessory, 'No Equipment'), as plan §3 asks
-  Gyrojet01  Cascade 0's (RocketBullet01: Ammo_CustomParameter [mode, a, b, accel], docs/edf41-ufomother301.md: the
+  Gyrojet01  Cascade 0's (RocketBullet01: Ammo_CustomParameter [mode, a, b, accel], docs/notes/edf41-ufomother301.md: the
              rocket leaves the muzzle at AmmoSpeed and speeds up by accel each frame), six rounds, single shots, its
              damage growing with its flight (AmmoDamageReduce a > 1: src/vehicler_foot_logic.h)
-  vehicle rows  the Vehicler's vehicle choices (docs/newclass-re/vehicler-plan.md §1.2): as a none row, inert Weapon_Accessory
+  vehicle rows  the Vehicler's vehicle choices (docs/re/newclass/vehicler-plan.md §1.2): as a none row, inert Weapon_Accessory
              clones of aSupportNone (no fire, empty custom_parameter), only the tag of which vehicle the class brings;
              the vehicle is pylib/zw_vehicles.py's (row -> vehicle: src/zw_vehicles.inc), named and described here
   RuneCarbine01  Blazer's (LaserBullet02, the Ranger's ray gun), bolt-action single shots of a blue-violet beam that
@@ -24,10 +24,10 @@ templates below, edited), so no game file is in this repository:
   tuned rows the Rune Blade's other weapons (plan §2.2, §2.3): each its Tune, the stock template's SGO with those keys set
              (scalars), its stat lines fixed strings, its rounds marked where the plugin has to find them (RUNE_MARKS).
              Their run-time behaviour (combos, the ring, the seven circles, the light pillars) is not here:
-             docs/newclass-re/runeblade-weapons-plan.md says what each needs; until it is in, the row is acquire 0 (LOCKED).
+             docs/re/newclass/runeblade-weapons-plan.md says what each needs; until it is in, the row is acquire 0 (LOCKED).
              M1-M4 and R3 are in (src/runeblade_melee.cpp): acquire 1, so a new save owns them (an older save is given
              them at its RuneBlade's first frame: GrantRuneBladeArms); M5 (ZW_RuneIai01) stays acquire 0 and is
-             unlocked by the EDF6 story's last mission cleared (GrantRuneBladeArms, docs/newclass-re/runeblade-fx-re.md §3)
+             unlocked by the EDF6 story's last mission cleared (GrantRuneBladeArms, docs/re/newclass/runeblade-fx-re.md §3)
 Their models are the templates' (placeholders: tools/make_zw_classes.py ASSETS).
 
 RELEASED freezes the order: rows never move, so IDS only ever grows at its end.
@@ -67,7 +67,7 @@ CATEGORY_KEYS = {400: 'WeaponCategory_ZwVehicle', 401: 'WeaponCategory_ZwPistol'
 
 @dataclass(frozen=True)
 class Tune:
-    """A 'tuned' row's SGO (the Rune Blade's weapons, docs/newclass-re/runeblade-weapons-plan.md): its template's, these
+    """A 'tuned' row's SGO (the Rune Blade's weapons, docs/re/newclass/runeblade-weapons-plan.md): its template's, these
     keys set. Scalars (no star growth until plan §3 stage 4); a key left out keeps the template's (its star curve)."""
     ammo_class: str                     # the template's AmmoClass (checked: not the template we read otherwise)
     params: dict[str, object]           # SGO key -> value (every key must be in the template)
@@ -76,7 +76,7 @@ class Tune:
     mark: int = 0                       # AmmoHitSizeAdjust = the float of bits RUNE_MARK_BASE | mark (0: the template's)
     # A backpack row's (a support-1 slot's: SLOTS / src/soldier_classes_logic.h kClasses): the stock Weapon_Sub whose
     # SUB_KEYS it takes. The backpack key's input (0x5A1D70) and its peers' copy (0x59E6FD) cast the slot's weapon to
-    # Weapon_Sub (__RTDynamicCast at 0x12DA7AA, TD 0x20476E8; docs/npc-backpack-re.md 2.1) and do nothing with any other
+    # Weapon_Sub (__RTDynamicCast at 0x12DA7AA, TD 0x20476E8; docs/re/npc-backpack-re.md 2.1) and do nothing with any other
     # class: a Weapon_Throw (Weapon_Throw : WeaponBase, not Weapon_Sub) there never fires.
     sub_from: str = ''
 
@@ -91,14 +91,14 @@ class Weapon:
     vehicle: str = ''                   # a vehicle row's vehicle (pylib/zw_vehicles.py ZwVehicle.row: its own id)
     tune: Tune | None = None            # a 'tuned' row's SGO
     # WEAPONTABLE column 5. 0: no save owns it, so nobody can equip it (a row whose runtime is not in yet: the Rune Blade's
-    # melee, Seven Stars and the beacon, docs/newclass-re/runeblade-weapons-plan.md §0); a class default must be 1.
+    # melee, Seven Stars and the beacon, docs/re/newclass/runeblade-weapons-plan.md §0); a class default must be 1.
     acquire: float = ACQUIRE
 
 
 NONE_TEMPLATE = 'aSupportNone'
 # What a backpack row takes from its Weapon_Sub (Tune.sub_from): the class, its custom_parameter (a dict: the body's
 # animation, whole body or not; a Weapon_Throw's is a list of its charge / swing states) and the toss (a Weapon_Sub has
-# no charge: the stock request's speed and lift for the same marker, docs/edf5-weapons-plan.md 4).
+# no charge: the stock request's speed and lift for the same marker, docs/plans/edf5-weapons-plan.md 4).
 SUB_KEYS = ('xgs_scene_object_class', 'custom_parameter', 'AmmoSpeed', 'FireVector')
 # The categories of the support-1 slots (the backpack: src/soldier_classes_logic.h kClasses, its slots' support flag):
 # a tuned row of one of them is a Weapon_Sub (Tune.sub_from).
@@ -112,7 +112,7 @@ SUPPORT_CATEGORIES = frozenset({400, 502})
 RUNE_COLOR = (0.9, 0.6, 2.8, 1.0)
 RUNE_MARK_BASE = 0x3F802000
 RUNE_MARKS = {'carbine': 1, 'saber': 2, 'lance': 3, 'ring': 4, 'hammer': 5, 'iai': 6, 'beacon': 7}
-LOCKED = 0.0   # acquire of a row whose runtime is not in yet (docs/newclass-re/runeblade-weapons-plan.md §0)
+LOCKED = 0.0   # acquire of a row whose runtime is not in yet (docs/re/newclass/runeblade-weapons-plan.md §0)
 
 WEAPONS: tuple[Weapon, ...] = (
     Weapon('ZW_VehicleNone', 400, NONE_TEMPLATE, 'none', {}),
@@ -206,7 +206,7 @@ WEAPONS: tuple[Weapon, ...] = (
                                 '느리다. 장갑은 두껍고 속도는 중간. 유기압 서스펜션 승강은 아직 구현되지 않았다.\n\n'
                                 '모델은 임시로 블래커를 사용한다.'),
     }, vehicle='ZW_V3_MBT70'),
-    # the Rune Blade's weapons (plan §2.2, §2.3; docs/newclass-re/runeblade-weapons-plan.md: what each still needs at run time)
+    # the Rune Blade's weapons (plan §2.2, §2.3; docs/re/newclass/runeblade-weapons-plan.md: what each still needs at run time)
     Weapon('ZW_RuneSaber01', 500, 'hWeapon002', 'tuned', {
         'SC': ('刻印军刀「破晓」', '刻印剑士的基础近战武器。三段连斩：横斩、回斩、上挑；空中按下则急坠下劈。\n'
                              '每刀留下一道弧形光痕，第三段的光痕停留 0.5 秒持续造成伤害。出手快、范围中等，适合清理小型敌人。'
@@ -495,7 +495,7 @@ def class_of(category: int) -> int:
 
 # ---------------------------------------------------------------- the SGOs
 
-# Gyrojet01 (frames at 60/s; scalars: no star growth until stage 4; plan §1.3, docs/newclass-re/vehicler-plan.md M5). Speed
+# Gyrojet01 (frames at 60/s; scalars: no star growth until stage 4; plan §1.3, docs/re/newclass/vehicler-plan.md M5). Speed
 # 0.2 m/frame (12 m/s) at the muzzle, +0.02 a frame (72 m/s²): 15 m after 0.5 s, 255 m when it expires (150 frames).
 GYROJET = {
     'AmmoCount': 6.0, 'FireInterval': 20.0, 'ReloadTime': 120.0, 'FireAccuracy': 0.01, 'FireRecoil': 0.15,
@@ -528,7 +528,7 @@ NAME_KEYS = {'JA': 'name.ja', 'EN': 'name.en', 'CN': 'name.cn', 'KR': 'name.kr',
 # frame, unchecked. Both new classes are the Ranger body (tools/make_zw_classes.py battle_sgo checks its one set's
 # suffix is none), so a weapon must name the full bone: the Fencer templates of the melee rows say 'arms' (the Fencer's
 # sets add '_r' / '_l'), which is no bone of p505_ranger.mdb (arms_r / arms_l): +0xE88 null, the mission start crashed
-# reading 0xB0 at 0x68FD28 (docs/feedback-1129-newclass-crash.md). The melee states are the Fencer's right set's
+# reading 0xB0 at 0x68FD28 (docs/feedback/feedback-1129-newclass-crash.md). The melee states are the Fencer's right set's
 # (tools/make_runeblade_look.py MELEE_R), so 'arms' becomes 'arms_r'.
 BODY_HANDS = ('arms_r', 'arms_l')            # the Ranger body's hand bones (tests/runeblade_weapons_test.py: in its MDB)
 SUFFIXED_HANDS = {'arms': 'arms_r'}          # a template's suffixed name -> the right hand of a set without suffix

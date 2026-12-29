@@ -15,7 +15,7 @@ namespace crew {
 namespace {
 constexpr unsigned kIsHost=0x784210,kOperator=0x630F90;
 constexpr std::size_t kNetWord=0x128;   // object +0x120 (its NetworkObject) +8
-// The same bytes netprobe.cpp checks (docs/online-re.md section 7).
+// The same bytes netprobe.cpp checks (docs/re/online-re.md section 7).
 const unsigned char kIsHostSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x30,0xE8};
 const unsigned char kOperatorSig[]={0x48,0x89,0x5C,0x24,0x20,0x44,0x88,0x44,0x24,0x18,0x88,0x54,0x24,0x10,0x55,0x56};
 using IsHostFn=bool(__fastcall*)(const void*);
@@ -28,7 +28,7 @@ bool Known() noexcept {
         __try {
             match=edf::Matches(image,kIsHost,kIsHostSig,sizeof(kIsHostSig)) && edf::Matches(image,kOperator,kOperatorSig,sizeof(kOperatorSig));
         } __except(EXCEPTION_EXECUTE_HANDLER) { match=false; }
-        if(!match)Log("NET authority off: EDF+%#x / EDF+%#x do not match docs/online-re.md, online the plugin runs nothing it gates",
+        if(!match)Log("NET authority off: EDF+%#x / EDF+%#x do not match docs/re/online-re.md, online the plugin runs nothing it gates",
                       kIsHost,kOperator);
         return match;
     }();

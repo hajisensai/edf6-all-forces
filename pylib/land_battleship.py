@@ -418,7 +418,7 @@ class Battery:
 
 
 # The secondary guns are for what gets past the main turrets, so they are quick, short and light. In the
-# balance simulation (docs/steel-tide.md) they do not decide the battle.
+# balance simulation (docs/notes/steel-tide.md) they do not decide the battle.
 BATTERIES = {
     'main': Battery(1400., (35, 1850), (20, 90), 120, 1, 4, 3, .004, 60.),
     'twin': Battery(700., (22, 1100), (70, 160), 60, 2, 20, 1, .003, 7.),

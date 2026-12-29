@@ -14,10 +14,11 @@ int main() {
     unsigned char vehicle[0x3000]{},weapons[2][0x1800]{},seats[edf::kSeatStride*2]{},human[0x400]{},ctrl[16]{};
     Put<void*>(vehicle,kSelfCtrl,ctrl);Put<void*>(vehicle,kSeats,seats);Put<std::uint64_t>(vehicle,kSeatCount,2);
     Put<void*>(SeatAt(vehicle,0),kSeatRider,human);Put<void*>(SeatAt(vehicle,0),kSeatRiderCtrl,ctrl);Put<int>(ctrl,8,1);
+    Put<int>(ctrl,12,1);Put<void*>(human,kSelfCtrl,ctrl);
     human[edf::kHumanPlayer]=1;Put<void*>(human,edf::kHumanPad,human);payloadHuman=human;
     const StoreSpec aa{L"AAM","AA",StoreRole::air,1,0},ag{L"AGM","AG",StoreRole::ground,1,0};
     payloadStores[0]={weapons[0],&aa,4,0,1000};payloadStores[1]={weapons[1],&ag,8,0,1000};payloadCount=2;
-    auto& j=jets[0];j=PJet{};j.ref=ObjRef::Of(vehicle);j.vehicle=vehicle;j.kind=&kKinds[0];j.driven=true;
+    auto& j=jets[0];j=PJet{};j.ref=ObjRef::Of(vehicle);j.vehicle=vehicle;j.kind=&kKinds[0];j.driven=true;j.pilot.Bind(ObjRef::Of(human));
     Stick stick{};float pos[3]{};
     payloadChoice=1;vehicle[kFireStore]=1;Stores(j,vehicle,stick,pos);
     check(j.store==1 && !vehicle[kFireStore] && payloadTriggers==0,"accepted UI choice updates actual j.store without launching even if an old fire byte remains");
@@ -38,5 +39,6 @@ int main() {
     PumpAircraftPayloadUi(vehicle);check(payloadForgets==forgotten+1,"empty pilot seat rejects map-only selection");
     Put<void*>(SeatAt(vehicle,0),kSeatRiderCtrl,ctrl);payloadChoice=-1;payloadCount=0;Stores(j,vehicle,stick,pos);
     check(payloadForgets==forgotten+2,"aircraft with no actual stores clears selectable panel");
+    ResetPlayerJets();
     std::printf("playerjet payload bridge: %d checks, %d failures\n",bridgeChecks,failed);return failed?1:0;
 }

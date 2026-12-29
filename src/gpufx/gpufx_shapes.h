@@ -9,7 +9,7 @@
 //
 // This header is the pure half (descriptions, lifetimes, the primitives a shape becomes), free of Windows and Direct3D
 // so tests/gpufx_shapes_test.cpp checks it offline. The game glue is gpufx_shapes.cpp (the functions at the end).
-// Usage and the shading are in docs/gpufx-re.md "shapes".
+// Usage and the shading are in docs/re/gpufx-re.md "shapes".
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -39,9 +39,11 @@ enum class ShapeType : std::uint32_t {
     crack=7,      // ground cracks and scorch, projected on the scene within the slab pos + x u + y v +- p.w along the
                   // plane normal: p.x seed, p.y cells across the radius, p.z scorch (0..1 darkening); core.w crack half
                   // width (fraction of a cell)
+    plasmaStrip=12, // u = segment, v and core = endpoint tangents, p = start/end UV, power, phase
+    fabric=11,    // lit quad: u, v and core.xyz are its bilinear axes, p=(world face normal, fabric amount)
     history=10,   // weak point origin, p=(cue age, rewind age, story fade age, unused)
-    liquid=9,     // horizontal water tile: p=(puddle, seconds, rain, unused)
-    soot=11,      // soot on whatever lies round pos: p.x radius m, p.y the darkening in its middle (0..1), p.z seed;
+    liquid=9,     // horizontal water tile: p=(puddle, seconds, rain, drift phase 1); soft = drift phase 2
+    soot=13,      // soot on whatever lies round pos: p.x radius m, p.y the darkening in its middle (0..1), p.z seed;
                   // u the unit normal of the wall that gets hairline cracks (0: none does)
     shield=8      // transparent sphere surface, visible from both sides; p.x is its world radius
 };

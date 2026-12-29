@@ -1,4 +1,4 @@
-// npc_arms.cpp offline (docs/feature-npc-weapon-tier.md): the weapon load bookkeeping of a plan's soldiers across the
+// npc_arms.cpp offline (docs/plans/feature-npc-weapon-tier.md): the weapon load bookkeeping of a plan's soldiers across the
 // mission boundary and a queue that did not take, with the preload recorded and the resource manager's state (its
 // map, in-progress list and WorkThreads, as npc_arms.cpp reads them) built here. No game.
 #include "../src/npc_arms.cpp"
@@ -176,7 +176,7 @@ int main() {
     Check(NpcArmsLoaded(third)==PlanResult::refused && queued==6,"no preload manager: refused");
     Put<void*>(image,kPreloadMgr,preloadMgr);
     Check(NpcArmsLoaded(third)==PlanResult::ready && queued==7,"the manager back: queued, then (done) ready");
-    // 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer's second hand is loaded as its main one; a second hand
+    // 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a Fencer's second hand is loaded as its main one; a second hand
     // alone, or one that is no Fencer hand weapon, refused.
     {PreloadNpcArms();ClearMap();
      support_net::Plan fencer{};fencer.count=1;fencer.units[0].resourceId=SupportSoldierResource(SupportWeapon::fencerPileBanker,false);

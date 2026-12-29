@@ -1,4 +1,4 @@
-// The frame rate decoupling's pure parts (src/frame_rate_logic.h, docs/unlimited-fps-re.md), offline:
+// The frame rate decoupling's pure parts (src/frame_rate_logic.h, docs/re/unlimited-fps-re.md), offline:
 //  - FrameRateCap: off / no cap / clamped, and the slot period never letting the rate pass the cap;
 //  - the slots on a fake clock: a frame runs only at or after its slot, the rate stays at the cap over a long run with
 //    random frame costs, a late frame restarts the slots (no burst), the wait ends exactly at the slot;
@@ -394,7 +394,7 @@ void Scaled() {
     Expect(PoseSum(swapped,2)!=PoseSum(bones,2),"and bones swapped in place");
 }
 
-// The input across presentation frames (docs/unlimited-fps-re.md §2.4), the order frame_rate.cpp gives it. The game's
+// The input across presentation frames (docs/re/unlimited-fps-re.md §2.4), the order frame_rate.cpp gives it. The game's
 // wrapper update (0x1182BC0, one action here) clears the edges and sets them on a change since the last update; the
 // game runs it after System::Update, so the step reads the last frame's. With the frame gate the plugin runs it before
 // System::Update and only on a frame with ticks; a frame without clears the edges for the UI (ClearForUi). Control: the
@@ -445,9 +445,118 @@ void InputEdges() {
         }
     }
 }
+void OverloadPaceTests() {
+    const u64 freq=10'000'000,tick=crew::pacing::TickPeriod(freq);   // ~16.683 ms
+    const u64 ms=freq/1000;
+    // 1. Isolated single-frame spike in normal 60/170 Hz play: ZERO ticks dropped, full catch-up!
+    {
+        OverloadPace op{};
+        std::uint32_t clamped=0;
+        for(int i=0;i<20;++i) {
+            const std::uint32_t n=op.Apply(1,true,clamped);
+            Expect(n==1 && clamped==0 && !op.overloaded,"normal 1-tick frame stays unlocked");
+            op.NoteWork(5*ms,1,tick);
+        }
+        // Single 35 ms hitch -> rawTicks=2 arrives. Must allow n=2 catch-up!
+        op.NoteWork(35*ms,1,tick);
+        std::uint32_t n=op.Apply(2,true,clamped);
+        Expect(n==2 && clamped==0 && !op.overloaded,"isolated 35 ms spike still catches up without dropping ticks",n,clamped);
+        // Catch-up of 2 cheap ticks finishes in 12 ms (< 2*16.68 ms) -> recovers immediately!
+        op.NoteWork(12*ms,2,tick);
+        n=op.Apply(1,true,clamped);
+        Expect(n==1 && clamped==0 && !op.overloaded && op.slowStreak==0 && op.lateStreak==0,"isolated spike clears streaks");
+    }
+    // 2. Sustained heavy overload (20.2 ms sim + 2.6 ms render, matching 2026-12-27 Steel Tide):
+    //    measure steady-state (t in [1 s, 11 s]) after initial lock-in; vanilla min(n, 3) collapses to
+    //    ~15.8 FPS (3.0 steps/frame), while OverloadPace runs ~43.8 FPS (1.0 step/frame).
+    auto runOverload=[&](bool enabled,double& outFps,double& outSimSpeed,double& outStepsPerFrame,u64& outClamped) {
+        GameClock clock{1000000,0,tick};
+        Gate g{};
+        OverloadPace op{};
+        const u64 slot=PresentPeriod(freq,170);
+        const u64 warmEnd=clock.base+freq,measureEnd=warmEnd+freq*10;
+        u64 now=clock.base,measureStart=0,frames=0,steps=0;
+        outClamped=0;
+        while(now<measureEnd) {
+            if(!Ready(g,now,170,slot)){now+=WaitCounts(g,now,170);continue;}
+            const auto raw=static_cast<std::uint32_t>(clock.Count(now));
+            std::uint32_t clamped=0;
+            const std::uint32_t n=op.Apply(raw,enabled,clamped);
+            const u64 work=2600*(freq/1'000'000)+static_cast<u64>(n)*20200*(freq/1'000'000);   // 2.6 ms + n*20.2 ms
+            const u64 frameStart=now;
+            now+=work;
+            if(n>0)op.NoteWork(work,n,tick);
+            if(frameStart>=warmEnd) {
+                if(!measureStart)measureStart=frameStart;
+                outClamped+=clamped;
+                ++frames;
+                steps+=n;
+            }
+        }
+        const double secs=static_cast<double>(now-measureStart)/static_cast<double>(freq);
+        outFps=static_cast<double>(frames)/secs;
+        outSimSpeed=static_cast<double>(steps)/(secs*59.94);
+        outStepsPerFrame=static_cast<double>(steps)/static_cast<double>(frames);
+    };
+    double vanFps=0,vanSim=0,vanSpf=0,optFps=0,optSim=0,optSpf=0;
+    u64 vanClamped=0,optClamped=0;
+    runOverload(false,vanFps,vanSim,vanSpf,vanClamped);
+    runOverload(true,optFps,optSim,optSpf,optClamped);
+    Expect(vanClamped==0 && vanFps<17.0 && vanSpf>2.95,"vanilla locks into 3-tick catch-up spiral (~15.8 FPS)",vanFps,vanSpf);
+    Expect(optClamped>0 && optFps>40.0 && optSpf<1.05,"OverloadPace delivers >40 FPS (~43.8 FPS, 1 step/frame)",optFps,optSpf);
+    Expect(optFps>vanFps*2.5,"OverloadPace gives >2.5x FPS gain under 20.2 ms sustained overload",optFps,vanFps);
+    Expect(optSim>vanSim*0.90,"simspeed stays within 10% of vanilla while tripling display responsiveness",optSim,vanSim);
+
+    // 3. Borderline overload (18 ms/step) + clean recovery under 60 Hz VSync (no 0-tick frames, only fast 1-tick work).
+    {
+        OverloadPace op{};
+        std::uint32_t clamped=0;
+        op.NoteWork(18*ms,1,tick);
+        op.NoteWork(18*ms,1,tick);
+        const std::uint32_t n=op.Apply(2,true,clamped);
+        Expect(n==1 && clamped==1 && op.overloaded,"borderline 18 ms sustained work enters overload before 2-tick stutter");
+        // Combat ends under 60 Hz VSync: work drops to 8 ms (well below 15/16 of 16.68 ms) while rawTicks stays 1.
+        for(unsigned i=0;i<OverloadPace::kRecoverFastSteps-1;++i) {
+            op.Apply(1,true,clamped);
+            op.NoteWork(8*ms,1,tick);
+            Expect(op.overloaded,"hysteresis holds overload until kRecoverFastSteps fast steps complete");
+        }
+        op.Apply(1,true,clamped);
+        op.NoteWork(8*ms,1,tick);
+        Expect(!op.overloaded,"recovers cleanly from overload under 60 Hz VSync");
+    }
+    // 4. Uncapped recovery: a single 0-tick frame immediately clears overload.
+    {
+        OverloadPace op{};
+        std::uint32_t clamped=0;
+        op.NoteWork(22*ms,1,tick);
+        op.NoteWork(22*ms,1,tick);
+        op.Apply(2,true,clamped);
+        Expect(op.overloaded,"entered overload");
+        const std::uint32_t n=op.Apply(0,true,clamped);
+        Expect(n==0 && clamped==0 && !op.overloaded,"0-tick frame immediately clears overload");
+    }
+}
 }  // namespace
 
 int main() {
+    {
+        std::mt19937 random(20261226);
+        std::uniform_real_distribution<float> value(-500.0f,500.0f);
+        float source[16*64+1],expected[16*64],output[16*64+1],d[16];
+        bool exact=true;
+        for(int trial=0;trial<256;++trial) {
+            for(float& x:source)x=value(random);
+            for(float& x:d)x=value(random);
+            const float* m=source+1;
+            for(int i=0;i<64*16;i+=4)for(int j=0;j<4;++j)
+                expected[i+j]=m[i]*d[j]+m[i+1]*d[4+j]+m[i+2]*d[8+j]+m[i+3]*d[12+j];
+            crew::framerate::MulBonesTo(m,output+1,64,d);
+            crew::framerate::MulBones(source+1,64,d);
+            if(std::memcmp(expected,output+1,sizeof(expected)) || std::memcmp(expected,source+1,sizeof(expected)))exact=false;
+        }
+        Expect(exact,"out-of-place and in-place presentation pose transforms match the scalar rows byte for byte");
+    }
     CapSettings();
     Slots();
     Loop();
@@ -457,6 +566,7 @@ int main() {
     Rigid();
     Scaled();
     InputEdges();
+    OverloadPaceTests();
     std::printf("frame_rate_check: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

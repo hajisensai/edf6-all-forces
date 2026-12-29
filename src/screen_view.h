@@ -1,10 +1,10 @@
 // World points on the screen: the one clip transform every world-to-screen projection of the plugin's HUD, sights,
 // world text and map commands uses, and the picture in the picture's two views of the world on one screen.
 //
-// The view-projection `vp` is the camera's row-vector matrix as the gauge drawer 0x804300 gets it (docs/hud-re.md §0):
+// The view-projection `vp` is the camera's row-vector matrix as the gauge drawer 0x804300 gets it (docs/re/hud-re.md §0):
 // clip[k] = x*vp[k] + y*vp[4+k] + z*vp[8+k] + w*vp[12+k] (w = 1 a point, 0 a direction).
 //
-// The scope's picture in the picture (InfantryScope=2, scope_pip.h, docs/scope-pip-re.md §3): the frame is the
+// The scope's picture in the picture (InfantryScope=2, scope_pip.h, docs/re/scope-pip-re.md §3): the frame is the
 // camera's unmagnified view (the HUD pass's `vp`); the lens round the screen's centre (radius r) is viewport 3's
 // render, the same camera's world matrix (scope_lens.cpp Aim copies it) at the lens's narrow field, its NDC +-1 drawn
 // on +-r px (scope_pip.h LensSample). The same view with a longer focal: a direction `d` px off the centre in the frame

@@ -9,3 +9,10 @@ bool BuildingHooksReady() noexcept;
 // that has no body is no longer drawn and that is all. `record`: of its Preload's table. Told to nobody.
 void DropBuildingPart(unsigned char* object,unsigned char* record) noexcept;
 }  // namespace crew
+
+namespace crew {
+void BuildingViewGone(unsigned record) noexcept;
+void TickBuildingViews() noexcept;
+void ClearBuildingViews() noexcept;
+void BeginBuildingViews() noexcept;
+}

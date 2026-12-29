@@ -1,7 +1,7 @@
 // The CarBase vehicles' AI target: a tactical pick (src/tactical_target.h; the user, 2026-11-29,
-// docs/feedback-1129-tactical-target.md), in place of the stock's nearest enemy.
+// docs/feedback/feedback-1129-tactical-target.md), in place of the stock's nearest enemy.
 //
-// The stock (docs/ground-ai-re.md): object update 0x54BE40 asks the vehicle's slot 14 for a target every +0x514 frames
+// The stock (docs/re/ground-ai-re.md): object update 0x54BE40 asks the vehicle's slot 14 for a target every +0x514 frames
 // and stores it at +0x518, where the AI action 0x661440 aims and fires on it (0x65F6F0: only within the weapon's own
 // reach +0x224 and its aim tolerance +0x2600, and never when the wanted angle had to be clamped to an axis' stop).
 // CarBase's slot 14 0x630890 takes the single nearest enemy (0x54C4B0: the team walk 0x5E0F20 with no range limit, its
@@ -102,6 +102,32 @@ const float* LockPoint(const unsigned char* o) noexcept {
     return reinterpret_cast<const float*>(bones[0]+0x10);
 }
 
+// Prime page permissions only for the first dense search in a Readable
+// cache tick. Several vehicles can ask about the same enemies. Keep no
+// scene pointer, eligibility decision or pose between visits: LockPoint
+// still reads the current table and validates both spans at point of use.
+void PrefetchLockPoints(const tactic::VehicleCandidates<kMaxEnemies>& candidates) noexcept {
+    if(candidates.count<32)return;
+    static thread_local ULONGLONG prepared=~0ull;
+    const auto tick=GetTickCount64();
+    if(prepared==tick)return;
+    prepared=tick;
+    const void* ptrs[kMaxEnemies];
+    int n=0;
+    for(std::size_t i=0;i<candidates.count;++i) {
+        const auto* o=candidates.items[i].obj;
+        if(At<std::uint64_t>(o,kObjBoneCount))ptrs[n++]=At<const void*>(o,kObjBones);
+    }
+    if(n<16)return;
+    // Demand a page first so the ordinary miss path can collect any ready
+    // background answers before PrefetchReadable batches outstanding pages.
+    (void)Readable(ptrs[0],sizeof(void*));
+    edf::PrefetchReadable(ptrs,sizeof(void*),n);
+    int out=0;
+    for(int i=0;i<n;++i)if(Readable(ptrs[i],sizeof(void*)))ptrs[out++]=At<const void*>(ptrs[i],0);
+    edf::PrefetchReadable(ptrs,0x20,out);
+}
+
 // --- A seat's guns, as the seat aim lays them ---
 // Each weapon of the seat (seat 0 the one the stock AI aims, 0x661440 -> 0x65F6F0 with 0; a gunner's its own index): its muzzles' mean and direction
 // (edf::MeanMuzzle, as the shot leaves), its pitch pivot (weapon_mount.h AxisPivot: the root-most bone of its mount the
@@ -144,7 +170,8 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
         gun.drop=gravity && std::isfinite(factor) ? factor*-Dot(g,out.up)/3600.0 : 0.0;
         if(!std::isfinite(gun.speed) || !std::isfinite(gun.drop))continue;
         float barrel=0.0f;
-        if(weaponmount::AxisPivot(v,seat,holders[k],1,gun.pivot)==1) {
+        const auto pivots=weaponmount::GunPivots(v,seat,holders[k],gun.pivot,yawRead);
+        if(pivots.pitch==1) {
             const float d[3]={gun.muzzle[0]-gun.pivot[0],gun.muzzle[1]-gun.pivot[1],gun.muzzle[2]-gun.pivot[2]};
             const float across=Dot(d,out.right),ahead=Dot(d,out.ahead);
             barrel=std::sqrt(across*across+ahead*ahead);
@@ -153,8 +180,7 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
             std::memcpy(gun.pivot,gun.muzzle,12);
         }
         gun.mount=tactic::Mount{-hi,-lo,known,barrel};
-        float yawPivot[3];
-        if(yawRead && weaponmount::AxisPivot(v,seat,holders[k],0,yawPivot)==1) {
+        if(pivots.yaw==1) {
             gun.mount.yawLo=ylo;gun.mount.yawHi=yhi;gun.mount.yawKnown=true;
         }
         gun.yawAngle=yangle;
@@ -256,6 +282,7 @@ void* TacticalPick(unsigned char* v) noexcept {
     reinterpret_cast<VisitFn>(image+kVisitEnemies)(teams,At<std::int32_t>(v,kTeam),&w);
     const std::uint64_t now=GameMs();
     Guns guns;ReadGuns(v,0,guns);
+    PrefetchLockPoints(w.candidates);
     HoldSlot& hold=HoldOf(v,now);hold.seen=now;
     Ranked r[kMaxEnemies];int n=0;
     int heldAt=-1;

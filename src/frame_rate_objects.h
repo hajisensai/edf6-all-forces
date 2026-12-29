@@ -1,5 +1,5 @@
 // Frames above the game's 59.94 Hz, stage 4 (PR-e): every other object's root between two ticks
-// (frame_rate_objects.cpp, docs/unlimited-fps-re.md §4.3.3). Driven by frame_rate_view.cpp only: installed with it
+// (frame_rate_objects.cpp, docs/re/unlimited-fps-re.md §4.3.3). Driven by frame_rate_view.cpp only: installed with it
 // (the frame gate on), sampled and posed at the render recording's first projection (the sample before its player root,
 // the poses after), put back with its poses; and forgotten when the mission's scene is released (mission.cpp).
 #pragma once

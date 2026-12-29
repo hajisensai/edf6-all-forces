@@ -26,6 +26,33 @@ bool Near(double a,double b,double tol) { return std::fabs(a-b)<=tol; }
 
 void CarryChecks() {
     using namespace gravmath;
+    RagdollAnchor field(RagdollAnchor::none),ray(0xCD000005u),miss(42),stale(0xAB000005u);
+    field.Consider(0xFFFFFFFFu,100.f);
+    field.Consider(4,NAN);
+    field.Consider(7,0.f);
+    field.Consider(1,INFINITY);
+    Expect(field.body==RagdollAnchor::none,"no anchor without a usable dynamic body");
+    for(auto* a:{&field,&ray,&miss}) {
+        a->Consider(0,7.f);
+        Expect(a->body==0,"body zero is a valid fallback");
+        a->Consider(0xCD000005u,2.f);
+        a->Consider(8,10.f);
+        a->Consider(9,10.f);
+        a->Consider(0xFFFFFFu,200.f);
+    }
+    Expect(field.body==8 && miss.body==8,"pressure and absent ray hits use the first heaviest valid body");
+    Expect(ray.body==0xCD000005u,"the full requested part id wins regardless of mass or later parts");
+    stale.Consider(0xCD000005u,90.f);
+    Expect(stale.body==RagdollAnchor::none,"a new generation of the same slot cannot replace a saved hit");
+    stale.Consider(0xAB000003u,3.f);
+    Expect(stale.body==0xAB000003u,"another valid part of the same ragdoll keeps its complete id");
+    RagdollAnchor zero(5);
+    zero.Consider(0xAB000005u,10.f);
+    Expect(zero.body==RagdollAnchor::none,"generation zero is not a wildcard");
+    RagdollAnchor unhit(0xFFFFFFFFu);
+    unhit.Consider(0xABFFFFFFu,30.f);
+    unhit.Consider(0xFF000000u,2.f);
+    Expect(unhit.body==0xFF000000u,"all sentinel variants are invalid, a generated slot zero is valid");
     Expect(HoldCap(500.0f)==kHoldMostSpeed && HoldCap(kHoldRefKg)==kHoldMostSpeed,"light things carried at full speed");
     float last=HoldCap(kHoldRefKg);
     for(float kg=3000.0f;kg<=kMostLiftKg;kg*=1.5f) {

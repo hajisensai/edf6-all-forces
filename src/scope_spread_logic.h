@@ -1,5 +1,5 @@
-// The scoped weapons' spread, zoomed or not (src/scope_spread.cpp; docs/scope-accuracy-re.md,
-// docs/feedback-2026-11-21-scope-accuracy.md), pure: no Windows, no game (tests/scope_spread_test.cpp).
+// The scoped weapons' spread, zoomed or not (src/scope_spread.cpp; docs/re/scope-accuracy-re.md,
+// docs/feedback/feedback-2026-11-21-scope-accuracy.md), pure: no Windows, no game (tests/scope_spread_test.cpp).
 //
 // The stock spread (EDF.dll 0x691560, every round's shot matrix): a cone of half angle weapon+0xE14 x weapon+0x378
 // (FireAccuracy), the polar angle drawn uniformly in [0, that] (0x691AFA..0x691B10 -> 0x4E820). Nothing on that path reads
@@ -13,7 +13,7 @@
 #include <cstdint>
 
 namespace crew::scopespread {
-// The weapon table's categories (row +0x10, docs/loadout-re.md §8.1) that are sniper rifles. Root.cpk's scoped rows:
+// The weapon table's categories (row +0x10, docs/re/loadout-re.md §8.1) that are sniper rifles. Root.cpk's scoped rows:
 // Ranger SniperRifle 36, Wing Diver Pale_Long 27; the ported EDF5 / EDF4.1 sniper rifles carry the same categories
 // (edf5port/weapons.json, edf41port/weapons.json "category").
 inline constexpr std::int32_t kSniperRifle=2,kPaleLong=104;

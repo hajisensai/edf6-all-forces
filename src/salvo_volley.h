@@ -1,5 +1,5 @@
 // The salvo store's volleys without the game (src/lockon.cpp ShotHook fires them; tools/sortie_check.cpp checks them;
-// docs/lockon-re.md §3 and §7). The stock burst step (0x6940BC) fires one shot a weapon update and each shot leaves from
+// docs/re/lockon-re.md §3 and §7). The stock burst step (0x6940BC) fires one shot a weapon update and each shot leaves from
 // one muzzle (Weapon_VehicleShoot slot 16, 0x6B3640: muzzle = round % muzzles), so 256 rounds took 256 frames. The
 // plugin's shot fires a volley instead: kVolley rounds back to back, round n from muzzle n % 4 (each of the four rails
 // twice), then FireBurstInterval = kVolleyGap frames to the next volley.

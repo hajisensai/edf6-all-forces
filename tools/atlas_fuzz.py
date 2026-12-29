@@ -1,4 +1,4 @@
-"""python tools/atlas_fuzz.py [seeds] [steps]   (docs/hud-re.md §2.2)
+"""python tools/atlas_fuzz.py [seeds] [steps]   (docs/re/hud-re.md §2.2)
 
 Drive EDF.dll's own glyph-atlas page allocator outside the game and look for two live cells that overlap.
 

@@ -1,5 +1,5 @@
 // The props a crater takes (DESTRUCT v12 props, terraindig::Taken): the map's decorative rocks and the models the FMBs
-// grow, removed through the game's own destruction (terrain_props.cpp, docs/terrain-props-re.md). Game thread only,
+// grow, removed through the game's own destruction (terrain_props.cpp, docs/re/terrain-props-re.md). Game thread only,
 // outside the physics step; what is removed is f(map, events), the same on every machine of a room.
 #pragma once
 #include <cstdint>
@@ -23,10 +23,14 @@ enum class Outcome : std::uint8_t {
 struct Result { Outcome outcome=Outcome::later; float nearest=-1.0f; const char* what=""; };
 bool Install() noexcept;   // after InstallTerrainDestruct's hooks; false: nothing is removed (logged)
 bool Ready() noexcept;
+// Game thread. Keep the nearby foliage audio in sync with tree removal.
+void RetireFallenTrees() noexcept;
+float TreeDensity(const float* position) noexcept;
 // Each request's result in `out` (same order).
 void Remove(const std::vector<Request>& requests,std::vector<Result>& out) noexcept;
-// What the FMBs grew that owns the body `body` (its index in the world), by the game's own table of them: "tree" or "small_object"
-// and its root (the scene's coordinates). nullptr: none of theirs (or no such table now, or not installed).
+// Supply the full native ray ID. Look up its slot in the FMB tree
+// table only while that generation is live. Return "tree" or
+// "small_object" and its local root, or nullptr without a match.
 const char* GrownOf(std::uint32_t body,float* root) noexcept;
 }  // namespace terrainprops
 }  // namespace crew

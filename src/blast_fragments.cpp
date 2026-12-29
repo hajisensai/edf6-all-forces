@@ -1,11 +1,11 @@
-// The blast's fragments in the game (blast_fragments.h; the physics blast_fragments_logic.h; docs/plan-2026-12-16-
+// The blast's fragments in the game (blast_fragments.h; the physics blast_fragments_logic.h; docs/plans/plan-2026-12-16-
 // explosion-model.md §4). All RVAs into EDF.dll 0x678CCB46.
 //
 // The round. A round's burst hands 0x542670 / 0x542490 its own GDI (rcx = core+0x730, the round + 0x870: 0x232616..
-// 0x232689 lea rcx,[rdi+0x730], rdi the core = round+0x140; docs/damage-stats-re.md §7 reads the same); 0x542860 keeps
+// 0x232689 lea rcx,[rdi+0x730], rdi the core = round+0x140; docs/re/damage-stats-re.md §7 reads the same); 0x542860 keeps
 // that pointer at rsp+0x50 (0x5428B2) for its whole pass, so at 0x542FD4's enqueue it is in the caller's frame right
 // above the return address. The round's class (its vtable: BulletBase 0x179E048's descendants, RTTI type descriptor
-// 0x2022E80) gives its body; its velocity is core+0xB90 (m/s, docs/boarding-re.md: the step adds it times 1/60).
+// 0x2022E80) gives its body; its velocity is core+0xB90 (m/s, docs/re/boarding-re.md: the step adds it times 1/60).
 // Anything else (an enemy's death, a script's, a map object's) has no round there: no case.
 //
 // The target. Its armour by its class (gravity.h IsA on the RTTI type descriptors read from EDF.dll's complete object

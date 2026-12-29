@@ -4,7 +4,7 @@
 //   - the slot catalog: bytes, pages, rows, each page's keys unique (the stock in-page check would swap them), each
 //     slot's default the shipped ini's, every *Key of both inis a slot or listed as not one;
 //   - the conflict matrix: every two actions (the plugins' and the stock defaults') on one key in one situation, held
-//     against the list below (docs/plan-2026-10-25-keybinds.md §2 / §3.3: known, waiting on the user, or meant);
+//     against the list below (docs/plans/plan-2026-10-25-keybinds.md §2 / §3.3: known, waiting on the user, or meant);
 //   - every stub decoded: its jumps land on the stock jump table, the stock default and its join, its calls on the
 //     callbacks, its stack moves balanced and aligned.
 //
@@ -127,11 +127,11 @@ std::vector<Bind> Binds() {
     stock("stock WeaponSelect",0x0F,kFoot,1);stock("stock Reload",0x23,kFoot,1);stock("stock Dash/Boost",0x56,kFoot,1);
     stock("stock UseSub",0x2B,kFoot,1);stock("stock CallVehicle",0x17,kFoot,1);
     stock("stock DriveAccel",0x28,kGround,5);stock("stock DriveBrake",0x24,kGround,5);stock("stock HandBrake",0x63,kGround,5);
-    // the drive page's rows as the seat reads them (docs/keyconfig-re.md §8, 0x7A536): 「DriveHorn」 (right) is the seat's RB
+    // the drive page's rows as the seat reads them (docs/re/keyconfig-re.md §8, 0x7A536): 「DriveHorn」 (right) is the seat's RB
     // bit, nothing on the Car; 「TanksAttack2」 (middle) its L3 bit, the Car's horn: free look left the middle button for it
     stock("stock TanksAttack1",0x0C,kGround,5);stock("stock DriveHorn",0x0E,kGround,5);stock("stock TanksAttack2",0x0D,kGround,5);
     stock("stock HeliAttack1",0x0C,kHeli,7);stock("stock HeliAttack2",0x0E,kHeli,7);stock("stock HeliFlight",0x63,kHeli,7);
-    // the plugins' slots and where each is read (docs/plan-2026-10-25-keybinds.md §1)
+    // the plugins' slots and where each is read (docs/plans/plan-2026-10-25-keybinds.md §1)
     const unsigned ctx[kb::kSlotCount]={
         kFoot,kFoot,kFoot,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kRoom,kFoot,kTurret,
         kVehicles,kGround,kGround|kTurret,kGround|kTurret,kGround|kTurret,kVehicles,kVehicles,kVehicles,kGround|kProteus,kFoot,kGunship,
@@ -139,12 +139,12 @@ std::vector<Bind> Binds() {
         kDread,kDread,kDread,kDread,kDread,kDread,
         kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,
         kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,
-        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles};
+        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kVehicles};
     for(int i=0;i<kb::kSlotCount;++i)b.push_back({Narrow(kb::kSlots[i].ini),kb::CodeOfVk(kb::kSlots[i].defaultVk),ctx[i],kb::kSlots[i].page});
     return b;
 }
 // Two actions on one key where both are read (as the defaults ship). Each one is a known overlap: the user's 「好多重叠」
-// (docs/feedback-2026-10-25-keybinds.md) waits on §3.3, or the two are meant to go together. A new pair fails here.
+// (docs/feedback/feedback-2026-10-25-keybinds.md) waits on §3.3, or the two are meant to go together. A new pair fails here.
 const char* const kKnown[]={
     // the common page's Shotcut T and RideRescue E against the plugins' (plan §3.3, the user 2026-10-26: the secondary switch keeps
     // T; the Dreadnought's strafe keeps Q / E)
@@ -302,6 +302,18 @@ void Store() {
     Check(kb::OwnerEnd(kb::Owner::crew)==kb::kSlots[kb::kSlotCount-1].action+1 && kb::OwnerEnd(kb::Owner::turret)==0x58,
           "each owner's end: one past its highest slot");
     Check(kb::SeededEnd(store.data(),kb::Owner::crew)==kb::OwnerEnd(kb::Owner::crew),"seeded: the marker at the crew's end");
+    {
+        std::vector<unsigned char> saved(kb::kStoreSize,0);
+        auto* st=saved.data();
+        *kb::SlotPtr(st,0,0,kb::kMarkerAction[0])=kb::MarkerOf(0x8A,kb::StepsOf(kb::Owner::crew));
+        kb::WriteSynced(st,0,0x89,kb::CodeOfVk('K'));
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot&){return 'O';})==1 &&
+              kb::SlotVk(st,0x89)=='K' && kb::SlotVk(st,0x8A)=='O' && kb::SlotAt(13,9)==kb::SlotOf(0x8A),
+              "only seed the new canopy audio row on an existing save");
+        kb::WriteSynced(st,0,0x8A,kb::kNoAssign);
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot&){return 'O';})==0 && !kb::SlotVk(st,0x8A),
+              "an explicitly unassigned canopy key stays unassigned");
+    }
     // A store seeded by an older catalog (up to 0x70), a key the player changed since: only the slots from 0x70 on are
     // seeded, the player's key kept; then nothing more to seed.
     std::vector<unsigned char> old(kb::kStoreSize,0);
@@ -337,8 +349,8 @@ void Store() {
         kb::WriteSynced(st,0,0x72,kb::kMouseM);
         kb::WriteSynced(st,0,0x3E,kb::kMouseM);
         kb::WriteSynced(st,0,0x5E,kb::CodeOfVk('P'));
-        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==7 &&
-              kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x89)=='P' && kb::SlotVk(st,0x5E)=='P',
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==8 &&
+              kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x89)=='P' && kb::SlotVk(st,0x8A)==0 && kb::SlotVk(st,0x5E)=='P',
               "seed camera and fuze keys; keep the moved seat binding");
         Check(!kb::SlotOf(0x82) && kb::SlotVk(st,0x82)==0x20 && kb::SlotVk(st,kb::kMechJumpAction)==0x04,
               "retired Space cannot override the stock middle mouse jump");

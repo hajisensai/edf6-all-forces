@@ -1,5 +1,5 @@
 // The plugin HUD's one size: how big a design pixel (a pixel at 1080 lines) is on the screen being drawn. Every
-// size, line width, offset and font scale hud.cpp draws is a design value times this (docs/hud-re.md §0.1).
+// size, line width, offset and font scale hud.cpp draws is a design value times this (docs/re/hud-re.md §0.1).
 //
 // The game's own HUD is laid out on the screen it renders to, not on the viewport it is drawn in: the follower
 // gauge (0x804300) sizes its bar 31·uiW/1920 by 3·uiH/1080, its HUD text scales its font by (uiW/1920, uiH/1080)
@@ -39,7 +39,7 @@ inline float FitMap(float requested,float width,float height) noexcept {
     const float limit=horizontal<vertical ? horizontal : vertical;
     return requested<limit ? requested : limit;
 }
-// A font scale for a design font scale (the game's glyphs are rasterized at a fixed size, docs/hud-re.md §2.1:
+// A font scale for a design font scale (the game's glyphs are rasterized at a fixed size, docs/re/hud-re.md §2.1:
 // the font is scaled as everything else is).
 inline float Font(float design,float s) noexcept { return design*s; }
 }  // namespace crew::hudscale

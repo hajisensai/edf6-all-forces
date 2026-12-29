@@ -3,7 +3,7 @@
 //  - a holder hangs on ceil(rounds / perPylon) pylons; spent, its pylons' mass and drag stay;
 //  - a full holder drags what it did before the pylons were split out (the jets' tuning keeps its full-load numbers);
 //  - a stock helicopter's lift per rotor speed and blend scale by its mass ratio: under the game's flight law
-//    (docs/aircraft-re.md §2) a loaded one needs more rotor to hover, climbs and accelerates slower, tops out lower, and a
+//    (docs/re/aircraft-re.md §2) a loaded one needs more rotor to hover, climbs and accelerates slower, tops out lower, and a
 //    spent load (only its pylons left) lies between it and the clean craft.
 #include "../src/store_burden.h"
 #include "../src/store_table.h"
@@ -90,7 +90,7 @@ void Jets() {
     Check(none.mass==1.0f && none.drag==0.0f,"no clean mass: no burden");
 }
 
-// The game's flight law for a stock heli (docs/aircraft-re.md §2), per frame: the horizontal velocity v' = d v + b (k s - d v);
+// The game's flight law for a stock heli (docs/re/aircraft-re.md §2), per frame: the horizontal velocity v' = d v + b (k s - d v);
 // the vertical vy' = lerp(1, vdamp, t) vy + rotor L - g/60 (m/s; Havok's gravity a frame), t the rotor's way from idle to
 // the hover crossover (M g / (60 L), hover rotor), g/60 what the 506's measured hover (aim::kHoverRotor at aim::kHoverLift)
 // holds. climb: vy after 5 s at full rotor, m/s.
@@ -109,7 +109,7 @@ Flight Fly(burden::HeliFlight f) {
 }
 
 void Helis() {
-    const burden::HeliFlight own{34.0f/60.0f,0.0003f};   // the 506's (docs/aircraft-re.md §1)
+    const burden::HeliFlight own{34.0f/60.0f,0.0003f};   // the 506's (docs/re/aircraft-re.md §1)
     const burden::HeliFlight same=burden::Weighed(own,1.0f);
     Check(same.lift==own.lift && same.blend==own.blend,"nothing aboard: its own params");
     Check(burden::Weighed(own,0.5f).lift==own.lift,"a ratio under 1 never lightens it");

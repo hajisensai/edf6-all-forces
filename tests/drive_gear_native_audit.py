@@ -1,5 +1,5 @@
 """Read-only audit of where the cruise gears read each ground vehicle's own top speed (src/drivegear.cpp TopOf;
-docs/vehicle-top-speed-re.md). No game process, no game writes; EDF.dll and Root.cpk are only read as files.
+docs/re/vehicle-top-speed-re.md). No game process, no game writes; EDF.dll and Root.cpk are only read as files.
 
 Usage: python tests/drive_gear_native_audit.py [EDF.dll]
 Without an argument the game is looked up (pylib/gamedir.py); no supported EDF.dll: SKIP (77).

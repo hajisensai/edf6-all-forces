@@ -1,5 +1,5 @@
 // 等级上限的纯逻辑（武器等级 / 护甲拾取点数），weapon_equip.cpp 与 mission_armor_floor.cpp 共用；逆向见
-// docs/weapon-level-cap-re.md §2、§4b。无游戏依赖，tests/level_cap_logic_test.cpp 直接测。
+// docs/re/weapon-level-cap-re.md §2、§4b。无游戏依赖，tests/level_cap_logic_test.cpp 直接测。
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +28,7 @@ constexpr int ArmorCap(bool offline,bool offlineCapOn,int roomSwitch,int nativeC
 // ModeList 一项里用到的三个成员：8 是否在线、9 内容号、10 模式类型（0 离线剧情、1 在线）。
 struct ModeFacts { int online,content,type; };
 // 与线下模式同内容号的联机模式（成员 8 与 10 都是 1）的下标，-1 没有。原版和安装器生成的任务包都是一离线一在线同内容号
-// （docs/mission-list-re.md §7，tools/make_edf5_campaign.py mode_entry）；GetModeNo 也取第一个（类型, 内容号）匹配的。
+// （docs/re/mission-list-re.md §7，tools/make_edf5_campaign.py mode_entry）；GetModeNo 也取第一个（类型, 内容号）匹配的。
 inline int OnlineTwin(const ModeFacts* modes,std::size_t count,int content) noexcept {
     for(std::size_t i=0;modes && i<count;++i)
         if(modes[i].online==1 && modes[i].type==1 && modes[i].content==content)return static_cast<int>(i);

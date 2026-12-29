@@ -132,7 +132,7 @@ one copy, `common/weapon.cpp` `edf::BallisticArc`, which EDF6VehicleCrew's Katyu
   vector 1/60 at `0x176B040` (so m/s); gravity `C+0xBA0` = AmmoGravityFactor (`param+0xB0`) x the world gravity
   vector (`0x231E7B`, the same virtual call as above); `C+0xBB0` the start position.
 - Step (BulletControl `0x233CB0`, also `0x2349D0`): `v += g * 1/60` (`0x233DC4`), then `p += v * 1/60`
-  (`0x233E18..`), the swept segment then ray- and shape-cast (docs/bullet-pass-re.md). Semi-implicit Euler: after n
+  (`0x233E18..`), the swept segment then ray- and shape-cast (docs/re/bullet-pass-re.md). Semi-implicit Euler: after n
   frames a round has fallen `g/3600 * n(n+1)/2`, `g/3600 * n/2` more than the parabola. `Ballistic` aims that much
   over the point (three passes); `pylib/ballistics.py` is the same model in Python, and `tools/selftest.py
   lofted_arc_solver` checks both roots against the per-frame step (miss < 5 cm).
@@ -208,7 +208,7 @@ another plugin's (the bytes are checked, a mismatch leaves the stock pose and lo
 
 - Bindings. The seat's rider input: `seat+0x2B0` byte 1 = a pad, 0 = keyboard and mouse; `seat+0x2E8` the pad's
   buttons as a word (A 0x01, B 0x02, X 0x04, Y 0x08, LB 0x10, RB 0x20, L3 0x40, R3 0x80). Confidence M: measured on the
-  506 (EDF6VehicleCrew `docs/stores-re.md` §4) and read the same way by its heli and artillery code; every vehicle
+  506 (EDF6VehicleCrew `docs/re/stores-re.md` §4) and read the same way by its heli and artillery code; every vehicle
   seat is the one class (stride `0x340`), whose input the human code copies before the vehicle's slot 55 runs. The
   keyboard is read with `GetAsyncKeyState` while one of the game's windows is in front (the keys' mapping to those
   bits depends on the game's key setup).
@@ -224,7 +224,7 @@ another plugin's (the bytes are checked, a mismatch leaves the stock pose and lo
   (`edf::MeanMuzzle`) in the vehicle's frame, the flight time taken to the lead point itself until it moves under 1 cm.
 - The lead-circle mode (`AimMode` / `AimModeKey` / `AimModeButton`: the turret the player's, a circle and a bore cross
   drawn from the same solve) was removed on 2026-10-25 (the user: "这个自动瞄准是不是多余了一个版本，删掉一个"): the
-  stock vehicle HUD of EDF6VehicleCrew draws its own lead mark for the gun the player aims (its `docs/hud-re.md` §7.3),
+  stock vehicle HUD of EDF6VehicleCrew draws its own lead mark for the gun the player aims (its `docs/re/hud-re.md` §7.3),
   and under its turret camera an unlocked turret already follows the view. `TurretReadoutV1` keeps its layout; the
   fields only that mode filled are sent empty (`common/edf/aimlink.h`).
 - Needs an in-game check: the bindings reaching `+0x2E8` in a flak / tank seat (the `PILOT` and `LOCK` log lines say

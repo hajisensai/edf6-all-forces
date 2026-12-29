@@ -341,7 +341,7 @@ int main(int argc,char** argv) {
             MigrateMissionPackSave(gs.data());
             Check(save[packs::kClear+3]==1 && save[0]==3,"a second load moves nothing");
             // a save of a pack without a record whose layout cannot be told: left as it is, only the log says so (no
-            // popup since 2026-10-25, docs/feedback-2026-10-25-range-unlock.md), and the same judgement logged once
+            // popup since 2026-10-25, docs/feedback/feedback-2026-10-25-range-unlock.md), and the same judgement logged once
             const auto count=[](const std::string& text,const char* what){
                 std::size_t n=0;
                 for(std::size_t at=text.find(what);at!=std::string::npos;at=text.find(what,at+1))++n;

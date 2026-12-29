@@ -1,5 +1,5 @@
 // Support units (SupportUnitBullet01: the Air Raider's and Fencer's life vendors, power posts, guard posts...) stick to
-// allies as to anything else, after KittopiaCreator's SupportUnitCanBePlacedOnAllies patch (docs/supportunit-allies-re.md).
+// allies as to anything else, after KittopiaCreator's SupportUnitCanBePlacedOnAllies patch (docs/re/supportunit-allies-re.md).
 // The rounds' hit filter 0x232BCF drops a hit on an ally (the object's team +0x314 against the round's +0xA00 in the
 // teams' table: 1) when the round's bullet part (+0x140) has +0xA27 or +0xA28 set: the round flies through allies. The
 // SupportUnitBullet01 ctor 0x2AB680 runs with +0x140+0xA28 (the round's +0xB68) set, so a unit thrown at a teammate

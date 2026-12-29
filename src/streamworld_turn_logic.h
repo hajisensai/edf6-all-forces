@@ -1,4 +1,4 @@
-// Whether a tank that is not still turns on the spot or slides (src/streamworld.cpp DropStep; docs/streamworld-re.md §14.9): an
+// Whether a tank that is not still turns on the spot or slides (src/streamworld.cpp DropStep; docs/re/streamworld-re.md §14.9): an
 // empty stock tank keeps turning round a point kArm ahead of its hull's origin, so the origin alone moves 5 cm in half a second
 // while nothing carries the tank anywhere. No game, no Windows: tools/streamworld_shift_check.cpp drives it.
 #pragma once

@@ -1,4 +1,4 @@
-// stepobj's periods (common/edf/step_objects.h, docs/step-objects-re.md): the System's release 0x1197680 (its three
+// stepobj's periods (common/edf/step_objects.h, docs/re/step-objects-re.md): the System's release 0x1197680 (its three
 // calls) and its teardown 0x11956C0 (its 25 calls, one a tail jump), both void(System*). Every site or stepobj stays
 // off: a release or a teardown not seen would leave a period trusting freed objects.
 #include "step_objects_hook.h"

@@ -3,7 +3,7 @@
 // The Chinese and Japanese follow the game's own words where it has them (its text tables, Root.cpk
 // ETC/TEXTTABLE_STEAM.*.TXT_SGO): 飞弹 / 飛彈 / ミサイル, 机炮 / 機砲 / 機関砲, 加农炮 / 加農砲 / キャノン, 装填 / 裝填 / リロード,
 // 载具 / 載具 / ビークル, 坐席 / 座席, 驾驶席, 准星, 加速, 减速, 替换武器, 鼠标左键 / 滑鼠左鍵 / マウス左ボタン; the plugin's own
-// units by the names README.md gives them (炮舰机, 潜水母舰, 钻头战车, 深渊爬行者, 人偶无人机 ...).
+// units by the names docs/manual gives them (炮舰机, 潜水母舰, 钻头战车, 深渊爬行者, 人偶无人机 ...).
 
 // --- Over a friendly NPC vehicle (hud.cpp Readouts) ---
 HUDTEXT(readoutGuns,L"  G %d",L"  机炮 %d",L"  機砲 %d",L"  機関砲 %d")
@@ -384,6 +384,7 @@ HUDTEXT(kindNpc,L"npc",L"NPC",L"NPC",L"NPC")
 HUDTEXT(areaTurning,L"AREA EDGE: TURNING BACK",L"接近边界：正在返航",L"接近邊界：正在返航",L"エリア境界：旋回中")
 HUDTEXT(areaAhead,L"AREA EDGE AHEAD: TURN BACK",L"前方边界：请返航",L"前方邊界：請返航",L"前方エリア境界：引き返せ")
 HUDTEXT(warnArea,L"AREA EDGE",L"区域边界",L"區域邊界",L"エリア境界")
+HUDTEXT(boardingCancel,L"BOARDING   Press board again to cancel",L"登乘中   再按搭乘键取消",L"登乘中   再按搭乘鍵取消",L"搭乗中   搭乗ボタンをもう一度押すと中止")
 HUDTEXT(boardingEntry,L"BOARDING ENTRANCE  %d m",L"登乘入口  %d m",L"登乘入口  %d m",L"搭乗口  %d m")
 HUDTEXT(cmdHintPressKey,L"PRESS %ls TO COMMAND",L"按 %ls 键进行指挥",L"按 %ls 鍵進行指揮",L"%ls キーで指揮")
 HUDTEXT(boardingReady,L"BOARD AT THIS ENTRANCE",L"在此按上车键",L"在此按上車鍵",L"ここで搭乗ボタン")
@@ -607,7 +608,7 @@ HUDTEXT(npcScript,L"SCRIPT",L"剧情控制",L"劇情控制",L"シナリオ制御
 HUDTEXT(npcHold,L"HOLD",L"驻守",L"駐守",L"待機")
 HUDTEXT(npcEscort,L"ESCORT",L"护送",L"護送",L"護衛")
 
-// --- The Sazabi (hud.cpp SazabiPanel; README 沙扎比) ---
+// --- The Sazabi (hud.cpp SazabiPanel; docs/manual 沙扎比) ---
 HUDTEXT(sazabiTitle,L"SAZABI",L"沙扎比",L"沙薩比",L"サザビー")
 HUDTEXT(sazabiThruster,L"THRUSTER",L"推进器",L"推進器",L"スラスター")
 HUDTEXT(sazabiRifle,L"BEAM RIFLE",L"光束步枪",L"光束步槍",L"ビームライフル")
@@ -1206,6 +1207,7 @@ HUDTEXT(kbCameraFollow,L"Camera: follow / fixed",L"摄像机：跟随 / 固定",
 HUDTEXT(kbCameraOff,L"Camera: turn off",L"摄像机：关闭",L"攝影機：關閉",L"カメラ：オフ")
 HUDTEXT(kbCameraPip,L"Camera: show / hide inset",L"摄像机：显示 / 隐藏小窗",L"攝影機：顯示 / 隱藏小窗",L"カメラ：小窓の表示切替")
 HUDTEXT(kbCameraPhoto,L"Capture: photo",L"拍摄：拍照",L"拍攝：拍照",L"撮影：静止画")
+HUDTEXT(kbWindCanopy,L"Toggle cockpit wind noise",L"切换座舱风声开闭",L"切換座艙風聲開閉",L"操縦席の風切り音切替")
 HUDTEXT(kbAmmoFuze,L"Cycle fuze / ammo mode",L"切换引信 / 弹种模式",L"切換引信 / 彈種模式",L"信管・弾種切替")
 HUDTEXT(kbCameraRecord,L"Capture: start / stop recording",L"拍摄：开始 / 停止录像",L"拍攝：開始 / 停止錄影",L"撮影：録画開始 / 停止")
 HUDTEXT(heliHoverActive,L"HOVER",L"悬停",L"懸停",L"ホバー")

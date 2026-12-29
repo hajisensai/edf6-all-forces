@@ -1,5 +1,5 @@
 // The stock weapon gauges where our HUD lists the weapons (the user, 2026-10-06: "删掉原版挂载和油料显示。选择挂载等改成
-// 我们自己的hud显示"; ini HideStockGauges), and the fuel tank they showed (docs/hud-re.md §9).
+// 我们自己的hud显示"; ini HideStockGauges), and the fuel tank they showed (docs/re/hud-re.md §9).
 //
 // The stock vehicle gauge is a HUiHudWeapon of its own (layout lyt_HudWeaponGuageVehicle: a pool of 5 "WeaponGuage"
 // panels, each a name, rounds and magazine; the instance's +0xC60 set by its constructor, 0x82DBEF). Its update (vtable
@@ -20,7 +20,7 @@
 // the update casts it) must be in that vehicle: a second local player's gauge is left alone.
 //
 // The armor gauge (the user, 2026-10-09: "上了载具以后，可以把原版的左上角的血条hud隐藏吧，我们已经有自制的hud了";
-// docs/hud-re.md §9.3): HUiHudPowerGuage (vtable 0x17FCC98; the player's armor and the vehicle's durability, top left)
+// docs/re/hud-re.md §9.3): HUiHudPowerGuage (vtable 0x17FCC98; the player's armor and the vehicle's durability, top left)
 // is hidden as one layout while the same cover holds for its player (the HUD of ours lists the vehicle they ride, and
 // draws its durability), by its root node's shown flag: stock_armor_hud.h. Its update (slot 1, 0x827010) is chained and
 // the flag written after it, on its own thread: no draw call skipped, nothing else in the layout touched. The player's
@@ -35,12 +35,14 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "heli.h"
+#include "aircraft_class.h"
 #include "vhud.h"
 #include "npcai.h"
 #include "support_call.h"
 #include "transport.h"
 #include "memory.h"
 #include "stock_armor_hud.h"
+#include "stock_weapon_icon.h"
 #include "enemy_control.h"
 #include <cmath>
 #include <cwchar>
@@ -125,6 +127,44 @@ using UpdateFn=void(__fastcall*)(unsigned char*,void*);
 using CastFn=void*(__cdecl*)(void*,long,void*,void*,int);
 UpdateFn nextUpdate=nullptr,nextArmor=nullptr;
 bool gaugeOk=false,fuelOk=false,armorOk=false,weaponRootOk=false;
+
+// At 0x8329B3 the non-vehicle layout writes through a second,
+// separately locked widget even when it acquired no control block.
+// Delay only its WeaponIcon branch until the binding exists. Never
+// invent a widget or take ownership of the game's lookup result.
+thread_local weaponicon::Frame* iconFrame=nullptr;
+thread_local bool waitingForIcon=false;
+void __fastcall WeaponLayout(unsigned char* g,void* context) {
+    weaponicon::Frame lease(iconFrame,g,reinterpret_cast<weaponicon::Release>(image+weaponicon::kRelease));
+    reinterpret_cast<UpdateFn>(image+weaponicon::kLayout)(g,context);
+}
+weaponicon::Ref* __fastcall FindIcon(void* owner,weaponicon::Ref* out,const void* key) {
+    auto* g=static_cast<unsigned char*>(owner);
+    bool deferred=false;
+    auto* result=weaponicon::Find(iconFrame,owner,out,key,g+weaponicon::kImage,
+        reinterpret_cast<weaponicon::Lock>(image+weaponicon::kLock),
+        reinterpret_cast<weaponicon::Lookup>(image+weaponicon::kSymbol),deferred);
+    if(deferred) {
+        g[kGaugeDirty]=1;
+        if(!waitingForIcon)Log("GAUGE WeaponIcon deferred layout=%d child=%d control=%d",
+            iconFrame!=nullptr,At<const void*>(g,weaponicon::kImage)!=nullptr,
+            At<const void*>(g,weaponicon::kImage+8)!=nullptr);
+    } else if(waitingForIcon)Log("GAUGE WeaponIcon binding reacquired symbol=%d",result->object!=nullptr);
+    waitingForIcon=deferred;
+    return result;
+}
+bool InstallIconGuard() noexcept {
+    for(const auto& piece:weaponicon::kVersion)
+        if(!Readable(image+piece.at,piece.size) || !weaponicon::Same(image,piece))return false;
+    auto** slot=reinterpret_cast<void**>(image+weaponicon::kSlot);
+    if(!Readable(slot,sizeof *slot) || *slot!=image+weaponicon::kLayout)return false;
+    // The outer slot alone is a transparent forwarding call. Only arm
+    // the optional symbol lookup after that scope is guaranteed.
+    if(!PatchVtableSlot(slot,image+weaponicon::kLayout,reinterpret_cast<void*>(&WeaponLayout)))return false;
+    bool changed=false;
+    return RedirectCall(image+weaponicon::kCall,image+weaponicon::kSymbol,reinterpret_cast<void*>(&FindIcon),changed);
+}
+
 
 // The armor gauges' holds (stock_armor_hud.h), in the mission `armorGeneration` (ResetStockGauges begins another).
 maphud::Record armorHolds[armorhud::kGauges]{};
@@ -273,7 +313,7 @@ bool AllMatch(const Sig* sigs,std::size_t n) noexcept {
 }
 
 std::size_t TankOf(const void* v) noexcept {
-    if(IsHelicopter(v))return kHeliTank;   // the plugin's aircraft are 506 bodies: helicopters too
+    if(IsHelicopter(v) || aircraft::Dedicated(v))return kHeliTank;   // the fuel layout is shared
     const void* const vt=At<const void*>(v,0);
     return vt==image+kVt503 ? kBike503Tank : vt==image+kVt511 ? kBike511Tank : 0;
 }
@@ -326,6 +366,8 @@ bool InstallStockGauges() noexcept {
     if(current!=image+kUpdate)Log("HOOK stockgauge: chaining onto %p (another plugin)",current);
     nextUpdate=reinterpret_cast<UpdateFn>(current);
     gaugeOk=PatchVtableSlot(reinterpret_cast<void**>(image+kUpdateSlot),current,reinterpret_cast<void*>(&UpdateHook));
+    const bool guarded=gaugeOk && InstallIconGuard();
+    Log("HOOK stockgauge WeaponIcon lifetime=%d",guarded);
     weaponRootOk=gaugeOk && AllMatch(kWeaponRootSigs,std::size(kWeaponRootSigs));
     Log("HOOK stockgauge gauge=%d weaponRoot=%d (the weapon gauges give way while the player controls an enemy)",gaugeOk,weaponRootOk);
     return gaugeOk;
@@ -364,9 +406,9 @@ void ResetStockGauges() noexcept {
     SetStockGaugeCover(false);
 }
 
-// The display weapon has one round. The actual supply lives on the 506 body.
+// The display weapon has one round. The fuel tank is shared by both airframe layouts.
 bool RefillAircraftFuel(unsigned char* v) noexcept {
-    if(!fuelOk || !v || !IsHelicopter(v) || !Readable(v,kHeliTank+kTankLeft+4))return false;
+    if(!fuelOk || !v || (!IsHelicopter(v) && !aircraft::Dedicated(v)) || !Readable(v,kHeliTank+kTankLeft+4))return false;
     unsigned char* const tank=v+kHeliTank;
     const float capacity=At<float>(tank,kTankCapacity);
     if(!tank[kTankOn] || !std::isfinite(capacity) || !(capacity>0.0f))return false;

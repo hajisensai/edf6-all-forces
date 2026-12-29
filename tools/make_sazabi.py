@@ -1,4 +1,4 @@
-"""Writes the Sazabi (src/sazabi.cpp, docs/gundam-plan.md, pylib/vcobjects.py JETS[SAZABI_JET]) into <game>/Mods:
+"""Writes the Sazabi (src/sazabi.cpp, docs/plans/gundam-plan.md, pylib/vcobjects.py JETS[SAZABI_JET]) into <game>/Mods:
 
   Mods/OBJECT/EDF6VC_SAZABI.MRAB     the mech: the user's model folder (tools/prep_sazabi.py) on the plugin's
                                      skeleton, in the Blacker's hull material and three glowing copies of
@@ -70,7 +70,7 @@ def check(files: dict[str, bytes]) -> None:
         assert v['animation_model'][0] == ['app:/object/v506_heli.mrab', 'v506_heli.mdb'], v['animation_model'][0]
         return
     assert JET.model == (f'app:/object/{sz.OUT_ARC.lower()}', sz.OUT_MDB) and JET.file == sz.OUT_ARC, JET
-    assert JET.cas is None, JET.cas   # the V506's: a CAS naming our bones would write them back to bind (docs/sazabi-re.md §2)
+    assert JET.cas is None, JET.cas   # the V506's: a CAS naming our bones would write them back to bind (docs/re/sazabi-re.md §2)
     assert v['xgs_scene_object_class'] == 'Vehicle506_Helicopter', v['xgs_scene_object_class']
     assert not model_lod.check_files(files), model_lod.check_files(files)   # the LOD table model_lod.finish adds
     assert v['animation_model'][0][:2] == list(JET.model) and v['animation_model'][1] == 'app:/object/v506_heli.cas',         v['animation_model'][:2]

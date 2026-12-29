@@ -15,7 +15,8 @@ bool MoveRider(unsigned char* vehicle,unsigned from,unsigned to) noexcept;
 // cockpit's boot, cockpit_instruments.h kBootSteps). A vehicle the crew table has no room for reads as never started.
 bool VehiclePowered(const void* vehicle) noexcept;
 void PowerVehicle(const void* vehicle) noexcept;
-// The vehicle class (crew.cpp kClasses) of an object by its vtable, -1 for anything else (a board-able vehicle or not).
+// An opaque vehicle class ID, including the dedicated wing, or -1 for non-vehicles.
+// This is not necessarily an index into the native hook table.
 int VehicleClassOf(const void* object) noexcept;
 // The seat buttons `vehicle`'s stock player input tests in its seat `seat` (seat_switch_logic.h CarPadReads: the Car's
 // path, a Grape's driver A / LB / L3 horn), 0 for the classes that read none (or are not reversed).

@@ -1,4 +1,4 @@
-// The stock HUD's switch while the map shows (src/map_stock_hud.h, docs/hud-re.md §11) checked offline: a camera's
+// The stock HUD's switch while the map shows (src/map_stock_hud.h, docs/re/hud-re.md §11) checked offline: a camera's
 // +0x200 byte driven through the frames the camera hook sees (map.cpp StockHud: hide while the map's view is on it) and
 // the scripts' SetPlayerHudShow writes (HudShowHook): held at 0 while the map shows, put back when it stops, whatever
 // stopped it (the map closed, the hook's fault dropping camSide, a new mission), and a mission's own hide or show made

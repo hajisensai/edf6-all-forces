@@ -2,7 +2,7 @@
 // The War Thunder recordings the ground vehicles' guns, the explosions and the rounds going by are layered from, and the
 // turret's and the loader's (jetaudio.cpp kWtFor), the rounds hitting armour (hitsound.cpp), the engines
 // (sound_engine.h) and the jets' air (jet_air.h: the passby, the wind, the airframe under g)
-// (docs/feature-wt-sound.md): each a group of variants, installed as Mods/Plugins/<dll name>_wt/<name>_<1..n>.wav (16-bit PCM 48 kHz, mono or stereo), made from
+// (docs/plans/feature-wt-sound.md): each a group of variants, installed as Mods/Plugins/<dll name>_wt/<name>_<1..n>.wav (16-bit PCM 48 kHz, mono or stereo), made from
 // GaijinEntertainment/fmod_studio_warthunder_for_modders by tools/wt_sound.py (its table says which file each one is;
 // assets/sound/wt/SOURCE.md lists them). tools/wt_sound.py and tests/wt_sound_test.py read this list: the same names,
 // the same counts. A group with a variant missing is not loaded (logged once): its layer stays silent.

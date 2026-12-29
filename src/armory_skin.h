@@ -1,5 +1,5 @@
 #pragma once
-// 整备 screen skin (docs/plan-2026-11-24-ui-rewrite.md stage 2): every element's geometry as quads and corner colours,
+// 整备 screen skin (docs/plans/plan-2026-11-24-ui-rewrite.md stage 2): every element's geometry as quads and corner colours,
 // pure (no D3D) so the offline test (tests/armory_skin_test.cpp) checks shapes, colours and the layout, and
 // src/armory_draw.cpp only hands the quads to uigpu::Painter::QuadColours. Design space 1920 x 1080 (the stock UI's).
 // Corner order is the Painter's: top-left, top-right, bottom-left, bottom-right (a triangle strip: TL TR BL / TR BL BR).

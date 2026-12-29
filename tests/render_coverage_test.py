@@ -1,0 +1,249 @@
+'''Asset-free checks for the RCOV parser and its C++ wire format.'''
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'pylib'))
+import render_coverage as rc
+sys.path.insert(0, str(ROOT / 'tools'))
+import render_coverage_sources as scan
+import srcscan
+
+
+BEGIN = ('[12:34:56.789] RCOV begin version=1 goal=1 sites=52 tap=FFFFFFFFFFFFC '
+         'owner=1 changed=2 failed=0 thread=112')
+OPS1 = 'RCOV ops frame=1 part=1 data=10F8CE.0.1.2,10F8CE.1.3.6,10F8CE.7.3.6,10F8CE.4.7.1,'
+OPS2 = 'RCOV ops frame=1 part=2 data=0.2.5.3,0.1.9.1,0.8.7.5,0.0.12.2,0.0.8.4,'
+FRAME = 'RCOV frame id=1 worlds=2 calls=30 rows=9 parts=2 untrusted=5 other=9 spill=0 conflict=1'
+END = 'RCOV end frames=1 goal=1 reason=complete losses=1 menu=2 otherWorld=0 otherPresent=0 lateOwners=0'
+SAMPLE = [BEGIN, OPS1, 'other log line', OPS2, FRAME, END]
+
+
+class Coverage(unittest.TestCase):
+    def test_cpp_enum_order(self):
+        header = (ROOT / 'src/render_coverage.h').read_text(encoding='utf-8-sig')
+        for name, expected in [('Op', rc.OPS), ('Path', rc.PATHS)]:
+            body = re.search(rf'enum class {name}\s*:\s*unsigned char\s*{{([^}}]+)}}', header)[1]
+            self.assertEqual(tuple(x.strip() for x in body.split(',')), expected + ('Count',))
+
+    def test_complete(self):
+        s = rc.parse(SAMPLE)
+        self.assertTrue(s['finished'])
+        self.assertEqual(s['scope'], 'observed_calls_only')
+        self.assertEqual(s['catalog'], dict(tap=50, owner=1, changed=1))
+        self.assertEqual(s['sites'][0]['family'], 'unattributed')
+        self.assertEqual(s['sites'][1]['family'], 'field')
+        self.assertEqual(s['sites'][1]['rva'], '0x10F8CE')
+        self.assertEqual(s['frames'][0]['worlds'], 2)
+        totals = s['totals']
+        self.assertEqual(totals['calls'], 30)
+        self.assertEqual(totals['observed_main'], 12)
+        self.assertEqual(totals['game11'], 6)  # DrawIndexed + DispatchIndirect, no list expansion
+        self.assertEqual(totals['native12'], 6)  # excludes opaque indirect and proof
+        self.assertEqual(totals['opaque'], 3)
+        self.assertEqual(totals['unknown'], 5)
+        self.assertEqual(totals['untrusted'], 5)
+        self.assertEqual(totals['other'], 9)
+        self.assertEqual(totals['conflict'], 1)
+        self.assertEqual(totals['by_path']['Proof12'], 6)
+        self.assertEqual(totals['by_op']['Dispatch']['Bridge11'], 1)
+        self.assertEqual(sum(totals['by_path'].values()), totals['calls'])
+        self.assertEqual(json.loads(json.dumps(s)), s)
+        report = '\n'.join(rc.report(s))
+        self.assertIn('changed | ? | ? | ?', report)
+        self.assertNotIn('%', report)
+
+    def test_v1_and_v2_masks_cover_the_same_original_sites(self):
+        # The new list point precedes uploads and FXAA. Keep the old FXAA
+        # owner bit in a v1 capture when the reader also knows the new site.
+        old = ('RCOV begin version=1 goal=1 sites=52 tap=7FFCFFFFFFFF0 '
+               'owner=800300000000F changed=0 failed=0 thread=70012')
+        new = ('RCOV begin version=2 goal=1 sites=53 tap=FFFFF7FFFFFFF '
+               'owner=10000080000000 changed=0 failed=0 thread=17 delayMs=5000 waitedMs=5014')
+        empty = 'RCOV frame id=1 worlds=1 calls=0 rows=0 parts=0 untrusted=0 other=0 spill=0 conflict=0'
+        old_result = rc.parse([old, empty, END])
+        self.assertEqual(old_result['catalog'], {'tap': 45, 'owner': 7})
+        previous = {s['rva']: s['disposition'] for s in old_result['sites']}
+        self.assertNotIn('0x113D569', previous)
+        self.assertEqual(previous['0x117884D'], 'owner')
+        with self.assertRaises(ValueError):
+            rc.parse([old.replace('sites=52', 'sites=53'), empty, END])
+        new_result = rc.parse([new, empty, END])
+        current = {s['rva']: s['disposition'] for s in new_result['sites']}
+        self.assertEqual(current['0x117884D'], 'owner')
+        self.assertIn('0x113D569', current)
+
+    def test_v2_opaque_and_invalid_lists(self):
+        header = ('RCOV begin version=2 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                  'owner=0 changed=0 failed=0 thread=7 delayMs=5000 waitedMs=5014')
+        packets = 'RCOV ops frame=1 part=1 data=113D569.0.12.4,113D569.8.12.1,10F8CE.1.3.3,'
+        close = 'RCOV frame id=1 worlds=1 calls=8 rows=3 parts=1 untrusted=1 other=0 spill=0 conflict=0'
+        result = rc.parse([header, packets, close, END])
+        totals = result['totals']
+        self.assertEqual(totals['calls'], 8)
+        self.assertEqual(totals['opaque'], 5)
+        self.assertEqual(totals['unknown'], 1)
+        self.assertEqual(totals['untrusted'], 1)
+        self.assertEqual(totals['observed_main'], 3)
+        self.assertEqual(totals['game11'], 0)
+        self.assertEqual(totals['by_op']['CommandList'], {'Game11': 4, 'Unknown': 1})
+        self.assertIn('| 0x113D569 | deferred | CommandList | tap | 0 | 0 | 1 | 5 | 5 |', list(rc.report(result)))
+        for wrong in [header.replace('waitedMs=5014', 'waitedMs=4999'),
+                      header.replace('delayMs=5000', 'delayMs=600001'),
+                      header.replace('sites=53', 'sites=52'), header.split(' delayMs=')[0]]:
+            with self.assertRaises(ValueError):
+                rc.parse([wrong, packets, close, END])
+
+    def test_all_operations(self):
+        rows = ''.join(f'0.2.{i}.1,' for i in range(len(rc.OPS)))
+        log = [BEGIN, 'RCOV ops frame=1 part=1 data=' + rows,
+               f'RCOV frame id=1 worlds=1 calls={len(rc.OPS)} rows={len(rc.OPS)} parts=1 '
+               'untrusted=0 other=0 spill=0 conflict=0', END]
+        totals = rc.parse(log)['totals']
+        self.assertEqual(set(totals['by_op']), set(rc.OPS))
+        self.assertEqual(totals['observed_main'], 0)
+        self.assertEqual(totals['unknown'], 1)
+        self.assertEqual(totals['opaque'], 3)
+
+    def test_large_integer_and_spill(self):
+        n = 4294967296
+        log = [BEGIN, f'RCOV ops frame=1 part=1 data=0.1.3.{n},0.1.3.7,',
+               f'RCOV frame id=1 worlds=1 calls={n + 7} rows=2 parts=1 '
+               'untrusted=0 other=0 spill=7 conflict=0', END]
+        totals = rc.parse(log)['totals']
+        self.assertEqual(totals['native12'], n + 7)
+        self.assertEqual(totals['spill'], 7)
+        self.assertEqual(totals['no_rva'], n + 7)
+
+    def test_no_evidence_is_not_a_zero_frame(self):
+        for log in ([], ['unrelated log line'], SAMPLE[1:]):
+            with self.assertRaises(ValueError):
+                rc.parse(log)
+        self.assertFalse(rc.parse([BEGIN])['finished'])
+        empty = ('RCOV frame id=1 worlds=1 calls=0 rows=0 parts=0 untrusted=0 other=0 spill=0 conflict=0')
+        self.assertEqual(rc.parse([BEGIN, empty, END])['totals']['calls'], 0)
+
+    def test_source_review_does_not_count_comments_or_strings(self):
+        fixture = """
+        // c->DrawIndexed(3,0,0)
+        const char* label = R"(queue->ExecuteCommandLists(1,cmd))";
+        /* c->Dispatch(1,2,3) */
+        c->Draw(3,0); dc->Dispatch(f(x,y),1,1); coverage::Count(0,op,path);
+        list->DrawInstanced(3,1,0,0);
+        queue->ExecuteCommandLists(1,&batch);
+        labels->Draw(foo,bar,42);
+        ctx->DrawInstancedIndirect(data,0);
+        dc->DispatchIndirect(data,0);
+        """
+        rows = list(scan.inspect(Path('demo.cpp'), fixture))
+        self.assertEqual([r['method'] for r in rows],
+                         ['Draw', 'Dispatch', 'DrawInstanced', 'ExecuteCommandLists',
+                          'Draw', 'DrawInstancedIndirect', 'DispatchIndirect'])
+        self.assertEqual([r['stage'] for r in rows],
+                         ['candidate', 'candidate', 'record', 'queue', 'other-arity', 'candidate', 'candidate'])
+        self.assertEqual([r['nearby'] for r in rows], [False, True, False, False, False, False, False])
+
+    def test_cpu_capture_has_no_gpu_query_dependency(self):
+        def compact(source):
+            return re.sub(r'\s+', '', srcscan.masked(source))
+
+        plugin = srcscan.read('src/plugin.cpp')
+        core = srcscan.read('src/render_coverage.cpp')
+        game = srcscan.read('src/gpufx/gpufx.cpp')
+        gpu = srcscan.read('src/gpufx/gpufx_gpu.cpp')
+        self.assertNotIn('coverage::Install(', compact(plugin))
+        table = compact(srcscan.read('src/module_table.h'))
+        installs = table.split('InstallEntrykInstalls[]={', 1)[1].split('};', 1)[0]
+        self.assertEqual(installs.count('coverage::Install('), 1)
+        self.assertTrue(installs.endswith('{IP::kLast,Id::kRenderCoverage,[](constLoadContext&)noexcept{'
+                                          'coverage::Install(Cfg().enabled&&Cfg().debug);}},'))
+        tick = compact(srcscan.body(game, 'void Tick() noexcept'))
+        self.assertIn('constboolcpuTrace=sessionConfig.debug&&coverage::Requested();', tick)
+        revoke = compact(srcscan.body(game, 'void RevokeScene() noexcept'))
+        gate = '!sceneReleased&&' if revoke else ''
+        if revoke:
+            self.assertIn('sceneReleased=true;', revoke)
+            self.assertIn('coverage::Tick(false);', revoke)
+            scene = game[game.index('void RevokeScene() noexcept'):]
+            self.assertIn('sceneReleased=false;', compact(srcscan.body(scene, 'void Reset() noexcept')))
+        self.assertRegex(tick, re.escape('constbooloffline=' + gate + 'sessionConfig.enabled&&(')
+                         + r'[^;]+\|\|cpuTrace\|\|[^;]*\)&&ConfirmedOfflineSession\(\);')
+        self.assertIn('constbooldebugSession=offline&&cpuTrace;', tick)
+        self.assertIn('coverage::Tick(debugSession);', tick)
+        self.assertNotRegex(srcscan.masked(core), r'\b(?:CreateQuery|CreateQueryHeap|BeginQuery|'
+                                                 r'EndQuery|GetData|GetClockCalibration)\s*\(')
+        # A selected capture stays CPU-only during warm-up and after the
+        # final sample. Neither phase is represented by Enabled().
+        self.assertIn('detail::configured.store(true', core)
+        self.assertNotIn('detail::configured.store(false', core)
+        install = srcscan.body(core, 'bool Install(bool debugRequested) noexcept')
+        self.assertLess(install.index('!Prepare()'), install.index('configured.store(true'))
+        self.assertLess(install.index('configured.store(true'), install.index('phase.store(Phase::Ready'))
+
+        profile = srcscan.body(game, 'struct StockProfile')
+        make = compact(srcscan.body(profile, 'bool Make(ID3D11DeviceContext* context) noexcept'))
+        self.assertLess(make.index('if(coverage::Requested())returnfalse;'), make.index('CreateQuery('))
+        begin = compact(srcscan.body(game, 'void WorldBegin('))
+        end = compact(srcscan.body(game, 'void WorldEnd('))
+        self.assertIn('&&!coverage::Requested())stockProfile.ViewBegins(context);', begin)
+        self.assertIn('if(!coverage::Requested())stockProfile.ViewEnds(context);', end)
+        self.assertIn('if(stockProfile.state==0&&!coverage::Requested())stockProfile.state=1;', end)
+        self.assertIn('vp.profile=optProbe.load(std::memory_order_relaxed)&&!coverage::Requested();', end)
+
+        initialize = srcscan.body(gpu, 'bool Initialize(ID3D11DeviceContext* value) noexcept')
+        optional = srcscan.body(initialize, 'if(!crew::coverage::Requested())')
+        self.assertTrue(optional and optional.count('CreateQuery(') == initialize.count('CreateQuery(') > 0)
+        draw = compact(srcscan.body(gpu, 'bool Renderer::Draw('))
+        self.assertIn('if(!crew::coverage::Requested())s.ResolveTiming(context);', draw)
+        self.assertIn('constbooltimed=!crew::coverage::Requested()&&!timing.pending;', draw)
+        self.assertIn('constboolprofiled=timed&&view.profile&&', draw)
+        self.assertEqual(draw.count('if(timed){'), 2)
+        self.assertIn('if(timed){context->Begin(timing.disjoint.Get());', draw)
+        self.assertIn('if(timed){context->End(timing.pipeline.Get());', draw)
+
+    def test_newest_session_independent(self):
+        log = SAMPLE + SAMPLE[:4]
+        s = rc.parse(log)
+        self.assertFalse(s['finished'])
+        self.assertEqual(s['totals']['calls'], 0)
+        self.assertEqual(s['partial_chunks'], 2)
+        self.assertEqual(s['sessions'], 2)
+        self.assertTrue(rc.parse(log, 0)['finished'])
+        self.assertEqual(rc.parse(SAMPLE[:-1])['totals']['calls'], 30)
+        self.assertFalse(rc.parse(SAMPLE[:-1])['finished'])
+
+    def test_aborted(self):
+        log = [row.replace('goal=1', 'goal=2').replace('reason=complete', 'reason=offline_exit') for row in SAMPLE]
+        s = rc.parse(log)
+        self.assertEqual(len(s['frames']), 1)
+        self.assertFalse(s['finished'])
+        self.assertIn('offline_exit', '\n'.join(rc.report(s)))
+
+    def test_malformed(self):
+        for old, new in [
+            ('version=1', 'version=2'), ('sites=52', 'sites=53'),
+            ('owner=1', 'owner=0'), ('failed=0', 'failed=1'), ('changed=2', 'changed=4'),
+            ('thread=112', 'thread=0'), ('part=1', 'part=2'), ('part=2', 'part=1'),
+            ('frame=1', 'frame=3'), ('calls=30', 'calls=29'), ('rows=9', 'rows=10'),
+            ('untrusted=5', 'untrusted=6'), ('parts=2', 'parts=1'),
+            ('worlds=2', 'worlds=0'), ('spill=0', 'spill=999'), ('frames=1', 'frames=2'),
+            ('reason=complete', 'reason=stopped'), ('reason=complete', 'reason=good'),
+            ('10F8CE.1.3.6', '10F8CE.1.14.6'), ('10F8CE.0.1.2', '10F8CE.0.0.2'),
+            ('0.8.7.5', '0.9.7.5'), ('0.0.8.4,', '0.0.8.4'), ('0.0.8.4,', '0.0.8.0,'),
+            ('10F8CE.7.3.6', '10F8CE.1.3.6'), ('0.0.8.4,', '0.0.8.18446744073709551616,'),
+        ]:
+            with self.subTest(old=old, new=new):
+                with self.assertRaises(ValueError):
+                    rc.parse([line.replace(old, new) for line in SAMPLE])
+        for log in (SAMPLE + [END], [BEGIN, OPS2, FRAME, END], [BEGIN, OPS1, OPS2, END]):
+            with self.assertRaises(ValueError):
+                rc.parse(log)
+
+
+if __name__ == '__main__':
+    unittest.main()

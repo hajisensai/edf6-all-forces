@@ -1,4 +1,4 @@
-"""The stream world objects probe's verdict (src/streamworld_objects.cpp, docs/streamworld-objects-re.md §4, §6): reads
+"""The stream world objects probe's verdict (src/streamworld_objects.cpp, docs/re/streamworld-objects-re.md §4, §6): reads
 the SWOBJ lines of one run (EDF6VehicleCrew.log, from its last `SWOBJ request queued` on) and prints a PASS / FAIL row an
 unknown, with the costs the run measured.
 

@@ -1,4 +1,4 @@
-// Extra map resource packs (map_packs.h; docs/streamworld-objects-re.md §5.6).
+// Extra map resource packs (map_packs.h; docs/re/streamworld-objects-re.md §5.6).
 //
 // Open (worker thread, its Havok memory router up the way WorkThread_MapPreLoad 0x11D820 sets it):
 //   MapResource made the way the map load makes its own (0x117F90 0x1181C1..0x1182B1, make_shared: a 0x6B8 block from
@@ -20,8 +20,9 @@
 // (the externals table, then its MAC members by 0x1198D0, which the stock path asks next), else an open pack's MAC
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
+#include "streamworld_atlas.h"
+#include "gpufx/gpufx_world_mesh.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
-#include "map_pack_names.h"      // Windows.h
 #include "edf41classes.h"        // AtGameShutdown
 #include "edf_layout.h"
 #include "memory.h"
@@ -29,6 +30,7 @@
 #include <new>
 #include <Windows.h>
 #include <psapi.h>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -126,6 +128,8 @@ struct Pack {
     ULONGLONG closingSince=0,lastCount=0,lastNote=0;
     wchar_t mac[64]{},rab[64]{};
     Cost cost;
+    std::shared_ptr<const gpufx::worldgeo::StreamNames> wanted;
+    std::shared_ptr<const gpufx::worldgeo::Shapes> models;
 };
 Pack packs[kSlots];
 
@@ -134,10 +138,23 @@ LiveList<kSlots> live;
 bool hooked=false;
 
 // The packs' indexes (<name>.IDX beside each, read once at install): per kind, a name -> the pack answering it.
-struct Known { char name[kNameMost+1]{}; };
+struct Known {
+    char name[kNameMost+1]{};
+    std::shared_ptr<gpufx::worldgeo::StreamNames> wanted;
+};
 std::vector<Known> known;
 std::size_t always=0;           // the first of them: every map's (the rest are the loaded place's, PlacePacks)
-Names byName;
+// Keyed by the name ASCII-folded to lower case: the cache lookup 0x18DD30 matches regardless of case (a stock record asks
+// for ktg_yy_tvtower.mdb, the stock RAB's member is ktg_yy_TVTower.mdb), so the index must too.
+using NameIndex=std::array<std::unordered_map<std::wstring,int>,4>;
+// The installer builds the common prefix once, before any place can
+// be requested. A survey worker reads that immutable prefix and builds
+// a separate suffix without touching any active map pack.
+NameIndex byName,placeNames;
+std::vector<Known> commonPacks;
+void FoldCase(std::wstring& s) noexcept {
+    for(wchar_t& c:s)if(c>=L'A' && c<=L'Z')c=static_cast<wchar_t>(c-L'A'+L'a');
+}
 
 // Leases (Ensure): the pack ids one caller's names asked for.
 constexpr int kLeases=64;
@@ -299,6 +316,7 @@ DWORD WINAPI OpenThread(void* arg) {
         LARGE_INTEGER t0;
         QueryPerformanceCounter(&t0);
         unsigned char* const res=p->block+kObject;
+        gpufx::worldgeo::StreamCapture geometry(p->wanted.get());
         reinterpret_cast<OpenFn>(image+kOpen)(res,p->mac,p->rab,true);
         p->cost.openUs=UsSince(t0);
         p->opened=At<const void*>(res,kMacData)!=nullptr && At<std::uint8_t>(res,kRabOk)!=0;
@@ -306,6 +324,25 @@ DWORD WINAPI OpenThread(void* arg) {
             QueryPerformanceCounter(&t0);
             reinterpret_cast<CtorFn>(image+kWarm)(res);
             p->cost.warmUs=UsSince(t0);
+            p->models=geometry.Finish();
+            if(p->models) {
+                const auto& physical=p->models->physical;
+                Log("MAPPACK geometry name=%s expected=%zu physical=%zu surfaces=%zu skirts=%zu bytes=%zu ignored=%u rejected=%u "
+                    "bad_name=%u null_holder=%u bad_header=%u build_failed=%u no_draft=%u unbound=%u dropped=%u ambiguous=%u",
+                    p->name,p->wanted->expected.size(),physical.size(),p->models->names.size(),
+                    p->models->skirts.size(),geometry.Retained(),geometry.ignored,geometry.rejected,geometry.badName,
+                    geometry.nullHolder,geometry.badHeader,geometry.failedBuild,geometry.noDraft,geometry.unbound,
+                    geometry.dropped,geometry.ambiguous);
+                if(physical.size()!=p->wanted->expected.size() || geometry.ambiguous) {
+                    unsigned shown=0;
+                    for(const auto& key:p->wanted->expected) {
+                        const auto found=physical.find(key);
+                        if(found!=physical.end() && !found->second.empty())continue;
+                        Log("MAPPACK missing geometry name=%s key=%ls reason=%s",p->name,key.c_str(),geometry.MissingWhy(key));
+                        if(++shown>=8)break;
+                    }
+                }
+            }
         }
         RouterDown(router);
     }
@@ -340,6 +377,7 @@ void Close(Pack& p,int refs) noexcept {
     p.cost.wsBefore=before.ws;p.cost.privBefore=before.priv;p.cost.wsAfter=after.ws;p.cost.privAfter=after.priv;
     p.cost.heapBefore=before.heap;p.cost.heapAfter=after.heap;
     p.block=nullptr;
+    p.wanted.reset();p.models.reset();
     p.state=State::kNone;
     p.users=0;
     p.closingSince=0;
@@ -464,44 +502,87 @@ void PutBack(unsigned site,unsigned stock) noexcept {
 }
 
 // --- the indexes ---
+bool KindOf(const char* word,std::size_t n,Kind& out) noexcept {
+    static const struct { const char* word; Kind kind; } kWords[]={{"mb",Kind::kModel},{"hkt",Kind::kCollision},{"tex",Kind::kTexture},
+                                                                    {"mac",Kind::kMember}};
+    for(const auto& w:kWords) {
+        if(std::strlen(w.word)==n && std::strncmp(w.word,word,n)==0){out=w.kind;return true;}
+    }
+    return false;
+}
+constexpr char kIndexMagic[]="EDF6 map pack index 1";
+
 enum class IndexRead { kPack, kOther, kSkipped };
 
-// One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
-// file is not a pack index (Names::IsIndex), an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
+// One <name>.IDX read (docs/re/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
+// file does not start with kIndexMagic, an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
 // src/texture_pool.cpp), not a pack and none of this service's business. kSkipped (logged): a pack index whose pack
 // files are not all there or whose lines are bad. Throws only std::bad_alloc (ReadIndexes catches it).
-IndexRead ReadIndex(const wchar_t* path,const char* pack) {
+IndexRead ReadIndex(const wchar_t* path,const char* pack,std::vector<Known>& entries,NameIndex& index,
+                    bool place) {
     HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(f==INVALID_HANDLE_VALUE){Log("MAPPACK index %s skipped: cannot be opened",pack);return IndexRead::kSkipped;}
     LARGE_INTEGER size{};
     std::string text;
     bool ok=GetFileSizeEx(f,&size) && size.QuadPart>0 && size.QuadPart<(64ll<<20);
     if(ok) {
-        text.resize(static_cast<std::size_t>(size.QuadPart));
+        try {text.resize(static_cast<std::size_t>(size.QuadPart));}
+        catch(...) {CloseHandle(f);throw;}
         DWORD got=0;
         ok=ReadFile(f,text.data(),static_cast<DWORD>(text.size()),&got,nullptr) && got==text.size();
     }
     CloseHandle(f);
+    const std::size_t magic=sizeof kIndexMagic-1;
     if(!ok){Log("MAPPACK index %s skipped: cannot be read",pack);return IndexRead::kSkipped;}
-    if(!Names::IsIndex(text))return IndexRead::kOther;
+    if(text.compare(0,magic,kIndexMagic)!=0 || text.size()<=magic || text[magic]!='\n')return IndexRead::kOther;
     // Only a pack index is held to the pack-name rule (an .IDX of another format may be named anything).
     if(!NameOk(pack)){Log("MAPPACK index %s skipped: a pack name is [A-Za-z0-9_], at most 40",pack);return IndexRead::kSkipped;}
     for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
         if(!FileThere(pack,ext)){Log("MAPPACK index %s skipped: Mods\\MAP\\%s.%ls is not there",pack,pack,ext);return IndexRead::kSkipped;}
     }
-    const int id=static_cast<int>(known.size());
+    const int id=static_cast<int>(entries.size());
     Known k;
     std::snprintf(k.name,sizeof k.name,"%s",pack);
-    known.push_back(k);
-    const Names::Taken got=byName.Take(text,id,[&](const wchar_t* name,int whose) {
-        Log("MAPPACK index %s: %ls is %s's already (the first index read answers it)",pack,name,known[static_cast<std::size_t>(whose)].name);
-    });
-    if(!got.ok) {
-        Log("MAPPACK index %s: a line not \"<mb|hkt|tex|mac>\\t<name>\" at byte %zu: the index skipped",pack,got.badAt);
-        known.pop_back();
-        return IndexRead::kSkipped;
+    entries.push_back(k);
+    int names=0,dups=0;
+    std::size_t at=magic+1;
+    while(at<text.size()) {
+        std::size_t end=text.find('\n',at);
+        if(end==std::string::npos)end=text.size();
+        const std::size_t tab=text.find('\t',at);
+        Kind kind{};
+        if(tab!=std::string::npos && tab<end && tab+1<end && KindOf(text.data()+at,tab-at,kind)) {
+            const int len=static_cast<int>(end-tab-1);
+            std::wstring name(static_cast<std::size_t>(len),L'\0');
+            const int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data()+tab+1,len,name.data(),len);
+            if(n>0) {
+                name.resize(static_cast<std::size_t>(n));
+                FoldCase(name);
+                const auto type=static_cast<int>(kind);
+                const auto duplicate=[&](const auto& it) {
+                    if(dups++==0)Log("MAPPACK index %s: %ls is %s's already (the first index read answers it)",
+                                      pack,it->first.c_str(),entries[static_cast<std::size_t>(it->second)].name);
+                };
+                const auto& base=byName[type];
+                const auto first=place ? base.find(name) : base.end();
+                if(first!=base.end())duplicate(first);
+                else {
+                    const auto [it,fresh]=index[type].emplace(std::move(name),id);
+                    if(fresh)++names;
+                    else if(it->second!=id)duplicate(it);
+                }
+            }
+        } else if(end>at) {
+            Log("MAPPACK index %s: a line not \"<mb|hkt|tex|mac>\\t<name>\" at byte %zu: the index skipped",pack,at);
+            for(auto& map:index) {
+                for(auto it=map.begin();it!=map.end();)it=it->second==id ? map.erase(it) : std::next(it);
+            }
+            entries.pop_back();
+            return IndexRead::kSkipped;
+        }
+        at=end+1;
     }
-    Log("MAPPACK index %s names=%d duplicates=%d",pack,got.names,got.twice);
+    Log("MAPPACK index %s names=%d duplicates=%d",pack,names,dups);
     return IndexRead::kPack;
 }
 
@@ -526,7 +607,7 @@ std::set<std::string> ListedPacks(const wchar_t* folder) {
 void ReadIndexes() noexcept {
     try {
         known.clear();
-        byName.Clear();
+        for(auto& map:byName)map.clear();
         wchar_t folder[MAX_PATH],pattern[MAX_PATH];
         if(!PackFolder(folder) || _snwprintf_s(pattern,_TRUNCATE,L"%ls\\*.IDX",folder)<0)return;
         WIN32_FIND_DATAW fd;
@@ -544,15 +625,15 @@ void ReadIndexes() noexcept {
             if(listed.count(pack))continue;
             wchar_t path[MAX_PATH];
             if(_snwprintf_s(path,_TRUNCATE,L"%ls\\%ls",folder,fd.cFileName)<0)continue;
-            if(ReadIndex(path,pack)==IndexRead::kOther)++others;
+            if(ReadIndex(path,pack,known,byName,false)==IndexRead::kOther)++others;
         } while(FindNextFileW(h,&fd));
         FindClose(h);
-        always=known.size();
+        always=known.size();commonPacks=known;
         Log("MAPPACK indexes=%zu other_idx=%d (not pack indexes, e.g. the texture pool's _SHARED.IDX) places' packs=%zu (read with their maps)",
             known.size(),others,listed.size());
     } catch(...) {
-        known.clear();always=0;
-        byName.Clear();
+        known.clear();commonPacks.clear();always=0;
+        for(auto& map:byName)map.clear();
         Log("MAPPACK indexes dropped: out of memory reading them");
     }
 }
@@ -563,14 +644,63 @@ bool OfPlace(const char* name) noexcept {
     return false;
 }
 
+int LookupIndex(const NameIndex& place,Kind kind,const wchar_t* name) {
+    const auto type=static_cast<int>(kind);
+    std::wstring key(name ? name : L"");
+    FoldCase(key);
+    const auto& map=byName[type];
+    const auto it=map.find(key);
+    if(it!=map.end())return it->second;
+    const auto hit=place[type].find(key);
+    return hit==place[type].end() ? -1 : hit->second;
+}
 int PackIndexOf(Kind kind,const wchar_t* name) noexcept {
-    try {
-        return byName.Of(kind,name);
-    } catch(...) {
-        return -1;
-    }
+    try {return LookupIndex(placeNames,kind,name);}
+    catch(...) {return -1;}
+}
+void SelectGeometry(std::vector<Known>& entries,int number,const wchar_t* name,bool render) {
+    if(number<0 || static_cast<std::size_t>(number)>=entries.size())return;
+    auto& filter=entries[static_cast<std::size_t>(number)].wanted;
+    if(!filter)filter=std::make_shared<gpufx::worldgeo::StreamNames>();
+    else if(filter.use_count()>1)filter=std::make_shared<gpufx::worldgeo::StreamNames>(*filter);
+    filter->render=render;
+    filter->Want(name);
 }
 }  // namespace
+
+struct PreparedPlace {
+    std::vector<Known> entries;
+    NameIndex names;
+    std::size_t listed=0;
+};
+
+std::shared_ptr<PreparedPlace> PreparePlacePacks(const std::vector<std::string>& packNames,
+                                                 const std::atomic<bool>& cancel) {
+    if(cancel.load(std::memory_order_acquire))return {};
+    auto result=std::make_shared<PreparedPlace>();
+    result->entries=commonPacks;
+    result->listed=packNames.size();
+    wchar_t folder[MAX_PATH];
+    if(!packNames.empty() && !PackFolder(folder))return {};
+    for(const auto& name:packNames) {
+        if(cancel.load(std::memory_order_acquire) || !NameOk(name.c_str()))return {};
+        const std::wstring path=std::wstring(folder)+L"\\"+std::wstring(name.begin(),name.end())+L".IDX";
+        if(ReadIndex(path.c_str(),name.c_str(),result->entries,result->names,true)!=IndexRead::kPack)return {};
+    }
+    return result;
+}
+int PackNumber(const PreparedPlace& prepared,Kind kind,const wchar_t* name) {
+    return LookupIndex(prepared.names,kind,name);
+}
+void WantGeometry(PreparedPlace& prepared,int number,const wchar_t* name,bool render) {
+    SelectGeometry(prepared.entries,number,name,render);
+}
+void ActivatePlacePacks(PreparedPlace& prepared) noexcept {
+    if(!hooked)return;
+    for(Pack& p:packs)p.kept=false;
+    known.swap(prepared.entries);placeNames.swap(prepared.names);
+    if(prepared.listed)Log("MAPPACK the place's packs read=%zu listed=%zu",known.size()-always,prepared.listed);
+}
 
 bool RouterPrintsOk() noexcept {
     return Matches(kRouterCtor,kRouterCtorSig,sizeof kRouterCtorSig) && Matches(kMemorySystem,kMemorySystemSig,sizeof kMemorySystemSig) &&
@@ -619,7 +749,10 @@ bool InstallMapPacks() noexcept {
     struct Site { unsigned at,stock; void* to; };
     Site sites[std::size(kLookupSites)+1];
     std::size_t count=0;
-    for(const unsigned at:kLookupSites)sites[count++]=Site{at,kLookup,reinterpret_cast<void*>(&Hook)};
+    for(const unsigned at:kLookupSites) {
+        const auto target=streamatlas::IsArraySite(at) ? &streamatlas::ResolveArray : &Hook;
+        sites[count++]=Site{at,kLookup,reinterpret_cast<void*>(target)};
+    }
     sites[count++]=Site{kTerrainSite,kTerrainFind,reinterpret_cast<void*>(&TerrainLookup)};
     std::size_t done=0;
     for(const Site& s:sites) {
@@ -643,17 +776,16 @@ bool Installed() noexcept { return hooked; }
 void PlacePacks(const std::vector<std::string>& packNames) noexcept {
     if(!hooked)return;
     try {
-        if(known.size()>always) {
-            byName.DropFrom(static_cast<int>(always));
-            known.resize(always);
-        }
+        for(auto& k:known)k.wanted.reset();
+        for(auto& map:placeNames)map.clear();
+        if(known.size()>always)known.resize(always);
         for(Pack& p:packs)p.kept=false;   // another place's: closed as any other now
         wchar_t folder[MAX_PATH];
         if(packNames.empty() || !PackFolder(folder))return;
         int read=0;
         for(const std::string& p:packNames) {
             const std::wstring path=std::wstring(folder)+L"\\"+std::wstring(p.begin(),p.end())+L".IDX";
-            if(ReadIndex(path.c_str(),p.c_str())==IndexRead::kPack)++read;
+            if(ReadIndex(path.c_str(),p.c_str(),known,placeNames,true)==IndexRead::kPack)++read;
         }
         Log("MAPPACK the place's packs read=%d listed=%zu",read,packNames.size());
     } catch(...) {
@@ -699,6 +831,8 @@ int Request(const char* name) noexcept {
     p.kept=OfPlace(name);
     p.opened=false;p.router=false;p.published=false;
     p.closingSince=0;p.lastCount=0;p.lastNote=0;
+    p.models.reset();p.wanted.reset();
+    for(const auto& k:known)if(k.wanted && _stricmp(k.name,name)==0){p.wanted=k.wanted;break;}
     p.state=State::kOpening;
     p.worker=threadwatch::MakeWorker(threadwatch::watch,threadwatch::kPack,&OpenThread,&p);
     if(!p.worker) {
@@ -770,6 +904,16 @@ void MeasureHeap(bool on) noexcept { measureHeap=on; }
 Cost CostOf(int id) noexcept { return id>=0 && id<kSlots ? packs[id].cost : Cost{}; }
 
 int PackNumber(Kind kind,const wchar_t* name) noexcept { return PackIndexOf(kind,name); }
+
+void WantGeometry(int number,const wchar_t* name,bool render) noexcept {
+    try {SelectGeometry(known,number,name,render);} catch(...) {}
+}
+std::shared_ptr<const gpufx::worldgeo::Shapes> Geometry(int number) noexcept {
+    if(number<0 || static_cast<std::size_t>(number)>=known.size())return {};
+    const auto* name=known[static_cast<std::size_t>(number)].name;
+    for(const auto& p:packs)if(p.state==State::kOpen && !_stricmp(p.name,name))return p.models;
+    return {};
+}
 
 int Ensure(const Name* names,int count) noexcept {
     int want[kSlots];   // the known packs asked (an index's position)

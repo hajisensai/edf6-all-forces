@@ -1,7 +1,9 @@
-// 对象更新的骨骼 -> 碰撞代理同步多线程（object_update_mt_logic.h、docs/object-update-mt-re.md）。
+// 对象更新的骨骼 -> 碰撞代理同步多线程（object_update_mt_logic.h、docs/re/object-update-mt-re.md）。
 // 这里只做安装与胶水：指纹核对、窗口与登记两组调用点、11 个闸门 cave、异常 minidump、PerfProbe / Debug 日志。
 #include "object_update_mt.h"
 #include "object_update_mt_logic.h"
+#include "object_update_pose_gate.h"
+#include "havok_primer_watch.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -20,6 +22,8 @@ using namespace objmt;
 
 Engine engine;
 bool installed=false;
+const unsigned char* installedPoseGate=nullptr;
+const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
 std::uint32_t layers[32]{};
 bool layersKnown=false;
@@ -91,6 +95,89 @@ void WindowClose(void* arg) noexcept {
     engine.stock.unlock(arg);
 }
 void RegisterContainer(unsigned char* c) noexcept {engine.Register(c);}
+
+// The normal native container gate flushes pending aliases. Route them
+// through that gate, as well as every out-of-window or reentrant call.
+template<bool Vehicle>
+void SyncContainer(unsigned char* c) noexcept {
+    if(!engine.OnGameThread() || !engine.open || engine.inFlush || engine.IsPending(c) ||
+       edf::At<std::uint64_t>(c,kCPartCount)>kMaxParts ||
+       edf::At<unsigned char>(image,kNodeWrite)!=0xE8) {
+        engine.stock.bonesToProxies(c);
+        return;
+    }
+    // Retain the current node-setter target, including the original
+    // native_body_math prefetch thunk if it has been installed.
+    auto* const site=image+kNodeWrite;
+    const auto setter=reinterpret_cast<NodeWrite>(site+5+edf::At<std::int32_t>(site,1));
+    if constexpr(Vehicle)++engine.stats.vehicleCalls;
+    else ++engine.stats.fortressCalls;
+    Immediate(engine.stock,c,setter,engine.stats.syncBodies);
+}
+// The normal sync path has no pose observation branch.
+template<bool Vehicle>
+void ProfiledContainer(unsigned char* c) noexcept {
+    perfprobe::ObserveKeyframedRoot(c,Vehicle);
+    SyncContainer<Vehicle>(c);
+}
+void RegisterPose(unsigned char* c) noexcept {engine.Register(c,true);}
+bool Original(const CodeRange& r) noexcept {
+    return edf::Readable(image+r.begin,r.end-r.begin) && Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv;
+}
+// A live land-battleship installation can precede this plugin. Its
+// UpdateHull replaces exactly one adjacent call to the stock skeleton
+// update. A generic jump into that DLL is insufficient proof of identity.
+bool ExecutableIn(HMODULE module,const void* address) noexcept {
+    MEMORY_BASIC_INFORMATION page{};
+    return address && VirtualQuery(address,&page,sizeof(page))==sizeof(page) &&
+        page.State==MEM_COMMIT && page.Type==MEM_IMAGE && page.AllocationBase==module &&
+        !(page.Protect&PAGE_GUARD) &&
+        (page.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
+}
+
+bool KnownHullPose(const unsigned char* site,const unsigned char* thunk) noexcept {
+    const auto fleet=GetModuleHandleW(L"EDF6LandBattleship.dll");
+    if(!fleet)return false;
+    using Owns=bool(__cdecl*)(const void*,const void*,const void*) noexcept;
+    const auto proof=reinterpret_cast<void*>(GetProcAddress(fleet,"EDF6LandBattleship_OwnsUpdateHullV1"));
+    if(!ExecutableIn(fleet,proof))return false;
+    MEMORY_BASIC_INFORMATION page{};
+    // common/memory.cpp AllocateNearThunk emits a private, sealed
+    // 12-byte mov rax,imm64 / jmp rax at the start of its own page.
+    if(!thunk || VirtualQuery(thunk,&page,sizeof(page))!=sizeof(page) || page.State!=MEM_COMMIT ||
+       page.Type!=MEM_PRIVATE || page.AllocationBase!=thunk || page.BaseAddress!=thunk ||
+       page.RegionSize<12 || page.Protect!=PAGE_EXECUTE_READ ||
+       thunk[0]!=0x48 || thunk[1]!=0xB8 || thunk[10]!=0xFF || thunk[11]!=0xE0)return false;
+    const auto target=edf::At<const void*>(thunk,2);
+    return ExecutableIn(fleet,target) && reinterpret_cast<Owns>(proof)(site,thunk,target);
+}
+
+bool FortressPathMatches() noexcept {
+    constexpr auto begin=kFortressPath.begin;
+    constexpr auto length=kFortressPath.end-begin;
+    if(!edf::Readable(image+begin,length))return false;
+    __try {
+        unsigned char code[length];
+        std::memcpy(code,image+begin,length);
+        const auto stock=[&](unsigned at,unsigned destination) noexcept {
+            return code[at-begin]==0xE8 &&
+                   edf::At<std::int32_t>(code,at-begin+1)==static_cast<std::int32_t>(destination-at-5);
+        };
+        if(!stock(kHullReadSite,kPhysicsToBones) || !stock(kImmediateFortress,kBonesToProxies) ||
+           !stock(kHullAfterSite,kHullAfterStock) || code[kHullPoseSite-begin]!=0xE8)return false;
+        if(!stock(kHullPoseSite,kHullPoseStock)) {
+            auto* const site=image+kHullPoseSite;
+            const auto relative=edf::At<std::int32_t>(code,kHullPoseSite-begin+1);
+            const auto* const thunk=reinterpret_cast<const unsigned char*>(reinterpret_cast<std::intptr_t>(site)+5+relative);
+            if(!KnownHullPose(site,thunk))return false;
+            // Restore only this verified rel32 in a local comparison
+            // buffer. Keep both live calls and hash the entire range.
+            constexpr auto rel=static_cast<std::int32_t>(kHullPoseStock-kHullPoseSite-5);
+            std::memcpy(code+(kHullPoseSite-begin+1),&rel,sizeof(rel));
+        }
+        return Fnv1a64(code,length)==kFortressPath.fnv;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {return false;}
+}
 template<bool Attachment>
 void RegisterFortress(unsigned char* c) noexcept {
     if(engine.OnGameThread() && engine.open && !engine.inFlush) {
@@ -150,7 +237,10 @@ bool InstallObjectUpdateMultithread() noexcept {
     if(Cfg().debug){engine.shadowEvery=64;engine.onMismatch=&OnMismatch;}
     writeDump=MiniDumpWriter();
     if(!DumpPath(dumpPath,std::size(dumpPath)))dumpPath[0]=0;
-    if(!engine.Init(image,workers) || engine.threadCount==0){Log("OBJMT refused: worker threads not created");return false;}
+    if(!engine.Init(image,workers) || engine.threadCount==0){
+        engine.Shutdown();
+        Log("OBJMT refused: worker threads not created");return false;
+    }
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);tickMs=1000.0/static_cast<double>(f.QuadPart);
     // 闸门先装（pending 为 0 时只多两次压栈和一次比较），再装窗口，最后装登记：任何一步失败时已装的都无害。
     unsigned gates=0;
@@ -158,10 +248,14 @@ bool InstallObjectUpdateMultithread() noexcept {
         unsigned char cave[kCaveMax];
         const std::size_t n=BuildGateCave(cave,sizeof(cave),&engine.pending,g.src,static_cast<std::uint32_t>(g.gate),
                                           reinterpret_cast<const void*>(&GateHit),g.bytes,g.size,image+g.site+g.size);
-        if(!n || !edf::RedirectToCode(image+g.site,g.bytes,g.size,cave,n,edf::Branch::kJump)) {
+        const auto* page=n ? edf::RedirectToCode(image+g.site,g.bytes,g.size,cave,n,edf::Branch::kJump) : nullptr;
+        if(!page) {
             Log("OBJMT refused: gate EDF+0x%X not installed (%u of %u in, harmless while nothing registers)",g.site,gates,kGateCount);
             return false;
         }
+        if(g.site==objmt::kPoseGate)installedPoseGate=page;
+        for(unsigned i=0;i<objmt::kQueryCount;++i)
+            if(g.function==objmt::kQueryFunctions[i])installedQueryGates[i]=page;
         ++gates;
     }
     bool changed=false;
@@ -170,7 +264,9 @@ bool InstallObjectUpdateMultithread() noexcept {
         Log("OBJMT refused: update window calls not redirected");return false;
     }
     const bool insect=edf::RedirectCall(image+kRegisterInsect,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
-    const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterContainer),changed);
+    // NPC pose comparisons differed between 0x57584E and the next
+    // proxy flush. Native code consumes the registration pose.
+    const bool human=edf::RedirectCall(image+kRegisterHuman,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterPose),changed);
     if(!insect || !human)Log("OBJMT: register call %s not redirected (stays synchronous)",!insect ? "InsectBase" : "HumanBase");
     // Keep the existing registration sites independent of an unexpected
     // fortress build. Do not take constructor-only or destruction paths.
@@ -179,13 +275,80 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool attachment=battery && Matches(kRegisterAttachment,kCallAttachment,5) &&
         edf::RedirectCall(image+kRegisterAttachment,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterFortress<true>),changed);
     Log("OBJMT fortress battery=%d attachment=%d",battery,attachment);
-    installed=insect || human || battery;
+    // Both callers of the shared model procedure are slot-5 updates.
+    // Verify their post-call code and the entire model loop before
+    // replacing either call. The monster path is independent.
+    bool models=true;
+    for(const auto& r:kHumanoidPath)models=models && Original(r);
+    const auto capture=[&](unsigned site){
+        return edf::RedirectCall(image+site,image+kBonesToProxies,reinterpret_cast<void*>(&RegisterPose),changed);
+    };
+    const bool humanoid=models && capture(kRegisterHumanoid);
+    const bool piece=humanoid && capture(kRegisterPiece);
+    const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
+    const bool basicAnim=Original(kBasicAnimPath) && capture(kRegisterBasicAnim);
+    const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
+    const bool ufo515=Original(kUfo515Path) && capture(kRegisterUfo515);
+    const bool nephila=Original(kNephilaPath) && capture(kRegisterNephila);
+    const bool deiroiFoot=Original(kDeiroiFootPath) && capture(kRegisterDeiroiFoot);
+    const bool missile=Original(kMissilePath) && capture(kRegisterMissile);
+    const bool deiroi=Original(kDeiroiPath) && capture(kRegisterDeiroi);
+    const bool ufoCarrier=Original(kUfoCarrierPath) && capture(kRegisterUfoCarrier);
+    const bool ufoMother511=Original(kUfoMother511Path) && capture(kRegisterUfoMother511);
+    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d "
+        "deiroiFoot=%d missile=%d deiroi=%d ufoCarrier=%d ufoMother511=%d",
+        humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila,deiroiFoot,missile,deiroi,ufoCarrier,ufoMother511);
+    Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
+    installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila ||
+        deiroiFoot || missile || deiroi || ufoCarrier || ufoMother511;
+    bool vehicleSync=false,fortressSync=false;
+    if(installed && engine.stock.reader) {
+        const bool sample=Cfg().debug && Cfg().perfCombat && Cfg().perfProbe<2;
+        // RedirectCall changes just the rel32 field, preserving E9 on
+        // the vehicle's tail call and E8 at the fortress.
+        if(Original(kVehiclePath) && Matches(kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)))
+            vehicleSync=edf::RedirectCall(image+kImmediateVehicle,image+kBonesToProxies,
+                                         reinterpret_cast<void*>(sample ? &ProfiledContainer<true> : &SyncContainer<true>),changed);
+        if(FortressPathMatches())
+            fortressSync=edf::RedirectCall(image+kImmediateFortress,image+kBonesToProxies,
+                                          reinterpret_cast<void*>(sample ? &ProfiledContainer<false> : &SyncContainer<false>),changed);
+    }
+    Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
 }
 
 bool ObjectUpdateWorkersReady() noexcept { return installed && !engine.disabled; }
+bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
+    const auto* site=image+objmt::kPoseGate;
+    if(!ObjectUpdateWorkersReady() || !installedPoseGate || !edf::Readable(site,sizeof original) ||
+       !edf::Readable(installedPoseGate,objmt::kCaveMax))return false;
+    for(std::size_t i=0;i<sizeof original;++i) {
+        const auto* owner=edf::CodeOwner(site+i);
+        if(!owner || std::strcmp(edf::SourceName(owner),"object_update_mt.cpp"))return false;
+    }
+    return objmt::VerifyPoseGateBytes(site,installedPoseGate,&engine.pending,
+                                      reinterpret_cast<const void*>(&GateHit),original);
+}
+
+bool VerifyObjectQueryGate(unsigned function,unsigned& site,unsigned& count,unsigned char (&original)[10]) noexcept {
+    const auto* gate=objmt::QueryGateSite(function);
+    if(!gate || !ObjectUpdateWorkersReady() || !edf::Readable(image+gate->site,gate->size))return false;
+    const unsigned char* owned=nullptr;
+    for(unsigned i=0;i<objmt::kQueryCount;++i)if(objmt::kQueryFunctions[i]==function)owned=installedQueryGates[i];
+    if(!owned || !edf::Readable(owned,objmt::kCaveMax))return false;
+    for(unsigned i=0;i<gate->size;++i) {
+        const auto* owner=edf::CodeOwner(image+gate->site+i);
+        if(!owner || std::strcmp(edf::SourceName(owner),"object_update_mt.cpp"))return false;
+    }
+    if(!objmt::VerifyGateBytes(gate,image+gate->site,owned,&engine.pending,reinterpret_cast<const void*>(&GateHit)))return false;
+    site=gate->site;count=gate->size;std::memcpy(original,gate->bytes,count);
+    return true;
+}
+bool ObjectQueryWindowIdle() noexcept {
+    return !installed || (!engine.pending && !engine.inFlush && !engine.open);
+}
 
 void FlushObjectUpdates() noexcept {
     if(installed && engine.pending && engine.OnGameThread())engine.Flush(Reason::kPlugin);
@@ -205,6 +368,19 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
         Log("PERF PREFETCH submitted=%u ready=%u discarded=%u installed=%u hits=%u",warm.submitted,warm.ready,
             warm.dropped,warm.installed,warm.hits);
     if(Cfg().perfProbe && warm.during)Log("PERF PREFETCH input+object launches=%u accepted=%u",warm.during,warm.accepted);
+    if(Cfg().perfProbe && warm.historyInstalled)
+        Log("PERF PREFETCH history installed=%u hits=%u",warm.historyInstalled,warm.historyHits);
+    if(Cfg().perfProbe || Cfg().perfCombat || s.captureFallback || s.mismatches)
+        Log("PERF POSE captured=%u parts=%u nodes=%u fallback=%u shadow=%u mismatches=%u frozenChecks=%u poseAdvanced=%u arenaKiB=%u shadowKiB=%u",
+            s.captures,s.capturedParts,s.capturedNodes,s.captureFallback,s.shadowed,s.mismatches,s.captureChecked,s.poseAdvanced,
+            static_cast<unsigned>(engine.arena.committed.load(std::memory_order_relaxed)/1024),
+            static_cast<unsigned>(engine.shadowArena.committed.load(std::memory_order_relaxed)/1024));
+    if((Cfg().perfCombat || Cfg().perfProbe) && s.registered)
+        Log("PERF BODYPOSE prepared=%u native=%u unchanged=%u stockReads=%u registered=%u wakes=%u held=%u caller=%u",
+            s.bodies.prepared,s.bodies.native,s.bodies.unchanged,s.bodies.direct,
+            s.registered,s.wakeCalls,s.heldSignals,s.ranByGame);
+    if((Cfg().perfCombat || Cfg().perfProbe) && (s.vehicleCalls || s.fortressCalls))
+        Log("PERF SYNCPOSE vehicles=%u fortresses=%u stockReads=%u",s.vehicleCalls,s.fortressCalls,s.syncBodies.direct);
     if(Cfg().perfProbe && s.registered+s.inlineCalls) {
         char reasons[512];
         int at=0;

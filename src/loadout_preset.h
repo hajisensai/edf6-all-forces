@@ -1,4 +1,4 @@
-// 整备方案 (docs/plan-2026-11-24-ui-rewrite.md, stage 1; the player, 2026-11-24: "这个方案应该可以设置多种方案，方便切换"):
+// 整备方案 (docs/plans/plan-2026-11-24-ui-rewrite.md, stage 1; the player, 2026-11-24: "这个方案应该可以设置多种方案，方便切换"):
 // named loadouts that hold everything the 整备 screen edits, switched as a whole. Pure, no game, no Windows:
 // tests/loadout_preset_test.cpp runs it offline.
 //
@@ -8,7 +8,7 @@
 //     stock load. Switching makes the ini exactly that (SwitchEdits: absent keys removed), each value checked by the
 //     plugin's own parsers when loadout_store.h SaveSupportLoadouts writes it;
 //   - optionally the player's class and the 6 weapon slots of each of the kClasses classes (the 4 stock ones and the
-//     plugin's 4 载具手 / 5 刻印剑士, docs/plan-2026-11-28-new-classes-impl.md §1), by WeaponTable row *name* (a row's
+//     plugin's 4 载具手 / 5 刻印剑士, docs/plans/plan-2026-11-28-new-classes-impl.md §1), by WeaponTable row *name* (a row's
 //     index moves with every weapon table install; the name does not). An empty name leaves that slot as it is; the
 //     slots a class does not have (载具手 2 of 6, 刻印剑士 3 of 6) stay empty.
 // The book (Mods/Plugins/EDF6VehicleCrew.presets.ini, UTF-8, written atomically by the caller) keeps at most kPresetMost

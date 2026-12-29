@@ -5,6 +5,7 @@
 #include "support_arrival.h"
 #include "support_arrival_logic.h"
 #include "streamworld.h"
+#include "stream_navigation.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -98,6 +99,81 @@ constexpr int kPlanCallsPerFrame=3;
 // The streamed ground (streamworld.h StreamWorldHoldLocal) held under a call's point while the call is planned and comes in.
 constexpr float kStreamHoldRadius=256.0f;
 constexpr unsigned kStreamHoldMs=180000;
+
+// The planner is allowed to choose a provisional route over unloaded
+// terrain. Before a plan can be issued, request its actual lanes and
+// repeat the original roof, ground and corridor checks after they load.
+// A sample covers the whole subsegment and the same 45 m envelope as
+// airstrike.cpp EntryClear, including diagonal tile crossings.
+bool AirCorridorLoaded(const float* from,const float* to,std::uint64_t ms) noexcept {
+    if(!streamnav::access.ready || !streamnav::Valid(from) || !streamnav::Valid(to))return true;
+    const float x=to[0]-from[0],z=to[2]-from[2],extent=std::fmax(std::fabs(x),std::fabs(z));
+    // Segments stay shorter than a tile even after padding both sides.
+    // Keep the ready-tile cache local: a later tick may move a tile.
+    const int intervals=std::clamp(static_cast<int>(std::ceil(extent/512.f)),1,64);
+    streamnav::Resident available;
+    float last[3]={from[0],from[1],from[2]};
+    bool ready=true;
+    for(int i=1;i<=intervals;++i) {
+        const float t=static_cast<float>(i)/static_cast<float>(intervals);
+        const float sample[3]={from[0]+t*x,from[1],from[2]+t*z};
+        const float* end=i==intervals ? to : sample;
+        if(!streamnav::Segment(last,end,45.f,ms,available))ready=false;
+        std::memcpy(last,end,sizeof(last));
+    }
+    return ready;
+}
+
+// Called both by the host before publishing an air plan and by every
+// member during PREPARE. Reconstruct each lane from its actual matrix,
+// never from this machine's aircraft preset or current camera.
+support_net::PlanResult AirSupportGround(const SupportPlan& plan) noexcept {
+    using support_net::PlanResult;
+    if(!streamnav::access.ready || !plan.count || plan.count>support_net::kMaxUnits ||
+       plan.catalogId>=static_cast<unsigned>(SupportCallCount()))return PlanResult::ready;
+    const auto airborne=kAircraft+kSupportAirborneOffset+plan.catalogId;
+    if(plan.units[0].resourceId!=airborne)return PlanResult::ready;
+    const auto ms=GameMs();
+    bool ready=streamnav::Landing(plan.target,kStreamHoldRadius,ms);
+    const float* lead=plan.units[0].matrix+12;
+    for(unsigned i=0;i<plan.count;++i) {
+        const auto& unit=plan.units[i];
+        if(unit.role || unit.resourceId!=airborne)continue;
+        const float* start=unit.matrix+12;
+        const float finish[3]={plan.target[0]+(start[0]-lead[0])+unit.matrix[8]*plan.run.half,
+                               plan.target[1],
+                               plan.target[2]+(start[2]-lead[2])+unit.matrix[10]*plan.run.half};
+        if(!AirCorridorLoaded(start,finish,ms))ready=false;
+    }
+    return ready ? PlanResult::ready : PlanResult::pending;
+}
+
+// Preserve the call and both ends of the assigned run on peers, too.
+// Its target can be different from the request after RunLengthen.
+void HoldAirSupport(const SupportPlan& plan) noexcept {
+    if(!streamnav::access.ready || !plan.count ||
+       plan.units[0].resourceId!=kAircraft+kSupportAirborneOffset+plan.catalogId)return;
+    if(!(plan.run.half>0.f)) {
+        StreamWorldHoldLocal(plan.target,kStreamHoldRadius,kStreamHoldMs);
+        return;
+    }
+    // A long run can span three or more tiles. Cover its entire band
+    // with overlapping discs, each small enough for the building queue.
+    int planes=0;
+    for(unsigned i=0;i<plan.count;++i)if(!plan.units[i].role && plan.units[i].resourceId==plan.units[0].resourceId)++planes;
+    const float width=spread::RunHalfWidth(planes);
+    const int pieces=std::hypot(plan.run.half,width)<=kStreamHoldRadius-1.f ? 1 :
+                     std::hypot(plan.run.half/3.f,width)<=511.f ? 3 : 5;
+    const float span=plan.run.half/static_cast<float>(pieces);
+    const float radius=std::fmax(kStreamHoldRadius,std::hypot(span,width)+1.f);
+    const float* heading=plan.units[0].matrix+8;
+    StreamWorldHoldLocal(plan.target,radius,kStreamHoldMs);
+    for(int i=1;i<=pieces/2;++i)for(float side:{-1.f,1.f}) {
+        const float d=side*static_cast<float>(i)*2.f*span;
+        const float point[3]={plan.target[0]+heading[0]*d,plan.target[1],plan.target[2]+heading[2]*d};
+        StreamWorldHoldLocal(point,radius,kStreamHoldMs);
+    }
+}
 static_assert(kInfantryRouteStop<kInfantryWaypointRadius,"leader must advance before quiet movement stops");
 static_assert(kVehicleDriverHold<kVehicleWaypointRadius,"a route must advance before its driver stops");
 struct Planning {
@@ -106,7 +182,7 @@ struct Planning {
     // The request's composed load (support_call.h PackSupportLoadout; 0: the call's own) and, once Plan has looked at it,
     // whether it is planned (`composed`, the load in `load`) or the call's own load stands in.
     std::uint64_t loadout=0;bool loadKnown=false,composed=false;SupportLoadout load{};
-    int edge=0;npc::navigation::RouteState navigation{};
+    int edge=0,clearedEntry=-1;npc::navigation::RouteState navigation{};
     bool entriesMade=false;support::GroundEntries entries{};   // fixed at the request: the caller moves on meanwhile
     // Underground an infantry call is planned as a drill transport (DrillPlan) first; no entry connected to the point by a
     // route that hull can drive (the caves narrower than it), its soldiers walk in from the entries instead.
@@ -234,7 +310,7 @@ bool InfantryCatalog(std::uint32_t catalog) noexcept {
     return catalog==static_cast<unsigned>(AirCount()) || catalog==static_cast<unsigned>(AirCount()+1);
 }
 // Underground the infantry calls come in a drill transport (support_spawn.h kSupportDrillTransport; the user: 「地底可以用
-// 钻地坦克」, docs/insertion-re.md §5): it drives in from a ground entry with the soldiers aboard, they get off at the point
+// 钻地坦克」, docs/re/insertion-re.md §5): it drives in from a ground entry with the soldiers aboard, they get off at the point
 // as a crewed APC's passengers do (TransportDeliver) and it drives back to its entry (WithdrawGround). The same two
 // entries, no entry of its own: a SupportVehicleKind or a catalog entry more would move every later index (the
 // transports, the airdrops, the strikes, the rescue) and add an airdrop. Its plan: the hull, its driver, the riders.
@@ -398,7 +474,7 @@ bool AddCrew(SupportPlan& plan,unsigned parent,const float* entry,const float* h
 }
 // The real crew an entry's aircraft carries: a 410 its pilot and both door gunners, else its pilot; the rescue's 410 its
 // pilot and one door gunner (2026-10-10, the user: 「配炮手吧」). NpcSeatCrewNow seats them in seat order: the pilot in
-// seat 0, the gunner in seat 1 (410_HELI_GUNNER_L, vehicle_riding_position's order: docs/rescue-re.md), and seat 2
+// seat 0, the gunner in seat 1 (410_HELI_GUNNER_L, vehicle_riding_position's order: docs/re/rescue-re.md), and seat 2
 // (410_HELI_GUNNER_R) stays free for the swimmer (heli.cpp DoorSeat finds the free one).
 unsigned AirCrew(std::uint32_t catalog,const SupportAircraft& spec) noexcept {
     if(IsRescue(catalog))return 2u;
@@ -415,7 +491,7 @@ unsigned AirCrew(std::uint32_t catalog,const SupportAircraft& spec) noexcept {
 // SoldierVariant and PresetHands share this configuration. Weapon stars still come from the planner's records.
 const SupportConfig* planConfig=nullptr;
 const SupportConfig& PlanCfg() noexcept { return planConfig ? *planConfig : SupportCfg(); }
-// Out-of-game loadouts (support_loadout.h; docs/feature-2026-10-09-loadout-editor.md): a soldier's colours and a vehicle's
+// Out-of-game loadouts (support_loadout.h; docs/plans/feature-2026-10-09-loadout-editor.md): a soldier's colours and a vehicle's
 // pylons are generated files (support_variants.h). A plan unit carries what it was meant to be (Unit::variant) and
 // whether it is made so (kVariantApplied): only when this machine has the file and, online, every peer applies variants
 // and has that file by its hello (support_protocol.h kExtVariants). Otherwise the unit is stock and says what it wanted,
@@ -461,7 +537,7 @@ std::uint64_t SoldierVariant(std::uint32_t catalog,const SupportLoadout& load,in
 }
 // Soldier `i` of a composed load, a Fencer whose preset names both hands (support_loadout.h #R:L, PresetHandsFor): those
 // as its weapon words (npc_arms.h PresetHandArms: this machine's player's stars, each one less), kept by GiveLocalArms
-// and the host's Session (docs/feature-npc-weapon-tier.md 2.5). Without them (none named, or no weapon can be given
+// and the host's Session (docs/plans/feature-npc-weapon-tier.md 2.5). Without them (none named, or no weapon can be given
 // here: logged) the requester's own pick fills it later.
 void PresetHands(std::uint32_t catalog,const SupportLoadout& load,int i,support_net::Unit& unit) noexcept {
     if(catalog>=static_cast<unsigned>(kSupportConfigUnits) || !IsSupportSoldierResource(unit.resourceId))return;
@@ -765,6 +841,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
                 plan.units[plan.count-1].variant=SupportCrewVariant(catalog,crew);   // its pilot's / gunners' colours
             }
         }
+        if(AirSupportGround(plan)!=PlanResult::ready)return PlanResult::pending;
         Log("SUPPORT plan catalog=%u ready: %d aircraft in the air at (%.0f,%.0f,%.0f) heading (%.2f,%.2f), %u units",catalog,spec.count,
             route.from[0],route.from[1],route.from[2],route.heading[0],route.heading[2],plan.count);
         *out=plan;if(!IsRescue(catalog))planning.active=false;
@@ -806,6 +883,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
                 PresetHands(catalog,load,static_cast<int>(i),plan.units[plan.count-1]);
             }
         }
+        if(AirSupportGround(plan)!=PlanResult::ready)return PlanResult::pending;
         Log("SUPPORT plan catalog=%u ready: a transport %s in the air at (%.0f,%.0f,%.0f) heading (%.2f,%.2f), %u soldiers aboard",catalog,
             plane ? "plane (paratroop drop)" : "helicopter (air assault)",route.from[0],route.from[1],route.from[2],route.heading[0],
             route.heading[2],riders);
@@ -842,6 +920,7 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         if(!AddUnit(plan,kAircraft+kSupportAirborneOffset+catalog,0,route.from,route.heading) ||
            !AddUnit(plan,crew,1,route.from,route.heading)){Refuse(catalog,"plan full",EDF_TR(L"支援单位过多"));return PlanResult::refused;}
         plan.units[1].variant=SupportCrewVariant(catalog,crew);   // its pilot's colours
+        if(AirSupportGround(plan)!=PlanResult::ready)return PlanResult::pending;
         Log("SUPPORT plan catalog=%u ready: a transport helicopter carrying a container (%ls) in the air at (%.0f,%.0f,%.0f) heading "
             "(%.2f,%.2f)",catalog,spec->sgo,route.from[0],route.from[1],route.from[2],route.heading[0],route.heading[2]);
         *out=plan;planning.active=false;return PlanResult::ready;
@@ -913,6 +992,13 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         Log("SUPPORT plan catalog=%u entry %d (%.0f,%.0f) rejected: %s",catalog,planning.edge,entry[0],entry[2],why);
         ++planning.edge;Renew(planning.navigation);return PlanResult::pending;
     };
+    if(!planning.drop && planning.clearedEntry!=planning.edge) {
+        if(!streamnav::ClearEntry(entry,target,area,support::kEntryInset,support::kGroundMinJourney))
+            return nextEdge("the clear approach would be outside the ground entry limits");
+        planning.entries.at[planning.edge][0]=entry[0];planning.entries.at[planning.edge][1]=entry[2];
+        planning.clearedEntry=planning.edge;
+    }
+    if(!streamnav::Admission(entry,target,GameMs()))return PlanResult::pending;
     if(!groundsnap::Find(entry[0],entry[2],target[1],groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&entry[1]))
         return nextEdge("no dry standable ground");
     if(planning.drop) {
@@ -1093,7 +1179,7 @@ bool Validate(const SupportPlan& plan) noexcept {
        StrikeCatalog(plan.catalogId,strike) || (!dynamicDrone && !SupportSoldiersReady()))return false;
     // A soldier kind whose bodies are not installed here (support_call.h SupportKindInstalled: the X-Morph model pack) is
     // refused before anything is made, whatever the entry (not half a deployment); every peer runs the same install.
-    // A soldier given a player weapon (docs/feature-npc-weapon-tier.md; ValidPlan checked it is its kind's) needs the
+    // A soldier given a player weapon (docs/plans/feature-npc-weapon-tier.md; ValidPlan checked it is its kind's) needs the
     // weapon hooks here: without them it would come as another soldier than the requester's. Refused, never stock.
     for(unsigned i=0;i<plan.count;++i)
         if(plan.units[i].arms && !SupportSoldierArmsReady()) {
@@ -1603,6 +1689,7 @@ bool BoardGround(Deployment& deployed,bool networked) noexcept {
 }
 bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool networked) noexcept {
     if((InSession() && !networked) || !Validate(plan))return false;
+    HoldAirSupport(plan);
     Deployment* deployed=deployments.FindOrAppend("support deployments",[](const Deployment& row){return !row.used;});
     if(!deployed)return false;
     deployed->used=true;deployed->id=id;deployed->plan=plan;deployed->remote=remote;deployed->born=GameMs();deployed->networked=networked;
@@ -1794,7 +1881,7 @@ void Configure() noexcept {
         [](std::uint32_t ordinal,unsigned char* out) noexcept {
             return OnlineHostOnly() && DeriveSupportSoldierNetId(PlayerHuman(),ordinal,out);
         },&ReadMissionParticipants,&MissionParticipantGateReady,&MissionParticipantCreationsMatch,&RequestNotice,&SupportVariantHello,
-        [](std::uint32_t catalog) noexcept {return IsRescue(catalog);},&PlanForRequester});
+        [](std::uint32_t catalog) noexcept {return IsRescue(catalog);},&PlanForRequester,&AirSupportGround});
     InstallMissionCrewSupport();configured=true;
 }
 }
@@ -1833,8 +1920,13 @@ bool SupportWithdrawVehicle(const void* vehicle) noexcept {
             Status(EDF_TR(L"支援车辆撤离中：返回入场点后离开战场"));
             return true;
         }
+        // A marked 506 can be a helicopter, gunship or transport plane.
+        // Use the same controller as AirArrival, including transportPlane
+        // (neither a jet catalog row nor a helicopter row).
+        SupportAircraft spec{};
+        if(!AircraftSpecOf(deployed->plan.catalogId,&spec))return false;
         Status(EDF_TR(L"支援飞机撤离中：飞离战场"));
-        return IsHelicopter(vehicle) ? HeliStartLeaving(vehicle) : JetWithdrawNow(vehicle,"withdrawn by a map order");
+        return spec.heli>=0 ? HeliStartLeaving(vehicle) : JetWithdrawNow(vehicle,"withdrawn by a map order");
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool SupportCatalogReachOf(int index,SupportCatalogReach& out) noexcept {
@@ -2187,7 +2279,7 @@ bool RescueHere(const float* target) noexcept {
     if(planned==support_net::PlanResult::pending)RescueNote(hudtext::Tr(hudtext::Tx::rescueAreaPending));
     if(planned!=support_net::PlanResult::ready)return false;
     // Its crew carries the swimmer's weapons, one tier below (the maintainer, 2026-11-10: 海上救援机组 "改成拿玩家武器";
-    // docs/feature-npc-weapon-tier.md 2.4). Their kind is this player's own, queued with the mission's preload
+    // docs/plans/feature-npc-weapon-tier.md 2.4). Their kind is this player's own, queued with the mission's preload
     // (PreloadNpcArms): ready at once. Not loaded yet: heli.cpp asks again after its retry wait, the load going on.
     GiveLocalArms(&plan);
     if(const auto loaded=NpcArmsLoaded(plan);loaded!=support_net::PlanResult::ready) {
@@ -2405,6 +2497,10 @@ void ArrivalTestCall() noexcept {
 void SupportActorFrame(const void* actor) noexcept {
     if(!actor)return;
     SeeFrame(actor);
+    static ULONGLONG actorFrame=~0ull;
+    const ULONGLONG f=GameFrame();
+    if(actorFrame==f)return;
+    actorFrame=f;
     PlayAreaTick();
     SupportDispatchTick();
 }
@@ -2444,7 +2540,10 @@ void SupportDispatchTick() noexcept {
                 offlinePlanned=true;
             }
         }
-        if(offlinePlanned)result=NpcArmsLoaded(plan);
+        if(offlinePlanned) {
+            result=NpcArmsLoaded(plan);
+            if(result==support_net::PlanResult::ready)result=AirSupportGround(plan);
+        }
         if(result!=support_net::PlanResult::pending) {
             offlinePending=false;offlinePlanned=false;
             bool made=false;

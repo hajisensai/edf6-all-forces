@@ -1,7 +1,7 @@
 // The nearest-enemy pick through the team grids (target_grid.h): its hooks on the stock EDF.dll.
 //  - 0x54C506, the pick's walk call (0x54C4B0 -> 0x5E0F20): Query, under the manager's lock, the index built on the
 //    first pick of each step. Only inside an object's update (the slot-5 loops below, the game thread: the only path to
-//    slot 14, docs/havok-mt-re.md) and with the pick's own functor; any other call is the stock walk.
+//    slot 14, docs/re/havok-mt-re.md) and with the pick's own functor; any other call is the stock walk.
 //  - 0x5E0C52 / 0x5E1CD8, the only calls of the set's insert (0x5E2350) and erase (0x5E2A70), both under the lock
 //    (0x5E0B70 / 0x5E1C60): a member in is kept apart this step, a member out is never read again. Anything else
 //    that changes a set (the manager's copy or destruction: 0x5E2950 / 0x5E1AC0) changes its rows or sizes: rebuilt.
@@ -49,6 +49,43 @@ using UpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
 
 target_grid::Index index;
 target_grid::Members members;
+// In the mixed range battle there were about three picks per step. Building all teams
+// costs more than those few native walks. Start a grid immediately after a busy step,
+// or on demand if picks ramp up mid-step. Only the choice of implementation carries over.
+struct PickDemand {
+    static constexpr unsigned threshold=12;
+    const void* manager=nullptr;
+    std::uint64_t frame=0;
+    unsigned asks=0;
+    bool busy=false;
+    bool UseGrid(const void* mgr,std::uint64_t key) noexcept {
+        if(manager!=mgr || frame!=key) {
+            busy=manager==mgr && (key>>32)==(frame>>32) && key==frame+1 && asks>=threshold;
+            manager=mgr;frame=key;asks=0;
+        }
+        return ++asks>=threshold || busy;
+    }
+} demand;
+
+// Under the manager lock. Indexing all teams for a few dozen hostile objects is
+// more expensive than walking them even at 32 picks/step (target_grid_test).
+bool EnoughTargets(const void* mgr,int team) noexcept {
+    using namespace target_grid;
+    const auto count=Rd<std::uint64_t>(mgr,kMgrTeamCount);
+    const auto* rows=Rd<const unsigned char*>(mgr,kMgrRows);
+    if(!rows || static_cast<std::uint64_t>(team)>=count)return false;
+    const auto* row=rows+static_cast<std::size_t>(team)*kRowBytes;
+    const auto relations=Rd<std::uint64_t>(row,kRowRelationCount);
+    const auto* rel=Rd<const int*>(row,kRowRelations);
+    if(relations>count || !rel)return false;
+    std::uint64_t membersNeeded=48;
+    for(std::size_t i=0;i<relations;++i)if(rel[i]==kHostile) {
+        const auto n=Rd<std::uint64_t>(rows+i*kRowBytes,kRowSize);
+        if(n>=membersNeeded)return true;
+        membersNeeded-=n;
+    }
+    return false;
+}
 unsigned long long searchStock=0,searchShadow=0,searchMismatches=0;
 thread_local int updateDepth=0;
 unsigned long long shadowRuns=0,mismatches=0,stockWalks=0,lastMismatches=0;
@@ -122,6 +159,11 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
         ++stockWalks;walk(mgr,team,functor);return;
     }
     EnterCriticalSection(LockOf(mgr));
+    if(!demand.UseGrid(mgr,key) || (!index.Covers(mgr,key) && !EnoughTargets(mgr,team))) {
+        if(demand.asks==1)index.Drop();
+        LeaveCriticalSection(LockOf(mgr));
+        ++stockWalks;walk(mgr,team,functor);Summary();return;
+    }
     if(!index.Fresh(mgr,key)) {
         if(index.Covers(mgr,key))++index.stats.untracked;
         ++index.stats.builds;

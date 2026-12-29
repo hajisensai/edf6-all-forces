@@ -1,5 +1,5 @@
-// The room pre-sync's logic (src/room_sync.h; docs/feature-2026-10-12-room-loadout-menu.md 阶段 6, reworked 2026-11-21:
-// docs/feedback-2026-11-21-worldmap-room.md), free of the game and of Windows: tests/room_sync_test.cpp drives it offline
+// The room pre-sync's logic (src/room_sync.h; docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 6, reworked 2026-11-21:
+// docs/feedback/feedback-2026-11-21-worldmap-room.md), free of the game and of Windows: tests/room_sync_test.cpp drives it offline
 // against a fake EDF6Coop member attribute table. src/room_sync.cpp only wires the real things into Env (the files in
 // Mods/OBJECT, the pending list, the background generator, the configuration and its line, member_config.h).
 //

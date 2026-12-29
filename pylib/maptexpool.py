@@ -1,8 +1,8 @@
-"""The map texture pool (docs/plan-2026-11-29-map-redesign.md B1): the installer's last step over Mods/MAP.
+"""The map texture pool (docs/plans/plan-2026-11-29-map-redesign.md B1): the installer's last step over Mods/MAP.
 
 A texture two or more of the installed map archives carry byte for byte the same is kept once, in one of the pool's
 group archives MAP/_SHARED_<KK>.RAB; each archive loses its copy and its models name the pool's instead. The plugin's
-texture lookup (EDF.dll 0x110F640 / 0x110F70F, docs/map-redesign-re-rabtex.md) looks a key the archive does not have up
+texture lookup (EDF.dll 0x110F640 / 0x110F70F, docs/re/map-redesign-re-rabtex.md) looks a key the archive does not have up
 in its group's TEXTURE map when the key starts with PREFIX.
 
 Groups: opening a pool archive creates every member's texture and queues every HD read (the engine's own streaming,
@@ -73,12 +73,14 @@ import os
 import re
 import struct
 import sys
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 import ledger
 import map_pack_index
 import modfiles
+import procpriority
 from mdb import Rab, RabFile, cmpl_compress, cmpl_decompress, folder_order_ok, native_cmpl, rab_read, rab_write
 
 PREFIX = '_POOL_'
@@ -326,7 +328,7 @@ def _models(rab: Rab) -> list[tuple[int, ModelStrings]]:
     return [(i, ModelStrings(cmpl_decompress(rab.files[i].stored))) for i in _model_indices(rab)]
 
 
-WORKERS = min(8, os.cpu_count() or 1)   # threads compressing models, and archives worked at once (run)
+WORKERS = min(8, max(4, procpriority.usable_cores()))   # threads compressing models, and archives worked at once (run)
 
 
 class Codec:
@@ -729,7 +731,7 @@ def _run_tails(b: bytes, ends: Mapping[str, object]) -> set[str]:
     return out
 
 
-HASH_WORKERS = 4                    # files hashed at once (hashlib lets go of the GIL over a big buffer)
+HASH_WORKERS = min(8, max(4, procpriority.usable_cores()))  # files hashed at once (hashlib lets go of the GIL over a big buffer)
 
 
 def file_shas(paths: list[str]) -> dict[str, str]:
@@ -842,6 +844,86 @@ def _manifest_bytes(man: dict) -> bytes:
     """The manifest between a run's (and remove's) batches, compact (json's C encoder; modfiles.save_json's indented
     one takes seconds over its tens of MB): the run's last write is save_json's."""
     return json.dumps(man, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+class _GroupBlob:
+    """Zero-RAM, handle-safe lazy slice reader for one _SHARED_<KK>.RAB group archive."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._refs: list[_LazyRabFile] = []
+
+    def slice(self, offset: int, size: int) -> bytes:
+        with open(self.path, 'rb') as fp:
+            fp.seek(offset)
+            return fp.read(size)
+
+    def materialize(self) -> None:
+        """Load every live entry referencing this file into RAM before the file is overwritten on disk."""
+        pending = [f for f in self._refs if f._stored is None]
+        if not pending:
+            return
+        with open(self.path, 'rb') as fp:
+            for f in pending:
+                fp.seek(f._offset)
+                f._stored = fp.read(f.size)
+
+
+class _LazyRabFile:
+    """RabFile-compatible entry whose stored payload is read on demand without holding GBs in RAM."""
+
+    __slots__ = ('name', 'folder', 'flag', 'unk', 'size', '_blob', '_offset', '_stored')
+
+    def __init__(self, name: str, folder: int, flag: int, unk: tuple[int, int],
+                 size: int, blob: _GroupBlob, offset: int) -> None:
+        self.name = name
+        self.folder = folder
+        self.flag = flag
+        self.unk = unk
+        self.size = size
+        self._blob = blob
+        self._offset = offset
+        self._stored: bytes | None = None
+        blob._refs.append(self)
+
+    @property
+    def stored(self) -> bytes:
+        if self._stored is not None:
+            return self._stored
+        return self._blob.slice(self._offset, self.size)
+
+    @property
+    def data(self) -> bytes:
+        return cmpl_decompress(self.stored)
+
+    def renamed(self, new_name: str) -> _LazyRabFile:
+        copy = _LazyRabFile(new_name, self.folder, self.flag, self.unk, self.size, self._blob, self._offset)
+        copy._stored = self._stored
+        return copy
+
+
+def _read_pool_lazy(mapdir: str) -> dict[str, _LazyRabFile]:
+    """Read only each group archive's header table (a few KB each) instead of GBs of payloads."""
+    out: dict[str, _LazyRabFile] = {}
+    for k in groups_in(mapdir):
+        path = os.path.join(mapdir, pool_file(k))
+        with open(path, 'rb') as f:
+            head = f.read(40)
+            _req(len(head) == 40 and head[:4] == b'SSA\0', f'{pool_rel(k)}: not a RAB archive')
+            _ver, data0, _maxst, _maxraw, cnt, tab, _srt, nfold, ftab = struct.unpack_from('<9I', head, 4)
+            f.seek(0)
+            hdr = f.read(data0)
+        _req(len(hdr) == data0, f'{pool_rel(k)}: truncated header')
+        folders = [_wstr(hdr, ftab + i * 4 + struct.unpack_from('<i', hdr, ftab + i * 4)[0]) for i in range(nfold)]
+        _req(folders == POOL_FOLDERS, f'{pool_rel(k)}: folders {folders}, not {POOL_FOLDERS}')
+        blob = _GroupBlob(path)
+        for i in range(cnt):
+            e = tab + i * 0x20
+            no, size, fo, fl, u1, u2, off = struct.unpack_from('<iIIIIIQ', hdr, e)
+            name = _wstr(hdr, e + no)
+            _req(group_of(name) == k, f'{pool_rel(k)}: {name} is not a member of group {k:02X}')
+            out[name] = _LazyRabFile(name, fo, fl, (u1, u2), size, blob, off)
+    return out
 
 
 def read_pool(mapdir: str) -> dict[str, RabFile]:
@@ -1026,12 +1108,21 @@ class _Stored(Mapping[str, bytes]):
 def _put_groups(led: ledger.Ledger, members: Mapping[str, RabFile], before: Mapping[str, RabFile], version: int) -> bool:
     """Writes each group archive whose members differ from `before`'s; True: one was written."""
     now, was = split(members), split(before)
-    wrote = False
-    for k in sorted(now):
-        if set(now[k]) != set(was.get(k, {})):
-            led.put(OWNER, pool_rel(k), pool_bytes(now[k], version))
-            wrote = True
-    return wrote
+    dirty = [k for k in sorted(now) if set(now[k]) != set(was.get(k, {}))]
+    if not dirty:
+        return False
+    # Materialize any lazy entries still pointing at a group archive before that archive is overwritten on disk.
+    dirty_paths = {os.path.normcase(os.path.abspath(led.disk(pool_rel(k)))) for k in dirty}
+    seen_blobs: set[int] = set()
+    for src in (before, members):
+        for f in src.values():
+            if isinstance(f, _LazyRabFile) and id(f._blob) not in seen_blobs:
+                if os.path.normcase(os.path.abspath(f._blob.path)) in dirty_paths:
+                    seen_blobs.add(id(f._blob))
+                    f._blob.materialize()
+    for k in dirty:
+        led.put(OWNER, pool_rel(k), pool_bytes(now[k], version))
+    return True
 
 
 def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]],
@@ -1067,13 +1158,18 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     are a function of the original and those): it is left as it is; any other is pooled from its original again."""
     mods, mapdir, index_path, man_path = _paths(root)
     led = ledger.Ledger(root)
-    loaded = json.dumps(modfiles.load_json(man_path, {}), sort_keys=True)   # the manifest as it is on disk
-    man = load_manifest(man_path)
-    before = sum(s[0] for s in seen(mapdir).values() if s)
-    same_version = man['version'] == VERSION        # an older manifest's states restore as they are, none is kept as
-    man['version'] = VERSION                        # it is (its recipe may differ); the index is rewritten
+    has_man = os.path.isfile(man_path)
+    raw_man = modfiles.load_json(man_path, {})
+    same_version = raw_man.get('version', VERSION) == VERSION
+    man_dirty = (not has_man) or (raw_man.get('version') != VERSION) or ('seen' in raw_man)
+    man = dict(raw_man)
+    man['version'] = VERSION                        # an older manifest's states restore as they are, none is kept as
+    man.setdefault('archives', {})                  # it is (its recipe may differ); the index is rewritten
     man.pop('seen', None)                           # the stat stamp of the runs before 2026-12-02
+    before = sum(s[0] for s in seen(mapdir).values() if s)
     ours_rels = [pool_rel(k) for k in groups_in(mapdir)] + ([INDEX_REL] if os.path.isfile(index_path) else [])
+    if ours_rels:
+        led.hash_ahead(ours_rels, HASH_WORKERS)
     foreign = [r for r in ours_rels if led.blocked(OWNER, r)]   # ledger.Ledger.blocked: one rule for every writer
     if foreign:
         _req(not man['archives'], f'{foreign[0]}: another tool wrote it, and archives name the pool\'s textures')
@@ -1085,13 +1181,13 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
                         if fn.upper().endswith(CONTAINERS) and fn.upper()[:-4] not in packs) if os.path.isdir(mapdir) else []
     shas = file_shas([os.path.join(mapdir, fn) for fn in names] + containers)
     memo = Memo(os.path.join(mods, MEMO))
-    old = read_pool(mapdir)
+    old = _read_pool_lazy(mapdir)
     with Codec() as codec:
-        return _run(root, write, led, loaded, man, same_version, before, names, containers, packs, shas, memo, old, codec)
+        return _run(root, write, led, man_dirty, man, same_version, before, names, containers, packs, shas, memo, old, codec)
 
 
-def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, same_version: bool, before: int,
-         names: list[str], containers: list[str], packs: set[str], shas: dict[str, str], memo: Memo, old: dict[str, RabFile],
+def _run(root: str, write: bool, led: ledger.Ledger, man_dirty: bool, man: dict, same_version: bool, before: int,
+         names: list[str], containers: list[str], packs: set[str], shas: dict[str, str], memo: Memo, old: Mapping[str, object],
          codec: Codec) -> dict:
     """run(), from the files' SHAs and the pool on disk on, the models encoded on `codec`'s threads."""
     mods, mapdir, index_path, man_path = _paths(root)
@@ -1126,7 +1222,7 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
         _req(modfiles.sha256(data) == orig, f'{name}: changed while the pool was read')
         rab, weather, cands = candidates(name, data)
         return {'version': rab.version, 'weather': weather, 'size': len(data), 'cands': cands}
-    memo.analysis.update(zip(analyse_now, _parallel(analyse_one, list(analyse_now))))
+    memo.analysis.update(zip(analyse_now, _ordered(analyse_one, list(analyse_now), ahead=WORKERS)))
     infos = {name: (orig, memo.analysis[orig]) for name, (orig, _none) in infos.items()}
     queries = token_queries(c[0] for _o, info in infos.values() if not info['weather'] for c in info['cands'])
     tokens = memo.tokens(containers, shas, queries)
@@ -1154,7 +1250,7 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
         if all(bare(n) in old_bare for n in names_d):
             for n in names_d:
                 f = old[old_bare[bare(n)]]
-                new[n] = RabFile(n, f.folder, f.flag, f.stored, f.unk)
+                new[n] = f.renamed(n) if isinstance(f, _LazyRabFile) else RabFile(n, f.folder, f.flag, f.stored, f.unk)
         else:
             fetch[first[d]].append(d)
     def fetch_one(name: str) -> dict[str, RabFile]:
@@ -1172,7 +1268,8 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
     for got in _parallel(fetch_one, sorted(fetch)):
         new.update(got)
     keys_of_group = {k: pool_keys(m) for k, m in split(new).items()}
-    size_of_group = {k: sum(len(f.stored) for f in m.values()) for k, m in split(new).items()}
+    size_of_group = {k: sum(f.size if isinstance(f, _LazyRabFile) else len(f.stored) for f in m.values())
+                     for k, m in split(new).items()}
     uses = {n: {groups[d] for d in a.units if d in chosen} for n, a in archives.items()}
     uses = {n: g for n, g in uses.items() if g}
     aliases = {n: a for n, a in ((n, entry_aliases(a)) for n, a in archives.items()) if a}
@@ -1211,7 +1308,9 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
             pooled_count += 1
             current += 1
             report_archives[name] = [infos[name][1]['size'], size, len(units)]
-            man['archives'][name] = {'sha': entry['sha'], 'pooled': [state]}
+            if len(entry['pooled']) != 1 or entry['pooled'][0] is not state:
+                man['archives'][name] = {'sha': entry['sha'], 'pooled': [state]}
+                man_dirty = True
             continue
         todo.append((fn, units, entry))
 
@@ -1252,9 +1351,10 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
             modfiles.atomic_write(path, data)
 
     def flush() -> None:
-        nonlocal wrote, writing
+        nonlocal wrote, writing, man_dirty
         if not batch:
             return
+        man_dirty = True
         writes = [r for r in batch if r.get('pooled') is None or r['real'] != r['psha']]
         manifest = None
         if any(r.get('pooled') is not None for r in writes):
@@ -1294,10 +1394,11 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
             writing.result()
     for name in [n for n in man['archives'] if n not in present]:
         del man['archives'][name]                   # its writer removed it since
+        man_dirty = True
     if write:
         # The manifest (every archive in its final state) before the pool loses what only the old states needed.
         if man['archives']:
-            if json.dumps(man, sort_keys=True) != loaded or not os.path.isfile(man_path) or compact[0]:
+            if man_dirty or not os.path.isfile(man_path) or compact[0]:
                 modfiles.save_json(man_path, man)
                 wrote = True
         elif os.path.isfile(man_path):

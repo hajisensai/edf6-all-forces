@@ -1,6 +1,6 @@
 """pylib/mesh_simplify.py and pylib/model_lod.py on synthetic meshes (no game files): the collapses keep rows, borders,
 seams and bones; they are deterministic; meshes merge and split at the u16 limit without losing a triangle; a LOD
-keeps the base model's tables and box (docs/model-lod.md)."""
+keeps the base model's tables and box (docs/notes/model-lod.md)."""
 from __future__ import annotations
 
 import os
@@ -11,6 +11,7 @@ import numpy as np
 
 import mesh_simplify as ms  # noqa: E402
 import model_lod  # noqa: E402
+import sgo  # noqa: E402
 from mdb import Material, Mdb, Mesh, Object, VElem  # noqa: E402
 
 ELEMS = [VElem(4, 0, 0, 'position'), VElem(4, 12, 0, 'normal'), VElem(12, 24, 0, 'texcoord'),
@@ -157,6 +158,18 @@ class Pack(unittest.TestCase):
 
 
 class Lods(unittest.TestCase):
+    def test_fixed_wing_lod_keeps_the_menu_reference(self) -> None:
+        for cls in ('EDF6VC_FixedWing', 'Vehicle506_Helicopter'):
+            files = {'OBJECT/TEST.MRAB': b'', 'OBJECT/TEST.SGO': sgo.write(258, {
+                'xgs_scene_object_class': cls, 'animation_model': [['app:/object/test.mrab', 'jet.mdb'], 'jet.cas'],
+                'menu_animation_model': [['app:/object/test.mrab', 'jet.mdb'], 'preview.cas']})}
+            [(key, doc, archive)] = model_lod._vehicle_models(files)
+            self.assertEqual((key, archive), ('OBJECT/TEST.SGO', 'OBJECT/TEST.MRAB'))
+            obj = sgo.load(data=doc.with_table([('jet_lod.mdb', 30.)]))
+            self.assertEqual(obj['xgs_scene_object_class'], cls)
+            self.assertEqual(obj['animation_model'][0][2], [['jet_lod.mdb', 30.]])
+            self.assertEqual(obj['menu_animation_model'][0], ['app:/object/test.mrab', 'jet.mdb'])
+
     def test_lods_keep_tables_and_box(self) -> None:
         pts, tris = sphere(80)
         nrm = pts / np.linalg.norm(pts, axis=1, keepdims=True)

@@ -3,7 +3,7 @@ values) -> an EDF6 DSGO weapon, and an EDF5 WEAPONTEXT row -> an EDF6 one. Read 
 tools/make_edf41_weapons.py pick the weapons, tools/ported_weapons.py installs them.
 
 What changes between the two games' copies of the same weapon (measured on every weapon both ship under the same SGO
-name and the same parameters, docs/edf5-weapons-plan.md):
+name and the same parameters, docs/plans/edf5-weapons-plan.md):
   - every star curve, a 6-element list [base, ...], gains a 7th element: 1.0 when EDF5 stored the base as a float,
     0.0 when it stored an int (765 of 765 SGO curves, 847 of 847 text curves). DSGO keeps every number as a double,
     so EDF6 records there whether the value was whole. Only the fields in CURVES are curves: other 6-element lists
@@ -237,7 +237,7 @@ def hold_as(doc: dsgo.Document, peers: list[Node], template: Node, known: dict[s
               (bag_stand, bag_walk_*, bag_change1_up / _down, bag_reload1, bag_whole_recoil1): EDF5's sentry guns are
               held and set down with it. Taking the template's there held a ZE-GUN as a rifle ('assault') and played
               the upper-body 'assault_recoil1' where the weapon asks for a whole-body recoil (custom_parameter[2] 2),
-              which the main player has no state for (feedback #31, docs/feedback-2026-11-21-edf5-sentry.md).
+              which the main player has no state for (feedback #31, docs/feedback/feedback-2026-11-21-edf5-sentry.md).
     Nothing that is the weapon's own numbers (damage, rate, ammo, range ...) changes."""
     r = doc.root
     cls = r.get('xgs_scene_object_class')

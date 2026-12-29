@@ -1,6 +1,6 @@
 """BC5U normal maps (pylib/texfile_accel.py bc5_normal_dds, texfile.solid_bc5): the stock layout, the HD / .lod pair,
 round-trip error against DXT1 on synthetic and real normal maps, determinism, and the green-axis measurement
-(docs/texture-quality.md). The stock comparisons read the game's Root.cpk when it is there (read only) and are
+(docs/notes/texture-quality.md). The stock comparisons read the game's Root.cpk when it is there (read only) and are
 skipped without it."""
 from pathlib import Path
 import struct

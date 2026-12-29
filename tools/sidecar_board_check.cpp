@@ -106,6 +106,7 @@ float Ride(float speed,float yawRate,int frames,int& warpsOut) {
     return worst;
 }
 }  // namespace
+unsigned char* PlayerHuman() noexcept { return human; }  // local rider for TraceOutfit
 const Config& Cfg() noexcept { return config; }
 const void* BoardingOnly() noexcept { return boardingOnly; }
 void Log(const char*,...) noexcept {}

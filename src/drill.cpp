@@ -1,4 +1,4 @@
-// The drill tank (钻头战车, docs/drill-re.md): EDF6VC_DRILL.SGO (tools/make_drill.py), the Blacker's class
+// The drill tank (钻头战车, docs/re/drill-re.md): EDF6VC_DRILL.SGO (tools/make_drill.py), the Blacker's class
 // (Vehicle505_Tank) in the drill tank's model, its drill on a bone (kSpinBone) that the plugin spins.
 // Melee: holding fire spins it up (DrillInput takes the trigger off the seat before the stock input sees it, so the
 // stock cannon path never fires), letting go spins it down; the RPM sets how fast the drill turns, the damage it
@@ -7,13 +7,13 @@
 // a stock DemoIndirectFire round with a kChargeRadius blast fired by the tank, so the damage is the game's own: the
 // enemies of its side only (the round's team is the tank's: no friendly fire), its kills, and the map's buildings
 // and rocks hurt through the stock break-building path (a blast of 3 m or more, GameDamageInfo +0x60 bit 0, takes
-// its damage off the map object's HP: docs/drill-re.md §3).
+// its damage off the map object's HP: docs/re/drill-re.md §3).
 // The launch (the user, 2026-10-06: "钻头可以发射喷气的那种然后射完回收类似回旋镖攻击"): DrillLaunchKey / Button
 // sends the drill off the hull on a jet (the flares' Booster flame, booster.cpp FlareFlames) at DrillLaunchSpeed,
 // slowing to a stop at DrillLaunchRange (or bursting on the map where it meets it), then back to the hull like a
 // boomerang, biting the enemies it passes (a charge every kFlightBiteSec, DrillLaunchDamage each). Drawn by writing
 // the spin bone's local matrix from the world pose it should have: local = world x inverse(`body`'s world)
-// (kSpinBone is a leaf of `body`, docs/drill-re.md §5.6).
+// (kSpinBone is a leaf of `body`, docs/re/drill-re.md §5.6).
 // Heat: turning heats the drill (more the faster, more biting; a launch adds DrillLaunchHeat); overheated it stops,
 // no bite, until it has cooled to DrillResumeHeat (the player's and an NPC's alike). Every enemy the drill kills
 // sheds DrillKillCool of it (the user, 2026-10-06: "改成击杀减热量"): an enemy it bit that is dead within
@@ -67,7 +67,7 @@ constexpr std::size_t kSeatPad=0x2B0,kSeatButtons=0x2E8;
 // every write (the 2026-10-05 19:56 play: "written 47 deg, the engine's world 38 deg", a frame late) and yet the drill
 // never turned on screen; the jets' elevons, bones of our own too, were never seen moving either, while the Katyusha's
 // launcher, a stock bone written the same way, was. `catapi_body` (the track rig's root) is in the CAS skeleton, and
-// nothing in the SGO, the ragdoll or EDF.dll names it (docs/drill-re.md §5.4). The drawn pose's array (the model
+// nothing in the SGO, the ragdoll or EDF.dll names it (docs/re/drill-re.md §5.4). The drawn pose's array (the model
 // instance's +0x28 vector, data +0x30, count +0x40: built by 0x11002D0, the render command 0x1100D50 / 0x1100E90
 // copies the records' world matrices into it, the skin palette 0x11009A0 = inverse bind (rec+0x30) x that array) is
 // read back in the Debug pose log, so the next play shows which matrices the renderer got. kParentBone is the spin
@@ -112,7 +112,7 @@ constexpr float kInto=1.0f;         // m past the map hit the charge is aimed (i
 constexpr float kLead=2.0f;         // m short of what it touches the charge starts (never behind kChargeFrom)
 constexpr float kPi=3.14159265f;
 // How it looks turning. The drill's mesh repeats every 1/16 turn (its flutes; with the texture every 1/4: measured on
-// the OBJ, docs/drill-re.md §4). 300 RPM at 60 frames a second is 30 deg a frame, 1.33 of that repeat: frame after
+// the OBJ, docs/re/drill-re.md §4). 300 RPM at 60 frames a second is 30 deg a frame, 1.33 of that repeat: frame after
 // frame the eye would see the flutes creep or flicker, not a drill turning. So the drawn turn takes at most
 // kSpinStepMost a frame (0.4 of the repeat: always seen turning forward), in proportion to the RPM; the RPM itself
 // (damage, the HUD) is not capped.

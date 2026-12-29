@@ -1,4 +1,4 @@
-"""The human side's units of X-Morph: Defense ported to EDF6 as the player's allies (docs/xmorph-port.md): the one table
+"""The human side's units of X-Morph: Defense ported to EDF6 as the player's allies (docs/notes/xmorph-port.md): the one table
 every X-Morph unit is registered in. A unit's row says where its model comes from (its entity blueprint in the packs),
 which EDF chassis carries it and whose weapons it borrows; tools/prep_xmorph.py turns the model into the unit's model
 folder (models/xm_<key>/, the model pack: not in the public repository), and every registry that lists vehicles takes
@@ -65,27 +65,27 @@ SOURCE = {'SC': '外观取自 EXOR Studios 的游戏《X-Morph: Defense》（人
           'EN': "Model: the human side's unit from EXOR Studios' X-Morph: Defense."}
 
 
-# How the game's numbers become EDF's (docs/xmorph-port.md 「武器」): the game's fire_rate is the seconds from one
+# How the game's numbers become EDF's (docs/notes/xmorph-port.md 「武器」): the game's fire_rate is the seconds from one
 # shot (or burst) to the next, its FirePattern burst_rows shots burst_rate s apart; a projectile's Damage value by its
 # type (DAMAGE: the anti-core / ground rounds the battle tank's 5 = 600, the anti-player ones, which in the game hit the
 # player's light flyers, a quarter of that scale), its Area radius x BLAST m.
-# The units' size in EDF against the game's (docs/xmorph-port.md 「比例」): X-Morph draws its army for a top-down view,
+# The units' size in EDF against the game's (docs/notes/xmorph-port.md 「比例」): X-Morph draws its army for a top-down view,
 # a battle tank 5.5 m wide and 12.7 m long with its gun (its civilian cars at their real 4.4 m), against EDF's Blacker's
 # 3.2 x 9.2 m and a real battle tank's 3.7 x 9.8 m; at 0.7 it is 3.8 x 8.9 m, 2.4 m to its turret roof, and the heavy
 # tank 12.5 m, the Apocalypse's class. Every model folder is made at this size (tools/prep_xmorph.py); the rows' `eye`
 # and `camera` stay in the game's metres, read through eye() / camera().
 SCALE = 0.7
 # The aircraft (families heli and jet: tools/prep_xmorph.py prepare_air) at the game's own size: their branch's choice
-# (docs/xmorph-port.md 「直升机」「固定翼」: 比例 1.0 照原作, the fighter already a third of an EDF one), the folders the
+# (docs/notes/xmorph-port.md 「直升机」「固定翼」: 比例 1.0 照原作, the fighter already a third of an EDF one), the folders the
 # model pack ships and the rows' heli eyes and sizes were measured on. Unifying them with SCALE is the maintainer's call
-# (docs/xmorph-redo-1121.md).
+# (docs/notes/xmorph-redo-1121.md).
 AIR_SCALE = 1.0
 # Every X-Morph map is resampled (Lanczos, a whole factor) to this on its shorter side before block compression, every
 # family alike (wt_tracked min_side: the ground units' folders say so in model.json; pylib/xm_air_model.py and
 # pylib/xm_rig.py, the aircraft's and the walkers', read it here). The packs hold the units' maps at 256..512 (the
 # battle tank's colour 256, H: every units*/*.dds in packs/*.zip, one size each, no larger copy in any pack): DXT1 / BC5
 # on them puts a 4x4 block over 4..8 cm of hull, and the game's bilinear magnification of 256 texels across a 9 m tank
-# is the blur (docs/xmorph-names.md 「贴图」).
+# is the blur (docs/notes/xmorph-names.md 「贴图」).
 TEXTURE_MIN_SIDE = 1024
 EMPLACEMENT_BASE = 1.3   # m: an emplacement's model stands on its base this high (emplacement_model.BASE_TOP)
 
@@ -114,7 +114,7 @@ class Arm:
                              # 0 with a `seat` (that seat's trigger fires it)
     auto: bool = False       # an auto turret (vcobjects Store.auto): its own `seat` and `turret`, laying and firing itself
                              # with nobody in the seat and the auto turrets on; never an arm on a fire key
-    # Its own gunner seat (vcobjects Store.seat, docs/multi-weapon-keys.md「独立座位」): 0 none (on the driver's key); n
+    # Its own gunner seat (vcobjects Store.seat, docs/notes/multi-weapon-keys.md「独立座位」): 0 none (on the driver's key); n
     # the vehicle's seat n, one arm a seat, numbered from 1 in arms order. Needs `turret`.
     seat: int = 0
     # Its own turret (vcobjects Turret: the limits; its bones are TURRET_BONES(key), tools/prep_xmorph.py makes them of the
@@ -155,7 +155,7 @@ class Unit:
     like: str = ''           # the existing kind whose weapons / SGO tuning it starts from (tracked: make_tracked_combat)
     status: str = 'planned'  # 'ported': built and installed; 'planned': catalogued only
     # The game's own English name: the game has no unit-name table, so it is the name its gui localisation's callouts
-    # give the unit (gui/*_localizations.csv DIALOG lines tied to its waves: docs/xmorph-names.md); `texts` carry that
+    # give the unit (gui/*_localizations.csv DIALOG lines tied to its waves: docs/notes/xmorph-names.md); `texts` carry that
     # name's official translations (CHINESE_SP / CHINESE_TR / JAPANESE columns of the same lines).
     title_en: str = ''
     # The EDF side, a ported row's (check() holds a ported row to having them all):
@@ -655,7 +655,7 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # air
     # helicopters: the stock V506's flight (the player flies them as the game's helis, an NPC pilot as src/heli.cpp flies
     # any 506), their model on its skeleton (pylib/xm_air_model.py), their weapons on its holders (Unit.air; the game's
-    # numbers as the tracked units', docs/xmorph-port.md 「武器」). Durability: the game's max_health on the tracked
+    # numbers as the tracked units', docs/notes/xmorph-port.md 「武器」). Durability: the game's max_health on the tracked
     # units' scale (about x6 at the top, x15 at the bottom), the light ones floored as the tracked ones are.
     # The light helicopter: a drone that rams the core (Behavior kamikaze, ContactDamageDealerDef const 22); it has no
     # gun. Its ram is a charge fired from its nose (22 -> 2640, a blast its size), one on each trigger.
@@ -867,7 +867,7 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # enemy_bullet_tank_boss_projectile: 500 and a 16 m shock wave; its twin main_turret_artillery lobs the same round)
     # on the primary, its one barrel's two holders in turn (a round every half FireInterval, as the battle tank's); its
     # parts' weapons on the secondary (Arm). Not ported: the sentry drones its hull launches (left_ / right_sentries
-    # fire highway_tank_drone, a drone that flies and shoots, as their ammunition: docs/xmorph-bosses.md), the barrel's
+    # fire highway_tank_drone, a drone that flies and shoots, as their ammunition: docs/notes/xmorph-bosses.md), the barrel's
     # laser pointer (a sight, no damage), its parts destroyed one by one (EDF: one durability), the side and front
     # turrets turning on their own (they fire along the main gun, as the heavy tank's machine-gun turret).
     _u('bosses/highway_tank', 'tracked', 'apocalypse', 'ported', 'JAGUAR Type S',

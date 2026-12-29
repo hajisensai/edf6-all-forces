@@ -40,7 +40,7 @@ class Call:
     count: int           # what it brings; also the stock bomber fallback's plane count (Ammo_CustomParameter[2][1]);
                          # a thrown one's: the bombs a magazine holds (AmmoCount[0])
     reload: float        # ReloadTime[0], the base of the star curve (a thrown one's: frames, 60 a second)
-    level: float         # WEAPONTABLE column 4, same units as docs/weapons.csv level_raw
+    level: float         # WEAPONTABLE column 4, same units as docs/data/weapons.csv level_raw
     brings: str          # 'jets' / 'helis' (the support deployment), 'sub' (SubLaunch), 'vehicle' (a vehicle request),
                          # 'throw' (a Robot Bomb whose bomb releases a drone where it lands: JetLaunchThrown),
                          # 'ultimate' (a satellite call whose fire becomes the plugin's show: src/ultimate.cpp),
@@ -74,12 +74,12 @@ class Call:
     # ...or (brings 'gravity') the gravity gun (src/gravitygun.cpp on src/gravity.h): this stock weapon row (its SGO, row and
     # texts) under its own name, `mark` its AmmoHitSizeAdjust (throw_mark: the plugin tells it by the float's bits).
     weapon: str = ''
-    # ...or (brings 'barrage') a long-range barrage (src/barrage.cpp, src/barrage_plan.h; docs/plan-2026-10-25-strikes.md):
+    # ...or (brings 'barrage') a long-range barrage (src/barrage.cpp, src/barrage_plan.h; docs/plans/plan-2026-10-25-strikes.md):
     # on the map since 2026-10-26 (on_map; its row the bomber call TEMPLATE's placeholder); `barrage` its kind
     # (BARRAGE_KINDS), `damage` each round's (the plugin's, src/calls.inc kStrikes). The ultimate's `damage` is its show's.
     barrage: str = ''
     damage: float = 0.0
-    # ...or (brings 'jets' / 'helis') a sortie (docs/plan-2026-10-25-strikes.md §1.2): its aircraft make one pass of
+    # ...or (brings 'jets' / 'helis') a sortie (docs/plans/plan-2026-10-25-strikes.md §1.2): its aircraft make one pass of
     # SORTIE_PASSES[sortie] at the mark and leave the map, no guard / follow version: its airframe's 「·出击」 (call_name),
     # what it fires the stores configured for that airframe (src/support_dispatch.cpp HullOf).
     sortie: str = ''
@@ -259,11 +259,11 @@ CALLS: tuple[Call, ...] = (
     # Appended 2026-10-18: authored M163 / BMPT models, native tracked vehicle contracts.
     Call('EDF6VC_CALL_VULCAN', 0, 'vulcan', False, 0, 6500, 1.0, 'vehicle', vehicle='EDF6VC_VULCAN', ground='vulcan'),
     Call('EDF6VC_CALL_BMPT', 0, 'bmpt', False, 0, 7500, 1.2, 'vehicle', vehicle='EDF6VC_BMPT', ground='bmpt'),
-    # Appended 2026-10-19: the ultimate strike (src/ultimate.cpp, docs/plan-2026-10-19-ultimate.md; the user: 「特效拉满
+    # Appended 2026-10-19: the ultimate strike (src/ultimate.cpp, docs/plans/plan-2026-10-19-ultimate.md; the user: 「特效拉满
     # 昏天暗地」「清一片区域的终极技能 pt要求很高」): a stock satellite call (call_weapons.ULTIMATE_TEMPLATE: the laser
     # marker, its countdown and voice) whose fire the plugin turns into its show. 15000 pt: the stock satellites ask 2400-5400.
     # `damage` the show's (src/ultimate.cpp shares it out over its bolts, blasts and beam): at the 0 stars the stock curve
-    # would scale it by 0.2 (the 2026-10-20 smoke test's 2400, docs/plan-2026-10-19-ultimate.md).
+    # would scale it by 0.2 (the 2026-10-20 smoke test's 2400, docs/plans/plan-2026-10-19-ultimate.md).
     Call('EDF6VC_CALL_ULTIMATE', 7501, 'ultimate', False, 0, 15000, 2.4, 'ultimate', 'ultimate strike', damage=12000.0),
     # Appended 2026-10-20 (the user: 「看看这里面的重力枪，咱们也做一个……根据速度和质量造成伤害」): the gravity gun, the Air Raider's
     # Laser Guide Kit (eLockonMarkerL01: its beam held while the trigger is, no round of its own) that grabs, carries and
@@ -316,7 +316,7 @@ CALLS: tuple[Call, ...] = (
     # (tools/make_patriot.py; MirzaArrafiERV_45's Sketchfab model in models/emp_patriot).
     Call('EDF6VC_CALL_PATRIOT', 0, 'patriot', False, 0, 15000, 2.0, 'vehicle', vehicle='EDF6VC_PATRIOT', ground='patriot'),
     # Appended 2026-10-25 (the user's strike list: 「攻击都做，实现方案可以随你」): the long-range barrages, rounds out of the
-    # distance onto the marked point (src/barrage.cpp, docs/plan-2026-10-25-strikes.md §1.1); `damage` each round's.
+    # distance onto the marked point (src/barrage.cpp, docs/plans/plan-2026-10-25-strikes.md §1.1); `damage` each round's.
     Call('EDF6VC_CALL_BARRAGE_ROCKETS', 7701, 'barrage_katyusha', False, 0, 2000, 1.0, 'barrage', 'rocket salvo',
          barrage='katyusha', damage=500.0),
     Call('EDF6VC_CALL_BARRAGE_GUIDED', 7702, 'barrage_guided', False, 0, 2500, 1.2, 'barrage', 'precision rockets',
@@ -336,7 +336,7 @@ CALLS: tuple[Call, ...] = (
     Call('EDF6VC_CALL_BARRAGE_BALLISTIC', 7709, 'barrage_ballistic', False, 0, 6000, 2.2, 'barrage', 'ballistic missile',
          barrage='ballistic', damage=15000.0),
     # Appended 2026-10-25 (the same list): the sorties, aircraft that make one pass at the mark and leave the map
-    # (docs/plan-2026-10-25-strikes.md §1.2); `count` the aircraft, `fuel_sec` the latest they leave anyway.
+    # (docs/plans/plan-2026-10-25-strikes.md §1.2); `count` the aircraft, `fuel_sec` the latest they leave anyway.
     Call('EDF6VC_CALL_SORTIE_HELI_STRAFE', 7801, 'sortie_heli_strafe', False, 2, 1500, 0.8, 'helis', 'heli strafing pass', 150,
          body='eros506', sortie='heliStrafe'),
     Call('EDF6VC_CALL_SORTIE_HELI_HUNTER', 7802, 'sortie_heli_hunter', False, 1, 1600, 0.9, 'helis', 'heli missile hunter', 150,
@@ -365,7 +365,7 @@ CALLS: tuple[Call, ...] = (
     # firing incendiary cluster rockets with an impact or a proximity fuse (tools/make_katyusha.py, src/andryusha.cpp).
     Call('EDF6VC_CALL_ANDRYUSHA', 0, 'andryusha', False, 0, 7500, 1.0, 'vehicle', vehicle='EDF6VC_ANDRYUSHA',
          ground='andryusha'),
-    # Appended 2026-11-27: the aura trucks (tools/make_aura_vehicles.py, src/aura.cpp, docs/feature-aura-vehicles.md):
+    # Appended 2026-11-27: the aura trucks (tools/make_aura_vehicles.py, src/aura.cpp, docs/plans/feature-aura-vehicles.md):
     # the stock kei truck carrying a command / repair / ammo aura for the friendly units near it.
     Call('EDF6VC_CALL_AURA_CMD', 0, 'aura_cmd', False, 0, 3000, 0.5, 'vehicle', vehicle='EDF6VC_AURA_CMD',
          ground='aura_cmd'),
@@ -374,10 +374,10 @@ CALLS: tuple[Call, ...] = (
     Call('EDF6VC_CALL_AURA_AMO', 0, 'aura_amo', False, 0, 3000, 0.5, 'vehicle', vehicle='EDF6VC_AURA_AMO',
          ground='aura_amo'),
     # Appended 2026-11-28 (the user: 「天顶飞机换成这个。名字可以改一下，这个底下是无人机。一个是无人机模式，一个是全是导弹
-    # 的模式。」, docs/feedback-2026-11-28-arsenal-bird.md): the Arsenal Bird's drone mode, its carrier (src/jet_internal.h
+    # 的模式。」, docs/feedback/feedback-2026-11-28-arsenal-bird.md): the Arsenal Bird's drone mode, its carrier (src/jet_internal.h
     # Body::arsenalCarrier, mark 7071) hovering over the point / with the caller and launching M101s (Body::m101Drone) from
     # under its belly as the Helicarrier launches its gun drones (one row, 守点 / 跟随; 2026-11-28: its missile sortie
-    # EDF6VC_CALL_SORTIE_MISSILE_RAIN was cut, the carrier fires its own missiles). 2026-11-30 (docs/feedback-2026-11-28-
+    # EDF6VC_CALL_SORTIE_MISSILE_RAIN was cut, the carrier fires its own missiles). 2026-11-30 (docs/feedback/feedback-2026-11-28-
     # arsenal-bird.md: 「武库鸟也改成攻击类固定翼那种支援吧」): one call, a sortie as the attack jets' are: it comes in, flies
     # one lap of its orbit round the mark launching its M101s (jet_sortie.cpp gunshipLap), its drones come back to it and
     # it flies away. Its follow row is a retired placeholder.

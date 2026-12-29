@@ -1,5 +1,5 @@
 // Every class in every seat of every vehicle (ini AllClassesRide, default on; the user, 2026-10-17: 「所有载具应该支持所有
-// 职业上去」). Static RE and the stock seats' census: docs/all-classes-ride-re.md; the pure part: seat_class.h.
+// 职业上去」). Static RE and the stock seats' census: docs/re/all-classes-ride-re.md; the pure part: seat_class.h.
 //
 // Who may sit in a seat is decided by the stock seat test alone (CanRideSeat 0x6346FC, CanRide 0x62DD24: the
 // soldier's game_object_vehicle_mask, human+0x31C, against the seat's class mask, seat+0x30, and seat+0x34, all ones);
@@ -37,6 +37,21 @@
 #include "seat_class.h"
 
 #include <atomic>
+#include <unordered_map>
+#include "scene.h"
+#include "vhud.h"
+#include "boarding_entrance.h"
+#include "boarding.h"
+#include "objref.h"
+#include "boarding_motion.h"
+#include "origin_shift.h"
+#include "body506.h"
+#include "wing_energy.h"
+#include "outfit41.h"
+#include "enemy_control_pad.h"
+#include <cwchar>
+#include "boarding_rig.h"
+#include "fp_view.h"
 
 namespace crew {
 namespace {
@@ -78,6 +93,8 @@ using SeatBuildFn=void(__fastcall*)(unsigned char*,void*);
 using SetCasStateFn=bool(__fastcall*)(void*,std::int32_t,const wchar_t*,std::int32_t);
 using NormalizeFn=void*(__fastcall*)(float*);
 std::atomic<int> widenedSaid{0},fallbackSaid{0},liftSaid{0};
+
+#include "boarding_motion.inc"
 
 // The riders on a bench pose with a lift (the game thread's: the ride state's entry and the human's update).
 struct Lifted { const unsigned char* rider; const void* seat; const seatclass::BenchLift* lift; };
@@ -147,6 +164,14 @@ void* __fastcall PlaceRider(float* matrix) {
 }
 }  // namespace
 
+void ClearBoardingMotion() noexcept {
+    access::moves.clear();wingenergy::Clear();boardrig::Reset();
+#if defined(EDF6VehicleCrew_EXPORTS)
+    access::drivers.clear();
+    access::LoadWingProfile();
+#endif
+}
+
 bool InstallAllClassesRide() noexcept {
     bool build=false,pose=false;
     __try {
@@ -164,6 +189,8 @@ bool InstallAllClassesRide() noexcept {
     poses=poses && RedirectCall(image+kRiderPlaceCall,image+kNormalize,reinterpret_cast<void*>(&PlaceRider),changed);
     Log("ALLCLASS seat build %s, ride pose and bench lift %s (AllClassesRide=%d)",seats ? "hooked" : build ? "NOT hooked" : "not as read: not hooked",
         poses ? "hooked" : pose ? "NOT hooked" : "not as read: not hooked",Cfg().allClassesRide ? 1 : 0);
+    const bool entry=poses && access::Install();
+    Log("BOARDING ride transitions and entry marks %s",entry ? "hooked" : "unavailable");
     return seats;
 }
 }  // namespace crew

@@ -1,4 +1,4 @@
-// Source/runtime contracts and independent instruction audit: docs/enemy-control-deiroi.md.
+// Source/runtime contracts and independent instruction audit: docs/notes/enemy-control-deiroi.md.
 #include "enemy_control_deiroi.h"
 #include "enemy_control_identity.h"
 #include "enemy_control.h"

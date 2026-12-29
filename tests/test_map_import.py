@@ -1,4 +1,4 @@
-"""tools/map_import.py (docs/map-import.md): a small glTF scene made here (a sloped ground with an embedded PNG, a box
+"""tools/map_import.py (docs/notes/map-import.md): a small glTF scene made here (a sloped ground with an embedded PNG, a box
 building with its own collision, a turned one with a COL_ child, a NOCOL_ lamp, a free COL_ wall, a spawn and a
 three-point route) read into a scene, its mission RMPA, mapb / mapo and colour array, install / remove; with EDF6's
 archives (the developer's machine) the whole build end to end, read back and checked.

@@ -31,7 +31,7 @@ bool RoomSyncStartHeldLine(wchar_t* out,std::size_t n) noexcept;
 void RoomSyncNudge() noexcept;
 // Up to `capacity` lines for the menu's status area; returns how many.
 int RoomSyncLines(SyncLine* out,int capacity) noexcept;
-// 准备 (docs/plan-2026-11-28-armory-redesign.md 阶段 5, the room board Room.dc.html): every guest says it is done
+// 准备 (docs/plans/plan-2026-11-28-armory-redesign.md 阶段 5, the room board Room.dc.html): every guest says it is done
 // configuring; the host's start (RoomSyncAllowsStart) is held until every guest has (the host's own start is its
 // readiness). Published as EDF6X_VCRDY with the player's class on the next tick (room_sync_logic.h kKeyArmed); cleared
 // when the room is left (a mission starting too: the next room frame asks again). A guest's 准备 is refused while the

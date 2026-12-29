@@ -1,4 +1,11 @@
+#include "../render_coverage.h"
 #include "gpufx_gpu.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "../config.h"
+#include "../plugin_log.h"
+#endif
+#include "gpufx_cloud12.h"
+#include "../mech_worm.h"
 #include "gpufx_compute.h"
 
 #ifndef NOMINMAX
@@ -8,6 +15,7 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include "../embedded_dxbc.h"
 
 #include <algorithm>
 #include <array>
@@ -46,6 +54,10 @@ cbuffer Frame : register(b0) {
     float4 HeatTime;   // x: seconds (the heat haze's noise), yz: inverse cloud viewport
     float4 ViewPort;   // the bound viewport: x, y, width, height (target pixels; split screen: this view's rectangle)
     float4 Clouds;
+    float4 CloudMotion;
+    row_major float4x4 RayView;
+    float4 RayLens;
+    float4 Bounce[8]; // view-space patch/radius and RGB, count in HeatTime.w
 };
 cbuffer BatchConstants : register(b1) {
     uint Base;
@@ -134,6 +146,17 @@ float ShadowAt(float3 v) {
     m = saturate((m - ref) / range + 1.0);
     float2 row = lerp(m.xz, m.yw, f.x);
     float lit = lerp(row.x, row.y, f.y);
+    // Four extra PCF taps at dynamic cascade edges.
+    if (lit>.001 && lit<.999 && w>8 && h>8 && abs(range)>1e-8) {
+        int radius=1+int(2.0*(1.0-lit));
+        float sum=0;
+        [unroll] for(int tap=0;tap<4;tap++) {
+            int2 delta=int2((tap&1)!=0 ? radius : -radius,(tap&2)!=0 ? radius : -radius);
+            int2 texel=clamp(i+delta,int2(0,0),int2(w,h)-1);
+            sum+=saturate((ShadowMap.Load(int4(texel,slice,0)).x-ref)/range+1.0);
+        }
+        lit=lerp(lit,sum*.25,.5);
+    }
     float away = saturate((z - Sh[18].x) * Sh[18].y);
     return lit + away * (1.0 - lit);
 }
@@ -179,7 +202,7 @@ float3 StockLight(float3 v, float3 n, float2 px) {
     return l + PointLights(v, n, px);
 }
 
-// The efs renderer's Texture<quad> (its VS 0x2130, docs/gpufx-re.md "efs"): a quad is a pair of instances
+// The efs renderer's Texture<quad> (its VS 0x2130, docs/re/gpufx-re.md "efs"): a quad is a pair of instances
 // (gpufx_efs.h EfsQuad), its corner from the stock fetch, moved along the view ray by zbias (no nearer than `near`),
 // the stock fog, alpha and glow terms from its distance; in the stock system constants' own view and projection.
 V EfsVs(uint vid, uint iid) {
@@ -282,6 +305,30 @@ struct BurnVertex {
     float cameraZ : TEXCOORD1;
     nointerpolation uint sampled : TEXCOORD2;
 };
+)hlsl"
+R"hlsl(
+cbuffer WormObject : register(b5) { row_major float4x4 WormTransform; };
+struct WormVertex { float4 clip:SV_Position; float3 n:NORMAL; float3 eye:TEXCOORD0; nointerpolation uint mat:TEXCOORD1; };
+WormVertex WormVs(float3 v:POSITION,float3 n:NORMAL,float mat:COLOR){
+    WormVertex o;
+    o.eye=mul(float4(mul(float4(v,1),WormTransform).xyz,1),View).xyz;
+    o.clip=mul(float4(o.eye,1),Proj);
+    o.n=mul(float4(mul(float4(n,0),WormTransform).xyz,0),View).xyz;
+    o.mat=WormTransform[3].w>1.5?7u:uint(mat);
+    return o;
+}
+float4 WormPs(WormVertex i):SV_Target0 {
+    float3 n=normalize(i.n),v=-normalize(i.eye);
+    float3 albedo=i.mat==0?float3(.55,.59,.66):i.mat==1?float3(.048,.052,.068):
+      i.mat==2?float3(.84,.41,.09):i.mat==3?float3(.48,.51,.55):i.mat==4?float3(.34,.15,.045):float3(.018,.019,.027);
+    float spec=pow(saturate(dot(n,normalize(SunView.xyz+v))),44.0);
+    float rim=pow(1.0-saturate(dot(n,v)),3.0);
+    float3 c=albedo*(.16+Ambient.rgb+SunColor.rgb*(.18+.72*saturate(dot(n,SunView.xyz))))+SunColor.rgb*spec*.65+rim*.14;
+    if(i.mat>=6)c=i.mat==7?float3(10,1.2,.1):float3(5,.065,.02);
+    return float4(c*max(.33,SunColor.w),1);
+}
+)hlsl"
+R"hlsl(
 BurnVertex BurnVs(float4 v : POSITION) {
     BurnVertex o;
     float4 eye=mul(float4(v.xyz,1.0),View);
@@ -429,6 +476,25 @@ float4 PsGroup(V i, const uint group) {
         float hg = 0.6975 / pow(max(1.3025 - 1.1 * cosT, 1e-3), 1.5);
         float trans = hg * (1.0 - thick) * 0.22;
         float3 light = amb * (1.0 - 0.55 * thick) + sunRgb * sunShadow * (wrap * shadow + trans) + extra * (1.0 - 0.5 * thick);
+        // Integrate single scattering along the visible puff column.
+        if (HeatTime.w>0 && i.basis.z<.5) {
+            float3 eyeRay=normalize(i.vpos.xyz);
+            float span=clamp(i.misc.z,.25,5.0);
+            float absorb=exp(-thick*.85);
+            [loop] for(uint j=0;j<uint(HeatTime.w);j++) {
+                float4 emitter=Bounce[2*j];
+                float3 delta=emitter.xyz-i.vpos.xyz;
+                if(dot(delta,delta)>(emitter.w+span)*(emitter.w+span))continue;
+                float transmission=1,scatter=0;
+                [unroll] for(int layer=0;layer<3;layer++) {
+                    float3 q=(delta+eyeRay*((1-layer)*span))/emitter.w;
+                    float fall=saturate(1-dot(q,q));
+                    scatter+=transmission*(1-absorb)*fall*fall;
+                    transmission*=absorb;
+                }
+                light+=Bounce[2*j+1].rgb*scatter*2.2;
+            }
+        }
         float3 rgb = i.color.rgb * light;
         return float4(rgb * a, a * (1.0 - i.basis.z));
     }
@@ -588,9 +654,13 @@ float Billow(float3 p) {
 // `detail` 0..1: how much of the fine erosion (three more noises); a distant bank keeps its broad shape only.
 float CloudMass(float3 p, float detail) {
     float y = (p.y-Clouds.x)/Clouds.y;
+    // Look up the travelling shelf at its material coordinate. Both
+    // cloud self-shadow and the shadow cast onto the scene use this.
+    p.xz-=CloudMotion.xy;
+    p.y+=CloudMotion.w-CloudMotion.z;
     float2 q = p.xz/Clouds.w;
     float n = .68*CloudNoise(q,0xC10D5u)+.32*CloudNoise(q*2.7+float2(17.3,-5.1),0xC10D6u);
-    float edge = 1.0-saturate(Clouds.z);
+    float edge = 1.0-saturate(abs(Clouds.z));
     float bank = smoothstep(edge-.08,edge+.12,n);
     if (bank<=0.0 || y>=1.0) return 0.0;
     float b = Billow(p/203.0);
@@ -658,12 +728,91 @@ float4 PsCloud(float4 pos : SV_Position) : SV_Target0 {
     }
     return sum;
 }
+Texture2D<float4> RayInput : register(t19);
+Texture2D<float4> RayResult : register(t20);
+float4 PackRays(float4 position:SV_Position):SV_Target0 {
+    float2 px=ViewPort.xy+position.xy/float2(640,360)*ViewPort.zw;
+    int3 pixel=int3(int2(px),0);
+    float z=Depth.Load(pixel);
+    float depth=z>0 && z<1 ? SceneDistance(px) : 0;
+    return float4(min(max(RayInput.Load(pixel).rgb,0),32),depth<6000 ? depth : 0);
+}
+// Reprojection rejects a changed surface, an old image behind the eye or
+// another local player's viewport. Never apply a late shadow over the HUD.
+float4 HistoryLight(float3 v) {
+    float3 p=mul(v-View[3].xyz,transpose((float3x3)View));
+    float3 local=mul(float4(p,1),RayView).xyz;
+    float z=local.z*(Proj._34<0 ? -1 : 1);
+    if(z<=.03 || z>=2400)return 0;
+    float2 uv=((local.xy*RayLens.xy+local.z*RayLens.zw)/z)*float2(.5,-.5)+.5;
+    if(any(uv<=0) || any(uv>=1))return 0;
+    float ref=RayInput.SampleLevel(Linear,uv,0).w;
+    float error=abs(ref-z)/max(.04,z*.012);
+    return RayResult.SampleLevel(Linear,uv,0)*(1-smoothstep(.25,1,error));
+}
+bool ProjectSample(float3 p,out float2 px) {
+    float4 q=mul(float4(p,1),Proj);
+    float2 uv=q.xy/max(q.w,.0001)*float2(.5,-.5)+.5;
+    px=ViewPort.xy+uv*ViewPort.zw;
+    return q.w>.001 && all(uv>.001) && all(uv<.999);
+}
+float3 BounceLight(float3 v) {
+    float3 sum=0;
+    float3 normal=cross(ddx(v),ddy(v));
+    normal*=rsqrt(max(dot(normal,normal),1e-16));
+    if(dot(normal,v)>0)normal=-normal;
+    [loop] for(uint j=0;j<uint(HeatTime.w);j++) {
+        float4 emitter=Bounce[2*j];
+        float3 toward=emitter.xyz-v;
+        float r2=dot(toward,toward);
+        if(r2>=emitter.w*emitter.w)continue;
+        float fall=saturate(1-r2/(emitter.w*emitter.w));
+        float facing=saturate(.28+.72*dot(normal,toward*rsqrt(max(.01,r2))));
+        float occlusion=0;
+        [unroll] for(int k=1;k<=4;k++) {
+            float3 samplePos=v+toward*(.2*k);
+            float2 pixel;
+            if(ProjectSample(samplePos,pixel)) {
+                float gap=abs(samplePos.z)-SceneDistance(pixel);
+                occlusion+=smoothstep(.08,.5,gap)*(1-smoothstep(2,6,gap));
+            }
+        }
+        sum+=Bounce[2*j+1].rgb*fall*fall*facing*exp(-occlusion)*.55;
+    }
+    return min(sum,.4);
+}
 float4 PsHaze(float4 pos : SV_Position) : SV_Target0 {
     float2 uv = (pos.xy-ViewPort.xy)/ViewPort.zw;
     float3 ray = SkyRay(uv);
     float d = SceneDistance(pos.xy);
     float a = HazeAlpha(ray*(d<Haze.w ? d : Haze.w));
     float4 air = float4(HazeLight(normalize(ray))*a,a);
+    if(Fade.w>0 && d<2400) {
+        float rawZ=Depth.Load(int3(int2(pos.xy),0));
+        if(rawZ>0 && rawZ<1) {
+            float4 traced=HistoryLight(ray*d);
+            air+=(1-a)*traced;
+        }
+    }
+    if(HeatTime.w>0 && Fade.w==0) {
+        float3 indirect=BounceLight(ray*min(d,8000));
+        float rawDepth=Depth.Load(int3(int2(pos.xy),0));
+        if(rawDepth>0 && rawDepth<1)air.rgb+=(1-a)*indirect;
+    }
+    // Project the same macro cloud field towards the scene sun. Only affect
+    // surfaces below the deck, never the clear-depth sky or the HUD.
+    if (Clouds.z!=0 && Clouds.y>0 && Clouds.w>0 && d>0 && d<8000) {
+        float raw=Depth.Load(int3(int2(pos.xy),0)).x;
+        float3x3 invR=transpose((float3x3)View);
+        float3 sun=mul(SunView.xyz,invR);
+        float3 world=mul(ray*d-View[3].xyz,invR);
+        float light=smoothstep(.06,.65,dot(SunColor.rgb,float3(.21,.72,.07)));
+        if (raw>0 && raw<1 && sun.y>.08 && world.y<Clouds.x && light>0) {
+            float3 sampleAt=world+sun*((Clouds.x+.25*Clouds.y-world.y)/sun.y);
+            float shade=saturate(CloudMass(sampleAt,0))*light*smoothstep(.08,.35,sun.y);
+            air.a+=(1-air.a)*.19*shade;
+        }
+    }
     if (Clouds.z<=0.0) return air;
     // Recheck the full-resolution depth along silhouettes before upsampling.
     float3 up = View[1].xyz;
@@ -691,6 +840,7 @@ cbuffer ShapeFrame : register(b4) {
 struct Shape { float3 pos; uint type; float3 u; float soft; float3 v; float fade; float4 color; float4 core; float4 p; };
 StructuredBuffer<Shape> Shapes : register(t15);
 Texture2D<float4> SceneColor : register(t16);
+Texture2D<float> PaleMask : register(t14);
 Texture2D<float4> SceneIds : register(t18);     // w: the object's id, 1 on the map
 static const float kShapePi = 3.14159265;
 
@@ -724,7 +874,7 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 8u || s.type == 11u) {
+    if (s.type == 8u || s.type == 13u) {
         // Bound the sphere by the projections of its view-space box; a sphere crossing the camera plane can
         // fill the view even when its centre is behind the camera. The pixel shader tests the actual shell.
         float radius=s.p.x;
@@ -739,7 +889,19 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
+    if(s.type==12u){
+        float t=c.x<0 ? s.p.x : s.p.y;
+        float3 e=c.x<0 ? cv : ShapeView(s.pos+s.u);
+        float3 tangent=mul(float4(c.x<0 ? s.v : s.core.xyz,0),View).xyz;
+        float3 normal=cross(tangent,e);
+        float r=lerp(s.p.z,s.p.w,t);
+        normal=dot(normal,normal)>1e-9 ? normalize(normal) : float3(1,0,0);
+        vp=e+normal*(c.y*r*1.06);
+        o.local=float4(c.y,t,c.x<0 ? s.fade : s.core.w,0);
+    } else if (s.type == 11u) {
+        vp = ShapeView(s.pos+c.x*s.u+c.y*s.v+(c.x*c.y)*s.core.xyz);
+        o.local=float4(c,0,0);
+    } else if (s.type == 1u || s.type == 5u || s.type == 6u || s.type == 9u) {
         // In the shape's own plane; the rune's and the arc's glow reach a little past their radius.
         float g = (s.type == 5u || s.type == 9u) ? 1.0 : 1.12;
         vp = ShapeView(s.pos + (c.x * s.u + c.y * s.v) * g);
@@ -1081,10 +1243,14 @@ float2 ImpactWave(float2 xz, float4 wave) {
     float height=wave.w*exp(-abs(front)*3.5-wave.z*1.6)*sin(front*17.0);
     return offset*(height/max(0.01,r));
 }
-float3 Liquid(float2 worldXZ, float seconds, float rain, float3 ray, Shape s) {
-    float p1 = seconds*1.8 + dot(worldXZ, float2(0.7, 0.5));
-    float p2 = seconds*(-2.3) + dot(worldXZ, float2(-0.6, 0.85));
-    float2 w = cos(p2)*float2(-0.022,0.03) + cos(p1)*float2(0.03,0.02);
+float3 Liquid(float3 world, float seconds, float rain, float3 ray, Shape s) {
+    float2 worldXZ=world.xz;
+    // Same ambient wind as the airborne puffs. A residual standing
+    // oscillation survives in a calm or sheltered pool.
+    float p1 = dot(worldXZ, float2(0.7, 0.5))-s.p.w;
+    float p2 = dot(worldXZ, float2(-0.6, 0.85))-s.soft;
+    float2 w = cos(p2)*(.6+.4*cos(seconds*2.3))*float2(-0.022,0.03)
+             + cos(p1)*(.6+.4*cos(seconds*1.8))*float2(0.03,0.02);
     float2 uv = worldXZ*1.6;
     float2 cell = floor(uv);
     float2 h = frac(sin(float2(dot(cell,float2(127.1,311.7)),dot(cell,float2(269.5,183.3))))*43758.5453);
@@ -1100,7 +1266,28 @@ float3 Liquid(float2 worldXZ, float seconds, float rain, float3 ray, Shape s) {
     float f = 0.035 + 0.965*pow(saturate(1.0+dot(ray,n)),4.0);
     float3 baseCol = float3(0.015,0.038,0.049);
     float3 skyCol = lerp(float3(0.36,0.49,0.63),float3(0.18,0.22,0.27),rain)*Ambient.rgb;
-    float spec = pow(saturate(dot(mul(float4(reflected,0),View).xyz,SunView.xyz)),96.0);
+    float3 reflectedView=mul(float4(reflected,0),View).xyz;
+    float spec = pow(saturate(dot(reflectedView,SunView.xyz)),96.0);
+    // Trace only visible puddles. Misses, off-screen rays and clear
+    // depth retain the environment reflection.
+    if(ShapeFlags.x>0 && s.p.x>0 && reflected.y>0) {
+        float3 start=mul(float4(world+float3(0,.05,0),1),View).xyz;
+        float prior=0;
+        [loop] for(int k=1;k<=10;k++) {
+            float3 pt=start+(.14*k*k)*reflectedView;
+            float2 px;
+            if(!ProjectSample(pt,px))break;
+            float gap=abs(pt.z)-SceneDistance(px);
+            if(gap>0 && prior<=0 && gap<.35+.28*k) {
+                float raw=Depth.Load(int3(int2(px),0));
+                float2 edgeUV=abs((px-ViewPort.xy)/ViewPort.zw*2-1);
+                float weight=(1-smoothstep(.72,.99,max(edgeUV.x,edgeUV.y)))*(.9-.36*rain);
+                if(raw>0 && raw<1)skyCol=lerp(skyCol,min(SceneColor.Load(int3(int2(px),0)).rgb,3.0),weight);
+                break;
+            }
+            prior=gap;
+        }
+    }
     float edge = envelope*envelope*0.36 + 0.018*abs(sin(p1*3.1+p2)*cos(p2*2.3));
     return (spec*SunColor.rgb+lerp(baseCol,skyCol,f)+skyCol*edge)*max(0.25,SunColor.w);
 }
@@ -1112,8 +1299,8 @@ float4 ShapeWater(Shape s, SV i) {
     float delta = SceneDistance(i.pos.xy)-depth;
     float wet = saturate(delta*30.0) * (1.0-smoothstep(11.0,15.0,dist));
     if (wet<=0 || ray.y>=0) discard;
-    float3 col=Liquid(world.xz,s.p.y,s.p.z,ray/max(dist,0.01),s);
-    float a=wet*lerp(0.39,0.72,s.p.x);
+    float3 col=Liquid(world,s.p.y,s.p.z,ray/max(dist,0.01),s);
+    float a=wet*lerp(0.39,0.72,s.p.x)*saturate(s.fade);
     return float4(col*a,a);
 }
 
@@ -1170,10 +1357,30 @@ float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+)hlsl"
+R"hlsl(    if(s.type==12u){
+        float x=i.local.x,t=i.local.y;
+        float vis=ShapeVisible(i.pos.xy,abs(i.vpos.z),s.soft);
+        float mask=PaleMask.SampleLevel(Linear,float2(x*.5+.5,t),0);
+        float energy=mask*vis*i.local.z;
+        return float4(s.color.rgb*energy*.32,saturate(s.color.a*energy));
+    }
+    if(s.type==11u) {
+        // A real scene surface at the interpolated fabric depth. Draw
+        // both sides of the open tube. Cloth transmits a little sunlight.
+        float visible=s.fade*ShapeVisible(i.pos.xy,abs(i.vpos.z),s.soft);
+        if(visible<=0)discard;
+        float3 n=mul(float4(s.p.xyz,0),View).xyz;
+        n=dot(n,i.vpos)>0 ? -n : n;
+        float direct=dot(n,SunView.xyz);
+        float3 light=Ambient.rgb*.84+SunColor.rgb*(saturate(direct)+s.p.w*.32*saturate(-direct));
+        float hem=1-.12*s.p.w*smoothstep(.84,.99,abs(i.local.y));
+        return float4(s.color.rgb*light*SunColor.w*hem*visible,visible);
+    }
     if(s.type==10u)return HistoryPs(s,i);
     if(s.type==9u)return ShapeWater(s,i);
     if(s.type==8u)return ShapeShield(s,i);
-    if(s.type==11u)return ShapeSoot(s,i);
+    if(s.type==13u)return ShapeSoot(s,i);
     [branch] if (s.type == 0u) o = ShapeGlow(s, i);
     else if (s.type == 1u) o = ShapeRune(s, i, aa);
     else if (s.type == 2u) o = ShapeBeam(s, i);
@@ -1256,6 +1463,81 @@ float4 PsHeat(HeatV i) : SV_Target0 {
     float2 px = clamp(i.pos.xy + n * amp * ViewPort.zw, ViewPort.xy, ViewPort.xy + ViewPort.zw - 1.0);
     return SceneColor.Load(int3(int2(px), 0));
 }
+
+// A gun's blast on the air (gpufx_shot.h Prim): a ring running out from the muzzle that pushes what is behind it
+// outwards, and a puff of hot air that stirs it. A card a primitive bounds the pixels; each pixel sums every primitive's
+// push (the same sum under every card: no seam where two overlap), m at the primitive's distance turned into pixels, and
+// reads the scene's copy there. Nothing where the scene stands in front, never the other view's pixels, and never a
+// near object dragged over the far scene.
+struct ShockPrim { float4 a; float4 b; };
+StructuredBuffer<ShockPrim> Shocks : register(t18);
+float ShockReach(ShockPrim s) { return max(s.b.y > 0.0 ? s.a.w + s.b.x : 0.0, s.b.w > 0.0 ? s.b.z : 0.0); }
+struct ShockV { float4 pos : SV_Position; float3 vpos : TEXCOORD0; };
+ShockV ShockVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    ShockPrim s = Shocks[iid];
+    float3 c = mul(float4(s.a.xyz, 1.0), View).xyz;
+    float reach = ShockReach(s);
+    float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? -1.0 : 1.0);
+    float zs = Proj._34 < 0.0 ? -1.0 : 1.0;
+    ShockV o;
+    o.vpos = 0.0;
+    if (c.z * zs + reach <= 0.0) {
+        o.pos = float4(0.0, 0.0, 0.5, 1.0);   // wholly behind
+    } else if (c.z * zs < reach * 2.0) {
+        o.pos = float4(corner, 0.5, 1.0);     // round the camera or nearly: no card bounds it
+        o.vpos = float3(corner.x / Proj._11, corner.y / Proj._22, zs);
+    } else {
+        o.vpos = float3(c.xy + corner * reach * 1.2 * length(c) / (c.z * zs), c.z);
+        o.pos = mul(float4(o.vpos, 1.0), Proj);
+    }
+    return o;
+}
+float4 ShockScene(float2 px) {   // between the four texels
+    float2 lo = ViewPort.xy, hi = ViewPort.xy + ViewPort.zw - 1.0;
+    float2 p = clamp(px - 0.5, lo, hi), f = frac(p);
+    int2 i = int2(p), j = int2(min(p + 1.0, hi));
+    return lerp(lerp(SceneColor.Load(int3(i, 0)), SceneColor.Load(int3(j.x, i.y, 0)), f.x),
+                lerp(SceneColor.Load(int3(i.x, j.y, 0)), SceneColor.Load(int3(j, 0)), f.x), f.y);
+}
+float4 PsShock(ShockV v) : SV_Target0 {
+    float3 r = normalize(v.vpos);
+    float scene = SceneDistance(v.pos.xy);
+    float2 push = 0.0;
+    float front = 1e9;   // (the loop: gpufx_shot.h kMostSeen)
+    for (uint k = 0; k < 16u; ++k) {
+        ShockPrim s = Shocks[k];
+        if (!(s.b.y > 0.0) && !(s.b.w > 0.0)) break;
+        float3 c = mul(float4(s.a.xyz, 1.0), View).xyz;
+        float reach = ShockReach(s);
+        float t = max(dot(c, r), 0.0);
+        float3 q = t * r - c;
+        float d = length(q);
+        if (!(d < reach)) continue;
+        float plane = max(t * abs(r.z), 0.5);
+        float open = saturate((scene - plane) / (0.5 * reach) - 0.1);   // only what lies behind it: the gun's own barrel stays straight
+        if (!(open > 0.0)) continue;
+        float2 m = 0.0;
+        if (s.b.y > 0.0) {
+            float x = (d - s.a.w) / max(s.b.x, 0.01);
+            float w = saturate(1.0 - x * x);
+            m -= q.xy / max(d, 0.01) * s.b.y * w * w;
+        }
+        if (s.b.w > 0.0) {
+            float w = saturate(1.0 - d / s.b.z);
+            float tt = HeatTime.x;
+            float2 n = q.xy * (9.0 / s.b.z) - float2(0.0, tt * 5.0);
+            m += float2(sin(n.x * 1.7 + sin(n.y * 2.3 + tt * 7.0)), cos(n.y * 1.9 + sin(n.x * 1.3 - tt * 5.3))) * s.b.w * w * (2.0 - w);
+        }
+        push += m * open * float2(Proj._11 * ViewPort.z, -Proj._22 * ViewPort.w) * (0.5 / plane);
+        front = min(front, plane + 0.05 * reach);
+    }
+    float len = length(push), most = 0.045 * ViewPort.w;   // a muzzle in the gunner's face: ~49 px at 1080p at most
+    if (!(len > 0.25)) discard;
+    push *= min(1.0, most / len);
+    float2 px = clamp(v.pos.xy + push, ViewPort.xy + 0.5, ViewPort.xy + ViewPort.zw - 0.5);
+    if (SceneDistance(px) < front) discard;
+    return ShockScene(px);
+}
 )hlsl";
 
 using CompileFunction=HRESULT(WINAPI*)(LPCVOID,SIZE_T,LPCSTR,const D3D_SHADER_MACRO*,ID3DInclude*,LPCSTR,LPCSTR,UINT,UINT,
@@ -1278,10 +1560,11 @@ struct FrameConstants {
     float haze[4],hazeColor[4];
     float heatTime[4];
     float viewport[4];
-    float clouds[4];
+    float clouds[4],cloudMotion[4],oldView[16],oldLens[4],bounce[4][8];
 };
-// The HLSL cbuffer Frame: two float4x4 and ten float4, the same order.
-static_assert(sizeof(FrameConstants)==2*64+10*16,"FrameConstants is the HLSL cbuffer Frame");
+// The HLSL cbuffer Frame: two float4x4 and twenty-four float4, the same order.
+static_assert(sizeof(FrameConstants)==2*64+24*16,"FrameConstants is the HLSL cbuffer Frame");
+static_assert(sizeof(FrameConstants)==Cloud12::frameBytes);
 struct BatchConstants {
     std::uint32_t base,gridX,gridY,frames,kind;
     float cornerScale,uInset;
@@ -1341,6 +1624,9 @@ struct Renderer::Impl final {
     ComPtr<ID3D11SamplerState> sampler,samplerWrap;
     ComPtr<ID3D11Buffer> particles,frameCb,batchCb;
     ComPtr<ID3D11ShaderResourceView> particleView;
+    static constexpr int kSmallUpload=1024;
+    ComPtr<ID3D11Buffer> smallParticles;
+    ComPtr<ID3D11ShaderResourceView> smallParticleView;
     ComPtr<ID3D11Texture2D> flip;
     ComPtr<ID3D11ShaderResourceView> flipView;
     bool flipFailed=false;
@@ -1382,15 +1668,50 @@ struct Renderer::Impl final {
     // Kind::shape: its shaders and constants, the primitives' buffer (grown to fit, never capped), and the copy of
     // the colour target a dark lens bends (made at the first lens of a Draw).
     ComPtr<ID3D11VertexShader> shapeVs;
+    ComPtr<ID3D11ShaderResourceView> paleMask;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    bool LoadPaleMask() noexcept {
+        wchar_t path[MAX_PATH]{};
+        if(wcscpy_s(path,ConfigPath()))return false;
+        auto* dot=wcsrchr(path,L'.');
+        if(!dot || wcscpy_s(dot,MAX_PATH-static_cast<std::size_t>(dot-path),L".wing41.r8"))return false;
+        HANDLE f=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE)return false;
+        constexpr DWORD bytes=256*512;
+        auto* data=static_cast<unsigned char*>(HeapAlloc(GetProcessHeap(),0,bytes));
+        DWORD got=0;
+        bool valid=data && GetFileSize(f,nullptr)==bytes && ReadFile(f,data,bytes,&got,nullptr) && got==bytes;
+        CloseHandle(f);
+        if(valid){
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=256;desc.Height=512;desc.ArraySize=1;desc.MipLevels=1;
+            desc.Format=DXGI_FORMAT_R8_UNORM;desc.Usage=D3D11_USAGE_IMMUTABLE;
+            desc.SampleDesc.Count=1;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA payload{data,256,bytes};
+            ComPtr<ID3D11Texture2D> texture;
+            valid=SUCCEEDED(device->CreateTexture2D(&desc,&payload,&texture)) &&
+                  SUCCEEDED(device->CreateShaderResourceView(texture.Get(),nullptr,&paleMask));
+        }
+        if(data)HeapFree(GetProcessHeap(),0,data);
+        return valid;
+    }
+#endif
     ComPtr<ID3D11VertexShader> hazeVs;
-    ComPtr<ID3D11PixelShader> hazePs,cloudPs;
+    ComPtr<ID3D11PixelShader> hazePs,cloudPs,rayPack;
+    dxbc::Code hazeVsCode,cloudCode,rayCode;
+    Cloud12 cloud12;
+    rays::Bridge rayBridge[2];
     ComPtr<ID3D11RenderTargetView> cloudTarget;
     ComPtr<ID3D11ShaderResourceView> cloudView;
-    static constexpr UINT cloudW=640,cloudH=360;
+    static constexpr UINT cloudW=Cloud12::width,cloudH=Cloud12::height;
     ComPtr<ID3D11VertexShader> heatVs;
     ComPtr<ID3D11PixelShader> heatPs;
     ComPtr<ID3D11Buffer> heatBuffer;
     ComPtr<ID3D11ShaderResourceView> heatView;
+    ComPtr<ID3D11VertexShader> shockVs;
+    ComPtr<ID3D11PixelShader> shockPs;
+    ComPtr<ID3D11Buffer> shockBuffer;
+    ComPtr<ID3D11ShaderResourceView> shockView;
     ComPtr<ID3D11PixelShader> shapePs;
     ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
     ComPtr<ID3D11ShaderResourceView> shapeView;
@@ -1405,21 +1726,25 @@ struct Renderer::Impl final {
     bool failed=false;
     ComputeSim sim;   // the GPU particles (made on the first Draw that wants them)
     bool burnTried=false;
+    dxbc::Code burnVsCode,burnPsCode;
     ComPtr<ID3D11VertexShader> burnVs;
     ComPtr<ID3D11PixelShader> burnPs;
     ComPtr<ID3D11InputLayout> burnLayout;
     ComPtr<ID3D11Buffer> movingSoil;
 
-    void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
+#include "mech_worm_gpu.inc"
+    void PrepareBurn() noexcept {
         if(!burnTried) {
             burnTried=true;
-            ComPtr<ID3DBlob> v,p;
             const D3D11_INPUT_ELEMENT_DESC elem={"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
-            if(Compile("BurnVs","vs_5_0",v) && Compile("BurnPs","ps_5_0",p) &&
-               SUCCEEDED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&burnVs)) &&
-               SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&burnPs)))
-                device->CreateInputLayout(&elem,1,v->GetBufferPointer(),v->GetBufferSize(),&burnLayout);
+            if(Compile("BurnVs","vs_5_0",burnVsCode) && Compile("BurnPs","ps_5_0",burnPsCode) &&
+               SUCCEEDED(device->CreateVertexShader(burnVsCode->GetBufferPointer(),burnVsCode->GetBufferSize(),nullptr,&burnVs)) &&
+               SUCCEEDED(device->CreatePixelShader(burnPsCode->GetBufferPointer(),burnPsCode->GetBufferSize(),nullptr,&burnPs)))
+                device->CreateInputLayout(&elem,1,burnVsCode->GetBufferPointer(),burnVsCode->GetBufferSize(),&burnLayout);
         }
+    }
+    void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
+        PrepareBurn();
         if(!burnLayout)return;
         ctx->VSSetShader(burnVs.Get(),nullptr,0);
         ctx->PSSetShader(burnPs.Get(),nullptr,0);
@@ -1446,6 +1771,7 @@ struct Renderer::Impl final {
                 ID3D11Buffer* vb=movingSoil.Get();
                 ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
                 ctx->Draw(static_cast<UINT>(p->vertices.size()),0);
+                crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
                 continue;
             }
             if(p->vertices.empty() || p->vertices.size()>UINT_MAX/stride || p->indices.empty() ||
@@ -1466,6 +1792,7 @@ struct Renderer::Impl final {
             ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             ctx->IASetIndexBuffer(p->gpu->indices.Get(),DXGI_FORMAT_R32_UINT,0);
             ctx->DrawIndexed(static_cast<UINT>(p->indices.size()),0,0);
+            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
         }
         ID3D11Buffer* empty=nullptr;
         ctx->IASetVertexBuffers(0,1,&empty,&stride,&offset);
@@ -1475,12 +1802,22 @@ struct Renderer::Impl final {
         ctx->VSSetShader(vs.Get(),nullptr,0);
     }
 
-    ~Impl() noexcept { if(compilerModule)FreeLibrary(compilerModule); }
+    ~Impl() noexcept {
+#ifndef EDF6_EMBED_DXBC
+        hazeVsCode.Reset();cloudCode.Reset();rayCode.Reset();
+        burnVsCode.Reset();burnPsCode.Reset();
+#endif
+        if(compilerModule)FreeLibrary(compilerModule);
+    }
 
-    bool Compile(const char* entry,const char* profile,ComPtr<ID3DBlob>& blob) noexcept {
+    bool Compile(const char* entry,const char* profile,dxbc::Code& blob) noexcept {
+#ifdef EDF6_EMBED_DXBC
+        return dxbc::Get("gpufx",entry,profile,blob);
+#else
         ComPtr<ID3DBlob> errors;
         return SUCCEEDED(compile(kShaders,sizeof(kShaders)-1,"gpufx",nullptr,nullptr,entry,profile,
-            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&blob,&errors));
+            dxbc::kFlags,0,&blob,&errors));
+#endif
     }
 
     bool Initialize(ID3D11DeviceContext* value) noexcept {
@@ -1495,29 +1832,36 @@ struct Renderer::Impl final {
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
         if(FAILED(device1->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),nullptr,&isolated)))
             return false;
+#ifndef EDF6_EMBED_DXBC
         compilerModule=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!compilerModule)return false;
         const FARPROC address=GetProcAddress(compilerModule,"D3DCompile");
         static_assert(sizeof(address)==sizeof(compile),"Windows function pointer size");
         std::memcpy(&compile,&address,sizeof(compile));
         if(!compile)return false;
-        ComPtr<ID3DBlob> vsCode;
+#endif
+        dxbc::Code vsCode;
         if(!Compile("Vs","vs_5_0",vsCode))return false;
         static constexpr const char* kPs[5]={"PsOurs","PsStock","PsStockLit","PsEfs","PsStockLitA"};
         for(int k=0;k<5;++k) {
-            ComPtr<ID3DBlob> psCode;
+            dxbc::Code psCode;
             if(!Compile(kPs[k],"ps_5_0",psCode) ||
                FAILED(device->CreatePixelShader(psCode->GetBufferPointer(),psCode->GetBufferSize(),nullptr,&ps[k])))return false;
         }
         if(FAILED(device->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)))return false;
         {
-            ComPtr<ID3DBlob> shapeVsCode,shapePsCode;
+#if defined(EDF6VehicleCrew_EXPORTS)
+            Log("WING41 mask=%d",LoadPaleMask());
+#endif
+            dxbc::Code shapeVsCode,shapePsCode;
             if(!Compile("ShapeVs","vs_5_0",shapeVsCode) || !Compile("ShapePs","ps_5_0",shapePsCode) ||
                FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
                FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
         }
         {
-            ComPtr<ID3DBlob> hazeVsCode,hazePsCode,cloudCode;
+            dxbc::Code hazePsCode;
+            if(Compile("PackRays","ps_5_0",rayCode))
+                device->CreatePixelShader(rayCode->GetBufferPointer(),rayCode->GetBufferSize(),nullptr,&rayPack);
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width=cloudW;desc.Height=cloudH;desc.MipLevels=1;desc.ArraySize=1;
             desc.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;desc.SampleDesc.Count=1;
@@ -1533,7 +1877,7 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(hazePsCode->GetBufferPointer(),hazePsCode->GetBufferSize(),nullptr,&hazePs)))return false;
         }
         {
-            ComPtr<ID3DBlob> heatVsCode,heatPsCode;
+            dxbc::Code heatVsCode,heatPsCode;
             if(!Compile("HeatVs","vs_5_0",heatVsCode) || !Compile("PsHeat","ps_5_0",heatPsCode) ||
                FAILED(device->CreateVertexShader(heatVsCode->GetBufferPointer(),heatVsCode->GetBufferSize(),nullptr,&heatVs)) ||
                FAILED(device->CreatePixelShader(heatPsCode->GetBufferPointer(),heatPsCode->GetBufferSize(),nullptr,&heatPs)))return false;
@@ -1544,6 +1888,14 @@ struct Renderer::Impl final {
             hv.Buffer.FirstElement=0;hv.Buffer.NumElements=static_cast<UINT>(heat::kMostHeat);
             if(FAILED(device->CreateBuffer(&hb,nullptr,&heatBuffer)) ||
                FAILED(device->CreateShaderResourceView(heatBuffer.Get(),&hv,&heatView)))return false;
+            dxbc::Code shockVsCode,shockPsCode;
+            if(!Compile("ShockVs","vs_5_0",shockVsCode) || !Compile("PsShock","ps_5_0",shockPsCode) ||
+               FAILED(device->CreateVertexShader(shockVsCode->GetBufferPointer(),shockVsCode->GetBufferSize(),nullptr,&shockVs)) ||
+               FAILED(device->CreatePixelShader(shockPsCode->GetBufferPointer(),shockPsCode->GetBufferSize(),nullptr,&shockPs)))return false;
+            hb.ByteWidth=static_cast<UINT>(sizeof(shot::Prim))*shot::kMostSeen;hb.StructureByteStride=sizeof(shot::Prim);
+            hv.Buffer.NumElements=static_cast<UINT>(shot::kMostSeen);
+            if(FAILED(device->CreateBuffer(&hb,nullptr,&shockBuffer)) ||
+               FAILED(device->CreateShaderResourceView(shockBuffer.Get(),&hv,&shockView)))return false;
         }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
@@ -1556,7 +1908,7 @@ struct Renderer::Impl final {
         ra.SrcBlendAlpha=D3D11_BLEND_ONE;ra.DestBlendAlpha=D3D11_BLEND_ZERO;ra.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         D3D11_BLEND_DESC bd=ba;auto& rd=bd.RenderTarget[0];
         rd.SrcBlend=rd.DestBlend=rd.SrcBlendAlpha=rd.DestBlendAlpha=D3D11_BLEND_ONE;
-        // The efs blends (the ctx table 0x10FAEE0, docs/gpufx-re.md): 1 SRC_ALPHA/ONE ADD, 2 SRC_ALPHA/ONE REV_SUBTRACT,
+        // The efs blends (the ctx table 0x10FAEE0, docs/re/gpufx-re.md): 1 SRC_ALPHA/ONE ADD, 2 SRC_ALPHA/ONE REV_SUBTRACT,
         // both with alpha ONE/ZERO; drawn premultiplied. (Its blend 0 is blendStockAlpha.)
         D3D11_BLEND_DESC be=ba;auto& re=be.RenderTarget[0];
         re.DestBlend=D3D11_BLEND_ONE;
@@ -1591,15 +1943,24 @@ struct Renderer::Impl final {
         D3D11_SHADER_RESOURCE_VIEW_DESC pv{};pv.Format=DXGI_FORMAT_UNKNOWN;pv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
         pv.Buffer.FirstElement=0;pv.Buffer.NumElements=kMaxInstances;
         if(FAILED(device->CreateShaderResourceView(particles.Get(),&pv,&particleView)))return false;
-        D3D11_QUERY_DESC qd{};
-        for(auto& t:timing) {
-            qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
-            if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
-            qd.Query=D3D11_QUERY_TIMESTAMP;
-            if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)) ||
-               FAILED(device->CreateQuery(&qd,&t.sootBegin)) || FAILED(device->CreateQuery(&qd,&t.sootEnd)))return false;
-            qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
-            if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+        // Most views upload only tens to hundreds of stock cards. Let WRITE_DISCARD rename
+        // a 48 KiB buffer for them. The full buffer remains available even when this one fails.
+        pb.ByteWidth=static_cast<UINT>(sizeof(Instance))*kSmallUpload;
+        pv.Buffer.NumElements=kSmallUpload;
+        if(SUCCEEDED(device->CreateBuffer(&pb,nullptr,&smallParticles)) &&
+           FAILED(device->CreateShaderResourceView(smallParticles.Get(),&pv,&smallParticleView)))smallParticles.Reset();
+        // This ring normally exists even without per-bucket profiling.
+        // A CPU coverage launch never allocates or polls GPU counters.
+        if(!crew::coverage::Requested()) {
+            D3D11_QUERY_DESC qd{};
+            for(auto& t:timing) {
+                qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+                if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
+                qd.Query=D3D11_QUERY_TIMESTAMP;
+                if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)) || FAILED(device->CreateQuery(&qd,&t.sootBegin)) || FAILED(device->CreateQuery(&qd,&t.sootEnd)))return false;
+                qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
+                if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+            }
         }
         order.resize(kMaxInstances);keys.resize(kMaxInstances);
         return true;
@@ -1632,7 +1993,7 @@ struct Renderer::Impl final {
         const D3D11_SUBRESOURCE_DATA colorData{color,0,0};
         if(FAILED(device->CreateBuffer(&vb,nullptr,&trailVertices)) || FAILED(device->CreateBuffer(&ib,&indexData,&trailIndices)) ||
            FAILED(device->CreateBuffer(&tb,&identityData,&trailTransform)) || FAILED(device->CreateBuffer(&cb,&colorData,&trailColor)))return false;
-        // The ctx blend table 0x10FAEE0 as the stock applies it (docs/gpufx-re.md "efs"): alpha SRC_ALPHA/INV_SRC_ALPHA,
+        // The ctx blend table 0x10FAEE0 as the stock applies it (docs/re/gpufx-re.md "efs"): alpha SRC_ALPHA/INV_SRC_ALPHA,
         // add SRC_ALPHA/ONE, subtract SRC_ALPHA/ONE REV_SUBTRACT; alpha ONE/ZERO ADD; all four channels written.
         for(int k=0;k<3;++k) {
             D3D11_BLEND_DESC b{};auto& rt=b.RenderTarget[0];
@@ -1696,11 +2057,11 @@ struct Renderer::Impl final {
 
     bool PrepareDepth(const D3D11_TEXTURE2D_DESC& desc,DXGI_FORMAT viewFormat) noexcept {
         if(depthCopy && depthDesc.Width==desc.Width && depthDesc.Height==desc.Height && depthViewFormat==viewFormat)return true;
-        depthCopy.Reset();depthView.Reset();
+        wormDS.Reset();depthCopy.Reset();depthView.Reset();
         DXGI_FORMAT resource=DXGI_FORMAT_UNKNOWN,shader=DXGI_FORMAT_UNKNOWN;
         if(!DepthFormats(viewFormat,resource,shader))return false;
         D3D11_TEXTURE2D_DESC d{};d.Width=desc.Width;d.Height=desc.Height;d.MipLevels=d.ArraySize=1;d.Format=resource;
-        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
         D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=shader;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&depthCopy)) ||
            FAILED(device->CreateShaderResourceView(depthCopy.Get(),&v,&depthView))) {depthCopy.Reset();depthView.Reset();return false;}
@@ -1829,7 +2190,11 @@ struct Renderer::Impl final {
 };
 
 Renderer::Renderer() noexcept=default;
-Renderer::~Renderer() noexcept=default;
+Renderer::~Renderer() noexcept {
+    // Never wait on driver threads under the loader lock. A forced DLL
+    // unload without a prior Reset leaves live resources to process teardown.
+    if(rays::moduleDetaching.load(std::memory_order_acquire))(void)impl_.release();
+}
 
 void Renderer::SetFlipbook(const std::uint8_t* rgba) noexcept {
     if(!rgba || (impl_ && impl_->flipView))return;
@@ -1842,12 +2207,23 @@ void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
         flipPixels_.swap(pixels);
 }
 
-void Renderer::Reset() noexcept { impl_.reset(); }
+void Renderer::Reset() noexcept {
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
+    impl_.reset();
+}
+void Renderer::RetireCloudScene(ID3D11DeviceContext* context) noexcept {
+    Cloud12::Collect(context);
+    if(impl_ && impl_->context.Get()==context)impl_->cloud12.RetireScene(context);
+}
+void Renderer::RetireRayScene(bool changed) noexcept {
+    if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
+}
 
 const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
     // A deferred context is not a device change. Keep the live immediate pipeline intact.
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
     if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
     impl_.reset(new(std::nothrow) Impl);
     if(!impl_)return "out of memory";
     // Remember even a failed attempt, but only for this device's immediate context.
@@ -1869,6 +2245,9 @@ bool Renderer::PrepareTrails(ID3D11DeviceContext* context,const void* vs,std::si
 }
 
 bool Renderer::TrailsReady() const noexcept { return impl_ && impl_->trailVs; }
+ID3D11ShaderResourceView* Renderer::RayInput(unsigned eye) const noexcept {
+    return impl_ && eye<2 ? impl_->rayBridge[eye].Input() : nullptr;
+}
 
 bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned depthViewFormat,const ViewParams& view,
                     const Batch* batches,int count,Stats* stats) noexcept {
@@ -1900,7 +2279,17 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(rtvDesc.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || cd.SampleDesc.Count!=1)return refuse("colour target multisampled or not 2D");
     if(dd.SampleDesc.Count!=1 || dd.MipLevels!=1 || dd.ArraySize!=1)return refuse("depth multisampled or layered");
     if(dd.Width!=cd.Width || dd.Height!=cd.Height)return refuse("depth and colour differ in size");
-    if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
+    const bool nativeCloud=view.nativeCloud && view.cloud[2]>0.f &&
+        s.cloud12.Prepare(context,dd.Width,dd.Height,depthViewFormat,
+                          s.hazeVsCode->GetBufferPointer(),s.hazeVsCode->GetBufferSize(),
+                          s.cloudCode->GetBufferPointer(),s.cloudCode->GetBufferSize(),st.cloud12Failure);
+    // A worm writes its self-occlusion to a DSV. Only that case needs a
+    // second copy before DX12 can read the final depth for this view.
+    const bool wormDepth=nativeCloud && worm::Active();
+    const bool sharedDepth=nativeCloud && !wormDepth;
+    if(sharedDepth) {
+        if(s.depthCopy){s.wormDS.Reset();s.depthView.Reset();s.depthCopy.Reset();}
+    } else if(!s.PrepareDepth(dd,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth format unsupported");
     if(!s.PrepareTestView(depth,static_cast<DXGI_FORMAT>(depthViewFormat)))return refuse("depth test view failed");
     UINT viewports=1;
     D3D11_VIEWPORT vp{};
@@ -1908,8 +2297,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(viewports==0 || !(vp.Width>0.0f) || !(vp.Height>0.0f))
         vp=D3D11_VIEWPORT{0.0f,0.0f,static_cast<float>(cd.Width),static_cast<float>(cd.Height),0.0f,1.0f};
     st.viewport[0]=vp.TopLeftX;st.viewport[1]=vp.TopLeftY;st.viewport[2]=vp.Width;st.viewport[3]=vp.Height;
-    s.ResolveTiming(context);
-    st.gpuMs=s.gpuMs;st.sootMs=s.sootMs;st.pixelsShaded=s.pixelsShaded;
+    if(!crew::coverage::Requested())s.ResolveTiming(context);
+    st.sootMs=s.sootMs;st.gpuMs=s.gpuMs;st.pixelsShaded=s.pixelsShaded;
     for(int k=0;k<Stats::kBuckets;++k){st.bucketMs[k]=s.bucketMs[static_cast<std::size_t>(k)];st.bucketPixels[k]=s.bucketPixels[static_cast<std::size_t>(k)];}
     if(cd.Width>=Impl::kLumaBlock && cd.Height>=Impl::kLumaBlock)s.SampleLuma(context,color.Get(),cd,vp);
     st.sceneLuma=s.sceneLuma;st.sceneLumaMax=s.sceneLumaMax;
@@ -1921,8 +2310,6 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     std::array<Range,kMaxBatches> ranges{};
     if(count>static_cast<int>(ranges.size()))count=static_cast<int>(ranges.size());
     D3D11_MAPPED_SUBRESOURCE map{};
-    if(FAILED(context->Map(s.particles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("particle buffer map failed");
-    auto* out=static_cast<Instance*>(map.pData);
     int total=0;
     bool anyTrail=false,anyShape=false;
     int gpuBatch=-1;   // the first GPU particle batch (one a Draw: its instances are this view's, sorted once)
@@ -1942,16 +2329,34 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         const bool efs=IsEfs(batch.kind);
         if(efs)n&=~1;   // whole quads (instance pairs), in the stock order
         ranges[b]={total,n};
-        if(n==0)continue;
-        if(batch.sorted && !efs) {
-            SortBackToFront(batch.instances,n,view.view,st.lookNegZ,s.order.data(),s.keys.data());
-            for(int i=0;i<n;++i)out[total+i]=batch.instances[s.order[i]];
-        } else {
-            std::memcpy(out+total,batch.instances,sizeof(Instance)*static_cast<std::size_t>(n));
-        }
         total+=n;
     }
-    context->Unmap(s.particles.Get(),0);
+    ID3D11ShaderResourceView* pv=s.particleView.Get();
+    if(total) {
+        ID3D11Buffer* upload=s.particles.Get();
+        if(total<=Impl::kSmallUpload && s.smallParticleView &&
+           SUCCEEDED(context->Map(s.smallParticles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+            upload=s.smallParticles.Get();pv=s.smallParticleView.Get();
+            st.uploadCapacity=Impl::kSmallUpload;
+        } else {
+            if(FAILED(context->Map(upload,0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("particle buffer map failed");
+            st.uploadCapacity=kMaxInstances;
+        }
+        st.uploadInstances=total;
+        for(int b=0;b<count;++b) {
+            const Batch& batch=batches[b];
+            const int n=ranges[b].count;
+            if(!n || batch.gpu)continue;
+            auto* out=static_cast<Instance*>(map.pData)+ranges[b].base;
+            if(batch.sorted && !IsEfs(batch.kind)) {
+                SortBackToFront(batch.instances,n,view.view,st.lookNegZ,s.order.data(),s.keys.data());
+                for(int i=0;i<n;++i)out[i]=batch.instances[s.order[i]];
+            } else {
+                std::memcpy(out,batch.instances,sizeof(Instance)*static_cast<std::size_t>(n));
+            }
+        }
+        context->Unmap(upload,0);
+    }
     // The trail quads, in the batches' order (a batch's range in quads).
     if(anyTrail && s.trailVs && view.trailSystem) {
         if(FAILED(context->Map(s.trailVertices.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("trail buffer map failed");
@@ -2002,6 +2407,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     std::memcpy(prims+used,batch.shapes,sizeof(ShapePrim)*static_cast<std::size_t>(n));
                 }
                 for(int i=0;i<n && !lensWanted;++i)lensWanted=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::darkLens) ||
+                    (batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::liquid) && batch.shapes[i].p[0]>0.f) ||
                     (batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::history) && batch.shapes[i].p[1]>=0);
                 used+=n;
             }
@@ -2036,15 +2442,24 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     f.screen[2]=1.0f/f.screen[0];f.screen[3]=1.0f/f.screen[1];
     std::memcpy(f.haze,view.haze,sizeof(f.haze));std::memcpy(f.hazeColor,view.hazeColor,12);
     f.heatTime[0]=view.clock;
+    const unsigned bounceCount=(std::min)(4u,view.bounceCount);
+    f.heatTime[3]=static_cast<float>(bounceCount);
+    for(unsigned j=0;j<bounceCount;++j) {
+        const float* src=view.bounce[j];
+        for(unsigned k=0;k<3;++k)f.bounce[j][k]=src[0]*view.view[k]+src[1]*view.view[4+k]+
+            src[2]*view.view[8+k]+view.view[12+k];
+        std::memcpy(f.bounce[j]+3,src+3,5*sizeof(float));
+    }
     f.heatTime[1]=1.f/s.cloudW;f.heatTime[2]=1.f/s.cloudH;
     std::memcpy(f.clouds,view.cloud,sizeof(f.clouds));
+    std::memcpy(f.cloudMotion,view.cloudMotion,sizeof(f.cloudMotion));
     f.viewport[0]=vp.TopLeftX;f.viewport[1]=vp.TopLeftY;f.viewport[2]=vp.Width;f.viewport[3]=vp.Height;
     if(FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("constant map failed");
     std::memcpy(map.pData,&f,sizeof(f));
     context->Unmap(s.frameCb.Get(),0);
 
     Impl::Timing& timing=s.timing[static_cast<std::size_t>(s.timingNext)];
-    const bool timed=!timing.pending;
+    const bool timed=!crew::coverage::Requested() && !timing.pending;
     if(timed){timing.used=0;timing.soot=false;}
     const bool profiled=timed && view.profile && [&]() noexcept {
         // A mark a batch, one before the GPU particles' compute and the last one after.
@@ -2068,7 +2483,8 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         bool gpuReady=false;
         if(view.sim || gpuBatch>=0) {
             if(s.sim.Init(s.device.Get(),s.compile)) {
-                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);   // false: the records kept for the next Draw
+                if(view.sim)st.simulated=s.sim.Simulate(context,*view.sim);
+                st.air=s.sim.Reading();   // false: the records kept for the next Draw
                 if(gpuBatch>=0) {
                     const auto prepare=[&]() noexcept {
                         gpuReady=s.sim.Prepare(context,view.view,view.proj,st.lookNegZ,batches[gpuBatch].fillBudget);
@@ -2089,7 +2505,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             }
         }
         s.PrepareFlipbook(context,flipPixels_);
-        context->CopyResource(s.depthCopy.Get(),depth);
+        context->CopyResource(sharedDepth ? s.cloud12.Depth() : s.depthCopy.Get(),depth);
         ID3D11RenderTargetView* target=targets[0].Get();
         context->OMSetRenderTargets(1,&target,s.testView.Get());
         context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
@@ -2106,34 +2522,198 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         ID3D11Buffer* cbs[]={s.frameCb.Get(),s.batchCb.Get()};
         context->VSSetConstantBuffers(0,2,cbs);
         context->PSSetConstantBuffers(0,2,cbs);
-        ID3D11ShaderResourceView* pv=s.particleView.Get();
         context->VSSetShaderResources(0,1,&pv);
-        ID3D11ShaderResourceView* dv=s.depthView.Get();
+        if(nativeCloud ? wormDepth : worm::Active())s.DrawWorm(context,target,st.reversed);
+        if(wormDepth)context->CopyResource(s.cloud12.Depth(),s.depthCopy.Get());
+        // Only a shared HDR target can join the same queue submission.
+        // Keep the stock path intact if the PSO, geometry or alias fails.
+        const bool scarsHere=view.scars && !view.scars->empty();
+        Cloud12::Ground ground{};
+        if(view.nativeScars && scarsHere && view.nativeCloud && view.cloud[2]>0.f) {
+            if(!nativeCloud)st.scars12Failure=st.cloud12Failure;
+            else {
+                s.PrepareBurn();
+                if(!s.burnLayout || rtvDesc.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT || rtvDesc.Texture2D.MipSlice!=0)
+                    st.scars12Failure="DX12 ground input";
+                else {
+                    ground.colour=color.Get();ground.patches=view.scars;ground.viewport=f.viewport;
+                    ground.minDepth=vp.MinDepth;ground.maxDepth=vp.MaxDepth;
+                    ground.vs=s.burnVsCode->GetBufferPointer();ground.vsBytes=s.burnVsCode->GetBufferSize();
+                    ground.ps=s.burnPsCode->GetBufferPointer();ground.psBytes=s.burnPsCode->GetBufferSize();
+                }
+            }
+        }
+        const bool raysHere=view.rayMode && view.eyeIndex<2 && s.rayPack && std::abs(view.proj[11])>.5f;
+        const bool joinPack=nativeCloud && view.nativeRayPack && raysHere &&
+            rtvDesc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT && !rtvDesc.Texture2D.MipSlice;
+        bool cloudSubmitted=false;
+        ID3D11ShaderResourceView* cloudResult=nullptr;
+        auto submitCloud=[&](ID3D12Resource* destination) noexcept {
+            Cloud12::RayPack pack{};
+            if(destination) {
+                static_assert(rays::kWidth==Cloud12::width && rays::kHeight==Cloud12::height);
+                pack.colour=color.Get();pack.destination=destination;
+                pack.vs=s.hazeVsCode->GetBufferPointer();pack.vsBytes=s.hazeVsCode->GetBufferSize();
+                pack.ps=s.rayCode->GetBufferPointer();pack.psBytes=s.rayCode->GetBufferSize();
+            }
+            if(ground.colour || destination)context->OMSetRenderTargets(0,nullptr,nullptr);
+            cloudSubmitted=s.cloud12.Submit(&f,st.cloud12Failure,ground.colour ? &ground : nullptr,
+                                            destination ? &pack : nullptr);
+            // Move the same consumer wait forward so the DXR producer
+            // fence follows every native write. Never wait twice.
+            if(cloudSubmitted && (ground.drawn || pack.drawn))cloudResult=s.cloud12.Acquire(st.cloud12Failure);
+            if(ground.colour) {
+                st.scars12Drawn=ground.drawn;
+                st.scars12Failure=ground.failure ? ground.failure : st.cloud12Failure;
+            }
+            if(destination) {
+                st.ray12Packed=pack.drawn && cloudResult;
+                st.ray12Failure=pack.failure ? pack.failure : st.cloud12Failure;
+            }
+            if(ground.colour || destination)context->OMSetRenderTargets(1,&target,s.testView.Get());
+        };
+        if(nativeCloud && !joinPack)submitCloud(nullptr);
+        ID3D11ShaderResourceView* dv=sharedDepth ? s.cloud12.DepthView() : s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
-        if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
+        if(scarsHere && !ground.drawn && !(joinPack && ground.colour))s.DrawScars(context,*view.scars);
+        // Pack the opaque scene and queue DXR on the same adapter. Read
+        // the most recent finished sample, never pause for the async path.
+        if(!view.rayMode && view.eyeIndex<2)s.rayBridge[view.eyeIndex].CancelStartup();
+        if(raysHere) {
+            auto& bridge=s.rayBridge[view.eyeIndex];
+            // Exactly one existing Prepare per eye. A pending build or a
+            // busy ring never forces a slot or changes the history policy.
+            auto* packed=bridge.Prepare(context);
+            st.rayStatus=packed ? rays::Composition::noInput :
+                         bridge.Failure() ? rays::Composition::prepareFailed :
+                         bridge.Error()==S_FALSE ? rays::Composition::startup : rays::Composition::busy;
+            if(joinPack) {
+                submitCloud(packed ? bridge.PreparedTarget() : nullptr);
+                if(ground.colour && !ground.drawn)s.DrawScars(context,*view.scars);
+            }
+            if(packed) {
+                if(view.nativeRayPack && view.nativeCloud && view.cloud[2]>0.f && !joinPack)
+                    st.ray12Failure=st.cloud12Failure ? st.cloud12Failure : "DX12 pack surface";
+                ComPtr<ID3D11ShaderResourceView> shared;
+                if(!st.ray12Packed && (cd.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
+                    // Cache the per-texture HDR SRV in COM private data so we do not
+                    // allocate/destroy an ID3D11ShaderResourceView every single frame.
+                    static constexpr GUID kHdrRaySrv={0x6a9d2341,0x7bc2,0x49ef,{0x91,0x0c,0x34,0x8a,0xde,0x11,0x67,0x2f}};
+                    UINT srvBytes=sizeof(ID3D11ShaderResourceView*);
+                    if(SUCCEEDED(color->GetPrivateData(kHdrRaySrv,&srvBytes,shared.GetAddressOf())) &&
+                       srvBytes==sizeof(ID3D11ShaderResourceView*) && shared) {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC existing{};
+                        shared->GetDesc(&existing);
+                        if(existing.Format!=rtvDesc.Format || existing.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
+                           existing.Texture2D.MipLevels!=1 || existing.Texture2D.MostDetailedMip!=rtvDesc.Texture2D.MipSlice)
+                            shared.Reset();
+                    }
+                    if(!shared) {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC source{};
+                        source.Format=rtvDesc.Format;source.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+                        source.Texture2D.MipLevels=1;source.Texture2D.MostDetailedMip=rtvDesc.Texture2D.MipSlice;
+                        if(SUCCEEDED(s.device->CreateShaderResourceView(color.Get(),&source,&shared)) && shared)
+                            (void)color->SetPrivateDataInterface(kHdrRaySrv,shared.Get());
+                    }
+                }
+                if(!st.ray12Packed && !shared && s.PrepareScene(cd,rtvDesc)) {
+                    context->CopyResource(s.sceneCopy.Get(),color.Get());
+                    shared=s.sceneView;
+                }
+                if(shared) {
+                    D3D11_VIEWPORT low{0,0,float(rays::kWidth),float(rays::kHeight),0,1};
+                    context->OMSetRenderTargets(1,&packed,nullptr);
+                    context->OMSetBlendState(nullptr,nullptr,0xffffffffu);
+                    context->OMSetDepthStencilState(s.noDepth.Get(),0);
+                    context->RSSetViewports(1,&low);
+                    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    context->VSSetShader(s.hazeVs.Get(),nullptr,0);
+                    context->PSSetShader(s.rayPack.Get(),nullptr,0);
+                    context->PSSetShaderResources(19,1,shared.GetAddressOf());
+                    context->Draw(3,0);
+                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Bridge11);
+                    ID3D11ShaderResourceView* empty=nullptr;
+                    context->PSSetShaderResources(19,1,&empty);
+                    context->OMSetRenderTargets(1,&target,s.testView.Get());
+                    context->OMSetBlendState(s.blend.Get(),nullptr,0xffffffffu);
+                    context->RSSetViewports(1,&vp);
+                    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                    context->VSSetShader(s.vs.Get(),nullptr,0);
+                    context->PSSetShader(nullptr,nullptr,0);
+                    context->OMSetDepthStencilState(nullptr,0);
+                }
+                if(shared || st.ray12Packed) {
+                    rays::Camera camera{};
+                    camera.projection[0]=view.proj[0];camera.projection[1]=view.proj[5];
+                    camera.projection[2]=view.proj[8];camera.projection[3]=view.proj[9];
+                    std::memcpy(camera.light,f.sun,12);
+                    camera.light[3]=std::clamp(view.sunColor[1]*2.f,0.f,1.f);
+                    std::memcpy(camera.up,view.view+4,12);camera.up[3]=st.lookNegZ ? -1.f : 1.f;
+                    std::memcpy(camera.view,view.view,sizeof(camera.view));
+                    for(int k=0;k<3;++k)camera.environment[k]=view.ambient[k];
+                    camera.environment[3]=view.wetness;
+                    camera.time=view.clock;
+                    if(view.sim)std::memcpy(camera.originDelta,view.sim->moved,sizeof(camera.originDelta));
+                    camera.additional=view.triangleCount;camera.bounces=bounceCount;
+                    std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
+                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,view.worldSnapshot,view.actorSnapshot);
+                    st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
+                    const auto* history=bridge.History();
+                    st.rayStatus=rays::ReviewHistory(st.rayQueued,history,camera);
+                    if(st.rayQueued && history)st.rayLag=camera.time-history->time;
+                    if(st.rayStatus==rays::Composition::composed &&
+                       FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))
+                        st.rayStatus=rays::Composition::mapFailed;
+                    if(st.rayStatus==rays::Composition::composed) {
+                        std::memcpy(f.oldView,history->view,sizeof(f.oldView));
+                        std::memcpy(f.oldLens,history->projection,sizeof(f.oldLens));f.fade[3]=1;
+                        std::memcpy(map.pData,&f,sizeof(f));context->Unmap(s.frameCb.Get(),0);
+                        ID3D11ShaderResourceView* previous[]={bridge.Input(),bridge.Result()};
+                        context->PSSetShaderResources(19,2,previous);
+                        context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
+                        st.rayComposed=true;st.rayAge=bridge.Age();
+                    }
+                }
+            }
+            st.actorCoverage=bridge.Coverage();
+            st.rayFailure=bridge.Failure();st.rayError=bridge.Error();
+        }
         // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
-        if((view.haze[3]>0.0f && view.haze[0]>0.0f) || view.cloud[2]>0.f) {
+        if(st.rayComposed || bounceCount || (view.haze[3]>0.0f && view.haze[0]>0.0f) || view.cloud[2]!=0.f) {
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context->VSSetShader(s.hazeVs.Get(),nullptr,0);
             context->OMSetDepthStencilState(s.noDepth.Get(),0);
             ID3D11ShaderResourceView* empty=nullptr;
             if(view.cloud[2]>0.f) {
-                D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
                 context->PSSetShaderResources(1,1,&empty);
-                context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
-                context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
-                context->RSSetViewports(1,&low);
-                context->PSSetShader(s.cloudPs.Get(),nullptr,0);
-                context->Draw(3,0);
-                context->RSSetViewports(1,&vp);
-                context->OMSetRenderTargets(1,&target,s.testView.Get());
-                context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
-                context->PSSetShaderResources(1,1,s.cloudView.GetAddressOf());
+                auto* cloud=cloudResult;
+                if(cloudSubmitted && !ground.drawn && !st.ray12Packed && !st.cloud12Failure)
+                    cloud=s.cloud12.Acquire(st.cloud12Failure);
+                st.cloud12Drawn=cloud!=nullptr;
+                if(!cloud) {
+                    D3D11_VIEWPORT low{0.f,0.f,float(s.cloudW),float(s.cloudH),0.f,1.f};
+                    context->OMSetRenderTargets(1,s.cloudTarget.GetAddressOf(),nullptr);
+                    context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
+                    context->RSSetViewports(1,&low);
+                    context->PSSetShader(s.cloudPs.Get(),nullptr,0);
+                    context->Draw(3,0);
+                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+                    context->RSSetViewports(1,&vp);
+                    context->OMSetRenderTargets(1,&target,s.testView.Get());
+                    context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
+                    cloud=s.cloudView.Get();
+                }
+                context->PSSetShaderResources(1,1,&cloud);
                 context->PSSetSamplers(0,1,s.sampler.GetAddressOf());
             }
             context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->Draw(3,0);
+            crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
             if(view.cloud[2]>0.f)context->PSSetShaderResources(1,1,&empty);
+            if(st.rayComposed) {
+                ID3D11ShaderResourceView* none[2]{};
+                context->PSSetShaderResources(19,2,none);
+            }
             context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             context->VSSetShader(s.vs.Get(),nullptr,0);
             context->PSSetShader(nullptr,nullptr,0);
@@ -2197,7 +2777,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
                 const int quads=ranges[b].count,base=ranges[b].base;
                 st.bucketDrawn[5]+=quads;
-                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); });
+                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11); });
                 st.drawn+=quads;++st.batches;
                 continue;
             }
@@ -2226,6 +2806,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 ID3D11ShaderResourceView* sv[]={s.shapeView.Get(),sceneCopied ? s.sceneView.Get() : nullptr};
                 context->VSSetShaderResources(15,1,sv);
                 context->PSSetShaderResources(15,2,sv);
+                context->PSSetShaderResources(14,1,s.paleMask.GetAddressOf());
                 ID3D11ShaderResourceView* const ids=batch.soot ? s.Ids(view.ids,static_cast<DXGI_FORMAT>(view.idsFormat),dd) : nullptr;
                 context->PSSetShaderResources(18,1,&ids);
                 context->VSSetShader(s.shapeVs.Get(),nullptr,0);
@@ -2236,7 +2817,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 st.bucketDrawn[0]+=drawn;
                 const bool sootTimed=batch.soot && timed && !timing.soot;
                 if(sootTimed)context->End(timing.sootBegin.Get());
-                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
                 if(sootTimed){context->End(timing.sootEnd.Get());timing.soot=true;}
                 st.drawn+=drawn;st.shapesDrawn+=drawn;++st.batches;
                 st.sceneColor=st.sceneColor || sceneCopied;
@@ -2284,7 +2865,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
                 ID3D11ShaderResourceView* gv=s.sim.Instances();
                 context->VSSetShaderResources(0,1,&gv);
-                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); });
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); crew::coverage::Count(0,crew::coverage::Op::DrawInstancedIndirect,crew::coverage::Path::Extra11); });
                 context->VSSetShaderResources(0,1,&pv);
                 ++st.batches;
                 continue;
@@ -2292,7 +2873,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;
-            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
             st.drawn+=drawn;++st.batches;
         }
         // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
@@ -2301,30 +2882,45 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         int n=0;
         for(int i=0;view.heat && i<(std::min)(view.heatCount,heat::kMostSources) && n<heat::kMostHeat;++i)
             if(heat::Visible(view.heat[i],view.view,view.proj))seen[n++]=view.heat[i];
-        if(n>0 && s.PrepareScene(cd,rtvDesc)) {
-            if(SUCCEEDED(context->Map(s.heatBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
-                std::memcpy(map.pData,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n));
-                context->Unmap(s.heatBuffer.Get(),0);
+        // One refraction pass over what is drawn so far: `count` cards of `buffer` (its SRV at `slot`), the colour copied.
+        auto refract=[&](ID3D11Buffer* buffer,ID3D11ShaderResourceView* prims,UINT slot,const void* data,std::size_t bytes,
+                         ID3D11VertexShader* vs,ID3D11PixelShader* ps,int count) noexcept {
+            if(count>0 && s.PrepareScene(cd,rtvDesc) && SUCCEEDED(context->Map(buffer,0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                std::memcpy(map.pData,data,bytes);
+                context->Unmap(buffer,0);
+                ID3D11ShaderResourceView* none[1]{};
+                context->PSSetShaderResources(16,1,none);
                 context->CopyResource(s.sceneCopy.Get(),color.Get());
-                ID3D11ShaderResourceView* hv[]={s.sceneView.Get(),s.heatView.Get()};
-                context->VSSetShaderResources(16,2,hv);
-                context->PSSetShaderResources(16,2,hv);
-                ID3D11ShaderResourceView* depthSrv=s.depthView.Get();
-                context->PSSetShaderResources(2,1,&depthSrv);
+                ID3D11ShaderResourceView* scene=s.sceneView.Get();
+                context->PSSetShaderResources(16,1,&scene);
+                context->VSSetShaderResources(slot,1,&prims);
+                context->PSSetShaderResources(slot,1,&prims);
+                context->PSSetShaderResources(2,1,&dv);
                 ID3D11Buffer* frame=s.frameCb.Get();
                 context->VSSetConstantBuffers(0,1,&frame);
                 context->PSSetConstantBuffers(0,1,&frame);
                 context->IASetInputLayout(nullptr);
                 context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 context->RSSetState(s.raster.Get());
-                context->VSSetShader(s.heatVs.Get(),nullptr,0);
-                context->PSSetShader(s.heatPs.Get(),nullptr,0);
+                context->VSSetShader(vs,nullptr,0);
+                context->PSSetShader(ps,nullptr,0);
                 context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
                 context->OMSetDepthStencilState(s.noDepth.Get(),0);
-                context->DrawInstanced(4,static_cast<UINT>(n),0,0);
-                st.heatDrawn=n;
+                context->DrawInstanced(4,static_cast<UINT>(count),0,0);
+                crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11);
+                return count;
             }
-        }
+            return 0;
+        };
+        st.heatDrawn=refract(s.heatBuffer.Get(),s.heatView.Get(),17,seen,sizeof(heat::Prim)*static_cast<std::size_t>(n),
+                             s.heatVs.Get(),s.heatPs.Get(),n);
+        // The guns' blasts over it (gpufx_shot.h); the whole buffer written: an empty primitive ends the shader's loop.
+        static_assert(shot::kMostSeen==16,"PsShock's loop");
+        shot::Prim bent[shot::kMostSeen]{};
+        int shocks=0;
+        for(int i=0;view.shock && i<(std::min)(view.shockCount,shot::kMostPrims) && shocks<shot::kMostSeen;++i)
+            if(shot::Visible(view.shock[i],view.view,view.proj))bent[shocks++]=view.shock[i];
+        st.shockDrawn=refract(s.shockBuffer.Get(),s.shockView.Get(),18,bent,sizeof(bent),s.shockVs.Get(),s.shockPs.Get(),shocks);
         // Nothing of the native frame stays referenced by the private state.
         context->ClearState();
     }

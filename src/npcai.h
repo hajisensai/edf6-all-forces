@@ -1,4 +1,4 @@
-// npcai.cpp: the plugin's own AI for the friendly NPC soldiers (docs/npc-ai-design.md §3, §4).
+// npcai.cpp: the plugin's own AI for the friendly NPC soldiers (docs/notes/npc-ai-design.md §3, §4).
 #pragma once
 #include <Windows.h>
 #include <cstdint>
@@ -30,14 +30,14 @@ bool NpcReleaseVehicleCrew(unsigned char* vehicle) noexcept;
 // boarding sound): the soldier was already in that seat.
 bool NpcRestoreMissionSeat(unsigned char* vehicle,unsigned char* human) noexcept;
 // Whether `human` is a mission AI vehicle's own real crew in `vehicle` (mission_crew_support.cpp MissionCrewRiding;
-// 测试站 #41, docs/mission-crew-quiet-re.md). Such a soldier is kept out of sight and hearing while aboard: its boarding
+// 测试站 #41, docs/re/mission-crew-quiet-re.md). Such a soldier is kept out of sight and hearing while aboard: its boarding
 // there is not sounded (seat_events.h Quiet right after the stock ride: the plugin's own ride, an order walked to its
 // seat, a seat change made for a player (NpcMoveSeat), and a peer's ride message 0x577661 on this machine) and no stock join mark (合流マーク) is drawn over it.
 using NpcMissionCrewFn=bool(*)(const unsigned char* vehicle,const unsigned char* human) noexcept;
 void SetNpcMissionCrew(NpcMissionCrewFn judge) noexcept;
 // A new mission (mission.cpp MissionStart): the last mission's soldiers are gone.
 void ResetNpcAi() noexcept;
-// The soldiers' parallel Decide (NpcParallelThink, docs/npc-ai-design.md「并行决策与串行提交」): its guesses and kept
+// The soldiers' parallel Decide (NpcParallelThink, docs/notes/npc-ai-design.md「并行决策与串行提交」): its guesses and kept
 // answers dropped with the mission (the soldiers' slots they are by go with ResetNpcAi), its counts zeroed.
 void ResetNpcParallel() noexcept;
 // PerfTick (Debug=1 PerfProbe>=1): the "PERF NPCMT" line over its `steps` (the Decide's threads and share, the Think's
@@ -160,7 +160,7 @@ struct CommandHint { float at[3]; int key; std::uint64_t of=0; };
 void NpcCommandHintFrame(const unsigned char* human,bool mapOpen) noexcept;
 bool NpcCommandHint(CommandHint* out) noexcept;
 bool NpcSquadSetOrder(const void* top,const mapcmd::Command& c,bool keepBoarding) noexcept;
-// The squads' own goals (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md). The interface for the plugin's other
+// The squads' own goals (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md). The interface for the plugin's other
 // modules (a reinforcement call, a mission of the plugin's, the commander): squad `top`'s base goal set (hold a point,
 // advance along points, escort `escort`, hunt, follow, none), on the machine that runs it (IsOnlineAuthority) and not a
 // script's; false: no such squad here now, or a base npcgoal::BaseValid refuses. A map order of the player's still goes
@@ -179,7 +179,7 @@ const void* NpcSquadTopOf(const void* human) noexcept;
 // -1 for no soldier of these.
 int NpcSoldierClass(const void* human) noexcept;
 
-// npc_backpack.cpp: an NPC soldier's backpack weapon (its sub weapon slots; docs/npc-backpack-re.md). Game thread.
+// npc_backpack.cpp: an NPC soldier's backpack weapon (its sub weapon slots; docs/re/npc-backpack-re.md). Game thread.
 //  - InstallNpcBackpack: the code it rests on as read (from InstallNpcAi); false: no NPC uses one;
 //  - NpcPackSlots: its sub slots holding a Weapon_Sub of npc_pack_table.h's (slot 0 first; `index` into +0x1950);
 //  - NpcPackIndex: whether weapon list entry `index` is a sub slot's (never one of its WeaponSets' to pick or fire);
@@ -199,7 +199,7 @@ bool NpcPackCanUse(unsigned char* h,int slot) noexcept; // the same native gates
 bool NpcPackUse(unsigned char* h,int slot) noexcept;
 bool NpcPackReload(unsigned char* weapon) noexcept;
 
-// npcpost.cpp: NPC tanks back to their post (docs/npc-ai-design.md §8). Each vehicle's input, before the stock input
+// npcpost.cpp: NPC tanks back to their post (docs/notes/npc-ai-design.md §8). Each vehicle's input, before the stock input
 // reads seat 0's stick (crew.cpp InputHook).
 void NpcPostInput(unsigned char* vehicle) noexcept;
 bool PrepareNpcVehicleAi(unsigned char* vehicle) noexcept;

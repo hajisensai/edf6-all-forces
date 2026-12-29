@@ -1,6 +1,6 @@
-// The HUD's words in each language (docs/hud-re.md §11): every text the plugin's own HUD shows is a key of
+// The HUD's words in each language (docs/re/hud-re.md §11): every text the plugin's own HUD shows is a key of
 // src/hudtext.inc with its English, Simplified Chinese, Traditional Chinese and Japanese, and the code asks for it by
-// key (Tr). The language is the one of src/i18n_lang.h (one for every text of the plugin, docs/i18n.md): the game's own
+// key (Tr). The language is the one of src/i18n_lang.h (one for every text of the plugin, docs/notes/i18n.md): the game's own
 // text language (Option_Language: the value EDF.dll keeps at EDF+0x20B2B30, hud.cpp GameTextLanguage) unless the ini's
 // Language names one. These tables have four columns (Lang); a language without a column of its own reads its fallback
 // chain's (i18n::Column). New texts go through src/i18n.h EDF_TR() instead of new keys here.

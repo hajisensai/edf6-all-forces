@@ -1,11 +1,11 @@
-// The round models of the vehicles' impact points (src/rounds.h), checked without the game (docs/hud-re.md §7):
+// The round models of the vehicles' impact points (src/rounds.h), checked without the game (docs/re/hud-re.md §7):
 //  - Arc against sight::RoundAfter's closed form (the per-frame step v += drop, p += v);
 //  - Motor (MissileBullet01 flying straight) against the sums its update gives in closed form: before ignition the
 //    inherited velocity h_n = k h_(n-1) + d, so the drop by ignition (a frames) is d/(1-k) (a - k (1 - k^a)/(1 - k)) + a d;
 //    the motor's speed climbs CP[4] a frame from the ignition to CP[6] and stays; after it the drop a frame is d and
 //    the inherited share, 0.9 a frame of what it had;
 //  - FirstHit against flat ground (a ray onto y = 0): where the arc / the rocket cross it, within the segment's chord;
-//  - the stock weapons' numbers (Root.cpk, docs/hud-re.md §7): the 409's rockets, the Depth Crawler's and the
+//  - the stock weapons' numbers (Root.cpk, docs/re/hud-re.md §7): the 409's rockets, the Depth Crawler's and the
 //    Begaruta's, against the straight line the helis' sight drew before: where each lands from 50 m up, level, and
 //    how far under its line it is when it gets there.
 // Exit code 1 when a check fails. Built on request only: cmake --build build --target rounds_check && build\rounds_check.exe
@@ -34,6 +34,64 @@ float Ground(const float* a,const float* b,float* hit) {
     return std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
 }
 
+// Synthetic range, hills and buildings. For each arc choose a possible
+// first-contact segment and fraction, then aim at that point or just to
+// either side of the release radius. Exercise long drops and rebased
+// coordinates. Compare the actual FirstHit result with the cheap sieve.
+void BombChecks() {
+    unsigned seed=1227;
+    auto unit=[&](){seed=seed*1664525u+1013904223u;return float(seed>>8)/16777216.f;};
+    int accepted=0,culled=0,wrong=0,cast=0,saved=0;
+    constexpr int cases=30000;
+    for(int i=0;i<cases;++i) {
+        const int life=1+int(unit()*4096.f),segment=15;
+        const auto extent=i%2 ? 65536.f : 1800.f;
+        const float start[3]={(2*unit()-1)*extent,20+unit()*2000,(2*unit()-1)*extent};
+        rounds::Arc arc{{(2*unit()-1)*10.f,(2*unit()-1)*3.f,(2*unit()-1)*10.f},{0,-kGravity/3600.f,0}};
+        const float speed[3]={(2*unit()-1)*500.f,0,(2*unit()-1)*500.f};
+        const int hitSegment=int(unit()*float((life+segment-1)/segment));
+        const float fraction=i%13==0 ? 0.f : i%17==0 ? 1.f : unit();
+        float target[3]{},hit[3]{},end[3]{},took=0;
+        int count=0;
+        const auto ray=[&](const float* a,const float* b,float* out) {
+            ++cast;
+            if(count++!=hitSegment)return -1.f;
+            for(int j=0;j<3;++j)out[j]=a[j]+(b[j]-a[j])*fraction;
+            const float dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2];
+            return fraction*std::sqrt(dx*dx+dy*dy+dz*dz);
+        };
+        if(!rounds::FirstHit(arc,start,life,segment,1.e8f,ray,hit,end,&took)){++wrong;continue;}
+        const float sec=took/60.f,radius=1.f+unit()*80.f;
+        target[0]=hit[0]-speed[0]*sec;
+        target[2]=hit[2]-speed[2]*sec;
+        switch(i%4) {
+        case 0:target[0]+=radius*.99999f;break;
+        case 1:target[2]-=radius*.99999f;break;
+        case 2:target[0]+=3000.f;target[2]-=1700.f;break;
+        default:break;
+        }
+        const float dx=hit[0]-(target[0]+speed[0]*sec),dz=hit[2]-(target[2]+speed[2]*sec);
+        const bool release=std::sqrt(dx*dx+dz*dz)<radius;
+        const bool possible=rounds::MayApproach(arc,start,life,{target,speed,radius});
+        accepted+=release;culled+=!possible;wrong+=release && !possible;
+        if(!possible)saved+=count;
+    }
+    std::printf("bomb sieve: %d trials, %d rays, %d valid releases, %d culled, %d rays saved, %d disagreements\n",
+                cases,cast,accepted,culled,saved,wrong);
+    Expect(wrong==0 && accepted>10000 && culled>3000 && saved>100000,"moving release screen retains every reachable impact",wrong,0);
+    const float origin[3]{},target[3]={1000,0,0};
+    const rounds::AimWindow window{target,origin,1.f};
+    rounds::Arc curve{{1,0,0},{.01f,-.01f,0}};
+    Expect(rounds::MayApproach(curve,origin,100,window),"horizontal acceleration retains full traversal",1,1);
+    curve.drop[0]=0;
+    Expect(rounds::MayApproach(curve,origin,5000,window),"extended lifetime retains full traversal",1,1);
+    curve.vel[1]=std::numeric_limits<float>::infinity();
+    Expect(rounds::MayApproach(curve,origin,300,window),"invalid vertical path retains full traversal",1,1);
+    curve.vel[1]=0;
+    curve.vel[2]=std::numeric_limits<float>::quiet_NaN();
+    Expect(rounds::MayApproach(curve,origin,300,window),"invalid motion retains full traversal",1,1);
+}
+
 void ArcChecks() {
     const float pos[3]={0.0f,50.0f,0.0f},vel[3]={0.0f,0.3f,6.0f},drop[3]={0.0f,-kGravity/3600.0f,0.0f};
     rounds::Arc a{{vel[0],vel[1],vel[2]},{drop[0],drop[1],drop[2]}};
@@ -56,7 +114,7 @@ void ArcChecks() {
 }
 
 struct Rocket { const char* name; float speed,factor,accel,top,keepInh; int ignite,alive; };
-// Root.cpk WEAPON/*.SGO (docs/hud-re.md §7): AmmoSpeed, AmmoGravityFactor, Ammo_CustomParameter [4], [6], [7][1], [7][0],
+// Root.cpk WEAPON/*.SGO (docs/re/hud-re.md §7): AmmoSpeed, AmmoGravityFactor, Ammo_CustomParameter [4], [6], [7][1], [7][0],
 // AmmoAlive; [7][2] not given (1).
 const Rocket kRockets[]={
     {"V_409HELI_MISSILE01 (Nereid rockets)",0.5f,1.0f,0.03f,10.0f,0.98f,90,2400},
@@ -229,6 +287,7 @@ void SkySight() {
 }  // namespace
 
 int main() {
+    BombChecks();
     ArcChecks();
     MotorChecks();
     StockRockets();

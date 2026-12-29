@@ -1,4 +1,4 @@
-// The ground vehicles' ram (README 载具撞击伤害, docs/vehicle-ram-re.md; ini VehicleRam / VehicleRamDamage; the user,
+// The ground vehicles' ram (docs/manual 载具撞击伤害, docs/re/vehicle-ram-re.md; ini VehicleRam / VehicleRamDamage; the user,
 // 2026-10-06: "载具增加碰撞伤害，和飞机一样，要看质量和速度的关系。这里的速度指的是子部件，比如脚踩"): a driven tank, bike,
 // car or mech that drives a part of itself into an enemy deals that part's kinetic energy as damage, the jets' formula
 // (vehicleram.h ram::Damage: 1/2 m v^2 at 287 kJ a point, times the vehicle's tier and the ini), through the jets' impact
@@ -53,7 +53,7 @@ using ram::Profile;using ram::Part;using ram::kProfiles;using ram::kProfileCount
 // CarBase's total body mass: a step of the car's physics setup sums every part body's mass (0x11B13D0, over veh+0x13A8
 // parts) into veh+0x1710 (0x664380), and the next step, 0x664490 (called from the same setup, 0x65CA75), takes 1/m of it
 // (0x664859); mass overrides add their difference to it (0x6662AD, 0x6668CF). (M: the sum and its readers seen, the
-// getter not traced; docs/vehicle-ram-re.md §3.)
+// getter not traced; docs/re/vehicle-ram-re.md §3.)
 constexpr std::size_t kCarMass=0x1710;
 const unsigned char kCarMassStore[]={0xF3,0x41,0x0F,0x11,0xB6,0x10,0x17,0x00,0x00};   // 0x664380 movss [r14+0x1710],xmm6
 const unsigned char kCarMassRead[]={0xF3,0x41,0x0F,0x10,0x85,0x10,0x17,0x00,0x00};    // 0x664859 movss xmm0,[r13+0x1710]
@@ -194,12 +194,15 @@ struct Contact { const void* object; int part; float at[3],closing; };
 struct Scan {
     const unsigned char* v; const Rammer* r; Contact found[kMostContacts]; int count;
     float nearest; int nearestPart;   // Debug: the nearest enemy body to a moving part's centre (m), that part (-1: none)
+    ram::BodyBounds bounds;
+    bool logMiss;
 };
 
 void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
     auto& sc=*static_cast<Scan*>(ctx);
     const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(object)+kPosition);
-    if(!std::isfinite(root[0]+root[1]+root[2]))root=lock;
+    if(!ram::IsFinite(root[0]+root[1]+root[2]))root=lock;
+    if(sc.bounds.Apart(root,lock))return;
     const float* m=reinterpret_cast<const float*>(sc.v+kMatrix);
     const Rammer& r=*sc.r;
     for(int i=0;i<r.p->count && sc.count<kMostContacts;++i) {
@@ -207,11 +210,12 @@ void SeeEnemy(void* ctx,const void* object,const float* lock) noexcept {
         if(!s.moving)continue;
         float at[3];
         if(!ram::Touches(m,s.at,r.p->parts[i].box,kBodyPad,root,lock,at)) {
+            if(!sc.logMiss || sc.count)continue;
             const float gap=ram::Gap(s.at,root,lock);
             if(sc.nearestPart<0 || gap<sc.nearest){sc.nearest=gap;sc.nearestPart=i;}
             continue;
         }
-        const float closing=std::fmax(ram::Closing(s.at,s.vel,at),ram::Closing(s.at,s.velPrev,at));
+        const float closing=ram::FastMax(ram::Closing(s.at,s.vel,at),ram::Closing(s.at,s.velPrev,at));
         if(closing<kLeastClosing)continue;
         // One contact an enemy: its fastest part.
         int k=0;
@@ -250,7 +254,7 @@ void Strike(unsigned char* v,Rammer& r,const Contact& c,ULONGLONG ms) noexcept {
 }
 
 // Debug (kMissLogMs): a part moving fast enough to hit that passed an enemy's body by: how near, against its box and the
-// pad (what decides whether the box was right for the enemies it met: docs/vehicle-ram-re.md §5).
+// pad (what decides whether the box was right for the enemies it met: docs/re/vehicle-ram-re.md §5).
 void LogMiss(const unsigned char* v,Rammer& r,const Scan& sc,ULONGLONG ms) noexcept {
     if(!Cfg().debug || sc.nearestPart<0 || sc.nearest>kMissLogWithin || ms-r.missLogAt<kMissLogMs)return;
     const PartState& s=r.parts[sc.nearestPart];
@@ -306,7 +310,11 @@ void VehicleRamFrame(unsigned char* v) noexcept {
     Bones(*r,v);
     Move(*r,v,dt,fresh);
     if(!AnyPartFast(*r))return;
-    Scan sc{v,r,{},0,0.0f,-1};
+    static_assert(kMissLogWithin+1.f<=ram::BodyBounds::kExtent);
+    Scan sc{v,r,{},0,0.0f,-1,ram::BodyBounds(reinterpret_cast<const float*>(v+kMatrix)),
+            cfg.debug && ms-r->missLogAt>=kMissLogMs};
+    for(int i=0;i<p->count;++i)
+        if(r->parts[i].moving)sc.bounds.Include(r->parts[i].at,p->parts[i].box,kBodyPad);
     VisitEnemies(v,&SeeEnemy,&sc);
     for(int i=0;i<sc.count;++i)Strike(v,*r,sc.found[i],ms);
     if(!sc.count)LogMiss(v,*r,sc,ms);

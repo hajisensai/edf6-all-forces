@@ -1,9 +1,9 @@
-// The aura vehicles (aura.cpp, docs/feature-aura-vehicles.md): the command, repair and ammo trucks. Pure: no game, no
+// The aura vehicles (aura.cpp, docs/plans/feature-aura-vehicles.md): the command, repair and ammo trucks. Pure: no game, no
 // transport (tests/aura_logic_test.cpp runs it).
 //  - An aura stands while its truck is whole and either someone (a player or an NPC) is in its driver's seat, or it is
 //    parked (slower than the park speed).
 //  - A friend within an aura's radius (the same team) takes its effect: the command truck's attack bonus (the native
-//    per-frame dealt multiplier obj+0x390, a max: docs/feature-aura-vehicles.md), the repair truck's share of max HP a
+//    per-frame dealt multiplier obj+0x390, a max: docs/plans/feature-aura-vehicles.md), the repair truck's share of max HP a
 //    second, the ammo truck's share of each magazine a second.
 //  - One kind never stacks: of several auras of a kind over one friend, the strongest stands (the native support
 //    devices' rule, SupportUnitBullet01 0x2AC7E0's max). The three kinds together all apply.

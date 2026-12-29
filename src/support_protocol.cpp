@@ -523,7 +523,7 @@ void Session::Advance(std::uint32_t id,std::uint64_t now) noexcept {
                 backend_.hooks.plan(catalog,target,t.loadout,&t.plan);
             if(result==PlanResult::pending)return;
             if(result==PlanResult::refused){Cancel(id,true,RequestStatus::refused);return;}
-            // Its soldiers carry the requester's weapons (docs/feature-npc-weapon-tier.md), decided by the requester and
+            // Its soldiers carry the requester's weapons (docs/plans/feature-npc-weapon-tier.md), decided by the requester and
             // given here, never by a planner: every soldier of a kind the request names one for. A prepared plan (the
             // mission crews', a carrier's drone) has no request: its units keep the arms its builder gave them (a mission
             // crew's: the host's player's, mission_crew_support.cpp Build; a drone: none). A Fencer whose preset names both

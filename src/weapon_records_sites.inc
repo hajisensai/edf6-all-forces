@@ -1,5 +1,5 @@
 // EDF.dll (TimeDateStamp 0x678CCB46) instructions whose 4-byte constant at +field addresses the weapon records, sizes
-// them or allocates the game status that holds them (src/weapon_records_logic.h Relocated, docs/loadout-re.md 8.8).
+// them or allocates the game status that holds them (src/weapon_records_logic.h Relocated, docs/re/loadout-re.md 8.8).
 // {rva, instruction size, constant's offset in it, the constant, the whole instruction}. Disassembled with capstone
 // (tools/edfre.py) and cross-checked against EDF6 WeaponLimit v1.0's groups A-D (MIT, AnonymousHello); 0xAECFB
 // (0xEB44, the loop's pointer one record behind) and 0x8DAD92 (a leaf without .pdata) are not in its lists.

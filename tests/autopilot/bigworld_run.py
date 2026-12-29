@@ -1,4 +1,4 @@
-"""The big world's live acceptance, one command, one launch of the game, PASS / FAIL by itself (docs/streamworld-re.md §14.7):
+"""The big world's live acceptance, one command, one launch of the game, PASS / FAIL by itself (docs/re/streamworld-re.md §14.7):
 
   python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,...] [--normal-priority] [--dry]
 

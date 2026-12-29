@@ -1,4 +1,4 @@
-// The walking mechs' jump, its pure part (src/mech_jump_logic.h; docs/mech-jump-re.md).
+// The walking mechs' jump, its pure part (src/mech_jump_logic.h; docs/re/mech-jump-re.md).
 #include "../src/mech_jump_logic.h"
 #include <cstdio>
 #include <cstdlib>

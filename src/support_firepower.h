@@ -1,5 +1,5 @@
 // The plugin's support vehicles and aircraft fire by level, not by the difficulty's friend scaling
-// (docs/feature-npc-weapon-tier.md §4.1, src/support_level.h). EDF.dll TimeDateStamp 0x678CCB46, RVAs.
+// (docs/plans/feature-npc-weapon-tier.md §4.1, src/support_level.h). EDF.dll TimeDateStamp 0x678CCB46, RVAs.
 //
 // A vehicle's weapons deal their SGO damage times its +0x678: the mission setup (slot 46, 0x62F800) writes it, then
 // builds the weapons (0x633330), each holder's +0x40 a copy of it (0x633842 / 0x633936), and every frame each weapon's

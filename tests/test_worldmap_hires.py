@@ -1,4 +1,4 @@
-"""The streaming world's hi-res surroundings (docs/streamworld-data.md): the metric local grid maths (pylib/geoproj.py), the
+"""The streaming world's hi-res surroundings (docs/notes/streamworld-data.md): the metric local grid maths (pylib/geoproj.py), the
 packed EDWH file (pylib/hires_format.py: round trip, random access, the bit-identical 32 m -> 4 m integer upsampling, the
 feather curve, merging of overlapping places) and the minimal COG reader (pylib/cogread.py) on synthetic tiled TIFFs.
 All offline: nothing here touches the network or the developer's model folder."""
@@ -121,7 +121,7 @@ class HeightMathTest(unittest.TestCase):
                 self.assertEqual(int(out[py - 3, px - 2]), want)
 
     def test_upsample_is_bit_identical_forever(self):
-        # a fixed input -> a fixed digest; if this changes, every machine's world changes (docs/streamworld-data.md)
+        # a fixed input -> a fixed digest; if this changes, every machine's world changes (docs/notes/streamworld-data.md)
         rng = np.random.default_rng(2026)
         q = rng.integers(0, 65536, (20, 20), dtype=np.int64).astype(np.uint16)
         out = hf.upsample(q, 3, 5, 100, 90)

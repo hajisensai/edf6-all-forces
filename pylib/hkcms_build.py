@@ -1,6 +1,6 @@
 """EDF6 map collision (`collision.hkt` in <map>.MAD) written from scratch geometry: a Havok 2020.1 tagfile writer plus a
 builder of static terrain / object bodies (hknpCompoundShape of hknpCompressedMeshShape tiles), in the layout the
-stock EDF6 files have (docs/map-collision.md; the tree rules are pylib/hkcms.py's). EDF6 has no heightfield shape the
+stock EDF6 files have (docs/notes/map-collision.md; the tree rules are pylib/hkcms.py's). EDF6 has no heightfield shape the
 map loader can use, so the terrain converted from EDF4.1 (pylib/sk_terrain.py) goes in as a triangle mesh like EDF6's
 own ground (ig_heigen507_2).
 
@@ -457,7 +457,7 @@ class Body:
 
 @dataclass
 class Piece:
-    """A debris body of a `_hk.hkt` group (docs/building-collapse-re.md §6.5): a convex hull of `points` (body frame)
+    """A debris body of a `_hk.hkt` group (docs/re/building-collapse-re.md §6.5): a convex hull of `points` (body frame)
     rounded by `radius`, the body at `position` (model space, no rotation). Like the stock pieces it is static in the
     file (the CrashModel makes it move), has no palette variant and takes the donor's first `_hk` body as its template
     (its materialId, dragProperties, velocities)."""

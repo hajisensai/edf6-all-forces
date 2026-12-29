@@ -202,7 +202,7 @@ def _model_kit(cabin: Cabin, name: str, model: Model) -> Kit:
     r = _room(cabin, dict(model.want), dict(model.least), name)   # raises where the room is too small
     if sum(m is model for m, _ in MODELS.values()) < 2:
         return _lay_out(r, model)
-    key = (tuple(sorted(r.items())), id(model))
+    key = (tuple(sorted(r.items())), id(model), cockpits.defer_liner())
     last = _last_kit
     if last is None or last[0] != key:
         last = _last_kit = None   # the old one's memory before the new one's
@@ -246,10 +246,15 @@ def _lay_out(r: Cabin, model: Model) -> Kit:
     if model.sill is not None:
         # The tub only fills the gaps between what the cockpit has (cockpit_tub.gap_liner): the final parts, the
         # retrofitted faces included (not the baked ones retrofit removed), and every display's whole aperture.
-        hardware=[p for p in kit.parts if p.name!='tub']
-        hardware+=[panel('display_footprint','screen',s.centre,s.width,s.height,s.facing,s.up)
-                   for s in kit.screens if s.kind not in ('hud','sensor')]
-        kit.parts=[gap_liner(p,hardware) if p.name=='tub' else p for p in kit.parts]
+        def apply_liner(target: Kit) -> None:
+            hardware = [p for p in target.parts if p.name != 'tub']
+            hardware += [panel('display_footprint', 'screen', s.centre, s.width, s.height, s.facing, s.up)
+                         for s in target.screens if s.kind not in ('hud', 'sensor')]
+            target.parts = [gap_liner(p, hardware) if p.name == 'tub' else p for p in target.parts]
+        if cockpits.defer_liner():
+            kit.finalize_liner = apply_liner
+        else:
+            apply_liner(kit)
     return kit
 
 
@@ -300,7 +305,7 @@ DECK_SCREENS = (
     ScreenAt('flight', (-1.217, -0.533, 0.851), (0.0, 0.0, -1.0), 0.19, 0.26),
     # The pilot's HUD where the model's slab was (tools/prep_cockpit_plugin.py C130_DECK: right on the line of sight
     # 0.4 m ahead, left out of the cut), a combiner of the C-130J HUD's 30 x 24 degree field: the plugin draws its
-    # symbols on it (hud.cpp HeadUpGlass; docs/feedback-2026-10-21-attitude-indicator.md).
+    # symbols on it (hud.cpp HeadUpGlass; docs/feedback/feedback-2026-10-21-attitude-indicator.md).
     ScreenAt('hud', (0.0, 0.0, 0.4), (0.0, 0.0, -1.0), 0.214, 0.170),
 )
 DECK = Model('plugin_c130_deck', {'left': 1.4, 'right': 3.2, 'up': 1.2, 'down': 1.3, 'ahead': 2.3, 'back': 1.4},

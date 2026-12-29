@@ -1,4 +1,4 @@
-// A remote gunner's recoil on the vehicle's authority (src/gunnerrecoil.cpp, docs/online-re.md §10).
+// A remote gunner's recoil on the vehicle's authority (src/gunnerrecoil.cpp, docs/re/online-re.md §10).
 #pragma once
 #include <cstdint>
 

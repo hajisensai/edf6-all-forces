@@ -1,4 +1,4 @@
-// Depth Crawler driver (Vehicle502_GroundRobo). EDF.dll has no AI for it (docs/ground-ai-re.md): it is a
+// Depth Crawler driver (Vehicle502_GroundRobo). EDF.dll has no AI for it (docs/re/ground-ai-re.md): it is a
 // VehicleBase with the 54-slot base vtable, so it has neither the CarBase AI action (slot 72, 0x661440,
 // which tanks and the Grape run under Vehicle_RideAi) nor anything else that reads an AI target. Its
 // controls come only from seat 0's stick block, which only a human with a pad writes; under the stock NPC

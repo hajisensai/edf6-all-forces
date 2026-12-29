@@ -1,7 +1,7 @@
 """The Proteus shield's round carries its model into the IFC (src/ifc_model.h) on every path that fires it.
 
 A BarrierBullet01 fired by a DemoIndirectFire throws in its ctor unless the IFC's InitParam +0x1B0 holds the model
-(test hub report #6, docs/feedback-2026-10-10-proteus-shield-crash.md). This checks the wiring in src/jet_bay.cpp:
+(test hub report #6, docs/feedback/feedback-2026-10-10-proteus-shield-crash.md). This checks the wiring in src/jet_bay.cpp:
 the shield's EmcFile is marked as a model round, EmcFire hands the model over right after ShellMake and returns no
 round when it was not handed over, the kind is not ready without the model contract's signatures, and the shield SGO
 generator writes the member the plugin reads.

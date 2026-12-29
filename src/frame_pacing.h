@@ -4,6 +4,9 @@
 
 namespace crew {
 bool InstallFramePacing() noexcept;
+// Read-only verification for other users of a material call. An owner
+// claim alone cannot prove that the original redirect actually succeeded.
+bool FrameMaterialRedirect(unsigned rva) noexcept;
 // The game thread's spin on the render fence 0x111CC20 made a wait on its event.
 bool InstallRenderFence() noexcept;
 // The render fence's waits completed so far (each: the render thread has run every draw the game thread recorded before
@@ -14,7 +17,7 @@ bool RenderFencesPassed(std::uint64_t& count) noexcept;
 bool WaitRenderFence() noexcept;
 struct WorldFlushStats { std::uint64_t views,requests,submits,queries; };
 WorldFlushStats TakeWorldFlushStats() noexcept;
-// ini MaxFrameLatency set on the DXGI device once the game has made it (before the application's init).
+// Device setup hook for MaxFrameLatency and the offline PerfMsaa measurement.
 bool InstallFrameLatency() noexcept;
 // Whether the frame step's wait is TickWait (frame_rate.cpp's gate waits through it).
 bool FramePacingTickWaitInstalled() noexcept;

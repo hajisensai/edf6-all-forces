@@ -1,5 +1,5 @@
 """A Havok 2020.1 (or 2015.1: the older type section names) tagfile seen at byte offsets: the map collision editors (pylib/hkcms.py) patch the DATA bytes of a
-`collision.hkt` in place, which keeps every size, item and type entry as it was (format notes in docs/map-collision.md).
+`collision.hkt` in place, which keeps every size, item and type entry as it was (format notes in docs/notes/map-collision.md).
 The type table is pylib/hkfile.py's (one TBDY parser); hkfile is also what reads and writes a tagfile as a graph.
 
 Container: big-endian u32 (top 2 bits: 0 = has children, 1 = leaf; low 30 bits: size including the 8-byte header)

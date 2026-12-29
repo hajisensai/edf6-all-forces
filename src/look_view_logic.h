@@ -1,6 +1,6 @@
 #pragma once
 // 整备 › 外观: left the outfit and the two colours, middle the player's own model, right the armour and the shared
-// accessory (docs/design-2026-12-22-armory-ui.md). Data and rules: armory_look_logic.h's LookEdit.
+// accessory (docs/plans/design-2026-12-22-armory-ui.md). Data and rules: armory_look_logic.h's LookEdit.
 #include "armory_look_logic.h"
 #include "armory_nav.h"
 #include "armory_viewport.h"

@@ -1,4 +1,4 @@
-"""The big-world missions: one battle per real place there is data of (docs/streamworld-re.md §12), rows of the range's pack
+"""The big-world missions: one battle per real place there is data of (docs/re/streamworld-re.md §12), rows of the range's pack
 after every row it had (tools/make_edf5_campaign.py), each under a key of its own (worldmap.place_key), so its pin on the
 world map is the place's.
 

@@ -229,7 +229,10 @@ Node Corner(int3 c,bool wall) {
     float3 d=0;
     [branch] if(r.torn) {
         float most=MOSTCORNER*Rough();
-        d=(r.way*(0.7*r.share)+Noise(c+Lattice(),1)*0.24)*(p.skin.found ? r.onWall : r.level);
+        // Wall projection removes one noise component. Preserve the chipped
+        // edge in the tangent plane, still bounded by MOSTCORNER and Kept.
+        float amplitude=p.skin.found ? 0.28 : 0.24;
+        d=(r.way*(0.7*r.share)+Noise(c+Lattice(),1)*amplitude)*(p.skin.found ? r.onWall : r.level);
         float l=length(d);
         d*=most/max(l,most);
         if(c.y+g.chunk.y*CHUNK==0)d.y=0;            // it stands on the ground

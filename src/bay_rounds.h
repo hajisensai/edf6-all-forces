@@ -47,7 +47,7 @@ void BarrageBurst(const unsigned char* by,const float* at) noexcept;
 // RM034A's PointAirStrike makes it (its own SGO's wait, sky start, speed, gravity and flame; no damage). False: not made
 // (SmokeProbe with SmokeProbeCapture off this mission, or the game would not build it).
 bool StockStrike(const float* at) noexcept;
-// jet_bay.cpp: one of the Andryusha's bomblets (andryusha.cpp; docs/andryusha-re.md): two rounds of `by` on one arc from
+// jet_bay.cpp: one of the Andryusha's bomblets (andryusha.cpp; docs/re/andryusha-re.md): two rounds of `by` on one arc from
 // `from` onto `aim` (the IFC's own ballistic solve, both at one speed and gravity): its blast (EmcRound::andryushaBlast,
 // GrenadeBullet01, `blast` damage) and its incendiary (EmcRound::andryushaFire, NapalmBullet01: the ground fire where it
 // lands, `fire` damage). False: neither fired (not preloaded this mission).

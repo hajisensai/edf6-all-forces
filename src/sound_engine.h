@@ -1,5 +1,5 @@
 #pragma once
-// The engines as War Thunder layers them (docs/feature-wt-sound.md 「引擎」; the user, 2026-11-26: 「现有的喷气机、车辆声
+// The engines as War Thunder layers them (docs/plans/feature-wt-sound.md 「引擎」; the user, 2026-11-26: 「现有的喷气机、车辆声
 // 该优化就优化，做的并不是很好」「分层和距离混音，环绕声道之类的记得做好」): an engine is an event of groups, a group a
 // set of looping layers (wt_clips.h, one recording each) cross-faded over a parameter (the rpm, the load, the
 // afterburner, the speed) with their pitch following it (FMOD's autopitch) and the group's gain over the distance, the

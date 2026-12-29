@@ -1,4 +1,4 @@
-"""Source guard of the NPCs' backpack weapons (docs/npc-backpack-re.md): python tests/npc_backpack_guard.py [--root DIR],
+"""Source guard of the NPCs' backpack weapons (docs/re/npc-backpack-re.md): python tests/npc_backpack_guard.py [--root DIR],
 exit 1 on a failure. What it holds in place:
   - npc_backpack.cpp: ready only after every signature of npc_backpack_signatures.inc matched; NpcPackUse never on a player,
     its gates before its writes (the use going on never cut), the four writes in the game's order, the message only from
@@ -147,8 +147,8 @@ def main() -> int:
     if 'kPackField=3;' not in menu:
         fail('room_menu.h: kPackField is not the 4th field')
 
-    plugin, ini, readme = read(root, 'src/plugin.cpp'), read(root, 'EDF6VehicleCrew.ini'), read(root, 'README.md')
-    doc, cmake = read(root, 'docs/npc-backpack-re.md'), read(root, 'CMakeLists.txt')
+    plugin, ini, readme = read(root, 'src/plugin.cpp'), read(root, 'EDF6VehicleCrew.ini'), read(root, 'docs/manual/npc-ai.md')
+    doc, cmake = read(root, 'docs/re/npc-backpack-re.md'), read(root, 'CMakeLists.txt')
     checks += 1
     if 'ReadBool(L"NpcBackpack",n.npcBackpack)' not in plugin or not re.search(r'^NpcBackpack=1\s*$', ini, re.M) or \
             'NpcBackpack' not in readme or 'NpcBackpack' not in doc:

@@ -2,7 +2,7 @@
 // same code offline and tools/primer_pose_view.py renders what it writes). Both models are the plugin's own
 // (pylib/dragonfly_model.py, pylib/centipede_model.py): their moving parts are bones under `body`, bound level,
 // which the V506 animation leaves alone, so the plugin writes their local matrices (bone record +0x70, as the
-// jets' elevons: docs/mdb-format.md §3); the engine makes world = local x parent's world each frame.
+// jets' elevons: docs/notes/mdb-format.md §3); the engine makes world = local x parent's world each frame.
 // Dragonfly:
 //   wings wing_fl / wing_fr / wing_bl / wing_br: about local z (their roots), + lifts a right wing's tip, so a left
 //     one takes the opposite sign; the hind pair changes phase smoothly as the abdomen curls;

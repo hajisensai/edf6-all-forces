@@ -1,5 +1,5 @@
 // The EDF.dll code the new classes' player object (src/soldier_factory.cpp) and the per-type table patches
-// (src/soldier_type_patches.cpp) stand on, as the file 0x678CCB46 has it (docs/newclass-re/inject.md, spawn.md). One list for
+// (src/soldier_type_patches.cpp) stand on, as the file 0x678CCB46 has it (docs/re/newclass/inject.md, spawn.md). One list for
 // the plugin's own checks (src/soldier_type_logic.h decodes it) and tests/soldier_native_audit.py (reads it as text).
 //   SOLDIER_PRINT(rva, "bytes", what): the code there, checked before anything is called or hooked.
 //   SOLDIER_PATCH(rva, "from", "to", what): the bytes written over it (the same length), all of them or none.

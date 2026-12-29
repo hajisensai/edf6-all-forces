@@ -1,5 +1,5 @@
 // The far corners' probe (streamworld_outer.cpp), the pure part (tests/layer_check_test.cpp): where its bodies go and on which
-// collision layers (docs/havok-group-filter-re.md §1, docs/bigworld-re.md §5).
+// collision layers (docs/re/havok-group-filter-re.md §1, docs/re/bigworld-re.md §5).
 #pragma once
 #include "collision_group_logic.h"
 #include <cmath>

@@ -1,4 +1,4 @@
-// The X-Morph APC's troops (docs/feature-apc-troops.md): once a container has made an APC (airdrop.cpp VehicleStep: the
+// The X-Morph APC's troops (docs/plans/feature-apc-troops.md): once a container has made an APC (airdrop.cpp VehicleStep: the
 // stock call's and the plugin's airdrops alike), the room's authority (offline: this machine; online: the host) lets a
 // support squad of four X-Morph soldiers off at its rear door. They are an ordinary support squad (the infantry catalog's
 // plan, support_dispatch.cpp), so they walk out, hold, and are in the map's squad list (npcai.cpp SquadCommandUnits) for

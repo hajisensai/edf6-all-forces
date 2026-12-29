@@ -1,4 +1,6 @@
 #include "mission_crew.h"
+#include "aircraft_class.h"
+#include "layout.h"
 #include "combined_arms.h"
 #include "real_driver_native.h"
 #include "objref.h"
@@ -49,15 +51,7 @@ bool PrepareIntent(Entry& e,unsigned char* v) noexcept {
     return e.prepared;
 }
 
-void __fastcall RideHook(void* object,bool spawned) noexcept {
-    auto* v=static_cast<unsigned char*>(object);
-    if(!Cfg().enabled) {
-        for(std::size_t i=0;i<hookCount;++i)if(At<const void*>(v,0)==image+hooks[i].vtable) {
-            hooks[i].original(v,spawned);return;
-        }
-        return;
-    }
-    if(!installed)return;
+void RequestRide(unsigned char* v,bool spawned) noexcept {
     Entry* e=Observe(v);
     if(!e)return;
     // Source of truth: an actual native RideAi invocation, not the vehicle's location, route,
@@ -68,7 +62,29 @@ void __fastcall RideHook(void* object,bool spawned) noexcept {
     EnsureInputs();
     PrepareIntent(*e,v);
 }
+
+void __fastcall RideHook(void* object,bool spawned) noexcept {
+    auto* v=static_cast<unsigned char*>(object);
+    if(!Cfg().enabled) {
+        const void* table=At<const void*>(v,0);
+        for(std::size_t i=0;i<hookCount;++i)if(table==image+hooks[i].vtable) {
+            hooks[i].original(v,spawned);return;
+        }
+        return;
+    }
+    if(installed)RequestRide(v,spawned);
 }
+}
+
+#if defined(EDF6VehicleCrew_EXPORTS) || defined(EDF6_TEST_AIRCRAFT_CLASS)
+void __fastcall aircraft::FixedWingRide(void* v,bool spawned) noexcept {
+    if(!installed || !CrewInstalled() || !Cfg().enabled) {
+        reinterpret_cast<RideFn>(image+kStockRide)(v,spawned);
+        return;
+    }
+    RequestRide(static_cast<unsigned char*>(v),spawned);
+}
+#endif
 
 void ConfigureMissionCrew(MissionCrewFactoryFn f,MissionVehicleIdFn ids,MissionCrewTickFn step) noexcept {factory=f;readId=ids;tick=step;}
 void RetryMissionCrew(unsigned char* v) noexcept {if(Entry* e=Observe(v))e->dispatched=false;}

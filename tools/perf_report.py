@@ -12,7 +12,7 @@
 RUN_DIR holds what perfrun left: run.json (scenario, DLL, the windows as wall-clock seconds), cpu.txt (rip_sampler with
 interval 0: each thread's CPU over the clean window, nothing suspended), stacks.txt (rip_sampler stacks), gpu.csv
 (typeperf GPU engines over the clean window) and vehiclecrew.log (the plugin's Debug=1 PERF rows, one per 5 s).
-Addresses are EDF.dll RVAs, as in docs/*-re.md. A report also writes RUN_DIR/metrics.json: the same numbers as data
+Addresses are EDF.dll RVAs, as in docs/re/. A report also writes RUN_DIR/metrics.json: the same numbers as data
 (frames, the frame split, each phase's ms a step, the plugin's own work, render, Umbra visible / skinned, the object
 census, the population a bench leg was to hold).
 """
@@ -33,7 +33,7 @@ import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# EDF.dll functions that name a thread (docs/frame-pacing-re.md): its frame loop, the window thread's loop.
+# EDF.dll functions that name a thread (docs/re/frame-pacing-re.md): its frame loop, the window thread's loop.
 SYSTEM_UPDATE = 0x1198DA0
 WINDOW_LOOP = 0x1184460
 APP_FRAME = 0x705530
@@ -54,16 +54,16 @@ STEP_PHASES = ('setup2', 'ai_update', 'pre_update', 'havok_update', 'object_upda
 # The draw recording's parts (cpu-1): the camera's projection and Umbra, the xgs pool's flush, the rest.
 DRAW_PARTS = ((0x118DFF0, 'camera / Umbra 0x118DFF0'), (0x1197090, 'pool flush 0x1197090'))
 POOL_WAIT = 0x65F10   # the xgs pool's join: each phase ends waiting on its workers here (docs/reviews cpu-7)
-# With ScenePool on, 0x65F10's entry jumps to the plugin's join (src/scene_pool.cpp, docs/scene-pool-re.md): no frame
+# With ScenePool on, 0x65F10's entry jumps to the plugin's join (src/scene_pool.cpp, docs/re/scene-pool-re.md): no frame
 # of 0x65F10 is on the stack then, the plugin's HookJoin is (named from the run's PDB). The time in it (waiting, or with
 # ScenePoolHelp running the batch's chunks) is the same phase's wait on the pool, so it keeps the same key.
 POOL_JOIN_HOOK = 'crew::HookJoin'
-# Thread roles by a function on the stack (docs/frame-pacing-re.md, havok-mt-re.md section 12, aiworld-re.md), the
+# Thread roles by a function on the stack (docs/re/frame-pacing-re.md, havok-mt-re.md section 12, aiworld-re.md), the
 # first that matches. 0x3E630 last: every xgs thread starts there (the game thread too, M001 2026-11-24), so it only
 # says "an xgs thread" when nothing more specific is on the stacks.
 ROLES = ((0x130FE20, 'Havok worker (processTaskQueue)'), (0x111B8E0, 'render thread'), (0x1118AF0, 'render thread'),
          (0xF3AA0, 'ai::World thread'), (0xF3E60, 'ai::World thread'), (0x3E630, 'xgs thread (pool worker or other)'))
-# Application::Update 0x705530's calls by return address, the lowest of each bucket (docs/unlimited-fps-re.md 2.2).
+# Application::Update 0x705530's calls by return address, the lowest of each bucket (docs/re/unlimited-fps-re.md 2.2).
 APP_BUCKETS = ((0x705530, 'app: start'), (0x705627, 'app: network / Steam / EOS'), (0x7056B4, 'app: MapMgr 0x1230A0'),
                (0x7056C0, 'app: before System::update'), (0x70571B, 'app: after System::update'),
                (0x7058B0, 'app: HUD 0x11977F0'), (0x7058BD, 'app: input wrapper 0x77320'), (0x7058CD, 'app: rest'))
@@ -148,9 +148,41 @@ def vanilla_names(sha: str, code: str, re_: str) -> dict[int, str]:
     return names
 
 
+def vanilla_owners(sha: str, code: str, pdata: list[tuple[int, int]]) -> dict[int, int]:
+    """Map split PE unwind ranges to their function only for an exact image and range match."""
+    if not code:
+        return {}
+    path = os.path.join(code, 'function-index')
+    try:
+        with open(os.path.join(path, 'summary.json'), encoding='utf-8') as f:
+            if json.load(f)['images_sha256']['EDF.dll'].lower() != sha:
+                return {}
+        bounds = dict(pdata)
+        owners = {}
+        entries = set()
+        with open(os.path.join(path, 'unwind-ranges.tsv'), encoding='utf-8', newline='') as f:
+            for r in csv.DictReader(f, delimiter='\t'):
+                if r['module'] != 'EDF.dll' or r['classification'] not in ('exact_entry', 'owned_range'):
+                    continue
+                begin, end, owner = (int(r[k], 16) for k in ('begin_rva', 'end_rva', 'owner_rva'))
+                if bounds.get(begin) != end or end <= begin:
+                    continue
+                if r['classification'] == 'exact_entry' and owner == begin:
+                    entries.add(begin)
+                elif r['classification'] == 'owned_range' and begin != owner:
+                    if begin in owners and owners[begin] != owner:
+                        return {}
+                    owners[begin] = owner
+        return {k: v for k, v in owners.items() if v in entries and k not in entries}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, csv.Error):
+        return {}
+
+
 class Image:
     """EDF.dll's .pdata (function ranges), its vtables' slots by class (RTTI) and the functions' names where the vanilla
     indexes know them (vanilla_names), for naming stack frames."""
+
+    owners: dict[int, int] | None = None
 
     def __init__(self, dll: str, classes: bool = True, names: bool = True) -> None:
         import pefile
@@ -159,7 +191,12 @@ class Image:
         self.pdata = sorted((e.struct.BeginAddress, e.struct.EndAddress) for e in pe.DIRECTORY_ENTRY_EXCEPTION)
         self.starts = [b for b, _ in self.pdata]
         self.slot_class: dict[int, str] = {}
-        self.names: dict[int, str] = vanilla_names(file_sha256(dll), *vanilla_dirs()) if names else {}
+        self.names: dict[int, str] = {}
+        if names:
+            sha = file_sha256(dll)
+            code, shared = vanilla_dirs()
+            self.names = vanilla_names(sha, code, shared)
+            self.owners = vanilla_owners(sha, code, self.pdata)
         if classes:
             self._classes(pe)
 
@@ -193,7 +230,10 @@ class Image:
 
     def start(self, rva: int) -> int | None:
         i = bisect.bisect_right(self.starts, rva) - 1
-        return self.pdata[i][0] if i >= 0 and self.pdata[i][0] <= rva < self.pdata[i][1] else None
+        if i < 0 or not self.pdata[i][0] <= rva < self.pdata[i][1]:
+            return None
+        begin = self.pdata[i][0]
+        return self.owners.get(begin, begin) if self.owners else begin
 
     def name(self, rva: int | None) -> str:
         if rva is None:
@@ -776,7 +816,7 @@ def pacing_note(p: dict | None) -> str | None:
     and out of the foreground; there a sync interval 1 run can pace far below the display (2026-12-01, live run 4: at
     FrameRateCap=0 16 fps on an idle machine, three ~265 ms frames of 3 steps each, then the game's 8 catch-up frames
     at sync interval 0; at cap 170, sync interval 0, 170 fps in the same window). The game has no background throttle
-    of its own (its WndProc handles no WM_ACTIVATEAPP, its loop sleeps 1 ms at most; docs/frame-pacing-re.md)."""
+    of its own (its WndProc handles no WM_ACTIVATEAPP, its loop sleeps 1 ms at most; docs/re/frame-pacing-re.md)."""
     if not p or p['sync'] != 1:
         return None
     how = "FrameRateCap=0, the game's own pacing" if p['cap'] == 0 else f'cap {p["cap"]} at a {p["hz"]} Hz display'
@@ -928,13 +968,18 @@ def presentmon_summary(path: str) -> dict:
 
     def pct(v: list[float], q: float) -> float:
         v = sorted(v)
-        return v[min(len(v) - 1, int(len(v) * q))] if v else 0.0
-    change = [v for v in col('MsBetweenDisplayChange', 'DisplayedTime') if v > 0]
-    until = [v for v in col('MsUntilDisplayed', 'DisplayLatency') if v > 0]
+        return v[max(0, math.ceil(len(v)*q)-1)] if v else 0.0
+    change = [v for v in col('MsBetweenDisplayChange', 'DisplayedTime') if math.isfinite(v) and v > 0]
+    issued = [v for v in col('MsBetweenPresents', 'CPUFrameTime') if math.isfinite(v) and v > 0]
+    until = [v for v in col('MsUntilDisplayed', 'DisplayLatency') if math.isfinite(v) and v > 0]
     dropped = sum(1 for r in rows if str(r.get('Dropped', r.get('FrameType', ''))).strip() in ('1', 'NotDisplayed'))
     return {'presents': len(rows), 'change_mean': statistics.mean(change) if change else 0.0,
             'change_p95': pct(change, 0.95), 'change_p99': pct(change, 0.99), 'dropped': dropped,
             'until_mean': statistics.mean(until) if until else 0.0,
+            'change_count': len(change), 'until_count': len(until),
+            'until_p95': pct(until, .95) if until else None, 'until_p99': pct(until, .99) if until else None,
+            'issued_count': len(issued), 'issued_p95': pct(issued, .95) if issued else None,
+            'issued_p99': pct(issued, .99) if issued else None,
             'modes': dict(collections.Counter(r.get('PresentMode', '?') for r in rows))}
 
 
@@ -1110,6 +1155,7 @@ def phases(img: Image, stacks: list[list[str]], top: int, plug: Plugins | None =
         # the outermost plugin frame when the phase reached the plugin before any EDF.dll function: the plugin's
         # time, not the phase's own (the measurement probes, perf_probe.cpp, only time and call through)
         hook = None
+        below_end = i
         for j in range(i - 1, -1, -1):
             if rvas[j] is not None:
                 break
@@ -1117,13 +1163,18 @@ def phases(img: Image, stacks: list[list[str]], top: int, plug: Plugins | None =
                 name = plug.func(st[j], j == 0)[1]
                 if 'perfprobe' in name:
                     continue
+                # The slot-5 wrapper calls the object's original virtual before maintaining
+                # its grid entry. Keep the native class visible for that part of the call.
+                if name == 'crew::UpdateObject' and j > 0 and rvas[j - 1] is not None:
+                    below_end = j
+                    break
                 hook = '[plugin] ' + name
                 break
         chain = [img.name(s) for s in reversed(starts[:i]) if s is not None][:2]
         if hook:
             label = hook
         elif chain:
-            label = ' > '.join(chain) + (' [plugin below]' if any(is_plugin(f) for f in st[:i]) else '')
+            label = ' > '.join(chain) + (' [plugin below]' if any(is_plugin(f) for f in st[:below_end]) else '')
         else:
             label = '(in the phase itself / system code)'
         below[key][label] += 1
@@ -1147,7 +1198,8 @@ def plugin_owns(plug: 'Plugins', st: list[str]) -> bool:
         name = plug.func(f, j == 0)[1]
         if 'perfprobe' in name:
             continue
-        return not ('Hook' in name and j > 0 and frame_rva(st[j - 1]) is not None)
+        forwards = 'Hook' in name or name == 'crew::UpdateObject'
+        return not (forwards and j > 0 and frame_rva(st[j - 1]) is not None)
     return False
 
 
@@ -1393,8 +1445,11 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     pm = presentmon_summary(os.path.join(run_dir, 'presentmon.csv'))
     if pm:
         out += ['', f'## Display (PresentMon, {pm["presents"]} presents)', '',
-                f'- between display changes {pm["change_mean"]:.2f} ms (95th {pm["change_p95"]:.2f}, 99th '
-                f'{pm["change_p99"]:.2f}); not displayed {pm["dropped"]}; until displayed {pm["until_mean"]:.2f} ms',
+                (f'- between display changes {pm["change_mean"]:.2f} ms (95th {pm["change_p95"]:.2f}, 99th '
+                 f'{pm["change_p99"]:.2f}, n={pm["change_count"]})' if pm["change_count"] else '- display changes N/A'),
+                (f'- until displayed {pm["until_mean"]:.2f} ms (95th {pm["until_p95"]:.2f}, 99th '
+                 f'{pm["until_p99"]:.2f}, n={pm["until_count"]})' if pm["until_count"] else '- until displayed N/A'),
+                f'- not displayed {pm["dropped"]}',
                 '- present modes: ' + ', '.join(f'{k} {v}' for k, v in pm['modes'].items())]
     net = read_net(log, cw, secs)
     coop = read_coop(os.path.join(run_dir, 'coop.log'), cw)
@@ -1445,17 +1500,27 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     if samples:
         total_n = sum(len(s) for s in samples.values())
         out += ['', f'## Stacks ({total_n} samples)', '']
+        # The profiler attaches after the clean FPS run. A new wave may have arrived
+        # in between, and sampling itself can also change the number of steps per frame.
+        stack_window = run['windows'].get('stacks')
+        stack_fs = frame_summary(read_perf(log, tuple(stack_window))) if stack_window else {}
+        metrics['stack_frames'] = stack_fs
+        stack_ms = stack_fs.get('mean_ms') if stack_fs.get('unit') == 'frame' else None
+        spf = stack_fs.get('steps_per_frame')
+        if stack_ms:
+            out += [f"Stack estimates use the {stack_fs['frames']} {stack_fs['unit']}s in the sampling window "
+                    f"({stack_ms:.2f} ms per {stack_fs['unit']}).", '']
+        else:
+            out += ['Frame timing is unavailable for the stack window. Only sample shares are available.', '']
         for t in sorted(samples, key=lambda t: -len(samples[t]))[:4]:
             s = samples[t]
             out += [f'### thread {t}: {len(s)} samples ({len(s) / total_n * 100:.0f}%), {roles.get(t, "")}', '']
             if roles.get(t, '').startswith('game thread'):
-                spf = fs.get('steps_per_frame') if fs else None
-                out += ['by phase (ms/frame: the share times the mean frame; ms/step: a step phase\'s over the steps a '
-                        'frame):', ''] + phases(img, s, top, plug, fs['mean_ms'] if fs else None, spf) + ['']
-                if fs and not metrics['phases']:
-                    metrics['phases'] = phase_metrics(img, s, plug, fs['mean_ms'], spf)
+                out += ['Phase estimates', ''] + phases(img, s, top, plug, stack_ms, spf) + ['']
+                if stack_ms and not metrics['phases']:
+                    metrics['phases'] = phase_metrics(img, s, plug, stack_ms, spf)
                 out += ['#### Plugin functions (game thread)', ''] + plugin_functions(
-                    plug, s, top, fs['mean_ms'] if fs else None) + ['']
+                    plug, s, top, stack_ms) + ['']
                 slow = read_slow(log)
                 hitches = read_hitches(log)
                 if hitches:

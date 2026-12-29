@@ -1,9 +1,9 @@
-// The Vehicler on foot (docs/newclass-re/vehicler-plan.md §4, §5 M5; src/vehicler_foot.cpp), the pure part (tests/vehicler_foot_test.cpp;
+// The Vehicler on foot (docs/re/newclass/vehicler-plan.md §4, §5 M5; src/vehicler_foot.cpp), the pure part (tests/vehicler_foot_test.cpp;
 // the EDF.dll side tests/vehicler_foot_native_audit.py):
 //  - No dash. The Ranger's dash starts in AssultSoldier's frame (vtable 0x17CDF28 slot 5, 0x550C30) at 0x550C56: `cmp byte
 //    [soldier+0xD7B],0; je` past the dash start (0x5518A0 with the action 0x552040). +0xD7B is the dash button of this frame,
 //    written by the input fill of slot 4 (0x572DF0 -> 0x570650: 0x570855) and nothing else in slot 5 before the check. The
-//    class SGO has no say (the dash's numbers 100 / 0x65..0x67 are the accessories' custom_parameter, docs/newclass-re/motion.md
+//    class SGO has no say (the dash's numbers 100 / 0x65..0x67 are the accessories' custom_parameter, docs/re/newclass/motion.md
 //    §3), so the plugin wraps slot 5: for a Vehicler the byte reads 0 over the stock frame and is put back after it. Roll
 //    (its own button and action) is untouched.
 //  - The Gyrojet's damage that grows with flight. The bullet core's update 0x235D50 ends with the stock falloff gate 0x235E7B:

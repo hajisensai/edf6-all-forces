@@ -21,7 +21,7 @@ namespace mapcmd {
 inline constexpr float kFormationSpacing=30.0f;
 inline constexpr unsigned kMaxFormationUnits=96;
 // none: the unit does what it did before any command (a call's own guard point or escort, a crewed heli's follow...).
-// The squads' own (docs/npc-ai-design.md §6.2): engage (fight freely round where it stands, a wider reach), focus (every
+// The squads' own (docs/notes/npc-ai-design.md §6.2): engage (fight freely round where it stands, a wider reach), focus (every
 // member on the marked enemy), board / dismount (the nearest friendly vehicle with room), dismiss (no longer the
 // player's: it stays where it is and may not be recruited again for a while), recruit (the player's now).
 // The RTS moves (the user, 2026-10-09: "m里面没办法让npc移动攻击，只有守点，如果npc在打怪，就没办法移动了"): move (go to

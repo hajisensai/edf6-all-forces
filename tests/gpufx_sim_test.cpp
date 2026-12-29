@@ -209,6 +209,41 @@ static void StockCard() {
 static void Layers() {
     static Pool<4096> pool;
     const LayerDescs l=RegisterLayers(pool);
+    CHECK(l.gunDust>=0 && l.gunDust!=l.groundDust);
+    const Desc* gunDust=pool.DescAt(l.gunDust);
+    if(gunDust) {
+        const auto opacity=[&](float t) {
+            return PuffOpacity(gunDust->alpha.Eval(t),gunDust->size.Eval(t),1.f,gunDust->opticalMass);
+        };
+        const auto opticalMass=[&](float t) {
+            const float radius=gunDust->size.Eval(t);
+            return -radius*radius*std::log1p(-opacity(t));
+        };
+        CHECK(opticalMass(.30f)<1.1f*opticalMass(.05f));
+        CHECK(opticalMass(.60f)<opticalMass(.30f));
+        CHECK(opacity(.30f)<pool.DescAt(l.groundDust)->alpha.Eval(.30f)*.3f);
+        CHECK(opacity(.05f)>.59f && opacity(.05f)<.64f && opacity(.3f)>.12f && opacity(.3f)<.14f);
+        CHECK(l.gas>=0 && l.gas!=l.muzzleSmoke && l.gas!=l.gunDust);
+        const auto* gas=pool.DescAt(l.gas);
+        CHECK(gas && gas->lifeMin>=.2f && gas->lifeMax*2.f<=.6f && gas->opticalMass>0.f);
+        const auto* smoke=pool.DescAt(l.muzzleSmoke);
+        CHECK(smoke && smoke->lifeMin>=2.f && smoke->lifeMax<=5.f);
+        if(smoke) {
+            const auto visible=[&](float age,float spread) {
+                return PuffOpacity(smoke->alpha.Eval(age),smoke->size.Eval(age),spread,smoke->opticalMass);
+            };
+            CHECK(visible(.025f,1.f)>.37f && visible(.025f,1.f)<.43f);
+            CHECK(visible(.18f,1.f)<.12f && visible(.5f,1.f)>.01f && visible(1.f,1.f)==0.f);
+            // Scattering over twice the radius keeps the same optical mass.
+            const float tau=-std::log1p(-visible(.18f,1.f));
+            CHECK(Near(-4.f*std::log1p(-visible(.18f,2.f)),tau));
+            CHECK(Near(PuffOpacity(.8f,1.8f,2.f,0.f),.2f)); // unaffected legacy emitter
+        }
+        CHECK(DustLifetime(true,false,0.f)>DustLifetime(false,false,0.f));
+        CHECK(DustLifetime(true,false,.8f)<DustLifetime(true,false,.2f));
+        CHECK(DustLifetime(false,true,0.f)<DustLifetime(false,false,0.f));
+        CHECK(DustLifetime(true,false,0.f)*gunDust->lifeMax<=15.f);
+    }
     CHECK(l.Ready() && l.flash==0 && l.bigDust==9 && l.collapseDust==10);
     Rng rng(11);
     ShotEvent rifle{{0.0f,1.5f,0.0f},{0.0f,0.0f,1.0f},0.0f,0.0f,false};
@@ -220,7 +255,7 @@ static void Layers() {
     malformed.dir[2]=3.f;malformed.pos[1]=std::numeric_limits<float>::quiet_NaN();CHECK(!PrepareShot(malformed));
     malformed.pos[1]=2.f;CHECK(PrepareShot(malformed) && Near(malformed.dir[2],1.f));
     const ShotCounts tc=CountShot(tank,1.0f);
-    CHECK(tc.flash==8 && tc.ring==14 && tc.dust==18 && tc.smoke==16);
+    CHECK(tc.flash==8 && tc.ring==14 && tc.dust==18 && tc.smoke==5);
     ShotEvent rapid=tank;rapid.rapid=true;rapid.blast=2.f;
     CHECK(ShotScale(rapid)<ShotScale(tank) && CountShot(rapid,1.f).flash>0);
     CHECK(CountShot(rapid,1.f).smoke<tc.smoke && CountShot(rapid,1.f).ring==0);
@@ -263,19 +298,43 @@ static void Layers() {
     CHECK(Near(BlastNearScale(0.5f),1.0f) && Near(BlastNearScale(24.0f),24.0f) && Near(BlastNearScale(100.0f),40.0f));
     // the stock size units: Explosion radius / 5, Explosion_Big radius / 70
     CHECK(Near(ExplosionRadius(1.0f),5.0f) && Near(ExplosionBigRadius(1.0f),70.0f));
+    // One spawn's own life: a scale over the desc's, never under 0.05 s; the default leaves it.
+    {
+        static Pool<4> lives;
+        Desc d{};d.lifeMin=d.lifeMax=1.0f;
+        const int id=lives.Register(d);
+        const float at[3]{};
+        lives.Spawn(id,at,at,rng);lives.Spawn(id,at,at,rng,1.0f,0.5f);lives.Spawn(id,at,at,rng,1.0f,0.001f);
+        CHECK(lives.Live()==3);
+        lives.Step(0.06f);CHECK(lives.Live()==2);
+        lives.Step(0.5f);CHECK(lives.Live()==1);
+        lives.Step(0.5f);CHECK(lives.Live()==0);
+    }
     const int made=SpawnShot(pool,l,rng,tank,1.0f);
-    CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke && pool.Live()==made);
-    // The flash and the ring are gone within a second; the smoke ball lives 8-20 s.
+    CHECK(tc.gas==2 && uc.gas==0 && CountShot(electric,1.f).gas==0 && lc.gas==0);
+    CHECK(made==tc.flash+tc.ring+tc.dust+tc.smoke+tc.gas && pool.Live()==made);
+    // The flash and the ring are gone within a second; separate ground dust from smoke before testing its 3-5 s lifetime.
     pool.Step(1.0f);
     CHECK(pool.Live()==tc.dust+tc.smoke);
-    pool.Step(6.5f);
+    pool.Step(5.1f);
+    CHECK(pool.Live()==0);
+    pool.Clear();
+    ShotEvent sand=tank;sand.dustLife=DustLifetime(true,false,0.f);
+    SpawnShot(pool,l,rng,sand,1.f);
+    pool.Step(6.f);
+    CHECK(pool.Live()==tc.dust);   // long-lived sand, smoke already gone
+    pool.Step(7.f);CHECK(pool.Live()==0);
+    pool.Clear();
+    ShotEvent raised=tank;raised.ground=-100.f;
+    SpawnShot(pool,l,rng,raised,1.f);
+    pool.Step(2.9f);
     CHECK(pool.Live()==tc.smoke);
     std::vector<Instance> out(4096);
     int n=pool.Build(out.data(),4096,1);
     float low=1e9f;
     for(int i=0;i<n;++i)low=(std::min)(low,out[static_cast<std::size_t>(i)].pos[1]);
     CHECK(n==tc.smoke && low>2.5f);   // risen
-    pool.Step(12.5f);
+    pool.Step(2.2f);
     CHECK(pool.Live()==0);
     pool.Clear();
 
@@ -294,6 +353,10 @@ static void Layers() {
         CHECK(queue.Add(hit));
         hit.heavy=true;
         CHECK(queue.Add(hit) && queue.count==1 && queue.hits[0].heavy);
+        hit.ricochet=true;
+        CHECK(queue.Add(hit) && queue.count==1 && queue.hits[0].ricochet);
+        hit.ricochet=false;
+        CHECK(queue.Add(hit) && queue.hits[0].ricochet);
         for(int i=1;i<contact::kMaxStrikes;++i){hit.pos[0]=static_cast<float>(i);CHECK(queue.Add(hit));}
         hit.pos[0]=99.0f;
         CHECK(!queue.Add(hit));
@@ -309,6 +372,18 @@ static void Layers() {
         CHECK(plume>wet.black && contacts.Live()==plume);
         CHECK(contact::Emit(contacts,desc,wash,seeded,hit,1.0f,kSurfMetal)>0);
         CHECK(contact::Emit(contacts,desc,wash,seeded,hit,0.0f,kSurfMetal)==0);
+        const auto dry=contact::Smoke(full,kSurfDirt),damp=contact::Smoke(full,kSurfDirt,1.f);
+        CHECK(damp.dirt<dry.dirt && damp.residual==0 && dry.black==damp.black);
+        JetWashEvent impact{};impact.tempK=800.f;
+        const auto dust=jetwash::RatesOf(impact),film=jetwash::RatesOf(impact,1.f);
+        CHECK(dust.dust>0 && dust.spray==0 && film.dust==0 && film.spray>0 && film.steam>0);
+        impact.surface=kSurfWater;
+        const auto waterWash=jetwash::RatesOf(impact,1.f);
+        CHECK(waterWash.spray>film.spray && waterWash.dust==0);
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,tank,0,1,1)>0);
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,tank,0,0,1)==0);
+        ShotEvent held=tank;held.repeat=true;
+        CHECK(contact::MuzzleSpray(contacts,wash,seeded,held,0,1,1)==0);
     }
 
     // Blasts: the heavy one adds the wide dust; the lod cuts counts, never to nothing.
@@ -922,7 +997,72 @@ static void NativeEfsPool() {
     for(unsigned i=1;i<=kSmall;++i)CHECK(Pick(row,i).hit);
 }
 
+static void DecorationDistance() {
+    decor::Views views{};
+    const float origin[3]{};
+    CHECK(views.At(origin,0,&decor::Stats::grit).keep==65536);
+    static int gathers=0;
+    views.gather=[](decor::Cameras& out) noexcept {
+        ++gathers;
+        const float body[]{0,0,0},camera[]{500,0,0};
+        out.Add(body);out.Add(camera);
+    };
+    const float farCamera[3]{520,0,0};
+    CHECK(views.At(farCamera,0,&decor::Stats::grit).keep==65536);
+    CHECK(views.At(origin,0,&decor::Stats::grit).keep==65536 && gathers==1);
+    const float invalid[]{std::numeric_limits<float>::quiet_NaN(),0,0};
+    CHECK(views.At(invalid,0,&decor::Stats::grit).keep==65536);
+    decor::Views shifted{};
+    const float offset[3]{-2048.f,384.f,256.f},camera2[3]{offset[0]+500,offset[1],offset[2]};
+    shifted.cameras.Add(offset);shifted.cameras.Add(camera2);
+    unsigned previous=65536;
+    for(int m=0;m<=600;++m) {
+        const float position[]{0.f,0.f,-float(m)},moved[]{offset[0],offset[1],offset[2]-float(m)};
+        const auto f=views.At(position,4.f,&decor::Stats::grit);
+        CHECK(f.keep<=previous && f.keep==shifted.At(moved,4.f,&decor::Stats::grit).keep);
+        CHECK(!f.Omit(0));   // every burst keeps at least one visible component
+        if(m<=114)CHECK(f.keep==65536);
+        if(m>=364)CHECK(f.keep==16384);
+        if(m==200)CHECK(views.At(position,105.f,&decor::Stats::grit).keep==65536);
+        previous=f.keep;
+    }
+    // Serial and the RNG consumed by a skipped birth match an actual
+    // birth, including on the original CPU reference path.
+    static Pool<32> a,b;
+    const int aid=a.Register(Desc{}),bid=b.Register(Desc{});
+    Rng ar(817),br(817);
+    a.Spawn(aid,origin,origin,ar);a.Spawn(aid,origin,origin,ar);
+    decor::Skip(b,br);b.Spawn(bid,origin,origin,br);
+    Instance ai[2]{},bi[1]{};std::uint32_t as[2]{},bs[1]{};
+    CHECK(a.Build(ai,2,1,as)==2 && b.Build(bi,1,1,bs)==1);
+    CHECK(ar.s==br.s && as[1]==bs[0] && std::memcmp(&ai[1],&bi[0],sizeof(Instance))==0);
+}
+
+static void SnapshotTransforms() {
+    for(unsigned i=0;i<4096;++i) {
+        alignas(16) float storage[17]{};
+        auto* m=storage+(i&1u);
+        for(unsigned j=0;j<16;++j)m[j]=(float((i*31+j*337u)%997)-510.f)*.0071f;
+        m[12]=i%3==0 ? 65536.f : -131072.f;
+        m[14]=float(i)*.437f;
+        const SnapshotTransform transform(m);
+        for(const float sign:{-1.f,1.f}) {
+            const float p[3]={sign*float(i)*.317f,float(i%47)*.41f,sign*.001f};
+            float actual[4],normal[4],expected[4],direction[4];
+            transform.Position(p,actual);transform.Direction(p,normal);
+            for(unsigned c=0;c<4;++c) {
+                direction[c]=p[0]*m[c]+p[1]*m[4+c]+p[2]*m[8+c];
+                expected[c]=direction[c]+m[12+c];
+            }
+            CHECK(!std::memcmp(expected,actual,sizeof(expected)));
+            CHECK(!std::memcmp(direction,normal,sizeof(direction)));
+        }
+    }
+}
+
 int main() {
+    SnapshotTransforms();
+    DecorationDistance();
     NativeEfsPool();
     Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Collapse();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
     if(failures){std::printf("gpufx_sim: %d failure(s)\n",failures);return 1;}

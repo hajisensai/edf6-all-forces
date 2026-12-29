@@ -112,6 +112,75 @@ void PoolParity() {
     std::printf("  parity: %d particles over %d frames compared, %u replaced\n",compared,frames,slots->Dropped());
 }
 
+// Check the grouped expiry bounds against the original exact per-slot comparison, including
+// staggered deaths, kills in an already published slot, full-pool replacement and a jumped clock.
+void GroupExpiry() {
+    constexpr int n=256;
+    SlotPool<n> pool;
+    Desc d{};d.lifeMin=0.05f;d.lifeMax=1.25f;
+    const int key=pool.Register(d);
+    Rng rng{123u};
+    const float origin[3]{};
+    std::vector<SpawnRecord> records;
+    records.reserve(n);
+    GpuParticle ref[n]{};
+    for(int frame=0;frame<1200;++frame) {
+        if(frame%391==0)pool.Clear();
+        const int additions=frame%101==0 ? n+7 : frame%11;
+        for(int j=0;j<additions;++j) {
+            int freeSlot=0;
+            while(freeSlot<n && pool.SerialAt(freeSlot))++freeSlot;
+            const int slot=pool.Spawn(key,origin,origin,rng);
+            CHECK(slot>=0 && (freeSlot==n || slot==freeSlot));
+        }
+        for(int k=0;k<4;++k) {
+            const int slot=(frame*29+k*61)%n;
+            if(const auto serial=pool.SerialAt(slot))CHECK(pool.Kill(slot,serial,0.01f*(frame%9)));
+        }
+        records.clear();
+        bool clear=false;
+        pool.TakeRecords(records,clear);
+        if(clear)for(auto& p:ref)p=GpuParticle{};
+        for(const auto& record:records) {
+            if(record.op==kRecordWrite)ref[record.slot]=record.p;
+            else ref[record.slot].kill=record.p.kill;
+        }
+        pool.Advance(frame%239==0 ? 50000.0f : frame%2 ? 1.0f/60 : 0.007f);
+        int high=0,live=0;
+        for(int i=0;i<n;++i) {
+            auto& p=ref[i];
+            if(pool.Now()-p.born>=p.life || pool.Now()>=p.kill)p.serial=0;
+            CHECK(pool.SerialAt(i)==p.serial);
+            if(p.serial){++live;high=i+1;}
+        }
+        CHECK(pool.Live()==live && pool.HighWater()==high);
+    }
+}
+
+void BacklogHandoff() {
+    RecordBacklog game,draw;
+    SpawnRecord write{};
+    write.slot=12;write.op=kRecordWrite;write.p.serial=91;write.p.kill=kNever;
+    SpawnRecord kill=write;kill.op=kRecordKill;kill.p.kill=7.0f;kill.p.killFade=0.3f;
+    draw.Add(nullptr,0,true);
+    game.Add(&write,1,false);
+    const auto* batch=game.Records().data();
+    draw.Take(game);
+    CHECK(game.Empty() && draw.Clear() && draw.Records().data()==batch && draw.Records().size()==1);
+    game.Add(&kill,1,false);   // refused draw: the following kill patches the pending write
+    draw.Take(game);
+    CHECK(game.Empty() && draw.Clear() && draw.Records().size()==1 && draw.Records()[0].op==kRecordWrite);
+    CHECK(draw.Records()[0].p.kill==7.0f && draw.Records()[0].p.killFade==0.3f);
+    write.slot=19;
+    game.Add(&write,1,true);   // a mission reset supersedes the rejected draw
+    draw.Take(game);
+    CHECK(game.Empty() && draw.Clear() && draw.Records().size()==1 && draw.Records()[0].slot==19);
+    draw.Drop();
+    game.Add(&kill,1,false);
+    draw.Take(game);
+    CHECK(game.Empty() && !draw.Clear() && draw.Records().size()==1 && draw.Records()[0].op==kRecordKill);
+}
+
 void SlotBookkeeping() {
     auto slots=std::make_unique<SlotPool<256>>();
     Desc d{};d.lifeMin=d.lifeMax=1.0f;
@@ -353,7 +422,7 @@ void NanAir() {
 }  // namespace
 
 int main() {
-    PoolParity();SlotBookkeeping();FillCap();Soldier();Tank();Jet();BlastBall();RotorWash();WingVortices();NanAir();
+    PoolParity();SlotBookkeeping();GroupExpiry();BacklogHandoff();FillCap();Soldier();Tank();Jet();BlastBall();RotorWash();WingVortices();NanAir();
     if(failures){std::printf("gpufx_gpusim: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_gpusim: ok\n");
     return 0;

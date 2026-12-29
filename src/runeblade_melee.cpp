@@ -1,10 +1,10 @@
 // The RuneBlade's melee and special arms at run time (runeblade_melee.h; what each arm does: runeblade_melee_logic.h; the
-// design, the facts it stands on and what is still to make: docs/newclass-re/runeblade-melee-plan.md).
+// design, the facts it stands on and what is still to make: docs/re/newclass/runeblade-melee-plan.md).
 //  - The frame: AssultSoldier's live vtable slot 5 chained (edf::ChainVtableSlot, after vehicler_foot.cpp's if that came
 //    first). The clones copy every slot they do not own from the live table before each object is made (soldier_factory.cpp),
 //    so the hook is the RuneBlade's too. Only the local player's RuneBlade (its vptr the RuneBlade clone's, and
 //    PlayerHuman) is stepped, after the stock frame: every other soldier passes through untouched.
-//  - The facts read (docs/fp-soldier-re.md §3-4, docs/gravity-re.md §6.3, docs/npc-mobility-re.md §2): the position +0x90,
+//  - The facts read (docs/re/fp-soldier-re.md §3-4, docs/re/gravity-re.md §6.3, docs/re/npc-mobility-re.md §2): the position +0x90,
 //    the smoothed look +0x1240 (pitch) / +0x1244 (yaw), the trigger +0xD70, frames off the ground +0x1264 (> 0: in the
 //    air), the weapons +0x1950 (count +0x1960; the one in hand has +0x13E set), a weapon's held secondary trigger +0x13C and
 //    its AmmoDamage +0x89C; the arms of the slots from the game status (wequip::ReadEquipped, player 0, class 5).
@@ -28,7 +28,10 @@
 #include "runeblade_melee.h"
 #include "runeblade_melee_logic.h"
 #include "runeblade_melee_net.h"
+#include "close_combat.h"
+#include "stores.h"
 #include "runeblade_ether.h"
+#include "runeblade_ether_logic.h"
 #include "runeblade_fx.h"
 #include "runeblade_fx_logic.h"
 #include "runeblade_proj.h"
@@ -85,6 +88,7 @@ bool installed=false;
 // ---- the local RuneBlade ----
 struct Local {
     const void* soldier=nullptr;
+    const void* soldierControl=nullptr;
     rb::Machine m;
     rb::Queue<32> q;
     rb::Marks marks;
@@ -107,7 +111,11 @@ struct Local {
     int charge=0; bool fall=false; int stance=0;   // the cues last told
     bool granted=false;
     int equipIn=0;
-    bool blastFailed=false;
+    bool blastFailed=false,announced=false;
+    closecombat::Aim focus{};
+    int seekFrames=0,impactFrames=0,armedFrames=0;
+    bool buffered=false;
+    rb::Arm focusArm=rb::Arm::none;
 };
 Local me;
 
@@ -123,6 +131,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
         move(r.from);
         if(r.stopped>=0)move(r.stop);
     };
+    if(me.focus.enemy)me.focus.at=me.focus.at+closecombat::Read(off);
     for(rb::V3& at:me.markAt)move(at);
     for(rb::V3& at:me.ringCutAt)move(at);
     me.m.startY+=off[1];
@@ -202,11 +211,24 @@ void SendCue(const void* soldier,zwrb::Cue cue,std::uint16_t value,rb::V3 from={
 }
 
 // ---- reading the soldier ----
+const unsigned char* WeaponAt(const unsigned char* s,std::uint64_t i) noexcept;
 void ReadSlots() noexcept {
     std::array<int,wlist::kSlotsMost> rows{};
-    if(!wequip::ReadEquipped(0,zwclass::kRuneBlade,&rows))return;
+    const bool haveRows=wequip::ReadEquipped(0,zwclass::kRuneBlade,&rows);
     for(int i=0;i<3;++i) {
-        const int row=rows[static_cast<std::size_t>(i)];
+        // A temporary loadout is restored in GS immediately after creation.
+        // Prefer the arm actually carried, even when it is not a Rune weapon.
+        const auto* w=WeaponAt(static_cast<const unsigned char*>(me.soldier),i);
+        std::size_t length=0;
+        const auto* file=w ? WeaponFile(w,&length) : nullptr;
+        if(file && length>4 && length<100 && _wcsnicmp(file+length-4,L".SGO",4)==0) {
+            length-=4;me.slot[i]=rb::Arm::none;
+            for(const auto& item:rb::kArmRows)
+                if(std::wcslen(item.id)==length && !_wcsnicmp(file,item.id,length)){me.slot[i]=item.arm;break;}
+            me.carbine[i]=length==std::wcslen(kCarbine) && !_wcsnicmp(file,kCarbine,length);
+            continue;
+        }
+        const int row=haveRows ? rows[static_cast<std::size_t>(i)] : -1;
         wequip::RowFacts facts;
         const bool read=row>=0 && wequip::ReadRow(row,&facts);
         me.slot[i]=read ? rb::ArmOf(facts.id) : rb::Arm::none;
@@ -311,10 +333,88 @@ int GrantRuneBladeArms(unsigned char* gs) noexcept {
 }
 
 namespace {
+// Preserve the native CAS swings and the existing supplemental strikes.
+// Steer during startup only and consume one actual HP loss from the chosen
+// enemy. The native frame, network, projectiles and independent timers run on.
+void DropRuneFocus() noexcept {
+    closecombat::runes.Arm(nullptr,nullptr);
+    me.focus={};me.focusArm=rb::Arm::none;
+    me.seekFrames=me.impactFrames=me.armedFrames=0;me.buffered=false;
+}
+bool RuneContact(unsigned char* soldier,rb::Frame& f) noexcept {
+    namespace cc=closecombat;
+    if(!Cfg().runeMeleeAssist || !rb::IsMelee(f.inHand) || soldier[kDead]){DropRuneFocus();return false;}
+    if(f.inHand!=me.focusArm)DropRuneFocus();
+    const cc::V pos{f.pos.x,f.pos.y+1.1f,f.pos.z};
+    const bool heavy=f.inHand==rb::Arm::fallstar || f.inHand==rb::Arm::afterglow;
+    const bool charge=f.inHand==rb::Arm::firmament || f.inHand==rb::Arm::afterglow;
+    if(me.armedFrames>0 && cc::runes.Take() && me.focus.enemy) {
+        me.impactFrames=heavy ? 7 : me.m.comboStep==3 ? 6 : 4;
+        me.armedFrames=me.seekFrames=0;cc::runes.Arm(nullptr,nullptr);
+        cc::Impact(me.focus.at,cc::Forward(f.yaw),heavy);
+        if(Cfg().debug)Log("BRAWL Rune confirmed arm=%d pause=%d",static_cast<int>(f.inHand),me.impactFrames);
+    }
+    if(me.impactFrames>0) {
+        if(f.held && !me.m.held)me.buffered=true;
+        if(!f.held)me.m.held=false;
+        --me.impactFrames;
+        auto* vel=reinterpret_cast<float*>(soldier+kVel);vel[0]=vel[2]=0;
+        return true;
+    }
+    if(me.buffered){f.held=true;me.buffered=false;me.m.held=false;}
+    const bool start=charge ? (!f.held && me.m.held &&
+        (f.inHand==rb::Arm::firmament ? me.m.frames>=rb::kLanceMin : me.m.frames>=rb::kDialTicks*rb::kStanceTick)) :
+        (f.held && !me.m.held && !f.air);
+    const bool landing=!f.air && (me.m.phase==rb::Phase::dive || me.m.phase==rb::Phase::smashFall);
+    if(start || landing) {
+        DropRuneFocus();me.focusArm=f.inHand;
+        const float range=f.inHand==rb::Arm::afterglow ? rb::kIaidoLength : f.inHand==rb::Arm::firmament ? 18.0f : 8.0f;
+        me.focus=cc::Pick(soldier,pos,f.yaw,range,charge ? 7.0f : 4.0f,charge ? 0.46f : 0.9f);
+        if(me.focus.enemy) {
+            me.armedFrames=charge ? 22 : 28;me.seekFrames=charge || landing ? 1 : 8;
+            cc::runes.Arm(soldier,me.focus.enemy.obj);
+        }
+        if(Cfg().debug)Log("BRAWL Rune attack arm=%d target=%d",static_cast<int>(f.inHand),!!me.focus.enemy);
+    }
+    if(me.armedFrames>0 && --me.armedFrames==0)DropRuneFocus();
+    if(me.seekFrames>0 && objref::Alive(me.focus.enemy)) {
+        --me.seekFrames;
+        const auto now=cc::Pick(soldier,pos,f.yaw,45,8,1.0f,me.focus.enemy.obj);
+        if(!now.enemy){me.seekFrames=0;return false;}
+        me.focus.at=now.at;
+        const auto delta=now.at-pos;
+        const float d=std::hypot(delta.x,delta.z);
+        const float correction=cc::Bound(cc::Wrap(std::atan2(delta.x,delta.z)-f.yaw),-0.16f,0.16f);
+        f.yaw+=correction;
+        if(!charge && !landing && !f.air && d>2.2f) {
+            auto* vel=reinterpret_cast<float*>(soldier+kVel);
+            const float speed=cc::Approach(d,2.2f,(me.seekFrames+1)/60.0f,20);
+            vel[0]=delta.x*speed/d;vel[2]=delta.z*speed/d;
+        }
+    }
+    return false;
+}
+// A lance or iaido line ends at the first piece of fixed scenery. Preserve
+// point spacing instead of concentrating the whole line's damage at a wall.
+void ClipStrike(rb::Strike& cut) noexcept {
+    if(cut.effect!=rb::Effect::thrust && cut.effect!=rb::Effect::iaido)return;
+    const auto to=rb::Add(cut.from,rb::Mul(cut.dir,cut.length));
+    const float start[3]={cut.from.x,cut.from.y,cut.from.z},end[3]={to.x,to.y,to.z};
+    float hit[3];const float wall=MapFixedRay(start,end,hit);
+    if(wall<0 || wall>=cut.length || cut.length<=0)return;
+    const int keep=1+static_cast<int>((cut.points-1)*wall/cut.length);
+    cut.length=std::fmax(0.0f,wall-0.05f);
+    cut.points=static_cast<std::uint16_t>(keep);
+}
+
 // ---- one frame of the local RuneBlade ----
 void Drive(unsigned char* s) noexcept {
-    if(s!=me.soldier){me=Local{};me.soldier=s;rb::Reset(me.m);}
-    if(!me.granted){me.granted=true;GrantRuneBladeArms(nullptr);}
+    if(s!=me.soldier || me.soldierControl!=At<const void*>(s,kSelfCtrl)){
+        closecombat::runes.Arm(nullptr,nullptr);
+        me=Local{};me.soldier=s;me.soldierControl=At<const void*>(s,kSelfCtrl);rb::Reset(me.m);
+    }
+    if(!me.granted){me.granted=true;GrantRuneBladeArms(nullptr);
+        if(Cfg().debug)Log("BRAWL Rune local frame active");}
     rb::fx::Tick();
     rb::proj::Step();
     if(--me.equipIn<=0){ReadSlots();me.equipIn=kEquipEvery;}
@@ -325,7 +425,10 @@ void Drive(unsigned char* s) noexcept {
     f.ranged=me.slot[1];
     f.held=At<unsigned char>(s,kTrigger)!=0;
     f.second=w && At<unsigned char>(w,kSecondHeld)!=0;
-    f.air=At<std::int32_t>(s,kAirFrames)>0;
+    f.air=s[rb::kSupport]!=rb::kOnGround && At<std::int32_t>(s,kAirFrames)>0;
+    if(Cfg().debug && f.inHand==rb::Arm::fallstar && f.held!=me.m.held)
+        Log("BRAWL hammer held=%d air=%d support=%u frames=%d charge=%d",f.held,f.air,s[rb::kSupport],
+            At<std::int32_t>(s,kAirFrames),me.m.frames);
     const float* p=reinterpret_cast<const float*>(s+kPosition);
     f.pos={p[0],p[1],p[2]};
     f.pitch=At<float>(s,kLook);f.yaw=At<float>(s,kLook+4);
@@ -333,7 +436,27 @@ void Drive(unsigned char* s) noexcept {
     f.base=DamageOf(w);
     f.rangedBase=DamageOf(WeaponAt(s,1));
     f.gauge=rb::ether::Snapshot(s);
-    const rb::Out o=rb::Step(me.m,f);
+    if(!me.announced && Cfg().debug && me.equipIn==kEquipEvery)
+        Log("BRAWL Rune slots %d/%d/%d hand=%d base=%.1f",static_cast<int>(me.slot[0]),static_cast<int>(me.slot[1]),static_cast<int>(me.slot[2]),hand,f.base);
+    if(!me.announced && f.inHand!=rb::Arm::none){
+        me.announced=true;if(Cfg().debug)Log("BRAWL Rune ready arm=%d base=%.1f",static_cast<int>(f.inHand),f.base);
+    }
+    const bool frozen=RuneContact(s,f);
+    rb::Out o;
+    if(!frozen)o=rb::Step(me.m,f);
+    else {
+        o.lance=me.charge;o.fall=me.fall;o.stance=me.stance>0;o.dial=me.stance-1;o.arrays=me.arraysShown;
+        // Ring travel uses the same clock on the firing machine and its peers.
+        if(me.m.ring.Flying()) {
+            o.ringBase=me.m.ring.base;
+            const auto ring=rb::Advance(me.m.ring,f.pos);
+            o.ringOut=ring.out;o.ringAt=ring.at;o.ringPrev=ring.prev;o.ringBack=ring.back;
+        }
+    }
+    for(int i=0;i<o.strikes;++i)ClipStrike(o.strike[i]);
+    if(Cfg().debug && (o.strikes || o.ringThrown || o.ringBack || o.slash || o.twin || o.drain))
+        Log("BRAWL Rune arm=%d slash=%d twin=%d strikes=%d ring=%d back=%d dash=%d drain=%d",
+            static_cast<int>(f.inHand),o.slash,o.twin,o.strikes,o.ringThrown,o.ringBack,o.dash,o.drain);
 
     for(int i=0;i<o.strikes;++i)Strike(s,o.strike[i],f.yaw);
     if(o.velocity){float* v=reinterpret_cast<float*>(s+kVel);v[0]=o.vel.x;v[1]=o.vel.y;v[2]=o.vel.z;}
@@ -353,6 +476,17 @@ void Drive(unsigned char* s) noexcept {
     if(o.twin){rb::proj::Twin(f.pos,f.yaw,o.twin);SendCue(s,zwrb::Cue::twin,static_cast<std::uint16_t>(o.twin),f.pos,{0.0f,0.0f,1.0f},f.yaw);}
     if(o.ringReady){rb::proj::RingReady(f.pos,f.yaw);SendCue(s,zwrb::Cue::ringReady,0,f.pos,{0.0f,0.0f,1.0f},f.yaw);}
     if(o.ringThrown) {
+        // Throwing is a second attack after the held twin cut. Its first
+        // metres can still catch the enemy in reach. A remote mark returning
+        // later must never stop the player.
+        if(Cfg().runeMeleeAssist) {
+            DropRuneFocus();me.focusArm=f.inHand;
+            me.focus=closecombat::Pick(s,{f.pos.x,f.pos.y+1.1f,f.pos.z},f.yaw,8,4,1.0f);
+            if(me.focus.enemy) {
+                me.armedFrames=14;
+                closecombat::runes.Arm(s,me.focus.enemy.obj);
+            }
+        }
         for(Local::Follow& m:me.ringFollow)m.obj=WeakRef{};
         me.ringMarks.Clear();
         rb::proj::RingStart(s,rb::RingAt(o.ringFrom,f.pos,o.ringYaw,0));
@@ -481,28 +615,35 @@ bool DriveGuarded(unsigned char* s) noexcept {
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// R3's own weapon (a HomingShoot row) must not fire: its bolts are the plugin's. The stock frame 0x550C30 runs the weapon
+// M2, M5 and R3 emit their attacks through the plugin. Prevent the base spear,
+// blade and HomingShoot templates from also firing. The stock frame 0x550C30 runs the weapon
 // sets' loop 0x59ABB0 (call at 0x550C3C), which pulls a set's trigger (weapon +0x139 = 1, 0x59ADFB) only while the
 // soldier's fire key +0xD70+set is down (0x59ADE9); the player's input map 0x570757 (Think, before this slot) writes the
-// key afresh each frame (docs/npc-mobility-re.md §1). So for the local RuneBlade with R3 in hand the key is hidden from
+// key afresh each frame (docs/re/npc-mobility-re.md §1). So for the local RuneBlade with a scripted arm in hand the key is hidden from
 // the stock frame and put back after it: the weapon never fires (nothing to replay on a peer either), Drive still reads it.
 void EnsureLocal(unsigned char* s) noexcept {
-    if(s!=me.soldier){me=Local{};me.soldier=s;rb::Reset(me.m);}
+    if(s!=me.soldier || me.soldierControl!=At<const void*>(s,kSelfCtrl)){
+        closecombat::runes.Arm(nullptr,nullptr);
+        me=Local{};me.soldier=s;me.soldierControl=At<const void*>(s,kSelfCtrl);rb::Reset(me.m);
+    }
 }
 
-unsigned char* HideR3Trigger(void* self,unsigned char& was) noexcept {
+unsigned char* HideScriptedTrigger(void* self,unsigned char& was) noexcept {
     const void* vt=soldier::zwVtables[1];
     if(!vt || !self || *static_cast<const void* const*>(self)!=vt)return nullptr;
     auto* s=static_cast<unsigned char*>(self);
-    if(s!=PlayerHuman() || !Cfg().enabled)return nullptr;
-    const bool fresh=s!=me.soldier;
+    if(s!=PlayerHuman() || !Cfg().enabled || s[kDead] ||
+       (At<std::uint32_t>(s,rb::kHumanFlags)&rb::kRiding) || At<std::int32_t>(s,rb::kAttach)!=0)return nullptr;
+    const bool fresh=s!=me.soldier || me.soldierControl!=At<const void*>(s,kSelfCtrl);
     if(fresh)EnsureLocal(s);
     __try {
         if(fresh){ReadSlots();me.equipIn=kEquipEvery;}
         const int hand=SlotInHand(s);
         if(hand<0 || hand>=3)return nullptr;
         if(me.slot[hand]==rb::Arm::none && me.equipIn<kEquipEvery)ReadSlots();
-        if(me.slot[hand]!=rb::Arm::septenary)return nullptr;
+        const auto arm=me.slot[hand];
+        const bool airHammer=arm==rb::Arm::fallstar && (s[rb::kSupport]!=rb::kOnGround || me.m.phase==rb::Phase::smashCharge);
+        if(arm!=rb::Arm::septenary && arm!=rb::Arm::firmament && arm!=rb::Arm::afterglow && !airHammer)return nullptr;
         was=s[kTrigger];
         s[kTrigger]=0;
         return s+kTrigger;
@@ -511,13 +652,18 @@ unsigned char* HideR3Trigger(void* self,unsigned char& was) noexcept {
 
 void __fastcall FrameHook(void* self,void* a,void* b,void* c) noexcept {
     unsigned char held=0;
-    unsigned char* const hidden=HideR3Trigger(self,held);
+    unsigned char* const hidden=HideScriptedTrigger(self,held);
     reinterpret_cast<FrameFn>(nextFrame)(self,a,b,c);
     if(hidden)*hidden=held;
     const void* vt=soldier::zwVtables[1];
     if(!vt || !self || *static_cast<const void* const*>(self)!=vt)return;
     auto* s=static_cast<unsigned char*>(self);
-    if(s!=PlayerHuman() || !Cfg().enabled)return;
+    if(s!=PlayerHuman())return;
+    if(!Cfg().enabled || s[kDead] || (At<std::uint32_t>(s,rb::kHumanFlags)&rb::kRiding) ||
+       At<std::int32_t>(s,rb::kAttach)!=0) {
+        if(me.soldier==s){DropRuneFocus();me=Local{};}
+        return;
+    }
     static bool faulted=false;
     if(!DriveGuarded(s) && !faulted){faulted=true;Log("RUNEBLADE the arms' frame faulted (the soldier's layout is not what this reads)");}
 }
@@ -611,6 +757,7 @@ bool Receive(std::uint32_t,const char* puid,const void* bytes,std::size_t size,s
     return true;
 }
 void ResetNet() noexcept {
+    DropRuneFocus();me=Local{};
     remoteQ.Clear();
     for(RemoteRing& r:rings)r.used=false;
     rb::fx::Reset();

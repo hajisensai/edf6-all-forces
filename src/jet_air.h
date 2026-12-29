@@ -1,5 +1,5 @@
 #pragma once
-// The jets' air (docs/feature-wt-sound.md 「飞过、风声与机身」, 2026-11-27): what War Thunder plays of a jet besides its
+// The jets' air (docs/plans/feature-wt-sound.md 「飞过、风声与机身」, 2026-11-27): what War Thunder plays of a jet besides its
 // engine, copied from its own FMOD project (Metadata of the event and its buses; the clips tools/wt_sound.py
 // AIR_EFFECTS). The user (2026-11-27): 「声音『怪』 加飞过时的呼啸声和风声 都抄战雷的」.
 //  - The passby (Master/aircraft/effects/jet_plane_passby): another jet's whoosh as it goes by close. Its event: at

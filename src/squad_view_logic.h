@@ -1,6 +1,6 @@
 #pragma once
 // 整备 › 小队: left the call and its soldiers by squad, middle the squad as it lands, right the picked soldier
-// (docs/design-2026-12-22-armory-ui.md). Data and rules: support_edit_logic.h's SquadEdit.
+// (docs/plans/design-2026-12-22-armory-ui.md). Data and rules: support_edit_logic.h's SquadEdit.
 #include "armory_nav.h"
 #include "support_edit_logic.h"
 

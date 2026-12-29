@@ -1,4 +1,4 @@
-"""The code the plugin's key config pages rest on (src/keyconfig.cpp, src/keyconfig_menu.h, docs/keyconfig-re.md §7), as
+"""The code the plugin's key config pages rest on (src/keyconfig.cpp, src/keyconfig_menu.h, docs/re/keyconfig-re.md §7), as
 byte signatures read from EDF.dll (TimeDateStamp 0x678CCB46): writes src/keyconfig_signatures.inc. EDF6VehicleCrew checks
 every one before it patches anything (keyconfig.cpp CheckCode); tests/keyconfig_native_audit.py checks the .inc against the
 game's EDF.dll and what each site does.

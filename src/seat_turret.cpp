@@ -2,7 +2,7 @@
 // holder on its gunner seat (StoreSpec::seat, the row's [bone, seat]: tools/make_tracked_combat.py), its two bones the
 // model's leaves (tools/prep_xmorph.py), posed here at the V603's last local step (vulcan_rotor.cpp Build) as the
 // dreadnought's turrets are (dreadnought_turrets.inc). The V603 aims, reads and poses seat 0 alone
-// (docs/independent-seat-re.md), so nothing native turns these.
+// (docs/re/independent-seat-re.md), so nothing native turns these.
 #include "seat_turret.h"
 #include "objref.h"
 #include "edf_layout.h"
@@ -145,7 +145,7 @@ Aim AimAt(const unsigned char* v,const Turret& t,const float* at) noexcept {
 // sight, not the main gun). The seat's own camera locators (xm_cam_n, on the turret) would turn the view with the turret
 // that turns toward the view: it would never move.
 constexpr float kEyeUp=2.2f,kEyeBack=6.0f;   // m: the eye over the turret's pivot, behind it along the view
-constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/camera-re.md §4
+constexpr std::size_t kSeatAimStick=0x2D0;   // the rider's aim stick (the mouse's per-frame share), docs/re/camera-re.md §4
 struct View { ObjRef ref; const unsigned char* vehicle; const unsigned char* seat; float yaw,pitch; float off[3]; ULONGLONG frame; };
 View view{};
 SRWLOCK viewLock=SRWLOCK_INIT;

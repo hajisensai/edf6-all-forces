@@ -1,4 +1,4 @@
-"""The merged menu models of the loaded vehicles (pylib/menu_graft.py, docs/unified-model-re.md §3.1).
+"""The merged menu models of the loaded vehicles (pylib/menu_graft.py, docs/re/unified-model-re.md §3.1).
 
 Offline: the names the plugin builds (src/menu_callouts.h: the sidecar suffix, the header) match the tool's; the
 callouts text round-trips; pylon_xs' layout; graft_pure.texture_members takes texture members only (a store's round

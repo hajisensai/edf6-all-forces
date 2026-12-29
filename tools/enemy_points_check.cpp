@@ -126,7 +126,7 @@ int main() {
     // Nearest (the gunner seats' pick): the object, its distance and every usable() asked, as the nearest-within-reach
     // visitor over the live walk; also after some died since the copy. usable() refuses some objects (WastedFire).
     {
-        int badPick=0,picked=0,asked=0,badPacked=0,badFlight=0;
+        int badPick=0,picked=0,asked=0,badPacked=0,badFlight=0,badHeli=0,nearbyCount=0;
         auto dist=[](const float* a,const float* b){
             const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};return std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
         };
@@ -192,12 +192,47 @@ int main() {
                 watch.clear();winner=nullptr;score=0;
                 Flight(copy,packed,self,{from,centre,range2,current,focus,&winner,&score},visit);
                 badFlight+=winner!=target || score!=expectedScore || watch!=expected;
+
+                // A gun's bonuses apply only after reach. A pilot takes a
+                // focus target at any distance, still checking for landing
+                // hazards around the player. Preserve all live query order.
+                for(const bool door:{false,true}) {
+                    bool nearby=false;
+                    const float landingRange=reach*.5f;
+                    auto heliVisit=[&](const void* o,const float* aim) {
+                        const float dx=aim[0]-from[0],dz=aim[2]-from[2];
+                        if(!door && dx*dx+dz*dz<landingRange*landingRange)nearby=true;
+                        const float d=dist(from,aim);
+                        if(door && (d>reach || d<3.f))return;
+                        if(!door && o!=current && o!=focus) {
+                            const float x=anchor[0]-aim[0],y=anchor[1]-aim[1],z=anchor[2]-aim[2];
+                            if(x*x+y*y+z*z>range2)return;
+                        }
+                        float cost=d-(o==current ? 90.f : 0.f);
+                        if(o==focus)cost=door ? cost-50.f : -1.e30f;
+                        if(winner && cost>=score)return;
+                        watch.push_back(aim);
+                        if((reinterpret_cast<std::uintptr_t>(o)>>4)%5==refuse)return;
+                        winner=o;score=cost;
+                    };
+                    watch.clear();winner=nullptr;score=0.f;
+                    Visit(copy,self,heliVisit);
+                    const auto expectedHeli=watch;
+                    const void* heliWinner=winner;const float heliScore=score;
+                    const bool hazard=nearby;nearbyCount+=hazard;
+                    watch.clear();winner=nullptr;score=0.f;nearby=false;
+                    HelicopterFilter q{{from,door ? nullptr : anchor,range2,current,focus,&winner,&score},
+                        from,landingRange*landingRange,door ? nullptr : &nearby,door ? reach : 0.f};
+                    FlightCandidates(copy,packed,self,q,heliVisit);
+                    badHeli+=winner!=heliWinner || score!=heliScore || watch!=expectedHeli || nearby!=hazard;
+                }
             }
         }
         std::printf("  Nearest: %d picks, %d usable() asks\n",picked,asked);
         Check(badPick==0,"Nearest: the live visitor's pick, distance and usable() asks",badPick);
         Check(!badPacked,"four-lane nearest: identity, distance bits and eligibility order",badPacked);
         Check(!badFlight,"four-lane flight: focus, sweep, current bonus, query order and score",badFlight);
+        Check(!badHeli && nearbyCount>100,"pilot and door: landing, reach, bonuses, query order, score and target",badHeli,nearbyCount);
         Check(picked>1000 && asked>picked,"Nearest: picks made and refusals exercised",picked,asked);
     }
     // The walk's node count (the registry's own, its +0x10): no more nodes than it says, a list of any length whole.
@@ -235,13 +270,15 @@ int main() {
             return readable;
         };
         a.Refresh(&r,7,1,collect);
-        a.packed=true;
+        a.EnsurePacked();
+        Check(a.packed && !a.watched,"packing for the pilot does not consume a seat's damage watch");
+        a.watched=true;
         a.Refresh(&r,7,1,collect);
-        Check(reads==1 && a.packed && Same(Live(r,nullptr),FromCopy(a.points,nullptr)),"shared within a step");
+        Check(reads==1 && a.packed && a.watched && Same(Live(r,nullptr),FromCopy(a.points,nullptr)),"shared within a step");
         b.Refresh(&r,7,1,collect);
         Check(reads==2,"another side reads independently");
         a.Refresh(&r,8,1,collect);
-        Check(reads==3 && !a.packed,"new simulation step invalidates packed blocks");
+        Check(reads==3 && !a.packed && !a.watched,"new simulation step invalidates packed blocks and watched state");
         a.Refresh(&r,8,2,collect);
         a.Refresh(&b,8,2,collect);
         Check(reads==5,"mission and scene each invalidate a repeated step number");

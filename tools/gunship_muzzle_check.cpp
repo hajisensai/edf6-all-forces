@@ -1,9 +1,9 @@
 // The gunship's muzzle (src/gunmuzzle.h) checked without the game, on the circles it flies (the user, 2026-10-06:
 // 「炮舰机的机炮会打到自己身上」「炮舰机的轰炸炮弹，感觉在飞机后面出现的」):
 //  - a frame-by-frame orbit: the NPC gunship (jet_internal.h kKinds gunship: 120 m/s, 2 g, 350 m over a 600 m circle, so
-//    banked 60 degrees on the 848 m circle 2 g holds) and the player's pylon turn (playerjet_crew.inc / README: 400-900 m,
+//    banked 60 degrees on the 848 m circle 2 g holds) and the player's pylon turn (playerjet_crew.inc / docs/manual: 400-900 m,
 //    74-145 m/s, banked as the turn needs up to playerjet.cpp kTurnBank 1.2 rad), the target at the circle's centre;
-//  - each shot as before (from the vehicle's origin, the shell's stock 60-frame wait: docs/carrier-laser-re.md §3 #15) and
+//  - each shot as before (from the vehicle's origin, the shell's stock 60-frame wait: docs/re/carrier-laser-re.md §3 #15) and
 //    as now (from the muzzle, no wait: jet_bay.cpp kIfcWait), a frame of lag either way (the round's object may take its
 //    first step a frame after it is made: not verified in the game);
 //  - for each: how far the round's start is from where the gunship's muzzle is when the round leaves, and how much of its

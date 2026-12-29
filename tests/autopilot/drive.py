@@ -5,7 +5,7 @@ Every run is silent (the user, 2026-12-22: "测试的时候不要放出来声音
 plugins' audio silent (audio_mute.h) and reads the process's peak all along; a run whose peak was not 0 throughout, or
 that cannot show it, fails. --audible (install, run, and every script that goes through run) plays: ask the user first.
 
-  python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/live-tests.md)
+  python tests/autopilot/live.py [CASE.json]        stay in one launch and rerun on save (docs/notes/live-tests.md)
   python tests/autopilot/drive.py install [--audible]  copy build/tools/EDF6Autopilot.dll into <game>/Mods/Plugins
   python tests/autopilot/drive.py launch             start the game (LaunchGame.exe from its folder, never through Steam's
                                                      launch: pylib/gamelaunch.py), its window off screen, at the back
@@ -75,7 +75,7 @@ that cannot show it, fails. --audible (install, run, and every script that goes 
                            --ini AutoSortiePrep=... is given (=1: to see 出击准备 open by itself)
           --cycle N        leave the mission and enter the same one again N times in this one launch (the plugin's
                            `cycle` command: the pause menu's withdraw on the game thread, the result screen skipped,
-                           nothing saved; docs/mission-cycle-re.md), then quit as soon as the plugin logs
+                           nothing saved; docs/re/mission-cycle-re.md), then quit as soon as the plugin logs
                            "CYCLE done"; SECONDS is then the deadline for all of it (failed when it passes first,
                            or on "CYCLE failed" / "CYCLE refused")
           --cycle-stay S   seconds in each mission before it is left (default 20)
@@ -114,7 +114,6 @@ import ctypes.wintypes as wt
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -177,11 +176,8 @@ def plugins(game: str) -> str:
 
 
 def game_pids() -> list[int]:
-    # tasklist writes the console's OEM code page (e.g. cp936 for its "no task" message), not Python's (UTF-8 under
-    # PYTHONUTF8=1): decoded as that, the fields read here are ASCII anyway
-    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/FO', 'CSV', '/NH'], capture_output=True,
-                         encoding='oem', errors='replace', check=True).stdout
-    return [int(line.split('","')[1]) for line in out.splitlines() if line.startswith('"EDF6.exe"')]
+    # The system's own process snapshot: tasklist asks WMI, which can hang for minutes (2026-12-25)
+    return gamelaunch.pids_of(gamelaunch.PROCESS, gamelaunch.processes())
 
 
 def game_window() -> int | None:
@@ -772,14 +768,15 @@ def key(game: str, spec: str, ms: int, gate: Gate | None = None) -> None:
     time.sleep(0.15)
 
 
-def shot(out: str, hwnd: int | None = None) -> None:
+def shot(out: str, hwnd: int | None = None, *, native: bool = False) -> None:
     hwnd = hwnd or game_window()
     assert hwnd, 'no game window'
     img = capture(hwnd)
     size = img.size
-    img.thumbnail((1280, 720))
+    if not native:
+        img.thumbnail((1280, 720))
     img.save(out)
-    print('saved', out, f'{size[0]}x{size[1]}')
+    print('saved', out, f'{img.size[0]}x{img.size[1]}', 'from', f'{size[0]}x{size[1]}')
 
 
 def capture(hwnd: int):  # noqa: ANN201 - PIL.Image
@@ -881,6 +878,25 @@ def wait_for(game: str, text: str, seconds: float) -> bool:
     return False
 
 
+def _finish_late_exit(pid: int, allowance: int = 90) -> bool:
+    """Keep our lease during a slow, already requested exit. Never send another input.
+
+    This only protects cleanup. The observation still fails its original deadline.
+    A different or additional process can't be assumed to belong to this run.
+    """
+    if pid <= 0:
+        return False
+    for second in range(allowance + 1):
+        active = game_pids()
+        if not active:
+            print(f'late shutdown completed after {second} more seconds, keeping timeout verdict')
+            return True
+        if active != [pid] or second == allowance:
+            return False
+        time.sleep(1)
+    return False
+
+
 def commit_of(row: str) -> float:
     return float(row.split('commit ')[1].split(' MB')[0])
 
@@ -890,7 +906,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
         quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
-        probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
+        probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
     folder goes through it (command / key with gate=, the range's files under gate.writing()): the run's `quit` ends it
@@ -912,7 +928,7 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     put_back, silent = [False], [False]
     rc = _session(game, mission, difficulty, seconds, keep, put_back, silent, extra=extra, loadout=loadout, shots=shots,
                   keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible)
+                  gate=gate or Gate(), probe_dll=probe_dll, nudge=nudge, audible=audible, native_shots=native_shots)
     return rc if put_back[0] and silent[0] else rc or 1
 
 
@@ -920,7 +936,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
              silent: list[bool], *, extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
              during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
-             gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False) -> int:
+             gate: Gate, probe_dll: str | None = None, nudge: bool = True, audible: bool = False, native_shots: bool = False) -> int:
     """run's launch and stay; put_back[0] set once everything placed is put back, silent[0] when the run was silent (or
     asked to be audible), both in its finally."""
     install(game, probe_dll, audible=audible)
@@ -975,7 +991,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
             if shots and now >= next_shot:
                 os.makedirs(shots, exist_ok=True)
                 try:
-                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'))
+                    shot(os.path.join(shots, f'{now - start:06.1f}s.png'), native=native_shots)
                 except (RuntimeError, AssertionError) as e:
                     print('no picture:', e)
                 next_shot += every
@@ -1006,7 +1022,9 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         print(f'commit peak sampled {peak:.0f} MB, process peak commit {reported_peak:.0f} MB')
         print('last:', mem_rows[-1] if mem_rows else None)
         if game_pids():
-            print(f'the game did not exit in {quit_wait} s: left running, the plugin stays installed')
+            print(f'the game did not exit in {quit_wait} s', flush=True)
+            if not isinstance(started, gamelaunch.Game) or not _finish_late_exit(started.pid):
+                print('game left running, no further commands or file changes')
             return 1
         return 0 if not cycle or cycled == 'done' else 1
     finally:

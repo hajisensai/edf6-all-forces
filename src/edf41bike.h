@@ -1,5 +1,5 @@
 // EDF4.1's real 408 sidecar bike on the native EDF6 CarBase chassis.
-// See docs/edf41-vehicle-model-port.md; every address is EDF.dll 0x678CCB46.
+// See docs/notes/edf41-vehicle-model-port.md; every address is EDF.dll 0x678CCB46.
 #pragma once
 #include <cmath>
 

@@ -1,4 +1,4 @@
-// The jets' stores (src/stores.cpp, docs/stores-re.md): the missiles and bombs a jet carries besides its guns, each in
+// The jets' stores (src/stores.cpp, docs/re/stores-re.md): the missiles and bombs a jet carries besides its guns, each in
 // a holder of its own (pylib/vcobjects.py JETS: guns L / R, the stores, the fuel tank). The plugin tells them apart by
 // their weapon's SGO, picks and fires them itself (the 506 fires only holders 0-2 from its two fire bytes), and
 // weighs them: a jet with stores aboard is heavier and draggier, and the pylons they hang on stay when they are gone
@@ -40,7 +40,7 @@ struct StoreSpec {
     unsigned barrel=0;       // original native holder index for that linked barrel
     bool nativeControl=false; // a native trigger source, independently selectable (alternate ammunition)
     StoreShell shell=StoreShell::native;
-    // Its own fire key (pylib/vcobjects.py Store.key, docs/multi-weapon-keys.md): 0 none (the primary's cycle, or native);
+    // Its own fire key (pylib/vcobjects.py Store.key, docs/notes/multi-weapon-keys.md): 0 none (the primary's cycle, or native);
     // kSecondTriggerKey the seat's otherwise unread second trigger (the BMPT's missiles: their own switch, T / the d-pad
     // right, payload.cpp Switch, cycles the weapons on it, never R / LB); 3..kFireLastKey VehicleFire<n>Key, one weapon
     // a key. Each fires at once with the primary and the other keys.
@@ -79,17 +79,24 @@ struct Store {
     std::int32_t rounds=0;   // what its holder was loaded with (its file's EDF6VC_<KIND>_<rounds>.SGO): its pylons' count
 };
 constexpr int kMostStores=7;   // the gunship: its four pylons and its shells, cannon and gatling (playerjet_board.inc SpecialRoom)
+constexpr int kStoreHolderLimit=16;   // native seat holder bound, including guns and fuel
 
 // The stores aboard `vehicle` (seat 0's holders, in their order: the cockpit's cycle). Their count.
 int ReadStores(unsigned char* vehicle,Store* out,int most) noexcept;
 // The caller has already checked this holder's weapon through kWeaponLocked+8.
 bool ReadCheckedStore(unsigned char* w,Store& out) noexcept;
+// Same checks as ReadCheckedStore, in holder order, for count already checked weapons.
+// out has room for count entries. No resource pointers are kept after the call.
+int ReadFlightStores(unsigned char* const* weapons,int count,Store* out) noexcept;
 // Fires the store's weapon this frame (its trigger latch, weapon +0x139; held, again each frame).
 void TriggerStore(const Store& s) noexcept;
 // Where a round of `s` let go now first meets the map, as the game flies it (rounds.cpp RoundLands: from the store's
 // muzzle, its eject along it, the shooter's share of velocity, the world's gravity x its AmmoGravityFactor), at most
 // `reach` m on, and the seconds it falls there (`sec`): false with no weapon, its round unread, or none landing within `reach`.
-bool StoreLands(const Store& s,float reach,float* at,float* sec) noexcept;
+// With an optional moving target, false also means the path cannot
+// reach that target. Only read the hit and time on a true return.
+namespace rounds {struct AimWindow;}
+bool StoreLands(const Store& s,float reach,float* at,float* sec,const rounds::AimWindow* aim=nullptr) noexcept;
 // What `count` stores add to the jet of mark `mark`: its mass over its clean mass (>= 1) and its parasitic drag's
 // share over clean (>= 0), their rounds left and the pylons they were loaded on (store_burden.h). A mark without a mass:
 // none.
@@ -111,6 +118,8 @@ bool IsStoreWeapon(const unsigned char* w) noexcept;
 const StoreSpec* StoreOf(const unsigned char* w) noexcept;
 // The store whose weapon files are `prefix` + rounds + ".SGO" (exactly that prefix, any case), else nullptr.
 const StoreSpec* StoreSpecOfPrefix(const wchar_t* prefix) noexcept;
+// Drops the per-mission ResourceNode classification cache at mission start.
+void ResetStores() noexcept;
 // The twin-barrel pair weapon `w` fires in turn within (its SGO one of kTwinBarrels'), else 0.
 unsigned TwinPairOf(const unsigned char* w) noexcept;
 // The file name of weapon `w`'s SGO (after the last separator of its resource key, upper case), `length` characters;
@@ -120,6 +129,6 @@ const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept;
 // EDF6VC_*: the jets' stores, tools/make_stock_stores.py's copies): the stock vehicles' switch goes round them.
 bool IsLoadoutWeapon(const unsigned char* w) noexcept;
 // The 506's weapon build made one weapon a holder, the other stock classes' build their holders past their own (stores.cpp,
-// docs/stock-payload-re.md §4): at load. The stores' locks: lockon.h.
+// docs/re/stock-payload-re.md §4): at load. The stores' locks: lockon.h.
 bool InstallStores() noexcept;
 }  // namespace crew

@@ -1,4 +1,4 @@
-"""The unified model files (tools/menu_preview.py, pylib/menu_model.py, docs/unified-model-re.md): one file per unit
+"""The unified model files (tools/menu_preview.py, pylib/menu_model.py, docs/re/unified-model-re.md): one file per unit
 that both the battle loader and the room / HQ 3D preview's menu renderer read.
 
 Offline: the names the plugin builds (src/room_preview_logic.h kSoldierTemplates / kJetMenuCas / kMenuModelKey) match the
@@ -20,6 +20,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import installer  # noqa: E402
+import fixed_wing  # noqa: E402
 import ledger  # noqa: E402
 import menu_model as mm  # noqa: E402
 import menu_preview as mp  # noqa: E402
@@ -141,7 +142,7 @@ def check_wiring() -> None:
     check('menu_preview.build(rootcpk.Game(game)' in wmp, 'install builds them from Root.cpk')
     check('menu_preview.remove' in body['uninstall'], 'uninstall removes them')
     check('generate_menu_preview(game, errors)' in body['generate_variants'], 'loadout-generate makes missing ones')
-    # No menu-only model file path is left (docs/unified-model-re.md: no dual path, no fallback).
+    # No menu-only model file path is left (docs/re/unified-model-re.md: no dual path, no fallback).
     for path in ('tools/menu_preview.py', 'tools/installer.py', 'src/room_preview.cpp', 'src/room_preview_logic.h'):
         text = read(os.path.join(ROOT, *path.split('/'))).decode('utf-8')
         for gone in ('EDF6VC_MENU_RANGER', 'EDF6VC_MENU_V_', 'P505_RANGER.SGO"', 'MenuPathOf', 'VehicleMenuOf'):
@@ -347,6 +348,17 @@ def check_real(game: object, game_dir: str) -> None:
     for name in vcobjects.JETS:
         made = vcobjects.jet_sgo(game, name)
         m = mm.members_of(made)
+        # Dedicated player aircraft have their own factory in the battle
+        # SGO. Every other recipe, including parked boardable jets and the
+        # two non-aircraft player bodies, keeps the original host class.
+        expected = fixed_wing.MARKS.get(name)
+        cls = fixed_wing.FACTORY if expected is not None else fixed_wing.LEGACY
+        check(m['xgs_scene_object_class'] == cls, f'jet {name}: factory {cls}')
+        if expected is not None:
+            check(all(sgo.plain(m[k][1][0]) == expected for k in ('mission_setup', 'vehicle_setup')),
+                  f'jet {name}: same mission and call-in mark')
+            check(m['vehicle_riding_position'][0][3:5] == [vcobjects.PLAYER_SEAT_POSE, vcobjects.PLAYER_SEAT_CLASSES],
+                  f'jet {name}: every player class still has the pilot seat')
         check(m[mm.MENU_MODEL][1] == mm.menu_cas_path(m['animation_model'][1]), f'jet {name}: the renamed menu CAS')
         if sources.get(m['animation_model'][1].lower(), b'') is None:   # an X-Morph jet not installed on this machine
             unchecked.append(name)

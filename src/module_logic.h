@@ -58,6 +58,7 @@ enum class VehiclePhase : std::uint8_t {
 enum Flags : std::uint8_t {
     kNone=0,
     kRunsWhenDisabled=1,   // vehicle pass: runs with the plugin off too (it gives back what it changed, or it is a clock)
+    kOncePerFrame=2,       // vehicle pass: global once-per-frame tick run from vehicle input (skip SEH on remaining vehicles)
 };
 
 // The registry's rules over a table of rows (`.id`, `.stateless`) and the passes' entries (`.id`, `.phase`).
@@ -102,7 +103,7 @@ constexpr std::size_t FirstUnused(const Row (&)[N],const I (&installs)[A],const 
     return N;
 }
 
-// The fault policy (docs/module-registry.md): a tick or vehicle step that faults in kFaultLimit game frames in a row
+// The fault policy (docs/notes/module-registry.md): a tick or vehicle step that faults in kFaultLimit game frames in a row
 // takes its module off for the rest of the mission (every entry of it skipped; its reset run once, so what the faults
 // left half written is dropped, not read on). A frame counts as faulted when the entry faulted in it at least once
 // (a vehicle step runs once per vehicle: one bad vehicle each frame is a fault each frame); a frame it ran in with no

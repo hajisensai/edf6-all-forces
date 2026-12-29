@@ -1,4 +1,4 @@
-"""Build the three aura trucks (docs/feature-aura-vehicles.md): the command truck, the repair truck and the ammo truck.
+"""Build the three aura trucks (docs/plans/feature-aura-vehicles.md): the command truck, the repair truck and the ammo truck.
 
 Each is the stock V512_KEITRUCK (Root.cpk, read only: its SGO, handling, physics, seats) under its own SGO and its own
 model: the kei truck's model with one transform-only marker bone under `body` that tells the plugin which aura the

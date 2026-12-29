@@ -12,7 +12,7 @@ bool InstallAllClassesRide() noexcept;
 // test range's place panel catalog does not run it out. The other pools do not grow with open archives (fsbudget.cpp).
 bool InstallFsLoaderBudget() noexcept;
 // killcount.cpp: the battle record (戦績) also lists the EDF4.1 port's own kill counters (edf41_*KillCount, the
-// installer's Mods/ETC/ACHIEVEMENT.SGO; docs/kill-counter-re.md): its row table moved to the plugin's, rows added.
+// installer's Mods/ETC/ACHIEVEMENT.SGO; docs/re/kill-counter-re.md): its row table moved to the plugin's, rows added.
 bool InstallKillCounters() noexcept;
 // The stock split missiles (MissileBullet02) split short of a big target's surface (splitmissile.cpp).
 bool InstallSplitMissiles() noexcept;

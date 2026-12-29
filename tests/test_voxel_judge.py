@@ -957,7 +957,7 @@ class Accept(unittest.TestCase):
         self.assertEqual(self.verdicts(ledger=[*LEDGER[:4], LEDGER[4].replace('hash=22', 'hash=99')])['kept'].answer, judge.NO)
 
     def test_kept_wants_both_ways_back(self) -> None:
-        for name, rows in {'none': [], 'one row': LEDGER[:2], 'commits only': LEDGER[:3], 'no reload': LEDGER[:4], 
+        for name, rows in {'none': [], 'one row': LEDGER[:2], 'commits only': LEDGER[:3], 'no reload': LEDGER[:4],
                            'a commit said twice': [*LEDGER[:3], LEDGER[2], LEDGER[2]], 'no commit before': LEDGER[3:],
                            'no reason': [r.split(' why=')[0] for r in LEDGER]}.items():
             with self.subTest(name):

@@ -1,6 +1,8 @@
 // Production AimFly and PlayerAttitudeHook against a stand-in vehicle and recording stock attitude function.
 // The NPC/rescue dependencies below are unavailable stubs: reaching any of them aborts this player-input fixture.
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/heli.cpp"
+#include "aircraft_dispatch_fixture.h"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -23,6 +25,8 @@ unsigned char* image=nullptr;
 // Offline (online_authority.h): no session, every heli run here, the copies' owner unchanged.
 // firstperson.cpp: the rounds the shot entry told the first person (after the stock shot, never for a refused one).
 int shotCalls=0;int firstPersonShots=0;const unsigned char* firstPersonShotWeapon=nullptr;int shotCallsAtFirstPersonShot=-1;
+int gunShakeShots=0;
+void GunShakeShot(const unsigned char*) noexcept { ++gunShakeShots; }   // gun_shake.cpp (its own test)
 void FirstPersonShot(const unsigned char* weapon) noexcept { ++firstPersonShots;firstPersonShotWeapon=weapon;shotCallsAtFirstPersonShot=shotCalls; }
 // ...and the aim's turn of each round (before the stock shot) and its rows put back (after it).
 int aimShots=0,aimRestores=0,shotCallsAtAim=-1,shotCallsAtRestore=-1;bool aimReplay=false;unsigned aimMuzzle=0;
@@ -53,7 +57,8 @@ void ShotEnd(unsigned char*,const PendingShot& shot,bool completed) noexcept {
 }
 }
 bool InSession() noexcept { return false; }
-bool OnlineRunsHere(const void*) noexcept { return true; }
+const void* remoteJet=nullptr;
+bool OnlineRunsHere(const void* v) noexcept { return !remoteJet || v!=remoteJet; }
 bool WastedFire(const void*,const void*) noexcept { return false; }   // wastedfire.cpp: no fire wasted here
 void WatchTarget(const void*) noexcept {}                           // wastedfire.cpp: nothing watched here
 bool WastedOnEveryShooter(const void*) noexcept { return false; }   // wastedfire.cpp: none left out of the picks
@@ -94,15 +99,17 @@ void SuppressBump(bool) noexcept { MissingDependency(); }
 void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingDependency(); }
 // The plugin's jets: reached only by CheckDroneFrame's HeliFrame (testJets), unavailable elsewhere.
 bool testJets=false,testFliesItself=false;
-int jetFrames=0;
+int jetFrames=0,propellerFrames=0,discards=0;
 bool SteelTideActive() noexcept { return false; }   // combined_arms.cpp: no Steel Tide here
 bool IsJet(const void*) noexcept { if(!testJets)MissingDependency();return testJets; }
 bool JetFliesItself(const void*) noexcept { if(!testJets)MissingDependency();return testFliesItself; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }
 void JetFrame(unsigned char*) noexcept { if(!testJets)MissingDependency();++jetFrames; }
-void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency(); }
+void JetPilotOff(unsigned char*) noexcept { if(!testJets)MissingDependency();++discards; }
+void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency();++propellerFrames; }
 bool SupportRescueAt(const float*,wchar_t*,std::size_t) noexcept { MissingDependency();return false; }
-PluginBody BodyOf(const void*) noexcept { return PluginBody::none; }   // the input fixture models a stock heli
+PluginBody inputBody=PluginBody::none;
+PluginBody BodyOf(const void*) noexcept { return inputBody; }
 bool IsSub(const void*) noexcept { MissingDependency();return false; }
 bool SubDeck(const float*,float*) noexcept { MissingDependency();return false; }
 bool SupportAircraftOwned(const void*) noexcept { return false; }   // no support deployment in this test
@@ -237,7 +244,7 @@ void CheckMedicPermission() {
     reinterpret_cast<MedicShotFn>(image+kMedicShot)(medicWeapon,3,nullptr,&shotCounter,false);
     Check(shotCalls==1 && shotPermission==0 && firstPersonShots==1,
           "without the heli profile the entry still tells the first person, its medic work off");
-    shotCalls=0;firstPersonShots=0;aimShots=0;aimRestores=0;scopeShots=0;scopeRestores=0;medicOn=true;
+    shotCalls=0;firstPersonShots=0;gunShakeShots=0;aimShots=0;aimRestores=0;scopeShots=0;scopeRestores=0;medicOn=true;
     // Invoke the installed entry, including the fifth (stack) replay argument.
     for(bool replay:{false,true}) {
         medicWeapon[kWeaponFriendlyDamage]=0; // RideAi or subsequent mission script cleared it.
@@ -246,6 +253,7 @@ void CheckMedicPermission() {
         Check(shotPermission==1,"permission restored before local or replay parameter consumption");
     }
     Check(shotCalls==2,"native shot called exactly once per invocation");
+    Check(gunShakeShots==2,"the picture's shake hears each round of the shot entry once");
     Check(firstPersonShots==2 && firstPersonShotWeapon==medicWeapon && shotCallsAtFirstPersonShot==2,
           "the first person is told of each round after the stock shot");
     Check(aimShots==2 && aimRestores==2 && shotCallsAtAim==1 && shotCallsAtRestore==2 && aimMuzzle==3 && aimReplay &&
@@ -290,20 +298,37 @@ void CheckMedicPermission() {
     inputConfig.enabled=true;inputConfig.medicGunnerAim=true;
     VirtualFree(trampoline,0,MEM_RELEASE);medicShotNext=nullptr;medicOn=false;
 }
-// Production HeliFrame with one of the plugin's jets whose seats are all empty: a launched drone (JetFliesItself) is
+#include "../src/jet_dispatch.inc"
+
+// Production JetPilotStep with one of the plugin's jets whose seats are all empty: a launched drone (JetFliesItself) is
 // flown (JetFrame), as an NPC-piloted jet is; a crewed one with no pilot is not (it waits for its real crew).
 void CheckDroneFrame() {
     alignas(16) static unsigned char drone[0x2100]{},seats[0x340]{};
     Put<void*>(drone,kSeats,seats);Put<std::uint64_t>(drone,kSeatCount,1);
     Check(SeatRider(SeatAt(drone,0))==Rider::none && !NpcDriver(drone),"the drone's pilot seat is empty");
     const bool wasProfile=profileOk;
-    profileOk=true;testJets=true;inputConfig.jetPilot=true;
-    testFliesItself=true;jetFrames=0;HeliFrame(drone);
-    Check(jetFrames==1,"a launched drone with no one aboard is flown by JetFrame");
-    inputConfig.jetPilot=false;jetFrames=0;HeliFrame(drone);
-    Check(jetFrames==0,"JetPilot=0 keeps the drone unflown");
-    inputConfig.jetPilot=true;testFliesItself=false;jetFrames=0;HeliFrame(drone);
-    Check(jetFrames==0,"a crewed jet with an empty pilot seat is not flown (no fabricated pilot)");
+    profileOk=false;testJets=true;inputConfig.jetPilot=true;
+    testFliesItself=true;jetFrames=0;JetPilotStep(drone);
+    profileOk=true;HeliFrame(drone);
+    Check(jetFrames==1 && propellerFrames==1,"only the fixed-wing step flies a launched drone with empty seats");
+    remoteJet=drone;
+    JetPilotStep(drone);HeliFrame(drone);
+    Check(jetFrames==1 && propellerFrames==2 && discards==1,"a replica updates visuals without a second NPC flight step");
+    remoteJet=nullptr;JetPilotStep(drone);
+    Check(jetFrames==2 && propellerFrames==3,"returning authority resumes a single fixed-wing update");
+    inputConfig.jetPilot=false;jetFrames=0;JetPilotStep(drone);
+    Check(jetFrames==0 && discards==2,"JetPilot=0 drops the previous drone motion command");
+    inputConfig.jetPilot=true;testFliesItself=false;jetFrames=0;JetPilotStep(drone);
+    Check(jetFrames==0 && discards==3,"a crewed jet with an empty pilot seat drops its NPC command");
+    alignas(16) unsigned char pilot[edf::kHumanPlayer+1]{},ctrl[16]{};
+    Put<void*>(pilot,0,image+edf::kDummyRiderVtable);Put<int>(ctrl,8,1);
+    Put<void*>(seats,kSeatRider,pilot);Put<void*>(seats,kSeatRiderCtrl,ctrl);
+    Check(NpcDriver(drone),"the crewed aircraft fixture has an NPC at the controls");
+    remoteJet=drone;JetPilotStep(drone);
+    Check(jetFrames==0,"an NPC seat does not grant local flight authority over a replica");
+    remoteJet=nullptr;JetPilotStep(drone);HeliFrame(drone);
+    Check(jetFrames==1,"a local NPC pilot flies once across both dispatchers");
+    Put<void*>(seats,kSeatRider,nullptr);Put<void*>(seats,kSeatRiderCtrl,nullptr);
     profileOk=wasProfile;testJets=false;testFliesItself=false;
 }
 }  // namespace
@@ -314,6 +339,48 @@ int main() {
     constexpr std::size_t imageSize=0x1800000;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,imageSize,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"stand-in image allocated");
+    Put<const void*>(inputVehicle,0,aircraft::fixtureTable);
+    Check(!IsHelicopter(inputVehicle),"dedicated wing never enters rotor classification");
+    Put<const void*>(inputVehicle,0,image+kVt506);
+    for(float mark:{7201.f,7202.f}) {
+        Put<float>(inputVehicle,0x162C,mark);
+        Check(!IsHelicopter(inputVehicle) && !TypeOf(inputVehicle),"legacy player wing also bypasses rotor tuning");
+    }
+    for(auto body:{PluginBody::jet,PluginBody::sub,PluginBody::sazabi,PluginBody::dreadnought}) {
+        inputBody=body;
+        Put<float>(inputVehicle,0x162C,body==PluginBody::jet ? 7001.f : body==PluginBody::sub ? 7101.f :
+                                       body==PluginBody::sazabi ? 7401.f : 7601.f);
+        Check(IsHelicopter(inputVehicle),"the native 506 layout remains available to weapons and replication");
+        Check(!UsesHelicopterPilot(inputVehicle) && !HeliCrewed(inputVehicle),
+              "a marked 506 never becomes the rescue helicopter or gets a rotor pilot");
+    }
+    inputBody=PluginBody::none;
+    Put<float>(inputVehicle,0x162C,0.f);
+    for(unsigned vt:{kVt409,kVt410,kVt506}) {
+        Put<const void*>(inputVehicle,0,image+vt);
+        Check(UsesHelicopterPilot(inputVehicle),"stock helicopter keeps its rotor and rescue controller");
+    }
+    {
+        alignas(16) unsigned char rotor[0x2100]{},first[16]{},replacement[16]{};
+        Put<void*>(rotor,0,image+kVt410);Put<void*>(rotor,kSelfCtrl,first);
+        Put<int>(first,8,1);Put<int>(first,12,1);Put<int>(replacement,8,1);Put<int>(replacement,12,1);
+        WeakRef cached=ObjRef::Of(rotor);
+        Check(LivePilotHelicopter(cached) && At<int>(first,12)==2,"the rescue reference retains the accepted generation");
+        Put<void*>(rotor,kSelfCtrl,replacement);
+        Check(!LivePilotHelicopter(cached),"another live helicopter at the same address cannot inherit rescue orders");
+        cached=ObjRef::Of(rotor);
+        Check(At<int>(first,12)==1 && LivePilotHelicopter(cached),"a new search can bind the new helicopter independently");
+        rotor[kDead]=1;
+        Check(!LivePilotHelicopter(cached),"a wreck cannot receive a ferry command or appear as a live rescue");
+        rotor[kDead]=0;rotor[objref::kObjectFlags]=objref::kRemoved;
+        Check(!LivePilotHelicopter(cached),"a removed scene vehicle is no longer the rescue helicopter");
+        rotor[objref::kObjectFlags]=0;Put<void*>(rotor,0,image+kVt506);inputBody=PluginBody::jet;
+        Check(!LivePilotHelicopter(cached),"a marked aircraft is excluded even while the reference is fresh");
+        inputBody=PluginBody::none;Put<int>(replacement,8,0);
+        Check(!LivePilotHelicopter(cached),"expired identity is rejected before reading the vehicle");
+        cached.Reset();
+        Check(!LivePilotHelicopter(cached) && At<int>(replacement,12)==1,"reset drops the final cached weak reference");
+    }
     CheckMedicPermission();
     Check(!InstallPlayerAttitude() && !playerAttitudeNext,"unknown attitude entry leaves the hook off");
     std::memcpy(image+kPlayerAttitude,kPlayerAttitudeSig,sizeof(kPlayerAttitudeSig));
@@ -619,6 +686,20 @@ int main() {
     inputHuman[0x128]=1;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"remote player's camera is untouched");inputHuman[0x128]=0;
     inputConfig.heliMouseAim=false;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"disabled flight releases camera");inputConfig.heliMouseAim=true;
     inputTime+=251;Check(!PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),"stale flight never owns camera");inputTime-=251;
+    {
+        const auto* oldTable=At<const void*>(inputVehicle,0);
+        const float oldMark=At<float>(inputVehicle,0x162C);
+        for(int installed=0;installed<2;++installed) {
+            Put<const void*>(inputVehicle,0,installed ? static_cast<const void*>(aircraft::fixtureTable) : image+kVt506);
+            Put<float>(inputVehicle,0x162C,7201.f);
+            PublishPilotView({pilot.ref,inputSeat,inputTime,{down[0],down[1],down[2]}});
+            std::memcpy(fpFrame,cockpit,64);
+            Check(!PlayerHeliFirstPersonFrame(inputVehicle,0,fpFrame) && std::memcmp(fpFrame,cockpit,64)==0 &&
+                  !PlayerHeliCamera(inputSeat,stockEye,stockLook,cameraEye,cameraLook),
+                  "a stale rotor pilot cannot steer either camera on a dedicated or legacy wing");
+        }
+        Put<const void*>(inputVehicle,0,oldTable);Put<float>(inputVehicle,0x162C,oldMark);
+    }
     {
         const aim::Rotor rotor{0.56f,0.95f,0.1f,0.05f,0.05f};
         const float hover=0.42f;

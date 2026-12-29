@@ -2,6 +2,7 @@
 // flight's wingmen, and the install of the jet files.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "profile_sigs.h"
 #include "online_authority.h"
 #include "ownround.h"
 #include "ammo_ballistics.h"
@@ -66,7 +67,7 @@ bool InstallDroneGuns() noexcept {
     emptyweapon::droneOperator=&RemoteGunOperator;
     return true;
 }
-// Flights (docs/bullet-pass-re.md): the jets a mission places are one flight; launched jets from one
+// Flights (docs/re/bullet-pass-re.md): the jets a mission places are one flight; launched jets from one
 // source (an Air Raider's call, a mission's strike) within a short time of the last are one (jet_spawn.cpp
 // FlightFor), a carrier's drones are its. A jet's rounds pass through the other jets of its flight: the
 // bullets' candidate collector (vtable kAddBodySlot, slot 0 addBody kAddBody) leaves out the body of a wingman
@@ -90,7 +91,7 @@ AddBodyFn nextAddBody=nullptr;
 bool passOk=false,hooksOk=false;
 
 // Who is in which flight, as the pass-through reads it. The bullets' batch step (0x237CF0) runs from the main
-// loop's Application slot 7 (docs/bullet-pass-re.md §2, §4.1: "M", on the game thread); the jets' table is
+// loop's Application slot 7 (docs/re/bullet-pass-re.md §2, §4.1: "M", on the game thread); the jets' table is
 // changed by every jet's frame. Not proven to be the same thread, the hook reads only this copy, which the game
 // thread publishes once a frame and whenever an entry comes or goes, under a lock it never holds while reading
 // game memory: no torn entries, no read of the table while a frame rewrites it, no game clock off its thread.
@@ -296,7 +297,7 @@ void Publish(bool force) noexcept {
 }
 
 namespace {
-// The Arsenal Bird's family in one Havok collision group (collision_group_logic.h FamilyInfo; docs/havok-group-filter-re.md):
+// The Arsenal Bird's family in one Havok collision group (collision_group_logic.h FamilyInfo; docs/re/havok-group-filter-re.md):
 // the mother and its M101s never touch each other, by the filter, not by their spacing alone (the decision board,
 // 2026-11-30). The group is the game's own: a new one from the filter's counter (collisiongroup::NewGroup, as the ragdoll's 0x6E69A0 takes
 // its), one for the whole family, again when the filter is another (a new mission's world). Only the flight body (kBody)
@@ -362,8 +363,20 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept {
     return true;
 }
 
+// Called by the game-thread pilot dispatcher, where the seat and
+// authority checks belong. The physics hook may still see a recent
+// timestamp after either changes. It must not consume the old command
+// or feed its solver impulse into a later takeover.
+void JetPilotOff(unsigned char* v) noexcept {
+    if(Jet* const j=FindJet(v)) {
+        j->m.ready=false;
+        j->flightSolver.valid=false;
+    }
+}
+
 bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     if(v[kDead])return PrimerCorpseStep(v,lin,ang);
+    if(!Cfg().enabled || !Cfg().jetPilot)return false;
     const ULONGLONG ms=GameMs();
     Jet* j=FindJet(v);
     if(!j || !j->m.ready || ms-j->seen>200)return false;
@@ -372,7 +385,28 @@ bool JetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {
     JetMotionProps(body);
     ShieldBlock(v,j->m.vel);   // its own velocity: the next frame's flight starts from the glance
 #if defined(EDF6VehicleCrew_EXPORTS)
-    fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,true,lin,ang,j->m.vel,j->m.omega);
+    const auto imp=fixedwing::Couple(j->flightSolver,v,body,j->burden.mass,true,lin,ang,j->m.vel,j->m.omega);
+    if(imp.contact) {
+        j->m.impactPending=true;
+        std::memcpy(j->m.impactNormal,imp.normal,12);
+        j->m.impactClosing=imp.closing;
+        j->m.impactAt=ms;
+    } else if(KindOf(*j).flight==FlightModel::rotor && !IsPrimer(*j) && Body506ReadsSolver()) {
+        const ULONGLONG frame=GameFrame();
+        if(j->m.rotorSentValid && frame-j->m.rotorSentFrame<=1) {
+            const float fall=At<float>(static_cast<unsigned char*>(body),0x68)*(14.7f/60.0f);
+            const auto rimp=fixedwing::DetectRotorImpact(j->m.rotorSent,lin,fall,false,j->m.vel);
+            if(rimp.contact) {
+                j->m.impactPending=true;
+                std::memcpy(j->m.impactNormal,rimp.normal,12);
+                j->m.impactClosing=rimp.closing;
+                j->m.impactAt=ms;
+            }
+        }
+        std::memcpy(j->m.rotorSent,j->m.vel,12);
+        j->m.rotorSentValid=true;
+        j->m.rotorSentFrame=frame;
+    }
 #endif
     for(int i=0;i<3;++i){lin[i]=j->m.vel[i];ang[i]=j->m.omega[i];}
     return true;
@@ -397,6 +431,10 @@ bool InstallBulletPass() noexcept {
 
 bool InstallJets() noexcept {
     __try {
+        // Same native input layout, independent install and fault state.
+        for(const auto& s:sigs::kHeliSignatures)if(!Matches(s.rva,s.bytes,s.size)) {
+            Log("JET input profile mismatch at %#zx",s.rva);return false;
+        }
         if(!Body506Ok()){Log("JET: no 506 physics hook (body506): jets off");return false;}
         if(!Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry))){Log("JET profile mismatch: jets off");return false;}
         hooksOk=true;

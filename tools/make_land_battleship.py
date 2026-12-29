@@ -88,7 +88,12 @@ def _owned(ledger, source):
         if current.exists():
             if not ledger.written_by(mission.OWNER, path):
                 raise FileExistsError(f'Existing file belongs to another installation or was edited: {current}')
-            previous[path] = current.read_bytes()
+            if path.upper().startswith('MAP/') and path.upper().endswith('.RAB'):
+                # Roll back the writer's archive, not its compact texture pool encoding.
+                import maptexpool
+                previous[path] = maptexpool.read_original(str(current.parent.parent.parent), str(current))
+            else:
+                previous[path] = current.read_bytes()
     return previous
 
 
@@ -128,7 +133,7 @@ def _change_mission(game, files, paths, uninstall):
         available = mission.row(game) is not None
         if available == uninstall:
             raise ValueError('The installed mission manifest did not verify')
-    except Exception:
+    except (Exception, SystemExit):
         owned.release(mission.OWNER, [path for path in paths if path not in old], writer=True)
         owned.put_files(mission.OWNER, old)
         campaign.refresh_range(game, preserve_scenarios=True, replace_combined=fleet_change)

@@ -1,5 +1,5 @@
 // EDF4.1's UfoMother401 (the Earth Eater) and its eleven part classes as the plugin's own scene object classes
-// (docs/edf41-ufomother401.md; the 4.1 spec jobs/14618f05/tmp/re401/SPEC.md, the EDF6 primitives jobs/14618f05/tmp/re6/PRIMITIVES.md).
+// (docs/notes/edf41-ufomother401.md; the 4.1 spec jobs/14618f05/tmp/re401/SPEC.md, the EDF6 primitives jobs/14618f05/tmp/re6/PRIMITIVES.md).
 //
 // 4.1 (EDF41.exe, RVAs): the hull UfoMother401 (ctor 0x25eba0) has no model, collision or durability of its own; it is a 19 x 19
 // hexagonal layout controller. Its SGO's action_list is a table of 8 instruction kinds (0x260e10: 0 lay out a map, 1 fly the
@@ -1009,7 +1009,7 @@ bool TickBattery(Part& b) noexcept {
     return false;
 }
 
-// ---- a part's collision layer (src/edf41_hitlayer.h; docs/edf41-ufomother401.md 2.7) -----------------------------------------
+// ---- a part's collision layer (src/edf41_hitlayer.h; docs/notes/edf41-ufomother401.md 2.7) -----------------------------------------
 // EventAnimationObject's constructor puts every body on layer 0x11 (0x5B6401 0x6E9320(ragdoll, 0x11)): a map layer the area damage's
 // query (13) does not meet, so rockets and missiles never hurt a part, and one 4.1 never used for them. 4.1 puts a panel's shell on
 // 13 (is_keyframe_ragdoll 0) or 7 (the core's 1), PanelBase 0x26FAB0, and leaves a battery's on the ragdoll default 6 (0x333FB0);
@@ -1901,7 +1901,7 @@ template<Kind K> void CreatePart(void* info) noexcept {
     if(++partsMade<=3)Log("EDF41M401 create %s %p",KindName(K),obj);
 }
 
-// ---- online (src/edf41net.h; docs/edf41-ufomother401.md 2.5, docs/edf41-classes.md 联机) ---------------------------------------
+// ---- online (src/edf41net.h; docs/notes/edf41-ufomother401.md 2.5, docs/notes/edf41-classes.md 联机) ---------------------------------------
 // Every machine runs the hull and its parts: the script's ObjectAction / GetPartsObject / generators reach each machine's copy,
 // and the same actions lay out the same panels in the same order (the hull's seed is its position, each part's seed the hull's
 // sequence). Each part gets the game's child identity under the hull (0x781630, as MovingFortress's parts): a panel by its serial

@@ -1,14 +1,14 @@
-"""Writes the new player classes' files (docs/plan-2026-11-28-new-classes-impl.md §1) into <game>/Mods:
+"""Writes the new player classes' files (docs/plans/plan-2026-11-28-new-classes-impl.md §1) into <game>/Mods:
   Mods/OBJECT/ZW_VEHICLER_0N.SGO, ZW_RUNEBLADE_0N.SGO (N=1..4)   the battle SGOs SoldierInit [2] names: the stock
         Ranger's four (CONFIG.SGO SoldierInit[0][2], in order) with xgs_scene_object_class set to the class's factory
         (ZwVehicler / ZwRuneBlade, src/soldier_factory*: both AssultSoldier-based) and its hand / backpack slots the
         class's (SoldierClass hands / subs)
   Mods/MENUOBJECT/ZW_VEHICLER_0N.SGO, ZW_RUNEBLADE_0N.SGO        the menu SGOs [5][1]: the Ranger's four with the slot
-        list the preview hangs on the hand the class's (menu_hands; docs/newclass-re/preview-slots.md)
+        list the preview hangs on the hand the class's (menu_hands; docs/re/newclass/preview-slots.md)
   Mods/DEFAULTPACKAGE/CUSTOMCOLORZWVEHICLER.SGO, CUSTOMCOLORZWRUNEBLADE.SGO   [5][0]: the Ranger's colour sets
   Mods/OBJECT/ZW_RUNE_*.MRAB / .SGO                              the Rune Blade's shared rune circle and light trail
         (tools/make_runeblade_fx.py; its motions and model source: tools/make_runeblade_look.py)
-The battle SGO carries no movement numbers to change (docs/newclass-re/motion.md §3: the dash's and the walk's attributes are
+The battle SGO carries no movement numbers to change (docs/re/newclass/motion.md §3: the dash's and the walk's attributes are
 the accessories' custom_parameter), so the Vehicler's lost dash is the plugin's (src/vehicler_foot*), not this file's; roll is the
 stock one. Every model is the Ranger's for now: ASSETS marks each file 'placeholder' (plan §3: not a delivery). Built from the
 player's own Root.cpk (only read), written atomically and recorded in the ledger as this tool's (pylib/ledger.py
@@ -56,7 +56,7 @@ class SoldierClass:
     # (src/npcai.cpp ChooseArm) takes whichever reaches the target; '' none.
     npc_second: str = ''
     # Which of the class's slots (src/soldier_classes_logic.h kClasses, SoldierInit [4]) a soldier holds and which are
-    # its backpack: the stock contract (docs/newclass-re/preview-slots.md) is hands = the support-0 slots, subs = the
+    # its backpack: the stock contract (docs/re/newclass/preview-slots.md) is hands = the support-0 slots, subs = the
     # support-1 ones, in both the battle SGO (soldier_weapon_slot [0][0] / soldier_sub_weapon_slot) and the menu's.
     hands: tuple[int, ...] = ()
     subs: tuple[int, ...] = ()

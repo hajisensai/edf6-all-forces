@@ -1,4 +1,4 @@
-// The firing weapon's model in a DemoIndirectFire's round (jet_bay.cpp EmcFire; docs/feedback-2026-10-10-proteus-shield-crash.md).
+// The firing weapon's model in a DemoIndirectFire's round (jet_bay.cpp EmcFire; docs/feedback/feedback-2026-10-10-proteus-shield-crash.md).
 // Static RE on EDF.dll TimeDateStamp 0x678CCB46 (H unless said):
 //  - A bullet is made from an InitParam (the IFC's at IFC +0x40: the factory call 0x2B9F55 passes r9 = IFC + 0x40; a
 //    weapon's at weapon +0x800). Its +0x1B0 is an sgs::ut variant (16 bytes of value, its alternative at +0x10, 0xFFFF

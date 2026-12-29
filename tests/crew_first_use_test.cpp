@@ -1,5 +1,7 @@
 // Run the production auto-crew and boarding-entrance paths against native-layout seats.
+#define EDF6_TEST_AIRCRAFT_CLASS
 #include "../src/crew.cpp"
+#include "aircraft_dispatch_fixture.h"
 #include "../src/modules.cpp"   // the passes crew.cpp's frame tick runs (module.h); /Gw drops the load's tables it never runs
 #include <cstdio>
 #include <cstdlib>
@@ -73,6 +75,16 @@ float testFloor=groundsnap::kNoFloor,warpedTo[3]{};int warpCount=0;   // ExitGro
 float testLower=groundsnap::kNoFloor;
 void Check(bool value,const char* why){++checks;if(!value){++failures;std::printf("FAIL %s\n",why);}}
 void __fastcall Ride(void*,bool){++calls;}
+int wingInputs=0,wingSeats=0;
+int wingAudioStops=0,wingSightResets=0,wingEngineStops=0;
+void __fastcall WingInput(void* v,std::uintptr_t active,void* a3,void* a4) {
+    Check(v==testVehicle && active==0x123456789ULL && a3==testHuman && a4==testCtrl,"native input receives all four arguments intact");
+    ++wingInputs;
+}
+unsigned char* __fastcall WingSeat(void* v,void* human) {
+    Check(v==testVehicle && human==testHuman,"native seat receives the player and aircraft");
+    ++wingSeats;return testSeats;
+}
 void Time(unsigned ms){clock.game=3600000+ms;clock.wall=GetTickCount64();player.at=clock.game;}
 void Occupy(unsigned seat,unsigned char* rider){Put<void*>(testSeats+seat*kSeatStride,kSeatRider,rider);Put<void*>(testSeats+seat*kSeatStride,kSeatRiderCtrl,rider ? testCtrl : nullptr);}
 void Setup(){
@@ -105,6 +117,11 @@ bool PlayerJetHolds(const void*) noexcept{return false;}
 bool SidecarHoldsPlayer(const void*) noexcept{return false;}
 bool IsPrimerVehicle(const void*) noexcept{return false;}
 bool IsHelicopter(const void*) noexcept{return false;}
+int trafficCalls=0;
+void NoteAirTraffic(const unsigned char* v,bool npcHeli) noexcept {
+    Check(v==testVehicle && !npcHeli,"a dedicated wing only reports traffic for separation");
+    ++trafficCalls;
+}
 bool HeliCrewed(const void*) noexcept{return false;}
 // The body tests as body506.cpp / jet.cpp / subcarrier.cpp answer them: BodyMark reads the mark (+0x162C) of a 506
 // vtable alone, 0 (no body) for any other; IsJet is BodyOf's jet range, IsSub its sub mark. testJet: the boarding
@@ -117,7 +134,8 @@ float TestMark(const void* o) noexcept{
 bool IsJet(const void* o) noexcept{if(testJet)return true;const float k=TestMark(o);return k>=7001.0f && k<=7099.0f;}
 bool Heli506Vtable(const void* vt) noexcept{return testJet || vt==image+kVt506;}
 bool JetFliesItself(const void*) noexcept{return testDrone;}
-bool PlayerJetBoardable(const void*) noexcept{return testJet || testBoardable;}
+int boardChecks=0;
+bool PlayerJetBoardable(const void*) noexcept{++boardChecks;return testJet || testBoardable;}
 unsigned char* PlayerHuman() noexcept{return testHuman;}
 bool SeatPoint(const unsigned char*,unsigned,float* point,float* reach) noexcept{std::memcpy(point,testDoor,12);*reach=2.3f;return true;}
 bool InstallNpcAi() noexcept{return false;}
@@ -132,6 +150,8 @@ float MapGroundRay(const float* a,const float* b,float* hit) noexcept {
     hit[0]=a[0];hit[1]=y;hit[2]=a[2];return a[1]-y;
 }
 bool WarpHuman(unsigned char* h,const float* p) noexcept{std::memcpy(warpedTo,p,12);std::memcpy(h+kPosition,p,12);++warpCount;return true;}
+bool RecoverHuman(unsigned char* h,const float* p) noexcept{return WarpHuman(h,p);}
+PlayArea MapPlayArea() noexcept{return PlayArea{{-2000.0f,-2000.0f},{2000.0f,2000.0f},false,0.0f,false};}
 void NpcPostInput(unsigned char*) noexcept{}
 void NpcGunnersInput(unsigned char*) noexcept{}
 // Unrelated production hooks are linked but must never run in this fixture.
@@ -149,10 +169,13 @@ namespace gpufx { void Tick() noexcept {} }
 namespace loadtime { void Frame() noexcept {} }   // the load time probe's frame (loadtime.cpp, not linked here)
 void BigWorldProbe(void) noexcept{unexpectedHook();return;}
 void JetSound(unsigned char *) noexcept{unexpectedHook();return;}
-void JetSoundTick(void) noexcept{unexpectedHook();return;}
+void JetSoundTick(void) noexcept{unexpectedHook();if(!Cfg().enabled)++wingEngineStops;}
+void WindTick() noexcept{unexpectedHook();}
+void GunPunchBenchInput(unsigned char*) noexcept{unexpectedHook();}
+void GunPunchBenchTick() noexcept{unexpectedHook();}
 void JetLeverFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LockSound(unsigned char *) noexcept{unexpectedHook();return;}
-void VehicleSoundAt(unsigned char *,ULONGLONG) noexcept{unexpectedHook();return;}
+void VehicleSoundAt(unsigned char* v,ULONGLONG) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingAudioStops;}
 void TraceVehicleSound(unsigned char *,ULONGLONG) noexcept{unexpectedHook();return;}
 void TraceEnd() noexcept{}
 void TraceReset() noexcept{}
@@ -173,7 +196,7 @@ void SidecarFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void AuraVehicleFrame(unsigned char *) noexcept{unexpectedHook();return;}
 bool SidecarBoard(unsigned char *,unsigned char *) noexcept{unexpectedHook();return {};}
 void HighCamFrame(unsigned char *) noexcept{unexpectedHook();return;}
-void SightZoomStock(unsigned char *) noexcept{unexpectedHook();return;}
+void SightZoomStock(unsigned char* v) noexcept{unexpectedHook();if(v==testVehicle && !Cfg().enabled)++wingSightResets;}
 void TurretCamFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void StabFrame(unsigned char *) noexcept{unexpectedHook();return;}
 bool IsSub(void const * o) noexcept{return TestMark(o)==7101.0f;}
@@ -196,7 +219,7 @@ void BarrageTick() noexcept{}   // ...and the barrages' rounds (barrage.cpp, not
 void AndryushaTick() noexcept{}   // ...and the Andryusha's carriers (andryusha.cpp, not linked here)
 void SupportPointsTick() noexcept{}    // ...the map's support pt (support_points.cpp, not linked here)
 void SupportWarningTick() noexcept{}   // ...the supports' warnings (support_warning.cpp, not linked here)
-namespace gravity { void Frame() noexcept{} namespace net { void Frame() noexcept{} } }   // crew.cpp's GravityTick calls these (gravity.cpp, gravitygun.cpp, floatgun.cpp, not linked here)
+namespace gravity { void Frame() noexcept{} bool VehicleBox(const void*,float*,float*,const char**) noexcept{return false;} bool RecoverVehicle(const void*,const float*,const char**) noexcept{return false;} namespace net { void Frame() noexcept{} } }   // crew.cpp's GravityTick calls these (gravity.cpp, gravitygun.cpp, floatgun.cpp, not linked here)
 void GravityGunTick() noexcept{}
 void MapCommandQueueTick() noexcept{}   // crew.cpp's SharedFrameTick advances the map's queues (mapcmd.cpp, not linked here)
 void AuraTick() noexcept{}   // crew.cpp's SharedFrameTick applies the aura trucks (aura.cpp, not linked here)
@@ -204,6 +227,7 @@ void FloatGunTick() noexcept{}
 void CombinedArmsTick() noexcept{}
 void KeyConfigTick() noexcept{}   // crew.cpp's FrameTick follows the game's key config (keyconfig.cpp, not linked here)
 void const * BoardingOnly(void) noexcept{unexpectedHook();return {};}
+void JetVehicle(unsigned char *) noexcept{unexpectedHook();}
 void PlayerJetFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void LauncherFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void AndryushaFrame(unsigned char *) noexcept{unexpectedHook();return;}
@@ -221,6 +245,14 @@ void HeliReap(void const *) noexcept{unexpectedHook();return;}
 void RescueTick(void) noexcept{unexpectedHook();return;}
 void HudSee(unsigned char *) noexcept{unexpectedHook();return;}
 void HudPublish(void) noexcept{unexpectedHook();return;}
+namespace closecombat {
+WalkerInput::WalkerInput(unsigned char*) noexcept {}
+void WalkerInput::Restore(unsigned char*) noexcept {}
+void WalkerFrame(unsigned char*) noexcept {}
+void ResetWalkers() noexcept {}
+}
+void ClearBoardingMotion() noexcept{}
+bool HudReady() noexcept{return true;}
 void UseTextLanguage() noexcept{}   // crew.cpp's SharedFrameTick sets the words' language (hud.cpp, not linked here)
 bool PlayerStockOwnSight(void const *) noexcept{unexpectedHook();return {};}
 void StockHudFrame(unsigned char *) noexcept{unexpectedHook();return;}
@@ -259,6 +291,29 @@ int main(){
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     if(!image)return 2;
+    {
+        Setup();
+        static unsigned char vehicles[385][0x400]{};
+        State* initial=nullptr;
+        for(int i=0;i<385;++i) {
+            Put<void*>(vehicles[i],kSelfCtrl,testCtrl);
+            auto* tracked=StateFor(vehicles[i],5000);
+            if(!tracked){Check(false,"all simultaneous vehicles are tracked");return 1;}
+            if(!i)initial=tracked;
+            tracked->ownTeam=i+1;
+        }
+        bool matched=initial==FindState(vehicles[0]);
+        for(int i=0;i<385;++i) {
+            auto* tracked=FindState(vehicles[i]);
+            matched=matched && tracked && tracked->ownTeam==i+1;
+        }
+        Check(matched,"multiple pages preserve every live seat and pointer");
+        Put<void*>(vehicles[200],kSelfCtrl,testHuman);
+        Check(!FindState(vehicles[200]) && StateFor(vehicles[200],5001)->ownTeam==0,
+              "recycled vehicle address does not inherit its old team");
+        ResetCrew();
+        Check(!FindState(vehicles[384]) && !FindState(vehicles[0]),"new mission clears every state page");
+    }
     unsigned char modelBones[0x110]{};
     Put<void*>(testVehicle+0xEE0,0x10,modelBones);Put<int>(testVehicle+0xEE0,0x20,1);
     Put<const wchar_t*>(modelBones,0,L"bomber501");
@@ -267,6 +322,30 @@ int main(){
     Put<const wchar_t*>(modelBones,0,L"body");
     Check(!TestBoardMatches(testVehicle,heliClass,"506_Helicopter@bomber501"),"another model sharing the helicopter class is excluded");
     Check(TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"the existing class-only boarding filter stays compatible");
+    {
+        Setup();
+        Put<const void*>(testVehicle,0,aircraft::fixtureTable);
+        Check(KnownVehicleVtable(aircraft::fixtureTable) && KnownVehicle(testVehicle),"wing accepted as a real vehicle");
+        Check(VehicleClassOf(testVehicle)!=heliClass && VehicleClassOf(testVehicle)>=0 &&
+              !std::strcmp(VehicleClassName(testVehicle),"EDF6VC_FixedWing"),"wing has its own class and label");
+        Check(TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing") &&
+              !TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"inherited input dispatches on the wing class");
+        Check(StockPadReads(testVehicle,0)==0,"wing has no ground-vehicle button claims");
+        frame::HeliVehicle(testVehicle);
+        Check(trafficCalls==1,"the rotor pilot is bypassed without losing air traffic");
+        Put<const void*>(testVehicle,0,image+kVt506);
+        for(float mark:{7201.f,7202.f}) {
+            Put<float>(testVehicle,0x162C,mark);
+            Check(VehicleClassOf(testVehicle)==kFixedWingClass &&
+                  TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing") &&
+                  TestBoardMatches(testVehicle,heliClass,"506_Helicopter"),"older fighter and strike files retain both test selectors");
+        }
+        for(float mark:{0.f,7001.f,7101.f,7203.f,7401.f,7601.f}) {
+            Put<float>(testVehicle,0x162C,mark);
+            Check(VehicleClassOf(testVehicle)==heliClass && !TestBoardMatches(testVehicle,heliClass,"EDF6VC_FixedWing"),
+                  "stock, NPC and unrelated 506s keep their original dispatch");
+        }
+    }
     Setup();Crew(testVehicle,0);Time(10000);Crew(testVehicle,0);
     Check(calls==0,"unused parked ground vehicle stays empty after crew delay");
     Occupy(1,testHuman);Time(11000);Crew(testVehicle,0);Occupy(1,nullptr);Time(20000);Crew(testVehicle,0);
@@ -282,7 +361,18 @@ int main(){
     Check(calls==0,"a launched drone left by the player is never given an NPC crew");
     Setup();Occupy(0,testDummy);Time(20000);Crew(testVehicle,0);
     Check(calls==0 && SeatRider(SeatAt(testVehicle,0))==Rider::dummy,"mission NPC is retained untouched");
-    Setup();Crew(testVehicle,0);testJet=true;BoardingEntrance entry{};
+    Setup();BoardingEntrance entry{};
+    std::memcpy(testHuman+kPosition,testDoor,12);
+    SampleDoor(testVehicle,testHuman);
+    Check(PlayerBoardingEntrance(&entry) && entry.inReach,"ordinary uncrewed vehicle uses actual seat locator");
+    nearby={};Put<unsigned>(testSeats,0x30,0);
+    Put<std::uint64_t>(testSeats+kSeatStride,kSeatWeaponCount,1);
+    SampleDoor(testVehicle,testHuman);
+    Check(PlayerBoardingEntrance(&entry) && entry.seat==1 && entry.gun,"closed driver entry skipped for gun seat");
+    nearby={};Put<int>(testVehicle,kTeam,7);
+    SampleDoor(testVehicle,testHuman);
+    Check(!PlayerBoardingEntrance(&entry),"enemy seats do not publish an entry");
+    Setup();Crew(testVehicle,0);testJet=true;
     Check(PlayerBoardingEntrance(&entry) && entry.distance>30.0f && !entry.inReach,"large aircraft entrance appears before stock prompt reach");
     Check(entry.at[0]==testDoor[0] && entry.at[2]==testDoor[2],"entrance uses native locator instead of hull origin");
     Put<float>(testHuman,kPosition,30.3f);Put<float>(testHuman,kPosition+8,1.8f);
@@ -352,6 +442,110 @@ int main(){
         Time(100+kExitWatchMs+500);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
         testFloor=groundsnap::kNoFloor;
         Check(warpCount==0,"past the exit watch the soldier is the game's again");
+    }
+    {   // With no line the owned sight stubs (unexpectedHook) must not be called.
+        Setup();Crew(testVehicle,0);Occupy(0,testHuman);
+        unsigned char weapon[0x2000]{},holder[0x100]{};
+        unsigned char* holders[]={holder};
+        Put<void*>(holder,kHolderWeapon,weapon);
+        Put<void*>(testSeats,kSeatWeapons,holders);Put<std::uint64_t>(testSeats,kSeatWeaponCount,1);
+        AimLines(testVehicle);
+        unsigned char line[0x200]{};
+        Put<void*>(line,0,image+kAimLineVtable);Put<int>(line,kAimLineSegments,6);
+        Put<void*>(weapon,kWeaponAimLine,line);Occupy(0,testDummy);AimLines(testVehicle);
+        Check(At<int>(line,kAimLineSegments)==0,"new line on the same holder is seen on the next pass");
+    }
+    {   // Several live holders can change lines between input passes.
+        Setup();Crew(testVehicle,0);Occupy(0,testDummy);
+        unsigned char weapons[4][0x1800]{},holders[4][0x40]{},lines[4][0x200]{};
+        unsigned char* refs[6]{};
+        float points[4][8*4]{};
+        for(int i=0;i<4;++i) {
+            Put<void*>(holders[i],kHolderWeapon,weapons[i]);refs[i]=holders[i];
+            Put<void*>(weapons[i],kWeaponAimLine,lines[i]);Put<void*>(lines[i],0,image+kAimLineVtable);
+            Put<int>(lines[i],kAimLineSegments,i+2);Put<void*>(lines[i],kAimLinePoints+8,points[i]);
+            Put<std::uint64_t>(lines[i],kAimLinePoints+0x10,8);
+        }
+        refs[5]=refs[0]; // shared native line and a vacant slot
+        Put<void*>(testSeats,kSeatWeapons,refs);Put<std::uint64_t>(testSeats,kSeatWeaponCount,6);
+        Put<void*>(weapons[1],kWeaponAimLine,nullptr);
+        Put<void*>(lines[2],0,nullptr);
+        AimLines(testVehicle);
+        Check(!At<int>(lines[0],kAimLineSegments) && !At<int>(lines[3],kAimLineSegments),
+              "batched aim hides the first and last live line");
+        Check(At<int>(lines[1],kAimLineSegments)==3 && At<int>(lines[2],kAimLineSegments)==4,
+              "batched aim rejects absent and foreign lines");
+        // Prefetching a vtable page alone must never authorize the segment write.
+        auto* const pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x3000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        Check(pages!=nullptr,"allocate protected aim lines");
+        if(pages) {
+            auto* const split=pages+0x1FF8;
+            Put<void*>(pages,0,image+kAimLineVtable);Put<int>(pages,kAimLineSegments,7);
+            Put<void*>(split,0,image+kAimLineVtable);Put<int>(split,kAimLineSegments,7);
+            DWORD previous=0;
+            const bool protectedLines=VirtualProtect(pages,0x1000,PAGE_READONLY,&previous) &&
+                                      VirtualProtect(pages+0x2000,0x1000,PAGE_NOACCESS,&previous);
+            Check(protectedLines,"protect one complete line and the last page of another");
+            if(protectedLines) {
+                Put<void*>(weapons[1],kWeaponAimLine,pages);Put<void*>(weapons[2],kWeaponAimLine,split);
+                AimLines(testVehicle);
+                Check(At<int>(pages,kAimLineSegments)==7 && !HiddenOf(*FindState(testVehicle),pages) &&
+                      !HiddenOf(*FindState(testVehicle),split),"batched aim rejects read-only and partly inaccessible lines");
+            }
+            Put<void*>(weapons[2],kWeaponAimLine,lines[2]);
+            VirtualFree(pages,0,MEM_RELEASE);
+        }
+        Put<void*>(weapons[1],kWeaponAimLine,lines[1]);Put<void*>(lines[2],0,image+kAimLineVtable);
+        AimLines(testVehicle);
+        Check(!At<int>(lines[1],kAimLineSegments) && !At<int>(lines[2],kAimLineSegments),
+              "a new weapon line and a newly owned line are read on the next input");
+        testConfig.enabled=false;AimLines(testVehicle);
+        for(int i=0;i<4;++i)Check(At<int>(lines[i],kAimLineSegments)==i+2 &&
+            !HiddenOf(*FindState(testVehicle),lines[i]),"each owned count is restored once, including a repeated holder");
+    }
+    {   // A denied middle holder or weapon must not prevent hiding its two valid neighbours.
+        auto* const pages=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x9000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+        Check(pages!=nullptr,"allocate mixed seat group");
+        if(pages) {
+            unsigned char* splitHolders[]={pages+0xF00,pages+0xFF0,pages+0x2000};
+            unsigned char* splitWeapons[]={pages+0x3000,pages+0x49C4,pages+0x7000};
+            unsigned char holders[3][0x48]{},weapons[3][0x1800]{},lines[3][0x200]{};
+            for(int i=0;i<3;++i) {
+                Put<void*>(splitHolders[i],kHolderWeapon,weapons[i]);
+                Put<void*>(splitWeapons[i],kWeaponAimLine,lines[i]);
+                Put<void*>(holders[i],kHolderWeapon,splitWeapons[i]);
+                Put<void*>(weapons[i],kWeaponAimLine,lines[i]);
+                Put<void*>(lines[i],0,image+kAimLineVtable);
+            }
+            DWORD was=0;
+            const bool guarded=VirtualProtect(pages+0x1000,0x1000,PAGE_NOACCESS,&was) &&
+                               VirtualProtect(pages+0x6000,0x1000,PAGE_NOACCESS,&was);
+            Check(guarded,"protect the end of the middle holder and weapon");
+            // The allocator may return the preceding test's just-freed
+            // range. Let that test's cached page permissions expire.
+            const auto previousTick=GetTickCount64();
+            while(GetTickCount64()==previousTick)Sleep(1);
+            if(guarded)for(int mode=0;mode<2;++mode) {
+                Setup();Crew(testVehicle,0);Occupy(0,testDummy);
+                unsigned char* refs[3];
+                for(int i=0;i<3;++i) {
+                    refs[i]=mode ? holders[i] : splitHolders[i];
+                    Put<int>(lines[i],kAimLineSegments,5);
+                }
+                Put<void*>(testSeats,kSeatWeapons,refs);Put<std::uint64_t>(testSeats,kSeatWeaponCount,3);
+                AimLines(testVehicle);
+                Check(!At<int>(lines[0],kAimLineSegments) && At<int>(lines[1],kAimLineSegments)==5 &&
+                      !At<int>(lines[2],kAimLineSegments),"failed group check falls back per holder and weapon");
+                for(int i=0;i<3;++i) {
+                    refs[i]=holders[i];
+                    Put<void*>(holders[i],kHolderWeapon,weapons[i]);
+                }
+                AimLines(testVehicle);
+                Check(!At<int>(lines[1],kAimLineSegments),"replaced holder and weapon are checked again on the next pass");
+                for(int i=0;i<3;++i)Put<void*>(holders[i],kHolderWeapon,splitWeapons[i]);
+            }
+            VirtualFree(pages,0,MEM_RELEASE);
+        }
     }
     {   // Turning off the plugin must give back its own line counts even in empty seats.
         Setup();Crew(testVehicle,0);
@@ -460,7 +654,49 @@ int main(){
             ++compared;
         }
         Check(compared==12,"prompt gate: every case run");
+        testConfig.debug=true;testBoardable=true;boardChecks=0;functor[kFunctorResult]=0;
+        Put<const void*>(testVehicle,0,v506);Put<float>(testVehicle,0x162C,7001.f);
+        PromptHook(functor,testVehicle);
+        Check(boardChecks==1,"door diagnostics and bump gate use one current boarding check");
+        testConfig.debug=false;
         testBoardable=false;originalPrompt=nullptr;inputsHooked=0;unexpectedHook=&std::abort;
+    }
+    {
+        Setup();
+        Put<const void*>(testVehicle,0,aircraft::fixtureTable);
+        // Only a single native destination is needed for each fallback. Rebase
+        // its RVA to a local function, without running code in the fake image.
+        auto* const mem=image;
+        unexpectedHook=&NoopGlobalTick;inputsHooked=1;
+        unsigned char line[0x200]{},weapon[0x2000]{},holder[0x100]{};
+        unsigned char* holders[]={holder};float points[8*4]{};
+        Put<void*>(line,0,image+kAimLineVtable);Put<int>(line,kAimLineSegments,8);
+        Put<void*>(line,kAimLinePoints+8,points);Put<std::uint64_t>(line,kAimLinePoints+0x10,8);
+        Put<void*>(weapon,kWeaponAimLine,line);Put<void*>(holder,kHolderWeapon,weapon);
+        Put<void*>(testSeats,kSeatWeapons,holders);Put<std::uint64_t>(testSeats,kSeatWeaponCount,1);
+        for(int mode=0;mode!=3;++mode) {
+            nextInput[kFixedWingClass]=mode ? &WingInput : nullptr;
+            testConfig.enabled=mode!=1;
+            testConfig.bump=false;
+            image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&WingSeat)-kFindSeat);
+            Check(aircraft::FixedWingSeat(testVehicle,testHuman)==testSeats,"wing uses the native seat with or without crew");
+            image=mode ? mem : reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&WingInput)-kWingInput);
+            aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+            image=mem;
+            Check(wingInputs==mode+1 && wingSeats==mode+1,"wing input and board run exactly once without a 506 hook");
+        }
+        Check(trafficCalls==2 && !calls,"active wing input runs the flight pass once without an automatic pilot");
+        Check(At<int>(line,kAimLineSegments)==0 && HiddenOf(*FindState(testVehicle),line),"wing input hides an unused line while enabled");
+        wingAudioStops=wingSightResets=wingEngineStops=0;
+        testConfig.enabled=false;
+        aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+        Check(wingInputs==4 && trafficCalls==2 && !calls,"disabled wing still forwards exactly one input without flight or pilot updates");
+        Check(At<int>(line,kAimLineSegments)==8 && !HiddenOf(*FindState(testVehicle),line),"disabled wing gives back its own native line");
+        Check(wingAudioStops==1 && wingEngineStops==1 && wingSightResets==1,"disabled wing dispatches sound and zoom cleanup once");
+        testConfig.enabled=true;
+        aircraft::FixedWingInput(testVehicle,0x123456789ULL,testHuman,testCtrl);
+        Check(wingInputs==5 && trafficCalls==3 && At<int>(line,kAimLineSegments)==0,"same wing resumes the flight pass and sight after re-enabling");
+        inputsHooked=0;unexpectedHook=&std::abort;nextInput[kFixedWingClass]=nullptr;
     }
     std::printf("crew_first_use_test: %d checks, %d failed\n",checks,failures);
     VirtualFree(image,0,MEM_RELEASE);return failures ? 1 : 0;

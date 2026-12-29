@@ -1,9 +1,9 @@
-// 整备界面武器页的纯逻辑（docs/plan-2026-11-24-ui-rewrite.md 阶段 5）：按（兵种, 槽）把武器表折叠成系列列表，
+// 整备界面武器页的纯逻辑（docs/plans/plan-2026-11-24-ui-rewrite.md 阶段 5）：按（兵种, 槽）把武器表折叠成系列列表，
 // 带持有、等级上限、来源筛选、游戏语言名搜索、收藏、NEW / UP 标记、展开 / 折叠、光标，以及装备判定与属性对比。
 // 无游戏依赖：运行时数据（行号、持有位、上限、当前装备）由 weapon_equip.h 读出后传进来；离线测试
 // tests/weapon_list_logic_test.cpp。
 //
-// 判定规则与原版选择界面 HUiHQWeaponSelect 一致（docs/weapon-select-re.md）：
+// 判定规则与原版选择界面 HUiHQWeaponSelect 一致（docs/re/weapon-select-re.md）：
 //   - 只列持有（WeaponRecord flags bit0）的行；showUnowned 时也列未持有的，但不能装备。
 //   - 等级上限生效（cap>=0）时 (unsigned)level > (unsigned)cap 的不能装备（0x8BC850）。
 //   - 槽的 allowDuplicate 为假时，本兵种别的槽装着的行（且不是本槽当前那把）不能装备（0x8B5145..0x8B517B）。
@@ -29,7 +29,7 @@ namespace crew::wlist {
 
 inline constexpr int kSlotsMost=6;
 
-// ---- NEW / UP 标记（原版 0x8B519A..0x8B51D5，docs/weapon-select-re.md §5） ----
+// ---- NEW / UP 标记（原版 0x8B519A..0x8B51D5，docs/re/weapon-select-re.md §5） ----
 
 enum class Badge : std::uint8_t { none, fresh, up };
 // WeaponRecord flags → 原版条目状态：(flags&6)==4 → 1（WeaponNew）；bit1 → 2+bit3；否则 bit3 ? 4 : 0。3 / 4 显示 WeaponUp。
@@ -450,7 +450,7 @@ inline void ToggleFavourite(std::set<std::wstring>* favs,std::wstring_view id) {
     if(!favs->erase(key))favs->insert(std::move(key));
 }
 
-// ---- 属性（原版说明栏 0xD8A90 的数据与格式，docs/weapon-select-re.md §4） ----
+// ---- 属性（原版说明栏 0xD8A90 的数据与格式，docs/re/weapon-select-re.md §4） ----
 //
 // WEAPONTEXT.<语言>.SGO 的 text_table[row] = [名字, 说明, 属性表]；属性表每项 = [标签, 格式, 参数 0, 参数 1, ...]。
 // 参数是数组 [基值, 曲线|显示类型<<2, 星级下标, 星级上限, 幅度, 指数, 是否小数] 时由 0xD7CE0 按该行武器记录的星级算值，

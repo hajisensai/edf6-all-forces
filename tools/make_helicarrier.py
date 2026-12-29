@@ -1,4 +1,4 @@
-"""The support's air carrier and its blast / doll drone carriers in the model pack's Helicarrier (docs/feature-support-jet-
+"""The support's air carrier and its blast / doll drone carriers in the model pack's Helicarrier (docs/plans/feature-support-jet-
 models.md §6; the maintainer, 2026-11-10: 「没有模型来源的支援机型 直接去网站上拿呗，不用管授权」): built at install from the
 model folder `helicarrier/` (tools/prep_helicarrier.py made it out of the Sketchfab "Helicarrier", CC BY 4.0: its
 SOURCE.txt) and the player's own Root.cpk (only read):

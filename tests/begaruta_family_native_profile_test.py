@@ -2,7 +2,7 @@
 
 504, the 612 Nix, Begaruta and BigBegaruta (Proteus) share slot 4 0x644350, the only way to their player input and fire;
 their slot 55 is the AI's think (a callback the AI component calls), so crew.cpp must chain slot 4 for every one of them
-and slot 55's 0x63C1C0 for none (docs/proteus-re.md, docs/nix-re.md section 2)."""
+and slot 55's 0x63C1C0 for none (docs/re/proteus-re.md, docs/re/nix-re.md section 2)."""
 from pathlib import Path
 import re
 import struct

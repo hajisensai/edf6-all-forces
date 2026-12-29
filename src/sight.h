@@ -35,7 +35,7 @@ inline void RoundAfter(const float* pos,const float* vel,const float* drop,float
 constexpr float kOffScreen=4.0f;
 // The screen point (viewport pixels, y down) of the point `p` (w = 1) or of the direction `p` (w = 0: where it
 // vanishes, the horizon's and the pitch ladder's: the same wherever the camera stands) through the row-vector
-// view-projection `vp` (docs/hud-re.md §0). False behind the eye or more than kOffScreen screens out. No depth test:
+// view-projection `vp` (docs/re/hud-re.md §0). False behind the eye or more than kOffScreen screens out. No depth test:
 // a direction has none, and a far point is the sight's whatever the far plane.
 inline bool ToScreen(const float* vp,const float* p,float w,float width,float height,float* sx,float* sy) noexcept {
     float c[4];
@@ -61,7 +61,7 @@ inline void Toward(const float* vp,const float* p,float width,float height,float
 }
 
 // The heading (degrees, 0..360) of the direction `d`, a compass's: 0 along the world's +Z, growing as it turns right
-// (the right of +Z is -X: docs/player-jet-re.md §2), so 90 along -X. -1 with no horizontal part.
+// (the right of +Z is -X: docs/re/player-jet-re.md §2), so 90 along -X. -1 with no horizontal part.
 inline float HeadingOf(const float* d) noexcept {
     if(d[0]*d[0]+d[2]*d[2]<1e-8f)return -1.0f;
     float h=std::atan2(-d[0],d[2])*57.2957795f;

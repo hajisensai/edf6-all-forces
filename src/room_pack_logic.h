@@ -1,6 +1,6 @@
 // The online room's mission pack switch (the host picks another pack in the room: the stock 任务包 button,
 // HUiRoom::OnRequest_DLCSelect / HUiRoomSetting::OnRequest_DLC), pure: no Windows, no game, no EDF6Coop
-// (tests/room_pack_test.cpp). src/room_pack.cpp is the game's half (docs/pack-switch-re.md §4).
+// (tests/room_pack_test.cpp). src/room_pack.cpp is the game's half (docs/re/pack-switch-re.md §4).
 //
 // Why: a guest is admitted to a room by the room's pack (mod_room.cpp RoomPackAdmitted: AF_PACK against its own
 // packs.ini), but the host may switch the room's pack after the guest is in, and every guest's room then follows

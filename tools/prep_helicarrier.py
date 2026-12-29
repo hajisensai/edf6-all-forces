@@ -1,4 +1,4 @@
-"""Developer-only: the support air carrier's model (docs/feature-support-jet-models.md §6) out of the Sketchfab
+"""Developer-only: the support air carrier's model (docs/plans/feature-support-jet-models.md §6) out of the Sketchfab
 "Helicarrier" (uid 97cf6cccb2fa48c18fbef5c5600c434d, CC BY 4.0: SOURCE.txt) into the model folder the installer builds
 it from (pylib/helicarrier_model.py):
 

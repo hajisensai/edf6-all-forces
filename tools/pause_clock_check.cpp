@@ -1,5 +1,5 @@
 // The game clock through the pause menu (src/game_clock.h, as crew.cpp GameMs runs it), without the game
-// (docs/hud-re.md §10). The frame order is the game's: every frame the vehicle's input reads the clock (the turret
+// (docs/re/hud-re.md §10). The frame order is the game's: every frame the vehicle's input reads the clock (the turret
 // camera's seat seen, turretcam.cpp shared.seenMs / aimMs) and then the riding camera's step reads it again
 // (turretcam.cpp Camera: live = now - seenMs <= 200 ms, aimed = now - aimMs <= 150 ms; aimed lost hands the camera back
 // to the stock seat view, live lost drops it at once). The pause menu stops the vehicles' input, not the camera step

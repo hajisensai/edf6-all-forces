@@ -1,4 +1,4 @@
-// Who sits in a vehicle seat (docs/re-notes.md "seat rider", autoturret/docs/re-notes.md "player rider").
+// Who sits in a vehicle seat (docs/re/re-notes.md "seat rider", autoturret/docs/re-notes.md "player rider").
 #include "edf/seat.h"
 #include "edf/memory.h"
 #include "edf/step_objects.h"

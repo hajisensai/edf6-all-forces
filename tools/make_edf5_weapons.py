@@ -17,7 +17,7 @@ EDF6 weapon of its category and class (the same ammo class first) whose level is
 lacks, the placeholder an uninstall leaves, and a converted Weapon_Sub's custom_parameter form. A converted weapon also
 takes its category and ammo class's AmmoDamageAttribute (EDF6's shield multiplier, Edf6.damage_attribute).
 A weapon naming a resource EDF6 lacks (Root.cpk, Chunk01/02.cpk, SOUND/PC; followed into every SGO it names) is listed
-under 'skipped': the decoy launchers and three vehicle skins, whose models are EDF5's alone (docs/edf5-weapons-plan.md
+under 'skipped': the decoy launchers and three vehicle skins, whose models are EDF5's alone (docs/plans/edf5-weapons-plan.md
 P3). The texts are EDF5's (JA, EN, CN, KR) with curves in EDF6's 7-element form, the numbers of an 'edf6' weapon's
 changed fields its own; SC is CN through OpenCC t2s (pip install opencc-python-reimplemented).
 """

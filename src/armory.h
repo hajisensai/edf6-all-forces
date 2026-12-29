@@ -1,4 +1,4 @@
-// 整备 (docs/plan-2026-11-24-ui-rewrite.md, docs/armory-re.md): the full-screen loadout screen over the offline HQ
+// 整备 (docs/plans/plan-2026-11-24-ui-rewrite.md, docs/re/armory-re.md): the full-screen loadout screen over the offline HQ
 // (ui::HUiHQMain) and the online room (ui::HUiRoom). armory_logic.h is its state machine, armory_skin.h its look,
 // armory_draw.cpp its painter, armory_presets.h its presets; this is the game side:
 //  - both screens' Draw (vtable slot 2, stock HUiBase::Draw 0x7FA970) chained: after the screen's own draw, while the

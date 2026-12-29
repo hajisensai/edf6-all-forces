@@ -1,4 +1,4 @@
-"""The HQ's mission pack switch (src/pack_switch.cpp, docs/pack-switch-re.md) against the real game, read as files
+"""The HQ's mission pack switch (src/pack_switch.cpp, docs/re/pack-switch-re.md) against the real game, read as files
 (EDF.dll never loaded, the game never touched):
 
   - every signature InstallPackSwitch compares is the bytes at its address, each array checked once;

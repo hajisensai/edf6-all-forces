@@ -1,4 +1,4 @@
-// The swap chain in the flip model (the review's latency-5 / gpu-3; docs/frame-pacing-re.md), with the frame rate's
+// The swap chain in the flip model (the review's latency-5 / gpu-3; docs/re/frame-pacing-re.md), with the frame rate's
 // gate (ini FrameRateCap other than 0). The Present is counted on the render thread (PresentHook) and the chain's frame
 // statistics read there once a second: the frames the display was actually given, not the loop's count.
 //
@@ -29,6 +29,11 @@
 // frame as the display gets it, the HUD drawn. With FrameRateCap=0 nothing above is installed and the camcorder installs
 // the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "swap_flip.h"
+#include "swap_flip_hud.h"
+#include "gpufx/gpufx_ui12_game.h"
+#include "render_coverage.h"
+#include "config.h"
+#include "dx12_present.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "memory.h"
@@ -107,12 +112,85 @@ constexpr unsigned kColourCall=0x1120F17;
 constexpr unsigned char kColourSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x48};
 constexpr unsigned char kColourArgs[]={0x4C,0x8D,0x05,0x9B,0xA5,0x91,0x00,0x33,0xD2};
 constexpr GUID kMultisampleTarget={0x56732baf,0xb652,0x4bee,{0x90,0x2e,0x8c,0xb3,0xa7,0xe9,0xad,0x6a}};
-bool colourHook=false;
+bool colourHook=false,nativeRequested=false;
 ComPtr<ID3D11Texture2D> ColourOf(IDXGISwapChain* chain) noexcept {
     ComPtr<ID3D11Texture2D> target;
     UINT size=sizeof(ID3D11Texture2D*);
     if(FAILED(chain->GetPrivateData(kMultisampleTarget,&size,target.GetAddressOf())))return {};
     return target;
+}
+// The game first draws the composited colour, then unbinds all targets
+// at 0x1126FCD. The HUD refresh compares SampleDesc.Count at 0x705790.
+// Its allocator copies the *whole* pair at 0x7034D5 into a D24S8 desc
+// and binds that depth view with the game colour at 0x7057FC. Reporting
+// the resolve buffer here makes this an invalid 8x RTV + 1x DSV pair.
+// Leave the actual swap chain, capture callers and original DSV untouched.
+constexpr unsigned kHudAllocate=0x7034AE,kHudRefresh=0x705755;
+constexpr unsigned char kHudAllocateSig[]={0x48,0x8B,0x01,0xFF,0x50,0x60};
+constexpr unsigned char kHudRefreshSig[]={0x48,0x8D,0x55,0xD7,0xFF,0x50,0x60};
+bool hudHooks=false;
+template<bool Allocate>
+HRESULT STDMETHODCALLTYPE HudDesc(IDXGISwapChain* chain,DXGI_SWAP_CHAIN_DESC* desc) noexcept {
+    const HRESULT hr=chain->GetDesc(desc);
+    if(FAILED(hr) || !desc || !hudHooks || desc->SampleDesc.Count!=1 ||
+       desc->SwapEffect!=DXGI_SWAP_EFFECT_FLIP_DISCARD)return hr;
+    auto colour=ColourOf(chain);
+    if(colour) {
+        D3D11_TEXTURE2D_DESC target{};colour->GetDesc(&target);
+        if(flip::HudDescription(*desc,target)) {
+            static std::atomic<bool> recorded{};
+            if(!recorded.load(std::memory_order_relaxed) && !recorded.exchange(true,std::memory_order_relaxed))
+                Log("FLIP HUD %s extent=%ux%u samples=%u/%u format=%u",
+                    Allocate?"allocate":"refresh",target.Width,target.Height,target.SampleDesc.Count,
+                    target.SampleDesc.Quality,unsigned(target.Format));
+        }
+    }
+    return hr;
+}
+bool HudSite(unsigned rva,unsigned length,unsigned expected) noexcept {
+    if(!Readable(image+rva,length))return false;
+    unsigned h=2166136261u;
+    for(unsigned i=0;i<length;++i)h=(h^image[rva+i])*16777619u;
+    return h==expected;
+}
+// The original 0x11255D0 consumes seven single-sample colour targets.
+// Its temporary bind inherited the previous pass's depth, including the
+// HUD's 8x D24S8. Between this bind and the seven-null restore there is
+// only 0x113D390 with mask 0x1fc (colour slots 0..6). It clears views
+// by address from native+0x30. No draw or depth/stencil clear can run.
+// Null only the temporary DSV argument so 0x113E710 updates both caches
+// and OM consistently. Keep the second load from [rbx+0x6C8] intact.
+constexpr unsigned kColourClearDepth=0x11256DD;
+constexpr unsigned char kInheritDepth[]={0x4C,0x8B,0x8B,0xC8,0x06,0x00,0x00};
+constexpr unsigned char kColourOnly[]={0x41,0xB9,0x00,0x00,0x00,0x00,0x90}; // mov r9d,0; nop
+static_assert(sizeof kInheritDepth==sizeof kColourOnly);
+bool InstallColourClear() noexcept {
+    return HudSite(0x11255D0,0x201,0x8461F963) && HudSite(0x113E710,0x129,0xBE093B32) &&
+           HudSite(0x113D390,0xD7,0x07C5A4A6) &&
+           edf::PatchCode(image+kColourClearDepth,kInheritDepth,kColourOnly,sizeof kColourOnly);
+}
+bool InstallHudSamples() noexcept {
+    constexpr unsigned kDummyDescCall=0x1120DE2;
+    constexpr unsigned char kDummyDescArgs[]={0x48,0x8B,0x03,0x48,0x8D,0x55,0xE7};
+    constexpr unsigned char kDummyDescSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x60};
+    if(!edf::Matches(image,kDummyDescCall-sizeof(kDummyDescArgs),kDummyDescArgs,sizeof(kDummyDescArgs)) ||
+       !edf::Matches(image,kDummyDescCall,kDummyDescSig,sizeof(kDummyDescSig)))return false;
+    // Validate all three consumers before writing any. A partial redirect
+    // still delegates verbatim, and creation falls back to the blt chain.
+    if(!HudSite(0x703480,0xB2,0x95587BF3) || !HudSite(0x70573B,0xC6,0x652C1251) ||
+       !edf::Matches(image,kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig) ||
+       !edf::Matches(image,kHudRefresh,kHudRefreshSig,sizeof kHudRefreshSig))return false;
+    unsigned char allocate[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    // Restore lea rdx,[rbp-29h] displaced at the second GetDesc site.
+    unsigned char refresh[]={0x48,0x8D,0x55,0xD7,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    const auto a=reinterpret_cast<std::uintptr_t>(&HudDesc<true>);
+    const auto b=reinterpret_cast<std::uintptr_t>(&HudDesc<false>);
+    std::memcpy(allocate+2,&a,sizeof a);std::memcpy(refresh+6,&b,sizeof b);
+    unsigned char dummy[]={0x48,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(dummy+5,&a,sizeof a);
+    return edf::RedirectToCode(image+kDummyDescCall,kDummyDescSig,sizeof kDummyDescSig,dummy,sizeof dummy) &&
+           edf::RedirectToCode(image+kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig,allocate,sizeof allocate) &&
+           edf::RedirectToCode(image+kHudRefresh,kHudRefreshSig,sizeof kHudRefreshSig,refresh,sizeof refresh);
 }
 HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid,void** out) {
     if(index==0 && out && iid==__uuidof(ID3D11Texture2D)) {
@@ -122,7 +200,7 @@ HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid
     return chain->GetBuffer(index,iid,out);
 }
 bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Texture2D** out) noexcept {
-    if(!colourHook || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
+    if(!colourHook || (desc.SampleDesc.Count>1 && !hudHooks) || !desc.Windowed || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
        !(desc.BufferUsage&DXGI_USAGE_RENDER_TARGET_OUTPUT) ||
        (desc.BufferUsage&DXGI_USAGE_UNORDERED_ACCESS))return false;
     const auto format=desc.BufferDesc.Format;
@@ -137,6 +215,12 @@ bool PrepareColour(IUnknown* unknown,const DXGI_SWAP_CHAIN_DESC& desc,ID3D11Text
     d.MipLevels=1;d.ArraySize=1;d.SampleDesc=desc.SampleDesc;d.Format=format;
     d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
     if(desc.BufferUsage&DXGI_USAGE_SHADER_INPUT)d.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+    if(ui12::NeedsHudSource() && d.SampleDesc.Count==8 && d.SampleDesc.Quality==UINT_MAX &&
+       d.Format==DXGI_FORMAT_R8G8B8A8_UNORM && !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE)) {
+        auto trial=d;trial.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+        if(SUCCEEDED(dev->CreateTexture2D(&trial,nullptr,out)))return true;
+        Log("FLIP HUD optional SRV unavailable, keeping the original render target");
+    }
     return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,out));
 }
 
@@ -160,14 +244,26 @@ void ResolveColour(IDXGISwapChain* chain) noexcept {
 // In place of the chain's Present at 0x1118B45 (`call [rax+40h]`: the leaf stub at 0x1118B36 loads rax with
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
-    if(colourHook)ResolveColour(chain);
+    auto presenter=nativeRequested ? present12::Presenter::Of(chain) : ComPtr<present12::Presenter>{};
+    if(colourHook && !presenter)ResolveColour(chain);
     if(flags&DXGI_PRESENT_ALLOW_TEARING) {
         BOOL exclusive=FALSE;
         if(sync || FAILED(chain->GetFullscreenState(&exclusive,nullptr)) || exclusive)flags&=~DXGI_PRESENT_ALLOW_TEARING;
     }
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
     if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
+    if(presenter) {
+        const auto submitted=presenter->Submit(chain);
+        if(FAILED(submitted)) {
+            if(!failedCalls++)Log("PRESENT12 submission failed hr=%08lX",submitted);
+            coverage::Present(chain,false);
+            return submitted;
+        }
+        if(presenter->Frames()==1 || !(presenter->Frames()%600))
+            Log("PRESENT12 direct frames=%llu ring_waits=%u",presenter->Frames(),presenter->Waits());
+    }
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
+    coverage::Present(chain,hr==S_OK && !(flags&DXGI_PRESENT_TEST));
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
     ++windowCalls;
@@ -194,7 +290,7 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     tearingFlags=0;
     waitable.store(nullptr);
     ComPtr<ID3D11Texture2D> colour;
-    if(desc->SampleDesc.Count>1 && !PrepareColour(device,*desc,colour.GetAddressOf())) {
+    if((desc->SampleDesc.Count>1 || nativeRequested) && !PrepareColour(device,*desc,colour.GetAddressOf())) {
         Log("FLIP kept blt: %ux%u format=%u samples=%u usage=%x windowed=%d",
             desc->BufferDesc.Width,desc->BufferDesc.Height,static_cast<unsigned>(desc->BufferDesc.Format),
             desc->SampleDesc.Count,desc->BufferUsage,desc->Windowed);
@@ -207,7 +303,19 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     const bool tearing=flip.Windowed && TearingSupported(factory);
     if(tearing)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if(waitableLatency)flip.Flags|=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    const HRESULT hr=create(factory,device,&flip,out);
+    HRESULT hr=E_NOINTERFACE;
+    if(nativeRequested && colour && out && flip.Windowed) {
+        hr=present12::Presenter::Create(factory,colour.Get(),flip,out);
+        D3D11_TEXTURE2D_DESC actual{};
+        colour->GetDesc(&actual);
+        Log("PRESENT12 direct %ux%u source_samples=%u format=%u status=%08lX %s",
+            actual.Width,actual.Height,actual.SampleDesc.Count,static_cast<unsigned>(actual.Format),
+            hr,SUCCEEDED(hr) ? "active" : "unavailable");
+    }
+    if(FAILED(hr)) {
+        if(desc->SampleDesc.Count==1)colour.Reset();
+        hr=create(factory,device,&flip,out);
+    }
     if(SUCCEEDED(hr)) {
         if(colour && FAILED((*out)->SetPrivateDataInterface(kMultisampleTarget,colour.Get()))) {
             (*out)->Release();*out=nullptr;
@@ -251,7 +359,7 @@ bool callTo(unsigned rva,const void* to,const unsigned char* expected) noexcept 
 bool InstallPresent() noexcept {
     if(presentInstalled)return true;
     if(!edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
-        Log("FLIP the swap chain's Present is not where docs/frame-pacing-re.md has it: not hooked");
+        Log("FLIP the swap chain's Present is not where docs/re/frame-pacing-re.md has it: not hooked");
         return false;
     }
     unsigned char leaf[]={0x48,0xB8,0,0,0,0,0,0,0,0,0x45,0x33,0xC0,0x66,0x41,0x0F,0x3A,0x16,0xC2,0x02,0x45,0x85,0xD2,
@@ -269,6 +377,16 @@ bool InstallPresent() noexcept {
     return true;
 }
 }  // namespace
+
+long CaptureBackBuffer(IDXGISwapChain* chain,ID3D11Texture2D** out) noexcept {
+    if(!chain || !out)return E_POINTER;
+    *out=nullptr;
+    if(nativeRequested) {
+        UINT n=sizeof(*out);
+        if(SUCCEEDED(chain->GetPrivateData(present12::kColour,&n,out)) && *out)return S_OK;
+    }
+    return chain->GetBuffer(0,IID_PPV_ARGS(out));
+}
 
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept {
     if(!InstallPresent())return false;
@@ -297,9 +415,10 @@ void SwapFlipWait() noexcept {
 }
 
 bool InstallSwapFlip(bool flipModel) noexcept {
+    nativeRequested=Cfg().nativePresent12 && !Cfg().frameD3D12;
     if(!edf::Matches(image,kCreateCall,kCreateSig,sizeof(kCreateSig)) ||
        !edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
-        Log("FLIP the swap chain's creation or Present is not where docs/frame-pacing-re.md has them: blt model kept");
+        Log("FLIP the swap chain's creation or Present is not where docs/re/frame-pacing-re.md has them: blt model kept");
         return false;
     }
     // The creation: `movabs rax,hook; jmp rax`, called in place of `mov rax,[rcx]; call [rax+50h]` (the hook returns to
@@ -311,6 +430,8 @@ bool InstallSwapFlip(bool flipModel) noexcept {
     if(!createStub)return false;
     // The Present first: tearingFlags is 0 until a chain with tearing exists.
     if(!InstallPresent())return false;
+    // The colour-only clear also precedes the game's ordinary blt HUD.
+    Log("FLIP colour clear isolated=%d",InstallColourClear());
     // The flip model is a developer switch (the review of #386): a windowed chain with tearing that the game turns
     // exclusive in place (SetFullscreenState at 0x111CAC3 / 0x111BF4D, no rebuild) fails its Present with the tearing
     // flag; the rebuild 0x111B220 leaves +0x90 null when both creations fail; a minimised window's waitable object never
@@ -325,6 +446,10 @@ bool InstallSwapFlip(bool flipModel) noexcept {
         std::memcpy(leaf+5,&fn,sizeof(fn));
         void* const stub=edf::AllocateNearCode(image+kColourCall,leaf,sizeof(leaf));
         colourHook=stub && callTo(kColourCall,stub,kColourSig);
+    }
+    if(colourHook) {
+        hudHooks=InstallHudSamples();
+        Log("FLIP HUD samples installed=%d",hudHooks);
     }
     return callTo(kCreateCall,createStub,kCreateSig);
 }

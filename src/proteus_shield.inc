@@ -1,6 +1,6 @@
 // Included in proteus.cpp after the weapons. The shield is the stock Air Raider's electromagnetic barrier, the wall of
 // the 電磁トーチカ (EWEAPON196 and kin): bullet class BarrierBullet01 (vtable 0x17A45E8, ctor 0x28FB00, update slot 5
-// 0x2917B0). Static RE, docs/proteus-re.md §10 (H unless said):
+// 0x2917B0). Static RE, docs/re/proteus-re.md §10 (H unless said):
 //  - It is raised as any round of a DemoIndirectFire (jet_bay.cpp EmcFire with EmcRound::proteusShield, the SGO
 //    tools/make_proteus.py writes: BarrierBullet01, speed 0, no gravity, one round, a life that never runs out). Its
 //    Ammo_CustomParameter is [arc (rad), radius, height, [sx, sy, sz], [offset]]: the ctor builds a wall of

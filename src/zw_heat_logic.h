@@ -1,4 +1,4 @@
-// V7 1K17's beam heat and V8 TV-8's radiation zone (docs/newclass-re/vehicler-v4v9-plan.md §3; zw_vehicle_behavior.cpp):
+// V7 1K17's beam heat and V8 TV-8's radiation zone (docs/re/newclass/vehicler-v4v9-plan.md §3; zw_vehicle_behavior.cpp):
 // the pure part, frame counts at the game's 60 a second, no game (tests/zw_v4v9_test.cpp).
 //
 // Heat: 0 cold .. 1 overheated. Each frame the beam fires it rises by kRise (about kFireFrames of firing to the top), each frame

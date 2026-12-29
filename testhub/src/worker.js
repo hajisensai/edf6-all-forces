@@ -156,6 +156,20 @@ async function route(request, env) {
     } });
   }
 
+  const coopAssets = /^\/api\/ci\/coop-assets\/([0-9a-f]{64})\.zip$/.exec(path);
+  if (coopAssets && (method === 'GET' || method === 'HEAD')) {
+    const auth = request.headers.get('authorization');
+    if (!auth?.startsWith('Bearer ')) throw new HttpError(401, 'coop assets reader token required');
+    if (!env.EDF6COOP_ASSETS_TOKEN || !secretMatches(auth.slice(7), env.EDF6COOP_ASSETS_TOKEN))
+      throw new HttpError(403, 'invalid coop assets reader token');
+    const key = 'ci/coop-assets/' + coopAssets[1] + '.zip';
+    const obj = method === 'HEAD' ? await env.FILES.head(key) : await env.FILES.get(key);
+    if (!obj) throw new HttpError(404, 'no such coop assets input');
+    return new Response(method === 'HEAD' ? null : obj.body, { headers: {
+      'content-type': 'application/zip', 'content-length': String(obj.size), 'cache-control': 'private, no-store',
+    } });
+  }
+
   const me = await who(request, env, accounts);
   if (path === '/api/review' || path.startsWith('/api/review/')) {
     const out = await reviewRoute(request, env, me, path);
@@ -592,7 +606,7 @@ async function recordBuild(env, b) {
   // publish scans the entire surplus, including anything left this time.
   const result = { name: b.name, sha256: b.sha, size: b.size };
   try {
-    await pruneBuilds(env, Number(env.KEEP_BUILDS) || 15);
+    await pruneBuilds(env, Math.max(1, Math.trunc(Number(env.KEEP_BUILDS)) || 2));
   } catch (error) {
     console.warn('Published build, retention pending', error?.message);
     result.warning = 'Build recorded. Retention cleanup deferred until next publication.';
@@ -676,11 +690,30 @@ async function abortBuild(env, url) {
   return { ok: true };
 }
 
+// Runs after every publish. Keeps the newest `keep` builds of each channel (a run of nightlies must not push out the
+// `test` build a tester was sent), then sweeps what failed publishes left behind.
+const LEFTOVER_AGE = 24 * 3600 * 1000;      // younger objects may belong to a publish still between its put and its row
 async function pruneBuilds(env, keep) {
-  const old = await env.DB.prepare('SELECT id, name FROM builds ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?1').bind(keep).all();
+  const old = await env.DB.prepare(
+    `SELECT id, name FROM builds AS b WHERE (SELECT COUNT(*) FROM builds AS n
+       WHERE n.channel = b.channel AND (n.at > b.at OR (n.at = b.at AND n.id > b.id))) >= ?1`,
+  ).bind(keep).all();
   for (const b of old.results) {
     await env.FILES.delete('builds/' + b.name);
     await env.DB.prepare('DELETE FROM builds WHERE id = ?1').bind(b.id).run();
+  }
+  const rows = await env.DB.prepare('SELECT name FROM builds').all();
+  const live = new Set(rows.results.map((b) => 'builds/' + b.name));
+  const before = Date.now() - LEFTOVER_AGE;
+  for (const prefix of ['builds/', 'build-uploads/']) {
+    const keys = [];
+    let cursor;
+    do {
+      const page = await env.FILES.list({ prefix, cursor });
+      for (const o of page.objects) if (!live.has(o.key) && o.uploaded.getTime() < before) keys.push(o.key);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    for (let i = 0; i < keys.length; i += 1000) await env.FILES.delete(keys.slice(i, i + 1000));
   }
 }
 

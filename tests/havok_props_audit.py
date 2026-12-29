@@ -1,5 +1,5 @@
 """hknpEventDispatcher's uint32 index sites (src/havok_props_logic.h) against the real EDF.dll, read as a file (never
-loaded), docs/havok-props-re.md:
+loaded), docs/re/havok-props-re.md:
 1. every site holds its stock bytes and covers whole instructions of its function's linear decode; the patched bytes
    decode on the same boundaries, every branch target in the dispatcher's code still starts a patched instruction;
    the two hkArray reserves hold the bytes the header expects;
@@ -14,7 +14,7 @@ loaded), docs/havok-props-re.md:
    through it; the uint16 list patterns (16-bit [r+0x38]/[r+0x60] with 0xFFFF, word [b+i*8] / [b+i*8+2] node reads)
    outside the dispatcher are only the reviewed other structures (NOT_DISPATCHER); reverse case: with 0xE76010 taken
    out of the dispatcher's range the scan finds it;
-5. the install guard's two globals are written only where docs/havok-props-re.md says (the application's init).
+5. the install guard's two globals are written only where docs/re/havok-props-re.md says (the application's init).
 An EDF.dll path as the argument, else gamedir finds one; exit 77 (skipped) without one or without capstone."""
 from __future__ import annotations
 
@@ -463,7 +463,7 @@ def list_patterns(img: bytes, lo: int, hi: int) -> set[int]:
     return out
 
 
-# Reviewed by hand (docs/havok-props-re.md): other structures with 16-byte uint16-linked records, not the
+# Reviewed by hand (docs/re/havok-props-re.md): other structures with 16-byte uint16-linked records, not the
 # dispatcher's lists. None of them loads [x+0x980] / [x+0x968] or reaches the dispatcher's code (checked below).
 NOT_DISPATCHER = {
     0xC02B9B: 'a builder over its own hkArrays (+0x40/+0x48/+0x50/+0x60/+0x70 of other objects), word [rcx+0x38] a count',

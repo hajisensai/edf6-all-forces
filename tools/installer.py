@@ -121,7 +121,7 @@ NEW_DEFAULTS_1024: dict[str, dict[str, tuple[str, str]]] = {
 }
 DEFAULTS_MARK_1024 = '; edf6vc-defaults-2026-10-24：安装器已把仍是旧出厂值的高视角 HighCamHeight 45 / HighCamBack 35 ' \
                      '改成 90 / 55（想改就改，之后安装不会再改）'
-# Fire key 4 on a pad (2026-11-08, docs/feedback-2026-11-08-grape-keys.md): the Grape's coax moved off the Car's throttle
+# Fire key 4 on a pad (2026-11-08, docs/feedback/feedback-2026-11-08-grape-keys.md): the Grape's coax moved off the Car's throttle
 # (LT) onto fire key 4, whose pad button shipped 0 (none); RB now (src/config.h vehicleFire4Button). merge_ini keeps an old
 # ini's 0, which would leave the Grape's coax with no pad button at all.
 NEW_DEFAULTS_1108: dict[str, dict[str, tuple[str, str]]] = {
@@ -130,10 +130,10 @@ NEW_DEFAULTS_1108: dict[str, dict[str, tuple[str, str]]] = {
 DEFAULTS_MARK_1108 = ('; edf6vc-defaults-2026-11-08：安装器已把仍是旧出厂值 0 的 VehicleFire4Button 改成 512（手柄 RB：'
                       '格雷普的同轴机枪；想改就改，之后安装不会再改）')
 # Two flips at 2026-11-10, one step (one mark):
-# - Free look off the middle button (docs/feedback-2026-11-10-freeview-key.md): on the stock drive page the middle button
+# - Free look off the middle button (docs/feedback/feedback-2026-11-10-freeview-key.md): on the stock drive page the middle button
 #   is the row that sounds the Grape's horn, so free look (FreeLookKey) went to C and the high view (HighCamKey) from C to
 #   L. The game's key store (COMMON.CFG) takes the same move once (common/edf/keybind.h kCrewSteps); this is the ini's.
-# - The picture-in-picture scope (testhub #32, docs/feedback-2026-11-10-pip-scope.md): InfantryScope went from a switch
+# - The picture-in-picture scope (testhub #32, docs/feedback/feedback-2026-11-10-pip-scope.md): InfantryScope went from a switch
 #   (1 the whole-screen eyepiece) to a mode whose default is 2 (the lens only, src/scope_pip.h); merge_ini keeps an old
 #   ini's 1, which would never show the picture in the picture the maintainer asked for.
 NEW_DEFAULTS_1110: dict[str, dict[str, tuple[str, str]]] = {
@@ -142,7 +142,7 @@ NEW_DEFAULTS_1110: dict[str, dict[str, tuple[str, str]]] = {
 DEFAULTS_MARK_1110 = ('; edf6vc-defaults-2026-11-10：安装器已把仍是旧出厂值的观察键 FreeLookKey 0x04（鼠标中键，在格雷普上就是喇叭）'
                       '改成 0x43（C），高视角 HighCamKey 0x43（C）改成 0x4C（L），InfantryScope 1 改成 2（步兵开镜画中画：'
                       '镜外不放大、只放大镜片里；想要整屏放大就改回 1）（想改就改，之后安装不会再改）')
-# The DXGI queue (docs/plan-2026-11-24-optimization.md, B line): MaxFrameLatency shipped 1 (PR #369) and went back to 0
+# The DXGI queue (docs/plans/plan-2026-11-24-optimization.md, B line): MaxFrameLatency shipped 1 (PR #369) and went back to 0
 # (not set: the game's 3) after a heavy-scene A/B where 2 of 3 launches at 1 ran slow; merge_ini keeps an old ini's 1.
 NEW_DEFAULTS_1124: dict[str, dict[str, tuple[str, str]]] = {
     SECTION: {'MaxFrameLatency': ('1', '0')},
@@ -661,7 +661,7 @@ def install_autoturret(game: str, files: dict[str, bytes], force: bool) -> None:
                     source = rootcpk.Game(game)
                 data, _ = make_optics.range_vehicle(led, source, data, make_optics.OWNER)
             if rel.upper() == menu_preview.TANK_BASE:
-                # The support tank's base is a unified model file (docs/unified-model-re.md) made by its writer, so
+                # The support tank's base is a unified model file (docs/re/unified-model-re.md) made by its writer, so
                 # AutoTurret's manifest records the bytes on disk (no other hash is ever layered over its SGOs).
                 if source is None:
                     source = rootcpk.Game(game)
@@ -683,11 +683,12 @@ def remove_autoturret(game: str) -> None:
     at_build.uninstall(mods, force=False)
 
 
-def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settings: dict | None = None) -> Any:
+def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settings: dict | None = None, *,
+                pre_shas: dict[str, str] | None = None) -> Any:
     """Only regenerate an asset group when its recipe, inputs, `settings` (the ini's choices it is built by) or
     installed outputs changed. `module`: the group's generator (a make_<group> module, or buildcache.tool's)."""
     started = time.perf_counter()
-    if cache.current(module.OWNER, settings):
+    if cache.current(module.OWNER, settings, shas_override=pre_shas):
         print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
                  '{label}: verified, reusing the installed files ({p0:.1f} '
                  's)').format(label=label, p0=time.perf_counter() - started), flush=True)
@@ -704,19 +705,20 @@ def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settin
 Asset = tuple[str, str, tuple, 'dict | None']   # (group, label, its builder's extra arguments, settings: build_asset's)
 
 
-def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
+def build_assets(cache: Any, assets: list[Asset], *, pre_shas: dict[str, str] | None = None) -> dict[str, Any]:
     """Every group of `assets` (build_asset each): its files, None when the installed ones are current. The groups to
     build are built side by side, model_workers.group_workers() at a time, each in a process of its own
     (buildcache.build_group): they only read the game and the models (nothing is written before all are built), and one
     after the other they left all but two of the cores idle (a first install's generating: 29 minutes; 4 at a time on
-    16 cores, under 6, 2026-11-10, docs/feedback-2026-11-10-installer-en.md). One at a time (a small machine), here, in order, as before."""
+    16 cores, under 6, 2026-11-10, docs/feedback/feedback-2026-11-10-installer-en.md). One at a time (a small machine), here, in order, as before."""
     import buildcache
+    cache.prefetch([group for group, _, _, _ in assets])
     out: dict[str, Any] = {}
     todo: list[Asset] = []
     for group, label, args, settings in assets:
         assert group in buildcache.GROUPS, group
         started = time.perf_counter()
-        if cache.current(group, settings):
+        if cache.current(group, settings, shas_override=pre_shas):
             print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
                      '{label}: verified, reusing the installed files ({p0:.1f} '
                      's)').format(label=label, p0=time.perf_counter() - started), flush=True)
@@ -992,7 +994,7 @@ def find_edf41(game: str) -> str | None:
 
 
 def build_packs(game: str, campaign: bool, root41: str | None = None,
-                skip41: Mapping[str, str] | None = None, underlaid: Any = None) -> tuple | None:
+                skip41: Mapping[str, str] | None = None, underlaid: Any = None, *, repair_fleet=False) -> tuple | None:
     """The mission packs to write (make_edf5_campaign.build; `underlaid`: its), or None: the test range's always, the
     EDF5 campaign's when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
     campaign is installed to keep; the opt-out (`campaign` False) is the packs rebuilt without it."""
@@ -1004,15 +1006,17 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
                  'resources are incomplete is left out, saying why)...'))
     else:
         print(tr('生成测试场任务包（EDF5 战役已停用）……', 'Generating the test range\'s mission pack (the EDF5 campaign is turned off)...'))
+    # Only publishers carrying the checked payload can recover a missing file.
+    repair = {'repair_fleet': True} if repair_fleet else {}
     try:
         return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {},
-                                        underlaid=underlaid)
+                                        underlaid=underlaid, **repair)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 不安装任务包：', '! Mission packs not installed:'), e)
     if not campaign or make_edf5_campaign.enabled(game):
         return None
     try:
-        built = make_edf5_campaign.build(game, campaign=False)
+        built = make_edf5_campaign.build(game, campaign=False, **repair)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 测试场任务包也装不上：', '! The test range\'s pack cannot be installed either:'), e)
         return None
@@ -1115,6 +1119,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
     check_loader(game)
     plugins = plugin_files()
     wt_sounds = wt_sound_files()
+    import install_landship
+    include_fleet = install_landship.supplied()
+    if include_fleet:
+        install_landship.preflight(game)
     planned = player_ini_text(game, plugins[PLUGIN][1])
     stock_stores = make_stock_stores.wanted(planned)
     material_compat = material_compat_wanted(planned)
@@ -1148,12 +1156,20 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         root41 = find_edf41(game)
     clock.lap(tr('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets'))
+    # Keep streamworld maps whose upstream writers, underlay, destruct, navigation and
+    # streaming overlay are all provably unchanged; undo every other map so generators
+    # see its exact native geometry, owners and inventories.
+    import install_streamworld
     cache = buildcache.Cache(game)
+    sw_keep = install_streamworld.prepare_incremental(
+        game, planned=planned, cache=cache, root41=root41,
+        material_compat=material_compat, include_fleet=include_fleet,
+    )
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
     xmorph_kinds = [kind for kind in make_xmorph.LABELS if kind in make_xmorph.OWN]
     assets = asset_groups(planned)
-    built = build_assets(cache, assets)
+    built = build_assets(cache, assets, pre_shas=sw_keep.pre_shas)
     clock.lap(tr('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)'))
     optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage, fracture = (
         built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'voxel_fracture'))
@@ -1186,13 +1202,37 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # its writer would write is in place: neither written again (edf5_dlc.install, make_xm_maps.install) nor its
     # sources read to plan it (make_map_underlay.underlaid_files: written, then put back, every install before)
     import make_map_underlay
-    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
-    district = build_asset(cache, make_mushroom_district, tr('巨菇城区', 'Mushroom District'))
+    if make_map_underlay.wanted(planned):
+        if sw_keep.base_shas:
+            def underlaid(root_dir: str, led: Any, shas: dict[str, str]) -> set[str]:
+                by_map: dict[str, dict[str, str]] = {}
+                for rel in shas:
+                    folder, _, file = rel.replace('\\', '/').partition('/')
+                    if folder.upper() == 'MAP' and '/' not in file and '.' in file:
+                        stem, ext = file.rsplit('.', 1)
+                        by_map.setdefault(stem.upper(), {})[ext.upper()] = rel
+                out: set[str] = set()
+                rest: dict[str, str] = {}
+                for name, mfiles in by_map.items():
+                    known = sw_keep.base_shas.get(name)
+                    if known is not None and all(known.get(ext) == shas[rel] for ext, rel in mfiles.items()):
+                        out.update(mfiles.values())
+                    else:
+                        for rel in mfiles.values():
+                            rest[rel] = shas[rel]
+                if rest:
+                    out |= make_map_underlay.underlaid_files(root_dir, led, rest)
+                return out
+        else:
+            underlaid = make_map_underlay.underlaid_files
+    else:
+        underlaid = None
+    district = build_asset(cache, make_mushroom_district, tr('巨菇城区', 'Mushroom District'), pre_shas=sw_keep.pre_shas)
     if district is not None:
         for path in make_mushroom_district.install(game, district):
             print(tr('写入', 'Writing'), path)
         cache.record(make_mushroom_district.OWNER, district)
-    reef = build_asset(cache, make_tide_reef, tr('鸣潮礁', 'Thunder Reef'))
+    reef = build_asset(cache, make_tide_reef, tr('鸣潮礁', 'Thunder Reef'), pre_shas=sw_keep.pre_shas)
     if reef is not None:
         for path in make_tide_reef.install(game, reef):
             print(tr('写入', 'Writing'), path)
@@ -1221,7 +1261,9 @@ def install(game: str, campaign_requested: bool = False) -> None:
             print(tr('写入', 'Writing'), path)
         cache.record(make_voxel_stock.OWNER, cities)
     clock.lap(tr('原版城市的体素楼', 'Stock cities as voxels'))
-    campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
+    campaign = build_packs(game, want_campaign, root41, skip41, underlaid, repair_fleet=include_fleet)
+    if include_fleet and campaign is None:
+        raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require a writable test range')
     clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
     clock.lap(tr('房间界面布局', 'Room layouts'))
@@ -1385,7 +1427,9 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if campaign is not None and root41 and left_out41.keys() != skip41.keys():
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
-        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
+        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid, repair_fleet=include_fleet)
+        if include_fleet and campaign is None:
+            raise make_edf5_campaign.Refused('Could not register the updated test range')
     clock.lap(tr('重建 4.1 任务包', 'Rebuilding the 4.1 pack'))
     print((tr('转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{p0}转换，语音约 1.6 GB，'
               '已转换且未变的跳过）……',
@@ -1474,7 +1518,18 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if make_edf5_campaign.range_installed(game):
         for line in gen.install(game, gen.target_range(gen.Plan())):
             print('  ', line)
+        if include_fleet:
+            if install_streamworld.STEEL in sw_keep.maps:
+                print(tr('陆地战舰支援和钢铁洪流：已是最新，跳过。',
+                         'Land Battleship Support and Steel Tide: up to date, skipped.'), flush=True)
+            else:
+                print(tr('正在安装陆地战舰支援和钢铁洪流……',
+                         'Installing Land Battleship Support and Steel Tide...'), flush=True)
+                install_landship.install(game)
+            clock.lap(tr('陆地战舰支援和钢铁洪流', 'Land Battleship Support and Steel Tide'))
     else:   # build_packs refused it (said why above): the mode table and the range as they were
+        if include_fleet:
+            raise make_edf5_campaign.Refused('Land Battleship Support and Steel Tide require the test range')
         print(tr('！ 测试场任务包这次没有注册（原因见上），测试场保持原样；补齐上面缺的资源后再运行安装器。',
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
@@ -1487,15 +1542,19 @@ def install(game: str, campaign_requested: bool = False) -> None:
     sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
     print(tr('正在生成地图托底与地形破坏数据（首次或地图变动时耗时较长，请稍候）……',
              'Building map underlays and destruction data (may take a while on first run)...'), flush=True)
-    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
+    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True, skip=sw_keep.maps)
     clock.lap(tr('地图托底与地形破坏数据', 'Map underlay and destruction data'))
     # Geometry is final only after every writer, including underlay, has committed its MAC/MAD.
     import rebuild_navigation
     print(tr('正在根据最终地图碰撞数据重建全部地图的导航网格，首次安装可能耗时较长……',
              'Rebuilding navigation meshes for all maps from their final collision geometry. '
              'The first install may take a while...'), flush=True)
-    rebuild_navigation.install(game, cache)
+    rebuild_navigation.install(game, cache, skip=sw_keep.maps)
     clock.lap(tr('全地图导航网格', 'Navigation meshes for all maps'))
+    # Parked blocks must never enter a mission's original navmesh or its
+    # destruction data. Shared textures are kept out of the top-level pool.
+    install_streamworld.run(game)
+    clock.lap(tr('流式地图', 'Streamed maps'))
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     print(tr('正在生成地图贴图池（最后一步，请稍候）……',
              'Building map texture pool (final step, please wait)...'), flush=True)
@@ -1712,8 +1771,9 @@ def uninstall(game: str) -> None:
         return
     import ledger
     folders = {k.rpartition('/')[0] for k in ledger.Ledger(game).files}
-    # Both choices withdraw the plug-in's map overrides. Undo navigation first, while the
-    # map writers' original files and ownership records still exist.
+    # Undo the streaming extension before its source maps and navigation.
+    import install_streamworld
+    install_streamworld.remove(game)
     import rebuild_navigation
     rebuild_navigation.uninstall(game)
     if choice == '1':   # the call weapons point at the generated SGOs: those go only with the rows
@@ -1762,6 +1822,12 @@ def uninstall(game: str) -> None:
     import maptexpool   # with 1 and 2: the pooled archives need the plugin's lookup; back to their originals
     for path in maptexpool.remove(game):
         print(tr('还原/删除', 'Restoring / deleting'), path)
+    import install_landship
+    deleted, kept = install_landship.remove(game)
+    for path in deleted:
+        print(tr('删除', 'Deleting'), path)
+    for path in kept:
+        print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
     if choice == '1':
         for path in make_optics.remove(game)[0]:
             print(tr('还原/删除瞄具资源', 'Restoring / deleting sight files'), path)
@@ -1801,6 +1867,9 @@ def check_range(game: str) -> bool:
                if not modfiles.read(os.path.join(gen.mission_dir(game, mission), name))]
     if not make_edf5_campaign.range_installed(game):
         missing.append(tr('任务包（模式表里没有测试场）', 'the mission pack (no test range in the mode table)'))
+    import install_landship
+    if install_landship.supplied() and not install_landship.check(game):
+        missing.append(tr('陆地战舰支援和钢铁洪流', 'Land Battleship Support and Steel Tide'))
     legacy = [m for m in gen.LEGACY_SLOTS if gen.ours(game, m)]
     print(tr('\n测试场关卡：', '\nTest range missions: ')
           + (tr('缺失或为空：{join_missing}',
@@ -2389,6 +2458,11 @@ def check_package() -> int:
     import importlib
     if getattr(sys, 'frozen', False):
         import install_assets
+        import install_landship
+        if install_landship.supplied():
+            install_landship.payload()
+        elif os.environ.get('EDF6VC_VEHICLES'):
+            raise RuntimeError('Missing Land Battleship resource in the frozen installer')
         for prefix in ('edf41port/objects/', 'edf41port/outfits/', 'edf5port/dlc/', 'sounds/'):
             sample = next(n for n in install_assets.archive().namelist() if n.startswith(prefix))
             install_assets.read(sample)
@@ -2468,6 +2542,21 @@ def check_package() -> int:
     import installer_edf41
     if hasattr(sys, '_MEIPASS'):   # the PyInstaller bundle, absent when checking from the checkout
         installer_edf41.source(bundle_dir())   # offline check of the bundled public archive identity
+        # Check the modules needed only by the final map pass in a real
+        # one-file installation, without requiring any local game assets.
+        import install_streamworld
+        import streamworld_profiles
+        import streamworld_manifest
+        import streamworld_extend
+        import streamworld_atlas
+        import streamworld_fringe_props
+        assert install_streamworld.OWNER in ledger.OWNERS
+        assert all(callable(fn) for fn in (install_streamworld.install, install_streamworld.remove,
+                                           streamworld_extend.extend, streamworld_atlas.build,
+                                           streamworld_fringe_props.build))
+        cave = streamworld_profiles.Profile(kind=5, x1=10., z1=10.)
+        packet = streamworld_manifest.pack('IG_CAVE501', cave)
+        assert streamworld_manifest.inspect('IG_CAVE501', packet)['kind'] == 5
         # Exercise the actual Recast entry points in the frozen DLL without reading any game files.
         import rebuild_navigation
         import import_navmesh

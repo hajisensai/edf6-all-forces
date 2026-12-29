@@ -1,4 +1,4 @@
-// The game's file-system budget sized for the content this plugin adds (docs/cri-fs-loaders-re.md).
+// The game's file-system budget sized for the content this plugin adds (docs/re/cri-fs-loaders-re.md).
 //
 // EDF6 starts CRI File System with fixed pools: 0x73D10 builds a CriFsConfig on the stack (0x73DF2..0x73E8E; the same
 // at 0x73F2C..0x73FCD, which nothing calls) of 0x60 each (num_loaders, num_stdio_handles, max_binds, max_files; one
@@ -6,7 +6,7 @@
 // stdio handles +0: 130 loaders, 12 binders, 96 stdio handles, 107 binds, 107 files), then calls criFs_InitializeLibrary
 // 0x1092990(config, NULL, 0), which sizes its work from that config.
 //
-// Which pool scales with the archives the content keeps open (docs/cri-fs-loaders-re.md "哪个池随档案增长"): only the
+// Which pool scales with the archives the content keeps open (docs/re/cri-fs-loaders-re.md "哪个池随档案增长"): only the
 // loaders. Every file the game opens for reading takes a CriFsLoader for as long as it stays open (sgs::fs open 0x741C0
 // -> criFsLoader_Create 0x1099184 at 0x742BA), and a model archive with HD-TEXTURE members stays open for as long as its
 // textures may stream (RandomAccessArchive::Open 0x6AF50, the record kept by 0x1133C50). The binds (and binders) are

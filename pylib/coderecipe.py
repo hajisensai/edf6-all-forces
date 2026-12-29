@@ -23,6 +23,15 @@ from modfiles import sha256
 RECIPES = 'asset_recipes.json'
 MODULE_FOLDERS = ('tools', 'pylib', 'testrange', 'autoturret/tools')
 ROOT = str(Path(__file__).resolve().parent.parent)
+# Pure installer I/O, caching, concurrency, UI, logging and network orchestration modules that never determine
+# generated output bytes. Excluding them from code-recipe closures prevents unrelated installer plumbing edits
+# from invalidating every cached asset group, map memo and prebuilt key.
+INFRA_MODULES = frozenset({
+    '_paths', '_paths_testrange', '_paths_autopilot', '_paths_autoturret',
+    'buildcache', 'coderecipe', 'derivedcache', 'gamelease', 'gamedir',
+    'i18n', 'install_files', 'ledger', 'mapcache', 'model_workers',
+    'modfiles', 'prebuilt', 'procpriority', 'testhub',
+})
 
 
 def source_modules(root: str) -> dict[str, Path]:
@@ -46,11 +55,46 @@ def source_modules(root: str) -> dict[str, Path]:
     return modules
 
 
+def _walk_stmt_imports(stmts: list[ast.stmt], imports: set[str]) -> None:
+    """Fast statement-only walk collecting Import / ImportFrom (skips all expression nodes)."""
+    stack = list(stmts)
+    while stack:
+        node = stack.pop()
+        t = type(node)
+        if t is ast.Import:
+            for a in node.names:
+                imports.add(a.name.split('.')[0])
+        elif t is ast.ImportFrom:
+            if node.module:
+                imports.add(node.module.split('.')[0])
+        else:
+            body = getattr(node, 'body', None)
+            if isinstance(body, list):
+                stack.extend(body)
+            orelse = getattr(node, 'orelse', None)
+            if isinstance(orelse, list):
+                stack.extend(orelse)
+            finalbody = getattr(node, 'finalbody', None)
+            if isinstance(finalbody, list):
+                stack.extend(finalbody)
+            handlers = getattr(node, 'handlers', None)
+            if isinstance(handlers, list):
+                for h in handlers:
+                    stack.extend(h.body)
+            cases = getattr(node, 'cases', None)
+            if isinstance(cases, list):
+                for c in cases:
+                    stack.extend(c.body)
+
+
 def _imports(raw: bytes) -> set[str]:
     """The top-level names a module imports (also function-local imports and importlib.import_module of a constant or
     of a module-level table's values)."""
     imports: set[str] = set()
     tree = ast.parse(raw)
+    if b'import_module' not in raw:
+        _walk_stmt_imports(tree.body, imports)
+        return imports
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imports.update(a.name.split('.')[0] for a in node.names)
@@ -69,6 +113,15 @@ def _imports(raw: bytes) -> set[str]:
 
 
 _PARSED: dict[tuple, tuple[str, set[str]]] = {}   # (path, size, mtime) -> (digest, every top-level name it imports)
+_SEEDED: dict[str, str] = {}                      # worker-seeded {key: recipe} from the parent process
+_ENV_MEMO: tuple[tuple[str, int, int] | None, dict[str, Any]] | None = None
+
+
+def seed_recipes(mapping: dict[str, str] | None) -> None:
+    """Install (or clear, when None) parent-computed recipes inside a spawned worker process."""
+    _SEEDED.clear()
+    if mapping:
+        _SEEDED.update(mapping)
 
 
 def digests(root: str, generators: dict[str, str]) -> dict[str, str]:
@@ -89,7 +142,7 @@ def digests(root: str, generators: dict[str, str]) -> dict[str, str]:
                 raw = path.read_bytes()
                 _PARSED[key] = (sha256(raw), _imports(raw))
             hashes[name] = _PARSED[key][0]
-            dependencies[name] = _PARSED[key][1] & modules.keys()
+            dependencies[name] = (_PARSED[key][1] & modules.keys()) - INFRA_MODULES
         return dependencies[name]
 
     out = {}
@@ -110,13 +163,24 @@ def recipe(key: str, module: str) -> str:
     if getattr(sys, 'frozen', False):
         with (Path(sys._MEIPASS) / 'plugin' / RECIPES).open(encoding='utf-8') as f:
             return json.load(f)[key]
+    if key in _SEEDED:
+        return _SEEDED[key]
     return digests(ROOT, {key: module})[key]
 
 
 def environment() -> dict[str, Any]:
     """What a build's result also depends on beyond its code and inputs: the interpreter, numpy (the fitting's
     numerics) and the native helpers (pylib/edf6native.py) the build calls."""
+    global _ENV_MEMO
     import edf6native
+    dll = edf6native.path()
+    try:
+        st = os.stat(dll)
+        stamp: tuple[str, int, int] | None = (os.path.normcase(dll), st.st_size, st.st_mtime_ns)
+    except OSError:
+        stamp = None
+    if _ENV_MEMO is not None and _ENV_MEMO[0] == stamp:
+        return dict(_ENV_MEMO[1])
     try:
         import numpy
     except ModuleNotFoundError as error:
@@ -124,6 +188,7 @@ def environment() -> dict[str, Any]:
             raise
         numpy = None  # standalone AutoTurret builds its SGOs and five text tables with the standard library
     from modfiles import sha256_file
-    dll = edf6native.path()
-    return {'python': sys.version, 'numpy': None if numpy is None else numpy.__version__,
-            'native': sha256_file(dll) if os.path.isfile(dll) else None}
+    env = {'python': sys.version, 'numpy': None if numpy is None else numpy.__version__,
+           'native': sha256_file(dll) if stamp is not None else None}
+    _ENV_MEMO = (stamp, env)
+    return dict(env)

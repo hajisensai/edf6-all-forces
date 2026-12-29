@@ -1,4 +1,4 @@
-// 贴图共享池（docs/plan-2026-11-29-map-redesign.md、docs/map-redesign-re-rabtex.md §1–§3.1）的站点、期望字节与查找决策，
+// 贴图共享池（docs/plans/plan-2026-11-29-map-redesign.md、docs/re/map-redesign-re-rabtex.md §1–§3.1）的站点、期望字节与查找决策，
 // 纯数据，不碰游戏：texture_pool.cpp 安装，tests/texture_pool_test.cpp、tests/texture_pool_audit.py 校验。
 //
 // 原版：模型每个材质绑定贴图在 0x110F110 里，在全局锁 0x21358F8 内两次调用通用 map find 0x195D30（0x110F640 判断是否
@@ -13,11 +13,12 @@
 // 一个场景（任务）里会打开多个地图 RAB（大地图的各个地图件、子区域），所以打开时只加不减：持有的是「本场景打开过的
 // 全部地图 RAB 所需组的并集」（PlanMapOpen）。场景组释放时（脚本 FreeResourceGroup(2)：任务结束、进下一个任务的
 // 加载前、Before() 演出前后、回标题的 InitializeAll，mission.cpp ReleaseGroupHook；重开 RETRY 不释放）用 0x192D50
-// 全部放掉（PlanSceneOver），下一个任务再按它的地图重新开。放掉安全的证据见 docs/map-redesign-re-rabtex.md §6：
+// 全部放掉（PlanSceneOver），下一个任务再按它的地图重新开。放掉安全的证据见 docs/re/map-redesign-re-rabtex.md §6：
 // 材质只共享 GPU holder，绑定在 0x110B460 打开地图时同步做完，HD 请求对串流记录和 GPU holder 持有强引用（汇编已核）。
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -187,6 +188,65 @@ constexpr GroupPlan PlanSceneOver(std::uint64_t held) noexcept { return {0,held}
 struct Alias { std::string key; std::string pool; };   // 天气贴图的原 key（大写）→ 池 key
 struct IndexEntry { std::string name; std::uint64_t groups; std::vector<Alias> aliases; };
 using Index=std::vector<IndexEntry>;
+
+// An installed original weather RAB can coexist with aliases from a
+// previous pooled revision. Only defer those groups if this is a complete,
+// texture-only archive with every local key and its HD counterpart. Never
+// use this test for models: they bind textures during archive loading.
+constexpr std::size_t kWeatherPrefix=4096,kWeatherName=96;
+inline bool OwnWeatherKeys(const IndexEntry& entry,const unsigned char* b,std::size_t bytes,
+                           std::uint64_t fileSize) noexcept {
+    if(!b || bytes<40 || entry.aliases.empty() || entry.aliases.size()>64)return false;
+    auto word=[b](std::size_t at) {std::uint32_t n=0;std::memcpy(&n,b+at,4);return n;};
+    const auto start=word(8),count=word(20),folders=word(36);
+    if(word(0)!=0x415353 || word(4)!=0x110 || start>bytes || start>kWeatherPrefix || start>fileSize ||
+       !count || count>128 || word(24)!=40 || word(28)!=40+count*32 || word(32)!=2 ||
+       folders!=40+count*40 || folders+8>start)return false;
+    char chars[kWeatherName]{};
+    auto name=[&](std::size_t base) -> std::string_view {
+        std::size_t at=base+word(base);
+        if((at&1) || at<folders+8)return {};
+        for(std::size_t i=0;i<sizeof(chars) && at+2<=start;++i,at+=2) {
+            if(b[at+1])return {};
+            const auto c=b[at];
+            if(!c)return {chars,i};
+            if(c<0x21 || c>0x7e)return {};
+            chars[i]=static_cast<char>(c>='a' && c<='z' ? c-32 : c);
+        }
+        return {};
+    };
+    if(name(folders)!="TEXTURE" || name(folders+4)!="HD-TEXTURE")return false;
+    std::uint64_t local=0,lod=0,hd=0,groups=0;
+    for(unsigned i=0;i<count;++i) {
+        const auto at=40u+i*32u;
+        const auto flag=word(at+12),size=word(at+4);
+        const auto data=word(at+24)|(static_cast<std::uint64_t>(word(at+28))<<32);
+        if(flag>1 || word(at+8)!=flag || !size || data<start || data>fileSize || size>fileSize-data)return false;
+        auto key=name(at);
+        if(key.size()<5 || key.substr(key.size()-4)!=".DDS")return false;
+        const bool low=key.size()>8 && key.substr(key.size()-8)==".LOD.DDS";
+        if(low) {
+            if(flag)return false;
+            // Remove the redundant ".LOD" from the local key.
+            std::memcpy(chars+key.size()-8,".DDS",4);
+            key.remove_suffix(4);
+        }
+        std::size_t j=0;
+        while(j<entry.aliases.size() && entry.aliases[j].key!=key)++j;
+        if(j==entry.aliases.size())return false;
+        const auto bit=std::uint64_t{1}<<j;
+        auto& mask=flag ? hd : local;
+        if(mask&bit)return false;
+        mask|=bit;
+        if(low)lod|=bit;
+        const std::string_view pool=entry.aliases[j].pool;
+        if(pool.size()<10 || pool.substr(0,6)!="_POOL_" || pool[8]!='_')return false;
+        const int hi=HexDigit(pool[6]),lo=HexDigit(pool[7]);
+        if(hi<0 || hi>=4 || lo<0)return false;
+        groups|=std::uint64_t{1}<<(hi*16+lo);
+    }
+    return groups==entry.groups && hd==lod && local==(UINT64_MAX>>(64-entry.aliases.size()));
+}
 
 // 解析安装器写的索引（ASCII、LF）：组行 `<档案> <KK> ...`，别名行 `ALIAS <档案> <原 key> <池 key>`（档案须已有组行）。
 // 第一行不是 kIndexMagic、组号不是两位大写十六进制或越界、档案名重复、别名行格式不对或档案没有组行：false。

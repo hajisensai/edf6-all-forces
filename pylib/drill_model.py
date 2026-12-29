@@ -9,14 +9,14 @@ with every stock mesh taken out and the OBJ in their place:
     kept at that size (SCALE 1: the user, 2026-10-06, "把钻头车放大一点"; it was 0.8, 6.0 x 3.8 x 4.6 m, to match the
     Blacker's 6.8 x 3.2 m collision shapes): its hull 7.4 x 4.8 x 5.7 m over those shapes (the ragdoll's are the
     physics, kept the Blacker's: the hull's sides sink ~0.8 m into a wall before the shapes meet it, its nose ~0.3 m),
-    the complete drill 6.55 m long, including the widest rear fluted section (docs/drill-re.md §9);
+    the complete drill 6.55 m long, including the widest rear fluted section (docs/re/drill-re.md §9);
   - the hull rigidly on the Blacker's `body` bone, the drill (whole connected pieces reaching past DRILL_SPLIT_Z) rigidly on the stock
     bone SPIN_BONE (`catapi_body`, the track rig's root), moved to the drill's axis at its base with the model's axes
     and made a leaf of `body` (its track children handed to `body`, their binds unchanged), so the plugin
     (src/drill.cpp) spins it by turning its local matrix about Z. Why a stock bone: the drawn pose reaches only the
     bones the vehicle's CAS skeleton (v505_tank.cas) names; a bone of our own composes its world matrix all right
     (the 2026-10-05 19:56 play logged it turning) but is drawn at its bind pose, so the drill never turned on screen
-    (docs/drill-re.md §5.4). `catapi_body` is in that skeleton, carries nothing of ours but the drill (the track
+    (docs/re/drill-re.md §5.4). `catapi_body` is in that skeleton, carries nothing of ours but the drill (the track
     object is left out), and no SGO entry, ragdoll shape or EDF.dll string names it but one row of the ragdoll's
     binding (the hull's proxy draws it), which the drill tank's SGO drops (tools/make_drill.py free_spin_bone).
     Its stock CAS also writes this bone's old translation in default/fire; animation() removes those tracks
@@ -59,7 +59,7 @@ MODEL_SUBDIR, OBJ_FILE = 'drill_tank', 'drill_tank.obj'
 # 0..1.85 m, 73k of the hull's 106k vertices) maps its road wheels, sprockets, track strips and lower plates onto the
 # atlas islands MI_Tank_C never uses (bottom-left wheels / track rows, the left side plates; texture_coverage(): with
 # it the two materials cover twice the atlas MI_Tank_C alone does). It used to be drawn a plain dark steel because
-# no `Tank_B` texture came with the model: the 2026-10-09 report "钻头战车的车体少了贴图" (docs/drill-re.md §10).
+# no `Tank_B` texture came with the model: the 2026-10-09 report "钻头战车的车体少了贴图" (docs/re/drill-re.md §10).
 MATERIALS = {'MI_Tank_C': ('edf6vc_drill_c', 'Tank_C_BC.png'), 'MI_Tank_B_CS': ('edf6vc_drill_b', 'Tank_C_BC.png')}
 ALBEDO_TEX = {'Tank_C_BC.png': 'edf6vc_drill_c.dds'}    # each source texture's archive file (one per source)
 STEEL = (62, 64, 60)                                     # dark steel: the albedo of the stock materials no mesh draws
@@ -80,7 +80,7 @@ SPIN_BONE = 'catapi_body'
 DRILL_LENGTH, DRILL_RADIUS = 6.55, 1.55
 # Its base in the model (= the vehicle's frame: x, y up, z forward; src/drill.cpp kDrillBaseY / kDrillBaseZ, the
 # contact probes' axis) and its rotational repeat: the mesh maps onto itself turned 1/DRILL_FOLDS of a turn (its
-# flutes; src/drill.cpp kSpinRepeat caps the drawn turn a frame under it, docs/drill-re.md §4).
+# flutes; src/drill.cpp kSpinRepeat caps the drawn turn a frame under it, docs/re/drill-re.md §4).
 DRILL_BASE = (0.0, 4.21, 3.35)
 DRILL_FOLDS = 16
 # The model's vertex positions are half floats: 4..8 m from the origin one step is 1/256 m, so a stored vertex is up

@@ -1,5 +1,5 @@
 """Developer-only: X-Morph: Defense's human units (pylib/xm_units.py) into the model folders the installer builds them
-from, read from the developer's own copy of the game (its packs, read only; docs/xmorph-port.md). The folders go into
+from, read from the developer's own copy of the game (its packs, read only; docs/notes/xmorph-port.md). The folders go into
 the model pack (obj_model.DEV_MODELS, like sazabi / dreadnought), never into the public repository:
 
     python tools/prep_xmorph.py tracked|wheeled|emplacement|heli|jet|car|mech|infantry [unit ...] [--out DIR] [--game DIR]

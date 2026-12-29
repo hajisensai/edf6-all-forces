@@ -32,7 +32,7 @@
 //    anywhere else (flying, on the way home, thrown off) they eject.
 //  - The bridge: a local player getting out of any of its seats stands on its bridge (dn_bridge), not at the door on the
 //    ground.
-// Online: the plugin's aircraft are each machine's own (docs/online-re.md, "插件飞机 / 无人机的网络身份：没做"): the
+// Online: the plugin's aircraft are each machine's own (docs/re/online-re.md, "插件飞机 / 无人机的网络身份：没做"): the
 // hangars run on the machine that flies the ship (their fighters are that machine's, a sortie its own player's); the
 // bays' poses on the others stay docked; the bridge on every machine for its own player. Each machine draws and collides
 // with the modules its own install fitted (nothing of it is sent: it is the install's, not the ship's state).
@@ -613,7 +613,7 @@ const unsigned char* WorldBody(const unsigned char* wrapper,std::uint32_t id) no
     using BodyFn=const unsigned char*(__fastcall*)(void*,std::uint32_t);
     return reinterpret_cast<BodyFn>((*reinterpret_cast<void***>(w))[0x80/8])(w,id);
 }
-// A wrapper's mass (docs/gravity-re.md §2: GetMass 0x11B13D0, 1 / the motion's inverse mass; 0 for static / keyframed),
+// A wrapper's mass (docs/re/gravity-re.md §2: GetMass 0x11B13D0, 1 / the motion's inverse mass; 0 for static / keyframed),
 // -1 when its code is not as known.
 constexpr unsigned kBodyMass=0x11B13D0;
 const unsigned char kBodyMassHead[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x48,0x8B,0xD9};

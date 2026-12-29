@@ -1,4 +1,4 @@
-"""Arithmetic with the same bits on every machine (docs/streamworld-buildings.md "每台机器同一份字节").
+"""Arithmetic with the same bits on every machine (docs/notes/streamworld-buildings.md "每台机器同一份字节").
 
 What the installer generates out of the shipped building data is part of the room's fingerprint, so two players' runs must
 give the same bytes. IEEE 754 fixes + - * / and the square root to the last bit; the C runtime's sin / cos / hypot (another

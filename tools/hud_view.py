@@ -2,7 +2,7 @@
 the HUD's other languages) into a PNG beside each, over a grey sky and ground, to look at the HUD's layout without the
 game. The text is drawn at the recorded size in the game's own fonts when the game is here (its four fonts, read from
 Root.cpk without writing anything, each character from the first of them that has it, in the order the game loads them
-for the scene's language: docs/hud-re.md §11), else in Windows' own (Consolas, Microsoft YaHei, Yu Gothic).
+for the scene's language: docs/re/hud-re.md §11), else in Windows' own (Consolas, Microsoft YaHei, Yu Gothic).
 
     python tools/hud_view.py DIR
 """

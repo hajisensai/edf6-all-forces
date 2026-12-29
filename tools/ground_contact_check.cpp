@@ -3,7 +3,7 @@
 //
 // The stand-in: the airframe in its pitch plane (x along the nose, y up, the pitch about z) on two wheels 8 m apart
 // (bomber501's gear: nose z +4, mains z -4) 2 m under its centre, over ground that slopes and undulates; the world's
-// gravity 14.7 m/s^2 (the game's, docs/player-jet-re.md); a velocity-level contact solver as Havok's: each wheel's
+// gravity 14.7 m/s^2 (the game's, docs/re/player-jet-re.md); a velocity-level contact solver as Havok's: each wheel's
 // closing speed held at least at a push-out of kBaumgarte of its penetration a step (no restitution), friction up to
 // kFriction of it, 8 sweeps, then the
 // body moves. Each frame the controller writes the body's velocity and spin before the solver steps, as slot 57 and

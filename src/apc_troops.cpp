@@ -1,4 +1,4 @@
-// The X-Morph APC's troops (apc_troops.h, apc_troops_logic.h, docs/feature-apc-troops.md).
+// The X-Morph APC's troops (apc_troops.h, apc_troops_logic.h, docs/plans/feature-apc-troops.md).
 #include "apc_troops.h"
 #include "apc_troops_logic.h"
 #include "command_identity.h"

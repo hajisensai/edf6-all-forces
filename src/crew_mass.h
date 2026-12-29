@@ -1,5 +1,5 @@
 // A soldier's weight, one figure for everything: the collision mass its body has in the physics, the kit included, and
-// the kilograms read off it (soldier_mass.cpp writes the one and reads the other; docs/stores-re.md §12). The user:
+// the kilograms read off it (soldier_mass.cpp writes the one and reads the other; docs/re/stores-re.md §12). The user:
 // 「原版碰撞质量 也要加上武器之类的重量。可以重写原版逻辑」.
 //
 //   effective mass  m' = m0 + kit kg / c        (m0: the SGO's human_character_control_mass, as the game made the body)
@@ -46,7 +46,7 @@ constexpr const Row& RowOf(float stock) noexcept {
 // One wall for every weapon of the game: kKgPerSquareMetre is its thickness times its density, set by the PA-11, an assault
 // rifle of 4 kg whose parts' boxes have 0.698 m^2 (0.73 mm of steel). No class, no weapon and none of a weapon's numbers
 // (damage, magazine, stars) has a say: a weapon or a backpack item is the one model to be seen, once, however many rounds
-// of it there are to throw or place. docs/stores-re.md §12 has the figures of the game's weapons.
+// of it there are to throw or place. docs/re/stores-re.md §12 has the figures of the game's weapons.
 constexpr float kKgPerSquareMetre=5.73f;
 // The surface of a part's box, m^2; `half`: its half sizes, m.
 inline float BoxSurface(const float* half) noexcept {

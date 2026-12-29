@@ -1,5 +1,5 @@
 #pragma once
-// What a seat's stock red aim lines get this frame (crew.cpp AimLines, docs/aim-line-re.md): kept from the game's own
+// What a seat's stock red aim lines get this frame (crew.cpp AimLines, docs/re/aim-line-re.md): kept from the game's own
 // reading of the seat only, so it is checked without the game (tools/aim_line_want_check.cpp).
 //
 // Who holds the seat is the seat's rider as an NPC test sees it (npcai.cpp NpcInSeat), not the rider's object class: a

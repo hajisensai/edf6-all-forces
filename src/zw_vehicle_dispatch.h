@@ -1,4 +1,4 @@
-// The Vehicler's vehicles made and handed out, host-authoritative (docs/newclass-re/vehicler-plan.md §2.2, §2.3, §3.3, §5 M2).
+// The Vehicler's vehicles made and handed out, host-authoritative (docs/re/newclass/vehicler-plan.md §2.2, §2.3, §3.3, §5 M2).
 // The interface M3 (vehicler_start: the start seat, the NPC driver-seat filter) and M4 (vehicler_logistics: the resupply)
 // call; the implementation is zw_vehicle_dispatch.cpp, the plan's pure part zw_vehicle_dispatch_logic.h.
 //

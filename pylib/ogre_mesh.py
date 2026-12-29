@@ -1,4 +1,4 @@
-"""Ogre 1.x binary meshes and skeletons as X-Morph: Defense ships them (docs/xmorph-port.md).
+"""Ogre 1.x binary meshes and skeletons as X-Morph: Defense ships them (docs/notes/xmorph-port.md).
 
 The game's meshes carry the stock '[MeshSerializer_v1.41]' header (map chunks, props) or EXOR's own
 '[ExorSerializer_v1.41]' (units): the same chunk layout, so one reader takes both; skeletons are

@@ -1,6 +1,6 @@
 """The BMPT "Terminator" (T-72 chassis, twin 2A42 and four Ataka tubes).
 
-When the War Thunder model folder is there (models/wt_bmpt: pylib/wt_tracked.py, docs/wt-tracked-models.md) every
+When the War Thunder model folder is there (models/wt_bmpt: pylib/wt_tracked.py, docs/notes/wt-tracked-models.md) every
 function below builds from it; else the original procedural exterior that follows: no downloaded mesh and no stock hull
 relabelled BMPT. Proportions/configuration follow US Army ARMOR, Summer 2022, Grau and
 Bartles: 6.7 x 3.8 x 3.4 m, twin 30 mm cannon and four Ataka missile tubes.

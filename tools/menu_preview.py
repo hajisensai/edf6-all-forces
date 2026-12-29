@@ -1,6 +1,6 @@
 """The unified model files of the support soldiers: each AI template the battle spawns (OBJECT/N60x_*.SGO and its
 _LEADER) written into Mods as the same file with the keys only the room / HQ 3D preview's menu renderer reads added
-(pylib/menu_model.py, docs/unified-model-re.md). The plugin's preview (src/room_preview.cpp) shows a soldier from the very
+(pylib/menu_model.py, docs/re/unified-model-re.md). The plugin's preview (src/room_preview.cpp) shows a soldier from the very
 file the battle loads (app:/object/<template>.sgo), and the plugin's hook makes the menu read menu_animation_model where
 the battle reads animation_model. Selectable ground hulls use their own menu descriptors derived from the installed
 vehicle; their battle SGOs belong to the native game and the vehicle/optics installers.

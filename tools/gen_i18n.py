@@ -1,4 +1,4 @@
-"""The plugins' translations (docs/i18n.md): collects the msgids of the sources and writes the C++ catalog.
+"""The plugins' translations (docs/notes/i18n.md): collects the msgids of the sources and writes the C++ catalog.
 
   msgids    EDF_TR(L"...") and N_(L"...") in src/, autoturret/, common/ (C++; adjacent literals joined, escapes decoded), and
             the Chinese side of tr('中文', 'English') in tools/ and pylib/ (Python: its English stays inline)

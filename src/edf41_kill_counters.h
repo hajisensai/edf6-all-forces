@@ -1,6 +1,6 @@
 // The EDF4.1 port's own kill counters, in the order the battle record shows them (pylib/edf41kills.py COUNTERS: the
 // same names; tools/selftest.py edf41_kill_counters_plugin_table checks the two agree). Each is an AchievementVariable the
-// installer adds to Mods/ETC/ACHIEVEMENT.SGO and the 4.1 objects' game_object_kill_counter (docs/kill-counter-re.md).
+// installer adds to Mods/ETC/ACHIEVEMENT.SGO and the 4.1 objects' game_object_kill_counter (docs/re/kill-counter-re.md).
 #pragma once
 
 namespace killcount {

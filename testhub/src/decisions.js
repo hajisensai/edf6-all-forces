@@ -264,7 +264,7 @@ export async function addDecisions(env, list, now) {
     .bind(d.id, d.kind, d.title, d.ask, d.pros, d.cons, d.choices, d.source, d.original, d.rec, now)));
   const added = [];
   const skipped = [];
-  rows.forEach((d, i) => (res[i]?.meta?.changes === 1 ? added : skipped).push(d.id));
+  rows.forEach((d, i) => (res[i]?.meta?.changes ? added : skipped).push(d.id));
   return { added, skipped };
 }
 
@@ -302,7 +302,7 @@ export async function submitDecision(env, me, id, { v, text: note, base }, now) 
       const done = typeof base === 'string'
         ? await env.DB.prepare(SET_VERDICT_IF_SQL).bind(...args, base).run()
         : await env.DB.prepare(SET_VERDICT_SQL).bind(...args).run();
-      if (done.meta.changes !== 1) throw new HttpError(409, typeof base === 'string' ? 'verdict_conflict' : 'decision_closed');
+      if (!done.meta.changes) throw new HttpError(409, typeof base === 'string' ? 'verdict_conflict' : 'decision_closed');
     }
   } else if (!msg) {
     throw new HttpError(400, 'empty_note');
@@ -357,7 +357,7 @@ async function uploadFiles(request, env, me, id, now) {
     await env.FILES.put(key, await f.arrayBuffer(), { httpMetadata: { contentType: type } });
     const entry = { name, type, key, bytes: f.size, ...(agent ? {} : { by: 'dev' }) };
     const done = await env.DB.prepare(APPEND_FILE_SQL).bind(id, JSON.stringify(entry), now, DECISION_LIMITS.filesMax).run();
-    if (done.meta.changes !== 1) {
+    if (!done.meta.changes) {
       await env.FILES.delete(key);
       throw new HttpError(409, 'files_changed');
     }
@@ -392,7 +392,7 @@ async function deleteFile(env, id, n) {
   if (!list[n]) throw new HttpError(404, 'not_found');
   const [gone] = list.splice(n, 1);
   const done = await env.DB.prepare(REPLACE_FILES_SQL).bind(id, JSON.stringify(list), Date.now(), r.files).run();
-  if (done.meta.changes !== 1) throw new HttpError(409, 'files_changed');
+  if (!done.meta.changes) throw new HttpError(409, 'files_changed');
   await env.FILES.delete(gone.key);
   return gone.name;
 }

@@ -34,7 +34,7 @@ void SupportVariantHello(std::uint32_t* ext,unsigned char* bloom32) noexcept;
 // added once to Mods/Plugins/EDF6VehicleCrew.variants_pending.txt; the installer (menu 7 or 1, the game closed) makes
 // every file listed there from its name (tools/support_loadout.py) and clears the list. Logged.
 void NoteMissingVariant(const wchar_t* file,const char* why) noexcept;
-// --- Crew colours (support_dispatch.cpp; docs/feature-2026-10-12-room-loadout-menu.md 阶段 5) ---
+// --- Crew colours (support_dispatch.cpp; docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 5) ---
 // The variant (support_loadout.h LookVariant, kVariantApplied as the host decides it for a squad's soldier) of a real crew
 // soldier of `catalog` (a SupportCallKey entry, or support_net.h kMissionCrewCatalog) made from soldier `resource`: the
 // colours SupportCrewColour_<KEY> / SupportCrewColour give it (SupportConfig::CrewLook). 0: stock, nothing wanted.

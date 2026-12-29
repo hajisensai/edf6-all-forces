@@ -1,4 +1,4 @@
-// The exhaust plumes on what they strike (plume_heat.h; docs/plume-heat.md).
+// The exhaust plumes on what they strike (plume_heat.h; docs/notes/plume-heat.md).
 //
 // Per nozzle every kTraceFrames frames (and at most kTracesPerFrame nozzles a frame): the plume's exit from the throttle
 // (plume_logic.h ExitOf), its axis cast up to the jet's reach: the map (terrain and buildings: heli.h MapRay, two more

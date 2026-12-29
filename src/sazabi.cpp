@@ -1,4 +1,4 @@
-// The Sazabi (docs/gundam-plan.md, docs/sazabi-re.md): a 25.6 m mobile suit the player pilots, on the V506 heli body like
+// The Sazabi (docs/plans/gundam-plan.md, docs/re/sazabi-re.md): a 25.6 m mobile suit the player pilots, on the V506 heli body like
 // the player jets (playerjet.cpp), told apart by its mark (body506.cpp kMarks: 7401-7499; tools/make_sazabi.py writes
 // EDF6VC_SAZABI.SGO). The plugin never crews it (crew.cpp Crew) and never flies it as a heli (heli.cpp); with the player
 // in seat 0 it walks and flies it, in two stages a frame like the player jets:
@@ -13,7 +13,7 @@
 //    heading (body506.h BodyAttitude). Empty, nothing is written: the stock body holds it.
 // Every frame (empty too) its bones are posed (sazabi_pose.h: gait, flight, landing, the rifle aimed, the tomahawk
 // stowed): the local matrices written; the engine composes the worlds (its slot 45, SetWorld 0x1100B90, from the
-// model's origin) and draws them (slot 3, 0x1100F10), a frame late at worst (docs/sazabi-re.md §2). The plugin
+// model's origin) and draws them (slot 3, 0x1100F10), a frame late at worst (docs/re/sazabi-re.md §2). The plugin
 // composes none itself: SetWorld called with the vehicle matrix (veh+0x60, the box's centre, 12.7 m over the soles,
 // not the model's origin) drew the mech that much too high every other frame, two of it flickering (2026-10-07).
 // Its arms (the beam rifle, the shield missiles, the tomahawk and the shield's guard, the funnels, the chest's mega
@@ -32,6 +32,7 @@
 #include "map.h"
 #include "memory.h"
 #include "sazabi_arms.h"
+#include "melee_contact.h"
 #include "sazabi_assist.h"
 #include "sazabi_flames.h"
 #include "sazabi_flight.h"
@@ -101,6 +102,7 @@ struct Mech {
     float prev[3]{},measured[3]{},omega[3]{};
     float heading=0.0f,aimPitch=0.0f,yawRate=0.0f,feetClear=0.0f;
     fl::State fl{};                     // its walk and flight: velocity, in the air, the thrusters' gauge (sazabi_flight.h)
+    fl::Support support{};
     float sinceBurst=1e3f;              // s since its last burst (a dash or a jump begun): the flames' (sazabi_flames.h)
     const void* bones=nullptr;          // the instance's bone array the records below were found in
     unsigned char* rec[sazabi::kBoneCount]{};
@@ -109,6 +111,8 @@ struct Mech {
     sazabi::Anim anim{};                // the animator's own state (sazabi_anim.h: every machine steps its own)
     ULONGLONG animMs=0;                 // the game clock at its last step
     sazabi::Pose posed{};             // this mech's last pose, also used before its next pose is composed
+    float boomLength=0,boomVelocity=0,shoulder=0,shoulderVelocity=0;
+    float pivotY=0,verticalLag=0,steeringLag=0;
     float viewBack=-1.0f,viewSide=0.0f,viewFloor=0.0f;   // its camera's boom as the map leaves it (sazabi_camera.inc Boom)
     exhaust::BodyTrack track{};         // the body's matrix last frame and now (sz_root's world carried: RootFrame)
     float root[16]{},rootInv[16]{};     // sz_root's world this frame, and its inverse
@@ -122,7 +126,9 @@ Mech mechs[kMaxMechs]{};
 OriginShiftHook originShift([](const float* off) noexcept {
     for(Mech& m:mechs) {
         Arms& a=m.arms;
-        for(float* p:{m.prev,a.aim,a.lock,a.assist,a.axePoint,a.lastBlade})AddOffset(p,off);
+        if(m.boomLength>0)m.pivotY+=off[1];
+        for(float* p:{m.prev,a.aim,a.lock,a.assist,a.axePoint})AddOffset(p,off);
+        for(auto& p:a.lastBlade)AddOffset(p,off);
         for(Funnel& f:a.funnels)if(f.phase!=FunnelPhase::docked)
             for(float* p:{f.at,f.p0,f.p1,f.p2,f.p3})AddOffset(p,off);
         sazabi_net::State& s=m.net.state;   // kept and played (or sent again) over the next frames
@@ -226,7 +232,7 @@ bool Rig(Mech& m,unsigned char* v) noexcept {
     m.rigOk=true;
     Log("SAZABI v=%p rig: %d bones, pelvis at %.2f m, rifle muzzle (%.2f,%.2f,%.2f)",v,sazabi::kBoneCount,
         m.rig.joint[sazabi::kPelvis][1],m.rig.joint[sazabi::kMuzzle][0],m.rig.joint[sazabi::kMuzzle][1],m.rig.joint[sazabi::kMuzzle][2]);
-    // Where the frames are in the world (docs/sazabi-re.md §3: the MAB's seat, door and camera hang on `mdl`).
+    // Where the frames are in the world (docs/re/sazabi-re.md §3: the MAB's seat, door and camera hang on `mdl`).
     const unsigned char* mdl=BoneRecord506(inst,L"mdl");
     const float* p=reinterpret_cast<const float*>(v+kPosition);
     const float* rw=reinterpret_cast<const float*>(m.rec[sazabi::kRoot]+kBoneWorld506);
@@ -289,8 +295,9 @@ void Board(Mech& m,unsigned char* v,bool npc) noexcept {
     if(!m.insetSaved){m.savedInset=At<float>(v,kAreaInset);m.insetSaved=true;}
     const float* f=reinterpret_cast<const float*>(v+kMatrix)+8;
     m.heading=std::atan2(f[0],f[2]);
-    m.aimPitch=0.0f;
+    m.aimPitch=-0.105f;
     std::memcpy(m.fl.vel,m.measured,12);
+    m.support={};
     m.fl.air=m.feetClear==kNoGround || m.feetClear>fl::kOffGround;
     m.fl.boostHeld=true;m.fl.ascendHeld=true;   // a button held while boarding is no press
     Log("SAZABI v=%p boarded by %s: hp %.0f/%.0f, %s, %.1f m over the ground, thrusters %.0f%%",v,npc ? "an NPC" : "the player",
@@ -299,7 +306,7 @@ void Board(Mech& m,unsigned char* v,bool npc) noexcept {
 
 void Leave(Mech& m,unsigned char* v,bool alive,const char* how) noexcept {
     DropArms(m);
-    m.viewBack=-1.0f;
+    m.viewBack=-1.0f;m.boomLength=m.boomVelocity=m.shoulder=m.shoulderVelocity=m.steeringLag=0;
     DropView(v);   // only this mech returns to its stock camera
     m.driven=false;m.npc=false;m.active=false;
     if(m.insetSaved && alive)Put<float>(v,kAreaInset,m.savedInset);
@@ -316,7 +323,9 @@ void Fly(Mech& m,unsigned char* v,const Controls& c,float dt) noexcept {
     p.gravity=Cfg().sazabiGravity;p.thrusterSec=Cfg().sazabiThrusterSec;p.regen=Cfg().sazabiThrusterRegen;
     fl::Input in;
     in.forward=c.forward;in.right=c.right;in.ascend=c.ascend;in.boost=c.dash;in.descend=c.descend;
-    const float feet=m.feetClear==kNoGround ? fl::kNoGround : m.feetClear;
+    const float raw=m.feetClear==kNoGround ? fl::kNoGround : m.feetClear;
+    const float feet=m.support.Resolve(raw,m.fl.vel[1],m.measured[1],dt,c.ascend>fl::kLiftOff);
+    if(feet!=fl::kNoGround)m.feetClear=feet;
     const fl::Events ev=fl::Step(m.fl,in,m.heading,feet,dt,p);
     m.sinceBurst=ev.jumped || ev.burst ? 0.0f : m.sinceBurst+dt;
     const float* at=m.rootOk ? m.root+12 : nullptr;
@@ -356,7 +365,7 @@ void Report(Mech& m,const unsigned char* v,const Controls& c,ULONGLONG ms) noexc
         "in(f %.2f r %.2f turn %.2f asc %.2f)",v,m.fl.air ? "AIR" : "GROUND",m.fl.vel[0],m.fl.vel[1],m.fl.vel[2],m.feetClear,
         m.heading/sazabi::kDeg,m.aimPitch/sazabi::kDeg,m.fl.gauge*100.0f,m.fl.boosting,m.fl.overheat,p[0],p[1],p[2],At<float>(v,kHp),c.forward,
         c.right,c.turn,c.ascend);
-    // the frames' axes in the world (docs/sazabi-re.md: what the bones' worlds are against the body), the funnels
+    // the frames' axes in the world (docs/re/sazabi-re.md: what the bones' worlds are against the body), the funnels
     const float* vm=reinterpret_cast<const float*>(v+kMatrix);
     const float* mz=reinterpret_cast<const float*>(m.rec[sazabi::kMuzzle]+kBoneWorld506);
     Log("SAZABI v=%p axes body x(%.2f,%.2f,%.2f) z(%.2f,%.2f,%.2f) root x(%.2f,%.2f,%.2f) z(%.2f,%.2f,%.2f) at (%.1f,%.1f,%.1f) "
@@ -418,28 +427,37 @@ void Drive(Mech& m,unsigned char* v,ULONGLONG ms) noexcept {
     if(m.heading>sazabi::kPi)m.heading-=2.0f*sazabi::kPi;
     if(m.heading<-sazabi::kPi)m.heading+=2.0f*sazabi::kPi;
     m.aimPitch=Clamp(m.aimPitch+c.pitch,-kAimMost,kAimMost);
-    if(!npc)Boom(m,dt);         // the camera's boom kept out of the ground and the buildings (sazabi_camera.inc)
     if(!npc) {
+        // Manual look is immediate. Only the turn added by a melee assist is damped.
+        m.steeringLag*=std::exp(-dt*(arms.primary || arms.cannon ? 18.0f : 7.5f));
+        Boom(m,dt);
+
         const float yaw=m.heading,pitch=m.aimPitch;
         Assist(m,v,dt);
         if(yaw!=m.heading || pitch!=m.aimPitch)Boom(m,0); // retract on the final ray without easing twice
     }
     Fly(m,v,c,dt);
+    const float beforeCut=m.heading;
+    if(m.rootOk)Tomahawk(m,v,arms,dt);
+    if(!npc && beforeCut!=m.heading) {
+        m.steeringLag=Clamp(m.steeringLag+sazabi::assist::WrapPi(m.heading-beforeCut),-0.23f,0.23f);
+        Boom(m,0);
+    }
     const float nose[3]={std::sin(m.heading),0.0f,std::cos(m.heading)},up[3]={0.0f,1.0f,0.0f};
     BodyAttitude(v,nose,up,kAttitudeGain,kAttitudeMost,m.omega);
-    // The heli stays out of it (docs/heli-input-re.md §2a), and the move area's clamp too (playerjet.cpp).
+    // The heli stays out of it (docs/re/heli-input-re.md §2a), and the move area's clamp too (playerjet.cpp).
     Put<float>(v,kInLateral,0.0f);Put<float>(v,kInForward,0.0f);Put<float>(v,kInYaw,0.0f);
     Put<float>(v,kInThrottle,0.0f);Put<float>(v,kInW,1.0f);
     Put<float>(v,kAreaInset,kNoInset);
     m.active=true;
-    if(!npc)PublishView(m,v);   // the camera the look-at hook places (sazabi_camera.inc)
     Animate(m,dt,true);
     Aim(m);                     // the aim point, the arm onto it
     ArmsStep(m,v,arms,dt);
     Pose(m,v);
     SweepAxe(m,v);
+    if(!npc)PublishView(m,v);
     // the thrusters push while it climbs, dashes or flies on
-    const float thrust=m.fl.boosting || m.fl.climbing ? 1.0f : m.fl.air ? Clamp(Len(m.fl.vel)/Cfg().sazabiFly,0.0f,1.0f)*0.4f : 0.0f;
+    const float thrust=m.fl.boosting || m.fl.climbing || m.arms.lunging ? 1.0f : m.fl.air ? Clamp(Len(m.fl.vel)/Cfg().sazabiFly,0.0f,1.0f)*0.4f : 0.0f;
     ArmsFire(m,v,arms,thrust,dt);
     Footsteps(m);
     if(!npc)PublishCue(m);
@@ -470,7 +488,8 @@ bool SazabiCamera(const unsigned char* seat,const float* wasEye,const float* was
     const ULONGLONG now=GameMs();
     float dir[3];
     ViewRay(w,Where(w.vehicle),eye,dir);
-    for(int k=0;k<3;++k){look[k]=eye[k]+dir[k]*100.0f;if(!std::isfinite(eye[k]) || !std::isfinite(look[k]))return false;}
+    CameraLook(w,eye,dir,look);
+    for(int k=0;k<3;++k)if(!std::isfinite(eye[k]) || !std::isfinite(look[k]))return false;
     // Debug: what the camera held when fetched (the game's work on the last placement) against this placement
     static ULONGLONG logAt=0;
     if(Cfg().debug && now-logAt>=1000 && wasEye && wasLook) {

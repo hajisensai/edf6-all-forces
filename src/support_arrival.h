@@ -1,5 +1,5 @@
 // The support units' arrival and departure as they are seen (support_arrival.cpp; the pure part support_arrival_logic.h;
-// docs/support-deployment.md "入场 / 离场"). Game thread only. Every machine plays its own copy's from the plan and the
+// docs/notes/support-deployment.md "入场 / 离场"). Game thread only. Every machine plays its own copy's from the plan and the
 // hull's place (the canopies, the retro's flames, the drill transport's draw offset are local visuals); only the machine
 // that runs the hull (OnlineRunsHere: the host, offline this one) writes its velocity.
 #pragma once

@@ -25,7 +25,11 @@ struct ShockRingEvent;   // gpufx_shockring.h: a caller of QueueShockRing includ
 bool Install() noexcept;
 // Game thread, once a frame (crew.cpp SharedFrameTick): the pool's step, the test emitter, the publish to the renderer.
 void Tick() noexcept;
-// Mission shutdown (mission.cpp): our particles and the test anchor are dropped.
+// Game thread. Rain reaching this listener, and nearby eave runoff (0..1).
+void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept;
+// Revoke the mission tokens before the resource group is released.
+void RevokeScene() noexcept;
+// On the next preload, drop particles and the previous test anchor.
 void Reset() noexcept;
 
 // Whether Install hooked EffectGenUtil::Explosion 0x2E5ED0 (its prologue is a jump now: edf41classes' fingerprint).
@@ -42,7 +46,7 @@ void QueueModelPuff(const ModelPuffEvent& e) noexcept;
 // Non-explosive solid rounds only, from the shared HitSeen recorder. Copy vectors
 // before taking any lock. Only the game thread looks up the map's surface.
 bool StrikeLayersEnabled() noexcept;
-void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept;
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy,bool ricochet=false) noexcept;
 struct ShotEvent {
     float pos[3];        // the muzzle
     float dir[3];        // the bore (unit)
@@ -53,6 +57,16 @@ struct ShotEvent {
     bool rapid=false;    // a machine gun / autocannon
     bool rail=false;     // electric discharge, no powder smoke
     bool repeat=false;   // within the same gun's smoke holdoff
+    float calibre=0.0f;  // gun_punch.h CalibreOf, mm; > 0: the sample guns' own fire and bend (gpufx_shot.h)
+    float cycle=0.0f;    // the gun's firing interval, s (with calibre)
+    bool flame=false;
+    const void* gun=nullptr;
+    const void* hull=nullptr;
+    const void* control=nullptr;
+    unsigned muzzle=0;
+    float dustYield=1.f; // dry loose ground = 1, water = 0
+    bool aimed=false;    // this machine's player looks through this vehicle's sight or in first person (with calibre)
+    float dustLife=1.f;   // settling time multiplier from loose material and surface film
 };
 
 // One per native call, including nested shots. Temporarily suppress a stock
@@ -62,6 +76,7 @@ struct PendingShot {
     void* effect=nullptr;
     unsigned emitter=0,epoch=0;
     bool reserved=false;
+    bool heatOnly=false;   // never suppress or replay a stock flash for a sensor sample
 };
 void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept;
 void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexcept;
@@ -82,10 +97,12 @@ void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[
 void QueueShockRing(const ShockRingEvent& e) noexcept;
 
 bool InstallWorld() noexcept;
-// Any thread: whether `pos` is inside a cloud bank of the world's clouds (gpufx_world.h CloudCover: the map preset's
-// deterministic field, the same on every machine; the holes jets blow in the drawn puffs are not counted). False with
-// the world off (GpuFxWorld=0, GpuFx off) or a map without clouds (caves).
+// Any thread: the stable mission cloud field for air drops and departures.
+// Uses the base preset and room origin, independent of local GPU options,
+// density, visual clock and wake holes. Cloudless maps still return false.
 bool GpuFxCloudCover(const float pos[3]) noexcept;
+// The advected visual field. Respects local cloud density and graphics switches.
+bool GpuFxVisualCloudCover(const float pos[3]) noexcept;
 
 // Any thread: hot gas shimmering this frame (plume_heat.cpp: an engine's exhaust, each frame it burns). The capsule
 // from `at` along `axis` for `length` m, `radius` m wide, at `tempK` (gpufx_heat.h Strength: none below ~450 K).

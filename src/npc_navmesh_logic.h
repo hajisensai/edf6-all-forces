@@ -1,4 +1,4 @@
-// The soldiers' walk along the stock navmesh (docs/npc-navmesh-re.md §5): the decisions the native glue
+// The soldiers' walk along the stock navmesh (docs/re/npc-navmesh-re.md §5): the decisions the native glue
 // (src/npc_navmesh.cpp) takes each frame, pure so they are tested offline (tests/npc_navmesh_logic_test.cpp).
 // The corners are the agent's own (ai::Character +0x290 / +0x2A0, 16 bytes each: world x y z w); corner[0] is where the
 // path starts, the last where it ends (at the goal, or at the navmesh's edge when the goal is off it).
@@ -161,7 +161,7 @@ inline bool Stalled(Progress& p,const float* pos,std::uint64_t ms) noexcept {
     return ms-p.since>=kStallMs;
 }
 
-// The vehicles' bodies are not in the navmesh (docs/npc-navmesh-re.md §5): the path ahead checked against them, leg by
+// The vehicles' bodies are not in the navmesh (docs/re/npc-navmesh-re.md §5): the path ahead checked against them, leg by
 // leg from the walker (`pos`, heading for corner k), kHullAhead m of it over kHullLegs legs at most, kHullUp above the
 // legs' ends; `clear(a,b)` whether the segment a-b misses every vehicle's bodies (npcai.cpp HullClear). The first leg a
 // body blocks: the corner it ends at (k..n-1); -1 the path ahead is clear.

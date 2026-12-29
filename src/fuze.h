@@ -1,13 +1,13 @@
 // The plugin missiles' warhead safety (missile.cpp): a warhead is armed only while its burst cannot reach its own
 // launcher. The burst is the stock one: the round's ApplyAreaDamage (0x542670 from the hit 0x232689 or the expiry 0x236853)
 // is an AABB query of radius GDI+0x58 = core+0x788 (copied from AmmoExplosion core+0xA20 by the init, 0x2320A9 -> 0x2320BD)
-// round the burst point (src/edf41robo.cpp, docs/decoy-blast-re.md §1.1), and a player's vehicle weapon carries the
-// friendly-fire flag (weapon+0x8B6 -> core+0xA26 -> GDI+0x60 0x20: no team filter, docs/swarm-team-re.md), so the
+// round the burst point (src/edf41robo.cpp, docs/re/decoy-blast-re.md §1.1), and a player's vehicle weapon carries the
+// friendly-fire flag (weapon+0x8B6 -> core+0xA26 -> GDI+0x60 0x20: no team filter, docs/re/swarm-team-re.md), so the
 // launcher's own bodies are in it. The user, 2026-10-26: 「天启导弹打到自己是指会在自己身上爆炸，射不出去」: locked on
 // something 12.5 m off, the proximity fuse (6.6 m off its lock point) went off 7 frames out of the pod, 6.8 m from the
-// Apocalypse, and its 12 m blast took 175 off the tank, every shot (docs/feedback-2026-10-25-missiles.md 后续 3).
+// Apocalypse, and its 12 m blast took 175 off the tank, every shot (docs/feedback/feedback-2026-10-25-missiles.md 后续 3).
 // A round without that flag (an NPC's weapon: RideAi clears it) has the stock team filter and is armed from the pod.
-// Unarmed, the proximity fuse holds and a hit is a dud (docs/feedback-2026-11-21-missile-dud.md), as a real missile
+// Unarmed, the proximity fuse holds and a hit is a dud (docs/feedback/feedback-2026-11-21-missile-dud.md), as a real missile
 // inside its arming distance strikes without bursting. A MissileBullet01 hit shows three things, each the round's own:
 //  - its damage: core+0xAF4 0x10 off makes the hit 0x232616 take the single-target 0x543920 instead of the area damage;
 //  - its sound: AmmoHitSe (the preset at core+0xA70; common_damages_explode_* on 106 of the 113 stock missile weapons)

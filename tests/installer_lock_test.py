@@ -1,4 +1,4 @@
-"""The review fixes of the room loadout menu on the installer side (docs/feature-2026-10-12-room-loadout-menu.md 阶段 R):
+"""The review fixes of the room loadout menu on the installer side (docs/plans/feature-2026-10-12-room-loadout-menu.md 阶段 R):
   - the ledger (pylib/ledger.py) merges what an object changed into the file as it is when it saves: an object loaded
     before another process (the background generator) saved never writes that process's entries back out;
   - every installer flow that writes Mods holds the generator's lock (waits for a running generator, then refuses with

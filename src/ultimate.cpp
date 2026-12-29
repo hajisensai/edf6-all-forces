@@ -1,4 +1,4 @@
-// The ultimate strike (docs/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也
+// The ultimate strike (docs/plans/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也
 // 没关系」「清一片区域的终极技能」): the satellite call EDF6VC_CALL_ULTIMATE's fire (airstrike.cpp, the satellite's fire
 // state) starts it; UltimateTick plays it a frame at a time from src/ultimate_plan.h's timeline and seed.
 //  - rounds: the plugin's DemoIndirectFire SGOs (jet_bay.cpp EmcFire, kEmcFiles ult*; tools/make_ultimate.py), owned by the
@@ -58,7 +58,7 @@ int FaultLog(const char* where,const EXCEPTION_POINTERS* e) noexcept;   // jet.c
 namespace {
 using namespace ultimate;
 
-// ---- the sky: the light fade manager (docs/plan-2026-10-19-ultimate.md §天色) ----
+// ---- the sky: the light fade manager (docs/plans/plan-2026-10-19-ultimate.md §天色) ----
 // The manager: *(EDF+0x20B34A0), made per scene (ctor 0x5BC830); 0x5BEFA0 would make one when there is none, so it is read,
 // never asked for. EnvFade 0x5C1160(mgr, type, const float4* target, float seconds): the missions' EnvFadeAnimation (its
 // script thunks 0x1A5FB0 / 0x1D4430 pass the seconds as they are; MISSION.AC calls it with 3, 5, 20 s). Its types write the

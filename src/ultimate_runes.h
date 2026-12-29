@@ -1,5 +1,5 @@
 // The ultimate strike's rune column, the pure part (src/ultimate.cpp draws it with gpufx shapes, tools/ultimate_check.cpp
-// checks it; no game, no gpufx in here). The maintainer, 2026-11-28 (docs/feedback-2026-11-28-tianfa-blackhole.md), of the
+// checks it; no game, no gpufx in here). The maintainer, 2026-11-28 (docs/feedback/feedback-2026-11-28-tianfa-blackhole.md), of the
 // web game Small Magic's "Explosion": 「咱们的天罚换成这个特效，这个帅多了」. Its look as described, made here from nothing
 // of that game's (its code and assets are under its own licence: none of them is used):
 //   build    rune circles stack up from the ground one layer at a time (each its own size, turn, colour and glyphs; the

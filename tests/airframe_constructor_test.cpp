@@ -1,5 +1,7 @@
 // Production shape selection at the native constructor's pre-mission mark=0.
+#define EDF6_TEST_AIRCRAFT_CLASS 1
 #include "../src/body506.cpp"
+#include "../src/aircraft_class.cpp"
 #include <cstdio>
 #include <cstdlib>
 #include "../src/edf_layout.h"
@@ -17,12 +19,26 @@ const Config& Cfg() noexcept { Unused(); static Config c; return c; }
 bool JetBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
 bool JetHeldStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
 bool SubBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
-bool PlayerJetBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
+int flightCalls=0;
+bool PlayerJetBodyStep(unsigned char*,float*,float*) noexcept {++flightCalls;return false;}
+namespace aircraft {
+void __fastcall FixedWingInput(void*,std::uintptr_t,void*,void*) noexcept {Unused();}
+unsigned char* __fastcall FixedWingSeat(void*,void*) noexcept {Unused();return nullptr;}
+void __fastcall FixedWingRide(void*,bool) noexcept {Unused();}
+}
+namespace kick {
+void __fastcall FixedWingFire(unsigned char*,unsigned char*) noexcept {Unused();}
+}
+int factories=0;
+bool edf41c::AddFactory(const wchar_t* name,CreateFn fn) noexcept {
+    ++factories;
+    return !std::wcscmp(name,L"EDF6VC_FixedWing") && fn==&aircraft::Create;
+}
 bool SazabiBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
 bool DreadnoughtBodyStep(unsigned char*,float*,float*) noexcept { Unused(); return false; }
 float MapRay(const float*,const float*,float*) noexcept { Unused(); return false; }
 bool SubMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { Unused(); return false; }
-bool PlayerJetMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { Unused(); return false; }
+bool PlayerJetMessage(unsigned char*,std::uint32_t msg,void*,MessageRestore*) noexcept {return msg==kMsgDie;}
 bool PrimerMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { Unused(); return false; }
 bool SazabiMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { Unused(); return false; }
 bool DreadnoughtMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { Unused(); return false; }
@@ -36,7 +52,8 @@ void Jump(std::size_t at,std::uintptr_t fn) {
     const unsigned char prefix[]={0xFF,0x25,0,0,0,0};
     std::memcpy(image+at,prefix,6);std::memcpy(image+at+6,&fn,8);
 }
-void Check(bool yes,const char* why) { if(!yes){std::printf("FAIL %s\n",why);std::exit(1);} }
+int tests=0;
+void Check(bool yes,const char* why) { ++tests;if(!yes){std::printf("FAIL %s\n",why);std::exit(1);} }
 }
 }
 int main() {
@@ -75,6 +92,52 @@ int main() {
     Check(AirframeShape(vehicle)==nullptr,"implausible part count fails closed");
     Put<std::size_t>(vehicle,0x13A8,1);
     Check(AirframeShape(vehicle)==nullptr,"only the stand-in: no airframe");
+    // Production factory and vtables. No native game code runs here. In
+    // particular the legacy table and rotor functions are deliberately blank.
+    for(const auto& p:aircraft::kExpected)std::memcpy(image+p.rva,p.bytes,sizeof p.bytes);
+    auto** base=reinterpret_cast<void**>(image+kVtHeliBase);
+    auto** aux=reinterpret_cast<void**>(image+aircraft::kAuxTable);
+    base[-1]=image+0x1C89EB8;aux[-1]=image+0x1C89EE0;
+    base[1]=image+0x64FAE0;aux[0]=image+0x64F978;
+    base[5]=image+0x653680;base[46]=image+0x6530E0;base[61]=image+0x650010;
+    image[aircraft::kInit]^=1;
+    Check(!aircraft::Install() && factories==0,"wrong initializer disables the independent factory");
+    image[aircraft::kInit]^=1;
+    Check(aircraft::Install() && aircraft::Install() && factories==1,"register exactly once");
+    alignas(16) unsigned char jet[aircraft::kBytes+16]{};
+    jet[aircraft::kBytes]=0xF5;jet[0x2020]=jet[0x2021]=1;
+    aircraft::Complete(jet);
+    auto** vp=At<void**>(jet,0);
+    auto** iface=At<void**>(jet,0x120);
+    Check(vp!=base && vp!=reinterpret_cast<void**>(image+kVt506) && aircraft::OwnTable(vp) &&
+          !Heli506Vtable(vp) && iface!=aux && vp[-1]==base[-1] && iface[-1]==aux[-1],"distinct class and both base locators");
+    Check(vp[1]==reinterpret_cast<void*>(&aircraft::Destroy) && iface[0]==reinterpret_cast<void*>(&aircraft::DestroyAux),
+          "both deleting destructors own the extended allocation");
+    Check(vp[9]==reinterpret_cast<void*>(&aircraft::Message) && vp[57]==reinterpret_cast<void*>(&aircraft::Physics) &&
+          vp[55]==reinterpret_cast<void*>(&aircraft::FixedWingInput) && vp[49]==reinterpret_cast<void*>(&aircraft::FixedWingSeat) &&
+          vp[50]==reinterpret_cast<void*>(&aircraft::FixedWingRide) && vp[48]==reinterpret_cast<void*>(&kick::FixedWingFire),
+          "distinct input, boarding, ride, physics, damage and shot entries");
+    Check(!At<unsigned short>(jet,0x2020) && At<int>(jet,0x16D0)==3 && jet[aircraft::kBytes]==0xF5,
+          "holder groups, triggers and allocation limit");
+    Check(aircraft::Dedicated(jet) && BodyOf(jet)==PluginBody::playerJet && BodyMark(jet)==0,"identity before mission_setup");
+    for(float mark:{7201.f,7202.f,7001.f,7101.f,7401.f,1.f,7201.5f}) {
+        const bool player=mark==7201.f || mark==7202.f;
+        Put<float>(jet,kSpeedGain,mark);
+        Check(aircraft::Dedicated(jet) && BodyOf(jet)==PluginBody::playerJet && BodyMark(jet)==(player ? mark : 0.f),
+              "wrong setup cannot give another module control");
+        Put<void*>(vehicle,0,image+kVt506);Put<float>(vehicle,kSpeedGain,mark);
+        Check(aircraft::Dedicated(vehicle)==player,"only the two legacy model marks use the player identity");
+    }
+    Put<float>(jet,kSpeedGain,7202.f);
+    Put<void*>(jet,kBody,jet);
+    Check(!aircraft::FlightReady(),"no solver means no control");
+    solverWriteOk=bodyPartOk=baseMessageOk=dieOk=true;
+    Check(!Body506Ok() && !Body506ReadsSolver() && aircraft::FlightReady(),"independent of 506 patch and optional getters");
+    reinterpret_cast<PhysicsFn>(vp[57])(jet);
+    Check(flightCalls==1,"no rotor fallback on an uncommanded aircraft");
+    jet[kDead]=1;
+    reinterpret_cast<PhysicsFn>(vp[57])(jet);
+    Check(flightCalls==1 && Die506(jet) && !Die506(vehicle),"independent damage dispatch, no update of wrecks");
     VirtualFree(image,0,MEM_RELEASE);
-    std::puts("airframe constructor: 10 checks passed");
+    std::printf("airframe constructor: %d checks passed\n",tests);
 }

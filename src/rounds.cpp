@@ -1,4 +1,4 @@
-// A vehicle weapon's round as the game will fly it, read off the live weapon (vhud.h, rounds.h; docs/hud-re.md §7). The
+// A vehicle weapon's round as the game will fly it, read off the live weapon (vhud.h, rounds.h; docs/re/hud-re.md §7). The
 // user, 2026-10-06: "the rockets' point is worked out along a straight line: it is off from where they land; fix it".
 //  - The round's class: the weapon's AmmoClass factory (weapon+0x7F8, filled at 0x68D4D0 / 0x68D53A) is a Factory@<class>
 //    object; its vtable names the class (the RTTI is checked at load: kClasses).
@@ -266,6 +266,10 @@ bool ArcRoundOf(const unsigned char* w,const RoundModel& m,roundaim::Round* roun
 }
 
 bool RoundLands(const unsigned char* w,const RoundModel& m,const float* pos,const float* dir,float reach,float* at,float* sec) noexcept {
+    return rounds::LandsNear(w,m,pos,dir,reach,at,sec,nullptr);
+}
+bool rounds::LandsNear(const unsigned char* w,const RoundModel& m,const float* pos,const float* dir,float reach,
+                       float* at,float* sec,const AimWindow* aim) noexcept {
     float g[3],owner[3],hit[3],took=0.0f;
     if(m.kind==RoundKind::homing || m.kind==RoundKind::none || !edf::WorldGravity(image,g))return false;
     Inherited(w,owner);
@@ -280,6 +284,7 @@ bool RoundLands(const unsigned char* w,const RoundModel& m,const float* pos,cons
     } else {
         rounds::Arc f{};
         for(int i=0;i<3;++i){f.vel[i]=dir[i]*m.speed+owner[i];f.drop[i]=drop[i];}
+        if(aim && !MayApproach(f,pos,m.alive,*aim))return false;
         landed=rounds::FirstHit(f,pos,m.alive,kSegment,reach,&Ray,hit,at,&took);
     }
     if(landed)std::memcpy(at,hit,12);

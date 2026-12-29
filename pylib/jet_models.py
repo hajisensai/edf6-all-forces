@@ -1,4 +1,4 @@
-"""Scaled stock aircraft models for the jet variants (experimental; format in docs/mdb-format.md).
+"""Scaled stock aircraft models for the jet variants (experimental; format in docs/notes/mdb-format.md).
 
     python pylib/jet_models.py [OUTDIR]         (default OUTDIR: build/jetmodels; never the game directory)
 
@@ -100,7 +100,7 @@ def animation(game, file: str) -> bytes:  # noqa: ANN001 - rootcpk.Game
     return retarget(game.read('OBJECT', 'V506_HELI.CAS'), stock, _model_of(game, file), {'default'})
 
 
-# The submarine carrier (tools/make_sub.py, docs/subcarrier-re.md): the mission object EV603_MARINE's model,
+# The submarine carrier (tools/make_sub.py, docs/re/subcarrier-re.md): the mission object EV603_MARINE's model,
 # at its size in the missions (x 1: 1664 m long, 355 m wide, hull bottom to main deck 360 m). Its `body` is bound turned (x -> y, y -> z, z -> x) like the
 # drone's. Kept out of MODELS so tools/make_jets.py does not write it; build(game, SUB_MODELS) does.
 SUB_MODELS: dict[str, Recipe] = {
@@ -879,7 +879,7 @@ def carrier_nozzles(game, md: Mdb, scale: float) -> list[NozzleBone]:  # noqa: A
     out = []
     for name, length, width, lit in boosts:
         if lit != 1:
-            continue   # the stock lights 4 / 5 only in some state of its own (docs/jet-model-re.md §8.1): not ours
+            continue   # the stock lights 4 / 5 only in some state of its own (docs/re/jet-model-re.md §8.1): not ours
         node, pos, euler = locators[name]
         if max(abs(euler[0]), abs(euler[2])) > 1e-6 or abs(abs(euler[1]) - math.pi) > 1e-5:
             raise ValueError(f'{CARRIER_SGO}: booster {name!r} turned {euler}, not the stock (0, pi, 0)')

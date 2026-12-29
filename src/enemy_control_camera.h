@@ -3,7 +3,7 @@
 // `yaw` looking along (sin yaw, 0, cos yaw); the screen's right of that heading is
 // (-cos yaw, 0, sin yaw): +X is the LEFT of +Z (map_cam.h Forward/Right, which the M map
 // pans with). Turning right lowers the heading; a positive pitch looks up.
-// Native pad record axes (docs/enemy-control-native-re.md, docs/heli-input-re.md):
+// Native pad record axes (docs/re/enemy-control-native-re.md, docs/re/heli-input-re.md):
 // +0x0C right positive, +0x24 forward NEGATIVE (0x56D920 writes -1 for the forward key),
 // +0x3C right positive, +0x54 down positive; the mouse +0x66C/+0x684 right/down positive.
 #pragma once

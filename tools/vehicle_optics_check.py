@@ -131,7 +131,7 @@ class Transactions(unittest.TestCase):
             self.assertEqual(ai.call_count, 6)
 
     def test_every_lens_names_its_eyepiece(self):
-        # docs/feedback-2026-10-30-sights.md: the unmanned stations see a gun camera's monitor (cockpit_fits
+        # docs/feedback/feedback-2026-10-30-sights.md: the unmanned stations see a gun camera's monitor (cockpit_fits
         # remote_display, the Grape's remote turret), the manned main guns a biocular eyepiece until the user says
         # which are monocular telescopes. The prefixes are the runtime's (src/optic_mount.h kFamilies).
         got = {(m.stem, l.marker): optics.eyepiece(l.marker) for m in optics.MODELS for l in m.lenses}

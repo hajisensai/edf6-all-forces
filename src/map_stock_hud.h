@@ -1,4 +1,4 @@
-// The stock HUD while the map shows (the user, 2026-10-06: "按下m应该吧原本的地图和武器之类的隐藏"; docs/hud-re.md §11).
+// The stock HUD while the map shows (the user, 2026-10-06: "按下m应该吧原本的地图和武器之类的隐藏"; docs/re/hud-re.md §11).
 // The game's own switch for the whole player HUD is the camera's +0x200 (xgs camera; the mission scripts'
 // SetPlayerHudShow(bool), 0x1BA790, writes it through 0x118DF30 on the camera of each viewport, for the cutscenes):
 // the radar, the weapon gauges, the armor gauge, the damage marks (HUiHud*Object draw 0x8168B0), the crosshair
@@ -50,7 +50,7 @@ inline bool Step(Record& r,const void* cam,std::uint64_t generation,bool hide,un
 
 // The damage layer (the user, 2026-10-25: "第一人称的伤害显示没了"). The damage numbers (ui::DamageNumberDrawTexture) and
 // the hit direction marks are ui::HUiHudDamage, drawn through its wrapper HUiHudDamageObject (vtable 0x17FCA28, its
-// draw slot 3 the shared 0x8168B0, which skips everything while the camera's +0x200 is 0: docs/hud-re.md §12.3). A
+// draw slot 3 the shared 0x8168B0, which skips everything while the camera's +0x200 is 0: docs/re/hud-re.md §12.3). A
 // vehicle's first person holds the switch at 0 (its gauges are on the cockpit's screens), and the numbers went with
 // the gauges. They are no gauge: the hit's own feedback in the world. While the hold on `cam` is a first person's alone
 // and the game wants its HUD (`want`: no cutscene hiding it), map.cpp lends that one draw the switch.

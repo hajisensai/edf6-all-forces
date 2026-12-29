@@ -1,5 +1,5 @@
 // The squads riding along with the player and the seats handed out by distance (src/ride_along.h), and DISMOUNT ALL's
-// choices (src/mapcmd_logic.h DismountLeaves) checked offline. Test site #45 (docs/feedback-2026-11-10-wheel-follow.md).
+// choices (src/mapcmd_logic.h DismountLeaves) checked offline. Test site #45 (docs/feedback/feedback-2026-11-10-wheel-follow.md).
 #include "../src/ride_along.h"
 #include "../src/mapcmd_logic.h"
 #include "../src/map_buttons.h"

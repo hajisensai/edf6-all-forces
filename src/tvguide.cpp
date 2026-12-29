@@ -1,5 +1,5 @@
 // TV guidance for the Tempest cruise missiles (src/tvguide.h; the user, 2026-10-06: "the Tempest missiles get TV
-// guidance"). Docs: docs/tvguide-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+// guidance"). Docs: docs/re/tvguide-re.md. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //  - The Tempest (Weapon_LaserMarkerCallFire, eWeapon087/089/094/095/098) calls in one MissileBullet01 that flies
 //    straight for CP[8] = 720 frames, then homes on the laser's hit (its lock entry is the laser marker's own: entry +8
 //    the soldier holding the laser). No other weapon's round has that delay. A round of the vtable with that delay,

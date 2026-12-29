@@ -115,6 +115,12 @@ void TestBallistics() {
     const StrikeResult h2=ResolveKineticStrike(ap,h1.penLeft,Armour::vehicleHeavy,1.0,1,0.0);
     Check(h2.outcome==Outcome::noPen && Within(h2.damageScale,0.15,1e-6) && h2.stopRound,"second MBT stops APFSDS at floor");
 
+    Deflection d{};
+    const float incoming[]={12,-3,0},up[]={0,2,0},down[]={0,-1,0},zero[]={0,0,0};
+    Check(ReflectStrike(incoming,up,d) && Within(d.dir[0]*d.speed,12,1e-5) &&
+          Within(d.dir[1]*d.speed,3,1e-5),"reflection preserves tangent and reverses inward speed");
+    Check(ReflectStrike(incoming,down,d) && d.normal[1]>0 && d.dir[1]>0,"reversed face points outward");
+    Check(!ReflectStrike(zero,up,d) && !ReflectStrike(incoming,zero,d),"reject degenerate secondary");
     // Glancing ricochet on heavy hull only
     const StrikeResult rico=ResolveKineticStrike(ap,550.0,Armour::vehicleHeavy,0.2,0,0.0);
     Check(rico.outcome==Outcome::ricochet && Within(rico.damageScale,0.15,1e-6) && rico.stopRound,"glancing MBT ricochet");

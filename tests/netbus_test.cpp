@@ -1,6 +1,6 @@
 // The plugin's online channels on a room of machines in one process (tests/netbus_fixture.h), no game: does every
 // machine end up with the same world after a generation fault, a member's late handshake, lost state messages
-// (docs/support-network.md 「离线多端测试总线」)? One run of this executable = one scenario (its argument):
+// (docs/notes/support-network.md 「离线多端测试总线」)? One run of this executable = one scenario (its argument):
 //   netbus_test bus          the bus's own model (relay, order, latest-wins, overflow, the room's shape)
 //   netbus_test fault        (a) every link's generation ends while every channel's message is in flight
 //   netbus_test late         (b) a member whose link first comes up seconds after the others' (the room already playing)
@@ -620,7 +620,7 @@ const Probe kProbes[]={
     {"jet lever",&jet::Channel,&jet::Begin,&jet::Frame,&jet::Converged},
 };
 
-// The pairs that do not converge today (the replication layer's work list; docs/support-network.md 「已知不收敛」).
+// The pairs that do not converge today (the replication layer's work list; docs/notes/support-network.md 「已知不收敛」).
 struct KnownRed { const char* channel;Scenario scenario;const char* why; };
 // Fixed 2026-12-15 (ABI 3) and off the list: carrier drones / fault (the request resent on the host session anew,
 // carrier_drone_net.h kRetryMs), airdrop / fault and late, arrival / fault and late (the host's retained one-shots sent

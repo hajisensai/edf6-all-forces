@@ -21,7 +21,7 @@ enum class SupportSpawnFailure {
 // (a stock template always; one of ours when the installer wrote both its member and its leader). Logged per missing kind.
 void NoteSupportKindsInstalled() noexcept;
 bool InstallSupportSoldiers() noexcept;
-// Whether a soldier can carry a player weapon here (docs/feature-npc-weapon-tier.md): the weapon load and attack
+// Whether a soldier can carry a player weapon here (docs/plans/feature-npc-weapon-tier.md): the weapon load and attack
 // coefficient hooks are in (InstallSupportSoldiers; the sites as read, else logged and false).
 bool SupportSoldierArmsReady() noexcept;
 // MissionStart: release old weak records, then queue the stock resources before WaitPreload.
@@ -45,7 +45,7 @@ bool ApplySupportSoldierSpawn(const float* worldMatrix,bool leader,const unsigne
 // machine alone owns, allowed offline and to the host of a world with no other participant; clients never.
 // `look`: a coloured copy of its template (support_loadout.h SupportLookFile, app:/object/ path) preloaded this mission
 // (support_variants.h); nullptr: the stock template. `weapon`: the player weapon it carries (npctier::PackArms of its
-// kind, support_net.h Unit::arms; docs/feature-npc-weapon-tier.md) in place of the template's main one, with a player's
+// kind, support_net.h Unit::arms; docs/plans/feature-npc-weapon-tier.md) in place of the template's main one, with a player's
 // attack coefficient; 0: the template's weapon under the difficulty's. `offhand`: a Fencer kind's second hand
 // (Unit::offhand, only with `weapon`) in place of the template's AI shield; 0: the shield. A weapon that cannot be
 // given: not spawned.

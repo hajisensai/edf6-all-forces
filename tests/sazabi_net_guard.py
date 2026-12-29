@@ -13,8 +13,12 @@ assert 'm->net.remote' in body(source, 'bool SazabiBodyStep(')
 assert 'RemoteFresh(' in body(source, 'bool SazabiMessage(')
 assert 'm->net.state.arms.guardShare' in body(source, 'bool SazabiMessage(')
 presentation = body(replay, 'void ReplayNetwork(')
-for forbidden in ('Read(', 'Pilot(', 'TakeButtons(', 'FlyFunnels(', 'ArmsFire(', 'DrillCharge(', 'Trigger(', 'VisitEnemies('):
+for forbidden in ('Read(', 'Pilot(', 'TakeButtons(', 'FlyFunnels(', 'ArmsFire(', 'DrillCharge(', 'SweepAxe(', 'MeleeContact(', 'Trigger(', 'VisitEnemies('):
     assert forbidden not in presentation, f'replay entered a decision/damage path: {forbidden}'
+assert 'SampleCut(' in presentation
+sample = body(code_only((root / 'src/sazabi_arms.inc').read_text(encoding='utf-8')), 'bool SampleCut(')
+for forbidden in ('MeleeContact(', 'MeleeRay(', 'SeeEnemies(', 'DrillCharge(', 'SweepAxe('):
+    assert forbidden not in sample
 for line in presentation.splitlines():
     if 'EmcFire(' in line:
         assert ',0.0f)' in line, 'replayed special effects must carry zero damage'

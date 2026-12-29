@@ -1,4 +1,4 @@
-"""An X-Morph: Defense helicopter's vehicle and weapons (pylib/xm_units.py family 'heli', docs/xmorph-port.md 「直升机」):
+"""An X-Morph: Defense helicopter's vehicle and weapons (pylib/xm_units.py family 'heli', docs/notes/xmorph-port.md 「直升机」):
 the stock V506_HELI.SGO in its own model (pylib/xm_air_model.py: the archive EDF6VC_XM_<KEY>.MRAB and its animation
 EDF6VC_XM_<KEY>.CAS), so it flies as the game's helis do (the player's own flight; an NPC pilot's: src/heli.cpp flies any
 506), with the unit's weapons on the V506's four holders (Unit.air) and its durability.
@@ -41,7 +41,7 @@ def weapon_name(key: str, slot: str) -> str:
 def weapon_paths(unit: xm_units.Unit) -> tuple[str, str, str]:
     """The SGO paths of its three weapons, holder order; an unarmed unit's (the transport: Unit.air without arms, unarmed
     in the original game) '' each: a bare 0.0 entry in its weapon list, which the 506's SetWeaponObject 0x633330 leaves
-    without a weapon (the stock Heron request's missile slot, docs/stock-payload-re.md)."""
+    without a weapon (the stock Heron request's missile slot, docs/re/stock-payload-re.md)."""
     if 'guns' not in unit.air:
         return ('', '', '')
     return tuple(f'app:/weapon/{weapon_name(unit.key, s).lower()}.sgo' for s in ('gun_l', 'gun_r', 'missile'))  # type: ignore

@@ -1,7 +1,7 @@
 // The stock air delivery probe (test only, part of EDF6Autopilot): the game's own vehicle request run in a mission,
 // and what its transport hands the container read as it happens. Asked by the autopilot command "probe airdrop".
 //
-// The chain (docs/airdrop-vehicle-re.md): an Air Raider's vehicle call -> Transporter508 (its init, vtable slot 50
+// The chain (docs/re/airdrop-vehicle-re.md): an Air Raider's vehicle call -> Transporter508 (its init, vtable slot 50
 // 0x5E5070) -> CreateObject of the container (call 0x5E5260) -> the container's configure (0x5E8B40, call 0x5E5687)
 // -> the transporter's release event (slot 47 0x5E5CE0, call 0x5E5D3D to the container's 0x5E84D0) -> the container
 // falls and, settled, makes the vehicle (its unload state 0x5E8C00, CreateObject call 0x5E8FDC).

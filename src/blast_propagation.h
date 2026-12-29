@@ -1,4 +1,4 @@
-// The blast wave over the real ground, at run time (docs/plan-2026-12-16-explosion-model.md §3; the model
+// The blast wave over the real ground, at run time (docs/plans/plan-2026-12-16-explosion-model.md §3; the model
 // blast_propagation_logic.h, its runtime blast_propagation.cpp). blast_wave.cpp begins a trace when a wave closes and
 // asks it, per target, what reaches the target; the sound asks it when the wave reaches the listener.
 //

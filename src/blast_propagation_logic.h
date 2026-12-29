@@ -1,4 +1,4 @@
-// The blast wave over the real ground (docs/plan-2026-12-16-explosion-model.md §3; the runtime blast_propagation.cpp):
+// The blast wave over the real ground (docs/plans/plan-2026-12-16-explosion-model.md §3; the runtime blast_propagation.cpp):
 // what reaches a target from a burst once the terrain and the buildings have reflected, focused and shadowed it. It
 // replaces phase 1's free field with a straight-line cover test (blast_physics_logic.h ShadowSample). Pure: no Windows,
 // no game memory; the ground comes in through a cast functor (the game's Havok ray at run time, planes and boxes in
@@ -108,6 +108,43 @@ inline Vec3 TrainPushDv(const Wave& first,Vec3 dir,const LaterWaves& l,const Bod
     for(int i=0;i<l.n;++i)add(l.w[i],l.dir[i]);
     return v;
 }
+// Relative-velocity push across the wave train given current world velocity `vNow`: each wave integrates drag against
+// (u(t) - vAlong) so moving bodies never accelerate past the wind.
+inline Vec3 TrainPushStepDv(const Wave& first,Vec3 dir,const LaterWaves& l,const Body& b,Vec3 vNow,double t0,double t1) noexcept {
+    Vec3 v{};
+    const auto add=[&](const Wave& w,Vec3 d) noexcept {
+        if(!w)return;
+        const double vAlong=static_cast<double>(vNow.x)*d.x+static_cast<double>(vNow.y)*d.y+static_cast<double>(vNow.z)*d.z;
+        const double dv=PushStepDv(w,b,vAlong,t0,t1);
+        if(!std::isfinite(dv))return;
+        v.x+=static_cast<float>(dv*d.x);v.y+=static_cast<float>(dv*d.y);v.z+=static_cast<float>(dv*d.z);
+    };
+    add(first,dir);
+    for(int i=0;i<l.n;++i)add(l.w[i],l.dir[i]);
+    return v;
+}
+// Combined initial blast impulse (magnitude + wind direction) for the first arrival and any near-simultaneous echoes
+// arriving within `mergeWindowSec` of `first.ta` (sets bit i in `mergedMask` for each merged echo).
+struct CombinedPush { double dvPeak=0.0; Vec3 dir{}; std::uint8_t mergedMask=0; };
+inline CombinedPush TrainInitialHumanPush(const Wave& first,Vec3 dir,const LaterWaves& l,const Body& b,double mergeWindowSec=0.06) noexcept {
+    CombinedPush out{};
+    if(!first)return out;
+    double vx=0.0,vy=0.0,vz=0.0;
+    const double d0=PeakPushDv(first,b);
+    vx+=d0*dir.x;vy+=d0*dir.y;vz+=d0*dir.z;
+    for(int i=0;i<l.n;++i) {
+        if(l.w[i].ta-first.ta>mergeWindowSec)continue;
+        const double di=PeakPushDv(l.w[i],b);
+        vx+=di*l.dir[i].x;vy+=di*l.dir[i].y;vz+=di*l.dir[i].z;
+        out.mergedMask|=static_cast<std::uint8_t>(1u<<i);
+    }
+    const double mag=std::sqrt(vx*vx+vy*vy+vz*vz);
+    if(mag>1e-5 && std::isfinite(mag)) {
+        out.dvPeak=mag;
+        out.dir=Vec3{static_cast<float>(vx/mag),static_cast<float>(vy/mag),static_cast<float>(vz/mag)};
+    }
+    return out;
+}
 // The stand-in for a trace that cannot answer in time (dropped from a full queue, its wave gone, or past the wait
 // below) or is not made (a listener too far for one): the free field when the straight line is clear, the shadow's
 // (phase 1's kShadowScale) when it is not. One wave, along the straight line's wind.
@@ -181,7 +218,7 @@ constexpr double kSteepUp=0.45;
 constexpr double kLeastShare=0.005;
 
 // The share of the energy a face gives back, by its material (plume_material.h's surfaces: the ground terrain_destruct
-// knows; docs/feedback-2026-10-19-terrain-materials.md for the maps' layers). Rigid faces return nearly all of it,
+// knows; docs/feedback/feedback-2026-10-19-terrain-materials.md for the maps' layers). Rigid faces return nearly all of it,
 // porous ground swallows part in its pores and in the crater it throws (Kinney & Graham 1985 ch. 8: a surface burst on
 // rock acts as about 1.8-2 W, on soil 1.6 W, on sand less): concrete, rock, paving 0.9, metal 0.95, water 0.8 (§3.1),
 // soil 0.6, grass 0.55, frozen / snow-covered ground 0.6, sand 0.4. A steep face is a wall or a cliff: 0.9.

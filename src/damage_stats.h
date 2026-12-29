@@ -30,7 +30,7 @@ inline bool Friendly(Side s) noexcept { return s<Side::enemy; }
 inline bool Friendly(Group g) noexcept { return g!=Group::enemy && g!=Group::neutral; }
 inline bool Enemy(Group g) noexcept { return g==Group::enemy; }
 inline bool Neutral(Group g) noexcept { return g==Group::neutral; }
-// The game's own friendly-fire test (0x547C30, 0x547DB7..0x547DE4, docs/damage-stats-re.md 9): the attacker's team (GDI
+// The game's own friendly-fire test (0x547C30, 0x547DB7..0x547DE4, docs/re/damage-stats-re.md 9): the attacker's team (GDI
 // +0x24) and the target's (+0x314) both set (not -1) and the attacker's relation row (TeamManager, edf/world_tables.h)
 // 1 (friend) for the target's team. Only then does the game skip the hit, or (GDI +0x60 bit 0x20: a player's weapon, or
 // the target's +0x380 bit 0x100000) scale it by the difficulty's friendly-fire factor (0xD8110: 0.1 / 0.25 / 0.5 / 0.75 /
@@ -41,7 +41,7 @@ inline bool GameFriendlyFire(std::int32_t attackerTeam,std::int32_t targetTeam,c
 }
 // A neutral target of the player's team, whose relation row is `row` (of `teams`): no team (-1: the game skips its friend
 // test, and the 2026-11-30 log booked a team -1 soldier as friendly fire), a team outside the table, or relation 0 (the
-// default table's 3 / 5 / 6 against the others: neither friend 1 nor enemy 2, docs/swarm-team-re.md). An unreadable row
+// default table's 3 / 5 / 6 against the others: neither friend 1 nor enemy 2, docs/re/swarm-team-re.md). An unreadable row
 // says nothing about a team in the table.
 constexpr std::int32_t kNeutralRelation=0;
 inline bool NeutralTeam(std::int32_t targetTeam,const std::int32_t* row,int teams) noexcept {

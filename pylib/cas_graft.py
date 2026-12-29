@@ -273,6 +273,121 @@ def alias_states(cas: bytes, aliases: dict[str, list[tuple[str, str]]]) -> bytes
     return graft(cas, cas, [], (), aliases)
 
 
+def clip_state(cas: bytes, player: str, new_state: str, clip_name: str, template_state: str) -> bytes:
+    """`cas` (EDF6 0x204) with a new single-clip state `new_state` added to `player`, playing the already-present CANM
+    clip `clip_name` via a new 1-clip tcontrol, cloning `template_state`'s mcanm and data groups (such as `stand`,
+    whose single play command is repointed to the new tcontrol).
+
+    Why: EDF4.1's Alien4LegTank301 has an 8.67 s `walk_start` CANM clip used only as transition clip 0 inside `walk`
+    and `turn_*` (no standalone `walk_start` state), whereas EDF6's MovingFortress enters a dedicated `walk_start`
+    state before walking. Aliasing `walk_start` to `stand` (20 frames) skips the entire leg-raise animation; binding
+    `walk_start` directly to the existing `walk_start` CANM clip restores it without duplicating tracks."""
+    lt = cl.cas_layout(cas)
+    if lt.version != cl.CAS_6:
+        raise ValueError('clip_state takes an EDF6 CAS 0x204')
+    pose = cl_pose(cas)
+    clip_matches = [i for i, c in enumerate(pose.clips) if c.name == clip_name]
+    if len(clip_matches) != 1:
+        raise ValueError(f'the CAS has {len(clip_matches)} CANM clips named {clip_name}')
+    clip_idx = clip_matches[0]
+    matches = [(idx, at, ms) for idx, (at, ms) in enumerate(lt.tree.anmgroups) if _name(cas, at) == player]
+    if len(matches) != 1:
+        raise ValueError(f'the CAS has {len(matches)} players named {player}')
+    grp_idx, _grp_at, ms = matches[0]
+    by_state = {_name(cas, m.at): m for m in ms}
+    if new_state in by_state:
+        raise ValueError(f'player {player} already has state {new_state}')
+    if template_state not in by_state:
+        raise ValueError(f'player {player} has no template state {template_state}')
+    tmpl = by_state[template_state]
+    if tmpl.first.group is not None or tmpl.more:
+        raise ValueError(f'template state {player}/{template_state} is not a single-clip state')
+
+    orig_len = len(cas)
+    common = cl.COMMON_SIZE[cl.CAS_6]
+    new_tc_idx = len(lt.tree.tcontrols)
+    buf = bytearray(cas)
+    buf += bytes(-len(buf) % 4)
+    new_string_fields: list[int] = []
+
+    def append_aligned(chunk: bytes) -> int:
+        buf.extend(bytes(-len(buf) % 4))
+        at = len(buf)
+        buf.extend(chunk)
+        return at
+
+    # New 1-clip tcontrol: {name_rel, count=1, words_rel}, followed by its 4-byte CANM clip index word.
+    tc_name_at = append_aligned(new_state.encode('utf-16le') + b'\0\0')
+    tc_at = append_aligned(bytes(cl.TCTL))
+    word_at = append_aligned(struct.pack('<I', clip_idx))
+    struct.pack_into('<iii', buf, tc_at, tc_name_at - tc_at, 1, word_at - tc_at)
+    new_string_fields.append(tc_at)
+
+    # Clone template_state's mcanm (new name + new tcontrol index at +0x20) and repoint its play command group.
+    m_name_at = append_aligned(new_state.encode('utf-16le') + b'\0\0')
+    m_raw = bytearray(cas[tmpl.at:tmpl.at + MCANM])
+    m_at = append_aligned(bytes(m_raw))
+    struct.pack_into('<i', buf, m_at, m_name_at - m_at)
+    struct.pack_into('<I', buf, m_at + 0x20, new_tc_idx)
+    new_string_fields.append(m_at)
+
+    repointed = 0
+    new_groups: list[cl.Group | None] = []
+    for g in tmpl.groups:
+        if g is None:
+            new_groups.append(None)
+            continue
+        has_play = any(
+            struct.unpack_from('<I', cas, d)[0] in TCONTROL_OPS and struct.unpack_from('<I', cas, d + 0x14)[0] == 2
+            for d in g.data
+        )
+        if not has_play:
+            new_groups.append(g)
+            continue
+        g_at = append_aligned(bytes(cas[g.at:g.at + cl.CGRP]))
+        new_data: list[int] = []
+        for d in g.data:
+            raw_d = bytearray(cas[d:d + common])
+            if struct.unpack_from('<I', raw_d, 0)[0] in TCONTROL_OPS and struct.unpack_from('<I', raw_d, 0x14)[0] == 2:
+                struct.pack_into('<I', raw_d, 0x10, new_tc_idx)
+                repointed += 1
+            new_data.append(append_aligned(bytes(raw_d)))
+        new_groups.append(cl.Group(g_at, new_data))
+    if repointed != 1:
+        raise ValueError(f'template state {player}/{template_state} has {repointed} play commands (expected 1)')
+
+    new_mcanm = cl.McAnm(m_at, tmpl.first, [], new_groups)
+    anmgroups = list(lt.tree.anmgroups)
+    anmgroups[grp_idx] = (anmgroups[grp_idx][0], ms + [new_mcanm])
+    merged = cl.Tree(lt.tree.tcontrols + [(tc_at, [word_at])], lt.tree.vcontrols, lt.tree.bones,
+                     anmgroups, lt.tree.unnamed)
+    lay = cl.CasLayout(cl.CAS_6, lt.canm_at, dict(lt.structs), lt.string_fields + new_string_fields,
+                       set(lt.strings), lt.canm, lt.strings_at, merged)
+    b = bytes(buf)
+    emit = cl._Emit(b, lay, common)
+    area = emit.run()
+    struct.pack_into('<I', area, 0x0C, len(merged.tcontrols))
+    counts = {at: len(group_ms) for at, group_ms in merged.anmgroups}
+    for new, old in emit.sources.items():
+        if emit.kinds[new] == 'anmgroup':
+            struct.pack_into('<I', area, new + 4, counts[old])
+    canm = cas[lt.canm_at:lt.strings_at]
+    canm_at = len(area)
+    blob_at = canm_at + len(canm)
+    extra_strings: dict[int, int] = {}
+    tail = b''
+    for s in sorted({old_s for _f, old_s in emit.strings if old_s >= orig_len}):
+        extra_strings[s] = orig_len - lt.strings_at + len(tail)
+        tail += b[s:cl._text_end(b, s)] + b'\0\0'
+    for field_at, old_s in emit.strings:
+        if old_s < orig_len:
+            struct.pack_into('<i', area, field_at, blob_at + (old_s - lt.strings_at) - field_at)
+        else:
+            struct.pack_into('<i', area, field_at, blob_at + extra_strings[old_s] - field_at)
+    struct.pack_into('<I', area, 8, canm_at)
+    return bytes(area + canm + cas[lt.strings_at:] + tail)
+
+
 def rename_group(cas: bytes, old: str, new: str) -> bytes:
     """`cas` (EDF6 0x204) with its player `old` named `new`: the name appended to the strings at the end of the file and
     the anmgroup's name offset (+0, relative to the struct) aimed at it; every other byte as it was (the old name stays

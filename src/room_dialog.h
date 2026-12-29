@@ -1,5 +1,5 @@
 // The game's own dialog box (HUiDialogBox, APP:/UI/LYT_HUIDIALOGBOX.SGO) opened by the plugin with its own buttons
-// (docs/room-native-dialog-re.md): the window, its focus, mouse / keyboard / pad navigation, confirm / cancel keys and
+// (docs/re/room-native-dialog-re.md): the window, its focus, mouse / keyboard / pad navigation, confirm / cancel keys and
 // sounds are the game's; the plugin hands it a title and a list of (text, 8-byte id) and learns which one was picked.
 // Built exactly as the soldier screen builds its outfit popup (0x8AB310): HUiDialogBox::InitParam (ctor 0x8C320),
 // its items vector (game_dialog.h), 0x119C600(system, out weak, layout name, param), then the param destroyed as the

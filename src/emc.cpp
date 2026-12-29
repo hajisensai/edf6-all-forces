@@ -1,4 +1,4 @@
-// The EMC's charged beam (EMC 蓄力光束, docs/emc-re.md; the user 2026-10-06: "改成'蓄力 → 一道粗光束持续 2–3 秒'的节奏，
+// The EMC's charged beam (EMC 蓄力光束, docs/re/emc-re.md; the user 2026-10-06: "改成'蓄力 → 一道粗光束持续 2–3 秒'的节奏，
 // 总伤害集中在这一发里 ... 光束要贯穿，沿途建筑和地形一起摧毁 ... 几百米范围的爆炸").
 // The EMC (V510_MASER.SGO, Vehicle510_Maser; the Air Raider's EMC / EMCS / EMCX requests) fires its one weapon
 // (V_510_MASER_THUNDER01.SGO, Weapon_VehicleMaser) as a 1000-round burst, a round a frame (16.7 s) at 5 damage each.
@@ -8,9 +8,9 @@
 // spends a burst's rounds and carries their whole damage (emc_plan.h Plan: AmmoDamage x the weapon's damage factor x
 // FireBurstCount), every round of it passing through every enemy on its line (the satellite laser's penetrating round),
 // so each enemy the beam crosses takes the burst's damage; meanwhile every building on its line gets a break charge
-// (EmcBreak HP a second, the stock break-building path: a blast of 3 m or more, docs/drill-re.md §3); when it ends, a
+// (EmcBreak HP a second, the stock break-building path: a blast of 3 m or more, docs/re/drill-re.md §3); when it ends, a
 // blast of EmcBlastRadius on what it ends on (EmcBlastShare of the beam's damage). The terrain cannot be broken: EDF6's
-// ground is static baked collision and render meshes (docs/emc-re.md §4), so the beam ends on the ground it meets.
+// ground is static baked collision and render meshes (docs/re/emc-re.md §4), so the beam ends on the ground it meets.
 // Everything is fired by the EMC: its side's enemies only (the IFC's team is its owner's), its kills.
 // An NPC driver's EMC is stock (its AI pulls the weapon itself); so is the player's without the files (tools/make_emc.py).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
@@ -46,7 +46,7 @@ constexpr float kTriggerOn=0.8f;
 const unsigned char kTriggerSig[]={0xF3,0x0F,0x10,0x8B,0xE4,0x02,0x00,0x00,0x48,0x8D,0x8B,0xC0,0x02,0x00,0x00,0xE8};
 constexpr unsigned kTriggerRead=0x61DE34;
 // Its weapon (holder 0): Weapon_VehicleMaser (vtable 0x17E5E40, its ctor 0x6B08A0 writes it at 0x6B08D7), and the fields
-// the budget reads (docs/emc-re.md §2): AmmoDamage +0x89C (the SGO's, 0x68D6EC), FireBurstCount +0x370 (0x68CE85), the
+// the budget reads (docs/re/emc-re.md §2): AmmoDamage +0x89C (the SGO's, 0x68D6EC), FireBurstCount +0x370 (0x68CE85), the
 // damage factor +0x788 (each frame the vehicle's update writes veh+0x398 x holder+0x40, 0x630449; holder+0x40 is
 // veh+0x678 = the request's vehicle_setup[0][1] x the difficulty's, 0x62F9AA / 0x633936; the weapon hands it to every
 // round it fires, 0x697489), rounds left +0xBE8 (0x696819) and the magazine +0x248.
@@ -60,7 +60,7 @@ const Sig kWeaponSigs[]={
     {0x630449,{0xF3,0x0F,0x59,0x73,0x30,0xF3,0x0F,0x11},8},   // mulss xmm6,[rbx+0x30]; movss [rax+0x788],xmm6
     {0x696819,{0x89,0x87,0xE8,0x0B,0x00,0x00},6},             // mov [rdi+0xBE8],eax
 };
-// The game's sounds (docs/sound-re.md §2): SeManager *(image+0x20B2950); play a SEPRESET entry by name at a point into a
+// The game's sounds (docs/re/sound-re.md §2): SeManager *(image+0x20B2950); play a SEPRESET entry by name at a point into a
 // handle (0x7B2A80: mgr, pos, name, handle), its pitch (0x7A8BF0: handle, p; p 1 = as recorded, 0..2 = an octave down /
 // up) and place (0x7A8C20), stop (0x7A8CD0: handle, fade frames) and release (0x7A8730). The charge: the Wing Diver's
 // weapon charge loop (SEPRESET ＷＤ武器チャージループ, weapon_WD_chargeIn_Bloop, in the always-loaded TIKYUUX_SE.ACB),
@@ -78,7 +78,7 @@ const SeSig kSeSigs[]={
 const wchar_t kChargeSe[]=L"ＷＤ武器チャージループ";
 constexpr float kPitchLow=0.6f,kPitchHigh=1.4f;
 constexpr int kSeFade=6;   // frames the charge loop fades out over
-struct SoundHandle { void* ctrl; void* inst; };   // 16 bytes, zeroed before a play (docs/sound-re.md §2)
+struct SoundHandle { void* ctrl; void* inst; };   // 16 bytes, zeroed before a play (docs/re/sound-re.md §2)
 
 // The beam's parts (m): it starts kAhead past the muzzle (clear of the barrel); a break charge flies from kLead short
 // of the building's face to kInto past it (vcobjects.py EMC_BREAK_SPEED x EMC_BREAK_LIFE = 10 m of flight: it meets the

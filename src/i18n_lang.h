@@ -1,4 +1,4 @@
-// The language the plugins' words are in (docs/i18n.md): the languages of i18n/languages.json (generated into
+// The language the plugins' words are in (docs/notes/i18n.md): the languages of i18n/languages.json (generated into
 // src/i18n_languages.inc by tools/gen_i18n.py), the one in use now (one atomic for every text: the EDF_TR() catalog of
 // src/i18n.h and the four-column tables of src/hudtext.h alike), and how it is chosen: the ini's Language (auto or a
 // language's code) over the game's own text language (Option_Language, hud.cpp GameTextLanguage).
@@ -39,7 +39,7 @@ inline int Column(int lang) noexcept { return Valid(lang) ? kLanguages[lang].col
 inline int OfColumn(int column) noexcept { return column>=0 && column<kColumns ? kColumnLanguage[column] : kGameDefault; }
 
 // The game's text language (EDF.dll's Option_Language: 0 ja, 1 en, 2 kr, 3 cn = Traditional, 4 sc = Simplified;
-// docs/hud-re.md §11) as a language: the one whose game index it is, else kGameDefault (Korean until a ko pack exists,
+// docs/re/hud-re.md §11) as a language: the one whose game index it is, else kGameDefault (Korean until a ko pack exists,
 // -1 = not read).
 inline int FromGame(int game) noexcept {
     if(game<0)return kGameDefault;

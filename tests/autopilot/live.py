@@ -1,7 +1,7 @@
 """One background launch. Save the JSON case to run it again. Ctrl+C finishes via drive.run's quit and restore.
 
   python tests/autopilot/live.py [tmp/live.json] [--loadout FILE] [--seconds 1800]
-Uses the worktree's EDF6VehicleCrew and EDF6Autopilot builds. See docs/live-tests.md.
+Uses the worktree's EDF6VehicleCrew and EDF6Autopilot builds. See docs/notes/live-tests.md.
 """
 from __future__ import annotations
 

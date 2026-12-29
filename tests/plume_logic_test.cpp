@@ -184,7 +184,7 @@ int main() {
         Check(CraterDepth(10.0f,area,r)==kMeltMaxDepth && CraterDepth(0.0f,area,r)==0.0f,"the crater's depth capped");
     }
 
-    // ---- who the stock area hits reach (docs/plume-heat.md 5)
+    // ---- who the stock area hits reach (docs/notes/plume-heat.md 5)
     Check(StockRelation(kTeamPlayer,kTeamFriend)==1 && StockRelation(kTeamPlayer,kTeamEnemy)==2 &&
           StockRelation(kTeamFriend,kTeamEnemy)==2 && StockRelation(kTeamDecoy,kTeamEnemy)==2 &&
           StockRelation(kTeamNeutral,kTeamNeutral)==1 && StockRelation(kTeamVehicle,kTeamPlayer)==0,"the stock relation table");

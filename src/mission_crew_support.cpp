@@ -100,7 +100,7 @@ bool Build(unsigned char* v,SupportPlan* out) noexcept {
     }
     if(out->count<2)return false;
     // Their weapons: a player's, one tier below (the maintainer, 2026-11-10: 任务乘员 "改成拿玩家武器";
-    // docs/feature-npc-weapon-tier.md 2.4). Nobody called them, so the player whose weapons they take is the one whose
+    // docs/plans/feature-npc-weapon-tier.md 2.4). Nobody called them, so the player whose weapons they take is the one whose
     // machine builds this plan: this machine offline, the host online (only the host builds it: Request). The pick
     // travels in the plan (Unit::arms), so every machine makes the same crew. All zero when the weapon hooks are not in
     // here (npc_arms.h LocalRequesterArms, logged): the stock templates.
@@ -181,7 +181,10 @@ bool Request(unsigned char* v,bool restored) noexcept {
     // SeeLocal; the mission's first vehicle frames come before it). Not dispatched: the mission crew asks again next
     // frame (mission_crew.cpp), so the crew is made once the player is there, with its weapons, never the stock ones
     // for want of reading them (live 2026-12-01: "the requester's weapons ... not live" at the mission start).
-    if(!PlayerHuman())return false;
+    // A saturated deployment table cannot accept the plan in either
+    // path. Keep the existing next-step retry, without rebuilding all
+    // requester weapons and probing the same entrances for a doomed call.
+    if(!PlayerHuman() || !Free())return false;
     SupportPlan plan;if(!Build(v,&plan))return false;
     // The weapons it gives loaded here first (the host's own pick: its mission preload has them, npc_arms.h
     // PreloadNpcArms); pending: the mission crew asks again next frame (mission_crew.cpp: not dispatched). Each peer

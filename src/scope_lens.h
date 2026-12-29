@@ -1,4 +1,4 @@
-// The picture-in-picture scope's lens view (scope_pip.h; docs/scope-pip-re.md §4-§5): the engine's own fourth viewport
+// The picture-in-picture scope's lens view (scope_pip.h; docs/re/scope-pip-re.md §4-§5): the engine's own fourth viewport
 // (kLensViewport = 3) renders the world again through a TraceCamera that follows the player's camera (the engine's
 // stereo_camera debug command makes the same camera), at the lens's narrow field and at the lens's own resolution. The
 // lens's pixels are a real render at the scope's power, not a magnification of the frame: their clarity does not drop

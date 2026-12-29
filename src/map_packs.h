@@ -1,4 +1,4 @@
-// Extra map resource packs mounted mid-mission (docs/streamworld-objects-re.md §5.6, §5.7): a pack is a MAC / RAB / MAD
+// Extra map resource packs mounted mid-mission (docs/re/streamworld-objects-re.md §5.6, §5.7): a pack is a MAC / RAB / MAD
 // triple in Mods\MAP laid out the way a stock map's are, with an index beside it (<name>.IDX: every name the pack
 // answers, tools/map_pack.py writes both), opened into a MapResource of its own by the map load's own open (0x190770) on a
 // worker thread, and found by every map resource lookup: the 40 calls of the lookup 0x18DD30 go through Find, which
@@ -13,12 +13,19 @@
 // play at all: letting one of 15000 resources go is the game thread's work, and coming back to it a wait of seconds for the
 // open. They go with the scene (SceneOver), or for a slot when none is free. Nothing of it runs while no pack is open but one atomic load a lookup.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+namespace crew::gpufx::worldgeo {struct Shapes;}
 namespace crew::mappacks {
+// Game thread. Select only primary building parts before asking for a pack.
+// Its worker captures the original CPU meshes while the game opens it.
+void WantGeometry(int knownPack,const wchar_t* name,bool render) noexcept;
+std::shared_ptr<const gpufx::worldgeo::Shapes> Geometry(int knownPack) noexcept;
 // A shared_ptr as the game lays it out.
 struct Ref { void* ptr; unsigned char* ctrl; };
 
@@ -31,6 +38,13 @@ bool Installed() noexcept;
 // Game thread: the loaded map's own packs (its <map>.PACKS list, streamworld_packs.h; empty: none). Only the packs no list
 // has are indexed at install; the last map's own are forgotten here (their leases were let go before).
 void PlacePacks(const std::vector<std::string>& packNames) noexcept;
+// Private indices for a geographic catalogue, constructed on its worker
+// after the complete .PACKS check. Only ActivatePlacePacks touches live
+// lookups. It swaps the old indices into the caller for deferred release.
+struct PreparedPlace;
+std::shared_ptr<PreparedPlace> PreparePlacePacks(const std::vector<std::string>& packNames,
+                                                 const std::atomic<bool>& cancel);
+void ActivatePlacePacks(PreparedPlace& prepared) noexcept;
 // TP::kAfterHudPublish (game thread): packs no user holds closed once nothing holds their resources any more.
 void Tick() noexcept;
 // The mission's scene going (game thread, its users' resources let go before): every pack no user holds closed now. Tick does
@@ -82,6 +96,8 @@ void ReleaseLease(int lease) noexcept;
 // The same by pack: PackNumber is the number of the pack whose index has the name (-1: none, the open map's own), good
 // until the next PlacePacks. For a caller that asks the same names again and again (a block's thousands).
 int PackNumber(Kind kind,const wchar_t* name) noexcept;
+int PackNumber(const PreparedPlace& prepared,Kind kind,const wchar_t* name);
+void WantGeometry(PreparedPlace& prepared,int number,const wchar_t* name,bool render);
 int EnsurePacks(const int* packs,int count) noexcept;
 // The lease's pack ids (for Poll / CostOf), at most `most`; how many.
 int LeasePacks(int lease,int* ids,int most) noexcept;

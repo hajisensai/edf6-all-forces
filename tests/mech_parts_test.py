@@ -1,4 +1,4 @@
-"""The custom mech parts (pylib/mech_parts.py, docs/feature-2026-11-21-mech-custom.md): the rules the plugin shares
+"""The custom mech parts (pylib/mech_parts.py, docs/plans/feature-2026-11-21-mech-custom.md): the rules the plugin shares
 (src/mech_loadout.h, src/support_loadout.h; the same values give the same answers), and, with the game, every table entry
 against Root.cpk and the generated mech of every stock request against that request's own setup.
 

@@ -1,4 +1,4 @@
-"""Developer-only: the support calls' four jets in real aircraft (docs/feature-support-jet-models.md §9; the user,
+"""Developer-only: the support calls' four jets in real aircraft (docs/plans/feature-support-jet-models.md §9; the user,
 2026-12-11: 「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」, then 「来个歼-20、歼-16之类的？苏联的或者说俄罗斯的也来一个」)
 out of four Sketchfab models (SOURCES; their licences: SOURCE.txt) into the model folder the installer builds them from
 (pylib/real_jet_model.py):

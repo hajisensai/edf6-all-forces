@@ -1,4 +1,4 @@
-"""Cuts extra map packs (src/map_packs.h; docs/streamworld-objects-re.md §5.6, §5.7) out of stock maps: a MAC + RAB + MAD
+"""Cuts extra map packs (src/map_packs.h; docs/re/streamworld-objects-re.md §5.6, §5.7) out of stock maps: a MAC + RAB + MAD
 in the stock format holding the resources asked for, and the pack's index (<name>.IDX, pylib/map_pack_index.py) naming
 every resource the pack answers, so the plugin opens packs by the names its records ask for.
 

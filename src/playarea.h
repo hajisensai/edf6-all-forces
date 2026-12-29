@@ -1,7 +1,7 @@
 // The map's real play area: where its ground is (the user, 2026-10-06: "flying the jet I went out past the edge, hung in
 // the void a good while, then fell from above").
 //
-// Why it is needed (docs/map-edge-re.md, docs/player-jet-re.md §3): the stock keeps every heli-type body inside the map's
+// Why it is needed (docs/re/map-edge-re.md, docs/re/player-jet-re.md §3): the stock keeps every heli-type body inside the map's
 // own move_limit box (MoveAreaManager, clamped by slot 55 0x6543A0 -> 0x5A9E50), but the plugin turns that clamp off for
 // the aircraft it flies (veh+0xE00 = -1e6: the jets were pinned at the box's edge, ~1 km out on the test range) and kept
 // them in with walls of its own at world.h PlayEdge: the physics world's square (+-2400 stock, ini BigWorld less 750),

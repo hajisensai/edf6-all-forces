@@ -1,20 +1,5 @@
-"""The Sazabi's hand-held arms, which the source model lacks (docs/sazabi-re.md §1): the beam shot rifle, the shield and
-the beam tomahawk, made of flat-shaded boxes, tubes and plates in the source's own colours (its MTL's material names, so
-pylib/sazabi_model.py's palette paints them), each rigid on its bone (game space, metres; the model's bind pose):
-
-  sz_rifle      on the right hand: forward (+z) from the grip at RIFLE_GRIP; xianxiao's rifle (RIFLE_FILE,
-                tools/prep_sazabi_rifle.py) when the model folder has it, its muzzle in RIFLE_INFO; else ~13 m of
-                boxes, its muzzle at RIFLE_MUZZLE (both in the bone's frame)
-  sz_shield     on the left forearm's outer side, its long axis along the forearm, the point at the hand
-  sz_axe        the tomahawk's grip, stowed along the shield's inner face (the plugin moves it to the right hand to
-                swing it: it hangs on sz_root and is placed in world terms, src/sazabi.cpp)
-  sz_axe_blade  its beam blade, a glowing plate (sazabi_model GLOW_MATERIALS[BEAM]); the plugin scales it to nothing
-                while stowed
-  sz_muzzle, sz_missile, sz_cannon   no geometry: where the rifle's, the shield missiles' and the chest cannon's
-                rounds leave (the weapons hang on them, vcobjects JETS[SAZABI_JET].weapon_bones)
-
-joints(at) gives these bones' joints from the arm joints tools/prep_sazabi.py measured.
-"""
+"""Generated Sazabi weapons. Hand, shield, emitter and funnel joints are
+the actual attachment points used by the vehicle and the hit test."""
 from __future__ import annotations
 
 import json
@@ -26,17 +11,16 @@ import obj_model as om
 
 Vec = tuple[float, float, float]
 BEAM = 'sz_beam'                       # the blade's palette colour (not in the source's MTL)
-BEAM_KD = (1.0, 0.45, 0.75)            # pink, as the anime's beam tomahawk
+BEAM_KD = (1.0, 0.68, 0.09)
 DARK, METAL, RED, TRIM, DEEP = '17___Default', '09___Default', '11___Default', '02___Default', '04___Default'
 RIFLE_FILE = 'sazabi_rifle.obj'        # in the model folder: the rifle, hand-relative (tools/prep_sazabi_rifle.py)
 RIFLE_INFO = 'sazabi_rifle.json'       # ...and its muzzle, hand-relative
-RIFLE_GRIP = (0.0, -1.3, 0.6)          # sz_rifle frame: the grip, in the fist
-RIFLE_MUZZLE = (0.0, 0.25, 10.6)       # sz_rifle frame: where the boxes' rounds leave (the bone sz_muzzle's joint)
-SHIELD_OUT = 1.7                       # m from the forearm's axis to the shield's back
-SHIELD_SCALE = 0.85                    # 8.4 m point to top, 4.6 m across
-AXE_HANDLE = 7.0
-CANNON_AT = (0.0, 16.9, 3.3)           # the chest's front, under the cockpit hatch (the mega particle cannon)
-BLADE_SPAN = 5.2                       # m the beam blade stands out from the handle (an axe's head, seen across the field)
+RIFLE_GRIP = (-0.26, -0.74, -0.19)          # sz_rifle frame: the grip, in the fist
+RIFLE_MUZZLE = (-0.26, 0.47, 7.16)
+SHIELD_OUT = 1.92                       # m from the forearm's axis to the shield's back
+AXE_HANDLE = 6.54
+CANNON_AT = (0.0, 16.72, 4.10)           # the chest's front, under the cockpit hatch (the mega particle cannon)
+BLADE_SPAN = 3.65                       # m the beam blade stands out from the handle (an axe's head, seen across the field)
 
 
 def _add(a: Vec, b: Vec) -> Vec:
@@ -119,7 +103,7 @@ def rifle_files(folder: str | None) -> tuple[str, str] | None:
 
 
 def muzzle(folder: str | None) -> Vec:
-    """The rifle's muzzle in the bone's frame: its RIFLE_INFO's, else the boxes' RIFLE_MUZZLE."""
+    """The rifle's muzzle in the bone's frame: its RIFLE_INFO's, else the generated scattergun aperture."""
     files = rifle_files(folder)
     if files is None:
         return RIFLE_MUZZLE
@@ -134,10 +118,10 @@ def joints(at: dict[str, Vec], folder: str | None = None) -> dict[str, Vec]:
     inner face."""
     s = shield_frame(at)
     centre, u, _w, n = s
-    grip = _add(centre, _mul(n, -0.9))
+    grip = _add(centre, _mul(n, -0.94))
     return {'sz_rifle': at['sz_hand_r'], 'sz_muzzle': _add(at['sz_hand_r'], muzzle(folder)),
             'sz_shield': _add(centre, _mul(n, -SHIELD_OUT)),
-            'sz_missile': _add(centre, _add(_mul(u, -3.6 * SHIELD_SCALE), _mul(n, 1.1))),
+            'sz_missile': _add(centre, _add(_mul(u, -4.11), _mul(n, 1.21))),
             'sz_axe': _add(grip, _mul(u, AXE_HANDLE / 2)), 'sz_axe_blade': _add(grip, _mul(u, -AXE_HANDLE / 2)),
             'sz_cannon': CANNON_AT}
 
@@ -153,59 +137,149 @@ def shield_frame(at: dict[str, Vec]) -> tuple[Vec, Vec, Vec, Vec]:
 
 
 def rifle(at: dict[str, Vec], folder: str | None = None) -> list[om.Part]:
-    """The model folder's RIFLE_FILE on the right hand when it has one, else the rifle of boxes."""
+    """Short beam scattergun. The optional import is for the legacy OBJ inspection tool only."""
     h = at['sz_hand_r']
     files = rifle_files(folder)
     if files is not None:
         return [replace(p, name='sz_rifle', verts=[replace(v, pos=_add(v.pos, h)) for v in p.verts])
                 for p in om.obj_parts(om.read_obj(files[0]), om.Conversion(flip_v=False))]
     b = Builder('sz_rifle')
-    ax = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
-    off = lambda x, y, z: (h[0] + x, h[1] + y, h[2] + z)  # noqa: E731
-    b.box(DARK, off(0.0, 0.2, 2.6), ax, (0.55, 0.85, 4.2))          # receiver
-    b.box(RED, off(0.0, 1.1, 3.0), ax, (0.35, 0.12, 2.6))           # top rail stripe
-    b.box(DARK, off(0.0, 0.2, -2.4), ax, (0.45, 0.7, 1.1))          # stock
-    b.box(METAL, off(*RIFLE_GRIP), ax, (0.4, 0.8, 0.5))             # grip
-    b.box(METAL, off(0.0, -1.1, 3.6), ax, (0.5, 0.9, 1.1))          # E-cap
-    b.box(METAL, off(0.0, 1.45, 1.6), ax, (0.3, 0.3, 1.0))          # sight
-    m = RIFLE_MUZZLE
-    b.tube(METAL, off(0.0, m[1], 6.6), off(0.0, m[1], m[2]), 0.38)  # barrel
-    b.tube(DARK, off(0.0, m[1], m[2] - 0.8), off(0.0, m[1], m[2]), 0.55)   # muzzle
+    x, y, z = (1.,0.,0.), (0.,1.,0.), (0.,0.,1.)
+    def pos(dx,dy,dz):
+        return _add(h, (dx-0.26,dy,dz))
+    def shell(mat, start, end, width, high, level):
+        cut = min(width,high)*0.43
+        shape = [(-width,-high+cut),(-width+cut,-high),(width-cut,-high),(width,-high+cut),
+                 (width,high-cut),(width-cut,high),(-width+cut,high),(-width,high-cut)]
+        b.prism(mat,shape,pos(0,level,0),x,y,z,start,end)
+    # The palm centre is kFist in sazabi_anim.h. Keep the knuckles and sight clear.
+    b.tube(DARK,pos(0,-1.72,-0.19),pos(0,0.03,-0.19),0.27,10)
+    b.box(METAL,pos(0,-1.56,-0.19),(x,y,z),(0.36,0.13,0.4))
+    shell(DEEP,-2.30,-0.82,0.59,0.43,0.39)
+    shell(DARK,-2.45,-2.18,0.62,0.52,0.39)
+    shell(DARK,-1.08,3.48,0.73,0.65,0.47)
+    shell(METAL,3.44,3.81,0.71,0.56,0.47)
+    shell(DARK,3.75,6.13,0.54,0.51,0.47)
+    shell(DEEP,5.92,6.76,0.72,0.64,0.47)
+    shell(METAL,6.7,6.94,0.68,0.58,0.47)
+    shell(DARK,6.91,7.13,0.61,0.52,0.47)
+    for sign in (-1,1):
+        b.box(RED,pos(sign*0.74,0.57,1.12),(x,y,z),(0.09,0.35,1.61))
+        b.box(METAL,pos(sign*0.54,0.75,4.79),(x,y,z),(0.09,0.13,1.04))
+        for k in range(4):
+            b.box(DARK,pos(sign*0.84,0.56,1.43+k*0.31),(x,y,z),(0.03,0.22,0.078))
+        b.box(TRIM,pos(sign*0.84,0.59,0.15),(x,y,z),(0.035,0.055,0.38))
+    b.box(DARK,pos(0,-0.53,2.09),(x,y,z),(0.49,0.58,0.66))
+    b.box(METAL,pos(0,-1.06,2.09),(x,y,z),(0.54,0.11,0.69))
+    b.box(DEEP,pos(0,1.18,0.51),(x,y,z),(0.43,0.23,0.75))
+    b.box('14___Default',pos(0,1.18,-0.26),(x,y,z),(0.24,0.08,0.026))
+    b.tube('13___Default',pos(0,0.47,7.12),pos(0,0.47,7.16),0.31,16)
     return list(b.parts.values())
 
 
 def shield(at: dict[str, Vec]) -> list[om.Part]:
-    """The long pointed shield, red with a yellow rim behind it and three missile ports at its top."""
+    """Tapered 12.4 m shield. Recessed motors and launch tubes share the missile socket."""
     b = Builder('sz_shield')
-    centre, u, w, n = shield_frame(at)
-    face = [(SHIELD_SCALE * a, SHIELD_SCALE * c) for a, c in
-            ((-4.4, -2.5), (2.6, -2.7), (5.0, 0.0), (2.6, 2.7), (-4.4, 2.5), (-4.9, 0.0))]
-    rim = [(a * 1.035, c * 1.05) for a, c in face]
-    b.prism(TRIM, rim, centre, u, w, n, 0.0, 0.25)
-    b.prism(RED, face, centre, u, w, n, 0.25, 0.85, side=DEEP)
-    for k in (-1.2, 0.0, 1.2):     # missile ports near the top (the elbow end)
-        port = _add(centre, _add(_mul(u, -3.6 * SHIELD_SCALE), _add(_mul(w, k), _mul(n, 0.85))))
-        b.tube(DARK, port, _add(port, _mul(n, 0.25)), 0.38, 10)
+    centre,u,w,n=shield_frame(at)
+    def layer(mat,poly,start,end,side=None):
+        b.prism(mat,poly,centre,u,w,n,start,end,side=side)
+    def pos(a,d,h):
+        return _add(centre,_add(_mul(u,a),_add(_mul(w,d),_mul(n,h))))
+    outline=[(-5.6,-1.89),(-4.25,-2.84),(1.45,-2.63),(6.8,0),(1.45,2.63),(-4.25,2.84),(-5.6,1.89)]
+    layer(DARK,outline,-0.18,0.22,METAL)
+    layer(TRIM,[(a*0.99,d*0.985) for a,d in outline],0.20,0.34)
+    layer(RED,[(a*0.967,d*0.943) for a,d in outline],0.31,0.69,DEEP)
+    layer(DEEP,[(-2.86,-1),(1.2,-1),(5.9,0),(1.2,1),(-2.86,1)],0.68,0.88,DARK)
+    layer(TRIM,[(-1.65,-0.18),(1.0,-0.16),(4.25,0),(1,0.16),(-1.65,0.18)],0.88,0.94)
+    for side in (-1,1):
+        a,b1=sorted([side*1.18,side*2.22])
+        layer(RED,[(-2.55,a),(1.18,a),(1.0,b1),(-2.77,b1)],0.69,0.83,DEEP)
+        for i in range(3):
+            b.box(DARK,pos(-1.96+i*0.5,side*1.7,0.84),(u,w,n),(0.12,0.39,0.045))
+        b.box(METAL,pos(0.4,side*1.9,-0.34),(u,w,n),(2.8,0.1,0.19))
+    layer(DARK,[(-5.2,-1.6),(-4.37,-2.25),(-3.13,-2.25),(-3.13,2.25),(-4.37,2.25),(-5.2,1.6)],0.68,0.97)
+    for d in (-1.32,0,1.32):
+        for mat,r,base,top in ((METAL,0.55,0.97,1.14),(DARK,0.44,1.13,1.17),(DEEP,0.27,1.17,1.21)):
+            b.tube(mat,pos(-4.11,d,base),pos(-4.11,d,top),r,12)
     return list(b.parts.values())
 
 
 def axe(at: dict[str, Vec]) -> tuple[list[om.Part], list[om.Part]]:
-    """(the grip on sz_axe, the beam blade on sz_axe_blade), stowed along the shield's inner face."""
-    centre, u, w, n = shield_frame(at)
-    grip = _add(centre, _mul(n, -0.9))
-    top = _add(grip, _mul(u, -AXE_HANDLE / 2))
-    handle = Builder('sz_axe')
-    handle.tube(DARK, top, _add(grip, _mul(u, AXE_HANDLE / 2)), 0.28, 10)
-    handle.box(METAL, top, (u, w, n), (0.5, 0.45, 0.4))           # the emitter
-    blade = Builder('sz_axe_blade')
-    # an axe's head: along the handle from the emitter (u, toward the butt) and out across it (w), the edge curving
-    # from a horn over the emitter to one below it
-    k = BLADE_SPAN / 5.2
-    shape = [(-0.3 * k, 0.0), (2.8 * k, 0.0), (3.6 * k, 4.6 * k), (1.2 * k, BLADE_SPAN), (-1.4 * k, 4.4 * k)]
-    blade.prism(BEAM, shape, top, u, w, n, -0.08, 0.08)
-    return list(handle.parts.values()), list(blade.parts.values())
+    """A solid forked emitter and a swept, narrow heat edge. No glowing slab."""
+    centre,u,w,n=shield_frame(at)
+    grip=_add(centre,_mul(n,-0.94))
+    top=_add(grip,_mul(u,-AXE_HANDLE/2))
+    def pos(a,d=0.0):
+        return _add(top,_add(_mul(u,a),_mul(w,d)))
+    h=Builder('sz_axe')
+    h.tube(DARK,pos(0),pos(AXE_HANDLE),0.205,12)
+    for lo,hi,r,mat in ((0,2.3,0.32,RED),(2.3,2.53,0.34,METAL),(2.54,4.25,0.25,DEEP),
+                         (4.25,4.44,0.31,TRIM),(6.1,6.54,0.29,METAL)):
+        h.tube(mat,pos(lo),pos(hi),r,12)
+    for i in range(6):
+        h.tube(METAL,pos(4.68+i*0.22),pos(4.74+i*0.22),0.235,10)
+    h.prism(DEEP,[(-1.35,-0.2),(2.4,-0.34),(3.1,0.73),(1.1,1.66),(-1.1,0.87)],top,u,w,n,-0.31,0.31,DARK)
+    for sign in (-1,1):
+        h.tube(TRIM,_add(pos(0.74,0.53),_mul(n,sign*0.32)),_add(pos(0.74,0.53),_mul(n,sign*0.4)),0.34,12)
+    blade=Builder('sz_axe_blade')
+    # a = along the haft, d = toward the edge. The tips taper to zero.
+    spine=[(-2.15,1.8),(-1.15,1.04),(0,1.12),(1.1,1.33),(2.25,1.0),(3.1,1.18),(4.65,1.85)]
+    inner=[(-2.15,1.8),(-1.15,2.0),(0,2.48),(1.1,2.61),(2.25,2.38),(3.1,2.16),(4.65,1.85)]
+    outer=[(-2.15,1.8),(-1.15,2.83),(0,3.43),(1.1,BLADE_SPAN),(2.25,3.45),(3.1,3.06),(4.65,1.85)]
+    for i in range(6):
+        for builder,mat,lo,hi,thickness in ((h,DARK,spine,inner,0.21),(blade,BEAM,inner,outer,0.065)):
+            face=list(dict.fromkeys([lo[i],lo[i+1],hi[i+1],hi[i]]))
+            builder.prism(mat,face,top,u,w,n,-thickness,thickness,side=METAL if builder is h else None)
+    return list(h.parts.values()),list(blade.parts.values())
+
+
+def emitters(at: dict[str, Vec]) -> list[om.Part]:
+    # The mobile weapons' origins are the actual apertures, so the outgoing
+    # beam and the model remain coincident as the six individual bones turn.
+    out=[]
+    nose=_norm((0.048,0.763,0.645))
+    for side in ('l','r'):
+        for i in range(1,4):
+            name=f'sz_funnel_{side}{i}'
+            pod=Builder(name)
+            for mat,lo,hi,r in ((DARK,-1.74,-1.45,0.39),(METAL,-1.45,-1.36,0.41),(RED,-1.36,-0.52,0.42),
+                                (TRIM,-0.52,-0.43,0.40),(DARK,-0.43,-0.08,0.32),('13___Default',-0.08,0,0.17)):
+                pod.tube(mat,_add(at[name],_mul(nose,lo)),_add(at[name],_mul(nose,hi)),r,12)
+            out.extend(pod.parts.values())
+    chest=Builder('sz_cannon')
+    x,y,z=(1.,0.,0.),(0.,1.,0.),(0.,0.,1.)
+    def point(dx,dz):
+        return _add(CANNON_AT,(dx,0,dz))
+    chest.box(DEEP,point(0,-0.67),(x,y,z),(1.42,0.58,0.53))
+    chest.box(DARK,point(0,-0.27),(x,y,z),(1.29,0.44,0.19))
+    for dx in (-0.91,-0.45,0,0.45,0.91):
+        chest.tube(TRIM,point(dx,-0.09),point(dx,-0.025),0.216,10)
+        chest.tube('15___Default',point(dx,-0.025),point(dx,0),0.139,10)
+    return out+list(chest.parts.values())
+
+
+def propellant(at: dict[str, Vec]) -> list[om.Part]:
+    """Paired segmented drop tanks on short articulated mounts, clear of the calf jets."""
+    pieces = []
+    for side, sign in (('l',1),('r',-1)):
+        name = 'sz_tube_' + side
+        b = Builder(name)
+        base = at[name]
+        axis = _norm((sign*0.27,-0.82,-0.54))
+        def along(x: float) -> Vec:
+            return _add(base,_mul(axis,x))
+        b.tube(DARK,base,along(8.7),0.63,16)
+        for lo,hi,radius,mat in ((-0.4,0.8,0.88,METAL),(0.8,1.4,1.04,DEEP),
+                                 (1.4,4.8,0.89,DARK),(4.8,5.1,0.95,METAL),
+                                 (5.1,7.9,0.88,DARK),(7.9,8.35,0.91,RED),
+                                 (8.35,8.66,0.80,METAL),(8.66,8.96,0.68,DARK)):
+            b.tube(mat,along(lo),along(hi),radius,16)
+        for x in (1.6,1.88,7.6):
+            b.tube(TRIM,along(x),along(x+0.075),0.902,16)
+        pieces.extend(b.parts.values())
+    return pieces
 
 
 def parts(at: dict[str, Vec], folder: str | None = None) -> list[om.Part]:
     grip, blade = axe(at)
-    return rifle(at, folder) + shield(at) + grip + blade
+    return rifle(at, folder) + shield(at) + grip + blade + propellant(at) + emitters(at)

@@ -1,5 +1,5 @@
 """Read-only audit of the native sites the scoped weapons' spread stands on (src/scope_spread.cpp,
-docs/scope-accuracy-re.md). No game process, no game writes; EDF.dll is only read as a file.
+docs/re/scope-accuracy-re.md). No game process, no game writes; EDF.dll is only read as a file.
 
 Usage: python tests/scope_spread_native_audit.py <EDF.dll>
 Without an existing supported EDF.dll (the build's EDF6_NATIVE_DLL unset): SKIP (77).

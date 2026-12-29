@@ -130,7 +130,7 @@ for name, rva in (('505', 0x61AEA0), ('601', 0x620960), ('Car', 0x65A740)):
         checks += 1
     print(f'PASS {name}: old AimRecoil reads 0xC; zero/positive BodyRecoil completes with expected velocity')
 
-# The Epsilon 403 (testhub #12, docs/recoil-re.md §3.1): its slot 48 branches on the holder's index alone. Holder 0 (the
+# The Epsilon 403 (testhub #12, docs/re/recoil-re.md §3.1): its slot 48 branches on the holder's index alone. Holder 0 (the
 # rail gun) pushes the hull by its BodyRecoil; holder i != 0 jitters seat i's aim by its AimRecoil, seat i being
 # [veh+0x608] + i*0x340 with no test against the seat count (veh+0x618). make_stock_stores appends the AGM-114s as
 # holder 3 of a three-seat 403. Four holders, three seats and a fourth seat-sized guard after them.

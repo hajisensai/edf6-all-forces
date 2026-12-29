@@ -133,7 +133,7 @@ void Watch(const unsigned char* o,std::uint32_t step) noexcept {
     float pos[3];
     std::memcpy(pos,o+kPosition,12);
     gravity::RawState raw;
-    const bool haveRaw=gravity::Ready() && gravity::RawBody(o,&raw);
+    const bool haveRaw=gravity::RawBody(o,&raw);   // checks the current physics world itself
     const float* vel=haveRaw && raw.haveVel ? raw.vel : nullptr;
     const float* body=haveRaw && raw.havePos ? raw.pos : nullptr;
     // Observe before Add: Add reads the tracks' last finite samples, which Observe must not have overwritten (it only does

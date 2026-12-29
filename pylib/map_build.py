@@ -2,7 +2,7 @@
 
 Every model is a map object (an `.mdx` def): its mesh (`<model>.mdb`) in the RAB, its collision (body
 `<model>.<model>`) in the MAD, placed by a mapb record. The ground is such objects too (def type 3, the terrain's
-material palette). docs/xmorph-maps.md has the formats this writes and where each layout was measured.
+material palette). docs/notes/xmorph-maps.md has the formats this writes and where each layout was measured.
 
 - rab(scene): textures (HD + .lod pairs, CMPL) then models, the stock folder order.
 - mad(scene, donor): collision.hkt written by hkcms_build on EDF6's own map collision (IG_HEIGEN601.MAD) as donor.
@@ -54,7 +54,7 @@ def _dxt5_dds(rgba: np.ndarray) -> bytes:
 
 
 def texture_dds(image, mode: str) -> bytes:  # noqa: ANN001 - PIL image
-    """The DDS of a scene texture: BC7_UNORM when opaque (docs/model-quality-1121-bc7.md), DXT5 when its alpha
+    """The DDS of a scene texture: BC7_UNORM when opaque (docs/notes/model-quality-1121-bc7.md), DXT5 when its alpha
     counts (clip / blend: the BC7 encoder is opaque only)."""
     rgba = np.asarray(image.convert('RGBA'), dtype=np.uint8)
     if mode == 'opaque':
@@ -213,7 +213,7 @@ def mad(scene, donor_mad: bytes) -> bytes:  # noqa: ANN001
 
 # ------------------------------------------------------------------------------------------------ MAC
 #
-# The layout of a mapb with no wires and no route points, as IG_CAVE605 / NW_RINKAI01 ship it (docs/map-format.md):
+# The layout of a mapb with no wires and no route points, as IG_CAVE605 / NW_RINKAI01 ship it (docs/notes/map-format.md):
 # header (0x90), defs, records, the 0x78 block {0, 0, 0, 0, wire def name}, the 0x7C block {0, 0, 0, 0, -4, 1}, the
 # defs' SGOs, two empty SGOs (0x70 points at them, count 0), the UTF-16 name table (the defs', then the wire's).
 

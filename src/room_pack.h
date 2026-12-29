@@ -1,4 +1,4 @@
-// The online room's mission pack switch at run time (the pure half and why: room_pack_logic.h; docs/pack-switch-re.md §7).
+// The online room's mission pack switch at run time (the pure half and why: room_pack_logic.h; docs/re/pack-switch-re.md §7).
 //   - the host: the room's pack list (HUiRoom::OnRequest_DLCSelect's and HUiRoomSetting::OnRequest_DLC's mode filters,
 //     std::function vtables 0x180BAC0 / 0x180E2F8, slot 2) offers another pack of ours only when every member's
 //     host-settings word says it takes it;

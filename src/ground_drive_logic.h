@@ -1,4 +1,4 @@
-// The ground vehicles' real speed (docs/feature-2026-12-01-ground-custom.md §3; the player, 2026-12-01: "把速度改成和飞机
+// The ground vehicles' real speed (docs/plans/feature-2026-12-01-ground-custom.md §3; the player, 2026-12-01: "把速度改成和飞机
 // 一样的实际速度，要根据实际马力，重量，阻力等计算"): what a hull with an engine does, from the real vehicle's mass, frontal
 // area and documented top speed and the engine's rated power (pylib/ground_parts.py, src/ground_parts.inc, every number
 // with its source there). Pure: no game. src/ground_drive.cpp writes it into the native drive each frame.

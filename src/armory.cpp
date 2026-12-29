@@ -1,7 +1,7 @@
-// 整备: armory.h. EDF.dll TimeDateStamp 0x678CCB46 RVAs; the RE is docs/armory-re.md.
+// 整备: armory.h. EDF.dll TimeDateStamp 0x678CCB46 RVAs; the RE is docs/re/armory-re.md.
 //  - ui::HUiHQMain's vtable 0x1804DD8 and ui::HUiRoom's 0x180AC40: slot 2 (Draw) at +0x10 of each, both the stock
 //    HUiBase::Draw 0x7FA970 (read and chained, never assumed: another plugin may be there first); the draw context's
-//    ID3D11DeviceContext* at +8 and its viewport {x, y, w, h} at +0x398 (docs/worldmap-select-re.md §2, the same
+//    ID3D11DeviceContext* at +8 and its viewport {x, y, w, h} at +0x398 (docs/re/worldmap-select-re.md §2, the same
 //    contract worldmap.cpp checks, kViewportSig / kDeviceSig).
 //  - The UI thread builds the frame's View (armory_logic.h Build) and publishes it under viewLock; the render thread
 //    paints the published copy in place of the screen's own layout draw (only its first step, the +0x15C -> +0x15D flag
@@ -87,7 +87,7 @@ namespace rm=crew::roommenu;
 namespace sp=crew::supportpages;
 using hudtext::Tx;
 
-// --- The draw contract (docs/armory-re.md §1) ---
+// --- The draw contract (docs/re/armory-re.md §1) ---
 constexpr unsigned kHqDrawSlot=0x1804DE8,kRoomDrawSlot=0x180AC50,kLobbyDrawSlot=0x1809B98,kStockDraw=0x7FA970;
 constexpr std::size_t kDrawDevice=0x8,kDrawViewport=0x398;
 const unsigned char kDrawSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x55,0x57,0x41,0x56,0x48,0x8D};
@@ -96,7 +96,7 @@ const unsigned char kDeviceSig[]={0x48,0x8B,0x49,0x08};                     // 0
 struct Sig { unsigned rva; const unsigned char* bytes; std::size_t size; };
 // 0x7FA9A0: movzx eax,byte [rcx+15Ch]; mov rbx,rdx; mov [rcx+15Dh],al: the stock draw's first step copies the shown flag
 // to the drawn one (its update reads it, 0x7FB13D); the one step of it kept when 整备 leaves the screen's own draw out
-// (DrawOver; the same contract as ui_chrome.cpp's frame, docs/worldmap-select-re.md §11.3).
+// (DrawOver; the same contract as ui_chrome.cpp's frame, docs/re/worldmap-select-re.md §11.3).
 const unsigned char kDrawnSig[]={0x0F,0xB6,0x81,0x5C,0x01,0x00,0x00,0x48,0x8B,0xDA,0x88,0x81,0x5D,0x01,0x00,0x00};
 constexpr std::size_t kShown=0x15C,kShownDrawn=0x15D;
 const Sig kSigs[]={{kStockDraw,kDrawSig,sizeof(kDrawSig)},{0x113E90B,kViewportSig,sizeof(kViewportSig)},
@@ -855,7 +855,7 @@ void FillMission() noexcept {
     hubDef.missionDifficulty=hubMissionDifficulty;
 }
 
-// The mission's look (docs/armory-re.md §7): the colours / pieces of its column 7 for this screen, and the stock
+// The mission's look (docs/re/armory-re.md §7): the colours / pieces of its column 7 for this screen, and the stock
 // HUiBG layer and BGM switched to it once per row (the HQ menu switches them as it opens; a room's pick moves it).
 int lookRow=-2;
 void FillLook() noexcept {

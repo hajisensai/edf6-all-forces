@@ -130,8 +130,14 @@ class Tiff:
     def decode_tile(self, raw: bytes) -> np.ndarray:
         if self.compression not in (8, 32946):
             raise ValueError(f'compression {self.compression} is not supported (only Deflate)')
-        buf = zlib.decompress(raw)
         dt, h, w, s = self.dtype(), self.tile_h, self.tile_w, self.samples
+        expected = dt.itemsize * h * w * s
+        if min(h, w, s) < 1 or expected > 64 * 1024**2:
+            raise ValueError('unexpected decoded raster tile size')
+        inflater = zlib.decompressobj()
+        buf = inflater.decompress(raw, expected + 1)
+        if len(buf) != expected or not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+            raise ValueError('invalid raster Deflate payload')
         if self.predictor == 3:      # floating point: byte planes (most significant first), then byte-wise differencing
             if self.sample_format != 3:
                 raise ValueError('predictor 3 on a non-float image')

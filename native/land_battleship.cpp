@@ -15,6 +15,7 @@
 #include "landship_guns.h"
 #include "landship_layout.h"
 #include "edf/aimlink.h"
+#include "edf/gun_link.h"
 #include <atomic>
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,9 @@ constexpr std::size_t kPhysics=0x20B2958,kCast=0x11A7EE0,kReset=0xFDF00,kCollect
 // owner + 0x60. The separate bind-pose load uses a shared identity matrix.
 constexpr std::size_t kPoseCalls[]={0x4C1265,0x4C4460,0x4C732D};
 constexpr std::size_t kPose=0x1100B90,kSkeleton=0x680;
+// Published once the actual live-pose call has been redirected. Other
+// redirects in this DLL use the same thunk format but own different sites.
+std::atomic<const unsigned char*> installedHullThunk{nullptr};
 constexpr std::size_t kBoneIndex=0x11002A0,kStride=0x110,kLocal=0x70,kWorld=0xB0;
 inline bool Ground(unsigned char* physics,const unsigned char* world,float x,float y,float z,float& height) noexcept {
     return landship::terrain::Ground(image,physics,world,x,y,z,height);
@@ -259,7 +263,7 @@ void RegisterPort(unsigned char* owner,unsigned char* part) {
 int GunOf(unsigned char* part) noexcept;
 constexpr std::size_t kEmit=0x6D05C0,kEmitCalls[]={0x6CFE2A};
 using EmitFn=void(__fastcall*)(unsigned char*,const float*,std::uint64_t*);
-void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed) {
+bool TryEmit(unsigned char* source,const float* pose,std::uint64_t* seed) {
     const auto original=reinterpret_cast<EmitFn>(image+kEmit);
     // A twin mount has one muzzle between its bores. Its rounds leave them in turn.
     auto* mount=source-0xF70;
@@ -271,7 +275,7 @@ void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed
             const float side=(edf::At<int>(source,0x34)&1) ? 1.f : -1.f;
             for(int a=0;a<3;++a)m[12+a]+=side*landship::layout::acrossShip[gun]*m[a];
             original(source,m,seed);
-            return;
+            return true;
         }
     }
     for(auto& d:fleet)if(d.owner)for(auto* slot:d.dispatch) {
@@ -287,7 +291,7 @@ void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed
             // Otherwise it resubmits a dry battery on every simulation tick.
             edf::Put<int>(source,0x34,edf::At<int>(source,0x3C));
             ++blockedCount;
-            return;
+            return true;
         }
         const auto& cell=landship::ports[id];
         alignas(16) float m[16];
@@ -297,9 +301,16 @@ void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed
                     d.deckWorld[4+a]*(landship::deckY(cell.row)+.12f)+d.deckWorld[8+a]*landship::deckZ(cell.row);
         ++launchCount;
         original(source,m,seed);
-        return;
+        return true;
     }
-    original(source,pose,seed);
+    return false;
+}
+
+static_assert(kEmit==edf::gunlink::kNative && kEmitCalls[0]==edf::gunlink::kSite);
+edf::gunlink::Owner emitOwner;
+void __fastcall Emit(unsigned char* source,const float* pose,std::uint64_t* seed) {
+    if(TryEmit(source,pose,seed) || emitOwner.Handled(source,pose,seed))return;
+    reinterpret_cast<EmitFn>(image+kEmit)(source,pose,seed);
 }
 
 Drop& HullDrop(unsigned char* owner,unsigned tick) noexcept {
@@ -319,7 +330,17 @@ using PointFn=bool(__fastcall*)(void*,float*,const std::wstring*);
 bool __fastcall DeckPoint(void* map,float* pose,const std::wstring* name) {
     const auto lookup=reinterpret_cast<PointFn>(image+kPointMatrix);
     if(!lookup(map,pose,name))return false;
-    if(name->size()!=6 || name->compare(0,4,L"LS_U")!=0)return true;
+    if(name->size()!=6 || name->compare(0,4,L"LS_U")!=0) {
+        // This plugin owns the CreateFriend call. Its ordinary lookup has
+        // already applied the horizontal origin. Forward only the transient
+        // non-deck matrix for the free-coordinate range's height correction.
+        using Seat=void(__cdecl*)(const void*,float*) noexcept;
+        static Seat cache=nullptr;
+        static ULONGLONG tried=0;
+        if(const auto seat=edf::aimlink::Resolve(edf::aimlink::kCrewDll,"EDF6VehicleCrew_EarthFriendPointV1",cache,tried))
+            seat(map,pose);
+        return true;
+    }
     const int lane=(*name)[4]-L'0';
     const int slot=(*name)[5]-L'0';
     if(lane<0 || lane>2 || slot<0 || slot>=6)return true;
@@ -802,6 +823,25 @@ bool __fastcall MayStart(unsigned char* part) {
 }
 } // namespace
 
+extern "C" __declspec(dllexport) bool __cdecl EDF6LandBattleship_AcceptGunV1(
+    const void* site,const void* thunk,const void* target,bool attach) noexcept {
+    return emitOwner.Admit(edf::gunlink::kCrew,site,thunk,target,attach);
+}
+extern "C" __declspec(dllexport) bool __cdecl EDF6LandBattleship_TryGunV1(
+    void* source,const float* pose,std::uint64_t* seed) {
+    return TryEmit(static_cast<unsigned char*>(source),pose,seed);
+}
+
+// An install-time identity check for the crew plugin. No game calls and
+// no dereferences of the three candidate addresses. A different thunk
+// with even the same destination is not the one this module installed.
+extern "C" __declspec(dllexport) bool __cdecl EDF6LandBattleship_OwnsUpdateHullV1(
+    const void* site,const void* thunk,const void* target) noexcept {
+    const auto* installed=installedHullThunk.load(std::memory_order_acquire);
+    return installed && installed==thunk && site==image+kPoseCalls[2] &&
+           target==reinterpret_cast<const void*>(&UpdateHull);
+}
+
 // Called from the same simulation thread as the hull updates. Only copy
 // fresh transforms, indexed by landing lane even when a hull was destroyed.
 extern "C" __declspec(dllexport) void EDF6LandedFleetV1(float* out) {
@@ -842,11 +882,12 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(std::memcmp(image+kCast,cast,sizeof(cast)) || std::memcmp(image+kBoneIndex,lookup,sizeof(lookup)) ||
        edf::At<void*>(image+kCollector,0x10)!=image+kReset ||
        edf::At<void*>(image+kCollector,0x20)!=image+0x208850)return false;
-    for(auto call:kEmitCalls) {
-        std::int32_t delta=0;
-        std::memcpy(&delta,image+call+1,4);
-        if(image[call]!=0xE8 || image+call+5+delta!=image+kEmit)return false;
-    }
+    static_assert(std::size(kEmitCalls)==1);
+    auto* const emitSite=image+kEmitCalls[0];
+    if(*emitSite!=0xE8)return false;
+    const bool crewFirst=edf::gunlink::Jump(emitSite)!=image+kEmit;
+    void* first=nullptr;
+    if(crewFirst && !edf::gunlink::Join(image,edf::gunlink::kCrew,false,first))return false;
     for(const auto& p:kBindPrints)if(std::memcmp(image+p.at,p.bytes,sizeof(p.bytes)))return false;
     const struct { std::size_t call,target; void* ours; } turret[]={
         {kAimCall,kAimStep,reinterpret_cast<void*>(&AimGun)},{kBlendCall,kBlend,reinterpret_cast<void*>(&BlendAim)},
@@ -862,10 +903,23 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
        && !changed)return false;
     // Once the first call is installed the module must remain loaded.
     edf::RedirectCall(image+kFriendPoint,image+kPointMatrix,reinterpret_cast<void*>(&DeckPoint),changed);
-    for(auto call:kEmitCalls)edf::RedirectCall(image+call,image+kEmit,reinterpret_cast<void*>(&Emit),changed);
+    // After the first patch we stay loaded, so the earlier owner can
+    // now safely retain our unclaimed-only callback for this process.
+    if(crewFirst) {
+        if(!edf::gunlink::Join(image,edf::gunlink::kCrew,true,first))
+            Log("Landship emission handoff refused after the gun site changed");
+    } else {
+        edf::RedirectCall(emitSite,image+kEmit,reinterpret_cast<void*>(&Emit),changed);
+        if(changed)emitOwner.Record(image,reinterpret_cast<void*>(&Emit));
+    }
     for(const auto& hook:turret)edf::RedirectCall(image+hook.call,image+hook.target,hook.ours,changed);
-    for(const auto call:kPoseCalls)
-        edf::RedirectCall(image+call,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
+    for(const auto call:kPoseCalls) {
+        auto* const site=image+call;
+        edf::RedirectCall(site,image+kPose,call==kPoseCalls[0]?reinterpret_cast<void*>(&BeginHull):
                           call==kPoseCalls[2]?reinterpret_cast<void*>(&UpdateHull):reinterpret_cast<void*>(&PlaceHull),changed);
+        if(call==kPoseCalls[2] && changed)
+            installedHullThunk.store(reinterpret_cast<const unsigned char*>(reinterpret_cast<std::intptr_t>(site)+5+
+                                      edf::At<std::int32_t>(site,1)),std::memory_order_release);
+    }
     return true;
 }

@@ -34,7 +34,7 @@ Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安
 - **大纲**：每个组一份，开始时预填原版关卡，依次为 EDF4.1 本篇（98 关，含 9 个原版仅联机的任务）、DLC1（26 关）、DLC2（23 关）、EDF5 战役（139 关）、EDF6（147 关）。已有大纲缺少的关卡补在末尾，保留用户排好的顺序。
   4.1 使用 `edf41port/**/missions.json` 的标题和顺序，显示各独立任务包内的位置，需安装对应 4.1 内容；其他关卡显示在 EDF6/EDF5 合并列表中的位置（游戏列表是 EDF6 在前；`src/missions.json`，由 `tools/make_level_list.py` 从本机游戏导出；
   若生成目录时有缺资源装不进游戏的关卡，也列出并标「游戏里没有」）。可以把「新关卡」意见插到任意两关之间、插轮回分隔线、移动任意一行；原版关卡不能删。
-  只是策划：游戏里原版 147 关的列表顺序动不了（存档按行号记录，见 `docs/mission-list-re.md`）。
+  只是策划：游戏里原版 147 关的列表顺序动不了（存档按行号记录，见 `docs/re/mission-list-re.md`）。
 - **原版脚本**：每关一份整理过的脚本（`tools/make_mission_digest.py`）：事件、触发条件、动作、中文字幕；灰色是废案（注释掉的代码、调试文字、台词旧稿）。
   脚本是游戏自己的文件，**只存在测试站里，不进仓库**（仓库是公开的）：开发者在本机生成后 `python tools/testhub.py digests` 上传。
 - **分组**：账号末尾的组名决定能改哪个组的意见和大纲（见下面「账号」）；别的组可以切过去看（只读）；开发者能改所有组。
@@ -162,7 +162,9 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 关卡策划上线：执行 schema → 部署 → `python tools/make_level_list.py`（只在游戏更新、关卡列表变了时）→
 `python tools/make_mission_digest.py` → `EDF6_TESTHUB_AUTH=dev:… python tools/testhub.py digests` → 给 `ACCOUNTS` 里的人加组名。
 
-限制：单次上传（附件合计）≤ 95 MB（Workers 请求上限 100 MB）；R2 只保留最近 15 个测试版（`KEEP_BUILDS`）。
+限制：单次上传（附件合计）≤ 95 MB（Workers 请求上限 100 MB）；R2 里每个频道（`nightly` / `test`）各保留最近 2 个测试版（`KEEP_BUILDS`，至少 1）。
+每次发布测试版后自动清理：删掉超出份数的旧包，以及超过一天、没有登记的 `builds/` 对象和中断上传留在 `build-uploads/` 的临时对象。
+只动这两个前缀；`share/`、`ci/`、`prebuilt/`、反馈附件不在内。更早的 CI 构建在 GitHub Actions 的 artifact 里（未过期时）。
 测试版超过 95 MB（2026-10-10 起安装包约 113 MB，CI 镜像一直 413）时 `testhub.py publish` 自动改走分块：
 `POST /api/build/start` → 每块 32 MB 一次 `PUT /api/build/part` → `POST /api/build/finish`（带各块 etag、总大小和上传方算的整包 SHA-256，
 大小对不上就丢弃）；中途失败调 `/api/build/abort`。整包 SHA-256 由上传方计算（Worker 的 CPU 预算算不完 100 MB+），安装器下载后按它校验。
@@ -191,6 +193,8 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 - 离线恢复：`python tools/hydrate_release_models.py --output <新目录>/models --archives <公开模型包目录> --overlays <私有包目录>`（目录里是 `<sha256>.zip`）。
 
 将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
+
+EDF6Coop 自动发版走独立前缀与独立只读凭据：`EDF6COOP_ASSETS_TOKEN` 仅允许对 `/api/ci/coop-assets/<sha256>.zip`（R2 键 `ci/coop-assets/<sha256>.zip`）发起 GET 或 HEAD，用于 CI 恢复 `LYT_MAINFRAME.SGO` 与 `ONLINEHUDTEXTURE.RAB`，与 `EDF6_MODEL_INPUT_TOKEN` 互不互通。
 
 整合包分两个槽位：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。

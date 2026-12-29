@@ -1,11 +1,13 @@
-// The hknp body quality upgrade's pure part (body_quality.cpp; docs/map-redesign-re-havok.md §2): the stock quality
+// The hknp body quality upgrade's pure part (body_quality.cpp; docs/re/map-redesign-re-havok.md §2): the stock quality
 // library as this EDF.dll builds it, which presets cast their motion continuously, the remap table ragdoll reads go
 // through, and the code the four ragdoll read sites are redirected to. No game memory here: tests/body_quality_test.cpp
 // checks it offline, and against EDF.dll's bytes when one is given.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace crew::bodyquality {
 // ---- the quality library (world+0x930; world = *(g+0x68), g = *(EDF+0x20B2958); the write interface at world+0x18) ----
@@ -126,6 +128,47 @@ constexpr std::size_t kSlotSetQuality=37,kSlotAddFlags=43,kSlotClearFlags=44;   
 constexpr unsigned kSetQualityFn=0xE51280,kAddFlagsFn=0xE4ED90,kClearFlagsFn=0xE4EC90;
 // hknpBody::Flags bit 0x2000 (the plan's FLIP_BACKFACE): where the engine reads it is not known; experimental.
 constexpr std::uint32_t kBodyFlagFlipBackface=0x2000;
+
+// The native writer masks the body ID to a slot (0xE512EA). Validate
+// the full generation and the live bits as 0xDAC200 does before writing.
+constexpr std::uint32_t kIndexMask=0xFFFFFF;
+constexpr bool LiveChassis(std::uint32_t requested,std::uint32_t actual,std::uint32_t flags) noexcept {
+    return (requested&kIndexMask)!=kIndexMask && requested==actual && (flags&3u)!=0;
+}
+
+struct Changed {
+    const void* wrapper;
+    std::uint32_t id;
+    std::uint8_t original,applied;
+    bool flipped;
+};
+
+// One restoration record per body slot in the current world. An older
+// generation cannot give its quality to a new occupant. Grow only when
+// a previously untracked body actually needs a change, before touching
+// Havok. Failure to reserve storage must not trigger two native writes.
+class ChassisLedger {
+    std::vector<Changed> rows;
+public:
+    void Clear() noexcept {std::vector<Changed>{}.swap(rows);}
+    Changed* Track(const void* wrapper,std::uint32_t id,std::uint8_t now,bool need) noexcept {
+        const auto index=id&kIndexMask;
+        auto at=std::lower_bound(rows.begin(),rows.end(),index,[](const Changed& row,std::uint32_t n) {
+            return (row.id&kIndexMask)<n;
+        });
+        const Changed fresh{wrapper,id,now,now,false};
+        if(at!=rows.end() && (at->id&kIndexMask)==index) {
+            if(at->id==id && at->wrapper==wrapper && at->applied==now)return &*at;
+            if(!need){rows.erase(at);return nullptr;}
+            *at=fresh;
+            return &*at;
+        }
+        if(!need)return nullptr;
+        try {return &*rows.insert(at,fresh);}
+        catch(...){return nullptr;}
+    }
+    void Drop(Changed* row) noexcept {rows.erase(rows.begin()+(row-rows.data()));}
+};
 
 // Not upgraded: ShellCase_RB (vtable 0x17A6B28, built by 0x2C5560 at 0x2C58C7 as DEBRIS) is the ejected shell
 // casing, cosmetic and numerous; it stays DEBRIS.

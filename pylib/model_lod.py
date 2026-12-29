@@ -1,4 +1,4 @@
-"""The generated vehicles' last model pass (docs/model-lod.md): their models' meshes merged by material, and two
+"""The generated vehicles' last model pass (docs/notes/model-lod.md): their models' meshes merged by material, and two
 lower-detail models (LODs) the game draws instead from farther away.
 
     finish(files) -> files          a generator's output with every generated vehicle model merged and given its LODs
@@ -7,7 +7,7 @@ lower-detail models (LODs) the game draws instead from farther away.
     merge_meshes(md) -> Mdb         one mesh per (object, material, vertex layout), split only at 65535 vertices
     lods(md) -> [(Mdb, distance)]   the LOD models of `md` and the camera distances that select them
 
-The engine (docs/model-lod.md; EDF.dll 0x6BB890 / 0x6BF9F0): every class built on VehicleBase (0x629450) loads
+The engine (docs/notes/model-lod.md; EDF.dll 0x6BB890 / 0x6BF9F0): every class built on VehicleBase (0x629450) loads
 its model through the generic loader, which reads the SGO's animation_model[0] = [archive, model, [[lod1, d1], [lod2,
 d2]]]: each LOD is another model in the same archive, drawn instead of the base one when the camera is more than d
 metres from the model's bounding sphere (d ascending). A LOD shares the base model's skeleton instance, so it is the
@@ -18,7 +18,7 @@ vertex layouts. Nothing here re-encodes a vertex: a LOD's vertices are a subset 
 What each LOD keeps and drops (Level): it aims at `ratio` of the base model's triangles but never goes past an error of
 one screen line at its switching distance (a 60-degree vertical view on 1080 lines: PIXEL metres per metre), and first
 drops the pieces smaller than that line (bolts, lamps). The distances scale with the model: the stock soldiers (about
-1 m from their centre to their bounding box's corner) switch at 15 and 30 m (docs/edf41-outfits.md), so a model
+1 m from their centre to their bounding box's corner) switch at 15 and 30 m (docs/notes/edf41-outfits.md), so a model
 `reach` times its own half diagonal away looks as big as a soldier at that distance. A level that would keep more than
 KEEP_AT_MOST of the one before it is not written (it would draw the same, for another model's memory); the next level
 then starts from the same triangles. The
@@ -32,8 +32,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-import cockpits
 import dsgo
+import fixed_wing
 import mesh_simplify
 from mdb import (Mdb, Mesh, RabFile, bind_world, cmpl_compress, insert_member, mdb_read, mdb_write, rab_read,
                  rab_write)
@@ -41,8 +41,8 @@ from menu_model import MENU_MODEL as MENU_MODEL_KEY
 
 MAX_VERTS = 0xFFFF                 # u16 index buffers: fewer than 65536 vertices per mesh
 # The classes built on VehicleBase, which load their model through the generic loader that reads the LOD table
-# (docs/model-lod.md: VehicleBase 0x629450). Every class EDF.dll's RTTI derives from VehicleBase (its
-# class hierarchy descriptors, 2026-10-27), by the name an SGO's xgs_scene_object_class gives it. Not in it, so left
+# (docs/notes/model-lod.md: VehicleBase 0x629450). Every class EDF.dll's RTTI derives from VehicleBase (its
+# class hierarchy descriptors, 2026-10-27) plus the dedicated fixed-wing factory, by the SGO class name. Left
 # alone: FarEventObject (make_chute's parachute) and every other non-vehicle class.
 VEHICLE_CLASSES = frozenset((
     'Vehicle402_Rocket', 'Vehicle403_Tank', 'Vehicle404_Tank', 'Vehicle501_FortressRobo', 'Vehicle502_GroundRobo',
@@ -50,8 +50,8 @@ VEHICLE_CLASSES = frozenset((
     'Vehicle510_Maser', 'Vehicle511_Bike', 'Vehicle601_Tank', 'Vehicle603_Flak', 'Vehicle607_RoboTruck',
     'Vehicle60X_Truck', 'Vehicle612_nix', 'VehicleBegaruta', 'VehicleBigBegaruta', 'VehicleHelicopter409',
     'VehicleHelicopter410', 'VehicleHelicopterBase', 'Vehicle_BikeBase', 'Vehicle_Car', 'Vehicle_CarBase',
-    'Vehicle_TankBase'))
-COCKPIT_PREFIX = cockpits.MATERIAL_PREFIX
+    'Vehicle_TankBase', fixed_wing.FACTORY))
+COCKPIT_PREFIX = 'edf6vc_cpit_'   # cockpits.MATERIAL_PREFIX
 PIXEL = 2 * math.tan(math.radians(30)) / 1080      # m per m of distance: one line of a 60-degree view on 1080 lines
 KEEP_AT_MOST = 0.8
 TOLERANCE = 0.05                   # a LOD's box may be this part of the base box's diagonal smaller on a side
@@ -434,6 +434,25 @@ class _Sgo:
         _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
         self.entry[:] = [arc, model, [[n, float(d)] for n, d in table]]
         return self.writer(self.version, self.members)
+
+    def without_table(self) -> bytes:
+        arc, model = self.model()  # type: ignore[misc]
+        if self.dsgo:
+            self.entry.items = [arc, model]
+            return dsgo.compact(self.doc)
+        _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
+        self.entry[:] = [arc, model]
+        return self.writer(self.version, self.members)
+
+
+def strip_table(data: bytes) -> bytes:
+    """`data` with any LOD table removed from animation_model[0] (reverses model_lod.finish's SGO edit)."""
+    if data[:4] not in (b'DSGO', b'SGO\0'):
+        return data
+    doc = _Sgo(data)
+    if doc.model() is None or doc.table() is None:
+        return data
+    return doc.without_table()
 
 
 def _vehicle_models(files: dict[str, bytes]):  # noqa: ANN202 - iterator of (sgo key, _Sgo, archive key)

@@ -2,7 +2,7 @@
 decoder of every mode (the stock BC7 maps read back). native/bc7.cpp is the encoder's port (the same bytes: tests/
 test_native_bc7.py); texfile_accel.bc7_dds drives it.
 
-What the game takes (docs/model-quality-1121-bc7.md): 179 stock model textures in OBJECT / WEAPON archives are BC7,
+What the game takes (docs/notes/model-quality-1121-bc7.md): 179 stock model textures in OBJECT / WEAPON archives are BC7,
 every one DXGI 98 (BC7_UNORM, never the _SRGB 99), albedo maps among them; EDF.dll's format table (0x1471990 builds it)
 pairs internal format 180 = DXGI 98 with its sRGB twin 181 exactly as 120 = BC1_UNORM (71, what a legacy 'DXT1'
 header maps to, 0x146B74E) with 121, so a BC7_UNORM colour map is read as a DXT1 one is.

@@ -1,4 +1,4 @@
-// Frames above the game's 59.94 Hz, stage 4 (PR-e, docs/unlimited-fps-re.md §4.3.3): every object's root between two
+// Frames above the game's 59.94 Hz, stage 4 (PR-e, docs/re/unlimited-fps-re.md §4.3.3): every object's root between two
 // ticks, as fps-7 does the player's (frame_rate_view.cpp). Installed with it (the frame gate on, ini FrameRateCap other
 // than 0); a frame with ticks draws the step as it is and touches nothing here but the sample.
 //
@@ -58,6 +58,7 @@
 // frame without ticks that does not fit leaves the rest as stepped and asks for more at the next tick. Online: only what
 // is drawn changes, on frames that send nothing.
 #include "frame_rate_objects.h"
+#include "distant_pose.h"
 #include "creep_probe.h"
 #include "soldier_factory.h"
 #include "fp_view.h"
@@ -101,7 +102,7 @@ constexpr std::uint64_t kMostBones=256;
 // In one tick: 10 m (600 m/s), 1 rad (57 degrees). Not a game value: fps-8 chose them for the player's root
 // (frame_rate_view.cpp kCutMove / kCutTurn) as "a teleport, a respawn, a cut", and they are reused here so an object and
 // the player's root agree. A real move past them is drawn as stepped and counted (refused, move / turn): the FRAMERATE
-// line says whether they cut real motion (docs/unlimited-fps-re.md §4.3.3).
+// line says whether they cut real motion (docs/re/unlimited-fps-re.md §4.3.3).
 constexpr float kCutMove=10.0f,kCutTurn=1.0f;
 // The most ticks between two samples still taken as a pair (a frame catching up runs 2, rarely 3): kCutTurn times it
 // stays under half a turn.
@@ -124,6 +125,10 @@ struct Body {
     Left why=Left::kSamples;
     float prev[16]{},cur[16]{};
     fpview::M4 d;
+    framerate::ScaledPair pair{};
+    fpview::M4 inverse;
+    unsigned mathMode=0;
+    bool prepared=false;
 };
 std::vector<Body> bodies;
 edf::PtrIndex bodyIndex;    // object -> bodies index
@@ -133,7 +138,7 @@ unsigned untracked=0;       // listed objects the last sample had no room for
 bool sampledAny=false,on=false;
 // The room's origin moved (origin_shift.h): the roots sampled before it, so the next pair is no jump. Game thread.
 OriginShiftHook originShift([](const float* off) noexcept {
-    for(Body& b:bodies)if(b.samples>0){AddOffset(b.prev+12,off);AddOffset(b.cur+12,off);}
+    for(Body& b:bodies)if(b.samples>0){AddOffset(b.prev+12,off);AddOffset(b.cur+12,off);b.prepared=false;}
 });
 // Ticks since the last frame without ticks (frameobjects::Sample): from kIdleTicks on the sample is skipped. Starts idle
 // (nothing samples before the first frame without ticks). The bodies known stay (their weak counts too, bounded by what
@@ -310,7 +315,7 @@ void RestoreAll() noexcept {
                         std::memcpy(p.pose+b*16,&posedBefore[p.at+b*16],64);
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
-    posed.clear();posedBefore.clear();posedAfter.clear();posedIndex.Clear();
+    posed.clear();posedBefore.clear();posedIndex.Clear();
 }
 
 // Every instance of `part`'s model times d. False when one did not fit the frame's tables (left as stepped; they grow
@@ -326,7 +331,7 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
         if(!pose || posedIndex.Find(pose)>=0)continue;
         const std::size_t floats=static_cast<std::size_t>(n)*16;
         if(posed.size()>=posed.capacity() || posedBefore.size()+floats>posedBefore.capacity() ||
-           posedAfter.size()+floats>posedAfter.capacity() || (posedIndex.Size()+1)*2>posedIndex.Capacity()) {
+           posedBefore.size()+floats>posedAfter.size() || (posedIndex.Size()+1)*2>posedIndex.Capacity()) {
             if(posed.size()+1>posedWant)posedWant=posed.size()+1;
             if(posedBefore.size()+floats>posedFloatsWant)posedFloatsWant=posedBefore.size()+floats;
             fit=false;
@@ -334,8 +339,9 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
         }
         const std::size_t at=posedBefore.size();
         posedBefore.insert(posedBefore.end(),pose,pose+floats);
-        posedAfter.insert(posedAfter.end(),pose,pose+floats);
-        framerate::MulBones(&posedAfter[at],n,d);
+        // The backup is already an exact copy. Produce the transformed pose directly
+        // into reusable storage before touching the game's array.
+        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d);
         posedIndex.Set(pose,1);
         posed.push_back(Posed{who,part,insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],floats*sizeof(float));
@@ -426,6 +432,7 @@ Sampled SampleOne(const unsigned char* obj,std::uint32_t tick,std::uint32_t gap)
     b.gap=b.samples ? gap : 1u;
     if(!b.samples)b.family=thermal::EnemyFamilyLive(obj);
     b.vtable=vt;b.inst=inst;b.tick=tick;
+    b.prepared=false;
     std::memcpy(b.prev,b.cur,sizeof(b.prev));
     std::memcpy(b.cur,pose,sizeof(b.cur));
     if(b.samples<2)++b.samples;
@@ -441,7 +448,7 @@ bool Grow(std::size_t want) noexcept {
         riders.Reserve(bodies.capacity());
         if(posedWant>posed.capacity())posed.reserve(posedWant+posedWant/4);
         if(posedFloatsWant>posedBefore.capacity())posedBefore.reserve(posedFloatsWant+posedFloatsWant/4);
-        if(posedFloatsWant>posedAfter.capacity())posedAfter.reserve(posedFloatsWant+posedFloatsWant/4);
+        if(posedFloatsWant>posedAfter.size())posedAfter.resize(posedFloatsWant+posedFloatsWant/4);
         posedIndex.Reserve(posed.capacity());
         return true;
     } catch(const std::bad_alloc&) {
@@ -501,22 +508,30 @@ void OwnState(Body& b,float alpha) noexcept {
     }
     b.why=Left::kRefused;
     float shown[16];
-    fpview::M4 cur,inverse,to;
-    std::memcpy(cur.m,b.cur,64);
+    fpview::M4 to;
     // A pair `gap` ticks apart: the frame is alpha into the tick after the one before cur, (gap - 1 + alpha) / gap of the
     // way from prev; one tick moves gap times less than the pair.
     const float gap=static_cast<float>(b.gap);
     const float along=(gap-1.0f+alpha)/gap;
-    if(!framerate::InterpolateScaled(b.prev,b.cur,along,shown,kCutMove*gap,kCutTurn*gap)) {
-        ++counts.refused[static_cast<int>(framerate::ScaledRefusal(b.prev,b.cur,along,kCutMove*gap,kCutTurn*gap))];
-        return;
+    const unsigned mode=_mm_getcsr()&0xFFC0u;
+    if(!b.prepared || b.mathMode!=mode) {
+        b.prepared=false;
+        if(!framerate::PrepareScaled(b.prev,b.cur,kCutMove*gap,kCutTurn*gap,b.pair)) {
+            ++counts.refused[static_cast<int>(framerate::ScaledRefusal(b.prev,b.cur,along,kCutMove*gap,kCutTurn*gap))];
+            return;
+        }
+        fpview::M4 cur;
+        std::memcpy(cur.m,b.cur,64);
+        if(!fpview::InverseAffine(cur,&b.inverse)) {
+            ++counts.refused[static_cast<int>(Refusal::kNotRigid)];
+            return;
+        }
+        b.mathMode=mode;
+        b.prepared=true;
     }
-    if(!fpview::InverseAffine(cur,&inverse)) {
-        ++counts.refused[static_cast<int>(Refusal::kNotRigid)];
-        return;
-    }
+    framerate::BlendScaled(b.pair,b.prev,b.cur,along,shown);
     std::memcpy(to.m,shown,64);
-    b.d=fpview::Mul(inverse,to);
+    b.d=fpview::Mul(b.inverse,to);
     b.moving=true;
 }
 
@@ -649,7 +664,7 @@ bool InstallTables() noexcept {
         riders.Reserve(kFirstBodies);
         posed.reserve(kFirstPoses);
         posedBefore.reserve(kFirstPoseFloats);
-        posedAfter.reserve(kFirstPoseFloats);
+        posedAfter.resize(kFirstPoseFloats);
         posedIndex.Reserve(kFirstPoses);
         return true;
     } catch(const std::bad_alloc&) {
@@ -701,6 +716,9 @@ void Restore() noexcept {
 }
 
 void SceneOver() noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    distant::Reset();
+#endif
     if(!on)return;
     if(!posed.empty())RestoreAll();
     ForgetAll();

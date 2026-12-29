@@ -1,6 +1,6 @@
 // The PlasmaBullet01 hit-light probe of the test-only autopilot (tests/autopilot/plasma_probe.cpp): every plasma hit's
 // blast, colour and the PointLight EDF.dll makes of them, and the colour switchable in the run (the EDF4.1 Hector 301
-// cannon whiteout on Heigen02 M119, decision pr478-e705337b; docs/frame-pacing-re.md section 3).
+// cannon whiteout on Heigen02 M119, decision pr478-e705337b; docs/re/frame-pacing-re.md section 3).
 #pragma once
 #include <Windows.h>
 

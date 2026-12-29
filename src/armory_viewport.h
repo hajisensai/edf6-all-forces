@@ -1,5 +1,5 @@
 #pragma once
-// The 3D view every 整备 page shows its model in (docs/design-2026-12-22-armory-ui.md): where it is on the page, the camera
+// The 3D view every 整备 page shows its model in (docs/plans/design-2026-12-22-armory-ui.md): where it is on the page, the camera
 // (自由 / 正面 / 侧面 / 俯视 / 特写), turned by dragging in it, the wheel, the right stick; its title, its camera buttons and its hole.
 // Pure: the runtime (src/armory.cpp PreviewWanted) places the model in AreaRect from Camera.
 #include "armory_ui.h"

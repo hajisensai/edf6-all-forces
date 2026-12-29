@@ -1,5 +1,5 @@
 // A mission AI vehicle's real crew is not a dot of its own on the stock radar while it sits in that vehicle (测试站 #41,
-// the maintainer 2026-11-10: "雷达上的点 改"; docs/feedback-2026-11-10-crew-radar-dot.md, docs/mission-crew-quiet-re.md §2).
+// the maintainer 2026-11-10: "雷达上的点 改"; docs/feedback/feedback-2026-11-10-crew-radar-dot.md, docs/re/mission-crew-quiet-re.md §2).
 // The radar shows the vehicle's own dot, as for a stock AI vehicle with its invisible Dummy driver; dismounted, dead, the
 // vehicle destroyed, the deployment rolled back or the plugin off, the soldier's dot is back.
 //  - The source (H): HUiHudRader's update 0x82B4D0 fills its friendly row through the one-team walk 0x82B220(hud, list,

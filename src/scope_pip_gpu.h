@@ -1,10 +1,10 @@
 #pragma once
-// The picture-in-picture scope's GPU pass (scope_pip.h; docs/scope-pip-re.md §5.4). The lens view (viewport 3, a
+// The picture-in-picture scope's GPU pass (scope_pip.h; docs/re/scope-pip-re.md §5.4). The lens view (viewport 3, a
 // TraceCamera at the lens's narrow field, scope_lens.cpp) renders the world into its own S x S colour target; the main
 // view (viewport 0) into its own. At each one's world end (thermal.cpp EndHook, the Commander's world end 0x11E3AE2 ->
 // 0x11B63A0) the bound colour target is held: the lens view's after the last recording's main view, the main view's in
 // this one; then the lens command (recorded by scope_lens.cpp right after the main view's world, before its post stage)
-// samples the lens view's own colour texture (the engine creates it with D3D11_BIND_SHADER_RESOURCE: docs/scope-pip-re.md
+// samples the lens view's own colour texture (the engine creates it with D3D11_BIND_SHADER_RESOURCE: docs/re/scope-pip-re.md
 // §5.4) and draws it into the main view's world colour as the lens's disc. No copy: one shader resource view per
 // texture (pointer + description + view format), kept while that texture is the lens view's. Only the lens's pixels are written (scissor + discard); every other pixel, the depth and
 // every native binding stay as they were (D3D11.1 SwapDeviceContextState round the pass, as the thermal composite does).

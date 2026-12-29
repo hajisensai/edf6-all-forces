@@ -11,16 +11,15 @@ import json
 import os
 from functools import cached_property
 
-import edf41_maps
 import ledger
-import make_map_underlay
 import modfiles
+import rootcpk
 
 
 class Maps:
     def __init__(self, game: str, *, mods: str | None = None) -> None:
         self.game = game
-        self.maps = make_map_underlay.Maps(game)
+        self.maps = rootcpk.MapOverlay(game)
         # During installation Mods is the mounted profile. An offline bake can explicitly
         # select a resting profile even if the player also has a separate vanilla Mods.
         resting = os.path.join(game, modfiles.AF_DIR)
@@ -31,9 +30,9 @@ class Maps:
         self._names = frozenset(self.maps.names())
 
     @cached_property
-    def e6(self) -> edf41_maps.Archives:
+    def e6(self) -> rootcpk.MapArchives:
         """Stock archives only: a prior bake's output must never become its own template."""
-        return edf41_maps.Archives(self.game)
+        return rootcpk.MapArchives(self.game)
 
     def names(self) -> list[str]:
         return sorted(self._names)

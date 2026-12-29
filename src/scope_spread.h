@@ -1,4 +1,4 @@
-// The scoped weapons' spread, zoomed or not, for the player's own rounds (docs/scope-accuracy-re.md; the rule:
+// The scoped weapons' spread, zoomed or not, for the player's own rounds (docs/re/scope-accuracy-re.md; the rule:
 // scope_spread_logic.h). NPCs and other machines' players keep the stock spread.
 #pragma once
 #include "scope_spread_logic.h"

@@ -461,7 +461,7 @@ def placed_fields(fields, cells) -> list:
     view, so the dial nearest the line of sight is the one still in view. Until 2026-10-21 each field kept its own cell
     and was dropped with it: the F-16's right_flight block lost the attitude indicator (its cell off the panel's edge),
     the one dial in view, and kept a climb dial; its other attitude indicators lie 34-40 degrees under the line of
-    sight, below a 45-degree view (docs/feedback-2026-10-21-attitude-indicator.md)."""
+    sight, below a 45-degree view (docs/feedback/feedback-2026-10-21-attitude-indicator.md)."""
     out=[[i,field,centre,diameter] for (i,centre,diameter),field in zip(cells,fields)]
     attitude=next((k for k,c in enumerate(out) if c[1]==ci.PITCH),None)
     if attitude is not None:

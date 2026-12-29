@@ -1,12 +1,14 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (bullet_expand_cull.h,
-// docs/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the bullet step's three cast calls, the batch
+// docs/re/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the bullet step's three cast calls, the batch
 // step's call (the box cache's generation), step 1's damage settle call (chained at the load's end: a new generation
 // after a settle with entries) and, with debug, the step-3 build's and the ray build's calls (the shadow checks).
 #include "bullet_expand_cull.h"
 #include "bullet_expand_cull_logic.h"
+#include "streamworld_island_probe.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <Windows.h>
@@ -16,6 +18,8 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <cwchar>
+#include <memory>
 #include <new>
 #include <vector>
 
@@ -85,10 +89,16 @@ struct Sample {
 struct Cast {
     unsigned char* collector;
     Bodies bodies;
+    Sweep::Input segment;
     Sweep sweep;
-    bool cut;                 // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
-    Sample* record;           // a shadow sample's: the cut's decisions recorded, the list left whole
-    unsigned dropped;         // the record's positions the cut would have left out so far
+    Sample* record=nullptr;   // a shadow sample's: the cut's decisions recorded, the list left whole
+    unsigned dropped=0;       // the record's positions the cut would have left out so far
+    bool cut=false;           // false: left whole (ExpandCull=0, a blast, no world, not armed, a shadow sample)
+    bool prepared=false;
+    const Sweep& ForWalk() noexcept {
+        if(!prepared){sweep.Prepare(segment);prepared=true;}
+        return sweep;
+    }
 };
 
 constexpr unsigned kSamples=16;
@@ -172,10 +182,17 @@ bool ComputeBox(const Bodies& b,unsigned id,float lo[3],float hi[3]) noexcept {
     if(!aabb)return false;
     alignas(16) float box[8]{};
     aabb(shape,body,box);
-    for(int k=0;k<3;++k) {
-        lo[k]=box[k];hi[k]=box[4+k];
-        if(!std::isfinite(lo[k]) || !std::isfinite(hi[k]) || lo[k]>hi[k])return false;
-    }
+    // Each axis is valid iff -FLT_MAX <= lo <= hi <= FLT_MAX.
+    // Ordered comparisons also reject NaNs. The fourth words are not
+    // coordinates, so mask them before any float comparisons.
+    const __m128 xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
+    const __m128 l=_mm_and_ps(_mm_load_ps(box),xyz);
+    const __m128 h=_mm_and_ps(_mm_load_ps(box+4),xyz);
+    constexpr float limit=(std::numeric_limits<float>::max)();
+    const __m128 range=_mm_and_ps(_mm_cmple_ps(_mm_set1_ps(-limit),l),_mm_cmple_ps(h,_mm_set1_ps(limit)));
+    if(_mm_movemask_ps(_mm_and_ps(range,_mm_cmple_ps(l,h)))!=15)return false;
+    std::memcpy(lo,box,3*sizeof(float));
+    std::memcpy(hi,box+4,3*sizeof(float));
     return true;
 }
 
@@ -186,7 +203,8 @@ __declspec(noinline) const BoxEntry& FillBox(Thread& t,const Bodies& b,BoxEntry&
     Stats& s=t.stats;
     const bool again=e.id==id && e.gen && e.gen!=gen &&
                      static_cast<int>(e.gen-stepStart.load(std::memory_order_relaxed))>=0;
-    const BoxEntry old=e;
+    BoxEntry old;
+    if(again)old=e;
     const unsigned long long a=counting ? __rdtsc() : 0;
     const bool ok=ComputeBox(b,id,e.lo,e.hi);
     if(counting)s.boxTicks+=__rdtsc()-a;
@@ -233,6 +251,9 @@ struct Gather {
     unsigned char* collector;
     unsigned pending=0;
     unsigned chunk[256];
+    // Only [0,pending) is ever read. Aggregate initialization otherwise
+    // clears all 1 KiB on every group, even when no part survives.
+    explicit Gather(unsigned char* c) noexcept : collector(c) {}
     void operator()(unsigned v) {
         chunk[pending++]=v;
         if(pending==256){AppendIds(collector,chunk,pending);pending=0;}
@@ -303,22 +324,21 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     f.group=nullptr;
     try {
         thread_local std::vector<FlatNode> recs;
-        thread_local std::vector<unsigned> ids;
-        thread_local std::vector<float> boxes;
-        recs.clear();ids.clear();boxes.clear();
+        // Hold the entry by value. Another part can evict the same cache slot
+        // before the group is complete. Its id travels with its coordinates.
+        thread_local std::vector<BoxEntry> boxes;
+        recs.clear();boxes.clear();
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
             const unsigned char on=node[kNodeOn];
             unsigned id=0;
             if(on) {
                 id=Rd<unsigned>(body,kBodyId);
-                const BoxEntry& e=BoxOf(t,b,id,gen);
-                ids.push_back(id);
-                boxes.insert(boxes.end(),{e.lo[0],e.lo[1],e.lo[2],e.hi[0],e.hi[1],e.hi[2]});
+                boxes.push_back(BoxOf(t,b,id,gen));
             }
             recs.push_back({node,body,id,on,{}});
         }
-        if(!f.Build(recs,ids,boxes))return nullptr;
+        if(!f.Build(recs,boxes))return nullptr;
         s.lookups+=f.active;
         f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
     } catch(const std::bad_alloc&) {
@@ -331,6 +351,7 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
 // keep-one as the cut list would take it (its count: the whole one's less the positions dropped).
 void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* group) {
     Sample& m=*c.record;
+    const auto& sweep=c.ForWalk();
     const int before=Rd<int>(collector,kCollectorCount);
     if(before<0 || static_cast<std::size_t>(before)<m.keep.size())m.bad=true;
     else m.keep.resize(static_cast<std::size_t>(before),1);
@@ -340,7 +361,7 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
     unsigned parts=0,kept=0;
     Walk(group,[&](unsigned v) {
         const BoxEntry& b=BoxOf(t,c.bodies,v,gen);
-        const bool k=c.sweep.Touches(b.lo,b.hi);
+        const bool k=sweep.Touches(b.lo,b.hi);
         if(!parts)first=m.keep.size();
         ++parts;kept+=k ? 1u : 0u;
         m.keep.push_back(k ? 1 : 0);
@@ -353,7 +374,7 @@ void RecordWalk(Thread& t,Cast& c,unsigned char* collector,const unsigned char* 
         ++t.stats.flatChecked;
         std::size_t at=first,i=0;
         bool same=f->active==parts;
-        const unsigned cut=f->Cut(c.sweep,[&](unsigned v) {
+        const unsigned cut=f->Cut(sweep,[&](unsigned v) {
             while(same && at<m.keep.size() && !m.keep[at]){++at;++i;}
             same=same && at<m.keep.size() && v==f->ids[i];
             ++at;++i;
@@ -396,6 +417,7 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
         return;
     }
     Stats& s=t->stats;
+    const auto& sweep=c->ForWalk();
     const unsigned long long t0=counting ? __rdtsc() : 0;
     const unsigned gen=boxGen.load(std::memory_order_relaxed);
     Gather out{collector};
@@ -404,13 +426,13 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
         parts=f->active;
         if(parts)first=f->ids[0];
         bool groupRejected=false;
-        kept=f->Cut(c->sweep,out,&groupRejected);
+        kept=f->Cut(sweep,out,&groupRejected);
         if(groupRejected)++s.flatGroupCulled;
     } else {
         Walk(group,[&](unsigned v) {
             if(!parts++)first=v;
             const BoxEntry& b=BoxOf(*t,c->bodies,v,gen);
-            if(c->sweep.Touches(b.lo,b.hi)){out(v);++kept;}
+            if(sweep.Touches(b.lo,b.hi)){out(v);++kept;}
         });
         s.lookups+=parts;
     }
@@ -446,10 +468,10 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     ++s.casts;
     const bool afterSettle=t->afterSettle;
     t->afterSettle=false;
-    Cast c{};
+    Cast c;
     c.collector=collector;
     unsigned char* const core=collector-kCollectorCore;
-    if(!Cfg().expandCull || !from || !to || !extent || !BodiesOf(world,c.bodies) || !c.sweep.Set(from,to,extent))++s.off;
+    if(!Cfg().expandCull || !from || !to || !extent || !BodiesOf(world,c.bodies) || !c.segment.Capture(from,to,extent))++s.off;
     else if(Rd<unsigned>(core,kCoreFlags)&kFlagBlast)++s.blast;
     else if(!armed.load(std::memory_order_relaxed))++s.unarmed;
     else {
@@ -478,6 +500,8 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     } scope{t,t->cast};
     t->cast=&c;
     const std::uintptr_t r=cast(collector,world,from,to,extent);
+    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->capture(core,world,from,to,stepNo.load(std::memory_order_relaxed));
     if(Sample* const m=c.record) {
         const int count=Rd<int>(collector,kCollectorCount);
         const auto* const list=Rd<const unsigned*>(collector,kCollectorList);
@@ -489,9 +513,18 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
 
 // The batch step (0x237CF0 from 0x704ED4): a new generation of body boxes for its casts.
 std::uintptr_t __fastcall Step(void* a,void* b) {
-    stepNo.fetch_add(1,std::memory_order_relaxed);
+    const auto t=Cfg().perfCombat && perfprobe::work::gameThread ? perfprobe::work::Now() : 0;
+    const auto step=stepNo.fetch_add(1,std::memory_order_relaxed)+1;
     stepStart.store(Bump(),std::memory_order_relaxed);
-    return reinterpret_cast<StepFn>(image+kStep)(a,b);
+    // One subscription read for the whole native batch. The callback
+    // table has static lifetime; both sides independently check the
+    // same offline session and thread before examining an object.
+    const auto* audit=shadowing ? islandprobe::observer.load(std::memory_order_acquire) : nullptr;
+    if(audit)audit->begin(a,b,step);
+    const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
+    if(audit)audit->complete(step);
+    return result;
 }
 
 // Step 1's damage settle (0x23426F; the queue core+0x6E0). One with entries may have changed bodies (a death:
@@ -707,18 +740,22 @@ Sample* SampleOf(Thread& t,const unsigned char* core) noexcept {
     return nullptr;
 }
 
+#include "streamworld_island_load.inc"
 // The batch's step-3 build call (debug only). Not noexcept: the build's and the casts' exceptions go on.
-std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
+template<bool dispatch> std::uint64_t __fastcall Build(unsigned char* core,unsigned char* cmd) {
+    if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->witness(core,nullptr,nullptr);
     if(Thread* const t=self)
         if(Sample* const m=SampleOf(*t,core)) {
             ShadowBuild(*t,*m,core,cmd);
             m->core=nullptr;
             if(counting)Flush(t->stats);
         }
-    return reinterpret_cast<BuildFn>(image+kBuild)(core,cmd);
+    if constexpr(dispatch)return islandload::Build<kBuild>(core,cmd);
+    else return reinterpret_cast<BuildFn>(image+kBuild)(core,cmd);
 }
 // The batch's ray build call (debug only): right after the bullet's step 1. The sample stays for its step-3 build.
-std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
+template<bool dispatch> std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
     if(Thread* const t=self)
         if(Sample* const m=SampleOf(*t,core))
             if(!m->rayDone) {
@@ -726,7 +763,8 @@ std::uint64_t __fastcall RayBuild(unsigned char* core,unsigned char* cmd) {
                 ShadowRay(*t,*m,core,cmd);
                 if(counting)Flush(t->stats);
             }
-    return reinterpret_cast<BuildFn>(image+kRayBuild)(core,cmd);
+    if constexpr(dispatch)return islandload::Build<kRayBuild>(core,cmd);
+    else return reinterpret_cast<BuildFn>(image+kRayBuild)(core,cmd);
 }
 
 // `mov rcx,rbp; mov rdx,rdi; mov r8d,esi; call [rip+11h] (Expand); mov rax,image+0x109FED; jmp rax`: in addBody's frame
@@ -791,6 +829,32 @@ bool Undo(const Done* done,unsigned n) noexcept {
 }  // namespace
 
 namespace {
+void InstallIslandDispatch() noexcept {
+    if(!shadowing || !islandload::Requested())return;
+    using namespace islandload;
+    if(!NativeCodeMatches(kStorage) || !CallsTo(kRay,kLoad) || !CallsTo(kSphere,kLoad)) {
+        Log("SWDISPATCH refused native argument reader");return;
+    }
+    const auto prepare=[](Site& site,unsigned address,void* replacement) {
+        site.address=address;site.target=replacement;
+        std::memcpy(site.before,image+address,5);
+        bool changed=false;
+        const bool ok=edf::RedirectCall(image+address,image+kLoad,replacement,changed);
+        if(changed)std::memcpy(site.after,image+address,5);
+        return ok && changed && site.Owned();
+    };
+    if(prepare(sites[0],kRay,reinterpret_cast<void*>(&Load<false>)) &&
+       prepare(sites[1],kSphere,reinterpret_cast<void*>(&Load<true>))) {
+        islandprobe::installed.store(&islandload::link,std::memory_order_release);
+        Log("SWDISPATCH installed ray=1 sphere=1 original=1");return;
+    }
+    // No subscription can be installed until both arguments are owned.
+    // Even a failure to undo leaves the remaining bridge stock-only.
+    bool restored=true;
+    for(const auto& site:sites)if(site.address && site.Owned())
+        restored=edf::PatchCode(image+site.address,site.after,site.before,5) && restored;
+    Log("SWDISPATCH refused argument calls restored=%d",restored ? 1 : 0);
+}
 // SweepIndex's hooks, over an installed ExpandCull: the group lists' writer calls and the ragdoll's direct writes of a
 // part's on byte (all or none: without them the copies are checked on every use, as ExpandCull alone).
 void InstallSweepIndex() noexcept {
@@ -873,14 +937,18 @@ bool InstallBulletExpandCull() noexcept {
         if(ok)++n;
     }
     for(const unsigned site:kCastCalls)ok=ok && redirect(site,kCast,reinterpret_cast<void*>(&BulletCast));
-    if(ok && shadowing)ok=redirect(kBuildCall,kBuild,reinterpret_cast<void*>(&Build)) &&
-                          redirect(kRayBuildCall,kRayBuild,reinterpret_cast<void*>(&RayBuild));
+    if(ok && shadowing) {
+        const bool route=islandload::Requested();
+        ok=redirect(kBuildCall,kBuild,route ? reinterpret_cast<void*>(&Build<true>) : reinterpret_cast<void*>(&Build<false>)) &&
+           redirect(kRayBuildCall,kRayBuild,route ? reinterpret_cast<void*>(&RayBuild<true>) : reinterpret_cast<void*>(&RayBuild<false>));
+    }
     if(ok) {
         installed=true;
         Log("EXPANDCULL bullets' sweeps put only the parts they can reach in their lists (ini ExpandCull, now %d; cut once the "
             "damage settle is chained)%s",Cfg().expandCull ? 1 : 0,
             shadowing ? " (shadow check: every 256th cast and the first after every 8th settle, its step-3 and ray lists)" : "");
         InstallSweepIndex();
+        InstallIslandDispatch();
         return true;
     }
     const bool undone=Undo(done,n);

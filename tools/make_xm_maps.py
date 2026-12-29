@@ -2,7 +2,7 @@
 
 The developer builds them from their own copy of X-Morph (pylib/xm_map.py reads a map, pylib/map_build.py writes it)
 into the model pack's `xm_maps` folder; the installer copies them into Mods/MAP with the donor EDF6 map's weather and
-navmesh read from the player's EDF6 (as tools/edf41_maps.py does for 4.1's maps). docs/xmorph-maps.md has the details.
+navmesh read from the player's EDF6 (as tools/edf41_maps.py does for 4.1's maps). docs/notes/xmorph-maps.md has the details.
 
     python tools/make_xm_maps.py build [--out DIR] [MAP ...]     the model pack folder (default: D:/APP/edf6-models)
     python tools/make_xm_maps.py install GAME | remove GAME
@@ -153,49 +153,52 @@ def install(root: str, say: Callable[[str], None] = print,
             e6 = edf41_maps.Archives(root)
         except (OSError, ValueError, struct.error) as e:   # the donors' weather / navmesh come from these
             skipped += [(name, f'读不了 EDF6 的档案（借用的天气 / 寻路文件在里面）：{type(e).__name__}: {e}') for name in maps]
+    from concurrent.futures import ThreadPoolExecutor
+    if e6 is not None and maps:
+        all_rels = [rel for name, entry in maps.items() for rel in files_of(name, entry)]
+        led.hash_ahead(all_rels, min(8, os.cpu_count() or 4))
     for name, entry in maps.items() if e6 is not None else ():
         foreign = [rel for rel in files_of(name, entry) if led.blocked(OWNER, rel)]
         if foreign:
             skipped.append((name, f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"))
             continue
-        # the donor's files first: reading them is cheap, hashing the model pack's (about 0.9 GB in all) is not
-        files: dict[str, bytes] = {}
-        donor = entry['donor']
-        try:
-            for w in entry['weathers']:
-                for ext in ('MAE', 'RAB'):
-                    files[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')
-            for n in NAVMESH:
-                if f'{name}.{n}' not in entry['files']:
-                    files[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
-        except KeyError as e:
-            skipped.append((name, f'EDF6 里没有借用的天气 / 寻路文件 {e}'))
-            continue
-        bad = []
-        for fn, sha in entry['files'].items():
-            path = os.path.join(folder, fn)
-            if not os.path.isfile(path):
-                bad.append(fn)
-                continue
-            with open(path, 'rb') as f:
-                data = f.read()
-            if sha256(data) != sha:
-                bad.append(fn)
-                continue
-            files[f'MAP/{fn}'] = data
+        # Hash the model pack's files in parallel without loading ~0.9 GB into RAM unless writing is needed.
+        pack_items = list(entry['files'].items())
+        pack_paths = [os.path.join(folder, fn) for fn, _ in pack_items]
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 4, max(1, len(pack_paths)))) as ex:
+            pack_digests = list(ex.map(sha256_file, pack_paths))
+        bad = [fn for (fn, want), got in zip(pack_items, pack_digests) if got != want]
         if bad:
             skipped.append((name, f"模型包里的文件缺失或内容不对：{', '.join(bad)}"))
             continue
+        donor = entry['donor']
+        donor_files: dict[str, bytes] = {}
+        try:
+            for w in entry['weathers']:
+                for ext in ('MAE', 'RAB'):
+                    donor_files[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')
+            for n in NAVMESH:
+                if f'{name}.{n}' not in entry['files']:
+                    donor_files[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
+        except KeyError as e:
+            skipped.append((name, f'EDF6 里没有借用的天气 / 寻路文件 {e}'))
+            continue
         say(tr(f"  X-Morph 地图 {name}（{entry['label']}，借用 EDF6 {donor} 的天气与寻路网格）",
                f"  X-Morph map {name} ({entry['label']}, with the weather and path grid of EDF6 {donor})"))
-        wanted.update(ledger.key(rel) for rel in files)
+        shas = {**{rel: sha256(data) for rel, data in donor_files.items()},
+                **{f'MAP/{fn}': sha for fn, sha in pack_items}}
+        wanted.update(ledger.key(rel) for rel in shas)
         mine = set(led.owned_by(OWNER))
-        shas = {rel: sha256(data) for rel, data in files.items()}
         over = underlaid(root, led, {rel: sha for rel, sha in shas.items() if ledger.key(rel) in mine}) if underlaid else set()
-        for rel, data in files.items():
-            if ledger.key(rel) in mine and (rel in over or sha256_file(led.disk(rel)) == shas[rel]
+        for rel, sha in shas.items():
+            if ledger.key(rel) in mine and (rel in over or ledger.disk_sha(led.mods, led.disk(rel)) == sha
                                             or (final_pass and rebuild_navigation.finalized(led, rel))):
                 continue
+            if rel in donor_files:
+                data = donor_files[rel]
+            else:
+                with open(os.path.join(folder, rel.split('/', 1)[1]), 'rb') as f:
+                    data = f.read()
             led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     return written, skipped

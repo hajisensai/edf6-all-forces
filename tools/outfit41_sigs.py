@@ -1,4 +1,4 @@
-"""The code the EDF4.1 outfit rests on (src/outfit41.cpp, docs/edf41-outfits.md), as byte signatures read from EDF.dll
+"""The code the EDF4.1 outfit rests on (src/outfit41.cpp, docs/notes/edf41-outfits.md), as byte signatures read from EDF.dll
 (TimeDateStamp 0x678CCB46): writes src/outfit41_signatures.inc. tests/outfit41_native_audit.py checks the .inc against
 the game's EDF.dll, and the call sites, vtables and offsets the hooks rely on.
 

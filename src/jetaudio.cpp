@@ -13,11 +13,13 @@
 // one-shots from a pool of kShots, each with its filter and its ears as the jets' are.
 #include "jetaudio.h"
 #include "config.h"
+#include "wind_runtime.h"
 #include "plugin_log.h"
 #include "shield.h"
 #include "sound.h"
 #include "lock_cue.h"
 #include "surround.h"
+#include "shot_cut.h"
 #include "wt_clips.h"
 #include "doll_logic.h"
 #include "vsynth.h"
@@ -145,15 +147,20 @@ bool BesideDll(const wchar_t* suffix,wchar_t* path) noexcept {
     return dot && wcscpy_s(dot,MAX_PATH-(dot-path),suffix)==0;
 }
 
+#include "wind_output.inc"
+
 // The watchdog: silent while the game does not beat (see Beat).
 DWORD WINAPI Watch(void*) {
     // The master volume set only when it changes (it was set 40 times a second either way).
     float set=-1.0f;
+    WindStream windStream{};
+    bool flowing=false;
     for(;;) {
-        Sleep(25);
+        Sleep(flowing ? 8 : 25);
         const bool stopped=GetTickCount64()-beatAt.load()>kQuietMs;
         const float want=stopped ? 0.0f : masterVolume.load();
         if(want!=set){master->SetVolume(want);set=want;}
+        flowing=windStream.Update(stopped || !(want>0));
     }
 }
 
@@ -490,7 +497,7 @@ std::atomic<bool> clipsReady{false};
 bool clipsAsked=false;
 struct LoopVoice { IXAudio2SourceVoice* v; int inputs; bool used; };
 LoopVoice loops[kLoops]{};
-struct ShotVoice { IXAudio2SourceVoice* v; UINT32 rate; WORD channels; };
+struct ShotVoice { IXAudio2SourceVoice* v; UINT32 rate; WORD channels; std::vector<std::int16_t> cut; };   // cut: the samples of a shortened one-shot, its voice's own while it plays
 ShotVoice shots[kShots]{};
 // The Debug tallies (Note / Count / StatsTick): the voices' use since the last line.
 bool limiterOn=false;
@@ -731,6 +738,13 @@ bool Start() noexcept {
     return true;
 }
 
+void SubmitWind(const wind::Frame& f) noexcept {
+    if(f.listeners && !Start())return;
+    AcquireSRWLockExclusive(&environmentLock);
+    environmentFrame=f;environmentAt=GetTickCount64();
+    ReleaseSRWLockExclusive(&environmentLock);
+}
+
 bool Running() noexcept { return ok; }
 
 void Warn(const Cockpit& c) noexcept {
@@ -960,8 +974,12 @@ void PlayPcm(const ClipPcm& c,const Heard& h) noexcept {
         pick->rate=rate;pick->channels=channels;
     }
     XAUDIO2_BUFFER b{};
-    b.Flags=XAUDIO2_END_OF_STREAM;b.AudioBytes=static_cast<UINT32>(c.pcm.size()*2);b.pAudioData=reinterpret_cast<const BYTE*>(c.pcm.data());
-    pick->v->Stop(0);pick->v->FlushSourceBuffers();
+    pick->v->Stop(0);pick->v->FlushSourceBuffers();   // idle (no buffer queued): nothing reads its last cut
+    const std::size_t frames=c.pcm.size()/channels,keep=shotcut::Frames(frames,h.play,Ratio(h.ratio),static_cast<float>(rate));
+    if(!keep)return;
+    const std::vector<std::int16_t>* pcm=&c.pcm;
+    if(keep<frames){shotcut::Cut(c.pcm,channels,keep,pick->cut);pcm=&pick->cut;}
+    b.Flags=XAUDIO2_END_OF_STREAM;b.AudioBytes=static_cast<UINT32>(pcm->size()*2);b.pAudioData=reinterpret_cast<const BYTE*>(pcm->data());
     if(FAILED(pick->v->SubmitSourceBuffer(&b)))return;
     Hear(pick->v,channels,h);
     pick->v->Start(0);

@@ -1,5 +1,5 @@
 """ai::World's agent capacity sites (src/aiworld_capacity_logic.h) against the real EDF.dll, read as a file (never
-loaded), docs/aiworld-re.md:
+loaded), docs/re/aiworld-re.md:
 - every site holds its stock bytes, is one whole instruction, and its 4-byte field is that instruction's
   displacement / immediate;
 - the World is made only by 0xEBE40 (the one call of its constructor, the one allocation sized 0x2180) and freed only
@@ -176,7 +176,7 @@ for f in (pdata_func(MAKER), pdata_func(DELETING)):
 # --- coverage: every [b+i*8+0x80] access in .text, with or without .pdata --------------------------------------------
 # Each byte-pattern hit (ModRM mod=10 rm=100, SIB scale 8, disp32 0x80) is decoded by its code unit's linear
 # disassembly, so leaf functions MSVC left without .pdata are covered too. Qword accesses and lea count (a World slot
-# is a qword pointer; the non-qword ones are xmm / byte data). Reviewed by hand (docs/aiworld-re.md): base not a World.
+# is a qword pointer; the non-qword ones are xmm / byte data). Reviewed by hand (docs/re/aiworld-re.md): base not a World.
 NOT_WORLD = {
     0x95F930: 'its own this (r14, fields +0xC0..): qword pairs +0x80/+0x88 at index*2',
     0x1004548: 'an array read from [r8+0x18], filled +0x78/+0x80 with pointers into a 0x30-stride buffer',

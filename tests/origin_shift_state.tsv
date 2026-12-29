@@ -5,6 +5,9 @@
 # message as sent or heard. scratch: a buffer refilled before each use. type: a maths type. world: held in world coordinates.
 # elsewhere: ShiftOrigin moves or remakes it itself. mission: never kept in a streamed world.
 src/ai_obstacle.h	Cinfo	matrix	scratch	Make 里的局部构造参数，当帧交给引擎建障碍体，之后由引擎的 body 持有
+src/aircraft_obstacle_logic.h	HullHit	point	scratch	单次射线查询的命中点，当帧用完或复制到已平移的 obstAt/obstBox
+src/aircraft_obstacle_logic.h	HullHit	normal	vector	命中面的外法线方向
+src/aircraft_obstacle_logic.h	BoxAvoidPlan	dir	vector	三维绕行规划输出的单位方向向量
 src/aircraft_obstacle_logic.h	Escape	into,direction,start	moved	start 是脱困起点（跨帧保留），由 jet.cpp 的钩子随 j.m.escape 移；into、direction 是方向
 src/airdrop.cpp	Drop	target	moved	airdrop.cpp 的钩子平移每个在途空投（phase 非 free）的目标点
 src/airdrop_protocol.h	Msg	pos	moved	airdrop.cpp 的钩子平移：等空投认领的 pending 直接加，留给重连补发的 told 解码、平移后重编码
@@ -50,7 +53,8 @@ src/barrage_net_protocol.h	Msg	heading	vector	来袭方向，与原点无关
 src/barrage_plan.h	Round	from,to	moved	barrage.cpp 的钩子平移 shows 里在演的每一发 from、to，巡航与弹出高度加 y；runeblade_beacon.cpp 的 rounds 是同类型的另一份，归该文件
 src/barrage_plan.h	Setup	target	scratch	排弹道用的函数局部输入，算完即弃，结果在 Round
 src/barrage_plan.h	Setup	heading	vector	来袭方向，与原点无关
-src/barrel_recoil.h	Bone	written,base	local	炮管骨骼的局部矩阵（写入值和原值），相对父骨骼
+src/barrel_recoil.cpp	Vehicle	bind	local	两根炮管骨骼的绑定局部矩阵，相对父骨骼
+src/barrel_recoil.h	Bone	written,base,rest	local	炮管骨骼的局部矩阵（写入值、原值和静止值），相对父骨骼
 src/blackhole.cpp	Show	at	moved	黑洞地面目标点（及 core）整场演出都在用，blackhole.cpp 的钩子移 on 的那几场
 src/blackhole.cpp	Show	normal	vector	吸积盘法线，是方向
 src/blackhole_net_protocol.h	Msg	at	net	发送当帧编码、收到当帧抄进 Show；通道是 local，跨搬移由 OriginTag 换算，存下的那份由 blackhole.cpp 钩子移
@@ -68,6 +72,8 @@ src/blast_fragments_logic.h	Motion	axis	vector	碎片散布的轴，只是方向
 src/blast_fragments_logic.h	Aim	dir	vector	一枚碎片的方向
 src/blast_physics_logic.h	Vec3	x,y,z	type	数学类型本身；存着位置的成员各自列行
 src/blast_physics_logic.h	PropagationSample	wind_dir	vector	到达时的风向，只是方向
+src/blast_physics_logic.h	HumanPushPlan	vel	vector	冲击波给人体的目标初速，不含坐标
+src/blast_physics_logic.h	HumanPushPlan	slideVel	vector	站立人体地面踉跄滑移速度，不含坐标
 src/blast_present.cpp	Burst	centre	moved	还在扩散的爆炸画面，blast_present.cpp 的钩子在 lock 内移（ground 高度一起）
 src/blast_present.cpp	-	lastEye	moved	上一 tick 的相机，blast_present.cpp 的钩子移
 src/blast_propagation.cpp	Receiver	p	local	追踪的一部分：由旧原点的地面算出，blast_propagation.cpp 的钩子整批丢弃（Reset），波在新位置重新请求
@@ -77,6 +83,7 @@ src/blast_propagation.cpp	GridSet	centre	local	追踪的一部分：搬移时随
 src/blast_propagation.cpp	Trace	centre,lifted	local	追踪本身：搬移时随 Reset 整批丢弃，blast_wave.cpp 的钩子同时放掉波手里的引用
 src/blast_propagation.cpp	-	listener	moved	声音听者（相机），blast_propagation.cpp 的钩子在 stateLock 内移
 src/blast_propagation_logic.h	LaterWaves	dir	vector	后续波的到达方向
+src/blast_propagation_logic.h	CombinedPush	dir	vector	合波初推方向，只是方向
 src/blast_propagation_logic.h	D3	x,y,z	type	数学类型本身；用它存的追踪数据搬移时随 Reset 丢弃
 src/blast_propagation_logic.h	SurfaceHit	point	local	追踪的一部分：搬移时随 Reset 整批丢弃
 src/blast_propagation_logic.h	SurfaceHit	normal	vector	面的法线
@@ -89,6 +96,7 @@ src/blast_propagation_logic.h	Grid	source	local	追踪的一部分：搬移时�
 src/blast_wave.cpp	Group	point	moved	在途冲击波已记下的命中点，blast_wave.cpp 的钩子经 blast_shift.h MoveWave 移
 src/blast_wave.cpp	Group	dir	vector	推的方向
 src/blast_wave.cpp	Group	pending	vector	等着给出的速度
+src/blast_wave.cpp	HumanSlide	vel	vector	站立人体地面摩擦滑移的当前速度，不含坐标（mover.lastAt 由钩子移）
 src/blast_wave.cpp	Wave	centre	moved	在途冲击波的爆心，blast_wave.cpp 的钩子经 blast_shift.h MoveWave 移
 src/blast_wave.cpp	Seen	centre,point	frame	钩子里读出的栈上副本，同一次调用用完
 src/blastsound.cpp	Burst	pos	moved	等着到达耳边的爆炸（queue、waiting），blastsound.cpp 的钩子移
@@ -258,10 +266,14 @@ src/firstperson.h	RideView	frame	frame	VehicleEye 每个相机步由座位骨骼
 src/firstperson.h	CockpitScreen	off,right,up,w,h	local	屏幕中心相对眼点的偏移、单位轴和尺寸
 src/firstperson.h	CockpitScreens	frame	frame	乘车时每个相机步从 RideView 重抄
 src/firstperson.h	CockpitScreens	camera	frame	乘车时每个相机步从相机矩阵重抄
+src/fixed_wing.h	Impulse	normal	vector	碰撞检测输出的外法线方向
+src/fixed_wing.h	Impulse	sent	vector	碰撞前发送的速度向量
 src/fixed_wing.h	Solver	sent,spin	vector	上次下给 Havok 的速度和角速度，不是位置
+src/fixed_wing.h	Solver	contactNormal	vector	连续帧接触累积法线方向
 src/fleet_escort.h	Hull	x,z,fx,fz	frame	combined_arms.cpp 每帧从登陆战舰插件读回三艘的位置并整个覆盖，不留旧值；fx、fz 是方向
 src/flight_spread.h	Place	offset	local	队形位置相对领队的偏移
 src/flight_spread.h	Mate	pos,vel	scratch	每次算间距时由调用方现填的友机位置和速度，算完即弃
+src/flight_spread.h	Separation	push	vector	一次编队避让累加的转向量
 src/floatgun.cpp	Gun	at	moved	掉在地上的炮的位置，floatgun.cpp 的钩子在 ground 状态移
 src/floatgun.cpp	Gun	matrix	moved	上一帧画出的炮矩阵，平滑跟随以它为起点，floatgun.cpp 的钩子移平移行
 src/floatgun.cpp	Gun	claimAt	moved	等游戏掉落物认领时比距离的位置，floatgun.cpp 的钩子在 claiming 时移
@@ -280,6 +292,9 @@ src/fp_view.h	BoneBox	half,centre	local	骨骼坐标里的包围盒
 src/fp_view.h	Frustum	right,up,ahead,eye,xs,ys,nearClip	scratch	绘制时由当帧相机现算
 src/frame_rate_logic.h	Quat	x,y,z,w	vector	四元数，只是旋转
 src/frame_rate_objects.cpp	Body	prev,cur	moved	插值用的前后两步根矩阵，平移部分由 frame_rate_objects.cpp 钩子平移，免得搬移那步看成跳变
+src/distant_pose.h	Eyes.Lens	eye,near2,forward	scratch	首个投影时使用的本帧各观察者位置和距离阈值，函数返回后不保留
+src/distant_pose.h	Storage	first,last	elsewhere	原点移动时 distant::Reset 作废全部历史，下一次 Draw 重新写入本帧首尾骨骼后才允许同帧复用
+src/distant_pose.h	Clip	root	elsewhere	frame_rate_view.cpp 的原点移动回调调用 distant::Reset，舍弃整个历史，下一帧重取视觉采样
 src/frame_rate_view.cpp	Camera	prev,cur,shown	moved	相机前后两步矩阵的平移部分由 frame_rate_view.cpp 钩子平移；shown 是当帧写出的结果
 src/frame_rate_view.cpp	Root	prev,cur	moved	骑乘 / 步行根的前后两步矩阵，frame_rate_view.cpp 钩子平移其平移部分
 src/gear.cpp	Gear	bind	local	起落架骨骼的绑定矩阵，父骨骼系
@@ -311,6 +326,7 @@ src/ground_scorch.h	Field.Grid	x,z,step	scratch	生成贴片时临时取的格�
 src/ground_scorch.h	Field.Cell	h	moved	焦痕格的高度和 x0..z1 由 Field::MoveOrigin 平移并重新分格，ground_scorch_runtime.cpp 钩子调用并立即重出贴片
 src/ground_scorch_runtime.cpp	BlastMark	at,radius	moved	排队的爆点和正在采样的爆点，ground_scorch_runtime.cpp 钩子平移并重建合并格；radius 是长度
 src/ground_scorch_runtime.cpp	Probe	x,z,y	moved	分几帧采样的地面探点，ground_scorch_runtime.cpp 钩子平移前 count 个
+src/gun_shake.cpp	Written	before,shown	frame	渲染记录期间写进相机的矩阵和原值，记录一返回就还原并清掉
 src/gunmuzzle.h	Airframe	centre,half	local	机体坐标里的包围盒
 src/gunmuzzle.h	Motion	vel,spin	vector	速度和角速度
 src/gunsight.h	Ladder	at	frame	每帧由枪口重算的分划点，随 StockHudReadout 发布
@@ -320,7 +336,6 @@ src/hardpoint_view_logic.h	HardpointView	pos_	type	列表光标（栏 / 行）�
 src/havok_cast_bounds.h	Query	origin,motion,axis,translation	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
 src/havok_cast_bounds.h	Query	tolerance,initial,radiusA,radius	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
 src/havok_cast_bounds.h	LastFace	points	scratch	一次投射查询的参数和上一个面，栈上，查询结束即弃
-src/havok_cast_probe.inc	BodySample	pos	mission	只在 Debug 诊断开关下采刚体样本写日志，不参与玩法
 src/hector_sway.h	Impulse	offset,velocity,up,lean,spin	vector	机体摆动的冲量响应，全是相对机体的位移、角度和速度
 src/hector_sway.h	Sway	offset,velocity	local	摆动偏移相对机体自身位置
 src/hector_sway.h	Sway	up,lean	vector	机体的上方向和倾斜
@@ -390,6 +405,9 @@ src/jet_internal.h	Motion	prevPos	moved	上一帧机位，jet.cpp 的钩子移
 src/jet_internal.h	Motion	thrust	vector	推力加速度
 src/jet_internal.h	Motion	acc	vector	平滑后的加速度
 src/jet_internal.h	Motion	obstTop,obstAt	moved	obstAt 是上次探障碍的世界点，jet.cpp 的钩子移；obstTop 是高度
+src/jet_internal.h	Motion	impactNormal	vector	物理求解器上报的撞击外法线方向
+src/jet_internal.h	Motion	rotorSent	vector	旋翼机上一帧发送的速度向量
+src/jet_internal.h	Motion	rotorEscapeDir	vector	旋翼机撞击外壳后的脱离方向向量
 src/jet_internal.h	Aim	aim,tgtPrev,tgtVel	moved	aim 和 tgtPrev 是瞄准点和目标上一帧位置，jet.cpp 的钩子移；tgtVel 是速度
 src/jet_internal.h	Aim	out	vector	脱离航向，方向量
 src/jet_internal.h	Aim	outAt	moved	开始脱离的世界点，jet.cpp 的钩子移
@@ -519,7 +537,7 @@ src/npcai.h	CommandHint	at	frame	每帧由 NpcCommandHintFrame 重填的 HUD 提
 src/npcpost.cpp	Post	at,home	moved	npcpost.cpp 的 originShift 钩子对有 ref 的岗位平移 at 和 home
 src/npcpost.cpp	PendingPost	at	moved	npcpost.cpp 的 originShift 钩子对有 ref 的待定岗位平移
 src/object_update_mt_logic.h	Stock	aabbInit,aabbDefault	world	从 EDF.dll 核对来的默认包围盒常量，不是某个物体的位置
-src/object_update_mt_logic.h	Action	m	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
+src/object_update_mt_logic.h	Action	m,rotation	frame	单次更新中准备的变换和四元数，在移动原点前由 FlushObjectUpdates 完成写回
 src/object_update_mt_logic.h	NodeOut	box	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
 src/object_update_mt_logic.h	NodeOut	position	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
 src/object_update_mt_logic.h	Result	aabb	frame	一次 System::update 里工作线程的输出，同一次更新的收尾处写回；搬移前已 FlushObjectUpdates
@@ -541,6 +559,9 @@ src/playerjet.cpp	PJet	vel,omega	vector	速度和角速度
 src/playerjet.cpp	PJet	prev	moved	上一帧机位，playerjet.cpp 的钩子移
 src/playerjet.cpp	PJet	measured	vector	由位移差分得出的速度
 src/playerjet.cpp	PJet	sent	vector	上次下给刚体的速度
+src/playerjet.cpp	PJet	impactNormal	vector	物理求解器上报的撞击外法线方向
+src/playerjet.cpp	PJet	impactSent	vector	撞击前发送的速度向量
+src/playerjet.cpp	PJet	rotorSent	vector	玩家旋翼机上一帧发送的速度向量
 src/playerjet.cpp	PJet	elevonBind,elevonSet,elevonAt	local	升降副翼骨骼的绑定、目标和当前局部姿态
 src/playerjet.cpp	PJet	targetWas,targetVel	moved	targetWas 是目标上一帧位置，playerjet.cpp 的钩子移；targetVel 是速度
 src/playerjet.cpp	PJet	orbitAt,orbitR,orbitAlt	moved	orbitAt 是盘旋圆心，playerjet.cpp 的钩子移；半径和高度不变
@@ -552,7 +573,6 @@ src/playerjet.cpp	EnemyContact	at,closing	scratch	扫敌时栈上的结果，用
 src/playerjet.cpp	EnemyScan	centre,vel	scratch	扫敌的输入，每次调用现填
 src/playerjet.cpp	CatchFlight	target	moved	飞去接玩家的目标点，playerjet.cpp 的 catchShift 在有飞机时移
 src/playerjet.cpp	Bailout	heading,speed	vector	跳伞时的航向和速度
-src/playerjet.cpp	-	chuteMatrix	frame	ChuteTick 每帧先由 ChutePose 重写再用
 src/playerjet.h	GunnerOrder	at,home	scratch	传给查询函数的出参；留存的那份在 gunner 里，由 playerjet_crew.inc 移
 src/playerjet.h	GunnerReadout	sight	frame	炮手界面读数每帧重算
 src/playerjet.h	GunnerReadout	centre	frame	炮手界面的圆心每帧从已移过的 gunner.centre 重抄
@@ -653,11 +673,11 @@ src/sazabi_anim.h	AxeAt	butt	local	斧柄末端，sz_root 系
 src/sazabi_arms.h	Arms	aim,lock	moved	瞄准点和锁定点，sazabi.cpp 的钩子移
 src/sazabi_arms.h	Arms	assist	moved	辅助瞄准点，sazabi.cpp 的钩子移
 src/sazabi_arms.h	Arms	hitStop,axePoint	moved	axePoint 是斧击目标点，sazabi.cpp 的钩子移；hitStop 是秒数
-src/sazabi_arms.h	Arms	lastBlade	moved	斧刃上一帧的世界位置，sazabi.cpp 的钩子移
+src/sazabi_arms.h	Arms	lastBlade,lastSwing,axeHeld,kickLeft	moved	斧刃上一帧的世界位置，sazabi.cpp 的钩子移
 src/sazabi_arms.inc	Enemies	from	scratch	数敌人时的起点，每次调用现填
 src/sazabi_arms.inc	Enemies	at	scratch	数敌人时收集的位置，用完即弃
 src/sazabi_arms.inc	AxeScan	forward	scratch	斧击扫描的朝向，每次调用现填
-src/sazabi_arms.inc	AxeScan	point,score	scratch	斧击扫描选出的点和分数，用完即弃
+src/sazabi_arms.inc	AxeScan.Pick	point,score	scratch	斧击扫描选出的点和分数，用完即弃
 src/sazabi_assist.h	Point	at	type	辅助瞄准候选点的类型，只出现在每帧重建的候选表里
 src/sazabi_assist.h	Candidates	pts	scratch	辅助瞄准候选表，每次选取前重建
 src/sazabi_camera.inc	View	eyeOffset	local	眼点相对机体的偏移
@@ -754,6 +774,23 @@ src/streamworld_objects.cpp	Run	player	mission	地图物体探针（开发命令
 src/streamworld_objects_logic.h	Request	rowYaw	vector	朝向角
 src/streamworld_objects_logic.h	Part	v3,v4	local	部件在模型里的向量
 src/streamworld_objects_logic.h	FragmentIn	pos	scratch	拼片段时的入参，写进片段后即弃
+src/streamworld_island_cast.h	Path	start,finish	scratch	同一物理步内按绝对水平位置构造的查询，垂直轴采用当前世界基准
+src/streamworld_island_cast.h	Request	start,finish	scratch	当次分区的局部原生射线，禁止跨过原点移动保存
+src/streamworld_island_cast.h	Hit	point,normal	scratch	原生最近命中回传的局部位置和法线，在当前物理步还原
+src/streamworld_island_cast.h	Result	fraction,point	scratch	各区命中还原至当前请求的世界水平位置和全程进度
+src/streamworld_island_cast.h	Result	normal	vector	各分区共用方向基，法线不平移
+src/streamworld_island_exchange.inc	Actor	next,hp	scratch	本次原生搬移前预计的根位置和生命值，通过移交后原地清零
+src/streamworld_island_exchange.inc	Part	expected	scratch	当前交换事务中刚体高低位平移后的预计位置，提交或拒绝时清空
+src/streamworld_island_exchange.inc	Part	extents	scratch	本次原生包围盒按位移重置的预计位置，只在这次搬移前后核对
+src/streamworld_island_exchange.inc	Round	current,previous	scratch	本次物理事务预计的两个弹道端点，提交和失败路径都不跨帧持有
+src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
+src/streamworld_island_route.h	Hit	at,normal	scratch	同一射弹、同一原点的分组复验结果，当帧与未分组命中及法线逐分量对照
+src/streamworld_island_ball.inc	Command	axes	vector	原版球扫的单位姿态，不带平移
+src/streamworld_island_ball.inc	Command	a,b	scratch	只读原生查询的始末位置，不离开同一次弹道步
+src/streamworld_island_probe.inc	Flight.Sphere	a,b,radius	frame	同一步原生记录器取出局部端点与半径，原点或步号不符即抛弃观测
+src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置
+src/streamworld_anchor.h	Fixed	local	elsewhere	streamworld_shift.cpp 在移动世界之前通过 anchor::Project 重算并与 Havok 一起提交，仅供后续核对
+src/streamworld_anchor.h	Draw	first	world	原生 FMEX 绘制件的任务坐标，每次搬移直接换算并重建当前剔除盒
 src/streamworld_origin.h	OriginEpoch	x,z	world	每次换原点的世界坐标记录，用来换算旧消息
 src/streamworld_outer.cpp	Corner	x,z	mission	outer 探针（开发命令启动）在盒子两角放测试盒，几个 tick 就写完日志收掉
 src/streamworld_outer_logic.h	Half	x,y,z	vector	盒的半长
@@ -844,9 +881,10 @@ src/tactical_team.h	BackStep	goal	scratch	后退步的返回值，调用方当�
 src/terrain_destruct.cpp	MeshGrid	cx,cz,ox,oz	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
 src/terrain_destruct.cpp	LeafCopy	lo,hi	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
 src/terrain_destruct.cpp	BlockCopy	lo,hi	local	地形片模型坐标系里的格网 / 叶子盒 / 块盒
-src/terrain_destruct.cpp	Placed	m	world	普通地图 .DESTRUCT 里地形片的摆放矩阵；流式地图不生成 .DESTRUCT 且本模块在其上提前返回，原点不会动
+src/terrain_destruct.cpp	Placed	m	world	安装时的地图坐标，与 .DESTRUCT 和弹坑账本对齐。物理查询、建筑锚点和绘制调用处用 terrainFrame 换算
 src/terrain_destruct.cpp	Placed.GroundInstance	box	local	地形片模型坐标系里的盒 / 封口
-src/terrain_destruct.cpp	RedrawJob	world	world	普通地图 .DESTRUCT 里地形片的摆放矩阵；流式地图不生成 .DESTRUCT 且本模块在其上提前返回，原点不会动
+src/terrain_destruct.cpp	RedrawJob	world	world	异步重绘在原地图坐标中完成。显示时取当前原点对应的焦痕副本
+src/terrain_placement.h	PlacementFrame	displacement	moved	terrain_destruct.cpp 的原点钩子在 scarLock 下更新累计平移并撤销旧绘制副本，重试和离场归零
 src/terrain_destruct.cpp	RedrawJob	closed	local	地形片模型坐标系里的盒 / 封口
 src/terrain_destruct.cpp	Heard	centre	moved	排队的爆点 / 熔坑 / 静音点，terrain_destruct.cpp 钩子在 heardLock 下平移
 src/terrain_destruct.cpp	Melt	centre	moved	排队的爆点 / 熔坑 / 静音点，terrain_destruct.cpp 钩子在 heardLock 下平移
@@ -906,6 +944,7 @@ src/vehicle_target.cpp	Guns	right,up,ahead	vector	炮座的三个轴向
 src/vehicle_target.cpp	Ranked	at	scratch	单次选目标的排序候选
 src/vehicleram.cpp	PartState	at,vel,velPrev	moved	各部件上一帧位置 at（求速度用），vehicleram.cpp 钩子平移；vel/velPrev 是速度
 src/vehicleram.cpp	Contact	at,closing	scratch	一次撞击扫描的接触点，当场结算
+src/vehicleram.h	BodyBounds	lo,hi	scratch	每次碰撞扫描从当前部件重建的包围盒，只在本次敌人遍历使用
 src/vehicleram.h	Box	centre,half	local	部件在骨骼坐标系里的盒
 src/vehsound.cpp	Vehicle	last,vel,nose	moved	last 由 vehsound.cpp 的钩子移；vel、nose 是方向量
 src/vhud.cpp	Track	pos	moved	上一帧的车位置，用来算车速，vhud.cpp 的钩子移
@@ -941,8 +980,8 @@ src/zw_vehicle_dispatch.cpp	Made	exit	moved	旧车开走的出口，zw_vehicle_d
 src/zw_vehicle_dispatch.cpp	Made	stuckAt,sample	moved	卡住判定的参照点，zw_vehicle_dispatch.cpp 的钩子按 stuckSince / sampleAt 移
 src/zw_vehicle_dispatch_logic.h	Footprint	x,z,fx,fz,halfWidth,halfLength	moved	跨帧持有者是 zw_vehicle_dispatch.cpp 的 made / planned / planningRow，由它的钩子移 x、z；其余是朝向与尺寸
 src/zw_vehicle_gear.cpp	HeatRec	base	vector	武器被热量改写前的原始数值，不是坐标
-src/gpufx/atmosphere_runtime.inc	WetGrid	x,z,ground,sea,level	moved	水波格的世界位置和高度，WetGrid::MoveOrigin，由 gpufx.cpp 的钩子调
-src/gpufx/atmosphere_runtime.inc	WetGrid.Wave	x,z,age,strength	moved	水波中心，WetGrid::MoveOrigin，由 gpufx.cpp 的钩子调；age、strength 是标量
+src/gpufx/gpufx_water.h	Basin	origin	moved	gpufx.cpp 移 WetGrid，Basin::MoveOrigin 同步移动两个窗口的采样起点、地面、水面和遮雨高度
+src/gpufx/gpufx_water.h	Waves.Pulse	x,z,y,age,strength	moved	gpufx.cpp 移 WetGrid，Waves::MoveOrigin 同步移动水波三维中心，age、strength 是标量
 src/gpufx/gpufx.cpp	-	anchor,right,anchorFrom,ground	moved	测试特效的锚点及其起点、地面点由 gpufx.cpp 的钩子移；right 是方向
 src/gpufx/gpufx.cpp	-	publishedMoved	vector	累计搬移量本身，gpufx.cpp 的钩子在 publishLock 内累加
 src/gpufx/gpufx.cpp	-	publishedNow,publishedWind	vector	时刻和风速
@@ -968,8 +1007,8 @@ src/gpufx/gpufx_air.h	BodyPose	right,up,fwd	vector	朝向轴
 src/gpufx/gpufx_air.h	BodyPose	vel	vector	速度
 src/gpufx/gpufx_blastmodel.h	ModelPuffEvent	pos	moved	排队等模拟步的事件，gpufx.cpp 的钩子在 eventLock 下移队列
 src/gpufx/gpufx_blastmodel.h	ModelPuffEvent	vel	vector	速度
-src/gpufx/gpufx_compute.cpp	SimConstants	wind	vector	风速
-src/gpufx/gpufx_compute.cpp	ViewConstants	view	frame	每次绘制由当帧相机填
+src/gpufx/gpufx_compute12.h	SimConstants	wind	vector	风速
+src/gpufx/gpufx_compute12.h	ViewConstants	view	frame	每次绘制由当帧相机填
 src/gpufx/gpufx_compute.h	ComputeSim	moved_	vector	GPU 粒子已施加的累计搬移量，不是位置
 src/gpufx/gpufx_contacts.h	Strike	pos,normal,incoming	moved	pos 随 gpufx.cpp 的事件队列在 eventLock 下移；其余是方向
 src/gpufx/gpufx_disturb.h	Disturber	a	moved	跨步保留的爆炸气流 blastAir 由 gpufx.cpp 的钩子移；物体尾流每步重算
@@ -981,12 +1020,19 @@ src/gpufx/gpufx_disturb.h	F3	x,y,z	type	通用三元组，只作计算
 src/gpufx/gpufx_efs.h	EfsRecord	translate,scale,quat	local	原版粒子相对特效矩阵的变换，每次绘制现抄
 src/gpufx/gpufx_efs.h	EfsComposite	position	scratch	解码原版顶点时的临时值
 src/gpufx/gpufx_efs.h	EfsComposite	texcoord	type	贴图坐标
+src/gpufx/gpufx_foliage.h	Bend	x,z,down,shelter	vector	局部叶片弯曲和下压量
+src/gpufx/gpufx_foliage.h	NearWind	grassX,grassZ,crownX,crownZ	vector	草尖和树冠所在高度的水平气流
+src/gpufx/gpufx_wind_texture.h	Parameters	corner,scale	frame	移动原点时 foliage::MoveOrigin 令绘制绑定失效，ComputeSim::Simulate 用新局部原点重新发布
+src/gpufx/gpufx_foliage.h	Focus	x,y,z,valid	moved	gpufx.cpp 的 OriginShiftHook 通过 foliage::MoveOrigin 平移两个本地风场窗口
+src/gpufx/gpufx_foliage.h	Frame	windX,windZ,time,active	vector	近地风速与采样时刻
+src/gpufx/gpufx_foliage.h	Frame	phaseX,phaseZ,pad	moved	gpufx.cpp 的 OriginShiftHook 通过 foliage::MoveOrigin 平移阵风相位
+src/gpufx/gpufx_foliage.h	Field	shift_	moved	gpufx.cpp 的 OriginShiftHook 通过 foliage::MoveOrigin 维护采样格对齐
 src/gpufx/gpufx_gpu.cpp	FrameConstants	view,proj	frame	每次绘制由当帧相机填
 src/gpufx/gpufx_gpu.cpp	FrameConstants	sun,ambient,screen,fade	vector	光的方向和颜色、屏幕尺寸、淡出距离
 src/gpufx/gpufx_gpu.cpp	FrameConstants	haze	frame	每次绘制由当帧参数填
 src/gpufx/gpufx_gpu.cpp	FrameConstants	heatTime	type	热浪的时间和强度
 src/gpufx/gpufx_gpu.cpp	FrameConstants	viewport	type	视口，像素
-src/gpufx/gpufx_gpu.cpp	FrameConstants	clouds	frame	每次绘制由当帧参数填
+src/gpufx/gpufx_gpu.cpp	FrameConstants	clouds,cloudMotion,oldView,oldLens,bounce	frame	每次绘制由当帧参数填
 src/gpufx/gpufx_gpu.cpp	BatchConstants	litWeights	vector	光照权重
 src/gpufx/gpufx_gpu.cpp	BatchConstants	efsFetch	type	顶点读取的布局参数
 src/gpufx/gpufx_gpu.cpp	ShapeConstants	invView	frame	每次绘制由当帧相机求逆
@@ -998,7 +1044,9 @@ src/gpufx/gpufx_gpu.h	ViewParams	view	frame	每次绘制由当帧相机填
 src/gpufx/gpufx_gpu.h	ViewParams	proj	frame	每次绘制由当帧相机填
 src/gpufx/gpufx_gpu.h	ViewParams	sunWorld	vector	太阳方向
 src/gpufx/gpufx_gpu.h	ViewParams	ambient	vector	环境光颜色
+src/gpufx/gpufx_gpu.h	ViewParams	bounce	frame	当帧从已搬移的反光池快照填充
 src/gpufx/gpufx_gpu.h	ViewParams	cloud	frame	每次绘制由 renderCloud 填
+src/gpufx/gpufx_gpu.h	ViewParams	cloudMotion	frame	每次绘制由 publishedMotion 填
 src/gpufx/gpufx_gpu.h	ViewParams	haze	frame	每次绘制由 renderHaze 填
 src/gpufx/gpufx_gpu.h	Stats	viewport	type	视口，像素，只供诊断
 src/gpufx/gpufx_gpusim.h	GpuParticle	pos	moved	在途粒子由计算着色器 CsShift 按 SimFrame::moved 的累计位移就地平移；未上传的记录由 gpufx.cpp 的钩子和渲染线程移
@@ -1038,14 +1086,41 @@ src/gpufx/gpufx_shapes.h	GroundCrack	center	moved	ShapeSet::MoveOrigin，由 gpu
 src/gpufx/gpufx_shapes.h	GroundCrack	normal	vector	法线
 src/gpufx/gpufx_shapes.h	RibbonPoint	pos	moved	拖尾带的历史点，ShapeSet::MoveOrigin，由 gpufx_shapes.cpp 的钩子在 setLock 下调
 src/gpufx/gpufx_shockring.h	ShockRingEvent	pos	moved	排队等模拟步的事件，gpufx.cpp 的钩子在 eventLock 下移队列
+src/gpufx/gpufx_shot.h	Prim	a	frame	每步由开火冲击表重建的绘制图元（shockStaging / publishedShock / renderShock）
+src/gpufx/gpufx_shot.h	Prim	b	vector	环与热团的尺寸和偏折量，不是位置
+src/gpufx/gpufx_shot.h	Ring	at	moved	开火冲击表 shockTable，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
+src/gpufx/gpufx_shot.h	Ring	dir	vector	炮口方向
+src/gpufx/gpufx_shot.h	Puff	at	moved	开火冲击表 shockTable 里的热团，Table::MoveOrigin，由 gpufx.cpp 的钩子在 eventLock 下调
 src/gpufx/gpufx_sim.h	Instance	pos	frame	每次绘制重建的实例
 src/gpufx/gpufx_sim.h	Particle	pos,vel	type	CPU 参考实现的粒子，插件里没有实例，只给离线检查用
 src/gpufx/gpufx_sim.h	Pool	wind_	vector	风速
 src/gpufx/gpufx_trail.h	TrailPoint	pos	scratch	每次绘制由原版拖尾节点现抄
 src/gpufx/gpufx_trail.h	TrailVertex	pos	frame	每次绘制重建的顶点
 src/gpufx/gpufx_trail.h	TrailVertex	front	vector	朝向
+src/gpufx/gpufx_rays_pages.h	LocalFace	a,b,c	elsewhere	重复件为模型局部坐标，单件为空间块静态快照。换原点由 local_atmosphere.inc 丢弃旧场景，下一次 TLAS 只绑定新快照且按顶点逐字节复用
 src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写进粒子记录后由粒子那边移
+src/gpufx/gpufx_world_mesh.h	IndexedPiece	vertices	local	MDB 原始局部顶点，建筑开口判定和光追渲染共用
+src/building_airflow.h	Block	center,half,axisX,axisZ	frame	不可变快照的局部坐标，以 Scene.origin 换算到本帧，半尺寸和轴不变
+src/building_airflow.h	Opening	center,normal	frame	快照保存时的局部坐标，碰撞确认和气流解算均扣除 Scene.origin，法线不变
+src/building_airflow.h	Scene	origin	frame	各轴仅在所有中心无损可逆时合入平移，异步碰撞以当前位移减去快照位移还原
+src/building_airflow.h	RampLink	x,z,ux,uz	world	坡道中心及横轴由固定任务坐标系中的真实楼体变换计算
+src/building_airflow_compile.h	Job	shift	frame	本次提交请求的局部平移量，仅无损可逆的轴写入 Scene.origin
+src/building_airflow_state.h	Published	requestedShift	frame	同一任务帧下的碰撞刷新比较提交时的平移请求，不使用可能回退的快照坐标轴
+src/building_airflow_geometry.h	Gap	center,normal	local	部件模型局部的门窗轮廓，发布时套用建筑变换
+src/building_airflow_ramps.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
+src/building_airflow_geometry.h	Plane	normal	vector	模型立面水平法线，与场景原点无关
+src/building_airflow_runtime.inc	AirState	shift	moved	ShiftAirBuildings 累积本场景所有原点平移量
+src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	每次按建筑摆放重算。补面线程仅读取副本，移动原点即丢弃旧场景快照及补面结果。
+src/gpufx/gpufx_world_mesh.h	Bounds	low,high	local	MDB 顶点在部件模型空间的包围盒，按 MAPO 局部变换核对 DSTR
+src/gpufx/gpufx_world_mesh.h	Facet	a,b,c	local	模型空间内的原始几何面，输出时才套建筑和运动部件的世界位姿
+src/gpufx/gpufx_world_mesh.h	PartFrame	local	local	MAPO 部件相对建筑原点的位置
 src/gpufx/history_transition.h	Frame	origin	moved	上一帧的变换原点，gpufx.cpp 的钩子移
+src/gunpunch_bench.cpp	Bench	at,ahead	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Other	at	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	hull	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Bench	aim	vector	上一帧的俯仰与转向角，只看它停没停
+src/gunpunch_bench.cpp	Bench	eye,look	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/gunpunch_bench.cpp	Capture	muzzle	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
 autoturret/src/designate.cpp	Pilot	previewAt	moved	预瞄点，designate.cpp 的钩子移（经 EDF6AutoTurret_OriginShiftedV1）
 autoturret/src/designate.cpp	Pilot	lockLast,lockVel	moved	锁定目标的上一位置，designate.cpp 的钩子移；lockVel 是速度，不移
 autoturret/src/designate.cpp	Seen	pos	frame	一次扫描的结果，本帧用完
@@ -1057,8 +1132,129 @@ autoturret/src/turret.h	Enemy	pos	frame	世界锁定点快照，每帧在载具�
 autoturret/src/turret.h	Enemy	origin	frame	世界锁定点快照，每帧在载具输入阶段重取
 autoturret/src/turret.h	Track	last	moved	目标上一帧位置，autoturret/src/plugin.cpp 的钩子移（tracks[].last）
 autoturret/src/turret.h	Track	vel	vector	目标速度
-src/gpufx/gpufx_shapes.h	Soot	center	moved	焦痕的中心；voxel_runtime.cpp 的钩子经 voxel_mark.cpp 的 MarkShift 调 gpufx::shapes::Move
-src/gpufx/gpufx_shapes.h	Soot	wall	vector	墙面法线
+src/gunpunch_bench.cpp	-	drawn	mission	开炮打击感对比工具在空测试场里的开发数据，流式地图上不跑
+src/vehsound.cpp	Autocannons	mean,firing	frame	GunStep 的局部变量，一帧内累加炮口位置并用完
+src/underground_recover_logic.h	Sample	pos	scratch	每 100 ms 采样时栈上现填的当前位置，用完即弃
+src/underground_recover_logic.h	State	safePos	moved	最近安全站立点；crew.cpp 的 undergroundOriginShift 钩子经 underground::ShiftOrigin 平移
+src/underground_recover_logic.h	Decision	target	scratch	Step 返回的本次复位目标点，栈上当场用完
+src/mech_worm.h	Instance	x,y,z,p	moved	mech_worm.cpp shifts published p under stateLock; xyz axes are directions
+src/mech_worm_logic.h	V	x,y,z	type	vector arithmetic; mech_worm.cpp shifts spine, targets, segments and tracked shots
+src/surface_heat.h	Spot	p,radius,power,life,remaining	moved	gpufx.cpp and thermal.cpp move source snapshots via Sources::Move
+src/thermal.cpp	Body	pos,warmth	moved	shiftBodies moves previous positions before measuring displacement
+src/thermal_gpu.h	HeatView	view,proj	frame	copied from the active camera at composite
+src/gpufx/gpufx.cpp	-	publishedEye	moved	shifted under publishLock
+src/gpufx/gpufx_compute12.h	SimConstants	origin,flowDt,offset	frame	prepared for this GPU dispatch only
+src/gpufx/gpufx_compute.h	ComputeSim	flowOrigin_,flowAt_,flowUntil_	elsewhere	ComputeSim::Simulate adds the accumulated SimFrame move before sampling
+src/gpufx/gpufx_gpusim.h	SimFrame	eye	scratch	refreshed from publishedEye under publishLock each render
+src/gpufx/gpufx_world.h	WindXZ	x,z	vector	ambient air velocity
+src/gpufx/gpufx_gpusim.h	Advection	x,z	vector	高空云相对于初始云场的水平平移量
+src/gpufx/gpufx_world.h	SkyFrame	shift	moved	gpufx.cpp 的搬原点钩子通过 MoveOrigin 同步云和地雾的世界坐标系
+src/surface_heat.h	Spot	drive	vector	jet momentum per unit of heating
+src/wind_runtime.cpp	Motion	last	moved	listener body position, moveWind under the game thread
+src/wind_runtime.cpp	Motion	velocity	vector	observer velocity
+src/wind_runtime.h	AirReading.Row	cell,sample	moved	gpufx.cpp moves the delivered sample; gpufx_compute.cpp moves in-flight copies
+src/wind_sound.h	Vec	x,y,z	type	vector arithmetic for wind audio
+src/wind_sound.h	Field	air,wake,blast,fireDirection	vector	induced flow and relative direction to fire
+src/wind_sound.h	Listener	velocity,right,front	vector	camera axes and observer velocity
+src/gpufx/gpufx_boundary.h	Mask	base	moved	gpufx.cpp and local_atmosphere.inc move the listener grids
+src/gpufx/gpufx_boundary.h	Sample	hit,normal,at	moved	gpufx.cpp moves survey surface samples
+src/gpufx/gpufx_boundary.h	Survey	previous_	moved	gpufx.cpp moves last listener with the collision survey
+src/gpufx/gpufx_compute12.h	SimConstants	second	frame	second local field position uploaded for this step
+src/gpufx/gpufx_compute12.h	SimConstants	shift2,pad	vector	displacement between air grids
+src/gpufx/gpufx_rays.h	Triangle	a,b,c	local	gpufx.cpp and local_atmosphere.inc discard the cached collision mesh on a shift
+src/gpufx/gpufx_rays.h	Triangle	albedo	vector	RGB diffuse reflectance
+src/gpufx/gpufx_rays.h	Camera	projection	vector	projection coefficients
+src/gpufx/gpufx_rays.h	Camera	light	vector	view-space sun direction and intensity
+src/gpufx/gpufx_rays.h	Camera	up	vector	view-space up axis
+src/gpufx/gpufx_rays.h	Camera	environment	vector	ambient radiance and wetness
+src/gpufx/gpufx_rays.h	Camera	view	local	immutable history rejected across origin and mission changes
+src/gpufx/gpufx_rays.h	Camera	flash	local	view-space blast contact emitters only
+src/gpufx/local_atmosphere.inc	LocalWeather.Eye	pos	moved	gpufx.cpp moves both game-thread listener positions
+src/gpufx/gpufx_rays.h	Camera	originDelta,time	vector	accumulated displacement key, compared to SimFrame::moved
+src/flight_wind.h	AirMotion	flow	vector	大气相对地面的速度，平移地图原点后各分量保持不变
+src/bullet_expand_cull_logic.h	Sweep.Input	from,to	scratch	单次碰撞投射调用前复制端点，调用返回后释放，不跨帧
+src/gpufx/gpufx.cpp	-	mapAir	vector	任务时钟下的空气流速，方向和速度均不受场景原点平移影响
+src/gpufx/gpufx_decoration.h	Cameras	eye	scratch	The game thread samples local players and cameras in this step only. No view coordinates are kept between ticks.
+src/wind_ground_logic.h	Domain	minX,minZ,sizeX,sizeZ	world	Fixed room extents and metre spans; LocalSample applies the current origin at query time only.
+src/gpufx/gpufx_compute12.h	SimConstants	mapCorner,mapScale	frame	Each dispatch offsets the mission grid corner by the current world shift, with reciprocal texture extents.
+src/wind_vents.cpp	Building	ax,az	vector	楼体局部水平单位轴，方向在场景原点移动时保持不变
+src/map_wind.cpp	SquareSample	x,z	local	Unit fractions inside the current interpolation cell.
+src/map_wind.cpp	BoundaryCell	ground,rough,slopeX,slopeZ	world	Persistent room elevation and terrain derivatives in fixed world coordinates.
+src/map_wind.cpp	Solver	dx,dz,ix,iz,datum	world	网格尺寸、倒数和本任务海拔基准均不随水平原点搬移
+src/map_wind.h	Area	minX,minZ,width,depth,ground	world	Fixed mission rectangle and reference elevation shared with the terrain survey.
+src/map_wind.h	Force	point	world	map_wind_runtime.cpp subtracts the cumulative shift at injection.
+src/map_wind_runtime.cpp	-	moved	moved	gpufx.cpp forwards each shift to runtime::MoveOrigin before collecting the next frame.
+src/wind_grid.h	Value	x,y,z,heat	world	Mission-space ground altitude in plane zero, velocity and heat in other planes.
+src/wind_grid.h	Grid	minX,minZ,dx,dz	world	Fixed room corner and grid spacing. Environment carries the separate current shift.
+src/wind_grid.h	Jet	center,halfWidth	moved	gpufx.cpp calls Environment::MoveOrigin on both frame copies. Snapshot::vents stays in room space and Nearby rebases when handing off.
+src/wind_grid.h	Jet	normal,halfHeight	vector	Outward direction and aperture half span.
+src/wind_grid.h	Environment	moved	moved	gpufx.cpp moves both published and pending weather. Lookup subtracts this cumulative translation.
+src/streamworld_ordnance.inc	Path	p,v,a,radius	frame	The world path is local to AddShells. Only the scheduling cursor persists.
+src/streamworld_fringe.h	Lot	x,z,yaw,radius	world	Deterministic lot centres remain in mission metres. Rotation and radius are independent of local origin.
+src/building_views.cpp	PoseCandidate	root	frame	仅收集本帧的遮挡物，候选不跨原点保留
+src/havok_cast_probe.inc	BodySample	pos,speed2	scratch	物理收尾计时样本保存采样当时的位置与速度平方，仅输出日志，不参与后续空间计算
+src/object_update_mt_logic.h	BonePose	matrix	frame	在本次更新窗口内捕获并提交，原点搬移之前完成
+src/object_update_mt_logic.h	NodePose	local,matrix	frame	节点的局部矩阵与本次更新的骨骼快照不跨步发布
+src/streamworld.cpp	ReturningShot	impulse,size,ratio,shield	vector	冲击方向、尺寸、伤害倍率及护盾系数
+src/streamworld.cpp	RearObservation	x,z	world	跨区探针记录同一单位的持久世界坐标
+src/wind_vents.cpp	Building.Wall	x,z,y,hx,hz,hy	world	从场景中心扣除局部位移后使用的任务坐标和墙体半轴
+src/gpufx/gpufx_compute12.h	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
+src/gpufx/gpufx_rays.h	Actor	axis	vector	骨骼遮挡代理的三个缩放轴
+src/gpufx/gpufx_rays.h	Actor	centre	local	原点搬移时在 local_atmosphere.inc 丢弃两视口的演员快照，重新采集
+src/map_wind.h	RampFlow	x,z,low,lowRoof,high,highRoof	world	坡面中心和楼层标高在固定任务坐标系中测得，局部查询在采样前还原到任务空间
+src/map_wind.h	RampFlow	ux,uz,ascending,width,height,run	vector	坡面横向单位向量、上坡方向与净空尺寸均不随原点平移
+src/map_wind.h	Chamber	ax,az,x0,x1,z0,z1,bottom,top	world	固定任务坐标系中的房间局部轴与投影边界，按快照在任务坐标中判断气流穿墙
+src/perf_probe.cpp	MotionSeries	pos,linear,angular	local	仅存采样时刻与刚体一并记录的坐标和速度，报告历史慢任务，不参与后续的场景定位
+src/map_wind.cpp	StencilPack	linear,rhs	vector	压力方程的四列系数和右端项，不含位置
+src/native_bone_record.h	Trial	cost,ratios	vector	录制开销和相对耗时，只用于选择缓存预取
+src/streamworld_impact.h	Identity.Flight	at	world	上一次原生弹体采样已加上当前绝对原点，跨区线段按世界坐标求交
+src/wind_spatial.h	FootprintIndex.Bounds	ax,az,x0,x1,z0,z1	world	房间投影的坐标轴和边界在固定任务坐标中建立索引
+src/gpufx/gpufx_post12.h	Settings	tone	vector	后处理着色器的色调常量，不含视图位置
+src/streamworld_shift.cpp	ShiftSample	expected	scratch	在同一次原点位移前读取高低位，相加后立即与原生执行结果对照
+src/gpufx/gpufx_field12.h	Draw	world	frame	按本次绘制的当前模型矩阵转置，深度批次提交后即丢弃，绝不沿用到下一视口
+src/havok_primer_watch.h	History	com	local	记录采样时刻相对原点的质心，仅打印历史诊断，不用于当前碰撞、约束或下一步的位置推算
+src/streamworld.cpp	Probe	backX,backZ,backLength,backSpeed	vector	返程方向单位向量、里程与速度均与原点无关，放置位置按世界起点重新求得
+src/streamworld_earth_props.inc	EarthRead	x,z	world	加载线程持有触发时的全局测区平面坐标，存入前已经加回当前原点
+src/streamworld_earth_travel.h	SurveySpot	x,z	world	测区中心的全局米制平面坐标，与玩家绝对位置计算切换距离
+src/streamworld_logic.h	ProbeRequest	dirX,dirZ	vector	探针使用的水平单位方向，前后两端始终从绝对坐标换算
+src/wind_vents.cpp	ThroughField.Route	start,nx,nz,depth,halfWidth,halfHeight,kelvin	world	贯通带起点与窗轴固定在任务坐标，采样前统一扣减累计原点平移，长度、半尺寸和绝对温度不变
+src/gpufx/gpufx_field12.cpp	Recorded	world	local	仅作已录制命令的逐字节匹配键，原点平移改变矩阵即重新录制，当前相机、顶点、索引与深度每批重新取值
+src/streamworld.cpp	Probe.RoundSync	x,z	world	飞行弹体在计划时和搬移后都加回当时的原点，保留完整弱引用及绝对轨迹核对后一步
+src/streamworld_shift.h	ShiftRound	damage,speed,x,z	frame	只在本次游戏线程调用中读取弹体局部位置，跨步保存前换算成绝对坐标。伤害与速度不随原点平移
+src/building_airflow.h	Enclosure	ax,az,x0,x1,z0,z1,bottom,top	world	密闭空间的局部水平轴与投影边界在固定任务坐标中建立，采样前扣减累计平移
+src/building_airflow_geometry.h	SurfaceProof.PlaneData	diagonal	local	仅在模型局部平面核对三角形边线的端点，编译后释放
+src/gpufx/gpufx_sim.h	SnapshotTransform	rows	frame	当前粒子批次在栈上复制本次世界变换，位置和朝向写入快照后即丢弃
+src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	mid,axes	frame	本次骨节选择使用的中心和半轴，离开 Bone 时释放，跨视口重新取自当前姿态
+src/gpufx/gpufx_world_detail.h	DetailPlan	observer	elsewhere	本次建筑调查的局部眼位，换原点时 local_atmosphere.inc 丢弃补面票据，旧观测版本同时作废
+src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根半轴的长度平方及到观察点的距离平方，无绝对位置，随本次骨节选择释放
+src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
+src/gpufx/gpufx_ui12.cpp	Key	factors	vector	光栅混合常量，用于校验同一目标的颜色处理状态，与地形原点无关
+src/gpufx/gpufx_ui12.h	FullVertex	x,y,z,u,v	local	全屏顶点与纹理坐标，仅描述当前屏幕视口，不持有世界位置
+src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
+src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
+src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
+src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
+src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
+src/particle_ring.h	Emitter	center,extent	scratch	Prepare 在原版绘制前用本轮同一环中所有快照重算边界，不在插件内保存额外包围盒
+src/streamworld_shift_reserve.h	Pose	high,low,box,previous	scratch	同帧记录未加入骨体的高低位与两套边界，原生位移前后逐项对照
+src/streamworld_shift_reserve.h	Pose	centre	scratch	仅本次调用内读取本体独占的运动中心，不跨帧保存
+src/streamworld_shift_standby.inc	Entry	pose	scratch	单人原点切换所用的储备骨体快照，只存在于同一次调用
+src/havok_primer_approach.h	Approach	transform,linear,angular,box,previous	local	记录采样当步场景内的刚体姿态及前后边界，仅用于离线诊断，不用于下一步空间判定
+src/streamworld_shift_recovery.inc	Bone	relative	vector	玩家骨骼相对身体根位置的差值，仅用于离线观察倒地与起立
+src/havok_primer_approach.h	Capture	linear,angular	vector	当前物理步连续扫掠前的线速度和角速度，仅用于离线核对运动变化
+src/gpufx/gpufx_ao12.h	Difference	first,peak	local	遮蔽回读首差和峰值对应的屏幕像素位置及通道，不属于任务世界坐标
+src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠两端，以同一原点转为双精度世界位置，仅留本弹步
+src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用
+src/map_wind.cpp	JetMix.Sum	dx,dz,total,heat,xx,xz,zz	scratch	单次开口流速查询的法向速度增量、面积权重、温差与方向矩阵，不保留空间位置
+src/gpufx/gpufx_ui12_ms.h	SampleGeometry	world	frame	原版界面四顶点绘制时截获的当前屏幕变换，仅用于本次多重采样合成校验
+src/gpufx/gpufx_ui12_trails.inc	Draw	factors	frame	当次绘制的混色因子，来自原版 OMGetBlendState，无世界位置
+src/gpufx/gpufx_compute12_quality.h	Drift	axis	vector	两条气流计算路径的逐域速度差积分，保存相对偏移而非世界位置
+src/gpufx/gpufx_compute12_quality.h	Flux	air,mass,heat,energy,absoluteHeat,momentum,speed	scratch	Air 在一次数值对照中按域累加的质量、热量、动量与动能，函数返回后释放
+src/gpufx/gpufx_lighting12.cpp	Comparison	linearPower,displayPower,signedError	local	逐像素计算的线性光强误差、显示误差及颜色通道偏差，均不使用世界坐标
+src/gpufx/gpufx_compute12.h	Plan	offset	scratch	本次 GPU 计算调度内的原点位移差，只持续至 Run 返回
+src/streamworld_island_probe.inc	Flight	impactX,impactY,impactZ	world	同一真实原生命中在清空前记录其双精度世界坐标，仅保存到本次弹步结束
+src/gpufx/gpufx_lit12.h	Vertex	position,normal,parameters	frame	原版光照粒子顶点仅借用至本次索引绘制返回。gpufx_lit12_game.cpp 的 Indexed 在退出时还原上层引用。
+src/gpufx/gpufx_ui12_trails.h	BillboardVertex	centre,frame,angle,radius	frame	当前粒子流的顶点布局。每次绘制从原版读取中心、纹理帧、旋转角和半径，跨原点不保留上次输入。
 src/voxel_collision.h	Pose	position	type	数学类型（位置 + 转动）；跨帧存着它的各成员另行登记（Collider.pose_、Falling.pose_ / stillAt_、Yard 的 start / target / at、Placement.pose）
 src/voxel_collision.h	Pose	rotation	vector	只是转动
 src/voxel_collision.h	Motion	linear	vector	线速度
@@ -1128,3 +1324,44 @@ src/voxel_yard.h	Bearing	centre_,low_,high_	local	同上：随 Bearing 丢掉重
 src/voxel_yard.h	Lowering.Point	p	local	随 Planning 在 Yard::Shift 里丢掉重算
 src/voxel_yard.h	Lowering	all_	local	同上：随 Planning 丢掉重做
 src/voxel_yard.h	Lowering	centre_,most_,fall_	local	同上：随 Planning 丢掉重做
+src/building_structure_data.h	Part	lo,hi,centre,mass	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
+src/building_structure_data.h	Point	x,z	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
+src/building_structure_data.h	Contact	spot	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
+src/building_structure_data.h	Anchor	spot	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
+src/building_structure_data.h	Model	supports	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
+src/building_structure_data.h	Placement	pos,rot	world	DSTR 里楼的静态摆放位置，只用于普通地图（流式地图的楼没有 placement 表），原点不动
+src/building_structure_data.h	Fragment	centre,pivot	local	由模型部件算出的质心、支点、侧向支撑，楼体坐标系
+src/building_structure_data.h	SideHold	area,x,z	local	由模型部件算出的质心、支点、侧向支撑，楼体坐标系
+src/building_voxel_motion.h	Vec3	x,y,z	type	通用三维向量
+src/building_voxel_motion.h	Axes	x,y,z	vector	三条朝向轴
+src/building_voxel_motion.h	Quaternion	x,y,z,w	vector	四元数，只是旋转
+src/building_voxel_motion.h	RigidMove	from,to	type	起止点加旋转的变换参数；跨帧的一份是 building_motion_runtime.cpp 的 Delta，已平移
+src/building_voxel_motion.h	DebrisMotion	centre,velocity,omega	type	碎块运动计算的入参 / 返回值，算完交给原版刚体，不在插件里存
+src/building_voxel_motion.h	DebrisQueue.Entry	matrix	scratch	放碎块的调用期间排的矩阵，同一步交给原版碎块请求
+src/building_voxel_motion.h	CrashPose	local	local	碎块在楼体模型里的位姿
+src/building_voxel_motion.h	Query	from,to,size,start,end	scratch	一次碰撞扫掠的参数，现算现用
+src/building_voxel_motion.h	Contact	normal	vector	接触面法线
+src/building_voxel_motion.h	Contact	velocity	vector	接触点速度
+src/building_voxel_motion.h	Body	centre,half,offset,velocity,angles,spin	type	旧碎块运动的计算类型，体素运行时不保留该对象
+src/building_voxel_motion.h	Body	tipAxis,pivotWorld,pivotArm	type	旧碎块运动的计算类型，体素运行时不保留该对象
+src/building_voxel_motion.h	Body	turnAxis,turnPivot	type	旧碎块运动的计算类型，体素运行时不保留该对象
+src/building_voxel_motion.h	Impact	point,normal	scratch	一次推进算出的撞击点，返回后当场处理
+src/gpufx/gpufx_shapes.h	Soot	center	moved	焦痕的中心；voxel_runtime.cpp 的钩子经 voxel_mark.cpp 的 MarkShift 调 gpufx::shapes::Move
+src/gpufx/gpufx_shapes.h	Soot	wall	vector	墙面法线
+src/ammo_ballistics.cpp	Secondary	origin,axis,damage,speed	scratch	单次生成次级弹使用
+src/ammo_logic.h	Deflection	normal,dir	vector	偏转法线与方向
+src/boarding_motion.h	Point	x,y,z	type	动作采样点
+src/boarding_motion.h	Key	p	local	动作曲线的局部关键点
+src/boarding_motion.h	Move	local	local	相对座位的投影
+src/boarding_motion.h	Claim	origin	moved	boarding_motion.inc 的登车钩子平移起点
+src/boarding_motion.h	Claim	destination	moved	boarding_motion.inc 的登车钩子平移座位矩阵位置和握把
+src/boarding_motion.inc	Transit	origin	moved	boarding_motion.inc 的登车钩子平移在途角色起点
+src/close_combat.cpp	Layer	raw,shown,frozen	local	骨骼局部矩阵
+src/close_combat_logic.h	V	x,y,z	type	近战向量
+src/melee_contact.h	MeleeSurface	point	scratch	近战本次接触点
+src/npcai.cpp	FloorMemoEntry	at	frame	按帧缓存，原点变更使缓存失效
+src/npcai.cpp	FloorMemoEntry	floor	frame	按帧缓存，原点变更使缓存失效
+src/sazabi_arms.inc	CutPath	start,step	scratch	单次挥砍的插值段
+src/sazabi_pose.h	PoseInput	cutTarget	local	机体根节点坐标
+src/wing_energy.h	V	x,y,z	type	能量带向量
+src/wing_energy.h	Pair	unit	vector	能量带的单位方向

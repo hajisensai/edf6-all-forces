@@ -1,6 +1,6 @@
 // EDF4.1's ObjectAction on its fortress (src/edf41fortress_action.h) checked offline: each of 4.1's seven actions maps
 // to what Alien4LegTank slot 6 (EDF41.exe 0x1CA500) does with it, and none falls through to EDF6 MovingFortress's own
-// action table (whose 1 crashed M117 at EDF+0x4C3A30, docs/feedback-2026-10-18-edf41-m16-crash.md).
+// action table (whose 1 crashed M117 at EDF+0x4C3A30, docs/feedback/feedback-2026-10-18-edf41-m16-crash.md).
 //   cmake --build build --target edf41_fortress_check && build\edf41_fortress_check.exe      (exit code 1 on a failure)
 #include "../src/edf41fortress_action.h"
 #include <cstdio>

@@ -1,4 +1,4 @@
-// The room / HQ menu's 3D preview of one support soldier or vehicle (docs/room-3d-preview-re.md, plan A: the game's own
+// The room / HQ menu's 3D preview of one support soldier or vehicle (docs/re/room-3d-preview-re.md, plan A: the game's own
 // UiHQ_3DModelView shows the soldier instead of the player while the menu asks; the save is never written).
 // Contract between the menu screen (src/room_ui.cpp, stage 4) and the preview (src/room_preview.cpp, stage 7).
 // Every call comes from the game's UI thread (the HUiRoom / HUiHQMain OnUpdate wrappers).
@@ -15,10 +15,10 @@ struct PreviewSpec {
     SupportLook look{};                  // kStockColour = the template's colour
     // Not none: that vehicle body instead of a soldier, from the unified model file the battle spawns for it
     // (room_preview_logic.h VehicleFileOf: `load`'s variant EDF6VC_LO_*.SGO when on, else the body's base; the battle
-    // keys plus the menu's, docs/unified-model-re.md; kind / leader / look unused). A mech's loaded file is its frame
+    // keys plus the menu's, docs/re/unified-model-re.md; kind / leader / look unused). A mech's loaded file is its frame
     // with its core and weapons as the battle has them; a loaded mech's or jet's menu key names its merged archive
     // (pylib/menu_graft.py): the frame with its four weapons, a jet with one store a pylon, on the bones the battle hangs
-    // them from (docs/unified-model-re.md section 3.1).
+    // them from (docs/re/unified-model-re.md section 3.1).
     VehicleBody body=VehicleBody::none;
     VehicleLoadout load{};   // off: the stock vehicle
 };
@@ -42,7 +42,7 @@ void ShowPreview(const PreviewSpec& spec) noexcept;
 // Puts the player's own soldier back (and ends a squad: HideSquad). Idempotent.
 void HidePreview() noexcept;
 
-// The squad side by side (docs/room-3d-preview-re.md section 6.3): soldier 0 in the game's own view (the caller shows
+// The squad side by side (docs/re/room-3d-preview-re.md section 6.3): soldier 0 in the game's own view (the caller shows
 // it with ShowPreview), soldiers 1..count-1 each in a UiHQ_3DModelView the preview makes beside it (index 0, player
 // count 1, the override armed on its own Async) and kills when the squad is no longer asked for, the placement ends,
 // TickPreview stops, or the game's view goes. Only while placed (SetViewPlacement): soldier i stands in
@@ -61,7 +61,7 @@ void TickPreview(bool menuOpen) noexcept;
 // Places the view's model in `rect` (design units, 1920x1080 over the whole screen) looked at by `camera`
 // (preview_camera.h; kCameraPresets: 自由 / 正面 / 侧面 / 俯视 / 特写) instead of MENUMODELSETTING's camera_pos, and keeps
 // the view drawn while another screen (the armory) covers the HQ: the model is drawn in the 3D pass before every UI
-// layer, so that screen must leave `rect` uncovered (docs/room-3d-preview-re.md section 6.2). Again to move / re-aim;
+// layer, so that screen must leave `rect` uncovered (docs/re/room-3d-preview-re.md section 6.2). Again to move / re-aim;
 // the screen's aspect is read here. An empty rect clears it.
 void SetViewPlacement(const ViewRect& rect,const ViewCamera& camera) noexcept;
 // The game's own placement back (and the view's selection / hidden state as they were). Idempotent.

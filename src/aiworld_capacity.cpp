@@ -1,4 +1,4 @@
-// ai::World's agent capacity (docs/aiworld-re.md, aiworld_capacity_logic.h): the agent table moves to the end of a
+// ai::World's agent capacity (docs/re/aiworld-re.md, aiworld_capacity_logic.h): the agent table moves to the end of a
 // larger World allocation and the free-id fill runs to 0xFFFE. Only immediates and displacements change, so the
 // game's own code still makes, zeroes, locks (+0x58) and frees each World; nothing of the plugin runs per agent.
 #include "aiworld_capacity.h"

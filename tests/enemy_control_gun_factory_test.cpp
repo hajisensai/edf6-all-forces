@@ -118,6 +118,44 @@ void TestNativeTransparency(){
  std::int32_t relative=0;std::memcpy(&relative,image+kGunSite+1,4);auto* thunk=image+kGunSite+5+relative;thunk[2]^=1;
  CHECK(!NativeGunFactoryProviderReady(ga) && !InstallNativeGunFactoryDispatcher());thunk[2]^=1;CHECK(NativeGunFactoryProviderReady(ga));
 }
+unsigned peerChecks=0,peerShots=0;
+bool peerBlocks=false;
+bool __cdecl OfferSecond(void* holder,const float* matrix,std::uint64_t* seed) {
+    ++peerChecks;
+    if(holder!=&holderA)return false;
+    if(!peerBlocks) {
+        ++peerShots;
+        InvokeOriginalNativeGunFactory(holder,matrix,seed);
+    }
+    return true;
+}
+void TestGunPeer() {
+    alignas(16) float matrix[16]{};
+    std::uint64_t seed=11;
+    const auto stock=gunOriginal;
+    const auto first=gunA;
+    leaseAactive=true;actorGunFault=false;
+    gunOwner.second.store(&OfferSecond);
+    GunRelay(&holderA,matrix,&seed);
+    CHECK(gunA==first+1 && gunOriginal==stock+1 && !peerChecks && !peerShots);
+    leaseAactive=false;
+    GunRelay(&holderA,matrix,&seed);
+    CHECK(gunA==first+1 && gunOriginal==stock+2 && peerChecks==1 && peerShots==1);
+    CHECK(seenHolder==&holderA && seenMatrix==matrix && seenSeed==&seed);
+    peerBlocks=true;
+    GunRelay(&holderA,matrix,&seed);
+    CHECK(gunOriginal==stock+2 && peerChecks==2 && peerShots==1);
+    GunRelay(&unknown,matrix,&seed);
+    CHECK(gunOriginal==stock+3 && peerChecks==3 && peerShots==1 && seenHolder==&unknown);
+    leaseAactive=true;throwGun=true;
+    GunRelay(&holderA,matrix,&seed);
+    throwGun=false;
+    CHECK(actorGunFault && gunOriginal==stock+3 && peerChecks==3);
+    GunRelay(&holderA,matrix,&seed);
+    CHECK(gunOriginal==stock+3 && peerChecks==3);
+    actorGunFault=false;peerBlocks=false;
+    gunOwner.second.store(nullptr);
+}
 void TestFaultIsolation(){
  alignas(16) float matrix[16]{};std::uint64_t seed=1;throwGun=true;const auto beforeGun=gunOriginal;GunRelay(&holderA,matrix,&seed);throwGun=false;
  CHECK(NativeGunFactoryProviderReady(ga) && gunOriginal==beforeGun && faults>0 && actorGunFault);GunRelay(&unknown,matrix,&seed);CHECK(gunOriginal==beforeGun+1);GunRelay(&holderA,matrix,&seed);CHECK(gunOriginal==beforeGun+1);
@@ -134,4 +172,4 @@ void TestFaultIsolation(){
 namespace crew::enemy_native {
 void* GunFactoryTestFunction(unsigned rva) noexcept{if(rva==kGun)return reinterpret_cast<void*>(&OriginalGun);if(rva==kUnit)return reinterpret_cast<void*>(&OriginalUnit);if(rva==kBeamStep)return reinterpret_cast<void*>(&OriginalStep);std::abort();}
 }
-int main(){image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));if(!image)return 2;TestAdmission();TestRelay();TestOwnership();TestNativeTransparency();TestBeam();TestBeamStep();TestFaultIsolation();VirtualFree(image,0,MEM_RELEASE);std::printf("%u checks, %u failures\n",checks,failures);return failures ? 1 : 0;}
+int main(){image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));if(!image)return 2;TestAdmission();TestRelay();TestOwnership();TestNativeTransparency();TestBeam();TestBeamStep();TestFaultIsolation();TestGunPeer();VirtualFree(image,0,MEM_RELEASE);std::printf("%u checks, %u failures\n",checks,failures);return failures ? 1 : 0;}

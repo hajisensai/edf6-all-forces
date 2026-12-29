@@ -1,4 +1,4 @@
-"""Export balance-simulator scenarios (sim/, docs/feature-2026-12-14-balance-sim.md) from the game and our generators.
+"""Export balance-simulator scenarios (sim/, docs/plans/feature-2026-12-14-balance-sim.md) from the game and our generators.
 
     python tools/sim_export.py types e650_giantant01 n601_common_ranger_af ...   unit types read from the game's SGOs
     python tools/sim_export.py steel-tide                                         Steel Tide (tools/steel_tide.py)

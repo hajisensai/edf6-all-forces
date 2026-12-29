@@ -316,7 +316,7 @@ bool nativePayloadFixture=false;
 bool NativePayloadControl(const void*,unsigned) noexcept {return nativePayloadFixture;}
 unsigned char* chosenGunnerWeapon=nullptr;
 unsigned char* chosenSecondaryWeapon=nullptr;const void* lastIndependentWeapon=nullptr;int independentPulls=0;
-unsigned char* NpcSecondarySelect(unsigned char*,unsigned,float,bool) noexcept {return chosenSecondaryWeapon;}
+unsigned char* NpcSecondarySelect(unsigned char*,unsigned,float,NpcShotTarget&) noexcept {return chosenSecondaryWeapon;}
 bool FireIndependentSecondary(unsigned char* v,unsigned seat,const unsigned char* expectedWeapon) noexcept {
     if(!chosenSecondaryWeapon || (expectedWeapon && expectedWeapon!=chosenSecondaryWeapon) ||
        At<float>(SeatAt(v,seat),0x2E0)<0.8f)return false;
@@ -402,7 +402,7 @@ MiniDumpWriteDumpFn MiniDumpWriter() noexcept { return nullptr; }   // crash_dum
 int coaxCalls=0;   // payload.cpp NpcOwnWeaponsFire: called beside every crew aim (no coax or keyed weapons on these fixtures)
 bool NpcOwnWeaponsFire(unsigned char*,unsigned,const void*,LineBlocked) noexcept { ++coaxCalls;return false; }
 void SeatTurretsTrain(unsigned char*,unsigned,const void*) noexcept {}   // seat_turret.cpp: no gunner seat turrets on these fixtures
-unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float,bool,PayloadFire* fire,const float*,const void*) noexcept {
+unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float,NpcShotTarget&,PayloadFire* fire,const float*) noexcept {
     if(fire)*fire=chosenGunnerFire;
     if(suppressGunnerChoice)return nullptr;
     if(chosenGunnerWeapon)return chosenGunnerWeapon;
@@ -483,7 +483,57 @@ static void CheckPackArcWork() {
                 rays,friendCount,before,comparisons);
 }
 
+// The old per-candidate calculation, including a holder's own lot, must ask the same questions in
+// the same order (the 64th rejection ends a pick). Check both the full grid and the filtered one.
+static void CheckPullCache() {
+    using namespace crew;
+    std::mt19937 random(12262026u);
+    bool same=true;
+    for(int trial=0;trial<24;++trial) {
+        world.enemies=trial%2 ? 240 : 513;
+        for(int i=0;i<world.enemies;++i) {
+            auto& e=world.enemy[static_cast<std::size_t>(i)];
+            e.object=&e;
+            for(float& x:e.aim)x=static_cast<float>(random()%101u)-50.0f;
+        }
+        IndexWorld(world);
+        if(trial%3)IndexPicks(world,[](int i){return i%7==0;});
+        for(int i=0;i<world.enemies;++i) {
+            auto& w=world.weigh[static_cast<std::size_t>(i)];
+            if(trial%4==0)continue;   // no tactical layer: the neutral rows written by IndexWorld
+            w.with=i%11==0 ? 3.5f : 0.5f;
+            w.others=w.with*0.75f;
+            w.weight=trial%4==1 ? 1.0f : i%17==0 ? 2.8f : 1.0f;
+            w.help=trial%4==3 && i%37==0;
+        }
+        if(trial%4)CachePulls(world);
+        for(int j=0;j<90;++j) {
+            const int held=j%3 ? static_cast<int>(random()%static_cast<unsigned>(world.enemies)) : -1;
+            const auto* self=&world.enemy[static_cast<std::size_t>(j)];
+            const float eye[]={static_cast<float>(j),0.0f,1.0f},anchor[]={0.0f,0.0f,0.0f};
+            const float reach=j%4 ? 17.0f : 0.0f;
+            const auto row=[](int i){return world.pickAll ? i : world.pickRow[static_cast<std::size_t>(i)];};
+            const auto original=[&](int i) {
+                const int k=row(i);
+                const auto& w=world.weigh[static_cast<std::size_t>(k)];
+                const float cover=k==held ? tactic::HolderCovered(w.with,w.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object)) : w.with;
+                return tactic::PullMetres(tactic::TeamWeight(w.weight,1.0f,tactic::CrowdFactor(cover,w.help)),w.help && cover<tactic::kHelpCover);
+            };
+            std::vector<int> before,after;
+            const auto usable=[j](int k){return j%5!=0 && (k+j)%4!=0;};
+            const int old=npc::grid::PickTarget(world.pickAll ? world.enemyGrid : world.pickGrid,world.picks,
+                [&](int i){return world.enemy[static_cast<std::size_t>(row(i))].aim;},[&](int i){return row(i)==held;},
+                [&](int i){before.push_back(row(i));return usable(row(i));},eye,anchor,60.0f,reach,kPickRejects,original,tactic::kPullMax);
+            const int nowRow=PickRow(self,held,eye,anchor,60.0f,reach,[&](int k){after.push_back(k);return usable(k);});
+            if((old<0 ? -1 : row(old))!=nowRow || before!=after)same=false;
+        }
+    }
+    world.enemies=0;IndexWorld(world);
+    Expect(same,"cached tactical pulls: identical target and bounded rejection order over 2160 picks");
+}
+
 int main() {
+    CheckPullCache();
     CheckPackArcWork();
     edf::SetInputSource(&markinput::Key,&markinput::Window);   // the plugin's key source (edf/input_source.h)
     using namespace crew;
@@ -1455,7 +1505,7 @@ int main() {
         teamMarkCount=0;ResetNpcAi();
         Put<void*>(other,kSelfCtrl,nullptr);
     }
-    // The backpack (docs/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑等」):
+    // The backpack (docs/re/npc-backpack-re.md; the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑等」):
     // production ArmsOf leaves the sub slot's weapon out of the arms it picks, fires and fights at; production Drive throws
     // it at a group in its reach once its look is on the arc, through NpcPackUse, then holds the look, the main trigger and
     // the picks while the throw goes on; it rests between throws; never at a lone small one, never with a friend where it
@@ -1940,7 +1990,7 @@ int main() {
             reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x5010)),reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x5020))};
         Expect(watchedTargets==all,"Gather watches every enemy of the frame, once an object");
     }
-    // The parallel Decide (NpcParallelThink, docs/npc-ai-design.md「并行决策与串行提交」): its answers are kept by what
+    // The parallel Decide (NpcParallelThink, docs/notes/npc-ai-design.md「并行决策与串行提交」): its answers are kept by what
     // they are about (the same object and weapon, from within mt::kNear of where the Decide asked), so the behaviour is
     // the same as with every ask made at Drive (off) up to a step's lateness, not bit for bit. The frames go through what
     // turns kept answers stale, unused or late: fire and holds, a hand switched (its arms changed), the walk to a combat

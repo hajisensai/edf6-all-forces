@@ -1,4 +1,4 @@
-// The vehicle HUD (docs/hud-re.md, ini VehicleHud / VehicleHudCount / VehicleHudRange).
+// The vehicle HUD (docs/re/hud-re.md, ini VehicleHud / VehicleHudCount / VehicleHudRange).
 //  - Over each of the Cfg().vehicleHudCount nearest NPC-driven friendly vehicles within Cfg().vehicleHudRange of the
 //    player, on screen: one line "<kind> <hp>%  G <rounds>  M <missiles>  D <drones>  F m:ss" and an HP bar under
 //    it. The gun / missile counts only for one armed with them (its pilot seat's weapons), the drones only for a
@@ -57,7 +57,7 @@ const Sig kTextSigs[]={
     {kTextFree,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48},12},
     {0x808568,{0x48,0x8B,0x0D,0x51,0xA4,0x8A,0x01},7},            // the rescue message's font manager: [EDF+0x20B29C0]
 };
-// The screen the game's HUD is laid out on (src/hudscale.h, docs/hud-re.md §0.1): *(*(EDF+0x2137090)+0x10), its width
+// The screen the game's HUD is laid out on (src/hudscale.h, docs/re/hud-re.md §0.1): *(*(EDF+0x2137090)+0x10), its width
 // and height (int) at +0x20 / +0x24. A HUD text of the game's reads it so (0x94E24F: mov rax,[EDF+0x2137090];
 // mov rcx,[rax+0x10]; mov eax,[rcx+0x20]), as does the follower gauge's bar (0x8044B1).
 constexpr std::size_t kUiScreen=0x2137090,kUiScreenObj=0x10,kUiW=0x20,kUiH=0x24;
@@ -80,7 +80,7 @@ const LongSig kWorldTextSigs[]={
     {0x113B932,{0xF6,0x46,0x30,0x01},4},                   // draw: test byte [rsi+30h],1 (bit 0: the system constants left alone)
 };
 
-// The game's text language (docs/hud-re.md §11): Option_Language's index (0 ja, 1 en, 2 kr, 3 cn: Traditional, 4 sc:
+// The game's text language (docs/re/hud-re.md §11): Option_Language's index (0 ja, 1 en, 2 kr, 3 cn: Traditional, 4 sc:
 // Simplified), one int EDF.dll reads through its getter 0xE4000 (mov eax,[rip+X]; ret) and sets through 0xE4030
 // (mov [rip+X],ecx; ret) from the options (0x9457DE: options+0x310) and from Steam's language at start (0x706EF0 maps
 // english / japanese / koreana / tchinese / schinese to 1 / 0 / 2 / 3 / 4). The font manager's loader takes the getter's
@@ -195,7 +195,7 @@ bool InstallHud() noexcept {
         unsigned worldOff=0;
         for(const auto& w:kWorldTextSigs)if(!worldOff && !Matches(w.rva,w.bytes,w.size))worldOff=w.rva;
         worldTextOk=textOk && !worldOff;
-        if(worldOff)Log("HUD world text off: the text renderer's matrices are not as docs/world-text-re.md 5.2 has them "
+        if(worldOff)Log("HUD world text off: the text renderer's matrices are not as docs/re/world-text-re.md 5.2 has them "
                         "(EDF+%X): the world labels flat (2D)",worldOff);
         Log("HOOK hud quad=%d text=%d screen=%d language=%d worldText=%d (drawn from the follower gauge's call: HOOK sub gauge=1 "
             "needed; screen=0: sized on the viewport; language=0: Language auto is English; worldText: WorldText3D=%d)",quadOk,
@@ -391,7 +391,7 @@ bool CameraRayOf(const void* human,float* eye,float* dir) noexcept {
     return ok && screenview::Ray(vp,0.0,0.0,eye,dir);
 }
 namespace hudi {
-// A plugin module taken off for the rest of the mission by its faults (modules.cpp ModuleNotice; docs/module-registry.md):
+// A plugin module taken off for the rest of the mission by its faults (modules.cpp ModuleNotice; docs/notes/module-registry.md):
 // a moment, under the strike calls' line.
 void ModuleBanner(Text* text,float width,float height,float s,Line* lines,int* at) noexcept {
     wchar_t line[160];
@@ -722,7 +722,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         if(!MapOwnsView())KeepViewProj(viewProj);
     }
     if(!quadOk || !viewProj || !ctx || !viewport)return;   // the carriers' bars are drawn whatever VehicleHud says
-    // The pause menu: nothing of the plugin's (docs/hud-re.md §10). The game still draws the scene and this HUD pass every
+    // The pause menu: nothing of the plugin's (docs/re/hud-re.md §10). The game still draws the scene and this HUD pass every
     // frame, and steps the cameras; the stock HUD slides out (its layouts' transition_slide). The snapshot's own age
     // (once a wall-clock window) only caught the pause half a second in, and the carriers' bars and the map's marks not at all.
     if(GamePaused())return;

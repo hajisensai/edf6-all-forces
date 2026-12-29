@@ -58,7 +58,7 @@ DISPATCH_COMPOSITE = 3    # hknpCollisionDispatchType COMPOSITE
 # hknpCompoundShape at load (0x142C40 -> 0x181420), and the compound's child walk (0xDC5760, gate at 0xDC59FB
 # `cmp byte [child+0x19], 3`) recurses only into a COMPOSITE child (its table call +0xD8); any other child is handed
 # on as a convex leaf, the face clipper (0x15DA320) calls +0x68 on it (0x15DA40F) and Havok asserts (int3 0xE30511).
-# Every slot those paths call is implemented for type 13 or shared with type 8 (docs/map-redesign-re-underlay-crash.md).
+# Every slot those paths call is implemented for type 13 or shared with type 8 (docs/re/map-redesign-re-underlay-crash.md).
 COMPOSITE_ONLY_TYPES = frozenset((8, 11, TYPE))
 FLAGS = 4 | 8             # the composite constructor's 4, the height field's 8
 MIN_LEVEL = 2             # the constructor's bounding volume (0xE34510(geometry, 2))

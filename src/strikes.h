@@ -7,7 +7,7 @@
 
 namespace crew {
 void ResetAirstrikes() noexcept;  // airstrike.cpp
-// barrage.cpp: the long-range barrages (docs/plan-2026-10-25-strikes.md §1.1, src/barrage_plan.h): the map's bar
+// barrage.cpp: the long-range barrages (docs/plans/plan-2026-10-25-strikes.md §1.1, src/barrage_plan.h): the map's bar
 // (airstrike.cpp SupportStrikeAt) starts kind `kind` (barrage::Kind) at `at` along `heading` by `caller` (this machine's
 // player) with `damage` a round; it is told to every peer (barrage_net_protocol.h), which plays it on its copy of the caller.
 // BarrageTick fires its rounds (SharedFrameTick); the rounds' flight is RocketBullet01's update wrapped (InstallBarrages, at
@@ -18,7 +18,7 @@ void BarrageTick() noexcept;
 void ResetBarrages() noexcept;
 bool InstallBarrages() noexcept;
 
-// ultimate.cpp: the ultimate strike (docs/plan-2026-10-19-ultimate.md, src/ultimate_plan.h): the map's bar (airstrike.cpp
+// ultimate.cpp: the ultimate strike (docs/plans/plan-2026-10-19-ultimate.md, src/ultimate_plan.h): the map's bar (airstrike.cpp
 // SupportStrikeAt) starts its show at `at` by `caller` with `damage`; UltimateTick plays it a frame at a time
 // (SharedFrameTick); ResetUltimate at a new mission forgets it, nothing touched (its objects were the last mission's).
 // False: no show (its rounds not preloaded, every show slot taken; its pt are not taken).

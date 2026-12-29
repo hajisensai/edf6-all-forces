@@ -1,4 +1,4 @@
-// npc_goal_logic.h offline (docs/feature-2026-12-14-npc-goal.md): the player's order over the squad's own goal, the
+// npc_goal_logic.h offline (docs/plans/feature-2026-12-14-npc-goal.md): the player's order over the squad's own goal, the
 // goal back on release, the base's progress kept under an order, support / regroup with their hysteresis, the points
 // in order. No game.
 #include "npc_goal_logic.h"

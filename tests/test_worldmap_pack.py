@@ -1,4 +1,4 @@
-"""The world map's base map in the model pack (docs/plan-2026-11-10-worldmap.md §2): tools/worldmap_basemap.py tiles
+"""The world map's base map in the model pack (docs/plans/plan-2026-11-10-worldmap.md §2): tools/worldmap_basemap.py tiles
 builds the release folder (the JPEG tile pyramid in one file, index, credit, nothing else) from eight small synthetic
 sources, every tile in place and decodable at its level's size and showing its part of the Earth; tools/worldmap_pack.py
 installs it under Mods as its ledger owner, refuses a missing / wrong / foreign file without a substitute, and releases

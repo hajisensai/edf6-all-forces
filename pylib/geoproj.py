@@ -1,4 +1,4 @@
-"""Map projections for the hi-res world data (docs/streamworld-data.md): numpy only, no pyproj.
+"""Map projections for the hi-res world data (docs/notes/streamworld-data.md): numpy only, no pyproj.
 
 The game-side grid of a site is a LOCAL TRANSVERSE MERCATOR on WGS84 with scale 1.0 on the central meridian, centred on
 (lat0, lon0): east / north in metres from that point. Over the +-50 km a site spans the scale error is

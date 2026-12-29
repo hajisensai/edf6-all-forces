@@ -1,4 +1,4 @@
-// The efs RenderInfo trails (ExtLine / LocusExtendLine / EmittingExtendLine, docs/gpufx-re.md "trails") in the GPU
+// The efs RenderInfo trails (ExtLine / LocusExtendLine / EmittingExtendLine, docs/re/gpufx-re.md "trails") in the GPU
 // renderer's terms: pure math, no engine access (tests/gpufx_sim_test.cpp checks it against the stock vertex and
 // index streams built the way 0x10C2240 / 0x10C1E20 build them).
 //

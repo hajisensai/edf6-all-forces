@@ -1,7 +1,7 @@
-// Vehicle shields (docs/feature-vehicle-shield.md; the rules src/vehicle_shield_logic.h; the table
+// Vehicle shields (docs/plans/feature-vehicle-shield.md; the rules src/vehicle_shield_logic.h; the table
 // pylib/vehicle_shields.py -> src/vehicle_shields.inc).
 //
-// Where a hit is settled (docs/feature-vehicle-shield.md, "the damage sum"): ApplyDamage 0x547C30 (the damage message
+// Where a hit is settled (docs/plans/feature-vehicle-shield.md, "the damage sum"): ApplyDamage 0x547C30 (the damage message
 // 0x10000000 of every GameObject) sums the hit into xmm6 (the change, negative a hit: -damage x the defence factors,
 // 0x548134..0x548152) and, the object alive (0x548156), adds it to the HP (0x54815F movaps xmm0,xmm6; 0x548162 addss
 // xmm0,[rdi+0x2F8]), clamps it to [+0x2F0, +0x2F4] and stores it (0x54817A). Those two instructions (11 bytes, no branch

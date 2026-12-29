@@ -1,15 +1,17 @@
-// The origin shift probe's pure part (src/streamworld_shift.cpp, docs/streamworld-re.md §9.1): the request the
+// The origin shift probe's pure part (src/streamworld_shift.cpp, docs/re/streamworld-re.md §9.1): the request the
 // autopilot's `probe swshift ...` passes on, the run's schedule (which sample is due), the round trip's sign, and the
 // pass thresholds the analyzer (tests/autopilot/streamworld_shift_analyze.py) applies as well. No game, no Windows:
 // tools/streamworld_shift_check.cpp drives it.
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
 namespace swshift {
-// The three modes (docs/streamworld-re.md §9.1; each moves the game side with the worlds):
+// The three modes (docs/re/streamworld-re.md §9.1; each moves the game side with the worlds):
 //   A pingpong: +d, then -d, ... (net 0); the worlds' bounds go along with the shift (shiftWorld's own finalize).
 //   B recentre: as A, then the bounds (world +0x4F0 / +0x500) written back to what they were before the shift.
 //   C recentre + rebuild: as B, then every moving body's collision caches dropped (write interface slot 47): the
@@ -129,7 +131,7 @@ inline Tag DueAfter(Tag taken,unsigned ticks,unsigned ms,unsigned waitMs) noexce
     }
 }
 
-// The pass thresholds (docs/streamworld-re.md §9.1; the analyzer has the same numbers).
+// The pass thresholds (docs/re/streamworld-re.md §9.1; the analyzer has the same numbers).
 constexpr float kMostHeightChange=0.05f;   // the tank's height over the ground against its first pre (m)
 constexpr float kMostReturnMiss=0.01f;     // pingpong: the tank's position after an even count against the first pre (m)
 constexpr float kMostRestSpeed=0.05f;      // |vy| at post600 (m/s)
@@ -156,7 +158,83 @@ inline bool Inside(const float* lo,const float* hi,const float* boundLo,const fl
     return true;
 }
 
-// The bodies whose shape is a box in world coordinates (docs/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
+// 0x231ED7 initializes both coordinates. 0x235E64 refreshes the
+// previous endpoint only after a collision step. It can differ from
+// the integrator position for several steps. Translate each as a point,
+// never the velocity, acceleration, W components or per-type data.
+constexpr bool SweepMode(std::uint32_t mode) noexcept {return mode<=2u;}
+struct RoundMove {
+    double currentError=0.,historyError=0.,spanError=0.;
+    bool history=false;
+};
+inline RoundMove MoveRound(float* current,float* previous,std::uint32_t mode,const float* by) noexcept {
+    RoundMove result;
+    result.history=previous && previous!=current && SweepMode(mode);
+    for(int i=0;i<3;++i) {
+        const double before=current[i];
+        current[i]+=by[i];
+        result.currentError=std::fmax(result.currentError,std::abs(before+by[i]-current[i]));
+        if(!result.history)continue;
+        const double from=previous[i];
+        previous[i]+=by[i];
+        result.historyError=std::fmax(result.historyError,std::abs(from+by[i]-previous[i]));
+        const double shift=(double(current[i])-previous[i])-(before-from);
+        result.spanError=std::fmax(result.spanError,std::abs(shift));
+    }
+    return result;
+}
+// A list node is not an identity. Move a repeated core address once
+// even when distinct nodes in the same registration list refer to it.
+template<typename Cores>
+inline void UniqueCores(Cores& cores) {
+    std::sort(cores.begin(),cores.end(),std::less<typename Cores::value_type>{});
+    cores.erase(std::unique(cores.begin(),cores.end()),cores.end());
+}
+
+// Diagnostic-only attribution for the streamed battle. Native property
+// slot 29 uses only the low 24 bits of id. Require the same generation
+// and owning world on the wrapper before relating it to a root.
+enum class MotionLink : unsigned { Listed, Unlisted, NoOwner, NoWrapper, Stale, Unknown, Count };
+inline MotionLink BodyLink(const void* world,std::uint32_t id,const void* wrapperWorld,std::uint32_t wrapperId,
+                           std::uint32_t currentId,const void* object,bool listed) noexcept {
+    if(!world || !wrapperWorld || (id&0xFFFFFFu)==0xFFFFFFu ||
+       world!=wrapperWorld || id!=wrapperId || id!=currentId)return MotionLink::Stale;
+    if(!object)return MotionLink::NoOwner;
+    return listed ? MotionLink::Listed : MotionLink::Unlisted;
+}
+
+struct Coverage {
+    bool before=false,after=false;
+    double room=0.,residual=0.,boxRoom=0.;
+};
+// Compare the complete translated centre with the translated expanded
+// AABB. The physics step tests AABB overlap in float, but shiftWorld
+// adds the position and its residual in double. The two are distinct.
+inline bool MotionCoverage(const float* high,const float* residual,const float* raw,const float* by,
+                           const float* lower,const float* upper,Coverage& result) noexcept {
+    float lo[3],hi[3];
+    AabbOf(raw,lo,hi);
+    if(Empty(lo,hi))return false;
+    Coverage next;
+    next.before=Inside(lo,hi,lower,upper);
+    for(int i=0;i<3;++i) {
+        const double centre=double(high[i])+residual[i]+by[i];
+        lo[i]+=by[i];hi[i]+=by[i];
+        if(!std::isfinite(centre) || !std::isfinite(lo[i]) || !std::isfinite(hi[i]) ||
+           !std::isfinite(lower[i]) || !std::isfinite(upper[i]) || !(lower[i]<upper[i]))return false;
+        if(i==1)continue;
+        const double r=std::fmin(centre-lower[i],upper[i]-centre);
+        const double box=std::fmin(double(lo[i])-lower[i],double(upper[i])-hi[i]);
+        if(i==0 || next.room>r)next.room=r;
+        if(i==0 || next.boxRoom>box)next.boxRoom=box;
+        next.residual=std::fmax(next.residual,std::fabs(double(residual[i])));
+    }
+    next.after=Inside(lo,hi,lower,upper);
+    result=next;
+    return true;
+}
+
+// The bodies whose shape is a box in world coordinates (docs/re/streamworld-re.md §3.1): an xgs InstanceGroup's (a vehicle's, a
 // soldier's, an enemy's: the broadphase box of its parts that are not in the world) stays at the origin, and the game writes
 // the parts' world box into the shape every update (0x109B80 -> 0xDA08E0). shiftWorld adds the offset to the body, the next
 // update to the box as well: twice, and once more each shift. So such a body goes back to where it was, its box moved instead.

@@ -1,6 +1,6 @@
 // The Depth Crawler's driving on whatever surface it clings to (src/ground.cpp drives it; tools/crawl_check.cpp checks
 // it offline). No game, no Windows.
-// The crawler climbs walls and ceilings (docs/camera-re.md: 会爬墙). Its move stick works along its own rows (x along row
+// The crawler climbs walls and ceilings (docs/re/camera-re.md: 会爬墙). Its move stick works along its own rows (x along row
 // 0 "right", z along row 2 "forward") and its turn input spins it about its own row 1 "up", whatever way those point in
 // the world. The user, 2026-10-06: "蜘蛛车爬墙上指挥不动了" -- the driver used to measure the goal and its heading on
 // the level plane alone: on a wall the level goal direction has (almost) nothing along the crawler's rows, so the

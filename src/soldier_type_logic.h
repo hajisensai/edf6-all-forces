@@ -1,5 +1,5 @@
 // The new classes' player object and per-type tables, the pure part (no game): the type numbers and what the script boundary
-// sees (docs/plan-2026-11-28-new-classes-impl.md §1), the nameplate letters and colours, the damage colour stub's bytes, the
+// sees (docs/plans/plan-2026-11-28-new-classes-impl.md §1), the nameplate letters and colours, the damage colour stub's bytes, the
 // stock vtables the clone is built from, and the EDF.dll sites (src/soldier_sites.inc) decoded. src/soldier_factory.cpp and
 // src/soldier_type_patches.cpp use it; tests/soldier_type_test.cpp checks it, tests/soldier_native_audit.py checks the same
 // sites and tables against the game's EDF.dll.
@@ -189,7 +189,7 @@ constexpr std::size_t kScriptSites[2]={0x1B5095,0x222813};   // GetPlayerSoldier
 constexpr std::size_t kScriptSiteSize=6;
 constexpr unsigned char kTypeCall[kScriptSiteSize]={0xFF,0x90,0x98,0x02,0x00,0x00};
 
-// ---- the player object (AssultSoldier, docs/newclass-re/spawn.md) ----
+// ---- the player object (AssultSoldier, docs/re/newclass/spawn.md) ----
 constexpr std::size_t kCreate=0x54FE50,kCtor=0x54FF10,kDtor=0x5505B0,kDelete=0x12D85EC,kStockSize=0x2090;
 constexpr std::size_t kVtable=0x17CDF28,kTable120=0x17CE220,kTable1940=0x17CE2D8;
 constexpr std::size_t kAt120=0x120,kAt1940=0x1940;

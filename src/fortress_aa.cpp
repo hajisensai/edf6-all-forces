@@ -7,6 +7,7 @@
 #include "heli.h"
 #include "plugin_log.h"
 #include "plugin_body.h"
+#include "aircraft_class.h"
 #include "plugin_net.h"
 #include "step_fresh.h"
 #include <Windows.h>
@@ -43,7 +44,7 @@ void Publish(const Snapshot& s) noexcept {
 
 void Sample(void* context,const void* object,const float* aim) noexcept {
     auto& next=*static_cast<Samples*>(context);
-    if(next.sky.count==fortaa::kSlots || !object || !aim || !IsHelicopter(object))return;
+    if(next.sky.count==fortaa::kSlots || !object || !aim || (!IsHelicopter(object) && !aircraft::Dedicated(object)))return;
     const auto kind=BodyOf(object);
     if(kind!=PluginBody::none && kind!=PluginBody::jet && kind!=PluginBody::playerJet)return;
     const auto ctrl=At<const void*>(object,kSelfCtrl);

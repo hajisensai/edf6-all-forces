@@ -14,7 +14,7 @@ laid out for the actual object (406 retains its six original holders; 302 adds E
 408 keeps its armour and original single gun, with the Car chassis' own drive block edf41bike.CAR_DRIVE),
 and its use (AmmoCount, ReloadTime, ReloadType as EDF6 means it: edf5port.reload_type41, EnergyChargeRequire).
 A 4.1 bomber call (Weapon_Throw smoke candle, mode 2) holds the bomber run in ACP[4] as EDF6's Weapon_RadioContact calls
-hold theirs in ACP[2] ([Bomber401.sgo, count, interval, height, speed, ...], docs/mission-airstrike-re.md): the
+hold theirs in ACP[2] ([Bomber401.sgo, count, interval, height, speed, ...], docs/re/mission-airstrike-re.md): the
 template's call with 4.1's run and use.
 Research: jobs/4bf89026/tmp/vehicles41/REPORT.md (2026-10-10).
 """

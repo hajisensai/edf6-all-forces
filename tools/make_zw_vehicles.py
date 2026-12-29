@@ -1,9 +1,9 @@
-"""Writes the Vehicler's vehicles (pylib/zw_vehicles.py, docs/newclass-re/vehicler-plan.md §1.2) into <game>/Mods:
+"""Writes the Vehicler's vehicles (pylib/zw_vehicles.py, docs/re/newclass/vehicler-plan.md §1.2) into <game>/Mods:
   Mods/OBJECT/EDF6VC_ZW_<V>.SGO     each vehicle: its stock hull's SGO with its durability, speed, drive force and guns,
                                     and mission_setup the same as vehicle_setup (the plugin spawns it by
                                     ApplyMissionSetup, which reads mission_setup: a vehicle_setup-only hull comes unarmed)
   Mods/WEAPON/EDF6VC_ZW_<V>_GUN*.SGO  its guns: the stock hull's own weapons with the vehicle's numbers and names
-A model vehicle (ZwVehicle.model: V1..V3, their War Thunder models, docs/zw-vehicler-models.md) also has
+A model vehicle (ZwVehicle.model: V1..V3, their War Thunder models, docs/notes/zw-vehicler-models.md) also has
   Mods/OBJECT/EDF6VC_ZW_<V>.MRAB    its model on the native V603 skeleton (pylib/wt_tracked.py build_with_info), merged and
                                     given its LODs (pylib/model_lod.py finish), as make_tracked_combat builds the PzH 2000
   Mods/OBJECT/EDF6VC_ZW_<V>.CAS     the V603's CAS retargeted to the moved bones (wt_tracked.animation)

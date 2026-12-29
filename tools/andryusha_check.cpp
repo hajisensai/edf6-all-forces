@@ -1,4 +1,4 @@
-// The Andryusha's fuses and bomblets offline (src/andryusha.h; docs/andryusha-re.md, test site #37):
+// The Andryusha's fuses and bomblets offline (src/andryusha.h; docs/re/andryusha-re.md, test site #37):
 //   cmake --build build --target andryusha_check && build\andryusha_check.exe
 #include "../src/andryusha.h"
 #include "../src/andryusha_net.h"

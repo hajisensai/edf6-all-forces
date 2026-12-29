@@ -1,4 +1,4 @@
-// The EDF4.1 outfit (docs/edf41-outfits.md; outfit41.cpp): a fifth outfit, "The Shadow of New Despair" (绝望阴影再袭),
+// The EDF4.1 outfit (docs/notes/edf41-outfits.md; outfit41.cpp): a fifth outfit, "The Shadow of New Despair" (绝望阴影再袭),
 // picked in the HQ's outfit popup by either local player, stored by the plugin (EDF6VehicleCrew.outfit41.ini), the
 // default in the EDF4.1 mission packs, and told to the online room (EDF6Coop member attributes) so every member sees it.
 #pragma once
@@ -24,6 +24,7 @@ void Outfit41MissionSync() noexcept;
 // caller writes GS and rebuilds the 3D view (roompreview::RefreshPlayer). All of them nothing / false when not installed.
 // Offered: installed, Enabled, the class's EDF4.1 files there (what the popup offers). Chosen: the plugin's choice.
 bool Outfit41Offered(int who,int cls) noexcept;
+bool Outfit41WingChip(int player,int source,float* rgb) noexcept;
 bool Outfit41Chosen(int who) noexcept;
 // The EDF4.1 outfit chosen (stored, its colours in, the room told); false: not offered at all (not installed / Enabled=0).
 bool Outfit41Choose(int who) noexcept;

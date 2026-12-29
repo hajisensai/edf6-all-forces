@@ -1,4 +1,4 @@
-"""The code the 整备 weapons page's equip rests on (src/weapon_equip.cpp, docs/weapon-select-re.md), as byte signatures
+"""The code the 整备 weapons page's equip rests on (src/weapon_equip.cpp, docs/re/weapon-select-re.md), as byte signatures
 read from EDF.dll (TimeDateStamp 0x678CCB46): writes src/weapon_equip_signatures.inc. tests/weapon_equip_native_audit.py
 checks the .inc against the game's EDF.dll and the generated weapon data against the game's tables.
 
@@ -48,7 +48,7 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x8BDA26, 0x36, 'confirm: 0x8BB920(this, &player +0x7B0, _, &slot +0x7B4, &row), +0xE628 = 1, close 0x7E2EB0'),
     (0x8BB939, 0xB8, 'msg 4 sender: payload {player, slot, row, class (snapshot +0x828)}, 0x119D1B0(system = '
                      '[0x20B2960] - 0x88, 4, &payload)'),
-    # The class table (cfg = GS+0x130, [cfg+0x20] SoldierInit: docs/newclass-re/equip.md), called: how many classes the
+    # The class table (cfg = GS+0x130, [cfg+0x20] SoldierInit: docs/re/newclass/equip.md), called: how many classes the
     # pages show (the plugin's 4 / 5 once soldier_classes put them in), their slots and the new classes' names.
     (0x0E34D0, 0x08, 'class count (cfg): [[cfg+0x20]+4], the SoldierInit element count'),
     (0x0E3680, 0x21, 'slot count (cfg, class): the element count of SoldierInit[class][4], no bounds check'),
@@ -69,7 +69,7 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x77386D, 0x15, 'serialize selected armor pickups from record +0x24 after the room cap'),
     (0x78EB20, 0x14, 'initial sortie record +4 is the player class'),
     (0x5A40CB, 0x39, 'player construction converts armor and sets maximum HP and initial HP'),
-    # The offline level cap (docs/weapon-level-cap-re.md §4b-4c): the weapon page attaches the cap predicate only when
+    # The offline level cap (docs/re/weapon-level-cap-re.md §4b-4c): the weapon page attaches the cap predicate only when
     # ModeList member 8 is non-zero (0x8B43F6 je; patched to nops); the HQ status / list tint predicate 0x95B1E0 (its
     # two calls redirected); the stock armor cap reads only the mode node at cfg+0x18; the mission progress.
     (0x8B43D3, 0x23, 'weapon page: GS+0x38 mode, member 8 (+0x68) compared; the je at 0x8B43F6 (patched) not signed'),

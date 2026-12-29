@@ -1,4 +1,4 @@
-// The streamed world's site props, pure part (docs/streamworld-props.md; the runtime is streamworld_props.cpp): no
+// The streamed world's site props, pure part (docs/notes/streamworld-props.md; the runtime is streamworld_props.cpp): no
 // Windows, no game, standard library only, so tools/streamworld_props_check.cpp drives all of it.
 //  - Table: the install-time props file Mods\MAP\<MAP>.PROPS (pylib/streamworld_props.py writes it, the same rules):
 //    templates (a stock record's def, SGO, map.mapo entry and parts), buckets by terrain block, props (id, world
@@ -13,11 +13,13 @@
 //    terrain block itself is published;
 //  - a template's voxel recipe (v7): what voxel_source.h makes the building's cells of (its bytes only; voxel_runtime.h).
 #pragma once
+#include "building_structure_data.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,7 +41,7 @@ constexpr int kWide=64;                        // UTF-16 units a name field, the
 constexpr std::size_t kRecordBytes=0x48;
 constexpr std::uint32_t kMostTemplates=65535,kMostParts=64,kMostSgo=1u<<20,kMostRecipe=1u<<16,kMostBuckets=1u<<16,kMostProps=1u<<20,kMostFars=1u<<20;
 constexpr double kMostDy=1000.0,kMostCoord=1.0e8;
-// The template's hull (the AI's obstacle, docs/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
+// The template's hull (the AI's obstacle, docs/notes/streamworld-props.md §5): 0 or 3..16 points in the template's own frame
 // (before the prop's yaw, from its base), |coordinate| <= 1000, the unused slots zero.
 constexpr std::uint32_t kMostHull=16;
 constexpr double kMostHullCoord=1000.0;
@@ -103,7 +105,7 @@ struct Prop {
     std::uint32_t group=0;              // its far group + 1 (0: none, seen near only)
 };
 struct Bucket { sw::BlockKey key; std::uint32_t first=0,count=0; };
-// A far group (docs/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
+// A far group (docs/notes/streamworld-props.md §8): one merged low model standing in for its members (the props naming it)
 // while none of them is near and none is destroyed or broken.
 struct Far {
     double x=0,dy=0,z=0;
@@ -146,8 +148,11 @@ public:
         Index();
         return true;
     }
-    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();byId_.clear(); }
+    void Clear() { bytes_.clear();templates_.clear();buckets_.clear();props_.clear();fars_.clear();byId_.clear();spill_=0.; }
     bool Empty() const noexcept { return bytes_.empty(); }
+    bool VisualOnly(std::size_t i) const noexcept {
+        return i<templates_.size() && !CheckFarTemplate(templates_[i]);
+    }
     std::size_t Templates() const noexcept { return templates_.size(); }
     std::size_t Props() const noexcept { return props_.size(); }
     const std::vector<Bucket>& Buckets() const noexcept { return buckets_; }
@@ -167,6 +172,76 @@ public:
         const auto it=std::lower_bound(buckets_.begin(),buckets_.end(),k,[](const Bucket& b,const sw::BlockKey& key){return b.key<key;});
         if(it==buckets_.end() || it->key!=k)return Bucket{k,0,0};
         return *it;
+    }
+    // The draw unit of an authored far model and all its near members
+    // must have a single owner. Reprojection may carry a few members
+    // over a 1 km edge. Spatial searches include that overhang, while
+    // lifetime and destruction remain tied to the source identities.
+    sw::BlockKey Owner(const Prop& p) const noexcept {
+        return p.group && p.group<=fars_.size() ? fars_[p.group-1].key : sw::BlockOf(p.x,p.z);
+    }
+    double Spill() const noexcept {return spill_;}
+    // The source ID includes only a local block and row, so separate
+    // places can legitimately share it. Reserve a disjoint ID for each
+    // immutable EDWH place ordinal and pre-projection SWPR source row.
+    static constexpr std::uint64_t EarthId(unsigned place,std::size_t row) noexcept {
+        return place<4096 && row<kMostProps ? (1ull<<61)|(std::uint64_t(place)<<20)|row : 0;
+    }
+    template<class Projection> bool Reproject(const Projection& frame) {
+        if(!frame || !frame.PreservesHandedness() || Empty())return false;
+        const double angle=frame.Rotation();
+        const auto point=[&](auto& row) {
+            double x=0,z=0;
+            if(!frame.ToWorld(row.x,row.z,x,z) ||
+               !(std::abs(x)<kMostCoord && std::abs(z)<kMostCoord))return false;
+            row.x=x;row.z=z;
+            row.yaw=float(std::remainder(double(row.yaw)+angle,2.*kPi));
+            return std::isfinite(row.yaw);
+        };
+        // Build in private. A failed projection must never publish a
+        // mix of local and global positions or mutate the source bytes.
+        auto projected=fars_;
+        std::vector<std::uint32_t> order(projected.size()),remap(projected.size());
+        for(std::uint32_t i=0;i<projected.size();++i) {
+            auto& f=projected[i];
+            if(!point(f))return false;
+            f.key=sw::BlockOf(f.x,f.z);
+            order[i]=i;
+        }
+        std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return projected[a].key<projected[b].key;});
+        std::vector<Far> fars;
+        fars.reserve(projected.size());
+        for(const auto i:order) {
+            fars.push_back(projected[i]);
+            remap[i]=std::uint32_t(fars.size());
+        }
+        const auto owner=[&](const Prop& p){return p.group ? fars[p.group-1].key : sw::BlockOf(p.x,p.z);};
+        auto props=props_;
+        double spill=0.;
+        for(std::size_t i=0;i<props.size();++i) {
+            auto& p=props[i];
+            p.id=EarthId(frame.Ordinal(),i);
+            if(!p.id || !point(p))return false;
+            if(!p.group)continue;
+            p.group=remap[p.group-1];
+            const auto key=owner(p);
+            const double excess=(std::max)(std::abs(p.x-sw::BlockCentreX(key)),std::abs(p.z-sw::BlockCentreZ(key)))-sw::kBlock*.5;
+            spill=(std::max)(spill,excess);
+        }
+        std::stable_sort(props.begin(),props.end(),[&](const auto& p,const auto& q){return owner(p)<owner(q);});
+        std::vector<Bucket> buckets;
+        std::vector<std::pair<std::uint64_t,std::uint32_t>> ids;
+        ids.reserve(props.size());
+        for(std::uint32_t i=0;i<props.size();++i) {
+            const auto key=owner(props[i]);
+            if(buckets.empty() || buckets.back().key!=key)buckets.push_back({key,i,0});
+            ++buckets.back().count;
+            ids.emplace_back(props[i].id,i);
+        }
+        if(buckets.size()>kMostBuckets || spill>2.*sw::kBlock)return false;
+        std::sort(ids.begin(),ids.end());
+        props_.swap(props);fars_.swap(fars);buckets_.swap(buckets);byId_.swap(ids);spill_=spill;
+        return true;
     }
     // A prop by id (its index into PropAt; -1 none).
     std::int64_t PropNamed(std::uint64_t id) const noexcept {
@@ -380,11 +455,12 @@ private:
     std::vector<Bucket> buckets_;
     std::vector<Prop> props_;
     std::vector<Far> fars_;
+    double spill_=0.;
 };
 
 // ---------------------------------------------------------------------------------------------------- the names
 // What the template's Preload asks the resource cache (0x18DD30) for: per part the model (+0x20), the LODs (+0x28 /
-// +0x30), the _hk model (+0x14), the collision (+4) and _hk collision (+0x18) (docs/streamworld-objects-re.md §5.3:
+// +0x30), the _hk model (+0x14), the collision (+4) and _hk collision (+0x18) (docs/re/streamworld-objects-re.md §5.3:
 // the model and LODs are read unchecked, a miss faults), and the entry's `_gr` model (+0x10) and collision (+0x14).
 // Each once, in that order; `collision` false for a model.
 struct NeedName { std::u16string name; bool collision=false; };
@@ -413,8 +489,32 @@ inline void TemplateNeeds(const TemplateView& t,std::vector<NeedName>& out) {
     add(t.EntryName(1),true);
 }
 
+// Single-slab generated buildings have no storey graph. Their template's
+// true hull still bounds the descriptor, independently of any parsed MDB.
+// This one-part view is strictly for air and reflection, never for damage.
+inline std::shared_ptr<const buildingdata::Model> SingleStoreyView(const TemplateView& t) {
+    if(t.parts!=1 || t.stems || t.hull<3 || t.defType!=1 ||
+       detail::WideField(t.PartName(0,kNameHkt))<=0 || detail::WideField(t.PartName(0,kNameMdb))<=0)return {};
+    buildingdata::Part p{};
+    for(std::uint32_t i=0;i<t.hull;++i) {
+        float q[3]{};t.HullPoint(i,q);
+        for(unsigned j=0;j<3;++j) {
+            p.lo[j]=i ? (std::min)(p.lo[j],q[j]) : q[j];
+            p.hi[j]=i ? (std::max)(p.hi[j],q[j]) : q[j];
+        }
+    }
+    for(unsigned j=0;j<3;++j) {
+        if(!(p.hi[j]>p.lo[j]))return {};
+        p.centre[j]=(p.lo[j]+p.hi[j])*.5f;
+    }
+    p.mass=1.f;p.anchored=1;
+    auto view=std::make_shared<buildingdata::Model>();
+    view->parts.push_back(p);
+    return view;
+}
+
 // ---------------------------------------------------------------------------------------------------- the fragment
-// The layouts are the stock ones (src/streamworld_objects_logic.h, docs/streamworld-objects-re.md §1).
+// The layouts are the stock ones (src/streamworld_objects_logic.h, docs/re/streamworld-objects-re.md §1).
 constexpr std::size_t kRecordSize=0x48,kDefSize=0x3C,kEntrySize=0x1C,kPartSize=0x3C;
 constexpr std::size_t kMapbRecords=0x20,kMapbRecordCount=0x24,kMapoEntries=8;
 constexpr std::size_t kRecDef=0,kRecPos=4,kRecRot=0x10;
@@ -561,7 +661,7 @@ inline void YawMatrix(float yaw,const float pos[3],float m[16]) noexcept {
 // ---------------------------------------------------------------------------------------------------- the states
 // A prop's destruction state. Built from events whose effect does not depend on their order (destroyed is sticky, hp
 // only goes down, broken parts only add), so the host's numbered events give every machine the same state however they
-// arrive (the room channel carries them beside the terrain edits: docs/streamworld-props.md §4).
+// arrive (the room channel carries them beside the terrain edits: docs/notes/streamworld-props.md §4).
 struct State { bool destroyed=false; float hp=-1.0f; std::uint64_t broken=0; };   // hp < 0: untouched (the def's)
 enum class EventKind : std::uint8_t { kHp=1,kBroken=2,kDestroyed=3 };
 struct StateEvent {
@@ -813,7 +913,7 @@ inline void PrefetchBlocks(double px,double pz,double vx,double vz,const LeadPar
 }
 
 // ---------------------------------------------------------------------------------------------------- tiers
-// docs/streamworld-props.md §8. A unit is a far group with its members, or a prop with none. Near (within `near` m of
+// docs/notes/streamworld-props.md §8. A unit is a far group with its members, or a prop with none. Near (within `near` m of
 // the mover's lead segment: where it is to where it will be `leadS` s on, its speed capped) a unit's members are the
 // single props (collision, destruction, the AI's obstacle); otherwise its far group's low model, unless a member is
 // destroyed or broken (then the singles stay, in their state); a prop with no far group is not there at all. A unit
@@ -940,7 +1040,7 @@ inline std::size_t GrantWards(std::vector<WardAsk>& asks,std::size_t most=kWardM
 // just past the player's near radius: after what stands round the player, before what is only on its way.
 inline double TurnDist(double lead,double gap,double radius) noexcept { return gap<0.0 ? lead : (std::min)(lead,radius+gap); }
 
-// The stock AI's command ring (docs/npc-navmesh-re.md §7): 0x2800 bytes of 16 less 0x400 kept, so 576 cells, handed on and handed back 256 at
+// The stock AI's command ring (docs/re/npc-navmesh-re.md §7): 0x2800 bytes of 16 less 0x400 kept, so 576 cells, handed on and handed back 256 at
 // a time. The AI's thread takes nothing from it while it works out a step, and a push into a full one waits for it on the game's
 // thread (0x51D00): run 21, 1448 obstacles of 6 cells told at 64 a tick, each tick waiting 1 to 4.6 s. An obstacle is only told while
 // the ring has the room and kRingKeep besides for the game's own commands of the frame; the rest stay owed, and nobody waits.
@@ -1093,6 +1193,30 @@ template<class F> void EachSolid(const TemplateView& t,const Prop& p,F&& solid) 
         f.lo[0]=double{v[0]}-v[2];f.hi[0]=double{v[0]}+v[2];f.lo[1]=double{v[1]}-v[2];f.hi[1]=double{v[1]}+v[2];
         solid(f);
     }
+}
+// An intercepted round no longer has a native explosion. Resolve it
+// against persistent oriented hulls, once per prop even for a grove.
+inline bool BlastTouches(const Footprint& f,const sw::FarShell& shot,double base,bool trunk) noexcept {
+    const double c=std::cos(f.yaw),s=std::sin(f.yaw),x=shot.x-f.x,z=shot.z-f.z;
+    const double u=x*c-z*s,v=x*s+z*c;
+    if(f.lo[0]>f.hi[0] || f.lo[1]>f.hi[1])return false;
+    const double dy=shot.y-base-std::clamp(shot.y-base,f.foot,f.top);
+    if(trunk) {
+        // The stored trunk is a circle in plan and has no crown height.
+        return std::hypot(u-.5*(f.lo[0]+f.hi[0]),v-.5*(f.lo[1]+f.hi[1]))<=
+            .5*(f.hi[0]-f.lo[0])+std::sqrt((std::max)(0.,shot.radius*shot.radius-dy*dy)) && std::abs(dy)<=shot.radius;
+    }
+    const double du=u-std::clamp(u,f.lo[0],f.hi[0]),dv=v-std::clamp(v,f.lo[1],f.hi[1]);
+    return du*du+dv*dv+dy*dy<=shot.radius*shot.radius;
+}
+inline bool BlastState(const sw::FarShell& shot,const State& state,float durability,StateEvent& e) noexcept {
+    if(state.destroyed || !(shot.damage>0) || !std::isfinite(shot.damage))return false;
+    const float hp=state.hp>=0 ? state.hp : durability;
+    const auto power=terraindig::DemolitionStrength(shot.flags);
+    if(!power || (!(hp>0) && power<2))return false;
+    e.hp=power==2 ? 0.f : (std::max)(0.f,hp-shot.damage);
+    e.kind=e.hp>0 ? EventKind::kHp : EventKind::kDestroyed;
+    return e.hp!=hp || e.kind==EventKind::kDestroyed;
 }
 struct Spot { bool ok=false; double x=0,y=0,z=0; };
 // What is to be put clear of the solids: a body (a circle), or a vehicle: its box along the world's axes (half its size) and air round it.
@@ -1256,7 +1380,11 @@ template<class Round,class Floor> Spot WayOutRound(double x,double y,double z,Ro
 // within kWayEnd). A place's ground is one height a point, its bridges embankments (pylib/worldsurface.py), so the point is all there is to it.
 class OpenGround {
 public:
-    explicit OpenGround(std::shared_ptr<const Table> table) : table_(std::move(table)),reach_(table_->Templates()) {
+    // A generated landscape supplies a private batch per request. A loader
+    // thread must never look into the game thread's resident block cache.
+    using Resolve=std::function<void(const sw::BlockKey&,std::vector<Prop>&)>;
+    explicit OpenGround(std::shared_ptr<const Table> table,Resolve resolve={}) :
+        table_(std::move(table)),reach_(table_->Templates()),resolve_(std::move(resolve)) {
         for(std::size_t i=0;i<reach_.size();++i) {
             EachSolid(table_->Template(i),Prop{},[&](const Footprint& f){
                 for(const double u:{f.lo[0],f.hi[0]})for(const double v:{f.lo[1],f.hi[1]})reach_[i]=(std::max)(reach_[i],std::hypot(u,v));});
@@ -1264,17 +1392,30 @@ public:
         }
     }
     // What stands within `reach` of (x, z), as if all of it were up.
-    std::vector<Solid> Round(double x,double z,double reach) const {
-        std::vector<Solid> solid;
-        const sw::BlockKey lo=sw::BlockOf(x-reach-most_,z-reach-most_),hi=sw::BlockOf(x+reach+most_,z+reach+most_);
+    template<class Visit> void Nearby(double x,double z,double reach,Visit visit) const {
+        const double extent=reach+most_+table_->Spill();
+        const sw::BlockKey lo=sw::BlockOf(x-extent,z-extent),hi=sw::BlockOf(x+extent,z+extent);
+        const auto consider=[&](const Prop& p) {
+            if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
+                visit(p,table_->Template(p.tpl));
+        };
+        std::vector<Prop> batch;
         for(std::int32_t bx=lo.x;bx<=hi.x;++bx)for(std::int32_t bz=lo.z;bz<=hi.z;++bz) {
-            const Bucket b=table_->Find({bx,bz});
-            for(std::uint32_t i=b.first;i<b.first+b.count;++i) {
-                const Prop& p=table_->PropAt(i);
-                if(reach_[p.tpl]>0.0 && std::hypot(p.x-x,p.z-z)<=reach_[p.tpl]+reach)
-                    EachSolid(table_->Template(p.tpl),p,[&](const Footprint& f){solid.push_back({f,false});});
+            if(resolve_) {
+                batch.clear();
+                resolve_({bx,bz},batch);
+                for(const auto& p:batch)consider(p);
+            } else {
+                const Bucket b=table_->Find({bx,bz});
+                for(std::uint32_t i=b.first;i<b.first+b.count;++i)consider(table_->PropAt(i));
             }
         }
+    }
+    std::vector<Solid> Round(double x,double z,double reach) const {
+        std::vector<Solid> solid;
+        Nearby(x,z,reach,[&](const Prop& p,const TemplateView& t){
+            EachSolid(t,p,[&](const Footprint& f){solid.push_back({f,false});});
+        });
         return solid;
     }
     bool Of(double x,double z,double& ox,double& oz) const {
@@ -1287,6 +1428,7 @@ public:
 private:
     std::shared_ptr<const Table> table_;
     std::vector<double> reach_;
+    Resolve resolve_;
     double most_=0.0;
 };
 // Who of `bodies` is where a building comes up (in(u)): units, and people: the soldier of a player of any machine, or the vehicle one is
@@ -1354,8 +1496,8 @@ inline bool StepMore(std::size_t done,std::size_t least,double tickUs,double bud
 // up on (failed / stuck). Counted after the frame's attaches (streamworld_props.cpp CountNearMissing).
 inline bool NearMissing(bool none,bool placed,bool givenUp) noexcept { return !none && !placed && !givenUp; }
 
-// What a let-go item leaves for the render thread (docs/streamworld-props.md §3.6). The render thread draws the frame
-// the game thread recorded last while the game thread runs the next one's steps (docs/frame-pacing-re.md: the frame's
+// What a let-go item leaves for the render thread (docs/notes/streamworld-props.md §3.6). The render thread draws the frame
+// the game thread recorded last while the game thread runs the next one's steps (docs/re/frame-pacing-re.md: the frame's
 // end 0x111CC20 records a signal and waits for it), and that draw walks the Preload's render units (Preload +0xC0 /
 // +0x180 / +0x240, RenderObject +0x30). A Preload released in the steps (its object gone this frame or the last) runs
 // its units' dtors under the draw: a unit's vptr set back to the abstract MapRenderer::ModelRenderer::RenderUnit

@@ -1,4 +1,4 @@
-// Weapon records past 2048 (src/weapon_records.cpp, docs/loadout-re.md 8.8): the game status's per-row weapon records
+// Weapon records past 2048 (src/weapon_records.cpp, docs/re/loadout-re.md 8.8): the game status's per-row weapon records
 // relocated so the weapon table can have up to wrec::kSlots rows; rows 0x800.. saved in a sidecar next to MAIN.GST.
 #pragma once
 #include <cstdint>

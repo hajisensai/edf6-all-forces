@@ -20,7 +20,7 @@
 // Only the local player's rounds, only vehicles of the board-able classes (crew.cpp kClasses) and not the plugin's
 // aircraft without player flight controls or submarine carriers, only the player's side, the friends' and
 // nobody's (an enemy's vehicle takes the round as the stock game has it).
-// Static RE and what is still to be seen in game: docs/boarding-re.md.
+// Static RE and what is still to be seen in game: docs/re/boarding-re.md.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "step_fresh.h"
 #include "edf_layout.h"
@@ -28,6 +28,11 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "boarding.h"
+#include "boarding_motion.h"
+#include "body506.h"
+#include "vhud.h"
+#include "sidecar.h"
+#include "local_rider.h"
 #include "heli.h"
 #include "jet.h"
 #include "playerjet.h"
@@ -55,7 +60,7 @@ HitDamageFn nextHitDamage=nullptr;
 
 bool ready=false;
 // The local player's human as the game thread last saw it (BoardingTick), for the hit's test of a round's owner.
-// The bullet batch is not proven to run on the game thread (docs/bullet-pass-re.md §4.1 "M"), PlayerHuman() is.
+// The bullet batch is not proven to run on the game thread (docs/re/bullet-pass-re.md §4.1 "M"), PlayerHuman() is.
 std::atomic<const void*> shooter{nullptr};
 
 // The vehicle the last round asked for. Written by the hit hook, taken by the tick.
@@ -106,8 +111,140 @@ bool Friendly(std::int32_t team,std::int32_t playerTeam) noexcept {
 
 bool Seated(const unsigned char* human,const unsigned char* v) noexcept {
     if(HumanOnFoot(human) || At<const void*>(human,kHumanVehicle)!=v)return false;
-    for(unsigned i=0;i<SeatCount(v);++i)if(SeatRider(SeatAt(const_cast<unsigned char*>(v),i))==Rider::player)return true;
+    for(unsigned i=0;i<SeatCount(v);++i) {
+        const auto seat=SeatAt(const_cast<unsigned char*>(v),i);
+        if(At<const void*>(seat,kSeatRider)==human && At<const void*>(seat,kSeatRiderCtrl)==At<const void*>(human,kSelfCtrl) &&
+           SeatRider(seat)==Rider::player)return true;
+    }
     return false;
+}
+
+// A real local press surveys under the engine's own team visitor. No native seat
+// ownership, AI ejection, drive input or online Ride event until the commit.
+struct Entry {
+    LocalRider owner;
+    WeakRef vehicle;
+    unsigned index=0;
+};
+static_assert(LocalRider::kCount==std::size(accessmotion::claims));
+Entry entries[LocalRider::kCount]{};
+void EndEntry(int slot,const char* reason) noexcept {
+    auto& c=accessmotion::claims[slot];
+    if(c.rider && Cfg().debug)Log("BOARDING transition %s slot=%d seat=%u elapsed=%llu",reason,slot,
+                                entries[slot].index,GameMs()-c.start);
+    c={};
+    entries[slot]=Entry{};
+}
+void ConfigureEntrance(accessmotion::Profile& p,const unsigned char* v,unsigned index){
+    if(index!=0)return;
+    using namespace accessmotion;
+    const auto* name=VehicleClassName(v);
+    if(!name)return;
+    if(!std::strcmp(name,"403_Tank")){p.route=Route::rearDeck;p.seconds=p.action==Action::fly ? 1.48f : 2.10f;}
+    if(!std::strcmp(name,"503_Bike")){p.route=Route::saddle;p.action=Action::mount;p.seconds=1.25f;}
+    if(!std::strcmp(name,"504_begaruta")){p.route=Route::footwell;p.seconds=1.95f;}
+    if(!std::strcmp(name,"506_Helicopter") && !IsJet(v) && !IsSub(v)){p.route=Route::lowDoor;p.seconds=1.40f;}
+    if(!std::strcmp(name,"Car")){
+        auto* door=BoneRecord506(v+kModelInst506,L"door_r");
+        if(!door)return;
+        const bool big=std::fabs(At<float>(door,kBoneLocal506+48))>1.f;
+        p.route=big ? Route::tractorCab : Route::keiCab;p.action=Action::step;p.seconds=big ? 1.90f : 1.56f;
+    }
+}
+bool Destination(accessmotion::Claim& c,const unsigned char* v,unsigned index) noexcept {
+    float point[3],radius;
+    if(!SeatPoint(v,index,point,&radius))return false;
+    const auto* seat=static_cast<const unsigned char*>(c.seat);
+    const auto* seatWorld=reinterpret_cast<const float*>(seat+0x270);
+    const auto* vehicleWorld=reinterpret_cast<const float*>(v+0x60);
+    // A stationary vehicle may not have propagated the seat until its first rider.
+    // Never animate toward an uninitialised matrix or the map origin.
+    float d=0.f;
+    for(int i=0;i<3;++i){const float x=point[i]-seatWorld[12+i];d+=x*x;}
+    const bool locator=std::isfinite(d) && d<2500.f && seatWorld[15]==1.f &&
+                        std::fabs(seatWorld[5])>0.3f;
+    std::memcpy(c.destination,locator ? seatWorld : vehicleWorld,64);
+    if(!locator){
+        std::memcpy(c.destination+12,point,12);
+        if(c.enclosed){
+            c.destination[12]=(point[0]+vehicleWorld[12])*0.5f;
+            c.destination[14]=(point[2]+vehicleWorld[14])*0.5f;
+        }
+    }
+    if(c.profile.route!=accessmotion::Route::ordinary){
+        std::memcpy(c.destination,vehicleWorld,64);
+        std::memcpy(c.destination+12,point,12);
+        if(c.profile.route==accessmotion::Route::saddle)
+            std::memcpy(c.destination+12,locator ? seatWorld+12 : vehicleWorld+12,12);
+    }
+    for(float x:c.destination)if(!std::isfinite(x))return false;
+    if(c.profile.action==accessmotion::Action::mount){
+        const auto* l=BoneRecord506(v+kModelInst506,L"te_ik_l");
+        const auto* r=BoneRecord506(v+kModelInst506,L"te_ik_r");
+        c.hasGrips=l && r;
+        if(c.hasGrips){
+            std::memcpy(c.grips,l+kBoneWorld506+48,12);
+            std::memcpy(c.grips+3,r+kBoneWorld506+48,12);
+        }
+    }
+    return true;
+}
+using ButtonFn=void(__fastcall*)(unsigned char*);
+constexpr unsigned kManualPress=0x59B423,kNativeButton=0x56D700;
+void __fastcall ManualPress(unsigned char* h) {
+    const auto button=reinterpret_cast<ButtonFn>(image+kNativeButton);
+    LocalRider who;
+    if(!accessmotion::installed || !Cfg().enabled || !h || !HumanOnFoot(h) || !who.Bind(ObjRef::Of(h))){
+        button(h);return;
+    }
+    const int slot=who.index;
+    auto& c=accessmotion::claims[slot];
+    if(c.rider){
+        EndEntry(slot,"cancelled by rider");
+        return;
+    }
+    if(BoardButtonBlocked(h))return;
+    accessmotion::survey={h};
+    button(h);
+    const auto pick=accessmotion::survey;
+    accessmotion::survey={};
+    auto* v=pick.vehicle;
+    if(!v || !HumanOnFoot(h) || pick.seat>=SeatCount(v))return;
+    auto& e=entries[slot];
+    e.owner=who;e.vehicle=ObjRef::Of(v);e.index=pick.seat;
+    if(!e.vehicle){EndEntry(slot,"vehicle missing");return;}
+    auto* seat=SeatAt(v,e.index);
+    c.rider=h;c.vehicle=v;c.seat=seat;c.start=GameMs();c.enclosed=!seat[0x254];
+    c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(h,0x31C));
+    ConfigureEntrance(c.profile,v,e.index);
+    std::memcpy(c.origin,h+kPosition,12);
+    if(!Destination(c,v,e.index) || !c.approach.Start(c.origin,c.destination,c.profile)){
+        EndEntry(slot,"invalid entrance");return;
+    }
+    if(Cfg().debug)Log("BOARDING transition reserved slot=%d seat=%u seconds=%.2f",slot,e.index,c.profile.seconds);
+}
+void AdvanceEntries() noexcept {
+    for(int i=0;i<LocalRider::kCount;++i){
+        auto& c=accessmotion::claims[i];
+        if(!c.rider)continue;
+        auto& e=entries[i];
+        auto* h=e.owner.Current();
+        auto* v=e.vehicle.Obj();
+        if(!Cfg().enabled || !h || !HumanOnFoot(h) || h[kDead] || !objref::Alive(e.vehicle) ||
+           v[kDead] || e.index>=SeatCount(v) || SeatAt(v,e.index)!=c.seat || BoardButtonBlocked(h)){
+            EndEntry(i,"interrupted");continue;
+        }
+        const auto* p=reinterpret_cast<const float*>(h+kPosition);
+        float d=0.f;
+        for(int j=0;j<3;++j){const float dx=p[j]-c.origin[j];d+=dx*dx;}
+        if(!(d<0.81f) || !Destination(c,v,e.index)){EndEntry(i,"moved away");continue;}
+        if(static_cast<float>(GameMs()-c.start)<1000.f*c.profile.seconds)continue;
+        c.committing=true;
+        only=v;
+        PressBoardButtonBumping(h);
+        only=nullptr;
+        EndEntry(i,Seated(h,v) ? "committed" : "seat no longer available");
+    }
 }
 
 // One press with the player's position on seat `i`'s riding point; true when they are in `v` after it.
@@ -117,6 +254,7 @@ bool PressOn(unsigned char* human,unsigned char* v,unsigned i) noexcept {
     float* const pos=reinterpret_cast<float*>(human+kPosition);
     float was[3];
     std::memcpy(was,pos,12);
+    PrepareRideWarp(human,at);
     std::memcpy(pos,at,12);
     only=v;
     PressBoardButtonBumping(human);
@@ -130,17 +268,32 @@ bool PressOn(unsigned char* human,unsigned char* v,unsigned i) noexcept {
 // is in it. The stock button does nothing while the soldier is busy (0x56D700's gates human+0x128 bit 0, +0x5D0 bit
 // 2, +0x39C != 0: the sniper's bolt after the shot may be one), as the catch jet's presses wait it out (playerjet.cpp).
 constexpr ULONGLONG kTryMs=1500;
-struct Boarding { ObjRef ref; std::int32_t team; bool moved; ULONGLONG since; int presses; };
-Boarding boarding{};
+struct Boarding {
+    WeakRef ref;
+    LocalRider rider;
+    std::int32_t team;
+    bool moved,rescue;
+    ULONGLONG since;
+    int presses;
+};
+Boarding requests[LocalRider::kCount]{};
 
-void EndBoarding(unsigned char* v,bool seated) noexcept {
-    if(!seated && boarding.moved && boarding.ref.Is(v) && !v[kDead])SetObjectTeam(v,boarding.team);   // its own team back
+void EndBoarding(Boarding& boarding,bool seated) noexcept {
+    auto* v=boarding.ref.Obj();
+    if(!seated && boarding.moved && objref::Alive(boarding.ref) && At<std::int32_t>(v,kTeam)==kTeamVehicle)
+        SetObjectTeam(v,boarding.team);
     boarding=Boarding{};
 }
 
 // A new vehicle to board (the round's ask): refused (logged, false) or taken on, the friends' team moved to nobody's.
-bool StartBoarding(unsigned char* human,unsigned char* v,ULONGLONG ms) noexcept {
-    if(boarding.ref.obj)EndBoarding(const_cast<unsigned char*>(static_cast<const unsigned char*>(boarding.ref.obj)),false);
+bool StartBoarding(unsigned char* human,unsigned char* v,ULONGLONG ms,bool rescue=false) noexcept {
+    LocalRider rider;
+    if(!v || !human || !rider.Bind(ObjRef::Of(human)))return false;
+    Boarding& boarding=requests[rider.index];
+    for(auto& other:requests)if(&other!=&boarding && other.ref.obj==v && objref::Alive(other.ref))return false;
+    if(boarding.ref)EndBoarding(boarding,false);
+    const ObjRef ref=ObjRef::Of(v);
+    if(!objref::Alive(ref))return false;
     const std::int32_t team=At<std::int32_t>(v,kTeam),playerTeam=At<std::int32_t>(human,kTeam);
     const char* refused=nullptr;
     if(VehicleClassOf(v)<0 || v[kDead])refused="not a board-able vehicle any more";
@@ -150,16 +303,21 @@ bool StartBoarding(unsigned char* human,unsigned char* v,ULONGLONG ms) noexcept 
     else if(SeatCount(v)==0)refused="no seats";
     if(refused){Log("BOARDING v=%p team=%d: %s",v,team,refused);return false;}
     const bool moved=team!=playerTeam && team!=kTeamVehicle;
+    boarding=Boarding{ref,rider,team,moved,rescue,ms,0};
+    if(!boarding.ref){boarding=Boarding{};return false;}
     if(moved)SetObjectTeam(v,kTeamVehicle);
-    boarding=Boarding{ObjRef::Of(v),team,moved,ms,0};
     return true;
 }
 
 // A frame of it: a press per seat, the driver's first, until one seats the player.
-void BoardStep(unsigned char* human,ULONGLONG ms) noexcept {
-    auto v=const_cast<unsigned char*>(static_cast<const unsigned char*>(boarding.ref.obj));
-    if(!boarding.ref.Is(v) || v[kDead]){Log("BOARDING v=%p: gone before the player was in it",v);EndBoarding(v,false);return;}
-    if(!HumanOnFoot(human)){Log("BOARDING v=%p: the player got into %p meanwhile",v,At<const void*>(human,kHumanVehicle));EndBoarding(v,Seated(human,v));return;}
+void BoardStep(Boarding& boarding,ULONGLONG ms) noexcept {
+    auto* const human=boarding.rider.Current();
+    auto* const v=boarding.ref.Obj();
+    if(!human || !Cfg().enabled || (boarding.rescue && (!Cfg().playerJet || !Cfg().playerJetCatch))) {
+        EndBoarding(boarding,false);return;
+    }
+    if(!objref::Alive(boarding.ref)){Log("BOARDING v=%p: gone before the player was in it",v);EndBoarding(boarding,false);return;}
+    if(!HumanOnFoot(human)){Log("BOARDING v=%p: the player got into %p meanwhile",v,At<const void*>(human,kHumanVehicle));EndBoarding(boarding,Seated(human,v));return;}
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     const float* vp=reinterpret_cast<const float*>(v+kPosition);
     const float d[3]={vp[0]-p[0],vp[1]-p[1],vp[2]-p[2]};
@@ -169,13 +327,13 @@ void BoardStep(unsigned char* human,ULONGLONG ms) noexcept {
     for(unsigned i=0;i<count;++i) {
         if(!PressOn(human,v,i))continue;
         Log("BOARDING v=%p class %d seat %u: the player boarded it from %.0f m (press %d)",v,VehicleClassOf(v),i,away,boarding.presses);
-        EndBoarding(v,true);
+        EndBoarding(boarding,true);
         return;
     }
     if(ms-boarding.since<kTryMs)return;
     Log("BOARDING v=%p team=%d: no seat of %u taken in %d presses (%.0f m out); gates +0x128=%02x +0x5D0=%08x +0x39C=%d",v,
         boarding.team,count,boarding.presses,away,At<unsigned char>(human,0x128),At<std::uint32_t>(human,0x5D0),At<std::int32_t>(human,0x39C));
-    EndBoarding(v,false);
+    EndBoarding(boarding,false);
 }
 bool BoardingHit(const unsigned char* core,const void* object) noexcept {
     if(!ready || !Cfg().enabled || !Cfg().boardingGun)return false;
@@ -231,32 +389,62 @@ void __fastcall HitDamageHook(void* damage,const void* target,void* info) {
 }
 }  // namespace
 
+bool ReadDriverEntrance(accessmotion::Claim& c,const unsigned char* v,const unsigned char* human,
+                        bool select) noexcept {
+    if(!v || v[kDead] || !SeatCount(v) || SeatAt(const_cast<unsigned char*>(v),0)!=c.seat)return false;
+    if(select){
+        c.profile=accessmotion::Choose(VehicleClassName(v),At<std::uint32_t>(human,0x31C));
+        ConfigureEntrance(c.profile,v,0);
+    }
+    return c.profile.route!=accessmotion::Route::ordinary && Destination(c,v,0);
+}
+
 void BoardingTick() noexcept {
+    AdvanceEntries();
     if(!ready)return;
     // The gun's rounds are its owner's only with the gun on; a request of the plugin's own (BoardingRequest: the
     // Dreadnought's hangars, the tests) presses on whatever the gun's setting.
     unsigned char* const human=PlayerHuman();
-    shooter.store(Cfg().boardingGun ? human : nullptr,std::memory_order_relaxed);
+    shooter.store(Cfg().enabled && Cfg().boardingGun ? human : nullptr,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&askLock);
     const Ask a=ask;
     ask=Ask{};
     ReleaseSRWLockExclusive(&askLock);
     const ULONGLONG ms=GameMs();
-    if(!human) {
-        if(boarding.ref.obj)EndBoarding(const_cast<unsigned char*>(static_cast<const unsigned char*>(boarding.ref.obj)),false);
-        return;
-    }
-    if(Cfg().boardingGun && a.vehicle && stepfresh::Fresh(a.at) && a.vehicle!=boarding.ref.obj) {
+    if(human && Cfg().enabled && Cfg().boardingGun && a.vehicle && stepfresh::Fresh(a.at)) {
         const ObjRef ref{a.vehicle,a.ctrl};
         auto v=const_cast<unsigned char*>(static_cast<const unsigned char*>(a.vehicle));
-        if(ref.Is(v))StartBoarding(human,v,ms);
+        const auto slot=LocalRider::Slot(ObjRef::Of(human));
+        if(slot>=0 && objref::Alive(ref)) {
+            if(requests[slot].ref.obj!=v || requests[slot].ref.ctrl!=ref.ctrl)StartBoarding(human,v,ms);
+        }
         else Log("BOARDING v=%p: gone before the player could board it",v);
     }
-    if(boarding.ref.obj)BoardStep(human,ms);
+    for(auto& boarding:requests)if(boarding.ref)BoardStep(boarding,ms);
 }
 
 const void* BoardingOnly() noexcept { return only; }
-bool BoardingUnderway() noexcept { return boarding.ref.obj!=nullptr; }
+bool BoardingUnderwayFor(const LocalRider& rider) noexcept {
+    if(rider.index<0 || rider.index>=LocalRider::kCount)return false;
+    const auto& b=requests[rider.index];
+    return b.ref && b.rider.Matches(rider.soldier.Ref()) && b.rider.pad==rider.pad;
+}
+void CancelBoardingFor(const LocalRider& rider,const ObjRef& vehicle) noexcept {
+    if(!BoardingUnderwayFor(rider))return;
+    auto& b=requests[rider.index];
+    if(!b.rescue || b.ref.obj!=vehicle.obj || b.ref.ctrl!=vehicle.ctrl)return;
+    auto* const h=b.rider.Current();
+    EndBoarding(b,h && objref::Alive(b.ref) && Seated(h,b.ref.Obj()));
+}
+bool BoardingUnderway() noexcept {
+    const auto human=ObjRef::Of(PlayerHuman());
+    const int i=LocalRider::Slot(human);
+    return i>=0 && requests[i].ref && requests[i].rider.Matches(human);
+}
+bool BoardingRequestFor(unsigned char* v,const LocalRider& rider) noexcept {
+    if(!ready || !Cfg().enabled || !Cfg().playerJet || !Cfg().playerJetCatch)return false;
+    return StartBoarding(rider.Current(),v,GameMs(),true);
+}
 
 // A board request of the plugin's own (the Dreadnought's hangars, dreadnought_hangar.inc; sazabi.cpp's SazabiTestBoard,
 // crew.cpp's TestBoardVehicle): the player into `v` as a boarding gun round at it
@@ -271,7 +459,9 @@ bool BoardingRequest(unsigned char* v) noexcept {
 bool BoardingReady() noexcept { return ready; }
 
 void ResetBoarding() noexcept {
-    boarding=Boarding{};   // the mission's objects are gone: nothing to give a team back to
+    for(int i=0;i<LocalRider::kCount;++i)EndEntry(i,"mission reset");
+    accessmotion::survey={};
+    for(auto& boarding:requests)boarding=Boarding{};   // the mission's objects are gone
     shooter.store(nullptr,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&askLock);
     ask=Ask{};
@@ -280,6 +470,11 @@ void ResetBoarding() noexcept {
 }
 
 bool InstallBoarding() noexcept {
+    bool modified=false;
+    if(BoardButtonReady() && Matches(0x59B420,reinterpret_cast<const unsigned char*>("\x48\x8B\xCB"),3)){
+        const bool ok=RedirectCall(image+kManualPress,image+kNativeButton,reinterpret_cast<void*>(&ManualPress),modified);
+        Log("BOARDING staged manual input=%d",ok);
+    }
     const bool profile=TaggedOk();
     if(profile && BoardButtonReady()) {
         nextHitDamage=reinterpret_cast<HitDamageFn>(image+kHitDamage);

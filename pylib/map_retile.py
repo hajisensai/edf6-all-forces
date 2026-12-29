@@ -1,4 +1,4 @@
-"""The ground collision of a city map's ground block cut into cells (map redesign, docs/plan-2026-11-29-map-redesign.md,
+"""The ground collision of a city map's ground block cut into cells (map redesign, docs/plans/plan-2026-11-29-map-redesign.md,
 "层 D 补充"; the dig of a model block at run time).
 
 A city map's ground is one hknpCompressedMeshShape per ground body of a big mdx block (tens of thousands of triangles in

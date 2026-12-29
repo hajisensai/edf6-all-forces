@@ -78,7 +78,7 @@ check(img[0x89F562:0x89F567] == bytes.fromhex('ba10080000') and img[0x89F55C:0x8
 check('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[0].gone(self,flags); }' in src and
       'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[1].gone(self,flags); }' in src,
       'both destructor hooks note the end and chain on')
-# The HQ's mission select pressed by the stock ButtonApply (docs/worldmap-hq-open-re.md §5.1; kAutoMissionSigs).
+# The HQ's mission select pressed by the stock ButtonApply (docs/re/worldmap-hq-open-re.md §5.1; kAutoMissionSigs).
 def rel(at: int, size: int, disp: int) -> int:
     return at + size + struct.unpack_from('<i', img, at + disp)[0]
 

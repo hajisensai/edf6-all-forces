@@ -1,4 +1,4 @@
-// The props probe's walk (`probe swprops walk=N`, docs/streamworld-props.md §7), pure part: which outlined props the
+// The props probe's walk (`probe swprops walk=N`, docs/notes/streamworld-props.md §7), pure part: which outlined props the
 // soldiers are sent across, where they start and end, and how deep a point of a path is in an outline. Horizontal
 // (x, z), scene metres. tools/streamworld_props_check.cpp checks it off the game.
 #pragma once

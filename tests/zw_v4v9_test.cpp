@@ -1,4 +1,4 @@
-// The Vehicler's V4..V9 (docs/newclass-re/vehicler-v4v9-plan.md): the unlock stages and capture (src/zw_unlock_logic.h),
+// The Vehicler's V4..V9 (docs/re/newclass/vehicler-v4v9-plan.md): the unlock stages and capture (src/zw_unlock_logic.h),
 // V7's heat and V8's zone (src/zw_heat_logic.h), the table's new columns (src/zw_vehicles.inc), V9's saucer flight and V5's
 // skim (src/zw_hover_logic.h), V9's gun ring and its ZWRG wire (src/zw_ringgun_logic.h).
 #include "zw_heat_logic.h"

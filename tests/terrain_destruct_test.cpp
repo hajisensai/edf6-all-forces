@@ -1,6 +1,7 @@
 // Offline checks of src/terrain_destruct_logic.h: the DESTRUCT parser, no-dig / hardness, the crater (falloff, the
 // local collision floor, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
 #include "terrain_destruct_logic.h"
+#include "terrain_placement.h"
 #include "ant_surface.h"
 #include "building_ground_index.h"
 #include "building_parts.h"
@@ -677,7 +678,7 @@ static void TestFmbIsPiece() {
 
 // ------------------------------------------------------------------------------------------- Havok shape trees
 // One arena of fake game memory: a model's merged compound (what the game builds of a terrain piece's two MAD bodies,
-// docs/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
+// docs/re/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
 // underlay field at (-1000, 0, -1000). The runtime used to look for the field only as a body's top shape, so a field
 // inside the compound was never found ("no height field underlay found", IG_CRATER601 2026-11-30).
 struct Arena {
@@ -1151,6 +1152,81 @@ static void TestFieldHeights() {
     CHECK(buildingground::FieldHeights(grid,.25f,.75f,sample,heights) && Near(heights.original,3.f) && Near(heights.current,3.f));
     CHECK(!buildingground::FieldHeights(grid,-.1f,0.f,sample,heights));
 }
+static void TestExtendedMap() {
+    for(unsigned flags=0;flags<32;++flags) {
+        const bool live=flags&1,keeps=flags&2,on=flags&4,host=flags&8,refused=flags&16;
+        const auto route=Targets(live,keeps,on,host,refused);
+        if(!on || !host || refused)CHECK(!route.placed && !route.streamed);
+        else if(!live)CHECK(route.placed && !route.streamed);
+        else if(!keeps)CHECK(!route.placed && route.streamed);
+        else CHECK(route.placed && route.streamed);
+    }
+    PlacementFrame basis;
+    CHECK(basis.AtHome());
+    const float away[]={-2048.f,0.f,4096.f},back[]={2048.f,0.f,-4096.f};
+    basis.MoveOrigin(away);
+    float centre[]={4.5f,20.f,-9.75f};
+    basis.ToLocal(centre);
+    CHECK(centre[0]==-2043.5f && centre[1]==20.f && centre[2]==4086.25f);
+    basis.ToRoom(centre,centre);
+    CHECK(centre[0]==4.5f && centre[1]==20.f && centre[2]==-9.75f);
+    // Frustum culling and uploaded positions must use the same shift, even
+    // if the immutable redraw was produced under an older origin.
+    using namespace crew::scars;
+    const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const Frustum view(identity,identity);
+    auto patch=std::make_shared<Patch>();
+    patch->Add({{2048.f,0.f,-4095.5f},2.f});
+    patch->Add({{2048.5f,0.f,-4095.5f},2.f});
+    patch->Add({{2048.f,.5f,-4095.5f},3.f});
+    patch->indices={0,1,2};
+    PlacedScar scar{patch,{}};
+    CHECK(!view.Contains(*patch) && RoomFrustum(view,basis).Contains(*patch));
+    const auto translated=scar.ForView(basis);
+    CHECK(view.Contains(*translated) && translated==scar.ForView(basis));
+    CHECK(translated->vertices[2].depth==3.f && translated->indices==patch->indices);
+    CHECK(translated->lo[0]==0.f && translated->hi[0]==.5f && translated->lo[2]==.5f);
+    CHECK(!translated->gpu && patch->lo[0]==2048.f);
+    basis.MoveOrigin(back);
+    scar.local.reset();
+    CHECK(basis.AtHome() && scar.ForView(basis)==patch && !view.Contains(*scar.ForView(basis)));
+    CHECK(translated->lo[0]==0.f && translated->lo[2]==.5f); // still in the draw queue
+    basis.MoveOrigin(away);
+    basis={}; // retry on the same map
+    CHECK(basis.AtHome() && basis.Local(0,12.f)==12.f && basis.Room(2,23.f)==23.f);
+    float original=77.f;
+    CHECK(StreamMaterial(4.f,4.f,9.f,3,true,nullptr,.5f)==3);
+    CHECK(StreamMaterial(10.f,4.f,9.f,3,true,nullptr,.5f)==-1);
+    CHECK(StreamMaterial(4.f,4.f,9.f,3,true,&original,.5f)==-1 && original==77.f);
+    CHECK(StreamMaterial(9.2f,4.f,9.f,3,true,&original,.5f)==3 && original==9.f);
+    CHECK(StreamMaterial(235.f,4.f,9.f,3,false,nullptr,.5f)==3);
+    CHECK(StreamMaterial(NAN,4.f,9.f,3,true,nullptr,.5f)==-1);
+    CHECK(StreamMaterial(1.f,NAN,4.f,3,false,nullptr,.5f)==-1);
+}
+static void TestBodyGenerations() {
+    unsigned char b[0xB0]{},shape[8]{},other[8]{};
+    const auto set=[&](std::uint32_t id,std::uint32_t flags,const void* top){
+        std::memcpy(b+0x50,&id,4);std::memcpy(b+0x54,&flags,4);std::memcpy(b+0x78,&top,sizeof top);
+    };
+    const auto live=[&](std::uint32_t id){return hk::SameBody(b,id);};
+    constexpr std::uint32_t old=0xAB000007u,next=0xAC000007u;
+    set(old,1,shape);
+    const auto saved=hk::BodyIdAtSlot(b,7);
+    CHECK(saved==old && hk::SameBody(b,saved,shape));
+    CHECK(hk::BodyIdAtSlot(b,8)==hk::kInvalidBody && hk::BodyIdAtSlot(b,old)==hk::kInvalidBody);
+    CHECK(!hk::SameBody(b,7) && !hk::SameBody(b,saved,other));
+    CHECK(hk::TreeSlot(saved,live)==7 && hk::TreeSlot(7,live)==hk::kInvalidBody);
+    set(next,1,shape); // allocator reused the shape address and the body slot
+    CHECK(!hk::SameBody(b,saved,shape) && !hk::SameBody(b,saved) && hk::SameBody(b,next,shape));
+    CHECK(hk::TreeSlot(saved,live)==hk::kInvalidBody && hk::TreeSlot(next,live)==7);
+    set(next,0,shape);
+    CHECK(!hk::SameBody(b,next) && hk::BodyIdAtSlot(b,7)==hk::kInvalidBody);
+    set(0xABFFFFFFu,3,shape);
+    CHECK(!hk::SameBody(b,0xABFFFFFFu) && !hk::SameBody(b,0xFFFFFFFFu));
+    set(0,1,shape);
+    CHECK(hk::SameBody(b,0,shape) && hk::TreeSlot(0,live)==0);
+}
+
 // The ground is known wherever a piece of it lies, by a catalogued building or by none, and by its layer however deep it is dug.
 void TestGroundPieces() {
     Destruct d;
@@ -1228,6 +1304,8 @@ int main() {
     TestFieldHeights();
     TestGroundPieces();
     TestPartModes();
+    TestExtendedMap();
+    TestBodyGenerations();
     TestParse();
     TestProps();
     TestCover();

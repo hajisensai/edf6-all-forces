@@ -1,4 +1,4 @@
-// The blast's fragments in the game (docs/plan-2026-12-16-explosion-model.md §4; the physics blast_fragments_logic.h).
+// The blast's fragments in the game (docs/plans/plan-2026-12-16-explosion-model.md §4; the physics blast_fragments_logic.h).
 // blast_wave.cpp asks this module three things:
 //  - at the capture (0x542FD4's enqueue, the game thread): what the exploding round was (ReadBurst): its body (the
 //    casing, by its class), its velocity at the burst (the axis and the forward throw), the ammunition its weapon is set
@@ -10,7 +10,7 @@
 //    arrival when that is before the shock's, else with the shock; stopped pieces with no damage (they interrupt).
 //  - the armour's factor on the blast's damage (blast_fragments_logic.h BlastFactor).
 // Online: the damage goes through the stock damage call like every captured blast's (its refusal on the machines that
-// do not settle the target: docs/explosion-re.md §4); the pieces push nothing. Every machine draws the same pieces for
+// do not settle the target: docs/re/explosion-re.md §4); the pieces push nothing. Every machine draws the same pieces for
 // the same burst (the seed), only the settling machine's count.
 #pragma once
 #include "blast_effects_logic.h"

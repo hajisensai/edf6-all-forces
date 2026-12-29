@@ -327,7 +327,7 @@ void RwsDisplay(void* drawer,void* ctx,Text* t,float width,float height,float s,
 }
 
 // --- The head-up glass of a physical cockpit (a 'hud' screen: the F-16's combiner, a helmet's display, the C-130J's HUD;
-// docs/feedback-2026-10-21-attitude-indicator.md). The user, 2026-10-15: no HUD over the dials, "要么是模型上的hud":
+// docs/feedback/feedback-2026-10-21-attitude-indicator.md). The user, 2026-10-15: no HUD over the dials, "要么是模型上的hud":
 // the symbols are drawn on the glass, cut to its edges. The horizon, the pitch ladder, the nose's waterline and the
 // flight path are conformal (canvas::Through: where the line of sight along a world direction crosses the glass, so
 // through the glass the horizon lies on the world's); the heading tape, the speed and height boxes and the bank scale

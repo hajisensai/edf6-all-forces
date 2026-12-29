@@ -1,9 +1,9 @@
 // The world map mission select: worldmap.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs; the RE is
-// docs/worldmap-select-re.md (draw slot, layout, cursor, input, viewport) and docs/plan-2026-11-10-worldmap.md §2.
+// docs/re/worldmap-select-re.md (draw slot, layout, cursor, input, viewport) and docs/plans/plan-2026-11-10-worldmap.md §2.
 //
 // ui::HUiHQMissionSelect's vtable 0x18052E8, three slots chained (read and chained, never assumed stock):
 //  - slot 1, OnUpdate 0x8A4F60 (UI thread): the list's elements hidden (shown flag +0x1F8), the new screen's input
-//    read (Map.dc.html; docs/plan-2026-11-28-armory-redesign.md §2): the left list by chapter (mission_list_logic.h;
+//    read (Map.dc.html; docs/plans/plan-2026-11-28-armory-redesign.md §2): the left list by chapter (mission_list_logic.h;
 //    up / down walk it, PgUp / PgDn change chapter, the filter chips, typing searches), the difficulty in place
 //    (left / right, X, a click: 0xDC0A0 as the stock dialog's result sets it; the dialog still opens at 出击, on it),
 //    the presets, 出击, the map (a left drag pans, the wheel zooms, the right stick pans, LT / RT zoom, R3 / R go to
@@ -97,7 +97,7 @@ constexpr std::size_t kButtons=0x770,kSelectMode=0x7B4;   // the select's HuiBut
 constexpr std::size_t kRepeat=0x4528;
 constexpr unsigned kTransform=0x7F9E90;   // float* (HUiBase*, float out[16]): the screen's transform (HUiBase::Draw 0x7FAA0A)   // ui::Input: every pad's repeat mask (1 up, 2 down, 4 left, 8 right)
 constexpr unsigned kLeftBit=4,kRightBit=8;
-// ui::Input (docs/worldmap-select-re.md §8.2): the pads' slots +0x4518 (two ints), each pad's record pad * 0xDD0 with
+// ui::Input (docs/re/worldmap-select-re.md §8.2): the pads' slots +0x4518 (two ints), each pad's record pad * 0xDD0 with
 // its pressed mask at +0xDBC, the merged masks +0x4520..+0x452C (held, pressed, repeat, released); 0x80 = 返回.
 constexpr std::size_t kInputPads=0x4518,kPadRecord=0xDD0,kPadPressed=0xDBC,kInputPressed=0x4524,kInputCopy=0x4530;
 constexpr unsigned char kBackBit=0x80;
@@ -136,7 +136,7 @@ const unsigned char kDtSig[]={0xF3,0x41,0x0F,0x10,0x5D,0x10};   // 0x8A5303: mov
 const unsigned char kExecSig[]={0x48,0xFF,0x60,0x10};           // 0x11A43EA: jmp [rax+10h] (the UI draw command: slot 2)
 const unsigned char kViewportSig[]={0x0F,0x11,0x81,0x98,0x03,0x00,0x00};   // 0x113E90B: movups [rcx+398h],xmm0
 const unsigned char kDeviceSig[]={0x48,0x8B,0x49,0x08};         // 0x113E928: mov rcx,[rcx+8] (then RSSetViewports)
-// 0x953350: test edx,edx; js; mov [rsp+8],rbx; mov [rsp+10h],rsi (the focus request, docs/worldmap-select-re.md §3.1)
+// 0x953350: test edx,edx; js; mov [rsp+8],rbx; mov [rsp+10h],rsi (the focus request, docs/re/worldmap-select-re.md §3.1)
 const unsigned char kFocusSig[]={0x85,0xD2,0x0F,0x88,0x22,0x01,0x00,0x00,0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74};
 const unsigned char kConfirmSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x55,0x48,0x8D,0x6C,0x24,0xA9};
 const unsigned char kTextOfSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x48};
@@ -153,7 +153,7 @@ const unsigned char kRepeatSig[]={0x4D,0x8D,0x86,0x28,0x45,0x00,0x00};
 // 0x7F9E90: mov rax,rsp; mov [rax+8],rbx; mov [rax+10h],rsi; mov [rax+18h],rdi; push rbp
 const unsigned char kTransformSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x48,0x89,0x70,0x10,0x48,0x89,0x78,0x18,0x55};
 const unsigned char kCurrentSig[]={0x89,0x51,0x48,0x45,0x84,0xC0,0x74,0x06,0x89,0x91,0xA4,0x57,0x00,0x00,0xC3};
-// Stage 6 (docs/worldmap-select-re.md §10). 0x84B544 (HUiLayout's update, the 返回 key): mov eax,[rbx+34h]; cmp eax,-1;
+// Stage 6 (docs/re/worldmap-select-re.md §10). 0x84B544 (HUiLayout's update, the 返回 key): mov eax,[rbx+34h]; cmp eax,-1;
 // jne; lea rax,[rdi+4524h]; jmp; movsxd rcx,[rdi+rax*4+4518h]; imul rax,rcx,0DD0h; add rax,0DBCh; add rax,rdi;
 // test byte [rax],80h (the pressed mask's 返回 bit, merged or the screen's pad's)
 const unsigned char kBackSig[]={0x8B,0x43,0x34,0x83,0xF8,0xFF,0x75,0x09,0x48,0x8D,0x87,0x24,0x45,0x00,0x00,0xEB,0x18,0x48,
@@ -166,7 +166,7 @@ const unsigned char kInvokeCallSig[]={0x48,0x63,0x4D,0x20,0x49,0x8B,0xD6,0x48,0x
 // 0xDC0A0: mov [rcx+4Ch],edx; test r8b,r8b; je; mov [rcx+57A8h],edx; ret (the difficulty's setter)
 const unsigned char kDifficultySetSig[]={0x89,0x51,0x4C,0x45,0x84,0xC0,0x74,0x06,0x89,0x91,0xA8,0x57,0x00,0x00,0xC3};
 // 0x88623E (the difficulty dialog's constructor): mov rax,[GS]; mov ecx,[rax+4Ch]; cmp byte [rax+300h],0
-// The mission's look (docs/worldmap-select-re.md §12): 0xE0950 (GS+0x130, row) the row's column 7 (child 7, a number,
+// The mission's look (docs/re/worldmap-select-re.md §12): 0xE0950 (GS+0x130, row) the row's column 7 (child 7, a number,
 // rounded; 0 for a row out of range); 0x840A30 (row) reads it and posts it to HUiBG as UI message 0x14 (the background
 // layer); 0x8406E0 (row, fade) the row's BGM (the same track again: nothing). 0x7B2860 (SeManager [EDF+0x20B2950], name,
 // null) one stock UI sound by its name, as the vertical list's cursor move 0x83FA09 plays カーソル移動.
@@ -267,7 +267,7 @@ bool SetShown(unsigned char* self,const wchar_t* name,bool shown) noexcept {
     Release(c);
     return found;
 }
-// The list and its scroll bar (docs/worldmap-select-re.md §2), and the decorative panel model in the screen's middle.
+// The list and its scroll bar (docs/re/worldmap-select-re.md §2), and the decorative panel model in the screen's middle.
 constexpr const wchar_t* kHidden[]={L"LeftButtonsBaseMSel",L"ScrollBarBase",L"Panel03_MissionSelect"};
 
 // --- The list's key of a row (MISSIONLIST field 2, read as 0xE0D80 reads it) ---
@@ -287,7 +287,7 @@ int CursorRow(const unsigned char* self) noexcept {
         return *reinterpret_cast<const int*>(begin+static_cast<std::size_t>(cursor)*kEntrySize);
     } __except(EXCEPTION_EXECUTE_HANDLER){ return -1; }
 }
-// The display list's states (docs/mission-list-re.md 0x8A1530: 0 cleared, 1 open, 2 open branch, 3 shown locked) counted
+// The display list's states (docs/re/mission-list-re.md 0x8A1530: 0 cleared, 1 open, 2 open branch, 3 shown locked) counted
 // into n[4], the first locked entry's index in *locked (-1: none); false when the list is not readable.
 bool CountStates(const unsigned char* self,int* n,int* locked) noexcept {
     n[0]=n[1]=n[2]=n[3]=0;
@@ -321,7 +321,7 @@ const wchar_t* RowKey(int row) noexcept {
         return reinterpret_cast<TextFn>(image+kNodeText)(&key);
     } __except(EXCEPTION_EXECUTE_HANDLER){ return nullptr; }
 }
-// A row's successors (MISSIONLIST field 3, docs/mission-list-re.md: row numbers, read as 0xE1900 reads them) into
+// A row's successors (MISSIONLIST field 3, docs/re/mission-list-re.md: row numbers, read as 0xE1900 reads them) into
 // out; how many (0: none or not readable).
 using NumberFn=double(__fastcall*)(const Handle*);
 int Successors(int row,int* out,int capacity) noexcept {
@@ -352,7 +352,7 @@ int RowCount() noexcept {
         return gs ? reinterpret_cast<int(__fastcall*)(unsigned char*)>(image+kRowCount)(gs+kModeCfg) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return 0; }
 }
-// A row's title copied into out (docs/worldmap-select-re.md §4: [GS]+0x248, the TXT list, row's child 0; no
+// A row's title copied into out (docs/re/worldmap-select-re.md §4: [GS]+0x248, the TXT list, row's child 0; no
 // allocation, as 0x958A60 reads it); the caller keeps row < RowCount().
 void Title(int row,wchar_t* out,std::size_t capacity) noexcept {
     out[0]=0;
@@ -511,7 +511,7 @@ bool OpenTiles() noexcept {
 }
 
 // --- The select's rows as the map shows them (UI thread; read once a select, its list does not change while open) ---
-constexpr int kMaxEntries=512;   // the display list (ModeSave's 512 rows at most; docs/mission-list-re.md)
+constexpr int kMaxEntries=512;   // the display list (ModeSave's 512 rows at most; docs/re/mission-list-re.md)
 constexpr int kMaxTargets=16;
 constexpr std::size_t kTitleMost=64;
 struct Rows {
@@ -613,7 +613,7 @@ void LoadRows(unsigned char* self) noexcept {
 }
 int EntryPlace(int entry) noexcept { return entry>=0 && entry<rows.n ? rows.place[entry] : -1; }
 
-// A row's briefing (the TXT list's row, child 1: the start of the stock description; docs/worldmap-select-re.md §12),
+// A row's briefing (the TXT list's row, child 1: the start of the stock description; docs/re/worldmap-select-re.md §12),
 // at most capacity - 1 characters, copied into out (empty: none / not readable). The raw SGO nodes (pylib/sgo.py: 12
 // bytes {type, a, b}; 0 an array of a children at node + b, 3 a string of a characters at node + b), as Title reads them.
 void Briefing(int row,wchar_t* out,std::size_t capacity) noexcept {
@@ -782,7 +782,7 @@ struct Shot {
     // The look of the cursor's mission (its column 7, ui_skin_logic.h ThemeOf): the colour set the pieces and the bars
     // are drawn in, the background layer the ocean's tone is taken from.
     uiskin::Theme theme{};
-    // The stacked list (LayStack, docs/worldmap-select-re.md §12.4): where, its marker, its head, its rows shown (from stackFirst
+    // The stacked list (LayStack, docs/re/worldmap-select-re.md §12.4): where, its marker, its head, its rows shown (from stackFirst
     // of stackTotal), the cursor's / the pointer's row (-1 none); stackKey: Space / L3 does something (the cursor's
     // marker a gathered one, or the list open).
     bool stackOn=false,stackKey=false;
@@ -935,7 +935,7 @@ struct Ui {
     ULONGLONG polled=0;
     wchar_t note[160]{};
     bool noteFailed=false;
-    // The stacked list (docs/worldmap-select-re.md §12.4): open, the mission it follows (its group: StackGroup), its first row
+    // The stacked list (docs/re/worldmap-select-re.md §12.4): open, the mission it follows (its group: StackGroup), its first row
     // shown, the cursor as it last saw it (moved off its missions: it closes); Space / L3 as last seen.
     bool stackOpen=false;
     int stackAnchor=-1,stackFirst=0,stackSeen=-1;
@@ -2620,7 +2620,7 @@ void DrawPackMenu() noexcept {
     if(d.menuFirst+d.menuCount<d.menuTotal)Flat(L"\x25BC",b.x1-24.f,b.y1-16.f,12.f,false,kInkSoft);
 }
 
-// The stacked list (docs/worldmap-select-re.md §12.4): a stock window beside its marker joined to it by a line, its head (the
+// The stacked list (docs/re/worldmap-select-re.md §12.4): a stock window beside its marker joined to it by a line, its head (the
 // place, how many), its rows (the cursor's bar, the pointer's lit, the current mission ringed), more above / below.
 static_assert(kStackLeft==ml::kWindowEdge.left && kStackRight==ml::kWindowEdge.right);
 void DrawStack() noexcept {
@@ -3015,7 +3015,7 @@ bool DrawOver(unsigned char* ctx) noexcept {
 }
 
 // The select's own transform (0x7F9E90, what the stock draw places its layout by; the 0.3 s slide in and out,
-// docs/worldmap-select-re.md §1.2): its translation in *x / *y; false when not readable.
+// docs/re/worldmap-select-re.md §1.2): its translation in *x / *y; false when not readable.
 bool Translation(unsigned char* self,float* x,float* y) noexcept {
     alignas(16) float m[16]{};
     __try {
@@ -3051,7 +3051,7 @@ Motion MotionOf(unsigned char* self) noexcept {
     return m;
 }
 
-// Who is on screen over the select (worldmap_logic.h SelectCover; docs/worldmap-select-re.md §11): the map under the
+// Who is on screen over the select (worldmap_logic.h SelectCover; docs/re/worldmap-select-re.md §11): the map under the
 // stock draw and the whole new screen over all of it, entering, at rest and leaving; 整备 over it while it closes for
 // 整备 (armory.h PaintOverSelect).
 std::uint64_t __fastcall DrawHook(unsigned char* self,unsigned char* ctx) {

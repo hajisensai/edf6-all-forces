@@ -1,4 +1,4 @@
-// One-key room sharing, the pure parts (src/room_share.cpp does the game side; docs/room-share.md): the room code a
+// One-key room sharing, the pure parts (src/room_share.cpp does the game side; docs/notes/room-share.md): the room code a
 // host or member copies (its All Forces room protocol and the Steam lobby it names), the Steam link beside it, and
 // reading back whatever a player pasted -- the code, the link or the bare lobby number -- or what Steam put on the
 // command line (+connect_lobby <lobby>) when it started the game from a friend's 加入游戏 / a joinlobby link.
@@ -82,7 +82,7 @@ enum class Found : int {
     otherApp,      // a joinlobby link of another game
     badCheck,      // AF<n>-... / AFD<n>-... with a wrong check (mistyped)
     direct,        // a direct code of this protocol: the lobby and the host's addresses
-    addressOnly,   // host addresses but no room: not joinable (a direct link needs the room, docs/room-share.md)
+    addressOnly,   // host addresses but no room: not joinable (a direct link needs the room, docs/notes/room-share.md)
 };
 // `direct`: the host addresses found (the direct code's, else the bare ones in the text), space-separated as
 // EDF6Coop_DirectJoinAddresses takes them; "" none.

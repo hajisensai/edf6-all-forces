@@ -1,4 +1,4 @@
-"""An X-Morph: Defense jet's files (pylib/xm_units.py family 'jet', docs/xmorph-port.md 「固定翼」): one of the plugin's own
+"""An X-Morph: Defense jet's files (pylib/xm_units.py family 'jet', docs/notes/xmorph-port.md 「固定翼」): one of the plugin's own
 aircraft (pylib/vcobjects.py XM_JETS: src/jet.cpp flies it by its mark, src/playerjet_kinds.h kBoardable lets the player
 board it) in its own model (pylib/xm_air_model.py: the archive EDF6VC_XM_<KEY>.MRAB and its animation EDF6VC_XM_<KEY>.CAS).
 

@@ -1,8 +1,8 @@
 // npc_arms.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs. GameStatus (*(EDF+0x20B2890)) slot 0: its class (+0x6E90), its 6
 // weapon ids per class (+0x6E98 + class*0x18), the weapon records (weapon_records.h: u32 flags, bit 0 owned, then 8 star
-// bytes): docs/loadout-re.md, as src/loadout.cpp reads them. The preload (0x7A3780 on *(EDF+0x20B29A8)) is
+// bytes): docs/re/loadout-re.md, as src/loadout.cpp reads them. The preload (0x7A3780 on *(EDF+0x20B29A8)) is
 // debug_spawn.cpp's, checked by the same bytes. Whether one file is loaded is read from the resource manager itself
-// (docs/airdrop-vehicle-re.md), not from its global completion query 0x7A3600 that any other load holds.
+// (docs/re/airdrop-vehicle-re.md), not from its global completion query 0x7A3600 that any other load holds.
 #include "npc_arms.h"
 #include "npc_tier.h"
 #include "npcai.h"
@@ -26,7 +26,7 @@ namespace {
 constexpr unsigned kGameStatus=0x20B2890;
 constexpr std::size_t kClass=0x6E90,kWeapons=0x6E98,kClassStride=0x18,kRecordStars=4;
 constexpr int kSlotsPerClass[4]={4,4,5,6};   // src/loadout.cpp: Ranger, Wing Diver, Air Raider, Fencer
-constexpr int kFencerClass=3;                 // its slots 0..3: Slot1L, 1R, 2L, 2R (docs/loadout-re.md 1.2)
+constexpr int kFencerClass=3;                 // its slots 0..3: Slot1L, 1R, 2L, 2R (docs/re/loadout-re.md 1.2)
 constexpr unsigned kPreload=0x7A3780;
 constexpr std::size_t kPreloadMgr=0x20B29A8,kObjectMgr=0x20B2958;
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
@@ -185,7 +185,10 @@ void* ObjectManager() noexcept {
     __try { return At<void*>(image,kObjectMgr); } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 // The mission boundary (PreloadNpcArms, from MissionStart): the sets begin empty whether or not the object manager moved.
-void Reset() noexcept { mission=ObjectManager();loaded.count=0;asked.count=0;noPlayerLogged=false; }
+// The same requester can supply many independent crews in a step. Only
+// deduplicate diagnostics. Loadout selection always sees the live records.
+support_net::RequesterArms lastLogged{};
+void Reset() noexcept { lastLogged={};mission=ObjectManager();loaded.count=0;asked.count=0;noPlayerLogged=false; }
 // Between mission starts, another object manager is another mission too: the sets were the last mission's.
 void Follow() noexcept {
     if(ObjectManager()!=mission)Reset();
@@ -356,11 +359,13 @@ void LocalRequesterArms(support_net::RequesterArms* out) noexcept {
         out->offhand[k]=npctier::PackArms(hands.off);
     }
     if(Cfg().debug) {
-        for(int k=0;k<static_cast<int>(support_net::kArmsKinds);++k)if(out->kind[k])
+        for(int k=0;k<static_cast<int>(support_net::kArmsKinds);++k)
+            if(out->kind[k] && (lastLogged.kind[k]!=out->kind[k] || lastLogged.offhand[k]!=out->offhand[k]))
             Log("SUPPORT arms: kind %d gets weapon %u stars %08llX, second hand %u stars %08llX",k,static_cast<unsigned>(out->kind[k]&0xFFFFu),
                 static_cast<unsigned long long>((out->kind[k]>>16)&0xFFFFFFFFull),
                 out->offhand[k] ? static_cast<unsigned>(out->offhand[k]&0xFFFFu) : 0xFFFFu,
                 static_cast<unsigned long long>((out->offhand[k]>>16)&0xFFFFFFFFull));
+        lastLogged=*out;
     }
 }
 

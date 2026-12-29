@@ -8,7 +8,7 @@
 // It also time-fuses the anti-air shells to the target's range and proximity-fuses them near any enemy of
 // the side that fired them. The guns themselves are ordinary no-lock guns (LockonType 0): they fire in the
 // stock game with or without this plugin, which only adds the aim and the fuses.
-// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re-notes.md.
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see autoturret/docs/re-notes.md.
 #include <Windows.h>
 #include <cmath>
 #include <cstdarg>
@@ -753,8 +753,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     Log("EDF6AutoTurret %s loading (build %s, %s)",EDF6AT_VERSION,EDF6_BUILD_ID,file);
     ini.Start(iniPath);
     LoadConfig();
-    unsigned char* const edfImage=edf::IdentifyImage(GetModuleHandleW(L"EDF.dll"));
+    const HMODULE edfModule=GetModuleHandleW(L"EDF.dll");
+    unsigned char* const edfImage=edf::IdentifyImage(edfModule);
     if(!edfImage){Log("REFUSED: unsupported EDF.dll (the weapon data still works stock: the guns fire unaimed, unfused)");return false;}
+    edf::RegisterReadOnlyImage(edfModule);
     if(!gameframe::CounterAsExpected(edfImage) || !gameframe::RunTimeAsExpected(edfImage)) {
         Log("REFUSED: the scene step / scene time code (0x1198FD0 / 0x1193551 / 0x1198E07) is not the stock one: no game frame to count by");
         return false;
@@ -800,6 +802,6 @@ extern "C" __declspec(dllexport) void __cdecl EDF6AutoTurret_CrashFlushLogV1() {
 
 BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
     if(reason==DLL_PROCESS_ATTACH){autoturret::module=instance;DisableThreadLibraryCalls(instance);}
-    else if(reason==DLL_PROCESS_DETACH)edf::logfile::Flush();   // process exit: the last lines still buffered (log.h)
+    else if(reason==DLL_PROCESS_DETACH){edf::BeginMemoryDetach();edf::logfile::Flush();}   // process exit: the last lines still buffered (log.h)
     return TRUE;
 }

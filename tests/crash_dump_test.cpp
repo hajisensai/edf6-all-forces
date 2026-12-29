@@ -1,4 +1,4 @@
-// The plugin's crash dump (src/crash_dump.cpp; docs/feedback-2026-10-18-crash-dump.md: testers' crash reports came
+// The plugin's crash dump (src/crash_dump.cpp; docs/feedback/feedback-2026-10-18-crash-dump.md: testers' crash reports came
 // with no dump). Each case runs in a child process of this test that installs the dump and then crashes the way the
 // case says; the parent checks the exit code, the dump (its exception stream: the code and the crashed thread) and
 // the log (diagnostics appended only after the dump, even while the real logger's locks are held). A case that must not dump (exceptions a

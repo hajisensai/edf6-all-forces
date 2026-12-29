@@ -25,7 +25,6 @@ std::uint32_t lastMessage=0;
 bool messageResult=false;
 alignas(16) unsigned char marked[0x1B00]{};
 alignas(16) unsigned char ordinary[0x1B00]{};
-alignas(16) unsigned char clip[0x160]{};
 
 void Check(bool ok,const char* what) {
     ++checks;
@@ -66,12 +65,20 @@ void Run(bool ai) {
     using namespace crew;
     config.edf41Ai=ai;
     partsCalls=deathCalls=messageCalls=updateCalls=0;
-    gaits.clear();
     std::memset(marked,0,sizeof(marked));
     std::memset(ordinary,0,sizeof(ordinary));
-    Field<char*>(marked,kCasAt+kPlayers)=reinterpret_cast<char*>(clip);
-    Field<int>(marked,kStepChoiceAt)=99;
-    Field<int>(ordinary,kStepChoiceAt)=99;
+    Field<int>(marked,kRandomRouteAt)=kStockRandomRoute;
+    Field<int>(marked,kWalkBaseAt)=kFirstWalkBase;
+    Field<int>(marked,kWalkRandAt)=kFirstWalkRand;
+    Field<int>(marked,kWalkTimerAt)=0;
+    Field<float>(marked,kMoveDirAt)=1.0f;
+    Field<float>(marked,kMoveDirAt+8)=1.0f;
+    Field<int>(ordinary,kRandomRouteAt)=kStockRandomRoute;
+    Field<int>(ordinary,kWalkBaseAt)=kFirstWalkBase;
+    Field<int>(ordinary,kWalkRandAt)=kFirstWalkRand;
+    Field<int>(ordinary,kWalkTimerAt)=5000;
+    Field<float>(ordinary,kMoveDirAt)=1.0f;
+    Field<float>(ordinary,kMoveDirAt+8)=1.0f;
     auto* table=reinterpret_cast<void**>(image+kVtable);
     table[kSlotUpdate]=image+kUpdate;
     table[kSlotMessage]=image+kMessage;
@@ -123,11 +130,27 @@ void Run(bool ai) {
     Check(update(marked,&dt)==0x123456789ABCDEF0ull && updateCalls==1 && lastSelf==marked && lastData==&dt,
           "the update hook forwards the native arguments and full return value");
     Check(Field<int>(marked,kTargetModeAt)==1,"a converted fortress can stand even with optional AI disabled");
-    Check(ai ? Field<int>(marked,kStepChoiceAt)!=99 : Field<int>(marked,kStepChoiceAt)==99,
-          "only optional wander follows the AI setting");
-    Check(ai ? gaits.size()==1 : gaits.empty(),"disabled wandering never creates a gait record");
-    Check(update(ordinary,&dt)==0x123456789ABCDEF0ull && updateCalls==2,"ordinary updates still forward");
-    Check(Field<int>(ordinary,kTargetModeAt)==0 && Field<int>(ordinary,kStepChoiceAt)==99,
+    Check(std::fabs(Field<float>(marked,kMoveDirAt)-0.70710678f)<1e-4f &&
+          std::fabs(Field<float>(marked,kMoveDirAt+8)-0.70710678f)<1e-4f,
+          "unnormalized outer-margin (±1, 0, 1) move vector is normalized even with optional AI disabled");
+    Check(Field<int>(marked,kWalkBaseAt)==kFirstWalkBase && Field<int>(marked,kWalkRandAt)==kFirstWalkRand,
+          "first walk config stays 3600/3600 before the first battle walk timer is drawn");
+    Check(ai ? Field<int>(marked,kRandomRouteAt)==kEdf41RandomRoute : Field<int>(marked,kRandomRouteAt)==kStockRandomRoute,
+          "only optional wander modulus (12 -> 10) follows the AI setting");
+    // Once 0x4C2FF0 draws the first walk timer (> 0), subsequent walks switch to 4.1's 900 + rand(1800) when AI is on.
+    Field<int>(marked,kWalkTimerAt)=4200;
+    Check(update(marked,&dt)==0x123456789ABCDEF0ull && updateCalls==2,"second marked update forwards");
+    Check(ai ? (Field<int>(marked,kWalkBaseAt)==kNextWalkBase && Field<int>(marked,kWalkRandAt)==kNextWalkRand)
+             : (Field<int>(marked,kWalkBaseAt)==kFirstWalkBase && Field<int>(marked,kWalkRandAt)==kFirstWalkRand),
+          "subsequent walk duration switches to 900 + rand(1800) once the first walk starts when AI is on");
+    // Already-normalized move vectors stay untouched.
+    Field<float>(marked,kMoveDirAt)=0.0f;
+    Field<float>(marked,kMoveDirAt+8)=0.9f;
+    Check(update(marked,&dt)==0x123456789ABCDEF0ull && updateCalls==3,"third marked update forwards");
+    Check(std::fabs(Field<float>(marked,kMoveDirAt+8)-0.9f)<1e-6f,"normal-length move vectors are not rescaled");
+    Check(update(ordinary,&dt)==0x123456789ABCDEF0ull && updateCalls==4,"ordinary updates still forward");
+    Check(Field<int>(ordinary,kTargetModeAt)==0 && Field<int>(ordinary,kRandomRouteAt)==kStockRandomRoute &&
+          Field<int>(ordinary,kWalkBaseAt)==kFirstWalkBase && Field<float>(ordinary,kMoveDirAt)==1.0f,
           "ordinary fortress state is untouched");
 }
 }  // namespace

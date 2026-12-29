@@ -5,6 +5,7 @@
 //  - Rear Airfield CSAR rescue helicopter (HeliFerry out & back) + Forward FARP shuttle transfer.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "combined_arms.h"
+#include "mech_worm.h"
 #include "steel_tide_support.h"
 #include "../native/landship_layout.h"
 #include "strikes.h"
@@ -101,8 +102,7 @@ Roster roster{};
 RearmState rearm{};
 CsarState csar{};
 FarpTransfer farpTransfer{};
-ObjRef csarHeliRef{};
-unsigned char* csarHeliPtr = nullptr;
+WeakRef csarHeliRef{};
 
 // Speed measurement for the player's current vehicle.
 ObjRef trackedVehRef{};
@@ -233,8 +233,8 @@ struct FindCsarHeli {
     static void __fastcall Destroy(void*, unsigned) noexcept {}
     static void __fastcall Visit(void* self, unsigned char* o) noexcept {
         auto* f = static_cast<FindCsarHeli*>(self);
-        if (!o || !Readable(o, kPosition + 12) || o[kDead]) return;
-        if (!IsHelicopter(o)) return;
+        if (!o || !Readable(o, kTeam + 4) || o[kDead]) return;
+        if (!UsesHelicopterPilot(o) || !objref::Exists(ObjRef::Of(o))) return;
         const float* p = reinterpret_cast<const float*>(o + kPosition);
         const float base = Dist2D(p[0], p[2], kCsarPadX, kCsarPadZ);
         const float field = Dist2D(p[0], p[2], kFieldPadX, kFieldPadZ);
@@ -275,10 +275,12 @@ bool FleetCurrent() noexcept {
 }
 
 unsigned char* ResolveCsarHeli() noexcept {
-    if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr)) {
-        if (Readable(csarHeliPtr, kPosition + 12) && !csarHeliPtr[kDead]) return csarHeliPtr;
-        csarHeliPtr = nullptr;
-        csarHeliRef = ObjRef{};
+    if (csarHeliRef) {
+        if (LivePilotHelicopter(csarHeliRef)) return csarHeliRef.Obj();
+        csarHeliRef.Reset();
+        // Let StepCsar cancel this pilot's old trip before a replacement
+        // can be selected, even if it is already standing on the same pad.
+        if (csar.phase != CsarPhase::idle) return nullptr;
     }
     if (!teamWalkOk) return nullptr;
     __try {
@@ -295,6 +297,8 @@ unsigned char* ResolveCsarHeli() noexcept {
             return nullptr;
         }
         if (finder.best) {
+            csarHeliRef = ObjRef::Of(finder.best);
+            if (!LivePilotHelicopter(csarHeliRef)) { csarHeliRef.Reset(); return nullptr; }
             // Both packs use row 8. Bind the geometry of the actual pad
             // before the pilot leaves, and keep it after the helicopter dies.
             if (deployOpen && (finder.forward != forwardField || finder.wide != wideField)) {
@@ -304,13 +308,11 @@ unsigned char* ResolveCsarHeli() noexcept {
                 WidenPlainMoveArea();
             }
             fieldBound = true;
-            csarHeliPtr = finder.best;
-            csarHeliRef = ObjRef::Of(finder.best);
             HeliKeep(finder.best);
             Log("COMBINED_ARMS bound CSAR %p forwardField=%d", finder.best, forwardField);
         } else if (deployOpen && !fieldBound && finder.stray) RefusePack(finder.stray);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    return csarHeliPtr;
+    return csarHeliRef.Obj();
 }
 
 bool HasPlayerPassenger(unsigned char* heli) noexcept {
@@ -447,17 +449,31 @@ void StepPreDeployInput(unsigned char* human) noexcept {
     if (DeployNow(link, host, localReady, forceDeploy, everyone, roster.deployed)) CommitDeploy(human);
 }
 
+void PublishCsarChange(CsarPhase before) noexcept {
+    if (before != csar.phase) {
+        roster.csarPhase = csar.phase;
+        roster.csarTarget[0] = csar.targetX;
+        roster.csarTarget[1] = csar.targetY;
+        roster.csarTarget[2] = csar.targetZ;
+        if (csar.phase == CsarPhase::waiting) SetBanner(EDF_TR(L"搜救直升机已降落，请登机返回前线机场！"), 5000);
+        else if (csar.phase == CsarPhase::returning) SetBanner(EDF_TR(L"搜救直升机起飞返航：正在运回前线机场"), 4500);
+        else if (csar.phase == CsarPhase::arrived) SetBanner(EDF_TR(L"已抵达前线机场停机坪，可下机换乘战机"), 4500);
+        BroadcastRoster();
+    }
+}
+
 void StepCsarHost(float dt) noexcept {
+    const CsarPhase before = csar.phase;
     unsigned char* const heli = ResolveCsarHeli();
     if (!heli) {
         StepCsar(csar, false, 0.0f, 0.0f, false, false, dt);
+        PublishCsarChange(before);
         return;
     }
     HeliKeep(heli);
     const float* hp = reinterpret_cast<const float*>(heli + kPosition);
     const bool grounded = HeliGrounded(heli) || GroundClearance(hp) < 4.0f;
     const bool pilotAboard = HasPlayerPassenger(heli);
-    const CsarPhase before = csar.phase;
     StepCsar(csar, true, hp[0], hp[2], grounded, pilotAboard, dt, forwardField, wideField);
 
     if (csar.phase == CsarPhase::inbound) {
@@ -475,16 +491,7 @@ void StepCsarHost(float dt) noexcept {
         HeliFerry(heli, nullptr, false);
     }
 
-    if (before != csar.phase) {
-        roster.csarPhase = csar.phase;
-        roster.csarTarget[0] = csar.targetX;
-        roster.csarTarget[1] = csar.targetY;
-        roster.csarTarget[2] = csar.targetZ;
-        if (csar.phase == CsarPhase::waiting) SetBanner(EDF_TR(L"搜救直升机已降落，请登机返回前线机场！"), 5000);
-        else if (csar.phase == CsarPhase::returning) SetBanner(EDF_TR(L"搜救直升机起飞返航：正在运回前线机场"), 4500);
-        else if (csar.phase == CsarPhase::arrived) SetBanner(EDF_TR(L"已抵达前线机场停机坪，可下机换乘战机"), 4500);
-        BroadcastRoster();
-    }
+    PublishCsarChange(before);
 }
 
 // --- plugin_net channel callbacks ('AFCA') ---
@@ -571,6 +578,7 @@ bool InstallCombinedArms() noexcept {
 }
 
 void ResetCombinedArms() noexcept {
+    worm::Reset();
     fleetescort::enabled=false;
     for(auto& h:fleetescort::hulls)h={};
     active = false;
@@ -587,8 +595,7 @@ void ResetCombinedArms() noexcept {
     rearm = RearmState{};
     csar = CsarState{};
     farpTransfer = FarpTransfer{};
-    csarHeliRef = ObjRef{};
-    csarHeliPtr = nullptr;
+    csarHeliRef.Reset();
     trackedVehRef = ObjRef{};
     trackedVehMs = 0;
     pointer={};drainClick=false;
@@ -724,9 +731,9 @@ void CombinedArmsTick() noexcept {
     snap.localReady = localReady;
     snap.roster = roster;
     snap.csarPhase = csar.phase;
-    if (csarHeliPtr && csarHeliRef.Is(csarHeliPtr) && Readable(csarHeliPtr, kPosition + 12) && !csarHeliPtr[kDead]) {
+    if (LivePilotHelicopter(csarHeliRef)) {
         snap.csarHeliAlive = true;
-        std::memcpy(snap.csarHeliPos, csarHeliPtr + kPosition, 12);
+        std::memcpy(snap.csarHeliPos, csarHeliRef.Obj() + kPosition, 12);
     }
 
     if (deployed && human && Readable(human, kPosition + 12)) {
@@ -823,6 +830,17 @@ void CombinedArmsTick() noexcept {
         }
         snap.farpTransferActive = farpTransfer.active;
         snap.farpTransferProgress = farpTransfer.progress;
+        // Last use of the rider and vehicle this frame: native damage can dismount or kill them.
+        if (!snap.online) {
+            const int previous=worm::TransitPulse();
+            worm::Tick(human, snap.playerPos, onFoot, alive);
+            const int pulse=worm::TransitPulse();
+            if (pulse!=previous && pulse) {
+                wchar_t msg[96]{};
+                swprintf_s(msg,L"机械世吞  ·  %d / 5",pulse);
+                SetBanner(msg,1050);
+            }
+        } else if (worm::Active()) worm::Reset();
     }
 
     if (bannerUntilMs > now) {

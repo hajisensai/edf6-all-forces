@@ -1,5 +1,5 @@
 // A soldier's scoped weapon looked through (the user, 2026-10-11: "包括玩家的狙击枪之类的，那个瞄具一点不现实。全换成
-// 现实的那种，或者稍微未来一点也行"). The stock game zooms the camera (docs/zoom-re.md §1: the weapon's
+// 现实的那种，或者稍微未来一点也行"). The stock game zooms the camera (docs/re/zoom-re.md §1: the weapon's
 // SecondaryFire_Type 1 scope, weapon +0x780 open, +0x784 its power, the soldier's +0x1D0, the camera's FOV) and keeps
 // drawing the same crosshair model it draws unzoomed (the weapon's Sight_animation_model, app:/HUD/sightNN.rab: a ring
 // or brackets the size of the hip-fire spread) over the magnified picture. With InfantryScope on, while the local
@@ -15,7 +15,7 @@
 // the frame unmagnified, the lens round the screen's centre shows the scope's power, rendered by the engine's fourth
 // viewport at the lens's own field and resolution (scope_lens.cpp) and drawn into the main view's world colour before
 // its post stage (scope_pip_gpu.cpp), the HUD draws the scope's rim and the reticle in the lens only
-// (docs/scope-pip-re.md).
+// (docs/re/scope-pip-re.md).
 // The cue is gathered on the game thread (map.cpp MapHumanFrame) and published whole under a lock; the crosshair hook
 // and the HUD read only that. Addresses: RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
@@ -55,7 +55,7 @@ bool InfantryScopeNow(InfantryScopeCue* out) noexcept;    // any thread: the cue
 const unsigned char* InfantryScopeLensOwner(const void* view) noexcept;
 bool InstallInfantryScope() noexcept;                     // at load: the stock crosshair's draw chained (checked)
 void ResetInfantryScope() noexcept;                       // mission start
-// InfantryScope=2, the picture in the picture (scope_pip.h, docs/scope-pip-re.md §5.3). Render thread, at the end of a
+// InfantryScope=2, the picture in the picture (scope_pip.h, docs/re/scope-pip-re.md §5.3). Render thread, at the end of a
 // world view (thermal.cpp EndHook, after the native world end, before the post stage and the HUD): the scoped soldier's
 // main view's world colour held, then the lens view's (viewport 3); the lens command after them (scope_lens.h
 // InfantryScopeLensCommand) draws the lens.

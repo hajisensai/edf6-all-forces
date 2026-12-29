@@ -1,6 +1,6 @@
 // The Grape's barrel twitching left and right under the turret camera (the user, 2026-10-06: "the modified Grape's
 // barrel twitches left and right while driving and cannot aim"), checked without the game on the Grape's own geometry
-// and mechanics (docs/camera-re.md §7a):
+// and mechanics (docs/re/camera-re.md §7a):
 //  - the gun (VEHICLE401_STRIKER.MRAB): the turret `Battery` turns about (0, 2.05, -1.23) on the hull, the barrel
 //    `Barrel` about its trunnion 0.42 m ahead and 0.2 m up of that, the muzzle 2.2 m out along it; the yaw stops at
 //    +-115 deg (car_base_constraint_data's hinge limit), the pitch at -40..+5 deg;

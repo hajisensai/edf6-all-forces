@@ -5,7 +5,8 @@
 #include <cstdint>
 
 namespace crew {
-// sidecar.cpp: the sidecar motorcycle (EDF6VC_SIDECAR.SGO, docs/sidecar-re.md): a Freed bike whose second rider stands
+void PrepareRideWarp(unsigned char* human,const float* pos) noexcept;
+// sidecar.cpp: the sidecar motorcycle (EDF6VC_SIDECAR.SGO, docs/re/sidecar-re.md): a Freed bike whose second rider stands
 // in the sidecar on foot (their own weapons), held there by the plugin. SidecarFrame after the stock input (the held
 // gunner put back, an NPC gunner taken in, the bike driven for the player in the sidecar); SidecarBoard from the board
 // button (crew.cpp FindSeatHook, before the stock seat search): true when it took the player into the sidecar (no seat
@@ -21,6 +22,8 @@ bool SidecarHoldsPlayer(const void* vehicle) noexcept;
 bool SidecarBulletPass(const void* owner,const void* target,const void* ownerCtrl) noexcept;
 // The game's warp of a human's character controller to `pos` (sidecar.cpp, as the ride exit does); false: not known.
 bool WarpHuman(unsigned char* human,const float* pos) noexcept;
+// Underground fall recovery for a human: warps to `pos` and zeroes carried fall velocity so they settle on the ground.
+bool RecoverHuman(unsigned char* human,const float* pos) noexcept;
 // A test's walk (streamworld.cpp NudgeStep): `human`'s move stick (x, z: -1..1, the camera's right and ahead or against them) in its next
 // pre-update, as the pad would give it; once. ProbeWalked: how many were taken in all.
 bool ProbeWalk(const void* human,float x,float z) noexcept;   // false: the stock's stick is not as read

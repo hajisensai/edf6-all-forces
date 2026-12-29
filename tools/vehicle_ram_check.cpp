@@ -34,6 +34,57 @@ const ram::Profile* Find(const char* name) {
 // The vehicle standing at the origin facing +z (veh+0x60: right, up, forward rows).
 constexpr float kIdentity[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
 
+void BroadPhaseChecks() {
+    constexpr float pad=2.f;
+    unsigned state=851u;
+    auto random=[&](float radius) {
+        state=1664525u*state+1013904223u;
+        return radius*(static_cast<float>(state>>8)*(1.f/8388608.f)-1.f);
+    };
+    int tested=0,rejected=0,touched=0,logged=0;
+    for(const auto& profile:ram::kProfiles)for(int pose=0;pose<16;++pose) {
+        const float yaw=random(3.14f),pitch=random(1.57f);
+        const float cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+        const float axes[12]{cy,0,-sy,0, sy*sp,cp,cy*sp,0, sy*cp,-sp,cy*cp,0};
+        ram::BodyBounds bounds(axes);
+        const float hull[3]={random(250000.f),random(3000.f),random(250000.f)};
+        float centres[ram::kMostParts][3]{};
+        for(int p=0;p<profile.count;++p) {
+            for(int j=0;j<3;++j)centres[p][j]=hull[j]+random(12.f);
+            bounds.Include(centres[p],profile.parts[p].box,pad);
+        }
+        Expect(bounds.usable,"ordinary part bounds are usable");
+        for(int n=0;n<1024;++n) {
+            const float* c=centres[n%profile.count];
+            float root[3],lock[3];
+            for(int j=0;j<3;++j) {
+                root[j]=c[j]+random(n%5==0 ? 15.f : 800.f);
+                lock[j]=n%7==0 ? c[j]-(root[j]-c[j]) : root[j]+random(14.f);
+            }
+            ++tested;
+            const bool apart=bounds.Apart(root,lock);
+            rejected+=apart;
+            for(int p=0;p<profile.count;++p) {
+                float at[3];
+                const bool hit=ram::Touches(axes,centres[p],profile.parts[p].box,pad,root,lock,at);
+                const bool nearMiss=!hit && ram::Gap(centres[p],root,lock)<=15.f;
+                touched+=hit;logged+=nearMiss;
+                Expect(!apart || (!hit && !nearMiss),"the broad phase preserves every hit and near miss");
+            }
+        }
+    }
+    Expect(rejected>tested/2 && touched>1000 && logged>1000,"checks include distant, hitting and near-miss segments");
+    std::printf("broad phase: %d segments, %d culled, %d exact hits, %d near misses\n",tested,rejected,touched,logged);
+    const float zero[3]{},left[3]{-30,0,0},right[3]{30,0,0},high[3]{31,0,0};
+    ram::BodyBounds box(kIdentity);box.Include(zero,ram::kMechFoot,pad);
+    Expect(!box.Apart(left,right) && box.Apart(right,high),"the lock may be far beyond the root");
+    float broken[16];std::memcpy(broken,kIdentity,sizeof(broken));broken[0]=0;
+    ram::BodyBounds scaled(broken);scaled.Include(zero,ram::kMechFoot,pad);
+    Expect(!scaled.Apart(right,high),"a degenerate pose always takes the old path");
+    const float huge[3]{1.e15f,0.f,0.f};
+    Expect(!box.Apart(huge,high),"large coordinates use exact path");
+}
+
 void CooldownChecks() {
     struct Hit { int target; std::uint64_t at; };
     constexpr int capacity=64;
@@ -205,6 +256,7 @@ int main() {
     FormulaChecks();
     ProfileChecks();
     ContactChecks();
+    BroadPhaseChecks();
     ChargeChecks();
     Cases();
     std::printf("\n%s (%d failed)\n",failures ? "FAILED" : "all passed",failures);

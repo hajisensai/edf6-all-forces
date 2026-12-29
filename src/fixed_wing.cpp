@@ -52,21 +52,21 @@ void Install() noexcept {
           Matches(setMass+0x1F,setTail,sizeof setTail) && Matches(inertiaFn,inertiaHead,sizeof inertiaHead);
     Log("HOOK fixed wing mass and solver=%d",ready ? 1 : 0);
 }
-void Couple(Solver& state,const unsigned char* v,void* body,float burden,bool flying,
-            const float* solved,const float* spin,float* velocity,float* rate) noexcept {
+Impulse Couple(Solver& state,const unsigned char* v,void* body,float burden,bool flying,
+               const float* solved,const float* spin,float* velocity,float* rate,bool nearGround) noexcept {
     const float mark=BodyMark(v);
     const auto* spec=JetMassOf(mark);
     if(!spec || !Wing(v) || !Prepare(body,spec->mass*std::fmax(1.0f,burden),mark,state.kilograms)) {
-        state={};return;
+        state={};return {};
     }
     state.clean=spec->mass;
-    if(!flying || !Body506ReadsSolver()){state.valid=false;return;}
+    if(!flying || !Body506ReadsSolver()){state.valid=false;state.contactAccum=0.0f;return {};}
     const auto frame=GameFrame();
-    if(frame-state.frame>1)state.valid=false; // reboarding, hold or a hand-off
+    if(frame-state.frame>1){state.valid=false;state.contactAccum=0.0f;} // reboarding, hold or a hand-off
     state.frame=frame;
     // hknpMotionProperties.gravityFactor at +8 of the wrapper's +0x60 copy.
     // The scene steps at 60 Hz, independent of how often it is rendered.
     const float fall=At<float>(static_cast<unsigned char*>(body),0x68)*(14.7f/60.0f);
-    state.Feedback(body,solved,spin,fall,velocity,rate);
+    return state.Feedback(body,solved,spin,fall,velocity,rate,nearGround);
 }
 }  // namespace crew::fixedwing

@@ -573,6 +573,8 @@ def probe_parsing() -> None:
         p = perf_report.presentmon_summary(pm)
         check(p['presents'] == 3 and p['dropped'] == 1 and abs(p['change_mean'] - 25.0) < 1e-9 and
               p['modes'] == {'Hardware: Independent Flip': 3}, 'PresentMon: display changes, not displayed (latency-2)')
+        check(p['until_count'] == 2 and p['until_p95'] == 30 and p['until_p99'] == 30 and
+              p['issued_p95'] is None, 'PresentMon only counts valid display observations')
         img = perf_report.Image.__new__(perf_report.Image)
         img.names = {}
         img.pdata = sorted([(0x111B8E0, 0x111B9E0), (perf_report.APP_FRAME, perf_report.APP_FRAME + 0x400),
@@ -628,9 +630,39 @@ def probe_parsing() -> None:
         caved = ['EDF.dll+575bd0', 'EDF6VehicleCrew.dll+40', '?+7ffd1cd8000e']
         check(perf_report.phase_of(img, caved, Cave())[0] == 'object_update',
               "a walk ended at target_grid's slot-5 cave: object_update, not outside the frame loop")
+        check(not perf_report.plugin_owns(Cave(), caved)
+              and perf_report.plugin_owns(Cave(), caved[1:])
+              and perf_report.plugin_owns(Cave(), ['EDF6VehicleCrew.dll+30'] + caved),
+              'the grid wrapper owns its own bookkeeping and nested plugin work, not the native virtual')
+        img.pdata.append((0x575bd0, 0x575c00))
+        img.pdata.sort()
+        img.starts = [b for b, _ in img.pdata]
+        img.slot_class[0x575bd0] = 'Soldier#5'
+        lines = perf_report.phases(img, [caved], 10, Cave())
+        check(any(line.endswith('Soldier#5') for line in lines), 'the class under the slot-5 wrapper remains visible')
         check(perf_report.phase_of(img, caved)[0] == 'outside the frame loop' and
               perf_report.phase_of(img, ['EDF6VehicleCrew.dll+30', '?+7ffd1cd8000e'], Cave())[0] == 'outside the frame loop',
               'without the plugin names, or under another plugin function: still outside')
+
+        with tempfile.TemporaryDirectory() as r:
+            epoch = time.mktime((2026, 11, 7, 13, 0, 0, 0, 0, -1))
+            with open(os.path.join(r, 'stacks.txt'), 'w', encoding='utf-8') as f:
+                f.write('T 1 10 EDF.dll+575bd0 EDF.dll+1199400\n' * 24)
+            with open(os.path.join(r, 'vehiclecrew.log'), 'w', encoding='utf-8') as f:
+                f.write('[13:00:06.000] ' + perf % (500, 300, 10., 100, 16., 0, 20, 0, 33, 16.7, 60, 17.) + '\n')
+                f.write('[13:00:17.000] ' + perf % (100, 200, 50., 20, 65., 90, 20, 80, 33, 25., 40, 30.) + '\n')
+            for start, end in [(11, 18), (19, 21)]:
+                windows = dict(cpu=[epoch, epoch+10], stacks=[epoch+start, epoch+end])
+                with open(os.path.join(r, 'run.json'), 'w', encoding='utf-8') as f:
+                    json.dump(dict(scenario='range:8', warm=0, windows=windows), f)
+                text = perf_report.report(r, img=img)
+                with open(os.path.join(r, 'metrics.json'), encoding='utf-8') as f:
+                    phases = json.load(f)['phases']
+                if start == 11:
+                    check(phases.get('object_update ms/step') == 25. and '50.00 ms/frame' in text,
+                          'stack attribution follows the wave when sampled, not the earlier clean window')
+                else:
+                    check(not phases and 'Only sample shares' in text, 'a short stack window cannot borrow earlier times')
 
 
 def census_scaling() -> None:
@@ -745,6 +777,21 @@ def vanilla_names() -> None:
         with open(os.path.join(re_, 'shared', 'functions', 'EDF.dll.tsv'), 'w', encoding='utf-8', newline='') as f:
             f.write('build\trva\tname\nsteam\t0x006A8B50\tWeapon_RadioContact::UpdateCall\n'
                     'other\t0x00300000\tNotThisBuild\n')
+        with open(os.path.join(code, 'function-index', 'unwind-ranges.tsv'), 'w', encoding='utf-8') as f:
+            f.write('module\tbegin_rva\tend_rva\tclassification\towner_rva\n'
+                    'EDF.dll\t0x4000\t0x4030\texact_entry\t0x4000\n'
+                    'EDF.dll\t0x4030\t0x40b0\towned_range\t0x4000\n'
+                    'EDF.dll\t0x40b0\t0x40c1\towned_range\t0x4000\n'
+                    'EDF.dll\t0x4100\t0x4200\towned_range\t0x8000\n'
+                    'EDF6.exe\t0x4300\t0x4400\towned_range\t0x4000\n')
+        split = perf_report.Image.__new__(perf_report.Image)
+        split.pdata = [(0x4000,0x4030),(0x4030,0x40b0),(0x40b0,0x40c0),(0x4100,0x4200),(0x4300,0x4400)]
+        split.starts = [b for b, _ in split.pdata]
+        split.owners = perf_report.vanilla_owners(sha, code, split.pdata)
+        check(split.owners == {0x4030: 0x4000} and split.start(0x40af) == 0x4000 and
+              split.start(0x40b0) == 0x40b0 and split.start(0x40c0) is None,
+              'native unwind ownership only for verified ranges and known function entries')
+        check(not perf_report.vanilla_owners('cd' * 32, code, split.pdata), 'ignore foreign image ranges')
         names = perf_report.vanilla_names(sha, code, re_)
         check(names == {0x6A8B50: 'Weapon_RadioContact::UpdateCall', 0x111B8E0: 'TalkScript::Run'},
               f'vanilla names: reviewed over index, this build, no address labels or other modules ({names})')
@@ -1165,6 +1212,10 @@ def wave_ready() -> None:
 
     with tempfile.TemporaryDirectory() as d:
         log = os.path.join(d, 'vehiclecrew.log')
+        fast = b'[09:10:00.500] PERFCOMBAT frames=85 steps=30 ms=500.1 worst=8.5 enemies=42 team=1 friends=12\n'
+        check([m[1] for m in perfrun.WAVE_OBJECTS.finditer(fast)] == [b'42']
+              and not perfrun.WAVE_OBJECTS.search(fast.replace(b'steps=30', b'steps=0')),
+              'a live half-second count can start a sample, a menu cannot')
         with open(log, 'wb') as f:
             f.write(b'[00:00:00.000] PERF OBJECTS enemies 30, player team 1, friends 19\n')
         during = iter((b'[00:00:10.000] PERF OBJECTS enemies 0, player team 1, friends 4\n',
@@ -1181,6 +1232,297 @@ def wave_ready() -> None:
         check(ready is None and len(polls) == 2, 'wave readiness ignores old counts and waits for a live enemy')
         with patch.object(drive, 'game_pids', return_value=[]):
             check('exited' in perfrun.wait_population(d, log, 60.0), 'game exit stops a wait for the wave')
+        with open(log, 'ab') as f:
+            f.write(b'[00:00:16.000] STREAMWORLD map AF_STREAM_RANGE: pool unusable (version): not streamed\n')
+        marks = {'windows': {'cpu': [0, 20]}}
+        perfrun.check_wave_window(gen.Plan(), {'ini': []}, marks, log)
+        check('terrain' in marks.get('error', ''), 'enemies standing on an incompatible range never validate a sample')
+
+
+def combat_capture() -> None:
+    from pathlib import Path
+    import combat_bench as cb
+    import combat_remote as remote
+    import hashlib
+    steel = {name: name.encode() for name in remote.STEEL_BINARIES}
+    entries = [f'{hashlib.sha256(blob).hexdigest()}  build/{name}' for name, blob in steel.items()]
+    check(set(remote.binary_hashes(chr(10).join(entries), remote.STEEL_BINARIES)) == set(steel),
+          'PVE steel includes the fleet plugin and linker map')
+    try:
+        remote.binary_hashes(chr(10).join(entries[:-2]), remote.STEEL_BINARIES)
+    except RuntimeError:
+        pass
+    else:
+        check(False, 'PVE steel requires the fleet plugin and matching linker map')
+    payload = {name: name.encode() for name in remote.BINARIES}
+    hashes = remote.binary_hashes('\n'.join(f'{hashlib.sha256(b).hexdigest()}  build/{name}' for name, b in payload.items()))
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        def fetch(paths, tmp):
+            for name in paths:
+                (Path(tmp)/Path(name).name).write_bytes(payload[name])
+        check(remote.publish(root, hashes, fetch) == list(payload)
+              and not remote.publish(root, hashes, None), 'PVE verifies all binaries before reuse, no duplicate transfer')
+        first, second = remote.BINARIES[:2]
+        (root/first).write_bytes(b'local')
+        (root/second).write_bytes(b'local')
+        payload[second] = b'bad'
+        try:
+            remote.publish(root, hashes, fetch)
+        except RuntimeError:
+            check((root/first).read_bytes() == b'local', 'a partial transfer publishes no mixed DLLs')
+        else:
+            check(False, 'PVE refused a corrupt cached build')
+        payload[second] = second.encode()
+        check(remote.publish(root, hashes, fetch) == [first, second], 'PVE repairs only changed local files')
+    text = 'STREAMWORLD live on AF_STREAM_RANGE: laid\nVEH v=001 403_Tank team=2 seats=[ooo] pos=(18,1,-7)'
+    check(not cb.ground_fault(text) and cb.ground_fault(text.replace(',1,', ',-598,'))
+          and cb.ground_fault('') and cb.ground_fault(text + '\nSTREAMWORLD refused'),
+          'combat requires live ground and tanks on it, including after a failed stream activation')
+    row = ('PERFCOMBAT frames=85 steps=30 ms=500.0 worst=8.0 enemies=95 team=1 friends=36 '
+           'rounds_player=8 rounds_squad=23 rounds_support=3 rounds_enemy=0 enemy_hits=4')
+    layers = 'GPUFX   layers on: shots 12 blasts 2 -> particles 101, queue full 0'
+    lines = ['[23:59:59.550] ' + row, '[23:59:59.600] ' + layers, '[00:00:00.050] ' + row,
+             '[00:00:00.500] ' + layers.replace('101,', '203,'), '[00:00:01.550] ' + row]
+    seen = cb.activity(lines, 86399.5, 1.5)
+    check(seen['measured_s'] == .5 and seen['events']['rounds_player'] == 8 and seen['events']['enemy_hits'] == 4
+          and seen['layers']['particles'] == 102, 'whole combat periods and particle deltas across midnight')
+    check(cb.activity(lines[:2], 86399.5, 1.5)['layers']['particles'] == 0, 'a pre-existing particle total proves no new emission')
+    tags = cb.activity(['[23:59:59.521] PERFHIT enemy=outside', lines[0],
+                        '[23:59:59.900] PERFHIT enemy=app:/object/GIANTANT01.sgo', lines[2],
+                        '[00:00:00.501] PERFHIT enemy=partial'], 86399.5, 1.5)
+    check(tags['enemy_hits_by_kind'] == {'giantant01': 1}, 'attribute real hits only within completed combat periods')
+    grouped = cb.activity([lines[0], '[23:59:59.900] PERFHIT enemy=app:/object/GIANTANT01.sgo',
+                           '[23:59:59.911] PERFHIT enemy=giantant01 n=3', lines[2]], 86399.5, 1.5)
+    check(grouped['enemy_hits_by_kind'] == {'giantant01': 4}, 'legacy grouped hit count')
+    first = lines[0]+' period=10 unlisted=4 sources=-'
+    second = lines[2]+' period=11 unlisted=1 sources=giantant01:3'
+    third = '[00:00:00.550] '+row+' period=12 unlisted=2 sources=giantspider01:2'
+    clean = cb.activity([first, second, third], 86399.5, 1.5)
+    check(clean['events']['enemy_hits'] == 8 and clean['enemy_hits_by_kind'] == {'giantant01': 3, 'giantspider01': 2}
+          and clean['unlisted_hits'] == 3 and clean['hit_batches'] == 2 and clean['invalid_hit_batches'] == 0,
+          'two complete batches agree across midnight')
+    for roster, groups in cb.ROSTERS.items():
+        names = ','.join(f'{kind}:{count}' for kind, count, *_ in groups)
+        all_hits = cb.activity([first, lines[2].replace('enemy_hits=4','enemy_hits=97')+' period=11 unlisted=0 sources='+names],
+                               86399.5, 1.5)
+        check(all_hits['enemy_hits_by_kind'] == {kind: count for kind, count, *_ in groups}
+              and all_hits['unlisted_hits'] == all_hits['invalid_hit_batches'] == 0, f'attribution of five groups in {roster}')
+    missing = cb.activity([first, third], 86399.5, 1.5)
+    check(not missing['periods'] and missing['invalid_hit_batches'] == 1, 'no carryover across missing boundary')
+    for broken in ('', 'bad', 'giantant01:2', 'giantant01:1,giantant01:2', 'giantant01:4'):
+        invalid = cb.activity([first, second.replace('giantant01:3', broken), third], 86399.5, 1.5)
+        check(invalid['invalid_hit_batches'] == 1 and invalid['events']['enemy_hits'] == 8
+              and invalid['enemy_hits_by_kind'] == {'giantspider01': 2}, 'opaque or incomplete sources '+broken)
+    duplicate = cb.activity([first, second, second, third], 86399.5, 1.5)
+    check(duplicate['events']['enemy_hits'] == 8 and duplicate['enemy_hits_by_kind'] == clean['enemy_hits_by_kind'],
+          'same-timestamp duplicate cannot double count a batch')
+    outside = cb.activity([first, second, third], 86400., .6)
+    check(outside['events']['enemy_hits'] == 4 and outside['enemy_hits_by_kind'] == {'giantspider01': 2},
+          'first row is a boundary even when its source names are present')
+
+    load = cb.activity([lines[0], lines[2]+' late=2 cpu=1.25 other=1.5',
+                        '[00:00:00.550] '+row+' late=15 cpu=1.50 other=6.25'], 86399.5, 1.5)
+    profile = cb.load_profile(load['periods'], 16)
+    check(profile['light']['late'] == 2 and profile['busy']['frames'] == 85 and profile['busy']['missed_pct'] == 17.65
+          and not cb.load_profile(seen['periods'], 16), 'correlate attacks and machine load, preserve legacy measurements')
+    limit = ('PERF LIMIT step=1 late=1 n=2 crossed=1/1/0 ms=6.7 before=5.8 fence=0.8 tail=0.1 app=0.9 draw=0.2 '
+             'step_ms=4.7 phases=0.2/1.5/0.9/1.9/0.2')
+    stamps = ['[23:59:59.550] PERF170 frames=900', '[23:59:59.551] ' + limit, '[00:00:04.550] PERF170 frames=900',
+              '[00:00:04.551] ' + limit + ' game_cpu=2/1/5.0 views=1/4.0/3.9 detail=0.7/0.1/0.6/0.2/0.3/0.01',
+              '[00:00:09.550] PERF170 frames=900', '[00:00:09.552] ' + limit + ' game_cpu=1/0/3.5 views=0/0.0/0.0']
+    cost = cb.activity(stamps, 86399.5, 11)['limits']['step_late']
+    check(cost['n'] == 4 and cost['game_late'] == 2 and cost['game_samples'] == 3 and cost['game_cpu_late'] == 1
+          and cost['game_cpu'] == 4.5 and cost['view_cpu'] == 3.9 and cost['view_wall'] == 4.0
+          and cost['detailed'] == 2 and cost['bullet_batch'] == .7 and cost['perf_report'] == .01,
+          'only full periods with weighted CPU observations, including missing views')
+    legacy = cb.activity(stamps[:3] + ['[00:00:04.552] ' + limit], 86399.5, 11)['limits']['step_late']
+    check(legacy['physics'] == .9 and 'view_cpu' not in legacy, 'original frame splits remain readable')
+    particles = 'PERF PARTICLE 900 frames: 782 updates (0.9/frame, peak 21/step), 780 ran, 2 skipped (0.3%), 1 emitters capped'
+    fx = cb.activity(stamps[:1] + ['[23:59:59.552] ' + particles] + stamps[2:4] +
+                     ['[00:00:04.570] ' + particles], 86399.5, 11)['native_fx']
+    check(fx == dict(frames=900, total=782, peak=21, ran=780, skipped=2, capped=1),
+          'read actual particle skips for complete frame windows')
+    setup = cb.render_setup('FRAMERATE display 160 Hz, cap 200:\nSCENEPOOL installed: 4 worker threads\n'
+                            'PERF RENDER swap chain 3840x2160 0/0 Hz, 2 buffer(s), swap effect 0, flags 0x0, windowed 1, samples 8\n'
+                            'HAVOKMT 7 worker threads process the physics task queue\nHAVOKMT worker threads 7 -> 4 (ini HavokWorkers=4, stock 7)')
+    check(setup['scene_workers'] == setup['havok_workers'] == 4 and setup['swap_samples'] == 8
+          and setup['display_hz'] == 160 and setup['cap'] == 200, 'actual worker counts, display refresh and swap chain samples')
+    check(cb.render_setup('PERF CORE game=14 previous=6\nPERF CORE render=12 previous=5')['hints']
+          == {'game': 14, 'render': 12}, 'verify both soft scheduler hints independently')
+    game_hint = '[15:08:33.173] PERF CORE game=14 previous=10'
+    render_hint = '[15:08:33.176] PERF CORE render=12 previous=1'
+
+    def both_hints(*rows, settings=('PerfPreferCores=1',)):
+        return cb.core_hints_confirmed(settings, cb.render_setup('\r\n'.join(rows))['hints'])
+
+    check(both_hints(game_hint, '[15:08:33.176] HOOK perf present=1', render_hint)
+          and both_hints(render_hint, game_hint.replace('=14 ', '=0 ')), 'timestamped startup hints, either order, including CPU zero')
+    check(not both_hints(game_hint) and not both_hints(game_hint, 'PERF CORE no hint for render')
+          and not both_hints(game_hint, render_hint.replace('=12 ', '=14 ')), 'missing, denied or identical hints cannot pass')
+    check(not both_hints(game_hint, render_hint, game_hint) and not both_hints(game_hint, render_hint, 'PERF CORE no hint for game')
+          and all(not both_hints(game_hint, render_hint.replace('=12 ', '=' + bad + ' ')) for bad in ('d', '12x', '-1', '64')),
+          'ambiguous or malformed scheduler evidence cannot pass')
+    check(not both_hints(game_hint, render_hint, settings=())
+          and not both_hints(game_hint, render_hint, settings=('PerfPreferCores=1', 'PerfPreferCores=0')),
+          'scheduler A/B needs the requested setting and matching log evidence')
+    import combined_bench
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root/'run.json').write_text(json.dumps(dict(windows=dict(cpu=[0, 11]), start_tod=86399.5, deployed=0)))
+        (root/'vehiclecrew.log').write_text('\n'.join(stamps).replace('frames=900',
+            'frames=2 late=2 elapsed_ms=13.4 stepped=2 late_stepped=2 stepped_ms=13.4 catchup=0 max=6.7'))
+        budget = combined_bench.summarize170(root)
+        check(cb.covers_budget({'step_late': cost}, budget) and not cb.covers_budget({'draw_late': cost}, budget)
+              and not cb.covers_budget({'step_late': dict(cost, tail_late=1)}, budget),
+              'complete frames, step classification and crossing counts must agree with the compact budget')
+    slow = 'SLOW FRAME 123 456 71.4 ms, 3 steps: app 0.4, draw 0.8, steps 13.4, fence 56.6, tail 0.0'
+    events = cb.activity(['[23:59:59.520] ' + slow, '[00:00:00.500] ' + slow, '[00:00:01.500] ' + slow], 86399.5, 1.5)
+    check(len(events['slow']) == 1 and events['slow'][0]['fence_ms'] == 56.6,
+          'slow frame split excludes loading and subsequent stack sampling')
+    for roster, groups in cb.ROSTERS.items():
+        check(sum(g[1] for g in groups) == 97, f'preserve population in {roster}')
+        for scale in (1, 2, 4):
+            mission = cb.mission(scale, roster)
+            script = mission['MISSION.AC'].decode('utf-8-sig')
+            check(all(f'Preload("app:/object/{enemy}.sgo", -1)' in script and
+                      f'"app:/object/{enemy}.sgo", {n*scale}, 1.0, true' in script for enemy, n, *_ in groups),
+                  f'every {roster} group preloaded and scaled by {scale}')
+
+
+def combat_batch() -> None:
+    """Exercise the CLI, including the PVE lease and file paths. Never launch a process or contact a host."""
+    from pathlib import Path
+    from unittest.mock import patch
+    import hashlib
+    import subprocess
+    import combat_bench as cb
+    import combat_remote as remote
+    import drive
+    import gamelease
+    import gamedir
+
+    plan = ('ranger', 'wing', 'fencer')
+    files = {name: ('fixture-' + name).encode() for name in remote.BINARIES}
+    hashes = {name: hashlib.sha256(blob).hexdigest() for name, blob in files.items()}
+    players, commands, downloads, transfers = [], [], [], []
+
+    def capture(game, folder, seconds, crew, **kw):
+        folder.mkdir(exist_ok=False, parents=True)
+        players.append(kw['soldier'])
+        cb.dump(folder/'run.json', dict(sha256=hashes[remote.BINARIES[0]], soldier=kw['soldier'], drive_rc=0,
+                game_running=False, unrestored=[], engine_sha256='engine',
+                files={path.removeprefix('Mods/'): value for path, value in hashes.items() if path.startswith('Mods/')}))
+        (folder/'vehiclecrew.log').write_text('capture')
+        return 0
+
+    def result(folder, stable=True, valid=True):
+        budget = dict(periods=2, passed_periods=1+int(stable), fps=181., missed_pct=.2 if stable else 2., worst_ms=9.)
+        cb.dump(folder/'combat.json', dict(sha256=hashes[remote.BINARIES[0]], valid=valid, stable170=stable and valid,
+                                           budget=budget, missing=[] if valid else ['contended']))
+        cb.dump(folder/'budget170.json', dict(windows=[dict(passed=True),dict(passed=stable)]))
+        (folder/'summary.md').write_text('report')
+        return int(not valid)
+
+    def ssh(host, command, **kw):
+        commands.append(command)
+        output = ''
+        if 'rev-parse --verify HEAD' in command:
+            output = '1234\n'
+        if 'sha256sum ' in command:
+            output = ''.join(f'{v}  build/{k}\n' for k,v in hashes.items()).encode()
+        if 'ls -1 ' in command:
+            output = 'combat.json\nsummary.md\nbudget170.json\n'
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    def scp(args, **kw):
+        assert args[0] == 'scp'
+        target = args[-1]
+        names = [Path(arg).name for arg in args[2+len(remote.rc.SSH_OPTS):-1]]
+        if str(target).startswith('fixture:'):
+            transfers.append(names)
+        elif 'combat.json' in names:
+            result(Path(target), stable=players[-1] != 'wing')
+        else:
+            downloads.extend(names)
+            for name, blob in files.items():
+                (Path(target)/Path(name).name).write_bytes(blob)
+        return subprocess.CompletedProcess(args, 0)
+
+    def git(*args):
+        return {('rev-parse', 'HEAD'):'1234', ('rev-parse', 'HEAD:pylib'):'abc'}.get(args,'')
+
+    with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+        root = Path(temp)
+        build = root/'build'
+        (build/'combat-range-abc').mkdir(parents=True)
+        dll = build/remote.BINARIES[0]
+        cb.dump(build/'pve-combat.json', dict(ssh='fixture', host_ssh='host', worktrees='wt', repo='repo',
+                                               lease_cmd='lease', env={'EDF6_DIR':'game'}))
+        with (patch.object(cb,'ROOT',root), patch.object(remote,'ROOT',root),
+              patch.object(remote.rc,'ssh',ssh), patch.object(remote.rc,'_git',git),
+              patch.object(remote.subprocess,'run',scp), patch.object(perfrun,'DEFAULT_DLL',str(dll)),
+              patch.object(gamedir,'find_or_dev',return_value=str(root)), patch.object(cb,'collect',capture),
+              patch.object(drive,'test_mount',return_value=contextlib.nullcontext()),
+              patch.object(gamelease,'lease',return_value=contextlib.nullcontext()),
+              patch.object(cb,'report',side_effect=result)):
+            def run(name, *args):
+                with patch.object(sys,'argv',['combat_bench.py','--out',str(root/name),*args]):
+                    return cb.main()
+            def batch(name):
+                return json.loads((root/name/'batch.json').read_text('utf8'))
+            cases = []
+            cases.append((run('pve','--pve','--quick','--soldier','all','--repeat','2') == 0 and
+                          tuple(players) == plan*2 and len(transfers) == 6 and
+                          all(data == ['run.json','vehiclecrew.log'] for data in transfers) and
+                          len(downloads) == 4 and sum('cmake --build' in x for x in commands) == 1 and
+                          sum('lease acquire' in x for x in commands) == sum('lease release' in x for x in commands) == 1,
+                          'PVE repeats transfer four binaries once, six isolated raw captures, one build and lease'))
+            pve = batch('pve')
+            cases.append((pve['valid'] and not pve['stable170'] and pve['runs'][1]['failed_windows']==[2] and
+                          len(pve['runs']) == 6 and (root/'pve/06-fencer/summary.md').is_file(),
+                          'one missed window remains visible in a complete, valid batch'))
+            cases.append((run('single','--pve') == 0 and (root/'single/combat.json').is_file() and
+                          not (root/'single/batch.json').exists() and len(downloads) == 4,
+                          'single PVE run keeps its original layout and reuses all four files'))
+            cases.append((run('collect','--collect-only','--repeat','2') == 0 and
+                          batch('collect')['stable170'] is None and batch('collect')['captured'],
+                          'local capture-only series cannot claim stability before analysis'))
+            launches = len(players)
+            cases.append((run('unused','--report',str(root/'collect')) == 0 and
+                          batch('collect')['stable170'] and len(players) == launches,
+                          'local batch reanalysis reads every member without a new launch'))
+            cases.append((run('regular','--quick','--soldier','all') == 0 and batch('regular')['stable170'] and
+                          tuple(players[-3:]) == plan, 'local three-soldier quick run'))
+            def broken(folder, soldier):
+                capture(None,folder,15,dll,soldier=soldier)
+                if soldier=='wing':
+                    data=json.loads((folder/'run.json').read_text('utf8'))
+                    cb.dump(folder/'run.json',dict(data,unrestored=['Plugins/EDF6VehicleCrew.ini']))
+                return 0
+            cases.append((cb.sample_batch(root/'broken',plan,broken,result) == 1 and
+                          batch('broken')['remaining']==['fencer'] and not batch('broken')['valid'] and
+                          not (root/'broken/03-fencer').exists(), 'restore failure stops before another game launch'))
+            def capture_folder(folder, soldier):
+                return capture(None,folder,15,dll,soldier=soldier)
+            def contended(folder):
+                return result(folder,valid='wing' not in folder.name)
+            cases.append((cb.sample_batch(root/'missing',plan,capture_folder,contended) == 1 and
+                          batch('missing')['complete'] and not batch('missing')['valid'] and
+                          batch('missing')['runs'][1]['missing']==['contended'],
+                          'an invalid measurement remains in the batch even if later rounds pass'))
+            def altered(folder,soldier):
+                capture_folder(folder,soldier)
+                if soldier=='wing':
+                    data=json.loads((folder/'run.json').read_text('utf8'))
+                    data['files']['Plugins/EDF6AutoTurret.dll']='changed'
+                    cb.dump(folder/'run.json',data)
+                return 0
+            cases.append((cb.sample_batch(root/'mixed',plan,altered,result) == 1 and
+                          not batch('mixed')['valid'] and not (root/'mixed/03-fencer').exists(),
+                          'a new companion plugin cannot silently enter a repeated comparison'))
+    for good, label in cases:
+        check(good, label)
 
 
 def legs_run() -> None:
@@ -1659,6 +2001,8 @@ rewrite_files()
 legs_options()
 legs_logs()
 wave_ready()
+combat_capture()
+combat_batch()
 legs_run()
 flip_run()
 contention_run()

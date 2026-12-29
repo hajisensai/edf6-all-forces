@@ -1,4 +1,4 @@
-// How many engine voices XAudio2 carries, and at what CPU (docs/feature-wt-sound.md 「声道的上限」, 2026-11-27): the
+// How many engine voices XAudio2 carries, and at what CPU (docs/plans/feature-wt-sound.md 「声道的上限」, 2026-11-27): the
 // plugin's own path (jetaudio.cpp: its engine, its master voice and limiter, its loops opened as OpenWtLoop opens them,
 // set every frame as SetLoop sets them) with the jet's War Thunder rear recording (assets/sound/wt/jet_max_rear_1.wav),
 // N voices at once for a few seconds each, every one silent (placed at gain 0: XAudio2 mixes it all the same).

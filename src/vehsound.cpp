@@ -1,10 +1,10 @@
 // The vehicles' sounds (the user, 2026-10-06: "add or change the sounds: the engine and the turret turning, the shell
 // loading and the case thrown out, and a more powerful main gun", then "the vehicles' sounds: change the like ones too";
-// ini VehicleSound, docs/sound-re.md §9). Every vehicle the plugin sees (its input, crew.cpp InputHook) is heard through
+// ini VehicleSound, docs/re/sound-re.md §9). Every vehicle the plugin sees (its input, crew.cpp InputHook) is heard through
 // the plugin's own voices (jetaudio.cpp, the clips made in vsynth.h, the mix decided in vehmix.h), placed at the camera
 // as the jets' engines are (SoundAt: panned to the ears, the Doppler ratio, the air's dulling far off):
 //  - the engine (the CarBase classes: the tanks, the Kepler and the howitzer, the Titan, the Maser, the Grape and the
-//    trucks, the Naegling, the bikes and the sidecar): War Thunder's layered engines (sound_engine.h, docs/feature-wt-
+//    trucks, the Naegling, the bikes and the sidecar): War Thunder's layered engines (sound_engine.h, docs/plans/feature-wt-
 //    sound.md 「引擎」): a gas turbine, a diesel or a petrol engine by its class (engine::kDrives), its layers cross-faded
 //    over the rpm and the load (the rpm from its speed through a gearbox, the load the stock engine's own +0x1A80) and
 //    pitched with the rpm, the diesel's load switch and hiss, the petrol's revving; its running gear's (tracks or
@@ -63,6 +63,9 @@
 #include "layout.h"
 #include "surround.h"
 #include "sound_event.h"
+#include "autocannon_burst.h"
+#include "gun_punch_weapon.h"
+#include "stores.h"
 #include "memory.h"
 #include "vecmath.h"
 #include "edf/weapon.h"
@@ -88,11 +91,11 @@ constexpr std::size_t kEngineHandles[3]={0x1A40,0x1A50,0x1A60};
 constexpr std::size_t kAimTable=0x1A38,kAimTableData=0x1A48,kAimTableCount=0x1A58,kAimEntry=0xB0;
 constexpr unsigned kAimTableVtable=0x17DDEA8;
 constexpr int kMostAimSounds=6;
-// The weapon (docs/hud-re.md §7, vhud.cpp): FireSe's preset, the handle its loop plays on, FireInterval (frames), the
+// The weapon (docs/re/hud-re.md §7, vhud.cpp): FireSe's preset, the handle its loop plays on, FireInterval (frames), the
 // wait to the next shot (frames left, a float), ReloadTime and its frames left.
 constexpr std::size_t kFirePreset=0x380,kFireLoop=0xE28,kFireInterval=0x36C,kCooldown=0xE0C,kReloadTime=0x20C,kReloadLeft=0xE68;
 // ...and what stands for its calibre (vehmix.h GunFacts): FireBurstCount, AmmoDamage, AmmoExplosion; the factory of the
-// physical case it throws (ShellCase's class: null with none, docs/sound-re.md §9.5); the shot count it was sent
+// physical case it throws (ShellCase's class: null with none, docs/re/sound-re.md §9.5); the shot count it was sent
 // (+0x1544, stored by 0x690420) and the shots its own copy fired (+0xBD0: 0x690420 counts them up, a local shot sends it).
 constexpr std::size_t kFireBurst=0x370,kWeaponDamage=0x89C,kWeaponBlast=0x8B0,kCaseFactory=0x4E0,kWeaponShots=0x1544,kWeaponFired=0xBD0;
 // The seat's aim: its params {brake, accel, top rate} and each axis' rate (rad a frame), turretcam.h AxisStep.
@@ -118,6 +121,7 @@ struct Saved { unsigned char cues[kCueBytes]; bool held; const unsigned char* wh
 struct Gun {
     const unsigned char* w;
     vmix::Bore bore;
+    float calibre;            // mm: a sample gun's (gun_punch.h), 0: heard as before
     bool stockCase;           // it throws a physical case of its own (kCaseFactory): no case sound of ours
     Saved fire;
     std::int32_t ammo,shots;  // its rounds, the shot count it was sent (kWeaponShots)
@@ -149,6 +153,8 @@ struct Vehicle {
     bool moving;
     int guns;
     Gun gun[kMostGuns];
+    autocannon::Burst burst;              // its sample autocannons together
+    float burstCalibre;                   // mm: the last report's
 };
 Vehicle vehicles[kVehicles]{};
 // Each vehicle's past (vehicles[i]'s), for the speed of sound, 46 KB each: on the heap from the first engine heard,
@@ -167,7 +173,7 @@ bool sigOk=false,stopOk=false,broken=false;
 ULONGLONG frameDone=0;
 // The game's time as this step began (VehicleSoundAt's `ms`): one "now" for the whole step. GameMs reads the tick count,
 // which moves on whenever it likes: read again in the middle of a step (or after the recorder's work, trace_rec.cpp) a clip
-// due then is played a frame early or late, and the recording's replay cannot say which (docs/trace-replay.md).
+// due then is played a frame early or late, and the recording's replay cannot say which (docs/notes/trace-replay.md).
 ULONGLONG stepMs=0;
 
 struct Sig { unsigned rva; unsigned char bytes[16]; std::size_t size; };
@@ -404,7 +410,7 @@ void PlayEvent(const wtevent::Event& e,const float* at,const float* vel,float vo
         for(auto& f:pending)if(f.clip<0){q=&f;break;}
         if(!q)break;   // more on their way than kPending: the rest are not heard
         *q=Pending{h[i].clip,true,wtevent::Next(rotation,h[i].clip),
-                   audio::Heard{gain,p.side,p.front,spread,ratio*h[i].ratio,h[i].cutoff,h[i].sub},
+                   audio::Heard{gain,p.side,p.front,spread,ratio*h[i].ratio,h[i].cutoff,h[i].sub,h[i].play},
                    now+static_cast<ULONGLONG>((p.distance/vmix::kSoundSpeed+h[i].after)*1000.0f)};
         if(!queued++)first=q->heard;
     }
@@ -585,12 +591,21 @@ void TurretStep(unsigned char* v,Vehicle& s) noexcept {
 }
 
 // --- The guns ---
+// The calibre of weapon `w` when it is one of the sample guns (gun_punch.h), else 0.
+float SampleCalibre(const unsigned char* w) noexcept {
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(w,&length);
+    RoundModel m{};
+    return file && ReadRound(w,&m) ? punch::CalibreOn(w,std::wstring_view(file,length),m.speed) : 0.0f;
+}
 Gun* GunFor(unsigned char* v,Vehicle& s,const unsigned char* w) noexcept {
     for(int i=0;i<s.guns;++i)if(s.gun[i].w==w)return &s.gun[i];
     if(s.guns>=kMostGuns)return nullptr;
     Gun& g=s.gun[s.guns++];
     g=Gun{};
-    g.w=w;g.bore=BoreOfWeapon(v,w);g.stockCase=At<const void*>(w,kCaseFactory)!=nullptr;
+    g.w=w;g.bore=BoreOfWeapon(v,w);
+    if(g.bore!=vmix::Bore::stock && (g.calibre=SampleCalibre(w))>0.0f)g.bore=vmix::PowderBore(g.bore);
+    g.stockCase=At<const void*>(w,kCaseFactory)!=nullptr;
     g.ammo=At<std::int32_t>(w,kWeaponAmmo);g.shots=At<std::int32_t>(w,kWeaponShots);g.wait=WaitOf(w);g.total=g.wait;g.since=1e9f;
     return &g;
 }
@@ -625,16 +640,13 @@ void CaseOf(const Gun& g,const vmix::Profile& pf,const float* at,const float* ve
 }
 // A gun's loader: its calibre's steps, each as its time comes in the wait (the fire interval +0xE0C after a shot, the
 // magazine's reload +0xE68 once empty: the stock gauge's counters, vhud.cpp).
-void Loader(const unsigned char* w,const Gun& g,const vmix::Profile& pf,const float* at,const float* vel,bool shot,float before,
-            float sinceBefore) noexcept {
-    const float reloadVol=Volume(Cfg().vehicleReloadVolume);
-    if(reloadVol<=0.0f || pf.steps<=0)return;
+unsigned LoaderCues(const unsigned char* w,const Gun& g,const vmix::Profile& pf,float reloadVol,bool shot,float before,
+                    float sinceBefore) noexcept {
+    if(reloadVol<=0.0f || pf.steps<=0)return 0;
     // The steps run in the gun's cycle: its interval, or the whole wait when longer (the magazine's last round: its own
     // wait is the short one before the reload begins).
     const float cycle=std::fmax(g.total,static_cast<float>(At<std::int32_t>(w,kFireInterval)));
-    const unsigned cues=vmix::ReloadCues(pf,before,g.wait,cycle,shot ? -1.0f : sinceBefore,g.since);
-    for(int i=0;i<pf.steps;++i)
-        if(cues&(1u<<i))Cue(pf.step[i].clip,at,vel,reloadVol*kReloadShare,pf.step[i].pitch);
+    return vmix::ReloadCues(pf,before,g.wait,cycle,shot ? -1.0f : sinceBefore,g.since);
 }
 // A rapid gun's frame: each round its War Thunder grains (sound_event.h MgFor: the MG42's for a fast gun, the M2's
 // else), its tail when it stops; the cases raining open while it fires.
@@ -656,6 +668,37 @@ void Rapid(const unsigned char* w,Gun& g,const vmix::Profile& pf,const float* at
     Set(g.brass,pf.casing.clip,close,HeardAt(p,vol*vmix::kBrassShare*vmix::Falloff(p.distance,kReloadRef,1.3f),
                                              vmix::BurstRatio(frames,vsynth::kBrassRate)));
 }
+// The sample autocannons of a vehicle this frame: those there (their muzzles' mean: the echo's place) and those firing.
+struct Autocannons {
+    int guns=0,barrels=0;
+    float mean[3]{},firing[3]{};
+    float calibre=0.0f,interval=0.0f;
+    const Gun* first=nullptr;   // the first firing: its case
+    void Add(const Gun& g,const float* at,bool shot) noexcept {
+        ++guns;
+        for(int i=0;i<3;++i)mean[i]+=at[i];
+        if(!shot)return;
+        ++barrels;
+        for(int i=0;i<3;++i)firing[i]+=at[i];
+        const float wait=static_cast<float>(At<std::int32_t>(g.w,kFireInterval));
+        if(!first || wait<interval)interval=wait;
+        if(g.calibre>calibre)calibre=g.calibre;
+        if(!first)first=&g;
+    }
+};
+void AutocannonStep(Vehicle& s,const Autocannons& a,float frames) noexcept {
+    if(!a.guns)return;
+    const autocannon::Step step=autocannon::Next(s.burst,frames,a.barrels,a.interval);
+    if(!step.round && !step.tail)return;
+    const float n=static_cast<float>(step.round ? a.barrels : a.guns);
+    const float* const sum=step.round ? a.firing : a.mean;
+    const float at[3]={sum[0]/n,sum[1]/n,sum[2]/n};
+    if(step.round)s.burstCalibre=a.calibre;
+    wtevent::Event e=step.round ? wtevent::Autocannon(a.calibre,step.frames/60.0f) : wtevent::AutocannonTail(s.burstCalibre);
+    e.db+=step.db;
+    PlayEvent(e,at,s.vel,GroupVolume(vmix::Group::mg));
+    if(step.round)CaseOf(*a.first,vmix::ProfileFor(a.first->bore),at,s.vel);
+}
 void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
     if(!WeaponStatusOk())return;
     const unsigned seats=SeatCount(v);
@@ -663,6 +706,7 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
     constexpr int kBores=static_cast<int>(vmix::Bore::count);
     bool fired[kBores]{};
     float firedAt[kBores][3]{};
+    Autocannons autocannons{};
     for(unsigned si=0;si<seats && si<8;++si) {
         const unsigned char* const seat=SeatAt(v,si);
         const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
@@ -686,9 +730,25 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             if(wait>before+1.0f)g->total=wait;   // a new wait: a shot's interval, or the magazine's reload begun
             g->since=shot ? 0.0f : g->since+frames;
             g->ammo=ammo;g->shots=sent;g->wait=wait;
+            if(vol<=0.0f && g->calibre>0.0f)s.burst={};   // no echo owed for what was not heard
+            if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
+            const bool layered=g->calibre>0.0f && pf.fire==vmix::Fire::round;   // a sample autocannon: AutocannonStep
+            const float reloadVol=Volume(Cfg().vehicleReloadVolume);
+            const unsigned cues=LoaderCues(w,*g,pf,reloadVol,shot,before,sinceBefore);
+            // Account for every shot, wait and remote transition above. Only
+            // dereference muzzle bones if a consumer actually needs a point.
+            // Burst tails and the whole autocannon group still use this
+            // frame's real muzzle positions, even on a frame with no shot.
+            if(!shot && !cues && !layered) {
+                if(pf.fire!=vmix::Fire::burst)continue;
+                if(!g->firing && !vmix::Firing(g->since,static_cast<float>(At<std::int32_t>(w,kFireInterval)))) {
+                    CloseLoop(g->burst);CloseLoop(g->brass);
+                    continue;
+                }
+            }
             float at[3],dir[3];
             if(!edf::MeanMuzzle(w,64,at,dir))std::memcpy(at,v+kPosition,12);
-            if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
+            if(layered)autocannons.Add(*g,at,shot);
             SoundPlace p{};
             switch(pf.fire) {
             case vmix::Fire::report:
@@ -698,14 +758,16 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
                 Rapid(w,*g,pf,at,s.vel,vol,shot);
                 break;
             case vmix::Fire::round:
-                if(shot && SoundAt(at,s.vel,&p))Later(pf.nearClip,p,vol*pf.share*vmix::Falloff(p.distance,pf.ref,1.0f),0.0f);
+                if(shot && !layered && SoundAt(at,s.vel,&p))Later(pf.nearClip,p,vol*pf.share*vmix::Falloff(p.distance,pf.ref,1.0f),0.0f);
                 break;
             default: break;
             }
-            if(shot)CaseOf(*g,pf,at,s.vel);
-            Loader(w,*g,pf,at,s.vel,shot,before,sinceBefore);
+            if(shot && !layered)CaseOf(*g,pf,at,s.vel);
+            for(int j=0;j<pf.steps;++j)
+                if(cues&(1u<<j))Cue(pf.step[j].clip,at,s.vel,reloadVol*kReloadShare,pf.step[j].pitch);
         }
     }
+    AutocannonStep(s,autocannons,frames);
     const float gunVol=GroupVolume(vmix::Group::main);
     for(int b=0;b<kBores;++b)
         if(fired[b]) {

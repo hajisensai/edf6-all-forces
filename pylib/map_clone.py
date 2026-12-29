@@ -1,7 +1,7 @@
 """A city ground block placed several times made one model per placement, so that each placement can be dug alone.
 
 A model placed twice is one sgm::res::ModelResource and one set of collision shapes in the game (the map loader keys
-both by the def's name: the RAB member `<model>.mdb`, the MAD bodies `<model>.<node>`; docs/map-format.md), so a pit in
+both by the def's name: the RAB member `<model>.mdb`, the MAD bodies `<model>.<node>`; docs/notes/map-format.md), so a pit in
 one placement would be in all of them (map_underlay.MapLookup.diggable). Here every placement but the first of such a
 block gets a model of its own, the same block under another name `<model>_edf6dig<k>` (k = 1, 2, ...):
 

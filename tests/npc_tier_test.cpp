@@ -1,4 +1,4 @@
-// npc_tier.h offline (docs/feature-npc-weapon-tier.md): the tier table's shape, the one-tier-down rule, the requester's
+// npc_tier.h offline (docs/plans/feature-npc-weapon-tier.md): the tier table's shape, the one-tier-down rule, the requester's
 // base weapon, the 64-bit arms word and the CreateObject path. No game.
 #include "npc_tier.h"
 #include <cstdio>
@@ -134,9 +134,9 @@ void Path() {
         Check(ArmsPath(static_cast<SupportWeapon>(r.kind),x,out,96)>0,"every row's path fits the soldier's buffer");
     }
 }
-// 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer kind's two hands from the requester's Fencer loadout.
+// 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a Fencer kind's two hands from the requester's Fencer loadout.
 void HandWeapons() {
-    // The table: every Fencer hand weapon once (docs/weapons.csv categories 200-205), every series weapon of a Fencer kind
+    // The table: every Fencer hand weapon once (docs/data/weapons.csv categories 200-205), every series weapon of a Fencer kind
     // among them, the path of each fits the soldier's buffer.
     Check(kFencerHandCount==216,"216 Fencer hand weapons");
     std::set<int> ids;
@@ -211,7 +211,7 @@ void FileNames() {
     for(const auto& h:npctier::kFencerHands)Check(id(h.sgo)==h.id,"every hand row's name is its id");
 }
 
-// The mission's support level caps the pick (docs/feature-npc-weapon-tier.md 2.6).
+// The mission's support level caps the pick (docs/plans/feature-npc-weapon-tier.md 2.6).
 void Cap() {
     Check(UiLevel(0)==0 && UiLevel(20)==0 && UiLevel(400)==10 && UiLevel(850)==21 && UiLevel(1570)==39 && UiLevel(1970)==49,
           "the UI level: raw x 25 truncated");

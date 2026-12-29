@@ -18,6 +18,7 @@
 //    broadcasts 'AMFZ' over object_net (room protocol 58) for vehicles. Infantry send a player-owned IFFZ snapshot on the input lane.
 #include "ammo_ballistics.h"
 #include "ammo_net.h"
+#include "edf41classes.h"
 #include "foot_fuze_net.h"
 #include "command_identity.h"
 #include "edf/seat.h"
@@ -299,6 +300,61 @@ std::vector<SpallEvent> pendingSpalls;
 std::vector<ChipHit> pendingChips;
 SRWLOCK spallLock=SRWLOCK_INIT;
 
+// Spawn only on the simulation tick, outside both the stock hit recorder and the spawn hook.
+enum class SecondaryKind { sabot, bounce, fins };
+struct Secondary {
+    WeakRef owner;
+    std::int32_t team;
+    SecondaryKind kind;
+    float origin[3],axis[3],damage,speed;
+};
+std::vector<Secondary> pendingSecondary;
+
+void FireSecondary(const Secondary& s) noexcept {
+    if(!edf41c::Ready() || objref::Identity(s.owner.Ref())!=objref::Life::present ||
+       !IsOnlineAuthority(s.owner.Obj()))return;
+    const bool bounce=s.kind==SecondaryKind::bounce;
+    const bool fins=s.kind==SecondaryKind::fins;
+    alignas(16) float frame[16];
+    edf41c::AimMatrix(s.origin,s.axis,frame);
+    edf41c::Bullet b;
+    b.factory=L"SolidBullet01";
+    b.team=s.team;
+    b.speed=s.speed;
+    b.damage=s.damage;
+    b.size=bounce ? .42f : .15f;
+    b.life=bounce ? 26 : fins ? 6 : 10;
+    b.gravity=bounce ? 1.f : 3.f;
+    b.color[0]=bounce ? 4.f : 1.6f;
+    b.color[1]=bounce ? 2.2f : .95f;
+    b.color[2]=bounce ? .65f : .42f;
+    const int count=bounce ? 1 : 3;
+    int made=0;
+    for(int j=0;j<count;++j) {
+        const float phase=2.0943951f*static_cast<float>(j);
+        const float spread=bounce ? 0.f : fins ? 1.35f : .24f;
+        float dir[3];
+        for(int k=0;k<3;++k)
+            dir[k]=frame[8+k]+spread*(frame[k]*std::cos(phase)+frame[4+k]*std::sin(phase));
+        alignas(16) float matrix[16];
+        edf41c::AimMatrix(s.origin,dir,matrix);
+        void* object=nullptr;
+        if(!edf41c::FireMade(s.owner.Obj(),matrix,b,&object) || !object)continue;
+        ++made;
+        // The pool may return the parent's address, with the very same owner and vtable.
+        // This untagged native bullet must never inherit stopped, penetration or a new bounce.
+        const auto* core=static_cast<const unsigned char*>(object)+kRoundCore;
+        AcquireSRWLockExclusive(&roundLock);
+        if(auto* old=FindRoundWrite(core)) {
+            if(old->skippedObj)tandemSkipActive.fetch_sub(1,std::memory_order_relaxed);
+            *old=RoundEntry{};
+        }
+        ReleaseSRWLockExclusive(&roundLock);
+    }
+    if(Cfg().debug)Log("AMMO secondary %s made=%d/%d damage=%.2f speed=%.2f",
+                       bounce ? "bounce" : fins ? "fins" : "sabot",made,count,s.damage,s.speed);
+}
+
 // The room's origin moved (origin_shift.h): where each round left from and was last, and the hits still to settle.
 OriginShiftHook originShift([](const float* off) noexcept {
     AcquireSRWLockExclusive(&roundLock);
@@ -309,6 +365,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
     ReleaseSRWLockExclusive(&proxLock);
     AcquireSRWLockExclusive(&spallLock);
     for(SpallEvent& s:pendingSpalls)AddOffset(s.point,off);
+    for(auto& s:pendingSecondary)AddOffset(s.origin,off);
     for(ChipHit& c:pendingChips)AddOffset(c.at,off);
     ReleaseSRWLockExclusive(&spallLock);
 });
@@ -473,7 +530,10 @@ void StepSpallsAndChips() noexcept {
     AcquireSRWLockExclusive(&spallLock);
     spalls.swap(pendingSpalls);
     chips.swap(pendingChips);
+    std::vector<Secondary> secondary;
+    secondary.swap(pendingSecondary);
     ReleaseSRWLockExclusive(&spallLock);
+    for(const auto& s:secondary)FireSecondary(s);
     for(const auto& ch:chips)DealMicroAreaHit(ch.at,0.40f,ch.damage,ch.team,ch.attacker);
     for(const auto& sp:spalls) {
         const float exitPos[3]={sp.point[0]+sp.dir[0]*0.35f,sp.point[1]+sp.dir[1]*0.35f,sp.point[2]+sp.dir[2]*0.35f};
@@ -635,6 +695,41 @@ void ReadCoreStrikeInfo(const unsigned char* core,float* outDmg,std::int32_t* ou
         *outObj=At<const void*>(core,kCoreOwner);
         *outCtrl=At<const void*>(core,kCoreOwnerCtrl);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+void QueueSecondary(const unsigned char* core,const float* point,const float* velocity,
+                    const float* face,SecondaryKind kind,float scale) noexcept {
+    Secondary s{};
+    const void *obj=nullptr,*ctrl=nullptr;
+    ReadCoreStrikeInfo(core,&s.damage,&s.team,&obj,&ctrl);
+    s.damage*=scale;
+    if(!obj || !ctrl || !(s.damage>0.f) || !std::isfinite(s.damage) ||
+       !std::isfinite(point[0]+point[1]+point[2]))return;
+    s.owner=ObjRef{obj,ctrl};
+    if(!s.owner)return;
+    s.kind=kind;
+    if(kind==SecondaryKind::sabot) {
+        const float len=std::sqrt(velocity[0]*velocity[0]+velocity[1]*velocity[1]+velocity[2]*velocity[2]);
+        if(!(len>1e-3f && std::isfinite(len)))return;
+        for(int i=0;i<3;++i) {
+            s.axis[i]=velocity[i]/len;
+            s.origin[i]=point[i];
+        }
+        s.speed=(std::min)(len*.32f,3.f);
+    } else {
+        ammo::Deflection d{};
+        if(!face || !ammo::ReflectStrike(velocity,face,d))return;
+        const bool bounce=kind==SecondaryKind::bounce;
+        for(int i=0;i<3;++i) {
+            s.axis[i]=bounce ? d.dir[i] : d.normal[i];
+            s.origin[i]=point[i]+d.normal[i]*(bounce ? .26f : .10f);
+        }
+        s.speed=bounce ? d.speed*.62f : (std::min)(d.speed*.18f,1.6f);
+    }
+    AcquireSRWLockExclusive(&spallLock);
+    if(pendingSecondary.size()<kMostSpalls) {
+        try { pendingSecondary.push_back(std::move(s)); } catch(...) {}
+    }
+    ReleaseSRWLockExclusive(&spallLock);
 }
 const unsigned char* BodyObjGuarded(std::uint32_t bodyId) noexcept {
     __try { return reinterpret_cast<BodyObjectFn>(image+kBodyObject)(bodyId); } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
@@ -810,6 +905,7 @@ void ResetAmmoBallistics() noexcept {
     AcquireSRWLockExclusive(&spallLock);
     pendingSpalls.clear();
     pendingChips.clear();
+    pendingSecondary.clear();
     ReleaseSRWLockExclusive(&spallLock);
     AcquireSRWLockExclusive(&noPenLock);
     for(auto& m:noPenMarks)m=NoPenMark{};
@@ -851,6 +947,9 @@ void AmmoOnSpawn(unsigned char* round,const unsigned char* weapon) noexcept {
     if(slot->skippedObj)tandemSkipActive.fetch_sub(1,std::memory_order_relaxed);
     *slot=e;
     ReleaseSRWLockExclusive(&roundLock);
+
+    if(prof.warhead==ammo::Warhead::apfsds || prof.warhead==ammo::Warhead::apds)
+        QueueSecondary(core,pos,reinterpret_cast<const float*>(core+kCoreVel),nullptr,SecondaryKind::sabot,.025f);
 
     if(fuze==Fuze::airburst && prof.proxRadius>0.0) {
         TrackedProx tr{round,vt,owner,{pos[0],pos[1],pos[2]},{pos[0],pos[1],pos[2]},
@@ -960,6 +1059,15 @@ AmmoHitAction AmmoBeforeHit(void* corePtr,const float* vel,std::uint32_t bodyId,
                        static_cast<unsigned>(res.outcome),res.damageScale,penNow,res.penLeft,hitNum,stop?1:0,spall?1:0);
 
     if(stop)ClearCorePierce(core);
+    const bool bounced=res.outcome==Outcome::ricochet;
+    if(bounced)gpufx::QueueStrike(point,normal,vel,true,true,true);
+    if(bounced || (res.outcome==Outcome::noPen && blastfrag::CanRicochetArmour(armour))) {
+        const float residual=static_cast<float>(ammo::RangeDamageScale(profCopy,dist)*
+            std::pow(profCopy.pierceDamageDecay,hitNum-1));
+        if(bounced)QueueSecondary(core,point,vel,normal,SecondaryKind::bounce,.38f*residual);
+        if(profCopy.warhead==ammo::Warhead::apfsds)
+            QueueSecondary(core,point,vel,normal,SecondaryKind::fins,.02f*residual);
+    }
     if(res.outcome==Outcome::noPen || res.outcome==Outcome::ricochet)AmmoNoteNoPenHit(target);
     if(spall && vLen>1e-3f) {
         float baseDmg=0.0f;std::int32_t team=0;const void* aObj=nullptr,*aCtrl=nullptr;

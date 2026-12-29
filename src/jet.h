@@ -24,12 +24,16 @@ void LogImpact(const char* who,const void* self,const float* pos,const float* wa
 bool IsJet(const void* vehicle) noexcept;          // a 506 body from an edf6tr_jet_* SGO
 bool IsPrimerVehicle(const void* vehicle) noexcept;// ...a Primer creature's (an enemy: primer.cpp)
 bool JetInLine(const float* from,const float* to,const void* self) noexcept;   // a wingman in the way (no pass-through)
-void JetFrame(unsigned char* vehicle) noexcept;    // from HeliFrame: NPC-crewed jets, and the plugin's launched drones
+void JetVehicle(unsigned char* vehicle) noexcept;
+// Drop a former NPC pilot's private command without altering replicated
+// input, the player's own command, or a hangar's hold.
+void JetPilotOff(unsigned char* vehicle) noexcept;
+void JetFrame(unsigned char* vehicle) noexcept;    // from JetPilotStep: NPC-crewed jets, and the plugin's launched drones
 bool JetFliesItself(const void* vehicle) noexcept; // one of the plugin's launched drones: flown with its seats empty (jet_internal.h Unmanned)
-// From HeliFrame, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
+// From the two pilot steps, every live aircraft copy on every machine: a plugin NPC helicopter (`npcHeli`) or one a player flies is
 // traffic the NPC jets keep off (jet.cpp FlightSeparation).
 void NoteAirTraffic(const unsigned char* vehicle,bool npcHeli) noexcept;
-void JetPropellers(unsigned char* vehicle) noexcept; // from HeliFrame, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
+void JetPropellers(unsigned char* vehicle) noexcept; // from JetPilotStep, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
 void JetReap(const void* self) noexcept;           // deletes withdrawn jets; call from another object's update
 bool InstallJets() noexcept;
 // Debug provenance recorded at round creation. Zero outside an observed M101 gun pass.
@@ -88,7 +92,7 @@ bool JetWithdrawNow(const void* vehicle,const char* why) noexcept;
 // The plugin's helicopter bodies (EDF6VC_HELI_410 / _506 / _MEDIC / _TRANSPORT.SGO, tools/make_jets.py). Every one of them
 // is made by the support deployment (support_aircraft.h PrepareSupportAircraft): in the air with its real crew seated at
 // once; the sea rescue too (support_call.h SupportRescueAt). Nothing makes one with an empty or dummy seat.
-// A sortie call's pass (docs/plan-2026-10-25-strikes.md §1.2; tools/calls.py SORTIE_PASSES after `none`): its aircraft make
+// A sortie call's pass (docs/plans/plan-2026-10-25-strikes.md §1.2; tools/calls.py SORTIE_PASSES after `none`): its aircraft make
 // one pass at the mark and leave the map (jets: jet_sortie.cpp; helicopters: heli.cpp HeliSortie).
 #include "sortie_pass.inc"   // enum class SortiePass (tools/gen_calls.py)
 enum class HeliBody { brute410, eros506, medic410, transport410 };   // medic410: EDF6VC_HELI_MEDIC (heli.cpp Medic); transport410:
@@ -116,7 +120,12 @@ bool JetHeldStep(unsigned char* v,float* lin,float* ang) noexcept;        // jet
 // a carrier's drone launches left (-1: not a carrier), whether it is withdrawing; false when it does not fly it.
 struct JetHudInfo { const char* role; float fuelSec; int drones; bool leaving; };
 bool JetHud(const void* vehicle,JetHudInfo* out) noexcept;
-namespace jet { bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
+namespace jet {
+// The scene factory and preloader can serve a player jet, parachute or
+// rope even if NPC aircraft on the legacy helicopter profile are off.
+bool CheckPlayerSpawn() noexcept;
+bool PlayerSpawnReady() noexcept;
+bool SpawnReady() noexcept; bool PassThrough() noexcept;   // jet_hooks.cpp: the addBody hook is in
  bool ModFileThere(const wchar_t* file) noexcept; bool LockingOn(const void* target) noexcept;
 // jet.cpp: the jets locking on to `target` lose their lock with `chance` each (a flare drop); how many did
 int BreakLocks(const void* target,float chance) noexcept;

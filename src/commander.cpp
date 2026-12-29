@@ -1,9 +1,9 @@
-// The commander mode: commander.h (what and why), commander_logic.h (its decisions), docs/feature-2026-11-21-commander-mode.md.
+// The commander mode: commander.h (what and why), commander_logic.h (its decisions), docs/plans/feature-2026-11-21-commander-mode.md.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 //  - The walk: the native every-team walk 0x5E0C80(manager, visitor) (mission_participants.cpp's, team_walk.h checks its
 //    rows first): a Soldier with a lobby user (+0x1ED0) is a player's (every machine's players: mission_participants.cpp),
 //    one without is an NPC's; deleted from the scene (+0x18 bit 2) skipped, dead (+0x2E8) not counted.
-//  - The guard: +0x380 bits 0 (NoHpLoss: ApplyDamage 0x547C30 leaves the HP of an unforced hit, docs/edf41-classes.md
+//  - The guard: +0x380 bits 0 (NoHpLoss: ApplyDamage 0x547C30 leaves the HP of an unforced hit, docs/notes/edf41-classes.md
 //    §2c) and 7 (NoTarget: the hostile walk 0x5E0F20 skips it at 0x5E0FBF, pvp_native.cpp's commander), only the bits this
 //    module set given back (enemy_control.cpp ProtectSource's rule).
 #include "commander.h"

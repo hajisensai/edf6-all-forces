@@ -1,5 +1,5 @@
 // The frame step's wait for the next tick (src/frame_pacing_logic.h, frame_pacing.cpp TickWait) against the game's tick
-// clock 0x11DAE60 written out here as the disassembly reads (docs/frame-pacing-re.md), offline:
+// clock 0x11DAE60 written out here as the disassembly reads (docs/re/frame-pacing-re.md), offline:
 //  - the period: freq*100/5994 is what the compiler's multiply by 0xAEF006D5604455C3 >> 76 gives, for the usual QPC
 //    frequencies and random ones;
 //  - the boundary: right after a boundary a whole period to wait, exactly on it and past it (one tick or many) none,
@@ -24,6 +24,28 @@ void Expect(bool ok,const char* what,u64 a=0,u64 b=0) {
     if(ok)return;
     ++failures;
     std::printf("FAIL %s (%llu, %llu)\n",what,static_cast<unsigned long long>(a),static_cast<unsigned long long>(b));
+}
+void SurfaceMeasurement() {
+    for(unsigned flags=0;flags<512;++flags) {
+        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128,flags&256);
+        Expect(allow==(flags==159),"only explicit offline native 4K measurement",flags);
+    }
+    constexpr TrialExtent desktop{1920,1080},other{1280,720},full=kMeasureExtent;
+    for(auto s:{desktop,full})for(unsigned mode=0;mode<5;++mode)
+        Expect(MeasurementWindow(s,s,s,mode,8,0xffffffffu,true,true)==(mode==0 || mode==2),
+               "only non-exclusive modes",mode);
+    Expect(!MeasurementWindow(other,other,other,0,8,0xffffffffu,true,true),"unknown desktop size");
+    Expect(!MeasurementWindow(desktop,other,desktop,2,8,0xffffffffu,true,true),"cropped viewport");
+    Expect(!MeasurementWindow(desktop,desktop,other,2,8,0xffffffffu,true,true),"letterbox mismatch");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,1,0xffffffffu,true,true),"no multisampling");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0,true,true),"foreign sample pattern");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,false,true),"visible window");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,true,false),"not an offline launch");
+    for(unsigned mask=0;mask<256;++mask) {
+        const bool ok=MeasurementResult(mask&1 ? full : desktop,mask&2 ? full : desktop,mask&4 ? 8 : 1,
+            mask&8 ? full : desktop,mask&16 ? full : desktop,mask&32 ? 1 : 8,mask&64,mask&128);
+        Expect(ok==(mask==255),"require actual 4K scene and presentation dimensions",mask);
+    }
 }
 
 // 0x11DAE81..0x11DAEA1: rcx = freq*100; rdx:rax = rcx*0xAEF006D5604455C3; r9 = rdx >> 12.
@@ -178,12 +200,44 @@ void ForeignWaits() {
 }  // namespace
 
 int main() {
+    // Normal users, unrelated diagnostic modes and different presentation
+    // paths never enter the isolated 4x/8x experiment.
+    for(int count=-2;count<18;++count)for(unsigned flags=0;flags<16;++flags) {
+        const bool on=MeasurementMsaa(count,(flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0);
+        Expect(on==((count==4 || count==8) && flags==3),"MSAA test admission");
+    }
+    DeviceParams original{},copy{};
+    std::memset(&original,0xA5,sizeof(original));
+    original.samples=8;original.quality=0xFFFFFFFFu;
+    const DeviceParams baseline=original;
+    for(int count:{8,4,4,8}) {
+        Expect(SampleCopy(&original,count,copy),"MSAA test request");
+        Expect(copy.samples==static_cast<unsigned>(count),"MSAA requested count");
+        copy.samples=8;
+        Expect(!std::memcmp(&original,&baseline,sizeof(original)) &&
+               !std::memcmp(&copy,&baseline,sizeof(copy)),"MSAA changes only the copy count");
+    }
+    Expect(!SampleCopy(nullptr,4,copy) && !SampleCopy(&original,2,copy),"invalid MSAA inputs");
+    original.quality=0;Expect(!SampleCopy(&original,4,copy),"unknown quality stays native");
+    original.quality=0xFFFFFFFFu;original.samples=1;Expect(!SampleCopy(&original,8,copy),"foreign cap stays native");
+    constexpr u64 pairs[]{3,12,48,192,768,3072},overlap[]{1,2,4,8,10};
+    const auto p=ChooseCores(pairs,6,0xFFF);
+    Expect(p.valid() && p.game==10 && p.render==8,"prefer independent physical cores");
+    const auto few=ChooseCores(pairs,6,0xAA);
+    Expect(few.game==7 && few.render==5,"respect restricted process mask");
+    Expect(!ChooseCores(pairs,6,0x3F).valid() && !ChooseCores(overlap,5,0xFF).valid(),"no hints for too few or overlapping cores");
+    SurfaceMeasurement();
     Period();
     Boundary();
     Wrap();
     DueTime();
     Loop();
     ForeignWaits();
+    Expect(SleepCounts(1500,10000000,200)==0,"a short high-rate slot finishes without arming a timer");
+    Expect(SleepCounts(50000,10000000,200)==48000,"a 200 Hz slot reserves at most 200 us");
+    Expect(SleepCounts(10000,10000000,1000)==9500,"a 1000 Hz slot reserves at most 50 us");
+    for(int cap:{-1,0,1,60,144,165})
+        Expect(SleepCounts(15000,10000000,cap)==15000,"lower rates and unlimited retain the original timer");
     WorldFlushPolicy policy{};
     for(unsigned i=0;i<65;++i) {
         Expect(!policy.Submit(0) && !policy.Submit(1),"draw setup can batch");

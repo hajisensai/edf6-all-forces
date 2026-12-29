@@ -13,7 +13,7 @@ void ResetPlayerJets() noexcept;  // playerjet.cpp
 // it (jet.cpp's entry), in the air, full throttle.
 void PlayerJetLaunched(unsigned char* v) noexcept;
 bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept;  // playerjet.cpp
-// playerjet.cpp: jets the player flies (docs/player-jet-re.md), 506 bodies with a player-jet mark (7201-7202).
+// playerjet.cpp: jets the player flies (docs/re/player-jet-re.md), 506 bodies with a player-jet mark (7201-7202).
 // The plugin never crews them; with the player in seat 0 it flies them as fixed-wing planes.
 bool IsPlayerJet(const void* vehicle) noexcept;
 // One of the plugin's rotor craft the player may fly (playerjet_kinds.h Airframe::rotor): its L3 is the descend, so no pad
@@ -31,7 +31,7 @@ bool PlayerJetBoardable(const void* vehicle) noexcept;
 // one called coming down (`*coming`): its position and distance. False: none, or no hail key.
 bool PlayerJetHailHint(const float* from,float* at,float* distance,bool* coming) noexcept;
 bool PlayerJetHolds(const void* vehicle) noexcept;
-// The gunship's crew (playerjet_crew.inc, README 炮舰机): seat 0 its pilot, kGunnerSeat its side gunner (tools/make_jets.py
+// The gunship's crew (playerjet_crew.inc, docs/manual 炮舰机): seat 0 its pilot, kGunnerSeat its side gunner (tools/make_jets.py
 // with_gunner_seat; a gunship installed before has the one seat, and none of this). Whether `vehicle` is such a
 // gunship; the seat its board button takes now (crew.cpp GunshipSeat: ini GunshipBoardGunner, the other one while
 // GunshipGunnerKey is held).
@@ -138,7 +138,9 @@ bool PlayerJetOwnSight(const void* vehicle) noexcept;
 // Whether `vehicle` is one of the plugin's aircraft the player-jet flight flies (a kind in playerjet_kinds.h), whatever
 // the ini says (firstperson.cpp: a flown craft's pilot monitor is no gun camera).
 bool PlayerJetCraft(const void* vehicle) noexcept;
-void PlayerEjectTick() noexcept;   // playerjet.cpp: the player's ejection and parachute, a frame
+// Per local soldier, including both split-screen pilots. Also runs when
+// disabled to stop pending rescues and return live aircraft to stock input.
+void PlayerEjectTick() noexcept;
 // playerjet.cpp: a parachute canopy over anyone (transport.cpp's paratroopers): made over `feet` (its front along `drift`),
 // moved there each frame, deleted. An empty ref: not made (EDF6VC_CHUTE.SGO not installed, or the game made nothing).
 ObjRef ChuteCanopyMake(const float* feet,const float* drift) noexcept;
@@ -151,5 +153,5 @@ ObjRef RopeMake(const float* top) noexcept;
 bool RopeMove(const ObjRef& rope,const float* top) noexcept;
 void RopeFree(const ObjRef& rope) noexcept;
 void PreloadPlayerJets() noexcept; // playerjet.cpp: at a mission's start, the player jets' SGOs (the catch)
-bool InstallPlayerJets() noexcept;                      // after InstallSub (it chains onto the 506 physics slot)
+bool InstallPlayerJets() noexcept;                      // independent aircraft and legacy boarding after air body checks
 }  // namespace crew

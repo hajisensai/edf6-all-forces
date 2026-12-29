@@ -1,5 +1,5 @@
 """Read-only native contract of the commander mode's stock death (src/commander.cpp KillLocalPlayer,
-docs/feature-2026-11-21-commander-mode.md 2.1): SendMessage, GameObjectBase slot 9's switch and damage case, ApplyDamage,
+docs/plans/feature-2026-11-21-commander-mode.md 2.1): SendMessage, GameObjectBase slot 9's switch and damage case, ApplyDamage,
 and the soldiers' message slots that pass 0x10000000 on to it."""
 from pathlib import Path
 import argparse

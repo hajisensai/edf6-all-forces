@@ -1,4 +1,4 @@
-"""Native audit of the NPC soldiers' own dashes (src/npcai.cpp Mobility, docs/npc-mobility-re.md; explicit EDF.dll).
+"""Native audit of the NPC soldiers' own dashes (src/npcai.cpp Mobility, docs/re/npc-mobility-re.md; explicit EDF.dll).
 
 Checks the bytes npcai.cpp's kWingDashSigs / kFencerMoveSigs check against the DLL, the code they stand for (which
 state each dash enters, which vtable slots read the presses, which code writes d7B and d72), and runs the Wing Diver's

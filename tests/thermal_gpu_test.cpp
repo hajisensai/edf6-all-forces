@@ -149,6 +149,56 @@ int main() {
         Check(pass ? environment[0]>130 && environment[0]<240 : environment[0]>15 && environment[0]<125,"background remains lower thermal contrast");
         Check(!thermal.Composite(f.context.Get(),Polarity::whiteHot),"a completed view cannot replay stale heat");
     }
+    {
+        crew::thermal::HeatView view{};
+        for(int i=0;i<16;i+=5)view.view[i]=view.proj[i]=1.f;
+        const float at[3]={-.4375f,-.0625f,.6f};
+        view.sources.Add(at,.2f,1.f,1.f);
+        for(int i=0;i<2;++i) {
+            f.Setup();Check(thermal.BeginView(f.context.Get(),90+i),"surface heat view");
+            Check(thermal.ObserveSurface(f.context.Get()),"ordinary surface depth");
+            f.Target();f.FinalTarget();
+            Check(thermal.Composite(f.context.Get(),Polarity::whiteHot,&view),"surface heat composite");
+            Check(i ? f.Pixel(f.finalColour,4,8)[0]<125 : f.Pixel(f.finalColour,4,8)[0]>240,"world heat cools");
+            Check(f.Pixel(f.finalColour,10,8)[0]<125,"localized heat does not paint whole mesh");
+            view.sources.Advance(1.f);
+        }
+    }
+    for (int half=0;half<2;++half) {
+        const UINT x=8u*static_cast<UINT>(half);
+        const D3D11_VIEWPORT rect={static_cast<float>(x),0,8,16,0,1};
+        f.Setup();f.context->RSSetViewports(1,&rect);
+        Check(thermal.BeginView(f.context.Get(),94+half),"begin split thermal viewport");
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2),"capture heat inside camera tile");
+        f.Target();f.FinalTarget();
+        const auto other=f.Pixel(f.finalColour,half ? 2u : 10u,8);
+        Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"compose just the split thermal viewport");
+        Check(f.Pixel(f.finalColour,x+2,8)[0]>225,"split camera sees its own hot mesh");
+        Check(f.Pixel(f.finalColour,half ? 2u : 10u,8)==other,"other half remains optical");
+
+        f.Setup();f.context->RSSetViewports(1,&rect);
+        Check(thermal.BeginView(f.context.Get(),96+half) && thermal.ObserveSurface(f.context.Get()),"observe the split sight");
+        f.Target();f.FinalTarget();
+        crew::thermal::HeatView view{};
+        for(int i=0;i<16;i+=5)view.view[i]=view.proj[i]=1.f;
+        const float point[3]={-.375f,-.0625f,.6f};view.sources.Add(point,.1f,1.f,1.f);
+        Check(thermal.Composite(f.context.Get(),Polarity::whiteHot,&view),"thermal spot projects in this camera");
+        Check(f.Pixel(f.finalColour,x+2,8)[0]>240,"sensor coordinates relative to this viewport");
+        f.Setup();f.context->RSSetViewports(1,&rect);
+        Check(thermal.BeginView(f.context.Get(),98+half) && thermal.CaptureIndexed(f.context.Get(),6,3,2),"begin swapped viewport");
+        f.Target();f.FinalTarget();
+        auto swapped=rect;swapped.TopLeftX=half ? 0.f : 8.f;
+        f.context->RSSetViewports(1,&swapped);
+        Check(!thermal.Composite(f.context.Get(),Polarity::whiteHot),"different final player viewport must be rejected");
+    }
+    unsigned previous=0;
+    for(unsigned band=0;band<4;++band) {
+        f.Setup();Check(thermal.BeginView(f.context.Get(),100+band),"source view");
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2,band),"band capture");
+        f.Target();f.FinalTarget();Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"band composite");
+        const unsigned level=f.Pixel(f.finalColour,4,8)[0];
+        Check(level>previous,"cold, warm, body and hot bands differ");previous=level;
+    }
     f.Setup();Check(thermal.BeginView(f.context.Get(),3),"begin no-target view");f.FinalTarget();
     Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"empty observed scene still has thermal background");
     const auto empty=f.Pixel(f.finalColour,4,8);Grey(empty,"empty scene is grayscale");Check(empty[0]<125,"no stale previous-frame heat in empty scene");
@@ -200,6 +250,17 @@ int main() {
             Check(f.Pixel(f.finalColour,4,8)[0]>230,"nearest hot pixel survives either target submission order and depth convention");
         }
     }
+    for(bool reverse:{false,true}) {
+        f.SetDepthComparison(reverse ? D3D11_COMPARISON_GREATER : D3D11_COMPARISON_LESS);
+        f.SetGeometry(reverse ? .2f : .8f,.9f);f.Setup();
+        Check(thermal.BeginView(f.context.Get(),token++),"two source temperatures");
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2,3),"hot behind");f.Target();
+        f.SetGeometry(reverse ? .8f : .2f,.9f);
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2,0),"cool in front");f.Target();f.FinalTarget();
+        Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"separate band depths");
+        const auto pixel=f.Pixel(f.finalColour,4,8)[0];
+        Check(pixel>=80 && pixel<=125,"hotter hidden source cannot leak into cooler foreground");
+    }
     f.SetDepthComparison(D3D11_COMPARISON_LESS);f.SetGeometry(.3f,.7f);f.Setup();
     Check(thermal.BeginView(f.context.Get(),token++),"begin overlapping layers in one native mesh");
     Check(thermal.CaptureIndexed(f.context.Get(),12,3,2),"capture near-first far-last primitives in one DrawIndexed");f.Layers();f.FinalTarget();
@@ -239,6 +300,27 @@ int main() {
     Check(thermal.CaptureIndexed(f.context.Get(),6,3,2),"capture after binding this camera actual depth");f.Target();f.FinalTarget();
     Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"compose after provisional depth replacement");
     Check(f.Pixel(f.finalColour,4,8)[0]>230,"provisional observation does not lock out the real scene mask");
+
+    {
+        // Reproduce the original effects path: non-target draws report a
+        // different same-size D32 DSV after our opaque heat capture.
+        f.Setup();Check(thermal.BeginView(f.context.Get(),token++),"begin late depth observation");
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2),"capture before native effect depth");f.Target();
+        auto normalDepth=f.depth;auto normalDSV=f.dsv;
+        f.SetDepthFormat(DXGI_FORMAT_D32_FLOAT);
+        ID3D11RenderTargetView* native=f.scene.rtv.Get();
+        f.context->OMSetRenderTargets(1,&native,f.dsv.Get());
+        Check(thermal.ObserveSurface(f.context.Get()),"late passive DSV cannot invalidate opaque heat");
+        f.FinalTarget();
+        Check(thermal.Composite(f.context.Get(),Polarity::whiteHot),"composite captured opaque depth");
+        Check(f.Pixel(f.finalColour,4,8)[0]>230,"opaque heat survives unrelated native draw");
+        f.Setup();Check(thermal.BeginView(f.context.Get(),token++),"begin strict depth mismatch");
+        Check(thermal.CaptureIndexed(f.context.Get(),6,3,2),"strict depth first draw");
+        f.depth=normalDepth;f.dsv=normalDSV;f.Setup();
+        Check(!thermal.CaptureIndexed(f.context.Get(),6,3,2),"actual draws cannot change depth identity");
+        f.FinalTarget();
+        Check(!thermal.Composite(f.context.Get(),Polarity::whiteHot),"refused capture cannot leak heat");
+    }
 
     // An optical view only invalidates; a frame without thermal resets everything. The next thermal view rebuilds
     // and draws the same image.

@@ -1,4 +1,4 @@
-"""The orientation shots of generated buildings, judged (src/streamworld_objects.cpp Request::shot; docs/streamworld-buildings.md):
+"""The orientation shots of generated buildings, judged (src/streamworld_objects.cpp Request::shot; docs/notes/streamworld-buildings.md):
 the probe lays a row of a pack's models, each turned its own yaw, surveys each slot with down rays (a character a ray:
 streamworld_objects_logic.h SurveyChar) and photographs it from a fixed view (ShotView: from the south and above, the
 screen's right world +x) once empty, once built and (building 0) once hit. This module reads that back and asks, per

@@ -92,24 +92,53 @@ def apply(files: dict[str, bytes], root6: str, enabled: bool = True) -> dict[str
     """
     if not enabled:
         return dict(files)
-    names = needed_names(files)
     converted = Converted(root6)
-    try:
-        out = {rel: converted.bytes(rel, data) for rel, data in files.items()}
-    finally:
-        converted.close()
+    in_shas = {rel: sha256(data) for rel, data in files.items()}
+    batch_key = sha256(repr(sorted(in_shas.items())).encode('utf-8'))
+    batch_ctx = {**converted.ctx, 'batch': batch_key}
+    batch_hit = converted.memo.lookup('batch_' + batch_key[:16], batch_ctx, mapcache.Recorder(lambda _: None))
+    names: set[str] | None = None
+    out: dict[str, bytes] | None = None
+    if isinstance(batch_hit, dict) and set(batch_hit.get('outs', ())) == set(files):
+        out_shas: dict[str, str] = batch_hit['outs']
+        names = set(batch_hit.get('names', ()))
+        resolved: dict[str, bytes] = {}
+        ok = True
+        for rel, data in files.items():
+            want = out_shas[rel]
+            if want == in_shas[rel]:
+                resolved[rel] = data
+            else:
+                there = modfiles.read(converted.led.disk(rel))
+                if there is not None and sha256(there) == want:
+                    resolved[rel] = there
+                else:
+                    ok = False
+                    break
+        if ok:
+            out = resolved
+    if out is None:
+        names = needed_names(files)
+        try:
+            out = {rel: converted.bytes(rel, data) for rel, data in files.items()}
+        finally:
+            converted.close()
+        converted.memo.store('batch_' + batch_key[:16], batch_ctx, {}, {
+            'names': sorted(names),
+            'outs': {rel: sha256(data) for rel, data in out.items()},
+        }, trimmed=False)
     if not names:
         # no aliased shader, but a gold coat (pylib/goldcoat.py) still converts: it needs no shader of ours
         return out
     shaders = edf41materials.build_shaders(root6, names)
-    led = ledger.Ledger(root6)
+    led = converted.led
     for rel, data in shaders.items():
         if any(ledger.key(other) == rel and payload != data for other, payload in files.items()):
             raise ValueError(f'{rel}: alias conflicts with an input file')
         if os.path.exists(led.disk(rel)):
             owners = set(led.owners(rel))
             if (not owners or not owners <= ALLOWED_OWNERS or led.changed(rel) or
-                    sha256_file(led.disk(rel)) != hashlib.sha256(data).hexdigest()):
+                    ledger.disk_sha(led.mods, led.disk(rel)) != hashlib.sha256(data).hexdigest()):
                 raise ValueError(f'{rel}: another mod owns the shader alias or it was edited')
     out.update(shaders)
     return out

@@ -1,4 +1,4 @@
-// The plugin's own AI for the friendly NPC soldiers (docs/npc-ai-design.md §3, §4; ini CustomNpcAi and the Npc* keys).
+// The plugin's own AI for the friendly NPC soldiers (docs/notes/npc-ai-design.md §3, §4; ini CustomNpcAi and the Npc* keys).
 //
 // The stock soldier AI is a state machine inside the human (SoldierBase, h+0x1BF0) run from vtable slot 7 (Think,
 // 0x596B50 for the Ranger and the Air Raider, 0x567080 the Fencer, 0x580460 the Wing Diver): it clears the intent block
@@ -15,18 +15,20 @@
 //    with the round's line and blast clear of friends and the map ray open; it moves only when it must: crowded (back
 //    off, side-step, roll), hurt (behind the player), in the player's lane (out of it), engaged (to a combat spot beside
 //    the player, never between them and the target); else the stock follow / formation move stands;
-//  - a support soldier made with a backpack weapon (docs/npc-backpack-re.md): its grenade at a group in its throw's reach,
+//  - a support soldier made with a backpack weapon (docs/re/npc-backpack-re.md): its grenade at a group in its throw's reach,
 //    its saber / spear at a target in its reach (Backpack, npc_backpack.h), through the game's own use of a backpack tap
 //    (npc_backpack.cpp NpcPackUse) and its message to the other machines.
 // Online: only the soldiers this machine runs (online_authority.h IsOnlineAuthority: its own registered ones, the host for
 // one with no identity), as the stock AI writes only theirs; the block goes to the other machines the way the stock AI's
 // does (§2.1).
+#include "boarding_motion.h"
 #include "host_settings.h"
 #include "commander.h"
 #include "soldier_factory.h"
 #include "edf/input_source.h"
 #include "step_fresh.h"
 #include "edf_layout.h"
+#include "aircraft_class.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -108,7 +110,7 @@ namespace {
 void ResetGunnerInputs() noexcept;
 bool InstallDriverPayload() noexcept;
 void ResetDriverPayload() noexcept;
-// --- The human (docs/npc-ai-design.md §3.1) ---
+// --- The human (docs/notes/npc-ai-design.md §3.1) ---
 constexpr std::size_t kMoveX=0xD50,kMoveY=0xD54,kMoveZ=0xD58,kMoveW=0xD5C;   // the move stick, local (x, 0, z, 1)
 constexpr std::size_t kLookPitch=0xD60,kLookYaw=0xD64;                       // the look's change this frame (rad)
 constexpr std::size_t kTrigger=0xD70;                                         // WeaponSet i's trigger (held) at +i
@@ -136,13 +138,13 @@ constexpr std::size_t kArmReach=0x224,kArmDamage=0x89C,kArmBlast=0x8B0;
 // --- The friends' walk (as sidecar.cpp's): 0x5E11D0(manager, team, functor) visits every object of every team friendly
 // to `team` through functor slot 1.
 constexpr unsigned kTeamWalk=0x5E11D0,kTeamManager=0x20B2978;
-// Nobody's vehicles (team 5: the stock vehicle update puts an empty one there, docs/camera-re.md "team 5 另走一遍"): the
+// Nobody's vehicles (team 5: the stock vehicle update puts an empty one there, docs/re/camera-re.md "team 5 另走一遍"): the
 // friends' walk never visits them, so a squad's BOARD found no empty truck or tank (2026-10-10: "步兵不乘啊"). The stock
 // board prompt walks team 5 on its own through 0x5E0D60(manager, team, functor), as map.cpp does for its marks.
 constexpr unsigned kOneTeamWalk=0x5E0D60;
 const unsigned char kOneTeamWalkSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x48,0x89,0x7C,0x24,0x18,0x41,0x56};
 
-// How a class gets out of a crowd and over the ground (§3.6, docs/npc-mobility-re.md): slot 68 of the Ranger and the Air
+// How a class gets out of a crowd and over the ground (§3.6, docs/re/npc-mobility-re.md): slot 68 of the Ranger and the Air
 // Raider rolls sideways on the evade press (d76); the Wing Diver dashes (d7B, Mobility; her d76 is a take-off, used only
 // with her dash off); the Fencer dashes / boosts with its weapons' secondary press (d72+k, Mobility), else backs off.
 enum class Agility : std::uint8_t { roll, wingDash, fencer };
@@ -246,7 +248,7 @@ struct Soldier {
     ULONGLONG packReloadAt[2];
     ULONGLONG climbSince;    // its action limits have read as the climb's (kClimbLimits) since then; 0: not
     bool climbSaid;          // that stretch logged (StuckClimb)
-    // Its own dashes (Mobility, docs/npc-mobility-re.md): this frame's crowd response (Evade) and walk (MoveTo: the goal
+    // Its own dashes (Mobility, docs/re/npc-mobility-re.md): this frame's crowd response (Evade) and walk (MoveTo: the goal
     // and where the walk stops short of it, the route's next corner, the way to it, the route straight ahead and its way:
     // npc_mobility.h StraightRun; its pace, the paced march's share); the press in flight, the uses before it, its stick;
     // consecutive misses (kMissOff: off for this soldier); the last one's time; the last "no dash" line (WingDash, Debug); the walk's progress (stuck); the
@@ -262,6 +264,7 @@ struct Soldier {
     // routes nowhere: its stale routeAsked asks nothing).
     float routeTo[3];
     bool routeAsked;
+    bool routeToStable;   // goal unchanged between two consecutive grid routes: safe for Decide() to precompute
     ULONGLONG routeFrame;
     npc::mobility::Combo mob;
     int mobDashBefore,mobBoostBefore,mobMiss,mobHands;
@@ -282,6 +285,55 @@ struct Soldier {
 };
 // Every soldier the plugin has driven this mission (a deque: Soldier* stays valid as it grows) and their index by object.
 std::deque<Soldier> soldiers;
+
+// The game thread's boarding and control records share a vehicle hash.
+// A bucket is only a filter. Check the live object and owner on every hit.
+constexpr unsigned kCrewBucketBits=5;
+constexpr std::size_t kCrewBuckets=1u<<kCrewBucketBits;
+std::size_t CrewBucket(const void* vehicle) noexcept {
+    const auto key=reinterpret_cast<std::uintptr_t>(vehicle)>>4;
+    return (key*0x9E3779B97F4A7C15ull)>>(64-kCrewBucketBits);
+}
+
+// Most soldiers have no boarding order. Collect candidates on the first
+// reservation question of a step, then append each new assignment. The
+// deque keeps addresses stable until reset. Rows left over after cancellation
+// or a slot reuse never decide the result: test reads the current order.
+struct BoardingOrders {
+    static constexpr unsigned kCapacity=128;
+    struct Row { const Soldier* soldier; const Row* next; };
+    Row rows[kCapacity]{};
+    const Row* heads[kCrewBuckets]{};
+    unsigned count=0;
+    ULONGLONG frame=~0ull;
+
+    void Add(const Soldier& s) noexcept {
+        if(count>=kCapacity){count=kCapacity+1;return;}
+        auto& chain=heads[CrewBucket(s.boardV.obj)];
+        rows[count]={&s,chain};
+        chain=&rows[count++];
+    }
+    void Assign(Soldier& s,const void* v,int seat,ULONGLONG ms) noexcept {
+        s.seen=ms;s.boardV=ObjRef::Of(v);s.boardSeat=seat;s.boardAt=ms;s.boardBest=FLT_MAX;
+        Add(s);
+    }
+    template<class Test> bool Any(const void* v,Test test) noexcept {
+        const auto step=GameFrame();
+        if(step!=frame) {
+            count=0;
+            for(auto& chain:heads)chain=nullptr;
+            for(const Soldier& s:soldiers)if(s.boardV)Add(s);
+            frame=step;
+        }
+        if(count>kCapacity) { // no order limit: full roster beyond the scratch space
+            for(const Soldier& s:soldiers)if(test(s))return true;
+        } else {
+            for(auto r=heads[CrewBucket(v)];r;r=r->next)if(test(*r->soldier))return true;
+        }
+        return false;
+    }
+};
+BoardingOrders boardingOrders;
 edf::PtrIndex soldierIndex;
 ULONGLONG listLoggedAt=0;
 
@@ -317,8 +369,11 @@ struct World {
     npc::Lane laneOf{};
     // What the side's tactical layer makes of each row this frame (tactical.h WeighRows: its weight, a help call, the
     // fire board's cover), read once in Gather: every soldier's pick (Decide off the game thread, PickTarget on it) sees
-    // the same rows, so a kept pick is the pick made now (RowPull).
+    // the same rows, so a kept pick is the pick made now (CachePulls and HeldPull).
     std::vector<tactical::RowWeigh> weigh=std::vector<tactical::RowWeigh>(kFirstEnemies);
+    // All soldiers but a row's holder see the same pull. Keep this frame's value and its absolute bound.
+    std::vector<float> pull=std::vector<float>(kFirstEnemies);
+    float maxPull=0.0f;
     std::vector<float> hp=std::vector<float>(kFirstEnemies);   // each row's HP (TargetHp), read before the lock
     std::vector<unsigned char> key=std::vector<unsigned char>(kFirstEnemies);   // a spawner (KeyTarget), the same
 };
@@ -642,7 +697,11 @@ void IndexWorld(World& w) noexcept {
     // Every row weighed as the layer's "nothing known" (weight 1, uncovered, no call) until WeighWorld reads the layer
     // (Gather, after the player's look): a row is never read past what this frame wrote.
     Room(w.weigh,w.enemies);Room(w.hp,w.enemies);Room(w.key,w.enemies);
-    for(int i=0;i<w.enemies;++i)w.weigh[static_cast<std::size_t>(i)]=tactical::RowWeigh{1.0f,0.0f,0.0f,false};
+    Room(w.pull,w.enemies);w.maxPull=0.0f;
+    for(int i=0;i<w.enemies;++i) {
+        w.weigh[static_cast<std::size_t>(i)]=tactical::RowWeigh{1.0f,0.0f,0.0f,false};
+        w.pull[static_cast<std::size_t>(i)]=0.0f;
+    }
 }
 // The rows the picks may take (World::pickRow): every row but those `out(k)` leaves out, and their grid (none left out:
 // pickAll, no grid made). After IndexWorld.
@@ -653,10 +712,24 @@ template<class Out> void IndexPicks(World& w,Out out) {
     w.picks=n;w.pickAll=n==w.enemies;
     if(!w.pickAll)w.pickGrid.Build(n,[&w](int j) noexcept { return w.enemy[static_cast<std::size_t>(w.pickRow[static_cast<std::size_t>(j)])].aim; },kEnemyCell);
 }
+float PullAtCover(const tactical::RowWeigh& r,float covered) noexcept {
+    const float weight=tactic::TeamWeight(r.weight,1.0f,tactic::CrowdFactor(covered,r.help));
+    const bool help=r.help && covered<tactic::kHelpCover;
+    return weight==1.0f && !help ? 0.0f : tactic::PullMetres(weight,help);
+}
+void CachePulls(World& w) noexcept {
+    w.maxPull=0.0f;
+    for(int i=0;i<w.enemies;++i) {
+        const auto k=static_cast<std::size_t>(i);
+        const auto& r=w.weigh[k];
+        w.pull[k]=PullAtCover(r,r.with);
+        w.maxPull=(std::max)(w.maxPull,std::fabs(w.pull[k]));
+    }
+}
 // The side's layer for the frame's rows (tactical_team.h), after the player's look is read (PlayerLane):
 //  - every tactic::kRebuildMs the weights: guarding the player (the enemy's bites on a player of any machine, behind
 //    the local one), the key targets (a spawner while fewer than KeyQuota of the side fire on it), a help call on it;
-//  - every frame each row's weight and cover (WeighRows), the snapshot the picks pull by (RowPull).
+//  - every frame each row's weight and cover (WeighRows), the snapshot the picks pull by (CachePulls).
 // No game object is read under the tactical lock (a fault there would leave it held): the HP and the key classes first.
 void WeighWorld(World& w) noexcept {
     const std::uint64_t now=GameMs();
@@ -679,6 +752,7 @@ void WeighWorld(World& w) noexcept {
     }
     tactical::WeighRows(w.enemies,[&w](int k) noexcept { return w.enemy[static_cast<std::size_t>(k)].object; },
         [&w](int k) noexcept { return w.hp[static_cast<std::size_t>(k)]; },w.weigh.data());
+    CachePulls(w);
 }
 // The frame's lists. A fault in the walks (the game's tables, its objects) is the caller's handler's (ThinkHook's Fault),
 // as before; the lists then hold what was walked until it, and __finally makes the grids from them on the way out (a
@@ -882,7 +956,7 @@ Arms ArmsOf(const unsigned char* h,ArmsSeen& seen) noexcept {
     return a;
 }
 
-// --- The parallel Decide (NpcParallelThink; docs/npc-ai-design.md「并行决策与串行提交」) ---
+// --- The parallel Decide (NpcParallelThink; docs/notes/npc-ai-design.md「并行决策与串行提交」) ---
 // The soldiers' Think runs one by one inside the stock AI pass (ai_update, the list +0x488's slot 7), between the stock
 // nextThink calls: it cannot move off the game thread as a whole (the stock Think, every write to a soldier's block,
 // the weapon pick through d82+i, the routes' shared budget, the squads, the native calls are all the game thread's).
@@ -1062,24 +1136,26 @@ struct Pick { const Enemy* e; float dist; };
 // the row's weight times the crowding its cover makes (the others' fire on it, a help call's at half), off the frame's
 // snapshot (World::weigh) alone, so Decide's pick and the game thread's are one. The holder of an overcovered row stays
 // on it by its lot (HolderCovered: about as many as kill it in the horizon stay, the same ones every frame).
-float RowPull(const void* self,int held,int k) noexcept {
+float HeldPull(const void* self,int k) noexcept {
+    if(k<0 || k>=world.enemies)return 0.0f;
     const tactical::RowWeigh& r=world.weigh[static_cast<std::size_t>(k)];
-    const float covered=k==held ? tactic::HolderCovered(r.with,r.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object)) : r.with;
-    return tactic::PullMetres(tactic::TeamWeight(r.weight,1.0f,tactic::CrowdFactor(covered,r.help)),
-                              r.help && covered<tactic::kHelpCover);
+    const float covered=tactic::HolderCovered(r.with,r.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object));
+    return PullAtCover(r,covered);
 }
 template<class Usable>
 int PickRow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach,Usable usable) noexcept {
-    const auto pull=[self,held](int k) noexcept { return RowPull(self,held,k); };
+    const float own=HeldPull(self,held);
+    const float maxPull=(std::max)(world.maxPull,std::fabs(own));
+    const auto pull=[held,own](int k) noexcept { return k==held ? own : world.pull[static_cast<std::size_t>(k)]; };
     if(world.pickAll)
         return npc::grid::PickTarget(world.enemyGrid,world.enemies,[](int k) noexcept { return world.enemy[k].aim; },
                                      [held](int k) noexcept { return k==held; },usable,eye,anchor,scope,reach,kPickRejects,
-                                     pull,tactic::kPullMax);
+                                     pull,maxPull);
     const int* const rows=&world.pickRow[0];   // (never empty: kFirstEnemies rows at least)
     const int j=npc::grid::PickTarget(world.pickGrid,world.picks,[rows](int i) noexcept { return world.enemy[rows[i]].aim; },
                                       [rows,held](int i) noexcept { return rows[i]==held; },
                                       [rows,&usable](int i) noexcept { return usable(rows[i]); },eye,anchor,scope,reach,kPickRejects,
-                                      [rows,&pull](int i) noexcept { return pull(rows[i]); },tactic::kPullMax);
+                                      [rows,&pull](int i) noexcept { return pull(rows[i]); },maxPull);
     return j<0 ? -1 : rows[j];
 }
 int PickRowNow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach) noexcept {
@@ -1293,6 +1369,20 @@ void RouteStart(const float* pos,float* from) noexcept {
 // layer-17 body moving or the terrain broken in the same slot-5 loop may have changed the collision since; the floor
 // then is the Fork's), else asked now. Debug=1 shadows one in 32 as the other kept answers.
 const mt::Intent* routeIntent=nullptr;   // MoveTo's soldier's intent while it routes (null: none, every floor asked)
+// Exact-point per-frame floor memo on the game thread: eliminates duplicate Havok MapFloorRay calls
+// when navmesh::Walk falls through to grid route on the same goal or multiple squad members route
+// to the same leader/waypoint/target within the same simulation step.
+struct FloorMemoEntry { ULONGLONG frame; float at[3]; float floor[3]; };
+constexpr std::size_t kFloorMemoSize=256;
+FloorMemoEntry floorMemo[kFloorMemoSize]{};
+std::size_t FloorMemoSlot(const float* pos) noexcept {
+    std::uint32_t x,y,z;
+    std::memcpy(&x,pos,4);std::memcpy(&y,pos+1,4);std::memcpy(&z,pos+2,4);
+    std::uint64_t h=(static_cast<std::uint64_t>(x)*0x9E3779B97F4A7C15ull)^
+                    (static_cast<std::uint64_t>(y)*0xBF58476D1CE4E5B9ull)^
+                    (static_cast<std::uint64_t>(z)*0x94D049BB133111EBull);
+    return static_cast<std::size_t>(h>>56)&(kFloorMemoSize-1);
+}
 void RouteStartKept(const float* pos,float* from) noexcept {
     if(const mt::Intent* in=routeIntent)for(int k=0;k<in->floors;++k) {
         const mt::FloorQ& q=in->floor[k];
@@ -1306,8 +1396,18 @@ void RouteStartKept(const float* pos,float* from) noexcept {
         std::memcpy(from,q.floor,12);
         return;
     }
+    const ULONGLONG gf=GameFrame();
+    const std::size_t slot=FloorMemoSlot(pos);
+    FloorMemoEntry& memo=floorMemo[slot];
+    if(memo.frame==gf && std::memcmp(memo.at,pos,12)==0) {
+        std::memcpy(from,memo.floor,12);
+        return;
+    }
     const mt::Sync sync(routeIntent,mt::kAskFloor,mt::kNoAnswer);
     RouteStart(pos,from);
+    memo.frame=gf;
+    std::memcpy(memo.at,pos,12);
+    std::memcpy(memo.floor,from,12);
 }
 // Both ends on the floor under them (RouteStart): a route is the ground's. A goal left in the air (a flying top followed,
 // a Wing Diver held where she hovers) is never reached from the floor: every search ran out its nodes, failed, and
@@ -1322,7 +1422,7 @@ Hull RouteHull(Hull hull) noexcept;
 // behind a wall, 40 m round it, was walked to at 0.3 stick the whole way (review 2026-11-21). The walk is the stick times the class's speed, no floor or cap on it (0x56D350: +0xD50 x +0x11C4 x +0x126C,
 // its length capped at +0x11C0, which the human's constructor sets FLT_MAX at 0x56A7C6). The ease was the distance to the
 // next waypoint before (c21f4992), and the waypoints are the route's 2 m cells: every soldier walked its routes at 37-77 %
-// of its speed, slowing at every corner (testhub #41 / #47: "很难让他们跟着玩家"; docs/feedback-2026-10-12-npc-fire.md had
+// of its speed, slowing at every corner (testhub #41 / #47: "很难让他们跟着玩家"; docs/feedback/feedback-2026-10-12-npc-fire.md had
 // measured 2.0-2.3 m/s, a Ranger's full walk being 0.1 m a frame, 6 m/s).
 constexpr float kEaseMetres=6.0f,kEaseLeast=0.3f;
 // `least`: the ease's floor (the march's: formation.h EaseLeast, the pace of the player it keeps up with).
@@ -1334,7 +1434,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     routeIntent=mt::For(h);
     float waypoint[3],dir[3],from[3],goal[3];
     const float floorEase=least>kEaseLeast ? (least<1.0f ? least : 1.0f) : kEaseLeast;
-    // The stock navmesh first (npc_navmesh.h, docs/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
+    // The stock navmesh first (npc_navmesh.h, docs/re/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
     // finds the way up the stairs, through the narrow doors, under the bridges and floor by floor, where the 2 m grid and
     // its floor rays went wrong. The grid route below walks where the navmesh has no path (a roof, a vehicle's deck, no
     // navmesh), a leg a vehicle's body blocks, a stalled walk, and every boarding.
@@ -1342,7 +1442,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
         navmesh::Step step{};
         npc::navmesh::Track& walk=soldier->navmeshWalk;
         const navmesh::Outcome walked=navmesh::Walk(h,walk,pos,to,stop,ms,hull,&RouteStartKept,step);
-        if(walked!=navmesh::Outcome::grid)soldier->routeAsked=false;
+        if(walked!=navmesh::Outcome::grid){soldier->routeAsked=false;soldier->routeToStable=false;}
         if(walked==navmesh::Outcome::stand){walk.usedLast=true;Stand(h);return;}
         if(walked==navmesh::Outcome::walk) {
             walk.usedLast=true;
@@ -1371,9 +1471,10 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     // however good its path: the soldiers ahead of the denied one in the update order, every frame the budget ran out.
     // It walks on only for the route the last call was for (the same hull, stop, goal): a soldier just sent to board,
     // an attack-move's stand or a new order waits its turn standing.
-    if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
+    if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;soldier->routeToStable=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
     else {
         RouteStartKept(pos,from);RouteStartKept(to,goal);
+        soldier->routeToStable=soldier->routeAsked && std::memcmp(soldier->routeTo,to,12)==0;
         std::memcpy(soldier->routeTo,to,12);soldier->routeAsked=true;soldier->routeFrame=GameFrame();
         route=GroundNavigate(soldier->navigation,from,goal,stop,ms,waypoint,SoldierRoute(),hull);
     }
@@ -1706,7 +1807,7 @@ struct Squad {
     // SPRINT (the map's Z, mapcmd_logic.h kSprintMs): until then its Wing Divers' and Fencers' dashes rest
     // kSprintRestShare of their gap (Mobility).
     ULONGLONG sprintUntil=0;
-    // Its own goal (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md): the goal state; the lead its base was set
+    // Its own goal (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md): the goal state; the lead its base was set
     // under (another lead: the new lead's default base); the goal's command, which Exec gives while the player's `cmd`
     // is none (Order::none: none of its own); the unit an escort base keeps with; whether the goal drove it last frame.
     npcgoal::State goal{};
@@ -1765,7 +1866,7 @@ void Retop(Squad& q,const ObjRef& top) noexcept {
     if(at<squads.size())squadIndex.Set(top.obj,static_cast<int>(at));
 }
 
-// --- The squads' own goals (npc_goal_logic.h, docs/feature-2026-12-14-npc-goal.md) ---
+// --- The squads' own goals (npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md) ---
 // GoalFrame once a frame a squad (SeeSquad's frame turn: the game thread, after the frame's fork, so nothing the
 // parallel Decide reads changes under it: §12.2), a Step every npcgoal::kThinkMs: its power (its members' health), the
 // enemy groups round its top, the other friendly squads' pressure (one table for all, made at most every kGoalFriendsMs).
@@ -1990,7 +2091,7 @@ void __fastcall RemoteRide(void* human,SharedRef* vehicle,int seat) noexcept {
 // the far side, the route through the hull, the soldier pressed against it until the order was dropped and given again;
 // 2026-11-21: every route ran into the vehicles in its way, parked, driven, empty or not).
 // The routes' map ray (layer 22) meets no unit; the bullets' object layer 11 (heli.cpp ObjectRay) meets the vehicles'
-// bodies, and 0x108260(body id) gives a vehicle's body its vehicle (docs/bullet-pass-re.md, docs/boarding-re.md).
+// bodies, and 0x108260(body id) gives a vehicle's body its vehicle (docs/re/bullet-pass-re.md, docs/re/boarding-re.md).
 constexpr unsigned kBodyObject=0x108260;
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
 const unsigned char kBodyObjectSig2[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};   // at +11
@@ -2094,6 +2195,7 @@ bool OwnsNpcSeatInput(unsigned char* seat) noexcept { return NpcSeatInputOwner(s
 
 bool SeatTakes(const unsigned char* v,unsigned i,const unsigned char* h) noexcept {
     const unsigned char* seat=SeatAt(const_cast<unsigned char*>(v),i);
+    if(accessmotion::Taken(seat,h))return false;
     if(SeatRider(seat)!=Rider::none || (i==0 && !RealDriverNativeReady()))return false;
     // A Vehicler's own vehicle (zw_vehicle_dispatch.h): its driver seat is its owner's alone (vehicler-plan.md §2.3); the
     // gunner and passenger seats are offered as any vehicle's.
@@ -2242,7 +2344,7 @@ bool AttackMoveSee(Squad& q,bool target,bool fired,ULONGLONG ms) noexcept {
     return mapcmd::AttackMoveHolds(seen,ms-q.attackHoldAt,q.attackShotAt ? ms-q.attackShotAt : ~0ull);
 }
 
-// --- Its backpack weapon (docs/npc-backpack-re.md; npc_backpack.h) ---
+// --- Its backpack weapon (docs/re/npc-backpack-re.md; npc_backpack.h) ---
 // The enemies within `radius` of target `t`'s lock point, `t` among them.
 bool PackGroupExists(const Enemy& t,float radius) noexcept {
     int found=0;
@@ -2316,7 +2418,7 @@ void Backpack(Soldier& s,unsigned char* h,const Enemy* t,const float* eye,unsign
     }
 }
 
-// --- Their own dashes (docs/npc-mobility-re.md; npc_mobility.h) ---
+// --- Their own dashes (docs/re/npc-mobility-re.md; npc_mobility.h) ---
 // After Drive (its move written, the walk recorded by MoveTo, the crowd response by Evade), on the soldiers this machine
 // runs and never a script's unit: one press a frame into the block the stock clears at the next Think (0x596BAE), taken by
 // that frame's slot 5 (0x59ABB0 / PaleWing 0x5808B0), after slot 4 has turned this frame's stick into +0x11E0, the
@@ -2382,7 +2484,7 @@ bool MobilitySigs(const Signature* sigs,std::size_t n,const char* what) noexcept
     for(std::size_t i=0;i<n;++i) {
         bool same=false;
         __try { same=Matches(sigs[i].rva,sigs[i].bytes,sigs[i].size); } __except(EXCEPTION_EXECUTE_HANDLER){same=false;}
-        if(!same){Log("NPCAI %s off: signature %#zx not as docs/npc-mobility-re.md reads it",what,sigs[i].rva);return false;}
+        if(!same){Log("NPCAI %s off: signature %#zx not as docs/re/npc-mobility-re.md reads it",what,sigs[i].rva);return false;}
     }
     return true;
 }
@@ -2783,13 +2885,15 @@ void Decide(void* ctx,int index) noexcept {
     const Arms& a=g.arms;
     const float* pos=Pos(in.h);
     const float eye[3]={pos[0],pos[1]+kEye,pos[2]};
-    // Its grid route's two floors (MoveTo: RouteStart from where it stands and of its goal), when its last route was
-    // one in the frame before (routeFrame): the position read once (the kept point is the one the answer is of).
+    // Its grid route's floors (MoveTo: RouteStart from where it stands, plus its goal only when
+    // stationary across consecutive frames so moving goals do not waste worker raycasts).
     if(s.routeAsked && s.routeFrame+1==frame) {
         FloorQ& f=in.floor[in.floors++];
         std::memcpy(f.at,pos,12);RouteStart(f.at,f.floor);
-        FloorQ& g2=in.floor[in.floors++];
-        std::memcpy(g2.at,s.routeTo,12);RouteStart(g2.at,g2.floor);
+        if(s.routeToStable) {
+            FloorQ& g2=in.floor[in.floors++];
+            std::memcpy(g2.at,s.routeTo,12);RouteStart(g2.at,g2.floor);
+        }
     }
     if(a.held[0]<0) {   // the held weapon not known: Drive's Veto at the stock target, every hand pulled
         if(in.stockRow>=0)VetoAsks(in,world.enemy[static_cast<std::size_t>(in.stockRow)],eye,a,in.hands);
@@ -2958,7 +3062,7 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
         const bool focus=commandTarget!=nullptr;
         if(focus || npc::MarkInReach(eye,m->aim,reach,o.leash)){t=Pick{m,npc::Dist(eye,m->aim)};markTaken=true;}
     }
-    // A vehicle's call for help (tactical.h: a close enemy its guns cannot be laid on) is the pick's own (RowPull: a
+    // A vehicle's call for help (tactical.h: a close enemy its guns cannot be laid on) is the pick's own (PullAtCover: a
     // help call pulls kHelpPull m while the side's fire does not cover it twice over), not every soldier's in reach: the
     // calls' share goes first and the rest fight on (the side's fire board, tactical_team.h).
     s.target=t.e ? ObjRef::Of(t.e->object) : ObjRef{};
@@ -3079,7 +3183,7 @@ void Think(unsigned char* h,int cls) noexcept {
     }
     const ULONGLONG ms=GameMs();
     SeeFrame(h);   // first: the step's frame moved before h is listed in it (listed under the last step, the next Add drops it)
-    if(world.frame!=GameFrame()) {   // 0 and 2 have the same enemies (TeamManager's table, docs/swarm-team-re.md)
+    if(world.frame!=GameFrame()) {   // 0 and 2 have the same enemies (TeamManager's table, docs/re/swarm-team-re.md)
         const LONGLONG g0=Cfg().perfProbe ? mt::Ticks() : 0;
         Gather(team);
         if(g0)mt::stats.gather+=mt::Ticks()-g0;
@@ -3335,7 +3439,7 @@ bool JoinOnly(npc::Control control,const void* top) noexcept {
 }
 
 // --- The stock's join mark and free-squad cover (the user 2026-10-19: "同时删除npc顶上的未招募红标（因为已经改成m里面
-// 招募了）和删除玩家招募npc以后npc的减伤消失问题"; docs/npc-ai-design.md §5.2) ---
+// 招募了）和删除玩家招募npc以后npc的减伤消失问题"; docs/notes/npc-ai-design.md §5.2) ---
 // The join mark: the HUD object built at 0xF5200 (vtable 0x1768BC8, its texture "合流マーク.dds") is handed every soldier;
 // its slot 1 (0xF7280) keeps the head (+0x90, y + 2.25 m) of each one with +0x540 set and no leader (+0x548) and draws
 // the mark there. It is the stock walk-up's invitation, so it goes with it: while WalkUpOff the slot draws nothing
@@ -3642,7 +3746,7 @@ bool CarAimReady(unsigned char* v,void* const* vt) noexcept {
 }
 
 // --- Per vehicle: what its NPC driver's AI pass and its NPC gunners did (the user 2026-10-31 #3: with several vehicles
-// only one NPC crew fights, docs/feedback-2026-10-31-idle-vehicle-npc.md). One record per vehicle an NPC drives or
+// only one NPC crew fights, docs/feedback/feedback-2026-10-31-idle-vehicle-npc.md). One record per vehicle an NPC drives or
 // gunners in: the once-a-frame rule of the driver's pass (it was one static {vehicle, frame} for every vehicle), the
 // step each driver Think ended at, and each gunner seat's last decision. Debug=1 logs it per vehicle every
 // kVehicleAiLogMs, and at once (kVehicleAiChangeMs at most) when a driver's step changes, so a log of several vehicles
@@ -3709,7 +3813,7 @@ std::size_t SeatRounds(const unsigned char* v,char* out,std::size_t size) noexce
     return used;
 }
 
-// The vehicle AI's native gates (0x661440, docs/ground-ai-re.md): +0x4A0 its activation (0x548D50 sets it: the fire
+// The vehicle AI's native gates (0x661440, docs/re/ground-ai-re.md): +0x4A0 its activation (0x548D50 sets it: the fire
 // branch 0x6616C0 needs it), +0x470 its sight (0x54C242: no activation by sight at 0), +0xE04 / +0xE08 / +0xE09 the
 // target / fire switches 0x6616AA..0x6616CD read, +0x518 its target (and that target's +0x4A0, read when +0xE08 is set).
 constexpr std::size_t kVehicleTarget=0x518;   // the vehicle AI's target (npcpost.cpp kTarget: the native target ObjRef)
@@ -3846,13 +3950,21 @@ void DriveVehicleAi(unsigned char* h,const float* dt) noexcept {
     SeeDriveStep(v,h,step,owner);
 }
 
+// After SeatRider has classified a non-dummy rider. The driver diagnostic
+// and NpcInSeat share the same live soldier test without reading twice.
+bool LiveNpcRider(const unsigned char* seat) noexcept {
+    const auto* h=At<const unsigned char*>(seat,kSeatRider);
+    return IsSoldierClass(h) && !IsAnyPlayer(h) && !h[kDead];
+}
+
 // Each frame of each vehicle (NpcGunnersInput): an NPC driver whose Think has not come for kVehicleAiThinkMs is named
 // (the soldier's own Think did not run: nothing above ran for its vehicle), and the periodic log of a vehicle whose
 // only NPCs are gunners.
-void SeeVehicleAiFrame(unsigned char* v) noexcept {
-    if(!Cfg().debug || v[kDead] || SeatCount(v)==0)return;
+void SeeVehicleAiFrame(unsigned char* v,unsigned seats) noexcept {
+    if(!Cfg().debug || !seats)return;
     const ULONGLONG ms=GameMs();
-    const bool npcDriver=NpcDriver(v) && SeatRider(SeatAt(v,0))==Rider::other;
+    const auto* driver=SeatAt(v,0);
+    const bool npcDriver=SeatRider(driver)==Rider::other && LiveNpcRider(driver);
     NpcVehicleAi* const r=VehicleAiOf(v,npcDriver);
     if(!r)return;
     if(npcDriver) {
@@ -4083,6 +4195,7 @@ void MoveSoldier(Soldier& s,const float* off) noexcept {
     }
 }
 OriginShiftHook originShift([](const float* off) noexcept {
+    for(auto& memo:floorMemo)memo.frame=~ULONGLONG{0};  // coordinates and hash both changed
     for(auto& s:soldiers)if(s.ref)MoveSoldier(s,off);
     for(auto& q:squads) {
         if(q.routeActive)AddOffset(q.routePoint,off);
@@ -4104,6 +4217,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
 void ResetNpcAi() noexcept {
     ResetCommandSnapshots();
     ResetGunnerInputs();ResetDriverPayload();ResetVehicleAi();
+    boardingOrders=BoardingOrders{};
     soldiers.clear();soldierIndex.Clear();
     for(auto& q:squads){npcmark::Assign(q.commandFocus,{});npcmark::Assign(q.goalEscort,{});}
     squads.clear();squadIndex.Clear();goalFriends.clear();goalFriendsAt=0;lastSquadNumber=0;
@@ -4427,7 +4541,7 @@ bool FormationMove(Soldier& s,unsigned char* h,const float* pos,const Squad* q,c
     return true;
 }
 
-// --- The box sweep (pickup.h; docs/itembox-re.md; the user, 2026-10-08) ---
+// --- The box sweep (pickup.h; docs/re/itembox-re.md; the user, 2026-10-08) ---
 // The player's key (NpcPickupKey, on foot) sends the recruited squads with no order out for the item boxes within
 // NpcPickupRange of the player, one soldier a box (pickup::Assign), until none is left or NpcPickupSec is up (the key
 // again calls them back). The boxes are DropItemManager's list (H): not objects, read where they are each frame.
@@ -4502,7 +4616,7 @@ void InstallBoxes() noexcept {
                 Matches(kHealHuman,kHealHumanSig,sizeof(kHealHumanSig)) &&
                 Matches(kNodePos,kNodePosSig,sizeof(kNodePosSig));
     } __except(EXCEPTION_EXECUTE_HANDLER){boxesOk=false;}
-    if(!boxesOk)Log("NPCAI the item boxes' code is not as docs/itembox-re.md reads it: no box sweep");
+    if(!boxesOk)Log("NPCAI the item boxes' code is not as docs/re/itembox-re.md reads it: no box sweep");
 }
 
 void ResetSweep() noexcept {
@@ -4519,7 +4633,7 @@ bool PickupHealth() noexcept { return healthPick<0 ? Cfg().npcPickupHealth : hea
 void StartSweep(const void* const* tops,int n,const char* by) noexcept {
     const Config& c=Cfg();
     if(!boxesOk) {
-        if(!sweep.logged){sweep.logged=true;Log("NPCAI box sweep: the item boxes are not as docs/itembox-re.md reads them: off");}
+        if(!sweep.logged){sweep.logged=true;Log("NPCAI box sweep: the item boxes are not as docs/re/itembox-re.md reads them: off");}
         return;
     }
     ObjRef selected[kSweepTops];int count=0;
@@ -4672,7 +4786,7 @@ bool FriendlyVehicle(const unsigned char* v,const unsigned char* member) noexcep
 // NpcBoardable): one the plugin knows (crew.cpp KnownVehicle), alive, not a fighter (jet.cpp IsJet: its pilot's alone),
 // with a seat some soldier's class fits. Not whether a seat is free now, nor whether this machine seats NPCs in it.
 bool Boardable(const unsigned char* v) noexcept {
-    if(!v || !stepobj::Reads(v,kSeatCount+8) || v[kDead] || !KnownVehicle(v) || IsJet(v))return false;
+    if(!v || !stepobj::Reads(v,kSeatCount+8) || v[kDead] || !KnownVehicle(v) || IsJet(v) || aircraft::Dedicated(v))return false;
     auto* const seats=const_cast<unsigned char*>(v);
     for(unsigned seat=0;seat<SeatCount(seats) && seat<edf::kMaxSeats;++seat)
         if((At<std::uint32_t>(SeatAt(seats,seat),kSeatClass)&At<std::uint32_t>(SeatAt(seats,seat),kSeatEnable))!=0)return true;
@@ -4746,10 +4860,10 @@ unsigned char* BoardTarget(unsigned char* top,const unsigned char* requester,ULO
 // Pending walkers reserve their seats across squads and automatic recruitment. Stale/dead/reused
 // soldiers cannot reserve a seat, and a seat occupied before arrival cancels the pending order.
 bool Reserved(const unsigned char* v,unsigned seat,ULONGLONG ms,const void* except) noexcept {
-    for(const auto& s:soldiers)
-        if(s.ref.obj!=except && s.boardV.Is(v) && s.boardSeat==static_cast<int>(seat) && ms-s.boardAt<=kBoardMs &&
-           stepobj::Reads(s.ref.obj,kDead+1) && s.ref.Is(s.ref.obj) && !At<unsigned char>(s.ref.obj,kDead))return true;
-    return false;
+    return boardingOrders.Any(v,[&](const Soldier& s) noexcept {
+        return s.ref.obj!=except && s.boardV.Is(v) && s.boardSeat==static_cast<int>(seat) && ms-s.boardAt<=kBoardMs &&
+               stepobj::Reads(s.ref.obj,kDead+1) && s.ref.Is(s.ref.obj) && !At<unsigned char>(s.ref.obj,kDead);
+    });
 }
 
 int SeatPriority(const unsigned char* v,unsigned seat) noexcept {
@@ -4772,7 +4886,7 @@ bool AssignBoard(unsigned char* v,unsigned char* h,ULONGLONG ms) noexcept {
         ms-s->boardAt<=kBoardMs && SeatTakes(v,static_cast<unsigned>(s->boardSeat),h);
     for(int priority=0;priority<3;++priority)for(unsigned k=0;k<SeatCount(v) && k<edf::kMaxSeats;++k) {
         if(SeatPriority(v,k)!=priority || Reserved(v,k,ms,h) || !SeatTakes(v,k,h))continue;
-        s->seen=ms;s->boardV=ObjRef::Of(v);s->boardSeat=static_cast<int>(k);s->boardAt=ms;s->boardBest=FLT_MAX;
+        boardingOrders.Assign(*s,v,static_cast<int>(k),ms);
         if(Cfg().debug)Log("NPCAI soldier %p: board order v=%p seat %u",h,v,k);
         return true;
     }
@@ -4821,7 +4935,7 @@ int BoardInto(unsigned char* v,unsigned char* top,ULONGLONG ms,const int* roles,
     for(int i=0;i<n;++i) {
         if(!who[i] || seat[i]<0)continue;
         Soldier& s=*who[i];
-        s.seen=ms;s.boardV=ObjRef::Of(v);s.boardSeat=seat[i];s.boardAt=ms;s.boardBest=FLT_MAX;++given;
+        boardingOrders.Assign(s,v,seat[i],ms);++given;
         if(Cfg().debug)Log("NPCAI soldier %p: board order v=%p seat %d (%.1f m)",m[i],v,seat[i],o.distance[i][seat[i]]);
     }
     return given+already;
@@ -4929,9 +5043,7 @@ bool NpcRequestCrew(unsigned char* v,bool /*spawned*/) noexcept {
     if(!ok || !rideOk || !Cfg().enabled || !Cfg().customNpcAi || !Cfg().npcBoarding || !v ||
        !stepobj::Reads(v,kDead+1) || v[kDead] || !OnlineMaySeatNpc(v))return false;
     const ULONGLONG ms=GameMs();
-    bool pending=false;
-    for(const auto& s:soldiers)pending=pending || (s.boardV.Is(v) && ms-s.boardAt<=kBoardMs);
-    if(pending)return true;
+    if(boardingOrders.Any(v,[&](const Soldier& s) noexcept {return s.boardV.Is(v) && ms-s.boardAt<=kBoardMs;}))return true;
     if(world.frame!=GameFrame())Gather(At<std::int32_t>(v,kTeam)==kTeamVehicle ? player.team : At<std::int32_t>(v,kTeam));
     int given=0;
     for(int i=0;i<world.friends;++i) {
@@ -5008,8 +5120,7 @@ bool NpcInSeat(const unsigned char* seat) noexcept {
     if(!seat)return false;
     const Rider who=SeatRider(seat);
     if(who==Rider::dummy)return true; // original mission-script crew, never fabricated here
-    const auto* h=At<const unsigned char*>(seat,kSeatRider);
-    return who==Rider::other && IsSoldierClass(h) && !IsAnyPlayer(h) && !h[kDead];
+    return who==Rider::other && LiveNpcRider(seat);
 }
 
 bool NpcDriver(const unsigned char* v) noexcept {
@@ -5732,7 +5843,7 @@ namespace {
 // An AI rider (AiGunner: a soldier, or the stock RideAi's DummyVehicleRider a bump or a seat swap moved there; the
 // user 2026-10-07: "上车的npc应该可以用对应的炮塔武器") in a gunner seat (1..) of a CarBase vehicle (slot 70 the stock
 // 0x65F6F0): the stock aims and fires only seat 0 for its AI (0x661440 calls 0x65F6F0 with 0), and a DummyVehicleRider
-// never writes its seat's stick (docs/ground-ai-re.md), so the plugin calls it for those seats, before the stock
+// never writes its seat's stick (docs/re/ground-ai-re.md), so the plugin calls it for those seats, before the stock
 // input reads the seats (crew.cpp InputHook): it aims by the seat's right stick and pulls its trigger (+0x2E4) only in
 // reach, the limits and the map ray, as for the driver. The target: the mark in reach, else the nearest enemy in reach.
 constexpr std::size_t kSlotSeatFire=70;
@@ -5765,7 +5876,25 @@ namespace {
 // Only inputs written by this module are reclaimed, including switch-off and authority transfer. Human seats
 // and a new rider at a reused address are never cleared. No-target frames cannot retain the NPC's last trigger.
 struct GunnerWrite { ObjRef vehicle,rider; unsigned seat; float values[4]; };
-std::vector<GunnerWrite> gunnerWrites;
+// A vehicle may release only its own writes. Partition by vehicle so
+// empty seats and unrelated vehicles do not scan the whole crew list.
+// Collisions are harmless: the caller still checks object and control block.
+template<class Write> struct SeatWrites {
+    std::vector<Write> rows[kCrewBuckets];
+    std::size_t count=0;
+    auto& For(const void* v) noexcept {return rows[CrewBucket(v)];}
+    void clear() noexcept {for(auto& r:rows)r.clear();count=0;}
+    bool empty() const noexcept {return count==0;}
+    void Add(const Write& write) {
+        For(write.vehicle.obj).push_back(write);
+        ++count;
+    }
+    // Swap with the last entry. A release never relies on traversal order.
+    void Drop(std::vector<Write>& group,std::size_t i) noexcept {
+        group[i]=group.back();group.pop_back();--count;
+    }
+};
+SeatWrites<GunnerWrite> gunnerWrites;
 constexpr std::size_t kGunnerInputs[4]={0x2D0,0x2D4,0x2E4,0x2E0};
 // Per-(vehicle, seat) staggered target cache: avoids full enemy grid scans every step when the previous target
 // is still alive, in reach, and usable. Immediate full re-pick whenever the target dies, moves out of reach, or blocks.
@@ -5800,28 +5929,26 @@ void ResetGunnerInputs() noexcept {
 template<class Write> bool StaleWrite(const Write& w) noexcept {
     return !stepobj::Reads(w.vehicle.obj,kSelfCtrl+8) || !w.vehicle.Is(w.vehicle.obj);
 }
-// Swap-with-back: the entries' order means nothing.
-template<class Write> void DropWrite(std::vector<Write>& writes,std::size_t i) noexcept {
-    writes[i]=writes.back();writes.pop_back();
-}
 void ReleaseGunnerInputs(unsigned char* v) noexcept {
     // Only v's own entries are tested here (staleness too); the others' stale ones go once a frame (PurgeStaleWrites).
-    for(std::size_t i=0;i<gunnerWrites.size();) {
-        const GunnerWrite& w=gunnerWrites[i];
+    if(gunnerWrites.empty())return;
+    auto& writes=gunnerWrites.For(v);
+    for(std::size_t i=0;i<writes.size();) {
+        const GunnerWrite& w=writes[i];
         if(w.vehicle.obj!=v){++i;continue;}
         if(!StaleWrite(w)) {
             unsigned char* seat=w.seat<SeatCount(v) ? SeatAt(v,w.seat) : nullptr;
             if(seat && !AnyPlayerIn(seat) && stepobj::Reads(w.rider.obj,kSelfCtrl+8) && w.rider.Is(At<const void*>(seat,kSeatRider)))
                 for(int k=0;k<4;++k)if(At<float>(seat,kGunnerInputs[k])==w.values[k])Put<float>(seat,kGunnerInputs[k],0.0f);
         }
-        DropWrite(gunnerWrites,i);
+        gunnerWrites.Drop(writes,i);
     }
 }
 void RememberGunnerInputs(unsigned char* v,unsigned index,const unsigned char* seat) {
     GunnerWrite write{ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),index,{}};
     bool any=false;
     for(int k=0;k<4;++k){write.values[k]=At<float>(seat,kGunnerInputs[k]);any=any || write.values[k]!=0.0f;}
-    if(any)gunnerWrites.push_back(write);
+    if(any)gunnerWrites.Add(write);
 }
 } // namespace
 
@@ -5876,8 +6003,9 @@ void AimSelectedGunner(unsigned char* v,unsigned index,const void* target,unsign
 bool WeaponHoldsFire(unsigned char* v,const void* target,const unsigned char* w) noexcept {
     return HoldFire(v,target,Pos(v),At<float>(w,0x894)*60.0f,At<float>(w,0x8E0)*14.7f);
 }
-void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,float distance,bool airborne,bool primaryAim) {
-    const auto weapon=NpcSecondarySelect(v,index,distance,airborne);
+void AimIndependentSecondary(unsigned char* v,unsigned index,NpcShotTarget& current,float distance,bool primaryAim) {
+    const void* target=current.object;
+    const auto weapon=NpcSecondarySelect(v,index,distance,current);
     if(!weapon || WeaponHoldsFire(v,target,weapon))return;
     const auto seat=SeatAt(v,index);
     const float saved[4]={At<float>(seat,0x2D0),At<float>(seat,0x2D4),At<float>(seat,0x2E4),At<float>(seat,0x2E0)};
@@ -5896,18 +6024,20 @@ void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,
 // A seat's crew against `target` (the driver's seat 0 and the gunners' alike): the main gun or store NpcPayloadSelect
 // picks, laid and fired by the native seat aim (AimSelectedGunner); nullptr when none would hurt it (with no target: the
 // old pick's redirect cleared). The seat's inputs zeroed first by the caller.
-unsigned char* CrewMainGun(unsigned char* v,unsigned index,const void* target,float distance,bool airborne) {
+unsigned char* CrewMainGun(unsigned char* v,unsigned index,NpcShotTarget& current,float distance) {
+    const void* target=current.object;
     PayloadFire fire=PayloadFire::other;
-    if(!target){NpcPayloadSelect(v,index,0.0f,false,&fire);return nullptr;}   // the old pick's redirect cleared
-    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire,AimOf(target),target);
+    if(!target){NpcPayloadSelect(v,index,0.0f,current,&fire);return nullptr;}   // the old pick's redirect cleared
+    unsigned char* w=NpcPayloadSelect(v,index,distance,current,&fire,AimOf(target));
     if(w && WeaponHoldsFire(v,target,w))w=nullptr;
     if(w)AimSelectedGunner(v,index,target,w,fire);
     return w;
 }
 // ...and the seat's own weapons alongside it: the own secondary planned apart (AimIndependentSecondary), the coax and the
 // extra keys' weapons on their own shots (payload.cpp NpcOwnWeaponsFire, the auto turrets' rule).
-void CrewOwnWeapons(unsigned char* v,unsigned index,const void* target,float distance,bool airborne,bool primaryAim) {
-    AimIndependentSecondary(v,index,target,distance,airborne,primaryAim);
+void CrewOwnWeapons(unsigned char* v,unsigned index,NpcShotTarget& current,float distance,bool primaryAim) {
+    const void* target=current.object;
+    AimIndependentSecondary(v,index,current,distance,primaryAim);
     SeatTurretsTrain(v,index,target);   // a gunner seat's own turret turns to it (seat_turret.h)
     NpcOwnWeaponsFire(v,index,target,&FriendInLine);
 }
@@ -5929,16 +6059,21 @@ constexpr unsigned char kDriverAimContext[2][17]={
     {0x48,0x8B,0x03,0x45,0x33,0xC0,0x33,0xD2,0x48,0x8B,0xCB,0xFF,0x90,0x30,0x02,0,0}};
 bool driverPayloadReady=false;
 struct DriverWrite { ObjRef vehicle,rider; float fire[2]; ULONGLONG at; };
-std::vector<DriverWrite> driverWrites;
+SeatWrites<DriverWrite> driverWrites;
 ULONGLONG writesPurged=~0ull;   // the GameFrame whose first NpcGunnersInput dropped the stale entries of both lists
 void ResetDriverPayload() noexcept { driverWrites.clear();writesPurged=~0ull; }
 // Once a frame, the stale entries of vehicles no Release call matches (gone ones): the lists stay as long as the
 // crewed vehicles, without every vehicle's call testing every entry.
 void PurgeStaleWrites() noexcept {
-    if(writesPurged==GameFrame())return;
-    writesPurged=GameFrame();
-    for(std::size_t i=0;i<gunnerWrites.size();)if(StaleWrite(gunnerWrites[i]))DropWrite(gunnerWrites,i);else ++i;
-    for(std::size_t i=0;i<driverWrites.size();)if(StaleWrite(driverWrites[i]))DropWrite(driverWrites,i);else ++i;
+    const auto frame=GameFrame();
+    if(writesPurged==frame)return;
+    writesPurged=frame;
+    auto purge=[](auto& entries) noexcept {
+        if(entries.empty())return;
+        for(auto& writes:entries.rows)
+            for(std::size_t i=0;i<writes.size();)if(StaleWrite(writes[i]))entries.Drop(writes,i);else ++i;
+    };
+    purge(gunnerWrites);purge(driverWrites);
 }
 bool RealPayloadDriver(unsigned char* v) noexcept {
     return Cfg().enabled && (Cfg().stockStores || NativePayloadControl(v,0)) && !v[kDead] && SeatCount(v)>0 &&
@@ -5946,8 +6081,10 @@ bool RealPayloadDriver(unsigned char* v) noexcept {
 }
 void ReleaseDriverPayload(unsigned char* v,bool replace) noexcept {
     // As ReleaseGunnerInputs: v's own entries only, the stale test on those.
-    for(std::size_t i=0;i<driverWrites.size();) {
-        const DriverWrite& w=driverWrites[i];
+    if(driverWrites.empty())return;
+    auto& writes=driverWrites.For(v);
+    for(std::size_t i=0;i<writes.size();) {
+        const DriverWrite& w=writes[i];
         if(w.vehicle.obj!=v){++i;continue;}
         if(!StaleWrite(w)) {
             if(!replace && RealPayloadDriver(v) && GameMs()-w.at<=200){++i;continue;}
@@ -5957,12 +6094,12 @@ void ReleaseDriverPayload(unsigned char* v,bool replace) noexcept {
                 for(int k=0;k<2;++k)if(At<float>(seat,offsets[k])==w.fire[k])Put<float>(seat,offsets[k],0.0f);
             }
         }
-        DropWrite(driverWrites,i);
+        driverWrites.Drop(writes,i);
     }
 }
 void RememberDriverPayload(unsigned char* v) {
     const auto seat=SeatAt(v,0);
-    driverWrites.push_back({ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),
+    driverWrites.Add({ObjRef::Of(v),ObjRef::Of(At<const void*>(seat,kSeatRider)),
                            {At<float>(seat,0x2E4),At<float>(seat,0x2E0)},GameMs()});
 }
 void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) noexcept {
@@ -5982,13 +6119,13 @@ void __fastcall DriverPayloadAim(unsigned char* v,int index,const void* target) 
         Put<float>(seat,0x2E4,0.0f);Put<float>(seat,0x2E0,0.0f);
         if(target && !stepobj::Reads(target,kPosition+12))target=nullptr;
         const float distance=target ? npc::Dist(Pos(v),Pos(static_cast<const unsigned char*>(target))) : 0.0f;
-        const bool airborne=target && GunnerAirTarget(target);
-        unsigned char* const weapon=CrewMainGun(v,0,target,distance,airborne);   // with no target: the old redirect cleared
+        NpcShotTarget current{target};
+        unsigned char* const weapon=CrewMainGun(v,0,current,distance);   // with no target: the old redirect cleared
         if(!weapon) {
             native(v,0,target); // keep native tracking/idle behavior, but no unavailable shot
             Put<float>(seat,0x2E4,0.0f);Put<float>(seat,0x2E0,0.0f);
         }
-        if(target)CrewOwnWeapons(v,0,target,distance,airborne,weapon!=nullptr);
+        if(target)CrewOwnWeapons(v,0,current,distance,weapon!=nullptr);
         RememberDriverPayload(v);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         // The selected-list helper restores its temporary pointer in __finally.
@@ -6025,13 +6162,17 @@ void NpcGunnersInput(unsigned char* v) noexcept {
     ReleaseDriverPayload(v,false); // never erase this frame's still-valid stock driver aim
     ReleaseGunnerInputs(v);
     if(!ok || !Cfg().enabled || !Cfg().npcGunners || v[kDead])return;
-    SeeVehicleAiFrame(v);   // the diagnosis (Debug): an NPC driver whose Think does not come
+    // A vehicle's seat array is built with it and never regrown (seat.cpp).
+    // Release stale inputs first, including on vehicles with no gunner now.
+    const unsigned seats=SeatCount(v);
+    SeeVehicleAiFrame(v,seats);   // the diagnosis (Debug): an NPC driver whose Think does not come
+    if(seats<=1)return;
     static int sig=0;
     if(!sig)sig=Matches(kSeatFire,kSeatFireSig,sizeof(kSeatFireSig)) ? 1 : -1;
     if(sig<0)return;
     const auto vt=At<void* const*>(v,0);
     if(!(edf::InImage(image,vt,(kSlotSeatFire+1)*8) || Readable(vt,(kSlotSeatFire+1)*8)) || vt[kSlotSeatFire]!=image+kSeatFire)return;
-    for(unsigned i=1;i<SeatCount(v);++i) {
+    for(unsigned i=1;i<seats;++i) {
         unsigned char* const seat=SeatAt(v,i);
         GunnerStep step=GunnerStep::notAi;   // each test below that passes moves it on (the diagnosis: SeeGunnerStep)
         struct Seen { unsigned char* v;unsigned i;GunnerStep& step;~Seen(){SeeGunnerStep(v,i,step);} } seen{v,i,step};
@@ -6091,8 +6232,9 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         tactical::StakeFire(seat,nullptr,p.best,GameMs());   // the seat's claim (its hits are booked under the vehicle)
         if(p.best) {
             if(Cfg().stockStores || NativePayloadControl(v,i)) {
-                const bool airborne=GunnerAirTarget(p.best);
-                CrewOwnWeapons(v,i,p.best,p.bestD,airborne,CrewMainGun(v,i,p.best,p.bestD,airborne)!=nullptr);
+                NpcShotTarget current{p.best};
+                const bool primaryAim=CrewMainGun(v,i,current,p.bestD)!=nullptr;
+                CrewOwnWeapons(v,i,current,p.bestD,primaryAim);
             } else reinterpret_cast<SeatFireFn>(image+kSeatFire)(v,static_cast<int>(i),p.best);
             RememberGunnerInputs(v,i,seat);
             step=At<float>(seat,0x2E4)!=0.0f || At<float>(seat,0x2E0)!=0.0f ? GunnerStep::trigger : GunnerStep::noShot;

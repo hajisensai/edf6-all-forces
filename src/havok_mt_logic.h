@@ -1,4 +1,4 @@
-// hknp 物理步进多线程（docs/havok-mt-re.md）的站点、期望字节与每帧决策，纯数据，不碰游戏：
+// hknp 物理步进多线程（docs/re/havok-mt-re.md）的站点、期望字节与每帧决策，纯数据，不碰游戏：
 // havok_mt.cpp 安装，tests/havok_mt_test.cpp、tests/havok_mt_audit.py、tests/havok_mt_sim.py 校验。
 //
 // 原版：物理持有者 System@havok@xgs（全局指针 0x20B30A0）建好了 hkCpuThreadPool（[holder+8]，worker 数 = 物理核数 − 1，
@@ -92,7 +92,7 @@ constexpr std::size_t kFingerprintCount=sizeof(kFingerprints)/sizeof(kFingerprin
 
 // 世界级任务探针（ini Debug=1 时装，只计数不拦截）：PostCollide / PreSolve / PostSolve 三个单实例任务的 process
 // （各自 vtable 槽 6，vt+0x30；全 DLL 只有这一处绝对引用）包一层，统计同一时刻在跑的个数与跑在非游戏线程上的次数，
-// 实机压测时证实「三者同一时刻最多一个」（docs/havok-mt-re.md §7 第 1 条）。三个函数都只用 rcx / rdx 与自己的影子区，
+// 实机压测时证实「三者同一时刻最多一个」（docs/re/havok-mt-re.md §7 第 1 条）。三个函数都只用 rcx / rdx 与自己的影子区，
 // 不读栈上参数，包装按四个寄存器参数原样转发。
 struct WorldTask { const char* name; std::uint32_t vtable; std::uint32_t process; };
 constexpr std::size_t kWorldTaskProcessSlot=6;

@@ -1,4 +1,4 @@
-"""One command for the streamed blocks' racetrack (src/streamworld.cpp; docs/streamworld-re.md §9.8): takes the game
+"""One command for the streamed blocks' racetrack (src/streamworld.cpp; docs/re/streamworld-re.md §9.8): takes the game
 queue, mounts All Forces (tools/allforces_launch.py), checks that the installed test
 range has the streamed map (AF_STREAM_RANGE, testrange/gen.py), puts
 this build's EDF6VehicleCrew.dll in, enters the empty test range in the background (tests/autopilot/drive.py run) and
@@ -15,7 +15,7 @@ the game is quit, everything put back, and tests/autopilot/streamworld_analyze.p
 set along it; the velocity alone tops out at ~212 m/s) instead of a virtual focus: the blocks follow the game's own foci (the player and its 3 s look-ahead), the camera and the move area a
 real object.
 
---place prague puts the test range on that real place's ground for the run (docs/streamworld-data.md §4.10): the range mission's
+--place prague puts the test range on that real place's ground for the run (docs/notes/streamworld-data.md §4.10): the range mission's
 script names AF_PLACE_PRAGUE instead of the range's map, its points are moved to the place's ground, and the place's STREAM and the
 hi-res pack come from the model pack's worldmap_hires folder (tools/worldhires_pack.py); all put back after. The verdict then
 also wants the place's own rows (streamworld_analyze.place_problems): the name redirected, the heights read, the physics world at

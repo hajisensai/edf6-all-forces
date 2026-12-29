@@ -1,5 +1,5 @@
 // The two new player classes, ZwVehicler (4) and ZwRuneBlade (5) (src/soldier_classes.cpp,
-// docs/plan-2026-11-28-new-classes-impl.md): the constants every module shares, and the patch that gives the game six
+// docs/plans/plan-2026-11-28-new-classes-impl.md): the constants every module shares, and the patch that gives the game six
 // SoldierInit elements and the new weapon categories. Their data: src/soldier_classes_logic.h.
 #pragma once
 

@@ -33,6 +33,25 @@ int main() {
     Check(!Match(L"EDF6VC_E41_WEAPON050.SGO"),"EDF4.1 Slug Shot EA magazine excluded");
     Check(!Match(L"AISOLDIERSHOTGUN01.SGO"),"NPC shotgun excluded");
 
+    {
+        int owners=0,files=0;
+        bool local=false,pump=true,target=false;
+        const auto player=[&](){++owners;return local;};
+        const auto identify=[&](){++files;return pump;};
+        for(int w=0;w<512;++w)NeedPumpFields(false,player,identify,target);
+        Check(owners==512 && files==0,"NPC and remote guns skip all file lookups");
+        local=true;
+        Check(NeedPumpFields(false,player,identify,target) && target && files==1,"local pump still participates");
+        pump=false;
+        Check(!NeedPumpFields(false,player,identify,target) && !target && files==2,"local rifle stays stock");
+        local=false;
+        Check(NeedPumpFields(true,player,identify,target) && !target && files==3 && owners==514,
+              "post-update with a replaced weapon reads the new file and keeps cleanup");
+        pump=true;
+        Check(NeedPumpFields(true,player,identify,target) && target && files==4 && owners==514,
+              "post-update with a changed owner reaches the full ownership recheck");
+    }
+
     // Per-shell frame calculation.
     Check(PerShellFrames(210,15)==14,"Slaughter EZ 210/15 = 14 frames");
     Check(PerShellFrames(240,8)==30,"Slaughter E21 LS 240/8 = 30 frames");
@@ -119,6 +138,27 @@ int main() {
         pre.rolling=true;
         const PreAction pa=StepPre(s,pre);
         Check(pa.cancelNow && !s.active,"rolling interrupts reload");
+    }
+
+    // Manual reload already starts the animation in ReloadHook, so first StepPost does not re-pulse restartAnim.
+    {
+        State s{};
+        PreInput pre{};
+        pre.enabled=pre.isTarget=pre.localPlayer=pre.equipped=pre.allowReload=true;
+        pre.ammo=3;pre.cap=8;pre.reloadTime=240;
+        Check(StartManual(s,pre),"manual reload starts");
+        const PostAction po=StepPost(s,PostInput{pre,0.0f,0,s.rem});
+        Check(po.keepReloading && !po.restartAnim,"first StepPost after manual start does not re-pulse anim");
+    }
+
+    // Dead player with empty mag must not suppress stock reload.
+    {
+        State s{};
+        PreInput pre{};
+        pre.enabled=pre.isTarget=pre.localPlayer=pre.equipped=pre.allowReload=true;
+        pre.dead=true;pre.ammo=0;pre.cap=8;pre.reloadTime=240;
+        const PreAction pa=StepPre(s,pre);
+        Check(!pa.suppressStock,"dead player does not suppress stock reload");
     }
 
     std::printf("pump_reload_test: %d/%d checks passed\n",checks-failed,checks);

@@ -1,4 +1,4 @@
-// The All Forces mission packs' identity (tools/make_edf5_campaign.py, docs/mod-room-isolation.md "Mission pack
+// The All Forces mission packs' identity (tools/make_edf5_campaign.py, docs/notes/mod-room-isolation.md "Mission pack
 // identity"). A room publishes only its content id (DLC) and the row (MISSION_NO); both are the same on every machine
 // since 2026-10-18: the seven packs have fixed content ids (kBase..), and a mission a machine lacks keeps its row as a
 // placeholder. What can still differ is the pack's definition (another All Forces version) and which rows a machine
@@ -17,7 +17,7 @@
 
 namespace crew::packs {
 // Fixed: CONTENT_BASE + the pack's place in SLOTS (tools/make_edf5_campaign.py). EDF.dll knows 0..2; other mods take
-// 3, 4, ... after the highest id; every read of the id is a 32-bit int (docs/mission-list-re.md §7).
+// 3, 4, ... after the highest id; every read of the id is a 32-bit int (docs/re/mission-list-re.md §7).
 constexpr int kBase=65,kCount=7;
 constexpr int kEdf5=65,kRange=68,kEdf41=69;   // the ini's EDF5CampaignContent, TestRangeContent, EDF41Content
 constexpr int kMaxRows=512;                   // a pack's save holds 512 missions (the installer refuses more)
@@ -152,7 +152,7 @@ inline bool AddFrom(Pack& p,std::uint32_t marker,const char* text) noexcept {
 }
 
 // A mode's save as the game holds it while that mode is set (GS+0x57A4, 0x16C4 bytes: the save job reads DEFP_<MST>
-// into it and writes it back from there, 0x7C0C72 / 0x7C3542 -> 0x7BC310 / 0x7BD0A0; docs/mission-list-re.md §0, §1):
+// into it and writes it back from there, 0x7C0C72 / 0x7C3542 -> 0x7BC310 / 0x7BD0A0; docs/re/mission-list-re.md §0, §1):
 // +0 the current row, +8 clear[10 classes][512 rows] (a byte per row, bit per difficulty), +0x14A0 a byte per row.
 // Every one is indexed by the list's row. Rows 508..511 of the byte-per-row block hold this plugin's marker: the
 // layout its rows are in (no pack of ours has that many rows; nothing reads a row past the list's).
@@ -214,7 +214,7 @@ inline void MoveRows(unsigned char* save,const LayoutMap& m) noexcept {
 //    layout had its rows), marked as it is; else moved by this machine's record of its older list (Legacy, from 0)
 //    when the save fits it (nothing past its rows), else kUndetermined.
 // kNone: no layout, or a pack the marker does not fit (more rows than kMarkerRow).
-// The save's current mission row (GS+0x48, refreshed from ModeSave+0 by 0xDBCE0; docs/mission-list-re.md):
+// The save's current mission row (GS+0x48, refreshed from ModeSave+0 by 0xDBCE0; docs/re/mission-list-re.md):
 // after MigrateModeSave moves ModeSave+0 (kRemapped), GS+0x48 must follow so HQ does not index a removed row
 // (#156: EDF.dll+0x52F78 in 0xE0AF0). Even without a remap, an out-of-range cached row is clamped back to 0.
 constexpr std::size_t kCurrentRow=0x48;
@@ -313,7 +313,7 @@ inline Admission Admit(std::int64_t dlc,const char* line,const Pack* local) noex
 }
 
 constexpr std::int32_t kLockedShown=3;   // a mission select row's state: shown, not selectable (unlock_ported.h ListRow)
-// The mission select's rows of `pack` (src/edf5campaign.cpp, docs/mission-list-re.md §7): every placeholder row
+// The mission select's rows of `pack` (src/edf5campaign.cpp, docs/re/mission-list-re.md §7): every placeholder row
 // "locked but shown" (3): the select refuses a row above 2 (0x8A8629: MissionSelectNotOpen), and the scan stops only
 // at a row still 4 (0x8A2330), so the missions after it stay reachable. How many rows were locked.
 inline int LockPlaceholders(ported::ListRow* rows,std::size_t n,const Pack& pack) noexcept {

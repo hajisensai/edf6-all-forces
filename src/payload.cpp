@@ -1,8 +1,8 @@
-// The weapons of the local player's seat on a stock vehicle (payload.h, docs/stock-payload-re.md), and the stock
+// The weapons of the local player's seat on a stock vehicle (payload.h, docs/re/stock-payload-re.md), and the stock
 // vehicles' switchable stores (the user, 2026-10-06: "原版载具也补充上可切换载荷的设定"; 2026-10-07: "给载具应有的多种挂载
 // 增加多种挂载。例如原版坦克、aa车、直升机等" "应该有的都得有，比如导弹车").
 //  - The readout: every frame the player sits in a stock vehicle (no plugin body: the plugin's aircraft have their
-//    cockpit, playerjet.cpp), the seat's weapons (seat +0xC8 holders, docs/aim-line-re.md) in holder order, the fuel tank
+//    cockpit, playerjet.cpp), the seat's weapons (seat +0xC8 holders, docs/re/aim-line-re.md) in holder order, the fuel tank
 //    every seat lists (V_FUEL01) left out: the weapon's own name (weapon +0x1B0, the game's language), its rounds and
 //    full load, and its reload as the game's own weapon gauge reckons it (0x692100, §3): loaded while rounds are left,
 //    else 1 - frames left (+0xE68) / ReloadTime (+0x20C), or an energy weapon's charge (+0xE7C over
@@ -26,7 +26,7 @@
 //    LockTone: jetsound.cpp keeps the stores' stock lock beeps quiet), the stock missile's are its own; helisight.cpp's
 //    mark follows the pick (PayloadPicked). A seat with no store is left to the stock input, and so is a seat whose
 //    stores ride no stock weapon of a control read for its class.
-//  - The own fire keys (StoreSpec::fireKey, docs/multi-weapon-keys.md; the user, 2026-10-30: 「不是只有两个攻击按键的，很多
+//  - The own fire keys (StoreSpec::fireKey, docs/notes/multi-weapon-keys.md; the user, 2026-10-30: 「不是只有两个攻击按键的，很多
 //    东西可以同时发射，不一定需要切换副挂载才行。多加几个按键的事情」): a vehicle's weapons that fire together each have a
 //    key of their own, the second trigger (the V603's otherwise unread one: its weapons one launcher's rounds, cycled on
 //    VehicleSecondarySwitchKey) or one of the extra keys VehicleFire3Key..6 (one weapon each), held at once with the
@@ -80,7 +80,7 @@ constexpr std::uint16_t kButtonLB=0x10,kButtonX=0x04;
 // the player sits in a payload seat (PayloadFrame), so kEveryStep; a pick is refreshed by its seat's controller (the
 // player's PayloadFrame every step, an NPC gunner's native seat-fire / gunner pass at the AI's pace), so it keeps the
 // old 200 ms of a 60-step second, as steps: a slow frame no longer ages a pick its controller set in the last step.
-// The basis of 12: the old window, 200 ms, at the scene's 60 steps a second (docs/perf-probe-re.md §1). The NPC pass's
+// The basis of 12: the old window, 200 ms, at the scene's 60 steps a second (docs/re/perf-probe-re.md §1). The NPC pass's
 // interval was never measured (no report of a pick lapsing under 200 ms between passes), so at the normal rate the
 // allowance is the same as before and only a slow frame's aging is gone. Not a tuned value: a pass slower than 12 steps
 // would lapse here as it did under 200 ms.
@@ -91,7 +91,7 @@ constexpr float kCoaxCone=0.05f;                  // ...within this of its line 
 constexpr float kOwnCone=0.05f;                   // a gun on its own key fired by itself (an auto turret, an NPC's): an
                                                   // enemy within this of its muzzle's line (rad, ~3 degrees)
 // A coax belt is linked four ball to one tracer (CoaxBelt). The round's colour is the weapon's AmmoColor, four floats
-// at +0x8D0 in the round template (+0x830) fire copies into each round it makes (docs/boarding-re.md §2: 0x68D978
+// at +0x8D0 in the round template (+0x830) fire copies into each round it makes (docs/re/boarding-re.md §2: 0x68D978
 // writes it there, 0x69712F copies the block; only the drawing reads the round's copy). Keep these equal to
 // pylib/vcobjects.py COAX_TRACER / COAX_BALL / COAX_TRACER_EVERY (tests/test_stock_store_loadouts.py).
 constexpr std::size_t kWeaponAmmoColor=0x8D0;
@@ -102,7 +102,7 @@ constexpr int kTracked=64;
 
 // The classes whose fire was read (§2); the vtables as crew.cpp kClasses has them. The 505 / 601 tanks and the Car (the
 // Grape, edf41bike.cpp's kCarVtable: the Car's own vtable, not the 607 / 60X trucks sharing its input) by their input
-// as read (docs/stock-payload-re.md §2.1): which seat controls each leaves unread (FreeSecondary, SwitchButton).
+// as read (docs/re/stock-payload-re.md §2.1): which seat controls each leaves unread (FreeSecondary, SwitchButton).
 enum class Class { other, heli506, heli409, tank403, tank404, flak603, bike503, tank505, tank601, car };
 constexpr unsigned kVt403=0x17D8FA0,kVt404=0x17D9458,kVt603=0x17DC620,kVt503=0x17DA508,kVt505=0x17DADB0,kVt601=0x17DC250,
                    kVtCar=0x17E01B0;
@@ -306,7 +306,7 @@ const unsigned char kAmmoColorInitCode[]={0x0F,0x28,0x45,0x50,0x0F,0x11,0x86,0xD
 const unsigned char kFireCopyCode[]={0x49,0x8D,0x97,0x30,0x08,0x00,0x00};                           // lea rdx,[r15+0x830]
 
 // The main gun's firing motion stays the main gun's (the user, 2026-10-12: 「同轴机枪开火的时候主炮会伸缩」;
-// docs/feedback-2026-10-12-coax-recoil.md). VehicleBase slot 5 0x630250 calls the class's slot 48 for each holder whose
+// docs/feedback/feedback-2026-10-12-coax-recoil.md). VehicleBase slot 5 0x630250 calls the class's slot 48 for each holder whose
 // gun fired this frame. The Blacker 505's (0x61AEA0) and the Varius 601's (0x620960) slot 48 first run the VehicleBase
 // part 0x62EA10 (the camera kick from the gun's recoil strength +0xBD8), then play the class's firing motion
 // 0x116BFC0(veh+0x1170, [veh+0x2AC0], [veh+0x2AC8], 1) at 0x61AEE6 / 0x6209A6 -- the motion that runs 'cannon_slide',
@@ -367,19 +367,19 @@ int InstallCoaxMotion() noexcept {
 }
 
 // Whether class `c`'s stock input leaves the seat's second trigger (seat +0x2E0: a pad's LT, the key config row's first
-// key) unread, so a coaxial gun can have it: only the classes read to leave it so (docs/stock-payload-re.md §2.1). The
+// key) unread, so a coaxial gun can have it: only the classes read to leave it so (docs/re/stock-payload-re.md §2.1). The
 // 505 and 601 (0x61ACD0 / 0x620790, TankBase's drive 0x67EF80) read the primary trigger and the left stick alone. Not the
 // Car: +0x2E0 is its throttle (0x65A548), so a coax there fired whenever the Grape drove forward (the player, 2026-11-08,
-// docs/feedback-2026-11-08-grape-keys.md); its coax has a fire key of its own (vcobjects.STOCK_MOUNTS). A class not read
+// docs/feedback/feedback-2026-11-08-grape-keys.md); its coax has a fire key of its own (vcobjects.STOCK_MOUNTS). A class not read
 // gives nothing away.
 constexpr bool FreeSecondary(Class c) noexcept { return c==Class::tank505 || c==Class::tank601; }
-// The seat button (seat +0x2E8, docs/stores-re.md §4) that goes round the primary's cycle on a pad: LB, which none of the
+// The seat button (seat +0x2E8, docs/re/stores-re.md §4) that goes round the primary's cycle on a pad: LB, which none of the
 // read classes but the Car reads; the Car brakes / reverses on it (0x65A551) and handbrakes on A (0x01), blows its horn
 // on L3 (0x40), and leaves RB (0x20: its slot 83 a bare ret) and X unread: X there (RB is VehicleFire4Button's, its coax).
 constexpr std::uint16_t SwitchButton(Class c) noexcept { return c==Class::car ? kButtonX : kButtonLB; }
 // --- Who pulls each weapon's trigger (ControlOf), whether it has a shot (HasShot), and the one pull (FireSeat): the
 // player's seat, its auto turrets and an NPC crew all fire through these (the user, 2026-10-30: 「让他可以统一函数之类的
-// 方便后续维护」; docs/multi-weapon-keys.md「统一接口」).
+// 方便后续维护」; docs/notes/multi-weapon-keys.md「统一接口」).
 // `cycle`: the seat's stock controls and the stores riding them (FireOf: the primary's / the secondary's cycle, PullHook's
 // redirect). `coax`: the coaxial gun (the second trigger where the class leaves it unread; an NPC crew's on a shot of its
 // own). `second`: the V603's otherwise unread second trigger, its weapons one launcher's rounds (their own cycle,
@@ -391,24 +391,24 @@ constexpr std::uint16_t SwitchButton(Class c) noexcept { return c==Class::car ? 
 // pulled by any class's own fire (only the plugin's redirect reaches it), so its latch is the key's alone on every class.
 enum class Source : std::uint8_t { cycle, coax, second, key };
 struct Control { Source source=Source::cycle; unsigned char key=0; bool autoTurret=false; };
+// Only the V603 leaves its secondary trigger free for an independent launcher.
+bool CanAimSecondary(Class c) noexcept {return c==Class::flak603;}
 // `spec`: the weapon's StoreOf (ReadSeat looks it up once a weapon, not once a question).
 Control ControlOfSpec(Class c,const StoreSpec* spec) noexcept {
     if(!spec || spec->nativeControl)return {};
     // A gunner seat's own weapon (its own turret, seat_turret.cpp): that seat's primary trigger, which the V603 reads on
-    // seat 0 alone (docs/independent-seat-re.md).
+    // seat 0 alone (docs/re/independent-seat-re.md).
     if(spec->seat && c==Class::flak603)return {Source::key,kSeatTriggerKey,spec->autoTurret};
-    if(spec->fireKey==kSecondTriggerKey && c==Class::flak603)return {Source::second,kSecondTriggerKey,false};
+    if(spec->fireKey==kSecondTriggerKey && CanAimSecondary(c))return {Source::second,kSecondTriggerKey,false};
     if(spec->fireKey>kSecondTriggerKey && spec->fireKey<=kFireLastKey)return {Source::key,spec->fireKey,false};
     if(spec->role==StoreRole::coax)return {Source::coax,0,false};
     return {};
 }
 Control ControlOf(Class c,const unsigned char* w) noexcept { return ControlOfSpec(c,StoreOf(w)); }
-// The own fire key of weapon `w` on class `c` (ControlOf), 0 none.
-unsigned char OwnKey(Class c,const unsigned char* w) noexcept { return ControlOf(c,w).key; }
 // The weapons on the second trigger (the BMPT's missiles): one launcher's rounds, its own cycle (Switch).
 bool IndependentSecondary(Class c,const unsigned char* w) noexcept { return ControlOf(c,w).source==Source::second; }
-bool HasOwnKeys(Class c,unsigned char* const* ws,const PayloadReadout& r) noexcept {
-    for(int i=0;i<r.count;++i)if(OwnKey(c,ws[i]))return true;
+bool HasOwnKeys(const PayloadReadout& r) noexcept {
+    for(int i=0;i<r.count;++i)if(r.entry[i].key)return true;
     return false;
 }
 // An auto turret's weapon (its control on its class, ControlOf).
@@ -448,13 +448,13 @@ int PlayerSeatOf(unsigned char* v) noexcept {
     return -1;
 }
 
-// The seat's weapons (`ws`, at most kMostPayload, the fuel tank left out) and their entries.
-int ReadSeat(unsigned char* v,unsigned seat,Class c,unsigned char** ws,PayloadReadout& r,bool playerSeat=true) noexcept {
+// Revisit the live holders on every selection and pull. A secondary or
+// unmanned turret needs the weapons but not the HUD or primary redirects.
+int ReadWeapons(unsigned char* v,unsigned seat,unsigned char** ws,std::int64_t* index=nullptr) noexcept {
     const auto s=SeatAt(v,seat);
     const auto holders=At<unsigned char* const*>(s,kSeatWeapons);
     const auto n=At<std::uint64_t>(s,kSeatWeaponCount);
     if(n>16 || !Readable(holders,n*8))return 0;
-    std::int64_t index[kMostPayload];
     int count=0;
     for(std::uint64_t i=0;i<n && count<kMostPayload;++i) {
         if(!Readable(holders[i],kHolderWeapon+8))continue;
@@ -463,29 +463,40 @@ int ReadSeat(unsigned char* v,unsigned seat,Class c,unsigned char** ws,PayloadRe
         unsigned char* const w=At<unsigned char*>(holders[i],kHolderWeapon);
         if(!Readable(w,kWeaponCharge+4) || IsFuelTank(w))continue;
         if(RetiredLoadout(w)){ReportRetiredLoadout();continue;}
-        index[count]=HolderIndex(v,holders[i]);
+        if(index)index[count]=HolderIndex(v,holders[i]);
         ws[count++]=w;
     }
-    // Each weapon's store lookup once (a scan of the catalogue's file prefixes): every question below is about these.
+    return count;
+}
+
+// Specs live for this read only. Never retain a weapon or rider across a change
+// of seat, authority, firing step or loadout.
+int ReadSeat(unsigned char* v,unsigned seat,Class c,unsigned char** ws,PayloadReadout& r,bool playerSeat=true) noexcept {
+    std::int64_t index[kMostPayload];
+    const int count=ReadWeapons(v,seat,ws,index);
     const StoreSpec* specs[kMostPayload];
     bool stores[kMostPayload];
     int stock=0;
     for(int i=0;i<count;++i) {
         specs[i]=StoreOf(ws[i]);
-        stores[i]=IsStoreWeapon(ws[i]);
+        // Preserve the generic-store fallback for weapons without a role.
+        stores[i]=specs[i]!=nullptr || IsStoreWeapon(ws[i]);
         stock+=stores[i] && !(specs[i] && specs[i]->nativeControl) ? 0 : 1;
     }
     for(int i=0;i<count;++i) {
         PayloadEntry& e=r.entry[i];
         e=PayloadEntry{};
-        CopyName(ws[i],e.name,_countof(e.name));
-        const std::int32_t rounds=At<std::int32_t>(ws[i],kWeaponAmmo),cap=At<std::int32_t>(ws[i],kWeaponCapacity);
+        const auto rounds=At<std::int32_t>(ws[i],kWeaponAmmo);
         e.rounds=rounds>0 ? rounds : 0;
-        e.capacity=cap>0 ? cap : 0;
-        Reload(ws[i],rounds,&e.ready,&e.reloadSec);
+        if(playerSeat) {
+            CopyName(ws[i],e.name,_countof(e.name));
+            const auto cap=At<std::int32_t>(ws[i],kWeaponCapacity);
+            e.capacity=cap>0 ? cap : 0;
+            Reload(ws[i],rounds,&e.ready,&e.reloadSec);
+            e.homing=At<std::int32_t>(ws[i],kWeaponLockon)==kHoming;
+        }
         e.fire=FireOf(c,seat,index[i],specs[i],stores[i],stock,playerSeat);
         e.coax=IsCoaxSpec(specs[i]);
-        e.homing=At<std::int32_t>(ws[i],kWeaponLockon)==kHoming;
         const Control k=ControlOfSpec(c,specs[i]);
         e.key=k.key;
         e.autoTurret=AutoTurret(k);
@@ -643,10 +654,10 @@ void ApplyRemotePicks(unsigned char* v) noexcept {
         PayloadReadout pr{};unsigned char* ws[kMostPayload]{};
         pr.count=ReadSeat(v,r.seat,ClassOf(v),ws,pr,!r.npc);
         // As NpcPayloadSelect: the coax and the intrinsic secondary are never the primary's pick.
-        if(r.npc)for(int i=0;i<pr.count;++i)if(pr.entry[i].coax || OwnKey(ClassOf(v),ws[i]))pr.entry[i].fire=PayloadFire::other;
+        if(r.npc)for(int i=0;i<pr.count;++i)if(pr.entry[i].coax || pr.entry[i].key)pr.entry[i].fire=PayloadFire::other;
         int choice=-1;
         for(int i=0;i<pr.count;++i)if(NativeHolderIndex(v,r.seat,ws[i])==r.holder){choice=i;break;}
-        if(choice<0 || OwnKey(ClassOf(v),ws[choice]))continue;   // a pick only ever names the primary's weapon
+        if(choice<0 || pr.entry[choice].key)continue;   // a pick only ever names the primary's weapon
         PayloadFire ride=PayloadFire::primary;   // the stores ride the seat's secondary when a stock weapon is on it (Switch)
         for(int i=0;i<pr.count;++i)if(SwitchSecondary(ClassOf(v),ws[i],pr.entry[i]))ride=PayloadFire::secondary;
         int stock[kMostPayload],count=0;
@@ -656,7 +667,7 @@ void ApplyRemotePicks(unsigned char* v) noexcept {
         // BMPT's HE is its native pair, and a redirect of it would map the right barrel's pull to no target (a single
         // mount receives one source, RedirectPayload), dropping it (2026-10-24 review: latches L=1 R=0).
         const bool alternates=NativeAlternates(ws,stock,count);
-        p->nativeControl=alternates || HasOwnKeys(ClassOf(v),ws,pr);
+        p->nativeControl=alternates || HasOwnKeys(pr);
         p->weapon=ws[choice];
         if(pr.entry[choice].fire==PayloadFire::store || alternates)RedirectPayload(v,r.seat,*p,ws,pr,stock,count,choice);
     }
@@ -706,16 +717,18 @@ bool PlayerKeyHeld(const unsigned char* seat,int vk,int mask) noexcept {
 // muzzle's line and no friend in that line: `target`, or with none (an auto turret) any enemy of the vehicle's. A coax's
 // reach is its own, at most kCoaxNpcM (a 7.62 mm's point-target reach), any target; another gun's is NpcWeaponCandidate's.
 // It aims nothing: it fires along its holder's bone, which the seat's turret turns.
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+bool NpcWeaponCandidate(const unsigned char* w,float distance,NpcShotTarget& target,float* rank,
                         blastfrag::Armour targetArmour=blastfrag::Armour::none,int crowdCount=0) noexcept;
 struct LaidOn { const unsigned char* v; const unsigned char* w; float muzzle[3],dir[3]; LineBlocked blocked; float cone,reach; bool hit; };
 bool Laid(LaidOn& l,const void* object,const float* aim) noexcept {
     const float to[3]={aim[0]-l.muzzle[0],aim[1]-l.muzzle[1],aim[2]-l.muzzle[2]};
     const float d=std::sqrt(to[0]*to[0]+to[1]*to[1]+to[2]*to[2]);
-    float rank=0.0f;
     if(!(d>1.0f))return false;
-    if(l.reach>0.0f ? d>l.reach : !NpcWeaponCandidate(l.w,d,GunnerAirTarget(object),&rank))return false;
+    // An off-axis target cannot pass. Test the same cone before the floor
+    // ray, especially for an unmanned turret walking every enemy.
     if((to[0]*l.dir[0]+to[1]*l.dir[1]+to[2]*l.dir[2])/d<std::cos(l.cone))return false;
+    NpcShotTarget candidate{object};
+    if(l.reach>0.0f ? d>l.reach : !NpcWeaponCandidate(l.w,d,candidate,nullptr))return false;
     return !(l.blocked && l.blocked(l.muzzle,aim,l.v));
 }
 void LaidVisit(void* ctx,const void* object,const float* aim) {
@@ -729,10 +742,11 @@ bool HasShot(const unsigned char* v,const unsigned char* w,const void* target,Li
         const void* const locked=WeaponLockObject(w);
         if(!locked || !Readable(locked,kPosition+12))return false;
         const auto at=reinterpret_cast<const float*>(static_cast<const unsigned char*>(locked)+kPosition);
-        float muzzle[3],dir[3],rank=0.0f;
+        float muzzle[3],dir[3];
         if(!edf::MeanMuzzle(w,64,muzzle,dir))return false;
         const float d=std::sqrt((at[0]-muzzle[0])*(at[0]-muzzle[0])+(at[1]-muzzle[1])*(at[1]-muzzle[1])+(at[2]-muzzle[2])*(at[2]-muzzle[2]));
-        return NpcWeaponCandidate(w,d,GunnerAirTarget(locked),&rank);
+        NpcShotTarget candidate{locked};
+        return NpcWeaponCandidate(w,d,candidate,nullptr);
     }
     float reach=0.0f;
     if(coax) {
@@ -764,7 +778,7 @@ bool Pull(unsigned char* w) noexcept {
 //  - its lock: the update calls the lock tick 0x6963A0 every frame (0x6B386B), pulled or not (for LockonType 1/2 the tick
 //    asks only that the weapon is mounted +0x13E, can fire 0x691040 and is in no burst +0xE18), so a lock forms with no
 //    pull (the base update's drop of an unfinished lock, 0x6935EA, reads the flag +0xBF0 that tick sets every frame:
-//    the trigger-held tick of docs/lockon-re.md §2 is the other weapon classes', 0x69EA7C / 0x69EBF2). Its fire 0x690BB0
+//    the trigger-held tick of docs/re/lockon-re.md §2 is the other weapon classes', 0x69EA7C / 0x69EBF2). Its fire 0x690BB0
 //    needs a lock (0x690C3D): a homing one is pulled once WeaponLockObject holds a target (HasShot);
 //  - its pull: the fire state shoots on the latch held this frame (+0x13A) when FireBurstCount (+0x370) is 1, else only on
 //    its edge (+0x13D, held now and not the frame before: 0x691080), and only when it can fire (0x691040: rounds, no delay
@@ -807,19 +821,21 @@ struct SeatIntent {
     const void* crew=nullptr;                  // an NPC crew's target: its coax and extra-key weapons fire on a shot at it
     LineBlocked blocked=nullptr;
 };
-// Pulls every weapon of the seat (`ws`, `r`: ReadSeat) its intent fires. True when one was pulled.
-bool FireSeat(const unsigned char* v,Class c,unsigned char* const* ws,const PayloadReadout& r,const SeatIntent& in) noexcept {
+// Direct coax and second-trigger inputs use the seat readout. Crew and
+// automatic fire take their own live decisions without either of those inputs.
+bool FireSeat(const unsigned char* v,Class c,unsigned char* const* ws,int count,const SeatIntent& in,
+              const PayloadReadout* readout=nullptr) noexcept {
     bool fired=false;
-    for(int i=0;i<r.count;++i) {
+    for(int i=0;i<count;++i) {
         const Control k=ControlOf(c,ws[i]);
         bool pull=false;
         switch(k.source) {
             case Source::coax:
-                pull=Cfg().stockStores && ((in.coax && r.entry[i].fire==PayloadFire::secondary && !Spent(ws[i])) ||
+                pull=Cfg().stockStores && ((in.coax && readout && readout->entry[i].fire==PayloadFire::secondary && !Spent(ws[i])) ||
                                            (in.crew && SelfFire(v,ws[i],in.crew,in.blocked)));
                 break;
             case Source::second:   // one launcher's rounds: the round picked alone
-                pull=(!in.secondPick || ws[i]==in.secondPick) && in.second && r.entry[i].rounds>0;
+                pull=(!in.secondPick || ws[i]==in.secondPick) && in.second && readout && readout->entry[i].rounds>0;
                 break;
             case Source::key: {
                 // A gunner seat's own turret is its rider's to fire: by itself only with nobody in the seat.
@@ -867,7 +883,7 @@ void Switch(unsigned char* v,const unsigned char* seat,Pick& p,unsigned char* co
     PayloadFire ride=PayloadFire::primary;   // the coaxial gun has the secondary to itself: the stores stay on the gun
     for(int i=0;i<r.count;++i)if(SwitchSecondary(c,ws[i],r.entry[i]))ride=PayloadFire::secondary;
     int stock[kMostPayload],ns=0,list[kMostPayload],n=0,own[kMostPayload],no=0;
-    for(int i=0;i<r.count;++i)if(r.entry[i].fire==ride && !OwnKey(c,ws[i]))stock[ns++]=i;
+    for(int i=0;i<r.count;++i)if(r.entry[i].fire==ride && !r.entry[i].key)stock[ns++]=i;
     for(int i=0;i<r.count;++i)if(IndependentSecondary(c,ws[i]))own[no++]=i;
     const bool alternatives=NativeAlternates(ws,stock,ns);
     p.nativeControl=alternatives || no>0;
@@ -1050,13 +1066,13 @@ void PayloadFrame(unsigned char* v) noexcept {
     in.secondPick=p->secondary;
     for(unsigned char k=kSecondTriggerKey+1;k<=kFireLastKey;++k)in.keys[k]=PlayerKeyHeld(s,FireKeyVk(k),FireKeyButton(k));
     in.blocked=&FriendInLine;
-    FireSeat(v,c,ws,r,in);
+    FireSeat(v,c,ws,r.count,in,&r);
     latest=r;latestStep=step;PublishSelectableSnapshot(r);
     if(r.choices>=2 || p->weapon)SendPick(v,static_cast<unsigned>(seat),p->weapon,false);   // this seat's pick to its copies
 }
 
 namespace {
-bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,float* rank,
+bool NpcWeaponCandidate(const unsigned char* w,float distance,NpcShotTarget& target,float* rank,
                         blastfrag::Armour targetArmour,int crowdCount) noexcept {
     if(!(At<float>(w,0x89C)>0.0f))return false; // healers never target enemies
     float muzzle[3],dir[3];RoundModel m{};
@@ -1075,18 +1091,21 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
     }
     if(!std::isfinite(reach) || reach<distance)return false;
     // No splash dead zone: a vehicle round's blast hurts only what is hostile to its team (the IndirectFireUnit's
-    // +0xD0, docs/carrier-laser-re.md; online_authority.h SparesRide), so the vehicle and its side are never in it.
+    // +0xD0, docs/re/carrier-laser-re.md; online_authority.h SparesRide), so the vehicle and its side are never in it.
     // A 2x-blast veto kept the Titan's main cannon (30 m) silent against everything inside 60 m (2026-10-10).
     const float blast=At<float>(w,0x8B0);
     if(!std::isfinite(blast))return false;
     const StoreSpec* const spec=StoreOf(w);
-    const edf::GunRole role=edf::RoleOf(At<std::int32_t>(w,edf::kWeaponMark));   // EDF6AutoTurret's table too
-    if(spec && ((airborne && (spec->role==StoreRole::ground || spec->role==StoreRole::bomb || spec->role==StoreRole::rocket)) ||
-                (!airborne && spec->role==StoreRole::air)))return false;
+    if(spec && (spec->role==StoreRole::ground || spec->role==StoreRole::bomb || spec->role==StoreRole::rocket) &&
+       target.Airborne())return false;
+    if(spec && spec->role==StoreRole::air && !target.Airborne())return false;
     // A catalogued gun round (StoreRole::gun, vcobjects.Shell) is a direct-fire round whatever class carries it: the
     // flak's proximity HE flies the stock grenade class (rounds.cpp calls it lobbed) and is meant for aircraft.
     const bool lobbed=m.lobbed && !(spec && spec->role==StoreRole::gun);
-    if(airborne && lobbed)return false;   // a lobbed round cannot meet an aircraft
+    if(lobbed && target.Airborne())return false;   // a lobbed round cannot meet an aircraft
+    if(!rank)return true; // eligibility-only callers still run every rejection test above
+    const bool airborne=target.Airborne();
+    const edf::GunRole role=edf::RoleOf(At<std::int32_t>(w,edf::kWeaponMark));   // EDF6AutoTurret's table too
     // Score using ammo ballistics when active and target armour is known; fallback to the legacy blast-bias rank.
     if(AmmoBallisticsActive()) {
         const ammo::Profile prof=AmmoProfileOfWeapon(w);
@@ -1105,42 +1124,57 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
 
 // Select only loaded weapons already attached to this seat. The native caller owns
 // aiming/firing; no shot or weapon object is fabricated here.
+bool NpcShotTarget::Airborne() noexcept {
+    if(!measured){airborne=object && GunnerAirTarget(object);measured=true;}
+    return airborne;
+}
+
 namespace {
-unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
-                              const float* targetAt,const void* target) noexcept {
+unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target,PayloadFire* fire,
+                              const float* targetAt) noexcept {
     if(fire)*fire=PayloadFire::other;
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] ||
        BodyOf(v)!=PluginBody::none || seat>=SeatCount(v))return nullptr;
     const auto s=SeatAt(v,seat);
     if(!AiGunner(v,s))return nullptr;
+    // The second trigger is evaluated after the native seat aim. Preserve
+    // its view of the target before that call, even with a lone primary.
+    const Class c=ClassOf(v);
+    if(CanAimSecondary(c))target.Airborne();
     Pick* const p=PickFor(v,seat,stepfresh::Now());
     if(!p)return nullptr;
     const auto previous=p->remote ? nullptr : p->weapon;
     p->seen=stepfresh::Now();p->npc=true;p->remote=false;p->nativeControl=NativePayloadControl(v,seat);p->redirects=0;p->weapon=nullptr;p->secondary=nullptr;
     if(!std::isfinite(distance) || distance<=0.0f)return nullptr;
     PayloadReadout r{};unsigned char* ws[kMostPayload]{};
-    r.count=ReadSeat(v,seat,ClassOf(v),ws,r,false);
+    r.count=ReadSeat(v,seat,c,ws,r,false);
     if(!Cfg().stockStores) {
         bool native=false;
         for(int i=0;i<r.count;++i) {const auto spec=StoreOf(ws[i]);native=native || (spec && spec->nativeControl);}
-        if(!native && !HasOwnKeys(ClassOf(v),ws,r))return nullptr;
+        if(!native && !HasOwnKeys(r))return nullptr;
     }
     // The weapons on their own keys are planned alongside the main gun, never selected in its place.
-    for(int i=0;i<r.count;++i)if(r.entry[i].coax || OwnKey(ClassOf(v),ws[i]))r.entry[i].fire=PayloadFire::other;
+    for(int i=0;i<r.count;++i)if(r.entry[i].coax || r.entry[i].key)r.entry[i].fire=PayloadFire::other;
     PayloadFire ride=PayloadFire::primary;
     for(int i=0;i<r.count;++i)if(r.entry[i].fire==PayloadFire::secondary)ride=PayloadFire::secondary;
-    const blastfrag::Armour targetArmour=(target && AmmoBallisticsActive()) ? blastfrag::ClassifyTarget(target) : blastfrag::Armour::none;
     int usableChoices=0;
     for(int i=0;i<r.count;++i)
         if(r.entry[i].fire!=PayloadFire::other && r.entry[i].rounds>0 && (Cfg().stockStores || r.entry[i].fire!=PayloadFire::store))++usableChoices;
-    const int crowd=(usableChoices>=2 && targetAt && !airborne && AmmoBallisticsActive()) ?
+    // Every eligible round beats the -1 sentinel. NpcAmmoScore bottoms
+    // out at 2 - 0.8 - 2 = -0.8; the stock ranking at 2 - 2 = 0.
+    // A lone candidate never needs a profile, armour read or comparison.
+    const bool compare=usableChoices>=2;
+    const auto targetArmour=(compare && target.object && AmmoBallisticsActive()) ?
+        blastfrag::ClassifyTarget(target.object) : blastfrag::Armour::none;
+    const int crowd=(compare && targetAt && !target.Airborne() && AmmoBallisticsActive()) ?
         AmmoCountNearbyEnemies(targetAt,At<std::int32_t>(v,kTeam),10.0f) : 0;
     int best=-1;float score=-1.0f;
     for(int i=0;i<r.count;++i) {
         if(r.entry[i].fire==PayloadFire::other || r.entry[i].rounds<=0 || (!Cfg().stockStores && r.entry[i].fire==PayloadFire::store))continue;
         float rank=0.0f;
-        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank,targetArmour,crowd))continue;
+        if(!NpcWeaponCandidate(ws[i],distance,target,compare ? &rank : nullptr,targetArmour,crowd))continue;
         if(targetAt && tactical::BlastAmongFriendsAt(v,At<std::int32_t>(v,kTeam),ws[i],targetAt))continue;
+        if(!compare){best=i;break;}
         if(ws[i]==previous)rank+=0.1f;
         if(rank>score){score=rank;best=i;}
     }
@@ -1148,8 +1182,9 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
     p->weapon=ws[best];
     int stock[kMostPayload],count=0;
     for(int i=0;i<r.count;++i)if(r.entry[i].fire==ride)stock[count++]=i;
-    p->nativeControl=NativeAlternates(ws,stock,count) || HasOwnKeys(ClassOf(v),ws,r);
-    if(r.entry[best].fire==PayloadFire::store || NativeAlternates(ws,stock,count))
+    const bool alternates=NativeAlternates(ws,stock,count);
+    p->nativeControl=alternates || HasOwnKeys(r);
+    if(r.entry[best].fire==PayloadFire::store || alternates)
         RedirectPayload(v,seat,*p,ws,r,stock,count,best);
     if(r.entry[best].fire==PayloadFire::store && !p->redirects){p->weapon=nullptr;return nullptr;}
     if(previous && previous!=p->weapon && Readable(previous,kWeaponCharge+4))ClearWeaponLock(previous);
@@ -1162,7 +1197,12 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
 // machine sends it to the vehicle's copies (SendPick), so their pulls land on the same weapon.
 unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
                                 const float* targetAt,const void* target) noexcept {
-    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire,targetAt,target);
+    NpcShotTarget current{target,airborne,true};
+    return NpcPayloadSelect(v,seat,distance,current,fire,targetAt);
+}
+unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target,
+                                PayloadFire* fire,const float* targetAt) noexcept {
+    unsigned char* const picked=NpcPayloadPick(v,seat,distance,target,fire,targetAt);
     __try {
         if(pickNetOk && v && !v[kDead] && seat<SeatCount(v) && AiGunner(v,SeatAt(v,seat)))SendPick(v,seat,picked,true);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
@@ -1170,17 +1210,24 @@ unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bo
 }
 
 unsigned char* NpcSecondarySelect(unsigned char* v,unsigned seat,float distance,bool airborne) noexcept {
+    NpcShotTarget current{nullptr,airborne,true};
+    return NpcSecondarySelect(v,seat,distance,current);
+}
+unsigned char* NpcSecondarySelect(unsigned char* v,unsigned seat,float distance,NpcShotTarget& target) noexcept {
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] || BodyOf(v)!=PluginBody::none ||
        seat>=SeatCount(v) || !AiGunner(v,SeatAt(v,seat)) || !std::isfinite(distance) || distance<=0.0f)return nullptr;
-    PayloadReadout r{};unsigned char* ws[kMostPayload]{};
-    const Class c=ClassOf(v);r.count=ReadSeat(v,seat,c,ws,r,false);
+    unsigned char* ws[kMostPayload]{};
+    const Class c=ClassOf(v);
+    // Even an unsupported vehicle must forget the preceding intent. Skip
+    // only the holder scan, not the authority, freshness or pick update.
+    const int count=CanAimSecondary(c) ? ReadWeapons(v,seat,ws) : 0;
     Pick* const p=PickFor(v,seat,stepfresh::Now());
     const unsigned char* const previous=p && p->npc && !p->remote ? p->secondary : nullptr;
     unsigned char* best=nullptr;float score=-1.0f;
-    for(int i=0;i<r.count;++i) {
-        if(!IndependentSecondary(c,ws[i]) || r.entry[i].rounds<=0)continue;
+    for(int i=0;i<count;++i) {
+        if(!IndependentSecondary(c,ws[i]) || At<std::int32_t>(ws[i],kWeaponAmmo)<=0)continue;
         float rank=0.0f;
-        if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank))continue;
+        if(!NpcWeaponCandidate(ws[i],distance,target,&rank))continue;
         if(ws[i]==previous)rank+=0.1f;   // stay on the round already locking
         if(rank>score){best=ws[i];score=rank;}
     }
@@ -1198,7 +1245,7 @@ bool FireIndependentSecondary(unsigned char* v,unsigned seat,const unsigned char
         const Class c=ClassOf(v);r.count=ReadSeat(v,seat,c,ws,r,local);
         SeatIntent in{};
         in.second=true;in.secondPick=expectedWeapon;
-        return FireSeat(v,c,ws,r,in);
+        return FireSeat(v,c,ws,r.count,in,&r);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
@@ -1206,11 +1253,12 @@ bool NpcOwnWeaponsFire(unsigned char* v,unsigned seat,const void* target,LineBlo
     __try {
         if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] || !target || BodyOf(v)!=PluginBody::none ||
            seat>=SeatCount(v) || !AiGunner(v,SeatAt(v,seat)) || !Readable(target,kPosition+12))return false;
-        PayloadReadout r{};unsigned char* ws[kMostPayload]{};
-        const Class c=ClassOf(v);r.count=ReadSeat(v,seat,c,ws,r,false);
+        unsigned char* ws[kMostPayload]{};
+        const Class c=ClassOf(v);
+        const int count=ReadWeapons(v,seat,ws);
         SeatIntent in{};
         in.crew=target;in.blocked=blocked;
-        return FireSeat(v,c,ws,r,in);
+        return FireSeat(v,c,ws,count,in);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
@@ -1219,11 +1267,12 @@ bool UnmannedTurretsFire(unsigned char* v,unsigned seat) noexcept {
         if(!pullOk || !Cfg().enabled || !v || v[kDead] || BodyOf(v)!=PluginBody::none || seat>=SeatCount(v))return false;
         if(SeatRider(SeatAt(v,seat))!=Rider::none)return false;   // a dummy rider is an NPC gunner's (AiGunner)
         if(!RunsUnmannedTurrets(v))return false;   // another machine runs them (seat 0's player's, or the authority)
-        PayloadReadout r{};unsigned char* ws[kMostPayload]{};
-        const Class c=ClassOf(v);r.count=ReadSeat(v,seat,c,ws,r,false);
+        unsigned char* ws[kMostPayload]{};
+        const Class c=ClassOf(v);
+        const int count=ReadWeapons(v,seat,ws);
         SeatIntent in{};
         in.autoOn=true;in.unmanned=true;in.blocked=&FriendInLine;
-        return FireSeat(v,c,ws,r,in);
+        return FireSeat(v,c,ws,count,in);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool RunsUnmannedTurrets(unsigned char* v) noexcept {
@@ -1502,7 +1551,7 @@ bool NativePayloadControl(const void* vehicle,unsigned index) noexcept {
             const auto weapon=At<const unsigned char*>(holders[i],kHolderWeapon);
             if(!Readable(weapon,kWeaponCharge+4))continue;
             const auto spec=StoreOf(weapon);
-            if(spec && (spec->nativeControl || OwnKey(ClassOf(v),weapon)))return true;
+            if(spec && (spec->nativeControl || ControlOfSpec(ClassOf(v),spec).key))return true;
         }
         return false;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -1532,7 +1581,7 @@ bool PayloadAimWeapon(const void* vehicle,unsigned index,const void* source,cons
         }
         if(group==PayloadFire::other)return false;
         // A weapon on its own key aims as itself: it is no other weapon's redirect and redirects nothing.
-        if(OwnKey(ClassOf(v),ws[from])){*out=Spent(ws[from]) ? nullptr : ws[from];return true;}
+        if(r.entry[from].key){*out=Spent(ws[from]) ? nullptr : ws[from];return true;}
         const Pick* picked=nullptr;
         for(const auto& p:picks)if(p.ref.Is(v) && p.seat==index && p.npc==npc && !p.remote){picked=&p;break;}
         const bool fresh=picked && stepfresh::Fresh(picked->seen,kPickFreshSteps) && (Cfg().stockStores || picked->nativeControl);

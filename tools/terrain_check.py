@@ -606,7 +606,7 @@ def tilted(rot: tuple) -> bool:
 
 
 def place(p: np.ndarray, pos: tuple, rot: tuple) -> np.ndarray:
-    """Points (..., 3) of a piece placed by an untilted record: rot y is the right-handed R_y (docs/xmorph-maps.md)."""
+    """Points (..., 3) of a piece placed by an untilted record: rot y is the right-handed R_y (docs/notes/xmorph-maps.md)."""
     assert not tilted(rot)
     a = math.radians(rot[1])
     c, s = math.cos(a), math.sin(a)

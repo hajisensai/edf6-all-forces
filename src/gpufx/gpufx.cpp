@@ -1,5 +1,27 @@
 #include "gpufx.h"
+#include "gpufx_post12.h"
+#include "gpufx_layer12.h"
+#include "gpufx_ao12.h"
+#include "../render_coverage.h"
+#include "gpufx_lighting12.h"
+#include "gpufx_compute12.h"
+#include "gpufx_sky12.h"
+#include "gpufx_leaf12.h"
+#include "gpufx_plant12_game.h"
+#include "gpufx_marks12.h"
+#include "gpufx_retire12.h"
+#include "gpufx_cluster12.h"
+#include "gpufx_decal12.h"
+#include "gpufx_fxaa12.h"
+#include "../netprobe.h"
+#include "gpufx_field12_game.h"
+#include "gpufx_mesh12_game.h"
+#include "gpufx_field_color12_batch.h"
+#include "gpufx_ui12_game.h"
+#include "../wind_runtime.h"
+#include "../map_wind_runtime.h"
 #include "atmosphere.h"
+#include "gpufx_water.h"
 #include "history_transition.h"
 #include "../damagestats.h"
 #include "weather_sync.h"
@@ -7,12 +29,17 @@
 #include "../continuous_laser.h"
 #include "../continuous_laser_logic.h"
 #include "gpufx_air.h"
+#include "gpufx_foliage.h"
+#include "gpufx_windsock.h"
+#include "../combined_arms.h"
+#include "gpufx_world_geometry.h"
 #include "gpufx_batch.h"
 #include "gpufx_efs.h"
 #include "gpufx_efs_pool.h"
 #include "gpufx_glow.h"
 #include "gpufx_wake.h"
 #include "gpufx_gpu.h"
+#include "../mech_worm.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_heat.h"
 #include "gpufx_jetwash.h"
@@ -20,15 +47,22 @@
 #include "gpufx_lights.h"
 #include "gpufx_blastmodel.h"
 #include "gpufx_shapes.h"
+#include "../wing_energy.h"
 #include "gpufx_shockring.h"
+#include "gpufx_shot.h"
 #include "gpufx_sim.h"
 #include "gpufx_world.h"
+#include "../firstperson.h"
+#include "../hud.h"
+#include "../gun_punch_weapon.h"
 #include "../heli.h"
 #include "../edf_layout.h"
 #include "../config.h"
 #include "../plugin_log.h"
 #include "../lazy_rows.h"
 #include "../scene.h"
+#include "../sightzoom_api.h"
+#include "../stores.h"
 #include "../terrain_destruct.h"
 #include "../infantryscope.h"
 #include "../support_call.h"
@@ -56,7 +90,7 @@ namespace crew::gpufx {
 namespace {
 using Microsoft::WRL::ComPtr;
 
-// ---- the stock ParticleRender's draw (docs/gpufx-re.md) ----
+// ---- the stock ParticleRender's draw (docs/re/gpufx-re.md) ----
 // Slot 1 of vtable 0x17A8F70: void Draw(obj, nativeCtx, pass, view); draws only passes 2 / 5 with obj+0x200 != 0.
 constexpr unsigned kParticleDrawSlot=0x17A8F78,kParticleDraw=0x302420;
 constexpr unsigned char kParticleDrawCode[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x81,0xEC,0x90,0x00,0x00,0x00,0x48,0x8B,0xFA,
@@ -102,10 +136,14 @@ float spawnDebt=0.0f;
 ULONGLONG ticked=~ULONGLONG(0);
 std::vector<SpawnRecord> recordStaging;   // this tick's records (reserved for every slot: no allocation after)
 Disturber airStaging[kMostDisturbers];
+sock::Bank socks,publishedSocks;
 // Body wakes are visual only. Reuse the immutable shapes across catch-up
 // steps of a presentation frame. Shock waves and particle time still run
 // on every step. No native pointers cross a frame in this cache.
 Disturber bodyWakes[kMostDisturbers];
+const void* wakeOwners[kMostDisturbers]{}; // identity only, never followed
+SRWLOCK windLock=SRWLOCK_INIT;
+AirReading deliveredAir{};
 std::uint64_t wakePeriod=0;
 int wakeCount=0;
 float contactElapsed=0.f;
@@ -122,6 +160,11 @@ heat::Table heatTable;
 heat::Prim heatStaging[heat::kMostSources]{};
 heat::Prim publishedHeat[heat::kMostSources]{};   // under publishLock
 int publishedHeatCount=0;
+// The sample guns' blast rings and hot puffs (gpufx_shot.h; Fire from SpawnLayers, under eventLock) and this tick's.
+shot::Table shockTable;
+shot::Prim shockStaging[shot::kMostPrims]{};
+shot::Prim publishedShock[shot::kMostPrims]{};   // under publishLock
+int publishedShockCount=0;
 
 // The published frame: the game thread swaps a full vector in, the render thread copies it out.
 SRWLOCK publishLock=SRWLOCK_INIT;
@@ -131,6 +174,9 @@ std::unique_ptr<RecordBacklog> publishedRecords;
 float publishedMoved[3]{};   // every move of the local origin, summed (SimFrame::moved)
 std::vector<GpuDesc> publishedDescs;
 unsigned publishedDescVersion=~0u;
+heatfield::Sources publishedSources{};
+float publishedEye[3]{};
+float wetGround=0.f;
 float publishedNow=0.0f,publishedWind[3]{};
 int publishedHighWater=0,publishedLive=0;
 std::vector<Disturber> publishedAir;
@@ -141,12 +187,16 @@ constexpr float kFillPixels=50.0e6f;
 std::vector<Instance> publishedGlow;
 std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
-std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false};
+std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
+std::atomic<int> optRayMode{0};
+std::atomic<bool> optNativeCloud{false},optNativeScars{false},optNativeRayPack{false};
+float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
+std::atomic<bool> optSenseHeat{false};
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
 std::atomic<int> optNative{0};   // 0 stock, 1 ours, 2 the screen split (stock left, ours right)
-std::atomic<bool> optLitA{false};   // GpuFxLitA: the lit set 0xA40 taken over too (off: it stays stock, docs/gpufx-re.md)
+std::atomic<bool> optLitA{false};   // GpuFxLitA: the lit set 0xA40 taken over too (off: it stays stock, docs/re/gpufx-re.md)
 std::atomic<bool> anchorReady{false};
 float anchorShared[3]{};   // under publishLock
 
@@ -167,7 +217,9 @@ DWORD WINAPI FlipbookThread(void*) {
 }
 
 // ---- render thread ----
-std::atomic<bool> installed{false};
+std::atomic<bool> installed{false},coverageOffline{false};
+// Game-thread lifetime: the final mission tick must not re-arm a released scene.
+bool sceneReleased=false;
 Renderer renderer;
 ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
@@ -188,6 +240,8 @@ float renderCloud[4]{};
 float renderHaze[4]{},renderHazeColor[3]{};
 heat::Prim renderHeat[heat::kMostSources]{};
 int renderHeatCount=0;
+shot::Prim renderShock[shot::kMostPrims]{};
+int renderShockCount=0;
 int renderLive=0;
 bool simRefusedLogged=false;
 std::vector<Instance> renderGlow;
@@ -291,6 +345,7 @@ bool AppendBatch(NativeBatch&& b) noexcept {
     return true;
 }
 std::atomic<bool> probeReset{false};
+std::atomic<std::uint64_t> publishedRayGeneration{1};
 
 double NowMs() noexcept {
     static const double perTick=[]{LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000.0/static_cast<double>(f.QuadPart);}();
@@ -325,7 +380,7 @@ void ReadLight(ViewParams& v) noexcept {
 }
 
 void TransformPoint(const float p[3],const float m[16],float out[4]) noexcept {
-    for(int c=0;c<4;++c)out[c]=p[0]*m[c]+p[1]*m[4+c]+p[2]*m[8+c]+m[12+c];
+    SnapshotTransform(m).Position(p,out);
 }
 
 // SEH-only readers (no C++ objects: __try needs none with destructors in the frame).
@@ -369,10 +424,11 @@ int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
     __try {
         const int count=static_cast<int>(n.count<static_cast<std::uint64_t>(most) ? n.count : static_cast<std::uint64_t>(most));
         if(count<=0 || !n.snapshot || !Readable(n.snapshot,kEntry*static_cast<std::size_t>(count)))return 0;
+        const SnapshotTransform transform(n.world);
         for(int i=0;i<count;++i) {
             const unsigned char* e=n.snapshot+kEntry*static_cast<std::size_t>(i);
             float p[4];
-            TransformPoint(reinterpret_cast<const float*>(e),n.world,p);
+            transform.Position(reinterpret_cast<const float*>(e),p);
             Instance& o=out[i];
             o.pos[0]=p[0];o.pos[1]=p[1];o.pos[2]=p[2];
             std::memcpy(o.color,e+0x10,sizeof(o.color));
@@ -384,11 +440,10 @@ int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
             if(n.lit && n.litSet==1) {
                 // The set 0xA40's normal: the entry's +0x20 through the world matrix's rotation, normalised.
                 const float* sn=reinterpret_cast<const float*>(e+0x20);
-                float w[3];
-                for(int c=0;c<3;++c)w[c]=sn[0]*n.world[c]+sn[1]*n.world[4+c]+sn[2]*n.world[8+c];
+                float w[4];
+                transform.Direction(sn,w);
                 const float len=std::sqrt(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
-                if(len>1e-6f){for(float& v:w)v/=len;}
-                o.emissive=PackNormal(w);
+                o.emissive=PackSnapshotNormal(w,len);
             }
         }
         return count;
@@ -583,7 +638,7 @@ bool Split(const unsigned char* core,const NativeView& n,std::size_t start,int g
     return false;
 }
 
-// The probe's stock side (docs/gpufx-re.md "集 A 的开销"): once a probe log, one world view's stock particle and efs
+// The probe's stock side (docs/re/gpufx-re.md "集 A 的开销"): once a probe log, one world view's stock particle and efs
 // draws each wrapped in a timestamp pair and a pipeline statistics query, summed per bucket like Stats (1 unlit,
 // 2 lit 0xC08, 3 lit 0xA40, 4 efs, 5 the efs trails: their quads) and logged next to ours: the same cards' GPU time and
 // pixels, stock against ours.
@@ -598,6 +653,7 @@ struct StockProfile {
     // The last resolved view: per bucket the draws, the cards, the GPU ms and the PS invocations.
     int draws[kBuckets]{},cardsDone[kBuckets]{};double ms[kBuckets]{},pixels[kBuckets]{};bool have=false;
     bool Make(ID3D11DeviceContext* context) noexcept {
+        if(coverage::Requested())return false;
         if(disjoint)return true;
         if(failed)return false;
         ComPtr<ID3D11Device> device;context->GetDevice(&device);
@@ -792,7 +848,7 @@ bool InstallCoreDraw() noexcept {
     return false;
 }
 
-// ---- the efs renderer's Texture<quad> (docs/gpufx-re.md "efs", gpufx_efs.h) ----
+// ---- the efs renderer's Texture<quad> (docs/re/gpufx-re.md "efs", gpufx_efs.h) ----
 // Texture<quad>::Draw(self, ctx, world 4x4, desc) 0x10DD1F0, reached only through a vtable slot (EDF+1A09DC0 holds it):
 // one DrawIndexedInstanced of the material's quad (6 indices), `count` instances, from a shader set chosen by soft
 // (desc+0x10) and lighting (desc+0x20). Only the plain set (VS 0x2130 / PS 0x1D0: neither) is taken over.
@@ -858,7 +914,7 @@ int EfsDepth(const unsigned char* ctx) noexcept {
 
 // Keyed by the material's fetch (the quad's four corners, one object in EDF.dll's image shared by every efs quad
 // material seen): the meshes are per effect instance (a new one each spawn) and all hold the indices 0 1 2 3 1 2
-// (GPUFX efs quad logs, docs/gpufx-re.md), so the mesh would only split one quad into ever more entries.
+// (GPUFX efs quad logs, docs/re/gpufx-re.md), so the mesh would only split one quad into ever more entries.
 EfsGeom* FindGeom(const void* mesh,const void* fetch,bool add) noexcept {
     for(auto& g:efsGeoms)if(g.fetch==fetch)return &g;
     if(!add || efsGeoms.size()>=32)return nullptr;
@@ -1126,7 +1182,7 @@ bool InstallEfs() noexcept {
     return false;
 }
 
-// ---- the efs renderer's trails (docs/gpufx-re.md "trails", gpufx_trail.h) ----
+// ---- the efs renderer's trails (docs/re/gpufx-re.md "trails", gpufx_trail.h) ----
 // The RenderInfo kinds ExtLine, LocusExtendLine and EmittingExtendLine update and draw in their vtable slot 3 (one
 // call a trail and frame): the points into a vector, then one stock draw call (ExtLine 0x10C2240, Locus 0x10C1E20:
 // renderer, ctx, the trail's transform, the points, their count, the material byte (0 the plain trail material
@@ -1324,6 +1380,7 @@ bool InstallTrails() noexcept {
 void PublishOptions() noexcept {
     const Config& c=Cfg();
     optEnabled.store(c.enabled && c.gpuFx,std::memory_order_relaxed);
+    optSenseHeat.store(c.enabled,std::memory_order_relaxed); // whole-map forcing is independent of picture settings
     optLayers.store(c.enabled && c.gpuFx && c.gpuFxLayers && layersInstalled,std::memory_order_relaxed);
     optLights.store(c.enabled && c.gpuFx && c.gpuFxLights,std::memory_order_relaxed);
     optNative.store(c.gpuFxNative,std::memory_order_relaxed);
@@ -1334,8 +1391,13 @@ void PublishOptions() noexcept {
     optPackingStats.store(c.perfProbe!=0,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
+    optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12 && !c.frameD3D12,std::memory_order_relaxed);
+    optNativeRayPack.store(c.nativeRayPack12 && c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
+    optNativeScars.store(c.nativeScars12 && c.nativePost12 && c.nativeField12 && c.nativePostShared12,std::memory_order_relaxed);
+    optRayMode.store(c.enabled && c.gpuFx ? c.gpuFxRayTracing : 0,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
     optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
+    optPunch.store(c.enabled && c.gpuFx && c.gpuFxLayers && c.gunPunchFx && layersInstalled,std::memory_order_relaxed);
     optTest.store(c.gpuFxTest,std::memory_order_relaxed);
     shapes::SetEnabled(c.enabled && c.gpuFx);
 }
@@ -1347,14 +1409,18 @@ void PublishOptions() noexcept {
 // is replayed through 0x696FD0 (replay 1), a remote blast is this machine's own bullet's.
 SRWLOCK eventLock=SRWLOCK_INIT;
 constexpr std::size_t kQueueMost=256;
-ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
+// A sensor-only event cannot spawn a second flash on a later option change.
+template<class T> struct LayerInput { T event;bool heatOnly; };
+LayerInput<ShotEvent> shotQueue[kQueueMost];std::size_t shotQueued=0,shotReserved=0;
 unsigned shotEpoch=0;   // eventLock: a reservation never crosses a mission reset
-BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
+LayerInput<BlastEvent> blastQueue[kQueueMost];std::size_t blastQueued=0;
 constexpr std::size_t kRingQueueMost=64;
 ShockRingEvent ringQueue[kRingQueueMost];std::size_t ringQueued=0;   // the explosion model's travelling rings (QueueShockRing)
 contact::Queue strikeQueue{};
-lights::Pool lightPool{};
+lights::Pool lightPool{},bouncePool{};
+std::vector<lights::Packed> publishedBounce;
 std::vector<lights::Packed> publishedLights;   // under publishLock
+std::vector<lights::Packed> lightStaging,bounceStaging;      // game thread, swapped with the published list each tick
 std::vector<lights::Packed> renderLights;      // render thread scratch (heap, zero .data)
 bool lightsHooked=false;
 
@@ -1425,7 +1491,7 @@ JetWashDescs jetDescs{};
 Rng jetRng{0x7E7A5A11u};
 std::atomic<unsigned> jetReports{0},jetParticles{0};
 
-// Weapon fields (docs/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
+// Weapon fields (docs/re/gpufx-re.md, layers): the owner +0x120, the stock muzzle effect +0x480 (0x697F85 skips a null
 // one), AmmoExplosion +0x8B0, the muzzle list +0x1D0 / count +0x1E0, stride 0xF0, an entry's forward +0x70 and
 // position +0x80.
 // AmmoSpeed +0x894 (m a frame) and AmmoDamage +0x89C (the SGO's, vehmix.h) size the shot (gpufx_layers.h ShotPower).
@@ -1433,18 +1499,61 @@ constexpr std::size_t kWeaponOwner=0x120,kWeaponMuzzleEffect=0x480,kWeaponBlast=
     kWeaponMuzzleCount=0x1E0,kMuzzleStride=0xF0,kMuzzleForward=0x70,kMuzzlePosition=0x80,
     kWeaponDamage=0x89C,kWeaponInterval=0x36C;
 
+// The vehicle this machine's player looks out of through its sight or in first person, as of this tick (game thread);
+// RoundEvent, on whatever thread fires, only compares its owner with it.
+std::atomic<const void*> aimedVehicle{nullptr};
+shot::Descs shotDescs{};
+constexpr std::size_t kHumanVehicle=kHumanVehicleCtrl-sizeof(void*);
+const void* AimedVehicle() noexcept {
+    __try {
+        unsigned char* const human=PlayerHuman();
+        if(!human || !Readable(human,kHumanVehicle+8))return nullptr;
+        auto* const v=At<unsigned char*>(human,kHumanVehicle);
+        if(!v || !KnownVehicle(v))return nullptr;
+        if(SightZoomRaised(v) || SightZoomMounted(v))return v;
+        for(unsigned i=0;i<SeatCount(v);++i) {
+            const unsigned char* const seat=SeatAt(v,i);
+            if(SeatRider(seat)==Rider::player && At<void*>(seat,kSeatRider)==human)return FirstPersonVehicleView(v,i) ? v : nullptr;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    return nullptr;
+}
+
+// The calibre of a vehicle's sample gun (gun_punch.h); 0 for any other weapon, and with the setting off.
+float PunchCalibre(const unsigned char* weapon,float speed) noexcept {
+    if(!optPunch.load(std::memory_order_relaxed))return 0.0f;
+    std::size_t length=0;
+    const wchar_t* const file=WeaponFile(weapon,&length);
+    return file ? punch::CalibreOn(weapon,{file,length},speed) : 0.0f;
+}
 // The same factory names and game parameters as rounds.cpp and vehsound.cpp.
 // Never replace a laser, flame or maser's native muzzle with a powder burst.
-bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
+bool RoundEvent(const unsigned char* weapon,ShotEvent& e,bool& heatOnly) noexcept {
     RoundModel model{};
     if(!ReadRound(weapon,&model) || EnergyWeapon(model.style) || !model.label || !model.rtti)return false;
     const bool vehicle=KnownVehicle(At<const void*>(weapon,kWeaponOwner));
+    if(vehicle) {
+        e.hull=At<const void*>(weapon,kWeaponOwner);e.gun=weapon;
+        e.control=At<const void*>(e.hull,edf::kSelfCtrl);
+    }
+    if(std::strcmp(model.label,"FLAME")==0) {
+        e.flame=true;e.blast=kCannonBlast;return true;
+    }
     const float burst=At<float>(weapon,kWeaponBlast),damage=At<float>(weapon,kWeaponDamage);
     if(!std::isfinite(burst) || !std::isfinite(damage) || damage<0.f || (model.lobbed && model.speed<0.4f))return false;
     const bool gun=std::strcmp(model.label,"GUN")==0;
     const bool shell=std::strcmp(model.label,"CANNON")==0 || model.lobbed;
     const bool motor=model.kind==RoundKind::rocket || model.kind==RoundKind::homing;
-    if(!(gun || shell || motor))return false;
+    // A sample gun is a gun whatever its round is called: the GDF-005's bursting shell is a "FLAK".
+    const float calibre=vehicle ? PunchCalibre(weapon,model.speed) : 0.0f;
+    // Identification of an anti-air barrel cannot depend on the optional
+    // gun-punch flash profile. Leave its native effect exactly as it was.
+    if(vehicle && !calibre && !std::strcmp(model.label,"FLAK") && optSenseHeat.load(std::memory_order_relaxed)) {
+        heatOnly=true;e.vehicle=true;e.blast=kCannonBlast;
+        e.rapid=At<std::int32_t>(weapon,kWeaponInterval)<=5;
+        return true;
+    }
+    if(!(gun || shell || motor || calibre>0.0f))return false;
     e.rail=std::strcmp(model.rtti,".?AVFactory@SolidBullet01Rail@@")==0;
     e.vehicle=vehicle || e.rail;
     e.blast=ShotPower(burst,damage,model.speed,vehicle,e.launch);
@@ -1456,12 +1565,19 @@ bool RoundEvent(const unsigned char* weapon,ShotEvent& e) noexcept {
     e.rapid=vehicle && !e.launch && !e.rail &&
         (At<std::int32_t>(weapon,kWeaponInterval)<=5 || (gun && e.blast<kCannonBlast));
     if(e.rapid)e.blast=std::clamp(e.blast,kCannonBlast,6.f);
+    // A sample gun (gun_punch.h): its fire and bend by its calibre alone (gpufx_shot.h), a slow shell a gun's shot too.
+    if(calibre>0.0f) {
+        e.calibre=calibre;e.launch=false;e.blast=(std::max)(e.blast,kCannonBlast);
+        e.cycle=static_cast<float>((std::max)(At<std::int32_t>(weapon,kWeaponInterval),0))/60.0f;
+        e.aimed=aimedVehicle.load(std::memory_order_relaxed)==At<const void*>(weapon,kWeaponOwner);
+    }
     return e.blast>=kCannonBlast;
 }
 
 // Consolidate only the long-lived layers. Never read through source; the
 // queue and smoke budget contain no pointer to a live game object to follow.
-void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG now) noexcept {
+void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG now,bool heatOnly) noexcept {
+    if(heatOnly){shotQueue[shotQueued++]={e,true};return;}
     RecentShot* slot=&recentShots[0];
     for(auto& r:recentShots) {
         if(r.source==source && r.emitter==emitter){slot=&r;break;}
@@ -1470,14 +1586,14 @@ void PushShotLocked(ShotEvent& e,const void* source,unsigned emitter,ULONGLONG n
     e.repeat=source && slot->source==source && slot->emitter==emitter &&
         now-slot->ms<static_cast<ULONGLONG>(kShotRefire*1000.0f);
     if(!e.repeat)*slot=RecentShot{source,emitter,now};
-    shotQueue[shotQueued++]=e;
+    shotQueue[shotQueued++]={e,false};
 }
 
 void QueueShot(ShotEvent& e,const void* source,unsigned emitter) noexcept {
     if(!PrepareShot(e))return;
     const ULONGLONG now=GameMs();
     AcquireSRWLockExclusive(&eventLock);
-    if(shotQueued+shotReserved<kQueueMost)PushShotLocked(e,source,emitter,now);
+    if(shotQueued+shotReserved<kQueueMost)PushShotLocked(e,source,emitter,now,!optLayers.load(std::memory_order_relaxed));
     else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }
@@ -1486,10 +1602,15 @@ void QueueShot(ShotEvent& e,const void* source,unsigned emitter) noexcept {
 // accepted matrix and BulletCreateInfo; use only reviewed solid/shell classes
 // (rounds.cpp kClasses, enemy_control_projectile_native.h kProjectileScalar32).
 void EnemyShot(const float* matrix,const void* factory,const void* descriptor) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    if(!optLayers.load(std::memory_order_relaxed) && !optSenseHeat.load(std::memory_order_relaxed))return;
     __try {
         if(!Readable(factory,8) || !Readable(matrix,64) || !Readable(descriptor,0xB4))return;
         const auto table=At<const unsigned char*>(factory,0);
+        if(table==image+0x17A12F0) {
+            ShotEvent flame{};flame.flame=true;flame.blast=kCannonBlast;
+            std::memcpy(flame.pos,matrix+12,sizeof(flame.pos));std::memcpy(flame.dir,matrix+8,sizeof(flame.dir));
+            QueueShot(flame,At<const void*>(descriptor,0x38),0);return;
+        }
         const bool rail=table==image+0x17A3ED0;
         const bool solid=table==image+0x17A3E90;
         if(!solid && !rail && table!=image+0x17A4440 && table!=image+0x17A1688 && table!=image+0x17A16C8)return;
@@ -1568,9 +1689,10 @@ void QueueBlast(const float* pos,float radius) noexcept {
         if(airBlastQueued<kMostBlastAir)airBlastQueue[airBlastQueued++]=blast;
         ReleaseSRWLockExclusive(&eventLock);
     }
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    const bool heatOnly=!optLayers.load(std::memory_order_relaxed);
+    if(heatOnly && !optSenseHeat.load(std::memory_order_relaxed))return;
     AcquireSRWLockExclusive(&eventLock);
-    if(blastQueued<kQueueMost)blastQueue[blastQueued++]=blast;
+    if(blastQueued<kQueueMost)blastQueue[blastQueued++]={blast,heatOnly};
     else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }
@@ -1659,6 +1781,7 @@ bool ListenerPosition(float* out) noexcept {
 }
 
 #include "atmosphere_runtime.inc"
+#include "local_atmosphere.inc"
 
 // Keep native scene queries off the event hooks. At most one short vertical
 // contact query per burst, only on the game thread and only for close events.
@@ -1668,10 +1791,11 @@ int BlastSurface(const BlastEvent& e,float& y) noexcept {
     const float x=e.pos[0],z=e.pos[2];
     float floorY=0.0f,seaY=0.0f;
     const bool floorHit=ScorchGroundAt(x,e.pos[1]+0.35f,z,e.pos[1]-band,&floorY);
-    const bool water=(waterGrid && waterGrid->PondAt(x,z,seaY)) || SeaAt(x,z,&seaY)==Sea::water;
+    const bool water=(floorHit && waterGrid && waterGrid->PondAt(x,floorY,z,seaY)) || SeaAt(x,z,&seaY)==Sea::water;
     if(contact::Wet(e.pos[1],band,floorHit,floorY,water,seaY)) {
         y=seaY;
-        if(waterGrid)waterGrid->Disturb(e.pos,std::clamp(e.radius*0.17f,0.3f,1.0f));
+        const float at[]{x,seaY,z};
+        if(waterGrid)waterGrid->Disturb(at,std::clamp(e.radius*0.17f,0.3f,1.0f));
         return kSurfWater;
     }
     if(!floorHit || !std::isfinite(floorY))return contact::kAir;
@@ -1685,7 +1809,7 @@ int StrikeSurface(const contact::Strike& hit) noexcept {
     // recorded face, even on a wall high above the water.
     if(std::fabs(hit.normal[1])<0.45f)return kSurfConcrete;
     float seaY=0.0f;
-    if(((waterGrid && waterGrid->PondAt(hit.pos[0],hit.pos[2],seaY)) ||
+    if(((waterGrid && waterGrid->PondAt(hit.pos[0],hit.pos[1],hit.pos[2],seaY)) ||
         SeaAt(hit.pos[0],hit.pos[2],&seaY)==Sea::water) && std::fabs(hit.pos[1]-seaY)<0.18f){
         if(waterGrid)waterGrid->Disturb(hit.pos,hit.heavy ? 0.55f : 0.2f);
         return kSurfWater;
@@ -1693,15 +1817,34 @@ int StrikeSurface(const contact::Strike& hit) noexcept {
     return TerrainSurfaceAt(hit.pos[0],hit.pos[2],hit.pos[1]);
 }
 
-void SpawnLayers() noexcept {
-    if(!layerDescs.Ready())layerDescs=RegisterLayers(*pool);
-    if(!layerDescs.Ready())return;
-    ShotEvent shots[kQueueMost];BlastEvent blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
+// The two local cameras may be nowhere near their riders. Use this
+// step's snapshot only, independent of air simulation / cloud settings.
+void DecorationCameras(decor::Cameras& out) noexcept {
+    unsigned char* players[2]{};
+    int n=LocalPlayers(players,2);
+    if(!n && (players[0]=PlayerHuman())!=nullptr)n=1;
+    for(int i=0;i<n;++i) {
+        const auto* human=players[i];
+        if(!Readable(human,edf::kPosition+12)){out.count=0;return;}
+        const auto before=out.count;
+        out.Add(reinterpret_cast<const float*>(human+edf::kPosition));
+        if(out.count==before){out.count=0;return;}
+        float eye[3]{},dir[3]{};
+        if(CameraRayOf(human,eye,dir) || (n==1 && CameraRay(eye,dir)))out.Add(eye);
+    }
+}
+decor::Stats decorations;
+ULONGLONG decorLogged=0;
+
+void SpawnLayers(bool draw,const decor::Views& views={}) noexcept {
+    if(draw && !layerDescs.Ready())layerDescs=RegisterLayers(*pool);
+    draw=draw && layerDescs.Ready();
+    LayerInput<ShotEvent> shots[kQueueMost];LayerInput<BlastEvent> blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
     AcquireSRWLockExclusive(&eventLock);
-    const std::size_t ns=shotQueued,nb=blastQueued;
+    std::size_t ns=shotQueued,nb=blastQueued;
     const contact::Queue strikes=strikeQueue;
     strikeQueue.count=0;
-    std::memcpy(shots,shotQueue,ns*sizeof(ShotEvent));std::memcpy(blasts,blastQueue,nb*sizeof(BlastEvent));
+    std::memcpy(shots,shotQueue,ns*sizeof(*shots));std::memcpy(blasts,blastQueue,nb*sizeof(*blasts));
     shotQueued=blastQueued=0;
     const std::size_t nc=collapseQueue.Take(collapses);
     ShockRingEvent rings[kRingQueueMost];
@@ -1709,39 +1852,81 @@ void SpawnLayers() noexcept {
     std::memcpy(rings,ringQueue,nr*sizeof(ShockRingEvent));ringQueued=0;
     ReleaseSRWLockExclusive(&eventLock);
     if(ns==0 && nb==0 && nc==0 && nr==0 && !strikes.count)return;
-    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     float eye[3]{};
     const bool haveEye=ListenerPosition(eye);
     auto lodAt=[&](const float* p){
         float d=0.0f;
-        if(haveEye){const float x=p[0]-eye[0],y=p[1]-eye[1],z=p[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
+        if(haveEye)d=std::sqrt(DistanceToEither(p,eye));
         return LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget);
     };
     // A barrage (many blasts in one frame): past the first 24, each one thinner, so a frame never spawns more than
     // about a frame's worth of the budget.
     unsigned made=0;
     const auto closeToEye=[&](const float* p,float reach){
-        const float x=p[0]-eye[0],y=p[1]-eye[1],z=p[2]-eye[2];
-        return !haveEye || x*x+y*y+z*z<=reach*reach;
+        return !haveEye || DistanceToEither(p,eye)<=reach*reach;
     };
+    // Consume heat even when the renderer, a layer or the descriptor pool
+    // is unavailable. Only visible events count against the visual budgets.
+    std::size_t visible=0;
+    for(std::size_t i=0;i<nb;++i) {
+        const BlastEvent& blast=blasts[i].event;
+        // Deposit the pressure/thermal impulse once, even outside all
+        // camera budgets. The local grid still resolves the hot core.
+        const float scale=std::clamp(blast.radius,1.f,75.f);
+        windflow::runtime::Inject(blast.pos,scale,nullptr,0.f,(std::min)(18.f,scale*.8f),scale*.43f);
+        if(closeToEye(blast.pos,500.f))
+            heatfield::current.Add(blast.pos,std::clamp(blast.radius,1.f,30.f),1.f,3.f,nullptr,0,heatfield::Source::blast);
+        if(draw && !blasts[i].heatOnly) {
+            if(i!=visible)blasts[visible]=blasts[i];
+            ++visible;
+        }
+    }
+    nb=visible;visible=0;
+    for(std::size_t i=0;i<ns;++i) {
+        const ShotEvent& e=shots[i].event;
+        heatfield::Radiation(e,closeToEye(e.pos,e.flame ? 160.f : 300.f));
+        const float strength=e.flame ? 1.f : e.rapid ? .12f : .75f;
+        windflow::runtime::Inject(e.pos,e.flame ? 3.f : 2.f,e.dir,2.5f*strength,3.f*strength);
+        if(draw && !shots[i].heatOnly) {
+            if(i!=visible)shots[visible]=shots[i];
+            ++visible;
+        }
+    }
+    ns=visible;
+    if(!draw)return;
+    if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     const bool sample=(nb || strikes.count) && jetDescs.Ready() && MapRayReady();
     int blastBudget=12,hitBudget=12;
     for(std::size_t i=0;i<nb;++i) {
-        const BlastEvent& blast=blasts[i];
+        const BlastEvent& blast=blasts[i].event;
         float lod=lodAt(blast.pos);
         if(i>=24)lod*=0.35f;
         float surfaceY=blast.pos[1];
+        float film=0.f;
         int material=contact::kAir;
         if(sample && blastBudget && blast.radius>0.2f && closeToEye(blast.pos,650.0f)) {
             --blastBudget;
             material=BlastSurface(blast,surfaceY);
+            film=water::SurfaceAt(blast.pos[0],surfaceY,blast.pos[2]).film;
+            if(material!=contact::kAir && material!=kSurfWater && optLights.load(std::memory_order_relaxed)) {
+                // Secondary diffuse emitter at the actual contact, separate from the native flash.
+                const float albedo=material==kSurfSnow ? .78f : material==kSurfSand ? .55f :
+                    contact::Hard(material) ? .36f : .22f;
+                const float energy=albedo*(1.f-.52f*film)*std::clamp(blast.radius*.09f,.05f,1.f);
+                const float colour[3]{energy,energy*(material==kSurfGrass ? .69f : .5f),
+                    energy*(material==kSurfSnow ? .39f : .18f)};
+                const float patch[3]{blast.pos[0],surfaceY+.22f,blast.pos[2]};
+                bouncePool.Push(patch,std::clamp(blast.radius*1.65f,2.f,65.f),colour,.68f,lights::Curve::flash);
+            }
             if(blast.radius>=3.0f && material!=kSurfWater && closeToEye(blast.pos,160.0f)) {
                 const float up[3]{0.0f,1.0f,0.0f};
                 const float size=BlastScale((std::min)(blast.radius,40.0f));
                 GpuFxQueueHeatHaze(blast.pos,up,0.4f*size,0.85f*size,1050.0f);
             }
         }
-        made+=static_cast<unsigned>(contact::Blast(*pool,layerDescs,jetDescs,layerRng,blast,lod,material,surfaceY));
+        const auto grit=material!=contact::kAir && material!=kSurfWater && material!=kSurfSnow ?
+            views.At(blast.pos,blast.radius,&decor::Stats::grit) : decor::Filter{};
+        made+=static_cast<unsigned>(contact::Blast(*pool,layerDescs,jetDescs,layerRng,blast,lod,material,surfaceY,film,grit));
     }
     for(int i=0;jetDescs.Ready() && i<strikes.count;++i) {
         const contact::Strike& hit=strikes.hits[i];
@@ -1750,7 +1935,8 @@ void SpawnLayers() noexcept {
             if(!sample || !hitBudget)continue;
             --hitBudget;
         }
-        made+=static_cast<unsigned>(contact::Emit(*pool,layerDescs,jetDescs,contactRng,hit,lodAt(hit.pos),StrikeSurface(hit)));
+        const float film=std::fabs(hit.normal[1])<.45f ? 0.f : water::SurfaceAt(hit.pos[0],hit.pos[1],hit.pos[2]).film;
+        made+=static_cast<unsigned>(contact::Emit(*pool,layerDescs,jetDescs,contactRng,hit,lodAt(hit.pos),StrikeSurface(hit),film));
         if(hit.heavy && optLights.load(std::memory_order_relaxed)) {
             const float sparkCol[3]={2.4f,1.35f,0.55f};
             QueueLight(hit.pos,5.5f,sparkCol,0.055f,static_cast<int>(lights::Curve::flash));
@@ -1758,23 +1944,67 @@ void SpawnLayers() noexcept {
     }
     // Collapse stages: the queue's cap bounds a frame; past the first 16 each one thinner, like a barrage of blasts.
     for(std::size_t i=0;i<nc;++i) {
+        if(localWeather && i<8)localWeather->Broken(collapses[i].pos);
         float lod=lodAt(collapses[i].pos);
         if(i>=16)lod*=0.5f;
-        made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,collapses[i],lod));
+        const auto& c=collapses[i];
+        const float reach=.5f*(std::fabs(c.footprint[0])+std::fabs(c.footprint[1]));
+        made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,c,lod,views.At(c.pos,reach,&decor::Stats::chips)));
     }
     // A hull or aircraft origin is not the ground. Probe at the dust source
     // on the game thread, with a bounded number of short static-world queries.
     unsigned checks=0;
     for(std::size_t i=0;i<ns;++i) {
-        ShotEvent& e=shots[i];
+        ShotEvent& e=shots[i].event;
+        if(e.flame) {
+            // Keep the native stream and damage. Its first metres heat and push air.
+            if(closeToEye(e.pos,160.f))
+                GpuFxQueueHeatHaze(e.pos,e.dir,1.1f,5.f,1480.f);
+            continue;
+        }
         float lod=lodAt(e.pos);
         if(i>=24)lod*=0.35f;
         if(!e.repeat && (e.vehicle || e.launch) && checks<24 && lod>0.f) {
             ++checks;
             const float x=e.pos[0]+2.f*e.dir[0],z=e.pos[2]+2.f*e.dir[2];
-            float floorY=0.f,water=0.f;
-            if(ScorchGroundAt(x,e.pos[1],z,e.pos[1]-DustReach(e),&floorY) &&
-               !(SeaAt(x,z,&water)==Sea::water && water>floorY))e.ground=floorY;
+            const float reach=e.calibre>0.f ? shot::DustReach(e.calibre) : DustReach(e);
+            float floorY=0.f,sea=0.f,level=0.f;
+            const bool floor=ScorchGroundAt(x,e.pos[1],z,e.pos[1]-reach,&floorY);
+            const bool hasSea=SeaAt(x,z,&sea)==Sea::water;
+            const auto local=water::SurfaceAt(x,floor ? floorY : e.pos[1],z);
+            const bool soaked=water::LiquidAt(local,floor,floorY,e.pos[1],.1f,hasSea,sea,level);
+            if(soaked && level>=e.pos[1]-reach) {
+                const float energy=water::Unit(1.f-(e.pos[1]-level)/(std::max)(reach,.1f));
+                const float impulse=energy*water::Unit(e.calibre>0 ? e.calibre/92.f : e.blast/9.f);
+                const float at[]{x,level,z};
+                water::Touch(at,impulse*.8f);
+                made+=static_cast<unsigned>(contact::MuzzleSpray(*pool,jetDescs,jetRng,e,level,impulse,lod));
+            } else if(floor && !(hasSea && sea>floorY)) {
+                e.ground=floorY;
+                const int mat=TerrainSurfaceAt(x,z,floorY);
+                const float loose=mat==kSurfSand ? 1.35f : contact::Hard(mat) ? .16f : mat==kSurfGrass ? .4f : 1.f;
+                e.dustYield=mat==kSurfWater ? 0.f : loose*water::DryDust(local.film);
+                e.dustLife=DustLifetime(mat==kSurfSand,contact::Hard(mat),local.film);
+                const float film=water::Response(local.film,false).water;
+                const float gap=water::Unit(1.f-(e.pos[1]-floorY)/(std::max)(reach,.1f));
+                if(film>0.f)made+=static_cast<unsigned>(contact::MuzzleSpray(*pool,jetDescs,jetRng,e,floorY,film*gap,lod));
+            }
+        }
+        if(e.calibre>0.f) {
+            if(!shotDescs.Ready())shotDescs=shot::Register(*pool);
+            if(shotDescs.Ready())made+=static_cast<unsigned>(shot::Spawn(*pool,shotDescs,layerDescs,layerRng,e,lod));
+            const float seen=e.aimed ? shot::kAimedSize : 1.0f;
+            if(optHeat.load(std::memory_order_relaxed)) {
+                const ULONGLONG now=GameMs();
+                AcquireSRWLockExclusive(&eventLock);
+                shockTable.Fire(e.pos,e.dir,e.calibre,seen,now);
+                ReleaseSRWLockExclusive(&eventLock);
+            }
+            if(i<32 && lod>0.f && optLights.load(std::memory_order_relaxed)) {
+                const float col[3]={3.8f*seen,1.8f*seen,0.62f*seen};
+                QueueLight(e.pos,shot::LightRadius(e.calibre),col,shot::LightLife(e.calibre,e.cycle),static_cast<int>(lights::Curve::flash));
+            }
+            continue;
         }
         made+=static_cast<unsigned>(SpawnShot(*pool,layerDescs,layerRng,e,lod));
         if(i<32 && !e.launch && e.vehicle && lod>0.f) {
@@ -1791,7 +2021,11 @@ void SpawnLayers() noexcept {
             }
         }
     }
-    for(std::size_t i=0;i<nr;++i)made+=static_cast<unsigned>(SpawnShockRing(*pool,layerDescs,layerRng,rings[i],lodAt(rings[i].pos)));
+    for(std::size_t i=0;i<nr;++i) {
+        const auto& ring=rings[i];
+        const auto s=water::SurfaceAt(ring.pos[0],ring.ground,ring.pos[2]);
+        made+=static_cast<unsigned>(SpawnShockRing(*pool,layerDescs,layerRng,ring,lodAt(ring.pos),s.Wet() ? 0.f : water::DryDust(s.film)));
+    }
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
     layerBlasts.fetch_add(static_cast<unsigned>(nb),std::memory_order_relaxed);
     layerParticles.fetch_add(made,std::memory_order_relaxed);
@@ -1800,7 +2034,7 @@ void SpawnLayers() noexcept {
 // The explosion model's puffs (QueueModelPuff, blast_effects.cpp): a bounded queue under eventLock, spawned each tick.
 constexpr std::size_t kModelPuffMost=256;
 ModelPuffEvent modelPuffs[kModelPuffMost];std::size_t modelPuffCount=0;
-void SpawnModelPuffs() noexcept {
+void SpawnModelPuffs(const decor::Views& views) noexcept {
     if(!layerDescs.Ready())return;
     ModelPuffEvent taken[kModelPuffMost];
     AcquireSRWLockExclusive(&eventLock);
@@ -1813,15 +2047,26 @@ void SpawnModelPuffs() noexcept {
     const bool haveEye=ListenerPosition(eye);
     unsigned made=0;
     for(std::size_t i=0;i<n;++i) {
-        const ModelPuffEvent& e=taken[i];
+        ModelPuffEvent& e=taken[i];
+        if(e.kind==ModelPuff::inflow) {
+            const auto s=water::SurfaceAt(e.pos[0],e.pos[1],e.pos[2]);
+            if(s.Wet())continue;
+            e.size*=1.f-s.film;
+        }
+        if(e.kind==ModelPuff::fireball || e.kind==ModelPuff::flame) {
+            const float r=std::clamp(e.spread+e.size,1.f,18.f);
+            if(!haveEye || DistanceToEither(e.pos,eye)<(6.f*r+60.f)*(6.f*r+60.f))
+                heatfield::current.Add(e.pos,r,.78f,1.35f,nullptr,0,heatfield::Source::flame);
+        }
         float d=0.0f;
         if(haveEye){const float x=e.pos[0]-eye[0],y=e.pos[1]-eye[1],z=e.pos[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr));
+        const auto scales=e.ornament ? views.At(e.pos,2.f*e.spread,&decor::Stats::scales) : decor::Filter{};
+        made+=static_cast<unsigned>(SpawnModelPuff(*pool,layerDescs,layerRng,e,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),haveEye ? eye : nullptr,scales));
     }
     layerParticles.fetch_add(made,std::memory_order_relaxed);
 }
 
-void SpawnJetWashes(float dt) noexcept {
+void SpawnJetWashes(float dt,const decor::Views& views) noexcept {
     if(!jetDescs.Ready())jetDescs=RegisterJetWash(*pool);
     if(!jetDescs.Ready() || !(dt>0.0f))return;
     JetImpact now[kMostImpacts];
@@ -1837,8 +2082,15 @@ void SpawnJetWashes(float dt) noexcept {
         JetImpact& i=now[k];
         if(!i.live)continue;
         float d=0.0f;
-        if(haveEye){const float x=i.e.at[0]-eye[0],y=i.e.at[1]-eye[1],z=i.e.at[2]-eye[2];d=std::sqrt(x*x+y*y+z*z);}
-        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),i.debt));
+        if(haveEye)d=std::sqrt(DistanceToEither(i.e.at,eye));
+        const auto s=water::SurfaceAt(i.e.at[0],i.e.at[1],i.e.at[2]);
+        if(i.e.normal[1]>.45f && s.Wet() && s.water>=i.e.at[1]-.015f) {
+            i.e.surface=kSurfWater;
+            i.e.at[1]=s.water;
+        }
+        if(i.e.surface==kSurfWater && d<24.f)water::Touch(i.e.at,.45f*i.e.strength);
+        const float film=i.e.normal[1]>.45f ? s.film : 0.f;
+        made+=static_cast<unsigned>(SpawnJetWash(*pool,jetDescs,jetRng,i.e,dt,LayerLod(d,pool->Live()-WorldLive(),kEffectsBudget),i.debt,film,&views));
     }
     // The debts back (the fractions carried to the next frame).
     AcquireSRWLockExclusive(&eventLock);
@@ -1847,7 +2099,7 @@ void SpawnJetWashes(float dt) noexcept {
     contactElapsed=(std::min)(.1f,contactElapsed+dt);
     if(!wakePeriod || wakePeriod!=stepobj::Period()) {
         made+=static_cast<unsigned>(air::SpawnContacts(*pool,jetDescs,jetRng,contactElapsed,
-                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget)));
+                                     LayerLod(0.0f,pool->Live()-WorldLive(),kEffectsBudget),views));
         contactElapsed=0.f;
     }
     jetParticles.fetch_add(made,std::memory_order_relaxed);
@@ -1899,7 +2151,7 @@ bool PlaceAnchor() noexcept {
 }
 
 // GpuFxTest=2: the ultimate strike (the map bar's last strike, airstrike.cpp SupportStrikeAt) 60 m past the test anchor,
-// 4 s after it is placed and twice more 6 s apart: the stress picture for the frame rate (docs/gpufx-re.md).
+// 4 s after it is placed and twice more 6 s apart: the stress picture for the frame rate (docs/re/gpufx-re.md).
 int stressFired=0;
 ULONGLONG stressAt=0;
 void StressStrike(ULONGLONG now) noexcept {
@@ -1912,7 +2164,7 @@ void StressStrike(ULONGLONG now) noexcept {
     Log("GPUFX stress: ultimate strike %d (catalog strike %d) at %.1f %.1f %.1f: %s",stressFired,strike,at[0],at[1],at[2],ok ? "started" : "refused");
 }
 
-// ---- the bench (GpuFxTest 3 the look, 4 the load; docs/gpufx-re.md "定点对照台") ----
+// ---- the bench (GpuFxTest 3 the look, 4 the load; docs/re/gpufx-re.md "定点对照台") ----
 // One launch compares the stock draw and ours on the same effects from the same place: the effects are made at fixed
 // points ahead of the player on a fixed beat, and the renderer's switches (GpuFxNative / GpuFxLitA / GpuFxEfs /
 // GpuFxLayers) go round a cycle of phases, each logged ("GPUFX bench phase"), so pictures taken through the run pair
@@ -1940,7 +2192,7 @@ struct GameWString { const wchar_t* text;unsigned char pad[8];std::uint64_t size
 static_assert(sizeof(GameWString)==0x20);
 struct EfsSource { const wchar_t* file;const wchar_t* esb; };
 // The flashes (0, 1: efs quads) and the trails (2: ExtLine, the plant's smoke; 3: LocusExtendLine, the tank shell's
-// trail; docs/gpufx-re.md "trails").
+// trail; docs/re/gpufx-re.md "trails").
 constexpr EfsSource kBenchEfs[]={{L"app:/weapon/effect/v601_tank_cannon.efarc",L"fire01.esb"},
                                  {L"app:/weapon/effect/pale_laser_rifle01.efarc",L"muzzle_flash01.esb"},
                                  {L"app:/object/ev601_plant.efarc",L"smoke.esb"},
@@ -2098,7 +2350,7 @@ void BenchTick(ULONGLONG now) noexcept {
     }
 }
 
-// ---- the rounds that glow (gpufx_glow.h, docs/round-glow.md) ----
+// ---- the rounds that glow (gpufx_glow.h, docs/notes/round-glow.md) ----
 // Every live round is on the bullet system's list (blastsound.cpp Flyby: *(EDF+0x20B32F0), the sentinel node at +8,
 // each node {next, prev, core at +0x10}), the player's, the NPCs', the enemies' and a remote player's copies (replayed
 // through the same 0x696FD0, from the same SGO) alike. The round's class: its vtable at core-0x140; its
@@ -2171,27 +2423,24 @@ int WalkGlows(GlowHit* hits,int most,ULONGLONG now,wake::Batch& wakes,const floa
     return n;
 }
 
-// This frame's halos into glowStaging / glowStagingIds (their count).
-int BuildGlows(ULONGLONG now,wake::Batch& wakes,const float* eye) {
+// Build directly in the game thread's half of the pair, in publication order.
+void BuildGlows(ULONGLONG now,wake::Batch& wakes,const float* eye) {
     if(glowHits.size()!=static_cast<std::size_t>(kMostWalked))glowHits.resize(kMostWalked);
-    if(glowStaging.size()!=static_cast<std::size_t>(glow::kMostGlows)) {
-        glowStaging.resize(glow::kMostGlows);glowStagingIds.resize(glow::kMostGlows);
-    }
+    glowStaging.clear();glowStagingIds.clear();
     const int hits=WalkGlows(glowHits.data(),kMostWalked,now,wakes,eye);
     const float share=glow::KeepShare(hits);
-    int n=0;
-    for(int i=0;i<hits && n<glow::kMostGlows;++i) {
+    const int most=(std::min)(hits,glow::kMostGlows);
+    glowStaging.reserve(most);glowStagingIds.reserve(most);
+    for(int i=0;i<hits && glowStaging.size()<glow::kMostGlows;++i) {
         const GlowHit& h=glowHits[static_cast<std::size_t>(i)];
         if(!glow::Kept(h.id,share))continue;
-        Instance& card=glowStaging[static_cast<std::size_t>(n)];
-        card=h.card;
+        glowStaging.push_back(h.card);
+        Instance& card=glowStaging.back();
         if(share<1.0f)for(int c=0;c<3;++c)card.color[c]/=share;
-        glowStagingIds[static_cast<std::size_t>(n)]=h.id;
-        ++n;
+        glowStagingIds.push_back(h.id);
     }
     glowSeen.store(static_cast<unsigned>(hits),std::memory_order_relaxed);
-    glowKept.store(static_cast<unsigned>(n),std::memory_order_relaxed);
-    return n;
+    glowKept.store(static_cast<unsigned>(glowStaging.size()),std::memory_order_relaxed);
 }
 
 // ---- the world's clouds (gpufx_world.h) ----
@@ -2254,32 +2503,29 @@ bool worldOn=false;
 unsigned worldMapSeen=~0u;
 const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
 world::GroundLevel worldGround;                          // game thread: the haze's ground
-std::atomic<const world::Preset*> worldPreset{nullptr};  // GpuFxCloudCover's (null: the world off)
-std::atomic<float> worldCloudScale{1.0f};
+world::SkyFrame skyMotion;  // game thread
+wind::Vec mapAir{};  // computed once per simulation tick, shared by both players and the formation
+world::CloudQuery publishedSkyQuery{}; // under publishLock with the same step's particles
 float publishedCloud[4]{};
 float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
 int WorldLive() noexcept { return worldStream ? worldStream->Clouds()+worldStream->Fog() : 0; }
 
-// Game thread, before the pool's step: the cells around the player streamed in and out (gpufx_world.h Streamer), the
-// map's preset picked when its name changed, the haze published.
-void WorldTick(float dt) noexcept {
-    const bool on=optWorld.load(std::memory_order_relaxed);
-    if(!worldStream) {
-        if(!on)return;
-        worldStream=std::make_unique<WorldStreamer>();
-    }
+// The wind and clock still run with clouds disabled. A map change
+// selects the new wind before the first particle or listener samples it.
+void WeatherTick() noexcept {
+    SkyClockSync::Tick(GameMs());
+    const bool on=optEnabled.load(std::memory_order_relaxed) && optWorld.load(std::memory_order_relaxed);
     const unsigned serial=mapSerial.load(std::memory_order_acquire);
-    if(!on || serial!=worldMapSeen) {
-        if(worldOn)worldStream->Clear(*pool);
+    if((!on || serial!=worldMapSeen) && worldOn) {
+        if(worldStream && pool)worldStream->Clear(*pool);
         worldOn=false;
-        if(!on) {
-            worldPreset.store(nullptr,std::memory_order_release);
-            AcquireSRWLockExclusive(&publishLock);
-            for(float& h:publishedHaze)h=0.0f;
-            publishedCloud[2]=0.f;
-            ReleaseSRWLockExclusive(&publishLock);
-            return;
-        }
+        AcquireSRWLockExclusive(&publishLock);
+        publishedSkyQuery.visibleScale=0.f;
+        for(float& h:publishedHaze)h=0.0f;
+        publishedCloud[2]=0.f;
+        ReleaseSRWLockExclusive(&publishLock);
+    }
+    if(serial!=worldMapSeen) {
         worldMapSeen=serial;
         char name[sizeof(mapName)];
         AcquireSRWLockShared(&mapLock);
@@ -2287,19 +2533,31 @@ void WorldTick(float dt) noexcept {
         ReleaseSRWLockShared(&mapLock);
         name[sizeof(name)-1]=0;
         worldPresetHere=&world::PresetFor(name);
+        AcquireSRWLockExclusive(&publishLock);
+        publishedSkyQuery.preset=worldPresetHere;
+        ReleaseSRWLockExclusive(&publishLock);
         worldGround.Reset();
         Log("GPUFX world map %s: preset %s (clouds %.2f at %.0f m, fog %.2f, mist %.2f, haze %.2f/km)",name[0] ? name : "(none)",
             worldPresetHere->map ? worldPresetHere->map : "generic",worldPresetHere->cloudCover,worldPresetHere->cloudBase,
             worldPresetHere->fog,worldPresetHere->mist,worldPresetHere->haze);
-        worldOn=true;
     }
+    const auto flow=world::Breeze(*worldPresetHere,SkyClockSync::Seconds());
+    mapAir={flow.x,0.f,flow.z};
+    skyMotion.travel=world::Drift(*worldPresetHere,SkyClockSync::Seconds());
+    skyMotion.billow=float(SkyClockSync::Seconds()*.32);
+}
+
+// Stream the cloud lattice in wind coordinates and the ground fog
+// in stationary map coordinates.
+void WorldTick(float dt) noexcept {
+    if(!optWorld.load(std::memory_order_relaxed))return;
+    if(!worldStream)worldStream=std::make_unique<WorldStreamer>();
+    worldOn=true;
     if(worldDescs.cloud<0)worldDescs.cloud=pool->Register(world::CloudDesc());
     if(worldDescs.fog<0)worldDescs.fog=pool->Register(world::FogDesc());
     const Config& c=Cfg();
     world::Scales sc{};sc.cloud=c.gpuFxCloudDensity;sc.fog=c.gpuFxFogDensity;sc.haze=c.gpuFxHaze;
     const world::Preset& p=*worldPresetHere;
-    worldCloudScale.store(sc.cloud,std::memory_order_relaxed);
-    worldPreset.store(&p,std::memory_order_release);
     auto groundAt=[](float x,float z,float& y) noexcept {
         if(!MapRayReady())return false;
         const float top[3]{x,3000.0f,z},bottom[3]{x,-1000.0f,z};
@@ -2319,15 +2577,17 @@ void WorldTick(float dt) noexcept {
     const float k=worldGround.set ? p.haze*sc.haze*0.001f : 0.0f;
     AcquireSRWLockExclusive(&publishLock);
     const bool volume=&p==&world::PresetFor("AF_STEELTIDE") && p.cloudThick>0.f;
-    publishedCloud[0]=p.cloudBase;publishedCloud[1]=p.cloudThick;
-    publishedCloud[2]=volume ? p.cloudCover*sc.cloud : 0.f;
+    publishedSkyQuery.visibleScale=sc.cloud;
+    publishedCloud[0]=p.cloudBase+skyMotion.shift[1];publishedCloud[1]=p.cloudThick;
+    // Negative coverage selects the particle bank for the shadow only.
+    publishedCloud[2]=(volume ? 1.f : -1.f)*p.cloudCover*sc.cloud;
     publishedCloud[3]=p.cloudFeature;
     if(volume)sc.cloud=0.f; // the GPU draws the layer, the gameplay query keeps its density
     publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=worldGround.y;
     publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
     std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
     ReleaseSRWLockExclusive(&publishLock);
-    if(haveEye)worldStream->Tick(*pool,worldDescs,p,sc,eye,groundAt);
+    if(haveEye)worldStream->Tick(*pool,worldDescs,p,sc,eye,groundAt,skyMotion);
 }
 
 // This tick's air (gpufx_disturb.h): the blasts' shock waves still alive, then the moving bodies nearest the player
@@ -2359,7 +2619,8 @@ int GatherAir() noexcept {
     if(optAir.load(std::memory_order_relaxed) && ListenerPosition(eye)) {
         const auto period=stepobj::Period();
         if(!period || period!=wakePeriod) {
-            wakeCount=air::Gather(eye,now,bodyWakes,kMostDisturbers);
+            const float* other=localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr;
+            wakeCount=air::Gather(eye,now,bodyWakes,kMostDisturbers,other,wakeOwners);
             wakePeriod=period;
         }
         const int bodies=(std::min)(wakeCount,kMostDisturbers-n);
@@ -2372,25 +2633,30 @@ int GatherAir() noexcept {
 }
 
 // The streaming world moved the local origin. The particles' places are on the GPU: the render thread moves them there
-// before the next step (SimFrame::moved, ComputeSim::Simulate). The clouds' and the fog's cells and the cloud field
-// itself are laid out over local coordinates: they fade out where they are and the new cells stream in.
+// before the next step (SimFrame::moved, ComputeSim::Simulate). Cells retain their
+// map-space indices and handles. The query and shader translate with the slots.
 OriginShiftHook originShift([](const float* off) noexcept {
     if(pool) {
         pool->MoveOrigin(off);
-        if(worldStream)worldStream->Clear(*pool);
     }
+    skyMotion.MoveOrigin(off);
+    windflow::runtime::MoveOrigin(off);
     if(worldGround.set)worldGround.y+=off[1];
     if(anchored){AddOffset(anchor,off);AddOffset(anchorFrom,off);ground+=off[1];}
     for(BlastAir& b:blastAir)if(b.live){AddOffset(b.d.a,off);AddOffset(b.d.center,off);}   // a blast's b holds times
     wakePeriod=0;   // the bodies' air is gathered anew
     if(waterGrid)waterGrid->MoveOrigin(off);
+    if(localWeather)localWeather->MoveOrigin(off);
+    socks.MoveOrigin(off);
+    foliage::MoveOrigin(off);
+    AcquireSRWLockExclusive(&windLock);deliveredAir.MoveOrigin(off);ReleaseSRWLockExclusive(&windLock);
     {
         SequenceLock guard;
         if(sequence.locator || sequence.frame.age>=0)AddOffset(sequence.frame.origin,off);
     }
     AcquireSRWLockExclusive(&eventLock);
-    for(std::size_t i=0;i<shotQueued;++i){AddOffset(shotQueue[i].pos,off);shotQueue[i].ground+=off[1];}
-    for(std::size_t i=0;i<blastQueued;++i)AddOffset(blastQueue[i].pos,off);
+    for(std::size_t i=0;i<shotQueued;++i){AddOffset(shotQueue[i].event.pos,off);shotQueue[i].event.ground+=off[1];}
+    for(std::size_t i=0;i<blastQueued;++i)AddOffset(blastQueue[i].event.pos,off);
     for(int i=0;i<airBlastQueued;++i)AddOffset(airBlastQueue[i].pos,off);
     for(std::size_t i=0;i<ringQueued;++i){AddOffset(ringQueue[i].pos,off);ringQueue[i].ground+=off[1];}
     for(int i=0;i<strikeQueue.count;++i)AddOffset(strikeQueue.hits[i].pos,off);
@@ -2398,20 +2664,41 @@ OriginShiftHook originShift([](const float* off) noexcept {
     for(std::size_t i=0;i<modelPuffCount;++i)AddOffset(modelPuffs[i].pos,off);
     for(JetImpact& i:impacts)if(i.live)AddOffset(i.e.at,off);
     heatTable.MoveOrigin(off);
-    lightPool.MoveOrigin(off);
+    shockTable.MoveOrigin(off);
+    lightPool.MoveOrigin(off);bouncePool.MoveOrigin(off);
     ReleaseSRWLockExclusive(&eventLock);
     AcquireSRWLockExclusive(&publishLock);
+    for(auto& light:publishedBounce)AddOffset(light.pos,off);
+    publishedWeather.MoveOrigin(off);
+    if(waterGrid)waterGrid->MoveTiles(publishedWater,off);
+    publishedSocks.MoveOrigin(off);
+    heatfield::current.Move(off);publishedSources.Move(off);AddOffset(publishedEye,off);
     if(publishedRecords)publishedRecords->MoveOrigin(off);
     AddOffset(publishedMoved,off);
+    publishedSkyQuery.motion.MoveOrigin(off);
+    publishedCloud[0]+=off[1];
+    publishedHaze[2]+=off[1];
     if(anchorReady.load(std::memory_order_relaxed))AddOffset(anchorShared,off);
     ReleaseSRWLockExclusive(&publishLock);
 });
 
-void TickNative() noexcept {
-    const ULONGLONG now=GameMs();
-    const float dt=lastMs && now>lastMs ? (std::min)(0.1f,static_cast<float>(now-lastMs)*0.001f) : 0.0f;
-    lastMs=now;
-    if(GamePaused())return;
+// Exhaust and hot ground feed both the sensor and the optical shimmer.
+// Keep the optics work out of the sensor-only path.
+int SampleHeat(const float eye[3],ULONGLONG now,int* shockCount) noexcept {
+    AcquireSRWLockExclusive(&eventLock);
+    const int n=heatTable.Build(eye,now,heatStaging,heat::kMostSources);
+    if(shockCount)*shockCount=shockTable.Build(eye,now,shockStaging,shot::kMostPrims);
+    ReleaseSRWLockExclusive(&eventLock);
+    for(int i=0;i<n && i<8;++i) {
+        const auto& h=heatStaging[i];
+        const float radius=std::clamp(h.a[3]*1.5f,1.f,8.f);
+        heatfield::current.Add(h.a,radius,h.b[3],.32f,nullptr,0,heatfield::Source::jet);
+        windflow::runtime::Inject(h.a,radius,nullptr,0.f,.65f*h.b[3]);
+    }
+    return n;
+}
+
+void TickNative(ULONGLONG now,float dt) noexcept {
     if(!pool){pool=std::make_unique<SlotPool<kGpuParticles>>();recordStaging.reserve(kGpuParticles);}
     if(optTest.load(std::memory_order_relaxed)) {
         RegisterDescs();
@@ -2441,19 +2728,42 @@ void TickNative() noexcept {
             }
         }
     }
-    // A light steady breeze: the stock has no wind field the smoke could follow.
-    pool->SetWind(1.5f,0.0f,0.5f);
-    if(optLayers.load(std::memory_order_relaxed)){SpawnLayers();SpawnModelPuffs();}
-    SpawnJetWashes(dt);
+    const float rain=0.01f*WeatherSync::Rain();
+    if(!waterGrid)waterGrid=std::make_unique<WetGrid>();
+    waterGrid->rain=water::Unit(rain);
+    waterGrid->stores.Step(dt,rain);
+    wetGround=waterGrid->stores.film;
+    const auto breeze=FlightWind();
+    pool->SetWind(breeze.x,0.f,breeze.z);
+    if(optAir.load(std::memory_order_relaxed) || optRayMode.load(std::memory_order_relaxed)) {
+        if(!localWeather)localWeather=std::make_unique<LocalWeather>();
+        if(dt>0)localWeather->Step(pool->Now(),optRayMode.load(std::memory_order_relaxed)!=0);
+    } else localWeather.reset();
+    aimedVehicle.store(optPunch.load(std::memory_order_relaxed) ? AimedVehicle() : nullptr,std::memory_order_relaxed);
+    const bool drawLayers=optLayers.load(std::memory_order_relaxed);
+    decor::Views views;
+    const auto& options=Cfg();
+    if(options.distantDecoration)views.gather=&DecorationCameras;
+    if(options.debug && (options.perfCombat || options.gpuFxProbe || options.perfProbe))views.stats=&decorations;
+    SpawnLayers(drawLayers,views);
+    if(drawLayers)SpawnModelPuffs(views);
+    SpawnJetWashes(dt,views);
+    if(views.stats && now-decorLogged>=5000) {
+        const auto& d=decorations;
+        Log("GPUFX decor on=%u omitted/eligible grit=%u/%u chips=%u/%u spray=%u/%u scales=%u/%u",
+            options.distantDecoration ? 1u : 0u,d.grit.skipped,d.grit.candidates,d.chips.skipped,d.chips.candidates,
+            d.spray.skipped,d.spray.candidates,d.scales.skipped,d.scales.candidates);
+        decorations={};decorLogged=now;
+    }
     WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
     TickAtmosphere(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
     const bool heatOn=optHeat.load(std::memory_order_relaxed),vapourOn=optLayers.load(std::memory_order_relaxed);
     float wakeEye[3]{};
-    const bool haveListener=(heatOn || vapourOn) && ListenerPosition(wakeEye);
+    const bool haveListener=ListenerPosition(wakeEye);
     wake::Batch wakes{};
-    const int glows=BuildGlows(now,wakes,haveListener ? wakeEye : nullptr);
+    BuildGlows(now,wakes,haveListener ? wakeEye : nullptr);
     const int made=vapourOn ? wakes.Emit(*pool,vapourDesc,dt,static_cast<std::uint32_t>(now)) : 0;
     wakePuffs.store(made,std::memory_order_relaxed);
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
@@ -2461,25 +2771,50 @@ void TickNative() noexcept {
     bool cleared=false;
     pool->TakeRecords(recordStaging,cleared);
     const int airCount=GatherAir();
-    int heatCount=0,written=0;
-    if(heatOn && haveListener) {
-        AcquireSRWLockExclusive(&eventLock);
-        heatCount=heatTable.Build(wakeEye,now,heatStaging,heat::kMostSources);
-        ReleaseSRWLockExclusive(&eventLock);
-        written=wakes.Append(heatStaging+heatCount,heat::kMostSources-heatCount);
+    if(haveListener && optAir.load(std::memory_order_relaxed)) {
+        foliage::Air nearby{};
+        if(localWeather)nearby.ambient=&localWeather->ambient;
+        AcquireSRWLockShared(&windLock);nearby.probe=deliveredAir;ReleaseSRWLockShared(&windLock);
+        if(localWeather)for(unsigned i=0;i<localWeather->count;++i)nearby.mask[i]=&localWeather->nearField[i].mask;
+        foliage::Step(pool->Now(),dt,pool->Wind(),wakeEye,
+            localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr,airStaging,airCount,nearby);
+    }
+    if(haveListener && SteelTideActive() && MapRayReady()) {
+        socks.Tick(CombinedArmsTransitSeconds()>0,pool->Now(),dt,wakeEye,
+            localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr,
+            [](disturb::F3 at,float& y) {
+                const float top[]{at.x,at.y+40.f,at.z},bottom[]{at.x,at.y-40.f,at.z};
+                float hit[3]{},normal[3]{};
+                if(MapFixedRayNormal(top,bottom,hit,normal)<0.f || std::fabs(normal[1])<.76f)return false;
+                y=hit[1];
+                float waterY=0;
+                return SeaAt(at.x,at.z,&waterY)!=Sea::water || waterY<y;
+            },
+            [](disturb::F3 at) {
+                const float mast[]{at.x,at.y,at.z};
+                return WindAt(mast,nullptr,nullptr);
+            });
+    } else socks={};
+    int heatCount=0,written=0,shockCount=0;
+    if(haveListener) {
+        heatCount=SampleHeat(wakeEye,now,&shockCount);
+        if(!heatOn)heatCount=shockCount=0;
+        written=heatOn ? wakes.Append(heatStaging+heatCount,heat::kMostSources-heatCount) : 0;
         heatCount+=written;
     }
     wakeHeat.store(written,std::memory_order_relaxed);
-    std::vector<lights::Packed> nextLights;
+    lightStaging.clear();
+    bounceStaging.clear();
+    bouncePool.Step(dt);
+    if(optLights.load(std::memory_order_relaxed) && haveListener && bouncePool.Size())
+        bouncePool.BuildSnapshot(wakeEye,250.f,4,bounceStaging);
     if(optLights.load(std::memory_order_relaxed)) {
         const float* camAt=haveListener ? wakeEye : (player.at ? player.pos : nullptr);
         AcquireSRWLockExclusive(&eventLock);
         lightPool.Step(dt);
-        lightPool.BuildSnapshot(camAt,NearDrawDistance(),lights::kDefaultMaxOut,nextLights);
+        lightPool.BuildSnapshot(camAt,NearDrawDistance(),lights::kDefaultMaxOut,lightStaging);
         ReleaseSRWLockExclusive(&eventLock);
     }
-    std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
-    std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
     AcquireSRWLockExclusive(&publishLock);
     if(!publishedRecords)publishedRecords=std::make_unique<RecordBacklog>();
     publishedRecords->Add(recordStaging.data(),recordStaging.size(),cleared);
@@ -2487,15 +2822,22 @@ void TickNative() noexcept {
         publishedDescs.assign(pool->GpuDescs(),pool->GpuDescs()+pool->DescCount());
         publishedDescVersion=pool->DescVersion();
     }
+    publishedSources=optAir.load(std::memory_order_relaxed) ? heatfield::current : heatfield::Sources{};
+    std::memcpy(publishedEye,wakeEye,sizeof(wakeEye));
+    publishedWeather.Publish(localWeather.get());
+    publishedSkyQuery.motion=skyMotion;
+    publishedWetness=wetGround;
     publishedNow=pool->Now();std::memcpy(publishedWind,pool->Wind(),sizeof(publishedWind));
     publishedHighWater=pool->HighWater();publishedLive=pool->Live();
     publishedAir.assign(airStaging,airStaging+airCount);
     std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
-    publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
-    publishedLights.swap(nextLights);
+    std::memcpy(publishedShock,shockStaging,sizeof(shot::Prim)*static_cast<std::size_t>(shockCount));publishedShockCount=shockCount;
+    publishedGlow.swap(glowStaging);publishedGlowIds.swap(glowStagingIds);
+    publishedLights.swap(lightStaging);publishedBounce.swap(bounceStaging);
     publishedSky=sky;
-    if(WeatherSync::remoteShower.load())publishedSky.shower=(std::max)(1.f,sky.shower);
+    publishedSky.shower=WeatherSync::Shower(sky.shower);
     publishedWater=waterGrid->tiles;
+    publishedSocks=socks;
     ReleaseSRWLockExclusive(&publishLock);
 }
 
@@ -2547,6 +2889,29 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
+        if(Cfg().enabled && Cfg().nativePlant12)
+            InstallNativePlant12(true);
+        if(Cfg().enabled && Cfg().nativeMarks12 && Cfg().nativeDecal12)
+            InstallNativeMarks12(true);
+        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
+            Cfg().nativeMesh12,Cfg().nativeInterface12,
+            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12);
+        if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
+            Log("RENDER DX12 post disabled: native post entry or shader contract differs");
+        if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
+            Log("RENDER DX12 layers disabled: alpha or history contract differs");
+        if(Cfg().enabled && Cfg().nativeSky12 && !InstallNativeSky12(true))
+            Log("RENDER DX12 sky unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
+            Log("RENDER DX12 AO unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeDecal12 && !InstallNativeDecal12(true))
+            Log("RENDER DX12 decals unavailable: program or setup mismatch");
+        if(Cfg().enabled && Cfg().nativeCluster12 && !InstallNativeCluster12(true))
+            Log("RENDER DX12 light clusters unavailable: input bindings or program mismatch");
+        if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
+            Log("RENDER DX12 lighting unavailable: dispatch or program mismatch");
+        if(Cfg().enabled && Cfg().nativeFXAA12 && !InstallNativeFXAA12(true))
+            Log("RENDER DX12 FXAA unavailable: draw or program mismatch");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2557,6 +2922,8 @@ bool Install() noexcept {
             InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
+            if(Cfg().nativeLeaf12 && !InstallNativeLeaf12(true))
+                Log("RENDER DX12 foliage unavailable: input bindings or builder changed");
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2572,23 +2939,99 @@ bool Install() noexcept {
 }
 
 void Tick() noexcept {
+    const auto& sessionConfig=Cfg();
+    const bool cpuTrace=sessionConfig.debug && coverage::Requested();
+    const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
+    const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
+        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 ||
+        (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
+    const bool debugSession=offline && cpuTrace;
+    coverageOffline.store(debugSession,std::memory_order_release);
+    coverage::Tick(debugSession);
+    compute12::SetOffline(wantCompute && offline);
+    const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
+    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || debugDraw) && offline);
+    SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
+    SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
+    SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);
+    SetNativeMarks12Offline(sessionConfig.nativeMarks12 && sessionConfig.nativeDecal12 && offline);
+    SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
+    SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
+    SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
+    SetNativeCluster12Offline(sessionConfig.nativeCluster12 && offline);
+    SetNativeDecal12Offline(sessionConfig.nativeDecal12 && offline);
+    SetNativeFXAA12Offline(sessionConfig.nativeFXAA12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
     PublishOptions();
     BenchOverride();
     ApplyLayerPatches(optLayers.load(std::memory_order_relaxed));
-    if(!optEnabled.load(std::memory_order_relaxed))return;
-    try { TickNative(); } catch(...) {}
+    WeatherTick();
+    const ULONGLONG now=GameMs();
+    const float elapsed=lastMs && now>lastMs ? static_cast<float>(now-lastMs)*.001f : 0.f;
+    lastMs=now;
+    if(GamePaused())return;
+    heatfield::Cool(elapsed);
+    // Acquire all-map terrain and building data independently from the
+    // visibility pass. Local observers only set priority for probe refresh.
+    float anchorEye[3]{};
+    const float* primary=ListenerPosition(anchorEye) ? anchorEye : nullptr;
+    const auto* other=localWeather && localWeather->count==2 ? localWeather->nearField[1].pos : nullptr;
+    const float precipitation=.01f*WeatherSync::Rain();
+    windflow::runtime::Tick(now,mapAir,precipitation,primary,other);
+    if(!optEnabled.load(std::memory_order_relaxed)) {
+        SpawnLayers(false);
+        float eye[3]{};
+        if(optSenseHeat.load(std::memory_order_relaxed) && ListenerPosition(eye))SampleHeat(eye,now,nullptr);
+        return;
+    }
+    try { TickNative(now,(std::min)(.1f,elapsed)); } catch(...) {}
 }
+
+water::Surface water::SurfaceAt(float x,float y,float z) noexcept {
+    if(!waterGrid)return {};
+    return waterGrid->Surface(x,y,z);
+}
+void water::Touch(const float* at,float strength) noexcept {
+    if(waterGrid)waterGrid->Disturb(at,strength);
+}
+
+void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept {
+    uncoveredRain=.01f*WeatherSync::Rain();
+    drips=0.f;
+    if(!pos || !std::isfinite(pos[0]+pos[1]+pos[2])){uncoveredRain=0;return;}
+    if(waterGrid && waterGrid->count && optEnabled.load(std::memory_order_relaxed)) {
+        waterGrid->RainSound(pos,uncoveredRain,drips);
+    } else if(uncoveredRain>0 && MapRayReady()) {
+        // Sound-only fallback if the visual grid has not started.
+        const float from[]{pos[0],pos[1]+.08f,pos[2]},to[]{pos[0],pos[1]+150.f,pos[2]};
+        float hit[3]{};
+        if(MapFixedRay(from,to,hit)>=0.f)uncoveredRain=0.f;
+    }
+}
+
+// Authoritative motion may only use map weather. Camera-local heat grids,
+// presentation timing and the listener's render settings cannot steer a plane.
+wind::Vec FlightWind(const float* at) noexcept {
+    if(!at)return mapAir;
+    const auto v=windflow::runtime::At(at,mapAir,false).flow;
+    return {v.x,v.y,v.z};
+}
+
+#include "wind_reading.inc"
 
 bool ExplosionHooked() noexcept { return explosionNext!=nullptr; }
 bool ExplosionBigHooked() noexcept { return explosionBigNext!=nullptr; }
 
 void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    shot.heatOnly=!optLayers.load(std::memory_order_relaxed);
+    if(shot.heatOnly && !optSenseHeat.load(std::memory_order_relaxed))return;
     __try {
-        if(!Readable(weapon,kWeaponBlast+4) || !RoundEvent(weapon,shot.event))return;
+        if(!Readable(weapon,kWeaponBlast+4) || !RoundEvent(weapon,shot.event,shot.heatOnly))return;
         const auto list=At<const unsigned char*>(weapon,kWeaponMuzzles);
         const auto count=At<std::uint64_t>(weapon,kWeaponMuzzleCount);
         if(!list || count==0 || count>64 || !Readable(list,count*kMuzzleStride))return;
@@ -2598,7 +3041,8 @@ void ShotBegin(unsigned char* weapon,unsigned muzzle,PendingShot& shot) noexcept
         std::memcpy(event.pos,m+kMuzzlePosition,sizeof(event.pos));
         std::memcpy(event.dir,m+kMuzzleForward,sizeof(event.dir));
         if(!PrepareShot(event))return;
-        const bool replace=event.vehicle && !event.launch;
+        event.muzzle=shot.emitter;
+        const bool replace=!shot.heatOnly && event.vehicle && !event.launch && !event.flame;
         if(replace && !Readable(weapon+kWeaponMuzzleEffect,sizeof(void*),true))return;
         AcquireSRWLockExclusive(&eventLock);
         if(shotQueued+shotReserved<kQueueMost) {
@@ -2628,22 +3072,24 @@ void ShotEnd(unsigned char* weapon,const PendingShot& shot,bool completed) noexc
     AcquireSRWLockExclusive(&eventLock);
     if(shot.epoch==shotEpoch) {
         --shotReserved;
-        if(completed)PushShotLocked(event,weapon,shot.emitter,now);
+        if(completed)PushShotLocked(event,weapon,shot.emitter,now,shot.heatOnly);
     }
     ReleaseSRWLockExclusive(&eventLock);
 }
 
 bool StrikeLayersEnabled() noexcept { return optLayers.load(std::memory_order_relaxed); }
-void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy) noexcept {
+void QueueStrike(const float* point,const float* normal,const float* velocity,bool armour,bool heavy,bool ricochet) noexcept {
     contact::Strike hit{};
     if(!StrikeLayersEnabled() || !contact::Capture(hit,point,normal,velocity,armour,heavy))return;
     AcquireSRWLockExclusive(&eventLock);
+    hit.ricochet=ricochet;
     if(!strikeQueue.Add(hit))layerQueueFull.fetch_add(1,std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&eventLock);
 }
 
 void DirectCannon(const void* source,const float* from,const float* to,float size,bool rapid) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed) || !from || !to || !std::isfinite(size) || size<2.f || size>16.f)return;
+    if((!optLayers.load(std::memory_order_relaxed) && !optSenseHeat.load(std::memory_order_relaxed)) ||
+       !from || !to || !std::isfinite(size) || size<2.f || size>16.f)return;
     ShotEvent e{};
     for(int i=0;i<3;++i){e.pos[i]=from[i];e.dir[i]=to[i]-from[i];}
     e.vehicle=true;e.rapid=rapid;e.blast=size;
@@ -2679,28 +3125,36 @@ void QueueShockRing(const ShockRingEvent& e) noexcept {
 }
 
 bool InstallWorld() noexcept {
+    windflow::runtime::Install();
     const bool script=ChainSite(kMapScriptSite,reinterpret_cast<void*>(&MapPreloadHook<0>),&mapNext[0]);
     const bool bvm=ChainSite(kMapBvmSite,reinterpret_cast<void*>(&MapPreloadHook<1>),&mapNext[1]);
     Log("GPUFX world: map name hooks script=%d bvm=%d",script,bvm);
     return script && bvm;
 }
 
-bool GpuFxCloudCover(const float pos[3]) noexcept {
-    const world::Preset* p=worldPreset.load(std::memory_order_acquire);
-    if(!p || !pos)return false;
-    world::Scales s{};s.cloud=worldCloudScale.load(std::memory_order_relaxed);
-    return world::CloudCover(*p,s,pos);
+static bool CloudAt(const float pos[3],world::Query mode) noexcept {
+    AcquireSRWLockShared(&publishLock);
+    const auto snapshot=publishedSkyQuery;
+    ReleaseSRWLockShared(&publishLock);
+    return snapshot.Cover(pos,mode);
 }
+bool GpuFxCloudCover(const float pos[3]) noexcept {return CloudAt(pos,world::Query::support);}
+bool GpuFxVisualCloudCover(const float pos[3]) noexcept {return CloudAt(pos,world::Query::visual);}
 
 void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
                        int surface) noexcept {
-    if(!optEnabled.load(std::memory_order_relaxed) || !at || !normal || !flow)return;
+    const bool draw=optEnabled.load(std::memory_order_relaxed);
+    if((!draw && !optSenseHeat.load(std::memory_order_relaxed)) || !at || !normal || !flow)return;
     JetWashEvent e{};
     for(int a=0;a<3;++a){e.at[a]=at[a];e.normal[a]=normal[a];e.flow[a]=flow[a];}
     for(int a=0;a<3;++a)if(!std::isfinite(e.at[a]) || !std::isfinite(e.normal[a]) || !std::isfinite(e.flow[a]))return;
     if(!(radius>0.0f) || !std::isfinite(radius) || !(strength>0.0f) || !std::isfinite(strength) || !std::isfinite(tempK))return;
     e.radius=radius;e.strength=strength;e.tempK=tempK;e.surface=surface>=0 && surface<kSurfaces ? surface : kSurfDirt;
     const ULONGLONG ms=GameMs();
+    if(!draw) {
+        GpuFxQueueHeatHaze(e.at,e.normal,e.radius*.8f,heat::SurfaceLength(e.radius),e.tempK);
+        return;
+    }
     jetReports.fetch_add(1,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&eventLock);
     // The same impact: one of this surface within half its footprint (a sweeping jet moves its impact along).
@@ -2720,19 +3174,56 @@ void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[
     if(at_<0)slot.debt=JetWashDebt{};
     slot.e=e;slot.ms=ms;slot.live=true;
     // The heated surface shimmers (by its skin temperature: nothing below ~450 K).
-    if(optHeat.load(std::memory_order_relaxed))heatTable.Add(e.at,e.normal,e.radius*0.8f,heat::SurfaceLength(e.radius),e.tempK,ms);
+    heatTable.Add(e.at,e.normal,e.radius*0.8f,heat::SurfaceLength(e.radius),e.tempK,ms);
     ReleaseSRWLockExclusive(&eventLock);
 }
 
 void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept {
-    if(!optHeat.load(std::memory_order_relaxed) || !at || !axis)return;
+    if(!at || !axis)return;
     const ULONGLONG ms=GameMs();
     AcquireSRWLockExclusive(&eventLock);
     heatTable.Add(at,axis,radius,length,tempK,ms);
     ReleaseSRWLockExclusive(&eventLock);
 }
 
+void RevokeScene() noexcept {
+    // No COM or fence waits on the simulation thread. Render callbacks retire
+    // idle resources after the last accepted work has completed.
+    sceneReleased=true;
+    coverageOffline.store(false,std::memory_order_release);
+    coverage::Tick(false);
+    compute12::SetOffline(false);
+    SetNativeMesh12Offline(false);
+    ui12::SetOffline(false);
+    SetNativeSky12Offline(false);
+    SetNativeLeaf12Offline(false);
+    SetNativePlant12Offline(false);
+    SetNativeMarks12Offline(false);
+    SetNativeLayer12Offline(false);
+    SetNativeAO12Offline(false);
+    SetNativeLighting12Offline(false);
+    SetNativeCluster12Offline(false);
+    SetNativeDecal12Offline(false);
+    SetNativeFXAA12Offline(false);
+    RevokeCloudScene();
+    ResetNativePost12();
+}
+
 void Reset() noexcept {
+    RevokeScene();
+    ResetNativeLayer12();
+    ResetNativeAO12();
+    ResetNativeSky12();
+    ResetNativeLeaf12();
+    ResetNativePlant12();
+    ResetNativeMarks12();
+    ResetNativeLighting12();
+    ResetNativeCluster12();
+    ResetNativeDecal12();
+    ResetNativeFXAA12();
+    fieldcolor::RequestReset();
+    ui12::RequestReset();
+    mesh12::RequestReset();
     nativepool::clearRequested.store(true,std::memory_order_release);
     AcquireSRWLockExclusive(&eventLock);
     ++shotEpoch;shotReserved=0;
@@ -2742,13 +3233,20 @@ void Reset() noexcept {
     ReleaseSRWLockExclusive(&eventLock);
     if(pool)pool->Clear();
     if(worldStream)worldStream->Forget();   // the pool emptied them: the cells stream back in
+    worldOn=false;worldMapSeen=~0u;worldGround.Reset();
+    skyMotion={};mapAir={};SkyClockSync::Reset();windflow::runtime::Reset();
     for(BlastAir& b:blastAir)b.live=false;
     AcquireSRWLockExclusive(&eventLock);
     airBlastQueued=0;
     heatTable.Clear();
-    lightPool.Clear();
+    shockTable.Clear();
+    lightPool.Clear();bouncePool.Clear();
     ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
+    decorations={};decorLogged=0;
+    foliage::Reset();
+    socks={};
+    AcquireSRWLockExclusive(&windLock);deliveredAir={};ReleaseSRWLockExclusive(&windLock);
     wakePeriod=0;wakeCount=0;contactElapsed=0.f;
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
@@ -2756,11 +3254,18 @@ void Reset() noexcept {
     anchorReady.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&publishLock);
     publishedAir.clear();
-    publishedHeatCount=0;
+    heatfield::current={};heatfield::barrels={};publishedSources={};
+    publishedHeatCount=publishedShockCount=0;
     publishedGlow.clear();publishedGlowIds.clear();
-    publishedLights.clear();
+    publishedLights.clear();publishedBounce.clear();
     publishedWater.clear();publishedSky={};sky={};waterGrid.reset();
+    localWeather.reset();publishedWeather={};
+    publishedRayGeneration.fetch_add(1,std::memory_order_release);
+    publishedSocks={};
+    publishedWetness=wetGround=0.f;
     WeatherSync::Clear();WeatherSync::rain=0;WeatherSync::shower=0;
+    publishedSkyQuery={};publishedCloud[2]=0.f;
+    for(float& h:publishedHaze)h=0.f;
     meteorPublished=false;
     {SequenceLock guard;sequence={};}
     ReleaseSRWLockExclusive(&publishLock);
@@ -2768,6 +3273,7 @@ void Reset() noexcept {
     wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
     shapes::Clear();
     probeReset.store(true,std::memory_order_release);
+    sceneReleased=false;
 }
 
 void QueueLight(const float pos[3],float radius,const float color[3],float ttl,int curve,
@@ -2781,11 +3287,34 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
+    retire12::Sweep(context);
+    renderer.RetireCloudScene(context);
+    if(retire12::Changed() && Cfg().debug) {
+        retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
+            Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
+                v.channel,v.id,v.capacity,v.created,v.released,v.deferred,v.collected,v.full,v.failed);
+        });
+    }
+    BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
     if(context && context!=worldContext.Get() && context->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        fieldcolor::RequestReset();
+        ui12::RequestReset();
+        mesh12::RequestReset();
         worldContext=context;
         renderer.Reset();
+        ResetNativePost12();
+        ResetNativeLayer12();
+        ResetNativeAO12();
+        ResetNativeSky12();
+        ResetNativeLeaf12();
+        ResetNativePlant12();
+        ResetNativeMarks12();
+        ResetNativeLighting12();
+        ResetNativeCluster12();
+        ResetNativeDecal12();
+        ResetNativeFXAA12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
@@ -2795,16 +3324,19 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     }
     nativepool::Begin(context);
     currentView=view;inWorld=MainView(view);
+    if(inWorld && context && context==worldContext.Get() && coverageOffline.load(std::memory_order_acquire))
+        coverage::World(context,true);
     D3D11_VIEWPORT area{};
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);
     const continuous::ViewKey key{context,view,area.TopLeftX,area.TopLeftY,area.Width,area.Height};
+    if(inWorld && n==1)SelectNativeField12View(key);
     BeginContinuousLaserView(key,inWorld && n==1 && optEnabled.load(std::memory_order_relaxed));
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
     observedDepth.Reset();observedFormat=0;observedIds.Reset();observedIdsFormat=0;fade.copiedThisWorld=false;
     litCapture.Reset();
     ClearCollected();
-    if(inWorld && optProbe.load(std::memory_order_relaxed))stockProfile.ViewBegins(context);
+    if(inWorld && optProbe.load(std::memory_order_relaxed) && !coverage::Requested())stockProfile.ViewBegins(context);
 }
 
 namespace {
@@ -2856,8 +3388,14 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     } laser;
     if(!installed.load(std::memory_order_acquire) || view!=currentView || !inWorld) {inWorld=false;return;}
     inWorld=false;
-    stockProfile.ViewEnds(context);
+    if(!coverage::Requested())stockProfile.ViewEnds(context);
     if(probeReset.exchange(false,std::memory_order_acq_rel)){probe=Probe{};efsProbe=EfsProbe{};trailProbe=TrailProbe{};}
+    // Poll old uploads even on a disabled view. A reset can also occur
+    // between this early check and the locked publication handoff below.
+    static thread_local std::uint64_t sceneGeneration=0;
+    const auto announced=publishedRayGeneration.load(std::memory_order_acquire);
+    renderer.RetireRayScene(sceneGeneration!=announced);
+    sceneGeneration=announced;
     const bool enabled=optEnabled.load(std::memory_order_relaxed);
     const bool wantProbe=optProbe.load(std::memory_order_relaxed);
     if(!context){ClearCollected();return;}
@@ -2869,7 +3407,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         scars::Visible scarsHere;
         scars::InView(vp.view,vp.proj,scarsHere);
         vp.scars=&scarsHere;
-        if(!enabled && scarsHere.empty()){ClearCollected();return;}
+        if(!enabled && scarsHere.empty() && !worm::Active()){ClearCollected();return;}
         // inWorld is already false: all native records for this view
         // are frozen. Overlap their packing with the snapshot handoff,
         // depth/lighting setup and glow selection on the immediate thread.
@@ -2894,18 +3432,54 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         std::memcpy(renderSim.moved,publishedMoved,sizeof(renderSim.moved));
         if(publishedRecords)renderRecords->Take(*publishedRecords);
         if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
+        const auto captured=publishedRayGeneration.load(std::memory_order_relaxed);
+        vp.wetness=publishedWetness;
+        vp.eyeIndex=At<unsigned>(view,0);
+        vp.rayMode=enabled && vp.eyeIndex<2 ? optRayMode.load(std::memory_order_relaxed) : 0;
+        vp.worldSnapshot=publishedWeather.count && vp.rayMode ?
+            publishedWeather.mesh[vp.eyeIndex<publishedWeather.count ? vp.eyeIndex : 0u] : nullptr;
+        const auto actors=publishedWeather.count && vp.rayMode ?
+            publishedWeather.actors[vp.eyeIndex<publishedWeather.count ? vp.eyeIndex : 0u] : nullptr;
+        if(vp.worldSnapshot) {
+            vp.geometry=vp.worldSnapshot->data();
+            vp.triangleCount=static_cast<unsigned>(vp.worldSnapshot->size());
+        }
+        if(actors){vp.actorSnapshot=actors;vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
+        renderSim.fields=optAir.load(std::memory_order_relaxed) ? publishedWeather.count : 0u;
+        renderSim.ambient=publishedWeather.ambient;
+        for(unsigned i=0;i<2;++i)renderSim.walls[i]=i<renderSim.fields ? publishedWeather.field[i] : boundary::Mask{};
+        for(const auto& light:publishedBounce) {
+            if(vp.bounceCount>=4)break;
+            auto& dst=vp.bounce[vp.bounceCount++];
+            std::memcpy(dst,light.pos,12);dst[3]=light.radius;
+            std::memcpy(dst+4,light.color,12);
+        }
         const SkyFrame frame=publishedSky;renderWater=publishedWater;
+        const auto indicators=publishedSocks;
         renderAir.assign(publishedAir.begin(),publishedAir.end());
+        renderSim.sources=publishedSources;std::memcpy(renderSim.eye,publishedEye,sizeof(publishedEye));
         renderSim.now=publishedNow;std::memcpy(renderSim.wind,publishedWind,sizeof(renderSim.wind));
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
         std::memcpy(renderHeat,publishedHeat,sizeof(heat::Prim)*static_cast<std::size_t>(publishedHeatCount));
         renderHeatCount=publishedHeatCount;
+        std::memcpy(renderShock,publishedShock,sizeof(shot::Prim)*static_cast<std::size_t>(publishedShockCount));
+        renderShockCount=publishedShockCount;
         std::memcpy(renderCloud,publishedCloud,sizeof(renderCloud));
+        const auto& publishedMotion=publishedSkyQuery.motion;
+        renderSim.sky=publishedMotion.travel;
+        vp.cloudMotion[0]=publishedMotion.shift[0]+renderSim.sky.x;
+        vp.cloudMotion[1]=publishedMotion.shift[2]+renderSim.sky.z;
+        vp.cloudMotion[2]=publishedMotion.shift[1];
+        vp.cloudMotion[3]=publishedMotion.billow;
         std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
         float anchorNow[3];std::memcpy(anchorNow,anchorShared,sizeof(anchorNow));
         ReleaseSRWLockExclusive(&publishLock);
+        if(captured!=sceneGeneration) {
+            renderer.RetireRayScene(true);
+            sceneGeneration=captured;
+        }
         renderSim.descs=renderDescs.data();renderSim.descCount=static_cast<int>(renderDescs.size());renderSim.descVersion=renderDescVersion;
         renderSim.records=renderRecords->Records().data();renderSim.recordCount=static_cast<int>(renderRecords->Records().size());
         renderSim.clear=renderRecords->Clear();
@@ -2945,8 +3519,11 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         batches.clear();
         // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
         vp.sim=&renderSim;
-        vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.clock=renderSim.now;
+        vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
+        vp.nativeCloud=vp.eyeIndex<2 && optNativeCloud.load(std::memory_order_relaxed);
+        vp.nativeRayPack=vp.nativeCloud && vp.rayMode>0 && optNativeRayPack.load(std::memory_order_relaxed);
+        vp.nativeScars=vp.nativeCloud && optNativeScars.load(std::memory_order_relaxed);
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -2968,7 +3545,9 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         // Prepare shapes and beams in parallel with the stock batches; submit them last.
         shapes::Take(renderShapes);
+        if(enabled)wingenergy::Append(renderShapes);
         renderShapes.insert(renderShapes.end(),renderWater.begin(),renderWater.end());
+        if(enabled)indicators.Draw(vp.view,vp.proj,renderShapes);
         frame.Draw(vp.view,renderShapes);
         const auto beforeLasers=renderShapes.size();
         AppendContinuousLasers(view,renderShapes);
@@ -3014,9 +3593,84 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         Stats st{};
         bool drew=false;
-        vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f || vp.cloud[2]>0.f) && depth)
+        vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
+        if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
+        if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
+            struct RayPackCounts {unsigned calls=0,drawn=0,failures=0;};
+            static thread_local RayPackCounts packCounts[2];
+            auto& packHistory=packCounts[vp.eyeIndex];
+            ++packHistory.calls;
+            if(st.ray12Packed)++packHistory.drawn;
+            if(st.ray12Failure)++packHistory.failures;
+            if(packHistory.calls==1 || packHistory.calls%600==0 || (st.ray12Failure && packHistory.failures==1))
+                Log("GPUFX PACK12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,packHistory.calls,
+                    packHistory.drawn,packHistory.failures,st.ray12Failure ? st.ray12Failure : "active");
+        }
+        if(vp.nativeScars && (st.scars12Drawn || st.scars12Failure)) {
+            struct GroundStats {unsigned calls=0,draws=0,failures=0;};
+            static thread_local GroundStats terrainDecalStats[2];
+            auto& stats=terrainDecalStats[vp.eyeIndex];
+            ++stats.calls;
+            stats.draws+=st.scars12Drawn;
+            if(st.scars12Failure)++stats.failures;
+            if(stats.calls==1 || stats.calls%300==0 || (st.scars12Failure && stats.failures==1))
+                Log("GPUFX SCARS12 view=%u calls=%u draws=%u failed=%u last=%s",vp.eyeIndex,stats.calls,
+                    stats.draws,stats.failures,st.scars12Failure ? st.scars12Failure : "active");
+        }
+        if(vp.nativeCloud && vp.cloud[2]>0.f) {
+            struct CloudStats {unsigned draws=0,frames=0,failures=0;bool active=false;};
+            static thread_local CloudStats counts[2];
+            auto& q=counts[vp.eyeIndex];
+            ++q.frames;
+            q.draws+=st.cloud12Drawn ? 1u : 0u;
+            q.failures+=st.cloud12Failure ? 1u : 0u;
+            if(q.frames==600 || (!q.active && (st.cloud12Drawn || st.cloud12Failure)) ||
+               (st.cloud12Failure && q.failures==1)) {
+                Log("GPUFX CLOUD12 view=%u frames=%u raster=%u failed=%u last=%s",vp.eyeIndex,q.frames,q.draws,q.failures,
+                    st.cloud12Failure ? st.cloud12Failure : st.cloud12Drawn ? "active" : "waiting");
+                if(q.frames==600)q={};
+                q.active=true;
+            }
+        }
+        if(st.air.count && TryAcquireSRWLockExclusive(&windLock)) {
+            deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
+        }
+        if(vp.rayMode) {
+            using Status=rays::Composition;
+            struct Counts {
+                unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;
+                unsigned reasons[static_cast<unsigned>(Status::count)]{};
+                std::uint64_t generation=0;
+                float maxLag=0;
+                bool reported=false;
+            };
+            static thread_local Counts counters[2];
+            auto& m=counters[vp.eyeIndex];
+            if(m.generation!=sceneGeneration){m={};m.generation=sceneGeneration;}
+            m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
+            m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
+            m.actorPeak=(std::max)(m.actorPeak,vp.actorCount);
+            m.actorFrames+=(vp.actorCount && st.rayQueued) ? 1u : 0u;
+            ++m.reasons[static_cast<unsigned>(st.rayStatus)];
+            m.maxLag=(std::max)(m.maxLag,st.rayLag);
+            if(m.frames==600 || (!m.reported && (st.rayFailure || st.rayComposed))) {
+                Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u actorPeak=%u actorFrames=%u",
+                    vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
+                    st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak,m.actorPeak,m.actorFrames);
+                const auto reason=[&](Status code){return m.reasons[static_cast<unsigned>(code)];};
+                Log("GPUFX DXR composition view=%u frames=%u unavailable=%u startup=%u busy=%u prepareFailed=%u noInput=%u rejected=%u noHistory=%u clockReversed=%u expired=%u originChanged=%u mapFailed=%u composed=%u maxLagMs=%.3f",
+                    vp.eyeIndex,m.frames,reason(Status::unavailable),reason(Status::startup),reason(Status::busy),
+                    reason(Status::prepareFailed),reason(Status::noInput),reason(Status::rejected),reason(Status::noHistory),
+                    reason(Status::clockReversed),reason(Status::expired),reason(Status::originChanged),reason(Status::mapFailed),
+                    reason(Status::composed),m.maxLag*1000.f);
+                const auto& ac=st.actorCoverage;
+                Log("GPUFX DXR bone totals view=%u requested=%llu submitted=%llu completed=%llu extra=%llu extraCompleted=%llu lost=%llu expanded=%llu limited=%llu peak=%u capacity=%u grows=%llu allocFailures=%llu extraUploadBytes=%llu",
+                    vp.eyeIndex,ac.requested,ac.submitted,ac.completed,ac.extra,ac.extraCompleted,ac.lost,ac.expanded,ac.limited,ac.peak,ac.capacity,
+                    ac.grownSlots,ac.allocationFailures,ac.extraUploadBytes);
+                m={};m.generation=sceneGeneration;m.reported=true;
+            }
+        }
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;
         if(sooty && drew)shapes::SootDrawn(st.sootMs,observedIds!=nullptr);
@@ -3031,8 +3685,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         const double ms=NowMs()-t0;
         probe.cpuMs+=ms;++probe.cpuSamples;
         for(int a=0;a<2;++a){const float j=vp.proj[8+a];probe.jitterMin[a]=(std::min)(probe.jitterMin[a],j);probe.jitterMax[a]=(std::max)(probe.jitterMax[a],j);}
-        if(!wantProbe)return;
-        if(!probe.lightLogged){probe.lightLogged=true;LogLight();}
+        if(!wantProbe && !Cfg().perfCombat)return;
+        if(wantProbe && !probe.lightLogged){probe.lightLogged=true;LogLight();}
         const ULONGLONG now=GetTickCount64();
         if(probe.loggedAt && now-probe.loggedAt<5000)return;
         probe.loggedAt=now;
@@ -3041,6 +3695,14 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             st.viewport[3],source,format,st.reversed,st.lookNegZ,st.drawn,st.batches,drew ? "" : " refused: ",drew ? "" : (st.refused ? st.refused : "nothing to draw"),
             probe.cpuSamples ? probe.cpuMs/probe.cpuSamples : 0.0,st.gpuMs,
             st.pixelsShaded>=0.0 && st.viewport[2]>0.0f ? st.pixelsShaded/(static_cast<double>(st.viewport[2])*st.viewport[3]) : -1.0);
+        Log("GPUFX   upload: instances=%d capacity=%d",st.uploadInstances,st.uploadCapacity);
+        Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
+            layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
+            layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
+        if(!wantProbe) {
+            probe.cpuMs=0.0;probe.cpuSamples=0;
+            return;
+        }
         Log("GPUFX   gpu by bucket (ms, instances): ours %.3f %d, stock %.3f %d, lit 0xC08 %.3f %d, lit 0xA40 %.3f %d, efs %.3f %d, trails %.3f %d",
             st.bucketMs[0],st.bucketDrawn[0],st.bucketMs[1],st.bucketDrawn[1],st.bucketMs[2],st.bucketDrawn[2],st.bucketMs[3],st.bucketDrawn[3],
             st.bucketMs[4],st.bucketDrawn[4],st.bucketMs[5],st.bucketDrawn[5]);
@@ -3062,7 +3724,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
                 "lit 0xA40 %.3f %d %d %.2f, efs %.3f %d %d %.2f, trails %.3f %d %d %.2f",sp.ms[1],sp.draws[1],sp.cardsDone[1],sp.pixels[1]/screen,
                 sp.ms[2],sp.draws[2],sp.cardsDone[2],sp.pixels[2]/screen,sp.ms[3],sp.draws[3],sp.cardsDone[3],sp.pixels[3]/screen,sp.ms[4],sp.draws[4],
                 sp.cardsDone[4],sp.pixels[4]/screen,sp.ms[5],sp.draws[5],sp.cardsDone[5],sp.pixels[5]/screen);
-            if(stockProfile.state==0)stockProfile.state=1;
+            if(stockProfile.state==0 && !coverage::Requested())stockProfile.state=1;
         }
         const float* P=vp.proj;const float* V=vp.view;
         Log("GPUFX   P=[%.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.6f %.4f | %.4f %.4f %.6f %.4f] jitter x %.6f..%.6f y %.6f..%.6f",
@@ -3098,9 +3760,6 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             trailProbe.refusedRoom,trailProbe.splitStock,trailProbe.systemChanged,trailTextureChain,trailProbe.textureMismatch);
         Log("GPUFX   lit taken over=%u (set 0xC08 %u); lighting captured in %u views, incomplete %u",probe.litReplaced,probe.litSetB,
             probe.litCaptures,probe.litCaptureFailed);
-        Log("GPUFX   layers %s: shots %u blasts %u -> particles %u, queue full %u",optLayers.load(std::memory_order_relaxed) ? "on" : "off",
-            layerShots.load(std::memory_order_relaxed),layerBlasts.load(std::memory_order_relaxed),
-            layerParticles.load(std::memory_order_relaxed),layerQueueFull.load(std::memory_order_relaxed));
         Log("GPUFX   scene luma median %.3f max %.3f -> exposure %.3f; stock fade (b0 %u bytes, %s) mul %.6f add %.4f",st.sceneLuma,st.sceneLumaMax,
             exposure,fade.bytes,fade.known ? "read" : "not yet",fade.mul,fade.add);
         if(probe.views)Log("GPUFX   coalesced: %u stock draws taken in %u views -> %u draws (%.1f -> %.1f a view)",probe.records,probe.views,

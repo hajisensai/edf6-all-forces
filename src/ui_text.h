@@ -5,7 +5,7 @@
 //    JhengHei UI, Yu Gothic UI, Segoe UI; grey-scale antialiasing) into a white texture whose alpha is the coverage,
 //    drawn with Painter::Image times a colour. Rasterized at the target's pixel size (Painter::Scale), kept by string
 //    and size while drawn (at most kLabels; the least recently drawn goes), so a line is made once, not every frame.
-//    Why not the game's own text: its renderer (src/glyphs.cpp, docs/hud-re.md) queues glyph quads into the HUD's and
+//    Why not the game's own text: its renderer (src/glyphs.cpp, docs/re/hud-re.md) queues glyph quads into the HUD's and
 //    the layout's own draw lists with their own state; nothing of it can be called between our Begin and End, and its
 //    glyph cache is not safe from another thread (glyphs.cpp locks it for that).
 //  - Sprites: an antialiased disc and ring (the pins, the current mission's ring), made once per device.
@@ -44,7 +44,7 @@ public:
     // marked drawn in `frame`.
     Label Get(uigpu::Painter& paint,const wchar_t* text,float size,bool bold,hudtext::Lang lang,unsigned frame) noexcept;
     // The language whose stock font `text` is drawn in whole: `lang`'s, or, when that one lacks one of its Chinese /
-    // Japanese characters, the next of the game's (its own order, docs/hud-re.md 11.2) that has them all. One font for the
+    // Japanese characters, the next of the game's (its own order, docs/re/hud-re.md 11.2) that has them all. One font for the
     // whole text: GDI's own fallback goes character by character and mixes two weights in a word.
     hudtext::Lang LangFor(const wchar_t* text,hudtext::Lang lang) noexcept;
     // White, alpha the shape, 64 x 64: a disc filling it, a ring 6 / 64 thick at its edge.

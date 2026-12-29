@@ -215,7 +215,7 @@ void Capabilities() {
      for(const auto& n:r.nodes)Check(n->spawns==1,"every peer spawns the configured plan");}
     static_assert(kExtVariants==1u,"the variants the one extension bit (net-6)");
 }
-// 2026-11-08 (docs/feature-npc-weapon-tier.md): a support soldier carries the requester's weapon one tier below its own.
+// 2026-11-08 (docs/plans/feature-npc-weapon-tier.md): a support soldier carries the requester's weapon one tier below its own.
 // The requester decides it (npc_arms.h LocalRequesterArms) and its request carries it in the unit fields a request left
 // zero; the host gives each planned soldier its kind's, every unit message carries it, every peer builds the same soldier.
 // The wire stayed v2 then (the room protocol, mod_room.h 8, kept older builds out); v3 (2026-11-21) adds the Fencers'
@@ -287,7 +287,7 @@ void Arms() {
      RequesterArms bad=arms;bad.kind[2]=arms.kind[0];
      r.With(1);Check(!current->session->Submit(5,at,r.now,0,&bad),"arms of the wrong kind never submitted");}
 }
-// 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a support Fencer's second hand (WeaponSet 1, in place of the AI
+// 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a support Fencer's second hand (WeaponSet 1, in place of the AI
 // shield). The requester's (RequesterArms::offhand: the other slot of its Fencer group) rides in the v3 tail of its
 // request, the host gives it with the main hand, every unit message carries it in its tail; a preset's two hands the
 // planner gave are kept as planned.
@@ -473,7 +473,7 @@ void PreparedTroops() {
      for(int i=0;i<6;++i)r.Settle();
      for(unsigned n=0;n<3;++n)Check(r.nodes[n]->spawns==2,"the call, then the troops, made on every machine");}
 }
-// 2026-11-10 (docs/feature-npc-weapon-tier.md 2.4): a mission crew's plan carries the host's player's weapon on each
+// 2026-11-10 (docs/plans/feature-npc-weapon-tier.md 2.4): a mission crew's plan carries the host's player's weapon on each
 // soldier (no request, no requester's arms: the host builds it); every peer makes the same and loads it before READY.
 void ExistingArms() {
     const RequesterArms arms=SomeArms();

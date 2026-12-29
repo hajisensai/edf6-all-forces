@@ -425,7 +425,7 @@ def turret_ragdoll(hull_shkt: bytes, blob: bytes, hull_mdb: mdb.Mdb, turret_mdb:
     """(SHKT, binding blob) of the turret object: the hull ragdoll's proxies that the turret's bones pose and draw,
     refitted to the turret model (its root bone at the origin: ragdoll_fit.fit). EventAnimationObject's constructor
     reads `ragdoll` with no fallback (0x5B61ED -> 0x5B647E throws) and binds every bone the blob names
-    (docs/jet-model-re.md: a bone the model lacks is a null dereference), so the blob may name only turret bones."""
+    (docs/re/jet-model-re.md: a bone the model lacks is a null dereference), so the blob may name only turret bones."""
     bones = {turret_mdb.name_of(b.name) for b in turret_mdb.bones}
     version, inner = sgo.read(blob)
     draw = [e for e in inner['animation_from_ragdoll'] if str(e[0][1]) in bones]

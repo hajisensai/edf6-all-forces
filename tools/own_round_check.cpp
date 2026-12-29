@@ -6,7 +6,7 @@
 //  - wingmen as before: same flight left out, another flight stock, a bomber's bombs through its flight (itself included);
 //  - everything not a plugin jet's: stock (friendly fire as it is), the owner test of the stock collector untouched.
 // Before (the 2026-10-06 rule, kept here as `Before`): an own round on its own airframe went to the stock collector, whose
-// owner test rests on the bullet's "may hit its owner" bit (docs/bullet-pass-re.md §3.2 #1). Exit code 1 on a failure.
+// owner test rests on the bullet's "may hit its owner" bit (docs/re/bullet-pass-re.md §3.2 #1). Exit code 1 on a failure.
 // Built on request: cmake --build build --target own_round_check && build\own_round_check.exe
 #include "../src/ownround.h"
 #include <cstdio>
@@ -60,6 +60,13 @@ int main() {
     j=ownround::Judge(c,n,wing,wing,200);
     Expect(j.verdict==Verdict::own && j.shooter==&c[1],"own: a wingman's round on itself");
 
+    c[0].body[2]=0xAC000066u;
+    Expect(ownround::Judge(c,n,gunship,part,0xAC000066u).verdict==Verdict::own,
+           "a live part keeps its full native id");
+    Expect(ownround::Judge(c,n,gunship,part,0xAD000066u).verdict==Verdict::stock &&
+           ownround::Judge(c,n,gunship,part,102).verdict==Verdict::stock,
+           "a reused body slot is not the shooter's old part");
+    c[0].body[2]=102;
     // Wingmen and flights as before.
     j=ownround::Judge(c,n,gunship,wing,200);
     Expect(j.verdict==Verdict::wingman && Before(c,n,gunship,wing),"wingman: same flight passes");

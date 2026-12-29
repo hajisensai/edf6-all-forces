@@ -1,4 +1,4 @@
-"""The streamed ground's materials (docs/streamworld-data.md section 10): the detail textures, the tints that give them the
+"""The streamed ground's materials (docs/notes/streamworld-data.md section 10): the detail textures, the tints that give them the
 imagery's colours, the pool FMB's layer table and layer lists. All made here, from nothing but numbers: no stock texel, no
 picture of anywhere.
 

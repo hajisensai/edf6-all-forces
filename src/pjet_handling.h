@@ -3,7 +3,7 @@
 //
 // What was wrong (tools/pjet_turn_sim.cpp --both prints before / after):
 //  - the path rolled at kRollRate 4.2 rad/s for every kind (tuned 2026-10-04 for the hand-made fighter and strike jet),
-//    while the body, and the camera on its seat (docs/camera-re.md §1), follows at most Kind::roll (body506.cpp
+//    while the body, and the camera on its seat (docs/re/camera-re.md §1), follows at most Kind::roll (body506.cpp
 //    BodyAttitude caps the whole angular velocity): 1.0 rad/s for the gunship, 1.2 the bombers, 1.6 the strike jet. Since
 //    every plugin aircraft became boardable (2026-10-05) the big ones' path banked and turned while their body and the
 //    view were still rolling into it, 54-68 deg behind: the turn seemed late and slow, and nothing matched the stick;

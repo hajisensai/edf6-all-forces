@@ -29,6 +29,9 @@ SOURCE = 'dreadnought.obj'
 HULL_MATERIAL = 'VH_DreadH_ID01_Inst'   # the base's plating: the dreadnought's hull's
 MARKER = 'edf6vc_emplacement'         # src/emplacement.cpp kMarker: a level leaf under body, no geometry
 ROTOR = 'edf6vc_m61_rotor'            # a gun's spinning barrels (src/vulcan_rotor.cpp spins it as the M163's)
+# Two barrels that run back on their own under the guns' cradle (src/barrel_recoil.h kBarrelBones; the holders and their
+# muzzles stay on cannon_slide_l, so the rounds leave from where they did).
+BARRELS = {'left': 'edf6vc_barrel_l', 'right': 'edf6vc_barrel_r'}
 # The base (m): a regular octagon BASE_RADIUS across its corners, BASE_TOP tall, over the native wheels (the V603's
 # reach x +-1.25 m, z -2.4 .. 2.5 m, tops 0.9 m), its foot BASE_FOOT over the ground (it stands on those wheels).
 BASE_RADIUS, BASE_TOP, BASE_FOOT = 3.4, 1.3, 0.12
@@ -50,6 +53,7 @@ class Emplacement:
     scale: float          # the source's size to the emplacement's
     durability: float
     folder: str = ''      # a model folder tools/prep_glb_model.py made, in place of a Dreadnought turret
+    barrel_reach: float = 0.0   # m: the gun part's pieces wholly within this of a mouth's axis (x and y) are that side's barrel (BARRELS); 0: one gun
     eye: tuple[float, float, float] | None = None   # the gunner's first-person eye (on cannon_main, or cannon_l where the raised guns would sweep it: pylib/cockpit_fits_plugin.py), else over the guns
 
 
@@ -61,17 +65,17 @@ KINDS = {
     # The real guns (tools/prep_glb_model.py's folders from Sketchfab models; the user, 2026-10-24: 「还有各种现实的炮台、
     # 近防炮」), at their own size.
     # The Phalanx's eye beside its radome (the radar over the gun fills the view from above it), at the gun's height.
-    'ciws_phalanx': Emplacement('Phalanx CIWS Mk 15', '', '', 1.0, 1800.0, 'emp_phalanx', (0.0, 6.35, 0.3)),
+    'ciws_phalanx': Emplacement('Phalanx CIWS Mk 15', '', '', 1.0, 1800.0, 'emp_phalanx', eye=(0.0, 6.35, 0.3)),
     'flak88': Emplacement('8.8 cm Flak 18/36', '', '', 1.0, 1500.0, 'emp_flak88'),
-    'gdf005': Emplacement('Oerlikon GDF-005 35 mm', '', '', 1.0, 1400.0, 'emp_gdf005'),
+    'gdf005': Emplacement('Oerlikon GDF-005 35 mm', '', '', 1.0, 1400.0, 'emp_gdf005', barrel_reach=0.085),
     'laser': Emplacement('Laser air-defence turret', '', '', 1.0, 1600.0, 'emp_laser'),
     'railgun': Emplacement('Railgun turret', '', '', 1.0, 2400.0, 'emp_railgun'),
-    'patriot': Emplacement('MIM-104 Patriot launcher', '', '', 1.0, 2000.0, 'emp_patriot', (0.0, 5.9, -4.0)),
+    'patriot': Emplacement('MIM-104 Patriot launcher', '', '', 1.0, 2000.0, 'emp_patriot', eye=(0.0, 5.9, -4.0)),
 }
 # The X-Morph: Defense forts' guns (pylib/xm_units.py, family 'emplacement'): their folders tools/prep_xmorph.py
 # emplacement writes in tools/prep_glb_model.py's format, at xm_units.SCALE (the folder's own size), the sight the row's.
 KINDS.update({u.key: Emplacement(f'{u.title_en} (X-Morph: Defense)', '', '', 1.0, u.durability, xm_units.folder(u.key),
-                                 xm_units.eye(u)) for u in xm_units.ported('emplacement')})
+                                 eye=xm_units.eye(u)) for u in xm_units.ported('emplacement')})
 EYE_UP, EYE_BACK = 0.8, 0.6           # m: a gunner's sight over the guns' top, behind their trunnions
 # A box's 12 triangles, outward, over its corners numbered by bits (x 1, y 2, z 4: set = the high side).
 BOX_TRIS = ((0, 2, 1), (1, 2, 3), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
@@ -261,6 +265,49 @@ def _dreadnought(kind: str, e: Emplacement) -> Source:
 ROLE_BONES = {'base': 'body', 'turret': 'cannon_main', 'gun': 'cannon_slide_l', 'rotor': ROTOR}
 
 
+def _islands(pos: np.ndarray, tri: np.ndarray) -> np.ndarray:
+    """Each triangle's connected piece (corners at one place are one corner, whatever their normals and UVs)."""
+    _u, weld = np.unique(np.round(pos, 5), axis=0, return_inverse=True)
+    t3 = weld.reshape(-1)[tri]
+    label = np.arange(len(_u))
+    while True:
+        low = label[t3].min(1)
+        new = label.copy()
+        for c in range(3):
+            np.minimum.at(new, t3[:, c], low)
+        new = new[new]
+        if np.array_equal(new, label):
+            return label[t3[:, 0]]
+        label = new
+
+
+def _split_barrels(pieces: list[tuple[str, str, int, tuple]], mouths: dict[str, np.ndarray], reach: float
+                   ) -> list[tuple[str, str, int, tuple]]:
+    """`pieces` with the gun parts' barrels on their own bones (BARRELS), the rest where it was; no triangle lost."""
+    out, found = [], set()
+    for name, bone, material, (pos, nrm, uv, tri) in pieces:
+        if bone != 'cannon_slide_l':
+            out.append((name, bone, material, (pos, nrm, uv, tri)))
+            continue
+        label = _islands(pos, tri)
+        owner = np.zeros(len(tri), dtype=int)
+        for i in np.unique(label):
+            at = pos[np.unique(tri[label == i])]
+            for k, side in enumerate(BARRELS, 1):
+                if (np.abs(at[:, :2] - mouths[side][:2]) <= reach).all():
+                    owner[label == i] = k
+        for k, to in enumerate(('cannon_slide_l', *BARRELS.values())):
+            keep = tri[owner == k]
+            if not len(keep):
+                continue
+            used, back = np.unique(keep, return_inverse=True)
+            geo = (pos[used], nrm[used], uv[used], back.reshape(-1, 3))
+            out.append((name if not k else f'{to}.{name.split(".", 1)[1]}', to, material, geo))
+            found.add(to)
+    _req(found >= set(BARRELS.values()), f'the gun has no barrel of its own within {reach} m of each mouth')
+    return out
+
+
 def _prepared(kind: str, e: Emplacement) -> Source:
     """A model folder tools/prep_glb_model.py made (its parts by role: base, turret, gun, rotor), on the base's top."""
     import json
@@ -282,6 +329,8 @@ def _prepared(kind: str, e: Emplacement) -> Source:
     ring = np.array((v['ring'][0] * e.scale, turret[:, 1].min(), v['ring'][1] * e.scale))
     cradle = np.array((ring[0], v['trunnion'][0] * e.scale + BASE_TOP, v['trunnion'][1] * e.scale))
     mouths = {s: np.asarray(v['muzzles'][s]) * e.scale + up for s in ('left', 'right')}
+    if e.barrel_reach:
+        pieces = _split_barrels(pieces, mouths, e.barrel_reach)
     rotor = np.asarray(v['rotor']) * e.scale + up if 'rotor' in v else None
     tubes = [np.asarray(p) * e.scale + up for p in v.get('tubes', [])]
     materials = [{**m, **{k: os.path.join(d, m[k]) for k in ('albedo', 'normal', 'specular', 'emissive', 'roughness_metal', 'occlusion') if k in m}}  # type: ignore[arg-type]
@@ -327,7 +376,7 @@ def spec(kind: str) -> wt.Spec:
 
     def on(*bones: str) -> np.ndarray:
         return np.vstack([arrays[f'p{k}_pos'] for k, p in enumerate(parts) if p['bone'] in bones]).astype(np.float64)
-    turret, guns = on('cannon_main'), on('cannon_slide_l', ROTOR)
+    turret, guns = on('cannon_main'), on('cannon_slide_l', ROTOR, *BARRELS.values())
     top = float(max(turret[:, 1].max(), guns[:, 1].max()))
     origins = {'cannon_main': ring.tolist(),
                # both native gun hinges and slides on the guns' trunnions: the guns lift and recoil about them
@@ -337,6 +386,10 @@ def spec(kind: str) -> wt.Spec:
     visual = [{'name': MARKER, 'parent': 'body', 'origin': [0.0, 0.0, 0.0]}]
     if src.rotor is not None:
         visual.append({'name': ROTOR, 'parent': 'cannon_slide_l', 'origin': src.rotor.tolist()})
+    for side, bone in BARRELS.items():
+        if any(p['bone'] == bone for p in parts):
+            x, y, _z = src.mouths[side]
+            visual.append({'name': bone, 'parent': 'cannon_slide_l', 'origin': [float(x), float(y), float(cradle[2])]})
     # Collision: every proxy a box (the base, the turret, the guns' breech and barrels), the radars and wheels small
     # boxes inside what holds them (cannon_main, the base).
     collision, carr = {}, {}

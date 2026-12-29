@@ -1,4 +1,4 @@
-"""The support air carrier's model (docs/feature-support-jet-models.md §6): the Sketchfab "Helicarrier" (CC BY 4.0; never in
+"""The support air carrier's model (docs/plans/feature-support-jet-models.md §6): the Sketchfab "Helicarrier" (CC BY 4.0; never in
 the repository), an archive EDF6VC_HELICARRIER.MRAB built at install from the model folder tools/prep_helicarrier.py
 makes and the player's own Root.cpk.
 

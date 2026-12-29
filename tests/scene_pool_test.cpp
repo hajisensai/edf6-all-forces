@@ -8,6 +8,7 @@
 #include "scene_pool_logic.h"
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <random>
 #include <thread>
@@ -108,8 +109,11 @@ void SleepingWorkers() {
     Batch b;b.want=p.mxcsr;
     for(int n=0;n<300;++n) {
         const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-        while(p.sleepers.load()<7 && std::chrono::steady_clock::now()<until)std::this_thread::yield();
-        CHECK(p.sleepers.load()==7,"round %d: only %d of 7 workers asleep",n,p.sleepers.load());
+        // A worker can wake spuriously and register again between two reads.
+        // Check the observation that ended the wait, including on timeout.
+        int asleep;
+        while((asleep=p.sleepers.load())<7 && std::chrono::steady_clock::now()<until)std::this_thread::yield();
+        CHECK(asleep==7,"round %d: only %d of 7 workers asleep",n,asleep);
         const int jobs=1+n%40;
         b.hits.assign(static_cast<std::size_t>(jobs),0);
         CHECK(p.Acquire(),"round %d: busy",n);
@@ -121,6 +125,64 @@ void SleepingWorkers() {
         heartbeat.fetch_add(1);
     }
     CHECK(p.stats.callerChunks.load()==0,"caller ran chunks with help=false");
+}
+
+void CompletionBatches() {
+    Pool p;
+    p.measure=true;
+    p.epoch=(1u<<kEpochBits)-1;
+    struct Observed {
+        Pool* pool;
+        unsigned calls=0,items=0;
+        bool early=false;
+    } seen{&p};
+    const auto run=[](void* ptr,int first,int count) {
+        auto& b=*static_cast<Observed*>(ptr);
+        ++b.calls;
+        b.early|=b.pool->pending.load()!=static_cast<int>(CountOf(b.pool->ticket.load()));
+        b.early|=static_cast<unsigned>(first)!=b.items;
+        b.items+=static_cast<unsigned>(count);
+    };
+    CHECK(p.Acquire(),"completion batch acquire");
+    p.Publish(run,&seen,1301,true);
+    p.Join();
+    CHECK(!seen.early && seen.items==1301 && seen.calls>1,"one participant reports after its last ordered chunk");
+    CHECK(p.stats.callerChunks.load()==seen.calls && !p.pending.load() && p.epoch==0,
+          "exact chunk totals and publication on epoch wrap");
+}
+
+void LateWorker() {
+    // One worker holds the first chunk. The caller must be able to take
+    // every other chunk, then wait for that worker's final publication.
+    struct Gate {
+        std::atomic<bool> first{false},release{false};
+        int values[128]{};
+    } gate;
+    const auto run=[](void* ptr,int first,int count) {
+        auto& g=*static_cast<Gate*>(ptr);
+        if(first==0) {
+            g.first.store(true);
+            while(!g.release.load())std::this_thread::yield();
+        }
+        for(int i=first;i<first+count;++i)g.values[i]=i+1;
+    };
+    Pool p;
+    Running r(p,1,0,0);
+    p.measure=true;
+    CHECK(p.Acquire(),"late worker acquire");
+    p.Publish(run,&gate,128,true);
+    while(!gate.first.load())std::this_thread::yield();
+    int left=-1;
+    std::thread unblock([&]{
+        while(!p.joinWaiting.load())std::this_thread::yield();
+        left=p.pending.load();
+        gate.release.store(true);
+    });
+    p.Join();
+    unblock.join();
+    CHECK(left==1 && !p.pending.load() && !p.joinWaiting.load(),"join waits for exactly the in-flight chunk");
+    CHECK(p.stats.callerChunks.load()+1==p.stats.chunks.load(),"helped chunks counted once");
+    for(int i=0;i<128;++i)CHECK(gate.values[i]==i+1,"missing joined write at %d",i);
 }
 
 void BusyFallback() {
@@ -147,6 +209,33 @@ void BusyFallback() {
     CHECK(b.badMxcsr.load()==0,"inline job saw the pool MXCSR");
 }
 
+void FloatingPointIsolation() {
+    // Sticky flags are caller-visible even when both control words
+    // already agree. Protect the game thread and following batches.
+    const auto saved=_mm_getcsr();
+    const auto setFlags=[](void*,int,int){_mm_setcsr(_mm_getcsr()|0x21u);};
+    Pool p;
+    _mm_setcsr(p.mxcsr);
+    p.RunInline(setFlags,nullptr,1,true,false);
+    CHECK(_mm_getcsr()==p.mxcsr,"inline callback leaked floating-point flags");
+    _mm_setcsr(p.mxcsr);
+    CHECK(p.Acquire(),"caller flags acquire");
+    p.Publish(setFlags,nullptr,1,true);
+    p.Join();
+    CHECK(_mm_getcsr()==p.mxcsr,"caller callback leaked floating-point flags");
+    _mm_setcsr(saved);
+    Pool single;
+    Running r(single,1,0.0,0.0);
+    CHECK(single.Acquire(),"worker flags acquire");
+    single.Publish(setFlags,nullptr,1,true,false);
+    single.Join(false);
+    unsigned observed=0;
+    CHECK(single.Acquire(),"worker next batch acquire");
+    single.Publish([](void* value,int,int){*static_cast<unsigned*>(value)=_mm_getcsr();},&observed,1,true,false);
+    single.Join(false);
+    CHECK(observed==single.mxcsr,"previous worker batch left flags in next batch");
+}
+
 void Width() {
     CHECK(ChunkWidth(1,16)==1 && ChunkWidth(64,16)==1 && ChunkWidth(640,16)==10 && ChunkWidth(100000,16)==64,"chunk width");
     CHECK(Chunks(640,10)==64 && Chunks(641,10)==65 && Chunks(0,1)==0,"chunks");
@@ -154,6 +243,27 @@ void Width() {
     CHECK(EpochOf(t)==0xABCDEF && CountOf(t)==12345 && CursorOf(t)==678 && Claimable(t),"ticket fields");
     CHECK(!Claimable(MakeTicket(1,5,5)),"exhausted ticket");
     CHECK(NextEpoch((1u<<kEpochBits)-1)==0,"epoch wraps");
+    // Exhaust mostly small, uneven tails and also the ticket's maximum
+    // sizes. Range callbacks check their bounds without allocating the jobs.
+    struct Coverage {int end=0;bool bad=false;};
+    const auto checkRange=[](void* ptr,int first,int n){
+        auto& seen=*static_cast<Coverage*>(ptr);
+        if(first!=seen.end || n<=0 || first<0 || first>INT_MAX-n)seen.bad=true;
+        else seen.end+=n;
+    };
+    Pool p;
+    constexpr int fullTicket=static_cast<int>(kMaxChunks)*64;
+    for(const unsigned workers:{1u,4u,15u,64u}) {
+        p.workers=workers;
+        for(const int count:{1,17,129,255,256,257,608,1350,1601,7901,65537,fullTicket,INT_MAX}) {
+            Coverage seen;
+            CHECK(p.Acquire(),"range cover acquire");
+            p.Publish(checkRange,&seen,count,true);
+            p.Join();
+            CHECK(!seen.bad && seen.end==count,"range cover %u workers, %d items, reached %d",workers,count,seen.end);
+            if(count==fullTicket)CHECK(CountOf(p.ticket.load())==kMaxChunks,"full ticket retains the unsplit range count");
+        }
+    }
 }
 
 void Stops() {
@@ -174,6 +284,9 @@ int main() {
     std::atomic<bool> quit{false};
     std::thread dog(Watchdog,std::ref(quit));
     Width();
+    CompletionBatches();
+    FloatingPointIsolation();
+    LateWorker();
     BusyFallback();
     SleepingWorkers();
     Stops();

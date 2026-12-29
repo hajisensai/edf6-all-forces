@@ -1,6 +1,6 @@
-// The turret camera's math (turretcam.cpp, docs/camera-re.md §5), kept apart from the game so that
+// The turret camera's math (turretcam.cpp, docs/re/camera-re.md §5), kept apart from the game so that
 // tools/turret_cam_check.cpp can check it off it (no EDF.dll in here).
-//  - Directions: a world heading `yaw` (rad, growing as it turns right: the right of +Z is -X, docs/player-jet-re.md §2;
+//  - Directions: a world heading `yaw` (rad, growing as it turns right: the right of +Z is -X, docs/re/player-jet-re.md §2;
 //    a seat aim's yaw axis is atan2(local x, local z), local x the hull's row 0, its left: it grows turning left, and
 //    turretcam.cpp goes between the two through the hull's matrix) and an elevation `pitch` (rad, up positive; the aim's
 //    pitch axis is negative-up).
@@ -68,7 +68,7 @@ inline bool Authored(const float* look,const float* eye,Rig* out) noexcept {
     return true;
 }
 
-// The high view (README 高视角): from `height` m over the origin and `back` m behind it the view looks `pitchDeg` down
+// The high view (docs/manual 高视角): from `height` m over the origin and `back` m behind it the view looks `pitchDeg` down
 // ahead; as a rig: O at height - back tan(pitch) over the origin, radius back / cos(pitch), the eye kept at least as
 // high as that view's.
 inline Rig High(float height,float back,float pitchDeg) noexcept {

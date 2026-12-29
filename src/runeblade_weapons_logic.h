@@ -1,4 +1,4 @@
-// The Rune Blade's weapons (docs/newclass-re/runeblade-weapons-plan.md; tools/zw_weapons.py RUNE_MARKS), the pure part
+// The Rune Blade's weapons (docs/re/newclass/runeblade-weapons-plan.md; tools/zw_weapons.py RUNE_MARKS), the pure part
 // (tests/runeblade_weapons_test.cpp; tests/runeblade_weapons_test.py holds the marks equal to the Python side):
 //  - Which rounds are whose. A Rune Blade weapon whose rounds the plugin has to find writes AmmoHitSizeAdjust as the float
 //    of bits kMarkBase | its Mark (about 1.0005: the hit radius as good as unchanged). Every stock AmmoHitSizeAdjust near 1.0

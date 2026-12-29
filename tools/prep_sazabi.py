@@ -14,7 +14,7 @@ It needs numpy, scipy and fast-simplification (pip): none of them is in the inst
 
     python tools/prep_sazabi.py [<models>/sazabi_source/scene.gltf] [--out <models>/sazabi]
 
-The source (measured, docs/sazabi-re.md §1): 252,848 triangles in 68 meshes that are not body parts (Sketchfab merged
+The source (measured, docs/re/sazabi-re.md §1): 252,848 triangles in 68 meshes that are not body parts (Sketchfab merged
 by material, then cut ~5000 triangles a mesh), 20 plain-colour materials (three emissive), no skin, no texture; +Y up,
 +Z the front, +X the mech's left (the game's axes), soles at y = -84, the funnel packs' top at y = 1108.
 So the parts are found again from connectivity: welded positions -> 682 rigid pieces (armour plates, frames), each

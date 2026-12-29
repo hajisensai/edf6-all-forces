@@ -8,6 +8,7 @@ namespace edf {
 struct PrefetchStats {
     unsigned submitted=0,ready=0,dropped=0,installed=0,hits=0;
     unsigned during=0,accepted=0;
+    unsigned historyInstalled=0,historyHits=0;
 };
 // An object phase can outlast the permissions obtained during
 // physics. While open, a new tick's first miss can launch another

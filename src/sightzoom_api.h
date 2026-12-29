@@ -6,7 +6,7 @@
 #include "sightzoom.h"
 
 namespace crew {
-// sightzoom.cpp: a vehicle gun's sight magnified (src/sightzoom.h, docs/zoom-re.md). InstallSightZoom at load (the
+// sightzoom.cpp: a vehicle gun's sight magnified (src/sightzoom.h, docs/re/zoom-re.md). InstallSightZoom at load (the
 // player camera's step, chained with map.cpp's); SightZoomFrame from the frame of the seat the player sits at (its key
 // or, `padButton`, its pad button steps 1x -> 3x -> 6x; a seat taken again starts at 1x), SightZoomStock from every stock
 // vehicle's input (the player's seat in it); SightZoomNow: the magnification now (in `vehicle`, nullptr any), 1 with none.

@@ -1,4 +1,4 @@
-"""The model conversion chain's quality fixes (docs/model-quality-1110.md): the DXT1 encoder's candidates never lose to
+"""The model conversion chain's quality fixes (docs/notes/model-quality-1110.md): the DXT1 encoder's candidates never lose to
 the range fit and recover a colour line off the box's axes; auto-smoothed normals are welded and edge-connected (a
 cube keeps its hard edges across a UV seam, a cylinder's side is smooth across it); a glTF material's metallic-
 roughness, specular-glossiness and occlusion maps become the game's parameter-map bytes; an OBJ's `vn` normals are
@@ -147,7 +147,7 @@ class Surface(unittest.TestCase):
 
     def test_emissive_strength_and_texture_read(self) -> None:
         """emissiveFactor comes times KHR_materials_emissive_strength (the laser turret's emitter: (1, 0, 0) x 10);
-        an emissiveTexture's image is kept (prep_glb_model refuses it: docs/xmorph-redo-1121.md)."""
+        an emissiveTexture's image is kept (prep_glb_model refuses it: docs/notes/xmorph-redo-1121.md)."""
         import base64
         uri = 'data:image/png;base64,' + base64.b64encode(_png(np.full((2, 2, 4), 255))).decode()
         g = {'images': [{'uri': uri}], 'textures': [{'source': 0}],
@@ -250,7 +250,7 @@ def _net(size: int = 64) -> np.ndarray:
 
 
 class Alpha(unittest.TestCase):
-    """docs/model-quality-1121-alpha.md: model.json 'alpha', DXT5, the Clip / Alpha hosts."""
+    """docs/notes/model-quality-1121-alpha.md: model.json 'alpha', DXT5, the Clip / Alpha hosts."""
 
     def test_classify(self) -> None:
         import alpha_maps as am

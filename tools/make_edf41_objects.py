@@ -1,5 +1,5 @@
 """Developer tool: EDF4.1's objects (enemies, NPCs) that the 4.1 missions name and EDF6 lacks, in the form EDF6 loads
--> edf41port/objects/<Mods path> and edf41port/objects.json (committed; plan P4, docs/edf5-weapons-plan.md).
+-> edf41port/objects/<Mods path> and edf41port/objects.json (committed; plan P4, docs/plans/edf5-weapons-plan.md).
 
   python -B tools/make_edf41_objects.py [--edf41 DIR] [--edf6 DIR]
 
@@ -150,7 +150,7 @@ class Gun:
     """One weapon of a ported robot (EDF4.1's Hector): 4.1 hangs a separate weapon object on an arm bone, and so does
     the port (hector_weapons: the weapon an object of its own, the plugin's, with its own model archive, placed on the
     arm bone every frame by src/edf41ai.cpp); the class's own gun_control entry fires from a locator at the barrel's
-    end on that arm bone (docs/edf41-hector-split-models.md)."""
+    end on that arm bone (docs/notes/edf41-hector-split-models.md)."""
     node: str                 # the arm bone the weapon hangs on: its +Z is the way the weapon points and fires
     mdb: str                  # 4.1's weapon model, a member of the object's model RAB (Hector301cannon.mdb)
     muzzle: str               # the MAB locator gun_control's muzzle.shape names; added at the barrel's end
@@ -180,6 +180,7 @@ class Alias:
     cas_donors: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()   # (EDF6 CAS, players, variables)
                               # grafted after the template's own: what the template's CAS lacks (its sibling has)
     state_aliases: tuple[tuple[str, str, str], ...] = ()   # (player, new state, existing state): cas_graft.alias_states
+    clip_states: tuple[tuple[str, str, str, str], ...] = ()  # (player, new state, CANM clip, template state): cas_graft.clip_state
     drop: tuple[str, ...] = ()    # template keys not copied (a weak point makes the robot 5x tougher; an optional
                                   # key the template sets but 4.1's object does not, e.g. Deiroi's level_adjust 0.7;
                                   # the SGO path too: the keys of a template's look that 4.1's object does not share)
@@ -692,21 +693,28 @@ PART_ALIASES: dict[str, Alias] = {
 # What the port sets (the rest is 4.1's file, the class's other keys E510's):
 #   generators: 4.1 has one generator, at 発生位置; the class needs two (gen[0] drives a generator hatch 4.1's fortress does
 #     not have, gen[1] the core hatch). Both at 発生位置; the plugin (src/edf41fortress.cpp) routes the mission's drop to gen[1].
-#   ai_battle_config: 4.1's first walk is 3600 + rand(3600) frames ([0] = [rand, base]); groups 0 (cannons) and 1 (gatling)
-#     start as the fight starts (4.1 0x1cc5c0: enabled on entry; a threshold of 1.0 is met at full health) and group 2 (the
-#     bits) at half health (4.1: HP / HPmax <= 0.5, once).
-#   ai_move_limit: 4.1 turns back toward the map's centre 150 inside its bounds (0x1cc110) when facing > 60 deg off.
+#   ai_battle_config: 4.1's first walk is 3600 + rand(3600) frames ([0] = [rand, base]), then subsequent walks are
+#     900 + rand(1800) frames (4.1 0x1cc749..0x1cc759; src/edf41fortress.cpp switches [0] to [1800, 900] once the first
+#     walk timer is drawn); groups 0 (cannons) and 1 (gatling) start as the fight starts (4.1 0x1cc5c0: enabled on entry;
+#     a threshold of 1.0 is met at full health) and group 2 (the bits) at half health (4.1: HP / HPmax <= 0.5, once).
+#   ai_move_limit: [outer_curve_margin, inner_hard_turn_margin] = [320, 230]. 4.1's walk clip advances 132 m (vs E510's
+#     65 m) and turn_rr shifts +30 m forward / -53 m right; at [150, 150] a fortress at 151 m walked straight out of a
+#     500 m PlayArea. With [320, 230] (plus src/edf41fortress.cpp normalizing MovingFortress 0x4C2FF0's unnormalized
+#     outer-margin (±1, 0, 1) vector so 0x4C4700 picks ±30 deg walk_fwd_l/r instead of straight walk_f), a step from
+#     231 m lands at 99 m and a subsequent turn_rr stays >= 69 m inside the wall while leaving a 385 m inner box on
+#     NW_KASENJIKI01 (half-extent 422.6 m).
 #   parts_setting: 4.1's [group, locator, SGO] as the class's [mode mask 3 (standing or not), 0 (stored, unread), group,
 #     locator, SGO].
 #   collision_patches, moving_collision_setting_sp, orthotic: E510's name its own locators; 4.1 has none: empty (the class
 #     loops over them).
 #   CAS: 4.1's player hatch is the class's core_hatch; 4.1's clips under the class's state names (walk -> walk_f, turn_l /
 #     turn_r (a turn while walking) -> walk_fwd_l / walk_fwd_r, turn_ll / turn_rr (a turn on the spot) -> turn_l / turn_r,
-#     down -> destroy); the states the class plays that 4.1 has no clip for alias 4.1's stand (ground, wakeup, walk_start,
-#     walk_end: the class waits for them to end, stand ends in 20 frames) or walk (walk_b / walk_l / walk_r, a controller's
-#     only); core_hatch open_state (held open while dropping) replays open, 4.1 holds the opened pose without a clip. The
-#     players generator_hatch and circle (E510's ring), which the class plays unchecked, are grafted from E510 with clips that
-#     move nothing, with v_circle_animation_speed.
+#     down -> destroy); main/walk_start binds 4.1's real 520-frame (8.67 s) walk_start CANM clip via clip_states (aliasing
+#     walk_start to 20-frame stand caused MovingFortress to skip the entire leg-raising startup before walking); the
+#     remaining states 4.1 has no clip for alias 4.1's stand (ground, wakeup, walk_end: stand ends in 20 frames) or walk
+#     (walk_b / walk_l / walk_r, a controller's only); core_hatch open_state (held open while dropping) replays open, 4.1
+#     holds the opened pose without a clip. The players generator_hatch and circle (E510's ring), which the class plays
+#     unchecked, are grafted from E510 with clips that move nothing, with v_circle_animation_speed.
 #   se_table / blow_se: 4.1's fortress sounds ("４足歩行メカ*") have no name in EDF6's SEPRESET.SGO: E510's (the same roles in
 #     EDF5's remake: core hit, core destroyed, explosion, running; footfall), from E510's bank, which game_sound adds.
 FORTRESS_BANKS = ['app:/sound/adx/tikyuu4_en_4LegTank.acb', 'app:/sound/adx/tikyuu5_en_fortress.acb']
@@ -717,7 +725,7 @@ FORTRESS_PARTS_SETTING = [[3, 0, 0, 'キャノン右', 'app:/object/Alien4LegTan
 FORTRESS_OVERRIDE: tuple[tuple[str, object], ...] = (
     ('generators', [['発生位置'], ['発生位置']]),
     ('ai_battle_config', [[3600, 3600], [[2400, 1200], [4500, 2400]], [[0, 1.0], [1, 1.0], [2, 0.5]]]),
-    ('ai_move_limit', [150.0, 150.0]),
+    ('ai_move_limit', [320.0, 230.0]),
     ('parts_setting', FORTRESS_PARTS_SETTING),
     ('collision_patches', []), ('moving_collision_setting_sp', []), ('orthotic', []),
     ('game_sound', FORTRESS_BANKS),
@@ -730,9 +738,10 @@ FORTRESS_ALIAS = Alias(
     rename_players=(('hatch', 'core_hatch'),),
     rename_states=(('main', 'walk', 'walk_f'), ('main', 'turn_l', 'walk_fwd_l'), ('main', 'turn_r', 'walk_fwd_r'),
                    ('main', 'turn_ll', 'turn_l'), ('main', 'turn_rr', 'turn_r'), ('main', 'down', 'destroy')),
-    state_aliases=(('main', 'ground', 'stand'), ('main', 'wakeup', 'stand'), ('main', 'walk_start', 'stand'),
+    state_aliases=(('main', 'ground', 'stand'), ('main', 'wakeup', 'stand'),
                    ('main', 'walk_end', 'stand'), ('main', 'walk_b', 'walk_f'), ('main', 'walk_l', 'walk_f'),
-                   ('main', 'walk_r', 'walk_f'), ('core_hatch', 'open_state', 'open')))
+                   ('main', 'walk_r', 'walk_f'), ('core_hatch', 'open_state', 'open')),
+    clip_states=(('main', 'walk_start', 'walk_start', 'stand'),))
 # debris (E510's rubble at the locator 瓦礫基準点, which 4.1's MAB has not) stays, though its locator is missing: the class reads
 # it only for its own ObjectAction 1 (0x1000000d / 1, 0x4C37E0, which derefs the locator lookup unchecked), and every stock SGO
 # of the class has it (class_keys). 4.1's missions DO send ObjectAction 1 (M117: group 0 off; 2026-10-18, EDF+0x4C3A30 crash):
@@ -828,7 +837,7 @@ ROOTS['ALIEN4LEGTANK301.SGO'] = 4
 #     capture state on the ground, 0x33599e) is DragonBig's ground_attack, the fire-breathing clip; glide_fly (the timed
 #     wing beat over the glide, 0x33a454) is glide_wingbeat; fly_damage_large (blown off in the air) is blow_off; damage_3 /
 #     fly_damage_3 (a third random hit clip) are damage_1 / fly_damage_1.
-#   - the sounds (2026-11-08, docs/feedback-2026-11-08-edf41-dragon-sound.md). Every sound 4.1's giant makes is a 4.1 SEPRESET
+#   - the sounds (2026-11-08, docs/feedback/feedback-2026-11-08-edf41-dragon-sound.md). Every sound 4.1's giant makes is a 4.1 SEPRESET
 #     name (ドラゴン大*, ドラゴン炎*) EDF6's SEPRESET lacks, so EDF6 played none of them: not the MAB's 25 se events (roars, breath,
 #     steps, wing beats, landing; EDF6 resolves them by name at load, 0x6B9740) nor its se_table. They are 4.1's SEPRESET entries
 #     in edf41_se (se41_table) and the plugin plays them by cue: the MAB's se / se_stop events on the clips' own clock
@@ -1230,7 +1239,7 @@ PATCHES: dict[str, Callable[[dict], None]] = {
 PATCHES.update(DLC_INSECT_PATCHES)
 
 
-# --- EDF4.1's own friendly soldiers (FRIEND_LOOKS; feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback-2026-10-17-
+# --- EDF4.1's own friendly soldiers (FRIEND_LOOKS; feedback 2026-10-17 「npc好像也没搬过来」, docs/feedback/feedback-2026-10-17-
 # edf41-npc.md). The 4.1 missions' rangers, fencers and wing divers name story paths (OBJECT/AIARMYSOLDIER_AF.SGO ...)
 # that EDF6 holds for its own soldiers and its own missions spawn: those stay EDF6's, and 4.1's file of each ships at
 # OBJECT/EDF41/<name> (pylib/edf41friends.py LOOKS, look_rel), the story folder of edf41dlc.STORY_SHADOWED:
@@ -1897,8 +1906,8 @@ def check_materials(games: 'Games', files: dict[str, bytes], rel: str, need: dic
                 raise ValueError(f'{rel}: {key}[{i}] animates {mtab_materials(blob)}, the model has {sorted(mats)}')
 
 
-SE_KEYS = ('se_list', 'se_table', 'ufo_se', 'se_preset_list')   # object keys holding SEPRESET names (docs/sound-re.md section 2)
-RESIDENT_BANKS = ('TIKYUUX_SE.ACB',)           # loaded for every mission (docs/sound-re.md section 1)
+SE_KEYS = ('se_list', 'se_table', 'ufo_se', 'se_preset_list')   # object keys holding SEPRESET names (docs/re/sound-re.md section 2)
+RESIDENT_BANKS = ('TIKYUUX_SE.ACB',)           # loaded for every mission (docs/re/sound-re.md section 1)
 # Classes the plugin implements whose se_table no EDF6 code reads (EDF6's SEPRESET has none of their names): the plugin plays
 # the cues 4.1's SEPRESET gives them by cue name, from a key the build adds and checks against the banks (mother401_cues).
 PLUGIN_SOUND_CLASSES = {'UfoMother401': "4.1's Earth Eater: se_table names 4.1 presets (EE...), EDF6's SEPRESET has none; "
@@ -1923,7 +1932,7 @@ KNOWN_SILENT: dict[str, tuple[frozenset[str], str]] = {
                       "MAB hatch events; 301's cues are in no EDF6 bank, 401's in tikyuu4_en_UFOcarrier401 under no preset"),
     'Hector41_Weapon': (frozenset({'ヘクトルカノン開く', 'ヘクトルカノン閉じる', 'ヘクトルランチャ開く', 'ヘクトルランチャ閉じる'}),
                         "4.1's open / close clip events in the weapon's MAB; the weapon's CAS is still (the plugin poses its bones, "
-                        'docs/edf41-hector-split-models.md), so no clip that carries them plays; silent before the split as well'),
+                        'docs/notes/edf41-hector-split-models.md), so no clip that carries them plays; silent before the split as well'),
     'EDF6_Berserker_Large': (frozenset({'歩行メカ衝突', 'ヘクトル衝突'}),
                              'ragdoll_contact; its cue en_Hector_down is in tikyuu4_en_Hector, no EDF6 preset names it'),
     'UfoMother301': (frozenset({'母船UFO弱点収納', '母船UFO弱点収納完了', '母船UFOハッチ閉じる稼動', '母船UFOハッチ閉じる停止',
@@ -2331,7 +2340,7 @@ def stand_in(games: Games, s: StandIn) -> tuple[bytes, list[str]]:
     return sgo.write_depth_first(version, members), need
 
 
-# ---- UfoMother301, EDF4.1's mothership (docs/edf41-ufomother301.md) ------------------------------------------------------
+# ---- UfoMother301, EDF4.1's mothership (docs/notes/edf41-ufomother301.md) ------------------------------------------------------
 # EDF6 has no class that does its job: the plugin registers UfoMother301 and its four part classes (src/edf41mother.cpp: the
 # hull on UfoCarrier508's constructor, the parts on EventAnimationObject's, each under a cloned vtable). The hull SGO keeps
 # 4.1's class name and its mp_* part lists; what the two EDF6 constructors read unchecked is added here (mother301_fix).
@@ -2344,7 +2353,7 @@ MOTHER301_ALIAS = Alias('UfoMother301', 'E508_CARRIER.SGO', ('in_ring', 'out_rin
                          state_aliases=(('main', 'close_state', 'close'), ('main', 'open_state', 'open')),
                          # se_list names E508's cues (the bank of UFOCARRIER301.ACB): its bank joins the mothership's own
                          # The hull is 757 m across and flies 600 m up: past 1000 m from the camera the near pass clips it
-                         # (docs/view-distance-re.md section 3; the 2026-10-13 real run showed an empty sky). EDF6's own far
+                         # (docs/re/view-distance-re.md section 3; the 2026-10-13 real run showed an empty sky). EDF6's own far
                          # carrier E508_CARRIER_FAR.SGO differs from E508_CARRIER.SGO in exactly these two keys.
                          override=(('game_sound', ['app:/sound/adx/tikyuu4_en_MotherShip.acb',
                                                    'app:/sound/adx/tikyuu4_en_UFOcarrier301.acb']),
@@ -2428,7 +2437,7 @@ def mother_parts_fix(files: dict[str, bytes]) -> None:
 
 
 
-# ---- UfoMother401, EDF4.1's Earth Eater (docs/edf41-ufomother401.md) -------------------------------------------------------
+# ---- UfoMother401, EDF4.1's Earth Eater (docs/notes/edf41-ufomother401.md) -------------------------------------------------------
 # A hull with no model of its own that lays out up to 361 hexagonal panels (19 x 19, panel_layout_map*) by its action_list; the
 # panels (UfoMother401_Panel01 / _WeakPanel / _Core / _BigCannon01 / _Generator / _FinalCannon01 / _FinalGenerator) and the gun
 # batteries hung on Panel01's 砲台 locators (_GunBattery_SmallLaser / _Sniper / _PlasmaCannon / _RapidCannon) are real objects. The
@@ -2595,7 +2604,7 @@ def dragon_fix(games: 'Games', files: dict[str, bytes]) -> None:
 NATIVE_FIXES['DRAGONBIG401.SGO'] = dragon_fix   # after its alias (the giant dragon above)
 
 
-# ---- UfoRobo, EDF4.1's transforming ship / walking robot (docs/edf41-uforobo.md) -----------------------------------------
+# ---- UfoRobo, EDF4.1's transforming ship / walking robot (docs/notes/edf41-uforobo.md) -----------------------------------------
 # EDF6 has no class that flies and walks as one object (the script keeps one handle across the transformation: M007 registers
 # its durability events on it after ObjectAction 0). The plugin registers UfoRobo itself (src/edf41robo.cpp: the object on
 # EventAnimationObject's constructor, which reads only animation_model and ragdoll, under a cloned vtable) and runs 4.1's state
@@ -3766,8 +3775,8 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         out.set('edf41_se', dsgo_value(table))
 
 
-# The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/edf41-hector-shield-re.md,
-# docs/edf41-hector-split-models.md): every arm weapon is an object of its own (Hector301_Cannon ... Hector401_Shield, the
+# The 4.1 Hector's weapons as the objects 4.1 makes of them (EDF41.exe, H; docs/re/edf41-hector-shield-re.md,
+# docs/notes/edf41-hector-split-models.md): every arm weapon is an object of its own (Hector301_Cannon ... Hector401_Shield, the
 # SGOs the Hector's hector_weapon names: [arm bone, attach bone, index, SGO]) on its arm bone, with its own model (4.1's
 # Hector.mrab member Hector301cannon.mdb ...), its own ragdoll (0x22A740 -> 0x3327E0, owner = the Hector), its own CAS
 # (401's: open / close / fire) and its own material_animation (the glow, looped from the start; the death block, played
@@ -4081,6 +4090,8 @@ def graft_cas(games: 'Games', a: Alias, files: dict[str, bytes], cas: str | None
         for player, new, old in a.state_aliases:
             aliases.setdefault(player, []).append((new, old))
         files[cas] = cas_graft.alias_states(files[cas], aliases)
+    for player, new, clip_name, template_state in a.clip_states:
+        files[cas] = cas_graft.clip_state(files[cas], player, new, clip_name, template_state)
 
 
 def has_bone(md: mdb.Mdb, name: str) -> bool:
@@ -4382,7 +4393,7 @@ def kill_counters(files: dict[str, bytes]) -> None:
     """Every SGO here that counts its kills (game_object_kill_counter) counts into the port's own counter for it
     (pylib/edf41kills.py ported: 4.1's name, or EDF6's AntHillKillCount a nest's template brought in), not into an EDF6
     category or into a name EDF6's counters lack (counted nowhere: EDF+0xCF640 adds only to a variable
-    APP:/ETC/Achievement.sgo has; docs/kill-counter-re.md). The user, 2026-10-18: each 4.1 unit a category of its own in
+    APP:/ETC/Achievement.sgo has; docs/re/kill-counter-re.md). The user, 2026-10-18: each 4.1 unit a category of its own in
     the battle record. ValueError for a counter with no category (edf41kills.COUNTERS is missing one)."""
     for rel in sorted(files):
         if not rel.upper().endswith('.SGO'):

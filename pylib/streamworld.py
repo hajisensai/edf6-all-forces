@@ -1,4 +1,4 @@
-"""Streamed terrain, the install side (docs/streamworld-re.md conclusion 1 option (a), 1.4, section 2, section 9.3, and
+"""Streamed terrain, the install side (docs/re/streamworld-re.md conclusion 1 option (a), 1.4, section 2, section 9.3, and
 its "安装数据格式" section): a pool of POOL generic terrain blocks pre-placed in the test range's map (ig_Heigen601), so
 the plugin never has to add a model at run time, only to change the blocks' heights and move them.
 
@@ -45,7 +45,7 @@ OWNER = 'streamworld'
 MAP_FILE = 'IG_HEIGEN601.MAC'
 COLLISION_FILE = 'IG_HEIGEN601.MAD'
 STREAM_FILE = 'IG_HEIGEN601.STREAM'
-# The stock ground the pool replaces (docs/streamworld-re.md 11): its records are sunk, its bodies dropped.
+# The stock ground the pool replaces (docs/re/streamworld-re.md 11): its records are sunk, its bodies dropped.
 TERRAIN_DEFS = ('ig_heigen507_2.fmep', 'ig_heigen601_enkeiup.fmep', 'ig_heigen601_enkeibottom.fmep',
                 'ig_heigen601_enkeileft.fmep', 'ig_heigen601_enkeiright.fmep',
                 'ig_far_heigen507_2.mdx', 'ig_farmt_heigen507_2_out.mdx')
@@ -62,6 +62,10 @@ CELL = 4.0
 CELLS = 256
 SAMPLES = CELLS + 1
 POOL = 100  # one slot per complete 1024 m block in the 6000 m half-window
+# Steel Tide scatters projectiles far beyond its initial footprint. Five
+# slots still draw the far terrain, leaving 139 for its moving ground.
+STEEL_MAP = 'AF_STEELTIDE'
+STEEL_POOL = 144
 RING = 25                                 # the first RING slots are the 5 x 5 ring, the rest spares
 HEIGHT_OFFSET = -500.0
 HEIGHT_SCALE = float(np.float32(4000.0) / np.float32(65535.0))
@@ -73,7 +77,7 @@ LEAF_CELLS = 32                           # 128 m leaves: 8 x 8 per block
 # the ring slots on a 5 x 5 grid of the block side at PARK_Y, three additional layers SPARE_STEP apart from SPARE_Y. All of them
 # below SPAWN_RAY_END: the script's CreatePlayer / CreateFriend / CreateEnemy stand what they make on the first thing under its point down
 # to y -1000 (0x1DC870), and that happens before the pool is laid. A layer parked at -600 took every player 600 m under the
-# world (docs/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
+# world (docs/re/streamworld-re.md 11.2). The runtime refuses a file with a higher slot (src/streamworld_logic.h ParseStream).
 PARK_ORIGIN = -2560.0
 PARK_Y = -2400.0
 SPARE_Y = -2000.0
@@ -85,7 +89,7 @@ MODEL_FMT = 'edf6sw_blk_{:02d}'
 FILE_FMT = 'EDF6SW_BLK_{:02d}.FMB'
 BODY_FMT = '{m}.{m}' + map_underlay.TAG + '0'
 
-# IG_HEIGEN601.STREAM (docs/streamworld-re.md "安装数据格式"), little-endian
+# IG_HEIGEN601.STREAM (docs/re/streamworld-re.md "安装数据格式"), little-endian
 MAGIC = b'EDSW'
 VERSION = 3                                 # a pool's, src/streamworld_logic.h kPoolVersion (2: parked at y -600, over the spawn ray's end)
 PLACE_VERSION = 2                           # a place's, kPlaceVersion: published in the packs, unchanged
@@ -110,16 +114,26 @@ def file_name(k: int) -> str:
     return FILE_FMT.format(k)
 
 
-def parking(k: int) -> tuple[float, float, float]:
+def pool_count(name: str) -> int:
+    """The sole larger pool belongs to the Steel Tide map, including its wide variant."""
+    return STEEL_POOL if name.upper() == STEEL_MAP else POOL
+
+
+def parking(k: int, count: int = POOL) -> tuple[float, float, float]:
     """Slot k's parked origin (x, y, z)."""
-    if not 0 <= k < POOL:
+    if count not in (POOL, STEEL_POOL) or not 0 <= k < count:
         raise IndexError(k)
     if k < RING:
         a, b = divmod(k, 5)
         return PARK_ORIGIN + a * BLOCK, PARK_Y, PARK_ORIGIN + b * BLOCK
-    layer, cell = divmod(k - RING, RING)
+    # Keep the original 100 entries byte-identical. Interleave the new
+    # spares in two unoccupied levels (-2200 and -1800), below the spawn
+    # ray and at least 200 m from any other surface in the same column.
+    extra = k >= POOL
+    layer, cell = divmod(k - (POOL if extra else RING), RING)
     row, col = divmod(cell, 5)
-    return PARK_ORIGIN + col * BLOCK, SPARE_Y + layer * SPARE_STEP, PARK_ORIGIN + row * BLOCK
+    y = SPARE_Y + layer * SPARE_STEP - (SPARE_STEP * .5 if extra else 0.)
+    return PARK_ORIGIN + col * BLOCK, y, PARK_ORIGIN + row * BLOCK
 
 
 def quantize(h: float) -> int:
@@ -235,7 +249,7 @@ def add_records(mac: bytes) -> bytes:
 
 
 # The pool's FMBs reach externals.sgo the way every MAC's do: bigmap.Marc.build completes it from the records
-# (map_resources.completed; an FMB named by neither it nor a member crashes the load at 0x1170B7, docs/streamworld-re.md
+# (map_resources.completed; an FMB named by neither it nor a member crashes the load at 0x1170B7, docs/re/streamworld-re.md
 # 11.3 / 11.6).
 collision_key = map_resources.collision_key
 collision_groups = map_resources.collision_groups
@@ -289,9 +303,11 @@ class Stream:
     slots: tuple[Slot, ...]
 
 
-def default_stream() -> Stream:
-    slots = tuple(Slot(model_name(k), body_name(k), *parking(k)) for k in range(POOL))
-    return Stream(POOL, RING, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, slots)
+def default_stream(count: int = POOL) -> Stream:
+    if count not in (POOL, STEEL_POOL):
+        raise ValueError(f'unsupported stream pool size: {count}')
+    slots = tuple(Slot(model_name(k), body_name(k), *parking(k, count)) for k in range(count))
+    return Stream(count, RING, BLOCK, CELL, SAMPLES, HEIGHT_OFFSET, HEIGHT_SCALE, FLAT_Q, slots)
 
 
 def _name(s: str, size: int) -> bytes:
@@ -642,9 +658,9 @@ def ground_range_plants(mac: bytes, field: bytes, bare=None) -> bytes:
 
 def range_assets(root: str, bare=None) -> dict[str, bytes]:
     import mdb
-    from make_map_underlay import Maps
+    import rootcpk
 
-    maps = Maps(root)
+    maps = rootcpk.MapOverlay(root)
 
     def stock(leaf):
         data = maps.read_stock(leaf)
@@ -677,12 +693,95 @@ def range_assets(root: str, bare=None) -> dict[str, bytes]:
     return files
 
 
+_REAL_RANGE_ASSETS = range_assets
+_RANGE_STOCK_SUFFIXES = ('.MAC', '.MAD', '.RAB', '_CLOUDY.MAE', '_CLOUDY.RAB',
+                         '.NAVMESH.HKT', '.NAVMESH.NVMD', '.NAVMESH_H.HKT', '.NAVMESH_H.NVMD')
+
+
+def _range_memo_ctx(root: str) -> tuple[dict, dict[str, str]] | None:
+    """Build cache context + stock file digest map for range_assets (returns None if CPK lacks inputs)."""
+    import coderecipe
+    import mapcache
+    import rootcpk
+    try:
+        maps = rootcpk.MapOverlay(root)
+    except OSError:
+        return None
+    source = MAP_FILE.removesuffix('.MAC')
+    leaves = [source + s for s in _RANGE_STOCK_SUFFIXES] + [DONOR_FMB, 'IG_HEIGEN507_2.FMB']
+    shas: dict[str, str] = {}
+    for leaf in leaves:
+        got = maps._entry(leaf)
+        if got is None:
+            return None
+        c, e = got
+        sha = mapcache.stock_sha(c.path, f'MAP/{leaf}',
+                                 [c.base + int(e['FileOffset']), int(e['FileSize']), int(e['ExtractSize'])],
+                                 lambda l=leaf: maps.read_stock(l))
+        if sha is None:
+            return None
+        shas[leaf.upper()] = sha
+    ctx = {'version': 1, 'pool': POOL, 'recipe': coderecipe.recipe('streamworld', 'streamworld'),
+           'env': coderecipe.environment(), 'stock': shas}
+    return ctx, shas
+
+
+def range_assets_current(root: str, book=None, owner: str | None = None) -> set[str] | None:
+    """When Mods already holds every range_assets file matching the memoized output SHAs (and range_assets is not
+    patched by a test), optionally record ownership for `owner` without regenerating the 12-second noise textures &
+    heightfields. Returns the set of ledger keys kept, or None on a miss."""
+    if range_assets is not _REAL_RANGE_ASSETS:
+        return None
+    import ledger
+    import mapcache
+    info = _range_memo_ctx(root)
+    if info is None:
+        return None
+    ctx, _ = info
+    memo = mapcache.Memo('streamworld_range')
+    expected = memo.lookup('range_shas', ctx, mapcache.Recorder(lambda _: None))
+    if not isinstance(expected, dict) or not expected:
+        return None
+    book = book if book is not None else ledger.Ledger(root)
+    rels = list(expected.keys())
+    book.hash_ahead(rels, min(8, os.cpu_count() or 4))
+    for rel, sha in expected.items():
+        if ledger.disk_sha(book.mods, book.disk(rel)) != sha:
+            return None
+    if owner is not None:
+        for rel, sha in expected.items():
+            entry = book.files.get(ledger.key(rel))
+            if not (entry and owner in entry.get('owners', ()) and ledger.LEGACY not in entry.get('owners', ())
+                    and entry.get('sha') == sha and entry.get('writers', {}).get(owner) == sha):
+                book.record(owner, rel, sha)
+    return {ledger.key(rel) for rel in expected}
+
+
+def remember_range_assets(root: str, files: dict[str, bytes]) -> None:
+    """Store the output SHA map of a freshly built range_assets so subsequent installs can fast-path it."""
+    if range_assets is not _REAL_RANGE_ASSETS:
+        return
+    import mapcache
+    from modfiles import sha256
+    info = _range_memo_ctx(root)
+    if info is None:
+        return
+    ctx, _ = info
+    memo = mapcache.Memo('streamworld_range')
+    memo.store('range_shas', ctx, {}, {rel: sha256(data) for rel, data in files.items()}, trimmed=False)
+
+
 def install_range(root: str) -> list[str]:
     import ledger
-    files = range_assets(root)
     book = ledger.Ledger(root)
     previous = set(book.owned_by(OWNER))
+    kept = range_assets_current(root, book, OWNER)
+    if kept is not None:
+        book.release(OWNER, sorted(previous - kept), writer=True)
+        return []
+    files = range_assets(root)
     written = book.put_files(OWNER, files)
+    remember_range_assets(root, files)
     book.release(OWNER, sorted(previous - {ledger.key(p) for p in files}), writer=True)
     return written
 

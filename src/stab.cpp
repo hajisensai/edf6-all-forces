@@ -1,8 +1,8 @@
-// The gun stabilizer (README 炮管稳定器; docs/camera-re.md §7; the user, 2026-10-06: "vehicles that should have a gun
+// The gun stabilizer (docs/manual 炮管稳定器; docs/re/camera-re.md §7; the user, 2026-10-06: "vehicles that should have a gun
 // stabilizer get one"): while the hull pitches, rolls and turns under it, a stabilized gun stays on the line it was
 // laid on in the WORLD, as a modern tank's two-plane stabilizer holds it (elevation and traverse), within its turret's
 // own drive and with a small error that grows with the hull's turn rate.
-//  - Where (H, docs/camera-re.md §4, docs/nix-re.md §3): every seat's aim (VehicleWeaponAim at seat+0xE0) steps its two
+//  - Where (H, docs/re/camera-re.md §4, docs/re/nix-re.md §3): every seat's aim (VehicleWeaponAim at seat+0xE0) steps its two
 //    axes once a frame from the vehicle's update, slot 2: 0x5FBDA0 (VehicleWeaponAim, vtable 0x17D8A68) or 0x5FCD80
 //    (VehicleWeaponAimAddSe, 0x17D8A90: 0x5FBDA0 then a sound). Each axis' step 0x5FBC00 eases its rate toward the
 //    input, adds it to the angle, stops it at the ends and maps the angle onto the axis' bones (0x5FC280, `dl` 1, at
@@ -16,13 +16,13 @@
 //    the actual physical angle before the next input step. ReadbackHook reconciles that local tracking displacement
 //    in the previous pose basis, so the stabilizer does not become a second position servo fighting the native motor.
 //    It does not replace either stored hull basis: the next step still compensates real hull motion and player input.
-//  - Which gun, how well (the class table kClasses; the reasons in docs/camera-re.md §7): the main guns of the tanks
+//  - Which gun, how well (the class table kClasses; the reasons in docs/re/camera-re.md §7): the main guns of the tanks
 //    (Blacker 403, Titan 404, the single-seat tank 601, the E551 505) and of the Kepler (603), the Grape's turret (Car),
 //    the gunner seats of the tanks and the mechs; not the artillery (402, a 603 with an indirect-fire weapon), the drill,
 //    the bikes, the mechs' pilots, the Depth Crawler, the Maser, the aircraft.
 //  - Which seats: a player aboard, an AI rider (an NPC, the dummy rider of an NPC-crewed vehicle) or an empty seat that
 //    EDF6AutoTurret steers this frame (common/edf/aimlink.h V2 Steers); an AI rider's gun the stock aim 0x65F6F0 lays is
-//    left stock (Wanted); not one another machine runs (the aim's +0xC0: the network's input, docs/nix-re.md §3; a
+//    left stock (Wanted); not one another machine runs (the aim's +0xC0: the network's input, docs/re/nix-re.md §3; a
 //    remote rider). An EDF6AutoTurret older than the V3 link (its feed-forward
 //    would count the hull's turn twice: it predates the stabilizer) keeps the seats it may steer stock.
 //  - Which hull the drawn gun is seen in (stab.h Probe), measured per seat from the muzzle bones: the mount (a gunner's
@@ -79,7 +79,7 @@ using AxisMapFn=void(__fastcall*)(void*,bool);
 using ReadbackFn=void(__fastcall*)(void*,int,int,float);
 
 // The classes (vtables as crew.cpp kClasses has them) whose guns have a stabilizer, the main gun's (seat 0) and the
-// gunner seats' (stab::Perf: lag s, slip rad; lag 0 = none). Why each: docs/camera-re.md §7.
+// gunner seats' (stab::Perf: lag s, slip rad; lag 0 = none). Why each: docs/re/camera-re.md §7.
 struct Class { unsigned vtable; const char* name; stab::Perf main,gunner; };
 constexpr float kSlip=0.35f;   // 20 deg: past it the hull outruns the drive and drags the reference
 const Class kClasses[]={

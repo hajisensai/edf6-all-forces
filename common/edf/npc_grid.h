@@ -48,11 +48,16 @@ public:
         }
         float bx0=0.0f,bx1=0.0f,bz0=0.0f,bz1=0.0f;
         const bool body=!xs.empty();
-        if(body){Body(xs,cell,bx0,bx1);Body(zs,cell,bz0,bz1);}
+        const bool regular=xs.size()==static_cast<std::size_t>(count);
+        const bool fullX=body && regular && CoversAxis(xs,cell,bx0,bx1);
+        const bool fullZ=body && regular && CoversAxis(zs,cell,bz0,bz1);
+        if(body && !fullX)Body(xs,cell,bx0,bx1);
+        if(body && !fullZ)Body(zs,cell,bz0,bz1);
         const auto inBody=[&](const float* p) noexcept { return body && p[0]>=bx0 && p[0]<=bx1 && p[2]>=bz0 && p[2]<=bz1; };
         // Its points' own extent (the cells start at the lowest of them).
         float x0=0.0f,x1=0.0f,z0=0.0f,z1=0.0f;bool any=false;
-        for(int i=0;i<count;++i) {
+        if(fullX && fullZ){x0=bx0;x1=bx1;z0=bz0;z1=bz1;}
+        else for(int i=0;i<count;++i) {
             const float* p=at(i);
             if(!inBody(p))continue;
             if(!any){x0=x1=p[0];z0=z1=p[2];any=true;continue;}
@@ -67,6 +72,9 @@ public:
             cell*=2.0f;
         }
         inv=1.0f/cell;
+        // Even a perfectly centred square this small cannot touch a fifth of the grid.
+        // A conservative hint only: the exact padded clip below decides between two equivalent scans.
+        scanRadius=(std::max)(1.0f,0.5f*std::sqrt(0.2f*static_cast<float>(nx)*static_cast<float>(nz))-1.0f)*cell;
         const std::size_t cells=static_cast<std::size_t>(nx)*static_cast<std::size_t>(nz);
         start.assign(cells+1,0);
         if(where.size()<static_cast<std::size_t>(count))where.resize(static_cast<std::size_t>(count));
@@ -78,13 +86,15 @@ public:
                 continue;
             }
             const int c=CellZ(p[2])*nx+CellX(p[0]);
-            where[static_cast<std::size_t>(i)]=c;++start[static_cast<std::size_t>(c)+1];
+            where[static_cast<std::size_t>(i)]=c;++start[static_cast<std::size_t>(c)];
         }
         for(std::size_t c=0;c<cells;++c)start[c+1]+=start[c];
         if(item.size()<static_cast<std::size_t>(count))item.resize(static_cast<std::size_t>(count));
-        fill.assign(start.begin(),start.end()-1);
-        for(int i=0;i<count;++i)   // in index order: each cell's points ascending
-            if(where[static_cast<std::size_t>(i)]>=0)item[static_cast<std::size_t>(fill[static_cast<std::size_t>(where[static_cast<std::size_t>(i)])]++)]=i;
+        // Consume each cell's end backwards, leaving ascending indices and its start in the same slot.
+        for(int i=count;i>0;--i) {
+            const int c=where[static_cast<std::size_t>(i-1)];
+            if(c>=0)item[static_cast<std::size_t>(--start[static_cast<std::size_t>(c)])]=i-1;
+        }
     }
     void Clear() noexcept { count=0;nx=nz=0;apart.clear();oddCount=0;start.clear(); }
     int Points() const noexcept { return count; }
@@ -115,10 +125,23 @@ public:
         return AnyInBox(c[0]-r,c[2]-r,c[0]+r,c[2]+r,match);
     }
 
-    // The lowest point indices accepted by keep(), in scan order. Each cell and the apart list are already ordered.
+    // The lowest point indices accepted by keep(), in scan order. As in a full scan, keep must be a
+    // pure range test (reject everything outside the box). In a crowded box scan the original order
+    // directly: no sorting, and the first 64 threats are often found after only a few dozen more tests.
     template<class Keep> void FirstAround(const float* c,float r,int most,Keep keep,std::vector<int>& out) const {
         out.clear();
-        if(most<=0)return;
+        if(most<=0 || !count)return;
+        if(count>=96 && r>=scanRadius) {
+            const Clip box=Within(c[0],c[2],r);
+            const auto area=static_cast<std::int64_t>(box.cx1-box.cx0+1)*(box.cz1-box.cz0+1);
+            if(area*5>=static_cast<std::int64_t>(nx)*nz) {
+                for(int i=0;i<count;++i)if(keep(i)) {
+                    out.push_back(i);
+                    if(out.size()==static_cast<std::size_t>(most))break;
+                }
+                return;
+            }
+        }
         Around(c,r,[&](int i){ if(keep(i))out.push_back(i); });
         if(out.size()>static_cast<std::size_t>(most)) {
             std::nth_element(out.begin(),out.begin()+most,out.end());
@@ -200,10 +223,30 @@ public:
 
 private:
     int count=0,nx=0,nz=0;
-    float minX=0.0f,minZ=0.0f,cell=16.0f,inv=1.0f/16.0f;
+    float minX=0.0f,minZ=0.0f,cell=16.0f,inv=1.0f/16.0f,scanRadius=0.0f;
     int oddCount=0;
-    std::vector<int> start,item,where,fill,apart;
+    std::vector<int> start,item,where,apart;
     std::vector<float> xs,zs;   // Build's scratch
+
+    // Prove Body's padded interval includes every value without partitioning. With k+1
+    // points at each end, q0 <= left and q1 >= right, so this pad is a lower bound.
+    static bool CoversAxis(const std::vector<float>& v,float cell,float& lo,float& hi) noexcept {
+        lo=*std::min_element(v.begin(),v.end());
+        hi=*std::max_element(v.begin(),v.end());
+        if(v.size()<16 || hi==lo)return true;
+        const float edge=(hi-lo)*0.125f;
+        const float left=lo+edge,right=hi-edge;
+        const float pad=(right-left)*0.25f+2.0f*cell;
+        if(left-pad>lo || right+pad<hi)return false;
+        const std::size_t k=(std::max)(v.size()/64,std::size_t{1});
+        std::size_t low=0,high=0;
+        for(float value:v) {
+            low+=value<=left;
+            high+=value>=right;
+            if(low>k && high>k)return true;
+        }
+        return false;
+    }
 
     // The main body of the points' values `v` (finite, within kFar) on one axis, [lo, hi]: the values between the
     // 1/64 quantiles (trimmed: a few far points do not count), widened by a quarter of that span and two cells. The
@@ -213,9 +256,22 @@ private:
         const std::size_t m=v.size();
         if(m<16){lo=*std::min_element(v.begin(),v.end());hi=*std::max_element(v.begin(),v.end());return;}
         const std::size_t k=m/64>0 ? m/64 : 1;
-        std::nth_element(v.begin(),v.begin()+static_cast<std::ptrdiff_t>(k),v.end());
+        // Share the first partition between the two ranks. Both slices are ordered
+        // relative to one another even when the pivot has many duplicates.
+        const float pivot=v[m/2];
+        std::size_t split=0;
+        for(std::size_t i=0;i<m;++i) {
+            const float x=v[i];
+            v[i]=v[split];v[split]=x;
+            split+=x<pivot;
+        }
+        const auto select=[&](std::size_t rank) {
+            auto* mid=v.data()+split;
+            std::nth_element(rank<split ? v.data() : mid,v.data()+rank,rank<split ? mid : v.data()+m);
+        };
+        select(k);
         const float q0=v[k];
-        std::nth_element(v.begin(),v.begin()+static_cast<std::ptrdiff_t>(m-1-k),v.end());
+        select(m-1-k);
         const float q1=v[m-1-k];
         const float pad=(q1-q0)*0.25f+2.0f*cell;
         lo=q0-pad;hi=q1+pad;

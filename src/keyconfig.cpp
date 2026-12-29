@@ -1,4 +1,4 @@
-// The plugins' keys in the game's own key config (docs/plan-2026-10-25-keybinds.md §4, docs/keyconfig-re.md §6..§7).
+// The plugins' keys in the game's own key config (docs/plans/plan-2026-10-25-keybinds.md §4, docs/re/keyconfig-re.md §6..§7).
 //
 // The keys live in the game's key store (common/edf/keybind.h): slots 0x4F.. no code of the game reads, saved raw with
 // the rest of COMMON.CFG. This plugin
@@ -157,7 +157,7 @@ constexpr hudtext::Tx kSlotText[]={
     hudtext::Tx::kbCruiseUp,hudtext::Tx::kbCruiseDown,hudtext::Tx::kbHeliHover,
     hudtext::Tx::kbVehiclerLogistics,
     hudtext::Tx::kbCamera,hudtext::Tx::kbCameraFollow,hudtext::Tx::kbCameraOff,hudtext::Tx::kbCameraPip,
-    hudtext::Tx::kbCameraPhoto,hudtext::Tx::kbCameraRecord,hudtext::Tx::kbAmmoFuze,
+    hudtext::Tx::kbCameraPhoto,hudtext::Tx::kbCameraRecord,hudtext::Tx::kbAmmoFuze,hudtext::Tx::kbWindCanopy,
 };
 static_assert(sizeof(kSlotText)/sizeof(kSlotText[0])==static_cast<std::size_t>(kb::kSlotCount),"a label for every slot");
 constexpr hudtext::Tx kPageText[kb::kPages]={hudtext::Tx::kbPageGeneral,hudtext::Tx::kbPageCamera,hudtext::Tx::kbPageAir,
@@ -199,6 +199,7 @@ constexpr KeyField kFields[]={
     {L"CameraOffKey",&Config::cameraOffKey},{L"CameraPipKey",&Config::cameraPipKey},
     {L"CameraPhotoKey",&Config::cameraPhotoKey},{L"CameraRecordKey",&Config::cameraRecordKey},
     {L"AmmoFuzeKey",&Config::ammoFuzeKey},
+    {L"WindCanopyKey",&Config::windCanopyKey},
 };
 constexpr int kFieldCount=static_cast<int>(sizeof(kFields)/sizeof(kFields[0]));
 constexpr bool SameName(const wchar_t* a,const wchar_t* b) noexcept {

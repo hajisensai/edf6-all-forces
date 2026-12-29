@@ -3,7 +3,7 @@
 Every asset group the installer generates (pylib/buildcache.py GROUPS: the vehicles' models, cockpits, collision, the
 big map, ...) is a pure function of the game's archives (one Steam build: gamedir.EDF_STAMP), the model pack's folders
 the release ships, its generator's code and the ini's settings it is built by. A first install generated all of them on
-the player's machine: tens of minutes (2026-12-07, a cold install of 0.9.0, docs/installer-prebuilt.md).
+the player's machine: tens of minutes (2026-12-07, a cold install of 0.9.0, docs/notes/installer-prebuilt.md).
 
 So each group's files are also kept on the test site under `key`: the sha256 of everything they depend on, in a form
 the same on every machine (buildcache.inputs' archive identity is its path and timestamps: this one is the game build's
@@ -29,8 +29,10 @@ import json
 import os
 import re
 import ssl
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from typing import Any
@@ -239,7 +241,96 @@ def _down() -> str | None:
 # is made again, a couple of times; a site out of reach (no route, refused, a timeout) is not retried.
 DROPPED = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionResetError, ConnectionAbortedError,
            http.client.RemoteDisconnected, http.client.IncompleteRead)
+_STALE_CONN = (*DROPPED, http.client.BadStatusLine, http.client.CannotSendRequest, http.client.ResponseNotReady)
 DROP_TRIES = 3
+_REAL_URLOPEN = urllib.request.urlopen
+_TLS = threading.local()
+_SSL_CTX: ssl.SSLContext | None = None
+
+
+def _get_conn(scheme: str, host: str, port: int | None) -> http.client.HTTPConnection:
+    global _SSL_CTX
+    conns: dict[tuple[str, str, int | None], http.client.HTTPConnection] = getattr(_TLS, 'conns', None)
+    if conns is None:
+        conns = _TLS.conns = {}
+    key = (scheme, host, port)
+    conn = conns.get(key)
+    if conn is None:
+        if scheme == 'https':
+            if _SSL_CTX is None:
+                _SSL_CTX = ssl.create_default_context()
+            conn = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=_SSL_CTX)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
+        conns[key] = conn
+    return conn
+
+
+def _drop_conn(scheme: str, host: str, port: int | None) -> None:
+    conns = getattr(_TLS, 'conns', None)
+    if conns is None:
+        return
+    conn = conns.pop((scheme, host, port), None)
+    if conn is not None:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
+def _get_keepalive(url: str, limit: int, method: str) -> bytes | None:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ''
+    port = parts.port
+    target = parts.path or '/'
+    if parts.query:
+        target += '?' + parts.query
+    headers = {'User-Agent': 'edf6-installer', 'Connection': 'keep-alive'}
+    for attempt in range(DROP_TRIES):
+        try:
+            conn = _get_conn(scheme, host, port)
+            conn.request(method, target, headers=headers)
+            resp = conn.getresponse()
+            status = resp.status
+            if status in (301, 302, 303, 307, 308):
+                resp.read()
+                _drop_conn(scheme, host, port)
+                req = urllib.request.Request(url, method=method, headers={'User-Agent': 'edf6-installer'})
+                with _REAL_URLOPEN(req, timeout=TIMEOUT) as r:
+                    body = r.read(limit + 1) if method == 'GET' else b''
+                if len(body) > limit:
+                    raise Bad(f'{url.rsplit("/", 1)[-1][:16]}: over {limit} bytes')
+                return body
+            if status == 404:
+                resp.read()
+                if resp.will_close:
+                    _drop_conn(scheme, host, port)
+                return None
+            if status != 200:
+                resp.read()
+                _drop_conn(scheme, host, port)
+                _DOWN.append(f'HTTP {status}')
+                break
+            body = resp.read(limit + 1) if method == 'GET' else (resp.read() and b'')
+            if len(body) > limit:
+                _drop_conn(scheme, host, port)
+                raise Bad(f'{url.rsplit("/", 1)[-1][:16]}: over {limit} bytes')
+            if resp.will_close:
+                _drop_conn(scheme, host, port)
+            return body
+        except Bad:
+            raise
+        except _STALE_CONN as e:
+            _drop_conn(scheme, host, port)
+            if attempt < DROP_TRIES - 1:
+                continue
+            _DOWN.append(str(e) or type(e).__name__)
+        except (http.client.HTTPException, OSError) as e:
+            _drop_conn(scheme, host, port)
+            _DOWN.append(str(e) or type(e).__name__)
+        break
+    for event in _SHARED:
+        event.set()
+    raise Offline(_DOWN[0])
 
 
 def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
@@ -247,6 +338,8 @@ def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
     (this request or an earlier one, of this process or of the pool sharing share_down's flag)."""
     if _down():
         raise Offline(_DOWN[0])
+    if urllib.request.urlopen is _REAL_URLOPEN and url.lower().startswith(('http://', 'https://')):
+        return _get_keepalive(url, limit, method)
     req = urllib.request.Request(url, method=method, headers={'User-Agent': 'edf6-installer'})
     for attempt in range(DROP_TRIES):
         try:
@@ -277,6 +370,19 @@ def _part(digest: str) -> bytes:
     return body
 
 
+def _inflate_blob(digest: str, size: int, body: bytes | None) -> bytes:
+    if body is None:
+        raise Bad(f'blob {digest[:12]} missing')
+    try:
+        inflate = zlib.decompressobj()
+        data = inflate.decompress(body, size + 1)
+    except zlib.error as e:
+        raise Bad(f'blob {digest[:12]}: {e}') from None
+    if len(data) != size or not inflate.eof or hashlib.sha256(data).hexdigest() != digest:
+        raise Bad(f'blob {digest[:12]}: bytes do not match')
+    return data
+
+
 def blob(digest: str, size: int, parts: tuple = ()) -> bytes:
     """One file: zlib on the site (one blob, or `parts` of it in order, each checked against its own sha256),
     checked against its sha256 and size here (inflated to `size` + 1 bytes at most: a blob that inflates further is
@@ -294,22 +400,16 @@ def blob(digest: str, size: int, parts: tuple = ()) -> bytes:
         body = b''.join(pieces)
     else:
         body = _get(blob_url(digest), BODY_MAX)
-    if body is None:
-        raise Bad(f'blob {digest[:12]} missing')
-    try:
-        inflate = zlib.decompressobj()
-        data = inflate.decompress(body, size + 1)
-    except zlib.error as e:
-        raise Bad(f'blob {digest[:12]}: {e}') from None
-    if len(data) != size or not inflate.eof or hashlib.sha256(data).hexdigest() != digest:
-        raise Bad(f'blob {digest[:12]}: bytes do not match')
-    return data
+    return _inflate_blob(digest, size, body)
+
+
+_REAL_BLOB = blob
 
 
 def fetch(group: str, k: str, pool: Any = None, *,
           expected: tuple[str, str, int] | None = None) -> dict[str, bytes] | None:
     """The group's files under `k`, None when the site has none or they cannot all be read (the group is generated).
-    `pool`: an executor its files are downloaded on, several at once."""
+    `pool`: an executor its files (and multi-part chunks) are downloaded on, several at once."""
     try:
         raw = _get(index_url(k))
         if raw is None:
@@ -317,6 +417,31 @@ def fetch(group: str, k: str, pool: Any = None, *,
         entries = check_index(group, json.loads(raw.decode('utf-8')))
         if expected is not None and (len(entries) != 1 or entries[0][:3] != expected):
             raise Bad('result disagrees with the bundled file registry')
+        if pool is not None and blob is _REAL_BLOB and any(e[3] for e in entries):
+            # Flatten all multi-part chunks and single blobs into one pool.map to saturate threads without deadlock.
+            tasks: list[tuple[bool, str]] = []
+            spans: list[tuple[int, int]] = []
+            for _rel, digest, size, parts in entries:
+                if not 0 <= size <= FILE_MAX:
+                    raise Bad(f'blob {digest[:12]}: size {size}')
+                start = len(tasks)
+                if parts:
+                    tasks.extend((True, p) for p in parts)
+                else:
+                    tasks.append((False, digest))
+                spans.append((start, len(tasks)))
+            downloaded = list(pool.map(lambda t: _part(t[1]) if t[0] else _get(blob_url(t[1]), BODY_MAX), tasks))
+            out: dict[str, bytes] = {}
+            for (rel, digest, size, parts), (start, stop) in zip(entries, spans):
+                if parts:
+                    pieces = downloaded[start:stop]
+                    if sum(len(x) for x in pieces) > FILE_MAX:
+                        raise Bad(f'blob {digest[:12]}: parts over {FILE_MAX} bytes')
+                    body = b''.join(pieces)
+                else:
+                    body = downloaded[start]
+                out[rel] = _inflate_blob(digest, size, body)
+            return out
         bodies = (pool.map if pool is not None else map)(lambda e: blob(*e[1:]), entries)
         return {e[0]: data for e, data in zip(entries, bodies)}
     except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash

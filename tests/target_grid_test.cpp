@@ -310,6 +310,57 @@ bool RandomWorlds() {
     return failures==0 && mismatches==0 && searchMismatches==0 && onGrid*2>compared && members.searches*2>searchesCompared;
 }
 
+// On the range, only a few of the creatures update a target in the same simulation step.
+// Include rebuilding the grid in this measurement, and compare every winner before measuring.
+bool FewPickers(int creatures,int candidates,int asks) {
+    std::mt19937 rng(13u);
+    MakeManager(2);
+    world.rel[0][1]=2;world.rel[1][0]=2;
+    for(int i=0;i<creatures+candidates;++i) {
+        void* o=_aligned_malloc(kObjBytes,16);
+        std::memset(o,0,kObjBytes);
+        Wr<int>(o,kObjTeam,i<creatures ? 0 : 1);
+        Wr(o,target_grid::kObjPos,std::uniform_real_distribution<float>(-80.0f,80.0f)(rng));
+        Wr(o,target_grid::kObjPos+8,std::uniform_real_distribution<float>(-80.0f,80.0f)(rng));
+        Wr(o,target_grid::kObjWeight,1.0f);Wr<unsigned char>(o,kObjWeighs,1);
+        Add(o);world.objects.push_back(o);
+    }
+    testConfig.debug=false;
+    const auto stock=reinterpret_cast<WalkFn>(image+kWalk);
+    bool same=true;
+    ++updateDepth;
+    for(int cycle=0;cycle<3;++cycle) {
+        NextStep();
+        for(int q=0;q<asks;++q) {
+            auto* self=world.objects[static_cast<std::size_t>(q%creatures)];
+            alignas(16) unsigned char a[target_grid::kFnBytes],b[target_grid::kFnBytes];
+            Functor(self,a);Functor(self,b);
+            PickWalk(world.mgr,0,a);stock(world.mgr,0,b);
+            same=same && !std::memcmp(a,b,sizeof(a));
+        }
+    }
+    using Clock=std::chrono::steady_clock;
+    constexpr int steps=200;
+    double us[2]{};
+    for(int path=0;path<2;++path) {
+        const auto start=Clock::now();
+        for(int s=0;s<steps;++s) {
+            NextStep();
+            for(int q=0;q<asks;++q) {
+                alignas(16) unsigned char f[target_grid::kFnBytes];
+                Functor(world.objects[static_cast<std::size_t>((s+q)%creatures)],f);
+                if(path==0)stock(world.mgr,0,f);else PickWalk(world.mgr,0,f);
+            }
+        }
+        us[path]=std::chrono::duration<double,std::micro>(Clock::now()-start).count()/steps;
+    }
+    --updateDepth;
+    FreeManager();
+    std::printf("light picks %d vs %d, %d asks: stock %.3f us, plugin %.3f us per step, same %d\n",
+                creatures,candidates,asks,us[0],us[1],same);
+    return same;
+}
+
 // 660 pickers (team 0) and 1500 candidates (team 1, hostile), over 1.5 km: a step's picks through the grid (the build
 // included) against the stock walks.
 bool Timing(float half,double scatter=0.0) {
@@ -444,6 +495,7 @@ int main(int argc,char** argv) {
     }
     if(!InstallTargetGrid()){std::puts("FAIL: target grid hooks not installed");return 1;}
     if(!RandomWorlds()){std::puts("FAIL: target grid picks differ from the stock walk");return 1;}
+    for(int asks:{1,3,8,32})if(!FewPickers(160,36,asks) || !FewPickers(36,160,asks) || !FewPickers(660,1500,asks))return 1;
     Timing(750.0f);
     Timing(100.0f);   // a stress crowd: everyone within 200 m
     Timing(100.0f,0.05);   // the crowd and a few strays around it

@@ -52,8 +52,23 @@ def check(ok: bool, why: str) -> None:
 consts = {m[0]: int(m[1], 16) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', src)}
 arrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
           for name, body in re.findall(r'\b(k\w+(?:Sig|Arg))\[\]=\{([^}]*)\}', src)}
-check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig'},
+msaa_sites = {'kMsaaDefaultSig': 0x7006BE, 'kMsaaParamSig': 0x11A33C7, 'kMsaaDescSig': 0x111B527,
+              'kMsaaEndSig': 0x111B7D3, 'kMsaaChainSig': 0x111B362}
+check(set(arrays) == {'kPumpArg', 'kTickArg', 'kPumpSig', 'kTickSig', 'kTickBranchSig', 'kTickCountSig', 'kFenceLoopSig', 'kFencePollSig', *msaa_sites},
       f'the signature arrays: {sorted(arrays)}')
+for key, rva in msaa_sites.items():
+    expected = arrays[key]
+    check(len(expected) >= 7 and img[rva:rva+len(expected)] == expected and
+          f'!edf::Matches(image,0x{rva:X},{key},sizeof({key}))' in src, f'MSAA verifies {key} at {rva:#x}')
+check(arrays['kMsaaDefaultSig'] == bytes.fromhex('c745e808000000c745ecffffffff'), 'default 8x with standard pattern')
+check(img[0x11A33B2:0x11A33B7] == bytes.fromhex('488d542430') and
+      img[0x111B44C:0x111B44F] == bytes.fromhex('4c8bf2') and
+      arrays['kMsaaDescSig'] == bytes.fromhex('498b4610488945d3'), 'SampleDesc starts at parameter offset +0x10')
+check(img[0x111B28D:0x111B291] == bytes.fromhex('84d27455') and
+      img[0x111B2CE:0x111B2D8] == bytes.fromhex('8b44244cffc33bd876c8') and
+      img[0x111B2E6:0x111B2EF] == bytes.fromhex('48c744244c01000000'), 'native AA support loop and disabled path')
+check(arrays['kMsaaChainSig'] == b'\x48\x89\x9f' + struct.pack('<I', consts['kRendererChain']),
+      'store the actual swap chain in the renderer')
 
 
 def rel_target(at: int, length: int) -> int:
@@ -207,16 +222,100 @@ for target, only in ((init, call), (0x12DAED0, 0x111B595)):
     check(hits == [only], f'{target:#x} is called only from {only:#x}: {[hex(h) for h in hits]}')
 check(re.search(r'RedirectCall\(image\+kDeviceInitCall,image\+kDeviceInit,reinterpret_cast<void\*>\(&DeviceInitHook\)', src),
       'DeviceInitHook is what kDeviceInitCall is redirected to')
+# These are visual dimensions only. Retain the native width/height pair
+# used for settings, client coordinates and physical monitor enumeration.
+surface = open(os.path.join(ROOT,'src','frame_pacing_surface.inc'),encoding='utf-8').read()
+def signature(start, length):
+    result=2166136261
+    for byte in img[start:start+length]:
+        result=((result^byte)*16777619)&0xffffffff
+    return result
+
+visual = {
+    0x1183310:{0x1118473,0x111B48D,0x111C62A,0x111C8A7,0x1127546,0x11A30BC,0x7D5BD0,0x95D989,0x95DE95,0x95E253},
+    0x1183260:{0xF7F32,0x70584C,0x705BA6,0x7D89FC,0x801596,0x118D8C2,0x118E995},
+    0x11832A0:{0xF7F23,0x1120FA6,0x118D8B5,0x118E988},
+}
+sites=[tuple(int(x,16) for x in row) for row in re.findall(r'\{0x([\dA-F]+),0x([\dA-F]+),0x([\dA-F]+)\}',surface)]
+check(len(sites)==21 and len(set(a for a,_,_ in sites))==21, 'complete visual size call set')
+for site,callee,stamp in sites:
+    check(site in visual.get(callee,set()) and img[site]==0xe8 and rel_target(site,5)==callee and
+          signature(site-8,13)==stamp,f'visual size arguments and target {site:X}')
+for addr,length in ((0x1183310,17),(0x1183260,43),(0x11832A0,17),(0x11997D1,16)):
+    check(f'0x{signature(addr,length):08X}' in surface,f'surface getter or slot layout {addr:X}')
+for native in (0xDE0C3,0x7C6EFA,0x111A9A7,0x111C464,0x111C788,0x814FFB,0x967DA5,0x96A5A4):
+    check(native not in visual[0x1183310] and rel_target(native,5)==0x1183310,f'physical measurement retained {native:X}')
+for site,callee in ((0x1198C86,0x11997A0),(0x1195B8B,0x11997A0),
+                    (0x1199889,0x1121F70),(0x11998AD,0x1121F70),(0x11998D1,0x1121F70),
+                    (0x119990B,0x1121F70),(0x119992F,0x1121F70),
+                    (0x1199991,0x1121E00),(0x11999B5,0x1121E00),
+                    (0x11296EA,0x1121F70),(0x11297EB,0x1121F70),(0x1129B4A,0x1121F70),(0x1129BB9,0x1121F70)):
+    check(img[site]==0xe8 and rel_target(site,5)==callee,f'camera target factory {site:X}')
 # Calls that replay a material's command list inside world views.
 material = open(os.path.join(ROOT, 'src', 'native_material.h'), encoding='utf-8').read()
 for site in (0x10FF59C, 0x10FF77C, 0x10FF8FE, 0x10FFA3D, 0x1154736, 0x1154B46, 0x115521E, 0x115579F, 0x1155A2D):
     check(f'0x{site:X}' in src and img[site] == 0xe8 and rel_target(site, 5) == 0x1151330,
           f'material dispatcher {site:X}')
-for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180)):
+for slot, handler in ((0x1A3C838, 0x1145000), (0x1A3C850, 0x1145180), (0x1A3C868, 0x1144D80),
+                      (0x1A3C820, 0x1144EA0), (0x1A3C7F0, 0x11452A0)):
     check(struct.unpack_from('<Q', img, slot)[0] == base+handler, f'binding handler {slot:X}')
-for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C)):
+for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0x11452A0), (0x111F3E0, 0x111F56C),
+                   (0x1144D80, 0x1144EA0), (0x1144EA0, 0x1144FF8), (0x11452A0, 0x11453E0)):
     h = 2166136261
     for byte in img[begin:end]:
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:X}' in material, f'material signature {begin:X}')
+
+# An authorised E8 redirect covers exactly five bytes of each UI ribbon
+# producer. Both complete functions and everything outside the calls remain
+# byte-verified in the runtime guard, including the final stream dispatch.
+trails = open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx_ui12_trails_game.inc'), encoding='utf-8').read()
+for start, end, site in ((0x11544F0, 0x11548E4, 0x1154736), (0x11548F0, 0x1154E30, 0x1154B46)):
+    check(f'FrameMaterialRedirect(0x{site:X})' in trails, f'owned UI material at {site:X}')
+    for a, b in ((start, end), (start, site), (site+5, end)):
+        check(f'Match(0x{a:X},0x{b-a:X},0x{signature(a,b-a):08X})' in trails,
+              f'UI producer span {a:X} through {b-1:X}')
+for site, expected in ((0x1154898, 0x113D4D0), (0x1154E1B, 0x113D470), (0x1155CDE, 0x113D470)):
+    check(img[site] == 0xE8 and rel_target(site, 5) == expected, f'UI strip submit {site:X}')
+# A missing native writer invalidates the proof for all duplicate suppression.
+# Enumerate the engine's actual call targets independently of the C++ list.
+bones = open(os.path.join(ROOT, 'src', 'native_bone_update.cpp'), encoding='utf-8').read()
+writes = [int(n, 0) for n in re.search(r'\bkWrites\[\]=\{([^}]+)\}', bones)[1].split(',')]
+hits = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x113D240]
+check(sorted(writes) == hits and len(hits) == 5, f'complete native buffer writer set: {[hex(h) for h in hits]}')
+check('kUpdateBuffer=0x113D240' in bones and 'kUpload=0x113F860' in bones, 'upload and write destinations')
+skin = [tb + m.start() for m in re.finditer(b'\xe8', img[tb:te])
+        if rel_target(tb + m.start(), 5) == 0x11009A0]
+check(skin == [0x6C2C8A, 0x1102F2E, 0x1104131] and all(f'0x{site:X}' in bones for site in skin),
+      f'complete native skinning call set: {[hex(h) for h in skin]}')
+check('kConstantUpload=0x1144EDC' in bones and '0x927D20E0' in bones and
+      img[0x1144ED1:0x1144EDD] == bytes.fromhex('4c8b4730488bcfc6474800e8') and
+      rel_target(0x1144EDC, 5) == 0x113F860 and img[0x1144EE1:0x1144EE5] == bytes.fromhex('4c8b4720'),
+      'material upload follows dirty clear and precedes binding lookup')
+for site in (0x1103F78, 0x6C3073):
+    check(f'0x{site:X}' in bones and img[site] == 0xe8 and rel_target(site, 5) == 0x113F860,
+          f'rigid transform upload {site:X}')
+scene = open(os.path.join(ROOT, 'src', 'native_bone_record.h'), encoding='utf-8').read()
+walk = bytes(int(n, 0) for n in re.search(r'\bkLoop\[\]=\{([^}]+)\}', scene)[1].split(','))
+check('kSite=0x1197950' in scene and img[0x1197950:0x1197962] == walk,
+      'System_RecordDraw: live scene pointer, vtable slot 3, cursor and back-edge')
+for begin, size in ((0x1197939, 0x73), (0x1198017, 0x16), (0x6C06F7, 0x21),
+                    (0x1103F78-32, 53), (0x6C3073-32, 53), (0x113F520, 0xAA), (0x113F860, 0x30),
+                    (0x113D240, 0xB), (0x11009A0, 0x1EF), (0x1104131-12, 0x16),
+                    (0x6C2C72, 0x3E), (0x1102F12, 0x40)):
+    h = 2166136261
+    for byte in img[begin:begin+size]:
+        h = ((h ^ byte)*16777619) & 0xffffffff
+    check(f'0x{h:08X}' in bones, f'pose upload signature {begin:X}')
+# HUD D24S8 and secondary colour must use the scene sample pair, even on flip.
+check(img[0x7034A2:0x7034B4] == bytes.fromhex('488d542460488bd9488b4820488b01ff5060') and
+      img[0x7034D5:0x7034DA] == bytes.fromhex('488b44247c'), 'HUD gets swap chain sample count AND quality')
+check(img[0x703504:0x703514] == bytes.fromhex('c744245040000000c74424402d000000') and
+      rel_target(0x703514, 5) == 0x1121E00, 'D24S8 depth-stencil constructor')
+check(img[0x1120DDB:0x1120DE8] == bytes.fromhex('488b03488d55e7488bcbff5060'), 'secondary view description')
+check(img[0x11256DD:0x11256F1] == bytes.fromhex('4c8b8bc80600004c8d442448ba07000000498bcc') and
+      rel_target(0x11256F1, 5) == rel_target(0x1125777, 5) == 0x113E710 and
+      img[0x1125722:0x112572A] == bytes.fromhex('c7442428fc010000') and
+      rel_target(0x1125745, 5) == 0x113D390, 'colour-only clear followed by depth rebind')
 print(f'frame pacing signatures: {checks} checks ok')

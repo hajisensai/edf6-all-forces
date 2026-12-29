@@ -58,7 +58,7 @@ def regions(md, fits, hull):
 
 
 # The cabin armour rigid to a mech station's parents: Nix's chest plate is skinned to `spine`, the parent of its
-# station's `body` (docs/nix-re.md), and from the pilot's eye it is a glowing sheet across the pod (feedback
+# station's `body` (docs/re/nix-re.md), and from the pilot's eye it is a glowing sheet across the pod (feedback
 # 2026-10-17). The arms and the leg equipment have their own animated bones and stay.
 TORSO = frozenset(('spine', 'mune', 'neck'))
 

@@ -1,4 +1,4 @@
-// The soldiers walk the stock navmesh through their own navigation agent (docs/npc-navmesh-re.md). Each human has an
+// The soldiers walk the stock navmesh through their own navigation agent (docs/re/npc-navmesh-re.md). Each human has an
 // ai::Character at h+0x850 that the AI world steps every frame (0xE7C80): given a goal (0xE65A0) it finds a navmesh path
 // and steers along it (+0x150), and with flag 0x80 it keeps the path's corners (0xE7990: +0x290 / +0x2A0). The stock
 // soldier gives it its own goal every frame (MoveAndLook 0x5A2C6E, the route state 0x584F6D) and turns from walls by
@@ -6,6 +6,7 @@
 // keeps the plugin's goal, and its wall slide is stepped once a frame by the plugin (Slide), on the plugin's heading.
 // All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "npc_navmesh.h"
+#include "stream_navigation.h"
 #include "ai_obstacle.h"
 #include "nav_changes.h"
 #include "edf_layout.h"
@@ -266,6 +267,13 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     unsigned char* agent=nullptr;
     if(!ReadAgent(h,&agent))return Outcome::grid;
     if(agent!=t.agent)t=Track{};
+    float baked[3];
+    if(!streamnav::BakedGoal(pos,to,stop,baked)) {
+        Hold(agent);
+        t.hasSent=false;
+        return Outcome::grid;
+    }
+    to=baked;
     if(GoalMoved(t.hasSent,t.asked,to,pos)) {
         float goal[3];
         floor(to,goal);
@@ -348,7 +356,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
 
 bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept {
     *jump=false;
-    if(!ready || !Cfg().npcNavmesh)return false;
+    if(!ready || !Cfg().npcNavmesh || !streamnav::Native(pos))return false;
     const void* agent=nullptr;
     __try { agent=At<const void*>(h,kAgent); } __except(EXCEPTION_EXECUTE_HANDLER){agent=nullptr;}
     if(!agent || !Claimed(agent))return false;

@@ -1,6 +1,6 @@
 #pragma once
 // 整备 › 武器: left what to pick (search, categories, sources, the list), middle the player holding it over his slots,
-// right what it is against the one worn and the equip button (docs/design-2026-12-22-armory-ui.md). The data and the
+// right what it is against the one worn and the equip button (docs/plans/design-2026-12-22-armory-ui.md). The data and the
 // rules are weapon_page_logic.h's WeaponsPage; this is the page's cursor, its layout and its picture.
 #include "armory_nav.h"
 #include "armory_viewport.h"

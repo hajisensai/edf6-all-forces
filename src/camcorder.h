@@ -1,4 +1,4 @@
-// The camcorder (src/camcorder.cpp; README 摄像机; the user 2026-11-30, camcorder_logic.h): a camera of the player's own,
+// The camcorder (src/camcorder.cpp; docs/manual 摄像机; the user 2026-11-30, camcorder_logic.h): a camera of the player's own,
 // flown free (the main view, the soldier held through the map's hold), left fixed or following the player at a fixed
 // world offset and orientation (shown in a picture-in-picture: scope_lens.cpp's viewport 3, WantPip), photos and
 // recordings of the screen or the picture-in-picture (camcorder_capture.h). Local only: no message goes online; the

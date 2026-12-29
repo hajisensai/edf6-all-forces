@@ -1,4 +1,4 @@
-"""The aura trucks' registries agree (docs/feature-aura-vehicles.md): tools/make_aura_vehicles.py TRUCKS, in aura::Kind
+"""The aura trucks' registries agree (docs/plans/feature-aura-vehicles.md): tools/make_aura_vehicles.py TRUCKS, in aura::Kind
 order, carry src/aura_logic.h kMarkers; each is a ground vehicle (pylib/vcobjects.py), a request with its texts and notes
 (tools/calls.py, src/calls.inc), a cockpit fit, a placeable range row; its group is the ledger's, the build cache's and
 the installer's (install and uninstall). Where the game is here (Root.cpk), the trucks are built in memory too: each

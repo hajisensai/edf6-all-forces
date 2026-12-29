@@ -1,9 +1,9 @@
-// The NPC vehicles' tactical target (the user, 2026-11-29, docs/feedback-1129-tactical-target.md: 「原版在敌人靠近的时候
+// The NPC vehicles' tactical target (the user, 2026-11-29, docs/feedback/feedback-1129-tactical-target.md: 「原版在敌人靠近的时候
 // 会一直转圈。特别靠近的时候应该是别的npc去帮忙，要有战术目标，不然一直转火没有意义，同时让爆炸会炸到队友的情况下，不使用
 // 对应的那个爆炸武器，用别的打」). Pure logic, no game memory: tests/tactical_target_test.cpp runs it offline; the runtime
 // (src/tactical.h, src/vehicle_target.cpp, src/npcai.cpp) feeds it what it reads off the game.
 //
-// Why the stock turns forever (docs/ground-ai-re.md, 「CarBase 的 AI 目标：战术目标」): CarBase's target search 0x630890
+// Why the stock turns forever (docs/re/ground-ai-re.md, 「CarBase 的 AI 目标：战术目标」): CarBase's target search 0x630890
 // takes the nearest enemy and keeps it when 0x62DE60 passes (reach, the round's arc, the map ray), which never looks at
 // the gun's stops. The seat aim 0x65F6F0 then clamps the wanted angles (0x65FF90) to the axes' stops and vetoes the
 // trigger whenever it had to clamp. An enemy under the depression stop, or one through the hull inside the barrel's
@@ -25,7 +25,7 @@ namespace tactic {
 // (both finite, highest > lowest; a yaw axis of a full turn, max - min >= 2 pi as 0x5FC6E0 judges it, has none), and
 // how far its muzzle stands out from the pitch axis' pivot across the ground (the barrel; 0 not known). The pivot is
 // the root-most bone the pitch axis turns (weapon_mount.h AxisPivot): weapon+0x150 is the bone the weapon is attached
-// to, whose origin the muzzle offset is measured from, not the trunnion (docs/ground-ai-re.md).
+// to, whose origin the muzzle offset is measured from, not the trunnion (docs/re/ground-ai-re.md).
 struct Mount { float lowest,highest;bool pitchKnown;float barrel;float yawLo=0.0f,yawHi=0.0f;bool yawKnown=false; };
 enum class Reach : std::uint8_t { ok,belowStop,aboveStop,insideBarrel,sideStop };
 // Slack past a stop (rad, about 2 degrees: the aim's own tolerance, EDF6AutoTurret's kPitchMargin) and inside the

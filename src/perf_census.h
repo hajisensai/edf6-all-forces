@@ -5,9 +5,9 @@
 //  - By team: the team manager's sets (*(EDF+0x20B2978) +0x38, a 0x38-byte row a team, each an MSVC std::set whose
 //    node holds the object at +0x20; its lock a CRITICAL_SECTION at +8), the objects counted as the game's
 //    GetTeamObjectCount counts them (0x5E13E0: not the dead not yet deleted, +0x2E8, nor those flagged +0x380 & 0x2000;
-//    docs/swarm-team-re.md Q3), each by its SGO (the resource key at +0x08) or, without one, its RTTI class.
+//    docs/re/swarm-team-re.md Q3), each by its SGO (the resource key at +0x08) or, without one, its RTTI class.
 //  - The scene: every object the System holds (*(EDF+0x20B2958) +0x3D0, the std::list of the scene's objects; its lock
-//    the CRITICAL_SECTION at +0x308; docs/step-objects-re.md), by RTTI class: the rounds, effects and props as well
+//    the CRITICAL_SECTION at +0x308; docs/re/step-objects-re.md), by RTTI class: the rounds, effects and props as well
 //    as what the teams hold, as far as they are objects of the System's.
 // A sample's own time is reported (PERF CENSUS ... ms a sample), so a run can tell it from what it measures.
 #pragma once

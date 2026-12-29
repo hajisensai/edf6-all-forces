@@ -12,7 +12,7 @@ Frame: the bike's model frame is the vehicle's (the model is rooted at veh+0x60 
 forward, +x the vehicle's LEFT (the stock convention: te_ik_l, the left hand's IK bone, is at +x; the drill notes:
 "+X 为车左"). The sidecar is on the right: x < 0.
 
-What is built (docs/sidecar-re.md §2), all from primitives (pylib/procmesh.py) in the bike's own material (its paint,
+What is built (docs/re/sidecar-re.md §2), all from primitives (pylib/procmesh.py) in the bike's own material (its paint,
 its dark metal and its black, each one even patch of the bike's own texture: nothing is copied in):
   * the tub (TUB): a boat-shaped body in the way of the wartime sidecars (BMW R75, Ural): a plan of a superellipse
     (TUB_HALF_WIDTH wide each side of TUB_X, a sharp nose at TUB_NOSE, a blunt tail at TUB_TAIL), straight sides down
@@ -29,7 +29,7 @@ its dark metal and its black, each one even patch of the bike's own texture: not
   * the marker bone MARKER_BONE (kind 3, no geometry) at GUNNER_POINT: what tells the plugin a sidecar bike from a
     stock Freed bike, and where its gunner stands.
 Everything new is skinned to the stock `body` bone (one influence): it moves with the bike's body and needs no pose
-of its own (a bone the vehicle's animation does not know is never posed on screen: docs/drill-re.md §5.4).
+of its own (a bone the vehicle's animation does not know is never posed on screen: docs/re/drill-re.md §5.4).
 
 The collision (build_collision): the bike's chassis is the ragdoll's RagDollProxys.body compound (14 convex hulls, the
 proxy frame = the model frame less the body bone's bind, BODY_PROXY). One hull, FLOOR_HULL (the rear seat's top cover,
@@ -38,7 +38,7 @@ its inner floor (pylib/hkshape.py: the hull built again with its own mass proper
 box and mass properties follow. The hull is turned half round its long axis on the way
 (x and y negated: a rotation, not a mirror): its flat bottom face becomes the slab's top, the floor the gunner stands
 on. The tub's walls are drawn only (one convex hull cannot hold a hollow; a wall a soldier stands between would
-squeeze their capsule, and the plugin holds them in the tub anyway: docs/sidecar-re.md §2). Nothing else in the file
+squeeze their capsule, and the plugin holds them in the tub anyway: docs/re/sidecar-re.md §2). Nothing else in the file
 changes (the other hulls, the bodies, their mass distributions: the bike weighs and balances as before).
 """
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""The woods of a real place as map packs and props (pylib/worldsurface.py woods; docs/streamworld-data.md section 10).
+"""The woods of a real place as map packs and props (pylib/worldsurface.py woods; docs/notes/streamworld-data.md section 10).
 
 Every tree here is made by this file (no downloaded model). One pack for all places, TREES_PACK, holds the near models: six single
 trees and the clumps, one a slope step. An object is one part: its trunks are the collision, its hull (the AI's obstacle and the
@@ -38,7 +38,7 @@ TEX = 128
 SIZES = ((11.0, 0.32, 4.0, 0.30), (14.0, 0.42, 4.8, 0.34), (8.5, 0.24, 3.2, 0.28),
          (15.0, 0.30, 3.0, 0.14), (19.0, 0.38, 3.5, 0.20), (11.0, 0.24, 2.4, 0.10))
 LEAF = ('leaf_a', 'leaf_b', 'leaf_a', 'needle', 'needle', 'needle')
-# albedo: about 0.45 of the colour meant on screen (the building textures' gains, docs/streamworld-buildings.md)
+# albedo: about 0.45 of the colour meant on screen (the building textures' gains, docs/notes/streamworld-buildings.md)
 COLOURS = {'leaf_a': (40, 53, 24), 'leaf_b': (32, 46, 22), 'needle': (24, 38, 23), 'bark': (46, 38, 30)}
 DUR_TREE = 60.0                  # the durability of one tree; a clump has it once a tree
 
@@ -212,9 +212,9 @@ def durability(kind: int) -> float:
     return DUR_TREE * len(members(kind, 0))
 
 
-def _debris(kind: int, slope: int) -> building_hk.Debris:
+def _debris(kind: int, slope: int, *, stem: str | None = None) -> building_hk.Debris:
     """A piece a tree, its body the box of the trunk and the crown's core."""
-    name = f'{building_hk.part_stem(stem_of(kind, slope))}_hk'
+    name = f'{building_hk.part_stem(stem or stem_of(kind, slope))}_hk'
     bones, bodies, children, parts = [], [], [], []
     for k, (foot, one) in enumerate(members(kind, slope)):
         bone = f'{name}{k:03d}'

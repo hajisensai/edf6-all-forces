@@ -1,9 +1,9 @@
 // airdrop.cpp: a support vehicle delivered by the plugin's transport helicopter in the game's own container (the stock Air
-// Raider request's: docs/airdrop-vehicle-re.md). The user, 2026-10-09: "运输机还要能空投载具". One helicopter, one
+// Raider request's: docs/re/airdrop-vehicle-re.md). The user, 2026-10-09: "运输机还要能空投载具". One helicopter, one
 // container, one vehicle: it flies to the point and hovers over it (heli.cpp HeliFerry), lets the container go and
 // leaves; the container falls, settles and makes the vehicle, empty (team 5: anyone may board it), with its own mission
 // setup applied.
-// Online as the stock chain is (airdrop_protocol.h, docs/airdrop-vehicle-re.md section 2.4): every machine makes the
+// Online as the stock chain is (airdrop_protocol.h, docs/re/airdrop-vehicle-re.md section 2.4): every machine makes the
 // container under its copy of the registered helicopter and registers it by the identity derived from the helicopter's;
 // the container then makes and registers the vehicle alike on every machine. The host flies the helicopter and tells the
 // guests where it lets go (channel AFAD).

@@ -8,6 +8,57 @@
 
 namespace terraindig::grass {
 struct Card { float position[3]; std::uint32_t id; };
+// Wind noise from standing trees. Own positions only. Group by 16 m
+// cell so the number of trees elsewhere on a large map does not affect
+// one listener's work. Native tree growth and fall both use world roots.
+class Crowns {
+    using Key=std::pair<float,float>;
+    std::map<Key,std::vector<Card>> cells;
+    static float Bin(float x) noexcept {return std::floor(x/16.f);}
+    static bool Valid(const float* p) noexcept {
+        return p && std::isfinite(p[0]+p[1]+p[2]) && std::fabs(p[0])<1e7f && std::fabs(p[2])<1e7f;
+    }
+public:
+    void Clear() noexcept {cells.clear();}
+    void Grow(const float* p) {
+        if(Valid(p))cells[{Bin(p[0]),Bin(p[2])}].push_back({{p[0],p[1],p[2]},0});
+    }
+    void Fell(const float* p) noexcept {
+        if(!Valid(p))return;
+        for(float x=Bin(p[0]-.3f);x<=Bin(p[0]+.3f);x+=1.f)
+            for(float z=Bin(p[2]-.3f);z<=Bin(p[2]+.3f);z+=1.f) {
+                auto it=cells.find({x,z});
+                if(it==cells.end())continue;
+                auto& roots=it->second;
+                roots.erase(std::remove_if(roots.begin(),roots.end(),[p](const Card& card) {
+                    const auto* v=card.position;
+                    const float dx=v[0]-p[0],dz=v[2]-p[2];
+                    return dx*dx+dz*dz<=.09f && std::fabs(v[1]-p[1])<1.f;
+                }),roots.end());
+                if(roots.empty())cells.erase(it);
+            }
+    }
+    float Density(const float* p) const noexcept {
+        if(cells.empty() || !Valid(p))return 0.f;
+        float n=0;
+        unsigned tested=0;
+        for(float x=Bin(p[0]-16.f);x<=Bin(p[0]+16.f);x+=1.f)
+            for(float z=Bin(p[2]-16.f);z<=Bin(p[2]+16.f);z+=1.f) {
+                const auto it=cells.find({x,z});
+                if(it==cells.end())continue;
+                for(const auto& card:it->second) {
+                    if(++tested>256)return n;
+                    const auto* v=card.position;
+                    const float dx=v[0]-p[0],dz=v[2]-p[2],h=p[1]-v[1];
+                    const float fall=1.f-(dx*dx+dz*dz)/256.f;
+                    if(fall<=0.f || h< -2.f || h>25.f)continue;
+                    n+=.32f*fall*std::clamp((25.f-h)/12.f,0.f,1.f);
+                    if(n>=1.f)return 1.f;
+                }
+            }
+        return n;
+    }
+};
 // Geometry and original card roots are immutable for this placement/renderer pair.
 // Keep both positive and negative ground matches across successive digs.
 enum class Contact : std::uint8_t { unknown, otherLayer, visible, hidden };
@@ -84,6 +135,26 @@ public:
     }
     bool Suppressed(std::uint32_t id) const {
         return id<count && (hiddenBits[id/64].load(std::memory_order_relaxed)&(std::uint64_t{1}<<(id%64)))!=0;
+    }
+    // Ear-height neighbourhood. Stop as soon as coverage saturates in
+    // dense grass and never count suppressed cards or a different floor.
+    float Density(const float* p) const noexcept {
+        if(!p || !std::isfinite(p[0]+p[1]+p[2]))return 0;
+        constexpr float reach=8.f,full=18.f;
+        const auto z1=Bin(p[2]+reach),x1=Bin(p[0]+reach);
+        float sum=0;
+        unsigned budget=1536;
+        for(auto row=rows.lower_bound(Bin(p[2]-reach));row!=rows.end() && row->first<=z1;++row)
+            for(auto col=row->second.lower_bound(Bin(p[0]-reach));col!=row->second.end() && col->first<=x1;++col)
+                for(const Card& card:col->second) {
+                    if(!budget)return sum/full;
+                    --budget;
+                    const float x=card.position[0]-p[0],z=card.position[2]-p[2],y=card.position[1]-p[1];
+                    if(y>1.5f || y< -4.f || x*x+z*z>=reach*reach || Suppressed(card.id))continue;
+                    sum+=(1.f-(x*x+z*z)/(reach*reach))*(std::min)(1.f,(4.f+y)*.5f);
+                    if(sum>=full)return 1.f;
+                }
+        return sum/full;
     }
     struct Cursor {
         float x0,z0,x1,z1;

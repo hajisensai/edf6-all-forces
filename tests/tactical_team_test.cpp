@@ -1,6 +1,6 @@
 // src/tactical_team.h offline: the fire board and its crowding, the shooters' output rate, guarding the player, the
 // key targets, the weights map, the vehicles' back-off and the soldiers' huddle, and a big battle (3000 enemies, 300
-// shooters) where the side has to spread its fire (docs/feedback-1129-tactical-target.md).
+// shooters) where the side has to spread its fire (docs/feedback/feedback-1129-tactical-target.md).
 #include "tactical_team.h"
 #include <chrono>
 #include <cstdio>

@@ -5,7 +5,7 @@
 // constant groups A-D, the object size. Our own: the instruction-exact site list (src/weapon_records_sites.inc,
 // every row the whole instruction, never a byte scan over a function range), the weapon select screen through two
 // redirected reads instead of a widened copy, and persistence at the game's own save / load / delete instead of a
-// polling thread (src/weapon_records.cpp, docs/loadout-re.md 8.8).
+// polling thread (src/weapon_records.cpp, docs/re/loadout-re.md 8.8).
 //
 // EDF6 keeps per weapon-table row a 12-byte record (u32 flags: bit0 owned, bit1 used, bit2 NEW, bit3 UP; 8 star
 // bytes) at GS+0xEB50+id*12, 0x800 of them: the tail of the save block GS+0x6E68 (0xDCE8 bytes, MAIN.GST), followed
@@ -70,7 +70,7 @@ constexpr unsigned kBlockInit=0xDEDA0,kBlockInitCall=0xD6468;   // the game stat
 constexpr unsigned kOutCalls[]={0x70AF25,0x70B079,0x70B61C,0x70B79C};   // memcpy(record, GS block, 0xDCE8)
 constexpr unsigned kInCalls[]={0x70B23A,0x70B421,0x70B956};            // memcpy(GS block, record, 0xDCE8)
 constexpr unsigned kNewGameCall=0xDB96D;                  // 0xDB920: memcpy(GS block, template, 0xDCE8)
-// A load of the block goes through two copies (docs/loadout-re.md 8.8, 2026-10-26). The load job 0x7C1670 (save
+// A load of the block goes through two copies (docs/re/loadout-re.md 8.8, 2026-10-26). The load job 0x7C1670 (save
 // thread) decodes the file into ITS OWN result buffer: 0x7C1AD1 memcpy([[job+0xB0]+8], decoded, size), never the block.
 // The request's completion 0x7BE970 then copies that buffer into the request's destination: [req+0x90] the block
 // (0x7C05F6 asks with GS+0x6E68), [req+0x98] its size 0xDCE8 (0x7BD7A6 / 0x7BD7AD), only when the status is not an

@@ -11,7 +11,7 @@
 
 namespace crew {
 namespace {
-// The move area manager (docs/map-edge-re.md §1): *(image+0x20B2998) - 8, its box's corners at +0x10 / +0x20. Its centre
+// The move area manager (docs/re/map-edge-re.md §1): *(image+0x20B2998) - 8, its box's corners at +0x10 / +0x20. Its centre
 // is the map's (bigworld.cpp WidenMoveArea keeps it): the lanes start there.
 constexpr std::size_t kMoveArea=0x20B2998,kMoveMin=0x10,kMoveMax=0x20;
 // ms into the mission (as bigworld.cpp's probe): the map's pieces are in by then.

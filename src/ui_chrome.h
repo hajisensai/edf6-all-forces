@@ -1,8 +1,8 @@
 #pragma once
-// The plugin screens' shared chrome (docs/plan-2026-11-28-armory-redesign.md §2 「外框重做」): the stock frame
+// The plugin screens' shared chrome (docs/plans/plan-2026-11-28-armory-redesign.md §2 「外框重做」): the stock frame
 // (ui::HUiMainFrame: the 「选择任务」 title strip, the corner rings, the border, the key hint strip) not drawn while a
 // plugin screen covers the screen, and the top / bottom bars that take its place, the same on every plugin page.
-// Geometry and the hiding rule: src/ui_chrome_logic.h. RE: docs/worldmap-select-re.md §11.3.
+// Geometry and the hiding rule: src/ui_chrome_logic.h. RE: docs/re/worldmap-select-re.md §11.3.
 //  - The frame's own vtable 0x1806D30 (written only by its constructor, 0x8C0958) slot 2 (Draw, at 0x1806D40), the
 //    stock HUiBase::Draw 0x7FA970 there (read and chained). Its update (slot 1, 0x8C12B0) is not touched: its text,
 //    fade and slide go on as stock, only its drawing is left out.

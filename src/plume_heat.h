@@ -1,5 +1,5 @@
 // The exhaust plumes' effect on what they strike (plume_heat.cpp; the physics plume_logic.h, the materials
-// plume_material.h; docs/plume-heat.md). Every flame of the plugin's goes through booster.cpp (JetFlames, NozzleFlames,
+// plume_material.h; docs/notes/plume-heat.md). Every flame of the plugin's goes through booster.cpp (JetFlames, NozzleFlames,
 // FlareFlames), which hands each nozzle's plume here with the throttle it burns at: no caller changes.
 #pragma once
 #include "plume_logic.h"

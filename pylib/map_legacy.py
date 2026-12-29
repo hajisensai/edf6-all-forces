@@ -5,7 +5,7 @@
 mac_from_legacy(old_mac) parses the old MARC leniently (EDF4.1 fills the reserved directory words, old
 data is not 16-aligned), re-lays map.mapb and map.mapo in EDF6's layout and repacks with
 bigmap.Marc.build. Every other member is kept byte-identical and in directory order. Field tables and
-the evidence for them: docs/edf41-map-mac-format.md; tools/selftest.py map_legacy_real checks it against the games.
+the evidence for them: docs/notes/edf41-map-mac-format.md; tools/selftest.py map_legacy_real checks it against the games.
 
 MAPB (old and new writers emit the blocks in the same order; struct sizes and two orders changed):
 * def 0x38 -> 0x3C: a dword inserted at +0x20 (old +0x20.. move to +0x24..; EDF6 writes 0 there for

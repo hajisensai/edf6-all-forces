@@ -1,6 +1,6 @@
 #define _CRT_RAND_S   // object_net.cpp (rand_s) may share this file's translation unit (the native tests)
 // The Sazabi's pose over the object message layer (object_net.cpp; its block: sazabi_net.h State, magic SZBI).
-// docs/sazabi-online.md.
+// docs/notes/sazabi-online.md.
 #include "sazabi_net.h"
 #include "object_net_transport.h"
 #include "edf_layout.h"

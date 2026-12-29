@@ -1,4 +1,4 @@
-// Vehicle shields (docs/feature-vehicle-shield.md; the table pylib/vehicle_shields.py -> src/vehicle_shields.inc): the
+// Vehicle shields (docs/plans/feature-vehicle-shield.md; the table pylib/vehicle_shields.py -> src/vehicle_shields.inc): the
 // rules, pure. A hit spends the shield first and the hull only with what the shield could not take (Absorb, called from
 // inside the stock damage sum: vehicle_shield.cpp); a repair passes through untouched. After `delayMs` without a hit the
 // shield comes back, `regen` points a second, up to full (Regen). Online the vehicle's damage owner (the machine where the
@@ -130,7 +130,7 @@ inline bool SendDue(float shield,float sent,bool everSent,unsigned long long ms,
     const unsigned long long since=ms-sentMs;
     return since>=kHeartbeatMs || (shield!=sent && since>=kSendMinMs);
 }
-// --- The Tortuga's dome (aura.cpp; docs/feature-vehicle-shield.md "dome"): one pool of durability over the friends
+// --- The Tortuga's dome (aura.cpp; docs/plans/feature-vehicle-shield.md "dome"): one pool of durability over the friends
 // inside its radius. A hit on a friend inside is settled on the friend's damage owner, so every machine takes from the
 // pool what its own hits take and tells the others its running total (DOME, object_net.h tag 15, to the Tortuga's
 // copies); the pool left is the full pool less every machine's total. A machine's total only grows (a message is

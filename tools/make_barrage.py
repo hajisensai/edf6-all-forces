@@ -1,4 +1,4 @@
-"""Writes the long-range barrages' round files (src/barrage.cpp, docs/plan-2026-10-25-strikes.md, pylib/vcobjects.py
+"""Writes the long-range barrages' round files (src/barrage.cpp, docs/plans/plan-2026-10-25-strikes.md, pylib/vcobjects.py
 BARRAGE_*) into <game>/Mods/OBJECT:
 
   EDF6VC_BARRAGE_ROUND.SGO   a barrage's round: the missions' indirect fire rocket with no gravity and a long life (the

@@ -1,5 +1,5 @@
 // The turret camera's math (src/turretcam.h) checked without the game:
-//  - the turret command against the stock axis step (tcam::AxisStep, 0x5FBC00 as docs/camera-re.md §5 gives it) over a
+//  - the turret command against the stock axis step (tcam::AxisStep, 0x5FBC00 as docs/re/camera-re.md §5 gives it) over a
 //    grid of the axis params (brake 0.015..1.2, accel 0.015..1; top rate 0.3..3 rad/s) and errors from 1 to 170 deg: it
 //    reaches the want without overshooting more than kOvershootDeg (or a quarter frame's turn at the top rate), within the time the stock top rate needs plus the lag's settling;
 //    a full-circle axis takes the short way round; a want past the axis' end stops at the end; a camera sweeping at

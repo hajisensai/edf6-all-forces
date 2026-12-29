@@ -1,7 +1,7 @@
-// The gun stabilizer's math (stab.cpp; README 炮管稳定器; docs/camera-re.md §7), kept apart from the game so that
+// The gun stabilizer's math (stab.cpp; docs/manual 炮管稳定器; docs/re/camera-re.md §7), kept apart from the game so that
 // tools/stab_check.cpp can check it off it (no EDF.dll in here).
 //  - A frame: the world rows of a gun's mount (the hull's rows at veh+0x60: row 0 the local x, row 1 up, row 2 the
-//    nose), the aim's axes in it as the stock code has them (docs/nix-re.md §3, 0x5FACD0): yaw `a` turns the nose toward
+//    nose), the aim's axes in it as the stock code has them (docs/re/nix-re.md §3, 0x5FACD0): yaw `a` turns the nose toward
 //    local +x, the pitch axis is negative up; the gun's local line (sin a cos e, sin e, cos a cos e), e = -pitch.
 //  - The stabilizer (Hold / Step) runs after the stock axis step: it keeps a reference line in the WORLD that the
 //    gun's own command (the step's turn, whoever gave the input) moves, and turns the axes toward that line as seen

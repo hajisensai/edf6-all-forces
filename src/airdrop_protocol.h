@@ -1,6 +1,6 @@
-// The container airdrop online (airdrop.cpp, docs/airdrop-vehicle-re.md section 2.4; the user's rule, 2026-10-20: 「所有功能都要
+// The container airdrop online (airdrop.cpp, docs/re/airdrop-vehicle-re.md section 2.4; the user's rule, 2026-10-20: 「所有功能都要
 // 支持联机」): pure, no game, no transport (tests/airdrop_net_test.cpp runs it).
-// How the stock game does it (docs/online-re.md section 2.3): every machine runs the same delivery chain on its own copy of
+// How the stock game does it (docs/re/online-re.md section 2.3): every machine runs the same delivery chain on its own copy of
 // the carrier (Transporter508), makes its own container under it, and binds the copies by an identity derived from the
 // carrier's (0x776790 of the carrier's network entry and a counter, registered with 0x781950); the container, once let
 // go, makes the vehicle on every machine and registers it by an identity derived from its own (0x5E92B8). The plugin's

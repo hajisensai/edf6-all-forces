@@ -14,7 +14,7 @@
 //  - The bodies: hknpWorld at *(System+0x68)+0x20 (vtable 0x18BC9C0; slot 16 0xDAB170: bodies [+0x18], 0xB0 each,
 //    their number [+0x20]; slot 31 0xDABA20: motions [+0x158], 0x80 each). hknpBody: +0x30 position (float4), +0x50 id
 //    (low 24 bits its index), +0x54 flags (bit 0 static, bit 1 added as dynamic, bit 2 keyframed, bit 3 active), +0x80
-//    motion id. hknpMotion +0x60 linear velocity (w: its cap). docs/gravity-re.md §2.0.2 / §2.0.3.
+//    motion id. hknpMotion +0x60 linear velocity (w: its cap). docs/re/gravity-re.md §2.0.2 / §2.0.3.
 //  - The owner: BodyToObject (0x108260, the body's property key 0) -> SceneObject*, logged as its vtable's RVA.
 //  - The mission's first tick: the first sample where MissionMgr (*(EDF+0x20B28A8)) answers "running" (0x1F68B0).
 //    The scene tick is 0 there; ticks are counted from the first tick after it with a live non-static body (the

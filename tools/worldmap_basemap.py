@@ -1,6 +1,6 @@
 """Developer tool: the world map's base map, NASA Blue Marble Next Generation (topography + bathymetry, December 2004,
 equirectangular) at its full 500 m resolution over the whole Earth, kept OUTSIDE the repository like the model pack
-(docs/plan-2026-11-10-worldmap.md §2).
+(docs/plans/plan-2026-11-10-worldmap.md §2).
 
   python -B tools/worldmap_basemap.py fetch [DIR]     download the eight 500 m tiles (A1..D2) into DIR (default
                                                       D:\\APP\\edf6-models\\worldmap), check their SHA-256, write SOURCE.txt

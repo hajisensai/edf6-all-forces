@@ -1,4 +1,4 @@
-// The NPCs' backpack weapons offline (docs/npc-backpack-re.md): the table (src/npc_pack_table.h), the preset grammar,
+// The NPCs' backpack weapons offline (docs/re/npc-backpack-re.md): the table (src/npc_pack_table.h), the preset grammar,
 // variant and file name that carry one (src/support_loadout.h), and when a soldier uses one (src/npc_backpack.h): the low
 // arc a throw leaves on (checked by flying it), its group, reach, flight time and own blast, the friends where it lands and
 // on its way, a direct weapon's reach, the look, the pace.

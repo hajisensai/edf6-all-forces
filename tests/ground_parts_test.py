@@ -1,4 +1,4 @@
-"""The custom ground vehicle parts (pylib/ground_parts.py, docs/feature-2026-12-01-ground-custom.md): the rules the plugin
+"""The custom ground vehicle parts (pylib/ground_parts.py, docs/plans/feature-2026-12-01-ground-custom.md): the rules the plugin
 shares (src/ground_loadout.h, src/support_loadout.h, tests/ground_loadout_test.cpp runs the same values through the C++
 side), and, with the game, every request against Root.cpk's WEAPONTABLE and its own setup, and the vehicle file of every
 stock request and of every hull under the top request built and checked against its hull.

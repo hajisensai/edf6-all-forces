@@ -4,7 +4,9 @@
 #include "../src/worldmap_tiles.h"
 
 #include <windows.h>
+#include <objbase.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -47,6 +49,13 @@ int wmain(int argc,wchar_t** argv) {
     std::vector<std::uint8_t> bytes;
     TilePixels px;
     Expect(store.Read(0,bytes) && DecodeJpeg(bytes.data(),bytes.size(),px) && px.w==tile && px.h==tile/2,"level 0: the Earth");
+    TilePixels strip;
+    Expect(px.h>2 && DecodeJpegRows(bytes.data(),bytes.size(),1,2,strip) && strip.w==tile && strip.h==2 &&
+           strip.bgra.size()==std::size_t(tile)*2 && std::equal(strip.bgra.begin(),strip.bgra.end(),px.bgra.begin()+tile),
+           "strip matches the corresponding full-image rows");
+    Expect(!DecodeJpegRows(bytes.data(),bytes.size(),0,0,strip) && !strip.h && strip.bgra.empty() &&
+           !DecodeJpegRows(bytes.data(),bytes.size(),unsigned(px.h),1,strip) &&
+           !DecodeJpegRows(bytes.data(),bytes.size(),1,~0u,strip),"invalid strip rejected without partial data");
     const int deepest=levels-1,cols=1<<deepest,rows=1<<(deepest-1);
     int base=0;
     for(int z=0;z<deepest;++z)base+=(1<<z)*(z>0 ? 1<<(z-1) : 1);

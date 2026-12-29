@@ -1,6 +1,6 @@
 // The commander mode (ini CommanderMode, online the host's: host_settings.h CommanderModeInEffect; the player, 2026-11-21:
 // "加一个指挥官模式，没有玩家角色，只有m视角。初始玩家生成换成玩家对应的npc角色。npc全死亡失败";
-// docs/feature-2026-11-21-commander-mode.md). Every player of the mission is a commander:
+// docs/plans/feature-2026-11-21-commander-mode.md). Every player of the mission is a commander:
 //  - its own soldier stays where the mission put it, a command post: NoTarget (+0x380 0x80: the hostile walk 0x5E0F20 and
 //    the locks skip it, as a PvP commander's) and NoHpLoss (+0x380 bit 0, enemy_control.cpp ProtectSource's), set on every
 //    machine for every player, given back when the mode ends;

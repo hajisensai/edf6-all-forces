@@ -50,7 +50,7 @@ MODEL_MDB = drill_model.HOST_MDB          # the host's own model file name, insi
 STOCK_MODEL = ['app:/Object/v505_tank.mrab', MODEL_MDB]
 STOCK_GUN = 'V_505TANK_CANNON01.SGO'
 BIT_FILE = VEHICLE.weapons[0].split('/')[-1].upper()
-# The camera (game_object_camera_setting [0] / [1], docs/drill-re.md §6). The stock ground vehicles put the pivot [0]
+# The camera (game_object_camera_setting [0] / [1], docs/re/drill-re.md §6). The stock ground vehicles put the pivot [0]
 # 1.2..1.5 times their hull's height up (Blacker 4 m over a 2.6 m hull, rescue tank 8 m over 6.7 m, Grape 4 m over
 # 3.0 m; the bikes and cars 0.7 m with [1] 3 m up) and [1] 10..25 m behind. The drill tank was 4.6 m tall with its drill
 # 3.37 m up in front (at 0.8 of its size; 5.74 m and 4.21 m since 2026-10-06, the camera scaled with it): (0, 5.5..5.7, 0)
@@ -76,7 +76,7 @@ BIT = {'AmmoCount': 1.0, 'AmmoDamage': 0.0, 'AmmoExplosion': 0.0, 'AmmoAlive': 1
        'AmmoHitImpulseAdjust': 0.0, 'FireRecoil': 0.0, 'AmmoColor': [0.0, 0.0, 0.0, 0.0]}
 SILENT = ('FireSe', 'AmmoHitSe')            # their volume (entry 2) 0
 NAMES = {'ja': 'ドリル', 'en': 'Drill', 'cn': '鑽頭', 'kr': 'Drill', 'sc': '钻头'}
-# The support's drill transport (docs/insertion-re.md §5, the user: 「地底可以用钻地坦克」): underground the map's infantry
+# The support's drill transport (docs/re/insertion-re.md §5, the user: 「地底可以用钻地坦克」): underground the map's infantry
 # calls (a squad of 4, a platoon of 12, or a composed load of up to 12) drive in aboard it, get off at the point and it
 # drives back (src/support_dispatch.cpp DrillPlan, src/support_spawn.h kSupportDrillTransport: 13 seats, its file name).
 # Its own file: the Air Raider's request keeps its one seat (no squad climbs into the player's drill tank). As the
@@ -145,9 +145,9 @@ def free_spin_bone(blob: bytes) -> bytes:
     """The Blacker's ragdoll binding (the SGO's ragdoll[1], pylib/ragdoll_fit.py) without its one animation_from_ragdoll
     row onto drill_model.SPIN_BONE: stock, `catapi_body` is drawn from the hull's proxy (RagDollProxys.body, offset
     (0, 0.881, 0): the track rig's root, where the Blacker's bind has it). Every frame the game writes such a bone's
-    world from its proxy and clears its compose flag (EDF.dll 0x6EDCA0, docs/artillery-re.md §2), so the drill's bone
+    world from its proxy and clears its compose flag (EDF.dll 0x6EDCA0, docs/re/artillery-re.md §2), so the drill's bone
     was drawn 0.88 m over the hull's origin, turned as the hull: the drill sat 2.5 m low and 4.2 m back inside the
-    hull and never turned whatever local matrix the plugin wrote (docs/drill-re.md §5.6). Without the row the bone is
+    hull and never turned whatever local matrix the plugin wrote (docs/re/drill-re.md §5.6). Without the row the bone is
     animated like any other: its local (the plugin's spin) times `body`'s world. Every other row stays as stock."""
     version, inner = sgo.read(blob)
     if sgo.write_depth_first(version, inner) != blob:
@@ -253,7 +253,7 @@ def check(files: dict[str, bytes], game: vc.Game | None = None) -> None:
     c = sgo.load(data=files[f'OBJECT/{vc.DRILL_CHARGE_FILE}'])
     p = c['indirect_fire_param']
     assert c['xgs_scene_object_class'] == 'DemoIndirectFire' and p[4] == 'SolidBullet01', c
-    # A blast of 3 m or more sets the break-building bit (core init 0x232103: AmmoExplosion >= 3.0, docs/drill-re.md §3).
+    # A blast of 3 m or more sets the break-building bit (core init 0x232103: AmmoExplosion >= 3.0, docs/re/drill-re.md §3).
     assert p[9] >= 3.0 and p[9] == vc.DRILL_CHARGE_RADIUS and p[2] == 1 and c['indirect_fire_damage'] == 0.0, p
 
 

@@ -22,14 +22,14 @@ inline constexpr int kSupportWeaponCount=static_cast<int>(SupportWeapon::count);
 inline constexpr int kSupportRangerWeaponCount=5;
 // The last kind: the X-Morph: Defense powered-suit infantry (EDF6VC_XM_SMALL_INFANTRY[_LEADER].SGO, written by the
 // installer): an AssultSoldier, so a Ranger's class, on the plugin's own model.
-// After it the two new classes' NPCs (docs/plan-2026-11-28-zero-worldline-gear.md stage 6): the Vehicler (ZwVehicler) and
+// After it the two new classes' NPCs (docs/plans/plan-2026-11-28-zero-worldline-gear.md stage 6): the Vehicler (ZwVehicler) and
 // the Rune Blade (ZwRuneBlade), each on its own body EDF6VC_ZW_<CLASS>[_LEADER].SGO (tools/make_zw_classes.py): the stock
 // N601 Ranger template with the class's factory and the class's weapon, so the soldier is that class's clone object
 // (soldier_factory.h ZwType 4 / 5) and the plugin's per-class frame runs on it. Neither carries player weapons
 // (support_net.h kArmsKinds stops before them): the body's own weapon is the class's (the Gyrojet pistol, the rune carbine).
 constexpr bool SupportKindIsZw(SupportWeapon w) noexcept { return w==SupportWeapon::zwVehicler || w==SupportWeapon::zwRuneBlade; }
 inline constexpr int kSupportArmedKindCount=static_cast<int>(SupportWeapon::zwVehicler);
-// Last the Air Raider (docs/air-raider-npc-re.md): Root.cpk has no Air Raider AI template, so its body is the installer's
+// Last the Air Raider (docs/re/air-raider-npc-re.md): Root.cpk has no Air Raider AI template, so its body is the installer's
 // own, EDF6VC_AIRRAIDER[_LEADER].SGO (tools/make_air_raider_npc.py): the stock player Air Raider P508_AIRRADER (class
 // Engineer, its model and EDF6Engineer.cas) with the AI keys the N601 Ranger template has over the player Ranger, and a
 // stock Limpet Detector and Autocannon B marker in its switchable hand set.

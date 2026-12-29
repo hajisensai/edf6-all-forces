@@ -1,9 +1,9 @@
-// The sidecar motorcycle (边三轮摩托, docs/sidecar-re.md): EDF6VC_SIDECAR.SGO (tools/make_sidecar.py), the Freed bike's
+// The sidecar motorcycle (边三轮摩托, docs/re/sidecar-re.md): EDF6VC_SIDECAR.SGO (tools/make_sidecar.py), the Freed bike's
 // class (Vehicle503_Bike) on the bike's model with a sidecar (pylib/sidecar_model.py), told from a stock bike by the
 // marker bone kMarkerBone. One rider drives (the stock seat: the bike, its two machine guns); the other stands in the
 // sidecar and fires their OWN weapons.
 //
-// Why the gunner is no seat (docs/sidecar-re.md §1): a human in any vehicle seat runs the ride state (SoldierBase
+// Why the gunner is no seat (docs/re/sidecar-re.md §1): a human in any vehicle seat runs the ride state (SoldierBase
 // slot 79, 0x5A1660 -> HumanBase 0x57ADF0), whose entry hides and disables every hand weapon (weapon+0xE6C = 0,
 // 0x696150(weapon, 0)) and sets the human's state word +0x5D0 = 0xCD; the weapon loop of the soldier's update
 // (0x59ADD6) pulls a weapon's trigger (weapon+0x139) only with (+0x5D0 & 0x84) == 0, so a seated human never fires
@@ -16,7 +16,7 @@
 //     +0xD50 (a pad's, or an NPC AI's) into the walk's velocity in one call, 0x56D350 at 0x573B72; that call is
 //     redirected here and the stick zeroed first for a held gunner (MoveIntent). The player's stick is kept as an
 //     order to the bike (below);
-//   - they ride along through the walk controller's own one-step velocity (docs/sidecar-re.md §3a): in the same
+//   - they ride along through the walk controller's own one-step velocity (docs/re/sidecar-re.md §3a): in the same
 //     pre-update the game adds a step's velocity to the controller (0x11B8D90: ctrl+0x60 += v, the stock call at
 //     0x573E3A moves a human to a target as (target - position) x 60), the controller's step (0x11B9890, in the
 //     human's update) adds it to the character's velocity for this physics step and clears it (0x11B9A92,
@@ -28,7 +28,7 @@
 //     a gunner who has still drifted kHold off (a snag, a bike moved by other means);
 //   - the tub's floor is solid (the ragdoll's body hull tools/make_sidecar.py moves under it), so they stand on it;
 //     its walls are drawn only (a hollow is no one convex hull; walls round a soldier's capsule would squeeze it),
-//     the hold keeps them inside (docs/sidecar-re.md §2).
+//     the hold keeps them inside (docs/re/sidecar-re.md §2).
 // Getting in: the player's board button by the bike (crew.cpp FindSeatHook asks SidecarBoard first) takes the
 // sidecar when they stand nearer its tub than the saddle's door, or the saddle is not theirs to take. Getting
 // out: the board button again (taken off the button then, so it does not board the saddle) steps them off beside the
@@ -61,6 +61,8 @@
 #include "memory.h"
 #include "online_authority.h"
 #include <atomic>
+#include <algorithm>
+#include "outfit_motion.h"
 #include <cmath>
 
 namespace crew {
@@ -85,13 +87,13 @@ const unsigned char kBikePadSig[]={0x8B,0x80,0xE4,0x00,0x00,0x00,0x33,0xD2,0x41,
 // The human (on foot): the move stick +0xD50 (vec4: -LX, 0, -LY, 1: 0x5706D7), the board button +0xD78 (pad
 // +0x479: 0x57082B; the soldier's update boards on it at 0x59B417, after the pre-update), the character controller
 // +0x680 (warped by 0x11B9870 with an hkTransform, as the ride exit does: 0x57B17C..0x57B187), its carried velocity
-// +0x6B0 (m/s; docs/player-jet-re.md §7), attached / ragdolled +0x39C, a remote copy +0x128 bit 0.
+// +0x6B0 (m/s; docs/re/player-jet-re.md §7), attached / ragdolled +0x39C, a remote copy +0x128 bit 0.
 constexpr std::size_t kHumanMove=0xD50,kHumanBoard=0xD78,kHumanCtrl=0x680,kHumanCarry=0x6B0,kHumanAttach=0x39C,kNetFlags=0x128;
 constexpr std::size_t kHumanState=0x5D0;
 constexpr unsigned kControllerPosition=0x11B8DD0;
 const unsigned char kPositionSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x33,0xC0,0xC7,0x42,0x0C,0x00,0x00,0x80,0x3F};
 constexpr unsigned kMoveIntent=0x56D350,kMoveIntentCall=0x573B72,kWarp=0x11B9870;
-// The walk controller's one-step velocity (docs/sidecar-re.md §3a): 0x11B8D90(ctrl, v) adds v (xyz, m/s) to
+// The walk controller's one-step velocity (docs/re/sidecar-re.md §3a): 0x11B8D90(ctrl, v) adds v (xyz, m/s) to
 // ctrl+0x60; the step 0x11B9890 adds ctrl+0x60 to this step's velocity (0x11B9A92) and clears it (0x11B9CB7). The
 // stock pre-update moves a human to a target by it as (target - position) x kStepRate (0x573E10, the 60.0s at
 // 0x1768E20); the step's gravity is per 1/60 s too (0x11B98EA).
@@ -129,7 +131,8 @@ constexpr int kMaxSidecars=16;
 struct Sidecar {
     ObjRef ref;
     ULONGLONG seen,npcScanAt,loggedAt,throttleAt,frame;
-    bool marked;                  // has the marker bone (else a stock Freed bike: left alone)
+    bool marked;                  // has the marker bone
+    bool parked;                  // empty stationary Freed: support it until the rider takes control
     ObjRef gunner;                // who stands in the sidecar (none: empty)
     bool gunnerPlayer;
     float lastHeight;             // height above the moving tub, not world height
@@ -243,8 +246,79 @@ Sidecar* EntryFor(unsigned char* v,ULONGLONG ms) noexcept {
     return slot;
 }
 
-// The game's warp of a human's character controller to `pos` (an hkTransform: identity turn, `pos`), as the ride
-// state's exit puts a rider down (0x57B16F..0x57B187: 0x97D9D0 copies the 4x4 it builds the same way).
+// Stay on the native visibility path. Let the secondary controller
+// detach its own bodies and rebind them at the new animated pose. Do not
+// set any Havok velocities or change the character's attack skeleton.
+constexpr unsigned kOutfitVisible=0x6B6040,kOutfitRequest=0x6C0836;
+constexpr unsigned char kOutfitCall[]={0x0F,0xB6,0x96,0xD1,0x04,0x00,0x00,0x0F,0x28,0xD0,0x48,0x8B,0xCB,0xE8,0x05,0x58,0xFF,0xFF};
+constexpr unsigned char kOutfitStart[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x83,0xEC,0x30};
+using VisibleFn=void(__fastcall*)(unsigned char*,bool,float);
+bool outfitReady=false;
+SRWLOCK outfitLock=SRWLOCK_INIT;
+outfit::Pending detached;
+std::atomic<stepfresh::Step> lastMove{0};
+// The validated EDF4.1 Wing Diver has four dynamic hair joints (70..73).
+// Measure only the local player's actual palette during an offline probe.
+// Index numbers are diagnostic only. The correction is per controller.
+void TraceOutfit(const unsigned char* control,stepfresh::Step step,bool hold) noexcept {
+    if(!Cfg().debug || !Cfg().gpuFxProbe)return;
+    __try {
+        const auto* h=PlayerHuman();
+        if(!h || !Readable(h,0xAF8+8) || At<const void*>(h,0xAF8)!=control)return;
+        const auto* sk=h+0x900;
+        if(At<std::uint64_t>(sk,0x20)!=99)return;
+        const auto* poses=At<const float*>(sk,0x30);
+        if(!poses || !Readable(poses,99*64))return;
+        float far2=0.f;
+        for(int i=70;i<=73;++i) {
+            float d2=0.f;
+            for(int k=0;k<3;++k) {
+                const float d=poses[16*i+12+k]-poses[16*69+12+k];
+                d2+=d*d;
+            }
+            far2=(std::max)(far2,d2);
+        }
+        Log("OUTFIT pose step=%llu hold=%d active=%d head_gap_m=%.5f",
+            static_cast<unsigned long long>(step),int(hold),int(control[0x204]),std::sqrt(far2));
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+void __fastcall OutfitVisible(unsigned char* control,bool drawn,float distance) noexcept {
+    const auto stamp=lastMove.load(std::memory_order_acquire);
+    if(stamp && control) {
+        const auto now=stepfresh::Now();
+        if(stepfresh::Fresh(stamp,now,outfit::Pending::kExpiry)) {
+            const auto* parts=At<const void*>(control,0x78);
+            AcquireSRWLockExclusive(&outfitLock);
+            const bool holding=detached.Hold(control,parts,now);
+            ReleaseSRWLockExclusive(&outfitLock);
+            if(holding)drawn=false;
+            if(now>=stamp && now-stamp<=6)TraceOutfit(control,now,holding);
+        }
+    }
+    reinterpret_cast<VisibleFn>(image+kOutfitVisible)(control,drawn,distance);
+}
+void ResetOutfitForJump(unsigned char* human,const float* pos) noexcept {
+    if(!outfitReady || !human || !outfit::Jump(reinterpret_cast<const float*>(human+kPosition),pos))return;
+    auto* model=human+0x860;
+    __try {
+        if(!Readable(model,0x4DC) || At<const unsigned char*>(model,0)!=image+0x17C4030)return;
+        auto* secondary=At<unsigned char*>(model,0x298);
+        if(!secondary || !Readable(secondary,0x205))return;
+        const auto* parts=At<const void*>(secondary,0x78);
+        const auto count=At<std::uint64_t>(secondary,0x88);
+        if(!parts || !count || count>1024)return;
+        const auto now=stepfresh::Now();
+        AcquireSRWLockExclusive(&outfitLock);
+        detached.Moved(secondary,parts,now);
+        lastMove.store(now,std::memory_order_release);
+        ReleaseSRWLockExclusive(&outfitLock);
+        if(Cfg().debug && secondary[0x204])Log("OUTFIT rebase step=%llu bodies=%llu",static_cast<unsigned long long>(now),
+             static_cast<unsigned long long>(count));
+        if(secondary[0x204])reinterpret_cast<VisibleFn>(image+kOutfitVisible)(secondary,false,0.f);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// The game's warp of a human's character controller to pos, as the ride exit does.
 void Warp(unsigned char* human,const float* pos) noexcept {
     if(!Finite(pos,3)) {                         // Havok's broad phase never comes back from one (finite.h)
         static std::atomic<unsigned> count{0};
@@ -252,6 +326,7 @@ void Warp(unsigned char* human,const float* pos) noexcept {
         if(WorthALine(n))Log("WARP refused: (%g,%g,%g) is no place (no. %u)",pos[0],pos[1],pos[2],n);
         return;
     }
+    ResetOutfitForJump(human,pos);
     alignas(16) float t[16]={1.0f,0.0f,0.0f,0.0f, 0.0f,1.0f,0.0f,0.0f, 0.0f,0.0f,1.0f,0.0f, pos[0],pos[1],pos[2],1.0f};
     reinterpret_cast<WarpFn>(image+kWarp)(human+kHumanCtrl,t);
 }
@@ -339,7 +414,7 @@ void Hold(Sidecar& s,unsigned char* v) noexcept {
     const bool rising=height-s.lastHeight>kJumpRise;
     s.lastHeight=height;
     if(s.gunnerPlayer && height>kJumpOut && rising) {
-        // In the air the carried velocity keeps its x and z (docs/player-jet-re.md §7): off with the bike's way on.
+        // In the air the carried velocity keeps its x and z (docs/re/player-jet-re.md §7): off with the bike's way on.
         float* carry=reinterpret_cast<float*>(h+kHumanCarry);
         const float* vel=reinterpret_cast<const float*>(v+kChassisVel);
         carry[0]=vel[0];carry[2]=vel[2];
@@ -466,6 +541,10 @@ void __fastcall PassengerBlastDamage(void* damage,const void* target,void* info)
 }
 }  // namespace
 
+void PrepareRideWarp(unsigned char* human,const float* pos) noexcept {
+    ResetOutfitForJump(human,pos);
+}
+
 bool SidecarBulletPass(const void* owner,const void* target,const void* ownerCtrl) noexcept {
     if(!owner || !target || !ownerCtrl || !ok || !Cfg().sidecar)return false;
     PassengerPair match{};
@@ -495,6 +574,15 @@ bool WarpHuman(unsigned char* human,const float* pos) noexcept {
     return true;
 }
 
+bool RecoverHuman(unsigned char* human,const float* pos) noexcept {
+    if(!warpOk || !human || !pos)return false;
+    __try {
+        Warp(human,pos);
+        if(Readable(human+kHumanCarry,16,true))std::memset(human+kHumanCarry,0,16);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
 int SidecarPassengers() noexcept { return riding.load(std::memory_order_relaxed); }
 
 bool IsSidecar(const void* vehicle) noexcept {
@@ -516,9 +604,14 @@ void SidecarFrame(unsigned char* v) noexcept {
         return;
     }
     Sidecar* sp=EntryFor(v,ms);
-    if(!sp || !sp->marked)return;
+    if(!sp)return;
     Sidecar& s=*sp;
     s.seen=ms;s.body=At<const void*>(v,kChassisBody);
+    if(!sp->marked){
+        const auto* vel=reinterpret_cast<const float*>(v+kChassisVel);
+        s.parked=Cfg().enabled && SeatCount(v) && SeatRider(SeatAt(v,0))==Rider::none && Dot(vel,vel)<0.25f;
+        return;
+    }
     if(s.frame==GameFrame())return;
     s.frame=GameFrame();
     if(s.gunner)Hold(s,v);
@@ -619,10 +712,11 @@ std::uintptr_t __fastcall MoveIntent(void* human) noexcept {
 void SidecarLevel(const void* body,float* w) noexcept {
     if(!ok || !Cfg().sidecar || !body || !w)return;
     for(const auto& s:sidecars) {
-        if(s.body!=body || !s.marked)continue;
+        if(s.body!=body || (!s.marked && !s.parked))continue;
         __try {
             const auto v=static_cast<const unsigned char*>(s.ref.obj);
-            if(!s.ref.Is(v))return;
+            if(!s.ref.Is(v) || v[kDead])return;
+            if(!s.marked && (!Cfg().enabled || !SeatCount(v) || SeatRider(SeatAt(const_cast<unsigned char*>(v),0))!=Rider::none))return;
             const float* f=Row(v,2);const float* u=Row(v,1);
             // Level: the world's up with the forward part taken off; the roll is the turn about forward from it to up.
             float lv[3]={-f[1]*f[0],1.0f-f[1]*f[1],-f[1]*f[2]};
@@ -649,6 +743,12 @@ unsigned ProbeWalked() noexcept { return walked.load(std::memory_order_relaxed);
 
 bool InstallSidecar() noexcept {
     __try {
+        if(Matches(kOutfitRequest-13,kOutfitCall,sizeof kOutfitCall) &&
+           Matches(kOutfitVisible,kOutfitStart,sizeof kOutfitStart)) {
+            bool patched=false;
+            outfitReady=edf::RedirectCall(image+kOutfitRequest,image+kOutfitVisible,reinterpret_cast<void*>(&OutfitVisible),patched) && patched;
+        }
+        Log("OUTFIT secondary jump reset=%d at warp",outfitReady ? 1 : 0);
         ok=Matches(kTeamWalk,kTeamWalkSig,sizeof(kTeamWalkSig)) && Matches(kWarp,kWarpSig,sizeof(kWarpSig)) &&
            Matches(kControllerPosition,kPositionSig,sizeof(kPositionSig)) &&
            Matches(0x57B17C,kExitWarpSig,sizeof(kExitWarpSig)) && Matches(0x6746D3,kVelSig,sizeof(kVelSig)) &&
@@ -683,6 +783,9 @@ bool InstallSidecar() noexcept {
 }
 
 void ResetSidecars() noexcept {
+    AcquireSRWLockExclusive(&outfitLock);
+    detached={};lastMove.store(0,std::memory_order_release);
+    ReleaseSRWLockExclusive(&outfitLock);
     for(auto& s:sidecars)s=Sidecar{};
     for(auto& held:boardHeld)held=ObjRef{};
     AcquireSRWLockExclusive(&passengerLock);

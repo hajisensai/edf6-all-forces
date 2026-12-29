@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The round before the WT air layers and the PC exclusions (docs/feature-wt-sound.md).
+# The round before the WT air layers and the PC exclusions (docs/plans/feature-wt-sound.md).
 DEFAULT_OLD = '64ddb7be'
 
 

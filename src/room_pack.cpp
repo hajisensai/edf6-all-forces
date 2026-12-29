@@ -21,7 +21,7 @@
 
 namespace crew::roompack {
 namespace {
-// --- EDF.dll (TimeDateStamp 0x678CCB46; docs/pack-switch-re.md §7) ---
+// --- EDF.dll (TimeDateStamp 0x678CCB46; docs/re/pack-switch-re.md §7) ---
 // The room's pack list's mode filter: std::function<bool(const GameDataMgr::Mode*, bool& current, bool&)>'s _Do_call,
 // slot 2 of the lambda's _Func_impl vtable. Its capture +8 is the room's content id; it sets `current` to that id ==
 // the mode's (mode +0x10, its virtual base's +0x74) and answers whether the mode is an online one (+0x68 != 0): the

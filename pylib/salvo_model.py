@@ -1,4 +1,4 @@
-"""The Arsenal Bird's models (武库鸟, docs/feature-support-jet-models.md §6.6): the airframe and its M101 drone out of the ACE
+"""The Arsenal Bird's models (武库鸟, docs/plans/feature-support-jet-models.md §6.6): the airframe and its M101 drone out of the ACE
 COMBAT 7 mod "Arsenal Bird (AIAS)" (never in the repository), two archives built at install from the model folder
 tools/arsenal_blend.py or tools/prep_arsenal_bird.py makes and the player's own Root.cpk:
 

@@ -3,6 +3,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
+// D1 的 meta.changes 把触发器写的行也算进去（decisions 每写一行再加一次 revision），node:sqlite 的 run().changes 不算。
+function changesOf(db, run) {
+  const total = () => Number(db.prepare('SELECT total_changes() AS n').get().n);
+  const before = total();
+  run();
+  return total() - before;
+}
+
 export function d1() {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
@@ -11,7 +19,7 @@ export function d1() {
     bind: (...a) => stmt(sql, a),
     first: async () => plain(db.prepare(sql).get(...args)),
     all: async () => ({ results: db.prepare(sql).all(...args).map(plain) }),
-    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
+    run: async () => ({ meta: { changes: changesOf(db, () => db.prepare(sql).run(...args)) } }),
     exec: () => db.prepare(sql).run(...args),
   });
   return {
@@ -20,7 +28,7 @@ export function d1() {
     batch: async (list) => {
       db.exec('BEGIN');
       let out;
-      try { out = list.map((s) => ({ meta: { changes: Number(s.exec().changes) } })); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+      try { out = list.map((s) => ({ meta: { changes: changesOf(db, () => s.exec()) } })); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
       return out;
     },
   };

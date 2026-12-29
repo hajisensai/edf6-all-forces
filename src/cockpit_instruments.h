@@ -24,7 +24,7 @@ inline fpview::M4 ShellPose(const fpview::M4& original,unsigned mask,int seat) n
     return fpview::Collapse(origin);
 }
 
-// The panoramic cockpit (pylib/cockpit_kits_mech.py panoramic pods; docs/feature-panoramic-cockpit.md). A panoramic
+// The panoramic cockpit (pylib/cockpit_kits_mech.py panoramic pods; docs/plans/feature-panoramic-cockpit.md). A panoramic
 // seat's kit rides vc_pan_<seat> instead of the vehicle's own bone, so the local rider's draw can fold every bone of
 // the vehicle's own (its hull: nothing of it stands between the eye and the world) and keep the seat and its screens.
 // Its pod's walls are the screen: tiles vc_boot_<seat>_<step>_<kind> (kind 0 the dark tile, 1 its glow, a hair nearer

@@ -1,5 +1,5 @@
 """The streamed props' tick (src/streamworld_props.cpp StreamWorldPropsTick) leaves no frame of nothing where a single
-should stand, and counts what the frame's draw shows (docs/streamworld-props.md §3.6, §9 `SWPTEST near`):
+should stand, and counts what the frame's draw shows (docs/notes/streamworld-props.md §3.6, §9 `SWPTEST near`):
 
 - the near singles not placed are counted after AttachStep, not in Wants: a prefetched block published this tick is
   attached in it (`SWPROP ready ... ticks=0`), so a count before the attach called its singles missing for a frame the
@@ -183,6 +183,11 @@ check(srcscan.order(tick, 'UnseenStep', 'WardStep', 'Wants') and re.search(r'Uni
 owed = srcscan.function(src, 'ObstacleStep')
 check(src.count('aiobstacle::Register(') == 1 and owed and srcscan.before(srcscan.code(owed), 'RingTakes(', 'Register('), 'an obstacle is told only while the AI\'s ring has room')
 check(srcscan.order(tick, 'AttachStep', 'ObstacleStep') and 'it.owed' in srcscan.function(src, 'ObstacleGone'), 'told after the attaches; one gone before is not told')
+check(srcscan.order(owed, 'Alive', 'ObstacleGone', 'Register') and
+      srcscan.before(srcscan.code(owed), 'kObjDestroyed', 'Register('),
+      'a previously queued hull is rechecked after waiting for space in the AI ring')
+check('groundRun' in srcscan.code(srcscan.function(src, 'GraphsOf')),
+      'graph metadata is looked up again on a restart even if the frame number was reused')
 look = srcscan.function(src, 'LookAtPlayer')
 check(look and srcscan.calls(look, 'StreamWorldAboard') and 'kDead' in srcscan.masked(look) and '0x380' not in src,
       'aboard by the vehicle itself, not the flag the command view sets on foot too; the dead are not moved')
@@ -210,7 +215,7 @@ testground = open(os.path.join(ROOT, 'testrange', 'gen.py'), encoding='utf-8').r
 check(re.findall(r'CreatePlayer\("([^"]*)"\)', places) == ['player'] and 'L"player"' in points, 'the places start where mission_point.h looks')
 check("p.name == 'プレイヤー'" in testground and 'L"プレイヤー"' in points, 'the test range too')
 
-# --- a fall another machine reports (docs/streamworld-props.md §5): played on the one standing here ---
+# --- a fall another machine reports (docs/notes/streamworld-props.md §5): played on the one standing here ---
 # Marks once set `none` on it as well, which FollowStep passes over: a tree or a one-storey house felled elsewhere stood here on.
 follow = srcscan.function(src, 'FollowStep')
 check(follow and srcscan.calls(follow, 'RoomFall') and srcscan.calls(srcscan.function(src, 'RoomFall'), 'FallOf') and srcscan.calls(follow, 'ForceDestroy'), 'FollowStep asks sp::FallOf (the one rule, checked offline)')
@@ -222,14 +227,35 @@ check(srcscan.order(settle_ := srcscan.function(src, 'Settle'), 'FreeItem', 'Bac
 # The soldiers' AI is the host's: opened only with the block's items, a building felled beside a far guest was gone round for good.
 apply = srcscan.code(srcscan.function(src, 'StreamWorldPropsState') or '')
 check('groundAsk.push_back(' in apply, 'a state event asks for its ground by the prop id')
+take = srcscan.function(src,'TakeTable')
+install = srcscan.function(src,'InstallTable')
+handover = open(os.path.join(ROOT,'src','streamworld_earth_handover.inc'),encoding='utf-8').read()
+earth_step = srcscan.function(handover,'EarthStep')
+prepare = open(os.path.join(ROOT,'src','streamworld_earth_props.inc'),encoding='utf-8').read()
+reader = srcscan.function(prepare,'ReadEarthWorker')
+check(srcscan.order(take,'LetGoAll','ReleaseSRWLockExclusive','InstallTable') and
+      srcscan.order(earth_step,'BeginTeardown','CanRebind','InstallTable') and
+      'InstallTable(packs);' in srcscan.code(take) and 'InstallTable(job->packs,job.get());' in srcscan.code(earth_step),
+      'new maps and completed survey handovers both activate through InstallTable')
 check('groundWhole=true' in srcscan.code(srcscan.function(src, 'StreamWorldPropsStatesClear') or '').replace(' ', '') and
-      'groundWhole=true' in srcscan.code(srcscan.function(src, 'TakeTable') or '').replace(' ', ''), 'the whole table told again at a map and after a clear')
+      'groundWhole=true' in srcscan.code(install).replace(' ', '') and
+      srcscan.before(srcscan.code(install),'groundWhole=true','++groundRun','if(!table)return;'),
+      'the whole table is re-announced on map load, survey handover and state reset')
+check(srcscan.order(reader,'ReadEarthProps','PreparePlacePacks','Build') and
+      not any(srcscan.calls(reader,f) for f in ('ActivatePlacePacks','InstallTable','LeaseStart')) and
+      srcscan.order(install,'ActivatePlacePacks','Exchange') and
+      'pendingEarth!=earthVisit' in srcscan.code(earth_step) and 'pendingTable!=table' in srcscan.code(earth_step) and
+      'states.Clear(' not in srcscan.code(earth_step) and 'states.Clear(' not in srcscan.code(install),
+      'private index preparation stays off the game thread and activation retains irreversible prop state')
+check(re.findall(r'MakeWorker\([^,]*,\s*threadwatch::(\w+)',srcscan.code(prepare))==['kPlace','kPlace'] and
+      not any(srcscan.calls(prepare+handover,f) for f in ('CreateThread','WaitForSingleObject','WaitOver')),
+      'survey read and deferred retirement use watched workers with no blocking join during play')
 ground = srcscan.function(src, 'GroundStep')
 check(ground and srcscan.calls(ground, 'PropNamed') and srcscan.calls(ground, 'Each'), 'GroundStep goes by the table, not the blocks loaded')
 check(srcscan.order(tick, 'TakeFalls', 'GroundStep'), 'GroundStep runs in the tick')
 check(srcscan.order(ground, 'Fresh', 'TellGround', 'GroundUnder') and not srcscan.calls(ground, 'Reset'),
       'other graphs than those told are told all of it, what stands asked of them; what a kept graph has open is not forgotten')
-check(all('++groundRun' in srcscan.code(srcscan.function(src, f) or '') for f in ('TakeTable', 'ResetStreamWorldProps')) and
+check(all('++groundRun' in srcscan.code(srcscan.function(src, f) or '') for f in ('InstallTable', 'ResetStreamWorldProps')) and
       'groundRun' in srcscan.code(ground or ''), 'a map and a mission are another run to the graphs told')
 tell = srcscan.function(src, 'TellGround')
 check(srcscan.order(tell, 'OpenOk', 'Set'), 'an EDF.dll without the call is asked for nothing: no table gone through tick after tick')
@@ -323,7 +349,9 @@ check(srcscan.before(srcscan.code(srcscan.function(src, 'StreamWorldPropsTick') 
 check(not any(srcscan.calls(srcscan.function(src, f), 'Gate') for f in ('StartBatch', 'BeginBatch', 'FeetStep')), 'StartBatch loads nothing on the game thread')
 check(srcscan.calls(watch, 'WatchShare'), 'WatchStep reads a share of the block a tick, not all of it in one')
 # The packs of the start are asked as the mission loads, and let go only once the blocks hold their own.
-check(srcscan.calls(srcscan.function(src, 'TakeTable'), 'LeaseStart'), 'the start\'s packs are asked with the table')
+check(srcscan.calls(take,'InstallTable') and srcscan.order(install,'Build','Exchange','LeaseStart') and
+      re.search(r'if\s*\(\s*!prepared\s*\)\s*\{[^{}]*LeaseStart\(\);',srcscan.masked(install)),
+      'the initial table requests the starting packs, without replaying that start on a survey handover')
 check(srcscan.order(srcscan.function(src, 'Prefetch'), 'NewBlock', 'DropStart'), 'the start\'s lease goes after the blocks have theirs')
 check(srcscan.calls(srcscan.function(src, 'LetGoAll'), 'DropStart'), 'a map left before its first tick lets the start\'s lease go')
 

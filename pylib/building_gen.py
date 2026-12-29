@@ -1,4 +1,4 @@
-"""Building footprints -> destructible map objects in extra map packs (docs/streamworld-buildings.md).
+"""Building footprints -> destructible map objects in extra map packs (docs/notes/streamworld-buildings.md).
 
 A footprint (pylib/building_footprints.py: rings in the site frame, heights, roof) becomes
   * a MODEL: walls (one quad per ring edge, a concrete skirt below the ground line for slopes), a roof (flat: the polygon
@@ -13,7 +13,7 @@ Footprints of the same shape (rings quantised in their own rectangle frame, heig
 model inside a pack. Packs are cut by the 1024 m stream blocks (pylib/streamworld.py BLOCK), every pack its own textures
 (they bind inside the RAB that opens) and its own name prefix (a name two packs' indexes have is the first pack's).
 
-Frame (docs/streamworld-data.md §3, the ground's: pylib/hires_format.py SiteGround): EDF x = -east (west), y = up,
+Frame (docs/notes/streamworld-data.md §3, the ground's: pylib/hires_format.py SiteGround): EDF x = -east (west), y = up,
 z = north, of the place's origin (right-handed, y up); yaw degrees counter-clockwise seen from above (from +x towards
 -z), the mapb rotation's right-handed R_y; model local (a, b) (east-like, north-like in the rectangle frame) -> (x, z) =
 (a, -b), so a model unturned in the rectangle frame is turned half round in the world: yaw = angle + 180.
@@ -762,7 +762,7 @@ def durability(p: Placed) -> float:
 
 
 def stable_id(cx: int, cz: int, k: int) -> int:
-    """docs/streamworld-objects-re.md §3.6: FNV-1a 64 of (data version, cx, cz, index in the block), little-endian i32s."""
+    """docs/re/streamworld-objects-re.md §3.6: FNV-1a 64 of (data version, cx, cz, index in the block), little-endian i32s."""
     h = 0xCBF29CE484222325
     for b in struct.pack('<4i', DATA_VERSION, cx, cz, k):
         h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
@@ -1106,27 +1106,35 @@ def validate(res: Result) -> list[str]:
                 problems.append(f'{kind} {nm} in {owner[(kind, nm)]} and {p.name}')
             owner.setdefault((kind, nm), p.name)
         rab = mdb.rab_read(p.files[f'{p.name}.RAB'])
-        rab_names |= {f.name for f in rab.files}
-        g = map_resources.collision_groups(p.files[f'{p.name}.MAD'])
-        groups.update(g)
-        for f in rab.files:
-            if f.name.endswith('_hk.mdb'):
-                m = mdb.mdb_read(mdb.cmpl_decompress(f.data))
-                debris[f'{p.name}/{f.name[:-4]}'] = m
-            elif f.name.endswith('.mdb'):
-                m = mdb.mdb_read(mdb.cmpl_decompress(f.data))
-                if len(m.bones) != 1 or len(m.objects) != 1 or not m.objects[0].meshes:
-                    problems.append(f'{p.name}/{f.name}: {len(m.bones)} bones, {len(m.objects)} objects')
-                tex = {t.filename for t in m.textures} - {x.name for x in rab.files}
-                if tex:
-                    problems.append(f'{p.name}/{f.name}: textures not in its own RAB: {sorted(tex)}')
+        pack_rab_names = {f.name for f in rab.files}
+        rab_names |= pack_rab_names
         tf = hkfile.read(bigmap.Marc.parse(p.files[f'{p.name}.MAD']).get('collision.hkt'))
+        g: dict = {}
         for b in hkfile.Physics(tf).bodies():
+            g.setdefault(map_resources.collision_key(b.name), []).append(b)
             # hkcms_build: a compressed mesh, or a compound of them when the mesh needs more than one section; the
             # debris pieces (building_hk) convex
             want = ('hknpConvexShape',) if '_hk.' in b.name else ('hknpCompressedMeshShape', 'hknpCompoundShape')
             if b.shape is None or b.shape.type.name not in want:
                 problems.append(f'{p.name}: body {b.name} shape {b.shape.type.name if b.shape else None}')
+        groups.update(g)
+        for f in rab.files:
+            if f.name.endswith('_hk.mdb'):
+                m = mdb.mdb_read(f.data)
+                debris[f'{p.name}/{f.name[:-4]}'] = m
+            elif f.name.endswith('.mdb'):
+                raw = f.data
+                if raw[:4] != b'MDB0':
+                    problems.append(f'{p.name}/{f.name}: not an MDB model')
+                    continue
+                _ver, _nn, _nt, nb, _bt, no, ot, _nm, _mt, ntx, tt = struct.unpack_from('<11I', raw, 4)
+                mc = struct.unpack_from('<4i', raw, ot)[2] if no >= 1 else 0
+                if nb != 1 or no != 1 or not mc:
+                    problems.append(f'{p.name}/{f.name}: {nb} bones, {no} objects')
+                tex = {mdb._wstr(raw, tt + k * 0x10 + struct.unpack_from('<i', raw, tt + k * 0x10 + 8)[0])
+                       for k in range(ntx)} - pack_rab_names
+                if tex:
+                    problems.append(f'{p.name}/{f.name}: textures not in its own RAB: {sorted(tex)}')
         mapo = dict((n, [c[0] for c in kids]) for n, kids in
                     mapo_hk.read(bigmap.Marc.parse(p.files[f'{p.name}.MAC']).get('map.mapo')))
         for key, m in debris.items():
@@ -1160,7 +1168,7 @@ def validate(res: Result) -> list[str]:
 
 
 def _validate_far(res: Result, owner: dict[tuple[str, str], str]) -> list[str]:
-    """SWPR v3 far (docs/streamworld-props.md §8.2): every member an object of one block, in one group at most; each
+    """SWPR v3 far (docs/notes/streamworld-props.md §8.2): every member an object of one block, in one group at most; each
     low model its own (no building's stem), its mdb in its pack, no _lod / hkt."""
     problems: list[str] = []
     block_of_id = {o['id']: (blk['cx'], blk['cz']) for blk in res.table['blocks'] for o in blk['objects']}

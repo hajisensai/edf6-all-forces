@@ -236,7 +236,7 @@ int main(){using namespace crew;image=static_cast<unsigned char*>(VirtualAlloc(n
   Check(!MissionCrewRiding(vehicle,people[0]),"an uncommitted deployment quiets no one");
   aboard(0,true);MissionCrewQuietTick();Check(!MissionCrewRadarHidden(people[0]),"an uncommitted deployment hides no dot");
  }
- // The crew's player weapons (2026-11-10, the maintainer: 任务乘员 "改成拿玩家武器"; docs/feature-npc-weapon-tier.md 2.4):
+ // The crew's player weapons (2026-11-10, the maintainer: 任务乘员 "改成拿玩家武器"; docs/plans/feature-npc-weapon-tier.md 2.4):
  // the building machine's player's rifle-kind pick (offline this one, online the host), carried by the plan.
  {
   npctier::Arms pick;pick.on=true;pick.id=9;for(auto& st:pick.stars)st=3;   // a rifle row (Minion Buster Burst)

@@ -21,7 +21,7 @@ namespace support_native {
 constexpr unsigned kCreate=0x11945E0,kDelete=0x118A1B0,kPreload=0x7A3780,kTeamCall=0x54EE70,kLevel=0x54E740,kFollow=0x54EC50;
 constexpr unsigned kInitVtable=0x1762068;
 constexpr unsigned kRegister=0x781950,kDeriveId=0x776790;
-// A support soldier's weapon (npc_tier.h; docs/feature-npc-weapon-tier.md). EDF.dll 0x678CCB46 RVAs:
+// A support soldier's weapon (npc_tier.h; docs/plans/feature-npc-weapon-tier.md). EDF.dll 0x678CCB46 RVAs:
 //  - soldier_load_weapon (the human's constructor, 0x594498..0x5944A9): lea r8,[rbp+150h] (the 8 star bytes, memset 5
 //    at 0x59436A); lea rdx,[rbp+188h] (the weapon path, an MSVC std::wstring); mov rcx,r13 (the human); call 0x58F360,
 //    its result unused. The template's first weapon (index 0) is its main one in every kind (Root.cpk: the 14 templates;
@@ -174,7 +174,7 @@ void* __fastcall LoadWeaponHook(void* human,const MsvcWide* path,const void* sta
     return loadWeaponNext(human,&mine,l.stars);
 }
 // A soldier this module made with a player weapon: the attack coefficient a player has (1, the weapon's own damage, as
-// the requester's), not the difficulty's (docs/feature-npc-weapon-tier.md). Every other soldier: the stock one.
+// the requester's), not the difficulty's (docs/plans/feature-npc-weapon-tier.md). Every other soldier: the stock one.
 // Only this mission's live entry for this very object: a dead armed soldier's entry stays until FreeEntry reaches it
 // or the mission resets, and a new object at its address (another control block, objref.h ObjRef) is not it.
 float __fastcall CoefHook(void* gameData,float scale,const void* soldier) noexcept {

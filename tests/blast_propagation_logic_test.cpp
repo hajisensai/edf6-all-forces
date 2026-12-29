@@ -258,6 +258,17 @@ int main() {
         const Body man=HumanBody(100.0f);
         const Vec3 v=TrainPushDv(first,Vec3{1,0,0},echo,man,0.0,1.0);
         Check(v.x>0.0f && v.x<static_cast<float>(PushDv(first,man,0.0,1.0)),"the echo pushes back a little");
+        const Vec3 vRel=TrainPushStepDv(first,Vec3{1,0,0},echo,man,Vec3{20,0,0},0.0,1.0);
+        const Vec3 vRelRest=TrainPushStepDv(first,Vec3{1,0,0},echo,man,Vec3{0,0,0},0.0,1.0);
+        Check(vRel.x<vRelRest.x,"relative-velocity train push shrinks when target already moves with the wind");
+        // Initial human push merges near-simultaneous reflections (<= 60 ms) and leaves late echoes separate.
+        const Body soldier=SoldierBody(80.0f);
+        const CombinedPush sep=TrainInitialHumanPush(first,Vec3{1,0,0},echo,soldier,0.06);
+        Check(sep.mergedMask==0 && sep.dvPeak>1.0,"late echo at +0.2 s is not merged into initial push");
+        Arrivals aNear=a;aNear.s[1].arrival_s=static_cast<float>(first.ta+0.02);aNear.s[1].wind_dir=Vec3{1,0,0};
+        const LaterWaves nearEcho=Later(5.0,10.0,aNear);
+        const CombinedPush merged=TrainInitialHumanPush(first,Vec3{1,0,0},nearEcho,soldier,0.06);
+        Check(merged.mergedMask==1 && merged.dvPeak>sep.dvPeak,"near echo at +20 ms merges into initial push");
     }
     // The runtime's bounds: the stand-in, the wait, the listener's traces.
     {

@@ -9,6 +9,8 @@
 // of spray instead), and from ~900 K a glow of the hot spot and sparks.
 #pragma once
 #include "gpufx_sim.h"
+#include "gpufx_decoration.h"
+#include "gpufx_water.h"
 #include <algorithm>
 #include <cmath>
 
@@ -50,16 +52,18 @@ inline float Smooth(float a,float b,float x) noexcept {
 }
 // What an impact emits a second (each continuous in its inputs).
 struct Rates { float dust,steam,spray,glow,sparks; };
-inline Rates RatesOf(const JetWashEvent& e) noexcept {
+inline Rates RatesOf(const JetWashEvent& e,float wetness=0.f) noexcept {
     const float s=std::clamp(e.strength,0.0f,4.0f);
     const float area=std::clamp(e.radius/3.0f,0.2f,6.0f);
     Rates r{};
     const Surface& m=SurfaceOf(e.surface);
-    r.dust=e.surface==kSurfWater ? 0.0f : 40.0f*s*m.lift*std::sqrt(area);
+    const auto moisture=water::Response(wetness,e.surface==kSurfWater,e.tempK>373.f);
+    r.dust=40.f*s*m.lift*std::sqrt(area)*moisture.dust;
+    r.spray=50.f*s*std::sqrt(area)*moisture.water;
     if(e.surface==kSurfWater) {
         r.steam=60.0f*s*std::sqrt(area)*std::clamp((e.tempK-373.0f)/600.0f,0.0f,1.0f)+8.0f*s*std::sqrt(area);
-        r.spray=50.0f*s*std::sqrt(area);
-    }
+    } else if(e.tempK>373.f)
+        r.steam=36.f*s*std::sqrt(area)*moisture.mist*water::Unit((e.tempK-373.f)/350.f);
     const float hot=Smooth(900.0f,1700.0f,e.tempK);
     if(e.surface!=kSurfWater) {
         r.glow=8.0f*hot*std::sqrt(area);
@@ -127,11 +131,15 @@ JetWashDescs RegisterJetWash(P& pool) noexcept {
 
 // One impact's emission over dt (the debts carry the fractions between frames): returns the particles made. `lod`
 // thins it (the distance, the pool's fill).
-struct JetWashDebt { float dust=0.0f,steam=0.0f,spray=0.0f,glow=0.0f,sparks=0.0f; };
+struct JetWashDebt {
+    float dust=0.0f,steam=0.0f,spray=0.0f,glow=0.0f,sparks=0.0f;
+    unsigned sprayOrdinal=0;
+};
 template<class P>
-int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt) noexcept {
+int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,float dt,float lod,JetWashDebt& debt,
+                 float wetness=0.f,const decor::Views* views=nullptr) noexcept {
     if(!l.Ready() || !(dt>0.0f))return 0;
-    const jetwash::Rates r=jetwash::RatesOf(e);
+    const jetwash::Rates r=jetwash::RatesOf(e,wetness);
     float n[3]{e.normal[0],e.normal[1],e.normal[2]};
     float nl=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
     if(!(nl>1e-4f)){n[0]=0.0f;n[1]=1.0f;n[2]=0.0f;nl=1.0f;}
@@ -156,7 +164,17 @@ int SpawnJetWash(P& pool,const JetWashDescs& l,Rng& rng,const JetWashEvent& e,fl
         int k=static_cast<int>(d);
         d-=static_cast<float>(k);
         k=(std::min)(k,64);
+        if(k<=0)return;
+        const bool liquid=desc==l.spray;
+        const auto drops=liquid && views ? views->At(e.at,1.1f*R,&decor::Stats::spray) : decor::Filter{};
         for(int i=0;i<k;++i) {
+            // Sacrifice only fine droplets. The steam, soil, sparks, hot
+            // spot, ripples and all fractional emission debts remain intact.
+            if(liquid && drops.Omit(debt.sprayOrdinal++ >> 1)) {
+                for(int j=0;j<6;++j)rng.Next(); // angle, radius, speed, 3 velocity draws
+                decor::Skip(pool,rng);
+                continue;
+            }
             const float a=rng.Range(0.0f,6.2831853f);
             const float c=std::cos(a),sn=std::sin(a);
             const float rr=R*rng.Range(rMin,rMax);

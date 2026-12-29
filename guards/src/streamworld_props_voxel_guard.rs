@@ -61,9 +61,9 @@ fn back(s: &Src) -> bool {
 
 fn made_of(s: &Src) -> bool {
     let load = body(s, re!(r"\bStreamWorldPropsMapLoading\s*\("));
-    let bad = load.find("if(t&&!sp::OriginsOf(*t,StreamWorldIsPlace(name),&of,&bad)){");
-    let gone = bad.and_then(|at| after(&load, "StreamWorldObjectsBad();t.reset();}", at));
-    gone.zip(load.find("pendingOrigins=std::move(of);")).is_some_and(|(gone, kept)| gone < kept)
+    let bad = load.find("if(t&&!sp::OriginsOf(*t,StreamWorldIsPlace(name)||bool(surveys),&recipes,&bad)){");
+    let gone = bad.and_then(|at| after(&load, "StreamWorldObjectsBad();t.reset();open.reset();surveys.reset();recipes.clear();}", at));
+    gone.zip(load.find("pendingOrigins=std::move(recipes);")).is_some_and(|(gone, kept)| gone < kept)
         && body(s, re!(r"\bTakeTable\s*\(")).contains("origins=std::move(pendingOrigins);")
         && body(s, re!(r"\bPlaceOne\s*\(")).contains("at.origin=origins[TemplateOf(it)];")
 }
@@ -92,9 +92,9 @@ const RULES: &[Rule] = &[
     Rule { file: PROPS, holds: asked, line: "voxelMarks=voxel::VoxelMarks();", instead: "",
            what: "the tick asks which are broken by voxels before its blocks" },
     Rule { file: PROPS, holds: back, line: "b.marksOf.Forget();", instead: "", what: "a block that is back has its marks worked out again" },
-    Rule { file: PROPS, holds: made_of, line: "pendingOrigins=std::move(of);", instead: "",
+    Rule { file: PROPS, holds: made_of, line: "pendingOrigins=std::move(recipes);", instead: "",
            what: "the buildings are placed with what their recipes say" },
-    Rule { file: PROPS, holds: made_of, line: "StreamWorldObjectsBad();\n            t.reset();", instead: "",
+    Rule { file: PROPS, holds: made_of, line: "StreamWorldObjectsBad();t.reset();open.reset();surveys.reset();recipes.clear();", instead: "",
            what: "a place with a building without one is not as installed" },
     Rule { file: RUNTIME, holds: moved, line: "WorldMoved();", instead: "",
            what: "a move of the origin is told to who keeps where the players are" },

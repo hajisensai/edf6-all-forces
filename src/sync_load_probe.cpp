@@ -1,4 +1,4 @@
-// The synchronous loads on the game thread (sync_load_probe.h; docs/sync-load-re.md).
+// The synchronous loads on the game thread (sync_load_probe.h; docs/re/sync-load-re.md).
 #include "sync_load_probe.h"
 
 #include <Windows.h>

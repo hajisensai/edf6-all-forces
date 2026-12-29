@@ -1,7 +1,7 @@
 // The EDF5 campaign's missions online (2026-10-10: an online EDF5 pack mission stayed black on every machine).
 // Its missions are EDF5's own compiled scripts (MISSION/EDF5_OLD_SCRIPT/<id>/MISSION.BVM), run by EDF.dll's BVM
 // executor; stock EDF6 runs none of them, offline or online. Two of that executor's natives were left without their
-// online half (static, H; docs/edf5-online-re.md):
+// online half (static, H; docs/re/edf5-online-re.md):
 //  - native 0x10 PreloadPlayerResource (0x225E30): online it assigns an empty player list (0x225EA9 call 0x20C5B0 with
 //    rdx = r8 = 0) and returns, so no session player's resources are preloaded. AngelScript's PreloadPlayerResource
 //    (0x1B8CC0) is the same function whole: the same online test, the session's players from the session object
@@ -23,7 +23,7 @@
 // point), but the loop keeps four of three things - spawn offsets on its stack (rbp+0x170..0x1AF, the stack cookie at
 // rbp+0x1B0), pads on its stack (rbp+0x150..0x15F), and the script's player table in the BVM object (+0x168, four
 // 0x18-byte rows, its object list at +0x1C8). Each is given what AngelScript's loop is given for a fifth player and on
-// (EDF6Coop's MultiSlot, which extends that loop: docs/edf5-online-re.md):
+// (EDF6Coop's MultiSlot, which extends that loop: docs/re/edf5-online-re.md):
 //  - its offset normalisation (0x22B490) runs over the four entries only (0x22B470: min(count, 4)),
 //  - players 5.. read their offsets and pads from Edf5BvmPlayerLayout's arrays (0x22B569: r15, r12): the four the
 //    loop finished, then the layout EDF6Coop gives AngelScript's (spawn_layout.h, one source in both plugins); with
@@ -32,7 +32,7 @@
 //    (Table: rows 4.., the same 0x18-byte {object list index, weak_ptr} as the game's, dropped with the object's own
 //    rows, 0x20EB81). The script's natives that read the table by player index read them there (below). The object
 //    list (+0x1C8) and the script's group (0x1F74A0) are vectors and get everyone.
-// The table's readers (1E0000..240000, every use of +0x168/+0x170/+0x178 of the BVM object; docs/edf5-online-re.md):
+// The table's readers (1E0000..240000, every use of +0x168/+0x170/+0x178 of the BVM object; docs/re/edf5-online-re.md):
 //  - 0x21F380, native 1200, the route guide of each of this machine's players (its loop over 0x225290's count, the row
 //    at 0x21F3C2): rows 4.. from the plugin's (the stub computes r8 for them; EDF6Coop's hook at 0x21F3CF bounds the
 //    game's four and is passed by for them),

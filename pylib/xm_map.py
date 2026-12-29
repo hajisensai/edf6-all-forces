@@ -1,4 +1,4 @@
-"""X-Morph: Defense's maps read as a scene of static models (docs/xmorph-maps.md): what pylib/map_build.py writes as an
+"""X-Morph: Defense's maps read as a scene of static models (docs/notes/xmorph-maps.md): what pylib/map_build.py writes as an
 EDF6 map. Read-only over the packs (pylib/xm_pack.py); nothing of the game runs.
 
     MAPS: {EDF map name: XmMap}            the five ported maps (their X-Morph folder by map_dir(): the newest revision)
@@ -31,7 +31,7 @@ How it becomes models:
 
 Frames: X-Morph is +X forward, +Y left, +Z up (xm_model.to_edf: EDF (x, y, z) = X-Morph (y, z, x), a proper rotation).
 A record's rotation in EDF's mapb is degrees about +Y applied as the right-handed R_y (measured on NW_DANTI01's fence
-chains: docs/xmorph-maps.md), and X-Morph's yaw about +Z is the same angle; any tilt and every scale is baked into the
+chains: docs/notes/xmorph-maps.md), and X-Morph's yaw about +Z is the same angle; any tilt and every scale is baked into the
 model's vertices. The map is moved so the centre of its terrain_limits is EDF's origin.
 """
 from __future__ import annotations
@@ -503,7 +503,7 @@ class Reader:
 
     def overlay(self, chunk_path: str) -> None:
         """Chunk `b`: roads, decals, water; drawn only, no collision (is_overlay). Measured on XM_DLC_FRANCE and
-        XM_STORY_JAPAN (docs/xmorph-maps.md): the decals and roads lie 5 to 7.5 cm over the chunk `a` ground (whose
+        XM_STORY_JAPAN (docs/notes/xmorph-maps.md): the decals and roads lie 5 to 7.5 cm over the chunk `a` ground (whose
         collision is its every triangle), so units already stand on them; the water lies on the river ~6 m over the
         riverbed and must not be walkable; the only parts more than 0.3 m over the ground are a few decal corners
         hanging past a cliff edge (1 to 12 vertices a chunk)."""

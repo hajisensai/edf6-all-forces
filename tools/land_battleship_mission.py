@@ -1,4 +1,4 @@
-"""The optional, local Land Battleship mission in the test-range pack."""
+"""Land Battleship Support and Steel Tide in the EDF6 test range."""
 
 from __future__ import annotations
 
@@ -268,7 +268,7 @@ def require_current(mods) -> None:
         landship_revision.require(json.loads(record.read_bytes()).get('revision'), record)
 
 
-def row(root: str) -> dict | None:
+def row(root: str, *, repair_missing=False) -> dict | None:
     mods = Path(root) / 'Mods'
     record = mods / MANIFEST
     if not record.is_file():
@@ -282,6 +282,10 @@ def row(root: str) -> dict | None:
         return None
     if any(modfiles.sha256_file(str(mods / path)) != digest for path, digest in hashes.items()):
         if set(hashes) in FLEETS:
+            # Only a checked installer update will rebuild missing files.
+            # Navigation and other read-only callers must report the damage.
+            if repair_missing and any(not (mods / path).is_file() for path in hashes):
+                return None
             raise ValueError(f'{record}: Steel Tide installation damaged')
         return None
     return {'group': 'range', 'key': KEY, 'map': MAP, 'thumb': 'EDF6/M045',

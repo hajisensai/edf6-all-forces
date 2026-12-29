@@ -1,4 +1,4 @@
-"""The streamed world's site props table (docs/streamworld-props.md §1): Mods/MAP/<MAP>.PROPS beside the map's .STREAM,
+"""The streamed world's site props table (docs/notes/streamworld-props.md §1): Mods/MAP/<MAP>.PROPS beside the map's .STREAM,
 written at install time, read by the plugin (src/streamworld_props_logic.h ParseTable holds the same rules in C++).
 
 A prop is one stock map record placed in the world. The record's shape -- its def (type, SGO with the destruction
@@ -36,7 +36,7 @@ Fixed little-endian; offsets are from the file's start:
              are keyed by it; the room's building ids are 2^63 | id), f64 x, f64 dy, f64 z (world m; dy over the base ground Ground(x, z) of src/streamworld_logic.h, so the
              table holds when the elevation data changes), f32 yaw (radians in [-pi, pi], about +y), f32 scale (1.0:
              stock sizes only), u16 template, u16 flags (0), u32 far group + 1 (0: none); in a bucket by id
-  far groups 40 bytes each (docs/streamworld-props.md §8): f64 x, f64 dy, f64 z (the low model's origin; its block is
+  far groups 40 bytes each (docs/notes/streamworld-props.md §8): f64 x, f64 dy, f64 z (the low model's origin; its block is
              its members' block), f32 yaw, u16 template (a far template: no hull, no entry names, no collision or _hk
              names in any part; never a prop's), u16 flags (0), u32 members (the props naming it, >= 1), u32 reserved
              (0); by block

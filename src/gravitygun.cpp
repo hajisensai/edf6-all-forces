@@ -1,7 +1,7 @@
-// The gravity gun (tools/calls.py EDF6VC_CALL_GRAVITY_GUN; README 重力枪; docs/gravity-re.md §6; the user, 2026-10-20: 「看看这里面的
+// The gravity gun (tools/calls.py EDF6VC_CALL_GRAVITY_GUN; docs/manual 重力枪; docs/re/gravity-re.md §6; the user, 2026-10-20: 「看看这里面的
 // 重力枪，咱们也做一个。要做的话最好让其根据速度和质量造成伤害」): the Air Raider's Laser Guide Kit (Weapon_LaserMarker, vtable
 // 0x17E45E8) told apart by its AmmoHitSizeAdjust (weapon +0x8C4, the bits kGravityMarkBits: tools/call_weapons.py gravity_sgo).
-// The kit draws its beam while the trigger is held and fires no round (its fire slot 16 is a bare ret, docs/gravity-re.md §6),
+// The kit draws its beam while the trigger is held and fires no round (its fire slot 16 is a bare ret, docs/re/gravity-re.md §6),
 // so the plugin adds the rest, through the gravity operations (gravity.h):
 //  - held (+0x13A, the base update's copy of this frame's trigger; +0x13E: in hand): what the beam's line meets within the
 //    kit's reach (AmmoSpeed x AmmoAlive, +0x894 x +0x898) from its muzzle along its aim (+0x170, the owner matrix's forward

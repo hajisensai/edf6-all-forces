@@ -1,4 +1,4 @@
-// A real place's objects as the installer made them (tools/worldbuildings_pack.py, docs/streamworld-buildings.md "安装"):
+// A real place's objects as the installer made them (tools/worldbuildings_pack.py, docs/notes/streamworld-buildings.md "安装"):
 // Mods\MAP\<map>.PACKS lists the map's props table and every map pack file its objects are in, with size and CRC-32.
 //
 //   EDF6 place packs 1

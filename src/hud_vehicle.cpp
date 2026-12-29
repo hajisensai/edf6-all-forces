@@ -454,12 +454,23 @@ void VehicleContacts(void* drawer,void* ctx,Text* text,const float* vp,float wid
 // this beside their outer hull/wing: an origin-centred hint would direct the player to the wrong place.
 void EntranceMark(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,
                   const BoardingEntrance& e,Line* lines,int* at) noexcept {
+    // A seat directly underneath the camera can project below the viewport.
+    // Show the seat just above the native button prompt without repeating its instructions.
+    if(e.entering){
+        Label(text,lines,at,width*0.5f,height*0.73f,1,kLineScale*1.25f,kHud,L"%ls",Tr(Tx::boardingCancel));
+        return;
+    }
+    if(!e.hail && (e.full || e.inReach)){
+        Label(text,lines,at,width*0.5f,height*0.40f,1,kLineScale*1.25f,kHud,L"%ls  %ls",
+              Tr(e.seat==0 ? Tx::seatDriver : e.gun ? Tx::seatGun : Tx::seatOther),
+              e.full ? Tr(Tx::holderTaken) : L"");
+        return;
+    }
     float x,y,depth;
     if(!Project(vp,e.at,width,height,&x,&y,&depth) || x<0.0f || x>width || y<0.0f || y>height)return;
     const float* colour=e.inReach ? kHud : kCyan;
-    Arc(drawer,ctx,x,y,13.0f*s,0.0f,kTurn,2.0f*s,24,colour);
-    Seg(drawer,ctx,x-20.0f*s,y,x-14.0f*s,y,2.0f*s,colour);
-    Seg(drawer,ctx,x+14.0f*s,y,x+20.0f*s,y,2.0f*s,colour);
+    Seg(drawer,ctx,x-9.f*s,y-12.f*s,x,y-3.f*s,2.5f*s,colour);
+    Seg(drawer,ctx,x+9.f*s,y-12.f*s,x,y-3.f*s,2.5f*s,colour);
     const float tx=vec::Clamp(x,160.0f*s,width-160.0f*s),ty=vec::Clamp(y+30.0f*s,30.0f*s,height-30.0f*s);
     const int metres=static_cast<int>(std::ceil(e.distance));
     // Kept on the screen as the 2D line was (clamped in): its place moved there, the plate standing on it.
@@ -468,7 +479,6 @@ void EntranceMark(void* drawer,void* ctx,Text* text,const float* vp,float width,
     const float dx=0.0f,dy=0.0f;
     if(e.hail && e.coming)WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingHailing),metres);
     else if(e.hail){wchar_t key[32];KeyName(Cfg().playerJetHailKey,key,32);WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingHail),key,metres);}
-    else if(e.inReach)WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,L"%ls",Tr(Tx::boardingReady));
     else WorldLabel(text,lines,at,vp,width,height,on,of,dx,dy,1,kLineScale,colour,Tr(Tx::boardingEntry),metres);
 }
 constexpr float kCellW=112.0f,kCellH=48.0f;   // px at 1080 lines: a strip's cell
@@ -718,7 +728,19 @@ void SazabiFlight(void* drawer,void* ctx,Text* text,float width,float height,flo
         HeadingTape(drawer,ctx,region.text,width,height,z,y,lines,at);
     }
     const wchar_t* mode=c.overheat ? Tr(Tx::overheat) : c.guard ? Tr(Tx::sazabiGuard) : c.air ? Tr(Tx::sazabiAir) : L"";
-    Boxes(drawer,ctx,region.text,width,height,z,c.speed,mode,c.overheat ? kRed : kCyan,c.altitude,true,c.climb,lines,at,false);
+    if(c.firstPerson) {
+        Boxes(drawer,ctx,region.text,width,height,z,c.speed,mode,c.overheat ? kRed : kCyan,c.altitude,true,c.climb,lines,at,false);
+        return;
+    }
+    // Keep the space between the shield and the target clear for the swing.
+    const float x=width-102*z,y=height*0.69f;
+    const float* ink=c.overheat ? kRed : c.boosting ? kCyan : kWhite;
+    Rect(drawer,ctx,x-80*z,y-25*z,x+80*z,y+50*z,kPanel);
+    Rect(drawer,ctx,x-80*z,y-25*z,x-77*z,y+50*z,ink);
+    Label(region.text,lines,at,x,y-6*z,1,kLineScale,ink,L"%d km/h",static_cast<int>(std::lround(c.speed*3.6f)));
+    Label(region.text,lines,at,x,y+17*z,1,kLineScale*0.78f,kWhite,L"%d m  %+d m/s",
+          static_cast<int>(std::lround(c.altitude)),static_cast<int>(std::lround(c.climb)));
+    if(mode[0])Label(region.text,lines,at,x,y+37*z,1,kLineScale*0.75f,ink,L"%ls",mode);
 }
 
 void SazabiDock(void* drawer,void* ctx,Text* text,float width,float height,float s,const SazabiCue& c,Line* lines,int* at) noexcept {
@@ -760,7 +782,10 @@ void SazabiDock(void* drawer,void* ctx,Text* text,float width,float height,float
         wchar_t key[32]{},hint[96]{};
         SazabiBinding(c.keys,vk[i],button[i],L"",key,32);
         _snwprintf_s(hint,96,_TRUNCATE,Tr(label[i]),key);
-        if(i==0 && c.swinging)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d/3",Tr(Tx::sazabiTomahawk),c.comboStep);
+        if(i==0 && c.swinging) {
+            if(c.axeCharge>0)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d%%",Tr(Tx::sazabiTomahawk),static_cast<int>(Unit(c.axeCharge)*100));
+            else _snwprintf_s(hint,96,_TRUNCATE,L"%ls %d/3",Tr(Tx::sazabiTomahawk),c.comboStep);
+        }
         if(i==2 && !c.unlimited)_snwprintf_s(hint,96,_TRUNCATE,L"%ls %d%%",Tr(Tx::sazabiThruster),static_cast<int>(Unit(c.thruster)*100));
         Label(region.text,lines,at,width*0.5f+(i-1)*step,dock.footer+10*z,1,kLineScale*0.74f,ink[i],L"%ls",hint);
     }
@@ -771,7 +796,7 @@ void SazabiHud(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     float x,y;
     if(c.hasLock)LockAt(drawer,ctx,vp,width,height,s,c.missileLock>=1.0f ? 2 : 1,c.lock,Unit(c.missileLock),&x,&y);
     SazabiAssistMark(drawer,ctx,vp,width,height,s,c);
-    if(!c.axeFocus) {
+    if(!c.axeFocus && !c.swinging) {
         SazabiReticle(drawer,ctx,vp,width,height,s,c);
         SazabiRange(text,vp,width,height,s,c,lines,at);
     }
@@ -1082,7 +1107,7 @@ void AutoAimBanner(void* drawer,void* ctx,Text* text,float width,float height,fl
     Rect(drawer,ctx,(width-w)*0.5f,by-h*0.5f,(width+w)*0.5f,by-h*0.5f+3.0f*s,banner);
 }
 
-// --- The stock vehicles' HUD (vhud.cpp gathers it; ini StockVehicleHud; docs/hud-re.md §7): for the stock vehicle the
+// --- The stock vehicles' HUD (vhud.cpp gathers it; ini StockVehicleHud; docs/re/hud-re.md §7): for the stock vehicle the
 // player drives or mans, in the helis' green and drawn with the same quads and text (exclusive full screen too):
 //  - each weapon's impact point (StockMarks): a gun's or a cannon's the helis' boresight and pipper where its round
 //    meets the map, or with an enemy under the view the jets' gun sight on it (the pipper where the round passes it, its
@@ -1256,7 +1281,7 @@ void StockMark(void* drawer,void* ctx,Text* text,const float* vp,float width,flo
     if(a.ranged && !a.physicalOnly)FcsLead(drawer,ctx,text,vp,width,height,s,a,a.inReach ? kHud : kHudDim,lines,at);
     PhysicalPaths(drawer,ctx,text,vp,width,height,s,a.path,a.paths,!reticle,lines,at);
 }
-// --- The Proteus (proteus.cpp; README 普罗透斯): its part of the stock vehicle HUD. In the block (StockBlock) up to four
+// --- The Proteus (proteus.cpp; docs/manual 普罗透斯): its part of the stock vehicle HUD. In the block (StockBlock) up to four
 // lines with a bar under some: the stance (and the stagger's progress), the shield (its state, HP and deployed its heat;
 // the HP bar under it), the field (its allies), the driver's missile launcher; the bindings named where the driver has a
 // press to make. The cannons and the launcher themselves are listed with the seat's weapons (vhud.cpp, borrowed mounts).

@@ -1,6 +1,6 @@
 #define _CRT_RAND_S   // object_net.cpp (rand_s) may share this file's translation unit (the native tests)
 // The Proteus's control and shield over the object message layer (object_net.cpp; its block: proteus_net.h State,
-// magic PRNT). docs/proteus-online.md.
+// magic PRNT). docs/notes/proteus-online.md.
 #include "proteus_net.h"
 #include "object_net_transport.h"
 #include "edf_layout.h"

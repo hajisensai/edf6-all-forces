@@ -100,7 +100,7 @@ pub struct LevelConfig {
     /// 友军 HP 系数（0xD7810 / 0xD78D0）。
     pub ally_durability_factor: f32,
     /// 敌怪伤害随有效等级缩放：没有 `by_level.damage` 曲线的武器 × s（默认开：已解出的敌人公式全都随 s 涨，
-    /// 难度只经等级区间起作用——敌人子弹伤害过的 0xD7700 是恒等函数，见 docs/feature-2026-12-14-balance-sim.md）。
+    /// 难度只经等级区间起作用——敌人子弹伤害过的 0xD7700 是恒等函数，见 docs/plans/feature-2026-12-14-balance-sim.md）。
     pub enemy_damage_scales_with_level: bool,
     /// 覆盖援军界面等级表（联机剧情 CONFIG.SGO 成员 7[难度] 元素 6 的原始值）。
     pub support_ui_table: Option<Vec<f32>>,

@@ -38,9 +38,23 @@ THUMB_SIZE = (440, 220)
 SOURCES = (LIST, TEXT, *(f'MISSION/{mid}/{name}' for mid in IDS for name in (*SCRIPTS, IMAGE)))   # an asset pack's paths
 
 
+_THUMB_MEMO: dict[str, bytes] = {}
+
+
 def thumbnail(dds: bytes) -> bytes:
     """4.1's mission picture as EDF6's: 440x220 DXT1, one level (MISSIONLIST.OFFLINE.IMAGE.RAB's). The encoder is ours:
     Pillow writes DXT1 only from 11.2 on and an older one ignores the request (uncompressed RGBA, 8 times the size)."""
+    key = hashlib.sha256(dds).hexdigest()
+    hit = _THUMB_MEMO.get(key)
+    if hit is not None:
+        return hit
+    import mapcache
+    memo = mapcache.Memo('edf41_thumbs')
+    ctx = {'v': 1, 'size': list(THUMB_SIZE), 'sha': key}
+    cached = memo.lookup(key[:16], ctx, mapcache.Recorder(lambda _: None))
+    if isinstance(cached, bytes):
+        _THUMB_MEMO[key] = cached
+        return cached
     import numpy as np
     import texfile
     import texfile_accel
@@ -48,7 +62,10 @@ def thumbnail(dds: bytes) -> bytes:
     w, h = THUMB_SIZE
     pixels = np.asarray(Image.open(io.BytesIO(dds)).convert('RGBA').resize(THUMB_SIZE, Image.Resampling.LANCZOS))
     level = texfile_accel._level(pixels)
-    return texfile._header(w, h, 1, b'DXT1', 0, (0, 0, 0, 0), len(level)) + level
+    out = texfile._header(w, h, 1, b'DXT1', 0, (0, 0, 0, 0), len(level)) + level
+    memo.store(key[:16], ctx, {}, out, trimmed=False)
+    _THUMB_MEMO[key] = out
+    return out
 
 
 class Mission(NamedTuple):

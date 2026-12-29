@@ -1,4 +1,4 @@
-// The new classes' save (src/soldier_save.cpp; docs/plan-2026-11-28-new-classes-impl.md 模块 D, docs/newclass-re/
+// The new classes' save (src/soldier_save.cpp; docs/plans/plan-2026-11-28-new-classes-impl.md 模块 D, docs/re/newclass/
 // inject.md §4, architecture.md §3.3): the pure part. No Windows, no game.
 //
 // The save block (MAIN.GST) is GS+0x6E68, 0xDCE8 bytes (src/weapon_records_logic.h kBlock / kBlockSize: the weapon
@@ -22,7 +22,7 @@ constexpr std::size_t kBlockSize=0xDCE8;              // the save block, as weap
 constexpr std::size_t kLocalPlayers=2;                // this machine's players: two records in the block
 constexpr std::size_t kPlayerStride=0x3E60;           // one player record
 constexpr std::size_t kClassAt=0x28;                  // GS+0x6E90 - GS+0x6E68: the record's current class
-constexpr std::size_t kSlotsAt=0x30;                  // GS+0x6E98: class 0's slot 0 (docs/loadout-re.md)
+constexpr std::size_t kSlotsAt=0x30;                  // GS+0x6E98: class 0's slot 0 (docs/re/loadout-re.md)
 constexpr int kClassSlots=6,kReservedClasses=10;      // per class, per record (0xDEDA0: mov ecx,0xA; 0x18 bytes each)
 constexpr int kRecordClass=9,kRecordSlot=5;           // the slot the real class is kept in
 constexpr std::size_t kRecordAt=kSlotsAt+4u*(std::size_t{kRecordClass}*kClassSlots+kRecordSlot);   // 0x11C

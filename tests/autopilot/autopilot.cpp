@@ -21,9 +21,9 @@
 //    the mode is switched first the way the script's SetMode(int) does it (EnterRangeMode).
 //  - "cycle N [STAY] [reboot|retry]" (with the mission, or once in it): withdraw from the mission STAY seconds (default 20)
 //    after it runs, the pause menu's way, and enter the same mission again, N times in one launch (CYCLE rows; for
-//    the Havok worker reset on the way out: docs/mission-cycle-re.md).
+//    the Havok worker reset on the way out: docs/re/mission-cycle-re.md).
 //    Each entry and way out also logs MEMMAP / HEAPS (where the commit sits); "probe heap N" adds the live allocations
-//    born since the Nth way out, by call path (heap_probe.cpp; mem-3, docs/memloop-re.md).
+//    born since the Nth way out, by call path (heap_probe.cpp; mem-3, docs/re/memloop-re.md).
 //  - "next <row|RM015|M001|range|...> [difficulty] [reboot]" (once in a mission): leave it at once, the cycle's way, and
 //    enter the mission named instead (tools/perfrun.py's legs: several scenarios in one launch). Back in through
 //    HQMain the "mission" way (or ReBoot with "reboot"): the pack's mode switched when it is another one (SetMode), the
@@ -85,6 +85,7 @@ const unsigned char kCoRoutineSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x4
 using CoRoutineFn=void*(__fastcall*)(void*,const std::wstring*);
 CoRoutineFn realCoRoutine=nullptr;
 volatile LONG missionRow=-1,missionDifficulty=1;
+volatile LONG offlineMeasurement=0;
 volatile LONG stayInHq=0;   // "mission ... hq": the pack's mode and row made current, then the HQ menu itself (its pictures)
 volatile LONG rangeContent=-1;   // "mission range": the test range's content id read from the ini (-1: not asked)
 
@@ -197,7 +198,7 @@ bool QueueProbeArgs(const char* text,const char* name,char* out,std::size_t size
     return false;
 }
 
-// "probe swshift <args>" (docs/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
+// "probe swshift <args>" (docs/re/streamworld-re.md §9.1): handed to EDF6VehicleCrew's EDF6VehicleCrew_StreamWorldShiftV1,
 // which queues it for its own game-thread tick. The command file may be read before that plugin is loaded: the arguments
 // wait here and Loop hands them over once its export is there (Loop's thread only).
 using StreamWorldShiftFn=bool(__cdecl*)(const char*);
@@ -235,7 +236,7 @@ void StreamWorldForward() noexcept {
     Log("PROBE streamworld handed over accepted=%d (%s)",fn(streamworldArgs) ? 1 : 0,streamworldArgs);
     streamworldWaiting=false;
 }
-// "probe swobj <args>" (docs/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
+// "probe swobj <args>" (docs/re/streamworld-objects-re.md §4): the same hand-over to EDF6VehicleCrew_StreamWorldObjectsV1.
 char swobjArgs[autopilot::kProbeArgsMax]{};
 bool swobjWaiting=false,swobjNoExportLogged=false;
 void StreamWorldObjectsForward() noexcept {
@@ -252,7 +253,7 @@ void StreamWorldObjectsForward() noexcept {
     Log("PROBE swobj handed over accepted=%d (%s)",objects(swobjArgs) ? 1 : 0,swobjArgs);
     swobjWaiting=false;
 }
-// "probe swprops <args>" (docs/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
+// "probe swprops <args>" (docs/notes/streamworld-props.md §7): the same hand-over to EDF6VehicleCrew_StreamWorldPropsV1.
 char swpropsArgs[160]{};
 bool swpropsWaiting=false,swpropsNoExportLogged=false;
 void StreamWorldPropsForward() noexcept {
@@ -268,6 +269,18 @@ void StreamWorldPropsForward() noexcept {
     }
     Log("PROBE swprops handed over accepted=%d (%s)",props(swpropsArgs) ? 1 : 0,swpropsArgs);
     swpropsWaiting=false;
+}
+// "probe gunpunch <command>" (src/gunpunch_bench.h): the same hand-over to EDF6VehicleCrew_GunPunchBenchV1.
+char gunpunchArgs[160]{};
+bool gunpunchWaiting=false;
+void GunPunchForward() noexcept {
+    if(!gunpunchWaiting)return;
+    const HMODULE m=GetModuleHandleW(L"EDF6VehicleCrew.dll");
+    if(!m)return;
+    gunpunchWaiting=false;
+    const auto run=reinterpret_cast<StreamWorldShiftFn>(GetProcAddress(m,"EDF6VehicleCrew_GunPunchBenchV1"));
+    if(!run){Log("PROBE gunpunch: EDF6VehicleCrew.dll has no EDF6VehicleCrew_GunPunchBenchV1 (an older build)");return;}
+    Log("PROBE gunpunch handed over accepted=%d (%s)",run(gunpunchArgs) ? 1 : 0,gunpunchArgs);
 }
 ULONGLONG slotCheckAt=0;
 void PluginInputTick() noexcept {
@@ -766,7 +779,7 @@ bool EnterRangeMode(unsigned char* gs) noexcept {
 }
 
 // --- "cycle N [STAY] [reboot|retry]": leave the mission and enter the same one again, N times in one launch, the way a
-// player withdraws (docs/mission-cycle-re.md). For the Havok worker reset (EDF6VehicleCrew's HavokMultithread): the
+// player withdraws (docs/re/mission-cycle-re.md). For the Havok worker reset (EDF6VehicleCrew's HavokMultithread): the
 // mission's end frees the scene's resource group (MAINSCRIPT.AS PlayMission_Common: FreeGroup(RESOURCE_GROUP_SCENE)
 // -> FreeResourceGroup(2), EDF+0x70E330), which rebuilds Havok's thread pool (0x118F0A0 at 0x70E38E).
 //  - leaving: the pause menu's "withdraw" (HUiPause, 0x935340) is MissionMgr::End(mgr, MISSION_RESULT_ABORT = 2)
@@ -1155,6 +1168,7 @@ void RunCommand(const char* text) noexcept {
     if(sscanf_s(text,"%31s",word,static_cast<unsigned>(sizeof(word)))!=1)return;
     Log("CMD %s",text);
     if(!std::strcmp(word,"mem"))LogMemory("cmd");
+    else if(!std::strcmp(word,"memmap")){LogMemory("snapshot");LogMemoryMap("snapshot");}
     else if(!std::strcmp(word,"quit")){LogMemory("quit");Quit();}
     else if(!std::strcmp(word,"mission"))AskMission(text);
     else if(!std::strcmp(word,"cycle"))AskCycle(text);
@@ -1231,6 +1245,13 @@ void RunCommand(const char* text) noexcept {
             swpropsWaiting=true;
             Log("PROBE swprops queued for EDF6VehicleCrew (%s)",swpropsArgs);
             StreamWorldPropsForward();
+        }
+        else if(named && !std::strcmp(what,"gunpunch")) {   // "probe gunpunch shot row=<id> tag=<set>" ...
+            const char* args=std::strstr(text,"gunpunch")+8;
+            while(*args==' ')++args;
+            strncpy_s(gunpunchArgs,args,_TRUNCATE);
+            gunpunchWaiting=true;
+            GunPunchForward();
         }
         else if(named && !std::strcmp(what,"voxel"))   // "probe voxel start out=DIR [items=P1,...]" | "probe voxel ack NAME"
             Log("PROBE voxel taken=%d",autopilot::VoxelProbeCommand(image,&Log,&HoldKey,std::strstr(text,"voxel")+5));
@@ -1326,6 +1347,7 @@ DWORD WINAPI Loop(void*) {
         StreamWorldPropsForward();   // first: its walk holds a racetrack asked with it
         StreamWorldForward();
         StreamWorldObjectsForward();
+        GunPunchForward();
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();
@@ -1338,6 +1360,13 @@ DWORD WINAPI Loop(void*) {
     }
 }
 }  // namespace
+
+// A device may be created before the game status singleton exists.
+// Only a pre-launch, hidden, offline mission is eligible at that point.
+extern "C" __declspec(dllexport) bool __cdecl EDF6Autopilot_OfflineRunV1() noexcept {
+    return InterlockedCompareExchange(&offlineMeasurement,0,0)==1 &&
+           InterlockedCompareExchange(&missionRow,0,0)>=0 && !InterlockedCompareExchange(&stayInHq,0,0);
+}
 
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
@@ -1376,7 +1405,8 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!realForeground)realForeground=&GetForegroundWindow;
     if(!realKeyboardState)realKeyboardState=&GetKeyboardState;
     if(!realKeyState)realKeyState=&GetKeyState;
-    Log("BACKGROUND window kept inactive and off screen: %d of 6 import slots",KeepWindowInactive(edf));
+    const int background=KeepWindowInactive(edf);
+    Log("BACKGROUND window kept inactive and off screen: %d of 6 import slots",background);
     Log("BACKGROUND user32 diverted in the whole process: %d entries (aliases once)",KeepDesktop());
     // Windows 11 throttles a process whose window is off screen / occluded: its timer resolution request is ignored
     // (Sleep back to 15.6 ms) and EcoQoS may slow its threads. A player's game is in front and never sees this; the
@@ -1388,9 +1418,11 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     const BOOL unthrottled=SetProcessInformation(GetCurrentProcess(),ProcessPowerThrottling,&throttle,sizeof(throttle));
     Log("BACKGROUND power throttling off (timer resolution kept, no EcoQoS)=%d (error %lu)",unthrottled ? 1 : 0,
         unthrottled ? 0ul : GetLastError());
-    Log("HOOK createCoRoutine=%d",HookCoRoutine());
+    const bool routine=HookCoRoutine();
+    Log("HOOK createCoRoutine=%d",routine);
     LogMemory("load");
     PollCommand();   // a mission asked before the launch, before the script's main loop runs
+    if(background==6 && routine && missionRow>=0 && !stayInHq)InterlockedExchange(&offlineMeasurement,1);
     CloseHandle(CreateThread(nullptr,0,&Loop,nullptr,0,nullptr));
     return true;
 }

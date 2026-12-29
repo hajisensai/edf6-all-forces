@@ -315,7 +315,7 @@ void GunnerSeat() {
     Expect(seat,"an offline mission straight after a closed online one: open");
     Expect(BikeGunnerOutOfMission(true,true) && BikeGunnerOutOfMission(false,true),"an open seat stays open");
 }
-// The commander mode (docs/feature-2026-11-21-commander-mode.md): the host's word, every member's build.
+// The commander mode (docs/plans/feature-2026-11-21-commander-mode.md): the host's word, every member's build.
 void Commander() {
     using namespace crew::hostcfg;
     Expect(CommanderAtSync(false,false,true,false,false,false,5,0) && !CommanderAtSync(false,false,false,true,true,true,0,kFeatures),

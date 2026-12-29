@@ -65,7 +65,7 @@ SUB_POINT = '潜水母艦近５'
 CARRIERS = ('輸送船01', '輸送船02', '輸送船03')
 BEE_POINT = '潜水母艦'
 kDeck = 193.08          # the top of the submarine's collision box over its origin (gen.JETS' sub rigid)
-kSeaY = 14.0            # the sea's surface here: the y of the water areas' messages (docs/water-re.md) as the
+kSeaY = 14.0            # the sea's surface here: the y of the water areas' messages (docs/re/water-re.md) as the
                         # 2026-10-04 run hit the hull (the plugin floats it on the surface it finds anyway)
 kFreeboard = 15.0       # its deck this far over the water (src/subcarrier.cpp kFreeboard)
 kDrop = 12.0            # the player starts this far over the deck

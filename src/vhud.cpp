@@ -2,7 +2,7 @@
 // points too"; ini StockVehicleHud): while the player drives or mans a stock vehicle (any class crew.cpp hooks: the tanks,
 // the Grape and the trucks, the Depth Crawler, the Begaruta / Nix mechs, the bikes, the flak, the Naegling and the
 // howitzer, the Maser...; not the plugin's aircraft and carrier, which have their own), what its seat holds and does,
-// gathered here once a frame on the game thread and drawn by hud.cpp StockVehicleHud (docs/hud-re.md §7):
+// gathered here once a frame on the game thread and drawn by hud.cpp StockVehicleHud (docs/re/hud-re.md §7):
 //  - the vehicle: its kind, its nose and the way its first weapon points (the hull / turret indicator against the
 //    camera's look: CameraRay), its level speed (its own position's change over the game clock), its HP, whether the
 //    seat's gun stabilizer holds it (stab.cpp StabState);
@@ -73,7 +73,7 @@ constexpr std::size_t kWeaponLockRange=0x6D0;
 constexpr std::size_t kAmmoMax=0x248,kReloadFrames=0x20C,kReloadLeft=0xE68,kChargeTime=0x22C,kChargeLeft=0xE7C;
 constexpr std::size_t kCooldown=0xE0C,kAmmoSource=0xF18;
 // What the sight is chosen by (reticle.h Classify), as the weapon loader 0x68A920 stores the SGO: FireInterval (int frames,
-// 0x68CE36), SecondaryFire_Type (int, 0x68D0A4: 1 the game's own scope, docs/zoom-re.md §1), AmmoExplosion (float, 0x68D82F).
+// 0x68CE36), SecondaryFire_Type (int, 0x68D0A4: 1 the game's own scope, docs/re/zoom-re.md §1), AmmoExplosion (float, 0x68D82F).
 constexpr std::size_t kFireInterval=0x36C,kScopeType=0x690,kBlast=0x8B0;
 
 StockHudReadout latest{};
@@ -102,7 +102,7 @@ int PlayerSeatOf(unsigned char* v) noexcept {
 }
 
 // The round loaded between shots (the user, 2026-10-12: 「载具加个装填时间显示」): after a shot the weapon waits +0xE0C
-// frames, set to FireInterval (+0x36C; docs/sound-re.md §9.2), before the next. Shown for a gun laid shot by shot (an
+// frames, set to FireInterval (+0x36C; docs/re/sound-re.md §9.2), before the next. Shown for a gun laid shot by shot (an
 // interval of kShownCycleFrames or more: the tank guns, the howitzers, the long cannons), not a machine gun's 3-5 frames;
 // a wait longer than the interval is no loading (the Proteus' taken-over launcher holds 1e9: proteus.h).
 constexpr std::int32_t kShownCycleFrames=30;

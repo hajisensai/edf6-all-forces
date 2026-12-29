@@ -5,8 +5,8 @@
 //  - the impact charge a ram's blast is picked from (jet_bay.cpp ImpactDamage): the one nearest the hitting part's size;
 //  - the ground vehicles' parts that hit (a hull's front and back, a mech's feet, the Barga's fists), per vehicle class,
 //    and the contact math: a part's box against an enemy's body, the closing speed along the line between them.
-// Sizes are the stock models' (Root.cpk, read offline: the bones' bind boxes, docs/vehicle-ram-re.md §2); masses the stock
-// SGOs' car_base_all_rigid_body[0] where the class has one, else estimates (L, docs/vehicle-ram-re.md §3).
+// Sizes are the stock models' (Root.cpk, read offline: the bones' bind boxes, docs/re/vehicle-ram-re.md §2); masses the stock
+// SGOs' car_base_all_rigid_body[0] where the class has one, else estimates (L, docs/re/vehicle-ram-re.md §3).
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -54,6 +54,10 @@ inline int NearestCharge(const float* radii,const bool* ready,int n,float radius
 }
 
 inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+// Fast IEEE-754 finite/min/max helpers without UCRT _fdtest_inline classification overhead.
+inline bool IsFinite(float x) noexcept { return std::fabs(x)<=3.402823466e+38f; }
+inline float FastMin(float a,float b) noexcept { return a<b ? a : b; }
+inline float FastMax(float a,float b) noexcept { return a>b ? a : b; }
 
 // A part's box: in the vehicle's axes (x aside, y up, z forward: the rows of veh+0x60), its centre `centre` m from its
 // anchor (a bone's origin, or the vehicle's own), `half` m each way.
@@ -125,6 +129,49 @@ constexpr int kProfileCount=static_cast<int>(sizeof(kProfiles)/sizeof(kProfiles[
 // The blast's radius for a part: its footprint's larger half (the part's size; a hull's slab: the hull's half width).
 inline float BlastRadius(const Box& b) noexcept { return b.half[0]>b.half[2] ? b.half[0] : b.half[2]; }
 
+// Broad phase for one rammer. Test the *whole* root-to-lock segment against
+// a conservative union of the moving parts before clipping it in each part's
+// axes. A near miss can matter to the log, so retain those segments too.
+struct BodyBounds {
+    static constexpr float kExtent=16.f,kLimit=262144.f;
+    float lo[3]{kLimit,kLimit,kLimit},hi[3]{-kLimit,-kLimit,-kLimit};
+    bool usable=true;
+
+    explicit BodyBounds(const float* m) noexcept {
+        // Rows of a rigid pose are orthonormal. Even allowing .1 drift
+        // per entry in M M^T, its least eigenvalue is >= .7. Thus any
+        // point in a padded box of diagonal radius <= 10 m is within
+        // 10/sqrt(.7) < 12 m of the centre. Scaled, invalid or otherwise
+        // atypical matrices fall through to the exact test.
+        for(int i=0;i<3;++i)for(int j=0;j<=i;++j)
+            if(!(std::fabs(Dot(m+4*i,m+4*j)-(i==j ? 1.f : 0.f))<=.1f))usable=false;
+    }
+    void Include(const float* centre,const Box& box,float pad) noexcept {
+        float radius2=0.f;
+        for(int j=0;j<3;++j) {
+            const float r=box.half[j]+pad;
+            radius2+=r*r;
+            if(!(std::fabs(centre[j])<=kLimit))usable=false;
+            if(centre[j]-kExtent<lo[j])lo[j]=centre[j]-kExtent;
+            if(centre[j]+kExtent>hi[j])hi[j]=centre[j]+kExtent;
+        }
+        if(!(radius2<=100.f))usable=false;
+    }
+    bool Apart(const float* root,const float* lock) const noexcept {
+        if(!usable)return false;
+        // Beyond the local-world range keep the original floating-point
+        // slab calculations, including for a segment spanning a huge gap.
+        // Test horizontal axes first (X, Z) since they reject ~99% of distant enemies.
+        if(!(std::fabs(root[0])<=kLimit && std::fabs(lock[0])<=kLimit &&
+             std::fabs(root[2])<=kLimit && std::fabs(lock[2])<=kLimit &&
+             std::fabs(root[1])<=kLimit && std::fabs(lock[1])<=kLimit))return false;
+        if((root[0]<lo[0] && lock[0]<lo[0]) || (root[0]>hi[0] && lock[0]>hi[0]))return true;
+        if((root[2]<lo[2] && lock[2]<lo[2]) || (root[2]>hi[2] && lock[2]>hi[2]))return true;
+        if((root[1]<lo[1] && lock[1]<lo[1]) || (root[1]>hi[1] && lock[1]>hi[1]))return true;
+        return false;
+    }
+};
+
 // An enemy's body (the segment from its root to its lock point, world) against a part's box at `centre` (world) in the
 // vehicle's axes `m` (veh+0x60's rows), grown `pad` each way (a lock point sits inside the body, the body reaches past it).
 // True when it is in the box; `at` gets the body's point nearest the part's centre (where the blast goes).
@@ -137,17 +184,20 @@ inline bool Touches(const float* m,const float* centre,const Box& box,float pad,
     for(int i=0;i<3;++i) {
         const float lo=-box.half[i]-pad,hi=box.half[i]+pad,d=b[i]-a[i];
         if(std::fabs(d)<1e-6f) {
-            if(a[i]<lo || a[i]>hi)return false;
+            if(!(a[i]>=lo && a[i]<=hi))return false;
             continue;
         }
-        const float u=(lo-a[i])/d,w=(hi-a[i])/d;
-        t0=std::fmax(t0,std::fmin(u,w));t1=std::fmin(t1,std::fmax(u,w));
-        if(t0>t1)return false;
+        const float invD=1.0f/d;
+        const float u=(lo-a[i])*invD,w=(hi-a[i])*invD;
+        const float mn=FastMin(u,w),mx=FastMax(u,w);
+        if(mn>t0)t0=mn;
+        if(mx<t1)t1=mx;
+        if(!(t0<=t1))return false;
     }
     // The body's point nearest the centre: the segment's parameter of the centre's projection, clamped onto the segment.
     const float d[3]={rb[0]-ra[0],rb[1]-ra[1],rb[2]-ra[2]};
     const float dd=Dot(d,d);
-    const float t=dd>1e-8f ? std::fmin(1.0f,std::fmax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
+    const float t=dd>1e-8f ? FastMin(1.0f,FastMax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
     for(int i=0;i<3;++i)at[i]=root[i]+d[i]*t;
     return true;
 }
@@ -157,7 +207,7 @@ inline float Gap(const float* centre,const float* root,const float* lock) noexce
     const float ra[3]={root[0]-centre[0],root[1]-centre[1],root[2]-centre[2]};
     const float d[3]={lock[0]-root[0],lock[1]-root[1],lock[2]-root[2]};
     const float dd=Dot(d,d);
-    const float t=dd>1e-8f ? std::fmin(1.0f,std::fmax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
+    const float t=dd>1e-8f ? FastMin(1.0f,FastMax(0.0f,-Dot(ra,d)/dd)) : 0.0f;
     const float g[3]={ra[0]+d[0]*t,ra[1]+d[1]*t,ra[2]+d[2]*t};
     return std::sqrt(Dot(g,g));
 }

@@ -1,6 +1,6 @@
 #pragma once
 // 整备 › 载具: left the vehicles by whose they are, middle the picked one with its slots called out, right what it carries;
-// a slot opened there lists everything it can hold (docs/design-2026-12-22-armory-ui.md). Data and rules:
+// a slot opened there lists everything it can hold (docs/plans/design-2026-12-22-armory-ui.md). Data and rules:
 // support_edit_logic.h's VehicleEdit.
 #include "armory_nav.h"
 #include "support_edit_logic.h"

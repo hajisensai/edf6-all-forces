@@ -1,5 +1,5 @@
 // The view distance (视距; the user, 2026-10-05: "raise the game's view distance a little").
-// The game draws the world with two cameras (docs/view-distance-re.md, src/view_clip.h): the near one from 0.1 m to
+// The game draws the world with two cameras (docs/re/view-distance-re.md, src/view_clip.h): the near one from 0.1 m to
 // the LightEnv's FarClipZ (env+0x1A0, 1000 m in every mission) draws the vehicles, soldiers, enemies and the near
 // ground; the far one from DistantViewNearClipZ (env+0x1A4, 500 m) to DistantViewFarClipZ (env+0x1A8, 20000 m) draws
 // only far-render nodes (the far-only scenery: the horizon's mountains, the far ground, the simulator's sky dome).
@@ -339,6 +339,23 @@ void InstallBuildingCullHooks() noexcept {
 } // namespace
 
 bool ViewDepthReady() noexcept { return decalDepthReady.load(std::memory_order_acquire); }
+
+const unsigned char* ActiveDecalCompute(std::size_t& size) noexcept {
+    size=0;
+    if(!image)return nullptr;
+    if(decalDepthInstalled) {
+        // Only published after successful D3D11 creation. The vector is
+        // initialized before the hook and stays immutable thereafter.
+        if(!ViewDepthReady() || decalShader.empty())return nullptr;
+        size=decalShader.size();
+        return decalShader.data();
+    }
+    // Do not guess the original program if a different owner replaced
+    // the factory or any part of the transform/upload contract.
+    if(!NativeDepthContract() || !Readable(image+kDecalShaderBlob,decaldepth::kNativeSize))return nullptr;
+    size=decaldepth::kNativeSize;
+    return image+kDecalShaderBlob;
+}
 
 bool InstallViewDepth() noexcept {
     if(decalDepthInstalled)return true;

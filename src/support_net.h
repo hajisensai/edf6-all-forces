@@ -31,7 +31,7 @@ struct Unit {
 static_assert(sizeof(Unit)%16==0,"every Unit.matrix shares one alignment");
 // The requesting player's weapon for each soldier kind (SupportWeapon order; npc_tier.h PackArms, 0: none): decided by
 // the requester (npc_arms.h LocalRequesterArms) and carried in its request (support_protocol.cpp: the request message's
-// unit fields), so every machine builds the same soldiers (docs/feature-npc-weapon-tier.md).
+// unit fields), so every machine builds the same soldiers (docs/plans/feature-npc-weapon-tier.md).
 constexpr std::uint32_t kArmsKinds=15;
 struct RequesterArms {
     std::uint64_t kind[kArmsKinds]{};

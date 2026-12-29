@@ -38,7 +38,7 @@ void ResetTrailShrink() noexcept;
 // step; RocketWatchSay logs that as a TRAILSHRINK watch line, `when` naming the moment.
 void RocketWatch(const void* round) noexcept;
 void RocketWatchSay(const char* when) noexcept;
-// andryusha.cpp: the Andryusha's incendiary cluster rockets (docs/andryusha-re.md, src/andryusha.h). InstallAndryusha wraps
+// andryusha.cpp: the Andryusha's incendiary cluster rockets (docs/re/andryusha-re.md, src/andryusha.h). InstallAndryusha wraps
 // GrenadeBullet01's update (chained with EDF6AutoTurret's); AndryushaTick (SharedFrameTick) runs the airburst fuses' ground
 // probes and splits the carriers that burst into bomblets (AndryushaBomblet); AndryushaSeat (LauncherFrame, the player
 // on seat 0 of a lofted launcher whose weapon is `weapon`) turns the fuse on VehicleSecondarySwitchKey / -Button and
@@ -51,7 +51,7 @@ int AndryushaSeat(const unsigned char* vehicle,const unsigned char* seat,unsigne
 void AndryushaFrame(unsigned char* vehicle) noexcept;
 void ResetAndryusha() noexcept;
 bool PlayerLauncher(LauncherReadout* out) noexcept;
-// barga_aim.cpp: the Balam's impact marker (docs/feature-barga-aim.md). BargaAimFrame from every vehicle's input (game
+// barga_aim.cpp: the Balam's impact marker (docs/plans/feature-barga-aim.md). BargaAimFrame from every vehicle's input (game
 // thread; only a 501 the player drives reads); PlayerBargaAim the last readout, false with none this step.
 void BargaAimFrame(unsigned char* vehicle) noexcept;
 bool PlayerBargaAim(bargaaim::Readout* out) noexcept;

@@ -1,5 +1,5 @@
 #pragma once
-// The Rune Blade's R4 Ether Barrage Beacon (ZW_EtherBeacon01, tools/zw_weapons.py; docs/airstrike-re.md 「以太炮击信标」):
+// The Rune Blade's R4 Ether Barrage Beacon (ZW_EtherBeacon01, tools/zw_weapons.py; docs/re/airstrike-re.md 「以太炮击信标」):
 // the signal gun's beacon (SmokeCandleBullet01, mark runeblade::Mark::beacon) lands, a rune circle opens there and a row of
 // light pillars falls from the sky along the way it flew: the barrage kind ether (barrage_plan.h), started through
 // BarrageStart on the caller's machine and told to the peers over BRGS as every barrage is; the stock barrage the

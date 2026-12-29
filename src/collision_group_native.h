@@ -1,5 +1,5 @@
 #pragma once
-// The game's own calls on a body's collision filter info (collision_group_logic.h; docs/havok-group-filter-re.md §1).
+// The game's own calls on a body's collision filter info (collision_group_logic.h; docs/re/havok-group-filter-re.md §1).
 // Game thread, or where the game itself calls them.
 #include "collision_group_logic.h"
 #include "edf_layout.h"

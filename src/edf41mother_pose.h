@@ -1,5 +1,5 @@
 // UfoMother301's rest poses (src/edf41mother.cpp), the pure part: what the main CAS player of the hull and of each part must hold
-// before 4.1's class plays its first state. No game needed (tests/edf41mother_pose_test.cpp); docs/feedback-2026-10-17-edf41-mother.md.
+// before 4.1's class plays its first state. No game needed (tests/edf41mother_pose_test.cpp); docs/feedback/feedback-2026-10-17-edf41-mother.md.
 //
 // 4.1 starts no clip at construction for the hull (ctor 0x24ECE0 only looks the player "main" up; its first state 0x252700 plays
 // nothing) nor for a cannon (ctor 0x258070 the same; its first state 0x259CD0 plays nothing until +0x900, then 0x259D20 plays

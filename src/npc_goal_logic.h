@@ -1,5 +1,5 @@
 // The friendly squads' own goals (the user, 2026-12-14: 「我打算给ai做一个"固定ai"」「在ai自己有目标任务（动态的）」
-// 「这个目标会在你操作npc的时候优先执行你的操作」; docs/feature-2026-12-14-npc-goal.md, whose rule table this file is):
+// 「这个目标会在你操作npc的时候优先执行你的操作」; docs/plans/feature-2026-12-14-npc-goal.md, whose rule table this file is):
 // a squad has a goal of its own that changes with the battle, and the player's order goes over it while there is one.
 // Pure: no game, no Windows, no clock of its own (the caller's ms). src/npcai.cpp drives it for the infantry squads,
 // src/npcpost.cpp for the ground vehicles; tests/npc_goal_logic_test.cpp checks it offline; sim/ follows the same table.
@@ -39,7 +39,7 @@ inline const char* Name(Kind k) noexcept {
     return "none";
 }
 
-// The rule table's numbers (docs/feature-2026-12-14-npc-goal.md §2; sim/ uses the same).
+// The rule table's numbers (docs/plans/feature-2026-12-14-npc-goal.md §2; sim/ uses the same).
 inline constexpr std::uint64_t kThinkMs=1000;   // a Step at most this often
 inline constexpr std::uint64_t kDwellMs=5000;   // a dynamic pick (hunt / support) held at least this long
 inline constexpr float kHoldRadius=30.0f;       // m: a hold's / an advance point's default radius

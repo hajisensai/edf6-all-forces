@@ -1,4 +1,4 @@
-// A vehicle's own turrets (StoreSpec::turret, docs/independent-seat-re.md, docs/multi-weapon-keys.md): a gunner seat's
+// A vehicle's own turrets (StoreSpec::turret, docs/re/independent-seat-re.md, docs/notes/multi-weapon-keys.md): a gunner seat's
 // weapon on its own yaw / pitch bones, which the plugin turns. Its seat's rider trains it: the local player toward the
 // centre of their own view, an NPC gunner this machine runs toward its target (SeatTurretsTrain); nobody in it, an auto turret on
 // the machine that runs the vehicle trains itself on the nearest enemy and fires (payload.cpp UnmannedTurretsFire), with

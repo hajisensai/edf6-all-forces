@@ -1,6 +1,6 @@
 """X-Morph: Defense's walkers (pylib/xm_units.py families 'mech' and 'infantry') on an EDF6 host's own skeleton: the host
 keeps its bones, CAS, ragdoll and class (its walk, its aim, its crew and its AI are the game's own), and its geometry is
-the X-Morph unit's, each rigid piece on the host bone that moves like the X-Morph bone it hung on (docs/xmorph-port.md
+the X-Morph unit's, each rigid piece on the host bone that moves like the X-Morph bone it hung on (docs/notes/xmorph-port.md
 「步行单位」).
 
     RIGS[key] -> Rig            which host, and which host bone carries each X-Morph bone (Seg)
@@ -100,7 +100,7 @@ def _leg(xm: tuple[str, str, str], host: tuple[str, str, str], knee: str, sole: 
                    Seg(hankle, (foot, hankle), (f'@ground:{foot}', f'@ground:{sole}')))}
 
 
-# The X-Morph walkers on their hosts (measured 2026-10-30, docs/xmorph-port.md 「步行单位」):
+# The X-Morph walkers on their hosts (measured 2026-10-30, docs/notes/xmorph-port.md 「步行单位」):
 #  - the light mech (4.5 m: legs, a torso, two gun arms held out sideways in the bind pose) on the Begaruta the Air Raider
 #    calls (V504_BEGARUTA_BLUE: Vehicle504_begaruta, the EWEAPON356 request family): hip 2.25 m to its 5.28, x 2.35.
 #    Its shins from the Begaruta's knee (sune0) to its ankle (ashi), over the short second joint (sune1) between them; its

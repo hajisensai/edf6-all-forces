@@ -21,17 +21,17 @@ namespace crew {
 //      ultimate's / barrage's caller sent fallen too: QMRK v3, GRVT/FGUN v4, ULTS v3, BRGS v3, map commands v9, PVEH v3,
 //      enemy control v6 (its projectiles' targets and the Deiroi / monster codecs v2); the support wire keeps v2.
 //   8 (2026-11-08): a support soldier carries the requesting player's weapon one tier below its own and a player's attack
-//      coefficient (docs/feature-npc-weapon-tier.md): a request carries the requester's weapons, a unit its own
+//      coefficient (docs/plans/feature-npc-weapon-tier.md): a request carries the requester's weapons, a unit its own
 //      (support_protocol.cpp, Unit::arms; the support wire keeps v2), every peer builds the soldier with it;
 //      and the support deployment's strike jet, fighter, interceptor and multirole fly bodies of their own in the
 //      model pack's Dreadnought models (jet_internal.h Body::sup*, marks 7061-7064; every machine makes its own copy of a
 //      support aircraft from the plan, so an older build would make the stock-bomber one under another mark).
 //   9 (2026-11-10), several changes in one step. A mission vehicle's crew (the host's player's weapons), a sea rescue's crew (the swimmer's) and the
-//      X-Morph infantry (the Ranger's assault rifles) carry player weapons too (docs/feature-npc-weapon-tier.md 2.4): a
+//      X-Morph infantry (the Ranger's assault rifles) carry player weapons too (docs/plans/feature-npc-weapon-tier.md 2.4): a
 //      crew plan's units carry arms an 8 would build as stock soldiers, an X-Morph arms word an 8 refuses (the support
 //      wire keeps v2).
 //      And the support vehicles' and aircraft's weapons deal a request's damage at the online story's weapon level
-//      cap for the room's difficulty and mission (support_firepower.h, docs/feature-npc-weapon-tier.md §4.1), not the
+//      cap for the room's difficulty and mission (support_firepower.h, docs/plans/feature-npc-weapon-tier.md §4.1), not the
 //      friend attack coefficient: every machine makes its own copy, so an older build's copies would hit by another rule.
 //      And the map's DISMOUNT ALL carries its choice (all but the driver, some classes' riders: map commands
 //      v10, mapcmd_logic.h DismountParamValid), and the squads following a player ride along with that player
@@ -46,7 +46,7 @@ namespace crew {
 //      machine writes the rider's fuse into its copy of the launcher, so its carriers burst and split alike. An older
 //      build ignores the block (seat_net.h) and keeps its copy's impact fuse: its bomblets would fall elsewhere.
 //  11 (2026-11-21): underground an infantry call comes in a drill transport (support_spawn.h kSupportDrillTransport,
-//      resource 0x20100; docs/insertion-re.md §5): an older build's Validate refuses an infantry plan that has a hull, so
+//      resource 0x20100; docs/re/insertion-re.md §5): an older build's Validate refuses an infantry plan that has a hull, so
 //      the transaction would fail with no reason anyone sees.
 //  12 (2026-11-21): every member's own support loadout applies to the supports that member calls (member_config.h): every
 //      member publishes it in the room (EDF6X_VCCFG, room_sync_logic.h; the host's file list EDF6X_VCVARIANTS and the
@@ -87,7 +87,7 @@ namespace crew {
 //      pass under each entry.
 //  26 (2026-11-27): the map command card trimmed (command protocol v12: FAST MOVE / SMOKE retired, BOARD's vehicle in
 //      the request's focus). An older build would send orders the host refuses and board another vehicle.
-//  27 (2026-11-28): the TU-1600 became the Arsenal Bird (docs/feedback-2026-11-28-arsenal-bird.md): the catalog gained its
+//  27 (2026-11-28): the TU-1600 became the Arsenal Bird (docs/feedback/feedback-2026-11-28-arsenal-bird.md): the catalog gained its
 //      drone mode's guard / follow (tools/calls.py ARSENAL_BIRD / _F, JetRole::arsenalCarrier, mark 7071) before its sortie,
 //      so every entry after them moved by two, and a gun drone is its carrier's (jet_spawn.cpp DroneBody: the Arsenal
 //      Bird's resolve to the M101, mark 7072). An older build would read another catalog id and make the gun drone a
@@ -98,16 +98,16 @@ namespace crew {
 //      Role::arsenal: its CarrierSpec's twelve drone places in pairs, eighty launches) and every carrier's drone table
 //      has twelve places (kCarrierDrones; the support drone transaction's slot). An older build would read another
 //      catalog id and another body index, and refuse the Arsenal Bird's places past six.
-//  29 (2026-11-28): the two new soldier classes (docs/plan-2026-11-28-new-classes-impl.md: 4 Vehicler, 5 Rune Blade)
+//  29 (2026-11-28): the two new soldier classes (docs/plans/plan-2026-11-28-new-classes-impl.md: 4 Vehicler, 5 Rune Blade)
 //      travel as themselves in every member's MissionSync record (0x78E9A0 packs GameStatus+0x6E90 as an int, 0x78D0E0
-//      forwards and 0x790600 unpacks it unchecked; docs/newclass-re/online.md). Every machine builds them from its own
+//      forwards and 0x790600 unpacks it unchecked; docs/re/newclass/online.md). Every machine builds them from its own
 //      SoldierInit 4 / 5, its factories and its name-tag table: an older build has none of them and would read the
 //      record's class past the game's four. And every member needs EDF6Coop 2.10.0 (coop_attr.h kRoomCoop*), whose
 //      loadout guard and armor copy know six classes.
 //  30 (2026-11-28): the new classes as support soldiers (support_call.h SupportWeapon::zwVehicler / zwRuneBlade, 17
 //      kinds): the room loadout packs 5 bits a soldier (it was 4) and the preload set's words moved (preload_set_logic.h
 //      soldier0+16, zwVehicle0=96). An older build would read every packed loadout and preload word wrong.
-//  31 (2026-11-28): 准备 in the room (docs/plan-2026-11-28-armory-redesign.md 阶段 5): every member publishes EDF6X_VCRDY
+//  31 (2026-11-28): 准备 in the room (docs/plans/plan-2026-11-28-armory-redesign.md 阶段 5): every member publishes EDF6X_VCRDY
 //      (room_sync_logic.h kKeyArmed) and the host's start waits for every guest's. An older build publishes none: its
 //      guest would hold every start of the room for good.
 //  32 (2026-11-28): the black hole call (src/blackhole.cpp): the map's strikes gained it after the ultimate (calls.STRIKES,

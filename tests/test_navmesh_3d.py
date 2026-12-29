@@ -82,11 +82,11 @@ class NavigationInstallTest(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import Mock
 
+        import land_battleship_mission as pack
         import ledger
         import modfiles
         import rebuild_navigation as nav
 
-        pack = nav.landship
         name = pack.PLAIN
         assets = [f'MAP/{name}.MAC', f'MAP/{name}.MAD', *nav._paths(name).values()]
         files = {path: path.encode() for path in assets}
@@ -137,6 +137,7 @@ class NavigationInstallTest(unittest.TestCase):
 
     def test_dedicated_owner_is_not_a_general_writer(self) -> None:
         from unittest.mock import Mock
+        import land_battleship_mission as pack
         import ledger
         import rebuild_navigation as nav
 
@@ -144,7 +145,7 @@ class NavigationInstallTest(unittest.TestCase):
         maps.names.return_value = ['ANOTHER']
         maps.key.return_value = 'geometry'
         with tempfile.TemporaryDirectory() as root, patch.object(nav.nav_geometry, 'Maps', return_value=maps):
-            ledger.Ledger(root).put(nav.landship.OWNER, 'MAP/ANOTHER.NAVMESH.HKT', b'private')
+            ledger.Ledger(root).put(pack.OWNER, 'MAP/ANOTHER.NAVMESH.HKT', b'private')
             try:
                 with self.assertRaisesRegex(ValueError, 'ANOTHER'):
                     nav.install(root)
@@ -164,13 +165,13 @@ class NavigationInstallTest(unittest.TestCase):
         maps.read.side_effect = lambda name: (name.encode(), str(version[name]).encode())
         version = {'STOCK': 1, 'PORT': 1, 'EDF41': 1}
 
-        def bake(mac, mad, *_):
+        def bake(mac, mad, *_, **__):
             return {ext: mac + mad + ext.encode() for ext in nav.FILES}
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {mapcache.ENV: root + '/cache'}), \
                 patch.object(nav.nav_geometry, 'Maps', return_value=maps), \
-                patch.object(nav.make_map_underlay, 'workers', return_value=1), \
-                patch.object(nav.edf41_maps, 'navigation', side_effect=bake) as cooked:
+                patch.object(nav, '_workers', return_value=(1, 1)), \
+                patch.object(nav.import_navmesh, 'bake_map_navigation', side_effect=bake) as cooked:
             port = 'MAP/PORT.NAVMESH.HKT'
             led = ledger.Ledger(root)
             led.put('edf5dlc', port, b'donor')
@@ -206,11 +207,29 @@ class NavigationInstallTest(unittest.TestCase):
 
 class NvmdMultiSectionTest(unittest.TestCase):
     def test_sections_roundtrip(self) -> None:
-        for count in (1, 4, 16):
+        for count in (1, 4, 16, 1023):
             blob = nvmd.sections(count)
             self.assertEqual(nvmd.validate(blob, expected_sections=count), count)
         with self.assertRaises(ValueError):
             nvmd.sections(0)
+
+    def test_section_keys_fit_engine(self) -> None:
+        for count in (1024, 1763, 1764):
+            with self.assertRaises(ValueError):
+                nvmd.sections(count)
+            with self.assertRaises(ValueError):
+                nvmd.obstacles(count, {17: 5.0})
+            # A legacy file can still be read to migrate it, but cannot
+            # pass as safe to install simply because all its offsets fit.
+            blob = bytearray(nvmd.sections(1))
+            struct.pack_into('<I', blob, 40, count)
+            blob.extend(struct.pack(f'<{count - 1}I', *range(1, count)))
+            self.assertEqual(len(nvmd.read(bytes(blob)).section_ids), count)
+            with self.assertRaises(ValueError):
+                nvmd.validate(bytes(blob))
+        tiles = [{'tx': x - 21, 'tz': z - 21} for z in range(42) for x in range(42)]
+        self.assertEqual(import_navmesh.section_count(tiles), 882)
+        self.assertEqual(import_navmesh.section_count(tiles[:-1]), 882)
 
 
 # The installer bakes the big map's navmesh (make_bigmap.build_navmesh) and bundles no scipy (build_release.py
@@ -270,6 +289,56 @@ def _connection_mismatches(nav) -> list[tuple[int, int, int]]:
 
 
 class TileStitchTest(unittest.TestCase):
+    @staticmethod
+    def square(x, z):
+        a, b = x * 10, z * 10
+        return _tile(x, z, [[(a, b), (a, b+10), (a+10, b+10), (a+10, b)]])
+
+    def test_repacked_opposites_and_reversed_seams(self) -> None:
+        # Two vertical connections have opposite original section order.
+        tiles = [self.square(x, z) for x, z in ((0, 0), (1, 1), (1, 0), (0, 1))]
+        for i, t in enumerate(tiles):
+            t['face_data'] = np.array([i+1], dtype='<i4')
+        nav = import_navmesh.assemble_tiles(tiles, import_navmesh.BakeConfig().resolved())
+        self.assertIs(import_navmesh.compact_sections(nav), nav)
+        for limit in (2, 1):
+            folded = import_navmesh.compact_sections(nav, limit)
+            self.assertEqual(len(folded.sections), limit)
+            self.assertEqual(folded.total_faces, 4)
+            self.assertEqual(folded.total_clusters, 4)
+            self.assertEqual(_connection_mismatches(folded), [])
+            self.assertEqual(sum(len(v) for v in folded.mesh_connections.values()), 2 if limit == 2 else 0)
+            self.assertEqual(sum(len(s.links) for s in folded.sections) +
+                             2*sum(len(v) for v in folded.graph_connections.values()), 8)
+            adj, centres = _build_global_face_graph(folded)
+            self.assertTrue(all(len(neighbours) == 2 for neighbours in adj.values()))
+            for si, s in enumerate(folded.sections):
+                self.assertEqual(s.poly_starts.tolist(), list(range(0, s.nfaces*4, 4)))
+                for ei, rev in enumerate(s.opposite):
+                    if rev >= 0:
+                        self.assertEqual(s.opposite[rev], ei)
+                        self.assertEqual(s.edge_a[ei], s.edge_b[rev])
+                for fi, tag in enumerate(s.face_data):
+                    np.testing.assert_array_equal(centres[si, fi], nav.sections[tag-1].centres[0])
+        self.assertTrue(all(np.all(s.opposite == -1) for s in nav.sections))
+
+    def test_full_array_before_packing(self) -> None:
+        # Exactly the original 3 x 3 plain's layout, with one active
+        # quad per tile. Check the route across the old 985/1027 seam.
+        tiles = [self.square(x, z) for z in range(42) for x in range(42)]
+        for i, t in enumerate(tiles):
+            t['face_data'] = np.array([2 if i == 1027 else 1], dtype='<i4')
+        cfg = import_navmesh.BakeConfig().resolved()
+        mesh = import_navmesh.assemble_tiles(tiles, cfg)
+        self.assertEqual(len(mesh.sections), import_navmesh.section_count(tiles))
+        self.assertEqual((len(mesh.sections), mesh.total_faces), (882, 1764))
+        adj, pos = _build_global_face_graph(mesh)
+        self.assertIn((1027//2, 1), adj[985//2, 1])
+        self.assertTrue(_reachable(adj, (0, 0), (881, 1)))
+        self.assertEqual(mesh.sections[1027//2].face_data.tolist(), [1, 2])
+        self.assertEqual([pos[k][0] for k in sorted(pos)], [(i % 42)*10+5 for i in range(1764)])
+        self.assertEqual(sum(map(len, adj.values())), 4*42*41)
+
     def test_building_blocker_splits_both_sides_and_preserves_bridge(self) -> None:
         from types import SimpleNamespace
         import nav_obstacles
@@ -538,6 +607,12 @@ class NavMesh3DBakeTest(unittest.TestCase):
         self.assertEqual(verified_faces, nav.total_faces)
         nvmd_blob = nvmd.sections(len(nav.sections))
         self.assertEqual(nvmd.validate(nvmd_blob, expected_sections=len(nav.sections)), len(nav.sections))
+        folded = import_navmesh.compact_sections(nav, 1)
+        self.assertEqual(folded.total_faces, nav.total_faces)
+        self.assertEqual(len(folded.sections), 1)
+        merged = import_navmesh.hkt(tpl, folded)
+        self.assertEqual(import_navmesh.verify(merged), nav.total_faces)
+        self.assertEqual(nvmd.verify_pair(merged, nvmd.sections(1)), nav.total_faces)
 
     def test_narrow_indoor_doorway_passable_by_default_human(self) -> None:
         """Default human BakeConfig must keep EDF6's 1.68 m indoor doorways (e.g. IG_EDFBASEMENT01 hdoor5) connected."""

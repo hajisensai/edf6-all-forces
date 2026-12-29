@@ -3,13 +3,13 @@
 // picture and the plugin cannot see the screen:
 //  - the eye off the map: no ground under it, only the far pass's scenery and the fog remain;
 //  - the eye under the ground: the ground is culled from below;
-//  - the near pass not drawing (docs/view-distance-re.md: it draws everything but the far-only scenery, 0.1 m to its far
+//  - the near pass not drawing (docs/re/view-distance-re.md: it draws everything but the far-only scenery, 0.1 m to its far
 //    clip): its clip planes broken (near >= far, a far clip too short).
 // Every kDiagMs in a mission whose ground is measured (playarea.cpp), the view's eye (hud.cpp CameraRay) is classed by
 // map rays straight down and up, and camera 0's and the env's clip planes (view.cpp's fields) are checked; a change of
 // class is logged once with the numbers (VIEWDIAG), so a player's log tells which of them it was. Reads only.
 //
-// None of the three was it (the real cause, 2026-10-25, docs/feedback-2026-10-25-greymap.md): a fourth way to the same
+// None of the three was it (the real cause, 2026-10-25, docs/feedback/feedback-2026-10-25-greymap.md): a fourth way to the same
 // picture is Umbra's spatial database. Every object's box reaches umbra_sandlot.dll as a matrix (0x11B30C0 ->
 // Object::setObjectToCellMatrix through the import 0x17567D0; 0x11B30C0 clamps the box's axes to 1e6 but neither a
 // NaN nor the centre). One box out of any map's reach (a V301 gun bone whose matrix had grown past 1e20) wrecks the
@@ -23,6 +23,8 @@
 #include "hud.h"
 #include "view.h"
 #include "view_clip.h"
+#include "umbra_property.h"
+#include <intrin.h>
 #include "heli.h"
 #include "memory.h"
 #include "playarea.h"
@@ -61,6 +63,34 @@ UmbraMatrixFn umbraNext=nullptr;
 UmbraMatrixFn umbraCamNext=nullptr;
 std::atomic<int> umbraBad{0};
 std::atomic<int> umbraCamBad{0};
+
+using SetPropertyFn=void(__fastcall*)(void*,int,bool);
+SetPropertyFn umbraProperty=nullptr;
+std::atomic<unsigned> detachedProperties{0};
+
+void __fastcall CheckedProperty(void* object,int property,bool enabled) noexcept {
+    // set() would put 'object + 16' in the worker queue. A null
+    // registration would leave the consumer reading address 0x10.
+    if(visibility::Set(object,property,enabled,umbraProperty))return;
+    const auto count=detachedProperties.fetch_add(1,std::memory_order_relaxed);
+    if(count<kUmbraLogs) {
+        const auto caller=reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        const auto base=reinterpret_cast<std::uintptr_t>(image);
+        Log("VIEWDIAG detached visibility property=%d enabled=%d caller=%X count=%u",
+            property,int(enabled),caller>=base && caller-base<0x2400000 ? unsigned(caller-base) : 0u,count+1);
+    }
+}
+bool InstallPropertyWatch() noexcept {
+    auto* module=GetModuleHandleW(L"umbra_sandlot.dll");
+    if(!module || !visibility::Known([](unsigned rva,const unsigned char* bytes,std::size_t n) {
+        return Readable(image+rva,n) && !std::memcmp(image+rva,bytes,n);
+    }))return false;
+    auto** entry=reinterpret_cast<void**>(image+visibility::kProperty);
+    void* expected=reinterpret_cast<void*>(GetProcAddress(module,visibility::kPropertyName));
+    if(!expected || !Readable(entry,sizeof *entry) || *entry!=expected)return false;
+    umbraProperty=reinterpret_cast<SetPropertyFn>(expected);
+    return edf::PatchVtableSlot(entry,expected,reinterpret_cast<void*>(&CheckedProperty));
+}
 
 unsigned NonFiniteMask(const float* m) noexcept {
     unsigned mask=0;
@@ -163,7 +193,9 @@ bool InstallUmbraWatch() noexcept {
             camOk=edf::PatchVtableSlot(camEntry,camNow,reinterpret_cast<void*>(&UmbraCameraMatrix));
         }
     }
+    const bool properties=InstallPropertyWatch();
     Log("HOOK umbra firewall: object=%d camera=%d",objOk,camOk);
+    Log("HOOK umbra live properties=%d",properties);
     return objOk;
 }
 

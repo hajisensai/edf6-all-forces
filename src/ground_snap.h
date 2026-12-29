@@ -1,5 +1,5 @@
-// Where on the ground a thing goes: one place for the plugin's ground finders (docs/plan-2026-11-29-map-redesign.md A5,
-// docs/map-redesign-re-spawns.md §1 / §4). Pure arithmetic over injected rays (no game, no Windows): the callers hand in
+// Where on the ground a thing goes: one place for the plugin's ground finders (docs/plans/plan-2026-11-29-map-redesign.md A5,
+// docs/re/map-redesign-re-spawns.md §1 / §4). Pure arithmetic over injected rays (no game, no Windows): the callers hand in
 // heli.h's MapGroundNear / MapGroundRay / MapFixedRay / MapRay / SeaAt; tools/ground_snap_check.cpp drives it on made-up
 // worlds.
 //  - Find: a spot a unit can stand on at (x, z): of the floors there the one nearest a height asked about, with room to
@@ -7,7 +7,7 @@
 //    (support_dispatch.cpp) and the Vehicler's (zw_vehicle_dispatch.cpp) planners; it was two word-for-word Foot()s.
 //  - Correct: a soldier put down in the floor lifted onto it (was exit_ground.h; the user, 2026-10-07: "after getting
 //    out you can even fall under the ground, maybe because it stood tilted on uneven ground"). The stock get-off
-//    (docs/boarding-re.md, 0x5701B0) puts the rider on the seat's point turned with the whole vehicle and casts one ray
+//    (docs/re/boarding-re.md, 0x5701B0) puts the rider on the seat's point turned with the whole vehicle and casts one ray
 //    1 m up from it (a hit puts them 1 m under that): a point under the surface takes the floor's underside and they fall
 //    through. First a ray from the feet down: any floor below keeps them where they are (a nearer floor over them may be
 //    a bridge or a ceiling; a ray from under the ground sees nothing below, body506.cpp GroundClearance). Only with none,
@@ -16,7 +16,7 @@
 //    just under the lowest collision of every spot) catches whatever falls through the ground at its surface, so a
 //    soldier that deep is not under the ground but somewhere the underlay leaves open (a tunnel, a basement, a hole), or
 //    the floor found is another one over them (a deck, a roof). The underlay is a surface, not a solid (dispatch
-//    COMPOSITE: docs/map-redesign-re-underlay-crash.md); what is already under it is not pushed back up.
+//    COMPOSITE: docs/re/map-redesign-re-underlay-crash.md); what is already under it is not pushed back up.
 //  - Over: a point put / raised `clear` over the first fixed surface down from over it (roofs too): a jet's or a drone's
 //    start (jet_spawn.cpp), the Primer creatures' goals (primer.cpp), the debug spawn (debug_spawn.cpp); Height the same
 //    for an effect's or a round's ground point (barrage, ultimate, black hole, Andryusha, the supports' warnings).

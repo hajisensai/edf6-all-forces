@@ -10,7 +10,7 @@ bool TurretCamHighTransition(const void* vehicle) noexcept; // includes the retu
 // with both of the seat's axes, else the seat's first weapon that does); nullptr: none. vhud.cpp: whose aim overlay it is.
 const unsigned char* PlayerTurretGun(const unsigned char* vehicle,const unsigned char* seat) noexcept;
 
-// turretcam.cpp: the turret camera (README 炮塔镜头, docs/camera-re.md §3b, §5). InstallTurretCam at load (the riding
+// turretcam.cpp: the turret camera (docs/manual 炮塔镜头, docs/re/camera-re.md §3b, §5). InstallTurretCam at load (the riding
 // camera's look-at fetch, the seat aim's step); TurretCamFrame from every vehicle's input, the plugin off too (it lets
 // go then). TurretCamServes: it places the camera of `vehicle` (the player's turret, seat 0); TurretCamLarge: and its
 // rig is a big vehicle's (highcam.cpp HighCamClass 2).
@@ -29,7 +29,7 @@ bool TurretCamSteers(const void* vehicle) noexcept;
 // (the user, 2026-10-21: "鼠标中键的时候应该是绕着车转…战雷一样的那个圆的鼠标指示点怎么没了").
 bool TurretCamFreeLook(const void* vehicle,unsigned seat) noexcept;
 void ResetTurretCam() noexcept;
-// The chase follower's roll (turretcam.cpp, chase_cam.h; README 载具镜头跟随): from the camera step after the native one
+// The chase follower's roll (turretcam.cpp, chase_cam.h; docs/manual 载具镜头跟随): from the camera step after the native one
 // (firstperson.cpp CameraAfterNative), with the camera's rows (+0x220) in third person to turn them about their forward
 // row onto this step's followed up (a jet's or a heli's partial bank), null where another view owns them (first person,
 // a controlled enemy): either way this step's roll is used up.

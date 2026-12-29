@@ -1,4 +1,4 @@
-// Voxel buildings: a chunk's solid cells as boxes, whole and by their forms (voxel_core.h Boxes, Solids; 
+// Voxel buildings: a chunk's solid cells as boxes, whole and by their forms (voxel_core.h Boxes, Solids;
 // docs/plan-2026-12-22-voxel-buildings.md §6).
 #include "voxel_core.h"
 #include "voxel_core_detail.h"

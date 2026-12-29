@@ -139,7 +139,7 @@ void Rules() {
     }
     Check(ok && std::fabs(g60.delay-kGunNear/kSoundSpeed)<1e-5f && std::fabs(g1500.delay-1500.0f/340.0f)<1e-4f,
           "the report: no jump anywhere in its fade, delayed by the distance at 340 m/s");
-    // Every weapon's calibre (docs/sound-re.md §9.5): the stock vehicle weapons' and the generated ones' numbers (the
+    // Every weapon's calibre (docs/re/sound-re.md §9.5): the stock vehicle weapons' and the generated ones' numbers (the
     // dumps of Root.cpk; tools/make_artillery.py, make_katyusha.py, pylib/vcobjects.py): round, homing, looped fire sound,
     // FireInterval, FireBurstCount, fire volume, AmmoDamage, AmmoExplosion, AmmoSpeed.
     struct BoreCase { const char* what; GunFacts f; Bore bore; };
@@ -283,7 +283,7 @@ void Loaders() {
     const Heard3 mag=Loader(tank,40,2,300,2);    // two quick shots, then a 5 s reload
     sprintf_s(what,"a two-round magazine reloaded over 300 frames: rammed %d time(s) at %d, closed at %d",mag.n[1],mag.at[1][0],mag.at[2][0]);
     Check(mag.n[1]==1 && mag.n[2]==1 && mag.at[1][0]>200 && mag.at[2][0]>mag.at[1][0],what);
-    // Each calibre's loader at the shortest interval it is given (docs/sound-re.md §9.5; the 75-105 mm guns' 80 frames
+    // Each calibre's loader at the shortest interval it is given (docs/re/sound-re.md §9.5; the 75-105 mm guns' 80 frames
     // are an autoloader's: from kReloadFrames) and at a longer one: every step once a shot, in order, inside the wait.
     struct LoaderCase { Bore bore; int interval; };
     const LoaderCase loaders[]={{Bore::medium,90},{Bore::medium,240},{Bore::tank,120},{Bore::tank,180},{Bore::howitzer,300},
@@ -559,7 +559,7 @@ void CalibreScenario(const std::wstring& dir) {
     WriteWav(dir+L"\\scenario_calibres.wav",pcmOut,2);
 }
 
-// --- The Sazabi (src/sazabi_sound.cpp; docs/sound-re.md §10) ---
+// --- The Sazabi (src/sazabi_sound.cpp; docs/re/sound-re.md §10) ---
 // What each of its clips is for, in its sound (their levels and loops are checked with the rest in Clips).
 void SazabiClips() {
     using namespace audio;

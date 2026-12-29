@@ -1,4 +1,4 @@
-// The NPC soldiers' own dashes (docs/npc-mobility-re.md), the pure part of npc_logic.h: no game, no Windows, so
+// The NPC soldiers' own dashes (docs/re/npc-mobility-re.md), the pure part of npc_logic.h: no game, no Windows, so
 // tools/npc_mobility_check.cpp runs it offline. src/npcai.cpp Mobility reads the soldier into these structs after Drive
 // and writes the one press they ask for into the intent block.
 //  - Wing Diver: the stock dash (d7B pressed, PaleWing slot 5 0x580B06): its gates read before pressing, the energy it
@@ -148,7 +148,7 @@ inline const char* BlockName(Block b) noexcept {
 // the dash and the way to it; `left` m it still has to walk (to the goal less where its walk stops); `run` m the route
 // goes straight ahead (StraightRun); `clear` m free along the run (the map at the waist, the vehicles' bodies).
 struct WingGoal { bool pressed; Need need; bool paced,firing,threat; float left,run,threatDot,clear; };
-// m the dash carries: a static estimate (~17 m, docs/npc-mobility-re.md §3, L: the travel is not measured and scales
+// m the dash carries: a static estimate (~17 m, docs/re/npc-mobility-re.md §3, L: the travel is not measured and scales
 // with SGO 0xC8 per energy core), a metre over. The full-stick dash goes this far along the run whatever the route does
 // after it, so both the straight run and the free way ahead are at least this: a shorter run turns (round what is in
 // the way) before the dash ends, and the dash would leave the walk's way past the corner. Re-check once measured.
@@ -407,7 +407,7 @@ constexpr float kStuckLeast=1.0f;
 inline bool Stuck(float moved,std::uint64_t elapsedMs) noexcept { return elapsedMs>=kStuckMs && moved<kStuckLeast; }
 
 // --- Ranger / Air Raider: SPRINT's rolls (the map's Z; the user, 2026-11-27: 「冲刺支持翻滚」) ---
-// The stock side roll (slot 68 0x552E20 -> state 0x552B10, docs/fp-soldier-re.md §3.2): d76 pressed with |stick x| over
+// The stock side roll (slot 68 0x552E20 -> state 0x552B10, docs/re/fp-soldier-re.md §3.2): d76 pressed with |stick x| over
 // 0.35 (0x1790138) and the control mask's roll bit (+0x158C & 0x800). Its speed goes along the stick's direction
 // (+0x11E0 normalised, turned by the yaw +0x1244), so a roll diagonally ahead carries the soldier on its way. Under
 // SPRINT a walk of the plugin's own (its MoveTo) is rolled: one roll every kSprintRollGapMs, each kSprintRollTurn off the

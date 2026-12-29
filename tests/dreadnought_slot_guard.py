@@ -43,6 +43,18 @@ def read(root: str, rel: str) -> str:
         return code_only(f.read())
 
 
+def ejection_sequence(leave: str) -> bool:
+    # The per-pilot bailout is a pointer. A successful transfer suppresses
+    # its creation only for a surviving fighter held by its own bay.
+    code = re.sub(r'\s+', '', srcscan.masked(leave))
+    transfer = ('constboolhome=alive&&!v[kDead]&&DreadnoughtTakesBack(v);'
+                'Bailout*consteject=!home&&j.phase==Phase::air&&(clear==kNoGround||clear>kEjectFrom)'
+                '?EjectStart(j,v,alive):nullptr;')
+    return (code.startswith(transfer) and code.count('EjectStart(') == 1
+            and code.count('DreadnoughtTakesBack(') == 1 and code.count('Left(') == 1
+            and code.endswith('Left(j,v,clear,alive,eject);'))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -85,11 +97,11 @@ def main() -> int:
     if re.search(r'\bDeckUnder\s*\(', back):
         fail('dreadnought.cpp DreadnoughtTakesBack: the hull\'s box (DeckUnder) is no proof the pilot lands on the ship')
     leave = body(read(root, 'src/playerjet.cpp'), r'void\s+Leave\s*\(\s*PJet&\s*j')
-    if not re.search(r'const\s+bool\s+home\s*=[^;]*DreadnoughtTakesBack\s*\(\s*v\s*\)', leave) or \
-       not re.search(r'const\s+bool\s+eject\s*=\s*!\s*home\s*&&', leave):
-        fail('playerjet.cpp Leave: the ejection not skipped on DreadnoughtTakesBack alone')
+    if not ejection_sequence(leave):
+        fail('playerjet.cpp Leave: only a live hangar handoff suppresses airborne ejection and Left must receive its result')
     left = body(read(root, 'src/playerjet_board.inc'), r'void\s+Left\s*\(\s*PJet&\s*j')
-    if not re.search(r'if\s*\(\s*!\s*eject\s*&&\s*DreadnoughtTakesBack\s*\(\s*v\s*\)\s*\)', left):
+    if not re.search(r'if\s*\(\s*!\s*eject\s*&&\s*DreadnoughtTakesBack\s*\(\s*v\s*\)\s*\)\s*\{\s*HandBack\s*\(\s*j\s*,\s*v\s*,',
+                     srcscan.masked(left)):
         fail('playerjet_board.inc Left: the fighter handed back on DreadnoughtTakesBack after an ejection')
 
     hangar = texts['src/dreadnought_hangar.inc']

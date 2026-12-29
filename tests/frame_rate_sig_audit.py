@@ -1,4 +1,4 @@
-"""The sites src/frame_rate.cpp (unlimited frame rate, stage 2, docs/unlimited-fps-re.md) patches, checked against the
+"""The sites src/frame_rate.cpp (unlimited frame rate, stage 2, docs/re/unlimited-fps-re.md) patches, checked against the
 real EDF.dll read as a file (never loaded): the main loop's two tick counts and the `mov ebx,eax` after each (the gate);
 Application::Update's per-call work (SteamAPI_RunCallbacks, 0x788460, EOS_Platform_Tick through 0x12ADB30, the map's
 wind time, the hold-off count Application+0x6C) and what it is given ({dt, n} in r14, Application in rsi); System::Update's
@@ -233,7 +233,7 @@ check(begin and 'PoseRoot' not in begin[1] and 'frameobjects::Pose' not in begin
 for vt in (0x17CDF28, 0x17D0FF8, 0x17CF5B8, 0x17CF100):
     check(f'{vt:#X}'.replace('0X', '0x') in view, f'soldier vtable {vt:#x} in frame_rate_view.cpp')
 
-# The HUD marks (docs/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 copies the world matrix +0x220..+0x25F
+# The HUD marks (docs/re/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 copies the world matrix +0x220..+0x25F
 # to +0xB00..+0xB3F (the only writer of that copy), its slot 5 reads the copy, and the render thread calls slot 5:
 # 0x11977F0 records {0x118D810, camera} through 0x118E500, and 0x118D810 calls [vtable+0x28].
 ghost_vt, marks = vconsts['kGhostCameraVt'], vconsts['kMarks']
@@ -248,7 +248,7 @@ check(re.search(r'At<const unsigned char\*>\(bytes,0\)==image\+kGhostCameraVt &&
       re.search(r'c\.marksWritten && !std::memcmp\(bytes\+kMarks,c\.shown', view),
       'the marks copy takes the blend only over the step, and goes back only where it still holds the blend')
 
-# R1 (docs/unlimited-fps-re.md §4.3.2, frame_rate_tick_pose.cpp): the hit reaction's pose call is redirected and its pose
+# R1 (docs/re/unlimited-fps-re.md §4.3.2, frame_rate_tick_pose.cpp): the hit reaction's pose call is redirected and its pose
 # copy waits for the end fence. The call site and 0x6BA950 whole, the copy as 0x6BA950's tail, the blend value's address.
 tick = open(os.path.join(ROOT, 'src', 'frame_rate_tick_pose.cpp'), encoding='utf-8').read()
 tconsts = {m[0]: int(m[1], 0) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+|\d+)\b', tick)}
@@ -311,6 +311,46 @@ create, present = fconsts['kCreateCall'], fconsts['kPresentFlags']
 colour = fconsts['kColourCall']
 check(img[colour:colour+6] == farrays['kColourSig'] and img[colour-9:colour] == farrays['kColourArgs'],
       'GetBuffer(0) colour target call and arguments')
+# Both HUD queries must report the game colour's MSAA pair. The native
+# allocator copies 8 bytes from DXGI +0x1C into D3D11 +0x14. A later query
+# checks that same sample count and rebuilds the depth texture if needed.
+for name, site, sig in (('Allocate', 0x7034AE, '488b01ff5060'), ('Refresh', 0x705755, '488d55d7ff5060')):
+    raw = bytes.fromhex(sig)
+    check(fconsts['kHud'+name] == site and farrays['kHud'+name+'Sig'] == raw and
+          img[site:site+len(raw)] == raw, 'HUD GetDesc '+name)
+for start, size, expected in ((0x703480, 0xB2, 0x95587BF3), (0x70573B, 0xC6, 0x652C1251)):
+    h = 2166136261
+    for value in img[start:start+size]:
+        h = ((h ^ value)*16777619) & 0xffffffff
+    check(h == expected and f'HudSite(0x{start:X},0x{size:X},0x{expected:X})' in flip,
+          f'HUD site {start:X} full fingerprint')
+check(img[0x7034D5:0x7034DA] == bytes.fromhex('488b44247c') and
+      img[0x7034EF:0x7034F4] == bytes.fromhex('4889442444') and
+      img[0x70350C:0x703514] == bytes.fromhex('c74424402d000000') and
+      rel_target(0x703514, 5) == 0x1121E00, 'HUD D24S8 comes from the colour sample pair')
+check(img[0x705790:0x705793] == bytes.fromhex('8b4df3') and
+      rel_target(0x7057C7, 5) == 0x703480 and rel_target(0x7057FC, 5) == 0x112AA90,
+      'HUD refresh caches count and queues the colour/depth pair')
+# The first bind in this stock clear inherited an incompatible multisample
+# depth view. The second bind must re-read the original DSV after the seven
+# colour clears. The full fingerprints also exclude any intervening draw.
+for start, size, expected in ((0x11255D0, 0x201, 0x8461F963), (0x113E710, 0x129, 0xBE093B32),
+                              (0x113D390, 0xD7, 0x07C5A4A6)):
+    h = 2166136261
+    for value in img[start:start+size]:
+        h = ((h ^ value)*16777619) & 0xffffffff
+    check(h == expected and f'HudSite(0x{start:X},0x{size:X},0x{expected:08X})' in flip,
+          f'colour-only clear fingerprint {start:X}')
+check(fconsts['kColourClearDepth'] == 0x11256DD and
+      img[0x11256DD:0x11256E4] == img[0x1125764:0x112576B] == farrays['kInheritDepth'] and
+      farrays['kColourOnly'] == bytes.fromhex('41b90000000090'), 'only the first depth argument is nulled')
+check(rel_target(0x11256F1, 5) == rel_target(0x1125777, 5) == 0x113E710 and
+      rel_target(0x1125745, 5) == 0x113D390 and img[0x1125722:0x112572A] == bytes.fromhex('c7442428fc010000'),
+      'seven colour slots and no depth/stencil clear between the two binds')
+check(img[0x113D3B4:0x113D3B8] == bytes.fromhex('40f6c503') and
+      img[0x113D41D:0x113D422] == bytes.fromhex('488b54de30') and
+      img[0x113D440:0x113D446] == bytes.fromhex('ff9090010000'),
+      'clear uses the cached RTV addresses independently of OM')
 iid = rip(colour-9, 7)
 check(img[iid:iid+16] == bytes.fromhex('f2aa156f08d2894e9ab4489535d34f9c'), 'GetBuffer requests ID3D11Texture2D')
 check(img[colour+6:colour+8] == bytes.fromhex('85c0') and img[0x1120F3C:0x1120F3F] == bytes.fromhex('ff5048'),
@@ -366,7 +406,7 @@ check(direct_callers(consts['kVolume']) == [vol], 'the volume smoothing is calle
 ls = consts['kLoadStore']
 check(img[ls:ls + 8] == arrays['kLoadStoreSig'] and rip(ls, 8) == consts['kLoadMeter'], 'kLoadStore stores to kLoadMeter')
 check(img[ls + 8] == 0xE8, 'a call follows the load store (r11 and the flags are dead in the stub)')
-# The load count (docs/unlimited-fps-re.md §4.1.1): 0x1133FC0 adds dl*2-1 to rcx+0x34; every caller passes the global
+# The load count (docs/re/unlimited-fps-re.md §4.1.1): 0x1133FC0 adds dl*2-1 to rcx+0x34; every caller passes the global
 # kLoad (13 by `lea rcx,[kLoad]`, the pair in 0x110B460 by `mov rcx,[0x2135930]`, which holds &kLoad too: its one
 # store 0x10FFE3C writes the second argument, passed only by 0x700F12 as `lea rdx,[kLoad]`); the mission scripts' BeginLoading sets it to 0 (0x1133400) and then
 # adds 1, EndLoading takes 1; the job thread holds its queue while it is above 0.

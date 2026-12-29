@@ -76,6 +76,7 @@ bool ReadRound(const unsigned char*,RoundModel* out) noexcept{
     *out=RoundModel{};out->kind=RoundKind::arc;out->label="CANNON";out->rtti=".?AVFactory@SolidBullet01Rail@@";out->speed=40.0f;out->alive=60;
     return true;
 }
+const wchar_t* WeaponFile(const unsigned char*,std::size_t* length) noexcept{*length=0;return nullptr;}
 void Log(const char* fmt,...) noexcept{va_list a;va_start(a,fmt);std::vprintf(fmt,a);va_end(a);std::printf("\n");}
 }  // namespace crew
 // The voices as jetaudio.cpp records them (its hooks: the same names and numbers).

@@ -1,5 +1,5 @@
 // A FarEventObject of the plugin's: a model drawn where the plugin puts it, nothing more (the parachute's canopy,
-// playerjet.cpp; the ultimate strike's magic circles and shock waves, ultimate.cpp). docs/player-jet-re.md §8: its update
+// playerjet.cpp; the ultimate strike's magic circles and shock waves, ultimate.cpp). docs/re/player-jet-re.md §8: its update
 // (vtable slot 5, 0x5C4FB0) only renders its model at its matrix (+0x60..+0x9F) and ticks an optional animation, never
 // writing that matrix, so the plugin's write each frame moves it (H); its physics body comes only from a "ragdoll" entry
 // (0x5C4970, H) the plugin's SGOs have none of: nothing collides with it (M). Made with the plain InitParamBase

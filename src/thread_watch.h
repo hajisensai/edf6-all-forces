@@ -5,7 +5,7 @@
 // The rule (Holds): the time a frame can owe the workers is the time one of them was at work and
 //  - the game thread stood at a lock (or slept in a spin lock's back-off) or a page, or in any wait inside the props' tick; or
 //  - it stood in another wait and the render thread, which it waits for every frame (0x111CC20), was at a lock itself, or its state is
-//    not known: a worker holding the renderer's own lock holds the game thread that way (docs/streamworld-props.md); or
+//    not known: a worker holding the renderer's own lock holds the game thread that way (docs/notes/streamworld-props.md); or
 //  - it, or the render thread it waits for, was ready with a worker on a processor, or with one whose state is not known.
 // A thread that is ready while no worker runs was kept off by somebody else, and with no worker at work the frame owes them nothing. The
 // rest of what the game thread waited while one was at work is said (`beside`), not theirs: neither it nor the render thread was at a lock.

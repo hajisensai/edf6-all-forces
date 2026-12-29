@@ -460,7 +460,13 @@ int protocolTicks=0;
 void SupportNetTick() noexcept {++protocolTicks;}
 void SeeFrame(const void*) noexcept {}
 void PlayAreaTick() noexcept {}
-void StreamWorldHoldLocal(const float*,float,unsigned) noexcept {}   // the streamed world (streamworld.cpp, not linked here)
+int holdCalls=0;
+float holdXs[5]{},holdRadii[5]{};
+void StreamWorldHoldLocal(const float* point,float radius,unsigned) noexcept {
+    if(streamnav::access.ready && holdCalls<5) {
+        holdRadii[holdCalls]=radius;holdXs[holdCalls++]=point[0];
+    }
+}
 void ResetSupportNet() noexcept {creationSeen=false;}
 bool ValidateMissionCrewPlan(const SupportPlan&) noexcept {return false;}
 bool ApplyMissionCrewPlan(std::uint64_t,const SupportPlan&,bool) noexcept {return false;}
@@ -784,7 +790,7 @@ int RunSupportDispatch() {
               "no way past kStuckMs: the squad let go to hold the point as its own goal");
         routeResult=npc::navigation::Result::pending;
     }
-    // 2026-11-09 review F4 (docs/feature-npc-weapon-tier.md): offline, each soldier carries this player's weapon of its
+    // 2026-11-09 review F4 (docs/plans/feature-npc-weapon-tier.md): offline, each soldier carries this player's weapon of its
     // kind (LocalRequesterArms), the plan is made once and kept while those weapons load (NpcArmsLoaded pending), then made.
     {
         // Two packings per kind: the first and the last tier row of it (the second tells a re-plan from the kept plan).
@@ -916,6 +922,46 @@ int RunSupportDispatch() {
     check(SupportCallAt(0,target,note,128) && netRequests==1 && !made,"online click uses reliable request rather than local spawn");
     ResetSupportDispatch();made=boardRequests=0;held=0;seatNow=0;registered=0;registeredBeforeSeat=0;activated=0;SupportPlan networkPlan;
     pvpLifecycle=pvpAttachOrder=pvpSeatOrder=pvpActivateOrder=0;
+    {
+        using support_net::PlanResult;
+        auto& requests=streamnav::requests;
+        requests={};
+        streamnav::access.frame=[]() noexcept {return streamnav::MapFrame{9,20,-3};};
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return p[0]>-1024.f;};
+        SupportPlan waiting{};
+        check(Plan(0,target,0,&waiting)==PlanResult::pending && !made && requests.count>0,
+              "aircraft wait for actual entry terrain before committing a plan");
+        check(requests.needs[0].column==18,"corridor loading requests absolute tiles after a rebase");
+        streamnav::access.ready=[](const float*,bool*) noexcept {return true;};
+        check(Plan(0,target,0,&waiting)==PlanResult::ready && !made,"the same pending flight may proceed when terrain is resident");
+        check(configuredHooks.prepare && configuredHooks.prepare(waiting)==PlanResult::ready,"the same terrain check runs on each peer");
+        waiting.run={1.f,0.f,1200.f};
+        requests={};
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return p[0]<1024.f;};
+        check(configuredHooks.prepare(waiting)==PlanResult::pending && requests.count && requests.needs[0].column==21,
+              "peer waits for the run beyond the centre of the strike");
+        holdCalls=0;HoldAirSupport(waiting);
+        const auto covers=[&](float width) {
+            for(int x=-1200;x<=1200;++x) {
+                bool found=false;
+                for(int i=0;i<holdCalls;++i) {
+                    if(holdRadii[i]>512.f)return false;
+                    if(std::hypot(static_cast<float>(x)-holdXs[i],width)<=holdRadii[i])found=true;
+                }
+                if(!found)return false;
+            }
+            return true;
+        };
+        check(holdCalls==3 && holdXs[0]==0.f && covers(spread::RunHalfWidth(1)),
+              "the committed aim, run and both ends get continuous world-space leases");
+        for(unsigned i=1;i<8;++i)waiting.units[i]=waiting.units[0];
+        waiting.count=8;holdCalls=0;HoldAirSupport(waiting);
+        check(holdCalls==5 && covers(spread::RunHalfWidth(8)),"wide formation covers the full strike band");
+        streamnav::access.ready=[](const float* p,bool*) noexcept {return !(p[0]>-3072.f && p[0]<-2048.f);};
+        const float remoteEntry[3]={-5300.f,110.f,1.f};
+        check(!AirCorridorLoaded(remoteEntry,target,fixtureMs),"missing terrain halfway through a long approach delays admission");
+        streamnav::access={};requests={};
+    }
     check(Plan(0,target,0,&networkPlan)==support_net::PlanResult::ready && Spawn(10,networkPlan,false),"committed online plan creates registered stand-ins");
     check(pvpAttachSawEveryObject && pvpAttachedCount==networkPlan.count && pvpAttachOrder &&
           pvpAttachOrder<pvpSeatOrder && pvpSeatOrder<pvpActivateOrder,
@@ -1125,6 +1171,23 @@ int RunSupportDispatch() {
           "its passes along the heading it was planned on (the route's, in its matrix), from its first frame (BoardAirborne)");
     check(plannedTransports==1 && plannedHeli==-1 && plannedAircraft==1,
           "the plane planned through the one air planner with its own spec (transportPlane, no heli row, one aircraft)");
+    {
+        // The 506 plane and a 410 transport share the native helicopter
+        // dispatch family. Their flight controllers have separate state.
+        heliHull=true;jetWithdrawals=heliLeaves=0;
+        auto& plane=deployments[0];
+        auto& rotor=deployments[1];
+        rotor.used=true;rotor.plan=assault;rotor.objects[0]=Make(true);
+        plane.remote=true;
+        check(!SupportWithdrawVehicle(objects[0]) && !jetWithdrawals && !heliLeaves,
+              "a remote 506 plane is not withdrawn by this machine");
+        plane.remote=false;
+        check(SupportWithdrawVehicle(objects[0]) && jetWithdrawals==1 && !heliLeaves,
+              "a paratroop plane sharing the 506 table withdraws through its jet controller");
+        check(SupportWithdrawVehicle(rotor.objects[0].obj) && jetWithdrawals==1 && heliLeaves==1,
+              "the 410 in the same scene still withdraws through its helicopter controller");
+        rotor={};heliHull=false;jetWithdrawals=heliLeaves=0;
+    }
     ResetSupportDispatch();made=0;transportReady=false;fixtureMs+=40000;
     SupportCallAt(29,target,note,128);SupportDispatchTick();
     SupportCallStatus(note,128);
@@ -1325,7 +1388,7 @@ int RunSupportDispatch() {
         apc.units[1].resourceId=kSoldier;apc.count=7;apc.units[6]=apc.units[5];check(!Validate(apc),"six aboard a five-seat APC is refused");
     }
     {
-        // Out-of-game loadouts (support_loadout.h, docs/feature-2026-10-09-loadout-editor.md), from a real ini.
+        // Out-of-game loadouts (support_loadout.h, docs/plans/feature-2026-10-09-loadout-editor.md), from a real ini.
         wchar_t path[MAX_PATH];TestIniPath(path,L"edf6_support_loadout_test");
         FILE* out=nullptr;_wfopen_s(&out,path,L"wb");check(out!=nullptr,"loadout ini written");
         const char loadText[]="[VehicleCrew]\r\nSupportPreset_SQUAD=lance@1E3A8A*2,cannon,rifle@X:FFFFFF\r\n"
@@ -1500,7 +1563,7 @@ int RunSupportDispatch() {
         airJet=savedJet;airHeli=savedHeli;airCount=savedCount;airSortie=savedSortie;airFollow=savedFollow;
     }
     {
-        // Stage 5 (docs/feature-2026-10-12-room-loadout-menu.md): every support unit's real crew wears SupportCrewColour_<KEY>
+        // Stage 5 (docs/plans/feature-2026-10-12-room-loadout-menu.md): every support unit's real crew wears SupportCrewColour_<KEY>
         // (else SupportCrewColour) - the tank's / transport's / truck's driver and crew, every aircraft's pilot and gunners,
         // the transports' and airdrops' pilots, the mission vehicles' support crews - each seat its own look variant.
         wchar_t path[MAX_PATH];TestIniPath(path,L"edf6_crew_colour_test");
@@ -1609,7 +1672,7 @@ int RunSupportDispatch() {
         check(none,"no crew colour configured: no variant on any crew seat (the plan as it always was)");
         ResetSupportDispatch();
     }
-    // 2026-11-21 (docs/feature-npc-weapon-tier.md 2.5): a Fencer's two hands. Offline, a soldier whose preset names them
+    // 2026-11-21 (docs/plans/feature-npc-weapon-tier.md 2.5): a Fencer's two hands. Offline, a soldier whose preset names them
     // (#R:L) carries those (PresetHandArms) and keeps them past GiveLocalArms; every other Fencer this player's own two
     // (its kind's main hand and the slot beside it), a Ranger only its main hand.
     {
@@ -1685,7 +1748,7 @@ int RunSupportDispatch() {
      check(Validate(rp),"a peer accepts the host's rescue plan");}
     // The map's call and the rescue do not hold each other up (2026-10-10, the user: 「不用受限制吧」).
     check(SupportRescueAt(sea,note,128) && rescueDeployed==2,"a second rescue right after: no cooldown");
-    // 2026-11-10 (the maintainer: 海上救援机组 "改成拿玩家武器"; docs/feature-npc-weapon-tier.md 2.4): offline, the
+    // 2026-11-10 (the maintainer: 海上救援机组 "改成拿玩家武器"; docs/plans/feature-npc-weapon-tier.md 2.4): offline, the
     // rescue's crew carries this player's (the swimmer's) weapon of its kind, loaded before it is made.
     {
         support_net::RequesterArms arms{};
@@ -1735,7 +1798,7 @@ int RunSupportDispatch() {
     check(!SupportCallAt(0,target,note,128) && !offlinePending && std::wcsstr(status,L"地下"),"an air call underground: refused, said why");
     check(!SupportCallAt(GroundStart(),target,note,128) && !offlinePending && std::wcsstr(status,L"地下"),"a tank underground: refused");
     check(SupportCallAt(AirCount(),target,note,128) && offlinePending,"the infantry underground: planned");
-    // Underground the infantry calls come in the drill transport (the user: 「地底可以用钻地坦克」; docs/insertion-re.md §5):
+    // Underground the infantry calls come in the drill transport (the user: 「地底可以用钻地坦克」; docs/re/insertion-re.md §5):
     // planned as its hull, its driver and the call's soldiers (a leader every four), made beside it and boarded, driven in;
     // at the point its passengers are up to three squads handed to it (TransportDeliver), and then it drives back to its
     // entry, where its driver and the hull are deleted (never the soldiers it delivered).

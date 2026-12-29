@@ -1,6 +1,6 @@
 // When a charge drone goes off at its target (the user, 2026-10-10: "飞行怪好像会导致越飞越高。飞行怪在打无人机，但是无人机和
 // 一堆npc竟然没有攻击蜜蜂", and, correcting the first fix: the drones and their carrier are to attack the flyers, not let
-// them be; docs/feedback-2026-10-10-air-chase.md). Pure logic, no game state: jet.cpp (JetFrame) calls it;
+// them be; docs/feedback/feedback-2026-10-10-air-chase.md). Pure logic, no game state: jet.cpp (JetFrame) calls it;
 // tools/air_chase_check.cpp tests it offline.
 //
 // A charge drone (the blast and doll drones, Weapon::charge) flies at its target and has to touch it. Held off it by the

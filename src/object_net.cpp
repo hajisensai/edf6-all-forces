@@ -1,7 +1,7 @@
 // The plugin's object message layer (object_net.h): one receive hook chained on each NetworkObject class's slot 17 (the
 // class table kClasses, chained by the kinds that live on them; a stock vehicle class the first time one of its vehicles
 // carries a message), one sender identity and sequence, one send through slot 16, one registry of kinds by magic.
-// docs/seat-net.md; docs/drill-re.md section 8.5 has the native reads.
+// docs/notes/seat-net.md; docs/re/drill-re.md section 8.5 has the native reads.
 #define _CRT_RAND_S
 #include "object_net_transport.h"
 #include "edf_layout.h"

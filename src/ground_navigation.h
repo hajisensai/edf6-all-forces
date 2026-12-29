@@ -531,10 +531,10 @@ inline npc::navigation::Profile GroundVehicleProfile() noexcept {
 // work for it (npcai.cpp MoveTo: the two floor rays of its ends) and take the pending.
 bool GroundNavigateDeferred(const npc::navigation::State& state) noexcept;
 // The bodies the route must go round that the map ray (layer 22: terrain and buildings, no units or vehicles;
-// docs/raycast-re.md §3) does not see: the vehicles' (npcai.cpp HullClear, every soldier's route through MoveTo). Blind
+// docs/re/raycast-re.md §3) does not see: the vehicles' (npcai.cpp HullClear, every soldier's route through MoveTo). Blind
 // to them, a route ran straight into a parked or driven vehicle in its way and the soldier stood pressed against its hull
 // (2026-11-21: 「npc 寻路好像不会绕开载具」), the vehicle it walked to board included (its seat's riding point often on
-// the far side: testhub #31, docs/feedback-2026-11-08-board-path.md). `clear(object, a, b)`: whether the segment a-b
+// the far side: testhub #31, docs/feedback/feedback-2026-11-08-board-path.md). `clear(object, a, b)`: whether the segment a-b
 // misses every vehicle's bodies (at most npc::navigation::kHullHits rays). No clear: the map ray alone.
 // `object`: the vehicle boarded (none: nullptr), the route's identity (BasicState::hull): one searched with another
 // is searched again. `inside`, `room`: a circle (horizontal metres round `inside`) where the route need not miss the

@@ -14,6 +14,7 @@
 #include "heli_aero.h"
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace {
 using namespace crew;
@@ -65,6 +66,33 @@ void Atmosphere() {
     Check(falls,"the density","rises somewhere with height");
     Check(Within(atmo::Gravity(20000.0f),9.80665f*0.99374f,1e-4f),"gravity at 20 km","not g0 (Re / (Re + h))^2");
     Check(atmo::Altitude(1234.0f)==1234.0f && atmo::AtWorld(5000.0f).rho==atmo::At(5000.0f).rho,"the world's y","not a metre of height a unit");
+
+    SetWorldDatum(4550.f);
+    const auto high=atmo::AtWorld(450.f),reference=atmo::At(5000.f);
+    Check(high.h==5000.f && high.rho==reference.rho && high.engine==reference.engine && high.root==reference.root &&
+          high.g==reference.g && high.sound==reference.sound,"plateau","local altitude applied incorrectly");
+    Check(aero::Stall(aero::kF16,high)>aero::Stall(aero::kF16) &&
+          aero::Thrust(aero::kF16,1.f,180.f,high)<aero::Thrust(aero::kF16,1.f,180.f) &&
+          heliaero::LiftShare(heliaero::kApache,1.f,high)<heliaero::LiftShare(heliaero::kApache,1.f,atmo::kSeaLevel),
+          "plateau","stalls, power and rotor lift must use absolute altitude");
+    Check(atmo::Sound(atmo::Altitude(450.f))==high.sound && high.sound<atmo::kSeaLevel.sound,
+          "speed of sound","Mach and sonic boom use different heights");
+    bool same=true;
+    for(int i=-3000;i<=101000;++i) {
+        const float h=static_cast<float>(i);
+        if(atmo::WorldDensityRatio(h-4550.f)!=atmo::DensityRatio(h)){same=false;break;}
+    }
+    Check(same,"runtime drag","density differs from the ISA table or origin shift");
+    SetWorldDatum(5100.f);
+    Check(atmo::AtWorld(-100.f).rho==high.rho && atmo::AtWorld(-100.f).engine==high.engine,
+          "vertical rebase","unchanged physical altitude changed the air");
+    SetWorldDatum(-400.f);
+    Check(atmo::AtWorld(20.f).rho>atmo::kSeaLevel.rho && atmo::AtWorld(400.f).rho==atmo::kSeaLevel.rho,
+          "below sea level","low basin clamped or offset twice");
+    SetWorldDatum(0.f);
+    Check(atmo::AtWorld(450.f).rho==atmo::At(450.f).rho,"mission reset","datum leaked into another mission");
+    SetWorldDatum(std::numeric_limits<float>::quiet_NaN());
+    Check(WorldDatum()==0.f,"invalid datum","nonfinite origin escaped into the ISA");
 }
 
 constexpr float kKmh=3.6f;

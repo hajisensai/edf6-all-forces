@@ -70,6 +70,8 @@ void Smash() {
     const sh::GroundCrack c=fx::SmashCrack({0.0f,0.0f,0.0f},6.0f);
     Check(c.radius>=6.0f && Near(c.glowLife,fx::kCrackGlow) && Finite(c.env) && c.env.life>c.glowLife,"M4: the cracks cool, then fade");
     Check(Ether(c.color),"M4: the cracks glow ether");
+    Check(fx::MeteorCore({}).radius<0.8f && fx::MeteorTrail().radius<0.5f && d.intensity<2,
+          "impact effects leave the pilot and target visible");
     Check(Finite(fx::MeteorCore({}).env) && Finite(fx::MeteorTrail().env),"M4: the meteor finite");
 }
 

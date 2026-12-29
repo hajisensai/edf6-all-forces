@@ -1,4 +1,4 @@
-// The game's own two waits, made to wait (docs/frame-pacing-re.md).
+// The game's own two waits, made to wait (docs/re/frame-pacing-re.md).
 //
 // The window thread (0x1184460): `while(!quit){ 0x1183880(); Sleep(0); }`. 0x1183880 pumps the window's messages,
 // takes GetKeyboardState into 0x21360E0 and, with the mouse locked, the cursor's offset from the window's centre
@@ -19,7 +19,7 @@
 // The game thread's wait for the render thread (0x111CC20, every frame from 0x11A305A and some 40 load paths): it
 // records a signal command for a fresh auto-reset event, then `while(!0x50E00(&event)){ if(over 1 s) pump; Sleep(0); }`
 // where 0x50E00 is WaitForSingleObject(event, 0) == 0. A zero-timeout poll and Sleep(0): the game thread spins one
-// core the whole time it waits (docs/frame-pacing-re.md). The loop's call to 0x50E00 at 0x111CD49 now waits on the
+// core the whole time it waits (docs/re/frame-pacing-re.md). The loop's call to 0x50E00 at 0x111CD49 now waits on the
 // same event for up to kFenceWaitMs: it wakes as soon as the render thread signals, and the loop's own 1 s message
 // pump still runs (every kFenceWaitMs once past the second instead of every spin).
 //
@@ -31,14 +31,23 @@
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 #include "native_material.h"
+#include "native_bone_update.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
+#include "netprobe.h"
+#include "swap_flip.h"
+#include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "frame_material_redirect.h"
+#include <iterator>
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
+#include <d3d12.h>
+#include <wrl/client.h>
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -55,7 +64,7 @@ const unsigned char kTickSig[]={0xFF,0x15,0xBD,0x27,0x5B,0x00};   // call [Sleep
 // The frame step's loop back to the tick count after the wait: `je 0x11A2F60` (frame_pacing_logic.h ForeignTickWait).
 constexpr unsigned kTickBranch=0x11A2F74;
 const unsigned char kTickBranchSig[]={0x74,0xEA};
-// 0x11DAE60 whole (docs/frame-pacing-re.md): the arithmetic frame_pacing_logic.h repeats, over kTickBase / kTickLast.
+// 0x11DAE60 whole (docs/re/frame-pacing-re.md): the arithmetic frame_pacing_logic.h repeats, over kTickBase / kTickLast.
 const unsigned char kTickCountSig[]={
     0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8D,0x0D,0xA3,0xEE,0xF5,0x00,0xE8,0x5E,0xBE,0xE8,0xFE,0x48,0x8B,0xD8,0xE8,
     0xE6,0xBE,0xE8,0xFE,0x4C,0x8B,0x05,0x97,0xEE,0xF5,0x00,0x48,0x6B,0xC8,0x64,0x49,0x2B,0xD8,0x48,0xB8,0xC3,0x55,
@@ -72,6 +81,12 @@ const unsigned char kFencePollSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x09,0x33,0xD
 constexpr DWORD kFenceWaitMs=10;
 // The device init's call and the renderer whose +0x80 holds the device.
 constexpr unsigned kDeviceInitCall=0x11A33DF,kDeviceInit=0x111B420,kRenderer=0x2136FF0,kRendererDevice=0x80;
+constexpr unsigned kRendererChain=0x90;
+constexpr unsigned char kMsaaDefaultSig[]={0xC7,0x45,0xE8,0x08,0x00,0x00,0x00,0xC7,0x45,0xEC,0xFF,0xFF,0xFF,0xFF};
+constexpr unsigned char kMsaaParamSig[]={0x48,0x8B,0x43,0x28,0x48,0x89,0x44,0x24,0x40};
+constexpr unsigned char kMsaaDescSig[]={0x49,0x8B,0x46,0x10,0x48,0x89,0x45,0xD3};
+constexpr unsigned char kMsaaEndSig[]={0x45,0x8B,0x4E,0x2C,0x45,0x8B,0x46,0x28};
+constexpr unsigned char kMsaaChainSig[]={0x48,0x89,0x9F,0x90,0x00,0x00,0x00};
 constexpr LONGLONG kWait=-10000;   // 1 ms, relative, in 100 ns: the window thread's
 
 using SleepFn=void(WINAPI*)(DWORD);
@@ -114,6 +129,10 @@ struct WorldView {
 };
 thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
+namespace trialsurface {
+std::atomic<bool> wantViewport{false};
+void Viewport(ID3D11DeviceContext*,const void*) noexcept;
+}
 std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
 
 // Only bypass confirmed no-op handlers during a verified world view.
@@ -122,13 +141,18 @@ void ApplyMaterial(unsigned char* ctx,unsigned char* effect,std::uint64_t techni
     if(activeView)material::Apply(image,ctx,effect,technique,pass);
     else reinterpret_cast<material::MaterialFn>(image+material::kMaterials)(ctx,effect,technique,pass);
 }
+constexpr unsigned materialSites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
+std::atomic<const unsigned char*> materialTargets[std::size(materialSites)]{};
 unsigned InstallMaterials() noexcept {
     if(!material::Matches(image))return 0;
-    constexpr unsigned sites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
     unsigned n=0;
-    for(unsigned site:sites) {
+    for(unsigned i=0;i<std::size(materialSites);++i) {
+        const auto site=materialSites[i];
         bool changed=false;
-        if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed)++n;
+        if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed) {
+            materialTargets[i].store(pacing::MaterialThunk(image+site),std::memory_order_release);
+            ++n;
+        }
     }
     return n;
 }
@@ -136,12 +160,24 @@ void ProcessView(void* camera,void* commander) {
     WorldView view{commander,~0u,{},0,0,0};
     auto* const previous=activeView;
     activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
+    const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;
+    const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
+    const bool palettes=(activeView || previous) && BeginPaletteView();
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
+        if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
+    }
+    if(cycles) {
+        const auto ticks=perfprobe::work::Now()-start;
+        const auto end=threadcpu::Cycles();
+        if(end>cycles && ticks>0) {
+            perfprobe::work::views.cycles.fetch_add(end-cycles,std::memory_order_relaxed);
+            perfprobe::work::views.ticks.fetch_add(ticks,std::memory_order_relaxed);
+        }
     }
     if(view.requests && Cfg().perfProbe) {
         flushViews.fetch_add(1,std::memory_order_relaxed);
@@ -162,6 +198,8 @@ void WorldCommand(void* commander,unsigned command) {
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
+        if(view->command==4 && trialsurface::wantViewport.load(std::memory_order_acquire))
+            trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;
         ++view->submits;
@@ -222,9 +260,19 @@ void WINAPI TickWait(DWORD ms) noexcept {
     if(gateWait) {   // the frame gate's slot, not the tick (frame_rate.cpp)
         const std::uint64_t counts=gateWait(static_cast<std::uint64_t>(now.QuadPart));
         if(!counts)return;
-        const HANDLE timer=Timer();
-        if(!timer || !Arm(timer,-static_cast<LONGLONG>(pacing::CountsTo100ns(counts,qpcFreq)))){reinterpret_cast<SleepFn>(gameSleep)(ms);return;}
-        WaitForSingleObject(timer,INFINITE);
+        const auto sleep=pacing::SleepCounts(counts,qpcFreq,Cfg().frameRateCap);
+        if(sleep) {
+            const HANDLE timer=Timer();
+            if(!timer || !Arm(timer,-static_cast<LONGLONG>(pacing::CountsTo100ns(sleep,qpcFreq)))){reinterpret_cast<SleepFn>(gameSleep)(ms);return;}
+            WaitForSingleObject(timer,INFINITE);
+        }
+        if(sleep<counts) {
+            LARGE_INTEGER at;
+            do {
+                YieldProcessor();
+                QueryPerformanceCounter(&at);
+            } while(static_cast<std::uint64_t>(at.QuadPart)-static_cast<std::uint64_t>(now.QuadPart)<counts);
+        }
         return;
     }
     const std::uint64_t base=*reinterpret_cast<const std::uint64_t*>(image+kTickBase);
@@ -259,10 +307,71 @@ void SetFrameLatency(void* renderer) noexcept {
 }
 
 using DeviceInitFn=bool(*)(void*,void*);
+// Only drive.py's temporary offline test session may run this experiment.
+// Do not rely on plugin load order: drive installs the session marker
+// before launching the process and removes it after the process exits.
+bool MsaaSession() noexcept {
+    HMODULE self=nullptr;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&MsaaSession),&self))return false;
+    wchar_t path[MAX_PATH]{};
+    const DWORD n=GetModuleFileNameW(self,path,MAX_PATH);
+    if(!n || n>=MAX_PATH)return false;
+    wchar_t* const slash=wcsrchr(path,L'\\');
+    if(!slash || wcscpy_s(slash+1,static_cast<std::size_t>(path+MAX_PATH-(slash+1)),L"EDF6Autopilot.session.json"))return false;
+    const DWORD flags=GetFileAttributesW(path);
+    return flags!=INVALID_FILE_ATTRIBUTES && !(flags&FILE_ATTRIBUTE_DIRECTORY);
+}
+int TestMsaa() noexcept {
+    const auto& c=Cfg();
+    if(c.nativePresent12)return 0;
+    if(!pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12))return 0;
+    if(!MsaaSession() || EdfVrInstalled() ||
+       !edf::Matches(image,0x7006BE,kMsaaDefaultSig,sizeof(kMsaaDefaultSig)) ||
+       !edf::Matches(image,0x11A33C7,kMsaaParamSig,sizeof(kMsaaParamSig)) ||
+       !edf::Matches(image,0x111B527,kMsaaDescSig,sizeof(kMsaaDescSig)) ||
+       !edf::Matches(image,0x111B7D3,kMsaaEndSig,sizeof(kMsaaEndSig)) ||
+       !edf::Matches(image,0x111B362,kMsaaChainSig,sizeof(kMsaaChainSig))) {
+        Log("PERF MSAA refused: no compatible offline measurement session");
+        return 0;
+    }
+    return c.perfMsaa;
+}
+// The marker taken at installation is held for this one process. A reload
+// cannot start, change or persist the experiment while a mission runs.
+int testSamples=0;
+#include "frame_pacing_surface.inc"
+void ReportSamples(void* renderer,unsigned original) noexcept {
+    auto* chain=At<IDXGISwapChain*>(renderer,kRendererChain);
+    DXGI_SWAP_CHAIN_DESC desc{};
+    ID3D11Texture2D* buffer=nullptr;
+    if(!chain || FAILED(chain->GetDesc(&desc)) ||
+       FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&buffer))) || !buffer) {
+        Log("PERF MSAA refused: no presentation buffer");
+        return;
+    }
+    D3D11_TEXTURE2D_DESC texture{};
+    buffer->GetDesc(&texture);
+    buffer->Release();
+    if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD || texture.Width!=desc.BufferDesc.Width ||
+       texture.Height!=desc.BufferDesc.Height || texture.Format!=desc.BufferDesc.Format ||
+       texture.SampleDesc.Count!=desc.SampleDesc.Count || texture.SampleDesc.Quality!=desc.SampleDesc.Quality) {
+        Log("PERF MSAA refused: swap chain and back buffer disagree");
+        return;
+    }
+    Log("PERF MSAA requested=%d original=%u actual=%u quality=%u",
+        testSamples,original,texture.SampleDesc.Count,texture.SampleDesc.Quality);
+}
 // 0x111B420(renderer, params): makes the device and the swap chain, true when it did.
 bool DeviceInitHook(void* renderer,void* params) {
-    const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,params);
-    if(made)SetFrameLatency(renderer);
+    pacing::DeviceParams copy{};
+    const bool trial=testSamples && renderer==image+kRenderer && pacing::SampleCopy(params,testSamples,copy);
+    const bool surface=trialsurface::requested && trialsurface::Arm(renderer,params);
+    const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,trial ? &copy : params);
+    if(surface)trialsurface::ReportDevice(renderer,made);
+    if(trial && made)ReportSamples(renderer,At<unsigned>(params,0x10));
+    else if(testSamples)Log("PERF MSAA refused: setup parameters or device initialization");
+    if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);
     return made;
 }
 }  // namespace
@@ -278,6 +387,20 @@ bool WaitRenderFence() noexcept {
     return true;
 }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
+
+bool FrameMaterialRedirect(unsigned rva) noexcept {
+    if(!image)return false;
+    for(unsigned i=0;i<std::size(materialSites);++i)if(rva==materialSites[i]) {
+        const auto* installed=materialTargets[i].load(std::memory_order_acquire);
+        return pacing::IsMaterialRedirect(image+rva,installed,reinterpret_cast<std::uintptr_t>(&ApplyMaterial),
+            edf::CodeOwner,[](const void* p,unsigned size) noexcept {return edf::Readable(p,size);},
+            [](const void* p) noexcept {
+                MEMORY_BASIC_INFORMATION info{};
+                return VirtualQuery(p,&info,sizeof(info)) && info.State==MEM_COMMIT && info.Protect==PAGE_EXECUTE_READ;
+            });
+    }
+    return false;
+}
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
     return {flushViews.exchange(0),flushRequests.exchange(0),flushSubmits.exchange(0),flushQueries.exchange(0)};
@@ -297,7 +420,9 @@ bool InstallRenderFence() noexcept {
 
 bool InstallFrameLatency() noexcept {
     if(!image)return false;
-    if(!Cfg().maxFrameLatency){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
+    testSamples=TestMsaa();
+    trialsurface::requested=trialsurface::Requested();
+    if(!Cfg().maxFrameLatency && !testSamples && !trialsurface::requested){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
     bool changed=false;
     const bool ok=edf::RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook),changed);
     if(!ok)Log("LATENCY the device init call 0x11A33DF is not as read (another hook?): the DXGI queue left as it is");

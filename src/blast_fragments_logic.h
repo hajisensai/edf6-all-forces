@@ -1,4 +1,4 @@
-// The blast's fragments (docs/plan-2026-12-16-explosion-model.md §4, second version: the cased round's side spray by its
+// The blast's fragments (docs/plans/plan-2026-12-16-explosion-model.md §4, second version: the cased round's side spray by its
 // body's axis, each piece against a penetration threshold), and the families' armour (§4.3, the P-I threshold of hard
 // targets). Pure: no Windows, no game memory; blast_fragments.cpp reads the round and the target, blast_wave.cpp settles
 // what comes out of here as DamageParts::fragments; tests/blast_fragments_logic_test.cpp drives it offline.
@@ -537,7 +537,7 @@ inline std::uint32_t Poisson(double mean,Rng& r) noexcept {
     return n>0.0 ? static_cast<std::uint32_t>((std::min)(n,4.0e9)) : 0u;
 }
 // The seed of a burst and a target: their places to the centimetre (both machines see the same burst at about the
-// same place; only the machine that settles the damage uses it: docs/explosion-re.md §4) and the body hit.
+// same place; only the machine that settles the damage uses it: docs/re/explosion-re.md §4) and the body hit.
 inline std::uint64_t Seed(const float* centre,const float* point,std::uint32_t body) noexcept {
     std::uint64_t h=0xCBF29CE484222325ull;
     const auto mix=[&](std::uint64_t v){h^=v;h*=0x100000001B3ull;h^=h>>29;};

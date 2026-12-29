@@ -1,4 +1,4 @@
-// src/runeblade_ether_logic.h / _combo_logic.h / _net.h offline (docs/newclass-re/runeblade-plan.md): the ether's spend /
+// src/runeblade_ether_logic.h / _combo_logic.h / _net.h offline (docs/re/newclass/runeblade-plan.md): the ether's spend /
 // drain / bleed / refill and depletion, a frame of rune steps (ground refill, air steps, the gap, the cost, the glide, the
 // push along the stick), the combo machine (entries, buffering, cancel, window, air branch, ranged insert, land end, a
 // changed spec), the ZWRB codec (round trips; a wrong size, magic, version, kind or field refused).

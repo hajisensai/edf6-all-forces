@@ -1,6 +1,6 @@
 // The picture-in-picture scope's arithmetic (src/scope_pip.h), offline:
 //  - InfantryScope's values: 0 stock, 1 the whole screen, 2 (and above) the picture in the picture, the default 2;
-//  - the lens shows exactly the stock zoomed camera's angles: the lens view (viewport 3, docs/scope-pip-re.md §5) at
+//  - the lens shows exactly the stock zoomed camera's angles: the lens view (viewport 3, docs/re/scope-pip-re.md §5) at
 //    LensViewFov puts a point at angle a off the axis where the stock zoom would have put it, whatever the frame's
 //    resolution or aspect; LensShownFov gives the scope's FOV back from the lens view's projection; the focal ratio
 //    (Magnification, LensPower) is a little more than the scope's power;

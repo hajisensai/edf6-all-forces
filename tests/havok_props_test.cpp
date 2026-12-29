@@ -1,6 +1,6 @@
 // hknpEventDispatcher's uint32 index sites (src/havok_props_logic.h) offline. A small decoder of the few instruction
 // forms the sites use reads each site's stock and patched bytes; every pair has to be one of the widening rewrites
-// (docs/havok-props-re.md): uint16 -> uint32 access of the same register / memory, the moved fields, sentinel and
+// (docs/re/havok-props-re.md): uint16 -> uint32 access of the same register / memory, the moved fields, sentinel and
 // element-size immediates, the reserve call target; the rest nop padding. The two reserve functions agree but for
 // the element size.
 // cmake --build build --target havok_props_test && build\havok_props_test.exe
@@ -223,7 +223,7 @@ int main() {
     Expect(c.call==3,"three reserves of the uint16 arrays: ctor, getBodySignal (+0x50), onBodyRemoved (+0x68)");
     Expect(c.elemSize==4,"two destructors, each freeing +0x68 and +0x50");
     Expect(c.load==40 && c.store==19 && c.cmp==29 && c.movzxReg==22 && c.stride==5 && c.lea==4 && c.nop==87,
-           "the rewrite counts of docs/havok-props-re.md");
+           "the rewrite counts of docs/re/havok-props-re.md");
     Expect(c.load+c.store+c.cmp+c.movzxReg+c.sentinel+c.elemSize+c.stride+c.lea+c.call+c.copy==138,
            "138 instructions: one per site, two at the realloc's copy");
     Expect(c.copy==2,"the realloc's one node copy (load and store)");

@@ -10,7 +10,7 @@ SCENARIO
   horde | blast                      heavier swarms (PRESETS): 400 ants; 300 ants under tank shells, rockets, artillery
   stress:N[:ENEMY]                   swarm times N (the user, 2026-11-07: "a hundred times the monsters and NPCs"):
                                      up to 160*N enemies, 3*N soldier squads (past ~1000 soldiers the plugin's
-                                     ai::World capacity patch is what keeps the game up, docs/aiworld-re.md),
+                                     ai::World capacity patch is what keeps the game up, docs/re/aiworld-re.md),
                                      blast's vehicles shelling them; the PERF OBJECTS rows say how many the game
                                      really held
   swarm[:ENEMY[:PER[:CAP[:LEVEL]]]]  the test range with waves of ENEMY (default giantant01): PER every 2 s while fewer
@@ -61,7 +61,7 @@ LEGS (more than one positional argument): one launch, the scenarios one after th
   the next leg: the range mission's files rewritten for it when it is a range scenario (gen.rewrite_scenario: the
   originals kept by the first write stay the ones put back), and the autopilot's `next` command (the mission left
   through the pause menu's withdraw, the result screen skipped, back in through HQMain as at the launch: no memory
-  written to skip the game's own way; docs/mission-cycle-re.md). A leg is entered when the autopilot logs that its
+  written to skip the game's own way; docs/re/mission-cycle-re.md). A leg is entered when the autopilot logs that its
   mission runs (the loading over: "RUNNING" for the first, "NEXT k entered" for the later ones), its warm-up counted
   from there, and only when the row, the difficulty and the mode's content id it logs are the leg's (a failure
   otherwise); a way in that fails (refused, the pack's mode not entered) ends the run at once, and one not in its
@@ -242,7 +242,7 @@ def sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mark
 def presentmon_args(exe: str, pid: int, secs: int, csv: str) -> list[str]:
     """PresentMon over the clean window: the game's presents only, v1 columns (perf_report.presentmon_summary)."""
     return [exe, '--process_id', str(pid), '--output_file', csv, '--timed', str(secs), '--terminate_after_timed',
-            '--v1_metrics', '--no_console_stats']
+            '--v1_metrics', '--no_console_stats', '--session_name', f'EDF6_{pid}']
 
 
 def machine_times() -> tuple[int, int] | None:
@@ -306,8 +306,11 @@ def _sample(out: str, warm: float, cpu_s: int, stacks_s: int, interval: int, mar
     gpu = subprocess.Popen(['typeperf', rf'\GPU Engine(pid_{pid}_*)\Utilization Percentage', '-si', '1', '-sc',
                             str(cpu_s), '-f', 'CSV', '-o', os.path.join(out, 'gpu.csv'), '-y'],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    pm = (subprocess.Popen(presentmon_args(presentmon, pid, cpu_s, os.path.join(out, 'presentmon.csv')),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if presentmon else None)
+    pm = None
+    if presentmon:
+        with open(os.path.join(out, 'presentmon-console.log'), 'wb') as diagnostics:
+            pm = subprocess.Popen(presentmon_args(presentmon, pid, cpu_s, os.path.join(out, 'presentmon.csv')),
+                                  stdout=diagnostics, stderr=subprocess.STDOUT)
     before = machine_times()
     r = subprocess.run([SAMPLER, str(pid), str(cpu_s), '0', os.path.join(out, 'cpu.txt')], capture_output=True, text=True)
     end = time.time()
@@ -443,7 +446,10 @@ def run_log(log: str, mark: tuple[int, int]) -> bytes | None:
     return b''.join(reversed(parts))
 
 
-WAVE_OBJECTS = re.compile(rb'(?m)^\[[^\]\r\n]+\] PERF OBJECTS enemies (-?\d+), player team ')
+# With the panel on, use a live half-second count instead of waiting up to five seconds
+# for PERF OBJECTS. Ignore menu frames. The long-window census still verifies the run.
+WAVE_OBJECTS = re.compile(rb'(?m)^\[[^\]\r\n]+\] (?:PERF OBJECTS enemies |'
+                          rb'PERFCOMBAT frames=\d+ steps=[1-9]\d* ms=[\d.]+ worst=[\d.]+ enemies=)(-?\d+)(?=[, ])')
 
 
 def needs_population(plan, opts: dict) -> bool:
@@ -554,6 +560,11 @@ def wait_reload(log: str, mark: tuple[int, int], timeout: float, gate=None) -> s
 def check_wave_window(plan, opts: dict, marks: dict, log: str) -> None:
     """A successful spawn before warm-up is insufficient when the battle is empty during the measurement."""
     window = marks.get('windows', {}).get('cpu')
+    if window and plan and not marks.get('error') and os.path.isfile(log):
+        with open(log, 'rb') as rows:
+            if any(b'STREAMWORLD map AF_STREAM_RANGE:' in row and b'not streamed' in row for row in rows):
+                marks['error'] = 'range terrain did not load; check the installed STREAM and plugin versions'
+                return
     if window and not marks.get('error') and needs_population(plan, opts):
         import perf_report
         objects = perf_report.read_objects(log, tuple(window))

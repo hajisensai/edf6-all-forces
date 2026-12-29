@@ -6,6 +6,8 @@
 namespace crew {
 // crew.cpp: the seat hooks (FindSeat, the on-foot prompt). False when no class's slot 49 could be hooked.
 bool InstallCrew() noexcept;
+// True only once the seat and mission hooks have both been installed.
+bool CrewInstalled() noexcept;
 // crew.cpp: chains every crewed class's per-frame input (the whole per-frame layer). Once, from whichever
 // comes first after every plugin has loaded: the mission's start, the on-foot prompt, the board button.
 void EnsureInputs() noexcept;

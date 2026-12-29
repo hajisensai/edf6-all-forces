@@ -1,5 +1,5 @@
 """A generated building's prefractured debris: the `_hk` pieces the stock destruction breaks a building into
-(docs/streamworld-buildings.md "破坏", docs/building-collapse-re.md §1, §6.5).
+(docs/notes/streamworld-buildings.md "破坏", docs/re/building-collapse-re.md §1, §6.5).
 
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.

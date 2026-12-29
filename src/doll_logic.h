@@ -1,11 +1,11 @@
 #pragma once
-// The doll drone's dolls (src/jet_carrier.cpp DollMake; docs/decoy-blast-re.md 2, 3): which doll a drone carries and,
+// The doll drone's dolls (src/jet_carrier.cpp DollMake; docs/re/decoy-blast-re.md 2, 3): which doll a drone carries and,
 // for the plugin's own dolls, when their voice speaks. Pure: tests/doll_logic_test.cpp checks it offline.
 //
 // Five dolls in turn: the three hololive Recruiter's decoys (stock SGOs in Root.cpk, their voices their SGOs' own), the
 // Nailong and Tomori's penguin (2026-12-01, new, not in place of any: the installer's EDF6VC_DOLL_*.SGO, Decoy objects
 // derived from Ayame's with their stock voice taken out; the penguin in four looks, one picked per doll). Every machine
-// makes its own copy of a support drone's doll (docs/feedback-2026-10-19-submarine-support.md), so the pick is a function
+// makes its own copy of a support drone's doll (docs/feedback/feedback-2026-10-19-submarine-support.md), so the pick is a function
 // of the drone's registered ID alone (IdVariant): the same doll, the same look everywhere.
 //
 // The plugin's dolls speak through the plugin's voices (doll_voice.cpp): their recordings, read with the vehicles' clips

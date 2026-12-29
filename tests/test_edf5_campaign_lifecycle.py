@@ -539,7 +539,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertEqual({int(e[campaign.M_CONTENT]) for e in table[6:]}, {full[campaign.RANGE.tag]})
 
     def test_content_ids_do_not_depend_on_other_mods(self) -> None:
-        """2026-10-15 (docs/feedback-2026-10-15-room-join.md): the ids were the table's highest + 1, so a machine with
+        """2026-10-15 (docs/feedback/feedback-2026-10-15-room-join.md): the ids were the table's highest + 1, so a machine with
         another mod's modes (3, 7: DEFP_MOD1.MST) gave every pack other ids than one without, and the guest did not
         own the host's pack (「未持有此内容」). They are fixed now; a mod already on one of them refuses, saying which."""
         plain = sgo.write_depth_first(0, {'ModeList': [stock_mode(c, o) for c in (0, 1, 2) for o in (0, 1)]})
@@ -590,7 +590,7 @@ class CampaignLifecycleTests(unittest.TestCase):
 
 
 def stock_mode(content: int, online: int, mst: str = '') -> list:
-    """A ModeList entry like the stock ones (members as docs/mission-list-re.md §7 lists them)."""
+    """A ModeList entry like the stock ones (members as docs/re/mission-list-re.md §7 lists them)."""
     return ['STORY', 'DESC', 0, 0, 0, mst or f'M{content}{online}.MST', ['app:/mission/missionlist.sgo'], 0, online,
             content, online]
 
@@ -843,7 +843,7 @@ class PacksFileTests(unittest.TestCase):
                 self.assertEqual(len(campaign.older_layouts(campaign.PACK41, rows, True)), campaign.MAX_FROM - 1)
 
     def test_legacy_rows_recorded_kept_and_written(self) -> None:
-        """A save's rows are the list's (docs/mission-list-re.md §1): an older install that left M003 out had M004 at
+        """A save's rows are the list's (docs/re/mission-list-re.md §1): an older install that left M003 out had M004 at
         row 2. The list this tool wrote last is recorded as the pack's legacy layout when it differs (a list that is
         already the definition records nothing), kept in the manifest by every later install and past an uninstall,
         and written as Legacy (each old row's row now) for the plugin to move such a save once."""

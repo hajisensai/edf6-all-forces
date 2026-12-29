@@ -1,7 +1,7 @@
 """The menu's model of a loaded support vehicle (EDF6VC_LO_*): its body with what it carries grafted on, one merged
 archive the unified file's menu key names, and the points the armory's callouts point at.
 
-Why (docs/unified-model-re.md §3.1): the game draws a mech's weapons and a jet's stores as models of their own, hung on
+Why (docs/re/unified-model-re.md §3.1): the game draws a mech's weapons and a jet's stores as models of their own, hung on
 the body's bones by the battle code (vehicle_weapon_setting); the menu draws one model, the menu key's
 (`menu_animation_model`), and nothing else. A loaded vehicle's preview showed the bare body. So the menu model is the
 body's model with each weapon / store model grafted onto the bone the battle code hangs it on: a rigid model as a

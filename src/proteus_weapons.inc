@@ -10,7 +10,7 @@
 //  - the shooter: the fire step asks the vehicle's interface slot 11 (0x62D950, BigBegaruta's at 0x17DEE68) who works
 //    the weapon and fires nothing for nobody; UserHook answers the borrowing soldier (their +0x120, as the stock does).
 // A soldier in the mount's own seat always keeps the stock behaviour. The launcher's lock-on and missiles are the
-// stock weapon's own (its lock tick runs while it is active and pulled, docs/lockon-re.md §2).
+// stock weapon's own (its lock tick runs while it is active and pulled, docs/re/lockon-re.md §2).
 constexpr unsigned kWeaponPostSlot=kVtBig+5*8;
 constexpr unsigned kNativeActive=0x68F8E0,kNativeEmpty=0x690230;
 using WeaponPostFn=void(__fastcall*)(void*,const float*);

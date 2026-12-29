@@ -3,7 +3,7 @@
 python tests/greyboss_parts_native_audit.py /path/to/EDF.dll
 Does not load or execute the DLL. Missing input returns skip code 77.
 
-Holds, against the DLL itself (docs/greyboss-parts-re.md):
+Holds, against the DLL itself (docs/re/greyboss-parts-re.md):
   - the three call sites the source redirects (read out of the source, so the two cannot drift) are the only rel32 calls
     of 0x4444B0 in .text, one in each Humanoid_BigGreyBoss part event handler (0x443B90 parts_action, 0x443BF0
     パーツ稼働, 0x443C30 パーツ停止), each passing the event's "name" and testing the result for null;

@@ -243,7 +243,7 @@ class Ends(unittest.TestCase):
     ITEMS = ('idle', 'rays', 'person', 'vehicle', 'bullets', 'fall', 'settled', 'sync', 'ten', 'kept', 'room', 'look', *judge.NOT_HERE)
 
     def run_with(self, *red: str, left: tuple = (), broke: tuple = (), peer: bool = False) -> tuple[int, list[str]]:
-        told = [judge.Verdict(i, judge.NODATA if i in (*judge.NOT_HERE, 'look') or i == 'room' and not peer else judge.NO if i in red else judge.YES, 'x')
+        told = [judge.Verdict(i, judge.NODATA if i in judge.NOT_HERE or i == 'room' and not peer else judge.NO if i in red else judge.YES, 'x')
                 for i in self.ITEMS]
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out, \
                 mock.patch.object(voxel_run.big, 'BUILD', d), mock.patch.object(voxel_run.gamedir, 'find_or_dev', lambda: 'game'), \
@@ -260,7 +260,7 @@ class Ends(unittest.TestCase):
         for peer in (False, True):
             code, said = self.run_with(peer=peer)
             self.assertEqual(code, 0, said[-1])
-            self.assertRegex(said[-1], r'^PASS.*待人看：look$')
+            self.assertRegex(said[-1], r'^PASS')
             self.assertTrue(any(ln.split()[:1] and 'look' in ln for ln in said[:-1]), said)      # printed all the same
 
     def test_any_real_red_is_1(self) -> None:
@@ -268,8 +268,9 @@ class Ends(unittest.TestCase):
             with self.subTest(item):
                 code, said = self.run_with(item)
                 self.assertEqual(code, 1)
-                self.assertRegex(said[-1], rf'^FAIL.*{item} NO.*待人看：look$')
+                self.assertRegex(said[-1], rf'^FAIL.*{item} NO')
         self.assertEqual(self.run_with('room', peer=True)[0], 1)
+        self.assertEqual(self.run_with('look')[0], 1)
 
     def test_a_launch_that_broke_off_is_1(self) -> None:
         code, said = self.run_with(broke=('the game is gone',))

@@ -1,5 +1,5 @@
-"""Offline guard of the scoped weapons' spread (src/scope_spread*.{h,cpp}, docs/scope-accuracy-re.md):
-  - the weapon table (docs/weapons.csv): category 2 is Ranger Weapon_SniperRifle and 104 Wing Diver Weapon_Pale_Long,
+"""Offline guard of the scoped weapons' spread (src/scope_spread*.{h,cpp}, docs/re/scope-accuracy-re.md):
+  - the weapon table (docs/data/weapons.csv): category 2 is Ranger Weapon_SniperRifle and 104 Wing Diver Weapon_Pale_Long,
     exactly the ones scope_spread_logic.h counts as sniper rifles; the ported EDF5 / EDF4.1 sniper rifles
     (edf5port / edf41port weapons.json, mapped from their source category: EDF4.1 Wing Diver long range 14) carry the same;
   - the ini (EDF6VehicleCrew.ini), config.h's defaults, plugin.cpp's reads, clamps (the logic's ranges) and its CONFIG line
@@ -35,7 +35,7 @@ logic = read('src/scope_spread_logic.h')
 sniper = {int(v) for v in re.findall(r'k(?:SniperRifle|PaleLong)=(\d+)', logic)}
 ok(sniper == {2, 104}, f'scope_spread_logic.h: sniper categories {sniper}')
 
-rows = list(csv.DictReader(open(ROOT / 'docs' / 'weapons.csv', encoding='utf-8-sig')))
+rows = list(csv.DictReader(open(ROOT / 'docs' / 'data' / 'weapons.csv', encoding='utf-8-sig')))
 names = {(r['category'], r['category_name'], r['class']) for r in rows}
 ok(('2', 'Weapon_SniperRifle', 'Ranger') in names and ('104', 'Weapon_Pale_Long', 'WingDiver') in names,
    'weapons.csv: 2 Ranger SniperRifle, 104 Wing Diver Pale_Long')

@@ -1,6 +1,6 @@
 // Shared by the flak turret (plugin.cpp) and the tank gunners (gunner.cpp): the EDF.dll layout,
 // the config, the enemy scan, the ballistic solve and the turret axis control.
-// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see docs/re-notes.md. The layout facts
+// All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46; see autoturret/docs/re-notes.md. The layout facts
 // and the memory / patch / seat code EDF6VehicleCrew shares are in common/ (edf6common).
 #pragma once
 #include <Windows.h>

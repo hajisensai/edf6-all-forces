@@ -26,11 +26,11 @@ namespace crew::command_net {
 // SPRINT, SMOKE, DECOY (mapcmd::Order past formation), a point order's line in Command::param (mapcmd_logic.h LineParam:
 // a right drag's line and its facing), the two switches' params (OrderParamValid), and the pings (Kind::ping: F1-F4 on
 // the map, relayed by the host to every member). An older build would refuse all of them: it is not spoken to.
-// Version 12 (2026-11-27, the card trimmed: docs/feedback-2026-11-27-map-round4.md 9-12): FAST MOVE and SMOKE retired
+// Version 12 (2026-11-27, the card trimmed: docs/feedback/feedback-2026-11-27-map-round4.md 9-12): FAST MOVE and SMOKE retired
 // (mapcmd_logic.h Retired: refused; a move judges its own pace, MoveRushes), BOARD names the vehicle in `focus` (the one
 // picked on the map: a selected vehicle with room, the one right clicked). An older build would send the retired orders
 // and refuse a BOARD with a focus: it is not spoken to.
-// Version 13 (2026-12-14, docs/feature-2026-12-14-npc-goal.md): the squads' and the ground vehicles' own goals for the
+// Version 13 (2026-12-14, docs/plans/feature-2026-12-14-npc-goal.md): the squads' and the ground vehicles' own goals for the
 // clients' maps (Kind::goal: what a unit does of its own when no order of the player's is on it). An older build would
 // not decode the kind and draw no goal: it is not spoken to.
 // Version 14 (2026-12-22): the host's squad numbers (the map's label and roster: "Squad 012") with the goals

@@ -1,4 +1,4 @@
-// The support vehicles' and aircraft's firepower by level (docs/feature-npc-weapon-tier.md §4.1; the maintainer,
+// The support vehicles' and aircraft's firepower by level (docs/plans/feature-npc-weapon-tier.md §4.1; the maintainer,
 // 2026-11-10: 「援军载具和战机的火力 改成根据等级来。这个等级是类似联机模式的那个，等级会随着难度变化」).
 // Pure: the level is the stock online story's weapon level cap at the mission's difficulty and place in its list (what
 // EDF.dll 0xE2710 makes of it), the damage multiplier the one a player's request of that level has on its vehicle's stock
@@ -12,7 +12,7 @@ namespace crew::supportlevel {
 constexpr int kDifficulties=5;   // GS+0x4C: 0 easy .. 4 inferno
 
 // DEFAULTPACKAGE/CONFIG.SGO ModeList GameMode_OnlineScenario, member 7 [difficulty] element 6: the online weapon level cap
-// as raw levels (the UI level / 25), interpolated by the mission's place in the list (docs/weapon-level-cap-re.md §1).
+// as raw levels (the UI level / 25), interpolated by the mission's place in the list (docs/re/weapon-level-cap-re.md §1).
 struct CapRow { int n; float at[4]; };
 inline constexpr CapRow kOnlineCap[kDifficulties]={
     {2,{0.1f,1.1f}},{2,{0.1f,1.1f}},{2,{0.2f,2.1f}},{2,{1.4f,3.1f}},{4,{2.4f,3.2f,3.999f,3.999f}},

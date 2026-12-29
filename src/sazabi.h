@@ -6,7 +6,7 @@
 
 namespace crew {
 bool SazabiBodyStep(unsigned char* v,float* lin,float* ang) noexcept;     // sazabi.cpp
-// sazabi.cpp: the Sazabi (docs/gundam-plan.md), a 506 body with the Sazabi mark (7401-7499): never crewed, never flown
+// sazabi.cpp: the Sazabi (docs/plans/gundam-plan.md), a 506 body with the Sazabi mark (7401-7499): never crewed, never flown
 // as a heli; with the player in seat 0 it walks and flies; its bones are posed every frame.
 bool IsSazabi(const void* vehicle) noexcept;
 // The local player's Sazabi as the HUD shows it (sazabi.cpp publishes it each frame on the game thread; hud.cpp reads it,
@@ -15,6 +15,7 @@ struct SazabiCue {
     bool firstPerson;
     float heading;
     int comboStep;
+    float axeCharge; // held wind-up, 1 for the charged overhead
     bool unlimited,axeFocus,impact;
     float thruster;          // 0..1 the thrusters' charge
     float rifleReady;        // 0..1 to the beam rifle's next shot (1 ready)

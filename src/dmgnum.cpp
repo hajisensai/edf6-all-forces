@@ -1,4 +1,4 @@
-// The damage numbers (README 伤害数字, docs/damage-numbers-re.md; the user, 2026-11-10: 「屏幕上显示 NPC 和援军打出的伤害数字及
+// The damage numbers (docs/manual 伤害数字, docs/re/damage-numbers-re.md; the user, 2026-11-10: 「屏幕上显示 NPC 和援军打出的伤害数字及
 // 弱点、误射颜色。我的意思是想加上弱点，误射的伤害颜色」). The stock writes the number's two colours into its damage notice at
 // one place, 0x54820F, inside the damage function 0x547C30 (dmgnum.h); a jump there to a shim calls Hit, which writes
 // them itself: the stock white, or the weak spot / friendly fire colour from the damage function's own two facts (its
@@ -21,7 +21,7 @@
 
 namespace crew {
 namespace {
-// EDF.dll (TimeDateStamp 0x678CCB46, docs/damage-numbers-re.md).
+// EDF.dll (TimeDateStamp 0x678CCB46, docs/re/damage-numbers-re.md).
 constexpr unsigned kColorStores=0x54820F,kColorBack=0x548225,kPlayerNotice=0x54AAC0;
 // 0x54820F: movaps xmm0,[0x1765B90]; movaps [rbp+20h],xmm0; movaps xmm1,[0x1765B30]; movaps [rbp+30h],xmm1.
 const unsigned char kColorBytes[]={0x0F,0x28,0x05,0x7A,0xD9,0x21,0x01,0x0F,0x29,0x45,0x20,

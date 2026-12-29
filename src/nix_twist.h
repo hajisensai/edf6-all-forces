@@ -1,7 +1,7 @@
 // The Nix's torso hold, the pure part (src/nix.cpp; checked offline by tools/nix_twist_check.cpp, which includes it
 // alone: no game, no Windows). Angles in radians, yaw positive from +z toward +x (the convention 0x4CD10 turns the
 // vehicle's matrix by and 0x5FACD0 turns the seat's aim by: both give the forward row (sin a, 0, cos a)), so the
-// torso's world yaw is the legs' heading plus the aim's yaw axis angle (docs/nix-re.md §3).
+// torso's world yaw is the legs' heading plus the aim's yaw axis angle (docs/re/nix-re.md §3).
 #pragma once
 #include <cmath>
 

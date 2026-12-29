@@ -1,4 +1,4 @@
-// The soldiers' navmesh walk decisions (src/npc_navmesh_logic.h; docs/npc-navmesh-re.md §5): the stairs, the narrow
+// The soldiers' navmesh walk decisions (src/npc_navmesh_logic.h; docs/re/npc-navmesh-re.md §5): the stairs, the narrow
 // door, the floors, a goal off the navmesh, a moving goal (on and off the navmesh), a stall, a vehicle on the path.
 #include "../src/npc_navmesh_logic.h"
 #include <cmath>

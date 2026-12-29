@@ -1,5 +1,5 @@
 // The view distance's clip planes (view.cpp), kept apart so tools/view_clip_check.cpp runs them offline.
-// The game draws with two passes (docs/view-distance-re.md): the near one from 0.1 m to FarClipZ (env+0x1A0, camera
+// The game draws with two passes (docs/re/view-distance-re.md): the near one from 0.1 m to FarClipZ (env+0x1A0, camera
 // +0x2C; 1000 m in every mission) draws the nodes with mask bit25|bit27 (vehicles, soldiers, enemies, the near
 // ground); the far one from DistantViewNearClipZ (+0x1A4 / +0x30; 500 m stock, no MAE sets it) to DistantViewFarClipZ
 // (+0x1A8 / +0x34; 20000) draws only the far-render nodes (bit26): the far-only scenery, e.g. the horizon's mountain

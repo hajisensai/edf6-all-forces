@@ -1,4 +1,4 @@
-"""Real building footprints (OSM, PLATEAU) as plain polygons in a site's plane (docs/streamworld-buildings.md).
+"""Real building footprints (OSM, PLATEAU) as plain polygons in a site's plane (docs/notes/streamworld-buildings.md).
 
 The input is downloaded data: untrusted. It is only parsed (JSON / numbers), every value is range-checked, anything
 that does not fit is dropped and counted, nothing in it is ever executed or followed.

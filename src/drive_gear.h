@@ -3,11 +3,11 @@
 // 「车辆定速挡位吧」; ini VehicleGears): on the keyboard the cruise-up key shifts up a gear and the cruise-down key down one (held, one more a kRepeatSec),
 // R N 1 2 3 4, and the vehicle keeps going in the gear it was left in. Each forward gear below the top holds a speed, its
 // share of this vehicle's own governed top (the user, 2026-10-26: by each vehicle's real top, not its class's): the
-// native drive's top gear speed, read off the vehicle (drivegear.cpp; docs/vehicle-top-speed-re.md); the top gear is the
+// native drive's top gear speed, read off the vehicle (drivegear.cpp; docs/re/vehicle-top-speed-re.md); the top gear is the
 // throttle held open, R held in reverse, N let go. The stock drive is given only what a key gives it (the seat's left
 // stick, -1 forward / +1 back / 0), the speed held by opening it below the gear's speed and letting it go above it
 // (kBand under it: no chatter), so nothing rests on how the stock responds to a part-way stick (no record of one:
-// docs/feedback-2026-10-25-ws-gears.md).
+// docs/feedback/feedback-2026-10-25-ws-gears.md).
 // Pure (tests/drive_gear_test.cpp); drivegear.cpp reads the game.
 #pragma once
 #include <cmath>
@@ -78,7 +78,7 @@ inline void Hold(State& s) noexcept {
     s.blocked=true;s.held=0;s.heldSec=0.0f;
 }
 
-// The native forward gear table (CarBase +0x1760, docs/vehicle-top-speed-re.md): `count` rows, the last one's speed
+// The native forward gear table (CarBase +0x1760, docs/re/vehicle-top-speed-re.md): `count` rows, the last one's speed
 // `lastSpeed` (m/s, after the setup scaled it) is the drive's top. 0: no usable table (no gears for this vehicle). The
 // stock tables have 1 (car_base_engine_simple_gear) to 6 rows (car_base_engine_gear); kMaxGearRows only bounds the read.
 constexpr std::size_t kMaxGearRows=32;

@@ -1,4 +1,4 @@
-// An NPC soldier's backpack weapon (its sub weapon slots), used the way the game uses a player's (docs/npc-backpack-re.md;
+// An NPC soldier's backpack weapon (its sub weapon slots), used the way the game uses a player's (docs/re/npc-backpack-re.md;
 // the user, 2026-10-18: 「让npc可以使用背包位武器如突击的手雷，飞翼的短剑等」). EDF.dll TimeDateStamp 0x678CCB46, RVAs.
 //
 // Why an NPC never used one (both H, static):

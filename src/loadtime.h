@@ -1,4 +1,4 @@
-// The mission load: the shader caches' key fix and the LOADTIME lines (docs/loadtime-re.md).
+// The mission load: the shader caches' key fix and the LOADTIME lines (docs/re/loadtime-re.md).
 //
 // The fix (ShaderCacheKeyFix=1, default): the renderer's vertex / pixel shader and input layout caches (renderer
 // 0x2136FF0, entries at +0x2A20 / +0x2A40 / +0x2A60) never find most of what they made before: their keys carry stack garbage

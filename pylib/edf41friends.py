@@ -1,4 +1,4 @@
-"""The friendly NPCs EDF4.1's story missions create, and where EDF6 gets each from (docs/feedback-2026-10-17-edf41-npc.md).
+"""The friendly NPCs EDF4.1's story missions create, and where EDF6 gets each from (docs/feedback/feedback-2026-10-17-edf41-npc.md).
 
     spawns(bvm) -> list[Spawn]     every friendly creation call of a mission script (EDF5's form, as edf41port ships it)
     FRIENDS: Mods path of every SGO those calls name -> Friend (where the installed game reads it, and its class)

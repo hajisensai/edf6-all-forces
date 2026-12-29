@@ -27,7 +27,7 @@ and its mesh layout are copied as they are, the occlusion map's coordinates (tex
 v401_inner_occ.DDS (the canopy has no baked occlusion of its own). The skeleton: mdl (root) / edf6vc_chute (the object's
 bone, kind 2) / canopy (the skin bone, kind 3), the stock Grape's first three bones' shape.
 
-Why a FarEventObject (docs/player-jet-re.md §8): its update (0x5C4FB0) only renders the model at the object's matrix
+Why a FarEventObject (docs/re/player-jet-re.md §8): its update (0x5C4FB0) only renders the model at the object's matrix
 (+0x60, scaled by its setting.scale) and plays an optional default animation; it builds a physics body only for a
 "ragdoll" entry (0x5C4970), which this SGO has none of: nothing to collide with, push or shoot.
 """

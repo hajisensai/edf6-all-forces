@@ -1,6 +1,6 @@
 // EDF.dll layout the core modules (crew, heli, ground, hud) share: one definition of each offset, vtable
 // and signature they used to repeat file by file. All addresses are RVAs into EDF.dll TimeDateStamp
-// 0x678CCB46; see docs/re-notes.md. Included only by the core modules' .cpp files.
+// 0x678CCB46; see docs/re/re-notes.md. Included only by the core modules' .cpp files.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +8,7 @@
 namespace crew {
 // The vehicle's HP (as jet.cpp reads it).
 constexpr std::size_t kHpMax=0x2F4,kHp=0x2F8;
-// A seat's weapons: holder array / count; a holder's weapon (docs/aim-line-re.md).
+// A seat's weapons: holder array / count; a holder's weapon (docs/re/aim-line-re.md).
 constexpr std::size_t kSeatWeapons=0xC8,kSeatWeaponCount=0xD8,kHolderWeapon=0x10;
 // The vehicle's weapon holders (the triggers slot 57 / slot 5 pull): veh+0x638, stride 0x48, count at
 // veh+0x648; each: +8 the weapon's weak_ptr control block, +0x10 the weapon.

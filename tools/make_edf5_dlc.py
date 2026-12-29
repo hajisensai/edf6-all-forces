@@ -12,7 +12,7 @@ What four of the pack's missions name and EDF6 does not have (make_edf5_campaign
 EDF5's map files do not load in EDF6 as they are (measured 2026-10-14, every one of EDF5's 255 MAP files that EDF6 also
 ships differs, and these formats moved):
   .MAC   map.mapb / map.mapo laid out anew, map.rmpa another RMPA form: pylib/map_legacy.py + pylib/rmpa_legacy.py, as
-         tools/edf41_maps.py converts 4.1's (docs/edf41-map-mac-format.md covers EDF5 too)
+         tools/edf41_maps.py converts 4.1's (docs/notes/edf41-map-mac-format.md covers EDF5 too)
   .RAB   models MDB 0x14 (EDF5) -> 0x20 (EDF6): pylib/legacy_assets.py (map_part), textures as they are
   .NAVMESH(_H).NVMD  EDF5 version 0x120, EDF6 0x130; EDF.dll 0xEF335 refuses any other than 0x130 (the .HKT pair: Havok
          2015, every EDF6 one 2020). Taken from the donor EDF6 map instead (DONORS), as edf41_maps does for 4.1's maps:

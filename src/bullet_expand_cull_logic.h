@@ -1,6 +1,6 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (bullet_expand_cull.cpp;
 // tests/bullet_expand_cull_test.cpp runs the hooks on a private EDF.dll mapping against the stock addBody;
-// docs/bullet-expand-cull-re.md). Addresses: EDF.dll TimeDateStamp 0x678CCB46.
+// docs/re/bullet-expand-cull-re.md). Addresses: EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
 #include <emmintrin.h>
 #include <intrin.h>
@@ -81,7 +81,7 @@ constexpr Fingerprint kFingerprints[]{
 };
 
 // ---- SweepIndex: the group lists' writers ----
-// The group list's writers (the closed set, docs/bullet-sweep-index-re.md), each called once from these sites with the
+// The group list's writers (the closed set, docs/re/bullet-sweep-index-re.md), each called once from these sites with the
 // group in rcx: the constructor, the destructor, Init, Clear (two sites), AddInstance.
 struct WriterSite { unsigned site,target; };
 constexpr WriterSite kWriterSites[]{{0x6E3C0A,0x109220},{0x6E3EBA,0x1093E0},{0x6E8C21,0x109750},
@@ -131,17 +131,28 @@ struct Sweep {
     double s[3],inv[3];
     bool flat[3];
     double e;
-    // False (do not cut) for a non-finite input.
-    bool Set(const float from[3],const float to[3],const float extent[3]) noexcept {
-        double m=0;
-        for(int k=0;k<3;++k) {
-            if(!std::isfinite(from[k]) || !std::isfinite(to[k]) || !std::isfinite(extent[k]))return false;
-            m=(std::fmax)(m,std::fabs(static_cast<double>(extent[k])));
+    // Take the inputs before the native cast. It can run nested casts and
+    // modify the passed arrays, and many casts never expand a single group.
+    struct Input {
+        float from[3],to[3];
+        double radius;
+        bool Capture(const float a[3],const float b[3],const float extent[3]) noexcept {
+            double m=0;
+            for(int k=0;k<3;++k) {
+                if(!std::isfinite(a[k]) || !std::isfinite(b[k]) || !std::isfinite(extent[k]))return false;
+                from[k]=a[k];to[k]=b[k];
+                const double r=std::fabs(static_cast<double>(extent[k]));
+                if(r>m)m=r;
+            }
+            radius=m+kMargin;
+            return true;
         }
-        e=m+kMargin;
+    };
+    void Prepare(const Input& in) noexcept {
+        e=in.radius;
         for(int k=0;k<3;++k) {
-            const double a=from[k],b=to[k];
-            lo[k]=(std::fmin)(a,b)-e;hi[k]=(std::fmax)(a,b)+e;
+            const double a=in.from[k],b=in.to[k];
+            lo[k]=(a<b ? a : b)-e;hi[k]=(a>b ? a : b)+e;
             s[k]=a;
             const double d=b-a;
             flat[k]=d==0.0;
@@ -151,11 +162,20 @@ struct Sweep {
             fhi[k]=static_cast<float>(hi[k]);
             if(static_cast<double>(fhi[k])<hi[k])fhi[k]=std::nextafter(fhi[k],std::numeric_limits<float>::infinity());
         }
+    }
+    bool Set(const float from[3],const float to[3],const float extent[3]) noexcept {
+        Input in;
+        if(!in.Capture(from,to,extent))return false;
+        Prepare(in);
         return true;
     }
     bool Touches(const float blo[3],const float bhi[3]) const noexcept {
         // The boxes' overlap in floats (flo <= lo, fhi >= hi: never refuses what the doubles keep); most parts end here.
         if(!((blo[0]<=fhi[0]) & (bhi[0]>=flo[0]) & (blo[1]<=fhi[1]) & (bhi[1]>=flo[1]) & (blo[2]<=fhi[2]) & (bhi[2]>=flo[2])))return false;
+        return Exact(blo,bhi);
+    }
+    // Scalar and packed paths have already done the same six float comparisons.
+    bool Exact(const float blo[3],const float bhi[3]) const noexcept {
         for(int k=0;k<3;++k)
             if(!(static_cast<double>(blo[k])<=hi[k] && static_cast<double>(bhi[k])>=lo[k]))return false;
         double t0=0.0,t1=1.0;
@@ -270,9 +290,9 @@ struct FlatGroup {
 
     // Reserve single contiguous 16-byte-aligned storage and populate recs, ids, SoA boxes, and inline union AABB.
     // Returns false on allocation failure.
-    bool Build(const std::vector<FlatNode>& inRecs,const std::vector<unsigned>& inIds,const std::vector<float>& boxes) noexcept {
+    bool Build(const std::vector<FlatNode>& inRecs,const std::vector<BoxEntry>& boxes) noexcept {
         const std::size_t n=inRecs.size();
-        const std::size_t act=inIds.size();
+        const std::size_t act=boxes.size();
         const std::size_t st=(act+3u)&~std::size_t{3};
         const std::size_t recsBytes=n*sizeof(FlatNode);
         const std::size_t idsOff=(recsBytes+3u)&~std::size_t{3};
@@ -294,21 +314,28 @@ struct FlatGroup {
         ids=act ? reinterpret_cast<unsigned*>(buf+idsOff) : nullptr;
         box=st ? reinterpret_cast<float*>(buf+boxOff) : nullptr;
         if(n)std::memcpy(recs,inRecs.data(),recsBytes);
-        if(act)std::memcpy(ids,inIds.data(),idsBytes);
         const float inf=std::numeric_limits<float>::infinity();
-        groupLo[0]=groupLo[1]=groupLo[2]=inf;
-        groupHi[0]=groupHi[1]=groupHi[2]=-inf;
-        for(unsigned i=0;i<active;++i) {
-            const float* const p=boxes.data()+static_cast<std::size_t>(i)*6;
-            for(int k=0;k<3;++k) {
-                if(p[k]<groupLo[k])groupLo[k]=p[k];
-                if(p[3+k]>groupHi[k])groupHi[k]=p[3+k];
-            }
+        __m128 lower=_mm_set1_ps(inf),upper=_mm_set1_ps(-inf);
+        const __m128 xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
+        for(std::size_t i=0;i<act;++i) {
+            const auto& e=boxes[i];
+            ids[i]=e.id;
+            // Fold in source order while converting to the six contiguous
+            // component arrays. The fourth words are integer tags, never floats.
+            static_assert(sizeof(BoxEntry)==32 && offsetof(BoxEntry,hi)==16);
+            __m128 a,b;
+            std::memcpy(&a,&e,16);
+            std::memcpy(&b,reinterpret_cast<const unsigned char*>(&e)+16,16);
+            lower=_mm_min_ps(_mm_and_ps(a,xyz),lower);
+            upper=_mm_max_ps(_mm_and_ps(b,xyz),upper);
+            box[i]=e.lo[0];box[st+i]=e.lo[1];box[2*st+i]=e.lo[2];
+            box[3*st+i]=e.hi[0];box[4*st+i]=e.hi[1];box[5*st+i]=e.hi[2];
         }
-        for(unsigned r=0;r<6;++r) {
-            float* const row=box+static_cast<std::size_t>(r)*stride;
-            for(unsigned i=0;i<active;++i)row[i]=boxes[static_cast<std::size_t>(i)*6+r];
-            for(unsigned i=active;i<stride;++i)row[i]=r<3 ? inf : -inf;
+        std::memcpy(groupLo,&lower,sizeof(groupLo));
+        std::memcpy(groupHi,&upper,sizeof(groupHi));
+        for(std::size_t i=act;i<st;++i) {
+            box[i]=box[st+i]=box[2*st+i]=inf;
+            box[3*st+i]=box[4*st+i]=box[5*st+i]=-inf;
         }
         return true;
     }
@@ -322,7 +349,7 @@ struct FlatGroup {
     }
 
     // The active parts the sweep touches, in order, each to `out(id)`; the count kept. Touches' first test (the float
-    // overlap, the same comparisons) 4 boxes at a time, then Touches itself on each box that passes it: the same parts.
+    // overlap, the same comparisons) 4 boxes at a time, then the double tests on each surviving box.
     template<class Out> unsigned Cut(const Sweep& sw,Out&& out,bool* groupRejected=nullptr) const {
         if(!GroupTouches(sw)) {
             if(groupRejected && active)*groupRejected=true;
@@ -341,8 +368,9 @@ struct FlatGroup {
                 unsigned long k=0;
                 _BitScanForward(&k,bits);
                 const unsigned i=at+static_cast<unsigned>(k);
+                if(i>=active)break;   // a sweep rounded to +/-infinity can overlap padding
                 const float lo[3]{b[i],b[st+i],b[2*st+i]},hi[3]{b[3*st+i],b[4*st+i],b[5*st+i]};
-                if(sw.Touches(lo,hi)){out(ids[i]);++kept;}
+                if(sw.Exact(lo,hi)){out(ids[i]);++kept;}
             }
         }
         return kept;
@@ -350,7 +378,7 @@ struct FlatGroup {
 };
 
 // ---- SweepIndex: the group lists' write counters ----
-// A group list's writers (the closed set in docs/bullet-sweep-index-re.md) bump the counter of the group's slot here,
+// A group list's writers (the closed set in docs/re/bullet-sweep-index-re.md) bump the counter of the group's slot here,
 // before and after the write; a flat copy made with the counter as it is now is the live list's until the next write.
 // Collisions only make copies again.
 constexpr unsigned kStampBits=12,kStampSlots=1u<<kStampBits;
@@ -363,7 +391,7 @@ inline unsigned StampSlot(const void* group) noexcept {
 // (0x6E8DD5: the only store of the node anywhere) and its group at +0xB8 (the ragdoll's +0x110). The ragdoll's mode
 // switches write the node's on byte (node+0xA0) through it directly, not through the list's writers: each site
 // `mov rax,[base+0B0h]` (the node) then `mov byte [rax+0A0h],x`, guarded by `cmp [base+0B8h],0`. Every such site in
-// EDF.dll (docs/bullet-sweep-index-re.md 2.1: all the loads of a record's +0xB0 and all the byte writes at +0xA0):
+// EDF.dll (docs/re/bullet-sweep-index-re.md 2.1: all the loads of a record's +0xB0 and all the byte writes at +0xA0):
 //   0x6E4A00 (0x6E49D0, on = 1), 0x6E4A3A (0x6E4A20, mode 4, on = 0), 0x6EC833 (0x6EC810, on = 0),
 //   0x6ED4EC / 0x6ED537 / 0x6ED5E2 (0x6ED480 the mode switch: 1 / 0 / 0),
 //   0x6E3E01 / 0x6EC770 (the ragdoll's teardown loops over its records, on = 0, the group's Clear right after).

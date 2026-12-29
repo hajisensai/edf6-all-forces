@@ -2,16 +2,16 @@
 // tools/own_round_check.cpp includes it alone; jet_hooks.cpp AddBodyHook asks it for every candidate body of a round while
 // a plugin jet flies). The user, 2026-10-10: 「炮舰机的机炮有可能会打在自己身上，导致没打出去」.
 //
-// Two verdicts take a body out of a round's candidates (docs/bullet-pass-re.md §3: a body the collector 0x232AA0 leaves
+// Two verdicts take a body out of a round's candidates (docs/re/bullet-pass-re.md §3: a body the collector 0x232AA0 leaves
 // out is never shape-cast, the round flies through it):
 //  - own: the round's owner (core+0x9A8) is a jet of the plugin's and the body is that jet's own: its object (body id ->
 //    object, 0x108260) is the jet, or the body id is one of the jet's own bodies (its flight body veh+0x1650 and every
 //    ragdoll part's body, veh+0x1398 stride 0xC0, wrapper +0x50; a wrapper's id at +0xF0, read by 0x11B15E0 and 0x108260
 //    alike). The stock collector spares the owner by the same pointer test, but only while the bullet's "may hit its owner"
 //    bit (core+0xAF4 & 0x80) is clear, and two of the bullets' move paths set it (0x236662 in 0x2364D0, 0x2361E4 in
-//    0x235FA0) under conditions not resolved for the rounds an IFC fires (docs/bullet-pass-re.md §3.2 #1). This test does
+//    0x235FA0) under conditions not resolved for the rounds an IFC fires (docs/re/bullet-pass-re.md §3.2 #1). This test does
 //    not read that bit: a plugin jet's round never hits the jet itself, by its object or by any of its bodies.
-//  - wingman: as before (docs/bullet-pass-re.md §4): the owner a jet of the same flight as the body's jet, or a bomb of a
+//  - wingman: as before (docs/re/bullet-pass-re.md §4): the owner a jet of the same flight as the body's jet, or a bomb of a
 //    bomber of that flight (the stock bombers have no body to hit, ours do, and their bombs leave the bay inside them).
 // Everything else is the stock collector's (friendly fire stays as it is).
 #pragma once

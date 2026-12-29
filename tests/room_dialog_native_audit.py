@@ -1,4 +1,4 @@
-"""The room / HQ menu's native dialogs (src/room_dialog.cpp, docs/room-native-dialog-re.md) against the game's EDF.dll
+"""The room / HQ menu's native dialogs (src/room_dialog.cpp, docs/re/room-native-dialog-re.md) against the game's EDF.dll
 and Root.cpk, read as files (no game run): the signatures file is EDF.dll's code, the builder the plugin copies calls
 what room_dialog.cpp calls in that order, the data it points at, and the dialog layout is a HUiDialogBox with a text and
 a button group. Without the game: the source contracts only.

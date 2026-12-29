@@ -1,16 +1,24 @@
-// The measurement probes (perf_probe.h; docs/plan-2026-11-24-optimization.md section 3 A).
+// The measurement probes (perf_probe.h; docs/plans/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
+#include "present_timing.h"
 #include "plugin_work_probe.h"
+#include "thread_cpu.h"
+#include "havok_primer_history.h"
+#include "havok_post_sample.h"
+#include "streamworld_shift_logic.h"
 
 #include <dxgi.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <new>
 
 #include "edf_layout.h"
+#include "layout.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -26,6 +34,7 @@
 #include "particle_throttle.h"
 #include "perf_hud.h"
 #include "frame_pacing.h"
+#include "frame_pacing_logic.h"
 
 namespace crew::perfprobe {
 namespace {
@@ -50,6 +59,10 @@ constexpr unsigned kSolveDispatchCalls[]={0xDAFBF4,0xDAFC19};
 constexpr unsigned kCollideSleepCall=0xA0FC48,kCollideSleep=0x9EAE60;
 constexpr unsigned kDefaultQueueInterface=0x182EC80,kDefaultQueueMode=0x36C;
 constexpr unsigned kModeZeroExecute=0xA0FE74;
+constexpr unsigned kTreeBuildTable=0x1C12DB8,kTreeBuildProcess=0x14A37B0;
+constexpr unsigned kFullCastTable=0x18C20D8,kFullCastProcess=0xE81D40;
+constexpr unsigned kMotionCall=0xE81F2D,kMotionProcess=0xEC1480;
+constexpr unsigned kMotionExitCall=0xEC526A,kMotionExit=0xE51ED0;
 constexpr unsigned kPostCollideVtable=0x18C1D28;
 constexpr unsigned kContactDispatchCall=0xDAC932,kContactDispatch=0xE781D0;
 constexpr unsigned kPostCollideSignalCall=0xDACA04,kPostCollideSignal=0xDA9F60;
@@ -177,7 +190,9 @@ constexpr TaskKind kCollisionTasks[]={
     {0x18C5AC8,"SolverScheduler"},
     {0x18C1D28,"PostCollide"},{0x18C1CC0,"PreSolve"},{0x18C21E0,"PostSolve"},
     {0x18C1E30,"DeactivationMaintenance"},{0x18C1EE8,"AddActiveBodyPairs"},
-    {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{0x18C20D8,"ProcessFullCasts"},
+    {0x18C1F78,"SolverFactory"},{0x18C1FF8,"SolveFinalize"},{kFullCastTable,"ProcessFullCasts"},
+    {kTreeBuildTable,"SimdTreeBuildFirstNLevels"},{0x1C12E10,"SimdTreeBuildRanges"},
+    {0x1C21750,"SimdTreeBroadPhaseFinalize"},
 };
 constexpr unsigned kGraphNodesMax=128,kGraphEdgesMax=512,kTaskSpansMax=1024,kWaitSpansMax=128,kGraphReportsMax=64;
 struct GraphEdge { std::uint16_t from,to; };
@@ -347,6 +362,321 @@ void FinishTaskGraph(bool completed) noexcept {
 
 using TaskExecuteFn=std::uintptr_t(__fastcall*)(void*,void*,void*,void*);
 
+// Combat-only timing. No graph copy, per-job scan or lock on the fast
+// path. Workers retain values only. The game thread logs after barriers.
+struct TreeSample { double cpu=-1.;int leaves=-1;unsigned flags=0,mask=0; };
+// BodyToObject property zero, read in the current observation only.
+const unsigned char* CollisionOwner(const unsigned char* world,unsigned index) noexcept {
+    const auto* slots=At<const unsigned char*>(world,0xD8);
+    const auto mask=At<unsigned>(world,0xE4);
+    if(!slots || !mask || mask>0xFFFFu || (mask&(mask+1)))return nullptr;
+    for(unsigned i=0;i<=mask;++i) {
+        const auto* slot=slots+i*16;
+        const auto key=At<unsigned short>(slot,0);
+        if(key==0xFFFFu)return nullptr;
+        if(key)continue;
+        const auto* prop=At<const unsigned char*>(slot,8);
+        if(!prop || index>=At<unsigned>(prop,0x18))return nullptr;
+        const auto* bits=At<const unsigned*>(prop,8);
+        const auto* owners=At<const void* const*>(prop,0x20);
+        if(!bits || !owners || !(bits[index>>5]&(1u<<(index&31))) || !owners[index])return nullptr;
+        return static_cast<const unsigned char*>(owners[index]);
+    }
+    return nullptr;
+}
+
+#include "havok_primer_watch.inc"
+
+// ProcessFullCasts can process a range of independent motions on
+// each worker. Track the costliest one per long job, including its
+// incoming velocity. A motion may be shared by several bodies.
+struct MotionSeries {
+    LONGLONG peak=0;
+    unsigned calls=0,motion=0,firstBody=0,quality=0;
+    unsigned ownerTable=0,shape=0xFF,properties=0xFFFF;
+    unsigned ownerTag=0,dead=0,partQuality=0xFF;
+    int part=-1;
+    float mark=0,hp=0;
+    int iterationLimit=-1;
+    float maxLinear=-1.f,maxAngular=-1.f;
+    float incoming[6]{},outgoing[6]{};
+    primerwatch::Pass pass;
+    bool boundsValid=false;
+    float pos[3]{},linear[3]{},angular[3]{};
+    bool valid=false;
+};
+using MotionFn=void(__fastcall*)(void*,unsigned,void*);
+MotionFn nextMotion=nullptr;
+thread_local MotionSeries* runningMotions=nullptr;
+thread_local primerwatch::Pass currentPass{};
+// One observation at the existing common exit, regardless of the
+// number of passes. Both arguments point into this caller's frame
+// (0xEC51A1/AF). No stack address, game address or result escapes it.
+using MotionExitFn=void(*)(void*,unsigned,const float*,const float*);
+void __fastcall MotionExitHook(void* world,unsigned body,const float* linear,const float* angular) {
+    const auto* const local=reinterpret_cast<const unsigned char*>(linear)-0x5B0;
+    if(runningMotions && static_cast<const void*>(angular)==local+0x5A0) {
+        currentPass=primerwatch::DecodePass(At<unsigned>(local,0xCEC),At<unsigned>(local,0xF0),
+                                            At<float>(local,0xA90),At<float>(local,0x5C0));
+    }
+    reinterpret_cast<MotionExitFn>(image+kMotionExit)(world,body,linear,angular);
+}
+bool InstallMotionExit() noexcept {
+    // The only other patched instruction in this function is the
+    // independently guarded temporary ID array call at 0xEC23F6.
+    const auto matches=[](unsigned begin,unsigned end,std::uint64_t expected) {
+        if(!Readable(image+begin,end-begin))return false;
+        std::uint64_t hash=14695981039346656037ull;
+        for(unsigned i=begin;i<end;++i)hash=(hash^image[i])*1099511628211ull;
+        return hash==expected;
+    };
+    if(!matches(kMotionProcess,0xEC23F6,0x6116B27C21EDF46Aull) ||
+       !matches(0xEC23FB,0xEC544F,0xD59B3BE2CCBF6921ull) ||
+       !matches(0xE81ED3,0xE81F2D,0xE045B5E1D7A9FBEAull) ||
+       !matches(0xE81F32,0xE81F4E,0x488CB49E6C3B87B0ull) ||
+       !matches(0xEC7170,0xEC7306,0x6A32A32016089D87ull) ||
+       !matches(kMotionExit,0xE51FA0,0x0B1C0E23A6178990ull))return false;
+    bool changed=false;
+    edf::RedirectCall(image+kMotionExitCall,image+kMotionExit,reinterpret_cast<void*>(&MotionExitHook),changed);
+    return changed;
+}
+struct LongTask {LONGLONG begin,end;unsigned table;DWORD thread;TreeSample tree;MotionSeries motions;};
+constexpr unsigned kLongTasks=16;
+LongTask longTasks[kLongTasks]{};
+SRWLOCK longLock=SRWLOCK_INIT;
+LONGLONG longThreshold=0;
+unsigned longCount=0;
+std::atomic<unsigned> postedCommands{0},postDispatches{0};
+double cyclesPerMs=0;
+__declspec(noinline) void NoteLongTask(LONGLONG begin,LONGLONG end,const void* table,const TreeSample* tree=nullptr,
+                                       const MotionSeries* motions=nullptr) noexcept {
+    const auto address=reinterpret_cast<std::uintptr_t>(table)-reinterpret_cast<std::uintptr_t>(image);
+    const auto v=address<contactImageSize ? static_cast<unsigned>(address) : 0u;
+    AcquireSRWLockExclusive(&longLock);
+    ++longCount;
+    auto* least=&longTasks[0];
+    for(auto& t:longTasks)if(t.end-t.begin<least->end-least->begin)least=&t;
+    if(end-begin>least->end-least->begin)*least={begin,end,v,GetCurrentThreadId(),tree ? *tree : TreeSample{},motions ? *motions : MotionSeries{}};
+    ReleaseSRWLockExclusive(&longLock);
+}
+// 0x160160F builds one broad-phase layer. Its tree, refitter, work
+// buffer and input AABB array are at +8/+28/+70/+48 of that layer.
+// Other callers of the same template need not have that layout.
+// Snapshot only scalar values before the native task consumes them.
+void ReadTree(const void* task,TreeSample& sample) noexcept {
+    __try {
+        const auto layer=At<std::uintptr_t>(task,0x10)-8;
+        if(!layer || At<std::uintptr_t>(task,0x18)!=layer+0x28 ||
+           At<std::uintptr_t>(task,0x20)!=layer+0x70 || At<std::uintptr_t>(task,0x48)!=layer+0x48)return;
+        const auto* const base=reinterpret_cast<const void*>(layer);
+        sample.flags=At<unsigned char>(base,0x1AE0);
+        sample.mask=At<unsigned>(base,0x1AE4);
+        sample.leaves=At<int>(base,0x50);
+    } __except(EXCEPTION_EXECUTE_HANDLER){sample={};}
+}
+__declspec(noinline) std::uintptr_t TimedTree(TaskExecuteFn original,void* task,void* context,void* a3,void* a4) {
+    TreeSample sample;
+    ReadTree(task,sample);
+    const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
+    const auto begin=Qpc();
+    const auto result=original(task,context,a3,a4);
+    const auto end=Qpc();
+    if(end-begin>=longThreshold) {
+        const auto last=cycles ? threadcpu::Cycles() : 0;
+        if(last>cycles)sample.cpu=static_cast<double>(last-cycles)/cyclesPerMs;
+        NoteLongTask(begin,end,image+kTreeBuildTable,&sample);
+    }
+    return result;
+}
+// The native callback indexes world+178h with a motion ID and reads
+// these two vectors before updating them (0xEC1759). It then starts
+// its attached-body walk at motion+48h (0xEC1D90). No game pointers
+// survive this call. Only this task has the additional per-motion clock.
+void ReadMotion(void* simulation,unsigned index,MotionSeries& sample) noexcept {
+    __try {
+        const auto* world=At<const unsigned char*>(simulation,8);
+        const auto* motion=At<const unsigned char*>(world,0x178)+std::size_t{index}*0x80;
+        const auto id=At<unsigned>(motion,0x48);
+        const auto* body=At<const unsigned char*>(world,0x38)+std::size_t{id&0xFFFFFFu}*0xB0;
+        if(At<unsigned>(body,0x50)!=id || At<unsigned>(body,0x80)!=index)return;
+        sample.firstBody=id;
+        sample.quality=body[0x89];
+        std::memcpy(sample.pos,body+0x30,12);
+        std::memcpy(sample.incoming,body+0x60,sizeof sample.incoming);
+        std::memcpy(sample.linear,motion+0x60,12);
+        std::memcpy(sample.angular,motion+0x70,12);
+        sample.valid=true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){sample.valid=false;}
+}
+// Key 0 is the scene owner (0x10828A). The read interface at world+20h
+// looks it up in a 16-byte open-addressed property table (0xDAB360,
+// 0xE3E770). The hash of zero is zero. Do this only for slow motions,
+// without calling game code or retaining any owner or body pointer.
+void ClassifySlowMotion(void* simulation,MotionSeries& sample) noexcept {
+    __try {
+        const auto* world=At<const unsigned char*>(simulation,8);
+        if(At<const void*>(world,0x20)!=image+0x18BC9C0)return;
+        const auto index=sample.firstBody&0xFFFFFFu;
+        if(index>=At<unsigned>(world,0x40))return;
+        const auto* body=At<const unsigned char*>(world,0x38)+std::size_t{index}*0xB0;
+        if(At<unsigned>(body,0x50)!=sample.firstBody || At<unsigned>(body,0x80)!=sample.motion)return;
+        std::memcpy(sample.outgoing,body+0x60,sizeof sample.outgoing);
+        sample.boundsValid=true;
+        if(const auto* shape=At<const unsigned char*>(body,0x78))sample.shape=shape[0x18];
+        // 0xEC1B9C indexes this world's motion properties. Report the
+        // configured limits alongside the measured incoming velocities.
+        const auto* motion=At<const unsigned char*>(world,0x178)+std::size_t{sample.motion}*0x80;
+        sample.properties=At<unsigned short>(motion,0x58);
+        const auto* library=At<const unsigned char*>(world,0x928);
+        if(library && sample.properties<At<unsigned>(library,0x48)) {
+            const auto* entry=At<const unsigned char*>(library,0x40)+sample.properties*0x70;
+            sample.maxLinear=At<float>(entry,0x10);
+            sample.maxAngular=At<float>(entry,0x14);
+            sample.iterationLimit=At<int>(entry,0x64);
+        }
+        const auto* owner=CollisionOwner(world,index);
+        if(!owner)return;
+        const auto table=At<std::uintptr_t>(owner,0)-reinterpret_cast<std::uintptr_t>(image);
+        if(table<contactImageSize)sample.ownerTable=static_cast<unsigned>(table);
+        sample.ownerTag=static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owner));
+        if(table==kVt506) {
+            // The 506 backs multiple model families. Match the actual
+            // ragdoll part by the complete ID, including generation.
+            const auto* v=owner;
+            sample.mark=At<float>(v,0x162C);
+            sample.dead=v[kDead];
+            sample.hp=At<float>(v,kHp);
+            const auto* parts=At<const unsigned char*>(v,0x1398);
+            const auto n=At<std::size_t>(v,0x13A8);
+            if(!parts || n>64)return;
+            for(std::size_t j=0;j<n;++j) {
+                const auto* p=parts+j*0xC0;
+                const auto* wrapper=At<const unsigned char*>(p,0x50);
+                if(!wrapper || At<unsigned>(wrapper,0xF0)!=sample.firstBody)continue;
+                sample.part=static_cast<int>(j);
+                if(const auto* info=At<const unsigned char*>(p,0x40))sample.partQuality=info[0xCC];
+                break;
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+#include "havok_post_sample.inc"
+
+__declspec(noinline) castcontact::Contacts MotionContacts(const void* simulation,unsigned id) noexcept {
+    __try {
+        const auto* range=static_cast<const unsigned char*>(simulation)+0x730;
+        return castcontact::Inspect(range,At<unsigned>(simulation,0x528),id);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return {};}
+}
+
+void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
+    auto* const stats=runningMotions;
+    if(!stats){nextMotion(simulation,index,scratch);return;}
+    MotionSeries sample;
+    ReadMotion(simulation,index,sample);
+    currentPass={};
+    const auto start=Qpc();
+    nextMotion(simulation,index,scratch);
+    const auto elapsed=Qpc()-start;
+    if(sample.valid) {
+        const auto root=primerwatchdata::approach::Lookup(sample.firstBody);
+        const bool watched=root<primerwatch::RootIndex::kCapacity;
+        const bool inspect=currentPass.exhausted || (watched && currentPass.iterations>1);
+        if(inspect)currentPass.contacts=MotionContacts(simulation,sample.firstBody);
+        if(currentPass.exhausted)primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+        if(watched) {
+            const auto& c=currentPass.contacts;
+            const primerwatch::Sweep s{currentPass.iterations,c.peer,true,inspect,c.partial,currentPass.exhausted,
+                                       primerwatchdata::approach::stage.load(std::memory_order_relaxed)};
+            primerwatchdata::approach::sweeps[root].Publish(s,sample.linear,sample.angular);
+        }
+    }
+    ++stats->calls;
+    if(elapsed<=stats->peak)return;
+    sample.pass=currentPass;
+    sample.peak=elapsed;sample.motion=index;sample.calls=stats->calls;
+    if(sample.valid && elapsed>=longThreshold/8)ClassifySlowMotion(simulation,sample);
+    *stats=sample;
+}
+__declspec(noinline) std::uintptr_t TimedFullCasts(TaskExecuteFn original,void* task,void* context,void* a3,void* a4) {
+    MotionSeries stats;
+    auto* const previous=runningMotions;
+    runningMotions=&stats;
+    const auto begin=Qpc();
+    std::uintptr_t result;
+    __try { result=original(task,context,a3,a4); }
+    __finally { runningMotions=previous; }
+    const auto end=Qpc();
+    if(end-begin>=longThreshold)NoteLongTask(begin,end,image+kFullCastTable,nullptr,&stats);
+    return result;
+}
+std::uintptr_t __fastcall TimedTask(void* task,void* context,void* a3,void* a4) {
+    const auto table=At<const void*>(task,0);
+    const auto original=At<TaskExecuteFn>(table,0x10);
+    if(table==image+kTreeBuildTable && original==reinterpret_cast<TaskExecuteFn>(image+kTreeBuildProcess))
+        return TimedTree(original,task,context,a3,a4);
+    if(table==image+kFullCastTable && nextMotion && original==reinterpret_cast<TaskExecuteFn>(image+kFullCastProcess))
+        return TimedFullCasts(original,task,context,a3,a4);
+    const auto begin=Qpc();
+    const auto result=original(task,context,a3,a4);
+    const auto end=Qpc();
+    if(end-begin>=longThreshold)NoteLongTask(begin,end,table);
+    return result;
+}
+void ReportLongTasks() noexcept {
+    if(!longThreshold)return;
+    LongTask data[kLongTasks]{};
+    AcquireSRWLockExclusive(&longLock);
+    const auto count=longCount;
+    longCount=0;
+    const auto burst=postdata::peak;
+    postdata::peak={};
+    postdata::largestSeen.store(0,std::memory_order_relaxed);
+    for(unsigned i=0;i<kLongTasks;++i){data[i]=longTasks[i];longTasks[i]={};}
+    ReleaseSRWLockExclusive(&longLock);
+    postdata::Report(burst);
+    for(const auto& t:data)if(t.end) {
+        const char* name="Unknown";
+        for(const auto& kind:kCollisionTasks)if(kind.vtable==t.table){name=kind.name;break;}
+        Log("PERF PHYSTASK begin=%lld end=%lld ms=%.4f name=%s table=%X thread=%lu total=%u",
+            t.begin,t.end,static_cast<double>(t.end-t.begin)*tickMs,name,t.table,t.thread,count);
+        if(t.table==kTreeBuildTable)
+            Log("PERF PHYSTREE begin=%lld end=%lld cpu_ms=%.4f leaves=%d flags=%X mask=%X",
+                t.begin,t.end,t.tree.cpu,t.tree.leaves,t.tree.flags,t.tree.mask);
+        if(t.table==kFullCastTable && t.motions.calls) {
+            const auto& m=t.motions;
+            const auto speed=[](const float* v) {
+                const float n=v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+                return std::isfinite(n) ? std::sqrt(n) : -1.f;
+            };
+            const auto span=[](const float* raw,float* dimensions) {
+                float lo[3],hi[3];
+                swshift::AabbOf(raw,lo,hi);
+                for(int i=0;i<3;++i)dimensions[i]=swshift::Empty(lo,hi) ? -1.f : hi[i]-lo[i];
+            };
+            float before[3],after[3];
+            span(m.incoming,before);span(m.outgoing,after);
+            Log("PERF FULLCAST begin=%lld end=%lld motions=%u peak_ms=%.4f motion=%u first_body=%X valid=%u "
+                "quality=%u xyz=%.2f,%.2f,%.2f speed=%.2f angular=%.2f owner_vt=%X shape=%u "
+                "iterations=%u limit=%u exhausted=%u fraction=%.6f peer=%X other_peer=%X peer_key=%X self_key=%X "
+                "matched=%u scanned=%u partial=%d keys=2",
+                t.begin,t.end,m.calls,static_cast<double>(m.peak)*tickMs,m.motion,m.firstBody,m.valid ? 1u : 0u,
+                m.quality,m.pos[0],m.pos[1],m.pos[2],speed(m.linear),speed(m.angular),m.ownerTable,m.shape,
+                m.pass.iterations,m.pass.limit,m.pass.exhausted ? 1u : 0u,m.pass.fraction,m.pass.contacts.peer,
+                m.pass.contacts.other,m.pass.contacts.peerKey,m.pass.contacts.selfKey,m.pass.contacts.matched,
+                m.pass.contacts.scanned,m.pass.contacts.partial ? 1 : 0);
+            if(m.ownerTable==kVt506)
+                Log("PERF CASTOWNER begin=%lld first_body=%X owner=%08X mark=%.0f dead=%u hp=%.1f part=%d source_quality=%u",
+                    t.begin,m.firstBody,m.ownerTag,m.mark,m.dead,m.hp,m.part,m.partQuality);
+            if(m.boundsValid)
+                Log("PERF CASTBOUNDS begin=%lld first_body=%X in=%.3f,%.3f,%.3f out=%.3f,%.3f,%.3f "
+                    "properties=%u max_linear=%.2f max_angular=%.2f iteration_limit=%d",
+                    t.begin,m.firstBody,before[0],before[1],before[2],after[0],after[1],after[2],
+                    m.properties,m.maxLinear,m.maxAngular,m.iterationLimit);
+        }
+    }
+}
+
 __declspec(noinline) std::uintptr_t CapturePostCollide(TaskExecuteFn original,unsigned id,
                                                       void* task,void* context,void* a3,void* a4) {
     ContactTrace sample{};
@@ -453,11 +783,35 @@ void ReportTaskGraphs() noexcept {
 template<unsigned phase>
 void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt) {
     const unsigned previous=havokPhase;
+    const auto begin=Qpc();
+    const auto cycles=cyclesPerMs>0. ? threadcpu::Cycles() : 0;
+    const auto commands=postedCommands.load(std::memory_order_relaxed);
+    const auto dispatches=postDispatches.load(std::memory_order_relaxed);
+    const auto build=havokGraphs[phase].build.ticks;
+    const auto finish=havokGraphs[phase].finish.ticks;
     havokPhase=phase;
+    if(primerwatchdata::count)primerwatchdata::approach::stage.store(phase,std::memory_order_relaxed);
     __try {
         nextHavokStep[phase](context,services,queue,dt);
     } __finally {
+        if(primerwatchdata::count)primerwatchdata::approach::stage.store(previous,std::memory_order_relaxed);
         havokPhase=previous;
+    }
+    const auto end=Qpc();
+    const auto took=static_cast<double>(end-begin)*tickMs;
+    // Log only outliers, after both native graphs finished, on the game
+    // thread. QPC brackets match the frame sampler and the worker stamps.
+    if(took>=12.0) {
+        const double buildMs=static_cast<double>(havokGraphs[phase].build.ticks-build)*tickMs;
+        const double finishMs=static_cast<double>(havokGraphs[phase].finish.ticks-finish)*tickMs;
+        const auto last=cycles ? threadcpu::Cycles() : 0;
+        const double cpu=last>cycles ? static_cast<double>(last-cycles)/cyclesPerMs : -1.;
+        Log("PERF PHYSICS begin=%lld end=%lld phase=%s ms=%.4f collision_ms=%.4f solve_ms=%.4f outside_ms=%.4f cpu_ms=%.4f post_dispatches=%u post_commands=%u",
+            begin,end,phase==0 ? "before" : "after",took,buildMs,finishMs,took-buildMs-finishMs,cpu,
+            postDispatches.load(std::memory_order_relaxed)-dispatches,postedCommands.load(std::memory_order_relaxed)-commands);
+    }
+    if constexpr(phase==0) {
+        if(primerwatchdata::count)primerwatchdata::Step(context);
     }
 }
 
@@ -587,7 +941,23 @@ ContactSignalFn nextContactSignal=nullptr,nextEventCommand=nullptr;
 
 std::uintptr_t __fastcall ContactDispatchProbe(void* store,void* stream,void* dispatcher,void* extra) {
     auto* const trace=activeContact;
-    if(!trace)return nextContactDispatch(store,stream,dispatcher,extra);
+    if(!trace) {
+        if(!longThreshold)return nextContactDispatch(store,stream,dispatcher,extra);
+        // 0xE78292 checks store+0x528. Each 32-byte range at
+        // store+0x520 contributes its +0xc command count before
+        // 0xE782CB consumes and clears it. Count records, not listeners.
+        const int ranges=At<int>(store,0x528);
+        const auto* p=At<const unsigned char*>(store,0x520);
+        if(p && ranges>0 && ranges<=65536) {
+            unsigned count=0;
+            for(int i=0;i<ranges;++i)count+=At<unsigned>(p,0x20u*static_cast<unsigned>(i)+0xCu);
+            postedCommands.fetch_add(count,std::memory_order_relaxed);
+            if(count>postsample::kThreshold)
+                postdata::Collect(store,stream,dispatcher,p,static_cast<unsigned>(ranges),count);
+        }
+        postDispatches.fetch_add(1,std::memory_order_relaxed);
+        return nextContactDispatch(store,stream,dispatcher,extra);
+    }
     const auto begin=Qpc();
     const bool previous=inContactDispatch;
     inContactDispatch=true;
@@ -729,17 +1099,74 @@ CpuMark CpuNow() noexcept {
 }
 constexpr double kHitchMs=1000.0;
 unsigned cores=1;   // logical processors (Install)
+// A/B only, at process startup. Neither affinity nor priority is changed.
+// Stay out of multi-group and heterogeneous topologies.
+pacing::CorePair preferred;
+pacing::CorePair PreferredCores() noexcept {
+    if(GetActiveProcessorGroupCount()!=1)return {};
+    DWORD_PTR allowed=0,system=0;
+    if(!GetProcessAffinityMask(GetCurrentProcess(),&allowed,&system))return {};
+    using Info=SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+    alignas(Info) unsigned char bytes[8192];
+    DWORD size=sizeof(bytes);
+    if(!GetLogicalProcessorInformationEx(RelationProcessorCore,reinterpret_cast<Info*>(bytes),&size))return {};
+    std::uint64_t masks[64]{};
+    unsigned count=0;
+    BYTE efficiency=0;
+    for(DWORD pos=0;pos<size;) {
+        const auto* info=reinterpret_cast<const Info*>(bytes+pos);
+        constexpr size_t minimum=offsetof(Info,Processor)+sizeof(PROCESSOR_RELATIONSHIP);
+        if(size-pos<minimum || info->Size<minimum || info->Size>size-pos || info->Relationship!=RelationProcessorCore ||
+           info->Processor.GroupCount!=1 || info->Processor.GroupMask[0].Group || count>=std::size(masks))return {};
+        if(count && efficiency!=info->Processor.EfficiencyClass)return {};
+        efficiency=info->Processor.EfficiencyClass;
+        masks[count++]=info->Processor.GroupMask[0].Mask;
+        pos+=info->Size;
+    }
+    return pacing::ChooseCores(masks,count,allowed&system);
+}
+void Prefer(unsigned logical,const char* role) noexcept {
+    static thread_local bool attempted=false;
+    if(attempted)return;
+    attempted=true;
+    PROCESSOR_NUMBER number{},previous{};
+    number.Number=static_cast<BYTE>(logical);
+    if(SetThreadIdealProcessorEx(GetCurrentThread(),&number,&previous))
+        Log("PERF CORE %s=%u previous=%u",role,logical,static_cast<unsigned>(previous.Number));
+    else Log("PERF CORE no hint for %s",role);
+}
 
-struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu; };
+struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu;
+    std::uint64_t startCycles,preFenceCycles,viewCycles;
+    LONGLONG viewTicks;
+    LONGLONG phase[perfhud::kStepScopes]; };
 Frame cur{};
+// Keep deadline misses separate. Attribute a miss to the first boundary crossing
+// the budget, not to the largest component (the render thread overlaps the step).
+struct Deadline {
+    unsigned frames=0,gameLate=0,fenceLate=0,tailLate=0;
+    unsigned cpuFrames=0,cpuLate=0,viewFrames=0;
+    double gameCpu=0,viewCpu=0,viewWall=0;
+    work::Detail detail{};
+    double ms=0,preFence=0,fence=0,tail=0,app=0,draw=0,step=0,phase[perfhud::kStepScopes]{};
+};
+Deadline deadlines[2][2]{};
 // Count exact thresholds before histogram rounding. Separate presentation-only
 // frames from frames that ran simulation, including catch-up and long stalls.
 struct FrameBudget {
     unsigned bins[1001]{},late=0,frames=0;
     unsigned late170=0,stepped=0,lateStepped=0,catchUp=0;
+    unsigned late160=0,lateStepped160=0,gameLate160=0,fenceLate160=0,tailLate160=0;
+    timing::Tick elapsedTicks=0,steppedTicks=0,worstTicks=0;
+    std::uint64_t simulationSteps=0;
     double worst=0,elapsedMs=0,stepFrameMs=0;
-    void Add(double ms,std::uint32_t steps) noexcept {
+    void Add(double ms,std::uint32_t steps,timing::Tick ticks,bool missed160) noexcept {
         ++frames;
+        elapsedTicks+=ticks;
+        if(ticks>worstTicks)worstTicks=ticks;
+        simulationSteps+=steps;
+        if(steps)steppedTicks+=ticks;
+        if(missed160){++late160;if(steps)++lateStepped160;}
         elapsedMs+=ms;
         if(steps){++stepped;stepFrameMs+=ms;}
         if(steps>1)++catchUp;
@@ -757,9 +1184,11 @@ struct FrameBudget {
         return 100.;
     }
 } frameBudget;
+std::uint64_t budgetPeriod=0;
 struct Base { unsigned frames,steps,over20,over33,slowLines,slowDropped; double sum,worst; } base{};
 struct Split { unsigned frames,noStep; double input,app,draw,resolve,steps,stepCount,fence,present,tail,without; } parts{};
-// the input samples' QPC of the last three frames (the Present pairs with the one its scene was stepped with)
+// The current frame and the historical two-frames-back proxy. A render-only
+// frame need not have stepped a scene; this is not a tracked pose timestamp.
 LONGLONG inputs[3]={};
 
 // The render thread's Present pairs with the frame whose Present command was queued: a single-producer ring.
@@ -768,11 +1197,11 @@ constexpr unsigned kRing=64;
 Queued ring[kRing];
 std::atomic<unsigned> ringHead{0},ringTail{0};
 
-// What the render thread and the draw submits count (whichever thread they run on): relaxed atomics, taken each period.
-std::atomic<unsigned> presents{0},unpaired{0};
-std::atomic<long long> presentTicks{0},presentWorst{0},gapTicks{0},gapWorst{0},ownTicks{0},steppedTicks{0},steppedWorst{0};
-std::atomic<unsigned> paired{0};
-LONGLONG lastPresent=0;   // render thread only
+timing::Tick presentHz=0;
+timing::Inbox presentInbox;
+timing::Window presentWindow;
+std::unique_ptr<timing::Histograms> latency;
+// What the draw submits count (whichever thread they run on): relaxed atomics, taken each period.
 std::atomic<unsigned> submits[kPasses]={},meshes{0};
 // The occlusion query reads (calls, not in yet, the waiting ones and their time) and the skin palettes (calls, time).
 std::atomic<unsigned> queries{0},queriesPending{0},queryWaits{0},palettes{0};
@@ -796,7 +1225,8 @@ void CloseFrame(LONGLONG now) noexcept {
     const double ms=static_cast<double>(now-cur.begin)*tickMs;
     const SceneStep s=SceneStepNow();
     const std::uint32_t steps=s.scene && s.scene==cur.scene ? s.count-cur.step : 0u;
-    frameBudget.Add(ms,steps);
+    const bool missed160=timing::Over160(now-cur.begin,presentHz);
+    frameBudget.Add(ms,steps,now-cur.begin,missed160);
     if(ms<1000.0) {
         ++base.frames;base.steps+=steps;base.sum+=ms;base.over20+=ms>kLateMs;base.over33+=ms>kSlowMs;
         if(ms>base.worst)base.worst=ms;
@@ -804,12 +1234,50 @@ void CloseFrame(LONGLONG now) noexcept {
     const bool whole=split && cur.fenceBegin && cur.update;
     double app=0.0,stepMs=0.0,tail=0.0,fence=0.0,draw=0.0;
     if(whole) {
+        if(missed160) {
+            const auto before=cur.fenceBegin-cur.begin;
+            if(timing::Over160(before,presentHz))++frameBudget.gameLate160;
+            else if(timing::Over160(before+cur.fence,presentHz))++frameBudget.fenceLate160;
+            else ++frameBudget.tailLate160;
+        }
         draw=static_cast<double>(cur.draw)*tickMs;
         stepMs=static_cast<double>(cur.update-cur.draw)*tickMs;
         app=static_cast<double>(cur.fenceBegin-cur.inputEnd-cur.update)*tickMs;
         fence=static_cast<double>(cur.fence)*tickMs;
         const double input=static_cast<double>(cur.inputEnd-cur.begin)*tickMs,present=static_cast<double>(cur.present)*tickMs;
         tail=static_cast<double>(now-cur.fenceBegin-cur.fence-cur.present)*tickMs;
+        if(Cfg().perfCombat) {
+            constexpr double budget=1000.0/170.0;
+            const double before=static_cast<double>(cur.fenceBegin-cur.begin)*tickMs;
+            auto& row=deadlines[steps!=0][ms>budget];
+            ++row.frames;
+            row.ms+=ms;row.preFence+=before;row.fence+=fence;row.tail+=tail+present;
+            row.app+=app+input;row.draw+=draw;row.step+=stepMs;
+            const auto& cost=work::detail;
+            row.detail.bullets+=cost.bullets;
+            row.detail.watch+=cost.watch;
+            row.detail.modules+=cost.modules;
+            row.detail.animation+=cost.animation;
+            row.detail.scene+=cost.scene;
+            row.detail.report+=cost.report;
+            if(cyclesPerMs>0. && cur.preFenceCycles) {
+                const double cpu=static_cast<double>(cur.preFenceCycles)/cyclesPerMs;
+                ++row.cpuFrames;
+                row.gameCpu+=cpu;
+                if(cpu>budget)++row.cpuLate;
+            }
+            if(cyclesPerMs>0. && cur.viewCycles && cur.viewTicks>0) {
+                ++row.viewFrames;
+                row.viewCpu+=static_cast<double>(cur.viewCycles)/cyclesPerMs;
+                row.viewWall+=cur.viewTicks*tickMs;
+            }
+            for(unsigned i=0;i<perfhud::kStepScopes;++i)row.phase[i]+=cur.phase[i]*tickMs;
+            if(ms>budget) {
+                if(before>budget)++row.gameLate;
+                else if(before+fence>budget)++row.fenceLate;
+                else ++row.tailLate;
+            }
+        }
         if(ms<1000.0) {
             ++parts.frames;parts.noStep+=steps==0;parts.input+=input;parts.app+=app;parts.draw+=draw;
             parts.resolve+=static_cast<double>(cur.resolve)*tickMs;parts.steps+=stepMs;parts.stepCount+=steps;
@@ -862,14 +1330,23 @@ void CapFrameRate(int cap) noexcept {
 }
 
 void __fastcall InputHook(void* input) {
+    if(preferred.valid())Prefer(preferred.game,"game");
     CapFrameRate(Cfg().debug ? Cfg().devFrameCap : 0);   // the anchor is in for the panel too: the cap stays Debug's
     const LONGLONG now=Qpc();
+    const auto cycles=cyclesPerMs>0. && Cfg().perfCombat ? threadcpu::Cycles() : 0;
     perfprobe::work::gameThread=true;
     gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
+    // The scene can end without another physics step. The traversal stamp
+    // expires on both scene release and mission reset, but not during pause.
+    if(primerwatchdata::histories.Pending() &&
+       primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
+        primerwatchdata::Reset();
     perfhud::FrameMarked(now);
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
+    cur.startCycles=cycles;
+    if(Cfg().perfCombat)work::detail={};
     if(Cfg().debug)cur.cpu=CpuNow();
     inputs[2]=inputs[1];inputs[1]=inputs[0];inputs[0]=now;
     {   // a new frame's skinned instances (generation 0 is the empty slot's)
@@ -878,6 +1355,7 @@ void __fastcall InputHook(void* input) {
     }
     nextInput(input);
     cur.inputEnd=Qpc();
+    if(split)presentInbox.Drain(presentWindow,latency.get(),presentHz);
     if(split && !presentTried)TryPresentHook();
 }
 void __fastcall UpdateHook(void* system,float dt,std::uint32_t steps) {
@@ -962,10 +1440,18 @@ void ReportCommands(unsigned frames) noexcept {
 }
 
 void* __fastcall FenceHook(void* a,void* b,void* c,void* d) {
+    if(!cur.fenceBegin && cur.startCycles) {
+        const auto cycles=threadcpu::Cycles();
+        if(cycles>cur.startCycles)cur.preFenceCycles=cycles-cur.startCycles;
+    }
     const LONGLONG t=Qpc();
     void* const r=nextFence(a,b,c,d);
     if(!cur.fenceBegin)cur.fenceBegin=t;
     cur.fence+=Qpc()-t;
+    if(Cfg().perfCombat) {
+        cur.viewCycles+=work::views.cycles.exchange(0,std::memory_order_relaxed);
+        cur.viewTicks+=work::views.ticks.exchange(0,std::memory_order_relaxed);
+    }
     return r;
 }
 void* __fastcall PresentCmdHook(void* a,void* b,void* c,void* d) {
@@ -1038,23 +1524,17 @@ int __fastcall DataCountHook(const void* commander) {
 
 // --- The render thread's Present ---
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
+    if(preferred.valid())Prefer(preferred.render,"render");
     const LONGLONG t=Qpc();
     const HRESULT hr=nextPresent(chain,sync,flags);
     const LONGLONG done=Qpc();
-    presents.fetch_add(1,std::memory_order_relaxed);
-    presentTicks.fetch_add(done-t,std::memory_order_relaxed);Max(presentWorst,done-t);
-    if(lastPresent){gapTicks.fetch_add(done-lastPresent,std::memory_order_relaxed);Max(gapWorst,done-lastPresent);}
-    lastPresent=done;
+    Queued q{};
     const unsigned tail=ringTail.load(std::memory_order_relaxed);
     if(tail!=ringHead.load(std::memory_order_acquire)) {
-        const Queued q=ring[tail%kRing];
+        q=ring[tail%kRing];
         ringTail.store(tail+1,std::memory_order_release);
-        if(q.own && q.stepped) {
-            paired.fetch_add(1,std::memory_order_relaxed);
-            ownTicks.fetch_add(done-q.own,std::memory_order_relaxed);
-            steppedTicks.fetch_add(done-q.stepped,std::memory_order_relaxed);Max(steppedWorst,done-q.stepped);
-        }
-    } else unpaired.fetch_add(1,std::memory_order_relaxed);
+    }
+    presentInbox.Push(t,done,q.own,q.stepped);
     return hr;
 }
 
@@ -1079,9 +1559,9 @@ void TryPresentHook() noexcept {
     presentTried=true;
     DXGI_SWAP_CHAIN_DESC d{};
     if(SUCCEEDED(chain->GetDesc(&d)))
-        Log("PERF RENDER swap chain %ux%u %u/%u Hz, %u buffer(s), swap effect %d, flags 0x%X, windowed %d",d.BufferDesc.Width,
+        Log("PERF RENDER swap chain %ux%u %u/%u Hz, %u buffer(s), swap effect %d, flags 0x%X, windowed %d, samples %u",d.BufferDesc.Width,
             d.BufferDesc.Height,d.BufferDesc.RefreshRate.Numerator,d.BufferDesc.RefreshRate.Denominator,d.BufferCount,
-            static_cast<int>(d.SwapEffect),d.Flags,static_cast<int>(d.Windowed));
+            static_cast<int>(d.SwapEffect),d.Flags,static_cast<int>(d.Windowed),d.SampleDesc.Count);
     IDXGIDevice* device=nullptr;
     if(SUCCEEDED(chain->GetDevice(__uuidof(IDXGIDevice),reinterpret_cast<void**>(&device))) && device) {
         IDXGIAdapter* adapter=nullptr;
@@ -1114,6 +1594,16 @@ int NetRows(netcount::Row* rows,const char* keyFormat,char* out,std::size_t size
 }
 }  // namespace
 
+void ObserveKeyframedRoot(const unsigned char* container,bool vehicle) noexcept {
+    if(havokSplit && longThreshold && GetCurrentThreadId()==gameThread.load(std::memory_order_relaxed) &&
+       Cfg().debug && Cfg().perfCombat)primerwatchdata::approach::Register(container,vehicle);
+}
+void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept {
+    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed) ||
+       !Cfg().debug || !Cfg().perfCombat)return;
+    primerwatchdata::Begin(owner,mark,ids);
+}
+
 // Enable only with both ends of the input phase installed. Multiple
 // steps in one presentation have separate input and physics phases.
 bool inputScopes=false,inputPrefetch=false;
@@ -1125,6 +1615,7 @@ template<unsigned I> void* __fastcall ScopeEndAt(void* scope) {
     long long begin=0,end=0;
     std::memcpy(&begin,p+0x10,sizeof(begin));std::memcpy(&end,p+0x18,sizeof(end));
     perfhud::ScopeEnded(I,end-begin);
+    if constexpr(I<perfhud::kStepScopes)cur.phase[I]+=end-begin;
     // These boundaries are active with and without diagnostic logging.
     // No frame or step waits for the speculative OS query.
     if constexpr(I==perfhud::kSafe || I==perfhud::kRender)edf::FinishStepPrefetch();
@@ -1160,14 +1651,17 @@ bool InstallScopes() noexcept {
 
 void Install() noexcept {
     LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
+    presentHz=hz.QuadPart;
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     {SYSTEM_INFO si{};GetSystemInfo(&si);cores=si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1u;}
+    if(Cfg().debug && Cfg().perfCombat && Cfg().perfPreferCores)preferred=PreferredCores();
     const bool anchor=InstallScopes();
     anchored=anchor;
     if(!Cfg().debug)return;
     Log("PERF QPC %lld Hz; frame anchor %d (the main loop's input sample: frame times, steps a frame, SLOW FRAME)",
         hz.QuadPart,anchor);
-    if(!anchor || !Cfg().perfProbe)return;
+    if(!anchor || (!Cfg().perfProbe && !Cfg().perfCombat))return;
+    if(Cfg().perfCombat)cyclesPerMs=threadcpu::Rate()*1000.;
     // The frame split: all or none (a frame's parts must add up).
     const bool whole=Chain(kUpdateCall,kUpdate,reinterpret_cast<void*>(&UpdateHook),reinterpret_cast<void**>(&nextUpdate)) &&
         Chain(kDrawCall,kDraw,reinterpret_cast<void*>(&DrawHook),reinterpret_cast<void**>(&nextDraw)) &&
@@ -1175,6 +1669,51 @@ void Install() noexcept {
         Chain(kFenceCall,kFence,reinterpret_cast<void*>(&FenceHook),reinterpret_cast<void**>(&nextFence)) &&
         Chain(kPresentCall,kPresentCmd,reinterpret_cast<void*>(&PresentCmdHook),reinterpret_cast<void**>(&nextPresentCmd));
     split=whole;
+    if(split)latency.reset(new(std::nothrow) timing::Histograms);
+    // These are two graph calls per step, not per-contact instrumentation.
+    // Keep the phase split in combat-only mode, otherwise a single 500 ms
+    // frame cannot be attributed without first reproducing it under a heavier probe.
+    const bool build=Chain(kHavokBuildCall,kHavokBuild,reinterpret_cast<void*>(&HavokBuildHook),reinterpret_cast<void**>(&nextHavokBuild));
+    const bool finish=Chain(kHavokFinishCall,kHavokFinish,reinterpret_cast<void*>(&HavokFinishHook),reinterpret_cast<void**>(&nextHavokFinish));
+    havokTiming=build && finish;
+    if(havokTiming) {
+        const bool before=Chain(kHavokBeforeCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<0>),
+                                reinterpret_cast<void**>(&nextHavokStep[0]));
+        const bool after=Chain(kHavokAfterCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<1>),
+                               reinterpret_cast<void**>(&nextHavokStep[1]));
+        havokSplit=before && after;
+        if(havokSplit && Cfg().perfProbe)InstallCollideProbe();
+        if(havokSplit && Cfg().perfCombat && Cfg().perfProbe<2) {
+            const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+At<LONG>(image,0x3C));
+            contactImageSize=pe->OptionalHeader.SizeOfImage;
+            longThreshold=hz.QuadPart/500;  // 2 ms
+            const bool tasks=InstallIndirectProbe(kModeZeroExecute,kTaskExecuteSig,reinterpret_cast<void*>(&TimedTask));
+            if(!tasks)longThreshold=0;
+            constexpr unsigned char ranges[]={0x45,0x39,0xBC,0x24,0x28,0x05,0x00,0x00};
+            constexpr unsigned char rangeData[]={0x4D,0x8B,0x84,0x24,0x20,0x05,0x00,0x00,0x4C,0x03,0xC3,0x45,0x39,0x78,0x0C};
+            constexpr unsigned char stride[]={0xFF,0xC7,0x48,0x83,0xC3,0x20};
+            const bool contacts=edf::Matches(image,0xE78292,ranges,sizeof ranges) &&
+                edf::Matches(image,0xE782B0,rangeData,sizeof rangeData) && edf::Matches(image,0xE78301,stride,sizeof stride) &&
+                Chain(kContactDispatchCall,kContactDispatch,reinterpret_cast<void*>(&ContactDispatchProbe),
+                      reinterpret_cast<void**>(&nextContactDispatch));
+            constexpr unsigned char indexArg[]={0x48,0x03,0xF6,0x8B,0x54,0xF0,0x20};
+            constexpr unsigned char velocity[]={0x49,0x8B,0x47,8,0x4C,0x8B,0xA8,0x78,1,0,0,0x4C,3,0xEE};
+            constexpr unsigned char firstBody[]={0x41,0x8B,0x7D,0x48};
+            const bool moving=tasks && At<void*>(image,kFullCastTable+0x10)==image+kFullCastProcess &&
+                edf::Matches(image,0xE81F26,indexArg,sizeof indexArg) && edf::Matches(image,0xEC1759,velocity,sizeof velocity) &&
+                edf::Matches(image,0xEC1D90,firstBody,sizeof firstBody) &&
+                Chain(kMotionCall,kMotionProcess,reinterpret_cast<void*>(&MotionHook),reinterpret_cast<void**>(&nextMotion));
+            const bool iterationProbe=moving && InstallMotionExit();
+            Log("HOOK perf physics outliers tasks=%d post_commands=%d motions=%d iterations=%d",tasks,contacts,moving,iterationProbe);
+        }
+        Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
+    } else {
+        Log("HOOK perf Havok build=%d finish=%d",build,finish);
+    }
+    if(!Cfg().perfProbe) {
+        Log("HOOK perf split=%d (combat timing only)",whole);
+        return;
+    }
     // a site chained before one failed stays chained: its hook only times and calls through
     void* const submitHooks[]={reinterpret_cast<void*>(&SubmitAt<0>),reinterpret_cast<void*>(&SubmitAt<1>),
                                reinterpret_cast<void*>(&SubmitAt<2>),reinterpret_cast<void*>(&SubmitAt<3>),
@@ -1201,20 +1740,7 @@ void Install() noexcept {
                            reinterpret_cast<void**>(&nextDataCount));
     Log("HOOK perf queries=%d palettes=%d visible=%d (PerfProbe=1: the occlusion query reads, the skin palettes, Umbra's "
         "found objects)",query,palette,found);
-    const bool build=Chain(kHavokBuildCall,kHavokBuild,reinterpret_cast<void*>(&HavokBuildHook),reinterpret_cast<void**>(&nextHavokBuild));
-    const bool finish=Chain(kHavokFinishCall,kHavokFinish,reinterpret_cast<void*>(&HavokFinishHook),reinterpret_cast<void**>(&nextHavokFinish));
-    havokTiming=build && finish;
-    if(havokTiming) {
-        const bool before=Chain(kHavokBeforeCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<0>),
-                                reinterpret_cast<void**>(&nextHavokStep[0]));
-        const bool after=Chain(kHavokAfterCall,kHavokStep,reinterpret_cast<void*>(&HavokStepHook<1>),
-                               reinterpret_cast<void**>(&nextHavokStep[1]));
-        havokSplit=before && after;
-        if(havokSplit)InstallCollideProbe();
-        Log("HOOK perf Havok build=%d finish=%d before=%d after=%d",build,finish,before,after);
-    } else {
-        Log("HOOK perf Havok build=%d finish=%d",build,finish);
-    }
+
 }
 
 bool ChainCall(unsigned rva,unsigned stock,void* hook,void** next) noexcept { return Chain(rva,stock,hook,next); }
@@ -1232,12 +1758,35 @@ Frames TakeFrames() noexcept {
         Log("PERF170 frames=%u late=%u elapsed_ms=%.6f stepped=%u late_stepped=%u stepped_ms=%.6f catchup=%u max=%.2f",
             frameBudget.frames,frameBudget.late170,frameBudget.elapsedMs,frameBudget.stepped,frameBudget.lateStepped,
             frameBudget.stepFrameMs,frameBudget.catchUp,frameBudget.worst);
+    ++budgetPeriod;
+    if(frameBudget.frames && Cfg().debug)
+        Log("PERF160 frames=%u late=%u ticks=%lld hz=%lld stepped=%u late_stepped=%u stepped_ticks=%lld steps=%llu "
+            "catchup=%u max_ticks=%lld crossed=%u/%u/%u period=%llu",
+            frameBudget.frames,frameBudget.late160,frameBudget.elapsedTicks,presentHz,
+            frameBudget.stepped,frameBudget.lateStepped160,frameBudget.steppedTicks,frameBudget.simulationSteps,
+            frameBudget.catchUp,frameBudget.worstTicks,frameBudget.gameLate160,frameBudget.fenceLate160,
+            frameBudget.tailLate160,budgetPeriod);
     frameBudget={};
     base=Base{};
     return f;
 }
 
 void Report(unsigned frames) noexcept {
+    for(unsigned step=0;step<2;++step)for(unsigned late=0;late<2;++late) {
+        auto& d=deadlines[step][late];
+        if(!d.frames)continue;
+        const double n=d.frames;
+        Log("PERF LIMIT step=%u late=%u n=%u crossed=%u/%u/%u ms=%.4f before=%.4f fence=%.4f tail=%.4f "
+            "app=%.4f draw=%.4f step_ms=%.4f phases=%.4f/%.4f/%.4f/%.4f/%.4f "
+            "game_cpu=%u/%u/%.4f views=%u/%.4f/%.4f detail=%.4f/%.4f/%.4f/%.4f/%.4f/%.4f",step,late,d.frames,
+            d.gameLate,d.fenceLate,d.tailLate,d.ms/n,d.preFence/n,d.fence/n,d.tail/n,d.app/n,d.draw/n,d.step/n,
+            d.phase[0]/n,d.phase[1]/n,d.phase[2]/n,d.phase[3]/n,d.phase[4]/n,
+            d.cpuFrames,d.cpuLate,d.cpuFrames ? d.gameCpu/d.cpuFrames : 0.,
+            d.viewFrames,d.viewFrames ? d.viewWall/d.viewFrames : 0.,d.viewFrames ? d.viewCpu/d.viewFrames : 0.,
+            d.detail.bullets*tickMs/n,d.detail.watch*tickMs/n,d.detail.modules*tickMs/n,
+            d.detail.animation*tickMs/n,d.detail.scene*tickMs/n,d.detail.report*tickMs/n);
+        d={};
+    }
     if(Cfg().debug && split && parts.frames) {
         const double n=parts.frames;
         Log("PERF FRAME %u frames split, %u without a step: a frame input %.2f, app %.2f, draw %.2f (umbra resolve %.2f), "
@@ -1282,6 +1831,7 @@ void Report(unsigned frames) noexcept {
             static_cast<double>(solveSleep.ticks)*tickMs,static_cast<double>(solveSleep.worst)*tickMs);
         solveSleep={};
     }
+    ReportLongTasks();
     ReportWorldTasks(tickMs);
     if(taskTrace)ReportTaskGraphs();
     ReportObjectUpdateMT(frames);
@@ -1289,15 +1839,15 @@ void Report(unsigned frames) noexcept {
     ReportBulletExpandCull(frames);
     ReportParticleThrottle(frames);
     for(auto& graphs:havokGraphs)graphs={};
-    const unsigned p=presents.exchange(0,std::memory_order_relaxed),u=unpaired.exchange(0,std::memory_order_relaxed);
-    const unsigned pr=paired.exchange(0,std::memory_order_relaxed);
-    const double pt=static_cast<double>(presentTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double pw=static_cast<double>(presentWorst.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double gt=static_cast<double>(gapTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double gw=static_cast<double>(gapWorst.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double ot=static_cast<double>(ownTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double st=static_cast<double>(steppedTicks.exchange(0,std::memory_order_relaxed))*tickMs;
-    const double sw=static_cast<double>(steppedWorst.exchange(0,std::memory_order_relaxed))*tickMs;
+    presentInbox.Drain(presentWindow,latency.get(),presentHz);
+    const unsigned p=presentWindow.presents,u=presentWindow.unpaired,pr=presentWindow.paired;
+    const unsigned dropped=presentInbox.TakeDropped();
+    const double pt=static_cast<double>(presentWindow.callTicks)*tickMs;
+    const double pw=static_cast<double>(presentWindow.callWorst)*tickMs;
+    const double gw=static_cast<double>(presentWindow.gapWorst)*tickMs;
+    const double ot=static_cast<double>(presentWindow.ownTicks)*tickMs;
+    const double st=static_cast<double>(presentWindow.prev2Ticks)*tickMs;
+    const double sw=static_cast<double>(presentWindow.prev2Worst)*tickMs;
     unsigned sub[kPasses];
     for(unsigned i=0;i<kPasses;++i)sub[i]=submits[i].exchange(0,std::memory_order_relaxed);
     const unsigned me=meshes.exchange(0,std::memory_order_relaxed);
@@ -1306,9 +1856,21 @@ void Report(unsigned frames) noexcept {
         Log("PERF RENDER %u presents: the call %.2f ms (worst %.2f), %.2f ms apart (worst %.2f); input to present %.1f ms "
             "(the frame's own sample), %.1f ms (worst %.1f; the sample its scene was stepped with, two frames back), %u "
             "unpaired; submits a frame by pass %.0f %.0f %.0f %.0f %.0f, other %.0f; mesh draws a frame %.0f",p,pt/p,pw,
-            p>1 ? gt/(p-1) : 0.0,gw,pr ? ot/pr : 0.0,pr ? st/pr : 0.0,sw,u,sub[0]/f,sub[1]/f,sub[2]/f,sub[3]/f,sub[4]/f,
+            presentWindow.GapMs(tickMs),gw,pr ? ot/pr : 0.0,pr ? st/pr : 0.0,sw,u,sub[0]/f,sub[1]/f,sub[2]/f,sub[3]/f,sub[4]/f,
             sub[5]/f,me/f);
+        const unsigned gaps=presentWindow.gapCount;
+        Log("PERF PRESENT160 period=%llu presents=%u gaps=%u late=%u gap_ticks=%lld max_ticks=%lld "
+            "paired=%u own_ticks=%lld prev2_ticks=%lld dropped=%u",
+            budgetPeriod,p,gaps,presentWindow.late160,presentWindow.gapTicks,presentWindow.gapWorst,
+            pr,presentWindow.ownTicks,presentWindow.prev2Ticks,dropped);
+        Log("PERF LATENCY presents=%u gaps=%u gap_p95=%.1f gap_p99=%.1f paired=%u own_p95=%.1f own_p99=%.1f "
+            "prev2_p95=%.1f prev2_p99=%.1f dropped=%u",p,gaps,
+            latency ? latency->gap.Percentile(gaps,95) : -1.,latency ? latency->gap.Percentile(gaps,99) : -1.,pr,
+            latency ? latency->own.Percentile(pr,95) : -1.,latency ? latency->own.Percentile(pr,99) : -1.,
+            latency ? latency->prev2.Percentile(pr,95) : -1.,latency ? latency->prev2.Percentile(pr,99) : -1.,dropped);
     }
+    if(latency && p)latency->Clear();
+    presentWindow={};
     const unsigned q=queries.exchange(0,std::memory_order_relaxed),qp=queriesPending.exchange(0,std::memory_order_relaxed);
     const unsigned qw=queryWaits.exchange(0,std::memory_order_relaxed),pa=palettes.exchange(0,std::memory_order_relaxed);
     const double qt=static_cast<double>(queryTicks.exchange(0,std::memory_order_relaxed))*tickMs;

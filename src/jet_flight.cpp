@@ -10,6 +10,7 @@
 #include "jet_pullout.h"
 #include "hover_lift.h"
 #include "wing_engine.h"
+#include "flight_wind.h"
 #include "nacelle_reach.h"
 #include "support_entry.h"
 #include <cwchar>
@@ -51,7 +52,7 @@ constexpr float kPushAngle=0.35f;      // rad: a turn down by less than this is 
 constexpr float kLookAhead=2.5f;       // s: the ground and the ceiling are checked this far ahead too
 // Angle of attack (JetSteer, PitchBy): the nose rides kAoaPerG (1.5 deg) above the path per g pulled at cruise,
 // more as it slows (lift ~ aoa * speed^2), kAoaMin to kAoaMax (-3 to 10 deg), eased over kAoaTau s. Only pitch:
-// the body has no sideslip, and its control surfaces/vectoring are not bones it can move (see docs/jet-model-re.md).
+// the body has no sideslip, and its control surfaces/vectoring are not bones it can move (see docs/re/jet-model-re.md).
 constexpr float kAoaPerG=0.026f,kAoaMin=-0.05f,kAoaMax=0.17f,kAoaTau=0.3f;
 // The body is held back by what the plugin does not see (the map's edge, buildings, other jets): it is
 // blocked once for kBlockedMs it made less than kBlockedPart of the commanded way along it. The command
@@ -69,7 +70,7 @@ constexpr ULONGLONG kBlockedMs=250,kWallLifeMs=120000;
 // (RollToLift). With kReact alone a fighter diving inverted at an air target began to pull at 75 m, 92 m/s
 // down, and went through the ground (2026-10-03).
 constexpr float kReact=1.0f;
-// Elevons (EDF6VC_JET.MRAB, tools/mdb_jet.py, docs/mdb-format.md §3-4): the tailless bomber's outer
+// Elevons (EDF6VC_JET.MRAB, tools/mdb_jet.py, docs/notes/mdb-format.md §3-4): the tailless bomber's outer
 // trailing edges, bones elevon_L/R under bomber501, hinged along their local X. The model instance is at
 // veh+kModelInst (bone records at +kInstBones, kBoneStride each, name at +0, local 4x4 at +kBoneLocal,
 // count at +kInstBoneCount); local = Rx(theta) x bind (row vectors), theta > 0 = trailing edge up. Both up
@@ -80,7 +81,7 @@ constexpr std::size_t kModelInst=0xEE0,kInstBones=0x10,kBoneAuto=0x8,kBoneLocal=
 // kElevonMax ~29 deg, kElevonRate fast: an ordinary turn shows them deflected, not a degree or two.)
 constexpr float kElevonMax=0.5f,kElevonRate=4.0f,kElevonGain=3.0f;
 const wchar_t* const kElevonNames[2]={L"elevon_L",L"elevon_R"};
-// The carrier's thrusters (docs/jet-model-re.md §6): the V508 transport's four nacelles, bones boosterF_l/r and
+// The carrier's thrusters (docs/re/jet-model-re.md §6): the V508 transport's four nacelles, bones boosterF_l/r and
 // boosterB_l/r under body, each bound level (nose +z) at its mount, hinged along its local X like the elevons.
 // The stock Transporter508 tilts them only by its CAS clips (hover_start: 0 -> -90 deg about X, the nacelle's
 // nose up, its thrust along the body's up; hover_end back; fly level), which the carrier (the V506's CAS) never
@@ -182,14 +183,17 @@ float SteerTau(const Kind& k,float maxG,float least) noexcept {
 // is only along the body's up as it is (`bodyUp`), at most maxG and kNegG pushing: so it banks first and
 // then turns, like a wing, instead of sliding round. The speed closes on `speed` at thrust/brake, while
 // gravity along the path takes it off climbing and adds it diving.
-void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up) noexcept {
+void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const float* want,float speed,float dt,float* up,
+              const fixedwing::AirMotion& airMotion) noexcept {
     const bool bombing=j.mode==Mode::bomb;
     // Its stores (BurdenOf): the same wing lifts fewer g of a heavier jet, the same engine speeds it up less, and
     // their drag takes off top speed (drag ~ v^2: the speed it can hold falls as the root of 1 + their share).
     const float mass=j.flightSolver.Load(j.burden.mass);
     const float maxG=(bombing ? kBombG : k.maxG)/mass,tau=SteerTau(k,maxG,bombing ? kBombTau : kSteerTau);
     speed=HeldSpeed(j.burden,speed);
-    float dir[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
+    float heading[3]{};
+    want=airMotion.Course(want,speed,heading);
+    float dir[3];airMotion.Relative(j.m.vel,dir);
     float s=Len(dir);
     if(s<1.0f || !Normalize(dir)){std::memcpy(dir,fwd,12);s=k.minSpeed;}
     const float most=maxG*kG/(s>k.minSpeed ? s : k.minSpeed)*dt;
@@ -247,7 +251,7 @@ void JetSteer(Jet& j,const Kind& k,const float* fwd,const float* bodyUp,const fl
     j.m.power=wing::Lever(j.m.power,step.demand,dt);
     const float top=j.m.top>0.0f ? j.m.top : k.attack*1.3f;
     s=Clamp(s,k.minSpeed*0.8f,top<kBodyTop ? top : kBodyTop);
-    for(int i=0;i<3;++i)j.m.vel[i]=next[i]*s;
+    airMotion.World(next,s,kBodyTop,j.m.vel);
     // The nose rides above the path by what the wing needs: more pulling, more slowly (lift ~ aoa * speed^2).
     const float slow=k.cruise/s;
     const float aoaWant=Clamp(kAoaPerG*(pull/kG)*slow*slow,kAoaMin,kAoaMax);
@@ -551,9 +555,27 @@ void Level(const float* pos,const float* dir,float height,float* out) noexcept {
     Normalize(out);
 }
 
+namespace {
+const void* MotherVehicleOf(const Jet& j) noexcept {
+    if(!j.drone.mother)return nullptr;
+    for(const auto& o:jets)if(o.ref && o.ref.ctrl==j.drone.mother)return o.ref.obj;
+    return nullptr;
+}
+const void* IntentionalObstacleTarget(const Jet& j) noexcept {
+    const Kind& k=KindOf(j);
+    if(j.phase==jetphase::Phase::recover)return MotherVehicleOf(j);
+    if(k.weapon==Weapon::charge)return j.t.target;
+    return nullptr;
+}
+void ClearTrackedObstacle(Motion& mo) noexcept {
+    mo.obstUntil=0;mo.obstSide=0;mo.obstHull=false;mo.obstHasBox=false;
+    mo.obstOwner=nullptr;mo.obstMode=obstacle::DetourMode::none;
+}
+}  // namespace
+
 // The way the body went since the last frame against the commanded velocity (see kBlockedPart). Blocked,
-// the command turns along what holds it, so the nose never points where the jet cannot go. Returns
-// whether it was blocked this frame.
+// rigid hull impacts deflect immediately away from the obstacle (no wall-sliding along giant monster shells),
+// while static map walls keep their wall recovery. Returns whether it was blocked or impacted this frame.
 bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     Motion& mo=j.m;
     const ULONGLONG since=mo.prevAt ? ms-mo.prevAt : 0;
@@ -562,6 +584,50 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     // The game steps a frame at a time: a slow frame moves the body no more than 1/60 s of the way.
     const float wall=static_cast<float>(since)*0.001f,s=Len(mo.vel),dt=wall<1.0f/60.0f ? wall : 1.0f/60.0f;
     if(since)mo.real+=(Len(moved)/(static_cast<float>(since)*0.001f)-mo.real)*0.1f;
+
+    // Immediate rigid hull contact from the physics solver (JetBodyStep / fixedwing::Couple or DetectRotorImpact):
+    // never wait 250 ms and never slide tangentially along the hull.
+    if(mo.impactPending) {
+        mo.impactPending=false;
+        mo.blockedFor=0;
+        const float outN[3]={mo.impactNormal[0],mo.impactNormal[1],mo.impactNormal[2]};
+        const float closing=mo.impactClosing;
+        const auto& kind=KindOf(j);
+        const float clear=GroundClearance(pos);
+        const bool locked=j.sortie.locked && !j.sortie.done;
+        if(kind.flight==FlightModel::wing && kind.weapon!=Weapon::charge && !locked) {
+            const void* ignoreTarget=IntentionalObstacleTarget(j);
+            obstacle::ImpactEscape(mo.escape,outN,mo.vel,pos,clear==kNoGround ? 1e9f : clear,ms,
+                [&](const float* heading) noexcept {
+                    constexpr float reach=obstacle::kProbe;
+                    float end[3],hit[3];
+                    for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+                    const float hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
+                    const float map=MapRay(pos,end,hit);
+                    return std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
+                });
+            float curSpeed=Len(mo.vel);
+            if(curSpeed<kind.minSpeed)curSpeed=kind.minSpeed;
+            float d[3]={mo.vel[0],mo.vel[1],mo.vel[2]};
+            if(!Normalize(d) || Dot(d,outN)<0.25f) {
+                for(int i=0;i<3;++i)d[i]=mo.escape.direction[i];
+                Normalize(d);
+            }
+            for(int i=0;i<3;++i)mo.vel[i]=d[i]*curSpeed;
+            Log("JET v=%p hull impact (closing %.0f m/s): deflecting away along (%.2f,%.2f,%.2f) at %.0f m/s",
+                j.Vehicle(),closing,mo.escape.direction[0],mo.escape.direction[1],mo.escape.direction[2],curSpeed);
+            return true;
+        }
+        if(kind.flight==FlightModel::rotor && kind.weapon!=Weapon::charge) {
+            for(int i=0;i<3;++i)mo.rotorEscapeDir[i]=outN[i];
+            mo.rotorEscapeUntil=ms+1500u;
+            Log("JET v=%p rotor hull impact (closing %.0f m/s): pulling away along (%.2f,%.2f,%.2f)",
+                j.Vehicle(),closing,outN[0],outN[1],outN[2]);
+            return true;
+        }
+        return true;
+    }
+
     if(!since || !mo.ready || s<1.0f)return false;
     const float dir[3]={mo.vel[0]/s,mo.vel[1]/s,mo.vel[2]/s};
     if(Dot(moved,dir)>=s*dt*kBlockedPart){mo.blockedFor=0;return false;}
@@ -576,13 +642,14 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     const auto& kind=KindOf(j);
     const bool locked=j.sortie.locked && !j.sortie.done;
     const bool stalled=mo.real>=0 && mo.real<s*0.5f;
+    const void* ignoreTarget=IntentionalObstacleTarget(j);
     const auto route=obstacle::Route(mo.escape,pos,ms,clear,stalled,j.role==Role::drone);
     const bool recover=airborne && (!jet || stalled) && !locked && kind.flight==FlightModel::wing && kind.weapon!=Weapon::charge &&
         obstacle::Blocked(mo.escape,n,ms,[&](const float* heading,float& hull) noexcept {
             constexpr float reach=obstacle::kProbe;
             float end[3],hit[3];
             for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
-            hull=AircraftObstacleRay(pos,end,j.Vehicle(),nullptr,hit);
+            hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
             const float map=MapRay(pos,end,hit);
             const float open=std::fmin(map<0 ? reach : map,hull<0 ? reach : hull);
             if(route==obstacle::Exit::shallow && heading[1]<0 && open>=reach) {
@@ -590,7 +657,7 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
                 // measured floor under the exit. Guard still runs every step.
                 const float low[3]={pos[0],pos[1]-kMinAlt,pos[2]};
                 const float out[3]={end[0],end[1]-kMinAlt,end[2]};
-                if(MapRay(low,out,hit)>=0 || AircraftObstacleRay(low,out,j.Vehicle(),nullptr,hit)>=0 ||
+                if(MapRay(low,out,hit)>=0 || AircraftObstacleRay(low,out,j.Vehicle(),ignoreTarget,hit)>=0 ||
                    !(GroundClearance(end)>=2*kMinAlt))return 0.f;
             }
             return open;
@@ -606,7 +673,37 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
                 mo.escape.shallow ? "shallow exit" : mo.escape.direction[1]<0 ? "below overhang" : "clear");
         return true;
     }
-    if(!jet && airborne)LearnWall(pos,n,ms);
+    // Against a monster / moving hull (fallback path when solver readback is absent, e.g. offline sim):
+    // never bake a moving ship into a static learned wall and never wall-slide along it; peel off outward at once.
+    bool nearHull=mo.obstUntil && mo.obstHull;
+    if(!nearHull && airborne) {
+        const float aheadEnd[3]={pos[0]+dir[0]*65.0f,pos[1]+dir[1]*65.0f,pos[2]+dir[2]*65.0f};
+        float hullPt[3]{};
+        nearHull=AircraftObstacleRay(pos,aheadEnd,j.Vehicle(),ignoreTarget,hullPt)>=0.0f;
+    }
+    if(nearHull && airborne && !locked && kind.flight==FlightModel::wing && kind.weapon!=Weapon::charge) {
+        const float outN[3]={-n[0],0.0f,-n[2]};
+        obstacle::ImpactEscape(mo.escape,outN,mo.vel,pos,clear==kNoGround ? 1e9f : clear,ms,
+            [&](const float* heading) noexcept {
+                constexpr float reach=obstacle::kProbe;
+                float end[3],hit[3];
+                for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+                const float hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
+                const float map=MapRay(pos,end,hit);
+                return std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
+            });
+        const float kept=Clamp(s*0.8f,kind.minSpeed,s);
+        for(int i=0;i<3;++i)mo.vel[i]=mo.escape.direction[i]*kept;
+        Log("JET v=%p blocked by hull (%.0f of %.0f m/s): escaping outward at %.0f",j.Vehicle(),Dot(moved,dir)/dt,s,kept);
+        return true;
+    }
+    if(nearHull && kind.flight==FlightModel::rotor && kind.weapon!=Weapon::charge) {
+        mo.rotorEscapeDir[0]=-n[0];mo.rotorEscapeDir[1]=0.15f;mo.rotorEscapeDir[2]=-n[2];
+        Normalize(mo.rotorEscapeDir);
+        mo.rotorEscapeUntil=ms+1500u;
+        return true;
+    }
+    if(!jet && airborne && !nearHull)LearnWall(pos,n,ms);
     // n: the part of the commanded velocity the body did not make, the wall's normal into it; turned toward the jet.
     const float toward[3]={-n[0],0.0f,-n[2]};
     float slide[3];airbound::WallSlide(dir,toward,slide);
@@ -639,8 +736,8 @@ bool NearWall(const Jet& j,const float* pos,float range,ULONGLONG ms) noexcept {
 // onto a point level with a hit on the ground, or past a corner it grazed, missed and made a 400 m wall of nothing:
 // the offline flight test, tools/jet_obstacle_sim.cpp, pulled strafing dives out at 117 m instead of 65.)
 constexpr int kSweepSlots=6,kSweepPerFrame=2;
-constexpr float kSweepMin=3.0f,kSweepMax=8.0f,kObstIn=0.5f,kObstSink=1.0f,kRoofProbe=400.0f,kObstOff=40.0f;
-constexpr ULONGLONG kObstKeepMs=2000;
+constexpr float kSweepMin=3.5f,kSweepMax=9.0f,kObstIn=0.5f,kObstSink=1.0f,kRoofProbe=400.0f,kObstOff=40.0f;
+constexpr ULONGLONG kObstKeepMs=2000,kHullKeepMs=750;
 // Guard over it: kObstMargin times the slope to its top, kObstSteep (the sine) at most. When the climb it needs is more
 // than kClimbShare of what a pull-up at its g gets it in that distance (Unclimbable: a 45 deg rule sent a jet at a
 // 400 m tower 600 m out up its face), it turns off as well, kAsideAngle off the line to it, to the side (picked once,
@@ -666,57 +763,157 @@ std::int8_t TurnSide(const Jet& j,const float* pos,const float* at) noexcept {
     float to[3]={at[0]-pos[0],0.0f,at[2]-pos[2]};
     const float reach=Len(to)+kAsideBeyond;
     if(!Normalize(to))return 1;
+    const void* ignoreTarget=IntentionalObstacleTarget(j);
     float room[2];
     for(int i=0;i<2;++i) {
         float way[3];Turned(to,i ? -1.0f : 1.0f,way);
         const float end[3]={pos[0]+way[0]*reach,pos[1],pos[2]+way[2]*reach};
         float hit[3];
-        const float map=MapRay(pos,end,hit),hull=AircraftObstacleRay(pos,end,j.Vehicle(),nullptr,hit);
+        const float map=MapRay(pos,end,hit),hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
         room[i]=std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
     }
     return room[1]>room[0] ? -1 : 1;
 }
 
+namespace {
+// Merges or refreshes a detected obstacle (hull or static building) into Jet::Motion without discarding closer hits
+// or letting a tracked giant hull's TTL expire mid-approach.
+void RecordObstacle(Jet& j,const float* pos,const float* hitPt,float top,bool isHull,const obstacle::HullHit* hull,
+                    float span,ULONGLONG ms) noexcept {
+    Motion& mo=j.m;
+    if(isHull) {
+        const bool hasBox=hull && hull->hasBox && obstacle::ValidBox(hull->box);
+        const float effTop=hasBox && hull->box[4]>top ? hull->box[4] : top;
+        const bool same=mo.obstUntil && mo.obstHull &&
+                        ((hull && hull->owner && hull->owner==mo.obstOwner) ||
+                         (mo.obstHasBox && hasBox && obstacle::BoxesNear(mo.obstBox,hull->box,35.0f)) ||
+                         HorizDist(mo.obstAt,hitPt)<55.0f);
+        const bool closer=!mo.obstUntil || HorizDist(pos,hitPt)+15.0f<HorizDist(pos,mo.obstAt);
+        if(!same && !closer && effTop<=mo.obstTop)return;
+        if(!same){mo.obstMode=obstacle::DetourMode::none;mo.obstSide=0;}
+        if(Cfg().debug && (!mo.obstUntil || !same || effTop>mo.obstTop+10.0f))
+            Log("JET v=%p hull ahead: y %.0f..%.0f (%.0f over it), %.0f m out%s",j.Vehicle(),
+                hasBox ? hull->box[1] : hitPt[1],effTop,effTop-pos[1],HorizDist(pos,hitPt),hasBox ? " [box]" : "");
+        mo.obstTop=effTop;
+        std::memcpy(mo.obstAt,hitPt,12);
+        mo.obstHull=true;
+        mo.obstOwner=hull ? hull->owner : nullptr;
+        mo.obstHasBox=hasBox;
+        if(hasBox)std::memcpy(mo.obstBox,hull->box,sizeof(mo.obstBox));
+        mo.obstUntil=ms+kHullKeepMs;
+        return;
+    }
+    if(mo.obstUntil && mo.obstHull && HorizDist(pos,hitPt)+20.0f>=HorizDist(pos,mo.obstAt))return;
+    const bool same=mo.obstUntil && !mo.obstHull && HorizDist(mo.obstAt,hitPt)<35.0f;
+    const bool taller=!mo.obstUntil || top>mo.obstTop;
+    const bool closerReal=mo.obstUntil && !mo.obstHull && top>pos[1]-kMinAlt &&
+                          HorizDist(pos,hitPt)+25.0f<HorizDist(pos,mo.obstAt);
+    if(!same && !taller && !closerReal)return;
+    if(!same && mo.obstHull){mo.obstMode=obstacle::DetourMode::none;mo.obstSide=0;}
+    const float prevTop=mo.obstTop;
+    const float nextTop=same ? std::fmax(prevTop,top) : top;
+    if(Cfg().debug && (!mo.obstUntil || nextTop>prevTop+10.0f))
+        Log("JET v=%p obstacle ahead: top y=%.0f (%.0f over it), %.0f m out",j.Vehicle(),nextTop,nextTop-pos[1],HorizDist(pos,hitPt));
+    mo.obstTop=nextTop;
+    if(!same || top>prevTop || HorizDist(pos,hitPt)+15.0f<HorizDist(pos,mo.obstAt))std::memcpy(mo.obstAt,hitPt,12);
+    mo.obstHull=false;
+    mo.obstHasBox=false;
+    mo.obstOwner=nullptr;
+    mo.obstUntil=ms+static_cast<ULONGLONG>(span*1000.0f)+kObstKeepMs;
+}
+
+void ProbeTrackSegment(Jet& j,const float* pos,const float* dir,const float* a,const float* b,const void* ignoreTarget,
+                       bool checkMap,float span,ULONGLONG ms) noexcept {
+    float hit[3]{};
+    const float low=checkMap ? MapRay(a,b,hit) : -1.0f;
+    const float head[3]={a[0],a[1]+kMinAlt,a[2]},tail[3]={b[0],b[1]+kMinAlt,b[2]};
+    obstacle::HullHit hullHit{};
+    const float obstructed=AircraftObstacleRayEx(head,tail,j.Vehicle(),ignoreTarget,&hullHit);
+    const bool movingHull=obstructed>=0.0f && (low<0.0f || obstructed<=low);
+    if(movingHull) {
+        float top=hullHit.point[1]+kMinAlt;
+        if(hullHit.hasBox && obstacle::ValidBox(hullHit.box)) {
+            top=hullHit.box[4];
+        } else {
+            float seg[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+            if(!Normalize(seg))std::memcpy(seg,dir,12);
+            const float in[3]={hullHit.point[0]+seg[0]*5.0f,hullHit.point[1]+seg[1]*5.0f-kObstSink,hullHit.point[2]+seg[2]*5.0f};
+            const float from[3]={in[0],(pos[1]>hullHit.point[1] ? pos[1] : hullHit.point[1])+kRoofProbe,in[2]};
+            float roof[3]{};
+            if(AircraftObstacleRay(from,in,j.Vehicle(),ignoreTarget,roof)>=0.0f)top=roof[1];
+        }
+        RecordObstacle(j,pos,hullHit.point,top,true,&hullHit,span,ms);
+        return;
+    }
+    if(low<0.0f)return;
+    float seg[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+    if(!Normalize(seg))std::memcpy(seg,dir,12);
+    const float in[3]={hit[0]+seg[0]*kObstIn,hit[1]+seg[1]*kObstIn-kObstSink,hit[2]+seg[2]*kObstIn};
+    const float from[3]={in[0],(pos[1]>hit[1] ? pos[1] : hit[1])+kRoofProbe,in[2]};
+    float roof[3]{};
+    const float top=MapRay(from,in,roof)>=0.0f ? roof[1] : from[1];
+    RecordObstacle(j,pos,hit,top,false,nullptr,span,ms);
+}
+}  // namespace
+
 void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     Motion& mo=j.m;
     const Kind& k=KindOf(j);
     const float s=Len(mo.vel);
+    const float craftR=flightplan::Radius(j.trafficSize);
     float dir[3]={mo.vel[0],0.0f,mo.vel[2]};
     const bool moving=s>=1.0f && Normalize(dir);
     if(mo.obstUntil) {
-        const float to[3]={mo.obstAt[0]-pos[0],0.0f,mo.obstAt[2]-pos[2]};
-        const float along=to[0]*dir[0]+to[2]*dir[2],off=std::fabs(to[0]*dir[2]-to[2]*dir[0]);
-        if(ms>mo.obstUntil || !moving || along<0.0f || (off>kObstOff && !mo.obstSide)){mo.obstUntil=0;mo.obstSide=0;}
+        if(ms>mo.obstUntil || !moving) {
+            ClearTrackedObstacle(mo);
+        } else if(mo.obstHasBox) {
+            if(!obstacle::BoxStillRelevant(pos,mo.vel,mo.obstBox,craftR,mo.obstMode!=obstacle::DetourMode::none))
+                ClearTrackedObstacle(mo);
+        } else {
+            const float to[3]={mo.obstAt[0]-pos[0],0.0f,mo.obstAt[2]-pos[2]};
+            const float along=to[0]*dir[0]+to[2]*dir[2],off=std::fabs(to[0]*dir[2]-to[2]*dir[0]);
+            const float offLimit=kObstOff+(along>0.0f ? along*0.12f : 0.0f);
+            if(along<-craftR || (off>offLimit && !mo.obstSide))ClearTrackedObstacle(mo);
+        }
     }
     if(!moving)return;
-    const float span=Clamp(kReact+RollToLift(j)/k.roll+s/(k.maxG*kG),kSweepMin,kSweepMax);
-    for(int n=0;n<kSweepPerFrame;++n) {
-        const int i=mo.sweep++%kSweepSlots;
-        const float t0=span*static_cast<float>(i)/kSweepSlots,t1=span*static_cast<float>(i+1)/kSweepSlots;
-        const float a[3]={pos[0]+mo.vel[0]*t0,pos[1]+mo.vel[1]*t0-kMinAlt,pos[2]+mo.vel[2]*t0};
-        const float b[3]={pos[0]+mo.vel[0]*t1,pos[1]+mo.vel[1]*t1-kMinAlt,pos[2]+mo.vel[2]*t1};
-        float hit[3],hull[3];
-        const float low=MapRay(a,b,hit);
-        const float head[3]={a[0],a[1]+kMinAlt,a[2]},tail[3]={b[0],b[1]+kMinAlt,b[2]};
-        const float obstructed=AircraftObstacleRay(head,tail,j.Vehicle(),nullptr,hull);
-        const bool movingHull=obstructed>=0.0f && (low<0.0f || obstructed<=low);
-        if(movingHull)std::memcpy(hit,hull,12);
-        else if(low<0.0f)continue;
-        float seg[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
-        if(!Normalize(seg))std::memcpy(seg,dir,12);
-        const float in[3]={hit[0]+seg[0]*kObstIn,hit[1]+seg[1]*kObstIn-kObstSink,hit[2]+seg[2]*kObstIn};
-        const float from[3]={in[0],(pos[1]>hit[1] ? pos[1] : hit[1])+kRoofProbe,in[2]};
-        float roof[3];
-        const float top=(movingHull ? AircraftObstacleRay(from,in,j.Vehicle(),nullptr,roof) : MapRay(from,in,roof))>=0.0f
-                            ? roof[1] : movingHull ? hit[1]+kMinAlt : from[1];
-        if(mo.obstUntil && top<=mo.obstTop)continue;
-        if(Cfg().debug && (!mo.obstUntil || top>mo.obstTop+10.0f))
-            Log("JET v=%p obstacle ahead: top y=%.0f (%.0f over it), %.0f m out",j.Vehicle(),top,top-pos[1],HorizDist(pos,hit));
-        mo.obstTop=top;std::memcpy(mo.obstAt,hit,12);mo.obstHull=movingHull;
-        mo.obstUntil=ms+(movingHull ? 750u : static_cast<ULONGLONG>(span*1000.0f)+kObstKeepMs);
-    }
-    // Too steep to climb from here (now, or once it has come closer): its side picked, once.
-    if(mo.obstUntil && !mo.obstSide && Unclimbable(j,mo.obstTop+kMinAlt-pos[1],HorizDist(pos,mo.obstAt)))
+    const void* ignoreTarget=IntentionalObstacleTarget(j);
+    const float span=Clamp(kReact+RollToLift(j)/k.roll+s/(k.maxG*kG)+1.2f,kSweepMin,kSweepMax);
+
+    // 1. Always scan the near centerline segment every frame so sudden hulls or curved turns are caught immediately.
+    const float nearT=span*0.35f;
+    const float nearA[3]={pos[0],pos[1]-kMinAlt,pos[2]};
+    const float nearB[3]={pos[0]+mo.vel[0]*nearT,pos[1]+mo.vel[1]*nearT-kMinAlt,pos[2]+mo.vel[2]*nearT};
+    ProbeTrackSegment(j,pos,dir,nearA,nearB,ignoreTarget,true,span,ms);
+
+    // 2. Scan the far centerline stretch across 2 alternating halves (full lookahead refreshed every 2 frames).
+    const int farSlot=mo.sweep%2;
+    const float t0=span*(0.35f+0.325f*static_cast<float>(farSlot));
+    const float t1=span*(0.675f+0.325f*static_cast<float>(farSlot));
+    const float farA[3]={pos[0]+mo.vel[0]*t0,pos[1]+mo.vel[1]*t0-kMinAlt,pos[2]+mo.vel[2]*t0};
+    const float farB[3]={pos[0]+mo.vel[0]*t1,pos[1]+mo.vel[1]*t1-kMinAlt,pos[2]+mo.vel[2]*t1};
+    ProbeTrackSegment(j,pos,dir,farA,farB,ignoreTarget,true,span,ms);
+
+    // 3. Scan the craft's 3D width/height envelope (left wingtip, right wingtip, top, bottom)
+    //    so wide hulls and building edges barely off centerline never clip a wing or tail.
+    const float right[3]={dir[2],0.0f,-dir[0]};
+    const float wingHalf=std::fmax(craftR*0.7f,10.0f);
+    const float vertHalf=Clamp(wingHalf*0.45f,6.0f,18.0f);
+    const int envSlot=mo.sweep%4;
+    float ox=0.0f,oy=0.0f,oz=0.0f;
+    bool envMap=false;
+    float envT=span*0.75f;
+    if(envSlot==0){ox=-right[0]*wingHalf;oz=-right[2]*wingHalf;envMap=true;}
+    else if(envSlot==1){ox=right[0]*wingHalf;oz=right[2]*wingHalf;envMap=true;}
+    else if(envSlot==2){oy=vertHalf;envT=span*0.65f;}
+    else {oy=-vertHalf;envT=span*0.65f;}
+    const float envA[3]={pos[0]+ox,pos[1]+oy-kMinAlt,pos[2]+oz};
+    const float envB[3]={pos[0]+ox+mo.vel[0]*envT,pos[1]+oy+mo.vel[1]*envT-kMinAlt,pos[2]+oz+mo.vel[2]*envT};
+    ProbeTrackSegment(j,pos,dir,envA,envB,ignoreTarget,envMap,span,ms);
+    ++mo.sweep;
+
+    // For static point-only buildings, pick a turn side once it becomes unclimbable.
+    if(mo.obstUntil && !mo.obstHasBox && !mo.obstSide && Unclimbable(j,mo.obstTop+kMinAlt-pos[1],HorizDist(pos,mo.obstAt)))
         mo.obstSide=TurnSide(j,pos,mo.obstAt);
 }
 
@@ -861,16 +1058,54 @@ void SoftEdge(Jet& j,const float* pos,float* want,ULONGLONG ms) noexcept {
 void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcept {
     const Kind& k=KindOf(j);
     const float s=Len(j.m.vel);
-    // A building (or a ridge) Ahead found on its track: a floor too (below), climbed from where it is now (`rise` over
-    // `toObst`); too steep for that, it turns off kAsideAngle from the line to it on its picked side, before the walls
-    // (they still turn it back in).
+    const float ahead[3]={pos[0]+j.m.vel[0]*kLookAhead,pos[1]+j.m.vel[1]*kLookAhead,pos[2]+j.m.vel[2]*kLookAhead};
+    const float probe[3]={ahead[0],pos[1]>ahead[1] ? pos[1] : ahead[1],ahead[2]};
+    const float here=clear,there=GroundClearance(probe);
+    // Neither ray finding ground (past the map's terrain) left it no floor at all: an interceptor rolled over
+    // there and flew on to -1100 (2026-10-04). It keeps the surface it last saw under it then.
+    const float seen=j.m.groundSeen ? j.m.groundY : -1e9f;
+    const float lowest=there!=kNoGround ? probe[1]-there : seen;
+    const float terrainFloor=here!=kNoGround && pos[1]-here>lowest ? pos[1]-here : lowest;
+    float floorY=terrainFloor;
+    const float top=CeilingY()-kCeilingGap;
+
+    // A building (or a ridge) or 3D giant hull Ahead found on its track:
     // On its planned strafe / bomb leg (Sortie::locked, jet_sortie.cpp PlanRun) the map's buildings and ridges on its lane
     // are under its planned floor already: they neither turn it aside nor lift it off the line before its end (the user,
-    // 2026-11-30: 「投弹没完成就往天上避让了」). A body in the way (an aircraft, a giant: obstHull) still lifts it.
+    // 2026-11-30: 「投弹没完成就往天上避让了」). A body in the way (an aircraft, a giant: obstHull) still avoids it.
     const bool locked=j.sortie.locked && !j.sortie.done;
     const bool obstacle=j.m.obstUntil && (!locked || j.m.obstHull);
     float rise=0.0f,toObst=0.0f;
-    if(obstacle) {
+    obstacle::BoxAvoidPlan boxPlan{};
+    if(obstacle && j.m.obstHasBox) {
+        const float craftR=flightplan::Radius(j.trafficSize);
+        const float turnR=TurnRadiusOf(k,j.flightSolver.Load(j.burden.mass),std::fmax(s,k.minSpeed));
+        const void* ignoreTarget=IntentionalObstacleTarget(j);
+        boxPlan=obstacle::PlanBoxAvoid(pos,j.m.vel,want,j.m.obstBox,craftR,turnR,terrainFloor,top,kMinAlt,
+                                       j.m.obstMode,j.m.obstSide,
+                                       [&](const float* unitDir,float reach) noexcept {
+                                           const float end[3]={pos[0]+unitDir[0]*reach,pos[1]+unitDir[1]*reach,pos[2]+unitDir[2]*reach};
+                                           float hit[3]{};
+                                           const float map=MapRay(pos,end,hit);
+                                           const float hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
+                                           return std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
+                                       });
+        j.m.obstMode=boxPlan.mode;
+        if(boxPlan.mode==obstacle::DetourMode::side)j.m.obstSide=boxPlan.side;
+        if(boxPlan.mode==obstacle::DetourMode::side) {
+            std::memcpy(want,boxPlan.dir,12);
+        } else if(boxPlan.mode==obstacle::DetourMode::under) {
+            if(want[1]>boxPlan.dir[1]) {
+                want[1]=boxPlan.dir[1];
+                Normalize(want);
+            }
+        } else if(boxPlan.mode==obstacle::DetourMode::over) {
+            const float overFloor=boxPlan.floorLift-kMinAlt;
+            if(overFloor>floorY)floorY=overFloor;
+            toObst=obstacle::Dist2PointToBox(pos,j.m.obstBox);
+            rise=boxPlan.floorLift-pos[1];
+        }
+    } else if(obstacle) {
         toObst=HorizDist(pos,j.m.obstAt);
         rise=j.m.obstTop+kMinAlt-pos[1];
         float to[3]={j.m.obstAt[0]-pos[0],0.0f,j.m.obstAt[2]-pos[2]};
@@ -880,6 +1115,7 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
             const float flat=h>1e-4f ? h : 1.0f;
             want[0]=way[0]*flat;want[2]=way[2]*flat;
         }
+        if(j.m.obstTop>floorY)floorY=j.m.obstTop;
     }
     // Learned walls: turned off from a turn's radius out (more closing fast), never flown into.
     const float r=s*s/(k.maxG*kG);
@@ -889,15 +1125,11 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
     if(!locked && obstacle::Active(j.m.escape,pos,ms))std::memcpy(want,j.m.escape.direction,12);
     // The soft edge last: coming back in comes before its fight, its target out there, a learned wall.
     SoftEdge(j,pos,want,ms);
-    const float ahead[3]={pos[0]+j.m.vel[0]*kLookAhead,pos[1]+j.m.vel[1]*kLookAhead,pos[2]+j.m.vel[2]*kLookAhead};
-    const float probe[3]={ahead[0],pos[1]>ahead[1] ? pos[1] : ahead[1],ahead[2]};
-    const float here=clear,there=GroundClearance(probe);
-    // Neither ray finding ground (past the map's terrain) left it no floor at all: an interceptor rolled over
-    // there and flew on to -1100 (2026-10-04). It keeps the surface it last saw under it then.
-    const float seen=j.m.groundSeen ? j.m.groundY : -1e9f;
-    const float lowest=there!=kNoGround ? probe[1]-there : seen;
-    float floorY=here!=kNoGround && pos[1]-here>lowest ? pos[1]-here : lowest;
-    if(obstacle && j.m.obstTop>floorY)floorY=j.m.obstTop;
+    // An imminent 3D hull detour (side/under) must not be pushed straight back into the ship by SoftEdge.
+    if(boxPlan.urgent && boxPlan.mode==obstacle::DetourMode::side)std::memcpy(want,boxPlan.dir,12);
+    else if(boxPlan.urgent && boxPlan.mode==obstacle::DetourMode::under && want[1]>boxPlan.dir[1]) {
+        want[1]=boxPlan.dir[1];Normalize(want);
+    }
     // Sinking: the lowest it gets is the bottom of a pull-out begun kPullReact from now (PredictPullOut: at the g its stores
     // leave it, against gravity, gaining speed), over the ground where that bottom is as well (rising terrain past the
     // look-ahead's point).
@@ -932,9 +1164,112 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
             want[0]*=keep;want[2]*=keep;want[1]=slope;
         }
     }
-    const float top=CeilingY()-kCeilingGap;
     const float rising=pos[1]+(j.m.vel[1]>0.0f ? j.m.vel[1]*kLookAhead : 0.0f);
     if(rising>top && want[1]>-0.15f){want[1]=-0.15f;Normalize(want);}
+}
+
+void RotorAvoid(Jet& j,const Kind& k,const Jet* mother,const float* pos,float clear,float* goal,float* speed,
+                ULONGLONG ms) noexcept {
+    Motion& mo=j.m;
+    const float craftR=flightplan::Radius(j.trafficSize);
+    const float groundY=clear!=kNoGround ? pos[1]-clear : (mo.groundSeen ? mo.groundY : -1e9f);
+    const float ceilY=CeilingY()-kCeilingGap;
+    if(ms<mo.rotorEscapeUntil) {
+        const float pull=craftR+50.0f;
+        goal[0]=pos[0]+mo.rotorEscapeDir[0]*pull;
+        goal[1]=Clamp(pos[1]+mo.rotorEscapeDir[1]*pull,groundY>-1e8f ? groundY+kMinAlt : pos[1],ceilY);
+        goal[2]=pos[2]+mo.rotorEscapeDir[2]*pull;
+        return;
+    }
+    const void* ignoreTarget=j.phase==jetphase::Phase::recover && mother ? mother->Vehicle()
+                             : (k.weapon==Weapon::charge ? j.t.target : nullptr);
+    float wantDir[3]={goal[0]-pos[0],goal[1]-pos[1],goal[2]-pos[2]};
+    const float toDist=Len(wantDir);
+    const float curSpeed=Len(mo.vel);
+    if(toDist>1.0f){wantDir[0]/=toDist;wantDir[1]/=toDist;wantDir[2]/=toDist;}
+    else if(curSpeed>1.0f){wantDir[0]=mo.vel[0]/curSpeed;wantDir[1]=mo.vel[1]/curSpeed;wantDir[2]=mo.vel[2]/curSpeed;}
+    else {wantDir[0]=0.0f;wantDir[1]=0.0f;wantDir[2]=1.0f;}
+
+    float probeDir[3]={curSpeed>=3.0f ? mo.vel[0]/curSpeed : wantDir[0],
+                       curSpeed>=3.0f ? mo.vel[1]/curSpeed : wantDir[1],
+                       curSpeed>=3.0f ? mo.vel[2]/curSpeed : wantDir[2]};
+    if(!Normalize(probeDir))std::memcpy(probeDir,wantDir,12);
+    float flatDir[3]={probeDir[0],0.0f,probeDir[2]};
+    if(!Normalize(flatDir)){flatDir[0]=0.0f;flatDir[2]=1.0f;}
+
+    if(mo.obstUntil) {
+        if(ms>mo.obstUntil)ClearTrackedObstacle(mo);
+        else if(mo.obstHasBox) {
+            const float refV[3]={curSpeed>=2.0f ? mo.vel[0] : wantDir[0]*10.0f,
+                                 curSpeed>=2.0f ? mo.vel[1] : wantDir[1]*10.0f,
+                                 curSpeed>=2.0f ? mo.vel[2] : wantDir[2]*10.0f};
+            if(!obstacle::BoxStillRelevant(pos,refV,mo.obstBox,craftR,mo.obstMode!=obstacle::DetourMode::none))
+                ClearTrackedObstacle(mo);
+        } else if(HorizDist(pos,mo.obstAt)>craftR+240.0f) {
+            ClearTrackedObstacle(mo);
+        }
+    }
+
+    const float refSpeed=std::fmax(*speed,curSpeed);
+    const bool cruises=k.weapon==Weapon::drones && !CarrierOf(k.role).hovers;
+    const float turnR=cruises ? std::fmax(refSpeed*refSpeed/(kG*std::tan(kCruiseBank)),150.0f)
+                              : std::fmax(refSpeed*refSpeed/(2.0f*std::fmax(k.brake,1.0f))+craftR,60.0f);
+    const float look=Clamp(std::fmax(refSpeed*6.0f+craftR,cruises ? turnR*1.65f+craftR : 0.0f),craftR+70.0f,1200.0f);
+    if(toDist>5.0f || curSpeed>2.0f) {
+        auto cast=[&](const float* offset,const float* dir3) noexcept {
+            const float a[3]={pos[0]+offset[0],pos[1]+offset[1],pos[2]+offset[2]};
+            const float b[3]={a[0]+dir3[0]*look,a[1]+dir3[1]*look,a[2]+dir3[2]*look};
+            float mapHit[3]{};
+            const float mapDist=MapRay(a,b,mapHit);
+            obstacle::HullHit hullHit{};
+            const float hullDist=AircraftObstacleRayEx(a,b,j.Vehicle(),ignoreTarget,&hullHit);
+            if(hullDist>=0.0f && (mapDist<0.0f || hullDist<=mapDist)) {
+                const float topH=hullHit.hasBox ? hullHit.box[4] : hullHit.point[1]+kMinAlt;
+                RecordObstacle(j,pos,hullHit.point,topH,true,&hullHit,6.0f,ms);
+            } else if(mapDist>=0.0f) {
+                const float in[3]={mapHit[0]+dir3[0]*2.0f,mapHit[1]-kObstSink,mapHit[2]+dir3[2]*2.0f};
+                const float from[3]={in[0],(pos[1]>mapHit[1] ? pos[1] : mapHit[1])+kRoofProbe,in[2]};
+                float roof[3]{};
+                const float topM=MapRay(from,in,roof)>=0.0f ? roof[1] : from[1];
+                RecordObstacle(j,pos,mapHit,topM,false,nullptr,6.0f,ms);
+            }
+        };
+        const float zero[3]{};
+        cast(zero,probeDir);
+        const float right[3]={flatDir[2],0.0f,-flatDir[0]};
+        const float sideHalf=std::fmax(craftR*0.7f,8.0f);
+        const int slot=mo.sweep++%3;
+        if(slot==0){const float off[3]={right[0]*sideHalf,0.0f,right[2]*sideHalf};cast(off,probeDir);}
+        else if(slot==1){const float off[3]={-right[0]*sideHalf,0.0f,-right[2]*sideHalf};cast(off,probeDir);}
+        else {cast(zero,wantDir);}
+    }
+
+    if(!mo.obstUntil)return;
+    if(mo.obstHasBox) {
+        const float trendV[3]={curSpeed>=2.0f ? mo.vel[0] : wantDir[0]*refSpeed,
+                               curSpeed>=2.0f ? mo.vel[1] : wantDir[1]*refSpeed,
+                               curSpeed>=2.0f ? mo.vel[2] : wantDir[2]*refSpeed};
+        const obstacle::BoxAvoidPlan plan=obstacle::PlanBoxAvoid(pos,trendV,wantDir,mo.obstBox,craftR,turnR,groundY,ceilY,
+                                                                 kMinAlt,mo.obstMode,mo.obstSide);
+        mo.obstMode=plan.mode;
+        if(plan.mode==obstacle::DetourMode::side)mo.obstSide=plan.side;
+        if(plan.mode!=obstacle::DetourMode::none) {
+            const float step=std::fmax(look*0.65f,craftR+120.0f);
+            goal[0]=pos[0]+plan.dir[0]*step;
+            goal[2]=pos[2]+plan.dir[2]*step;
+            if(plan.mode==obstacle::DetourMode::over) {
+                if(goal[1]<plan.floorLift)goal[1]=plan.floorLift;
+            } else if(plan.mode==obstacle::DetourMode::under) {
+                if(goal[1]>plan.ceilingCap)goal[1]=plan.ceilingCap;
+            } else {
+                goal[1]=Clamp(pos[1]+plan.dir[1]*step,groundY>-1e8f ? groundY+kMinAlt : pos[1]-40.0f,ceilY);
+            }
+            if(!cruises && plan.urgent && *speed>k.cruise*0.6f)*speed=k.cruise*0.6f;
+        }
+    } else if(HorizDist(pos,mo.obstAt)<look) {
+        const float needY=mo.obstTop+kMinAlt+craftR*0.35f;
+        if(needY<ceilY && goal[1]<needY)goal[1]=needY;
+    }
 }
 
 void ResetWalls() noexcept {
@@ -1165,8 +1500,9 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
     float up[3];
     float bodyUp[3]={m[4],m[5],m[6]};
     if(!Normalize(bodyUp)){bodyUp[0]=0;bodyUp[1]=1;bodyUp[2]=0;}
-    JetSteer(j,k,nose,bodyUp,want,speed,dt,up);
-    float dir[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
+    const auto airMotion=fixedwing::CurrentAir(pos);
+    JetSteer(j,k,nose,bodyUp,want,speed,dt,up,airMotion);
+    float dir[3];airMotion.Relative(j.m.vel,dir);
     if(!Normalize(dir))std::memcpy(dir,nose,12);
     PitchBy(j.m.aoa,dir,up);
     Attitude(j,k,v,dir,up);

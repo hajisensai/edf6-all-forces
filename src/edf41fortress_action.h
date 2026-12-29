@@ -1,7 +1,7 @@
 // EDF4.1's ObjectAction on its four-legged fortress, in what EDF6's MovingFortress can do (src/edf41fortress.cpp).
 //
 // A 4.1 mission script sends ObjectAction(fortress, n) (native 3200; 4.1 message 0x80000009, EDF6 0x1000000D). The two
-// classes give the same message different numbers (docs/feedback-2026-10-18-edf41-m16-crash.md):
+// classes give the same message different numbers (docs/feedback/feedback-2026-10-18-edf41-m16-crash.md):
 //   4.1 Alien4LegTank slot 6 (EDF41.exe 0x1CA500, jump table 0x1CA5EC, 7 entries; anything else: handled, nothing):
 //     0 / 1 group 0 on / off, 2 / 3 group 1 on / off, 4 / 5 group 2 on / off   (0x1C9B50(this, group, on): every part of
 //     that group), 6 destroyed now (0x1C9520: kill once, then the destroy state 0x1CBB00, the same as when its HP runs out).

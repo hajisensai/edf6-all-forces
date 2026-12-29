@@ -1,5 +1,5 @@
 // The Umbra input probe (test only, part of EDF6Autopilot): asked by the autopilot command "probe umbra". Written for the
-// grey map of EDF4.1's first mission (2026-10-25, docs/feedback-2026-10-25-greymap.md), which it traced to the V301's gun.
+// grey map of EDF4.1's first mission (2026-10-25, docs/feedback/feedback-2026-10-25-greymap.md), which it traced to the V301's gun.
 //
 // EDF.dll calls umbra_sandlot.dll through its import table (all EDF.dll TimeDateStamp 0x678CCB46):
 //   0x17567D0 Object::setObjectToCellMatrix(const Matrix4x4&)  (its one caller 0x11B32F3, inside 0x11B30C0)

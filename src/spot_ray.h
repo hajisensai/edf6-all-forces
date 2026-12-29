@@ -1,5 +1,5 @@
 // The stock spot (原版 Q 标记, key config "OptionPlayer_KeyboardBaseSpot") and the ray it is cast along
-// (docs/feedback-2026-10-09-aim.md §3; EDF.dll TimeDateStamp 0x678CCB46 RVAs):
+// (docs/feedback/feedback-2026-10-09-aim.md §3; EDF.dll TimeDateStamp 0x678CCB46 RVAs):
 //  - The soldier's update 0x59ABB0, with the spot flag soldier+0xD7A set (0x59B689), takes origin = its eye vector and
 //    dir = soldier+0x80; riding (soldier+0x1550's control block alive), it takes the seat's camera locators instead
 //    (seat = soldier+0x1540, camera Type seat+0x200: 0 -> the eye locator's matrix, row 3 the origin and row 2 the

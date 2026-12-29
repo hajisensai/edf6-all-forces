@@ -1,6 +1,6 @@
 #pragma once
-// 武器类别（WEAPONTABLE 行 +0x10，docs/weapons.csv 的 category / category_name）的短名，给整备武器页的类别标签用。
-// 类别号与英文内部名取自 docs/weapons.csv（游戏数据，证据 H）；各语言短名是本插件自己起的（证据 L：原版选择界面的
+// 武器类别（WEAPONTABLE 行 +0x10，docs/data/weapons.csv 的 category / category_name）的短名，给整备武器页的类别标签用。
+// 类别号与英文内部名取自 docs/data/weapons.csv（游戏数据，证据 H）；各语言短名是本插件自己起的（证据 L：原版选择界面的
 // 类别标签文字没有逆出来，不保证与原版用词一致）。顺序同 hudtext::Lang：en, zhCN, zhTW, ja。
 #include <cstddef>
 

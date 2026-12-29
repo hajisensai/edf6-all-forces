@@ -1,5 +1,5 @@
 // Real Direct3D11 WARP execution of the picture-in-picture scope's production pass (src/scope_pip_gpu.cpp
-// LensCompositor): the lens view's world colour (S x S, docs/scope-pip-re.md §5.4, rendered after the last recording's
+// LensCompositor): the lens view's world colour (S x S, docs/re/scope-pip-re.md §5.4, rendered after the last recording's
 // main view) and the main view's held at their world ends, then the lens command composites:
 //  - inside the lens every pixel is the lens view's picture spanning the disc (scope_pip.h LensSample, sampled
 //    bilinearly from a linear gradient: exact up to the target's precision);
@@ -241,7 +241,7 @@ bool Frame(Fixture& f,LensCompositor& c,const Target& main,const Target& lens,in
 int main() {
     Fixture f;
     LensCompositor c;
-    // The game's world targets (R16G16B16A16_FLOAT, docs/scope-pip-re.md §4.1: the viewport slots' 0xA targets), 4x.
+    // The game's world targets (R16G16B16A16_FLOAT, docs/re/scope-pip-re.md §4.1: the viewport slots' 0xA targets), 4x.
     {
         const Target main=MakeTarget(f,96,64,DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT);
         const int side=SideFor(96,64);
@@ -348,7 +348,7 @@ int main() {
             Check(!inset.HoldsLensView(),"no saved frame retained while free look owns the screen");
         }
     }
-    // The lens view's texture sampled directly: the cached view's life (docs/scope-pip-re.md §5.4).
+    // The lens view's texture sampled directly: the cached view's life (docs/re/scope-pip-re.md §5.4).
     {
         c.Reset();
         Check(!c.HoldsLensView(),"Reset: no view cached");

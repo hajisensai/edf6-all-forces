@@ -57,6 +57,43 @@ void Upgrades() {
         }
 }
 
+void ChassisChanges() {
+    constexpr unsigned id=0x34000031;
+    Expect(LiveChassis(id,id,2),"live body");
+    Expect(!LiveChassis(id,id,0),"released slot");
+    Expect(!LiveChassis(id,id+0x1000000u,2),"reused slot with a different generation");
+    Expect(!LiveChassis(0xFFFFFFFFu,0xFFFFFFFFu,3),"invalid body");
+    ChassisLedger records;
+    constexpr unsigned n=2048;
+    unsigned char objects[n]{};
+    for(unsigned k=0;k<n;++k) {
+        const auto i=(k*127u)%n;
+        auto* const e=records.Track(objects+i,0x1000000u+i,kWelded,true);
+        Expect(e && e->original==kWelded && !e->flipped,"track crowded roster",i);
+        if(e){e->applied=kVehicle;e->flipped=(i&1u)!=0;}
+    }
+    for(unsigned i=0;i<n;++i) {
+        auto* const e=records.Track(objects+i,0x1000000u+i,kVehicle,false);
+        Expect(e && e->original==kWelded && e->flipped==((i&1u)!=0),"restore crowded roster",i);
+        if(e)records.Drop(e);
+        Expect(!records.Track(objects+i,0x1000000u+i,kWelded,false),"dropped record stays absent",i);
+    }
+    auto* e=records.Track(objects,id,kDebris,true);
+    if(e){e->applied=kFullCastId;e->flipped=true;}
+    e=records.Track(objects,id+0x1000000u,kFullCastId,true);
+    Expect(e && e->original==kFullCastId && !e->flipped,"generation reused with matching applied quality");
+    Expect(!records.Track(objects,id,kFullCastId,false),"old generation cannot be restored");
+    e=records.Track(objects,id,kWelded,true);
+    if(e)e->applied=kVehicle;
+    Expect(!records.Track(objects+1,id,kVehicle,false),"wrapper replaced");
+    e=records.Track(objects,id,kWelded,true);
+    if(e)e->applied=kVehicle;
+    Expect(!records.Track(objects,id,kCharacter,false),"quality changed by game");
+    records.Track(objects,id,kWelded,true);
+    records.Clear();
+    Expect(!records.Track(objects,id,kWelded,false),"world replaced");
+}
+
 void Tables() {
     std::uint8_t t[256];
     BuildTable(t,false,kFullCastId);
@@ -166,6 +203,11 @@ void Native(const Pe& pe) {
         if(v)std::memcpy(&va,v,8);
         Expect(v && va-pe.imageBase==fns[i],"write interface slot",static_cast<unsigned>(slots[i]));
     }
+    const unsigned char liveBody[]={0x8B,0xC2,0x25,0xFF,0xFF,0xFF,0,0x3D,0xFF,0xFF,0xFF,0,0x74,0x23,
+        0x3B,0x41,0x20,0x73,0x1E,0x4C,0x69,0xC0,0xB0,0,0,0,0x4C,0x03,0x41,0x18,0x41,0xF6,0x40,0x54,3,0x74,
+        0x0C,0x41,0x39,0x50,0x50,0x75,6};
+    const auto* live=pe.At(0xDAC200,sizeof liveBody);
+    Expect(live && !std::memcmp(live,liveBody,sizeof liveBody),"native validity checks index, flags and generation");
     // setBodyQuality writes body+0x89 (cmp/mov byte [rsi+0x89],dil at 0xE512FC / 0xE51305).
     const unsigned char* q=pe.At(0xE51305,7);
     const unsigned char movQ[]={0x40,0x88,0xBE,0x89,0x00,0x00,0x00};
@@ -197,6 +239,7 @@ int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     Presets();
     Upgrades();
+    ChassisChanges();
     Tables();
     Library();
     Caves();

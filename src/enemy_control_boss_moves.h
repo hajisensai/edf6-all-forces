@@ -2,7 +2,7 @@
 // ones the original game gives it. The user (2026-10-25): 「银之人使用回旋激光崩溃了。并且多了
 // 很多这个角色没有的攻击方式，比如举枪瞄准」.
 //
-// Evidence (Steam 678CCB46, read-only; docs/enemy-control-skills-re.md, E516):
+// Evidence (Steam 678CCB46, read-only; docs/re/enemy-control-skills-re.md, E516):
 // - Its embedded ai_script picks its attacks only in SelectAttack_Phase1..3: HandBeam (Native1/230
 //   arg 4), HandHoming (230 arg 5), BathingKick (Native1/102 attack_bathingKick), Dive (102
 //   attack_dive), Meteor (Native1/101 attack_meteorite). AiAttack_HandSpear, AiAttack_DestroyBeam

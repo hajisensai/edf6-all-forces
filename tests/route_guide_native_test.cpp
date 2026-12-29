@@ -34,7 +34,7 @@ std::uint32_t madeMode=0;
 bool madeTarget=false;
 int made=0;
 // The stock constructor's part the hook relies on: the InitParam's mode and object copied in, the stock drops, curve
-// and smoothing (0x5C6C10, docs/route-guide-re.md §1).
+// and smoothing (0x5C6C10, docs/re/route-guide-re.md §1).
 void* __fastcall FakeCtor(void* guide,void*) {
     ++made;
     auto g=static_cast<unsigned char*>(guide);

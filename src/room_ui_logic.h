@@ -10,7 +10,7 @@
 //   crews       a crew's soldier kind (SupportVehicleCrewWeapon / SupportAircraftCrewWeapon), the colours it wears
 //   preview     the crew / vehicle the 整备 support pages' 3D view shows (room_preview.h)
 //   save        the changed units' (field, unit, value), zipped from room_menu.h CollectSave
-// 2026-11-24 (docs/plan-2026-11-24-ui-rewrite.md): the old overlay (unit / row / status columns, chips, icons, help
+// 2026-11-24 (docs/plans/plan-2026-11-24-ui-rewrite.md): the old overlay (unit / row / status columns, chips, icons, help
 // lines) and its loadout dialog box are gone with the menu they drew; 整备 (armory.h) draws the loadout screen.
 // No game memory, no Windows API beyond the types loadout_file.h brings.
 #pragma once
@@ -122,7 +122,7 @@ inline bool TakeNativeEntry(NativeEntry& e,bool currentScreen) noexcept {
 // --- The input gate ---
 // The screen's own input (ctx+8) is taken away while the menu is open, and, once it closes, until every menu key is up:
 // the key that closed it (toggle, cancel = the room's own cancel, confirm on save) is still down then, and the room would
-// read it the next frame (docs/room-ui-re.md §1).
+// read it the next frame (docs/re/room-ui-re.md §1).
 struct Gate { bool latched=false; };
 inline bool TakeInput(Gate& g,bool open,bool anyDown) noexcept {
     if(open){g.latched=true;return true;}

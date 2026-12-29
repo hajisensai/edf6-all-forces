@@ -27,7 +27,7 @@
 
 namespace crew {
 namespace {
-// The soldier's weapon sets (docs/zoom-re.md §1; npcai.cpp): +0x1970 an array of kSetStride, +0x1980 its count, the
+// The soldier's weapon sets (docs/re/zoom-re.md §1; npcai.cpp): +0x1970 an array of kSetStride, +0x1980 its count, the
 // set's weapon **(set +0x40). The soldier's own zoom +0x1D0 (the largest open scope's power), the special-view flag
 // +0x224 (a class gadget's own view: then +0x290 is its zoom, not a scope's).
 constexpr std::size_t kSets=0x1970,kSetCount=0x1980,kSetStride=0x150,kSetWeapon=0x40;
@@ -45,7 +45,7 @@ using CrossDrawFn=void(__fastcall*)(void*,void*,void*);
 CrossDrawFn nextCrossDraw=nullptr;
 bool installed=false;
 
-// The picture in the picture's camera (scope_pip.h; docs/zoom-re.md §1-§2, H): CharacterGhostCamera's step, slot 4 of
+// The picture in the picture's camera (scope_pip.h; docs/re/zoom-re.md §1-§2, H): CharacterGhostCamera's step, slot 4 of
 // vtable 0x1768C10, writes cam+0x24 = pi/4 / cam+0x410 at 0xF8906 on its target branch; the projection and the Umbra
 // frustum read +0x24 later. Chained after sightzoom.cpp's (the same slot; that one acts on a vehicle seat, this one on
 // foot only). The target: +0x350 / +0x360 (camera-re §3).
@@ -165,7 +165,7 @@ const unsigned char* OpenScope(const unsigned char* human) noexcept {
 // Slot 3 of the stock crosshair: not drawn for the soldier whose scope this plugin draws, on foot (InfantryScopeNow) or
 // through a vehicle's sight (hud.cpp HudScopeHoldsCrosshair, scope_hold.h), nor for one whose player controls an enemy
 // (the user, 2026-10-21: 「操控怪物的时候没隐藏武器准星」; its weapon is not the one in use, and the enemy's own HUD
-// replaces the player's: docs/hud-re.md §9.3.1). The function's own early returns leave exactly as much undone (docs in
+// replaces the player's: docs/re/hud-re.md §9.3.1). The function's own early returns leave exactly as much undone (docs in
 // infantryscope.h).
 void __fastcall CrossDrawHook(void* self,void* a,void* b) {
     __try {
@@ -242,7 +242,7 @@ bool ViewOf(const void* view,const void* human) noexcept {
         return At<unsigned>(view,0)==0 && At<unsigned>(view,4)==0 && human==PlayerHuman();
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-// The world view's own projection's vertical scale (view+0x60, row-major, [5]; docs/fp-render-re.md 2026-10-17, read the
+// The world view's own projection's vertical scale (view+0x60, row-major, [5]; docs/re/fp-render-re.md 2026-10-17, read the
 // same way by firstperson.cpp DrawFrustum): the field the frame was really rendered with. The render thread runs 0-3
 // game steps behind the camera step (fp-render-re §17.2), so the camera's latest FOV is not this frame's. 0: unreadable.
 float ViewYScale(const void* view) noexcept {
@@ -341,7 +341,7 @@ void InfantryScopeLensCommand(ID3D11DeviceContext* context) noexcept {
     const bool heldMain=compositor.HoldsMain(),heldLens=compositor.HoldsLens();
     if(!context || !compositor.Composite(context,&h,&r,&lensYScale)) {
         lensShown.store(false,std::memory_order_release);
-        // docs/scope-pip-re.md §4.5 (M): the lens view's world end is the one with view+0 == 3. Not seen: say so once.
+        // docs/re/scope-pip-re.md §4.5 (M): the lens view's world end is the one with view+0 == 3. Not seen: say so once.
         if((!heldMain || !heldLens) && !lensMissingLogged.exchange(true,std::memory_order_acq_rel))
             Log("INFANTRYSCOPE the lens command found no %s world colour held: no lens this frame",heldMain ? "lens view's" : "main view's");
         const scopepip::LensSource failed=compositor.Source();
@@ -385,10 +385,10 @@ bool InstallInfantryScope() noexcept {
         return false;
     }
     installed=true;
-    // The picture in the picture: the camera step chained (its FOV write where docs/zoom-re.md has it), the lens pass's
+    // The picture in the picture: the camera step chained (its FOV write where docs/re/zoom-re.md has it), the lens pass's
     // place hooked (thermal.cpp's world end, installed before this). Either missing: InfantryScope=2 shows mode 1's picture.
     if(!Matches(kCamStep,kCamStepCode,sizeof(kCamStepCode)) || !Matches(kFovWrite,kFovWriteCode,sizeof(kFovWriteCode)))
-        Log("INFANTRYSCOPE the camera's field of view is not set where docs/zoom-re.md has it: no picture in the picture");
+        Log("INFANTRYSCOPE the camera's field of view is not set where docs/re/zoom-re.md has it: no picture in the picture");
     else if(!edf::ChainVtableSlot(reinterpret_cast<void**>(image+kCamVtable)+kCamStepSlot,reinterpret_cast<void*>(&CamStepHook),
                                   reinterpret_cast<void**>(&nextCamStep)))
         Log("INFANTRYSCOPE the camera's step could not be chained: no picture in the picture");

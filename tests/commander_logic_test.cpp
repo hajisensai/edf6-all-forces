@@ -1,4 +1,4 @@
-// commander_logic.h offline (docs/feature-2026-11-21-commander-mode.md): the NPC kind a player's class and weapons make,
+// commander_logic.h offline (docs/plans/feature-2026-11-21-commander-mode.md): the NPC kind a player's class and weapons make,
 // the request's retries and give-up, the defeat's arming and debounce. No game.
 #include "commander_logic.h"
 #include <cstdio>

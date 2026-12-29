@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace crew {
-// emc.cpp: the EMC's charged beam (docs/emc-re.md, README EMC 蓄力光束): the player's trigger in a Vehicle510_Maser charges,
+// emc.cpp: the EMC's charged beam (docs/re/emc-re.md, docs/manual EMC 蓄力光束): the player's trigger in a Vehicle510_Maser charges,
 // and one thick beam carries the stock burst's damage through every enemy and building on its line, a blast at its end.
 // EmcInput before the stock input (the trigger taken for the charge), EmcFrame after it.
 bool InstallEmc() noexcept;

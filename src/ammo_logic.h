@@ -360,6 +360,25 @@ inline double RangeDamageScale(const Profile& p,double distanceM) noexcept {
     return (std::max)(0.20,1.0-p.dmgDecayPerKm*d);
 }
 
+// Secondary rounds use native collision. All speeds are game units per tick.
+struct Deflection {
+    float normal[3]{},dir[3]{};
+    float speed=0.0f;
+};
+inline bool ReflectStrike(const float* velocity,const float* face,Deflection& out) noexcept {
+    const auto length=[](const float* v){return std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);};
+    const float speed=length(velocity),n=length(face);
+    if(!(speed>1e-3f && n>1e-3f && std::isfinite(speed) && std::isfinite(n)))return false;
+    float dot=0;
+    for(int i=0;i<3;++i)dot+=(velocity[i]/speed)*(face[i]/n);
+    for(int i=0;i<3;++i) {
+        out.normal[i]=(dot>0 ? -face[i] : face[i])/n;
+        out.dir[i]=velocity[i]/speed-2.0f*dot*(face[i]/n);
+    }
+    out.speed=speed;
+    return true;
+}
+
 inline double ClampCos(double cosAngle) noexcept {
     if(!std::isfinite(cosAngle))return 1.0;
     return std::clamp(std::fabs(cosAngle),0.342,1.0);   // clamp at ~70 deg to avoid extreme capsule artefacts

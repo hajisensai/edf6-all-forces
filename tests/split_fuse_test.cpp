@@ -1,5 +1,5 @@
 // The split missiles' surface distance (src/split_fuse.h) against a simulated Blood Storm flight: no game.
-// The stock rule (0x26CF00, docs/split-missile-re.md): split when |lock point - position| < CP[12][1] and the angle
+// The stock rule (0x26CF00, docs/re/split-missile-re.md): split when |lock point - position| < CP[12][1] and the angle
 // off the nose < CP[12][2]. M2+ Blood Storm: 70 m, 0.75 rad, top speed CP[6] 1.5 m a frame, AmmoSize 3 m.
 #include "../src/split_fuse.h"
 #include <cstdio>

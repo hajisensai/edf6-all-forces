@@ -1,4 +1,4 @@
-// Whether the physics works as anywhere at the far corners of the worlds' box (the autopilot's `racetrack ... outer=1`; docs/bigworld-re.md
+// Whether the physics works as anywhere at the far corners of the worlds' box (the autopilot's `racetrack ... outer=1`; docs/re/bigworld-re.md
 // §5.6): 3000 m up at two opposite corners a fixed slab of the ground's layer, a box of the debris' layer let go over it, which has to land
 // and lie on it, and one of a layer that passes it (the contacts ask the layers too, not only the rays). After kTicks a row each
 // (`SWPTEST outer`, judged by tests/autopilot/world_fit.py outer), and the bodies are taken out again. No sound, no object: bodies alone.

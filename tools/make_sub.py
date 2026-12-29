@@ -1,4 +1,4 @@
-"""Writes the submarine carrier (src/subcarrier.cpp SubLaunch, docs/subcarrier-re.md) into <game>/Mods:
+"""Writes the submarine carrier (src/subcarrier.cpp SubLaunch, docs/re/subcarrier-re.md) into <game>/Mods:
 
   Mods/OBJECT/EDF6VC_SUB.MRAB          the mission object EV603_MARINE's model (the 潜水母艦 of M082 / M092 /
                                        M123) at its own size (1664 m), root bone renamed `mdl`, `body` levelled (tools/jet_models.py

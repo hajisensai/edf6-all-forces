@@ -1,5 +1,5 @@
 """Developer tool: which map every playable mission loads -> worldmap/missions.json (the world map's mission table,
-docs/plan-2026-11-10-worldmap.md §3).
+docs/plans/plan-2026-11-10-worldmap.md §3).
 
   python -B tools/make_worldmap.py [GAME_DIR]
 

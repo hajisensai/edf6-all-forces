@@ -1,4 +1,4 @@
-// Every lock-on weapon's lock, the one lock code (src/lockon.cpp, docs/stores-re.md §7, docs/lockon-re.md): the game's
+// Every lock-on weapon's lock, the one lock code (src/lockon.cpp, docs/re/stores-re.md §7, docs/re/lockon-re.md): the game's
 // own lock (its cone, range, team, LockonTime, hold and time-out, max locks, its duplicate rule) for every weapon, the
 // jets' stores and the stock weapons alike, with the order it locks in the plugin's: a weapon the player holds (in
 // hand, or in any seat of a vehicle) locks the target nearest the screen's centre first (the jets' since 2026-10-06,

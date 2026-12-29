@@ -1,8 +1,8 @@
-// The walking mechs' jump (docs/mech-jump-re.md), its pure part: the press's source, the NPC driver's decision to jump
+// The walking mechs' jump (docs/re/mech-jump-re.md), its pure part: the press's source, the NPC driver's decision to jump
 // and the object message that carries a press to the other machines. No game access: mech_jump.cpp applies it,
 // tests/mech_jump_test.cpp checks it.
 //
-// The stock jump (H, docs/mech-jump-re.md §1): the Begaruta family (504, Begaruta, 612 Nix, Proteus) has a jump state
+// The stock jump (H, docs/re/mech-jump-re.md §1): the Begaruta family (504, Begaruta, 612 Nix, Proteus) has a jump state
 // (0x639280) the idle and walk states enter on a rising edge of bit 0 of the body input history (veh+0x153C; bit 1 is
 // the last frame's bit 0). The stock fills bit 0 from seat 0's buttons masked with A|B|L3 (0x6472C0, only with a living
 // rider in seat 0 and the controller enabled), which collides with the plugin's seat switch (B) and free look (L3), and

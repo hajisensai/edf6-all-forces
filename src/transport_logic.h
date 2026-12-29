@@ -145,7 +145,7 @@ inline Step Advance(const Trip& trip,const View& v,const Tuning& t) noexcept {
     }
 }
 
-// --- The auto ride: the fastest way, the nearest vehicle (test site #45 4, docs/plan-2026-11-10-transport-coop.md) ---
+// --- The auto ride: the fastest way, the nearest vehicle (test site #45 4, docs/plans/plan-2026-11-10-transport-coop.md) ---
 // The user, 2026-11-10: 「行动前会计算距离/速度，会自动选用最快方式，并且自动选用最近载具。npc不会抢载具，会自动分配」. A move /
 // attack-move for a squad on foot: it walks off at once as ever (2026-10-10 「站原地冷暴力我」: nobody stands waiting); a
 // vehicle with room for all of it is taken only when riding beats walking by a clear margin (kRideGain), the one of the
@@ -286,7 +286,7 @@ inline void FreeFallStep(float* vel,float bleed) noexcept {
     if(vel[1]<-kHardFallMost)vel[1]=-kHardFallMost;
     DriftBleed(vel,bleed);
 }
-// A Wing Diver's jets (her own flight, the jump held: docs/insertion-re.md §2): a burst out of the door
+// A Wing Diver's jets (her own flight, the jump held: docs/re/insertion-re.md §2): a burst out of the door
 // (kJetKickMs), then falling free until the ground comes within what her jets need to take her fall down to kJetSinkMost
 // (its stopping distance at an assumed net kJetDecel m/s2, plus kJetMargin); then she burns while falling faster than
 // kJetSinkEase and lets go below it, so she comes down in bursts (she never hovers: a burst ends once slow). Low down

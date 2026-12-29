@@ -1,4 +1,4 @@
-// The mission's variant preload set and the hello's filter (src/support_variants_logic.h; docs/feature-2026-10-12-room-
+// The mission's variant preload set and the hello's filter (src/support_variants_logic.h; docs/plans/feature-2026-10-12-room-
 // loadout-menu.md 阶段 R): exactly this machine's configuration + the room's host list + the pending list's newest
 // names, never a directory's worth; each part bounded so the worst case of all three fits kSupportVariantsMost; names
 // that are not variant files (paths, other files) never enter; the hello's filter names the host's list's files alone

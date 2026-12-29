@@ -1,6 +1,6 @@
 // The PvP unit catalogue: which rows of the debug spawn catalogue (debug_spawn.h kEntries) a player can be in a PvP match
 // (spawned as and controlled by enemy control), and the faction side each belongs to. The rows come from pvp_units.inc,
-// written by tools/gen_pvp_units.py (the playable ones only; docs/plan-2026-10-25-pvp-factions.md section 4); no game access,
+// written by tools/gen_pvp_units.py (the playable ones only; docs/plans/plan-2026-10-25-pvp-factions.md section 4); no game access,
 // so tests/pvp_units_test.cpp checks the helpers off it.
 //
 // The user, 2026-10-25: monsters are one faction (every monster of any game), the Primers (EDF5 / EDF6) another, the

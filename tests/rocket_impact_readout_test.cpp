@@ -43,6 +43,26 @@ int main(){
     Check(RoundLands(weapon,m,start,dir,3000,at,&sec) && std::fabs(at[1])<1e-4f && rays>1 && sec>0,"rocket impact follows actual motor segments to first map contact");
     Check(at[0]>100,"rocket prediction preserves launcher sideways velocity");
     const float savedX=at[0];
+    {
+        const float target[3]={-3000.f,0,1400.f},velocity[3]{};
+        const rounds::AimWindow distant{target,velocity,25.f};
+        const int full=rays;rays=0;
+        Check(rounds::LandsNear(weapon,m,start,dir,3000,at,&sec,&distant) && rays==full && at[0]==savedX,
+              "a powered rocket never takes the straight projection shortcut");
+        RoundModel bomb{};bomb.kind=RoundKind::arc;bomb.alive=1800;bomb.speed=.05f;bomb.factor=1.f;
+        float expected[3],when=0;
+        rays=0;
+        Check(RoundLands(weapon,bomb,start,dir,4000,expected,&when) && rays>1,"ordinary bomb sight still casts to terrain");
+        const int traversal=rays;rays=0;
+        Check(!rounds::LandsNear(weapon,bomb,start,dir,4000,at,&sec,&distant) && !rays,
+              "a cross-track miss requires no terrain rays");
+        const float moving[3]={-60,0,80};
+        const float aim[3]={expected[0]-moving[0]*when,0,expected[2]-moving[2]*when};
+        const rounds::AimWindow crossing{aim,moving,25};
+        Check(rounds::LandsNear(weapon,bomb,start,dir,4000,at,&sec,&crossing) && rays==traversal &&
+              std::memcmp(expected,at,sizeof expected)==0 && sec==when,"moving target preserves exact hit and crossing time");
+        rays=0;
+    }
     config.enabled=false;
     Check(RoundLands(weapon,m,start,dir,3000,at,&sec) && at[0]<savedX-50,"disabled plugin uses the stock motor and inherited-velocity decay");
     config.enabled=true;Put<float>(weapon,edf::kWeaponAmmoOwnerMove,0);

@@ -1,6 +1,6 @@
 #pragma once
-// 整备 screen's shared pieces (docs/plan-2026-11-24-ui-rewrite.md stage 2, the hub of
-// docs/plan-2026-11-28-armory-redesign.md), pure: no game, no Windows, no D3D. The plugin (src/armory.cpp) turns
+// 整备 screen's shared pieces (docs/plans/plan-2026-11-24-ui-rewrite.md stage 2, the hub of
+// docs/plans/plan-2026-11-28-armory-redesign.md), pure: no game, no Windows, no D3D. The plugin (src/armory.cpp) turns
 // keyboard / pad / mouse into an Input each UI frame; the hub (src/armory_nav.h) and its drawers (weapon_view_logic.h,
 // squad_view_logic.h, hardpoint_view_logic.h, look_view_logic.h) step on it and draw into the View published to the
 // render thread (src/armory_draw.cpp paints it). Here: the lines the edit interfaces hand out (Line / Pos), the View

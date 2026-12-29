@@ -11,7 +11,7 @@ namespace crew {
 // gap between two reads longer than 250 ms (loading) counts as one 16 ms frame. Every timer of the plugin's logic,
 // the player fix's included, is on this clock; wall time (GetTickCount64) is for log throttles and other threads only.
 ULONGLONG GameMs() noexcept;
-// The game's own pause (the pause menu: xgs::game::System's pause bits, docs/hud-re.md §10); any thread. False when
+// The game's own pause (the pause menu: xgs::game::System's pause bits, docs/re/hud-re.md §10); any thread. False when
 // CheckPauseFlag (at load, patches nothing) found the code different.
 bool CheckPauseFlag() noexcept;
 bool GamePaused() noexcept;

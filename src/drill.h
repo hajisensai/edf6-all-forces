@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace crew {
-// drill.cpp: the drill tank (EDF6VC_DRILL.SGO, docs/drill-re.md). DrillInput before the stock input (the player's
+// drill.cpp: the drill tank (EDF6VC_DRILL.SGO, docs/re/drill-re.md). DrillInput before the stock input (the player's
 // trigger taken for the drill), DrillFrame after it (spin, pose, bites).
 bool InstallDrill() noexcept;
 bool IsDrillTank(const void* vehicle) noexcept;

@@ -5,6 +5,7 @@
 #include "gpufx/gpufx_gpusim.h"
 #include "gpufx/gpufx_heat.h"
 #include "gpufx/gpufx_world.h"
+#include "support_arrival_logic.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -43,6 +44,10 @@ int Writes(Pool& pool,int& kills,std::vector<SpawnRecord>& scratch) {
 }
 
 void Presets() {
+    const auto still=world::Breeze(world::PresetFor("IG_CAVE503"),2.f);
+    CHECK(still.x==0 && still.z==0);
+    const auto early=world::Breeze(world::kGeneric,1.f),late=world::Breeze(world::kGeneric,10.f);
+    CHECK(early.x!=late.x && early.z!=late.z);
     CHECK(&world::PresetFor("IG_HEIGEN601")==&world::PresetFor("IG_HEIGEN507"));
     CHECK(world::PresetFor("IG_HEIGEN601").map!=nullptr);
     CHECK(world::PresetFor("IG_CAVE503").cloudCover==0.0f && world::PresetFor("IG_CAVE503").haze==0.0f);
@@ -81,6 +86,66 @@ void CloudField() {
     }
 }
 
+void CloudMotion() {
+    const auto& p=world::PresetFor("AF_STEELTIDE");
+    const auto v=world::MeanWind(p);
+    const auto a=world::Drift(p,62.),b=world::Drift(p,68.);
+    CHECK((b.x-a.x)*v.x+(b.z-a.z)*v.z>0);
+    CHECK(world::Drift(world::PresetFor("IG_CAVE"),300.).x==0.f);
+    CHECK(world::Drift(p,0.).x==0.f && world::Drift(p,0.).z==0.f);
+    world::SkyFrame frame{};frame.travel=world::Drift(p,1200.);
+    const float delta[3]{-4096.f,90.f,8192.f};
+    frame.MoveOrigin(delta);
+    const world::CloudQuery query{&p,frame,1.f},disabled{&p,frame,0.f},dense{&p,frame,3.f};
+    int moved=0,visualOnly=0,highDrops=0,baseDrops=0;
+    for(int i=-32;i<=32;++i)for(int j=-32;j<=32;++j) {
+        const float at[3]{float(i*128),p.cloudBase+22.f,float(j*128)};
+        const float advected[3]{at[0]+frame.travel.x+delta[0],at[1]+delta[1],at[2]+frame.travel.z+delta[2]};
+        const bool cover=world::CloudCover(p,{},at);
+        CHECK(world::CloudCover(p,{},advected,frame)==cover);
+        world::SkyFrame fixed=frame;fixed.travel={};
+        const float shifted[3]{at[0]+delta[0],at[1]+delta[1],at[2]+delta[2]};
+        CHECK(world::CloudCover(p,{},shifted,fixed)==cover);
+        CHECK(query.Cover(shifted,world::Query::support)==cover);
+        CHECK(query.Cover(advected,world::Query::visual)==cover);
+        CHECK(disabled.Cover(shifted,world::Query::support)==cover);
+        CHECK(dense.Cover(shifted,world::Query::support)==cover);
+        CHECK(!disabled.Cover(advected,world::Query::visual));
+        if(dense.Cover(advected,world::Query::visual)!=cover)++visualOnly;
+        // Both planning paths scan the same 450..800 m band. Even a
+        // spectator with dense graphics must agree with a cloudless host.
+        auto height=[&](const world::CloudQuery& clouds) {
+            return crew::arrival::DropAltitude(delta[1],[&](float y) noexcept {
+                const float probe[]{shifted[0],y,shifted[2]};
+                return clouds.Cover(probe,world::Query::support);
+            });
+        };
+        const float drop=height(query);
+        CHECK(height(disabled)==drop && height(dense)==drop);
+        if(drop>crew::arrival::kDropHeight)++highDrops;else ++baseDrops;
+        auto departs=[&](const world::CloudQuery& clouds) {
+            return crew::arrival::GoneNow(1000.f,1000.f,5000.f,clouds.Cover(shifted,world::Query::support),false);
+        };
+        CHECK(departs(query)==cover && departs(disabled)==cover && departs(dense)==cover);
+        if(world::CloudCover(p,{},shifted,frame)!=cover)++moved;
+    }
+    CHECK(moved>100 && visualOnly>100 && highDrops>0 && baseDrops>0);
+    const world::CloudQuery cave{&world::PresetFor("IG_CAVE503"),frame,3.f},empty{};
+    CHECK(!cave.Cover(delta,world::Query::support) && !empty.Cover(delta,world::Query::support));
+    CHECK(!query.Cover(nullptr,world::Query::support));
+    std::printf("cloud choices: %d higher drops, %d base drops, %d visual differences\n",highDrops,baseDrops,visualOnly);
+    const auto cloud=PackDesc(world::CloudDesc()),fog=PackDesc(world::FogDesc());
+    auto puff=EmptyParticle();puff.desc=0;puff.born=0;puff.life=100.f;puff.size0=1.f;
+    const float wind[3]{1.f,0.f,2.f};
+    StepParticle(puff,cloud,wind,nullptr,0,0,1,frame.travel);
+    Instance unit{};
+    CHECK(BuildInstance(puff,cloud,1,1,unit,frame.travel));
+    CHECK(unit.pos[0]==frame.travel.x && unit.pos[2]==frame.travel.z);
+    CHECK(puff.pos[0]==puff.home[0] && puff.pos[2]==puff.home[2]);
+    CHECK(BuildInstance(puff,fog,1,1,unit,frame.travel) && !unit.pos[0] && !unit.pos[2]);
+    std::printf("moving cover: %d changed points, same material coordinate after origin shift\n",moved);
+}
+
 void Streaming() {
     auto pool=std::make_unique<Pool>();
     auto stream=std::make_unique<Stream>();
@@ -108,6 +173,35 @@ void Streaming() {
     // settled: another tick writes nothing
     stream->Tick(*pool,d,p,s,eye,&Ground);
     CHECK(Writes(*pool,kills,scratch)==0 && kills==0);
+
+    // Neither an origin move nor a camera riding with a high cloud
+    // refreshes its cell handles. The fog follows the ground instead.
+    {
+        world::SkyFrame sky{};
+        const float off[3]{12000.f,50.f,-3000.f};
+        sky.MoveOrigin(off);
+        const float moved[3]{eye[0]+off[0],eye[1]+off[1],eye[2]+off[2]};
+        stream->Tick(*pool,d,p,s,moved,&Ground,sky);
+        CHECK(Writes(*pool,kills,scratch)==0 && kills==0);
+        const int clouds=stream->Clouds();
+        sky.travel={8500.f,0.f};
+        const float riding[3]{moved[0]+sky.travel.x,moved[1],moved[2]};
+        stream->Tick(*pool,d,p,s,riding,&Ground,sky);
+        Writes(*pool,kills,scratch);
+        CHECK(stream->Clouds()==clouds && kills>0);
+        for(const auto& r:scratch)if(r.op==kRecordWrite)CHECK(r.p.desc==static_cast<unsigned>(d.fog));
+        auto fogOnly=s;fogOnly.cloud=0.f;
+        stream->Tick(*pool,d,p,fogOnly,riding,&Ground,sky);
+        Writes(*pool,kills,scratch);
+        CHECK(stream->Clouds()==0 && kills==clouds);
+        stream->Tick(*pool,d,p,s,riding,&Ground,sky);
+        Writes(*pool,kills,scratch);
+        CHECK(stream->Clouds()>0);
+        for(const auto& r:scratch)if(r.op==kRecordWrite && r.p.desc==static_cast<unsigned>(d.cloud)) {
+            CHECK(r.p.pos[1]>=p.cloudBase+sky.shift[1]);
+            CHECK(std::fabs(r.p.pos[0]+sky.travel.x-riding[0])<world::kCloudSpec.reach+world::kCloudSpec.cell);
+        }
+    }
 
     // the far band is sparser: count the cloud puffs by distance
     // (read back through the pool's records: start over and keep the writes)
@@ -271,6 +365,7 @@ void Heat() {
 int main() {
     Presets();
     CloudField();
+    CloudMotion();
     Streaming();
     GroundLevels();
     Heat();

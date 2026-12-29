@@ -1,8 +1,8 @@
-// 原版 xgs 作业池的调度替换（scene_pool.h、scene_pool_logic.h、docs/scene-pool-re.md）。
+// 原版 xgs 作业池的调度替换（scene_pool.h、scene_pool_logic.h、docs/re/scene-pool-re.md）。
 // 派发 0x65E90 / 汇合 0x65F10 的第一条指令（都是 5 字节 mov [rsp+8],rbx）改成 E9 跳到近处的绝对跳桩 → 本文件的钩子；
 // 原版路径走蹦床（那 5 字节 + 跳回 +5），逐字节就是原版。只有作业函数能接受区间（0x118FC00、0x116F610）的批次
 // 由插件池接管；调用线程用 thread_local 记下「这一批是插件池的」，配对的汇合据此分流（派发与汇合在原版里总是
-// 同一线程上紧挨着的一对，docs/scene-pool-re.md §2）。
+// 同一线程上紧挨着的一对，docs/re/scene-pool-re.md §2）。
 #include "scene_pool.h"
 #include "scene_pool_logic.h"
 #include "edf/memory.h"
@@ -10,6 +10,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include <cstring>
 
 namespace crew {
@@ -68,7 +69,7 @@ void HookDispatch(unsigned char* p,Loop fn,void* records,int jobs) noexcept {
         if(pool.Acquire()) {
             pool.measure=measure;
             const bool help=c.scenePoolHelp;
-            flight={p,measure ? Qpc() : 0,true,true,help};
+            flight={p,(measure || (c.perfCombat && perfprobe::work::gameThread)) ? Qpc() : 0,true,true,help};
             pool.Publish(fn,records,jobs,true,help);
             return;
         }
@@ -95,8 +96,16 @@ void HookJoin(unsigned char* p) noexcept {
     const Flight done=f;
     f={};
     if(!done.published)return;   // 已在派发时内联跑完
+    const bool animate=done.began && pool.loop==reinterpret_cast<Loop>(image+kAnimLoop);
     pool.Join(done.help);
-    if(done.began)pool.stats.ticks.fetch_add(Qpc()-done.began,std::memory_order_relaxed);
+    if(done.began) {
+        const auto elapsed=Qpc()-done.began;
+        if(Cfg().perfProbe)pool.stats.ticks.fetch_add(elapsed,std::memory_order_relaxed);
+        if(Cfg().perfCombat && perfprobe::work::gameThread) {
+            auto& d=perfprobe::work::detail;
+            (animate ? d.animation : d.scene)+=elapsed;
+        }
+    }
 }
 
 DWORD WINAPI WorkerThread(void*) noexcept {
@@ -129,7 +138,9 @@ bool InstallScenePool() noexcept {
     }
     const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     // 与原版 System 池相同：逻辑核数 − 1（0x1191845，_Thrd_hardware_concurrency() − 1）
-    const unsigned workers=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned maximum=cores>1 ? (cores-1<64 ? cores-1 : 64) : 0;
+    const unsigned requested=static_cast<unsigned>(Cfg().sceneWorkers);
+    const unsigned workers=requested && requested<maximum ? requested : maximum;
     if(!workers){Log("SCENEPOOL off: one processor");return false;}
     stockDispatch=reinterpret_cast<DispatchFn>(Trampoline(kDispatch));
     stockJoin=reinterpret_cast<JoinFn>(Trampoline(kJoin));
