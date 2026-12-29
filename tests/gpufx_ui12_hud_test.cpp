@@ -1,4 +1,4 @@
-// WARP-only proof of a contiguous sequence of solid 8x HUD strips.
+// WARP-only proof of 8x solid strips and ordered radar icons with native lines.
 // Supplying --native <EDF.dll> reads the local verified material in place.
 #include "gpufx/gpufx_ui12_hud.h"
 #include <d3dcompiler.h>
@@ -28,6 +28,12 @@ float4 vertex(float3 p:POSITION):SV_Position {
 }
 float4 pixel():SV_Target{return tint;}
 float4 wrong():SV_Target{return float4(1,0,0,1);}
+Texture2D<float4> source:register(t0);SamplerState sampler0:register(s0);
+struct Output{float4 pos:SV_Position;float2 uv:TEXCOORD;};
+Output image(float3 p:POSITION,float2 uv:TEXCOORD){
+ Output o;o.pos=vertex(p);o.uv=uv;return o;
+}
+float4 shade(Output p):SV_Target{return source.Sample(sampler0,p.uv)*tint;}
 )";
 constexpr char inspect[]=R"(
 Texture2DMS<float4,8> source:register(t0);
@@ -57,22 +63,25 @@ UINT Hash(const BYTE* p,UINT n) {
 }
 struct Material {
     HMODULE module=nullptr;
-    Blob v,p,wrong;
-    Pair code{};
+    Blob v,p,wrong,iv,ip;
+    Pair code{},icon{};
     ~Material(){if(module)FreeLibrary(module);}
     bool Load(const wchar_t* path) {
         CHECK(Compile(shader,"wrong","ps_5_0",wrong));
         if(!path) {
             CHECK(Compile(shader,"vertex","vs_5_0",v) && Compile(shader,"pixel","ps_5_0",p));
-            code={Data(v.Get()),Data(p.Get())};return true;
+            CHECK(Compile(shader,"image","vs_5_0",iv) && Compile(shader,"shade","ps_5_0",ip));
+            code={Data(v.Get()),Data(p.Get())};icon={Data(iv.Get()),Data(ip.Get())};return true;
         }
         module=LoadLibraryExW(path,nullptr,DONT_RESOLVE_DLL_REFERENCES);
         CHECK(module);
         const auto* base=reinterpret_cast<const BYTE*>(module);
         const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
         const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
-        CHECK(pe->FileHeader.TimeDateStamp==0x678CCB46 && pe->OptionalHeader.SizeOfImage>0x1A3FABF);
+        CHECK(pe->FileHeader.TimeDateStamp==0x678CCB46 && pe->OptionalHeader.SizeOfImage>0x1A7AC78);
         CHECK(Hash(base+0x1A3EBF0,3788)==0x86E32222 && Hash(base+0x1A3D970,840)==0x9F4A7028);
+        CHECK(Hash(base+0x1A79D40,3896)==0x839C0D55 && Hash(base+0x1A78940,1120)==0xA98615E9);
+        icon={{base+0x1A79D40,3896},{base+0x1A78940,1120}};
         code={{base+0x1A3EBF0,3788},{base+0x1A3D970,840}};
         return true;
     }
@@ -95,12 +104,29 @@ struct Scene {
     View inputs[4];
     Buffer vb,cb[3];
     Collector batch;
+    ComPtr<ID3D11VertexShader> iconVS;
+    ComPtr<ID3D11PixelShader> iconPS;
+    ComPtr<ID3D11InputLayout> iconIA;
+    Texture iconTexture;
+    ComPtr<ID3D11SamplerState> filter;
+    View iconView;
     bool Init(ID3D11Device* device,ID3D11DeviceContext* context,const Material& m) {
         d=device;dc=context;
         auto v=m.code.vs,p=m.code.ps;
         HR(d->CreateVertexShader(v.data,v.bytes,nullptr,&vs));HR(d->CreatePixelShader(p.data,p.bytes,nullptr,&ps));
         const D3D11_INPUT_ELEMENT_DESC elem{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
         HR(d->CreateInputLayout(&elem,1,v.data,v.bytes,&layout));
+        HR(d->CreateVertexShader(m.icon.vs.data,m.icon.vs.bytes,nullptr,&iconVS));
+        HR(d->CreatePixelShader(m.icon.ps.data,m.icon.ps.bytes,nullptr,&iconPS));
+        const D3D11_INPUT_ELEMENT_DESC image[]={elem,{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        HR(d->CreateInputLayout(image,2,m.icon.vs.data,m.icon.vs.bytes,&iconIA));
+        D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=128;td.ArraySize=td.MipLevels=td.SampleDesc.Count=1;
+        td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        HR(d->CreateTexture2D(&td,nullptr,&iconTexture));HR(d->CreateShaderResourceView(iconTexture.Get(),nullptr,&iconView));
+        D3D11_SAMPLER_DESC smp{};smp.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        smp.AddressU=smp.AddressV=smp.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        smp.MaxAnisotropy=1;smp.MaxLOD=FLT_MAX;smp.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        HR(d->CreateSamplerState(&smp,&filter));
         D3D11_BUFFER_DESC b{};b.ByteWidth=96;b.BindFlags=D3D11_BIND_VERTEX_BUFFER;
         b.Usage=D3D11_USAGE_DYNAMIC;b.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
         HR(d->CreateBuffer(&b,nullptr,&vb));
@@ -211,17 +237,101 @@ struct Scene {
         CHECK(target.Get()==rtv.Get() && depthView.Get()==z.Get() && ref==7 && test.Get()==(stencil?read.Get():none.Get()));
         return true;
     }
-    bool Same(const std::vector<UINT>& a,const std::vector<UINT>& b) {
-        UINT colourError=0,depthError=0,resolveError=0,mixed=0,cnt3=0,cnt7=0;
+    bool Same(const std::vector<UINT>& a,const std::vector<UINT>& b,const std::vector<UINT>* baseline=nullptr) {
+        UINT colourError=0,depthError=0,resolveError=0,mixed=0,cnt3=0,cnt7=0,maxRgb=0,alpha=0;
+        UINT samples=0,pixels=0,unproven=0;
+        const auto maximum=[](UINT x,UINT y) {
+            UINT result=0;
+            for(UINT shift=0;shift<24;shift+=8) {
+                const UINT l=(x>>shift)&255,r=(y>>shift)&255;
+                const UINT difference=l>r?l-r:r-l;
+                if(difference>result)result=difference;
+            }
+            return result;
+        };
         for(UINT i=0;i<a.size();++i) {
             const UINT j=i%17;
             if(j>=8 && j<16){depthError+=a[i]!=b[i];cnt3+=(b[i]>>24)==3;cnt7+=(b[i]>>24)==7;continue;}
             if(j && j<8)mixed+=b[i]!=b[i-1];
-            if(a[i]!=b[i]){if(j==16)++resolveError;else ++colourError;}
+            const bool changed=baseline && (maximum((*baseline)[i],b[i])>1 || ((*baseline)[i]>>24)!=(b[i]>>24));
+            if(changed){if(j==16)++pixels;else ++samples;}
+            if(a[i]==b[i])continue;
+            if(j==16)++resolveError;else ++colourError;
+            alpha+=(a[i]>>24)!=(b[i]>>24);
+            if(!changed || (baseline && (*baseline)[i]==a[i]))++unproven;
+            const UINT delta=maximum(a[i],b[i]);
+            if(delta>maxRgb)maxRgb=delta;
         }
-        std::printf("sample differences=%u D24S8=%u resolve=%u both stencil IDs=%u/%u mixed=%u\n",
-                    colourError,depthError,resolveError,cnt3,cnt7,mixed);
-        return !colourError && !depthError && !resolveError && cnt3 && cnt7 && mixed;
+        std::printf("sample differences=%u/%u D24S8=%u resolve=%u/%u maxRGB=%u alpha=%u missing/extra=%u stencil=%u/%u mixed=%u\n",
+                    colourError,samples,depthError,resolveError,pixels,maxRgb,alpha,unproven,cnt3,cnt7,mixed);
+        return !unproven && !depthError && !alpha && maxRgb<=1 && colourError<=samples/16 &&
+               resolveError<=pixels/16 && cnt3 && cnt7 && mixed;
+    }
+    bool Marker(UINT i,UINT variant,bool line) {
+        CHECK(Item(i,variant));
+        if(line) {
+            dc->IASetInputLayout(layout.Get());dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+            dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
+            return true;
+        }
+        std::vector<UINT> texture(128*128);
+        for(UINT j=0;j<texture.size();++j)texture[j]=0xC0000000u|((j*13+i*51+variant*3)&0xFFFFFFu);
+        dc->UpdateSubresource(iconTexture.Get(),0,nullptr,texture.data(),128*4,0);
+        dc->PSSetShaderResources(0,1,iconView.GetAddressOf());dc->PSSetSamplers(0,1,filter.GetAddressOf());
+        dc->VSSetShader(iconVS.Get(),nullptr,0);dc->PSSetShader(iconPS.Get(),nullptr,0);dc->IASetInputLayout(iconIA.Get());
+        dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        const float shift=.017f*float(i%7);
+        const float pts[]={-.15f,.18f,.4f,0,0, .16f,.19f,.4f,1,0, -.15f,-.12f,.4f,0,1, .16f+shift,-.12f,.4f,1,1};
+        D3D11_MAPPED_SUBRESOURCE map{};HR(dc->Map(vb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map));
+        std::memcpy(map.pData,pts,sizeof(pts));dc->Unmap(vb.Get(),0);
+        const UINT stride=20,offset=0;dc->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);return true;
+    }
+    bool Radar(Material& m,bool stencil) {
+        BatchEvidence e{};
+        static UINT guard=0,revoke=0;
+        const Permit grant{[](UINT64) noexcept {return !revoke || ++guard<revoke;},9};
+        for(UINT test=0;test<6;++test) {
+            const bool marker=test!=1 && test!=3;
+            const UINT count=test==4?130u:30u;
+            guard=revoke=0;CHECK(Begin(stencil));
+            std::vector<UINT> baseline;CHECK(Snapshot(baseline) && Begin(stencil));
+            if(!test) {
+                CHECK(Marker(0,0,true));
+                CHECK(!batch.Capture(dc.Get(),m.code,grant,e,Part::Line) && !batch.Pending());
+                CHECK(Begin(stencil));
+            }
+            for(UINT i=0;i<count;++i) {
+                const auto kind=!marker?Part::Panel:i%2?Part::Line:Part::Icon;
+                if(marker)CHECK(Marker(i/2,test,bool(i%2)));else CHECK(Item(i,test));
+                const auto& p=kind==Part::Icon?m.icon:m.code;
+                if(!batch.Capture(dc.Get(),p,grant,e,kind)) {
+                    std::printf("capture radar error %s hresult %08lx\n",e.error?e.error:"unknown",e.hr);return false;
+                }
+            }
+            if(test==5)revoke=5;
+            batch.Flush(true,e,true);
+            std::printf("radar=%u test=%u captured=%u proof=%u approved=%u published=%u indirect=%u stock=%u "
+                        "sampleErrors=%u pixelErrors=%u result=%s\n",marker,test,e.captured,e.proof,e.approved,
+                        e.published,e.indirect,e.reference,e.sampleErrors,e.pixelErrors,e.error?e.error:"ok");
+            CHECK(Preserved(stencil));
+            std::vector<UINT> result,original;CHECK(Snapshot(result));CHECK(Begin(stencil));
+            for(UINT i=0;i<count;++i) {
+                if(marker)CHECK(Marker(i/2,test,bool(i%2)));else CHECK(Item(i,test));
+                dc->Draw(marker && i%2?2:4,0);
+            }
+            CHECK(Snapshot(original) && Same(result,original,marker?&baseline:nullptr));
+            CHECK(e.Matches());
+            CHECK(e.radar==marker && e.captured==count && !batch.Pending());
+            if(test<=1)CHECK(e.proof && e.approved && e.reference==count && e.proofDraws>=count &&
+                             e.proofDraws<3*count && e.proofCells>0 && e.proofCells<=e.proofFull);
+            else if(test<5)CHECK(!e.proof && e.published && !e.reference && e.indirect==(marker?count:1)*3);
+            else CHECK(e.returned==1 && e.replayed && e.reference==count && !e.published);
+            if(test==5) {
+                CHECK(e.countedInputs==130 && e.countedDraws>=130 && e.countedDraws<390 && !e.uncertain);
+                std::printf("radar ordered inputs=%u active draws=%u grid=%u/%u\n",e.countedInputs,e.countedDraws,e.dirty,e.full);
+            }
+        }
+        CHECK(batch.Reset());return true;
     }
     bool Test(Material& m,bool stencil) {
         BatchEvidence e{};
@@ -297,7 +407,21 @@ template<class M,class I> bool Validate(I* queue) {
     std::printf("validation warnings/errors=%u\n",issues);
     return !issues;
 }
+bool Verdict() {
+    BatchEvidence ok{};
+    ok.changed=1600;ok.affected=160;ok.roundedSamples=100;ok.roundedPixels=10;ok.peakRGB=1;
+    CHECK(ok.Matches());
+    auto bad=ok;bad.peakRGB=2;CHECK(!bad.Matches());
+    bad=ok;++bad.roundedSamples;CHECK(!bad.Matches());
+    bad=ok;++bad.roundedPixels;CHECK(!bad.Matches());
+    bad=ok;bad.alpha=1;CHECK(!bad.Matches());
+    bad=ok;bad.outside=1;CHECK(!bad.Matches());
+    bad=ok;bad.sampleErrors=1;CHECK(!bad.Matches());
+    bad=ok;bad.pixelErrors=1;CHECK(!bad.Matches());
+    return true;
+}
 bool Run(const wchar_t* path,bool debug) {
+    CHECK(Verdict());
     if(debug) {
         const auto get=crew::dx12::Entry<decltype(&D3D12GetDebugInterface)>(crew::post12::Runtime12(),"D3D12GetDebugInterface");
         ComPtr<ID3D12Debug> d;CHECK(get);HR(get(IID_PPV_ARGS(&d)));d->EnableDebugLayer();
@@ -317,7 +441,8 @@ bool Run(const wchar_t* path,bool debug) {
     Material material;CHECK(material.Load(path));
     Scene scene;
     CHECK(scene.Init(device.Get(),dc.Get(),material));
-    const bool ok=scene.Test(material,false) && scene.Test(material,true);
+    const bool ok=scene.Test(material,false) && scene.Test(material,true) &&
+                  scene.Radar(material,false) && scene.Radar(material,true);
     dc->ClearState();dc->Flush();
     if(debug) {
         const bool a=Validate<D3D11_MESSAGE>(old.Get()),b=Validate<D3D12_MESSAGE>(native.Get());

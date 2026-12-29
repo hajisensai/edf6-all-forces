@@ -60,14 +60,14 @@
     }
     void Build(Flight& f,BatchEvidence& e,bool track) noexcept {
         struct Parameters {
-            UINT w,h,count,padding;
+            UINT w,h,count,markers;
             UINT64 address,unused;
             float viewport[4];
             D3D11_RECT clip;
         };
         static_assert(sizeof(Parameters)==64);
         const auto& v=key.vp;
-        const Parameters params{key.width,key.height,used,0,native->GetGPUVirtualAddress(),0,
+        const Parameters params{key.width,key.height,used,radar?1u:0u,native->GetGPUVirtualAddress(),0,
                                 {v.TopLeftX,v.TopLeftY,v.Width,v.Height},key.clip};
         auto* dc=key.dc.Get();
         dc->UpdateSubresource(dimensions.Get(),0,nullptr,&params,0,0);

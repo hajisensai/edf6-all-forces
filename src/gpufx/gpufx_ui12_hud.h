@@ -3,6 +3,7 @@
 
 namespace crew::ui12::hud {
 constexpr UINT limit=384;
+enum class Part : UINT { Panel, Icon, Line };
 struct BatchEvidence {
     const char* error=nullptr;
     HRESULT hr=S_OK;
@@ -11,7 +12,14 @@ struct BatchEvidence {
     UINT countedBatches=0,countedInputs=0,countedDraws=0,dirty=0,full=0,uncertain=0;
     UINT captured=0,indirect=0,reference=0,bridge11=0,bridge12=0,compared=0;
     UINT samples=0,pixels=0,changed=0,affected=0,sampleErrors=0,pixelErrors=0;
-    bool proof=false,approved=false,published=false,replayed=false,readOnlyStencil=false,failedInit=false;
+    UINT roundedSamples=0,roundedPixels=0,outside=0,alpha=0,peakRGB=0;
+    // One RGB code is admissible only inside the verified active footprint.
+    // Reject a systematic bias even when it stays within that single code.
+    bool Matches() const noexcept {
+        return !sampleErrors && !pixelErrors && !outside && !alpha && peakRGB<=1 &&
+               roundedSamples<=changed/16 && roundedPixels<=affected/16;
+    }
+    bool radar=false,proof=false,approved=false,published=false,replayed=false,readOnlyStencil=false,failedInit=false;
 };
 class Collector {
     struct State;
@@ -23,7 +31,7 @@ public:
     Collector& operator=(const Collector&)=delete;
     // False means this draw was not retained. Its caller must flush any
     // earlier draws before executing the stock draw or any other consumer.
-    bool Capture(ID3D11DeviceContext*,const Pair&,Permit,BatchEvidence&) noexcept;
+    bool Capture(ID3D11DeviceContext*,const Pair&,Permit,BatchEvidence&,Part part=Part::Panel) noexcept;
     void Flush(bool publish,BatchEvidence&,bool audit=false) noexcept;
     bool CanRetire(ID3D11DeviceContext*) const noexcept;
     // Permanent retirement only. Poll the host's final use after the DX12 fence.

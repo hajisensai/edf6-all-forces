@@ -1,4 +1,4 @@
-// Ordered, contiguous, plain-colour strips in the 8x HUD. Neither stock
+// Ordered, contiguous, solid strips, icons and lines in the 8x HUD. Neither stock
 // control flow nor the renderer's IA uploads and cache are deferred.
 // Keep exact snapshots of the vertex range and all used constants. A
 // failure replays the retained stock draws before the next consumer.
@@ -37,33 +37,6 @@ uint pack(float4 c) {
  data[uint2(p.x*2+1,p.y)]=uint4(pack(input.Load(source,4)),pack(input.Load(source,5)),
                                pack(input.Load(source,6)),pack(input.Load(source,7)));
 })";
-// Quantized differences of a single display code in RGB are immaterial.
-// Alpha and any visually distinct sample must agree, including samples
-// discarded by the original stencil test. Count every sample and resolve.
-constexpr char compareSamples[]=R"(
-Texture2DMS<float4,8> reference:register(t0);
-Texture2DMS<float4,8> candidate:register(t1);
-Texture2D<float4> baseline:register(t2);
-Texture2D<float4> resolved:register(t3);
-RWBuffer<uint> result:register(u0);
-groupshared uint n,d,r;
-bool different(float4 a,float4 b) {
- uint4 delta=uint4(round(abs(a-b)*255));
- return any(delta.rgb>1)||delta.a!=0;
-}
-[numthreads(8,8,1)] void main(uint2 p:SV_DispatchThreadID,uint tid:SV_GroupIndex) {
- if(!tid){n=0;d=0;r=0;}
- GroupMemoryBarrierWithGroupSync();
- uint w,h,s;candidate.GetDimensions(w,h,s);
- if(all(p<uint2(w,h))) {
-  uint bad=0;
-  [unroll]for(uint i=0;i<8;++i)bad+=different(candidate.Load(p,i),reference.Load(p,i));
-  InterlockedAdd(n,1);if(bad)InterlockedAdd(d,bad);
-  if(different(resolved.Load(int3(p,0)),baseline.Load(int3(p,0))))InterlockedAdd(r,1);
- }
- GroupMemoryBarrierWithGroupSync();
- if(!tid){InterlockedAdd(result[0],n);InterlockedAdd(result[1],n*s);InterlockedAdd(result[2],d);InterlockedAdd(result[3],r);}
-})";
 bool Fail(BatchEvidence& e,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
     e.error=reason;e.hr=hr;return false;
 }
@@ -71,6 +44,7 @@ bool Compile(const char* source,const char* profile,ms::Blob& b,BatchEvidence& e
     SampleEvidence status{};
     return ms::Compile(source,profile,b,status) || Fail(e,"program",status.hr);
 }
+#include "gpufx_ui12_hud_check.inc"
 bool NonWriting(const D3D11_DEPTH_STENCIL_DESC& d) noexcept {
     if(d.DepthEnable && (d.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO ||
                          d.DepthFunc!=D3D11_COMPARISON_ALWAYS))return false;
@@ -82,6 +56,12 @@ bool NonWriting(const D3D11_DEPTH_STENCIL_DESC& d) noexcept {
     };
     return a.StencilFunc==b.StencilFunc && (!d.StencilWriteMask || (keep(a) && keep(b)));
 }
+UINT Stride(Part p) noexcept {return p==Part::Icon?20u:12u;}
+UINT Count(Part p) noexcept {return p==Part::Line?2u:4u;}
+D3D11_PRIMITIVE_TOPOLOGY Topology(Part p) noexcept {
+    return p==Part::Line?D3D11_PRIMITIVE_TOPOLOGY_LINELIST:D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+}
+Part Member(bool radar,UINT i) noexcept {return !radar?Part::Panel:i%2?Part::Line:Part::Icon;}
 struct Batch {
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3D11VertexShader> vs;
@@ -102,7 +82,7 @@ struct Batch {
     Texture colour;
     Pair code{};
     Permit permit{};
-    bool Read(ID3D11DeviceContext* c,const Pair& programs,Permit allowed,BatchEvidence& e) noexcept {
+    bool Read(ID3D11DeviceContext* c,const Pair& programs,Permit allowed,BatchEvidence& e,Part part) noexcept {
         if(!c || !allowed.Current() || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE ||
            FAILED(c->QueryInterface(IID_PPV_ARGS(&dc))))return Fail(e,"context");
         code=programs;permit=allowed;
@@ -116,7 +96,7 @@ struct Batch {
         dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
         dc->GSGetShader(&gs,nullptr,nullptr);dc->HSGetShader(&hs,nullptr,nullptr);
         dc->DSGetShader(&ds,nullptr,nullptr);dc->GetPredication(&predicate,&value);
-        if(topology!=D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP || !vs || !ps || !layout || gs || hs || ds || predicate)
+        if(topology!=Topology(part) || !vs || !ps || !layout || gs || hs || ds || predicate)
             return Fail(e,"strip or predicate");
         ID3D11RenderTargetView* targets[8]{};
         dc->OMGetRenderTargets(8,targets,&dsv);rtv.Attach(targets[0]);
@@ -194,21 +174,54 @@ struct Batch {
     }
     bool Same(const Batch& b) const noexcept {
         return dc.Get()==b.dc.Get() && rtv.Get()==b.rtv.Get() && dsv.Get()==b.dsv.Get() &&
-               test.Get()==b.test.Get() && ref==b.ref && blend.Get()==b.blend.Get() && raster.Get()==b.raster.Get() &&
-               vs.Get()==b.vs.Get() && ps.Get()==b.ps.Get() && layout.Get()==b.layout.Get() &&
-               code.vs.data==b.code.vs.data && code.ps.data==b.code.ps.data &&
-               code.vs.bytes==b.code.vs.bytes && code.ps.bytes==b.code.ps.bytes &&
+               test.Get()==b.test.Get() && (!stencil || ref==b.ref) &&
+               blend.Get()==b.blend.Get() && raster.Get()==b.raster.Get() &&
                !std::memcmp(factors,b.factors,sizeof(factors)) && !std::memcmp(&vp,&b.vp,sizeof(vp)) &&
                !std::memcmp(&clip,&b.clip,sizeof(clip)) && permit.generation==b.permit.generation &&
                permit.allowed==b.permit.allowed;
     }
 };
+constexpr UINT icons=limit/2,edge=128;
+struct Program {
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D12PipelineState> pso;
+    Pair code{};
+    bool Same(const Batch& b) const noexcept {
+        return vs.Get()==b.vs.Get() && ps.Get()==b.ps.Get() && layout.Get()==b.layout.Get() &&
+               code.vs.data==b.code.vs.data && code.ps.data==b.code.ps.data && code.vs.bytes==b.code.vs.bytes &&
+               code.ps.bytes==b.code.ps.bytes;
+    }
+};
+struct Icon {
+    bool immutable=false;
+    ComPtr<ID3D11SamplerState> filter;
+    Texture source;
+    bool Read(ID3D11DeviceContext4* dc,BatchEvidence& e) noexcept {
+        ms::View view;dc->PSGetShaderResources(0,1,&view);
+        dc->PSGetSamplers(0,1,&filter);
+        if(!view || !filter)return Fail(e,"radar image input");
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};view->GetDesc(&v);
+        ComPtr<ID3D11Resource> r;view->GetResource(&r);
+        if(!r || FAILED(r.As(&source)))return Fail(e,"radar image type");
+        D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
+        if(v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || v.Format!=DXGI_FORMAT_B8G8R8A8_UNORM ||
+           v.Texture2D.MostDetailedMip || (v.Texture2D.MipLevels!=1 && v.Texture2D.MipLevels!=UINT_MAX) ||
+           d.Width!=edge || d.Height!=edge || d.MipLevels!=1 || d.ArraySize!=1 || d.SampleDesc.Count!=1 ||
+           d.SampleDesc.Quality || (d.Format!=v.Format && d.Format!=DXGI_FORMAT_B8G8R8A8_TYPELESS) ||
+           d.MiscFlags || d.CPUAccessFlags || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE))
+            return Fail(e,"radar image shape");
+        immutable=d.Usage==D3D11_USAGE_IMMUTABLE;
+        return true;
+    }
+};
 struct Inputs {
     Buffer buffers[4];
     UINT offset=0;
-    bool Get(ID3D11DeviceContext4* dc,BatchEvidence& e) noexcept {
+    bool Get(ID3D11DeviceContext4* dc,BatchEvidence& e,Part part) noexcept {
         UINT stride=0;dc->IAGetVertexBuffers(0,1,&buffers[3],&stride,&offset);
-        if(stride!=12 || (offset&3) || !buffers[3])return Fail(e,"vertex stream");
+        if(stride!=Stride(part) || (offset&3) || !buffers[3])return Fail(e,"vertex stream");
         for(UINT i=0;i<3;++i) {
             UINT first=0,length=0;
             if(i==2)dc->PSGetConstantBuffers1(i,1,&buffers[i],&first,&length);
@@ -218,7 +231,8 @@ struct Inputs {
             if(d.ByteWidth!=lengths[i])return Fail(e,"constant size");
         }
         D3D11_BUFFER_DESC d{};buffers[3]->GetDesc(&d);
-        if(d.ByteWidth<48 || offset>d.ByteWidth-48)return Fail(e,"vertex bounds");
+        const UINT size=Stride(part)*Count(part);
+        if(d.ByteWidth<size || offset>d.ByteWidth-size)return Fail(e,"vertex bounds");
         return true;
     }
 };
@@ -227,6 +241,7 @@ struct Flight {
     ComPtr<ID3D12GraphicsCommandList> work[32];
     UINT64 sequence=0;
     UINT recorded=0,report=0;
+    bool radar=false,immutable=false;
     Texture counts;
 };
 } // namespace
@@ -234,7 +249,20 @@ struct Flight {
 struct Collector::State {
     Batch key;
     UINT used=0,rows=0,tiles=0;
-    bool approved=false,blocked=false;
+    bool approved=false,blocked=false,radar=false,certified[2]{};
+    Program programs[3];
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC basePipeline{};
+    struct Snapshot {
+        Bridge shared;
+        ms::View view;
+    };
+    // One private alias per mutable texture snapshot, shared by all bands.
+    // Immutable repeats from the same marker producer share a single copy.
+    Snapshot snapshots[icons];
+    ComPtr<ID3D12DescriptorHeap> filters;
+    ComPtr<ID3D11SamplerState> sampler;
+    Texture frozen;
+    bool immutable=false;
     UINT64 sequence=0;
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3DDeviceContextState> scratch;
@@ -251,13 +279,14 @@ struct Collector::State {
     ComPtr<ID3D12CommandSignature> indirect;
     ms::View raw,samples,returned;
     ms::Proof proof;
+    Controls controls;
     ComPtr<ID3D11UnorderedAccessView> wordsOut,colourOut;
     Bridge constants,carrier;
     Resource native,tile;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> draw,load,save;
+    ComPtr<ID3D12PipelineState> load,save;
     ComPtr<ID3D12DescriptorHeap> textures,targets;
     Link ready,done;
     ComPtr<ID3D11DeviceContext> owner;
@@ -324,9 +353,9 @@ struct Collector::State {
     }
     bool Native(BatchEvidence& e) noexcept {
         D3D12_DESCRIPTOR_HEAP_DESC h{};
-        h.NumDescriptors=2;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        h.NumDescriptors=2+icons;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         auto hr=device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&textures));
-        h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        h.NumDescriptors=2;h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         if(FAILED(hr) || FAILED(hr=device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&targets))))
             return Fail(e,"descriptor heap",hr);
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
@@ -351,7 +380,7 @@ struct Collector::State {
     bool Pipeline(BatchEvidence& e) noexcept {
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(post12::Runtime12(),"D3D12SerializeRootSignature");
         if(!serialize)return Fail(e,"root signature entry");
-        D3D12_ROOT_PARAMETER args[5]{};
+        D3D12_ROOT_PARAMETER args[6]{};
         for(UINT i=0;i<3;++i) {
             args[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;args[i].Descriptor.ShaderRegister=i;
             args[i].ShaderVisibility=i<2?D3D12_SHADER_VISIBILITY_VERTEX:D3D12_SHADER_VISIBILITY_PIXEL;
@@ -362,7 +391,10 @@ struct Collector::State {
         D3D12_ROOT_SIGNATURE_DESC signature{};
         args[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;args[4].Descriptor.ShaderRegister=1;
         args[4].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
-        signature.NumParameters=5;signature.pParameters=args;
+        D3D12_DESCRIPTOR_RANGE sampleRange{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,1,0,0,0};
+        args[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        args[5].DescriptorTable={1,&sampleRange};args[5].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        signature.NumParameters=6;signature.pParameters=args;
         signature.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         ms::Blob rawRoot;
         auto hr=serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&rawRoot,nullptr);
@@ -371,9 +403,6 @@ struct Collector::State {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
         p.pRootSignature=root.Get();p.SampleMask=UINT_MAX;p.SampleDesc={8,UINT_MAX};
         p.NumRenderTargets=1;p.RTVFormats[0]=ms::colour;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        p.VS={key.code.vs.data,key.code.vs.bytes};p.PS={key.code.ps.data,key.code.ps.bytes};
-        const D3D12_INPUT_ELEMENT_DESC ia{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0};
-        p.InputLayout={&ia,1};
         const auto& r=key.rs;
         auto& raster=p.RasterizerState;
         raster.FillMode=D3D12_FILL_MODE(r.FillMode);raster.CullMode=D3D12_CULL_MODE(r.CullMode);
@@ -390,7 +419,7 @@ struct Collector::State {
         mix.SrcBlend=D3D12_BLEND(b.SrcBlend);mix.DestBlend=D3D12_BLEND(b.DestBlend);mix.BlendOp=D3D12_BLEND_OP(b.BlendOp);
         mix.SrcBlendAlpha=D3D12_BLEND(b.SrcBlendAlpha);mix.DestBlendAlpha=D3D12_BLEND(b.DestBlendAlpha);
         mix.BlendOpAlpha=D3D12_BLEND_OP(b.BlendOpAlpha);
-        if(FAILED(hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&draw))))return Fail(e,"strip program",hr);
+        basePipeline=p;
         ms::Blob vs,read,write;
         if(!Compile(ms::coverShader,"vs_5_0",vs,e) || !Compile(sparseImport,"ps_5_0",read,e) ||
            !Compile(sparseExport,"ps_5_0",write,e))return false;
@@ -406,6 +435,55 @@ struct Collector::State {
         hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&save));
         return SUCCEEDED(hr) || Fail(e,"export program",hr);
     }
+    bool PrepareProgram(const Batch& current,Part type,BatchEvidence& e) noexcept {
+        auto& x=programs[unsigned(type)];
+        if(x.pso)return x.Same(current) || Fail(e,"program changed");
+        D3D12_INPUT_ELEMENT_DESC ia[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
+        auto p=basePipeline;
+        p.InputLayout={ia,type==Part::Icon?2u:1u};
+        p.VS={current.code.vs.data,current.code.vs.bytes};p.PS={current.code.ps.data,current.code.ps.bytes};
+        if(type==Part::Line)p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+        const auto hr=device->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&x.pso));
+        if(FAILED(hr))return Fail(e,"HUD program",hr);
+        x.vs=current.vs;x.ps=current.ps;x.layout=current.layout;x.code=current.code;return true;
+    }
+    bool PrepareIcon(const Icon& input,UINT index,BatchEvidence& e) noexcept {
+        if(index>=icons)return Fail(e,"icon capacity",S_FALSE);
+        if(!sampler) {
+            D3D12_DESCRIPTOR_HEAP_DESC h{};
+            h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;h.NumDescriptors=1;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+            auto hr=device->CreateDescriptorHeap(&h,IID_PPV_ARGS(&filters));
+            if(FAILED(hr))return Fail(e,"icon sampler",hr);
+            D3D11_SAMPLER_DESC s{};input.filter->GetDesc(&s);
+            D3D12_SAMPLER_DESC f{};
+            f.Filter=D3D12_FILTER(s.Filter);f.AddressU=D3D12_TEXTURE_ADDRESS_MODE(s.AddressU);
+            f.AddressV=D3D12_TEXTURE_ADDRESS_MODE(s.AddressV);f.AddressW=D3D12_TEXTURE_ADDRESS_MODE(s.AddressW);
+            f.MipLODBias=s.MipLODBias;f.MaxAnisotropy=s.MaxAnisotropy;f.ComparisonFunc=D3D12_COMPARISON_FUNC(s.ComparisonFunc);
+            std::memcpy(f.BorderColor,s.BorderColor,sizeof(s.BorderColor));f.MinLOD=s.MinLOD;f.MaxLOD=s.MaxLOD;
+            device->CreateSampler(&f,filters->GetCPUDescriptorHandleForHeapStart());
+            sampler=input.filter;
+        }
+        if(sampler.Get()!=input.filter.Get())return Fail(e,"sampler changed");
+        if(!index) {
+            immutable=input.immutable;
+            frozen=immutable?input.source:Texture{};
+        } else if(immutable && frozen.Get()!=input.source.Get())return Fail(e,"immutable image boundary",S_FALSE);
+        if(immutable)index=0;
+        auto& image=snapshots[index];
+        if(!image.view) {
+            Snapshot next;
+            if(!Share(next.shared,edge,edge,DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,e))return false;
+            const auto hr=host->CreateShaderResourceView(next.shared.host.Get(),nullptr,&next.view);
+            if(FAILED(hr))return Fail(e,"snapshot view",hr);
+            auto cpu=textures->GetCPUDescriptorHandleForHeapStart();
+            cpu.ptr+=(index+2)*device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            device->CreateShaderResourceView(next.shared.gpu.Get(),nullptr,cpu);
+            image=std::move(next);
+        }
+        return true;
+    }
 #include "gpufx_ui12_hud_plan.inc"
     bool Init(ID3D11DeviceContext* context,const Batch& b,BatchEvidence& e) noexcept {
         owner=context;
@@ -414,7 +492,7 @@ struct Collector::State {
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
         if(!base || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return Fail(e,"adapter");
-        const UINT64 need=UINT64(key.width)*(key.height*40+rows*64)+(UINT64(160)<<20);
+        const UINT64 need=UINT64(key.width)*(key.height*42+rows*64)+(UINT64(160)<<20);
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
         if(GlobalMemoryStatusEx(&memory) && memory.ullAvailPageFile<need)return Fail(e,"commit budget",E_OUTOFMEMORY);
         ComPtr<IDXGIAdapter3> a;DXGI_QUERY_VIDEO_MEMORY_INFO info{};
@@ -433,25 +511,24 @@ struct Collector::State {
         ms::Draw c;c.key.w=key.width;c.key.h=key.height;c.dc=key.dc;c.dest=key.colour;c.output=key.rtv;
         SampleEvidence result{};
         if(!proof.Init(host.Get(),c,result)){proof={};return Fail(e,result.failure,result.hr);}
-        ms::Blob bytecode;
-        if(!Compile(compareSamples,"cs_5_0",bytecode,e)){proof={};return false;}
-        proof.shader.Reset();
-        const auto hr=host->CreateComputeShader(bytecode->GetBufferPointer(),bytecode->GetBufferSize(),nullptr,&proof.shader);
-        if(FAILED(hr)){proof={};return Fail(e,"compare shader",hr);}
+        if(!controls.Init(host.Get(),key.width,key.height,e)){proof={};controls={};return false;}
         key.dc->CopyResource(proof.trial.Get(),key.colour.Get());
         return true;
     }
-    void Capture(const Inputs& input) noexcept {
+    void Capture(const Inputs& input,Part part,const Icon& icon) noexcept {
         retirement.touched=true;
+        if(part==Part::Icon && (!immutable || !used))
+            key.dc->CopyResource(snapshots[used/2].shared.host.Get(),icon.source.Get());
         for(UINT i=0;i<4;++i) {
             const UINT start=i==3?input.offset:0;
-            const D3D11_BOX box{start,0,0,start+lengths[i],1,1};
+            const UINT size=i==3?Stride(part)*Count(part):lengths[i];
+            const D3D11_BOX box{start,0,0,start+size,1,1};
             key.dc->CopySubresourceRegion(stream.Get(),0,used*pitch+offsets[i],0,0,input.buffers[i].Get(),0,&box);
         }
         // On proof frames the real state, original vertex stream, and
         // original constant bindings produce the authoritative draw now.
         // Captured streams serve the private candidate only.
-        if(!approved)key.dc->Draw(4,0);
+        if(!approved)key.dc->Draw(Count(part),0);
         ++used;
     }
     void Replay(UINT y,BatchEvidence& e) noexcept {
@@ -465,9 +542,7 @@ struct Collector::State {
         auto clip=key.clip;
         clip.top=(std::max)(LONG(y),clip.top);clip.bottom=(std::max)(clip.top,clip.bottom);
         dc->RSSetViewports(1,&key.vp);dc->RSSetScissorRects(1,&clip);
-        dc->IASetInputLayout(key.layout.Get());
-        dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        dc->VSSetShader(key.vs.Get(),nullptr,0);dc->PSSetShader(key.ps.Get(),nullptr,0);
+
         dc->VSSetConstantBuffers(0,1,restore[0].GetAddressOf());
         dc->VSSetConstantBuffers(1,1,restore[1].GetAddressOf());
         dc->PSSetConstantBuffers(2,1,restore[2].GetAddressOf());
@@ -477,14 +552,25 @@ struct Collector::State {
                 const D3D11_BOX box{start,0,0,start+lengths[i],1,1};
                 dc->CopySubresourceRegion(restore[i].Get(),0,0,0,0,stream.Get(),0,&box);
             }
-            const UINT stride=12,offset=row*pitch+offsets[3];
+            const auto part=Member(radar,row);
+            const auto& x=programs[unsigned(part)];
+            if(radar || !row) {
+                dc->IASetPrimitiveTopology(Topology(part));dc->IASetInputLayout(x.layout.Get());
+                dc->VSSetShader(x.vs.Get(),nullptr,0);dc->PSSetShader(x.ps.Get(),nullptr,0);
+            }
+            if(part==Part::Icon) {
+                dc->PSSetShaderResources(0,1,snapshots[immutable?0:row/2].view.GetAddressOf());
+                dc->PSSetSamplers(0,1,sampler.GetAddressOf());
+            }
+            const UINT stride=Stride(part),offset=row*pitch+offsets[3];
             dc->IASetVertexBuffers(0,1,stream.GetAddressOf(),&stride,&offset);
-            dc->Draw(4,0);++e.reference;
+            dc->Draw(Count(part),0);++e.reference;
         }
         e.replayed=true;
     }
     bool Record(Flight& f,BatchEvidence& e) noexcept {
-        if(f.recorded)return true;
+        const UINT size=radar?used:1;
+        if(f.recorded==size && f.radar==radar && (!radar || f.immutable==immutable))return true;
         constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         auto hr=f.allocator?f.allocator->Reset():device->CreateCommandAllocator(type,IID_PPV_ARGS(&f.allocator));
         if(FAILED(hr))return Fail(e,"allocator",hr);
@@ -522,7 +608,9 @@ struct Collector::State {
             const auto execute=D3D12_RESOURCE_STATES(shader|D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
             move(arguments.Get(),i?idle:write,execute);
             move(native.Get(),i?idle:write,vertex);move(carrier.gpu.Get(),idle,shader);
-            list->SetGraphicsRootSignature(root.Get());list->SetDescriptorHeaps(1,textures.GetAddressOf());
+            ID3D12DescriptorHeap* heaps[]={textures.Get(),filters.Get()};
+            list->SetGraphicsRootSignature(root.Get());list->SetDescriptorHeaps(radar?2u:1u,heaps);
+            if(radar)list->SetGraphicsRootDescriptorTable(5,filters->GetGPUDescriptorHandleForHeapStart());
             const UINT64 section=UINT64(1+i*planRows)*planBytes;
             list->SetGraphicsRootShaderResourceView(4,arguments->GetGPUVirtualAddress()+section);
             list->SetGraphicsRootDescriptorTable(3,loadView);
@@ -537,10 +625,30 @@ struct Collector::State {
             clip.top=(std::clamp)(clip.top-LONG(y),0L,LONG(h));
             clip.bottom=(std::clamp)(clip.bottom-LONG(y),0L,LONG(h));
             list->RSSetViewports(1,&viewport);list->RSSetScissorRects(1,&clip);
-            list->SetPipelineState(draw.Get());list->OMSetBlendFactor(key.factors);
-            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            list->ExecuteIndirect(indirect.Get(),limit,arguments.Get(),section+maskRows*planBytes,
-                                  arguments.Get(),UINT64(i)*16);
+            list->OMSetBlendFactor(key.factors);
+            const UINT64 first=section+maskRows*planBytes;
+            if(!radar) {
+                list->SetPipelineState(programs[unsigned(Part::Panel)].pso.Get());
+                list->IASetPrimitiveTopology(Topology(Part::Panel));
+                list->ExecuteIndirect(indirect.Get(),limit,arguments.Get(),first,arguments.Get(),UINT64(i)*16);
+            } else {
+                // Alternating pipeline state cannot live inside the indirect
+                // signature. Preserve transparent order exactly. The GPU uses
+                // this slot's instance count (0 or 1) as the command count.
+                const auto step=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                for(UINT row=0;row<used;++row) {
+                    const auto part=Member(true,row);
+                    list->SetPipelineState(programs[unsigned(part)].pso.Get());
+                    list->IASetPrimitiveTopology(Topology(part));
+                    if(part==Part::Icon) {
+                        auto view=loadView;
+                        view.ptr+=UINT64((immutable?0:row/2)+2)*step;
+                        list->SetGraphicsRootDescriptorTable(3,view);
+                    }
+                    const auto record=first+UINT64(row)*commandWords*4;
+                    list->ExecuteIndirect(indirect.Get(),1,arguments.Get(),record,arguments.Get(),record+11*4);
+                }
+            }
             move(tile.Get(),rt,shader);move(carrier.gpu.Get(),shader,rt);
             list->SetPipelineState(save.Get());list->SetGraphicsRootDescriptorTable(3,saveView);
             list->OMSetRenderTargets(1,&b,FALSE,nullptr);
@@ -551,7 +659,7 @@ struct Collector::State {
             move(arguments.Get(),execute,idle);
             if(FAILED(hr=entry->Close()))return Fail(e,"close",hr);
         }
-        f.recorded=1;return true;
+        f.recorded=size;f.radar=radar;f.immutable=immutable;return true;
     }
     bool Transfer(Flight& f,ID3D11RenderTargetView* target,BatchEvidence& e,bool track) noexcept {
         auto* dc=key.dc.Get();ms::Isolation scope(dc,scratch.Get());
@@ -574,7 +682,7 @@ struct Collector::State {
             if(FAILED(hr))return Fail(e,"11 signal",hr);
             dc->Flush();if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return Fail(e,"12 wait",hr);
             ID3D12CommandList* item=f.work[i].Get();queue->ExecuteCommandLists(1,&item);
-            retirement.unconfirmed=true;++e.lists;++e.indirect;e.bridge12+=2;
+            retirement.unconfirmed=true;++e.lists;e.indirect+=radar?used:1;e.bridge12+=2;
             if(FAILED(hr=queue->Signal(done.fence.Get(),next))) {
                 ready.DrainAfterSignalError(device.Get(),queue.Get(),next);
                 retirement.unconfirmed=ready.fence->GetCompletedValue()<next+1;
@@ -597,47 +705,38 @@ struct Collector::State {
     }
     void Flush(bool publish,BatchEvidence& e,bool audit) noexcept {
         const auto run=[&]() noexcept -> bool {
-            e.captured=used;e.width=key.width;e.height=key.height;e.readOnlyStencil=key.stencil;e.tiles=tiles;
+            e.radar=radar;e.captured=used;e.width=key.width;e.height=key.height;e.readOnlyStencil=key.stencil;e.tiles=tiles;
             e.approved=approved;
             if(!approved)e.reference=used;
             if(blocked || !key.permit.Current())return Fail(e,"retired",E_ABORT);
             if(approved && !publish)return Fail(e,"reference mode",S_FALSE);
-            if(used<2)return Fail(e,"single strip",S_FALSE);
+            if(used<2 || (radar && used%2))return Fail(e,"incomplete group",S_FALSE);
             const auto complete=done.fence->GetCompletedValue();
             if(complete==UINT64_MAX)return Fail(e,"device removed",DXGI_ERROR_DEVICE_REMOVED);
             Flight* f=nullptr;
             if(audit)for(auto& frame:frames)if(frame.sequence<=complete && frame.report)
                 if(!Counts(frame,e,false))return false;
             for(auto& frame:frames)if(frame.sequence<=complete) {
-                if(!f || frame.recorded)f=&frame;
-                if(frame.recorded)break;
+                if(!f)f=&frame;
+                if(frame.recorded==(radar?used:1u) && frame.radar==radar &&
+                   (!radar || frame.immutable==immutable)){f=&frame;break;}
             }
             if(!f)return Fail(e,"in flight",DXGI_ERROR_WAS_STILL_DRAWING);
             e.proof=!approved;
             if(!Record(*f,e) || ((e.proof || audit) && !Counter(*f,e)))return false;
-            ms::Draw c;SampleEvidence status{};
+            ms::Draw c;
             if(e.proof) {
                 c.key.w=e.width;c.key.h=e.height;c.dc=key.dc;c.dest=key.colour;c.output=key.rtv;
                 // Actual stock output vs the untouched initial image.
-                proof.Compare(c,scratch.Get(),0,status);e.compared=status.comparisons;
+                controls.Compare(c,proof,scratch.Get(),0,e);
             }
             if(!Transfer(*f,e.proof?proof.output.Get():key.rtv.Get(),e,e.proof || audit)) {
                 f->report=0;return false;
             }
             if(!e.proof){e.published=true;return true;}
-            key.dc->ResolveSubresource(proof.resolve[1].Get(),0,proof.trial.Get(),0,ms::colour);
-            proof.Compare(c,scratch.Get(),1,status);e.compared=status.comparisons;
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            auto hr=key.dc->Map(proof.readback.Get(),0,D3D11_MAP_READ,0,&mapped);
-            if(FAILED(hr))return Fail(e,"proof readback",hr);
-            UINT v[8]{};if(mapped.pData)std::memcpy(v,mapped.pData,sizeof(v));
-            key.dc->Unmap(proof.readback.Get(),0);
-            e.changed=v[2];e.affected=v[3];e.pixels=v[4];e.samples=v[5];e.sampleErrors=v[6];e.pixelErrors=v[7];
-            if(e.pixels!=e.width*e.height || e.samples!=e.pixels*8 || v[0]!=e.pixels || v[1]!=e.samples)
-                return Fail(e,"incomplete proof",E_FAIL);
-            if(!Counts(*f,e,true))return false;
-            if(e.sampleErrors || e.pixelErrors)return Fail(e,"display mismatch",E_FAIL);
-            if(e.changed && e.affected)e.approved=approved=true;
+            controls.Compare(c,proof,scratch.Get(),1,e);
+            if(!Counts(*f,e,true) || !controls.Read(key.dc.Get(),e))return false;
+            if(e.changed && e.affected)e.approved=certified[radar]=approved=true;
             return true;
         };
         if(!run()) {
@@ -646,8 +745,8 @@ struct Collector::State {
             // again. Pending bands are wholly untouched and must use stock.
             if(!e.reference)Replay(e.returned*band,e);
         }
-        if(proof.trial)proof={};
-        used=0;
+        if(proof.trial){proof={};controls={};}
+        frozen.Reset();used=0;
     }
 };
 Collector::Collector() noexcept=default;
@@ -676,14 +775,18 @@ bool Collector::Reset() noexcept {
     if(!state_->Complete())return false;
     state_.reset();return true;
 }
-bool Collector::Capture(ID3D11DeviceContext* dc,const Pair& code,Permit permit,BatchEvidence& e) noexcept {
+bool Collector::Capture(ID3D11DeviceContext* dc,const Pair& code,Permit permit,BatchEvidence& e,Part part) noexcept {
     e={};e.pending=Pending();
+    const bool radar=part!=Part::Panel;
     if(e.pending>=limit)return Fail(e,"capacity",S_FALSE);
+    if((e.pending && radar!=state_->radar) || part!=Member(radar,e.pending))return Fail(e,"order boundary",S_FALSE);
     if(!code.vs.data || !code.ps.data || !code.vs.bytes || !code.ps.bytes)return Fail(e,"shader pair");
     Batch current;
-    if(!current.Read(dc,code,permit,e))return false;
+    if(!current.Read(dc,code,permit,e,part))return false;
     Inputs input;
-    if(!input.Get(current.dc.Get(),e))return false;
+    if(!input.Get(current.dc.Get(),e,part))return false;
+    Icon icon;
+    if(part==Part::Icon && !icon.Read(current.dc.Get(),e))return false;
     if(state_ && (state_->blocked || !state_->key.Same(current))) {
         if(e.pending)return Fail(e,"boundary",S_FALSE);
         if(!Reset())return Fail(e,"retiring",DXGI_ERROR_WAS_STILL_DRAWING);
@@ -693,8 +796,11 @@ bool Collector::Capture(ID3D11DeviceContext* dc,const Pair& code,Permit permit,B
         if(!state_)return Fail(e,"allocation",E_OUTOFMEMORY);
         if(!state_->Init(dc,current,e)){e.failedInit=true;state_.reset();return false;}
     }
+    if(!e.pending){state_->radar=radar;state_->approved=state_->certified[radar];}
+    if(!state_->PrepareProgram(current,part,e) ||
+       (part==Part::Icon && !state_->PrepareIcon(icon,e.pending/2,e)))return false;
     if(!state_->StartProof(e)){e.failedInit=true;return false;}
-    state_->Capture(input);e.pending=state_->used;
+    state_->Capture(input,part,icon);e.pending=state_->used;
     return true;
 }
 void Collector::Flush(bool publish,BatchEvidence& e,bool audit) noexcept {
