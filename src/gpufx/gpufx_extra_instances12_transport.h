@@ -1,8 +1,9 @@
-// Buffer transport for native instanced draws. One column of 64-KiB
+// Buffer transport for native draws and dispatches. One column of 64-KiB
 // tiles maps a linear sequence to 128-texel R32_UINT rows. A wider
 // column would change the order of rows in a tile. Only copies cross
 // the host boundary: no host compute shader, dispatch or CPU mapping.
 #pragma once
+#include "../render_transfer11.h"
 #include "gpufx_shared12.h"
 #include <array>
 #include <utility>
@@ -34,12 +35,34 @@ struct Layout {
 struct Atlas {
     template<class T>using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Link {Ptr<ID3D11Texture2D> host;Ptr<ID3D12Resource> gpu;};
-    std::array<Link,maxPages> links{};
+    using Links=std::array<Link,maxPages>;
+    Links links{};
     Ptr<ID3D11Buffer> raw,pool;
     Ptr<ID3D11Texture2D> tiled;
     Ptr<ID3D12Resource> geometry;
     Layout capacity{},current{};
 
+    // An ordered submission may reuse the same linear scratch and GPU
+    // buffer across multiple 64-MiB spans. Each span's shared textures
+    // have an independent lifetime until the consumer has finished.
+    static HRESULT AllocateLinks(ID3D11Device5* host,ID3D12Device* device,Layout size,Links& out) noexcept {
+        if(!host || !device || !size.tiles || size.Pages()>maxPages)return E_INVALIDARG;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=side;desc.Format=DXGI_FORMAT_R32_UINT;
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.MiscFlags=post12::kSharedFlags;
+        Links allocated{};
+        for(UINT i=0;i<size.Pages();++i) {
+            auto& link=allocated[i];
+            desc.Height=size.Part(i).Height();
+            const auto hr=host->CreateTexture2D(&desc,nullptr,&link.host);
+            if(FAILED(hr))return hr;
+            if(!post12::AttachShared(link.host.Get()) ||
+               !post12::BorrowShared(link.host.Get(),device,&link.gpu))return E_NOINTERFACE;
+        }
+        out=std::move(allocated);
+        return S_OK;
+    }
     HRESULT Init(ID3D11Device5* host,ID3D11DeviceContext4* dc,ID3D12Device* device,Layout size) noexcept {
         if(!host || !dc || !device || !size.tiles || size.Pages()>maxPages)return E_INVALIDARG;
         constexpr auto format=DXGI_FORMAT_R32_UINT;
@@ -69,15 +92,8 @@ struct Atlas {
            shape.HeightInTexels!=side || shape.DepthInTexels!=1 || sub.WidthInTiles!=1 ||
            sub.HeightInTiles!=tiles || sub.DepthInTiles!=1 || sub.StartTileIndexInOverallResource)
             return DXGI_ERROR_UNSUPPORTED;
-        desc.MiscFlags=post12::kSharedFlags;
-        for(UINT i=0;i<size.Pages();++i) {
-            auto& link=links[i];
-            desc.Height=size.Part(i).Height();
-            hr=host->CreateTexture2D(&desc,nullptr,&link.host);
-            if(FAILED(hr))return hr;
-            if(!post12::AttachShared(link.host.Get()) ||
-               !post12::BorrowShared(link.host.Get(),device,&link.gpu))return E_NOINTERFACE;
-        }
+        hr=AllocateLinks(host,device,size,links);
+        if(FAILED(hr))return hr;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type=D3D12_HEAP_TYPE_DEFAULT;heap.CreationNodeMask=heap.VisibleNodeMask=1;
         D3D12_RESOURCE_DESC buffer{};buffer.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -102,25 +118,31 @@ struct Atlas {
         if(SUCCEEDED(hr))*this=std::move(fresh);
         return hr;
     }
-    void Upload(ID3D11DeviceContext4* dc) const noexcept {
+    void Upload(ID3D11DeviceContext4* dc) const noexcept {Upload(dc,current,links);}
+    void Upload(ID3D11DeviceContext4* dc,Layout size,const Links& sheet) const noexcept {
         // Keep one tile pool even at full capacity. Each page has its own
         // shared texture, copied out before the next scratch overwrite.
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
-        for(UINT i=0;i<current.Pages();++i) {
-            const auto part=current.Part(i);
+        for(UINT i=0;i<size.Pages();++i) {
+            const auto part=size.Part(i);
             const D3D11_TILE_REGION_SIZE region{part.tiles,FALSE,0,0,0};
-            dc->CopyTiles(tiled.Get(),&origin,&region,raw.Get(),part.offset,
+            crew::coverage::Host11(crew::coverage::HostStage::shared_pages,dc).CopyTiles(tiled.Get(),&origin,&region,raw.Get(),part.offset,
                           D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
             const D3D11_BOX box{0,0,0,side,part.Height(),1};
-            dc->CopySubresourceRegion(links[i].host.Get(),0,0,0,0,tiled.Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::shared_pages,dc).CopySubresourceRegion(sheet[i].host.Get(),0,0,0,0,tiled.Get(),0,&box);
         }
     }
     template<class Transition>
     void Import(ID3D12GraphicsCommandList* list,D3D12_RESOURCE_STATES use,Transition move) const noexcept {
-        move(list,geometry.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
-        for(UINT i=0;i<current.Pages();++i) {
-            const auto part=current.Part(i);
-            auto* shared=links[i].gpu.Get();
+        Import(list,D3D12_RESOURCE_STATE_COMMON,use,move,current,links);
+    }
+    template<class Transition>
+    void Import(ID3D12GraphicsCommandList* list,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES use,
+                Transition move,Layout size,const Links& sheet) const noexcept {
+        move(list,geometry.Get(),before,D3D12_RESOURCE_STATE_COPY_DEST);
+        for(UINT i=0;i<size.Pages();++i) {
+            const auto part=size.Part(i);
+            auto* shared=sheet[i].gpu.Get();
             move(list,shared,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
             D3D12_TEXTURE_COPY_LOCATION src{},dst{};
             src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;src.pResource=shared;
@@ -134,4 +156,12 @@ struct Atlas {
         move(list,geometry.Get(),D3D12_RESOURCE_STATE_COPY_DEST,use);
     }
 };
+// CopyTextureRegion must see both transitions before touching a page.
+inline void CopyBarrier(ID3D12GraphicsCommandList* list,ID3D12Resource* object,
+                        D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after) noexcept {
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition={object,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};
+    list->ResourceBarrier(1,&barrier);
+}
 } // namespace crew::extra_instances12::transport

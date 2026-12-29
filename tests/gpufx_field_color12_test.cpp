@@ -620,6 +620,54 @@ struct Fixture {
             std::printf("field stream view=%u leaves=%llu issued=%llu replayed=%llu depthCopies=2 equal=1\n",
                 turn,after.leaves-before.leaves,after.draws-before.draws,after.replayed-before.replayed);
         }
+        // A hidden middle row is never silently licensed by its two
+        // visible neighbours. Prove the two independent sections, then
+        // make the middle triangle visible and let the stock device
+        // consume and update the returned D32 between them.
+        int splitOwner=0;
+        Bind(1.f);
+        if(!trial.Open(dc.Get(),&splitOwner,3,true))return false;
+        for(UINT j=0;j<3;++j) {
+            set(1,j,false);
+            if(j==1) {
+                const Vertex flat[]={{0,0,.5f,0,1,0},{0,0,.5f,0,1,0},{0,0,.5f,0,1,0},{0,0,.5f,0,1,0}};
+                dc->UpdateSubresource(vb.Get(),0,nullptr,flat,0,0);
+            }
+            if(trial.Take(dc.Get(),6))return false;
+            dc->DrawIndexed(6,0,0);
+        }
+        trial.Finish();
+        if(trial.Approved() || !trial.Report().screened || trial.Report().visibleMask!=5 ||
+           trial.Report().gpu.compared || trial.Report().gpu.Invalid() ||
+           stream.Keep(trial,6,12) || stream.Known(&splitOwner))return false;
+        const auto drained=GetTickCount64()+3000;
+        while(!trial.Retire() && GetTickCount64()<drained)SwitchToThread();
+        if(!trial.Retire())return false;
+        for(UINT j:{0u,2u}) {
+            Bind(1.f);
+            if(!trial.Open(dc.Get(),&splitOwner,1,true))return false;
+            set(1,j,false);
+            if(trial.Take(dc.Get(),6))return false;
+            dc->DrawIndexed(6,0,0);trial.Finish();
+            if(!trial.Approved() || !trial.Report().gpu.compared ||
+               !stream.Keep(trial,7+j,13+j,MeshSection(3,j)) || !trial.Retire())return false;
+        }
+        if(stream.Known(&splitOwner,MeshSection(3,1)) || stream.Known(&splitOwner) ||
+           stream.Known(&splitOwner,MeshSection(2,0)))return false;
+        Bytes reference,withSplit;
+        const auto before=stream.Totals();
+        for(bool native:{false,true}) {
+            Bind(1.f);
+            for(UINT j=0;j<3;++j) {
+                set(2,j,false);
+                if(!native || j==1)dc->DrawIndexed(6,0,0);
+                else if(!stream.Open(dc.Get(),&splitOwner,1,17,MeshSection(3,j)) ||
+                        !stream.Take(dc.Get(),6) || !stream.Close() || !stream.Flush())return false;
+            }
+            if(!Snapshot(native ? withSplit : reference))return false;
+        }
+        if(reference!=withSplit || stream.Totals().draws!=before.draws+2)return false;
+        std::puts("field partial visibility 101: two new independent proofs, hidden row stays host, live consumer equal");
         const auto retireAt=GetTickCount64()+3000;
         while(!stream.Retire() && GetTickCount64()<retireAt)SwitchToThread();
         return stream.Retire() && !stream.Known(owners);
@@ -766,6 +814,15 @@ bool SharedShapes() {
     return true;
 }
 bool Independent() {
+    std::set<UINT> sections;
+    for(UINT count=2;count<=kMaxMeshes;++count) {
+        for(UINT i=0;i<count;++i) {
+            const auto part=MeshSection(count,i);
+            if(!sections.insert(part).second || !ValidSection(part,1) || ValidSection(part,2))return false;
+        }
+        if(ValidSection(MeshSection(count,count),1) || !ValidSection(0,count))return false;
+    }
+    if(ValidSection(MeshSection(kMaxMeshes+1,0),1) || ValidSection(0,0))return false;
     if(!SharedShapes())return false;
     if(!AutomaticSelection())return false;
     constexpr char source[]=R"(

@@ -13,10 +13,6 @@ inline void Original(unsigned source) noexcept {
 inline void FieldReference() noexcept {
     Count(field,Op::DrawIndexed,Path::Proof11);
 }
-inline void Pack(bool proof) noexcept {
-    // One transfer dispatch may contain rows from several call sites.
-    Count(Channel::geometry_pack,Op::Dispatch,proof ? Path::Proof11 : Path::Bridge11);
-}
 inline void Submitted(unsigned source,unsigned calls,bool proof,bool published=true) noexcept {
     // A private D32 whose return failed never replaced the host draw.
     // The submitted work still happened, separately from the DX11 replay.

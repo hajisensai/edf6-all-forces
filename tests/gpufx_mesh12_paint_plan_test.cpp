@@ -762,7 +762,11 @@ bool Streamed(bool emit) {
     Log("MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1 ledger=3 lanes=1 grassNoop=1");
     std::vector<unsigned> expected;
     auto start=[&] {
-        pass.EndList();pass.BeginView();++scene.views;
+        // The game publishes three non-colour world views between
+        // opaque lists. Empty views must not clear the selected model.
+        pass.EndList();
+        for(unsigned empty=0;empty<3;++empty){pass.BeginView();++scene.views;}
+        pass.BeginView();++scene.views;
         output.clear();expected.clear();
     };
     auto draw=[&](unsigned id,bool linked=true,bool truncate=false) {

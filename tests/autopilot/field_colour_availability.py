@@ -117,6 +117,23 @@ def verify_leaf_stream(text: str) -> dict:
                       bool(key)==(v['approved']=='1') and v['masks']=='00/00/00' and v['different']=='0/0/0' and
                       int(v['inputDiff'],16)==0, 'terrain comparison mismatch or repeated full trial')
                 previous_view=view
+                partial={'section','length','visible','screened'}
+                if partial.intersection(v):
+                    check(partial<=v.keys(),'incomplete member selection')
+                    section,length,visible=int(v['section']),int(v['length']),int(v['visible'],16)
+                    row,declared=map(int,v['draws'].split('/'))
+                    check(1<=length<=8 and 0<=row<=declared and v['screened'] in ('0','1') and
+                          ((not section and declared==length) or
+                           (length>1 and declared==1 and 1<=section-(length-1)*8<=length)),
+                          'wrong ordinal or owner shape')
+                    if v['screened']=='1':
+                        live,copy,gpu=map(int,v['samples'].split('/'))
+                        check(not key and not members and row==declared and not int(v['bytes']) and
+                              not int(v['coverage']) and live==gpu and live>=0 and not copy and
+                              bool(live)==bool(visible) and 0<=visible<(1<<declared)-1,
+                              'hidden branch attempted to qualify a publication')
+                    elif key:
+                        check(visible==(1<<declared)-1,'proof masks a hidden member')
                 if key:
                     w,h=map(int,v['extent'].split('x'))
                     count,expected=map(int,v['draws'].split('/'))
@@ -132,7 +149,8 @@ def verify_leaf_stream(text: str) -> dict:
                           (v['ready'],v['input'],v['output'],v['result'],v['hr'])==('7F','03','00','complete','00000000'),
                           'incomplete terrain proof or invisible mesh')
                     entry=dict(ticket=key,view=view,last=view,width=w,height=h,draws=count,indices=summed,
-                               samples=samples,compared=w*h*40,members=members,uses=0)
+                               samples=samples,compared=w*h*40,members=members,uses=0,
+                               section=int(v.get('section',0)),length=int(v.get('length',count)))
                     tested+=count
                     proofs.append(entry)
                     active[key]=entry

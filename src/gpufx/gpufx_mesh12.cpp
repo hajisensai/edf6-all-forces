@@ -4,7 +4,7 @@
 #include "gpufx_mesh12_clip.h"
 #include "gpufx_mesh12_paint.h"
 #include "gpufx_shared12.h"
-#include <d3dcompiler.h>
+#include "gpufx_extra_instances12_transport.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -172,10 +172,9 @@ namespace {
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxRows=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 static_assert(kAlignment==D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 static_assert(kPageBytes==UINT64(kPitch)*kMaxRows);
-constexpr char kPack[]=
-    "ByteAddressBuffer src:register(t0); RWTexture2D<uint> dst:register(u0);"
-    "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
-    "dst[id.xy]=src.Load(4*(id.x+1024*id.y));}";
+namespace transport=extra_instances12::transport;
+using Atlas=transport::Atlas;
+static_assert(transport::limit==kPageBytes);
 struct Scope {
     ID3D11DeviceContext4* dc;
     ComPtr<ID3DDeviceContextState> saved;
@@ -408,16 +407,8 @@ struct Page {
     UINT64 bytes=0,savedGeometry=0,savedPalette=0;
 };
 struct Sheet {
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11UnorderedAccessView> packed;
-    ComPtr<ID3D12Resource> shared;
-    UINT capacity=0;
-};
-struct Atlas {
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> source;
-    ComPtr<ID3D12Resource> geometry;
-    UINT capacity=0;
+    Atlas::Links links{};
+    transport::Layout size{};
 };
 struct Slot {
     // D3D12 command lists do not own their resource references. These
@@ -484,7 +475,6 @@ struct Renderer::Impl {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
-    ComPtr<ID3D11ComputeShader> pack;
     ComPtr<ID3D11Buffer> zeros;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -578,9 +568,6 @@ struct Renderer::Impl {
         MESH12_CHECK(serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"serialize");
         MESH12_CHECK(device->CreateRootSignature(0,code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&root)),"root");
         code.Reset();
-        MESH12_CHECK(D3DCompile(kPack,sizeof(kPack)-1,"mesh pack",nullptr,nullptr,"main","cs_5_0",
-            D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,nullptr),"pack compile");
-        MESH12_CHECK(host->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pack),"pack");
         D3D11_BUFFER_DESC zero{};zero.BindFlags=D3D11_BIND_VERTEX_BUFFER;
         zero.ByteWidth=kAlignment;zero.Usage=D3D11_USAGE_IMMUTABLE;
         static constexpr unsigned char blank[kAlignment]{};
@@ -919,42 +906,24 @@ struct Renderer::Impl {
         try {if(sheets.size()<=page)sheets.resize(page+1);}
         catch(...){return Fail(s,"page table",E_OUTOFMEMORY);}
         auto& sheet=sheets[page];
-        if(sheet.capacity>=rows && atlas.capacity>=rows)return true;
+        const transport::Layout required(rows*kPitch);
+        if(!required.tiles)return Fail(s,"invalid geometry page");
+        if(sheet.size.tiles>=required.tiles && atlas.capacity.tiles>=required.tiles)return true;
         UINT amount=1;while(amount<rows)amount*=2;
-        D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
-        D3D12_RESOURCE_DESC d{};
-        d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;
-        if(atlas.capacity<rows) {
-            Atlas fresh{};
-            D3D11_BUFFER_DESC buffer{};
-            buffer.ByteWidth=amount*kPitch;buffer.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            buffer.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-            MESH12_CHECK(host->CreateBuffer(&buffer,nullptr,&fresh.raw),"transfer buffer");
-            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-            srv.Format=DXGI_FORMAT_R32_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
-            srv.BufferEx.NumElements=amount*kWidth;srv.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-            MESH12_CHECK(host->CreateShaderResourceView(fresh.raw.Get(),&srv,&fresh.source),"raw SRV");
-            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=buffer.ByteWidth;d.Height=1;
-            d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
-                         nullptr,IID_PPV_ARGS(&fresh.geometry)),"native geometry");
-            Invalidate(0);fresh.capacity=amount;atlas=std::move(fresh);
+        const transport::Layout next(amount*kPitch);
+        if(atlas.capacity.tiles<required.tiles) {
+            Atlas fresh;
+            MESH12_CHECK(fresh.Init(host.Get(),dc.Get(),device.Get(),next),"tiled geometry transfer");
+            // A prior queued command still owns its original buffer and
+            // tile mappings through Slot::scratch and Slot::sheets.
+            Invalidate(0);
+            sheet.links=std::move(fresh.links);sheet.size=next;
+            atlas=std::move(fresh);
+        } else {
+            Sheet fresh;
+            MESH12_CHECK(Atlas::AllocateLinks(host.Get(),device.Get(),next,fresh.links),"tiled geometry links");
+            Invalidate(page);fresh.size=next;sheet=std::move(fresh);
         }
-        if(sheet.capacity>=rows)return true;
-        Sheet fresh{};
-        d.Width=kWidth;d.Height=amount;d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Format=DXGI_FORMAT_R32_UINT;
-        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,
-                     nullptr,IID_PPV_ARGS(&fresh.shared)),"shared atlas");
-        HANDLE handle=nullptr;
-        MESH12_CHECK(device->CreateSharedHandle(fresh.shared.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"shared handle");
-        const auto hr=host->OpenSharedResource1(handle,IID_PPV_ARGS(&fresh.texture));
-        CloseHandle(handle);
-        MESH12_CHECK(hr,"atlas import");
-        MESH12_CHECK(host->CreateUnorderedAccessView(fresh.texture.Get(),nullptr,&fresh.packed),"atlas UAV");
-        Invalidate(page);fresh.capacity=amount;sheet=std::move(fresh);
         return true;
     }
     void Place(BatchDraw& d,const Buffers& cb) noexcept {
@@ -1020,6 +989,8 @@ struct Renderer::Impl {
     void Distribution(Stats& s) const noexcept {
         s.pages=UINT(pages.size());s.bytes=packedBytes;s.textures=UINT(images.size());
         for(const auto& page:pages) {
+            const transport::Layout copy(page.rows*kPitch);
+            s.tiledBytes+=copy.Bytes();s.tiledPages+=copy.Pages();
             s.savedGeometry+=page.savedGeometry;s.savedPalette+=page.savedPalette;
             s.savedTransfer+=((page.bytes+page.savedPalette+kPitch-1)/kPitch-page.rows)*kPitch;
         }
@@ -1052,14 +1023,9 @@ struct Renderer::Impl {
                 if(d.newVertex)copy(d.vertex,d.vb.Get());
                 if(d.newIndex)copy(d.indices,d.ib.Get());
             }
-            // ClearState unbinds the SRV before reusing raw for another
-            // page. All writes are in one immediate-context stream.
-            dc->CSSetShader(pack.Get(),nullptr,0);
-            dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
-            dc->CSSetUnorderedAccessViews(0,1,sheets[p].packed.GetAddressOf(),nullptr);
-            dc->Dispatch(kWidth/64,page.rows,1);
-            coverage::geometry::Pack(proof);
-            dc->ClearState();
+            // Host copies only. Each logical page keeps a separate
+            // shared image until this run's single queue handoff.
+            atlas.Upload(dc.Get(),transport::Layout(page.rows*kPitch),sheets[p].links);
         }
     }
     bool Record(Slot& slot,UINT rows,Stats& s) noexcept {
@@ -1113,8 +1079,7 @@ struct Renderer::Impl {
             MESH12_CHECK(device->CreateCommandList(0,direct,slot.allocator.Get(),nullptr,IID_PPV_ARGS(&slot.list)),"list");
         } else MESH12_CHECK(slot.list->Reset(slot.allocator.Get(),nullptr),"list reset");
         auto* list=slot.list.Get();
-        constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE;
-        constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        constexpr auto common=D3D12_RESOURCE_STATE_COMMON,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
         const auto read=D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|
             (activeClips ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
         dx12::BarrierBatch<32> barriers;
@@ -1156,20 +1121,8 @@ struct Renderer::Impl {
                 // Finish every read of the preceding page before the
                 // same GPU addresses are repopulated. The DSV and MRTs
                 // remain bound across this transition.
-                auto* input=slot.sheets[page].shared.Get();
-                const UINT height=slot.pages[page].rows;
-                barriers.Transition(list,input,common,src);
-                barriers.Transition(list,geometry,page ? read : common,dst);
-                barriers.Flush(list);
-                D3D12_TEXTURE_COPY_LOCATION from{},to{};
-                from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                to.pResource=geometry;to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,height,1,kPitch};
-                const D3D12_BOX region{0,0,0,kWidth,height,1};
-                list->CopyTextureRegion(&to,0,0,0,&from,&region);
-                barriers.Transition(list,input,src,common);
-                barriers.Transition(list,geometry,dst,read);
-                barriers.Flush(list);
+                slot.scratch.Import(list,page ? read : common,read,transport::CopyBarrier,
+                                    transport::Layout(slot.pages[page].rows*kPitch),slot.sheets[page].links);
                 ++page;
             }
             const auto& d=slot.commands[i];

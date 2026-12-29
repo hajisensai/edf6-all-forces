@@ -6,6 +6,7 @@
 #include "gpufx/gpufx_mesh12_paint.h"
 #include "gpufx/gpufx_mesh12_plan.h"
 #include "gpufx/gpufx_shared12.h"
+#include "gpufx/gpufx_extra_instances12_transport.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +26,22 @@ constexpr D3D11_INPUT_ELEMENT_DESC input[]={
 struct Vertex {float position[3],weight[4];signed char joints[4];};
 static_assert(sizeof(Vertex)==32);
 bool Scheduling() {
+    namespace atlas=crew::extra_instances12::transport;
+    static_assert(kPageBytes==atlas::limit);
+    for(UINT rows=1;rows<=16384;++rows) {
+        const UINT need=rows*4096;
+        const atlas::Layout transfer(need);
+        REQUIRE(transfer.Bytes()>=need && transfer.Bytes()-need<atlas::tile);
+        UINT written=0;
+        for(UINT index=0;index<transfer.Pages();++index) {
+            const auto part=transfer.Part(index);
+            REQUIRE(part.offset==written && part.Bytes()==part.Height()*atlas::pitch &&
+                    part.Height()<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+            written+=part.Bytes();
+        }
+        REQUIRE(written==transfer.Bytes() && !transfer.Part(transfer.Pages()).Bytes());
+    }
+    REQUIRE(!atlas::Layout(0).Bytes() && !atlas::Layout(UINT(kPageBytes+1)).Bytes());
     struct View {
         const void* context;
         const void* camera;
@@ -450,6 +467,7 @@ struct Rig {
                 Bind(1.f,0);REQUIRE(stream.Begin(dc.Get(),false,first));
                 REQUIRE(stream.Capture(3,first));stream.End(first);
                 REQUIRE(first.pages==1 && first.copiedDepth && first.bytes<=4096);
+                REQUIRE(first.tiledPages==1 && first.tiledBytes==65536);
             }
             for(UINT mode=0;mode<3;++mode) {
                 Stats s{},rejection{};
@@ -467,6 +485,8 @@ struct Rig {
                 stream.End(s,mode==2);
                 if(variant)dc->DrawIndexed(3,0,0);
                 REQUIRE(!s.failure && s.draws==5 && s.pages==3 && s.bytes>120u*1024u*1024u);
+                REQUIRE(s.tiledPages>=16 && s.tiledBytes>=s.bytes &&
+                        s.tiledBytes-s.bytes<UINT64(s.pages)*65536);
                 REQUIRE(mode ? !s.compared : s.Exact());
                 REQUIRE(s.replayed==(mode==2) && s.copiedDepth==(mode!=2));
                 if(mode==1)REQUIRE(s.reusedCommands);

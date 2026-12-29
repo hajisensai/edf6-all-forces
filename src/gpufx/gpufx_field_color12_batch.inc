@@ -281,6 +281,21 @@ struct Batch::Impl {
         auto& s=result.gpu;
         UINT64 samples[kMaxMeshes]{};
         if(!e.QueryResult(s,work.count,samples))return false;
+        for(UINT i=0;i<work.count;++i)if(samples[i])result.visibleMask|=1u<<i;
+        if(certificateOnly && result.visibleMask!=(1u<<work.count)-1) {
+            // A hidden member disqualifies the whole leaf. Compare the
+            // existing live visibility queries now, without another draw,
+            // eight full-frame readbacks or a positive qualification.
+            // The mask can select *future* trials, never publications.
+            for(UINT i=0;i<work.count;++i) {
+                UINT64 live=0;
+                if(!e.Samples(liveQuery[i].Get(),live))return false;
+                s.liveSamples+=live;
+                if(live!=samples[i])s.inputs|=1u<<14;
+            }
+            visible=false;s.original=true;result.screened=true;
+            return true;
+        }
         Replay(true);
         Scope restore(e.context.Get(),e.isolated.Get());
         UINT64 scratch=0;
@@ -363,6 +378,9 @@ struct Batch::Impl {
         if(!approved) {
             if(!Observe()){Fail("batch readback",true);return;}
             reference.reset();prior.Reset();
+            if(result.screened && !s.Invalid() && !s.compared && s.samples==s.liveSamples) {
+                Fail("incomplete coverage");return;
+            }
             if(s.Invalid() || s.compared!=UINT64(engine->key.width)*engine->key.height*40) {
                 Fail("batch mismatch",true);return;
             }

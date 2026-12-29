@@ -74,6 +74,28 @@ class FieldStreamTests(unittest.TestCase):
         stale=self.sample+[self.sample[7].replace('first=3 last=4','first=6 last=7')]
         self.assertFalse(verify_leaf_stream('\n'.join(stale))['verified'])
 
+    def test_hidden_rows_require_new_complete_proofs(self):
+        sample=list(self.sample)
+        sample[3]+=' section=17 length=3 visible=01 screened=0'
+        sample[5]+=' section=19 length=3 visible=01 screened=0'
+        report=verify_leaf_stream('\n'.join(sample))
+        self.assertTrue(report['verified'],report['problems'])
+        self.assertEqual([v['section'] for v in report['proofs']],[17,19])
+        hidden=('FIELDCOLOR12 batchProof attempt=3 adapter=10DE/2B85 extent=64x32 draws=3/3 '
+                'indices=90 shaderMask=1 coverage=0 bytes=0 samples=300/0/300 masks=00/00/00 '
+                'inputDiff=0 different=0/0/0 ready=7F input=03 output=00 approved=0 result=incomplete coverage '
+                'hr=00000000 ticket=0 view=7 screened=1 visible=05 section=0 length=3')
+        sample.append(hidden)
+        self.assertTrue(verify_leaf_stream('\n'.join(sample))['verified'])
+        for index,old,new in [(3,'visible=01','visible=00'),(3,'length=3','length=2'),
+                              (3,'section=17','section=20'),(3,'section=17','section=0'),
+                              (5,'screened=0','screened=1'),(-1,'visible=05','visible=07'),
+                              (-1,'samples=300/0/300','samples=300/0/299'),(-1,'bytes=0','bytes=81920'),
+                              (-1,'ticket=0','ticket=3'),(-1,'length=3','length=2')]:
+            changed=sample.copy()
+            changed[index]=changed[index].replace(old,new)
+            self.assertFalse(verify_leaf_stream('\n'.join(changed))['verified'],(old,new))
+
     def test_invalid_field_accounting(self):
         for i,before,after in (
                 (0,'privateDepth=1','privateDepth=0'),(1,'batches=1','batches=0'),

@@ -826,7 +826,9 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
             extra_instances12::Install(probe && ready);
         }
     }
-    if(observe && !wantUI && shaders)ui12::Install();
+    // Mesh submission disables the *terrain* observer only. A separate
+    // requested UI survey still needs its own indexed terminal.
+    if(probe && !wantUI && shaders)ui12::Install();
     if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
         "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d laterOnly=%d",

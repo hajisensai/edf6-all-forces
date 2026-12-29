@@ -124,9 +124,11 @@ struct ColourStream {
     bool Retire() noexcept {return renderer.Retire();}
     void BeginView() noexcept {
         Boundary("view");
-        chosen=nullptr;spent=false;
+        // A camera's colour list can be separated by several depth or
+        // shadow views. They have no opaque stream and cannot consume
+        // the next trial, clear its winner, or age the owner's lease.
         if(!seen)return;
-        seen=false;
+        seen=false;chosen=nullptr;spent=false;
         // Age on a genuine opaque view only. A shadow viewport is not
         // evidence of an absent owner. Stale entries retain no COM here.
         const bool settled=!hdstream::Pending();

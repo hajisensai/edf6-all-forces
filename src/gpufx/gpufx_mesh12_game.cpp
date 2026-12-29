@@ -98,7 +98,7 @@ struct Totals {
     std::uint64_t packed=0,savedPalette=0,savedTransfer=0;
     std::uint64_t lists=0,saved=0,fieldReplay=0,cutoutDraws=0,cutoutNative=0,cutoutExact=0,textures=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
-    std::uint64_t extraBatches=0,extraDraws=0,busy=0,protectedSlots=0;
+    std::uint64_t extraBatches=0,extraDraws=0,busy=0,protectedSlots=0,tiledBytes=0,tiledPages=0;
     unsigned transfers=0,peakTransfers=0;
     bool Choose(unsigned view,bool possible,bool ordered=false) noexcept {
         if(possible)++viewModels;
@@ -287,6 +287,7 @@ struct Run {
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             t.pages+=result.pages;t.split+=result.pages>1;
+            t.tiledBytes+=result.tiledBytes;t.tiledPages+=result.tiledPages;
             if(result.pages>t.maxPages)t.maxPages=result.pages;
             t.lists+=result.reusedCommands;t.saved+=result.savedGeometry;
             t.packed+=result.bytes;t.savedPalette+=result.savedPalette;t.savedTransfer+=result.savedTransfer;
@@ -683,8 +684,9 @@ void BeginView() noexcept {
                 t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures,t.packed,t.savedPalette,t.savedTransfer,t.pages,t.split,t.maxPages);
         if(streamDepth && scene.views && !(scene.views%120))
             Log("MESH12 segments pass=%u views=%u batches=%llu additional=%llu additionalDraws=%llu "
-                "peak=%u busy=%llu reserved=%llu",i*3,scene.views,t.batches,t.extraBatches,t.extraDraws,
-                t.peakTransfers,t.busy,t.protectedSlots);
+                "peak=%u busy=%llu reserved=%llu tiledBytes=%llu tiledPages=%llu",
+                i*3,scene.views,t.batches,t.extraBatches,t.extraDraws,
+                t.peakTransfers,t.busy,t.protectedSlots,t.tiledBytes,t.tiledPages);
         t.previous=t.viewModels;t.viewModels=0;t.used=false;t.transfers=0;
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }

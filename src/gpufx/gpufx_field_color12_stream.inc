@@ -25,7 +25,17 @@ struct LeafStream::State {
             uses=first=0;
         }
     };
-    std::unordered_map<const void*,Leaf> records;
+    struct Key {
+        const void* owner=nullptr;
+        UINT section=0;
+        bool operator==(const Key& b) const noexcept {return owner==b.owner && section==b.section;}
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const noexcept {
+            return std::hash<const void*>{}(k.owner) ^ std::size_t(k.section)*0x9e3779b9u;
+        }
+    };
+    std::unordered_map<Key,Leaf,KeyHash> records;
     retire12::ThreadOwner<Engine,6> engine{"terrain-batch-engine"};
     ID3D11DeviceContext* dc=nullptr;
     Bindings baseline{};
@@ -33,7 +43,7 @@ struct LeafStream::State {
     Work work{};
     Leaf* owners[Work::capacity]{};
     Saved* held[Work::capacity]{};
-    const void* pending=nullptr;
+    Key pending{};
     Leaf* current=nullptr;
     UINT index=0,view=0,leaves=0,resident=0;
     bool started=false,retiring=false;
@@ -56,7 +66,7 @@ struct LeafStream::State {
         programs[FieldProgram(first.key.shader)-1]=e->pso;
         return true;
     }
-    void Forget(const void* key,LeafTotals& total) noexcept {
+    void Forget(Key key,LeafTotals& total) noexcept {
         const auto it=records.find(key);
         if(it==records.end())return;
         // No reusable slot may retain a pointer key across deallocation.
@@ -67,14 +77,16 @@ struct LeafStream::State {
         Log("FIELDCOLOR12 leafRetired ticket=%llu",it->second.ticket);
         records.erase(it);++total.expired;
     }
-    bool Store(Batch::Impl& trial,UINT64 id,LeafTotals& total) {
+    bool Store(Batch::Impl& trial,UINT64 id,UINT section,LeafTotals& total) {
         const auto& b=trial.result;
+        const Key key{trial.owner,section};
         if(retiring || epoch!=geometry12::ticket || !id || id<=ticket || !trial.certificateOnly || trial.dc!=dc || !trial.owner ||
            !trial.approved || trial.stopped || trial.open || !b.proof || !b.complete ||
            !b.approved || b.submitted || b.held || b.gpu.Invalid() ||
            !b.gpu.coverage || !b.gpu.samples || b.recorded!=b.expected || b.recorded!=trial.validated ||
            !b.recorded || b.recorded>kMaxMeshes || !trial.work.rows || !trial.visible ||
-           records.find(trial.owner)!=records.end() ||
+           !ValidSection(section,b.recorded) || b.screened || b.visibleMask!=(1u<<b.recorded)-1 ||
+           records.find(key)!=records.end() ||
            UINT64(resident+trial.work.rows)*kPitch>kCopyBudget)return false;
         if(!engine && !Initialize(trial.packets[0].draw)){total.stopped=true;return false;}
         for(UINT i=0;i<b.recorded;++i) {
@@ -90,7 +102,7 @@ struct LeafStream::State {
         leaf.count=b.recorded;leaf.indices=b.gpu.indices;leaf.height=trial.work.rows;
         leaf.ticket=id;leaf.seen=view;
         for(UINT i=0;i<leaf.count;++i)leaf.rows[i]=std::move(trial.packets[i]);
-        records.emplace(trial.owner,std::move(leaf));
+        records.emplace(key,std::move(leaf));
         resident+=trial.work.rows;ticket=id;
         trial.approved=false;
         ++total.registered;
@@ -108,7 +120,7 @@ struct LeafStream::State {
         }
     }
     void Clear() noexcept {
-        current=nullptr;pending=nullptr;index=leaves=0;
+        current=nullptr;pending={};index=leaves=0;
         work.count=work.indices=work.rows=0;work.submitted=false;
     }
     bool Flush(LeafTotals& total,bool abort=false) noexcept {
@@ -146,9 +158,9 @@ struct LeafStream::State {
         }
         Clear();return ok && !total.stopped;
     }
-    bool Open(const void* owner,UINT count,UINT serial,LeafTotals& total) noexcept {
+    bool Open(Key owner,UINT count,UINT serial,LeafTotals& total) noexcept {
         const auto it=records.find(owner);
-        if(!serial || retiring || epoch!=geometry12::ticket || total.stopped ||
+        if(!serial || !ValidSection(owner.section,count) || retiring || epoch!=geometry12::ticket || total.stopped ||
            !geometry12::Current() || current || it==records.end() ||
            it->second.count!=count || serial<=it->second.seen) {
             Flush(total,current!=nullptr);
@@ -182,7 +194,7 @@ struct LeafStream::State {
         Bindings live{};
         if(index>=current->count || work.count>=Work::capacity || !geometry12::Current() ||
            live.Capture(dc,count) || !ApprovedLayout(live) || !current->rows[index].Same(live,dc)) {
-            const auto* bad=pending;
+            const auto bad=pending;
             Flush(total,true);Forget(bad,total);++total.misses;return false;
         }
         ComPtr<ID3D11UnorderedAccessView> uav;
@@ -206,17 +218,17 @@ struct LeafStream::State {
         if(!geometry12::Current() || index!=current->count || leaves>=Work::capacity) {
             Flush(total,true);return false;
         }
-        owners[leaves++]=current;index=0;current=nullptr;pending=nullptr;
+        owners[leaves++]=current;index=0;current=nullptr;pending={};
         return true;
     }
 };
 LeafStream::LeafStream() noexcept=default;
 LeafStream::~LeafStream() noexcept=default;
 void LeafStream::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
-bool LeafStream::Known(const void* owner) const noexcept {
-    return state_ && state_->records.find(owner)!=state_->records.end();
+bool LeafStream::Known(const void* owner,UINT section) const noexcept {
+    return state_ && state_->records.find({owner,section})!=state_->records.end();
 }
-bool LeafStream::Keep(Batch& trial,UINT64 ticket,UINT view) noexcept {
+bool LeafStream::Keep(Batch& trial,UINT64 ticket,UINT view,UINT section) noexcept {
     if(!view || !trial.Approved() || !trial.Report().proof || !geometry12::Current() || totals_.stopped)return false;
     auto* dc=trial.state_->dc;
     if(!state_) {
@@ -225,13 +237,13 @@ bool LeafStream::Keep(Batch& trial,UINT64 ticket,UINT view) noexcept {
     }
     if(dc!=state_->dc || state_->current || state_->work.count)return false;
     state_->view=view;
-    try {return state_->Store(*trial.state_.Get(),ticket,totals_);}
+    try {return state_->Store(*trial.state_.Get(),ticket,section,totals_);}
     catch(...){return false;}
 }
-bool LeafStream::Open(ID3D11DeviceContext* dc,const void* owner,UINT count,UINT view) noexcept {
+bool LeafStream::Open(ID3D11DeviceContext* dc,const void* owner,UINT count,UINT view,UINT section) noexcept {
     if(!state_)return false;
     if(!dc || dc!=state_->dc || !owner){Flush(true);return false;}
-    return state_->Open(owner,count,view,totals_);
+    return state_->Open({owner,section},count,view,totals_);
 }
 bool LeafStream::Take(ID3D11DeviceContext* dc,UINT count) noexcept {
     if(!state_)return false;
@@ -251,7 +263,7 @@ void LeafStream::BeginView(UINT view,bool report) noexcept {
     for(auto it=queue.records.begin();it!=queue.records.end();) {
         auto& leaf=it->second;
         if(report)leaf.Report();
-        const auto* owner=it->first;
+        const auto owner=it->first;
         ++it;
         if(view>leaf.seen && view-leaf.seen>120)queue.Forget(owner,totals_);
     }

@@ -11,17 +11,39 @@ struct StreamRunner {
     const Byte* object=nullptr;
     ID3D11DeviceContext* context=nullptr;
     Mode mode=Mode::skip;
-    unsigned view=0,expected=0,attempts=0;
+    UINT view=0,expected=0,attempts=0,row=0,section=0;
     UINT64 announced=0,observed=0,proved=0,held=0,unclaimed=0;
-    bool tested=false,halted=false;
-    // Scheduling evidence only. A pointer is never dereferenced or
-    // sufficient for admission. A hidden leaf can be retried when the
-    // camera moves, without blocking a different leaf's qualification.
-    struct Miss {const Byte* leaf=nullptr;UINT retry=0;};
-    Miss ignored[64]{};
-    bool Delayed(const Byte* leaf) const noexcept {
-        for(const auto& miss:ignored)if(miss.leaf==leaf && view<miss.retry)return true;
-        return false;
+    bool tested=false,halted=false,blocked=false,split=false;
+    // This visibility result is only a scheduling hint. A partially
+    // visible donor authorizes *nothing*. Later visible members have
+    // independent triple proofs, bound to owner, length and ordinal.
+    struct Hint {
+        const Byte* leaf=nullptr;
+        UINT length=0,retry[kMaxMeshes]{};
+        bool separate=false;
+    };
+    Hint hints[64]{};
+    unsigned nextHint=0;
+    Hint* HintFor(const Byte* leaf,UINT length) noexcept {
+        for(auto& entry:hints)if(entry.leaf==leaf && entry.length==length)return &entry;
+        return nullptr;
+    }
+    void Delay(const BatchStats& proof) noexcept {
+        auto* hint=HintFor(object,expected);
+        if(!hint) {
+            hint=&hints[nextHint++%64];
+            *hint=Hint{};hint->leaf=object;hint->length=expected;
+        }
+        if(section && row && row<=kMaxMeshes) {
+            hint->separate=true;hint->retry[row-1]=view+120;
+        } else if(proof.screened && expected>1 && expected<=kMaxMeshes &&
+                  proof.visibleMask && !proof.gpu.Invalid()) {
+            hint->separate=true;
+            for(UINT i=0;i<expected;++i)
+                hint->retry[i]=(proof.visibleMask&(1u<<i)) ? 0u : view+120;
+        } else {
+            hint->separate=false;hint->retry[0]=view+120;
+        }
     }
     void Report() noexcept {
         const auto& t=queue.Totals();
@@ -38,33 +60,41 @@ struct StreamRunner {
         activity.submitted+=unsigned(queue.Totals().leaves-before);
         if(queue.Totals().stopped)halted=true;
     }
-    void Close(bool abort) noexcept {
-        if(!object)return;
+    void Piece(bool abort) noexcept {
         if(mode==Mode::live) {
             if(abort || !queue.Close())Flush(true);
         } else if(mode==Mode::trial) {
             checker.Finish(abort);
             const auto& r=checker.Report();const auto& s=r.gpu;
             ++attempts;
-            const bool kept=!abort && r.approved && queue.Keep(checker,attempts,view);
+            const bool kept=!abort && r.approved && queue.Keep(checker,attempts,view,section);
             if(kept){++activity.proved;++proved;}
-            else ignored[attempts%64]={object,view+120};
+            else Delay(r);
             if(checker.Stopped() || s.Invalid() || queue.Totals().stopped)halted=true;
             Log("FIELDCOLOR12 batchProof attempt=%u adapter=%04X/%04X extent=%ux%u draws=%u/%u indices=%u shaderMask=%u "
                 "coverage=%llu bytes=%llu samples=%llu/%llu/%llu masks=%02X/%02X/%02X inputDiff=%X "
                 "different=%llu/%llu/%llu ready=%02X input=%02X output=%02X approved=%d result=%s hr=%08lX "
-                "ticket=%u view=%u",attempts,r.adapter,r.device,r.width,r.height,r.recorded,r.expected,
+                "ticket=%u view=%u screened=%d visible=%02X section=%u length=%u",
+                attempts,r.adapter,r.device,r.width,r.height,r.recorded,r.expected,
                 s.indices,r.programs,s.coverage,s.compared,s.liveSamples,s.privateSamples,s.samples,
                 s.differentMask,s.privateMask,s.replayMask,s.inputs,s.differentBytes,s.privateBytes,s.replayBytes,
                 s.availableTargets,s.sharedTextures,s.sharedTargets,kept,
-                r.reason ? r.reason : kept ? "complete" : "rejected",s.status,kept ? attempts : 0u,view);
+                r.reason ? r.reason : kept ? "complete" : "rejected",s.status,kept ? attempts : 0u,
+                view,r.screened,r.visibleMask,section,expected);
             checker.Retire();
         }
+        mode=Mode::skip;
+    }
+    void Close(bool abort) noexcept {
+        if(!object)return;
+        abort=abort || (!blocked && row!=expected);
+        Piece(abort);
         // A draw outside the recognized list is still independently
         // bounded by its return. It cannot carry a pending depth write
         // to an unverified call site.
         if(abort || object!=ordered)Flush(abort);
-        object=nullptr;context=nullptr;ordered=nullptr;mode=Mode::skip;
+        object=nullptr;context=nullptr;ordered=nullptr;
+        blocked=split=false;row=section=expected=0;
     }
     void Before(const void* list,const Byte* owner,bool linked) noexcept {
         if(object)Close(true);
@@ -76,6 +106,7 @@ struct StreamRunner {
     void Cancel() noexcept {
         if(mode==Mode::trial)checker.CancelSession();
         object=ordered=nullptr;commander=nullptr;context=nullptr;mode=Mode::skip;
+        blocked=split=false;row=section=expected=0;
         Flush(true);
         pendingReset.store(true,std::memory_order_release);
     }
@@ -88,56 +119,56 @@ struct StreamRunner {
         if(reset) {
             const bool idle=queue.Retire();
             if(!checker.Retire() || !idle)pendingReset.store(true,std::memory_order_release);
-            for(auto& miss:ignored)miss={};
+            for(auto& hint:hints)hint=Hint{};
         }
         if(report && (observed || attempts))Report();
         activity.Next(reset);
         if(geometry12::Current())++view;
         tested=false;
     }
-    bool Reject(Input reason,bool abort) noexcept {
-        activity.Note(reason);++unclaimed;
-        if(abort)Close(true);
-        return false;
+    bool Reject(Input reason) noexcept {
+        activity.Note(reason);++unclaimed;return false;
     }
     bool Take(ID3D11DeviceContext* dc,UINT count,const Byte* leaf) noexcept {
         if(!geometry12::Current() || pendingReset.load(std::memory_order_acquire)){Cancel();return false;}
         ++observed;
-        if(halted || !leaf || !dc || !view){Flush(true);return Reject(Input::blocked,true);}
+        if(halted || !leaf || !dc || !view){Close(true);Flush(true);return Reject(Input::blocked);}
         if(object && (object!=leaf || context!=dc)) {
-            Close(true);return Reject(Input::invalid,false);
+            Close(true);return Reject(Input::invalid);
         }
         const bool first=!object;
         if(first) {
-            object=leaf;context=dc;
+            object=leaf;context=dc;row=0;expected=0;section=0;
             if(leaf!=ordered)Flush(false);
-        } else if(mode==Mode::skip)return Reject(Input::deferred,false);
+        } else if(blocked || (!split && mode==Mode::skip))return Reject(Input::deferred);
+        else if(split)Piece(false);
         UINT length=0;
-        const UINT row=first ? 0u : mode==Mode::live ? queue.Recorded() : checker.Report().recorded;
         Input reason=Input::invalid;
-        if(!Mesh(dc,leaf,count,row,length,reason,true) || (!first && length!=expected)) {
-            if(first)Flush(false);
-            else Close(true);
-            return Reject(reason,false);
+        if(!Mesh(dc,leaf,count,row,length,reason,true) || (!first && length!=expected) || halted) {
+            Piece(true);Flush(!first);blocked=true;return Reject(reason);
         }
         if(first) {
             expected=length;
-            const bool known=queue.Known(leaf);
-            if(known) {
+            const auto* hint=HintFor(leaf,length);
+            split=hint && hint->separate && !queue.Known(leaf);
+        }
+        section=split ? MeshSection(expected,row) : 0u;
+        ++row;
+        if(first || split) {
+            const auto piece=split ? 1u : length;
+            if(queue.Known(leaf,section)) {
                 const auto before=queue.Totals().leaves;
-                const bool started=queue.Open(dc,leaf,length,view);
+                const bool started=queue.Open(dc,leaf,piece,view,section);
                 activity.submitted+=unsigned(queue.Totals().leaves-before);
-                if(!started)return Reject(Input::deferred,false);
+                if(!started)return Reject(Input::deferred);
                 mode=Mode::live;
             } else {
                 Flush(false);
-                if(tested || Delayed(leaf))return Reject(Input::deferred,false);
-                // No proof surfaces before all inputs are present. At
-                // most one full comparison for this view, on the same
-                // hardware and actual in-game draw order.
-                if(!checker.Open(dc,leaf,length,true)) {
+                const auto* hint=HintFor(leaf,length);
+                if(tested || (hint && view<hint->retry[split ? row-1 : 0]))return Reject(Input::deferred);
+                if(!checker.Open(dc,leaf,piece,true)) {
                     if(checker.Stopped())halted=true;
-                    return Reject(Input::blocked,false);
+                    return Reject(Input::blocked);
                 }
                 tested=true;mode=Mode::trial;
             }
@@ -146,7 +177,7 @@ struct StreamRunner {
         activity.Note(Input::matched);
         if(mode==Mode::trial) {
             checker.Take(dc,count);
-            if(!checker.Active())Close(true);
+            if(!checker.Active())Piece(true);
             ++unclaimed;
             return false;
         }

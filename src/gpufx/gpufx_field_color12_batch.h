@@ -3,12 +3,23 @@
 
 namespace crew::fieldcolor {
 constexpr UINT kMaxMeshes=8;
+// Zero denotes a whole leaf. A single-row proof is also bound to its
+// exact place within a donor of a given length. No raw address arithmetic.
+constexpr UINT MeshSection(UINT length,UINT index) noexcept {
+    return length>=2 && length<=kMaxMeshes && index<length ? (length-1)*kMaxMeshes+index+1 : UINT_MAX;
+}
+constexpr bool ValidSection(UINT section,UINT count) noexcept {
+    if(!section)return count && count<=kMaxMeshes;
+    return count==1 && section<=kMaxMeshes*kMaxMeshes &&
+        MeshSection(1+(section-1)/kMaxMeshes,(section-1)%kMaxMeshes)==section;
+}
 
 struct BatchStats {
     Stats gpu{};
     const char* reason=nullptr;
     UINT expected=0,recorded=0,held=0,replayed=0,programs=0,adapter=0,device=0,width=0,height=0;
-    bool proof=false,approved=false,submitted=false,complete=false,cancelled=false;
+    UINT visibleMask=0;
+    bool proof=false,approved=false,submitted=false,complete=false,cancelled=false,screened=false;
 };
 
 // One complete field mesh loop, on the immediate render thread. The
@@ -55,9 +66,9 @@ public:
     LeafStream& operator=(const LeafStream&)=delete;
     static void Collect(ID3D11DeviceContext* context) noexcept;
     bool Retire() noexcept;
-    bool Keep(Batch& trial,UINT64 ticket,UINT view) noexcept;
-    bool Known(const void* owner) const noexcept;
-    bool Open(ID3D11DeviceContext* dc,const void* owner,UINT count,UINT view) noexcept;
+    bool Keep(Batch& trial,UINT64 ticket,UINT view,UINT section=0) noexcept;
+    bool Known(const void* owner,UINT section=0) const noexcept;
+    bool Open(ID3D11DeviceContext* dc,const void* owner,UINT count,UINT view,UINT section=0) noexcept;
     bool Take(ID3D11DeviceContext*,UINT count) noexcept;
     bool Close() noexcept;
     bool Flush(bool abort=false) noexcept;
