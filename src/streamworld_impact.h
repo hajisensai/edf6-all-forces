@@ -21,7 +21,8 @@ struct Axis {
     void Cross(double t) noexcept {if(next<=t)next+=step;}
 };
 template<class Resident>
-Impact Crossed(const GroundState& ground,const Window& w,const double* p,const double* q,Resident resident) {
+Impact Crossed(const GroundState& ground,const Window& w,const double* p,const double* q,Resident resident,
+               bool includeExterior=false) {
     const double dx=q[0]-p[0],dy=q[1]-p[1],dz=q[2]-p[2];
     if(!std::isfinite(dx+dy+dz) || (dx==0. && dy==0. && dz==0.) ||
        std::abs(dx)>2.*w.half || std::abs(dz)>2.*w.half ||
@@ -38,7 +39,7 @@ Impact Crossed(const GroundState& ground,const Window& w,const double* p,const d
         const auto key=BlockOf(mx,mz);
         if(!have || key!=last) {
             last=key;have=true;
-            check=InWindow(w,key) && !resident(key);
+            check=(includeExterior || InWindow(w,key)) && !resident(key);
         }
         if(check && end>begin) {
             const double x0=std::floor(mx/kCell)*kCell,z0=std::floor(mz/kCell)*kCell;
@@ -84,6 +85,41 @@ bool TouchesLive(const FarShell& shot,const Blocks& blocks) noexcept {
     return false;
 }
 
+// An actual stock area dispatch (including timer expiry) may reach
+// ground that has not been built yet. Use BuildBlock's exact deck,
+// local lift and quantized vertices and the same sphere inequality as
+// ReachesPool. The caller owns one event, not one per touched block.
+template<class Resident>
+bool ReachesCold(const GroundState& ed,double datum,double x,double y,double z,double radius,Resident resident) {
+    if(!(radius>0. && radius<=kMaxEditRadius && std::abs(x)<1.e9 && std::abs(z)<1.e9) ||
+       !std::isfinite(y+datum))return false;
+    const auto* land=ed.BaseTerrain().get();
+    const auto first=BlockOf(x-radius,z-radius),last=BlockOf(x+radius,z+radius);
+    for(int col=first.x;col<=last.x;++col)for(int row=first.z;row<=last.z;++row) {
+        const BlockKey key{col,row};
+        if(resident(key))continue;
+        const double ox=BlockOriginX(key),oz=BlockOriginZ(key);
+        const int i0=(std::max)(0,int(std::ceil((x-radius-ox)/kCell)));
+        const int i1=(std::min)(kCells,int(std::floor((x+radius-ox)/kCell)));
+        const int j0=(std::max)(0,int(std::ceil((z-radius-oz)/kCell)));
+        const int j1=(std::min)(kCells,int(std::floor((z+radius-oz)/kCell)));
+        if(i0>i1 || j0>j1)continue;
+        const double lift=ed.BlockLift(key);
+        for(int j=j0;j<=j1;++j) {
+            const double wz=oz+j*kCell,dz=z-wz,left=radius*radius-dz*dz;
+            for(int i=i0;i<=i1;++i) {
+                const double wx=ox+i*kCell,dx=x-wx;
+                if(dx*dx>=left || (land && land->Native(wx,wz)))continue;
+                const double deck=land ? land->Deck(wx,wz) : ed.Base(wx,wz);
+                const auto q=QuantizeNear(deck-ed.Dig(wx,wz)-(datum+lift));
+                const double dy=y-datum-double(static_cast<float>(kBodyY+lift))-double(Dequantize(q));
+                if(dy*dy+dx*dx<=left)return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Each loan holds only a weak control block. An address alone never
 // identifies a projectile. Drop the trace when it disappears from the
 // current list, including rounds which hit a real object and expired.
@@ -94,7 +130,7 @@ class Flights {
         double at[3]{};
         std::uint64_t pass=0;
         std::uint32_t age=0;
-        bool taken=false;
+        bool taken=false,deferred=false;
     };
     std::unordered_map<const void*,Flight> records;
     std::uint64_t pass=0;
@@ -113,8 +149,18 @@ public:
     }
     std::size_t Size() const noexcept {return records.size();}
     template<class Capture,class Test>
-    bool Observe(const void* object,std::uint32_t age,const double* at,bool watch,Capture hold,Test test) {
+    bool Observe(const void* object,std::uint32_t age,const double* at,bool watch,const Origin& origin,
+                 const float* tail,bool deferred,Capture hold,Test test) {
         if(!watch && records.empty())return false;
+        // 0x234B35 can advance +B80 without querying a collision.
+        // While that happens +BB0 remains the actual next cast start.
+        // At 0x235E64 a completed step replaces it with the new head.
+        // Project the saved origin through the native float conversion
+        // before comparing. Never splice a changed seed into a sweep.
+        const auto matches=[&](const double* p) noexcept {
+            return tail && static_cast<float>(p[0]-origin.x)==tail[0] &&
+                   static_cast<float>(p[1]-origin.y)==tail[1] && static_cast<float>(p[2]-origin.z)==tail[2];
+        };
         auto it=records.find(object);
         if(it!=records.end()) {
             Flight& f=it->second;
@@ -124,14 +170,30 @@ public:
                 if(f.pass==pass)return f.taken;
                 f.pass=pass;
                 if(f.taken)return true;
-                // Only a single completed native step has an unambiguous
-                // segment. Never cut across turns, warps or a stale gap.
-                if(age==f.age+1u && test(f.at,at)){f.taken=true;return true;}
+                const bool next=age==f.age+1u;
+                if(deferred) {
+                    if((next || age==f.age) && matches(f.at)) {
+                        f.at[0]=origin.x+tail[0];f.at[1]=origin.y+tail[1];f.at[2]=origin.z+tail[2];
+                        f.age=age;f.deferred=true;return false;
+                    }
+                    records.erase(it);return false;
+                }
+                // A deferred range is valid only with every intervening
+                // age observed on this identity and its last query done.
+                if(f.deferred) {
+                    if(!next || !matches(at)){records.erase(it);return false;}
+                    f.at[0]=origin.x+static_cast<float>(f.at[0]-origin.x);
+                    f.at[1]=origin.y+static_cast<float>(f.at[1]-origin.y);
+                    f.at[2]=origin.z+static_cast<float>(f.at[2]-origin.z);
+                }
+                if(next && test(f.at,at,f.deferred)){f.taken=true;return true;}
                 if(!watch){records.erase(it);return false;}
             }
         }
         if(it==records.end()) {
-            if(!watch)return false;
+            // Only the original age-zero spawn can seed an observed
+            // pending cast without a previous confirmed identity.
+            if(!watch || (deferred && (age!=0 || !matches(at))))return false;
             auto ref=hold(object);
             if(!ref)return false;
             it=records.try_emplace(object).first;
@@ -139,7 +201,7 @@ public:
         }
         auto& f=it->second;
         std::memcpy(f.at,at,sizeof f.at);
-        f.age=age;f.pass=pass;
+        f.age=age;f.pass=pass;f.deferred=deferred;
         return false;
     }
 };

@@ -16,6 +16,8 @@ import hkfile  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import stage_steel_primer as stage  # noqa: E402
+import primer_joint_review as review  # noqa: E402
+import primer_momentum as momentum  # noqa: E402
 import vcobjects as vc  # noqa: E402
 
 MAIN = 'RagDollProxys.body'
@@ -44,6 +46,148 @@ class Portable(unittest.TestCase):
                 stage.stage_lookahead(Path('missing'), distance=invalid)
             with self.assertRaisesRegex(ValueError, 'prediction distance'):
                 collision.primer_lookahead_shape(b'', distance=invalid)
+
+    def test_joint_review_rejects_mask_drift_mixed_generation_and_missing_evidence(self):
+        old = ','.join(f'{0x10006 | (i+1)<<5:X}' for i in range(8))
+        fixed = ','.join(f'{0x10006 | (i+1)<<5 | p<<10:X}' for i, p in enumerate(review.PARENTS))
+        tag = 'owner=12 mark=7012 first_body=1000001'
+        lines = [
+            f'[] PERF PRIMERJOINT {tag} group=2 status=applied before={old}',
+            f'[] PERF PRIMERDEATH {tag} kind=centipede parts=8 bodies=1000001,2,3,4,5,6,7,8',
+            f'[] PERF PRIMERMOTION {tag} age=0 live=FF quality=13 events=0 limit_steps=0',
+            f'[] PERF PRIMERFILTER {tag} age=0 live=FF filters={fixed} peer=0 peer_part=-2 peer_flags=0',
+            f'[] PERF PRIMERMOTION {tag} age=900 live=FF quality=13 events=4 limit_steps=1 peer=2000009',
+            f'[] PERF PRIMERFILTER {tag} age=900 live=FF filters={fixed} peer=2000009 peer_part=-1 peer_flags=2000E',
+            '[] PERF160 period=8',
+        ]
+        summary = review.analyze(lines, {8}, True, strict=True)
+        self.assertEqual(summary['first_limits'], {'keyframed': 1})
+        self.assertEqual(summary['counts']['verified_before'], 1)
+        self.assertEqual(summary['counts']['late_readbacks'], 1)
+        for index, after in ((0, lines[0].replace('applied', 'rejected')), (0, lines[0].replace(old, fixed)),
+                             (3, lines[3].replace('1000001', '2000001')), (5, lines[5].replace(fixed, old)),
+                             (5, lines[5].replace('peer_part=-1', 'peer_part=1')), (5, ''), (6, '')):
+            with self.subTest(index=index, after=after), self.assertRaises(ValueError):
+                review.analyze([*lines[:index], after, *lines[index+1:]], {8}, True, strict=True)
+
+    def test_post_step_hull_coordinates_require_the_actual_root_and_geometry(self):
+        row = dict(body='3003656', peer='1004F65', peer_root='1004F65', peer_owner='ABCDEF', vt='17C6900',
+                   age='24', shape='11', key_bits='2', estimated_keys='2', parts='77', filter='AE0427',
+                   lo='-1,-8,-3', hi='6,2,7', axes='0,0,-1/0,1,0/1,0,0', xyz='10,20,30',
+                   self_axes='1,0,0/0,1,0/0,0,1', self_xyz='14,19,28', relative='2,-1,4',
+                   velocity='0,0,3', peer_key='7FFFFFFF', event10='14,19,28')
+        model = dict(parts=77, bits=2, origin=(0, 5, 0), bounds=((-1,-8,-3), (6,2,7)),
+                     boxes=[None, ((0,-3,0), (6,1,5))])
+        sample = review.peer_sample(row, model)
+        self.assertEqual(sample['hull_leaf'], 1)
+        self.assertEqual(sample['event_model'], [2., 4., 4.])
+        self.assertEqual(sample['event_to_end_box_m'], 0.)
+        for field, other in [('peer_root','2004F65'), ('vt','17DB238'), ('parts','1'), ('hi','6,2,8')]:
+            self.assertNotIn('hull_leaf', review.peer_sample({**row, field: other}, model))
+        for field, other in [('peer_key','40000000'), ('relative','1,-1,4')]:
+            with self.assertRaises(ValueError):
+                review.peer_sample({**row, field: other}, model)
+
+    def test_contact_review_uses_measured_surfaces(self):
+        first = dict(surface=[3840, 2160, 8], swap_surface=[3840, 2160, 1])
+        small = dict(surface=[1920, 1080, 8], swap_surface=[1920, 1080, 1])
+        self.assertNotEqual(review.surfaces({}, first), review.surfaces({}, small))
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            review.surfaces(dict(expected_surface=first['surface']), small)
+        with self.assertRaisesRegex(ValueError, 'inconsistent'):
+            review.surfaces({}, dict(surface=first['surface'], swap_surface=small['swap_surface']))
+
+    def test_precontact_history_requires_same_step_and_complete_ids(self):
+        from primer_approach import groups, measure
+        from primer_approach import enabled, excess
+        base = dict(owner='BEEF', first_body='3000042', peer='100007F', age='3', ago='1', step='77',
+                    quality='13', material='2', known='1', phase='0', checked='1', called='1', passes='2',
+                    partial='0', exhausted='0', contact='100007F', prior='1', axes='1,0,0/0,1,0/0,0,1',
+                    v='1,0,0', w='0,0,0', previous='0,0,0,1,1,1')
+        one = dict(base, id='3000042', side='self', filter='18026', layers='80', motion='1', flags='600CA',
+                   xyz='0,0,0', box='0,0,0,2,2,2')
+        two = dict(base, id='100007F', side='peer', filter='28027', layers='40', motion='2', flags='2000E',
+                   xyz='1,1,1', box='1,1,1,4,4,4', called='0', checked='0', passes='0', contact='0')
+        hit = dict(base, part='0', vt='17C6900', body='3000042')
+        lead, peers = groups([('APPROACH', one), ('APPROACH', two), ('PEER', hit)])
+        key, = lead
+        result = measure(key, lead[key], peers[key], details=True)
+        self.assertEqual(result['missing'], [2])
+        self.assertEqual(result['paired'], 1)
+        self.assertEqual(result['contacts'], [1])
+        self.assertEqual(result['prior_intersected'], [1])
+        self.assertIsNone(result['preceding_overlap'])
+        self.assertEqual(excess([0., -3., 0., 1., 1., 2.], [0., 0., 0., 1., 1., 1.]), 3.)
+        self.assertEqual(result['steps'][0]['aabb_margin_m'], 1.)
+        self.assertEqual(result['steps'][0]['layer_enabled'], (True, True))
+        self.assertFalse(enabled(one, dict(two, layers='0')))
+        self.assertIsNone(enabled(one, dict(two, known='0')))
+        self.assertFalse(enabled(one, dict(two, filter='18447')))
+        for change in (dict(step='78'), dict(id='200007F'), dict(ago='0'), dict(side='self')):
+            with self.assertRaises(ValueError):
+                groups([('APPROACH', one), ('APPROACH', dict(two, **change))])
+
+    def test_convex_approach_depth_separates_outer_radius_from_solid(self):
+        try:
+            import numpy as np
+            import scipy.spatial  # noqa: F401
+        except ImportError:
+            self.skipTest('geometry replay requires NumPy and SciPy')
+        import itertools
+        from primer_approach import depth
+        square = np.array(list(itertools.product([0., 1.], repeat=3)))
+        self.assertAlmostEqual(depth(square, square+(.8, 0., 0.), .02), .22)
+        self.assertEqual(depth(square, square+(1.3, 0., 0.), .02), 0.)
+        self.assertAlmostEqual(depth(square, square+(1.03, 1.04, 0.), .06), .01)
+        self.assertAlmostEqual(depth(square[:2], square[:2]+(.1, 0., 0.), .2), .1)
+
+    def test_mass_weighted_joint_momentum_and_contact_velocity(self):
+        def record(i):
+            return dict(id=f'{i:X}', root=f'{i:X}', motion=str(i), dt='0.016666667', flags='600CA',
+                        q='0,0,0,1', com=f'{i},0,0', inverse='3F80,3F80,3F80,3F00', v='0,2,0',
+                        w='0,0,3', step_v='0,1,0', step_w='0,0,2', step_order='xyz')
+        states = [momentum.Motion.read(record(i)) for i in range(1, 9)]
+        old = record(1)
+        del old['step_order']
+        old['step_v'] = '0,0,1'
+        self.assertEqual(momentum.Motion.read(old), states[0])
+        incoming = dict(record(1), cast_phase='0', cast_v='3,0,0', cast_w='0,0,4')
+        measurement = momentum.cast_energy(momentum.Motion.read(incoming), states[0])
+        self.assertEqual(measurement['before_sweep_j'], 17.)
+        self.assertEqual(measurement['graph_end_j'], 8.5)
+        self.assertEqual(measurement['sweep_to_graph_end_j'], -8.5)
+        self.assertEqual(measurement['previous_end_to_sweep_j'], 8.5)
+        self.assertIsNone(momentum.cast_energy(states[0]))
+        self.assertNotIn('previous_end_to_sweep_j', momentum.cast_energy(momentum.Motion.read(incoming), states[1]))
+        with self.assertRaisesRegex(ValueError, 'incoming'):
+            momentum.Motion.read(dict(record(1), cast_phase='0'))
+        with self.assertRaisesRegex(ValueError, 'layout'):
+            momentum.Motion.read({**record(1), 'step_order':'yxz'})
+        measured = momentum.totals(states)
+        self.assertEqual(measured['mass'], 16.)
+        self.assertEqual(measured['momentum'], [0., 32., 0.])
+        self.assertEqual(measured['angular_momentum_about_com'], [0., 0., 24.])
+        self.assertEqual(measured['kinetic_energy'], 68.)
+        self.assertEqual(measured['center_energy'], 32.)
+        self.assertEqual(measured['relative_linear_energy'], 0.)
+        self.assertEqual(measured['spin_energy'], 36.)
+        contact = dict(body='1', peer='2', event10='2,0,0', event20='0,1,0', flags='2000E')
+        speeds = momentum.point_measurements(contact, states[0], states[1])
+        self.assertEqual(speeds['point_speed_normal'], 3.)
+        self.assertEqual(speeds['point_speed_tangent'], 0.)
+        self.assertEqual(speeds['end_angle_from_tangent_deg'], -90.)
+        side = momentum.point_measurements(dict(contact, event20='1,0,0'), states[0], states[1])
+        self.assertEqual(side['point_speed_tangent'], 3.)
+        self.assertEqual(side['end_angle_from_tangent_deg'], 0.)
+        self.assertEqual(speeds['step_com_speed_normal'], -1.)
+        self.assertIsNone(momentum.point_measurements(contact, states[0], None))
+        self.assertEqual(momentum.point_measurements({**contact, 'flags':'1'}, states[0], None)['point_speed_normal'], 5.)
+        with self.assertRaises(ValueError):
+            momentum.point_measurements(contact, states[0], states[2])
+        for invalid in (states[:-1], [*states[:-1], states[0]],
+                        [*states[:-1], momentum.Motion.read({**record(8), 'flags':'600CE'})]):
+            with self.assertRaises(ValueError):
+                momentum.totals(invalid)
 
     def test_primary_offsets_unchanged_and_all_parts_invert(self):
         self.assertEqual(vc.primer_ragdoll(self.fixed, 'body', vc.V506_PROXY_LAYOUT), self.fixed)

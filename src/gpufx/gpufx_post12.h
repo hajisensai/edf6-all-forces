@@ -86,6 +86,7 @@ struct Stats {
     const char* failure=nullptr;
     long error=0;
     unsigned dispatches=0,draws=0;
+    unsigned exposureExports=0,exposureImports=0; // each is two subregion copies and one CopyTiles
     unsigned directInputs=0,directOutputs=0,directScratch=0;
     unsigned privateScratch=0;
     std::uint64_t scratchBytes=0; // payload, excluding driver padding
@@ -101,6 +102,7 @@ public:
     // Unsupported layouts, unavailable resources and a full ring return
     // before submission. The caller can execute the original command.
     bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
+    bool TryRetire(ID3D11DeviceContext* context) noexcept;
     void Reset() noexcept;
 private:
     struct Impl;
@@ -110,5 +112,5 @@ private:
 
 namespace crew {
 bool InstallNativePost12(bool enabled,bool share=false) noexcept;
-void ResetNativePost12() noexcept; // render thread, when retiring the mission
+void ResetNativePost12() noexcept; // publish a retirement request, no device calls on the caller
 }

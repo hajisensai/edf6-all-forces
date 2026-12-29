@@ -1,5 +1,6 @@
 // What covers the streamed ground, offline (src/streamworld_surface.h), driven by tests/test_streamworld_surface.py (which makes the packs)
 // and pylib/worldsurface_preview.py (which draws the very buffers the game would be given):
+//   streamworld_surface_check earthlocal EDWG EDWS LAT LON [WORLDHIRES BX BZ | --catalogue]
 //   streamworld_surface_check worldclass RASTER LAT LON ...
 //   streamworld_surface_check earthsurvey SITE PHOTO COVER LAT LON ...
 //   streamworld_surface_check earthtrack SITE PHOTO COVER [RASTER] LAT LON [WORLDX WORLDZ ORIGINX ORIGINZ ...]
@@ -17,8 +18,10 @@
 // Exit 0 done, 1 refused (the reason on stdout), 2 usage.
 #define _CRT_SECURE_NO_WARNINGS
 #include "streamworld_surface.h"
+#include "streamworld_packs.h"
 #include "streamworld_props_logic.h"
 #include "streamworld_earth_win.h"
+#include "wind_ground_stream.h"
 #include <filesystem>
 #include <chrono>
 #include <cstdlib>
@@ -164,11 +167,115 @@ int Raster(const char* tris,const char* view,int w,int h,const char* out) {
     o.Put(img.data(),img.size()*sizeof img[0]);
     return o.ok ? 0 : 2;
 }
+// Exercise the same parsed table, reserved identity and SWPS replay as
+// the runtime. Only in-memory test states are changed.
+int LocalCatalogue(const sf::Surface& layer,const std::filesystem::path& folder) {
+    namespace sp=crew::swprops;
+    std::vector<packs::File> entries;
+    if(!packs::ReadList((folder/L"AF_PLACE_EARTHLOCAL.PACKS").wstring(),entries) ||
+       !sf::LocalFilesMatch(entries,layer))return Refused("incomplete local catalogue");
+    const auto crc=[&](const std::string& name,std::uint64_t* size,std::uint32_t* sum) {
+        return packs::FileCrc((folder/name).wstring(),size,sum);
+    };
+    if(packs::Bad(entries,crc))return Refused("local catalogue bytes changed");
+    const auto load=[&]() -> std::shared_ptr<sp::Table> {
+        site::image_detail::File file((folder/L"AF_PLACE_EARTHLOCAL.PROPS").c_str());
+        const auto size=file.Size();
+        if(!size || size>(1ull<<28))return {};
+        std::vector<unsigned char> data(static_cast<std::size_t>(size));
+        const char* why=nullptr;
+        auto t=std::make_shared<sp::Table>();
+        if(!file.Read(0,data.size(),data.data()) || !t->Parse(std::move(data),&why) ||
+           !t->Reproject(sf::LocalSurvey{}))return {};
+        return t;
+    };
+    auto first=load();
+    if(!first || !first->Props())return Refused("invalid local projection");
+    std::vector<sp::Prop> source;
+    for(std::size_t i=0;i<first->Props();++i) {
+        const auto& p=first->PropAt(i);
+        const auto id=sp::Table::EarthId(sf::LocalSurvey{}.Ordinal(),i);
+        if(first->PropNamed(id)<0 || std::strncmp(first->Template(p.tpl).Name(),"bd_",3))return Refused("lost property");
+        source.push_back(p);
+    }
+    const auto fars=first->Fars();
+    sp::States damaged;
+    const sp::StateEvent hit{1,source.front().id,sp::EventKind::kDestroyed,0.f,0};
+    if(!damaged.Apply(hit) || damaged.Apply(hit))return Refused("event identity");
+    const auto history=damaged.Serialize();
+    damaged.Clear();
+    first.reset();
+    for(int lap=0;lap<2;++lap) {
+        const auto table=load();
+        sp::States restored;
+        if(!table || table->Props()!=source.size() || table->Fars()!=fars ||
+           !restored.Deserialize(history.data(),history.size()) || restored.Count()!=1)return Refused("lost local state");
+        for(const auto& before:source) {
+            const auto id=table->PropNamed(before.id);
+            if(id<0)return Refused("lost local object");
+            const auto& p=table->PropAt(static_cast<std::size_t>(id));
+            const auto build=sp::BuildFor(table->Template(p.tpl),restored.Of(p.id));
+            if(before.x!=p.x || before.z!=p.z || before.dy!=p.dy || before.yaw!=p.yaw ||
+               before.tpl!=p.tpl || before.group!=p.group || build.destroyed!=(p.id==hit.id))
+                return Refused("local placement or damage changed");
+        }
+    }
+    std::printf("objects=%zu groups=%zu destroyed=%llu returns=2\n",source.size(),fars,
+                static_cast<unsigned long long>(hit.id));
+    return 0;
+}
 }  // namespace
 
 int main(int argc,char** argv) {
     const std::string cmd=argc>1 ? argv[1] : "";
     const auto n=[&](int k){ return std::atoi(argv[k]); };
+    if(cmd=="earthlocal" && (argc==6 || (argc==7 && !std::strcmp(argv[6],"--catalogue")) || argc==9)) {
+        File input(argv[2]);
+        const auto dem=site::WorldDem::Open(input.Read(),input.size);
+        const auto lat=double(float(std::atof(argv[4]))),lon=double(float(std::atof(argv[5])));
+        const auto layer=sf::OpenEarthLocal(std::filesystem::path(argv[3]).wstring(),lat,lon,dem.get());
+        if(!layer)return Refused("missing or mismatched local OSM and EDWG");
+        std::printf("roads=%u wet=%u buildings=%d hash=%016llX\n",layer->localRoads,layer->localWet,
+                    layer->localProps ? 1 : 0,static_cast<unsigned long long>(layer->hash));
+        if(layer->localBuilt)std::printf("outline_nodes=%u\n",layer->localBuilt);
+        if(argc==6)return 0;
+        if(argc==7)return LocalCatalogue(*layer,std::filesystem::path(argv[3]).parent_path());
+        File globe(argv[6]);
+        double datum=0.;
+        const auto earth=site::EarthRange(globe.Read(),globe.size,lat,lon,datum,{},dem,layer);
+        if(!earth || !earth->local)return Refused("binding excluded by installed survey");
+        Edits ground;
+        ground.SetBase(std::make_shared<sf::SurfaceTerrain>(earth,layer));
+        const BlockKey key{n(7),n(8)};
+        const auto failures=site::Earth::Failures();
+        BlockBuild build;
+        sf::Dressing out;
+        BuildBlock(ground,key,datum,build);
+        sf::Dress(ground,nullptr,key,datum,build,out);
+        if(out.dropped)return Refused("a local terrain leaf exceeded its index range");
+        unsigned windWet=0;
+        const auto* tile=layer->At(key);
+        if(tile)for(int j=0;j<sf::kNodes-1;++j)for(int i=0;i<sf::kNodes-1;++i) {
+            if(!tile->depth[std::size_t(j)*sf::kNodes+i])continue;
+            const double x=BlockOriginX(key)+i*sf::kNode,z=BlockOriginZ(key)+j*sf::kNode;
+            crew::windground::Cell cell{};
+            if(crew::windground::StreamCell(ground,nullptr,datum,x,z,cell)!=crew::windground::Result::found ||
+               !cell.known || cell.roughness!=crew::windground::CoverDrag(sf::kWater) ||
+               std::abs(cell.y-(earth->At(x,z)-datum-sf::kWaterDrop))>.001)
+                return Refused("wind floor does not coincide with the local water surface");
+            ++windWet;
+        }
+        std::printf("wind_water=%u\n",windWet);
+        std::size_t count[sf::kMeshKinds]{};
+        for(const auto& leaf:out.leaf)for(int i=0;i<sf::kMeshKinds;++i) {
+            for(const auto index:leaf.index[i])if(index<kLeafVerts || index>=kLeafVerts+leaf.verts.size())
+                return Refused("invalid local mesh index");
+            count[i]+=leaf.index[i].size();
+        }
+        std::printf("datum=%.6f water=%zu asphalt=%zu dirt=%zu paint=%zu\n",
+                    datum,count[0],count[1],count[2],count[3]);
+        return failures==site::Earth::Failures() && !dem->Bad() ? 0 : 1;
+    }
     if(cmd=="worldclass" && argc>=5 && (argc&1)) {
         File g(argv[2]);
         const auto raster=sf::WorldCover::Open(g.Read(),g.size);
@@ -324,9 +431,10 @@ int main(int argc,char** argv) {
     }
     if(cmd=="earthblock" && argc>=8 && argc<=11) {
         File g(argv[2]);
-        auto image=site::OpenImageFile(std::filesystem::path(argv[3]).c_str(),
+        const bool local=!std::strcmp(argv[3],"-");
+        auto image=site::OpenImageFile(local ? nullptr : std::filesystem::path(argv[3]).c_str(),
                                        argc>=9 ? std::filesystem::path(argv[8]).c_str() : nullptr,
-                                       argc>=10 ? std::filesystem::path(argv[9]).c_str() : nullptr);
+                                       argc>=10 ? std::filesystem::path(argv[9]).c_str() : nullptr,local);
         if(!image)return Refused("invalid EDWM imagery index");
         const auto lat=std::atof(argv[4]),lon=std::atof(argv[5]);
         double datum=0;

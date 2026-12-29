@@ -1171,6 +1171,23 @@ int RunSupportDispatch() {
           "its passes along the heading it was planned on (the route's, in its matrix), from its first frame (BoardAirborne)");
     check(plannedTransports==1 && plannedHeli==-1 && plannedAircraft==1,
           "the plane planned through the one air planner with its own spec (transportPlane, no heli row, one aircraft)");
+    {
+        // The 506 plane and a 410 transport share the native helicopter
+        // dispatch family. Their flight controllers have separate state.
+        heliHull=true;jetWithdrawals=heliLeaves=0;
+        auto& plane=deployments[0];
+        auto& rotor=deployments[1];
+        rotor.used=true;rotor.plan=assault;rotor.objects[0]=Make(true);
+        plane.remote=true;
+        check(!SupportWithdrawVehicle(objects[0]) && !jetWithdrawals && !heliLeaves,
+              "a remote 506 plane is not withdrawn by this machine");
+        plane.remote=false;
+        check(SupportWithdrawVehicle(objects[0]) && jetWithdrawals==1 && !heliLeaves,
+              "a paratroop plane sharing the 506 table withdraws through its jet controller");
+        check(SupportWithdrawVehicle(rotor.objects[0].obj) && jetWithdrawals==1 && heliLeaves==1,
+              "the 410 in the same scene still withdraws through its helicopter controller");
+        rotor={};heliHull=false;jetWithdrawals=heliLeaves=0;
+    }
     ResetSupportDispatch();made=0;transportReady=false;fixtureMs+=40000;
     SupportCallAt(29,target,note,128);SupportDispatchTick();
     SupportCallStatus(note,128);

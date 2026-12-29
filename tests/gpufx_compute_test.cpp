@@ -1134,7 +1134,11 @@ int main(int argc,char** argv) {
     }
     WorldWind(device.Get(),context.Get(),compile);
     SplitWind(device.Get(),context.Get(),compile);
+    // Drop the caller's compiler before the simulation. A retained
+    // compiler-owned blob would call a released vtable on Reset.
     FreeLibrary(compiler);
+    sim.Reset();
+    CHECK(!sim.Ready());
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_compute: ok\n");
     return 0;

@@ -17,7 +17,8 @@ public:
     TileSurvey& operator=(const TileSurvey&)=delete;
     // The optional split view and both camera coordinates are local.
     // The probe always receives room x,z and runs on the caller's thread.
-    void Update(const float* first,const float* second,const float* moved,TileProbe probe);
+    void Update(const float* first,const float* second,const float* moved,TileProbe probe,
+                bool preparing=false);
     void Prepare(Input& frame);
     void Reset() noexcept;
 private:

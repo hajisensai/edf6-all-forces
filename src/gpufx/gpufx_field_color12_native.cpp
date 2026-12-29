@@ -1,4 +1,6 @@
 #include "gpufx_field_color12_batch.h"
+#include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
 #include "../plugin_log.h"
 #include <atomic>
@@ -323,11 +325,11 @@ struct Renderer::State {
     UINT64 serial=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
-    ~State() noexcept {
-        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(device->GetDeviceRemovedReason()) &&
-           SUCCEEDED(graphics->GetDeviceRemovedReason())) {
-            context->Flush();done->SetEventOnCompletion(serial,nullptr);
-        }
+    retire12::ReturnFence retirement;
+    bool recording=false;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        return !recording && retirement.Poll(current,owner.Get(),context.Get(),ready.Get(),
+                                              ready11.Get(),done.Get(),serial);
     }
     bool Check(HRESULT hr,const char* stage) noexcept {
         if(SUCCEEDED(hr))return true;
@@ -787,6 +789,7 @@ struct Renderer::State {
             set(dest,reference.sharedView.Get());
             context->Begin(reference.sharedQuery.Get());
             context->DrawIndexed(frame.count,0,0);
+            coverage::geometry::FieldReference();
             context->End(reference.sharedQuery.Get());
             set(original,originalDepth.Get());
             Scope reset(context.Get(),isolated.Get());
@@ -795,6 +798,7 @@ struct Renderer::State {
         set(dest,reference.dsv.Get());
         context->Begin(reference.privateQuery.Get());
         context->DrawIndexed(frame.count,0,0);
+        coverage::geometry::FieldReference();
         context->End(reference.privateQuery.Get());
         set(original,originalDepth.Get());
         if(captureDepth) {
@@ -1048,6 +1052,7 @@ struct Renderer::State {
         const bool measured=check && ok;
         if(measured)context->Begin(ref.liveQuery.Get());
         context->DrawIndexed(frame.count,0,0);
+        coverage::geometry::Original(coverage::geometry::field);
         stats.original=true;
         if(measured)context->End(ref.liveQuery.Get());
         if(!measured)return ok;
@@ -1096,6 +1101,7 @@ struct Renderer::State {
         Scope restore(context.Get(),isolated.Get());
         // The batch proof already saved all initial surfaces before
         // the engine issued the first reference draw.
+        retirement.touched=true;
         if(!batch || !verify) {
             for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
             if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
@@ -1113,6 +1119,7 @@ struct Renderer::State {
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
         context->Dispatch(kWords/64,work.rows,1);
+        coverage::geometry::Pack(verify);
         context->ClearState();
         const auto next=serial+1;
         if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
@@ -1121,10 +1128,14 @@ struct Renderer::State {
         ID3D12CommandList* lists[]{slot.list.Get()};
         // From this instruction onward no caller may replay a submitted
         // live sequence, including on signal, device or consumer failure.
+        if(!geometry12::Current())return false;
         work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
+        retirement.unconfirmed=true;
+        coverage::geometry::Submitted(coverage::geometry::field,work.count,verify);
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
+        retirement.unconfirmed=false;
         if(!Check(context->Wait(done11.Get(),serial),"field consumer wait")) {
             // Fail closed after submission. Finish the depth handoff on
             // the CPU only if the queue is healthy and the signal exists.
@@ -1146,7 +1157,10 @@ struct Renderer::State {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-void Renderer::Reset() noexcept {state_.reset();}
+void Renderer::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
+void Renderer::Reset() noexcept {
+    if(state_ && !state_->recording && !state_.Retire(state_->owner.Get()))state_.Defer();
+}
 bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,bool findCoverage,UINT64 wanted) noexcept {
     stats={};
     if(findCoverage && !verify){stats.reason="coverage requires isolated targets";return false;}
@@ -1157,7 +1171,9 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
 #endif
     Bindings frame;
     if(const char* why=frame.Capture(c,indices)){stats.reason=why;return false;}
-    if(state_ && (state_->owner.Get()!=c || !state_->Same(frame,verify))) {
+    if(state_ && state_->recording){stats.reason="nested terrain colour";return false;}
+    if(state_ && state_->owner.Get()!=c)state_.Defer();
+    if(state_ && !state_->Same(frame,verify)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
             stats.reason="pending terrain state";return false;
         }
@@ -1165,7 +1181,7 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
     }
     if(!state_) {
         try {
-            state_=std::make_unique<State>();
+            if(!state_.Acquire(c)){stats.reason="terrain retirement capacity";return false;}
             state_->owner=c;state_->key=frame.key;state_->verification=verify;
             state_->vsKey=frame.vs.Get();state_->psKey=frame.ps.Get();
             if(!state_->Init(frame) && !state_->fault) {
@@ -1173,8 +1189,11 @@ bool Renderer::Run(ID3D11DeviceContext* c,UINT indices,Stats& stats,bool verify,
             }
         } catch(...) {Reset();stats.reason="terrain memory";return false;}
     }
-    if(!state_->fault && state_->Execute(frame,stats,verify) &&
-       (!verify || state_->Verify(frame,stats,findCoverage,wanted)))return true;
+    state_->recording=true;
+    const bool completed=!state_->fault && state_->Execute(frame,stats,verify) &&
+                         (!verify || state_->Verify(frame,stats,findCoverage,wanted));
+    state_->recording=false;
+    if(completed)return true;
     if(!stats.reason)stats.reason=state_->fault;
     stats.status=state_->error;
     return false;

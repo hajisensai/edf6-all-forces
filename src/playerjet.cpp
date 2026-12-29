@@ -391,8 +391,8 @@ float Axis(const unsigned char* seat,std::size_t at) noexcept {
 const Kind* KindOf(const unsigned char* v) noexcept {
     if(BodyOf(v)==PluginBody::jet)return BoardKindOf(v);   // an NPC aircraft the player may board
     if(BodyOf(v)!=PluginBody::playerJet)return nullptr;
-    const int mark=static_cast<int>(BodyMark(v));
-    for(const auto& kind:kKinds)if(mark==kind.mark)return &kind;
+    const float mark=BodyMark(v);
+    for(const auto& kind:kKinds)if(mark==static_cast<float>(kind.mark))return &kind;
     return nullptr;
 }
 
@@ -2042,10 +2042,16 @@ void RopeFree(const ObjRef& rope) noexcept {
     farobj::Drop(r);
 }
 
-// Both the dedicated class and legacy airframes feed their solver results here.
+// Dynamics and recoil belong to the airframe. PlayerJetAll and the
+// boarding catalog govern who may pilot it, never which solver it uses.
+// In particular, enemy fighters fly as wings but cannot be boarded.
 bool fixedwing::Wing(const unsigned char* v) noexcept {
-    const auto* kind=KindOf(v);
-    return kind && kind->air;
+    const float mark=BodyMark(v);
+    if(!(mark>0.f))return false;   // the stock helicopters have zero-mark catalog rows
+    if(aircraft::PlayerMark(mark))return true;
+    for(const auto& row:jet::kBodies)
+        if(row.mark==mark)return jet::KindOf(row.role).flight==jet::FlightModel::wing;
+    return false;
 }
 
 bool PlayerJetBodyStep(unsigned char* v,float* lin,float* ang) noexcept {

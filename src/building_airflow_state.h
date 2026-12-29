@@ -2,6 +2,8 @@
 #include "building_airflow_geometry.h"
 #include "wind_spatial.h"
 #include <atomic>
+#include <chrono>
+#include <unordered_map>
 
 namespace crew::buildingair::geometry {
 constexpr unsigned char drawn=1,body=2;
@@ -17,6 +19,75 @@ struct Observation {
     std::vector<unsigned char> present;
     bool streamed=false;
     std::shared_ptr<const geo::Shapes> shapes; // this block's own archive, never another map's
+};
+// This slot belongs to the simulation thread only. Its binding never
+// accompanies an immutable Observation into the geometry worker.
+template<class Identity>
+struct ObservationSlot {
+    using Binding=Identity;
+    Binding binding{};
+    std::shared_ptr<const Observation> data;
+    bool Matches(const Binding& current,std::uint64_t id,std::size_t built,
+                 const std::shared_ptr<const geo::Shapes>& models) const noexcept {
+        return data && current==binding && data->id==id && data->present.size()==built && data->shapes==models;
+    }
+    bool Forget() noexcept {
+        if(!data)return false;
+        data.reset();binding={};return true;
+    }
+};
+// A pending notification asks the simulation thread to read the
+// latest state of a record. Repeated IDs can share that read. The sparse
+// index is optional and only built for bursts, never on ordinary steps.
+class PendingRecords {
+    using Page=std::array<std::uint64_t,4>;
+    using Pages=std::unordered_map<unsigned,Page>;
+    std::unique_ptr<Pages> index;
+    std::vector<unsigned> pending;
+    bool indexed=false,linear=false;
+    static std::uint64_t& Word(Pages& table,unsigned record) {
+        return table[record>>8][(record>>6)&3u];
+    }
+    static std::uint64_t Bit(unsigned record) noexcept {return std::uint64_t{1}<<(record&63u);}
+    bool Append(unsigned record) {
+        if(!pending.empty() && pending.back()==record)return false;
+        if(linear || pending.size()<16) {
+            if(std::find(pending.begin(),pending.end(),record)!=pending.end())return false;
+            pending.push_back(record);return true;
+        }
+        if(!indexed) {
+            if(!index)index=std::make_unique<Pages>();
+            for(auto r:pending)Word(*index,r)|=Bit(r);
+            indexed=true;
+        }
+        auto& word=Word(*index,record);
+        if(word&Bit(record))return false;
+        pending.push_back(record);word|=Bit(record);return true;
+    }
+public:
+    struct Counts {std::size_t peak=0,combined=0,fallback=0,lost=0;} counts;
+    void Push(unsigned record) noexcept {
+        bool added=false;
+        try {added=Append(record);}
+        catch(...) {
+            // Free the optional fast index before retrying. The ordered
+            // list is the authority even if a page could not be created.
+            index.reset();linear=true;indexed=false;++counts.fallback;
+            try {added=Append(record);}catch(...){++counts.lost;return;}
+        }
+        if(!added)++counts.combined;
+        counts.peak=(std::max)(counts.peak,pending.size());
+    }
+    void Take(std::vector<unsigned>& destination) noexcept {
+        if(pending.empty() || !destination.empty())return;
+        destination.swap(pending);
+        if(indexed)index->clear();
+        indexed=linear=false;
+    }
+    void Reset() noexcept {
+        counts={};indexed=linear=false;
+        index.reset();std::vector<unsigned>().swap(pending);
+    }
 };
 // A probe is private to one generation of one building. Only the game
 // thread updates its collision result. Replacement starts closed again.
@@ -36,15 +107,18 @@ struct Parcel {
     std::vector<Block> blocks;
     std::vector<Opening> openings;
     std::vector<Enclosure> enclosures;
+    std::vector<RampLink> ramps;
     std::vector<Ref> probes;
 };
 struct Published {
     std::uint64_t epoch=0;
+    Vec3 requestedShift{}; // the job frame, before choosing lossless axes
     std::shared_ptr<const Scene> scene;
     std::vector<Ref> probes;
     std::size_t streams=0,parts=0,measured=0;
     windflow::LocalIndex bins;
-    const Ref* Closest(const float* a,const float* b,Vec3 delta,std::uint64_t now,std::size_t cursor) const noexcept {
+    const Ref* Closest(const float* a,const float* b,Vec3 delta,std::uint64_t now,std::size_t cursor,
+                       bool pendingOnly=false) const noexcept {
         if(!scene || probes.empty())return nullptr;
         cursor%=probes.size();
         const Ref* next=nullptr;
@@ -53,6 +127,7 @@ struct Published {
         for(const float* eye:{a,b})if(eye && Finite(Point(eye))) {
             const auto consider=[&](std::size_t i) {
                 const auto& r=probes[i];
+                if(pendingOnly && r.check->last!=Passage::pending)return;
                 const auto last=r.check->checked;
                 if(last && now>=last && now-last<500)return;
                 const auto center=Point(scene->openings[r.index].center)+delta;
@@ -76,26 +151,29 @@ struct Published {
 // the original full-map recheck rate and deadline are unchanged.
 class ProbeSweep {
     std::size_t cursor=0,unseen=0,remaining=0,count=0;
-    std::uint64_t revision=0,exhaustedAt=0,nextSweep=0;
+    std::uint64_t epoch=0,revision=0,exhaustedAt=0,nextSweep=0;
     bool closeTurn=false;
-public:
-    const Ref* Next(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
-        if(!view.scene || view.probes.empty())return nullptr;
-        if(count!=view.probes.size() || revision!=view.scene->revision) {
-            count=view.probes.size();revision=view.scene->revision;
-            cursor%=count;unseen=cursor;remaining=count;nextSweep=0;
+    void Track(const Published& view) noexcept {
+        // A collision-only publication shares the same list and Probe
+        // handles. Do not restart the first sweep each time a pane opens.
+        const auto geometry=view.scene->GeometryVersion();
+        if(count==view.probes.size() && epoch==view.epoch && revision==geometry)return;
+        count=view.probes.size();epoch=view.epoch;revision=geometry;
+        cursor%=count;unseen=cursor;remaining=count;nextSweep=0;
+    }
+    const Ref* Pending(const Published& view) noexcept {
+        while(remaining) {
+            const auto& r=view.probes[unseen];
+            unseen=(unseen+1)%count;--remaining;
+            if(r.check->last==Passage::pending)return &r;
         }
+        return nullptr;
+    }
+    const Ref* Scheduled(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
         const bool local=closeTurn;closeTurn=!closeTurn;
         if(local) {
             if(const auto* close=view.Closest(a,b,delta,now,cursor))return close;
-            // Keep a separate cursor. Repeated nearby checks must never
-            // starve the round-robin survey, even across scene rebuilds.
-            while(remaining) {
-                const auto& r=view.probes[unseen];
-                unseen=(unseen+1)%count;--remaining;
-                if(r.check->last==Passage::pending)return &r;
-            }
-            return nullptr;
+            return Pending(view);
         }
         if(now>=exhaustedAt && now<nextSweep)return nullptr;
         auto due=now+5000;
@@ -111,6 +189,62 @@ public:
         // A local check can only postpone the next due time.
         exhaustedAt=now;nextSweep=due;
         return nullptr;
+    }
+public:
+    static constexpr std::uint64_t budgetUs=40;
+    struct Counts {
+        std::size_t regular=0,extra=0,initial=0,warm=0;
+        double elapsedUs=0,peakUs=0;
+    } counts;
+    const Ref* Next(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now) noexcept {
+        if(!view.scene || view.probes.empty())return nullptr;
+        Track(view);
+        return Scheduled(view,a,b,delta,now);
+    }
+    template<class Inspect,class Timer>
+    void Step(const Published& view,const float* a,const float* b,Vec3 delta,std::uint64_t now,
+              Inspect inspect,Timer clock) {
+        if(!view.scene || view.probes.empty())return;
+        Track(view);
+        // Always honour the ordinary local/round-robin turn, including
+        // a slow ray. No timer once every candidate has been visited.
+        if(!remaining) {
+            if(const auto* normal=Scheduled(view,a,b,delta,now)){inspect(*normal);++counts.regular;}
+            return;
+        }
+        const auto start=clock();
+        const auto elapsed=[&] {return std::chrono::duration<double,std::micro>(clock()-start).count();};
+        const bool nearAlready=closeTurn;
+        if(const auto* normal=Scheduled(view,a,b,delta,now)) {
+            counts.initial+=normal->check->last==Passage::pending;
+            inspect(*normal);++counts.regular;
+        }
+        // A slow ray can use the entire allowance every tick. Retire a
+        // checked prefix entry even then, so the ordinary sweep alone
+        // can put the warm-up clock to sleep in a dense neighbourhood.
+        if(remaining && view.probes[unseen].check->last!=Passage::pending) {
+            unseen=(unseen+1)%count;--remaining;
+        }
+        // Only warm up genuinely unseen openings in time left after
+        // the scheduled query. Keep a separate cursor. One complete
+        // aperture is indivisible, including both jambs and all corners.
+        if(!nearAlready && remaining && elapsed()<budgetUs) {
+            if(const auto* nearest=view.Closest(a,b,delta,now,cursor,true);nearest && elapsed()<budgetUs) {
+                inspect(*nearest);++counts.extra;++counts.initial;
+            }
+        }
+        while(remaining && elapsed()<budgetUs) {
+            const auto* next=Pending(view);
+            if(!next)break;
+            if(elapsed()>=budgetUs) {
+                // Searching a long run of already checked cells may
+                // spend the remainder. Retry this exact candidate.
+                unseen=(unseen+count-1)%count;++remaining;break;
+            }
+            inspect(*next);++counts.extra;++counts.initial;
+        }
+        const double cost=elapsed();
+        ++counts.warm;counts.elapsedUs+=cost;counts.peakUs=(std::max)(counts.peakUs,cost);
     }
 };
 inline Vec3 Rotate(const geo::Placement& tr,Vec3 v) noexcept {
@@ -246,6 +380,61 @@ public:
     }
 };
 
+// A route measured on the main mesh may still contain another
+// independently destructible part. Ask its own fitted triangles. A
+// missing shape never authorizes a passage through its occupied bounds.
+template<class Lookup,class Original>
+inline void AddRamps(const Observation& b,unsigned part,const Profile& profile,
+                     Parcel& out,Lookup lookup,Original original) {
+    if(profile.ramps.empty())return;
+    const auto& parts=*b.parts;
+    const auto& frame=parts[part].frame;
+    const auto& q=frame.attitude;
+    if(q.x!=0 || q.y!=0 || q.z!=0 || std::abs(q.w)!=1.f || b.world.axes.y.y!=1.f)return;
+    const auto at=frame.local;
+    const float ground=b.world.offset.y+at.y;
+    const auto vented=[&](float low,float high) {
+        for(const auto& p:out.probes) {
+            const auto& w=out.openings[p.index];
+            if(w.part==part && w.center[1]-.5f*w.height>=ground+low &&
+               w.center[1]+.5f*w.height<=ground+high)return true;
+        }
+        return false;
+    };
+    for(const auto& r:profile.ramps) {
+        if(!vented(r.floor0,r.roof0) || !vented(r.floor1,r.roof1))continue;
+        bool clear=true;
+        for(std::size_t i=0;i<parts.size() && clear;++i) {
+            if(i==part || !b.present[i])continue;
+            const auto& p=parts[i];
+            const auto lo=Point(p.bounds.lo)-at,hi=Point(p.bounds.hi)-at;
+            if(r.U(hi)+geo::kTolerance<r.u0 || r.U(lo)-geo::kTolerance>r.u1 ||
+               r.V(hi)+geo::kTolerance<r.v0 || r.V(lo)-geo::kTolerance>r.v1 ||
+               hi.y+geo::kTolerance<(std::min)(r.floor0,r.floor1) ||
+               lo.y-geo::kTolerance>(std::max)(r.roof0,r.roof1))continue;
+            const auto* mesh=original(p.name);
+            const auto* fitted=mesh ? lookup(p.name) : nullptr;
+            if(!fitted || !geo::Fits(fitted->bounds,p.frame,b.shapes ?
+                geo::MeshEnvelope(*b.shapes,p.name.c_str(),p.frame,p.bounds) : p.bounds)) {clear=false;break;}
+            const auto tri=[&](Vec3 a,Vec3 c,Vec3 d) {
+                clear=!r.Interferes({p.frame.Place(a)-at,p.frame.Place(c)-at,p.frame.Place(d)-at});
+                return clear;
+            };
+            for(const auto& m:*mesh)if(!geo::WalkFaces(m.vertices,m.indices.data(),m.indices.size(),m.strip,tri) || !clear) {
+                clear=false;break;
+            }
+        }
+        if(!clear)continue;
+        const float u=.5f*(r.u0+r.u1),v=.5f*(r.v0+r.v1),run=r.v1-r.v0;
+        const auto center=b.world.World(at+(r.acrossX ? Vec3{u,0,v} : Vec3{v,0,u}));
+        const auto axis=r.acrossX ? b.world.axes.x : b.world.axes.z;
+        out.ramps.push_back({b.id,part,ground+(std::min)(r.floor0,r.floor1),ground+(std::min)(r.roof0,r.roof1),
+            ground+(std::max)(r.floor0,r.floor1),ground+(std::max)(r.roof0,r.roof1),
+            r.u1-r.u0,float(r.depth/run),run,center.x,center.z,axis.x,axis.z,
+            (r.roof1>r.roof0)==r.acrossX ? 1.f : -1.f});
+    }
+}
+
 // Account for *all* neighbours, including a drawn pane without a physical
 // body and a body whose draw slot has just been switched off.
 template<class Lookup,class Original>
@@ -305,6 +494,7 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
             }
             result.openings.push_back(opening);
         }
+        AddRamps(b,k,*profile,result,lookup,original);
         for(const auto& pair:profile->opposed) {
             const auto ia=placed[pair.first],ib=placed[pair.second];
             if(!ia || !ib)continue;
@@ -328,6 +518,15 @@ inline Parcel Assemble(const std::shared_ptr<const Observation>& owner,Lookup lo
     }
     if(!standing.set)return {};
     envelope.Finish(b,result,lookup,original);
+    // Do not remap another storey, a separate structure or a verified
+    // cross-facade corridor into this partial pressure model.
+    if(!result.ramps.empty())for(const auto& ref:result.probes) {
+        const auto& o=result.openings[ref.index];
+        const float low=o.center[1]-.5f*o.height,high=o.center[1]+.5f*o.height;
+        if(o.opposite || std::none_of(result.ramps.begin(),result.ramps.end(),[&](const RampLink& r) {
+            return o.part==r.part && ((low>=r.lower && high<=r.lowerRoof) || (low>=r.upper && high<=r.upperRoof));
+        })) {result.ramps.clear();break;}
+    }
     // An independently drawn window over a solid wall stays sealed even
     // after its own part shatters. Record the measured panel, never drill
     // a new window into the backing geometry.
@@ -375,12 +574,39 @@ template<class Ray>
 inline bool Verify(const Opening& o,Vec3 shift,Ray ray) noexcept {
     return InspectPassage(o,shift,ray)==Passage::clear;
 }
+// A large shift can erase the millimetres between two panel edges.
+// Keep the requested local frame on each axis only if every original
+// centre round-trips through it exactly. Otherwise leave that whole
+// axis in mission coordinates. The native ray path already converts
+// from the chosen snapshot frame to the current local one.
+inline void PreserveCentres(float (&offset)[3],const Parcel& source) noexcept {
+    const auto test=[&](const float* p) {
+        for(unsigned d=0;d<3;++d)if(offset[d]!=0.f) {
+            const float shifted=p[d]+offset[d];
+            if(double(shifted)-double(offset[d])!=double(p[d]) ||
+               double(shifted)-double(p[d])!=double(offset[d]))offset[d]=0.f;
+        }
+        return offset[0]!=0 || offset[1]!=0 || offset[2]!=0;
+    };
+    for(const auto& b:source.blocks)if(!test(b.center))return;
+    for(const auto& o:source.openings)if(!test(o.center))return;
+}
+// A native actor can survive an origin shift and lose a wall in the
+// same tick. Reuse its unrounded pose only after the caller validates
+// object identity and generation and both position and axes still agree.
+inline bool SamePose(const geo::Placement& previous,const geo::Placement& now,Vec3 local,Vec3 shift) noexcept {
+    const auto equal=[](Vec3 a,Vec3 b){return a.x==b.x && a.y==b.y && a.z==b.z;};
+    return (equal(previous.offset,now.offset) || equal(previous.offset+shift,local)) &&
+           equal(previous.axes.x,now.axes.x) && equal(previous.axes.y,now.axes.y) &&
+           equal(previous.axes.z,now.axes.z);
+}
 // Flatten on the worker. Stored parcels never change origin. The two
 // output arrays use one and the same displacement even during a rebase.
 inline void Append(const Parcel& p,Scene& out,std::vector<Ref>& probes) {
     const auto shift=Point(out.origin);
     const auto base=out.openings.size();
     out.enclosures.insert(out.enclosures.end(),p.enclosures.begin(),p.enclosures.end());
+    out.ramps.insert(out.ramps.end(),p.ramps.begin(),p.ramps.end());
     for(auto b:p.blocks) {
         Store(b.center,Point(b.center)+shift);out.blocks.push_back(b);
     }

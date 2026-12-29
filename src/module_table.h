@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "module.h"
+#include "render_coverage.h"
 #include "plugin_log.h"
 #include "config.h"
 #include "native_body_math.h"
@@ -397,7 +398,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kLockSound,"lock sound","jetsound.cpp's: the jet sound's reset (ResetJetSound) drops it") \
     M(kTwinBarrel,"twin barrel","payload.cpp's: the payload's reset (ResetPayload) drops it") \
     M(kCamcorder,"camcorder",nullptr) \
-    M(kCombinedArms,"combined arms",nullptr)
+    M(kCombinedArms,"combined arms",nullptr) \
+    M(kRenderCoverage,"render coverage","only site ownership persists after the graphics reset revokes offline capture")
 
 }  // namespace
 
@@ -627,6 +629,9 @@ constexpr InstallEntry kInstalls[]={
     // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
     {IP::kLast,Id::kFixedWing,&Install<&fixedwing::Install>},
     {IP::kLast,Id::kPhysicalRecoil,&Install<&kick::Install>},
+    // Observe only terminals left free after all of the functional owners.
+    {IP::kLast,Id::kRenderCoverage,[](const LoadContext&) noexcept {
+        coverage::Install(Cfg().enabled && Cfg().debug);}},
 };
 
 // The mission's start: every module's tables of the last mission dropped, before this mission's preloads.

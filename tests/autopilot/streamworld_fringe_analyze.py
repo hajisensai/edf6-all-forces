@@ -53,6 +53,13 @@ def ready(text: str, name: str, cave: bool) -> bool:
 
 def colour_consumer(text: str, prefix: str, requested: str) -> dict:
     """Separate a shader inventory, covered byte comparison and actual native publishing."""
+    if prefix=='UI12' and requested=='survey':
+        from native_pass_check import ui_survey
+        return ui_survey(text)
+    if prefix=='MESHCOLOR12' and requested in ('joint','jointproof'):
+        from mesh_colour_evidence import verify_mesh_colour
+        return verify_mesh_colour(text,requested)
+    publish_requested = requested=='native'
     if prefix not in ('UI12','MESHCOLOR12') or requested not in ('inspect','proof','native'):
         raise ValueError('unknown renderer probe')
     issues,proofs,submitted,stats = [],[],[],{}
@@ -79,15 +86,21 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                 elif requested=='inspect':
                     active = v['inspect']=='1'
                 else:
-                    active = v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(requested=='native')
+                    active = (v['inspect']=='0' and v['proof']=='1' and int(v['publish'])==int(publish_requested)
+                              and v.get('joint','0')=='0')
             elif body.startswith('coverage '):
                 stats = {k:int(n) for k,n in v.items() if n.isdecimal()}
                 if (stats.get('native',0)>stats.get('draws',0) or stats.get('nativeIndices',0)>stats.get('indices',0)
                         or stats.get('full',0)>stats.get('requests',0)):
                     issues.append('inconsistent coverage')
+            elif not is_ui and body.startswith('departed '):
+                if not active or int(v['view'])<last_view or int(v['total'])<1:
+                    issues.append('invalid model retirement')
+                approved = False
+                last_view = int(v['view'])
             elif not is_ui and body.startswith('rebind '):
                 taken,restored,number,view = (int(v[k]) for k in ('captured','replayed','generation','view'))
-                if (not active or not approved or pending or requested!='native' or number!=len(generations)+1 or
+                if (not active or not approved or pending or not publish_requested or number!=len(generations)+1 or
                         view<last_view or taken<0 or restored!=taken):
                     issues.append('unverified geometry or texture replacement')
                 generations.append(dict(number=number,view=view,captured=taken,replayed=restored,
@@ -137,7 +150,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
                     issues.append('incomplete byte proof')
             elif body.startswith(publish):
                 count = int(v['submitted' if is_ui else 'batches'])
-                if requested!='native' or not active or not approved or count<=0:
+                if not publish_requested or not active or not approved or count<=0:
                     issues.append('submission without an active covered proof')
                 if is_ui:
                     source = int(v.get('directSource','0'))
@@ -165,7 +178,7 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('missing verified installation')
     if requested!='inspect' and not proofs:
         issues.append('missing nonempty colour evidence')
-    if requested=='native' and not submitted:
+    if publish_requested and not submitted:
         issues.append('no actual native submissions')
     if not is_ui and (pending or renewed!=len(generations)):
         issues.append('material changed without fresh proof and resumption')
@@ -173,18 +186,21 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
         issues.append('no observed draws')
     return dict(verified=not issues,problems=[f'{prefix} {e}' for e in sorted(set(issues))],
                 mode=requested,proofs=proofs,attempts=attempts,reports=len(submitted),last=submitted[-1] if submitted else 0,
-                stats=stats,rebinds=generations,renewed=renewed)
+                stats=stats,rebinds=generations,renewed=renewed,merged_proofs=0,merged_reports=0,excluded=[])
 
 
 def field_batch_evidence(text: str) -> dict:
     """Require a visible same-frame proof before the first committed colour batch."""
+    from field_colour_availability import field_colour_availability
     issues, members, proofs, commits = [], [], [], []
     active = False
     size = 0
+    sampled_extent = None
     approved = None
     for line in text.splitlines():
         if 'FIELD12 pass=1 ' in line:
             surface = re.search(r'\brtv=7/26 dsv=40/\d+/\d+ (\d+)x(\d+) samples=1\b', line)
+            sampled_extent = (int(surface[1]),int(surface[2])) if surface else None
             size = int(surface[1])*int(surface[2])*40 if surface else 0
         if 'FIELDCOLOR12 ' not in line:
             continue
@@ -203,8 +219,19 @@ def field_batch_evidence(text: str) -> dict:
                 mask = int(values['shaderMask'])
                 approved = None
                 if values['approved']=='1':
-                    if (not active or not size or int(values['bytes'])!=size or
-                            not 0<int(values['coverage'])<=size or not 2<=total<=8 or mask<=0 or
+                    # Keep old captures dependent on an independent pass=1
+                    # observation. New releases carry the checked render target
+                    # extent with this exact proof, even without GpuFxProbe.
+                    checked_size=size
+                    if 'extent' in values:
+                        w,h=map(int,values['extent'].split('x'))
+                        if not 0<min(w,h)<=max(w,h)<=16384:
+                            raise ValueError('invalid field extent')
+                        checked_size=w*h*40
+                        if sampled_extent is not None and sampled_extent!=(w,h):
+                            issues.append('target differs from sampled render surface')
+                    if (not active or not checked_size or int(values['bytes'])!=checked_size or
+                            not 0<int(values['coverage'])<=checked_size or not 2<=total<=8 or mask<=0 or
                             draws!=total or len(members)!=total or
                             [m['index'] for m in members]!=list(range(total)) or
                             any(m['indices']<=0 or not re.fullmatch(r'[0-9A-F]{8}',m['shader']) or
@@ -218,7 +245,7 @@ def field_batch_evidence(text: str) -> dict:
                     else:
                         approved = (draws,mask,int(values['indices']))
                         proofs.append(dict(draws=draws,indices=approved[2],samples=visible,
-                                           compared=size,members=members))
+                                           compared=checked_size,members=members))
                 elif values.get('different')!='0/0/0' or int(values.get('inputDiff','0'),16):
                     issues.append('live colour proof found differing output')
                 members = []
@@ -243,6 +270,7 @@ def field_batch_evidence(text: str) -> dict:
     if members or not proofs or not commits:
         issues.append('missing complete proof and real terrain colour submission')
     return dict(verified=not issues,problems=issues,proofs=proofs,observations=len(commits),
+                availability=field_colour_availability(text),
                 last=commits[-1] if commits else {})
 
 
@@ -542,17 +570,26 @@ def lifecycle(result: dict, text: str) -> bool:
     for prefix,key in (('UI12','ui12'),('MESHCOLOR12','mesh_colour')):
         mode = result.get(key+'_mode')
         if not mode and prefix=='UI12':
-            marker = re.search(r'\bUI12 installed=\d+ verified=\d+ mode=(native|proof|inspect)',text)
+            marker = re.search(r'\bUI12 installed=\d+ verified=\d+ mode=(native|proof|inspect|survey)',text)
             if marker:
                 mode = marker[1]
         if not mode and prefix=='MESHCOLOR12':
-            marker = re.search(r'\bMESHCOLOR12 inspect=0 proof=1 publish=([01])',text)
+            marker = re.search(r'\bMESHCOLOR12 inspect=0 proof=1 publish=([01])(?: joint=([01]))?',text)
             if marker:
-                mode = 'native' if marker[1]=='1' else 'proof'
+                mode = (('joint' if marker[1]=='1' else 'jointproof') if marker[2]=='1'
+                        else ('native' if marker[1]=='1' else 'proof'))
         if mode:
             check = colour_consumer(text,prefix,mode)
             result[key] = check
             problems.extend(check['problems'])
+    if 'UI12 maskKey ' in text:
+        from ui_sample_check import review_mask_keys
+        result['ui12_keys']=review_mask_keys(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        problems.extend(result['ui12_keys']['problems'])
+    if result.get('ui12_ms') or 'UI12 MS installed=' in text:
+        from ui_sample_check import review as review_ms
+        result['ui12_samples']=review_ms(text,result.get('ui12_mode') or result.get('ui12',{}).get('mode',''))
+        problems.extend(result['ui12_samples']['problems'])
     if 'NativeFieldColor12=1' in result.get('ini',[]) or 'FIELDCOLOR12 batchSubmit ' in text:
         check = field_batch_evidence(text)
         result['field_batches'] = check
@@ -576,6 +613,36 @@ def lifecycle(result: dict, text: str) -> bool:
                 check['matched_614'] = False
         result['field_colour'] = check
         problems.extend(check['problems'])
+    opts={key.strip().lower():value.strip() for entry in result.get('ini',[]) for key,_,value in (entry.partition('='),)}
+    layer,ao=opts.get('nativelayer12')=='1',opts.get('nativeao12')=='1'
+    lighting,fxaa=opts.get('nativelighting12')=='1',opts.get('nativefxaa12')=='1'
+    sky=opts.get('nativesky12')=='1'
+    decal=opts.get('nativedecal12')=='1'
+    if layer or ao or lighting or fxaa or sky or decal:
+        from native_pass_check import review
+        result['native_passes']=review(text,layer=layer,ao=ao,lighting=lighting,fxaa=fxaa,sky=sky,decal=decal)
+        problems.extend(result['native_passes']['problems'])
+    if opts.get('nativecluster12')=='1':
+        from cluster_pass_check import review as review_clusters
+        result['cluster12']=review_clusters(text)
+        problems.extend(result['cluster12']['problems'])
+    if opts.get('nativeleaf12')=='1':
+        from native_pass_check import foliage
+        result['leaf12']=foliage(text)
+        problems.extend(result['leaf12']['problems'])
+    materials=[name for name in ('marks','plant') if opts.get('native'+name+'12')=='1']
+    if materials:
+        from material_pass_check import review as review_materials
+        receipt=result['material12']=review_materials(text)
+        problems.extend(receipt['problems'])
+        for name in materials:
+            if not receipt[name]['published']:
+                problems.append('missing native material publication for '+name)
+    compute_mode=result.get('compute12_mode') or ('native' if opts.get('nativecompute12')=='1' else '')
+    if compute_mode or 'GPUFX COMPUTE12 ' in text:
+        from compute_pass_check import review as review_compute
+        result['compute12']=review_compute(text,compute_mode)
+        problems.extend(result['compute12']['problems'])
     result['lifecycle_problems'] = problems
     result['ok'] = bool(targets) and not (
         problems or result.get('rc', 1) or result.get('error') or result.get('unrestored', True)

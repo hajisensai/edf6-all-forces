@@ -3,6 +3,7 @@
 #include "wind_vents.h"
 #include "building_airflow_compile.h"
 #include "atmosphere.h"
+#include "wind_listener_fields.inc"
 
 #include <algorithm>
 #include <chrono>
@@ -285,6 +286,129 @@ void SourceDistrict(bool timing) {
         std::printf("4096 sources, 1028 rooms including pressure exchange, median %.2f us\n",costs[6]);
     }
 }
+void RampNetwork() {
+    const auto decks=[](Fixture& f,float width) {
+        f.scene->blocks={Box(0,3.5f,0,5,3.5f,5)};
+        f.scene->openings={Window(-5,1.5f,0,-1,0),Window(5,5.5f,0,1,0)};
+        f.scene->ramps={{1,0,0,3,4,7,width,3,8,0,0,1,0}};
+    };
+    Fixture f;decks(f,4);f.Update();
+    const auto& d=f.out.stats;
+    Check(d.deckZones==2 && d.rampLinks==1 && d.pressureRooms==2 && !d.indoorLinks && !d.sealedHalls &&
+          !f.out.chambers && !d.rampMass && !d.flowing && f.out.vents.size()==4,
+          "open storeys neither manufacture rooms nor draw a window jet on the ramp");
+    Check(std::abs(d.rampArea-12.*8./std::hypot(8.,4.))<1.e-6,
+          "the ramp throat area is perpendicular to the actual incline");
+    f.Atmosphere({6,0,0,0});f.Update();
+    const double forward=d.rampMass;
+    Check(f.JetAt(0).speed<0 && f.JetAt(2).speed>0 && forward>0 && d.maxImbalance<.0001f &&
+          std::abs(forward+f.JetAt(0).speed*4.*atmo::Density(1.5f)*f.in.dt)<.00001,
+          "all intake from the lower window reaches the upper exhaust through the ramp");
+    Check(f.out.ramps.size()==1 && f.out.ramps[0].lowOpen==1 && f.out.ramps[0].highOpen==1 &&
+          f.out.ramps[0].up==forward && !f.out.ramps[0].down && f.out.ramps[0].area==d.rampArea,
+          "the reported positive mass is directed up the incline");
+    Fixture narrow;decks(narrow,.5f);narrow.Atmosphere({6,0,0,0});narrow.Update();
+    Check(narrow.out.stats.rampMass>0 && narrow.out.stats.rampMass<forward*.75,
+          "narrower measured clearance throttles the two-storey exchange");
+    f.Atmosphere({-6,0,0,0});f.Update();
+    Check(f.JetAt(0).speed>0 && f.JetAt(2).speed<0 && d.rampMass>0 && d.maxImbalance<.0001f,
+          "a reversed exterior gradient reverses both ramp endpoints");
+    Check(f.out.ramps.size()==1 && f.out.ramps[0].down==d.rampMass && !f.out.ramps[0].up,
+          "the reversed mass carries no remnant of the old direction");
+    f.Atmosphere({6,0,0,0});f.Pulse(1.5f,28.f);f.Update();f.Update();
+    Check(f.JetAt(2).heat>0 && f.JetAt(2).heat<28 && d.maxImbalance<.0001f,
+          "an indoor pulse reaches the other storey only through the same mass flow");
+    Fixture blocked;decks(blocked,4);
+    auto foreign=Box(0,3.5f,0,1,2,1);foreign.building=9;
+    blocked.scene->blocks.push_back(foreign);blocked.Update();
+    Check(!blocked.out.stats.rampLinks && !blocked.out.stats.deckZones && blocked.out.ramps.empty(),
+          "a separate object intruding into the route withdraws the claim");
+    blocked.Change();
+    blocked.scene->ramps.push_back({1,0,4,7,8,11,4,3,8,24,0,1,0});blocked.Update();
+    Check(!blocked.out.stats.deckZones && !blocked.out.stats.rampLinks,
+          "an orphaned lower deck is not silently merged with a surviving upper pair");
+    blocked.Change();blocked.scene->ramps.pop_back();
+    blocked.scene->blocks.pop_back();blocked.scene->geometryRevision=5;
+    blocked.Atmosphere({6,0,0,0});blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.rampMass>0,"removing the obstruction restores the route");
+    blocked.Change();blocked.scene->openings[1].open=false;blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.open==1 &&
+          blocked.out.stats.rampMass<.000001 && !blocked.out.stats.flowing,
+          "a collision-only window closure keeps the real ramp but removes forced flow");
+    blocked.Change();blocked.scene->openings[1].open=true;blocked.Update();
+    Check(blocked.out.stats.rampLinks==1 && blocked.out.stats.rampMass>0,
+          "a collision-only refresh does not duplicate or lose a ramp");
+}
+void RampField() {
+    double worst=0;
+    for(float sign:{-1.f,1.f})for(float wind:{-6.f,6.f}) {
+        Fixture f;
+        f.scene->blocks={Box(0,3.5f,0,5,3.5f,5)};
+        f.scene->openings={Window(-5,1.5f,0,-1,0),Window(5,5.5f,0,1,0)};
+        f.scene->ramps={{1,0,0,3,4,7,4,3,8,0,0,.8f,.6f,sign}};
+        f.Atmosphere({wind,0,0,0});f.Update();
+        const auto path=f.out.ramps[0];
+        const double length=std::hypot(8.,4.);
+        const auto point=[&](double side,double height,double along) {
+            return std::array<float,3>{float(1.6*side-2.4*along*sign),float(3.5+2*along+1.5*height),
+                                       float(1.2*side+3.2*along*sign)};
+        };
+        const auto sample=[&](double u,double h,double v,bool active=true) {
+            const auto p=point(u,h,v);
+            return f.out.At(p[0],p[1],p[2],active).flow;
+        };
+        const auto axial=[&](Value v) {return (8*sign*(.8*v.z-.6*v.x)+4*v.y)/length;};
+        const auto center=sample(0,0,0);
+        Check(center.y*wind>0 && center.x*wind*sign<0 && center.z*wind*sign>0 &&
+              Near(center.y,.5f*sign*(.8f*center.z-.6f*center.x),.00001f),
+              "the centre follows the real rising tangent and reverses with the pressure gradient");
+        Check(sample(0,0,0,false).x==wind && sample(0,0,0,false).y==0,
+              "the ambient sampler never receives a second copy of the ramp flux");
+        const auto a=point(0,-.1,0),b=point(.02,-.2,.1),c=point(0,.1,0),d=point(1.1,-.2,.1);
+        Check(f.out.SharesAir(a.data(),b.data()) && !f.out.SharesAir(a.data(),c.data()) &&
+              !f.out.SharesAir(a.data(),d.data()),"a stale ear sample cannot cross a deck, side wall or half stream");
+        // Test the integral against a non-uniform three-component
+        // outdoor flow. Integrate both halves independently, through
+        // three vertical cuts normal to the horizontal run.
+        for(unsigned i=256;i<f.grid->values.size();++i) {
+            const float x=float(i%16)-8.f,z=float((i/16)%16)-8.f;
+            f.grid->values[i]={wind+.13f*x,.7f-.22f*z,.18f*x+.11f*z,.5f*x};
+        }
+        for(double v:{-.45,0.,.45})for(int k=0;k<2;++k) {
+            constexpr int n=44;
+            double x=0,y=0,z=0;
+            for(int j=0;j<=n;++j)for(int i=0;i<=n;++i) {
+                const auto rule=[](int q){return q==0 || q==n ? 1 : (q&1) ? 4 : 2;};
+                const double factor=rule(i)*rule(j)/(9.*n*n);
+                const auto q=sample(2.*i/n-1.,double(j)/n+k-1.,v);
+                x+=q.x*factor;y+=q.y*factor;z+=q.z*factor;
+            }
+            const double target=path.speed[k]/length;
+            const auto error=(std::max)({std::abs(x+target*4.8*sign),std::abs(y-target*4),std::abs(z-target*6.4*sign)});
+            worst=(std::max)(worst,error);
+            Check(error<.000025,"background and ramp do not double-count any signed section component");
+        }
+        const auto close=[](Value p,Value q) {
+            return Near(p.x,q.x,.002f) && Near(p.y,q.y,.002f) && Near(p.z,q.z,.002f) && Near(p.heat,q.heat,.002f);
+        };
+        for(const double side:{-1.,1.}) {
+            const auto in=side*.99999,out=side*1.00001;
+            Check(close(sample(in,.2,0),sample(out,.2,0)) && close(sample(.4,in,0),sample(.4,out,0)) &&
+                  close(sample(.3,.2,in),sample(.3,.2,out)),"the clear passage rejoins local conditions at all six edges");
+            Check(close(sample(out,.2,0),sample(out,.2,0,false)) && close(sample(.3,out,0),sample(.3,out,0,false)),
+                  "samples immediately behind the wall or above the roof remain exterior");
+        }
+        Check(close(sample(.2,-.00001,.1),sample(.2,.00001,.1)),"unequal half velocities meet continuously");
+        f.Change();for(auto& opening:f.scene->openings)opening.open=false;
+        f.Atmosphere({});f.Pulse(1.5f,30.f);f.Update();
+        const auto& exchange=f.out.ramps[0];
+        Check(f.out.vents.empty() && exchange.up>0 && exchange.down>0 &&
+              axial(sample(0,-.5,0))*axial(sample(0,.5,0))<0 && close(sample(0,-.00001,0),sample(0,.00001,0)) &&
+              sample(0,.5,0).heat>sample(0,-.5,0).heat,
+              "an internal heated ramp supports continuous counterflow without an exterior jet");
+    }
+    std::printf("ramp section worst vector error %.9g m/s\n",worst);
+}
 void DoorNetwork() {
     Fixture f;
     f.scene->blocks.push_back(Box(0,3,0,.1f,3,5,7));
@@ -454,16 +578,68 @@ void ManyFaces(bool timing) {
     const auto first=f.out.At(0,1.5f,-1024).flow,last=f.out.At(0,1.5f,1024).flow;
     Check(Near(first.x,last.x) && last.x>f.out.At(0,1.5f,1023.5f).flow.x,
           "the last inlet and outlet carry the same flow as the first pair");
-    if(timing) {
-        using Clock=std::chrono::steady_clock;std::vector<double> times;double checksum=0;
-        for(int i=0;i<61;++i) {
-            const auto start=Clock::now();
-            checksum+=f.out.At(.25f,1.5f,float(i*31-pairs/2)).flow.x;
-            times.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count());
+    Fixture direct;
+    direct.scene=std::make_shared<Scene>(*f.scene);direct.in.buildings=direct.scene;direct.Atmosphere({6,0,0,0});
+    std::swap(direct.scene->openings[0],direct.scene->openings[2]);direct.Update();
+    for(float u:{-5.f,-4.2f,0.f,3.f,5.f})for(float y:{.75f,1.f,1.5f,2.f,2.5f,3.f,4.25f})
+        for(float z:{-1024.5f,-1024.375f,-1024.0f,-100.125f,-.5f,-.375f,0.f,.375f,.5f,16.625f,1023.75f,1024.5f}) {
+            const auto a=f.out.At(u,y,z).flow,b=direct.out.At(u,y,z).flow;
+            Check(Near(a.x,b.x,.000002f) && Near(a.y,b.y,.000002f) && Near(a.z,b.z,.000002f),
+                  "a regular profile row equals the same unordered full set at walls, corners and interior");
         }
-        std::sort(times.begin(),times.end());
-        std::printf("%zu indoor faces, sample median %.3f us, p95 %.3f us, sum %.5f\n",
-                    f.out.stats.spatialFaces,times[30],times[57],checksum);
+    if(timing) {
+        using Clock=std::chrono::steady_clock;
+        const auto measure=[&](const Snapshot& snapshot,const char* kind) {
+            constexpr int batch=64;
+            std::vector<double> times;double checksum=0;
+            for(int i=0;i<61;++i) {
+                const auto start=Clock::now();
+                for(int j=0;j<batch;++j)checksum+=snapshot.At(.25f,1.5f,float((i*batch+j)*31%pairs-pairs/2)).flow.x;
+                times.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count()/batch);
+            }
+            std::sort(times.begin(),times.end());
+            std::printf("%zu indoor faces, %s sample median %.3f us, p95 %.3f us, sum %.5f\n",
+                        snapshot.stats.spatialFaces,kind,times[30],times[57],checksum);
+            return checksum;
+        };
+        const auto ordered=measure(f.out,"regular"),unordered=measure(direct.out,"unordered");
+        Check(std::abs(ordered-unordered)<.0001,"the full pressure query benchmark has the same velocity checksum");
+    }
+}
+void RowBoundaries() {
+    // Reversed input order and exactly touching edges. Compare with the
+    // same geometry deliberately interleaved to force the direct solver.
+    for(bool reverse:{false,true}) {
+        Fixture row,reference;Shell(row,32.f);row.scene->openings.clear();
+        for(int i=0;i<64;++i)for(int side:{-1,1}) {
+            auto w=Window(5.f*side,2,(reverse ? -1.f:1.f)*(float(i)-31.5f),float(side),0);
+            w.width=1.f;row.scene->openings.push_back(w);
+        }
+        reference.scene=std::make_shared<Scene>(*row.scene);
+        reference.in.buildings=reference.scene;
+        std::swap(reference.scene->openings[0],reference.scene->openings[2]);
+        row.Atmosphere({-6,0,0,0});reference.Atmosphere({-6,0,0,0});
+        const auto compare=[&]() {
+            row.Update();reference.Update();
+            Check(row.out.stats.spatialFaces==2u*row.out.stats.open && row.out.stats.spatialFaces>0 &&
+                  row.out.stats.spatialFaces==reference.out.stats.spatialFaces &&
+                  row.out.stats.maxImbalance==reference.out.stats.maxImbalance,
+                  "a compressed representation never changes the pressure network");
+            for(int i=-128;i<=128;++i)for(float y:{1.f,1.5f,2.f,2.5f,3.f}) {
+                const auto a=row.out.At(-1.5f,y,.25f*i).flow,b=reference.out.At(-1.5f,y,.25f*i).flow;
+                Check(Near(a.x,b.x,.000002f) && Near(a.y,b.y,.000002f) && Near(a.z,b.z,.000002f),
+                      "shared boundaries count both half supports, including at reversed pitch");
+            }
+        };
+        compare();
+        // One last opening narrows, then it closes. Any partial match
+        // must fall back to evaluating all irregularly positioned faces.
+        row.Change();reference.Change();
+        row.scene->openings.back().width=reference.scene->openings.back().width=.375f;
+        compare();
+        row.Change();reference.Change();
+        row.scene->openings.back().open=reference.scene->openings.back().open=false;
+        compare();
     }
 }
 void ThroughFlow() {
@@ -581,7 +757,7 @@ void VerifiedRoute() {
                 if(condition==Collision::pane)return true;
                 return condition==Collision::corner && p.x>.6f && p.y>2.6f;
             };
-            const auto result=g::InspectPassage(opening,{},hit);
+            const auto result=g::InspectPassage(opening,job.shift-g::Point(view->scene->origin),hit);
             ref.check->last=result;ref.check->clear=result==g::Passage::clear;
             if(result==g::Passage::clear)++passed;
             else Check((condition==Collision::missingJamb && result==g::Passage::jambMissing) ||
@@ -628,6 +804,44 @@ void VerifiedRoute() {
                   "rebased endpoint, interior and both half-stream samples remain bit identical");
         }
     }
+    // A separate placement in the middle can lie beyond both short
+    // collision probes. A blocked beam is no longer a through route,
+    // while each endpoint still has its independent verified pressure.
+    const auto owner=job.records->front();
+    auto barrier=std::make_shared<g::Observation>();
+    barrier->id=97;barrier->parts=parts;barrier->world=owner->world;
+    barrier->world.offset.z=13;barrier->present={0,3};
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{owner,barrier});
+    view=publish();
+    Check(confirm(Collision::clear)==2 && !f.out.through && !f.out.stats.alignedPairs &&
+          !f.out.stats.clearPairs && !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
+          f.out.stats.open==2 && f.out.stats.flowing==2 && f.out.vents.size()==before.vents.size() &&
+          f.out.stats.maxImbalance<.0001f && Near(f.out.At(.25f,1.5f,0).flow.z,6),
+          "a foreign obstruction cancels the measured channel without closing the verified exterior windows");
+    for(std::size_t i=0;i<f.out.vents.size();++i)
+        Check(!std::memcmp(&before.vents[i].jet,&f.out.vents[i].jet,sizeof(Jet)),
+              "every single-window flux survives withdrawal of an obstructed path");
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{owner});
+    view=publish();
+    Check(f.out.stats.throughPairs==1 && f.out.stats.throughMassRate==before.stats.throughMassRate &&
+          Near(f.out.At(.25f,1.5f,0).flow.z,old.z),"stream-out restores the host's unobstructed channel");
+    // The former add-then-subtract conversion moved real submillimetre
+    // aperture edges in ruined city maps, even without losing the pair.
+    auto movedBuilding=std::make_shared<g::Observation>(*state(false)->front());
+    movedBuilding->world.offset={.00123457f,-.0123456f,.012345f};
+    job.records=std::make_shared<const g::Job::Records>(g::Job::Records{movedBuilding});
+    view=publish();Check(confirm(Collision::clear)==2,"fractional aperture probe points in the native frame");
+    const auto fractional=f.out;
+    for(const auto shift:{Vec3{32768,-128,-16384},Vec3{-65536,256,8192},Vec3{}}) {
+        job.shift=shift;view=publish();
+        Check(confirm(Collision::clear)==2 && f.out.stats.clearPairs==1 &&
+              f.out.stats.throughMassRate==fractional.stats.throughMassRate,
+              "submillimetre placement retains constant through-passage mass after rebasing");
+        Check(f.out.vents.size()==fractional.vents.size(),"rebased aperture count unchanged");
+        for(std::size_t i=0;i<f.out.vents.size();++i)
+            Check(!std::memcmp(&fractional.vents[i].jet,&f.out.vents[i].jet,sizeof(Jet)),
+                  "all aperture positions and signed velocities stay bitwise stable");
+    }
     job.records=state(true);view=publish();
     scene.buildings=view->scene;scene.seconds+=scene.dt;++scene.serial;
     const auto closed=mapSolver.Step(scene);
@@ -637,6 +851,70 @@ void VerifiedRoute() {
           !f.out.stats.throughPairs && !f.out.stats.throughMassRate &&
           Near(f.out.At(.25f,1.5f,0).flow.z,6) && Near(before.At(.25f,1.5f,0).flow.z,old.z),
           "a real indexed door invalidates the channel without altering a prior publication");
+}
+void SealedSources() {
+    Fixture f;
+    f.scene->blocks.clear();f.scene->openings.clear();
+    f.scene->enclosures.push_back({5,1,0,0,2,-1,1,0,3,4});
+    f.Update();
+    const auto closed=f.out;
+    const float a[]{-1,1,0},b[]{3,1,0},c[]{3,1,1},d[]{-1,1,1};
+    const float e[]{1,4,0},g[]{1,-1,0},corner[]{1,1,2};
+    Check(!closed.SharesAir(a,b) && !closed.SharesAir(b,a) && !closed.SharesAir(e,g) &&
+          closed.SharesAir(c,d) && closed.SharesAir(a,corner),
+          "a complete shell rejects an intervening floor or wall between two outside cells, excluding grazing contact");
+    // Face pressure remains in the network. Only a free jet's local
+    // effect beyond the next confirmed solid hall is hidden.
+    auto exterior=std::make_shared<Scene>(*f.scene);
+    exterior->blocks.push_back(Box(-3.5f,2,0,2.5f,2,3));
+    exterior->openings={Window(-6,2,0,-1,0),Window(-1,2,0,1,0,1)};
+    for(auto& w:exterior->openings)w.width=4.f;
+    Input in=f.in;in.bounds={-64,-64,128,128,0,16,16};in.serial=1;in.buildings=exterior;
+    in.inflow={18,0,0,0};
+    Solver map;const auto plume=map.Step(in);
+    Check(plume && plume->stats.open==2 && plume->stats.flowing==2 && plume->stats.sealedHalls==1,
+          "the full map indexes the verified windows alongside the closed hall");
+    const auto& j=plume->vents.back().jet;
+    Check(WindowFlow(j,3,j.center[1],0).whistle && !plume->At(3,j.center[1],0).whistle &&
+          plume->At(-.5f,j.center[1],0).whistle && plume->At(3,j.center[1],1.25f).whistle,
+          "a hall clips the blocked portion of a wide plume but leaves the uncovered part and the near side intact");
+    using gpufx::Listen;
+    for(float delta:{0.f,32768.f,-516000.f})for(bool rotor:{false,true}) {
+        for(auto endpoints:{std::pair<float,float>{.5f,2.5f},{2.5f,.5f},{-.5f,2.5f},{2.5f,-.5f}}) {
+            const auto blocked=Listen(closed,endpoints.first,endpoints.second,delta,rotor);
+            Check(!blocked.sampled && !blocked.air.Speed() && !blocked.wake.Speed() && !blocked.blast.Speed() &&
+                  !blocked.fire && !blocked.fireDirection.Speed(),
+                  "neither a delayed GPU row, wake, rotor, blast nor fire source crosses a complete shell");
+            if(endpoints.first==.5f)Check(blocked.roof==1 && !blocked.rain && !blocked.drips && !blocked.foliage,
+                  "outside weather samples cannot reintroduce precipitation or foliage inside a sealed hall");
+        }
+        const auto own=Listen(closed,.25f,1.5f,delta,rotor);
+        const auto cue=wind::Resolve({},own);
+        Check(!own.sampled && own.wake.Speed()>0 && own.blast.Speed()>0 && own.fire>0 && cue.fireSide>.99f &&
+              cue.pressure>0 && cue.blastSide>.99f,"a local source in the same room retains its level and direction");
+        const auto outside=Listen(closed,2.25f,3.5f,delta,rotor);
+        Check(outside.sampled && outside.air.z>0 && outside.wake.Speed()>0 && outside.blast.Speed()>0 &&
+              outside.fire>0 && outside.roof==.125f && outside.rain==.75f && outside.drips==.25f && outside.foliage==.5f,
+              "outside sounds use the true wake source instead of the displaced acceleration bound");
+    }
+    f.Change();f.scene->enclosures.clear();f.Update();
+    const auto opened=Listen(f.out,-.5f,2.5f);
+    Check(opened.sampled && opened.wake.Speed()>0 && opened.blast.Speed()>0 && opened.fire>0 &&
+          !Listen(closed,-.5f,2.5f).sampled,"demolition restores all local paths without modifying the last snapshot");
+    f.Change();
+    for(unsigned i=0;i<96;++i) {
+        const float x=32.f*i;
+        f.scene->enclosures.push_back({100+i,1,0,x,x+2,-1,1,0,3,1});
+    }
+    f.Update();
+    for(unsigned i=0;i<96;++i) {
+        const float x=32.f*i;
+        const float left[]{x-10,1,0},right[]{x+3,1,0},miss[]{x-7,1,1};
+        Check(f.out.BlockedByHall(left,right) && !f.out.BlockedByHall(left,miss),
+              "an indexed segment includes every crossed room, including distant buckets");
+    }
+    const float far[]{8192,1,0};
+    Check(f.out.BlockedByHall(a,far),"long paths exceeding the local search radius still check every shell");
 }
 void SealedHall() {
     // One hollow, two-course shell. Neither its solid wall sections nor
@@ -727,6 +1005,83 @@ void SealedHall() {
     f.in.buildings=compile(15);f.Update();
     Check(f.out.At(32,6,-48).isolated && !f.out.At(32,6,-48).flow.heat,
           "a replacement shell cannot resurrect discarded thermal history");
+}
+void LongThermalPath() {
+    // A pressure-driven series of full doors has a triangular thermal
+    // system. Solve its exact recurrence directly from the published
+    // signed volume rates, independently of the iterative network.
+    constexpr double cp=atmo::kGamma*atmo::kRAir/(atmo::kGamma-1.);
+    double worst=0,energy=0;
+    for(const float direction:{-1.f,1.f})for(const float dt:{.175f,.35f,1.f,2.f})
+    for(const unsigned count:{49u,64u,128u}) {
+        Fixture f;f.in.dt=dt;f.Atmosphere({direction*55.f,0,0,50});
+        constexpr float pitch=1.25f,width=2.4f,height=3.f;
+        const float extent=.5f*pitch*count;
+        f.grid->minX=-extent-2.f;f.grid->dx=(2*extent+4)/16.f;
+        f.scene->blocks={Box(0,height*.5f,0,extent,height*.5f,width*.5f)};
+        f.scene->openings={Window(-extent,1.5f,0,-1,0),Window(extent,1.5f,0,1,0,1)};
+        for(unsigned i=1;i<count;++i) {
+            const float x=pitch*i-extent;
+            f.scene->blocks.push_back(Box(x,1.5f,0,.05f,1.5f,width*.5f,1+i));
+            f.scene->openings.push_back(Window(x,1.5f,0,1,0,1+i));
+        }
+        for(auto& o:f.scene->openings){o.width=width-.3f;o.height=height-.5f;}
+        for(unsigned i=0;i<f.pressure.size();++i)f.pressure[i]=direction*(i%16<8 ? 300.f : -300.f);
+        f.Update();
+        Check(f.out.stats.indoorLinks==count-1 && f.out.stats.pressureRooms==count &&
+              f.out.stats.maxImbalance<.0001f && f.out.vents.size()==2*(count+1),
+              "every doorway of a long pressure path carries its own two balanced fluxes");
+        const auto layer=atmo::LayerAt(1.5f);
+        std::vector<double> incoming(count);
+        double supplied=0,stored=0,outside=0;
+        for(const auto& v:f.out.vents) {
+            const auto& j=v.jet;
+            const auto to=j.speed>0 ? v.positive:v.negative,from=j.speed>0 ? v.negative:v.positive;
+            const double mass=dt*4.*j.halfWidth*j.halfHeight*std::abs(j.speed)*layer.DensityAt(j.heat);
+            if(to)incoming.at(to-1)+=mass;
+            if(!from)supplied+=mass*j.heat;
+            else if(!to)outside+=mass*f.out.roomAir.at(from-1).heat;
+            else Check(int(to)-int(from)==int(direction),"one-way heat advances in the measured flow direction");
+        }
+        double expected=50;
+        for(unsigned i=0;i<count;++i) {
+            const unsigned k=direction>0 ? i : count-1-i;
+            const double mass=double(layer.rho)*f.out.chambers->at(k).volume;
+            expected*=incoming[k]/(mass+incoming[k]);
+            const auto t=f.out.roomAir[k].heat;
+            stored+=mass*t;
+            worst=(std::max)(worst,std::abs(expected-t));
+            Check(t>=0 && t<=50 && std::abs(expected-t)<.00001,
+                  "the implicit solution reaches every resolved room without a 48-step truncation");
+        }
+        const double imbalance=cp*std::abs(supplied-outside-stored);
+        energy=(std::max)(energy,imbalance);
+        Check(supplied>0 && imbalance<cp*supplied*1.e-6,"each internal energy transfer cancels at the building boundary");
+    }
+    std::printf("long thermal paths worst %.9g K, %.6g J imbalance\n",worst,energy);
+}
+void WindowInterval() {
+    for(const float elapsed:{.00025f,.175f,.35f,.5f,1.75f,2.f,4.f}) {
+        Fixture f;f.scene->blocks.clear();
+        f.in.dt=elapsed;f.in.bounds={-64,-64,128,128,0,16,16};
+        f.in.inflow={12,0,0,0};f.in.serial=1;f.in.seconds=elapsed;
+        Solver map,local;
+        const auto field=map.Step(f.in);
+        Check(field && field->stats.flowing==2 && field->vents.size()==4,"two verified exterior openings at every tested cadence");
+        double entered=0,exited=0;
+        for(const auto& r:field->vents) {
+            const auto& j=r.jet;
+            const double volume=4.*j.halfWidth*j.halfHeight*std::abs(j.speed)*(std::min)(2.f,elapsed);
+            (j.speed>0 ? exited:entered)+=volume;
+        }
+        Solver::Refinement detail;detail.vents=&field->vents;
+        const auto fine=local.Step(f.in,&detail);
+        for(const auto* p:{field.get(),fine.get()})Check(p && std::abs(p->stats.intake-entered)<1.e-6*entered &&
+              std::abs(p->stats.outflow-exited)<1.e-6*exited,
+              "both exterior levels integrate the exact volume for the interval solved by the room");
+    }
+    Check(!VentSolver::Interval(-1.f) && !VentSolver::Interval(std::numeric_limits<float>::infinity()),
+          "invalid elapsed time does not exchange indoor air");
 }
 void NetworkStress(int trials) {
     unsigned seed=22551;
@@ -926,7 +1281,7 @@ void Stress(unsigned count,bool timing) {
 } // namespace
 int main(int argc,char** argv) {
     const bool timing=argc==2 && std::strcmp(argv[1],"--timing")==0;
-    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);DoorNetwork();SpatialRooms();ManyFaces(timing);ThroughFlow();VerifiedRoute();SealedHall();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
+    Pressure();Elevation();Thermal();Buildings();Partitions();SourceIsolation();SourceDistrict(timing);RampNetwork();RampField();DoorNetwork();SpatialRooms();ManyFaces(timing);RowBoundaries();ThroughFlow();VerifiedRoute();SealedHall();SealedSources();LongThermalPath();WindowInterval();NetworkStress(timing ? 20000 : 1000);RefreshOpenings();RoomSamples();JetBoundaries();Coupled();Stress(64,timing);Stress(800,timing);Stress(13058,timing);
     std::printf("wind_vents: %u checks passed\n",tests);
     return 0;
 }

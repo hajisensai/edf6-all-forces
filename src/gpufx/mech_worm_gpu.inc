@@ -64,6 +64,7 @@ void DrawWorm(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,bool rever
         const auto r=wormHeader.range[obj.part];
         ctx->UpdateSubresource(wormCB.Get(),0,nullptr,&obj,0,0);
         ctx->DrawIndexed(r.count,r.first,0);
+        crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
     }
     worm::Drawn();
     ctx->OMSetRenderTargets(1,&target,testView.Get());

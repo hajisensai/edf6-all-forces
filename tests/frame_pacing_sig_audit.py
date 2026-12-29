@@ -222,6 +222,35 @@ for target, only in ((init, call), (0x12DAED0, 0x111B595)):
     check(hits == [only], f'{target:#x} is called only from {only:#x}: {[hex(h) for h in hits]}')
 check(re.search(r'RedirectCall\(image\+kDeviceInitCall,image\+kDeviceInit,reinterpret_cast<void\*>\(&DeviceInitHook\)', src),
       'DeviceInitHook is what kDeviceInitCall is redirected to')
+# These are visual dimensions only. Retain the native width/height pair
+# used for settings, client coordinates and physical monitor enumeration.
+surface = open(os.path.join(ROOT,'src','frame_pacing_surface.inc'),encoding='utf-8').read()
+def signature(start, length):
+    result=2166136261
+    for byte in img[start:start+length]:
+        result=((result^byte)*16777619)&0xffffffff
+    return result
+
+visual = {
+    0x1183310:{0x1118473,0x111B48D,0x111C62A,0x111C8A7,0x1127546,0x11A30BC,0x7D5BD0,0x95D989,0x95DE95,0x95E253},
+    0x1183260:{0xF7F32,0x70584C,0x705BA6,0x7D89FC,0x801596,0x118D8C2,0x118E995},
+    0x11832A0:{0xF7F23,0x1120FA6,0x118D8B5,0x118E988},
+}
+sites=[tuple(int(x,16) for x in row) for row in re.findall(r'\{0x([\dA-F]+),0x([\dA-F]+),0x([\dA-F]+)\}',surface)]
+check(len(sites)==21 and len(set(a for a,_,_ in sites))==21, 'complete visual size call set')
+for site,callee,stamp in sites:
+    check(site in visual.get(callee,set()) and img[site]==0xe8 and rel_target(site,5)==callee and
+          signature(site-8,13)==stamp,f'visual size arguments and target {site:X}')
+for addr,length in ((0x1183310,17),(0x1183260,43),(0x11832A0,17),(0x11997D1,16)):
+    check(f'0x{signature(addr,length):08X}' in surface,f'surface getter or slot layout {addr:X}')
+for native in (0xDE0C3,0x7C6EFA,0x111A9A7,0x111C464,0x111C788,0x814FFB,0x967DA5,0x96A5A4):
+    check(native not in visual[0x1183310] and rel_target(native,5)==0x1183310,f'physical measurement retained {native:X}')
+for site,callee in ((0x1198C86,0x11997A0),(0x1195B8B,0x11997A0),
+                    (0x1199889,0x1121F70),(0x11998AD,0x1121F70),(0x11998D1,0x1121F70),
+                    (0x119990B,0x1121F70),(0x119992F,0x1121F70),
+                    (0x1199991,0x1121E00),(0x11999B5,0x1121E00),
+                    (0x11296EA,0x1121F70),(0x11297EB,0x1121F70),(0x1129B4A,0x1121F70),(0x1129BB9,0x1121F70)):
+    check(img[site]==0xe8 and rel_target(site,5)==callee,f'camera target factory {site:X}')
 # Calls that replay a material's command list inside world views.
 material = open(os.path.join(ROOT, 'src', 'native_material.h'), encoding='utf-8').read()
 for site in (0x10FF59C, 0x10FF77C, 0x10FF8FE, 0x10FFA3D, 0x1154736, 0x1154B46, 0x115521E, 0x115579F, 0x1155A2D):
@@ -237,6 +266,17 @@ for begin, end in ((0x1151330, 0x11513AD), (0x1145000, 0x1145180), (0x1145180, 0
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:X}' in material, f'material signature {begin:X}')
 
+# An authorised E8 redirect covers exactly five bytes of each UI ribbon
+# producer. Both complete functions and everything outside the calls remain
+# byte-verified in the runtime guard, including the final stream dispatch.
+trails = open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx_ui12_trails_game.inc'), encoding='utf-8').read()
+for start, end, site in ((0x11544F0, 0x11548E4, 0x1154736), (0x11548F0, 0x1154E30, 0x1154B46)):
+    check(f'FrameMaterialRedirect(0x{site:X})' in trails, f'owned UI material at {site:X}')
+    for a, b in ((start, end), (start, site), (site+5, end)):
+        check(f'Match(0x{a:X},0x{b-a:X},0x{signature(a,b-a):08X})' in trails,
+              f'UI producer span {a:X} through {b-1:X}')
+for site, expected in ((0x1154898, 0x113D4D0), (0x1154E1B, 0x113D470), (0x1155CDE, 0x113D470)):
+    check(img[site] == 0xE8 and rel_target(site, 5) == expected, f'UI strip submit {site:X}')
 # A missing native writer invalidates the proof for all duplicate suppression.
 # Enumerate the engine's actual call targets independently of the C++ list.
 bones = open(os.path.join(ROOT, 'src', 'native_bone_update.cpp'), encoding='utf-8').read()

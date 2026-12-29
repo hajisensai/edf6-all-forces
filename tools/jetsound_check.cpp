@@ -77,6 +77,8 @@ int LocalPlayers(unsigned char** out,int most) noexcept {
 }
 unsigned char* PlayerHuman() noexcept {return pilots[0];}
 bool GamePaused() noexcept {return paused;}
+// No game network or input handoff is present in this fixture.
+bool ConfirmedOfflineSession() noexcept {return false;}
 bool MapHoldsKeys() noexcept {return false;}
 bool KnownVehicle(const void*) noexcept {return true;}
 bool IsHelicopter(const void*) noexcept {return false;}
@@ -199,12 +201,12 @@ int main() {
                   "remote station operator stays inside, open gunner hears the outside on the same hull");
             Check(sampledAt[0].x==0.f && sampledAt[1].x==-3.f,
                   "remote operator hears cabin air instead of the distant gun camera's muzzle blast");
-            listenerMotion[1].vent=true;
+            listenerMotion[1].canopy.open=true;
             const auto old=listenerMotion[1].history;
             Put<void*>(seat.data(),kSeatRider,pilots[1]);Put<void*>(seat.data()+kSeatStride,kSeatRider,pilots[0]);
             update();
             Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f &&
-                  listenerMotion[1].history!=old && !listenerMotion[1].vent,"seat swap resets canopy and wind history");
+                  listenerMotion[1].history!=old && !listenerMotion[1].canopy.open,"seat swap resets canopy and wind history");
             marker(4,L"vc_other",-3.f);marker(5,L"vc_scr_1_weapons_160x110",-3.f);
             update();
             Check(submitted.ears[0].exposure>.99f && submitted.ears[1].exposure<.3f,
@@ -222,7 +224,12 @@ int main() {
             Check(submitted.ears[0].exposure>.99f,"old bike stays exposed without a cockpit kit");
             className="EDF6VC_FixedWing";update();
         }
-        listenerMotion[0].vent=true;update();
+        auto& canopy=listenerMotion[0].canopy;
+        // The same press cannot reopen a canopy on entering a new seat.
+        canopy.Update(false,[]() noexcept {return true;});
+        Check(canopy.Update(true,[]() noexcept {return true;}) && canopy.open,"one pilot button edge");
+        Check(!canopy.Update(true,[]() noexcept {return true;}) && canopy.open,"a held key stays latched");
+        update();
         Check(submitted.ears[0].exposure>.99f,"the pilot opened the canopy");
         paused=true;update();
         Check(!submitted.listeners && !wind::flight[0].craft,"pausing releases PCM and aircraft samples");

@@ -346,8 +346,8 @@ std::uint64_t __fastcall InitHook(unsigned char* fr,void* device,const void* fmb
         Entry* const orphan=UnusedEntry(e);
         ReleaseSRWLockExclusive(&lock);
         DeleteEntry(orphan);
-        if(bank)Log("TERRAIN parked splat arrays: chunks=%zu kept=%u reused=%u payloadBytes=%llu",count,
-                    bank->saved,bank->hits.load(),static_cast<unsigned long long>(bank->bytes.load()));
+        if(bank)Log("TERRAIN parked splat arrays: chunks=%zu kept=%u reused=%u payloadBytes=%llu races=%u",count,
+                    bank->saved,bank->hits.load(),static_cast<unsigned long long>(bank->bytes.load()),bank->races.load());
         return r;
     }
     const bool signalled=WaitForSingleObject(e->done,kWaitMs)==WAIT_OBJECT_0;

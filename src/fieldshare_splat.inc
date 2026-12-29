@@ -40,7 +40,16 @@ bool __fastcall Make(Native* dst,void* renderer,unsigned stride,unsigned count,c
             buffer->GetDevice(&actual);
             const bool same=actual==key.device && At<void*>(renderer,0x80)==actual;
             if(actual)actual->Release();
-            if(same)bank->Keep(key,*dst);
+            if(same) {
+                auto unused=bank->Keep(key,*dst);
+                if(unused.ctrl) {
+                    // No registry locks and no current batch for a
+                    // destructor that re-enters a native loading path.
+                    building=nullptr;
+                    __try {reinterpret_cast<terrain_splat::DestroyFn>(image+kDestroy)(&unused);}
+                    __finally {building=bank;}
+                }
+            }
         }
     }
     return ok;

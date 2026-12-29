@@ -2,6 +2,8 @@
 #include "wind_sound.h"
 
 namespace crew {
+// The driver advertises its offline launch before the first mission starts.
+void WindInputSourceChanged() noexcept;
 void WindTick() noexcept;
 void ResetWind() noexcept;
 namespace audio {

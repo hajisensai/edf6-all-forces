@@ -91,6 +91,7 @@ bool CompareDepth(ID3D11DeviceContext* dc,const Programs& code,UINT count,const 
     dc->VSSetShader(vs.Get(),nullptr,0);dc->PSSetShader(ps.Get(),nullptr,0);
     dc->VSSetConstantBuffers(0,1,f.system.GetAddressOf());dc->VSSetConstantBuffers(1,1,boundWorld.GetAddressOf());
     dc->Begin(query.Get());dc->DrawIndexed(count,0,0);dc->End(query.Get());
+    coverage::geometry::FieldReference();
     dc->ClearState();
     dc->CopyResource(staging[1].Get(),a.Get());
     Renderer renderer;

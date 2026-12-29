@@ -14,6 +14,7 @@ namespace crew::windflow {
 namespace {
 using buildingair::Block;
 using buildingair::Opening;
+using buildingair::RampLink;
 using buildingair::Scene;
 constexpr float kMaxSpeed=36.f;
 constexpr float kInitialMin=std::numeric_limits<float>::max();
@@ -80,6 +81,7 @@ struct Passage {
     Port port;
     std::size_t a,b; // positive velocity is from a toward b
     double conductance=0,flux[2]{};
+    const RampLink* ramp=nullptr; // stable until a geometry rebuild
 };
 struct Zone {
     float bottom=0,top=0,volume=0;
@@ -135,6 +137,56 @@ struct Building {
     }
     std::vector<Zone> zones;
     std::vector<Passage> passages;
+    std::vector<RampLink> ramps;
+    // A verified open deck is a mixing volume, not a closed room. Only
+    // divide the former estimate if the whole set of measured deck
+    // intervals is unambiguous and every adjacent pair has a real route.
+    bool Decks(float datum) {
+        if(ramps.empty() || zones.size()!=1 || Enclosed())return false;
+        std::vector<std::pair<float,float>> levels;
+        for(const auto& r:ramps) {
+            if(r.part!=ramps.front().part || !(r.lower<r.lowerRoof && r.lowerRoof<=r.upper &&
+               r.upper<r.upperRoof && r.height>0 && r.width>0 && r.run>0) ||
+               !std::isfinite(r.lower+r.lowerRoof+r.upper+r.upperRoof+r.width+r.height+r.run))return false;
+            levels.emplace_back(r.lower,r.lowerRoof);levels.emplace_back(r.upper,r.upperRoof);
+        }
+        std::sort(levels.begin(),levels.end());
+        levels.erase(std::unique(levels.begin(),levels.end()),levels.end());
+        for(std::size_t i=1;i<levels.size();++i) {
+            if(levels[i-1].second>levels[i].first)return false;
+            if(std::none_of(ramps.begin(),ramps.end(),[&](const RampLink& r) {
+                return r.lower==levels[i-1].first && r.upper==levels[i].first;
+            }))return false;
+        }
+        zones.clear();
+        for(const auto& level:levels) {
+            auto& z=zones.emplace_back();
+            z.bottom=level.first;z.top=level.second;
+            z.layer=atmo::LayerAt(.5f*(z.bottom+z.top)+datum);
+            z.x0=box.x0;z.x1=box.x1;z.z0=box.z0;z.z1=box.z1;
+        }
+        return true;
+    }
+    void ConnectDecks() {
+        for(const auto& r:ramps) {
+            const auto find=[&](float floor) {
+                return std::size_t(std::find_if(zones.begin(),zones.end(),
+                    [&](const Zone& zone){return zone.bottom==floor;})-zones.begin());
+            };
+            const auto a=find(r.lower),b=find(r.upper);
+            if(a>=zones.size() || b>=zones.size() || a==b)continue;
+            // The geometric throat is perpendicular to the incline. Two
+            // equal-area samples at their actual vertical centroids allow
+            // counterflow. The same orifice coefficient is used as for
+            // intact doors. This is not a horizontal GPU window jet.
+            const double cosine=r.run/std::hypot(double(r.run),double(r.upperRoof)-r.lowerRoof);
+            Port p{};p.part=r.part;p.cd=.62;p.area=.5*r.width*r.height*cosine;
+            p.shape.center[0]=r.x;p.shape.center[2]=r.z;
+            p.shape.center[1]=.5f*(r.lowerRoof+r.upperRoof-r.height);
+            p.shape.halfHeight=float(.25*r.height*cosine*cosine);
+            passages.push_back({p,a,b});passages.back().ramp=&r;
+        }
+    }
     // A verified aperture through the slab that actually split the room
     // connects its two neighbours. Do not classify a recessed facade or
     // an unrelated thin fitting as an indoor connection.
@@ -248,6 +300,7 @@ struct Building {
                 zones.push_back(std::move(other));changed=true;
             }
         }
+        if(!ramps.empty() && !Decks(datum))ramps.clear();
         for(auto& r:zones) {
             r.volume=(std::max)(1.f,(r.top-r.bottom)*(r.x1-r.x0)*(r.z1-r.z0));
             if(!samePlace)continue;
@@ -517,7 +570,14 @@ struct Network {
                 face.rho=float(c.rho);
                 face.heat=float(c.temperature);
                 const double z=j.center[1]+(i ? j.halfHeight : -j.halfHeight);
-                face.neutral=(a.rho-c.rho)*room.layer.g*(z-.5*(room.bottom+room.top));
+                if(d.ramp) {
+                    // Pressures refer to different elevations. Subtract
+                    // each deck's own hydrostatic reference so resting
+                    // ISA air cannot drive a spurious chimney current.
+                    const auto& other=b.zones[d.b];
+                    face.neutral=(a.rho-room.layer.rho)*room.layer.g*(z-.5*(room.bottom+room.top))-
+                                 (c.rho-other.layer.rho)*other.layer.g*(z-.5*(other.bottom+other.top));
+                } else face.neutral=(a.rho-c.rho)*room.layer.g*(z-.5*(room.bottom+room.top));
             }
         }
         Solve(b);
@@ -541,24 +601,41 @@ struct Network {
         auto& stats=out.stats;
         auto emit=[&](const Port& w,std::size_t from,Passage* door) {
             bool moving=false;
+            const auto* ramp=door ? door->ramp : nullptr;
+            if(ramp) {
+                ++stats.rampLinks;stats.rampArea+=2*w.area;
+                const auto& low=b.zones[from];const auto& high=b.zones[door->b];
+                out.ramps.push_back({b.id,w.part,w.shape.center[0],w.shape.center[2],low.bottom,low.top,
+                    high.bottom,high.top,low.ports.size(),high.ports.size(),2*w.area,0,0,
+                    ramp->ux,ramp->uz,ramp->ascending,ramp->width,ramp->height,ramp->run});
+            }
+            else if(door)++stats.indoorLinks;
             auto& a=nodes[from];
             for(int k=0;k<2;++k) {
                 const auto& f=w.halves[k];
                 const double delta=a.p-(door ? nodes[door->b].p : 0.)-f.neutral;
                 const auto jet=Stream(w,k,delta,a.rho,float(a.temperature));
-                out.vents.push_back({b.id,w.part,jet,door!=nullptr,b.zones[from].chamber,
+                if(!ramp)out.vents.push_back({b.id,w.part,jet,door!=nullptr,b.zones[from].chamber,
                                      door ? b.zones[door->b].chamber : 0u});
                 const double amount=w.area*jet.speed*(jet.speed>0 ? a.rho : f.rho);
                 a.balance+=amount;
                 if(door) {
                     nodes[door->b].balance-=amount;
                     door->flux[k]=amount;
-                    stats.interRoomMass+=std::abs(amount)*dt;
+                    if(ramp) {
+                        stats.rampMass+=std::abs(amount)*dt;
+                        auto& path=out.ramps.back();
+                        path.speed[k]=jet.speed;path.heat[k]=jet.heat;
+                        if(amount>0)path.up+=amount*dt;
+                        else path.down-=amount*dt;
+                    } else stats.interRoomMass+=std::abs(amount)*dt;
                     if(amount>0)nodes[door->b].incoming+=amount;
                 } else if(amount<0)a.ambient-=amount*f.heat;
                 if(amount<0)a.incoming-=amount;
-                moving|=std::abs(jet.speed)>.005f;
-                stats.maxWindowSpeed=(std::max)(stats.maxWindowSpeed,std::abs(jet.speed));
+                if(!ramp) {
+                    moving|=std::abs(jet.speed)>.005f;
+                    stats.maxWindowSpeed=(std::max)(stats.maxWindowSpeed,std::abs(jet.speed));
+                }
             }
             if(moving)++stats.flowing;
         };
@@ -566,11 +643,25 @@ struct Network {
             for(const auto& w:b.zones[i].ports)emit(w,i,nullptr);
         for(auto& d:b.passages)emit(d.port,d.a,&d);
         for(const auto& n:nodes)stats.maxImbalance=(std::max)(stats.maxImbalance,float(std::abs(n.balance)));
-        stats.indoorLinks+=static_cast<unsigned>(b.passages.size());
         if(!(dt>0))return;
-        // Implicit upwind mixing. The donor's temperature is shared by
-        // both rooms on every iteration and all rooms advance together.
-        for(int pass=0;pass<48;++pass) {
+        // Implicit upwind mixing. Each room retains m/(m+dt*in)
+        // of its initial air. The infinity norm of the iteration matrix
+        // is at most one minus the smallest retained fraction, even in
+        // a closed cycle. Bound the error of the new iterate by both the
+        // propagated input range and the measured change divided by that
+        // fraction. A long passage cannot stop at a fixed room count.
+        constexpr double precision=1.e-7;
+        double bound=90.,retained=1.; // all initial anomalies lie in [-30,60] K
+        for(std::size_t i=0;i<nodes.size();++i) {
+            auto& n=nodes[i];
+            // The pressure workspaces are no longer live. The diagonal
+            // and RHS below both refer to the same implicit exchange.
+            const double mass=n.rho*b.zones[i].volume;
+            n.diagonal=mass+dt*n.incoming;
+            n.base=mass*b.zones[i].heat;
+            retained=(std::min)(retained,mass/n.diagonal);
+        }
+        for(;;) {
             for(auto& n:nodes)n.energy=n.ambient;
             for(const auto& d:b.passages) {
                 auto& a=nodes[d.a];auto& c=nodes[d.b];
@@ -580,14 +671,12 @@ struct Network {
                 }
             }
             double error=0;
-            for(std::size_t i=0;i<nodes.size();++i) {
-                auto& n=nodes[i];const auto& room=b.zones[i];
-                if(!(n.incoming>0))continue;
-                const double m=n.rho*room.volume;
-                const double computed=(m*room.heat+dt*n.energy)/(m+dt*n.incoming);
+            for(auto& n:nodes)if(n.incoming>0) {
+                const double computed=(n.base+dt*n.energy)/n.diagonal;
                 error=(std::max)(error,std::abs(n.temperature-computed));n.temperature=computed;
             }
-            if(error<1.e-7)break;
+            bound-=bound*retained;
+            if(error<=precision*retained || bound<=precision)break;
         }
         for(std::size_t i=0;i<nodes.size();++i)b.zones[i].heat=float(nodes[i].temperature);
     }
@@ -613,6 +702,20 @@ class RoomDistribution {
             const double u=t-start,m=length/size;
             const double b=u>0 && u<length ? 1. : (u==0 || u==length ? .5 : 0.);
             return {b,m,t<=0 || t>=size ? 0. : std::clamp(u,0.,double(length))-m*t};
+        }
+        // Exact sum of the same band translated by a constant pitch.
+        // Count the whole openings to the left and evaluate the one
+        // interval (or common boundary) containing the sample.
+        Section Row(double t,double size,float next,unsigned repeats) const noexcept {
+            const double step=double(next)-start,pitch=std::abs(step);
+            const double origin=step<0 ? start+step*(repeats-1) : start;
+            const double count=std::clamp(std::floor((t-origin)/pitch),0.,double(repeats-1));
+            const double u=t-(origin+count*pitch);
+            const double mean=double(length)*repeats/size;
+            const bool shared=pitch==length && ((u==0 && count>0) || (u==length && count+1<repeats));
+            const double b=(u>0 && u<length) || shared ? 1. : (u==0 || u==length) ? .5 : 0.;
+            const double filled=count*length+std::clamp(u,0.,double(length));
+            return {b,mean,t<=0 || t>=size ? 0. : filled-mean*t};
         }
     };
     struct Profile {
@@ -640,9 +743,35 @@ class RoomDistribution {
             return true;
         }
     };
-    struct Range {std::size_t first=0,end=0;bool regular=true;};
+    struct Range {std::size_t first=0,end=0;bool regular=true;unsigned repeats=1;};
+    static_assert(sizeof(std::size_t)<8 || sizeof(Range)==24,"repeat count fits the existing room stride");
     std::vector<Profile> faces;
     std::vector<Range> rooms;
+    // Compress only a provably identical repeated sequence of signed
+    // profiles. Check every face, including the last. Any unequal speed,
+    // stagger, overlap or missing opening keeps the direct evaluation.
+    unsigned Repeats(const Range& r) const noexcept {
+        const auto count=r.end-r.first;
+        if(count<64 || count>(std::numeric_limits<unsigned>::max)())return 1;
+        const auto* p=faces.data()+r.first;
+        const auto same=[](const Profile& a,const Profile& b) {
+            return a.alongX==b.alongX && a.outward==b.outward && a.speed==b.speed &&
+                   a.invReach2==b.invReach2 && a.horizontal.length==b.horizontal.length &&
+                   a.vertical.start==b.vertical.start && a.vertical.length==b.vertical.length;
+        };
+        std::size_t stride=1;
+        while(stride<=count/4 && !same(p[0],p[stride]))++stride;
+        if(stride>count/4 || count%stride)return 1;
+        for(std::size_t i=0;i<stride;++i) {
+            const auto& seed=p[i];
+            const double start=seed.horizontal.start;
+            const double step=double(p[i+stride].horizontal.start)-start;
+            if(std::abs(step)<seed.horizontal.length)return 1;
+            for(std::size_t j=i+stride,k=1;j<count;j+=stride,++k)
+                if(!same(seed,p[j]) || p[j].horizontal.start!=start+step*double(k))return 1;
+        }
+        return static_cast<unsigned>(count/stride);
+    }
 public:
     explicit RoomDistribution(Snapshot& snapshot) {
         const auto& bounds=*snapshot.chambers;
@@ -666,8 +795,9 @@ public:
             project(v.negative,v.jet,1.f);
             project(v.positive,v.jet,-1.f);
         }
-        for(const auto& room:rooms)if(room.end!=room.first) {
+        for(auto& room:rooms)if(room.end!=room.first) {
             if(!room.regular){++snapshot.stats.irregularRooms;continue;}
+            room.repeats=Repeats(room);
             ++snapshot.stats.spatialRooms;
             snapshot.stats.spatialFaces+=room.end-room.first;
         }
@@ -679,13 +809,17 @@ public:
         const double x=r.ax*px+r.az*pz-r.x0,z=r.ax*pz-r.az*px-r.z0,y=py-r.bottom;
         const double dx=r.x1-r.x0,dz=r.z1-r.z0,dy=r.top-r.bottom;
         double vx=0,vy=0,vz=0;
-        for(auto i=range.first;i<range.end;++i) {
+        const auto count=range.end-range.first;
+        const auto stride=range.repeats==1 ? count : count/range.repeats;
+        for(auto i=range.first;i<range.first+stride;++i) {
             const auto& face=faces[i];
             if(!face.speed)continue;
             const double depth=face.alongX ? dx : dz;
             const double pos=face.alongX ? x : z;
             const double d=std::clamp(face.outward>0 ? depth-pos : pos,0.,depth);
-            const auto a=face.horizontal.At(face.alongX ? z : x,face.alongX ? dz : dx);
+            const auto tangent=face.alongX ? z : x,span=face.alongX ? dz : dx;
+            const auto a=range.repeats==1 ? face.horizontal.At(tangent,span) :
+                         face.horizontal.Row(tangent,span,faces[i+stride].horizontal.start,range.repeats);
             const auto b=face.vertical.At(y,dy);
             // d increases inward. g decays on the jet's throw length
             // and reaches zero on the opposite wall. The normal velocity
@@ -828,7 +962,15 @@ bool Snapshot::SharesAir(const float* listener,const float* cell) const noexcept
     if(!listener || !cell || !Finite(listener) || !Finite(cell))return false;
     const auto room=ChamberAt(listener[0],listener[1],listener[2]);
     if(room!=ChamberAt(cell[0],cell[1],cell[2]))return false;
-    return room || !through || through->SameSection(listener,cell);
+    if(room)return true;
+    if(stats.sealedHalls && BlockedByHall(listener,cell))return false;
+    if(rampIndex) {
+        double a[3]{},b[3]{};
+        const auto* from=RampAt(listener[0],listener[1],listener[2],a);
+        const auto* to=RampAt(cell[0],cell[1],cell[2],b);
+        if(from!=to || (from && (a[1]<0)!=(b[1]<0)))return false;
+    }
+    return !through || through->SameSection(listener,cell);
 }
 
 bool ThroughVelocity(const Snapshot& snapshot,float x,float y,float z,Value& air) noexcept {
@@ -846,7 +988,7 @@ struct VentSolver::State {
     std::vector<Building> buildings;
     std::unordered_map<std::uint64_t,std::size_t> index;
     FootprintIndex blocks;
-    std::shared_ptr<const FootprintIndex> chamberIndex;
+    std::shared_ptr<const FootprintIndex> chamberIndex,rampIndex;
     struct Pair {const Port* a;const Port* b;atmo::AirLayer layer;};
     std::vector<Pair> pairs;
     std::size_t aligned=0;
@@ -904,11 +1046,36 @@ struct VentSolver::State {
         }
         for(const auto& b:source->blocks)if(b.half[1]<=.55f && Valid(b))
             if(auto* p=Lookup(b.building))p->Floor(b,origin);
+        for(const auto& r:source->ramps)if(auto* b=Lookup(r.building)) {
+            // Exclude an intruding, separately placed object even if the
+            // original mesh and its own movable neighbours were clear.
+            bool clear=true;
+            for(const auto& p:source->blocks) {
+                if(p.building==r.building)continue;
+                const float y=p.center[1]-origin[1];
+                if(y+p.half[1]<=r.lower || y-p.half[1]>=r.upperRoof)continue;
+                const float x=p.center[0]-origin[0]-r.x,z=p.center[2]-origin[2]-r.z;
+                const float a=std::abs(r.ux*p.axisX[0]+r.uz*p.axisX[2]);
+                const float c=std::abs(r.ux*p.axisX[2]-r.uz*p.axisX[0]);
+                if(std::abs(r.ux*x+r.uz*z)<.5f*r.width+a*p.half[0]+c*p.half[2] &&
+                   std::abs(r.ux*z-r.uz*x)<.5f*r.run+c*p.half[0]+a*p.half[2]){clear=false;break;}
+            }
+            if(clear && b->measured)b->ramps.push_back(r);
+        }
+        // A parallel route can replace a blocked one. Losing the only
+        // link to a storey must not silently attach its exterior windows
+        // to whichever surviving deck happens to be nearest.
+        for(const auto& r:source->ramps)if(auto* b=Lookup(r.building)) {
+            if(!b->ramps.empty() && std::none_of(b->ramps.begin(),b->ramps.end(),[&](const RampLink& live) {
+                return live.lower==r.lower && live.upper==r.upper && live.lowerRoof==r.lowerRoof &&
+                       live.upperRoof==r.upperRoof && live.part==r.part;
+            }))b->ramps.clear();
+        }
         std::shared_ptr<std::vector<Chamber>> planes;
         for(auto& b:buildings) {
             b.Divide(old ? old->Lookup(b.id) : nullptr,datum);
             // Opening-only volume estimates cannot prove a solid wall.
-            if(!b.measured || (b.zones.size()<2 && !b.Enclosed()))continue;
+            if(!b.measured || !b.ramps.empty() || (b.zones.size()<2 && !b.Enclosed()))continue;
             if(!planes)planes=std::make_shared<std::vector<Chamber>>();
             for(auto& r:b.zones) {
                 planes->push_back({b.ax,b.az,r.x0,r.x1,r.z0,r.z1,r.bottom,r.top,r.volume});
@@ -951,6 +1118,7 @@ struct VentSolver::State {
             if(!b->Link(w))room->ports.push_back(w);
             ++open;
         }
+        for(auto& b:buildings)if(!b.ramps.empty())b.ConnectDecks();
         // Both mouths must be live in this exact publication. The port
         // vectors are now fixed until the next opening refresh.
         if(!aligned || !open)return;
@@ -996,6 +1164,7 @@ struct VentSolver::State {
             auto& b=buildings[i];
             if(!b.Contains(q[0],q[1],q[2]))return;
             Zone* const r=b.Find(q[0],q[1],q[2]);
+            if(r && !b.ramps.empty() && (q[1]<r->bottom || q[1]>r->top))return;
             if(r && (!best || r->volume<best->volume || (r->volume==best->volume && i<ordinal))) {
                 best=r;ordinal=i;
             }
@@ -1015,17 +1184,21 @@ struct VentSolver::State {
         }
     }
 };
+float VentSolver::Interval(float elapsed) noexcept {
+    return std::isfinite(elapsed) ? std::clamp(elapsed,0.f,2.f) : 0.f;
+}
 VentSolver::VentSolver()=default;
 VentSolver::~VentSolver()=default;
 VentSolver::VentSolver(VentSolver&&) noexcept=default;
 VentSolver& VentSolver::operator=(VentSolver&&) noexcept=default;
 void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snapshot& output) {
     output.vents.clear();output.chambers.reset();output.chamberIndex.reset();output.roomAir.clear();output.indoor.reset();
-    output.through.reset();
+    output.through.reset();output.ramps.clear();output.rampIndex.reset();
     auto& stats=output.stats;
     stats.apertures=stats.open=stats.flowing=0;
     stats.maxWindowSpeed=stats.maxImbalance=0.f;
     stats.indoorLinks=stats.pressureRooms=0;stats.interRoomMass=0;
+    stats.deckZones=stats.rampLinks=0;stats.rampArea=stats.rampMass=0;
     stats.spatialRooms=stats.spatialFaces=stats.irregularRooms=0;
     stats.alignedPairs=stats.clearPairs=stats.throughPairs=0;stats.throughMassRate=0;
     stats.sealedHalls=stats.sealedPanes=0;stats.sealedVolume=0;
@@ -1050,7 +1223,7 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     if(s.chambers)output.roomAir.resize(s.chambers->size());
     stats.apertures=s.apertures;stats.open=s.open;
     output.vents.reserve(2ull*s.open);
-    const float dt=std::isfinite(input.dt) ? std::clamp(input.dt,0.f,2.f) : 0.f;
+    const float dt=Interval(input.dt);
     if(dt>0) {
         // Building fabric slowly cools the air; ventilation below removes
         // a separate, measured amount of heat determined by intake mass.
@@ -1063,11 +1236,25 @@ void VentSolver::Step(const Input& input,const std::vector<float>& pressure,Snap
     }
     for(auto& b:s.buildings) {
         stats.pressureRooms+=static_cast<unsigned>(b.zones.size());
+        if(!b.ramps.empty())stats.deckZones+=static_cast<unsigned>(b.zones.size());
         if(b.passages.empty()) {
             for(auto& room:b.zones)Exchange(room,b.id,*output.grid,pressure,dt,output);
         } else s.network.Step(b,*output.grid,pressure,dt,output);
         if(s.chambers)for(const auto& r:b.zones)if(r.chamber)
             output.roomAir[r.chamber-1].heat=r.heat;
+    }
+    if(!output.ramps.empty()) {
+        if(!s.rampIndex) {
+            auto cells=std::make_shared<FootprintIndex>();
+            cells->Build(output.ramps.size(),[&](std::size_t i) {
+                const auto& path=output.ramps[i];
+                const float u=path.ux*path.x+path.uz*path.z,v=path.ux*path.z-path.uz*path.x;
+                const float w=.5f*path.width,d=.5f*path.run;
+                return FootprintIndex::Bounds{path.ux,path.uz,u-w,u+w,v-d,v+d};
+            });
+            s.rampIndex=std::move(cells);
+        }
+        output.rampIndex=s.rampIndex;
     }
     stats.sealedHalls=s.sealed.size();
     stats.pressureRooms+=static_cast<unsigned>(s.sealed.size());

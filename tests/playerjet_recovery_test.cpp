@@ -110,9 +110,24 @@ bool CameraRay(float*,float*) noexcept { MissingRecoveryDependency();return fals
 void SetObjectTeam(unsigned char*,std::int32_t) noexcept { MissingRecoveryDependency(); }
 float ShieldBlock(const unsigned char*,float*) noexcept { MissingRecoveryDependency();return 0.0f; }
 bool JetMotionProps(void*) noexcept { MissingRecoveryDependency();return false; }
-JetBody BomberBody(const unsigned char*) noexcept { MissingRecoveryDependency();return JetBody{}; }
-PluginBody BodyOf(const void*) noexcept {if(rescueChoiceScenario)return PluginBody::jet;MissingRecoveryDependency();return PluginBody{};}
-float BodyMark(const void*) noexcept {if(rescueChoiceScenario)return pjet::MarkOf(jet::Body::fighter);if(!ramScenario)MissingRecoveryDependency();return ramMass.mark;}
+bool classifyAirframe=false;
+PluginBody classifiedBody=PluginBody::none;
+float classifiedMark=0.f;
+JetBody BomberBody(const unsigned char*) noexcept {
+    if(classifyAirframe)return JetBody::kind;
+    MissingRecoveryDependency();return JetBody{};
+}
+PluginBody BodyOf(const void*) noexcept {
+    if(classifyAirframe)return classifiedBody;
+    if(rescueChoiceScenario)return PluginBody::jet;
+    MissingRecoveryDependency();return PluginBody{};
+}
+float BodyMark(const void*) noexcept {
+    if(classifyAirframe)return classifiedMark;
+    if(rescueChoiceScenario)return pjet::MarkOf(jet::Body::fighter);
+    if(!ramScenario)MissingRecoveryDependency();
+    return ramMass.mark;
+}
 bool Body506Ok() noexcept { MissingRecoveryDependency();return false; }
 bool Body506ReadsSolver() noexcept { MissingRecoveryDependency();return false; }
 bool ImpactDamage(const unsigned char*,const float*,float damage,float,const unsigned char*) noexcept {
@@ -351,6 +366,32 @@ int main() {
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2100000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     Check(image!=nullptr,"stand-in image allocated");
+    {
+        // Changing who may board is never a change of airframe. Native
+        // layout inspection is exercised by airframe_constructor_test.
+        classifyAirframe=true;
+        const bool wasAll=recoveryConfig.playerJetAll;
+        for(bool board:{false,true}) {
+            recoveryConfig.playerJetAll=board;
+            for(const auto& row:jet::kBodies) {
+                classifiedBody=row.mark>0.f ? PluginBody::jet : PluginBody::none;
+                classifiedMark=row.mark;
+                const bool wing=row.mark>0.f && jet::KindOf(row.role).flight==jet::FlightModel::wing;
+                Check(fixedwing::Wing(recoveryVehicle)==wing,"the aircraft's flight model is independent of boarding permission");
+                if(!board || row.hostile || row.mark==0.f)
+                    Check(!PlayerJetCraft(recoveryVehicle),"a flying NPC or rotor does not gain permission to board");
+            }
+            classifiedBody=PluginBody::playerJet;
+            for(float mark:{7201.f,7202.f,7201.5f,7202.5f,7299.f,0.f}) {
+                classifiedMark=mark;
+                const bool supported=mark==7201.f || mark==7202.f;
+                Check(IsPlayerJet(recoveryVehicle)==supported && fixedwing::Wing(recoveryVehicle)==supported,
+                      "only an exact player aircraft mark selects fixed-wing controls");
+            }
+        }
+        recoveryConfig.playerJetAll=wasAll;
+        classifyAirframe=false;
+    }
     Put<const void*>(recoveryVehicle,kSelfCtrl,recoveryCtrl);Put<int>(recoveryCtrl,8,1);
     Put<int>(recoveryCtrl,12,1);
     alignas(16) unsigned char humanCtrl[16]{};

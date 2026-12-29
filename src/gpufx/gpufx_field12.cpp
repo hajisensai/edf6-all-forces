@@ -1,4 +1,6 @@
 #include "gpufx_field12.h"
+#include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -146,11 +148,11 @@ struct Renderer::Impl {
     UINT64 serial=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
-    ~Impl() noexcept {
-        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(device->GetDeviceRemovedReason()) &&
-           SUCCEEDED(graphics->GetDeviceRemovedReason())) {
-            context->Flush();done->SetEventOnCompletion(serial,nullptr);
-        }
+    retire12::ReturnFence retirement;
+    bool recording=false;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        return !recording && retirement.Poll(current,owner.Get(),context.Get(),ready.Get(),
+                                              ready11.Get(),done.Get(),serial);
     }
     bool Check(HRESULT hr,const char* stage) noexcept {
         if(SUCCEEDED(hr))return true;
@@ -396,6 +398,7 @@ struct Renderer::Impl {
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
         context->Dispatch(kWords/64,layout.rows,1);
+        coverage::geometry::Pack(frame.compare);
         context->ClearState();
     }
     bool Execute(ID3D11Texture2D* target,UINT subresource,const Frame& frame,Stats& stats) noexcept {
@@ -423,6 +426,7 @@ struct Renderer::Impl {
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
+        retirement.touched=true;
         context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
@@ -430,11 +434,15 @@ struct Renderer::Impl {
         context->Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
+        if(!geometry12::Current()){stats.failure="offline session changed";return false;}
         queue->ExecuteCommandLists(1,lists);
-        if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
-        slot.complete=serial=next;
-        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        retirement.unconfirmed=true;
+        const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
+        if(signalled){slot.complete=serial=next;retirement.unconfirmed=false;}
+        const bool publish=signalled && Check(context->Wait(done11.Get(),serial),"field consumer wait");
+        if(publish)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        coverage::geometry::Submitted(coverage::geometry::field,UINT(frame.draws.size()),frame.compare,publish);
+        if(!publish)return false;
         if(frame.compare) {
             if(!Check(done->SetEventOnCompletion(serial,nullptr),"field probe completion") ||
                !Check(device->GetDeviceRemovedReason(),"field probe device"))return false;
@@ -453,7 +461,10 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-void Renderer::Reset() noexcept {state_.reset();}
+void Renderer::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
+void Renderer::Reset() noexcept {
+    if(state_ && !state_->recording && !state_.Retire(state_->owner.Get()))state_.Defer();
+}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
     if(frame.additional){stats.failure="field single depth transfer per view";return false;}
@@ -479,7 +490,8 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     if(d.MipLevels!=1 || slice>=d.ArraySize || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
     stats.slice=slice;
     const Key key{d.Width,d.Height,frame.raster,frame.test,frame.allowPaired};
-    if(state_ && state_->owner.Get()!=context)Reset();
+    if(state_ && state_->recording){stats.failure="nested field submission";return false;}
+    if(state_ && state_->owner.Get()!=context)state_.Defer();
     if(state_ && !state_->key.Same(key)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
             stats.failure="field resize pending";return false;
@@ -487,16 +499,18 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
         Reset();
     }
     if(!state_) {
-        state_.reset(new(std::nothrow) Impl);
-        if(!state_){stats.failure="field allocation";return false;}
+        if(!state_.Acquire(context)){stats.failure="field retirement capacity";return false;}
         state_->owner=context;state_->key=key;state_->Init(code);
     }
-    if(!state_->fault && state_->Execute(target.Get(),slice,frame,stats))return true;
+    state_->recording=true;
+    const bool executed=!state_->fault && state_->Execute(target.Get(),slice,frame,stats);
+    state_->recording=false;
+    if(executed)return true;
     if(state_->fault) {
         stats.failure=state_->fault;stats.error=state_->error;
         if(state_->device && (!state_->serial || state_->done->GetCompletedValue()>=state_->serial)) {
-            state_.reset(new(std::nothrow) Impl);
-            if(state_) {
+            Reset();
+            if(state_.Acquire(context)) {
                 state_->owner=context;state_->key=key;state_->fault=stats.failure;state_->error=stats.error;
             }
         }

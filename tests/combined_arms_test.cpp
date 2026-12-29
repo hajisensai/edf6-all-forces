@@ -216,6 +216,19 @@ void TestCsarStateMachine() {
     CHECK(st.phase == CsarPhase::arrived);
     StepCsar(st, true, kCsarPadX, kCsarPadZ, true, false, 0.5f);
     CHECK(st.phase == CsarPhase::idle);
+
+    // Between loss of one control block and binding the next, the host
+    // reports the old helicopter gone. The replacement inherits no job.
+    const CsarPhase phases[] = {CsarPhase::inbound, CsarPhase::waiting, CsarPhase::returning, CsarPhase::arrived};
+    for (const auto phase : phases) {
+        CHECK(RequestCsar(st, 50.f, 10.f, 200.f, "P1"));
+        st.phase=phase;st.waitSec=3.f;
+        StepCsar(st, false, 0.f, 0.f, false, false, .1f);
+        CHECK(st.phase==CsarPhase::idle && !st.requesterPuid[0] && st.waitSec==0.f);
+        CHECK(st.targetX==0.f && st.targetY==0.f && st.targetZ==0.f);
+        StepCsar(st, true, 50.f, 200.f, true, true, .1f);
+        CHECK(st.phase==CsarPhase::idle);
+    }
 }
 
 void TestFarpTransferAndNoDownedRespawn() {

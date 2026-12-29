@@ -2,6 +2,7 @@
 #if defined(EDF6VehicleCrew_EXPORTS)
 #include "close_combat.h"
 #endif
+#include "frame_material_redirect.h"
 #include "native_bone_range.h"
 #include "native_bone_upload.h"
 #include "native_bone_record.h"
@@ -82,6 +83,8 @@ constexpr unsigned kUpdateBuffer=0x113D240;
 constexpr unsigned kWrites[]={0x1116A9E,0x113F470,0x113F886,0x113F8ED,0x113F932};
 using UpdateBuffer=void(__fastcall*)(void*,void*,unsigned,const void*,const void*,unsigned,unsigned);
 std::unique_ptr<UploadHistory> paletteHistory;
+static_assert(kWrites[0]==0x1116A9E);
+std::atomic<const unsigned char*> mapWriteThunk{nullptr};
 thread_local UploadHistory* viewHistory=nullptr;
 std::atomic<bool> paletteViewOwned{false};
 std::atomic<std::uint64_t> paletteInterference{0};
@@ -109,11 +112,14 @@ void AttachHistory() noexcept {
            image+site+5+edf::At<std::int32_t>(image,site+1)!=image+kUpdateBuffer)return;
     std::unique_ptr<UploadHistory> fresh(new(std::nothrow) UploadHistory);
     if(!fresh)return;
+    const unsigned char* installedMapWrite=nullptr;
     for(const unsigned site:kWrites) {
         bool changed=false;
         if(!edf::RedirectCall(image+site,image+kUpdateBuffer,reinterpret_cast<void*>(&ObserveWrite),changed) || !changed)return;
+        if(site==kWrites[0])installedMapWrite=pacing::MaterialThunk(image+site);
     }
     paletteHistory=std::move(fresh);
+    mapWriteThunk.store(installedMapWrite,std::memory_order_release);
 }
 
 // A cache hit suppresses only an identical complete write on this same
@@ -352,6 +358,11 @@ bool InstallNativePoseSync() noexcept {
     Log("BONES scene record lookahead=%d",scene ? 1 : 0);
 #endif
     return true;
+}
+
+bool PaletteWriteRedirect(unsigned site,const unsigned char* thunk,const void* callback) noexcept {
+    return site==kWrites[0] && thunk && thunk==mapWriteThunk.load(std::memory_order_acquire) &&
+           callback==reinterpret_cast<const void*>(&ObserveWrite);
 }
 
 bool InstallNativePalette() noexcept {

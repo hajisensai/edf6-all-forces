@@ -38,6 +38,21 @@ unsigned SeatCount(const unsigned char* vehicle) noexcept {
 bool RedirectCall(unsigned char*,void*,void*,bool&,edf::Claim,const char*) noexcept { return false; }
 }
 namespace crew::gpufx { void ObserveSurface(ID3D11DeviceContext*,int) noexcept {} }
+namespace crew::mesh12 {
+unsigned opaqueInstalled=0,opaqueEnded=0;
+void OpaqueEndInstalled() noexcept {++opaqueInstalled;}
+void EndOpaque() noexcept {++opaqueEnded;}
+}
+namespace {
+unsigned stockPassEnds=0,closedAtStockEnd=0;
+const void* stockPassOwner=nullptr;
+int stockPassStage=-1;
+void __fastcall RecordPassEnd(void* owner,int stage) {
+    ++stockPassEnds;
+    closedAtStockEnd=crew::mesh12::opaqueEnded;
+    stockPassOwner=owner;stockPassStage=stage;
+}
+}
 namespace crew::thermal {
 bool WantsCapture() noexcept { return false; }
 void ObserveSurface(ID3D11DeviceContext*,int) noexcept {}
@@ -172,6 +187,17 @@ int main() {
     int batch=1,replacement=2;
     int failed=0;
     const auto check=[&](bool ok,const char* what){std::printf("%s %s\n",ok ? "ok" : "FAIL",what);if(!ok)++failed;};
+    {
+        // No camera owns this view. Even this early return must close
+        // pending colour work before the native queue starts to draw.
+        alignas(16) unsigned char drawSystem[0x180]{};
+        image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&RecordPassEnd)-kPassEnd);
+        PassEndHook(drawSystem,1);
+        image=nullptr;
+        check(mesh12::opaqueEnded==1 && closedAtStockEnd==1 && stockPassEnds==1 &&
+              stockPassOwner==drawSystem && stockPassStage==1 && !mesh12::opaqueInstalled,
+              "opaque work is closed once before native pass end without a selected camera");
+    }
     unsigned char nativeImage[1024]{};
     image=nativeImage;
     Put<void*>(weapon,0,nativeImage+64);Put<void*>(nativeImage,56,nativeImage+128);

@@ -109,16 +109,19 @@ struct Surface {
         if(z)dc->CopyResource(readZ.Get(),z.Get());
     }
 };
-bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,UINT pitch,UINT h) {
+bool Compare(ID3D11DeviceContext* dc,ID3D11Texture2D* a,ID3D11Texture2D* b,UINT pitch,UINT h,UINT64* diff=nullptr) {
     if(!a && !b)return true;
     CHECK(a && b);
     D3D11_MAPPED_SUBRESOURCE x{},y{};
     CALL(dc->Map(a,0,D3D11_MAP_READ,0,&x));
     CALL(dc->Map(b,0,D3D11_MAP_READ,0,&y));
     bool equal=true;
-    for(UINT i=0;i<h;++i)if(std::memcmp(static_cast<unsigned char*>(x.pData)+x.RowPitch*i,
-                                        static_cast<unsigned char*>(y.pData)+y.RowPitch*i,pitch)) {
-        std::printf("first different row %u\n",i);equal=false;break;
+    for(UINT i=0;i<h;++i) {
+        const auto* p=static_cast<const BYTE*>(x.pData)+x.RowPitch*i;
+        const auto* q=static_cast<const BYTE*>(y.pData)+y.RowPitch*i;
+        if(!std::memcmp(p,q,pitch))continue;
+        if(!diff){std::printf("first different row %u\n",i);equal=false;break;}
+        for(UINT j=0;j<pitch;++j)*diff+=p[j]!=q[j];
     }
     dc->Unmap(b,0);dc->Unmap(a,0);
     return equal;
@@ -251,6 +254,13 @@ struct Scene {
             if(consumer){DrawState(true);dc->Draw(6,0);}
             expected.Read(dc.Get());
             actual.Start(dc.Get(),pass);
+            UINT64 changed=0,changedZ=0;
+            if(seed==1) {
+                // Independent reference for the compact proof's byte totals.
+                actual.Read(dc.Get());
+                CHECK(Compare(dc.Get(),actual.readRgb.Get(),expected.readRgb.Get(),pitch,height,&changed));
+                CHECK(Compare(dc.Get(),actual.readZ.Get(),expected.readZ.Get(),width*4,height,&changedZ));
+            }
             DrawState();
             Evidence e{};
             if(!renderer.Take(dc.Get(),material.code,quad,true,e)) {
@@ -263,6 +273,9 @@ struct Scene {
                 CHECK(e.proof && e.Exact() && e.known && !e.committed && e.changed);
                 CHECK(!expected.z || e.changedZ);
                 CHECK(e.bytes==UINT64(pitch+(expected.z?width*4u:0u))*height);
+                CHECK(e.comparisons==(colour==DXGI_FORMAT_R16G16B16A16_FLOAT && depth==DXGI_FORMAT_D32_FLOAT?2u:0u));
+                CHECK(e.changed==changed && e.changedZ==changedZ);
+                std::printf("proof bytes=%llu checks=%u changed=%llu/%llu\n",e.bytes,e.comparisons,e.changed,e.changedZ);
                 ++references;
             } else {
                 CHECK(!e.proof && !e.bytes && e.known && e.committed);
@@ -334,6 +347,117 @@ struct Scene {
         dc->OMSetRenderTargets(0,nullptr,nullptr);
         return true;
     }
+    bool Alternating() {
+        static_assert(Compositor::capacity==4);
+        Surface expected,actual;
+        CHECK(expected.Make(dev.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_D32_FLOAT));
+        CHECK(actual.Make(dev.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_D32_FLOAT));
+        Compositor renderer;
+        FullQuad raised{};std::memcpy(raised,quad,sizeof(raised));
+        for(auto& pt:raised)pt.z=.5f;
+        const auto bind=[&](Surface& surface,UINT variant,UINT phase) {
+            surface.Start(dc.Get(),phase);DrawState();
+            if(variant==1)dc->OMSetBlendState(nullptr,nullptr,UINT_MAX);
+            if(variant==2) {
+                const D3D11_RECT clip{5,4,LONG(width)-11,LONG(height)-7};
+                dc->RSSetScissorRects(1,&clip);
+            }
+            if(variant==3) {
+                const UINT stride=20,base=0;
+                dc->IASetVertexBuffers(0,1,other.GetAddressOf(),&stride,&base);
+            }
+            if(variant==4) {
+                const D3D11_VIEWPORT view{0,0,float(width/2),float(height),0,1};
+                dc->RSSetViewports(1,&view);
+            }
+        };
+        const auto consume=[&](Surface& surface) {
+            DrawState(true);dc->Draw(6,0);surface.Read(dc.Get());
+        };
+        constexpr UINT order[]={0,1,0,1,0,1,2,0,3,2,1,3,4,1,0,3,2,0,1,2,3,4,3,2,1,0};
+        UINT first[4]{},last[4]{},calls[4]{},proofs=0,completed=0,overflow=0;
+        for(UINT n=0;n<std::size(order);++n) {
+            const UINT k=order[n];
+            Source(1+n%5);
+            bind(expected,k,n);dc->Draw(6,0);consume(expected);
+            bind(actual,k,n);
+            Evidence e{};
+            const auto& points=k==3?raised:quad;
+            const bool taken=renderer.Take(dc.Get(),material.code,points,true,e);
+            if(k==4) {
+                CHECK(!taken && e.saturated && !e.key && !e.issued && !e.consumed);
+                CHECK(renderer.Keys()==4 && renderer.Changes()==0);
+                dc->Draw(6,0);++overflow;
+            } else {
+                CHECK(taken && e.key==k+1 && e.consumed && e.directSource && !e.failure && !e.saturated);
+                if(!calls[k]) {
+                    CHECK(!e.cached && e.Exact() && !e.committed);
+                    first[k]=n+1;++proofs;
+                } else {
+                    CHECK(e.cached && e.committed && !e.proof && !e.bytes);
+                    ++completed;
+                }
+                last[k]=n+1;++calls[k];
+            }
+            consume(actual);
+            CHECK(Compare(dc.Get(),actual.readRgb.Get(),expected.readRgb.Get(),width*8,height));
+            CHECK(Compare(dc.Get(),actual.readZ.Get(),expected.readZ.Get(),width*4,height));
+        }
+        CHECK(proofs==4 && overflow==2 && completed==20);
+        for(UINT i=0;i<4;++i) {
+            const auto* h=renderer.History(i+1);
+            CHECK(h && h->calls==calls[i] && h->first==first[i] && h->last==last[i]);
+            CHECK(h->proofs==1 && h->approved && h->submitted==calls[i]-1 && h->refused==0);
+            CHECK(h->blend==UINT(i!=1) && h->reused==h->submitted);
+            std::printf("UI12 key=%u blend=%u first=%llu last=%llu calls=%llu proofs=%llu published=%llu\n",
+                        i+1,h->blend,h->first,h->last,h->calls,h->proofs,h->submitted);
+        }
+        CHECK(!renderer.History(0) && !renderer.History(5));
+        // Reject a stale call before recording. Also revoke between queue
+        // submission and the D3D11 copy, leaving one original for the caller.
+        bind(actual,0,1);
+        Evidence stale{};
+        const Permit invalid{[](UINT64) noexcept {return false;},9};
+        CHECK(!renderer.Take(dc.Get(),material.code,quad,true,stale,invalid));
+        CHECK(stale.hr==E_ABORT && !stale.issued && !stale.consumed);
+        bind(expected,0,1);dc->Draw(6,0);consume(expected);
+        bind(actual,0,1);
+        static unsigned checks=0;
+        const Permit revoke{[](UINT64 n) noexcept {return ++checks<n;},3};
+        CHECK(!renderer.Take(dc.Get(),material.code,quad,true,stale,revoke));
+        CHECK(stale.hr==E_ABORT && stale.issued && !stale.consumed && !stale.committed);
+        dc->Draw(6,0);consume(actual);
+        CHECK(Compare(dc.Get(),actual.readRgb.Get(),expected.readRgb.Get(),width*8,height));
+        CHECK(Compare(dc.Get(),actual.readZ.Get(),expected.readZ.Get(),width*4,height));
+        // Replacing the producer invalidates every slot that held the old
+        // shared import, even if that slot is not currently selected.
+        D3D11_TEXTURE2D_DESC t{};texture->GetDesc(&t);
+        ComPtr<ID3D11Texture2D> next;
+        ComPtr<ID3D11ShaderResourceView> view;
+        CALL(dev->CreateTexture2D(&t,nullptr,&next));CHECK(crew::post12::AttachShared(next.Get()));
+        CALL(dev->CreateShaderResourceView(next.Get(),nullptr,&view));
+        dc->CopyResource(next.Get(),texture.Get());
+        for(UINT k=0;k<2;++k) {
+            bind(actual,k,1);dc->PSSetShaderResources(0,1,view.GetAddressOf());
+            Evidence e{};
+            CHECK(renderer.Take(dc.Get(),material.code,quad,true,e) && e.Exact() && !e.directSource);
+            CHECK(!e.cached && renderer.Changes()==1 && renderer.Keys()==k+1);
+            CHECK(renderer.History(k+1)->first==std::size(order)+k+2);
+        }
+        ComPtr<ID3D11DeviceContext> deferred;
+        CALL(dev->CreateDeferredContext(0,&deferred));
+        CHECK(!renderer.CanRetire(deferred.Get()) && !renderer.CanRetire(nullptr));
+        CHECK(!renderer.TryRetire(deferred.Get()));
+        if(!renderer.TryRetire(dc.Get())) {
+            actual.Read(dc.Get());
+            D3D11_MAPPED_SUBRESOURCE drain{};
+            CALL(dc->Map(actual.readRgb.Get(),0,D3D11_MAP_READ,0,&drain));dc->Unmap(actual.readRgb.Get(),0);
+            CHECK(renderer.TryRetire(dc.Get()));
+        }
+        CHECK(renderer.CanRetire(dc.Get()) && renderer.Reset() && renderer.Keys()==0 &&
+              renderer.Changes()==0 && !renderer.History(1));
+        return true;
+    }
     bool Refusals() {
         Compositor test;
         DrawState();
@@ -353,6 +477,21 @@ struct Scene {
         return true;
     }
 };
+bool Ledger() {
+    MaskHistory h{};
+    Evidence first{};first.proof=first.consumed=true;first.bytes=24;first.changed=12;
+    h.Record(17,true,first);
+    Evidence hit{};hit.committed=hit.reused=hit.consumed=true;
+    h.Record(82,true,hit);
+    h.Record(91,false,{});
+    CHECK(h.first==17 && h.last==91 && h.calls==3 && h.proofs==1 && h.submitted==1 &&
+          h.reused==1 && h.refused==1 && h.approved && !h.empty);
+    MaskHistory next{};
+    first.changed=0;next.Record(12,true,first);
+    CHECK(!next.approved && next.empty==1 && !next.submitted && next.proofs==1);
+    CHECK(h.approved && h.last==91);
+    return true;
+}
 } // namespace
 
 int wmain(int argc,wchar_t** argv) {
@@ -364,6 +503,7 @@ int wmain(int argc,wchar_t** argv) {
         else if(!std::wcscmp(argv[i],L"--native") && i+1<argc)path=argv[++i];
         else return 2;
     }
+    if(!Ledger())return 10;
     Material m;
     if(!m.Init(path))return 3;
     Scene s(m);
@@ -382,6 +522,7 @@ int wmain(int argc,wchar_t** argv) {
            !direct.Run(DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_D32_FLOAT,true))return 9;
         std::printf("UI12 source proof=%u committed=%u private transition and reset checked\n",
                     direct.references,direct.draws);
+        if(!direct.Alternating())return 11;
         direct.dc->ClearState();
     }
     s.dc->ClearState();

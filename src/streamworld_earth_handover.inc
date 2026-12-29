@@ -16,6 +16,7 @@ void ReplayEarthBlocks(EarthVisit& visit) {
         if(++added>=2 || TickUs()>=TickBudget()*.45)break;
     }
 }
+void ReportEmptySurvey() noexcept;
 void EarthStep() {
     if(!originKnown || !earthVisit || pendingFresh.load(std::memory_order_acquire) || InSession())return;
     auto& visit=*earthVisit;
@@ -85,5 +86,6 @@ void EarthStep() {
     DropEarth(job);
     Log("SWPROP Earth active=%u props=%zu previous=%zu states=%zu ground_blocks=%zu worker_index_ms=%.3f activate_us=%.1f",
         target.key,table ? table->Props() : 0,before,states.Count(),visit.live.count,preparedMs,(NowMs()-start)*1000.);
+    if(!target && !table && visit.world && visit.world->local)ReportEmptySurvey();
     ReplayEarthBlocks(visit);
 }

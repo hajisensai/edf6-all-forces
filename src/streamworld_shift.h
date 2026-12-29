@@ -3,6 +3,7 @@
 // alone. It places a parked tank, then shifts both Havok worlds (shiftWorld, write interface slot 76) and the game
 // side with them back and forth, and logs one SWSHIFT line a sample (tests/autopilot/streamworld_shift_analyze.py).
 #pragma once
+#include <cstdint>
 
 namespace crew {
 namespace streamworld {struct OriginEpoch;struct FlightBounds;namespace limits {struct Bodies;}}
@@ -32,6 +33,8 @@ bool StreamWorldShiftReady() noexcept;
 // convert that pose only, never the shared RMPA or an existing actor.
 bool InstallStreamWorldMissionPoints() noexcept;
 bool StreamWorldMissionPointsReady() noexcept;
+// Only for a verified script-owned creation pose on the standalone geographic range.
+void StreamWorldSeatCreation(float* pose,unsigned kind,std::uint64_t cellOrigin) noexcept;
 // Original FMEX instances only. Called with the stream's lock, including
 // the callbacks from the loader/destructor. The map owns their lifetime.
 void StreamWorldTrackPlaced(unsigned char* fmex,bool attached) noexcept;
@@ -46,6 +49,7 @@ struct ShiftDone {
     double watchedError=0.,historyError=0.,spanError=0.;
     unsigned historyModes[4]{},historyMoved=0,repeated=0;
     unsigned detached=0,detachedMoved=0,shared=0;
+    bool observeJourney=false;
     bool observeMotions=false;    // offline probe only, never used to accept or refuse a shift
 };   // out: bodies outside the box after it (0 is right); boxes: swshift::ShiftWorldBox
 // Everything of the game moved by `off` (m) at once: both physics worlds (their box written back round the new origin; a fixed

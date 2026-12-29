@@ -84,6 +84,7 @@ const unsigned char kCoRoutineSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x4
 using CoRoutineFn=void*(__fastcall*)(void*,const std::wstring*);
 CoRoutineFn realCoRoutine=nullptr;
 volatile LONG missionRow=-1,missionDifficulty=1;
+volatile LONG offlineMeasurement=0;
 volatile LONG stayInHq=0;   // "mission ... hq": the pack's mode and row made current, then the HQ menu itself (its pictures)
 volatile LONG rangeContent=-1;   // "mission range": the test range's content id read from the ini (-1: not asked)
 
@@ -1356,6 +1357,13 @@ DWORD WINAPI Loop(void*) {
 }
 }  // namespace
 
+// A device may be created before the game status singleton exists.
+// Only a pre-launch, hidden, offline mission is eligible at that point.
+extern "C" __declspec(dllexport) bool __cdecl EDF6Autopilot_OfflineRunV1() noexcept {
+    return InterlockedCompareExchange(&offlineMeasurement,0,0)==1 &&
+           InterlockedCompareExchange(&missionRow,0,0)>=0 && !InterlockedCompareExchange(&stayInHq,0,0);
+}
+
 extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!info)return false;
     started=GetTickCount64();
@@ -1393,7 +1401,8 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!realForeground)realForeground=&GetForegroundWindow;
     if(!realKeyboardState)realKeyboardState=&GetKeyboardState;
     if(!realKeyState)realKeyState=&GetKeyState;
-    Log("BACKGROUND window kept inactive and off screen: %d of 6 import slots",KeepWindowInactive(edf));
+    const int background=KeepWindowInactive(edf);
+    Log("BACKGROUND window kept inactive and off screen: %d of 6 import slots",background);
     Log("BACKGROUND user32 diverted in the whole process: %d entries (aliases once)",KeepDesktop());
     // Windows 11 throttles a process whose window is off screen / occluded: its timer resolution request is ignored
     // (Sleep back to 15.6 ms) and EcoQoS may slow its threads. A player's game is in front and never sees this; the
@@ -1405,9 +1414,11 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     const BOOL unthrottled=SetProcessInformation(GetCurrentProcess(),ProcessPowerThrottling,&throttle,sizeof(throttle));
     Log("BACKGROUND power throttling off (timer resolution kept, no EcoQoS)=%d (error %lu)",unthrottled ? 1 : 0,
         unthrottled ? 0ul : GetLastError());
-    Log("HOOK createCoRoutine=%d",HookCoRoutine());
+    const bool routine=HookCoRoutine();
+    Log("HOOK createCoRoutine=%d",routine);
     LogMemory("load");
     PollCommand();   // a mission asked before the launch, before the script's main loop runs
+    if(background==6 && routine && missionRow>=0 && !stayInHq)InterlockedExchange(&offlineMeasurement,1);
     CloseHandle(CreateThread(nullptr,0,&Loop,nullptr,0,nullptr));
     return true;
 }

@@ -1,5 +1,19 @@
 #include "gpufx.h"
 #include "gpufx_post12.h"
+#include "gpufx_layer12.h"
+#include "gpufx_ao12.h"
+#include "../render_coverage.h"
+#include "gpufx_lighting12.h"
+#include "gpufx_compute12.h"
+#include "gpufx_sky12.h"
+#include "gpufx_leaf12.h"
+#include "gpufx_plant12_game.h"
+#include "gpufx_marks12.h"
+#include "gpufx_retire12.h"
+#include "gpufx_cluster12.h"
+#include "gpufx_decal12.h"
+#include "gpufx_fxaa12.h"
+#include "../netprobe.h"
 #include "gpufx_field12_game.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_field_color12_batch.h"
@@ -202,7 +216,9 @@ DWORD WINAPI FlipbookThread(void*) {
 }
 
 // ---- render thread ----
-std::atomic<bool> installed{false};
+std::atomic<bool> installed{false},coverageOffline{false};
+// Game-thread lifetime: the final mission tick must not re-arm a released scene.
+bool sceneReleased=false;
 Renderer renderer;
 ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
@@ -326,6 +342,7 @@ bool AppendBatch(NativeBatch&& b) noexcept {
     return true;
 }
 std::atomic<bool> probeReset{false};
+std::atomic<std::uint64_t> publishedRayGeneration{1};
 
 double NowMs() noexcept {
     static const double perTick=[]{LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000.0/static_cast<double>(f.QuadPart);}();
@@ -633,6 +650,7 @@ struct StockProfile {
     // The last resolved view: per bucket the draws, the cards, the GPU ms and the PS invocations.
     int draws[kBuckets]{},cardsDone[kBuckets]{};double ms[kBuckets]{},pixels[kBuckets]{};bool have=false;
     bool Make(ID3D11DeviceContext* context) noexcept {
+        if(coverage::Requested())return false;
         if(disjoint)return true;
         if(failed)return false;
         ComPtr<ID3D11Device> device;context->GetDevice(&device);
@@ -2864,9 +2882,29 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12);
+        if(Cfg().enabled && Cfg().nativePlant12)
+            InstallNativePlant12(true);
+        if(Cfg().enabled && Cfg().nativeMarks12 && Cfg().nativeDecal12)
+            InstallNativeMarks12(true);
+        if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
+            Cfg().nativeMesh12,Cfg().nativeInterface12,
+            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
+        if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
+            Log("RENDER DX12 layers disabled: alpha or history contract differs");
+        if(Cfg().enabled && Cfg().nativeSky12 && !InstallNativeSky12(true))
+            Log("RENDER DX12 sky unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeAO12 && !InstallNativeAO12(true))
+            Log("RENDER DX12 AO unavailable: original binding or program mismatch");
+        if(Cfg().enabled && Cfg().nativeDecal12 && !InstallNativeDecal12(true))
+            Log("RENDER DX12 decals unavailable: program or setup mismatch");
+        if(Cfg().enabled && Cfg().nativeCluster12 && !InstallNativeCluster12(true))
+            Log("RENDER DX12 light clusters unavailable: input bindings or program mismatch");
+        if(Cfg().enabled && Cfg().nativeLighting12 && !InstallNativeLighting12(true))
+            Log("RENDER DX12 lighting unavailable: dispatch or program mismatch");
+        if(Cfg().enabled && Cfg().nativeFXAA12 && !InstallNativeFXAA12(true))
+            Log("RENDER DX12 FXAA unavailable: draw or program mismatch");
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
         if(c.enabled) {
@@ -2877,6 +2915,8 @@ bool Install() noexcept {
             InstallAtmosphere();
             const bool efs=InstallEfs();
             nativepool::InstallPool();
+            if(Cfg().nativeLeaf12 && !InstallNativeLeaf12(true))
+                Log("RENDER DX12 foliage unavailable: input bindings or builder changed");
             Log("GPUFX efs quad draw EDF+%X (slot EDF+%X): %s",kEfsQuadDraw,kEfsQuadSlot,efs ? "hooked" : "not as expected; stays stock");
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
@@ -2892,6 +2932,31 @@ bool Install() noexcept {
 }
 
 void Tick() noexcept {
+    const auto& sessionConfig=Cfg();
+    const bool cpuTrace=sessionConfig.debug && coverage::Requested();
+    const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
+    const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
+        sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
+        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 ||
+        (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
+    const bool debugSession=offline && cpuTrace;
+    coverageOffline.store(debugSession,std::memory_order_release);
+    coverage::Tick(debugSession);
+    compute12::SetOffline(wantCompute && offline);
+    const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
+    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || debugDraw) && offline);
+    SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
+    SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
+    SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);
+    SetNativeMarks12Offline(sessionConfig.nativeMarks12 && sessionConfig.nativeDecal12 && offline);
+    SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
+    SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
+    SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
+    SetNativeCluster12Offline(sessionConfig.nativeCluster12 && offline);
+    SetNativeDecal12Offline(sessionConfig.nativeDecal12 && offline);
+    SetNativeFXAA12Offline(sessionConfig.nativeFXAA12 && offline);
     const ULONGLONG frame=GameFrame();
     if(ticked==frame)return;
     ticked=frame;
@@ -3114,7 +3179,41 @@ void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float
     ReleaseSRWLockExclusive(&eventLock);
 }
 
+void RevokeScene() noexcept {
+    // No COM or fence waits on the simulation thread. Render callbacks retire
+    // idle resources after the last accepted work has completed.
+    sceneReleased=true;
+    coverageOffline.store(false,std::memory_order_release);
+    coverage::Tick(false);
+    compute12::SetOffline(false);
+    SetNativeMesh12Offline(false);
+    ui12::SetOffline(false);
+    SetNativeSky12Offline(false);
+    SetNativeLeaf12Offline(false);
+    SetNativePlant12Offline(false);
+    SetNativeMarks12Offline(false);
+    SetNativeLayer12Offline(false);
+    SetNativeAO12Offline(false);
+    SetNativeLighting12Offline(false);
+    SetNativeCluster12Offline(false);
+    SetNativeDecal12Offline(false);
+    SetNativeFXAA12Offline(false);
+    RevokeCloudScene();
+    ResetNativePost12();
+}
+
 void Reset() noexcept {
+    RevokeScene();
+    ResetNativeLayer12();
+    ResetNativeAO12();
+    ResetNativeSky12();
+    ResetNativeLeaf12();
+    ResetNativePlant12();
+    ResetNativeMarks12();
+    ResetNativeLighting12();
+    ResetNativeCluster12();
+    ResetNativeDecal12();
+    ResetNativeFXAA12();
     fieldcolor::RequestReset();
     ui12::RequestReset();
     mesh12::RequestReset();
@@ -3154,6 +3253,7 @@ void Reset() noexcept {
     publishedLights.clear();publishedBounce.clear();
     publishedWater.clear();publishedSky={};sky={};waterGrid.reset();
     localWeather.reset();publishedWeather={};
+    publishedRayGeneration.fetch_add(1,std::memory_order_release);
     publishedSocks={};
     publishedWetness=wetGround=0.f;
     WeatherSync::Clear();WeatherSync::rain=0;WeatherSync::shower=0;
@@ -3166,6 +3266,7 @@ void Reset() noexcept {
     wakePuffs.store(0,std::memory_order_relaxed);wakeHeat.store(0,std::memory_order_relaxed);
     shapes::Clear();
     probeReset.store(true,std::memory_order_release);
+    sceneReleased=false;
 }
 
 void QueueLight(const float pos[3],float radius,const float color[3],float ttl,int curve,
@@ -3179,6 +3280,14 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
+    retire12::Sweep(context);
+    renderer.RetireCloudScene(context);
+    if(retire12::Changed() && Cfg().debug) {
+        retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
+            Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",
+                v.channel,v.id,v.capacity,v.created,v.released,v.deferred,v.collected,v.full,v.failed);
+        });
+    }
     BeginNativeField12View();
     // Discard captures before the first stock draw on the replacement device. In particular the first
     // trail must stay stock until its shaders and the new device's bindings have both been acquired.
@@ -3189,6 +3298,16 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         worldContext=context;
         renderer.Reset();
         ResetNativePost12();
+        ResetNativeLayer12();
+        ResetNativeAO12();
+        ResetNativeSky12();
+        ResetNativeLeaf12();
+        ResetNativePlant12();
+        ResetNativeMarks12();
+        ResetNativeLighting12();
+        ResetNativeCluster12();
+        ResetNativeDecal12();
+        ResetNativeFXAA12();
         fade=FadeReader{};
         stockProfile=StockProfile{};
         efsGeoms.clear();efsSystem.Reset();efsTextureChain=0;
@@ -3198,6 +3317,8 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     }
     nativepool::Begin(context);
     currentView=view;inWorld=MainView(view);observed=false;
+    if(inWorld && context && context==worldContext.Get() && coverageOffline.load(std::memory_order_acquire))
+        coverage::World(context,true);
     D3D11_VIEWPORT area{};
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);
@@ -3208,7 +3329,7 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;
     litCapture.Reset();
     ClearCollected();
-    if(inWorld && optProbe.load(std::memory_order_relaxed))stockProfile.ViewBegins(context);
+    if(inWorld && optProbe.load(std::memory_order_relaxed) && !coverage::Requested())stockProfile.ViewBegins(context);
 }
 
 void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
@@ -3254,8 +3375,14 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     } laser;
     if(!installed.load(std::memory_order_acquire) || view!=currentView || !inWorld) {inWorld=false;return;}
     inWorld=false;
-    stockProfile.ViewEnds(context);
+    if(!coverage::Requested())stockProfile.ViewEnds(context);
     if(probeReset.exchange(false,std::memory_order_acq_rel)){probe=Probe{};efsProbe=EfsProbe{};trailProbe=TrailProbe{};}
+    // Poll old uploads even on a disabled view. A reset can also occur
+    // between this early check and the locked publication handoff below.
+    static thread_local std::uint64_t sceneGeneration=0;
+    const auto announced=publishedRayGeneration.load(std::memory_order_acquire);
+    renderer.RetireRayScene(sceneGeneration!=announced);
+    sceneGeneration=announced;
     const bool enabled=optEnabled.load(std::memory_order_relaxed);
     const bool wantProbe=optProbe.load(std::memory_order_relaxed);
     if(!context){ClearCollected();return;}
@@ -3292,6 +3419,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         std::memcpy(renderSim.moved,publishedMoved,sizeof(renderSim.moved));
         if(publishedRecords)renderRecords->Take(*publishedRecords);
         if(renderDescVersion!=publishedDescVersion){renderDescs.assign(publishedDescs.begin(),publishedDescs.end());renderDescVersion=publishedDescVersion;}
+        const auto captured=publishedRayGeneration.load(std::memory_order_relaxed);
         vp.wetness=publishedWetness;
         vp.eyeIndex=At<unsigned>(view,0);
         vp.rayMode=enabled && vp.eyeIndex<2 ? optRayMode.load(std::memory_order_relaxed) : 0;
@@ -3303,7 +3431,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             vp.geometry=vp.worldSnapshot->data();
             vp.triangleCount=static_cast<unsigned>(vp.worldSnapshot->size());
         }
-        if(actors){vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
+        if(actors){vp.actorSnapshot=actors;vp.actors=actors->data();vp.actorCount=static_cast<unsigned>(actors->size());}
         renderSim.fields=optAir.load(std::memory_order_relaxed) ? publishedWeather.count : 0u;
         renderSim.ambient=publishedWeather.ambient;
         for(unsigned i=0;i<2;++i)renderSim.walls[i]=i<renderSim.fields ? publishedWeather.field[i] : boundary::Mask{};
@@ -3335,6 +3463,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
         float anchorNow[3];std::memcpy(anchorNow,anchorShared,sizeof(anchorNow));
         ReleaseSRWLockExclusive(&publishLock);
+        if(captured!=sceneGeneration) {
+            renderer.RetireRayScene(true);
+            sceneGeneration=captured;
+        }
         renderSim.descs=renderDescs.data();renderSim.descCount=static_cast<int>(renderDescs.size());renderSim.descVersion=renderDescVersion;
         renderSim.records=renderRecords->Records().data();renderSim.recordCount=static_cast<int>(renderRecords->Records().size());
         renderSim.clear=renderRecords->Clear();
@@ -3439,7 +3571,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         }
         Stats st{};
         bool drew=false;
-        vp.profile=optProbe.load(std::memory_order_relaxed);
+        vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
@@ -3483,18 +3615,38 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             deliveredAir=st.air;ReleaseSRWLockExclusive(&windLock);
         }
         if(vp.rayMode) {
-            struct Counts {unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;bool reported=false;};
+            using Status=rays::Composition;
+            struct Counts {
+                unsigned frames=0,queue=0,done=0,age=0,rebuilds=0,peak=0,actorPeak=0,actorFrames=0;
+                unsigned reasons[static_cast<unsigned>(Status::count)]{};
+                std::uint64_t generation=0;
+                float maxLag=0;
+                bool reported=false;
+            };
             static thread_local Counts counters[2];
             auto& m=counters[vp.eyeIndex];
+            if(m.generation!=sceneGeneration){m={};m.generation=sceneGeneration;}
             m.frames++;m.queue+=st.rayQueued;m.done+=st.rayComposed;m.age+=st.rayAge;
             m.rebuilds+=st.rayRebuilt;m.peak=(std::max)(m.peak,vp.triangleCount);
             m.actorPeak=(std::max)(m.actorPeak,vp.actorCount);
             m.actorFrames+=(vp.actorCount && st.rayQueued) ? 1u : 0u;
+            ++m.reasons[static_cast<unsigned>(st.rayStatus)];
+            m.maxLag=(std::max)(m.maxLag,st.rayLag);
             if(m.frames==600 || (!m.reported && (st.rayFailure || st.rayComposed))) {
                 Log("GPUFX DXR mode=%d view=%u frames=%u queued=%u composed=%u ageSum=%u extra=%u %s hr=%08lX worldBuilds=%u peakExtra=%u actorPeak=%u actorFrames=%u",
                     vp.rayMode,vp.eyeIndex,m.frames,m.queue,m.done,m.age,vp.triangleCount,
                     st.rayFailure ? st.rayFailure : st.rayComposed ? "active" : "fallback",st.rayError,m.rebuilds,m.peak,m.actorPeak,m.actorFrames);
-                m={};m.reported=true;
+                const auto reason=[&](Status code){return m.reasons[static_cast<unsigned>(code)];};
+                Log("GPUFX DXR composition view=%u frames=%u unavailable=%u startup=%u busy=%u prepareFailed=%u noInput=%u rejected=%u noHistory=%u clockReversed=%u expired=%u originChanged=%u mapFailed=%u composed=%u maxLagMs=%.3f",
+                    vp.eyeIndex,m.frames,reason(Status::unavailable),reason(Status::startup),reason(Status::busy),
+                    reason(Status::prepareFailed),reason(Status::noInput),reason(Status::rejected),reason(Status::noHistory),
+                    reason(Status::clockReversed),reason(Status::expired),reason(Status::originChanged),reason(Status::mapFailed),
+                    reason(Status::composed),m.maxLag*1000.f);
+                const auto& ac=st.actorCoverage;
+                Log("GPUFX DXR bone totals view=%u requested=%llu submitted=%llu completed=%llu extra=%llu extraCompleted=%llu lost=%llu expanded=%llu limited=%llu peak=%u capacity=%u grows=%llu allocFailures=%llu extraUploadBytes=%llu",
+                    vp.eyeIndex,ac.requested,ac.submitted,ac.completed,ac.extra,ac.extraCompleted,ac.lost,ac.expanded,ac.limited,ac.peak,ac.capacity,
+                    ac.grownSlots,ac.allocationFailures,ac.extraUploadBytes);
+                m={};m.generation=sceneGeneration;m.reported=true;
             }
         }
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
@@ -3549,7 +3701,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
                 "lit 0xA40 %.3f %d %d %.2f, efs %.3f %d %d %.2f, trails %.3f %d %d %.2f",sp.ms[1],sp.draws[1],sp.cardsDone[1],sp.pixels[1]/screen,
                 sp.ms[2],sp.draws[2],sp.cardsDone[2],sp.pixels[2]/screen,sp.ms[3],sp.draws[3],sp.cardsDone[3],sp.pixels[3]/screen,sp.ms[4],sp.draws[4],
                 sp.cardsDone[4],sp.pixels[4]/screen,sp.ms[5],sp.draws[5],sp.cardsDone[5],sp.pixels[5]/screen);
-            if(stockProfile.state==0)stockProfile.state=1;
+            if(stockProfile.state==0 && !coverage::Requested())stockProfile.state=1;
         }
         const float* P=vp.proj;const float* V=vp.view;
         Log("GPUFX   P=[%.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.6f %.4f | %.4f %.4f %.6f %.4f] jitter x %.6f..%.6f y %.6f..%.6f",

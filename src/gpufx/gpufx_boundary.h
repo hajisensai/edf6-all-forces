@@ -14,6 +14,42 @@
 namespace crew::gpufx::boundary {
 inline constexpr unsigned kWidth=32,kHeight=16,kDepth=32;
 inline constexpr int kViews=2;
+
+// Horizontal support in a one-metre cell, integrated along the actual
+// finite opening. Used by the CPU audit of the GPU readback. Along the
+// major tangent axis, blend box and tent kernels with the absolute slope.
+// Both translate to a partition of unity on the cell lattice. The minor
+// axis uses a tent. Thus the sum over unoccluded cells is the true width,
+// even on a diagonal, and an axial window retains the original box rule.
+inline float WindowWidth(float x,float z,float nx,float nz,float halfWidth) noexcept {
+    const float length2=nx*nx+nz*nz;
+    if(!(halfWidth>0 && length2>.99f && length2<1.01f) || !std::isfinite(x+z+nx+nz+halfWidth))return 0;
+    if(nx==0 || nz==0) {
+        const float across=std::abs(x*nz-z*nx);
+        const float span=std::clamp((std::min)(2.f*halfWidth,halfWidth+.5f-across),0.f,1.f);
+        return span*std::clamp(1.f-std::abs(x*nx+z*nz),0.f,1.f);
+    }
+    const bool alongX=std::abs(nz)>std::abs(nx);
+    const float q=alongX ? x : z,p=alongX ? z : x;
+    const float major=std::abs(alongX ? nz : nx);
+    const float slope=alongX ? -nx/nz : -nz/nx;
+    const float r=std::abs(slope),a=(slope<0 ? -1.f : 1.f)*(p-slope*q);
+    const float lo=(std::max)({-1.f,q-halfWidth*major,(-1.f-a)/r});
+    const float hi=(std::min)({ 1.f,q+halfWidth*major,( 1.f-a)/r});
+    if(!(hi>lo))return 0;
+    // Zeroth and first moments of the mixed major-axis weight. Split
+    // at the apex so the minor weight is linear on either side.
+    const auto moments=[&](float u) {
+        const float c=std::clamp(u,-.5f,.5f),v=std::abs(u);
+        return std::array<float,2>{
+            (1.f-r)*c+r*u*(1.f-.5f*v),
+            (1.f-r)*.5f*c*c+r*u*u*(.5f-v/3.f)};
+    };
+    const auto start=moments(lo),mid=moments(std::clamp(-a/r,lo,hi)),end=moments(hi);
+    const float lower=(1.f+a)*(mid[0]-start[0])+r*(mid[1]-start[1]);
+    const float upper=(1.f-a)*(end[0]-mid[0])-r*(end[1]-mid[1]);
+    return std::clamp((lower+upper)/major,0.f,1.f);
+}
 struct Mask {
     float base[3]{}; // cell-centre coordinates in the current local world
     unsigned count=0;
@@ -37,22 +73,28 @@ struct Mask {
         const unsigned before=count;
         for(const auto& j:vents.jets) {
             if(!count)break;
-            const float x=j.center[0]-base[0],y=j.center[1]-base[1],z=j.center[2]-base[2];
-            const float a=j.normal[0],b=j.normal[2];
+            const double x=double(j.center[0])-base[0],y=double(j.center[1])-base[1],z=double(j.center[2])-base[2];
+            const double a=j.normal[0],b=j.normal[2];
             if(!std::isfinite(x+y+z+a+b+j.halfWidth+j.halfHeight) ||
-               !(a*a+b*b>.96f && a*a+b*b<1.04f && j.halfWidth>0.f && j.halfHeight>0.f))continue;
-            const float normal=.52f*(std::fabs(a)+std::fabs(b))+.03f;
-            const float lateral=j.halfWidth+.49f,vertical=j.halfHeight+.49f;
-            const float ex=normal*std::fabs(a)+lateral*std::fabs(b);
-            const float ez=normal*std::fabs(b)+lateral*std::fabs(a);
-            const auto lower=[](float n,int extent){return static_cast<int>(std::ceil(std::clamp(n,0.f,float(extent))));};
-            const auto upper=[](float n,int extent){return static_cast<int>(std::floor(std::clamp(n,-1.f,float(extent-1))));};
-            const int x0=lower(x-ex,kWidth),x1=upper(x+ex,kWidth);
-            const int y0=lower(y-vertical,kHeight),y1=upper(y+vertical,kHeight);
-            const int z0=lower(z-ez,kDepth),z1=upper(z+ez,kDepth);
+               !(a*a+b*b>.96 && a*a+b*b<1.04 && j.halfWidth>0.f && j.halfHeight>0.f))continue;
+            // Exact separating axes for a finite horizontal segment and
+            // a one-metre square: X, Z and the aperture normal. An end
+            // point or corner alone has zero area. A plane lying exactly
+            // on an axial cell face spans both adjacent voxels.
+            const auto first=[](double p,int n,bool strict) {
+                return int(std::clamp(strict ? std::floor(p)+1 : std::ceil(p),0.,double(n)));
+            };
+            const auto last=[](double p,int n,bool strict) {
+                return int(std::clamp(strict ? std::ceil(p)-1 : std::floor(p),-1.,double(n-1)));
+            };
+            const double ex=.5+std::abs(b)*j.halfWidth,ez=.5+std::abs(a)*j.halfWidth;
+            const double ey=.5+j.halfHeight,normal=.5*(std::abs(a)+std::abs(b));
+            const int x0=first(x-ex,kWidth,b!=0),x1=last(x+ex,kWidth,b!=0);
+            const int y0=first(y-ey,kHeight,true),y1=last(y+ey,kHeight,true);
+            const int z0=first(z-ez,kDepth,a!=0),z1=last(z+ez,kDepth,a!=0);
+            if(y0>y1)continue;
             for(int iz=z0;iz<=z1;++iz)for(int ix=x0;ix<=x1;++ix) {
-                const float u=float(ix)-x,v=float(iz)-z;
-                if(std::fabs(u*a+v*b)>normal || std::fabs(u*b-v*a)>lateral)continue;
+                if(a && b && std::abs((ix-x)*a+(iz-z)*b)>=normal)continue;
                 for(int iy=y0;iy<=y1;++iy) {
                     auto& w=bits[iy+iz*kHeight];
                     const auto bit=1u<<ix;
@@ -109,6 +151,92 @@ struct Mask {
     }
 };
 static_assert(sizeof(Mask)==2064);
+inline bool Observable(const Mask& mask,const float* normal,int x,int y,int z) noexcept {
+    return Mask::Inside(x,y,z) && !mask.Solid(x,y,z) &&
+           !(normal[0] && mask.Solid(x+1,y,z)) && !(normal[2] && mask.Solid(x,y,z+1));
+}
+inline float WindowFactor(const Mask& cells,const windflow::Jet& j,int i,int k,int l) noexcept {
+    if(!(std::abs(j.speed)>.0001f && j.reach>=1.f && j.halfHeight>0.f))return 0;
+    const float x=cells.base[0]+i,y=cells.base[1]+k,z=cells.base[2]+l;
+    const float vertical=std::clamp((std::min)(2.f*j.halfHeight,j.halfHeight+.5f-std::abs(y-j.center[1])),0.f,1.f);
+    if(!vertical)return 0;
+    const auto* n=j.normal;
+    const float dx=x-j.center[0],dz=z-j.center[2];
+    const float along=dx*n[0]+dz*n[2];
+    if(std::abs(along)>std::abs(n[0])+std::abs(n[2]))return 0;
+    const float plane[]={x-along*n[0],y,z-along*n[2]};
+    if(cells.Contains(plane))return 0;
+    return WindowWidth(dx,dz,n[0],n[2],j.halfWidth)*vertical;
+}
+struct WindowChoice {
+    const windflow::Jet* jet=nullptr; // borrowed during this survey only
+    int cell[3]{};
+};
+// A diagnostic on the real primary grid needs a supported, unmasked
+// receiving cell, not just an opening intersecting a workgroup bound.
+// Scan all active jets; this selection never filters the uploaded list.
+inline WindowChoice PlayerWindow(const Mask& mask,const windflow::Ventilation& vents) noexcept {
+    WindowChoice choice{};
+    float best=0;
+    for(const auto& j:vents.jets) {
+        const float nx=j.normal[0],nz=j.normal[2];
+        if(!(j.halfWidth>0 && j.halfHeight>0 && j.reach>=1.f && std::abs(j.speed)>.0001f) ||
+           !std::isfinite(j.center[0]+j.center[1]+j.center[2]+j.halfWidth+j.halfHeight+nx+nz+j.speed))continue;
+        const float half[]={std::abs(nz)*j.halfWidth+1.f,j.halfHeight+.5f,std::abs(nx)*j.halfWidth+1.f};
+        const int size[]={int(kWidth),int(kHeight),int(kDepth)};
+        int lo[3],hi[3];
+        for(unsigned d=0;d<3;++d) {
+            const float c=j.center[d]-mask.base[d];
+            lo[d]=int(std::ceil(std::clamp(c-half[d],0.f,float(size[d]))));
+            hi[d]=int(std::floor(std::clamp(c+half[d],-1.f,float(size[d]-1))));
+        }
+        for(int z=lo[2];z<=hi[2];++z)for(int y=lo[1];y<=hi[1];++y)for(int x=lo[0];x<=hi[0];++x) {
+            if(!Observable(mask,j.normal,x,y,z))continue;
+            const float score=std::abs(j.speed)*WindowFactor(mask,j,x,y,z);
+            if(score>best){best=score;choice={&j,{x,y,z}};}
+        }
+    }
+    return choice;
+}
+// Only a probe uses this independent CPU evaluation. If all contributing
+// normals are parallel, a control sample's scalar projection is sufficient
+// to predict the live velocity shift, including the two window halves.
+// The regular player grid can carry previous residual velocity. Its
+// blocked components stay unauditable. Only a clean, reset diagnostic
+// grid may use the blocked components of its measured GPU residual.
+struct WindowResponse {
+    float gain=0,target=0;
+    unsigned contributing=0,closedAxes=0;
+    bool auditable=false;
+};
+inline WindowResponse Response(const windflow::WindowProbe& probe,bool isolated=false) noexcept {
+    WindowResponse out{};
+    if(!probe.walls)return out;
+    const auto& cells=*probe.walls;
+    const auto& n=probe.target.normal;
+    const auto* q=probe.cell;
+    if(!Mask::Inside(q[0],q[1],q[2]) || cells.Solid(q[0],q[1],q[2]))return out;
+    const bool closedX=cells.Solid(q[0]+1,q[1],q[2]),closedZ=cells.Solid(q[0],q[1],q[2]+1);
+    out.closedAxes=(closedX ? 1u:0u)|(closedZ ? 2u:0u);
+    if((probe.player || !isolated) && ((n[0] && closedX) || (n[2] && closedZ)))return out;
+    const float visible=(closedX ? 0.f : n[0]*n[0])+(closedZ ? 0.f : n[2]*n[2]);
+    if(!(visible>0.f))return out;
+    double weight=0,sum=0;
+    for(const auto& j:probe.local.jets) {
+        const float factor=WindowFactor(cells,j,q[0],q[1],q[2]);
+        if(!(factor>0))continue;
+        const auto* m=j.normal;
+        const bool same=m[0]==n[0] && m[2]==n[2];
+        if(!same && (m[0]!=-n[0] || m[2]!=-n[2]))return out;
+        sum+=double(factor)*(same ? j.speed : -j.speed);
+        weight+=factor;++out.contributing;
+    }
+    if(weight>0) {
+        out.gain=float((std::min)(1.,weight)*visible);
+        out.target=float(sum/weight);out.auditable=true;
+    }
+    return out;
+}
 struct Sample {
     float hit[3]{},normal[3]{},at=-100.f;
     bool valid=false;
@@ -196,9 +324,11 @@ public:
             s.valid=true;
         }
     }
-    Environment Build(const float* eye,float now,const float* wind,Mask& out,std::vector<rays::Triangle>* mesh) const {
+    Environment Build(const float* eye,float now,const float* wind,Mask& out,std::vector<rays::Triangle>* mesh,
+                      bool centerProbe=false) const {
         out={};
-        for(int j=0;j<3;++j)out.base[j]=std::floor(eye[j])-(j==1 ? 6.f : 16.f);
+        for(int j=0;j<3;++j)out.base[j]=centerProbe ? eye[j]-(j==1 ? 7.f : 16.f)
+                                                    : std::floor(eye[j])-(j==1 ? 6.f : 16.f);
         Environment environment{};
         if(!initialized_)return environment;
         if(mesh)mesh->clear();

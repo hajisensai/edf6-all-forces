@@ -12,6 +12,8 @@ struct DetachOptions {
     float shatterSeconds=-1.f;
 };
 bool InstallBuildingMotion() noexcept;
+// Read-only identity of this module's verified, installed Unit pose writer.
+bool BuildingInstanceWriter(const void* table,const void* method) noexcept;
 // Queue a removed part at the transform passed to the native wreck builder.
 void BuildingCollisionRemoved(std::uint32_t record,const buildingdata::Part& part,const float* matrix) noexcept;
 bool DetachBuildingGroup(unsigned char* object,const buildingdata::Model& model,const buildingdata::Fragment& fragment,

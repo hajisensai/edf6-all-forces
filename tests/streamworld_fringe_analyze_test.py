@@ -58,6 +58,272 @@ class AirEvidence(unittest.TestCase):
         self.assertEqual(evidence['vents'], [])
         self.assertNotIn('sealed_halls', summary(AIR.splitlines())['air'][0])
 
+    def test_window_gpu_requires_paired_uncontaminated_readbacks(self):
+        from atmosphere_run import summary, window_gpu_evidence
+        base = AIR.splitlines()[0] + ' clear_pairs=1/2 through_pairs=1 through_kg_s=0.18'
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        sample = ('WIND gpu_window source=offline_secondary serial=77 building=12 part=0 center=(1.1,2.2,3.3) '
+                  'paired=1 player_domains=1 natural=0 nearby=9 mode=live unique=6 refs=41 '
+                  'masked=0 ready=1 clean=1 expected=-0.2 pre=-0.14 residual=-0.03 time=12.00')
+        off = (sample.replace('mode=live unique=6 refs=41', 'mode=control unique=0 refs=0')
+               .replace('pre=-0.14 residual=-0.03 time=12.00', 'pre=0.03 residual=0.00 time=12.06'))
+        first = [base, ear, sample, off]
+        second = [s.replace('serial=77', 'serial=78') for s in (sample, off)]
+        good = summary(first+second)
+        self.assertTrue(window_gpu_evidence(good))
+        self.assertFalse(window_gpu_evidence(good, True))
+        self.assertEqual(good['window_probe']['natural_player_peak'], 0)
+        self.assertFalse(window_gpu_evidence(summary(first+first)))
+        audited = [line + ' audit=1 contributing=2 gain=0.5 weighted=-0.31' for line in first[2:]+second]
+        evidence = summary(first[:2]+audited)
+        self.assertTrue(window_gpu_evidence(evidence))
+        self.assertEqual(evidence['window_probe']['compared'], 2)
+        self.assertEqual(evidence['window_probe']['mismatches'], 0)
+        wrong = summary(first[:2]+[line.replace('weighted=-0.31', 'weighted=-0.30') for line in audited])
+        self.assertFalse(window_gpu_evidence(wrong))
+        self.assertEqual(wrong['window_probe']['mismatches'], 2)
+        for bad in ('paired=0', 'clean=0', 'masked=1', 'player_domains=2', 'ready=0', 'residual=0.00',
+                    'pre=0.3', 'pre=nan', 'unique=0', 'building=13', 'source=natural'):
+            key = bad.split('=')[0]
+            import re
+            altered = re.sub(r'\b'+key+r'=\S+', bad, second[0])
+            self.assertFalse(window_gpu_evidence(summary(first+[altered, second[1]])), bad)
+
+    def test_player_window_requires_real_primary_cell_and_same_step_control(self):
+        from atmosphere_run import summary, player_window_evidence, window_gpu_evidence
+        import re
+        base = AIR.splitlines()[0]
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        sample = ('WIND gpu_player source=player_primary serial=77 building=12 part=0 center=(225.0,13.0,-316.0) '
+                  'paired=0 player_domains=1 cell=(25,3,4) base=(200,10,-320) normal=(1,0) half=(.5,.125) '
+                  'nearby=9 unique=6 refs=41 masked=0 ready=1 expected=-0.2 control=0.2 pre=0.1 '
+                  'residual=-0.03 time=12.00 audit=1 contributing=1 gain=.25 weighted=-.2')
+        first = [base, ear, sample]
+        second = sample.replace('serial=77', 'serial=78')
+        good = summary(first+[second])
+        self.assertTrue(player_window_evidence(good))
+        self.assertFalse(window_gpu_evidence(good))
+        self.assertEqual(good['player_window']['matched_serials'], 2)
+        self.assertFalse(player_window_evidence(summary([base, sample, second])))
+        self.assertFalse(player_window_evidence(summary(first+[sample])))
+        for bad in ('source=offline_secondary', 'masked=1', 'player_domains=2', 'ready=0', 'control=nan',
+                    'pre=0.11', 'pre=0.2', 'audit=0', 'unique=0', 'gain=0', 'contributing=7',
+                    'cell=(40,3,4)', 'cell=(24,10,4)', 'base=(1200,10,-320)', 'normal=(0,0)'):
+            altered = re.sub(r'\b'+bad.split('=')[0]+r'=\S+', bad, second)
+            self.assertFalse(player_window_evidence(summary(first+[altered])), bad)
+        wrong = summary(first+[second, second.replace('pre=0.1', 'pre=0.16')])
+        self.assertEqual(wrong['player_window']['mismatches'], 1)
+        self.assertFalse(player_window_evidence(wrong))
+        self.assertFalse(player_window_evidence(summary([ear, sample, second])))
+
+    def test_new_map_excludes_old_readbacks_and_listener_but_keeps_transition_errors(self):
+        from atmosphere_run import scene_ready, summary
+        old = ['GPUFX world map OLD:', 'WIND listener=0 gpu=1 rel=0.3',
+               'WIND map serial=321', 'WIND sources serial=321 eligible=8',
+               'WIND player_survey serial=321 supported=1', 'DXR device lost']
+        new = ['GPUFX world map NEW:', 'WIND map serial=323',
+               'WIND sources serial=323 eligible=4', 'WIND player_survey serial=323 supported=1']
+        rows = old+new+['WIND player_survey serial=322 supported=1', 'WIND sources serial=322 eligible=8']
+        self.assertFalse(scene_ready('\n'.join(rows).encode()))
+        self.assertTrue(scene_ready('\n'.join(rows+[old[1]]).encode()))
+        info = summary(rows)
+        self.assertEqual(info['maps'], ['NEW'])
+        self.assertEqual(info['problems'], ['DXR device lost'])
+        self.assertEqual(info['listener_updates'], 0)
+        self.assertEqual(info['player_window']['surveys'], 1)
+        self.assertEqual([s['serial'] for s in info['wind_sources']], [323])
+
+    def test_deck_transfer_requires_area_mass_timing_and_matching_primary(self):
+        from atmosphere_run import deck_evidence, summary
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        fields = [row+' rooms=2 imbalance=0.000001 deck_zones=2 ramp_links=1 ramp_m2=10.2 ramp_kg=0.012'
+                  for row in AIR.splitlines()]
+        ramp = ('WIND ramp serial=1 building=6526 part=0 x=-23 z=44 low=4 low_roof=7.2 high=8 high_roof=11.2 '
+                'low_open=3 high_open=2 area=10.2 up_kg=0.010 down_kg=0.002')
+        first, second = [ear, fields[0], ramp], [fields[1], ramp.replace('serial=1', 'serial=28')]
+        data = summary(first+second)
+        self.assertTrue(deck_evidence(data))
+        self.assertFalse(deck_evidence(data, True))
+        data['player_window']['matches'] = [dict(serial=i, building=6526, part=0) for i in (1, 28)]
+        self.assertTrue(deck_evidence(data, True))
+        data['player_window']['matches'][0]['part'] = 1
+        self.assertFalse(deck_evidence(data, True))
+        for invalid in (first, first+first, first+[second[0]], first+second+[second[1]], first[1:]+second,
+                        first+[second[0].replace('ramp_kg=0.012', 'ramp_kg=0.01'), second[1]],
+                        first+[second[0].replace('imbalance=0.000001', 'imbalance=0.1'), second[1]]):
+            self.assertFalse(deck_evidence(summary(invalid)))
+        for before, after in (('low_open=3', 'low_open=0'), ('high_open=2', 'high_open=0'),
+                              ('serial=28', 'serial=26'), ('high=8', 'high=6'), ('area=10.2', 'area=11.0'),
+                              ('up_kg=0.010', 'up_kg=nan'), ('building=6526', 'building=6527')):
+            self.assertFalse(deck_evidence(summary(first+[second[0], second[1].replace(before, after)])), after)
+
+    def test_ramp_field_requires_correct_direction_slope_area_and_temperature(self):
+        from atmosphere_run import ramp_field
+        link = dict(low_roof=3., high_roof=6., width=3., height=2., run=4., ux=1., uz=0., rising=-1.,
+                    area=4.8, v0=2., v1=2., t0=5., t1=3., vx=0., vy=2.25, vz=-3., excess=4.)
+        self.assertTrue(ramp_field(link))
+        for bad in (dict(vz=3.), dict(vy=-2.25), dict(rising=1.), dict(area=5.), dict(excess=2.),
+                    dict(t1=float('nan')), dict(run=0.), dict(ux=0.), dict(v1=-2.), dict(down_kg=.1)):
+            self.assertFalse(ramp_field({**link, **bad}), bad)
+        self.assertTrue(ramp_field({**link, 'v1': -2., 'vy': 0., 'vz': 0.}))
+
+    def test_secondary_occlusion_uses_real_component_residual_only_for_prediction(self):
+        from atmosphere_run import summary, window_gpu_evidence
+        base = AIR.splitlines()[0] + ' clear_pairs=1/2 through_pairs=1 through_kg_s=0.18'
+        ear = 'WIND listener=0 gpu=1 rel=0.3'
+        cell = ('WIND gpu_window source=offline_secondary serial=77 building=12 part=0 center=(1.1,2.2,3.3) '
+                'paired=1 player_domains=1 natural=0 nearby=2 masked=0 ready=1 clean=1 expected=3 '
+                'audit=1 contributing=1 gain=0.18 weighted=3 closed_axes=1 nx=0.8 nz=0.6 px=0 rx=-2 ')
+        live = cell+'mode=live unique=2 refs=4 pre=-0.24 residual=-1.12 time=23.00 pz=-0.4 rz=0.8'
+        off = cell+'mode=control unique=0 refs=0 pre=-0.6 residual=-1.54 time=23.06 pz=-1 rz=0.1'
+        first = [base, ear, live, off]
+        second = [r.replace('serial=77', 'serial=78') for r in (live, off)]
+        report = summary(first+second)
+        self.assertTrue(window_gpu_evidence(report))
+        self.assertTrue(window_gpu_evidence(report, True))
+        self.assertFalse(window_gpu_evidence(summary(first+first), True))
+        evidence = report['window_probe']
+        self.assertEqual((evidence['partial_compared'], evidence['invalid_vectors']), (2, 0))
+        entry = evidence['matches'][0]
+        self.assertEqual(entry['control_pre'], -.6)
+        self.assertEqual(entry['inferred_control_normal'], 1.)
+        self.assertAlmostEqual(entry['measured_delta'], .36)
+        self.assertAlmostEqual(entry['predicted_delta'], .36)
+        for before, after in (('px=0', 'px=1'), ('rx=-2', 'rx=nan'), ('closed_axes=1', 'closed_axes=2'),
+                              ('closed_axes=1', 'closed_axes=3'), ('clean=1', 'clean=0'),
+                              ('residual=-1.12', 'residual=-1.3'), ('rz=0.8', 'rz=0.0'), ('nx=0.8', 'nx=0.7')):
+            bad = summary(first+[second[0].replace(before, after), second[1]])
+            self.assertFalse(window_gpu_evidence(bad), after)
+        changed = second[0].replace('rx=-2', 'rx=-1.5').replace('residual=-1.12', 'residual=-0.72')
+        evidence = summary(first+[changed, second[1]])
+        self.assertFalse(window_gpu_evidence(evidence))
+        self.assertEqual(evidence['window_probe']['invalid_vectors'], 1)
+
+    def test_expanding_weather_field_separates_missing_and_failed_windows(self):
+        from atmosphere_run import summary, wind_growth_evidence
+        def field(serial, size):
+            return (f'WIND map serial={serial} grid=96x10x96 bounds=({-size//2},{-size//2},{size},{size}) '
+                    'terrain=9216/9216 obstacles=0 houses=0 open=0/0 flowing=0 lost=0 failures=0')
+
+        def impulses(serial, steps):
+            return (f'WIND sources serial={serial} steps={steps} eligible=2 overflow=1 peak_blocks=2 '
+                    'peak_state_bytes=172048 uncovered=0 no_receiver=0 source_J=100 applied_J=99 limited_J=1 '
+                    'roundoff_J=0 unprocessed=0 seam_J=2 seam_error_J=0 expired=0 continuity=1 streamed=1 generation=4')
+
+        carried = ('WIND expanded serial=21 previous=(1000,1000) bounds=(-700,-700,1400,1400) '
+                   'active=9 surveyed=500 asleep=10 restored=0 retained=6 '
+                   'carry_in_J=-20 carry_out_J=-20 carry_limited_J=0 carry_absolute_J=40 generation=4')
+        first = [field(1, 1000), impulses(1, 1)]
+        second = [field(27, 1400), impulses(27, 26)]
+        data = summary(first+[carried]+second)
+        self.assertTrue(wind_growth_evidence(data, True))
+        self.assertEqual(data['wind_continuity']['verified_steps'], 26)
+        self.assertEqual(data['wind_continuity']['verified_nonzero_carry'], 1)
+        self.assertEqual(data['problems'], [])
+        # A valid interval on each side must not hide a break in between.
+        gap = summary(first+[carried]+second+[field(58, 1400), impulses(58, 1), field(85, 1400), impulses(85, 27)])
+        self.assertFalse(wind_growth_evidence(gap))
+        self.assertEqual(gap['wind_continuity']['status'], 'partial')
+        self.assertEqual(gap['wind_continuity']['verified_steps'], 53)
+        self.assertEqual(gap['wind_continuity']['verified_intervals'], 2)
+        self.assertEqual(gap['problems'], [])
+        for bad in (first+second, first+[carried],
+                    first+[carried.replace('surveyed=500', 'surveyed=0')]+second,
+                    first+[carried, second[0], second[1].replace('generation=4', 'generation=5')],
+                    first+[carried, second[0], second[1].replace('steps=26', 'steps=1')],
+                    first+[carried, second[0], second[1].replace('applied_J=99', 'applied_J=nan')],
+                    first+[carried, second[0], second[1].replace('no_receiver=0', 'no_receiver=1')]):
+            out = summary(bad)
+            self.assertEqual(out['wind_continuity']['status'], 'partial')
+            self.assertFalse(wind_growth_evidence(out, True))
+        for bad in (first+[carried.replace('carry_out_J=-20', 'carry_out_J=-18')]+second,
+                    first+[carried.replace('(-700,-700', '(0,-700')]+second,
+                    first+[carried.replace('retained=6', 'retained=10')]+second,
+                    first+[carried, carried]+second,
+                    first+[carried, second[0], second[1].replace('applied_J=99', 'applied_J=98')],
+                    first+[carried, second[0], second[1].replace('unprocessed=0', 'unprocessed=2')],
+                    first+[carried, second[0], second[1].replace('uncovered=0', 'uncovered=1')]):
+            out = summary(bad)
+            self.assertEqual(out['wind_continuity']['status'], 'failed')
+            self.assertTrue(out['problems'])
+            self.assertFalse(wind_growth_evidence(out))
+        quiet = carried.replace('=-20', '=0').replace('=40 ', '=0 ')
+        silent = summary(first+[quiet]+second)
+        self.assertEqual(silent['wind_continuity']['status'], 'intervals_only')
+        self.assertFalse(wind_growth_evidence(silent))
+        limited = carried.replace('carry_out_J=-20', 'carry_out_J=-15').replace('carry_limited_J=0', 'carry_limited_J=-5')
+        constrained = summary(first+[limited]+second)
+        self.assertEqual(constrained['wind_continuity']['status'], 'limited')
+        self.assertFalse(wind_growth_evidence(constrained))
+        legacy = summary([r.split(' continuity=')[0] for r in first+second])
+        self.assertEqual(legacy['wind_continuity']['status'], 'legacy')
+        self.assertEqual(legacy['wind_continuity']['observed']['eligible'], 4)
+        self.assertFalse(wind_growth_evidence(legacy))
+        self.assertEqual(legacy['problems'], [])
+        self.assertEqual(summary([])['wind_continuity']['status'], 'unobserved')
+
+    def test_shared_face_energy_uses_joules_and_rejects_both_original_failures(self):
+        from atmosphere_run import seam_problem, summary, wind_numbers
+        # Original measured totals from two 26-step sections of the
+        # 516 km trace. These old samples have no low-word evidence.
+        samples = [(372, 2336646243.196505, 2336646285.077565, -41.881061, 7221121.533110, 383.897811),
+                   (398, 2537896653.846688, 2537896696.149120, -42.302433, 6569237.063997, 411.967088)]
+        lines = []
+        for serial, source, applied, rounding, q, error in samples:
+            lines += [f'WIND map serial={serial} grid=96x10x96 bounds=(-260970,-260970,521940,521940) '
+                      'terrain=9216/9216 obstacles=20 houses=11 open=0/0 flowing=0 lost=0 failures=0',
+                      f'WIND sources serial={serial} steps=26 eligible=7 overflow=0 uncovered=0 no_receiver=0 '
+                      f'source_J={source} applied_J={applied} limited_J=0 roundoff_J={rounding} unprocessed=0 '
+                      f'expired=0 seam_J={q} seam_error_J={error} continuity=1 streamed=1 generation=3']
+        result = summary(lines)
+        self.assertEqual(result['wind_continuity']['status'], 'failed')
+        self.assertEqual(result['problems'], [f'unbalanced shared-face heat at {s[0]}' for s in samples])
+        # Explicitly synthetic new-format sample. Recovering only a
+        # displayed error or only one endpoint cannot satisfy the check.
+        receipt = wind_numbers('steps=26 seam_J=100000 seam_error_J=0.00001 seam_precision=2 seam_pairs=320 '
+                               'seam_debit_J=100000.00001 seam_credit_J=100000 seam_leg_J=0.00001 '
+                               'seam_float_error_J=50.003 seam_low_change_J=50.003 seam_return_J=0.6 '
+                               'seam_peak_J=4.1 seam_clipped_J=0 seam_recovery_error_J=0.00001')
+        self.assertIsNone(seam_problem(receipt))
+        for key, value in [('seam_pairs', 0), ('seam_debit_J', 100000.2), ('seam_credit_J', 99999.9),
+                           ('seam_leg_J', 1.1), ('seam_error_J', 1.1), ('seam_clipped_J', 1.1),
+                           ('seam_low_change_J', 0.), ('seam_recovery_error_J', 1.1), ('seam_peak_J', -1.),
+                           ('seam_float_error_J', float('nan')), ('seam_precision', 1)]:
+            self.assertIsNotNone(seam_problem({**receipt, key: value}), key)
+        for key in ('seam_precision', 'seam_low_change_J', 'seam_credit_J', 'seam_return_J'):
+            self.assertIsNotNone(seam_problem({k: v for k, v in receipt.items() if k != key}), key)
+        bad_source = summary([lines[0], lines[1].replace('roundoff_J=-41.881061', 'roundoff_J=0')])
+        self.assertIn('unbalanced source heat at 372', bad_source['problems'])
+
+    def test_first_report_of_complete_largest_set_and_receiver_diagnostics(self):
+        from atmosphere_run import summary
+        lines = ['[23:59:59.000] GPUFX world map TEST:', '[00:00:01.000] AIR passages pending=0 invalid=0 '
+                 'jamb_missing=0 jamb_offset=0 blocked=0 partial=0 clear=2',
+                 '[00:00:04.000] AIR passages pending=1 invalid=0 jamb_missing=0 jamb_offset=0 blocked=1 partial=0 clear=3',
+                 '[00:00:09.000] AIR passages pending=0 invalid=0 jamb_missing=0 jamb_offset=0 blocked=1 partial=0 clear=4',
+                 'AIR sweep regular=3 extra=8 initial=11 warm=3 mean_us=43 peak_us=80',
+                 'AIR sweep regular=5 extra=2 initial=2 warm=1 mean_us=35 peak_us=35',
+                 'WIND receiver serial=4 point=(1,-12.3,4) known=2/2 floor=(2,4) below=2']
+        out = summary(lines)
+        survey = out['window_sweep']
+        self.assertEqual((survey['largest_candidate_set'], survey['first_full_report_s']), (5, 10))
+        self.assertEqual((survey['extra'], survey['warm_mean_us'], survey['warm_peak_us']), (10, 41, 80))
+        missed = out['wind_continuity']['rejected'][0]
+        self.assertEqual((missed['point'], missed['known']), ((1, -12.3, 4), (2, 2)))
+        self.assertIsNone(summary(lines[:3])['window_sweep']['first_full_report_s'])
+
+    def test_probe_environment_restored_after_error(self):
+        import os
+        from unittest.mock import patch
+        from atmosphere_run import observation
+        key = 'EDF6_WIND_WINDOW_PROBE'
+        with patch.dict(os.environ, {key: 'old'}):
+            for secondary, player, expected in ((False, False, None), (True, False, '1'), (False, True, '2')):
+                with self.assertRaises(RuntimeError), observation(secondary, player):
+                    self.assertEqual(os.environ.get(key), expected)
+                    raise RuntimeError('interrupted')
+                self.assertEqual(os.environ[key], 'old')
+
     def test_sealed_gate_requires_real_matching_coverage(self):
         from atmosphere_run import sealed_evidence, summary
         row = AIR.splitlines()[0] + ' speed=4.25 rooms=21 bounded_rooms=3 sealed_halls=1 sealed_panes=12 sealed_m3=288.0'
@@ -107,6 +373,55 @@ class NativeConsumers(unittest.TestCase):
                     text.replace('known=1','known=0'),text.replace('readback=0','readback=8')):
             self.assertFalse(colour_consumer(bad,'UI12','native')['verified'])
 
+    def test_multi_model_colour_must_match_qualified_generation(self):
+        from streamworld_fringe_analyze import colour_consumer
+        init = 'MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1\n'
+        proof = ('MESHCOLOR12 proof view=7 draws=4 indices=90 textures=3 size=3840x2160 bytes=331776000 coverage=781 '
+                 'different=0 mask=00 depth=17/17 delta=0 qualified=1 status=identical hr=00000000 generation=0 models=2 '
+                 'checkpoint=1 split=2 prefixPixels=301 suffixPixels=117\n')
+        draw = ('MESHCOLOR12 submitted view=8 draws=4 indices=90 textures=3 shared=7F directDepth=0 '
+                'batches=1 generation=0 models=2\n')
+        verify = lambda s: colour_consumer(s,'MESHCOLOR12','joint')['verified']
+        self.assertTrue(verify(init+proof+draw))
+        self.assertTrue(colour_consumer(init.replace('publish=1','publish=0')+proof,'MESHCOLOR12','jointproof')['verified'])
+        for bad in (draw.replace('models=2','models=3'),draw.replace('indices=90','indices=87'),
+                    draw.replace('generation=0','generation=1'),draw.replace('view=8','view=7'),
+                    'MESHCOLOR12 departed view=8 retired=1 total=1\n'+draw.replace('view=8','view=9')):
+            self.assertFalse(verify(init+proof+bad))
+        for field in ('joint=1','models=2','textures=3'):
+            self.assertFalse(verify((init+proof+draw).replace(field,field[:-1]+'0')))
+        self.assertFalse(verify((init+proof+draw).replace('models=2','models=1')))
+        for old,new in ((' joint=1',''),('joint=1','joint=01'),('checkpoint=1','checkpoint=0'),
+                        (' checkpoint=1',''),('split=2','split=0'),('split=2','split=4'),
+                        ('prefixPixels=301','prefixPixels=0'),('suffixPixels=117','suffixPixels=0'),
+                        ('prefixPixels=301','prefixPixels=-1'),('suffixPixels=117','suffixPixels=481'),
+                        (' prefixPixels=301',''),(' suffixPixels=117',''),('coverage=781','coverage=8294401'),
+                        ('depth=17/17','depth=8294401/8294401'),('models=2','models=5'),
+                        ('draws=4','draws=257'),('bytes=331776000','bytes=331775999')):
+            with self.subTest(old=old,new=new):
+                self.assertFalse(verify((init+proof+draw).replace(old,new)))
+        self.assertFalse(verify((init+proof+draw).replace('models=2','models=4').replace('split=2','split=1')))
+        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=0 submittedModels=1\n'))
+        self.assertFalse(verify(init+proof+draw+'MESHCOLOR12 coverage batches=1 merged=1 submittedModels=1\n'))
+        self.assertFalse(verify(init+proof+draw+proof.replace('view=7','view=9').replace('models=2','models=1')))
+        empty = (proof.replace('view=7','view=2').replace('coverage=781','coverage=0')
+                 .replace('depth=17/17','depth=0/0').replace('qualified=1','qualified=0')
+                 .replace('status=identical','status=no coverage')
+                 .replace('prefixPixels=301','prefixPixels=0').replace('suffixPixels=117','suffixPixels=0'))
+        partial = (proof.replace('view=7','view=4').replace('qualified=1','qualified=0')
+                   .replace('status=identical','status=one-sided').replace('prefixPixels=301','prefixPixels=0'))
+        result = colour_consumer(init+empty+partial+proof+draw,'MESHCOLOR12','joint')
+        self.assertTrue(result['verified'],result['problems'])
+        self.assertEqual((3,1,1,2),(result['attempts'],result['merged_proofs'],result['merged_reports'],len(result['excluded'])))
+        self.assertEqual((2,301,117),tuple(result['proofs'][0][k] for k in ('split','prefix_pixels','suffix_pixels')))
+        for rejected in (empty,partial):
+            self.assertFalse(verify(init+rejected+draw))
+            self.assertFalse(verify(init+rejected.replace('qualified=0','qualified=1')+proof+draw))
+            self.assertFalse(verify(init+rejected.replace('delta=0','delta=1')+proof+draw))
+        self.assertFalse(verify(init+empty.replace('depth=0/0','depth=1/1')+proof+draw))
+        self.assertFalse(verify(init+partial.replace('prefixPixels=0','prefixPixels=1')+proof+draw))
+        self.assertFalse(verify(init+proof+partial.replace('view=4','view=8')+draw.replace('view=8','view=9')))
+
     def test_model_output_must_follow_an_approved_frame(self):
         from streamworld_fringe_analyze import colour_consumer
         header = 'MESHCOLOR12 inspect=0 proof=1 publish=1\n'
@@ -148,6 +463,13 @@ class ColourSubmission(unittest.TestCase):
              'replayed=0 input=03 output=7F depthCopies=2 committed=1 status=active hr=00000000 '
              'reusedLists=0 readback=0\n')
         self.assertTrue(field_batch_evidence(a+b)['verified'])
+        no_probe=''.join(line for line in a.splitlines(True) if 'FIELD12 pass=' not in line)
+        self.assertFalse(field_batch_evidence(no_probe+b)['verified'])
+        release=no_probe.replace('batchProof draws=', 'batchProof extent=3840x2160 draws=')
+        self.assertTrue(field_batch_evidence(release+b)['verified'])
+        for extent in ('1920x1080','0x2160','1920x4321','-3840x-2160','broken'):
+            self.assertFalse(field_batch_evidence(release.replace('3840x2160',extent)+b)['verified'])
+        self.assertFalse(field_batch_evidence(a.replace('batchProof draws=', 'batchProof extent=1920x4320 draws=')+b)['verified'])
         for bad in (a,b,b+a,a+b+b,a.replace('i=1','i=0')+b,a.replace('private12=5','private12=4')+b,
                     a.replace('samples=7/7/7','samples=7/7/8')+b,a.replace('coverage=26','coverage=0')+b,
                     a.replace('bytes=331776000','bytes=331775999')+b,a.replace('approved=1','approved=0')+b,
@@ -330,6 +652,21 @@ class GeographicHandover(unittest.TestCase):
                         ("SWPROP gone","unverified"),("fars=3","fars=0"),("SWBATTLE over","incomplete")):
             with self.subTest(case=old):
                 self.assertTrue(analyze_trip(self.sequence().replace(old,new))["problems"])
+
+
+class GeographicStart(unittest.TestCase):
+    def test_vehicle_pose_census_is_distinct_from_player_landing(self):
+        a = "SWSEAT placed=1 kind=1 live=0 cleared=0 x=-411 z=-52 offset=1.00000 ground=168.79330 world_y=169.79330"
+        b = "SWSEAT placed=2 kind=2 live=1 cleared=0 x=-251 z=225 offset=3.00000 ground=-42.6536 world_y=-39.65361"
+        c = "STREAMWORLD start: x=-251.7 z=224.8 y=-42.653 surf=-42.650 units=3 sunk=0 lowest=-0.1 put=1"
+        text = "\n".join((a,b,c))
+        checked = tour.actor_heights(text)
+        self.assertEqual(checked['problems'],[])
+        self.assertEqual(checked['placed'],2)
+        for trial in (c, a+"\n"+c+"\n"+b, text.replace('sunk=0','sunk=1'),
+                      text.replace('lowest=-0.1','lowest=-251.4'),text.replace("placed=2","placed=1"),
+                      text.replace("-39.65361","-38.65361"),text+"\nSWSEAT refused",text.replace("put=1","put=0")):
+            self.assertTrue(tour.actor_heights(trial)['problems'])
 
 
 class WorldCoverMount(unittest.TestCase):

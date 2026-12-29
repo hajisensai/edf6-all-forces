@@ -59,7 +59,8 @@ bool GrassBuffers(ID3D11DeviceContext* c,bool canopy) noexcept {
     }
     return true;
 }
-void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,bool canopy) noexcept {
+void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,plant12::Receiver& receiver) noexcept {
+    const bool canopy=receiver.kind!=plant12::Kind::grass;
     const auto& options=Cfg();
     if(!options.enabled || !options.gpuFx || !options.gpuFxAir || !indices || first || base) {
         c->DrawIndexed(indices,first,base);return;
@@ -78,7 +79,7 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,bool cano
     // it. The billboard has no Forward program. Keep this pass native.
     const bool layout=local.active && pass<3 && !(canopy && pass==1) && GrassBuffers(c,canopy);
     const char* plant=canopy ? "canopy" : "grass";
-    if(!local.active || !layout || !renderer.Draw(c,indices,first,base,pass,programs,local,serial,canopy)) {
+    if(!local.active || !layout || !renderer.Draw(c,indices,first,base,pass,programs,local,serial,canopy,&receiver)) {
         if(options.debug && local.active && !reported[canopy]) {
             Log("FOLIAGE %s stock pass=%u layout=%d indices=%u (unsupported render state)",plant,pass,layout,indices);
             reported[canopy]=true;
@@ -104,13 +105,22 @@ void DrawPlant(ID3D11DeviceContext* c,UINT indices,UINT first,INT base,bool cano
     }
 }
 using Indexed=void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,INT);
-void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {DrawPlant(c,n,first,base,false);}
-void STDMETHODCALLTYPE DrawCanopy(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {DrawPlant(c,n,first,base,true);}
+template<unsigned Address>
+void STDMETHODCALLTYPE DrawAt(ID3D11DeviceContext* c,UINT n,UINT first,INT base) noexcept {
+    constexpr auto kind=Address==kDraw?plant12::Kind::grass:
+                        Address==0x15ef54?plant12::Kind::leaf:plant12::Kind::billboard;
+    static_assert(plant12::sites[unsigned(kind)]==Address+3);
+    plant12::Receiver receiver{kind,&plant12::Take};
+    DrawPlant(c,n,first,base,receiver);
+    if(!receiver.handled)coverage::Count(Address+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
+}
 bool Hook(std::size_t site,Indexed routine) noexcept {
     unsigned char entry[]{0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xe0};
     const auto callback=reinterpret_cast<std::uintptr_t>(routine);
     std::memcpy(entry+2,&callback,sizeof(callback));
-    return edf::RedirectToCode(image+site,kDrawBytes,sizeof(kDrawBytes),entry,sizeof(entry))!=nullptr;
+    const bool ok=edf::RedirectToCode(image+site,kDrawBytes,sizeof(kDrawBytes),entry,sizeof(entry))!=nullptr;
+    if(ok)coverage::Owner(static_cast<unsigned>(site+3));
+    return ok;
 }
 bool TreeProgram(std::size_t draw,std::size_t shader,std::size_t size,unsigned hash) noexcept {
     constexpr unsigned char args[]={0x48,0x8b,0x4f,0x08,0x8d,0x56,0xff,0x45,0x33,0xc9,0x45,0x33,0xc0};
@@ -125,9 +135,9 @@ bool Install() noexcept {
     if(!MatchesGrass() || !programs.Build())return false;
     // MapMgr utility programs 0 and 2, only the 80-byte leaf instances.
     // EDF4.1's matte replacement changes the pixel stage alone.
-    const bool ok=Hook(kDraw,&Draw);
-    const bool leaves=ok && TreeProgram(0x15ef54,0x1770100,5992,0x77945145u) && Hook(0x15ef54,&DrawCanopy);
-    const bool farTrees=ok && TreeProgram(0x15f224,0x1775e00,6264,0x0ddfbb26u) && Hook(0x15f224,&DrawCanopy);
+    const bool ok=Hook(kDraw,&DrawAt<kDraw>);
+    const bool leaves=ok && TreeProgram(0x15ef54,0x1770100,5992,0x77945145u) && Hook(0x15ef54,&DrawAt<0x15ef54>);
+    const bool farTrees=ok && TreeProgram(0x15f224,0x1775e00,6264,0x0ddfbb26u) && Hook(0x15f224,&DrawAt<0x15f224>);
     Log("FOLIAGE leaf render hook=%d billboard=%d",leaves,farTrees);
     installed.store(ok,std::memory_order_release);return ok;
 }

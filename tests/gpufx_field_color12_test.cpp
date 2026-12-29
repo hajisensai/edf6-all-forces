@@ -531,11 +531,19 @@ struct Fixture {
                    r.gpu.reusedCommands==(testCase!=2) &&
                    !r.gpu.compared && r.gpu.sharedTargets==127 && r.gpu.sharedTextures==3 && r.gpu.depthCopies==2;
         };
-        if(kW==3840)return cycle(1) && cycle(2) && cycle(3) && cycle(5) && first.Retire() && !first.Approved();
+        // Retirement is asynchronous. The game never waits here.
+        // In this fixture poll the actual host return marker with a
+        // bounded deadline before asserting the ownership was released.
+        auto retired=[&]() {
+            const auto deadline=GetTickCount64()+3000;
+            while(!first.Retire() && GetTickCount64()<deadline)SwitchToThread();
+            return first.Retire() && !first.Approved();
+        };
+        if(kW==3840)return cycle(1) && cycle(2) && cycle(3) && cycle(5) && retired();
         if(!cycle(0) || !cycle(1) || !cycle(2) || !cycle(3))return false;
         dc->OMSetRenderTargets(0,nullptr,nullptr);
         if(sequence->Open(dc.Get(),this,3) || !sequence->Approved())return false;
-        if(!cycle(4) || !first.Retire() || first.Approved())return false;
+        if(!cycle(4) || !retired())return false;
         sequence=&aborted;
         return cycle(1) && cycle(5);
     }

@@ -22,6 +22,33 @@ DWORD WINAPI GameGetState(DWORD,XINPUT_STATE* s) {*s={};s->Gamepad.wButtons=game
 std::uint16_t GameSees(DWORD user,std::uint16_t buttons) {
     gamePadButtons=buttons;XINPUT_STATE s{};crew::nativepad::ReadHook(user,&s);return s.Gamepad.wButtons;
 }
+struct OpaqueCall {
+    const void* commander=nullptr;
+    const void* model=nullptr;
+    int stage=0;
+    unsigned boundaries=0,submits=0;
+    bool target=false,ordered=false;
+} opaqueCall;
+void __fastcall RecordSubmit(void* commander,void* model,int pass) {
+    ++opaqueCall.submits;
+    opaqueCall.ordered=opaqueCall.ordered && opaqueCall.boundaries==1 && !opaqueCall.target &&
+        opaqueCall.commander==commander && opaqueCall.model==model && opaqueCall.stage==pass &&
+        !crew::thermal::WantsCapture();
+}
+void __fastcall RecordThermalDraw(void* model,void* ctx,int pass,void* view) {
+    ++opaqueCall.submits;
+    const auto* base=static_cast<const unsigned char*>(opaqueCall.commander);
+    opaqueCall.ordered=opaqueCall.ordered && opaqueCall.boundaries==1 && opaqueCall.target && base &&
+        opaqueCall.model==model && opaqueCall.stage==pass && view==base+0xE0 &&
+        ctx==edf::At<void*>(base,0x10) && crew::thermal::WantsCapture();
+}
+}
+namespace crew::mesh12 {
+void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept {
+    ++opaqueCall.boundaries;
+    opaqueCall.commander=system;opaqueCall.model=object;opaqueCall.stage=pass;opaqueCall.target=thermalOverride;
+    opaqueCall.ordered=!opaqueCall.submits && !thermal::WantsCapture();
+}
 }
 namespace crew {
 unsigned char* image=nullptr;
@@ -86,6 +113,29 @@ int main() {
     edf::SetInputSource(&Key,&Window);
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     if(!image)return 2;
+    {
+        auto* const savedImage=image;
+        alignas(16) unsigned char drawSystem[0x180]{},heated[0x20]{},ordinary[0x20]{},drawContext[0x20]{};
+        void* drawTable[]{nullptr,reinterpret_cast<void*>(&RecordThermalDraw)};
+        Put<void**>(heated,0,drawTable);Put<void*>(drawSystem,0x10,drawContext);
+        image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&RecordSubmit)-kSubmit);
+        frame.view=drawSystem+0xE0;frame.active=true;frame.shot.Add(heated,2);
+        SubmitHook(drawSystem,ordinary,1);
+        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && !opaqueCall.target &&
+              opaqueCall.commander==drawSystem && opaqueCall.model==ordinary && opaqueCall.stage==1,
+              "ordinary opaque dispatch announces the exact model before its original submit");
+        opaqueCall={};
+        SubmitHook(drawSystem,heated,1);
+        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && opaqueCall.target &&
+              opaqueCall.commander==drawSystem && opaqueCall.model==heated && opaqueCall.stage==1 &&
+              !WantsCapture(),"a heat target terminates the colour group before entering its scoped draw");
+        opaqueCall={};
+        SubmitHook(drawSystem,heated,3);
+        check(opaqueCall.ordered && opaqueCall.submits==1 && opaqueCall.boundaries==1 && !opaqueCall.target &&
+              opaqueCall.commander==drawSystem && opaqueCall.model==heated && opaqueCall.stage==3,
+              "the same heat target in a different pass keeps its original submit");
+        frame.active=false;frame.view=nullptr;frame.shot={};image=savedImage;
+    }
     unsigned char human[0x1800]{},vehicle[0x3000]{},seats[2*kSeatStride]{},control[16]{},riderControl[16]{};
     testHuman=human;Put<void*>(human,kHumanVehicleCtrl,control);Put<void*>(human,kHumanVehicleCtrl-8,vehicle);
     Put<void*>(human,edf::kHumanPad,human);human[edf::kHumanPlayer]=1;

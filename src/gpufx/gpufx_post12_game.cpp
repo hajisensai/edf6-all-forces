@@ -1,7 +1,9 @@
 #include "gpufx_post12.h"
+#include "gpufx_retire12.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
+#include "../render_coverage.h"
 #include <d3d11.h>
 #include <cstring>
 
@@ -33,11 +35,20 @@ constexpr post12::Location textureChecks[]={
     {0x1129AA0,0x170,0xF14D8FE2},{0x119982F,0x105,0xA79F8ADB},
     {kNewTarget,0x1D0,0xF821A16B},{0x1120FD0,0x1F0,0x484AC034}
 };
+// Both full and plain are available in every mode. The low bit stays
+// enabled across scenes. Only the private resources change generations.
+std::atomic<UINT64> postGeneration{1};
 struct Pass {
-    post12::Renderer renderer;
+    retire12::SessionOwner<post12::Renderer,4> renderer{"post"};
     unsigned frames=0,drawn=0,failed=0;
+    unsigned exports=0,imports=0;
 };
-Pass fullPass,plainPass;
+thread_local Pass fullPass,plainPass;
+void Collect(ID3D11DeviceContext* dc) noexcept {
+    const auto id=postGeneration.load(std::memory_order_acquire);
+    fullPass.renderer.Collect(dc,id);
+    plainPass.renderer.Collect(dc,id);
+}
 
 template<class T> T* Field(const Byte* p,unsigned offset) noexcept {
     if(!p || !Readable(p+offset,sizeof(T*)))return nullptr;
@@ -155,9 +166,23 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
         Command c{};
         post12::Stats stats{};
         const bool resolved=c.Resolve(Full,r,native,target,source);
-        const bool ok=resolved && pass.renderer.Run(c.context,programs,c.frame,stats);
-        if(ok){c.Finish(native,stats);++pass.drawn;}
-        else ++pass.failed;
+        const bool ok=resolved && pass.renderer.Use(c.context,postGeneration.load(std::memory_order_acquire),
+            [&](post12::Renderer& run){return run.Run(c.context,programs,c.frame,stats);});
+        if(ok) {
+            c.Finish(native,stats);
+            ++pass.drawn;
+        } else ++pass.failed;
+        if(stats.draws) {
+            const auto path=ok ? coverage::Path::Native12 : coverage::Path::Extra12;
+            // A full chain can execute a blur kernel repeatedly. These are actual
+            // command counts for the holder, not inferred calls at a single site.
+            coverage::Count(Full?kFull:kPlain,coverage::Op::Dispatch,path,stats.dispatches);
+            coverage::Count(Full?kFull:kPlain,coverage::Op::DrawInstanced,path,stats.draws);
+        }
+        if constexpr(Full) {
+            pass.exports+=stats.exposureExports;
+            pass.imports+=stats.exposureImports;
+        }
         if(++pass.frames%600==0 || (ok ? pass.drawn==1 : pass.failed==1)) {
             D3D11_SHADER_RESOURCE_VIEW_DESC src{};D3D11_UNORDERED_ACCESS_VIEW_DESC dst{};
             if(resolved){c.frame.scene->GetDesc(&src);c.frame.result->GetDesc(&dst);}
@@ -168,6 +193,8 @@ void Post(Byte* r,Byte* native,Byte* target,Byte* source) {
                 ok ? "active" : stats.failure ? stats.failure : c.stage,stats.error,
                 stats.directInputs,stats.directOutputs,stats.directScratch,stats.draws,stats.privateScratch,
                 static_cast<unsigned long long>(stats.scratchBytes),stats.width,stats.height);
+            if constexpr(Full)Log("POST12 exposure frames=%u native=%u fallback=%u exports=%u imports=%u copies11=%llu",
+                pass.frames,pass.drawn,pass.failed,pass.exports,pass.imports,3ull*pass.exports+3ull*pass.imports);
         }
         if(ok)return;
     }
@@ -197,13 +224,13 @@ bool InstallNativePost12(bool enabled,bool share) noexcept {
     for(unsigned i=0;i<post12::kKernels;++i)programs.bytes[i]=image+post12::locations[i].rva;
     if(!programs.Valid()){Log("RENDER DX12 post unrecognized shader data");return false;}
     bool full=false,plain=false;
-    active=RedirectCall(image+kFullCall,image+kFull,reinterpret_cast<void*>(&Post<true>),full) && full &&
+    active=retire12::Listen(&Collect) && RedirectCall(image+kFullCall,image+kFull,reinterpret_cast<void*>(&Post<true>),full) && full &&
            RedirectCall(image+kPlainCall,image+kPlain,reinterpret_cast<void*>(&Post<false>),plain) && plain;
     shared=active && share && InstallSharedTargets();
     Log("RENDER DX12 post sites full=%d plain=%d enabled=%d shared=%d",full,plain,active,shared);
     return active;
 }
 void ResetNativePost12() noexcept {
-    fullPass.renderer.Reset();plainPass.renderer.Reset();
+    postGeneration.fetch_add(2,std::memory_order_release);
 }
 }

@@ -1,6 +1,7 @@
 // Native depth-only terrain. The shader pair is supplied by the game
 // at run time, never embedded. CPU constants follow the native row layout.
 #pragma once
+#include "gpufx_retire12.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -146,8 +147,9 @@ public:
     Renderer& operator=(const Renderer&)=delete;
     bool Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept;
     void Reset() noexcept;
+    static void Collect(ID3D11DeviceContext* context) noexcept;
 private:
     struct Impl;
-    std::unique_ptr<Impl> state_;
+    retire12::ThreadOwner<Impl,6> state_{"terrain-depth"};
 };
 }

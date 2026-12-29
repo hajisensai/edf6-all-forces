@@ -3,7 +3,7 @@
 #include "present_timing.h"
 #include "plugin_work_probe.h"
 #include "thread_cpu.h"
-#include "havok_primer_watch.h"
+#include "havok_primer_history.h"
 #include "havok_post_sample.h"
 #include "streamworld_shift_logic.h"
 
@@ -578,9 +578,18 @@ void __fastcall MotionHook(void* simulation,unsigned index,void* scratch) {
     const auto start=Qpc();
     nextMotion(simulation,index,scratch);
     const auto elapsed=Qpc()-start;
-    if(sample.valid && currentPass.exhausted) {
-        currentPass.contacts=MotionContacts(simulation,sample.firstBody);
-        primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+    if(sample.valid) {
+        const auto root=primerwatchdata::approach::Lookup(sample.firstBody);
+        const bool watched=root<primerwatch::RootIndex::kCapacity;
+        const bool inspect=currentPass.exhausted || (watched && currentPass.iterations>1);
+        if(inspect)currentPass.contacts=MotionContacts(simulation,sample.firstBody);
+        if(currentPass.exhausted)primerwatchdata::NoteLimit(sample.firstBody,currentPass);
+        if(watched) {
+            const auto& c=currentPass.contacts;
+            const primerwatch::Sweep s{currentPass.iterations,c.peer,true,inspect,c.partial,currentPass.exhausted,
+                                       primerwatchdata::approach::stage.load(std::memory_order_relaxed)};
+            primerwatchdata::approach::sweeps[root].Publish(s,sample.linear,sample.angular);
+        }
     }
     ++stats->calls;
     if(elapsed<=stats->peak)return;
@@ -781,9 +790,11 @@ void __fastcall HavokStepHook(void* context,void* services,void* queue,float dt)
     const auto build=havokGraphs[phase].build.ticks;
     const auto finish=havokGraphs[phase].finish.ticks;
     havokPhase=phase;
+    if(primerwatchdata::count)primerwatchdata::approach::stage.store(phase,std::memory_order_relaxed);
     __try {
         nextHavokStep[phase](context,services,queue,dt);
     } __finally {
+        if(primerwatchdata::count)primerwatchdata::approach::stage.store(previous,std::memory_order_relaxed);
         havokPhase=previous;
     }
     const auto end=Qpc();
@@ -1325,6 +1336,11 @@ void __fastcall InputHook(void* input) {
     const auto cycles=cyclesPerMs>0. && Cfg().perfCombat ? threadcpu::Cycles() : 0;
     perfprobe::work::gameThread=true;
     gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
+    // The scene can end without another physics step. The traversal stamp
+    // expires on both scene release and mission reset, but not during pause.
+    if(primerwatchdata::histories.Pending() &&
+       primerwatchdata::histories.Expired(Cfg().debug && Cfg().perfCombat,stepfresh::Now()))
+        primerwatchdata::Reset();
     perfhud::FrameMarked(now);
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
@@ -1578,8 +1594,13 @@ int NetRows(netcount::Row* rows,const char* keyFormat,char* out,std::size_t size
 }
 }  // namespace
 
+void ObserveKeyframedRoot(const unsigned char* container,bool vehicle) noexcept {
+    if(havokSplit && longThreshold && GetCurrentThreadId()==gameThread.load(std::memory_order_relaxed) &&
+       Cfg().debug && Cfg().perfCombat)primerwatchdata::approach::Register(container,vehicle);
+}
 void FollowPrimerDeath(unsigned owner,float mark,const unsigned (&ids)[primerwatch::kBodies]) noexcept {
-    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))return;
+    if(!havokSplit || !longThreshold || GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed) ||
+       !Cfg().debug || !Cfg().perfCombat)return;
     primerwatchdata::Begin(owner,mark,ids);
 }
 

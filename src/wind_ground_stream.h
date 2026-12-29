@@ -33,8 +33,13 @@ inline Result StreamCell(const streamworld::GroundState& edits,const streamworld
     std::uint8_t tint[3]{};
     double bed=0;
     const double ground=edits.Base(x,z);
-    if(!cover && sf::WorldData(edits))sf::WorldLook(edits,cover,x,z,ground,&kind,tint);
-    else if(!cover)sf::RangeLook(x,z,&kind,tint);
+    const auto* world=!cover ? sf::WorldData(edits) : nullptr;
+    if(world) {
+        sf::WorldLook(world,nullptr,x,z,ground,&kind,tint,false);
+        // Free-coordinate OSM has a local riverbed, but no named EDWS
+        // cover. Wind meets the water surface, not the collision floor.
+        if(kind==sf::kWater && world->local)bed=world->local->Depth(x,z);
+    } else if(!cover)sf::RangeLook(x,z,&kind,tint);
     else if(!sf::InAtlas(x,z))sf::WorldLook(edits,cover,x,z,ground,&kind,tint);
     else if(const auto* tile=cover->At(sw::BlockOf(x,z))) {
         const auto k=sw::BlockOf(x,z);

@@ -901,6 +901,20 @@ void Runtime() {
           !ParseProbe("straight dist=510000 speed=8000 terrain=1 battle=1 engage=1 roundsync=1",q,&why) &&
           !ParseProbe("straight dist=180000 speed=4000 terrain=1 battle=1 engage=1 return=1 roundsync=1",q,&why),
           "diagonal route still obeys both proven axis limits");
+    Check(ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 angle=0",q,&why) &&
+          q.journey && q.returnTrip && !q.battle && q.dirX==1. &&
+          ParseProbe("straight dist=2000000 speed=8000 terrain=1 journey=1 return=1 angle=270",q,&why) && q.dirZ== -1. &&
+          ParseProbe("straight dist=5000000 speed=8000 terrain=1 journey=1 return=1 angle=225",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 battle=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 engage=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 hit=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 journey=1 return=1 roundsync=1",q,&why) &&
+          !ParseProbe("straight dist=5000001 speed=8000 terrain=1 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8001 terrain=1 journey=1 return=1",q,&why) &&
+          !ParseProbe("straight dist=1000000 speed=8000 terrain=1 battle=1 return=1 engage=1",q,&why),
+          "empty range journeys cannot bypass battle crossing controls or fire a round");
     Check(!ParseProbe("straight dist=70000",q,&why) && !ParseProbe("straight shiftat=100",q,&why) && !ParseProbe("straight xh=5",q,&why) &&
           !ParseProbe("straight 5",q,&why),"bad straight flights refused");
 }

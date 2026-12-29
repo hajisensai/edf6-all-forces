@@ -1,4 +1,6 @@
 #include "gpufx_mesh12.h"
+#include "gpufx_mesh12_session.h"
+#include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_clip.h"
 #include "gpufx_mesh12_paint.h"
 #include "gpufx_shared12.h"
@@ -236,10 +238,10 @@ struct ColourBindings {
 };
 struct Destinations {
     ComPtr<ID3D11RenderTargetView> views[7];
-    ComPtr<ID3D11Texture2D> real[7],candidate[7],before;
+    ComPtr<ID3D11Texture2D> real[7],candidate[7],before,middle;
     ComPtr<ID3D12Resource> output[7];
     UINT width=0,height=0;
-    bool bound=false;
+    bool bound=false,sampled=false;
 };
 struct Attachments {
     ComPtr<ID3D12Resource> resources[7];
@@ -253,6 +255,7 @@ struct Pipeline {
     ComPtr<ID3D12PipelineState> native;
 };
 struct BatchDraw {
+    unsigned origin=0;
     std::unique_ptr<ColourBindings> paint;
     clip::Vertex vertexType{};
     clip::Pixel pixel{};
@@ -485,18 +488,20 @@ struct Renderer::Impl {
     Destinations destinations;
     ComPtr<ID3D12DescriptorHeap> rtHeap;
     std::vector<Seal> approval;
-    UINT approvedWidth=0,approvedHeight=0;
+    UINT approvedWidth=0,approvedHeight=0,splitAfter=0;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
     std::array<Slot,4> slots{};
     UINT64 serial=0;
     bool proof=false,active=false,broken=false;
-    ~Impl() noexcept {
-        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(device->GetDeviceRemovedReason()) &&
-           SUCCEEDED(host->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
-        }
+    ID3D11DeviceContext* owner=nullptr;
+    retire12::ReturnFence retirement;
+    bool retiring=false;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        if(!current || current!=owner || active)return false;
+        retiring=true;
+        return retirement.Poll(current,owner,dc.Get(),ready.Get(),ready11.Get(),done.Get(),serial);
     }
     bool Fence(ComPtr<ID3D12Fence>& fence,ComPtr<ID3D11Fence>& alias,Stats& s) noexcept {
         HANDLE handle=nullptr;
@@ -641,10 +646,9 @@ struct Renderer::Impl {
         if(proof && painting) {
             // Temporary colour/depth proof allocations plus one staging
             // stripe. Decline only if even those bytes exceed headroom.
-            const auto pixels=UINT64(desc.Width)*desc.Height;
-            const auto bytes=pixels*60+UINT64(desc.Width)*(std::min)(desc.Height,UINT(512))*16;
             MEMORYSTATUSEX available{};available.dwLength=sizeof(available);
-            if(GlobalMemoryStatusEx(&available) && available.ullAvailPageFile<bytes)
+            const bool known=GlobalMemoryStatusEx(&available)!=FALSE;
+            if(!ColourProofFits(desc.Width,desc.Height,splitAfter!=0,known,available.ullAvailPageFile))
                 return Fail(s,"insufficient temporary proof memory",E_OUTOFMEMORY);
         }
         // A normal staging copy can agree bit-for-bit while a subsequent
@@ -699,8 +703,9 @@ struct Renderer::Impl {
 #include "gpufx_mesh12_blocks.inc"
 #include "gpufx_mesh12_clip.inc"
 #include "gpufx_mesh12_paint.inc"
-    bool Capture(UINT count,Stats& s) noexcept {
-        BatchDraw d{};d.count=count;
+    bool Capture(UINT count,Stats& s,unsigned origin) noexcept {
+        retirement.touched=true;
+        BatchDraw d{};d.count=count;d.origin=origin;
         if(!count || count%3)return Fail(s,"index count");
         dc->VSGetShader(&d.vs,nullptr,nullptr);dc->PSGetShader(&d.ps,nullptr,nullptr);
         if(painting) {
@@ -815,7 +820,17 @@ struct Renderer::Impl {
         }
         if(!Admit(d,frozen,view.Get(),rt,s))return false;
         activeClips+=draws.back().pixel.Clips();
-        if(proof)dc->DrawIndexed(count,0,0);
+        if(proof) {
+            dc->DrawIndexed(count,0,0);
+            coverage::geometry::Original(origin);
+            if(painting && splitAfter && draws.size()==splitAfter) {
+                // The stock draw has executed at its original site.
+                // Preserve only RT0 at the verified model boundary.
+                Scope scope(dc.Get(),isolated.Get());
+                dc->CopyResource(destinations.middle.Get(),destinations.real[0].Get());
+                destinations.sampled=true;
+            }
+        }
         return true;
     }
     // The only deferred writes between these two verified LOD boundaries
@@ -857,6 +872,7 @@ struct Renderer::Impl {
             dc->IASetVertexBuffers(0,1,d.vb.GetAddressOf(),&d.stride,&offset);
             dc->IASetIndexBuffer(d.ib.Get(),d.index,0);
             dc->DrawIndexed(d.count,0,0);
+            coverage::geometry::Original(d.origin);
         }
     }
     // Reuse one DX11 scratch buffer and one DX12 geometry buffer.
@@ -1020,6 +1036,7 @@ struct Renderer::Impl {
             dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
             dc->CSSetUnorderedAccessViews(0,1,sheets[p].packed.GetAddressOf(),nullptr);
             dc->Dispatch(kWidth/64,page.rows,1);
+            coverage::geometry::Pack(proof);
             dc->ClearState();
         }
     }
@@ -1214,12 +1231,17 @@ struct Renderer::Impl {
         dc->Flush();
         MESH12_CHECK(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* lists[]{slot.list.Get()};
+        // From ExecuteCommandLists onward the existing consumer must
+        // complete its handoff. Before it, cancellation is replayable.
+        if(!geometry12::Current()){s.interrupted=true;return false;}
         queue->ExecuteCommandLists(1,lists);
+        retirement.unconfirmed=true;
         // The GPU owns an independent DSV. A qualified colour run,
         // however, has already taken ownership of all live MRT writes.
         s.executed=true;
         MESH12_CHECK(queue->Signal(done.Get(),next),"consumer signal");
         serial=slot.done=next;
+        retirement.unconfirmed=false;
         const auto wait=dc->Wait(done11.Get(),next);
         if(FAILED(wait)) {
             // Complete a submitted write before releasing the host
@@ -1242,7 +1264,7 @@ struct Renderer::Impl {
         return true;
     }
     void Clear() noexcept {
-        active=false;draws.clear();images.clear();activeClips=0;target=Target{};
+        active=false;draws.clear();images.clear();activeClips=splitAfter=0;target=Target{};
         closed=false;pages.clear();packedBytes=0;placement={};
         for(auto& stage:stages)stage.Reset();
         if(painting)destinations=Destinations{};
@@ -1253,23 +1275,28 @@ Renderer::~Renderer() noexcept=default;
 bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
     return Start(dc,proof,s,allowClip,false);
 }
-bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s) noexcept {
-    return Start(dc,proof,s,true,true);
+bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT split) noexcept {
+    if(split && (!proof || split>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels))
+        return Fail(s,"invalid proof split");
+    if(!Start(dc,proof,s,true,true))return false;
+    state_->splitAfter=split;
+    return true;
 }
 bool Renderer::ColourQualified() const noexcept {
-    return state_ && state_->painting && !state_->invalidated && !state_->broken && !state_->approval.empty();
+    return state_ && state_->painting && !state_->retiring && !state_->invalidated &&
+           !state_->broken && !state_->approval.empty();
+}
+void Renderer::Collect(ID3D11DeviceContext* context) noexcept {
+    decltype(state_)::Collect(context);
 }
 bool Renderer::Retire() noexcept {
-    if(!state_)return true;
-    if(state_->active || state_->done->GetCompletedValue()<state_->serial)return false;
-    state_.reset();
-    return true;
+    return !state_ || state_.Retire(state_->owner);
 }
 void Renderer::RetireColour(bool release) noexcept {
     if(!state_ || !state_->painting || state_->active)return;
+    if(release || state_->retiring){Retire();return;}
     const auto completed=state_->done->GetCompletedValue();
-    if(release && completed>=state_->serial){state_.reset();return;}
-    if(!state_->approval.empty() && !release)return;
+    if(!state_->approval.empty())return;
     for(auto& slot:state_->slots)if(slot.done<=completed) {
         slot.rows=0;
         for(auto& output:slot.rt.resources)output.Reset();
@@ -1280,14 +1307,17 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
-    if(state_ && (dc!=state_->dc.Get() || allowClip!=state_->allowClip || colour!=state_->painting))state_.reset();
-    if(!state_) {
-        state_.reset(new(std::nothrow) Impl);
-        if(!state_)return Fail(s,"renderer",E_OUTOFMEMORY);
-        state_->allowClip=allowClip;state_->painting=colour;
-        if(!state_->Init(dc,s)){state_.reset();return false;}
+    if(state_ && dc!=state_->owner)state_.Defer();
+    if(state_ && (state_->retiring || allowClip!=state_->allowClip || colour!=state_->painting)) {
+        if(!Retire())return Fail(s,"renderer retirement pending",DXGI_ERROR_WAS_STILL_DRAWING);
     }
-    auto& r=*state_;
+    if(!state_) {
+        if(!state_.Acquire(dc))return Fail(s,"renderer retirement capacity",DXGI_ERROR_WAS_STILL_DRAWING);
+        state_->owner=dc;
+        state_->allowClip=allowClip;state_->painting=colour;
+        if(!state_->Init(dc,s)){Retire();return false;}
+    }
+    auto& r=*state_.Get();
     if(r.broken)return Fail(s,"disabled after device error",DXGI_ERROR_DEVICE_REMOVED);
     const auto completed=r.done->GetCompletedValue();
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
@@ -1305,11 +1335,11 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     r.active=true;r.proof=proof;
     return true;
 }
-bool Renderer::Capture(UINT count,Stats& s) noexcept {
+bool Renderer::Capture(UINT count,Stats& s,unsigned origin) noexcept {
     if(!state_ || !state_->active)return Fail(s,"not in LOD");
     if(state_->closed)return Fail(s,"closed prefix");
     const auto originals=state_->images.size();
-    if(state_->Capture(count,s))return true;
+    if(state_->Capture(count,s,origin))return true;
     while(state_->images.size()>originals)state_->images.pop_back();
     if(s.rebind)state_->invalidated=true;
     state_->closed=true;
@@ -1317,15 +1347,22 @@ bool Renderer::Capture(UINT count,Stats& s) noexcept {
 }
 void Renderer::End(Stats& s,bool cancel) noexcept {
     if(!state_ || !state_->active)return;
-    auto& r=*state_;
+    auto& r=*state_.Get();
     if(!r.draws.empty()) {
+        if(!cancel && !geometry12::Current()){s.interrupted=true;cancel=true;}
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
         if(r.invalidated)cancel=true;
         if(!cancel && r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
         r.Distribution(s);
-        if(!cancel && !r.Submit(s) && s.executed)r.broken=true;
+        if(!cancel) {
+            const bool ok=r.Submit(s);
+            if(s.executed) {
+                coverage::geometry::MeshSubmitted(r.draws,r.proof,r.painting || s.copiedDepth);
+                if(!ok)r.broken=true;
+            }
+        }
         if(!s.copiedDepth && !r.proof && !(r.painting && s.executed)){r.Replay();s.replayed=true;}
     }
     r.Clear();

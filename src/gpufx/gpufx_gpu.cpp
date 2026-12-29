@@ -1,3 +1,4 @@
+#include "../render_coverage.h"
 #include "gpufx_gpu.h"
 #include "gpufx_cloud12.h"
 #include "../mech_worm.h"
@@ -1691,6 +1692,7 @@ struct Renderer::Impl final {
                 ID3D11Buffer* vb=movingSoil.Get();
                 ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
                 ctx->Draw(static_cast<UINT>(p->vertices.size()),0);
+                crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
                 continue;
             }
             if(p->vertices.empty() || p->vertices.size()>UINT_MAX/stride || p->indices.empty() ||
@@ -1711,6 +1713,7 @@ struct Renderer::Impl final {
             ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             ctx->IASetIndexBuffer(p->gpu->indices.Get(),DXGI_FORMAT_R32_UINT,0);
             ctx->DrawIndexed(static_cast<UINT>(p->indices.size()),0,0);
+            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
         }
         ID3D11Buffer* empty=nullptr;
         ctx->IASetVertexBuffers(0,1,&empty,&stride,&offset);
@@ -1864,14 +1867,18 @@ struct Renderer::Impl final {
         pv.Buffer.NumElements=kSmallUpload;
         if(SUCCEEDED(device->CreateBuffer(&pb,nullptr,&smallParticles)) &&
            FAILED(device->CreateShaderResourceView(smallParticles.Get(),&pv,&smallParticleView)))smallParticles.Reset();
-        D3D11_QUERY_DESC qd{};
-        for(auto& t:timing) {
-            qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
-            if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
-            qd.Query=D3D11_QUERY_TIMESTAMP;
-            if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)))return false;
-            qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
-            if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+        // This ring normally exists even without per-bucket profiling.
+        // A CPU coverage launch never allocates or polls GPU counters.
+        if(!crew::coverage::Requested()) {
+            D3D11_QUERY_DESC qd{};
+            for(auto& t:timing) {
+                qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+                if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
+                qd.Query=D3D11_QUERY_TIMESTAMP;
+                if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)))return false;
+                qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
+                if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
+            }
         }
         order.resize(kMaxInstances);keys.resize(kMaxInstances);
         return true;
@@ -2100,12 +2107,23 @@ void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
         flipPixels_.swap(pixels);
 }
 
-void Renderer::Reset() noexcept { impl_.reset(); }
+void Renderer::Reset() noexcept {
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
+    impl_.reset();
+}
+void Renderer::RetireCloudScene(ID3D11DeviceContext* context) noexcept {
+    Cloud12::Collect(context);
+    if(impl_ && impl_->context.Get()==context)impl_->cloud12.RetireScene(context);
+}
+void Renderer::RetireRayScene(bool changed) noexcept {
+    if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
+}
 
 const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
     // A deferred context is not a device change. Keep the live immediate pipeline intact.
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
     if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
     impl_.reset(new(std::nothrow) Impl);
     if(!impl_)return "out of memory";
     // Remember even a failed attempt, but only for this device's immediate context.
@@ -2179,7 +2197,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(viewports==0 || !(vp.Width>0.0f) || !(vp.Height>0.0f))
         vp=D3D11_VIEWPORT{0.0f,0.0f,static_cast<float>(cd.Width),static_cast<float>(cd.Height),0.0f,1.0f};
     st.viewport[0]=vp.TopLeftX;st.viewport[1]=vp.TopLeftY;st.viewport[2]=vp.Width;st.viewport[3]=vp.Height;
-    s.ResolveTiming(context);
+    if(!crew::coverage::Requested())s.ResolveTiming(context);
     st.gpuMs=s.gpuMs;st.pixelsShaded=s.pixelsShaded;
     for(int k=0;k<Stats::kBuckets;++k){st.bucketMs[k]=s.bucketMs[static_cast<std::size_t>(k)];st.bucketPixels[k]=s.bucketPixels[static_cast<std::size_t>(k)];}
     if(cd.Width>=Impl::kLumaBlock && cd.Height>=Impl::kLumaBlock)s.SampleLuma(context,color.Get(),cd,vp);
@@ -2341,7 +2359,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     context->Unmap(s.frameCb.Get(),0);
 
     Impl::Timing& timing=s.timing[static_cast<std::size_t>(s.timingNext)];
-    const bool timed=!timing.pending;
+    const bool timed=!crew::coverage::Requested() && !timing.pending;
     if(timed)timing.used=0;
     const bool profiled=timed && view.profile && [&]() noexcept {
         // A mark a batch, one before the GPU particles' compute and the last one after.
@@ -2466,6 +2484,9 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             // Exactly one existing Prepare per eye. A pending build or a
             // busy ring never forces a slot or changes the history policy.
             auto* packed=bridge.Prepare(context);
+            st.rayStatus=packed ? rays::Composition::noInput :
+                         bridge.Failure() ? rays::Composition::prepareFailed :
+                         bridge.Error()==S_FALSE ? rays::Composition::startup : rays::Composition::busy;
             if(joinPack) {
                 submitCloud(packed ? bridge.PreparedTarget() : nullptr);
                 if(ground.colour && !ground.drawn)s.DrawScars(context,*view.scars);
@@ -2495,6 +2516,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->PSSetShader(s.rayPack.Get(),nullptr,0);
                     context->PSSetShaderResources(19,1,shared.GetAddressOf());
                     context->Draw(3,0);
+                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Bridge11);
                     ID3D11ShaderResourceView* empty=nullptr;
                     context->PSSetShaderResources(19,1,&empty);
                     context->OMSetRenderTargets(1,&target,s.testView.Get());
@@ -2519,12 +2541,15 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     if(view.sim)std::memcpy(camera.originDelta,view.sim->moved,sizeof(camera.originDelta));
                     camera.additional=view.triangleCount;camera.bounces=bounceCount;
                     std::memcpy(camera.flash,f.bounce,sizeof(f.bounce));
-                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,view.worldSnapshot);
+                    st.rayQueued=bridge.Trace(camera,view.geometry,view.rayMode==1,view.actors,view.actorCount,view.worldSnapshot,view.actorSnapshot);
                     st.rayRebuilt=st.rayQueued && bridge.WorldRebuilt();
                     const auto* history=bridge.History();
-                    if(st.rayQueued && history && history->time<=camera.time && camera.time-history->time<.18f &&
-                       std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta))==0 &&
-                       SUCCEEDED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+                    st.rayStatus=rays::ReviewHistory(st.rayQueued,history,camera);
+                    if(st.rayQueued && history)st.rayLag=camera.time-history->time;
+                    if(st.rayStatus==rays::Composition::composed &&
+                       FAILED(context->Map(s.frameCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))
+                        st.rayStatus=rays::Composition::mapFailed;
+                    if(st.rayStatus==rays::Composition::composed) {
                         std::memcpy(f.oldView,history->view,sizeof(f.oldView));
                         std::memcpy(f.oldLens,history->projection,sizeof(f.oldLens));f.fade[3]=1;
                         std::memcpy(map.pData,&f,sizeof(f));context->Unmap(s.frameCb.Get(),0);
@@ -2535,6 +2560,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     }
                 }
             }
+            st.actorCoverage=bridge.Coverage();
             st.rayFailure=bridge.Failure();st.rayError=bridge.Error();
         }
         // The aerial perspective over the scene (and its scars), before any particle: one triangle, no depth test.
@@ -2556,6 +2582,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->RSSetViewports(1,&low);
                     context->PSSetShader(s.cloudPs.Get(),nullptr,0);
                     context->Draw(3,0);
+                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
                     context->RSSetViewports(1,&vp);
                     context->OMSetRenderTargets(1,&target,s.testView.Get());
                     context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
@@ -2566,6 +2593,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             }
             context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->Draw(3,0);
+            crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
             if(view.cloud[2]>0.f)context->PSSetShaderResources(1,1,&empty);
             if(st.rayComposed) {
                 ID3D11ShaderResourceView* none[2]{};
@@ -2634,7 +2662,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
                 const int quads=ranges[b].count,base=ranges[b].base;
                 st.bucketDrawn[5]+=quads;
-                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); });
+                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11); });
                 st.drawn+=quads;++st.batches;
                 continue;
             }
@@ -2669,7 +2697,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 if(depthBound!=s.noDepth.Get()){context->OMSetDepthStencilState(s.noDepth.Get(),0);depthBound=s.noDepth.Get();}
                 const int drawn=ranges[b].count;
                 st.bucketDrawn[0]+=drawn;
-                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
                 st.drawn+=drawn;st.shapesDrawn+=drawn;++st.batches;
                 st.sceneColor=st.sceneColor || sceneCopied;
                 context->VSSetShader(s.vs.Get(),nullptr,0);
@@ -2716,7 +2744,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
                 ID3D11ShaderResourceView* gv=s.sim.Instances();
                 context->VSSetShaderResources(0,1,&gv);
-                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); });
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); crew::coverage::Count(0,crew::coverage::Op::DrawInstancedIndirect,crew::coverage::Path::Extra11); });
                 context->VSSetShaderResources(0,1,&pv);
                 ++st.batches;
                 continue;
@@ -2724,7 +2752,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;
-            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
             st.drawn+=drawn;++st.batches;
         }
         // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
@@ -2758,6 +2786,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
                 context->OMSetDepthStencilState(s.noDepth.Get(),0);
                 context->DrawInstanced(4,static_cast<UINT>(count),0,0);
+                crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11);
                 return count;
             }
             return 0;

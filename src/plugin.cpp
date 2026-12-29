@@ -25,6 +25,7 @@
 #include "log.h"
 #include "mod_file.h"
 #include "edf/input_source.h"
+#include "wind_runtime.h"
 #include "objref.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -581,6 +582,7 @@ extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_LandshipLogV1(cons
 extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_SetInputSourceV2(edf::AsyncKeyFn key,edf::ForegroundFn window,
                                                                              edf::PadStateFn pad) {
     edf::SetInputSource(key,window,pad);
+    crew::WindInputSourceChanged();
     crew::Log("INPUT keyboard, foreground window and pad %s",key || window || pad ? "handed over by the host (a background run)" : "its own again");
 }
 extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_SetInputSourceV1(edf::AsyncKeyFn key,edf::ForegroundFn window) {

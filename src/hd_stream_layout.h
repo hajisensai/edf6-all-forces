@@ -26,6 +26,26 @@ template<class Match> bool ShareSupported(Match match) noexcept {
            match(kUpload,uploadEntry,sizeof uploadEntry) && match(kReplace,replace,sizeof replace);
 }
 
+// Audit the complete DDS read tail, publication, replacement and
+// destruction path before permitting an early release. Only the reader
+// call at 0x1133534 has already been redirected at this point.
+constexpr unsigned kDdsDestroy=0x1133020,kVectorDestructor=0x43190;
+template<class Check> bool ReleaseSupported(Check check) noexcept {
+    return check(0x1134B7F,0x16,0x58EE6946u) && // constructor: empty destination
+           check(0x1133520,0x14,0xEBC80E42u) && // request+18h is the decoder destination
+           check(0x113380E,0x33,0xE5434B65u) && // no buffer reads after the build
+           check(kHdBuild,0x102,0xBB55568Au) && check(0x111FB90,0x4EA,0x9781A638u) &&
+           check(0x1120FD0,0x1E4,0xBDF34944u) && // new texture and view references
+           check(0x1133AA6,0x24,0x4785FA0Du) && // worker enqueues after read
+           check(kReplace,0xD9,0x9AFAC1B7u) && check(kDdsDestroy,0x5D,0x3B42DDD0u) &&
+           check(kVectorDestructor,5,0xD0D0053Du) && check(0x3FA60,0x64,0xBFB52122u);
+}
+inline unsigned Fingerprint(const unsigned char* code,unsigned n) noexcept {
+    unsigned h=2166136261u;
+    for(unsigned i=0;i<n;++i)h=(h^code[i])*16777619u;
+    return h;
+}
+
 // Only the original HD resource manager's RandomAccessArchive::Open.
 // At 6B1C9 the return value controls allocation and initial zero fill;
 // 6B1F4 still returns the successful open, with an empty scratch vector.

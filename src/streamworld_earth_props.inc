@@ -4,8 +4,32 @@
 // Loading a .PROPS by distance alone would put an unrelated catalogue at
 // the origin. Require its matching .STREAM and verified .PACKS as well.
 using SurveySpot=sw::site::SurveySpot;
+using LocalSurvey=sw::surface::LocalSurvey;
+bool IsLocalSurvey(const sw::site::SiteTerrain& world,double x,double z) noexcept {
+    return world.local && world.local->localProps &&
+           std::abs(x)<sw::site::kEarthPropsReach && std::abs(z)<sw::site::kEarthPropsReach;
+}
+std::shared_ptr<sp::LiveTable> ReadLocalProps(const std::wstring& folder,const sw::surface::Surface& local,
+                                             std::vector<std::string>& packs,const std::atomic<bool>* cancel) {
+    constexpr auto name=L"AF_PLACE_EARTHLOCAL";
+    const auto file=folder+name;
+    std::vector<sw::packs::File> files;
+    if(!sw::packs::ReadList(file+L".PACKS",files))return {};
+    std::vector<std::string> verified;
+    if(!sw::surface::LocalFilesMatch(files,local) || !PlaceWhole(folder,name,verified,cancel) || verified.empty())return {};
+    bool there=false;
+    auto result=ReadTable(file+L".PROPS",&there);
+    if(!there || !result || !result->Reproject(LocalSurvey{}))return {};
+    for(std::size_t i=0;i<result->Props();++i)
+        if(std::strncmp(result->Template(result->PropAt(i).tpl).Name(),"bd_",3))return {};
+    packs.swap(verified);
+    Log("SWPROP Earth survey=AF_PLACE_EARTHLOCAL buildings=%zu props=%zu fars=%zu blocks=%zu spill=%.3f distance=0.0",
+        result->Props(),result->Props(),result->Fars(),result->Buckets().size(),result->Spill());
+    return result;
+}
 SurveySpot EarthSurvey(const sw::site::SiteTerrain& earth,double x,double z) noexcept {
     if(!earth.earthOnly || !earth.earth || !earth.details)return {};
+    if(IsLocalSurvey(earth,x,z))return {LocalSurvey{}.Ordinal()+1,0.,0.};
     const auto frame=earth.details->Nearest(*earth.earth,x,z,earth.e0,earth.n0,-1,sw::site::kEarthPropsReach,false);
     double cx=0,cz=0;
     if(!frame || !frame.PreservesHandedness() || !frame.ToWorld(0,0,cx,cz))return {};
@@ -15,6 +39,7 @@ std::shared_ptr<sp::LiveTable> ReadEarthProps(const std::wstring& folder,const s
                                              double x,double z,std::vector<std::string>& packs,
                                              const std::atomic<bool>* cancel=nullptr) {
     if(!earth.earthOnly || !earth.earth || !earth.details)return {};
+    if(IsLocalSurvey(earth,x,z))return ReadLocalProps(folder,*earth.local,packs,cancel);
     const auto frame=earth.details->Nearest(*earth.earth,x,z,earth.e0,earth.n0,-1,sw::site::kEarthPropsReach,false);
     if(!frame || !frame.PreservesHandedness())return {};
     const auto id=frame.MapName();

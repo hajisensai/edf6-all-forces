@@ -2,6 +2,8 @@
 // 这里只做安装与胶水：指纹核对、窗口与登记两组调用点、11 个闸门 cave、异常 minidump、PerfProbe / Debug 日志。
 #include "object_update_mt.h"
 #include "object_update_mt_logic.h"
+#include "object_update_pose_gate.h"
+#include "havok_primer_watch.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -20,6 +22,8 @@ using namespace objmt;
 
 Engine engine;
 bool installed=false;
+const unsigned char* installedPoseGate=nullptr;
+const unsigned char* installedQueryGates[objmt::kQueryCount]{};
 // 过滤层表（[[image+0x20B2970]+8]+0x24，32 个 uint32）：每次开窗读一份；读不到时任何查询都 flush。
 std::uint32_t layers[32]{};
 bool layersKnown=false;
@@ -109,6 +113,12 @@ void SyncContainer(unsigned char* c) noexcept {
     if constexpr(Vehicle)++engine.stats.vehicleCalls;
     else ++engine.stats.fortressCalls;
     Immediate(engine.stock,c,setter,engine.stats.syncBodies);
+}
+// The normal sync path has no pose observation branch.
+template<bool Vehicle>
+void ProfiledContainer(unsigned char* c) noexcept {
+    perfprobe::ObserveKeyframedRoot(c,Vehicle);
+    SyncContainer<Vehicle>(c);
 }
 void RegisterPose(unsigned char* c) noexcept {engine.Register(c,true);}
 bool Original(const CodeRange& r) noexcept {
@@ -238,10 +248,14 @@ bool InstallObjectUpdateMultithread() noexcept {
         unsigned char cave[kCaveMax];
         const std::size_t n=BuildGateCave(cave,sizeof(cave),&engine.pending,g.src,static_cast<std::uint32_t>(g.gate),
                                           reinterpret_cast<const void*>(&GateHit),g.bytes,g.size,image+g.site+g.size);
-        if(!n || !edf::RedirectToCode(image+g.site,g.bytes,g.size,cave,n,edf::Branch::kJump)) {
+        const auto* page=n ? edf::RedirectToCode(image+g.site,g.bytes,g.size,cave,n,edf::Branch::kJump) : nullptr;
+        if(!page) {
             Log("OBJMT refused: gate EDF+0x%X not installed (%u of %u in, harmless while nothing registers)",g.site,gates,kGateCount);
             return false;
         }
+        if(g.site==objmt::kPoseGate)installedPoseGate=page;
+        for(unsigned i=0;i<objmt::kQueryCount;++i)
+            if(g.function==objmt::kQueryFunctions[i])installedQueryGates[i]=page;
         ++gates;
     }
     bool changed=false;
@@ -282,14 +296,15 @@ bool InstallObjectUpdateMultithread() noexcept {
     installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila;
     bool vehicleSync=false,fortressSync=false;
     if(installed && engine.stock.reader) {
+        const bool sample=Cfg().debug && Cfg().perfCombat && Cfg().perfProbe<2;
         // RedirectCall changes just the rel32 field, preserving E9 on
         // the vehicle's tail call and E8 at the fortress.
         if(Original(kVehiclePath) && Matches(kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)))
             vehicleSync=edf::RedirectCall(image+kImmediateVehicle,image+kBonesToProxies,
-                                         reinterpret_cast<void*>(&SyncContainer<true>),changed);
+                                         reinterpret_cast<void*>(sample ? &ProfiledContainer<true> : &SyncContainer<true>),changed);
         if(FortressPathMatches())
             fortressSync=edf::RedirectCall(image+kImmediateFortress,image+kBonesToProxies,
-                                          reinterpret_cast<void*>(&SyncContainer<false>),changed);
+                                          reinterpret_cast<void*>(sample ? &ProfiledContainer<false> : &SyncContainer<false>),changed);
     }
     Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
@@ -298,6 +313,35 @@ bool InstallObjectUpdateMultithread() noexcept {
 }
 
 bool ObjectUpdateWorkersReady() noexcept { return installed && !engine.disabled; }
+bool VerifyObjectPoseGate(unsigned char (&original)[9]) noexcept {
+    const auto* site=image+objmt::kPoseGate;
+    if(!ObjectUpdateWorkersReady() || !installedPoseGate || !edf::Readable(site,sizeof original) ||
+       !edf::Readable(installedPoseGate,objmt::kCaveMax))return false;
+    for(std::size_t i=0;i<sizeof original;++i) {
+        const auto* owner=edf::CodeOwner(site+i);
+        if(!owner || std::strcmp(edf::SourceName(owner),"object_update_mt.cpp"))return false;
+    }
+    return objmt::VerifyPoseGateBytes(site,installedPoseGate,&engine.pending,
+                                      reinterpret_cast<const void*>(&GateHit),original);
+}
+
+bool VerifyObjectQueryGate(unsigned function,unsigned& site,unsigned& count,unsigned char (&original)[10]) noexcept {
+    const auto* gate=objmt::QueryGateSite(function);
+    if(!gate || !ObjectUpdateWorkersReady() || !edf::Readable(image+gate->site,gate->size))return false;
+    const unsigned char* owned=nullptr;
+    for(unsigned i=0;i<objmt::kQueryCount;++i)if(objmt::kQueryFunctions[i]==function)owned=installedQueryGates[i];
+    if(!owned || !edf::Readable(owned,objmt::kCaveMax))return false;
+    for(unsigned i=0;i<gate->size;++i) {
+        const auto* owner=edf::CodeOwner(image+gate->site+i);
+        if(!owner || std::strcmp(edf::SourceName(owner),"object_update_mt.cpp"))return false;
+    }
+    if(!objmt::VerifyGateBytes(gate,image+gate->site,owned,&engine.pending,reinterpret_cast<const void*>(&GateHit)))return false;
+    site=gate->site;count=gate->size;std::memcpy(original,gate->bytes,count);
+    return true;
+}
+bool ObjectQueryWindowIdle() noexcept {
+    return !installed || (!engine.pending && !engine.inFlush && !engine.open);
+}
 
 void FlushObjectUpdates() noexcept {
     if(installed && engine.pending && engine.OnGameThread())engine.Flush(Reason::kPlugin);

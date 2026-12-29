@@ -2,7 +2,9 @@
 // The cold worker owns only an adapter and private D3D12 resources.
 #pragma once
 #include <atomic>
+#include "gpufx_rays_observation.h"
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 struct ID3D11DeviceContext;
@@ -29,6 +31,7 @@ struct StaticLayer;
 struct Scene final:std::vector<Triangle> {
     using std::vector<Triangle>::vector;
     std::shared_ptr<const StaticLayer> layer;
+    OwnerMask suppressed; // provisional handoff: owners omitted by the new survey
     // Different terrain snapshots may share exactly the same model
     // pages. Fence completion belongs to the publication, not the pages.
     struct Receipt {
@@ -36,7 +39,8 @@ struct Scene final:std::vector<Triangle> {
         Receipt()=default;
         Receipt(const Receipt&) noexcept {}
         Receipt& operator=(const Receipt&) noexcept {count.store(0,std::memory_order_relaxed);return *this;}
-    } confirmed;
+    } confirmed,extendedConfirmed,extendedSlots,extendedBytes,extendedStatus;
+    Receipt bankCount,treeEntries,placedExtra,invalidExtra,pageWrites,submissions;
 };
 using Snapshot=std::shared_ptr<const Scene>;
 // Local-space oriented bounds from the active skeleton. One immutable
@@ -45,11 +49,23 @@ using Snapshot=std::shared_ptr<const Scene>;
 // Preserve the entire original ranking. At most one extra instance is
 // needed for each otherwise absent root. Only actual instances are built.
 constexpr unsigned kRankedInstances=1024,kSupplementSlots=96;
-constexpr unsigned kMaxInstances=kRankedInstances+kSupplementSlots;
+constexpr unsigned kBaseInstances=kRankedInstances+kSupplementSlots;
+constexpr unsigned kMaxInstances=8192; // one possible instance per inspected bone
 struct Actor {
     float axis[3][3]{};             // three half axes in local world space
     float centre[3]{};
     unsigned material=0;
+};
+struct ActorBatch final:std::vector<Actor> {
+    using std::vector<Actor>::vector;
+    unsigned priority=0,requested=0;
+    Scene::Receipt confirmed;
+};
+using ActorSnapshot=std::shared_ptr<const ActorBatch>;
+struct ActorCoverage {
+    std::uint64_t requested=0,submitted=0,completed=0,extra=0,extraCompleted=0,lost=0;
+    std::uint64_t expanded=0,limited=0,grownSlots=0,allocationFailures=0,extraUploadBytes=0;
+    unsigned peak=0,capacity=0;
 };
 inline void InstanceTransform(const Actor& actor,const float* view,float (&rows)[3][4]) noexcept {
     for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col) {
@@ -69,9 +85,24 @@ struct Camera {
     float originDelta[3]{},time=0;
 };
 static_assert(sizeof(Camera)==288);
+// One terminal reason per attempted view. Preserve the exact temporal
+// cutoff, capture ordering and bitwise floating-origin compatibility.
+enum class Composition : unsigned {
+    unavailable,startup,busy,prepareFailed,noInput,rejected,noHistory,clockReversed,
+    expired,originChanged,mapFailed,composed,count
+};
+inline Composition ReviewHistory(bool queued,const Camera* history,const Camera& camera) noexcept {
+    if(!queued)return Composition::rejected;
+    if(!history)return Composition::noHistory;
+    if(!(history->time<=camera.time))return Composition::clockReversed;
+    if(!(camera.time-history->time<.18f))return Composition::expired;
+    if(std::memcmp(camera.originDelta,history->originDelta,sizeof(camera.originDelta)))return Composition::originChanged;
+    return Composition::composed;
+}
 struct PageInfo {
     unsigned planned=0,active=0,instances=0,triangles=0,built=0,unique=0;
     std::uint64_t allocated=0;
+    unsigned addedPages=0,addedInstances=0,addedTriangles=0,addedBuilds=0,extraBytes=0;
 };
 struct StartupInfo {
     const char* stage="idle";
@@ -93,11 +124,14 @@ public:
     ID3D12Resource* PreparedTarget() const noexcept;
     StartupInfo Startup() const noexcept;
     PageInfo Pages() const noexcept;
+    ActorCoverage Coverage() const noexcept;
     bool SharesPipelines(const Bridge& other) const noexcept;
     void CancelStartup() noexcept;
+    void RetireScene(bool changed) noexcept;
     // GPU synchronization only. A busy command ring skips this frame.
     bool Trace(const Camera& camera,const Triangle* triangles,bool asynchronous=false,
-               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={}) noexcept;
+               const Actor* actors=nullptr,unsigned count=0,const Snapshot& snapshot={},
+               const ActorSnapshot& actorSnapshot={}) noexcept;
     // The latest completed result in async mode. Reproject it using this
     // exact camera; never reuse the current camera's depth convention.
     const Camera* History() const noexcept;

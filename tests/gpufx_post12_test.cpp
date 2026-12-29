@@ -163,6 +163,8 @@ struct Asset {
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11ShaderResourceView> read;
     ComPtr<ID3D11UnorderedAccessView> write;
+    unsigned element=0;
+    static constexpr UINT guard[4]={0x7fc01020,0x87654321,0x3f800000,0xfeed1234};
     bool Texture(ID3D11Device* device,UINT w,UINT h,DXGI_FORMAT format,bool shared=false) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;
@@ -176,15 +178,23 @@ struct Asset {
         HR(device->CreateUnorderedAccessView(texture.Get(),nullptr,&write));
         return !shared || AttachShared(texture.Get());
     }
-    bool Exposure(ID3D11Device* device) {
-        const float initial=1.25f;
-        const D3D11_SUBRESOURCE_DATA data{&initial,0,0};
+    bool Exposure(ID3D11Device* device,unsigned first=0) {
+        if(first>2)return false;
+        element=first;
+        const float initial=first ? .375f : 1.25f;
+        UINT payload[4]{};
+        std::memcpy(payload,guard,sizeof(payload));
+        std::memcpy(payload+element,&initial,sizeof(initial));
+        const D3D11_SUBRESOURCE_DATA data{payload,0,0};
         D3D11_BUFFER_DESC b{};b.ByteWidth=4;b.StructureByteStride=4;
+        if(element)b.ByteWidth=sizeof(payload);
         b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
         b.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
         HR(device->CreateBuffer(&b,&data,&buffer));
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;srv.BufferEx.NumElements=1;
         D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};uav.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;uav.Buffer.NumElements=1;
+        srv.BufferEx.FirstElement=uav.Buffer.FirstElement=element;
+        if(element==2)srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
         HR(device->CreateShaderResourceView(buffer.Get(),&srv,&read));
         HR(device->CreateUnorderedAccessView(buffer.Get(),&uav,&write));
         return true;
@@ -223,7 +233,7 @@ struct Fixture {
         HR(device->CreateSamplerState(&s,&sampler));
         D3D11_BUFFER_DESC b{};b.ByteWidth=256;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         HR(device->CreateBuffer(&b,nullptr,&constants));
-        b.ByteWidth=4;b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        b.ByteWidth=16;b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         HR(device->CreateBuffer(&b,nullptr,&values));
         D3D11_TEXTURE2D_DESC d{};output.texture->GetDesc(&d);
         d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -263,7 +273,7 @@ struct Fixture {
     }
     bool Read(Asset& dst,Asset& adaptation,std::vector<unsigned char>& out,float& value) {
         dc->CopyResource(staging.Get(),dst.texture.Get());
-        dc->CopyResource(values.Get(),adaptation.buffer.Get());
+        dc->CopySubresourceRegion(values.Get(),0,0,0,0,adaptation.buffer.Get(),0,nullptr);
         D3D11_MAPPED_SUBRESOURCE mapped{};
         HR(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
         const unsigned bytes=(format==hdr ? 8 : 4)*w;
@@ -272,7 +282,11 @@ struct Fixture {
             std::memcpy(out.data()+y*bytes,static_cast<unsigned char*>(mapped.pData)+y*mapped.RowPitch,bytes);
         dc->Unmap(staging.Get(),0);
         HR(dc->Map(values.Get(),0,D3D11_MAP_READ,0,&mapped));
-        std::memcpy(&value,mapped.pData,4);dc->Unmap(values.Get(),0);
+        const auto* words=static_cast<const UINT*>(mapped.pData);
+        std::memcpy(&value,words+adaptation.element,4);
+        if(adaptation.element)for(UINT i=0;i<4;++i)
+            if(i!=adaptation.element)CHECK(words[i]==Asset::guard[i]);
+        dc->Unmap(values.Get(),0);
         return true;
     }
     void Share(Frame& frame) {
@@ -292,6 +306,18 @@ struct Fixture {
         Stats stats{};
         auto invalid=frame;invalid.result=nullptr;
         CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.dispatches && !stats.draws && stats.failure);
+        if(full) {
+            invalid=frame;
+            invalid.exposureOut=images[unsigned(Image::exposure)].write.Get();
+            CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.exposureExports && !stats.exposureImports && stats.failure);
+            ComPtr<ID3D11Predicate> predicate;
+            const D3D11_QUERY_DESC desc{D3D11_QUERY_OCCLUSION_PREDICATE,0};
+            HR(device->CreatePredicate(&desc,&predicate));
+            dc->Begin(predicate.Get());dc->End(predicate.Get());
+            dc->SetPredication(predicate.Get(),TRUE);
+            CHECK(!renderer.Run(dc,code,frame,stats) && !stats.exposureExports && !stats.exposureImports && stats.failure);
+            dc->SetPredication(nullptr,FALSE);
+        }
         if(sharing && full) {
             auto duplicate=frame;duplicate.scratch[1]=duplicate.scratch[0];
             CHECK(!renderer.Run(dc,code,duplicate,stats) && !stats.dispatches && !stats.draws && stats.failure);
@@ -301,6 +327,12 @@ struct Fixture {
         }
         const bool rotate=sharing && format==hdr && w==640;
         Asset otherScene,otherOutput,otherScratch,following;
+        Asset otherExposure,otherReference,consumer;
+        ComPtr<ID3D11Query> workload;
+        const D3D11_QUERY_DESC query{D3D11_QUERY_PIPELINE_STATISTICS,0};
+        HR(device->CreateQuery(&query,&workload));
+        if(full && !consumer.Texture(device,w,h,format))return false;
+        if(full && rotate && (!otherExposure.Exposure(device,2) || !otherReference.Exposure(device,1)))return false;
         if(sharing && format==hdr && !following.Texture(device,w,h,hdr))return false;
         if(rotate && (!otherScene.Texture(device,w,h,hdr,true) || !otherOutput.Texture(device,w,h,hdr,true) ||
                       !otherScratch.Texture(device,sw,sh,hdr)))return false;
@@ -312,6 +344,19 @@ struct Fixture {
                 std::swap(otherScene,images[unsigned(Image::scene)]);
                 std::swap(otherScratch,images[unsigned(Image::bloom0)]);
                 std::swap(otherOutput,output);
+                if(full) {
+                    std::swap(otherExposure,exposure);
+                    std::swap(otherReference,images[unsigned(Image::exposure)]);
+                    frame.exposureIn=exposure.read.Get();frame.exposureOut=exposure.write.Get();
+                    D3D11_UNORDERED_ACCESS_VIEW_DESC offset{};frame.exposureOut->GetDesc(&offset);
+                    if(exposure.element) {
+                        offset.Buffer.FirstElement=1;
+                        ComPtr<ID3D11UnorderedAccessView> different;
+                        HR(device->CreateUnorderedAccessView(exposure.buffer.Get(),&offset,&different));
+                        invalid=frame;invalid.exposureOut=different.Get();
+                        CHECK(!renderer.Run(dc,code,invalid,stats) && !stats.exposureExports && !stats.exposureImports);
+                    }
+                }
                 frame.scene=images[unsigned(Image::scene)].read.Get();frame.result=output.write.Get();
                 Share(frame);
             }
@@ -322,10 +367,15 @@ struct Fixture {
             Reference(plan);
             // The caller reconciles the game's cache only after success.
             dc->CSSetConstantBuffers(2,1,constants.GetAddressOf());
-            if(!renderer.Run(dc,code,frame,stats)) {
+            if(full)dc->CSSetShaderResources(3,1,&frame.exposureIn);
+            dc->Begin(workload.Get());
+            const bool submitted=renderer.Run(dc,code,frame,stats);
+            dc->End(workload.Get());
+            if(!submitted) {
                 std::printf("post refused %s %08lX\n",stats.failure ? stats.failure : "unknown",stats.error);return false;
             }
             CHECK(stats.dispatches+1==plan.count && stats.draws==1 && !stats.failure);
+            CHECK(stats.exposureExports==unsigned(full) && stats.exposureImports==unsigned(full));
             CHECK(stats.width==w && stats.height==h);
             CHECK(stats.directInputs==unsigned(sharing) && stats.directOutputs==unsigned(sharing && format==hdr));
             CHECK(!stats.directScratch && stats.privateScratch==(full ? 4u : 0u));
@@ -335,6 +385,21 @@ struct Fixture {
             if(full)CHECK(!std::memcmp(stats.finalConstants,plan.steps[plan.count-1].b2,64));
             ComPtr<ID3D11Buffer> before;dc->CSGetConstantBuffers(2,1,&before);
             CHECK(before.Get()==constants.Get());
+            if(full) {
+                // Consume the original t3 immediately, before a readback
+                // or flush can mask a stale copy or a broken interop wait.
+                ComPtr<ID3D11ShaderResourceView> restored;dc->CSGetShaderResources(3,1,&restored);
+                CHECK(restored.Get()==frame.exposureIn);
+                const auto& last=plan.steps[plan.count-1];
+                ID3D11ShaderResourceView* views[3]{};
+                for(unsigned i=0;i<3;++i)views[i]=images[unsigned(last.src[i])].read.Get();
+                dc->CSSetShaderResources(0,3,views);
+                dc->CSSetSamplers(0,1,sampler.GetAddressOf());
+                dc->CSSetShader(shaders[unsigned(Kernel::combine)].Get(),nullptr,0);
+                dc->CSSetUnorderedAccessViews(0,1,consumer.write.GetAddressOf(),nullptr);
+                dc->Dispatch(last.x,last.y,1);
+                dc->ClearState();
+            }
             if(following.texture) {
                 // Read the exact result as the next native shader would.
                 // No intervening flush, copy, map or CPU fence may hide
@@ -350,6 +415,10 @@ struct Fixture {
             float reference=0,value=0;
             if(!Read(images[unsigned(Image::result)],images[unsigned(Image::exposure)],expected,reference) ||
                !Read(output,exposure,actual,value))return false;
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS work{};
+            CHECK(dc->GetData(workload.Get(),&work,sizeof(work),0)==S_OK);
+            CHECK(!work.IAVertices && !work.IAPrimitives && !work.VSInvocations && !work.PSInvocations &&
+                  !work.HSInvocations && !work.DSInvocations && !work.GSInvocations && !work.CSInvocations);
             unsigned changed=0,delta=0;
             for(std::size_t i=0;i<actual.size();i+=format==hdr ? 2 : 1) {
                 const auto channel=[&](const std::vector<unsigned char>& v){
@@ -364,6 +433,10 @@ struct Fixture {
             CHECK(std::any_of(expected.begin(),expected.end(),[](unsigned char b){return b!=0;}));
             CHECK(std::isfinite(reference) && reference>0.f && (full ? reference!=1.25f : reference==1.25f));
             CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);
+            if(full) {
+                if(!Read(consumer,exposure,actual,value))return false;
+                CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);
+            }
             if(following.texture) {
                 if(!Read(following,exposure,actual,value))return false;
                 CHECK(!std::memcmp(&value,&reference,sizeof(value)) && actual==expected);

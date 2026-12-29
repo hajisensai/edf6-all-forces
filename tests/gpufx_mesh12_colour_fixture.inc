@@ -362,6 +362,8 @@
                 else REQUIRE(observed==original);
                 if(phase==1) {
                     REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
+                    const auto deadline=GetTickCount64()+3000;
+                    while(!render.Retire() && GetTickCount64()<deadline)SwitchToThread();
                     REQUIRE(render.Retire());
                 }
                 if(phase==2)REQUIRE(s.qualified && s.Exact() && render.ColourQualified());
@@ -369,6 +371,8 @@
             }
             std::puts("mesh12 HD 128/7 to 2048/12 on draw 4: ordered prefix 3, fresh proof and publication ok");
         }
+        const auto deadline=GetTickCount64()+3000;
+        while(!render.Retire() && GetTickCount64()<deadline)SwitchToThread();
         REQUIRE(render.Retire() && !render.ColourQualified());
         REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
         return true;

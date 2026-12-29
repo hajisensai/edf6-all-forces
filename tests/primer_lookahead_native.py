@@ -6,6 +6,7 @@ import struct
 
 import hkfile
 import hkshape
+import primer_momentum as momentum
 
 
 def verify(test, dll, control, trial, distance):
@@ -36,8 +37,28 @@ def verify(test, dll, control, trial, distance):
         test.assertEqual(before['impacts'], after['impacts'])
         test.assertEqual(before['buckets'][1:], after['buckets'][1:])
         test.assertEqual(after['buckets'][0] - before['buckets'][0], int(distance * 1024))
+        verify_point_speeds(test, image)
     finally:
         kernel.FreeLibrary(image)
+
+
+def verify_point_speeds(test, image):
+    ptr = c.c_void_p
+    native = c.CFUNCTYPE(None, ptr, ptr, ptr)(image + 0xDF6A50)
+    body = c.create_string_buffer(0x80)
+    com, v, w = (22., -1.25, 8.5), (34., -22., 4.), (3., -2., 1.)
+    point = (c.c_float*4)(22.25, 2.5, 7., 0.)
+    out = (c.c_float*4)()
+    struct.pack_into('<3d', body, 0x10, *com)
+    struct.pack_into('<3f', body, 0x60, *v)
+    struct.pack_into('<3f', body, 0x70, *w)
+    for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (.36, .48, .8)):
+        for angle in (-2.6, 0., 1.4, math.pi):
+            q = (*[a*math.sin(angle*.5) for a in axis], math.cos(angle*.5))
+            struct.pack_into('<4f', body, 0, *q)
+            state = momentum.Motion(1, 1, 1, 2, 1/60, com, q, (1.,)*4, v, w, v, w)
+            native(body, point, out)
+            test.assertLess(math.dist(state.point_velocity(point[:3]), out[:3]), 2e-5)
 
 
 def _exercise(test, image, system):

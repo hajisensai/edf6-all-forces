@@ -819,6 +819,20 @@ src/streamworld_objects.cpp	Run	player	mission	地图物体探针（开发命令
 src/streamworld_objects_logic.h	Request	rowYaw	vector	朝向角
 src/streamworld_objects_logic.h	Part	v3,v4	local	部件在模型里的向量
 src/streamworld_objects_logic.h	FragmentIn	pos	scratch	拼片段时的入参，写进片段后即弃
+src/streamworld_island_cast.h	Path	start,finish	scratch	同一物理步内按绝对水平位置构造的查询，垂直轴采用当前世界基准
+src/streamworld_island_cast.h	Request	start,finish	scratch	当次分区的局部原生射线，禁止跨过原点移动保存
+src/streamworld_island_cast.h	Hit	point,normal	scratch	原生最近命中回传的局部位置和法线，在当前物理步还原
+src/streamworld_island_cast.h	Result	fraction,point	scratch	各区命中还原至当前请求的世界水平位置和全程进度
+src/streamworld_island_cast.h	Result	normal	vector	各分区共用方向基，法线不平移
+src/streamworld_island_exchange.inc	Actor	next,hp	scratch	本次原生搬移前预计的根位置和生命值，通过移交后原地清零
+src/streamworld_island_exchange.inc	Part	expected	scratch	当前交换事务中刚体高低位平移后的预计位置，提交或拒绝时清空
+src/streamworld_island_exchange.inc	Part	extents	scratch	本次原生包围盒按位移重置的预计位置，只在这次搬移前后核对
+src/streamworld_island_exchange.inc	Round	current,previous	scratch	本次物理事务预计的两个弹道端点，提交和失败路径都不跨帧持有
+src/streamworld_island_plan.h	Area	x,z	world	分区的整块绝对原点，仅在物理世界与完整刚体代号一致时供新分区规划沿用
+src/streamworld_island_route.h	Hit	at,normal	scratch	同一射弹、同一原点的分组复验结果，当帧与未分组命中及法线逐分量对照
+src/streamworld_island_ball.inc	Command	axes	vector	原版球扫的单位姿态，不带平移
+src/streamworld_island_ball.inc	Command	a,b	scratch	只读原生查询的始末位置，不离开同一次弹道步
+src/streamworld_island_probe.inc	Flight.Sphere	a,b,radius	frame	同一步原生记录器取出局部端点与半径，原点或步号不符即抛弃观测
 src/streamworld_anchor.h	Fixed	world	world	原放置件的世界坐标，换原点、移出物理窗口与回程都由此重算位置
 src/streamworld_anchor.h	Fixed	local	elsewhere	streamworld_shift.cpp 在移动世界之前通过 anchor::Project 重算并与 Havok 一起提交，仅供后续核对
 src/streamworld_anchor.h	Draw	first	world	原生 FMEX 绘制件的任务坐标，每次搬移直接换算并重建当前剔除盒
@@ -1038,8 +1052,8 @@ src/gpufx/gpufx_air.h	BodyPose	right,up,fwd	vector	朝向轴
 src/gpufx/gpufx_air.h	BodyPose	vel	vector	速度
 src/gpufx/gpufx_blastmodel.h	ModelPuffEvent	pos	moved	排队等模拟步的事件，gpufx.cpp 的钩子在 eventLock 下移队列
 src/gpufx/gpufx_blastmodel.h	ModelPuffEvent	vel	vector	速度
-src/gpufx/gpufx_compute.cpp	SimConstants	wind	vector	风速
-src/gpufx/gpufx_compute.cpp	ViewConstants	view	frame	每次绘制由当帧相机填
+src/gpufx/gpufx_compute12.h	SimConstants	wind	vector	风速
+src/gpufx/gpufx_compute12.h	ViewConstants	view	frame	每次绘制由当帧相机填
 src/gpufx/gpufx_compute.h	ComputeSim	moved_	vector	GPU 粒子已施加的累计搬移量，不是位置
 src/gpufx/gpufx_contacts.h	Strike	pos,normal,incoming	moved	pos 随 gpufx.cpp 的事件队列在 eventLock 下移；其余是方向
 src/gpufx/gpufx_disturb.h	Disturber	a	moved	跨步保留的爆炸气流 blastAir 由 gpufx.cpp 的钩子移；物体尾流每步重算
@@ -1133,10 +1147,12 @@ src/gpufx/gpufx_world.h	Puff	pos	scratch	生成云 / 雾团时的临时值，写
 src/gpufx/gpufx_world_mesh.h	IndexedPiece	vertices	local	MDB 原始局部顶点，建筑开口判定和光追渲染共用
 src/building_airflow.h	Block	center,half,axisX,axisZ	frame	不可变快照的局部坐标，以 Scene.origin 换算到本帧，半尺寸和轴不变
 src/building_airflow.h	Opening	center,normal	frame	快照保存时的局部坐标，碰撞确认和气流解算均扣除 Scene.origin，法线不变
-src/building_airflow.h	Scene	origin	frame	快照创建时的累计原点平移量，供异步读者按差值还原
-src/building_airflow_compile.h	Job	shift	frame	任务提交时固定本批坐标系，并写入 Scene.origin
+src/building_airflow.h	Scene	origin	frame	各轴仅在所有中心无损可逆时合入平移，异步碰撞以当前位移减去快照位移还原
+src/building_airflow.h	RampLink	x,z,ux,uz	world	坡道中心及横轴由固定任务坐标系中的真实楼体变换计算
+src/building_airflow_compile.h	Job	shift	frame	本次提交请求的局部平移量，仅无损可逆的轴写入 Scene.origin
+src/building_airflow_state.h	Published	requestedShift	frame	同一任务帧下的碰撞刷新比较提交时的平移请求，不使用可能回退的快照坐标轴
 src/building_airflow_geometry.h	Gap	center,normal	local	部件模型局部的门窗轮廓，发布时套用建筑变换
-src/building_airflow_geometry.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
+src/building_airflow_ramps.h	Face	a,b,c	local	MDB 模型空间内的完整几何三角形
 src/building_airflow_geometry.h	Plane	normal	vector	模型立面水平法线，与场景原点无关
 src/building_airflow_runtime.inc	AirState	shift	moved	ShiftAirBuildings 累积本场景所有原点平移量
 src/gpufx/gpufx_world_geometry.h	Placement	offset	scratch	每次按建筑摆放重算。补面线程仅读取副本，移动原点即丢弃旧场景快照及补面结果。
@@ -1172,7 +1188,7 @@ src/surface_heat.h	Spot	p,radius,power,life,remaining	moved	gpufx.cpp and therma
 src/thermal.cpp	Body	pos,warmth	moved	shiftBodies moves previous positions before measuring displacement
 src/thermal_gpu.h	HeatView	view,proj	frame	copied from the active camera at composite
 src/gpufx/gpufx.cpp	-	publishedEye	moved	shifted under publishLock
-src/gpufx/gpufx_compute.cpp	SimConstants	origin,flowDt,offset	frame	prepared for this GPU dispatch only
+src/gpufx/gpufx_compute12.h	SimConstants	origin,flowDt,offset	frame	prepared for this GPU dispatch only
 src/gpufx/gpufx_compute.h	ComputeSim	flowOrigin_,flowAt_,flowUntil_	elsewhere	ComputeSim::Simulate adds the accumulated SimFrame move before sampling
 src/gpufx/gpufx_gpusim.h	SimFrame	eye	scratch	refreshed from publishedEye under publishLock each render
 src/gpufx/gpufx_world.h	WindXZ	x,z	vector	ambient air velocity
@@ -1188,8 +1204,8 @@ src/wind_sound.h	Listener	velocity,right,front	vector	camera axes and observer v
 src/gpufx/gpufx_boundary.h	Mask	base	moved	gpufx.cpp and local_atmosphere.inc move the listener grids
 src/gpufx/gpufx_boundary.h	Sample	hit,normal,at	moved	gpufx.cpp moves survey surface samples
 src/gpufx/gpufx_boundary.h	Survey	previous_	moved	gpufx.cpp moves last listener with the collision survey
-src/gpufx/gpufx_compute.cpp	SimConstants	second	frame	second local field position uploaded for this step
-src/gpufx/gpufx_compute.cpp	SimConstants	shift2,pad	vector	displacement between air grids
+src/gpufx/gpufx_compute12.h	SimConstants	second	frame	second local field position uploaded for this step
+src/gpufx/gpufx_compute12.h	SimConstants	shift2,pad	vector	displacement between air grids
 src/gpufx/gpufx_rays.h	Triangle	a,b,c	local	gpufx.cpp and local_atmosphere.inc discard the cached collision mesh on a shift
 src/gpufx/gpufx_rays.h	Triangle	albedo	vector	RGB diffuse reflectance
 src/gpufx/gpufx_rays.h	Camera	projection	vector	projection coefficients
@@ -1205,7 +1221,7 @@ src/bullet_expand_cull_logic.h	Sweep.Input	from,to	scratch	单次碰撞投射调
 src/gpufx/gpufx.cpp	-	mapAir	vector	任务时钟下的空气流速，方向和速度均不受场景原点平移影响
 src/gpufx/gpufx_decoration.h	Cameras	eye	scratch	The game thread samples local players and cameras in this step only. No view coordinates are kept between ticks.
 src/wind_ground_logic.h	Domain	minX,minZ,sizeX,sizeZ	world	Fixed room extents and metre spans; LocalSample applies the current origin at query time only.
-src/gpufx/gpufx_compute.cpp	SimConstants	mapCorner,mapScale	frame	Each dispatch offsets the mission grid corner by the current world shift, with reciprocal texture extents.
+src/gpufx/gpufx_compute12.h	SimConstants	mapCorner,mapScale	frame	Each dispatch offsets the mission grid corner by the current world shift, with reciprocal texture extents.
 src/wind_vents.cpp	Building	ax,az	vector	楼体局部水平单位轴，方向在场景原点移动时保持不变
 src/map_wind.cpp	SquareSample	x,z	local	Unit fractions inside the current interpolation cell.
 src/map_wind.cpp	BoundaryCell	ground,rough,slopeX,slopeZ	world	Persistent room elevation and terrain derivatives in fixed world coordinates.
@@ -1227,9 +1243,11 @@ src/object_update_mt_logic.h	NodePose	local,matrix	frame	节点的局部矩阵�
 src/streamworld.cpp	ReturningShot	impulse,size,ratio,shield	vector	冲击方向、尺寸、伤害倍率及护盾系数
 src/streamworld.cpp	RearObservation	x,z	world	跨区探针记录同一单位的持久世界坐标
 src/wind_vents.cpp	Building.Wall	x,z,y,hx,hz,hy	world	从场景中心扣除局部位移后使用的任务坐标和墙体半轴
-src/gpufx/gpufx_compute.cpp	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
+src/gpufx/gpufx_compute12.h	SimConstants	fineCorner,fineScale	frame	求解时由当前细网边界重新填充
 src/gpufx/gpufx_rays.h	Actor	axis	vector	骨骼遮挡代理的三个缩放轴
 src/gpufx/gpufx_rays.h	Actor	centre	local	原点搬移时在 local_atmosphere.inc 丢弃两视口的演员快照，重新采集
+src/map_wind.h	RampFlow	x,z,low,lowRoof,high,highRoof	world	坡面中心和楼层标高在固定任务坐标系中测得，局部查询在采样前还原到任务空间
+src/map_wind.h	RampFlow	ux,uz,ascending,width,height,run	vector	坡面横向单位向量、上坡方向与净空尺寸均不随原点平移
 src/map_wind.h	Chamber	ax,az,x0,x1,z0,z1,bottom,top	world	固定任务坐标系中的房间局部轴与投影边界，按快照在任务坐标中判断气流穿墙
 src/perf_probe.cpp	MotionSeries	pos,linear,angular	local	仅存采样时刻与刚体一并记录的坐标和速度，报告历史慢任务，不参与后续的场景定位
 src/map_wind.cpp	StencilPack	linear,rhs	vector	压力方程的四列系数和右端项，不含位置
@@ -1252,7 +1270,33 @@ src/building_airflow.h	Enclosure	ax,az,x0,x1,z0,z1,bottom,top	world	密闭空间
 src/building_airflow_geometry.h	SurfaceProof.PlaneData	diagonal	local	仅在模型局部平面核对三角形边线的端点，编译后释放
 src/gpufx/gpufx_sim.h	SnapshotTransform	rows	frame	当前粒子批次在栈上复制本次世界变换，位置和朝向写入快照后即丢弃
 src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	mid,axes	frame	本次骨节选择使用的中心和半轴，离开 Bone 时释放，跨视口重新取自当前姿态
+src/gpufx/gpufx_world_detail.h	DetailPlan	observer	elsewhere	本次建筑调查的局部眼位，换原点时 local_atmosphere.inc 丢弃补面票据，旧观测版本同时作废
 src/gpufx/gpufx_world_actors.h	PoseSelection.Geometry	lengths,d2	vector	三根半轴的长度平方及到观察点的距离平方，无绝对位置，随本次骨节选择释放
 src/havok_post_sample.inc	Body	xyz,mark	local	采样时的本地位置和对象标签，仅作诊断记录，不参与下一次物理求解
 src/gpufx/gpufx_ui12.cpp	Key	factors	vector	光栅混合常量，用于校验同一目标的颜色处理状态，与地形原点无关
 src/gpufx/gpufx_ui12.h	FullVertex	x,y,z,u,v	local	全屏顶点与纹理坐标，仅描述当前屏幕视口，不持有世界位置
+src/streamworld_shift_dormant.inc	Sample	centre,pose	scratch	单人地理探针在同一次原点变动前后核对未加入物理世界的刚体中心和姿态，随本次调用结束释放
+src/havok_cast_contact.h	Contacts	hit,normal	local	连续碰撞当步的接触点和法线，只写进对应采样日志，不参与后续碰撞或空间查询
+src/particle_ring.h	Snapshot	position,aux,phase,size	type	仅描述引擎原生粒子 64 字节绘制记录，直接读写原版环和快照，插件没有另存位置
+src/particle_ring.h	Entry	velocity,deltaAngle,deltaSize,extra,animation,rate	vector	原生粒子速度、角度、尺寸和动画增量，不表示空间坐标
+src/particle_ring.h	Emitter	acceleration	vector	原版发射器的加速度
+src/particle_ring.h	Emitter	center,extent	scratch	Prepare 在原版绘制前用本轮同一环中所有快照重算边界，不在插件内保存额外包围盒
+src/streamworld_shift_reserve.h	Pose	high,low,box,previous	scratch	同帧记录未加入骨体的高低位与两套边界，原生位移前后逐项对照
+src/streamworld_shift_reserve.h	Pose	centre	scratch	仅本次调用内读取本体独占的运动中心，不跨帧保存
+src/streamworld_shift_standby.inc	Entry	pose	scratch	单人原点切换所用的储备骨体快照，只存在于同一次调用
+src/havok_primer_approach.h	Approach	transform,linear,angular,box,previous	local	记录采样当步场景内的刚体姿态及前后边界，仅用于离线诊断，不用于下一步空间判定
+src/streamworld_shift_recovery.inc	Bone	relative	vector	玩家骨骼相对身体根位置的差值，仅用于离线观察倒地与起立
+src/havok_primer_approach.h	Capture	linear,angular	vector	当前物理步连续扫掠前的线速度和角速度，仅用于离线核对运动变化
+src/gpufx/gpufx_ao12.h	Difference	first,peak	local	遮蔽回读首差和峰值对应的屏幕像素位置及通道，不属于任务世界坐标
+src/streamworld_island_probe.inc	Flight	from,to	world	真实弹体原版扫掠两端，以同一原点转为双精度世界位置，仅留本弹步
+src/streamworld_island_probe.inc	Input	from,to	scratch	单次原生射线输入，以当前原点转回局部，仅栈内调用
+src/map_wind.cpp	JetMix.Sum	dx,dz,total,heat,xx,xz,zz	scratch	单次开口流速查询的法向速度增量、面积权重、温差与方向矩阵，不保留空间位置
+src/gpufx/gpufx_ui12_ms.h	SampleGeometry	world	frame	原版界面四顶点绘制时截获的当前屏幕变换，仅用于本次多重采样合成校验
+src/gpufx/gpufx_ui12_trails.inc	Draw	factors	frame	当次绘制的混色因子，来自原版 OMGetBlendState，无世界位置
+src/gpufx/gpufx_compute12_quality.h	Drift	axis	vector	两条气流计算路径的逐域速度差积分，保存相对偏移而非世界位置
+src/gpufx/gpufx_compute12_quality.h	Flux	air,mass,heat,energy,absoluteHeat,momentum,speed	scratch	Air 在一次数值对照中按域累加的质量、热量、动量与动能，函数返回后释放
+src/gpufx/gpufx_lighting12.cpp	Comparison	linearPower,displayPower,signedError	local	逐像素计算的线性光强误差、显示误差及颜色通道偏差，均不使用世界坐标
+src/gpufx/gpufx_compute12.h	Plan	offset	scratch	本次 GPU 计算调度内的原点位移差，只持续至 Run 返回
+src/streamworld_island_probe.inc	Flight	impactX,impactY,impactZ	world	同一真实原生命中在清空前记录其双精度世界坐标，仅保存到本次弹步结束
+src/gpufx/gpufx_lit12.h	Vertex	position,normal,parameters	frame	原版光照粒子顶点仅借用至本次索引绘制返回。gpufx_lit12_game.cpp 的 Indexed 在退出时还原上层引用。
+src/gpufx/gpufx_ui12_trails.h	BillboardVertex	centre,frame,angle,radius	frame	当前粒子流的顶点布局。每次绘制从原版读取中心、纹理帧、旋转角和半径，跨原点不保留上次输入。
