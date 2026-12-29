@@ -89,7 +89,7 @@ struct Batch {
         return taken;
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"fxaa"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     if(!pending)batch.Collect(dc,fxaaSession.load(std::memory_order_acquire));
 }

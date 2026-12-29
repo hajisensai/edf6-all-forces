@@ -258,7 +258,7 @@ struct FullPass {
         return taken;
     }
 };
-thread_local retire12::ThreadOwner<FullPass> pass;
+thread_local retire12::ThreadOwner<FullPass> pass{"ui-mask"};
 #include "gpufx_ui12_ms_game.inc"
 #include "gpufx_ui12_trails_game.inc"
 #include "gpufx_ui12_hud_game.inc"

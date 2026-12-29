@@ -112,6 +112,6 @@ struct Run {
         return false;
     }
 };
-thread_local retire12::ThreadOwner<Run> state;
+thread_local retire12::ThreadOwner<Run> state{"ui-hud"};
 void Flush() noexcept {if(active && state)state->Flush();}
 } // namespace hudgame

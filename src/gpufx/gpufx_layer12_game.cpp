@@ -103,7 +103,7 @@ struct State {
         return consumed;
     }
 };
-thread_local retire12::SessionOwner<State> state;
+thread_local retire12::SessionOwner<State> state{"layers"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     if(!pending)state.Collect(dc,session.load(std::memory_order_acquire));
 }

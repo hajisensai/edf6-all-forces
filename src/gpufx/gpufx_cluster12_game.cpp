@@ -120,7 +120,7 @@ struct Batch {
         return taken;
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"light-clusters"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     const auto active=session.load(std::memory_order_acquire);
     if(current.id!=active)current={};

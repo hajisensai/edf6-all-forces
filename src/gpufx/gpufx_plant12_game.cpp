@@ -63,7 +63,7 @@ struct Report {
     }
 };
 thread_local Report report;
-thread_local retire12::SessionOwner<Renderer> renderer;
+thread_local retire12::SessionOwner<Renderer> renderer{"plants"};
 void Collect(ID3D11DeviceContext* c) noexcept {renderer.Collect(c,session.load(std::memory_order_acquire));}
 }
 bool Installed() noexcept {return installed.load(std::memory_order_acquire);}

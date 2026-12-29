@@ -154,7 +154,7 @@ struct Session {
         return taken;
     }
 };
-thread_local retire12::ThreadOwner<Session> session;
+thread_local retire12::ThreadOwner<Session> session{"ui-trails"};
 bool Try(ID3D11DeviceContext* dc,UINT n,bool indexed) noexcept {
     const auto* r=current;
     if(!active || !r || r->geometry.Indexed()!=indexed || n!=(indexed?r->geometry.elements:r->geometry.count))

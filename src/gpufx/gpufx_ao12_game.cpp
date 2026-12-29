@@ -232,7 +232,7 @@ struct Execution {
                 s.w,s.h,s.sw,s.sh,s.copies11,s.copies12,status,s.hr,calls,skipped,paths[0].frames,paths[1].frames);
     }
 };
-thread_local retire12::SessionOwner<Execution> execution;
+thread_local retire12::SessionOwner<Execution> execution{"ambient-occlusion"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     if(!pending && !replay)execution.Collect(dc,permission.load(std::memory_order_acquire));
 }

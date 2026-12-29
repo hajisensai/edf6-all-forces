@@ -151,6 +151,6 @@ private:
     struct Impl;
     // Z, two independent colour groups and an isolated replacement,
     // plus one bounded generation awaiting its host return fence.
-    retire12::ThreadOwner<Impl,8> state_;
+    retire12::ThreadOwner<Impl,8> state_{"mesh"};
 };
 } // namespace crew::mesh12

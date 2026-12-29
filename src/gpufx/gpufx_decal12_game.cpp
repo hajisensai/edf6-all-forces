@@ -103,7 +103,7 @@ struct Batch {
         return taken;
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"decal"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     const auto now=session.load(std::memory_order_acquire);
     if(pending.c.session!=now)pending={};

@@ -44,7 +44,7 @@ bool TestRetirement() {
     int left=0,right=0;
     auto* const dc=reinterpret_cast<ID3D11DeviceContext*>(&left);
     auto* const other=reinterpret_cast<ID3D11DeviceContext*>(&right);
-    Owner scope;
+    Owner scope{"instances"};
     auto* old=scope.Acquire(dc);
     CHECK(old);old->owner=dc;old->drawing=true;
     scope.Defer();
@@ -61,7 +61,7 @@ bool TestRetirement() {
     CHECK(!Owner::Collect(dc) && old->commands.attempts==2);
     QueuedImages* second=nullptr;
     {
-        Owner temporary;
+        Owner temporary{"instances"};
         second=temporary.Acquire(dc);
         CHECK(second && second!=old);
         second->owner=dc;second->done.value=73;

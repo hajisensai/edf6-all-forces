@@ -80,7 +80,7 @@ struct Scan {
 class Renderer final {
     friend class Batch;
     struct State;
-    retire12::ThreadOwner<State,6> state_;
+    retire12::ThreadOwner<State,6> state_{"terrain-color"};
 public:
     Renderer() noexcept;
     ~Renderer() noexcept;

@@ -59,7 +59,7 @@ struct Trial {
     Plan plan{};
     // A TLS destructor may run under the loader lock. The owner can
     // only hand its reserved slot to a later render-thread sweep there.
-    RendererOwner renderer;
+    RendererOwner renderer{"instances"};
     Evidence result{};
     UINT64 since=0,native=0,commands=0,instances=0,replayed=0,busy=0;
     bool running=false;

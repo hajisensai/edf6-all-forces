@@ -23,9 +23,7 @@ struct Meter {
     std::atomic<const char*> channel{nullptr};
     std::atomic<bool> dirty{};
     std::size_t capacity=0;
-    void Register(const char* source,std::size_t slots) noexcept {
-        const char* name=source;
-        for(const char* p=source;*p;++p)if(*p=='/' || *p=='\\')name=p+1;
+    void Register(const char* name,std::size_t slots) noexcept {
         const char* expected=nullptr;
         if(!channel.compare_exchange_strong(expected,name,std::memory_order_acq_rel))return;
         capacity=slots;
@@ -144,6 +142,9 @@ class ThreadOwner {
     };
     inline static Slot slots_[Capacity]{};
     inline static detail::Meter meter_{};
+    // A stable render-pass name for the counters. It has no connection
+    // to code ownership or file names and need not be looked up per draw.
+    const char* const channel_;
     Slot* local_=nullptr;
     bool busy_=false;
 
@@ -165,7 +166,10 @@ class ThreadOwner {
         meter_.Change();
     }
 public:
-    constexpr ThreadOwner() noexcept=default;
+    template<std::size_t N>
+    explicit constexpr ThreadOwner(const char (&channel)[N]) noexcept : channel_(channel) {
+        static_assert(N>1,"a retirement channel must be named");
+    }
     ThreadOwner(const ThreadOwner&)=delete;
     ThreadOwner& operator=(const ThreadOwner&)=delete;
     ~ThreadOwner() noexcept {Transfer();}
@@ -190,11 +194,11 @@ public:
         }
         return released;
     }
-    T* Acquire(ID3D11DeviceContext* context,const char* source=__builtin_FILE()) noexcept {
+    T* Acquire(ID3D11DeviceContext* context) noexcept {
         if(!context || busy_)return nullptr;
         if(local_)return local_->value;
         busy_=true;
-        if(!meter_.channel.load(std::memory_order_acquire))meter_.Register(source?source:"unknown",Capacity);
+        if(!meter_.channel.load(std::memory_order_acquire))meter_.Register(channel_,Capacity);
         Collect(context);
         bool attempted=false;
         for(auto& slot:slots_) {
@@ -251,6 +255,8 @@ class SessionOwner {
         token_=token;
     }
 public:
+    template<std::size_t N>
+    explicit constexpr SessionOwner(const char (&channel)[N]) noexcept : owner_(channel) {}
     T* Get() const noexcept {return busy_?nullptr:owner_.Get();}
     void Collect(ID3D11DeviceContext* context,std::uint64_t token) noexcept {
         if(busy_ || !context)return;
@@ -259,12 +265,12 @@ public:
         Switch(context,token);
     }
     template<class F>
-    bool Use(ID3D11DeviceContext* context,std::uint64_t token,F&& invoke,const char* source=__builtin_FILE()) {
+    bool Use(ID3D11DeviceContext* context,std::uint64_t token,F&& invoke) {
         if(busy_ || !context)return false;
         Scope scope(busy_);
         Switch(context,token);
         if(!(token&1))return false;
-        auto* p=owner_.Acquire(context,source);
+        auto* p=owner_.Acquire(context);
         return p && invoke(*p);
     }
 };

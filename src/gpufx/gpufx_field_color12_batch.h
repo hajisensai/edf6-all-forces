@@ -16,7 +16,7 @@ struct BatchStats {
 // is either submitted once through DX12 or replayed before returning.
 class Batch final {
     struct Impl;
-    retire12::ThreadOwner<Impl,4> state_;
+    retire12::ThreadOwner<Impl,4> state_{"terrain-batch"};
 public:
     Batch() noexcept;
     ~Batch() noexcept;

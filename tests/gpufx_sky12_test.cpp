@@ -73,14 +73,14 @@ bool Contracts() {
 
     using Owner=ThreadOwner<Pending,2>;
     auto leave=[dc] {
-        thread_local Owner owner;
+        thread_local Owner owner{"sky-test"};
         if(auto* p=owner.Acquire(dc))p->owner=dc;
     };
     std::thread first(leave);first.join();
     REQUIRE(Pending::constructed==1 && !Pending::released && !Pending::checks);
     std::thread second(leave);second.join();
     REQUIRE(Pending::constructed==2 && !Pending::released);
-    Owner local;
+    Owner local{"sky-test"};
     REQUIRE(!local.Get() && !local.Acquire(dc) && !Owner::Collect(dc));
     Pending::idle=true;
     REQUIRE(!Owner::Collect(other) && !Pending::released);
@@ -104,7 +104,7 @@ bool Contracts() {
     REQUIRE(!Owner::Collect(other) && Owner::Collect(dc)==1 && local.Get()==replacement);
     REQUIRE(local.Retire(other) && Pending::constructed==260 && Pending::released==260);
 
-    SessionOwner<Pending> session;
+    SessionOwner<Pending> session{"sky-test"};
     const auto bind=[&](Pending& object) {object.owner=dc;return true;};
     REQUIRE(!session.Use(dc,0,bind) && !session.Get());
     REQUIRE(session.Use(dc,1,[&](Pending& object) {
@@ -128,7 +128,7 @@ bool Contracts() {
     REQUIRE(Changed());
     Report(0,&Snapshot);
     REQUIRE(reports==1 && !Changed() && measured.id && measured.capacity==2);
-    REQUIRE(!std::strcmp(measured.channel,"gpufx_sky12_test.cpp"));
+    REQUIRE(!std::strcmp(measured.channel,"sky-test"));
     REQUIRE(measured.created==263 && measured.released==263 && measured.deferred==5 &&
             measured.collected==5 && measured.failed==1 && measured.full==2);
     REQUIRE(session.Use(dc,7,bind) && Changed());
@@ -156,7 +156,7 @@ bool HandoffChecks() {
     int a=0,b=0;
     auto* dc=reinterpret_cast<ID3D11DeviceContext*>(&a);
     auto* other=reinterpret_cast<ID3D11DeviceContext*>(&b);
-    Owner owner;
+    Owner owner{"handoff-test"};
     for(unsigned i=0;i<256;++i) {
         auto* p=owner.Acquire(dc);REQUIRE(p);
         p->owner=dc;

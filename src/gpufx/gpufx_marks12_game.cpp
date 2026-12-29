@@ -135,7 +135,7 @@ struct Batch {
         blocked=false;passed=commands=0;pending={};
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"marks"};
 void Collect(ID3D11DeviceContext* c) noexcept {
     const auto* live=batch.Get();
     if(!live || !live->commands)batch.Collect(c,session.load(std::memory_order_acquire));

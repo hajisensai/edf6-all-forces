@@ -39,7 +39,7 @@ constexpr post12::Location textureChecks[]={
 // enabled across scenes. Only the private resources change generations.
 std::atomic<UINT64> postGeneration{1};
 struct Pass {
-    retire12::SessionOwner<post12::Renderer,4> renderer;
+    retire12::SessionOwner<post12::Renderer,4> renderer{"post"};
     unsigned frames=0,drawn=0,failed=0;
     unsigned exports=0,imports=0;
 };

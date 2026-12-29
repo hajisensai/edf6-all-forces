@@ -150,6 +150,6 @@ public:
     static void Collect(ID3D11DeviceContext* context) noexcept;
 private:
     struct Impl;
-    retire12::ThreadOwner<Impl,6> state_;
+    retire12::ThreadOwner<Impl,6> state_{"terrain-depth"};
 };
 }

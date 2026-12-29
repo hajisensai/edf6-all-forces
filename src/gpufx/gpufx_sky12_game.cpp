@@ -100,7 +100,7 @@ struct Batch {
         return consumed;
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"sky"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     if(!pending)batch.Collect(dc,session.load(std::memory_order_acquire));
 }

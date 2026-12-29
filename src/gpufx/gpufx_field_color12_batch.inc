@@ -151,7 +151,7 @@ struct Batch::Impl {
     // Share the bounded engine slots with single diagnostic draws. A
     // verified private engine can be draining while its live successor
     // uses a separate queue and independently owned descriptors.
-    retire12::ThreadOwner<Engine,6> engine;
+    retire12::ThreadOwner<Engine,6> engine{"terrain-batch-engine"};
     std::unique_ptr<Engine::Reference> reference;
     ComPtr<ID3D11Texture2D> prior;
     ComPtr<ID3D12PipelineState> programs[kMaxMeshes];

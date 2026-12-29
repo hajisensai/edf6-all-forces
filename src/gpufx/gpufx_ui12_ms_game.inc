@@ -116,5 +116,5 @@ struct Session {
         return taken;
     }
 };
-thread_local retire12::ThreadOwner<Session> session;
+thread_local retire12::ThreadOwner<Session> session{"ui-msaa"};
 } // namespace composite

@@ -101,7 +101,7 @@ struct Batch {
         return taken;
     }
 };
-thread_local retire12::SessionOwner<Batch> batch;
+thread_local retire12::SessionOwner<Batch> batch{"leaf"};
 void Collect(ID3D11DeviceContext* dc) noexcept {
     const auto active=session.load(std::memory_order_acquire);
     for(auto& capture:pending)if(capture.c.session!=active)capture={};

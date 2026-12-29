@@ -59,7 +59,7 @@ public:
 
 private:
     struct Impl;
-    retire12::ThreadOwner<Impl> impl_;
+    retire12::ThreadOwner<Impl> impl_{"cloud"};
     std::uint64_t generation_=0;
     const char* fault_=nullptr;
 };
