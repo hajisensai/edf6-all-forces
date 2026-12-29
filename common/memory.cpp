@@ -3,7 +3,6 @@
 #include "edf/memory.h"
 #include "edf/step_prefetch.h"
 #include "edf/page_prediction.h"
-#include <future>
 #include <memory>
 #include <atomic>
 #include <psapi.h>
@@ -154,19 +153,41 @@ struct PageCache {
         }
     }
 };
+// Immutable read-only PE sections registered once at load (EDF.dll .text / .rdata).
+// Read-only Readable(ptr, size, false) inside these ranges succeeds without TLS or OS queries.
+struct ReadOnlyRange { std::uintptr_t begin,end; };
+constexpr unsigned kMaxReadOnlyRanges=8;
+ReadOnlyRange readOnlyRanges[kMaxReadOnlyRanges]{};
+std::atomic<unsigned> readOnlyRangeCount{0};
+std::atomic<bool> memoryDetaching{false};
+
+__forceinline bool InReadOnlyImage(std::uintptr_t at,std::uintptr_t end) noexcept {
+    const unsigned n=readOnlyRangeCount.load(std::memory_order_acquire);
+    for(unsigned i=0;i<n;++i) {
+        if(at>=readOnlyRanges[i].begin && end<=readOnlyRanges[i].end)return true;
+    }
+    return false;
+}
+
 // Made on a thread's first ask, freed when the thread ends (a game or Coop thread that comes and goes leaks nothing).
 struct PageCacheOwner {
     PageCache* pages=nullptr;
     bool tried=false;
     ~PageCacheOwner() { if(pages){delete pages->reply;VirtualFree(pages,0,MEM_RELEASE);} }
 };
-__forceinline PageCache* Pages() noexcept {
+// Trivial TLS pointer keeps MSVC's dynamic TLS guard (_Init_thread_header) off the hot path.
+thread_local PageCache* tlsPages=nullptr;
+__declspec(noinline) PageCache* InitPages() noexcept {
     thread_local PageCacheOwner owner;
     if(!owner.pages && !owner.tried) {
         owner.tried=true;
         owner.pages=static_cast<PageCache*>(VirtualAlloc(nullptr,sizeof(PageCache),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     }
-    return owner.pages;
+    tlsPages=owner.pages;
+    return tlsPages;
+}
+__forceinline PageCache* Pages() noexcept {
+    return tlsPages ? tlsPages : InitPages();
 }
 
 thread_local ReadableStats stats{};
@@ -238,7 +259,9 @@ unsigned char Record(PageCache& cache,const PSAPI_WORKING_SET_EX_INFORMATION& as
 namespace {
 // Private storage, never a reference to the producing thread's TLS. The
 // query only transfers page addresses and OS-reported access bits.
+// Reuses a single OS threadpool work item (zero per-tick heap allocations).
 struct StepPrefetch {
+    enum State : unsigned { kIdle=0,kRunning=1,kDone=2 };
     std::uintptr_t candidates[3*PageCache::kTrace]{};
     PSAPI_WORKING_SET_EX_INFORMATION pages[PageCache::kTrace]{};
     unsigned length=0,primary=0,count=0,primaryCount=0;
@@ -246,9 +269,30 @@ struct StepPrefetch {
     std::unique_ptr<PageCache::Reply> reply;
     // Publication is one way. Once a prefix has been released only the
     // stream owner may promote its entries or mark them consumed. The
-    // worker never visits that prefix again. issued must destruct first.
+    // worker never visits that prefix again.
     std::atomic<unsigned> published{0};
-    std::future<bool> issued;
+    std::atomic<unsigned> state{kIdle};
+    bool result=false;
+    PTP_WORK work=nullptr;
+    ~StepPrefetch() {
+        if(work && !memoryDetaching.load(std::memory_order_acquire)) {
+            WaitForThreadpoolWorkCallbacks(work,TRUE);
+            CloseThreadpoolWork(work);
+        }
+    }
+    static VOID CALLBACK WorkProc(PTP_CALLBACK_INSTANCE,PVOID context,PTP_WORK) noexcept {
+        auto* self=static_cast<StepPrefetch*>(context);
+        self->result=self->Query();
+        self->state.store(kDone,std::memory_order_release);
+    }
+    bool Submit() noexcept {
+        if(!work)work=CreateThreadpoolWork(&WorkProc,this,nullptr);
+        if(!work)return false;
+        result=false;
+        state.store(kRunning,std::memory_order_release);
+        SubmitThreadpoolWork(work);
+        return true;
+    }
     bool Query() noexcept {
         // Never point a worker at TLS. The previous private table is
         // returned at a successful handoff and recycled on the next query.
@@ -289,21 +333,22 @@ std::atomic_flag renderBusy=ATOMIC_FLAG_INIT;
 PageCache::Entry* PageCache::Partial(std::uintptr_t page,ULONGLONG now) noexcept {
     auto& q=*window;
     // The sole game owner or the current renderBusy holder owns the
-    // future and recycles it only after get(). The acquire also covers
-    // reply allocation, the complete immutable index and the stamp.
-    if(!q.issued.valid())return nullptr;
+    // request and recycles it only after accepting kDone. The acquire also
+    // covers reply allocation, the complete immutable index and the stamp.
+    if(q.state.load(std::memory_order_acquire)==StepPrefetch::kIdle)return nullptr;
     const unsigned ready=q.published.load(std::memory_order_acquire);
     if(!ready || q.stamp!=now || now!=GetTickCount64())return nullptr;
     return Prediction(page,*q.reply,ready);
 }
 
 void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
-    if(q.issued.valid()) {
+    const unsigned st=q.state.load(std::memory_order_acquire);
+    if(st!=StepPrefetch::kIdle) {
         // A second start in this tick cannot launch another request.
         // Leave the first reply for the next finish or demand check.
         if(q.scheduled==now)return;
-        if(q.issued.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-        q.issued.get();
+        if(st==StepPrefetch::kRunning)return;
+        q.state.store(StepPrefetch::kIdle,std::memory_order_relaxed);
         ++cache->prefetched.dropped;
     }
     cache->Rotate(now);
@@ -323,17 +368,17 @@ void BeginPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
         q.length+=cache->third;
     }
     q.published.store(0,std::memory_order_relaxed);
-    try {
-        q.issued=std::async(std::launch::async,&StepPrefetch::Query,&q);
+    if(q.Submit()) {
         q.scheduled=now;
         ++cache->prefetched.submitted;
         if(cache->window)++cache->prefetched.during;
-    } catch(...) { /* speculative only; Readable handles all demand misses */ }
+    }
 }
 
 void AcceptPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
-    if(!q.issued.valid() || q.issued.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-    const bool success=q.issued.get();
+    if(q.state.load(std::memory_order_acquire)!=StepPrefetch::kDone)return;
+    const bool success=q.result;
+    q.state.store(StepPrefetch::kIdle,std::memory_order_relaxed);
     if(!success || q.stamp!=now || now!=GetTickCount64()) {++cache->prefetched.dropped;return;}
     ++cache->prefetched.ready;
     if(cache->window)++cache->prefetched.accepted;
@@ -352,7 +397,7 @@ void AcceptPrediction(PageCache* cache,ULONGLONG now,StepPrefetch& q) noexcept {
 // stream for the duration of the window. Workers never touch the cache.
 void PumpPredictions(PageCache* cache,ULONGLONG now) noexcept {
     auto& q=*cache->window;
-    if(q.issued.valid())AcceptPrediction(cache,now,q);
+    if(q.state.load(std::memory_order_acquire)==StepPrefetch::kDone)AcceptPrediction(cache,now,q);
     if(cache->traceTick!=now && q.scheduled!=now)BeginPrediction(cache,now,q);
 }
 }  // namespace
@@ -456,7 +501,7 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
         // The background query already has a copy of the trace. Ask
         // only a short prefix while it is in flight, always including
         // every required page. Outside that interval use the full batch.
-        const int maxAsk=cache->window && cache->window->issued.valid() ? kMaxPages : kPrefetchPages;
+        const int maxAsk=cache->window && cache->window->state.load(std::memory_order_relaxed)!=StepPrefetch::kIdle ? kMaxPages : kPrefetchPages;
         const unsigned stop=(std::min)(cache->Available(),cache->cursor+128);
         while(cache->cursor<stop && asked<maxAsk) {
             const auto candidate=cache->Candidate(cache->cursor++);
@@ -483,16 +528,60 @@ __declspec(noinline) bool QueryPages(PageCache* cache,std::uintptr_t first,std::
 }
 }  // namespace
 
+void BeginMemoryDetach() noexcept {
+    memoryDetaching.store(true,std::memory_order_release);
+}
+
+void RegisterReadOnlyImage(HMODULE module) noexcept {
+    if(!module)return;
+    __try {
+        const auto base=reinterpret_cast<std::uintptr_t>(module);
+        const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if(dos->e_magic!=IMAGE_DOS_SIGNATURE)return;
+        const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+static_cast<std::uintptr_t>(dos->e_lfanew));
+        if(nt->Signature!=IMAGE_NT_SIGNATURE)return;
+        const auto* sec=IMAGE_FIRST_SECTION(nt);
+        const unsigned sections=nt->FileHeader.NumberOfSections;
+        unsigned count=readOnlyRangeCount.load(std::memory_order_acquire);
+        for(unsigned i=0;i<sections && count<kMaxReadOnlyRanges;++i) {
+            const DWORD ch=sec[i].Characteristics;
+            if(!(ch&IMAGE_SCN_MEM_READ) || (ch&(IMAGE_SCN_MEM_WRITE|IMAGE_SCN_MEM_DISCARDABLE)))continue;
+            const std::size_t vsize=sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+            if(!vsize)continue;
+            const std::uintptr_t b=base+sec[i].VirtualAddress;
+            const std::uintptr_t e=(b+vsize+kPage-1)&~(kPage-1);
+            if(count>0 && readOnlyRanges[count-1].end==b) {
+                readOnlyRanges[count-1].end=e;
+            } else {
+                bool dup=false;
+                for(unsigned j=0;j<count;++j)if(readOnlyRanges[j].begin<=b && readOnlyRanges[j].end>=e){dup=true;break;}
+                if(!dup)readOnlyRanges[count++]={b,e};
+            }
+        }
+        readOnlyRangeCount.store(count,std::memory_order_release);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 bool Readable(const void* ptr,std::size_t size,bool writable) noexcept {
     const auto at=reinterpret_cast<std::uintptr_t>(ptr);
     if (!at || size>UINTPTR_MAX-at) return false;
     const auto end=at+size;
     if(end==at) return true;
     ++stats.asks;
+    if(!writable && InReadOnlyImage(at,end)) {
+        ++stats.pageHits;
+        return true;
+    }
     const unsigned char need=writable ? kRead|kWrite : kRead;
     const ULONGLONG now=GetTickCount64();
     const std::uintptr_t first=at&~(kPage-1),last=(end-1)&~(kPage-1);
     PageCache* cache=Pages();
+    if(first==last && cache) {
+        auto* hit=cache->Current(first,now);
+        if(!hit)return QueryPages(cache,first,first,at,end,need,now);
+        NoteHit(*cache,*hit,first,now);
+        return (hit->pageAllows&need)==need;
+    }
     if(last-first>=kMaxPages*kPage || !cache) return ReadableByRegion(at,end,need,now);
     for(std::uintptr_t page=first;;page+=kPage) {
         auto* hit=cache->Current(page,now);
@@ -514,6 +603,7 @@ public:
     void Add(const void* ptr,std::size_t size) noexcept {
         const auto at=reinterpret_cast<std::uintptr_t>(ptr);
         if(!at || !size || size>UINTPTR_MAX-at) return;
+        if(InReadOnlyImage(at,at+size)) return;
         const std::uintptr_t first=at&~(kPage-1),last=(at+size-1)&~(kPage-1);
         if((last-first)/kPage+1>kMaxPages) return;   // Readable asks such a span by region
         for(std::uintptr_t page=first;;page+=kPage) {

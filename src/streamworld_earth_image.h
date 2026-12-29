@@ -90,6 +90,15 @@ public:
         result->serial_=next_.fetch_add(1,std::memory_order_relaxed)+1;
         return result;
     }
+    // A missing base pyramid does not invalidate the independent
+    // regional JPEG decoder, measured land classes or vector roads.
+    static std::shared_ptr<const EarthImage> LocalLayers(Decode decode,std::shared_ptr<const EarthCover> cover,
+                                                          LandClass land) {
+        auto result=std::make_shared<EarthImage>();
+        result->decode_=decode;result->cover_=std::move(cover);result->land_=std::move(land);
+        return result;
+    }
+    bool HasGlobal() const noexcept {return serial_!=0;}
     bool Sample(double lat,double lon,std::uint8_t rgb[3],bool allowIO=true) const noexcept {
         if(!serial_ || !rgb || !(std::abs(lat)<=90. && std::abs(lon)<=180.))return false;
         const auto w=PoleWeight(lat,240.);

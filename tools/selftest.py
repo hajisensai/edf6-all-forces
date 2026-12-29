@@ -4977,20 +4977,31 @@ def stock_gun_sight_ranged() -> None:
 @test
 def stock_gauges_wired() -> None:
     """The stock weapon gauges (src/stockgauge.cpp; the user, 2026-10-06: "删掉原版挂载和油料显示"): its ini key is read,
-    shipped and documented; it is installed at load and only through the gauges' update slots (the weapon gauge's and
-    the armor gauge's slot 1; no draw call skipped); the HUD's publish says what it covers; every EDF.dll address it checks is in docs/re/hud-re.md §9; the fuel tank is no
-    weapon in the stock HUD's arms and is read where the stock FUEL panel was, LOW FUEL its warning."""
+    shipped, documented and installed. Only the two update slots may change gauge visibility.
+    The weapon layout may defer its icon lookup on an expired binding. Never skip drawing.
+    All original addresses are documented in docs/re/hud-re.md §9. The fuel gauge is separate."""
     plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), manual()
     assert 'L"HideStockGauges"' in plugin and re.search(r'^HideStockGauges=1', ini, re.M) and 'HideStockGauges' in readme
     assert installs('InstallStockGauges')
     cmake = src('CMakeLists.txt')
     assert 'src/stockgauge.cpp' in cmake.split('add_library(EDF6VehicleCrew', 1)[1].split(')', 1)[0]
     gauge = src('src/stockgauge.cpp')
-    # Only update slots (vtable slot 1) are chained, never a draw call skipped: the weapon gauge's (HUiHudWeapon) and,
-    # 2026-10-09 ("上了载具以后，可以把原版的左上角的血条hud隐藏吧"), the armor gauge's (HUiHudPowerGuage).
+    # Account for every edit, including the transparent layout wrapper. Reject extra
+    # patched slots or any redirection outside the scoped WeaponIcon lookup.
     patched = re.findall(r'PatchVtableSlot\(reinterpret_cast<void\*\*>\(image\+(\w+)\)', gauge)
-    assert gauge.count('PatchVtableSlot(') == 2 and sorted(patched) == ['kArmorUpdateSlot', 'kUpdateSlot'] \
-        and 'RedirectCall' not in gauge, f'stockgauge.cpp: the two gauges\' update slots only ({patched})'
+    assert gauge.count('PatchVtableSlot(') == 3 and sorted(patched) == ['kArmorUpdateSlot', 'kUpdateSlot']
+    icon = src('src/stock_weapon_icon.h')
+    guard = gauge.split('bool InstallIconGuard()',1)[1].split('\n}',1)[0]
+    assert 'kSlot=0x17FD150+2*8' in icon and 'kCall=0x832894' in icon and 'kSymbol=0x839FD0' in icon
+    assert 'kLayout=0x831A40' in icon and 'kImage=0xA18' in icon
+    assert 'weaponicon::Same(image,piece)' in guard and 'image+weaponicon::kSlot' in guard
+    assert 'if(!PatchVtableSlot(slot,image+weaponicon::kLayout,reinterpret_cast<void*>(&WeaponLayout)))return false;' in guard
+    assert gauge.count('RedirectCall')==1 and 'DetourEntry' not in gauge and 'RedirectToCode' not in gauge
+    assert 'RedirectCall(image+weaponicon::kCall,image+weaponicon::kSymbol,reinterpret_cast<void*>(&FindIcon),changed)' in guard
+    assert 'gaugeOk && InstallIconGuard()' in gauge and 'weaponicon::Frame lease(iconFrame,g,' in gauge
+    assert 'reinterpret_cast<UpdateFn>(image+weaponicon::kLayout)(g,context)' in gauge
+    assert 'weaponicon::Find(iconFrame,owner,out,key,g+weaponicon::kImage,' in gauge and 'if(!deferred)return lookup(gauge,out,key);' in icon
+    assert 'stock_weapon_icon_test' in cmake
     assert 'kUpdateSlot=kGaugeVtable+1*8' in gauge and 'kArmorUpdateSlot=kArmorVtable+1*8' in gauge, 'stockgauge.cpp: slot 1 (update)'
     doc = src('docs/re/hud-re.md').split('## 9.', 1)[1]
     rvas = set(re.findall(r'\b0x[0-9A-F]{6,7}\b', gauge))
@@ -7301,9 +7312,14 @@ def map_wired() -> None:
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
                                       'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp', 'barrage.cpp', 'ammo_ballistics.cpp', 'wind_runtime.cpp']), f'a new key reader: make it give way to the map ({readers})'
     vent = srcscan.function(src('src/wind_runtime.cpp'), 'HearOne')
-    assert srcscan.has(vent, 'const bool pressed=i==0 && VentPressed();')
-    assert srcscan.has(vent, 'if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) { m.vent=!m.vent;')
-    assert vent.index('m.vent=!m.vent;') < vent.index('m.pressed=pressed;'), 'ignore a press held across a map transition'
+    assert srcscan.has(vent, 'const int key=wind::CanopyKey(Cfg().windCanopyKey,armed,offline,pilot,cockpit);')
+    assert srcscan.has(vent, 'm.canopy.Update(i==0 && VentPressed(key),[]() noexcept {return !MapHoldsKeys() && !GamePaused();})')
+    # A denied edge is consumed. Releasing the menu while holding the key
+    # cannot turn it into an accepted press, and every new seat starts held.
+    canopy = src('src/wind_canopy.h')
+    assert srcscan.has(canopy, 'bool open=false,held=true;')
+    assert srcscan.has(canopy, 'const bool edge=down && !held; held=down; if(!edge || !allow())return false; open=!open;')
+    assert srcscan.has(src('src/wind_runtime.cpp'), 'm.frame=0;m.canopy.held=true;')
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert re.search(r'if\(!InFront\(\) \|\| MapHoldsKeys\(\)\)\{[^;]*;(?:[^;]*;){0,4}?\s*in\.ntyped=0;\s*return in;', src('src/armory.cpp')), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'

@@ -1,3 +1,4 @@
+#include "render_coverage.h"
 #include "scope_pip_gpu.h"
 #include "scope_pip.h"
 
@@ -302,6 +303,7 @@ struct LensCompositor::Impl final {
         ID3D11ShaderResourceView* inputs[] = {lensResource.Get()};
         context->PSSetShaderResources(0, 1, inputs);
         context->Draw(3, 0);
+        crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
         // No native resource stays referenced by the private state.
         context->ClearState();
     }

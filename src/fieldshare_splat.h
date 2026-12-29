@@ -45,7 +45,7 @@ class Bank {
     }
 public:
     unsigned saved=0;
-    std::atomic<unsigned> hits{0};
+    std::atomic<unsigned> hits{0},races{0};
     std::atomic<std::uint64_t> bytes{0};
     explicit Bank(DestroyFn destroy) noexcept : destroy_(destroy) {}
     Bank(const Bank&)=delete;
@@ -68,17 +68,31 @@ public:
         }
         return ok;
     }
-    void Keep(const Key& key,const Native& source) noexcept {
-        // Two simultaneous first requests can both finish the native path.
-        // Do not replace either live result or wait on a peer doing GPU work.
+    // Called between the synchronous native creation and returning the
+    // finished mesh. Two workers can both have missed the same key. In
+    // that case transfer our unpublished owner to the caller for release,
+    // giving this mesh its own reference to the already validated result.
+    Native Keep(const Key& key,Native& source) noexcept {
+        Native release{};
+        if(!source.ctrl || !source.resource || source.resource!=source.alias || !source.renderer)return release;
         AcquireSRWLockExclusive(&guard_);
         auto* slot=Find(key);
         if(slot && !slot->held.ctrl) {
             slot->key=key;
             gpufx::efspool::Copy(slot->held,source);
             ++saved;
+        } else if(slot && slot->held.ctrl!=source.ctrl && slot->held.vt==source.vt &&
+                  slot->held.renderer==source.renderer && slot->held.resource!=source.resource) {
+            release=source;
+            gpufx::efspool::Copy(source,slot->held);
         }
         ReleaseSRWLockExclusive(&guard_);
+        if(release.ctrl) {
+            hits.fetch_add(1,std::memory_order_relaxed);
+            races.fetch_add(1,std::memory_order_relaxed);
+            bytes.fetch_add(kStride*key.count,std::memory_order_relaxed);
+        }
+        return release;
     }
 };
 } // namespace crew::terrain_splat

@@ -62,9 +62,8 @@ bool StartAirBuildings() {
     airWorker=worker.release();
     return true;
 }
-struct AirSlot {
-    const void* owner=nullptr; // control-block identity only
-    std::shared_ptr<const air::Observation> data;
+struct AirSlot : air::ObservationSlot<std::array<const void*,5>> {
+    std::shared_ptr<gpufx::rays::ObservedOwner> rayOwner;
 };
 struct AirState {
     std::uint64_t epoch=1,revision=0,stamp=0;
@@ -72,22 +71,38 @@ struct AirState {
     std::shared_ptr<const terraindig::Destruct> map;
     std::shared_ptr<const airgeo::Shapes> models;
     std::unordered_map<unsigned,AirSlot> slots;
-    std::vector<unsigned> records,urgent,nearby;
-    std::size_t cursor=0,nearCursor=0;
+    std::vector<unsigned> records,urgent,nearby,streamed;
+    std::size_t cursor=0,nearCursor=0,staticCursor=0,streamCursor=0,retries=0;
     ULONGLONG lastSend=0,lastSort=0,lastReport=0;
     air::ProbeSweep survey;
     std::shared_ptr<const air::Job::Records> frozen;
     bool dirty=false,openingsChanged=false;
     void Register(unsigned record) {
-        if(slots.try_emplace(record).second)records.push_back(record);
+        try {
+            const auto entry=slots.try_emplace(record);
+            if(!entry.second)return;
+            try {records.push_back(record);}
+            catch(...) {slots.erase(entry.first);throw;}
+        } catch(...) {++retries;throw;}
     }
     void Reset() {
+        gpufx::rays::ObservationStamp::Reset();
         const auto old=epoch;
         const auto version=revision;
         *this=AirState{};epoch=old+1;revision=version;
         if(airWorker) {
             auto job=std::make_unique<air::Job>();
             job->epoch=epoch;airWorker->Send(std::move(job));
+        }
+    }
+    void Forget(unsigned record) noexcept {
+        // Streamed records can be reused even at the same addresses.
+        // The native unregistration is the end of this generation.
+        auto it=slots.find(record);
+        if(it!=slots.end()) {
+            if(it->second.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            it->second.rayOwner.reset();
+            if(it->second.Forget())dirty=true;
         }
     }
     bool Inspect(unsigned record,AirSlot& slot,std::size_t& cost) {
@@ -111,11 +126,12 @@ struct AirState {
         ExcludeMovingBuildingParts(ref.object,live);
         live.resize(found.built);
         const auto id=placed ? std::uint64_t{record}+1 : (kStreamedBuilding|prop.id);
-        auto old=slot.data;
-        if(slot.owner!=ref.control || (old && (old->id!=id || old->present.size()!=found.built ||
-                                                old->shapes!=prop.shapes)))old.reset();
-        if(old && old->present==live && airgeo::Distance2(old->world.offset,world.offset)<.0001f &&
-           airgeo::Distance2(old->world.axes.x,world.axes.x)<1.e-8f)return true;
+        const AirSlot::Binding binding{ref.control,ref.object,event.preload,At<const Byte*>(ref.object,0x1c0),found.model};
+        const auto old=slot.Matches(binding,id,found.built,prop.shapes) ? slot.data : nullptr;
+        if(old && air::SamePose(old->world,world,at,shift)) {
+            if(old->present==live)return true;
+            world=old->world;
+        }
         auto current=std::make_shared<air::Observation>();
         current->present=std::move(live);current->world=world;current->id=id;
         current->streamed=!placed;current->shapes=std::move(prop.shapes);
@@ -129,16 +145,44 @@ struct AirState {
             }
             current->parts=std::move(descriptors);
         }
-        slot.owner=ref.control;slot.data=std::move(current);dirty=true;
+        slot.binding=binding;slot.data=std::move(current);dirty=true;
         return true;
     }
     void Visit(unsigned record,std::size_t& cost) {
         const auto it=slots.find(record);
         if(it==slots.end())return;
         auto& slot=it->second;
-        if(!Inspect(record,slot,cost) && slot.data) {
-            slot=AirSlot{};dirty=true;
+        auto sourceStamp=gpufx::rays::ObservationStamp::Read(record);
+        const auto prior=slot.data;
+        bool ok=false;
+        try {ok=Inspect(record,slot,cost);}
+        catch(...) {
+            gpufx::rays::ObservationStamp::Revoke(record);
+            slot.rayOwner.reset();throw;
         }
+        if(!ok) {
+            if(slot.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            if(slot.data){slot=AirSlot{};dirty=true;}
+            return;
+        }
+        // Only the simulation thread owns these slots. Any concurrent
+        // removal or damage invalidates this observation independently
+        // of the air solver's pending record queue.
+        if(prior && prior!=slot.data) {
+            slot.rayOwner.reset();
+            if(!sourceStamp.Replace())return;
+        }
+        if(!Cfg().gpuFx || !Cfg().gpuFxRayTracing) {
+            if(slot.rayOwner)gpufx::rays::ObservationStamp::Revoke(record);
+            slot.rayOwner.reset();return;
+        }
+        if(!slot.data || slot.data->streamed || !sourceStamp.Current())return;
+        try {
+            const auto clockMs=GetTickCount64();
+            if(!slot.rayOwner || !slot.rayOwner->Current(clockMs))
+                slot.rayOwner=std::make_shared<gpufx::rays::ObservedOwner>(sourceStamp);
+            slot.rayOwner->Confirm(clockMs,true);
+        } catch(...) {slot.rayOwner.reset();}
     }
     void Prioritize(const float* a,const float* b,ULONGLONG now) {
         if(lastSort && now-lastSort<450)return;
@@ -156,20 +200,19 @@ struct AirState {
     void Check(const air::Published& view,const float* a,const float* b,ULONGLONG now) {
         if(view.probes.empty() || !MapRayReady())return;
         const auto delta=shift-V(view.scene->origin);
-        // One aperture (at most eight short rays) per game step.
-        const auto* next=survey.Next(view,a,b,delta,now);
-        if(!next)return;
-        const auto& hole=view.scene->openings[next->index];
-        const auto status=air::InspectPassage(hole,delta,[](Vec3 p,Vec3 q,Vec3& hit) {
-            float from[3]{},to[3]{},point[3]{};
-            airgeo::Store(from,p);airgeo::Store(to,q);
-            if(MapFixedRay(from,to,point)<0)return false;
-            hit=V(point);return true;
-        });
-        next->check->checked=now;
-        next->check->last=status;
-        const bool clear=status==air::Passage::clear;
-        if(clear!=next->check->clear.exchange(clear))openingsChanged=true;
+        survey.Step(view,a,b,delta,now,[&](const air::Ref& next) {
+            const auto& hole=view.scene->openings[next.index];
+            const auto status=air::InspectPassage(hole,delta,[](Vec3 p,Vec3 q,Vec3& hit) {
+                float from[3]{},to[3]{},point[3]{};
+                airgeo::Store(from,p);airgeo::Store(to,q);
+                if(MapFixedRay(from,to,point)<0)return false;
+                hit=V(point);return true;
+            });
+            next.check->checked=now;
+            next.check->last=status;
+            const bool clear=status==air::Passage::clear;
+            if(clear!=next.check->clear.exchange(clear))openingsChanged=true;
+        },[] {return std::chrono::steady_clock::now();});
     }
     void Send(ULONGLONG now) {
         if((!dirty && !openingsChanged) || (lastSend && now-lastSend<100))return;
@@ -188,30 +231,32 @@ struct AirState {
 };
 AirState airState;
 std::mutex airStreamLock;
-std::vector<unsigned> airStreaming;
-std::vector<unsigned> airDamage;
+air::PendingRecords airStreaming,airDamage;
 void AirStreaming(unsigned record) noexcept {
     try {
         StreamPropView prop;
         if(!StreamPropViewOf(record,prop) || !prop.model)return;
         std::lock_guard<std::mutex> guard(airStreamLock);
-        if(airStreaming.size()<16384)airStreaming.push_back(record);
+        airStreaming.Push(record);
     } catch(...) {}
 }
 void AirDirty(unsigned record) noexcept {
+    // Can be called off the game thread. Never read a slot here.
+    gpufx::rays::ObservationStamp::Revoke(record);
     try {
         std::lock_guard<std::mutex> guard(airStreamLock);
-        if(airDamage.size()<512 && (airDamage.empty() || airDamage.back()!=record))airDamage.push_back(record);
+        airDamage.Push(record);
     } catch(...) {}
 }
 void ClearAirBuildings() noexcept {
     try {
         airState.Reset();
         std::lock_guard<std::mutex> guard(airStreamLock);
-        airStreaming.clear();airDamage.clear();
+        airStreaming.Reset();airDamage.Reset();
     } catch(...) {}
 }
 void ShiftAirBuildings(const float* off) noexcept {
+    gpufx::rays::ObservationStamp::Reset();
     airState.shift=airState.shift+airgeo::Point(off);airState.dirty=true;
 }
 OriginShiftHook airHook(&ShiftAirBuildings);
@@ -225,17 +270,25 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
         if(state.map!=map) {
             const auto shift=state.shift;
             state.Reset();state.map=map;state.shift=shift;
-            if(map)for(const auto& p:map->buildings.placements)state.Register(p.record);
         }
-        std::vector<unsigned> streamed;
+        // The cursor advances only after registration succeeds. A
+        // transient allocation failure cannot strand a partially drained
+        // map or leave an ID indexed but missing from the survey order.
+        if(map)while(state.staticCursor<map->buildings.placements.size()) {
+            state.Register(map->buildings.placements[state.staticCursor].record);
+            ++state.staticCursor;
+        }
         {
             std::unique_lock<std::mutex> guard(airStreamLock,std::try_to_lock);
             if(guard.owns_lock()) {
-                streamed.swap(airStreaming);
-                if(state.urgent.empty())state.urgent.swap(airDamage);
+                airStreaming.Take(state.streamed);
+                airDamage.Take(state.urgent);
             }
         }
-        for(auto r:streamed)state.Register(r);
+        while(state.streamCursor<state.streamed.size()) {
+            state.Register(state.streamed[state.streamCursor]);++state.streamCursor;
+        }
+        state.streamed.clear();state.streamCursor=0;
         if(state.records.empty() || !MapRayReady() || !StartAirBuildings())return {};
         state.stamp=map ? map->hash : ~state.epoch;
         const auto now=GameMs();
@@ -270,10 +323,24 @@ std::shared_ptr<const buildingair::Scene> buildingair::Update(const float* eye0,
             }
             Log("AIR buildings: %zu indexed, %zu blocks, %zu openings and fittings, %zu clear of %zu collision candidates",
                 state.slots.size(),result->scene->blocks.size(),result->scene->openings.size(),clear,result->probes.size());
+            air::PendingRecords::Counts streams{},damage{};
+            {
+                std::unique_lock<std::mutex> guard(airStreamLock,std::try_to_lock);
+                if(guard.owns_lock()){streams=airStreaming.counts;damage=airDamage.counts;}
+            }
+            if(streams.peak || damage.peak || streams.lost || damage.lost || state.retries)
+                Log("AIR records stream_peak=%zu damage_peak=%zu combined=%zu fallback=%zu lost=%zu retries=%zu",
+                    streams.peak,damage.peak,streams.combined+damage.combined,streams.fallback+damage.fallback,
+                    streams.lost+damage.lost,state.retries);
             if(result->streams)Log("AIR streamed buildings=%zu parts=%zu verified_mdb=%zu",
                                     result->streams,result->parts,result->measured);
             Log("AIR passages pending=%zu invalid=%zu jamb_missing=%zu jamb_offset=%zu blocked=%zu partial=%zu clear=%zu",
                 counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6]);
+            auto& sweep=state.survey.counts;
+            if(sweep.regular || sweep.warm)Log("AIR sweep regular=%zu extra=%zu initial=%zu warm=%zu "
+                "budget_us=%llu mean_us=%.3f peak_us=%.3f",sweep.regular,sweep.extra,sweep.initial,sweep.warm,
+                static_cast<unsigned long long>(air::ProbeSweep::budgetUs),sweep.warm ? sweep.elapsedUs/sweep.warm : 0.,sweep.peakUs);
+            sweep={};
         }
         return result->scene;
     } catch(...) {return {};}

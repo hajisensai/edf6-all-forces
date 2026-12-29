@@ -10,6 +10,7 @@
 #include "streamworld_net.h"
 #include "streamworld_anchor.h"
 #include "streamworld_origin_limits.h"
+#include "streamworld_journey.h"
 #include "streamworld_shift_logic.h"
 #include "nav_changes.h"
 #include "support_protocol.h"
@@ -518,6 +519,90 @@ void CoMovingBattle() {
             CHECK(KeepsIn(group,now.x,now.z,kHalf-2*kBlock));
         }
         CHECK(shifts>=800 && worst<kHalf-kContactMargin && std::abs(now.x)>40000000.);
+    }
+}
+
+void JourneyRoster() {
+    struct Identity {
+        int serial=0;
+        int Ctrl() const{return serial;}
+        explicit operator bool() const{return serial!=0;}
+    };
+    journey::Roster<Identity> roster;
+    int player=0,parked=0,other=0;
+    auto take=[&](int token,bool listed,bool inside,bool valid) {
+        journey::Snapshot s;
+        s.players=1;s.complete=true;
+        roster.Begin();
+        roster.Record(s,&player,Identity{token},valid,inside);
+        if(listed)roster.Record(s,&parked,Identity{72},false,true);
+        else roster.Record(s,&other,Identity{72},false,true);
+        s.original=roster.Size();
+        return s;
+    };
+    CHECK(take(80,true,true,true).Valid());
+    CHECK(take(80,true,true,true).Valid());
+    CHECK(!take(81,true,true,true).Valid());      // address reuse
+    CHECK(take(80,false,true,true).Gone()==1);   // replaced object at another address
+    CHECK(!take(80,true,false,true).Valid());
+    CHECK(!take(80,true,true,false).Valid());
+    auto s=take(80,true,true,true);
+    roster.Record(s,&player,{80},true,true);
+    CHECK(!s.Valid());                          // duplicate list record
+    s=take(80,true,true,true);s.others=1;
+    CHECK(!s.Valid());
+    roster.Clear();
+    CHECK(roster.Size()==0 && take(81,true,true,true).Valid());
+
+    limits::Contacts anchor;
+    anchor.AddTile({-1,0},true);
+    limits::Bodies physical;
+    physical.worlds=2;physical.added=1;physical.moving=1;
+    physical.bounds.Add(-130.,0.);
+    const OriginEpoch goal{1,24576.,0.};
+    FlightBounds shots;
+    CHECK(journey::Measure(goal,kHalf,anchor,physical,shots).Valid());
+    physical.worlds=1;
+    CHECK(!journey::Measure(goal,kHalf,anchor,physical,shots).Valid());
+    physical.worlds=2;physical.attached=1;
+    CHECK(!journey::Measure(goal,kHalf,anchor,physical,shots).Valid());
+    physical.attached=0;
+    CHECK(!journey::Measure({1,24576.,0.,96},kHalf,anchor,physical,shots).Valid());
+    shots.seen=1;
+    CHECK(!journey::Measure(goal,kHalf,anchor,physical,shots).Valid());
+    shots.completeSweep.Add(-55000.,0.);
+    CHECK(!journey::Measure(goal,kHalf,anchor,physical,shots).Valid());
+}
+
+// Keep a compact traveller in the ordinary window in both directions,
+// including negative world keys, crossing the date line's nominal
+// distance. No actor or projectile is silently culled by the probe.
+void LongJourneys() {
+    for(double distance:{1000000.,2000000.,5000000.})for(int sign:{-1,1}) {
+        OriginEpoch now{};
+        unsigned outbound=0,inbound=0;
+        for(int i=0;i<=static_cast<int>(distance/200.);++i) {
+            const double along=(std::min)(i*400.,2.*distance-i*400.);
+            const double x=-252.+sign*along,z=225.;
+            Extent p;p.Add(x,z);
+            const Field f{p.Reach(now.x,now.z),0,0,false,0};
+            OriginEpoch next;
+            const auto action=DecideBattle({p,true,false},f,p,now,{},kHalf,24576.,&next);
+            CHECK(action!=Shift::kNoRoom);
+            if(action==Shift::kMove) {
+                limits::Contacts anchor;anchor.AddActors(p);
+                limits::Bodies physical;
+                physical.worlds=2;physical.added=1;physical.moving=1;
+                physical.bounds=p;
+                CHECK(journey::Measure(next,kHalf,anchor,physical,{}).Valid());
+                CHECK(!next.battleBlocks && ValidOrigin(next) && next.epoch==now.epoch+1);
+                if(i*400.<=distance)++outbound;else ++inbound;
+                now=next;
+            }
+            CHECK(limits::CanStand(now,kHalf,x,z));
+            CHECK(InWindow({{now.x,0.,now.z},kHalf,100.},BlockOf(x,z)));
+        }
+        CHECK(outbound>=39 && inbound>=39 && std::abs(now.x+252.)<24577.);
     }
 }
 
@@ -1097,6 +1182,8 @@ int main() {
     LastTierCoverage();
     LastTierHeadings();
     CoMovingBattle();
+    LongJourneys();
+    JourneyRoster();
     SweepEndpoints();
     ObservationHeadings();
     MotionObservations();

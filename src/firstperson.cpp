@@ -64,6 +64,7 @@
 //  - The camera's first row points to the screen's left (measured: a grip at +x drew on the left), so every "right" the
 //    ini and the motion speak of is mirrored into it here (x, yaw and roll negated).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "render_coverage.h"
 #include "boarding_rig.h"
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
@@ -96,6 +97,7 @@
 #include "infantryscope.h"
 #include "thermal.h"
 #include "gpufx/gpufx.h"
+#include "gpufx/gpufx_mesh12_game.h"
 #include "enemy_control.h"
 #include "map.h"
 #include "memory.h"
@@ -1904,6 +1906,7 @@ void PassEndSelected(void* system,int pass) {
 }
 
 void __fastcall PassEndHook(void* system,int pass) {
+    mesh12::EndOpaque(); // before the optional viewmodel and the queued stock draws
     State* state=ViewState(static_cast<unsigned char*>(system)+0xE0);
     if(!state){reinterpret_cast<PassEndFn>(image+kPassEnd)(system,pass);return;}
     StateScope scope(state);
@@ -2697,6 +2700,7 @@ void __fastcall MeshHook(void* mesh,void* ctx,int pass,std::uint8_t flag,void* c
             // with EQUAL would heat a coplanar fragment which native LESS rejected. Capture restores GPU state.
             thermal::CaptureIndexed(context,count,0,0);
             context->DrawIndexed(count,0,0);
+            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
         }
     }
     if(cache) {
@@ -3170,6 +3174,7 @@ bool InstallFirstPerson() noexcept {
         renderrecord::SetProject(renderrecord::Slot::kFirstPerson,&FirstProjection);
     }
     const bool passOk=placeOk && RedirectCall(image+kPassEndCall,image+kPassEnd,reinterpret_cast<void*>(&PassEndHook),changed);
+    if(passOk)mesh12::OpaqueEndInstalled();
     toggled=Cfg().firstPersonStart;
     Log("FP installed: camera=%d draw=%d flash=%d aim line=%d culling=%d pass=%d start=%d",camOk,drawOk,flashOk,lineOk,placeOk,passOk,toggled.load());
     Log("FP skin=%d laser=%d laser ray=%d shot entry=%d shot send=%d",skinOk,laserOk,rayOk,shotOk,shotSendOk);

@@ -16,6 +16,7 @@
 namespace {
 int failures=0,lookups=0,sidecarAsks=0,stockCalls=0,passengersNow=0;
 bool sidecarPasses=false,sessionOn=false;
+bool motionScenario=false,localPilot=true,npcPilot=true;
 unsigned char owner[0x2000]{},target[0x100]{},core[0xA00]{},collector[0x100]{};
 void Check(bool pass,const char* what) {
     std::printf("%s %s\n",pass ? "PASS" : "FAIL",what);
@@ -42,14 +43,15 @@ bool InSession() noexcept { return sessionOn; }
 bool ShieldLetsThrough(void*,std::uint32_t) noexcept { return false; }
 int SidecarPassengers() noexcept { return passengersNow; }
 bool SidecarBulletPass(const void* o,const void* t,const void*) noexcept { ++sidecarAsks;return sidecarPasses && o==owner && t==target; }
-// The jets' install and their physics step are not this test's: they stop it if reached.
+// Native setup is never run. The motion scenario exercises both sides
+// of the real pilot/physics handoff without a physics world.
 void MissingDependency() noexcept { void(*volatile stop)()=std::abort;stop(); }
 bool Body506Ok() noexcept { MissingDependency();return false; }
 bool InstallJetProps() noexcept { MissingDependency();return false; }
 bool InstallBoosters() noexcept { MissingDependency();return false; }
 bool InstallShields() noexcept { MissingDependency();return false; }
-float ShieldBlock(const unsigned char*,float*) noexcept { MissingDependency();return 0.0f; }
-bool JetMotionProps(void*) noexcept { MissingDependency();return false; }
+float ShieldBlock(const unsigned char*,float*) noexcept { if(!motionScenario)MissingDependency();return 0.0f; }
+bool JetMotionProps(void*) noexcept { if(!motionScenario)MissingDependency();return true; }
 float BodyMark(const void*) noexcept { MissingDependency();return 0.0f; }
 namespace jet {
 Jet jets[kMaxJets]{};
@@ -60,7 +62,10 @@ bool Alive(const ObjRef& ref) noexcept {
     return Readable(object,kSeats+8) && At<const void*>(object,kSelfCtrl)==ref.ctrl && !(object[kObjFlags]&kObjDeleted);
 }
 
-Jet* FindJet(const unsigned char*) noexcept { MissingDependency();return nullptr; }
+Jet* FindJet(const unsigned char* v) noexcept {
+    if(!motionScenario)MissingDependency();
+    return jets[0].ref.Is(v) ? jets : nullptr;
+}
 Jet* MotherOf(const Jet&) noexcept { MissingDependency();return nullptr; }
 bool InstallSpawn() noexcept { MissingDependency();return false; }
 bool InstallBay(bool) noexcept { MissingDependency();return false; }
@@ -70,6 +75,20 @@ bool PrimerCorpseStep(unsigned char*,float*,float*) noexcept { MissingDependency
 }  // namespace jet
 bool AmmoHasTandemSkips() noexcept { return false; }
 bool AmmoShouldSkipBody(const void*,std::uint32_t) noexcept { return false; }
+bool IsJet(const void* v) noexcept {return motionScenario && v==owner;}
+bool JetFliesItself(const void*) noexcept {return false;}
+bool NpcDriver(const unsigned char*) noexcept {return npcPilot;}
+bool OnlineRunsHere(const void*) noexcept {return localPilot;}
+void SupportAircraftFrame(unsigned char*) noexcept {}
+void NoteAirTraffic(const unsigned char*,bool) noexcept {}
+void JetPropellers(unsigned char*) noexcept {}
+void JetFrame(unsigned char* v) noexcept {
+    auto* const j=jet::FindJet(v);
+    if(!j)MissingDependency();
+    j->m.ready=true;j->seen=GameMs();j->flightSolver.valid=true;
+    j->m.vel[0]=88.f;j->m.omega[1]=.3f;
+}
+#include "../src/jet_dispatch.inc"
 }  // namespace crew
 
 int main() {
@@ -130,6 +149,26 @@ int main() {
     owner[edf::kHumanPlayer]=1;Put<const void*>(owner,kHumanVehicle,owner);
     addBody(collector,7);
     Check(stockCalls==8,"a local player's round at another vehicle keeps the stock collision");
+    // No clock advancement. A command valid even a millisecond ago on
+    // the former authority must never reach the next physics step.
+    motionScenario=true;
+    unsigned char ctrl[16]{};
+    Put<void*>(owner,kSelfCtrl,ctrl);Put<int>(ctrl,8,1);Put<void*>(owner,kBody,core);
+    jets[0].ref=ObjRef::Of(owner);
+    float lin[3]{},ang[3]{};
+    JetPilotStep(owner);
+    Check(JetBodyStep(owner,lin,ang) && lin[0]==88.f && ang[1]==.3f,"local NPC pilot supplies the flight command");
+    localPilot=false;lin[0]=3.f;ang[1]=5.f;
+    owner[kFireGun]=1;owner[kFireMissile]=1;
+    JetPilotStep(owner);
+    Check(!JetBodyStep(owner,lin,ang) && lin[0]==3.f && ang[1]==5.f && !jets[0].flightSolver.valid,
+          "authority transfer immediately invalidates the old solver and preserves replicated motion");
+    Check(owner[kFireGun] && owner[kFireMissile],"replicated trigger bytes belong to the network owner");
+    localPilot=true;JetPilotStep(owner);
+    Check(JetBodyStep(owner,lin,ang) && lin[0]==88.f,"new local authority supplies a fresh command");
+    npcPilot=false;JetPilotStep(owner);
+    Check(!JetBodyStep(owner,lin,ang),"a seat change cannot replay the NPC pilot command");
+    jets[0]=Jet{};motionScenario=false;
     VirtualFree(image,0,MEM_RELEASE);
     std::printf("bullet_pass_test: %d failures\n",failures);
     return failures ? 1 : 0;

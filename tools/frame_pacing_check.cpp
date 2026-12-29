@@ -25,6 +25,28 @@ void Expect(bool ok,const char* what,u64 a=0,u64 b=0) {
     ++failures;
     std::printf("FAIL %s (%llu, %llu)\n",what,static_cast<unsigned long long>(a),static_cast<unsigned long long>(b));
 }
+void SurfaceMeasurement() {
+    for(unsigned flags=0;flags<512;++flags) {
+        const bool allow=MeasurementSurface(flags&1,flags&2,flags&4,flags&8,flags&16,flags&32,flags&64,flags&128,flags&256);
+        Expect(allow==(flags==159),"only explicit offline native 4K measurement",flags);
+    }
+    constexpr TrialExtent desktop{1920,1080},other{1280,720},full=kMeasureExtent;
+    for(auto s:{desktop,full})for(unsigned mode=0;mode<5;++mode)
+        Expect(MeasurementWindow(s,s,s,mode,8,0xffffffffu,true,true)==(mode==0 || mode==2),
+               "only non-exclusive modes",mode);
+    Expect(!MeasurementWindow(other,other,other,0,8,0xffffffffu,true,true),"unknown desktop size");
+    Expect(!MeasurementWindow(desktop,other,desktop,2,8,0xffffffffu,true,true),"cropped viewport");
+    Expect(!MeasurementWindow(desktop,desktop,other,2,8,0xffffffffu,true,true),"letterbox mismatch");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,1,0xffffffffu,true,true),"no multisampling");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0,true,true),"foreign sample pattern");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,false,true),"visible window");
+    Expect(!MeasurementWindow(desktop,desktop,desktop,0,8,0xffffffffu,true,false),"not an offline launch");
+    for(unsigned mask=0;mask<256;++mask) {
+        const bool ok=MeasurementResult(mask&1 ? full : desktop,mask&2 ? full : desktop,mask&4 ? 8 : 1,
+            mask&8 ? full : desktop,mask&16 ? full : desktop,mask&32 ? 1 : 8,mask&64,mask&128);
+        Expect(ok==(mask==255),"require actual 4K scene and presentation dimensions",mask);
+    }
+}
 
 // 0x11DAE81..0x11DAEA1: rcx = freq*100; rdx:rax = rcx*0xAEF006D5604455C3; r9 = rdx >> 12.
 u64 GamePeriod(u64 freq) {
@@ -204,6 +226,7 @@ int main() {
     const auto few=ChooseCores(pairs,6,0xAA);
     Expect(few.game==7 && few.render==5,"respect restricted process mask");
     Expect(!ChooseCores(pairs,6,0x3F).valid() && !ChooseCores(overlap,5,0xFF).valid(),"no hints for too few or overlapping cores");
+    SurfaceMeasurement();
     Period();
     Boundary();
     Wrap();

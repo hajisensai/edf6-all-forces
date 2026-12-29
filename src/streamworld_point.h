@@ -14,6 +14,41 @@ inline constexpr unsigned char kHead[2][20]={
     {0x40,0x53,0x48,0x81,0xEC,0xC0,0,0,0,0x48,0x8B,0xDA,0x49,0x8B,0xD0,0xE8,0x4C,0xFD,0xFF,0xFF},
     {0x40,0x53,0x48,0x81,0xEC,0x80,0,0,0,0x48,0x8B,0xDA,0x49,0x8B,0xD0,0xE8,0x1C,0xFC,0xFF,0xFF}
 };
+// Direct script creation resolves a named transform, but never calls the
+// player/group ground ray. Only the three original callers own a spawn
+// matrix. In particular route, camera and distance queries stay unchanged.
+enum class Actor : unsigned {none,vehicle,friendUnit,enemy};
+struct Creation {
+    unsigned call;
+    unsigned char address[5],after[4];
+    Actor actor;
+};
+inline constexpr Creation kCreation[]={
+    {0x1B2963,{0x48,0x8D,0x54,0x24,0x60},{0x45,0x33,0xFF,0x84},Actor::vehicle},
+    {0x1B03AE,{0x48,0x8D,0x54,0x24,0x50},{0x33,0xDB,0x84,0xC0},Actor::friendUnit},
+    {0x1AD2B5,{0x48,0x8D,0x54,0x24,0x30},{0x84,0xC0,0x75,0x27},Actor::enemy}
+};
+inline bool Verified(const Creation& c,const unsigned char* code) noexcept {
+    if(!code || code[0]!=0xE8 || std::memcmp(code-5,c.address,5) || std::memcmp(code+5,c.after,4))return false;
+    std::int32_t target=0;
+    std::memcpy(&target,code+1,4);
+    return std::int64_t(c.call)+5+target==kEntry[1];
+}
+inline Actor Caller(const unsigned char* base,const void* ret) noexcept {
+    if(base && ret)for(const auto& c:kCreation)
+        if(base+c.call+5==ret && Verified(c,base+c.call))return c.actor;
+    return Actor::none;
+}
+// Translate the caller's temporary matrix by the terrain height. Keep
+// its authored stand-off (including aircraft start height) and orientation.
+inline bool Seat(float* pose,double x,double z,double ground) noexcept {
+    if(!pose || pose[15]!=1.f || !std::isfinite(pose[12]) || !std::isfinite(pose[13]) || !std::isfinite(pose[14]) ||
+       !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(ground))return false;
+    const double y=double(pose[13])+ground;
+    if(std::abs(x)>262144. || std::abs(z)>262144. || std::abs(y)>=32768.)return false;
+    pose[12]=static_cast<float>(x);pose[13]=static_cast<float>(y);pose[14]=static_cast<float>(z);
+    return true;
+}
 // EventFactor_TargetDistance::slot 2. Factor_PlayerPointDistance and
 // Factor_PointDistance copy the original point directly at registration,
 // possibly many epochs before evaluation. Both select mode 0. The two

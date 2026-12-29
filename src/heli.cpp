@@ -325,6 +325,14 @@ const HeliType* TypeOf(const void* vehicle) noexcept {
     return nullptr;
 }
 
+// Keep the legacy 506 layout available to fuel, weapon and network
+// readers. A marked hull has a different controller, including a custom
+// hovering carrier whose pilot belongs to the jet registry.
+const HeliType* PilotTypeOf(const void* vehicle) noexcept {
+    const auto* t=TypeOf(vehicle);
+    return t && t->vtable==kVt506 && BodyOf(vehicle)!=PluginBody::none ? nullptr : t;
+}
+
 // Two references to one object (both taken from it while it lived).
 bool Same(const ObjRef& a,const ObjRef& b) noexcept { return a.obj==b.obj && a.ctrl==b.ctrl; }
 
@@ -822,16 +830,17 @@ bool IsSoldier(const unsigned char* o,bool held) noexcept {
 
 void AddFriend(FriendList& l,const unsigned char* o) noexcept {
     // The System holds the soldier's own fields until the next release.
-    // The separate ride weak pointer still needs a live control-block check.
+    // Check dead and HP threshold BEFORE touching the separate ride control
+    // block so full-HP soldiers never trigger a working-set query.
     const bool held=stepobj::Trusted(o);
     if(!IsSoldier(o,held) || (!held && !Readable(o,kHumanVehicleCtrl+8)) || o[kDead])return;
+    const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
+    if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
     const auto ride=At<const unsigned char*>(o,kHumanVehicleCtrl);
     if(ride) {
         const auto vehicle=At<const void*>(o,kHumanVehicleCtrl-sizeof(void*));
         if((stepobj::ControlOf(vehicle)==ride || Readable(ride,0x10)) && At<std::int32_t>(ride,8)!=0)return;
     }
-    const float hp=At<float>(o,kHp),max=At<float>(o,kHpMax);
-    if(!std::isfinite(hp) || !std::isfinite(max) || !(max>0.0f) || !(hp>0.0f) || hp>=max*kHurt)return;
     const float* p=reinterpret_cast<const float*>(o+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return;
     if(l.f.size()<=static_cast<std::size_t>(l.n))l.f.resize(l.f.empty() ? 64 : l.f.size()*2);
@@ -845,21 +854,22 @@ void __fastcall VisitFriend(FriendVisitor* self,const unsigned char* object) noe
 }
 const void* const kFriendVisitorVtable[]={reinterpret_cast<const void*>(&VisitorNone),reinterpret_cast<const void*>(&VisitFriend)};
 
-struct FriendsCache { ULONGLONG frame; std::int32_t team; bool ok; FriendList list; };
-FriendsCache friendsCache{};
+struct FriendsCache { ULONGLONG frame; bool ok; FriendList list; };
+FriendsCache friendsCache[kMaxTeam]{};
 
 // This frame's hurt friends of `team` (walked once a frame per team), or nullptr when the walk is not there.
 const FriendList* FriendsNow(std::int32_t team) noexcept {
     if(!visitOk || team<0 || team>=kMaxTeam)return nullptr;
     const ULONGLONG frame=GameFrame();
-    if(friendsCache.ok && friendsCache.frame==frame && friendsCache.team==team)return &friendsCache.list;
-    friendsCache.ok=false;friendsCache.frame=frame;friendsCache.team=team;friendsCache.list.n=0;
+    auto& entry=friendsCache[team];
+    if(entry.ok && entry.frame==frame)return &entry.list;
+    entry.ok=false;entry.frame=frame;entry.list.n=0;
     const auto teams=At<void*>(image,edf::kTeamManager);
     if(!teams)return nullptr;
-    FriendVisitor visitor{kFriendVisitorVtable,&friendsCache.list};
+    FriendVisitor visitor{kFriendVisitorVtable,&entry.list};
     reinterpret_cast<VisitFriendsFn>(image+kVisitFriends)(teams,team,&visitor);
-    friendsCache.ok=true;
-    return &friendsCache.list;
+    entry.ok=true;
+    return &entry.list;
 }
 
 // f(object, aim point, share of its HP) for every hurt friend of `v`'s side (a vehicle nobody owns: the player's).
@@ -2786,6 +2796,10 @@ bool GunBarrel(const unsigned char* v,const unsigned char* weapon,float* pos,flo
 }
 
 bool IsHelicopter(const void* vehicle) noexcept { return TypeOf(vehicle)!=nullptr; }
+bool UsesHelicopterPilot(const void* vehicle) noexcept { return PilotTypeOf(vehicle)!=nullptr; }
+bool LivePilotHelicopter(const ObjRef& ref) noexcept {
+    return objref::Alive(ref) && UsesHelicopterPilot(ref.obj);
+}
 
 // The takeoff cue (HeliCue): the player at the controls of a stock helicopter (not a plugin jet on a 506 body) with
 // it on the ground (contact bit 1). The lift per rotor speed +0x1610 and the mass factor +0x161C give the rotor that
@@ -2834,7 +2848,7 @@ stepfresh::Step cueStep=0;
 }  // namespace
 
 void HeliCueStep(unsigned char* v) noexcept {
-    if(!IsHelicopter(v) || BodyOf(v)!=PluginBody::none || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
+    if(!UsesHelicopterPilot(v) || SeatCount(v)==0 || SeatRider(SeatAt(v,0))!=Rider::player)return;
     if(!(At<unsigned char>(v,kContact)&2))return;
     const float lift=FlightNow(v).lift,mass=At<float>(v,kLiftMass);
     if(!(lift>1e-3f) || !(mass>0.0f) || !std::isfinite(lift+mass))return;
@@ -2883,8 +2897,7 @@ void Tune(Heli& h,const unsigned char* v) noexcept {
 }  // namespace
 
 bool HeliCrewed(const void* vehicle) noexcept {
-    if(IsJet(vehicle) || IsSub(vehicle) || IsSazabi(vehicle) || IsDreadnought(vehicle))return false;   // flown by jet.cpp / subcarrier.cpp / sazabi.cpp / dreadnought.cpp
-    const HeliType* const type=TypeOf(vehicle);
+    const HeliType* const type=PilotTypeOf(vehicle);
     if(!type)return false;
     const ULONGLONG ms=GameMs();
     // Its own entry (started afresh), a free one, a gone object's at the same address or a stale one's: never
@@ -3718,7 +3731,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
     for(auto& r:rescues)if(r.phase!=RescuePhase::none && r.ref.Is(vehicle))r.seenFrame=GameFrame();   // RescueHeliAlive
     if(call.phase==CallPhase::assigned && call.ref.Is(vehicle))call.seenFrame=GameFrame();   // a peer's copy too (Replay)
     if(!profileOk || vehicle[kDead])return;
-    const bool stockHeli=!IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
+    const bool stockHeli=UsesHelicopterPilot(vehicle);
     if(stockHeli)NoteParked(vehicle);
     const bool npc=NpcDriver(vehicle);
     NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && npc);   // the NPC jets keep off it (jet.cpp)
@@ -3742,11 +3755,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     AssistOff(vehicle);   // an NPC in its seat again: Tune's stock is the heli's own
-    if(IsSub(vehicle))return;   // the submarine carrier: driven from the input hook (crew.cpp SubStep)
-    if(IsPlayerJet(vehicle))return;   // a player jet an NPC sat in (a stock squadmate): not flown as a heli
-    if(IsSazabi(vehicle))return;      // the Sazabi (sazabi.cpp): never flown as a heli
-    if(IsDreadnought(vehicle))return; // the Dreadnought (dreadnought.cpp): the same
-    if(!Cfg().heliPilot)return;
+    if(!stockHeli || !Cfg().heliPilot)return;
     Heli* h=Find(vehicle);
     if(!h){if(!HeliCrewed(vehicle))return;h=Find(vehicle);}   // a mission-spawned NPC heli (CreateFriend): fly it too
     if(!h)return;
@@ -3999,7 +4008,7 @@ constexpr ULONGLONG kFirstFrames=120;
 bool HeliAlive(unsigned char* v,const ObjRef& ref,ULONGLONG made,ULONGLONG seen) noexcept {
     const ULONGLONG frame=GameFrame();
     const bool recent=seen ? frame-seen<=kAliveFrames : frame-made<=kFirstFrames;
-    return recent && objref::Alive(ref) && ref.Is(v) && Readable(v,kSeats+8) && IsHelicopter(v);
+    return recent && ref.obj==v && LivePilotHelicopter(ref) && Readable(v,kSeats+8);
 }
 bool RescueHeliAlive(const Rescue& r) noexcept { return HeliAlive(r.vehicle,r.ref,r.launchFrame,r.seenFrame); }
 
@@ -4844,7 +4853,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
-    friendsCache.ok=false;friendsCache.list.n=0;
+    for(auto& fc:friendsCache){fc.ok=false;fc.list.n=0;}
     ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};
     for(auto& a:assists)a=Assist{};

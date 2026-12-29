@@ -264,6 +264,7 @@ struct Soldier {
     // routes nowhere: its stale routeAsked asks nothing).
     float routeTo[3];
     bool routeAsked;
+    bool routeToStable;   // goal unchanged between two consecutive grid routes: safe for Decide() to precompute
     ULONGLONG routeFrame;
     npc::mobility::Combo mob;
     int mobDashBefore,mobBoostBefore,mobMiss,mobHands;
@@ -1368,6 +1369,20 @@ void RouteStart(const float* pos,float* from) noexcept {
 // layer-17 body moving or the terrain broken in the same slot-5 loop may have changed the collision since; the floor
 // then is the Fork's), else asked now. Debug=1 shadows one in 32 as the other kept answers.
 const mt::Intent* routeIntent=nullptr;   // MoveTo's soldier's intent while it routes (null: none, every floor asked)
+// Exact-point per-frame floor memo on the game thread: eliminates duplicate Havok MapFloorRay calls
+// when navmesh::Walk falls through to grid route on the same goal or multiple squad members route
+// to the same leader/waypoint/target within the same simulation step.
+struct FloorMemoEntry { ULONGLONG frame; float at[3]; float floor[3]; };
+constexpr std::size_t kFloorMemoSize=256;
+FloorMemoEntry floorMemo[kFloorMemoSize]{};
+std::size_t FloorMemoSlot(const float* pos) noexcept {
+    std::uint32_t x,y,z;
+    std::memcpy(&x,pos,4);std::memcpy(&y,pos+1,4);std::memcpy(&z,pos+2,4);
+    std::uint64_t h=(static_cast<std::uint64_t>(x)*0x9E3779B97F4A7C15ull)^
+                    (static_cast<std::uint64_t>(y)*0xBF58476D1CE4E5B9ull)^
+                    (static_cast<std::uint64_t>(z)*0x94D049BB133111EBull);
+    return static_cast<std::size_t>(h>>56)&(kFloorMemoSize-1);
+}
 void RouteStartKept(const float* pos,float* from) noexcept {
     if(const mt::Intent* in=routeIntent)for(int k=0;k<in->floors;++k) {
         const mt::FloorQ& q=in->floor[k];
@@ -1381,8 +1396,18 @@ void RouteStartKept(const float* pos,float* from) noexcept {
         std::memcpy(from,q.floor,12);
         return;
     }
+    const ULONGLONG gf=GameFrame();
+    const std::size_t slot=FloorMemoSlot(pos);
+    FloorMemoEntry& memo=floorMemo[slot];
+    if(memo.frame==gf && std::memcmp(memo.at,pos,12)==0) {
+        std::memcpy(from,memo.floor,12);
+        return;
+    }
     const mt::Sync sync(routeIntent,mt::kAskFloor,mt::kNoAnswer);
     RouteStart(pos,from);
+    memo.frame=gf;
+    std::memcpy(memo.at,pos,12);
+    std::memcpy(memo.floor,from,12);
 }
 // Both ends on the floor under them (RouteStart): a route is the ground's. A goal left in the air (a flying top followed,
 // a Wing Diver held where she hovers) is never reached from the floor: every search ran out its nodes, failed, and
@@ -1417,7 +1442,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
         navmesh::Step step{};
         npc::navmesh::Track& walk=soldier->navmeshWalk;
         const navmesh::Outcome walked=navmesh::Walk(h,walk,pos,to,stop,ms,hull,&RouteStartKept,step);
-        if(walked!=navmesh::Outcome::grid)soldier->routeAsked=false;
+        if(walked!=navmesh::Outcome::grid){soldier->routeAsked=false;soldier->routeToStable=false;}
         if(walked==navmesh::Outcome::stand){walk.usedLast=true;Stand(h);return;}
         if(walked==navmesh::Outcome::walk) {
             walk.usedLast=true;
@@ -1446,9 +1471,10 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     // however good its path: the soldiers ahead of the denied one in the update order, every frame the budget ran out.
     // It walks on only for the route the last call was for (the same hull, stop, goal): a soldier just sent to board,
     // an attack-move's stand or a new order waits its turn standing.
-    if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
+    if(GroundNavigateDeferred(soldier->navigation)){soldier->routeAsked=false;soldier->routeToStable=false;route=GroundCoast(soldier->navigation,pos,to,stop,ms,waypoint,hull);}
     else {
         RouteStartKept(pos,from);RouteStartKept(to,goal);
+        soldier->routeToStable=soldier->routeAsked && std::memcmp(soldier->routeTo,to,12)==0;
         std::memcpy(soldier->routeTo,to,12);soldier->routeAsked=true;soldier->routeFrame=GameFrame();
         route=GroundNavigate(soldier->navigation,from,goal,stop,ms,waypoint,SoldierRoute(),hull);
     }
@@ -2859,13 +2885,15 @@ void Decide(void* ctx,int index) noexcept {
     const Arms& a=g.arms;
     const float* pos=Pos(in.h);
     const float eye[3]={pos[0],pos[1]+kEye,pos[2]};
-    // Its grid route's two floors (MoveTo: RouteStart from where it stands and of its goal), when its last route was
-    // one in the frame before (routeFrame): the position read once (the kept point is the one the answer is of).
+    // Its grid route's floors (MoveTo: RouteStart from where it stands, plus its goal only when
+    // stationary across consecutive frames so moving goals do not waste worker raycasts).
     if(s.routeAsked && s.routeFrame+1==frame) {
         FloorQ& f=in.floor[in.floors++];
         std::memcpy(f.at,pos,12);RouteStart(f.at,f.floor);
-        FloorQ& g2=in.floor[in.floors++];
-        std::memcpy(g2.at,s.routeTo,12);RouteStart(g2.at,g2.floor);
+        if(s.routeToStable) {
+            FloorQ& g2=in.floor[in.floors++];
+            std::memcpy(g2.at,s.routeTo,12);RouteStart(g2.at,g2.floor);
+        }
     }
     if(a.held[0]<0) {   // the held weapon not known: Drive's Veto at the stock target, every hand pulled
         if(in.stockRow>=0)VetoAsks(in,world.enemy[static_cast<std::size_t>(in.stockRow)],eye,a,in.hands);

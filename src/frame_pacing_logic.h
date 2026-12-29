@@ -22,6 +22,28 @@ struct alignas(16) DeviceParams {
     unsigned char settings[0x18];
 };
 static_assert(sizeof(DeviceParams)==0x30 && offsetof(DeviceParams,samples)==0x10 && offsetof(DeviceParams,quality)==0x14);
+// The only opt-in surface for the isolated offline benchmark. Keep the
+// application's window, sample pattern and saved settings unchanged.
+struct TrialExtent {
+    unsigned w=0,h=0;
+    constexpr bool operator==(TrialExtent b) const noexcept {return w==b.w && h==b.h;}
+};
+constexpr TrialExtent kMeasureExtent{3840,2160};
+constexpr bool MeasurementSurface(bool explicitRequest,bool enabled,bool debug,bool measuring,
+                                  bool native,bool translated,bool samples,bool driver,bool vr) noexcept {
+    return explicitRequest && enabled && debug && measuring && native && !translated && !samples && driver && !vr;
+}
+constexpr bool MeasurementWindow(TrialExtent raw,TrialExtent viewport,TrialExtent content,unsigned mode,
+                                 unsigned samples,unsigned quality,bool hidden,bool offline) noexcept {
+    return hidden && offline && (mode==0 || mode==2) && samples==8 && quality==0xffffffffu &&
+           raw==viewport && raw==content && (raw==TrialExtent{1920,1080} || raw==kMeasureExtent);
+}
+constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigned sourceSamples,
+                                 TrialExtent chain,TrialExtent back,unsigned outputSamples,
+                                 bool windowed,bool unchanged) noexcept {
+    return internal==kMeasureExtent && colour==internal && sourceSamples==8 &&
+           chain==internal && back==internal && outputSamples==1 && windowed && unchanged;
+}
 constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
     return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
 }

@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import time
+import tempfile
 
 import _paths_autopilot  # noqa: F401
 import drive
@@ -43,6 +44,9 @@ PLACE = re.compile(r'place:([a-z0-9_]{1,31})')
 KEY = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+')
 WORLDCOVER = 'Plugins/EDF6VehicleCrew.worldcover.bin'
 WORLDDEM = 'Plugins/EDF6VehicleCrew.worlddem.bin'
+FLEET = 'Plugins/EDF6LandBattleship.dll'
+LOCAL_MISSION = 'MISSION/EDF6/EDF6TR_RANGE/MISSION.AC'
+LOCAL_POINTS = 'MISSION/EDF6/EDF6TR_RANGE/MISSION.RMPA'
 COVER_LOG = re.compile(r'STREAMWORLD WorldCover ready=([01]) class=(-?\d+) lat=([-\d.]+) lon=([-\d.]+) '
                        r'resolved=(-?\d+) rgb=\((\d+),(\d+),(\d+)\)')
 
@@ -101,6 +105,100 @@ def stage_dem(source: Path, mods: Path, files: list[str], settings: list[str]) -
     return info
 
 
+def observe_local(text: str, observed: dict, info: dict) -> None:
+    """An opened height layer alone cannot prove the vector or building package was accepted."""
+    roads = re.findall(r'STREAMWORLD OSM roads=(\d+) wet=(\d+) hash=([A-F0-9]{16})',text)
+    expected = [(str(info['roads']),str(info['wet']),info['hash'])]
+    if roads != expected:
+        observed['problems'].append('requested local roads and water do not match the mounted grid')
+    groups = re.findall(r'SWPROP Earth survey=AF_PLACE_EARTHLOCAL buildings=(\d+) props=(\d+) fars=(\d+) blocks=(\d+)',text)
+    if info['buildings'] and (not groups or any((int(b),int(p),int(f)) !=
+            (info['buildings'],info['buildings'],info['groups']) or int(k)<=0 for b,p,f,k in groups)):
+        observed['problems'].append('missing or incomplete native urban models')
+    observed['local'] = dict(coverage=roads,models=groups)
+
+
+def stage_local(folder: Path, dem: Path, coordinates: dict, files: list[str]) -> dict:
+    from earth_local_files import validate
+    paths,stats = validate(folder,dem,coordinates['lat'],coordinates['lon'])
+    targets = {s.partition('=')[2].replace(chr(92),'/').casefold() for s in files}
+    hashes = {}
+    for name,source in paths.items():
+        src = source.resolve(strict=True)
+        if '=' in str(src) or name.casefold() in targets or not src.is_file():
+            raise ValueError('invalid local urban fixture path')
+        targets.add(name.casefold())
+        files.append(f'{src}={name}')
+        hashes[name] = digest(src)
+    keys = ('buildings','groups','wet','roads','terrain_key','hash','source_roads')
+    return dict(files=hashes,**{k:stats[k] for k in keys if k in stats})
+
+
+def clear_spawns(path: Path, mods: Path, folder: Path, height: Path, files: list[str], temp: Path) -> dict:
+    """Recompute the reference collision fit against the actual mission. Stage only the translated point records."""
+    import earth_local_spawn as layout
+    import rmpa
+    receipt = json.loads(path.read_bytes())
+    source = (mods / LOCAL_POINTS).read_bytes()
+    mission = (mods / LOCAL_MISSION).read_bytes()
+    if any(entry.partition('=')[2].replace(chr(92),'/').casefold()==LOCAL_POINTS.casefold() for entry in files):
+        raise ValueError('duplicate local RMPA fixture')
+    raw = layout.apply(source,receipt,mission=mission,folder=folder,dem=height,mods=mods)
+    if not receipt.get('moves') or raw==source:
+        raise ValueError('spawn verification needs an actual intersecting vehicle')
+    points = {p.name:p for p in rmpa.points(raw)}
+    moved = {str(m['slot']):list(points[m['name']].pos) for m in receipt['moves']}
+    stage = temp/'MISSION.RMPA'
+    if '=' in str(stage):
+        raise ValueError('unsupported staging folder')
+    stage.write_bytes(raw)
+    files.append(f'{stage}={LOCAL_POINTS}')
+    return dict(sha256=receipt['active'],original=receipt['original'],mission=receipt['mission'],
+                receipt=digest(path),moves=moved,examined=receipt['examined'],unresolved=receipt['unresolved'])
+
+
+def check_clearance(text: str, observed: dict, trial: dict) -> None:
+    initial = text.partition('STREAMWORLD start:')[0]
+    seats = {k:(float(x),float(y),float(z),int(clear)) for k,clear,x,z,y in re.findall(
+        r'SWSEAT placed=(\d+) kind=[123] live=[01] cleared=([01]) x=([-\d.]+) z=([-\d.]+) offset=([-\d.]+)',initial)}
+    early = re.findall(r'SWPROP (?:fell id=\d+|state id=\d+ kind=3\b)',initial)
+    failures = []
+    for k,target in trial['moves'].items():
+        if k not in seats or seats[k][-1] or any(abs(a-b)>.0001 for a,b in zip(seats[k],target)):
+            failures.append(k)
+    observed['clearance'] = dict(checked=len(trial['moves']),failures=failures,early_damage=len(early))
+    if failures or early or not text.count('STREAMWORLD start:'):
+        observed['problems'].append('vehicle not placed at its clear position or an early building collapse')
+
+
+def actor_heights(text: str) -> dict:
+    """Check standalone range spawns against their actual collision surface.
+
+    A successful player ray can coincide with vehicles stranded underground.
+    The initial test range contains a player and script-created single actors.
+    Later reinforcements do not count towards this initial census.
+    """
+    problems = []
+    start = re.search(r'STREAMWORLD start:[^\n]* units=(\d+) sunk=(\d+) lowest=(-?[\d.]+) put=(\d+)',text)
+    if not start:
+        return dict(problems=['missing original geographic actor census'])
+    units,sunk,low = int(start[1]),int(start[2]),float(start[3])
+    if units < 2 or not int(start[4]) or sunk or not math.isfinite(low) or low < -50.:
+        problems.append('geographic mission started with missing or buried actors')
+    receipts = re.findall(r'SWSEAT placed=(\d+) kind=([123]) live=([01]) cleared=[01] x=[-\d.]+ z=[-\d.]+ '
+                          r'offset=([-\d.]+) ground=([-\d.]+) world_y=([-\d.]+)',text[:start.start()])
+    if len(receipts) < units-1 or 'SWSEAT refused' in text:
+        problems.append('not all initial geographic creations have verified poses')
+    worst = 0.
+    for index,(n,kind,live,offset,ground,y) in enumerate(receipts,1):
+        gap = abs(float(y)-float(ground)-float(offset))
+        if int(n)!=index or not math.isfinite(gap) or gap > .002:
+            problems.append('invalid actor pose sequence or authored height offset')
+            break
+        worst = max(worst,gap)
+    return dict(problems=problems,units=units,sunk=sunk,lowest=low,placed=len(receipts),max_offset_error=worst)
+
+
 def observe_dem(text: str, observed: dict, archive: dict) -> None:
     """Compare with the staged bytes at the actual float32 configuration coordinate."""
     rows = re.findall(r'STREAMWORLD EDWG ([^\r\n]+)', text)
@@ -125,7 +223,9 @@ def observe_dem(text: str, observed: dict, archive: dict) -> None:
     grounded = [p for p in floors if abs(p[1]-p[0]) <= .035 and abs(p[1]-p[2]) <= .15]
     if not grounded:
         observed['problems'].append('no verified native ground contact at the geographic spawn')
-    observed['worlddem'] = dict(samples=samples,ground_hits=len(grounded),landing=grounded[-1] if grounded else None,
+    actors = actor_heights(text)
+    observed['problems'].extend(actors['problems'])
+    observed['worlddem'] = dict(samples=samples,actors=actors,ground_hits=len(grounded),landing=grounded[-1] if grounded else None,
                                 dry_map='WATER no water here: 0 water area(s) on the map' in text)
 
 
@@ -282,6 +382,11 @@ def report(out: Path) -> int:
             result['earth_excursion'] = streamworld_earth_trip.analyze_trip(
                 file.read_text(encoding='utf-8', errors='replace'), result.get('earth_damage',False))
             previous = previous + result['earth_excursion']['problems']
+        if result.get('journey'):
+            from streamworld_journey_analyze import analyze as review_journey
+            result['journey'] = review_journey(file.read_text(encoding='utf-8',errors='replace'),result['distance'],
+                                               result['journey_angle'],result.get('require_standby',False))
+            previous = previous + result['journey']['problems']
         if result.get('crossing'):
             result['crossing'] = crossing_stats(file.read_text(encoding='utf-8', errors='replace'),target['map'] == sw.RANGE_MAP,
                                                 result.get('distance',96000 if target['map'].startswith('AF_PLACE_') else 54000),
@@ -289,6 +394,14 @@ def report(out: Path) -> int:
                                                 result.get('battle_angle',0), result.get('battle_return',False), result.get('battle_round_sync',False))
             previous = previous + result['crossing']['problems']
         row.update(analyze(file.read_text(encoding='utf-8', errors='replace'), target))
+        if result.get('local_spawn'):
+            check_clearance(file.read_text(encoding='utf8',errors='replace'),row,result['local_spawn'])
+        if result.get('local_return') is not None:
+            import streamworld_local_trip
+            result['local_return'] = streamworld_local_trip.analyze_trip(file.read_text(encoding='utf8',errors='replace'),result['local'])
+            previous = previous + result['local_return']['problems']
+        if result.get('local'):
+            observe_local(file.read_text(encoding='utf-8',errors='replace'),row,result['local'])
         if result.get('worlddem'):
             observe_dem(file.read_text(encoding='utf-8', errors='replace'),row,result['worlddem'])
         row['problems'] = list(dict.fromkeys(previous + row['problems']))
@@ -369,6 +482,9 @@ def main() -> int:
     ap.add_argument('--floor-projectiles', action='store_true', help='fire one native round per empty target site, then revisit the two craters after unloading')
     ap.add_argument('--pressure-floor', action='store_true', help='full-pool test using 160 synthetic contact tiles with real native collision')
     ap.add_argument('--reserve-floor', action='store_true', help='isolated native terrain-body creation, edit, rebase and removal check')
+    ap.add_argument('--journey', type=int, choices=(1000000,2000000,5000000),
+                    help='single-traveller geographic return trip in metres on the original range:11')
+    ap.add_argument('--journey-angle', type=int, default=0, help='heading for the solo geographic trip, in degrees')
     ap.add_argument('--battle-crossing', action='store_true', help='crossing with continuous native rear-actor checks')
     ap.add_argument('--battle-distance', type=int, choices=(180000, 320000, 480000, 500000, 510000, 512000, 516000, 600000, 700000, 720000, 728000),
                     default=180000, help='outbound route length in metres, limited to 516 km on each axis')
@@ -388,6 +504,10 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--fleet', type=Path, help='temporarily stage the paired land battleship plugin')
+    ap.add_argument('--clear-spawns', type=Path, help='verified local RMPA collision-solving receipt')
+    ap.add_argument('--local-return', action='store_true', help='offline local survey destruction, unload and two native returns')
+    ap.add_argument('--earth-local', type=Path, help='verified local EarthRange MAP fixture with its survey.json')
     ap.add_argument('--worlddem', type=Path, help='temporarily mount and verify an EDWG v1 height archive')
     ap.add_argument('--worldcover', type=Path, help='temporarily mount an EDWC v1 land-cover archive and verify restoration')
     group = ap.add_mutually_exclusive_group()
@@ -428,6 +548,17 @@ def main() -> int:
         ap.error('use one output directory and --installed or --crew PATH')
     if floor_checks and (len(rows) != 1 or not PLACE.fullmatch(rows[0])):
         ap.error('floor probes need one geographic fixture, e.g. --rows place:shinjuku')
+    if not 0 <= args.journey_angle < 360 or (args.journey_angle and not args.journey):
+        ap.error('--journey-angle needs a solo trip and an integer from 0 to 359')
+    if args.journey:
+        if (rows != ['range:11'] or not args.crew or args.crossing or args.battle_crossing or floor_checks
+                or args.excursion or args.earth_excursion or args.earth_damage or args.worlddem):
+            ap.error('--journey needs --crew and an unmodified solo --rows range:11 with no other route')
+        values = {k.lower().strip():v.strip() for a in args.ini for k,_,v in (a.partition('='),)}
+        if values.get('earthrange') != '1' or not {'earthlatitude','earthlongitude'} <= values.keys():
+            ap.error('--journey requires EarthRange=1 and explicit EarthLatitude and EarthLongitude')
+        args.timeout = max(args.timeout,2*args.journey//8000+200)
+        args.crossing = True
     if args.battle_distance != 180000 and not args.battle_crossing:
         ap.error('--battle-distance needs --battle-crossing or --battle-engagement')
     if args.battle_hit and not args.battle_crossing:
@@ -467,6 +598,17 @@ def main() -> int:
         args.timeout = max(args.timeout, 170)
     if args.crew and not args.crew.is_file():
         ap.error('missing crew DLL')
+    if args.fleet and (not args.crew or not args.fleet.is_file() or args.fleet.name != Path(FLEET).name
+                       or '=' in str(args.fleet.resolve())):
+        ap.error('--fleet needs the matching EDF6LandBattleship.dll and a temporary --crew')
+    if args.clear_spawns and (not args.clear_spawns.is_file() or not args.earth_local):
+        ap.error('--clear-spawns requires an existing collision receipt and --earth-local')
+    if args.local_return:
+        if not args.earth_local or args.report or args.crossing or args.earth_excursion or args.excursion:
+            ap.error('--local-return requires --earth-local without any other crossing probe')
+        args.timeout = max(args.timeout,180)
+    if args.earth_local and (not args.worlddem or not args.worldcover or not args.fleet or not args.earth_local.is_dir()):
+        ap.error('--earth-local requires --fleet, --worlddem and --worldcover')
     if args.worlddem and (not args.worlddem.is_file() or rows != ['range:0'] or not args.crew
                           or args.crossing or args.earth_excursion or args.excursion):
         ap.error('--worlddem needs a file, --crew and --rows range:0 without other travel commands')
@@ -480,9 +622,19 @@ def main() -> int:
     for option,name in (('EDF6_UI12','ui12_mode'),('EDF6_MESH_COLOR12','mesh_colour_mode')):
         mode = os.environ.get(option,'')
         if mode and mode!='0':
-            if mode not in ('inspect','proof','native'):
+            extra=('survey',) if name=='ui12_mode' else ('joint','jointproof')
+            if mode not in ('inspect','proof','native')+extra:
                 ap.error(f'unsupported {option} mode')
             result[name] = mode
+    compute=os.environ.get('EDF6_GPUFX_COMPUTE12','')
+    if compute and compute!='0':
+        if compute not in ('proof','native'):
+            ap.error('unsupported GPUFX compute mode')
+        result['compute12_mode']=compute
+    if os.environ.get('EDF6_UI12_MS')=='1':
+        if result.get('ui12_mode') not in ('native','proof'):
+            ap.error('EDF6_UI12_MS requires EDF6_UI12=proof or native')
+        result['ui12_ms']=True
     if mesh := os.environ.get('EDF6_MESH12',''):
         result['mesh12_mode'] = mesh
         if clip := os.environ.get('EDF6_MESH12_CLIP',''):
@@ -497,7 +649,7 @@ def main() -> int:
     with gamelease.lease(game, 'Streaming map verification'):
         if drive.game_pids():
             raise RuntimeError('another game is running')
-        with drive.test_mount(game):
+        with drive.test_mount(game), tempfile.TemporaryDirectory(prefix='earth-',dir=out) as local_tmp:
             mods = Path(game) / 'Mods'
             log = perfrun.plugin_log(game)
             before = {}
@@ -516,6 +668,18 @@ def main() -> int:
                     result['active_sha256'] = digest(plugin)
                     if result['active_sha256'] != result['crew_sha256']:
                         raise RuntimeError('active DLL differs from the requested build')
+                    if fleet := result.get('fleet'):
+                        fleet['active_sha256'] = digest(mods/FLEET)
+                        if fleet['active_sha256'] != fleet['sha256']:
+                            raise RuntimeError('active fleet plugin does not match')
+                    if placement := result.get('local_spawn'):
+                        placement['active'] = digest(mods/LOCAL_POINTS)==placement['sha256'] and digest(mods/LOCAL_MISSION)==placement['mission']
+                        if not placement['active']:
+                            raise RuntimeError('wrong mission or translated points')
+                    if package := result.get('local'):
+                        package['active'] = all(digest(mods/key)==value for key,value in package['files'].items())
+                        if not package['active']:
+                            raise RuntimeError('unverified local urban fixture')
                     if heights := result.get('worlddem'):
                         heights['active_sha256'] = digest(mods / WORLDDEM)
                         if heights['active_sha256'] != heights['sha256']:
@@ -568,6 +732,12 @@ def main() -> int:
                             result['pressure_floor'] = args.pressure_floor
                             result['floor_projectiles'] = args.floor_projectiles
                             result['floor_seam'] = args.floor_seam
+                            if args.journey:
+                                if target['map'] != sw.RANGE_MAP or b'STREAMWORLD Earth range lat=' not in read():
+                                    raise RuntimeError('the requested geographic journey did not load')
+                                distance = args.journey
+                                result['journey_angle'] = args.journey_angle
+                                result['require_standby'] = True
                             result['distance'] = distance
                             result['battle_angle'] = args.battle_angle
                             result['battle_return'] = args.battle_return
@@ -596,6 +766,9 @@ def main() -> int:
                             speed = 800 if args.battle_crossing or floor_checks else 600
                             if args.battle_engagement:
                                 speed = math.floor(8000 / axial) if distance > 516000 else 8000 if distance >= 320000 else 4000
+                            if args.journey:
+                                speed = 8000
+                                mode = f' terrain=1 journey=1 return=1 angle={args.journey_angle}'
                             drive.command(game, f'probe streamworld straight dist={distance} speed={speed} alt=110 shiftat=24576' + mode, gate)
                             finish = time.monotonic()+args.timeout
                             while gate.state == drive.Gate.OPEN and time.monotonic() < finish:
@@ -605,6 +778,13 @@ def main() -> int:
                                     raise RuntimeError(stop[0])
                                 end = re.search(r'SWRUN straight done flown=([\d.]+) shifts=(\d+) epoch=(\d+) samples=(\d+)',text)
                                 if end:
+                                    if args.journey:
+                                        from streamworld_journey_analyze import analyze as review_journey
+                                        trip = result['journey'] = review_journey(text,distance,args.journey_angle,require_standby=True)
+                                        if trip['problems']:
+                                            raise RuntimeError(f"incomplete geographic trip {trip['problems']}")
+                                        print('validated solo journey',trip['total_metres'],trip['shifts'],flush=True)
+                                        break
                                     result['crossing'] = crossing_stats(text, target['map'] == sw.RANGE_MAP, distance, args.battle_hit, args.battle_engagement, args.reserve_floor, args.pressure_floor, args.floor_projectiles, args.floor_seam, args.battle_angle, args.battle_return, args.battle_round_sync)
                                     if result['crossing']['problems']:
                                         raise RuntimeError(f"incomplete crossing {result['crossing']}")
@@ -628,6 +808,14 @@ def main() -> int:
                                 lambda value: drive.command(game, 'probe streamworld ' + value, gate),
                                 read, lambda: gate.state == drive.Gate.OPEN, args.timeout, strike)
                             print('earth excursion', result['earth_excursion'], flush=True)
+                        if args.local_return:
+                            import streamworld_local_trip
+                            result['local_return'] = streamworld_local_trip.travel(
+                                lambda value: drive.command(game, 'probe streamworld ' + value, gate),
+                                read, lambda: gate.state == drive.Gate.OPEN, args.timeout,
+                                lambda: drive.command(game, 'probe swprops destroy=1 break=0 settle=1 walk=0 storeys=0 survey=1',gate),
+                                result['local'])
+                            print('local excursion',result['local_return'],flush=True)
                         end = time.monotonic() + args.stay
                         sent = False
                         while gate.state == drive.Gate.OPEN and time.monotonic() < end:
@@ -652,6 +840,13 @@ def main() -> int:
                             observe_worldcover(text,observed,earth)
                         if args.worlddem:
                             observe_dem(text,observed,result['worlddem'])
+                        if args.clear_spawns:
+                            check_clearance(text,observed,result['local_spawn'])
+                        if args.earth_local:
+                            observe_local(text,observed,result['local'])
+                            if args.local_return:
+                                result['local_return'] = streamworld_local_trip.analyze_trip(text,result['local'])
+                                observed['problems'].extend(result['local_return']['problems'])
                         result['entries'].append(dict(target=target, entered=entered, **observed))
                         print('verified' if not observed['problems'] else observed['problems'], flush=True)
                         with (out / 'vehiclecrew.log').open('ab') as f:
@@ -668,10 +863,17 @@ def main() -> int:
                     files.append(f'{args.crew.resolve()}=Plugins/EDF6VehicleCrew.dll')
                 elif not plugin.is_file():
                     raise FileNotFoundError(plugin)
+                if args.fleet:
+                    result['fleet'] = dict(sha256=digest(args.fleet),before_sha256=digest(mods/FLEET))
+                    files.append(f'{args.fleet.resolve()}={FLEET}')
                 if args.worldcover:
                     result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
                 if args.worlddem:
                     result['worlddem'] = stage_dem(args.worlddem,mods,files,args.ini)
+                if args.earth_local:
+                    result['local'] = stage_local(args.earth_local,args.worlddem,result['worlddem'],files)
+                if args.clear_spawns:
+                    result['local_spawn'] = clear_spawns(args.clear_spawns,mods,args.earth_local,args.worlddem,files,Path(local_tmp))
                 result['crew_sha256'] = digest(args.crew or plugin)
                 result['source'] = 'installed' if args.installed else 'temporary'
                 paths = ['Plugins/EDF6VehicleCrew.ini', 'Plugins/EDF6VehicleCrew.dll',
@@ -684,7 +886,7 @@ def main() -> int:
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
                 mark = perfrun.log_mark(log)
-                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.earth_excursion or args.crossing else 30)) * len(targets),
+                result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.earth_excursion or args.local_return or args.crossing else 30)) * len(targets),
                                          str(out / 'autopilot.log'), extra=('running',), place=tuple(files), ini=settings,
                                          during=tour, gate=gate, nudge=False, audible=False,
                                          shots=str(out / 'shots') if args.shots or args.native_shots else None,
@@ -709,6 +911,18 @@ def main() -> int:
                     if not cover['restored']:
                         result.setdefault('error', 'the original WorldCover archive was not restored')
                 result['unrestored'] = [path for path, previous in before.items() if digest(mods / path) != previous]
+                if fleet := result.get('fleet'):
+                    fleet['restored'] = digest(mods/FLEET) == fleet['before_sha256']
+                    if not fleet['restored']:
+                        result.setdefault('error','the fleet plugin was not restored')
+                if placement := result.get('local_spawn'):
+                    placement['restored'] = (digest(mods/LOCAL_POINTS)==placement['original'] and digest(mods/LOCAL_MISSION)==placement['mission'])
+                    if not placement['restored']:
+                        result.setdefault('error','the original mission or points were not restored')
+                if package := result.get('local'):
+                    package['restored'] = all(k in before and k not in result['unrestored'] for k in package['files'])
+                    if not package['restored']:
+                        result.setdefault('error','the urban fixture was not restored')
                 result['game_running'] = bool(drive.game_pids())
                 result['placed_files_remaining'] = drive.anything_left(game)
                 archive = out / 'vehiclecrew.log'

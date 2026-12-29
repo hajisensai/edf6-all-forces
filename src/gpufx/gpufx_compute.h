@@ -10,6 +10,8 @@
 // indirect draw's arguments (CsGather): the Renderer draws them with its own VS / PsOurs (DrawInstancedIndirect).
 #pragma once
 #include "gpufx_disturb.h"
+#include "gpufx_compute12.h"
+#include "../embedded_dxbc.h"
 #include "../wind_runtime.h"
 #include "gpufx_gpusim.h"
 #include "gpufx_wind_texture.h"
@@ -25,7 +27,24 @@ public:
     using CompileFn=pD3DCompile;
     // Shaders and buffers on `device` (feature level 11_0: cs_5_0). False: Failure() says why (no GPU particles).
     // Built once a device: a call with another device rebuilds on it (the first Simulate then empties every slot).
-    bool Init(ID3D11Device* device,CompileFn compile) noexcept;
+    bool Init(ID3D11Device* device,CompileFn compile,compute12::Mode requested=compute12::Mode::Off) noexcept;
+    const compute12::Stats& Status12() const noexcept {
+        static const compute12::Stats off{};
+        return native_?native_->Status():off;
+    }
+#ifndef EDF6VehicleCrew_EXPORTS
+    bool OrderedDivergenceForTest() const noexcept {return previous_&&!previous_->divergence.empty();}
+    void CorruptNextComparisonForTest(unsigned offset=73) noexcept {if(native_)native_->CorruptNextComparisonForTest(offset);}
+    bool ReadControlForTest(ID3D11DeviceContext* dc,std::vector<unsigned char>& out) noexcept {
+        return ReadBuffer(dc,controlCell_.Get(),16,out);
+    }
+    // Only the persistent Air and requested Transport cell are exported
+    // after approval. All four buffers participate in each full proof.
+    bool ReadFlowForTest(ID3D11DeviceContext* dc,unsigned index,unsigned domains,std::vector<unsigned char>& out) noexcept {
+        return index<4 && domains>=1 && domains<=2 &&
+            ReadBuffer(dc,flowBuffers_[index].Get(),compute12::kCells*domains*(index<2?16u:8u),out);
+    }
+#endif
     bool Ready() const noexcept { return ready_; }
     const char* Failure() const noexcept { return failure_; }
     void Reset() noexcept;
@@ -48,6 +67,30 @@ public:
 private:
     template<class T> using ComPtr=Microsoft::WRL::ComPtr<T>;
     bool Make(ID3D11Device* device,CompileFn compile) noexcept;
+    // The INI may be reloaded after the first simulation or between
+    // views on the same device. Keep only immutable code and the two
+    // CPU inputs that are not supplied on every simulation/view.
+    struct PreviousInputs {
+        // Compiler DLLs can be released by the caller immediately
+        // after Init. Never keep an ID3DBlob or a compiler entry point.
+#ifdef EDF6_EMBED_DXBC
+        dxbc::Code code[compute12::kKernels]{}; // immutable baked spans
+#else
+        std::vector<unsigned char> code[compute12::kKernels];
+#endif
+        std::vector<unsigned char> divergence;
+        GpuDesc descriptions[kDescs]{};
+        unsigned initialized=0;
+        compute12::BoundaryConstants boundary{};
+    };
+    std::unique_ptr<PreviousInputs> previous_;
+    compute12::Mode selected_=compute12::Mode::Off;
+    void Select(compute12::Mode requested) noexcept;
+    compute12::Solver* Compute12(ID3D11DeviceContext* dc,bool clear) noexcept;
+    // Device recreation is a full Init, never an implicit switch
+    // through a stale context passed to one isolated call.
+    bool Owns(ID3D11DeviceContext* c) const noexcept;
+    std::unique_ptr<compute12::Solver> native_;
     bool ReadBuffer(ID3D11DeviceContext* c,ID3D11Buffer* b,unsigned bytes,std::vector<unsigned char>& out) noexcept;
     void Unbind(ID3D11DeviceContext* c) noexcept;
     ComPtr<ID3D11Device> device_,triedOn_;   // triedOn_: the device Init last tried (held: its address not reused)
@@ -66,6 +109,7 @@ private:
     };
     struct WindField {
         Volume volumes[2];
+        std::weak_ptr<const windflow::Grid> uploaded;
         std::uint64_t serial=0;
         unsigned active=0;
         ID3D11ShaderResourceView* View() const noexcept {return volumes[active].view.Get();}
@@ -74,24 +118,32 @@ private:
     std::shared_ptr<windtexture::Binding> publishedGrid_;
     ComPtr<ID3D11SamplerState> gridSampler_;
     std::uint64_t gridUploads_=0;
-    bool FillGrid(ID3D11DeviceContext* context,const windflow::Grid& grid,WindField& field) noexcept;
+    bool EnsureGridSampler() noexcept;
+    bool FillGrid(ID3D11DeviceContext* context,const std::shared_ptr<const windflow::Grid>& grid,WindField& field) noexcept;
     ComPtr<ID3D11Buffer> flowBuffers_[4];
     ComPtr<ID3D11UnorderedAccessView> flow_[4];
     float flowOrigin_[2][3]{},flowAt_=0,flowUntil_=0;
     unsigned domains_=0;
-    ComPtr<ID3D11Buffer> walls_,openings_;
+    ComPtr<ID3D11Buffer> walls_,openings_,controlCell_;
     ComPtr<ID3D11ShaderResourceView> openingsSrv_;
     // Ranges refer to the current frame's immutable jet array by index.
     // Keep only integer spans between bucketing and the contiguous upload.
     struct WindowRun {std::uint32_t first,count;};
     struct WindowTile {std::vector<WindowRun> runs;std::uint32_t size=0;};
     WindowTile bins_[2][128];
-    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin);
+    static bool BinWindows(WindowTile (&bins)[128],const windflow::Ventilation& vents,const float* origin,UINT* accepted);
     UINT openingCapacity_=0;
-    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;};
+    struct Observation {
+        std::shared_ptr<const windflow::WindowProbe> target;
+        UINT primary=0,unique=0,references=0;
+        bool control=false,clean=true;
+    };
+    std::uint64_t probeSerial_=0;
+    bool controlNext_=false;
+    struct Readback {ComPtr<ID3D11Buffer> staging;AirReading reading;Observation test;bool extended=false;};
     Readback ears_[4];
     AirReading lastAir_;
-    void ReadWind(ID3D11DeviceContext* c,bool stepped) noexcept;
+    void ReadWind(ID3D11DeviceContext* c,bool stepped,const Observation& test) noexcept;
 
     bool flowLive_=false;
     unsigned descVersion_=~0u;

@@ -280,6 +280,15 @@ int main() {
         static const char kConst[] = "read-only data";
         Check(Readable(kConst, sizeof kConst) && !Readable(kConst, sizeof kConst, true),
               "image read-only data: readable, not writable");
+        edf::RegisterReadOnlyImage(GetModuleHandleW(nullptr));
+        WaitTick();
+        edf::TakeReadableStats();
+        const bool roFast = Readable(code, 16) && Readable(kConst, sizeof kConst);
+        const auto roStats = edf::TakeReadableStats();
+        Check(roFast && roStats.wsCalls == 0 && roStats.vqCalls == 0,
+              "registered read-only image sections bypass working-set and VirtualQuery calls");
+        Check(!Readable(code, 16, true) && !Readable(kConst, sizeof kConst, true),
+              "registered read-only image sections are still reported not writable");
     }
 
     unsigned char* ro = Alloc(1, PAGE_READWRITE);

@@ -10,6 +10,7 @@ std::atomic<bool> enabled{false};
 scratch::Bank buffers;
 struct Counters {
     std::atomic<std::uint64_t> opened{0},requested{0},reads{0},hits{0},privateReads{0},failures{0},high{0};
+    std::atomic<std::uint64_t> allocations{0},retries{0},recovered{0},unexpected{0};
 };
 Counters counters;
 void Drop(scratch::Vector& v) noexcept {
@@ -40,45 +41,27 @@ bool __fastcall Reserve(scratch::Vector* v,std::size_t n) {
     return reinterpret_cast<GrowFn>(image+kGrow)(v,n);
 }
 
-std::uintptr_t Read(void* archive,void* destination,std::uint32_t* size,unsigned index) {
-    const auto native=reinterpret_cast<ArchiveReadFn>(image+kArchiveRead);
-    auto* const a=static_cast<scratch::Archive*>(archive);
-    if(!enabled.load(std::memory_order_acquire) || !a || !scratch::Deferred(*a))
-        return native(archive,destination,size,index);
-    const auto n=scratch::Need(*a,index);
-    if(!n) {
-        counters.failures.fetch_add(1,std::memory_order_relaxed);
-        return 0; // invalid member: never issue a read to an empty buffer
+std::uintptr_t Read(void* archive,void* destination,std::uint32_t* size,unsigned index,std::uint64_t& generation) noexcept {
+    const auto run=scratch::Run(buffers,enabled.load(std::memory_order_acquire),
+                                static_cast<scratch::Archive*>(archive),destination,size,index,
+                                reinterpret_cast<GrowFn>(image+kGrow),
+                                reinterpret_cast<ArchiveReadFn>(image+kArchiveRead),&Drop);
+    generation=run.generation;
+    if(run.borrowed) {
+        if(run.capacity)++counters.reads;
+        if(run.reused)++counters.hits;
+        auto peak=counters.high.load(std::memory_order_relaxed);
+        while(peak<run.capacity && !counters.high.compare_exchange_weak(peak,run.capacity,std::memory_order_relaxed)){}
     }
-    const auto grow=reinterpret_cast<GrowFn>(image+kGrow);
-    scratch::Lease loan{};
-    buffers.Take(loan,*a);
-    auto& v=loan.view.buffer;
-    if(v.data && v.capacity>=n)counters.hits.fetch_add(1,std::memory_order_relaxed);
-    else if(!grow(&v,n) || !v.data || v.capacity<n) {
-        Drop(v);
-        counters.privateReads.fetch_add(1,std::memory_order_relaxed);
-        // Allocation pressure: retain an ordinary archive-private buffer.
-        if(!grow(&a->buffer,n) || !a->buffer.data || a->buffer.capacity<n) {
-            counters.failures.fetch_add(1,std::memory_order_relaxed);
-            return 0;
-        }
-        a->buffer.used=n;
-        return native(archive,destination,size,index);
+    if(run.allocations)counters.allocations.fetch_add(run.allocations,std::memory_order_relaxed);
+    if(run.held)++counters.privateReads;
+    if(run.retried) {
+        ++counters.retries;
+        if(run.Success())++counters.recovered;
     }
-    v.used=n;
-    auto peak=counters.high.load(std::memory_order_relaxed);
-    while(peak<v.capacity && !counters.high.compare_exchange_weak(peak,v.capacity,std::memory_order_relaxed)){}
-    counters.reads.fetch_add(1,std::memory_order_relaxed);
-    std::uintptr_t result=0;
-    __try {result=native(&loan.view,destination,size,index);}
-    __finally {
-        const bool ok=(result&255u)!=0;
-        if(!ok)++counters.failures;
-        buffers.Return(loan,*a,ok);
-        Drop(v);
-    }
-    return result;
+    if(run.unexpected)++counters.unexpected;
+    if(!run.Success())++counters.failures;
+    return run.result;
 }
 bool Install() noexcept {
     __try {
@@ -93,8 +76,10 @@ bool Install() noexcept {
 }
 void Report() noexcept {
     if(enabled.load(std::memory_order_acquire))
-        Log("HDSTREAM scratch cumulative archives=%llu max_bytes_sum=%llu reads=%llu reused=%llu largest=%llu private=%llu errors=%llu",
+        Log("HDSTREAM scratch cumulative archives=%llu max_bytes_sum=%llu reads=%llu reused=%llu largest=%llu private=%llu errors=%llu "
+            "bad_alloc=%llu retries=%llu recovered=%llu foreign=%llu",
             counters.opened.load(),counters.requested.load(),counters.reads.load(),counters.hits.load(),
-            counters.high.load(),counters.privateReads.load(),counters.failures.load());
+            counters.high.load(),counters.privateReads.load(),counters.failures.load(),counters.allocations.load(),
+            counters.retries.load(),counters.recovered.load(),counters.unexpected.load());
 }
 } // namespace scratchio

@@ -79,6 +79,104 @@ void Geometry() {
     CHECK(angle.holes.size()==1);
     if(!angle.holes.empty())CHECK(Close(angle.holes[0].normal.x,std::sin(.61f)));
 }
+void InclinedDecks() {
+    geo::PhysicalModel model;
+    const auto patch=[&](float z0,float z1,float y0,float y1,bool roof) {
+        geo::IndexedPiece p;
+        p.vertices={{-2,y0,z0},{-2,y1,z1},{2,y1,z1},{2,y0,z0}};
+        p.indices=roof ? std::vector<std::uint16_t>{2,1,0,3,2,0} : std::vector<std::uint16_t>{0,1,2,0,2,3};
+        model.push_back(std::move(p));
+    };
+    // A continuous double-panel slope, including both independent
+    // horizontal landings, and one window opening on each storey.
+    patch(-4,0,0,2,false);patch(0,4,2,4,false);patch(-4,4,3,7,true);
+    for(float y:{0.f,4.f}) {
+        const float z=y>0 ? 4.f : -4.f,other=y>0 ? 8.f : -8.f;
+        patch((std::min)(z,other),(std::max)(z,other),y,y,false);
+        patch((std::min)(z,other),(std::max)(z,other),y+3,y+3,true);
+        for(auto p:Wall()) {
+            for(auto& v:p.vertices){v.y+=y;v.z=other;}
+            model.push_back(std::move(p));
+        }
+    }
+    const auto profile=Inspect(L"decks",model);
+    CHECK(profile.holes.size()==2 && profile.ramps.size()==1);
+    if(profile.ramps.empty())return;
+    const auto& r=profile.ramps.front();
+    CHECK(r.floor0==0 && r.floor1==4 && r.roof0==3 && r.roof1==7 && r.depth==24);
+    auto changed=model;
+    changed[0].indices={0,1,2,0,1,2};
+    CHECK(Inspect(L"one half drawn twice",changed).ramps.empty());
+    changed=model;changed.erase(changed.begin()+3);
+    CHECK(Inspect(L"no lower landing",changed).ramps.empty());
+    changed=model;changed.erase(changed.begin()+2);
+    CHECK(Inspect(L"no roof",changed).ramps.empty());
+    changed=model;
+    for(auto& v:changed[1].vertices)if(v.z==0)v.z=.0001f;
+    CHECK(Inspect(L"broken seam",changed).ramps.empty());
+    changed=model;Quad(changed,-2,-1.5f,2,5);
+    const auto intrusion=Inspect(L"column",changed);
+    CHECK(intrusion.ramps.size()==1 && intrusion.ramps[0].u0==-1.5f && intrusion.ramps[0].u1==2);
+    changed=model;Quad(changed,-2,2,2,5);
+    CHECK(Inspect(L"wall",changed).ramps.empty());
+    changed=model;Quad(changed,-2,2,0,3,-4);
+    CHECK(Inspect(L"closed lower entrance",changed).ramps.empty());
+    changed=model;Quad(changed,-2,2,4,7,4);
+    CHECK(Inspect(L"closed upper entrance",changed).ramps.empty());
+    changed=model;
+    for(auto& p:changed)for(auto& v:p.vertices){const auto x=v.x;v.x=v.z;v.z=-x;}
+    const auto rotated=Inspect(L"rotated",changed);
+    CHECK(rotated.ramps.size()==1 && !rotated.ramps[0].acrossX);
+    auto models=std::make_shared<geo::Shapes>();
+    models->physical[L"decks"]=model;
+    Quad(models->physical[L"obstruction"],-2,2,2,5);
+    auto parts=std::make_shared<std::vector<Part>>();
+    for(const auto* key:{L"decks",L"obstruction"})parts->push_back(PartOf(key,models->physical.at(key)));
+    Job job{};job.models=models;job.epoch=33;job.stamp=14;
+    Compiler compiler;
+    const auto submit=[&](unsigned char collision) {
+        auto b=std::make_shared<Observation>();b->id=1;b->parts=parts;b->present={3,collision};
+        b->world.axes=buildingmotion::Orientation({0,.47f,0});b->world.offset={42,-8,13};
+        ++job.revision;job.records=std::make_shared<const Job::Records>(Job::Records{b});
+        return compiler.Build(job,[]{return false;});
+    };
+    const auto valid=submit(0);
+    CHECK(valid->scene->ramps.size()==1 && valid->scene->ramps[0].lower==-8 &&
+          valid->scene->ramps[0].upper==-4 && valid->scene->enclosures.empty());
+    CHECK(submit(1)->scene->ramps.empty());
+    CHECK(submit(2)->scene->ramps.empty());
+    CHECK(submit(3)->scene->ramps.empty());
+    job.shift={32768,-64,-65536};
+    const auto restored=submit(0);
+    CHECK(restored->scene->ramps.size()==1 && restored->scene->ramps[0].lower==-8 &&
+          restored->scene->ramps[0].upper==-4 && valid->scene->ramps.size()==1);
+}
+void NotificationBursts() {
+    PendingRecords queue;
+    std::vector<unsigned> batch;
+    // A single slot can change many times before the consumer takes
+    // the next batch. Distinct registrations still reach the end.
+    for(unsigned i=0;i<70000;++i)queue.Push(i%7);
+    for(unsigned i=7;i<40000;++i)queue.Push(i);
+    for(auto id:{0xffffffffu,0x80000001u,0x80000002u,0xfffffffeu})queue.Push(id);
+    for(unsigned i=0;i<40000;++i)queue.Push(i);
+    queue.Take(batch);
+    CHECK(batch.size()==40004 && queue.counts.peak==40004 && queue.counts.combined==109993);
+    CHECK(!queue.counts.lost && !queue.counts.fallback);
+    if(batch.size()!=40004)return;
+    for(unsigned i=0;i<40000;++i)if(batch[i]!=i)CHECK(false);
+    CHECK(batch[40000]==0xffffffffu && batch.back()==0xfffffffeu);
+    queue.Push(7);queue.Push(7);queue.Take(batch);
+    CHECK(batch.size()==40004);
+    batch.clear();queue.Take(batch);
+    CHECK(batch.size()==1 && batch[0]==7);
+    batch.clear();
+    for(unsigned i=0;i<2065;++i)queue.Push(i*511u);
+    queue.Take(batch);
+    CHECK(batch.size()==2065 && batch.back()==2064u*511u);
+    batch.clear();queue.Push(42);queue.Reset();queue.Take(batch);
+    CHECK(batch.empty() && !queue.counts.peak && !queue.counts.combined);
+}
 void FullFacade() {
     geo::PhysicalModel model;
     for(int y=0;y<20;++y)for(int x=0;x<20;++x) {
@@ -154,6 +252,67 @@ void Opposed() {
     job.records=std::make_shared<const Job::Records>(Job::Records{make(2,3)});++job.revision;
     auto d=compiler.Build(job,[]{return false;});
     CHECK(d->scene->openings.size()==2 && !d->scene->openings[0].opposite && !d->scene->openings[1].opposite);
+    // A foreign placement between two validated apertures must also
+    // participate in the clear-path proof. The individual native checks
+    // and the cached copy of the source building stay intact.
+    auto streamed=std::make_shared<geo::Shapes>();
+    streamed->physical[L"panel"]=Wall(); // deliberately differs from the primary archive
+    Quad(models->physical[L"panel"],-3.f,3.f,0.f,4.f);
+    Quad(streamed->physical[L"edge"],.80f,.82f,1.1f,1.4f);
+    geo::IndexedPiece diagonal;
+    // Its bounding box crosses a corner of the passage, but every point
+    // of the triangle remains outside the opening.
+    diagonal.vertices={{.70f,2.90f,0},{1.5f,2.2f,0},{1.5f,2.9f,0}};
+    diagonal.indices={0,1,2};
+    streamed->physical[L"corner"].push_back(diagonal);
+    auto host=make(2,0);
+    const auto neighbour=[&](const wchar_t* name,bool secondary,unsigned char flags,float side=0.f) {
+        auto other=std::make_shared<Observation>();
+        other->id=9001;other->streamed=secondary;other->world=host->world;
+        if(secondary)other->shapes=streamed;
+        const auto& source=secondary ? streamed : models;
+        auto section=PartOf(name,source->physical.at(name));
+        other->world.offset=host->world.World({side,0,0});
+        other->parts=std::make_shared<const std::vector<Part>>(std::vector<Part>{section});
+        other->present={flags};return other;
+    };
+    const auto insert=[&](std::shared_ptr<Observation> other,bool reversed=false) {
+        Job::Records batch{host,std::move(other)};
+        if(reversed)std::reverse(batch.begin(),batch.end());
+        job.records=std::make_shared<const Job::Records>(std::move(batch));++job.revision;
+        return compiler.Build(job,[]{return false;});
+    };
+    const auto paired=[&](const Published& view,bool expected) {
+        std::size_t seen=0;
+        for(const auto& w:view.scene->openings)if(w.building==host->id) {
+            ++seen;CHECK(w.open);CHECK(bool(w.opposite)==expected);
+            CHECK(!w.opposite || view.scene->openings.at(w.opposite-1).building==w.building);
+        }
+        CHECK(seen==2);
+    };
+    auto clear=insert(neighbour(L"panel",false,0));
+    for(const auto& p:clear->probes)p.check->clear=true;
+    ++job.revision;clear=compiler.Build(job,[]{return false;});
+    paired(*clear,true);
+    for(auto flags:{body,drawn,static_cast<unsigned char>(drawn|body)}) {
+        auto obstructed=insert(neighbour(L"panel",false,flags));
+        paired(*obstructed,false);
+        ++job.revision;paired(*compiler.Build(job,[]{return false;}),false);
+    }
+    paired(*clear,true); // previous publication cannot be mutated
+    paired(*insert(neighbour(L"panel",true,3)),true); // the foreign frame has a real gap
+    paired(*insert(neighbour(L"panel",true,3,.5f)),false); // offset jamb
+    paired(*insert(neighbour(L"corner",true,3)),true);
+    paired(*insert(neighbour(L"corner",true,3,-.4f)),false);
+    paired(*insert(neighbour(L"edge",true,3),true),false);
+    paired(*insert(neighbour(L"edge",true,3,1.f)),true);
+    auto unknown=neighbour(L"panel",true,3);unknown->shapes.reset();
+    paired(*insert(unknown),false); // no proof, do not retain a clear connection
+    for(const auto offset:{Vec3{32768,-128,-16384},Vec3{-516000,0,8192},Vec3{}}) {
+        job.shift=offset;
+        paired(*insert(neighbour(L"edge",true,3)),false);
+        paired(*insert(neighbour(L"panel",false,0)),true);
+    }
 }
 void Collision() {
     Opening w{};w.width=2;w.height=1.5f;w.normal[2]=1;w.center[1]=1.75f;
@@ -254,6 +413,72 @@ void Sweep() {
     CHECK(!sweep.Next(view,here,nullptr,{},now+112));
     CHECK(sweep.Next(view,here,nullptr,{},1)!=nullptr);
 }
+void BudgetedSweep() {
+    auto scene=std::make_shared<Scene>();scene->geometryRevision=7;
+    Published layout;layout.scene=scene;
+    const auto fill=[&](unsigned count) {
+        ++scene->geometryRevision;scene->openings.clear();layout.probes.clear();
+        for(unsigned i=0;i<count;++i) {
+            Opening o{};o.center[0]=500.f+i;o.normal[0]=1;o.width=o.height=2;
+            scene->openings.push_back(o);layout.probes.push_back({i,std::make_shared<Probe>()});
+        }
+        layout.bins.Build(layout.probes.size(),[&](std::size_t i){return scene->openings[i].center;});
+    };
+    fill(1457);
+    ProbeSweep sweep;
+    std::uint64_t now=1000;
+    std::size_t ticks=0,reads=0,rays=0;
+    const auto step=[&](unsigned cost,const float* a=nullptr,const float* b=nullptr) {
+        ++scene->revision; // collision publication, no change to physical candidates
+        std::uint64_t us=0;
+        const auto clock=[&]{++reads;return std::chrono::microseconds(us);};
+        sweep.Step(layout,a,b,{},now,[&](const Ref& r) {
+            const auto before=rays;
+            const auto status=InspectPassage(scene->openings[r.index],{},[&](Vec3 from,Vec3 to,Vec3& hit) {
+                ++rays;hit=(from+to)*.5f;
+                return std::abs(hit.z)>1.f;
+            });
+            if(rays-before!=8 || status!=Passage::clear)CHECK(false);
+            r.check->last=status;r.check->checked=now;r.check->clear=true;us+=cost;
+        },clock);
+        ++ticks;now+=16;
+    };
+    while(sweep.counts.initial<1457 && ticks<1457)step(8);
+    CHECK(ticks==292 && sweep.counts.initial==1457 && sweep.counts.extra==1165);
+    CHECK(sweep.counts.peakUs==40 && rays==1457*8);
+    const auto primed=reads;
+    for(unsigned i=0;i<10;++i)step(8);
+    CHECK(reads==primed && rays==1457*8); // no repeated warm scan or clock calls
+    std::printf("first window sweep: %zu steps, %zu full eight-ray checks, %zu extra within budget\n",
+                ticks-10,rays/8,sweep.counts.extra);
+    layout.probes[1421].check=std::make_shared<Probe>();++scene->geometryRevision;
+    step(8);CHECK(layout.probes[1421].check->last==Passage::clear);
+    // Idle-clock and slow-clock extremes: no fixed candidate cutoff, no
+    // loss of normal near-eye priority or distant sweep progress.
+    fill(4097);sweep={};step(0);
+    CHECK(sweep.counts.initial==4097 && sweep.counts.extra==4096);
+    fill(256);sweep={};
+    const float eye[]={666,0,0},split[]={743,0,0};
+    step(90,eye,split);step(90,eye,split);
+    CHECK(layout.probes[0].check->last==Passage::clear && layout.probes[166].check->last==Passage::clear);
+    for(unsigned i=0;i<512;++i){now+=500;step(90,eye,split);}
+    CHECK(sweep.counts.extra==0 && sweep.counts.peakUs==90 && sweep.counts.initial==256);
+    for(const auto& r:layout.probes)if(!r.check->checked)CHECK(false);
+    const auto slowReads=reads;
+    for(unsigned i=0;i<16;++i){now+=500;step(90,eye,split);}
+    CHECK(reads==slowReads);
+    fill(256);sweep={};step(18,eye,split);
+    CHECK(layout.probes[0].check->checked && layout.probes[166].check->checked &&
+          sweep.counts.regular==1 && sweep.counts.extra==2 && sweep.counts.peakUs==54);
+    // The deadline may expire in the lookup itself, immediately before
+    // the extra ray. The exact same pending entry must be attempted next.
+    fill(2);sweep={};unsigned calls=0;
+    sweep.Step(layout,nullptr,nullptr,{},now,[&](const Ref& r) {
+        r.check->last=Passage::clear;r.check->checked=now;
+    },[&]{return std::chrono::microseconds(++calls<4 ? 0:40);});
+    CHECK(layout.probes[0].check->checked && !layout.probes[1].check->checked);
+    step(90);CHECK(layout.probes[1].check->last==Passage::clear);
+}
 void State() {
     auto src=std::make_shared<geo::Shapes>();
     auto& wall=src->physical[L"shell"];wall=Wall();
@@ -294,6 +519,59 @@ void State() {
         CHECK(Close(moved->scene->blocks[0].center[0],-38));
         CHECK(!released->scene->openings[0].open && Close(w.center[0],12));
         job.epoch=4;CHECK(!go()->scene->openings[0].open);
+    }
+    // A fractional opening and block lose their low bits when rounded
+    // into a distant local frame. Exact Y and Z axes stay fully local.
+    {
+        auto actor=object(3,0);
+        actor->world.axes=buildingmotion::Orientation({});
+        actor->world.offset={12.123456f,5,-8};
+        job.records=freeze(actor);job.shift={65536,128,-32768};job.revision=84;
+        auto frame=go();
+        CHECK(frame->probes.size()==1 && frame->scene->openings.size()==1);
+        const auto& opening=frame->scene->openings[0];
+        const auto delta=job.shift-Point(frame->scene->origin);
+        CHECK(delta.x==65536 && delta.y==0 && delta.z==0);
+        const auto mission=Point(opening.center)-Point(frame->scene->origin);
+        const auto local=Point(opening.center)+delta;
+        CHECK(mission.x==actor->world.offset.x && mission.y==6.75f && mission.z==-8);
+        CHECK(frame->scene->blocks[0].center[0]==mission.x);
+        const float eye[]={local.x,local.y,local.z};
+        CHECK(frame->Closest(eye,nullptr,delta,1000,0)==&frame->probes.front());
+        CHECK(Verify(opening,delta,[&](Vec3 a,Vec3 b,Vec3& hit) {
+            hit=(a+b)*.5f;
+            return std::abs(hit.x-local.x)>1.f && std::abs(hit.z-local.z)<.01f;
+        }));
+        job.revision=85;frame->probes.front().check->clear=true;
+        const auto updated=go();
+        CHECK(updated->scene->geometryRevision==84 && updated->scene->openings.front().open &&
+              updated->scene->openings.front().center[0]==mission.x);
+        ObservationSlot<std::array<unsigned,5>> slot;
+        const auto held=actor;
+        slot.binding={1,2,3,4,5};slot.data=held;
+        const auto identity=slot.binding;
+        CHECK(slot.Matches(identity,8,2,{}));
+        for(auto i=0u;i<identity.size();++i) {
+            auto other=identity;++other[i];
+            CHECK(!slot.Matches(other,8,2,{}));
+        }
+        CHECK(!slot.Matches(identity,9,2,{}) && !slot.Matches(identity,8,1,{}) &&
+              !slot.Matches(identity,8,2,src));
+        CHECK(slot.Forget() && !slot.Forget() && !slot.Matches(identity,8,2,{}));
+        // All pointers can be reused by the next registration. Its
+        // first observation must replace the old snapshot unchanged.
+        auto next=object(3,0);next->world.offset.x=3.75f;
+        slot.binding=identity;slot.data=next;
+        CHECK(slot.Matches(identity,8,2,{}) && slot.data==next && held->world.offset.x==12.123456f);
+        auto now=actor->world;
+        const auto moved=actor->world.offset+job.shift;
+        now.offset=moved-job.shift;
+        CHECK(now.offset.x!=actor->world.offset.x && SamePose(actor->world,now,moved,job.shift));
+        auto shifted=moved;shifted.x=std::nextafter(shifted.x,0.f);now.offset=shifted-job.shift;
+        CHECK(!SamePose(actor->world,now,shifted,job.shift));
+        now.offset=moved-job.shift;now.axes=buildingmotion::Orientation({0,.01f,0});
+        CHECK(!SamePose(actor->world,now,moved,job.shift));
+        job.shift={};
     }
     // Probe-only refreshes retain the measured geometry, even when a
     // queued intermediate revision never reaches the room solver.
@@ -370,7 +648,7 @@ void State() {
 }
 }
 int main() {
-    Geometry();FullFacade();Opposed();Collision();ProbeSelection();Sweep();State();
+    Geometry();InclinedDecks();NotificationBursts();FullFacade();Opposed();Collision();ProbeSelection();Sweep();BudgetedSweep();State();
     std::printf("Building air: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -3,6 +3,7 @@
 //   streamworld_site_check grid PACK STREAM GX GZ NX NZ STEP OUT   the ground at the 4 m grid points (GX + i*STEP, GZ + j*STEP),
 //                                                                  i64 2^-16 m, row by row; "loaded BYTES HASH" on stdout
 //   streamworld_site_check dem PACK EDWG LAT LON [LAT LON ...]    centre source weights and actual quantised height
+//   streamworld_site_check demtrace PACK EDWG LAT LON X Z ...     one retained map and one tile cache across all visits
 //   streamworld_site_check demblock PACK EDWG LAT LON BX BZ       full tile and two shared collision edges
 //   streamworld_site_check at PACK STREAM X Z [X Z ...]            Edits::Sample at world points, %.17g a line
 //   streamworld_site_check seams PACK STREAM BX BZ                 BuildBlock's samples of block (BX, BZ) and its east and north
@@ -80,6 +81,38 @@ int main(int argc,char** argv) {
     }
     if(argc<4)return 2;
     File pack(argv[2]);
+    if(cmd=="demtrace" && argc>=8 && !(argc&1)) {
+        File extra(argv[3]);
+        const auto dem=site::WorldDem::Open(extra.Read(),extra.size);
+        if(!dem)return Refused("invalid EDWG archive");
+        const double lat0=std::atof(argv[4]),lon0=std::atof(argv[5]);
+        double datum=0;
+        const auto world=site::EarthRange(pack.Read(),pack.size,lat0,lon0,datum,{},dem);
+        if(!world)return Refused("invalid geographic origin");
+        GroundState state;state.SetBase(world);
+        Origin origin{0.,datum,0.};
+        for(int at=6;at<argc;at+=2) {
+            const double target[3]={std::atof(argv[at]),datum,std::atof(argv[at+1])};
+            origin=Shifted(origin,std::floor(target[0]/kBlock)*kBlock-origin.x,0.,
+                           std::floor(target[2]/kBlock)*kBlock-origin.z);
+            double relative[3]{},restored[3]{};
+            ToLocal(origin,target,relative);
+            relative[0]=float(relative[0]);relative[2]=float(relative[2]);
+            ToWorld(origin,relative,restored);
+            double lat=0,lon=0;
+            const auto x=restored[0],z=restored[2];
+            if(!world->Geo(x,z,lat,lon))return Refused("invalid travel coordinate");
+            const auto base=state.Base(x,z),surface=SurfaceY(state,datum,x,z);
+            const auto q=dem->Sample(lat,lon);
+            const auto warmed=dem->Sample(lat,lon,false);
+            if(q.weight!=warmed.weight || q.height!=warmed.height || q.covered!=warmed.covered)
+                return Refused("warmed geographic sample disagrees");
+            std::printf("x=%.4f z=%.4f lat=%.10f lon=%.10f ground=%.7f collision=%.7f raw=%.7f weight=%.7f loaded=%u bad=%u\n",
+                        x,z,lat,lon,base,surface,double(q.height)/65536.,double(q.weight)/65536.,dem->Loaded(),dem->Bad());
+            if(!std::isfinite(base+surface) || std::abs(surface-base)>.032)return 1;
+        }
+        return 0;
+    }
     if((cmd=="dem" && argc>=6 && !(argc&1)) || (cmd=="demblock" && argc==8)) {
         File extra(argv[3]);
         auto dem=site::WorldDem::Open(extra.Read(),extra.size);

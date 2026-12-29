@@ -71,6 +71,22 @@ bool WalkFaces(const std::vector<Vec3>& vertices,const std::uint16_t* indices,st
     return true;
 }
 
+// A fine-only MDB may have no face above the normal area threshold.
+// Retain at most the cost of the old solid-panel fallback on the load
+// stack. Do not change ranking or storage of any normal model.
+struct FineFaces {
+    std::array<Facet,kBoxTriangles> ranked;
+    unsigned count=0;
+    void Offer(const Facet& f) noexcept {
+        if(!(f.weight>1.e-6f && f.weight<kMinWeight))return;
+        if(count==ranked.size()) {
+            if(f.weight<=ranked.front().weight)return;
+            std::pop_heap(ranked.begin(),ranked.end());--count;
+        }
+        ranked[count++]=f;
+        std::push_heap(ranked.begin(),ranked.begin()+count);
+    }
+};
 struct Surface {
     Bounds bounds;
     std::vector<Facet> faces;
@@ -90,15 +106,22 @@ struct Surface {
         bounds.Add(other.bounds.low);bounds.Add(other.bounds.high);
         for(const auto& face:other.faces)Offer(face);
     }
-    void Finish() {std::sort_heap(faces.begin(),faces.end());}
+    void Finish(const FineFaces* fine=nullptr) {
+        if(fine && fine->count && faces.empty() && !invalid && sourceFaces)
+            faces.assign(fine->ranked.begin(),fine->ranked.begin()+fine->count);
+        std::sort_heap(faces.begin(),faces.end());
+    }
+    bool FineOnly() const noexcept {return !faces.empty() && faces.front().weight<kMinWeight;}
     // Both triangles and strips with restart markers. The tracked bounds
     // include even subthreshold faces so validation is independent of LOD.
-    bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip) {
+    bool Add(const std::vector<Vec3>& vertices,const std::uint16_t* indices,std::size_t n,bool strip,
+             FineFaces* fine=nullptr) {
         return WalkFaces(vertices,indices,n,strip,[&](Vec3 x,Vec3 y,Vec3 z) {
             bounds.Add(x);bounds.Add(y);bounds.Add(z);
             const Vec3 normal=Cross(y-x,z-x);
             const auto weight=Dot(normal,normal);
             if(weight>1.e-6f && std::isfinite(weight))++sourceFaces;
+            if(fine && faces.empty() && weight<kMinWeight)fine->Offer({x,y,z,weight});
             Offer({x,y,z,weight});
             return true;
         });
@@ -161,6 +184,18 @@ struct IndexedPiece {
     bool strip=false;
 };
 using PhysicalModel=std::vector<IndexedPiece>;
+// The synchronous loader may spend its time slice copying positions.
+// Recover only from its validated, immutable physical copies. The extra
+// index never replaces a named model or changes collision/air geometry.
+struct DeferredSurfaces {
+    std::atomic<bool> started{false},ready{false},retired{false};
+    std::size_t roomVertices=0,roomIndices=0,roomPieces=0;
+    std::size_t vertices=0,indices=0,pieces=0,rejected=0,limited=0;
+    std::map<std::wstring,Surface,std::less<>> names;
+    bool Available() const noexcept {
+        return ready.load(std::memory_order_acquire) && !retired.load(std::memory_order_acquire);
+    }
+};
 struct Shapes {
     std::map<std::wstring,Surface,std::less<>> names;
     std::map<std::wstring,PhysicalModel,std::less<>> physical;
@@ -168,7 +203,61 @@ struct Shapes {
     // Generated buildings have an additional separate ground skirt mesh
     // below their lowest DSTR slab. Keep the structural model unchanged.
     std::map<std::wstring,float,std::less<>> skirts;
+    std::shared_ptr<DeferredSurfaces> late;
+    bool HasLate() const noexcept {return late && late->Available();}
+    const Surface* Resolve(const wchar_t* key,bool allowLate=true) const noexcept {
+        if(!key || !*key)return nullptr;
+        const auto direct=names.find(key);
+        if(direct!=names.end())return &direct->second;
+        if(!allowLate || !HasLate())return nullptr;
+        const auto it=late->names.find(key);
+        return it==late->names.end() ? nullptr : &it->second;
+    }
 };
+inline void DecodeDeferred(const Shapes& source) noexcept {
+    if(!source.late)return;
+    auto& dst=*source.late;
+    if(dst.ready.load(std::memory_order_acquire) || dst.retired.load(std::memory_order_acquire))return;
+    try {
+        struct Pending {
+            const std::wstring* key;
+            const PhysicalModel* model;
+            std::size_t nv,ni;
+        };
+        std::vector<Pending> pending;
+        for(const auto& entry:source.physical) {
+            if(entry.second.empty() || source.names.count(entry.first))continue;
+            std::size_t nv=0,ni=0;
+            for(const auto& p:entry.second){nv+=p.vertices.size();ni+=p.indices.size();}
+            pending.push_back({&entry.first,&entry.second,nv,ni});
+        }
+        // Prioritize small resources so a single archive burst cannot
+        // consume the model allowance for an entire city.
+        std::stable_sort(pending.begin(),pending.end(),[](const Pending& a,const Pending& b) {
+            return a.nv*6+a.ni<b.nv*6+b.ni;
+        });
+        for(const auto& item:pending) {
+            if(dst.retired.load(std::memory_order_acquire))return;
+            if(item.nv>dst.roomVertices-dst.vertices || item.ni>dst.roomIndices-dst.indices ||
+               item.model->size()>dst.roomPieces-dst.pieces || source.names.size()+dst.names.size()>=kResources) {
+                ++dst.limited;continue;
+            }
+            dst.vertices+=item.nv;dst.indices+=item.ni;dst.pieces+=item.model->size();
+            FineFaces fine;
+            Surface model;
+            for(const auto& part:*item.model)
+                if(!model.Add(part.vertices,part.indices.data(),part.indices.size(),part.strip,&fine)) {
+                    model.invalid=true;break;
+                }
+            model.Finish(&fine);
+            if(model.invalid || model.faces.empty()){++dst.rejected;continue;}
+            dst.names.emplace(*item.key,std::move(model));
+        }
+    } catch(...) {++dst.rejected;}
+    // No partially built map is visible. A late completion can touch
+    // only the old archive, never the new mission's name index.
+    dst.ready.store(true,std::memory_order_release);
+}
 // Only read the already validated segment. Keeping the unfinished prefix
 // in key lets the next page start exactly where the previous one ended.
 inline bool NameSegment(const wchar_t* source,wchar_t (&key)[128],unsigned first,unsigned end) noexcept {

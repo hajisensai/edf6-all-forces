@@ -1,6 +1,7 @@
 // Deterministic production DSP, no device or game. An optional WAV is the
 // same stereo stream the sound watchdog submits, before master volume.
 #include "wind_sound.h"
+#include "wind_canopy.h"
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -73,6 +74,32 @@ bool Preview(const char* file) {
 }
 int main(int argc,char** argv) {
     Listener ear;Field f;
+    {
+        for(unsigned mask=0;mask<16;++mask)for(int saved:{0,0x43}) {
+            const auto key=CanopyKey(saved,(mask&1)!=0,(mask&2)!=0,(mask&4)!=0,(mask&8)!=0);
+            CHECK(key==(mask==15 ? 0xDB : saved));
+        }
+        Canopy vent;
+        const auto allow=[](){return true;};
+        CHECK(!vent.Update(true,allow) && !vent.open);  // a key held when entering is not an edge
+        CHECK(!vent.Update(false,allow));
+        CHECK(!vent.Update(true,[](){return false;}));   // map owns the input
+        CHECK(!vent.Update(true,allow) && !vent.open);
+        CHECK(!vent.Update(false,allow));
+        Listener pilot;pilot.velocity={0,0,150};pilot.aircraft=true;
+        pilot.openness=0;
+        const auto closed=Resolve(pilot,f);
+        CHECK(vent.Update(true,allow) && vent.open && !vent.Update(true,allow));
+        pilot.openness=vent.open ? 1.f : 0.f;
+        const auto opened=Resolve(pilot,f);
+        CHECK(opened.exposure>closed.exposure && opened.muffle<closed.muffle && opened.q==closed.q);
+        vent.held=true;   // pause while open
+        CHECK(!vent.Update(true,allow) && vent.open);
+        CHECK(!vent.Update(false,allow) && vent.Update(true,allow) && !vent.open);
+        pilot.openness=vent.open ? 1.f : 0.f;
+        const auto returned=Resolve(pilot,f);
+        CHECK(returned.exposure==closed.exposure && returned.muffle==closed.muffle && returned.q==closed.q);
+    }
     CHECK(Measure(Resolve(ear,f)).Total()==0);
     f.air={8,0,0};
     const auto left=Resolve(ear,f);const auto l=Measure(left);

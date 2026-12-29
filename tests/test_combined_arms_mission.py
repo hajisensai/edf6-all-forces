@@ -15,6 +15,71 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
+    def test_preview_native_passes_match_the_release(self):
+        import steel_preview as p
+        flags = ['NativeLayer12=1','NativeFXAA12=1','NativeAO12=1','NativeLighting12=1']
+        paths = {name:dict(native=1,fallback=0,proof=1,approved=1,generation=2)
+                 for name in ('alpha','history','filter','fxaa','shadow')}
+        proofs = {name:[dict(generation=2,bytes=16,changed=1)] for name in paths}
+        audit = dict(verified=True,problems=[],paths=paths,proofs=proofs)
+        receipt = dict(passes=audit,sha256='A',land_sha256='B')
+        info = dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,
+                    tested_config=[*p.DX12,*flags,'Debug=1','FrameRateCap=1','PerfCombat=1'])
+        self.assertEqual(p.tested_graphics(info),(*p.DX12,*flags))
+        for key in ('sha256','land_sha256'):
+            self.assertEqual(p.tested_graphics(dict(info,graphics_test=dict(receipt,**{key:'another'}))),p.DX12)
+        audit['verified'] = False
+        self.assertEqual(p.tested_graphics(info),p.DX12)
+        audit['verified'] = True
+        paths['history']['fallback']=1
+        proofs['shadow'][0]['generation']=1
+        paths['filter']['native']=0
+        self.assertEqual(p.tested_graphics(info),(*p.DX12,flags[1]))
+        proofs['fxaa'][0]['changed']=0
+        self.assertEqual(p.tested_graphics(info),p.DX12)
+
+    def test_present_requires_both_displays_from_the_delivered_pair(self):
+        import steel_preview as p
+        files = {p.PLUGINS[0]: 'a', p.PLUGINS[2]: 'b'}
+        def check(tank, infantry):
+            return p.verified_hud(dict(files=files, hud_layouts=dict(tank=tank, infantry=infantry)))
+        frames = [dict(visible=True, sha256=str(i), radar=290, armour=145, weapon=120, reticle=92)
+                  for i in range(3)]
+        tank = dict(layout='tank', verified=True, direct=True, problems=[], frames=frames, sha256='a',
+                    land_sha256='b', log_sha256='tank')
+        infantry = dict(tank, layout='infantry', log_sha256='infantry')
+        self.assertTrue(check(tank, infantry))
+        self.assertFalse(check(tank, tank))
+        for change in (dict(layout='tank'), dict(sha256='stale'), dict(land_sha256='stale'),
+                       dict(frames=[frames[0]]*3), dict(log_sha256='tank'), dict(direct=False),
+                       dict(frames=frames + [dict(visible=False)]),
+                       dict(frames=[dict(row, reticle=15) for row in frames])):
+            self.assertFalse(check(tank, dict(infantry, **change)))
+
+    def test_preview_checks_combined_release(self):
+        import steel_preview as p
+        states=['slots','air','advance','view']
+        flags=['NativeCompute12=1','NativeLeaf12=1','NativeMesh12=1','NativeFieldColor12=1','NativeCluster12=1']
+        deps=['NativeField12=1','NativeFieldShadow12=1','NativeFieldMulti12=1','NativePostShared12=1']
+        ready=dict(verified=True,problems=[])
+        compute=dict(ready,native_stages=list(states),fallback=0,mismatches=0)
+        foliage=dict(ready,paths={'billboard':dict(fallback=0,native=208)})
+        geometry=dict(field=dict(ready,last=dict(draws=2)),models=ready,colour=dict(ready,merged_reports=1))
+        clusters=dict(ready,complete=True,fallback=0)
+        receipt=dict(passes=ready,sha256='A',land_sha256='B',compute=compute,foliage=foliage,
+                     geometry=geometry,clusters=clusters)
+        info=dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,verified_shared_depth=True,
+                  tested_config=[*p.DX12,*flags,*deps,'NativePlant12=1','PerfProbe=1'])
+        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*flags,*deps)))
+        compute['native_stages'].remove('air')
+        foliage['paths']['billboard']['fallback']=1
+        clusters['complete']=False
+        geometry['colour']['merged_reports']=0
+        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*deps)))
+        geometry['colour']['merged_reports']=1
+        info['verified_shared_depth']=False
+        self.assertFalse(set(p.tested_graphics(info)).intersection(flags))
+
     def test_preview_only_places_checked_files_and_restores_after_error(self):
         import hashlib
         import json
@@ -228,10 +293,14 @@ class CombinedArmsMissionTest(unittest.TestCase):
             self.assertTrue(score['native_present12'] and score['valid'])
             self.assertEqual(score['surface'], (3840,2160,8))
             self.assertEqual(score['swap_surface'], (3840,2160,1))
+            (dx/'run.json').write_text(json.dumps(dict(settings,measure_surface='3840x2160x8')))
+            self.assertFalse(summarize160(dx)['valid'], 'explicit 4K request without device and viewport evidence')
+            (dx/'run.json').write_text(json.dumps(settings))
             for bad in (text.replace('frames=600 ring_waits=3','inactive'),
                         text.replace('source_samples=8','source_samples=0'),
                         text.replace('direct 3840','direct 1920'),
                         text.replace('samples 1', 'samples 8'),
+                        text+'\n[00:00:08.590] PERF SURFACE refused reason=layout-or-world',
                         text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])

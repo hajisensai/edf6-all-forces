@@ -1,4 +1,5 @@
 #pragma once
+#include "gpufx_retire12.h"
 #include "gpufx_field_color12.h"
 #include <cstddef>
 #include <memory>
@@ -79,7 +80,7 @@ struct Scan {
 class Renderer final {
     friend class Batch;
     struct State;
-    std::unique_ptr<State> state_;
+    retire12::ThreadOwner<State,6> state_{"terrain-color"};
 public:
     Renderer() noexcept;
     ~Renderer() noexcept;
@@ -87,6 +88,7 @@ public:
     Renderer& operator=(const Renderer&)=delete;
     bool Run(ID3D11DeviceContext*,UINT count,Stats&,bool verify=false,bool findCoverage=false,UINT64 wanted=0) noexcept;
     void Reset() noexcept;
+    static void Collect(ID3D11DeviceContext* context) noexcept;
 };
 // Return true only when the original D3D11 draw has already run. The
 // diagnostic always renders its comparison into private destinations.

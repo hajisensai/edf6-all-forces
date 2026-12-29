@@ -9,6 +9,12 @@ namespace edf {
 // Whether [ptr, ptr+size) is committed and readable (with `writable`, also writable). Not a probing read:
 // touching a PAGE_GUARD page would take the guard away. Regions are cached per thread for about a tick.
 bool Readable(const void* ptr,std::size_t size,bool writable=false) noexcept;
+// Registers an immutable loaded PE image (such as EDF.dll) whose non-writable, non-discardable
+// readable sections (.text / .rdata) stay committed for process lifetime, letting read-only
+// Readable() checks on those ranges succeed in O(1) without touching TLS or OS working-set queries.
+void RegisterReadOnlyImage(HMODULE module) noexcept;
+// Marks DLL process detach so background threadpool work is not waited on under the OS loader lock.
+void BeginMemoryDetach() noexcept;
 // The pages of [ptrs[k], ptrs[k]+size) for k < n that Readable has not asked this tick, asked of the working set in one
 // call (or a few: 64 pages a call) instead of one call each, and kept as Readable keeps them: its answers are the same,
 // it only finds them in its cache. For a batch of objects about to be asked one by one (a soldier's weapons): the

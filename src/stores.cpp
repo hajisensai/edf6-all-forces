@@ -20,6 +20,7 @@
 #include "rounds.h"
 #include "vecmath.h"
 #include "edf/weapon.h"
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -115,7 +116,78 @@ const StoreSpec* SpecOf(const wchar_t* name,std::size_t length,std::int32_t* rou
     return nullptr;
 }
 
+// Per-mission ResourceNode* classification cache (thread-local + mission epoch so game thread
+// and draw-thread MarkDrawHook never contend or race). Weapon SGO ResourceNodes are immutable
+// for the lifetime of a mission; ResetStores() bumps the epoch at mission start.
+struct NodeInfo {
+    const unsigned char* node=nullptr;
+    const StoreSpec* spec=nullptr;
+    std::int32_t rounds=0;
+    unsigned twinPair=0;
+    bool isLoadout=false;
+};
+constexpr std::size_t kNodeCacheSize=512;
+static_assert((kNodeCacheSize&(kNodeCacheSize-1))==0);
+std::atomic<std::uint64_t> storeCacheEpoch{1};
+struct NodeCache {
+    std::uint64_t epoch=0;
+    NodeInfo slots[kNodeCacheSize]{};
+};
+thread_local NodeCache nodeCache{};
+
+__forceinline std::size_t NodeHash(const unsigned char* node) noexcept {
+    auto v=reinterpret_cast<std::uintptr_t>(node)>>4;
+    v^=v>>17;
+    v*=0x9E3779B97F4A7C15ull;
+    return static_cast<std::size_t>(v>>55)&(kNodeCacheSize-1);
+}
+const NodeInfo* FindCachedNode(const unsigned char* node) noexcept {
+    const auto ep=storeCacheEpoch.load(std::memory_order_relaxed);
+    if(nodeCache.epoch!=ep) {
+        std::memset(nodeCache.slots,0,sizeof(nodeCache.slots));
+        nodeCache.epoch=ep;
+        return nullptr;
+    }
+    const std::size_t home=NodeHash(node);
+    for(std::size_t i=0;i<8;++i) {
+        const auto& e=nodeCache.slots[(home+i)&(kNodeCacheSize-1)];
+        if(!e.node)return nullptr;
+        if(e.node==node)return &e;
+    }
+    return nullptr;
+}
+NodeInfo ClassifyKey(const unsigned char* node,edf::ReadSpan key) noexcept {
+    NodeInfo info{};
+    info.node=node;
+    std::size_t length=0;
+    const wchar_t* name=FileOf(key,&length);
+    if(name) {
+        info.spec=SpecOf(name,length,&info.rounds);
+        info.isLoadout=length>7 && _wcsnicmp(name,L"EDF6VC_",7)==0;
+        for(const auto& t:kTwinBarrels) {
+            if(std::wcslen(t.file)==length && _wcsnicmp(name,t.file,length)==0){info.twinPair=t.pair;break;}
+        }
+        // Only cache valid readable keys so transient/unreadable pointers are never latched.
+        const std::size_t home=NodeHash(node);
+        for(std::size_t i=0;i<8;++i) {
+            auto& e=nodeCache.slots[(home+i)&(kNodeCacheSize-1)];
+            if(!e.node || e.node==node){e=info;break;}
+            if(i==7)nodeCache.slots[home]=info;
+        }
+    }
+    return info;
+}
+NodeInfo LookupNode(const unsigned char* node) noexcept {
+    if(!node)return {};
+    if(const auto* hit=FindCachedNode(node))return *hit;
+    return ClassifyKey(node,StoreKey(node));
+}
+
 }  // namespace
+
+void ResetStores() noexcept {
+    storeCacheEpoch.fetch_add(1,std::memory_order_relaxed);
+}
 
 const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept {
     *length=0;
@@ -123,9 +195,8 @@ const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept {
 }
 
 const StoreSpec* StoreOf(const unsigned char* w) noexcept {
-    std::size_t length=0;
-    const wchar_t* name=WeaponFile(w,&length);
-    return name ? SpecOf(name,length) : nullptr;
+    if(!Readable(w,kWeaponNode+8))return nullptr;
+    return LookupNode(At<const unsigned char*>(w,kWeaponNode)).spec;
 }
 
 bool IsStoreWeapon(const unsigned char* w) noexcept { return StoreOf(w)!=nullptr; }
@@ -138,11 +209,8 @@ const StoreSpec* StoreSpecOfPrefix(const wchar_t* prefix) noexcept {
 }
 
 unsigned TwinPairOf(const unsigned char* w) noexcept {
-    std::size_t length=0;
-    const wchar_t* name=WeaponFile(w,&length);
-    if(!name)return 0;
-    for(const auto& t:kTwinBarrels)if(std::wcslen(t.file)==length && _wcsnicmp(name,t.file,length)==0)return t.pair;
-    return 0;
+    if(!Readable(w,kWeaponNode+8))return 0;
+    return LookupNode(At<const unsigned char*>(w,kWeaponNode)).twinPair;
 }
 
 namespace {
@@ -271,42 +339,57 @@ int InstallBuilds() noexcept {
 }  // namespace
 
 bool IsLoadoutWeapon(const unsigned char* w) noexcept {
-    std::size_t length=0;
-    const wchar_t* name=WeaponFile(w,&length);
-    return name && length>7 && _wcsnicmp(name,L"EDF6VC_",7)==0;
+    if(!Readable(w,kWeaponNode+8))return false;
+    return LookupNode(At<const unsigned char*>(w,kWeaponNode)).isLoadout;
 }
 
-static __forceinline bool StoreFromKey(unsigned char* w,edf::ReadSpan key,Store& out) noexcept {
-    std::size_t length=0;
-    const wchar_t* name=FileOf(key,&length);
-    std::int32_t rounds=0;
-    const StoreSpec* spec=name ? SpecOf(name,length,&rounds) : nullptr;
-    if(!spec)return false;
+static __forceinline bool StoreFromInfo(unsigned char* w,const NodeInfo& info,Store& out) noexcept {
+    if(!info.spec)return false;
     const std::int32_t ammo=At<std::int32_t>(w,kWeaponAmmo);
     const auto locked=At<std::uint64_t>(w,kWeaponLocked);
     const float range=At<float>(w,kWeaponLockRange);
-    const unsigned lockLimit=IsSalvoStore(spec) ? kSalvoLockLimit : 63;
-    out=Store{w,spec,ammo>0 ? ammo : 0,locked<=lockLimit ? static_cast<std::int32_t>(locked) : 0,
-                   std::isfinite(range) && range>0.0f ? range : 0.0f,rounds};
+    const unsigned lockLimit=IsSalvoStore(info.spec) ? kSalvoLockLimit : 63;
+    out=Store{w,info.spec,ammo>0 ? ammo : 0,locked<=lockLimit ? static_cast<std::int32_t>(locked) : 0,
+              std::isfinite(range) && range>0.0f ? range : 0.0f,info.rounds};
     return true;
 }
 
 bool ReadCheckedStore(unsigned char* w,Store& out) noexcept {
-    return StoreFromKey(w,StoreKey(At<const unsigned char*>(w,kWeaponNode)),out);
+    return StoreFromInfo(w,LookupNode(At<const unsigned char*>(w,kWeaponNode)),out);
 }
 
 int ReadFlightStores(unsigned char* const* weapons,int count,Store* out) noexcept {
     if(!weapons || !out || count<=0 || count>kStoreHolderLimit)return 0;
     if(count==1)return weapons[0] && ReadCheckedStore(weapons[0],out[0]) ? 1 : 0;
-    const void* nodes[kStoreHolderLimit];
+    const unsigned char* nodes[kStoreHolderLimit]{};
+    const NodeInfo* cached[kStoreHolderLimit]{};
+    const void* missNodes[kStoreHolderLimit]{};
+    int missIdx[kStoreHolderLimit]{};
+    int misses=0;
     static_assert(kWeaponNode+8<=kWeaponLocked+8);
-    for(int i=0;i<count;++i)nodes[i]=weapons[i] ? At<const void*>(weapons[i],kWeaponNode) : nullptr;
-    edf::PrefetchReadable(nodes,kKeyCapacity+8,count);
-    edf::ReadSpan keys[kStoreHolderLimit];
-    for(int i=0;i<count;++i)keys[i]=StoreKey(static_cast<const unsigned char*>(nodes[i]));
-    edf::PrefetchReadableSpans(keys,count);
-    int n=0;
-    for(int i=0;i<count;++i)if(StoreFromKey(weapons[i],keys[i],out[n]))++n;
+    for(int i=0;i<count;++i) {
+        nodes[i]=weapons[i] ? At<const unsigned char*>(weapons[i],kWeaponNode) : nullptr;
+        if(nodes[i]) {
+            cached[i]=FindCachedNode(nodes[i]);
+            if(!cached[i]){missNodes[misses]=nodes[i];missIdx[misses]=i;++misses;}
+        }
+    }
+    edf::ReadSpan missKeys[kStoreHolderLimit]{};
+    if(misses>0) {
+        edf::PrefetchReadable(missNodes,kKeyCapacity+8,misses);
+        for(int m=0;m<misses;++m)missKeys[m]=StoreKey(static_cast<const unsigned char*>(missNodes[m]));
+        edf::PrefetchReadableSpans(missKeys,misses);
+    }
+    int n=0,m=0;
+    for(int i=0;i<count;++i) {
+        if(!nodes[i])continue;
+        if(cached[i]) {
+            if(StoreFromInfo(weapons[i],*cached[i],out[n]))++n;
+        } else {
+            const NodeInfo info=ClassifyKey(nodes[i],missKeys[m++]);
+            if(StoreFromInfo(weapons[i],info,out[n]))++n;
+        }
+    }
     return n;
 }
 

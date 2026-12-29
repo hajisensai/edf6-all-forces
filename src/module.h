@@ -24,7 +24,7 @@ struct Module { Id id; const char* name; const char* stateless; };
 struct InstallEntry { InstallPhase phase; Id id; void (*run)(const LoadContext&) noexcept; };
 struct ResetEntry { ResetPhase phase; Id id; void (*run)() noexcept; };
 struct TickEntry { TickPhase phase; Id id; void (*run)() noexcept; const char* function; };
-struct VehicleEntry { VehiclePhase phase; Id id; void (*run)(unsigned char* v,int cls) noexcept; const char* function; std::uint8_t flags; };
+struct VehicleEntry { VehiclePhase phase; Id id; void (*run)(unsigned char* v,int cls) noexcept; const char* function; std::uint8_t flags; std::uint32_t classes=~std::uint32_t{0}; };
 
 void InstallAll(const LoadContext& context) noexcept;   // plugin.cpp EML6_Load, after the profile checks
 void ResetAll() noexcept;                                // mission.cpp MissionStart, before the mission's preloads (then ClearFaults)

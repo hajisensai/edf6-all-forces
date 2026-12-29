@@ -4,6 +4,29 @@
 #include <new>
 
 namespace crew::gpufx::worldgeo {
+struct DeferredSurfaceWork {
+    std::weak_ptr<const Shapes> source;
+    HMODULE module{};
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance,void* data) noexcept {
+        std::unique_ptr<DeferredSurfaceWork> job(static_cast<DeferredSurfaceWork*>(data));
+        FreeLibraryWhenCallbackReturns(instance,job->module);
+        if(!rays::moduleDetaching.load(std::memory_order_acquire))
+            if(const auto snapshot=job->source.lock())DecodeDeferred(*snapshot);
+    }
+    static void Start(const std::shared_ptr<const Shapes>& snapshot) noexcept {
+        if(!snapshot || !snapshot->late || rays::moduleDetaching.load(std::memory_order_acquire))return;
+        auto& late=*snapshot->late;
+        if(late.retired.load(std::memory_order_acquire) || late.started.exchange(true,std::memory_order_acq_rel))return;
+        auto* job=new(std::nothrow) DeferredSurfaceWork{snapshot};
+        if(job && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                    reinterpret_cast<LPCWSTR>(&Run),&job->module)) {
+            if(TrySubmitThreadpoolCallback(&Run,job,nullptr))return;
+            FreeLibrary(job->module);
+        }
+        delete job;
+        late.started.store(false,std::memory_order_release);
+    }
+};
 struct DetailWork {
     static inline std::atomic<unsigned> pending{0};
     std::weak_ptr<DetailTicket> recipient;

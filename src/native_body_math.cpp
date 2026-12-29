@@ -6,13 +6,18 @@
 //  4. Body notifications return early when both listener lists are empty.
 //  5. Collision proxy pose publication prefetches the body ID and world reference.
 //  6. Motion-property deduplication compares only an index of the shared (flag 0) entries.
+//  7. Lock-on cone test (0x22DF30) skips the redundant 4x4 stack transpose and avoids atan2f on out-of-cone enemies.
+//  8. Umbra occlusion query read (0x1631790) polls with D3D11_ASYNC_GETDATA_DONOTFLUSH first, avoiding per-query flushes.
 #include "native_body_math.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include <d3d11.h>
+#include <intrin.h>
 #include <algorithm>
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -589,6 +594,150 @@ bool InstallEarlyProxyBodyPrefetch() noexcept {
     VirtualFree(thunk,0,MEM_RELEASE);
     return false;
 }
+
+// 7. Vanilla lock-on cone test (0x22DF30): checks target flags, team relation (0x22DC10), range, front hemisphere,
+//    then yaw and pitch against cone+0x40 / +0x44. The stock code transposes the 4x4 cone matrix onto the stack and
+//    recomputes dot(row2, d), then calls atan2f even for enemies far outside the cone. Computing dot(row0/1, d)
+//    directly and screening with a conservative 1.0005*tan(maxAngle) bound skips the transpose and out-of-cone atan2f
+//    while calling the stock 0x12DA90C (atan2f) for every in-cone or near-boundary target for bit-identical outputs.
+constexpr unsigned kLockConeFn=0x22DF30,kLockConeEnd=0x22E17A;
+constexpr unsigned kLockConeTargetCheck=0x22DC10,kStockAtan2f=0x12DA90C;
+constexpr unsigned kLockConeCalls[]{0x22E5F8,0x6941C3,0x6964C2};
+using LockTargetCheckFn=bool(__fastcall*)(const unsigned char*,std::uint32_t);
+using StockAtan2fFn=float(__cdecl*)(float,float);
+
+struct TanCache { float angle=-1.0f,bound=0.0f; };
+inline float ConservativeTan(TanCache& cache,float maxAngle) noexcept {
+    if(cache.angle!=maxAngle) {
+        cache.angle=maxAngle;
+        cache.bound=std::tan(maxAngle)*1.0005f+1.0e-6f;
+    }
+    return cache.bound;
+}
+
+bool __fastcall LockConeFastPath(float* out,const unsigned char* target,const unsigned char* cone) noexcept {
+    if(!target[0x2A])return false;
+    const std::uint32_t kind=edf::At<std::uint32_t>(target,0);
+    if(kind==0) {
+        if(!(cone[0x58]&1u))return false;
+    } else if(kind==1) {
+        if(!(cone[0x58]&2u))return false;
+    }
+    if(!reinterpret_cast<LockTargetCheckFn>(image+kLockConeTargetCheck)(target,edf::At<std::uint32_t>(cone,0x54)))
+        return false;
+
+    const float dx=edf::At<float>(target,0x10)-edf::At<float>(cone,0x30);
+    const float dy=edf::At<float>(target,0x14)-edf::At<float>(cone,0x34);
+    const float dz=edf::At<float>(target,0x18)-edf::At<float>(cone,0x38);
+    const float targetScale=edf::At<float>(target,0x20);
+    const float maxRange=edf::At<float>(cone,0x50)*targetScale;
+    const float distSq=(dy*dy+dx*dx)+dz*dz;
+    if(distSq>maxRange*maxRange)return false;
+
+    const float lz=(edf::At<float>(cone,0x24)*dy+edf::At<float>(cone,0x20)*dx)+edf::At<float>(cone,0x28)*dz;
+    if(0.0f>lz)return false;
+
+    const float maxYaw=edf::At<float>(cone,0x40);
+    const float lx=(edf::At<float>(cone,0x00)*dx+edf::At<float>(cone,0x04)*dy)+edf::At<float>(cone,0x08)*dz;
+    thread_local TanCache yawCache,pitchCache;
+    if(lz>1.0e-20f && maxYaw>=0.0f && maxYaw<1.50f) {
+        if(std::fabs(lx)>lz*ConservativeTan(yawCache,maxYaw))return false;
+    }
+    const auto atan2Stock=reinterpret_cast<StockAtan2fFn>(image+kStockAtan2f);
+    const float yaw=(lx==0.0f && lz==0.0f) ? 0.0f : std::fabs(atan2Stock(lx,lz));
+    if(yaw>maxYaw)return false;
+
+    const float maxPitch=edf::At<float>(cone,0x44);
+    const float ly=(edf::At<float>(cone,0x10)*dx+edf::At<float>(cone,0x14)*dy)+edf::At<float>(cone,0x18)*dz;
+    if(lz>1.0e-20f && maxPitch>=0.0f && maxPitch<1.50f) {
+        if(std::fabs(ly)>lz*ConservativeTan(pitchCache,maxPitch))return false;
+    }
+    const float pitch=(ly==0.0f && lz==0.0f) ? 0.0f : std::fabs(atan2Stock(ly,lz));
+    if(pitch>maxPitch)return false;
+
+    out[0]=yaw;
+    out[1]=pitch;
+    out[4]=lz/targetScale;
+    return true;
+}
+
+bool InstallLockConeFastPath() noexcept {
+    if(!NativeCodeMatches(kLockConeFn,kLockConeEnd,0xCFF8A0E27767DECEull))return false;
+    const auto callsTarget=[](unsigned site,unsigned target) noexcept {
+        return edf::Readable(image+site,5) && image[site]==0xE8 &&
+               static_cast<std::int64_t>(site)+5+edf::At<std::int32_t>(image,site+1)==target;
+    };
+    for(const unsigned site:kLockConeCalls)if(!callsTarget(site,kLockConeFn))return false;
+    unsigned patched=0;
+    for(const unsigned site:kLockConeCalls) {
+        bool changed=false;
+        if(edf::RedirectCall(image+site,image+kLockConeFn,reinterpret_cast<void*>(&LockConeFastPath),changed) && changed)
+            ++patched;
+    }
+    return patched==sizeof(kLockConeCalls)/sizeof(kLockConeCalls[0]);
+}
+
+// 8. Umbra occlusion query read (0x1631790, called only from Commander at 0x11E4244):
+//    The stock function calls _Xtime_get_ticks() three times before polling and calls ID3D11DeviceContext::GetData
+//    with flags=0 (forcing an implicit command-buffer Flush on every pending query, up to ~317 times/frame).
+//    Poll with D3D11_ASYNC_GETDATA_DONOTFLUSH first; on wait==0 return immediately on S_FALSE with zero flushes
+//    and zero clock calls. On wait==1, flush at most once so a same-frame query can never deadlock, then poll
+//    with DONOTFLUSH until ready, device-removed, or the original 1.0 s timeout elapses.
+constexpr unsigned kOcclQueryFn=0x1631790,kOcclQueryEnd=0x16318E4,kOcclQueryCall=0x11E4244;
+using StockOcclQueryFn=bool(__fastcall*)(unsigned char*,void* const*,unsigned char*,std::uint64_t*,std::uint8_t);
+
+bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* queryWrap,unsigned char* renderCtx,
+                                       std::uint64_t* outPixels,std::uint8_t wait) noexcept {
+    if(edf::At<std::int32_t>(queryWrap,8)!=0)
+        return reinterpret_cast<StockOcclQueryFn>(image+kOcclQueryFn)(renderer,queryWrap,renderCtx,outPixels,wait);
+    auto* const ctx=edf::At<ID3D11DeviceContext*>(renderCtx,8);
+    auto* const query=static_cast<ID3D11Asynchronous*>(queryWrap[0]);
+    auto* const lock=reinterpret_cast<volatile LONG*>(renderer+0x29F0);
+    const auto pollOnce=[&](UINT flags) noexcept -> HRESULT {
+        unsigned spins=1;
+        while(_InterlockedCompareExchange(lock,-1,0)!=0) {
+            if((spins&1023u)==0)Sleep(1);
+            else _mm_pause();
+            ++spins;
+        }
+        const HRESULT hr=ctx->GetData(query,outPixels,sizeof(std::uint64_t),flags);
+        _InterlockedExchange(lock,0);
+        return hr;
+    };
+    const auto isDeviceRemoved=[](HRESULT hr) noexcept {
+        return (static_cast<std::uint32_t>(hr)+0x7785FFFBu)<=2u;
+    };
+
+    HRESULT hr=pollOnce(D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if(hr==S_OK)return true;
+    if(isDeviceRemoved(hr)){*outPixels=0;return false;}
+    if(!wait)return false;
+
+    const ULONGLONG deadline=GetTickCount64()+1000ull;
+    hr=pollOnce(0);   // flush at most once so same-frame queries are submitted to the GPU
+    if(hr==S_OK)return true;
+    if(isDeviceRemoved(hr)){*outPixels=0;return false;}
+    unsigned waits=0;
+    while(GetTickCount64()<deadline) {
+        if((++waits&63u)==0)SwitchToThread();
+        else _mm_pause();
+        hr=pollOnce(D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if(hr==S_OK)return true;
+        if(isDeviceRemoved(hr)){*outPixels=0;return false;}
+    }
+    *outPixels=0;
+    return false;
+}
+
+bool InstallOcclusionQueryFastPath() noexcept {
+    if(!NativeCodeMatches(kOcclQueryFn,kOcclQueryEnd,0x012A9C24B03883FFull))return false;
+    if(!edf::Readable(image+kOcclQueryCall,5) || image[kOcclQueryCall]!=0xE8 ||
+       static_cast<std::int64_t>(kOcclQueryCall)+5+edf::At<std::int32_t>(image,kOcclQueryCall+1)!=kOcclQueryFn)
+        return false;
+    bool changed=false;
+    return edf::RedirectCall(image+kOcclQueryCall,image+kOcclQueryFn,
+                             reinterpret_cast<void*>(&ReadOcclusionQueryFast),changed) && changed;
+}
 }
 
 unsigned InstallNativeBodyMath() noexcept {
@@ -600,6 +749,8 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallStaticBodyQuaternionSkip();
     installed+=InstallEmptyBodySignalGate();
     installed+=InstallEarlyProxyBodyPrefetch();
+    installed+=InstallLockConeFastPath();
+    installed+=InstallOcclusionQueryFastPath();
     return installed;
 }
 }

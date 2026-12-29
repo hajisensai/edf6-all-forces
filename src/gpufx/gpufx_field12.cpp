@@ -1,4 +1,6 @@
 #include "gpufx_field12.h"
+#include "gpufx_mesh12_coverage.h"
+#include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -146,11 +148,11 @@ struct Renderer::Impl {
     UINT64 serial=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
-    ~Impl() noexcept {
-        if(serial && done->GetCompletedValue()<serial && SUCCEEDED(device->GetDeviceRemovedReason()) &&
-           SUCCEEDED(graphics->GetDeviceRemovedReason())) {
-            context->Flush();done->SetEventOnCompletion(serial,nullptr);
-        }
+    retire12::ReturnFence retirement;
+    bool recording=false;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        return !recording && retirement.Poll(current,owner.Get(),context.Get(),ready.Get(),
+                                              ready11.Get(),done.Get(),serial);
     }
     bool Check(HRESULT hr,const char* stage) noexcept {
         if(SUCCEEDED(hr))return true;
@@ -243,22 +245,15 @@ struct Renderer::Impl {
     bool Init(const Programs& code) noexcept {
         if(!code.Valid())return Check(E_INVALIDARG,"field shader version");
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Check(E_NOINTERFACE,"field DX12 runtime");
         ComPtr<ID3D11Device> base;owner->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
         const auto level=base->GetFeatureLevel();
         const UINT flags=(base->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         ComPtr<ID3DBlob> bridge;
         if(!Check(owner.As(&context),"field context4") || !Check(base.As(&graphics),"field device5") ||
            !Check(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"field context state") ||
-           !Check(base.As(&dxgi),"field DXGI") || !Check(dxgi->GetAdapter(&adapter),"field adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"field device") ||
-           !Check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"field queue") ||
+           !Check(dx12::Hub::Acquire(base.Get(),device,queue),"field DX12 shared hub") ||
            !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,code) ||
            !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
                   D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
@@ -322,30 +317,30 @@ struct Renderer::Impl {
                   !Check(slot.list->Reset(slot.allocator.Get(),pso.Get()),"field list reset"))return false;
         auto* list=slot.list.Get();
         auto* depth=privateDepth ? privateDepth.Get() : z.gpu.Get();
-        using State=D3D12_RESOURCE_STATES;
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
         constexpr auto src=D3D12_RESOURCE_STATE_COPY_SOURCE,dst=D3D12_RESOURCE_STATE_COPY_DEST;
         constexpr auto draw=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|D3D12_RESOURCE_STATE_INDEX_BUFFER;
         constexpr auto write=D3D12_RESOURCE_STATE_DEPTH_WRITE;
-        auto change=[&](ID3D12Resource* resource,State from,State to) {
-            D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};
-            list->ResourceBarrier(1,&b);
-        };
-        if(!privateDepth)change(depth,common,write);
+        dx12::BarrierBatch<8> barriers;
+        if(!privateDepth)barriers.Transition(list,depth,common,write);
         else {
-            change(z.gpu.Get(),common,src);change(depth,common,dst);
-            list->CopyResource(depth,z.gpu.Get());
-            change(depth,dst,write);
+            barriers.Transition(list,z.gpu.Get(),common,src);
+            barriers.Transition(list,depth,common,dst);
         }
-        change(atlas.gpu.Get(),common,src);change(geometry.Get(),common,dst);
+        barriers.Transition(list,atlas.gpu.Get(),common,src);
+        barriers.Transition(list,geometry.Get(),common,dst);
+        barriers.Flush(list);
+        if(privateDepth)list->CopyResource(depth,z.gpu.Get());
         D3D12_TEXTURE_COPY_LOCATION from{},to{};
         from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         to.pResource=geometry.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWords,layout.rows,1,kPitch};
         const D3D12_BOX region{0,0,0,kWords,layout.rows,1};
         list->CopyTextureRegion(&to,0,0,0,&from,&region);
-        change(geometry.Get(),dst,draw);change(atlas.gpu.Get(),src,common);
+        if(privateDepth)barriers.Transition(list,depth,dst,write);
+        barriers.Transition(list,geometry.Get(),dst,draw);
+        barriers.Transition(list,atlas.gpu.Get(),src,common);
+        barriers.Flush(list);
         const auto gpu=geometry->GetGPUVirtualAddress();
         list->SetGraphicsRootSignature(root.Get());
         list->SetGraphicsRootConstantBufferView(0,gpu);
@@ -371,13 +366,20 @@ struct Renderer::Impl {
             list->EndQuery(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0);
             list->ResolveQueryData(query.Get(),D3D12_QUERY_TYPE_OCCLUSION,0,1,readback.Get(),0);
         }
-        if(!privateDepth)change(depth,write,common);
-        else {
-            change(depth,write,src);change(z.gpu.Get(),src,dst);
+        if(!privateDepth) {
+            barriers.Transition(list,depth,write,common);
+            barriers.Transition(list,geometry.Get(),draw,common);
+            barriers.Flush(list);
+        } else {
+            barriers.Transition(list,depth,write,src);
+            barriers.Transition(list,z.gpu.Get(),src,dst);
+            barriers.Transition(list,geometry.Get(),draw,common);
+            barriers.Flush(list);
             list->CopyResource(z.gpu.Get(),depth);
-            change(z.gpu.Get(),dst,common);change(depth,src,common);
+            barriers.Transition(list,z.gpu.Get(),dst,common);
+            barriers.Transition(list,depth,src,common);
+            barriers.Flush(list);
         }
-        change(geometry.Get(),draw,common);
         return Check(list->Close(),"field list close");
     }
     void Pack(const Frame& frame) noexcept {
@@ -396,6 +398,7 @@ struct Renderer::Impl {
         context->CSSetShaderResources(0,1,source.GetAddressOf());
         context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
         context->Dispatch(kWords/64,layout.rows,1);
+        coverage::geometry::Pack(frame.compare);
         context->ClearState();
     }
     bool Execute(ID3D11Texture2D* target,UINT subresource,const Frame& frame,Stats& stats) noexcept {
@@ -423,6 +426,7 @@ struct Renderer::Impl {
         Scope restore(context.Get(),isolated.Get());
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
+        retirement.touched=true;
         context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
@@ -430,11 +434,15 @@ struct Renderer::Impl {
         context->Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
+        if(!geometry12::Current()){stats.failure="offline session changed";return false;}
         queue->ExecuteCommandLists(1,lists);
-        if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
-        slot.complete=serial=next;
-        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait"))return false;
-        context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        retirement.unconfirmed=true;
+        const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
+        if(signalled){slot.complete=serial=next;retirement.unconfirmed=false;}
+        const bool publish=signalled && Check(context->Wait(done11.Get(),serial),"field consumer wait");
+        if(publish)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        coverage::geometry::Submitted(coverage::geometry::field,UINT(frame.draws.size()),frame.compare,publish);
+        if(!publish)return false;
         if(frame.compare) {
             if(!Check(done->SetEventOnCompletion(serial,nullptr),"field probe completion") ||
                !Check(device->GetDeviceRemovedReason(),"field probe device"))return false;
@@ -453,7 +461,10 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-void Renderer::Reset() noexcept {state_.reset();}
+void Renderer::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
+void Renderer::Reset() noexcept {
+    if(state_ && !state_->recording && !state_.Retire(state_->owner.Get()))state_.Defer();
+}
 bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame& frame,Stats& stats) noexcept {
     stats=Stats{};
     if(frame.additional){stats.failure="field single depth transfer per view";return false;}
@@ -479,7 +490,8 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
     if(d.MipLevels!=1 || slice>=d.ArraySize || d.SampleDesc.Count!=1) {stats.failure="field depth shape";return false;}
     stats.slice=slice;
     const Key key{d.Width,d.Height,frame.raster,frame.test,frame.allowPaired};
-    if(state_ && state_->owner.Get()!=context)Reset();
+    if(state_ && state_->recording){stats.failure="nested field submission";return false;}
+    if(state_ && state_->owner.Get()!=context)state_.Defer();
     if(state_ && !state_->key.Same(key)) {
         if(state_->serial && state_->done->GetCompletedValue()<state_->serial) {
             stats.failure="field resize pending";return false;
@@ -487,16 +499,18 @@ bool Renderer::Run(ID3D11DeviceContext* context,const Programs& code,const Frame
         Reset();
     }
     if(!state_) {
-        state_.reset(new(std::nothrow) Impl);
-        if(!state_){stats.failure="field allocation";return false;}
+        if(!state_.Acquire(context)){stats.failure="field retirement capacity";return false;}
         state_->owner=context;state_->key=key;state_->Init(code);
     }
-    if(!state_->fault && state_->Execute(target.Get(),slice,frame,stats))return true;
+    state_->recording=true;
+    const bool executed=!state_->fault && state_->Execute(target.Get(),slice,frame,stats);
+    state_->recording=false;
+    if(executed)return true;
     if(state_->fault) {
         stats.failure=state_->fault;stats.error=state_->error;
         if(state_->device && (!state_->serial || state_->done->GetCompletedValue()>=state_->serial)) {
-            state_.reset(new(std::nothrow) Impl);
-            if(state_) {
+            Reset();
+            if(state_.Acquire(context)) {
                 state_->owner=context;state_->key=key;state_->fault=stats.failure;state_->error=stats.error;
             }
         }

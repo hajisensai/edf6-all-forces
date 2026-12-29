@@ -827,11 +827,20 @@ CamInput CamRead(const unsigned char* human) noexcept {
 
 // Called by the shim (rcx = the soldier) from every soldier's pre-update, the player's or not.
 bool __fastcall MapHumanFrame(unsigned char* human) noexcept {
+    // Fast path for the 150-2,000 non-player soldiers per step: once the global per-frame ticks
+    // have run for this native step, skip SEH setup and cross-TU tick checks completely.
+    static ULONGLONG globalTickFrame=~0ull;
+    if(human) {
+        SeeFrame(human);
+        const ULONGLONG gf=GameFrame();
+        if(globalTickFrame==gf && !human[kHumanPlayer])return false;
+    }
     __try {
         SupportActorFrame(human);
         // The Shift-queued points of this machine's units (mapcmd.cpp): from every soldier's pre-update, once a frame,
         // so they go on with every map shut, the player dead or watching (a vehicle's input ticks it too: crew.cpp).
         MapCommandQueueTick();
+        globalTickFrame=GameFrame();
         if(!human || !human[kHumanPlayer] || !IsPlayer(human))return false;
         const bool deploying=CombinedArmsHoldsKeys();
         if(!deploying)CommanderFrame(human);   // the commander mode (commander.cpp): before Frame, which reads its map lock

@@ -18,6 +18,7 @@
 // debris, sound); only its end state is recorded.
 #include "streamworld_props.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
+#include "streamworld_surface.h"
 #include "streamworld_props_logic.h"
 #include "streamworld_earth_travel.h"
 #include "streamworld_fringe_props.h"
@@ -2536,6 +2537,17 @@ struct ProbeRun {
     struct Watched { std::uint64_t id; std::uint32_t index; };   // the table's prop
     std::vector<Watched> watched;   // the props the probe destroyed or broke (SWPTEST watch every report)
 } probe;
+
+// ProbeTick normally stops with an empty catalogue. Sample the watched
+// identity on the actual handover, never an item in the released table.
+void ReportEmptySurvey() noexcept {
+    if(!probe.on || !probe.acted || probe.req.survey!=1 || !Cfg().debug || InSession() ||
+       !earthVisit || earthVisit->active || table || probe.watched.size()!=1)return;
+    const auto id=probe.watched.front().id;
+    Log("SWPTEST empty id=%llu survey=%u blocks=%zu jobs=%zu retired=%zu left=%zu state_destroyed=%d",
+        static_cast<unsigned long long>(id),earthVisit->active.key,blocks.size(),jobsOn,
+        static_cast<std::size_t>(retired.Size()),static_cast<std::size_t>(left.Size()),states.Of(id).destroyed ? 1 : 0);
+}
 
 bool ParseProbe(const char* args,ProbeReq& r) noexcept {
     if(!args)return true;

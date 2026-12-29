@@ -36,12 +36,18 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "plugin_work_probe.h"
+#include "netprobe.h"
+#include "swap_flip.h"
 #include "thread_cpu.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "frame_material_redirect.h"
+#include <iterator>
 #include "edf/step_prefetch.h"
 #include <dxgi.h>
 #include <d3d11.h>
+#include <d3d12.h>
+#include <wrl/client.h>
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -123,6 +129,10 @@ struct WorldView {
 };
 thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
+namespace trialsurface {
+std::atomic<bool> wantViewport{false};
+void Viewport(ID3D11DeviceContext*,const void*) noexcept;
+}
 std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
 
 // Only bypass confirmed no-op handlers during a verified world view.
@@ -131,13 +141,18 @@ void ApplyMaterial(unsigned char* ctx,unsigned char* effect,std::uint64_t techni
     if(activeView)material::Apply(image,ctx,effect,technique,pass);
     else reinterpret_cast<material::MaterialFn>(image+material::kMaterials)(ctx,effect,technique,pass);
 }
+constexpr unsigned materialSites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
+std::atomic<const unsigned char*> materialTargets[std::size(materialSites)]{};
 unsigned InstallMaterials() noexcept {
     if(!material::Matches(image))return 0;
-    constexpr unsigned sites[]={0x10FF59C,0x10FF77C,0x10FF8FE,0x10FFA3D,0x1154736,0x1154B46,0x115521E,0x115579F,0x1155A2D};
     unsigned n=0;
-    for(unsigned site:sites) {
+    for(unsigned i=0;i<std::size(materialSites);++i) {
+        const auto site=materialSites[i];
         bool changed=false;
-        if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed)++n;
+        if(edf::RedirectCall(image+site,image+material::kMaterials,reinterpret_cast<void*>(&ApplyMaterial),changed) && changed) {
+            materialTargets[i].store(pacing::MaterialThunk(image+site),std::memory_order_release);
+            ++n;
+        }
     }
     return n;
 }
@@ -183,6 +198,8 @@ void WorldCommand(void* commander,unsigned command) {
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
+        if(view->command==4 && trialsurface::wantViewport.load(std::memory_order_acquire))
+            trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;
         ++view->submits;
@@ -323,6 +340,7 @@ int TestMsaa() noexcept {
 // The marker taken at installation is held for this one process. A reload
 // cannot start, change or persist the experiment while a mission runs.
 int testSamples=0;
+#include "frame_pacing_surface.inc"
 void ReportSamples(void* renderer,unsigned original) noexcept {
     auto* chain=At<IDXGISwapChain*>(renderer,kRendererChain);
     DXGI_SWAP_CHAIN_DESC desc{};
@@ -348,7 +366,9 @@ void ReportSamples(void* renderer,unsigned original) noexcept {
 bool DeviceInitHook(void* renderer,void* params) {
     pacing::DeviceParams copy{};
     const bool trial=testSamples && renderer==image+kRenderer && pacing::SampleCopy(params,testSamples,copy);
+    const bool surface=trialsurface::requested && trialsurface::Arm(renderer,params);
     const bool made=reinterpret_cast<DeviceInitFn>(image+kDeviceInit)(renderer,trial ? &copy : params);
+    if(surface)trialsurface::ReportDevice(renderer,made);
     if(trial && made)ReportSamples(renderer,At<unsigned>(params,0x10));
     else if(testSamples)Log("PERF MSAA refused: setup parameters or device initialization");
     if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);
@@ -367,6 +387,20 @@ bool WaitRenderFence() noexcept {
     return true;
 }
 void SetFramePacingGate(GateWaitFn wait) noexcept { gateWait=wait; }
+
+bool FrameMaterialRedirect(unsigned rva) noexcept {
+    if(!image)return false;
+    for(unsigned i=0;i<std::size(materialSites);++i)if(rva==materialSites[i]) {
+        const auto* installed=materialTargets[i].load(std::memory_order_acquire);
+        return pacing::IsMaterialRedirect(image+rva,installed,reinterpret_cast<std::uintptr_t>(&ApplyMaterial),
+            edf::CodeOwner,[](const void* p,unsigned size) noexcept {return edf::Readable(p,size);},
+            [](const void* p) noexcept {
+                MEMORY_BASIC_INFORMATION info{};
+                return VirtualQuery(p,&info,sizeof(info)) && info.State==MEM_COMMIT && info.Protect==PAGE_EXECUTE_READ;
+            });
+    }
+    return false;
+}
 
 WorldFlushStats TakeWorldFlushStats() noexcept {
     return {flushViews.exchange(0),flushRequests.exchange(0),flushSubmits.exchange(0),flushQueries.exchange(0)};
@@ -387,7 +421,8 @@ bool InstallRenderFence() noexcept {
 bool InstallFrameLatency() noexcept {
     if(!image)return false;
     testSamples=TestMsaa();
-    if(!Cfg().maxFrameLatency && !testSamples){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
+    trialsurface::requested=trialsurface::Requested();
+    if(!Cfg().maxFrameLatency && !testSamples && !trialsurface::requested){Log("LATENCY MaxFrameLatency=0: the DXGI queue left at the game's (3)");return false;}
     bool changed=false;
     const bool ok=edf::RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook),changed);
     if(!ok)Log("LATENCY the device init call 0x11A33DF is not as read (another hook?): the DXGI queue left as it is");

@@ -26,7 +26,7 @@ struct Builder {
     std::vector<GroundMesh> terrain;
     std::size_t vertices=0,indices=0,submitted=0,holders=0;
     std::size_t copiedVertices=0,copiedIndices=0,copiedMeshes=0,firstHolderMeshes=0;
-    unsigned serial=0,working=0,skippedGround=0,oversized=0,stageSkips=0,burstSkips=0;
+    unsigned serial=0,working=0,skippedGround=0,oversized=0,stageSkips=0,burstSkips=0,fineOnly=0;
     unsigned namesSeen=0,retired=0,invalid=0,capSkips=0,waits=0;
     double copyMs=0,spentMs=0,lastName=-1,firstRequest=-1;
     bool closed=false,render=false;
@@ -49,6 +49,8 @@ std::mutex change;
 void Begin(std::uint64_t stamp,bool render=true) noexcept {
     const std::lock_guard<std::mutex> guard(change);
     capturing=false;
+    const auto old=std::atomic_load(&published);
+    if(old && old->late)old->late->retired.store(true,std::memory_order_release);
     try {
         auto start=stamp ? std::make_shared<Builder>(stamp,render) : nullptr;
         std::atomic_store(&collecting,start);
@@ -82,12 +84,22 @@ std::shared_ptr<const geo::Shapes> Snapshot(std::uint64_t stamp) {
     if(!guard.owns_lock() || build!=std::atomic_load(&collecting))return {};
     build->closed=true;
     capturing=false;
+    if(build->render && (build->capSkips || build->burstSkips) &&
+       build->vertices<geo::kMaxVertices && build->indices<geo::kMaxIndices && build->submitted<16384) {
+        try {
+            auto late=std::make_shared<geo::DeferredSurfaces>();
+            late->roomVertices=geo::kMaxVertices-build->vertices;
+            late->roomIndices=geo::kMaxIndices-build->indices;
+            late->roomPieces=16384-build->submitted;
+            build->shapes->late=std::move(late);
+        } catch(...) {} // the primary immutable binding is always available
+    }
     std::shared_ptr<const geo::Shapes> immutable=build->shapes;
     std::atomic_store(&published,immutable);
     std::atomic_store(&collecting,std::shared_ptr<Builder>{});
     if(Cfg().debug) {
-        Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %zu physical models",
-            immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs,immutable->physical.size());
+        Log("GPUFX DXR map surfaces: %zu named, %zu vertices, %zu indices, %zu meshes, %.3f ms decoded, %zu physical models, fineOnly=%u",
+            immutable->names.size(),build->vertices,build->indices,build->submitted,build->spentMs,immutable->physical.size(),build->fineOnly);
         Log("GPUFX DXR map load: %zu/%zu meshes before first holder/total (%.2f ms copied), holders %zu/%u, pending %zu, retired %u, skipped terrain/size/stage/burst/cap/bad %u/%u/%u/%u/%u/%u, snapshot retries %u",
             build->firstHolderMeshes,build->copiedMeshes,build->copyMs,build->holders,build->namesSeen,
             build->pending.size(),build->retired,build->skippedGround,build->oversized,build->stageSkips,
@@ -131,10 +143,11 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
     const double start=NowMs();
     geo::Surface surface;
     try {
-        if(render)for(const auto& p:pieces)if(!surface.Add(p.vertices,p.indices.data(),p.indices.size(),p.strip)) {
+        geo::FineFaces fine;
+        if(render)for(const auto& p:pieces)if(!surface.Add(p.vertices,p.indices.data(),p.indices.size(),p.strip,&fine)) {
             surface.invalid=true;break;
         }
-        surface.Finish();
+        surface.Finish(&fine);
     } catch(...) {surface.invalid=true;}
     const double delta=NowMs()-start;
     lock.lock();
@@ -150,6 +163,7 @@ void Bind(Builder& build,const void* res,std::unique_lock<std::mutex>& lock) {
         auto& names=build.shapes->names;
         const auto inserted=names.try_emplace(current->second.key,std::move(surface));
         if(!inserted.second)inserted.first->second.invalid=true; // ambiguous resource name
+        else if(inserted.first->second.FineOnly())++build.fineOnly;
     }
     build.pending.erase(current);
 }

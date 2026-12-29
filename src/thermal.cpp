@@ -1,5 +1,6 @@
 #include "thermal.h"
 #include "gpufx/gpufx.h"
+#include "gpufx/gpufx_mesh12_game.h"
 #include "thermal_gpu.h"
 #include "thermal_models.h"
 #include "step_fresh.h"
@@ -272,6 +273,7 @@ void __fastcall EndHook(void* manager,void* native,const void* view) {
 void __fastcall SubmitHook(void* system,void* object,int pass) {
     const unsigned id=frame.active && !frame.failed && pass==1 && static_cast<unsigned char*>(system)+0xE0==frame.view
         ? frame.shot.index[frame.shot.Slot(object)] : 0u;
+    mesh12::BeforeOpaque(system,object,pass,id!=0);
     if(!id) {
         reinterpret_cast<SubmitFn>(image+kSubmit)(system,object,pass);return;
     }

@@ -72,11 +72,6 @@ def verify_inventory(root, owner, manifest, preserved_mad=None):
             return None
         if sha256_file(led.disk(rel)) != expected:
             changed.add(rel)
-    # Refreshing the menu for a different mission does not build terrain. The
-    # installed map writer's exact final MAD hash survives a change of build cache.
-    if (preserved_mad and changed == {preserved_mad}
-            and led.written_by(owner, preserved_mad)):
-        return digest
     if changed:
         # Terrain underlay can rewrite MADs after the mission is indexed. Accept its
         # output only if its own memo proves that it was built from these source hashes.
@@ -85,6 +80,11 @@ def verify_inventory(root, owner, manifest, preserved_mad=None):
         # Keep the source inventory as the mission identity. An altered navigation
         # sidecar also needs the final pass's matching, ledger-owned receipt.
         changed = {rel for rel in changed if not rebuild_navigation.finalized(led, rel)}
+        # Refreshing the menu for a different mission does not build terrain. The
+        # installed map writer's exact final MAD hash survives a change of build cache.
+        if (preserved_mad and changed == {preserved_mad}
+                and led.written_by(owner, preserved_mad)):
+            return digest
         if changed and not changed <= make_map_underlay.underlaid_files(root, led, inventory):
             return None
     return digest

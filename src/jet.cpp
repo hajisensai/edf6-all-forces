@@ -828,7 +828,7 @@ void JetFrame(unsigned char* v) noexcept {
         return;
     }
     // A metadata parent never owns a real local player's control; playerjet.cpp flies that player's carrier.
-    if(PlayerJetHolds(v))return;
+    if(PlayerJetHolds(v)){JetPilotOff(v);return;}
     if(staged && ((staged->supportMetadata && !CarrierMetadataReady(*staged,GameMs())) ||
                   (staged->supportDrone && !OnlineRunsHere(v)))) {
         // Registered remote copies keep native network physics and no local AI or latched fire.

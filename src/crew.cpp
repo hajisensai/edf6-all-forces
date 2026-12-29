@@ -154,6 +154,8 @@ void SeeFrame(const void*) noexcept {
     if(!frameClockOk)return;
     gameframe::Step s{};
     if(!gameframe::ReadStep(image,s))return;   // as gameframe::See, which the traversal count needs the outcome of
+    // Fast skip for repeated calls within the exact same native scene step (hundreds of soldiers & vehicles/step).
+    if(frameClock.bound && frameClock.system==s.system && frameClock.scene==s.scene && frameClock.native==s.count)return;
     frameClock.Observe(s.system,s.scene,s.count);
     stepfresh::See(traversals.Observe(frameClock.logical,GamePaused()));   // every thread's step count (step_fresh.h)
 }
@@ -369,12 +371,12 @@ unsigned char* LineCandidate(unsigned char* const* holders,std::uint64_t i) noex
     if(!Readable(weapon,kWeaponAimLine+8))return nullptr;
     return At<unsigned char*>(weapon,kWeaponAimLine);
 }
-unsigned char* WritableAimLine(unsigned char* line) noexcept {
-    if(!line || !Readable(line,kAimLineSegments+4,true) || At<const unsigned char*>(line,0)!=image+kAimLineVtable)return nullptr;
+unsigned char* ReadableAimLine(unsigned char* line) noexcept {
+    if(!line || !Readable(line,kAimLineSegments+4) || At<const unsigned char*>(line,0)!=image+kAimLineVtable)return nullptr;
     return line;
 }
 unsigned char* AimLineOf(unsigned char* const* holders,std::uint64_t i) noexcept {
-    return WritableAimLine(LineCandidate(holders,i));
+    return ReadableAimLine(LineCandidate(holders,i));
 }
 
 // The line's points: a std::vector<hkVector4> at line+kAimLinePoints (begin +8, capacity +0x10, size +0x18),
@@ -425,6 +427,7 @@ void SetLine(State& st,unsigned char* line,LineWant want,const float* at) noexce
     if(want==LineWant::hide && segments<=0)return;
     HiddenLine* h=HiddenOf(st,line);
     if(want==LineWant::hide && segments>0) {
+        if(!Readable(line,kAimLineSegments+4,true))return;
         if(!h)h=HiddenOf(st,nullptr);
         if(!h) {
             if(!st.linesFullLogged) {
@@ -437,10 +440,16 @@ void SetLine(State& st,unsigned char* line,LineWant want,const float* at) noexce
         *h=HiddenLine{line,segments};
         Put<std::int32_t>(line,kAimLineSegments,0);
     } else if(want==LineWant::show && h) {
+        if(!Readable(line,kAimLineSegments+4,true))return;
         if(!EnsurePoints(line,h->segments,at))return;
         Put<std::int32_t>(line,kAimLineSegments,h->segments);
         *h=HiddenLine{};
     }
+}
+
+bool AnyHiddenLine(const State& st) noexcept {
+    for(const auto& h:st.lines)if(h.line)return true;
+    return false;
 }
 
 // Who holds a seat, as aim_line_want.h Want reads it: an NPC is a legacy Dummy or a live soldier no machine's player
@@ -469,27 +478,33 @@ void AimLines(unsigned char* vehicle) noexcept {
         }
         return sight;
     };
+    const bool anyHidden=AnyHiddenLine(*st);
     for(unsigned i=0;i<count && i<16;++i) {
         auto seat=SeatAt(vehicle,i);
-        const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
         const auto n=At<std::uint64_t>(seat,kSeatWeaponCount);
-        if(!n || n>16 || !Readable(holders,n*8))continue;
-        // No line means no rider, controller or HUD queries. Still inspect
-        // every holder each frame: a weapon can be swapped under this seat.
-        // Loaded aircraft often have several independent allocations.
-        // Batch just this seat's current pages. Revalidate every line
-        // in order, and reacquire the holder after a restoration (which
-        // can call the game's allocator). No cross-frame pointer cache.
+        if(!n || n>16)continue;
+        // Decide want before touching holder/weapon/aimline pages: a seat that
+        // only wants to show lines when nothing on this vehicle is hidden needs
+        // zero Readable() calls.
+        const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;
+        const LineWant want=enabled ? aimline::Want(holder,holder==aimline::Holder::player && ownSight()) : LineWant::show;
+        if(want==LineWant::keep || (want==LineWant::show && !anyHidden))continue;
+        const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
+        if(!Readable(holders,n*8))continue;
+        // Loaded aircraft and multi-gun tanks often have independent allocations.
+        // Batch this seat's current pages (n >= 2). Revalidate every line in
+        // order, and reacquire the holder after a restoration (which can call
+        // the game's allocator). No cross-frame pointer cache.
         unsigned char* lines[16];
-        const bool batch=n>=3 && enabled;
+        const bool batch=n>=2 && enabled;
         if(batch) {
             // Snapshot only this seat. A failed group check falls back
             // per member so one unreadable mount cannot mask its neighbours.
             std::memcpy(lines,holders,n*sizeof(*holders));
             const bool mounts=ReadableAimGroup<kHolderWeapon+8>(lines,n);
             for(std::uint64_t w=0;w<n;++w) {
-                auto* const holder=lines[w];
-                lines[w]=mounts || Readable(holder,kHolderWeapon+8) ? At<unsigned char*>(holder,kHolderWeapon) : nullptr;
+                auto* const mh=lines[w];
+                lines[w]=mounts || Readable(mh,kHolderWeapon+8) ? At<unsigned char*>(mh,kHolderWeapon) : nullptr;
             }
             const bool weapons=ReadableAimGroup<kWeaponAimLine+8>(lines,n);
             const void* pages[16];
@@ -506,15 +521,9 @@ void AimLines(unsigned char* vehicle) noexcept {
             }
             if(found>=2)edf::PrefetchReadable(pages,kAimLineSegments+4,found);
         }
-        LineWant want=LineWant::keep;
         for(std::uint64_t w=0;w<n;++w) {
-            auto* line=batch && want!=LineWant::show ? WritableAimLine(lines[w]) : AimLineOf(holders,w);
+            auto* line=batch && want!=LineWant::show ? ReadableAimLine(lines[w]) : AimLineOf(holders,w);
             if(!line)continue;
-            if(want==LineWant::keep) {
-                const auto holder=enabled ? LineHolder(seat) : aimline::Holder::other;
-                want=enabled ? aimline::Want(holder,holder==aimline::Holder::player && ownSight()) : LineWant::show;
-                if(want==LineWant::keep)break;
-            }
             SetLine(*st,line,want,reinterpret_cast<const float*>(vehicle+kPosition));
         }
     }
@@ -1264,7 +1273,9 @@ void SharedFrameTick() noexcept {
 // module's guard; with the plugin off (ini Enabled=0) only those that give back what they changed.
 template<int I> void __fastcall InputHook(void* vehicle,std::uintptr_t hasInput,void* a3,void* a4) {
     using modules::VehiclePhase;
-    LARGE_INTEGER t0,t1,t2;QueryPerformanceCounter(&t0);
+    const bool slowTimed=Cfg().debug;
+    LARGE_INTEGER t0{},t1{},t2{};
+    if(slowTimed)QueryPerformanceCounter(&t0);
     auto v=static_cast<unsigned char*>(vehicle);
     VehicleLookInput observation(v);
     modules::RunVehicle(VehiclePhase::kBeforeGears,v,I,Cfg().enabled);
@@ -1276,9 +1287,13 @@ template<int I> void __fastcall InputHook(void* vehicle,std::uintptr_t hasInput,
     closecombat::WalkerInput melee(v);
     nextInput[I](vehicle,hasInput,a3,a4);
     melee.Restore(v);
-    QueryPerformanceCounter(&t1);
-    ReloadConfigIfChanged();   // before the Enabled test: Enabled=0 must be able to come back on
+    if(slowTimed)QueryPerformanceCounter(&t1);
     SeeFrame(v);               // the frame is a clock: it steps with the plugin off too (body506's steps test it)
+    {   // Once per game frame (before Enabled test so Enabled=0 can still turn back on the next frame).
+        static ULONGLONG reloadFrame=~0ull;
+        const ULONGLONG gf=GameFrame();
+        if(reloadFrame!=gf){reloadFrame=gf;ReloadConfigIfChanged();}
+    }
     modules::RunVehicle(VehiclePhase::kAfterStockInput,v,I,Cfg().enabled);
     modules::SoundNow(GameMs());   // one "now" for the step and its recording (vehsound.cpp stepMs)
     modules::RunVehicle(VehiclePhase::kSound,v,I,Cfg().enabled);
@@ -1288,8 +1303,10 @@ template<int I> void __fastcall InputHook(void* vehicle,std::uintptr_t hasInput,
     FrameTick();
     modules::RunVehicle(VehiclePhase::kFrame,v,I,true);
     closecombat::WalkerFrame(v);
-    QueryPerformanceCounter(&t2);
-    SlowLog(I,vehicle,t1.QuadPart-t0.QuadPart,t2.QuadPart-t1.QuadPart);
+    if(slowTimed) {
+        QueryPerformanceCounter(&t2);
+        SlowLog(I,vehicle,t1.QuadPart-t0.QuadPart,t2.QuadPart-t1.QuadPart);
+    }
 }
 
 template<int... I> struct Hooks { static constexpr InputFn table[]={&InputHook<I>...}; };

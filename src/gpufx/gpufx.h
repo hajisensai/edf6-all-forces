@@ -27,7 +27,9 @@ bool Install() noexcept;
 void Tick() noexcept;
 // Game thread. Rain reaching this listener, and nearby eave runoff (0..1).
 void RainSoundAt(const float* pos,float& uncoveredRain,float& drips) noexcept;
-// Mission shutdown (mission.cpp): our particles and the test anchor are dropped.
+// Revoke the mission tokens before the resource group is released.
+void RevokeScene() noexcept;
+// On the next preload, drop particles and the previous test anchor.
 void Reset() noexcept;
 
 // Whether Install hooked EffectGenUtil::Explosion 0x2E5ED0 (its prologue is a jump now: edf41classes' fingerprint).

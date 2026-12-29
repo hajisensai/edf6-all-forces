@@ -2,16 +2,13 @@
 // The texture owns exactly one imported interface. No process-wide map,
 // no resource lookup by stale addresses, and no outstanding NT handles.
 #pragma once
-#include "dx12_device.h"
+#include "dx12_hub.h"
 #include <dxgi1_2.h>
 
 namespace crew::post12 {
 inline constexpr GUID kSharedTexture={0x33ff8a27,0xbc8a,0x41b1,{0xa2,0x1f,0x98,0xf1,0x12,0x33,0x79,0x3b}};
 inline constexpr UINT kSharedFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-inline HMODULE Runtime12() noexcept {
-    static const HMODULE module=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module;
-}
+inline HMODULE Runtime12() noexcept {return dx12::Runtime();}
 inline bool AttachShared(ID3D11Texture2D* texture) noexcept {
     using Microsoft::WRL::ComPtr;
     if(!texture)return false;
@@ -20,15 +17,11 @@ inline bool AttachShared(ID3D11Texture2D* texture) noexcept {
     if((original.MiscFlags&kSharedFlags)!=kSharedFlags ||
        (original.MiscFlags&D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) || original.CPUAccessFlags ||
        original.SampleDesc.Count!=1 || original.Usage!=D3D11_USAGE_DEFAULT)return false;
-    const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(Runtime12(),"D3D12CreateDevice");
     ComPtr<ID3D11Device> base;
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<IDXGIAdapter> adapter;
     ComPtr<ID3D12Device> device;
     ComPtr<IDXGIResource1> shared;
     texture->GetDevice(&base);
-    if(!create || !base || FAILED(base.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
-       FAILED(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device))) ||
+    if(!base || FAILED(dx12::Hub::DeviceOf(base.Get(),device)) ||
        FAILED(texture->QueryInterface(IID_PPV_ARGS(&shared))))return false;
     HANDLE handle=nullptr;
     if(FAILED(shared->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,

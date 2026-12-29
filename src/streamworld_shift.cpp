@@ -20,8 +20,12 @@
 #include "streamworld_shift.h"
 #include "streamworld_shift_logic.h"
 #include "streamworld_shift_exposure.h"
+#include "streamworld_shift_reserve.h"
+#include "streamworld_shift_recovery.h"
 #include "streamworld_anchor.h"
 #include "streamworld_origin_limits.h"
+#include "streamworld_island_probe.h"
+#include "streamworld_island_plan.h"
 #include "streamworld_point.h"
 #include "streamworld_round_walk.h"
 #include "mission_point.h"
@@ -40,9 +44,13 @@
 #include "origin_shift.h"
 #include "objref.h"
 #include "plugin_log.h"
+#include "config.h"
+#include "host_settings.h"
+#include "gravity.h"
 #include "scene.h"
 #include "scene_object.h"
 #include <Windows.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -50,6 +58,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 namespace crew {
@@ -595,12 +604,19 @@ bool __fastcall ScriptPoint(const void* list,float* matrix,const void* name) {
     const auto stock=reinterpret_cast<bool(__fastcall*)(const void*,float*,const void*)>(pointStock[Entry]);
     if(!stock(list,matrix,name))return false;
     const auto origin=pointOrigin.load(std::memory_order_acquire);
-    if(origin) {
+    auto actor=point::Actor::none;
+    if constexpr(Entry==1) {
+        if(pointsReady.load(std::memory_order_acquire))actor=point::Caller(image,_ReturnAddress());
+    }
+    if(origin || actor!=point::Actor::none) {
         auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
         if(mgr && matrix && mgr+missionpoint::kPoints==list) {
             const float x=matrix[12],z=matrix[14];
             point::Local(origin,mgr+missionpoint::kPoints,list,matrix);
-            if(tracedOrigin.load(std::memory_order_relaxed)!=origin &&
+            if constexpr(Entry==1) {
+                if(actor!=point::Actor::none)StreamWorldSeatCreation(matrix,static_cast<unsigned>(actor),origin);
+            }
+            if(origin && tracedOrigin.load(std::memory_order_relaxed)!=origin &&
                tracedOrigin.exchange(origin,std::memory_order_relaxed)!=origin)
                 Log("SWPOINT entry=%u world_x=%.3f world_z=%.3f local_x=%.3f local_z=%.3f",Entry,x,z,matrix[12],matrix[14]);
         }
@@ -1028,7 +1044,8 @@ constexpr std::size_t kPropertySlot=29,kBodyProperty=0xDAB360,kWrapperId=0xF0,kW
 constexpr unsigned char kPropertyHead[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xDA,0x66,0x44,0x89,0x44,0x24,0x40};
 using Property=const unsigned char*(__fastcall*)(const unsigned char*,std::uint32_t,std::uint16_t,std::size_t);
 static MotionLink ObserveLink(const unsigned char* world,const unsigned char* body,std::uint32_t id,
-                              const std::vector<std::uintptr_t>& roots) noexcept {
+                              const std::vector<std::uintptr_t>& roots,bool attached=true,const void** matched=nullptr,
+                              std::uintptr_t* ownerTag=nullptr) noexcept {
     __try {
         const auto read=reinterpret_cast<Property>(image+kBodyProperty);
         const auto* slot=read(world+kWorldIface,id,0x8001,8);
@@ -1043,9 +1060,13 @@ static MotionLink ObserveLink(const unsigned char* world,const unsigned char* bo
         if(property && !Readable(property,8))return MotionLink::Unknown;
         const void* object=property ? At<const void*>(property,0) : nullptr;
         const bool listed=object && std::binary_search(roots.begin(),roots.end(),reinterpret_cast<std::uintptr_t>(object));
-        if(!body[0x88] || !(At<std::uint32_t>(body,kBodyFlags)&3u))return MotionLink::Stale;
-        return swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
-                                 At<std::uint32_t>(body,kBodyId),object,listed);
+        if((body[0x88]!=0)!=attached || !(At<std::uint32_t>(body,kBodyFlags)&3u))return MotionLink::Stale;
+        const auto state=swshift::BodyLink(world,id,At<const void*>(owner,kOwnerWorld),At<std::uint32_t>(wrapper,kWrapperId),
+                                           At<std::uint32_t>(body,kBodyId),object,listed);
+        if(matched && state==MotionLink::Listed)*matched=object;
+        if(ownerTag && (state==MotionLink::Listed || state==MotionLink::Unlisted))
+            *ownerTag=reinterpret_cast<std::uintptr_t>(object);
+        return state;
     } __except(EXCEPTION_EXECUTE_HANDLER){return MotionLink::Unknown;}
 }
 
@@ -1069,14 +1090,21 @@ static bool MotionRoots(std::vector<std::uintptr_t>& roots) {
         At<const void*>(image,kWorldVtbl+kPropertySlot*8)==image+kBodyProperty;
 }
 
+#include "streamworld_shift_dormant.inc"
+#include "streamworld_shift_standby.inc"
+#include "streamworld_shift_island.inc"
+
 // Diagnostic only. Count the active bodies independently of the scene
 // object count. Knowing that a shape has no listed parent does not make
 // it debris, nor should a sleeping fragment automatically pin a sector.
-static void ObserveMotions(unsigned char* const* holders,const float* by,std::uint32_t epoch) noexcept {
+static void ObserveMotions(islandaudit::Pending& handover,unsigned char* const* holders,const float* by,
+                           const streamworld::OriginEpoch& dest) noexcept {
+    const auto epoch=dest.epoch;
     LARGE_INTEGER start;QueryPerformanceCounter(&start);
     try {
         std::vector<std::uintptr_t> roots;
         const bool property=MotionRoots(roots);
+        islandaudit::Observe(handover,holders,by,dest,roots,property);
         for(int w=0;w<2;++w) {
             const auto* world=holders[w];
             if(!world)continue;
@@ -1130,10 +1158,12 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     FlushObjectUpdates();
-    if(done && done->observeMotions && destination)ObserveMotions(holders,by,destination->epoch);
+    islandaudit::Pending handover;
+    if(done && done->observeMotions && destination)ObserveMotions(handover,holders,by,*destination);
     Bounds bounds[2]{};
     std::vector<Kept> kept[2];
     std::vector<ShiftSample> samples[2];
+    std::vector<dormant::Sample> inactive[2];
     std::vector<WorldBox> boxes[2];
     Anchors next[2];
     RoundTargets rounds;
@@ -1141,7 +1171,7 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         if(!rounds.Collect())return false;
         for(int w=0;w<2;++w)if(holders[w]) {
             bounds[w]=BoundsOf(holders[w]);
-            if(done && destination && destination->battleBlocks>bigworld::kBattleInner)
+            if(done && destination && (done->observeJourney || destination->battleBlocks>bigworld::kBattleInner))
                 ReadShiftSamples(holders[w],by,samples[w]);
             if(from)KeepMission(holders[w],*from,by,bounds[w],anchors[w],next[w],kept[w]);
             else if(keepBox)KeepInside(holders[w],by,bounds[w],kept[w]);
@@ -1149,6 +1179,18 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         }
         if(from)PreparePlaced();
     } catch(...) { return false; }   // no memory: nothing moved yet
+    standby::Transaction reserved;
+    if(keepBox && destination && done)reserved.Begin(holders[0],by,bounds[0],done->observeJourney);
+    if(done && done->observeJourney && destination) {
+        try {
+            for(int w=0;w<2;++w)if(holders[w])
+                dormant::Before(holders[w],w,by,destination->epoch,inactive[w]);
+        } catch(...) {
+            inactive[0].clear();inactive[1].clear();
+            Log("SWDORM incomplete observation epoch=%u",destination->epoch);
+        }
+    }
+    handover.Prepare(by,rounds);
     const auto shift=reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kShiftWorld);
     Moved m;
     for(int w=0;w<2;++w) {
@@ -1162,6 +1204,8 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
         PutBack(holders[w],kept[w]);
         m.kept+=static_cast<unsigned>(kept[w].size());
         MoveWorldBoxes(holders[w],by,boxes[w]);
+        if(destination && !inactive[w].empty())dormant::After(holders[w],w,by,destination->epoch,inactive[w]);
+        if(w==0 && reserved.requested && destination)reserved.End(holders[w],by,destination->epoch);
         m.boxes+=static_cast<unsigned>(boxes[w].size());
     }
     if(from) {
@@ -1174,11 +1218,13 @@ static bool MoveEverything(const float* off,ShiftDone* done,bool keepBox,const s
     if(destination)pointOrigin.store(point::Origin(destination->x,destination->z),std::memory_order_release);
     MoveGameSide(by,m,!keepBox,rounds,done,bounds[0].hi[0]);
     TellOriginShifted(by);
+    handover.Publish(by,rounds);
     if(done) {
         done->us=UsSince(t0);done->objects=m.roots;done->rounds=m.rounds;done->kept=m.kept;done->boxes=m.boxes;
         const Oob o=OobOf(holders[0]);
         done->out=o.out;
-        if(destination && destination->battleBlocks>bigworld::kBattleInner)done->otherOut=OobOf(holders[1]).out;
+        if(destination && (done->observeJourney || destination->battleBlocks>bigworld::kBattleInner))
+            done->otherOut=OobOf(holders[1]).out;
         SayOutside(o);
     }
     return true;
@@ -1541,7 +1587,10 @@ unsigned StreamWorldEachObject(void* ctx,void(*see)(void*,const float*),bool* co
 }
 
 bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limits::Bodies& out) noexcept {
-    if(!streamworld::limits::Tier(now,HavokHalf()))return false;
+    const double half=HavokHalf();
+    if(!streamworld::ValidOrigin(now) ||
+       (now.battleBlocks ? half!=bigworld::BattleHalf(now.battleBlocks) :
+        (half!=bigworld::kStreamHalf && half!=bigworld::kPlaceHalf)))return false;
     FlushObjectUpdates();
     std::vector<std::uintptr_t> roots;
     try {if(!MotionRoots(roots))return false;}
@@ -1552,8 +1601,7 @@ bool StreamWorldBodyBounds(const streamworld::OriginEpoch& now,streamworld::limi
         const auto count=BodyCount(world);
         if(count!=At<std::uint32_t>(world,kBodyCount))return false;
         const auto bounds=BoundsOf(world);
-        for(const int j:{0,2})if(bounds.lo[j]!=-streamworld::limits::kHalf ||
-                                 bounds.hi[j]!=streamworld::limits::kHalf)return false;
+        for(const int j:{0,2})if(bounds.lo[j]!=-half || bounds.hi[j]!=half)return false;
         ++out.worlds;
         const auto* base=At<const unsigned char*>(world,kBodies);
         for(std::uint32_t i=0;i<count;++i) {
@@ -1594,7 +1642,11 @@ bool StreamWorldCarPose(unsigned char* car,double* local,float* yaw) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+namespace {
+#include "streamworld_shift_recovery.inc"
+}
 void StreamWorldShiftTick() noexcept {
+    recover::Poll();
     if(run.phase==Phase::kIdle && creepRun.phase==CreepPhase::kIdle && creepPending.load(std::memory_order_acquire)) {
         creepPending.store(false,std::memory_order_release);
         creepRun.phase=CreepPhase::kScene;creepRun.since=GameMs();
@@ -1619,11 +1671,22 @@ void StreamWorldShiftTick() noexcept {
 }
 
 void ResetStreamWorldShift() noexcept {
+    if(recover::watch.active)recover::Finish("scene_ended");
+    else recover::Finish(nullptr);
     pointOrigin.store(0,std::memory_order_release);
     tracedOrigin.store(0,std::memory_order_relaxed);
     if(run.phase!=Phase::kIdle)Log("SWSHIFT stop: the mission ended during the run");
     run=Run{};
     CreepStop(creepRun.phase!=CreepPhase::kIdle ? "the mission ended during the run" : nullptr);
+}
+// DeckPoint calls the existing lookup through a different return site,
+// so the original direct caller and this path are mutually exclusive.
+extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_EarthFriendPointV1(const void* list,float* pose) noexcept {
+    if(!list || !pose || !pointsReady.load(std::memory_order_acquire))return;
+    const auto* mgr=At<const unsigned char*>(image,missionpoint::kMissionMgr);
+    if(!mgr || mgr+missionpoint::kPoints!=list)return;
+    StreamWorldSeatCreation(pose,static_cast<unsigned>(point::Actor::friendUnit),
+                            pointOrigin.load(std::memory_order_acquire));
 }
 }  // namespace crew
 
@@ -1632,6 +1695,11 @@ void ResetStreamWorldShift() noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_ProbeGunnersOffV1() { return creep::Off(creep::kAutoTurret); }   // aimlink.h kGunnersOff
 
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_StreamWorldShiftV1(const char* args) {
+    if(args && !std::strcmp(args,"recovery")) {
+        crew::recover::requested.store(true,std::memory_order_release);
+        crew::Log("SWRECOVER requested read_only=1");
+        return true;
+    }
     if(args && !std::strcmp(args,"creep")) {   // the creeping tank probe
         crew::creepPending.store(true,std::memory_order_release);
         crew::Log("SWCREEP request queued");

@@ -1,4 +1,8 @@
 #include "wind_runtime.h"
+#include "wind_canopy.h"
+#include "netprobe.h"
+#include "aircraft_class.h"
+#include <atomic>
 #include "config.h"
 #include "edf_layout.h"
 #include "firstperson.h"
@@ -30,7 +34,8 @@ struct Motion {
     wind::Vec velocity{};
     ULONGLONG frame=0;
     std::uint32_t history=0;
-    bool vent=false,pressed=true,sampled=false;
+    wind::Canopy canopy{};
+    bool sampled=false,bindingReported=false;
 };
 Motion listenerMotion[wind::kEars]{};
 std::uint32_t generation=0,nextHistory=0;
@@ -60,8 +65,16 @@ wind::Vec Follow(Motion& m,const unsigned char* owner,const unsigned char* rider
     m.frame=now;std::memcpy(m.last,at,sizeof(m.last));
     return m.velocity;
 }
-bool VentPressed() noexcept {
-    const int key=Cfg().windCanopyKey;
+std::atomic<edf::AsyncKeyFn> canopyProbe{nullptr};
+template<class Fn> bool SuppliedBy(HMODULE module,Fn fn) noexcept {
+    HMODULE actual=nullptr;
+    LPCWSTR address=nullptr;
+    static_assert(sizeof(address)==sizeof(fn));
+    std::memcpy(&address,&fn,sizeof(address));
+    return module && fn && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,address,&actual) && actual==module;
+}
+bool VentPressed(int key) noexcept {
     if(key<=0 || key>255)return false;
     DWORD pid=0;GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
     return pid==GetCurrentProcessId() && (edf::AsyncKey(key)&0x8000)!=0;
@@ -113,7 +126,7 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
     if(!(width>.1f && depth>.1f && width<4.f && depth<4.f))return false;
     listener.right=listener.right*(1.f/width);listener.front=listener.front*(1.f/depth);
     float at[3]{pos[0],pos[1]+1.45f,pos[2]};
-    bool aircraft=false;
+    bool aircraft=false,cockpit=false;
     if(vehicle) {
         // Dedicated player wings have their own factory. Legacy bodies
         // and boardable NPC jets share the same air stream.
@@ -123,13 +136,21 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
                           Cfg().jetSoundVolume>0 && Cfg().jetSoundAirVolume>0;
         // The mounted sight cue belongs to PlayerHuman (sightzoom.cpp
         // Current). A passenger sharing this hull can still look outside.
-        const bool cockpit=FirstPersonVehicleView(vehicle,seat) ||
-                           (SightZoomMounted(vehicle) && human==PlayerHuman());
-        const bool pressed=i==0 && VentPressed();
-        if(pressed && !m.pressed && !MapHoldsKeys() && !GamePaused()) {
-            m.vent=!m.vent;Log("WIND acoustic canopy %s",m.vent ? "open" : "closed");
+        cockpit=FirstPersonVehicleView(vehicle,seat) || (SightZoomMounted(vehicle) && human==PlayerHuman());
+        const auto source=canopyProbe.load(std::memory_order_acquire);
+        const bool armed=source && source==edf::asyncKeySource.load(std::memory_order_acquire) &&
+            Cfg().debug && Cfg().gpuFxProbe && !std::strcmp(Cfg().testBoardVehicle,aircraft::kVehicleClass);
+        const bool pilot=armed && i==0 && seat==0 && human==PlayerHuman() && kind==PluginBody::playerJet &&
+                         aircraft::PlayerMark(BodyMark(vehicle));
+        const bool offline=pilot && cockpit && ConfirmedOfflineSession();
+        const int key=wind::CanopyKey(Cfg().windCanopyKey,armed,offline,pilot,cockpit);
+        if(offline && !m.bindingReported) {
+            Log("WIND canopy binding saved=0x%X selected=0x%X v=%p seat=%u mark=%.0f",Cfg().windCanopyKey,key,vehicle,seat,BodyMark(vehicle));
+            m.bindingReported=true;
         }
-        m.pressed=pressed;
+        if(m.canopy.Update(i==0 && VentPressed(key),[]() noexcept {return !MapHoldsKeys() && !GamePaused();}))
+            Log("WIND acoustic canopy %s v=%p seat=%u cockpit=%d key=0x%X probe=%d",
+                m.canopy.open ? "open" : "closed",vehicle,seat,int(cockpit),key,int(offline));
         if(cockpit) {
             RideView view{};float eye[3]{};
             const bool marked=VehicleEye(human,eye,&view) && view.vehicle==vehicle && view.seat==int(seat);
@@ -140,7 +161,7 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
             const char* name=VehicleClassName(vehicle);
             const bool open=seatAir==SeatAir::open || (seatAir!=SeatAir::remote && name &&
                 (std::strstr(name,"Bike") || std::strstr(name,"Sidecar")));
-            listener.openness=open || m.vent ? 1.f : (std::max)(Cfg().windCanopy,(kind==PluginBody::none && IsHelicopter(vehicle)) || (aircraft && PlayerRotorCraft(vehicle)) ? .14f : 0.f);
+            listener.openness=open || m.canopy.open ? 1.f : (std::max)(Cfg().windCanopy,(kind==PluginBody::none && IsHelicopter(vehicle)) || (aircraft && PlayerRotorCraft(vehicle)) ? .14f : 0.f);
         }
     }
     auto field=gpufx::WindAt(at,human,vehicle);
@@ -150,9 +171,10 @@ bool HearOne(unsigned char* human,const float* cam,unsigned i,wind::Cue& out,boo
         if(!Cfg().jetSoundWind)out.gust=out.edge=out.wake=0.f;
     }
     if(report)Log("WIND listener=%u air=%.2f,%.2f,%.2f gpu=%d excess=%.1f velocity=%.1f rel=%.2f rho=%.3f q=%.1f "
-        "side=%.2f front=%.2f open=%.2f aircraft=%d blast=%.2f wake=%.2f fire=%.2f roof=%.2f rain=%.2f window=%.3f",
+        "side=%.2f front=%.2f open=%.2f aircraft=%d blast=%.2f wake=%.2f fire=%.2f roof=%.2f rain=%.2f window=%.3f cockpit=%d vent=%d seat=%u vehicle=%p",
         i,field.air.x,field.air.y,field.air.z,int(field.sampled),field.excess,listener.velocity.Speed(),out.speed,
-        out.rho,out.q,out.side,out.front,listener.openness,int(aircraft),out.pressure,out.wake,out.heat,field.roof,out.rain,field.opening);
+        out.rho,out.q,out.side,out.front,listener.openness,int(aircraft),out.pressure,out.wake,out.heat,field.roof,out.rain,field.opening,
+        int(cockpit),int(m.canopy.open),seat,vehicle);
     return true;
 }
 void Collect(wind::Frame& f) noexcept {
@@ -177,6 +199,26 @@ void Collect(wind::Frame& f) noexcept {
     if(report)lastReport=GameMs();
 }
 } // namespace
+// OfflineRunV1 is a pre-launch fact: HQ consumes its pending mission
+// row. Capture it only during V2 input handoff. Recheck live offline
+// status on the game thread before selecting a key. Never seed a save.
+void WindInputSourceChanged() noexcept {
+    canopyProbe.store(nullptr,std::memory_order_release);
+    wchar_t requested[4]{};
+    if(GetEnvironmentVariableW(L"EDF6_TEST_CANOPY_KEY",requested,4)!=3 ||
+       requested[0]!=L'2' || requested[1]!=L'1' || requested[2]!=L'9')return;
+    const auto driver=GetModuleHandleW(L"EDF6Autopilot.dll");
+    const auto key=edf::asyncKeySource.load(std::memory_order_acquire);
+    const bool virtualInput=SuppliedBy(driver,key) &&
+        SuppliedBy(driver,edf::foregroundSource.load(std::memory_order_acquire)) && SuppliedBy(driver,edf::PadSource());
+    const auto address=driver ? GetProcAddress(driver,"EDF6Autopilot_OfflineRunV1") : nullptr;
+    bool(__cdecl* offlineLaunch)() noexcept=nullptr;
+    static_assert(sizeof(offlineLaunch)==sizeof(address));
+    std::memcpy(&offlineLaunch,&address,sizeof(offlineLaunch));
+    const bool offline=virtualInput && offlineLaunch && offlineLaunch();
+    if(offline)canopyProbe.store(key,std::memory_order_release);
+    Log("WIND canopy probe virtual=%d offlineLaunch=%d",int(virtualInput),int(offline));
+}
 void ResetWind() noexcept {
     for(auto& m:listenerMotion)m={};
     for(auto& jet:wind::flight)jet={};
@@ -195,7 +237,7 @@ void WindTick() noexcept {
     if(GamePaused()) {
         // Preserve the pilot's acoustic canopy choice across the pause.
         if(streamActive){audio::SubmitWind({});streamActive=false;++generation;}
-        for(auto& m:listenerMotion){m.frame=0;m.pressed=true;}
+        for(auto& m:listenerMotion){m.frame=0;m.canopy.held=true;}
         return;
     }
     tracking=true;

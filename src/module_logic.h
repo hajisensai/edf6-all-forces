@@ -58,6 +58,7 @@ enum class VehiclePhase : std::uint8_t {
 enum Flags : std::uint8_t {
     kNone=0,
     kRunsWhenDisabled=1,   // vehicle pass: runs with the plugin off too (it gives back what it changed, or it is a clock)
+    kOncePerFrame=2,       // vehicle pass: global once-per-frame tick run from vehicle input (skip SEH on remaining vehicles)
 };
 
 // The registry's rules over a table of rows (`.id`, `.stateless`) and the passes' entries (`.id`, `.phase`).

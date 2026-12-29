@@ -3,6 +3,11 @@
 // are used. No calls into the game and no dummy physics conversion.
 #include "streamworld_fringe.h"
 #include "streamworld_impact.h"
+#include "streamworld_island_route.h"
+#include "streamworld_island_floor.h"
+#include "streamworld_island_residence.h"
+#include "fuze.h"
+#include "terrain_blast_queue.h"
 #include "streamworld_round_walk.h"
 #include <array>
 #include <chrono>
@@ -36,7 +41,10 @@ template<class T> void Put(unsigned char* at,std::size_t off,T value) noexcept {
     std::memcpy(at+off,&value,sizeof(value));
 }
 bool Readable(const void* p,std::size_t){return p && p!=unreadable;}
-bool Bursts(const unsigned char* core) {return At<float>(core,kCoreBurst)>0;}
+bool Bursts(const unsigned char* core) {
+    return (At<std::uint32_t>(core,kCoreFlags)&fuze::kAreaOnHit) || At<float>(core,kCoreBurst)>0.f ||
+           At<float>(core,kCoreBlast)>0.f;
+}
 // A held generation stands in for the native weak control block.
 struct ObjRef {
     const void* object=nullptr;
@@ -128,6 +136,9 @@ void Reset(std::size_t count) {
     auto* previous=head;
     for(auto& f:fixtures) {
         Put(previous,0,f.node);Put(f.node,kNodeCore,f.body+kBulletCore);
+        Put(f.body+kBulletCore,kCoreFlags,std::uint32_t{0x610});
+        Put(f.body+kBulletCore,volley::kContactStep,std::uint8_t{1});
+        Put(f.body+kBulletCore,volley::kFlightLife,std::int32_t{2400});
         f.Place(100,50,350,550,-10,0);
         previous=f.node;
     }
@@ -164,6 +175,110 @@ void Salvo() {
     Reset(1);windowHalf=2148;
     fixtures[0].Place(2051,.01f,300,1,-10,0);Collect();
     Check(taken==1,"landed outside physical tile cover this step");
+}
+void DeferredSweeps() {
+    for(int fault=0;fault<14;++fault) {
+        Reset(1);fullyLoaded=false;
+        auto& f=fixtures.front();
+        auto* core=f.body+kBulletCore;
+        const auto step=[&](unsigned age,bool pending,float from,float to) {
+            f.Place(float(100.+age*2.-origin.x),to,float(176.-origin.z),120,-240,0);
+            Put(core,volley::kFlightAge,age);
+            Put(core,volley::kContactStep,static_cast<unsigned char>(!pending));
+            Put(core,volley::kLastCast,float((pending ? 100. : 100.+age*2.)-origin.x));
+            Put(core,volley::kLastCast+4,from);
+            Put(core,volley::kLastCast+8,float(176.-origin.z));
+            Collect();
+        };
+        // Original 0x233BD0 and 0x235D50: age changes even when
+        // +BC4 suppresses the cast, and a shift moves both endpoints.
+        step(0,true,2.f,2.f);
+        step(1,true,2.f,-2.f);
+        Check(!taken && volley::totals.swept==0,"no speculative blast before the first native cast");
+        origin={-24576.,0.,6144.};
+        switch(fault) {
+        case 1:Put(f.body,0x30,std::uint32_t{2});break;
+        case 2:++mapLoads;break;
+        case 3:Put(core,kCoreFlags,std::uint32_t{0x600});break;
+        case 4:Put(core,volley::kIgnoreFlight,std::uint8_t{1});break;
+        case 5:unreadable=core+volley::kLastCast;break;
+        case 6:Put(core,kCoreFlags,std::uint32_t{0x8610});break;
+        default:break;
+        }
+        step(fault==7 ? 5u : 2u,true,fault==8 ? 3.f : 2.f,-6.f);
+        Check(!taken && volley::totals.swept==0,"a second deferred step cannot claim an untested contact");
+        Put(core,kCoreFlags,std::uint32_t{0x610});
+        Put(core,volley::kIgnoreFlight,std::uint8_t{0});unreadable=nullptr;
+        if(fault==9)Put(core,0x6D8,std::uint64_t{1});
+        if(fault==10)Put(core,0x7B8,std::uint64_t{1});
+        if(fault==11)resident.insert({0,0});
+        if(fault==12)Put(core,volley::kFlightKind,std::uint32_t{1});
+        step(3,false,fault==13 ? -6.f : -10.f,-10.f);
+        Check(taken==(fault ? 0 : 1),"only an issued same-generation completed cast is eligible");
+        if(!fault)Check(volley::totals.swept==1,"the full three-step cast delivered a single terrain contact");
+    }
+    Reset(1);windowHalf=2148;fullyLoaded=false;
+    auto* core=fixtures[0].body+kBulletCore;
+    Put(core,volley::kContactStep,std::uint8_t{0});
+    fixtures[0].Place(2140,4,300,1000,-10,0);
+    std::memcpy(core+volley::kLastCast,core+kCorePos,12);
+    Collect();
+    Check(taken==0,"the outermost origin also waits for the native cast");
+    fixtures[0].Place(2156,-2,300,1000,-10,0);
+    Put(core,volley::kFlightAge,1);Collect();
+    Check(taken==0,"an unresolved exterior sweep cannot create a crater early");
+    fixtures[0].Place(2172,-4,300,1000,-10,0);
+    std::memcpy(core+volley::kLastCast,core+kCorePos,12);
+    Put(core,volley::kFlightAge,2);Put(core,volley::kContactStep,std::uint8_t{1});
+    Collect();Collect();
+    Check(taken==1 && volley::totals.recovered==1,"deferred exterior impact is taken exactly once after the cast");
+}
+void Fuzes() {
+    for(const bool edge:{false,true}) {
+        for(int type=0;type<17;++type) {
+            Reset(1);windowHalf=2148;fullyLoaded=false;
+            auto& f=fixtures.front();
+            auto* core=f.body+kBulletCore;
+            if(edge)f.Place(2140,4,300,1000,-10,0);
+            else {f.Place(100,2,100,120,-240,0);Collect();Put(core,volley::kFlightAge,1);f.Place(102,-2,100,120,-240,0);}
+            switch(type) {
+            case 0:Put(core,kCoreFlags,fuze::HitFlags(0x610,true,false));break;
+            case 1:Put(core,kCoreFlags,std::uint32_t{0x630});break;
+            case 2:Put(core,kCoreFlags,std::uint32_t{0x620});break;
+            case 3:Put(core,kCoreFlags,std::uint32_t{0x610});Put(core,0xB04,2);break;
+            case 4:Put(core,0xB04,3);break;
+            case 5:Put(core,0x6D8,std::uint64_t{1});break;
+            case 6:Put(core,0x7B8,std::uint64_t{1});break;
+            case 7:Put(core,0xB00,1);break;
+            case 8:Put(core,kCoreDamage,NAN);break;
+            case 9:Put(core,kCoreDamage,0.f);break;
+            case 10:Put(core,kCoreBurst,NAN);break;
+            case 11:Put(core,kCoreBurst,0.f);Put(core,kCoreBlast,24.f);break;
+            case 12:Put(core,kCoreBurst,1001.f);break;
+            case 13:Put(core,volley::kFlightLife,1);break;
+            case 14:Put(core,volley::kFlightAge,-1);break;
+            case 15:Put(core,0xB04,3);Put(core,kCoreFlags,std::uint32_t{0x650});break;
+            default:break;
+            }
+            const auto before=f;
+            Collect();
+            Check(taken==(type>=15 ? 1 : 0),"only the native on-impact route receives a terrain delivery");
+            if(type<15)Check(!std::memcmp(&before,&f,sizeof f) && !volley::flights.Size(),
+                              "native timer, disarmed missile, prior contact and invalid state kept untouched");
+        }
+    }
+    Reset(1);fullyLoaded=false;
+    auto& f=fixtures[0];
+    auto* core=f.body+kBulletCore;
+    f.Place(100,2,100,120,-240,0);f.Lock(-11200,12350);
+    Put(core,kCoreFlags,fuze::HitFlags(0x610,true,false));
+    Check(Includes(Collect(),-11200,12350) && !volley::flights.Size(),"unarmed missile still requests the native target");
+    Put(core,kCoreFlags,fuze::HitFlags(0x610,true,true));Put(core,volley::kFlightAge,1);
+    f.Place(102,-2,100,120,-240,0);Collect();
+    Check(!taken,"arming cannot retroactively claim an earlier unarmed sweep");
+    Put(core,volley::kFlightLife,2);
+    Check(volley::BeforeExpiry(core,0x610,1./60.) && !volley::BeforeExpiry(core,0x610,1.01/60.) &&
+          volley::BeforeExpiry(core,0x410,1.),"last step reaches collision before expiry, disabled stock age remains native");
 }
 void Sweep() {
     Reset(37);
@@ -426,6 +541,138 @@ void Unloaded() {
     Check(taken==1000 && !volley::flights.Size(),"one delivery per shot without a pool limit");
     std::printf("collector  1000 shots, resident %.1f us, unloaded %.1f us (synthetic)\n",covered,gap);
 }
+void BlastDeliveries() {
+    namespace batch=terraindig::blast;
+    using R=batch::Result;
+    batch::Recent recent;
+    std::vector<unsigned> pending;
+    unsigned char packet[144]{},inner[144]{};
+    terraindig::Seen key{packet,{400.f,0.f,-12.f},200};
+    terraindig::Seen other{inner,{400.f,0.f,-12.f},200};
+    auto add=[&](const terraindig::Seen& hit,unsigned index){return batch::Record(pending,recent,index,hit);};
+    for(unsigned i=0;i<1024;++i) {
+        batch::Dispatch shot(packet); // same stack address, same centre, distinct real calls
+        Check(add(key,i)==R::Added && shot.accepted,"new arrival atomically records its own crater");
+        Check(add(key,i)==R::Duplicate,"a second callback of this one shot is not a new delivery");
+    }
+    Check(recent.Size()==0 && !batch::Dispatch::Current(packet) && pending.size()==1024,
+          "no address of a returning dispatcher remains after its call");
+    pending.clear();
+    {
+        batch::Dispatch outer(packet);
+        Check(add(key,0)==R::Added,"outer impact");
+        Check(add(other,1)==R::Added && add(other,1)==R::Duplicate,"unrelated native event still uses the stock key");
+        {
+            batch::Dispatch nested(inner);
+            Check(add(other,2)==R::Added && add(key,0)==R::Duplicate,"nested effect preserves the outer identity");
+            Check(add(other,2)==R::Duplicate,"nested receipt exact once");
+        }
+        Check(add(key,0)==R::Duplicate && !batch::Dispatch::Current(inner),"outer receipt restored");
+    }
+    Check(pending==std::vector<unsigned>({0,1,2}),"dispatch order and distinct nested effects");
+    pending.clear();recent.clear();
+    std::array<unsigned,2048> identities{};
+    for(unsigned i=0;i<identities.size();++i) {
+        key.gdi=&identities[i];key.centre[0]=float(i)*32.f;
+        Check(add(key,i)==R::Added && add(key,i)==R::Duplicate,"ordinary same-frame duplicate removed after old 256 limit");
+    }
+    Check(recent.Size()==identities.size() && pending.size()==identities.size(),"no ordinary events trimmed to a fixed count");
+    recent.Each([](terraindig::Seen& item){item.centre[0]-=24576.f;});
+    key.centre[0]-=24576.f;
+    Check(add(key,42)==R::Duplicate,"origin translation preserves duplicate identity");
+    key.centre[2]+=1.f;
+    Check(add(key,4333)==R::Added,"distinct stock contact on the same frame");
+    ++key.frame;
+    Check(add(key,4334)==R::Added,"identical point on next step retained");
+    recent.Expire(201);
+    Check(recent.Size()==2050 && add(key,99)==R::Duplicate,"adjacent step still available after expiry");
+    recent.Expire(202);
+    Check(recent.Size()==1 && add(key,99)==R::Duplicate,"old frame expired without disturbing the survivor");
+    recent.Expire(203);
+    Check(!recent.Size(),"no stale receipt after two frames");
+    recent.clear();pending.clear();
+    struct FailQueue:std::vector<unsigned> {
+        void push_back(unsigned v) {std::vector<unsigned>::push_back(v);throw std::bad_alloc{};}
+    } failed;
+    Check(batch::Record(failed,recent,1u,key)==R::NoMemory && failed.empty() && !recent.Size(),
+          "partial allocation rolls back queue and ordinary identity");
+    {
+        batch::Dispatch guard(key.gdi);
+        Check(batch::Record(failed,recent,1u,key)==R::NoMemory && failed.empty() && !guard.accepted,
+              "allocation failure does not reserve a returning receipt");
+        Check(add(key,9)==R::Added && add(key,9)==R::Duplicate,"retry succeeds once without a stale claim");
+    }
+    pending.clear();recent.clear();
+    Check(add(key,11)==R::Added && recent.Size()==1,"scene changed, addresses can safely recur");
+    {
+        batch::Dispatch missing(packet);
+        Check(!missing.Handled(),"no callback leaves a terrain-only fallback available");
+        missing.suppressed=true;key.gdi=packet;
+        Check(missing.Handled() && add(key,12)==R::Duplicate,"a deliberate terrain mute must never be replayed");
+    }
+    // Project a full simultaneous salvo through the actual edit index.
+    // The first shot cannot claim the next one's identical stack GDI.
+    for(bool reuse:{false,true}) {
+        pending.clear();recent.clear();
+        sw::Edits ground;ground.SetBase(std::make_shared<Terrain>());
+        for(unsigned i=0;i<1024;++i) {
+            key.gdi=reuse ? static_cast<const void*>(packet) : static_cast<const void*>(&identities[i]);
+            key.centre[0]=reuse ? 0.f : float(i)*32.f;
+            batch::Dispatch scope(reuse ? packet : nullptr);
+            Check(add(key,i)==R::Added && add(key,i)==R::Duplicate,"one recipient for every genuine arrival");
+        }
+        terraindig::Blast b{};b.radius=13.f;b.damage=40.f;b.demolitionFlags=1;
+        const auto depth=terraindig::CentreDepth(b,{},0);
+        const auto gap=[](sw::BlockKey){return false;};
+        for(unsigned id:pending) {
+            const double x=reuse ? 0. : double(id)*32.;
+            Check(sw::impact::ReachesCold(ground,0.,x,0.,0.,b.radius,gap) &&
+                  ground.Apply({id+1,0,x,0.,b.radius,depth}),"every measured ground contact delivered into the index once");
+        }
+        Check(ground.Count()==1024 && ground.Dig(reuse ? 0. : 1023.*32.,0.)>0.,"last contact beyond the old 256 ceiling reached the terrain");
+    }
+}
+void ColdArrival() {
+    struct Ground final:sw::Terrain {
+        double At(double x,double z) const noexcept override{return 5824.+.02*x+.03*z;}
+        bool Native(double x,double) const noexcept override{return x>=128.;}
+        double BlockLift(const sw::BlockKey& key) const noexcept override{return key.x<0 ? 1664. : 2048.;}
+    };
+    sw::Edits ground;
+    ground.SetBase(std::make_shared<Ground>());
+    Check(ground.Apply({1,0,-4.,-4.,17.,4.}),"prior cold crater");
+    struct Slot {sw::BlockKey at;bool live;const std::uint16_t* storage;float bodyY;};
+    std::array<sw::BlockBuild,4> floor;
+    std::vector<Slot> tiles;
+    constexpr double datum=4050.5;
+    for(int x=-1;x<=0;++x)for(int z=-1;z<=0;++z) {
+        auto& block=floor[tiles.size()];
+        sw::BuildBlock(ground,{x,z},datum,block);
+        tiles.push_back({block.key,true,block.q.data(),float(sw::kBodyY+block.heightShift)});
+    }
+    const auto onlyCold=[](sw::BlockKey){return false;};
+    const auto hot=[](sw::BlockKey){return true;};
+    for(int i=-24;i<=24;++i)for(int j=-9;j<=9;++j)for(double r:{2.2,5.,38.}) {
+        const double x=i*2.701,z=j*2.523,y=5824.+j*1.82;
+        const bool real=sw::fringe::ReachesPool(tiles,nullptr,datum,x,y,z,r);
+        Check(real==sw::impact::ReachesCold(ground,datum,x,y,z,r,onlyCold),
+              "actual area reaches the same cold and built samples, including lift and edited seams");
+    }
+    Check(!sw::impact::ReachesCold(ground,datum,222.,5824.,22.,21.,onlyCold),"authored area is not claimed");
+    Check(!sw::impact::ReachesCold(ground,datum,0.,5824.,0.,9.,hot),"a loaded blast does not receive a second delivery");
+    Check(!sw::impact::ReachesCold(ground,datum,-4.,6000.,-4.,2.,onlyCold),"an elevated explosion has no ground contact");
+    sw::FarShell timer{-4.,-4.,20.,1.,100,5824.,2.f,1};
+    const sw::Origin rebased{32768.,datum,-24576.};
+    float centre[4]{};
+    sw::FarCentre(timer,rebased,centre);
+    Check(sw::impact::ReachesCold(ground,datum,centre[0]+rebased.x,centre[1]+datum,centre[2]+rebased.z,timer.radius,onlyCold),
+          "timer uses the actual world centre after an origin change");
+    sw::FarQueue<sw::FarShell> due;
+    Check(due.Push(timer) && due.Push(timer) && due.TakeDue(99).empty() && due.TakeDue(100).size()==2 &&
+          due.TakeDue(100).empty(),"same-time distinct arrivals delivered once each");
+    Check(due.Push(timer),"late arrival queued");
+    due.Clear();Check(due.TakeDue(101).empty(),"mission exit cancels pending impacts");
+}
 void TerrainSweep() {
     namespace contact=sw::impact;
     struct TestLand final:sw::Terrain {
@@ -481,9 +728,183 @@ void TerrainSweep() {
     }
     std::printf("sweep      %u/2500 first impacts matched dense reference\n",matched);
 }
+void FloorDelivery() {
+    namespace region=sw::islands;
+    sw::Window window{{0.,0.,0.},261220.,100.};
+    std::array<region::Area,4> areas;
+    for(unsigned i=0;i<4;++i) {
+        areas[i].size=1;
+        areas[i].x=i%2 ? 204800. : -204800.;
+        areas[i].z=i>=2 ? 204800. : -204800.;
+    }
+    region::Residence staged;
+    sw::FootingScan flat;
+    sw::Occupancy excess;
+    for(unsigned i=0;i<8192;++i) {
+        const auto index=i%4;
+        const auto& area=areas[index];
+        const double x=area.x+(i%17)*sw::kBlock-(i%3==0 ? .015625 : 0.);
+        const double z=area.z-(i%13)*sw::kBlock+(i%7==0 ? .015625 : 0.);
+        const bool playing=i%67==0;
+        const bool absent=i%37==0;
+        flat.Add(excess,window,x,z,playing);
+        staged.Push(window,x,z,playing,absent ? region::kLimit : index,absent ? nullptr : &area,i%13==0);
+    }
+    auto expected=excess;
+    flat.Materialize(expected);
+    Check(expected.actors.size()>64 && !expected.players.empty(),"crowd exercises the same overflow path");
+    Check(staged.Commit(window,flat,excess) && staged.groups==4 && staged.plain && staged.riders &&
+          staged.routed+staged.plain==8192,"all actor claims retain their source priority");
+    flat.Materialize(excess);
+    Check(expected.actors==excess.actors && expected.players==excess.players,"regional and ordinary physical occupancy agree");
+    sw::FootingScan original;
+    sw::Occupancy none;
+    original.Add(none,window,-.125,0.,true);
+    region::Residence changed;
+    changed.Push(window,-.125,0.,false,0,&areas[0],false);
+    Check(!changed.Commit(window,original,none) && changed.invalid && original.count==1 && original.rows[0].player,
+          "never downgrade an occupied player's floor");
+    region::Residence bad;
+    auto shifted=areas[1];shifted.x+=.001;
+    bad.Push(window,-.125,0.,true,1,&shifted,false);
+    Check(!bad.Commit(window,original,none) && bad.invalid && original.rows[0].key.x==-1,"non-grid anchor refused");
+    region::Residence empty;
+    empty.Push(window,900000.,10.,true,3,&areas[3],false);
+    Check(!empty.Commit(window,original,none) && original.count==1,"outside actor cannot displace an active resident");
+}
+void FloorChecks() {
+    namespace hk=terraindig::hk;
+    namespace ledger=sw::islands;
+    using Reason=ledger::Floor;
+    alignas(16) unsigned char arena[2048]{};
+    auto *body=arena,*root=arena+256,*first=arena+384,*leaf=arena+640,*geometry=arena+896;
+    const void* storage=arena+1024;
+    const void* geometryTable=arena+1216;
+    const std::uint32_t id=0xC4000005u;
+    Put<std::uint32_t>(body,0x50,id);
+    Put<std::uint32_t>(body,0x54,1);
+    body[0x88]=1;
+    Put<const void*>(body,0x78,root);
+    const float at[]={-258048.f,-100.f,2048.f};
+    std::memcpy(body+0x30,at,sizeof at);
+    root[hk::kShapeType]=hk::kTypeCompound;
+    root[hk::kShapeDispatch]=hk::kDispatchComposite;
+    root[hk::kShapeKeyBits]=2;
+    Put<std::int32_t>(root,hk::kCompoundCount,2);
+    Put<std::int64_t>(root,hk::kCompoundRel,first-(root+hk::kCompoundRel));
+    const auto instance=[&](unsigned index,unsigned flags) {
+        auto* entry=first+index*hk::kInstanceSize;
+        Put<std::uint16_t>(entry,hk::kInstanceFlags,static_cast<std::uint16_t>(flags));
+        Put<std::int64_t>(entry,hk::kInstanceShape,leaf-(entry+hk::kInstanceShape));
+    };
+    instance(0,hk::kInstanceEnabled);
+    instance(1,0);
+    Put<const void*>(leaf,0x48,geometry);
+    Put<const void*>(geometry,0,geometryTable);
+    Put<const void*>(geometry,0x18,storage);
+    const auto readable=[&](const void* p,std::size_t bytes){
+        const auto* a=static_cast<const unsigned char*>(p);
+        return a>=arena && a<arena+sizeof arena && bytes<=std::size_t(arena+sizeof arena-a);
+    };
+    const auto status=[&](const unsigned char* observed){
+        return ledger::CheckFloor(body,id,observed,leaf,storage,geometryTable,at,readable);
+    };
+    Check(At<const void*>(body,0x78)!=leaf && status(root)==Reason::Valid,"resolved area owns its nested field");
+    Check(status(leaf)==Reason::Root,"a leaf does not identify its enclosing body");
+    instance(0,0);
+    Check(status(root)==Reason::Leaf,"disabled shape is not a published floor");
+    instance(0,hk::kInstanceEnabled|hk::kInstanceFree);
+    Check(status(root)==Reason::Leaf,"retired instance");
+    instance(0,hk::kInstanceEnabled);
+    instance(1,hk::kInstanceEnabled);
+    Check(status(root)==Reason::Leaf,"more than one possible physical tile");
+    instance(1,0);
+    instance(0,hk::kInstanceEnabled|hk::kInstanceTranslated);
+    Put<float>(first,hk::kInstancePos,.054f);
+    Check(status(root)==Reason::Transform,"sub-block offset cannot round away near the limit");
+    instance(0,hk::kInstanceEnabled);
+    Put<const void*>(geometry,0x18,arena+1026);
+    Check(status(root)==Reason::Storage,"replaced field storage");
+    Put<const void*>(geometry,0x18,storage);
+    Put<std::uint32_t>(body,0x50,id^0x01000000u);
+    Check(status(root)==Reason::Generation,"another generation in the same slot");
+    Put<std::uint32_t>(body,0x50,id);
+    Put<float>(body,0x30,at[0]+1024.f);
+    Check(status(root)==Reason::Origin,"moved tile cannot answer its prior publication");
+    Put<float>(body,0x30,at[0]);
+    Put<const void*>(body,0x78,leaf);
+    Check(status(leaf)==Reason::Valid,"the same direct field is also a valid root");
+    const float park[]={-2560.f,-2400.f,-512.f};
+    const float displaced[]={-3584.f,-2400.f,512.f};
+    std::vector<std::uint16_t> cold(sw::kSamples*sw::kSamples,117);
+    Check(ledger::Parked(park,park,0.,0.,cold.data(),117),"original cold physical slot");
+    Check(ledger::Parked(displaced,park,1024.,-1024.,cold.data(),117),"physically shifted cold slot");
+    Check(!ledger::Parked(displaced,park,0.,-1024.,cold.data(),117),"unexplained partial displacement");
+    Check(!ledger::Parked(at,at,0.,0.,cold.data(),117),"a spawn-height body is no park");
+    cold.back()=118;
+    Check(!ledger::Parked(park,park,0.,0.,cold.data(),117),"even the last sample must be the untouched underlay");
+}
+void RouteChecks() {
+    namespace route=sw::route;
+    using Id=route::Id;
+    route::Scratch scratch;
+    constexpr sw::BlockKey base{-1,0};
+    constexpr Id first=0xb0000001u;
+    const auto domain=[](Id id,sw::BlockKey& target) {
+        if(id<first || id>first+63)return false;
+        target={-1+int((id-first)%4)*1000,0};
+        return true;
+    };
+    const Id initial[]={first+1,first,first+2,first+1};
+    unsigned calls=0;
+    const auto tie=[&](sw::BlockKey key,const Id* ids,unsigned n,route::Hit& hit) {
+        if(++calls==1)Check(key==base,"resolve the launcher first");
+        Check((key.x==999 && n==2 && ids[0]==ids[1]) || (key.x!=999 && n==1),"duplicate bodies retained");
+        hit={ids[0],0.5f};
+        return true;
+    };
+    const auto tied=route::Closest(initial,4,base,scratch,domain,tie);
+    Check(tied.complete && tied.domains==3 && tied.contacts==3 && tied.foreign==2 &&
+          tied.closest.id==initial[0] && tied.ties==2 && tied.seen==4 && tied.destination.x==999,
+          "earliest native ID on cross-domain exact fraction ties");
+    const Id stale[]={first,first+0x1000000u};
+    Check(!route::Closest(stale,2,base,scratch,domain,tie).complete && calls==3,
+          "resolve every complete generation before a cast");
+    Check(!route::Closest(initial,4,base,scratch,domain,[](sw::BlockKey,const Id*,unsigned,route::Hit&){
+        return false;
+    }).complete,"failed query is incomplete");
+    for(const auto invalid:std::array<route::Hit,4>{{{first+48,.15f},{first,-.01f},{first,1.001f},{first,NAN}}})
+        Check(!route::Closest(initial,4,base,scratch,domain,[&](sw::BlockKey,const Id*,unsigned,route::Hit& hit){
+            hit=invalid;return true;
+        }).complete,"foreign shape, invalid or non-finite fraction");
+    // Compare to an unsplit first-hit scan. Deliberately include
+    // unsorted duplicates, hits on cell edges, misses and exact ties.
+    Id seed=77231;
+    const auto random=[&](){seed=1664525u*seed+1013904223u;return seed;};
+    for(unsigned pass=0;pass<1000;++pass) {
+        std::array<Id,128> offered{};
+        const unsigned n=1+(random()>>20)%128;
+        for(unsigned i=0;i<n;++i)offered[i]=first+(random()>>20)%64;
+        std::array<float,64> fractions{};
+        for(auto& x:fractions)x=(pass%19==0 ? 2.f : float((random()>>20)%24)/16.f);
+        const auto pick=[&](sw::BlockKey,const Id* ids,unsigned count,route::Hit& hit) {
+            for(unsigned i=0;i<count;++i) {
+                const float t=fractions[ids[i]-first];
+                if(t<=1.f && t<hit.fraction)hit={ids[i],t};
+            }
+            return true;
+        };
+        route::Hit truth;
+        pick(base,offered.data(),n,truth);
+        const auto split=route::Closest(offered.data(),n,base,scratch,domain,pick);
+        Check(split.complete && split.seen==n && split.closest.id==truth.id && split.closest.fraction==truth.fraction,
+              "first impact agrees with native list order");
+    }
+}
 void Run() {
+    FloorDelivery();FloorChecks();RouteChecks();
     edits->SetBase(std::make_shared<Terrain>());
-    Salvo();Sweep();Homing();IndexAndReach();Truth();TerrainSweep();Unloaded();
+    Salvo();DeferredSweeps();Fuzes();Sweep();Homing();IndexAndReach();Truth();BlastDeliveries();ColdArrival();TerrainSweep();Unloaded();
 }
 } // namespace
 } // namespace crew

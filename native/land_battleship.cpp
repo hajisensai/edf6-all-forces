@@ -330,7 +330,17 @@ using PointFn=bool(__fastcall*)(void*,float*,const std::wstring*);
 bool __fastcall DeckPoint(void* map,float* pose,const std::wstring* name) {
     const auto lookup=reinterpret_cast<PointFn>(image+kPointMatrix);
     if(!lookup(map,pose,name))return false;
-    if(name->size()!=6 || name->compare(0,4,L"LS_U")!=0)return true;
+    if(name->size()!=6 || name->compare(0,4,L"LS_U")!=0) {
+        // This plugin owns the CreateFriend call. Its ordinary lookup has
+        // already applied the horizontal origin. Forward only the transient
+        // non-deck matrix for the free-coordinate range's height correction.
+        using Seat=void(__cdecl*)(const void*,float*) noexcept;
+        static Seat cache=nullptr;
+        static ULONGLONG tried=0;
+        if(const auto seat=edf::aimlink::Resolve(edf::aimlink::kCrewDll,"EDF6VehicleCrew_EarthFriendPointV1",cache,tried))
+            seat(map,pose);
+        return true;
+    }
     const int lane=(*name)[4]-L'0';
     const int slot=(*name)[5]-L'0';
     if(lane<0 || lane>2 || slot<0 || slot>=6)return true;

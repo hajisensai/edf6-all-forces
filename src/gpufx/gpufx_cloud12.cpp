@@ -1,4 +1,6 @@
 #include "gpufx_cloud12.h"
+#include <atomic>
+#include "../render_coverage.h"
 #include "dx12_device.h"
 #include "gpufx_shared12.h"
 #include <cstring>
@@ -8,6 +10,14 @@ namespace crew::gpufx {
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr DXGI_FORMAT kCloudFormat=DXGI_FORMAT_R16G16B16A16_FLOAT;
+std::atomic<std::uint64_t> cloudGeneration{1};
+// Thread identifiers may be reused after exit. This token has no
+// destructor and is only initialized during ordinary render callbacks.
+std::uint64_t RecordingThread() noexcept {
+    static std::atomic<std::uint64_t> next{1};
+    static thread_local const auto token=next.fetch_add(1,std::memory_order_relaxed);
+    return token;
+}
 constexpr UINT kFrames=8; // four in-flight frames, both split-screen views
 static_assert(Cloud12::frameBytes%D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT==0);
 
@@ -18,8 +28,15 @@ struct Surface {
 };
 struct Geometry {
     ComPtr<ID3D12Resource> data;
+    unsigned char* mapped=nullptr;
     UINT64 capacity=0;
     std::vector<std::weak_ptr<const scars::Patch>> patches;
+    ~Geometry() noexcept {
+        if(mapped && data) {
+            const D3D12_RANGE none{};
+            data->Unmap(0,&none);
+        }
+    }
     bool Matches(const scars::Visible& visible) const noexcept {
         if(!data || patches.size()!=visible.size())return false;
         for(std::size_t i=0;i<visible.size();++i)
@@ -53,7 +70,12 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* texture,D3D12_RESOURCE_STATES 
 }
 }
 
+void RevokeCloudScene() noexcept {cloudGeneration.fetch_add(1,std::memory_order_release);}
+
 struct Cloud12::Impl {
+    ID3D11DeviceContext* ownerContext=nullptr; // backed by the strong immediate-context interface below
+    retire12::ReturnFence retirement;
+    std::uint64_t recordingThread=0;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3D11DeviceContext4> context;
     ComPtr<ID3D12Device> device;
@@ -76,14 +98,14 @@ struct Cloud12::Impl {
     UINT64 serial=0;
     const char* fault=nullptr;
 
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        // No new submissions after this poll. Slot colours, the packed
+        // targets, previous scar geometry and the depth copy remain owned
+        // until both the GPU list and the host's final sampling have retired.
+        return retirement.Poll(current,ownerContext,context.Get(),ready.Get(),signal11.Get(),done.Get(),serial,
+                               retire12::ReturnFence::Mode::Handoff);
+    }
     ~Impl() noexcept {
-        // The device context retains its DX11 references. Keep the command
-        // lists, descriptors and upload heap until the DX12 work also retires.
-        if(serial && done->GetCompletedValue()<serial &&
-           SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(graphics->GetDeviceRemovedReason())) {
-            context->Flush();
-            done->SetEventOnCompletion(serial,nullptr);
-        }
         if(upload)constants->Unmap(0,nullptr);
     }
 
@@ -164,21 +186,12 @@ struct Cloud12::Impl {
         return Check(device->CreateGraphicsPipelineState(&pso,IID_PPV_ARGS(&pipeline)),"DX12 cloud graphics PSO");
     }
     bool Init(ID3D11DeviceContext* ctx,const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes) noexcept {
-        static const HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Check(E_NOINTERFACE,"DX12 cloud runtime");
+        const HMODULE runtime=dx12::Runtime();
         ComPtr<ID3D11Device> base;
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
         ctx->GetDevice(&base);
-        D3D12_COMMAND_QUEUE_DESC direct{};
-        direct.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         if(!Check(base.As(&graphics),"DX11 cloud device5") ||
            !Check(ctx->QueryInterface(IID_PPV_ARGS(&context)),"DX11 cloud context4") ||
-           !Check(base.As(&dxgi),"DX11 cloud DXGI") ||
-           !Check(dxgi->GetAdapter(&adapter),"DX11 cloud adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"DX12 cloud device") ||
-           !Check(device->CreateCommandQueue(&direct,IID_PPV_ARGS(&queue)),"DX12 cloud direct queue") ||
+           !Check(dx12::Hub::Acquire(base.Get(),device,queue),"DX12 cloud shared hub") ||
            !Fence(ready,signal11) || !Fence(done,wait11) || !Pipeline(runtime,vs,vsBytes,ps,psBytes) ||
            !Texture(cloud,width,height,kCloudFormat))return false;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
@@ -304,14 +317,15 @@ struct Cloud12::Impl {
             d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=(bytes+65535)&~UINT64(65535);
             d.Height=d.DepthOrArraySize=d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
             ComPtr<ID3D12Resource> data;
+            const D3D12_RANGE noRead{};
+            void* mapped=nullptr;
             if(FAILED(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_GENERIC_READ,
-                                                     nullptr,IID_PPV_ARGS(&data))))return false;
-            stream.data=std::move(data);stream.capacity=d.Width;
+                                                     nullptr,IID_PPV_ARGS(&data))) ||
+               FAILED(data->Map(0,&noRead,&mapped)))return false;
+            if(stream.mapped && stream.data)stream.data->Unmap(0,&noRead);
+            stream.data=std::move(data);stream.mapped=static_cast<unsigned char*>(mapped);stream.capacity=d.Width;
         }
-        D3D12_RANGE read{};
-        void* mapped=nullptr;
-        if(FAILED(stream.data->Map(0,&read,&mapped)))return false;
-        auto* dst=static_cast<unsigned char*>(mapped);
+        auto* dst=stream.mapped;
         for(const auto& p:visible) {
             const auto vb=p->vertices.size()*16;
             std::memcpy(dst,p->vertices.data(),vb);dst+=vb;
@@ -321,8 +335,6 @@ struct Cloud12::Impl {
             }
             if(!moving)stream.patches.emplace_back(p);
         }
-        const D3D12_RANGE written{0,SIZE_T(bytes)};
-        stream.data->Unmap(0,&written);
         if(!moving)lastStream=slot.stream;
         return true;
     }
@@ -479,10 +491,19 @@ struct Cloud12::Impl {
         if(count)commands[lists++]=s.groundList.Get();
         if(capture)commands[lists++]=s.packList.Get();
         queue->ExecuteCommandLists(lists,commands);
+        retirement.unconfirmed=true;
+        if(coverage::Enabled()) {
+            coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Extra12);
+            if(capture)coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Bridge12);
+            if(count && ground && ground->patches)for(const auto& patch:*ground->patches)
+                coverage::Count(0,patch->moving?coverage::Op::DrawInstanced:coverage::Op::DrawIndexedInstanced,
+                                coverage::Path::Extra12);
+        }
         if(ground)ground->drawn=count;
         if(pack)pack->drawn=capture;
         if(!Check(queue->Signal(done.Get(),next),"DX12 cloud signal")){failure=fault;return false;}
         s.submitted=serial=next;
+        retirement.unconfirmed=false;
         return true;
     }
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept {
@@ -493,6 +514,20 @@ struct Cloud12::Impl {
 
 Cloud12::Cloud12() noexcept=default;
 Cloud12::~Cloud12() noexcept=default;
+void Cloud12::Collect(ID3D11DeviceContext* context) noexcept {
+    retire12::ThreadOwner<Impl>::Collect(context);
+}
+void Cloud12::ReleaseDevice(ID3D11DeviceContext* context) noexcept {
+    // Only a normal reset on the original render thread may post a marker
+    // on the retiring device. Destructors just transfer the existing owner.
+    if(impl_ && (impl_->recordingThread!=RecordingThread() || !impl_.Retire(context)))impl_.Defer();
+}
+void Cloud12::RetireScene(ID3D11DeviceContext* context) noexcept {
+    const auto now=cloudGeneration.load(std::memory_order_acquire);
+    if(!context || now==generation_)return;
+    if(!impl_.Retire(context))impl_.Defer();
+    generation_=now;fault_=nullptr;
+}
 bool Cloud12::Prepare(ID3D11DeviceContext* context,unsigned w,unsigned h,unsigned format,
                       const void* vs,std::size_t vsBytes,const void* ps,std::size_t psBytes,
                       const char*& failure) noexcept {
@@ -503,17 +538,23 @@ bool Cloud12::Prepare(ID3D11DeviceContext* context,unsigned w,unsigned h,unsigne
     if(format==DXGI_FORMAT_D32_FLOAT)raw=DXGI_FORMAT_R32_FLOAT;
     else if(format==DXGI_FORMAT_D16_UNORM)raw=DXGI_FORMAT_R16_UNORM;
     else {failure="DX12 cloud packed depth";return false;}
+    RetireScene(context);
     if(fault_){failure=fault_;return false;}
     if(!impl_) {
-        impl_.reset(new(std::nothrow) Impl);
-        if(!impl_){failure="DX12 cloud allocation";return false;}
+        if(!impl_.Acquire(context)){failure="DX12 cloud allocation";return false;}
+        impl_->ownerContext=context;
         if(!impl_->Init(context,vs,vsBytes,ps,psBytes)) {
             failure=fault_=impl_->fault;
-            impl_.reset();
+            if(!impl_.Retire(context))impl_.Defer();
             return false;
         }
     }
-    return impl_->Prepare(w,h,raw,failure);
+    if(impl_->ownerContext!=context){failure="DX12 cloud context changed";return false;}
+    if(!impl_->Prepare(w,h,raw,failure))return false;
+    // Depth() can be consumed by the host before Submit is reached.
+    impl_->recordingThread=RecordingThread();
+    impl_->retirement.touched=true;
+    return true;
 }
 ID3D11Texture2D* Cloud12::Depth() const noexcept {return impl_->depth.alias.Get();}
 ID3D11ShaderResourceView* Cloud12::DepthView() const noexcept {return impl_->depth.srv.Get();}

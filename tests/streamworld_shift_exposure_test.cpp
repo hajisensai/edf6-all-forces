@@ -38,9 +38,25 @@ void __fastcall EmptyWorld(unsigned char* collector,const void*,const float* fro
     std::memcpy(castEnd,to,sizeof castEnd);
     ++casts;
 }
+bool BallisticVersion() {
+    static constexpr ex::Code sites[]={
+        {0x233C97,0x233CA2,0xB2D085DF42A13E8Eull},
+        {0x2349D0,0x234BBF,0xB66380F4302CBDC6ull},
+        {0x2359C0,0x235D44,0x9EB5456EB845567Full},
+        {0x235D50,0x235EB2,0xE7D445A4D488C16Aull},
+        {0x2364D0,0x2369B1,0xC0E4B9397118AF9Cull}
+    };
+    for(const auto& s:sites) {
+        std::uint64_t h=0xCBF29CE484222325ull;
+        for(unsigned p=s.start;p<s.stop;++p)h=(h^image[p])*1099511628211ull;
+        if(h!=s.hash)return false;
+    }
+    return true;
+}
 bool ConnectFixture() {
     bool changed=false;
-    return edf::RedirectCall(image+0x2352D1,image+0x12D85B0,reinterpret_cast<void*>(&NewBuffer),changed) && changed &&
+    return edf::RedirectCall(image+0x234B98,image+0x11A70B0,reinterpret_cast<void*>(&EmptyWorld),changed) && changed &&
+           edf::RedirectCall(image+0x2352D1,image+0x12D85B0,reinterpret_cast<void*>(&NewBuffer),changed) && changed &&
            edf::RedirectCall(image+0x235389,image+0x12D85EC,reinterpret_cast<void*>(&DropOld),changed) && changed &&
            edf::RedirectCall(image+0x234982,image+0x11A70B0,reinterpret_cast<void*>(&EmptyWorld),changed) && changed;
 }
@@ -176,6 +192,47 @@ void NativeTimeline(int sign,int axis,int releaseSteps) {
     Compare(fixed,travel,zero);
     CHECK(!std::memcmp(fixed.storage,travel.storage,sizeof fixed.storage));
 }
+
+// Ordinary free-flight mode 0. Keep the native pre- and post-contact
+// dispatchers, including their age, cadence and last endpoint writes.
+void Ballistic() {
+    alignas(16) unsigned char core[0x1000]{};
+    auto& age=*reinterpret_cast<unsigned*>(core+0xAF8);
+    auto* head=reinterpret_cast<float*>(core+0xB80);
+    auto* tail=reinterpret_cast<float*>(core+0xBB0);
+    auto* velocity=reinterpret_cast<float*>(core+0xB90);
+    *reinterpret_cast<unsigned*>(core+0xBC0)=1;
+    *reinterpret_cast<unsigned*>(core+0xA08)=600;
+    *reinterpret_cast<unsigned*>(core+0xAF4)=0x610;
+    *reinterpret_cast<float*>(core+0xA10)=1000.f;
+    head[0]=tail[0]=100.f;head[1]=tail[1]=2.f;head[2]=tail[2]=176.f;
+    head[3]=tail[3]=1.f;
+    velocity[0]=120.f;velocity[1]=-240.f;
+    for(int i=0;i<6;++i) {
+        const auto before=casts;
+        const bool contact=i==2 || i==5;
+        const int ctx[4]={0,contact ? 0 : 1,contact ? 3 : 1,0};
+        if(i==1) {
+            const float offset[3]={24576.f,0.f,-6144.f};
+            swshift::MoveRound(head,tail,0,offset);
+        }
+        const float previous=tail[1];
+        reinterpret_cast<Tick>(image+ex::kDispatch)(core,ctx);
+        CHECK(core[0xBC4]==unsigned(contact));
+        CHECK(age==unsigned(i) && casts==before+unsigned(contact));
+        CHECK(std::abs(head[1]-(2.f-4.f*(i+1)))<1.e-5f);
+        CHECK(tail[1]==previous);
+        if(contact) {
+            CHECK(!std::memcmp(castStart,tail,12));
+            CHECK(!std::memcmp(castEnd,head,12));
+            CHECK(castEnd[0]-castStart[0]==6.f && castEnd[1]-castStart[1]==-12.f);
+        }
+        reinterpret_cast<Tick>(image+0x235D50)(core,ctx);
+        CHECK(age==unsigned(i+1));
+        CHECK(tail[1]==(contact ? head[1] : previous));
+        std::printf("age %u contact %u head_y %.1f tail_y %.1f casts %u\n",age,core[0xBC4],head[1],tail[1],casts);
+    }
+}
 void Refusals() {
     Shot a,b;
     float delta[4]={1024,0,0,0};
@@ -220,10 +277,11 @@ int main(int argc,char** argv) {
     image=reinterpret_cast<unsigned char*>(dll);
     const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
-    if(nt->FileHeader.TimeDateStamp!=0x678CCB46 || nt->OptionalHeader.SizeOfImage<ex::kTable+8 || !ex::Version(image)) {
+    if(nt->FileHeader.TimeDateStamp!=0x678CCB46 || nt->OptionalHeader.SizeOfImage<ex::kTable+8 || !ex::Version(image) || !BallisticVersion()) {
         std::puts("FAIL: EDF.dll version or projectile dispatch differs");return 1;
     }
     if(!ConnectFixture()){std::puts("FAIL: could not connect the isolated world");return 1;}
+    Ballistic();
     Refusals();
     for(int axis:{0,2})for(int sign:{-1,1})for(int ticks:{0,1,4})NativeTimeline(sign,axis,ticks);
     std::printf("native initialization=%u old_released=%u actual_sweeps=%u\n",allocations,frees,casts);

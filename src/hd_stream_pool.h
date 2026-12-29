@@ -1,8 +1,9 @@
-// Exact HD uploads for static MRAB materials. A compressed-size collision
+// Exact HD uploads for static MRAB and model RAB materials. A compressed-size collision
 // is only a reason to examine the fully decoded DDS. It cannot share a
 // texture. All native material names, holders and LOD jobs stay distinct.
 #pragma once
 #include "hd_stream_logic.h"
+#include "hd_stream_scratch.h"
 #include "content_hash.h"
 #include <array>
 #include <cstdint>
@@ -39,9 +40,47 @@ struct Hints {
     }
 };
 inline bool Archive(Text path,Text member) noexcept {
-    return Ends(path,L".MRAB") && (Contains(path,L"/OBJECT/") || Starts(path,L"OBJECT/") ||
-           Contains(path,L"/WEAPON/") || Starts(path,L"WEAPON/")) &&
-           Ends(member,L".DDS") && !Contains(member,L".LOD.");
+    if(!Ends(member,L".DDS") || Contains(member,L".LOD."))return false;
+    if(Ends(path,L".MRAB"))return Contains(path,L"/OBJECT/") || Starts(path,L"OBJECT/") ||
+                                  Contains(path,L"/WEAPON/") || Starts(path,L"WEAPON/");
+    if(!Ends(path,L".RAB") || Leaf(member)!=member || Starts(member,L"_POOL_"))return false;
+    const auto leaf=Leaf(path),dir=path.substr(0,path.size()-leaf.size());
+    if(leaf.size()<=4 || Contains(leaf,L".."))return false;
+    return (dir.size()==12 && (Starts(dir,L"APP:/OBJECT/") || Starts(dir,L"APP:/WEAPON/"))) ||
+           (dir.size()==7 && (Starts(dir,L"OBJECT/") || Starts(dir,L"WEAPON/")));
+}
+
+// Stock weapon models use .RAB, as do the older vehicle models. Never
+// extend sharing to arbitrary archives, map arrays, weather or effects.
+inline bool ModelRab(const scratch::Archive& a,unsigned index) noexcept {
+    using scratch::Word;
+    const unsigned maximum=scratch::Maximum(a);
+    const auto* h=a.header;
+    if(!maximum || Word(h+8)!=a.directory.used || Word(h+32)!=3 || index>=Word(h+20))return false;
+    const std::size_t end=a.directory.used,folders=Word(h+36);
+    const auto table=std::size_t(Word(h+24));
+    if(folders<table+std::size_t(Word(h+20))*32 || folders>end || end-folders<12)return false;
+    const auto folder=[&](unsigned k,Text expected) {
+        const auto base=folders+4*k;
+        const auto offset=base+Word(h+base);
+        return !(offset&1u) && offset>=folders+12 && offset<end &&
+               (expected.size()+1)*sizeof(wchar_t)<=end-offset &&
+               !std::memcmp(h+offset,expected.data(),(expected.size()+1)*sizeof(wchar_t));
+    };
+    if(!folder(0,L"TEXTURE") || !folder(1,L"MODEL") || !folder(2,L"HD-TEXTURE"))return false;
+    const auto rowAt=table+std::size_t(index)*32;
+    const auto* row=h+rowAt;
+    const unsigned stored=Word(row+4);
+    const auto label=rowAt+Word(row);
+    if(Word(row+8)!=2 || Word(row+12)!=1 || stored<8 || stored>maximum ||
+       (label&1u) || label<folders+12 || label>=end)return false;
+    // Keep even a corrupt label bounded by the native directory.
+    const auto* text=reinterpret_cast<const wchar_t*>(h+label);
+    const auto chars=(end-label)/sizeof(wchar_t);
+    if(!chars)return false;
+    std::size_t n=0;
+    while(n<chars && n<256 && text[n])++n;
+    return n<chars && n<256 && n>4 && Ends(Text(text,n),L".DDS");
 }
 inline bool Eligible(const D3D11_TEXTURE2D_DESC& d) noexcept {
     // Compressed, single-image material surfaces. Never share a render
@@ -92,7 +131,8 @@ struct Pair {
 };
 struct Stats {
     unsigned checked=0,inserted=0,reused=0,rejected=0,peak=0;
-    std::uint64_t bytes=0;
+    std::uint64_t bytes=0,rabBytes=0;
+    unsigned rabChecked=0,rabReused=0;
     long long hashTicks=0;
 };
 // Owned only by the HD worker within a single admitted batch. The scene

@@ -76,7 +76,8 @@ check(lat, 'InstallFrameLatency found')
 redirect = lat.find('RedirectCall(image+kDeviceInitCall,image+kDeviceInit,reinterpret_cast<void*>(&DeviceInitHook)')
 check(redirect >= 0, 'the device init redirected to DeviceInitHook')
 check('testSamples=TestMsaa();' in lat[:redirect] and
-      re.search(r'if\(!Cfg\(\)\.maxFrameLatency && !testSamples\)\{[^}]*return false;\}', lat[:redirect]),
+      'trialsurface::requested=trialsurface::Requested();' in lat[:redirect] and
+      re.search(r'if\(!Cfg\(\)\.maxFrameLatency && !testSamples && !trialsurface::requested\)\{[^}]*return false;\}', lat[:redirect]),
       'MaxFrameLatency=0 returns before the redirect outside measurements')
 trial = srcscan.body(src, 'int TestMsaa() noexcept', braces=False)
 check('pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,c.frameRateFlip,c.frameD3D12)' in trial and
@@ -84,6 +85,26 @@ check('pacing::MeasurementMsaa(c.perfMsaa,c.debug,c.perfCombat || c.perfProbe>0,
       'MSAA is restricted to an offline diagnostic session on the native presentation path')
 check('L"EDF6Autopilot.session.json"' in srcscan.body(src, 'bool MsaaSession() noexcept', braces=False),
       'the test driver must be present')
+surface = open(os.path.join(ROOT,'src','frame_pacing_surface.inc'),encoding='utf-8').read()
+driver = open(os.path.join(ROOT,'tests','autopilot','autopilot.cpp'),encoding='utf-8').read()
+request = srcscan.body(surface,'bool Requested() noexcept',braces=False)
+check('L"EDF6_MEASURE_SURFACE"' in request and 'L"3840x2160x8"' in request and
+      'c.enabled,c.debug' in request and 'c.nativePresent12,c.frameD3D12' in request and
+      'MsaaSession(),EdfVrInstalled()' in request, 'surface measurement needs the exact one-run request and driver')
+arm = srcscan.body(surface,'bool Arm(void* renderer,void* params) noexcept',braces=False)
+check(0 < arm.find('!KnownLayout()') < arm.find('if(!ready)return false;') < arm.find('edf::RedirectCall(')
+      < arm.find('active.store(true'), 'verify every site before arming the measurement')
+check('HiddenWindow(setup.window,setup.client)' in arm and 'offline=OfflineLaunch()' in arm and
+      'EDF6Autopilot_OfflineRunV1' in surface and 'EDF6Autopilot_OfflineRunV1' in driver and
+      'if(background==6 && routine && missionRow>=0 && !stayInHq)' in driver,
+      'require the live hidden offline driver and a requested mission')
+check(not re.search(r'\b(?:SetWindowPos|MoveWindow|SetWindowLongW|ChangeDisplaySettings\w*|SetFullscreenState|'
+                    r'ResizeBuffers|SetEnvironmentVariable\w*|WritePrivateProfile\w*|WriteFile|Put)\s*\(',surface),
+      'no display or configuration writes from a surface measurement')
+check('CaptureBackBuffer(chain,&source)' in surface and 'chain->GetBuffer(0,IID_PPV_ARGS(&back))' in surface and
+      'source->GetDesc(&colour)' in surface and 'physical=back->GetDesc()' in surface and
+      'dc->RSGetViewports(&count,&vp)' in surface and 'ConfirmedOfflineSession()' in surface,
+      'report the actual scene, chain, native back buffer, bound viewport and offline session')
 setup = srcscan.body(src, 'bool DeviceInitHook(void* renderer,void* params)', braces=False)
 check('pacing::SampleCopy(params,testSamples,copy)' in setup and '(renderer,trial ? &copy : params)' in setup and
       'if(made && Cfg().maxFrameLatency)SetFrameLatency(renderer);' in setup,

@@ -251,6 +251,37 @@ struct Rotation {
     }
 };
 
+// Bursts() includes cosmetic fireballs and temporarily disarmed
+// missiles for prefetch. Only the ordinary native impact branch can
+// be replaced by a terrain hit. A pending timer, another dispatch
+// type or an already recorded contact still owns its native round.
+constexpr std::uint32_t kExpiryBurst=0x20u,kTimedLife=0x200u;
+constexpr std::size_t kFlightAge=0xAF8,kFlightLife=0xA08;
+constexpr std::size_t kFlightKind=0xAF0,kLastCast=0xBB0,kContactStep=0xBC4,kIgnoreFlight=0xC00;
+bool ImpactReady(const unsigned char* core,std::uint32_t flags,float radius,float damage) noexcept {
+    // 0x2325F3..0x232620: modes 2/3 need 0x40. 0x10 is the
+    // actual impact fuse. 0x20 takes 0x2326E2 instead and expires
+    // through 0x2368CB. A missile retains +788 while unarmed.
+    if((flags&(fuze::kAreaOnHit|kExpiryBurst|1u))!=fuze::kAreaOnHit ||
+       !(radius>0.f && radius<=sw::kMaxEditRadius && damage>0.f && std::isfinite(damage)))return false;
+    const auto mode=At<std::uint32_t>(core,0xB04);
+    if((mode==2u || mode==3u) && !(flags&0x40u))return false;
+    // The +B00 path uses a different filter and a radius-free GDI
+    // (0x23269C). +6D8 is the native hit queue. +7B8 is the
+    // per-target GDI contact list. Neither must be settled twice.
+    return !At<std::uint32_t>(core,0xB00) && !At<std::uint64_t>(core,0x6D8) &&
+           !At<std::uint64_t>(core,0x730+0x88);
+}
+bool BeforeExpiry(const unsigned char* core,std::uint32_t flags,double seconds) noexcept {
+    if(!(seconds>=0. && std::isfinite(seconds)))return false;
+    if(!(flags&kTimedLife))return true;
+    // The stock age increments after contact dispatch on each 60 Hz
+    // step (0x236864..0x2368A9). Leave a shorter life to EDF, even
+    // if the extrapolated trajectory has a valid later landing.
+    const auto age=At<std::int32_t>(core,kFlightAge),life=At<std::int32_t>(core,kFlightLife);
+    return age>=0 && life>age && seconds<=double(life-age)/60.;
+}
+
 // Stage only data belonging to this simulation step. Nodes are read
 // through the usual permission checks, then the disjoint body pages
 // are requested together. The batch never grants access: each real
@@ -373,33 +404,48 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         // its visible lane. Never reclaim an inert round, or one whose
         // native core already terminated (+0xAF4 bit 0) while the outer
         // scene object remains for its trailing effect.
-        if(!bursts || (At<std::uint32_t>(core,kCoreFlags)&1u))continue;
+        const auto flags=At<std::uint32_t>(core,kCoreFlags);
+        if(!bursts || (flags&1u))continue;
         ++counts.bursts;
         // Let the native projectile finish its sweep first. Reconcile a
         // missing interior floor only for a surviving armed round, never
         // a prediction, an expired control block or a projectile with a
         // stock hit already recorded in its GameDamageInfo.
-        if((demand.exposed || volley::flights.Size()) && radius>0.f && std::isfinite(radius)) {
-            constexpr std::size_t ageAt=0xAF8,hitsAt=0x730+0x88;
+        const bool edge=demand.AtEdge(pl,path.v,path.a,tick);
+        const bool wanted=demand.exposed || edge;
+        bool deferred=false,eligible=false;
+        if(wanted || volley::flights.Size()) {
             const float damage=At<float>(core,kCoreDamage);
-            if(damage>0.f && std::isfinite(damage) && !At<std::uint64_t>(core,hitsAt)) {
-                counts.watched+=demand.exposed;
+            const bool ordinary=At<std::uint32_t>(core,volley::kFlightKind)==0u;
+            eligible=!(flags&0x8000u) && volley::ImpactReady(core,flags,radius,damage) &&
+                     volley::BeforeExpiry(core,flags,0.) &&
+                     (!ordinary || (Readable(core+volley::kLastCast,volley::kIgnoreFlight+1-volley::kLastCast) &&
+                                    !core[volley::kIgnoreFlight] && core[volley::kContactStep]<=1));
+            if(eligible) {
+                const auto* tail=ordinary ? reinterpret_cast<const float*>(core+volley::kLastCast) : nullptr;
+                deferred=ordinary && !core[volley::kContactStep];
+                const auto age=At<std::uint32_t>(core,volley::kFlightAge);
+                // A final legal contact can finish an existing track.
+                // It cannot seed another one after the native expiry.
+                const bool watch=wanted && (!(flags&volley::kTimedLife) ||
+                    age+1u<At<std::uint32_t>(core,volley::kFlightLife));
+                counts.watched+=watch;
                 try {
                     const auto identity=[](const void* b){return WeakRef{ObjRef::Of(b)};};
-                    if(volley::flights.Observe(bullet,At<std::uint32_t>(core,ageAt),path.p,demand.exposed,identity,
-                        [&](const double* before,const double* now) {
+                    if(volley::flights.Observe(bullet,age,path.p,watch,origin,tail,deferred,identity,
+                        [&](const double* before,const double* now,bool delayed) {
                             ++counts.swept;
-                            auto hit=sw::impact::Crossed(*edits,window,before,now,ContactLive);
+                            auto hit=sw::impact::Crossed(*edits,window,before,now,ContactLive,delayed);
                             if(!hit.hit || PlacedAt(hit.x,hit.z))return false;
                             hit.t=0.; // completed this step, terrain tick follows immediately
                             if(!TakeShell(bullet,hit,radius,damage,At<std::uint16_t>(core,kCoreDemolition)))return false;
                             ++counts.recovered;
                             return true;
                         }))continue;
-                } catch(...) {++counts.traceFailures;}
+                } catch(...) {eligible=false;++counts.traceFailures;}
             }
         }
-        if(!demand.AtEdge(pl,path.v,path.a,tick)) {
+        if(!edge) {
             rotation.Offer(path);continue;
         }
         ++counts.urgent;
@@ -409,7 +455,8 @@ void AddShells(std::vector<sw::Focus>& foci) noexcept {
         if(call==sw::FarCall::kLeave) {demand.Target(im.x,im.z,reach);continue;}
         if(call!=sw::FarCall::kTake)continue;
         const float damage=At<float>(core,kCoreDamage);
-        TakeShell(bullet,im,std::isfinite(radius) ? radius : 0.0f,std::isfinite(damage) ? damage : 0.0f,At<std::uint16_t>(core,kCoreDemolition));
+        if(eligible && !deferred && volley::BeforeExpiry(core,flags,im.t))
+            TakeShell(bullet,im,radius,damage,At<std::uint16_t>(core,kCoreDemolition));
     }
     volley::flights.End();
     rotation.Finish(demand);

@@ -2,8 +2,13 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_material12_install.h"
+#include "gpufx_instance12_game.h"
+#include "gpufx_mesh12_session.h"
+#include "gpufx_mesh12_coverage.h"
 #include "../hd_stream.h"
 #include "gpufx_mesh12_paint.h"
+#include "gpufx_mesh12_paint_plan.h"
 #include "dx12_device.h"
 #include "gpufx_mesh12_plan.h"
 #include "../continuous_laser_logic.h"
@@ -24,6 +29,10 @@ using Byte=unsigned char;
 constexpr unsigned kLod=0x1103DA0;
 using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
+std::atomic<bool> opaqueEndReady{false};
+bool joinedColour=false;
+bool opaqueGrassNoop=false;
+static_assert(opaque::Choice::capacity*paint::kChannels==D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
 std::atomic<UINT64> resetEpoch{0};
 bool enabled[2]{},grouped[2]{},proof=false,joint=false,cutout=false,focus=false,dense=false;
 // A development-only fingerprint of unhandled materials. Bound objects
@@ -102,7 +111,9 @@ struct Scene {
     std::uint64_t planned=0,missed=0;
     UINT64 epoch=0;
     unsigned pendingViews=0;
-    bool Fresh() const noexcept {return epoch==resetEpoch.load(std::memory_order_acquire);}
+    bool Fresh() const noexcept {
+        return geometry12::Current() && epoch==resetEpoch.load(std::memory_order_acquire);
+    }
     Totals pass[2];
     unsigned views=0;
 };
@@ -224,6 +235,18 @@ struct ColourCensus {
 thread_local ColourCensus census;
 thread_local ID3D11DeviceContext* collecting=nullptr;
 bool inspectColour=false;
+bool ColourHardware(ID3D11DeviceContext* dc) noexcept {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;dc->GetDevice(&device);
+    ComPtr<ID3D11On12Device> other;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIAdapter1> base;
+    DXGI_ADAPTER_DESC1 desc{};
+    return device && FAILED(device.As(&other)) && SUCCEEDED(device.As(&dxgi)) &&
+           SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter.As(&base)) &&
+           SUCCEEDED(base->GetDesc1(&desc)) && !(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
+}
 #include "gpufx_mesh12_paint_game.inc"
 struct Run {
     Totals* total;
@@ -245,7 +268,7 @@ struct Run {
     void Finish() noexcept {
         if(!open)return;
         open=false;candidate=false;
-        scene.renderer.End(result);
+        scene.renderer.End(result,!scene.Fresh());
         if(!count)return;
         auto& t=*total;
         t.used=true;
@@ -288,8 +311,9 @@ struct Run {
                 result.width,result.height,result.slice,result.copiedDepth,result.bytes,owners,result.reusedDepth,fields,count-fields,result.clipped,result.textures,result.pages);
         }
     }
-    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,bool terrain=false,
+    bool Add(ID3D11DeviceContext* dc,UINT n,UINT start,INT base,unsigned origin,bool terrain=false,
              std::size_t event=0,MarkDepth commit=nullptr) noexcept {
+        if(!scene.Fresh()){Finish();candidate=false;return false;}
         auto& t=*total;
         const bool measure=!pass && ordered && scene.plan.history;
         if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
@@ -306,7 +330,7 @@ struct Run {
             open=true;
         }
         Stats why{};
-        if(!scene.renderer.Capture(n,why)) {
+        if(!scene.renderer.Capture(n,why,origin)) {
             // Preserve submission order. Finish the accepted prefix
             // before the original unsupported material can write Z.
             if(diagnose && t.rejects<256)Material(dc,pass);
@@ -329,19 +353,50 @@ thread_local Run span{};
 thread_local Sequence sequence{};
 thread_local const void* fieldOwner=nullptr;
 thread_local bool firstFieldDraw=false;
+template<unsigned Origin>
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) noexcept {
+    if(!scene.Fresh()) {
+        if(current){current->Finish();current->candidate=false;}
+        span.Finish();
+        if(colourMode!=Mode::off)paintControl.Boundary("session");
+        dc->DrawIndexed(n,start,base);
+        coverage::geometry::Original(Origin);
+        return;
+    }
     if(collecting && !current) {
         if(dc!=collecting || start || base) {
-            if(paintControl.active)paintControl.Abort("draw arguments changed");
+            if(joinedColour) {
+                paintControl.InvalidArguments();
+            } else if(paintControl.active)paintControl.Abort("draw arguments changed");
         } else if(inspectColour)census.Record(dc,n);
-        else if(paintControl.Take(dc,n))return;
+        else if(paintControl.Take(dc,n,Origin))return;
     }
-    if(!current || !current->Add(dc,n,start,base))dc->DrawIndexed(n,start,base);
+    if(!current || !current->Add(dc,n,start,base,Origin)) {
+        dc->DrawIndexed(n,start,base);
+        coverage::geometry::Original(Origin);
+    }
 }
 void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag) {
     const auto draw=reinterpret_cast<LodFn>(image+kLod);
     const bool actor=sequence.Consume(pass);
     const auto previous=current;
+    if(!scene.Fresh()) {
+        if(previous){previous->Finish();previous->candidate=false;}
+        span.Finish();
+        if(colourMode!=Mode::off)paintControl.Boundary("session");
+        draw(level,ctx,pass,skin,pose,flag);return;
+    }
+    const bool colour=(inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level &&
+                      !flag && !fpskin::Active() && !thermal::WantsCapture();
+    const void* model=nullptr;
+    if(joinedColour) {
+        model=paintControl.order.Consume(ctx,pass);
+        if(!colour || previous || collecting) {
+            if(model)paintControl.order.obscured=true;
+            model=nullptr;
+        }
+        if(!model)paintControl.Boundary("outside opaque sequence");
+    }
     if(previous) {
         previous->Finish();previous->candidate=false;
         current=nullptr;
@@ -350,18 +405,17 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
         return;
     }
     if(collecting && paintControl.active)paintControl.Abort("nested model");
-    if((inspectColour || colourMode!=Mode::off) && pass==1 && scene.views && ctx && level && !flag && !fpskin::Active() &&
-       !thermal::WantsCapture()) {
+    if(colour) {
         span.Finish();
         auto* const outer=collecting;
         collecting=outer ? nullptr : At<ID3D11DeviceContext*>(ctx,8);
         if(collecting) {
             if(inspectColour)++census.models;
-            else paintControl.Open(level);
-        }
+            else paintControl.Open(level,collecting,model);
+        } else if(model)paintControl.Boundary("missing immediate context");
         __try {draw(level,ctx,pass,skin,pose,flag);}
         __finally {
-            if(collecting && !inspectColour)paintControl.Close();
+            if(collecting && !inspectColour)paintControl.Close(model!=nullptr);
             collecting=outer;
         }
         return;
@@ -392,7 +446,10 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
 HRESULT STDMETHODCALLTYPE LayoutHook(ID3D11Device* device,const D3D11_INPUT_ELEMENT_DESC* elements,
                                      UINT count,const void* code,SIZE_T bytes,ID3D11InputLayout** out) noexcept {
     const auto hr=device->CreateInputLayout(elements,count,code,bytes,out);
-    if(SUCCEEDED(hr) && out && *out)TagLayout(*out,elements,count);
+    if(SUCCEEDED(hr) && out && *out) {
+        TagLayout(*out,elements,count);
+        instance12::TagLayout(*out,elements,count);
+    }
     return hr;
 }
 
@@ -426,6 +483,42 @@ void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept {
 }
 bool Batching() noexcept {
     return installed.load(std::memory_order_acquire) && (grouped[0] || grouped[1]);
+}
+void OpaqueEndInstalled() noexcept {
+    opaqueEndReady.store(true,std::memory_order_release);
+}
+void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept {
+    if(!installed.load(std::memory_order_acquire) || !joinedColour ||
+       !opaqueEndReady.load(std::memory_order_acquire))return;
+    auto& order=paintControl.order;
+    if(!scene.Fresh()){paintControl.Boundary("session");order={};return;}
+    const auto* base=static_cast<const Byte*>(system);
+    const auto* item=static_cast<const Byte*>(object);
+    const auto* native=base ? At<const void*>(base,0x10) : nullptr;
+    const auto count=base ? At<std::size_t>(base,0x30) : 0;
+    auto* list=base ? At<const void* const*>(base,0x20) : nullptr;
+    if(!order.started && (!count || count>opaque::Order::maxLength ||
+       !list || !Readable(list,count*sizeof(void*))))list=nullptr;
+    auto role=opaque::Role::barrier;
+    if(thermalOverride || !item || pass!=1 || collecting || current)order.obscured=true;
+    if(pass==1 && !thermalOverride && item && !collecting && !current && scene.Fresh()) {
+        // +18 is a pure append. The stock grass collector checks
+        // pass!=0 and returns immediately. Neither gets a model ticket.
+        const auto* vt=At<const Byte*>(item,0);
+        if(At<const void*>(item,0x18))role=opaque::Role::append;
+        else if(opaqueGrassNoop && vt==image+0x178CEC8 && At<Byte*>(vt,8)==image+0x167620)
+            role=opaque::Role::append;
+        else if(FirstPersonNativeAnimationDraw(vt))role=opaque::Role::actor;
+    }
+    if(!order.Before(system,native,list,count,object,role)) {
+        ++paintControl.plan.census.barriers;
+        if(paintControl.second)++paintControl.second->plan.census.barriers;
+        paintControl.Boundary("opaque boundary");
+    }
+}
+void EndOpaque() noexcept {
+    if(!installed.load(std::memory_order_acquire) || !joinedColour)return;
+    paintControl.EndList();
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;
@@ -471,6 +564,7 @@ void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Clas
 }
 bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier classify) noexcept {
     fieldOwner=nullptr;firstFieldDraw=false;
+    if(!scene.Fresh()){EndRun();return joint && (pass==0 || pass==3) && grouped[pass==3];}
     if(current){current->Finish();current->candidate=false;EndRun();return false;}
     DispatchKind action=DispatchKind::other;
     if(commander && object && classify && (pass==0 || pass==3) && grouped[pass==3]) {
@@ -499,7 +593,7 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
         }
         span.first=true;
     }
-    return span.Add(dc,count,0,0,true,event,mark);
+    return span.Add(dc,count,0,0,coverage::geometry::field,true,event,mark);
 }
 void EndRun() noexcept {
     sequence={};fieldOwner=nullptr;firstFieldDraw=false;
@@ -513,6 +607,7 @@ void RequestReset() noexcept {
 void BeginView() noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     EndRun();
+    if(!scene.Fresh() && colourMode!=Mode::off)paintControl.Boundary("session");
     if(scene.plan.history) {
         auto& plan=scene.plan;
         if(plan.active && plan.scans) {
@@ -537,7 +632,7 @@ void BeginView() noexcept {
             paintControl.Invalidate();
         }
         const bool depthIdle=scene.renderer.Retire();
-        const bool colourIdle=paintControl.renderer.Retire();
+        const bool colourIdle=paintControl.Retire();
         if(depthIdle && colourIdle) {
             Log("MESH12 retired epoch=%llu pendingViews=%u",epoch,scene.pendingViews);
             scene.pendingViews=0;scene.epoch=epoch;
@@ -564,32 +659,50 @@ void BeginView() noexcept {
     else if(colourMode!=Mode::off && scene.Fresh())paintControl.BeginView();
     ++scene.views;
 }
-void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept {
-    if(!image || installed.load(std::memory_order_acquire))return;
+bool InstallLayoutsOnly() noexcept {
+    if(!image)return false;
+    static material12::Once sites;
+    return sites.Run([]() noexcept {
+        constexpr Byte first[]={0x48,0x8d,0x55,0xc0,0xff,0x50,0x58};
+        constexpr Byte second[]={0x48,0x8b,0xd6,0xff,0x50,0x58};
+        const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
+        return Fingerprint(0x115EF3A,0x2A,0x20927036) && Fingerprint(0x115F514,0x2B,0x16C7B312) &&
+            Dispatch(0x115EF5D,first,sizeof(first),4,layout) && Dispatch(0x115F539,second,sizeof(second),3,layout);
+    });
+}
+bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool release) noexcept {
+    if(!image || installed.load(std::memory_order_acquire))return false;
+    if(release && (!mainDepth || !shadowDepth || !allowDense))return false;
     wchar_t setting[16]{};
-    const auto n=GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
-    if(!n || n>=16)return;
-    joint=!std::wcscmp(setting,L"jointproof") || !std::wcscmp(setting,L"joint");
-    proof=probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
-    if(!proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return;
-    if(!proof && !mainDepth && !shadowDepth)return;
+    const auto n=release ? 0u : GetEnvironmentVariableW(L"EDF6_MESH12",setting,16);
+    if(!release && (!n || n>=16))return false;
+    joint=release || !std::wcscmp(setting,L"jointproof") || !std::wcscmp(setting,L"joint");
+    proof=!release && probe && (!std::wcscmp(setting,L"proof") || !std::wcscmp(setting,L"jointproof"));
+    if(!release && !proof && std::wcscmp(setting,L"native") && std::wcscmp(setting,L"joint"))return false;
+    if(!proof && !mainDepth && !shadowDepth)return false;
+    if(!retire12::Listen(&Renderer::Collect))return false;
+    geometry12::session.RequireOffline();
     // The existing palette uploader at 0x1104131, rigid upload at
     // 0x1103F78, first-person/thermal and timing chain at 0x1103FD1,
     // and material dispatcher at 0x10FF59C remain independently owned.
     const bool verified=Fingerprint(0x1104136,0x34,0xEF7F4A92) &&
         Fingerprint(kLod,0x1D8,0x5577B016) && Fingerprint(0x1103F7D,0x54,0x3C7ADD59) &&
         Fingerprint(0x1103FD6,0x28,0x6F2EBC94) && Fingerprint(0x10FFAC0,0xA0,0x8DD21D22) &&
-        Fingerprint(0x10FF549,0x13,0xFC04D020) && Fingerprint(0x10FF5B4,0x13,0xFC04D020) &&
-        Fingerprint(0x115EF3A,0x2A,0x20927036) && Fingerprint(0x115F514,0x2B,0x16C7B312);
-    constexpr Byte first[]={0x48,0x8d,0x55,0xc0,0xff,0x50,0x58};
-    constexpr Byte second[]={0x48,0x8b,0xd6,0xff,0x50,0x58};
+        Fingerprint(0x10FF549,0x13,0xFC04D020) && Fingerprint(0x10FF5B4,0x13,0xFC04D020);
     constexpr Byte indexed[]={0x48,0x8b,0x01,0xff,0x50,0x60};
     constexpr Byte tail[]={0xe9,0x36,0xfc,0xff,0xff};
-    const auto layout=reinterpret_cast<std::uintptr_t>(&LayoutHook);
-    const auto index=reinterpret_cast<std::uintptr_t>(&Indexed);
-    const bool hooks=verified && Dispatch(0x115EF5D,first,sizeof(first),4,layout) &&
-        Dispatch(0x115F539,second,sizeof(second),3,layout) &&
-        Dispatch(0x10FF556,indexed,sizeof(indexed),0,index) && Dispatch(0x10FF5C1,indexed,sizeof(indexed),0,index) &&
+    const auto installIndexed=[&](unsigned site,unsigned origin,std::uintptr_t entry) {
+        if(!Dispatch(site,indexed,sizeof(indexed),0,entry))return false;
+        // A later hook can fail independently. This one still forwards
+        // the actual DrawIndexed and must not be installed twice.
+        coverage::Owner(origin);
+        return true;
+    };
+    const bool hooks=verified && InstallLayoutsOnly() &&
+        installIndexed(0x10FF556,coverage::geometry::modelA,
+            reinterpret_cast<std::uintptr_t>(&Indexed<coverage::geometry::modelA>)) &&
+        installIndexed(0x10FF5C1,coverage::geometry::modelB,
+            reinterpret_cast<std::uintptr_t>(&Indexed<coverage::geometry::modelB>)) &&
         Dispatch(0x1104165,tail,sizeof(tail),0,reinterpret_cast<std::uintptr_t>(&Lod),edf::Branch::kJump);
     enabled[0]=hooks && (proof || mainDepth);
     enabled[1]=hooks && (proof || shadowDepth);
@@ -601,25 +714,49 @@ void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcep
     grouped[0]=sequenceKnown && mainDepth;
     grouped[1]=sequenceKnown && shadowDepth;
     wchar_t clipMode[8]{};
-    const auto requested=GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
+    const auto requested=release ? 0u : GetEnvironmentVariableW(L"EDF6_MESH12_CLIP",clipMode,8);
     focus=proof && requested==5 && !std::wcscmp(clipMode,L"focus");
-    cutout=focus || (requested==1 && clipMode[0]==L'1');
+    cutout=release || focus || (requested==1 && clipMode[0]==L'1');
     wchar_t planning[2]{};
     dense=allowDense && grouped[0] && joint && !focus &&
-        GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1';
-    diagnose=probe;
-    wchar_t colour[12]{};
-    inspectColour=hooks && probe && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
+        (release || (GetEnvironmentVariableW(L"EDF6_MESH12_DENSE",planning,2)==1 && planning[0]==L'1'));
+    diagnose=probe && !release;
+    wchar_t colour[12]=L"joint";
+    inspectColour=hooks && diagnose && GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12)==7 &&
                   !std::wcscmp(colour,L"inspect");
     if(inspectColour)Log("MESHCOLOR12 inspect=1");
-    else if(hooks && probe) {
-        const auto size=GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
+    else if(hooks && (release || diagnose)) {
+        const auto size=release ? 5u : GetEnvironmentVariableW(L"EDF6_MESH_COLOR12",colour,12);
         if(size==5 && !std::wcscmp(colour,L"proof"))colourMode=Mode::proof;
         else if(size==6 && !std::wcscmp(colour,L"native"))colourMode=Mode::native;
-        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d",colourMode==Mode::native);
+        else if((size==5 && !std::wcscmp(colour,L"joint")) || (size==10 && !std::wcscmp(colour,L"jointproof"))) {
+            // Exclude the two separately owned calls at 255C and 2572.
+            // The optional material update at 6BFA78 writes only a
+            // damage buffer, captured at each row by SnapshotMaterial.
+            // Native palette history may have chained the E8 at
+            // 113F8ED. Verify its setup, return and underlying writer.
+            joinedColour=sequenceKnown && Fingerprint(0x11E253C,0x20,0x5B6A5A8E) &&
+                Fingerprint(0x11E2561,0x11,0x9F71342D) && Fingerprint(0x11E1776,0x1C,0x31A627BC) &&
+                Fingerprint(0x6CD340,0x32,0xD2406F38) && Fingerprint(0x113F850,0x10,0xA4DE8C95) &&
+                Fingerprint(0x113F890,0x5D,0x08C5F7C2) && image[0x113F8ED]==0xE8 &&
+                Fingerprint(0x113F8F2,0x12,0x24F4E22B) && Fingerprint(0x113D240,0xB,0xDF088481);
+            opaqueGrassNoop=joinedColour && Fingerprint(0x167620,9,0xA2C65BF7) &&
+                edf::Readable(image+0x1677DE,1) && image[0x1677DE]==0xC3;
+            if(joinedColour)colourMode=size==10 ? Mode::proof : Mode::native;
+            else Log("MESHCOLOR12 joint unavailable: changed opaque dispatcher");
+        }
+        if(colourMode!=Mode::off)Log("MESHCOLOR12 inspect=0 proof=1 publish=%d joint=%d ledger=%u lanes=%u grassNoop=%d",
+            colourMode==Mode::native,joinedColour,joinedColour ? 2u : 1u,
+            joinedColour && colourMode==Mode::native ? 2u : 1u,opaqueGrassNoop);
     }
-    installed.store(hooks,std::memory_order_release);
+    const bool ready=hooks && (!release || (joinedColour && dense && grouped[0] && grouped[1]));
+    if(!ready) {
+        enabled[0]=enabled[1]=grouped[0]=grouped[1]=joinedColour=false;
+        colourMode=Mode::off;
+    }
+    installed.store(ready,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
-        hooks,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
+        ready,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
+    return ready;
 }
 } // namespace crew::mesh12

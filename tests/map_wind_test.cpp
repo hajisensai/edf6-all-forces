@@ -286,6 +286,266 @@ void PressureTails() {
         }
     }
 }
+// Independent direct quadrature on the physical segment. Each interval
+// between cell-kernel corners is at most quadratic, so two Gaussian
+// samples integrate it exactly. No primitive from the shader is used.
+double SegmentIntegral(double x,double z,double nx,double nz,double half) {
+    const double tx=nz,tz=-nx;
+    const bool alongX=std::abs(tx)>std::abs(tz);
+    const double major=std::abs(alongX ? tx : tz);
+    const double ratio=std::abs(alongX ? tz : tx)/major;
+    std::array<double,12> cuts{-half,half};
+    unsigned n=2;
+    const auto split=[&](double d,double t) {
+        if(!t)return;
+        for(double k:{-1.,-.5,0.,.5,1.}) {
+            const double a=(d-k)/t;
+            if(a>-half && a<half)cuts[n++]=a;
+        }
+    };
+    split(x,tx);split(z,tz);
+    std::sort(cuts.begin(),cuts.begin()+n);
+    const auto value=[&](double s) {
+        const double a=std::abs(x-tx*s),b=std::abs(z-tz*s);
+        const double u=alongX ? a:b,v=alongX ? b:a;
+        const double box=u<.5 ? 1.:0.;
+        return ((1.-ratio)*box+ratio*(std::max)(0.,1.-u))*(std::max)(0.,1.-v);
+    };
+    double sum=0;
+    for(unsigned i=1;i<n;++i) {
+        const double center=.5*(cuts[i-1]+cuts[i]),radius=.5*(cuts[i]-cuts[i-1]);
+        const double offset=radius/std::sqrt(3.);
+        sum+=radius*(value(center-offset)+value(center+offset));
+    }
+    return sum;
+}
+void ObliqueWindows() {
+    using gpufx::boundary::WindowWidth;
+    const float origins[][2]={{0,0},{.375f,.375f},{.25f,.75f},{.5f,.125f},{.5f,.5f}};
+    double maxError=0,loss=0,oldMin=1,oldMax=1;
+    unsigned tested=0;
+    for(double angle:{0.,.00001,1.,5.,15.,30.,44.9,45.,45.1,53.,60.,80.,89.99,90.,100.,130.,175.,220.,275.,355.}) {
+        const double yaw=angle*3.141592653589793/180.;
+        const float nx=angle==90. ? 0.f:float(std::cos(yaw)),nz=float(std::sin(yaw));
+        for(float width:{.26f,.41f,1.f,2.f,4.f,8.f,12.f,32.f})for(const auto& center:origins) {
+            double sum=0,old=0;
+            const int extent=int(std::ceil(width*.5f))+2;
+            for(int i=-extent;i<=extent;++i)for(int j=-extent;j<=extent;++j) {
+                const float x=float(i)-center[0],z=float(j)-center[1];
+                const float w=WindowWidth(x,z,nx,nz,.5f*width);
+                const auto ref=SegmentIntegral(x,z,nx,nz,.5*width);
+                maxError=(std::max)(maxError,std::abs(w-ref));
+                if(!(std::isfinite(w) && w>=0 && w<=1 && w==WindowWidth(x,z,-nx,-nz,.5f*width)))
+                    Check(false,"changing the orientation of a face preserves each bounded cell weight");
+                const float side=std::clamp((std::min)(width,.5f*width+.5f-std::abs(x*nz-z*nx)),0.f,1.f);
+                const auto previous=side*std::clamp(1.f-std::abs(x*nx+z*nz),0.f,1.f);
+                if((nx==0 || nz==0) && w!=previous)Check(false,"axial legacy weight agrees bit for bit");
+                sum+=w;old+=previous;
+            }
+            ++tested;
+            loss=(std::max)(loss,std::abs(sum/width-1.));
+            Check(std::abs(sum/width-1.)<.00001,"all unmasked cells integrate to the full unobstructed width");
+            if(angle==45. && width==.41f) {
+                oldMin=(std::min)(oldMin,old/width);oldMax=(std::max)(oldMax,old/width);
+            }
+        }
+    }
+    Check(maxError<.00001 && oldMin<.60 && oldMax>1.35,"independent segment quadrature and old diagonal failure");
+    WindowProbe probe;
+    auto walls=std::make_shared<gpufx::boundary::Mask>();
+    walls->base[0]=-16;walls->base[1]=-7;walls->base[2]=-16;probe.walls=walls;
+    probe.target.normal[0]=1.f;probe.target.halfHeight=.125f;probe.target.halfWidth=.5f;
+    probe.target.speed=4;probe.target.reach=6;
+    auto second=probe.target;second.center[1]=.25f;second.speed=-2;
+    probe.local.jets={probe.target,second};
+    auto response=gpufx::boundary::Response(probe);
+    Check(response.auditable && response.contributing==2 && response.gain==.5f && response.target==1.f,
+          "the two projected half-windows predict one signed probe response");
+    probe.local.jets[1].normal[0]=0;probe.local.jets[1].normal[2]=1;
+    Check(!gpufx::boundary::Response(probe).auditable,"a crossing stream cannot be certified from one scalar");
+    probe.local.jets.resize(1);walls->Mark(17,7,16);
+    Check(!gpufx::boundary::Response(probe).auditable,"a blocked positive face needs a different reference");
+    WindowProbe local;local.player=true;
+    auto mask=std::make_shared<gpufx::boundary::Mask>();local.walls=mask;
+    mask->base[0]=200;mask->base[1]=10;mask->base[2]=-320;
+    auto far=probe.target;far.center[0]=1000;
+    local.local.jets.assign(4096,far);
+    auto here=probe.target;
+    here.center[0]=225;here.center[1]=13;here.center[2]=-316;
+    local.local.jets.push_back(here);
+    auto choice=gpufx::boundary::PlayerWindow(*mask,local.local);
+    Check(choice.jet==&local.local.jets.back() && choice.cell[0]==25 && choice.cell[1]==3 && choice.cell[2]==4,
+          "the actual primary eye can observe an off-centre cell past 4096 distant openings");
+    local.target=*choice.jet;std::copy_n(choice.cell,3,local.cell);
+    response=gpufx::boundary::Response(local);
+    Check(response.auditable && response.contributing==1 && response.gain==.25f && response.target==4.f,
+          "the control uses the selected primary cell and ordinary real window list");
+    mask->Mark(26,3,4);
+    Check(!gpufx::boundary::PlayerWindow(*mask,local.local).jet && !gpufx::boundary::Response(local).auditable,
+          "a workgroup overlap without an open face cannot pass as a live player hit");
+    mask->Mark(25,3,4);
+    Check(!gpufx::boundary::PlayerWindow(*mask,local.local).jet,"a blocked aperture is not a primary observation");
+    local.cell[0]=32;
+    Check(!gpufx::boundary::Response(local).auditable,"the reference rejects out-of-grid probe addresses");
+    std::printf("aperture poses %u, worst cell %.9g, relative integral %.9g; old diagonal %.5g..%.5g\n",
+                tested,maxError,loss,oldMin,oldMax);
+}
+// Independent interval clipping of the exact finite segment against
+// each cell slab. A point contact does not constitute an open area.
+bool IntersectsCell(const Jet& j,double x,double y,double z) {
+    if(std::abs(y-j.center[1])>=.5+j.halfHeight)return false;
+    double low=-j.halfWidth,high=j.halfWidth;
+    const auto clip=[&](double p,double direction) {
+        if(direction==0)return std::abs(p)<=.5;
+        double a=(p-.5)/direction,b=(p+.5)/direction;
+        if(a>b)std::swap(a,b);
+        low=(std::max)(low,a);high=(std::min)(high,b);
+        return low<high;
+    };
+    return clip(x-j.center[0],j.normal[2]) && clip(z-j.center[2],-j.normal[0]);
+}
+void VoxelOpening() {
+    gpufx::boundary::Mask closed{};
+    closed.base[0]=-16;closed.base[1]=-7;closed.base[2]=-16;
+    for(int z=10;z<=22;++z)for(int x=10;x<=22;++x)for(int y=5;y<=9;++y)closed.Mark(x,y,z);
+    int extra=0,missed=0,matched=0,poses=0;
+    Ventilation vents;vents.jets.resize(1);
+    auto& jet=vents.jets.front();
+    jet.speed=3;jet.reach=4;
+    for(double angle:{0.,5.,15.,30.,39.5,45.,60.,75.,85.,90.}) {
+        const double theta=angle*.0174532925199433;
+        jet.normal[0]=angle==90 ? 0.f : float(std::cos(theta));
+        jet.normal[2]=angle==0 ? 0.f : float(std::sin(theta));
+        for(float w:{.205f,.5f,.9f,1.55f,2.75f})for(float x:{-.41f,-.2f,-.03f,.19f,.4f,.5f})
+            for(float z:{-.37f,-.175f,.01f,.215f,.42f,.5f}) {
+                jet.halfWidth=w;jet.halfHeight=.5f;jet.center[0]=x;jet.center[2]=z;
+                jet.center[1]=x==.5f ? .005f : 0.f;
+                auto mask=closed;
+                const auto cleared=mask.Open(vents);
+                if(mask.count+cleared!=closed.count || mask.Open(vents))Check(false,"opening twice must be idempotent");
+                ++poses;
+                for(int iz=10;iz<=22;++iz)for(int ix=10;ix<=22;++ix)for(int iy=5;iy<=9;++iy) {
+                    const bool hit=IntersectsCell(jet,ix-16.,iy-7.,iz-16.);
+                    const bool opened=!mask.Solid(ix,iy,iz);
+                    if(hit && opened)++matched;
+                    else if(hit)++missed;
+                    else if(opened)++extra;
+                }
+            }
+    }
+    std::printf("voxel poses %d, exact intersections %d, extra %d, missed %d\n",poses,matched,extra,missed);
+    Check(matched>4000 && !missed && !extra,"oblique aperture opens only its finite intersected cells");
+    // A rotated parking structure from NW_JYOUSUICITY. Mark the entire
+    // layer solid so the check does not assume a camera actually hit a
+    // particular wall. The frame corners are outside the finite segment.
+    gpufx::boundary::Mask layer;
+    layer.base[0]=-32;layer.base[2]=-70;
+    for(int z=0;z<32;++z)for(int x=0;x<32;++x)layer.Mark(x,10,z);
+    jet.center[0]=-16.614071f;jet.center[1]=9.851562f;jet.center[2]=-53.290779f;
+    jet.normal[0]=-.771625f;jet.normal[2]=-.636078f;
+    jet.halfWidth=2.75f;jet.halfHeight=.8515625f;
+    const auto original=layer;
+    Check(layer.Open(vents)==8 && layer.Solid(15,10,16) && layer.Solid(17,10,14) && !layer.Solid(16,10,17),
+          "the measured angled portal keeps both frame corners solid");
+    jet.normal[0]*=-1;jet.normal[2]*=-1;
+    auto shifted=original;
+    const float move[]={32768,128,-65536};
+    shifted.MoveOrigin(move);vents.MoveOrigin(move);
+    Check(shifted.Open(vents)==8 && !std::memcmp(shifted.bits,layer.bits,sizeof(layer.bits)),
+          "reversing the normal and moving the local origin keep the same opening cells");
+}
+void OverlappingJets() {
+    Snapshot field;
+    auto grid=std::make_shared<Grid>();
+    grid->serial=1;grid->nx=grid->nz=16;grid->minX=grid->minZ=-16;grid->dx=grid->dz=2;
+    grid->values.resize(256*(kLevels+1));field.grid=grid;
+    std::fill(grid->values.begin()+256,grid->values.end(),Value{-2,.5f,7,3});
+    const auto assign=[&](std::vector<Released> jets) {
+        field.vents=std::move(jets);
+        field.starts.assign(257,unsigned(field.vents.size()));field.starts.front()=0;
+    };
+    Released first{};auto& a=first.jet;
+    a.center[1]=2;a.normal[0]=1;a.halfHeight=a.halfWidth=1;a.reach=6;a.speed=5;a.heat=12;
+    assign({first});
+    const auto single=field.At(3,2,0);
+    Check(Near(single.flow.x,1.5f) && Near(single.flow.z,7) && Near(single.flow.heat,7.5f),
+          "one half-strength plume retains the original ambient component");
+    assign(std::vector<Released>(4097,first));
+    const auto repeated=field.At(3,2,0);
+    Check(!std::memcmp(&single.flow,&repeated.flow,sizeof(Value)) && single.whistle==repeated.whistle,
+          "duplicating identical weak samples neither lengthens the jet nor adds heat");
+    auto second=first;second.jet.speed=-5;second.jet.heat=-2;
+    assign({first,second});
+    const auto still=field.At(0,2,0);
+    Check(!still.flow.x && still.flow.z==7 && still.flow.heat==5 && still.whistle>0,
+          "opposing jets cancel their momentum and share their temperature without losing sound");
+    second.jet.normal[0]=0;second.jet.normal[2]=1;
+    assign({first,second});
+    auto crossing=field.At(0,2,0).flow;
+    Check(Near(crossing.x,5) && Near(crossing.z,-5) && crossing.y==.5f && crossing.heat==5,
+          "orthogonal apertures impose independent signed velocities");
+    assign({second,first});auto reversed=field.At(0,2,0).flow;
+    Check(!std::memcmp(&crossing,&reversed,sizeof(Value)),"crossing jets do not pick the first opening as a winner");
+    first.jet.center[2]=-1;second.jet.center[2]=1;second.jet.normal[0]=1;second.jet.normal[2]=0;
+    assign({first,second});
+    const auto left=field.At(0,2,-.00001f),right=field.At(0,2,.00001f);
+    std::printf("two opposing plumes at +/- 0.01 mm: velocity gap %.8f, heat gap %.8f\n",
+                double(left.flow.x-right.flow.x),double(left.flow.heat-right.flow.heat));
+    Check(std::abs(left.flow.x-right.flow.x)<.001f && std::abs(left.flow.heat-right.flow.heat)<.001f,
+          "the dominance crossover is continuous across competing windows");
+    first.jet.center[2]=second.jet.center[2]=0;
+    first.jet.normal[0]=second.jet.normal[0]=std::sqrt(1.f-.0001f);
+    first.jet.normal[2]=.01f;second.jet.normal[2]=-.01f;
+    first.jet.speed=36;second.jet.speed=-36;
+    std::vector<Released> tower;
+    for(unsigned i=0;i<4096;++i)tower.push_back(i%2 ? first : second);
+    assign(std::move(tower));
+    const auto bounded=field.At(0,2,0).flow;
+    Check(std::abs(bounded.x)<.001 && bounded.z>7 && bounded.z<8 && Near(bounded.heat,5),
+          "near-parallel opposed directions cannot amplify the weak transverse velocity");
+}
+void MaskedResponse() {
+    using namespace gpufx::boundary;
+    WindowProbe probe;
+    probe.target.halfHeight=.5f;probe.target.halfWidth=2;probe.target.reach=5;
+    auto wall=std::make_shared<Mask>();
+    wall->base[0]=-16;wall->base[1]=-7;wall->base[2]=-16;probe.walls=wall;
+    unsigned samples=0;
+    double worst=0,blind=0;
+    for(int side:{0,2})for(double angle:{.004, .18, .55, .88, 1.3, 1.570796283083512})
+        for(float direction:{1.f,-1.f})for(float target:{-3.f,1.5f}) {
+            wall->count=0;std::memset(wall->bits,0,sizeof(wall->bits));
+            wall->Mark(16+(side==0),7,16+(side==2));
+            const float x=direction*float(std::cos(angle)),z=direction*float(std::sin(angle));
+            probe.target.normal[0]=x;probe.target.normal[2]=z;probe.target.speed=target;
+            probe.local.jets={probe.target};
+            const auto audit=Response(probe,true);
+            Check(audit.auditable && audit.closedAxes==(side==0 ? 1u:2u) && audit.contributing==1 &&
+                  !Response(probe).auditable,"only the reset secondary grid may use a blocked component");
+            probe.player=true;
+            Check(!Response(probe,true).auditable,"never infer primary advection history through a blocked face");
+            probe.player=false;
+            // Independent scalar reference for CsAdvect and CsProject:
+            // open-face masking happens after injection. Pressure cannot
+            // change the blocked component from zero before subtraction.
+            const double ux=3.25,uz=-1.75;
+            const double scale=WindowWidth(0,0,x,z,2)*(target-x*ux-z*uz);
+            const double cx=side==0 ? 0 : ux,cz=side==2 ? 0 : uz;
+            const double liveX=side==0 ? 0 : ux+x*scale,liveZ=side==2 ? 0 : uz+z*scale;
+            const double rx=(side==0 ? 0 : cx-.4)-ux,rz=(side==2 ? 0 : cz+.7)-uz;
+            const double measured=x*(liveX-cx)+z*(liveZ-cz);
+            const double partial=x*cx+z*cz;
+            const double full=partial-(side==0 ? x*rx : z*rz);
+            const double expected=audit.gain*(audit.target-full);
+            worst=(std::max)(worst,std::abs(measured-expected));
+            blind=(std::max)(blind,std::abs(measured-audit.gain*(audit.target-partial)));
+            ++samples;
+        }
+    wall->Mark(17,7,16);wall->Mark(16,7,17);
+    Check(!Response(probe,true).auditable && worst<.000001 && blind>.5,
+          "a fully hidden normal cannot pass the secondary gate");
+    std::printf("partial-face samples %u, worst %.9g, missing blocked component %.7f m/s\n",samples,worst,blind);
+}
 void Wide() {
     Solver solver;Input in=Start();
     in.bounds={-65536,-65536,131072,131072,0,96,96};in.inflow={1,0,4,0};
@@ -304,7 +564,7 @@ void Wide() {
 } // namespace
 
 int main() {
-    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();Wide();
+    Field();Elevation();Facade();HeatExchange();IndexedCity();PressureRows();PressureTails();ObliqueWindows();VoxelOpening();OverlappingJets();MaskedResponse();Wide();
     std::printf("map wind: %d checks passed\n",tests);
     return 0;
 }

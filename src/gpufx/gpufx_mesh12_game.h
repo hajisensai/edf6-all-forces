@@ -4,6 +4,8 @@
 namespace crew::continuous { struct ViewKey; }
 namespace crew::field12 { enum class Submission; }
 namespace crew::mesh12 {
+// Independent of model draws, batching, performance probes and view hooks.
+bool InstallLayoutsOnly() noexcept;
 // Dispatched by the existing game shader creation hooks.
 void OnVertex(ID3D11VertexShader* vs,const void* data,SIZE_T length) noexcept;
 void OnPixel(ID3D11PixelShader* ps,const void* data,SIZE_T length) noexcept;
@@ -20,5 +22,10 @@ bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier c
 using MarkDepth=void(*)(std::size_t,unsigned) noexcept;
 bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std::size_t event,MarkDepth mark) noexcept;
 void EndRun() noexcept;
-void Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense) noexcept;
+// Borrow the existing opaque submission and pass-end dispatchers. The
+// opt-in multi-model path cannot span callbacks without both boundaries.
+void OpaqueEndInstalled() noexcept;
+void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOverride) noexcept;
+void EndOpaque() noexcept;
+bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool release=false) noexcept;
 }

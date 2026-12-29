@@ -53,15 +53,17 @@
             top+=BlockCount(d.Height,mip);
         }
     }
-    template<class Barrier>
-    void SampleBarrier(ID3D12GraphicsCommandList* list,const Sampled& link,Barrier& barrier) noexcept {
+    template<UINT N>
+    void SampleBarrier(ID3D12GraphicsCommandList* list,const Sampled& link,dx12::BarrierBatch<N>& barriers) noexcept {
         constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE;
         constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST,read=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        if(!link.blocks){barrier(link.texture.Get(),common,read);return;}
+        if(!link.blocks){barriers.Transition(list,link.texture.Get(),common,read);return;}
         const auto d=link.texture->GetDesc();
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout[D3D12_REQ_MIP_LEVELS]{};
         device->GetCopyableFootprints(&d,0,d.MipLevels,0,layout,nullptr,nullptr,nullptr);
-        barrier(link.blocks.Get(),common,src);barrier(link.linear.Get(),common,dst);
+        barriers.Transition(list,link.blocks.Get(),common,src);
+        barriers.Transition(list,link.linear.Get(),common,dst);
+        barriers.Flush(list);
         D3D12_TEXTURE_COPY_LOCATION texture{},buffer{};
         texture.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;texture.pResource=link.blocks.Get();
         buffer.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;buffer.pResource=link.linear.Get();
@@ -74,11 +76,15 @@
             const D3D12_BOX region{0,top,0,w,top+h,1};
             list->CopyTextureRegion(&buffer,0,0,0,&texture,&region);top+=h;
         }
-        barrier(link.blocks.Get(),src,common);barrier(link.linear.Get(),dst,src);
-        barrier(link.texture.Get(),common,dst);texture.pResource=link.texture.Get();
+        barriers.Transition(list,link.blocks.Get(),src,common);
+        barriers.Transition(list,link.linear.Get(),dst,src);
+        barriers.Transition(list,link.texture.Get(),common,dst);
+        barriers.Flush(list);
+        texture.pResource=link.texture.Get();
         for(UINT mip=0;mip<d.MipLevels;++mip) {
             texture.SubresourceIndex=mip;buffer.PlacedFootprint=layout[mip];
             list->CopyTextureRegion(&texture,0,0,0,&buffer,nullptr);
         }
-        barrier(link.texture.Get(),dst,read);barrier(link.linear.Get(),src,common);
+        barriers.Transition(list,link.texture.Get(),dst,read);
+        barriers.Transition(list,link.linear.Get(),src,common);
     }

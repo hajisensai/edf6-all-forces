@@ -44,6 +44,41 @@ build/fieldshare_test.exe "<游戏目录>/EDF.dll" "$map/IG_HEIGEN507_2_EDF6DIG1
 ```
 
 实机日志中 `TERRAIN shared parked plain` 标识植被不同但几何相同的复用，
-`TERRAIN parked splat arrays` 统计各文件实际复用的权重数组与字节。若未命中、异步首次创建重合或
-签名不符，保留原版独立分配。天气贴图另外检查原始 RAB 目录和原生表，
+`TERRAIN parked splat arrays` 统计各文件实际复用的权重数组与字节。`races` 是 `reused` 的子集。
+两个工作线程同时创建首份相同权重时，后发布的一方先取得已发布结果的独立强引用，再到锁外交还未发布的临时资源。
+签名、设备、包装类型或数据不一致时保留原版独立分配。天气贴图另外检查原始 RAB 目录和原生表，
 `unused groups ... skipped` 表明原版已提供所有键及高清配对。
+
+## 低提交余量
+
+`HDSTREAM scratch cumulative` 中 `bad_alloc` 统计原生 C++ 分配异常，`retries` 统计重试的读取，
+`recovered` 统计成功恢复的读取，`foreign` 统计其余 C++ 异常。`private` 记录读取失败后由原版档案
+接管的缓冲。原版扩容器可抛出 `std::bad_alloc`。同步读取完成后，`0x6B333` 先写出解码长度才调用解码器。
+首次扩容失败或已确认读取完成后的分配失败可释放本场景闲置缓冲，再以同一成员的实际压缩长度重试一次。
+重试不会跳过成员或改变像素。若重试仍失败，原版读取接口收到失败返回值，当前任务无法交付新的高清资源。
+该路径不承诺在系统提交额度耗尽后仍能加载所有数据。
+
+## 高清贴图读取与常驻资源
+
+原版高清任务在 `0x11334F0` 把解码结果放进任务的 `+0x18` 向量。同步创建贴图和视图后，
+`0x1133870` 通过 `+0x50` 和 `+0x70` 的独立持有者交付结果，原来的 CPU 向量要等完成列表销毁时才释放。
+现在仅当同一任务、场景、归档和成员经过完整读取，原版创建调用成功一次，设备、资源、视图、
+控制块与分配范围逐项吻合时，才由原分配器提前归还 CPU 存储。嵌套读取、缓存直接命中而未调用创建函数、
+尺寸异常或任何校验失败均沿用原有寿命。纹理、视图与任务本身的释放顺序保持原样。
+
+`HDSTREAM decoded release` 中 `cumulative_bytes` 是累计提前归还的字节数。`bytes_before_first_clear`
+统计原版首次清理非空完成列表前已归还的字节，可定位加载瞬间的积压。两者都不能直接换算成整局提交峰值差。
+
+部分武器和载具模型使用 `.RAB`。仅处理 OBJECT 和 WEAPON 直属目录中包含 TEXTURE、MODEL、
+HD-TEXTURE 三个标准目录的这类模型包，且只考虑高清成员。只有解码后的完整 DDS 相同、设备相同、
+单一压缩材质的视图和资源描述均合格时才能复用。保留每个名称、任务和持有者。`HDSTREAM share`
+中的 `rab_checked`、`rab_reused` 和 `rab_bytes` 是 RAB 接收方在本批次中的统计，已计入总数。
+
+以下离线检查不创建图形设备。第一条核对原版代码边界、原生替换函数和本机模型包目录，第二条读取当前
+安装中所有标准模型 RAB，按重复存储长度筛选、解码并逐字节比较候选。该清单覆盖相互独立的任务，
+重复字节数描述整个安装中的潜在复用量，实际共享只发生在同一批次内。
+
+```powershell
+build/hd_stream_test.exe --cpu-only "<游戏目录>/EDF.dll" "<Mods>/OBJECT/BG_TANK.RAB" "<Mods>/WEAPON/EDF6VC_COAX_GUN505.RAB"
+python -B tests/hd_stream_archive_audit.py "<游戏目录>" --mods Mods
+```

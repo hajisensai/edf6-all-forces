@@ -112,6 +112,9 @@ public:
     std::vector<Cover> blocks;                  // kNearBlocks^2, z rows of x
     std::vector<std::uint8_t> farWater,farRgb;  // kFarNodes^2; x 3
     std::uint64_t hash=0;
+    std::uint64_t localBytes=0;
+    unsigned localCrc=0,localRoads=0,localWet=0,localBuilt=0;
+    bool localProps=false;
     const Cover* At(const BlockKey& k) const noexcept {
         const int i=k.x-kNearFirst,j=k.z-kNearFirst;
         return i<0 || j<0 || i>=kNearBlocks || j>=kNearBlocks ? nullptr : &blocks[static_cast<std::size_t>(j)*kNearBlocks+i];
@@ -173,7 +176,8 @@ inline bool Roads(const unsigned char* p,std::size_t n,std::vector<Road>& out) {
 }
 }  // namespace detail
 // The place's cover out of the pack; `why` when it cannot be had. e0 / n0: the place's origin its heights were made for.
-inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::int32_t e0,std::int32_t n0) {
+inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::int32_t e0,std::int32_t n0,
+                   unsigned localCrc=0,std::uint64_t localBytes=0) {
     Loaded r;
     char text[192];
     const auto fail=[&](const char* f,int a=0,int b=0) { std::snprintf(text,sizeof text,f,a,b);r.why=std::string("the real places' cover (EDF6VehicleCrew.worldsurface.bin): ")+text;r.surface.reset();return r; };
@@ -227,10 +231,33 @@ inline Loaded Load(const Reader& read,std::uint64_t size,const char* place,std::
         if(!detail::Roads(raw.data()+2*kGrid+kTint,bytes-2*kGrid-kTint,c.roads))return fail("block %d's roads cannot be read",k);
     }
     if(v!=detail::U64(rec+64))return fail("its data is not what its place table says");
+    if(localBytes) {
+        s->localBytes=localBytes;s->localCrc=localCrc;s->localProps=name[14]=='B';
+        for(int j=0;j<kNearBlocks;++j)for(int i=0;i<kNearBlocks;++i) {
+            const auto& c=s->blocks[std::size_t(j)*kNearBlocks+i];
+            s->localRoads+=static_cast<unsigned>(c.roads.size());
+            for(const auto& road:c.roads)
+                if(road.flags&~unsigned(kLine|kBridge))return fail("unsupported local road flags");
+            for(int y=0;y<kNodes;++y)for(int x=0;x<kNodes;++x) {
+                const auto at=std::size_t(y)*kNodes+x;
+                const auto kind=c.cls[at];
+                if((kind && kind!=kWater && kind!=kAsphalt && kind!=kPaint && kind!=kBuilt) || (kind==kWater)!=(c.depth[at]>0))
+                    return fail("invalid local road or water mask");
+                if(kind==kWater && x<kNodes-1 && y<kNodes-1)++s->localWet;
+                if(kind==kBuilt && x<kNodes-1 && y<kNodes-1)++s->localBuilt;
+                if((!x && i) || (!y && j)) {
+                    const auto& prev=s->blocks[std::size_t((!x && i) ? j*kNearBlocks+i-1 : (j-1)*kNearBlocks+i)];
+                    const auto k=(!x && i) ? at+kNodes-1 : at+kNodes*(kNodes-1);
+                    if(prev.cls[k]!=kind || prev.depth[k]!=c.depth[at])return fail("discontinuous local mask");
+                }
+            }
+        }
+    }
     s->hash=v;
     r.surface=std::move(s);
     return r;
 }
+#include "streamworld_earth_local.inc"
 // The pack's tables in one number (every place's hash is in them): the room's data fingerprint. False: not an EDWS file.
 inline bool PackFingerprint(const Reader& read,std::uint64_t size,std::uint64_t* out) {
     unsigned char h[kHeadBytes];
@@ -617,16 +644,23 @@ inline void WorldLook(const site::SiteTerrain* data,const Surface* cover,double 
     // the latter. Explicit water classes and blue imagery still win.
     const bool depression=ground<0. && data->BelowSea(x,z,lat,lon,allowIO);
     if(depression)ElevationLook(1.,cls,rgb);
-    if(!data->imagery)return;
+    if(!data->imagery) {
+        if(data->local)LocalLook(*data->local,x,z,cls);
+        return;
+    }
     const bool global=data->imagery->Sample(lat,lon,rgb,allowIO);
     int measured=-1;
     const bool precise=data->details && data->details->Paint(*data->earth,*data->imagery,data->e0-x,data->n0+z,
                                                             lat,lon,rgb,allowIO,&measured,data->LocalSheet(x,z));
     if(measured<0)measured=data->imagery->WorldClass(lat,lon,allowIO);
-    if(!global && !precise && measured<0)return;
+    if(!global && !precise && measured<0) {
+        if(data->local)LocalLook(*data->local,x,z,cls);
+        return;
+    }
     std::int64_t bed=0;
     if(measured<0 && ground<=0. && !depression && !data->earth->Sample(lat,lon,bed,true)){ElevationLook(ground,cls,rgb);return;}
     *cls=measured>=0 && measured<kClasses ? measured : EarthMaterial(rgb,ground,bed);
+    if(data->local)LocalLook(*data->local,x,z,cls);
     if(!cover)return;
     const double outside=(std::max)(std::abs(x),std::abs(z))-kFarHalf;
     if(outside>=2048.)return;
@@ -685,14 +719,20 @@ inline void Dress(const GroundState& ed,const Surface* s,const BlockKey& k,doubl
     Splat(corners,out.cells,out.splat,out.mixed);
     if(!c && !land && !siteData)return;
     Draper draper(b.verts,out);
-    if(!c && !land && siteData){GeographicRoads(*siteData,k,draper);return;}
-    if(c)for(const Road& r:c->roads)LayRoad(r,draper);
+    const auto* wetSurface=s;
+    const auto* layer=c;
+    if(!c && !land && siteData) {
+        GeographicRoads(*siteData,k,draper);
+        wetSurface=siteData->local.get();
+        if(!wetSurface || !(layer=wetSurface->At(k)))return;
+    }
+    if(layer)for(const Road& r:layer->roads)LayRoad(r,draper);
     if(land)for(const auto& a:land->Roads(k))LayAvenue(a,ox,oz,draper);
-    if(!c && !coastal)return;
+    if(!layer && !coastal)return;
     std::vector<double> level;
-    if(c)WaterLevel(ed,*s,k,level);
+    if(layer)WaterLevel(ed,*wetSurface,k,level);
     else level.assign(wetMask.size(),land->Sea());
-    const auto& depth=c ? c->depth : wetMask;
+    const auto& depth=layer ? layer->depth : wetMask;
     constexpr int per=kLeafCells/2;
     for(int leaf=0;leaf<kLeaves;++leaf) {
         const int lc=leaf%kLeavesPerSide,lr=leaf/kLeavesPerSide;
@@ -831,7 +871,7 @@ inline void BuildFar(const GroundState& ed,const Surface* s,const FarTile& t,dou
                     WorldLook(siteData,s,x,z,ground,&cls[at],&rgb[3*at],true);
                     // EDWS may describe a high lake or reservoir. Its
                     // unedited water surface is at the DEM, not sea level.
-                    if(cls[at]==kWater)h[at]=ground-originY-kBodyY;
+                    if(cls[at]==kWater)h[at]=ground+(siteData && siteData->local ? siteData->local->Depth(x,z) : 0.)-originY-kBodyY;
                 } else FarLook(s,x,z,t.cell,&cls[at],&rgb[3*at],siteData,true);
             }
         }

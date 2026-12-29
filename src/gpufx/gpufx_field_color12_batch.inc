@@ -148,7 +148,10 @@ struct Saved {
 
 struct Batch::Impl {
     using Engine=Renderer::State;
-    std::unique_ptr<Engine> engine;
+    // Share the bounded engine slots with single diagnostic draws. A
+    // verified private engine can be draining while its live successor
+    // uses a separate queue and independently owned descriptors.
+    retire12::ThreadOwner<Engine,6> engine{"terrain-batch-engine"};
     std::unique_ptr<Engine::Reference> reference;
     ComPtr<ID3D11Texture2D> prior;
     ComPtr<ID3D12PipelineState> programs[kMaxMeshes];
@@ -157,10 +160,15 @@ struct Batch::Impl {
     ID3D11DeviceContext* dc=nullptr;
     Work work{};
     BatchStats result{};
-    bool open=false,approved=false,stopped=false,measuring=false;
+    bool open=false,approved=false,stopped=false,measuring=false,retiring=false;
     UINT validated=0;
     ComPtr<ID3D11Query> liveQuery[kMaxMeshes],copyQuery[kMaxMeshes];
     bool visible=true;
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        if(!current || current!=dc || open || measuring)return false;
+        retiring=true;
+        return engine.Retire(current);
+    }
     void CloseQuery() noexcept {
         if(measuring) {
             dc->End(liveQuery[work.count-1].Get());
@@ -169,7 +177,7 @@ struct Batch::Impl {
     }
     void Replay(bool proof) noexcept {
         if(!work.count)return;
-        auto& e=*engine;
+        auto& e=*engine.Get();
         Scope restore(e.context.Get(),e.isolated.Get());
         ID3D11RenderTargetView* rt[7]{};
         for(UINT i=0;i<7;++i)rt[i]=proof ? reference->views[i].Get() : packets[0].targets[i].Get();
@@ -177,9 +185,23 @@ struct Batch::Impl {
         for(UINT i=0;i<work.count;++i) {
             if(proof)dc->Begin(copyQuery[i].Get());
             packets[i].Play(dc,rt,depth);
+            if(proof)coverage::geometry::FieldReference();
+            else coverage::geometry::Original(coverage::geometry::field);
             if(proof)dc->End(copyQuery[i].Get());
         }
         if(!proof)result.replayed=work.count;
+    }
+    void CancelSession() noexcept {
+        if(!open)return;
+        CloseQuery();
+        // The proof already issued its original rows. After a real
+        // queue submission the seven live targets cannot be replayed.
+        if(result.held && !work.submitted)Replay(false);
+        result.cancelled=true;result.submitted=work.submitted;
+        result.approved=approved=false;
+        result.reason="offline session changed";
+        reference.reset();prior.Reset();open=false;
+        // Keep all in-flight resources until Retire checks their fence.
     }
     bool Fail(const char* why,bool fatal=false) noexcept {
         CloseQuery();
@@ -191,9 +213,9 @@ struct Batch::Impl {
         if(result.held && !work.submitted)Replay(false);
         if(fatal || work.submitted || approved)stopped=true;
         reference.reset();prior.Reset();
-        // A signalled publication may still be in flight. Its state
-        // remains pinned, and the stopped path never repeats its draws.
-        if(!work.submitted && !approved)engine.reset();
+        // Even a failed private comparison may still own submitted
+        // work. Keep the engine and all saved input rows together until
+        // the enclosing batch retires on its original render context.
         open=false;
         return false;
     }
@@ -208,18 +230,19 @@ struct Batch::Impl {
     }
     bool SetEngine(bool proof) {
         auto& b=packets[0].draw;
-        auto e=std::make_unique<Engine>();
+        auto* e=engine.Acquire(dc);
+        if(!e)return false;
         e->owner=dc;e->key=b.key;e->verification=proof;
         e->vsKey=b.vs;e->psKey=b.ps;
         if(!e->Init(b) || (e->availableTargets&127u)!=127u || e->sharedTextures!=3 ||
            e->sharedTargets!=(proof ? 0u : 127u) || !e->z.host || !e->depth ||
            e->z.host.Get()==b.depth.Get())return false;
         if(!proof && (!e->Capacity(work.rows) || e->z.gpu))return false;
-        engine=std::move(e);
+        e->retirement.touched=true;
         return true;
     }
     bool Initial() {
-        auto& e=*engine;
+        auto& e=*engine.Get();
         const auto& first=packets[0];
         const auto& b=first.draw;
         reference=std::make_unique<Engine::Reference>();
@@ -254,7 +277,7 @@ struct Batch::Impl {
         return true;
     }
     bool Observe() noexcept {
-        auto& e=*engine;
+        auto& e=*engine.Get();
         auto& s=result.gpu;
         UINT64 samples[kMaxMeshes]{};
         if(!e.QueryResult(s,work.count,samples))return false;
@@ -307,7 +330,7 @@ struct Batch::Impl {
             ComPtr<ID3D11Device> device;dc->GetDevice(&device);
             if(!device || !page.Prepare(live,dc,device.Get(),baseRows*kPitch))return Fail("snapshot resources");
             if(!i && (!SetEngine(true) || !Initial()))return Fail("proof surfaces");
-            if(!Pipeline(*engine,i))return Fail("proof pipeline");
+            if(!Pipeline(*engine.Get(),i))return Fail("proof pipeline");
         } else if(!page.Same(live,dc))return Fail("live mesh changed");
         page.Freeze(dc);
         work.items[i]=&page.draw;
@@ -324,10 +347,15 @@ struct Batch::Impl {
     }
     void Finish(bool abort) {
         if(!open)return;
+        if(!geometry12::Current()){CancelSession();return;}
         CloseQuery();
         if(abort || work.count!=result.expected){Fail("incomplete field loop");return;}
         auto& s=result.gpu;
+        // Capture the actual validated target before the proof engine
+        // retires. Release builds do not run the debug surface sampler.
+        result.width=engine->key.width;result.height=engine->key.height;
         if(!engine->Execute(packets[0].draw,s,!approved,&work)) {
+            if(!work.submitted && !engine->fault && !geometry12::Current()){CancelSession();return;}
             Fail(engine->fault ? engine->fault : s.reason ? s.reason : "record rejected",true);return;
         }
         result.submitted=work.submitted;
@@ -339,9 +367,9 @@ struct Batch::Impl {
                 Fail("batch mismatch",true);return;
             }
             if(!visible || !s.coverage){Fail("incomplete coverage");return;}
-            engine.reset();
+            if(!engine.Retire(dc))engine.Defer();
             if(!SetEngine(false)){Fail("shared publication unavailable",true);return;}
-            for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine,i)){Fail("shared PSO",true);return;}
+            for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine.Get(),i)){Fail("shared PSO",true);return;}
             validated=work.count;
             approved=true;
         }
@@ -352,15 +380,16 @@ struct Batch::Impl {
 
 Batch::Batch() noexcept=default;
 Batch::~Batch() noexcept=default;
+void Batch::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
 bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes) noexcept {
     if(!dc || !owner || meshes<2 || meshes>kMaxMeshes || Active() || Stopped())return false;
     if(!Approved()) {
-        state_.reset(new(std::nothrow) Impl{});
-        if(!state_)return false;
-        if(!Hardware(dc,state_->result)){state_->Fail("unsupported adapter",true);return false;}
+        if(state_ && !state_.Retire(dc))state_.Defer();
+        if(!state_.Acquire(dc))return false;
         state_->owner=owner;state_->dc=dc;
+        if(!Hardware(dc,state_->result)){state_->Fail("unsupported adapter",true);return false;}
     } else if(owner!=state_->owner || state_->dc!=dc || meshes!=state_->validated)return false;
-    auto& b=*state_;
+    auto& b=*state_.Get();
     if(b.approved) {
         // A second viewport may draw the same object with a different
         // G-buffer. Do not use or invalidate the first view's proof.
@@ -384,19 +413,15 @@ void Batch::Finish(bool abort) noexcept {
     try {state_->Finish(abort);}
     catch(...){state_->Fail("field submission exception",true);}
 }
+void Batch::CancelSession() noexcept {
+    if(state_)state_->CancelSession();
+}
 bool Batch::Retire() noexcept {
     if(Active())return false;
-    if(state_ && state_->engine) {
-        auto& e=*state_->engine;
-        // Never wait on a fence in a reset or a view-begin callback.
-        if(e.serial && e.done->GetCompletedValue()<e.serial)return false;
-        if(state_->work.submitted && e.fault && SUCCEEDED(e.device->GetDeviceRemovedReason()))return false;
-    }
-    state_.reset();
-    return true;
+    return !state_ || state_.Retire(state_->dc);
 }
 bool Batch::Active() const noexcept {return state_ && state_->open;}
-bool Batch::Approved() const noexcept {return state_ && state_->approved && !state_->stopped;}
+bool Batch::Approved() const noexcept {return state_ && state_->approved && !state_->stopped && !state_->retiring;}
 bool Batch::Stopped() const noexcept {return state_ && state_->stopped;}
 const BatchStats& Batch::Report() const noexcept {
     static const BatchStats empty{};

@@ -235,6 +235,20 @@ assert binary[0xEC1661:0xEC1669] == bytes.fromhex('440f2985c0050000')
 assert binary[0xEC1B85:0xEC1B95] == bytes.fromhex('440f29ad900a0000440f2985a00a0000')
 # The post-step center of mass is written as three doubles.
 assert binary[0xEC2B38:0xEC2B4A] == bytes.fromhex('410f1145100f288d10040000f2410f114d20')
+# Post-step observations use the live world motion count, native
+# step and inverse-step vectors and the actual hkHalf inverse mass.
+assert binary[0xDAB499:0xDAB4A2] == bytes.fromhex('8b8180010000894218')
+assert binary[0xEC1643:0xEC1669] == bytes.fromhex(
+    '450f108060050000498bb830050000410f10b8700500004889bdc0000000440f2985c0050000')
+assert binary[0xEC4F60:0xEC4F79] == bytes.fromhex('0f299d800600000f599d60060000410f105528f2410f104d38')
+# The packed displacement has angular XYZ and linear ZXY. The
+# shuffle preserves Z at +34 and movlps writes XY to +38/+3C.
+assert binary[0xEC4F79:0xEC4F95] == bytes.fromhex('0fc6caf40f28c30fc6c3a40f298d001200000f28ca0f15c80fc6d1c4')
+assert binary[0xEC4F95:0xEC4F9F] == bytes.fromhex('410f115528410f135d38')
+assert binary[0xEC5038:0xEC5042] == bytes.fromhex('410f115d28410f135538')
+assert binary[0xDF6A54:0xDF6A61] == bytes.fromhex('0f1059700f104110f20f104920')
+assert binary[0xDF6B01:0xDF6B12] == bytes.fromhex('0f587960410f11380f283c244883c428c3')
+assert binary[0x11B141D:0x11B142D] == bytes.fromhex('f20f104040660f61d00f57c00fc6d2ff')
 assert binary[0xEC1C27:0xEC1C3E] == bytes.fromhex('8b4064f30f1185280100008985f0000000899dec0c0000')
 assert binary[0xEC29D4:0xEC29E9] == bytes.fromhex('0f2885900a00000f58c6410f47d40f2985900a0000')
 assert binary[0xEC2B4A:0xEC2B5B] == bytes.fromhex('0f2885900a0000410f2ec00f8347210000')
@@ -253,6 +267,32 @@ assert binary[0xEC71AB:0xEC71F9] == bytes.fromhex(
 assert binary[0xEC7261:0xEC726D] == bytes.fromhex('050100800041890641ff4508')
 assert binary[0xEC72A7:0xEC72B8] == bytes.fromhex('668911c74102000405004489410c897908')
 assert binary[0xEC72FB:0xEC7306] == bytes.fromhex('895974f30f115970897178')
+# Keys and IDs are not parallel arrays. R14 points to the descriptor
+# whose body is the moving side (+0x0C). Its key is EBX (+0x74),
+# compared against the descriptor then passed as argument six.
+assert binary[0xEC736D:0xEC737E] == bytes.fromhex('4c8bb42418010000488b5510493b16743d')
+assert binary[0xEC73BB:0xEC73C1] == bytes.fromhex('413b5e187438')
+assert binary[0xEC73E4:0xEC73F9] == bytes.fromhex('895c2428488b80a00400004889442420e8f7f6ffff')
+assert binary[0xEC6AF0:0xEC6B16] == bytes.fromhex(
+    '48895c2420565741574883ec30488b01488bda33ff4d8bf8488bf1488b50788b442478894118')
+# Both synchronized containers are supplied by the existing stock
+# sites. 0xE84797 uses world+80 with stride 24 for previous AABBs.
+assert binary[0x4C7332:0x4C733E] == bytes.fromhex('488d8f000b0000e8c2642200')
+assert binary[0x62E81A:0x62E830] == bytes.fromhex('488d8b20130000488b5c24304883c4205fe9d0ef0b00')
+assert binary[0xE53A54:0xE53A68] == bytes.fromhex('0f104b60f20f1053700f28c50fc6d1f40fc2d702')
+assert binary[0xE8478B:0xE847B7] == bytes.fromhex(
+    '4863c20f28cfffc2488d0c40488b86800000000f1004c80f58c80f110cc8f20f104cc8100f58ce0f134cc810')
+# MovingFortress+0xB00 is its ragdoll and +0x1A8C selects the layer.
+assert binary[0x4C12FE:0x4C131E] == bytes.fromhex(
+    '488d96e0050000488d9e000b0000488bcbe8aca1220033d2488bcbe802862200')
+assert binary[0x4CBADD:0x4CBB04] == bytes.fromhex(
+    '8b918c1a000085d2740c83fa017518ba07000000eb05ba110000004881c1000b0000e81cd82100')
+# Type metadata stores both the native member's name and its offset.
+for slot, name, offset in ((0x1896488, 'numShapeKeyBits', 0x1C), (0x18A3A50, 'aabb', 0x70),
+                            (0x18A3D48, 'estimatedNumShapeKeys', 0x98)):
+    label = struct.unpack_from('<Q', binary, slot)[0] - pe.OPTIONAL_HEADER.ImageBase
+    assert binary[label:label+len(name)+1] == name.encode() + b'\0'
+    assert struct.unpack_from('<H', binary, slot+8)[0] == offset
 call(0xE81F41, 0x12FE480)
 assert binary[0x12FE480:0x12FE48A] == bytes.fromhex('448b52084403510c744f')
 checked += 3

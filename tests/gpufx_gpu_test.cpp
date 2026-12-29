@@ -2,6 +2,16 @@
 // card lands where the projection puts it, scene depth in front hides it, depth just behind softens it, the target's
 // alpha and every native binding survive the draw, a stock-texture batch draws with its own texture, and the efs
 // trails draw through the stock trail shaders' pipeline (blends, compares, batching, order against cards).
+#include "mech_worm.h"
+namespace crew::worm {
+bool showTestWorm=false, submitted=false;
+bool Active() noexcept {return showTestWorm;}
+void Snapshot(Frame& f) noexcept {
+    f.count=1;
+    f.list[0]={{.3f,0,0,0},{0,.3f,0,0},{0,0,.3f,0},{-3,0,-12,1},Head};
+}
+void Drawn() noexcept {submitted=true;}
+}
 #include "gpufx/gpufx_efs.h"
 #include "gpufx/dx12_device.h"
 #include "gpufx/gpufx_efs_pool.h"
@@ -753,6 +763,19 @@ int main(int argc,char** argv) {
         sky.view[12]=-sky.cloudMotion[0];
         CHECK(std::fabs(surface(.5f,.8f)-before)<.002f);
     }
+    // The same packed head and depth pass as the plugin. No particle batch.
+    crew::worm::showTestWorm=true;
+    for(float depthValue:{1.f,.5f}){
+        rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
+        rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,depthValue,0);
+        bindNative();
+        Stats stats{};
+        CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,nullptr,0,&stats));
+        CHECK(crew::worm::submitted);
+        const auto frame=rig.Read();
+        CHECK(depthValue==1.f ? centre(frame)[0]>0.f : centre(frame)[0]==0.f);
+    }
+    crew::worm::showTestWorm=false;
     // From below and above, the same opaque bank hides distant geometry
     // but must not bleed over a foreground surface. No particle batches.
     for(float side:{-1.f,1.f}) {
