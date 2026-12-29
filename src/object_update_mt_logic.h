@@ -93,6 +93,17 @@ constexpr CodeRange kHumanoidPath[]{
     {0x489725,0x489757,0xA9718F63552907E5ull},
 };
 constexpr CodeRange kMonsterPath{0x4BD344,0x4BD3C6,0xCBEDDE10DB4AB16Aull};
+// Additional slot-5 horde enemy classes following the same
+// PhysicsToBones (0x6EDCA0) -> skeleton (0x1100B90) -> BonesToProxies (0x6ED800) -> 0x6C7700 sequence:
+// - BasicAnimationCharacter (0x317B20): base slot 5 shared by 22 enemy classes including all EDF6_BerserkerBase Androids,
+//   FlyingDyno, GiantDangoLarge, GrandMotherPartsBase, and Jormungand_PartsBase.
+// - UfoSmall507 (0x52EF70) and UfoSmall515 (0x5371C0): Type-1 / Type-2 / Type-3 drone swarms.
+// - Nephila (0x4E0870): Aranea.
+constexpr unsigned kRegisterBasicAnim=0x317B9E,kRegisterUfo507=0x52F74A,kRegisterUfo515=0x537830,kRegisterNephila=0x4E08BE;
+constexpr CodeRange kBasicAnimPath{0x317B64,0x317BAF,0x7EC0D88EBA1DE316ull};
+constexpr CodeRange kUfo507Path{0x52F71E,0x52F75B,0xFB37E50BE40E644Aull};
+constexpr CodeRange kUfo515Path{0x537803,0x537841,0x1429E201EBF31CE4ull};
+constexpr CodeRange kNephilaPath{0x4E0892,0x4E08CF,0xBAC74FE0A496D912ull};
 // MovingFortress_Battery::slot5 and its attached models. Both follow
 // PhysicsToBones -> skeleton propagation -> BonesToProxies.
 constexpr unsigned kRegisterBattery=0x4D1E4E,kRegisterAttachment=0x4D4DD5;

@@ -106,6 +106,7 @@
     int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
     int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; live when the gate is installed (frame_rate.cpp, docs/re/unlimited-fps-re.md)
+    bool overloadNoCatchUp=true;    // avoid the 3-tick catch-up spiral under sustained simulation overload: clamp to 1 step/frame while overloaded, keep normal catch-up for isolated spikes (frame_rate_logic.h OverloadPace); live
     bool distantPose=true;          // interpolate distant secondary visual skin poses only
     bool distantDecoration=true;    // thin non-combat decorative particles at long range
     bool frameD3D12=false;          // Optional D3D11On12 whole-frame backend. Read once during initialization, before swap-chain creation.
@@ -835,6 +836,7 @@
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
     n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
     n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
+    n.overloadNoCatchUp=ReadBool(L"OverloadNoCatchUp",n.overloadNoCatchUp);
     n.distantPose=ReadBool(L"DistantPose",n.distantPose);
     n.distantDecoration=ReadBool(L"DistantDecoration",n.distantDecoration);
     n.frameD3D12=ReadBool(L"FrameD3D12",n.frameD3D12);

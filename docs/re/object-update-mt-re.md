@@ -16,8 +16,12 @@ ini 键 `ObjectUpdateMT`（默认 1）。离线测试：`tests/object_update_mt_
 | 0x57584E HumanBase | E8 AD 7F 17 00 | rsi+0xD90（前面 0x57580D 是 0x6EDCA0） |
 | 0x4D1E4E MovingFortress_Battery | E8 AD B9 21 00 | 0x4D1E31 从物理更新骨骼后再传播姿态 |
 | 0x4D4DD5 要塞附属部件 | E8 26 8A 21 00 | 0x4D4DAE 从物理更新骨骼后再传播姿态 |
+| 0x317B9E BasicAnimationCharacter | E8 5D 5C 3D 00 | r14+0xD80（22 个派生敌群基类，含全部 Android/`EDF6_BerserkerBase`、`FlyingDyno`、`GiantDangoLarge` 等；前有 0x317B75 0x6EDCA0、0x317B88 0x1100B90，后接 0x317BAA 0x6C7700） |
+| 0x52F74A UfoSmall507（无人机） | E8 B1 E0 1B 00 | rdi+0x10F0（前有 0x52F72B 0x6EDCA0、0x52F73E 0x1100B90，后接 0x52F756 0x6C7700） |
+| 0x537830 UfoSmall515（2/3 型无人机） | E8 CB 5F 1B 00 | rdi+0xB00（前有 0x537811 0x6EDCA0、0x537824 0x1100B90，后接 0x53783C 0x6C7700） |
+| 0x4E08BE Nephila（巨型蜘蛛） | E8 3D CF 20 00 | rsi+0xB00（前有 0x4E089F 0x6EDCA0、0x4E08B2 0x1100B90，后接 0x4E08CA 0x6C7700） |
 
-2026-12-13 扩展至表中两个要塞入口。入口指纹不匹配时保留同步调用，附属部件还要求主入口已启用。其余调用者（包括构造和销毁路径）保持同步。实测见[钢铁洪流并行复测](../notes/steel-tide-parallel.md)。
+2026-12-13 扩展至表中两个要塞入口。2026-12-29 扩展至上述四个高频敌群 slot5 入口（均走 `RegisterPose` 捕获姿态，且用 FNV-1a 64 校验整段代码范围，不匹配时保留同步调用）。入口指纹不匹配时保留同步调用，附属部件还要求主入口已启用。其余调用者（包括构造和销毁路径）保持同步。实测见[钢铁洪流并行复测](../notes/steel-tide-parallel.md)。
 
 ### 0x6ED800(C)
 
