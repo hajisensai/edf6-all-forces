@@ -261,24 +261,17 @@ struct Renderer::Impl {
         if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<UINT64(limit)*8+(128ull<<20))
             return Fail(s,"commit reserve",E_OUTOFMEMORY);
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> parent;
         CLUSTER_HR(base.As(&graphics),"device5");
         CLUSTER_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
-        CLUSTER_HR(base.As(&dxgi),"DXGI");
-        CLUSTER_HR(dxgi->GetAdapter(&parent),"adapter");
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         CLUSTER_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        CLUSTER_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        CLUSTER_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        CLUSTER_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,3,0,0,1}};

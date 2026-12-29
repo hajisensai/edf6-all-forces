@@ -412,8 +412,7 @@ struct Collector::State {
         key=b;rows=(std::min)(band,key.height);tiles=(key.height+band-1)/band;
         ComPtr<ID3D11Device> base;key.dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(post12::Runtime12(),"D3D12CreateDevice");
-        if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
+        if(!base || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return Fail(e,"adapter");
         const UINT64 need=UINT64(key.width)*(key.height*40+rows*64)+(UINT64(160)<<20);
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
@@ -423,9 +422,8 @@ struct Collector::State {
            SUCCEEDED(a->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) && info.Budget &&
            (info.CurrentUsage>=info.Budget || info.Budget-info.CurrentUsage<need))
             return Fail(e,"video budget",E_OUTOFMEMORY);
-        auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr) || FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return Fail(e,"queue",hr);
+        auto hr=dx12::Hub::Acquire(base.Get(),device,queue);
+        if(FAILED(hr))return Fail(e,"shared direct queue",hr);
         if(!ready.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return Fail(e,"fences");
         return Host(e) && Native(e) && Pipeline(e) && Planner(e);
     }

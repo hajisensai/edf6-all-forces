@@ -2,6 +2,7 @@
 // The DX11 resources remain a complete rollback state at every stage,
 // including the intermediate clear/shift/spawn and volume boundaries.
 #include "gpufx_compute12_bridge.h"
+#include "dx12_hub.h"
 #include "gpufx_compile_defs.h"
 #include "../render_coverage.h"
 #ifdef EDF6VehicleCrew_EXPORTS
@@ -215,16 +216,9 @@ struct Solver::Impl {
     bool Fail(const char* where,HRESULT reason=E_FAIL) noexcept {problem=where;hr=reason;return false;}
     bool Check(HRESULT result,const char* where) noexcept {return SUCCEEDED(result)||Fail(where,result);}
     bool Init(ID3D11Device* host,const Program (&code)[kKernels]) noexcept {
-        static HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create||!serialize)return Fail("DX12 runtime");
-        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(!Check(host->QueryInterface(IID_PPV_ARGS(&dxgi)),"DXGI host") ||
-           !Check(dxgi->GetAdapter(&adapter),"same adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"compute device") ||
-           !Check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"compute queue"))return false;
+        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(dx12::Runtime(),"D3D12SerializeRootSignature");
+        if(!serialize)return Fail("DX12 runtime");
+        if(!Check(dx12::Hub::Acquire(host,device,queue),"compute direct queue"))return false;
         if(!bridge.Init(host,device.Get()))return Fail("shared resource handoff");
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,10,0,0,0},
                                           {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,8,0,0,10}};

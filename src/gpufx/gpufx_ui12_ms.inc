@@ -596,11 +596,10 @@ struct SampleCompositor::State {
         ComPtr<ID3D11Device> base;dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> adapter;
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(post12::Runtime12(),"D3D12CreateDevice");
-        if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
+        if(!base || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return ms::Fail(e,"adapter");
         if(e.batch)batch.Plan(key.w,key.h);
-        auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
+        auto hr=dx12::Hub::Acquire(base.Get(),device,queue);
         if(FAILED(hr))return ms::Fail(e,"device",hr);
         directSource=post12::BorrowShared(c.source.Get(),device.Get(),&sampled.gpu);
         if(!Budget(adapter.Get(),e))return false;
@@ -615,8 +614,6 @@ struct SampleCompositor::State {
            !Compatible(d.Format,ms::hdr) || (d.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
            !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))return ms::Fail(e,"alias shape");
         sourceView=c.input;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return ms::Fail(e,"queue",hr);
         if(!ready.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return ms::Fail(e,"fences");
         return Host(e) && Native(e) && Pipeline(e);
     }

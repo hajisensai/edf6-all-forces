@@ -311,9 +311,6 @@ struct Renderer::Impl {
     }
     bool Init(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept {
         owner=context;w=s.w;h=s.h;sw=s.sw;sh=s.sh;
-        const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -331,9 +328,7 @@ struct Renderer::Impl {
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         AO_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        AO_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC command{};command.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        AO_HR(device->CreateCommandQueue(&command,IID_PPV_ARGS(&queue)),"queue");
+        AO_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         for(UINT i=0;i<kTextures;++i)if(!Target(i,s))return false;
         D3D12_DESCRIPTOR_HEAP_DESC hd{};

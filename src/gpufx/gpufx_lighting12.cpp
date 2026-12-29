@@ -794,9 +794,8 @@ struct Renderer::Impl {
     bool Init(ID3D11DeviceContext* context,ID3D11DeviceContext4* host,Stats& s) noexcept {
         owner=context;dc=host;w=s.w;h=s.h;
         const auto runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> parent;
         LIGHT_HR(base.As(&graphics),"device5");
@@ -811,12 +810,10 @@ struct Renderer::Impl {
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         LIGHT_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                  nullptr,&isolated),"isolated context");
-        LIGHT_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"D3D12 device");
+        LIGHT_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{hdr,D3D12_FORMAT_SUPPORT1_NONE,D3D12_FORMAT_SUPPORT2_NONE};
         LIGHT_HR(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,&support,sizeof support),"typed UAV");
         if(!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))return Fail(s,"no typed UAV",DXGI_ERROR_UNSUPPORTED);
-        D3D12_COMMAND_QUEUE_DESC desc{};desc.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        LIGHT_HR(device->CreateCommandQueue(&desc,IID_PPV_ARGS(&queue)),"queue");
         const D3D12_DESCRIPTOR_RANGE tables[]={
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,16,0,0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,uavSlot},
