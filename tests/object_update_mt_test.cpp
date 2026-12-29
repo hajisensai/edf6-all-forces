@@ -851,9 +851,13 @@ void Signatures() {
     CHECK(!std::memcmp(image+kRegisterInsect,kCallInsect,5) && !std::memcmp(image+kRegisterHuman,kCallHuman,5),"register calls");
     for(const auto& r:kHumanoidPath)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"humanoid path EDF+%X",r.begin);
     CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
-    const CodeRange hordePaths[]{kBasicAnimPath,kUfo507Path,kUfo515Path,kNephilaPath};
+    const CodeRange hordePaths[]{
+        kBasicAnimPath,kUfo507Path,kUfo515Path,kNephilaPath,
+        kDeiroiFootPath,kMissilePath,kDeiroiPath,kUfoCarrierPath,kUfoMother511Path,
+    };
     CHECK(OriginalSequence(image,hordePaths),"horde enemy slot5 paths");
-    for(const unsigned site:{kRegisterBasicAnim,kRegisterUfo507,kRegisterUfo515,kRegisterNephila})
+    for(const unsigned site:{kRegisterBasicAnim,kRegisterUfo507,kRegisterUfo515,kRegisterNephila,
+                             kRegisterDeiroiFoot,kRegisterMissile,kRegisterDeiroi,kRegisterUfoCarrier,kRegisterUfoMother511})
         CHECK(image[site]==0xE8 && site+5+static_cast<unsigned>(At<std::int32_t>(image,site+1))==kBonesToProxies,
               "horde register call EDF+0x%X",site);
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);

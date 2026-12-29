@@ -863,7 +863,27 @@ bool LockConeCases() {
             passed+=a;
         }
         std::printf("lock cone lockstep: 8000 cases (%u in-cone hits) bit-identical\n",passed);
-        return passed>100;
+        if(passed<=100)return false;
+        // Benchmark realistic horde scan (front-hemisphere mostly out-of-cone enemies).
+        alignas(16) unsigned char bOwner[0x340]{},bCone[0x80]{};
+        alignas(16) unsigned char bTargets[64][0x40]{};
+        edf::Put(bOwner,0x314,1);
+        const float id[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        std::memcpy(bCone,id,64);
+        edf::Put(bCone,0x40,0.35f);edf::Put(bCone,0x44,0.35f);
+        edf::Put(bCone,0x50,500.0f);edf::Put(bCone,0x54,0u);edf::Put(bCone,0x58,static_cast<std::uint8_t>(3u));
+        for(unsigned i=0;i<64;++i) {
+            edf::Put(bTargets[i],0,0u);edf::Put(bTargets[i],8,bOwner+0);
+            edf::Put(bTargets[i],0x20,1.0f);edf::Put(bTargets[i],0x29,static_cast<std::uint8_t>(1));
+            edf::Put(bTargets[i],0x2A,static_cast<std::uint8_t>(1));
+            const float x=(i%8==0) ? 5.0f : 120.0f;
+            edf::Put(bTargets[i],0x10,x);edf::Put(bTargets[i],0x14,10.0f);edf::Put(bTargets[i],0x18,100.0f);
+        }
+        float tmp[8]{};
+        Bench("lock cone tests",
+              [&](unsigned i){stock(tmp,bTargets[i],bCone);},
+              [&](unsigned i){fast(tmp,bTargets[i],bCone);});
+        return true;
     };
 
     const bool valid=check();
