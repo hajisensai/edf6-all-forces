@@ -559,17 +559,22 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/building_scenario.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/field_colour_availability.py",
     "tests/autopilot/gunpunch_analyze.py",
     "tests/autopilot/gunpunch_run.py",
     "tests/autopilot/launch_log.py",
     "tests/autopilot/live.py",
+    "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/smokecap_analyze.py",
     "tests/autopilot/smokecap_run.py",
     "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/test_drive.py",
+    "tests/autopilot/wind_flight_run.py",
     "tests/autopilot/world_fit.py",
     "tools/terrain_check.py"
    ]
@@ -1193,6 +1198,16 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "cluster_pass_check": {
+   "labels": [
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_cluster_pass_check.py"
+   ]
   },
   "coax_fire_motion_native": {
    "labels": [
@@ -1920,7 +1935,11 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/field_colour_availability.py",
+    "tests/autopilot/mesh_colour_evidence.py",
+    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/test_combined_arms_mission.py",
     "tests/test_destruct_data.py",
     "tools/terrain_check.py"
@@ -1982,6 +2001,16 @@
     "tools-misc"
    ],
    "scripts": []
+  },
+  "compute_pass_check": {
+   "labels": [
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_compute_pass_check.py"
+   ]
   },
   "config_roundtrip": {
    "labels": [
@@ -2746,6 +2775,83 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "earth_local_osm": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_earth_local_osm.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "earth_local_spawn": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_earth_local_spawn.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "earth_survey": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_earth_survey.py",
+    "tools/terrain_check.py"
+   ]
   },
   "edf41_before_native": {
    "labels": [
@@ -3967,7 +4073,9 @@
   },
   "enemy_control_gun_factory_native_audit": {
    "labels": [
+    "native-codec",
     "plugin-enemy",
+    "plugin-native",
     "test-data"
    ],
    "scripts": [
@@ -4775,6 +4883,15 @@
    ],
    "scripts": []
   },
+  "field_colour_availability": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": [
+    "tests/autopilot/field_colour_availability.py",
+    "tests/field_colour_availability_test.py"
+   ]
+  },
   "fieldshare": {
    "labels": [
     "plugin-core",
@@ -4892,6 +5009,7 @@
   "frame_pacing_install_guard": {
    "labels": [
     "plugin-core",
+    "plugin-native",
     "pylib-model",
     "test-data"
    ],
@@ -4902,6 +5020,7 @@
   "frame_pacing_sigs": {
    "labels": [
     "plugin-core",
+    "plugin-hud",
     "pylib-model",
     "test-data"
    ],
@@ -5198,7 +5317,45 @@
     "tools/terrain_check.py"
    ]
   },
+  "gpufx_ao12": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_cluster12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_compute": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_compute12": {
+   "labels": [
+    "native-codec",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_decal12": {
    "labels": [
     "plugin-core",
     "plugin-hud",
@@ -5236,6 +5393,14 @@
    ],
    "scripts": []
   },
+  "gpufx_fxaa12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_glow": {
    "labels": [
     "plugin-core",
@@ -5251,6 +5416,7 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5258,6 +5424,38 @@
   "gpufx_gpusim": {
    "labels": [
     "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_instance12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_layer12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_leaf12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_lighting12": {
+   "labels": [
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -5272,10 +5470,47 @@
    ],
    "scripts": []
   },
-  "gpufx_mesh12": {
+  "gpufx_lit12": {
    "labels": [
     "plugin-hud",
     "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_marks12": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_mesh12": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_mesh12_paint_plan": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_plant12": {
+   "labels": [
+    "native-codec",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5314,6 +5549,56 @@
    "scripts": []
   },
   "gpufx_sim": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_sky12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_ui12": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_ui12_hud": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_ui12_ms": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_ui12_trail_contracts": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_ui12_trails": {
    "labels": [
     "plugin-core",
     "plugin-hud",
@@ -6003,6 +6288,28 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "hud_msaa_pair": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "hud_present_check": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_hud_present_check.py"
+   ]
   },
   "hudtext_check": {
    "labels": [
@@ -7098,6 +7405,16 @@
    ],
    "scripts": []
   },
+  "material_pass_check": {
+   "labels": [
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_material_pass_check.py"
+   ]
+  },
   "mech_jump": {
    "labels": [
     "plugin-core",
@@ -7344,6 +7661,18 @@
    "scripts": [
     "tests/menu_preview_test.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "mesh_colour_evidence": {
+   "labels": [
+    "cockpit",
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/autopilot/mesh_colour_evidence.py",
+    "tests/mesh_colour_evidence_test.py"
    ]
   },
   "missile_dud_native": {
@@ -7765,6 +8094,16 @@
    ],
    "scripts": [
     "tests/test_native_helpers.py"
+   ]
+  },
+  "native_pass_check": {
+   "labels": [
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_native_pass_check.py"
    ]
   },
   "navmesh_3d": {
@@ -8596,6 +8935,15 @@
     "tests/perf_probe_native_audit.py"
    ]
   },
+  "perf_surface": {
+   "labels": [
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_perf_surface.py"
+   ]
+  },
   "perfrun": {
    "labels": [
     "autoturret-tools",
@@ -8625,7 +8973,11 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/field_colour_availability.py",
+    "tests/autopilot/mesh_colour_evidence.py",
+    "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/perfrun_test.py",
     "tools/terrain_check.py"
    ]
@@ -9241,6 +9593,7 @@
     "worldmap"
    ],
    "scripts": [
+    "tests/primer_filter_native.py",
     "tests/primer_lookahead_native.py",
     "tests/test_primer_ragdoll.py",
     "tools/terrain_check.py"
@@ -9747,6 +10100,71 @@
    ],
    "scripts": [
     "tests/render_arrays_sig_audit.py"
+   ]
+  },
+  "render_coverage": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "render_coverage_abort": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "render_coverage_log": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/render_coverage_test.py"
+   ]
+  },
+  "render_coverage_native": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/render_coverage_native_audit.py",
+    "tools/terrain_check.py"
    ]
   },
   "render_record": {
@@ -10414,6 +10832,7 @@
   "scope_pip_gpu": {
    "labels": [
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -11055,6 +11474,13 @@
     "tests/stock_store_recoil_native_audit.py"
    ]
   },
+  "stock_weapon_icon": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "store_burden": {
    "labels": [
     "plugin-air",
@@ -11190,9 +11616,13 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/atmosphere_run.py",
     "tests/autopilot/drive.py",
+    "tests/autopilot/field_colour_availability.py",
+    "tests/autopilot/mesh_colour_evidence.py",
     "tests/autopilot/streamworld_earth_trip.py",
     "tests/autopilot/streamworld_fringe_analyze.py",
     "tests/autopilot/streamworld_fringe_run.py",
+    "tests/autopilot/streamworld_journey_analyze.py",
+    "tests/autopilot/streamworld_local_trip.py",
     "tests/autopilot/streamworld_place.py",
     "tests/streamworld_fringe_analyze_test.py",
     "tools/terrain_check.py"
@@ -11304,6 +11734,56 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_island": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": [
+    "tests/autopilot/streamworld_island_analyze.py",
+    "tests/test_streamworld_island.py"
+   ]
+  },
+  "streamworld_island_load_dispatch": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "streamworld_island_load_normal": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "streamworld_island_load_observe": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "streamworld_island_sim": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": [
+    "tests/streamworld_island_sim.py"
+   ]
+  },
+  "streamworld_journey": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": [
+    "tests/autopilot/streamworld_journey_analyze.py",
+    "tests/test_streamworld_journey.py"
+   ]
+  },
   "streamworld_layers": {
    "labels": [
     "autoturret-tools",
@@ -11326,6 +11806,46 @@
    ],
    "scripts": [
     "tests/test_streamworld_layers.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "streamworld_local_trip": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/atmosphere_run.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/field_colour_availability.py",
+    "tests/autopilot/mesh_colour_evidence.py",
+    "tests/autopilot/streamworld_earth_trip.py",
+    "tests/autopilot/streamworld_fringe_analyze.py",
+    "tests/autopilot/streamworld_local_trip.py",
+    "tests/test_streamworld_local_trip.py",
     "tools/terrain_check.py"
    ]
   },
@@ -11361,6 +11881,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "streamworld_motion": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "streamworld_net": {
    "labels": [
     "plugin-core",
@@ -11394,7 +11921,8 @@
   "streamworld_ordnance": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-ports"
    ],
    "scripts": []
   },
@@ -11517,6 +12045,42 @@
     "tests/streamworld_props_frame_order_guard.py"
    ]
   },
+  "streamworld_recovery": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/building_scenario.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/streamworld_recovery_run.py",
+    "tests/test_streamworld_recovery.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "streamworld_shift_analyze": {
    "labels": [
     "misc",
@@ -11543,6 +12107,22 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "streamworld_shift_recovery": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_shift_reserve": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-ports",
     "test-data"
    ],
    "scripts": []
@@ -11596,6 +12176,7 @@
     "worldmap"
    ],
    "scripts": [
+    "tests/test_streamworld_site.py",
     "tests/test_streamworld_surface.py",
     "tools/terrain_check.py"
    ]
@@ -11975,6 +12556,16 @@
     "plugin-sound"
    ],
    "scripts": []
+  },
+  "swap_flip_clear_sim": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/swap_flip_clear_sim.py"
+   ]
   },
   "swobj_pack": {
    "labels": [
@@ -12622,6 +13213,16 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "ui_sample_check": {
+   "labels": [
+    "native-codec",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_ui_sample_check.py"
+   ]
   },
   "ui_skin_guard": {
    "labels": [
@@ -13281,7 +13882,8 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -13364,6 +13966,42 @@
     "tests/test_worldbuildings_pack.py",
     "tests/test_worldmap_buildings.py",
     "tools/terrain_check.py"
+   ]
+  },
+  "worldcover_fetch": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_worldcover_fetch.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "worlddem_fetch": {
+   "labels": [
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/test_worlddem_fetch.py"
    ]
   },
   "worldhires_pack": {
