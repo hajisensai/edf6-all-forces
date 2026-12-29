@@ -81,6 +81,7 @@ struct Batch {
         const bool taken=valid && c.program && renderer.Run(dc,c,s,exportMarks.load(std::memory_order_acquire));
         if(s.executed)coverage::Count(site,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:
                                      s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        if(s.executed && s.committed)coverage::Published(site,coverage::Op::Dispatch,1,1);
         if(s.original)coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
         const char* status=!valid?"capture":!c.program?"depth pending":s.failure?s.failure:s.original?"proof":"active";
         if(s.original) {

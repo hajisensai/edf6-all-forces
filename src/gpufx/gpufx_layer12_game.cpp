@@ -82,6 +82,7 @@ struct State {
             const auto origin=sites[i].dispatch;
             if(s.original)coverage::Count(origin,coverage::Op::Dispatch,coverage::Path::Game11);
             coverage::Count(origin,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+            if(s.committed)coverage::Published(origin,coverage::Op::Dispatch,1,1);
         }
         auto& t=totals[i];
         ++t.frames;

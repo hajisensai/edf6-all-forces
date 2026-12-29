@@ -62,6 +62,32 @@ static bool Intervals() {
     f.Add(9,Op(255),Path(255));
     REQUIRE(f.rows[1].op==Op::Unknown && f.rows[1].path==Path::Unknown);
 
+    Frame<2> replacements;
+    const auto hud=kSites[Find(0x113EE08)].rva;
+    const auto cmd=Op::ExecuteIndirect;
+    replacements.Credit(hud,cmd,20,1);  // no issued command
+    replacements.Add(hud,cmd,Path::Proof12,2);
+    replacements.Credit(hud,cmd,20,2);  // proof never qualifies
+    replacements.Add(hud,cmd,Path::Native12,2);
+    replacements.Credit(hud,cmd,20,2);  // two commands for twenty inputs
+    replacements.Credit(hud,cmd,20,2);  // duplicate receipt
+    replacements.Add(hud,cmd,Path::Native12,9);
+    replacements.Credit(hud,cmd,1,9);   // a nine-tile split is one input
+    replacements.Credit(0,cmd,1,1);
+    replacements.Credit(hud,cmd,1,0);
+    replacements.Credit(hud,cmd,0,1);
+    replacements.Credit(hud,Op::DrawInstanced,1,1);
+    REQUIRE(replacements.badCredit==7 && replacements.calls==13);
+    REQUIRE(replacements.rows[1].inputs==21 && replacements.rows[1].issued==11);
+    REQUIRE(!replacements.rows[0].inputs && !replacements.rows[0].issued);
+    replacements.Clear();
+    replacements.Add(hud,cmd,Path::Native12,1);
+    REQUIRE(!replacements.badCredit && !replacements.rows[0].inputs && !replacements.rows[0].issued);
+    replacements.Credit(hud,cmd,500,1);
+    replacements.Add(kSites[0].rva,Op::Draw,Path::Native12);
+    replacements.Add(kSites[1].rva,Op::Draw,Path::Native12);
+    replacements.Credit(kSites[1].rva,Op::Draw,3,1); // attribution spilled
+    REQUIRE(replacements.badCredit==1 && replacements.overflow==1 && replacements.calls==3);
     Interval block;
     int a=1,b=2,ctx=3,ctx2=4;
     unsigned emitted=0;
@@ -214,6 +240,7 @@ static bool Session(bool abort) {
     World(&c,true);
     Count(kSites[0].rva,Op::DrawIndexed,Path::Game11,2);
     Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Native12,3);
+    Published(kSites[0].rva,Op::DrawIndexedInstanced,12,3);
     Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Proof12,11);
     Count(kSites[0].rva,Op::Dispatch,Path::Bridge11,1);
     Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11,4);
@@ -221,6 +248,8 @@ static bool Session(bool abort) {
     worker.join();
     Present(&chain,true);
     REQUIRE(reported==1);
+    REQUIRE(lines.size()==4 && lines[2]=="RCOV published frame=1 part=1 data=10F8CE.3.12.3,");
+    REQUIRE(lines[3].find("credits=1 creditParts=1 badCredit=0")!=std::string::npos);
     World(&c,true);
     if(abort) {
         Tick(false);

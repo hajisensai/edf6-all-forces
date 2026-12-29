@@ -193,6 +193,7 @@ struct Execution {
             for(UINT step=0;step<f.plan.count;++step) {
                 coverage::Count(dispatch[unsigned(f.plan.At(step))],coverage::Op::Dispatch,
                                 s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+                if(s.committed)coverage::Published(dispatch[unsigned(f.plan.At(step))],coverage::Op::Dispatch,1,1);
             }
         }
         const auto clear=f.plan.Clear();

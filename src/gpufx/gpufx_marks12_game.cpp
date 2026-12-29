@@ -115,6 +115,7 @@ struct Batch {
         if(s.original)coverage::Count(site,coverage::Op::DrawIndexed,coverage::Path::Game11,s.original);
         if(s.executed)coverage::Count(site,coverage::Op::DrawIndexedInstanced,
             s.proof?coverage::Path::Proof12:s.committed?coverage::Path::Native12:coverage::Path::Extra12,s.executed);
+        if(!s.proof && s.committed)coverage::Published(site,coverage::Op::DrawIndexedInstanced,s.committed,s.executed);
         ++lists;calls+=commands;published+=s.committed;
         if(s.proof)proofs+=s.original;else fallback+=s.original;
         fallback+=passed;if(s.executed && !s.proof && !s.committed)extra+=s.executed;

@@ -78,6 +78,44 @@ class Coverage(unittest.TestCase):
         self.assertEqual(current['0x117884D'], 'owner')
         self.assertIn('0x113D569', current)
 
+    def test_v3_real_inputs_separate_from_api_work(self):
+        begin = ('RCOV begin version=3 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                 'owner=0 changed=0 failed=0 thread=7 delayMs=5000 waitedMs=5014')
+        packet = 'RCOV ops frame=1 part=1 data=113EE08.1.2.9,113EE08.1.9.2,113EE08.0.0.4,113EE08.7.2.9,'
+        work = 'RCOV published frame=1 part=1 data=113EE08.2.1.9,113EE08.9.38.2,'
+        close = ('RCOV frame id=1 worlds=1 calls=24 rows=4 parts=1 untrusted=0 other=0 spill=0 conflict=0 '
+                 'credits=2 creditParts=1 badCredit=0')
+        records = [begin, packet, work, close, END]
+        result = rc.parse(records)
+        totals = result['totals']
+        self.assertEqual(totals['replaced_inputs'], 39)
+        self.assertEqual(totals['credited_native'], 11)
+        self.assertEqual(totals['native12'], 9)
+        self.assertEqual(totals['opaque'], 2)
+        self.assertEqual(totals['calls'], 24)
+        self.assertEqual(totals['uncredited_native'], 0)
+        self.assertEqual(totals['badCredit'], 0)
+        self.assertEqual(result['frames'][0]['publications'][1], [0x113EE08, 'ExecuteIndirect', 38, 2])
+        self.assertEqual(result['sites'][0]['replaced_inputs'],39)
+        self.assertNotIn('replaced_inputs', rc.parse(SAMPLE)['totals'])
+        signed = rc.parse([begin,packet,work.replace('.1.9,','.1.2,'),close,END])
+        self.assertEqual(signed['totals']['uncredited_native'], 7)
+        first = rc.parse(records[:3])
+        self.assertEqual(first['partial_chunks'], 2)
+        self.assertFalse(first['finished'])
+        self.assertEqual(first['totals']['credited_native'], 0)
+        for bad in ('113EE08.2.1.10,113EE08.9.38.2,', '113EE08.2.1.4,113EE08.2.1.4,',
+                    '113EE08.2.0.9,113EE08.9.38.2,', '113EE08.2.1.9,113EE08.9.38.2',
+                    '113EE08.2.1.9,113EE08.9.38.0,', '113EE08.0.1.4,113EE08.9.38.2,',
+                    '113EE08.2.1.9,113EE08.9.18446744073709551616.2,', '0.2.1.1,113EE08.9.38.2,'):
+            with self.subTest(packet=bad), self.assertRaises(ValueError):
+                rc.parse([begin, packet, work.partition('data=')[0]+'data='+bad, close, END])
+        for bad in ([begin,packet,close,END], [begin,work,packet,close,END],
+                    [begin,packet,work,close.replace('creditParts=1','creditParts=2'),END],
+                    [begin.replace('version=3','version=2'),packet,work,close,END]):
+            with self.assertRaises(ValueError):
+                rc.parse(bad)
+
     def test_v2_opaque_and_invalid_lists(self):
         header = ('RCOV begin version=2 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
                   'owner=0 changed=0 failed=0 thread=7 delayMs=5000 waitedMs=5014')
@@ -194,6 +232,13 @@ class Coverage(unittest.TestCase):
         self.assertIn('if(!coverage::Requested())stockProfile.ViewEnds(context);', end)
         self.assertIn('if(stockProfile.state==0&&!coverage::Requested())stockProfile.state=1;', end)
         self.assertIn('vp.profile=optProbe.load(std::memory_order_relaxed)&&!coverage::Requested();', end)
+
+        voxel = srcscan.read('src/voxel_surface.cpp')
+        block = compact(srcscan.body(voxel,'if(!coverage::Requested())'))
+        self.assertEqual(block.count('CreateQuery('),3)
+        self.assertEqual(block.count('CreateQuery('),voxel.count('CreateQuery('))
+        self.assertIn('if(!s.timing||coverage::Requested())returntrue;',compact(voxel))
+        self.assertIn('constbooltimed=!coverage::Requested()&&s.begin&&!s.timing;',compact(voxel))
 
         initialize = srcscan.body(gpu, 'bool Initialize(ID3D11DeviceContext* value) noexcept')
         optional = srcscan.body(initialize, 'if(!crew::coverage::Requested())')

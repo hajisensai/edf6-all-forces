@@ -91,6 +91,7 @@ bool Take(Kind kind,const Request& r) noexcept {
     if(s.executed) {
         coverage::Count(site,coverage::Op::DrawIndexedInstanced,
             s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        if(s.committed)coverage::Published(site,coverage::Op::DrawIndexedInstanced,1,1);
         t.uploads+=s.uploaded;
         t.extra+=!s.original && !s.committed;
     }
