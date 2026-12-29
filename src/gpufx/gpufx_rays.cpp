@@ -488,7 +488,9 @@ struct Bridge::Impl {
         const auto room=(std::max)(coverage.capacity,wanted)+kActorExtras-others;
         const auto spare=actorCount<room ? room-actorCount : 0u;
         const auto demand=DemandPages(extra,spare);
-        s.extended=pool.Request(device.Get(),pageStride,demand,extra && spare && !extra->references.empty(),wanted,workspaceBytes);
+        const bool provisional=extra && extra->residentOnly;
+        s.extended=provisional ? pool.current :
+            pool.Request(device.Get(),pageStride,demand,extra && spare && !extra->references.empty(),wanted,workspaceBytes);
         const auto activeLimit=pool.upper ? (std::max)(pool.upper->capacity,coverage.capacity) : coverage.capacity;
         const bool settled=pages.info.active==pages.info.planned;
         auto* extended=s.extended ? &s.extended->cache : nullptr;
@@ -544,7 +546,7 @@ struct Bridge::Impl {
         const auto extraPoses=settled && extra && core.count==actorCount ?
             static_cast<unsigned>(extra->references.size())+(extended ? extended->instances : 0u) : 0u;
         const auto layout=AddStaticPoses(core,extraPoses,activeLimit,others,bytes,s.reserved,
-            [&](unsigned desired){return pool.status==PoolStatus::available && grow(desired,s.retryExtra);});
+            [&](unsigned desired){return !provisional && pool.status==PoolStatus::available && grow(desired,s.retryExtra);});
         actorCount=s.delivered=core.count;
         if(layout.tail && !bytes)s.uploaded=0; // a hidden world can return with the same revision
         const bool upload=bytes && s.uploaded!=revision;

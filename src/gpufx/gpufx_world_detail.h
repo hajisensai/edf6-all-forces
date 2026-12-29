@@ -189,20 +189,59 @@ struct DetailPlan {
         layer->observedFaces=static_cast<unsigned>(additional.deferredFaces);
         layer->observedAdded=layer->extra->triangles-previous;
         layer->guard=std::move(guard);
+        // This view contains no primary world triangles or references
+        // to the prior building layer. It shares only guarded model
+        // pages, for use while an unrelated near building is changing.
+        try {
+            auto rolling=std::make_shared<rays::ExtraLayer>();
+            rolling->residentOnly=true;
+            const auto begin=layer->priorExtra ? layer->priorExtra->pages.size() : 0u;
+            for(auto i=begin;i<layer->extra->pages.size();++i) {
+                const auto& page=layer->extra->pages[i];
+                if(page->owners.empty() && page->contributors.none())continue;
+                rolling->pages.push_back(page);
+                rolling->instances+=static_cast<unsigned>(page->poses.size());
+                rolling->unique+=static_cast<unsigned>(page->faces.size());
+                rolling->triangles+=static_cast<unsigned>(page->poses.size()*page->faces.size());
+            }
+            if(!rolling->pages.empty()) {
+                auto preview=std::make_shared<rays::StaticLayer>();
+                preview->extra=std::move(rolling);
+                preview->guard=layer->guard;
+                layer->observationOnly=std::move(preview);
+            }
+        } catch(...) {} // keep the finished scene even without a preview
         result.layer=std::move(layer);
     }
     // An observation may disappear while the worker is refreshing other
     // roots. Carry only the intersection with the new immutable owners.
-    rays::OwnerMask MissingOwners(const rays::ObservationGuard& before) const noexcept {
-        std::array<const rays::ObservedOwner*,rays::kTrackedOwners> present{};
-        std::size_t n=0;
-        for(const auto& r:observed)if(r.identity && n<present.size())
-            present[n++]=r.identity.get();
+    rays::OwnerMask MissingOwners(const rays::ObservationGuard& guard,const DetailPlan& old) const noexcept {
+        using Table=std::array<const Observed*,rays::kTrackedOwners>;
+        Table before{},present{};
         const auto less=std::less<const rays::ObservedOwner*>{};
-        std::sort(present.begin(),present.begin()+n,less);
+        const auto prepare=[&](Table& table,const auto& items) {
+            std::size_t n=0;
+            for(const auto& r:items)if(r.identity && n<table.size())table[n++]=&r;
+            std::sort(table.begin(),table.begin()+n,[&](const Observed* a,const Observed* b){
+                return less(a->identity.get(),b->identity.get());
+            });
+            return n;
+        };
+        const auto a=prepare(before,old.observed),b=prepare(present,observed);
+        const auto locate=[&](const Table& table,std::size_t count,const rays::ObservedIdentity& key)->const Observed* {
+            const auto end=table.begin()+count;
+            const auto it=std::lower_bound(table.begin(),end,key.get(),
+                [&](const Observed* item,const rays::ObservedOwner* owner){return less(item->identity.get(),owner);});
+            return it!=end && (*it)->identity==key ? *it : nullptr;
+        };
         rays::OwnerMask removed;
-        for(std::size_t i=0;i<before.identities.size() && i<removed.size();++i)
-            if(!std::binary_search(present.begin(),present.begin()+n,before.identities[i].get(),less))removed.set(i);
+        for(std::size_t i=0;i<guard.identities.size() && i<removed.size();++i) {
+            const auto& owner=guard.identities[i];
+            const auto* prior=locate(before,a,owner);
+            const auto* current=locate(present,b,owner);
+            if(!prior || !current || !owner->Current(observedAt) || prior->data!=current->data ||
+               std::memcmp(&prior->placement,&current->placement,sizeof(Placement)))removed.set(i);
+        }
         return removed;
     }
     bool Same(const DetailPlan& other) const noexcept {
@@ -297,6 +336,21 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
     if(!base || !plan.Pending() || base->size()>rays::kMaxExtra){ticket.reset();return;}
     try {
         const auto primaryCount=base->size();
+        if(ticket && !ticket->ready.load(std::memory_order_acquire) && ticket->baseCount==primaryCount &&
+           ticket->plan->Same(plan) && ticket->plan->SameObserved(plan)) {
+            // A busy worker can span more than one 200 ms survey. Reuse
+            // its ticket only for the identical immutable source prefix.
+            auto original=ticket->input.lock();
+            if(original && original->size()>=primaryCount && (!primaryCount ||
+               !std::memcmp(original->data(),base->data(),primaryCount*sizeof(rays::Triangle)))) {
+                if(original.get()!=base.get()) {
+                    base->insert(base->end(),original->begin()+primaryCount,original->end());
+                    base->layer=original->layer;
+                    base->suppressed=original->suppressed;
+                }
+                return;
+            }
+        }
         if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
            ticket->baseCount<=ticket->resolved->size() && ticket->plan->Same(plan)) {
             const auto& previous=*ticket->resolved;
@@ -318,18 +372,28 @@ inline void Refine(const std::shared_ptr<Mesh>& base,DetailPlan&& plan,Details& 
             if(!sameObserved && previous.layer && previous.layer->guard) {
                 if(plan.observed.empty() || plan.observedModels!=ticket->plan->observedModels)
                     base->layer=previous.layer->beforeObservation;
-                else base->suppressed=plan.MissingOwners(*previous.layer->guard);
+                else base->suppressed=plan.MissingOwners(*previous.layer->guard,*ticket->plan);
             }
             if(sameObserved && ticket->baseCount==primaryCount) {
                 ticket->resolved=base;
                 ticket->applied=true;
                 return;
             }
+        } else if(ticket && ticket->ready.load(std::memory_order_acquire) && ticket->resolved &&
+                  !plan.observed.empty() && ticket->plan->observedModels==plan.observedModels) {
+            const auto& prior=ticket->resolved->layer;
+            if(prior && prior->observationOnly && prior->guard) {
+                const auto removed=plan.MissingOwners(*prior->guard,*ticket->plan);
+                if(removed.count()<prior->guard->identities.size()) {
+                    base->layer=prior->observationOnly;
+                    base->suppressed=removed;
+                }
+            }
         }
         ticket.reset();
         auto next=std::make_shared<DetailTicket>();
         next->plan=std::make_shared<const DetailPlan>(std::move(plan));
-        next->baseCount=primaryCount;
+        next->baseCount=primaryCount;next->input=base;
         if(start(next,base))ticket=std::move(next);
     } catch(...) {ticket.reset();}
 }

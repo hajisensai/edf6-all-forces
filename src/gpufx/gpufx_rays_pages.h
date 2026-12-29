@@ -63,6 +63,7 @@ constexpr unsigned kExtraPageLimit=kMaxPageStagingBytes/(kPageFaces*sizeof(Local
 static_assert(kPageTag+kPageCount*kPageFaces<kExtraTag && kExtraTag+kExtraPageLimit*kPageFaces<(1u<<24));
 struct ExtraLayer {
     struct Reference {unsigned page;Actor pose;};
+    bool residentOnly=false; // a transition may reference existing banks only
     std::vector<Reference> references;
     std::vector<std::shared_ptr<const Page>> pages;
     unsigned instances=0,triangles=0,unique=0;
@@ -81,7 +82,7 @@ struct ExtraLayer {
 using ExtraSnapshot=std::shared_ptr<const ExtraLayer>;
 struct StaticLayer {
     ExtraSnapshot extra,priorExtra;
-    std::shared_ptr<const StaticLayer> beforeObservation;
+    std::shared_ptr<const StaticLayer> beforeObservation,observationOnly;
     ObservationGuardRef guard;
     unsigned observedRoots=0,observedParts=0,observedFaces=0,observedAdded=0;
     ExtraSnapshot ExtraAt(std::uint64_t now) const noexcept {

@@ -1120,6 +1120,81 @@ void PerOwnerWithdrawal() {
     rt::ObservationStamp::Reset();
     CHECK(!layer->guard->Covers(current,100) && !layer->guard->Live(100).any());
 }
+void RollingObservationHandoff() {
+    namespace rt=crew::gpufx::rays;
+    namespace air=crew::buildingair::geometry;
+    namespace ff=crew::gpufx::worldgeo::fixture;
+    ff::Facade wall;CHECK(wall.Build());
+    const auto& surface=wall.owner->names.at(L"facade");
+    const buildingdata::Part bounds{{-50,-6,2},{11,6,2},{-19.5f,0,2},30,1};
+    DetailPlan plan;
+    plan.observedModels=wall.owner;plan.observedAt=100;
+    const Placement nearPart{{105,0,0},buildingmotion::Orientation({})};
+    CHECK(plan.Defer(wall.owner,L"facade",surface,{},bounds,nearPart,{}));
+    for(unsigned i=0;i<3;++i) {
+        auto token=std::make_shared<rt::ObservedOwner>(rt::ObservationStamp::Read(1500+i));
+        token->Confirm(100,true);
+        auto data=std::make_shared<air::Observation>();
+        auto parts=std::make_shared<std::vector<air::Part>>(1);
+        parts->front().name=L"facade";parts->front().bounds=bounds;
+        data->id=1501+i;data->parts=parts;data->present={3};
+        plan.observed.push_back({data,token,{{200.f+float(i*20),0,0},buildingmotion::Orientation({})}});
+    }
+    auto original=std::make_shared<Mesh>(3);
+    Details ticket;
+    Refine(original,DetailPlan(plan),ticket,[](const auto& t,const auto& b) {
+        CompleteDetail(t,b);return true;
+    });
+    CHECK(ticket && ticket->resolved && ticket->resolved->layer && ticket->resolved->layer->observationOnly);
+    if(!ticket || !ticket->resolved || !ticket->resolved->layer || !ticket->resolved->layer->observationOnly)return;
+    const auto previous=ticket->resolved->layer;
+    CHECK(rt::ExtraCache::Valid(*previous) && rt::ExtraCache::Valid(*previous->observationOnly));
+    rt::ExtraCache cache;
+    cache.Select(previous->extra,32,4);
+    CHECK(cache.built==2);
+    // The near building changes, one distant record leaves the roster,
+    // another changes its placement without replacing its pointer.
+    plan.deferred.front().placement.offset.z=12;
+    plan.observed.back().placement.offset.x+=4;
+    plan.observed.erase(plan.observed.begin()+1);
+    auto fresh=std::make_shared<Mesh>(8);
+    fresh->front().albedo[0]=.79f;
+    unsigned started=0;
+    const auto hold=[&](const auto&,const auto&){++started;return true;};
+    Refine(fresh,DetailPlan(plan),ticket,hold);
+    CHECK(fresh->layer==previous->observationOnly && fresh->layer->pages.empty());
+    CHECK(fresh->layer->extra->residentOnly && fresh->layer->extra->references.empty());
+    CHECK(fresh->suppressed.count()==2 && fresh->suppressed[1] && fresh->suppressed[2]);
+    const auto live=fresh->layer->guard->Live(101)&~fresh->suppressed;
+    rt::OwnerMask used;
+    const auto& repeated=*fresh->layer->extra->pages.front();
+    CHECK(repeated.Admit(0,live,used) && !repeated.Admit(1,live,used) && !repeated.Admit(2,live,used));
+    cache.Select(fresh->layer->extra,32,4);
+    CHECK(cache.active==1 && !cache.built);
+    rt::ExtraCache empty;
+    empty.Select(fresh->layer->extra,32,4);
+    CHECK(!empty.active && !empty.built);
+    cache.Select(previous->extra,32,4);
+    CHECK(cache.active==2 && !cache.built);
+    auto pending=ticket;
+    auto same=std::make_shared<Mesh>(8);
+    same->front().albedo[0]=.79f;
+    Refine(same,DetailPlan(plan),ticket,hold);
+    CHECK(started==1 && ticket==pending && same->layer==fresh->layer && same->suppressed==fresh->suppressed);
+    auto changed=std::make_shared<Mesh>(8);
+    changed->front().albedo[0]=.80f;
+    Refine(changed,DetailPlan(plan),ticket,hold);
+    CHECK(started==2 && ticket!=pending);
+    rt::ObservationStamp::Revoke(1500);
+    CHECK(!fresh->layer->guard->Covers(used,102));
+    CompleteDetail(pending,fresh);
+    std::shared_ptr<const Mesh> active=changed;
+    CHECK(!ticket->Promote(active) && active->front().albedo[0]==.80f);
+    CompleteDetail(ticket,changed);
+    CHECK(ticket->Promote(active) && active->front().albedo[0]==.80f);
+    CHECK(active->layer && active->layer->observedRoots==1);
+    rt::ObservationStamp::Reset();
+}
 void DeferredStandingParts() {
     namespace rt=crew::gpufx::rays;
     namespace ff=crew::gpufx::worldgeo::fixture;
@@ -2097,7 +2172,7 @@ void Capture() {
 }
 } // namespace
 int main() {
-    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();BoundedPageUploads();CombinedTreeBudget();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
+    Parts();Lifecycle();Selection();Ownership();SplitViews();ActorsTest();ExpandedActors();AdaptiveActorScan();HistoryDecisions();PackedActors();StreamGround();Ground();IndexedModel();IndexedRefinement();StaticPages();FineOnlyFaces();ObservedCasters();PerOwnerWithdrawal();RollingObservationHandoff();DeferredStandingParts();ReuseIndexedRanges();ElasticResidency();ResidencyReviewAndIdentity();RollingTerrain();DecodeFailures();BoundedPageUploads();CombinedTreeBudget();AdaptiveSamples();ExtendedCachePressure();StableModelTails();Bounded();ReadModelNames();Capture();
     std::printf("DXR world geometry: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -53,6 +53,7 @@ constexpr unsigned CandidateBudget(std::size_t used) noexcept {
 struct DetailPlan;
 struct DetailTicket {
     std::shared_ptr<const DetailPlan> plan;
+    std::weak_ptr<const Mesh> input;
     std::shared_ptr<const Mesh> resolved;
     std::atomic<bool> ready{false};
     bool applied=false; // game thread only

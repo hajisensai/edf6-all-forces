@@ -207,11 +207,13 @@ struct ExtraCache {
         if(base.guard && base.guard->identities.size()>kTrackedOwners)return false;
         const auto& added=*base.extra;
         if(added.pages.size()>kExtraPageLimit || added.references.size()>kMaxInstances)return false;
+        if(added.residentOnly && (!base.guard || !added.references.empty() || !base.pages.empty()))return false;
         for(const auto& ref:added.references)if(ref.page>=base.pages.size())return false;
         auto poses=added.references.size();
         for(const auto& p:added.pages) {
             if(!p || p->faces.empty() || p->faces.size()>kPageFaces ||
                p->poses.empty() || p->poses.size()>kMaxInstances-poses)return false;
+            if(added.residentOnly && p->owners.empty() && p->contributors.none())return false;
             if(!p->owners.empty()) {
                 if(!base.guard || p->owners.size()!=p->poses.size() || p->contributors.any())return false;
                 for(const auto id:p->owners)if(id>=base.guard->identities.size())return false;
@@ -242,8 +244,12 @@ struct ExtraCache {
             }
             // A slot can retain reusable GPU memory, not stale CPU pose
             // arrays from arbitrarily many previous views.
-            for(auto& e:entries)if(e.used!=serial)e.page.reset();
+            if(!layer || !layer->residentOnly)
+                for(auto& e:entries)if(e.used!=serial)e.page.reset();
         }
+        // A partial handoff is read-only. Preserve unrelated old page
+        // addresses for the completed survey, but never bind them here.
+        if(layer && layer->residentOnly)return;
         for(unsigned i=0;i<planned && built<writes.size();++i) {
             if(mapping[i]!=missing)continue;
             if(!quota.Consume(static_cast<unsigned>(layer->pages[i]->faces.size())))break;
