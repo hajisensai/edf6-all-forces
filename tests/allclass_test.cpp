@@ -23,6 +23,10 @@
 namespace crew {
 unsigned char* image=nullptr;
 Config testConfig{};
+unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { return nullptr; }
+ULONGLONG GameMs() noexcept { return 0; }
+bool EntranceHudReady() noexcept { return true; }
+const char* VehicleClassName(const void*) noexcept { return "Car"; }
 const Config& Cfg() noexcept { return testConfig; }
 void Log(const char*,...) noexcept {}
 }  // namespace crew
@@ -92,6 +96,111 @@ constexpr std::uint32_t kClasses[4]={1,2,4,8};   // game_object_vehicle_mask: R,
 }  // namespace
 
 int main() {
+    {
+        using namespace crew::accessmotion;
+        Move path{};
+        float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,10,0,0,1},out[16]{};
+        const float start[3]={8,0,0};
+        Check(path.Start(start,matrix,Choose("505_Tank",1)),"entry begins within reach");
+        path.Draw(out,matrix,0);
+        Check(out[12]==8 && out[13]==0,"starts at rider");
+        matrix[12]=12;
+        path.Draw(out,matrix,0.5f);
+        Check(out[12]==11 && out[13]>0.6f && out[6]>0,"moving vehicle, rise and lean");
+        path.Draw(out,matrix,1);
+        Check(!std::memcmp(matrix,out,sizeof(out)),"exact seat on completion");
+        Check(Choose("503_Bike",2).seconds<Choose("505_Tank",4).seconds,"distinct class and vehicle timing");
+        path.Draw(out,matrix,0.52f,true);
+        Check(out[13]>1.50f,"climber rises over deck");
+        // Sweep all four approaches instead of only checking the final seat.
+        bool clear=true,cab=true,saddle=true,reverse=true;
+        for(int j=0;j<=1000;++j){
+            const float t=j/1000.f;
+            for(int side:{-1,1}){
+                const Point from{.2f*side,0.f,0.f};
+                for(bool jet:{false,true}){
+                    const auto q=Track(Route::rearDeck,from,t,jet).p;
+                    // Rear wall and counterweight, measured relative to the door.
+                    if(q.z>.81f && q.z<1.94f && std::fabs(q.x)<1.95f)clear=false;
+                    if(q.z>2.f && q.y<1.10f)clear=false;
+                }
+                const auto on=Track(Route::saddle,{side*1.3f,0.f,0.f},t,false).p;
+                if(std::fabs(on.x)<.24f && on.y<.10f)saddle=false;
+                for(auto type:{Route::tractorCab,Route::keiCab}){
+                    const auto pt=Track(type,from,t,false).p;
+                    if(pt.x>.54f && pt.x<.96f && Open(t)<.98f)cab=false;
+                }
+                Move route{};route.profile.route=Route::rearDeck;route.local[0]=from.x;
+                float walk[16],off[16];
+                route.Draw(walk,matrix,t,true,false);route.Draw(off,matrix,1.f-t,true,true);
+                for(unsigned k=0;k<16;++k)if(std::fabs(walk[k]-off[k])>.0001f)reverse=false;
+            }
+        }
+        Check(clear,"403 root clears the rear wall and counterweight before traversing");
+        Check(cab,"cab doorway traversed only while open");
+        Check(saddle,"hips clear the saddle before crossing");
+        Check(reverse,"dismount follows the same route in reverse");
+        using namespace crew;
+        // Render a known straight six-joint pose through the same final palette path as the game.
+        unsigned char records[7*0x110]{};
+        float src[7*16]{},dst[7*16]{};
+        constexpr int parents[]={-1,0,1,2,0,4,5};
+        constexpr float heights[]={1.f,1.f,.55f,.10f,1.5f,1.25f,1.f};
+        for(int j=0;j<7;++j){
+            const auto mat=fpview::Translate(0,heights[j],0);
+            std::memcpy(src+16*j,mat.m,64);std::memcpy(records+0x110*j+16,parents+j,4);
+        }
+        boardrig::Sample s{};
+        s.hip=0;s.frame=fpview::Identity();s.arm[0]={4,5,6};s.leg[0]={1,2,3};
+        for(auto action:{Action::step,Action::climb,Action::lift,Action::mount,Action::fly}){
+            s.action=action;s.phase=.32f;
+            Check(boardrig::Compose(s,records,src,7,dst),"pose composes");
+            Check(dst[4*16+14]>.10f,"chest pitches forward");
+            Check(dst[2*16+14]>.05f,"knee bends forwards");
+            for(int j:{2,3,5,6}){
+                float v[3];
+                fpview::Sub(dst+j*16+12,dst+(j-1)*16+12,v);
+                Check(std::fabs(fpview::Length(v)-(heights[j-1]-heights[j]))<1.e-4f,"limb length preserved");
+            }
+        }
+        s.action=Action::climb;s.phase=.32f;
+        boardrig::Compose(s,records,src,7,dst);
+        Check(dst[3*16+13]>.55f,"lead boot actually lifted in uploaded palette");
+        matrix[12]=100;
+        Check(!path.Start(start,matrix,Choose("Car",1)),"never sweep across map");
+    }
+    {
+        using namespace crew;
+        int owner=0,other=0,seat=0;
+        auto& c=accessmotion::claims[0];
+        c.rider=&owner;c.seat=&seat;
+        Check(accessmotion::For(&owner)==&c && !accessmotion::For(&other),"claim owner");
+        Check(accessmotion::Taken(&seat,&other) && !accessmotion::Taken(&seat,&owner),"NPC and other rider excluded");
+        c={};
+        Check(!accessmotion::Taken(&seat,&other),"release on cancellation");
+        wingenergy::Chain chain{};
+        const wingenergy::V root{0.f,2.f,0.f},direction{0.f,0.f,-1.f};
+        for(float power:{0.f,1.f}){
+            auto& profile=wingenergy::settings.flight;
+            profile.length=power ? .048f : .018f;profile.iterations=4;
+            profile.rgba[1]=1.f;profile.width=.1f;profile.tip=.02f;
+            chain.Solve(root,direction,profile,true);
+            for(int j=1;j<=wingenergy::links;++j){
+                const float length=std::sqrt(wingenergy::Square(chain.p[j]-chain.p[j-1]));
+                Check(std::fabs(length-profile.length)<0.00001f,"link constraint");
+            }
+        }
+        const auto left=fpview::Identity(),right=fpview::Translate(0.2f,0.f,0.f);
+        wingenergy::Update(&owner,&seat,left.m,right.m,true,nullptr,0.f);
+        std::vector<gpufx::ShapePrim> prim;
+        wingenergy::Append(prim);
+        Check(prim.size()==4*wingenergy::links,"two independent energy trails");
+        Check(!prim.empty() && prim[0].color[0]==0 && prim[0].color[1]==1 && prim[0].p[2]==.1f,
+              "SGO colour and width reach the shader payload");
+        wingenergy::Clear();prim.clear();
+        wingenergy::Append(prim);
+        Check(prim.empty(),"no energy across missions");
+    }
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
     Check(image!=nullptr,"private image");

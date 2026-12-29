@@ -32,7 +32,6 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-import cockpits
 import dsgo
 import fixed_wing
 import mesh_simplify
@@ -52,7 +51,7 @@ VEHICLE_CLASSES = frozenset((
     'Vehicle60X_Truck', 'Vehicle612_nix', 'VehicleBegaruta', 'VehicleBigBegaruta', 'VehicleHelicopter409',
     'VehicleHelicopter410', 'VehicleHelicopterBase', 'Vehicle_BikeBase', 'Vehicle_Car', 'Vehicle_CarBase',
     'Vehicle_TankBase', fixed_wing.FACTORY))
-COCKPIT_PREFIX = cockpits.MATERIAL_PREFIX
+COCKPIT_PREFIX = 'edf6vc_cpit_'   # cockpits.MATERIAL_PREFIX
 PIXEL = 2 * math.tan(math.radians(30)) / 1080      # m per m of distance: one line of a 60-degree view on 1080 lines
 KEEP_AT_MOST = 0.8
 TOLERANCE = 0.05                   # a LOD's box may be this part of the base box's diagonal smaller on a side
@@ -435,6 +434,25 @@ class _Sgo:
         _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
         self.entry[:] = [arc, model, [[n, float(d)] for n, d in table]]
         return self.writer(self.version, self.members)
+
+    def without_table(self) -> bytes:
+        arc, model = self.model()  # type: ignore[misc]
+        if self.dsgo:
+            self.entry.items = [arc, model]
+            return dsgo.compact(self.doc)
+        _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
+        self.entry[:] = [arc, model]
+        return self.writer(self.version, self.members)
+
+
+def strip_table(data: bytes) -> bytes:
+    """`data` with any LOD table removed from animation_model[0] (reverses model_lod.finish's SGO edit)."""
+    if data[:4] not in (b'DSGO', b'SGO\0'):
+        return data
+    doc = _Sgo(data)
+    if doc.model() is None or doc.table() is None:
+        return data
+    return doc.without_table()
 
 
 def _vehicle_models(files: dict[str, bytes]):  # noqa: ANN202 - iterator of (sgo key, _Sgo, archive key)

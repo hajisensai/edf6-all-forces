@@ -1307,8 +1307,43 @@ def _vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) 
 _GROUND_SGOS: dict[str, bytes] = {}
 
 
+def _installed_ground_sgo(game_root: str, sgo_name: str, led: ledger.Ledger | None = None,
+                          cache: Any = None, current_groups: dict[str, bool] | None = None) -> bytes | None:
+    """Reuse the installer's verified call-in SGO in Mods/OBJECT/<veh>.SGO (with its LOD table stripped)
+    instead of rebuilding the vehicle's full 3D model and Havok collision a second time (~10 min on cold install)."""
+    import buildcache
+    import model_lod
+    import prebuilt
+    import wt_tracked
+    if not wt_tracked.ENABLED or prebuilt.seeding():
+        return None
+    kind = sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
+    veh = GROUND_VEHICLES.get(kind) or WALKERS.get(kind)
+    if veh is None:
+        return None
+    group = kind if kind in buildcache.XMORPH else GROUND_MISSION[sgo_name].removeprefix('make_')
+    rel = f'OBJECT/{veh.sgo}.SGO'
+    led = led or ledger.Ledger(game_root)
+    if ledger.key(rel) not in set(led.owned_by(group)) or led.state(rel) != ledger.CURRENT:
+        return None
+    if current_groups is not None and group in current_groups:
+        ok = current_groups[group]
+    else:
+        cache = cache or buildcache.Cache(game_root)
+        ok = cache.recorded(group) and cache.current(group)
+        if current_groups is not None:
+            current_groups[group] = ok
+    if not ok:
+        return None
+    with open(led.disk(rel), 'rb') as f:
+        return model_lod.strip_table(f.read())
+
+
 def ground_sgo(game: Game, sgo_name: str) -> bytes:
     """A GROUND_MISSION vehicle's SGO as its tool makes it (vehicle_sgo before the mission setup and the recoil)."""
+    reused = _installed_ground_sgo(game.root, sgo_name)
+    if reused is not None:
+        return reused
     import buildcache
     import derivedcache
     import wt_tracked
@@ -1355,17 +1390,39 @@ def _ground_sgo_job(cpk_root: str, sgo_name: str) -> bytes:
 
 
 def _make_ground_sgos(game: Game, names: list[str]) -> dict[str, bytes]:
-    """ground_sgo of every one of `names`, side by side (model_workers.group_workers at a time; here, one after the
-    other, on a small machine). Each tracked vehicle's SGO carries its fitted collision's binding (make_tracked_combat
-    _assets: its model and collision built, a few seconds to a minute each): one after the other, 31 of them were most
-    of every install's range step (2026-11-10, docs/feedback/feedback-2026-11-10-installer-en.md). They read only Root.cpk and the
-    model folders, so the same bytes in any process."""
+    """ground_sgo of every one of `names`, reusing already-installed current SGOs first, and building only the
+    remainder side by side (model_workers.group_workers at a time)."""
+    import buildcache
     import model_workers
+    out: dict[str, bytes] = {}
+    if not names:
+        return out
+    led = ledger.Ledger(game.root)
+    cache = buildcache.Cache(game.root)
+    groups = sorted({
+        (k if k in buildcache.XMORPH else GROUND_MISSION[n].removeprefix('make_'))
+        for n in names
+        for k in (n.removeprefix(DERIVED_PREFIX).removesuffix('_mission'),)
+    })
+    cache.prefetch(groups)
+    current_groups: dict[str, bool] = {}
+    missing: list[str] = []
+    for name in names:
+        got = _installed_ground_sgo(game.root, name, led, cache, current_groups)
+        if got is not None:
+            out[name] = got
+        else:
+            missing.append(name)
+    if not missing:
+        return out
     workers = model_workers.group_workers()
-    if workers <= 1 or len(names) <= 1:
-        return {}
-    jobs = [(_ground_sgo_job, (game.root, name), name) for name in names]
-    return dict(zip(names, model_workers.run_jobs(jobs, workers)))
+    if workers <= 1 or len(missing) <= 1:
+        for name in missing:
+            out[name] = ground_sgo(game, name)
+        return out
+    jobs = [(_ground_sgo_job, (game.root, name), name) for name in missing]
+    out.update(zip(missing, model_workers.run_jobs(jobs, workers)))
+    return out
 
 
 def has_mission_setup(game: Game, sgo_name: str) -> bool:

@@ -555,6 +555,19 @@ std::uintptr_t Outfit41SessionPreload(PlayerPreloadFn call,std::uintptr_t a,std:
 }
 
 bool Outfit41Offered(int who,int cls) noexcept { return installed && Cfg().enabled && ValidLocal(who) && Installed(cls); }
+bool Outfit41WingChip(int player,int source,float* rgb) noexcept {
+    if(!rgb || !ValidLocal(player) || (source!=1 && source!=2))return false;
+    bool found=false;
+    AcquireSRWLockShared(&colourLock);
+    if(state.has[player][1]){
+        const auto* chips=state.own[player][1]+(source==2 ? 0xC4 : 0);
+        unsigned pick=0;
+        std::memcpy(&pick,chips+0xC0,sizeof(pick));
+        if(pick<12){std::memcpy(rgb,chips+16*pick,12);found=true;}
+    }
+    ReleaseSRWLockShared(&colourLock);
+    return found;
+}
 bool Outfit41Chosen(int who) noexcept { return installed && Cfg().enabled && ValidLocal(who) && state.on[who]; }
 bool Outfit41Choose(int who) noexcept {
     if(!installed || !Cfg().enabled || !ValidLocal(who))return false;

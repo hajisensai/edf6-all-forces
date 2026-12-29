@@ -399,7 +399,8 @@ def build_port(p: Port, stock, root: str | None, models: Models | None = None, *
             **build_assets(p, root, read_old=read_old, read_bundle=read_bundle)}
 
 
-def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str, str]]:  # noqa: ANN001 - see build_sgo
+def build(edf6_root: str, stock, *, stock_digest: Callable[[str], str | None] | None = None
+          ) -> tuple[dict[str, dict[str, bytes]], dict[str, str]]:  # noqa: ANN001 - see build_sgo
     """({port id: its files} for every port this machine can build, {port id: why not} for the others)."""
     roots = {g.key: game_root(g, edf6_root) for g in GAMES}
     try:   # EDF6's weapons, for the nodes its own weapons hang locators on (Models.preferred)
@@ -410,7 +411,8 @@ def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str,
     # Keep registry field order as well (damage_attribute is emitted in insertion order).
     registry = json.dumps([vars(p) for p in PORTS], ensure_ascii=False, separators=(',', ':')).encode()
     ctx = mapcache.context('ported_weapons', 'ported_weapons', registry=modfiles.sha256(registry),
-                           weapons=weapons, installed=[g for g in roots if roots[g] is not None])
+                           weapons=weapons, installed=[g for g in roots if roots[g] is not None],
+                           fast_stock=stock_digest is not None)
     memo = mapcache.Memo('ported_weapons')
     old_by_root = {r: g.upper() for g, r in roots.items() if r is not None}
 
@@ -424,6 +426,9 @@ def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str,
             return None
 
     def digest(name: str) -> str | None:
+        source, rel = name.split('/', 1)
+        if source == 'EDF6' and stock_digest is not None:
+            return stock_digest(rel)
         data = read(name)
         return None if data is None else modfiles.sha256(data)
 
@@ -435,7 +440,11 @@ def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str,
 
     def recorded(name: str) -> bytes | None:
         data = read(name)
-        reads[name.upper()] = None if data is None else modfiles.sha256(data)
+        source, rel = name.split('/', 1)
+        if source == 'EDF6' and stock_digest is not None:
+            reads[name.upper()] = None if data is None else stock_digest(rel)
+        else:
+            reads[name.upper()] = None if data is None else modfiles.sha256(data)
         return data
 
     def required(source: str, rel: str) -> bytes:

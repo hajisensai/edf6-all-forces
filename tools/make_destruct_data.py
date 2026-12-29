@@ -685,11 +685,28 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         rect = [0.0, 0.0, 0.0, 0.0]
     # ground gaps (the installed MAD: Mods/MAP's, underlaid at install time, wins over the archive's)
     mad = read(f'{name}.MAD') if pieces or buildings else None
+    mad_tf = None
+    mad_shapes = None
     if mad is not None:
-        for stem, lists in ground_gaps(mad, set(pieces)).items():
+        can_share = (mad[:4] == b'MARC' and ground_gaps is _REAL_GROUND_GAPS
+                     and ground_fields is _REAL_GROUND_FIELDS and ground_covers is _REAL_GROUND_COVERS)
+        if can_share:
+            import hkfile
+            import map_underlay
+            mad_hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+            mad_tf = hkfile.read(mad_hkt)
+            mad_fields = underlay_fields(mad, tf=mad_tf)
+            if mad_fields:
+                mad_shapes = map_underlay.Shapes(mad_hkt)
+            gaps_by = ground_gaps(mad, set(pieces), fields=mad_fields, shapes=mad_shapes)
+            fields_by = ground_fields(mad, set(pieces), fields=mad_fields)
+        else:
+            gaps_by = ground_gaps(mad, set(pieces))
+            fields_by = ground_fields(mad, set(pieces))
+        for stem, lists in gaps_by.items():
             pieces[stem].gaps = lists
             rep.gap_lists += len(lists)
-        for stem, f in ground_fields(mad, set(pieces)).items():
+        for stem, f in fields_by.items():
             pieces[stem].field = f
     elif pieces:
         rep.notes.append(f'{name}.MAD is missing: no ground gaps (nothing is dug on this map at run time)')
@@ -752,7 +769,9 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         for stem, *_ in insts:
             placed[stem] = placed.get(stem, 0) + 1
         diggable = {i for stem, i, _, rot in insts if placed[stem] == 1 and not tilted(rot)}
-        covers = ground_covers(mad, terrain, diggable, supports, props)
+        covers = (ground_covers(mad, terrain, diggable, supports, props, tf=mad_tf, shapes=mad_shapes)
+                  if mad_tf is not None and ground_covers is _REAL_GROUND_COVERS
+                  else ground_covers(mad, terrain, diggable, supports, props))
         rep.covered = len(covers)
         rep.props = sum(len(v) for v in props.values())
         rep.covered_samples = sum(c.samples for c in covers.values())
@@ -938,22 +957,25 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 # ------------------------------------------------------------------------------------------------ ground gaps
 
-def ground_covers(mad: bytes, terrain: list, pieces: set[int], supports=None, props: dict | None = None) -> dict:
+def ground_covers(mad: bytes, terrain: list, pieces: set[int], supports=None, props: dict | None = None,
+                  *, tf=None, shapes=None) -> dict:
     """Per placement (mapb record) in `pieces` of an underlaid MAD: what other ground lies over its field (pylib/dig_cover);
     `terrain` every terrain record of the map (model, record, pos, rot)."""
     import bigmap
     import dig_cover
-    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces, supports, props)
+    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces, supports, props,
+                            tf=tf, shapes=shapes)
 
 
-def underlay_fields(mad: bytes) -> dict[str, tuple]:
+def underlay_fields(mad: bytes, *, tf=None) -> dict[str, tuple]:
     """Per model of an underlaid MAD: its underlay field (map_underlay.field_of) as (x0, z0, sx, sz, heights (res_x,
     res_z)) in the model's space. A MAD without underlay, or not an hknp one: {}."""
     import bigmap
     import hkfile
     import hkheightfield
     import map_underlay
-    tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
+    if tf is None:
+        tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         # Not an hknp (Havok 2020.1) physics file: IG_DESERT508 and NG_DLC_EDFROOM03 ship a 2015.1 classic hkp one
         # (root hkpPhysicsData, section names TSTR / TNAM / FSTR / TBOD). The underlay tool (map_underlay) only makes
@@ -968,10 +990,12 @@ def underlay_fields(mad: bytes) -> dict[str, tuple]:
     return fields
 
 
-def ground_fields(mad: bytes, terrain: set[str]) -> dict[str, tuple]:
+def ground_fields(mad: bytes, terrain: set[str], *, fields: dict[str, tuple] | None = None) -> dict[str, tuple]:
     """Per terrain piece (model) of an underlaid MAD: what identifies its field at run time (Piece.field: x0, z0, sx,
     sz, res_x, res_z; src/terrain_destruct.cpp FindField takes the one field of the model that matches it)."""
-    return {m: (x0, z0, sx, sz, *h.shape) for m, (x0, z0, sx, sz, h) in underlay_fields(mad).items() if m in terrain}
+    if fields is None:
+        fields = underlay_fields(mad)
+    return {m: (x0, z0, sx, sz, *h.shape) for m, (x0, z0, sx, sz, h) in fields.items() if m in terrain}
 
 
 GapList = tuple[list[float], list[tuple[float, float, float, float]]]   # per instance: gap; XZ box (EMPTY_BOX: none)
@@ -995,7 +1019,7 @@ def box_union(a: tuple, b: tuple) -> tuple[float, float, float, float]:
     return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
 
 
-def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[GapList]]:
+def ground_gaps(mad: bytes, terrain: set[str], *, fields: dict[str, tuple] | None = None, shapes=None) -> dict[str, list[GapList]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
     gap of every instance (instance_gap) and its XZ box in the piece's model space (xz_box of the same triangles);
     compounds of one count merged per index by their worst gap and the union of their boxes (the runtime tells a
@@ -1003,11 +1027,13 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[GapList]]:
     import numpy as np
     import bigmap
     import map_underlay
-    fields = underlay_fields(mad)
+    if fields is None:
+        fields = underlay_fields(mad)
     if not fields:
         return {}
-    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    shapes = map_underlay.Shapes(hkt)
+    if shapes is None:
+        hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+        shapes = map_underlay.Shapes(hkt)
     t = shapes.tag
     out: dict[str, dict[int, GapList]] = {}
     for name, item, pos, rot in shapes.bodies:
@@ -1038,6 +1064,11 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[GapList]]:
         lists[n] = (gaps, boxes) if old is None else ([max(a, b) for a, b in zip(old[0], gaps)],
                                                      [box_union(a, b) for a, b in zip(old[1], boxes)])
     return {m: [lists[c] for c in sorted(lists)] for m, lists in out.items()}
+
+
+_REAL_GROUND_GAPS = ground_gaps
+_REAL_GROUND_FIELDS = ground_fields
+_REAL_GROUND_COVERS = ground_covers
 
 
 # ------------------------------------------------------------------------------------------------ every map
@@ -1211,13 +1242,14 @@ def install(game: str, say: Callable[[str], None] = say_default) -> tuple[list[s
     return commit(game, files, skipped)
 
 
-def commit(game: str, files: dict[str, bytes], skipped: list[tuple[str, str]]) -> tuple[list[str], list[tuple[str, str]]]:
+def commit(game: str, files: dict[str, bytes], skipped: list[tuple[str, str]],
+           keep: set[str] | frozenset[str] = frozenset()) -> tuple[list[str], list[tuple[str, str]]]:
     """`install`'s writing: `files` (rel -> DESTRUCT) written as OWNER's where they are not already, OWNER's others
     released; (paths written, `skipped` and the files left to another tool)."""
     led = ledger.Ledger(game)
     written = []
     mine = set(led.owned_by(OWNER))
-    wanted = set()
+    wanted = {ledger.key(f'MAP/{n}.DESTRUCT') for n in keep} & mine
     for rel, data in files.items():
         if led.blocked(OWNER, rel):
             skipped.append((rel, tr('Mods 里已有别的工具的同名文件', 'another tool\'s file is already there')))

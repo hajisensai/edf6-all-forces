@@ -170,7 +170,12 @@ bool InstallColourClear() noexcept {
            edf::PatchCode(image+kColourClearDepth,kInheritDepth,kColourOnly,sizeof kColourOnly);
 }
 bool InstallHudSamples() noexcept {
-    // Validate both consumers before writing either. A partial redirect
+    constexpr unsigned kDummyDescCall=0x1120DE2;
+    constexpr unsigned char kDummyDescArgs[]={0x48,0x8B,0x03,0x48,0x8D,0x55,0xE7};
+    constexpr unsigned char kDummyDescSig[]={0x48,0x8B,0xCB,0xFF,0x50,0x60};
+    if(!edf::Matches(image,kDummyDescCall-sizeof(kDummyDescArgs),kDummyDescArgs,sizeof(kDummyDescArgs)) ||
+       !edf::Matches(image,kDummyDescCall,kDummyDescSig,sizeof(kDummyDescSig)))return false;
+    // Validate all three consumers before writing any. A partial redirect
     // still delegates verbatim, and creation falls back to the blt chain.
     if(!HudSite(0x703480,0xB2,0x95587BF3) || !HudSite(0x70573B,0xC6,0x652C1251) ||
        !edf::Matches(image,kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig) ||
@@ -181,7 +186,10 @@ bool InstallHudSamples() noexcept {
     const auto a=reinterpret_cast<std::uintptr_t>(&HudDesc<true>);
     const auto b=reinterpret_cast<std::uintptr_t>(&HudDesc<false>);
     std::memcpy(allocate+2,&a,sizeof a);std::memcpy(refresh+6,&b,sizeof b);
-    return edf::RedirectToCode(image+kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig,allocate,sizeof allocate) &&
+    unsigned char dummy[]={0x48,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    std::memcpy(dummy+5,&a,sizeof a);
+    return edf::RedirectToCode(image+kDummyDescCall,kDummyDescSig,sizeof kDummyDescSig,dummy,sizeof dummy) &&
+           edf::RedirectToCode(image+kHudAllocate,kHudAllocateSig,sizeof kHudAllocateSig,allocate,sizeof allocate) &&
            edf::RedirectToCode(image+kHudRefresh,kHudRefreshSig,sizeof kHudRefreshSig,refresh,sizeof refresh);
 }
 HRESULT STDMETHODCALLTYPE ColourHook(IDXGISwapChain* chain,UINT index,REFIID iid,void** out) {

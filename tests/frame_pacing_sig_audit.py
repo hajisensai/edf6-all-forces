@@ -308,4 +308,14 @@ for begin, size in ((0x1197939, 0x73), (0x1198017, 0x16), (0x6C06F7, 0x21),
     for byte in img[begin:begin+size]:
         h = ((h ^ byte)*16777619) & 0xffffffff
     check(f'0x{h:08X}' in bones, f'pose upload signature {begin:X}')
+# HUD D24S8 and secondary colour must use the scene sample pair, even on flip.
+check(img[0x7034A2:0x7034B4] == bytes.fromhex('488d542460488bd9488b4820488b01ff5060') and
+      img[0x7034D5:0x7034DA] == bytes.fromhex('488b44247c'), 'HUD gets swap chain sample count AND quality')
+check(img[0x703504:0x703514] == bytes.fromhex('c744245040000000c74424402d000000') and
+      rel_target(0x703514, 5) == 0x1121E00, 'D24S8 depth-stencil constructor')
+check(img[0x1120DDB:0x1120DE8] == bytes.fromhex('488b03488d55e7488bcbff5060'), 'secondary view description')
+check(img[0x11256DD:0x11256F1] == bytes.fromhex('4c8b8bc80600004c8d442448ba07000000498bcc') and
+      rel_target(0x11256F1, 5) == rel_target(0x1125777, 5) == 0x113E710 and
+      img[0x1125722:0x112572A] == bytes.fromhex('c7442428fc010000') and
+      rel_target(0x1125745, 5) == 0x113D390, 'colour-only clear followed by depth rebind')
 print(f'frame pacing signatures: {checks} checks ok')

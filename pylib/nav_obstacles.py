@@ -194,9 +194,76 @@ def _weld(verts, loops, owners):
         loops, owners = after, records
 
 
+def _partition_tile_native(lib, tile, ids, shapes, boxes_arr, reach):
+    import ctypes
+    import itertools
+    verts = np.ascontiguousarray(tile['verts'], dtype='<f4')
+    loops = tile['polys']
+    n_polys = len(loops)
+    counts = np.fromiter((len(p) for p in loops), dtype='<i4', count=n_polys)
+    starts = np.empty(n_polys, dtype='<i4')
+    if n_polys:
+        starts[0] = 0
+        if n_polys > 1:
+            np.cumsum(counts[:-1], out=starts[1:])
+    poly_verts = np.fromiter(itertools.chain.from_iterable(loops), dtype='<i4', count=int(counts.sum()))
+
+    n_obs = len(ids)
+    obs_records = np.empty(n_obs, dtype='<i4')
+    obs_y = np.empty(n_obs, dtype='<f8')
+    obs_boxes = np.ascontiguousarray(boxes_arr[ids], dtype='<f8')
+    obs_pstarts = np.empty(n_obs, dtype='<i4')
+    obs_pcounts = np.empty(n_obs, dtype='<i4')
+    plane_list = []
+    cur = 0
+    for k, oi in enumerate(ids):
+        rec, y, planes = shapes[int(oi)]
+        obs_records[k] = rec
+        obs_y[k] = y
+        obs_pstarts[k] = cur
+        obs_pcounts[k] = len(planes)
+        plane_list.extend(planes)
+        cur += len(planes)
+    planes_arr = np.ascontiguousarray(plane_list, dtype='<f8').reshape(-1, 3)
+
+    out_size = ctypes.c_size_t(0)
+    ptr = lib.edf6_nav_partition_tile(
+        verts.ctypes.data, ctypes.c_int32(len(verts)),
+        poly_verts.ctypes.data, starts.ctypes.data, counts.ctypes.data, ctypes.c_int32(n_polys),
+        obs_records.ctypes.data, obs_y.ctypes.data, obs_boxes.ctypes.data,
+        obs_pstarts.ctypes.data, obs_pcounts.ctypes.data, planes_arr.ctypes.data,
+        ctypes.c_int32(n_obs), ctypes.c_double(reach), ctypes.byref(out_size),
+    )
+    if not ptr or out_size.value == 0:
+        return False
+    try:
+        raw = ctypes.string_at(ptr, out_size.value)
+    finally:
+        lib.edf6_nav_clip_free(ptr)
+    nv, np_out, tpv = np.frombuffer(raw, dtype='<i4', count=3)
+    off = 12
+    out_verts = np.frombuffer(raw, dtype='<f4', count=int(nv) * 3, offset=off).reshape(int(nv), 3).copy()
+    off += int(nv) * 12
+    out_owners = np.frombuffer(raw, dtype='<i4', count=int(np_out), offset=off).tolist()
+    off += int(np_out) * 4
+    out_counts = np.frombuffer(raw, dtype='<i4', count=int(np_out), offset=off).tolist()
+    off += int(np_out) * 4
+    out_pv = np.frombuffer(raw, dtype='<i4', count=int(tpv), offset=off).tolist()
+    output = []
+    cursor = 0
+    for c in out_counts:
+        output.append(out_pv[cursor:cursor + c])
+        cursor += c
+    tile['verts'] = out_verts
+    tile['polys'], owners = _weld(tile['verts'], output, out_owners)
+    tile['records'] = np.asarray(owners, dtype='<i4')
+    return True
+
+
 def partition(tiles, buildings, radius, reach=2.):
     """Cut the tiles at the buildings' footprints grown by `radius`; tile['records'] names the building each face lies under
     (-1: none). Only faces within `reach` m of a building's base are its floor (a bridge's deck and the street under it)."""
+    import edf6native
     boxes, shapes = [], []
     if not math.isfinite(radius) or radius < 0:
         raise ValueError('invalid navigation clearance')
@@ -216,12 +283,17 @@ def partition(tiles, buildings, radius, reach=2.):
             shapes.append((b.record, b.base_y, planes))
     if not boxes:
         return
-    x0, z0, x1, z1 = np.array(boxes).T
+    boxes_arr = np.asarray(boxes, dtype='<f8')
+    x0, z0, x1, z1 = boxes_arr.T
+    lib = edf6native.lib()
     for tile in tiles:
         verts, loops = tile['verts'], tile['polys']
         low, high = verts.min(axis=0), verts.max(axis=0)
         ids = np.flatnonzero((x0 < high[0]) & (x1 > low[0]) & (z0 < high[2]) & (z1 > low[2]))
         if not len(ids):
+            continue
+        if lib is not None:
+            _partition_tile_native(lib, tile, ids, shapes, boxes_arr, reach)
             continue
         flat = np.array([v for loop in loops for v in loop])
         starts = np.cumsum([0] + [len(p) for p in loops[:-1]])

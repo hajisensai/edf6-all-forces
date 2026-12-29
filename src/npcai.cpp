@@ -21,6 +21,7 @@
 // Online: only the soldiers this machine runs (online_authority.h IsOnlineAuthority: its own registered ones, the host for
 // one with no identity), as the stock AI writes only theirs; the block goes to the other machines the way the stock AI's
 // does (§2.1).
+#include "boarding_motion.h"
 #include "host_settings.h"
 #include "commander.h"
 #include "soldier_factory.h"
@@ -2194,6 +2195,7 @@ bool OwnsNpcSeatInput(unsigned char* seat) noexcept { return NpcSeatInputOwner(s
 
 bool SeatTakes(const unsigned char* v,unsigned i,const unsigned char* h) noexcept {
     const unsigned char* seat=SeatAt(const_cast<unsigned char*>(v),i);
+    if(accessmotion::Taken(seat,h))return false;
     if(SeatRider(seat)!=Rider::none || (i==0 && !RealDriverNativeReady()))return false;
     // A Vehicler's own vehicle (zw_vehicle_dispatch.h): its driver seat is its owner's alone (vehicler-plan.md §2.3); the
     // gunner and passenger seats are offered as any vehicle's.

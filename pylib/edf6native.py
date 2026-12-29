@@ -29,6 +29,7 @@ _PROTOTYPES = {
     'edf6_cmpl_bound': (ctypes.c_size_t, (ctypes.c_size_t,)),
     'edf6_cmpl_compress': (ctypes.c_size_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p)),
     'edf6_cmpl_decompress': (ctypes.c_size_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_cmpl_decompress_full': (ctypes.c_size_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)),
     'edf6_crilayla_decompress': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)),
     'edf6_lzss_greedy_bound': (ctypes.c_size_t, (ctypes.c_size_t,)),
     'edf6_lzss_greedy': (ctypes.c_size_t, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p)),
@@ -49,6 +50,26 @@ _PROTOTYPES = {
     'edf6_png_unfilter': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)),
     'edf6_navbake_tiles': (ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t))),
     'edf6_navbake_free': (None, (ctypes.c_void_p,)),
+    'edf6_hkcms_triangles': (ctypes.c_int64, (
+        ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_size_t)),
+    'edf6_nav_divide_ring': (ctypes.c_int32, (
+        ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_double,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32)),
+    'edf6_nav_clip_free': (None, (ctypes.c_void_p,)),
+    'edf6_nav_partition_tile': (ctypes.c_void_p, (
+        ctypes.c_void_p, ctypes.c_int32,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_int32, ctypes.c_double, ctypes.POINTER(ctypes.c_size_t))),
+    'edf6_cockpit_exposed': (ctypes.c_int, (
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)),
 }
 
 

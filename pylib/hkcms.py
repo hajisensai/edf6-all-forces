@@ -82,23 +82,40 @@ class Section:
     num_runs: int = 0
 
 
+def _tag_layout(tag: Tag) -> tuple:
+    """Cache hknpCompressedMeshShape / Section field offsets once per Tag instance."""
+    got = getattr(tag, '_cms_layout', None)
+    if got is None:
+        T = 'hknpCompressedMeshShapeTree'
+        S = 'hkcdStaticMeshTree::Section'
+        got = (
+            tag.offset('hknpCompressedMeshShape', 'data'),
+            {m: tag.offset(T, m) for m in ('nodes', 'domain', 'sections', 'primitives', 'sharedVerticesIndex',
+                                           'packedVertices', 'sharedVertices', 'primitiveDataRuns')},
+            tag.offset('hknpCompressedMeshShapeData', 'simdTree') + tag.offset('hkcdSimdTree', 'nodes'),
+            {m: tag.offset(S, m) for m in ('nodes', 'domain', 'codecParms', 'firstPackedVertexIndex',
+                                           'firstSharedVertexIndex', 'firstPrimitiveIndex', 'firstDataRunIndex',
+                                           'numPackedVertices', 'numPrimitives', 'numDataRuns')},
+            tag.size(S),
+        )
+        tag._cms_layout = got
+    return got
+
+
 class Cms:
     """One hknpCompressedMeshShape inside `buf` (the tagfile bytes, edited in place)."""
 
     def __init__(self, tag: Tag, buf: bytearray, shape_item: int) -> None:
         self.tag, self.buf = tag, buf
+        data_off, off, simd_off, so, ssize = _tag_layout(tag)
         _, shape_at, _ = tag.item(shape_item)
-        self.data_item = tag.u32(shape_at + tag.offset('hknpCompressedMeshShape', 'data'))
+        self.data_item = tag.u32(shape_at + data_off)
         _, self.data_at, _ = tag.item(self.data_item)
-        T = 'hknpCompressedMeshShapeTree'
         d = self.data_at
-        off = {m: tag.offset(T, m) for m in ('nodes', 'domain', 'sections', 'primitives', 'sharedVerticesIndex',
-                                              'packedVertices', 'sharedVertices', 'primitiveDataRuns')}
         self.tree_nodes = tag.u32(d + off['nodes'])
         self.domain_at = d + off['domain']
         self.domain = _aabb(buf, self.domain_at)
-        self.simd_item = tag.u32(d + tag.offset('hknpCompressedMeshShapeData', 'simdTree')
-                                 + tag.offset('hkcdSimdTree', 'nodes'))
+        self.simd_item = tag.u32(d + simd_off)
         self.prims = self._arr(tag.u32(d + off['primitives']), 'u1').reshape(-1, 4)
         self.svi = self._arr(tag.u32(d + off['sharedVerticesIndex']), '<u2')
         self.pv_item = tag.u32(d + off['packedVertices'])
@@ -107,25 +124,76 @@ class Cms:
         self.runs = self._arr(self.runs_item, 'u1').reshape(-1, 4)    # PrimitiveDataRun: value (u16), index, count
         self.pv = self._arr(self.pv_item, '<u4')
         self.sv = self._arr(self.sv_item, '<u8')
-        S = 'hkcdStaticMeshTree::Section'
-        so = {m: tag.offset(S, m) for m in ('nodes', 'domain', 'codecParms', 'firstPackedVertexIndex',
-                                            'firstSharedVertexIndex', 'firstPrimitiveIndex', 'firstDataRunIndex',
-                                            'numPackedVertices', 'numPrimitives', 'numDataRuns')}
-        ssize = tag.size(S)
         sec_item = tag.u32(d + off['sections'])
         self.sections: list[Section] = []
         if sec_item:
             _, sat, n = tag.item(sec_item)
+            o_nodes, o_dom, o_parms = so['nodes'], so['domain'], so['codecParms']
+            o_fp, o_fs, o_fpr, o_frun = so['firstPackedVertexIndex'], so['firstSharedVertexIndex'], so['firstPrimitiveIndex'], so['firstDataRunIndex']
+            o_npk, o_npr, o_nrun = so['numPackedVertices'], so['numPrimitives'], so['numDataRuns']
             for k in range(n):
                 at = sat + k * ssize
                 self.sections.append(Section(
-                    at, tag.u32(at + so['nodes']), _aabb(buf, at + so['domain']),
-                    np.array(struct.unpack_from('<6f', buf, at + so['codecParms']), dtype=np.float64),
-                    tag.u32(at + so['firstPackedVertexIndex']), tag.u32(at + so['firstSharedVertexIndex']) & 0xFFFFFF,
-                    tag.u32(at + so['firstPrimitiveIndex']), buf[at + so['numPackedVertices']],
-                    buf[at + so['numPrimitives']], tag.u32(at + so['firstDataRunIndex']),
-                    buf[at + so['numDataRuns']]))
+                    at, tag.u32(at + o_nodes), _aabb(buf, at + o_dom),
+                    np.array(struct.unpack_from('<6f', buf, at + o_parms), dtype=np.float64),
+                    tag.u32(at + o_fp), tag.u32(at + o_fs) & 0xFFFFFF,
+                    tag.u32(at + o_fpr), buf[at + o_npk],
+                    buf[at + o_npr], tag.u32(at + o_frun),
+                    buf[at + o_nrun]))
         self._sec_domain_off = so['domain']
+
+    @classmethod
+    def fast_triangles(cls, tag: Tag, buf: bytes | bytearray, shape_item: int) -> np.ndarray:
+        """Zero-copy native triangle decode directly from tagfile bytes; falls back to Cms.triangles()."""
+        import edf6native
+        lib = edf6native.lib()
+        if lib is None:
+            return cls(tag, buf, shape_item).triangles()  # type: ignore[arg-type]
+        data_off, off, _simd_off, so, ssize = _tag_layout(tag)
+        _, shape_at, _ = tag.item(shape_item)
+        _, d, _ = tag.item(tag.u32(shape_at + data_off))
+        sec_item = tag.u32(d + off['sections'])
+        if not sec_item:
+            return np.zeros((0, 3, 3), dtype=np.float64)
+        _, sat, sec_count = tag.item(sec_item)
+        if not sec_count:
+            return np.zeros((0, 3, 3), dtype=np.float64)
+        raw = getattr(tag, '_raw_u8', None)
+        if raw is None or len(raw) != len(buf):
+            raw = np.frombuffer(buf, dtype=np.uint8)
+            tag._raw_u8 = raw
+        base = raw.ctypes.data
+        dom = _aabb(buf, d + off['domain'])
+        lo = np.ascontiguousarray(dom[0], dtype=np.float64)
+        hi = np.ascontiguousarray(dom[1], dtype=np.float64)
+
+        def ptr_and_len(item_idx: int) -> tuple[int, int]:
+            if not item_idx:
+                return 0, 0
+            _, at, cnt = tag.item(item_idx)
+            return (base + at) if cnt else 0, cnt
+
+        p_prims, n_prims = ptr_and_len(tag.u32(d + off['primitives']))
+        p_svi, n_svi = ptr_and_len(tag.u32(d + off['sharedVerticesIndex']))
+        p_pv, n_pv = ptr_and_len(tag.u32(d + off['packedVertices']))
+        p_sv, n_sv = ptr_and_len(tag.u32(d + off['sharedVertices']))
+        o_npr = so['numPrimitives']
+        max_prims = sum(buf[sat + k * ssize + o_npr] for k in range(sec_count))
+        if max_prims == 0:
+            return np.zeros((0, 3, 3), dtype=np.float64)
+        max_tris = 2 * max_prims
+        out = np.empty((max_tris, 3, 3), dtype=np.float64)
+        got = lib.edf6_hkcms_triangles(
+            lo.ctypes.data, hi.ctypes.data,
+            base + sat, sec_count, ssize,
+            so['codecParms'], so['firstPackedVertexIndex'], so['firstSharedVertexIndex'],
+            so['firstPrimitiveIndex'], so['numPackedVertices'], o_npr,
+            p_prims, n_prims, p_svi, n_svi, p_pv, n_pv, p_sv, n_sv,
+            out.ctypes.data, max_tris,
+        )
+        if got < 0:
+            return cls(tag, buf, shape_item).triangles()  # type: ignore[arg-type]
+        return out[:got]
 
     @staticmethod
     def content(tag: Tag, buf: bytes | bytearray, shape_item: int) -> bytes:
@@ -158,7 +226,7 @@ class Cms:
         _, at, n = self.tag.item(idx)
         size = np.dtype(dt).itemsize
         k = 4 if dt == 'u1' else 1
-        return np.frombuffer(bytes(self.buf[at:at + n * size * k]), dtype=dt).copy()
+        return np.frombuffer(memoryview(self.buf)[at:at + n * size * k], dtype=dt).copy()
 
     # ------------------------------------------------------------------ decode
 

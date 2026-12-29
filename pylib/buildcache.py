@@ -50,14 +50,15 @@ MODEL_INPUTS['zwvehicle'] = ('wt_hstvl', 'wt_m247', 'wt_mbt70')
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
 # recipe is in asset_recipes.json beside the groups'.
 RECIPE_ONLY = ('map_underlay', 'destruct_data', 'rebuild_navigation', 'maptexpool', 'edf41materials', 'call_weapons', 'ported_weapons',
-               'autoturret_texts', 'range_jet', 'worldbuildings')
+               'autoturret_texts', 'range_jet', 'worldbuildings', 'streamworld', 'install_streamworld')
 # Their modules, when not tools/make_<name>.py (pylib/maptexpool.py's Memo, tools/edf41_materials.py's memo of
 # pylib/edf41materials.py; the new classes' generators).
 RECIPE_MODULES = {'rebuild_navigation': 'rebuild_navigation',
                   'maptexpool': 'maptexpool', 'edf41materials': 'edf41materials', 'zwclass': 'make_zw_classes',
                   'airraider': 'make_air_raider_npc', 'zwvehicle': 'make_zw_vehicles', 'call_weapons': 'call_weapons',
                   'ported_weapons': 'ported_weapons', 'autoturret_texts': 'describe', 'range_jet': 'gen',
-                  'worldbuildings': 'worldbuildings_pack'}
+                  'worldbuildings': 'worldbuildings_pack', 'streamworld': 'streamworld',
+                  'install_streamworld': 'install_streamworld'}
 
 
 def generator(group: str) -> str:
@@ -78,16 +79,19 @@ def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
 
 
 NATIVE = 'native'   # source_recipes' entry for the native helpers' sources (native/: pylib/edf6native.py's DLL)
+# Files in native/ that are NOT part of edf6cmpl.dll (installer file-copying Rust DLL and Land Battleship plugin DLL).
+_NON_CMPL_NATIVE = frozenset({'install_files.rs', 'install_assets.rs', 'install_tiles.rs', 'land_battleship.cpp'})
 
 
 def native_digest(root: str) -> str:
-    """sha256 of native/'s sources: the frozen installer has no sources, so it is shipped in asset_recipes.json
+    """sha256 of native/'s edf6cmpl sources: the frozen installer has no sources, so it is shipped in asset_recipes.json
     (pylib/prebuilt.py keys by it: a fix of a native helper alone changes no Python recipe)."""
     import hashlib
     h = hashlib.sha256()
     folder = Path(root, 'native')
     for path in sorted(folder.glob('*')) if folder.is_dir() else ():
-        if path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc', '.rs') and path.is_file():
+        if (path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc')
+                and path.name.lower() not in _NON_CMPL_NATIVE and path.is_file()):
             h.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
     return h.hexdigest()
 
@@ -158,9 +162,9 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
         stamp = city.stat()
         result['city_archive'] = [str(city.resolve()), stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns]
     if group in ('mushroom_district', 'tide_reef'):
-        import edf41_maps
+        import rootcpk
         result['map_archives'] = {}
-        for name in edf41_maps.ARCHIVES:
+        for name in rootcpk.MAP_ARCHIVES:
             path = Path(game, name)
             if path.is_file():
                 stamp = path.stat()
@@ -250,6 +254,7 @@ class Cache:
         self.entries: dict[str, Any] = {}
         self.signatures: dict[str, dict] = {}
         self.hashed: dict = {}   # inputs' _file_sha memo: each input file hashed once for all the groups
+        self._led: ledger.Ledger | None = None
         try:
             with open(self.path, encoding='utf-8') as f:
                 data = json.load(f)
@@ -258,12 +263,80 @@ class Cache:
         except (OSError, ValueError):
             pass  # absent/corrupt cache is always a rebuild, never an install failure
 
+    def _ledger(self) -> ledger.Ledger:
+        """One Ledger instance reused across consecutive current() checks (avoids deep-copying 1.7 MB 70 times)."""
+        if self._led is None:
+            self._led = ledger.Ledger(self.game)
+        else:
+            self._led._refresh()
+        return self._led
+
+    def prefetch(self, groups: list[str] | tuple[str, ...]) -> None:
+        """Hash model-folder inputs and recorded output files of `groups` in parallel ahead of current()."""
+        from concurrent.futures import ThreadPoolExecutor
+        import cockpits
+        import obj_model
+        to_hash: list[Path] = []
+        seen: set[str] = set()
+
+        def add_dir(folder: str | None) -> None:
+            if not folder:
+                return
+            for p in Path(folder).rglob('*'):
+                if p.is_file():
+                    k = os.path.normcase(str(p))
+                    if k not in seen:
+                        seen.add(k)
+                        to_hash.append(p)
+
+        if any(g in COCKPIT_GROUPS for g in groups) and cockpits.assets_present():
+            add_dir(cockpits.asset_root())
+        wanted_models: set[str] = set()
+        for g in groups:
+            if g in MODEL_INPUTS:
+                want = MODEL_INPUTS[g]
+                wanted_models.update((want,) if isinstance(want, str) else want)
+            if g == 'jets':
+                for other in JETS_READ:
+                    want = MODEL_INPUTS[other]
+                    wanted_models.update((want,) if isinstance(want, str) else want)
+        for name in wanted_models:
+            add_dir(obj_model.model_dir(name))
+
+        def hash_one(path: Path) -> tuple[tuple[str, int, int], str] | None:
+            try:
+                st = path.stat()
+                key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
+                if key in self.hashed:
+                    return None
+                return key, sha256_file(str(path))
+            except OSError:
+                return None
+
+        if to_hash:
+            workers = min(8, os.cpu_count() or 4, len(to_hash))
+            with ThreadPoolExecutor(workers) as ex:
+                for got in ex.map(hash_one, to_hash):
+                    if got is not None:
+                        self.hashed[got[0]] = got[1]
+        # Also hash installed outputs in parallel into ledger._DISK_SHA so current() does zero serial I/O.
+        led = self._ledger()
+        out_rels: list[str] = []
+        for g in groups:
+            entry = self.entries.get(g)
+            outputs = entry.get('outputs') if isinstance(entry, dict) else None
+            if isinstance(outputs, dict):
+                out_rels.extend(r for r in outputs if isinstance(r, str))
+        if out_rels:
+            led.hash_ahead(out_rels, min(8, os.cpu_count() or 4))
+
     def recorded(self, group: str) -> bool:
         """Whether a build of `group` is on record here (current can only be true then; it also reads the game's
         archives, a reader with no build of its own needs not)."""
         return isinstance(self.entries.get(group), dict)
 
-    def current(self, group: str, settings: dict[str, Any] | None = None) -> bool:
+    def current(self, group: str, settings: dict[str, Any] | None = None,
+                shas_override: dict[str, str] | None = None) -> bool:
         """Whether `group`'s installed outputs are the ones its recipe, inputs and `settings` (the ini's choices its
         generator builds by: the Dreadnought's hangar modules) make."""
         signature = {'recipe': self.recipes[group], 'inputs': inputs(self.game, group, self.hashed)}
@@ -276,7 +349,7 @@ class Cache:
         outputs = entry.get('outputs')
         if not isinstance(outputs, dict) or not outputs:
             return False
-        led = ledger.Ledger(self.game)
+        led = self._ledger()
         # the optics own the stock SGOs they redirect too (make_optics.build_stock_redirects, not cached): their cached
         # outputs are the 'models' scope, MRAB and RAB (a gold vehicle's guns). Counting only the MRABs, an update rebuilt
         # all 52 optics models every time (2026-11-10).
@@ -287,7 +360,11 @@ class Cache:
             # Only ledger-owned relative paths are read, never arbitrary paths from the cache.
             if not isinstance(rel, str) or rel.startswith(('/', '\\')) or ':' in rel or '..' in rel.replace('\\', '/').split('/'):
                 return False
-            if led.files[rel].get('sha') != digest or sha256_file(led.disk(rel)) != digest:
+            if shas_override and rel in shas_override:
+                if shas_override[rel] != digest:
+                    return False
+                continue
+            if led.files[rel].get('sha') != digest or ledger.disk_sha(led.mods, led.disk(rel)) != digest:
                 return False
         return True
 

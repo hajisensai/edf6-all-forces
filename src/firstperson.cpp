@@ -65,6 +65,7 @@
 //    ini and the motion speak of is mirrored into it here (x, yaw and roll negated).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "render_coverage.h"
+#include "boarding_rig.h"
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
 #include "render_record.h"
@@ -2621,6 +2622,7 @@ TranslucentFn NextTranslucent(const void* model) noexcept {
     return next;
 }
 void __fastcall TranslucentHook(void* model,void* ctx,void* a,void* b) {
+    if(boardrig::Stowed(model))return;
     // Its own-pose path (model +0x482 set) builds the palette from the bone records again (0x11009A0 into model+0xC8),
     // not from the draw poses moved here: such a model's glass is drawn where the body is (logged once by Set).
     OffsetScope moved(model);
@@ -2643,6 +2645,7 @@ bool HookTranslucentOf(void** vt) noexcept {
 }
 
 void __fastcall DrawHook(void* model,void* ctx,int pass,void* view) {
+    if(boardrig::Stowed(model))return;
     fpskin::ModelScope maskScope;
     OffsetScope moved(model);   // render_offset.h: every pass (the shadow's too) of a model drawn moved
     if(pass==3 || pass==4 || pass>5){NextDraw(model)(model,ctx,pass,view);return;}
@@ -2766,6 +2769,7 @@ void LaserDrawSelected(void* object,void* ctx,int pass,void* view) {
         // drawn bore, the bore the hit itself was cast along (LaserCastHook): beam, dot and gun share one pose, the
         // viewmodel's recoil included (the user, 2026-10-25: 「后坐力的红点会动，但是模型不会动」).
         const auto weapon=At<const unsigned char*>(draw-0x10,8);
+        if(weapon && boardrig::Stowed(weapon+kWeaponModel))return;
         const DrawSnap& d=Snap();
         const int hand=d.on && !d.riding && weapon ? SnapHand(d,weapon+kWeaponModel) : -1;
         unsigned char* inst=nullptr;M4 muzzle;

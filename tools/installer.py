@@ -683,11 +683,12 @@ def remove_autoturret(game: str) -> None:
     at_build.uninstall(mods, force=False)
 
 
-def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settings: dict | None = None) -> Any:
+def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settings: dict | None = None, *,
+                pre_shas: dict[str, str] | None = None) -> Any:
     """Only regenerate an asset group when its recipe, inputs, `settings` (the ini's choices it is built by) or
     installed outputs changed. `module`: the group's generator (a make_<group> module, or buildcache.tool's)."""
     started = time.perf_counter()
-    if cache.current(module.OWNER, settings):
+    if cache.current(module.OWNER, settings, shas_override=pre_shas):
         print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
                  '{label}: verified, reusing the installed files ({p0:.1f} '
                  's)').format(label=label, p0=time.perf_counter() - started), flush=True)
@@ -704,19 +705,20 @@ def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settin
 Asset = tuple[str, str, tuple, 'dict | None']   # (group, label, its builder's extra arguments, settings: build_asset's)
 
 
-def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
+def build_assets(cache: Any, assets: list[Asset], *, pre_shas: dict[str, str] | None = None) -> dict[str, Any]:
     """Every group of `assets` (build_asset each): its files, None when the installed ones are current. The groups to
     build are built side by side, model_workers.group_workers() at a time, each in a process of its own
     (buildcache.build_group): they only read the game and the models (nothing is written before all are built), and one
     after the other they left all but two of the cores idle (a first install's generating: 29 minutes; 4 at a time on
     16 cores, under 6, 2026-11-10, docs/feedback/feedback-2026-11-10-installer-en.md). One at a time (a small machine), here, in order, as before."""
     import buildcache
+    cache.prefetch([group for group, _, _, _ in assets])
     out: dict[str, Any] = {}
     todo: list[Asset] = []
     for group, label, args, settings in assets:
         assert group in buildcache.GROUPS, group
         started = time.perf_counter()
-        if cache.current(group, settings):
+        if cache.current(group, settings, shas_override=pre_shas):
             print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
                      '{label}: verified, reusing the installed files ({p0:.1f} '
                      's)').format(label=label, p0=time.perf_counter() - started), flush=True)
@@ -1151,16 +1153,20 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         root41 = find_edf41(game)
     clock.lap(tr('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets'))
-    # The original generators consume native geometry. Restore their exact
-    # inputs, owners and inventories, including after an interrupted install.
+    # Keep streamworld maps whose upstream writers, underlay, destruct, navigation and
+    # streaming overlay are all provably unchanged; undo every other map so generators
+    # see its exact native geometry, owners and inventories.
     import install_streamworld
-    install_streamworld.remove(game)
     cache = buildcache.Cache(game)
+    sw_keep = install_streamworld.prepare_incremental(
+        game, planned=planned, cache=cache, root41=root41,
+        material_compat=material_compat, include_fleet=include_fleet,
+    )
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
     xmorph_kinds = [kind for kind in make_xmorph.LABELS if kind in make_xmorph.OWN]
     assets = asset_groups(planned)
-    built = build_assets(cache, assets)
+    built = build_assets(cache, assets, pre_shas=sw_keep.pre_shas)
     clock.lap(tr('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)'))
     optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage = (
         built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage'))
@@ -1193,13 +1199,37 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # its writer would write is in place: neither written again (edf5_dlc.install, make_xm_maps.install) nor its
     # sources read to plan it (make_map_underlay.underlaid_files: written, then put back, every install before)
     import make_map_underlay
-    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
-    district = build_asset(cache, make_mushroom_district, tr('巨菇城区', 'Mushroom District'))
+    if make_map_underlay.wanted(planned):
+        if sw_keep.base_shas:
+            def underlaid(root_dir: str, led: Any, shas: dict[str, str]) -> set[str]:
+                by_map: dict[str, dict[str, str]] = {}
+                for rel in shas:
+                    folder, _, file = rel.replace('\\', '/').partition('/')
+                    if folder.upper() == 'MAP' and '/' not in file and '.' in file:
+                        stem, ext = file.rsplit('.', 1)
+                        by_map.setdefault(stem.upper(), {})[ext.upper()] = rel
+                out: set[str] = set()
+                rest: dict[str, str] = {}
+                for name, mfiles in by_map.items():
+                    known = sw_keep.base_shas.get(name)
+                    if known is not None and all(known.get(ext) == shas[rel] for ext, rel in mfiles.items()):
+                        out.update(mfiles.values())
+                    else:
+                        for rel in mfiles.values():
+                            rest[rel] = shas[rel]
+                if rest:
+                    out |= make_map_underlay.underlaid_files(root_dir, led, rest)
+                return out
+        else:
+            underlaid = make_map_underlay.underlaid_files
+    else:
+        underlaid = None
+    district = build_asset(cache, make_mushroom_district, tr('巨菇城区', 'Mushroom District'), pre_shas=sw_keep.pre_shas)
     if district is not None:
         for path in make_mushroom_district.install(game, district):
             print(tr('写入', 'Writing'), path)
         cache.record(make_mushroom_district.OWNER, district)
-    reef = build_asset(cache, make_tide_reef, tr('鸣潮礁', 'Thunder Reef'))
+    reef = build_asset(cache, make_tide_reef, tr('鸣潮礁', 'Thunder Reef'), pre_shas=sw_keep.pre_shas)
     if reef is not None:
         for path in make_tide_reef.install(game, reef):
             print(tr('写入', 'Writing'), path)
@@ -1479,9 +1509,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
         for line in gen.install(game, gen.target_range(gen.Plan())):
             print('  ', line)
         if include_fleet:
-            print(tr('正在安装陆地战舰支援和钢铁洪流……',
-                     'Installing Land Battleship Support and Steel Tide...'), flush=True)
-            install_landship.install(game)
+            if install_streamworld.STEEL in sw_keep.maps:
+                print(tr('陆地战舰支援和钢铁洪流：已是最新，跳过。',
+                         'Land Battleship Support and Steel Tide: up to date, skipped.'), flush=True)
+            else:
+                print(tr('正在安装陆地战舰支援和钢铁洪流……',
+                         'Installing Land Battleship Support and Steel Tide...'), flush=True)
+                install_landship.install(game)
             clock.lap(tr('陆地战舰支援和钢铁洪流', 'Land Battleship Support and Steel Tide'))
     else:   # build_packs refused it (said why above): the mode table and the range as they were
         if include_fleet:
@@ -1498,14 +1532,14 @@ def install(game: str, campaign_requested: bool = False) -> None:
     sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
     print(tr('正在生成地图托底与地形破坏数据（首次或地图变动时耗时较长，请稍候）……',
              'Building map underlays and destruction data (may take a while on first run)...'), flush=True)
-    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
+    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True, skip=sw_keep.maps)
     clock.lap(tr('地图托底与地形破坏数据', 'Map underlay and destruction data'))
     # Geometry is final only after every writer, including underlay, has committed its MAC/MAD.
     import rebuild_navigation
     print(tr('正在根据最终地图碰撞数据重建全部地图的导航网格，首次安装可能耗时较长……',
              'Rebuilding navigation meshes for all maps from their final collision geometry. '
              'The first install may take a while...'), flush=True)
-    rebuild_navigation.install(game, cache)
+    rebuild_navigation.install(game, cache, skip=sw_keep.maps)
     clock.lap(tr('全地图导航网格', 'Navigation meshes for all maps'))
     # Parked blocks must never enter a mission's original navmesh or its
     # destruction data. Shared textures are kept out of the top-level pool.

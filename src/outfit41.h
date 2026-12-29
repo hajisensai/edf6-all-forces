@@ -24,6 +24,7 @@ void Outfit41MissionSync() noexcept;
 // caller writes GS and rebuilds the 3D view (roompreview::RefreshPlayer). All of them nothing / false when not installed.
 // Offered: installed, Enabled, the class's EDF4.1 files there (what the popup offers). Chosen: the plugin's choice.
 bool Outfit41Offered(int who,int cls) noexcept;
+bool Outfit41WingChip(int player,int source,float* rgb) noexcept;
 bool Outfit41Chosen(int who) noexcept;
 // The EDF4.1 outfit chosen (stored, its colours in, the room told); false: not offered at all (not installed / Enabled=0).
 bool Outfit41Choose(int who) noexcept;

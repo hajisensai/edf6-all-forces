@@ -18,6 +18,10 @@ bool PlayerJetBoardingSupported(const void*) noexcept { return testFlightSupport
 bool IsSub(const void*) noexcept { return testSub; }
 bool IsSoldierClass(const void*) noexcept {return true;}
 bool HumanOnFoot(const unsigned char*) noexcept { return true; }
+unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { return nullptr; }
+const char* VehicleClassName(const void*) noexcept { return nullptr; }
+void PrepareRideWarp(unsigned char*,const float*) noexcept {}
+bool BoardButtonBlocked(const unsigned char*) noexcept { return false; }
 bool BoardButtonReady() noexcept { return false; }
 const void* pressedVehicle[4]{};
 void PressBoardButtonBumping(unsigned char* h) noexcept {
