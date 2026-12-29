@@ -754,7 +754,7 @@ class Stock(unittest.TestCase):
         mac = maps.read('NW_SOUKOGAI01.MAC')
         mad0 = maps.read('NW_SOUKOGAI01.MAD')
         self.assertEqual(len(map_clone.candidates(mac, mad0).get(rail, [])), 4)
-        mad, out, rep = mmu.build_map(maps, 'NW_SOUKOGAI01', stats=True, clone=True, stock=())
+        mad, out, rep = mmu.build_map(maps, 'NW_SOUKOGAI01', stats=True, clone=True)
         self.assertNotIn(rail, rep.clones)
         self.assertFalse(any(rail in r.name for r in rep.retiled))
         self.assertFalse(any(p.model == rail and p.dug for p in rep.pieces))

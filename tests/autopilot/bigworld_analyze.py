@@ -2,7 +2,7 @@
 run's stages, each judged by its own analyzer and, where there is none, by the rules here.
 
   objects    probe swobj (streamworld_objects_analyze): every unknown, and what the run read of its photos and of building 0's fall
-             storey by storey (streamworld_objects_run.judge_shots, handed in);
+             (streamworld_objects_run.judge_shots, handed in);
   track      probe streamworld racetrack tow=1 (streamworld_analyze): the ground, the digs, the far shot, the tanks, the memory;
   straight   probe streamworld straight over the open ground, the room's origin moving with the player (straight() below). The tank left at
              the start is an empty one, and those turn on the spot by themselves (docs/streamworld-re.md §14.9; 1.6 m of its body's
@@ -48,7 +48,9 @@ import streamworld_shift_analyze as ha
 import world_fit
 
 STAGES = ('objects', 'track', 'straight', 'shift', 'swap', 'place', 'landing', 'room', 'battle', 'win')
-ALL = (*STAGES[:5], 'creep', *STAGES[5:7], 'tank', 'bug', *STAGES[7:])       # creep, tank, bug: diagnoses, no part of the acceptance
+VOXEL_PROBES = ('voxelshift', 'voxel')
+VOXEL = (*VOXEL_PROBES, 'voxelroom')         # a launch of their own
+ALL = (*STAGES[:5], 'creep', *STAGES[5:7], 'tank', 'bug', *STAGES[7:], *VOXEL)       # creep, tank, bug: diagnoses, no part of the acceptance
 STRAIGHT_M = 50000.0        # docs/streamworld-re.md §9.6 E1
 LANDING_M = 3000.0
 OPEN_HALF = 65000.0         # m: src/bigworld_logic.h, a streamed map's physics world (docs/streamworld-re.md §14)
@@ -73,7 +75,7 @@ LEAST_WAVES = 4             # tools/bigworld_mission.py: a, b and c, the transpo
 FIRST = {'objects': 'SWOBJ request queued', 'track': 'SWRUN request queued', 'straight': 'SWRUN request queued',
          'shift': 'SWSHIFT request queued', 'place': 'SWRUN request queued', 'landing': 'SWRUN request queued',
          'swap': 'BIGWORLD world filter=', 'creep': 'SWCREEP request queued', 'battle': 'SWRUN request queued', 'win': 'SWRUN request queued',
-         'room': 'SWROOM request queued', 'tank': 'SWROOM request queued', 'bug': 'SWROOM request queued'}
+         'room': 'SWROOM request queued', 'tank': 'SWROOM request queued', 'bug': 'SWROOM request queued', 'voxelroom': 'SWROOM request queued'}
 
 
 # a time over its limit, in what an analyzer says is wrong: `p99 9.1 ms > 4.0`, `ready 1720 ms after its publish > 1500`, `p99 5210 us`
@@ -426,8 +428,13 @@ def _table(got: tuple[list[str], bool], why: tuple | list = ()) -> tuple[list[st
 # who, and whether they are put out of the building's place, and when it may be up (ms since it was let: at least, at most;
 # src/streamworld_props_logic.h RoomOf, kRoomGoesMs, kRoomPersonMs). Nobody is in it once it is up.
 ROOM = {'soldier': (1, 0, 5000), 'tank': (1, 0, 5000), 'foot': (1, 0, 5000), 'aboard': (0, 45000, 46000), 'bug': (1, 0, 5000)}
+# room=4: buildings broken by voxels first (kRoomCases): with a way out of them who stands there stays (None: inside it, unmoved), out of a hole in the
+# roof nobody walks
+ROOM_BROKEN = {'soldier_way': (None, 0, 5000), 'tank_way': (None, 0, 5000), 'bug_way': (None, 0, 5000), 'soldier_roof': (1, 0, 5000)}
+ROOM_BY_SIZE = ('tank_way', 'bug_way')   # a way out for a man is none for what is broader (SWROOM who): put out, then
+ROOM_STAYED = 0.5   # m at most that one who stays is off where they stood, all but one that goes its own way
 ROOM_OVER = 1.5     # m at most over or under the ground once moved
-ROOM_WALKS = ('bug',)   # goes its own way at once, up walls too (an ant 0.4 m a tick): its place is the one it was put at (SWROOM put)
+ROOM_WALKS = ('bug', 'bug_way')   # goes its own way at once, up walls too (an ant 0.4 m a tick): its place is the one it was put at (SWROOM put)
 ROOM_LEFT = 5       # ticks at most from the player's tank put beside the building to it being up (kRoomLeftTicks)
 
 
@@ -440,13 +447,31 @@ def room(rows: list[str], cases: tuple[str, ...] = tuple(ROOM)) -> tuple[list[st
     if not any('SWROOM done' in r for r in rows):
         why.append('the cases were not all gone through (no SWROOM done)')
     for name in cases:
-        out, least, most = ROOM[name]
+        out, least, most = {**ROOM, **ROOM_BROKEN}[name]
         p = said.get(name)
         if p is None:
             why.append(f'{name}: nothing said')
             continue
         if name in gone:
-            why.append(f'{name}: not gone through (step {p.get("step")}): {gone[name]}')
+            lost = next((r.partition('SWROOM lost ')[2] for r in reversed(rows) if f'SWROOM lost case={name} ' in r), '')
+            why.append(f'{name}: not gone through (step {p.get("step")}): {gone[name]}{lost and f"; {lost}"}')
+            continue
+        if name in ROOM_BROKEN and not any(f'SWROOM broken case={name} id={p.get("id")} ' in r and f'open={int(out is None)}' in r for r in rows):
+            why.append(f'{name}: nothing said of how it was broken (no SWROOM broken)')
+            continue
+        if out is None and name in ROOM_BY_SIZE:
+            who = next((q for r in rows if (q := sa.parse(r, 'SWROOM who')) and q.get('case') == name), None)
+            if who is None:
+                why.append(f'{name}: nothing said of whether it has a way out for its size (no SWROOM who)')
+                continue
+            out = None if who.get('open') == 1 else 1
+        if out is None:
+            if not p.get('placed') or p.get('out') or f'SWPROP out id={p.get("id")} ' in '\n'.join(rows):
+                why.append(f'{name}: put out of a building they can walk out of, or it did not come up (out {p.get("out")}, placed {p.get("placed")} after {p.get("ms")} ms)')
+            elif not least <= p.get('ms', -1) <= most:
+                why.append(f'{name}: the building came up after {p.get("ms")} ms, not {least} to {most}')
+            elif name not in ROOM_WALKS and not (p.get('inside') == 1 and p.get('moved', math.inf) <= ROOM_STAYED):
+                why.append(f'{name}: moved {p.get("moved")} m, in the building {p.get("inside")}: nobody was to touch them')
             continue
         left = f' (who stayed: {stay[p["id"]]})' if out and p.get('id') in stay else ''
         ms, over = p.get('ms', -1), p.get('over_ground', math.nan)
@@ -458,7 +483,7 @@ def room(rows: list[str], cases: tuple[str, ...] = tuple(ROOM)) -> tuple[list[st
             why.append(f'{name}: the building came up after {ms} ms, not {least} to {most}')
         elif name == 'aboard' and not 0 <= p.get('left_ticks', -1) <= ROOM_LEFT:
             why.append(f'{name}: the building came up {p.get("left_ticks")} ticks after the player had left it, not 0 to {ROOM_LEFT}')
-        elif name in ROOM_WALKS and name not in put:
+        elif name in ROOM_WALKS and out and name not in put:
             why.append(f'{name}: nothing said of where it was put (no SWROOM put)')
         elif name in put and not (put[name].get('clear') == 1 and abs(put[name].get('over_ground', math.nan)) <= ROOM_OVER):
             why.append(f'{name}: put with a building within its {put[name].get("radius")} m or off the ground (clear={put[name].get("clear")}, {put[name].get("over_ground")} m over it)')
@@ -473,8 +498,18 @@ def room(rows: list[str], cases: tuple[str, ...] = tuple(ROOM)) -> tuple[list[st
     return why, [f'{n}: up after {p.get("ms")} ms, moved {p.get("moved")} m' for n, p in said.items()]
 
 
+def voxel(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]]:
+    """A stage that is the autopilot's own probe (bigworld_voxel.py): every verdict must be a yes but what another run has to show (ELSEWHERE)."""
+    import bigworld_voxel
+    said = bigworld_voxel.verdicts(name, plan, rows)
+    why = [v.line() for v in said if v.answer != bigworld_voxel.judge.YES and v.item not in bigworld_voxel.judge.ELSEWHERE]
+    return why, [x for v in said for x in (v.line(), *(f'    {f}' for f in v.facts[:12] if v.answer != bigworld_voxel.judge.YES or v.item == 'break'))]
+
+
 def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]]:
     """(what is wrong, what to print) of one stage's rows."""
+    if name in VOXEL_PROBES:
+        return voxel(name, rows, plan)
     first = FIRST[name]
     if not any(first in r for r in rows):
         return [f'the probe never got the request (no `{first}`: see the PROBE rows of the autopilot log)'], []
@@ -486,7 +521,7 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         elif isinstance(fall, str):
             why.append(f'{pa.INVALID} {fall}')
         elif not fall:
-            why.append('the photos or building 0\'s fall storey by storey are not right (the shots rows)')
+            why.append('the photos or building 0\'s fall are not right (the shots rows)')
         if any(re.match(r'u\d\s+SKIP', x) for x in lines):
             why.append('an unknown was not looked at (SKIP)')
         return why, lines
@@ -509,6 +544,8 @@ def _judge(name: str, rows: list[str], plan: dict) -> tuple[list[str], list[str]
         return win(sa.this_run(rows), plan.get('pilot', []), plan['place'])
     if name == 'room':
         return room(rows)
+    if name == 'voxelroom':
+        return room(rows, tuple(ROOM_BROKEN))
     if name in ('tank', 'bug'):
         return room(rows, (name,))
     if name == 'battle':
@@ -571,6 +608,15 @@ def judge(launch: list[str], stages: dict[str, dict], asked: tuple[str, ...] = S
         ok = False
         lines += [f'FAIL {c}' for c in crashed]
     return lines, ok
+
+
+def of_stage(lines: list[str], name: str) -> list[str]:
+    """What the verdict says of one stage: its own line and those indented under it."""
+    at = next((i for i, x in enumerate(lines) if not x.startswith(' ') and (x.endswith(f' {name}') or x.startswith(f'NOT RUN（未跑） {name}:'))), None)
+    if at is None:
+        return []
+    end = next((i for i in range(at + 1, len(lines)) if not lines[i].startswith(' ')), len(lines))
+    return lines[at:end]
 
 
 def last_line(lines: list[str], ok: bool) -> str:

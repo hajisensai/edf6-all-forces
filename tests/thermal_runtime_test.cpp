@@ -52,6 +52,8 @@ void InfantryScopeWorldEnd(ID3D11DeviceContext*,const void*) noexcept {}
 const unsigned char* InfantryScopeLensOwner(const void*) noexcept {return static_cast<const unsigned char*>(testLensOwner);}
 bool MapPadButtons(std::uint16_t* buttons) noexcept {*buttons=testPadButtons;return testPadPresent;}
 // GPU particles at the world's begin / end (src/gpufx): their own tests are gpufx_sim_test / gpufx_gpu_test.
+// The damaged buildings' surfaces, built from the same hook (voxel_render.cpp): not under test here.
+namespace voxel {void RunBuilds(ID3D11DeviceContext*,float) noexcept {}}
 namespace gpufx {
 void WorldBegin(ID3D11DeviceContext*,const void*) noexcept {}
 void WorldEnd(ID3D11DeviceContext*,const void*) noexcept {}

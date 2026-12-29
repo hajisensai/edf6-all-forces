@@ -57,7 +57,7 @@ def good() -> list[str]:
         '[00:01:22] SWPTEST obstacles held=26 in_world=26',
         '[00:01:22] SWPTEST jump d=2509 missing_frames=40 missing_ms=900 cut=0',
         '[00:01:22] SWPTEST near r=500 speed_max=120.0 frames=600 missing_frames=0 missing_max=0',
-        '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2',
+        '[00:01:25] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=22 fars=2 going=0 obstacles_live=19 obstacles_in=21 obstacles_out=2',
         '[00:01:26] SWPROP far in group=6 block=(1,0) ok=1',
         '[00:01:30] SWPROP teardown block=(1,0) from=live deleted=19 obstacles_released=18',
         '[00:01:30] SWPROP teardown block=(0,1) from=live deleted=10 obstacles_released=8',
@@ -67,7 +67,7 @@ def good() -> list[str]:
         '[00:02:10] SWPROP replay id=8 block=(0,1) destroyed=1 none=1',
         '[00:02:10] SWPROP replay id=9 block=(1,0) destroyed=0 none=0 flag=0 hp=-1.0 omit=0x20 parts=11 render=1 bodies=9 ok=1',
         '[00:02:11] SWPROP ready block=(1,0) props=20 singles=12 fars=1 skipped=1 failed=0 ms=400 attach_us=900 prefetched=1 own_bodies=38 obstacles=11',
-        '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2',
+        '[00:02:20] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=12 fars=2 going=0 obstacles_live=11 obstacles_in=32 obstacles_out=21',
         '[00:02:30] SWRUN done']
     return rows
 
@@ -123,53 +123,31 @@ MEETS = world_fit.table()
 SIDE = ('[00:00:05] SWPTEST side id=21 side=0 sides=1 from=(80.0,1.0,20.0) fixed=3.00 wall=15 map=3.00 building=3.00 wrong=none layers=' +
         ','.join(f'{n}:3.0:15' if 15 in MEETS[n] else f'{n}:9.0:17' for n in range(32) if 15 in MEETS[n] or 17 in MEETS[n]))
 GROUPS = '[00:00:05] SWPTEST groups body=000123 layer=6 filter=00038006 other=1 own=0 forced=1 tried=1'
-FALL = ['[00:00:31.000] SWPTEST storeys id=21 parts=5 record=900 registered=1 hit=1 at=(80.0,9.5,20.0) d=82',
-        '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=1/2 tips=0 due=+200ms y=3.10',
-        '[00:00:31.100] BUILDING FX record=900 kind=0 at=(80.0,12.0,20.0) mass=900 speed=0.0',
-        '[00:00:31.100] BUILDING CRACK record=900 parts=2 band=2/2 tips=0 due=+350ms y=9.30',
-        '[00:00:31.300] BUILDING RELEASE record=900 parts=2 tips=0 shatter',
-        '[00:00:31.300] BUILDING DEBRIS spawn at=(80.0,12.0,20.0) crash=1234 pieces=14',
-        '[00:00:31.500] SWPROP state id=21 kind=2 hp=0.0 parts=0x1f seq=1',
-        '[00:00:43.000] SWPTEST storeys over']
+LAYERS = '[00:00:05] SWPTEST layers id=21 d=82 sides=4'
 
 
-def with_fall(change=lambda rows: rows):
-    rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 storeys=1') for x in good()]
-    at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) + 1
-    return rows[:at - 6] + [STAND, SIDE, GROUPS] + rows[at - 6:at] + change(list(FALL)) + rows[at:]
+def with_layers(change=lambda x: x):
+    rows = [x.replace('settle=60 walk=2', 'settle=60 walk=2 layers=1') for x in good()]
+    at = next(i for i, x in enumerate(rows) if 'SWPTEST path' in x) - 5
+    return rows[:at] + [y for x in (STAND, LAYERS, SIDE, GROUPS) for y in [change(x)] if y] + rows[at:]
 
 
-fell = verdict(with_fall())
-check(fell['ok'] and any('fell in 2 batches' in n for n in fell['notes']), 'a building of storeys down in batches passes: ' + '; '.join(fell['why']))
-for what, change in (('no building of storeys', lambda rows: ['[00:00:31.000] SWPTEST storeys id=0 parts=0 record=0 hit=0 why: none']),
-                     ('no word of the building', lambda rows: []),
-                     ('a building not registered with the storey collapse', lambda rows: [x.replace('registered=1', 'registered=0') for x in rows]),
-                     ('a hit nothing came of', lambda rows: [x for x in rows if 'BUILDING' not in x]),
-                     ('storeys down in one batch', lambda rows: [x for x in rows if 'band=2/2' not in x]),
-                     ('storeys down the highest first', lambda rows: [x.replace('y=9.30', 'y=1.30') for x in rows]),
-                     ('nothing loose', lambda rows: [x for x in rows if 'RELEASE' not in x]),
-                     ('no dust', lambda rows: [x for x in rows if ' FX ' not in x]),
-                     ('no native pieces', lambda rows: [x.replace('pieces=14', 'pieces=0') for x in rows]),
-                     ('a fall of another building', lambda rows: [x.replace('record=900 parts=2', 'record=901 parts=2') for x in rows]),
-                     ('a fall never recorded', lambda rows: [x for x in rows if 'SWPROP state' not in x])):
-    got = verdict(with_fall(change))
-    check(not got['ok'], f'{what} fails ({"; ".join(got["why"])[:120]})')
+stood = verdict(with_layers())
+check(stood['ok'], 'buildings that stand and one whose walls every layer meets as it should pass: ' + '; '.join(stood['why']))
+for what, change in (('no building to ask at', lambda x: '[00:00:05] SWPTEST layers id=0 why: no building stands 30-200 m from the player' if x == LAYERS else x),
+                     ('no word of the building', lambda x: None if x == LAYERS else x)):
+    got = verdict(with_layers(change))
+    check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
 for what, old, new in (('buildings 16 m off their place', 'away=0 most_off=0.00', 'away=40 most_off=16.00'), ('bodies not in the world', 'not_added=0', 'not_added=3'),
                        ('bodies that move', 'not_fixed=0', 'not_fixed=3'), ('buildings without a body', 'bodies=130 lacking=0', 'bodies=0 lacking=40'),
                        ('one building short of two bodies, another with two more', 'lacking=0', 'lacking=1'), ('no word of each building\'s', ' lacking=0', ''), ('no building standing', 'buildings=40', 'buildings=0'),
                        ('no word of where they stand', 'SWPTEST stand', 'SWPTEST none')):
-    got = verdict([x.replace(old, new) if x == STAND else x for x in with_fall()])
+    got = verdict([x.replace(old, new) if x == STAND else x for x in with_layers()])
     check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
 for what, was, now in (('a layer that meets a wall it should pass', ',4:9.0:17', ',4:3.0:15'), ('no layer cast', 'SWPTEST side', 'SWPTEST none'), ('no word of the layers that are off', ' wrong=none', ''), ('no word of the wall\'s ray', ' fixed=3.00', ''),
                        ('a ray of its own group that meets a body', 'own=0', 'own=1'), ('no group looked at', 'SWPTEST groups', 'SWPTEST none')):
-    got = verdict([x.replace(was, now) if x in (SIDE, GROUPS) else x for x in with_fall()])
+    got = verdict([x.replace(was, now) if x in (SIDE, GROUPS) else x for x in with_layers()])
     check(not got['ok'] and len(got['why']) == 1, f'{what} fails ({"; ".join(got["why"])[:120]})')
-# Hit again at another wall after a hit that did nothing: its fall is not the first's.
-AGAIN = '[00:00:31.050] SWPTEST storeys again id=21 hit=1 at=(70.0,9.5,20.0) side=2 wall=0.00: nothing came of the first'
-again = verdict(with_fall(lambda rows: rows[:1] + [AGAIN] + rows[1:]))
-check(not again['ok'] and any('at another it fell' in w for w in again['why']), 'a fall only the second hit made fails, and says so')
-neither = verdict(with_fall(lambda rows: [rows[0], AGAIN, rows[-1]]))
-check(not neither['ok'] and any('did not fall either' in w for w in neither['why']), 'no fall of either hit fails, and says so')
 broken('no SWRUN done', lambda rows: [x for x in rows if 'SWRUN done' not in x])
 broken('a crash', lambda rows: rows + ['[00:03:00] CRASH 0xC0000005 at EDF.dll+0x1234'])
 broken('a path through a prop', lambda rows: [
@@ -319,7 +297,7 @@ def _laps(commits, used=None, heap=2600.0):
             told = '' if used is None else f' heap={heap:.1f} heap_commit={heap + c - used[n - 1]:.1f} walk_ms=90'
             new.append(f'[00:01:{n:02d}] SWMEM phase=lap n={n} secs=54.0 s=10800 commit={c:.1f} grew=0.2 pubs=24{told}')
             if told:
-                new.append(f'[00:01:{n:02d}] SWMEM props n={n} blocks=24 singles=300 fars=400 ready=80 obstacles=300 regs=8 slots=900 retired=0')
+                new.append(f'[00:01:{n:02d}] SWMEM props n={n} blocks=24 singles=300 fars=400 ready=80 obstacles=300 slots=900 retired=0')
         return out[:10] + new + out[10:]
     return change
 
@@ -353,7 +331,7 @@ check(any('the memory committed grows on: ' in w and 'free room +' in w for w in
 
 broken('obstacles not in the AI world', replace('held=26 in_world=26', 'held=26 in_world=3'))
 broken('no obstacle at all', lambda rows: [x for x in rows if 'SWPROP summary' not in x or 'stuck=0 singles=12' not in x] +
-       ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0 regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2'])
+       ['[00:02:21] SWPROP summary blocks leasing=0 live=2 tearing=0 failed=0 stuck=0 singles=0 fars=2 going=0 obstacles_live=0 obstacles_in=0 obstacles_out=0'])
 broken('a destroyed prop rebuilt standing', replace('id=7 block=(1,0) destroyed=1 none=0 flag=1', 'id=7 block=(1,0) destroyed=1 none=0 flag=0'))
 broken('a destroyed prop\'s _gr not drawn', replace('parts=0 render=1', 'parts=0 render=0'))
 broken('no destroyed event', lambda rows: [x for x in rows if 'SWPROP state id=7' not in x])
@@ -384,10 +362,6 @@ broken('a block after a jump past its limit', replace('ms=250 attach_us=500 pref
                                                      'ms=2600 attach_us=500 prefetched=1 own_bodies=20 obstacles=9 ticks=200'))
 broken('a broken part back', replace('omit=0x20', 'omit=0x0'))
 broken('memory growing a lap', lambda rows: [_grow(x) for x in rows])
-broken('a registration without its item', replace('reg_orphans=0', 'reg_orphans=1'))
-broken('the registrations and the id index apart', replace('reg_ids=12', 'reg_ids=13'))
-broken('collapse states past the registrations', replace('collapse_states=2', 'collapse_states=90'))
-broken('a summary without its registration counts', replace(' regs=12 reg_ids=12 reg_orphans=0 probe_regs=0 collapse_states=2', ''))
 few = verdict([x for x in good() if 'SWMEM' not in x or ' n=1 ' in x or ' n=2 ' in x])
 check(few['invalid'] and not few['ok'] and not few['why'], 'too few laps: INVALID')
 broken('a stuck block', replace('stuck=0', 'stuck=1'))
@@ -421,8 +395,6 @@ broken('a destroyed prop with a far group never back (built marked, near or not)
 
 swung = verdict([_swing(x) for x in good()])
 check(swung['ok'], 'a lap-to-lap swing over a flat commit passes: ' + '; '.join(swung['why']))
-ended = verdict(good())
-check(any('registrations at the end 12' in n for n in ended['notes']), 'the registrations at the end reported')
 
 print(f'streamworld_props_analyze: {checks} checks, {len(failures)} failed')
 sys.exit(1 if failures else 0)

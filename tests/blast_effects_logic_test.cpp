@@ -177,11 +177,8 @@ int main() {
         Check(v<=10.0+1e-9 && v>5.0,"twenty seconds of it: drawn in at the wind's speed at most");
     }
 
-    // ---- a building part
+    // ---- a piece of a building
     {
-        const float lo[3]={0,0,0},hi[3]={4,3,0.2f};
-        Check(Within(PartThickness(lo,hi,2.4f),0.2,1e-6),"a 4x3 m wall of 2.4 m^3: 0.2 m thick");
-        Check(PartThickness(lo,hi,0.0f)==0.0,"an empty part: none");
         // 10 m stock radius (21 kg TNT): a 0.2 m wall breaks at 5 m, stands at 15 m.
         Check(PartBreaksAt(5.0,10.0,1.0,0.2),"a wall breaks at half the stock radius");
         Check(!PartBreaksAt(15.0,10.0,1.0,0.2),"stands at one and a half");

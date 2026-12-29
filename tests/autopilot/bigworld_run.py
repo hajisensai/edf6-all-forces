@@ -18,7 +18,7 @@ judges each):
                                     then everything of ours, then the turret's say in the game's own test for rest; the worlds
                                     moved 9 and 27 km off (src/creep_probe_logic.h)
   the stock plain        swap       a stock map after the streamed one and before the place's: the physics worlds' size there and back
-  PLACE's own ground     place      soldiers round real buildings, one building's fall storey by storey, then 12 laps of the track over
+  PLACE's own ground     place      soldiers round real buildings, every collision layer at one's walls, then 12 laps of the track over
                                     ground, buildings and woods: what was destroyed comes back destroyed; frames, memory
                          landing    3 km in one line and down onto the ground
                          room       the mission entered anew; a building's place with a soldier, an ant, an empty tank, the player on
@@ -27,6 +27,19 @@ judges each):
                          bug        only when named, as short: its ant alone
   PLACE's own mission    battle     the player leaves the fight and comes back
                          win        each wave stands 20 s and is killed, until the mission itself is won
+  the buildings as voxels, only when named and with no other stage (a launch without a cap on its frames, about 15 minutes):
+
+    python tests/autopilot/bigworld_run.py --place sakae --stages voxelshift,voxel,voxelroom        (and --place prague)
+
+  the open test ground   voxelshift the room's origin moved while ten blown up houses' blocks are in the air
+  PLACE's own ground     voxel      one building holed (what is drawn, met and hit held against each other), one felled, then looked at from far
+                                    off, where they are drawn merged, and once more back there; the tick's processor time, the frames, the memory
+                         voxelroom  the mission entered anew; a soldier, a tank and an ant in the place of a building with a way out of it
+                                    stay as it comes up again, one under a hole in the roof does not
+
+These need nothing of what is installed but All Forces' test range: the place's tables of buildings with their voxels' recipes (.PROPS) and
+packs are made here from the model pack and put in for the run, and with everything else put back after it. The photos and the probe's own
+files are kept with the stage's (below; tests/autopilot/bigworld_voxel.py).
 
 A stage that can no longer come to its end is given up at once, not at its limit, with the reason (tests/autopilot/bigworld_watch.py):
 its mission's map never came or did not go live, the plugin never got the probe, the probe or the whole game stands still. The stages
@@ -42,8 +55,10 @@ PvP presets), so the installed test range must have been put in once; nothing el
 --stages: only these (in the order above). --dry: everything made and checked, nothing of the game touched.
 --normal-priority: the game at normal priority, no higher (default: below normal, drive.BELOW_NORMAL); the priority it was found at is in
 the result either way (build/bigworld_run.json, and a line of the output).
-Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/: bigworld_run.log
-(this launch's plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py) and bigworld_shots/.
+Needs build.cmd's two plugins and `cmake --build build --target EDF6Autopilot`. The game must be closed. Kept in build/ of the last launch: bigworld_run.log
+(its plugin rows), bigworld_run_autopilot.log, bigworld_run.json (the stages, for bigworld_analyze.py). Of each stage, as soon as it is over, in
+build/bigworld_PLACE_STAGE/ until that stage of that place is run again: plugin.log, autopilot.log, stage.json (bigworld_analyze.py's two files,
+of this stage alone), verdict.txt and its photos.
 Run 23 of 2026-12-24: track 245 s, swap 20, place 805, landing 45, room 100, battle 91, win 100; the others not run then; `--stages creep` alone about 6. Each
 stage's time is printed at the end. Exit code: 0 when every stage passed and everything is put back, else 1.
 """
@@ -78,7 +93,6 @@ import world_fit  # noqa: E402
 BUILD = os.path.join(drive.ROOT, 'build')
 WORK = os.path.join(BUILD, 'bigworld_run')          # what is put in, made here
 SAMPLE = os.path.join(WORK, 'sample')               # the generated buildings of the objects stage
-SHOTS = os.path.join(BUILD, 'bigworld_shots')
 KEPT = os.path.join(BUILD, 'bigworld_run.log')
 PILOT = os.path.join(BUILD, 'bigworld_run_autopilot.log')
 SAVED = os.path.join(BUILD, 'bigworld_run.json')
@@ -88,12 +102,18 @@ ROWS = packs.definition_keys(packs.RANGE)[:4]        # open ground, the place's 
 TRACK_M, PLACE_M, PLACE_SPEED = 50000, 131000, 200   # the props' memory rule (streamworld_props_analyze.LEAST_LAPS) wants 12 laps of 10.8 km
 RUN_ENDED = ('SWRUN done', 'SWRUN stop', 'SWRUN request refused', 'SWRUN refused')
 MISSION_OF = {**dict.fromkeys(('objects', 'track', 'straight', 'shift', 'creep'), 0), **dict.fromkeys(('place', 'landing', 'room', 'tank', 'bug'), 1),
-              **dict.fromkeys(('battle', 'win'), 2), 'swap': 3}
-ANEW = ('room', 'tank', 'bug')     # begins in its mission entered anew: landing leaves the player 3 km off, past the buildings, and place its ruins
+              **dict.fromkeys(('battle', 'win'), 2), 'swap': 3, 'voxelshift': 0, 'voxel': 1, 'voxelroom': 1}
+ROOMS = {'room': 1, 'tank': 2, 'bug': 3, 'voxelroom': 4}      # src/streamworld_props.cpp kRoomSpans
+ANEW = tuple(ROOMS)     # begins in its mission entered anew: landing leaves the player 3 km off, past the buildings, and place its ruins
 LOAD_S = 600
 STOPPED = ('SWRUN stop: asked', 'SWRUN idle', 'SWRUN refused: the streamed ground')
 STOP_S = 30.0
 SWAP_S = 90.0      # from the stock plain's start to its first frame
+
+
+def folder(place: str, stage: str) -> str:
+    """What is kept of a stage: no other place's launch and no other stage writes there."""
+    return os.path.join(BUILD, f'bigworld_{place}_{stage}')
 
 
 def limits(asked: dict) -> dict[str, float]:
@@ -104,7 +124,7 @@ def limits(asked: dict) -> dict[str, float]:
             # or each given up at its minute
             'room': bigworld_watch.LIVE_S + 45 + 5 * 60, **dict.fromkeys(('tank', 'bug'), bigworld_watch.LIVE_S + 60),
             'battle': bigworld_watch.LIVE_S + 14 + 30 + 20 + 1 + 26,     # src/streamworld.cpp AwayStep: 14 s there, 30 s away, 20 s home, 1 s away
-            'win': 1200}
+            'win': 1200, 'voxelshift': 420, 'voxel': 900, 'voxelroom': bigworld_watch.LIVE_S + 4 * (60 + 12 * 4)}
 
 
 def map_names(place: str) -> tuple[str, ...]:
@@ -131,9 +151,22 @@ def options(argv: list[str]) -> dict:
             o['normal'] = True
         else:
             raise SystemExit(f'unknown option {a}\n{__doc__}')
+    if voxels(o) and set(o['stages']) - set(analyze.VOXEL):
+        raise SystemExit(f'{",".join(analyze.VOXEL)} are a launch of their own: their frames run without a cap')
     if o['place'] not in bigworld_mission.plans():
         raise SystemExit(f'no such place: {o["place"]} ({" ".join(bigworld_mission.plans())})')
     return o
+
+
+def voxels(o: dict) -> bool:
+    return bool(set(o['stages']) & set(analyze.VOXEL))
+
+
+def settings_of(o: dict) -> tuple[str, ...]:
+    if not voxels(o):
+        return INI
+    import bigworld_voxel
+    return bigworld_voxel.INI
 
 
 def empty(map_path: str, player: tuple) -> dict[str, bytes]:
@@ -179,13 +212,25 @@ def prepare(game: str, o: dict) -> tuple[list[str], str, dict]:
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     items = [f'{os.path.join(BUILD, "Mods", "Plugins", n + ".dll")}=Plugins/{n}.dll' for n in PLUGINS]
-    items += written(os.path.join(WORK, 'range'), {**streamworld.range_assets(game), **missions(o['place'])})
+    if voxels(o):
+        import bigworld_voxel
+        import make_voxel_fracture
+        for name in bigworld_voxel.PROBES:
+            shutil.rmtree(folder(o['place'], name), ignore_errors=True)
+            os.makedirs(folder(o['place'], name))
+        items.append(f'{os.path.join(BUILD, "EDF6VehicleCrew.map")}=Plugins/EDF6VehicleCrew.map')       # the probe finds the runtime by it
+        ranged, buildings = bigworld_voxel.sample(game, o['place'])
+        items += written(os.path.join(WORK, 'range'), {**ranged, **buildings, **make_voxel_fracture.build(game), **missions(o['place'])})
+    else:
+        items += written(os.path.join(WORK, 'range'), {**streamworld.range_assets(game), **missions(o['place'])})
     ground, _ = streamworld_place.ground_files(game, o['place'], os.path.join(WORK, 'place'))
     items += ground
+    if voxels(o):
+        bigworld_voxel.field(o['place'], items)
     probe, asked = '', {}
     if 'objects' in o['stages']:
         sample_pack(game)
-        asked = objects_run.options(['--pack-dir', SAMPLE, '--row', 'sample', '--shots', SHOTS])
+        asked = objects_run.options(['--pack-dir', SAMPLE, '--row', 'sample', '--shots', os.path.join(folder(o['place'], 'objects'), 'shots')])
         probe, extra = objects_run.request(asked, game)
         items += written(os.path.join(WORK, 'objects'), {f'MAP/{name}': data for name, data in extra.items()})
     dests = [i.partition('=')[2].lower() for i in items]
@@ -217,6 +262,7 @@ class Stages:
     def __init__(self, game: str, o: dict, probe: str, asked: dict, log: str, start, gate: drive.Gate) -> None:  # noqa: ANN001
         self.game, self.o, self.probe, self.asked, self.log, self.start, self.gate = game, o, probe, asked, log, start, gate
         self.done: dict[str, dict] = {}
+        self.first_pilot = len(drive.rows(game))
         self.mission, self.entries = 0, 0
         self.since = 0                      # the plugin's rows when the mission was asked for
         self.dead: dict[int, str] = {}      # a mission nothing more can be run in: why
@@ -328,15 +374,29 @@ class Stages:
                     return why
             return None
         if name == 'place':
-            send('probe swprops destroy=6 break=4 settle=60 walk=3 storeys=1',
+            send('probe swprops destroy=6 break=4 settle=60 walk=3 layers=1',
                  f'probe streamworld racetrack dist={PLACE_M} speed={PLACE_SPEED} slots=9 digs=3 tow=1 outer=1')
             return self.ended(name, first, RUN_ENDED)
         if name == 'landing':
             send(f'probe streamworld straight dist={analyze.LANDING_M:.0f} speed=100 alt=200')
             return self.ended(name, first, ('SWRUN straight done', *RUN_ENDED[1:]))
         if name in ANEW:
-            send(f'probe swprops room={ANEW.index(name) + 1}')
+            send(f'probe swprops room={ROOMS[name]}')
             return self.ended(name, first, ('SWROOM done', 'SWROOM stop:', 'SWPTEST request refused'))
+        if name in ('voxelshift', 'voxel'):
+            import bigworld_voxel
+            import voxel_probe_run
+            seen, plan = len(drive.rows(self.game)), bigworld_voxel.plan_of(self.o['place'], name)
+            watch = voxel_probe_run.Watch(self.game, plan, self.gate, self.log, self.start)
+            live = self.live(name)
+            if live:
+                return live
+            watch()
+            self.done[name] |= {'pilot': drive.rows(self.game)[seen:], 'work': plan.work,
+                                'cap': [r for r in self.rows() if 'FRAMERATE FrameRateCap=' in r][-1:]}      # said once, in the launch's first rows
+            if not drive.game_pids():
+                self.over = 'the game exited'
+            return watch.why
         if name == 'battle':
             send('probe streamworld away')
             return self.ended(name, first, ('SWBATTLE over', *RUN_ENDED[1:]))
@@ -347,8 +407,17 @@ class Stages:
         self.done[name]['pilot'] = [r for r in drive.rows(self.game)[seen:] if 'CYCLE' in r]
         return why
 
+    def live(self, name: str) -> str | None:
+        """The mission's own ground laid under the player (None), or why not: the probe has no wait of its own for a map."""
+        row, still = f'STREAMWORLD live on {map_names(self.o["place"])[self.mission]}:', bigworld_watch.Still()
+        why = self.wait(lambda: any(row in r for r in self.rows()[self.since:]), bigworld_watch.MAP_S + bigworld_watch.LIVE_S,
+                        lambda: still.look(self.rows()[self.since:], time.monotonic()))
+        if why:
+            self.dead[self.mission] = f'{name}: its ground did not go live: {why}'
+        return self.dead.get(self.mission)
+
     def stage(self, name: str) -> None:
-        first = len(self.rows()) if self.done else 0   # the first stage's own load too
+        first, piloted = (len(self.rows()), len(drive.rows(self.game))) if self.done else (0, self.first_pilot)   # the first stage's own load too
         print(f'--- {name}', flush=True)
         stage = self.done[name] = {'rows': [first, first], 'why': None, 'place': self.o['place'],
                                    'dist': {'track': TRACK_M, 'place': PLACE_M, 'straight': analyze.STRAIGHT_M,
@@ -370,6 +439,8 @@ class Stages:
         stage['machine']['over'] = machine_load.between(began, machine_load.look())
         stage['secs'] = stage['machine']['over']['secs']
         print(f'    {stage["why"] or "over"} ({stage["rows"][1] - first} rows, {stage["secs"]:.0f} s)', flush=True)
+        pilot = drive.rows(self.game)
+        keep(self.o['place'], name, stage, self.rows()[first:stage['rows'][1]], pilot[piloted if piloted <= len(pilot) else 0:])   # a log begun anew: all of it
 
     def __call__(self) -> None:
         for name in self.o['stages']:
@@ -379,6 +450,36 @@ class Stages:
                 print(f'--- {name}: not run: {why}', flush=True)
             else:
                 self.stage(name)
+
+
+def text(path: str, lines: list[str]) -> None:
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def keep(place: str, name: str, stage: dict, rows: list[str], pilot: list[str]) -> None:
+    """A stage's own rows and what bigworld_analyze.py reads of it, in its folder: here whatever becomes of the launch after it."""
+    here = folder(place, name)
+    os.makedirs(here, exist_ok=True)
+    text(os.path.join(here, 'plugin.log'), rows)
+    text(os.path.join(here, 'autopilot.log'), pilot)
+    keep_stage(place, name, stage, len(rows))
+
+
+def keep_stage(place: str, name: str, stage: dict, rows: int) -> None:
+    with open(os.path.join(folder(place, name), 'stage.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump({'asked': [name], 'stages': {name: stage | {'rows': [0, rows]}}}, f, indent=1)
+
+
+def tails(place: str, stages: dict[str, dict], launch: list[str]) -> None:
+    """What a voxel stage's world said once the stage was over (the next one's rows, or the end of the launch) told to that stage, here and in
+    its folder: its judge has to answer for it, the next one's does not."""
+    import bigworld_voxel
+    for name in bigworld_voxel.PROBES:
+        stage = stages.get(name)
+        if stage and not stage.get('skipped'):
+            stage['tail'] = bigworld_voxel.tail(launch, stage['rows'][1])
+            keep_stage(place, name, stage, stage['rows'][1] - stage['rows'][0])
 
 
 def read(path: str) -> bytes | None:
@@ -405,7 +506,7 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
     run = Stages(game, o, probe, asked, log, start, gate)
     first = MISSION_OF[o['stages'][0]]
     run.mission = first
-    settings = tuple('Debug=1' if s == 'Debug=0' and first == 2 else s for s in INI)
+    settings = tuple('Debug=1' if s == 'Debug=0' and first == 2 else s for s in settings_of(o))
     rc = 1
     drive.BELOW_NORMAL = not o['normal']
     try:
@@ -440,6 +541,12 @@ def main(argv: list[str]) -> int:
         if not os.path.isfile(path):
             print(f'{path} is missing: build.cmd, then cmake --build build --target EDF6Autopilot')
             return 1
+    if voxels(o):
+        import bigworld_voxel
+        import voxel_probe_run
+        if bad := voxel_probe_run.build_problems(bigworld_voxel.plan_of(o['place'], 'voxel')):
+            print('\n'.join(['the build is not whole (build.cmd, cmake --build build --target EDF6Autopilot):', *bad]))
+            return 1
     game = gamedir.find_or_dev()
     items, probe, asked = prepare(game, o)
     size = sum(os.path.getsize(i.partition('=')[0]) for i in items)
@@ -452,7 +559,9 @@ def main(argv: list[str]) -> int:
     for path in (KEPT, PILOT, SAVED):
         if os.path.exists(path):
             os.remove(path)
-    shutil.rmtree(SHOTS, ignore_errors=True)
+    for name in o['stages']:
+        if name not in analyze.VOXEL_PROBES:           # theirs is what prepare() has just written
+            shutil.rmtree(folder(o['place'], name), ignore_errors=True)
     with gamelease.lease(game, 'bigworld_run.py ' + ' '.join(argv)):
         allforces_launch.mount(game, for_game=True)
         try:
@@ -460,7 +569,7 @@ def main(argv: list[str]) -> int:
             if gone:
                 print('\n'.join(['the test range is not installed whole:', *gone]))
                 return 1
-            stock = world_fit.big_world(drive.ini_with(game, INI))
+            stock = world_fit.big_world(drive.ini_with(game, settings_of(o)))
             rc, stages, left = launch(game, o, items, probe, asked)
         finally:
             if drive.game_pids():
@@ -471,13 +580,18 @@ def main(argv: list[str]) -> int:
         rows = f.read().splitlines()
     shots = stages.get('objects')
     if shots:
-        mine = objects_run.collect_shots(objects_run.analyze.this_run(rows[shots['rows'][0]:shots['rows'][1]]), SHOTS)
-        shots['shots'] = objects_run.judge_shots(mine, SAMPLE, SHOTS, objects_run.row_items(asked['row'])) if mine else None
+        to = os.path.join(folder(o['place'], 'objects'), 'shots')
+        mine = objects_run.collect_shots(objects_run.analyze.this_run(rows[shots['rows'][0]:shots['rows'][1]]), to)
+        shots['shots'] = objects_run.judge_shots(mine, SAMPLE, to, objects_run.row_items(asked['row'])) if mine else None
+    tails(o['place'], stages, rows)
     saved = {'asked': o['stages'], 'stages': stages, 'ini': stock, 'priority': {'asked': drive.CLASSES[drive.wanted_class()], 'found': drive.priority}}
     save(saved)   # before the verdict: a judge that breaks leaves what it broke on
     lines, ok = analyze.judge(rows, stages, o['stages'], stock)
     save(saved | {'verdict': lines})
     print('\n'.join(lines))
+    for name in o['stages']:
+        if os.path.isdir(folder(o['place'], name)):
+            text(os.path.join(folder(o['place'], name), 'verdict.txt'), analyze.of_stage(lines, name))
     print(f'the game at {drive.priority or "unknown"} priority ({drive.CLASSES[drive.wanted_class()]} asked)')
     if rc:
         print(f'FAIL drive.py rc {rc} (said above)')

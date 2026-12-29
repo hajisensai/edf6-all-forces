@@ -111,6 +111,26 @@ class Install(unittest.TestCase):
         wb.remove(self.game)
         self.assertEqual((self.tree(), self.held()), (self.before, []))
 
+    def test_new_code_makes_them_again_and_leaves_no_old_pack(self) -> None:
+        """The same plans under a plugin that makes the buildings another way (a part a building, not one a storey): made
+        again, and a pack the new way does not have is given back."""
+        self.install()
+        old, make = self.tree(), wb.make
+        self.assertIn('MAP/EDF6BLD_SAKAE_P00_P00.RAB', old)
+
+        def fewer(place, *data):  # noqa: ANN001, ANN002, ANN202
+            files = make(place, *data)
+            return {k.replace('P00_P00', 'P00_P01'): b'new ' + v for k, v in files.items()} if place.upper() == 'SAKAE' else files
+
+        with mock.patch.object(wb.coderecipe, 'recipe', return_value='another'), mock.patch.object(wb, 'make', fewer):
+            self.assertEqual(self.install()[1], [])
+        now = self.tree()
+        self.assertFalse([n for n in now if 'EDF6BLD_SAKAE_P00_P00' in n])
+        self.assertTrue(now['MAP/EDF6BLD_SAKAE_P00_P01.RAB'].startswith(b'new '))
+        self.assertNotIn('P00_P00', now['MAP/AF_PLACE_SAKAE.PACKS'].decode())
+        wb.remove(self.game)
+        self.assertEqual((self.tree(), self.held()), (self.before, []))
+
     def test_a_reinstall_mends_and_drops(self) -> None:
         self.install()
         good = self.tree()

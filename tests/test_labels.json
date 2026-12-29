@@ -93,6 +93,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -118,6 +119,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -426,6 +428,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -540,7 +543,6 @@
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
-    "tests/autopilot/building_scenario.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/live.py",
     "tests/autopilot/smokecap_analyze.py",
@@ -655,6 +657,7 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/bigworld_analyze.py",
     "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
@@ -665,6 +668,9 @@
     "tests/autopilot/streamworld_place.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
     "tests/autopilot/world_fit.py",
     "tests/bigworld_analyze_test.py",
     "tests/streamworld_analyze_test.py",
@@ -703,6 +709,58 @@
    ],
    "scripts": [
     "tests/test_bigworld_mission.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "bigworld_voxel": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/bigworld_analyze.py",
+    "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
+    "tests/autopilot/bigworld_watch.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/machine_load.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/autopilot/streamworld_objects_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
+    "tests/autopilot/world_fit.py",
+    "tests/test_bigworld_voxel.py",
+    "tests/test_voxel_city_run.py",
+    "tests/test_voxel_judge.py",
     "tools/terrain_check.py"
    ]
   },
@@ -780,13 +838,6 @@
    ],
    "scripts": []
   },
-  "building_collapse_motion": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "building_preload_modes_native": {
    "labels": [
     "plugin-core",
@@ -796,22 +847,6 @@
    "scripts": [
     "tests/building_preload_modes_native_audit.py"
    ]
-  },
-  "building_sync": {
-   "labels": [
-    "plugin-core",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "building_voxel_motion": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
   },
   "building_wreck_group": {
    "labels": [
@@ -874,6 +909,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1137,6 +1173,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1177,6 +1214,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1202,6 +1240,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1227,6 +1266,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1252,6 +1292,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1277,6 +1318,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1302,6 +1344,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1327,6 +1370,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1352,6 +1396,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1377,6 +1422,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1402,6 +1448,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1427,6 +1474,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1452,6 +1500,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1477,6 +1526,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1502,6 +1552,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1527,6 +1578,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1552,6 +1604,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1577,6 +1630,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1602,6 +1656,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1627,6 +1682,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1652,6 +1708,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1684,6 +1741,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1709,6 +1767,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1734,6 +1793,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -1760,6 +1820,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1785,6 +1846,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -1810,6 +1872,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2056,6 +2119,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2224,6 +2288,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2409,6 +2474,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2434,6 +2500,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2459,6 +2526,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2484,6 +2552,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2563,6 +2632,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2643,6 +2713,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2825,6 +2896,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2878,6 +2950,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2924,6 +2997,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2949,6 +3023,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2974,6 +3049,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -2999,6 +3075,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3044,6 +3121,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3107,6 +3185,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3164,6 +3243,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3189,6 +3269,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3214,6 +3295,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -3716,6 +3798,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-support",
@@ -4557,6 +4640,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-support",
@@ -4583,6 +4667,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-support",
@@ -4620,6 +4705,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-support",
@@ -5097,6 +5183,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -5136,6 +5223,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -5341,6 +5429,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -5617,6 +5706,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -5686,6 +5776,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -5711,6 +5802,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -5736,6 +5828,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6072,6 +6165,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6223,6 +6317,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6437,6 +6532,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6621,6 +6717,38 @@
     "tools/terrain_check.py"
    ]
   },
+  "make_voxel_stock": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_make_voxel_stock.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "map_buttons_check": {
    "labels": [
     "plugin-air",
@@ -6705,6 +6833,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6742,6 +6871,14 @@
    "scripts": [
     "tests/map_pack_index_test.py"
    ]
+  },
+  "map_pack_names": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "map_pvp_input": {
    "labels": [
@@ -6800,6 +6937,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6825,6 +6963,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -6930,6 +7069,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -6956,6 +7096,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -6982,6 +7123,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -7008,6 +7150,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -7034,6 +7177,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -7060,6 +7204,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -7278,6 +7423,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -7319,6 +7465,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -7416,6 +7563,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -7441,6 +7589,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -7536,6 +7685,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -8102,6 +8252,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -8430,6 +8581,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -8930,6 +9082,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -8955,6 +9108,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -9206,6 +9360,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -9546,6 +9701,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-net",
     "plugin-support",
@@ -10090,6 +10246,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10124,6 +10281,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10160,6 +10318,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10540,6 +10699,7 @@
     "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/bigworld_analyze.py",
     "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
     "tests/autopilot/bigworld_watch.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/launch_log.py",
@@ -10551,6 +10711,9 @@
     "tests/autopilot/streamworld_place.py",
     "tests/autopilot/streamworld_props_analyze.py",
     "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
     "tests/autopilot/world_fit.py",
     "tests/stock_ai_step_test.py",
     "tools/terrain_check.py"
@@ -10641,6 +10804,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10666,6 +10830,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10729,6 +10894,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10754,6 +10920,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -10835,18 +11002,11 @@
   },
   "streamworld_props_analyze": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
-    "misc",
-    "native-codec",
     "plugin-ports",
     "pylib-model",
     "test-data",
     "testrange",
-    "tools-misc",
-    "worldmap"
+    "tools-misc"
    ],
    "scripts": [
     "tests/autopilot/_paths_autopilot.py",
@@ -10883,6 +11043,19 @@
    "scripts": [
     "tests/streamworld_props_frame_order_guard.py"
    ]
+  },
+  "streamworld_props_voxel": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "streamworld_props_voxel_guard": {
+   "labels": [
+    "guards"
+   ],
+   "scripts": []
   },
   "streamworld_shift_analyze": {
    "labels": [
@@ -11213,6 +11386,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11432,7 +11606,8 @@
   "terrain_destruct": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -11597,6 +11772,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11742,6 +11918,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11776,6 +11953,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11833,6 +12011,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11858,6 +12037,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -11883,6 +12063,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12035,6 +12216,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12151,6 +12333,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12200,6 +12383,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12417,6 +12601,1225 @@
    ],
    "scripts": []
   },
+  "voxel_bake": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_voxel_bake.py",
+    "tests/voxel_hold_ref.py",
+    "tests/voxel_measure_ref.py",
+    "tools/terrain_check.py",
+    "tools/voxel_check.py"
+   ]
+  },
+  "voxel_boxes": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_carve": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_city": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_voxel_bake.py",
+    "tests/test_voxel_stock.py",
+    "tests/voxel_city_test.py",
+    "tests/voxel_hold_ref.py",
+    "tests/voxel_measure_ref.py",
+    "tools/terrain_check.py",
+    "tools/voxel_check.py"
+   ]
+  },
+  "voxel_city_run": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/bigworld_analyze.py",
+    "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
+    "tests/autopilot/bigworld_watch.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/machine_load.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/autopilot/streamworld_objects_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
+    "tests/autopilot/world_fit.py",
+    "tests/test_voxel_city_run.py",
+    "tests/test_voxel_judge.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "voxel_codec": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_collision": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_contract": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_forms": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_fracture": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_voxel_fracture.py"
+   ]
+  },
+  "voxel_fracture_pack": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/voxel_fracture_pack_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "voxel_judge": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/test_voxel_judge.py"
+   ]
+  },
+  "voxel_mark": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "voxel_motion": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_net_bus": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_closed": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_gap": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_join": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_loss_1": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_loss_2": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_loss_3": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_loss_4": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_roles": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_run": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_state": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_net_wire": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_prebake": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_probe_city": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/bigworld_analyze.py",
+    "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
+    "tests/autopilot/bigworld_watch.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/machine_load.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/autopilot/streamworld_objects_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
+    "tests/autopilot/world_fit.py",
+    "tests/test_voxel_city_run.py",
+    "tests/test_voxel_judge.py",
+    "tests/voxel_probe_city_run_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "voxel_probe_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_probe_run": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
+    "tests/autopilot/bigworld_analyze.py",
+    "tests/autopilot/bigworld_run.py",
+    "tests/autopilot/bigworld_voxel.py",
+    "tests/autopilot/bigworld_watch.py",
+    "tests/autopilot/drive.py",
+    "tests/autopilot/launch_log.py",
+    "tests/autopilot/machine_load.py",
+    "tests/autopilot/streamworld_analyze.py",
+    "tests/autopilot/streamworld_objects_analyze.py",
+    "tests/autopilot/streamworld_objects_run.py",
+    "tests/autopilot/streamworld_place.py",
+    "tests/autopilot/streamworld_props_analyze.py",
+    "tests/autopilot/streamworld_shift_analyze.py",
+    "tests/autopilot/voxel_city_run.py",
+    "tests/autopilot/voxel_probe_run.py",
+    "tests/autopilot/voxel_run.py",
+    "tests/autopilot/world_fit.py",
+    "tests/test_voxel_probe_run.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "voxel_render_draw": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_render_fault": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_render_install": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_render_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_render_sites": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/voxel_render_sites_test.py"
+   ]
+  },
+  "voxel_rubble": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_schedule": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_shape_native": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_source": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_stock": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "guards",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "sim",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_voxel_bake.py",
+    "tests/test_voxel_stock.py",
+    "tests/voxel_hold_ref.py",
+    "tests/voxel_measure_ref.py",
+    "tools/terrain_check.py",
+    "tools/voxel_check.py"
+   ]
+  },
+  "voxel_stock_look": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_structure": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_battered": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_blast": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_bodies": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_city": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_formed": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_gable": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_hits30": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_hits46": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_hits80": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_level": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_many2": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_many26": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_many39": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_outlines1": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_outlines2": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_pixels": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_plan": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_planes": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_reach": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_slant10": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_slant30": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_slant45": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_slant5": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_stray": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_tall": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_surface_versions": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "voxel_world": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_again": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_apart": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_basement": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_broken": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_budget": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_cellars": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_cheap": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_cut": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_decided": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_demolished": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_dug": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_falls": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_fault": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_fire": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_first": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_forms": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_full": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_hang": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_heaps": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_heard": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_hole": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_inside": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_kept": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_lanes": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_late": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_leaning": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_leaves": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_leaving": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_lies": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_lieshigh": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_melted": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_midway": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_nearest": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_origin": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_people": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_pictures": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_refused": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_relaid": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_remote": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_room": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_self": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_sinks": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_stock": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_strays": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_stuck": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_sunk": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_sunken": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_timeup": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_turned": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_turns": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_veiled": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_wade": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "voxel_yard_wayout": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "vsound_check": {
    "labels": [
     "misc",
@@ -12446,6 +13849,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12537,6 +13941,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12673,6 +14078,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12700,6 +14106,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12734,6 +14141,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12760,6 +14168,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-support",
@@ -12898,6 +14307,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12923,6 +14333,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12948,6 +14359,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12973,6 +14385,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -12998,6 +14411,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13023,6 +14437,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13048,6 +14463,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13073,6 +14489,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13098,6 +14515,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13123,6 +14541,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13148,6 +14567,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13205,6 +14625,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13446,6 +14867,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13504,6 +14926,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13536,6 +14959,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13641,6 +15065,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13679,6 +15104,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13715,6 +15141,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13750,6 +15177,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13861,6 +15289,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13895,6 +15324,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -13948,6 +15378,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14114,6 +15545,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14161,6 +15593,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14194,6 +15627,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14230,6 +15664,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14362,6 +15797,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14473,6 +15909,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -14704,6 +16141,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15352,6 +16790,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15410,6 +16849,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15438,6 +16878,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15466,6 +16907,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15494,6 +16936,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15556,6 +16999,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15607,6 +17051,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15732,6 +17177,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -15790,6 +17236,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-ports",
     "plugin-support",
@@ -15853,6 +17300,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -16743,6 +18191,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-ports",
     "plugin-support",
@@ -16847,6 +18296,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -16893,6 +18343,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -16939,6 +18390,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17174,6 +18626,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17321,6 +18774,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17351,6 +18805,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17525,6 +18980,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17595,6 +19051,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17631,6 +19088,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17667,6 +19125,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17704,6 +19163,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17739,6 +19199,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17768,6 +19229,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17831,6 +19293,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17868,6 +19331,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -17901,6 +19365,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18028,6 +19493,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18063,6 +19529,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18272,6 +19739,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18314,6 +19782,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18346,6 +19815,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18479,6 +19949,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18514,6 +19985,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18550,6 +20022,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18587,6 +20060,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18621,6 +20095,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18688,6 +20163,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18827,6 +20303,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18937,6 +20414,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -18997,6 +20475,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19043,6 +20522,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19112,6 +20592,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19182,6 +20663,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19366,6 +20848,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19743,6 +21226,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -19969,6 +21453,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20338,6 +21823,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20384,6 +21870,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20415,6 +21902,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20445,6 +21933,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20479,6 +21968,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20705,6 +22195,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20738,6 +22229,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -20821,6 +22313,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21097,6 +22590,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21230,6 +22724,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21387,6 +22882,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21422,6 +22918,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21653,6 +23150,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21804,6 +23302,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -21893,6 +23392,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22093,6 +23593,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22137,6 +23638,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22166,6 +23668,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22196,6 +23699,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22263,6 +23767,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22467,6 +23972,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22597,6 +24103,7 @@
     "misc",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22669,6 +24176,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -22714,6 +24222,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23034,6 +24543,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23115,6 +24625,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23209,6 +24720,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23366,6 +24878,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23397,6 +24910,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23428,6 +24942,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23459,6 +24974,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23490,6 +25006,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23521,6 +25038,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23552,6 +25070,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23583,6 +25102,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23647,6 +25167,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23841,6 +25362,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23872,6 +25394,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -23954,6 +25477,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24024,6 +25548,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24307,6 +25832,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24348,6 +25874,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24815,6 +26342,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24850,6 +26378,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24962,6 +26491,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",
@@ -24995,6 +26525,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-core",
     "plugin-native",
     "plugin-support",
     "pylib-model",

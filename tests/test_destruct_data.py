@@ -23,6 +23,7 @@ import block_visibility  # noqa: E402
 import fmb_build  # noqa: E402
 import make_destruct_data as dd  # noqa: E402
 import mdb  # noqa: E402
+import modfiles  # noqa: E402
 
 NAME = 'TESTMAP'
 
@@ -417,16 +418,17 @@ class DestructData(unittest.TestCase):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 6)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v13'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v14'):
             dd.unpack(bytes(old))
 
-    def test_v13_layout_of_an_fmb_map(self) -> None:
-        """v13: header 0x80 (11 terrain sections incl. props and prop keys, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
+    def test_v14_layout_of_an_fmb_map(self) -> None:
+        """v14: header 0x80 (11 terrain sections incl. props and prop keys, +0x0C 0: no building tail), piece 0x50, mesh 0x60,
         instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers, props and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (13, 0x80, 0x50, 0x60, 0x20, 0x40))
+                         (14, 0x80, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 13)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 14)
+        self.assertEqual(self.d['flags'], 0)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0], secs[9][0], secs[10][0]), (0, 0, 0, 0))
@@ -676,13 +678,6 @@ class MdxBlocks(unittest.TestCase):
         old = bigmap.Marc(1, [('collision.hkt', bytes(4) + b'TAG1' + bytes(64))]).build()
         self.assertEqual(dd.mad_dig_models(old, {'a', 'b'}), {'a': 'older Havok', 'b': 'older Havok'})
 
-    def test_older_havok_collision_has_no_bodies(self) -> None:
-        """EDF4.1's 2014 / EDF5's 2015 hkt (no TAG0 header) have no hknp bodies: no model blocks, no parse."""
-        for head in (bytes([0x57, 0xE0, 0xE0, 0x57, 0x10, 0xC0, 0xC0, 0x10]), bytes(4) + b'TAG1'):
-            mad = bigmap.Marc(1, [('collision.hkt', head + bytes(64))]).build()
-            self.assertEqual(dd.mad_body_models(mad), set())
-        self.assertEqual(dd.mad_body_models(None), set())
-
     def test_dig_coverage_alignment_of_a_correct_and_a_shifted_matrix(self) -> None:
         import dig_coverage as dc
         md = mdb.mdb_read(block_mdb())
@@ -771,285 +766,38 @@ class DigCover(unittest.TestCase):
         np.testing.assert_allclose(hkheightfield.stored(field), heights - layers * height, atol=1.1 * scale, rtol=0)
 
 
-def building_models(graph: bytes) -> tuple[list[tuple], list[tuple[list[tuple], list[tuple]]]]:
-    """A DSTR building tail read back: its (record, template) pairs and each template's parts and contacts."""
-    nr, nm = struct.unpack_from('<II', graph)
-    offset = 8 + nr * 32
-    records = [r[:2] for r in struct.iter_unpack('<II6f', graph[8:offset])]
-    models = []
-    for _ in range(nm):
-        nparts, nlinks, npoints, nanchors = struct.unpack_from('<IIII', graph, offset)
-        offset += 16
-        parts = [struct.unpack_from('<10fI', graph, offset + 44 * k) for k in range(nparts)]
-        offset += 44 * nparts
-        links = [struct.unpack_from('<II3fIIIf', graph, offset + 36 * k) for k in range(nlinks)]
-        offset += 36 * nlinks + 8 * npoints + 16 * nanchors
-        models.append((parts, links))
-    if offset != len(graph):
-        raise ValueError('a building tail with bytes left over')
-    return records, models
-
-
-class BuildingContacts(unittest.TestCase):
-    """pylib/building_geometry.py's DSTR v10 contact kinds, on voxels and surface samples made here."""
-
-    @staticmethod
-    def keys(cells: list[tuple[int, int, int]]) -> np.ndarray:
-        import building_geometry
-        return np.sort(building_geometry._keys(np.asarray(cells)))
-
-    def test_column_bottoms_bear_on_the_part_below(self) -> None:
-        import building_geometry as bg
-        wall = self.keys([(0, y, z) for y in range(4) for z in range(3)])
-        slab = [(x, 4, z) for x in range(-2, 3) for z in range(3)]          # one layer: every voxel a column bottom
-        self.assertEqual(bg.bears(wall, self.keys(slab)), 3)               # the three columns over the wall
-        self.assertEqual(bg.bears(wall, self.keys([(x, 3, z) for x in range(-2, 3) for z in range(3)])), 3)
-        self.assertEqual(bg.bears(self.keys(slab), self.keys([(0, 0, z) for z in range(3)])), 0)
-        # A door sunk 13 cm into a balcony deck whose top lies just above a voxel boundary begins one voxel under it.
-        door = self.keys([(0, 3, 1)])                                       # its column bottom
-        self.assertEqual(bg.bears(self.keys([(x, 4, z) for x in range(-2, 3) for z in range(3)]), door), 1)
-        self.assertEqual(bg.bears(self.keys([(x, 5, z) for x in range(-2, 3) for z in range(3)]), door), 0)
-        self.assertEqual(bg.bearing_kind(3, 0, 0., 4., 1.), bg.A_CARRIES_B)
-        self.assertEqual(bg.bearing_kind(0, 3, 4., 0., 1.), bg.B_CARRIES_A)
-        # A part beginning higher never carries one beginning lower: touching it from below (a column bottom of the
-        # lower part resting on it), it hangs under the lower part, as an insulator under a pole's arm.
-        self.assertEqual(bg.bearing_kind(3, 0, 4., 0., 1.), bg.B_CARRIES_A)
-        self.assertEqual(bg.bearing_kind(0, 3, 0., 4., 1.), bg.A_CARRIES_B)
-        self.assertEqual(bg.bearing_kind(0, 0, 0., 4., 1.), bg.SIDE)
-
-    def test_parts_beginning_at_one_level_compare_their_surfaces(self) -> None:
-        """A tank sunk 6 cm into a roof deck begins lower than the roof, yet the roof carries it."""
-        import building_geometry as bg
-        grid = np.arange(0, 4, .25)
-        roof = np.array([(x, .06, z) for x in grid for z in grid])
-        tank = np.array([(x, y, z) for x in grid[4:8] for z in grid[4:8] for y in (0., .5, 1.)])
-        self.assertEqual((bg.stacked(roof, tank, 1., 2.), bg.stacked(tank, roof, 1., 2.)), (1, 0))
-        self.assertEqual(bg.bearing_kind(1, 0, .06, 0., 1.), bg.A_CARRIES_B)
-        # Two walls side by side in one column: neither surface lies on the other.
-        wall = np.array([(.9, y, z) for y in np.arange(0, 3, .25) for z in (0., .5)])
-        other = wall + (.05, 0., 0.)
-        self.assertEqual((bg.stacked(wall, other, 1., 2.), bg.stacked(other, wall, 1., 2.)), (0, 0))
-        self.assertEqual(bg.bearing_kind(0, 0, 0., 0., 1.), bg.SIDE)
-        # A deck whose girders begin 15 cm under a panel laid between them on their bottom flanges, its slab 60 cm
-        # over the panel: the panel rests on the flanges, and the slab far over it does not rest on the panel.
-        girders = [(x, y, z) for x in (0., 3.) for z in grid for y in np.arange(0, 1.01, .125)]
-        slab = [(x, 1.6, z) for x in np.arange(0, 3.01, .25) for z in grid]
-        deck = np.array(girders + slab)
-        panel = np.array([(x, y, z) for x in np.arange(.1, 2.91, .2) for z in grid for y in (.15, .4)])
-        self.assertEqual((bg.stacked(deck, panel, 1., 2.), bg.stacked(panel, deck, 1., 2.)), (4, 0))  # x = 0 girder
-
-    def test_a_part_enclosed_in_another_rides_on_it(self) -> None:
-        """A dummy floating in a house's attic touches nothing; the house around it carries it."""
-        import building_geometry as bg
-        grid = np.arange(0, 6.01, .25)
-        shell = np.array([(x, y, z) for x in grid for z in grid for y in (0., 6.)]
-                         + [(x, y, z) for y in grid for t in grid for x, z in ((0., t), (6., t), (t, 0.), (t, 6.))])
-        dummy = np.array([(x, y, z) for x in (2.8, 3.2) for y in (3.1, 3.5) for z in (2.8, 3.2)])
-        porch = shell + (7., 0., 0.)
-        clouds = [shell, porch, dummy]
-        low = np.array([c.min(axis=0) for c in clouds])
-        high = np.array([c.max(axis=0) for c in clouds])
-        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1}, clouds, 1.), [(2, 0)])
-        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1, 2}, clouds, 1.), [])
-        self.assertEqual(bg.enclosures(low, high, [False, True, True], {1}, clouds, 1.), [])
-
-    def test_every_solid_part_needs_a_bearing_path(self) -> None:
-        import building_geometry as bg
-        solid, grounded = [True, True, True, False], [True, False, False, False]
-        def links(middle: int) -> list[tuple]:
-            return [(0, 1, 0., 0., 0., 0, 4, bg.A_CARRIES_B, 4.), (1, 2, 0., 0., 0., 4, 4, middle, 4.),
-                    (2, 3, 0., 0., 0., 8, 4, bg.A_CARRIES_B, 1.)]
-        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.SIDE)), [2])
-        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.B_CARRIES_A)), [2])   # 2 carries 1, not 1 2
-        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.A_CARRIES_B)), [])
-        self.assertEqual(bg.unsupported(4, solid, [False] * 4, links(bg.A_CARRIES_B)), [0, 1, 2])
-
-    def test_visual_parts_hang_on_the_nearest_solid_part_not_above(self) -> None:
-        import building_geometry as bg
-        # Three solid floors, a sign 1 m out from floor 1, a lamp only touching the sign, a railing on floor 2 and
-        # a step lower than every floor.
-        low = np.array([[0, 0, 0], [0, 4, 0], [0, 8, 0], [5, 4.5, 0], [5, 9, 0], [0, 12, 0], [0, -2, 0]], float)
-        high = low + 4
-        high[6] = (4, -1, 4)
-        solid = [True, True, True, False, False, False, False]
-        links = [(0, 1, 0., 0., 0., 0, 4, bg.A_CARRIES_B, 16.), (1, 2, 0., 0., 0., 4, 4, bg.A_CARRIES_B, 16.),
-                 (3, 4, 0., 0., 0., 8, 4, bg.SIDE, 1.), (2, 5, 0., 0., 0., 12, 4, bg.A_CARRIES_B, 2.)]
-        self.assertEqual(bg.attachments(low, high, solid, links, 1.), [(3, 1), (4, 2), (6, None)])
-
-
 import gamedir  # noqa: E402
 
 GAME = gamedir.find()
 
 
+INSTALLED = os.path.join(modfiles.profile(GAME), 'MAP', 'NW_KITAGUNICITY.DESTRUCT') if GAME else ''
+
+
+@unittest.skipUnless(os.path.isfile(INSTALLED), 'needs our installation (only read)')
+class Installed(unittest.TestCase):
+    def test_the_ground_of_a_city_is_what_it_was(self) -> None:
+        """What this checkout makes of the installed files of a city against the file that was made at its installation, by whichever version of
+        it: all of the ground's. (2026-12-25, all 75 maps: 63 FMB pieces, 2998 model blocks, 3164 placements, 67138 boxes, 62499 props and
+        23339 meshes in both.)"""
+        with open(INSTALLED, 'rb') as f:
+            data = f.read()
+        with mock.patch.object(dd, 'VERSION', struct.unpack_from('<I', data, 4)[0]):
+            was = dd.unpack(data)
+        now = dd.unpack(dd.job(GAME, 'NW_KITAGUNICITY', modfiles.profile(GAME))[0])
+        self.assertEqual([p['name'] for p in now['pieces']], [p['name'] for p in was['pieces']])
+        self.assertEqual(len(now['pieces']), 4)
+        for k in ('instances', 'meshes', 'boxes', 'props'):
+            self.assertEqual(len(now[k]), len(was[k]), k)
+
+    def test_the_games_own_files_have_none_of_it(self) -> None:
+        """Why it is made of the installed ones (city12): a terrain was put under a city, and only what lies on one is dug."""
+        with tempfile.TemporaryDirectory() as nothing:
+            self.assertEqual(dd.unpack(dd.job(GAME, 'NW_KITAGUNICITY', nothing)[0])['pieces'], [])
+
+
 @unittest.skipUnless(GAME, "needs the game's Root.cpk / Chunk02.cpk (only read)")
 class StockMaps(unittest.TestCase):
-    def test_single_warehouse_becomes_native_parts(self) -> None:
-        import building_geometry
-        import building_split
-        import map_underlay
-        archives = dd.MapInputs(GAME).archives
-        original = [archives.read('NW_RINKAI01.' + ext) for ext in ('MAC', 'RAB', 'MAD')]
-        new = building_split.convert(*original)
-        def views(mac):
-            marc = bigmap.Marc.parse(mac)
-            return bigmap.MapB(marc.get('map.mapb')), bigmap.MapO(marc.get('map.mapo'))
-        mb, mo = views(new[0])
-        old, old_mo = views(original[0])
-        self.assertEqual(mb.rec_n, old.rec_n)
-        records = building_split.candidates(old)['nw_sou_soukos1']
-        self.assertEqual(len(records), 19)
-        self.assertIn(1775, records)
-        files = {f.name.lower():f for f in mdb.rab_read(new[1]).files}
-        parts = building_geometry.descriptors(mo, records[0])
-        self.assertEqual(len(parts), 106)
-        for i in records:
-            self.assertEqual(mb.pos(i), old.pos(i))
-            self.assertEqual(mb.def_name(mb.def_index(i)), 'nw_sou_soukos1_edfparts.mosb')
-            self.assertEqual(building_geometry.descriptors(mo,i), parts)
-        for i in range(mb.rec_n):
-            if i not in records:
-                self.assertEqual(mb.def_name(mb.def_index(i)), old.def_name(old.def_index(i)))
-                self.assertEqual(dd.mapo_models(mo,i), dd.mapo_models(old_mo,i))
-                self.assertEqual(building_geometry.descriptors(mo,i), building_geometry.descriptors(old_mo,i))
-        fragments = [mdb.mdb_read(files[name].data) for name,_,_ in parts]
-        intact = mdb.mdb_read(files['nw_sou_soukos1.mdb'].data)
-        broken = mdb.mdb_read(files['nw_sou_soukos1_hk.mdb'].data)
-        triangles = lambda mesh: len(building_split._indices(mesh))
-        broken_parts = [mdb.mdb_read(files[name[:-4]+'_hk.mdb'].data) for name,_,_ in parts]
-        self.assertEqual(sum(triangles(mesh) for md in broken_parts for o in md.objects for mesh in o.meshes),
-                         sum(triangles(mesh) for o in broken.objects for mesh in o.meshes))
-        scene = map_underlay.Shapes(bigmap.Marc.parse(new[2]).get('collision.hkt'))
-        body = {n.lower():i for i,(n,*_) in enumerate(scene.bodies)}
-        def surface_area(tri):
-            return np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1).sum()*.5
-        def areas(md, pos, rot):
-            result=np.zeros(len(md.materials))
-            for o in md.objects:
-                for mesh in o.meshes:
-                    elem=next(e for e in mesh.elems if e.name.lower()=='position')
-                    xyz=building_geometry.placed(np.asarray(mdb.read_elem(mesh,elem.name))[:,:3],pos,rot)
-                    result[mesh.material]+=surface_area(xyz[building_split._indices(mesh)])
-            return result
-        original_area=areas(intact,(0,0,0),(0,0,0,1))
-        actual_area=sum(areas(md,pos,rot) for md,(_,pos,rot) in zip(fragments,parts))
-        np.testing.assert_allclose(actual_area,original_area,rtol=.001,atol=.03)
-        static_area=0.
-        for (file,pos,q),md in zip(parts,fragments):
-            self.assertEqual(len(md.bones),1)
-            node=md.name_of(md.bones[0].name).lower()
-            stem=file[:-4]
-            expect=scene.body(body['nw_sou_soukos1_hk.'+node])[0]
-            actual=scene.body(body[stem+'_hk.'+node])[0]
-            xyz=building_geometry.placed(actual.reshape(-1,3),pos,q)
-            np.testing.assert_allclose(xyz,expect.reshape(-1,3),atol=1e-4,rtol=0)
-            if stem+'.'+node in body:
-                actual=scene.body(body[stem+'.'+node])[0]
-                xyz=building_geometry.placed(actual.reshape(-1,3),pos,q)
-                static_area+=surface_area(xyz.reshape(-1,3,3))
-        self.assertAlmostEqual(static_area/surface_area(scene.body(body['nw_sou_soukos1.polymsh'])[0]),1.,places=3)
-
-    def test_stock_apartment_bindings(self) -> None:
-        """Keep the two copies of the same floor mesh separate and leave the separate rubble root out of the graph."""
-        import building_geometry
-        archives = dd.MapInputs(GAME).archives
-        original = archives.read('NW_DANTI01.MAC')
-        mad = archives.read('NW_DANTI01.MAD')
-        mac = bigmap.Marc.parse(original)
-        mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
-        # The vanilla store block at record 13 has six native parts and two identical floor MDBs.
-        key = building_geometry.descriptors(mo, 13)
-        self.assertEqual([k[0] for k in key[3:5]], ['sk_bd1010_c01.mdb'] * 2)
-        self.assertAlmostEqual(key[4][1][1] - key[3][1][1], 3.998, places=3)
-        available = dd.mad_body_models(mad)
-        modes = building_geometry.native_modes(mb, mo, available)
-        self.assertEqual(modes[13], (1, 0, 2, 0, 0, 0))
-        self.assertEqual(modes[66], (1, 0, 2, 0, 0))
-        absent = building_geometry.native_modes(mb, mo, available - {'sk_bd1010_c01'})
-        self.assertEqual([i for i, mode in enumerate(absent[13]) if mode >= 0x10000], [3, 4])
-        self.assertTrue(any(mode >= 0x10000 for mode in modes[2947]))  # high-rise with bodyless balcony fittings
-        mb.rec_n = mo.ent_n = 14
-        graph = building_geometry.encode(mb, mo, mdb.rab_read(archives.read('NW_DANTI01.RAB')), available)
-        nr, nm = struct.unpack_from('<II', graph)
-        offset = 8 + nr * 32
-        records = {r[0]:r[1:] for r in struct.iter_unpack('<II6f',graph[8:offset])}
-        index = records[13][0]
-        np.testing.assert_allclose(records[13][1:4],mb.pos(13))
-        for j in range(nm):
-            nparts, nlinks, npoints, nanchors = struct.unpack_from('<IIII', graph, offset)
-            part_at = offset + 16
-            offset += 16 + nparts * 44
-            if j == records[7][0]:
-                mass, flags = struct.unpack_from('<fI', graph, part_at + 14*44 + 36)
-                self.assertEqual((mass, flags & 3), (0., 2))  # ornament 14 is visual-only, unanchored
-                edges = [struct.unpack_from('<II', graph, offset + 36*i) for i in range(nlinks)]
-                contacts = {b if a == 14 else a for a, b in edges if 14 in (a, b)}
-                self.assertEqual(contacts, {0, 34})
-            if j == index:
-                self.assertEqual(nparts, len(key))
-                kinds = {(a, b): kind for a, b, *_, kind, _area in
-                         (struct.unpack_from('<II3fIIIf', graph, offset + 36*i) for i in range(nlinks))}
-                # Each floor bears on the one below it.
-                self.assertEqual([kinds.get(e) for e in ((1, 3), (3, 4), (4, 5))],
-                                 [building_geometry.A_CARRIES_B] * 3)
-                self.assertNotIn((0, 5), kinds)
-                anchor_at=offset+nlinks*36+npoints*8
-                anchors=list(struct.iter_unpack('<I3f',graph[anchor_at:anchor_at+nanchors*16]))
-                self.assertEqual({p[0] for p in anchors},{0,1,2})
-            offset += nlinks * 36 + npoints * 8 + nanchors * 16
-        self.assertEqual(offset, len(graph))
-
-    def test_danti_bears_every_part(self) -> None:
-        self.check_city('NW_DANTI01', {'nw_hct_kensetu4030_01.mosb'}, 1000)
-
-    def test_kousoubld_bears_every_part(self) -> None:
-        self.check_city('NW_KOUSOUBLD601', set(), 450)
-
-    def check_city(self, name: str, left: set[str], written: int) -> None:
-        """DSTR v10 on two whole stock cities: every solid part of each building written bears, contact by contact,
-        on a grounded part; every visual part touches or hangs on a solid part. Only the known buildings with a part
-        held from the side alone are left native: the building site whose facade panels (nw_hct_koujibldchip1) hang
-        beside the slab edges. Houses with a balcony door sunk into the 1F deck or a hidden dummy in the attic
-        (nw_sat_dummyroof1), shopping arcades whose insulators hang under the catenary poles' arms and highways whose
-        underside panels lie on the girders' bottom flanges bear on the ground."""
-        import building_geometry as bg
-        archives = dd.MapInputs(GAME).archives
-        mac = bigmap.Marc.parse(archives.read(name + '.MAC'))
-        mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
-        rejected: list[str] = []
-        graph = bg.encode(mb, mo, mdb.rab_read(archives.read(name + '.RAB')),
-                          dd.mad_body_models(archives.read(name + '.MAD')), rejected)
-        self.assertEqual({re.search(r'\(([^)]+)\) left native', line).group(1) for line in rejected}, left)
-        records, models = building_models(graph)
-        self.assertGreater(len(records), written)
-        for parts, links in models:
-            solid = [not part[10] & 2 for part in parts]
-            grounded = [bool(part[10] & 1) for part in parts]
-            ground = max(min(part[1] for part, s in zip(parts, solid) if s), 0.)
-            self.assertTrue(all(part[1] <= ground + bg.GROUND for part, g in zip(parts, grounded) if g))
-            carries = [[] for _ in parts]
-            owned = list(solid)
-            for a, b, _x, _y, _z, first, count, kind, area in links:
-                self.assertIn(kind, (bg.SIDE, bg.A_CARRIES_B, bg.B_CARRIES_A, bg.ATTACHED))
-                if kind == bg.ATTACHED:
-                    self.assertEqual((first, count, area, solid[a] != solid[b]), (0, 0, 0., True))
-                else:
-                    self.assertTrue(count >= 3 and area > 0)
-                if solid[a] != solid[b]:
-                    owned[b if solid[a] else a] = True
-                if solid[a] and solid[b] and kind in (bg.A_CARRIES_B, bg.B_CARRIES_A):
-                    lower, upper = (a, b) if kind == bg.A_CARRIES_B else (b, a)
-                    carries[lower].append(upper)
-            reached = list(grounded)
-            stack = [i for i, g in enumerate(grounded) if g]
-            while stack:
-                for j in carries[stack.pop()]:
-                    if not reached[j]:
-                        reached[j] = True
-                        stack.append(j)
-            self.assertEqual([i for i, s in enumerate(solid) if s and not reached[i]], [])
-            self.assertTrue(all(owned))
-
     def test_2015_hkp_maps_build(self) -> None:
         """IG_DESERT508 and NG_DLC_EDFROOM03 (EDF5 Mission Pack 1's maps, Havok 2015.1 collision converted by
         tools/edf5_dlc.py) build a DESTRUCT file. Their MAP files are put together here as the installer does

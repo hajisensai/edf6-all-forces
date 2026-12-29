@@ -98,51 +98,6 @@ src/booster.cpp	Nozzle	m	moved	booster.cpp 的钩子移平移行：助推器每�
 src/booster.cpp	Exhaust	parentSeen	local	父骨骼的局部矩阵（kBoneLocal506），相对骨架
 src/booster.cpp	Exhaust	world	frame	ExhaustOf 每帧由骨骼记录和机体矩阵重算后才用
 src/booster.cpp	Trail	wrote	local	写进拖尾发射器的点，已减去拖尾物体自己的平移（SmokeFrame），相对该物体；物体矩阵由 StreamWorldMoveLocal 移
-src/building_blast_push.h	Box	lo,hi,centre	local	楼体自己坐标系里的部件盒，算推力时现取
-src/building_blast_push.h	Push	velocity,omega	vector	爆炸给碎块的速度和角速度
-src/building_ground_index.h	Index.AnchorPoint	world	world	地图 .DESTRUCT 里锚点的静态世界坐标；流式地图不生成该表，普通地图原点不动
-src/building_motion_runtime.cpp	Delta	from,to	moved	画面用的倒楼位移起止点（draws 表），building_motion_runtime.cpp 钩子在 drawLock 下平移
-src/building_motion_runtime.cpp	Binding	pos	moved	部件刚体放下时的世界位姿，位移加在它上面；钩子把 parts 和 attachments 的都平移
-src/building_motion_runtime.cpp	Binding	axes	vector	刚体的三条朝向轴
-src/building_motion_runtime.cpp	Part	lo,hi,centre	local	部件在楼体模型坐标系里的盒
-src/building_motion_runtime.cpp	Box	centre,half	local	障碍盒经 BuildingFrame 换到楼体坐标系，随 placement 走
-src/building_motion_runtime.cpp	Island	placement,origin	moved	在途倒楼的楼位和组原点，钩子在 stateLock 下连同 floor、下沉高度、运动状态、网络样本一起平移
-src/building_motion_runtime.cpp	NavArea	lo,hi	moved	还没告诉寻路的脚印包围盒，钩子平移（空盒是无穷大，加了不变）
-src/building_motion_runtime.cpp	Strike	point,normal	scratch	一次碰撞查询的命中点，在同一次推进里用完
-src/building_motion_runtime.cpp	Fx	pos	scratch	本次推进里攒的特效，同一 tick 的 Dispatch 发出后即弃；发给客机后另存的在 building_sync 里平移
-src/building_motion_runtime.cpp	Fx	ground,weight,footX,footZ,speed,yaw	scratch	本次推进里攒的特效，同一 tick 的 Dispatch 发出后即弃；发给客机后另存的在 building_sync 里平移
-src/building_motion_runtime.h	DetachOptions	velocity	vector	脱落时的初速度
-src/building_structure_data.h	Part	lo,hi,centre,mass	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
-src/building_structure_data.h	Point	x,z	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
-src/building_structure_data.h	Contact	spot	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
-src/building_structure_data.h	Anchor	spot	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
-src/building_structure_data.h	Model	supports	local	DSTR 数据里部件 / 触点 / 支撑相对楼体模型的静态量
-src/building_structure_data.h	Placement	pos,rot	world	DSTR 里楼的静态摆放位置，只用于普通地图（流式地图的楼没有 placement 表），原点不动
-src/building_structure_data.h	Fragment	centre,pivot	local	由模型部件算出的质心、支点、侧向支撑，楼体坐标系
-src/building_structure_data.h	SideHold	area,x,z	local	由模型部件算出的质心、支点、侧向支撑，楼体坐标系
-src/building_structure_runtime.cpp	Pending	velocity	vector	脱落组的初速度；排队项里的 fragment 是楼体坐标系，没有别的坐标
-src/building_structure_runtime.cpp	Event	velocity	vector	脱落组的初速度；排队项里的 fragment 是楼体坐标系，没有别的坐标
-src/building_sync.h	Group	origin,centre,angles	moved	收下后存在 Island.net.sample、journal、pending、pushed 里，分别由 building_motion_runtime.cpp 和 building_sync.cpp 的钩子平移；angles 是角度
-src/building_sync.h	Group	velocity,spin,accel	vector	速度、角速度、加速度
-src/building_sync.h	Break	centre,direction,contact	moved	房主 journal 与客机 pending 里存着，building_sync.cpp 钩子经 MoveChange 平移 centre 和 contact；direction 是方向（building_sync_logic.h）
-src/building_sync.h	Fx	pos	moved	客机 pushed 队列里等播的特效位置，building_sync.cpp 钩子经 MoveChange 平移（building_sync_logic.h）
-src/building_sync.h	Fx	ground,weight,footX,footZ,speed,yaw	moved	ground 是地面的本地高度，building_sync.cpp 的钩子经 building_sync_logic.h MoveChange 随 off 的 y 平移；其余是重量、尺寸、速度、朝向
-src/building_sync_logic.h	Pose	centre,angles	type	插值函数的返回值类型，当场用；存着的样本在 Track.sample，随 Island 平移
-src/building_sync_logic.h	Track	errCentre,errAngles	vector	两份样本的位置差和角度差，相减后与原点无关
-src/building_voxel_motion.h	Vec3	x,y,z	type	通用三维向量
-src/building_voxel_motion.h	Axes	x,y,z	vector	三条朝向轴
-src/building_voxel_motion.h	Quaternion	x,y,z,w	vector	四元数，只是旋转
-src/building_voxel_motion.h	RigidMove	from,to	type	起止点加旋转的变换参数；跨帧的一份是 building_motion_runtime.cpp 的 Delta，已平移
-src/building_voxel_motion.h	DebrisMotion	centre,velocity,omega	type	碎块运动计算的入参 / 返回值，算完交给原版刚体，不在插件里存
-src/building_voxel_motion.h	DebrisQueue.Entry	matrix	scratch	放碎块的调用期间排的矩阵，同一步交给原版碎块请求
-src/building_voxel_motion.h	CrashPose	local	local	碎块在楼体模型里的位姿
-src/building_voxel_motion.h	Query	from,to,size,start,end	scratch	一次碰撞扫掠的参数，现算现用
-src/building_voxel_motion.h	Contact	normal	vector	接触面法线
-src/building_voxel_motion.h	Contact	velocity	vector	接触点速度
-src/building_voxel_motion.h	Body	centre,half,offset,velocity,angles,spin	moved	centre 是在途倒楼的质心，由 building_motion_runtime.cpp 钩子平移；half/offset/velocity/angles/spin 与原点无关
-src/building_voxel_motion.h	Body	tipAxis,pivotWorld,pivotArm	moved	pivotWorld 是倾倒支点的本地坐标，由 building_motion_runtime.cpp 钩子平移；tipAxis、pivotArm 是相对量
-src/building_voxel_motion.h	Body	turnAxis,turnPivot	moved	turnPivot 是转动支点的本地坐标，由 building_motion_runtime.cpp 钩子平移；turnAxis 是方向
-src/building_voxel_motion.h	Impact	point,normal	scratch	一次推进算出的撞击点，返回后当场处理
 src/bullet_expand_cull_logic.h	Sweep	lo,hi	scratch	一次子弹扫掠的包围盒和斜率，栈上，本次查询用完
 src/bullet_expand_cull_logic.h	Sweep	flo,fhi	scratch	一次子弹扫掠的包围盒和斜率，栈上，本次查询用完
 src/bullet_expand_cull_logic.h	Sweep	s,inv	scratch	一次子弹扫掠的包围盒和斜率，栈上，本次查询用完
@@ -341,6 +296,7 @@ src/gravity_net_protocol.h	Gun	at	moved	枪落下的位置；排队等发的由 
 src/gravitygun.cpp	Gun	rayA,rayB,hit	moved	抓取射线和命中点，gravitygun.cpp 的钩子移
 src/gravitygun.cpp	Gun	lastPos	moved	上一帧位置，gravitygun.cpp 的钩子移
 src/gravitygun.cpp	Auto	at	moved	GRAVITYTEST 抓住的那点，gravitygun.cpp 的 autoShift 移
+src/ground_known.h	GroundPoint	x,z,height	local	一次提问的入参和回答；调用者的局部数组，不跨帧
 src/ground.cpp	Gun	reach,pos,dir	scratch	开火计算时从载具内存现读的枪口位置，函数局部变量，不留到下一帧
 src/ground.cpp	Robo	prevFwd,lastTurn	vector	上一帧的水平朝向和转向量，不是位置
 src/ground.cpp	Pick	score,aim	scratch	选目标函数的局部候选，用完即丢
@@ -784,7 +740,6 @@ src/streamworld.cpp	Probe	home	mission	探针跑完送玩家回去的本地点�
 src/streamworld.cpp	Probe	towPut	mission	拖曳探针的放置点；它跑时 DecideShift 不搬原点
 src/streamworld.cpp	Probe	fromX,fromZ,left	world	探针行程的起点，世界坐标；left 是剩余距离
 src/streamworld.h	StreamBody	x,y,z	world	StreamBody 报给调用方的是世界坐标，说明见 streamworld.h
-src/streamworld_fall_logic.h	Shot	at	type	落地射线函数的返回值，调用方当场用
 src/streamworld_logic.h	Origin	x,y,z	world	原点自己的世界坐标，由 ShiftOrigin 换成新值
 src/streamworld_logic.h	Event	x,z	world	编辑事件和关注圆都按世界坐标存，与原点无关
 src/streamworld_logic.h	Focus	x,z,radius	world	编辑事件和关注圆都按世界坐标存，与原点无关
@@ -1102,3 +1057,74 @@ autoturret/src/turret.h	Enemy	pos	frame	世界锁定点快照，每帧在载具�
 autoturret/src/turret.h	Enemy	origin	frame	世界锁定点快照，每帧在载具输入阶段重取
 autoturret/src/turret.h	Track	last	moved	目标上一帧位置，autoturret/src/plugin.cpp 的钩子移（tracks[].last）
 autoturret/src/turret.h	Track	vel	vector	目标速度
+src/gpufx/gpufx_shapes.h	Soot	center	moved	焦痕的中心；voxel_runtime.cpp 的钩子经 voxel_mark.cpp 的 MarkShift 调 gpufx::shapes::Move
+src/gpufx/gpufx_shapes.h	Soot	wall	vector	墙面法线
+src/voxel_collision.h	Pose	position	type	数学类型（位置 + 转动）；跨帧存着它的各成员另行登记（Collider.pose_、Falling.pose_ / stillAt_、Yard 的 start / target / at、Placement.pose）
+src/voxel_collision.h	Pose	rotation	vector	只是转动
+src/voxel_collision.h	Motion	linear	vector	线速度
+src/voxel_collision.h	Motion	angular	vector	角速度
+src/voxel_collision.h	Block	low	local	碰撞盒的角，刚体（楼或落块）自身坐标系；画面和碰撞都在这个坐标系里切
+src/voxel_collision.h	Block	high	local	同 low
+src/voxel_collision.h	Block	at	local	斜板的第一个角，刚体自身坐标系
+src/voxel_collision.h	Prism	corners	local	凸体的角，刚体自身坐标系
+src/voxel_collision.h	Prism	planes	vector	法线和到刚体自身原点的距离
+src/voxel_collision.h	RayMet	point	frame	射线命中点，调用方当场用完；自检留着比较的那份由 SelfCheck::Shift 移
+src/voxel_collision.h	Collider	pose_	moved	楼的刚体所在；voxel_runtime.cpp 的钩子经 Yard::Shift 调 voxel_collision.cpp 的 Collider::Shift
+src/voxel_core.h	Mass	centre	local	重心，格子坐标系
+src/voxel_core.h	Leaning	middle,half,axes	local	斜板的包围盒，格子坐标系
+src/voxel_forms.cpp	Face	at	local	原版三角的角，换算成格子坐标系的整数
+src/voxel_forms.cpp	Face	normal,low,high	local	同一三角的法线和包围盒，格子坐标系
+src/voxel_forms.cpp	Clip	at	scratch	裁一个三角时的多边形，一次调用里用完，格子坐标系
+src/voxel_havok_logic.h	Principal	moment	vector	主惯量
+src/voxel_havok_logic.h	Principal	rotation	vector	主轴的转动
+src/voxel_havok_shape.cpp	Instance	rotation,place	local	形状实例在复合形状（刚体坐标系）里的位置
+src/voxel_havok_shape.cpp	Instance	scale	vector	缩放
+src/voxel_hits.h	Burst	centre,radius,melt	moved	等着处理的爆炸和还可能到达的冲击波的中心；voxel_runtime.cpp 的钩子经 voxel_hits.cpp 的 Hearing::Shift 移
+src/voxel_hits.h	Hearing.Heat	point,damage	moved	先于爆炸听到的热点；voxel_runtime.cpp 的钩子经 voxel_hits.cpp 的 Hearing::Shift 移 point，damage 不是位置
+src/voxel_mark.h	MarkBox	pose	moved	爆痕判断用的楼位；voxel_runtime.cpp 的钩子经 voxel_mark.cpp 的 MarkShift 移
+src/voxel_mark.h	MarkBox	low,high	local	楼自身坐标系的包围盒
+src/voxel_mark.h	SootAt	at	moved	还亮着的焦痕的中心；voxel_runtime.cpp 的钩子经 voxel_mark.cpp 的 MarkShift 移，画出来的那份同时移
+src/voxel_motion.h	Form	centre	local	重心，刚体自身坐标系
+src/voxel_motion.h	Form	corners	local	角点，刚体自身坐标系
+src/voxel_motion.h	Form	cells	local	各格的中心，刚体自身坐标系
+src/voxel_motion.h	Form	cell	vector	格子的边长
+src/voxel_motion.h	Landing	point	local	落地点，刚体自身的格子坐标系
+src/voxel_motion.h	MovingRow	pose	frame	Yard::Settle 每次现拼的表，一次调用里用完
+src/voxel_motion.h	Somebody	low	frame	每帧从物理世界重取（World::Frame）；帧间的原点搬移由 WorldMoved 让它立即作废
+src/voxel_motion.h	Somebody	high	frame	同 low
+src/voxel_motion.h	Falling	pose_	moved	下落 / 躺着的块的位置；voxel_runtime.cpp 的钩子经 Yard::Shift 调 voxel_motion.cpp 的 Falling::Shift，动着的 Havok 体随世界移
+src/voxel_motion.h	Falling	stillAt_	moved	判断“停住没有”时上次看到的位置；voxel_runtime.cpp 的钩子经 voxel_motion.cpp 的 Falling::Shift 移
+src/voxel_motion_rules.cpp	Turned	middle,axis,half	scratch	Inside 判断时一个盒子转到世界里的样子，一次调用里用完
+src/voxel_origin.h	Origin.Box	low,high	local	楼自身坐标系的包围盒
+src/voxel_render.h	DrawBody	rotation	vector	相对楼的转动
+src/voxel_render.h	DrawBody	offset	local	相对楼的位置：Yard::Table 用块和楼的位置相减，两边一起移，差不变
+src/voxel_render.h	DrawBuilding	at	frame	只在 PublishDraws 当场用来认原版模型；每张表由 Yard::Table 按楼当时的位置重做，画的时候用原版实例自己的矩阵
+src/voxel_render_logic.h	Place	q	vector	只是转动
+src/voxel_render_logic.h	Place	t	type	数学类型；存着的只有模型各件相对楼的位置，楼的位置每次由 Pose 换算
+src/voxel_render_logic.h	CullBox	low,high,centre,radius	local	跟着渲染对象自己的中心走：Hold 每次先按对象现在的中心补上它移动的量
+src/voxel_runtime.cpp	Early	point	moved	房主还没答复时先记下的命中点；本文件的钩子（VoxelShift）移
+src/voxel_runtime.cpp	Touched	point	frame	一次命中里现读的接触点，当场用完
+src/voxel_runtime.h	Placement	pose	moved	登记的楼位；voxel_runtime.cpp 的钩子移 known，经 Yard::Shift（voxel_yard.cpp）移 places_ 和 houses_ 里的
+src/voxel_selfcheck.h	SelfCheck.Line	from,to	moved	自检前后各射一次的线；voxel_runtime.cpp 的钩子经 voxel_selfcheck.cpp 的 SelfCheck::Shift 移
+src/voxel_surface.cpp	MeshConstants	rows	local	原版网格到楼自身坐标系的矩阵
+src/voxel_surface.cpp	MeshConstants	back	vector	它的逆转置，只变方向
+src/voxel_surface.h	StockMesh	toBuilding	local	网格到楼自身坐标系的矩阵，同一模型的各栋共用
+src/voxel_surface.h	ShellPiece	weights	vector	三角里的重心坐标
+src/voxel_surface.h	ShellTriangle	at	local	外壳三角的角，格子坐标系
+src/voxel_surface_plan.cpp	Double3	x,y,z	type	数学类型，工作线程里算格子坐标系的面时用
+src/voxel_surface_plan.cpp	Face4	u,v	scratch	一个格面的贴图坐标，当场用完
+src/voxel_world.cpp	Player	at	frame	每帧从房间重取；帧间的原点搬移由 WorldMoved 让它立即作废
+src/voxel_yard.cpp	Yard	low,high	local	Place 的楼自身坐标系包围盒；世界里的那份是 Place::world，由 Yard::Shift 移
+src/voxel_yard.cpp	Walk	low_,high_,pitch_	local	楼自身坐标系里的格子盒子和步长；函数里的局部对象，不跨帧
+src/voxel_yard.cpp	Yard.One	rest	local	落块的落点，只在 Planning 活着时用；Yard::Shift 丢掉整个 Planning，按新原点重算
+src/voxel_yard.cpp	Yard	start	moved	落块等工作线程做形状时的起落位置；voxel_runtime.cpp 的钩子经 Yard::Shift 移
+src/voxel_yard.cpp	Yard	target	moved	客机上房主说的位置；voxel_runtime.cpp 的钩子经 Yard::Shift 移
+src/voxel_yard.cpp	Yard	at	moved	房主替不在场的楼算的下落位置（Descent）；voxel_runtime.cpp 的钩子经 Yard::Shift 移，to 一起移
+src/voxel_yard.h	Bounds	low,high	type	包围盒类型；跨帧存着的只有 Place::world（Yard::Shift 移）
+src/voxel_yard.h	Bearing.Point	p	local	Yard::Shift 把整个 Bearing 丢掉，按新原点从头再问
+src/voxel_yard.h	Bearing	all_	local	同上：随 Bearing 丢掉重做
+src/voxel_yard.h	Bearing	at_	local	同上：随 Bearing 丢掉重做
+src/voxel_yard.h	Bearing	centre_,low_,high_	local	同上：随 Bearing 丢掉重做
+src/voxel_yard.h	Lowering.Point	p	local	随 Planning 在 Yard::Shift 里丢掉重算
+src/voxel_yard.h	Lowering	all_	local	同上：随 Planning 丢掉重做
+src/voxel_yard.h	Lowering	centre_,most_,fall_	local	同上：随 Planning 丢掉重做

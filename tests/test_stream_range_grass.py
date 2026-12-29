@@ -30,5 +30,37 @@ class RangeGrassTest(unittest.TestCase):
         self.assertTrue((abs(ground - .8) < .05).all(), ground)
 
 
+class BareGrassTest(unittest.TestCase):
+    def test_only_the_bare_ones_are_buried(self):
+        import gamedir
+        from make_map_underlay import Maps
+        game = gamedir.find()
+        if game is None:
+            self.skipTest('no game here')
+        try:
+            maps = Maps(game)
+            mac, field = maps.read_stock(streamworld.MAP_FILE), maps.read_stock('IG_HEIGEN507_2.FMB')
+            pool = streamworld.build(mac, maps.read_stock(streamworld.COLLISION_FILE), maps.read_stock(streamworld.DONOR_FMB))
+        except (OSError, TypeError) as e:
+            self.skipTest(f'no game: {e}')
+        seen = []
+
+        def bare(x, z):
+            mask = (x > -312) & (x < -77) & (z > 165) & (z < 375)
+            seen.append(mask)
+            return mask
+        was = streamworld.ground_range_plants(pool[streamworld.MAP_FILE], field)
+        now = streamworld.ground_range_plants(pool[streamworld.MAP_FILE], field, bare)
+        a, b = (np.frombuffer(streamworld.bigmap.Marc.parse(m).get('map.mapo'), 'u1') for m in (was, now))
+        mask = np.concatenate(seen)
+        self.assertGreater(mask.sum(), 100)
+        self.assertGreater((~mask).sum(), 100)
+        first = int(np.nonzero(a != b)[0][0]) & ~3
+        n = int(np.nonzero(a != b)[0][-1]) // 4 - first // 4 + 1
+        apart = np.frombuffer(a.tobytes(), '<f4', n, first) - np.frombuffer(b.tobytes(), '<f4', n, first)
+        self.assertEqual(int((np.abs(apart - streamworld.BURIED_M) < .01).sum()), int(mask.sum()))
+        self.assertEqual(int((apart != 0).sum()), int(mask.sum()))
+
+
 if __name__ == '__main__':
     unittest.main()

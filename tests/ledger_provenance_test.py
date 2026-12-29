@@ -288,7 +288,7 @@ class Underlay(Base):
         self.saved_mu = {n: getattr(map_underlay, n) for n in ('underlaid', 'verify')}
         self.built: list[str] = []
 
-        def build_map(maps, name, stats=False, clone=None, read=None, stock=None):  # noqa: ANN001, ANN202
+        def build_map(maps, name, stats=False, clone=None, read=None):  # noqa: ANN001, ANN202
             self.built.append(name)
             return OLD, NEW, map_underlay.Report()
 
@@ -327,6 +327,27 @@ class Underlay(Base):
         self.assertIn(led.disk('MAP/NW_STALE.MAD'), written)
         self.assertEqual(read(led.disk('MAP/NW_STALE.MAD')), NEW)
         self.assertEqual(fresh(self.root).owners('MAP/NW_STALE.MAD'), [mmu.OWNER])
+
+    def test_a_split_city_of_an_earlier_install_goes_back_to_stock(self) -> None:
+        """Until the voxels, a city whose buildings the installer had cut into parts had its MAC, RAB and MAD written here
+        together. Of such a map only what this install makes stays; the rest is given back, no file left behind."""
+        led = ledger.Ledger(self.root)
+        for name in ('NW_CITY', 'NW_PLAIN'):
+            for ext in ('MAC', 'RAB', 'MAD'):
+                led.put(mmu.OWNER, f'MAP/{name}.{ext}', b'split ' + ext.encode())
+        led.put('jets', 'OBJECT/KEEP.SGO', b'k')
+        plain = mmu.build_map
+
+        def build_map(maps, name, **how):  # noqa: ANN001, ANN003, ANN202 - NW_PLAIN: nothing of it is ours to write any more
+            return (OLD, OLD, map_underlay.Report()) if name == 'NW_PLAIN' else plain(maps, name, **how)
+
+        mmu.build_map = build_map
+        _written, skipped = mmu.install(self.root)
+        self.assertEqual(skipped, [])
+        folder = os.path.join(self.root, 'Mods', 'MAP')
+        self.assertEqual(sorted(os.listdir(folder)), ['NW_CITY.MAD'])
+        self.assertEqual(read(led.disk('MAP/NW_CITY.MAD')), NEW)
+        self.assertEqual(sorted(fresh(self.root).owned_by(mmu.OWNER)), ['MAP/NW_CITY.MAD'])
 
     def test_another_steps_map_underlaid_once(self) -> None:
         """Another step's map (EDF4.1's): that step leaves its file, underlaid, as it is; the next install reads the

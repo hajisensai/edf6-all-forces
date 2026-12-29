@@ -20,7 +20,7 @@ tests/autopilot/streamworld_objects_analyze.py prints a PASS / FAIL row an unkno
 --no-pack: no extra pack (model b then finds only the range map's own pack: u1 not_in_pack).
 --pack-dir DIR: the extra pack is the one already built in DIR (its <name>.MAC / .RAB / .MAD / .IDX; one pack there),
 not a cut of the stock map: generated buildings (tools/worldmap_buildings.py sample --out DIR); --b names one of its
-models (its index must list <b>.mdb, or for a generated building every part's: <b>_sK.mdb, the part list
+models (its index must list <b>.mdb, or for a generated building its part's: <b>_s0.mdb, the part list
 read from the pack's *.buildings.json).
 --row STEM@YAW,... (with --pack-dir; a generated building's slot gets `#N` parts, N from the pack's *.buildings.json;
 `sample`: the sample pack's L block at 0, the house at 30, the courtyard block at 0
@@ -29,11 +29,9 @@ and the L again at 90): model b is that row of the pack's models, each turned it
 photographed from a fixed view from the south once empty, once built and (building 0) once hit; the photos are moved
 from the game's Captures folder into DIR and judged (pylib/building_shots.py: which turn / mirror of each model the
 collision and the picture show, against the generator's frame), DIR/judged-*.png with the expected outline in green
-and the best other one in red, DIR/report.json. Exit 1 too when a slot is not judged `ok`. When building 0 is a
-generated building of storeys (the pack's <name>.STOREYS, tools/swobj_pack.py storeys_file, puts them in the storey
-collapse) the hit is an area inside its lowest storey (STOREY_HIT_Y / STOREY_HIT_R, the probe's sy / sr), photographed 0.5 / 1 / 2 s after
-(hit05 / hit10 / hit20) and judged from the collapse's lines (pylib/building_shots.py collapse: the storeys above fall
-lowest first in batches, with dust and native debris). DIR/plugin.log: the launch's whole plugin log.
+and the best other one in red, DIR/report.json. Exit 1 too when a slot is not judged `ok`. Building 0's hit is
+photographed 0.5 / 1 / 2 s after (hit05 / hit10 / hit20): it falls as the stock fells a building (the probe's buildings have
+no voxels), judged by building_shots.fell. DIR/plugin.log: the launch's whole plugin log.
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -109,28 +107,9 @@ def row_items(row: str) -> list[tuple[str, float]]:
     return out
 
 
-def pack_models(folder: str) -> dict:
-    """The `models` of the pack's `*.buildings.json` in `folder` ({} when there is none)."""
-    out: dict = {}
-    for f in sorted(os.listdir(folder)):
-        if f.endswith('.buildings.json'):
-            with open(os.path.join(folder, f), encoding='utf-8') as fh:
-                out.update(json.load(fh)['models'])
-    return out
-
-
-# The hit on building 0 when it is a generated building with storeys: an area this far over its ground point and this
-# wide, inside its lowest storey (the generator's storeys are 3 m and more: top 2.7 m), so the storeys above fall for want
-# of it (the storey collapse) rather than being hit themselves. 3 m wide at least: a smaller blast carries no "break
-# buildings" flag (0x2320FF) and an ordinary building takes no durability from it (2026-12-15 shots8: r=1.5, hp 50/50,
-# HOLD flags=0x2). Applies to the storey-registered building 0 only; model a and the rest keep r / hity's defaults.
-STOREY_HIT_Y = -0.5
-STOREY_HIT_R = 3.2
-
-
 def pack_parts(folder: str) -> dict[str, list[str]]:
-    """stem -> its parts' model names (`<stem>_sK.mdb`...) from the pack's `*.buildings.json` in `folder` (the generator's
-    list: one part a storey slab); {} when there is none (a stock model: the one part named by the stem)."""
+    """stem -> its parts' model names (`<stem>_s0.mdb`) from the pack's `*.buildings.json` in `folder` (the generator's
+    list); {} when there is none (a stock model: the one part named by the stem)."""
     out: dict[str, list[str]] = {}
     for f in sorted(os.listdir(folder)):
         if f.endswith('.buildings.json'):
@@ -237,11 +216,11 @@ def judge_shots(rows: list[str], pack_dir: str, folder: str, row: list[tuple[str
         print('shots building 0 after the hit:', report['after_hit'])
     else:
         print('shots building 0 after the hit: no damaged survey / photo logged')
-    fall = report.get('collapse')
+    fall = report.get('fall')
     if fall is not None:
-        print('shots building 0 storey collapse:', {k: v for k, v in fall.items() if k != 'why'})
+        print('shots building 0 fall:', {k: v for k, v in fall.items() if k != 'why'})
         for w in fall['why']:
-            print(f'shots storey collapse: {w}')
+            print(f'shots fall: {w}')
     for what in report.get('invalid', []):
         print(f'shots void: {what}')
     void = bool(report.get('void'))
@@ -265,19 +244,15 @@ def request(o: dict, game: str) -> tuple[str, dict[str, bytes]]:
     """(the probe's line, the extra pack's files by name) for options() `o`; the game's Root.cpk read only."""
     probe = f'probe swobj n={o["n"]} d={o["d"]} models=ab thread={o["thread"]} b={o["b"]}'
     if o['pack_dir'] and not o['row'] and o['b'] in pack_parts(o['pack_dir']):
-        probe += f' bparts={len(pack_parts(o["pack_dir"])[o["b"]])}'   # a generated building: its slab parts
+        probe += f' bparts={len(pack_parts(o["pack_dir"])[o["b"]])}'   # a generated building: its part
     if o['row']:
         probe += f' row={row_arg(o["row"], pack_parts(o["pack_dir"]))} spacing={ROW_SPACING}' + (' shot=1' if o['shots'] else '')
-        if len(pack_parts(o['pack_dir']).get(o['b'], [])) > 1:
-            probe += f' sy={STOREY_HIT_Y:g} sr={STOREY_HIT_R:g}'
     files = {}
     if o['pack']:
         # cut from the stock map before the game is touched (Root.cpk read only): the MAC (map.mapo's collision groups
         # of the model), the RAB (its .mdb files and every texture they name), the MAD (its bodies)
         if o['pack_dir']:
             pack_name, files = built_pack(o['pack_dir'], row_stems(o['row']) if o['row'] else [o['b']])
-            # the generated buildings' storeys: the probe registers them with the storey collapse
-            files[f'{pack_name}.STOREYS'] = swobj_pack.storeys_file(pack_models(o['pack_dir']))
         else:
             pack_name, files = swobj_pack.NAME, swobj_pack.build(game, model=o['b'])
         probe += f' pack={pack_name} cycles={o["cycles"]}'

@@ -42,6 +42,13 @@ def cpp(data: bytes) -> tuple[int, list[str]]:
     return r.returncode, r.stdout.splitlines()
 
 
+def byte_sum(b: bytes) -> int:
+    s = 0
+    for v in b:
+        s = (s * 31 + v) & 0xFFFFFFFF
+    return s
+
+
 def expected_lines(data: bytes) -> list[str]:
     """What the C++ --file mode prints for a valid table, from the Python reader."""
     t = swp.read(data)
@@ -50,7 +57,7 @@ def expected_lines(data: bytes) -> list[str]:
         r = swp.resources(tp)
         hull = sum(struct.unpack('<f', struct.pack('<f', c))[0] for v in tp.hull for c in v)
         lines.append(f'template {tp.name} parts={len(tp.parts)} sgo={len(tp.sgo)} '
-                     f'structure={len(tp.structure)}/{len(tp.parts) if tp.structure else 0} needs={len(r["mb"]) + len(r["hkt"])} fragment=1 '
+                     f'recipe={len(tp.recipe)}/{byte_sum(tp.recipe)} needs={len(r["mb"]) + len(r["hkt"])} fragment=1 '
                      f'hull={len(tp.hull)}/{hull:.3f}')
     for k in sorted(t.buckets):
         lines.append(f'bucket {k[0]} {k[1]} ' + ' '.join(str(p.id) for p in t.buckets[k]))
@@ -129,44 +136,37 @@ refused(lambda: swp.write([template('h17', ['x'], hull=BOX * 3)], []), 'write re
 refused(lambda: swp.write([template('hfar', ['x'], hull=((0.0, 0.0, 0.0), (2000.0, 0.0, 0.0), (0.0, 0.0, 1.0)))], []),
         'write refuses a hull point past 1000 m')
 check(swp.read(swp.write([template('h16', ['x'], hull=BOX * 2)], [])).templates[0].hull == BOX * 2, '16 hull points read back')
-check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 7,
-      'version 7; the hull count at the template header +24')
-for old in (2, 3, 4, 5):
+check(struct.unpack_from('<I', data, swp.HEAD.size + 24)[0] == 8 and struct.unpack_from('<I', data, 4)[0] == 9,
+      'version 9; the hull count at the template header +24')
+for old in (2, 3, 4, 5, 6, 7, 8):
     v2 = bytearray(data)
     v2[4:8] = struct.pack('<I', old)
-    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v5: no part rotation, v4: the parts\' offsets misread, v3: no structure, v2: no far groups)')
+    check(swp.problems(bytes(v2)) != [], f'read refuses version {old} (v8: a storeys\' structure, v7: trunks or a voxel recipe at one offset, v6: neither, v5: no part rotation either, v4: the parts\' offsets misread, v3: no structure, v2: no far groups)')
 refused(lambda: swp.write(TEMPLATES, [swp.Prop(1 << 63 | 5, 0.0, 0.0, 0.0, 0.0, 0)]), 'write refuses an id with its top bit set')
 
-# --- a storey structure (§9) ---
-def storeys(n, kind=0, edit=0):
-    sts = [((-5.0, 4.0 * k, -5.0), (5.0, 4.0 * k + 4, 5.0), (0.0, 4.0 * k + 2, 0.0), 100.0) for k in range(n)]
-    cs = [((0.0, 4.0 * k + 4, 0.0), [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)], 100.0) for k in range(n - 1)]
-    blob = bytearray(swp.storey_structure(sts, cs, [kind] * n))
-    if edit == 1:      # contact 0 upside down
-        struct.pack_into('<I', blob, 16 + n * swp.S_PART.size + 24, 2)
-    return bytes(blob)
+# --- the reserved field, a recipe and trunks ---
+def tower(n, **more):
+    return swp.Template(**{**dict(name='gen_tower', def_name='gen_tower.mosb', def_type=1, durability=300.0, record=record(),
+                                  entry_names=('', '', ''), entry_c=1000.0, sgo=b'SGO\0' + bytes(28),
+                                  parts=tuple(swp.Part(0, ('s.hkt', 's_hk.mdb', 's_hk.hkt', 's.mdb', '', '')) for _ in range(n))), **more})
 
 
-def tower(n, blob=None, kind=0):
-    return swp.Template(name='gen_tower', def_name='gen_tower.mosb', def_type=1, durability=300.0, record=record(),
-                        entry_names=('', '', ''), entry_c=1000.0, sgo=b'SGO\0' + bytes(28),
-                        parts=tuple(swp.Part(kind, ('s.hkt', 's_hk.mdb', 's_hk.hkt', 's.mdb', '', '')) for _ in range(n)),
-                        structure=storeys(n, kind) if blob is None else blob)
-
-
-sdata = swp.write([tower(6)], [swp.Prop(11, 10.0, 0.0, 10.0, 0.0, 0)])
-check(swp.problems(sdata) == [] and swp.read(sdata).templates[0].structure == storeys(6), 'a 6-storey structure reads back')
-check(struct.unpack_from('<I', sdata, swp.HEAD.size + 28)[0] == len(storeys(6)), 'its size at the template header +28')
-refused(lambda: swp.write([tower(6, storeys(5))], []), 'write refuses a structure of other parts than the template')
-refused(lambda: swp.write([tower(4, storeys(4, edit=1))], []), 'write refuses a contact that is not k carrying k + 1')
-refused(lambda: swp.write([tower(4, storeys(4, kind=2), kind=0)], []), 'write refuses a mode not the part kind')
-refused(lambda: swp.write([tower(4, storeys(4, kind=2), kind=2)], []), 'write refuses a type-2 storey (not a shell)')
-refused(lambda: swp.write([tower(4, storeys(4) + b'\0')], []), 'write refuses a byte past the model')
+sdata = swp.write([tower(1, recipe=b'recipe!')], [swp.Prop(11, 10.0, 0.0, 10.0, 0.0, 0)])
+check(swp.read(sdata).templates[0].recipe == b'recipe!', 'a voxel recipe reads back')
+bdata = swp.write([tower(1, recipe=b'recipe!', stems=((1.0, -2.0, 0.25), (0.5, 4.0, 0.5))), tower(3, name='gen_after')],
+                  [swp.Prop(11, 10.0, 0.0, 10.0, 0.0, 0), swp.Prop(12, 20.0, 0.0, 10.0, 0.0, 1)])
+both = swp.read(bdata).templates
+check(swp.problems(bdata) == [] and both[0].recipe == b'recipe!' and both[0].stems == ((1.0, -2.0, 0.25), (0.5, 4.0, 0.5)) and
+      both[1] == tower(3, name='gen_after'), 'trunks and a voxel recipe in one template read back, and the next one after them')
 if CHECKER:
-    rc, out = cpp(sdata)
-    check(rc == 0 and out == expected_lines(sdata), 'C++ reads the structure the same (its size, its 6 parts)')
-    if out != expected_lines(sdata):
-        print('  C++:   ', out, '\n  Python:', expected_lines(sdata))
+    check(cpp(bdata) == (0, expected_lines(bdata)), 'C++ reads a template with both the same')
+refused(lambda: swp.write([tower(1, recipe=bytes(swp.MOST_RECIPE + 1))], []), 'write refuses a recipe too long')
+bent = bytearray(sdata)
+check(struct.unpack_from('<I', bent, swp.HEAD.size + 28)[0] == 0, 'the template header\'s reserved field (+28) is 0')
+struct.pack_into('<I', bent, swp.HEAD.size + 28, 16)
+check(any('reserved' in w for w in swp.problems(bytes(bent))), 'read refuses anything else in it')
+if CHECKER:
+    check(cpp(bytes(bent))[0] != 0, 'and so does C++')
 
 # --- far groups (§8) ---
 FAR_T = swp.Template(name='far_a', def_name='far_a.mosb', def_type=1, durability=1000.0, record=record(),
@@ -308,21 +308,15 @@ donor_t = template('donor', ['dn_main'], 'dn_gr', hull=())
 donor_t = swp.Template(**{**donor_t.__dict__, 'parts': (swp.Part(**{**donor_t.parts[0].__dict__, 'kind': 0, 'rot': (0.0, 1.0, 0.0, 0.0), 'mode': 6}),)})   # the stock donor's kind: a type-0 shell
 
 
-def building_row(stem, slabs, w=10.0, d=8.0, storey=3.0):
-    """A JSON v3 model row: a part a slab (names, y range) and, from two slabs, the storeys / contacts."""
-    parts = [{'mdb': f'{stem}_s{k}.mdb', 'hkt': f'{stem}_s{k}.hkt', 'hk_mdb': f'{stem}_s{k}_hk.mdb',
-              'hk_hkt': f'{stem}_s{k}_hk.hkt', 'y0': k * storey, 'y1': (k + 1) * storey} for k in range(slabs)]
-    st = {'storeys': [{'lo': [-w / 2, k * storey, -d / 2], 'hi': [w / 2, (k + 1) * storey, d / 2],
-                       'centre': [0.0, (k + 0.5) * storey, 0.0], 'mass': w * d * storey} for k in range(slabs)],
-          'contacts': [{'spot': [0.0, (k + 1) * storey, 0.0], 'poly': [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]],
-                        'area': w * d} for k in range(slabs - 1)]}
-    return {'pack': 'P', 'lod': '', 'parts': parts, 'structure': st if slabs > 1 else None,
-            'size': [w, slabs * storey, d]}
+def building_row(stem, height, w=10.0, d=8.0):
+    """A JSON v3 model row: the building's one part."""
+    return {'pack': 'P', 'lod': '', 'parts': [{'mdb': f'{stem}_s0.mdb', 'hkt': f'{stem}_s0.hkt', 'hk_mdb': f'{stem}_s0_hk.mdb', 'hk_hkt': f'{stem}_s0_hk.hkt'}],
+            'size': [w, height, d], 'voxel': stem.encode().hex()}
 
 
 site = {'format': bld.FORMAT, 'version': bld.VERSION, 'block_m': 1024.0, 'packs': ['P'],
-        'models': {'bm_0': building_row('bm_0', 3, 10.0), 'bm_1': building_row('bm_1', 1, 11.0),
-                   'bm_2': building_row('bm_2', 2, 12.0)},
+        'models': {'bm_0': building_row('bm_0', 9.0, 10.0), 'bm_1': building_row('bm_1', 3.0, 11.0),
+                   'bm_2': building_row('bm_2', 6.0, 12.0)},
         'blocks': [{'cx': 0, 'cz': -1, 'objects': [
             {'id': '00000000000000a1', 'model': 'bm_0', 'pos': [10.0, 5.0, -20.0], 'yaw_deg': 90.0, 'dy': 1.25, 'durability': 500.0},
             {'id': '7fffffff00000002', 'model': 'bm_1', 'pos': [30.0, 0.0, -40.0], 'yaw_deg': -270.0, 'dy': 0.0, 'durability': 600.0},
@@ -336,9 +330,12 @@ wood = {**site, 'models': {k: {**m, 'small': True, 'trunks': [[1.0, -2.0, 0.3], 
 check(all(t.def_type == small_t.def_type and t.sgo == small_t.sgo for t in bld.convert(wood, donors)[0]), 'a small object\'s row: the small donor\'s type and SGO')
 wts, wps, _ = bld.convert(wood, donors)
 back = swp.read(swp.write(wts, wps)).templates
-check(all([[round(v, 5) for v in s] for s in t.stems] == [[1.0, -2.0, 0.3], [0.5, 4.0, 0.25]] for t in back) and all(t.structure == w.structure for t, w in zip(back, wts)),
+check(all([[round(v, 5) for v in s] for s in t.stems] == [[1.0, -2.0, 0.3], [0.5, 4.0, 0.25]] for t in back),
       'its trunks are in the table')
 check(not any(t.stems for t in bld.convert(site, donors)[0]), 'a building has none')
+check([t.recipe for t in bld.convert(site, donors)[0]] == [b'bm_0', b'bm_1', b'bm_0', b'bm_2'] and not any(t.recipe for t in wts), 'every building has its voxel recipe, a small object none')
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_1': {k: v for k, v in site['models']['bm_1'].items() if k != 'voxel'}}}, donors),
+        'convert refuses a building without its voxel recipe')
 refused(lambda: bld.convert({**site, 'models': {k: {**m, 'small': True} for k, m in site['models'].items()}}, donors), 'convert refuses a small object without trunks')
 refused(lambda: swp.write([swp.Template(**{**TEMPLATES[0].__dict__, 'stems': ((0.0, 0.0, 0.0),)})], []), 'write refuses a trunk of no width')
 bts, bps, bfs = bld.convert(site, donors)
@@ -346,22 +343,18 @@ check(all(t.def_type == donor_t.def_type for t in bts), 'a building\'s row: the 
 check([t.name for t in bts] == ['bm_0', 'bm_1', 'bm_0.d2', 'bm_2'], 'a template per (model, durability), names unique')
 check(all(t.entry_names == ('', '', '') and t.sgo == donor_t.sgo and t.record == donor_t.record for t in bts),
       'no _gr, the donor\'s SGO and record')
-check([len(t.parts) for t in bts] == [3, 1, 3, 2], 'a part a slab')
-check([bool(t.structure) for t in bts] == [True, False, True, True], 'a structure from two slabs, none for one')
-check(all(swp.structure_problems(t.structure, t.parts) == [] for t in bts if t.structure), 'the structures are valid')
+check([len(t.parts) for t in bts] == [1, 1, 1, 1], 'one part a building')
 check(all(p.v3 == (0.0, 0.0, 0.0) and p.v4 == donor_t.parts[0].v4 and not p.names[swp.P_LOD1] and not p.names[swp.P_LOD2] for t in bts for p in t.parts),
-      'every slab stands where its mesh has it, whatever the donor\'s offset; the donor\'s v4 kept, no LOD')
-check(swp.resources(bts[0]) == {'mb': [f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')],
-                                'hkt': [f'bm_0_s{k}{h}.hkt' for k in range(3) for h in ('', '_hk')]}
-      or sorted(swp.resources(bts[0])['mb']) == sorted(f'bm_0_s{k}{h}.mdb' for k in range(3) for h in ('', '_hk')),
-      'each part names its slab\'s model, key and _hk debris pair')
+      'the part stands where its mesh has it, whatever the donor\'s offset; the donor\'s v4 kept, no LOD')
+check(swp.resources(bts[0]) == {'mb': ['bm_0_s0.mdb', 'bm_0_s0_hk.mdb'], 'hkt': ['bm_0_s0.hkt', 'bm_0_s0_hk.hkt']},
+      f'the part names its model, key and _hk debris pair: {swp.resources(bts[0])}')
 check(bts[1].hull[2] == (5.5, 0.0, 4.0) and bts[1].hull[4][1] == 3.0, 'the hull the size box round the origin')
 check([p.id for p in bps] == [0xa1, 0x7fffffff00000002, 0xa3, 0xa4, 0xb1] and all(p.id < swp.ID_TOP for p in bps),
       'ids the hex, the top bit clear')
 refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'lod': 'bm_0_lod.mdb'}}}, donors),
-        'convert refuses a LOD on a slab model')
-refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'structure': None}}}, donors),
-        'convert refuses a many-slab model without structure')
+        'convert refuses a LOD on a building')
+refused(lambda: bld.convert({**site, 'models': {**site['models'], 'bm_0': {**site['models']['bm_0'], 'parts': 2 * site['models']['bm_0']['parts']}}}, donors),
+        'convert refuses a building in several parts (a table from before the voxels)')
 refused(lambda: bld.convert({**site, 'version': 2}, donors), 'convert refuses an older table')
 check(abs(bps[0].yaw - math.pi / 2) < 1e-9 and abs(bps[1].yaw - math.pi / 2) < 1e-9 and abs(abs(bps[2].yaw) - math.pi) < 1e-9
       and abs(bps[4].yaw + math.radians(1)) < 1e-9, 'yaw in radians, wrapped into [-pi, pi]')

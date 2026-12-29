@@ -681,6 +681,7 @@ class Gate:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.state = Gate.OPEN
+        self.pid: int | None = None              # the EDF6.exe the run itself started: the only one its `during` may end
 
     def end(self, state: int, then: Callable[[], None] | None = None) -> None:
         """At least `state` from now on, and `then` (the quit command) done under the same lock."""
@@ -937,6 +938,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                                  *([cycle_command(*cycle)] if cycle else [])]))
         try:
             started = launch(game)
+            gate.pid = getattr(started, 'pid', None)
         except gamelaunch.LaunchFailed as e:
             print('the game did not start:', e)
             return 1

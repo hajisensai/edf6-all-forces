@@ -351,7 +351,7 @@ class MapResults(unittest.TestCase):
         self.addCleanup(mmu._MAPS.clear)
         self.addCleanup(self.tmp.cleanup)
 
-    def build_map(self, maps, name, stats=False, clone=None, read=None, stock=None):
+    def build_map(self, maps, name, stats=False, clone=None, read=None):
         self.builds.append(name)
         mad, mac = read(f'{name}.MAD'), read(f'{name}.MAC')
         rep = self.mu.Report(pieces=[self.mu.PieceReport('m1', samples=3, memory=4096, note='a note'),

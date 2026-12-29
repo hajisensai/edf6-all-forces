@@ -15,13 +15,11 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                standing within MOST_JUMP_SETTLE_MS of it (missing_ms); one cut by the next jump sooner is a note;
   - walk       asked for (`probe swprops walk=N`, the runner's default): soldiers were sent across standing props, all of them
                got to the other side, and no point of a path they followed, nor they, came inside an outline (inside=0);
-  - stand      with storeys=1: every building of storeys standing near the start (SWPTEST stand) has a collision body for each of its
-               parts, in the world, fixed, at its own place in the table;
-  - layers     with storeys=1: every collision layer's ray at that building's walls meets what the game's layer table says, and a body of a
-               system group is met or passed by the group's rules (SWPTEST side / groups: world_fit.py);
-  - storeys    asked for (`probe swprops storeys=1`, the runners' with a real place): one standing building of storeys hit in its
-               lowest one falls storey by storey (building_shots.fall: the batches from the lowest up, dust, the stock's own
-               pieces) and its state is recorded for the room (SWPROP state); no building to hit fails;
+  - stand      with layers=1 (the runners' with a real place): every building with voxels standing near the start (SWPTEST stand) has a
+               collision body for each of its parts, in the world, fixed, at its own place in the table;
+  - layers     with layers=1: every collision layer's ray at the walls of one such building meets what the game's layer table says, and
+               a body of a system group is met or passed by the group's rules (SWPTEST side / groups: world_fit.py); no building to ask
+               at (SWPTEST layers id=0) fails. How a building breaks is the voxel stages' (bigworld_voxel.py);
   - far        with far groups in the table, some far model attached (SWPROP far in); none of a group attached after a
                member's destroyed event (a marked group keeps its singles in their end state: docs §8.3);
   - frames     each SWPTEST frames window's p99 after the first at most MOST_FRAME_P99_MS. Over it never passes: it fails when it is the
@@ -58,9 +56,6 @@ docs/streamworld-props.md §7): the SWRUN racetrack (src/streamworld.cpp) recycl
                of +1.30 MB over a commit that went 9388.7 -> 9390.9 MB in five laps: a two-lap change cancels the swing). Where every lap
                tells the heap's free room (heap=, heap_commit=) that holds for what is in use, and the commit may have grown on the way as
                long as it has levelled off: the median over the later half of the laps is within it too;
-  - registrations  every SWPROP summary: the structure registrations (regs=) as many as the id index's (reg_ids=), none
-               without its near item (reg_orphans=0), the collapse states (collapse_states=: they go with their
-               registration, BuildingRecordGone) at most regs + probe_regs + STOCK_COLLAPSES (the map's own buildings);
   - stuck      the last SWPROP summary with stuck=0.
 
   python tests/autopilot/streamworld_props_analyze.py LOG     (the run script calls analyze() itself)
@@ -69,7 +64,6 @@ from __future__ import annotations
 
 import sys
 
-import building_shots
 import streamworld_analyze as base
 import world_fit
 
@@ -91,7 +85,7 @@ MOST_AGAINST = 0.2       # of the windows there, those over it (this one among t
 MOST_OURS = 0.01         # of the slow frames' time: held by, seen beside or possibly beside the plugin's workers
 LEAST_IN_WORLD = 0.9
 MOST_LAP_MEDIAN_MB = 1.0
-STOCK_COLLAPSES = 64   # the map's own buildings with a collapse state (hit ones; the racetrack hits none of its own)
+
 # Lap-to-lap changes the memory is judged from (12 laps). A step of one lap is in two of the two-lap changes: a median of them is not its
 # doing from five on, the later half has five from nine two-lap changes on, and those are ten one-lap ones. Fewer say nothing either way.
 LEAST_LAPS = 10
@@ -217,40 +211,24 @@ def analyze(rows: list[str]) -> dict:
                 why.append(f'{p.get("points")} path points judged for {n} walkers')
             notes.append(f'{p.get("arrived")} of {n} walkers got round a prop, {p.get("inside")} of {p.get("points")} path points in an outline')
 
-    # --- a building of storeys hit in its lowest one ---
-    if any(p.get('storeys') for p in _rows(rows, 'SWPTEST start')):
+    # --- the buildings stand, and the layers at one's walls ---
+    if any(p.get('layers') for p in _rows(rows, 'SWPTEST start')):
         stand = _rows(rows, 'SWPTEST stand', 'buildings=')
         if not stand or not stand[-1].get('buildings'):
-            why.append('no building of storeys looked at where it stands (no SWPTEST stand)')
+            why.append('no building looked at where it stands (no SWPTEST stand)')
         else:
             p = stand[-1]
             if p.get('lacking', 1) or not p.get('bodies', 0) >= p.get('parts', 0) >= p['buildings']:
                 each = [f'id {x.get("id")} ({x.get("template")}) {x.get("with_body")} of {x.get("parts")}' for x in _rows(rows, 'SWPTEST stand lacks')]
-                why.append(f'{p.get("lacking")} of {p["buildings"]} buildings of storeys with fewer collision bodies than parts: ' + '; '.join(each))
+                why.append(f'{p.get("lacking")} of {p["buildings"]} buildings with fewer collision bodies than parts: ' + '; '.join(each))
             why += [f'{p[k]} {what} (of {p.get("bodies")} bodies, {p["buildings"]} buildings; the furthest {p.get("most_off")} m, id {p.get("worst")})'
                     for k, what in (('away', 'buildings stand away from their place in the table'), ('not_added', 'collision bodies the world has not let in'),
                                     ('not_fixed', 'collision bodies that are not fixed')) if p.get(k, 1)]
-            notes.append(f'{p["buildings"]} buildings of storeys stand at their place, {p.get("bodies")} bodies')
+            notes.append(f'{p["buildings"]} buildings stand at their place, {p.get("bodies")} bodies')
             why += world_fit.sides(rows) + world_fit.groups(rows)
-        at = next((i for i, r in enumerate(rows) if 'SWPTEST storeys id=' in r), None)
-        h = parse(rows[at], 'SWPTEST storeys') if at is not None else None
-        if at is None or not h:
-            why.append('no building of storeys was hit (no SWPTEST storeys)')
-        elif not h.get('hit') or not h.get('registered'):
-            why.append('no building of storeys was hit: ' + rows[at].partition(' ')[2])
-        else:
-            # The probe hits again before another wall when nothing came of the first hit: what follows is not the first's fall.
-            second = next((i for i in range(at + 1, len(rows)) if 'SWPTEST storeys again' in rows[i]), None)
-            came = building_shots.fall(rows[:second], at, str(h['record']), h['parts'])
-            if second is not None:
-                inner = building_shots.fall(rows, second, str(h['record']), h['parts'])
-                why.append(f'building id {h["id"]}: nothing came of the hit at its wall, hit again at another it '
-                           + ('fell' if inner['cracks'] else 'did not fall either') + ' (BLAST / BUILDING HIT rows say where the hit went)')
-            why += [f'building id {h["id"]} ({h["parts"]} storeys), its lowest storey hit: {w}' for w in came['why']]
-            if not any(f.get('id') == h['id'] for f in _rows(rows[at:], 'SWPROP state')):
-                why.append(f'building id {h["id"]}: its fall was never recorded (no SWPROP state)')
-            notes.append(f'building id {h["id"]} of {h["parts"]} storeys fell in {came["cracks"]} batches, {came["releases"]} came loose, '
-                         f'{came["debris_pieces"]} native pieces')
+        asked = _rows(rows, 'SWPTEST layers')
+        if not asked or not asked[-1].get('id'):
+            why.append('the collision layers were asked at no building: ' + next((r for r in rows if 'SWPTEST layers' in r), 'no SWPTEST layers'))
 
     # Rows in order with their index, to pair what came after what.
     indexed = list(enumerate(rows))
@@ -410,20 +388,6 @@ def analyze(rows: list[str]) -> dict:
     for m in summaries:
         if m.get('obstacles_in', 0) - m.get('obstacles_out', 0) != m.get('obstacles_live', 0):
             why.append(f'obstacles in {m.get("obstacles_in")} - out {m.get("obstacles_out")} != held {m.get("obstacles_live")}')
-    # --- registrations ---
-    for m in summaries:
-        if 'regs' not in m:
-            why.append('a SWPROP summary without its registration counts (regs=)')
-            break
-        regs, probe = m.get('regs', 0), m.get('probe_regs', 0)
-        if m.get('reg_ids') != regs:
-            why.append(f'registrations {regs} != the id index\'s {m.get("reg_ids")}')
-        if m.get('reg_orphans') != 0:
-            why.append(f'{m.get("reg_orphans")} registrations without their item (reg_orphans)')
-        if m.get('collapse_states', 0) > regs + probe + STOCK_COLLAPSES:
-            why.append(f'collapse states {m.get("collapse_states")} > registrations {regs} + {probe} + {STOCK_COLLAPSES}')
-    if summaries and 'regs' in summaries[-1]:
-        notes.append(f'registrations at the end {summaries[-1]["regs"]}, collapse states {summaries[-1].get("collapse_states")}')
     registered = summaries[-1].get('obstacles_in', 0) if summaries else 0
     if registered <= 0:
         why.append('no obstacle registered (SWPROP summary obstacles_in=)')

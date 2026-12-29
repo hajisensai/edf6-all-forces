@@ -1,6 +1,6 @@
 """Read-only audit: which draw group a building body's record is filed in, and which group every later lookup reads,
 against the MAPO mode phases the plugin writes through Preload_Structure's ctor (src/building_structure_runtime.cpp
-ApplyPreloadModes / PreloadBodyModes / PreloadBuildRecords / PreloadRegisterGroups, src/building_structure_data.h
+ApplyPreloadModes / PreloadBodyModes / PreloadBuildRecords / PreloadRegisterGroups, src/building_parts.h
 PreloadMode).
 
 The crash (2026-12-07, #114-#116; RM015 NW_DANTI01 placement 13): EDF.dll+0x170B62 reading 0x24 on the first hit of a
@@ -108,20 +108,14 @@ assert data(LOOKUP, 0x3C) == bytes.fromhex(
     '488b8210010000' '4c8bc1' '4885c0' '7508' '488d81c0000000' 'c3'
     '0fb608' '83e901' '7415' '83f902' '7408' '498d80c0000000' 'c3' '498d8080010000' 'c3' '498d8040020000' 'c3'), \
     'rec+0x110 null: +0xC0; byte 1: +0x240; 3: +0x180; else +0xC0'
+# The collapse (slot 14) ends with the root's release. A split building's root has no body and 0x1432E0 lets nothing go of such a record,
+# so what the hit did not meet would stand on: RootCollapse, in its place, lets it go (src/building_split_whole.h).
+assert data(0x14364D, 7) == bytes.fromhex('4c8b8300030000') and call_at(0x143664) == 0x1432E0, 'slot 14: the root, preload+0x300'
+assert call_at(0x143325) == 0x17E7A0 and data(0x17E7A0, 15) == bytes.fromhex('488b8998000000' '4885c9' '7503' '32c0' 'c3'), \
+    'a record without a body (+0x98) is not let go'
+runtime = (ROOT / 'src/building_structure_runtime.cpp').read_text(encoding='utf-8')
+assert 'RedirectCall(image+0x143664,image+kRelease,reinterpret_cast<void*>(&RootCollapse)' in runtime
 assert data(0x142F11, 5)[0] == 0xE8 and call_at(0x142F11) == 0x170B50, 'the body hit reads the slot (0x170B62)'
-
-# --- The durability of a split building (the gate in PartHit): 0x142E70 asks slot 16 (0x1432A0: the hit misses the
-# root record preload+0x300) and then walks the part records instead of jumping to 0x1267A0, the only place the hit is
-# charged to the HP before 0x126EF0 weighs it. A split building's hits do not reach the root, so the plugin charges it.
-VT = 0x176B818
-assert struct.unpack_from('<Q', pe.get_memory_mapped_image(), VT + 8 * 16)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x1432A0
-assert data(0x142E8A, 8) == bytes.fromhex('ff9080000000' '84c0') and data(0x142E92, 2) == bytes.fromhex('0f84')
-assert data(0x142F7C, 1) == b'\xe9' and 0x142F7C + 5 + struct.unpack('<i', data(0x142F7D, 4))[0] == 0x1267A0
-assert data(0x1268C1, 4) == bytes.fromhex('f6456001'), 'flag 0x01 charges'
-assert data(0x1268D1, 21) == bytes.fromhex('488b87c8010000' '8b08' 'b801000000' 'd3e0' '83e074' '84c0'), 'or type mask 0x74'
-assert data(0x1268F5, 39) == bytes.fromhex('f30f10bf9c010000' '0f57c0' '0f28f7' 'f30f5c7550' 'f30f5ff0' 'f30f5db798010000'
-                                           'f30f11b79c010000'), 'HP = min(max(HP - damage, 0), +0x198)'
-assert call_at(0x126922) == 0x126EF0, 'then the decision'
 
 # Establish why a radius-2 area hit can carry bit 1 (0x02) alone, and check the independent
 # writers before drawing conclusions about an observed source. Static game data only.
@@ -158,14 +152,7 @@ for hook, phase in (('PreloadBodyModes', 'kRecords'), ('PreloadBuildRecords', 'k
                     ('PreloadRegisterGroups', 'kBuilt')):
     body = re.search(rf'__fastcall {hook}\(.*?\n\}}', rt, re.S).group(0)
     assert f'PreloadPhase::{phase}' in body, hook
-hit = re.search(r'void __fastcall PartHit\(.*?\n\}', rt, re.S).group(0)
-assert hit.index('firing->Charge();') < hit.index('image+kDecision'), 'PartHit charges the HP before it asks 0x126EF0'
-charge = re.search(r'void Charge\(\) \{(.*?)\n    \}', rt, re.S).group(1)
-motion = (ROOT / 'src' / 'building_voxel_motion.h').read_text(encoding='utf-8')
-gate = re.search(r'bool ChargesDurability\(.*?\n\}', motion, re.S).group(0)
-assert '0x74u' in gate and 'flags&1u' in gate, gate
-assert 'ChargesDurability(flags,' in charge and '0x19c' in charge and '0x198' in charge, charge
-data_h = (ROOT / 'src' / 'building_structure_data.h').read_text(encoding='utf-8')
+data_h = (ROOT / 'src' / 'building_parts.h').read_text(encoding='utf-8')
 assert re.search(r'return phase==PreloadPhase::kLayers \? authored : BodyMode\(authored,separate\);', data_h)
 print('building preload audit: records filed by the byte at 0x158D40 (1 +0x240, 3 +0x180, else +0xC0), layers read '
       'it at 0x157B99, every exit registers at 0x158797, lookups 0x1594E0 read it live; plugin restores the body mode '

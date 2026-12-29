@@ -8,6 +8,7 @@ DLL (BC7): the built-in three-building pack is built and validated (every object
 its own pack through the indexes; the MAD bodies read back), and a missing pack is caught."""
 from __future__ import annotations
 
+import copy
 import math
 import os
 import sys
@@ -139,11 +140,11 @@ class Geometry(unittest.TestCase):
     def test_winding_and_shape(self) -> None:
         for fp in bg.sample_footprints():
             p = bg.place(fp, 'eu', None)
-            for lod in (False, True):
-                for part in bg.model_parts(p.shape, lod=lod):
+            for of in (bg.model_parts, bg.far_parts):
+                for part in of(p.shape):
                     P, N, T = part.pos.astype(float), part.nrm.astype(float), part.tris
                     c = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
-                    self.assertTrue((np.einsum('ij,ij->i', c, N[T[:, 0]]) > 0).all(), f'{fp.key} {part.tex} {lod}')
+                    self.assertTrue((np.einsum('ij,ij->i', c, N[T[:, 0]]) > 0).all(), f'{fp.key} {part.tex} {of.__name__}')
             parts = bg.model_parts(p.shape)
             pos = np.concatenate([q.pos for q in parts])
             self.assertAlmostEqual(float(pos[:, 1].max()), p.height, places=4)
@@ -221,7 +222,7 @@ class Geometry(unittest.TestCase):
         self.assertAlmostEqual(float(bed(p.centre[:1], p.centre[1:])[0]) + p.dy, p.ground, places=3)
         import building_far
         g = building_far.groups([p], bg.block_of, bed)[0]
-        low = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
+        low = building_far.merged_parts(g, bg.far_parts)
         self.assertAlmostEqual(min(float(q.pos[:, 1].min()) for q in low), -p.shape.skirt, places=4,
                                msg='the far model reaches as deep as the near one')
 
@@ -318,7 +319,7 @@ class Far(unittest.TestCase):
         self.assertAlmostEqual(g.pos[0], xs[:, 0].mean(), places=3)
         self.assertAlmostEqual(g.pos[2], xs[:, 2].mean(), places=3)
         self.assertEqual((g.pos[1], g.dy), (5.0, 1.0), "y is the lowest member's, dy it over the ground at the centroid")
-        parts = building_far.merged_parts(g, lambda s: bg.model_parts(s, lod=True))
+        parts = building_far.merged_parts(g, bg.far_parts)
         pos = np.concatenate([q.pos for q in parts]).astype(np.float64)
         self.assertAlmostEqual(float(pos[:, 1].min()), -building_far.FAR_SKIRT, places=4)
         for p in ps:                     # every member's footprint corner is a vertex of the low model (world - group)
@@ -330,8 +331,32 @@ class Far(unittest.TestCase):
                 d = np.hypot(pos[:, 0] - (wx - g.pos[0]), pos[:, 2] - (wz - g.pos[2]))
                 self.assertLess(float(d.min()), 1e-3)
         n = sum(len(q.tris) for q in parts)
-        self.assertEqual(n, sum(len(q.tris) for p in ps for q in bg.model_parts(p.shape, lod=True)))
+        self.assertEqual(n, sum(len(q.tris) for p in ps for q in bg.far_parts(p.shape)))
         self.assertLess(building_far.diagonal(g), building_far.FAR_DIAG_MAX)
+
+    def test_roofs_are_those_near(self) -> None:
+        """2026-12-24, Prague's red roofs jagged from afar: each was a flat lid over its house at half its roof's height, its corners cut to 1 m and
+        its courtyard closed, so that neighbours' lids lay in each other and the courtyards were roofed."""
+        import building_far
+        yard = bg.sample_footprints()[2]
+        hipped = bf.normalise(bf.Footprint('osm:L', np.array([(0, 0), (12, 0), (12, 6), (6, 6), (6, 11), (0, 11)], np.float64), [], 6.0, 'flat', 0.0, 2, 'house', None, 'osm'), bf.Stats())
+        for fp, roof in ((hipped, 'hipped'), (yard, 'flat')):
+            p = bg.place(fp, 'jp', None)
+            self.assertEqual(p.shape.roof, roof)
+            g = building_far.groups([p], bg.block_of)[0]
+            c, s = math.cos(math.radians(p.yaw_deg())), math.sin(math.radians(p.yaw_deg()))
+            for tex in {p.shape.roof_tex, bg.facade_tex(p.shape)}:
+                near = next(q for q in bg.model_parts(p.shape) if q.tex == tex)
+                got = next(q for q in building_far.merged_parts(g, bg.far_parts) if q.tex == tex)
+                want = near.pos.astype(np.float64)
+                want[want[:, 1] <= 1e-6, 1] -= max(building_far.FAR_SKIRT, p.shape.skirt)
+                want = np.stack([want[:, 0] * c + want[:, 2] * s, want[:, 1], want[:, 2] * c - want[:, 0] * s], 1) + np.array(p.pos()) - np.array(g.pos)
+                self.assertTrue(np.array_equal(got.tris, near.tris))
+                self.assertLess(float(np.abs(got.pos - want).max()), 1e-3)
+        hole = p.shape.holes()[0].mean(0)
+        roof_ = next(q for q in bg.far_parts(p.shape) if q.tex == p.shape.roof_tex)
+        flat = roof_.pos[:, [0, 2]].astype(np.float64)[roof_.tris] * (1, -1)
+        self.assertFalse(any(bf.point_in_ring(hole, t) for t in flat), 'the courtyard is open')
 
     def test_cut_by_block_and_size(self) -> None:
         import building_far
@@ -368,6 +393,11 @@ class Merge(unittest.TestCase):
             self.assertAlmostEqual(p.shape.height / bg.STOREY_M, round(p.shape.height / bg.STOREY_M), places=6)
 
 
+def _bytes(res) -> dict:  # noqa: ANN001
+    """The packs' files and the models' voxel recipes."""
+    return {**{n: d for p in res.packs for n, d in p.files.items()}, **{n: m['voxel'] for n, m in res.table['models'].items() if 'voxel' in m}}
+
+
 @unittest.skipUnless(GAME and _native(), 'needs the game (the collision donor) and build/pylib/edf6cmpl.dll (BC7)')
 class Packs(unittest.TestCase):
     @classmethod
@@ -393,6 +423,10 @@ class Packs(unittest.TestCase):
         self.assertEqual(bg.validate(self.res), [])
         self.assertEqual(bg.validate(self.two), [])
         self.assertEqual(len(self.two.packs), 2, 'the sample spans two stream blocks')
+        bare = copy.deepcopy(self.res)
+        stem = next(iter(bare.table['models']))
+        del bare.table['models'][stem]['voxel']
+        self.assertEqual(bg.validate(bare), [f'{stem}: no voxel recipe'])
 
     def test_far(self) -> None:
         self.assertEqual(bg.validate(self.far), [])
@@ -422,7 +456,7 @@ class Packs(unittest.TestCase):
         gen = bg.Generator('sample', 'EDF6BLD_DET', 'jp', {}, ground, donor, log=lambda *_: None, far=True)
         for fp in fps:
             gen.add(fp)
-        want = {n: d for p in gen.build().packs for n, d in p.files.items()}
+        want = _bytes(gen.build())
 
         def no(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
             raise AssertionError('not the same on every machine')
@@ -430,13 +464,13 @@ class Packs(unittest.TestCase):
         with mock.patch.multiple(math, sin=no, cos=no, atan2=no, hypot=no, pow=no), \
              mock.patch.multiple(np, dot=no, matmul=no, sin=no, cos=no, hypot=no, einsum=no, power=no), \
              mock.patch.object(np.linalg, 'norm', lambda x, *a, **k: norm(x, *a, **k) if 'axis' in k else no()):
-            again = {n: d for p in gen.build().packs for n, d in p.files.items()}
+            again = _bytes(gen.build())
         self.assertEqual(again, want)
         code = ('import sys, pickle, hashlib; sys.path[:0] = sys.argv[3:]; import test_worldmap_buildings as t\n'
                 'placed, groups, donor = pickle.load(open(sys.argv[1], "rb"))\n'
                 'g = t.bg.Generator("sample", "EDF6BLD_DET", "jp", {}, None, donor, log=lambda *_: None, far=True)\n'
                 'g.placed = placed; g.groups = groups\n'
-                'pickle.dump({n: d for p in g.build().packs for n, d in p.files.items()}, open(sys.argv[2], "wb"))\n')
+                'pickle.dump(t._bytes(g.build()), open(sys.argv[2], "wb"))\n')
         import pickle
 
 
@@ -455,16 +489,15 @@ class Packs(unittest.TestCase):
         idx = map_pack_index.read(pk.files['EDF6BLDPK_TEST.IDX'])
         stems = sorted(pk.models)
         pk_rows = self.res.table['models']
-        self.assertEqual(len(stems), 3)
+        self.assertEqual(len(stems), 4)
         for s in stems:
             row = pk_rows[s]
-            self.assertGreaterEqual(len(row['parts']), 1)
-            for k, pt in enumerate(row['parts']):                      # a part a slab, each its own four files
-                self.assertEqual(pt['mdb'], f'{s}_s{k}.mdb')
-                for item in (('mb', pt['mdb']), ('hkt', pt['hkt']), ('mb', pt['hk_mdb']), ('hkt', pt['hk_hkt'])):
-                    self.assertIn(item, idx)
+            pt, = row['parts']                                          # the whole building, with its broken model
+            self.assertEqual(pt['mdb'], f'{s}_s0.mdb')
+            for item in (('mb', pt['mdb']), ('hkt', pt['hkt']), ('mb', pt['hk_mdb']), ('hkt', pt['hk_hkt'])):
+                self.assertIn(item, idx)
             for item in (('mb', f'{s}.mdb'), ('mb', f'{s}_lod.mdb'), ('hkt', f'{s}.hkt')):
-                self.assertNotIn(item, idx, 'no whole-building model, LOD or collision any more')
+                self.assertNotIn(item, idx, 'no other model, LOD or collision')
             self.assertTrue(s.startswith(pk.prefix))
             self.assertLess(len(s), 40)
         self.assertTrue(all(n.startswith(pk.prefix) for k, n in idx if k == 'tex'))
@@ -485,21 +518,19 @@ class Packs(unittest.TestCase):
             for pt in m['parts']:
                 self.assertEqual(pt['hk_mdb'], pt['mdb'][:-4] + '_hk.mdb')
                 self.assertEqual(pt['hk_hkt'], pt['hkt'][:-4] + '_hk.hkt')
-            self.assertEqual((len(m['parts']) > 1), m['structure'] is not None)
-            self.assertEqual(m['parts'][0]['y0'], 0.0)
-        # the converter turns every row into a template whose structure the runtime's rules accept
+            self.assertEqual((len(m['parts']), sorted(m['parts'][0])), (1, ['hk_hkt', 'hk_mdb', 'hkt', 'mdb']))
+        # the converter turns every row into a template of one part
         import streamworld_props as swp
         tpls, props, _ = bld.convert(t, bld.donor(GAME))
-        self.assertEqual(sorted(len(x.parts) for x in tpls), sorted(len(m['parts']) for m in t['models'].values()))
+        self.assertEqual([len(x.parts) for x in tpls], [1] * len(tpls))
         for x in tpls:
             self.assertTrue(all(pt.v3 == (0.0, 0.0, 0.0) and not pt.names[swp.P_LOD1] for pt in x.parts))
-            self.assertEqual(bool(x.structure), len(x.parts) > 1)
-            if x.structure:
-                self.assertEqual(swp.structure_problems(x.structure, x.parts), [])
         self.assertTrue(all(p.id < swp.ID_TOP for p in props))
+        self.assertEqual([x.recipe.hex() for x in tpls], [t['models'][x.def_name[:-5]]['voxel'] for x in tpls])
+        self.assertTrue(all(x.recipe for x in tpls), 'every building breaks by voxels')
         objs = [o for b in t['blocks'] for o in b['objects']]
-        self.assertEqual(len(objs), 3)
-        self.assertEqual(len({o['id'] for o in objs}), 3)
+        self.assertEqual(len(objs), 4)
+        self.assertEqual(len({o['id'] for o in objs}), 4)
         for o in objs:
             self.assertIn(o['model'], t['models'])
             self.assertGreaterEqual(o['durability'], bg.DUR_MIN)
@@ -682,7 +713,7 @@ class Shots(unittest.TestCase):
             survey = {bs.EXPECTED: 1.0, 'rot90/+yaw': 0.5} if survey_ok else {bs.EXPECTED: 0.5, 'rot90/+yaw': 1.0}
             with mock.patch.multiple(bs, parse=lambda _rows: (surveys, shots), survey_scores=lambda *_a: survey, survey_summary=lambda *_a: {},
                                      view_error=lambda _s: None, load_rgb=lambda _p: flat, photo_scores=lambda *_a: scores,
-                                     roof_clipped=lambda *_a: 0.0, collapse=lambda _rows: None):
+                                     roof_clipped=lambda *_a: 0.0):
                 return bs.judge([], {'a': np.zeros((1, 3, 3))})
 
     def test_a_photo_that_settles_nothing_is_void_not_wrong(self) -> None:
@@ -720,11 +751,11 @@ class Shots(unittest.TestCase):
         self.assertGreater(bs.rubble_share(tris, empty, hit, shot), 0.9)
         self.assertEqual(bs.rubble_share(tris, empty, empty, shot), 0.0)
 
-    def test_slab_parts_join_their_building(self) -> None:
+    def test_a_part_is_its_building_s(self) -> None:
         bs = self.bs
-        for got, want in (('edf6bldpk_a_0003_s11', 'edf6bldpk_a_0003'), ('edf6bldpk_a_0003_s0_hk', 'edf6bldpk_a_0003_hk'),
-                          ('edf6bldpk_a_0003_hk', 'edf6bldpk_a_0003_hk'), ('tower_0007', 'tower_0007')):
-            self.assertEqual(bs.SLAB_PART.sub(r'\1\2', got), want)
+        for got, want in (('edf6bldpk_a_0003_s0', 'edf6bldpk_a_0003'), ('edf6bldpk_a_0003_s0_hk', 'edf6bldpk_a_0003_hk'),
+                          ('edf6bldpk_a_0003_hk', 'edf6bldpk_a_0003_hk'), ('tower_0007', 'tower_0007'), ('stock_s11', 'stock_s11')):
+            self.assertEqual(bs.OWN_PART.sub(r'\1\2', got), want)
 
     def test_parse_pairs_photos(self) -> None:
         bs = self.bs
@@ -779,75 +810,35 @@ class Shots(unittest.TestCase):
         self.assertEqual(got, ['damaged slot 0 (a_0@0): no photo logged',
                                'built slot 1 (b_1@30): the shot line is b_1@-30'])
 
-    @staticmethod
-    def collapse_rows(parts: int = 4) -> list[str]:
-        """A storey collapse as the plugin logs it: building 0 registered, hit, two storeys lost in two bands (the
-        lower first), each released, dust, native debris."""
-        return [f'[10:00:00.000] SWOBJ tag=row slot=0 stem=a_0 yaw=0.0 parts={parts}',
-                '[10:00:01.000] SWOBJ tag=storeys slot=0 record=1234 id=1073741840 parts=4',
-                '[10:00:05.000] SWOBJ tag=burst_hit slot=0 stem=a_0',
-                '[10:00:05.010] BUILDING CRACK record=1234 parts=1 band=1/2 tips=0 due=+150ms y=3.10',
-                '[10:00:05.010] BUILDING FX record=1234 kind=0 at=(1.0,3.1,2.0) mass=900 speed=0.0',
-                '[10:00:05.010] BUILDING CRACK record=1234 parts=1 band=2/2 tips=0 due=+300ms y=6.20',
-                '[10:00:05.010] BUILDING CRACK record=99 parts=1 band=1/1 tips=0 due=+150ms y=0.00',
-                '[10:00:05.200] BUILDING DEBRIS request record=1234 final=0 moved=0 drawn_ms=16',
-                '[10:00:05.200] BUILDING RELEASE record=1234 parts=1 tips=0 shatter',
-                '[10:00:05.300] BUILDING DEBRIS spawn at=(1.0,3.1,2.0) crash=0000 pieces=12',
-                '[10:00:05.350] BUILDING RELEASE record=1234 parts=1 tips=0 shatter']
-
-    def test_storey_collapse_judged_from_the_log(self) -> None:
+    def test_building_0_falls_after_its_hit(self) -> None:
         bs = self.bs
-        got = bs.collapse(self.collapse_rows())
-        self.assertTrue(got['ok'], got['why'])
-        self.assertEqual((got['cracks'], got['groups'], got['releases'], got['fx_kinds'], got['debris_pieces']), (2, 1, 2, [0], 12))
-        # not a storey building, or nothing hit while shooting: nothing to judge
-        self.assertIsNone(bs.collapse(self.collapse_rows(parts=1)))
-        self.assertIsNone(bs.collapse([r for r in self.collapse_rows() if 'burst_hit' not in r]))
+        down = {'cells_after_hit': 0, 'cells_built': 80}
+        flat = np.zeros((4, 4, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as d:
+            by = {}
+            for label in ('built', *bs.BURST):
+                photo = os.path.join(d, f'{label}.png')
+                with open(photo, 'wb') as f:
+                    f.write(b'x')
+                by[label, 0] = bs.Shot(label, 0, 'a', 0.0, (0.0, 0.0, 0.0), None, photo=photo)
 
-    def test_storey_collapse_failures(self) -> None:
+            def fell(after=down, seen=lambda p: flat + (0 if 'built' in p else 200), without=()):  # noqa: ANN001, ANN202
+                with mock.patch.multiple(bs, view_error=lambda _s: None, load_rgb=lambda p: seen(p).astype(np.uint8),
+                                         footprint_mask=lambda *_a: np.ones((4, 4), bool)):
+                    return bs.fell(after, {k: v for k, v in by.items() if k[0] not in without}, {'a': np.zeros((1, 3, 3))})
+            self.assertEqual(fell(), {'hit05_changed': 1.0, 'hit10_changed': 1.0, 'hit20_changed': 1.0, 'ok': True, 'why': []})
+            for want, got in (('no survey', fell(after=None)), ('3 of its 80', fell(after={**down, 'cells_after_hit': 3})),
+                              ('no hit10 photo', fell(without=('hit10',))), ('looks as built', fell(seen=lambda _p: flat))):
+                self.assertFalse(got['ok'])
+                self.assertEqual(len(got['why']), 1, got)
+                self.assertIn(want, got['why'][0])
+
+    def test_a_hit_is_judged_only_when_there_was_one(self) -> None:
         bs = self.bs
-        rows = self.collapse_rows()
-
-        def why(drop=(), swap=None) -> list[str]:
-            rs = [r for r in rows if not any(d in r for d in drop)]
-            if swap:
-                rs = [r.replace(*swap) for r in rs]
-            return bs.collapse(rs)['why']
-        self.assertIn('not registered', why(drop=('tag=storeys',))[0])
-        self.assertTrue(any('no storey lost' in w for w in why(drop=('CRACK record=1234',))))
-        self.assertTrue(any('one batch' in w for w in why(drop=('band=2/2',))))
-        self.assertTrue(any('lowest first' in w for w in why(swap=('y=6.20', 'y=1.00'))))
-        self.assertTrue(any('nothing came loose' in w for w in why(drop=('RELEASE',))))
-        self.assertTrue(any('no dust' in w for w in why(drop=('BUILDING FX',))))
-        self.assertTrue(any('no native debris' in w for w in why(drop=('DEBRIS spawn',))))
-        self.assertTrue(any('no native debris' in w for w in why(swap=('pieces=12', 'pieces=0'))))
-        # out of view the stock drops the request: named, and still a failure
-        self.assertFalse(any('not in view' in w for w in why(drop=('DEBRIS spawn',))))
-        unseen = why(drop=('DEBRIS spawn',), swap=('drawn_ms=16', 'drawn_ms=2400'))
-        self.assertTrue(any('no native debris' in w and 'not in view' in w and '2400' in w for w in unseen))
-        # lines after the window are not the hit's
-        late = rows[:3] + [r.replace('[10:00:05', '[10:00:15') for r in rows[3:]]
-        self.assertFalse(bs.collapse(late)['ok'])
-
-    def test_debris_over_the_stock_budget(self) -> None:
-        bs = self.bs
-        rows = self.collapse_rows()
-        self.assertIsNone(bs.over_budget(rows))                        # an old log says no load: nothing is excused
-        spawn = '[10:00:05.400] BUILDING DEBRIS spawn at=(1.0,3.1,2.0) crash=0000 pieces={} group=3 load={} live=12'
-        self.assertIsNone(bs.over_budget([*rows, spawn.format(3, 5000)]))      # made all the same
-        self.assertIsNone(bs.over_budget([*rows, spawn.format(-1, 120)]))      # refused, not for the load: a fault of ours
-        self.assertIn('1 次', bs.over_budget([*rows, spawn.format(-1, 5000)]))
-        self.assertIsNone(bs.over_budget([spawn.format(-1, 5000), *rows]))     # before the hit
-        piece = '[10:00:06.000] BUILDING PIECE crash=1 piece={} body=2 t={} y=1.00 at=(1.00,2.00) v=(0.00,0.00,0.00) kg=5 filter=00000018 load={}'
-        self.assertIsNone(bs.over_budget([*rows, *(piece.format(k, 16, 400) for k in range(40))]))   # one frame
-        self.assertIsNone(bs.over_budget([*rows, *(piece.format(0, 16 * k, 160) for k in range(40))]))
-        self.assertIn('40 帧', bs.over_budget([*rows, *(piece.format(0, 16 * k, 400) for k in range(40))]))
-
-    def test_storey_collapse_needs_its_photos(self) -> None:
-        bs = self.bs
-        report = bs.judge(self.collapse_rows(), {})
+        self.assertNotIn('fall', bs.judge([], {}))
+        report = bs.judge(['[10:00:05.000] SWOBJ tag=burst_hit slot=0 stem=a_0'], {})
         self.assertFalse(report['ok'])
-        self.assertEqual(sorted(w for w in report['collapse']['why']), ['no hit05 photo', 'no hit10 photo', 'no hit20 photo'])
+        self.assertEqual(sorted(report['fall']['why']), ['no hit05 photo', 'no hit10 photo', 'no hit20 photo', 'no survey after the hit'])
 
 
 class PackCollision(unittest.TestCase):
@@ -934,8 +925,8 @@ class PackCollision(unittest.TestCase):
         self.assertEqual(report, {'slots': {}, 'ok': False, 'missing': [why]})
 
 
-class Slabs(unittest.TestCase):
-    """A model is its storey slabs (pylib/building_gen.py slab_parts, structure_data; docs/streamworld-buildings.md)."""
+class Storeys(unittest.TestCase):
+    """A building's broken model is one piece a storey (pylib/building_hk.py pieces; docs/streamworld-buildings.md)."""
 
     @staticmethod
     def shapes() -> list:
@@ -943,46 +934,6 @@ class Slabs(unittest.TestCase):
         ring = np.array([[0, 0], [60, 0], [60, 40], [0, 40]], np.float64)
         tall = bf.normalise(bf.Footprint('osm:w9', ring, [], 120.0, 'flat', 0.0, 38, 'office', None, 'osm'), bf.Stats())
         return out + [bg.place(tall, 'eu', None).shape]
-
-    def test_a_part_a_slab(self) -> None:
-        import building_hk as bh
-        for s in self.shapes():
-            d = bh.pieces(s, 'x_0000')
-            ys = d.ys
-            self.assertEqual(len(ys), d.slabs + 1)
-            self.assertAlmostEqual(ys[0], 0.0)
-            self.assertAlmostEqual(ys[-1], s.height, places=4)
-            self.assertLessEqual(d.slabs, bh.MOST_PIECES)
-            subs = bh.slab_debris(d, 'x_0000')
-            self.assertEqual(len(subs), d.slabs)
-            storeys = max(1, round(s.height / bg.STOREY_M))
-            if storeys > bh.MOST_PIECES:
-                self.assertLess(d.slabs, storeys, 'storeys merge above the piece budget')
-            for k, sd in enumerate(subs):
-                self.assertEqual(sd.name, f'x_0000_s{k}_hk')
-                self.assertEqual((len(sd.bones), len(sd.bodies), len(sd.mapo[1])), (1, 1, 1))
-                self.assertEqual(sd.mapo[0], f'x_0000_s{k}_hk.hkt')
-                self.assertEqual(sd.bodies[0].name, f'{sd.name}.{sd.name}_col|{sd.bones[0]}')
-                pos = np.concatenate([pt.pos for pt in sd.parts])
-                for pt in sd.parts:
-                    self.assertEqual(set(pt.bone.tolist()), {1})
-                    self.assertTrue(pt.tris.max() < len(pt.pos))
-                # the piece alone: its vertices in this slab's heights
-                self.assertGreaterEqual(pos[:, 1].min(), ys[k] - 1e-4)
-                self.assertLessEqual(pos[:, 1].max(), ys[k + 1] + 1e-4)
-                # the slab's model and collision: its own walls and caps; only the top one has the roof
-                mine = bg.slab_parts(s, ys, k)
-                mp = np.concatenate([pt.pos for pt in mine])
-                lo = ys[k] - (s.skirt if k == 0 else 0.0)
-                hi = ys[k + 1] + (s.roof_height if k == d.slabs - 1 else 0.0)
-                self.assertGreaterEqual(mp[:, 1].min(), lo - 1e-4)
-                self.assertLessEqual(mp[:, 1].max(), hi + 1e-4)
-                texs = {pt.tex for pt in mine}
-                self.assertEqual(s.roof_tex in texs, k == d.slabs - 1, (k, texs))
-                self.assertEqual(bg.cut_tex(s.roof_tex) in texs, d.slabs > 1)
-                col = bg.collision_triangles(mine)
-                self.assertGreaterEqual(col[..., 1].min(), lo - 1e-4)
-                self.assertLessEqual(col[..., 1].max(), hi + 1e-4)
 
     def test_tall_building_merges_storeys(self) -> None:
         import building_hk as bh
@@ -992,62 +943,23 @@ class Slabs(unittest.TestCase):
         self.assertLessEqual(d.slabs, bh.MOST_PIECES)
         self.assertGreater(d.slabs, 1)
 
-    def test_structure_is_valid(self) -> None:
-        import building_hk as bh
-        import streamworld_props as swp
-        for s in self.shapes():
-            d = bh.pieces(s, 'x_0000')
-            n = d.slabs
-            st = bg.structure_data(s, d.ys)
-            self.assertEqual((len(st['storeys']), len(st['contacts'])), (n, n - 1))
-            if n < 2:
-                continue
-            part = swp.Part(0, 0.0, -1.0, 0.0, (0.0, 0.0, 0.0), None, tuple(''  for _ in range(6)))
-            blob = swp.storey_structure([(tuple(x['lo']), tuple(x['hi']), tuple(x['centre']), x['mass']) for x in st['storeys']],
-                                        [(tuple(c['spot']), [tuple(q) for q in c['poly']], c['area']) for c in st['contacts']],
-                                        [0] * n)
-            self.assertEqual(swp.structure_problems(blob, (part,) * n), [])
-            ms = [x['mass'] for x in st['storeys']]
-            for k, x in enumerate(st['storeys']):
-                self.assertAlmostEqual(x['mass'], s.area() * (d.ys[k + 1] - d.ys[k]), places=2)
-            self.assertAlmostEqual(st['storeys'][0]['lo'][1], 0.0)
-            self.assertTrue(all(c['area'] > 0 and len(c['poly']) >= 3 for c in st['contacts']))
-            self.assertTrue(ms[0] > 0)
-
-    def test_probe_storeys_file(self) -> None:
-        # tools/swobj_pack.py storeys_file: what src/streamworld_objects_logic.h FindStoreys reads, each structure the
-        # props table's (kind 0 parts: the probe's)
-        import struct
-        import building_hk as bh
-        import streamworld_props as swp
-        import swobj_pack
-        models, want = {}, {}
-        for i, s in enumerate(self.shapes()):
-            d = bh.pieces(s, f'x_{i:04d}')
-            st = bg.structure_data(s, d.ys)
-            models[f'x_{i:04d}'] = {'parts': [{'mdb': f'x_{i:04d}_s{k}.mdb'} for k in range(d.slabs)], 'structure': st if d.slabs > 1 else None}
-            if d.slabs > 1:
-                want[f'x_{i:04d}'] = d.slabs
-        blob = swobj_pack.storeys_file(models)
-        self.assertEqual(blob[:4], b'SWST')
-        version, count = struct.unpack_from('<II', blob, 4)
-        self.assertEqual((version, count), (1, len(want)))
-        at, got = 12, {}
-        part = swp.Part(0, 0.0, -1.0, 0.0, (0.0, 0.0, 0.0), None, tuple('' for _ in range(6)))
-        while at < len(blob):
-            stem = blob[at:at + 48].rstrip(b'\0').decode()
-            n, = struct.unpack_from('<I', blob, at + 48)
-            st = blob[at + 52:at + 52 + n]
-            self.assertEqual(swp.structure_problems(st, (part,) * want[stem]), [])
-            got[stem] = want[stem]
-            at += 52 + n
-        self.assertEqual((at, got), (len(blob), want))
-        with self.assertRaises(ValueError):
-            swobj_pack.storeys_file({'y': {'parts': [{}, {}], 'structure': None}})
-
 
 class Debris(unittest.TestCase):
     """The prefractured `_hk` pieces (pylib/building_hk.py)."""
+
+    def test_no_corner_twice(self) -> None:
+        """2026-12-24, Prague's 0 / 0: where an outline touches itself its boundary runs out along a line and back, and taking that spike's tip
+        off left its foot there twice, a wall of no length."""
+        import building_hk as bh
+        square = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)]
+        for name, ring in (('a spike', [(0., 0.), (4., 0.), (4., 2.), (7., 2.), (4., 2.), (4., 4.), (0., 4.)]), ('at the start', [(-3., 0.), (0., 0.), (4., 0.), (4., 4.), (0., 4.), (0., 0.)]),
+                           ('bent', [(0., 0.), (4., 0.), (4., 2.), (7., 2.), (7., 3.), (7., 2.), (4., 2.), (4., 4.), (0., 4.)])):
+            r = np.array(ring)
+            got = bh.loops([(r[k], r[(k + 1) % len(r)]) for k in reversed(range(len(r)))])        # the way out along it met first
+            self.assertEqual(len(got), 1, name)
+            self.assertEqual(sorted(map(tuple, got[0].tolist())), sorted(square), name)
+        flat = np.array([(0., 0.), (4., 0.), (8., 0.), (4., 0.)])
+        self.assertEqual(bh.loops([(flat[k], flat[(k + 1) % 4]) for k in range(4)]), [], 'nothing but a line')
 
     def test_clip_shares_the_crossing(self) -> None:
         import building_hk as bh
@@ -1144,8 +1056,6 @@ class Debris(unittest.TestCase):
         for fp in bg.sample_footprints():
             d = bh.pieces(bg.place(fp, 'eu', None).shape, 'x_0000')
             self._on_bodies(d)
-            for one in bh.slab_debris(d, 'x_0000'):
-                self._on_bodies(one)
         for kind, slope in wt.variants():
             self._on_bodies(wt._debris(kind, slope))
 

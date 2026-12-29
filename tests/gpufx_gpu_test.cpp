@@ -850,6 +850,44 @@ RWStructuredBuffer<Element> result:register(u0);
             auto story=drawPrims({rewind},clear,1);
             CHECK(centre(story)[0]>0.97f && std::fabs(centre(story)[3]-0.25f)<0.001f);
         }
+        // Soot on a wall 10 m ahead: on the map's own surface (id 1), not on somebody who stands there, nor where no ids are.
+        {
+            const float at[]={0,0,-10};
+            auto soot=Blank(ShapeType::soot,at,0,1);
+            soot.p[0]=6;soot.p[1]=0.6f;soot.p[2]=5;
+            const float white[4]{1,1,1,0.25f};
+            D3D11_TEXTURE2D_DESC td{};td.Width=td.Height=kSize;td.MipLevels=td.ArraySize=1;td.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;td.SampleDesc.Count=1;
+            td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> ids;ComPtr<ID3D11RenderTargetView> idsTarget;
+            CHECK(SUCCEEDED(rig.device->CreateTexture2D(&td,nullptr,&ids)) && SUCCEEDED(rig.device->CreateRenderTargetView(ids.Get(),nullptr,&idsTarget)));
+            auto dark=[&](float id,bool given) {
+                const float fill[4]{0,0,-10,id};
+                rig.context->ClearRenderTargetView(idsTarget.Get(),fill);
+                rig.context->ClearRenderTargetView(rig.rtv.Get(),white);
+                rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,DepthFromViewZ(vp.proj,-10.0f),0);
+                bindNative();
+                ViewParams v=vp;
+                if(given){v.ids=ids.Get();v.idsFormat=DXGI_FORMAT_R16G16B16A16_FLOAT;}
+                Batch sooty{};sooty.kind=Kind::shape;sooty.shapes=&soot;sooty.count=1;sooty.sorted=false;sooty.soot=true;
+                st=Stats{};
+                CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,v,&sooty,1,&st));
+                CHECK(st.shapesDrawn==1);
+                return centre(rig.Read())[0];
+            };
+            const float map=dark(1,true),man=dark(0,true),other=dark(2,true),none=dark(1,false);
+            // Half its radius off the wall, as a blast's middle over the ground is: as plain to be seen under it as one on the wall.
+            soot.pos[2]=-7;
+            const float under=dark(1,true),underMan=dark(0,true);
+            soot.pos[2]=-4.1f;
+            const float past=dark(1,true);
+            std::printf("soot: half a radius off %.3f (somebody %.3f), almost out of reach %.3f\n",under,underMan,past);
+            CHECK(under<=0.6f && under<=map+0.1f && underMan==1.0f && past>0.9f && past<=1.0f);
+            soot.pos[2]=-10;
+            std::printf("soot: the map %.3f, somebody %.3f, id 2 %.3f, no ids %.3f, gpu %.4f ms\n",map,man,other,none,st.sootMs);
+            CHECK(map<0.8f && man==1.0f && other==1.0f && none==1.0f);
+            for(int i=0;i<20 && st.sootMs<0;++i)dark(1,true);
+            CHECK(st.sootMs>=0);
+        }
         // A glow 10 m ahead, radius 2 (0.2 of the half screen): lit in the centre, nothing in the corner, alpha kept.
         {
             ShapeSet set;GlowSphere g{};g.center[2]=-10.0f;g.env=still;set.Add(g);
