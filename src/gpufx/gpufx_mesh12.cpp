@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_mesh12.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
@@ -508,7 +509,11 @@ struct Renderer::Impl {
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
-    std::array<Slot,4> slots{};
+    std::array<Slot,DepthAdmission::slots> slots{};
+    // Alternating the scene DSV and the shadow DSV must not discard
+    // an otherwise reusable transfer surface when the ring wraps.
+    // Only these private copies are cached. No host DSV is retained.
+    ComPtr<ID3D11Texture2D> lastDepth[2];
     UINT64 serial=0;
     bool proof=false,active=false,broken=false;
     ID3D11DeviceContext* owner=nullptr;
@@ -668,10 +673,14 @@ struct Renderer::Impl {
         // They need not allocate separate copies of the same size. This
         // immediate context queues each return copy after Wait(done[n])
         // and before the next inbound copy and Signal(ready[n+1]).
-        for(const auto& slot:slots)if(slot.transfer) {
-            D3D11_TEXTURE2D_DESC cached{};slot.transfer->GetDesc(&cached);
-            if(cached.Width==desc.Width && cached.Height==desc.Height){target.copy=slot.transfer;break;}
-        }
+        auto find=[&](ID3D11Texture2D* copy) {
+            if(!copy)return false;
+            D3D11_TEXTURE2D_DESC cached{};copy->GetDesc(&cached);
+            if(cached.Width!=desc.Width || cached.Height!=desc.Height)return false;
+            target.copy=copy;return true;
+        };
+        if(!find(lastDepth[array].Get()))
+            for(const auto& slot:slots)if(find(slot.transfer.Get()))break;
         target.reused=target.copy!=nullptr;
         if(!target.copy) {
             MESH12_CHECK(host->CreateTexture2D(&desc,nullptr,&target.copy),"isolated depth");
@@ -682,6 +691,7 @@ struct Renderer::Impl {
         if(d.Width!=desc.Width || d.Height!=desc.Height || d.Format!=desc.Format || d.SampleDesc.Count!=1 ||
            d.DepthOrArraySize!=1 || d.MipLevels!=1 || !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
             return Fail(s,"depth import");
+        lastDepth[array]=target.copy;
         if(proof) {
             desc.MiscFlags=0;
             MESH12_CHECK(host->CreateTexture2D(&desc,nullptr,&target.returned),"proof return");
@@ -690,8 +700,8 @@ struct Renderer::Impl {
         }
         {
             Scope scope(dc.Get(),isolated.Get());
-            dc->CopySubresourceRegion(target.copy.Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
-            if(proof)dc->CopySubresourceRegion(stages[0].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(target.copy.Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+            if(proof)crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[0].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
         }
         return true;
     }
@@ -704,7 +714,7 @@ struct Renderer::Impl {
         }
         // Rigid meshes overwrite the same binding between siblings.
         // A retained interface alone does not retain its old contents.
-        dc->CopyResource(copy.Get(),source);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(copy.Get(),source);
         return true;
     }
 #include "gpufx_mesh12_blocks.inc"
@@ -836,7 +846,7 @@ struct Renderer::Impl {
                 // The stock draw has executed at its original site.
                 // Preserve only RT0 at the verified model boundary.
                 Scope scope(dc.Get(),isolated.Get());
-                dc->CopyResource(destinations.middle.Get(),destinations.real[0].Get());
+                crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(destinations.middle.Get(),destinations.real[0].Get());
                 destinations.sampled=true;
             }
         }
@@ -1001,7 +1011,7 @@ struct Renderer::Impl {
     }
     void Pack() noexcept {
         auto copy=[&](UINT offset,ID3D11Buffer* buffer) {
-            dc->CopySubresourceRegion(atlas.raw.Get(),0,offset,0,0,buffer,0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(atlas.raw.Get(),0,offset,0,0,buffer,0,nullptr);
         };
         for(const auto& texture:images)CopySample(texture);
         for(std::size_t p=0;p<pages.size();++p) {
@@ -1013,7 +1023,7 @@ struct Renderer::Impl {
                 // inside the descriptor which precedes the next object.
                 if(d.state.kind!=Kind::rigid && cb.palette<d.paletteBytes) {
                     const D3D11_BOX pad{0,0,0,d.paletteBytes-cb.palette,1,1};
-                    dc->CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
+                    crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
                 }
                 copy(d.palette,cb.b1.Get());
                 if(d.material) {
@@ -1160,8 +1170,8 @@ struct Renderer::Impl {
         return true;
     }
     bool Compare(Stats& s) noexcept {
-        dc->CopySubresourceRegion(stages[1].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
-        dc->CopySubresourceRegion(stages[2].Get(),0,0,0,0,target.returned.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[1].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[2].Get(),0,0,0,0,target.returned.Get(),0,nullptr);
         D3D11_MAPPED_SUBRESOURCE maps[3]{};
         for(unsigned i=0;i<3;++i) {
             const auto hr=dc->Map(stages[i].Get(),0,D3D11_MAP_READ,0,&maps[i]);
@@ -1206,8 +1216,8 @@ struct Renderer::Impl {
         Scope scope(dc.Get(),isolated.Get());
         Pack();
         const auto next=serial+1;
-        MESH12_CHECK(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();
+        MESH12_CHECK(crew::coverage::Host11(crew::coverage::HostStage::model,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).Flush();
         MESH12_CHECK(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* lists[]{slot.list.Get()};
         // From ExecuteCommandLists onward the existing consumer must
@@ -1228,7 +1238,7 @@ struct Renderer::Impl {
             if(item.cacheImmutable && item.original && item.image.texture)
                 (void)item.original->SetPrivateDataInterface(kImmutableTexture12,item.image.texture.Get());
         }
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::model,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             // Complete a submitted write before releasing the host
             // surface on the exceptional interop failure path.
@@ -1237,7 +1247,7 @@ struct Renderer::Impl {
         }
         // This D3D11 write invalidates the host driver's own hierarchical
         // depth state before the next opaque, far or cutout object.
-        dc->CopySubresourceRegion(proof ? target.returned.Get() : target.real.Get(),proof ? 0 : target.slice,
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(proof ? target.returned.Get() : target.real.Get(),proof ? 0 : target.slice,
                                   0,0,0,target.copy.Get(),0,nullptr);
         s.copiedDepth=true;
         if(!proof)return true;
@@ -1259,7 +1269,7 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool reserve) noexcept {
+bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,unsigned reserve) noexcept {
     return Start(dc,proof,s,allowClip,false,reserve);
 }
 bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT split) noexcept {
@@ -1331,7 +1341,7 @@ void Renderer::RetireColour(bool release) noexcept {
         for(auto& output:slot.rt.resources)output.Reset();
     }
 }
-bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,bool reserve,
+bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,unsigned reserve,
                      const Approved* approved) noexcept {
     s=Stats{};s.painting=colour;
     if(approved) {

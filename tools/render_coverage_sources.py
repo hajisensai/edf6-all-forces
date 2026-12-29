@@ -36,6 +36,8 @@ OWNERS = {
     'gpufx_decal12.cpp': ['gpufx_decal12_game.cpp'],
     'gpufx_instance12.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
     'gpufx_extra_instances12_game.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
+    'gpufx_extra_instances12_effect.inc': ['gpufx_extra_instances12_effect.inc'],
+    'gpufx_atmosphere12.inc': ['gpufx_atmosphere12.inc'],
     'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
     'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
@@ -98,7 +100,9 @@ def inspect(path, source):
         line = text.count('\n', 0, hit.start()) + 1
         # Stop at a second graphics API, even on the same line. A marker
         # after a second call cannot establish which branch was counted.
-        after = '\n'.join(text[end:].split('\n', 2)[:2])
+        # Some publishers update their local status flag immediately
+        # after the API returns and before reporting the operation.
+        after = '\n'.join(text[end:].split('\n', 3)[:3])
         next_call = CALL.search(after)
         if next_call:
             after = after[:next_call.start()]
@@ -114,7 +118,8 @@ def inspect(path, source):
         elif op == 'ExecuteCommandLists':
             hint = 'queue'
         elif receiver == 'list' or (path.name, receiver) in {
-                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_plant12.cpp', 'l')}:
+                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_extra_instances12_effect.inc', 'cmd'),
+                ('gpufx_plant12.cpp', 'l')}:
             hint = 'record'
         else:
             hint = 'candidate'

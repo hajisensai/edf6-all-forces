@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_field12.h"
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_session.h"
@@ -358,11 +359,11 @@ struct Renderer::Impl {
         // The ZPass reads b0's view/projection in the first 192 bytes.
         // EDF's per-object 0x112D0F0 toggle changes a later field; the
         // 0x112E650 refresh leaves these matrices unchanged throughout.
-        context->CopySubresourceRegion(upload.raw.Get(),0,0,0,0,frame.system.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,0,0,0,frame.system.Get(),0,nullptr);
         for(std::size_t i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];const auto& m=layout.meshes[i];
-            if(m.newVertex)context->CopySubresourceRegion(upload.raw.Get(),0,m.vertex,0,0,d.vb.Get(),0,nullptr);
-            context->CopySubresourceRegion(upload.raw.Get(),0,m.index,0,0,d.ib.Get(),0,nullptr);
+            if(m.newVertex)crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,m.vertex,0,0,d.vb.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,m.index,0,0,d.ib.Get(),0,nullptr);
         }
         upload.Upload(context.Get());
     }
@@ -392,11 +393,11 @@ struct Renderer::Impl {
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
         retirement.touched=true;
-        context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
-        if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
-        context->Flush();
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Signal(ready11.Get(),next),"field signal"))return false;
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
         if(!geometry12::Current()){stats.failure="offline session changed";return false;}
@@ -404,8 +405,8 @@ struct Renderer::Impl {
         retirement.unconfirmed=true;
         const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
         if(signalled){slot.complete=serial=next;retirement.unconfirmed=false;}
-        const bool publish=signalled && Check(context->Wait(done11.Get(),serial),"field consumer wait");
-        if(publish)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        const bool publish=signalled && Check(crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Wait(done11.Get(),serial),"field consumer wait");
+        if(publish)crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
         coverage::geometry::Submitted(coverage::geometry::field,UINT(frame.draws.size()),frame.compare,publish);
         if(!publish)return false;
         if(frame.compare) {

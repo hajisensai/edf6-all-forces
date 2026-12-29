@@ -74,9 +74,9 @@ bool CompareDepth(ID3D11DeviceContext* dc,const Programs& code,UINT count,const 
     cb.MiscFlags=cb.BindFlags=0;cb.Usage=D3D11_USAGE_STAGING;cb.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     if(FAILED(device->CreateBuffer(&cb,nullptr,&constants)))return fail("depth probe b1 staging");
     Scope restore(context.Get(),state.Get());
-    dc->CopyResource(staging[0].Get(),host.Get());
-    dc->CopyResource(a.Get(),host.Get());dc->CopyResource(b.Get(),host.Get());
-    dc->CopyResource(constants.Get(),boundWorld.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(staging[0].Get(),host.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(a.Get(),host.Get());crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(b.Get(),host.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(constants.Get(),boundWorld.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if(FAILED(dc->Map(constants.Get(),0,D3D11_MAP_READ,0,&mapped)))return fail("depth probe b1 read");
     proof.sameWorld=!std::memcmp(mapped.pData,d.world,sizeof(d.world));
@@ -93,11 +93,11 @@ bool CompareDepth(ID3D11DeviceContext* dc,const Programs& code,UINT count,const 
     dc->Begin(query.Get());dc->DrawIndexed(count,0,0);dc->End(query.Get());
     coverage::geometry::FieldReference();
     dc->ClearState();
-    dc->CopyResource(staging[1].Get(),a.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(staging[1].Get(),a.Get());
     Renderer renderer;
     if(!renderer.Run(dc,code,f,proof.result))return false;
     if(proof.result.directDepth || !proof.result.depthCopies)return fail("depth probe missing isolation");
-    dc->CopyResource(staging[2].Get(),b.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::terrain,dc).CopyResource(staging[2].Get(),b.Get());
     D3D11_MAPPED_SUBRESOURCE rows[3]{};
     unsigned got=0;
     for(;got<3;++got)if(FAILED(dc->Map(staging[got].Get(),0,D3D11_MAP_READ,0,&rows[got])))break;

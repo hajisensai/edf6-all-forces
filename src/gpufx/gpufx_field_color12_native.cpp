@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_field_color12_batch.h"
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_session.h"
@@ -677,8 +678,8 @@ struct Renderer::State {
         UINT rows=0;UINT64 width=0;
         device->GetCopyableFootprints(&desc,0,1,0,nullptr,&rows,&width,nullptr);
         if(!width || rows!=key.height)return Check(E_FAIL,"terrain staging extent");
-        context->CopyResource(a.Get(),original);
-        context->CopyResource(b.Get(),native.host.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(a.Get(),original);
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(b.Get(),native.host.Get());
         D3D11_MAPPED_SUBRESOURCE first{},second{};
         if(!Check(context->Map(a.Get(),0,D3D11_MAP_READ,0,&first),"terrain staging map A"))return false;
         if(!Check(context->Map(b.Get(),0,D3D11_MAP_READ,0,&second),"terrain staging map B")) {
@@ -718,14 +719,14 @@ struct Renderer::State {
            !Check(graphics->CreateTexture2D(&d,nullptr,&r.sharedDepth),"terrain shared clone") ||
            !Check(graphics->CreateDepthStencilView(r.sharedDepth.Get(),&view,&r.sharedView),"terrain shared DSV") ||
            !post12::AttachShared(r.sharedDepth.Get()))return Check(E_FAIL,"terrain shared D32");
-        context->CopyResource(r.sharedDepth.Get(),frame.depth.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(r.sharedDepth.Get(),frame.depth.Get());
         Log("FIELDCOLOR12 depthLayout tex=%u view=%u misc=%X/%X bind=%X samples=%u quality=%u",
             UINT(d.Format),UINT(view.Format),original,d.MiscFlags,d.BindFlags,d.SampleDesc.Count,d.SampleDesc.Quality);
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         d.MiscFlags=d.BindFlags=0;
         for(auto& output:r.pre)if(!Check(graphics->CreateTexture2D(&d,nullptr,&output),"terrain D32 snapshot"))return false;
-        context->CopyResource(r.pre[0].Get(),r.targets[7].Get());
-        context->CopyResource(r.pre[1].Get(),r.sharedDepth.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(r.pre[0].Get(),r.targets[7].Get());
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(r.pre[1].Get(),r.sharedDepth.Get());
         return true;
     }
     bool Replay11(const Bindings& frame,Reference& reference) noexcept {
@@ -747,7 +748,7 @@ struct Renderer::State {
                 d.MiscFlags=0;
                 if(!Check(graphics->CreateTexture2D(&d,nullptr,&reference.targets[i]),"terrain clone"))return false;
                 auto* const texture=reference.targets[i].Get();
-                context->CopyResource(texture,src);
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(texture,src);
                 if(i<7) {
                     if(!original[i])return Check(E_FAIL,"lost terrain colour");
                     D3D11_RENDER_TARGET_VIEW_DESC v{};original[i]->GetDesc(&v);
@@ -757,7 +758,7 @@ struct Renderer::State {
                     D3D11_DEPTH_STENCIL_VIEW_DESC zview{};originalDepth->GetDesc(&zview);
                     if(!Check(graphics->CreateDepthStencilView(texture,&zview,&reference.dsv),"terrain clone DSV") ||
                        !Check(graphics->CreateTexture2D(&d,nullptr,&reference.priorDepth),"terrain initial D32"))return false;
-                    context->CopyResource(reference.priorDepth.Get(),src);
+                    crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(reference.priorDepth.Get(),src);
                     if(captureDepth && !DepthClones(frame,reference,zview))return false;
                 }
             }
@@ -774,7 +775,7 @@ struct Renderer::State {
             context->End(reference.sharedQuery.Get());
             set(original,originalDepth.Get());
             Scope reset(context.Get(),isolated.Get());
-            for(UINT i=0;i<7;++i)context->CopyResource(reference.targets[i].Get(),frame.target[i].Get());
+            for(UINT i=0;i<7;++i)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(reference.targets[i].Get(),frame.target[i].Get());
         }
         set(dest,reference.dsv.Get());
         context->Begin(reference.privateQuery.Get());
@@ -784,7 +785,7 @@ struct Renderer::State {
         set(original,originalDepth.Get());
         if(captureDepth) {
             Scope copy(context.Get(),isolated.Get());
-            context->CopyResource(reference.pre[2].Get(),frame.depth.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(reference.pre[2].Get(),frame.depth.Get());
         }
         return true;
     }
@@ -871,7 +872,7 @@ struct Renderer::State {
         const UINT count=depthSlot ? (captureDepth ? 5u : 4u) : 3u;
         for(UINT j=0;j<count;++j) {
             if(!Check(graphics->CreateTexture2D(&d,nullptr,&mapped[j].staging),"terrain replay staging"))return false;
-            context->CopyResource(mapped[j].staging.Get(),src[j]);
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(mapped[j].staging.Get(),src[j]);
         }
         for(UINT j=0;j<count;++j) {
             if(!Check(context->Map(mapped[j].staging.Get(),0,D3D11_MAP_READ,0,&mapped[j].data),
@@ -995,7 +996,7 @@ struct Renderer::State {
             d.ByteWidth=data.bytes;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             ComPtr<ID3D11Buffer> tmp;
             if(!Check(graphics->CreateBuffer(&d,nullptr,&tmp),"terrain input staging"))return false;
-            context->CopyResource(tmp.Get(),data.buffer.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(tmp.Get(),data.buffer.Get());
             D3D11_MAPPED_SUBRESOURCE m{};
             if(!Check(context->Map(tmp.Get(),0,D3D11_MAP_READ,0,&m),"terrain source map"))return false;
             const auto* actual=static_cast<const Byte*>(mapped)+data.begin;
@@ -1092,12 +1093,12 @@ struct Renderer::State {
         // the engine issued the first reference draw.
         retirement.touched=true;
         if(!batch || !verify) {
-            for(UINT i=0;i<7;++i)if(colours[i].host)context->CopyResource(colours[i].host.Get(),frame.target[i].Get());
-            if(z.host)context->CopyResource(z.host.Get(),frame.depth.Get());
+            for(UINT i=0;i<7;++i)if(colours[i].host)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(colours[i].host.Get(),frame.target[i].Get());
+            if(z.host)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(z.host.Get(),frame.depth.Get());
         }
         for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host)
-            context->CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
-        auto copy=[&](const Data& d){context->CopySubresourceRegion(upload.raw.Get(),0,d.begin,0,0,d.buffer.Get(),0,nullptr);};
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
+        auto copy=[&](const Data& d){crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopySubresourceRegion(upload.raw.Get(),0,d.begin,0,0,d.buffer.Get(),0,nullptr);};
         for(UINT i=0;i<work.count;++i) {
             const auto& piece=*work.items[i];
             copy(piece.vb);copy(piece.ib);
@@ -1106,8 +1107,8 @@ struct Renderer::State {
         }
         upload.Upload(context.Get());
         const auto next=serial+1;
-        if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
-        context->Flush();
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).Signal(ready11.Get(),next),"field signal"))return false;
+        crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
         // From this instruction onward no caller may replay a submitted
@@ -1123,7 +1124,7 @@ struct Renderer::State {
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         retirement.unconfirmed=false;
-        if(!Check(context->Wait(done11.Get(),serial),"field consumer wait")) {
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).Wait(done11.Get(),serial),"field consumer wait")) {
             // Fail closed after submission. Finish the depth handoff on
             // the CPU only if the queue is healthy and the signal exists.
             if(!work.submitted || FAILED(device->GetDeviceRemovedReason()) ||
@@ -1132,8 +1133,8 @@ struct Renderer::State {
 
         if(!verify) {
             for(UINT i=0;i<7;++i)if(colours[i].host)
-                context->CopyResource(frame.target[i].Get(),colours[i].host.Get());
-            if(z.host)context->CopyResource(frame.depth.Get(),z.host.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(frame.target[i].Get(),colours[i].host.Get());
+            if(z.host)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(frame.depth.Get(),z.host.Get());
         }
         execution.published=!verify && work.submitted;
         stats.sharedTargets=sharedTargets;stats.sharedTextures=sharedTextures;stats.availableTargets=availableTargets;

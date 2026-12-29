@@ -8,6 +8,8 @@
 #include "gpufx/gpufx_shared12.h"
 #include "gpufx/gpufx_extra_instances12_transport.h"
 #include <array>
+#include <algorithm>
+#include <random>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -25,7 +27,51 @@ constexpr D3D11_INPUT_ELEMENT_DESC input[]={
     {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_SINT,0,D3D11_APPEND_ALIGNED_ELEMENT,D3D11_INPUT_PER_VERTEX_DATA,0}};
 struct Vertex {float position[3],weight[4];signed char joints[4];};
 static_assert(sizeof(Vertex)==32);
+bool OrderedReservations() {
+    // Independent score sort. Lookahead can only withhold allocators
+    // for more important future runs, never for an earlier draw.
+    std::mt19937 generated(3741);
+    for(unsigned round=0;round<1000;++round) {
+        DepthReservations rank;
+        std::array<unsigned,24> order{},score{};
+        for(unsigned i=0;i<order.size();++i) {
+            order[i]=i;score[i]=1+generated()%26;
+            rank.Note(i*3,i*3+2,score[i]);
+        }
+        std::stable_sort(order.begin(),order.end(),[&](unsigned i,unsigned j){return score[i]>score[j];});
+        for(unsigned i=0;i<rank.capacity;++i) {
+            REQUIRE(rank.best[i].first==order[i]*3 && rank.best[i].score==score[order[i]]);
+        }
+        for(unsigned i=0;i<order.size();++i) {
+            unsigned want=0;
+            for(unsigned j=0;j<rank.capacity && order[j]!=i;++j) {
+                if(order[j]>i && want+1<rank.capacity)++want;
+            }
+            REQUIRE(want==rank.Ahead(i*3) && want==rank.Ahead(i*3+1));
+            REQUIRE(!DepthAdmission::Available(want,want) && DepthAdmission::Available(want+1,want));
+        }
+    }
+    Weights previous;previous.crowded=true;
+    DensePlan plan;plan.Start(&previous);
+    for(unsigned n=0;n<2;++n) {
+        plan.Block(11,true,[](std::size_t i){return i==1 || i==5 ? DispatchKind::other : DispatchKind::actor;});
+        plan.Enter(DispatchKind::actor,true);
+        REQUIRE(plan.Keep(false)==2);
+        plan.Enter(DispatchKind::other,true);plan.Enter(DispatchKind::actor,true);
+        REQUIRE(plan.Keep(false)==1);
+        plan.Enter(DispatchKind::actor,false);
+        REQUIRE(!plan.Keep(false));
+        plan.EndBlock();
+    }
+    // No run projection on a cold camera or in a changed list.
+    previous.crowded=false;
+    plan.Block(9,true,[](std::size_t i){return i==1 || i==5 ? DispatchKind::other : DispatchKind::actor;});
+    plan.Enter(DispatchKind::actor,true);
+    REQUIRE(!plan.Keep(false) && plan.Keep(true)==1);
+    return true;
+}
 bool Scheduling() {
+    REQUIRE(OrderedReservations());
     namespace atlas=crew::extra_instances12::transport;
     static_assert(kPageBytes==atlas::limit);
     for(UINT rows=1;rows<=16384;++rows) {

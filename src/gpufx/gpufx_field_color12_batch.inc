@@ -121,7 +121,7 @@ struct Saved {
     // These GPU copies occur at the original DrawIndexed, before EDF
     // mutates world, material, ID or geometry for the next submission.
     void Freeze(ID3D11DeviceContext* dc) noexcept {
-        for(UINT i=0;i<10;++i)if(i!=4)dc->CopyResource(BufferAt(draw,i).buffer.Get(),original[i].Get());
+        for(UINT i=0;i<10;++i)if(i!=4)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(BufferAt(draw,i).buffer.Get(),original[i].Get());
     }
     void Play(ID3D11DeviceContext* dc,ID3D11RenderTargetView* const* rt,ID3D11DepthStencilView* view) const noexcept {
         dc->OMSetRenderTargets(7,rt,view);
@@ -257,21 +257,21 @@ struct Batch::Impl {
             D3D11_TEXTURE2D_DESC d{};src->GetDesc(&d);
             d.MiscFlags=0;
             if(FAILED(e.graphics->CreateTexture2D(&d,nullptr,&r.targets[i])))return false;
-            dc->CopyResource(r.targets[i].Get(),src);
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(r.targets[i].Get(),src);
             if(i<7) {
                 D3D11_RENDER_TARGET_VIEW_DESC v{};first.targets[i]->GetDesc(&v);
                 if(!e.colours[i].host || FAILED(e.graphics->CreateRenderTargetView(r.targets[i].Get(),&v,&r.views[i])))
                     return false;
-                dc->CopyResource(e.colours[i].host.Get(),src);
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(e.colours[i].host.Get(),src);
                 if(!i) {
                     if(FAILED(e.graphics->CreateTexture2D(&d,nullptr,&prior)))return false;
-                    dc->CopyResource(prior.Get(),src);
+                    crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(prior.Get(),src);
                 }
             } else {
                 D3D11_DEPTH_STENCIL_VIEW_DESC v{};first.dsv->GetDesc(&v);
                 if(FAILED(e.graphics->CreateDepthStencilView(r.targets[i].Get(),&v,&r.dsv)) ||
                    FAILED(e.graphics->CreateTexture2D(&d,nullptr,&r.priorDepth)))return false;
-                dc->CopyResource(e.z.host.Get(),src);dc->CopyResource(r.priorDepth.Get(),src);
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(e.z.host.Get(),src);crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(r.priorDepth.Get(),src);
             }
         }
         return true;

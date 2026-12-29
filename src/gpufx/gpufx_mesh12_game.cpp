@@ -109,8 +109,9 @@ struct Totals {
 };
 struct Scene {
     Renderer renderer;
-    field12::SpanHistory<continuous::ViewKey,Weights> history;
-    DensePlan plan;
+    field12::SpanHistory<continuous::ViewKey,Weights> history,shadowHistory;
+    DensePlan plan,shadows;
+    DensePlan& Planning(int stage) noexcept {return stage==3 ? shadows : plan;}
     const void* commander=nullptr;
     const Byte* const* list=nullptr;
     std::size_t length=0;
@@ -264,7 +265,8 @@ struct Run {
     unsigned fields=0,fieldIndices=0;
     std::size_t firstField=0;
     MarkDepth mark=nullptr;
-    bool ordered=false,reserve=false,preferred=false;
+    bool ordered=false,preferred=false;
+    unsigned reserve=0;
 
     void Refusal(const Stats& s) noexcept {
         if(++total->rejects<=4 || total->rejects%4096==0)
@@ -281,7 +283,8 @@ struct Run {
         if(result.replayed){t.fallback+=count-fields;t.fieldReplay+=fields;}
         if(result.failure)Refusal(result);
         if(result.copiedDepth) {
-            if(!pass && ordered && scene.plan.history && preferred)scene.plan.Handoff(count,result.indices,owners);
+            auto& plan=scene.Planning(pass);
+            if(ordered && plan.history && preferred)plan.Handoff(count,result.indices,owners);
             if(t.transfers++) {++t.extraBatches;t.extraDraws+=count;}
             if(t.transfers>t.peakTransfers)t.peakTransfers=t.transfers;
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
@@ -324,10 +327,11 @@ struct Run {
              std::size_t event=0,MarkDepth commit=nullptr) noexcept {
         if(!scene.Fresh()){Finish();candidate=false;return false;}
         auto& t=*total;
-        const bool measure=!pass && ordered && scene.plan.history;
+        auto& plan=scene.Planning(pass);
+        const bool measure=ordered && plan.history;
         if(terrain){++t.fieldSeen;t.fieldIndices+=n;}
         else {++t.seen;t.indices+=n;}
-        if(!candidate){if(measure)scene.plan.Observe(n,terrain);return false;}
+        if(!candidate){if(measure)plan.Observe(n,terrain);return false;}
         // A visible body elsewhere in a mixed batch is not evidence
         // that an alpha-tested part affected the depth surface.
         if(focus && (terrain || !CutoutBound(dc))){Finish();return false;}
@@ -336,6 +340,9 @@ struct Run {
             if(!scene.renderer.Begin(dc,proof,result,cutout,reserve)) {
                 if(streamDepth && result.error==DXGI_ERROR_WAS_STILL_DRAWING) {
                     ++t.busy;
+                    // Include the first denied row too. Otherwise the
+                    // heaviest late owner looks cheap in the next view.
+                    if(measure){plan.crowded=true;plan.Observe(n,terrain);}
                     if(result.failure && !std::strcmp(result.failure,"preferred run reserved"))++t.protectedSlots;
                 } else Refusal(result);
                 candidate=false;t.used=true;return false;
@@ -347,10 +354,10 @@ struct Run {
             // Preserve submission order. Finish the accepted prefix
             // before the original unsupported material can write Z.
             if(diagnose && t.rejects<256)Material(dc,pass);
-            if(measure)scene.plan.CloseRun();
+            if(measure)plan.CloseRun();
             Refusal(why);Finish();return false;
         }
-        if(measure)scene.plan.Observe(n,terrain);
+        if(measure)plan.Observe(n,terrain);
         if(first){first=false;++owners;}
         ++count;
         if(terrain) {
@@ -442,13 +449,14 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     if(!actor || span.context!=dc || span.pass!=pass)span.Finish();
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
-    const bool scheduled=!pass && scene.plan.history;
-    const auto option=DepthAdmission::Select(streamDepth,actor,scheduled,scene.plan.rangeValid,
-                                              scene.plan.armed,scene.plan.chosen!=0);
+    auto& plan=scene.Planning(pass);
+    const bool scheduled=plan.history!=nullptr;
+    const auto option=DepthAdmission::Select(streamDepth,actor,scheduled,plan.rangeValid,
+                                              plan.armed,plan.chosen!=0);
     const bool choose=scene.Fresh() && t.Choose(scene.views,meshes>=((focus || scheduled || (actor && streamDepth)) ? 1u : 2u),actor)
                       && option.admit;
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
-    one.reserve=option.reserve;one.preferred=scheduled && scene.plan.armed;
+    one.reserve=plan.Keep(option.reserve);one.preferred=scheduled && plan.armed;
     if(actor && !span.open){span=one;span.ordered=true;}
     current=actor ? &span : &one;
     current->first=true;
@@ -550,7 +558,10 @@ void EndOpaque() noexcept {
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;
-    if(dense && scene.Fresh())scene.plan.Start(scene.history.ForView(key));
+    if(dense && scene.Fresh()) {
+        scene.plan.Start(scene.history.ForView(key));
+        if(streamDepth && grouped[1])scene.shadows.Start(scene.shadowHistory.ForView(key));
+    }
     // The joint path owns this pass. Do not simultaneously learn an
     // empty standalone view from a block never offered to field12.
     return true;
@@ -565,25 +576,28 @@ DispatchKind Identify(const Byte* obj,Classifier classify) noexcept {
         return DispatchKind::actor;
     return DispatchKind::other;
 }
-void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Classifier classify) noexcept {
-    auto& plan=scene.plan;
+void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Classifier classify,int pass) noexcept {
+    auto& plan=scene.Planning(pass);
+    // Fingerprinted loops 0x11E400B and 0x11E4099 iterate the same
+    // commander's +60/+70 or +20/+30 list respectively.
+    const unsigned offset=pass==3 ? 0x20 : 0x60;
     if(!plan.open) {
-        auto& main=scene.pass[0];
+        auto& main=scene.pass[pass==3];
         scene.commander=commander;
         // A hardware stream validates each new list independently. Its
         // preferred group remains a slot reservation, never permission
         // to reorder a draw. Keep legacy proof scheduling unchanged.
         const bool consider=commander && (streamDepth || !main.used) && !main.failed &&
             (!proof || (scene.views>=4 && (scene.views-4)%17==0 && main.tests<12));
-        scene.length=consider ? At<std::size_t>(commander,0x70) : 0;
-        scene.list=consider ? At<const Byte* const*>(commander,0x60) : nullptr;
+        scene.length=consider ? At<std::size_t>(commander,offset+0x10) : 0;
+        scene.list=consider ? At<const Byte* const*>(commander,offset) : nullptr;
         const bool valid=scene.list && scene.length && scene.length<=65536 &&
             Readable(scene.list,scene.length*sizeof(Byte*));
         plan.Block(scene.length,valid,[&](std::size_t i){return Identify(scene.list[i],classify);},
                    [&](std::size_t i){return scene.list[i];});
     }
     const bool matched=!plan.rangeValid || (commander && commander==scene.commander && plan.index<scene.length &&
-        At<const Byte* const*>(commander,0x60)==scene.list && At<std::size_t>(commander,0x70)==scene.length &&
+        At<const Byte* const*>(commander,offset)==scene.list && At<std::size_t>(commander,offset+0x10)==scene.length &&
         scene.list[plan.index]==object);
     if(!matched)span.Finish();
     plan.Enter(kind,matched,object);
@@ -600,8 +614,8 @@ bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier c
         if(action==DispatchKind::terrain){fieldOwner=object;firstFieldDraw=true;}
     }
     if(!sequence.Advance(commander,pass,action))span.Finish();
-    if(!pass && scene.plan.history && classify)AdvancePlan(static_cast<const Byte*>(commander),
-                                                          static_cast<const Byte*>(object),action,classify);
+    if((pass==0 || pass==3) && scene.Planning(pass).history && classify)
+        AdvancePlan(static_cast<const Byte*>(commander),static_cast<const Byte*>(object),action,classify,pass);
     return joint && (pass==0 || pass==3) && grouped[pass==3];
 }
 bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std::size_t event,MarkDepth mark) noexcept {
@@ -613,13 +627,14 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
     if(firstFieldDraw) {
         firstFieldDraw=false;
         auto& t=scene.pass[pass==3];
-        const bool scheduled=!pass && scene.plan.history;
-        const auto option=DepthAdmission::Select(streamDepth,true,scheduled,scene.plan.rangeValid,
-                                                  scene.plan.armed,scene.plan.chosen!=0);
+        auto& plan=scene.Planning(pass);
+        const bool scheduled=plan.history!=nullptr;
+        const auto option=DepthAdmission::Select(streamDepth,true,scheduled,plan.rangeValid,
+                                                  plan.armed,plan.chosen!=0);
         const bool choose=scene.Fresh() && t.Choose(scene.views,true,true) && option.admit;
         if(!span.open) {
             span=Run{&t,dc,pass,choose,false,true,0,0,{}};
-            span.ordered=true;span.reserve=option.reserve;span.preferred=scheduled && scene.plan.armed;
+            span.ordered=true;span.reserve=plan.Keep(option.reserve);span.preferred=scheduled && plan.armed;
         }
         span.first=true;
     }
@@ -629,7 +644,7 @@ void EndRun() noexcept {
     sequence={};fieldOwner=nullptr;firstFieldDraw=false;
     span.Finish();
     span.context=nullptr;span.candidate=false;
-    scene.plan.EndBlock();scene.commander=nullptr;scene.list=nullptr;scene.length=0;
+    scene.plan.EndBlock();scene.shadows.EndBlock();scene.commander=nullptr;scene.list=nullptr;scene.length=0;
 }
 void RequestReset() noexcept {
     resetEpoch.fetch_add(1,std::memory_order_release);
@@ -650,7 +665,12 @@ void BeginView() noexcept {
                     plan.history->target,plan.history->deadline,plan.history->model,plan.history->field,
                     plan.peak.draws,plan.peak.indices,plan.picked.draws,plan.picked.indices,scene.missed,plan.hits,plan.lookups);
         }
-        scene.plan.Learn();
+        if(scene.plan.scans || !streamDepth)scene.plan.Learn();
+        else scene.plan.history=nullptr;
+    }
+    if(scene.shadows.history) {
+        if(scene.shadows.scans)scene.shadows.Learn();
+        else scene.shadows.history=nullptr;
     }
     const auto epoch=resetEpoch.load(std::memory_order_acquire);
     if(scene.epoch!=epoch) {
@@ -658,7 +678,7 @@ void BeginView() noexcept {
         // Until both queues have retired, current views stay on DX11.
         // Old scene hints, seals and owner tokens never select a draw.
         if(!scene.pendingViews) {
-            scene.history={};scene.plan={};
+            scene.history={};scene.plan={};scene.shadowHistory={};scene.shadows={};
             paintControl.Invalidate();
         }
         const bool depthIdle=scene.renderer.Retire();

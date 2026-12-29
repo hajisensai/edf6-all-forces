@@ -45,11 +45,11 @@
     void CopySample(const Sample& item) noexcept {
         const auto& link=item.image;
         if(!link.transfer)return;
-        if(!link.blocks){dc->CopyResource(link.transfer.Get(),item.original.Get());return;}
+        if(!link.blocks){crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(link.transfer.Get(),item.original.Get());return;}
         D3D11_TEXTURE2D_DESC d{};item.original->GetDesc(&d);
         UINT top=0;
         for(UINT mip=0;mip<d.MipLevels;++mip) {
-            dc->CopySubresourceRegion(link.transfer.Get(),0,0,top,0,item.original.Get(),mip,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(link.transfer.Get(),0,0,top,0,item.original.Get(),mip,nullptr);
             top+=BlockCount(d.Height,mip);
         }
     }
