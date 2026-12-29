@@ -38,6 +38,19 @@ bool Scheduling() {
     constexpr auto field=DispatchKind::terrain,actor=DispatchKind::actor;
     constexpr auto barrier=DispatchKind::other,queue=DispatchKind::queue;
     const DispatchKind block[]{field,barrier,actor,queue,field,actor};
+    // A second block is eligible after a successful transfer. No
+    // address mismatch, foreign commander, or exhausted GPU slot can
+    // acquire a position in the ordered depth stream.
+    for(bool stream:{false,true})for(bool ordered:{false,true})for(bool valid:{false,true})
+    for(bool preferred:{false,true})for(bool selected:{false,true}) {
+        const auto pick=DepthAdmission::Select(stream,ordered,true,valid,preferred,selected);
+        REQUIRE(pick.admit==(ordered && valid && (preferred || stream)));
+        REQUIRE(pick.reserve==(pick.admit && !preferred && !selected));
+        REQUIRE(!DepthAdmission::Available(0,pick.reserve));
+        REQUIRE(DepthAdmission::Available(1,pick.reserve)==!pick.reserve);
+        REQUIRE(DepthAdmission::Available(2,pick.reserve));
+    }
+    REQUIRE(DepthAdmission::Select(true,true,false,false,false,false).admit);
     DensePlan plan{};
     plan.Start(weights);
     plan.Block(1,true,[&](std::size_t){return field;});

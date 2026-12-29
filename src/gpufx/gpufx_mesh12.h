@@ -83,6 +83,23 @@ struct Sequence {
         next=false;return active;
     }
 };
+// Live depth passes may have many disjoint segments. Slots protect GPU
+// references, not just allocator memory. Keep the final free slot for a
+// known larger segment when processing earlier, optional segments.
+struct DepthAdmission {
+    bool admit=false;
+    bool reserve=false;
+    static constexpr DepthAdmission Select(bool stream,bool ordered,bool scheduled,
+                                           bool valid,bool preferred,bool selected) noexcept {
+        if(!scheduled)return {true,false};
+        if(!ordered || !valid)return {};
+        if(preferred)return {true,false};
+        return stream ? DepthAdmission{true,!selected} : DepthAdmission{};
+    }
+    static constexpr bool Available(unsigned free,bool keep) noexcept {
+        return free>unsigned(keep);
+    }
+};
 struct Stats {
     const char* failure=nullptr;
     // A previously approved material has a new live identity. It may
@@ -131,7 +148,7 @@ public:
     // Only one contiguous run of audited native LODs. Begin never
     // waits for a busy allocator. A false Capture leaves this draw to
     // the caller, who must End any earlier run before proceeding.
-    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false) noexcept;
+    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false,bool reserve=false) noexcept;
     // A colour submission requires a previously covered, identical
     // seven-target proof. The live DSV stays on the host device.
     bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats,UINT split=0) noexcept;
@@ -147,7 +164,7 @@ public:
     // by the frozen D3D11 bindings if the submission is cancelled.
     void End(Stats& stats,bool cancel=false) noexcept;
 private:
-    bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour) noexcept;
+    bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour,bool reserve=false) noexcept;
     struct Impl;
     // Z, two independent colour groups and an isolated replacement,
     // plus one bounded generation awaiting its host return fence.

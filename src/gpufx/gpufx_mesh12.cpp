@@ -1281,8 +1281,8 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
-    return Start(dc,proof,s,allowClip,false);
+bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool reserve) noexcept {
+    return Start(dc,proof,s,allowClip,false,reserve);
 }
 bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT split) noexcept {
     if(split && (!proof || split>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels))
@@ -1311,7 +1311,7 @@ void Renderer::RetireColour(bool release) noexcept {
         for(auto& output:slot.rt.resources)output.Reset();
     }
 }
-bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour) noexcept {
+bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,bool reserve) noexcept {
     s=Stats{};s.painting=colour;
     if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
@@ -1331,12 +1331,13 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     const auto completed=r.done->GetCompletedValue();
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
         return Fail(s,"device removed",DXGI_ERROR_DEVICE_REMOVED);
-    bool available=false;
+    unsigned available=0;
     for(auto& slot:r.slots)if(slot.done<=completed) {
-        available=true;
+        ++available;
         if(!slot.rows)slot.ReleaseTransfer();
     }
-    if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+    if(!DepthAdmission::Available(available,reserve))
+        return Fail(s,available ? "preferred run reserved" : "ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
     if(colour && proof) {
         r.invalidated=false;r.approval.clear();
         for(auto& slot:r.slots)slot.rows=0;

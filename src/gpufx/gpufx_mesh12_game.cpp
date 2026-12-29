@@ -31,6 +31,7 @@ using LodFn=void(*)(Byte*,Byte*,int,Byte*,Byte*,std::uint8_t);
 std::atomic<bool> installed{false};
 std::atomic<bool> opaqueEndReady{false};
 bool joinedColour=false;
+bool streamDepth=false;
 bool opaqueGrassNoop=false;
 static_assert(opaque::Choice::capacity*paint::kChannels==D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
 std::atomic<UINT64> resetEpoch{0};
@@ -94,9 +95,11 @@ struct Totals {
     std::uint64_t packed=0,savedPalette=0,savedTransfer=0;
     std::uint64_t lists=0,saved=0,fieldReplay=0,cutoutDraws=0,cutoutNative=0,cutoutExact=0,textures=0;
     std::uint64_t fieldSeen=0,fieldIndices=0,fieldAccepted=0,fieldNative=0,fieldNativeIndices=0,mixed=0;
-    bool Choose(unsigned view,bool possible) noexcept {
+    std::uint64_t extraBatches=0,extraDraws=0,busy=0,protectedSlots=0;
+    unsigned transfers=0,peakTransfers=0;
+    bool Choose(unsigned view,bool possible,bool ordered=false) noexcept {
         if(possible)++viewModels;
-        if(used || failed || !possible)return false;
+        if((used && !(streamDepth && ordered)) || failed || !possible)return false;
         if(!proof)return true;
         return viewModels>skip && tests<12 && (exact<4 || (joint && !focus && mixedExact<2)) && view>=4 && (view-4)%17==0;
     }
@@ -258,7 +261,7 @@ struct Run {
     unsigned fields=0,fieldIndices=0;
     std::size_t firstField=0;
     MarkDepth mark=nullptr;
-    bool ordered=false;
+    bool ordered=false,reserve=false,preferred=false;
 
     void Refusal(const Stats& s) noexcept {
         if(++total->rejects<=4 || total->rejects%4096==0)
@@ -275,7 +278,9 @@ struct Run {
         if(result.replayed){t.fallback+=count-fields;t.fieldReplay+=fields;}
         if(result.failure)Refusal(result);
         if(result.copiedDepth) {
-            if(!pass && ordered && scene.plan.history)scene.plan.Handoff(count,result.indices,owners);
+            if(!pass && ordered && scene.plan.history && preferred)scene.plan.Handoff(count,result.indices,owners);
+            if(t.transfers++) {++t.extraBatches;t.extraDraws+=count;}
+            if(t.transfers>t.peakTransfers)t.peakTransfers=t.transfers;
             ++t.batches;t.owners+=owners;t.joined+=owners>1;t.reused+=result.reusedDepth;
             t.depthBytes+=std::uint64_t(result.width)*result.height*8;
             t.pages+=result.pages;t.split+=result.pages>1;
@@ -324,8 +329,12 @@ struct Run {
         if(focus && (terrain || !CutoutBound(dc))){Finish();return false;}
         if(dc!=context || start || base) {Finish();candidate=false;return false;}
         if(!open) {
-            if(!scene.renderer.Begin(dc,proof,result,cutout)) {
-                Refusal(result);candidate=false;t.used=true;return false;
+            if(!scene.renderer.Begin(dc,proof,result,cutout,reserve)) {
+                if(streamDepth && result.error==DXGI_ERROR_WAS_STILL_DRAWING) {
+                    ++t.busy;
+                    if(result.failure && !std::strcmp(result.failure,"preferred run reserved"))++t.protectedSlots;
+                } else Refusal(result);
+                candidate=false;t.used=true;return false;
             }
             open=true;
         }
@@ -430,9 +439,12 @@ void Lod(Byte* level,Byte* ctx,int pass,Byte* skin,Byte* pose,std::uint8_t flag)
     auto& t=scene.pass[pass==3];++t.models;
     const auto meshes=At<std::uint64_t>(level,0xC0);
     const bool scheduled=!pass && scene.plan.history;
-    const bool choose=scene.Fresh() && t.Choose(scene.views,meshes>=((focus || scheduled) ? 1u : 2u)) &&
-                      (!scheduled || (actor && scene.plan.armed));
+    const auto option=DepthAdmission::Select(streamDepth,actor,scheduled,scene.plan.rangeValid,
+                                              scene.plan.armed,scene.plan.chosen!=0);
+    const bool choose=scene.Fresh() && t.Choose(scene.views,meshes>=((focus || scheduled || (actor && streamDepth)) ? 1u : 2u),actor)
+                      && option.admit;
     Run one{&t,dc,pass,choose,false,true,0,0,{}};
+    one.reserve=option.reserve;one.preferred=scheduled && scene.plan.armed;
     if(actor && !span.open){span=one;span.ordered=true;}
     current=actor ? &span : &one;
     current->first=true;
@@ -542,10 +554,10 @@ void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Clas
     if(!plan.open) {
         auto& main=scene.pass[0];
         scene.commander=commander;
-        // No additional scan after this viewport's sole transfer, nor
-        // on an ordinary (non-sampled) view in proof mode. Actual call
-        // counters still observe all subsequent runs without GPU reads.
-        const bool consider=commander && !main.used && !main.failed &&
+        // A hardware stream validates each new list independently. Its
+        // preferred group remains a slot reservation, never permission
+        // to reorder a draw. Keep legacy proof scheduling unchanged.
+        const bool consider=commander && (streamDepth || !main.used) && !main.failed &&
             (!proof || (scene.views>=4 && (scene.views-4)%17==0 && main.tests<12));
         scene.length=consider ? At<std::size_t>(commander,0x70) : 0;
         scene.list=consider ? At<const Byte* const*>(commander,0x60) : nullptr;
@@ -559,7 +571,7 @@ void AdvancePlan(const Byte* commander,const Byte* object,DispatchKind kind,Clas
         scene.list[plan.index]==object);
     if(!matched)span.Finish();
     plan.Enter(kind,matched,object);
-    if(!plan.armed && kind!=DispatchKind::queue)span.Finish();
+    if(!plan.rangeValid || (!streamDepth && !plan.armed && kind!=DispatchKind::queue))span.Finish();
 }
 }
 bool BeforeSubmit(const void* commander,const void* object,int pass,Classifier classify) noexcept {
@@ -585,11 +597,13 @@ bool Terrain(ID3D11DeviceContext* dc,UINT count,int pass,const void* object,std:
     if(firstFieldDraw) {
         firstFieldDraw=false;
         auto& t=scene.pass[pass==3];
-        const bool choose=scene.Fresh() && t.Choose(scene.views,true) &&
-                          (pass || !scene.plan.history || scene.plan.armed);
+        const bool scheduled=!pass && scene.plan.history;
+        const auto option=DepthAdmission::Select(streamDepth,true,scheduled,scene.plan.rangeValid,
+                                                  scene.plan.armed,scene.plan.chosen!=0);
+        const bool choose=scene.Fresh() && t.Choose(scene.views,true,true) && option.admit;
         if(!span.open) {
             span=Run{&t,dc,pass,choose,false,true,0,0,{}};
-            span.ordered=true;
+            span.ordered=true;span.reserve=option.reserve;span.preferred=scheduled && scene.plan.armed;
         }
         span.first=true;
     }
@@ -652,7 +666,11 @@ void BeginView() noexcept {
                 t.owners,t.joined,t.longest,t.reused,t.depthBytes,t.fieldSeen,t.fieldIndices,t.fieldAccepted,
                 t.fieldNative,t.fieldNativeIndices,t.mixed,t.mixedExact,t.fieldReplay,t.lists,t.saved,
                 t.cutoutDraws,t.cutoutNative,t.cutoutExact,t.textures,t.packed,t.savedPalette,t.savedTransfer,t.pages,t.split,t.maxPages);
-        t.previous=t.viewModels;t.viewModels=0;t.used=false;
+        if(streamDepth && scene.views && !(scene.views%120))
+            Log("MESH12 segments pass=%u views=%u batches=%llu additional=%llu additionalDraws=%llu "
+                "peak=%u busy=%llu reserved=%llu",i*3,scene.views,t.batches,t.extraBatches,t.extraDraws,
+                t.peakTransfers,t.busy,t.protectedSlots);
+        t.previous=t.viewModels;t.viewModels=0;t.used=false;t.transfers=0;
         t.skip=t.previous && !focus && (i || !dense) ? (37*t.tests)%t.previous : 0;
     }
     if(inspectColour)census.Report();
@@ -754,6 +772,7 @@ bool Install(bool probe,bool mainDepth,bool shadowDepth,bool allowDense,bool rel
         enabled[0]=enabled[1]=grouped[0]=grouped[1]=joinedColour=false;
         colourMode=Mode::off;
     }
+    streamDepth=ready && release && !proof;
     installed.store(ready,std::memory_order_release);
     Log("MESH12 installed=%d verified=%d proof=%d main=%d shadow=%d grouping=%d/%d joint=%d clip=%d focus=%d dense=%d",
         ready,verified,proof,enabled[0],enabled[1],grouped[0],grouped[1],joint,cutout,focus,dense);
