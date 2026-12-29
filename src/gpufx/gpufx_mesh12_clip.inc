@@ -25,9 +25,9 @@
             UINT sz=sizeof(ID3D12Resource*);
             if(SUCCEEDED(source->GetPrivateData(kImmutableTexture12,&sz,cached.GetAddressOf())) &&
                sz==sizeof(ID3D12Resource*) && cached) {
-                ComPtr<ID3D12Device> owner;
+                ComPtr<ID3D12Device> cachedDevice;
                 const auto cd=cached->GetDesc();
-                if(SUCCEEDED(cached->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get()==device.Get() &&
+                if(SUCCEEDED(cached->GetDevice(IID_PPV_ARGS(&cachedDevice))) && cachedDevice.Get()==device.Get() &&
                    cd.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && cd.Width==d.Width && cd.Height==d.Height &&
                    cd.MipLevels==d.MipLevels && cd.Format==d.Format && cd.DepthOrArraySize==1 &&
                    cd.SampleDesc.Count==1) {

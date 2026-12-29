@@ -803,7 +803,7 @@ bool LockConeCases() {
             return lo+(hi-lo)*(static_cast<float>(rng()&0xFFFFu)/65535.0f);
         };
         unsigned passed=0;
-        for(unsigned i=0;i<4000;++i) {
+        for(unsigned i=0;i<8000;++i) {
             std::memset(owner,0,sizeof(owner));
             std::memset(target,0,sizeof(target));
             std::memset(cone,0,sizeof(cone));
@@ -862,7 +862,7 @@ bool LockConeCases() {
             if(a!=b || std::memcmp(outStock,outFast,sizeof(outStock))!=0)return false;
             passed+=a;
         }
-        std::printf("lock cone lockstep: 4000 cases (%u in-cone hits) bit-identical\n",passed);
+        std::printf("lock cone lockstep: 8000 cases (%u in-cone hits) bit-identical\n",passed);
         return passed>100;
     };
 
