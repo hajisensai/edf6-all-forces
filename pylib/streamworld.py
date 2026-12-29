@@ -653,9 +653,9 @@ def ground_range_plants(mac: bytes, field: bytes) -> bytes:
 
 def range_assets(root: str) -> dict[str, bytes]:
     import mdb
-    from make_map_underlay import Maps
+    import rootcpk
 
-    maps = Maps(root)
+    maps = rootcpk.MapOverlay(root)
 
     def stock(leaf):
         data = maps.read_stock(leaf)
@@ -688,12 +688,95 @@ def range_assets(root: str) -> dict[str, bytes]:
     return files
 
 
+_REAL_RANGE_ASSETS = range_assets
+_RANGE_STOCK_SUFFIXES = ('.MAC', '.MAD', '.RAB', '_CLOUDY.MAE', '_CLOUDY.RAB',
+                         '.NAVMESH.HKT', '.NAVMESH.NVMD', '.NAVMESH_H.HKT', '.NAVMESH_H.NVMD')
+
+
+def _range_memo_ctx(root: str) -> tuple[dict, dict[str, str]] | None:
+    """Build cache context + stock file digest map for range_assets (returns None if CPK lacks inputs)."""
+    import coderecipe
+    import mapcache
+    import rootcpk
+    try:
+        maps = rootcpk.MapOverlay(root)
+    except OSError:
+        return None
+    source = MAP_FILE.removesuffix('.MAC')
+    leaves = [source + s for s in _RANGE_STOCK_SUFFIXES] + [DONOR_FMB, 'IG_HEIGEN507_2.FMB']
+    shas: dict[str, str] = {}
+    for leaf in leaves:
+        got = maps._entry(leaf)
+        if got is None:
+            return None
+        c, e = got
+        sha = mapcache.stock_sha(c.path, f'MAP/{leaf}',
+                                 [c.base + int(e['FileOffset']), int(e['FileSize']), int(e['ExtractSize'])],
+                                 lambda l=leaf: maps.read_stock(l))
+        if sha is None:
+            return None
+        shas[leaf.upper()] = sha
+    ctx = {'version': 1, 'pool': POOL, 'recipe': coderecipe.recipe('streamworld', 'streamworld'),
+           'env': coderecipe.environment(), 'stock': shas}
+    return ctx, shas
+
+
+def range_assets_current(root: str, book=None, owner: str | None = None) -> set[str] | None:
+    """When Mods already holds every range_assets file matching the memoized output SHAs (and range_assets is not
+    patched by a test), optionally record ownership for `owner` without regenerating the 12-second noise textures &
+    heightfields. Returns the set of ledger keys kept, or None on a miss."""
+    if range_assets is not _REAL_RANGE_ASSETS:
+        return None
+    import ledger
+    import mapcache
+    info = _range_memo_ctx(root)
+    if info is None:
+        return None
+    ctx, _ = info
+    memo = mapcache.Memo('streamworld_range')
+    expected = memo.lookup('range_shas', ctx, mapcache.Recorder(lambda _: None))
+    if not isinstance(expected, dict) or not expected:
+        return None
+    book = book if book is not None else ledger.Ledger(root)
+    rels = list(expected.keys())
+    book.hash_ahead(rels, min(8, os.cpu_count() or 4))
+    for rel, sha in expected.items():
+        if ledger.disk_sha(book.mods, book.disk(rel)) != sha:
+            return None
+    if owner is not None:
+        for rel, sha in expected.items():
+            entry = book.files.get(ledger.key(rel))
+            if not (entry and owner in entry.get('owners', ()) and ledger.LEGACY not in entry.get('owners', ())
+                    and entry.get('sha') == sha and entry.get('writers', {}).get(owner) == sha):
+                book.record(owner, rel, sha)
+    return {ledger.key(rel) for rel in expected}
+
+
+def remember_range_assets(root: str, files: dict[str, bytes]) -> None:
+    """Store the output SHA map of a freshly built range_assets so subsequent installs can fast-path it."""
+    if range_assets is not _REAL_RANGE_ASSETS:
+        return
+    import mapcache
+    from modfiles import sha256
+    info = _range_memo_ctx(root)
+    if info is None:
+        return
+    ctx, _ = info
+    memo = mapcache.Memo('streamworld_range')
+    memo.store('range_shas', ctx, {}, {rel: sha256(data) for rel, data in files.items()}, trimmed=False)
+
+
 def install_range(root: str) -> list[str]:
     import ledger
-    files = range_assets(root)
     book = ledger.Ledger(root)
     previous = set(book.owned_by(OWNER))
+    kept = range_assets_current(root, book, OWNER)
+    if kept is not None:
+        book.release(OWNER, sorted(previous - kept), writer=True)
+        return []
+    files = range_assets(root)
     written = book.put_files(OWNER, files)
+    remember_range_assets(root, files)
     book.release(OWNER, sorted(previous - {ledger.key(p) for p in files}), writer=True)
     return written
 

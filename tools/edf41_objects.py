@@ -270,13 +270,21 @@ def _root_names(obj: dict, files: dict[str, bytes]) -> set[str]:
     return names
 
 
+_SHADERS_BY_SHA: dict[tuple[str, str], set[str]] = {}
+_REFS_BY_SHA: dict[tuple[str, str], set[str] | None] = {}
+
+
 def _required(obj: dict, files: dict[str, bytes], shader_cache: dict[str, set[str]]) -> set[str]:
     required = {rel for rel in obj['files'] if rel in files}
     if any(rel.startswith('SHADER/') for rel in files):
         import edf41materials
         for rel in required:
             if rel not in shader_cache:
-                shader_cache[rel] = edf41materials.needed_names({rel: files[rel]})
+                key = (rel, sha256(files[rel]))
+                hit = _SHADERS_BY_SHA.get(key)
+                if hit is None:
+                    hit = _SHADERS_BY_SHA[key] = edf41materials.needed_names({rel: files[rel]})
+                shader_cache[rel] = hit
         names = set().union(*(shader_cache[rel] for rel in required))
         required.update(rel for name in names
                         if (rel := edf41materials.shader_path(name)) in files)
@@ -320,11 +328,19 @@ def _actual_closure(led: ledger.Ledger, root: str, cache: dict[str, set[str] | N
             continue
         held.add(rel)
         if rel not in cache:
-            try:
-                cache[rel] = _installed_references(rel, _read_file(led.disk(rel)))
-            except (OSError, ValueError, AssertionError, IndexError, KeyError, struct.error):
-                # Unknown/edited legacy schemas cannot justify dropping any unproved dependency.
-                cache[rel] = None
+            disk_digest = ledger.disk_sha(led.mods, led.disk(rel))
+            memo_key = (rel, disk_digest) if disk_digest is not None else None
+            if memo_key is not None and memo_key in _REFS_BY_SHA:
+                cache[rel] = _REFS_BY_SHA[memo_key]
+            else:
+                try:
+                    refs = _installed_references(rel, _read_file(led.disk(rel)))
+                except (OSError, ValueError, AssertionError, IndexError, KeyError, struct.error):
+                    # Unknown/edited legacy schemas cannot justify dropping any unproved dependency.
+                    refs = None
+                cache[rel] = refs
+                if memo_key is not None:
+                    _REFS_BY_SHA[memo_key] = refs
         if cache[rel] is None:
             complete = False
         else:
@@ -365,12 +381,14 @@ def _consumer_upgrade(led: ledger.Ledger, reg: dict, files: dict[str, bytes]):
             if consumers and _upgrade_root(led, name, files[name]):
                 held[name] = consumers
                 previous[name] = _old_closure(led, name, cache)
-    releases, needs = _consumer_releases(led, required, held, previous, known_roots)
+    releases, needs = _consumer_releases(led, required, held, previous, known_roots, cache)
     return required, held, releases, {name: closure for name, (closure, _) in previous.items()}, needs
 
 
-def _consumer_releases(led: ledger.Ledger, required: dict, held: dict, previous: dict, known_roots: set[str]):
-    cache: dict[str, set[str] | None] = {}
+def _consumer_releases(led: ledger.Ledger, required: dict, held: dict, previous: dict, known_roots: set[str],
+                       cache: dict[str, set[str] | None] | None = None):
+    if cache is None:
+        cache = {}
     obsolete, protected = {owner: set() for owner in DEPENDENT_OWNERS}, {owner: set() for owner in DEPENDENT_OWNERS}
     needs = {owner: set() for owner in DEPENDENT_OWNERS}
     for name, consumers in held.items():
@@ -405,12 +423,14 @@ def _consumer_releases(led: ledger.Ledger, required: dict, held: dict, previous:
 def _write_files(led: ledger.Ledger, files: dict[str, bytes], before: set[str]) -> list[str]:
     paths: list[str] = []
     stale: dict[str, bytes] = {}   # to write, in order: put_files prepares them together, commits and records each alone
+    led.hash_ahead(list(files.keys()), min(8, os.cpu_count() or 4))
     for rel, data in files.items():
-        if ledger.key(rel) in before and sha256_file(led.disk(rel)) == sha256(data):
+        digest = sha256(data)
+        if ledger.key(rel) in before and ledger.disk_sha(led.mods, led.disk(rel)) == digest:
             if not led.written_by(OWNER, rel):
                 paths += led.put_files(OWNER, stale)
                 stale = {}
-                led.record(OWNER, rel, sha256(data))
+                led.record(OWNER, rel, digest)
         else:
             stale[rel] = data
     return paths + led.put_files(OWNER, stale)

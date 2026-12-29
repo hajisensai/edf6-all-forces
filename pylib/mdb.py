@@ -14,6 +14,7 @@ Archive names without a path are read from OBJECT/ in Root.cpk (read only; nothi
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
@@ -232,10 +233,11 @@ def cmpl_compress(data: bytes) -> bytes:
     lib = _native()
     if lib is None:
         return cmpl_compress_py(data)
-    import ctypes
-    data = bytes(data)
-    out = ctypes.create_string_buffer(lib.edf6_cmpl_bound(len(data)))
-    size = lib.edf6_cmpl_compress(data, len(data), out)   # before .raw: that is a copy
+    if type(data) is not bytes:
+        data = bytes(data)
+    n = len(data)
+    out = ctypes.create_string_buffer(lib.edf6_cmpl_bound(n))
+    size = lib.edf6_cmpl_compress(data, n, out)   # before .raw: that is a copy
     return out.raw[:size]
 
 
@@ -244,13 +246,13 @@ def cmpl_decompress(data: bytes) -> bytes:
     lib = _native()
     if lib is None or data[:4] != b'CMPL' or len(data) < 8:
         return cmpl_decompress_py(data)
-    import ctypes
-    data = bytes(data)
+    if type(data) is not bytes:
+        data = bytes(data)
     size = struct.unpack_from('>I', data, 4)[0]
     if size > 9 * len(data) + 64:   # beyond LZSS's 144 bytes per 17 (a corrupt header): its ValueError, no 4 GiB buffer
         return cmpl_decompress_py(data)
     out = ctypes.create_string_buffer(size)
-    got = lib.edf6_cmpl_decompress(data[8:], len(data) - 8, out, size)
+    got = lib.edf6_cmpl_decompress_full(data, len(data), out, size)
     if got < size:
         raise ValueError(f'CMPL stream cut short: {got} of {size} bytes')
     return out.raw

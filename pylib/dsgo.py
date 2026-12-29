@@ -59,9 +59,11 @@ class Document:
 
 
 def _utf16(buf: bytes, off: int) -> str:
-    end = off
-    while buf[end:end + 2] != b'\0\0':
-        end += 2
+    end = buf.find(b'\0\0', off)
+    while end != -1 and ((end - off) & 1):
+        end = buf.find(b'\0\0', end + 1)
+    if end == -1:
+        raise ValueError(f'unterminated UTF-16 string at {off}')
     return buf[off:end].decode('utf-16le')
 
 
@@ -109,7 +111,8 @@ def parse(buf: bytes) -> Document:
 
 
 def _key(s: str) -> list[int]:
-    return list(s.encode('utf-16le')[i] | s.encode('utf-16le')[i + 1] << 8 for i in range(0, len(s) * 2, 2))
+    raw = s.encode('utf-16le')
+    return list(struct.unpack(f'<{len(raw) // 2}H', raw))
 
 
 def write(doc: Document) -> bytes:

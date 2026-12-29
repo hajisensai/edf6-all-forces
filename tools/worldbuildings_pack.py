@@ -37,7 +37,6 @@ from typing import Callable, Iterable
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import building_gen as bg  # noqa: E402
 import building_plan  # noqa: E402
-import buildcache  # noqa: E402
 import coderecipe  # noqa: E402
 import ledger  # noqa: E402
 import model_workers  # noqa: E402
@@ -45,7 +44,7 @@ import obj_model  # noqa: E402
 import placeground  # noqa: E402
 import placenav  # noqa: E402
 import procpriority  # noqa: E402
-import streamworld  # noqa: E402
+import rootcpk  # noqa: E402
 import streamworld_props as swp  # noqa: E402
 import streamworld_props_buildings as spb  # noqa: E402
 import worldhires_pack  # noqa: E402
@@ -60,9 +59,14 @@ VERSION = 1
 MEMO_FILE = 'EDF6VehicleCrew.worldbuildings.json'
 LIST_MAGIC = 'EDF6 place packs 1'
 RECIPE = 'worldbuildings'         # pylib/buildcache.py RECIPE_ONLY
-NAV_DONOR = streamworld.MAP_FILE.removesuffix('.MAC')
-HASHERS = 4                       # threads over the installed packs (some GB)
+PLACE_PREFIX = 'AF_PLACE_'        # streamworld.PLACE_PREFIX
+NAV_DONOR = 'IG_HEIGEN507'        # streamworld.MAP_FILE stem
+HASHERS = min(8, max(4, procpriority.usable_cores()))  # threads over the installed packs (some GB)
 WORKER_MEMORY = 1024**3           # a place's packs held twice, and numpy
+
+
+def _place_map(place: str) -> str:
+    return f'{PLACE_PREFIX}{place.upper()}'
 
 
 def label() -> str:
@@ -71,8 +75,8 @@ def label() -> str:
 
 def place_of(name: str) -> str:
     """'AF_PLACE_SAKAE.BLDG' -> 'SAKAE'; '' for another name."""
-    ok = name.startswith(streamworld.PLACE_PREFIX) and name.endswith(building_plan.KIND)
-    return name[len(streamworld.PLACE_PREFIX):-len(building_plan.KIND)] if ok else ''
+    ok = name.startswith(PLACE_PREFIX) and name.endswith(building_plan.KIND)
+    return name[len(PLACE_PREFIX):-len(building_plan.KIND)] if ok else ''
 
 
 def write_index(folder: str) -> None:
@@ -123,7 +127,7 @@ def make(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: byt
         table = worldsurface_trees.merged(res.table, table)
         for k in res.packs:
             files.update(k.files)
-    files[f'{streamworld.place_map(place)}.PROPS'] = swp.write(*spb.convert(table, spb.donors_of(donor_mac)))
+    files[f'{_place_map(place)}.PROPS'] = swp.write(*spb.convert(table, spb.donors_of(donor_mac)))
     return files
 
 
@@ -132,12 +136,12 @@ def navigation(place: str, plan: bytes, props: bytes, stream: str, hires: str, s
     outlines = building_plan.outlines(building_plan.load(plan))
     ground = placeground.PlaceGround(_read(stream), hires, surface, placenav.CELLS)
     made = placenav.bake(ground.y, swp.read(props), donors, outlines)
-    return {f'{streamworld.place_map(place)}.{kind}': data for kind, data in made.items()}
+    return {f'{_place_map(place)}.{kind}': data for kind, data in made.items()}
 
 
 def _whole(place: str, plan: bytes, woods: bytes, donor_mad: bytes, donor_mac: bytes, nav: tuple) -> dict[str, bytes]:
     files = make(place, plan, woods, donor_mad, donor_mac)
-    return {**files, **navigation(place, plan, files[f'{streamworld.place_map(place)}.PROPS'], *nav)}
+    return {**files, **navigation(place, plan, files[f'{_place_map(place)}.PROPS'], *nav)}
 
 
 def _is_nav(name: str) -> bool:
@@ -150,15 +154,14 @@ def pack_list(files: dict[str, tuple[int, int]]) -> bytes:
 
 
 def _donors(game: str) -> tuple[bytes, bytes, dict[str, bytes]]:
-    import edf41_maps
-    archives = edf41_maps.Archives(game)
+    archives = rootcpk.MapArchives(game)
     return (archives.read(bg.DONOR_MAD), archives.read(f'{spb.DONOR_MAP}.MAC'),
             {kind: archives.read(f'{NAV_DONOR}.{kind}.HKT') for kind, _ in placenav.KINDS})
 
 
 def _ground(files: dict[str, str], place: str) -> tuple[str, str, str]:
     """The files a place's ground is read from, of the model pack's (they are what tools/worldhires_pack.py installs)."""
-    return files[f'{streamworld.place_map(place)}.STREAM'], files[worldhires_pack.PACK_FILE], files[worldhires_pack.SURFACE_FILE]
+    return files[f'{_place_map(place)}.STREAM'], files[worldhires_pack.PACK_FILE], files[worldhires_pack.SURFACE_FILE]
 
 
 def _crc(data: bytes) -> tuple[int, int]:
@@ -166,7 +169,7 @@ def _crc(data: bytes) -> tuple[int, int]:
 
 
 def stream_rel(place: str) -> str:
-    return f'MAP/{streamworld.place_map(place)}.STREAM'
+    return f'MAP/{_place_map(place)}.STREAM'
 
 
 def _memo(led: ledger.Ledger) -> dict[str, dict]:
@@ -196,7 +199,7 @@ def place_files(game: str, place: str, plan: str, woods: str, folder: str) -> di
     files = _whole(p, _read(plan), _read(woods), mad, mac, (*ground, nav))
     listed = {n: _crc(data) for n, data in files.items() if not _is_nav(n)}
     listed.update({n: _crc(_read(os.path.join(folder, n))) for n in _wood_packs(os.listdir(folder), p)})
-    return {**files, f'{streamworld.place_map(p)}.PACKS': pack_list(listed)}
+    return {**files, f'{_place_map(p)}.PACKS': pack_list(listed)}
 
 
 def install(root: str, say: Callable[[str], None] = print, places: Iterable[str] | None = None,
@@ -218,16 +221,21 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
         return written, [(label(), tr('地形没有装上', 'the terrain is not installed'))]
     wanted = sorted(plans) if places is None else sorted(p.upper() for p in places)
     donor_mad, donor_mac, nav = _donors(root)
-    made_by = [coderecipe.recipe(RECIPE, buildcache.generator(RECIPE)), sha256(donor_mad), sha256(donor_mac), *(sha256(nav[k]) for k in sorted(nav))]
+    made_by = [coderecipe.recipe(RECIPE, 'worldbuildings_pack'), sha256(donor_mad), sha256(donor_mac), *(sha256(nav[k]) for k in sorted(nav))]
     if wanted:
         made_by += [sha256_file(ground[n]) for n in (worldhires_pack.PACK_FILE, worldhires_pack.SURFACE_FILE)]
     crc = {n: None for n in ground if n.startswith(worldhires_pack.WOOD_PREFIX)}
     memo = _memo(led)
+    # Hash all already-installed place files and terrain streams in parallel before checking cache hits.
+    led.hash_ahead(
+        [stream_rel(p) for p in wanted] + [rel for p in wanted for rel in memo.get(p, {}).get('files', ())],
+        min(8, procpriority.usable_cores()),
+    )
     done: dict[str, dict] = {}
     keep: set[str] = set()
     jobs, keys = [], {}
     for p in wanted:
-        woods = ground.get(f'{streamworld.PLACE_PREFIX}{p}{building_plan.WOODS_KIND}')
+        woods = ground.get(f'{PLACE_PREFIX}{p}{building_plan.WOODS_KIND}')
         if p not in plans or woods is None:
             skipped.append((f'{label()} {p}', tr('数据不全（建筑或树林）', 'its data (buildings or woods) is not whole')))
             continue
@@ -238,7 +246,7 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
             if crc[n] is None:
                 crc[n] = _crc(_read(ground[n]))
         plan, table = _read(plans[p]), _read(woods)
-        keys[p] = sha256(json.dumps([*made_by, sha256(plan), sha256(table), sha256_file(ground[f'{streamworld.place_map(p)}.STREAM']), [[n, *crc[n]] for n in _wood_packs(crc, p)]]).encode())
+        keys[p] = sha256(json.dumps([*made_by, sha256(plan), sha256(table), sha256_file(ground[f'{_place_map(p)}.STREAM']), [[n, *crc[n]] for n in _wood_packs(crc, p)]]).encode())
         old = memo.get(p, {})
         if old.get('key') == keys[p] and all(OWNER in led.owners(rel) and led.state(rel) == ledger.CURRENT for rel in old['files']):
             done[p] = old
@@ -250,7 +258,8 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
     def remember() -> None:
         led.put(OWNER, f'MAP/{MEMO_FILE}', (json.dumps(done, indent=1, sort_keys=True) + '\n').encode('ascii'), written=written)
 
-    n = workers or model_workers.workers_for(procpriority.usable_cores(), model_workers.available_memory(), 8, WORKER_MEMORY)
+    cap = min(12, max(8, procpriority.usable_cores()))
+    n = workers or model_workers.workers_for(procpriority.usable_cores(), model_workers.available_memory(), cap, WORKER_MEMORY)
     if led.blocked(OWNER, f'MAP/{MEMO_FILE}'):
         led.release(OWNER, sorted(mine), writer=True)
         return written, [(label(), tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
@@ -260,7 +269,7 @@ def install(root: str, say: Callable[[str], None] = print, places: Iterable[str]
         listed = {name: _crc(data) for name, data in files.items() if not _is_nav(name)}
         listed.update({name: crc[name] for name in _wood_packs(crc, p)})
         rels = {f'MAP/{name}': data for name, data in files.items()}
-        rels[f'MAP/{streamworld.place_map(p)}.PACKS'] = pack_list(listed)
+        rels[f'MAP/{_place_map(p)}.PACKS'] = pack_list(listed)
         taken = next((rel for rel in rels if led.blocked(OWNER, rel)), None)
         if taken:
             skipped.append((f'{label()} {p}', tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',

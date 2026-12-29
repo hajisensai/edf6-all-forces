@@ -94,8 +94,6 @@ bool ModelMatrix(void* model,const float* current) noexcept {
     return same;
 }
 bool BoneMatrix(void*,int,float*) noexcept {return false;}
-// The control fixture has no native model to refresh after a turret rotation.
-bool ModelMatrix(void*,const float*) noexcept {return false;}
 bool SetTeam(void* value,int team,bool registered) noexcept {fixture::NativeTeam(value,team,registered);return true;}
 float LevelS(const void*) noexcept {return 1.0f;}
 void SizeDurability(void*) noexcept {}

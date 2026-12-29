@@ -73,7 +73,7 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     folder = obj_model.model_dir(worldmap.TEXTURE_DIR)
     entries, why = _index(folder)
     skipped: list[tuple[str, str]] = []
-    data: dict[str, bytes] = {}
+    verified: dict[str, tuple[str, str]] = {}   # rel -> (source path, expected sha)
     if why is None:
         for name, rel in files().items():
             if led.blocked(OWNER, rel):
@@ -88,24 +88,24 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
                          '{p0}/{name} in the model pack is missing or of the wrong '
                          'size').format(p0=worldmap.TEXTURE_DIR, name=name)
                 break
-            with open(path, 'rb') as f:
-                blob = f.read()
-            if sha256(blob) != entry.get('sha256'):
+            if sha256_file(path) != entry.get('sha256'):
                 why = tr('模型包里的 {p0}/{name} 内容不对',
                          '{p0}/{name} in the model pack holds other bytes').format(p0=worldmap.TEXTURE_DIR, name=name)
                 break
-            data[rel] = blob
+            verified[rel] = (path, entry['sha256'])
     written: list[str] = []
     if why is not None:
         skipped.append((label(), why))
-        data = {}
+        verified = {}
     mine = set(led.owned_by(OWNER))
-    for rel, blob in data.items():
-        if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(blob):
+    for rel, (path, expected_sha) in verified.items():
+        if ledger.key(rel) in mine and ledger.disk_sha(led.mods, led.disk(rel)) == expected_sha:
             continue
+        with open(path, 'rb') as f:
+            blob = f.read()
         led.put(OWNER, rel, blob, written=written)
-    led.release(OWNER, sorted(mine - {ledger.key(rel) for rel in data}))
-    if data:
+    led.release(OWNER, sorted(mine - {ledger.key(rel) for rel in verified}))
+    if verified:
         say(tr('  {label}（NASA Blue Marble，全球 {p0} 块 JPEG 瓦片）',
                '  {label} (NASA Blue Marble, {p0} JPEG tiles of the whole '
                'Earth)').format(label=label(), p0=worldmap.tile_count()))

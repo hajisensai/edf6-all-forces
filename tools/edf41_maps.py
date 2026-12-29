@@ -103,7 +103,7 @@ MAPS: dict[str, tuple[str, tuple[str, ...]]] = {
 SK_MAPS = frozenset(n for n in MAPS if n.startswith('SK_'))
 
 
-class Archives:
+class Archives(rootcpk.MapArchives):
     """Every MAP file of a game's archives, read on demand. For an EDF4.1 asset pack (pylib/edf41src.py), its MAP files
     as the manifest records them, fingerprinted by what the manifest says EDF4.1's archive records: the same stamp."""
 
@@ -117,17 +117,12 @@ class Archives:
             except ValueError as e:
                 self.why = str(e)
             return
-        for name in ARCHIVES:
-            if os.path.isfile(os.path.join(root, name)):
-                game = rootcpk.Game(root, name)
-                for folder, file in game.cpk.index:
-                    if folder.upper() == 'MAP':
-                        self.at.setdefault(file.upper(), game)
+        super().__init__(root, ARCHIVES)
 
     def read(self, name: str) -> bytes:
         if self.pack is not None or self.why:
             return self._pack().read(f'MAP/{name}')
-        return self.at[name.upper()].read('MAP', name.upper())
+        return super().read(name)
 
     def _pack(self) -> edf41src.Pack:
         if self.pack is None:
@@ -142,8 +137,7 @@ class Archives:
             if why:
                 raise ValueError(why[0])
             return self._pack().source(f'MAP/{name}')
-        entry = self.at[name.upper()].cpk.index[('MAP', name.upper())]
-        return [entry['ExtractSize'], entry['CRC']]
+        return super().fingerprint(name)
 
 
 def files_of(name: str, *, include_navigation: bool = True) -> list[str]:
@@ -189,40 +183,7 @@ def with_wire_textures(mac: bigmap.Marc, rab: bytes) -> None:
 def navigation(mac: bytes, mad: bytes, donor: str, e6: Archives) -> dict[str, bytes]:
     """Bake the same geometry for both agent sizes, including bridges and cave floors at different Y."""
     import import_navmesh
-    import nav_buildings
-    import nav_obstacles
-    import nvmd
-    import numpy as np
-    buildings = nav_buildings.extract(mac, mad)
-    vertices, triangles = import_navmesh.map_triangles(mac, mad, blockers={b.record for b in buildings if b.hulls})
-    # Recast's greedy polygon merge compares every remaining pair on every step.
-    # A dense, wide mountain can have enormous contours. Keep its triangulation.
-    dense = len(triangles) > 2_500_000 and max(np.ptp(vertices[:, 0]), np.ptp(vertices[:, 2])) > 3000
-    heights = {b.record: b.height for b in buildings}
-    metadata = b''
-
-    def partition(tiles, cfg):
-        nonlocal metadata
-        nav_obstacles.partition(tiles, buildings, cfg.agent_radius)
-        used = {int(v) for t in tiles if 'records' in t for v in np.unique(t['records']) if v >= 0}
-        metadata, states = nvmd.obstacles(import_navmesh.section_count(tiles), {i: heights[i] for i in used})
-        for t in tiles:
-            records = t.pop('records', None)
-            if records is not None:
-                t['face_data'] = np.array([states.get(int(v), 1) for v in records], dtype='<i4')
-
-    files = {}
-    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
-        # Map conversions are themselves parallel. Bound each worker's concurrent Recast tiles.
-        cfg = import_navmesh.BakeConfig(large=large, max_threads=3, max_verts_per_poly=3 if dense else 6)
-        mesh = import_navmesh.bake_triangles(vertices, triangles, large=large, config=cfg, partition=partition)
-        hkt = import_navmesh.hkt(e6.read(f'{donor}.{suffix}.HKT'), mesh)
-        if import_navmesh.verify(hkt) != mesh.total_faces or nvmd.verify_pair(hkt, metadata) != mesh.total_faces:
-            raise ValueError(f'{suffix}: navigation face count changed during serialization')
-        nvmd.validate(metadata, expected_sections=len(mesh.sections))
-        files[f'{suffix}.HKT'] = hkt
-        files[f'{suffix}.NVMD'] = metadata
-    return files
+    return import_navmesh.bake_map_navigation(mac, mad, donor, e6)
 
 
 def _geometry(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
@@ -317,7 +278,7 @@ CONVERT_ERRORS = (ValueError, KeyError, IndexError, AssertionError, NotImplement
 # A conversion process's budget (model_workers.workers_for): the largest map (NW_KASENJIKI01) peaks near 1.1 GB in its
 # process, and its ~420 MB of files are held once more here while they are written.
 WORKER_MEMORY = 2 * 1024**3
-MAX_WORKERS = 4
+MAX_WORKERS = 8
 
 
 @functools.lru_cache(maxsize=4)
