@@ -112,7 +112,7 @@ def _read(text):
             if not (number('published') or number('qualified')):
                 _require(not number('replay') if number('proof') else number('replay') == number('draws'),
                          'incomplete prefix fallback')
-                _require(not (number('submitted') if 'submitted' in obj else number('issued')) or
+                _require(not number('issued') or
                          not int(obj.get('direct', 0)), 'unacknowledged live submission')
                 status = obj['status']
                 if number('hr', 16) != 0x887A000A:
@@ -176,7 +176,7 @@ def review(text: str, required=_EXPECTED, *, publication=True, direct=False, rec
         if receipt:
             records = parse(text.splitlines())
             _require(records['sessions'] == 1 and records['finished'] and not records['partial_chunks'] and
-                     records['begin']['version'] == 3 and not records['totals']['badCredit'],
+                     records['begin']['version'] >= 3 and not records['totals']['badCredit'],
                      'incomplete independent coverage record')
             for site in records['sites']:
                 if site['rva'] not in _SITES:

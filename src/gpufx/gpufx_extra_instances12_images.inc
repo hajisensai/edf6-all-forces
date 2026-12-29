@@ -1,0 +1,179 @@
+// Included in the instance renderer. Geometry and effect sprites use
+// different shader tables, but preserve exactly the same texture views,
+// slice/mip ranges, allocation budget and BC storage on both devices.
+enum class ImageKind { Colour,Environment,Shadow,Depth };
+struct Images {
+    ComPtr<ID3D11Device5> host;
+    ComPtr<ID3D11DeviceContext4> dc;
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    std::vector<Image> images;
+    UINT64 textureBytes=0;
+    bool Allocate(UINT64 bytes,ComPtr<ID3D12Resource>& result,Evidence& e) noexcept {
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width=bytes;desc.Height=desc.SampleDesc.Count=1;desc.DepthOrArraySize=desc.MipLevels=1;
+        desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        INSTANCE_HR(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,common,nullptr,
+                    IID_PPV_ARGS(&result)),"native buffer");return true;
+    }
+    // Texture transport retains the actual format, mips and SRV range.
+    // Where BC sharing is unavailable, each 4x4 block is moved as an
+    // integer texel and reconstituted with the device's exact footprints.
+    static DXGI_FORMAT Block(DXGI_FORMAT f) noexcept {
+        switch(f) {
+        case DXGI_FORMAT_BC1_TYPELESS:case DXGI_FORMAT_BC1_UNORM:case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC4_TYPELESS:case DXGI_FORMAT_BC4_UNORM:case DXGI_FORMAT_BC4_SNORM:
+            return DXGI_FORMAT_R16G16B16A16_UINT;
+        case DXGI_FORMAT_BC2_TYPELESS:case DXGI_FORMAT_BC2_UNORM:case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_TYPELESS:case DXGI_FORMAT_BC3_UNORM:case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC5_TYPELESS:case DXGI_FORMAT_BC5_UNORM:case DXGI_FORMAT_BC5_SNORM:
+        case DXGI_FORMAT_BC6H_TYPELESS:case DXGI_FORMAT_BC6H_UF16:case DXGI_FORMAT_BC6H_SF16:
+        case DXGI_FORMAT_BC7_TYPELESS:case DXGI_FORMAT_BC7_UNORM:case DXGI_FORMAT_BC7_UNORM_SRGB:
+            return DXGI_FORMAT_R32G32B32A32_UINT;
+        default:return DXGI_FORMAT_UNKNOWN;
+        }
+    }
+    static UINT Blocks(UINT size,UINT mip) noexcept {return (std::max)(1u,((size>>mip)+3)/4);}
+    bool ForwardImage(const Material& m,Image& image,bool shadow,Evidence& e) noexcept {
+        const auto& d=image.desc;
+        const auto& v=m.desc;
+        if(shadow) {
+            const auto& a=v.Texture2DArray;
+            if(v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2DARRAY || v.Format!=DXGI_FORMAT_R32_FLOAT ||
+               d.Format!=DXGI_FORMAT_R32_TYPELESS || d.MipLevels!=1 || a.MostDetailedMip || a.MipLevels!=1 ||
+               d.BindFlags!=(D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL) ||
+               !forward::Shadow(a.FirstArraySlice,a.ArraySize,d.ArraySize))
+                return Fail(e,"shadow view");
+            image.slices=d.ArraySize;e.shadowSlices=a.ArraySize;
+            return true;
+        }
+        const bool array=v.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+        if((!array && v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE) || d.Width!=d.Height ||
+           d.Format!=DXGI_FORMAT_BC6H_UF16 || v.Format!=d.Format || !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE) ||
+           d.BindFlags!=D3D11_BIND_SHADER_RESOURCE)return Fail(e,"environment cube");
+        const auto first=array?v.TextureCubeArray.First2DArrayFace:0u;
+        const auto count=array?v.TextureCubeArray.NumCubes:1u;
+        const auto mip=array?v.TextureCubeArray.MostDetailedMip:v.TextureCube.MostDetailedMip;
+        const auto levels=array?v.TextureCubeArray.MipLevels:v.TextureCube.MipLevels;
+        if(!forward::Cube(first,count,d.ArraySize,mip,levels,d.MipLevels))return Fail(e,"environment range");
+        image.first=first;image.slices=e.cubeFaces=6*count;
+        return true;
+    }
+    bool PrepareImage(Material& m,ImageKind kind,Evidence& e) {
+        ComPtr<ID3D11Resource> src11;m.view->GetResource(&src11);
+        ComPtr<ID3D11Texture2D> source;
+        INSTANCE_HR(src11.As(&source),"sampled texture");
+        Image a{};a.source=source;
+        auto& d=a.desc;source->GetDesc(&d);
+        const bool layered=kind!=ImageKind::Colour;
+        if(d.SampleDesc.Count!=1 || d.SampleDesc.Quality || !d.MipLevels ||
+           d.MipLevels>D3D12_REQ_MIP_LEVELS || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE) ||
+           d.CPUAccessFlags || (d.MiscFlags&D3D11_RESOURCE_MISC_RESOURCE_CLAMP))return Fail(e,"material image");
+        if(kind==ImageKind::Depth) {
+            if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
+               d.MipLevels!=1 || m.desc.Texture2D.MostDetailedMip || m.desc.Texture2D.MipLevels!=1 ||
+               m.desc.Format!=DXGI_FORMAT_R32_FLOAT || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
+               (d.Format!=DXGI_FORMAT_R32_TYPELESS && d.Format!=DXGI_FORMAT_R32_FLOAT))
+                return Fail(e,"effect depth input");
+        } else if(layered) {
+            if(!ForwardImage(m,a,kind==ImageKind::Shadow,e))return false;
+        } else if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
+                  d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || (d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE))
+            return Fail(e,"material view");
+        for(UINT i=0;i<images.size();++i)if(images[i].source.Get()==source.Get() &&
+            images[i].first==a.first && images[i].slices==a.slices){m.image=i;return true;}
+        if(!e.proof)return Fail(e,"texture generation");
+        if(layered || !post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
+            a.block=Block(d.Format);
+            D3D11_TEXTURE2D_DESC link=d;link.Usage=D3D11_USAGE_DEFAULT;
+            link.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            if(a.block!=DXGI_FORMAT_UNKNOWN) {
+                link.Width=Blocks(d.Width,0);link.Height=0;link.MipLevels=1;link.ArraySize=1;link.Format=a.block;
+                for(UINT i=0;i<d.MipLevels;++i)link.Height+=Blocks(d.Height,i)*a.slices;
+                if(link.Height>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)return Fail(e,"block extent");
+            }
+            const UINT64 allowance=UINT64(link.Width)*link.Height*link.ArraySize*
+                (a.block==DXGI_FORMAT_UNKNOWN ? (layered?4u:16u) : 48u);
+            if(allowance>UINT64(192)*1024*1024-textureBytes)return Fail(e,"texture allocation budget");
+            if(!a.copy.Create(host.Get(),device.Get(),link,e))return false;
+            if(a.block!=DXGI_FORMAT_UNKNOWN) {
+                a.blocks=std::move(a.copy.gpu);
+                D3D12_RESOURCE_DESC native{};native.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                native.Width=d.Width;native.Height=d.Height;native.Format=d.Format;
+                native.MipLevels=UINT16(d.MipLevels);native.DepthOrArraySize=UINT16(a.slices);native.SampleDesc.Count=1;
+                D3D12_HEAP_PROPERTIES props{};props.Type=D3D12_HEAP_TYPE_DEFAULT;
+                props.CreationNodeMask=props.VisibleNodeMask=1;
+                INSTANCE_HR(device->CreateCommittedResource(&props,D3D12_HEAP_FLAG_NONE,&native,common,nullptr,
+                    IID_PPV_ARGS(&a.copy.gpu)),"BC texture");
+                UINT64 bytes=0;
+                device->GetCopyableFootprints(&native,0,d.MipLevels*a.slices,0,nullptr,nullptr,nullptr,&bytes);
+                if(!bytes || bytes==UINT64_MAX || !Allocate(bytes,a.linear,e))return Fail(e,"BC footprint");
+            }
+            textureBytes+=allowance;
+        }
+        m.image=UINT(images.size());images.push_back(std::move(a));return true;
+    }
+    void RefreshImage(Image& a) noexcept {
+        if(!a.copy.host)return;
+        if(!a.blocks){dc->CopyResource(a.copy.host.Get(),a.source.Get());return;}
+        UINT y=0;
+        for(UINT slice=0;slice<a.slices;++slice)for(UINT i=0;i<a.desc.MipLevels;++i) {
+            const auto index=D3D11CalcSubresource(i,a.first+slice,a.desc.MipLevels);
+            dc->CopySubresourceRegion(a.copy.host.Get(),0,0,y,0,a.source.Get(),index,nullptr);
+            y+=Blocks(a.desc.Height,i);
+        }
+    }
+    void RecordImage(Image& a) noexcept {
+        auto* cmd=list.Get();
+        if(!a.blocks){Move(cmd,a.copy.gpu.Get(),common,pixel);return;}
+        const auto desc=a.copy.gpu->GetDesc();
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT offsets[D3D12_REQ_MIP_LEVELS*forward::maxSlices];
+        const UINT total=UINT(desc.MipLevels)*a.slices;
+        device->GetCopyableFootprints(&desc,0,total,0,offsets,nullptr,nullptr,nullptr);
+        Move(cmd,a.blocks.Get(),common,src);Move(cmd,a.linear.Get(),common,dst);
+        D3D12_TEXTURE_COPY_LOCATION tex{},buf{};
+        tex.pResource=a.blocks.Get();tex.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        buf.pResource=a.linear.Get();buf.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        UINT y=0;
+        for(UINT i=0;i<total;++i) {
+            auto& b=buf.PlacedFootprint;
+            b=offsets[i];b.Footprint.Format=a.block;
+            const UINT mip=i%desc.MipLevels;
+            b.Footprint.Width=Blocks(a.desc.Width,mip);b.Footprint.Height=Blocks(a.desc.Height,mip);
+            const D3D12_BOX region{0,y,0,b.Footprint.Width,y+b.Footprint.Height,1};
+            cmd->CopyTextureRegion(&buf,0,0,0,&tex,&region);y+=b.Footprint.Height;
+        }
+        Move(cmd,a.blocks.Get(),src,common);Move(cmd,a.linear.Get(),dst,src);
+        Move(cmd,a.copy.gpu.Get(),common,dst);tex.pResource=a.copy.gpu.Get();
+        for(UINT i=0;i<total;++i) {
+            tex.SubresourceIndex=i;buf.PlacedFootprint=offsets[i];
+            cmd->CopyTextureRegion(&tex,0,0,0,&buf,nullptr);
+        }
+        Move(cmd,a.copy.gpu.Get(),dst,pixel);Move(cmd,a.linear.Get(),src,common);
+    }
+
+    static void DescribeView(const Material& m,ImageKind kind,D3D12_SHADER_RESOURCE_VIEW_DESC& v) noexcept {
+        v.Format=m.desc.Format;
+        if(kind==ImageKind::Environment) {
+            // Reflection declares TextureCube, not an array index.
+            // The private resource starts at the original view's
+            // first face and retains every cube and mip in range.
+            const bool array=m.desc.ViewDimension==D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+            v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBE;
+            v.TextureCube.MipLevels=array?m.desc.TextureCubeArray.MipLevels:m.desc.TextureCube.MipLevels;
+            v.TextureCube.MostDetailedMip=array?m.desc.TextureCubeArray.MostDetailedMip:
+                m.desc.TextureCube.MostDetailedMip;
+            v.TextureCube.ResourceMinLODClamp=0;
+        } else if(kind==ImageKind::Shadow) {
+            const auto& shadow=m.desc.Texture2DArray;
+            v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            v.Texture2DArray={shadow.MostDetailedMip,shadow.MipLevels,
+                shadow.FirstArraySlice,shadow.ArraySize,0,0};
+        } else {
+            v.Texture2D.MipLevels=m.desc.Texture2D.MipLevels;
+            v.Texture2D.MostDetailedMip=m.desc.Texture2D.MostDetailedMip;
+        }
+    }
+};

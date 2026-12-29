@@ -40,7 +40,8 @@ struct Layout {
 struct Group {
     ID3D11DeviceContext* dc=nullptr;
     unsigned pass=0,flags=0,copies=0,index=0,draws=0,upload=0;
-    unsigned lane=0,cached=0;
+    unsigned lane=0,cached=0,ordinal=0;
+    const void* object=nullptr;
     Hint hint{};
     bool running=false;
 };
@@ -61,6 +62,15 @@ unsigned selectedPass=1,passMask=0;
 using RendererOwner=retire12::ThreadOwner<Renderer,kLanes+1>;
 struct Trial {
     Plan plan{};
+    Range chosen{},pending{};
+    ListHistory lists[2]{};
+    // A failed segment can be replaced by another run in the *same*
+    // loop. In particular a moving prefix is not a failed material.
+    void Learn(Hint location,Range range) noexcept {
+        const auto score=plan.score;
+        plan.Learn(location,range.draws);
+        if(plan.score>score)pending=range;
+    }
     // A TLS destructor may run under the loader lock. The owner can
     // only hand its reserved slot to a later render-thread sweep there.
     RendererOwner renderer{"instances"};
@@ -68,7 +78,8 @@ struct Trial {
     UINT64 native=0,commands=0,instances=0,replayed=0,busy=0,cached=0;
     bool running=false,mayTry=false;
     void Reset() noexcept {
-        renderer.Defer();plan={};
+        renderer.Defer();plan={};chosen={};pending={};
+        for(auto& list:lists)list.previous.Clear();
         native=commands=instances=replayed=busy=cached=0;mayTry=false;
     }
     bool View(UINT index) noexcept {
@@ -79,7 +90,10 @@ struct Trial {
             renderer.Defer();return false;
         }
         const bool previouslyQualified=plan.qualified;
+        const bool selecting=!plan.choice.level;
         plan.Start(index);
+        if(selecting && plan.choice.level)chosen=pending;
+        pending={};
         // A vanished list loses its qualification. It must not retain
         // a private copy of the previous view indefinitely.
         if(previouslyQualified && !plan.qualified)renderer.Defer();
@@ -92,8 +106,20 @@ struct Trial {
         const bool incompatible=(e.different && !e.Compatible()) || (e.direct && e.submitted && !e.published);
         const bool refresh=!e.proof && e.failure && !e.submitted && !unavailable &&
                            geometry12::Current() && plan.qualified;
-        plan.Complete(e.qualified || e.published,mode==Mode::native,incompatible,unavailable,refresh);
-        if(e.published){++native;commands+=e.draws;instances+=e.instances;cached+=run.cached;}
+        const bool approved=e.qualified || e.published;
+        if(run.upload && !approved && !incompatible && !unavailable) {
+            // A complete, verified sublist still requires a new proof
+            // after a binding or grouping change. Leave behind no permit
+            // for the preceding order. Only the failed interval expires.
+            plan.qualified=false;plan.choice={};chosen={};
+            plan.retry=plan.view+(refresh?1u:31u);
+        } else plan.Complete(approved,mode==Mode::native,incompatible,unavailable,refresh);
+        if(e.published) {
+            ++native;commands+=e.draws;instances+=e.instances;cached+=run.cached;
+            // The budget limits consecutive attempts, not the number of
+            // times the camera can move through a successfully drawn city.
+            if(run.upload)plan.trials=0;
+        }
         // The CPU proof already consumed its staging rows. A failed or
         // proof-only run has no production owner for the retained MRTs.
         if(!unavailable && (!plan.qualified || plan.halted))renderer.Defer();
@@ -138,7 +164,11 @@ struct Trial {
     }
     bool Take(Group& g,unsigned site,unsigned count,unsigned copies) noexcept {
         if(!g.running)return false;
-        if(renderer->Capture(site,count,copies,result,g.upload))return true;
+        if(renderer->Capture(site,count,copies,result,g.upload)) {
+            g.cached+=site==kCached;
+            if(g.upload && result.draws==chosen.draws)Finish(g,false);
+            return true;
+        }
         // Replay the held prefix before the first unsupported command,
         // while the owner still has its original instance data bound.
         Finish(g,true);
@@ -413,7 +443,8 @@ unsigned LayerKey(ID3D11DeviceContext* dc,int pass) noexcept {
 struct Survey {
     Units units{};
     UINT64 items=0,refused=0,lists=0,broken=0,draws=0;
-    UINT largest=0;
+    UINT largest=0,stable=0;
+    UINT64 truncated=0,stableLists=0;
     bool announced=false;
     void Report(UINT view,unsigned variant) noexcept {
         if(!items || (announced && view%600))return;
@@ -421,7 +452,8 @@ struct Survey {
         unsigned proofs=0;
         for(unsigned i=0;i<kLanes;++i)if(PassOf(i)==variant)proofs+=trials[i].plan.trials;
         Log("INSTANCE12 range view=%u pass=%u items=%llu unknown=%llu lists=%llu interrupted=%llu "
-            "draws=%llu longest=%u proofs=%u",view,variant,items,refused,lists,broken,draws,largest,proofs);
+            "draws=%llu longest=%u proofs=%u stableLists=%llu stableLongest=%u truncated=%llu",
+            view,variant,items,refused,lists,broken,draws,largest,proofs,stableLists,stable,truncated);
         Log("INSTANCE12 units view=%u pass=%u original=%llu motionWriter=%llu nodes=%llu "
             "nested=%llu arguments=%llu stage=%llu cycle=%llu count=%llu shortList=%llu "
             "table=%llu writer=%llu longList=%llu unreadable=%llu lastTable=%X lastMethod=%X fractured=%llu",
@@ -436,20 +468,42 @@ struct Ordered {
     Survey surveys[forward::stage+1]{};
     Chain chain{};
     Group run{};
+    MarkList observed;
+    const Byte* item=nullptr;
+    unsigned stream=0;
+    bool Take(unsigned site,unsigned n,unsigned copies) noexcept {
+        const Mark mark{reinterpret_cast<std::uintptr_t>(item),reinterpret_cast<std::uintptr_t>(run.object),
+                        ++run.ordinal,site,n,copies};
+        auto& trial=trials[run.lane];
+        if(!run.running && trial.chosen.Starts(mark))run.running=trial.Start(run);
+        const bool selected=run.running;
+        const bool consumed=selected && trial.Take(run,site,n,copies);
+        // A terminal that could not be captured splits a list. The
+        // planner never joins draws across the split, not even if both
+        // surrounding objects are unchanged.
+        observed.Add(mark,selected && !consumed && trial.result.proof && trial.result.failure);
+        return consumed;
+    }
     void Close(bool cancel) noexcept {
         auto& trial=trials[run.lane];
-        if(run.running)trial.Finish(run,cancel);
+        // A run always completes at its last planned terminal. A live
+        // run here lost its suffix, so replay any retained prefix now.
+        if(run.running)trial.Finish(run,true);
         if(chain.call) {
             auto& survey=surveys[chain.pass];
             ++survey.lists;survey.broken+=cancel;survey.draws+=run.draws;
             if(!cancel && run.draws) {
                 if(run.draws>survey.largest)survey.largest=run.draws;
-                trial.plan.Learn(run.hint,run.draws);
+                survey.truncated+=observed.full;
+                const auto candidate=trial.lists[stream].Select(observed);
+                survey.stableLists+=candidate.draws!=0;
+                if(candidate.draws>survey.stable)survey.stable=candidate.draws;
+                trial.Learn(run.hint,candidate);
             }
         }
-        run={};chain={};
+        observed.Clear();item=nullptr;run={};chain={};
     }
-    bool Accept(Byte* context,int pass,UINT copies,Byte flags,UINT serial) noexcept {
+    bool Accept(Byte* object,Byte* context,int pass,UINT copies,Byte flags,UINT serial) noexcept {
         if(!chain.Allows(context,pass,flags) || !Active())return false;
         auto* dc=At<ID3D11DeviceContext*>(context,8);
         if(!dc || (run.dc && run.dc!=dc))return false;
@@ -461,9 +515,8 @@ struct Ordered {
             // A site is only a planner key. All real inputs, every
             // material and the target slice are checked in Capture.
             run.hint={image+chain.call,layer};
-            run.running=trials[selected].Start(run);
         }
-        run.copies=copies;run.index=serial;
+        run.object=object;run.ordinal=0;run.copies=copies;run.index=serial;
         return true;
     }
 };
@@ -501,6 +554,8 @@ UINT MapLoop(Byte* holder,Byte* item,UINT variant,void* callback,Byte* context,v
     if(order.call && (!eligible || !order.Follows(where,holder,context,item)))span.Close(true);
     if(!eligible || !order.Start(where,holder,context,item,next))
         return invoke(holder,item,variant,callback,context,palette,pass);
+    span.item=item;
+    span.stream=K&1u; // each pass has its own lane and up to two original loops
     UINT result=0;
     __try {result=invoke(holder,item,variant,callback,context,palette,pass);}
     __finally {
@@ -514,11 +569,12 @@ template<unsigned Site>
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* dc,UINT count,UINT copies,UINT first,INT base,UINT start) {
     if(auto* active=group) {
         if(dc && Active() && Eligible(Site,count,copies,first,base,start,active->copies,dc==active->dc)) {
-            ++active->draws;active->cached+=Site==kCached;
+            ++active->draws;
             if(mode==Mode::inspect)Observe(dc,Site,count,copies,*active);
-            else if(trials[active->lane].Take(*active,Site,count,copies))return;
+            else if(wide ? span.Take(Site,count,copies) : trials[active->lane].Take(*active,Site,count,copies))return;
         } else {
             if(active->running)trials[active->lane].Finish(*active,true);
+            if(wide)span.observed.Add({},true);
             ++scene.survey.unbound;
         }
     } else if(mode==Mode::inspect && scene.span && Active())++scene.survey.unbound;
@@ -545,7 +601,7 @@ void __fastcall GroupHook(Byte* level,Byte* context,UINT pass,UINT copies,Byte f
     }
     auto& c=scene.survey;
     if(wide) {
-        if(span.Accept(context,int(pass),copies,flags,++c.groups)) {
+        if(span.Accept(level,context,int(pass),copies,flags,++c.groups)) {
             group=&span.run;
             span.run.upload=c.groups;
             __try {original(level,context,pass,copies,flags,cache);}

@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdint>
+#include <vector>
+#include <utility>
 namespace crew::instance12 {
 // The application supplies a group identity only as a scheduling hint.
 // A slot never grants publication authority. The renderer independently
@@ -47,6 +49,80 @@ struct Plan {
         }
         if(rejected<budget)avoid[rejected++]=choice;
         qualified=false;choice={};retry=view+31;
+    }
+};
+// The engine's visible group list changes when a single building moves
+// into or out of view. Retaining only the entire list can permanently
+// starve unrelated material runs. This is a *scheduling* key only: none
+// of the addresses are dereferenced later and a match never authorizes
+// a draw. Renderer::Capture checks every frozen resource and seal.
+struct Mark {
+    std::uintptr_t item=0,object=0;
+    unsigned within=0,site=0,indices=0,copies=0;
+    bool operator==(const Mark& b) const noexcept {
+        return object==b.object && item==b.item && within==b.within && site==b.site &&
+            indices==b.indices && copies==b.copies;
+    }
+};
+inline constexpr unsigned kBatchLimit=256;
+struct Range {
+    Mark first;
+    unsigned draws=0;
+    bool Starts(const Mark& m) const noexcept {return draws && first==m;}
+};
+struct MarkList {
+    // Only scalar observations of the last list survive the callback.
+    // Several thousand draws per camera would otherwise produce quadratic
+    // searches when the object at the front of the list vanishes.
+    static constexpr unsigned maximum=4096;
+    struct Record {
+        Mark mark;
+        unsigned excluded=0;
+    };
+    std::vector<Record> rows;
+    bool full=false;
+    void Clear() noexcept {rows.clear();full=false;}
+    void Add(const Mark& m,bool exclude) noexcept {
+        if(full || rows.size()>=maximum){full=true;return;}
+        try {rows.push_back({m,exclude ? 3u:0u});}
+        catch(...) {full=true;}
+    }
+};
+struct ListHistory {
+    MarkList previous;
+    Range Select(MarkList& current) noexcept {
+        auto& before=previous.rows;
+        auto& now=current.rows;
+        Range best;
+        unsigned cursor=0,streak=0;
+        const auto available=static_cast<unsigned>(before.size());
+        for(unsigned i=0;i<now.size();++i) {
+            auto& item=now[i];
+            // Find a local alignment, even if the surrounding geometry
+            // has gained or lost objects. An unresolved gap breaks the
+            // prospective span instead of collecting nonadjacent draws.
+            unsigned match=cursor;
+            while(match<available && match-cursor<32 && !(item.mark==before[match].mark))++match;
+            if(match==available || match-cursor>=32) {
+                streak=0;
+                // Recover from a large disjoint prefix by trying the
+                // same ordinal next; no speculative overlap is retained.
+                if(i>cursor && i<available)cursor=i;
+                continue;
+            }
+            if(match!=cursor)streak=0;
+            cursor=match+1;
+            if(!item.excluded && before[match].excluded)item.excluded=before[match].excluded-1;
+            if(item.excluded || !item.mark.object || !item.mark.indices || !item.mark.copies) {
+                streak=0;continue;
+            }
+            if(streak<kBatchLimit)++streak;
+            if(streak>best.draws)best={now[i+1-streak].mark,streak};
+        }
+        previous.rows.swap(current.rows);
+        previous.full=current.full;
+        current.Clear();
+        return best;
     }
 };
 } // namespace crew::instance12

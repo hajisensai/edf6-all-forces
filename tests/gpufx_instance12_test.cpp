@@ -78,6 +78,52 @@ bool TestRetirement() {
     CHECK(!Owner::Collect(dc));
     return true;
 }
+bool TestContiguous() {
+    ListHistory history;
+    MarkList fresh;
+    auto append=[&](unsigned begin,unsigned end,unsigned bad=UINT_MAX) {
+        for(unsigned i=begin;i<end;++i)
+            fresh.Add({i+50u,i+100u,i%3+1,i%2?kCached:kMaterial,6u+i%5*3u,1u},i==bad);
+    };
+    // A single observation can never certify a list.
+    append(0,173);CHECK(!history.Select(fresh).draws && fresh.rows.empty());
+    append(0,173);
+    auto whole=history.Select(fresh);
+    CHECK(whole.draws==173 && whole.first.item==50);
+    CHECK(whole.Starts({50,100,1,kMaterial,6,1}));
+    CHECK(!whole.Starts({50,100,1,kCached,6,1}));
+    CHECK(!whole.Starts({50,100,1,kMaterial,6,2}));
+    CHECK(!whole.Starts({50,100,1,kMaterial,3,1}));
+    CHECK(!whole.Starts({50,101,1,kMaterial,6,1}));
+    // The first and last objects disappear while a new object arrives
+    // before the old third. Only the common contiguous centre is selected.
+    append(1,2);append(900,901);append(2,170);
+    auto inner=history.Select(fresh);
+    CHECK(inner.first.item==52 && inner.draws==168);
+    // A failed terminal at object 53 never permits a concatenation.
+    append(1,2);append(900,901);append(2,170,53);
+    auto tail=history.Select(fresh);
+    CHECK(tail.first.item==104 && tail.draws==116);
+    append(1,2);append(900,901);append(2,170);
+    CHECK(history.Select(fresh).draws==116);
+    // More than one command page. A long list is not rejected in full.
+    history={};append(0,987);CHECK(!history.Select(fresh).draws);
+    append(0,987);
+    CHECK(history.Select(fresh).draws==kBatchLimit);
+    append(0,987,33);
+    auto longTail=history.Select(fresh);
+    CHECK(longTail.first.item==84 && longTail.draws==kBatchLimit);
+    append(0,MarkList::maximum+17);
+    CHECK(fresh.full && fresh.rows.size()==MarkList::maximum);
+    CHECK(history.Select(fresh).draws==kBatchLimit);
+    // A gap in the new stream cannot be packed away, even if it is
+    // the only thing that changed between two views.
+    history={};append(0,4);history.Select(fresh);append(0,2);append(3,4);
+    CHECK(history.Select(fresh).draws==2);
+    append(0,2);fresh.Add({},true);append(3,4);
+    CHECK(history.Select(fresh).draws==2);
+    return true;
+}
 bool TestLanes() {
     CHECK(PoseElements(9000,1,true,true)==256);
     CHECK(PoseElements(9000,1,true,true,1)==9000);
@@ -351,7 +397,7 @@ bool Test() {
 }
 }
 int main() {
-    if(!Test() || !TestRetirement() || !TestLanes())return 1;
+    if(!Test() || !TestRetirement() || !TestLanes() || !TestContiguous())return 1;
     std::printf("instance12 admission and census: %u checks passed\n",tests);
     return 0;
 }

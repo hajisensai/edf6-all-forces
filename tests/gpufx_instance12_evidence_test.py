@@ -49,6 +49,10 @@ class Evidence(unittest.TestCase):
         good = review(ALL,direct=True)
         self.assertTrue(good['verified'], good)
         self.assertEqual(good['native_draws'], 4200)
+        self.assertTrue(review(ALL.replace('version=3', 'version=4'))['verified'])
+        self.assertFalse(review(ALL.replace('version=3', 'version=2'))['verified'])
+        wrong = ALL.replace('version=3', 'version=4').replace('10FF736.3.3.3','10FF736.3.5.3')
+        self.assertFalse(review(wrong)['verified'])
         self.assertEqual(len(good['active']),5)
         self.assertEqual(good['coverage']['0x10FF7AE']['replaced_inputs'],11)
 
