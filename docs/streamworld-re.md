@@ -294,7 +294,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 
 **插件里「向地图射线取地面高度」的调用清单**（`grep` 自 `MapFixedRay / MapGroundNear / MapGroundRay / MapRay / SeaAt` 和直接地址 `0x11A7EE0` / `0x208860`；没有逐个读）：
 
-- 经 `heli.h` 的封装（60 个文件）：airstrike、andryusha、ant_burrow、aura、barga_aim、bigworld、body506、building_motion_runtime、combined_arms、command_net、continuous_laser、crew、debug_spawn、dreadnought(+turrets.inc)、drill、emc、enemy_control、enemy_control_target、firstperson、floatgun、gpufx/gpufx、gpufx/gpufx_air、gravity、ground、ground_navigation、heli、impact、jet、jet_bay、jet_combat、jet_flight、jet_sortie、launcher、map、mapcmd、mushroom_spores、npcai、playarea、playerjet(+board.inc、crew.inc)、plume_heat、proteus(+visual.inc)、rounds、runeblade_melee、runeblade_proj、sazabi_arms.inc、sazabi_camera.inc、seat_turret、sight_contacts、subcarrier、support_arrival、support_dispatch、terrain_destruct、turretaim、turretcam、viewdiag、warn、zw_hover、zw_ringgun。
+- 经 `heli.h` 的封装（60 个文件）：airstrike、andryusha、ant_burrow、aura、barga_aim、bigworld、body506、combined_arms、command_net、continuous_laser、crew、debug_spawn、dreadnought(+turrets.inc)、drill、emc、enemy_control、enemy_control_target、firstperson、floatgun、gpufx/gpufx、gpufx/gpufx_air、gravity、ground、ground_navigation、heli、impact、jet、jet_bay、jet_combat、jet_flight、jet_sortie、launcher、map、mapcmd、mushroom_spores、npcai、playarea、playerjet(+board.inc、crew.inc)、plume_heat、proteus(+visual.inc)、rounds、runeblade_melee、runeblade_proj、sazabi_arms.inc、sazabi_camera.inc、seat_turret、sight_contacts、subcarrier、support_arrival、support_dispatch、terrain_destruct、turretaim、turretcam、viewdiag、warn、zw_hover、zw_ringgun。
 - 直接用地址的：edf41_hitlayer.h、edf41classes.cpp/.h、edf41deiroi.cpp、havok_mt.cpp、heli.cpp、object_update_mt_logic.h、splitmissile.cpp。
 
 **规则**：窗口内的块和原版地图一样有碰撞，这些调用在窗口内**不用改**（射线 = `SurfaceY` 是 §9.6 的判定之一）。需要改的只有两类：(1) 目标点可能在窗口外的（炮兵、空袭、支援、地图拾取、远程瞄准）；(2) 在流式任务里没有意义的（playarea）。第一步统一给 `heli.h` 加一个 `GroundAt(double wx, double wz)`：流式任务里返回 `SurfaceY`，其他任务照旧打射线。第 (1) 类的调用点逐个换成它，在第二步做。
@@ -590,7 +590,7 @@ EDF.dll TimeDateStamp 0x678CCB46，地址都是 RVA。只做了静态分析（`v
 def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def 在 RAB 里没有。
 
 - **接口**：`needs(mac)`（全部 Need：名字、在哪、是否必需、规则、所属 def）、`unresolved_resources(mac, rab=None, mad=None)`（缺的必需项；RAB / MAD 给了才核）、`completed(marc)` / `with_required(mac)`、`collision_key` / `collision_groups`（从 streamworld 移来，streamworld 保留别名）。只依赖 `bigmap` / `sgo`（RAB 用 `mdb`、MAD 用 `hkfile`，按需 import），`tools/swobj_pack.py` 可直接 import。
-- **自动写入**：`bigmap.Marc.build()` 写任何含 `map.mapb` 的 MAC 前先跑 `completed`：`.fmep` 要的 FMB 既不在 `externals.sgo` 也不是成员的，追加到 `resource` 末尾；没有 `externals.sgo` 就在 `map.mapb` 前新建一个。原有条目和顺序不动，什么都不缺就原样写出。所以写 MAC 的生成器（make_bigmap、map_import、sk_map、map_clone、map_build、building_split、city_overlay、map_legacy、edf41_maps、make_edf5_dlc、steel_airfield、streamworld 等）全部经这一处接上，不用逐个改。只有 `build(complete=False)`（测试造坏 MAC 用）跳过。只有 externals 能补的才自动写；`.trb` 成员、RAB 模型、MAD 碰撞缺了是生成器自己的错，`unresolved_resources` 报出来。
+- **自动写入**：`bigmap.Marc.build()` 写任何含 `map.mapb` 的 MAC 前先跑 `completed`：`.fmep` 要的 FMB 既不在 `externals.sgo` 也不是成员的，追加到 `resource` 末尾；没有 `externals.sgo` 就在 `map.mapb` 前新建一个。原有条目和顺序不动，什么都不缺就原样写出。所以写 MAC 的生成器（make_bigmap、map_import、sk_map、map_clone、map_build、city_overlay、map_legacy、edf41_maps、make_edf5_dlc、steel_airfield、streamworld 等）全部经这一处接上，不用逐个改。只有 `build(complete=False)`（测试造坏 MAC 用）跳过。只有 externals 能补的才自动写；`.trb` 成员、RAB 模型、MAD 碰撞缺了是生成器自己的错，`unresolved_resources` 报出来。
 - **核对**：`tests/test_map_resources.py`（ctest `map_resources`）逐条规则、自动补写；有游戏时对 Chunk02.cpk 的全部原版图断言 `unresolved_resources(mac, rab, mad) == []`，且 `Marc.parse(mac).build()` 逐字节等于原文件。`streamworld.problems()`（`make_streamworld.py --check`）对块池 MAC 跑 `unresolved_resources(mac, mad=...)`。
 - **运行时**：MAD 碰撞或块池 Fmex 缺了，`Resolve` 已经会拒绝启用并记一行（不崩）。FMB 缺了则在原版载图线程 `0x1170B7` 崩，插件在这之前唯一能插手的点是 `StreamWorldMapLoading`（载图前，有地图名）。这里能做的通用检查（读 MAC 推导 → 查已装文件）由建筑探针那边的资源服务提供，挂在这个入口上；流式块自身的资源已由安装侧保证。
 
@@ -678,7 +678,7 @@ def 自己的 `<stem>.mdb`（`.mdx` / `.mosb`）不需要：原版 480 个 def �
 
 ### 11.11 改动表联机（2026-12-14，`src/streamworld_net.h`，未双机实测）
 
-- 走 TDIG 通道，**v9**，房间协议 55（54 被主线的单位目标占用）。房间协议现为 64：BULD v3 把楼标识换成房间共用的 u64（原版记录 + 1，或 2^63 | 流式物件 id），流式生成楼的逐层坍塌联机（`docs/streamworld-props.md` §9）；TDIG 仍是 v9。流式地面用 kind 6..13（12、13 是 §11.12 的块状态事件），`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
+- 走 TDIG 通道，**v9**，房间协议 55（54 被主线的单位目标占用）。房间协议现为 65：楼的破坏走体素通道，楼标识是房间共用的 u64（原版记录 + 1，或 2^63 | 流式物件 id）；TDIG 仍是 v9。流式地面用 kind 6..13（12、13 是 §11.12 的块状态事件），`terrain_destruct.cpp` 的 Receive 按 `IsStreamKind` 分流到 `StreamWorldNetReceive`；房间检查（`RoomRefuses`）拦下时，两边都不收也不挖。
   - Head.data：STREAM 文件的 FNV-1a。
   - Head.run：房主每次任务开始取的随机 run（`ResetStreamWorld` → `Room::Start(NewOrigin())`）。
   - 事件按世界坐标（x、z、半径、深度、形状），所在块由坐标推导。
@@ -1143,19 +1143,24 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 
 | 段 | 场景 | 判什么 |
 |---|---|---|
-| objects | 空的流式平原 | 生成楼的放置、命中、回收，拍照逐层坍塌，20 次开关包内存不涨 |
+| objects | 空的流式平原 | 生成楼的放置、命中、回收，拍照整栋倒塌，20 次开关包内存不涨 |
 | track | 同上 | 牵引 50 km 跑道：地面、坑、远射、参考坦克、内存（§11.13、§11.15 改后的判据） |
 | straight | 同上 | 直飞 50 km、原点搬移（§9.6 E1） |
 | shift | 同上 | 两个物理世界两种搬法（A、B），每次搬移坦克分毫不差（§9.1 判据更正） |
 | creep | 同上，再到原版平原 | 只在 `--stages creep` 点名时跑：空坦克为什么不休眠（§14.9，已有结论，平时不用跑） |
 | swap | 原版平原（只进一次） | 流式测试图 → 普通图 → 流式地点：两个物理世界的 half / top 按 ini 和地图类型核对，装的东西一件不少（bigworld-re §5.4） |
-| place | 真实地点 | 士兵绕楼、一栋楼逐层坍塌、8 圈回收与重放、帧时间、内存、载入各项 |
+| place | 真实地点 | 士兵绕楼、一栋楼墙面的逐层碰撞、8 圈回收与重放、帧时间、内存、载入各项 |
 | landing | 同上 | 直飞 3 km 后落到地面 |
 | room | 同上，重新进一次 | 楼位上有单位或玩家时楼立起来：士兵、空坦克、步行玩家、坐在坦克里的玩家、巨蚁各一栋（streamworld-props §7.4） |
 | battle | 该地点的任务 | 人离开再回来，仗还在打 |
+| voxelshift | 空的流式平原，体素样本楼 | 十栋楼的块还在空中时原点搬移，块、破洞、碰撞、画面都跟着走；飞远再回来仍是破的 |
+| voxel | 真实地点 | 生成楼打洞（画面、碰撞、命中三方一致）、炸塌、飞远看合并低模、回来仍是破的样子；处理器时间、慢帧、内存 |
+| voxelroom | 同上，重新进一次 | 体素打破过的楼位上有士兵、坦克、巨蚁（streamworld-props §7.4） |
 | win | 同上 | 每波敌人站 20 秒后结算，直到任务自己判胜；b/c、运输船、首领三波依次出现，数量与脚本算出的一致；结束后地图包全部关掉 |
 
 四个任务临时放在测试场任务包的前四行里，地图是空的流式地图、真实地点和（swap 和 creep 段用的）原版平原 `ig_Heigen601`，任务里没有原版内容。所以从选关图钉进入 `AF_PLACE_*` 那一行，这条命令没有覆盖，仍由 `streamworld_run.py --battle` 判。真实地点上，射线落在屋顶、坦克落在树上不算错，低于地面才算（`streamworld_analyze.analyze(place=True)`）。
+
+后三段 voxelshift、voxel、voxelroom 只在点名时跑，不能和别的段混在一次启动里（它们不限帧率）：`python tests/autopilot/bigworld_run.py --place sakae --stages voxelshift,voxel,voxelroom`，布拉格把地点换成 `prague`。带体素配方的物件表（`.PROPS` 8）和建筑包由脚本按模型包现做、现放，不依赖游戏里装的是哪一版；放进去的每个文件先备份，游戏关掉后逐字节还原，中途被杀就跑 `python tests/autopilot/drive.py restore`。真实地点的原点从不搬（`DecideShift`），所以“途中有掉落块换原点”在空的流式平原上判，用的是同一套运行时。判据在 `pylib/voxel_judge.py` 的 `world`、`world_shift`；每段一结束就把自己的插件行、autopilot 行、`stage.json`、判定 `verdict.txt` 和照片存进 `build/bigworld_<地点>_<段>/`，只有同一地点同一段重跑才覆盖；`python tests/autopilot/bigworld_analyze.py <该目录>/plugin.log <该目录>/stage.json` 可以单独重判。`voxel` 段离开分两程：先到 900 m 外看合并低模（有楼被破坏的组按设计保持单栋，只等没碰过的那栋换成低模），再到 3.6 km 外等三栋所在块都撤掉，回来才算「离场再接回」。
 
 **提前结束**（`tests/autopilot/bigworld_watch.py`）。一段已经不可能完成时立刻记下原因结束，不等到上限：
 
@@ -1174,7 +1179,7 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 
 现在探针每 tick 看一次，用弱引用（`WeakRef`）认敌人，地址相同的新对象不会认错。连着出现、之后 500 ms 不再增加的一批算一次到场：场上没有别的活敌人时是新的一波（`SWWIN wave= foes=` 是这一波实际刷出的总数），否则记成落到这一波上的（`SWWIN landed wave= foes=`）。分析器按 `tools/bigworld_mission.py` `wave_sizes` 逐波核对，数量必须分别相等；`landed` 只准出现在运输船那一波（或它们坠落之后），一次最多两只，另外 a 波允许整批的飞行敌人。
 
-**机器负载**（`tests/autopilot/machine_load.py`）：每段开始前 1 s 和整段期间，各记一次空闲内存、剩余 commit 和占 CPU 最多的 6 个进程，写进 `build/bigworld_run.json`。某段因时延类判据变红或被提前结束时一并打印，用来分清是不是别的重活抢了机器。
+**机器负载**（`tests/autopilot/machine_load.py`）：每段开始前 1 s 和整段期间，各记一次空闲内存、剩余 commit 和占 CPU 最多的 6 个进程，写进 `build/bigworld_run.json` 和该段的 `stage.json`。某段因时延类判据变红或被提前结束时一并打印，用来分清是不是别的重活抢了机器。
 
 **各段用时**（第四轮，2026-12-22；脚本每次结尾会打印）：
 
@@ -1211,8 +1216,8 @@ python tests/autopilot/bigworld_run.py [--place sakae] [--stages objects,track,.
 3. A 飞远、B 留在出发点，相距 40 km。原点搬到两人中间，两人脚下都有地面，都没有掉落。
 4. 搬过一次后让 C（或 B 退出重进）中途加入。加入者的原点、坑与房主相同，出生在地面上。
 5. 搬移的同时 B 呼叫空袭。落点在 B 指的位置，两台一致。
-6. sakae 任务：B 打倒一棵树和一栋没有逐层结构的楼，A 的机器上同一件也倒（A 日志 `SWPROP follows the room's fall`）；再由 A 打倒另一件，B 上也倒。
-7. sakae 任务：B 打掉一栋高楼的底层，两台逐层坍塌的层数和终态相同；两人离开 1 km 再回来，仍是倒的。
+6. sakae 任务：B 打倒一棵树和一栋楼，A 的机器上同一件也倒（A 日志 `SWPROP follows the room's fall`）；再由 A 打倒另一件，B 上也倒。
+7. sakae 任务：B 打掉一栋高楼的底层，两台的残缺和掉落块相同；两人离开 1 km 再回来，仍是倒的。
 8. sakae 任务：A 往东、B 往西各走 1.5 km，两处同时交战，敌人数量和血量在两台一致，任务能打到胜利。
 9. B 的 `Mods/MAP/AF_PLACE_SAKAE.PACKS` 改掉一个字节（先备份）。B 进不了房，并有说明；还原后能进。
 10. B 装旧版本（房间协议 63）。被拒绝进房，并显示所需版本。

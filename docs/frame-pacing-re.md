@@ -84,7 +84,7 @@ return n                                        ; eax
 ```
 
 零超时轮询加 `Sleep(0)`：游戏线程等渲染线程的整段时间占满一个核，还和渲染线程、Umbra、Havok 的线程抢核。采样落在
-`WaitForSingleObject` 里，是因为它每圈都进一次内核，不是在睡。主循环每帧在 `0x11A305A` 调它，载入路径还有约 40 处调用。
+`WaitForSingleObject` 里，是因为它每圈都进一次内核，不是在睡。主循环每帧在 `0x11A305A` 调它，载入路径还有约 40 处调用。紧接着的 `0x11A3066`（调 `0x119FB40`）是体素楼换绘制表的接缝（[voxel-render-re.md](voxel-render-re.md)）。
 
 改法（`src/frame_pacing.cpp` `FenceWait`）：`0x111CD49` 的 `call 0x50E00` 改指向 `FenceWait`，对同一个事件
 `WaitForSingleObject(ev, 10 ms)`，返回值语义与 `0x50E00` 相同（等到 = 1）。渲染线程一置位就醒；超过 1 s 时原版每圈抽一次消息，

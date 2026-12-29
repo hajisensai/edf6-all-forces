@@ -193,8 +193,8 @@ bool IsA(const void* obj, uint32_t tdRva) {            // e.g. 0x202A270 InsectB
 
 | RVA | 签名（C++） | 实际调用 | 前 16 字节 | 16B 命中 / 区分 | 置信 |
 |---|---|---|---|---|---|
-| `0x11B18F0` | `void SetLinearVelocity(Body*, const float4* v)` | 写槽 21 `[+0xA8]` `0xE4FD90(X+0x18, id, v, 0)`，tail-jmp | `48 8B 81 00 01 00 00 4C 8B C2 8B 91 F0 00 00 00` | 5；`+0x1F` 是 `FF A0 A8 00 00 00` | H |
-| `0x11B1760` | `void SetAngularVelocity(Body*, const float4* w)`（世界系，M） | 写槽 22 `[+0xB0]` `0xE4F620` | 同上 | 5；`+0x1F` 是 `FF A0 B0 00 00 00` | H |
+| `0x11B18F0` | `void SetLinearVelocity(Body*, const float4* v)` | 写槽 21 `[+0xA8]` `0xE4FD90(X+0x18, id, v, 0)`，tail-jmp | `48 8B 81 00 01 00 00 4C 8B C2 8B 91 F0 00 00 00` | 5；`+0x1F` 是 `48 FF A0 A8 00 00 00` | H |
+| `0x11B1760` | `void SetAngularVelocity(Body*, const float4* w)`（世界系，M） | 写槽 22 `[+0xB0]` `0xE4F620` | 同上 | 5；`+0x1F` 是 `48 FF A0 B0 00 00 00` | H |
 | `0x11B1300` | `const float4* GetLinearVelocity(Body*)` | 返回 `&motion+0x60`。**w 是速度上限，不是 0** | `40 53 48 83 EC 20 48 8B 81 00 01 00 00 48 8B D9` | 3；`+0x4A` 是 `48 83 C0 60` | H |
 | `0x11B1060` | `float4* GetAngularVelocity(Body*, float4* out)`（世界系） | `0xDF68A0(motion,out)` | `48 89 5C 24 18 57 48 83 EC 40 48 8B 05 E7 DF E3` | 1（含 cookie 位移） | H |
 | `0x11B1520` | `float4* GetPointVelocity(Body*, float4* out, const float4* worldPt)` | `0xDF6A50`：v + ω×(p−com) | `40 53 56 57 48 83 EC 40 48 8B 05 29 DB E3 00 48` | 1 | H |

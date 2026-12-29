@@ -12,8 +12,8 @@
 
 | 组成 | 原版 | 本生成器 |
 |---|---|---|
-| 主模型 `<stem>.mdb`（RAB 的 MODEL 目录） | 根 bone 下每个 object 一根 kind 2 bone；顶点是 half4 坐标，60 字节 | **v3 起每层一个部件、一份 `<stem>_sK.mdb`**（见「部件」），不再有整栋的 `<stem>.mdb`。**从零生成**。写法同 `map_build.model_mdb`（X-Morph 地图已在实机跑通）：单根 kind 2 bone、float3 坐标、64 字节顶点、shader `snd_BRDF_Map_Common` |
-| LOD `<stem>_lod.mdb` | 同结构的简化版 | **不出**（v3）：近处挂单栋的部件、远处由远景组（`building_far`，用的是外环 1 m 简化的低模，只在生成远景时现算）接管；给部件挂整栋 LOD 会双画。核实见 docs/streamworld-props.md §8（单栋只在近处挂、近→远时留到远景挂上才撤） |
+| 主模型 `<stem>.mdb`（RAB 的 MODEL 目录） | 根 bone 下每个 object 一根 kind 2 bone；顶点是 half4 坐标，60 字节 | 一栋一个部件：`<stem>_s0.mdb`（见「部件」）。**从零生成**。写法同 `map_build.model_mdb`（X-Morph 地图已在实机跑通）：单根 kind 2 bone、float3 坐标、64 字节顶点、shader `snd_BRDF_Map_Common` |
+| LOD `<stem>_lod.mdb` | 同结构的简化版 | **不出**（v3）：近处挂单栋的部件、远处由远景组（`building_far`，地面以上与单栋同一几何，只在生成远景时现算）接管；给部件挂整栋 LOD 会双画。核实见 docs/streamworld-props.md §8（单栋只在近处挂、近→远时留到远景挂上才撤） |
 | 贴图（RAB 的 TEXTURE / HD-TEXTURE 目录） | 按名在**同一档案**内绑定 | **从零生成**：程序化外立面（office / apartment / house / old_eu / industrial 五种风格 × 3 种色调）、3 种屋顶、混凝土裙边，编码为 BC7；法线贴图与 rmo 用平贴 |
 | 主体碰撞 `<stem>.<stem>`（MAD collision.hkt） | 主体用 hknpCompressedMeshShape | **从零生成**：`hkcms_build` 写 compressed mesh（超过一个 section 时外面包一层 compound）。只有物理系统和库段借用 donor `IG_HEIGEN601.MAD`，与 `map_build.mad` 相同 |
 | MAC | 包里必须有 `map.mapo` | **从零生成**：mapo 只有 +0x58 碎块表（`mapo_hk.write`），其余表为空 |
@@ -22,25 +22,22 @@
 
 所以除碰撞 donor 外全部从零生成，不必拿原版建筑当模板替换几何。donor 只是物理系统的外壳，各个 body 都是新写的。
 
-### 部件：每层一个（v3，逐层连锁坍塌的数据）
+### 部件：一栋一个
 
-- 设计依据 docs/building-collapse-re.md §6.6。一栋楼 = 一个模板、`n` 个部件，`n` 就是 `building_hk.pieces` 的层板数（≤ `MOST_PIECES` = 12，层数多于 12 时并层：`storeys_per = ceil(层数 / 12)`；模板上限 64 用不满）。层板 k 覆盖 `ys[k] .. ys[k+1]`（`Debris.ys`）。
-- 部件 k 的文件（`part_stem(stem, k)` = `<stem>_sK`）：
-  - 模型 `<stem>_sK.mdb`（`building_gen.slab_parts`）：本层的外墙（贴图行与整栋一致）；第 0 层带裙边；非顶层有顶封面、非底层有底封面（朝下），封面用断面贴图 `cut_<屋顶>`（下层 / 上层没了时露出的就是它），封面用精确足迹（含内院）；顶层是屋顶（平顶或坡顶）。顶点仍在整栋的坐标系里；转换器让每个部件照旧整份继承 donor 部件的 +0xC vec3 / +0x10 vec4（donor 是 (0,0,16)，原版 1619 个根部件全是它，单部件楼在实机位置正确；这个字段的语义没核实，不改）。
-  - 碰撞 `<stem>_sK.<stem>_sK`（hkt 键 `<stem>_sK.hkt`）：同上几何的 compressed mesh，只含本层。
-  - 碎块 `<stem>_sK_hk.mdb` / `<stem>_sK_hk.hkt`（`building_hk.slab_debris`）：只含本层那一片碎块，bone `<stem>_sK_hk000`，body `<stem>_sK_hk.<stem>_sK_hk_col|<stem>_sK_hk000`；mapo +0x58 每个部件一项（`<stem>_sK_hk.hkt`）一个子项。
+- 一栋楼 = 一个模板、一个部件（2026-12-24；v3 起曾经每层一个部件加一份楼层结构，给插件自己的逐层坍塌用，那套已删）。破洞和倒塌由体素做（配方 `voxel`，`docs/plan-2026-12-22-voxel-buildings.md` §4）。
+- 部件的文件（`building_hk.part_stem(stem)` = `<stem>_s0`）：
+  - 模型 `<stem>_s0.mdb`（`building_gen.model_parts`）：整栋的外墙、裙边、屋顶，顶点在整栋的坐标系里；转换器让部件整份继承 donor 部件的 +0xC vec3 / +0x10 vec4（donor 是 (0,0,16)，原版 1619 个根部件全是它，单部件楼在实机位置正确；这个字段的语义没核实，不改）。
+  - 碰撞 `<stem>_s0.<stem>_s0`（hkt 键 `<stem>_s0.hkt`）：同上几何的 compressed mesh。
+  - 碎块 `<stem>_s0_hk.mdb` / `<stem>_s0_hk.hkt`（`building_hk.pieces`，一层一块）：只在体素不管它时用（`VoxelBuildings=0`，或这栋接管失败——会记一行日志），按原版整栋散开。没有这份，楼会整栋消失、不留碎块（v1 实机，见下节）。
   - 没有 LOD（上表）。
-- 结构数据（物件表模型行的 `structure`，只有 ≥ 2 层的楼带；`building_gen.structure_data`；转换器交给 `swp.storey_structure` 写成 SWPR 的 `structure`）：
-  - 每层 `{lo, hi, centre, mass}`：包围盒（模板坐标系：x = a、z = −b、y 向上，原点在楼底，顶层 `hi.y` 含坡顶高）、足迹面积形心（层中点高度）、质量 = 足迹面积 × 层高 × `MASS_PER_M3`（1，只有比值有意义）。部件 0 接地（`anchored` 位，由 `storey_structure` 规定）。
-  - 每个接触 `{spot, poly, area}`（层 k 托层 k+1）：上层足迹全部落在下层上，所以接触面 = 足迹，spot 取形心、y = 层界高度，poly = 外环凸包（运行时自己再做凸包），area = 足迹面积（扣内院）。
-  - 部件的 kind 取 donor 部件的 kind（须是 type-0 壳，`kind & 0xFF == 0`；转换器检查）。
+- 部件的 kind 取 donor 部件的 kind（须是 type-0 壳，`kind & 0xFF == 0`；转换器检查）。
 - 物件 id 最高位必须为 0（联机里 `2^63 | id` 表示流式楼）：`stable_id` 按 63 位掩码，`DATA_VERSION` 因此升到 2（朝向与原点改为地点坐标后为 3）。
 
 ### 破坏：v2 预碎裂碎块（方案 B 的数据一半）
 
-- 2026-12-08 定的是预碎裂方案 B：逐层连锁坍塌加粉尘。v2 生成原版破坏路径要的全部碎块数据；楼被毁时由原版 CrashModel 按这些块散开（docs/building-collapse-re.md §1、§6.5）。v1（没有 `_hk`）在实机上是整栋消失、不留碎块（2026-12-14 拍照局 `runtime_parts=0`）。
+- 2026-12-08 定的是预碎裂方案 B，2026-12-22 改为体素；这份碎块留给按原版倒的情形。v2 生成原版破坏路径要的全部碎块数据；楼被毁时由原版 CrashModel 按这些块散开（docs/building-collapse-re.md §1、§6.5）。v1（没有 `_hk`）在实机上是整栋消失、不留碎块（2026-12-14 拍照局 `runtime_parts=0`）。
 - 切法（`building_hk.pieces`）：
-  - 一块 = 一层（`CELL_M` 无穷大：横向不切）：竖向按楼层切成层板，足迹（内院保留）先按 `DEBRIS_TOL` 0.5 m 简化，再拉伸成层板。2026-12-15 前横向还按 5 m 网格切，包体积成了 v1 的 2.5 倍（见下「体积」），且逐层坍塌落下的单位本来就是层（building-collapse-re §6.6）。网格裁剪的代码（`_cells` / `cell_polys`）留着，`CELL_M` 改回有限值即可恢复。
+  - 一块 = 一层（`CELL_M` 无穷大：横向不切）：竖向按楼层切成层板，足迹（内院保留）先按 `DEBRIS_TOL` 0.5 m 简化，再拉伸成层板。2026-12-15 前横向还按 5 m 网格切，包体积成了 v1 的 2.5 倍（见下「体积」），且原版整栋散开时一层一块已够看。网格裁剪的代码（`_cells` / `cell_polys`）留着，`CELL_M` 改回有限值即可恢复。
   - 每栋最多 12 块（`MOST_PIECES`；包体积，以及原版 CrashModel 每档 260–300 的负载预算，building-collapse-re §2.2），层数多于 12 时合并相邻楼层。
   - 足迹先耳切成三角形，再逐个三角形对网格线做 Sutherland–Hodgman 裁剪；交点按端点排序后计算，共享边两侧得到逐位相同的点，块内部的边因此成对抵消，只剩外墙和切面。
   - 材质沿用这栋楼自己的贴图：外墙贴它的立面，最顶一板的顶面贴它的屋顶；断面用同一张贴图暗化（`building_gen.cut_tex`，`cut_<贴图>` = 原图 × 0.55）：切开的墙用立面的（排布同立面），层板的上下面用屋顶的。坡屋顶不进碎块（碎块到檐口为止），未做。
@@ -49,15 +46,14 @@
   - `<stem>_hk.hkt`：每块一个 body `<stem>_hk.<stem>_hk_col|<stem>_hkNNN`，位置是该块包围盒中心，无旋转；形状是包围盒 8 角点的 hknpConvexShape（凸半径 0.01 m，`hkshape.write_convex`，带质量属性）。cinfo 从 donor IG_HEIGEN601 的第一个 `_hk` body 复制（motionType 0、mass 0、dragProperties、速度 w 等），没有 palette 命名变体（原版 `_hk` body 也没有）。
   - mapo +0x58：每个 `<stem>_hk.hkt` 一项，每块一个子项（名字是 `|` 之后的部分小写），点和 float 用 `mapo_hk.support_points` 算，即运行时自己会算出的值；这张表只是缓存。
 - bone 按名字绑到 body：bone 名与 body 名 `|` 之后的部分逐字相同。
-- 物件表 v2 的模型行加 `hk_mdb` / `hk_hkt`；v3 起这些名字在每个部件上（上节），`tools/streamworld_props_buildings.py` 把它们写进 props 模板各部件（`P_HK_MDB` / `P_HK_HKT`），旧表（v1、v2）拒收。碎块本身的切法不变，只是 v3 把整栋的 `_hk` 按层拆成每部件一份（`slab_debris`）。
+- 物件表 v2 的模型行加 `hk_mdb` / `hk_hkt`；v3 起这些名字在部件上（上节），`tools/streamworld_props_buildings.py` 把它们写进 props 模板各部件（`P_HK_MDB` / `P_HK_HKT`），旧表（v1、v2）拒收。碎块的切法一直没变。
 - 体积（2026-12-15 实跑，`--far`，地面取自 hires 包）：
   - 样例 3 栋（47 块）：0.41 → 0.44 MB（MAD +17 KB、RAB +10 KB、MAC +6 KB）。
   - 5 m 网格时（无归并）：布拉格 35.8 → 85.5 MB，荣 37.6 → 101.3 MB。大头是 `_hk.mdb`：每块都有自己的顶 / 底面和墙面，切面墙还要额外出。
   - 一块一层、简化 0.5 m、每栋 ≤ 12 块（现在，无归并）：**布拉格 35.8 → 52.5 MB（1.47 倍）**，**荣 37.6 → 69.5 MB（1.85 倍）**。最大的包 15.1 / 21.7 MB。
-  - 荣到不了 1.5 倍：PLATEAU 的楼高、层多，v1 每栋只有 7.9 KB（布拉格 13 KB），而一块的代价基本固定——自己的顶 / 底面和一圈墙（压缩后约 0.6 KB）、一个 body（cinfo + 名字约 0.3 KB）。实测下限：每栋 ≤ 8 块 64.9 MB（1.73 倍），≤ 6 块 62.8 MB（1.67 倍）；再降块数就是好几层一起掉，逐层坍塌失去意义，所以取 12。
+  - 荣到不了 1.5 倍：PLATEAU 的楼高、层多，v1 每栋只有 7.9 KB（布拉格 13 KB），而一块的代价基本固定——自己的顶 / 底面和一圈墙（压缩后约 0.6 KB）、一个 body（cinfo + 名字约 0.3 KB）。实测下限：每栋 ≤ 8 块 64.9 MB（1.73 倍），≤ 6 块 62.8 MB（1.67 倍）；再降块数就是好几层粘成一大块，所以取 12。
   - 分项（200 栋抽样，压缩后）：荣主模型 1.8 KB / LOD 1.2 KB / 碎块 mdb 3.8 KB / 碎块碰撞 1.8 KB；布拉格主模型 3.1 / LOD 1.6 / 碎块 mdb 4.2 / 碎块碰撞 0.9 KB。
 - 还没做（实机才能定）：
-  - 「逐层连锁坍塌」的运行时：v3 起一栋生成楼是每层一个部件加结构数据（上节「部件」），数据已齐；插件的部件 → 连通组 → 逐层倒塌管线（`building_structure_runtime`）接管的实机表现未验证。
   - 碎块的材质号沿用 donor 岩石碎块的值，落地音效 / 火花是否合适未验证。
 
 ## 2. 数据
@@ -139,7 +135,7 @@
 
 ### 物件表 `<site>.buildings.json`（v3）
 
-- 字段：`format`、`version`（4，物件和远景组加了 `dy`）、`data_version`（4）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt, y0, y1}]`（每层一个，y 范围首尾相接、从 0 起）、`structure`（`{storeys[{lo, hi, centre, mass}], contacts[{spot, poly, area}]}`，1 层的楼为 `null`）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
+- 字段：`format`、`version`（4，物件和远景组加了 `dy`）、`data_version`（4）、`site`、`frame`、`block_m` = 1024、`packs`、`models`。建筑的模型行：`pack`、`lod`（恒为 `''`）、`parts[{mdb, hkt, hk_mdb, hk_hkt}]`（恰好一个）、尺寸 / 顶点数 / 屋顶 / 风格。远景低模的行不变（`pack / mdb / lod / hkt`，无 `parts`）。v2 加了 `hk_mdb` / `hk_hkt`；v3 把整栋的一套文件改成每部件一套。
 - 物件按块存：`blocks[{cx, cz, objects[{id, model, pack, pos, yaw_deg, durability, source}]}]`。
 - `id` 按 §3.6 计算：FNV-1a64(数据版本, cx, cz, 块内序号)。
 - 坐标约定集中在 `Placed.pos()` / `yaw_deg()` 两处：EDF x = −东，y = 上，z = 北，原点是地点原点（`docs/streamworld-data.md` §3，与地面同一条；`frame` 里记 e0 / n0）；yaw = 轮廓角 + 180°，从上方看逆时针，对应右手 R_y。
@@ -155,7 +151,8 @@
   - 每栋楼正好属于一组。
 - 组位置：x、z 取成员位置的形心；y 取成员最低的楼底，`dy` 见「坡地」。`yaw_deg` 为 0。
 - 合并低模：每组一个 `.mdb`，坐标系就是组的坐标系。
-  - 每栋取 LOD 网格（外环简化、无洞、无裙边），按自己的 yaw 转过去，平移到「楼位置 − 组位置」处，底边顶点下移（见「坡地」）。
+  - 每栋取单栋地面以上的网格（同一外环、天井、屋顶；不带裙边部件），按自己的 yaw 转过去，平移到「楼位置 − 组位置」处，底边顶点下移（见「坡地」）。
+  - 2026-12-24 以前用的是简化低模：外环简化 1 m、天井盖住、屋顶一律是悬在半个屋顶高处的平板。街区里的楼共墙，平板比邻楼的坡顶高或低，互相穿插，远看红瓦屋顶边缘呈锯齿、缺一块块（布拉格实机照片）。原 LOD 只省顶点：全部 45 处合计三角 69.1 万，改后 110.6 万（最多布拉格 4.6 万 → 9.9 万），布拉格远景包 4.30 MB → 6.54 MB。
   - 网格按贴图合成一个部件；单个 bone、单个 object。
   - 不出碰撞，不出 `_lod`。
 - 命名与共用：
@@ -202,8 +199,8 @@
   - 期望假设（恒等 / +yaw）得分最高且领先 ≥ 0.05 判 `ok`；对称模型自己的转 / 翻在 0.01 内算并列。否则报出胜出的假设。
   - 样例排法里 L 形楼不对称，yaw 0 时 24 m 长边沿 +x、缺口在东北；第 4 座是同一 L 形转 90°，长边应沿 −z（北）。双坡顶 30° 区分 yaw 的正负号。
 - 炸后判定（2026-12-15 起参与 `ok`）：0 号楼炸后的 damaged 图里，楼足迹轮廓内与 empty 图不同的像素占比（去掉红色焦痕：R > 200 且 G < 80）要 > 10 %，且 survey 的 `cells_after_hit` > 0，否则 `ok = False`、`missing` 写「楼毁后无碎块/瓦砾」（以前只剩焦痕也 PASS）。`kDamageMs` 由 3000 改 1000，damaged 拍照落在打爆后约 0.5–2 s，碎块还没散远。`_sK` / `_sK_hk` 的碰撞组读回时并回整栋的 stem（`building_shots.SLAB_PART`）。
-- 逐层坍塌（2026-12-15）：跑局把 `swobj_pack.storeys_file` 出的 `<包>.STOREYS`（每栋多层生成楼的楼层结构，格式见 `streamworld_objects_logic.h` `FindStoreys`）随包装进 `Mods/MAP`，插件按它把模型 b 的楼登记进坍塌管线（`streamworld_props.h` `StreamPropProbeAdd`，日志 `SWOBJ tag=storeys slot= record=`）。0 号楼是多层生成楼时，爆炸只打最底层（探针 `sy=-0.5 sr=3.2`，只用于登记了楼层的 0 号楼，模型 a 等仍用 `r` 默认 8 m；半径不足 3 m 的爆炸不带「破坏建筑」标志，普通建筑（类别 1）不扣耐久，2026-12-15 shots8 用 1.5 m 打出 HOLD flags=0x2、hp 50/50），先把镜头定在 0 号楼上、等 1.5 s 再炸（`tag=burst_hit`），炸后 0.5 / 1 / 2 s 各拍一张（`hit05` / `hit10` / `hit20`，`t_ms=` 是实际时刻；前一张存好才拍下一张）。`building_shots.collapse` 判：登记了；炸后 4 s 内本楼有 `BUILDING CRACK`；3 层以上要分 ≥ 2 批；同一组的各批 `due` 与层底高 `y` 一起递增（自下而上）；有 `BUILDING RELEASE` 且不早于第一条 CRACK；有 `BUILDING FX`（粉尘）；有 `BUILDING DEBRIS spawn ... pieces>0`（原版碎块真的造出来了）；三张图都在，2 s 那张楼足迹内与 built 图不同的像素 > 10 %。任一条不满足 `ok = False`，`missing` 写「逐层坍塌: …」。整局插件日志复制成 `--shots` 目录下的 `plugin.log`。
-- 逐层坍塌（2026-12-22）：探针从开炸到本轮删除一直开着 `TraceBuildingCollapse`，`BUILDING CRACK / RELEASE / DEBRIS / FX` 不依赖 ini `Debug`；`runtime_parts` 改按 `BuildingId` 查（以前传本地号，恒为 0）。判定加一条「楼体被抛起」：炸后最高点高出炸前 1.5 m 以上就 `ok = False`（根因见 docs/building-collapse-re.md §6.8）。
+- 整栋倒塌：0 号楼用爆炸打（探针 `r` 默认 8 m；半径不足 3 m 的爆炸不带「破坏建筑」标志，普通建筑（类别 1）不扣耐久）。探针的楼不带体素，按原版整栋散开。先把镜头定在 0 号楼上、等 1.5 s 再炸（`tag=burst_hit`），炸后 0.5 / 1 / 2 s 各拍一张（`hit05` / `hit10` / `hit20`，`t_ms=` 是实际时刻；前一张存好才拍下一张）。`building_shots.fell` 判：炸后的测高里没有格子还立着；三张图都在；2 s 那张楼足迹内与 built 图不同的像素 > 10 %。原地还要有瓦砾（`rubble_share`）。任一条不满足 `ok = False`，`missing` 写「整栋倒塌: …」。整局插件日志复制成 `--shots` 目录下的 `plugin.log`。
+- 「楼体被抛起」（2026-12-22）：炸后最高点高出炸前 1.5 m 以上就 `ok = False`（根因见 docs/building-collapse-re.md §6.8）。
 - 被炸后：`tag=damaged` 行加上 0 号楼的射线（`ray_down0` / `ray_across0`）与本轮自有碰撞体数；判定报告给出炸前 / 炸后的占用格数、最高点和变化像素数。
 - 2026-12-14 第一次实跑的另外两处现象（实，读该轮日志与照片）：
   - 0 号楼炸后原地「红色发亮的团」：探针的爆炸 `edf41c::Blast`（GrenadeBullet01 的火球、震屏、焦痕贴花和光）留下的原版焦痕贴花，刚炸时发红，冷却后变黑（同图别处有黑色旧痕）。不是占位物。楼整栋消失、没有碎块，是因为 v1 的包没有 `_hk`（`runtime_parts=0`），v2 已补（§1）。
@@ -217,7 +214,7 @@
 1. `tools/worldmap_buildings.py pack` 给每个地点写一份 `AF_PLACE_<ID>.BLDG`（`pylib/building_plan.py`：形状、位置、裙边、`dy`、远景分组），放在模型包目录 `worldmap_buildings`，索引带每个文件的 SHA-256。
 2. 安装器在地形（`tools/worldhires_pack.py`）之后跑 `tools/worldbuildings_pack.py`，对每个地形已装上的地点生成：
    - `EDF6BLD_<ID>_*` 建筑包和远景包；碰撞外壳和物件记录取自玩家自己的 `Root.cpk`，不进模型包；
-   - `AF_PLACE_<ID>.PROPS`：楼和树合成一份表；
+   - `AF_PLACE_<ID>.PROPS`：楼和树合成一份表；每栋楼的模板带体素配方（`pylib/voxel_recipe.py`），由平面图当场算出，模型包里没有、也不用重传；算不出配方的楼让这个地点装不上，游戏里读到没有配方或配方不对的地点整张表拒用，不退回原来的倒法；
    - `AF_PLACE_<ID>.NAVMESH*`：该地点地面的导航网格（`docs/streamworld-data.md` §11），只有房主用，不进清单；
    - `AF_PLACE_<ID>.PACKS`：以上建筑和物件文件和这个地点用到的树包的名字、大小、CRC-32（`src/streamworld_packs.h`）。
 3. 台账归属 `worldbuildings`。同名文件是别的 MOD 的，或装后被改过时，这个地点整个不装，说明是哪个文件，不覆盖。卸载选 1 时全部删除。
@@ -269,6 +266,7 @@ python tools/install_acceptance.py restore                                     #
 
 45 处都打包并安装成功（其中 1 处没有建筑），共 47977 栋，建筑包 1441 MB、`.PROPS` 401 MB，合计 1843 MB。3 个进程用了 1055 s（约 50 分钟 CPU；安装器最多开 8 个进程，时间没有实测）；未变时重装的核对 32 s（含地形）。数据本身 `worldmap_buildings` 约 3 MB，`worldmap_hires` 约 459 MB。
 
+- 体素配方（2026-12-24）：47977 处摆放全部带配方，各地点合计 45536 份、16.7 MB（`.PROPS` 的 4%，最多的布拉格 1.4 MB，平均每处 0.37 MB）；45 处一共多用 16 s 处理器时间（最多的一处 1.5 s）。
 - PLATEAU 22 处，OSM 22 处；Overpass 没有失败的地点。
 - **没有建筑**：higashifuji（±1000 m 内两个数据源都没有轮廓），只有树。几乎没有的：aso 1、hoshitoge 1、minamialps 4、hakone 8、ryusendo 31、aokigahara 39、nasu 43。
 - 舍弃 12 栋：带天井的轮廓三角化不了（洞的边和外墙贴在一起，或洞里还套着洞），原样跳过，那里是空地。
@@ -378,7 +376,7 @@ python tests/autopilot/streamworld_objects_run.py --pack-dir DIR --row sample --
 ## 7. 未解决项
 
 1. 实机已跑通挂载、查名、建出、炸毁、拆除、关包（样例包第一次实机）。首轮 `ray_down=0` 是探针只在放置原点打竖直射线，而 L 形与内院楼的原点落在缺口 / 内院里（离线读回 MAD：屋顶三角形在、朝上、绕序同原版），已改探针。轴向与 yaw 的渲染 / 碰撞落地待 §4.1 的定向截图跑一次。
-2. 碎块（v2）和每层一个部件 + 结构数据（v3，§1「部件」）已生成；逐层连锁坍塌的运行时在插件侧（docs/building-collapse-re.md §6.6）。SWOBJ 探针已按部件名工作，见 §4。
+2. 碎块（v2，§1「部件」）已生成；破洞和坍塌由体素做（docs/plan-2026-12-22-voxel-buildings.md）。SWOBJ 探针已按部件名工作，见 §4。
 3. 带内院的和超过 16 角的轮廓仍是平顶（直骨架没做带洞的）；非矩形的双坡顶按四坡做。
 4. 密集城区真实建筑只到几百米（§2 的栋数上限）。模板号是 u16，上限 65535；45 处里最多的见 §5.0，超出时 `streamworld_props.write` 拒绝，安装报错，不截断。
 5. 贴图只有一个开间 × 一层的平铺，底层没有店面，屋顶没有设备。
