@@ -14,6 +14,9 @@
         D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
         hr=device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(&arguments));
         if(FAILED(hr))return Fail(e,"argument storage",hr);
+        b.ByteWidth=sizeof(ranges);
+        hr=host->CreateBuffer(&b,nullptr,&textData);
+        if(FAILED(hr))return Fail(e,"glyph range storage",hr);
         D3D12_INDIRECT_ARGUMENT_DESC args[5]{};
         for(UINT i=0;i<3;++i) {
             args[i].Type=D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW;
@@ -60,17 +63,19 @@
     }
     void Build(Flight& f,BatchEvidence& e,bool track) noexcept {
         struct Parameters {
-            UINT w,h,count,markers;
+            UINT w,h,count,kind;
             UINT64 address,unused;
             float viewport[4];
             D3D11_RECT clip;
         };
         static_assert(sizeof(Parameters)==64);
         const auto& v=key.vp;
-        const Parameters params{key.width,key.height,used,radar?1u:0u,native->GetGPUVirtualAddress(),0,
+        const Parameters params{key.width,key.height,used,radar?1u:IsText(kind)?2u:0u,native->GetGPUVirtualAddress(),0,
                                 {v.TopLeftX,v.TopLeftY,v.Width,v.Height},key.clip};
         auto* dc=key.dc.Get();
         dc->UpdateSubresource(dimensions.Get(),0,nullptr,&params,0,0);
+        if(IsText(kind))dc->UpdateSubresource(textData.Get(),0,nullptr,ranges,0,0);
+        dc->CSSetConstantBuffers(1,1,textData.GetAddressOf());
         dc->CSSetShader(planner.Get(),nullptr,0);dc->CSSetConstantBuffers(0,1,dimensions.GetAddressOf());
         dc->CSSetShaderResources(0,1,raw.GetAddressOf());dc->CSSetUnorderedAccessViews(0,1,planOutput.GetAddressOf(),nullptr);
         dc->Dispatch(tiles,1,1);++e.bridge11;dc->ClearState();

@@ -6,17 +6,32 @@
 static_assert(limit==384 && pitch==1536 && band==256);
 constexpr UINT planWidth=128,planRows=46,planBytes=planWidth*4;
 constexpr UINT commandWords=14,maskRows=4;
+// Text keeps each draw's independent constants in the first 64 rows.
+// The rest of the same buffer holds the variable-length 28-byte streams.
+constexpr UINT maxText=64,textStart=maxText*pitch,textLimit=(limit*pitch-textStart)/28;
+struct TextRange {UINT offset,count,pad[2];};
+static_assert(sizeof(TextRange)==16 && textStart==98304 && (textStart%16)==0);
 static_assert(planBytes%512==0 && commandWords*limit==(planRows-maskRows)*planWidth);
 constexpr char planShader[]=R"(
 ByteAddressBuffer source:register(t0);
 RWTexture2D<uint> plan:register(u0);
 cbuffer Parameters:register(b0) {
- uint width,height,jobs,radar;
+ uint width,height,jobs,kind;
  uint2 address,unused;
  float4 viewport;
  int4 clipRect;
 }
+cbuffer TextRuns:register(b1){uint4 ranges[64];}
 groupshared uint present[384],bits[512],broad[384];
+void streamInfo(uint id,out uint at,out uint vertices,out uint stride) {
+ if(kind==2){uint2 slice=ranges[min(id,63u)].xy;at=slice.x;vertices=slice.y;stride=28;}
+ else {
+  bool marker=kind==1;
+  at=id*1536+1280;
+  vertices=(marker && (id&1))?2:4;
+  stride=(marker && !(id&1))?20:12;
+ }
+}
 float4 read4(uint p){return asfloat(source.Load4(p));}
 float3 transform(float4 p,float4 x,float4 y,float4 z){return float3(dot(p,x),dot(p,y),dot(p,z));}
 // Propagate absolute dot-product magnitudes through all three transforms.
@@ -29,9 +44,10 @@ bool project(uint row,out float4 bounds) {
  bounds=float4(1e10,1e10,-1e10,-1e10);
  // Textured radar quads use the very same clip-space transform as
  // solid strips. Each marker's second draw is a two-vertex native line.
- uint vertices=(radar && (row&1))?2:4,stride=(radar && !(row&1))?20:12;
- [unroll]for(uint i=0;i<4;++i)if(i<vertices) {
-  float4 position4=float4(asfloat(source.Load3(origin+1280+stride*i)),1);
+ uint at,vertices,stride;
+ streamInfo(row,at,vertices,stride);
+ [loop]for(uint i=0;i<vertices;++i) {
+  float4 position4=float4(asfloat(source.Load3(at+stride*i)),1);
   float4 world=float4(transform(position4,world0,world1,world2),1);
   float4 view=float4(transform(world,view0,view1,view2),1);
   float3 projected=transform(view,proj0,proj1,projW);
@@ -93,13 +109,15 @@ void storeAddress(uint idx,uint offset){
  }
  GroupMemoryBarrierWithGroupSync();
  for(uint j=thread;j<512;j+=384)storeWord(base+j,bits[j]);
+ bool radar=kind==1;
  if(thread>=jobs || (!radar && !active))return;
  // Solid runs compact into one indirect stream. Mixed runs keep their
  // original PSO/texture at each slot. An inactive slot submits no draw.
  uint idx=base+512+(radar?thread:present[thread])*14,row=thread*1536;
- uint vertices=(radar && (thread&1))?2:4,stride=(radar && !(thread&1))?20:12;
+ uint at,vertices,stride;
+ streamInfo(thread,at,vertices,stride);
  storeAddress(idx,row);storeAddress(idx+2,row+768);storeAddress(idx+4,row+1024);
- storeAddress(idx+6,row+1280);storeWord(idx+8,vertices*stride);storeWord(idx+9,stride);
+ storeAddress(idx+6,at);storeWord(idx+8,vertices*stride);storeWord(idx+9,stride);
  storeWord(idx+10,vertices);storeWord(idx+11,active?1:0);storeWord(idx+12,0);storeWord(idx+13,0);
 })";
 constexpr char sparseImport[]=R"(

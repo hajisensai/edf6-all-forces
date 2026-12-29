@@ -5,8 +5,9 @@ constexpr UINT vertex=0x1A3EBF0,pixel=0x1A3D970,vertexBytes=3788,pixelBytes=840;
 constexpr UINT vsStamp=0x86E32222,psStamp=0x9F4A7028;
 bool active=false,radarActive=false;
 void InstallRadar() noexcept;
+#include "gpufx_ui12_hud_glyph_game.inc"
 bool MatchShader(const void* p,SIZE_T n) noexcept {
-    return (active && ((n==vertexBytes && !std::memcmp(p,image+vertex,n)) ||
+    return glyphgame::Recognize(p,n) || (active && ((n==vertexBytes && !std::memcmp(p,image+vertex,n)) ||
                        (n==pixelBytes && !std::memcmp(p,image+pixel,n)))) ||
            (radarActive && ((n==composite::vsBytes && !std::memcmp(p,image+composite::vertex,n)) ||
                             (n==composite::psBytes && !std::memcmp(p,image+composite::pixel,n))));
@@ -21,6 +22,7 @@ void Install() noexcept {
     Log("UI12 hud installed=%d verified=%d mode=%s offlineOnly=1",active,verified,
         selected==Mode::Native?"native":"proof");
     InstallRadar();
+    if(active)glyphgame::Install();
 }
 void Count(const hud::BatchEvidence& e) noexcept {
     using coverage::Count;using coverage::Op;using coverage::Path;
@@ -37,9 +39,13 @@ struct Run {
     hud::Collector renderer;
     UINT layer=0,generation=0;
     bool stopped=false,retiring=false,radar=false;
-    bool proven[2]{},denied[2]{};
-    UINT trials[2]{};
-    UINT64 markers=0,markerBatches=0;
+    bool proven[hud::families]{},denied[hud::families]{};
+    UINT trials[hud::families]{};
+    UINT64 markers=0,markerBatches=0,labels=0,labelBatches=0,vertices=0,snapshots=0;
+    bool Complete() const noexcept {
+        const auto done=[&](UINT k) {return denied[k] || (selected==Mode::Proof && proven[k]);};
+        return done(0) && (!radarActive || done(1)) && (!glyphgame::active || (done(2) && done(3)));
+    }
     ID3D11DeviceContext* context=nullptr;
     UINT64 attempted=0,captured=0,published=0,stock=0,proofs=0,accepted=0,groups=0,indirect=0,refused=0;
     UINT64 checked=0,inputs=0,draws=0,dirty=0,full=0,broad=0;
@@ -47,15 +53,16 @@ struct Run {
         if(!telemetry)return;
         Log("UI12 hud summary generation=%u attempted=%llu captured=%llu published=%llu stock=%llu refused=%llu "
             "proofs=%llu accepted=%llu batches=%llu indirect=%llu checkedBatches=%llu checkedInputs=%llu "
-            "actualDraws=%llu occupiedCells=%llu totalCells=%llu conservative=%llu radar=%llu radarBatches=%llu",
+            "actualDraws=%llu occupiedCells=%llu totalCells=%llu conservative=%llu radar=%llu radarBatches=%llu "
+            "glyph=%llu glyphBatches=%llu glyphVertices=%llu copies=%llu",
             generation,attempted,captured,published,stock,refused,proofs,accepted,groups,indirect,
-            checked,inputs,draws,dirty,full,broad,markers,markerBatches);
+            checked,inputs,draws,dirty,full,broad,markers,markerBatches,labels,labelBatches,vertices,snapshots);
     }
     void Flush() noexcept {
         if(!renderer.Pending())return;
         hud::BatchEvidence e{};
         renderer.Flush(selected==Mode::Native,e,telemetry);
-        Count(e);stock+=e.reference;
+        Count(e);stock+=e.reference;snapshots+=e.copies;
         checked+=e.countedBatches;inputs+=e.countedInputs;draws+=e.countedDraws;
         dirty+=e.dirty;full+=e.full;broad+=e.uncertain;
         if(e.proof) {
@@ -63,26 +70,27 @@ struct Run {
             if(telemetry)Log("UI12 hud proof generation=%u extent=%ux%u count=%u samples=%u pixels=%u changed=%u visible=%u "
                 "errors=%u/%u stencil=%d bands=%u/%u original=%u approved=%d hr=%08lX result=%s "
                 "actualDraws=%u occupiedCells=%u totalCells=%u radar=%d "
-                "rounding=%u/%u outside=%u alphaDiff=%u peakRGB=%u",
+                "rounding=%u/%u outside=%u alphaDiff=%u peakRGB=%u family=%u textVertices=%u copies=%u",
                 generation,e.width,e.height,e.captured,e.samples,e.pixels,e.changed,e.affected,e.sampleErrors,
                 e.pixelErrors,e.readOnlyStencil,e.returned,e.tiles,e.reference,e.approved,e.hr,e.error?e.error:"checked",
                 e.proofDraws,e.proofCells,e.proofFull,e.radar,
-                e.roundedSamples,e.roundedPixels,e.outside,e.alpha,e.peakRGB);
-            if(e.approved)proven[e.radar]=true;
-            if(++trials[e.radar]>=5 && !e.approved)denied[e.radar]=true;
-            if(selected==Mode::Proof && proven[0] && (!radarActive || proven[1]))stopped=true;
+                e.roundedSamples,e.roundedPixels,e.outside,e.alpha,e.peakRGB,e.family,e.letters,e.copies);
+            if(e.approved)proven[e.family]=true;
+            if(++trials[e.family]>=5 && !e.approved)denied[e.family]=true;
+            if(Complete())stopped=true;
         }
         if(e.published) {
             published+=e.captured;indirect+=e.indirect;
             if(e.radar){markers+=e.captured;++markerBatches;}
+            if(e.letters){labels+=e.captured;vertices+=e.letters;++labelBatches;}
             ++groups;
-            if(groups<=2 || !(groups%300) || (e.radar && markerBatches==1) ||
-               (!e.radar && groups-markerBatches==1))Report();
+            if(groups<=2 || !(groups%300) || (e.radar && markerBatches==1) || (e.letters && labelBatches==1) ||
+               (!e.radar && !e.letters && groups-markerBatches-labelBatches==1))Report();
         } else if(e.error && FAILED(e.hr) && e.hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
             Log("UI12 hud rejected generation=%u reason=%s hr=%08lX completedBands=%u stock=%u",
                 generation,e.error,e.hr,e.returned,e.reference);
-            denied[e.radar]=true;
-            stopped=e.hr!=E_FAIL || (denied[0] && (!radarActive || denied[1]));
+            denied[e.family]=true;
+            stopped=e.hr!=E_FAIL || Complete();
         }
         if(stopped){Report();retiring=!renderer.Reset();}
     }
@@ -103,30 +111,44 @@ struct Run {
         }
     }
     bool Take(ID3D11DeviceContext* dc,UINT count,UINT first) noexcept {
-        if(layer!=1 || !context || dc!=context || stopped || retiring || denied[radar] ||
-           (selected==Mode::Proof && proven[radar]) || (count!=4 && (!radar || count!=2)) || first || !Current(generation)) {
+        const bool text=!radar && glyphgame::Applies(dc,count);
+        if(layer!=1 || !context || dc!=context || stopped || retiring ||
+           (!text && count!=4 && (!radar || count!=2)) || first || !Current(generation)) {
             if(renderer.Pending())Flush();
             return false;
         }
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
         dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
         const auto v=Identity(vs.Get()),p=Identity(ps.Get());
-        const auto part=!radar?hud::Part::Panel:count==4?hud::Part::Icon:hud::Part::Line;
-        const bool icon=part==hud::Part::Icon;
-        if(icon ? (v.stamp!=composite::vsStamp || p.stamp!=composite::psStamp ||
-                   v.bytes!=composite::vsBytes || p.bytes!=composite::psBytes) :
-                  (v.stamp!=vsStamp || p.stamp!=psStamp || v.bytes!=vertexBytes || p.bytes!=pixelBytes)) {
-            Flush();return false;
+        auto part=!radar?hud::Part::Panel:count==4?hud::Part::Icon:hud::Part::Line;
+        Pair code{};
+        UINT64 revision=0;
+        if(text) {
+            const auto* pair=glyphgame::MatchProgram(v,p);
+            if(!pair){Flush();return false;}
+            code={{image+pair->vs,pair->vsBytes},{image+pair->ps,pair->psBytes}};
+            part=pair->part;revision=glyphgame::ticket->version;
+        } else if(part==hud::Part::Icon) {
+            if(v.stamp!=composite::vsStamp || p.stamp!=composite::psStamp ||
+               v.bytes!=composite::vsBytes || p.bytes!=composite::psBytes){Flush();return false;}
+            code={{image+composite::vertex,composite::vsBytes},{image+composite::pixel,composite::psBytes}};
+        } else {
+            if(v.stamp!=vsStamp || p.stamp!=psStamp || v.bytes!=vertexBytes || p.bytes!=pixelBytes){Flush();return false;}
+            code={{image+vertex,vertexBytes},{image+pixel,pixelBytes}};
         }
+        const UINT group=hud::Family(part);
+        if(denied[group] || (selected==Mode::Proof && proven[group])){Flush();return false;}
         ++attempted;
-        const Pair code=icon?Pair{{image+composite::vertex,composite::vsBytes},{image+composite::pixel,composite::psBytes}}:
-                             Pair{{image+vertex,vertexBytes},{image+pixel,pixelBytes}};
         hud::BatchEvidence e{};
-        if(renderer.Capture(dc,code,{Current,generation},e,part)){++captured;return true;}
+        const auto take=[&]() {
+            return (!text || glyphgame::Applies(dc,count)) &&
+                   renderer.Capture(dc,code,{Current,generation},e,part,text?count:0,revision);
+        };
+        if(take()){++captured;return true;}
         if(renderer.Pending()) {
             Flush();
-            if(!stopped && !denied[radar] && !(selected==Mode::Proof && proven[radar]) &&
-               e.hr==S_FALSE && renderer.Capture(dc,code,{Current,generation},e,part)){++captured;return true;}
+            if(!stopped && !denied[group] && !(selected==Mode::Proof && proven[group]) &&
+               e.hr==S_FALSE && take()){++captured;return true;}
         }
         ++refused;
         if(telemetry && (refused<=3 || !(refused%10000)))
