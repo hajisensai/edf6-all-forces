@@ -1,5 +1,6 @@
 // Voxel buildings: the surface's buffers (voxel_surface.h, the D3D11 half). Who may call what, and when: the header.
 #include "voxel_surface.h"
+#include "render_coverage.h"
 #include "voxel_shaders.h"
 #include "voxel_shaders_code.inc"
 #include <windows.h>
@@ -264,6 +265,7 @@ bool Dispatch(ID3D11DeviceContext* context,LayoutConstants k,std::size_t many) n
         k.groupFirst=static_cast<std::uint32_t>(first);
         if(!Fill(context,g_shaders.layoutCb.Get(),&k,sizeof(k)))return false;
         context->Dispatch(static_cast<UINT>((std::min)(many-first,std::size_t{65535})),1,1);
+        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Extra11);
     }
     return true;
 }
@@ -436,10 +438,14 @@ SurfaceStep Surface::State::Setup(ID3D11Device* d) {
         const std::lock_guard<std::mutex> held(lock);
         fixedBytes=bytes;
     }
-    D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_TIMESTAMP;
-    if(FAILED(d->CreateQuery(&q,&begin)) || FAILED(d->CreateQuery(&q,&end)))begin.Reset();
-    q.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
-    if(FAILED(d->CreateQuery(&q,&disjoint)))begin.Reset();
+    // The software capture never creates or submits timing queries,
+    // including after an earlier one-shot recording has stopped.
+    if(!coverage::Requested()) {
+        D3D11_QUERY_DESC q{};q.Query=D3D11_QUERY_TIMESTAMP;
+        if(FAILED(d->CreateQuery(&q,&begin)) || FAILED(d->CreateQuery(&q,&end)))begin.Reset();
+        q.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+        if(FAILED(d->CreateQuery(&q,&disjoint)))begin.Reset();
+    }
     {
         const std::uint32_t none=0;
         if(!Raw(d,4,D3D11_BIND_UNORDERED_ACCESS,&none,stray))return SurfaceStep::failed;
@@ -706,7 +712,7 @@ bool Surface::Clocked(ID3D11DeviceContext* context) noexcept {
             s.stats.stray=off;
         }
     }
-    if(!s.timing)return true;
+    if(!s.timing || coverage::Requested())return true;
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 a=0,b=0;
     if(context->GetData(s.disjoint.Get(),&f,sizeof(f),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
        context->GetData(s.begin.Get(),&a,sizeof(a),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
@@ -727,7 +733,7 @@ SurfaceStep Surface::Step(ID3D11DeviceContext* context,float budgetMs) noexcept 
     if(!context || !g.shell)return s.Fail();
     const auto start=std::chrono::steady_clock::now();
     Clocked(context);
-    const bool timed=s.begin && !s.timing;
+    const bool timed=!coverage::Requested() && s.begin && !s.timing;
     if(timed){context->Begin(s.disjoint.Get());context->End(s.begin.Get());}
     SurfaceStep r=SurfaceStep::going;
     std::uint32_t quads=0;

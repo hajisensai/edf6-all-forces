@@ -82,7 +82,8 @@ void Count(const TrailEvidence& e,bool indexed) noexcept {
     if(e.proof && e.consumed)Count(origin,indexed?Op::DrawIndexed:Op::Draw,Path::Game11);
     if(e.submitted)Count(origin,indexed?Op::DrawIndexedInstanced:Op::DrawInstanced,
                            e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12);
-    Count(origin,Op::Dispatch,Path::Bridge11,UINT(e.packed)+e.decodeDispatches);
+    if(e.published)coverage::Published(origin,indexed?Op::DrawIndexedInstanced:Op::DrawInstanced,1,1);
+    Count(origin,Op::Dispatch,Path::Bridge11,e.decodeDispatches);
     Count(origin,Op::Dispatch,Path::Proof11,e.checks);
 }
 struct Session {

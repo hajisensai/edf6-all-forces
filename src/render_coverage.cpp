@@ -203,8 +203,26 @@ void FrameLog(unsigned index,const Frame<>& frame,U64 foreign) noexcept {
         ++rows;
     });
     send();
-    Log("RCOV frame id=%u worlds=%u calls=%llu rows=%u parts=%u untrusted=%llu other=%llu spill=%llu conflict=%llu",
-        index,frame.worlds,frame.calls,rows,part,frame.untrusted,foreign,frame.overflow,frame.conflict);
+    unsigned credits=0,packets=0;
+    auto sendCredits=[&]() {
+        if(!pos)return;
+        text[pos]=0;
+        Log("RCOV published frame=%u part=%u data=%s",index,++packets,text);
+        pos=0;
+    };
+    for(unsigned i=0;i<frame.used;++i) {
+        const auto& row=frame.rows[i];
+        if(!row.issued)continue;
+        if(pos+64>=sizeof(text))sendCredits();
+        const int n=std::snprintf(text+pos,sizeof(text)-pos,"%X.%u.%llu.%llu,",
+                                 row.source,unsigned(row.op),row.inputs,row.issued);
+        if(n>0 && std::size_t(n)<sizeof(text)-pos)pos+=std::size_t(n);
+        ++credits;
+    }
+    sendCredits();
+    Log("RCOV frame id=%u worlds=%u calls=%llu rows=%u parts=%u untrusted=%llu other=%llu spill=%llu conflict=%llu "
+        "credits=%u creditParts=%u badCredit=%llu",index,frame.worlds,frame.calls,rows,part,frame.untrusted,foreign,
+        frame.overflow,frame.conflict,credits,packets,frame.badCredit);
     reported=index;
 }
 void End(const char* why) noexcept {
@@ -273,7 +291,7 @@ void MarkWorld(const void* context,bool offline) noexcept {
         if(delayMs && !warmup.Ready(GetTickCount64(),delayMs))return;
         rendering=true;
         phase.store(Phase::Active,std::memory_order_release);
-        Log("RCOV begin version=2 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
+        Log("RCOV begin version=3 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
             requested,logic::kSiteCount,hooks.installed,hooks.owned,hooks.changed,hooks.failed,
             GetCurrentThreadId(),delayMs,warmup.elapsed);
         listening.store(true,std::memory_order_release);
@@ -285,6 +303,9 @@ void MarkWorld(const void* context,bool offline) noexcept {
 void Record(unsigned source,Op op,Path path,unsigned count) noexcept {
     if(!rendering){otherThread.fetch_add(count,std::memory_order_relaxed);return;}
     current.Resolved(hooks.installed,source,op,path,count);
+}
+void Publication(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept {
+    if(rendering && current.armed)current.frame.Credit(source,op,inputs,issued);
 }
 void Boundary(const void* chain,bool success) noexcept {
     Lock lock;

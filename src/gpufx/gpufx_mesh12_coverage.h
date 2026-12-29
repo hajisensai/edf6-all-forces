@@ -21,6 +21,7 @@ inline void Submitted(unsigned source,unsigned calls,bool proof,bool published=t
     // A private D32 whose return failed never replaced the host draw.
     // The submitted work still happened, separately from the DX11 replay.
     Count(source,Op::DrawIndexedInstanced,proof ? Path::Proof12 : published ? Path::Native12 : Path::Extra12,calls);
+    if(!proof && published && calls)Published(source,Op::DrawIndexedInstanced,calls,calls);
 }
 template<class Draws>
 inline void MeshSubmitted(const Draws& rows,bool proof,bool published) noexcept {

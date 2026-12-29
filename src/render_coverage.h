@@ -26,6 +26,7 @@ bool RestoreStopped() noexcept;
 namespace detail {
 inline std::atomic<bool> configured{false},listening{false};
 void Record(unsigned source,Op op,Path path,unsigned calls) noexcept;
+void Publication(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept;
 void MarkWorld(const void* context,bool offline) noexcept;
 void Boundary(const void* chain,bool success) noexcept;
 }
@@ -41,6 +42,12 @@ inline bool Enabled() noexcept {return detail::listening.load(std::memory_order_
 inline void Count(unsigned source,Op op,Path path,unsigned calls=1) noexcept {
     if(calls && Enabled())detail::Record(source,op,path,calls);
 }
+// Optional independent receipt AFTER Count(source,op,Path::Native12,issued).
+// inputs is the number of authoritative host operations suppressed, not
+// API commands, instances, output pixels or guessed indirect work.
+inline void Published(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept {
+    if(Enabled())detail::Publication(source,op,inputs,issued);
+}
 inline void World(const void* context,bool offline) noexcept {detail::MarkWorld(context,offline);}
 inline void Present(const void* chain,bool success) noexcept {
     if(Enabled())detail::Boundary(chain,success);
@@ -54,6 +61,7 @@ inline bool RestoreStopped() noexcept {return true;}
 inline bool Requested() noexcept {return false;}
 inline bool Enabled() noexcept {return false;}
 inline void Count(unsigned,Op,Path,unsigned=1) noexcept {}
+inline void Published(unsigned,Op,unsigned,unsigned) noexcept {}
 inline void World(const void*,bool) noexcept {}
 inline void Present(const void*,bool) noexcept {}
 #endif

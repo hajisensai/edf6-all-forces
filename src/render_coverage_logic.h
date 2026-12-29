@@ -93,6 +93,9 @@ struct Row {
     Op op=Op::Unknown;
     Path path=Path::Unknown;
     U64 count=0;
+    // Explicit replacement receipts only. Several original operations
+    // may fit one submission, or one input can require many commands.
+    U64 inputs=0,issued=0;
 };
 // Fixed storage on the one render thread. A sparse key that cannot fit
 // loses only attribution. Its exact API and path counts remain available.
@@ -102,21 +105,42 @@ struct Frame {
     Row rows[Capacity]{};
     unsigned short slots[Capacity]{};
     U64 spill[kPaths][kOps]{};
-    U64 calls=0,overflow=0,untrusted=0,conflict=0;
+    U64 calls=0,overflow=0,untrusted=0,conflict=0,badCredit=0;
     unsigned used=0,worlds=0;
     void Clear() noexcept {
         if(overflow)std::memset(spill,0,sizeof(spill));
         if(used)std::memset(slots,0,sizeof(slots));
-        calls=overflow=untrusted=conflict=0;
+        calls=overflow=untrusted=conflict=badCredit=0;
         used=worlds=0;
+    }
+    static unsigned Key(unsigned source,Op op,Path path) noexcept {
+        unsigned hash=source*0x9E3779B1u ^ unsigned(op)*0x85EBCA6Bu ^ unsigned(path)*0xC2B2AE35u;
+        return hash^(hash>>16);
+    }
+    // Never add to the API counts here. Associate only with a preceding
+    // real native submission in this same successful Present interval.
+    void Credit(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept {
+        if(!inputs || !issued || Find(source)==kSiteCount || op==Op::Unknown ||
+           op==Op::CommandList || unsigned(op)>=kOps){++badCredit;return;}
+        const auto hash=Key(source,op,Path::Native12);
+        for(unsigned j=0;j<Capacity;++j) {
+            const auto index=slots[(hash+j)&(Capacity-1)];
+            if(!index)break;
+            auto& row=rows[index-1];
+            if(row.source!=source || row.op!=op || row.path!=Path::Native12)continue;
+            if(issued>row.count-row.issued || inputs>UINT64_MAX-row.inputs)break;
+            row.inputs+=inputs;
+            row.issued+=issued;
+            return;
+        }
+        ++badCredit;
     }
     void Add(unsigned source,Op op,Path path,unsigned n=1) noexcept {
         if(!n)return;
         if(unsigned(op)>=kOps)op=Op::Unknown;
         if(unsigned(path)>=kPaths)path=Path::Unknown;
         calls+=n;
-        unsigned hash=source*0x9E3779B1u ^ unsigned(op)*0x85EBCA6Bu ^ unsigned(path)*0xC2B2AE35u;
-        hash^=hash>>16;
+        const auto hash=Key(source,op,path);
         for(unsigned j=0;j<Capacity;++j) {
             auto& index=slots[(hash+j)&(Capacity-1)];
             if(!index) {

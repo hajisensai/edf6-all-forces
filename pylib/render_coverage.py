@@ -59,6 +59,7 @@ def catalog() -> dict[int, Site]:
 FIELDS = {
     'begin': 'version goal sites tap owner changed failed thread',
     'ops': 'frame part data',
+    'published': 'frame part data',
     'frame': 'id worlds calls rows parts untrusted other spill conflict',
     'end': 'frames goal reason losses menu otherWorld otherPresent lateOwners',
 }
@@ -72,11 +73,13 @@ def require(ok, text):
         raise ValueError(text)
 
 
-def fields(record):
+def fields(record, version=None):
     tag, *pairs = record.split()
     expected = FIELDS.get(tag, '').split()
-    if tag == 'begin' and pairs and pairs[0] == 'version=2':
+    if tag == 'begin' and pairs and pairs[0] in ('version=2', 'version=3'):
         expected += ['delayMs', 'waitedMs']
+    if tag == 'frame' and version == 3:
+        expected += ['credits', 'creditParts', 'badCredit']
     require(expected and [p.partition('=')[0] for p in pairs] == expected,
             'Unexpected or truncated RCOV fields')
     values = {}
@@ -104,6 +107,18 @@ def decode_rows(packet):
         yield [rva, PATHS[path], OPS[op], count]
 
 
+def decode_publications(packet):
+    require(packet.endswith(',') and len(packet) < 780, 'Truncated or oversized publication chunk')
+    for entry in packet[:-1].split(','):
+        match = re.fullmatch(r'([0-9A-Fa-f]{1,8})\.([0-9]{1,2})\.([1-9][0-9]{0,19})\.([1-9][0-9]{0,19})', entry)
+        require(match, 'Invalid RCOV publication')
+        rva = int(match[1], 16)
+        op, inputs, issued = map(int, match.groups()[1:])
+        require(op < len(OPS) and OPS[op] not in ('CommandList', 'Unknown') and
+                max(inputs, issued) <= MAX_U64, 'Invalid publication operation or counts')
+        yield [rva, OPS[op], inputs, issued]
+
+
 def measure(rows):
     by_path = dict.fromkeys(PATHS, 0)
     by_op = {}
@@ -127,18 +142,18 @@ def measure(rows):
 
 def session(records, sites):
     begin = end = None
-    frames, rows = [], []
-    part = 0
+    frames, rows, credits = [], [], []
+    part = credit_part = 0
     for line, record in records:
         try:
             require(end is None, 'Records after RCOV end')
-            tag, f = fields(record)
+            tag, f = fields(record, begin and begin['version'])
             if tag == 'begin':
                 if f['version'] == 1:
                     # The register-indirect ExecuteCommandList is absent in v1.
                     # Remove it before interpreting subsequent site mask bits.
                     sites = {rva: site for rva, site in sites.items() if site.op != 'CommandList'}
-                elif f['version'] == 2:
+                elif f['version'] in (2, 3):
                     require(f['delayMs'] <= 600000 and f['waitedMs'] >= f['delayMs'],
                             'Trace began before the requested delay')
                 else:
@@ -154,17 +169,25 @@ def session(records, sites):
                 continue
             require(begin is not None, 'Missing RCOV begin')
             if tag == 'end':
-                require(part == 0 and len(frames) == f['frames'] and begin['goal'] == f['goal'] and
+                require(part == credit_part == 0 and len(frames) == f['frames'] and begin['goal'] == f['goal'] and
                         f['reason'] in ('complete', 'stopped', 'offline_exit') and
                         (f['reason'] == 'complete') == (len(frames) == f['goal']), 'Inconsistent RCOV end')
                 end = f
                 continue
             require(len(frames) < begin['goal'], 'Extra frame')
             if tag == 'ops':
-                require(f['frame'] == len(frames) + 1 and f['part'] == part + 1, 'Missing or duplicate chunk')
+                require(not credit_part and f['frame'] == len(frames) + 1 and f['part'] == part + 1,
+                        'Missing, reordered or duplicate chunk')
                 rows.extend(decode_rows(f['data']))
                 require(len(rows) <= 256 + len(OPS) * len(PATHS), 'Too many rows in one frame')
                 part += 1
+                continue
+            if tag == 'published':
+                require(begin['version'] == 3 and part and f['frame'] == len(frames) + 1 and
+                        f['part'] == credit_part + 1, 'Missing or duplicate publication chunk')
+                credits.extend(decode_publications(f['data']))
+                require(len(credits) <= min(256, len(rows)), 'Too many publication rows')
+                credit_part += 1
                 continue
             require(f['id'] == len(frames) + 1 and f['worlds'] and f['rows'] == len(rows) and
                     part == f['parts'] and f['calls'] == sum(r[3] for r in rows), 'Incomplete frame')
@@ -175,11 +198,22 @@ def session(records, sites):
                 seen.add(key)
                 if path == 'Game11' and rva in sites:
                     require(op == sites[rva].op, f'Unexpected D3D11 op at {rva:X}')
+            if begin['version'] == 3:
+                require(f['credits'] == len(credits) and f['creditParts'] == credit_part,
+                        'Incomplete publication receipts')
+                issued = {(rva, op): n for rva, path, op, n in rows if path == 'Native12'}
+                priced = set()
+                for rva, op, _, calls in credits:
+                    key = (rva, op)
+                    require(rva in sites and key not in priced and calls <= issued.get(key, 0),
+                            'Unknown, repeated or unfunded publication')
+                    priced.add(key)
+                f['publications'] = credits
             summary = measure(rows)
             require(f['untrusted'] <= summary['by_path']['Unknown'] and f['spill'] <= summary['no_rva'],
                     'Missing untrusted or unattributed rows')
             frames.append({**f, **summary, 'events': rows})
-            rows, part = [], 0
+            rows, part, credits, credit_part = [], 0, [], 0
         except ValueError as e:
             raise ValueError(f'line {line}: {e}') from e
     require(begin is not None, 'Missing RCOV begin')
@@ -190,20 +224,33 @@ def session(records, sites):
         grouped.setdefault(rva, Counter())[(path, op)] += n
     disposition = {rva: next(k for k in MASKS if begin[k] & (1 << i)) for i, rva in enumerate(sites)}
     details = []
+    inputs, covered = Counter(), Counter()
+    for frame in frames:
+        for rva, _, logical, issued in frame.get('publications', []):
+            inputs[rva] += logical
+            covered[rva] += issued
     for rva in sorted(grouped.keys() | sites.keys()):
         site = sites.get(rva)
         family = site.family if site else HOLDERS.get(rva, 'other' if rva else 'unattributed')
         amounts = grouped.get(rva, {})
         stats = measure((rva, path, op, n) for (path, op), n in amounts.items())
+        if begin['version'] == 3:
+            stats.update(replaced_inputs=inputs[rva], credited_native=covered[rva],
+                         uncredited_native=stats['by_path']['Native12']-covered[rva])
         details.append(dict(rva=f'0x{rva:X}', family=family, disposition=disposition.get(rva, 'explicit'),
                             stock_op=site.op if site else None, **stats))
     details.sort(key=lambda item: (-item['game11'], -item['native12'], item['rva']))
+    evidence = {}
+    if begin['version'] == 3:
+        evidence = dict(badCredit=sum(f['badCredit'] for f in frames), replaced_inputs=sum(inputs.values()),
+                        credited_native=sum(covered.values()),
+                        uncredited_native=sum(s['uncredited_native'] for s in details))
     return {
         'scope': 'observed_calls_only',
         'finished': bool(end and end['reason'] == 'complete'),
-        'begin': begin, 'end': end, 'partial_chunks': part, 'frames': frames,
+        'begin': begin, 'end': end, 'partial_chunks': part + credit_part, 'frames': frames,
         'catalog': dict(Counter(disposition.values())), 'sites': details,
-        'totals': {**measure(all_rows),
+        'totals': {**measure(all_rows), **evidence,
                    **{k: sum(f[k] for f in frames) for k in ('calls', 'untrusted', 'other', 'spill', 'conflict')}},
     }
 
@@ -238,7 +285,7 @@ def report(result):
     yield f"Frames {len(result['frames'])}/{start['goal']} ({reason}). Session {result['session'] + 1}/{result['sessions']}."
     yield (f"Catalog {start['sites']} sites. " +
            ', '.join(f'{m} {masks.get(m, 0)}' for m in MASKS) + '.')
-    if start['version'] == 2:
+    if start['version'] >= 2:
         yield f"Start delay {start['delayMs']} ms, elapsed {start['waitedMs']} ms before the first eligible world."
     else:
         yield 'Version 1 omitted the register-indirect ExecuteCommandList site.'
@@ -248,6 +295,10 @@ def report(result):
     yield ''
     yield (f"Observed game draw/dispatch calls {totals['observed_main']} = "
            f"{totals['game11']} Game11 + {totals['native12']} Native12.")
+    if start['version'] == 3:
+        yield (f"Independent publication receipts: {totals['replaced_inputs']} original inputs replaced by "
+               f"{totals['credited_native']} Native12 calls (including reported ExecuteIndirect submissions). "
+               f"Native calls without input counts {totals['uncredited_native']}, invalid receipts {totals['badCredit']}.")
     yield 'Additional paths ' + ', '.join(f'{key} {paths[key]}' for key in PATHS[2:]) + '.'
     yield (f"All recorded calls {totals['calls']}, opaque {totals['opaque']}, unknown {totals['unknown']}, "
            f"untrusted contexts {totals['untrusted']}, no RVA {totals['no_rva']}, spilled {totals['spill']}.")

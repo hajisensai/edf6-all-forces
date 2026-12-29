@@ -46,6 +46,7 @@ void Count(const SampleEvidence& e) noexcept {
     Count(source,Op::Dispatch,Path::Bridge11,e.packed);
     Count(source,Op::Dispatch,Path::Proof11,e.comparisons);
     Count(source,Op::DrawInstanced,e.committed?Path::Native12:e.proof?Path::Proof12:Path::Extra12,e.issued);
+    if(e.committed && e.issued)coverage::Published(source,Op::DrawInstanced,1,e.issued);
     Count(source,Op::DrawInstanced,Path::Bridge12,e.issued);
     Count(source,Op::Draw,Path::Bridge11,e.imports);
 }

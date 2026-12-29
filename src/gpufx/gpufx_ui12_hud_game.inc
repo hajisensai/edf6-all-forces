@@ -23,6 +23,7 @@ void Count(const hud::BatchEvidence& e) noexcept {
     constexpr UINT source=kDraw+3;
     Count(source,Op::Draw,Path::Game11,e.reference);
     Count(source,Op::ExecuteIndirect,e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12,e.indirect);
+    if(e.published && e.indirect)coverage::Published(source,Op::ExecuteIndirect,e.captured,e.indirect);
     Count(source,Op::DrawInstanced,Path::Bridge12,e.bridge12);
     Count(source,Op::Draw,Path::Bridge11,e.returned);
     Count(source,Op::Dispatch,Path::Bridge11,e.bridge11);
