@@ -272,9 +272,14 @@ bool InstallObjectUpdateMultithread() noexcept {
     const bool humanoid=models && capture(kRegisterHumanoid);
     const bool piece=humanoid && capture(kRegisterPiece);
     const bool monster=Original(kMonsterPath) && capture(kRegisterMonster);
-    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d",humanoid,piece,monster);
+    const bool basicAnim=Original(kBasicAnimPath) && capture(kRegisterBasicAnim);
+    const bool ufo507=Original(kUfo507Path) && capture(kRegisterUfo507);
+    const bool ufo515=Original(kUfo515Path) && capture(kRegisterUfo515);
+    const bool nephila=Original(kNephilaPath) && capture(kRegisterNephila);
+    Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d",
+        humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila);
     Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
-    installed=insect || human || battery || humanoid || monster;
+    installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila;
     bool vehicleSync=false,fortressSync=false;
     if(installed && engine.stock.reader) {
         // RedirectCall changes just the rel32 field, preserving E9 on

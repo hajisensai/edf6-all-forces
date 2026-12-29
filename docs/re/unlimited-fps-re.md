@@ -217,6 +217,20 @@
 `FRAMERATE loaded after X s, N frames`，每 5 s 的 FRAMERATE 行带 `% of the frames loading`，实机看这几行即可确认。
 签名（`0x1133FC0` 的 16 字节、`0x1133993` 的读）不符时帧门整套不装（与其它点位一样全有或全无）。
 
+#### 4.1.2 持续过载不追帧（`OverloadNoCatchUp`，2026-12-29）
+
+原版主循环在 `0x11A2EDA` / `0x11A2F76` 允许单帧最多补跑 `n = min(raw, 3)` 个 tick。当单步模拟本身已超过 16.68 ms（大群敌人或重型炮火，例如单步 20.2 ms + 渲染 2.6 ms）时，连续补跑 3 步需要 `2.6 + 3×20.2 = 63.2 ms`，导致 `0x11DAE60` 在下一帧继续返回 `≥ 3`，主循环永久锁死在「每帧跑 3 步、仅呈现 1 帧」（约 15.8 FPS，而模拟速度仍有 ~79%），画面掉到幻灯片并放大输入延迟。
+
+- **机制**（`frame_rate_logic.h` `OverloadPace`，`frame_rate.cpp` `GateCount` / `SystemUpdateHook`，无需新增 `EDF.dll` 补丁）：
+  - `0x11DAE60` 返回 `raw` 时已将原版时钟 `last` 推进 `raw * period`，把 `n` 夹到 1 不会累积时间债。
+  - `SystemUpdateHook` 用 QPC 实测每次 `System::Update`（含步进与渲染，不含 VSync/槽等待）的实际耗时 `work`，经 `NoteWork(work, n, period)` 判断是否处于持续过载：
+    - 孤立单帧卡顿（例如偶发 35 ms）不进入过载，仍允许下一帧 `n = 2/3` 完整追帧、零丢 tick；
+    - 连续 2 帧实测 `work >= n * period` 或连续 2 帧收到 `raw > 1`（或收到 `raw >= 3` 且上一帧超预算）才进入过载，把本帧 `n > 1` 夹到 1（每步模拟立刻呈现一帧，上述 20.2 ms 场景从 ~15.8 FPS 提到 ~43.8 FPS）；
+    - 恢复：收到 `0-tick` 帧立即退出；60 Hz 垂直同步等无 0-tick 帧场景下，连续 `kRecoverFastSteps = 8` 个实测耗时 `< n * period * 15 / 16` 的步进后平滑退出。
+  - `SystemUpdateHook` 在 `n > 1 || rawStepCount > 1` 时照常刷新 `catchUp = kCatchUpTicks`（使 `SyncInterval = 0`），避免被夹到 `n = 1` 后 60 Hz 垂直同步把 22 ms 帧重新量化到 30/20 FPS。
+- **开关**：`EDF6VehicleCrew.ini` 的 `OverloadNoCatchUp`（默认 `1`，仅在 `FrameRateCap != 0` 安装帧门后生效）。
+- **离线验证**：`tools/frame_rate_check.cpp` `OverloadPaceTests` 覆盖孤立卡顿不丢 tick、20.2 ms 持续过载稳态对照（原版 15.8 FPS / 3.0 步/帧 vs 优化 43.8 FPS / 1.0 步/帧）、60 Hz VSync 滞回恢复、0-tick 立即恢复。
+
 ### 4.2 节奏守卫（阶段 2，§2.2 / §2.4）
 
 网络块（逐个调用：`0x705633` / `0x705693` / `0x7056AE` / `0x7056BA`）、`+0x6C` 倒数（叶桩读 `[r14+4]`）、共享随机数 `0x705570`

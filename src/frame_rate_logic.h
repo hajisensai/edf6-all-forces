@@ -100,6 +100,75 @@ inline float RenderAlpha(std::uint64_t ticksThisFrame,std::uint64_t now,std::uin
     return static_cast<float>(static_cast<double>(since)/static_cast<double>(tickPeriod));
 }
 
+// Sustained-overload catch-up clamp (EDF.dll main loop 0x11A2EDA / 0x11A2F80: n = min(n, 3)):
+// When a single simulation step persistently exceeds one tick period (16.683 ms), running 2-3 steps before
+// rendering one frame can never catch up to 59.94 Hz: it locks onto 3 steps/frame, cutting displayed FPS by
+// nearly 3x and tripling input latency while saving only a few percent of simspeed.
+//
+// Isolated transient spikes MUST still catch up so normal 60 Hz play and online clocks do not drift.
+// NoteWork() records actual System::Update work duration (independent of VSync / frame-cap waits). We enter
+// overloaded mode only when sustained overload is confirmed (either two consecutive stepped frames ran over
+// budget, or two consecutive stepped frames arrived late with rawTicks >= 2), clamp ticks to 1 while overloaded,
+// and exit cleanly on a 0-tick frame or kRecoverFastSteps consecutive fast 1-tick frames.
+struct OverloadPace {
+    static constexpr unsigned kRecoverFastSteps=8;
+    unsigned slowStreak=0;
+    unsigned lateStreak=0;
+    unsigned fastStreak=0;
+    bool overloaded=false;
+
+    constexpr void Reset() noexcept {
+        slowStreak=0;lateStreak=0;fastStreak=0;overloaded=false;
+    }
+
+    constexpr void NoteWork(std::uint64_t workCounts,std::uint32_t steppedTicks,std::uint64_t tickPeriod) noexcept {
+        if(!steppedTicks || !tickPeriod)return;
+        const std::uint64_t budget=tickPeriod*static_cast<std::uint64_t>(steppedTicks);
+        if(workCounts>=budget) {
+            if(slowStreak<1024u)++slowStreak;
+            fastStreak=0;
+        } else {
+            slowStreak=0;
+            if(overloaded) {
+                // 15/16 hysteresis (~15.6 ms) avoids ping-pong right at the 16.68 ms tick boundary.
+                if(workCounts*16u < budget*15u) {
+                    if(++fastStreak>=kRecoverFastSteps) {
+                        overloaded=false;
+                        fastStreak=0;
+                        lateStreak=0;
+                    }
+                } else {
+                    fastStreak=0;
+                }
+            }
+        }
+    }
+
+    constexpr std::uint32_t Apply(std::uint32_t rawTicks,bool enabled,std::uint32_t& clampedTicks) noexcept {
+        clampedTicks=0;
+        const std::uint32_t vanilla=rawTicks>3u ? 3u : rawTicks;
+        if(!enabled) {
+            Reset();
+            return vanilla;
+        }
+        if(rawTicks==0u) {
+            // Spare time before the next tick boundary -> not overloaded.
+            Reset();
+            return 0u;
+        }
+        if(rawTicks>=2u) {
+            if(lateStreak<1024u)++lateStreak;
+            fastStreak=0;
+            if(lateStreak>=2u || slowStreak>=2u)overloaded=true;
+        } else {
+            lateStreak=0;
+        }
+        const std::uint32_t out=(overloaded && vanilla>1u) ? 1u : vanilla;
+        clampedTicks=vanilla-out;
+        return out;
+    }
+};
+
 // A rigid world matrix in the game's row layout (the player camera's cam+0x220, docs/re/camera-re.md: rows right, up,
 // forward, position; the fourth column copied through): interpolated by a shortest-arc slerp of the rotation and a
 // straight line of the position. False (render the last step as it is) when either is not a rotation with a

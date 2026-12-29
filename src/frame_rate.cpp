@@ -101,9 +101,13 @@ int cap=framerate::kOff;       // FixCap's
 int gateCap=framerate::kOff;   // the slots': kRefresh has none (kUnlimited), the sync interval holds it to the refresh
 std::uint64_t qpcFreq=0,slotPeriod=0;
 framerate::Gate gate;
+framerate::OverloadPace overloadPace;
 bool gateOn=false;
 // The ticks the frame being run steps, as Application::Update gets them (the leaf stub at kFinalStore; game thread).
 volatile std::uint32_t finalTicks=1;
+// Unclamped tick count from 0x11DAE60 for the current frame, so SyncHook still drops VSync when overload clamping
+// turned raw >= 2 into 1.
+std::uint32_t rawStepCount=0;
 // The phase this frame draws at (frame_rate_logic.h RenderAlpha), set by the gate.
 float frameAlpha=1.0f;
 bool viewOn=false;
@@ -128,7 +132,7 @@ bool wrapped=false;
 int catchUp=0;
 bool vsyncWanted=true;
 // FRAMERATE statistics, game thread only.
-struct Stats { std::uint64_t since=0,frames=0,ticks=0,zero=0,lastRun=0,longestZero=0,loading=0; bool lastZero=false; } stats;
+struct Stats { std::uint64_t since=0,frames=0,ticks=0,zero=0,lastRun=0,longestZero=0,loading=0,clamped=0; bool lastZero=false; } stats;
 // The load the gate last saw (game thread): its start and the frames it ran, for the FRAMERATE lines at its ends.
 bool wasLoading=false;
 std::uint64_t loadSince=0,loadFrames=0;
@@ -186,12 +190,13 @@ void CountStats(std::uint64_t now,std::uint32_t n) noexcept {
     Log("FRAMERATE %.1f s: ticks %.2f/s, frames %.1f/s (1%% low %.1f), 0-tick frames %.1f%%, longest 0-tick frame %.2f ms; "
         "0-tick projections blended %u, as stepped %u; player root blended %u, as stepped %u (changed since its tick), "
         "refused %u (a jump or not rigid); random seed moved over %u of %u 0-tick frames after a 0-tick frame; "
-        "%.1f%% of the frames loading (no 0-tick frames)",s,
+        "%.1f%% of the frames loading (no 0-tick frames); overload clamped %llu catch-up ticks",s,
         static_cast<double>(stats.ticks)/s,static_cast<double>(stats.frames)/s,low,
         stats.frames ? 100.0*static_cast<double>(stats.zero)/static_cast<double>(stats.frames) : 0.0,
         1000.0*static_cast<double>(stats.longestZero)/static_cast<double>(qpcFreq),blended,unblended,roots,rootsLeft,
         rootsRefused,seedMoved,seedFrames,
-        stats.frames ? 100.0*static_cast<double>(stats.loading)/static_cast<double>(stats.frames) : 0.0);
+        stats.frames ? 100.0*static_cast<double>(stats.loading)/static_cast<double>(stats.frames) : 0.0,
+        static_cast<unsigned long long>(stats.clamped));
     seedMoved=seedFrames=0;
     if(viewOn) {
         // Stage 4 (frame_rate_objects.cpp): the other objects, and why roots were refused (alpha, not rigid, mirrored,
@@ -223,7 +228,7 @@ void CountStats(std::uint64_t now,std::uint32_t n) noexcept {
                    p.calls,p.shown,p.refreshes,p.failed,p.occluded);
     else Log("PRESENT calls %.1f/s; failed %u, occluded %u; no frame statistics (0x%08lX: a windowed blt chain has none)",
              p.calls,p.failed,p.occluded,static_cast<unsigned long>(p.statsHr));
-    stats.since=now;stats.frames=stats.ticks=stats.zero=stats.longestZero=stats.loading=0;
+    stats.since=now;stats.frames=stats.ticks=stats.zero=stats.longestZero=stats.loading=stats.clamped=0;
     intervalCount=0;
 }
 
@@ -273,17 +278,23 @@ std::uint64_t GateCount() noexcept {
     SeeLoad(loading,Now());
     if(loading || cap==framerate::kOff) {
         // The game's cadence (frame_rate_logic.h LoadingRuns): the ticks first, a frame only with ticks.
+        overloadPace.Reset();
         const std::uint32_t n=reinterpret_cast<CountFn>(image+kTickCount)();
         if(!framerate::LoadingRuns(gate,n))return 0;
         SwapFlipWait();   // once a frame that presents, as below
         if(loading)++loadFrames;
+        rawStepCount=n;
         frameAlpha=1.0f;
         return 1u|static_cast<std::uint64_t>(n)<<32;
     }
     if(!framerate::Ready(gate,Now(),gateCap,slotPeriod))return 0;
     SwapFlipWait();   // latency-5: the frame starts when the GPU can take it; its ticks and alpha are counted after
     const std::uint64_t now=Now();
-    const std::uint32_t n=reinterpret_cast<CountFn>(image+kTickCount)();
+    const std::uint32_t raw=reinterpret_cast<CountFn>(image+kTickCount)();
+    std::uint32_t clamped=0;
+    const std::uint32_t n=overloadPace.Apply(raw,Cfg().overloadNoCatchUp,clamped);
+    stats.clamped+=clamped;
+    rawStepCount=raw;
     frameAlpha=framerate::RenderAlpha(n,now,*reinterpret_cast<const std::uint64_t*>(image+kTickBase),
                                       *reinterpret_cast<const std::uint64_t*>(image+kTickLast),tickPeriod);
     return 1u|static_cast<std::uint64_t>(n)<<32;
@@ -339,8 +350,10 @@ void SystemUpdateHook(void* system,float dt,int n) {
         if(lastFrameZero && n<=0){++seedFrames;if(seed!=seedAtFrame)++seedMoved;}
         seedAtFrame=seed;
         lastFrameZero=n<=0;
-        // The catch-up window in ticks (the game's own counts frames): 8 ticks after a frame that stepped more than one.
-        if(n>1)catchUp=kCatchUpTicks;
+        // The catch-up window in ticks (the game's own counts frames): 8 ticks after a frame that stepped more than one,
+        // or whose raw tick count exceeded 1 before OverloadNoCatchUp clamped it to 1 (keeps VSync from quantizing a
+        // 22 ms overloaded frame down to 30 / 20 FPS on a 60 Hz display).
+        if(n>1 || rawStepCount>1u)catchUp=kCatchUpTicks;
         else catchUp=catchUp>n ? catchUp-n : 0;
         CountStats(Now(),n>0 ? static_cast<std::uint32_t>(n) : 0u);
     }
@@ -351,7 +364,9 @@ void SystemUpdateHook(void* system,float dt,int n) {
         wrapped=true;
     }
     framerateview::BeginFrame(n>0 ? static_cast<std::uint32_t>(n) : 0u,gateOn && n==0 ? frameAlpha : 1.0f);
+    const std::uint64_t workStart=gateOn && n>0 ? Now() : 0;
     reinterpret_cast<SystemUpdateFn>(image+kSystemUpdate)(system,dt,n);
+    if(workStart)overloadPace.NoteWork(Now()-workStart,static_cast<std::uint32_t>(n),tickPeriod);
 }
 
 void WrapUpdateHook(void* input,int n) {

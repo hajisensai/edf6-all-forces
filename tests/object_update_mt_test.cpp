@@ -851,6 +851,11 @@ void Signatures() {
     CHECK(!std::memcmp(image+kRegisterInsect,kCallInsect,5) && !std::memcmp(image+kRegisterHuman,kCallHuman,5),"register calls");
     for(const auto& r:kHumanoidPath)CHECK(Fnv1a64(image+r.begin,r.end-r.begin)==r.fnv,"humanoid path EDF+%X",r.begin);
     CHECK(Fnv1a64(image+kMonsterPath.begin,kMonsterPath.end-kMonsterPath.begin)==kMonsterPath.fnv,"monster path");
+    const CodeRange hordePaths[]{kBasicAnimPath,kUfo507Path,kUfo515Path,kNephilaPath};
+    CHECK(OriginalSequence(image,hordePaths),"horde enemy slot5 paths");
+    for(const unsigned site:{kRegisterBasicAnim,kRegisterUfo507,kRegisterUfo515,kRegisterNephila})
+        CHECK(image[site]==0xE8 && site+5+static_cast<unsigned>(At<std::int32_t>(image,site+1))==kBonesToProxies,
+              "horde register call EDF+0x%X",site);
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
     CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode),"ordered body and motion signatures");
     const CodeRange syncPaths[]{kVehiclePath,kFortressPath};
@@ -861,7 +866,7 @@ void Signatures() {
     CHECK(At<unsigned char*>(image+kReader,0x80)==image+kReadBody &&
           At<unsigned char*>(image+kReader,0xF8)==image+kReadMotion,"native reader slots");
     std::printf("signatures: %zu code ranges, all proxy calls and %u gate sites match\n",
-                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(kRotationCode)+std::size(kMotionCode)+std::size(syncPaths),kGateCount);
+                std::size(kCodeRanges)+std::size(kHumanoidPath)+1+std::size(hordePaths)+std::size(kRotationCode)+std::size(kMotionCode)+std::size(syncPaths),kGateCount);
 }
 
 double Median(std::array<double,5> v) {std::sort(v.begin(),v.end());return v[2];}

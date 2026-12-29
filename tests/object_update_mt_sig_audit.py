@@ -71,7 +71,7 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 23, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 27, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
 
@@ -142,17 +142,22 @@ check(call_target(0x4C731D) == consts['kPhysicsToBones'] and call_target(0x4C732
 # Its main piece has an optional 0x116C700, not a mandatory 0x6EDCA0.
 for site, lea, source in (('kRegisterHumanoid', '488d8b00050000', 0x496B30),
                           ('kRegisterPiece', '488d8e00050000', 0x496BAD),
-                          ('kRegisterMonster', '488d8fa00d0000', 0x4BD100)):
+                          ('kRegisterMonster', '488d8fa00d0000', 0x4BD100),
+                          ('kRegisterBasicAnim', '498d8e800d0000', 0x317B20),
+                          ('kRegisterUfo507', '488d8ff0100000', 0x52EF70),
+                          ('kRegisterUfo515', '488d8f000b0000', 0x5371C0),
+                          ('kRegisterNephila', '488d8e000b0000', 0x4E0870)):
     at = consts[site]
     check(img[at-7:at] == bytes.fromhex(lea), f'{site} container displacement')
     check(function_of(at)[0] == source and call_target(at) == consts['kBonesToProxies'], f'{site} target')
 for caller, source in ((0x472AC1, 0x470D10), (0x489733, 0x489700)):
     check(function_of(caller)[0] == source and call_target(caller) == 0x496B30, 'model loop slot-5 owner')
-for at in (0x496C5F, 0x4BD364):
+for at in (0x496C5F, 0x4BD364, 0x317B75, 0x52F72B, 0x537811, 0x4E089F):
     check(call_target(at) == consts['kPhysicsToBones'], 'physics read precedes the captured pose')
-for at in (0x496C88, 0x4BD374):
+for at in (0x496C88, 0x4BD374, 0x317B88, 0x52F73E, 0x537824, 0x4E08B2):
     check(call_target(at) == 0x1100B90, 'skeleton update precedes the captured pose')
-check(call_target(0x472AE2) == call_target(0x4BD39E) == 0x6C7700, 'post-pose bone readers')
+check(call_target(0x472AE2) == call_target(0x4BD39E) == call_target(0x317BAA) ==
+      call_target(0x52F756) == call_target(0x53783C) == call_target(0x4E08CA) == 0x6C7700, 'post-pose bone readers')
 check(call_target(0x472B02) == call_target(0x489752) == 0x118A1B0, 'deletion still passes a flush gate')
 
 # the node pose call native_body_math redirects (and the commit keeps its prefetch)
