@@ -432,10 +432,51 @@ struct Fixture {
         const auto& vsCode=m.code[1].vs;
         HR(d->CreateInputLayout(swappedSprite,3,vsCode.data,vsCode.bytes,&wrongLayout));
         dc->IASetInputLayout(wrongLayout.Get());
-        CHECK(renderer.Take(dc.Get(),m.code[1],t,true,e));
+        const bool spriteTaken=renderer.Take(dc.Get(),m.code[1],t,true,e);
+        if(!spriteTaken)std::printf("BC7 coverage takeover failed at %s hr=%08lX\n",e.failure?e.failure:"idle",e.hr);
+        CHECK(spriteTaken);
         CHECK(e.proof && !e.Accepted() && !e.changed && e.drawn &&
               e.extra==e.drawn && e.different==e.drawn && !e.missing && !e.published);
         CHECK(renderer.Reset());
+        return true;
+    }
+    bool Immutable(const Pair& code) {
+        D3D11_TEXTURE2D_DESC shape{};albedo[3]->GetDesc(&shape);
+        CHECK(shape.MipLevels==7 && shape.Format==DXGI_FORMAT_BC3_UNORM);
+        shape.Usage=D3D11_USAGE_IMMUTABLE;
+        ComPtr<ID3D11ShaderResourceView> view[2];
+        for(UINT id=0;id<2;++id) {
+            D3D11_SUBRESOURCE_DATA image[7]{};
+            std::vector<BYTE> data[7];
+            for(UINT level=0;level<7;++level) {
+                const auto side=(std::max)(1u,(shape.Width>>level)/4);
+                data[level].resize(side*side*16);
+                for(UINT at=0;at<data[level].size();at+=16) {
+                    auto* v=data[level].data()+at;
+                    v[0]=BYTE(235-id*41);v[8]=BYTE(47+level);v[9]=BYTE(81+id*142);
+                }
+                image[level]={data[level].data(),side*16,0};
+            }
+            Texture tx;
+            HR(d->CreateTexture2D(&shape,image,&tx));
+            HR(d->CreateShaderResourceView(tx.Get(),nullptr,&view[id]));
+        }
+        std::vector<BYTE> a,b;
+        for(UINT original=0;original<2;++original) {
+            for(UINT phase=0;phase<5;++phase) {
+                Begin(3,phase,true,false,true,!phase);
+                if(phase!=3)dc->PSSetShaderResources(0,1,view[phase>=2].GetAddressOf());
+                if(original)dc->DrawIndexed(t.elements,0,0);
+                else {
+                    TrailEvidence e;
+                    CHECK(renderer.Take(dc.Get(),code,t,true,e) && e.published && !e.proof);
+                    CHECK(e.cached==(phase==1) && e.decodeDispatches==(phase==1?0u:1u));
+                }
+            }
+            CHECK(Read(original?b:a));
+        }
+        CHECK(a==b);
+        std::puts("trails BC immutable reuse, same-shape replacement and mutable refresh passed");
         return true;
     }
     bool Exercise(const Material& m) {
@@ -480,6 +521,7 @@ struct Fixture {
             }
             CHECK(Read(reference));CHECK(native==reference);
         }
+        CHECK(Immutable(m.code[0]));
         Begin(0,1,false,false,false,true);
         const Permit expired{[](UINT64) noexcept {return false;},0};
         CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e,expired));

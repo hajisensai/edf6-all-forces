@@ -27,6 +27,8 @@ struct Active {
     bool used=false;
 };
 thread_local Active* pending=nullptr;
+thread_local bool viewOpen=false;
+void InvalidateShadow() noexcept;
 
 template<class T> T* Field(const Byte* base,UINT off) noexcept {
     if(!base || !Readable(base+off,sizeof(T*)))return nullptr;
@@ -37,10 +39,11 @@ template<class T> T* Field(const Byte* base,UINT off) noexcept {
 void Pass(Byte* resources,Byte* native,Byte* settings) {
     const auto fn=reinterpret_cast<PassFn>(stock);
     if(!installed.load(std::memory_order_acquire)){fn(resources,native,settings);return;}
+    InvalidateShadow();
     Active active{resources,native,settings,session.load(std::memory_order_acquire)};
     auto* previous=pending;pending=&active;
     __try {fn(resources,native,settings);}
-    __finally {pending=previous;}
+    __finally {pending=previous;if(previous)InvalidateShadow();}
 }
 
 struct Counter {
@@ -111,8 +114,17 @@ struct State {
     }
 };
 thread_local retire12::SessionOwner<State> state{"lighting"};
+void InvalidateShadow() noexcept {
+    if(auto* active=state.Get())active->renderer.ReleaseShadow();
+}
 void Collect(ID3D11DeviceContext* dc) noexcept {
-    if(!pending)state.Collect(dc,session.load(std::memory_order_acquire));
+    // Called by retire12::Sweep before a new WorldBegin.
+    viewOpen=false;
+    if(pending)return;
+    InvalidateShadow();
+    const auto generation=session.load(std::memory_order_acquire);
+    state.Collect(dc,generation);
+    viewOpen=dc && dc->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE && Allowed(generation);
 }
 template<bool Shadow>
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
@@ -140,6 +152,18 @@ bool Verified() noexcept {
     for(const auto& loc:programs)if(!Readable(image+loc.rva,loc.size) || !loc.Matches(image+loc.rva))return false;
     return true;
 }
+}
+void lighting12::EndShadowView() noexcept {
+    viewOpen=false;
+    InvalidateShadow();
+}
+bool lighting12::BorrowShadow(const ShadowRequest& key,ID3D12Resource** out) noexcept {
+    if(!out)return false;
+    *out=nullptr;
+    const auto token=session.load(std::memory_order_acquire);
+    if(!viewOpen || pending || !Allowed(token))return false;
+    auto* active=state.Get();
+    return active && active->renderer.ReadShadow(key,token,out);
 }
 bool InstallNativeLighting12(bool enabled) noexcept {
     if(!enabled)return false;

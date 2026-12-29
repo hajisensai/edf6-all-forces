@@ -98,8 +98,31 @@ bool ImageChecks(){
     REQUIRE(!partial.Row(0,nullptr,reference.data(),candidate.data()));
     return true;
 }
+bool ShadowChecks() {
+    // Only identity comparisons here. These byte tags are never dereferenced.
+    alignas(16) BYTE tags[8][16]{};
+    ShadowRequest a{reinterpret_cast<ID3D11DeviceContext*>(tags[0]),reinterpret_cast<ID3D11Texture2D*>(tags[1]),
+                    reinterpret_cast<ID3D11Texture2D*>(tags[2]),reinterpret_cast<ID3D12Device*>(tags[3]),
+                    reinterpret_cast<ID3D12CommandQueue*>(tags[4]),DXGI_FORMAT_R32_FLOAT,512,512,1,2};
+    REQUIRE(a.Same(a));
+    auto b=a;b.context=nullptr;REQUIRE(!a.Same(b));
+    b=a;b.target=a.source;REQUIRE(!b.Same(b) && !a.Same(b));
+    b=a;b.source=a.target;REQUIRE(!a.Same(b));
+    b=a;b.first=0;REQUIRE(!a.Same(b));
+    b=a;--b.layers;REQUIRE(!a.Same(b));
+    b=a;b.format=DXGI_FORMAT_R16_UNORM;REQUIRE(!a.Same(b));
+    b=a;b.device=reinterpret_cast<ID3D12Device*>(tags[5]);REQUIRE(!a.Same(b));
+    b=a;b.direct=reinterpret_cast<ID3D12CommandQueue*>(tags[6]);REQUIRE(!a.Same(b));
+    D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=d.Height=512;
+    d.Format=a.format;d.SampleDesc.Count=d.MipLevels=1;d.DepthOrArraySize=3;
+    REQUIRE(a.Covers(d));d.DepthOrArraySize=2;REQUIRE(!a.Covers(d));
+    d.DepthOrArraySize=3;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;REQUIRE(!a.Covers(d));
+    d.Flags=D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;REQUIRE(!a.Covers(d));
+    d.Flags=D3D12_RESOURCE_FLAG_NONE;d.SampleDesc.Count=8;REQUIRE(!a.Covers(d));
+    return true;
+}
 bool Contracts() {
-    REQUIRE(ImageChecks());
+    REQUIRE(ImageChecks() && ShadowChecks());
     Command c{};c.x=240;c.y=135;c.z=1;
     REQUIRE(c.Covers(3840,2160) && c.Covers(3825,2159));
     REQUIRE(!c.Covers(3824,2159) && !c.Covers(3840,2161) && !c.Covers(0,0));
@@ -332,7 +355,7 @@ struct Fixture {
     Lamps light[5];
     Fixture(const Original& programs_,ID3D11Device* device,ID3D11DeviceContext* context,UINT x,UINT y,bool direct):
             code(programs_),d(device),dc(context),w(x),h(y),shared(direct){}
-    bool Init() {
+    bool Init(bool counters=true) {
         if(w%16)HR(dc->QueryInterface(IID_PPV_ARGS(&ranges)));
         constexpr DXGI_FORMAT formats[]={f26,f26,f10,DXGI_FORMAT_R16G16_FLOAT,f10,f26,f26};
         for(UINT i=0;i<7;++i)REQUIRE(input[i].Init(d,w,h,formats[i],shared));
@@ -358,8 +381,10 @@ struct Fixture {
             HR(d->CreateSamplerState(&sample,&samplers[i]));
             HR(d->CreateTexture2D(&t,nullptr,&staging[i]));
         }
-        D3D11_QUERY_DESC desc{D3D11_QUERY_PIPELINE_STATISTICS,0};
-        HR(d->CreateQuery(&desc,&query));
+        if(counters) {
+            D3D11_QUERY_DESC desc{D3D11_QUERY_PIPELINE_STATISTICS,0};
+            HR(d->CreateQuery(&desc,&query));
+        }
         return true;
     }
     static void Bits(float& f,UINT i){std::memcpy(&f,&i,4);}
@@ -698,6 +723,33 @@ RWTexture2D<float4> result : register(u0);
         }
         return passed;
     }
+    bool Handoff(Renderer& renderer) {
+        REQUIRE(!query);
+        ComPtr<ID3D12Device> gpu;
+        ComPtr<ID3D12CommandQueue> queue;
+        HR(crew::dx12::Hub::Acquire(d,gpu,queue));
+        ComPtr<ID3D12Resource> image;
+        ShadowRequest request{dc,target.image.Get(),input[15].image.Get(),gpu.Get(),queue.Get(),DXGI_FORMAT_R32_FLOAT,16,16,1,2};
+        for(UINT i=0;i<2;++i) {
+            REQUIRE(Fill(i,false));
+            auto c=Bind(Program::shadow,target);
+            c.session=5;
+            Stats s;
+            REQUIRE(renderer.Run(dc,c,s) && s.approved && s.committed==(i!=0));
+            REQUIRE(!renderer.ReadShadow(request,7,&image) && !image);
+            auto bad=request;bad.target=stock.image.Get();
+            REQUIRE(!renderer.ReadShadow(bad,5,&image) && !image);
+            bad=request;bad.first=0;
+            REQUIRE(!renderer.ReadShadow(bad,5,&image) && !image);
+            REQUIRE(renderer.ReadShadow(request,5,&image)==(i!=0));
+            if(i)REQUIRE(image && request.Covers(image->GetDesc()));
+            else REQUIRE(!image);
+        }
+        renderer.ReleaseShadow();
+        REQUIRE(!renderer.ReadShadow(request,5,&image) && !image);
+        std::puts("lighting12 current private shadow view, extent, source, generation and revocation passed");
+        return true;
+    }
     bool Test(Renderer& renderer) {
         for(UINT i=0;i<(w>1024?2u:4u);++i)
             for(auto p:{Program::base,Program::shadow,Program::alternate})REQUIRE(Step(renderer,p,i,i==0));
@@ -717,10 +769,11 @@ int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     if(!Contracts())return 1;
     if(argc==1){std::puts("lighting12 contracts passed");return 0;}
-    bool shared=false,fourK=false,debug=false,gbv=false,edges=false,gradient=false;
+    bool shared=false,fourK=false,debug=false,gbv=false,edges=false,gradient=false,handoff=false;
     if(argc<3 || (std::strcmp(argv[1],"--warp") && std::strcmp(argv[1],"--hardware")))return 2;
     for(int i=3;i<argc;++i) {
         if(!std::strcmp(argv[i],"--shared"))shared=true;
+        else if(!std::strcmp(argv[i],"--handoff"))handoff=true;
         else if(!std::strcmp(argv[i],"--4k"))fourK=true;
         else if(!std::strcmp(argv[i],"--sdk"))debug=true;
         else if(!std::strcmp(argv[i],"--edges"))edges=true;
@@ -742,8 +795,8 @@ int main(int argc,char** argv) {
     {
         Renderer renderer;
         Fixture test(original,device.Get(),dc.Get(),fourK?3840:640,fourK?2160:360,shared);
-        ok=test.Init() && (gradient?test.Gradient(renderer):test.Test(renderer));
-        if(ok && !fourK && !gradient) {
+        ok=test.Init(!handoff) && (handoff?test.Handoff(renderer):gradient?test.Gradient(renderer):test.Test(renderer));
+        if(ok && !fourK && !gradient && !handoff) {
             Fixture odd(original,device.Get(),dc.Get(),317,201,shared);
             ok=odd.Init() && odd.Test(renderer) && (!edges || odd.Edges(renderer));
         }

@@ -3380,6 +3380,7 @@ void PackNative() {
 }
 
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
+    lighting12::EndShadowView();
     EndContinuousLaserView();
     // An early exit (including an exception during shape staging) revokes this
     // viewport's proof. Other particle batches can succeed without the beam.

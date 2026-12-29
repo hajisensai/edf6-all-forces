@@ -86,7 +86,7 @@ void Count(const TrailEvidence& e,bool indexed) noexcept {
     if(e.submitted)Count(origin,indexed?Op::DrawIndexedInstanced:Op::DrawInstanced,
                            e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12);
     if(e.published)coverage::Published(origin,indexed?Op::DrawIndexedInstanced:Op::DrawInstanced,1,1);
-    Count(origin,Op::Dispatch,Path::Bridge11,e.decodeDispatches);
+    if(e.submitted)Count(origin,Op::Dispatch,Path::Bridge12,e.decodeDispatches);
     Count(origin,Op::Dispatch,Path::Proof11,e.checks);
 }
 struct Session {
@@ -97,7 +97,8 @@ struct Session {
     UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0,exact=0,bounded=0;
     UINT64 appended=0,uploadBytes=0,inFlight=0,awaiting=0;
     UINT peakPage=0;
-    struct LitCounts {UINT64 calls=0,proof=0,visible=0,native=0,fallback=0,extra=0,copies=0;};
+    UINT64 cachedSources=0,bridges11=0;
+    struct LitCounts {UINT64 calls=0,proof=0,visible=0,native=0,fallback=0,extra=0,copies=0,loans=0;};
     LitCounts lights[2]{};
     bool TryRetire(ID3D11DeviceContext* dc) noexcept {
         if(busy || !backend.CanRetire(dc))return false;
@@ -110,8 +111,9 @@ struct Session {
             "privateDepth=%llu expandedMips=%llu stock=%llu decodeDispatches=%llu exact=%llu bounded=%llu",
             generation,stage,requests,eligible,other,proofs,accepted,published,indexed,particles,shared,
             privateDepth,expanded,stock,decoded,exact,bounded);
-        Log("UI12 trailPages generation=%u appended=%llu bytes=%llu peak=%u inFlight=%llu pendingProof=%llu",
-            generation,appended,uploadBytes,peakPage,inFlight,awaiting);
+        Log("UI12 trailPages generation=%u appended=%llu bytes=%llu peak=%u inFlight=%llu pendingProof=%llu "
+            "cached=%llu copies11=%llu decode12=%llu",
+            generation,appended,uploadBytes,peakPage,inFlight,awaiting,cachedSources,bridges11,decoded);
     }
     bool Handle(ID3D11DeviceContext* dc,const Request& r) noexcept {
         if(stopped || busy || generation!=r.generation || !r.state || At<ID3D11DeviceContext*>(r.state,8)!=dc || !Current(r.generation))return false;
@@ -141,6 +143,7 @@ struct Session {
         Count(e,t.Indexed());
         if(e.submitted) {
             appended+=e.pageDraws>1;uploadBytes+=e.uploadBytes;
+            cachedSources+=e.cached;bridges11+=e.copies11;
             peakPage=(std::max)(peakPage,e.pageDraws);
         } else if(!taken) {
             inFlight+=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;awaiting+=e.waiting;
@@ -174,13 +177,13 @@ struct Session {
             auto& group=lights[profile];
             ++group.calls;group.native+=e.published;group.proof+=e.proof && e.consumed;
             group.visible+=e.Accepted();group.fallback+=!taken;group.extra+=e.submitted && !e.proof && !e.published;
-            group.copies+=e.shadowCopies;
+            group.copies+=e.shadowCopies;group.loans+=e.borrowedShadow && e.published;
             if(group.calls<=2 || e.proof || (group.native==1 && e.published) || !(group.calls%600) ||
                (e.failure && !taken && group.fallback<=4))
                 Log("LIT12 draw=%u generation=%u key=%u calls=%llu proof=%llu accepted=%llu native=%llu "
-                    "fallback=%llu extra=%llu texture=%u lights=%02X packed=%u shadows=%llu direct=%u status=%s hr=%08lX",
+                    "fallback=%llu extra=%llu texture=%u lights=%02X packed=%u shadows=%llu borrowed=%llu direct=%u status=%s hr=%08lX",
                     profile,generation,e.variant,group.calls,group.proof,group.visible,group.native,group.fallback,
-                    group.extra,e.texture,e.lightMask,e.packedBytes,group.copies,UINT(e.direct),
+                    group.extra,e.texture,e.lightMask,e.packedBytes,group.copies,group.loans,UINT(e.direct),
                     e.failure?e.failure:e.proof?e.Verdict():e.published?"active":"stock",e.hr);
         }
         if((e.published && published==1) || eligible==1 || !(eligible%1000))Report("active");
@@ -195,7 +198,7 @@ bool Lit(ID3D11DeviceContext* dc,const Byte* host,const lit12::Strip& strip,cons
          unsigned generation) noexcept {
     if(!active || !Current(generation))return false;
     const auto mode=profile.vertexLights?TrailLighting::Vertex:TrailLighting::Pixel;
-    const Request r{host,{strip.vertices,strip.indices,strip.count,sizeof(lit12::Vertex),strip.elements,mode},
+    const Request r{host,{strip.vertices,strip.indices,strip.count,sizeof(lit12::Vertex),strip.elements,mode,&lighting12::BorrowShadow},
                     lit12::producer,generation,&profile};
     auto* state=Acquire(session,dc);
     return state && state->Handle(dc,r);

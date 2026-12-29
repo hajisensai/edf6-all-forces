@@ -1,6 +1,68 @@
 // Exercise both stock lighting variants with a real 52-byte stream, a
 // nonzero shadow-array base and all four structured views starting at row 1.
 // No render device is created by the CPU --contracts entry.
+struct ShadowLoan {
+    using Request=crew::lighting12::ShadowRequest;
+    inline static thread_local ShadowLoan* current=nullptr;
+    ComPtr<ID3D12Device> d;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Resource> array;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Resource> upload;
+    Request key{};
+    UINT calls=0;
+    bool revoke=false;
+    ~ShadowLoan(){current=nullptr;}
+    static bool Access(const Request& source,ID3D12Resource** out) noexcept {
+        auto* at=current;
+        if(!out || !at || !at->key.Same(source))return false;
+        if(++at->calls==2 && at->revoke)return false;
+        return SUCCEEDED(at->array.CopyTo(out));
+    }
+    bool Init(Fixture& f,ID3D11Texture2D* shadow) {
+        HR(crew::dx12::Hub::Acquire(f.d.Get(),d,queue));
+        key={f.dc.Get(),f.hdr.Get(),shadow,d.Get(),queue.Get(),DXGI_FORMAT_R32_FLOAT,16,16,1,2};
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask=heap.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC tex{};tex.Format=DXGI_FORMAT_R32_FLOAT;tex.Width=tex.Height=16;
+        tex.DepthOrArraySize=3;tex.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        tex.MipLevels=1;tex.SampleDesc.Count=1;
+        HR(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&tex,D3D12_RESOURCE_STATE_COPY_DEST,
+                                       nullptr,IID_PPV_ARGS(&array)));
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT at[3]{};
+        D3D12_RESOURCE_DESC staging{};
+        staging.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;staging.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        staging.Height=staging.MipLevels=staging.DepthOrArraySize=1;staging.SampleDesc.Count=1;
+        d->GetCopyableFootprints(&tex,0,3,0,at,nullptr,nullptr,&staging.Width);
+        heap.Type=D3D12_HEAP_TYPE_UPLOAD;
+        HR(d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&staging,D3D12_RESOURCE_STATE_GENERIC_READ,
+                                       nullptr,IID_PPV_ARGS(&upload)));
+        const D3D12_RANGE empty{};void* memory=nullptr;HR(upload->Map(0,&empty,&memory));
+        for(UINT i=0;i<3;++i)for(UINT row=0;row<16;++row) {
+            const auto start=at[i].Offset+row*at[i].Footprint.RowPitch;
+            auto* dst=reinterpret_cast<float*>(static_cast<BYTE*>(memory)+start);
+            std::fill_n(dst,16,(i&1)?.92f:.04f);
+        }
+        upload->Unmap(0,nullptr);
+        HR(d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)));
+        HR(d->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list)));
+        D3D12_TEXTURE_COPY_LOCATION image{},source{};
+        image.pResource=array.Get();image.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        source.pResource=upload.Get();source.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        for(UINT i=0;i<3;++i) {
+            image.SubresourceIndex=i;source.PlacedFootprint=at[i];
+            list->CopyTextureRegion(&image,0,0,0,&source,nullptr);
+        }
+        D3D12_RESOURCE_BARRIER end{};end.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        end.Transition={array.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON};
+        list->ResourceBarrier(1,&end);HR(list->Close());
+        ID3D12CommandList* held=list.Get();queue->ExecuteCommandLists(1,&held);
+        current=this;
+        return true;
+    }
+};
 struct LitFixture {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -129,6 +191,27 @@ struct LitFixture {
         }
         CHECK(f.Read(reference));
         CHECK(native==reference && f.renderer.Reset());
+        ShadowLoan loan;
+        CHECK(loan.Init(f,shadow.Get()));
+        for(UINT pass=0;pass<3;++pass) {
+            CHECK(Bind(f,0,!pass));
+            f.t.shadowAccess=&ShadowLoan::Access;loan.calls=0;loan.revoke=pass==2;
+            const bool consumed=f.renderer.Take(f.dc.Get(),shaders,f.t,true,e);
+            CHECK(loan.calls==2 && e.borrowedShadow && !e.shadowCopies);
+            if(pass==0)CHECK(consumed && e.Accepted() && e.changed && !e.published);
+            if(pass==1)CHECK(consumed && e.published && !e.proof);
+            if(pass==2) {
+                CHECK(!consumed && !e.submitted && !e.published && !e.consumed && e.hr==E_ABORT);
+                f.dc->DrawIndexed(10,0,0);
+            }
+        }
+        CHECK(f.Read(native));
+        for(UINT pass=0;pass<3;++pass) {
+            CHECK(Bind(f,0,!pass));f.dc->DrawIndexed(10,0,0);
+        }
+        CHECK(f.Read(reference));
+        CHECK(native==reference && f.renderer.Reset());
+        std::puts("lit12 private shadow lease, second-check revocation and original blend order passed");
         return true;
     }
 };

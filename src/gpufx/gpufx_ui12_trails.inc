@@ -46,6 +46,17 @@ struct Source {
     UINT w=0,h=0,mips=0;
     DXGI_FORMAT format{};
     bool operator==(const Source& b) const noexcept {return w==b.w && h==b.h && mips==b.mips && format==b.format;}
+    UINT Cols(UINT level) const noexcept {return (std::max)(1u,((w>>level)+3u)/4u);}
+    UINT Rows(UINT level) const noexcept {return (std::max)(1u,((h>>level)+3u)/4u);}
+    UINT AtlasHeight() const noexcept {
+        UINT rows=0;
+        for(UINT i=0;i<mips;++i)rows+=Rows(i);
+        return rows;
+    }
+    DXGI_FORMAT BlockFormat() const noexcept {
+        // D3D11 block reinterpretation permits RGBA16 for BC1, not RG32.
+        return format==DXGI_FORMAT_BC1_UNORM?DXGI_FORMAT_R16G16B16A16_UINT:DXGI_FORMAT_R32G32B32A32_UINT;
+    }
     bool Compressed() const noexcept {
         return format==DXGI_FORMAT_BC1_UNORM || format==DXGI_FORMAT_BC3_UNORM || format==DXGI_FORMAT_BC7_UNORM;
     }
@@ -73,9 +84,10 @@ struct Material {
 struct Draw {
     Material material{};
     Texture source,dest,z,shadow;
-    Srv textureView;
+    bool immutable=false;
     Permit permit{};
-    Resource direct;
+    Resource direct,borrowedShadow;
+    lighting12::ShadowRequest request{};
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
@@ -178,7 +190,7 @@ struct Draw {
     bool SourceView(TrailEvidence& e) noexcept {
         ComPtr<ID3D11SamplerState> sampler;
         Srv view;
-        dc->PSGetShaderResources(0,1,&view);textureView=view;
+        dc->PSGetShaderResources(0,1,&view);
         dc->PSGetSamplers(0,1,&sampler);
         if(!view || !sampler)return Fail(e,"texture input");
         sampler->GetDesc(&material.sampler);
@@ -187,8 +199,10 @@ struct Draw {
         if(!r || FAILED(r.As(&source)))return Fail(e,"texture type");
         D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
         material.source={d.Width,d.Height,d.MipLevels,v.Format};
+        immutable=d.Usage==D3D11_USAGE_IMMUTABLE;
         e.texture=v.Format;e.mips=d.MipLevels;
-        if(!material.source.Format(d.Format) || !d.Width || d.Width>1024 || !d.Height || d.Height>4096 || !d.MipLevels || d.MipLevels>13 ||
+        if(!material.source.Format(d.Format) || (material.source.Compressed() && (d.Width%4 || d.Height%4)) ||
+           !d.Width || d.Width>1024 || !d.Height || d.Height>4096 || !d.MipLevels || d.MipLevels>13 ||
            d.ArraySize!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality ||
            d.MiscFlags || (d.Usage!=D3D11_USAGE_IMMUTABLE && d.Usage!=D3D11_USAGE_DEFAULT) ||
            v.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || v.Texture2D.MostDetailedMip ||
@@ -287,7 +301,12 @@ struct Draw {
 struct Input {
     Source key{};
     Bridge copy;
-    ComPtr<ID3D11UnorderedAccessView> levels[13];
+    Resource expanded,compressed,linear;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[13]{};
+    Texture immutableSource;
+    ComPtr<ID3D12DescriptorHeap> decode;
+    UINT pitch=0;
+    ID3D12Resource* Sample() const noexcept {return expanded?expanded.Get():copy.gpu.Get();}
 };
 struct Program {
     Material key{};
@@ -298,10 +317,12 @@ struct Program {
     ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12DescriptorHeap> filters;
     ComPtr<ID3D12DescriptorHeap> descriptors;
+    Resource borrowedShadow;
     UINT source=0,attempts=0,skip=0;
     bool approved=false,failed=false;
     bool Same(const Draw& c,const Pair& p) const noexcept {
-        return c.vs.Get()==vs.Get() && c.ps.Get()==ps.Get() && c.layout.Get()==layout.Get() &&
+        return c.borrowedShadow.Get()==borrowedShadow.Get() &&
+               c.vs.Get()==vs.Get() && c.ps.Get()==ps.Get() && c.layout.Get()==layout.Get() &&
                code.vs.data==p.vs.data && code.ps.data==p.ps.data && code.vs.bytes==p.vs.bytes &&
                code.ps.bytes==p.ps.bytes && !std::memcmp(&key,&c.material,sizeof(key));
     }
@@ -389,6 +410,7 @@ void Move(ID3D12GraphicsCommandList* list,ID3D12Resource* resource,
     b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};list->ResourceBarrier(1,&b);
 }
 #include "gpufx_ui12_trails_shadow.inc"
+#include "gpufx_ui12_trails_decode.inc"
 } // namespace trails
 
 struct Trails::State {
@@ -400,7 +422,7 @@ struct Trails::State {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> scratch;
-    ComPtr<ID3D11ComputeShader> decode;
+    trails::Unpack decoder;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
@@ -515,44 +537,34 @@ struct Trails::State {
     }
     bool Source(const trails::Source& key,UINT& id,TrailEvidence& e) noexcept {
         for(UINT i=0;i<inputs;++i)if(textures[i].key==key){id=i;return true;}
-        const UINT64 maxBytes=UINT64(key.w)*key.h*6;
+        // A BC source needs both its original blocks and a private
+        // expanded mip chain. Include allocation rounding in the cap.
+        const UINT64 maxBytes=UINT64(key.w)*key.h*(key.Compressed()?8u:6u)+(UINT64(2)<<16);
         if(inputs>=trails::sources || sourceBytes+maxBytes>(UINT64(32)<<20))
             return trails::Fail(e,"texture budget");
-        auto& t=textures[inputs];t={};
+        auto& t=textures[inputs];t={};t.key=key;
         if(key.Compressed()) {
-            if(!decode) {
-                trails::Blob b;
-                if(!trails::Compile(trails::unpack,b,e))return false;
-                const auto hr=host->CreateComputeShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&decode);
-                if(FAILED(hr))return trails::Fail(e,"BC decode",hr);
-            }
-            if(!Share(t.copy,key.w,key.h,key.mips,DXGI_FORMAT_R8G8B8A8_UNORM,
-                      D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,e))return false;
-            for(UINT i=0;i<key.mips;++i) {
-                D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2D;
-                u.Format=DXGI_FORMAT_R8G8B8A8_UNORM;u.Texture2D.MipSlice=i;
-                const auto hr=host->CreateUnorderedAccessView(t.copy.host.Get(),&u,&t.levels[i]);
-                if(FAILED(hr))return trails::Fail(e,"BC mip",hr);
-            }
+            if(!Share(t.copy,key.Cols(0),key.AtlasHeight(),1,key.BlockFormat(),D3D11_BIND_SHADER_RESOURCE,e) ||
+               !decoder.Prepare(device.Get(),t,e))return false;
         } else if(!Share(t.copy,key.w,key.h,key.mips,key.format,D3D11_BIND_SHADER_RESOURCE,e))return false;
-        sourceBytes+=maxBytes;t.key=key;id=inputs++;
+        sourceBytes+=maxBytes;id=inputs++;
         return true;
     }
     bool Descriptors(trails::Program& p,TrailEvidence& e) noexcept {
         const auto& streams=p.key.streams;
-        if(streams.layers && !shadow.Init(streams,host.Get(),device.Get(),e))return false;
+        if(streams.layers && !p.borrowedShadow && !shadow.Init(streams,host.Get(),device.Get(),e))return false;
         if(!Heap(p.descriptors,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6,true))
             return trails::Fail(e,"particle descriptor heap");
         const auto step=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         auto at=p.descriptors->GetCPUDescriptorHandleForHeapStart();
-        device->CreateShaderResourceView(textures[p.source].copy.gpu.Get(),nullptr,at);
+        device->CreateShaderResourceView(textures[p.source].Sample(),nullptr,at);
         at.ptr+=step;
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
         view.Format=streams.layers?DXGI_FORMAT(streams.format):DXGI_FORMAT_R32_FLOAT;
-        view.Texture2DArray={0,1,0,streams.layers?streams.layers:1u,0,0};
-        device->CreateShaderResourceView(streams.layers?shadow.array.Get():nullptr,&view,at);
+        view.Texture2DArray={0,1,p.borrowedShadow?streams.first:0u,streams.layers?streams.layers:1u,0,0};
+        device->CreateShaderResourceView(p.borrowedShadow?p.borrowedShadow.Get():streams.layers?shadow.array.Get():nullptr,&view,at);
         for(UINT i=0;i<4;++i) {
             at.ptr+=step;view={};
             view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -624,7 +636,7 @@ struct Trails::State {
         }
         if(programs>=trails::variants)return trails::Fail(e,"pipeline budget");
         auto& p=programsByKey[programs];
-        p={};p.key=c.material;p.vs=c.vs;p.ps=c.ps;p.layout=c.layout;p.code=code;
+        p={};p.key=c.material;p.vs=c.vs;p.ps=c.ps;p.layout=c.layout;p.code=code;p.borrowedShadow=c.borrowedShadow;
         out=&p;e.variant=++programs;
         if(!Source(c.material.source,p.source,e) || !Descriptors(p,e) || !Pipeline(p,e)){p.failed=true;return false;}
         return true;
@@ -698,8 +710,11 @@ struct Trails::State {
         Move(list,transfer.shared.gpu.Get(),idle,read);Move(list,camera,idle,write);
         transfer.Copy(list,c.input);
         Move(list,transfer.shared.gpu.Get(),read,idle);Move(list,camera,write,packedState);
-        if(p.key.streams.layers)shadow.Record(list,lightingState);
-        Move(list,texture.copy.gpu.Get(),idle,shader);Move(list,target,idle,rt);
+        if(p.borrowedShadow)Move(list,p.borrowedShadow.Get(),idle,lightingState);
+        else if(p.key.streams.layers)shadow.Record(list,lightingState);
+        e.cached=c.immutable && texture.immutableSource.Get()==c.source.Get();
+        if(texture.expanded && !e.cached)decoder.Record(list,texture,e);
+        Move(list,texture.Sample(),idle,shader);Move(list,target,idle,rt);
         if(p.key.depth)Move(list,depth.gpu.Get(),idle,z);
         list->SetPipelineState(p.pipeline.Get());list->SetGraphicsRootSignature(root.Get());
         ID3D12DescriptorHeap* heaps[]={p.descriptors.Get(),p.filters.Get()};list->SetDescriptorHeaps(2,heaps);
@@ -729,8 +744,9 @@ struct Trails::State {
             list->IASetIndexBuffer(&ib);list->DrawIndexedInstanced(t.elements,1,0,0,0);
         } else list->DrawInstanced(t.count,1,0,0);
         if(p.key.depth)Move(list,depth.gpu.Get(),z,idle);
-        if(p.key.streams.layers)Move(list,shadow.array.Get(),lightingState,idle);
-        Move(list,target,rt,idle);Move(list,texture.copy.gpu.Get(),shader,idle);Move(list,camera,packedState,idle);
+        if(p.borrowedShadow)Move(list,p.borrowedShadow.Get(),lightingState,idle);
+        else if(p.key.streams.layers)Move(list,shadow.array.Get(),lightingState,idle);
+        Move(list,target,rt,idle);Move(list,texture.Sample(),shader,idle);Move(list,camera,packedState,idle);
         const auto hr=list->Close();
         return SUCCEEDED(hr) || trails::Fail(e,"close",hr);
     }
@@ -738,23 +754,19 @@ struct Trails::State {
         retirement.touched=true;
         ms::Isolation scope(dc.Get(),scratch.Get());
         transfer.Upload(dc.Get(),c,e);
-        if(p.key.streams.layers)shadow.Upload(dc.Get(),c,e);
-        const auto& texture=textures[p.source];
-        if(texture.key.Compressed()) {
-            dc->CSSetShader(decode.Get(),nullptr,0);
-            dc->CSSetShaderResources(0,1,c.textureView.GetAddressOf());
-            // Consecutive UAVs refer to disjoint mip levels. Every texel
-            // is decoded by the original D3D11 texture unit exactly once.
-            for(UINT i=0;i<texture.key.mips;i+=8) {
-                ID3D11UnorderedAccessView* levels[8]{};
-                const UINT n=(std::min)(8u,texture.key.mips-i);
-                for(UINT j=0;j<n;++j)levels[j]=texture.levels[i+j].Get();
-                dc->CSSetUnorderedAccessViews(0,8,levels,nullptr);
-                dc->Dispatch(((std::max)(1u,texture.key.w>>i)+7)/8,((std::max)(1u,texture.key.h>>i)+7)/8,1);
-                e.unpacked+=n;++e.decodeDispatches;
+        if(p.key.streams.layers && !p.borrowedShadow)shadow.Upload(dc.Get(),c,e);
+        auto& texture=textures[p.source];
+        if(!e.cached) {
+            if(texture.compressed) {
+                UINT y=0;
+                for(UINT i=0;i<texture.key.mips;++i) {
+                    dc->CopySubresourceRegion(texture.copy.host.Get(),0,0,y,0,c.source.Get(),i,nullptr);
+                    y+=texture.key.Rows(i);++e.copies11;
+                }
+            } else {
+                dc->CopyResource(texture.copy.host.Get(),c.source.Get());++e.copies11;
             }
-            dc->ClearState();
-        } else dc->CopyResource(texture.copy.host.Get(),c.source.Get());
+        }
         // The original depth allocation never crosses the API boundary.
         if(p.key.depth)dc->CopyResource(depth.host.Get(),c.z.Get());
         if(e.proof || !e.direct)dc->CopyResource(privateTarget.host.Get(),c.dest.Get());
@@ -775,6 +787,7 @@ struct Trails::State {
         }
         sequence=f.packet.sequence=next;retirement.unconfirmed=false;
         if(FAILED(hr=done.Wait(device.Get(),dc.Get(),next)))return trails::Fail(e,"11 wait",hr);
+        if(!e.cached)texture.immutableSource=c.immutable?c.source.Get():nullptr;
         if(!e.proof) {
             if(!e.direct) {
                 if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);
@@ -794,6 +807,18 @@ struct Trails::State {
                 (!direct || direct.Get()==c.direct.Get());
         }
         c.material.direct=e.direct;
+        const auto& data=c.material.streams;
+        if(data.layers && t.shadowAccess) {
+            c.request={owner.Get(),c.dest.Get(),c.shadow.Get(),device.Get(),queue.Get(),
+                       DXGI_FORMAT(data.format),data.shadowWidth,data.shadowHeight,data.first,data.layers};
+            Resource alias;
+            if(t.shadowAccess(c.request,&alias) && alias && c.request.Covers(alias->GetDesc())) {
+                ComPtr<ID3D12Device> producer;
+                if(SUCCEEDED(alias->GetDevice(IID_PPV_ARGS(&producer))) && producer.Get()==device.Get()) {
+                    c.borrowedShadow=alias;e.borrowedShadow=true;
+                }
+            }
+        }
         trails::Program* p=nullptr;
         if(!Program(c,code,p,e))return false;
         if(p->failed || (p->approved && !allow)){e.waiting=true;return false;}
@@ -809,6 +834,11 @@ struct Trails::State {
         trails::Check proof;
         if(!Views(c,e) || (e.proof && !proof.Init(host.Get(),privateTarget.host.Get(),c.dest.Get(),e)) || !Record(*f,*p,c,t,e)) {
             p->failed=true;return false;
+        }
+        if(p->borrowedShadow) {
+            Resource still;
+            if(!t.shadowAccess || !t.shadowAccess(c.request,&still) || still.Get()!=p->borrowedShadow.Get())
+                return trails::Fail(e,"shadow view changed",E_ABORT);
         }
         if(!Issue(*f,*p,c,e)){blocked=true;return e.consumed;}
         if(e.proof) {

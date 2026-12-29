@@ -716,6 +716,29 @@ struct Renderer::Impl {
     Transfer bridge;
     Pair returned;
     Mirror mirrors[16];
+    // Keep both original objects alive while comparing their identities.
+    // The borrowed GPU image is private to this submission, in COMMON,
+    // on the same DIRECT queue as the consumer, not the live DSV.
+    struct ReadOnly {
+        ShadowRequest request{};
+        ComPtr<ID3D11Texture2D> destination,source;
+        ComPtr<ID3D12Resource> gpu;
+        UINT64 token=0;
+    } shadow;
+    void PublishShadow(const Bound& b,const Command& c,const Stats& s) noexcept {
+        if(c.kind!=Program::shadow || !s.committed || !s.issued || !c.Current() || s.failure ||
+           (s.sharedMask&(1u<<15)) || !mirrors[15].texture)return;
+        const auto& input=b.images[15];
+        const auto& v=input.view.Texture2DArray;
+        if(!input.texture || input.view.ViewDimension!=D3D12_SRV_DIMENSION_TEXTURE2DARRAY ||
+           v.MostDetailedMip || v.MipLevels!=1 || input.shape.MipLevels!=1 ||
+           !(input.shape.BindFlags&D3D11_BIND_DEPTH_STENCIL))return;
+        ShadowRequest key{owner.Get(),b.target.Get(),input.texture.Get(),device.Get(),queue.Get(),input.view.Format,
+                          input.shape.Width,input.shape.Height,v.FirstArraySlice,v.ArraySize};
+        if(!key.Same(key) || !key.Covers(mirrors[15].texture->GetDesc()))return;
+        shadow.request=key;shadow.token=c.session;
+        shadow.source=input.texture;shadow.destination=b.target;shadow.gpu=mirrors[15].texture;
+    }
     ComPtr<ID3D12Resource> work;
     Packet packets[6];
     Approval approvals[32]{};
@@ -1147,7 +1170,18 @@ bool Renderer::TryRetire(ID3D11DeviceContext* context) noexcept {
     return true;
 }
 void Renderer::Reset() noexcept {state_.reset();}
+void Renderer::ReleaseShadow() noexcept {
+    if(state_)state_->shadow={};
+}
+bool Renderer::ReadShadow(const ShadowRequest& request,UINT64 token,ID3D12Resource** result) const noexcept {
+    if(!result)return false;
+    *result=nullptr;
+    if(!state_ || state_->closed || state_->retirement.unconfirmed ||
+       !state_->shadow.gpu || state_->shadow.token!=token || !state_->shadow.request.Same(request))return false;
+    return SUCCEEDED(state_->shadow.gpu.CopyTo(result));
+}
 bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) noexcept {
+    ReleaseShadow();
     auto& s=stats;s=Stats{};
     if(!dc || !command.Current())return Fail(s,"inactive",E_ABORT);
     ComPtr<ID3D11DeviceContext4> context;
@@ -1173,7 +1207,9 @@ bool Renderer::Run(ID3D11DeviceContext* dc,const Command& command,Stats& stats) 
         }
         state_=std::move(next);
     }
-    return state_->Execute(bound,command,s);
+    const bool consumed=state_->Execute(bound,command,s);
+    if(consumed)state_->PublishShadow(bound,command,s);
+    return consumed;
 }
 #undef LIGHT_HR
 } // namespace crew::lighting12

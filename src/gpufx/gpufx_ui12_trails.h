@@ -4,6 +4,7 @@
 #include "gpufx_ui12.h"
 #include "gpufx_ui12_trails_inputs.h"
 #include "gpufx_lit12.h"
+#include "gpufx_lighting12_shadow.h"
 #include "gpufx_retire12.h"
 #include <cstdint>
 #include <algorithm>
@@ -47,6 +48,7 @@ struct Trail {
     const UINT16* indices=nullptr;
     UINT count=0,stride=0,elements=0;
     TrailLighting lighting=TrailLighting::None;
+    lighting12::ShadowAccess shadowAccess=nullptr;
     bool Lit() const noexcept {return lighting!=TrailLighting::None;}
     bool Indexed() const noexcept {return indices!=nullptr;}
     bool Particle() const noexcept {return stride==40;}
@@ -60,9 +62,10 @@ struct TrailEvidence {
     UINT changed=0,drawn=0,different=0,pixels=0,checks=0,unpacked=0,decodeDispatches=0;
     UINT pageDraws=0,uploadOffset=0,uploadBytes=0,copies11=0,packedBytes=0;
     UINT lightMask=0,shadowCopies=0;
+    bool borrowedShadow=false;
     UINT missing=0,extra=0,alpha=0,nonfinite=0,leaks=0,noticeable=0,cluster=0,power=0,overflow=0;
     float peakAbs=0,peakRel=0,peakDisplay=0;
-    bool proof=false,submitted=false,packed=false,direct=false,consumed=false,published=false,waiting=false;
+    bool cached=false,proof=false,submitted=false,packed=false,direct=false,consumed=false,published=false,waiting=false;
     const char* Reject() const noexcept {
         if(!proof || !submitted || !consumed || checks!=1 || !width || !height ||
            !pixels || pixels!=UINT64(width)*height || changed>pixels || drawn>pixels || different>pixels)
