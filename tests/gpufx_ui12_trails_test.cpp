@@ -124,6 +124,17 @@ bool UploadContracts() {
 }
 bool TrailContracts(){
     CHECK(UploadContracts());
+    trails::Inputs layout;
+    CHECK(layout.Constant(0,608,0,38,38) && layout.Constant(1,64,0,4,4));
+    CHECK(!layout.Constant(0,608,0,38,38) && !layout.Constant(6,16,0,1,1));
+    CHECK(!layout.Constant(2,608,0,38,38) && !layout.Constant(2,32,1,2,2));
+    CHECK(!layout.Constant(2,32,0,1,2) && !layout.Constant(2,28,0,2,2));
+    CHECK(layout.Constant(2,96,1,5,5) && layout.cb[2].src==16 && layout.cb[2].bytes==80);
+    CHECK(layout.Tiles()==1 && !layout.Structured(0,260,0,1,260));
+    CHECK(layout.Structured(0,2048*64,0,2048,64) && !layout.Structured(1,128*260,1,128,260));
+    CHECK(!layout.Structured(1,129*260,0,129,260) && !layout.Structured(1,128*260,UINT_MAX,3,260));
+    for(UINT i=1;i<4;++i)CHECK(layout.Structured(i,128*260,0,128,260));
+    CHECK(layout.Tiles()==4 && layout.used<=trails::Inputs::tile*4);
     for(unsigned i=0;i<3;++i){
         const auto& old=stockSprite[i];const auto& next=billboardElements[i];
         CHECK(!std::strcmp(next.SemanticName,old.SemanticName) && next.SemanticIndex==old.SemanticIndex &&
@@ -485,6 +496,7 @@ struct Fixture {
         return true;
     }
 };
+#include "gpufx_ui12_trails_lit.inc"
 template<class M,class I> bool Validate(I* queue) {
     CHECK(queue && !queue->GetNumMessagesDiscardedByMessageCountLimit());
     unsigned issues=0;
@@ -520,6 +532,10 @@ bool Run(const wchar_t* path,bool debug) {
         Fixture f;
         CHECK(f.Init(device.Get(),dc.Get(),material,i!=0));
         CHECK(f.Exercise(material));
+        if(material.image)for(unsigned profile=0;profile<2;++profile) {
+            LitFixture lit;
+            CHECK(lit.Init(f,material,profile) && lit.CheckDraws(f));
+        }
     }
     dc->ClearState();dc->Flush();
     if(debug) {
@@ -530,6 +546,7 @@ bool Run(const wchar_t* path,bool debug) {
 }
 } // namespace
 int wmain(int argc,wchar_t** argv) {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     if(!MaterialRedirects() || !TrailContracts())return 1;
     if(argc>=2 && !std::wcscmp(argv[1],L"--contracts")) {
         if(argc==2)return 0;

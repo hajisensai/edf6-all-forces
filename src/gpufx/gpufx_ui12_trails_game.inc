@@ -21,6 +21,7 @@ struct Request {
     const Byte* state;
     Trail geometry;
     UINT site,generation;
+    const lit12::Material* lit=nullptr;
 };
 thread_local const Request* current=nullptr;
 void Strip(Byte* state,UINT count,const void* points,UINT stride) {
@@ -48,6 +49,7 @@ bool Hook(UINT site,UINT target,void* replacement) noexcept {
     bool changed=false;
     return RedirectCall(image+site,image+target,replacement,changed) && changed;
 }
+bool Lit(ID3D11DeviceContext*,const Byte*,const lit12::Strip&,const lit12::Material&,unsigned) noexcept;
 void Install(bool release=false) noexcept {
     wchar_t value[4]{};
     if(selected!=Mode::Native && selected!=Mode::Proof)return;
@@ -73,6 +75,7 @@ void Install(bool release=false) noexcept {
     active=terminal && Hook(ribbon,kStream,reinterpret_cast<void*>(&Strip)) &&
         Hook(indexedRibbon,streamIndexed,reinterpret_cast<void*>(&IndexedStrip<indexedRibbon>)) &&
         Hook(sprite,streamIndexed,reinterpret_cast<void*>(&IndexedStrip<sprite>));
+    if(active)lit12::SetReceiver(&Lit);
     Log("UI12 trails installed=%d verified=%d indexed=%d mode=%s offlineOnly=1 original=%d/%d verifiedSites=%d/%d",
         active,verified,terminal,selected==Mode::Native?"native":"proof",plain,indexed,first,second);
 }
@@ -94,6 +97,8 @@ struct Session {
     UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0,exact=0,bounded=0;
     UINT64 appended=0,uploadBytes=0,inFlight=0,awaiting=0;
     UINT peakPage=0;
+    struct LitCounts {UINT64 calls=0,proof=0,visible=0,native=0,fallback=0,extra=0,copies=0;};
+    LitCounts lights[2]{};
     bool TryRetire(ID3D11DeviceContext* dc) noexcept {
         if(busy || !backend.CanRetire(dc))return false;
         if(eligible)Report("retire");
@@ -116,15 +121,21 @@ struct Session {
         const auto& t=r.geometry;
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
         dc->VSGetShader(&vs,nullptr,nullptr);dc->PSGetShader(&ps,nullptr,nullptr);
-        const auto v=Identity(vs.Get()),p=Identity(ps.Get());
-        const auto& key=programs[t.Particle()?1:0];
-        if(v.stamp!=key.vsHash || p.stamp!=key.psHash || v.bytes!=key.vsBytes || p.bytes!=key.psBytes) {
-            ++other;
-            if(other<=2)Log("UI12 trails different material site=%X vs=%08X ps=%08X",r.site,v.stamp,p.stamp);
-            return false;
+        Pair code{};
+        if(r.lit) {
+            if(lit12::Pair(lit12::Shader(vs.Get()),lit12::Shader(ps.Get()))!=r.lit){++other;return false;}
+            code={{image+r.lit->vs.rva,r.lit->vs.size},{image+r.lit->ps.rva,r.lit->ps.size}};
+        } else {
+            const auto v=Identity(vs.Get()),p=Identity(ps.Get());
+            const auto& key=programs[t.Particle()?1:0];
+            if(v.stamp!=key.vsHash || p.stamp!=key.psHash || v.bytes!=key.vsBytes || p.bytes!=key.psBytes) {
+                ++other;
+                if(other<=2)Log("UI12 trails different material site=%X vs=%08X ps=%08X",r.site,v.stamp,p.stamp);
+                return false;
+            }
+            code={{image+key.vertex,key.vsBytes},{image+key.pixel,key.psBytes}};
         }
         ++eligible;
-        const Pair code{{image+key.vertex,key.vsBytes},{image+key.pixel,key.psBytes}};
         TrailEvidence e{};
         const bool taken=backend.Take(dc,code,t,selected==Mode::Native,e,{Current,r.generation});
         Count(e,t.Indexed());
@@ -158,6 +169,20 @@ struct Session {
                     "reason=%s hr=%08lX",stock,r.site,e.variant,e.width,e.height,e.texture,e.mips,e.depth,
                     e.failure?e.failure:"unapproved",e.hr);
         }
+        if(r.lit) {
+            const UINT profile=unsigned(r.lit->vertexLights);
+            auto& group=lights[profile];
+            ++group.calls;group.native+=e.published;group.proof+=e.proof && e.consumed;
+            group.visible+=e.Accepted();group.fallback+=!taken;group.extra+=e.submitted && !e.proof && !e.published;
+            group.copies+=e.shadowCopies;
+            if(group.calls<=2 || e.proof || (group.native==1 && e.published) || !(group.calls%600) ||
+               (e.failure && !taken && group.fallback<=4))
+                Log("LIT12 draw=%u generation=%u key=%u calls=%llu proof=%llu accepted=%llu native=%llu "
+                    "fallback=%llu extra=%llu texture=%u lights=%02X packed=%u shadows=%llu direct=%u status=%s hr=%08lX",
+                    profile,generation,e.variant,group.calls,group.proof,group.visible,group.native,group.fallback,
+                    group.extra,e.texture,e.lightMask,e.packedBytes,group.copies,UINT(e.direct),
+                    e.failure?e.failure:e.proof?e.Verdict():e.published?"active":"stock",e.hr);
+        }
         if((e.published && published==1) || eligible==1 || !(eligible%1000))Report("active");
         if(e.hr==E_OUTOFMEMORY || e.hr==DXGI_ERROR_DEVICE_REMOVED || (e.failure && e.submitted && !e.proof)) {
             stopped=true;Report("stopped");
@@ -166,6 +191,15 @@ struct Session {
     }
 };
 thread_local retire12::ThreadOwner<Session> session{"ui-trails"};
+bool Lit(ID3D11DeviceContext* dc,const Byte* host,const lit12::Strip& strip,const lit12::Material& profile,
+         unsigned generation) noexcept {
+    if(!active || !Current(generation))return false;
+    const auto mode=profile.vertexLights?TrailLighting::Vertex:TrailLighting::Pixel;
+    const Request r{host,{strip.vertices,strip.indices,strip.count,sizeof(lit12::Vertex),strip.elements,mode},
+                    lit12::producer,generation,&profile};
+    auto* state=Acquire(session,dc);
+    return state && state->Handle(dc,r);
+}
 bool Try(ID3D11DeviceContext* dc,UINT n,bool indexed) noexcept {
     const auto* r=current;
     if(!active || !r || r->geometry.Indexed()!=indexed || n!=(indexed?r->geometry.elements:r->geometry.count))

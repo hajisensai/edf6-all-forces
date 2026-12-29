@@ -6,7 +6,9 @@
 namespace crew::ui12 {
 bool Trail::Valid() const noexcept {
     if(!vertices || count<3 || (stride!=52 && stride!=40) || count>4096 || elements>8192 ||
-       (Particle() && !Indexed()) || (!Indexed() && elements))return false;
+       (Particle() && !Indexed()) || (!Indexed() && elements) ||
+       (Lit() && (Particle() || !Indexed() || (count&3u) || elements!=count/4*6-2 ||
+                  (lighting!=TrailLighting::Pixel && lighting!=TrailLighting::Vertex))))return false;
     if(Indexed()) {
         if(elements<3)return false;
         for(UINT i=0;i<elements;++i)if(indices[i]!=0xffffu && indices[i]>=count)return false;
@@ -18,7 +20,6 @@ using Blob=ComPtr<ID3DBlob>;
 using Srv=ComPtr<ID3D11ShaderResourceView>;
 constexpr UINT variants=24,sources=16,flights=32;
 constexpr UINT capacity=UploadPage::capacity;
-constexpr UINT words=384;
 bool Fail(TrailEvidence& e,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
     e.failure=reason;e.hr=hr;return false;
 }
@@ -40,18 +41,6 @@ RWTexture2D<float4> target[8]:register(u0);
   uint2 size=max(uint2(w,h)>>i,1u);
   if(first+i<count && all(p<size))target[i][p]=source.Load(int3(p,first+i));
  }
-})";
-constexpr char parameters[]=R"(
-cbuffer Camera:register(b0){uint4 camera[36];}
-cbuffer Object:register(b1){uint4 world[3];}
-cbuffer Color:register(b2){uint4 tint;}
-cbuffer Particle:register(b3){uint4 sprite[2];}
-RWTexture2D<uint> data:register(u0);
-[numthreads(64,1,1)] void main(uint n:SV_GroupIndex) {
- for(uint i=n;i<144;i+=64)data[uint2(i,0)]=camera[i/4][i%4];
- if(n<12)data[uint2(192+n,0)]=world[n/4][n%4];
- if(n<4)data[uint2(256+n,0)]=tint[n];
- if(n<8)data[uint2(320+n,0)]=sprite[n/4][n%4];
 })";
 struct Source {
     UINT w=0,h=0,mips=0;
@@ -78,10 +67,12 @@ struct Material {
     D3D11_SAMPLER_DESC sampler{};
     D3D11_COMPARISON_FUNC depth{};
     UINT indexed=0,particle=0,direct=0;
+    TrailLighting lighting=TrailLighting::None;
+    Inputs::Streams streams{};
 };
 struct Draw {
     Material material{};
-    Texture source,dest,z;
+    Texture source,dest,z,shadow;
     Srv textureView;
     Permit permit{};
     Resource direct;
@@ -89,10 +80,55 @@ struct Draw {
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11DeviceContext4> dc;
-    ComPtr<ID3D11Buffer> cb[4];
+    Inputs input;
+    ComPtr<ID3D11Buffer> cb[6],lights[4];
     D3D11_VIEWPORT vp{};
     D3D11_RECT clip{};
     float factors[4]{};
+    bool LightInputs(const Trail& t,TrailEvidence& e) noexcept {
+        auto& streams=material.streams;
+        const bool vertex=t.lighting==TrailLighting::Vertex;
+        for(UINT i=0;i<5;++i) {
+            Srv srv;
+            if(vertex)dc->VSGetShaderResources(i,1,&srv);
+            else dc->PSGetShaderResources(i+1,1,&srv);
+            // Preserve genuinely unbound lights as null SRVs, not stale
+            // views from the preceding emitter or a fabricated dummy.
+            if(!srv)continue;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};srv->GetDesc(&view);
+            ComPtr<ID3D11Resource> raw;srv->GetResource(&raw);
+            if(!raw)return Fail(e,"light resource");
+            if(!i) {
+                if(view.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2DARRAY ||
+                   (view.Format!=DXGI_FORMAT_R32_FLOAT && view.Format!=DXGI_FORMAT_R16_UNORM) ||
+                   FAILED(raw.As(&shadow)))return Fail(e,"shadow view");
+                const auto& a=view.Texture2DArray;
+                D3D11_TEXTURE2D_DESC d{};shadow->GetDesc(&d);
+                if(!d.Width || !d.Height || d.ArraySize>2048 || d.MipLevels!=1 ||
+                   d.SampleDesc.Count!=1 || d.SampleDesc.Quality || d.Usage!=D3D11_USAGE_DEFAULT ||
+                   a.MostDetailedMip || (a.MipLevels!=1 && a.MipLevels!=UINT_MAX) ||
+                   a.FirstArraySlice>=d.ArraySize || !a.ArraySize || a.ArraySize>d.ArraySize-a.FirstArraySlice)
+                    return Fail(e,"shadow shape");
+                streams.shadowWidth=d.Width;streams.shadowHeight=d.Height;
+                streams.layers=a.ArraySize;streams.first=a.FirstArraySlice;streams.format=view.Format;
+            } else {
+                const bool extended=view.ViewDimension==D3D11_SRV_DIMENSION_BUFFEREX;
+                auto& buffer=lights[i-1];
+                if(view.Format!=DXGI_FORMAT_UNKNOWN ||
+                   (extended ? view.BufferEx.Flags!=0 : view.ViewDimension!=D3D11_SRV_DIMENSION_BUFFER) ||
+                   FAILED(raw.As(&buffer)))return Fail(e,"cluster view");
+                D3D11_BUFFER_DESC b{};buffer->GetDesc(&b);
+                const UINT first=extended?view.BufferEx.FirstElement:view.Buffer.FirstElement;
+                const UINT n=extended?view.BufferEx.NumElements:view.Buffer.NumElements;
+                if(!(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) ||
+                   !input.Structured(i-1,b.ByteWidth,first,n,b.StructureByteStride))
+                    return Fail(e,"cluster range");
+                streams.count[i-1]=n;
+            }
+            e.lightMask|=1u<<i;
+        }
+        return true;
+    }
     bool Streams(const Trail& t,TrailEvidence& e) noexcept {
         ComPtr<ID3D11Buffer> vb;
         D3D11_PRIMITIVE_TOPOLOGY topology{};
@@ -121,17 +157,23 @@ struct Draw {
         dc->GSGetShader(&gs,nullptr,nullptr);dc->HSGetShader(&hs,nullptr,nullptr);
         dc->DSGetShader(&ds,nullptr,nullptr);dc->GetPredication(&pred,&value);
         if(!vs || !ps || pred || gs || hs || ds)return Fail(e,"predicate or program");
-        constexpr UINT sizes[]={608,64,16,32};
-        for(UINT i=0;i<4;++i) {
-            if(i==3 && !t.Particle()){cb[i]=cb[1];continue;}
+        material.lighting=t.lighting;
+        const bool pixel=t.lighting==TrailLighting::Pixel;
+        const bool vertex=t.lighting==TrailLighting::Vertex;
+        const UINT sizes[]={608,64,vertex?96u:t.Particle() || pixel?32u:16u,vertex?96u:32u,608,400};
+        constexpr UINT reg[]={0,1,2,2,0,3};
+        for(UINT i=0;i<(t.Lit()?6u:4u);++i) {
+            if((i==3 && !t.Particle() && !t.Lit()) || (i==4 && !pixel))continue;
             UINT first=0,length=0;
-            if(i==2)dc->PSGetConstantBuffers1(2,1,&cb[i],&first,&length);
-            else dc->VSGetConstantBuffers1(i==3?2:i,1,&cb[i],&first,&length);
-            if(!cb[i] || first || length<sizes[i]/16)return Fail(e,"constant binding");
+            if(i==2 || i==4 || (i==5 && pixel))dc->PSGetConstantBuffers1(reg[i],1,&cb[i],&first,&length);
+            else dc->VSGetConstantBuffers1(reg[i],1,&cb[i],&first,&length);
+            if(!cb[i])return Fail(e,"constant binding");
             cb[i]->GetDesc(&b);
-            if(b.ByteWidth!=(t.Particle() && i==2?32:sizes[i]))return Fail(e,"constant extent");
+            if(!(b.BindFlags&D3D11_BIND_CONSTANT_BUFFER) ||
+               (!t.Lit() && b.ByteWidth!=sizes[i]) ||
+               !input.Constant(i,b.ByteWidth,first,length,sizes[i]/16))return Fail(e,"constant extent");
         }
-        return true;
+        return !t.Lit() || LightInputs(t,e);
     }
     bool SourceView(TrailEvidence& e) noexcept {
         ComPtr<ID3D11SamplerState> sampler;
@@ -241,11 +283,11 @@ struct Draw {
     }
 };
 
+#include "gpufx_ui12_trails_atlas.inc"
 struct Input {
     Source key{};
     Bridge copy;
     ComPtr<ID3D11UnorderedAccessView> levels[13];
-    ComPtr<ID3D12DescriptorHeap> views;
 };
 struct Program {
     Material key{};
@@ -255,6 +297,7 @@ struct Program {
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12DescriptorHeap> filters;
+    ComPtr<ID3D12DescriptorHeap> descriptors;
     UINT source=0,attempts=0,skip=0;
     bool approved=false,failed=false;
     bool Same(const Draw& c,const Pair& p) const noexcept {
@@ -266,6 +309,12 @@ struct Program {
 struct Flight {
     Packet packet;
     UploadPage page;
+    // An allocator may be appended to, but no queue still executing an
+    // earlier slice can see its command-list object recorded again.
+    ComPtr<ID3D12GraphicsCommandList> more[UploadPage::limit-1];
+    ComPtr<ID3D12GraphicsCommandList>& Commands() noexcept {
+        return page.draws>1?more[page.draws-2]:packet.list;
+    }
     Resource geometry;
     BYTE* mapped=nullptr;
     ~Flight(){if(mapped)geometry->Unmap(0,nullptr);}
@@ -339,6 +388,7 @@ void Move(ID3D12GraphicsCommandList* list,ID3D12Resource* resource,
     D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after};list->ResourceBarrier(1,&b);
 }
+#include "gpufx_ui12_trails_shadow.inc"
 } // namespace trails
 
 struct Trails::State {
@@ -350,14 +400,15 @@ struct Trails::State {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> scratch;
-    ComPtr<ID3D11ComputeShader> snapshot,decode;
-    ComPtr<ID3D11UnorderedAccessView> bits;
+    ComPtr<ID3D11ComputeShader> decode;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12DescriptorHeap> colours,depths;
-    Bridge constants,depth,privateTarget;
-    Resource camera,direct;
+    trails::Transfers transfer;
+    trails::Shadow shadow;
+    Bridge depth,privateTarget;
+    Resource direct;
     Link ready,done;
     trails::Input textures[trails::sources];
     trails::Program programsByKey[trails::variants];
@@ -398,7 +449,7 @@ struct Trails::State {
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(post12::Runtime12(),
             "D3D12SerializeRootSignature");
         if(!serialize)return trails::Fail(e,"signature entry");
-        D3D12_ROOT_PARAMETER args[6]{};
+        D3D12_ROOT_PARAMETER args[10]{};
         for(UINT i=0;i<4;++i) {
             args[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
             args[i].Descriptor.ShaderRegister=i==3?2:i;
@@ -410,7 +461,20 @@ struct Trails::State {
             args[4+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             args[4+i].DescriptorTable={1,&ranges[i]};args[4+i].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
         }
-        D3D12_ROOT_SIGNATURE_DESC sig{};sig.NumParameters=6;sig.pParameters=args;
+        // Pixel-lit particles use PS t1..5, vertex-lit particles use
+        // VS t0..4 instead. Both read the same four structured formats.
+        args[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;args[6].Descriptor.ShaderRegister=0;
+        args[6].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
+        args[7].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;args[7].Descriptor.ShaderRegister=3;
+        args[7].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_DESCRIPTOR_RANGE lights[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,1,0,0},
+                                         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,0,0,0}};
+        for(UINT i=0;i<2;++i) {
+            args[8+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            args[8+i].DescriptorTable={1,lights+i};
+            args[8+i].ShaderVisibility=i?D3D12_SHADER_VISIBILITY_VERTEX:D3D12_SHADER_VISIBILITY_PIXEL;
+        }
+        D3D12_ROOT_SIGNATURE_DESC sig{};sig.NumParameters=10;sig.pParameters=args;
         sig.Flags=D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
         trails::Blob raw;
         auto hr=serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&raw,nullptr);
@@ -442,15 +506,11 @@ struct Trails::State {
         const auto level=host->GetFeatureLevel();
         const UINT flags=(host->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
-        trails::Blob code;
-        if(!trails::Compile(trails::parameters,code,e) || !Signature(e) ||
-           !Share(constants,trails::words,1,1,DXGI_FORMAT_R32_UINT,
-                  D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE,e) ||
-           !Buffer(camera,trails::words*4,D3D12_HEAP_TYPE_DEFAULT,e))return false;
-        if(FAILED(hr=host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),nullptr,&scratch)) ||
-           FAILED(hr=host->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&snapshot)) ||
-           FAILED(hr=host->CreateUnorderedAccessView(constants.host.Get(),nullptr,&bits)))
-            return trails::Fail(e,"parameter snapshot",hr);
+        if(!Signature(e))return false;
+        if(FAILED(hr=host->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),nullptr,&scratch)))
+            return trails::Fail(e,"isolated inputs",hr);
+        if(!transfer.Init(host.Get(),dc.Get(),device.Get(),e))return false;
+        retirement.touched=true;
         return true;
     }
     bool Source(const trails::Source& key,UINT& id,TrailEvidence& e) noexcept {
@@ -475,9 +535,36 @@ struct Trails::State {
                 if(FAILED(hr))return trails::Fail(e,"BC mip",hr);
             }
         } else if(!Share(t.copy,key.w,key.h,key.mips,key.format,D3D11_BIND_SHADER_RESOURCE,e))return false;
-        if(!Heap(t.views,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,1,true))return trails::Fail(e,"SRV heap");
-        device->CreateShaderResourceView(t.copy.gpu.Get(),nullptr,t.views->GetCPUDescriptorHandleForHeapStart());
         sourceBytes+=maxBytes;t.key=key;id=inputs++;
+        return true;
+    }
+    bool Descriptors(trails::Program& p,TrailEvidence& e) noexcept {
+        const auto& streams=p.key.streams;
+        if(streams.layers && !shadow.Init(streams,host.Get(),device.Get(),e))return false;
+        if(!Heap(p.descriptors,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6,true))
+            return trails::Fail(e,"particle descriptor heap");
+        const auto step=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        auto at=p.descriptors->GetCPUDescriptorHandleForHeapStart();
+        device->CreateShaderResourceView(textures[p.source].copy.gpu.Get(),nullptr,at);
+        at.ptr+=step;
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Format=streams.layers?DXGI_FORMAT(streams.format):DXGI_FORMAT_R32_FLOAT;
+        view.Texture2DArray={0,1,0,streams.layers?streams.layers:1u,0,0};
+        device->CreateShaderResourceView(streams.layers?shadow.array.Get():nullptr,&view,at);
+        for(UINT i=0;i<4;++i) {
+            at.ptr+=step;view={};
+            view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+            view.Format=DXGI_FORMAT_UNKNOWN;
+            const auto stride=trails::Inputs::stride[i];
+            const auto count=streams.count[i];
+            view.Buffer.StructureByteStride=stride;
+            view.Buffer.FirstElement=count?trails::Inputs::storage[i]/stride:0;
+            view.Buffer.NumElements=count?count:1;
+            device->CreateShaderResourceView(count?transfer.packed.Get():nullptr,&view,at);
+        }
         return true;
     }
     bool Pipeline(trails::Program& out,TrailEvidence& e) noexcept {
@@ -497,9 +584,14 @@ struct Trails::State {
             {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"UV_SIZE",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
             {"FRONT",0,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
+        const D3D12_INPUT_ELEMENT_DESC lit[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+            {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,12,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,28,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0},
+            {"PARTICLE_PARAM",0,DXGI_FORMAT_R32G32B32_FLOAT,0,40,D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,0}};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
         p.pRootSignature=root.Get();p.VS={out.code.vs.data,out.code.vs.bytes};p.PS={out.code.ps.data,out.code.ps.bytes};
-        p.InputLayout={key.particle?billboardElements:ribbon,key.particle?3u:4u};
+        p.InputLayout={key.particle?billboardElements:key.lighting!=TrailLighting::None?lit:ribbon,key.particle?3u:4u};
         p.SampleMask=UINT_MAX;p.SampleDesc.Count=1;p.NumRenderTargets=1;p.RTVFormats[0]=ms::hdr;
         p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         if(key.indexed)p.IBStripCutValue=D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
@@ -534,7 +626,7 @@ struct Trails::State {
         auto& p=programsByKey[programs];
         p={};p.key=c.material;p.vs=c.vs;p.ps=c.ps;p.layout=c.layout;p.code=code;
         out=&p;e.variant=++programs;
-        if(!Source(c.material.source,p.source,e) || !Pipeline(p,e)){p.failed=true;return false;}
+        if(!Source(c.material.source,p.source,e) || !Descriptors(p,e) || !Pipeline(p,e)){p.failed=true;return false;}
         return true;
     }
     bool Views(const trails::Draw& c,TrailEvidence& e) noexcept {
@@ -580,19 +672,18 @@ struct Trails::State {
             hr=device->CreateCommandAllocator(type,IID_PPV_ARGS(&packet.allocator));
             if(FAILED(hr))return trails::Fail(e,"allocator",hr);
         }
-        if(!packet.list)hr=device->CreateCommandList(0,type,packet.allocator.Get(),nullptr,IID_PPV_ARGS(&packet.list));
-        else {
-            // A closed command list may be re-recorded while its earlier
-            // execution is pending. In that case append to the allocator.
-            if(e.pageDraws==1)hr=packet.allocator->Reset();
-            if(SUCCEEDED(hr))hr=packet.list->Reset(packet.allocator.Get(),nullptr);
+        auto& commands=flight.Commands();
+        if(e.pageDraws==1 && commands)hr=packet.allocator->Reset();
+        if(SUCCEEDED(hr)) {
+            if(commands)hr=commands->Reset(packet.allocator.Get(),nullptr);
+            else hr=device->CreateCommandList(0,type,packet.allocator.Get(),nullptr,IID_PPV_ARGS(&commands));
         }
         return SUCCEEDED(hr) || trails::Fail(e,"commands",hr);
     }
     bool Record(trails::Flight& f,const trails::Program& p,const trails::Draw& c,const Trail& t,TrailEvidence& e) noexcept {
         using trails::Move;
         if(!Prepare(f,t,e))return false;
-        auto* list=f.packet.list.Get();
+        auto* list=f.Commands().Get();
         const auto& texture=textures[p.source];
         const bool borrowed=e.direct && !e.proof;
         auto* target=borrowed?direct.Get():privateTarget.gpu.Get();
@@ -600,22 +691,28 @@ struct Trails::State {
         constexpr auto write=D3D12_RESOURCE_STATE_COPY_DEST,vertex=D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
         constexpr auto shader=D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,rt=D3D12_RESOURCE_STATE_RENDER_TARGET;
         constexpr auto z=D3D12_RESOURCE_STATE_DEPTH_READ;
-        Move(list,constants.gpu.Get(),idle,read);Move(list,camera.Get(),idle,write);
-        D3D12_TEXTURE_COPY_LOCATION src{},dst{};
-        src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;src.pResource=constants.gpu.Get();
-        dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.pResource=camera.Get();
-        dst.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,trails::words,1,1,trails::words*4};
-        list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-        Move(list,constants.gpu.Get(),read,idle);Move(list,camera.Get(),write,vertex);
+        const auto lightingState=t.lighting==TrailLighting::Vertex?
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        const auto packedState=t.Lit()?D3D12_RESOURCE_STATES(vertex|lightingState):vertex;
+        auto* camera=transfer.packed.Get();
+        Move(list,transfer.shared.gpu.Get(),idle,read);Move(list,camera,idle,write);
+        transfer.Copy(list,c.input);
+        Move(list,transfer.shared.gpu.Get(),read,idle);Move(list,camera,write,packedState);
+        if(p.key.streams.layers)shadow.Record(list,lightingState);
         Move(list,texture.copy.gpu.Get(),idle,shader);Move(list,target,idle,rt);
         if(p.key.depth)Move(list,depth.gpu.Get(),idle,z);
         list->SetPipelineState(p.pipeline.Get());list->SetGraphicsRootSignature(root.Get());
-        ID3D12DescriptorHeap* heaps[]={texture.views.Get(),p.filters.Get()};list->SetDescriptorHeaps(2,heaps);
+        ID3D12DescriptorHeap* heaps[]={p.descriptors.Get(),p.filters.Get()};list->SetDescriptorHeaps(2,heaps);
         const auto base=camera->GetGPUVirtualAddress();
-        list->SetGraphicsRootConstantBufferView(0,base);list->SetGraphicsRootConstantBufferView(1,base+768);
-        list->SetGraphicsRootConstantBufferView(2,base+1024);list->SetGraphicsRootConstantBufferView(3,base+1280);
+        for(UINT i=0;i<4;++i)list->SetGraphicsRootConstantBufferView(i,base+trails::Inputs::constant[i]);
         list->SetGraphicsRootDescriptorTable(4,heaps[0]->GetGPUDescriptorHandleForHeapStart());
         list->SetGraphicsRootDescriptorTable(5,heaps[1]->GetGPUDescriptorHandleForHeapStart());
+        list->SetGraphicsRootConstantBufferView(6,base+trails::Inputs::constant[4]);
+        list->SetGraphicsRootConstantBufferView(7,base+trails::Inputs::constant[5]);
+        auto lights=heaps[0]->GetGPUDescriptorHandleForHeapStart();
+        lights.ptr+=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        list->SetGraphicsRootDescriptorTable(8,lights);
+        list->SetGraphicsRootDescriptorTable(9,lights);
         const auto& v=c.vp;
         const D3D12_VIEWPORT vp{v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
         list->RSSetViewports(1,&vp);list->RSSetScissorRects(1,&c.clip);
@@ -632,18 +729,16 @@ struct Trails::State {
             list->IASetIndexBuffer(&ib);list->DrawIndexedInstanced(t.elements,1,0,0,0);
         } else list->DrawInstanced(t.count,1,0,0);
         if(p.key.depth)Move(list,depth.gpu.Get(),z,idle);
-        Move(list,target,rt,idle);Move(list,texture.copy.gpu.Get(),shader,idle);Move(list,camera.Get(),vertex,idle);
+        if(p.key.streams.layers)Move(list,shadow.array.Get(),lightingState,idle);
+        Move(list,target,rt,idle);Move(list,texture.copy.gpu.Get(),shader,idle);Move(list,camera,packedState,idle);
         const auto hr=list->Close();
         return SUCCEEDED(hr) || trails::Fail(e,"close",hr);
     }
     bool Issue(trails::Flight& f,const trails::Program& p,const trails::Draw& c,TrailEvidence& e) noexcept {
         retirement.touched=true;
         ms::Isolation scope(dc.Get(),scratch.Get());
-        ID3D11Buffer* values[]={c.cb[0].Get(),c.cb[1].Get(),c.cb[2].Get(),c.cb[3].Get()};
-        dc->CSSetShader(snapshot.Get(),nullptr,0);
-        dc->CSSetConstantBuffers(0,4,values);dc->CSSetUnorderedAccessViews(0,1,bits.GetAddressOf(),nullptr);
-        dc->Dispatch(1,1,1);e.packed=true;
-        dc->ClearState();
+        transfer.Upload(dc.Get(),c,e);
+        if(p.key.streams.layers)shadow.Upload(dc.Get(),c,e);
         const auto& texture=textures[p.source];
         if(texture.key.Compressed()) {
             dc->CSSetShader(decode.Get(),nullptr,0);
@@ -668,7 +763,7 @@ struct Trails::State {
         if(FAILED(hr))return trails::Fail(e,"11 signal",hr);
         dc->Flush();
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return trails::Fail(e,"12 wait",hr);
-        ID3D12CommandList* list=f.packet.list.Get();
+        ID3D12CommandList* list=f.Commands().Get();
         if(!c.permit.Current())return trails::Fail(e,"session",E_ABORT);
         queue->ExecuteCommandLists(1,&list);e.submitted=true;retirement.unconfirmed=true;
         // A live blend cannot be undone or run a second time on queue failure.
