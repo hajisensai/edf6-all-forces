@@ -4,6 +4,7 @@
 #include "gpufx_mesh12_game.h"
 #include "gpufx_material12_install.h"
 #include "gpufx_instance12_game.h"
+#include "gpufx_extra_instances12_game.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
 #include "../hd_stream.h"
@@ -462,6 +463,7 @@ HRESULT STDMETHODCALLTYPE LayoutHook(ID3D11Device* device,const D3D11_INPUT_ELEM
     if(SUCCEEDED(hr) && out && *out) {
         TagLayout(*out,elements,count);
         instance12::TagLayout(*out,elements,count);
+        extra_instances12::TagLayout(*out,elements,count);
     }
     return hr;
 }

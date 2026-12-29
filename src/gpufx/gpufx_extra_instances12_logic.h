@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <limits>
+#include <array>
 
 namespace crew::extra_instances12 {
 inline constexpr unsigned manager=0x2FC8A0,table=0x17A8BC0;
@@ -54,4 +55,66 @@ struct Range {
     }
     void Leave() noexcept {inside=false;copies=0;}
 };
+// The key is a scheduling hint only. The core renderer independently
+// re-checks the actual VB, IB, byte counts, shaders, depth, raster,
+// samplers and texture views, with a fresh immutable upload each time.
+struct Hint {
+    std::uintptr_t surface=0;
+    unsigned technique=0,site=0,count=0;
+    bool operator==(const Hint& b) const noexcept {
+        return surface && surface==b.surface && technique==b.technique && site==b.site && count==b.count;
+    }
+};
+struct Plan {
+    static constexpr unsigned capacity=256;
+    using List=std::array<Hint,capacity>;
+    List previous{},current{},selected{};
+    unsigned prior=0,used=0,size=0,next=0,peak=0;
+    bool attempted=false,aborted=false;
+    enum class Action { Stock,Begin,Continue,Cancel };
+    void Open() noexcept {used=next=0;attempted=aborted=false;}
+    Action Observe(Hint value) noexcept {
+        if(used<capacity)current[used++]=value;
+        if(aborted || !size || next>=size)return Action::Stock;
+        if(!(value==selected[next])) {
+            if(!next)return Action::Stock;
+            aborted=true;return Action::Cancel;
+        }
+        ++next;
+        if(next>1)return Action::Continue;
+        attempted=true;
+        return Action::Begin;
+    }
+    bool Complete() const noexcept {return size && next==size && !aborted;}
+    void Stop() noexcept {aborted=true;}
+    // A missing element never permits processing the tail out of order.
+    // Path selection is bounded even for scenes with thousands of pieces.
+    void Learn(bool keep) noexcept {
+        if(!keep) {
+            size=0;
+            unsigned end=0;
+            std::array<unsigned,capacity+1> lengths{};
+            for(unsigned i=0;i<used;++i) {
+                for(unsigned j=prior;j>0;--j) {
+                    lengths[j]=current[i]==previous[j-1]?lengths[j-1]+1:0;
+                    if(lengths[j]>size){size=lengths[j];end=i+1;}
+                }
+            }
+            for(unsigned i=0;i<size;++i)selected[i]=current[end-size+i];
+            if(size>peak)peak=size;
+        }
+        for(unsigned i=0;i<used;++i)previous[i]=current[i];
+        prior=used;
+    }
+};
+struct Region {unsigned start,bytes,identity;};
+inline constexpr Region regions[]={
+    {manager,0x2E6,0x27EF330Cu},
+    {drawList,0xD1,0x28B4B3E8u},{0x11040F1,0xF,0xE7276B2Du},
+    {drawMaterial,0xBD,0x00ED3809u},{0x10FFA42,0x73,0xE55736A6u},
+    {0x10FFAC0,0x168,0xE4130D2Du},{0x1110490,0x38,0xC5006F96u},
+    {0x10FF300,0xA0,0xE3FA9B8Eu},{0x113D250,0x129,0xA20D8608u},
+    {0x113EE40,0x1F,0x9C59FD2Eu},{0x1151330,0x7D,0x30D1530Eu}
+};
+inline constexpr Region dispatch{0x10FFA3D,5,0x2FD5E7FCu};
 } // namespace crew::extra_instances12

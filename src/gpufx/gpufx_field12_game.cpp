@@ -3,6 +3,7 @@
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_game.h"
 #include "gpufx_instance12_game.h"
+#include "gpufx_extra_instances12_game.h"
 #include "gpufx_plant12_game.h"
 #include "gpufx_marks12.h"
 #include "gpufx_material12_install.h"
@@ -53,6 +54,7 @@ HRESULT STDMETHODCALLTYPE Vertex(ID3D11Device* device,const void* bytes,SIZE_T l
         plant12::Tag(*out,bytes,length);
         marks12::Tag(*out,bytes,length);
         instance12::TagShader(*out,bytes,length);
+        extra_instances12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnVertex(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,true))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
@@ -67,6 +69,7 @@ HRESULT STDMETHODCALLTYPE Pixel(ID3D11Device* device,const void* bytes,SIZE_T le
         plant12::Tag(*out,bytes,length);
         marks12::Tag(*out,bytes,length);
         instance12::TagShader(*out,bytes,length);
+        extra_instances12::TagShader(*out,bytes,length);
         ui12::Tag(*out,bytes,length);
         if(observe || releaseColour)fieldcolor::OnPixel(*out,bytes,length);
         if(field12::MatchesShader(bytes,length,false))(*out)->SetPrivateData(kProgram,UINT(length),bytes);
@@ -569,7 +572,9 @@ void Indexed(ID3D11DeviceContext* c,UINT n,unsigned pass,Byte* self) noexcept {
             if(frames<2 || frames%300==0)CheckBuffers(c,self,n);
         }
     }
-    if(releaseColour && pass==1 && !capture.replay && self && fieldcolor::TakeDraw(c,n,self))return;
+    // The diagnostic branch above already offered the draw to the same
+    // collector. A declined proof must reach the original exactly once.
+    if(!observe && releaseColour && pass==1 && !capture.replay && self && fieldcolor::TakeDraw(c,n,self))return;
     if((!pass || pass==3) && enabled[pass==3] && !capture.owner && !capture.held && !capture.replay &&
        mesh12::Batching()) {
         const bool diagnostic=!pass && trackDepth && tracked && !early.empty();
@@ -703,6 +708,7 @@ void BeginNativeField12View() noexcept {
     fieldcolor::BeginView();
     // A revoked session also visits the render-thread retire path.
     instance12::BeginView();
+    extra_instances12::BeginView();
     // A new view starts with the regular single-batch eligibility.
     // Additional batches never initiate a duplicate depth transfer.
     usedView[0]=usedView[1]=false;
@@ -738,10 +744,12 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     // Instance layout tagging is independent of opaque ground batching.
     // The session must be guarded even when only this channel is enabled.
     if(instances)geometry12::session.RequireOffline();
-    const bool instanceReady=instances && InstallShaderSites() && mesh12::InstallLayoutsOnly() &&
-        instance12::Install(false,true);
+    const bool tagged=instances && InstallShaderSites() && mesh12::InstallLayoutsOnly();
+    if(tagged)fieldcolor::InstallMaterialTargets(0x7f);
+    const bool instanceReady=tagged && instance12::Install(false,true);
+    const bool debrisReady=tagged && extra_instances12::Install(false,true);
     if(!probe && !enable && !shadow)return (materialReady || uiReady || instanceReady) &&
-        (!materials || materialReady) && (!wantUI || uiReady) && (!instances || instanceReady);
+        (!materials || materialReady) && (!wantUI || uiReady) && (!instances || (instanceReady && debrisReady));
     if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||
        !retire12::Listen(&fieldcolor::Batch::Collect))return false;
     if(meshes || probe)geometry12::session.RequireOffline();
@@ -813,7 +821,10 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         const bool ready=mesh12::Install(observe,enabled[0],enabled[1],
             field12::PreferDense(enabled[0],true,legacy,trackDepth,denseSweep),release);
         releaseColour=release && ready;
-        if(!instances)instance12::Install(probe && ready);
+        if(!instances) {
+            instance12::Install(probe && ready);
+            extra_instances12::Install(probe && ready);
+        }
     }
     if(observe && !wantUI && shaders)ui12::Install();
     if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);
