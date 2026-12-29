@@ -2,6 +2,7 @@
 // on stdin by gpufx_instance12_native.py from the owner's local archive.
 // There is no hardware fallback, exported shader data or game process.
 #include "gpufx/gpufx_instance12.h"
+#include "gpufx/gpufx_extra_instances12_transport.h"
 #include "gpufx/gpufx_shared12.h"
 #include <dxgi1_4.h>
 #include <cstdio>
@@ -381,6 +382,7 @@ struct Fixture {
         return true;
     }
 };
+#include "gpufx_extra_instances12_pages.inc"
 bool Input(Bytes& data) {
     UINT n=0;
     if(std::fread(&n,sizeof(n),1,stdin)!=1 || !n || n>maxPixelBytes)return false;
@@ -388,7 +390,9 @@ bool Input(Bytes& data) {
     return std::fread(data.data(),1,n,stdin)==n;
 }
 }
-int main() {
+int main(int argc,char** argv) {
+    if(argc==2 && !std::strcmp(argv[1],"--pages"))return CheckPages()?0:1;
+    if(argc!=1)return 2;
     if(_setmode(_fileno(stdin),_O_BINARY)==-1)return 1;
     UINT params[2]{};
     if(std::fread(params,sizeof(UINT),2,stdin)!=2)return 77;

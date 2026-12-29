@@ -4,6 +4,7 @@
 // After an independent private proof, a complete G-buffer can be
 // written through its original shared allocations. D32 stays private.
 #include "gpufx_instance12.h"
+#include "gpufx_extra_instances12_transport.h"
 #include "dx12_hub.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_retire12.h"
@@ -23,7 +24,7 @@ using Byte=unsigned char;
 constexpr GUID kIdentifier={0x1bb7bf57,0x07a2,0x4569,{0x9c,0xdd,0xe2,0x99,0xca,0x5f,0x32,0x60}};
 constexpr GUID kCode={0x8a94c55b,0xa217,0x4055,{0x89,0xd8,0xd8,0x55,0x5c,0xf2,0x0d,0xa2}};
 constexpr GUID kDeclaration={0xfc50136d,0xe230,0x4d24,{0x9a,0x28,0xde,0x7b,0x64,0xb0,0xf4,0x4d}};
-constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxBytes=kPitch*D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+constexpr UINT kMaxBytes=extra_instances12::transport::limit;
 constexpr UINT kMaxTextures=5,kMaxDraws=256,kFields=14;
 constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5,EXTRA=9,LIGHT=10;
 static_assert(LIGHT+forward::lightSlots==kFields);
@@ -37,10 +38,6 @@ UINT WidthOf(UINT i,const Evidence& e) noexcept {
 DXGI_FORMAT OutputFormat(UINT i,const Evidence& e) noexcept {
     return !i && e.Forward()?DXGI_FORMAT_R16G16B16A16_FLOAT:kFormats[i];
 }
-constexpr char kCopy[]=
-    "ByteAddressBuffer bytes:register(t0); RWTexture2D<uint> image:register(u0);"
-    "[numthreads(64,1,1)] void main(uint3 p:SV_DispatchThreadID){"
-    "image[p.xy]=bytes.Load(4*(p.x+p.y*1024));}";
 constexpr auto common=D3D12_RESOURCE_STATE_COMMON;
 constexpr auto src=D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST;
@@ -100,14 +97,6 @@ struct Plane {
     Link work;
     ComPtr<ID3D11Texture2D> source;
     UINT slice=0;
-};
-struct Atlas {
-    UINT rows=0;
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> input;
-    Link packed;
-    ComPtr<ID3D11UnorderedAccessView> output;
-    ComPtr<ID3D12Resource> geometry;
 };
 struct Image {
     ComPtr<ID3D11Texture2D> source;
@@ -263,7 +252,6 @@ struct Renderer::State {
     retire12::ReturnFence retirement;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
-    ComPtr<ID3D11ComputeShader> copy;
     ComPtr<ID3D11Buffer> padding;
     bool lit=false,rigid=false,shared=false;
     UINT descriptors=2+kMaxTextures,acceptedColours=0;
@@ -279,7 +267,7 @@ struct Renderer::State {
     ComPtr<ID3D11RenderTargetView> targets[7];
     ComPtr<ID3D11DepthStencilView> dsv;
     Plane planes[8];
-    Atlas atlas;
+    extra_instances12::transport::Atlas atlas;
     std::vector<Packet> draws;
     std::vector<Frozen> frozen;
     std::vector<Pipeline> pipelines;
@@ -361,9 +349,6 @@ struct Renderer::State {
         INSTANCE_HR(serialize(&signature,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"root serialization");
         INSTANCE_HR(device->CreateRootSignature(0,code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&root)),"root");
         code.Reset();
-        INSTANCE_HR(D3DCompile(kCopy,sizeof(kCopy)-1,"instance transfer",nullptr,nullptr,"main","cs_5_0",
-            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,nullptr),"transfer compile");
-        INSTANCE_HR(host->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&copy),"transfer");
         INSTANCE_HR(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&allocator)),"allocator");
         INSTANCE_HR(device->CreateCommandList(0,q.Type,allocator.Get(),nullptr,IID_PPV_ARGS(&list)),"list");
         INSTANCE_HR(list->Close(),"close initial list");
@@ -1043,26 +1028,11 @@ struct Renderer::State {
         }
     }
     bool Grow(Evidence& e) noexcept {
-        const auto rows=(cursor+kPitch-1)/kPitch;
-        e.packedBytes=rows*kPitch;e.textures=UINT(images.size());
-        if(atlas.rows>=rows)return true;
-        Atlas a;
-        D3D11_BUFFER_DESC b{};b.ByteWidth=e.packedBytes;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-        INSTANCE_HR(host->CreateBuffer(&b,nullptr,&a.raw),"raw page");
-        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-        v.Format=DXGI_FORMAT_R32_TYPELESS;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
-        v.BufferEx.NumElements=b.ByteWidth/4;v.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-        INSTANCE_HR(host->CreateShaderResourceView(a.raw.Get(),&v,&a.input),"raw view");
-        D3D11_TEXTURE2D_DESC t{};
-        t.Width=kWidth;t.Height=rows;t.Format=DXGI_FORMAT_R32_UINT;
-        t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
-        t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
-        if(!a.packed.Create(host.Get(),device.Get(),t,e) || !Allocate(b.ByteWidth,a.geometry,e))return false;
-        INSTANCE_HR(host->CreateUnorderedAccessView(a.packed.host.Get(),nullptr,&a.output),"packed UAV");
-        a.rows=rows;atlas=std::move(a);return true;
+        INSTANCE_HR(atlas.Ensure(host.Get(),dc.Get(),device.Get(),cursor),"tiled instance upload");
+        e.packedBytes=atlas.current.Bytes();e.textures=UINT(images.size());
+        return true;
     }
-    void Pack(Evidence& e) noexcept {
+    void Pack() noexcept {
         for(auto& a:images)RefreshImage(a);
         for(auto& p:draws)for(UINT i=0;i<kFields;++i) {
             auto& data=p.data[i];
@@ -1072,12 +1042,7 @@ struct Renderer::State {
                                       i>=CB && i<LIGHT ? nullptr : &range);
             if(i==EXTRA)dc->CopySubresourceRegion(atlas.raw.Get(),0,data.at+data.bytes,0,0,padding.Get(),0,nullptr);
         }
-        dc->CSSetShader(copy.Get(),nullptr,0);
-        dc->CSSetShaderResources(0,1,atlas.input.GetAddressOf());
-        dc->CSSetUnorderedAccessViews(0,1,atlas.output.GetAddressOf(),nullptr);
-        dc->Dispatch(kWidth/64,e.packedBytes/kPitch,1);
-        coverage::Count(0,coverage::Op::Dispatch,e.proof?coverage::Path::Proof11:coverage::Path::Bridge11);
-        dc->ClearState();
+        atlas.Upload(dc.Get());
     }
 
     void Emit(UINT id,const Packet& p) noexcept {
@@ -1182,14 +1147,7 @@ struct Renderer::State {
         INSTANCE_HR(allocator->Reset(),"allocator reset");
         INSTANCE_HR(list->Reset(allocator.Get(),nullptr),"list reset");
         auto* cmd=list.Get();
-        Move(cmd,atlas.packed.gpu.Get(),common,src);Move(cmd,atlas.geometry.Get(),common,dst);
-        D3D12_TEXTURE_COPY_LOCATION from{},to{};
-        from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;from.pResource=atlas.packed.gpu.Get();
-        to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;to.pResource=atlas.geometry.Get();
-        to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,e.packedBytes/kPitch,1,kPitch};
-        const D3D12_BOX box{0,0,0,kWidth,e.packedBytes/kPitch,1};
-        cmd->CopyTextureRegion(&to,0,0,0,&from,&box);
-        Move(cmd,atlas.packed.gpu.Get(),src,common);Move(cmd,atlas.geometry.Get(),dst,read);
+        atlas.Import(cmd,read,Move);
         for(auto& a:images)RecordImage(a);
         for(UINT i=e.First();i<8;i=e.Next(i))Move(cmd,planes[i].work.gpu.Get(),common,i==7?depth:render);
         cmd->SetGraphicsRootSignature(root.Get());
@@ -1278,7 +1236,7 @@ struct Renderer::State {
     bool Issue(Evidence& e) {
         if(!Grow(e) || !Record(e))return false;
         Scope isolate(dc.Get(),isolated.Get());
-        Pack(e);
+        Pack();
         const auto next=serial+1;
         INSTANCE_HR(dc->Signal(start11.Get(),next),"producer signal");
         dc->Flush();

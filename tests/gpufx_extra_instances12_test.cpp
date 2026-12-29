@@ -2,6 +2,7 @@
 // image regions, the indirect owner slot and the two call instructions.
 #include "gpufx/gpufx_instance12.h"
 #include "gpufx/gpufx_extra_instances12_logic.h"
+#include "gpufx/gpufx_extra_instances12_transport.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -13,6 +14,28 @@ using namespace crew::extra_instances12;
 namespace backend=crew::instance12;
 unsigned checks=0;
 #define CHECK(x) do {++checks;if(!(x)){std::printf("failed line %u: %s\n",__LINE__,#x);return false;}}while(0)
+
+bool PageLayout() {
+    using namespace crew::extra_instances12::transport;
+    CHECK(!Layout(0).tiles && !Layout(limit+1).tiles && !Layout(UINT_MAX).tiles);
+    for(UINT tiles=1;tiles<=limit/tile;++tiles)for(UINT delta:{0u,1u,4u,tile-1}) {
+        const UINT bytes=tiles*tile-delta;
+        const Layout layout(bytes);
+        CHECK(layout.tiles==tiles && layout.Bytes()>=bytes && layout.Bytes()-bytes<tile);
+        CHECK(layout.Pages() && layout.Pages()<=maxPages);
+        UINT expected=0;
+        for(UINT i=0;i<layout.Pages();++i) {
+            const auto chunk=layout.Part(i);
+            CHECK(chunk.offset==expected && !(chunk.offset%tile));
+            CHECK(chunk.Bytes()==chunk.Height()*pitch && chunk.Height() &&
+                  chunk.Height()<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+            CHECK(i+1==layout.Pages() || chunk.Bytes()==page);
+            expected+=chunk.Bytes();
+        }
+        CHECK(expected==layout.Bytes() && !layout.Part(layout.Pages()).tiles && !layout.Part(UINT_MAX).tiles);
+    }
+    return true;
+}
 
 bool Contracts() {
     CHECK(Stage(0)==0 && Stage(1)==1 && Stage(2)==5 && Stage(3)==3);
@@ -160,7 +183,7 @@ struct Original {
 };
 }
 int main(int argc,char** argv) {
-    if(!Contracts() || !Planner())return 1;
+    if(!Contracts() || !Planner() || !PageLayout())return 1;
     if(argc!=1) {
         if(argc!=3 || std::strcmp(argv[1],"--programs"))return 2;
         Original game;
