@@ -2,6 +2,7 @@
 // by explicit request, the verified terrain depth site in the same
 // ordered run. No device vtable or foreign draws.
 #include "gpufx_mesh12_game.h"
+#include "gpufx_field_color12_batch.h"
 #include "gpufx_material12_install.h"
 #include "gpufx_instance12_game.h"
 #include "gpufx_extra_instances12_game.h"
@@ -506,7 +507,9 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
     if(!installed.load(std::memory_order_acquire) || !joinedColour ||
        !opaqueEndReady.load(std::memory_order_acquire))return;
     auto& order=paintControl.order;
-    if(!scene.Fresh()){paintControl.Boundary("session");order={};return;}
+    if(!scene.Fresh()){
+        fieldcolor::AdvanceOpaque(nullptr,nullptr,false);paintControl.Boundary("session");order={};return;
+    }
     const auto* base=static_cast<const Byte*>(system);
     const auto* item=static_cast<const Byte*>(object);
     const auto* native=base ? At<const void*>(base,0x10) : nullptr;
@@ -515,6 +518,7 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
     if(!order.started && (!count || count>opaque::Order::maxLength ||
        !list || !Readable(list,count*sizeof(void*))))list=nullptr;
     auto role=opaque::Role::barrier;
+    bool directField=false;
     if(thermalOverride || !item || pass!=1 || collecting || current)order.obscured=true;
     if(pass==1 && !thermalOverride && item && !collecting && !current && scene.Fresh()) {
         // +18 is a pure append. The stock grass collector checks
@@ -524,8 +528,13 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
         else if(opaqueGrassNoop && vt==image+0x178CEC8 && At<Byte*>(vt,8)==image+0x167620)
             role=opaque::Role::append;
         else if(FirstPersonNativeAnimationDraw(vt))role=opaque::Role::actor;
+        else directField=vt && At<const Byte*>(vt,8)==image+0x10EE90;
     }
-    if(!order.Before(system,native,list,count,object,role)) {
+    const bool carry=order.Before(system,native,list,count,object,role);
+    // A model and a terrain packet cannot simultaneously own the
+    // deferred outputs. Drain before entering any unknown callback.
+    fieldcolor::AdvanceOpaque(system,item,directField && order.valid && !order.obscured);
+    if(!carry) {
         if(!streamColour) {
             ++paintControl.plan.census.barriers;
             if(paintControl.second)++paintControl.second->plan.census.barriers;
@@ -536,6 +545,7 @@ void BeforeOpaque(const void* system,const void* object,int pass,bool thermalOve
 void EndOpaque() noexcept {
     if(!installed.load(std::memory_order_acquire) || !joinedColour)return;
     paintControl.EndList();
+    fieldcolor::AdvanceOpaque(nullptr,nullptr,false);
 }
 bool SelectView(const continuous::ViewKey& key) noexcept {
     if(!Batching() || !joint || !grouped[0])return false;

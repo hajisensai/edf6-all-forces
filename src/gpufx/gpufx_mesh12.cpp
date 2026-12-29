@@ -1442,7 +1442,10 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
         if(!cancel) {
             const bool ok=r.Submit(s);
             if(s.executed) {
-                coverage::geometry::MeshSubmitted(r.draws,r.proof,r.painting || s.copiedDepth);
+                // Execution owns the live colour writes even on a failure,
+                // so never replay them. Publication also requires the
+                // depth slice to reach its real host consumer.
+                coverage::geometry::MeshSubmitted(r.draws,r.proof,s.copiedDepth);
                 if(!ok)r.broken=true;
             }
         }

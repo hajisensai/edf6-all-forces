@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'autopilot'))
-from field_colour_availability import field_colour_availability  # noqa: E402
+from field_colour_availability import field_colour_availability, verify_leaf_stream  # noqa: E402
 
 
 def record(**changes):
@@ -40,6 +40,57 @@ class Availability(unittest.TestCase):
                        record()+'\n'+record(views=119), record(epoch=2)+'\n'+record(epoch=1)):
             self.assertEqual(field_colour_availability(broken)['status'],'invalid')
         self.assertEqual(len(field_colour_availability(record()+'\n'+record(epoch=2,views=1))['epochs']),2)
+
+
+class FieldStreamTests(unittest.TestCase):
+    proof = ('FIELDCOLOR12 batchProof attempt={ticket} adapter=10DE/2B85 extent=64x32 draws=1/1 '
+             'indices=30 shaderMask=1 coverage=544 bytes=81920 samples=200/200/200 masks=00/00/00 '
+             'inputDiff=0 different=0/0/0 ready=7F input=03 output=00 approved=1 result=complete '
+             'hr=00000000 ticket={ticket} view={view}')
+    prefix = ['FIELDCOLOR12 leafStream=1 privateDepth=1 perLeafProof=1',
+              'FIELDCOLOR12 resources=1 batches=1 requested=1']
+    member = 'FIELDCOLOR12 batchMember i=0 ps=B0CB5EE3 indices=30 live=200 private11=200 private12=200'
+    sample = prefix + [member,proof.format(ticket=1,view=1),member,proof.format(ticket=2,view=2),
+        'FIELDCOLOR12 delivery view=3 first=1 second=2 leaves=2 draws=2 indices=60 depthCopies=2 '
+        'input=03 output=7F readback=0',
+        'FIELDCOLOR12 leafUses ticket=1 first=3 last=4 uses=2 draws=2 indices=60',
+        'FIELDCOLOR12 leafUses ticket=2 first=3 last=4 uses=2 draws=2 indices=60',
+        'FIELDCOLOR12 leafReplay view=5 held=1 replayed=1 submitted=0',
+        'FIELDCOLOR12 leafRetired ticket=1',
+        'FIELDCOLOR12 leafTotals view=6 observed=10 held=5 unclaimed=5 attempts=2 approved=2 groups=2 leaves=4 '
+        'draws=4 indices=120 packed=2949120 merged=2 peak=2 reusedLists=1 replayed=1 misses=1 busy=0 retired=1 '
+        'residentProofs=2 stopped=0']
+
+    def test_independent_visibility_and_single_handoff(self):
+        report=verify_leaf_stream('\n'.join(self.sample))
+        self.assertTrue(report['verified'],report['problems'])
+        self.assertTrue(report['adjacent'])
+        self.assertEqual([p['uses'] for p in report['proofs']],[2,2])
+        self.assertEqual(report['last']['groups'],2)
+        for i in range(len(self.sample)):
+            rows=self.sample.copy()
+            del rows[i]
+            self.assertFalse(verify_leaf_stream('\n'.join(rows))['verified'],i)
+        stale=self.sample+[self.sample[7].replace('first=3 last=4','first=6 last=7')]
+        self.assertFalse(verify_leaf_stream('\n'.join(stale))['verified'])
+
+    def test_invalid_field_accounting(self):
+        for i,before,after in (
+                (0,'privateDepth=1','privateDepth=0'),(1,'batches=1','batches=0'),
+                (2,'private11=200','private11=0'),(3,'ticket=1','ticket=2'),(3,'indices=30','indices=33'),
+                (4,'indices=30','indices=31'),(5,'view=2','view=1'),(5,'bytes=81920','bytes=81919'),
+                (5,'coverage=544','coverage=0'),(5,'approved=1','approved=0'),
+                (6,'second=2','second=1'),(6,'readback=0','readback=81920'),(6,'depthCopies=2','depthCopies=4'),
+                (6,'output=7F','output=3F'),(6,'draws=2','draws=3'),
+                (7,'uses=2','uses=3'),(7,'indices=60','indices=63'),
+                (8,'first=3','first=2'),(9,'replayed=1','replayed=0'),(9,'submitted=0','submitted=1'),
+                (10,'ticket=1','ticket=7'),(11,'held=5','held=4'),(11,'unclaimed=5','unclaimed=8'),
+                (11,'reusedLists=1','reusedLists=3'),(11,'retired=1','retired=0'),
+                (11,'residentProofs=2','residentProofs=1'),(11,'stopped=0','stopped=1')):
+            rows=self.sample.copy()
+            self.assertIn(before,rows[i])
+            rows[i]=rows[i].replace(before,after)
+            self.assertFalse(verify_leaf_stream('\n'.join(rows))['verified'],(i,before,after))
 
 
 if __name__ == '__main__':

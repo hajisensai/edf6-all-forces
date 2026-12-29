@@ -11,6 +11,7 @@
 #include <d3dcompiler.h>
 #include <new>
 #include <vector>
+#include <unordered_map>
 
 // Reproduce the immediate field draw from its live buffer ranges and
 // unmodified game shader pair. A separate fence chain transports GPU data
@@ -210,8 +211,12 @@ constexpr char kPack[]=
 // Every item has a separate CB range and descriptor offsets. A block
 // crosses the API boundary once, even when it switches pixel programs.
 struct Work {
-    const Bindings* items[kMaxMeshes]{};
-    ID3D12PipelineState* pipelines[kMaxMeshes]{};
+    // kMaxMeshes bounds one independently proved leaf. The live
+    // aggregate is limited by actual sampler descriptors and byte
+    // placement, not the arbitrary number of meshes in one donor.
+    static constexpr UINT capacity=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/2;
+    const Bindings* items[capacity]{};
+    ID3D12PipelineState* pipelines[capacity]{};
     UINT count=0,rows=0,indices=0;
     bool submitted=false;
 };
@@ -224,6 +229,7 @@ struct Slot {
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12DescriptorHeap> resources,samplers;
     UINT64 complete=0;
+    UINT descriptors=0;
     // Populated only for a frozen batch layout. Its live source buffers
     // are still snapped and transferred every time it is submitted.
     Work recorded{};
@@ -368,6 +374,8 @@ struct Renderer::State {
         if(serial && done->GetCompletedValue()<serial)return false;
         UINT amount=1;
         while(amount<rows)amount*=2;
+        // Neither a reused address nor a new atlas inherits a recorded VA.
+        for(auto& slot:slots)slot.pinned=nullptr;
         source.Reset();raw.Reset();packed.Reset();atlas=Shared{};geometry.Reset();
         D3D11_BUFFER_DESC b{};
         b.ByteWidth=amount*kPitch;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -522,8 +530,7 @@ struct Renderer::State {
     }
 
     bool Descriptors(Slot& slot,const Bindings& b,UINT ordinal) noexcept {
-        if(!slot.resources && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6*kMaxMeshes,true,slot.resources))return false;
-        if(!slot.samplers && !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,2*kMaxMeshes,true,slot.samplers))return false;
+        if(ordinal>=slot.descriptors)return false;
         auto handle=slot.resources->GetCPUDescriptorHandleForHeapStart();
         handle.ptr+=6*ordinal*resourceStep;
         for(UINT i=0;i<key.shader.arrays;++i) {
@@ -1075,7 +1082,8 @@ struct Renderer::State {
         single.items[0]=&frame;single.pipelines[0]=pso.Get();
         single.count=1;single.rows=frame.rows;single.indices=frame.count;
         Work& work=batch ? *batch : single;
-        if(!work.count || work.count>kMaxMeshes || !work.rows || verify!=verification)return false;
+        if(!work.count || work.count>(verify ? kMaxMeshes : Work::capacity) || !work.rows ||
+           verify!=verification)return false;
         if(done->GetCompletedValue()==UINT64_MAX || FAILED(device->GetDeviceRemovedReason()) ||
            FAILED(graphics->GetDeviceRemovedReason()))return Check(DXGI_ERROR_DEVICE_REMOVED,"terrain device");
         const auto completed=done->GetCompletedValue();
@@ -1095,6 +1103,13 @@ struct Renderer::State {
         if(batch)captureDepth=false;
         if(!stats.reusedCommands) {
             slot.pinned=nullptr;
+            if(slot.descriptors<work.count) {
+                ComPtr<ID3D12DescriptorHeap> resources,samplers;
+                if(!Heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,6*work.count,true,resources) ||
+                   !Heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,2*work.count,true,samplers))return false;
+                slot.resources=std::move(resources);slot.samplers=std::move(samplers);
+                slot.descriptors=work.count;
+            }
             for(UINT i=0;i<work.count;++i)if(!Descriptors(slot,*work.items[i],i))return false;
             if(!Record(slot,work,verify))return false;
             if(batch && !verify){slot.recorded=work;slot.pinned=geometry.Get();}
@@ -1133,7 +1148,10 @@ struct Renderer::State {
         work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
         retirement.unconfirmed=true;
-        coverage::geometry::Submitted(coverage::geometry::field,work.count,verify);
+        struct Execution {
+            UINT draws;bool proof,published=false;
+            ~Execution() {coverage::geometry::Submitted(coverage::geometry::field,draws,proof,published);}
+        } execution{work.count,verify};
         if(!Check(queue->Signal(done.Get(),next),"field done"))return false;
         slot.complete=serial=next;
         retirement.unconfirmed=false;
@@ -1149,6 +1167,7 @@ struct Renderer::State {
                 context->CopyResource(frame.target[i].Get(),colours[i].host.Get());
             if(z.host)context->CopyResource(frame.depth.Get(),z.host.Get());
         }
+        execution.published=!verify && work.submitted;
         stats.sharedTargets=sharedTargets;stats.sharedTextures=sharedTextures;stats.availableTargets=availableTargets;
         // Verification omits only the last copy to the live host.
         stats.depthCopies=(z.gpu ? 4u : 2u)-(verify ? 1u : 0u);

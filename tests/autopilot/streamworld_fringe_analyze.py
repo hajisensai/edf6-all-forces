@@ -191,7 +191,9 @@ def colour_consumer(text: str, prefix: str, requested: str) -> dict:
 
 def field_batch_evidence(text: str) -> dict:
     """Require a visible same-frame proof before the first committed colour batch."""
-    from field_colour_availability import field_colour_availability
+    from field_colour_availability import field_colour_availability, verify_leaf_stream
+    if 'FIELDCOLOR12 leafStream=' in text:
+        return verify_leaf_stream(text)
     issues, members, proofs, commits = [], [], [], []
     active = False
     size = 0

@@ -112,13 +112,14 @@ bool Fingerprint(unsigned begin,unsigned size,unsigned hash) noexcept {
 }
 // Verify the exact live donor, including a TerrainShare redirect. Match
 // every mesh with the native IB and count before suppressing a draw.
-bool Mesh(ID3D11DeviceContext* c,const Byte* object,UINT n,UINT index,UINT& length,Input& reason) noexcept {
+bool Mesh(ID3D11DeviceContext* c,const Byte* object,UINT n,UINT index,UINT& length,Input& reason,
+          bool single=false) noexcept {
     const auto* vtable=At<Byte*>(object,0);
     if(!vtable || At<Byte*>(vtable,8)!=image+kField || At<void*>(object,0x18))return false;
     const auto* donor=At<Byte*>(object,0xC8);
     if(!donor)return false;
     const auto size=At<std::uint64_t>(donor,0x180);
-    if(size==1){reason=Input::singleton;return false;}
+    if(size==1 && !single){reason=Input::singleton;return false;}
     if(size>kMaxMeshes){reason=Input::oversized;return false;}
     if(size<=index)return false;
     const auto* vertex=At<Byte*>(donor,0x160);
@@ -131,8 +132,10 @@ bool Mesh(ID3D11DeviceContext* c,const Byte* object,UINT n,UINT index,UINT& leng
     length=UINT(size);
     return At<ID3D11Buffer*>(element,0)==ib.Get() && At<ID3D11Buffer*>(vertex,0)==vb.Get();
 }
+#include "gpufx_field_color12_stream_game.inc"
 void Restore(void* system,Byte* state,unsigned value) noexcept {
-    if(run.object)run.End(!state || At<ID3D11DeviceContext*>(state,8)!=run.context);
+    if(streaming)stream.Close(!state || At<ID3D11DeviceContext*>(state,8)!=stream.context);
+    else if(run.object)run.End(!state || At<ID3D11DeviceContext*>(state,8)!=run.context);
     reinterpret_cast<RestoreFn>(image+kSystem)(system,state,value);
 }
 }
@@ -144,15 +147,22 @@ bool InstallBatch(bool release) noexcept {
        !Fingerprint(0x10F8D1,0x65,0x19F9A38F) || !Fingerprint(kSystem,0x30,0xB30F515B))return false;
     bool changed=false;
     if(!RedirectCall(image+kRestore,image+kSystem,reinterpret_cast<void*>(&Restore),changed) || !changed)return false;
+    streaming=release;
+    if(streaming)Log("FIELDCOLOR12 leafStream=1 privateDepth=1 perLeafProof=1");
     ready.store(true,std::memory_order_release);
     return true;
 }
+void AdvanceOpaque(const void* system,const Byte* object,bool ordered) noexcept {
+    if(ready.load(std::memory_order_acquire) && streaming)stream.Before(system,object,ordered);
+}
 void RequestReset() noexcept {pendingReset.store(true,std::memory_order_release);}
 void CancelSession() noexcept {
-    if(ready.load(std::memory_order_acquire))run.Cancel();
+    if(!ready.load(std::memory_order_acquire))return;
+    if(streaming)stream.Cancel();else run.Cancel();
 }
 void BeginView() noexcept {
     if(!ready.load(std::memory_order_acquire))return;
+    if(streaming){stream.BeginView();return;}
     if(run.object)run.End(true);
     const bool reset=pendingReset.exchange(false,std::memory_order_acq_rel);
     if(reset ||
@@ -173,6 +183,7 @@ void BeginView() noexcept {
 }
 bool TakeDraw(ID3D11DeviceContext* c,UINT n,const Byte* owner) noexcept {
     if(!ready.load(std::memory_order_acquire))return false;
+    if(streaming)return stream.Take(c,n,owner);
     if(!geometry12::Current() || pendingReset.load(std::memory_order_acquire)){run.Cancel();return false;}
     if(run.halted || !owner || !c){activity.Note(Input::blocked);return false;}
     if(run.object && (owner!=run.object || c!=run.context)){run.End(true);activity.Note(Input::invalid);return false;}

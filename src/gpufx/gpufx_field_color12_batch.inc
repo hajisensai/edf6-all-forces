@@ -160,7 +160,7 @@ struct Batch::Impl {
     ID3D11DeviceContext* dc=nullptr;
     Work work{};
     BatchStats result{};
-    bool open=false,approved=false,stopped=false,measuring=false,retiring=false;
+    bool open=false,approved=false,stopped=false,measuring=false,retiring=false,certificateOnly=false;
     UINT validated=0;
     ComPtr<ID3D11Query> liveQuery[kMaxMeshes],copyQuery[kMaxMeshes];
     bool visible=true;
@@ -368,8 +368,10 @@ struct Batch::Impl {
             }
             if(!visible || !s.coverage){Fail("incomplete coverage");return;}
             if(!engine.Retire(dc))engine.Defer();
-            if(!SetEngine(false)){Fail("shared publication unavailable",true);return;}
-            for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine.Get(),i)){Fail("shared PSO",true);return;}
+            if(!certificateOnly) {
+                if(!SetEngine(false)){Fail("shared publication unavailable",true);return;}
+                for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine.Get(),i)){Fail("shared PSO",true);return;}
+            }
             validated=work.count;
             approved=true;
         }
@@ -380,13 +382,16 @@ struct Batch::Impl {
 
 Batch::Batch() noexcept=default;
 Batch::~Batch() noexcept=default;
-void Batch::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
-bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes) noexcept {
-    if(!dc || !owner || meshes<2 || meshes>kMaxMeshes || Active() || Stopped())return false;
+void Batch::Collect(ID3D11DeviceContext* context) noexcept {
+    decltype(state_)::Collect(context);LeafStream::Collect(context);
+}
+bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes,bool certificateOnly) noexcept {
+    if(!dc || !owner || meshes<(certificateOnly ? 1u : 2u) || meshes>kMaxMeshes || Active() || Stopped())return false;
+    if(Approved() && (certificateOnly || state_->certificateOnly))return false;
     if(!Approved()) {
         if(state_ && !state_.Retire(dc))state_.Defer();
         if(!state_.Acquire(dc))return false;
-        state_->owner=owner;state_->dc=dc;
+        state_->owner=owner;state_->dc=dc;state_->certificateOnly=certificateOnly;
         if(!Hardware(dc,state_->result)){state_->Fail("unsupported adapter",true);return false;}
     } else if(owner!=state_->owner || state_->dc!=dc || meshes!=state_->validated)return false;
     auto& b=*state_.Get();
@@ -423,6 +428,7 @@ bool Batch::Retire() noexcept {
 bool Batch::Active() const noexcept {return state_ && state_->open;}
 bool Batch::Approved() const noexcept {return state_ && state_->approved && !state_->stopped && !state_->retiring;}
 bool Batch::Stopped() const noexcept {return state_ && state_->stopped;}
+#include "gpufx_field_color12_stream.inc"
 const BatchStats& Batch::Report() const noexcept {
     static const BatchStats empty{};
     return state_ ? state_->result : empty;
