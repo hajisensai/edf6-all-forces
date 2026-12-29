@@ -32,6 +32,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "terrain_destruct.h"
+#include "voxel_runtime.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
@@ -256,6 +257,7 @@ void Emit(Cell& c,const unsigned char* v,ULONGLONG now) noexcept {
         if(!events.Take(now))return;
         TerrainIgnoreBlast(c.point);
         const float damage=BuildingDamage(volume);
+        voxel::OnMelt(c.point,damage);
         // Team kBuildingTeam (neutral): the stock area filter takes no game object, only the structures (plume_logic.h).
         if(edf41c::QuietBlast(const_cast<unsigned char*>(v),c.point,kBuildingBlast,damage,kBuildingTeam) && Cfg().debug)
             Log("PLUME building face melted at %.1f %.1f %.1f: %.2f m^3, a %.0f m hit of %.0f",static_cast<double>(c.point[0]),

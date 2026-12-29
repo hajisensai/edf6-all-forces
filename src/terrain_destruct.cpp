@@ -29,6 +29,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "map_data_fingerprint.h"
+#include "voxel_rules.h"
 #include "terrain_destruct.h"
 #include "blast_effects.h"
 #include "streamworld.h"
@@ -41,8 +43,7 @@
 #include "terrain_props.h"
 #include "building_structure_runtime.h"
 #include "building_ground_index.h"
-#include "building_sync.h"
-#include "building_motion_runtime.h"
+#include "building_wreck_group.h"
 #include "ground_scorch_runtime.h"
 #include "edf_layout.h"
 #include "memory.h"
@@ -60,6 +61,7 @@
 #include "nav_changes.h"
 #include "origin_shift.h"
 #include "plume_logic.h"
+#include "voxel_runtime.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -220,14 +222,14 @@ std::shared_ptr<const terraindig::Destruct> CurrentDestruct() noexcept {
     ReleaseSRWLockShared(&dataLock);
     return d;
 }
-struct BuildingGround {
+struct GroundPieces {
     std::shared_ptr<const terraindig::Destruct> map;
-    buildingground::Index index;
-    explicit BuildingGround(std::shared_ptr<const terraindig::Destruct> owner):map(std::move(owner)),index(*map) {}
+    buildingground::Pieces index;
+    explicit GroundPieces(std::shared_ptr<const terraindig::Destruct> owner):map(std::move(owner)),index(*map) {}
 };
-std::shared_ptr<BuildingGround> buildingGround;
+std::shared_ptr<GroundPieces> groundPieces;
 struct FloorRect {float x0,z0,x1,z1;};
-std::vector<FloorRect> changedFloors;   // game thread; wake settled rubble after releasing placeLock
+std::vector<FloorRect> changedFloors;   // game thread: told on (voxel::OnGroundChanged) after releasing placeLock
 
 // --------------------------------------------------------------------------------------------------- placed pieces
 struct Field {
@@ -265,6 +267,8 @@ struct Placed {
     float m[16]={};
     std::shared_ptr<const terraindig::Destruct> d;
     bool resolved=false,usable=false;
+    bool levelled=false;   // its height field was found (Levelled): the ground is asked for whether or not it is dug here
+    terraindig::LookAgain unlevelled;   // it was not, yet: its body may still be on its way into the world
     bool block=false;   // a city model block (no Fmex: placed from the DESTRUCT instance, PlaceBlocks)
     std::vector<unsigned char*> chunks;   // a block: its mesh records
     std::vector<std::shared_ptr<const LeafCopy>> leaves;
@@ -750,6 +754,7 @@ void MapLoading(const wchar_t* path) {
     BigWorldForMap(StreamWorldStreams(),!StreamWorldPlaceLoading().empty());
     StreamWorldPropsMapLoading(GameDir().c_str(),name.c_str());
     Edf41LeafMapLoading(name.c_str());
+    voxel::VoxelMapLoading(name.c_str());
     navchanges::Reset();
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
     std::vector<unsigned char> bytes;
@@ -783,10 +788,10 @@ void MapLoading(const wchar_t* path) {
             }
         }
     }
-    std::shared_ptr<BuildingGround> foundation;
-    if(load==terraindig::Load::ok && !d->buildings.placements.empty())foundation=std::make_shared<BuildingGround>(d);
+    std::shared_ptr<GroundPieces> ground;
+    if(load==terraindig::Load::ok)ground=std::make_shared<GroundPieces>(d);
     AcquireSRWLockExclusive(&dataLock);
-    std::atomic_store(&buildingGround,std::move(foundation));
+    std::atomic_store(&groundPieces,std::move(ground));
     if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);meshFilter.swap(meshes);}
     else{destruct.reset();filter.clear();meshFilter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
@@ -1202,7 +1207,7 @@ void* __fastcall ModelResDtorHook(unsigned char* self,unsigned flags) {
             if(!p.block || std::none_of(p.chunks.begin(),p.chunks.end(),[&](unsigned char* r){ return recs.count(r)!=0; }))continue;
             HandOn(p);
             p.applied=terraindig::net::Applied{};   // brought to the room's ledger again once resolved on the new build
-            p.resolved=p.usable=false;
+            p.resolved=p.usable=p.levelled=false;p.unlevelled={};
             p.chunks.clear();p.leaves.clear();p.blocks.clear();
         }
         ReleaseSRWLockExclusive(&placeLock);
@@ -1415,6 +1420,22 @@ bool Resolve(Placed& p) noexcept {
     return true;
 }
 
+// The piece's height field at hand (the game thread, placeLock held). Where nothing is dug its meshes have no copy and it
+// never resolves; its field is there all the same. Asked before that is in the world a failure is not kept, only not looked into again
+// at once (every body is gone through for it): the first is told, and the first crater finds out for itself.
+bool Levelled(Placed& p) noexcept {
+    if(p.levelled || p.usable)return p.undo.field.storage!=nullptr;
+    if(!p.d->pieces[p.piece].field.resX || !p.unlevelled.Due(GameFrame()))return false;     // the first: it has none, ever
+    FieldSearch fs;
+    if(!FindField(p,&fs)) {
+        if(p.unlevelled.Failed(GameFrame()))LogNoField(p," (its level)",fs);
+        return false;
+    }
+    p.levelled=true;
+    if(Digging() && !p.resolved && !Resolve(p))p.resolved=false;
+    return p.undo.field.storage!=nullptr;
+}
+
 // ------------------------------------------------------------------------------------------------ the dig itself
 bool Surface(const Placed& p,float x,float z,float* y) noexcept {
     return p.layers && LowestOver(*p.layers,x,z,y);
@@ -1509,43 +1530,16 @@ void RefreshGrass() {
         if(p.grassScheduled)grassWork.push_back(instance);
     }
 }
-// Caller holds placeLock. Anchor queries use the building's grade to identify its soil layer;
-// falling rubble asks about a surface at its placement elevation alone.
-int FoundationAt(const terraindig::Destruct& expected,buildingmotion::Vec3 anchor,
-                 float grade,const std::vector<unsigned>& candidate,float* actual=nullptr) {
-    bool matched=false,holds=false;
-    float highest=-INFINITY;
-    for(auto id:candidate) {
-        const auto it=placed.find(id);if(it==placed.end())continue;
-        const auto& p=it->second;
-        if(p.d.get()!=&expected || id>=expected.instances.size())continue;
-        const auto& instance=p.d->instances[id];
-        if(anchor.x<instance.wlo[0] || anchor.x>instance.whi[0] || anchor.z<instance.wlo[2] || anchor.z>instance.whi[2])continue;
-        if(!p.usable)continue;
-        const float w[]={anchor.x,anchor.y,anchor.z};float local[3]{};
-        ToModel(p.m,w,local);
-        const auto& field=p.undo.field;
-        buildingground::Heights h{};
-        const auto sample=[&](int i,int j) {
-            const auto at=static_cast<std::uint32_t>(j)*field.resX+static_cast<std::uint32_t>(i);
-            const auto now=field.storage[at];
-            const auto saved=p.undo.samples.find(at);
-            const auto orig=saved==p.undo.samples.end() ? now : saved->second;
-            return buildingground::Heights{orig*field.hScale+field.hOff+field.yBase,now*field.hScale+field.hOff+field.yBase};
-        };
-        if(!buildingground::FieldHeights(p.grid,local[0],local[2],sample,h))continue;
-        const float localGrade=local[1]+(grade-anchor.y)*p.m[5];
-        const int support=buildingground::Support(local[1],localGrade,h,kFieldMismatch);
-        if(support<0)continue;
-        float surface=0;
-        if(!Surface(p,local[0],local[2],&surface) || std::fabs(surface-h.original)>kFieldMismatch)continue;
-        const float model[]={local[0],h.current,local[2]};float world[3]{};
-        ToWorld(p.m,model,world);
-        highest=(std::max)(highest,world[1]);matched=true;
-        if(support)holds=true;
-    }
-    if(matched && actual)*actual=highest;
-    return !matched ? -1 : holds ? 1 : 0;
+// A placed piece's ground at a point of its model: as the map has it, and now.
+bool HeightsAt(const Placed& p,float x,float z,buildingground::Heights& h) {
+    const auto& field=p.undo.field;
+    return buildingground::FieldHeights(p.grid,x,z,[&](int i,int j) {
+        const auto at=static_cast<std::uint32_t>(j)*field.resX+static_cast<std::uint32_t>(i);
+        const auto now=field.storage[at];
+        const auto saved=p.undo.samples.find(at);
+        const auto orig=saved==p.undo.samples.end() ? now : saved->second;
+        return buildingground::Heights{orig*field.hScale+field.hOff+field.yBase,now*field.hScale+field.hOff+field.yBase};
+    },h);
 }
 float SampleHeight(const Placed& p,std::int32_t i,std::int32_t j) noexcept {
     const std::uint32_t at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(p.undo.field.resX)+static_cast<std::uint32_t>(i);
@@ -1841,11 +1835,7 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
             r.z0=(std::min)(r.z0,world[2]);r.z1=(std::max)(r.z1,world[2]);
         }
         navchanges::Changed(r.x0,r.z0,r.x1,r.z1);   // collision changed on guests and snapshot repairs too
-        const auto foundation=std::atomic_load(&buildingGround);
-        if(foundation && foundation->map==p.d && OnlineHostOnly()) {
-            foundation->index.Mark(r.x0,r.z0,r.x1,r.z1);
-            changedFloors.push_back(r);
-        }
+        if(OnlineHostOnly())changedFloors.push_back(r);
     }
     Enqueue(std::move(dj));
     p.gens.resize(p.leaves.size(),0);
@@ -2019,6 +2009,7 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 // Use those final flags even for bullets sharing the same radius and damage (docs/drill-re.md, section 3).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
     BlastEffectsArea(gdi);   // the explosion model's ejecta and thermal (blast_effects.cpp), whatever the dig does
+    voxel::OnBlast(gdi);     // the buildings that break by voxels, dig or no dig (voxel_runtime.h)
     if((!Cfg().terrainDestruction && !StreamWorldTakesBlasts()) || !Readable(gdi,0x64))return;
     Heard h{};
     h.model=BlastModelOwnsCrater(gdi);
@@ -2339,39 +2330,7 @@ bool InstallArea() noexcept {
     return edf::PatchCode(image+kArea,kAreaSigBytes,patch,kAreaHead);
 }
 
-// The installed maps' dig data, one number: FNV-1a over every Mods\MAP\*.DESTRUCT's (upper-case name, header hash) in
-// name order (the hash covers the whole file but itself: the version, kind, flags, dig rectangle, pieces, footprints,
-// hardness and ground gaps, the underlay's too), and the streamed maps' data (StreamWorldDataFingerprint). 0: none installed.
-std::uint64_t ComputeFingerprint() {
-    const std::uint64_t streamed=StreamWorldDataFingerprint(GameDir().c_str());
-    const std::wstring dir=GameDir()+L"\\Mods\\MAP\\";
-    std::map<std::wstring,std::uint64_t> files;
-    WIN32_FIND_DATAW fd{};
-    const HANDLE h=FindFirstFileW((dir+L"*.DESTRUCT").c_str(),&fd);
-    if(h!=INVALID_HANDLE_VALUE)do {
-        if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
-        std::wstring name=fd.cFileName;
-        for(wchar_t& c:name)c=static_cast<wchar_t>(towupper(c));
-        std::uint64_t hash=0;
-        unsigned char head[0x18]={};
-        if(FILE* f=nullptr;!_wfopen_s(&f,(dir+fd.cFileName).c_str(),L"rb") && f) {
-            if(fread(head,1,sizeof head,f)==sizeof head)std::memcpy(&hash,head+0x10,8);
-            fclose(f);
-        }
-        files[name]=hash;
-    } while(FindNextFileW(h,&fd));
-    if(h!=INVALID_HANDLE_VALUE)FindClose(h);
-    std::uint64_t v=1469598103934665603ull;
-    const auto mix=[&v](const void* p,std::size_t n) {
-        for(std::size_t i=0;i<n;++i){v^=static_cast<const unsigned char*>(p)[i];v*=1099511628211ull;}
-    };
-    for(const auto& e:files) {
-        mix(e.first.data(),e.first.size()*sizeof(wchar_t));
-        mix(&e.second,8);
-    }
-    if(streamed)mix(&streamed,8);
-    return files.empty() && !streamed ? 0 : (v ? v : 1);
-}
+std::uint64_t ComputeFingerprint() { return mapdata::Fingerprint(GameDir()+L"\\Mods\\MAP\\",StreamWorldDataFingerprint(GameDir().c_str()),EDF6_VOXEL_RULES); }
 std::atomic<std::uint64_t> fingerprint{0};
 std::atomic<bool> fingerprintComputed{false};
 }  // namespace
@@ -2395,15 +2354,68 @@ void scars::InView(const float* view,const float* proj,Visible& out) {
     for(const auto& entry:scarPatches)if(frustum.Contains(*entry.second))out.push_back(entry.second);
 }
 
-bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept {
-    const auto ground=std::atomic_load(&buildingGround);
-    if(!ground)return false;
-    const auto* candidates=ground->index.Terrain(x,z);
-    if(!candidates)return false;
-    AcquireSRWLockShared(&placeLock);
-    const int sampled=FoundationAt(*ground->map,{x,y,z},y,*candidates,&height);
-    ReleaseSRWLockShared(&placeLock);
-    return sampled>=0;
+namespace {
+// Whether the piece of the placement's meshes over a model (x, z) is turned off (CloseGround): its field holds there.
+bool ClosedOver(const Placed& p,float x,float z) noexcept {
+    if(p.undo.instances.empty())return false;
+    for(const Placed::GroundInstance& g:p.ground)
+        if(x>=g.box[0] && x<=g.box[2] && z>=g.box[1] && z<=g.box[3] && p.undo.instances.count(g.inst))return true;
+    return false;
+}
+// Every ground piece there is over a point, `see`n with its heights there (world y). The game thread, placeLock held: a piece nobody has
+// dug or asked yet is looked up now. How far it got with the one it got farthest with.
+template<class See> GroundKnown GroundOver(const std::shared_ptr<GroundPieces>& ground,float x,float z,See see) noexcept {
+    const auto* const over=ground ? ground->index.At(x,z) : nullptr;
+    GroundKnown is=GroundKnown::nowhere;
+    if(!over)return is;
+    const auto got=[&](GroundKnown v) { is=(std::max)(is,v); };
+    for(const auto id:*over) {
+        const auto& in=ground->map->instances[id];
+        if(x<in.wlo[0] || x>in.whi[0] || z<in.wlo[2] || z>in.whi[2])continue;
+        got(GroundKnown::unread);
+        const auto it=placed.find(id);
+        if(it==placed.end() || it->second.d.get()!=ground->map.get() || !Levelled(it->second))continue;
+        const Placed& p=it->second;
+        const float w[]={x,0,z};float local[3]{},surface=0;
+        ToModel(p.m,w,local);
+        got(GroundKnown::bare);
+        buildingground::Heights h{};
+        if(!HeightsAt(p,local[0],local[2],h))continue;
+        // The field runs on under what is no ground of the piece: where its meshes are at hand they say.
+        if(p.layers) {
+            if(!Surface(p,local[0],local[2],&surface))continue;
+            got(GroundKnown::below);
+            if(!buildingground::Standing(surface,h,kFieldMismatch,ClosedOver(p,local[0],local[2]),h))continue;
+        }
+        got(GroundKnown::level);
+        see(buildingground::Heights{h.original+p.m[13],h.current+p.m[13]});
+    }
+    return is;
+}
+}  // namespace
+
+void TerrainBuildingGround(float y,GroundPoint* points,std::size_t count) noexcept {
+    constexpr float kReach=4;       // m the ground may lie over or under what stands on it, across its foot
+    const auto ground=std::atomic_load(&groundPieces);
+    AcquireSRWLockExclusive(&placeLock);
+    for(GroundPoint* p=points;p<points+count;++p) {
+        bool any=false;
+        const GroundKnown is=GroundOver(ground,p->x,p->z,[&](buildingground::Heights h){
+            if(!buildingground::Layer(y,kReach,h,any,p->height))return;
+            any=true;
+            p->dug=h.current<h.original-terraindig::kVoxelHeight*0.5f;
+        });
+        p->is=any ? GroundKnown::yes : is;
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+}
+bool TerrainGroundUnder(float x,float z,float low,float high,float& height) noexcept {
+    bool any=false;
+    const auto ground=std::atomic_load(&groundPieces);
+    AcquireSRWLockExclusive(&placeLock);
+    GroundOver(ground,x,z,[&](buildingground::Heights h){ if(h.current>=low && h.current<=high && (!any || h.current>height)){height=h.current;any=true;} });
+    ReleaseSRWLockExclusive(&placeLock);
+    return any;
 }
 static int QuerySurface(float x,float z,float y,bool strict,float* original=nullptr) noexcept {
     const auto d=CurrentDestruct();
@@ -2526,7 +2538,7 @@ bool InstallTerrainDestruct() noexcept {
                        edf::RedirectCall(image+kBvmSite,image+kPreload,reinterpret_cast<void*>(&PreloadHook),changed);
     const bool area=preload && InstallArea();   // last: nothing is heard before the rest is in
     installed=area;
-    if(area)Log("HOOK building structures=%d",InstallBuildingStructure(&CurrentDestruct));
+    if(area)Log("HOOK building structures=%d",InstallBuildingStructure());
     if(area)terrainprops::Install();   // the props a crater takes; without it they stay (logged)
     grassHook=area && Matches(kGrassSubmitSite-sizeof kGrassArgs,kGrassArgs,sizeof kGrassArgs) &&
         edf::RedirectCall(image+kGrassSubmitSite,image+kGrassSubmit,reinterpret_cast<void*>(&GrassSubmitHook),changed);
@@ -2677,9 +2689,7 @@ void TakeProps() noexcept {
 
 void TerrainDestructSceneOver() noexcept {
     changedFloors.clear();
-    if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
-    buildingnet::Clear();
-    ResetBuildingMotion(true);
+    ResetBuildingWrecks();
     scorch::Scene(false);
     if(!installed)return;
     RestoreAll("scene over");
@@ -2693,9 +2703,7 @@ void TerrainDestructSceneOver() noexcept {
 
 void ResetTerrainDestruct() noexcept {
     changedFloors.clear();
-    if(auto g=std::atomic_load(&buildingGround))g->index.Reset();
-    buildingnet::Clear();
-    ResetBuildingMotion(true);
+    ResetBuildingWrecks();
     scorch::Scene(true);
     AcquireSRWLockExclusive(&heardLock);
     heard.clear();seen.clear();melts.clear();muted.clear();
@@ -2714,7 +2722,6 @@ void ResetTerrainDestruct() noexcept {
 }
 
 void TerrainDestructTick() noexcept {
-    BuildingMotionTick();
     scorch::Tick();
     if(!installed){DebugKey();DesyncKey();return;}   // a press says why nothing digs
     // What leaving pieces left in Havok, put back before anything digs again.
@@ -2746,9 +2753,6 @@ void TerrainDestructTick() noexcept {
         StreamWorldFarShells(!refused);   // the shells taken over past the window: their craters, when they would have landed
         blasts.clear();melted.clear();
     }
-    const auto buildingRun=node.Book().Of();
-    if(!refused && buildingRun.data==env.Data())buildingnet::Tick(buildingRun.data,buildingRun.run);
-    else buildingnet::Suspend();
     // The room's check holding again mid-mission (the host: a member that held it read right, or left): the guests
     // missed nothing dug (the host dug nothing meanwhile) but hellos it dropped meanwhile; a round now hands every guest
     // the run and the dug pieces, and one that lacks some asks for their grids (terrain_destruct_net.h).
@@ -2759,18 +2763,10 @@ void TerrainDestructTick() noexcept {
     BringAll();
     RefreshGrass();
     PublishRedrawn();
-    const auto foundation=std::atomic_load(&buildingGround);
-    const bool hostGround=foundation && OnlineHostOnly() && !refused && Cfg().terrainDestruction;
-    if(hostGround) {
-        const double stop=NowMs()+0.2;
-        for(unsigned i=0;i<64 && NowMs()<stop;++i)
-            if(!foundation->index.Sample([&](auto a,float grade,const auto& candidates){return FoundationAt(*foundation->map,a,grade,candidates);}))break;
-    }
     ReleaseSRWLockExclusive(&placeLock);
     TakeProps();
-    for(const auto& r:changedFloors)WakeBuildingFloor(r.x0,r.z0,r.x1,r.z1);
+    for(const auto& r:changedFloors)voxel::OnGroundChanged(r.x0,r.z0,r.x1,r.z1);
     changedFloors.clear();
-    if(hostGround)foundation->index.Deliver(4,&ApplyBuildingGroundChange);
     // The host's hash round: its run (even with nothing dug) and each dug piece's (seq, hash) to every guest, which
     // takes the run (a new one: its pieces whole) and asks for the grid of a piece that differs or that it lacks. The
     // first right after the mission's start, then every ini TerrainDestructHashSeconds (0: that first alone).

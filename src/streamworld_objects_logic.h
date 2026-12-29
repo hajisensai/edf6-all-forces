@@ -21,7 +21,7 @@ constexpr int kMostBuildings=16;
 constexpr int kStemMax=48;
 constexpr int kRounds=2;          // spawn, despawn, spawn again, despawn (unknown 3)
 constexpr int kMostRow=6;         // models in a row (Request::row)
-constexpr int kMostParts=16;      // parts of one model (a generated building: one per slab, `<stem>_sK`)
+constexpr int kMostParts=16;      // parts of one model (a generated building: `<stem>_sK`)
 struct Request {
     int n=4;                      // buildings a model
     float d=200.0f;               // metres ahead of the player, the grid's centre
@@ -31,11 +31,6 @@ struct Request {
     float durability=50.0f;       // def +0x18 of the spawned buildings
     float damage=100000.0f,radius=8.0f;   // the area hit on building 0 of each model's first round
     float hitY=3.0f;              // its centre's height over building 0's ground point
-    // Building 0 registered with the storey collapse (a generated building of storeys): the hit instead, inside its lowest
-    // storey (the generator's are 3 m and more: the sphere's top at sy + sr stays under the next one). A blast under 3 m
-    // carries no "break buildings" flag (GDI +0x60 bit 0, set at 0x2320FF only from radius 3), and an ordinary building
-    // (class 1, not in 0x1268C1's mask 0x74) takes no durability from it, natively and in the plugin: sr is 3 m and more.
-    float storeyRadius=3.2f,storeyHitY=-0.5f;
     char stemB[kStemMax]="ksm_ym_parkbridge01";
     int stemBParts=0;             // stemB's part count: 0 = one part named by the stem (a stock model), N = slab parts `<stemB>_s0..`
     // The extra resource pack (src/map_packs.h: Mods/MAP/<pack>.MAC / .RAB / .MAD / .IDX) model b's names are expected
@@ -52,8 +47,8 @@ struct Request {
     int rowCount=0;
     char rowStem[kMostRow][kStemMax]{};
     float rowYaw[kMostRow]{};
-    // Slot i's part count: 0 = one part named by the stem itself (StemNames, a stock model); N = N slab parts
-    // `<stem>_s0 .. <stem>_s{N-1}` (SlabNames, a generated building: the pack's buildings.json lists them), no LOD.
+    // Slot i's part count: 0 = one part named by the stem itself (StemNames, a stock model); N = N parts
+    // `<stem>_s0 .. <stem>_s{N-1}` (PartNames), no LOD.
     int rowParts[kMostRow]{};
     // With a row: model b's first round photographed from a fixed view of each slot (ShotView) before the placement,
     // once placed and once building 0 was hit, the buildings' tops surveyed by rays from above each time (SurveyChar).
@@ -148,12 +143,6 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
         } else if(detail::Key(tok,klen,"r")) {
             if(!detail::Number(v,vlen,x) || x<0.5 || x>100.0){*why="r is 0.5..100 m";return false;}
             r.radius=static_cast<float>(x);
-        } else if(detail::Key(tok,klen,"sr")) {
-            if(!detail::Number(v,vlen,x) || x<3.0 || x>100.0){*why="sr is 3..100 m (a smaller blast breaks no building)";return false;}
-            r.storeyRadius=static_cast<float>(x);
-        } else if(detail::Key(tok,klen,"sy")) {
-            if(!detail::Number(v,vlen,x) || x<-10.0 || x>200.0){*why="sy is -10..200 m";return false;}
-            r.storeyHitY=static_cast<float>(x);
         } else if(detail::Key(tok,klen,"models")) {
             r.modelA=r.modelB=false;
             for(std::size_t i=0;i<vlen;++i) {
@@ -204,34 +193,7 @@ inline bool ParseRequest(const char* text,Request& out,const char** why) noexcep
     return true;
 }
 
-// The probe's storeys file, Mods/MAP/<pack>.STOREYS (tools/swobj_pack.py storeys_file): the storey structure of each
-// generated building of the pack, so the storey collapse (building_structure_runtime.cpp) takes the probe's buildings as
-// it takes the laid-out props (streamworld_props.h StreamPropProbeAdd). "SWST", u32 version, u32 count, then per model
-// char stem[kStemMax] (NUL-padded) + u32 bytes + its structure (pylib/streamworld_props.py storey_structure, every part
-// of kind 0: the probe's parts are, Run's model b). Little-endian.
-constexpr std::uint32_t kStoreysVersion=1,kStoreysMost=1u<<20;
-enum class Storeys : std::uint8_t { kFound,kNone,kBad };
-inline Storeys FindStoreys(const unsigned char* data,std::size_t size,const char* stem,std::size_t& at,std::uint32_t& bytes) noexcept {
-    const auto u32=[&](std::size_t o){std::uint32_t v;std::memcpy(&v,data+o,4);return v;};
-    if(!data || size<12 || size>kStoreysMost || std::memcmp(data,"SWST",4)!=0 || u32(4)!=kStoreysVersion)return Storeys::kBad;
-    const std::uint32_t count=u32(8);
-    std::size_t o=12;
-    Storeys found=Storeys::kNone;
-    for(std::uint32_t i=0;i<count;++i) {
-        if(size-o<static_cast<std::size_t>(kStemMax)+4)return Storeys::kBad;
-        const char* name=reinterpret_cast<const char*>(data+o);
-        const void* nul=std::memchr(name,0,kStemMax);
-        if(!nul)return Storeys::kBad;
-        const std::uint32_t n=u32(o+kStemMax);
-        o+=static_cast<std::size_t>(kStemMax)+4;
-        if(size-o<n)return Storeys::kBad;
-        if(found==Storeys::kNone && std::strcmp(name,stem)==0){at=o;bytes=n;found=Storeys::kFound;}
-        o+=n;
-    }
-    return o==size ? found : Storeys::kBad;
-}
-
-// The hit on building 0 photographed as it goes (streamworld_objects.cpp BurstStep, pylib/building_shots.py collapse):
+// The hit on building 0 photographed as it goes (streamworld_objects.cpp BurstStep, pylib/building_shots.py fall):
 // a photo this long after it, each logged as a shot of this label.
 constexpr int kBurstShots=3;
 constexpr std::uint64_t kBurstMs[kBurstShots]={500,1000,2000};
@@ -311,8 +273,7 @@ inline void GridPoint(int i,int n,float spacing,float* across,float* along) noex
 }
 
 // The record numbers (docs/streamworld-objects-re.md §2): `local` is what 0x1169B0 is given (the fragment's own
-// index: at or past the map's record count, so building_structure_runtime's Find(Preload +0x3C) has no entry and the
-// object stays on the stock destruction path); `external` goes to cinfo +0x58 -> MapObject +0x1A8 (0xEC160's hkai
+// index: at or past the map's record count, so no stock lookup by record finds it); `external` goes to cinfo +0x58 -> MapObject +0x1A8 (0xEC160's hkai
 // obstacle lookup misses it: never a stock record number).
 constexpr std::uint32_t kExternalFlag=0x40000000u;
 inline std::uint32_t LocalIndex(std::uint32_t stockRecords,int slot) noexcept { return stockRecords+static_cast<std::uint32_t>(slot); }
@@ -480,9 +441,9 @@ inline void StemNames(const char* stem,Part& p,bool lod=true) noexcept {
     p.f2C=0.0f;
 }
 
-// The part names of slab k of a generated building (tools/worldmap_buildings.py: one part a storey slab, `<stem>_sK`):
+// The names of part k of a model of several, `<stem>_sK`:
 // the same suffixes, no LOD (the far group draws the building from afar; docs/streamworld-buildings.md).
-inline void SlabNames(const char* stem,int k,Part& p) noexcept {
+inline void PartNames(const char* stem,int k,Part& p) noexcept {
     char name[kStemMax+8];
     std::snprintf(name,sizeof name,"%s_s%d",stem,k);
     StemNames(name,p,false);
@@ -537,8 +498,6 @@ struct ModelStats {
     bool damaged=false,destroyed=false;   // building 0 took the area hit / its destroyed flag set
     float hpBefore=NAN,hpAfter=NAN;
     long stockDestroyedBefore=-1,stockDestroyedAfter=-1;   // stock map objects (MapMgr +0x140) with +0x188 set
-    std::size_t runtimeParts=0;          // building_structure_runtime's BuildingModelParts(local): 0 = native path
-    std::size_t storeys=0;               // building 0's parts registered with the storey collapse (0: none asked for)
 };
 // The rays that say something of the round's was left in after its release: not building 0's once it was hit. What it
 // broke into are the native's CrashModel pieces, no part of the Preload, on the building layer for their own lifetime.
@@ -599,16 +558,13 @@ inline const char* VerdictU3(const ModelStats* models,int count) noexcept {
     }
     return any ? "clean" : "no_run";
 }
-// U4: the hit building took it, no stock map object went with it, and it went the way it was registered: by the storey
-// collapse with every one of its parts, or (no storeys) the stock way with the runtime kept off it.
+// U4: the hit building took it and no stock map object went with it.
 inline const char* VerdictU4(const ModelStats* models,int count) noexcept {
     bool any=false;
     for(int m=0;m<count;++m) {
         const ModelStats& s=models[m];
         if(!s.asked || s.notInPack || !s.damaged)continue;
         if(s.stockDestroyedAfter!=s.stockDestroyedBefore)return "stock_hit";
-        if(s.storeys==0 && s.runtimeParts!=0)return "runtime_took_it";
-        if(s.runtimeParts!=s.storeys)return "runtime_missed_it";
         if(!(s.hpAfter<s.hpBefore) && !s.destroyed)return "no_damage";
         any=true;
     }

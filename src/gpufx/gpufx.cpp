@@ -172,9 +172,11 @@ Renderer renderer;
 ComPtr<ID3D11DeviceContext> worldContext;
 bool flipGiven=false;
 const void* currentView=nullptr;
-bool inWorld=false,observed=false;
+bool inWorld=false;
 ComPtr<ID3D11Texture2D> observedDepth;
 unsigned observedFormat=0;
+ComPtr<ID3D11Texture2D> observedIds;    // the opaque pass's fifth target (g_viewXYZ_id, docs/voxel-render-re.md "The blast's mark")
+unsigned observedIdsFormat=0;
 // The GPU particles' frame as this thread has it: the records not yet applied (kept until a Draw ran them), the rest
 // copied from the published frame each view.
 std::unique_ptr<RecordBacklog> renderRecords;
@@ -1369,7 +1371,11 @@ const unsigned char kDrsLightPushImplSig[]={0x48,0x8B,0xC4,0x48,0x83,0xEC,0x68,0
 using WorldPass1Fn=void(__fastcall*)(void*,void*,const void*);
 using DrsLightPushFn=void(__fastcall*)(void*,void*,const float*,float,const float*,float,float);
 
-void __fastcall WorldPass1LightsHook(void* sys,void* ctx,const void* view) noexcept {
+void ObserveOpaque(ID3D11DeviceContext* context) noexcept;
+
+// Every view passes here with the opaque pass's targets still bound, whatever was in it: a map alone draws no model's mesh.
+void __fastcall WorldPass1Hook(void* sys,void* ctx,const void* view) noexcept {
+    if(view && view==currentView && ctx)ObserveOpaque(At<ID3D11DeviceContext*>(ctx,8));
     reinterpret_cast<WorldPass1Fn>(image+kWorldPass1Fn)(sys,ctx,view);
     if(!optLights.load(std::memory_order_relaxed) || !view)return;
     __try {
@@ -1396,7 +1402,7 @@ bool InstallLights() noexcept {
        !Matches(kDrsLightPush,kDrsLightPushSig,sizeof(kDrsLightPushSig)) ||
        !Matches(kDrsLightPushImpl,kDrsLightPushImplSig,sizeof(kDrsLightPushImplSig)))return false;
     bool changed=false;
-    return RedirectCall(image+kWorldPass1Call,image+kWorldPass1Fn,reinterpret_cast<void*>(&WorldPass1LightsHook),changed);
+    return RedirectCall(image+kWorldPass1Call,image+kWorldPass1Fn,reinterpret_cast<void*>(&WorldPass1Hook),changed);
 }
 Rng contactRng{0xA52EDC1u};
 constexpr std::size_t kCollapseQueueMost=64;
@@ -2557,7 +2563,7 @@ bool Install() noexcept {
                 kTrailLocusSite,kTrailEmitSite,trailsInstalled ? "hooked" : "not as expected; trails stay stock");
             lightsHooked=InstallLights();
             Log("GPUFX dynamic clustered point lights EDF+%X -> EDF+%X: %s",kWorldPass1Call,kDrsLightPush,
-                lightsHooked ? "hooked" : "not as expected; lights stay stock");
+                lightsHooked ? "hooked" : "not as expected; lights stay stock, and no soot is drawn");
         }
         PublishOptions();
     } __except(EXCEPTION_EXECUTE_HANDLER) {Log("GPUFX profile fault; stock particles untouched");ok=false;}
@@ -2788,24 +2794,31 @@ void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
         simRefusedLogged=false;
     }
     nativepool::Begin(context);
-    currentView=view;inWorld=MainView(view);observed=false;
+    currentView=view;inWorld=MainView(view);
     D3D11_VIEWPORT area{};
     UINT n=1;
     if(inWorld && context)context->RSGetViewports(&n,&area);
     const continuous::ViewKey key{context,view,area.TopLeftX,area.TopLeftY,area.Width,area.Height};
     BeginContinuousLaserView(key,inWorld && n==1 && optEnabled.load(std::memory_order_relaxed));
     if(inWorld)std::memcpy(splitView,static_cast<const unsigned char*>(view)+0x20,sizeof(splitView));
-    observedDepth.Reset();observedFormat=0;fade.copiedThisWorld=false;
+    observedDepth.Reset();observedFormat=0;observedIds.Reset();observedIdsFormat=0;fade.copiedThisWorld=false;
     litCapture.Reset();
     ClearCollected();
     if(inWorld && optProbe.load(std::memory_order_relaxed))stockProfile.ViewBegins(context);
 }
 
-void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
-    if(!inWorld || observed || pass!=1 || !context)return;
-    observed=true;
+namespace {
+void ObserveOpaque(ID3D11DeviceContext* context) noexcept {
+    if(!inWorld || !context)return;
     ComPtr<ID3D11DepthStencilView> dsv;
-    context->OMGetRenderTargets(0,nullptr,&dsv);
+    ID3D11RenderTargetView* drawnTo[5]{};
+    context->OMGetRenderTargets(5,drawnTo,&dsv);
+    if(drawnTo[4]) {
+        D3D11_RENDER_TARGET_VIEW_DESC r{};drawnTo[4]->GetDesc(&r);
+        ComPtr<ID3D11Resource> res;drawnTo[4]->GetResource(&res);
+        if(r.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D && r.Texture2D.MipSlice==0 && SUCCEEDED(res.As(&observedIds)))observedIdsFormat=static_cast<unsigned>(r.Format);
+    }
+    for(ID3D11RenderTargetView* const t:drawnTo)if(t)t->Release();
     if(!dsv)return;
     D3D11_DEPTH_STENCIL_VIEW_DESC d{};dsv->GetDesc(&d);
     if(d.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice!=0)return;
@@ -2814,7 +2827,6 @@ void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept {
     observedFormat=static_cast<unsigned>(d.Format);
 }
 
-namespace {
 struct PackStats { unsigned jobs=0,ready=0,views=0,direct=0;double wait=0; };
 PackStats packs;
 void PackNative() {
@@ -2988,8 +3000,16 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             if(nb.geom>=0 && static_cast<std::size_t>(nb.geom)<efsGeoms.size())std::memcpy(b.efsFetch,efsGeoms[nb.geom].strip,sizeof(b.efsFetch));
             batches.push_back(b);
         }
-        if(!renderShapes.empty()) {
-            Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data();b.count=static_cast<int>(renderShapes.size());b.sorted=true;
+        // Soot is on the scene's own surfaces: under every particle, the other shapes last.
+        const auto soots=std::stable_partition(renderShapes.begin(),renderShapes.end(),[](const ShapePrim& s) { return s.type==static_cast<std::uint32_t>(ShapeType::soot); });
+        const std::size_t sooty=static_cast<std::size_t>(soots-renderShapes.begin());
+        if(sooty) {
+            Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data();b.count=static_cast<int>(sooty);b.sorted=false;b.soot=true;
+            batches.insert(batches.begin(),b);
+            vp.ids=observedIds.Get();vp.idsFormat=observedIdsFormat;
+        }
+        if(sooty<renderShapes.size()) {
+            Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data()+sooty;b.count=static_cast<int>(renderShapes.size()-sooty);b.sorted=true;
             batches.push_back(b);
         }
         Stats st{};
@@ -2999,6 +3019,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         laser.submitted=continuous::Submitted(drew,beforeLasers,renderShapes.size(),st.shapesDrawn);
         laser.idle=beforeLasers==renderShapes.size() && depth.Get()!=nullptr;
+        if(sooty && drew)shapes::SootDrawn(st.sootMs,observedIds!=nullptr);
         if(drew){Calibrate(st,vp);lastTargetPixels=static_cast<unsigned>(st.viewport[2]*st.viewport[3]);}
         // Applied: gone; else kept (merged with the next frame's) for the next Draw that runs.
         if(st.simulated)renderRecords->Drop();

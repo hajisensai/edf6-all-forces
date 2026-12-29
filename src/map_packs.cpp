@@ -21,6 +21,7 @@
 // member, handed back as an entry whose +8 is the member's data (what 0x11708E reads of a 0x18F720 hit).
 #include "map_packs.h"
 #include "streamworld_packs.h"   // before Windows.h: std::min in its headers
+#include "map_pack_names.h"      // Windows.h
 #include "edf41classes.h"        // AtGameShutdown
 #include "edf_layout.h"
 #include "memory.h"
@@ -136,12 +137,7 @@ bool hooked=false;
 struct Known { char name[kNameMost+1]{}; };
 std::vector<Known> known;
 std::size_t always=0;           // the first of them: every map's (the rest are the loaded place's, PlacePacks)
-// Keyed by the name ASCII-folded to lower case: the cache lookup 0x18DD30 matches regardless of case (a stock record asks
-// for ktg_yy_tvtower.mdb, the stock RAB's member is ktg_yy_TVTower.mdb), so the index must too.
-std::unordered_map<std::wstring,int> byName[4];
-void FoldCase(std::wstring& s) noexcept {
-    for(wchar_t& c:s)if(c>=L'A' && c<=L'Z')c=static_cast<wchar_t>(c-L'A'+L'a');
-}
+Names byName;
 
 // Leases (Ensure): the pack ids one caller's names asked for.
 constexpr int kLeases=64;
@@ -468,20 +464,10 @@ void PutBack(unsigned site,unsigned stock) noexcept {
 }
 
 // --- the indexes ---
-bool KindOf(const char* word,std::size_t n,Kind& out) noexcept {
-    static const struct { const char* word; Kind kind; } kWords[]={{"mb",Kind::kModel},{"hkt",Kind::kCollision},{"tex",Kind::kTexture},
-                                                                    {"mac",Kind::kMember}};
-    for(const auto& w:kWords) {
-        if(std::strlen(w.word)==n && std::strncmp(w.word,word,n)==0){out=w.kind;return true;}
-    }
-    return false;
-}
-constexpr char kIndexMagic[]="EDF6 map pack index 1";
-
 enum class IndexRead { kPack, kOther, kSkipped };
 
 // One <name>.IDX read (docs/streamworld-objects-re.md §5.7): its names filed under its pack. kOther (not logged): the
-// file does not start with kIndexMagic, an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
+// file is not a pack index (Names::IsIndex), an .IDX of another format sharing the folder (the texture pool's _SHARED.IDX,
 // src/texture_pool.cpp), not a pack and none of this service's business. kSkipped (logged): a pack index whose pack
 // files are not all there or whose lines are bad. Throws only std::bad_alloc (ReadIndexes catches it).
 IndexRead ReadIndex(const wchar_t* path,const char* pack) {
@@ -496,9 +482,8 @@ IndexRead ReadIndex(const wchar_t* path,const char* pack) {
         ok=ReadFile(f,text.data(),static_cast<DWORD>(text.size()),&got,nullptr) && got==text.size();
     }
     CloseHandle(f);
-    const std::size_t magic=sizeof kIndexMagic-1;
     if(!ok){Log("MAPPACK index %s skipped: cannot be read",pack);return IndexRead::kSkipped;}
-    if(text.compare(0,magic,kIndexMagic)!=0 || text.size()<=magic || text[magic]!='\n')return IndexRead::kOther;
+    if(!Names::IsIndex(text))return IndexRead::kOther;
     // Only a pack index is held to the pack-name rule (an .IDX of another format may be named anything).
     if(!NameOk(pack)){Log("MAPPACK index %s skipped: a pack name is [A-Za-z0-9_], at most 40",pack);return IndexRead::kSkipped;}
     for(const wchar_t* ext:{L"MAC",L"RAB",L"MAD"}) {
@@ -508,38 +493,15 @@ IndexRead ReadIndex(const wchar_t* path,const char* pack) {
     Known k;
     std::snprintf(k.name,sizeof k.name,"%s",pack);
     known.push_back(k);
-    int names=0,dups=0;
-    std::size_t at=magic+1;
-    while(at<text.size()) {
-        std::size_t end=text.find('\n',at);
-        if(end==std::string::npos)end=text.size();
-        const std::size_t tab=text.find('\t',at);
-        Kind kind{};
-        if(tab!=std::string::npos && tab<end && tab+1<end && KindOf(text.data()+at,tab-at,kind)) {
-            const int len=static_cast<int>(end-tab-1);
-            std::wstring name(static_cast<std::size_t>(len),L'\0');
-            const int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data()+tab+1,len,name.data(),len);
-            if(n>0) {
-                name.resize(static_cast<std::size_t>(n));
-                FoldCase(name);
-                auto& map=byName[static_cast<int>(kind)];
-                const auto [it,fresh]=map.emplace(std::move(name),id);
-                if(fresh)++names;
-                else if(it->second!=id) {
-                    if(dups++==0)Log("MAPPACK index %s: %ls is %s's already (the first index read answers it)",pack,it->first.c_str(),known[static_cast<std::size_t>(it->second)].name);
-                }
-            }
-        } else if(end>at) {
-            Log("MAPPACK index %s: a line not \"<mb|hkt|tex|mac>\\t<name>\" at byte %zu: the index skipped",pack,at);
-            for(auto& map:byName) {
-                for(auto it=map.begin();it!=map.end();)it=it->second==id ? map.erase(it) : std::next(it);
-            }
-            known.pop_back();
-            return IndexRead::kSkipped;
-        }
-        at=end+1;
+    const Names::Taken got=byName.Take(text,id,[&](const wchar_t* name,int whose) {
+        Log("MAPPACK index %s: %ls is %s's already (the first index read answers it)",pack,name,known[static_cast<std::size_t>(whose)].name);
+    });
+    if(!got.ok) {
+        Log("MAPPACK index %s: a line not \"<mb|hkt|tex|mac>\\t<name>\" at byte %zu: the index skipped",pack,got.badAt);
+        known.pop_back();
+        return IndexRead::kSkipped;
     }
-    Log("MAPPACK index %s names=%d duplicates=%d",pack,names,dups);
+    Log("MAPPACK index %s names=%d duplicates=%d",pack,got.names,got.twice);
     return IndexRead::kPack;
 }
 
@@ -564,7 +526,7 @@ std::set<std::string> ListedPacks(const wchar_t* folder) {
 void ReadIndexes() noexcept {
     try {
         known.clear();
-        for(auto& map:byName)map.clear();
+        byName.Clear();
         wchar_t folder[MAX_PATH],pattern[MAX_PATH];
         if(!PackFolder(folder) || _snwprintf_s(pattern,_TRUNCATE,L"%ls\\*.IDX",folder)<0)return;
         WIN32_FIND_DATAW fd;
@@ -590,7 +552,7 @@ void ReadIndexes() noexcept {
             known.size(),others,listed.size());
     } catch(...) {
         known.clear();always=0;
-        for(auto& map:byName)map.clear();
+        byName.Clear();
         Log("MAPPACK indexes dropped: out of memory reading them");
     }
 }
@@ -603,11 +565,7 @@ bool OfPlace(const char* name) noexcept {
 
 int PackIndexOf(Kind kind,const wchar_t* name) noexcept {
     try {
-        const auto& map=byName[static_cast<int>(kind)];
-        std::wstring key(name ? name : L"");
-        FoldCase(key);
-        const auto it=map.find(key);
-        return it==map.end() ? -1 : it->second;
+        return byName.Of(kind,name);
     } catch(...) {
         return -1;
     }
@@ -686,9 +644,7 @@ void PlacePacks(const std::vector<std::string>& packNames) noexcept {
     if(!hooked)return;
     try {
         if(known.size()>always) {
-            for(auto& map:byName) {
-                for(auto it=map.begin();it!=map.end();)it=static_cast<std::size_t>(it->second)>=always ? map.erase(it) : std::next(it);
-            }
+            byName.DropFrom(static_cast<int>(always));
             known.resize(always);
         }
         for(Pack& p:packs)p.kept=false;   // another place's: closed as any other now

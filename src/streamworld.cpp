@@ -71,6 +71,7 @@
 #include "thread_watch.h"
 #include "heap_census.h"
 #include "heap_trace.h"
+#include "voxel_runtime.h"
 #include "world.h"
 #include <Windows.h>
 #include <malloc.h>
@@ -963,6 +964,12 @@ void PutBackAll(const char* why) noexcept {
 }
 
 // --- the edits ---------------------------------------------------------------------------------------------------------
+// The voxel buildings over it look whether they still stand on something (queued there: any lock may be held here).
+void TellDug(const sw::Event& e) noexcept {
+    const auto at=[](double v,double o) noexcept { return static_cast<float>(v-o); };
+    voxel::OnGroundChanged(at(e.x-e.radius-sw::kCell,origin.x),at(e.z-e.radius-sw::kCell,origin.z),
+                           at(e.x+e.radius+sw::kCell,origin.x),at(e.z+e.radius+sw::kCell,origin.z));
+}
 // One event applied (the future room's path too: the host numbers, every machine applies in its order): the table copied
 // on write (the worker builds from the copy it was handed), and every block it reaches rebuilt.
 bool ApplyEvent(const sw::Event& e) noexcept {
@@ -970,6 +977,7 @@ bool ApplyEvent(const sw::Event& e) noexcept {
     auto next=std::make_shared<sw::Edits>(*edits);
     if(!next->Apply(e))return false;
     edits=std::move(next);
+    TellDug(e);
     for(int s=0;s<poolCount;++s) {
         if(!planSlots[static_cast<std::size_t>(s)].used)continue;
         const sw::BlockKey& k=planSlots[static_cast<std::size_t>(s)].key;
@@ -986,6 +994,8 @@ bool ApplyEvent(const sw::Event& e) noexcept {
 void ReplaceEdits(const sw::Edits& all) noexcept {
     auto next=std::make_shared<sw::Edits>(all);
     next->SetBase(edits->BaseTerrain());   // the ground is the map's, the table the room's
+    for(const auto& kv:edits->All())if(!next->Has(kv.first))TellDug(kv.second);
+    for(const auto& kv:next->All())if(!edits->Has(kv.first))TellDug(kv.second);
     edits=std::move(next);
     for(int s=0;s<poolCount;++s)
         if(planSlots[static_cast<std::size_t>(s)].used)Enqueue(s,planSlots[static_cast<std::size_t>(s)].key);
@@ -3593,6 +3603,19 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
 
 void StreamWorldSawDevice(void* d) noexcept { if(d)device.store(d,std::memory_order_release); }
 
+bool StreamWorldDugGround(float x,float z,float* height) noexcept {
+    if(!StreamWorldTakesBlasts())return false;
+    *height=static_cast<float>(sw::SurfaceY(*edits,origin.y,x+origin.x,z+origin.z)-origin.y);
+    return std::isfinite(*height);
+}
+bool StreamWorldDugIn(float lowX,float lowZ,float highX,float highZ) noexcept {
+    if(!StreamWorldTakesBlasts() || edits->Count()==0)return false;
+    const double x0=lowX+origin.x,z0=lowZ+origin.z,x1=highX+origin.x,z1=highZ+origin.z;
+    for(std::int32_t bx=sw::BlockIndex(x0);bx<=sw::BlockIndex(x1);++bx)for(std::int32_t bz=sw::BlockIndex(z0);bz<=sw::BlockIndex(z1);++bz)
+        if(const auto* const in=edits->EventsIn(sw::BlockKey{bx,bz}))
+            for(const sw::Event& e:*in)if(e.x+e.radius>=x0 && e.x-e.radius<=x1 && e.z+e.radius>=z0 && e.z-e.radius<=z1)return true;
+    return false;
+}
 bool StreamWorldTakesBlasts() noexcept { return livePhase.load(std::memory_order_acquire)==2; }
 
 void StreamWorldFarShells(bool dig) noexcept {

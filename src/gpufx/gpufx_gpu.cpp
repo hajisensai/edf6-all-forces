@@ -691,6 +691,7 @@ cbuffer ShapeFrame : register(b4) {
 struct Shape { float3 pos; uint type; float3 u; float soft; float3 v; float fade; float4 color; float4 core; float4 p; };
 StructuredBuffer<Shape> Shapes : register(t15);
 Texture2D<float4> SceneColor : register(t16);
+Texture2D<float4> SceneIds : register(t18);     // w: the object's id, 1 on the map
 static const float kShapePi = 3.14159265;
 
 struct SV {
@@ -723,7 +724,7 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.vpos=cv;
         return o;
     }
-    if (s.type == 8u) {
+    if (s.type == 8u || s.type == 11u) {
         // Bound the sphere by the projections of its view-space box; a sphere crossing the camera plane can
         // fill the view even when its centre is behind the camera. The pixel shader tests the actual shell.
         float radius=s.p.x;
@@ -1028,7 +1029,30 @@ float4 ShapeCrack(Shape s, SV i) {
 }
 
 )hlsl"
+#include "gpufx_soot.inc"
 R"hlsl(
+// Soot on the scene's own surface at this pixel (gpufx_soot.inc), where that is the map's: the stock's marks ask the same id.
+float3 SceneAt(float2 px) {      // the view's axes
+    float scene = SceneDistance(px);
+    float zv = Proj._34 < 0.0 ? -scene : scene;
+    float2 ndc = (px - ViewRect.xy) / ViewRect.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float cw = zv * Proj._34 + Proj._44;
+    return float3((ndc.x * cw - zv * Proj._31 - Proj._41) / Proj._11, (ndc.y * cw - zv * Proj._32 - Proj._42) / Proj._22, zv);
+}
+float3 SceneStep(float3 at, float2 px, float2 way) {      // to the neighbour on the same surface: the nearer in depth of the two
+    float3 a = SceneAt(px + way) - at, b = at - SceneAt(px - way);
+    return abs(a.z) < abs(b.z) ? a : b;
+}
+float4 ShapeSoot(Shape s, SV i) {
+    if ((uint)(SceneIds.Load(int3(i.pos.xy, 0)).w + 0.5) != 1u) discard;
+    float3 at = SceneAt(i.pos.xy);
+    float3 d = mul(float4(at - i.centre.xyz, 0.0), InvView).xyz;
+    float3 n = mul(float4(cross(SceneStep(at, i.pos.xy, float2(1, 0)), SceneStep(at, i.pos.xy, float2(0, 1))), 0.0), InvView).xyz;
+    float pixel = 2.0 * abs(at.z * Proj._34 + Proj._44) / (abs(Proj._22) * ViewRect.w);
+    float dark = SootDark(d, n / max(length(n), 1e-12), s.u, s.p.x, s.p.y, (uint)s.p.z, pixel) * s.fade;
+    if (dark <= 0.0) discard;
+    return float4(0.0, 0.0, 0.0, dark);
+}
 float4 ShapeShield(Shape s, SV i) {
     float2 ndc=(i.pos.xy-ViewRect.xy)/ViewRect.zw*float2(2.0,-2.0)+float2(-1.0,1.0);
     float z=Proj._34<0.0 ? -1.0 : 1.0;
@@ -1149,6 +1173,7 @@ float4 ShapePs(SV i) : SV_Target0 {
     if(s.type==10u)return HistoryPs(s,i);
     if(s.type==9u)return ShapeWater(s,i);
     if(s.type==8u)return ShapeShield(s,i);
+    if(s.type==11u)return ShapeSoot(s,i);
     [branch] if (s.type == 0u) o = ShapeGlow(s, i);
     else if (s.type == 1u) o = ShapeRune(s, i, aa);
     else if (s.type == 2u) o = ShapeBeam(s, i);
@@ -1332,11 +1357,15 @@ struct Renderer::Impl final {
         std::vector<ComPtr<ID3D11Query>> pipes;   // and a pipeline statistics query around each batch
         std::vector<unsigned char> bucket;
         int used=0;
-        bool pending=false;
+        ComPtr<ID3D11Query> sootBegin,sootEnd;   // around Batch::soot
+        bool soot=false,pending=false;
     };
     std::array<Timing,kQueries> timing;
     int timingNext=0;
-    float gpuMs=-1.0f;
+    float gpuMs=-1.0f,sootMs=-1.0f;
+    ComPtr<ID3D11Texture2D> idsOf;            // what idsView is of (ViewParams::ids)
+    ComPtr<ID3D11ShaderResourceView> idsView;
+    DXGI_FORMAT idsFormat=DXGI_FORMAT_UNKNOWN;
     double pixelsShaded=-1.0;   // the PS invocations of the same timed Draw
     std::array<float,Stats::kBuckets> bucketMs{-1.0f,-1.0f,-1.0f,-1.0f,-1.0f,-1.0f};
     std::array<double,Stats::kBuckets> bucketPixels{-1.0,-1.0,-1.0,-1.0,-1.0,-1.0};
@@ -1567,7 +1596,8 @@ struct Renderer::Impl final {
             qd.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
             if(FAILED(device->CreateQuery(&qd,&t.disjoint)))return false;
             qd.Query=D3D11_QUERY_TIMESTAMP;
-            if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)))return false;
+            if(FAILED(device->CreateQuery(&qd,&t.begin)) || FAILED(device->CreateQuery(&qd,&t.end)) ||
+               FAILED(device->CreateQuery(&qd,&t.sootBegin)) || FAILED(device->CreateQuery(&qd,&t.sootEnd)))return false;
             qd.Query=D3D11_QUERY_PIPELINE_STATISTICS;
             if(FAILED(device->CreateQuery(&qd,&t.pipeline)))return false;
         }
@@ -1678,6 +1708,18 @@ struct Renderer::Impl final {
         return true;
     }
 
+    // The scene's ids, read where they are: nothing writes that target between the opaque pass and the view's end.
+    ID3D11ShaderResourceView* Ids(ID3D11Texture2D* texture,DXGI_FORMAT format,const D3D11_TEXTURE2D_DESC& scene) noexcept {
+        if(texture==idsOf.Get() && format==idsFormat)return idsView.Get();
+        idsOf=texture;idsFormat=format;idsView.Reset();
+        if(!texture)return nullptr;
+        D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+        if(d.Width!=scene.Width || d.Height!=scene.Height || d.SampleDesc.Count!=1 || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE))return nullptr;
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=format;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
+        if(FAILED(device->CreateShaderResourceView(texture,&v,&idsView)))idsView.Reset();
+        return idsView.Get();
+    }
+
     void ResolveTiming(ID3D11DeviceContext* ctx) noexcept {
         for(auto& t:timing) {
             if(!t.pending)continue;
@@ -1703,6 +1745,12 @@ struct Renderer::Impl final {
                 }
             }
             if(!marksReady)continue;
+            if(t.soot) {
+                UINT64 from=0,to=0;
+                if(ctx->GetData(t.sootBegin.Get(),&from,sizeof(from),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
+                   ctx->GetData(t.sootEnd.Get(),&to,sizeof(to),D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)continue;
+                if(!dj.Disjoint && dj.Frequency && to>=from)sootMs=static_cast<float>(static_cast<double>(to-from)*1000.0/static_cast<double>(dj.Frequency));
+            }
             t.pending=false;
             if(t.used>1 && !dj.Disjoint)for(int k=0;k<Stats::kBuckets;++k)bucketMs[static_cast<std::size_t>(k)]=static_cast<float>(sum[static_cast<std::size_t>(k)]);
             if(t.used>1)bucketPixels=px;
@@ -1861,7 +1909,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         vp=D3D11_VIEWPORT{0.0f,0.0f,static_cast<float>(cd.Width),static_cast<float>(cd.Height),0.0f,1.0f};
     st.viewport[0]=vp.TopLeftX;st.viewport[1]=vp.TopLeftY;st.viewport[2]=vp.Width;st.viewport[3]=vp.Height;
     s.ResolveTiming(context);
-    st.gpuMs=s.gpuMs;st.pixelsShaded=s.pixelsShaded;
+    st.gpuMs=s.gpuMs;st.sootMs=s.sootMs;st.pixelsShaded=s.pixelsShaded;
     for(int k=0;k<Stats::kBuckets;++k){st.bucketMs[k]=s.bucketMs[static_cast<std::size_t>(k)];st.bucketPixels[k]=s.bucketPixels[static_cast<std::size_t>(k)];}
     if(cd.Width>=Impl::kLumaBlock && cd.Height>=Impl::kLumaBlock)s.SampleLuma(context,color.Get(),cd,vp);
     st.sceneLuma=s.sceneLuma;st.sceneLumaMax=s.sceneLumaMax;
@@ -1997,7 +2045,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
 
     Impl::Timing& timing=s.timing[static_cast<std::size_t>(s.timingNext)];
     const bool timed=!timing.pending;
-    if(timed)timing.used=0;
+    if(timed){timing.used=0;timing.soot=false;}
     const bool profiled=timed && view.profile && [&]() noexcept {
         // A mark a batch, one before the GPU particles' compute and the last one after.
         if(timing.marks.size()==static_cast<std::size_t>(kMaxBatches+2))return true;
@@ -2178,13 +2226,18 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 ID3D11ShaderResourceView* sv[]={s.shapeView.Get(),sceneCopied ? s.sceneView.Get() : nullptr};
                 context->VSSetShaderResources(15,1,sv);
                 context->PSSetShaderResources(15,2,sv);
+                ID3D11ShaderResourceView* const ids=batch.soot ? s.Ids(view.ids,static_cast<DXGI_FORMAT>(view.idsFormat),dd) : nullptr;
+                context->PSSetShaderResources(18,1,&ids);
                 context->VSSetShader(s.shapeVs.Get(),nullptr,0);
                 context->PSSetShader(s.shapePs.Get(),nullptr,0);
                 context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
                 if(depthBound!=s.noDepth.Get()){context->OMSetDepthStencilState(s.noDepth.Get(),0);depthBound=s.noDepth.Get();}
                 const int drawn=ranges[b].count;
                 st.bucketDrawn[0]+=drawn;
+                const bool sootTimed=batch.soot && timed && !timing.soot;
+                if(sootTimed)context->End(timing.sootBegin.Get());
                 timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+                if(sootTimed){context->End(timing.sootEnd.Get());timing.soot=true;}
                 st.drawn+=drawn;st.shapesDrawn+=drawn;++st.batches;
                 st.sceneColor=st.sceneColor || sceneCopied;
                 context->VSSetShader(s.vs.Get(),nullptr,0);

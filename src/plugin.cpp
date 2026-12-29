@@ -147,16 +147,6 @@ int ReadLanguage(int fallback) noexcept {
     Log("CONFIG Language=%ls unknown (auto%s): auto used",text,known);
     return i18n::kAuto;
 }
-// BuildingCollapseMode: shatter (0) / rigid (1); anything else is logged and shatter used.
-int ReadCollapseMode(int fallback) noexcept {
-    wchar_t text[32]{};
-    GetPrivateProfileStringW(L"VehicleCrew",L"BuildingCollapseMode",L"",text,32,iniPath);
-    if(!text[0])return fallback;
-    if(!_wcsicmp(text,L"shatter"))return 0;
-    if(!_wcsicmp(text,L"rigid"))return 1;
-    Log("CONFIG BuildingCollapseMode=%ls unknown (shatter / rigid): shatter used",text);
-    return 0;
-}
 bool ReadBool(const wchar_t* key,bool fallback) noexcept {
     return GetPrivateProfileIntW(L"VehicleCrew",key,fallback ? 1 : 0,iniPath)!=0;
 }
@@ -307,7 +297,6 @@ void LoadConfig() noexcept {
     // At once: the texts made while loading (PackContent's notes below) are in this language. The game's own language is read
     // live (GameTextLanguage: -1 until InstallHud has checked it, never cached here); the frame ticks follow it from then on.
     i18n::Use(i18n::Resolve(n.language,GameTextLanguage()));
-    n.buildingCollapseMode=ReadCollapseMode(n.buildingCollapseMode);
     {   // its hangar modules (dreadnought_deck.h module m): the installer builds the model by these same keys
         static const wchar_t* const kHangarKeys[]={L"DreadnoughtHangarLeftFore",L"DreadnoughtHangarLeftAft",L"DreadnoughtHangarRightFore",
                                                    L"DreadnoughtHangarRightAft"};

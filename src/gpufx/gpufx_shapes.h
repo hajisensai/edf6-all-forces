@@ -41,6 +41,8 @@ enum class ShapeType : std::uint32_t {
                   // width (fraction of a cell)
     history=10,   // weak point origin, p=(cue age, rewind age, story fade age, unused)
     liquid=9,     // horizontal water tile: p=(puddle, seconds, rain, unused)
+    soot=11,      // soot on whatever lies round pos: p.x radius m, p.y the darkening in its middle (0..1), p.z seed;
+                  // u the unit normal of the wall that gets hairline cracks (0: none does)
     shield=8      // transparent sphere surface, visible from both sides; p.x is its world radius
 };
 struct ShapePrim {
@@ -271,6 +273,16 @@ struct GroundCrack {
     std::uint32_t seed=1u;
     Envelope env{6.0f,0.05f,1.5f};
 };
+// Soot on the scene's own surfaces round a point, strongest there and gone at the radius; on a wall through the
+// point, thin cracks lying in it, thinner and fainter outwards (gpufx_soot.inc). No relief.
+struct Soot {
+    float center[3]{};
+    float wall[3]{};               // the wall's unit normal; 0: no cracks
+    float radius=2.0f;
+    float dark=0.75f;
+    std::uint32_t seed=1u;
+    Envelope env{90.0f,0.15f,15.0f};
+};
 
 using Handle=std::uint32_t;   // 0: none
 
@@ -444,7 +456,7 @@ inline void EmitCrack(const GroundCrack& d,float age,float fade,std::vector<Shap
 // ---- the live shapes ----
 class ShapeSet {
 public:
-    using Desc=std::variant<RuneDisc,Beam,GlowSphere,DarkCore,Arc,Polyline,Ribbon,GroundCrack,ShieldShell>;
+    using Desc=std::variant<RuneDisc,Beam,GlowSphere,DarkCore,Arc,Polyline,Ribbon,GroundCrack,ShieldShell,Soot>;
 
     template<class D> Handle Add(const D& d) {
         Shape s;s.id=NextId();s.desc=d;s.env=d.env;
@@ -570,6 +582,7 @@ private:
     static void MoveDesc(ShieldShell& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(DarkCore& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(Arc& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
+    static void MoveDesc(Soot& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(GroundCrack& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(Beam& d,Shape&,const float p[3]) noexcept {
         for(int i=0;i<3;++i){const float o=p[i]-d.from[i];d.from[i]+=o;d.to[i]+=o;}
@@ -597,6 +610,13 @@ private:
         shell.p[0]=d.radius;
         out.push_back(shell);
     }
+    static void EmitDesc(const Soot& d,const Shape&,float f,std::vector<ShapePrim>& out) {
+        if(!(d.radius>0.f) || !std::isfinite(d.radius))return;
+        ShapePrim s=Blank(ShapeType::soot,d.center,0.0f,f);
+        std::memcpy(s.u,d.wall,sizeof s.u);
+        s.p[0]=d.radius;s.p[1]=d.dark;s.p[2]=static_cast<float>(d.seed&0xFFFFFFu);
+        out.push_back(s);
+    }
     static void EmitDesc(const DarkCore& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitDarkCore(d,s.age,f,o); }
     static void EmitDesc(const Arc& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitArc(d,s.age,f,o); }
     static void EmitDesc(const Polyline& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitPolyline(d,s.age,f,o); }
@@ -621,6 +641,7 @@ Handle Spawn(const Arc& d) noexcept;
 Handle Spawn(const Polyline& d) noexcept;
 Handle Spawn(const Ribbon& d) noexcept;
 Handle Spawn(const GroundCrack& d) noexcept;
+Handle Spawn(const Soot& d) noexcept;
 bool Move(Handle h,const float pos[3]) noexcept;   // a ribbon: its next point (the thing it follows, each frame)
 bool SetBeam(Handle h,const float from[3],const float to[3]) noexcept;
 bool SetNormal(Handle h,const float normal[3]) noexcept;   // a rune disc's facing (turned with its owner)
@@ -633,6 +654,13 @@ void SpawnGallery(const float at[3],const float right[3]) noexcept;
 // mission reset, and whether shapes are made at all (the module's switch).
 void Step(float dt) noexcept;
 void Take(std::vector<ShapePrim>& out) noexcept;
+// Render thread: a view's soot was drawn: the graphics card's time of the last timed one (ms, -1: none yet), and whether the view had
+// the ids that say what is the map's (without them it shows nowhere).
+void SootDrawn(float ms,bool ids) noexcept;
+struct SootSeen { float ms=-1.0f;std::uint32_t views=0,blind=0; };      // the worst time, the views it was drawn in, those without ids
+SootSeen TakeSoot() noexcept;                                           // since the last call; one caller
+// Whether soot is drawn, from the next Step on; it ages all the same. True again with Clear.
+void ShowSoot(bool on) noexcept;
 void Clear() noexcept;
 void SetEnabled(bool on) noexcept;
 int LiveCount() noexcept;

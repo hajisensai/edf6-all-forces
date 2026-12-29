@@ -9,12 +9,22 @@
 #include <intrin.h>
 #include <algorithm>
 #include <cstdint>
+#include <intrin.h>
 
 namespace crew::threadcpu {
 inline std::uint64_t Cycles() noexcept {
     ULONG64 c=0;
     return QueryThreadCycleTime(GetCurrentThread(),&c) ? c : 0;
 }
+// The share of a stretch in which the calling thread had a processor: its cycles against the clock both are counted by, so nothing is
+// measured beforehand and a busy machine cannot spoil it. 1 when it is not told.
+struct Stretch {
+    std::uint64_t cycles=Cycles(),clock=__rdtsc();
+    double Share() const noexcept {
+        const std::uint64_t c=Cycles(),t=__rdtsc();
+        return cycles!=0 && c>=cycles && t>clock ? (std::min)(static_cast<double>(c-cycles)/static_cast<double>(t-clock),1.0) : 1.0;
+    }
+};
 // The cycles a microsecond, of `n` spins' readings: a spin pushed off the processor reads low, so the highest, and only when
 // another one agrees within 1 % (0: not known).
 inline double Agreed(double* rates,int n) noexcept {

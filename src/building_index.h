@@ -1,8 +1,6 @@
 #pragma once
-// The lookups of a building's break events, each built once and read for every part. A whole building goes in one event
-// (hundreds of parts, all of its records and wreck pieces), so a scan per part made its cost the square of its size.
-// The building runtimes' (building_structure_runtime.cpp, building_motion_runtime.cpp); tests/building_voxel_motion_test.cpp
-// compares them with the scans they stand for.
+// A building's part descriptors by address, made once and read for every part (building_split_whole.h): a building goes in one event,
+// hundreds of parts, and a scan per part made its cost the square of its size.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -37,12 +35,4 @@ private:
     }
     std::vector<Row> rows_;
 };
-
-// The parts of a building's moving islands cleared from `parts` (one byte an ordinal), in one pass over the islands
-// `ours` takes: what asking each part whether it moves answers.
-template<class Islands,class Ours>
-void ExcludeMoving(const Islands& islands,Ours&& ours,std::vector<std::uint8_t>& parts) {
-    for(const auto& island:islands)if(ours(island))
-        for(const auto& part:island.parts)if(part.ordinal<parts.size())parts[part.ordinal]=0;
-}
 }  // namespace buildingdata

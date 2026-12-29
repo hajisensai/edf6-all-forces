@@ -53,6 +53,10 @@ void StreamWorldSawDevice(void* device) noexcept;
 // Game thread, TerrainDestructTick: true while the streamed ground is live; the frame's blasts / melts are then handed
 // here (StreamWorldBlast / StreamWorldMelt) instead of the placed pieces' dig.
 bool StreamWorldTakesBlasts() noexcept;
+// Game thread. The streamed ground's height with its digs, local m (false: this map's is not streamed, or not laid yet), and whether
+// a dig of this mission reaches into the box.
+bool StreamWorldDugGround(float x,float z,float* height) noexcept;
+bool StreamWorldDugIn(float lowX,float lowZ,float highX,float highZ) noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
 void StreamWorldMelt(const float centre[3],float radius,float depth) noexcept;
 // The bursting shells taken over past the physics window (docs/streamworld-re.md §11.14) whose time to land has come: their

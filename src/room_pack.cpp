@@ -253,7 +253,7 @@ const unsigned char* terrainRoom=nullptr;   // the room screen the verdict is fo
 // would dig other craters, so the room is left with the reason said.
 void ExplainTerrain(std::uint64_t host,std::uint64_t mine) noexcept {
     wchar_t text[1024]{};
-    swprintf_s(text,EDF_TR(L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致"
+    swprintf_s(text,EDF_TR(L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT、VOXEL_STOCK.VXST）与开房者的不一致"
                       L"（开房者 %016llX，本机 %016llX%ls），联机时双方炸出的弹坑会不同，已退出房间。\n\n"
                       L"请双方安装同一版本的全军出击安装包后再联机。"),
                static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? EDF_TR(L"：本机没有装") : L"");
@@ -274,17 +274,17 @@ void DecideTerrain() noexcept {
     hostcfg::Word host;
     if(!got || !v.found || !v.has || !hostcfg::ParseWord(v.text,host))return;
     const std::uint64_t mine=TerrainDestructFingerprint();
-    const bool missingPhysics=(host.features&hostcfg::kStateBuildingPhysics) && !BuildingHooksReady();
-    if(host.terrain==mine && !missingPhysics) {
+    const bool missingVoxels=(host.features&hostcfg::kStateVoxelBuildings) && !BuildingHooksReady();
+    if(host.terrain==mine && !missingVoxels) {
         terrainVerdict=kTerrainOk;
         Log("ROOMPACK the host's terrain dig data is this machine's (%016llX)",static_cast<unsigned long long>(mine));
         return;
     }
     guest.terrainRefused=true;
-    if(missingPhysics) {
+    if(missingVoxels) {
         terrainVerdict=kTerrainRefused;
         guest.terrainHost=host.terrain;
-        Log("ROOMPACK guest could not install the building physics required by the host: leaving the room");
+        Log("ROOMPACK guest has not the hooks the host's voxel buildings need: leaving the room");
         return;
     }
     guest.terrainHost=host.terrain;

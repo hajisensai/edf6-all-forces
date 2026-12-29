@@ -24,7 +24,6 @@
 #include "worker_end.h"
 #include "ai_obstacle.h"
 #include "boarding.h"
-#include "building_structure_runtime.h"
 #include "camcorder.h"
 #include "config.h"
 #include "debug_spawn.h"
@@ -53,7 +52,9 @@
 #include "streamworld.h"
 #include "streamworld_outer.h"
 #include "streamworld_walk.h"
-#include "streamworld_fall_logic.h"
+#include "voxel_render_logic.h"
+#include "voxel_runtime.h"
+#include "streamworld_props_voxel.h"
 #include <Windows.h>
 #include <Psapi.h>
 #include <malloc.h>
@@ -132,6 +133,7 @@ struct Item {
     ULONGLONG goneAt=0;               // GameMs it was last taken down
     std::uint64_t placedTick=0;       // tickNo it was attached at
     bool stood=false;                 // it stood here till now (another origin's, a teardown turned back): who is in its place may be
+    bool over=false;                  // the voxels keep what is left of it while its object is made again (voxel::BuildingOut)
     bool unseen=false;                // felled while nobody was there: out of the draw, to be taken down (UnseenStep)
     ULONGLONG waits=0;                // GameMs it was first kept back for one in its place (RoomFor); 0: not
     std::uint64_t looked=0;           // ...and the tick its place was last looked at
@@ -172,7 +174,7 @@ struct Block {
     std::vector<Unit> units;          // the far groups (FarsOf order), then a unit per prop with none
     std::vector<std::uint32_t> members;
     int inJob=0;                      // items in the worker's batch (the record stays until 0)
-    std::uint32_t statesSeen=0;       // statesGen the marks were worked out at (0: never)
+    sp::MarksOf marksOf;              // statesGen and voxelMarks they were worked out at
     std::uint32_t followed=0;         // statesGen its standing singles were last held against (FollowStep)
     sp::TearWalk tear;                // tearing: how far its items are let go
     std::uint64_t tornTick=0;         // tearing: tickNo it began at
@@ -262,6 +264,7 @@ SRWLOCK pendingLock=SRWLOCK_INIT;
 std::vector<std::string> pendingPacks;              // its place's own map packs (PlaceWhole)
 std::shared_ptr<const sp::OpenGround> openGround;   // of the same map, for the scripts' threads
 std::shared_ptr<sp::Table> pendingTable;           // MapLoading's (the loader's thread), taken on the game thread
+sp::Origins pendingOrigins;                        // what its buildings are made of
 std::wstring pendingName;
 std::atomic<bool> pendingFresh{false};              // the mission's reset may run before or after the preload
 struct Hook { bool in; sw::BlockKey key; double origin[3]; };
@@ -269,11 +272,13 @@ SRWLOCK hookLock=SRWLOCK_INIT;
 std::vector<Hook> hooks;                           // the stream's publishes / parks, taken by the tick
 
 std::shared_ptr<sp::Table> table;                  // the open map's (null: no props)
+sp::Origins origins;                               // per template: what its buildings are made of (null: they are the stock's)
 std::wstring mapName;
 std::vector<std::vector<sp::NeedName>> needs;      // per template
 std::vector<std::vector<int>> packsOf;              // per template: the packs its names are in (mappacks::PackNumber)
 int startLease=-1;                                 // the start's packs' (LeaseStart)
 sp::States states;
+std::uint64_t voxelMarks=0;                        // this tick's voxel::VoxelMarks: which buildings are broken by voxels
 std::uint32_t statesGen=1;                         // bumped with every state applied or cleared (the marks redone)
 aiground::Ledger ground;                           // the props whose ground the AI's graphs have opened
 aiground::Told<aiobstacle::kWorlds> groundTold;    // ...and which graphs those are
@@ -289,7 +294,7 @@ std::map<sw::BlockKey,std::unique_ptr<Block>> blocks;
 OriginShiftHook originShift([](const float* off) noexcept {
     for(auto& kv:blocks)for(Item& it:kv.second->items)if(it.st==St::kPlaced || it.st==St::kGoing) {
         AddOffset(it.pos,off);
-        // Its record (the object's +0x1C0), which a hit and a storey's collapse read the building's place from.
+        // Its record (the object's +0x1C0), which a hit reads the building's place from.
         if(it.frag)AddOffset(reinterpret_cast<float*>(it.frag+it.layout.record+sp::kRecPos),off);
         it.box[0]+=off[0];it.box[1]+=off[2];it.box[2]+=off[0];it.box[3]+=off[2];
     }
@@ -501,125 +506,19 @@ void ItemPlace(const Item& it,double& x,double& dy,double& z,float& yaw) noexcep
     x=p.x;dy=p.dy;z=p.z;yaw=p.yaw;
 }
 std::uint64_t ItemId(const Item& it) noexcept { return it.isFar ? 0 : table->PropAt(it.index).id; }
+std::uint64_t VoxelKey(const Item& it) noexcept { return std::uint64_t{1}<<63|ItemId(it); }   // a map's own building is its record's number: never this high
 
-// ---- the storey collapse's view of the laid-out props with a structure (StreamPropBuildingOf, §9) ----
-// By slot, under regLock: the Preload ctor (a worker's, or Relay's on the game thread) asks for its record's model
-// while it builds, so a prop is registered from its layout on (LayOut, Relay) until it is let go (FreeItem): its record
-// is this machine's for that span only. Its object (PlaceOne) is the game thread's (LockBuilding).
-struct Reg {
-    std::shared_ptr<sp::Table> table;        // keeps the model alive
-    const buildingdata::Model* model=nullptr;
-    std::uint64_t id=0;
-    std::uint32_t record=0,built=0;
-    ms::Shared object{};                     // weak (the item's own weak reference: cleared before the item drops it)
-};
-SRWLOCK regLock=SRWLOCK_INIT;
-std::vector<Reg> regs(kMostLive);
-std::unordered_map<std::uint64_t,std::uint32_t> regById;   // prop id -> slot - kSlotBase
-std::uint32_t regBase=0;                                    // the map's records (a record is regBase + its slot)
-Reg probeRegs[kMostProbeBuildings];                         // the stream objects probe's (StreamPropProbeAdd)
-// Under regLock: the probe's registration under `record` / of `id` (null none).
-Reg* ProbeAt(std::uint32_t record) noexcept {
-    for(Reg& r:probeRegs)if(r.model && r.record==record)return &r;
-    return nullptr;
-}
-const Reg* ProbeOf(std::uint64_t id) noexcept {
-    for(const Reg& r:probeRegs)if(r.model && r.id==id)return &r;
-    return nullptr;
-}
-// Under regLock: the registration under `record` (null none).
-const Reg* RegAt(std::uint32_t record) noexcept {
-    const std::uint32_t k=record-regBase-kSlotBase;
-    if(record>=regBase+kSlotBase && k<kMostLive && regs[k].model && regs[k].record==record)return &regs[k];
-    return ProbeAt(record);
-}
-std::uint32_t RegBuilt(const sp::TemplateView& t,std::uint64_t omit) noexcept {
-    std::uint32_t n=0;
-    for(std::uint32_t k=0;k<t.parts && k<64;++k)if(!(omit>>k&1u))++n;
-    return n;
-}
-// Game thread. A record's state at the collapse goes with its object: the runtime forgets it (BuildingRecordGone).
-void RegDrop(std::uint32_t slot) noexcept {
-    if(slot<kSlotBase || slot-kSlotBase>=kMostLive)return;
-    std::uint32_t gone=0;
-    AcquireSRWLockExclusive(&regLock);
-    Reg& r=regs[slot-kSlotBase];
-    if(r.model){gone=r.record;regById.erase(r.id);r=Reg{};}
-    ReleaseSRWLockExclusive(&regLock);
-    if(gone)BuildingRecordGone(gone);
-}
-// LayOut / Relay (game thread, before the Preload is made): the prop's record, its storeys built.
-void RegLay(const Item& it,const ms::Map& map,std::uint64_t omit) noexcept {
-    if(it.isFar || !it.slot)return;
-    const std::uint32_t tpl=table->PropAt(it.index).tpl;
-    const buildingdata::Model* const model=table->Structure(tpl);
-    const std::uint32_t built=model ? RegBuilt(table->Template(tpl),omit) : 0;
-    if(!built){RegDrop(it.slot);return;}
-    const std::uint32_t record=map.records+it.slot;
-    bool fresh=false;
-    try {
-        AcquireSRWLockExclusive(&regLock);
-        Reg& r=regs[it.slot-kSlotBase];
-        fresh=r.record!=record || r.id!=ItemId(it);
-        if(fresh && r.model)regById.erase(r.id);
-        regBase=map.records;
-        r.table=table;r.model=model;r.id=ItemId(it);r.record=record;r.built=built;
-        if(fresh)r.object=ms::Shared{};
-        regById[r.id]=it.slot-kSlotBase;
-        ReleaseSRWLockExclusive(&regLock);
-    } catch(...) {
-        ReleaseSRWLockExclusive(&regLock);
-        RegDrop(it.slot);
-        Log("SWPROP id=%llu: out of memory registering its structure (it breaks the stock way)",static_cast<unsigned long long>(ItemId(it)));
-        return;
-    }
-    if(fresh)BuildingRecordGone(record);
-}
-// PlaceOne: the object made under the record. Another object than the last: the collapse's state of the last goes.
-void RegObject(const Item& it) noexcept {
-    if(it.isFar || it.slot<kSlotBase || it.slot-kSlotBase>=kMostLive)return;
-    std::uint32_t gone=0;
-    AcquireSRWLockExclusive(&regLock);
-    Reg& r=regs[it.slot-kSlotBase];
-    if(r.model) {
-        if(r.object.ctrl && r.object.ctrl!=it.object.ctrl)gone=r.record;
-        r.object=it.object;
-    }
-    ReleaseSRWLockExclusive(&regLock);
-    if(gone)BuildingRecordGone(gone);
-}
-// The summary's registration counts (game thread, the only writer): the live ones, the id index's, those whose slot no
-// near item of the same id holds now (0: every registration goes with its item, FreeItem / RegLay), the probe's.
-struct RegCounts { std::size_t live=0,ids=0,orphans=0,probe=0; };
-RegCounts RegCount(const std::vector<std::uint64_t>& held) noexcept {
-    RegCounts c;
-    AcquireSRWLockShared(&regLock);
-    for(std::uint32_t k=0;k<kMostLive;++k)if(regs[k].model) {
-        ++c.live;
-        if(held[k]!=regs[k].id)++c.orphans;
-    }
-    c.ids=regById.size();
-    for(const Reg& r:probeRegs)if(r.model)++c.probe;
-    ReleaseSRWLockShared(&regLock);
-    return c;
-}
-void RegClearAll() noexcept {
-    std::vector<std::uint32_t> gone;
-    AcquireSRWLockExclusive(&regLock);
-    for(Reg& r:regs)if(r.model){gone.push_back(r.record);r=Reg{};}
-    for(Reg& r:probeRegs)if(r.model){gone.push_back(r.record);r=Reg{};}
-    regById.clear();
-    ReleaseSRWLockExclusive(&regLock);
-    for(std::uint32_t rec:gone)BuildingRecordGone(rec);
-}
 // Its place in the physics world: its world place under the origin, on the base ground.
+void LocalPos(double x,double dy,double z,float pos[3]) noexcept {
+    pos[0]=static_cast<float>(x-origin[0]);
+    pos[1]=static_cast<float>(StreamWorldBaseGround(x,z)+dy-origin[1]);
+    pos[2]=static_cast<float>(z-origin[2]);
+}
 void LocalPos(const Item& it,float pos[3]) noexcept {
     double x,dy,z;
     float yaw;
     ItemPlace(it,x,dy,z,yaw);
-    pos[0]=static_cast<float>(x-origin[0]);
-    pos[1]=static_cast<float>(StreamWorldBaseGround(x,z)+dy-origin[1]);
-    pos[2]=static_cast<float>(z-origin[2]);
+    LocalPos(x,dy,z,pos);
 }
 // A single's state: the room's, destroyed too when it fell here (a guest's table takes the host's event a
 // little later).
@@ -664,7 +563,6 @@ Laid LayOut(Item& it,const ms::Map& map) {
             it.isFar ? static_cast<unsigned long long>(it.index) : static_cast<unsigned long long>(ItemId(it)));
         return Laid::kBroken;
     }
-    RegLay(it,map,it.build.omit);
     return Laid::kOk;
 }
 
@@ -672,7 +570,6 @@ Laid LayOut(Item& it,const ms::Map& map) {
 // freed: the draw running under these steps may still walk its render units, and one never attached is still in the
 // culling (an attached one's object's dtor took it out).
 void FreeItem(Item& it,const ms::Map& map) noexcept {
-    RegDrop(it.slot);
     if(it.object.ctrl){ms::DropWeak(it.object.ctrl);it.object=ms::Shared{};}
     if(!ms::Unregister(map,it.node,it.preload.ptr))Log("SWPROP slot %u: its MapMgr entry changed (left alone)",it.slot);
     Retire(it.preload,it.frag,it.slot);
@@ -684,7 +581,6 @@ void FreeItem(Item& it,const ms::Map& map) noexcept {
 
 // What the item holds handed on to the leftovers, to go once its object has.
 void LeaveBehind(Item& it) noexcept {
-    RegDrop(it.slot);
     if(!it.preload.ctrl && !it.object.ctrl && !it.frag && !it.slot)return;
     if(!left.Push(Left{it.preload,it.object,it.frag,it.node,it.slot}))Log("SWPROP slot %u: no room among the leftovers: kept, never freed",it.slot);
     it.preload=it.object=ms::Shared{};
@@ -720,7 +616,6 @@ void Relay(Item& it,const ms::Map& map,float yaw,std::uint64_t omit) noexcept {
     std::memcpy(pl.pos,it.pos,sizeof pl.pos);
     pl.yaw=yaw;
     pl.omit=omit;
-    RegLay(it,map,omit);
     if(sp::BuildPropFragment(it.frag,it.fragBytes-ms::kCinfoSize,ItemTemplate(it),pl,it.layout))it.preload=BuildHere(it,map);
 }
 
@@ -802,8 +697,15 @@ void ObstacleGone(Item& it,bool standing) noexcept {
     if(aiobstacle::Held(it.obstacle)){aiobstacle::Release(it.obstacle);++obstaclesOut;}
     GroundUnder(it,standing);
 }
+// It is not made anew after all.
+void VoxelsGo(Item& it) noexcept {
+    if(!it.over)return;
+    it.over=false;
+    voxel::BuildingOut(VoxelKey(it));
+}
 // A single whose state builds nothing: destroyed before it was ever here.
 void NothingStands(const Block& b,Item& it) noexcept {
+    VoxelsGo(it);
     float world[sp::kMostHull*3];
     it.none=true;
     LocalPos(it,it.pos);
@@ -830,7 +732,6 @@ bool PlaceOne(Item& it,const ms::Map& map) noexcept {
     it.st=St::kPlaced;
     it.placedTick=tickNo;
     if(it.isFar)return ok;
-    RegObject(it);
     auto o=static_cast<unsigned char*>(it.object.ptr);
     if(ok && Readable(o,ms::kObjSpan,true)) {
         if(it.build.destroyed){Put<unsigned char>(o,ms::kObjDestroyed,1);Put<float>(o,ms::kObjHp,0.0f);}
@@ -843,6 +744,23 @@ bool PlaceOne(Item& it,const ms::Map& map) noexcept {
         ++obstaclesOwed;
     }
     GroundUnder(it,!it.build.destroyed);
+    voxel::render::Place turned;
+    const bool breaks=ok && !it.build.destroyed && !it.build.omit && origins[TemplateOf(it)]!=nullptr;
+    if(breaks && !voxel::render::FromMatrix(m,&turned))
+        Log("VOXEL BUILDING refused: slot %u is put down scaled or sheared: [%g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g]: it stays the stock's",it.slot,
+            static_cast<double>(m[0]),static_cast<double>(m[1]),static_cast<double>(m[2]),static_cast<double>(m[3]),static_cast<double>(m[4]),
+            static_cast<double>(m[5]),static_cast<double>(m[6]),static_cast<double>(m[7]),static_cast<double>(m[8]),static_cast<double>(m[9]),
+            static_cast<double>(m[10]),static_cast<double>(m[11]),static_cast<double>(m[12]),static_cast<double>(m[13]),static_cast<double>(m[14]),static_cast<double>(m[15]));
+    else if(breaks) {
+        voxel::Placement at;
+        at.building=VoxelKey(it);at.record=kOurRecord|it.slot;at.object=o;
+        at.renderObject=static_cast<const unsigned char*>(it.preload.ptr)+0xC0;
+        std::memcpy(at.pose.position,turned.t,sizeof at.pose.position);std::memcpy(at.pose.rotation,turned.q,sizeof at.pose.rotation);
+        at.origin=origins[TemplateOf(it)];
+        it.over=false;
+        voxel::BuildingIn(at);
+    }
+    VoxelsGo(it);
     return ok;
 }
 
@@ -879,6 +797,7 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
     ++sumAttached;
     if(it.st!=St::kPlaced) {
         FreeItem(it,map);
+        VoxelsGo(it);
         it.st=St::kFailed;
         Log("SWPROP %s %llu block=(%d,%d): not attached (no object made)",it.isFar ? "far group" : "prop",
             it.isFar ? static_cast<unsigned long long>(it.index) : static_cast<unsigned long long>(ItemId(it)),b.key.x,b.key.z);
@@ -889,7 +808,8 @@ void Attach(Block& b,Item& it,const ms::Map& map) noexcept {
 }
 
 // Delete asked (its obstacle let go first); freed once its object expired.
-void TakeDown(Item& it) noexcept {
+void TakeDown(Item& it,bool anew=false) noexcept {
+    if(!it.isFar){it.over=anew;voxel::BuildingOut(VoxelKey(it),anew);}   // out of the draws before its Preload goes
     if(!it.isFar)ObstacleGone(it,!it.fell && !it.build.destroyed);
     it.st=St::kGoing;
     it.unseen=false;
@@ -1032,14 +952,13 @@ void BackToIdle(const Block& b,Item& it) noexcept {
 
 // The marks (a far group's member destroyed or broken: §8.3) and the singles that build nothing, from the states.
 void Marks(Block& b) {
-    if(b.statesSeen==statesGen)return;
-    b.statesSeen=statesGen;
+    if(!b.marksOf.Old(statesGen,voxelMarks))return;
     for(Unit& u:b.units) {
         u.marked=false;
         for(std::uint32_t m=u.first;m<u.first+u.count;++m) {
             Item& it=b.items[b.members[m]];
             const sp::State s=StateOf(it);
-            u.marked=u.marked || sp::Marked(s);
+            u.marked=u.marked || sp::Marked(s,voxel::VoxelMarked(VoxelKey(it)));
             const bool none=sp::NothingOf(sp::BuildFor(ItemTemplate(it),s).none,it.st==St::kIdle,it.none);
             if(none && !it.none)NothingStands(b,it);
             it.none=none;   // one still here: the room's fall is played on it first (FollowStep), then BackToIdle
@@ -1158,11 +1077,12 @@ void Settle(Block& b,const ms::Map& map) noexcept {
         case St::kReady: if(!it.want && !it.prep && LetGoMore()){FreeItem(it,map);++letGo;BackToIdle(b,it);}break;
         case St::kPlaced:
             if(!it.want)TakeDown(it);
-            else if(OtherOrigin(it) && LetGoMore()){TakeDown(it);it.stood=true;++letGo;}
+            else if(OtherOrigin(it) && LetGoMore()){TakeDown(it,true);it.stood=true;++letGo;}
             break;
         case St::kGoing: if(LetGoMore() && Expire(b,it,map)){++letGo;BackToIdle(b,it);}break;
         default: break;
         }
+        if(!it.want)VoxelsGo(it);
     }
 }
 
@@ -1242,7 +1162,7 @@ bool BeginBatch(const ms::Map& map,const Want* want,std::size_t n) {
         Item& it=*want[i].item;
         const Laid laid=LayOut(it,map);
         if(laid==Laid::kNoSlot)break;   // none for the rest either
-        if(laid==Laid::kBroken){it.st=St::kFailed;continue;}
+        if(laid==Laid::kBroken){it.st=St::kFailed;VoxelsGo(it);continue;}
         job.items.push_back(&it);
         job.owners.push_back(want[i].block);
     }
@@ -1306,6 +1226,7 @@ bool BatchDone(const ms::Map& map) noexcept {
         builtUs+=it.buildUs;
         if(ms::IsStructurePreload(it.preload.ptr)){it.st=St::kReady;continue;}
         FreeItem(it,map);
+        VoxelsGo(it);
         it.st=St::kFailed;
     }
     job.items.clear();
@@ -1397,6 +1318,15 @@ bool Stays(const StreamBody& u,const Item& it,bool vehicle,const char* why) noex
     Log("SWPROP stay id=%llu for=%s at=(%.1f,%.1f,%.1f) why=%s",static_cast<unsigned long long>(s.id),vehicle ? "vehicle" : "unit",u.x,u.y,u.z,why);
     return false;
 }
+// What gap it takes to let it out; null: somebody on foot. One that cannot be read is as one on foot: it is not moved for that.
+voxel::Girth GirthOf(const void* who) noexcept {
+    constexpr std::uint32_t kNoBody=0xFFFFFF;
+    float half=0.0f,tall=0.0f,mid[3];
+    if(!who || gravity::VehicleGirth(who,&half,&tall))return voxel::GirthOf(half,tall);
+    gravity::Target t;
+    if(!gravity::TargetOf(who,kNoBody,&t) || t.family==::gravmath::Family::human || !gravity::Round(t,mid,&half,&tall))return {};
+    return voxel::GirthOf(half,2*tall);
+}
 bool PutOut(const StreamBody& u,const Item& it) {
     constexpr std::uint32_t kNoBody=0xFFFFFF,kHumanBase=0x2016A98,kVehicleBase=0x2006480;
     if(!u.object || u.player)return Stays(u,it,false,u.player ? "somebody plays it" : "it was not seen this tick");
@@ -1437,12 +1367,18 @@ bool RoomFor(Block& b,Item& it) {
     if(!sp::Hollow(t) || made.none || made.destroyed)return true;
     const sp::Prop& p=table->PropAt(it.index);
     const double base=BaseOf(it);
-    const auto within=[&](const StreamBody& u){return sp::ShutsIn(t,p,base,u.x,u.y,u.z);};
+    bool asking=false;     // whether they are shut in is not known yet
+    const auto shuts=[&](double x,double y,double z,const void* who) {
+        return sp::Shuts(t,p,base,origin,x,y,z,[&](const float at[3]) { const voxel::Room is=voxel::VoxelRoom(VoxelKey(it),at,GirthOf(who));asking=asking || is==voxel::Room::asked;return is; });
+    };
+    const auto within=[&](const StreamBody& u){return shuts(u.x,u.y,u.z,u.object);};
     const sp::Inside in=sp::WhoIsIn(StreamWorldBodies(),within);
     double x=in.x,z=in.z;
     bool mine=false;   // this machine's player, on foot
     LookAtPlayer();
-    if(onFoot.human && sp::ShutsIn(t,p,base,onFoot.x,onFoot.y,onFoot.z)) {
+    const bool me=onFoot.human && shuts(onFoot.x,onFoot.y,onFoot.z,nullptr);
+    if(asking){it.looked=tickNo;return false;}     // it stays down and nobody is moved: the answer is a few ticks away
+    if(me) {
         mine=true;x=onFoot.x;z=onFoot.z;
         if(!it.waits || std::hypot(x-it.tried[0],z-it.tried[1])>=2.0*sp::kWayStep) {
             it.tried[0]=x;it.tried[1]=z;
@@ -1657,6 +1593,15 @@ void __fastcall CollapseHook(unsigned char* o,void* gdi) {
     }
     reinterpret_cast<CollapseFn>(nextCollapse)(o,gdi);
 }
+// The forced destruction, whoever asks for it (slot 15, from its vtable): of a building that is broken by voxels already it is the
+// voxels' to play, all of it falling, and the stock's own collapse does not start beside it (voxel_runtime.h OnDemolished).
+constexpr std::size_t kForcedSlot=15,kForced=0x125A30;
+using ForcedFn=void(__fastcall*)(unsigned char*,int,unsigned char*);
+void* nextForced=nullptr;
+void __fastcall ForcedHook(unsigned char* o,int record,unsigned char* gdi) {
+    if(!voxel::OnDemolished(o))reinterpret_cast<ForcedFn>(nextForced)(o,record,gdi);
+}
+bool ForcedKnown(const unsigned char* o) noexcept { return nextForced==image+kForced && At<void*>(At<const unsigned char*>(o,0),kForcedSlot*8)==reinterpret_cast<void*>(&ForcedHook); }
 // The hook in (once a map with props is up): false (logged) when the slot is not the stock's nor a chain ending in it.
 bool HookCollapse() noexcept {
     if(collapseHooked)return true;
@@ -1665,12 +1610,18 @@ bool HookCollapse() noexcept {
         Log("SWPROP refused: MapObject_Structure slot 14 is %p, not 0x%zx (the destruction could not be recorded)",*slot,kCollapse);
         return false;
     }
-    collapseHooked=edf::ChainVtableSlot(slot,reinterpret_cast<void*>(&CollapseHook),&nextCollapse);
-    if(!collapseHooked)Log("SWPROP refused: MapObject_Structure slot 14 could not be hooked (the destruction could not be recorded)");
+    void** const forced=reinterpret_cast<void**>(image+kStructureVtbl)+kForcedSlot;
+    if(*forced!=image+kForced) {
+        Log("SWPROP refused: MapObject_Structure slot 15 is %p, not 0x%zx (its forced destruction)",*forced,kForced);
+        return false;
+    }
+    const edf::VtableHook both[]={{slot,reinterpret_cast<void*>(&CollapseHook),&nextCollapse},{forced,reinterpret_cast<void*>(&ForcedHook),&nextForced}};
+    collapseHooked=edf::ChainVtableSlots(both,std::size(both));
+    if(!collapseHooked)Log("SWPROP refused: MapObject_Structure slots 14 and 15 could not be hooked (the destruction could not be recorded)");
     return collapseHooked;
 }
 // The stock's forced destruction (slot 15 0x125A30 with the GDI flags 4, as terrain_props.cpp).
-constexpr std::size_t kForcedSlot=15,kForced=0x125A30,kObjDurability=0x19C;
+constexpr std::size_t kObjDurability=0x19C;
 const unsigned char kForcedHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x80,0xB9,0x88,0x01,0x00,0x00,0x00};
 // The destroyed's GDI (terrain_props.cpp Impact: centre +0x30, direction +0x40, damage +0x50, radius +0x58, flags +0x60,
 // contacts +0x78, count +0x80 / +0x88; a contact: position, +0xC 1, +0x20 its id).
@@ -1690,15 +1641,10 @@ void ForceDestroy(unsigned char* o,const float* at) noexcept {
     Put<unsigned char*>(gdi,0x78,contact);
     Put<std::size_t>(gdi,0x80,1);
     Put<std::size_t>(gdi,0x88,1);
-    using ForcedFn=void(__fastcall*)(unsigned char*,int,unsigned char*);
     reinterpret_cast<ForcedFn>(At<void**>(o,0)[kForcedSlot])(o,At<std::int32_t>(o,kObjRecord),gdi);
     Put<float>(o,kObjDurability,0.0f);
 }
 
-// The storey collapse (building_structure_runtime) runs this single: the host decides its falls and BULD plays them here.
-bool Managed(const Item& it) noexcept {
-    return !it.isFar && table->Structure(table->PropAt(it.index).tpl) && BuildingModeInEffect();
-}
 // The falls noted since the last tick: each item (its slot, its object) marked fell, its obstacle let go and its destroyed
 // event posted: the host's numbered, a guest's reported to the host. A streamed prop is not in the stock's net group, so
 // its kill message is never sent (0x7746C0 wants the net descriptor +0x18) and every other machine drops the damage of an
@@ -1715,7 +1661,6 @@ void TakeFalls() noexcept {
     fellLost=0;
     ReleaseSRWLockExclusive(&fellLock);
     if(lost)Log("SWPROP %u falls not noted (more than %zu in a frame): read by the watch instead",lost,kFellMost);
-    const bool records=Records();
     for(std::size_t i=0;i<n;++i) {
         Item* hit=nullptr;
         Block* in=nullptr;
@@ -1730,7 +1675,6 @@ void TakeFalls() noexcept {
         const bool held=aiobstacle::Held(hit->obstacle);
         ObstacleGone(*hit,false);
         Log("SWPROP fell id=%llu block=(%d,%d) obstacle=%d",static_cast<unsigned long long>(tp.id),in->key.x,in->key.z,held ? 1 : 0);
-        if(!records && Managed(*hit))continue;   // the host's own fall, played here
         sp::StateEvent ev[2];
         const int k=sp::NewEvents(states.Of(tp.id),sp::Seen{true,0.0f,0},ItemTemplate(*hit).durability,kHpStep,ev);
         for(int j=0;j<k;++j){ev[j].id=tp.id;Post(tp,ev[j]);}
@@ -1751,7 +1695,7 @@ void Succeed(Block& b,Item& it,const ms::Map& map) {
     if(!it.want || it.none)return;
     const Laid laid=LayOut(it,map);
     if(laid==Laid::kNoSlot)return;   // idle: the batch takes it once a slot is free
-    if(laid==Laid::kBroken){it.st=St::kFailed;return;}
+    if(laid==Laid::kBroken){it.st=St::kFailed;VoxelsGo(it);return;}
     it.preload=BuildHere(it,map);
     it.st=St::kReady;
     Attach(b,it,map);   // no Preload: not attached, failed (logged)
@@ -1764,7 +1708,7 @@ void FallStep(Block& b,const ms::Map& map) {
 
 sp::Fall RoomFall(const Item& it) noexcept {
     const sp::Standing here{it.none,it.fell,it.build.destroyed,it.st==St::kReady || it.st==St::kQueued,it.st==St::kPlaced};
-    return sp::FallOf(states.Of(table->PropAt(it.index).id),Managed(it),here);
+    return sp::FallOf(states.Of(table->PropAt(it.index).id),here);
 }
 // The room holds a standing single destroyed (another machine's shot felled it): it falls here too, the stock way, once.
 // Each block looked at when the states changed, and again until its singles still being built are placed.
@@ -1781,7 +1725,10 @@ void FollowStep(Block& b) noexcept {
         if(!ms::Alive(it.object.ctrl))continue;
         auto o=static_cast<unsigned char*>(it.object.ptr);
         if(!Readable(o,ms::kObjSpan) || At<unsigned char>(o,ms::kObjDestroyed))continue;
-        if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
+        // Broken by voxels here too, the host's events bring it down as they did there; till they have, it is not the stock's to fell.
+        // The host has nobody to wait for: its own say it, and are asked to (OnDemolished).
+        if(voxel::VoxelMarked(VoxelKey(it)) && !OnlineHostOnly()){wait=true;continue;}
+        if(!code || !ForcedKnown(o)) {
             Log("SWPROP id=%llu stands though the room has it destroyed: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
             continue;
         }
@@ -1810,6 +1757,7 @@ void WatchStep(Block& b,const ms::Map& map) {
         }
         auto o=static_cast<unsigned char*>(it.object.ptr);
         if(!Readable(o,ms::kObjSpan))continue;
+        if(voxel::VoxelStands(VoxelKey(it)))continue;   // what is left of it is the voxels' to tell, till nothing is
         const sp::Prop& tp=table->PropAt(it.index);
         const bool destroyed=At<unsigned char>(o,ms::kObjDestroyed)!=0;
         if(destroyed && (it.owed || aiobstacle::Held(it.obstacle))) {
@@ -1827,7 +1775,8 @@ void WatchStep(Block& b,const ms::Map& map) {
 // The block's items are let go from the next step on, a share a tick (TeardownStep): a block of 1448 singles in one took 15 ms.
 void BeginTeardown(Block& b) noexcept {
     int placed=0,obstacles=0;
-    for(const Item& it:b.items) {
+    for(Item& it:b.items) {
+        VoxelsGo(it);
         if(it.st!=St::kPlaced)continue;
         ++placed;
         obstacles+=aiobstacle::Held(it.obstacle) ? 1 : 0;
@@ -1858,7 +1807,8 @@ void BringBack(Block& b) {
     b.stage=Stage::kActive;
     wardDue=true;
     b.since=GameMs();
-    b.statesSeen=b.followed=0;
+    b.marksOf.Forget();
+    b.followed=0;
     b.out=false;
     if(b.leased)return;
     const int old=b.lease;
@@ -2027,25 +1977,21 @@ void Summary() noexcept {
     summaryAt=now;
     int counts[4]{};
     std::size_t singles=0,fars=0,going=0,obstacles=0;
-    std::vector<std::uint64_t> held;   // per slot: the id of the near item holding it (~0: none)
-    try{held.assign(kMostLive,~std::uint64_t{0});}catch(...){return;}
     for(const auto& kv:blocks) {
         ++counts[static_cast<int>(kv.second->stage)];
         for(const Item& it:kv.second->items) {
-            if(!it.isFar && it.slot>=kSlotBase && it.slot-kSlotBase<kMostLive)held[it.slot-kSlotBase]=ItemId(it);
             if(it.st==St::kPlaced)++(it.isFar ? fars : singles);
             if(it.st==St::kGoing)++going;
             if(aiobstacle::Held(it.obstacle))++obstacles;
         }
     }
-    const RegCounts rc=RegCount(held);
     Log("SWPROP summary blocks leasing=%d live=%d tearing=%d failed=%d stuck=%zu singles=%zu fars=%zu going=%zu attached=%d awayin=%d "
         "ready=%d worst_ready_ms=%.0f worst_frame_us=%.0f torn=%d events=%d states=%zu obstacles_live=%zu obstacles_in=%lld "
-        "obstacles_out=%lld ground_opened=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu retired_culled=%zu regs=%zu reg_ids=%zu "
-        "reg_orphans=%zu probe_regs=%zu collapse_states=%zu wards=%zu ward_singles=%zu wards_refused=%zu put_out=%d came_up=%d obstacles_owed=%d owed_most=%d "
+        "obstacles_out=%lld ground_opened=%lld leaked_bodies=%lld near_miss_frames=%d near_miss_most=%d retired=%zu retired_freed=%zu retired_culled=%zu "
+        "wards=%zu ward_singles=%zu wards_refused=%zu put_out=%d came_up=%d obstacles_owed=%d owed_most=%d "
         "ai_behind_ms=%.0f",
         counts[0],counts[1],counts[2],counts[3],left.Size(),singles,fars,going,sumAttached,sumFarIn,sumReady,sumWorstReadyMs,
-        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,groundOpened,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed,retiredCulled,rc.live,rc.ids,rc.orphans,rc.probe,BuildingCollapseStates(),
+        sumWorstFrameUs,sumTorn,sumEvents,states.Count(),obstacles,obstaclesIn,obstaclesOut,groundOpened,leakedBodies,sumNearMissFrames,sumNearMissMost,retired.Size(),retiredFreed,retiredCulled,
         wardsOn,wardSingles,wardsRefused,sumPutOut,sumCameUp,obstaclesOwed,sumOwedMost,sumAiBehindMs);
     sumPutOut=sumCameUp=sumOwedMost=0;
     sumAiBehindMs=0.0;
@@ -2068,13 +2014,13 @@ void LetGoAll(const char* why) noexcept {
         job.held.clear();
     }
     DropStart();
-    RegClearAll();
     std::size_t held=0;
     for(auto& kv:blocks) {
         Block& b=*kv.second;
         for(Item& it:b.items) {
             held+=it.preload.ctrl ? 1 : 0;
             if(aiobstacle::Held(it.obstacle))aiobstacle::Release(it.obstacle);   // it owns its own hull alone: the AI's world may be gone
+            if(!it.isFar)voxel::BuildingOut(VoxelKey(it));
             LeaveBehind(it);
         }
         if(b.lease>=0)mappacks::ReleaseLease(b.lease);
@@ -2105,6 +2051,8 @@ void TakeTable() noexcept {
     LetGoAll("a new map");
     AcquireSRWLockExclusive(&pendingLock);
     table=pendingTable;
+    origins=std::move(pendingOrigins);
+    pendingOrigins.clear();
     mapName=pendingName;
     onPlace=StreamWorldIsPlace(mapName.c_str());
     const std::vector<std::string> packs=std::move(pendingPacks);
@@ -2153,10 +2101,18 @@ void StreamWorldPropsMapLoading(const wchar_t* dir,const wchar_t* name) noexcept
         std::shared_ptr<sp::Table> t;
         if(StreamWorldIsPlace(name) && !PlaceWhole(folder,name,packs))StreamWorldObjectsBad();
         else t=ReadTable(folder+name+L".PROPS",&there);
+        sp::Origins of;
+        std::string bad;
+        if(t && !sp::OriginsOf(*t,StreamWorldIsPlace(name),&of,&bad)) {
+            Log("SWPROP place %ls: its building %s has no voxel recipe that reads: no props (install All Forces again)",name,bad.c_str());
+            StreamWorldObjectsBad();
+            t.reset();
+        }
         auto open=t && StreamWorldIsPlace(name) ? std::make_shared<const sp::OpenGround>(t) : nullptr;
         AcquireSRWLockExclusive(&pendingLock);
         openGround=std::move(open);
         pendingTable=std::move(t);
+        pendingOrigins=std::move(of);
         pendingPacks=std::move(packs);
         pendingName=name;
         ReleaseSRWLockExclusive(&pendingLock);
@@ -2212,8 +2168,8 @@ void StreamWorldPropsStatesClear() noexcept { states.Clear();++statesGen;groundA
 // bit cleared: what slot 3 0x143680 does to a part broken off), each logged once. The racetrack recycles their blocks;
 // the analyzer then reads what came back (SWPROP replay) and that a marked group's far model stayed away.
 // room=1, alone: RoomTick below.
-// walk=N: before all of that, soldiers sent across N standing props (streamworld_walk.h, SWPTEST path); storeys=1: then a
-// building of storeys near the player hit in its lowest one (SWPTEST storeys, FallStep). The settle time and a racetrack asked
+// walk=N: before all of that, soldiers sent across N standing props (streamworld_walk.h, SWPTEST path); layers=1: then the
+// collision layers' rays at a building near the player (SWPTEST layers, LayerStep). The settle time and a racetrack asked
 // with them start once they are done.
 namespace {
 constexpr ULONGLONG kProbeEveryMs=10000;
@@ -2222,25 +2178,19 @@ constexpr double kDearTickUs=2000.0;             // a tick or an attach said by 
 constexpr ULONGLONG kMachineMemMs=250,kMachineCpuMs=1000;
 constexpr int kStallsMost=400;
 constexpr ULONGLONG kProbeWaitMs=180000;   // past `settle`: how long the probe waits for enough props in recycled blocks
-struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,storeys=0,room=0; };
+struct ProbeReq { int destroy=6,breaks=4,settle=60,walk=0,layers=0,room=0; };
 SRWLOCK probeLock=SRWLOCK_INIT;
 ProbeReq probeQueued;
 std::atomic<bool> probeAsked{false};
-std::atomic<bool> walking{false};   // a walk or a building's fall asked for, not over
+std::atomic<bool> walking{false};   // a walk or the layers asked for, not over
 constexpr ULONGLONG kWalkCalmMs=3000,kWalkWaitMs=60000;   // the near props all standing this long; at most waited for
 struct ProbeRun {
     bool on=false,acted=false;
     bool walks=false;          // the walk's soldiers are out
     ULONGLONG calmAt=0;        // since when no near prop is missing
     bool walked=false;         // the walk is over (or none was asked)
-    std::uint64_t viewId=0;    // the building of storeys to hit, the view on it since viewAt (0: none chosen)
-    ULONGLONG viewAt=0;
-    ULONGLONG hitAt=0;         // it was hit then (0: not yet)
-    bool hitAgain=false;       // ...and again before another wall, nothing having come of the first
-    std::uint64_t hitId=0;
-    std::size_t hitStates=0;   // the collapse states before the hit
-    swfall::Shot hitNext;      // before that other wall
-    float hitY=0.0f;
+    std::uint64_t layersId=0;  // the building whose walls the layers are asked at, chosen at layersAt (0: none yet)
+    ULONGLONG layersAt=0;
     ProbeReq req;
     ULONGLONG began=0,reportAt=0,tryAt=0;
     LARGE_INTEGER last{};
@@ -2289,12 +2239,12 @@ bool ParseProbe(const char* args,ProbeReq& r) noexcept {
         else if(!std::strcmp(key,"break"))r.breaks=value;
         else if(!std::strcmp(key,"settle"))r.settle=value;
         else if(!std::strcmp(key,"walk"))r.walk=value;
-        else if(!std::strcmp(key,"storeys"))r.storeys=value;
-        else if(!std::strcmp(key,"room"))r.room=value;   // 1: the five cases, 2: the empty tank's alone, 3: the ant's
+        else if(!std::strcmp(key,"layers"))r.layers=value;
+        else if(!std::strcmp(key,"room"))r.room=value;   // 1: the five cases, 2: the empty tank's alone, 3: the ant's, 4: buildings broken first
         else return false;
         at+=used;
     }
-    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.storeys>=0 && r.storeys<=1 && r.room>=0 && r.room<=3;
+    return r.destroy>=0 && r.destroy<=64 && r.breaks>=0 && r.breaks<=64 && r.settle>=0 && r.settle<=3600 && r.walk>=0 && r.walk<=8 && r.layers>=0 && r.layers<=1 && r.room>=0 && r.room<=4;
 }
 
 // Part j's draw bit cleared (true: it was drawn).
@@ -2357,7 +2307,7 @@ bool ProbeAct() noexcept {
         const sp::Prop& tp=table->PropAt(it.index);
         const sp::TemplateView& t=ItemTemplate(it);
         if(destroyed<probe.req.destroy) {
-            if(!code || At<void**>(o,0)[kForcedSlot]!=image+kForced) {
+            if(!code || !ForcedKnown(o)) {
                 Log("SWPTEST destroy refused id=%llu: slot 15 is not 0x125A30",static_cast<unsigned long long>(tp.id));
                 continue;
             }
@@ -2606,7 +2556,7 @@ std::uint64_t BodyOwner(std::uint32_t body) {
                 ms::EachBody(it.preload.ptr,[&](std::uint64_t,const void* handle){if(ms::BodyId(handle)==body)id=ItemId(it);});
     return id;
 }
-// A standing building's bodies against its place in the table: its slabs' meshes are in the building's own frame, so each body
+// A standing building's bodies against its place in the table: its parts' meshes are in the building's own frame, so each body
 // stands at the object's position itself. `each` a row a body.
 struct Stand { int bodies=0,added=0,fixed=0; double off=0.0; std::uint64_t parts=0; };   // off: m of the furthest; parts: those with a body
 Stand StandOf(const Item& it,bool each) {
@@ -2675,7 +2625,7 @@ void BackStep() {
     if(!buildings && !bodies && !held)BackSay(true);
     else if(now-returned.at>=kJumpWindowMs)BackSay(false);
 }
-// `SWPTEST stand`: every building of storeys standing here, judged by the analyzer: none away from its place, each body in.
+// `SWPTEST stand`: every building standing here, judged by the analyzer: none away from its place, each body in.
 void SayStand() {
     constexpr double kOff=0.05;   // m
     int buildings=0,bodies=0,out=0,moving=0,away=0,parts=0,lacking=0;
@@ -2683,7 +2633,7 @@ void SayStand() {
     std::uint64_t worst=0;
     for(const auto& kv:blocks)
         for(const Item& it:kv.second->items) {
-            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !table->Structure(table->PropAt(it.index).tpl))continue;
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.fell || !ms::Alive(it.object.ctrl) || !ItemTemplate(it).recipeBytes)continue;
             const Stand s=StandOf(it,false);
             const int want=static_cast<int>(sp::PartsLeft(ItemTemplate(it).parts,BrokenParts(it)|it.build.omit));
             const int bodied=static_cast<int>(sp::PartsLeft(64,~s.parts));   // a part with two is not another's
@@ -2721,23 +2671,8 @@ std::vector<swwalk::Prop> WalkProps() {
         }
     return out;
 }
-// The nearest standing single of three storeys or more, kFallNear..kFallFar m from the player, a burst a metre before one of its
-// walls (streamworld_fall_logic.h), kFallY from its foot: an area its lowest storey alone is in (the generator's are 3 m and
-// more), so the storeys above come down for want of it. 3.2 m wide: a smaller blast carries no "breaks buildings" flag (0x2320FF).
-// A hit nothing came of (kAgainAfterMs, no collapse of any building begun) is followed by the same one before another wall:
-// whether these buildings do not fall at all, or only that wall was missed. The first is the one judged.
-// True once kFallMs have gone since the last hit (or no such building stands: said so).
-constexpr double kFallNear=30.0,kFallFar=450.0;
-constexpr float kFallRadius=3.2f,kFallY=-0.5f,kFallDamage=100000.0f;
-constexpr float kWallRayY=1.0f;   // m over the foot the wall is looked for: over the ground, in the lowest storey
-constexpr ULONGLONG kFallMs=12000,kAgainAfterMs=3000;
-swfall::Shot WallShot(const swwalk::Outline& o,const float* by,std::size_t skip,float foot) {
-    return swfall::Before(o,{by[0],by[2]},skip,[&](swwalk::Point a,swwalk::Point b) {
-        const float from[3]={static_cast<float>(a.x),foot+kWallRayY,static_cast<float>(a.z)},to[3]={static_cast<float>(b.x),foot+kWallRayY,static_cast<float>(b.z)};
-        float hit[3];
-        return MapFixedRay(from,to,hit)<0.0f ? -1.0 : std::hypot(static_cast<double>(hit[0]-from[0]),static_cast<double>(hit[2]-from[2]));
-    });
-}
+constexpr float kWallRayY=1.0f;   // m over the foot the walls are looked for: over the ground, in the lowest storey
+constexpr double kWallFrom=3.0;   // m outside the side the rays start
 // Each side of the building as every ray sees it, from kFrom outside it to its far side: the metres to the first hit of the map's
 // ray past moving bodies (what the burst is placed by) and the layer of the wall there, the map's, the buildings', and every layer
 // whose plain ray meets anything (layer:metres:the layer of what it met) against EDF.dll's layer table: `wrong` the layers not as it says.
@@ -2748,7 +2683,7 @@ void SaySides(std::uint64_t id,const swwalk::Outline& o,float foot) {
     for(std::size_t k=0;k<n;++k) {
         const auto a=o.hull[k],b=o.hull[(k+1)%n];
         const double mx=(a.x+b.x)*0.5,mz=(a.z+b.z)*0.5,len=(std::max)(1.0e-3,std::hypot(cx-mx,cz-mz)),ux=(cx-mx)/len,uz=(cz-mz)/len;
-        const float from[3]={static_cast<float>(mx-ux*swfall::kFrom),foot+kWallRayY,static_cast<float>(mz-uz*swfall::kFrom)};
+        const float from[3]={static_cast<float>(mx-ux*kWallFrom),foot+kWallRayY,static_cast<float>(mz-uz*kWallFrom)};
         const float to[3]={static_cast<float>(mx+ux*2.0*len),foot+kWallRayY,static_cast<float>(mz+uz*2.0*len)};
         float hit[3];
         const layercheck::Sweep s=layercheck::SweepLayers(from,to);
@@ -2791,110 +2726,62 @@ void SayGroups() {
                 b.at[0],b.at[1],b.at[2],known ? body&0xFFFFFFu : 0u,d,known ? met.filter : 0u);
         }
     }
-    // None of the game's own can be met here: the box put in for it when the view was set (FallStep), where nothing else is.
+    // None of the game's own can be met here: the box put in for it when the building was chosen (LayerStep), where nothing else is.
     bool met[3]{};
     std::uint32_t info=0;
     const bool there=StreamWorldGroupBoxMeets(met,info);
     Log("SWPTEST groups body=0 layer=%u filter=%08X other=%d own=%d forced=%d tried=%d out=%d box=%d",info&0x1Fu,info,met[0] ? 1 : 0,met[1] ? 1 : 0,
         met[2] ? 1 : 0,tried,out,there ? 1 : 0);
 }
-constexpr ULONGLONG kViewMs=1000,kViewWaitMs=8000;   // the view on the building at least this long before the hit; at most, undrawn
-constexpr int kViewDrawnMs=200;                      // drawn: within this
-// The fall's trace, view and choice let go of.
-void FallOver() noexcept {
-    if(probe.viewId){CamcorderScriptOff();StreamWorldOuterOver();}
-    probe.viewId=0;probe.viewAt=probe.hitAt=0;
-    TraceBuildingCollapse(false);
-}
-bool FallStep() {
+// The nearest standing building kLayersNear..kLayersFar m from the player: the layers' rays at its walls and at a body of a group.
+// The box for the groups is put in a while ahead: its body has to be in the world. True once they are said, or no such building stands.
+constexpr double kLayersNear=30.0,kLayersFar=450.0;
+constexpr ULONGLONG kLayersMs=1000;
+bool LayerStep() {
     const ULONGLONG now=GameMs();
-    if(probe.hitAt) {
-        if(!probe.hitAgain && now-probe.hitAt>=kAgainAfterMs && BuildingCollapseStates()<=probe.hitStates) {
-            probe.hitAgain=true;
-            probe.hitAt=now;
-            unsigned char* const by=PlayerHuman();
-            const float at[3]={static_cast<float>(probe.hitNext.at.x),probe.hitY,static_cast<float>(probe.hitNext.at.z)};
-            const bool hit=by && probe.hitNext.found && edf41c::Blast(by,at,kFallRadius,kFallDamage);
-            Log("SWPTEST storeys again id=%llu hit=%d at=(%.1f,%.1f,%.1f) side=%zu wall=%.2f: nothing came of the first",
-                static_cast<unsigned long long>(probe.hitId),hit ? 1 : 0,at[0],at[1],at[2],probe.hitNext.side,probe.hitNext.wall);
-        }
-        if(now-probe.hitAt<kFallMs)return false;
-        FallOver();
-        Log("SWPTEST storeys over");
-        return true;
-    }
+    if(probe.layersId && now-probe.layersAt<kLayersMs)return false;
     unsigned char* const human=PlayerHuman();
     if(!human || !Readable(human,kPosition+12))return false;
     const float* const p=reinterpret_cast<const float*>(human+kPosition);
     const Item* best=nullptr;
-    double bestD=kFallFar;
+    double bestD=kLayersFar;
     swwalk::Outline outline;
-    probe.hitAgain=false;
     for(const auto& kv:blocks)
         for(const Item& it:kv.second->items) {
-            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl))continue;
-            const buildingdata::Model* const m=table->Structure(table->PropAt(it.index).tpl);
-            if(!m || m->parts.size()<3 || (probe.viewId && ItemId(it)!=probe.viewId))continue;
+            if(it.isFar || it.st!=St::kPlaced || it.build.destroyed || it.build.omit || it.fell || !ms::Alive(it.object.ctrl) || !ItemTemplate(it).recipeBytes)continue;
+            if(probe.layersId ? ItemId(it)!=probe.layersId : voxel::VoxelMarked(VoxelKey(it)))continue;
             float pts[sp::kMostHull*3],box[4];
             const std::uint32_t n=HullOf(it,pts,box);
-            double nearest=kFallFar;
+            double nearest=kLayersFar;
+            std::vector<swwalk::Point> flat;
             for(std::uint32_t i=0;i<n;++i) {
                 const float* const a=pts+i*3;
                 const float* const b=pts+(i+1)%n*3;
-                const float mx=(a[0]+b[0])*0.5f,mz=(a[2]+b[2])*0.5f;
-                const double d=std::hypot(static_cast<double>(mx-p[0]),static_cast<double>(mz-p[2]));
-                nearest=(std::min)(nearest,d);
+                nearest=(std::min)(nearest,std::hypot(static_cast<double>((a[0]+b[0])*0.5f-p[0]),static_cast<double>((a[2]+b[2])*0.5f-p[2])));
+                flat.push_back({a[0],a[2]});
             }
-            if(!probe.viewId && (nearest<kFallNear || nearest>=bestD))continue;
+            if(!probe.layersId && (nearest<kLayersNear || nearest>=bestD))continue;
             best=&it;bestD=nearest;
-            std::vector<swwalk::Point> flat;
-            for(std::uint32_t i=0;i<n;++i)flat.push_back({pts[i*3],pts[i*3+2]});
             outline=swwalk::OutlineOf(std::move(flat));
         }
-    if(!best) {
-        const bool gone=probe.viewId!=0;
-        FallOver();
-        if(gone)Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: the building chosen went before the hit");
-        else Log("SWPTEST storeys id=0 parts=0 record=0 hit=0 why: no building of three storeys stands %.0f-%.0f m from the player",kFallNear,kFallFar);
-        return true;
-    }
-    const sp::Prop& tp=table->PropAt(best->index);
-    if(!probe.viewId) {
-        const swfall::Shot from=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
-        float roof=0.0f,eye[3],look[3];
-        for(const auto& part:table->Structure(tp.tpl)->parts)roof=(std::max)(roof,part.hi[1]);
-        swfall::View(outline,from.found ? from : swfall::Shot{{p[0],p[2]}},best->pos[1],roof,eye,look);
-        probe.viewId=tp.id;probe.viewAt=now;
-        const bool set=CamcorderScript(eye,look);
+    const bool chosen=probe.layersId!=0;
+    if(best && !chosen) {
+        probe.layersId=ItemId(*best);probe.layersAt=now;
         if(!StreamWorldGroupBoxPut(p[0],p[2]))Log("SWPTEST groups: no box could be put in");
-        Log("SWPTEST storeys view id=%llu set=%d eye=(%.1f,%.1f,%.1f) look=(%.1f,%.1f,%.1f)",static_cast<unsigned long long>(tp.id),set ? 1 : 0,
-            eye[0],eye[1],eye[2],look[0],look[1],look[2]);
         return false;
     }
-    const int drawn=ms::DrawnAgoMs(best->preload.ptr);
-    if(now-probe.viewAt<kViewMs || ((drawn<0 || drawn>kViewDrawnMs) && now-probe.viewAt<kViewWaitMs))return false;
-    std::uint32_t record=0;
-    StreamPropBuilding seen;
-    const bool known=StreamPropRecordOf(tp.id,record) && StreamPropBuildingOf(record,seen);
-    TraceBuildingCollapse(true);
-    probe.hitId=tp.id;
-    probe.hitStates=BuildingCollapseStates();
-    StandOf(*best,true);
-    SaySides(tp.id,outline,best->pos[1]);
-    SayGroups();
-    const swfall::Shot shot=WallShot(outline,p,static_cast<std::size_t>(-1),best->pos[1]);
-    probe.hitNext=shot.found ? WallShot(outline,p,shot.side,best->pos[1]) : swfall::Shot{};
-    probe.hitY=best->pos[1]+kFallY;
-    const float at[3]={static_cast<float>(shot.at.x),probe.hitY,static_cast<float>(shot.at.z)};
-    const bool hit=shot.found && edf41c::Blast(human,at,kFallRadius,kFallDamage);
-    Log("SWPTEST storeys id=%llu parts=%zu record=%u registered=%d hit=%d at=(%.1f,%.1f,%.1f) d=%.0f type=%d side=%zu wall=%.2f drawn_ms=%d%s",static_cast<unsigned long long>(tp.id),
-        table->Structure(tp.tpl)->parts.size(),record,known ? 1 : 0,hit ? 1 : 0,at[0],at[1],at[2],bestD,ItemTemplate(*best).defType,
-        shot.side,shot.wall,drawn,shot.found ? "" : " why: the map's ray found no wall behind any side of its outline");
-    if(hit)probe.hitAt=now;
-    else FallOver();
-    return !hit;
+    if(best) {
+        StandOf(*best,true);
+        SaySides(probe.layersId,outline,best->pos[1]);
+        SayGroups();
+        Log("SWPTEST layers id=%llu d=%.0f sides=%zu",static_cast<unsigned long long>(probe.layersId),bestD,outline.hull.size());
+    } else if(chosen)Log("SWPTEST layers id=0 why: the building chosen went before it was asked");
+    else Log("SWPTEST layers id=0 why: no building stands %.0f-%.0f m from the player",kLayersNear,kLayersFar);
+    if(chosen)StreamWorldOuterOver();
+    probe.layersId=0;
+    return true;
 }
-// The walk, then the building's fall, before anything else of the probe. True while they go on.
+// The walk, then the layers, before anything else of the probe. True while they go on.
 bool WalkStep() {
     if(!walking.load(std::memory_order_acquire))return false;
     const ULONGLONG now=GameMs();
@@ -2911,7 +2798,7 @@ bool WalkStep() {
     }
     if(!over)return true;
     probe.walks=false;probe.walked=true;
-    if(probe.req.storeys && !FallStep())return true;
+    if(probe.req.layers && !LayerStep())return true;
     probe.began=now;probe.reportAt=now+kProbeEveryMs;   // the settle time from here
     walking.store(false,std::memory_order_release);
     return false;
@@ -2968,14 +2855,23 @@ void ProbeFrame(double frameMs,double tickUs,double cpuUs,const threadwatch::Fra
 // tank (kept down over them, then their tank put beside it: up at once), an ant. A row each (SWROOM case=), read once what was put out has
 // moved and what came up stands (kRoomReadTicks), and a unit's place as it was put too (SWROOM put), judged by sp::RoomOf and again by tests/autopilot/bigworld_analyze.py room(). One that
 // cannot be gone through is a row too (RoomFail: ok=0 and why) and the next one begins; `room=2`: the empty tank's alone, `room=3`: the ant's.
-struct RoomCase { const char* name; const char* row; sp::RoomKind kind; bool boards; };
+// `room=4`: buildings broken by voxels first (RoomBreak): with a way out of them for a man, so that a soldier in their place stays where he is, a tank
+// and an ant too if it is one for them (SWROOM who, by GirthOf), else they are put out; and by the roof alone, out of which nobody walks: put out as of a whole one.
+struct RoomCase { const char* name; const char* row; sp::RoomKind kind; bool boards; voxel::Room broken=voxel::Room::none; };
 constexpr RoomCase kRoomCases[]={
     {"soldier","ranger_rifle",sp::RoomKind::goes,false},{"tank","VEHICLE403_TANK_MISSION",sp::RoomKind::goes,false},{"foot",nullptr,sp::RoomKind::goes,false},
-    {"aboard","VEHICLE403_TANK_MISSION",sp::RoomKind::person,true},{"bug","E650_GIANTANT01",sp::RoomKind::goes,false}};
+    {"aboard","VEHICLE403_TANK_MISSION",sp::RoomKind::person,true},{"bug","E650_GIANTANT01",sp::RoomKind::goes,false},
+    {"soldier_way","ranger_rifle",sp::RoomKind::stays,false,voxel::Room::open},{"tank_way","VEHICLE403_TANK_MISSION",sp::RoomKind::stays,false,voxel::Room::open},
+    {"bug_way","E650_GIANTANT01",sp::RoomKind::stays,false,voxel::Room::open},{"soldier_roof","ranger_rifle",sp::RoomKind::goes,false,voxel::Room::shut}};
+constexpr ULONGLONG kRoomLostMs=5000;                                           // not seen where it was put for so long: said, and as often again
 constexpr ULONGLONG kRoomStepMs=60000,kRoomSettleMs=2000,kRoomBoardMs=2000;
 constexpr double kRoomNear=40.0,kRoomFar=250.0,kRoomLeast=12.0,kRoomBroad=60.0;   // m
 constexpr std::uint64_t kRoomReadTicks=10;
-constexpr std::size_t kRoomAlone[]={1,4};   // room=2, room=3
+struct RoomSpan { std::size_t first,end; };
+constexpr RoomSpan kRoomSpans[]={{0,5},{1,2},{4,5},{5,std::size(kRoomCases)}};   // room=1..4
+constexpr int kRoomBreaks=5,kRoomShots=12;                                      // the step before the first; blasts at most
+constexpr ULONGLONG kRoomShotMs=3500;                                           // from one to the next: what it brought down lies by then
+constexpr float kRoomShotM=4.0f,kRoomShotDamage=2000.0f;
 std::atomic<int> roomAsked{0};
 struct RoomRun {
     bool on=false;
@@ -2989,6 +2885,8 @@ struct RoomRun {
     std::uint64_t leftTick=0,overTick=0;   // tickNo the player's tank was put beside it, and it was over: 0, not yet
     std::uint64_t ms=0; std::int64_t left=-1; bool out=false;   // as it was over
     bool put=false;              // what was put out has been looked at where it was put (RoomPut)
+    int shots=0;                 // RoomBreak's
+    sp::RoomKind kind=sp::RoomKind::goes;   // the case's, or what the way out of the broken building makes it
     std::vector<std::uint64_t> used;
 } room;
 const Item* RoomItem(std::uint64_t id) noexcept {
@@ -3007,7 +2905,7 @@ void RoomStepTo(int step) noexcept { room.step=step;room.since=GameMs();room.see
 // The case over, the next begun with nothing kept of it; its building comes up as any other, or waits for who is still in its place.
 void RoomNextCase() noexcept {
     room.leftTick=room.overTick=0;room.put=false;
-    room.who=nullptr;room.calmAt=0;room.id=0;
+    room.who=nullptr;room.calmAt=0;room.id=0;room.shots=0;
     roomHold=RoomHold{};
     if(++room.at>=room.end)RoomOver(nullptr);
     else RoomStepTo(0);
@@ -3039,20 +2937,20 @@ bool RoomPick(double px,double pz) {
     }
     return best<kRoomFar;
 }
-// Who stands in the item's place: the case's (`who` null: the player on foot; its place in x, z), none: false.
-bool RoomSubject(const Item& it,const RoomCase& c,const void*& who,double& x,double& z) {
+// Who stands in the item's place: the case's (`who` null: the player on foot; its place in x, y, z), none: false.
+bool RoomSubject(const Item& it,const RoomCase& c,const void*& who,double& x,double& y,double& z) {
     const sp::TemplateView& t=ItemTemplate(it);
     const sp::Prop& p=table->PropAt(it.index);
     const double base=BaseOf(it);
     if(!c.row) {
         LookAtPlayer();
-        who=nullptr;x=onFoot.x;z=onFoot.z;
+        who=nullptr;x=onFoot.x;y=onFoot.y;z=onFoot.z;
         return onFoot.human && sp::ShutsIn(t,p,base,onFoot.x,onFoot.y,onFoot.z);
     }
     for(const StreamBody& u:StreamWorldBodies())
         if(u.object && (c.boards || !u.player) && sp::ShutsIn(t,p,base,u.x,u.y,u.z)) {
             if(c.boards && u.player && u.object==PlayerHuman())continue;   // the vehicle, not who is in it
-            who=u.object;x=u.x;z=u.z;
+            who=u.object;x=u.x;y=u.y;z=u.z;
             return true;
         }
     return false;
@@ -3077,13 +2975,48 @@ void RoomPut(const char* name) {
     Log("SWROOM put case=%s id=%llu clear=%d over_ground=%.2f radius=%.2f at=(%.1f,%.1f,%.1f)",name,static_cast<unsigned long long>(room.id),clear ? 1 : 0,
         y-h,r,x,y,z);
 }
+// Who was put in the building's place is not seen there: all that are near, and what the place is.
+void RoomLost(const Item& it,const char* name) {
+    const sp::Footprint f=sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index));
+    double h=NAN;
+    FloorAt(room.x,room.y,room.z,h);
+    const StreamBody* least=nullptr;
+    double best=1e30;
+    int near30=0;
+    for(const StreamBody& u:StreamWorldBodies()) {
+        const double d=std::hypot(u.x-room.x,u.z-room.z);
+        near30+=d<=30.0 ? 1 : 0;
+        if(d<best){best=d;least=&u;}
+    }
+    Log("SWROOM lost case=%s id=%llu units=%zu within30=%d floor=%.2f foot=%.2f top=%.2f nearest=%.1f at=(%.1f,%.1f,%.1f) object=%p player=%d",name,
+        static_cast<unsigned long long>(room.id),StreamWorldBodies().size(),near30,h,BaseOf(it)+f.foot,BaseOf(it)+f.top,least ? best : -1.0,least ? least->x : 0.0,
+        least ? least->y : 0.0,least ? least->z : 0.0,least ? static_cast<const void*>(least->object) : nullptr,least && least->player ? 1 : 0);
+}
+// The next blast at the building that is to be broken, or it is as it should be (true): at the first wall on the way out that has the fewest of
+// them, as its voxels stand now, till they say that who stands in the middle can walk out; or the roof's middle, once, and they say he cannot.
+bool RoomBreak(const Item& it,const RoomCase& c,void* human) {
+    const bool way=c.broken==voxel::Room::open;
+    const float feet[3]={static_cast<float>(room.x-origin[0]),static_cast<float>(room.y-origin[1]),static_cast<float>(room.z-origin[2])};
+    if(room.shots && voxel::VoxelMarked(VoxelKey(it))) {
+        const voxel::Room is=voxel::VoxelRoom(VoxelKey(it),feet,{});
+        if(is==c.broken)return true;
+        if(is==voxel::Room::asked)return false;
+    }
+    if(room.shots>=(way ? kRoomShots : 1)){RoomFail("the building could not be broken as the case wants it");return false;}
+    float at[3]={feet[0],static_cast<float>(BaseOf(it)+sp::FootprintOf(ItemTemplate(it),table->PropAt(it.index)).top-origin[1]),feet[2]};
+    if(way && !voxel::VoxelWayOut(VoxelKey(it),feet,{},kRoomShotM,at)){RoomFail("its voxels have no way out that a blast could open");return false;}
+    ++room.shots;
+    const bool hit=edf41c::Blast(human,at,kRoomShotM,kRoomShotDamage);
+    Log("SWROOM shot case=%s id=%llu n=%d hit=%d at=(%.1f,%.1f,%.1f)",c.name,static_cast<unsigned long long>(room.id),room.shots,hit ? 1 : 0,at[0],at[1],at[2]);
+    room.calmAt=GameMs();
+    return false;
+}
 void RoomTick() {
     if(const int asked=roomAsked.exchange(0,std::memory_order_acq_rel)) {
         room=RoomRun{};roomHold=RoomHold{};
         room.on=true;room.since=GameMs();
-        const std::size_t alone=static_cast<std::size_t>(asked)-2;
-        room.at=asked>1 ? kRoomAlone[alone] : 0;
-        room.end=asked>1 ? room.at+1 : std::size(kRoomCases);
+        room.at=kRoomSpans[asked-1].first;
+        room.end=kRoomSpans[asked-1].end;
         room.cases=room.end-room.at;
         Log("SWROOM start cases=%zu",room.cases);
         if(InSession() || !RangePlaceOn() || !BoardingReady()) {
@@ -3109,8 +3042,16 @@ void RoomTick() {
         if(now-room.calmAt<kWalkCalmMs)return;
         if(!RoomPick(p[0]+origin[0],p[2]+origin[2])){RoomFail("no building near that one can stand in the place of");return;}
         room.used.push_back(room.id);
-        roomHold=RoomHold{room.id,0,0};
         Log("SWROOM begin case=%s id=%llu at=(%.1f,%.1f,%.1f)",c.name,static_cast<unsigned long long>(room.id),room.x,room.y,room.z);
+        if(c.broken!=voxel::Room::none){room.calmAt=0;RoomStepTo(kRoomBreaks);return;}
+        roomHold=RoomHold{room.id,0,0};
+        RoomStepTo(1);
+        return;
+    }
+    if(room.step==kRoomBreaks) {
+        if(now-room.calmAt<kRoomShotMs || !RoomBreak(*it,c,human))return;
+        Log("SWROOM broken case=%s id=%llu shots=%d open=%d",c.name,static_cast<unsigned long long>(room.id),room.shots,c.broken==voxel::Room::open ? 1 : 0);
+        roomHold=RoomHold{room.id,0,0};
         RoomStepTo(1);
         return;
     }
@@ -3138,10 +3079,13 @@ void RoomTick() {
         return;
     }
     const void* who=nullptr;
-    double x=0,z=0;
-    const bool inside=RoomSubject(*it,c,who,x,z);
+    double x=0,y=0,z=0;
+    const bool inside=RoomSubject(*it,c,who,x,y,z);
     if(room.step==3) {
-        if(!inside)return;
+        if(!inside) {
+            if(now-room.since>=kRoomLostMs && now-room.askedAt>=kRoomLostMs){room.askedAt=now;RoomLost(*it,c.name);}
+            return;
+        }
         if(!room.seenAt)room.seenAt=now;
         if(c.boards && !StreamWorldAboard(human)) {
             room.seenAt=0;
@@ -3149,6 +3093,16 @@ void RoomTick() {
             return;
         }
         if(c.row && std::strncmp(c.row,"VEHICLE",7)==0 && now-room.seenAt<kRoomSettleMs)return;   // a tank settles on its springs
+        room.kind=c.kind;
+        if(c.broken==voxel::Room::open) {
+            const voxel::Girth size=GirthOf(who);
+            const float at[3]={static_cast<float>(x-origin[0]),static_cast<float>(y-origin[1]),static_cast<float>(z-origin[2])};
+            const voxel::Room is=voxel::VoxelRoom(VoxelKey(*it),at,size);
+            if(is==voxel::Room::asked)return;
+            room.kind=is==voxel::Room::open ? sp::RoomKind::stays : sp::RoomKind::goes;
+            Log("SWROOM who case=%s id=%llu half=%.2f tall=%.2f open=%d at=(%.1f,%.1f,%.1f)",c.name,static_cast<unsigned long long>(room.id),size.half,size.tall,
+                is==voxel::Room::open ? 1 : 0,x,y,z);
+        }
         room.who=who;room.wx=x;room.wz=z;
         roomHold=RoomHold{};
         RoomStepTo(4);
@@ -3163,8 +3117,8 @@ void RoomTick() {
         const std::int64_t after=room.leftTick ? static_cast<std::int64_t>(tickNo-room.leftTick) : -1;
         // one put out once the player has left is how it is meant to come up
         const sp::RoomSeen seen{it->st==St::kPlaced,roomHold.out==room.id && !room.leftTick,inside,ms,after};
-        if(sp::RoomOf(c.kind,seen)==sp::RoomEnd::going) {
-            if(c.kind!=sp::RoomKind::person || room.leftTick || ms<sp::kRoomPersonMs || !inside)return;
+        if(sp::RoomOf(room.kind,seen)==sp::RoomEnd::going) {
+            if(room.kind!=sp::RoomKind::person || room.leftTick || ms<sp::kRoomPersonMs || !inside)return;
             sp::Spot to;
             const char* why="";
             if(!PutVehicleOut(static_cast<const unsigned char*>(who),room.y,to,why)){RoomFail(why);return;}
@@ -3181,7 +3135,7 @@ void RoomTick() {
     double bx=0,by=0,bz=0,br=0;
     if(RoomBody(room.who,bx,by,bz,br))in=sp::ShutsIn(ItemTemplate(*it),table->PropAt(it->index),BaseOf(*it),bx,by,bz);
     const sp::RoomSeen seen{it->st==St::kPlaced,room.out,in,room.ms,room.left};
-    const bool good=sp::RoomOf(c.kind,seen)==sp::RoomEnd::good;
+    const bool good=sp::RoomOf(room.kind,seen)==sp::RoomEnd::good;
     double tx=NAN,ty=NAN,tz=NAN;   // where who was in its place is now
     if(!room.who){tx=p[0]+origin[0];ty=p[1]+origin[1];tz=p[2]+origin[2];}
     for(const StreamBody& u:StreamWorldBodies())if(room.who && u.object==room.who){tx=u.x;ty=u.y;tz=u.z;}
@@ -3200,7 +3154,7 @@ void ProbeTick() {
         probe.req=probeQueued;
         ReleaseSRWLockShared(&probeLock);
         probe.on=true;probe.acted=false;probe.began=GameMs();probe.reportAt=probe.began+kProbeEveryMs;probe.tryAt=0;
-        probe.walks=probe.walked=false;probe.calmAt=0;FallOver();
+        probe.walks=probe.walked=false;probe.calmAt=0;
         probe.frames.clear();
         ProbeWindowClear();
         probe.stalls=0;
@@ -3212,8 +3166,8 @@ void ProbeTick() {
         if(!watch.Start())Log("SWPTEST the threads' states cannot be asked: no slow frame is told from the worker's");
         watch.Close();
         QueryPerformanceCounter(&probe.last);
-        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d storeys=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
-            probe.req.storeys);
+        Log("SWPTEST start destroy=%d break=%d settle=%d walk=%d layers=%d",probe.req.destroy,probe.req.breaks,probe.req.settle,probe.req.walk,
+            probe.req.layers);
         return;
     }
     if(!probe.on)return;
@@ -3263,7 +3217,7 @@ void ProbeTick() {
 bool StreamWorldPropsProbe(const char* args) noexcept {
     ProbeReq r;
     if(!ParseProbe(args,r)) {
-        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 storeys=0..1 room=0..3)",args ? args : "");
+        Log("SWPTEST request refused: \"%s\" (destroy=0..64 break=0..64 settle=0..3600 walk=0..8 layers=0..1 room=0..4)",args ? args : "");
         return false;
     }
     if(r.room) {   // a run of its own: nothing else of the request is done
@@ -3274,10 +3228,38 @@ bool StreamWorldPropsProbe(const char* args) noexcept {
     AcquireSRWLockExclusive(&probeLock);
     probeQueued=r;
     ReleaseSRWLockExclusive(&probeLock);
-    walking.store(r.walk>0 || r.storeys>0,std::memory_order_release);
+    walking.store(r.walk>0 || r.layers>0,std::memory_order_release);
     probeAsked.store(true,std::memory_order_release);
     return true;
 }
+
+bool StreamWorldPropSite(std::uint64_t key,float position[3],float rotation[4],std::shared_ptr<const voxel::Origin>* of) noexcept {
+    const std::int64_t i=table ? table->PropNamed(key&~(std::uint64_t{1}<<63)) : -1;
+    if(i<0 || (key>>63)==0)return false;
+    const sp::Prop& p=table->PropAt(static_cast<std::size_t>(i));
+    const sp::TemplateView& shape=table->Template(p.tpl);
+    const sp::Build build=sp::BuildFor(shape,states.Of(p.id));
+    if(build.destroyed || build.omit || origins[p.tpl]==nullptr)return false;      // as PlaceOne
+    float at[3],m[16];
+    LocalPos(p.x,p.dy,p.z,at);
+    sp::YawMatrix(p.yaw,at,m);
+    voxel::render::Place turned;
+    if(!voxel::render::FromMatrix(m,&turned))return false;
+    std::memcpy(position,turned.t,3*sizeof(float));std::memcpy(rotation,turned.q,4*sizeof(float));
+    *of=origins[p.tpl];
+    return true;
+}
+
+void StreamWorldPropGone(std::uint64_t key) noexcept {
+    const std::int64_t i=table && (key>>63)!=0 && Records() ? table->PropNamed(key&~(std::uint64_t{1}<<63)) : -1;
+    if(i<0)return;
+    const sp::Prop& p=table->PropAt(static_cast<std::size_t>(i));
+    sp::StateEvent ev[2];
+    const int n=sp::NewEvents(states.Of(p.id),sp::Seen{true,0.0f,0},table->Template(p.tpl).durability,kHpStep,ev);
+    for(int k=0;k<n;++k){ev[k].id=p.id;Post(p,ev[k]);}
+}
+
+bool StreamWorldHookCollapse() noexcept { return HookCollapse(); }
 
 bool StreamWorldPropsProbed() noexcept { return probe.on; }
 void StreamWorldPropsWalked(double ms) noexcept { probe.walk+=ms; }
@@ -3290,13 +3272,21 @@ void StreamWorldPropsHolds(int lap) noexcept {
         }
     for(const std::uint8_t used:slotUsed)slots+=used;
     const auto of=[&](St st){return by[static_cast<std::size_t>(st)];};
-    Log("SWMEM props n=%d blocks=%zu singles=%zu fars=%zu ready=%zu queued=%zu going=%zu stuck=%zu obstacles=%zu regs=%zu slots=%zu retired=%zu left=%zu states=%zu ground=%lld body_slots=%u",
-        lap,blocks.size(),of(St::kPlaced),fars,of(St::kReady),of(St::kQueued),of(St::kGoing),of(St::kStuck),obstacles,regById.size(),slots,retired.Size(),
+    Log("SWMEM props n=%d blocks=%zu singles=%zu fars=%zu ready=%zu queued=%zu going=%zu stuck=%zu obstacles=%zu slots=%zu retired=%zu left=%zu states=%zu ground=%lld body_slots=%u",
+        lap,blocks.size(),of(St::kPlaced),fars,of(St::kReady),of(St::kQueued),of(St::kGoing),of(St::kStuck),obstacles,slots,retired.Size(),
         left.Size(),states.Count(),groundOpened,HavokBodyCount());
 }
 bool StreamWorldPropsReturning() noexcept { return returned.on; }
 bool StreamWorldPropsWalking() noexcept { return walking.load(std::memory_order_acquire); }
 
+void StreamWorldPropFell(unsigned char* o,const float at[3]) noexcept {
+    if(!Readable(o,ms::kObjSpan,true) || !Matches(kForced,kForcedHead,sizeof kForcedHead) || !ForcedKnown(o)) {
+        Log("SWPROP a voxel building stays up: its object or slot 15 is not the stock's");
+        return;
+    }
+    o[ms::kObjDestroyed]=0;                     // slot 15 does nothing for one that says so
+    ForceDestroy(o,at);
+}
 void StreamWorldPropsTick() noexcept {
     struct InTick {
         InTick() noexcept { watch.InTick(true); }
@@ -3361,6 +3351,7 @@ void StreamWorldPropsTick() noexcept {
         sp::NearParams np;
         np.radius=static_cast<double>(Cfg().streamWorldPropsNear);
         nearMissing=0;
+        voxelMarks=voxel::VoxelMarks();
         UnseenStep();
         WardStep();
         for(auto& kv:blocks) {
@@ -3414,78 +3405,6 @@ void StreamWorldPropsTick() noexcept {
     }
 }
 
-bool StreamPropBuildingOf(std::uint32_t record,StreamPropBuilding& out) noexcept {
-    bool found=false;
-    AcquireSRWLockShared(&regLock);
-    if(const Reg* r=RegAt(record)){out={r->model,r->built,r->id};found=true;}
-    ReleaseSRWLockShared(&regLock);
-    return found;
-}
-bool StreamPropRecordOf(std::uint64_t id,std::uint32_t& record) noexcept {
-    bool found=false;
-    AcquireSRWLockShared(&regLock);
-    const auto it=regById.find(id);
-    if(it!=regById.end()){record=regs[it->second].record;found=true;}
-    else if(const Reg* r=ProbeOf(id)){record=r->record;found=true;}
-    ReleaseSRWLockShared(&regLock);
-    return found;
-}
-std::uint32_t StreamPropStoreys(std::uint64_t id) noexcept {
-    {
-        AcquireSRWLockShared(&regLock);
-        const Reg* const r=ProbeOf(id);
-        const std::uint32_t n=r ? static_cast<std::uint32_t>(r->model->parts.size()) : 0;
-        ReleaseSRWLockShared(&regLock);
-        if(n)return n;
-    }
-    if(!table)return 0;
-    const std::int64_t i=table->PropNamed(id);
-    if(i<0)return 0;
-    const buildingdata::Model* const m=table->Structure(table->PropAt(static_cast<std::size_t>(i)).tpl);
-    return m ? static_cast<std::uint32_t>(m->parts.size()) : 0;
-}
-bool StreamPropObject(std::uint32_t record,unsigned char*& object,unsigned char*& control) noexcept {
-    ms::Shared o{};
-    AcquireSRWLockShared(&regLock);
-    if(const Reg* r=RegAt(record))o=r->object;
-    ReleaseSRWLockShared(&regLock);
-    if(!o.ctrl || !o.ptr)return false;
-    // A strong reference only while one is still held (the weak_ptr lock): never from 0.
-    for(LONG n=*ms::Uses(o.ctrl);n>0;n=*ms::Uses(o.ctrl))
-        if(InterlockedCompareExchange(ms::Uses(o.ctrl),n+1,n)==n){object=static_cast<unsigned char*>(o.ptr);control=o.ctrl;return true;}
-    return false;
-}
-
-bool StreamPropProbeAdd(std::uint32_t record,std::uint64_t id,const buildingdata::Model* model) noexcept {
-    if(!model || (id>>63))return false;
-    Reg* slot=nullptr;
-    bool taken=false;
-    AcquireSRWLockExclusive(&regLock);
-    if(RegAt(record) || ProbeOf(id) || regById.count(id))taken=true;
-    else for(Reg& r:probeRegs)if(!r.model){slot=&r;break;}
-    if(slot && !taken) {
-        slot->model=model;slot->id=id;slot->record=record;
-        slot->built=static_cast<std::uint32_t>(model->parts.size());
-        slot->object=ms::Shared{};
-    }
-    ReleaseSRWLockExclusive(&regLock);
-    if(taken || !slot)return false;
-    BuildingRecordGone(record);   // nothing of an earlier building under the record carries over
-    return true;
-}
-void StreamPropProbeObject(std::uint32_t record,void* object,unsigned char* control) noexcept {
-    AcquireSRWLockExclusive(&regLock);
-    if(Reg* r=ProbeAt(record))r->object=ms::Shared{object,control};
-    ReleaseSRWLockExclusive(&regLock);
-}
-void StreamPropProbeDrop(std::uint32_t record) noexcept {
-    bool gone=false;
-    AcquireSRWLockExclusive(&regLock);
-    if(Reg* r=ProbeAt(record)){*r=Reg{};gone=true;}
-    ReleaseSRWLockExclusive(&regLock);
-    if(gone)BuildingRecordGone(record);
-}
-
 void StreamWorldPropsSceneOver() noexcept {
     if(probe.on) {   // what it watched goes with the scene: asked for again on the next one
         probe.on=false;
@@ -3504,7 +3423,7 @@ void StreamWorldPropsSceneOver() noexcept {
 
 void ResetStreamWorldProps() noexcept {
     LetGoAll("mission start");
-    swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;FallOver();   // a walk asked for starts over on the new map
+    swwalk::Reset();probe.walks=probe.walked=false;probe.calmAt=0;   // a walk asked for starts over on the new map
     AcquireSRWLockExclusive(&hookLock);
     hooks.clear();
     ReleaseSRWLockExclusive(&hookLock);

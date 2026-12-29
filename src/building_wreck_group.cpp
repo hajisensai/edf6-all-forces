@@ -42,20 +42,10 @@ bool InstallBuildingWreckGroups() noexcept {
     return edf::RedirectCall(image+0x12C737,image+collisiongroup::kNewGroup,reinterpret_cast<void*>(&ModelGroup),changed) &&
            edf::RedirectCall(image+0x131475,image+kPieceInfo,reinterpret_cast<void*>(&ModelPieceInfo),changed);
 }
-std::uint32_t BuildingWreckGroup(std::uint32_t record) noexcept {
+std::uint32_t NewBuildingWreck() noexcept {
     const void* const filter=collisiongroup::Filter();
     std::lock_guard<std::mutex> lock(wreckLock);
-    return wrecks.Of(filter,record,&collisiongroup::NewGroup);
-}
-void BuildingWreckJoin(void* body,std::uint32_t record) noexcept {
-    if(const auto group=BuildingWreckGroup(record))collisiongroup::Join(body,group);
-}
-void BuildingWreckLeave(void* body) noexcept {
-    const std::uint32_t now=collisiongroup::Info(body);
-    std::unique_lock<std::mutex> lock(wreckLock);
-    const std::uint32_t placed=wreckgroup::PlacedInfo(wrecks,now);
-    lock.unlock();
-    if(placed!=now)collisiongroup::SetInfo(body,placed);
+    return wrecks.New(filter,&collisiongroup::NewGroup);
 }
 void BuildingWreckQueue(const void* init,std::uint32_t group) noexcept {
     std::lock_guard<std::mutex> lock(wreckLock);
@@ -64,10 +54,6 @@ void BuildingWreckQueue(const void* init,std::uint32_t group) noexcept {
 std::uint32_t BuildingWreckTake(const void* init) noexcept {
     std::lock_guard<std::mutex> lock(wreckLock);
     return wrecks.Take(init);
-}
-void BuildingWreckGone(std::uint32_t record) noexcept {
-    std::lock_guard<std::mutex> lock(wreckLock);
-    wrecks.Gone(record);
 }
 void ResetBuildingWrecks() noexcept {
     std::lock_guard<std::mutex> lock(wreckLock);

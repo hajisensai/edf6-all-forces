@@ -9,6 +9,7 @@
 #endif
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
 
 namespace crew::gpufx::shapes {
@@ -19,6 +20,9 @@ ShapeSet* set=nullptr;             // made on the first Spawn (the plugin image 
 SRWLOCK publishLock=SRWLOCK_INIT;  // the published frame
 std::vector<ShapePrim> published,staging;
 std::atomic<bool> enabled{false};
+SRWLOCK sootLock=SRWLOCK_INIT;
+SootSeen soot;
+std::atomic<bool> sootShown{true};
 
 struct Exclusive {
     SRWLOCK* l;
@@ -54,6 +58,7 @@ Handle Spawn(const Arc& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const Polyline& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const Ribbon& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const GroundCrack& d) noexcept { return SpawnAny(d); }
+Handle Spawn(const Soot& d) noexcept { return SpawnAny(d); }
 
 bool Move(Handle h,const float pos[3]) noexcept {
     Exclusive g(&setLock);
@@ -83,11 +88,24 @@ void Step(float dt) noexcept {
             Exclusive g(&setLock);
             if(set){set->Step(dt);set->Build(staging);}
         }
+        if(!sootShown.load(std::memory_order_relaxed))
+            staging.erase(std::remove_if(staging.begin(),staging.end(),[](const ShapePrim& p) { return p.type==static_cast<std::uint32_t>(ShapeType::soot); }),staging.end());
         Exclusive g(&publishLock);
         published.swap(staging);
     } catch(...) {}
 }
 
+void SootDrawn(float ms,bool ids) noexcept {
+    Exclusive g(&sootLock);
+    soot.ms=(std::max)(soot.ms,ms);++soot.views;soot.blind+=ids ? 0u : 1u;
+}
+SootSeen TakeSoot() noexcept {
+    Exclusive g(&sootLock);
+    const SootSeen seen=soot;
+    soot=SootSeen{};
+    return seen;
+}
+void ShowSoot(bool on) noexcept { sootShown.store(on,std::memory_order_relaxed); }
 void Take(std::vector<ShapePrim>& out) noexcept {
     AcquireSRWLockShared(&publishLock);
     try { out.assign(published.begin(),published.end()); } catch(...) { out.clear(); }
@@ -95,6 +113,7 @@ void Take(std::vector<ShapePrim>& out) noexcept {
 }
 
 void Clear() noexcept {
+    ShowSoot(true);
     {
         Exclusive g(&setLock);
         if(set)set->Clear();

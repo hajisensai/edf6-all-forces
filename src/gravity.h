@@ -103,6 +103,8 @@ bool ShiftVehicle(const void* vehicle,const float* by,const char** why=nullptr) 
 // The box round the shapes of all its bodies in the world (body_box.cpp) along the game's axes: its middle and half its size. False: `why`.
 // Not the ragdoll's own 0x6E9F90: that is the box round its bodies' centres of mass, a tank's 0.8 m short of its tracks.
 bool VehicleBox(const void* vehicle,float* middle,float* half,const char** why=nullptr) noexcept;
+// What gap it goes through, lengthways: half its width along its own hull, whichever way it stands, and its height.
+bool VehicleGirth(const void* vehicle,float* half,float* tall) noexcept;
 bool SetVelocity(const Target& t,const float* vel) noexcept;
 // SetVelocity now, or (a dying character, `settling`) once its corpse's ragdoll is on, within kSettleMs. False: gone.
 bool Launch(const Target& t,const float* vel) noexcept;

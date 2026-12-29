@@ -709,6 +709,30 @@ bool VehicleBox(const void* vehicle,float* middle,float* half,const char** why) 
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return Refused(why,"a fault as it was read");}
 }
+bool VehicleGirth(const void* vehicle,float* half,float* tall) noexcept {
+    if(!Ready() || !vehicle || !Matches(kInWorld,kInWorldSig,sizeof(kInWorldSig)))return false;
+    __try {
+        auto* const o=static_cast<unsigned char*>(const_cast<void*>(vehicle));
+        if(!Readable(o,0x320) || !IsA(o,kTdVehicle))return false;
+        void* bodies[kMostRagdollBodies+1];
+        const char* why=nullptr;
+        const int n=VehicleBodies(o,false,bodies,static_cast<int>(kMostRagdollBodies)+1,&why);
+        float axis[2],lo[3]={},hi[3]={};
+        bool any=false;
+        if(!n || !BodyLevelAxis(bodies[0],axis))return false;
+        for(int i=0;i<n;++i) {
+            float box[6];
+            if(!BodyBoxAlong(bodies[i],axis,box))continue;
+            for(int k=0;k<3;++k) {
+                lo[k]=any ? (std::min)(lo[k],box[k]) : box[k];
+                hi[k]=any ? (std::max)(hi[k],box[3+k]) : box[3+k];
+            }
+            any=true;
+        }
+        *half=(std::min)(hi[0]-lo[0],hi[2]-lo[2])*0.5f;*tall=hi[1]-lo[1];
+        return any && *half>0.0f && *half<=kMostVehicleHalf && *tall>0.0f && *tall<=2*kMostVehicleHalf;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
 bool SetVelocity(const Target& t,const float* vel) noexcept {
     if(!vel || !std::isfinite(vel[0]+vel[1]+vel[2]) || !Live(t))return false;
     alignas(16) const float v[4]={vel[0],vel[1],vel[2],0.0f};

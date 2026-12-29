@@ -429,6 +429,8 @@
     bool explosionModel=true;       // explosions as a real blast wave (blast_wave.cpp, docs/plan-2026-12-16-explosion-model.md): the shock reaches each target
                                     // at its own time, its damage by pressure and impulse (the stock damage kept at half the stock radius), its push by
                                     // its mass, area and drag; off: every explosion is the stock one. Online the host's word decides, for every member
+    bool voxelBuildings=true;       // a generated building breaks cell by cell (voxel_runtime.h): holes with an inside, collision as the picture, blocks
+                                    // that fall and lie; off: as the stock fells it. Online the host's word decides, for every member
     float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
@@ -442,14 +444,6 @@
     float plumeHeatScale=4.0f;      // the game's multiplier on the plume's heat transfer to a face (1: the real impinging jet's)
     float plumeMeltScale=1.0f;      // the multiplier on the volume a plume removes (heat past the removal temperature, the pressure's erosion)
     float plumeDamageScale=1.0f;    // the multiplier on the plume's heat damage to the things in its impact (1: 1 damage per 20 kJ on 2 m^2)
-    int buildingCollapseMode=0;     // how a building's unsupported groups come down (building_structure_runtime.cpp): 0 shatter (the native pre-broken pieces where the group is), 1 rigid (whole parts fall)
-    float buildingSideStrength=8.0f; // how much a side contact holds of a part nothing carries from below (DSTR weight per m^2 of contact, the lever counted; building_structure_data.h SupportRules)
-    float buildingBearingStrength=250.0f; // what a bearing contact carries per m^2 before a falling group's impact breaks it (building_structure_data.h ImpactLoad)
-    float buildingCrushRatio=4.0f;  // an impact this many times what the struck part's contacts bear crushes the part itself
-    float buildingShatterSpeed=6.0f; // shatter mode: a falling group landing faster than this (m/s) breaks into the native pieces at once
-    float buildingRubbleSeconds=15.0f; // seconds of uninterrupted rest before a rigid rubble group sinks (host decides)
-    int buildingDebrisBudget=2500;  // the native debris pieces alive at which building parts wait a frame before shattering (0: no limit; the native caps itself at 4000)
-    float buildingQuake=1.0f;       // strength of the screen shake when a big building group lands (0: none)
     bool edf41Sound=true;           // EDF4.1's weapon sound effects and voices added to EDF6's banks (edf41sound.cpp), from the game's start
     bool edf41VoiceProbe=false;     // development only: log each voice key the game looks up in each bank and each caption it finds (edf41sound.cpp)
     bool edf41Ai=true;              // EDF4.1 Hector's weapon gating and back-off cycle on the converted Hectors (edf41ai.cpp)
@@ -1071,6 +1065,7 @@
     n.antBurrowGround=ReadBool(L"AntBurrowGround",n.antBurrowGround);
     n.terrainDestruction=ReadBool(L"TerrainDestruction",n.terrainDestruction);
     n.explosionModel=ReadBool(L"ExplosionModel",n.explosionModel);
+    n.voxelBuildings=ReadBool(L"VoxelBuildings",n.voxelBuildings);
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
@@ -1084,13 +1079,6 @@
     n.plumeHeatScale=ReadFloat(L"PlumeHeatScale",n.plumeHeatScale);
     n.plumeMeltScale=ReadFloat(L"PlumeMeltScale",n.plumeMeltScale);
     n.plumeDamageScale=ReadFloat(L"PlumeDamageScale",n.plumeDamageScale);
-    n.buildingSideStrength=ReadFloat(L"BuildingSideStrength",n.buildingSideStrength);
-    n.buildingBearingStrength=ReadFloat(L"BuildingBearingStrength",n.buildingBearingStrength);
-    n.buildingCrushRatio=ReadFloat(L"BuildingCrushRatio",n.buildingCrushRatio);
-    n.buildingShatterSpeed=ReadFloat(L"BuildingShatterSpeed",n.buildingShatterSpeed);
-    n.buildingRubbleSeconds=ReadFloat(L"BuildingRubbleSeconds",n.buildingRubbleSeconds);
-    n.buildingDebrisBudget=ReadInt(L"BuildingDebrisBudget",static_cast<DWORD>(n.buildingDebrisBudget));
-    n.buildingQuake=ReadFloat(L"BuildingQuake",n.buildingQuake);
     n.edf41Sound=ReadBool(L"Edf41Sound",n.edf41Sound);
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
@@ -1545,13 +1533,6 @@
     Fix("PlumeHeatScale",n.plumeHeatScale,0.0f,100.0f);
     Fix("PlumeMeltScale",n.plumeMeltScale,0.0f,100.0f);
     Fix("PlumeDamageScale",n.plumeDamageScale,0.0f,100.0f);
-    Fix("BuildingSideStrength",n.buildingSideStrength,0.0f,1000.0f);
-    Fix("BuildingBearingStrength",n.buildingBearingStrength,1.0f,100000.0f);
-    Fix("BuildingCrushRatio",n.buildingCrushRatio,1.0f,1000.0f);
-    Fix("BuildingShatterSpeed",n.buildingShatterSpeed,0.0f,100.0f);
-    Fix("BuildingRubbleSeconds",n.buildingRubbleSeconds,0.0f,600.0f);
-    n.buildingDebrisBudget=static_cast<int>(FixInt("BuildingDebrisBudget",n.buildingDebrisBudget,0,3900));
-    Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
     n.smokeProbeKey=static_cast<int>(FixInt("SmokeProbeKey",n.smokeProbeKey,0,254));
     n.smokeProbeHide=static_cast<int>(FixInt("SmokeProbeHide",n.smokeProbeHide,0,15));
@@ -1712,6 +1693,14 @@
     {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
     {L"StreamWorldPropsFrameUs","superseded by StreamWorldPropsTickUs (the whole tick of the buildings, not the attaching alone)"},
     {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"},
+    {L"BuildingCollapseMode","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingSideStrength","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingBearingStrength","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingCrushRatio","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingShatterSpeed","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingRubbleSeconds","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingDebrisBudget","buildings break by their voxels (VoxelBuildings), no longer part by part"},
+    {L"BuildingQuake","buildings break by their voxels (VoxelBuildings), no longer part by part"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc
 #endif

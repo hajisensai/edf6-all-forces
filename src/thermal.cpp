@@ -23,6 +23,8 @@
 #include "enemy_control_pad.h"
 #include "seat_switch_logic.h"
 #include "native_pad.h"
+#include "voxel_render.h"
+#include "voxel_runtime.h"
 #include <d3d11.h>
 #include <atomic>
 #include <cstring>
@@ -182,6 +184,7 @@ void ViewBegin(void* native,const void* view) noexcept {
 void __fastcall BeginHook(void* manager,void* native,const void* view) {
     reinterpret_cast<StageFn>(image+kViewBegin)(manager,native,view);
     gpufx::WorldBegin(Context(native),view);
+    voxel::RunBuilds(Context(native),voxel::kBuildBudgetMs);   // the damaged buildings' surfaces, before the passes (voxel_render.h)
     ViewBegin(native,view);
 }
 void NightEnd(void* native,Player& p) noexcept {
@@ -377,6 +380,7 @@ void TickNative(bool enabled,unsigned toggleKey) noexcept {
 }
 } // namespace
 
+bool Hooked() noexcept { return installed.load(std::memory_order_acquire); }
 bool Install() noexcept {
     if(installed.load(std::memory_order_acquire))return true;
     __try {

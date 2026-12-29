@@ -175,7 +175,7 @@ namespace crew {
 //      refusing entry immediately if terrain data differs instead of waiting or kicking inside the room.
 // 43: TDIG v5 replicates voxel layers and their partial damage. The building channel replicates detached parts and poses.
 // 44: PVEH v6 counts dedicated equipment requests only. Older builds count stock vehicle containers in the same sequence.
-// 45 (2026-12-08): the building channel BULD v2 (building_sync_logic.h): a group sample carries the host's motion
+// 45 (2026-12-08): the building channel BULD v2: a group sample carries the host's motion
 //      (velocity, spin, acceleration, clearance to the floor) that its guests extrapolate and ease between samples, and
 //      the host pushes its collapse effects (dust, screen shake) and its shatters (a falling group handed to the native
 //      CrashModel at the host's pose) as they happen. A build of 44 sends BULD v1 (refused here) and would neither shake
@@ -213,13 +213,18 @@ namespace crew {
 // 61: Streamed battlefields use a common vertical origin and keep every occupied block.
 // 62 (2026-12-22): the shared disc's sound is 48 kHz stereo AAC (disc_wire.h version 2).
 // 63: The host's squad numbers (command protocol v14); a build of 62 would refuse the messages that carry them.
-// 64 (2026-12-22): the big world. BULD v3 (building_sync_logic.h), the building as the room's u64 id (a map record + 1, or
+// 64 (2026-12-22): the big world. BULD v3, the building as the room's u64 id (a map record + 1, or
 //     2^63 | a streamed prop's id); PROPS v6; STREAM v2, AF_TERRAIN (and g=) also over every STREAM, PROPS and PACKS file
 //     and the hi-res / surface packs' tables. The streamed world's origin moves for the whole room (streamworld_net.h kind
 //     shift), every message with local positions goes under its sender's origin (plugin_net_logic.h OriginTag); a streamed
 //     map's physics world +-65636 m (a real place's +-20580 m), its sky 32768 m. A build of 63 names a streamed building
 //     by its own record, fingerprints *.DESTRUCT alone and reads the positions of another origin as its own.
-constexpr std::int64_t kAllForcesRoomProtocol=64;
+// 65: the voxel buildings (voxel_runtime.h, channel VOXB): which buildings break by voxels is the host's word, what breaks off them
+//     its events; a build of 64 would break the same buildings part by part, on its own (BULD, no more). AF_TERRAIN (and g=) is over the cities'
+//     voxels too (Mods\MAP\VOXEL_STOCK.VXST): with others the same hole would be another there, so nobody with others comes in. Nor does a build that
+//     makes the generated buildings' shapes otherwise (EDF6_VOXEL_RULES, cmake/voxel_rules.cmake).
+//     PROPS v9: a template's trunks and its voxel recipe, each with a count of its own, and no storeys.
+constexpr std::int64_t kAllForcesRoomProtocol=65;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

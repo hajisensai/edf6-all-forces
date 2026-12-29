@@ -32,7 +32,7 @@ void Reset() noexcept;
 bool ExplosionHooked() noexcept;
 // The same for EffectGenUtil::Explosion_Big 0x2E7A30.
 bool ExplosionBigHooked() noexcept;
-// Game thread (a building's collapse scheduler): one stage of a part's collapse (gpufx_layers.h CollapseEvent), queued
+// Game thread (what brings masonry down): one stage of a part's collapse (gpufx_layers.h CollapseEvent), queued
 // on its own bounded queue and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off.
 // The per-building rate limit is the caller's.
 void QueueCollapse(const CollapseEvent& e) noexcept;
@@ -93,10 +93,9 @@ bool GpuFxCloudCover(const float pos[3]) noexcept;
 // only, this machine's: no network message. GpuFxQueueJetWash's hot surfaces add their own.
 void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept;
 
-// Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
+// Render thread (thermal.cpp's world begin / end redirect).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;
-void ObserveSurface(ID3D11DeviceContext* context,int pass) noexcept;
 
 // Dynamic clustered point light injection (0x112C860 at 0x11E2589; ini GpuFxLights).
 // curve: 0 flash, 1 linear, 2 flicker, 3 instant. Non-zero tag refreshes/replaces in place.

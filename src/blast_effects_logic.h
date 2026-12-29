@@ -326,19 +326,11 @@ inline double InflowDvRelative(double u,double toward,const blast::Body& b,doubl
 }
 
 // --------------------------------------------------------------------------------------------------- a building part
-// A building part (DSTR, building_structure_data.h Part: its box in the building's frame, `mass` the occupied voxel
-// volume, m^3): its thickness to the wave (the solid volume over its largest face) and whether the reflected load on it
-// breaks it.
+// What of a building a blast breaks: whether the reflected load on so thick a piece of it breaks it (voxel_hits.cpp).
 constexpr double kPartDensity=2000.0;      // kg/m^3 of the solid (masonry, reinforced concrete)
 constexpr double kPanelThickness=0.2;      // m: the reference wall
 constexpr double kPanelPc=35.0e3;          // Pa reflected: its long-load (pressure) asymptote
 constexpr double kPanelBreakSpeed=1.5;     // m/s: its short-load (impulse) asymptote over its mass per m^2
-inline double PartThickness(const float lo[3],const float hi[3],float mass) noexcept {
-    const double x=hi[0]-lo[0],y=hi[1]-lo[1],z=hi[2]-lo[2];
-    const double face=(std::max)({x*y,y*z,x*z});
-    if(!(face>0.0) || !(mass>0.0f))return 0.0;
-    return std::clamp(static_cast<double>(mass)/face,0.05,2.0);
-}
 // Breaks under a wave of peak `ps` (Pa) and impulse `impulse` (Pa s): Pc/Pr + Ic/Ir <= 1 (the P-I hyperbola), the
 // reflected values on its face, the asymptotes Pc growing with the square of its thickness (bending), Ic with its mass.
 inline bool PartBreaks(double ps,double impulse,double thickness) noexcept {

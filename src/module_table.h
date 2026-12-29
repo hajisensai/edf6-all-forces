@@ -36,6 +36,7 @@
 #include "streamworld.h"
 #include "streamworld_objects.h"
 #include "streamworld_props.h"
+#include "voxel_runtime.h"
 #include "cull_queue.h"
 #include "map_packs.h"
 #include "insect_effects.h"
@@ -322,6 +323,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorld,"stream world",nullptr) \
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kStreamWorldProps,"stream world props",nullptr) \
+    M(kVoxelRender,"voxel render","its tables are the voxel buildings': their reset ends it, once the draws are waited out") \
+    M(kVoxelBuildings,"voxel buildings",nullptr) \
     M(kCullQueue,"cull queue",kLoadOnly) \
     M(kMapPacks,"map packs","its hooks set once at load; an open pack is its user's (Request / Release), across missions") \
     M(kBlastWave,"blast wave",nullptr) \
@@ -590,6 +593,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kTerrainShare,&Install<&InstallTerrainShare>},   // before any map loads: the pieces of one terrain decoded once
     {IP::kFeatures,Id::kTerrainDestruct,&Install<&InstallTerrainDestruct>},   // after the terrain share: blasts dig the FMB ground (terrain_destruct.cpp)
     {IP::kFeatures,Id::kStreamWorld,&Install<&InstallStreamWorld>},   // after terrain destruct: its preload / attach / destructor hooks hand the pool on (streamworld.cpp)
+    {IP::kFeatures,Id::kVoxelRender,&Install<&voxel::InstallRender>},   // after terrain destruct: the map renderer's draw calls chained (voxel_render.cpp)
+    {IP::kFeatures,Id::kVoxelBuildings,&Install<&voxel::InstallVoxelBuildings>},   // after its render: a building breaks by voxels only with both (voxel_runtime.cpp)
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
     {IP::kFeatures,Id::kCombinedArms,&Install<&InstallCombinedArms>},
@@ -720,6 +725,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kPumpReload,&Call<&ResetPumpReload>},
     {RP::kMissionState,Id::kStreamWorldShift,&Call<&ResetStreamWorldShift>},   // a probe run in progress dropped (streamworld_shift.cpp)
     {RP::kMissionState,Id::kStreamWorldObjects,&Call<&ResetStreamWorldObjects>},   // a probe run in progress dropped (streamworld_objects.cpp)
+    {RP::kMissionState,Id::kVoxelBuildings,&Call<&voxel::ResetVoxelBuildings>},   // before the props are let go: what stands in for them (voxel_runtime.cpp)
     {RP::kMissionState,Id::kStreamWorldProps,&Call<&ResetStreamWorldProps>},   // after the stream world's: the props left to the ended scene, the states cleared (streamworld_props.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
@@ -784,6 +790,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kMapPacks,PROFILE_WRAPPED(Call,mappacks::Tick)},   // packs no user holds closed once nothing holds their resources (map_packs.h)
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldProps,PROFILE_WRAPPED(Call,StreamWorldPropsTick)},   // after the stream world's: the blocks' props built, attached, watched, taken down (streamworld_props.cpp)
+    {TP::kAfterHudPublish,Id::kVoxelBuildings,PROFILE_WRAPPED(Call,voxel::VoxelBuildingsTick)},   // after the props and the frame's digs: the damaged buildings (voxel_runtime.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };

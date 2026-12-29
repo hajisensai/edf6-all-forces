@@ -36,8 +36,7 @@ namespace crew {
 namespace {
 using Byte=unsigned char;
 using terrainprops::Request; using terrainprops::Result; using terrainprops::Outcome;
-// MapMgr and its per-record weak SceneObjects; the lock that turns one into a MapObject (building_structure_runtime.cpp
-// LockBuilding uses the same).
+// MapMgr and its per-record weak SceneObjects; the lock that turns one into a MapObject.
 constexpr std::size_t kMapMgr=0x20B2990,kMapObjects=0x140,kMapObjectCount=0x150,kLockWeak=0x113A70;
 const unsigned char kLockWeakHead[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x30};
 // MapObject_Base: weak self +0x28 / +0x30, destroyed +0x188, durability +0x19C, record +0x1A8 (ctor 0x125C80).
@@ -123,7 +122,7 @@ bool LockTrees(Strong& out) noexcept {
     return out.object!=nullptr;
 }
 
-// The damage the game's destruction reads (building_structure_runtime.cpp ImpactBuffer's layout): centre +0x30,
+// The damage the game's destruction reads: centre +0x30,
 // direction +0x40, damage +0x50, radius +0x58, flags +0x60, contacts +0x78 (stride 0x30, the ID at +0x20), count +0x88.
 struct Impact {
     alignas(16) Byte gdi[0x90]{};

@@ -260,6 +260,13 @@ void BlockHit(Block& b) noexcept {
     --ownHit;
 }
 
+bool AreaReady() noexcept {
+    if(!areaChecked) {
+        areaChecked=true;areaOk=Matches(kAreaDamage,kAreaDamagePrint,sizeof(kAreaDamagePrint));
+        if(!areaOk)Log("BLASTFX the area damage 0x%X is not as read: ejecta blocks and falling ones hit nothing",kAreaDamage);
+    }
+    return areaOk;
+}
 void CallAreaDamage(unsigned char* gdi) noexcept {
     bool any=false;
     ++ownHit;
@@ -507,17 +514,6 @@ blast::PropagationSample BlastGroundCoupled(const float centre[3],float stockRad
     return blastfx::CoupledSample(s,range,stockRadius,g.airFraction);
 }
 
-bool BlastModelJudgesParts(const unsigned char* gdi) noexcept { return BlastModelOwnsCrater(gdi); }
-
-bool BlastModelBreaksPart(const float centre[3],float stockRadius,float range,const float lo[3],const float hi[3],float mass) noexcept {
-    Meta meta{};
-    if(FindMeta(centre,stockRadius,&meta) && meta.isDelay && meta.buildingScale>1.0)
-        return blastfx::PartBreaksAt(range,stockRadius*std::cbrt(meta.buildingScale),1.0,blastfx::PartThickness(lo,hi,mass));
-    BlastGround g;   // the settle's: the wave's probe (none: the whole air blast)
-    const double fraction=Find(centre,stockRadius,false,&g) && g.known ? g.airFraction : 1.0;
-    return blastfx::PartBreaksAt(range,stockRadius,fraction,blastfx::PartThickness(lo,hi,mass));
-}
-
 float BlastModelAirRadius(const float centre[3],float stockRadius) noexcept {
     Meta meta{};
     if(FindMeta(centre,stockRadius,&meta) && meta.isDelay && meta.buildingScale>1.0)
@@ -527,9 +523,22 @@ float BlastModelAirRadius(const float centre[3],float stockRadius) noexcept {
     return static_cast<float>(stockRadius*std::cbrt(std::clamp(static_cast<double>(g.airFraction),0.0,1.0)));
 }
 
+void BlastEffectsStruck(const float at[3],float radius,float damage) noexcept {
+    if(!AreaReady() || !(damage>0.0f))return;
+    alignas(16) unsigned char gdi[kGdiSize]={};
+    const std::int32_t team=-1;   // whoever is there (0x542860 asks nobody's side for it)
+    const float c[4]={at[0],at[1],at[2],1.0f},down[4]={0.0f,-1.0f,0.0f,0.0f},half=0.5f,one=1.0f;
+    std::memcpy(gdi+kGdiTeam,&team,4);
+    std::memcpy(gdi+kGdiCentre,c,16);
+    std::memcpy(gdi+kGdiImpulse,down,16);
+    std::memcpy(gdi+kGdiDamage,&damage,4);
+    std::memcpy(gdi+kGdiRadius,&radius,4);
+    std::memcpy(gdi+0x64,&half,4);std::memcpy(gdi+0x68,&one,4);
+    CallAreaDamage(gdi);
+}
+
 void BlastEffectsTick() noexcept {
-    if(!areaChecked){areaChecked=true;areaOk=Matches(kAreaDamage,kAreaDamagePrint,sizeof(kAreaDamagePrint));
-        if(!areaOk)Log("BLASTFX the area damage 0x%X is not as read: ejecta blocks hit nothing",kAreaDamage);}
+    AreaReady();
     std::vector<Heard> now;
     AcquireSRWLockExclusive(&heardLock);
     now.swap(heard);

@@ -26,6 +26,7 @@ struct Status {
 };
 // Install once during plugin setup. All native call sites are fingerprinted before any patch is written.
 bool Install() noexcept;
+bool Hooked() noexcept;     // the world's passes are ours to begin in: gpufx::WorldBegin and the voxel buildings' builds run there
 // Game-thread frame, for each of this machine's players (split screen: two, each their own seat, mode and image). The
 // toggle (keyboard: the key; pad: ini VehicleThermalButton's seat-button chord) cycles the requested mode on an equipped
 // seat in or out of the sight view (drawn only through the sight); ignored while a menu/map owns input and while paused.

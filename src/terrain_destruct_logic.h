@@ -35,7 +35,6 @@
 #include <utility>
 #include <vector>
 
-#include "building_structure_data.h"
 
 namespace terraindig {
 constexpr float kVoxelHeight=0.25f;
@@ -45,12 +44,25 @@ constexpr std::uint16_t kColumnCapacity=UINT16_MAX;
 inline std::uint16_t AvailableLayers(float height,float floor) noexcept {
     return static_cast<std::uint16_t>(std::clamp((height-floor)/kVoxelHeight,0.0f,static_cast<float>(kColumnCapacity)));
 }
+// When something that was not found is looked for again, by the game's frames: half a second after, then ever later, up to every ten.
+class LookAgain {
+public:
+    bool Due(std::uint64_t frame) const noexcept { return !wait_ || frame>=next_; }
+    bool Failed(std::uint64_t frame) noexcept {         // true: the first time
+        const bool first=!wait_;
+        wait_=first ? 30 : (std::min)(wait_*2,std::uint64_t{600});
+        next_=frame+wait_;
+        return first;
+    }
+private:
+    std::uint64_t next_=0,wait_=0;
+};
 constexpr float kExitGrade=0.70f;  // rise/run a crater wall may add to the ground's own slope, about 35 degrees
 constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a stock u16 leaf
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=13;  // 13: one hardness record per MDX mesh. 12: the props a crater takes (rocks, the FMB's grown models) and the field samples they stand on; 11: a ground gap list carries each instance's xz box too; 10: building contacts carry their kind (bearing / side / attachment) and area
+constexpr std::uint32_t kVersion=14;  // 14: no building models (a building breaks by its voxels: VOXEL_STOCK.VXST); 13: one hardness record per MDX mesh. 12: the props a crater takes (rocks, the FMB's grown models) and the field samples they stand on; 11: a ground gap list carries each instance's xz box too; 10: building contacts carry their kind (bearing / side / attachment) and area
 constexpr std::size_t kHeader=0x80;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 // Piece::field: the model's underlay field as the installer wrote it (tools/make_destruct_data.py ground_fields): its
@@ -88,7 +100,6 @@ constexpr std::uint32_t kPropRock=0,kPropGrown=1;
 struct Cover { std::uint32_t resX=0,resZ=0; std::vector<CoverRun> runs; };
 
 struct Destruct {
-    buildingdata::Catalog buildings;
     std::uint64_t hash=0;
     std::uint32_t kind=0;
     float dig[4]={};   // min x, min z, max x, max z (all zero: nothing on the map may be dug)
@@ -191,10 +202,6 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
         }
     }
     if(FileHash(p,n)!=out.hash)return Load::hash;
-    std::uint32_t buildingAt=0;
-    std::memcpy(&buildingAt,p+0x0c,4);
-    if(buildingAt && (buildingAt<kHeader || buildingAt>=n ||
-       !buildingdata::Parse(p+buildingAt,n-buildingAt,out.buildings)))return Load::range;
     return Load::ok;
 }
 
