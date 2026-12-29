@@ -248,6 +248,20 @@ class Islands(unittest.TestCase):
             bad=[]
             _dispatch(clear.replace(old,new),bad,True,True)
             self.assertTrue(bad)
+        current=('SWDISPATCH transfer epoch=34 token=1 step=101 group=1 witness=2902458370 sphere=1 '
+                 'source=2 command=2 first_age=11 current_age=13 checked=1')
+        start='SWTRANSFER prepare epoch=34 current=1 ready=1'
+        final=end.replace('carried=2','carried=1')+' continued=1'
+        rolling=events.replace(sweep,current).replace(apply,start+'\n'+apply).replace(end,final)
+        cases=[]
+        self.assertEqual(_dispatch(rolling,cases,True,False,True,True)['continued'],1)
+        self.assertFalse(cases)
+        for old,new in ((start,''),(current,current+'\n'+current),('current_age=13','current_age=10'),
+                        ('first_age=11','serial=1 first_age=11'),('token=1','token=2'),
+                        ('continued=1','continued=2'),('source=2','source=3')):
+            bad=[]
+            _dispatch(rolling.replace(old,new),bad,True,False,True,True)
+            self.assertTrue(bad)
         self.assertFalse(analyze(CASE,require_dispatch=True)['verified'])
         self.assertFalse(analyze(CASE.replace('read_only=1','read_only=0 dispatch=1'))['verified'])
 

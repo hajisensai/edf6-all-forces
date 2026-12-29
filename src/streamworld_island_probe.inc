@@ -591,6 +591,7 @@ void Complete(unsigned step) noexcept {
             batch[i].Clear();
         }
         used=0;swept=false;
+        handoff::Expire(world);
         for(auto it=launched.begin();it!=launched.end();) {
             const auto& flight=it->second;
             if(!world || !objref::ExistsHeld(flight.round) || !objref::ExistsHeld(flight.shooter) ||
@@ -664,7 +665,7 @@ void Update() noexcept {
     observer.store(&callbacks,std::memory_order_release);
     const bool applying=installed.load(std::memory_order_acquire)!=nullptr;
     Log("SWISLAND begin offline=1 read_only=%d epoch=%u thread=%lu targeted=1 witness=1 partition=1 late=1 "
-        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d residence=%d clear_ray=%d",
-        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0);
+        "directory=1 batch=1 casts=1 trees=1 projection=1 transfers=1 birth=1 seats=1 balls=%d dispatch=%d residence=%d clear_ray=%d admitted=%d",
+        applying ? 0 : 1,originEpoch,thread,sphere::count.enabled ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0,applying ? 1 : 0);
 }
 } // namespace islandprobe

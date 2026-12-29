@@ -33,7 +33,19 @@ struct Round {
     float current[3]{},previous[3]{};
     std::array<unsigned char,32> rates{};
 };
+// The launcher's original age-zero record may be unavailable (for
+// example a reinforcement was first seen after its own shot). These
+// permits start at the *verified movement*, not a reconstructed birth.
+// They retain no previous location, collector or command pointer.
+struct InTransit {
+    WeakRef round;
+    unsigned owner=0,ordinal=0,epoch=0;
+    int age=0,deadline=0,team=0;
+    Id ray=0,shape=0;
+    float damage=0;
+};
 struct Owners {
+    std::map<const void*,InTransit> admitted;
     std::map<const void*,unsigned> index;
     std::vector<Actor> members;
     const Actor* Find(const void* object) const noexcept {
@@ -217,7 +229,7 @@ bool Prepare(Exchange& x,const Directory& proposed,const unsigned char* world,co
         } else ++x.independent;
         // A fresh or otherwise unregistered emitter has no launch
         // history. Check the physical round in this movement regardless,
-        // without supplying it a fabricated origin or a table lease.
+        // without supplying it a fabricated origin or firing epoch.
         x.untagged+=!shell.tracked;
         shell.filters[0]=At<Id>(core,0x890);shell.filters[1]=At<Id>(core,0x894);
         shell.team=At<int>(core,0xA00);
@@ -228,6 +240,13 @@ bool Prepare(Exchange& x,const Directory& proposed,const unsigned char* world,co
             if(!std::isfinite(shell.current[axis]+shell.previous[axis]))return false;
         }
         std::memcpy(shell.rates.data(),core+0xB90,shell.rates.size());
+        if(!shell.tracked && shell.owner<x.parties.members.size()) {
+            InTransit permit;
+            permit.round=shell.life;permit.epoch=x.epoch;permit.owner=shell.owner;
+            permit.ordinal=x.currentOnly;permit.age=shell.age;permit.deadline=shell.remaining;
+            permit.ray=shell.filters[0];permit.shape=shell.filters[1];permit.team=shell.team;permit.damage=shell.damage;
+            if(!x.parties.admitted.emplace(now.object,std::move(permit)).second)return false;
+        }
     }
     return true;
 }
@@ -309,6 +328,33 @@ bool ExchangeOwned(bool commit,const Directory& proposed,const float* by,unsigne
     x={};
     return valid;
 }
+const InTransit* Admitted(const unsigned char* core,const unsigned char* world) noexcept {
+    if(!core || reinterpret_cast<std::uintptr_t>(core)<kBulletCore || active.admitted.empty())return nullptr;
+    const auto* object=core-kBulletCore;
+    const auto found=active.admitted.find(object);
+    if(found==active.admitted.end())return nullptr;
+    const auto& permit=found->second;
+    if(permit.epoch!=originEpoch || permit.owner>=active.members.size() || launched.count(object) ||
+       !objref::ExistsHeld(permit.round) || !permit.round.Is(object))return nullptr;
+    const auto& a=active.members[permit.owner];
+    ShiftRound observed;
+    if(!Owns(active,a,world) || !StreamWorldReadFlying(object,observed) || observed.mode!=0 ||
+       observed.age<permit.age || observed.life!=permit.deadline || At<int>(core,0xA00)!=permit.team ||
+       At<float>(core,kCoreDamage)!=permit.damage || At<Id>(core,0x890)!=permit.ray || At<Id>(core,0x894)!=permit.shape ||
+       At<const void*>(core,0x9A8)!=a.life.ObjPtr() || At<const void*>(core,0x9B0)!=a.life.Ctrl() ||
+       At<const void*>(core,0x740)!=a.life.ObjPtr() || At<const void*>(core,0x748)!=a.life.Ctrl())return nullptr;
+    return &permit;
+}
+void Expire(const unsigned char* world) noexcept {
+    for(auto it=active.admitted.begin();it!=active.admitted.end();) {
+        const auto& permit=it->second;
+        if(!world || permit.epoch!=originEpoch || !objref::ExistsHeld(permit.round) ||
+           permit.owner>=active.members.size() || !objref::ExistsHeld(active.members[permit.owner].life) ||
+           !Readable(permit.round.Obj(),kBulletCore+0xB00) || At<int>(permit.round.Obj(),kBulletCore+0xAF8)>=permit.deadline ||
+           (At<Id>(permit.round.Obj(),kBulletCore+0xAF4)&1u))it=active.admitted.erase(it);
+        else ++it;
+    }
+}
 std::vector<Id> tickets;
 bool Inside(const sw::Extent& area,double x,double z) noexcept {
     return area.any && x>=area.lo[0]-sw::kShiftRoom && x<=area.hi[0]+sw::kShiftRoom &&
@@ -318,18 +364,19 @@ bool Inside(const sw::Extent& area,double x,double z) noexcept {
 // preserving the game list's order and duplicates. Never hand out a
 // partial cohort. The caller retains the untouched game path on any
 // changed or external member. Birth and death need no special delay.
-bool Select(const Flight& s,const unsigned char* world,const Id* ids,unsigned n,bool census=true) noexcept {
+bool Bind(const WeakRef& shooter,const double* start,const double* finish,
+          const unsigned char* world,const Id* ids,unsigned n,bool census) noexcept {
     const auto& table=priorDirectories[0];
     const auto frame=table.frame;
     if(!originEpoch || frame.step!=originEpoch || frame.scene!=session || frame.world || !table.count)return false;
     if(census)++counts.selections;
-    const auto* owner=active.Find(s.shooter.ObjPtr());
-    if(!owner || owner->life.Ctrl()!=s.shooter.Ctrl() || !Owns(active,*owner,world))return false;
+    const auto* owner=active.Find(shooter.ObjPtr());
+    if(!owner || owner->life.Ctrl()!=shooter.Ctrl() || !Owns(active,*owner,world))return false;
     const auto* source=table.Find(frame,owner->witness);
     if(!source || source->island!=owner->group || source->island>=island::kLimit)return false;
     if(census)++counts.owned;
     const auto& area=table.areas[source->island].bounds;
-    if(!Inside(area,s.from[0],s.from[2]) || !Inside(area,s.to[0],s.to[2]))return false;
+    if(!Inside(area,start[0],start[2]) || !Inside(area,finish[0],finish[2]))return false;
     tickets.clear();
     try {tickets.reserve(n);}catch(...){return false;}
     for(unsigned i=0;i<n;++i) {
@@ -354,6 +401,9 @@ bool Select(const Flight& s,const unsigned char* world,const Id* ids,unsigned n,
     if(!std::equal(tickets.begin(),tickets.end(),ids)){++counts.wrong;return false;}
     return true;
 }
+bool Select(const Flight& s,const unsigned char* world,const Id* ids,unsigned n,bool census=true) noexcept {
+    return Bind(s.shooter,s.from,s.to,world,ids,n,census);
+}
 void Used(const Flight& s,unsigned n) noexcept {
     ++counts.replayed;
     if(s.carried)++counts.carried;
@@ -368,7 +418,7 @@ void Reset(bool report) noexcept {
     if(report)Log("SWTRANSFER done attempts=%u accepted=%u declined=%u switched=%u decisions=%u owned=%u "
         "dispatched=%u carried=%u fallback=%u wrong=%u clear=%d",counts.attempts,counts.accepted,counts.declined,
         counts.switched,counts.selections,counts.owned,counts.replayed,counts.carried,
-        counts.selections-counts.replayed,counts.wrong,active.members.empty() && staged.parts.empty() && tickets.empty() ? 1 : 0);
+        counts.selections-counts.replayed,counts.wrong,active.members.empty() && active.admitted.empty() && staged.parts.empty() && tickets.empty() ? 1 : 0);
     counts={};
 }
 } // namespace handoff

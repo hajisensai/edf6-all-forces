@@ -6,7 +6,7 @@ namespace loading {
 struct Counters {
     unsigned offers=0,issued=0,loaded=0,ray=0,ball=0,carried=0,full=0,reduced=0,removed=0;
     unsigned verified=0,blocked=0,errors=0,unclaimed=0,changed=0,peak=0;
-    unsigned clear=0,terrain=0,high=0,miss=0,extra=0;
+    unsigned clear=0,terrain=0,high=0,miss=0,extra=0,continued=0;
     bool halted=false;
 };
 Counters counts;
@@ -16,6 +16,8 @@ struct Receipt {
     Id witness=sw::kNoBodyId;
     std::array<Id,20> state{};
     bool clear=false;
+    unsigned admission=0;
+    int firstAge=-1,actualAge=-1;
 };
 Receipt current;
 std::array<Id,20> State(const unsigned char* core) noexcept {
@@ -62,6 +64,33 @@ bool AboveFloor(const unsigned char* world,const direct::scan::Request& query,Id
 bool Same(const direct::scan::Hit& a,const direct::scan::Hit& b) noexcept {
     return a.id==b.id && (a.id==sw::kNoBodyId || (direct::scan::SameFace(a,b) &&
            a.fraction==b.fraction && !std::memcmp(a.point,b.point,sizeof a.point)));
+}
+unsigned Continue(const Emission& r,Id* out,const unsigned char* world) noexcept {
+    const auto* permit=handoff::Admitted(r.core,world);
+    if(!permit)return 0;
+    const auto& sender=handoff::active.members[permit->owner];
+    const auto* all=At<const Id*>(r.core,0x818);
+    const unsigned size=At<unsigned>(r.core,0x820);
+    if(!all || !size || size>kMostIds || !Readable(all,size*sizeof(Id)) ||
+       !sw::dispatch::Ordered(all,size,r.ids,r.count))return 0;
+    const auto offset=r.sphere ? 0x80u : 0x40u;
+    const double base[]={origin.x,origin.y,origin.z};
+    double a[3],b[3];
+    for(unsigned i=0;i<3;++i) {
+        a[i]=base[i]+At<float>(r.command,offset+i*4);
+        b[i]=base[i]+At<float>(r.command,offset+16+i*4);
+    }
+    // Without an observed birth, never apply the terrain clearance
+    // shortcut. Use the current live ownership and every checked ID.
+    if(!handoff::Bind(sender.life,a,b,world,r.ids,r.count,false) || !ObjectQueryWindowIdle() ||
+       handoff::tickets.size()!=r.count || !Command(r,world))return 0;
+    std::copy(handoff::tickets.begin(),handoff::tickets.end(),out);
+    current={true,false,sender.group,0,r.step,sender.witness,State(r.core)};
+    current.admission=permit->ordinal;
+    current.firstAge=permit->age;current.actualAge=At<int>(r.core,0xAF8);
+    ++counts.issued;
+    counts.peak=(std::max)(counts.peak,r.count);
+    return r.count;
 }
 unsigned Select(const Emission& r,Id* out) noexcept {
     ++counts.offers;
@@ -114,6 +143,7 @@ unsigned Select(const Emission& r,Id* out) noexcept {
         counts.peak=(std::max)(counts.peak,r.count);
         return empty ? kVerifiedEmpty : kept;
     }
+    if(const auto resumed=Continue(r,out,world))return resumed;
     ++counts.unclaimed;
     return 0;
 }
@@ -137,6 +167,10 @@ bool Retained(const Emission& r,const Id* sent,unsigned n) noexcept {
         const auto* body=Exact(world,sent[i]);
         if(!body || At<const void*>(storage,i*8)!=body)return false;
     }
+    if(current.admission) {
+        const auto* permit=handoff::Admitted(r.core,world);
+        if(!permit || permit->ordinal!=current.admission || n!=r.count || !std::equal(sent,sent+n,r.ids))return false;
+    }
     if(current.state!=State(r.core)){++counts.changed;return false;}
     return true;
 }
@@ -149,7 +183,12 @@ void Loaded(const Emission& r,const Id* sent,unsigned n) noexcept {
         counts.carried+=current.carried;
         counts.ball+=r.sphere;counts.ray+=!r.sphere;
         counts.full+=n==r.count;counts.reduced+=n<r.count;counts.removed+=r.count-n;
-        if(!checked || counts.loaded<=8 || (n<r.count && counts.reduced<=16) || (current.carried && counts.carried<=8))
+        if(current.admission) {
+            if(++counts.continued<=12 || !checked)
+                Log("SWDISPATCH transfer epoch=%u token=%u step=%u group=%u witness=%u sphere=%d source=%u "
+                    "command=%u first_age=%d current_age=%d checked=%d",originEpoch,current.admission,current.step,
+                    current.group,current.witness,r.sphere ? 1 : 0,r.count,n,current.firstAge,current.actualAge,checked ? 1 : 0);
+        } else if(!checked || counts.loaded-counts.continued<=8 || (n<r.count && counts.reduced<=16) || (current.carried && counts.carried<=8))
             Log("SWDISPATCH load epoch=%u serial=%u step=%u group=%u witness=%u sphere=%d carried=%d "
                 "source=%u command=%u checked=%d clear=%d",originEpoch,current.serial,current.step,current.group,
                 current.witness,r.sphere ? 1 : 0,current.carried ? 1 : 0,r.count,n,checked ? 1 : 0,current.clear ? 1 : 0);
@@ -161,10 +200,10 @@ void Stop() noexcept {
     if(islandprobe::installed.load(std::memory_order_acquire))
         Log("SWDISPATCH done offers=%u issued=%u loaded=%u ray=%u sphere=%u carried=%u full=%u reduced=%u "
             "removed=%u verified=%u blocked=%u errors=%u changed=%u unclaimed=%u peak=%u pending=%d "
-            "empty=%u ground=%u above=%u no_hit=%u extra=%u",
+            "empty=%u ground=%u above=%u no_hit=%u extra=%u continued=%u",
             counts.offers,counts.issued,counts.loaded,counts.ray,counts.ball,counts.carried,counts.full,counts.reduced,
             counts.removed,counts.verified,counts.blocked,counts.errors,counts.changed,counts.unclaimed,counts.peak,
-            current.active ? 1 : 0,counts.clear,counts.terrain,counts.high,counts.miss,counts.extra);
+            current.active ? 1 : 0,counts.clear,counts.terrain,counts.high,counts.miss,counts.extra,counts.continued);
     current={};counts={};
 }
 } // namespace loading

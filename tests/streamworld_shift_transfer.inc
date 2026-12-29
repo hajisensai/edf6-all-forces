@@ -197,6 +197,17 @@ void Run() {
         CHECK(handoff::Select(observed,world,ordered,3)==accepted);
         if(accepted) {
             CHECK(observed.carried && std::equal(handoff::tickets.begin(),handoff::tickets.end(),ordered));
+            auto* joined=untagged+kBulletCore;
+            const auto permit=handoff::Admitted(joined,world);
+            CHECK(permit && permit->epoch==epoch && permit->ordinal==1 && permit->age==40 && !launched.count(untagged));
+            CHECK(!handoff::Admitted(core,world) && !handoff::Admitted(other+kBulletCore,world));
+            Set<int>(joined,0xAF8,39);CHECK(!handoff::Admitted(joined,world));Set<int>(joined,0xAF8,40);
+            Set<Id>(joined,0x894,33);CHECK(!handoff::Admitted(joined,world));Set<Id>(joined,0x894,0);
+            Set<Byte*>(joined,0x9B0,traveler);CHECK(!handoff::Admitted(joined,world));Set<Byte*>(joined,0x9B0,sender);
+            Set<float>(joined,kCoreDamage,15.f);CHECK(!handoff::Admitted(joined,world));Set<float>(joined,kCoreDamage,16.f);
+            Set<int>(joined,0xAF8,90);handoff::Expire(world);
+            CHECK(!handoff::Admitted(joined,world) && handoff::active.admitted.empty());
+            Set<int>(joined,0xAF8,40);
             handoff::Used(observed,3);
             observed.shooter=ObjRef::Of(rider);
             CHECK(handoff::Select(observed,world,ordered,3));

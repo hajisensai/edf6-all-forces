@@ -97,17 +97,26 @@ def _residence(text,issues,required):
     return done
 
 
-def _dispatch(text,issues,required,clear=False):
+def _dispatch(text,issues,required,clear=False,admitted=False,require_admission=False):
     active=False
     header=done=None
     seen=set()
     shifted=set()
+    prepared={}
+    resumed=set()
     reduced=carried=empty=0
     for line in text.splitlines():
         if 'SWISLAND begin ' in line:
             active=True
         if 'SWISLAND done ' in line:
             active=False
+        if active and admitted and 'SWTRANSFER prepare ' in line:
+            try:
+                info=_record(line)
+                if info.get('ready')==1:
+                    prepared[info['epoch']]=info['current']
+            except (KeyError,ValueError):
+                issues.append('missing transition evidence for the current round')
         if active and 'SWTRANSFER apply ' in line and 'published=1' in line:
             try:
                 shifted.add(_record(line)['epoch'])
@@ -130,6 +139,21 @@ def _dispatch(text,issues,required,clear=False):
             header=fields
         elif not active or done is not None:
             issues.append('command outside the scheduled batch')
+        elif kind=='transfer':
+            keys='epoch token step group witness sphere source command first_age current_age checked'.split()
+            item=fields
+            if (not admitted or any(k not in item for k in keys) or 'serial' in item or 'fired' in item
+                    or item['epoch'] not in shifted or not 0<item['token']<=prepared.get(item['epoch'],0)
+                    or not item['step'] or item['group']>=4 or item['sphere']>1
+                    or item['witness']>=2**32 or item['witness']&0xffffff==0xffffff
+                    or not 0<item['source']==item['command']<=4096
+                    or item['current_age']<item['first_age'] or item['checked']!=1):
+                issues.append('unverified current round permit or altered input order')
+                continue
+            stamp=(item['epoch'],item['token'],item['step'],item['sphere'])
+            if stamp in resumed:
+                issues.append('multiple fills for a current-only permit')
+            resumed.add(stamp)
         elif kind=='load':
             keys='epoch serial step group witness sphere carried source command checked'.split()
             d=fields
@@ -154,8 +178,10 @@ def _dispatch(text,issues,required,clear=False):
             issues.append('native dispatch rejected')
     d=done or {}
     fields='offers issued loaded ray sphere carried full reduced removed verified blocked errors changed unclaimed peak pending'.split()
+    additional=d.get('continued',0) if admitted else 0
     if (not header or any(k not in d for k in fields) or any(d[k] for k in ('blocked','errors','changed','pending'))
-            or not min(8,d['loaded'])<=len(seen)<=d['loaded']==d['issued']<=d['offers']
+            or not min(8,d['loaded']-additional)<=len(seen)<=d['loaded']-additional or not d['loaded']==d['issued']<=d['offers']
+            or (admitted and ('continued' not in d or additional>d['full'] or len(resumed)!=min(12,additional)))
             or d['loaded']!=d['ray']+d['sphere'] or d['full']+d['reduced']!=d['loaded']
             or d['unclaimed']+d['issued']>d['offers'] or d['peak']>4096
             or not min(16,d['reduced'])<=reduced<=d['reduced']==d['verified']<=d['removed']
@@ -165,6 +191,8 @@ def _dispatch(text,issues,required,clear=False):
                   or not empty<=d['empty']<=d['reduced']<=d['ray']
                   or not d['removed']<=d['no_hit']<=d['above']<=d['ground'] or d['extra']>d['offers']):
         issues.append('unproven empty terrain command')
+    if require_admission and not resumed:
+        issues.append('no verified current-shot command')
     if required and not (d.get('ray') and d.get('sphere') and reduced and carried):
         issues.append('no complete physical dispatch with a proven clearance')
     return done
@@ -645,7 +673,7 @@ def _directories(text,issues,required):
 def analyze(text: str,*,require_crossing=False,require_actor=False,require_contact=False,require_partition=False,
             require_arrival=False,require_directory=False,require_casts=False,require_sweeps=False,
             require_transfers=False,require_trees=False,require_seats=False,require_birth=False,
-            require_dispatch=False,require_residence=False) -> dict:
+            require_dispatch=False,require_residence=False,require_admission=False) -> dict:
     issues=[]
     origins=set()
     stamps=set()
@@ -841,8 +869,9 @@ def analyze(text: str,*,require_crossing=False,require_actor=False,require_conta
         issues.append('missing birth observation')
     dispatch=None
     if begin and begin.get('dispatch')==1 and transfers and sweeps and world_casts:
-        dispatch=_dispatch(text,issues,require_dispatch,begin.get('clear_ray')==1)
-    elif require_dispatch or 'SWDISPATCH ' in text or (begin and begin.get('dispatch')):
+        dispatch=_dispatch(text,issues,require_dispatch,begin.get('clear_ray')==1,
+                           begin.get('admitted')==1,require_admission)
+    elif require_admission or require_dispatch or 'SWDISPATCH ' in text or (begin and begin.get('dispatch')):
         issues.append('absent or unauthorized command dispatch')
     residence=None
     if dispatch and begin.get('residence')==1:
@@ -875,6 +904,7 @@ if __name__=='__main__':
     parser.add_argument('--require-seats',action='store_true')
     parser.add_argument('--require-dispatch',action='store_true')
     parser.add_argument('--require-residence',action='store_true')
+    parser.add_argument('--require-admission',action='store_true')
     args=parser.parse_args()
     path=args.path/'vehiclecrew.log' if args.path.is_dir() else args.path
     result=analyze(path.read_text(encoding='utf-8',errors='replace'),
@@ -883,6 +913,6 @@ if __name__=='__main__':
                    require_directory=args.require_directory,require_casts=args.require_casts,
                    require_sweeps=args.require_sweeps,require_transfers=args.require_transfers,require_trees=args.require_trees,
                    require_birth=args.require_birth,require_seats=args.require_seats,require_dispatch=args.require_dispatch,
-                   require_residence=args.require_residence)
+                   require_residence=args.require_residence,require_admission=args.require_admission)
     print(json.dumps(result,indent=2,ensure_ascii=False))
     raise SystemExit(int(not result['verified']))
