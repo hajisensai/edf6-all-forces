@@ -10,8 +10,8 @@ bool MatchShader(const void* p,SIZE_T n) noexcept {
 }
 void Install() noexcept {
     wchar_t option[3]{};
-    if(official || (selected!=Mode::Proof && selected!=Mode::Native) ||
-       GetEnvironmentVariableW(L"EDF6_UI12_HUD",option,3)!=1 || option[0]!=L'1')return;
+    if(!officialHud && (official || (selected!=Mode::Proof && selected!=Mode::Native) ||
+       GetEnvironmentVariableW(L"EDF6_UI12_HUD",option,3)!=1 || option[0]!=L'1'))return;
     const bool verified=Match(0xC2FB0,0x2C0,0xFFE1710E) && Match(vertex,vertexBytes,vsStamp) &&
                         Match(pixel,pixelBytes,psStamp) && Match(0x113D470,0x56,0x6BE7F834);
     active=verified && (trailgame::active || survey::InstallIndexed());
@@ -22,7 +22,7 @@ void Count(const hud::BatchEvidence& e) noexcept {
     using coverage::Count;using coverage::Op;using coverage::Path;
     constexpr UINT source=kDraw+3;
     Count(source,Op::Draw,Path::Game11,e.reference);
-    Count(source,Op::DrawInstanced,e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12,e.native);
+    Count(source,Op::ExecuteIndirect,e.published?Path::Native12:e.proof?Path::Proof12:Path::Extra12,e.indirect);
     Count(source,Op::DrawInstanced,Path::Bridge12,e.bridge12);
     Count(source,Op::Draw,Path::Bridge11,e.returned);
     Count(source,Op::Dispatch,Path::Bridge11,e.bridge11);
@@ -33,28 +33,36 @@ struct Run {
     UINT layer=0,generation=0;
     bool stopped=false,retiring=false;
     ID3D11DeviceContext* context=nullptr;
-    UINT64 attempted=0,captured=0,published=0,stock=0,proofs=0,accepted=0,groups=0,native=0,refused=0;
+    UINT64 attempted=0,captured=0,published=0,stock=0,proofs=0,accepted=0,groups=0,indirect=0,refused=0;
+    UINT64 checked=0,inputs=0,draws=0,dirty=0,full=0,broad=0;
     void Report() const noexcept {
+        if(!telemetry)return;
         Log("UI12 hud summary generation=%u attempted=%llu captured=%llu published=%llu stock=%llu refused=%llu "
-            "proofs=%llu accepted=%llu batches=%llu nativeDraws=%llu",
-            generation,attempted,captured,published,stock,refused,proofs,accepted,groups,native);
+            "proofs=%llu accepted=%llu batches=%llu indirect=%llu checkedBatches=%llu checkedInputs=%llu "
+            "actualDraws=%llu occupiedCells=%llu totalCells=%llu conservative=%llu",
+            generation,attempted,captured,published,stock,refused,proofs,accepted,groups,indirect,
+            checked,inputs,draws,dirty,full,broad);
     }
     void Flush() noexcept {
         if(!renderer.Pending())return;
         hud::BatchEvidence e{};
-        renderer.Flush(selected==Mode::Native,e);
+        renderer.Flush(selected==Mode::Native,e,telemetry);
         Count(e);stock+=e.reference;
+        checked+=e.countedBatches;inputs+=e.countedInputs;draws+=e.countedDraws;
+        dirty+=e.dirty;full+=e.full;broad+=e.uncertain;
         if(e.proof) {
             ++proofs;accepted+=e.approved;
-            Log("UI12 hud proof generation=%u extent=%ux%u count=%u samples=%u pixels=%u changed=%u visible=%u "
-                "errors=%u/%u stencil=%d bands=%u/%u original=%u approved=%d hr=%08lX result=%s",
+            if(telemetry)Log("UI12 hud proof generation=%u extent=%ux%u count=%u samples=%u pixels=%u changed=%u visible=%u "
+                "errors=%u/%u stencil=%d bands=%u/%u original=%u approved=%d hr=%08lX result=%s "
+                "actualDraws=%u occupiedCells=%u totalCells=%u",
                 generation,e.width,e.height,e.captured,e.samples,e.pixels,e.changed,e.affected,e.sampleErrors,
-                e.pixelErrors,e.readOnlyStencil,e.returned,e.tiles,e.reference,e.approved,e.hr,e.error?e.error:"checked");
+                e.pixelErrors,e.readOnlyStencil,e.returned,e.tiles,e.reference,e.approved,e.hr,e.error?e.error:"checked",
+                e.proofDraws,e.proofCells,e.proofFull);
             if((e.approved && selected==Mode::Proof) || proofs>=5)stopped=true;
         }
         if(e.published) {
-            published+=e.captured;native+=e.native;
-            if(++groups==1 || !(groups%300))Report();
+            published+=e.captured;indirect+=e.indirect;
+            if(++groups<=2 || !(groups%300))Report();
         } else if(e.error && FAILED(e.hr) && e.hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
             Log("UI12 hud rejected generation=%u reason=%s hr=%08lX completedBands=%u stock=%u",
                 generation,e.error,e.hr,e.returned,e.reference);
@@ -97,7 +105,7 @@ struct Run {
             if(!stopped && e.hr==S_FALSE && renderer.Capture(dc,code,{Current,generation},e)){++captured;return true;}
         }
         ++refused;
-        if(refused<=3 || !(refused%10000))
+        if(telemetry && (refused<=3 || !(refused%10000)))
             Log("UI12 hud unavailable n=%llu extent=%ux%u reason=%s hr=%08lX",refused,e.width,e.height,
                 e.error?e.error:"scope",e.hr);
         if(e.failedInit || e.hr==E_OUTOFMEMORY || e.hr==DXGI_ERROR_DEVICE_REMOVED){stopped=true;retiring=!renderer.Reset();}

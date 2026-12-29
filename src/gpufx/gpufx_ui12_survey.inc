@@ -178,9 +178,10 @@ void Observe(ID3D11DeviceContext* dc,UINT n,bool indexed,const void* caller,cons
 void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT base) {
     if(enabled.load(std::memory_order_acquire)) {
         if(selected==Mode::Survey)Observe(dc,n,true,_AddressOfReturnAddress());
-        else {
-            hudgame::Flush();
-            if(!start && !base && trailgame::Try(dc,n,true))return;
+        else hudgame::Flush();
+        if(!start && !base) {
+            if(litSurvey && lit12::Try(dc,n))return;
+            if(selected!=Mode::Survey && trailgame::Try(dc,n,true))return;
         }
     }
     dc->DrawIndexed(n,start,base);

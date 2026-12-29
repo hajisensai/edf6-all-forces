@@ -99,18 +99,25 @@ inline void Sweep(ID3D11DeviceContext* context) noexcept {
 // of those copies. A failed signal or an unconfirmed submission is never
 // treated as idle. No handler waits on an event or flushes under TLS exit.
 struct ReturnFence {
+    // Handoff is only for a final, single-producer queue. The owner
+    // can post its last host marker before the DX12 completion arrives.
+    // A later device may inspect both fences but cannot signal or flush
+    // the old immediate context. Neither completion alone frees anything.
+    enum class Mode {SameContext,Handoff};
     std::uint64_t tail=0;
     bool touched=false,unconfirmed=false;
 
     template<class Context,class Fence,class Alias>
     bool Poll(ID3D11DeviceContext* current,ID3D11DeviceContext* owner,Context* dc,
-              Fence* ready,Alias* ready11,Fence* done,std::uint64_t serial) noexcept {
-        if(!current || current!=owner)return false;
+              Fence* ready,Alias* ready11,Fence* done,std::uint64_t serial,
+              Mode mode=Mode::SameContext) noexcept {
+        const bool handoff=mode==Mode::Handoff;
+        if(!current || (current!=owner && (!handoff || !tail)))return false;
         if(!touched && !serial && !unconfirmed)return true;
         if(!ready || !done || !dc || !ready11)return false;
         const auto completed=done->GetCompletedValue();
         if(completed==UINT64_MAX || ready->GetCompletedValue()==UINT64_MAX)return true; // device removed
-        if(unconfirmed || completed<serial || serial>UINT64_MAX-4)return false;
+        if(unconfirmed || (!handoff && completed<serial) || serial>UINT64_MAX-4)return false;
         if(!tail) {
             // Values serial+1 and serial+2 can have been queued by a
             // failed attempt and its recovery marker. Never reuse either.
@@ -119,7 +126,7 @@ struct ReturnFence {
             tail=value;
             dc->Flush();
         }
-        return ready->GetCompletedValue()>=tail;
+        return completed>=serial && ready->GetCompletedValue()>=tail;
     }
 };
 

@@ -160,10 +160,15 @@ struct Scene {
         world[0]=world[5]=world[10]=1;
         world[3]=base?0.f:-.65f+float((i*13+variant)%19)*.07f;
         world[7]=base?0.f:-.64f+float((i*5+variant)%21)*.06f;
+        if(!base && variant==3) {
+            world[3]=-.23f+float(i%7)*.07f;
+            world[7]=-.48f+float(i%8)*.025f;
+        }
         const void* src[]={camera,world,tint};
         for(UINT j=0;j<3;++j)dc->UpdateSubresource(cb[j].Get(),0,nullptr,src[j],0,0);
-        const float x=base?.64f:.41f-delta,y=base?.79f:.35f+delta,zvalue=base?.32f:.5f;
-        const float points[]={-x,y,zvalue,x,y-.1f,zvalue,-x,-y+.2f,zvalue,x,-y,zvalue};
+        const bool compact=!base && variant==3;
+        const float x=base?.64f:compact?.045f:.41f-delta,y=base?.79f:compact?.009f:.35f+delta,zvalue=base?.32f:.5f;
+        const float points[]={-x,y,zvalue,x,y-(compact?0.f:.1f),zvalue,-x,-y+(compact?0.f:.2f),zvalue,x,-y,zvalue};
         D3D11_MAPPED_SUBRESOURCE map{};HR(dc->Map(vb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map));
         const UINT offset=i%2?48:0,stride=12;
         std::memcpy(static_cast<BYTE*>(map.pData)+offset,points,sizeof(points));dc->Unmap(vb.Get(),0);
@@ -245,11 +250,15 @@ struct Scene {
             CHECK(!batch.CanRetire(dc.Get()) && !batch.TryRetire(dc.Get()) && !batch.Reset());
             if(trial==4)expire=5; // one returned band, a second issued
             if(trial==5)expire=1; // no list submitted
-            batch.Flush(true,e);
-            std::printf("HUD trial=%u strips=%u proof=%u approved=%u published=%u ref=%u draws12=%u bands=%u "
+            batch.Flush(true,e,true);
+            std::printf("HUD trial=%u strips=%u proof=%u approved=%u published=%u ref=%u execute=%u bands=%u "
                         "changed=%u error=%u/%u reason=%s hr=%08lx\n",
-                        trial,e.captured,e.proof,e.approved,e.published,e.reference,e.native,e.returned,e.changed,
+                        trial,e.captured,e.proof,e.approved,e.published,e.reference,e.indirect,e.returned,e.changed,
                         e.sampleErrors,e.pixelErrors,e.error?e.error:"ok",e.hr);
+            std::printf("plan proof=%u cells=%u/%u measured=%u/%u region=%u/%u broad=%u\n",e.proofDraws,e.proofCells,
+                        e.proofFull,e.countedDraws,e.countedInputs,e.dirty,e.full,e.uncertain);
+            if(e.proof)CHECK(e.proofDraws>=count && e.proofDraws<3*count && e.proofCells<=e.proofFull);
+            if(e.countedInputs)CHECK(e.countedDraws>=e.countedInputs && e.countedDraws<3*e.countedInputs);
             CHECK(Preserved(stencil));std::vector<UINT> result,original;
             CHECK(Snapshot(result) && Begin(stencil));
             for(UINT i=0;i<count;++i){CHECK(Item(i,trial));dc->Draw(4,0);}
@@ -258,7 +267,9 @@ struct Scene {
             CHECK(batch.CanRetire(dc.Get()) && !batch.CanRetire(nullptr));
             if(trial==0)CHECK(e.proof && e.sampleErrors && !e.published && e.reference==count && batch.Reset());
             if(trial==1)CHECK(e.proof && e.approved && e.reference==count && !e.published);
-            if(trial==2 || trial==3)CHECK(e.published && !e.reference && e.returned==3 && e.native==count*3);
+            if(trial==2 || trial==3)CHECK(e.published && !e.reference && e.returned==3 && e.indirect==3);
+            if(trial==4)CHECK(e.countedInputs==303 && e.countedDraws==303 &&
+                                e.dirty && e.dirty<e.full/2 && !e.uncertain);
             if(trial==4)CHECK(e.replayed && !e.published && e.reference==count && e.lists==2 && e.returned==1);
             if(trial==5)CHECK(!e.replayed && !e.published && e.reference==count && !e.lists);
         }

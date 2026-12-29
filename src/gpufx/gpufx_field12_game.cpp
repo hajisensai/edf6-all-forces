@@ -720,7 +720,7 @@ void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
     if(main.preference && !main.preference->observed)main.sample=true;
 }
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
-                          bool meshes,bool interface12,bool materials) noexcept {
+                          bool meshes,bool interface12,bool materials,bool hud12) noexcept {
     if(!image)return false;
     bool materialReady=false;
     if(materials) {
@@ -730,7 +730,13 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         materialReady=layouts && fieldcolor::InstallMaterialTargets(mask);
         Log("MATERIAL12 shaders=%d layouts=%d requested=%02X surfaces=%d",programs,layouts,mask,materialReady);
     }
-    if(!probe && !enable && !shadow)return materialReady;
+    // HUD strips and masks have their own contracts. A user can enable
+    // them without enabling the unrelated terrain batch recorder.
+    const bool wantUI=interface12 || hud12;
+    const bool uiReady=wantUI && InstallShaderSites();
+    if(uiReady)ui12::Install(interface12,hud12);
+    if(!probe && !enable && !shadow)return (materialReady || uiReady) &&
+        (!materials || materialReady) && (!wantUI || uiReady);
     if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||
        !retire12::Listen(&fieldcolor::Batch::Collect))return false;
     if(meshes || probe)geometry12::session.RequireOffline();
@@ -804,7 +810,7 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
         releaseColour=release && ready;
         instance12::Install(probe && ready);
     }
-    if((observe || interface12) && shaders)ui12::Install(interface12);
+    if(observe && !wantUI && shaders)ui12::Install();
     if(meshes)Log("MESH12 configured=1 prerequisites=%d installed=%d offlineOnly=1",requested,releaseColour);
     Log("FIELD12 geometry probe installed=%d native=%d verified=%d shadow=%d colourProbe=%d queueOnly=%d shared=0/0 "
         "mapQueue=%d grassQueue=%d multi=0 legacy=%d requestedMulti=%d limit=1 depth=private dense=%d denseSweep=%d laterOnly=%d",

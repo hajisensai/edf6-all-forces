@@ -7,7 +7,9 @@ struct BatchEvidence {
     const char* error=nullptr;
     HRESULT hr=S_OK;
     UINT width=0,height=0,pending=0,tiles=0,lists=0,returned=0;
-    UINT captured=0,native=0,reference=0,bridge11=0,bridge12=0,compared=0;
+    UINT proofDraws=0,proofCells=0,proofFull=0;
+    UINT countedBatches=0,countedInputs=0,countedDraws=0,dirty=0,full=0,uncertain=0;
+    UINT captured=0,indirect=0,reference=0,bridge11=0,bridge12=0,compared=0;
     UINT samples=0,pixels=0,changed=0,affected=0,sampleErrors=0,pixelErrors=0;
     bool proof=false,approved=false,published=false,replayed=false,readOnlyStencil=false,failedInit=false;
 };
@@ -22,7 +24,7 @@ public:
     // False means this draw was not retained. Its caller must flush any
     // earlier draws before executing the stock draw or any other consumer.
     bool Capture(ID3D11DeviceContext*,const Pair&,Permit,BatchEvidence&) noexcept;
-    void Flush(bool publish,BatchEvidence&) noexcept;
+    void Flush(bool publish,BatchEvidence&,bool audit=false) noexcept;
     bool CanRetire(ID3D11DeviceContext*) const noexcept;
     // Permanent retirement only. Poll the host's final use after the DX12 fence.
     bool TryRetire(ID3D11DeviceContext*) noexcept;

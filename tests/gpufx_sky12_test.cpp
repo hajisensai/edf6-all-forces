@@ -3,6 +3,7 @@
 #include "gpufx/gpufx_sky12.h"
 #include "gpufx/gpufx_sky12_math.h"
 #include "gpufx/gpufx_retire12.h"
+#include <memory>
 #include <thread>
 #include <d3dcompiler.h>
 #include <d3d11sdklayers.h>
@@ -138,6 +139,51 @@ bool Contracts() {
     Report(6000,&Snapshot);REQUIRE(reports==3 && !Changed());
     return true;
 }
+struct Handoff {
+    ID3D11DeviceContext* owner=nullptr;
+    Host host;
+    Fence ready,done;
+    crew::retire12::ReturnFence retirement;
+    int alias=0;
+    std::shared_ptr<int> stream[8];
+    bool TryRetire(ID3D11DeviceContext* current) noexcept {
+        using Retire=crew::retire12::ReturnFence;
+        return retirement.Poll(current,owner,&host,&ready,&alias,&done,51,Retire::Mode::Handoff);
+    }
+};
+bool HandoffChecks() {
+    using Owner=crew::retire12::ThreadOwner<Handoff>;
+    int a=0,b=0;
+    auto* dc=reinterpret_cast<ID3D11DeviceContext*>(&a);
+    auto* other=reinterpret_cast<ID3D11DeviceContext*>(&b);
+    Owner owner;
+    for(unsigned i=0;i<256;++i) {
+        auto* p=owner.Acquire(dc);REQUIRE(p);
+        p->owner=dc;
+        auto mesh=std::make_shared<int>(int(i));
+        for(auto& ref:p->stream)ref=mesh;
+        std::weak_ptr<int> observed=mesh;mesh.reset();
+        p->retirement.unconfirmed=true;
+        REQUIRE(!owner.Retire(dc) && !p->host.calls);
+        p->retirement.unconfirmed=false;
+        REQUIRE(!owner.Retire(other) && !p->host.calls);
+        p->host.fail=true;
+        REQUIRE(!owner.Retire(dc) && !p->retirement.tail && !p->host.flushes);
+        REQUIRE(!owner.Retire(other) && p->host.calls==1);
+        p->host.fail=false;
+        REQUIRE(!owner.Retire(dc) && p->host.calls==2 && p->host.flushes==1 && p->host.target==54);
+        owner.Defer();
+        // Either side may finish first. A successor can poll only, never
+        // submit another marker through the old immediate context.
+        if(i%2)p->ready.completed=54;else p->done.completed=51;
+        REQUIRE(!Owner::Collect(other) && observed.use_count()==8 && p->host.calls==2);
+        p->ready.completed=54;p->done.completed=51;
+        REQUIRE(!Owner::Collect(nullptr) && Owner::Collect(other)==1 && observed.expired());
+        REQUIRE(!Owner::Collect(other) && !Owner::Collect(dc));
+        std::swap(dc,other);
+    }
+    return true;
+}
 }
 bool StageChecks() {
     FaceStaging staging;
@@ -174,7 +220,7 @@ bool StageChecks() {
     return true;
 }
 bool Contracts() {
-    REQUIRE(lifetime::Contracts() && StageChecks());
+    REQUIRE(lifetime::Contracts() && lifetime::HandoffChecks() && StageChecks());
     ComPtr<ID3DBlob> program,errors;
     const auto hr=D3DCompile(skyMath,sizeof(skyMath)-1,"sky_system",nullptr,nullptr,"main","cs_5_0",
         D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3|D3DCOMPILE_WARNINGS_ARE_ERRORS,0,&program,&errors);

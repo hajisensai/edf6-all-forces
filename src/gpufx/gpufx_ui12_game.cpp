@@ -7,6 +7,7 @@
 #include "gpufx_ui12_ms.h"
 #include "gpufx_ui12_trails.h"
 #include "gpufx_ui12_hud.h"
+#include "gpufx_lit12_game.h"
 #include "../edf_layout.h"
 #include "../memory.h"
 #include "../plugin_log.h"
@@ -31,7 +32,7 @@ struct Id {UINT stamp=0,bytes=0;};
 std::atomic<bool> enabled{};
 std::atomic<unsigned> epoch{};
 std::atomic<bool> offline{};
-bool official=false,telemetry=false;
+bool official=false,officialHud=false,telemetry=false,litSurvey=false;
 bool Current(UINT64 token) noexcept {
     return offline.load(std::memory_order_acquire) &&
            epoch.load(std::memory_order_acquire)==token;
@@ -332,6 +333,7 @@ void Quad(Byte* state,UINT count,const void* vertices,UINT stride) {
 
 void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     if(!enabled.load(std::memory_order_acquire) || !shader || !code || !length || length>0x100000)return;
+    if(litSurvey)lit12::Tag(shader,code,length);
     if(selected!=Mode::Inspect && selected!=Mode::Survey) {
         const bool vertex=length==kVertexBytes && !std::memcmp(code,image+kVertex,length);
         const bool pixel=length==kPixelBytes && !std::memcmp(code,image+kPixel,length);
@@ -341,11 +343,13 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
 }
-void Install(bool release) noexcept {
-    official=release;telemetry=!release || Cfg().debug || coverage::Requested();
+void Install(bool release,bool hud12) noexcept {
+    official=release || hud12;officialHud=hud12;
+    telemetry=!official || Cfg().debug || coverage::Requested();
+    const bool useInterface=!official || release;
     wchar_t mode[12]{};
-    const auto size=release?0u:GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
-    if(release)selected=Mode::Native;
+    const auto size=official?0u:GetEnvironmentVariableW(L"EDF6_UI12",mode,12);
+    if(official)selected=Mode::Native;
     else if(size==7 && !std::wcscmp(mode,L"inspect"))selected=Mode::Inspect;
     else if(size==6 && !std::wcscmp(mode,L"survey"))selected=Mode::Survey;
     else if(size==5 && !std::wcscmp(mode,L"proof"))selected=Mode::Proof;
@@ -355,10 +359,10 @@ void Install(bool release) noexcept {
         Log("UI12 retirement registration unavailable");
         return;
     }
-    const bool verified=image && Match(0x1176B90,0x2D3,0x273A9906) && Match(0x1175521,0x72,0x2A572B05) &&
-        Match(kStream,0x66,0x118BA94C) && Match(0x113EDFB,0x10,0x51CD9255) &&
+    const bool verified=image && Match(kStream,0x66,0x118BA94C) && Match(0x113EDFB,0x10,0x51CD9255) &&
         Match(0x113EB50,0x20,0xD2E76F19) && Match(0x11E2CAA,0x1B,0x90484274) &&
-        Match(0x1FE5260,0x270,0x64957DBA) && Match(0x1FE54D0,0x304,0x57B4C9AA);
+        (!useInterface || (Match(0x1176B90,0x2D3,0x273A9906) && Match(0x1175521,0x72,0x2A572B05) &&
+            Match(0x1FE5260,0x270,0x64957DBA) && Match(0x1FE54D0,0x304,0x57B4C9AA)));
     bool changed=false;
     constexpr Byte draw[]={0x48,0x8B,0x01,0xFF,0x50,0x68};
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
@@ -366,8 +370,8 @@ void Install(bool release) noexcept {
     std::memcpy(thunk+2,&dest,sizeof dest);
     const bool origin=verified && (selected==Mode::Survey ?
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
-        (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed));
-    const bool untouched=origin && !release && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
+        (!useInterface || (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed)));
+    const bool untouched=origin && (!official || hud12) && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
     if(origin)bindings::Install();
     Byte traced[]={0x4C,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto inspect=reinterpret_cast<std::uintptr_t>(&BindingDraw);
@@ -376,11 +380,21 @@ void Install(bool release) noexcept {
         bindings::active?traced:thunk,bindings::active?sizeof traced:sizeof thunk);
     if(hooks) {
         coverage::Owner(kDraw+3);
-        composite::Install();
-        if(untouched){trailgame::Install();hudgame::Install();}
+        if(useInterface)composite::Install();
+        if(untouched) {
+            if(!official)trailgame::Install();
+            if(!official || hud12)hudgame::Install();
+        }
+        if(!official) {
+            wchar_t trails[3]{};
+            const bool inspectLit=selected==Mode::Survey &&
+                GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",trails,3)==1 && trails[0]==L'1';
+            if(trailgame::active || inspectLit)litSurvey=lit12::Install(selected==Mode::Native);
+        }
     }
     enabled.store(hooks,std::memory_order_release);
-    Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
+    if(!useInterface)Log("UI12 HUD-only terminal=%d verified=%d",hooks,verified);
+    else Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
 }
 bool NeedsHudSource() noexcept {return enabled.load(std::memory_order_acquire) && hudgame::active;}
@@ -395,6 +409,8 @@ void BeginHud(const void* native) noexcept {
 void EndHud() noexcept {
     if(NeedsHudSource() && hudgame::state)hudgame::state->End();
 }
+unsigned OfflineEpoch() noexcept {return epoch.load(std::memory_order_acquire);}
+bool Allowed(unsigned generation) noexcept {return Current(generation);}
 void SetOffline(bool active) noexcept {
     const bool was=offline.exchange(active,std::memory_order_acq_rel);
     if(was && !active)epoch.fetch_add(1,std::memory_order_release);

@@ -2107,7 +2107,14 @@ void Renderer::TakeFlipbook(std::vector<std::uint8_t>& pixels) noexcept {
         flipPixels_.swap(pixels);
 }
 
-void Renderer::Reset() noexcept { impl_.reset(); }
+void Renderer::Reset() noexcept {
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
+    impl_.reset();
+}
+void Renderer::RetireCloudScene(ID3D11DeviceContext* context) noexcept {
+    Cloud12::Collect(context);
+    if(impl_ && impl_->context.Get()==context)impl_->cloud12.RetireScene(context);
+}
 void Renderer::RetireRayScene(bool changed) noexcept {
     if(impl_)for(auto& bridge:impl_->rayBridge)bridge.RetireScene(changed);
 }
@@ -2116,6 +2123,7 @@ const char* Renderer::EnsureContext(ID3D11DeviceContext* context) noexcept {
     // A deferred context is not a device change. Keep the live immediate pipeline intact.
     if(!context || context->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return "not an immediate context";
     if(impl_ && impl_->context.Get()==context)return impl_->failed ? "initialisation failed earlier" : nullptr;
+    if(impl_)impl_->cloud12.ReleaseDevice(impl_->context.Get());
     impl_.reset(new(std::nothrow) Impl);
     if(!impl_)return "out of memory";
     // Remember even a failed attempt, but only for this device's immediate context.

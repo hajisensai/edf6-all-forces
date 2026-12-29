@@ -2882,13 +2882,13 @@ bool Install() noexcept {
             }
         }
         const bool core=InstallCoreDraw();
-        if(Cfg().enabled && Cfg().debug && Cfg().nativePlant12)
+        if(Cfg().enabled && Cfg().nativePlant12)
             InstallNativePlant12(true);
-        if(Cfg().enabled && Cfg().debug && Cfg().nativeMarks12)
+        if(Cfg().enabled && Cfg().nativeMarks12 && Cfg().nativeDecal12)
             InstallNativeMarks12(true);
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
             Cfg().nativeMesh12,Cfg().nativeInterface12,
-            Cfg().debug && (Cfg().nativePlant12 || Cfg().nativeMarks12));
+            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
@@ -2938,7 +2938,7 @@ void Tick() noexcept {
     const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
         sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute || (sessionConfig.debug && (sessionConfig.nativePlant12 || sessionConfig.nativeMarks12)) ||
+        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
@@ -2946,11 +2946,11 @@ void Tick() noexcept {
     compute12::SetOffline(wantCompute && offline);
     const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
     SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
-    ui12::SetOffline((sessionConfig.nativeInterface12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || debugDraw) && offline);
     SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
     SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
-    SetNativePlant12Offline(sessionConfig.debug && sessionConfig.nativePlant12 && offline);
-    SetNativeMarks12Offline(sessionConfig.debug && sessionConfig.nativeMarks12 && offline);
+    SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);
+    SetNativeMarks12Offline(sessionConfig.nativeMarks12 && sessionConfig.nativeDecal12 && offline);
     SetNativeLayer12Offline(sessionConfig.nativeLayer12 && offline);
     SetNativeAO12Offline(sessionConfig.nativeAO12 && offline);
     SetNativeLighting12Offline(sessionConfig.nativeLighting12 && offline);
@@ -3197,6 +3197,7 @@ void RevokeScene() noexcept {
     SetNativeCluster12Offline(false);
     SetNativeDecal12Offline(false);
     SetNativeFXAA12Offline(false);
+    RevokeCloudScene();
     ResetNativePost12();
 }
 
@@ -3279,6 +3280,7 @@ void QueueLight(const float pos[3],float radius,const float color[3],float ttl,i
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept {
     if(!installed.load(std::memory_order_acquire))return;
     retire12::Sweep(context);
+    renderer.RetireCloudScene(context);
     if(retire12::Changed() && Cfg().debug) {
         retire12::Report(GetTickCount64(),[](const retire12::Summary& v) noexcept {
             Log("DX12 RETIRE channel=%s id=%u capacity=%zu created=%llu released=%llu deferred=%llu collected=%llu full=%llu failed=%llu",

@@ -116,9 +116,10 @@
     bool nativePost12=false;        // Native D3D12 post-processing on the same frame, using the installed game shader programs
     bool nativeMesh12=false;        // Offline native D3D12 model and interleaved field batches with material checks
     bool nativeInterface12=false;   // Offline single-sample masks and validated 8x composites, retaining all samples
+    bool nativeHud12=false;         // Verify native 8x HUD strips independently from the frame compositor in offline missions
     bool nativeCompute12=false;     // Offline native D3D12 particle and wind computation with verified GPU handoff
-    bool nativeMarks12=false;       // Inspect ordered decal draws only in an explicit offline debug session
-    bool nativePlant12=false;       // Inspect live foliage with the matching wind field only in an explicit offline debug session
+    bool nativeMarks12=false;       // Verify and submit ordered decal draws offline, using the current decal output
+    bool nativePlant12=false;       // Verify and draw vegetation offline with matching live wind data
     bool nativeLeaf12=false;        // Validate leaf and billboard vertex generation before using native DX12 offline
     bool nativeSky12=false;         // Compute the original sky on native D3D12 after validating inputs and outputs offline
     bool nativeDecal12=false;       // Offline native D3D12 decal preparation with the active view clipping program
@@ -851,6 +852,7 @@
     n.nativePost12=ReadBool(L"NativePost12",n.nativePost12);
     n.nativeMesh12=ReadBool(L"NativeMesh12",n.nativeMesh12);
     n.nativeInterface12=ReadBool(L"NativeInterface12",n.nativeInterface12);
+    n.nativeHud12=ReadBool(L"NativeHud12",n.nativeHud12);
     n.nativeCompute12=ReadBool(L"NativeCompute12",n.nativeCompute12);
     n.nativeMarks12=ReadBool(L"NativeMarks12",n.nativeMarks12);
     n.nativePlant12=ReadBool(L"NativePlant12",n.nativePlant12);

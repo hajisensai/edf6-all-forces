@@ -3696,6 +3696,7 @@ target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_po
     src/gpufx/gpufx_leaf12.cpp src/gpufx/gpufx_leaf12_game.cpp
     src/gpufx/gpufx_plant12.cpp src/gpufx/gpufx_plant12_game.cpp
     src/gpufx/gpufx_marks12.cpp src/gpufx/gpufx_marks12_game.cpp
+    src/gpufx/gpufx_lit12.cpp src/gpufx/gpufx_lit12_game.cpp
     src/gpufx/gpufx_cluster12.cpp src/gpufx/gpufx_cluster12_game.cpp
     src/gpufx/gpufx_decal12.cpp src/gpufx/gpufx_decal12_game.cpp
     src/gpufx/gpufx_lighting12.cpp src/gpufx/gpufx_lighting12_game.cpp
@@ -3798,6 +3799,12 @@ target_link_libraries(gpufx_marks12_test PRIVATE d3d11)
 target_compile_options(gpufx_marks12_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_marks12_test)
 add_test(NAME gpufx_marks12 COMMAND gpufx_marks12_test)
+add_executable(gpufx_lit12_test EXCLUDE_FROM_ALL tests/gpufx_lit12_test.cpp src/gpufx/gpufx_lit12.cpp)
+target_include_directories(gpufx_lit12_test PRIVATE src)
+target_link_libraries(gpufx_lit12_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(gpufx_lit12_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_lit12_test)
+add_test(NAME gpufx_lit12 COMMAND gpufx_lit12_test)
 add_executable(gpufx_cluster12_test EXCLUDE_FROM_ALL tests/gpufx_cluster12_test.cpp src/gpufx/gpufx_cluster12.cpp)
 target_include_directories(gpufx_cluster12_test PRIVATE src)
 target_link_libraries(gpufx_cluster12_test PRIVATE d3d11)

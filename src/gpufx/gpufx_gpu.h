@@ -243,6 +243,8 @@ struct Stats {
     const char* simRefused=nullptr;
 };
 
+// Called on scene release. Only publishes an epoch; no graphics calls here.
+void RevokeCloudScene() noexcept;
 class Renderer final {
 public:
     Renderer() noexcept;
@@ -263,6 +265,7 @@ public:
 
     // Retire a mission without stalling either eye or losing the device.
     void RetireRayScene(bool changed) noexcept;
+    void RetireCloudScene(ID3D11DeviceContext* context) noexcept;
     // Release every device resource on a device change.
     void Reset() noexcept;
 

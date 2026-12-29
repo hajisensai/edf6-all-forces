@@ -1,6 +1,7 @@
 // Same-frame native raster pass. All methods are render-thread-only.
 #pragma once
 #include "../terrain_scars.h"
+#include "gpufx_retire12.h"
 #include <cstddef>
 #include <memory>
 
@@ -52,9 +53,14 @@ public:
     bool Submit(const void* frame,const char*& failure,Ground* ground=nullptr,RayPack* pack=nullptr) noexcept;
     ID3D11ShaderResourceView* Acquire(const char*& failure) noexcept;
 
+    static void Collect(ID3D11DeviceContext* context) noexcept;
+    void RetireScene(ID3D11DeviceContext* context) noexcept;
+    void ReleaseDevice(ID3D11DeviceContext* context) noexcept;
+
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
+    retire12::ThreadOwner<Impl> impl_;
+    std::uint64_t generation_=0;
     const char* fault_=nullptr;
 };
 }
