@@ -105,7 +105,25 @@ void MakeParticle(FLOAT* a,UINT i){
     a[7]=((i&1)?.999f:0.f)+((i&2)?1.f:0.f);
     a[8]=angles[i&3];a[9]=i<4?.72f:.35f;
 }
+bool UploadContracts() {
+    using Page=trails::UploadPage;
+    Page a;UINT at=UINT_MAX;
+    CHECK(!a.Reserve(0,0,0,at) && !a.Reserve(Page::capacity+1,0,0,at));
+    CHECK(!a.Reserve(44,0,UINT64_MAX,at) && !a.draws);
+    UINT fence=0,prior=0;
+    for(UINT i=0;i<Page::limit;++i) {
+        const UINT bytes=(i%2?52u:40u)*4+8;
+        CHECK(a.Reserve(bytes,fence,0,at) && !(at&15) && at>=prior);
+        prior=at+bytes;++fence;
+    }
+    CHECK(!a.Reserve(8,fence,fence-1,at) && a.draws==Page::limit);
+    CHECK(a.Reserve(Page::capacity,fence,fence,at) && at==0 && a.draws==1);
+    CHECK(!a.Reserve(8,fence+1,fence,at) && a.used==Page::capacity);
+    CHECK(a.Reserve(6*52,fence+1,fence+1,at) && !at && a.draws==1);
+    return true;
+}
 bool TrailContracts(){
+    CHECK(UploadContracts());
     for(unsigned i=0;i<3;++i){
         const auto& old=stockSprite[i];const auto& next=billboardElements[i];
         CHECK(!std::strcmp(next.SemanticName,old.SemanticName) && next.SemanticIndex==old.SemanticIndex &&

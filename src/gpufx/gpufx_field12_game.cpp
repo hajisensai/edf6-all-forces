@@ -720,7 +720,7 @@ void SelectNativeField12View(const continuous::ViewKey& key) noexcept {
     if(main.preference && !main.preference->observed)main.sample=true;
 }
 bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool multi,bool colour,
-                          bool meshes,bool interface12,bool materials,bool hud12) noexcept {
+                          bool meshes,bool interface12,bool materials,bool hud12,bool trails12) noexcept {
     if(!image)return false;
     bool materialReady=false;
     if(materials) {
@@ -732,9 +732,9 @@ bool InstallNativeField12(bool probe,bool enable,bool shadow,bool share,bool mul
     }
     // HUD strips and masks have their own contracts. A user can enable
     // them without enabling the unrelated terrain batch recorder.
-    const bool wantUI=interface12 || hud12;
+    const bool wantUI=interface12 || hud12 || trails12;
     const bool uiReady=wantUI && InstallShaderSites();
-    if(uiReady)ui12::Install(interface12,hud12);
+    if(uiReady)ui12::Install(interface12,hud12,trails12);
     if(!probe && !enable && !shadow)return (materialReady || uiReady) &&
         (!materials || materialReady) && (!wantUI || uiReady);
     if(!retire12::Listen(&field12::Renderer::Collect) || !retire12::Listen(&fieldcolor::Renderer::Collect) ||

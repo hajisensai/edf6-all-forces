@@ -17,7 +17,7 @@ namespace trails {
 using Blob=ComPtr<ID3DBlob>;
 using Srv=ComPtr<ID3D11ShaderResourceView>;
 constexpr UINT variants=24,sources=16,flights=32;
-constexpr UINT capacity=4096*52+8192*2;
+constexpr UINT capacity=UploadPage::capacity;
 constexpr UINT words=384;
 bool Fail(TrailEvidence& e,const char* reason,HRESULT hr=E_INVALIDARG) noexcept {
     e.failure=reason;e.hr=hr;return false;
@@ -265,6 +265,7 @@ struct Program {
 };
 struct Flight {
     Packet packet;
+    UploadPage page;
     Resource geometry;
     BYTE* mapped=nullptr;
     ~Flight(){if(mapped)geometry->Unmap(0,nullptr);}
@@ -421,8 +422,7 @@ struct Trails::State {
         width=e.width;height=e.height;dc=c.dc;
         ComPtr<ID3D11Device> base;dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(post12::Runtime12(),"D3D12CreateDevice");
-        if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dx)) || FAILED(dx->GetAdapter(&adapter)))
+        if(!base || FAILED(base.As(&host)) || FAILED(base.As(&dx)) || FAILED(dx->GetAdapter(&adapter)))
             return trails::Fail(e,"adapter");
         const UINT64 budget=UINT64(width)*height*20+(UINT64(160)<<20);
         MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
@@ -434,10 +434,8 @@ struct Trails::State {
            SUCCEEDED(a->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) && info.Budget &&
            (info.CurrentUsage>=info.Budget || info.Budget-info.CurrentUsage<budget))
             return trails::Fail(e,"video budget",E_OUTOFMEMORY);
-        auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
-        D3D12_COMMAND_QUEUE_DESC queueDesc{};queueDesc.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr) || FAILED(hr=device->CreateCommandQueue(&queueDesc,IID_PPV_ARGS(&queue))))
-            return trails::Fail(e,"graphics queue",hr);
+        auto hr=dx12::Hub::Acquire(base.Get(),device,queue);
+        if(FAILED(hr))return trails::Fail(e,"graphics queue",hr);
         if(!ready.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()) ||
            !Heap(colours,D3D12_DESCRIPTOR_HEAP_TYPE_RTV,2,false) || !Heap(depths,D3D12_DESCRIPTOR_HEAP_TYPE_DSV,1,false))
             return trails::Fail(e,"fences or heaps");
@@ -572,8 +570,9 @@ struct Trails::State {
             if(FAILED(hr)){flight.geometry.Reset();return trails::Fail(e,"upload map",hr);}
             flight.mapped=static_cast<BYTE*>(data);
         }
-        std::memcpy(flight.mapped,t.vertices,t.count*t.stride);
-        if(t.Indexed())std::memcpy(flight.mapped+t.count*t.stride,t.indices,t.elements*2);
+        auto* dst=flight.mapped+e.uploadOffset;
+        std::memcpy(dst,t.vertices,t.count*t.stride);
+        if(t.Indexed())std::memcpy(dst+t.count*t.stride,t.indices,t.elements*2);
         auto& packet=flight.packet;
         constexpr auto type=D3D12_COMMAND_LIST_TYPE_DIRECT;
         HRESULT hr=S_OK;
@@ -582,7 +581,12 @@ struct Trails::State {
             if(FAILED(hr))return trails::Fail(e,"allocator",hr);
         }
         if(!packet.list)hr=device->CreateCommandList(0,type,packet.allocator.Get(),nullptr,IID_PPV_ARGS(&packet.list));
-        else if(SUCCEEDED(hr=packet.allocator->Reset()))hr=packet.list->Reset(packet.allocator.Get(),nullptr);
+        else {
+            // A closed command list may be re-recorded while its earlier
+            // execution is pending. In that case append to the allocator.
+            if(e.pageDraws==1)hr=packet.allocator->Reset();
+            if(SUCCEEDED(hr))hr=packet.list->Reset(packet.allocator.Get(),nullptr);
+        }
         return SUCCEEDED(hr) || trails::Fail(e,"commands",hr);
     }
     bool Record(trails::Flight& f,const trails::Program& p,const trails::Draw& c,const Trail& t,TrailEvidence& e) noexcept {
@@ -620,7 +624,7 @@ struct Trails::State {
         const auto dsv=depths->GetCPUDescriptorHandleForHeapStart();
         list->OMSetRenderTargets(1,&rtv,FALSE,p.key.depth?&dsv:nullptr);list->OMSetBlendFactor(c.factors);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        const auto addr=f.geometry->GetGPUVirtualAddress();
+        const auto addr=f.geometry->GetGPUVirtualAddress()+e.uploadOffset;
         const D3D12_VERTEX_BUFFER_VIEW vb{addr,t.count*t.stride,t.stride};
         list->IASetVertexBuffers(0,1,&vb);
         if(t.Indexed()) {
@@ -702,7 +706,9 @@ struct Trails::State {
         const auto complete=done.fence->GetCompletedValue();
         if(complete==UINT64_MAX)return trails::Fail(e,"device removed",DXGI_ERROR_DEVICE_REMOVED);
         trails::Flight* f=nullptr;
-        for(auto& slot:flights)if(slot.packet.sequence<=complete){f=&slot;break;}
+        for(auto& slot:flights)if(slot.page.Reserve(t.Size(),slot.packet.sequence,complete,e.uploadOffset)) {
+            f=&slot;e.pageDraws=slot.page.draws;e.uploadBytes=t.Size();break;
+        }
         if(!f)return trails::Fail(e,"in flight",DXGI_ERROR_WAS_STILL_DRAWING);
         e.proof=!p->approved;
         trails::Check proof;

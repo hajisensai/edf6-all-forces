@@ -227,6 +227,7 @@ struct FullPass {
         if(e.comparisons)coverage::Count(kDraw+3,coverage::Op::Dispatch,coverage::Path::Proof11,e.comparisons);
         if(e.issued)coverage::Count(kDraw+3,coverage::Op::DrawInstanced,
             e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
+        if(e.issued && e.committed)coverage::Published(kDraw+3,coverage::Op::DrawInstanced,1,1);
         if(e.proof) {
             ++tests;
             confirmed=e.Exact();
@@ -343,8 +344,8 @@ void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept {
     const Id id{Stamp(code,length),UINT(length)};
     shader->SetPrivateData(kCode,sizeof id,&id);
 }
-void Install(bool release,bool hud12) noexcept {
-    official=release || hud12;officialHud=hud12;
+void Install(bool release,bool hud12,bool trails12) noexcept {
+    official=release || hud12 || trails12;officialHud=hud12;
     telemetry=!official || Cfg().debug || coverage::Requested();
     const bool useInterface=!official || release;
     wchar_t mode[12]{};
@@ -371,7 +372,7 @@ void Install(bool release,bool hud12) noexcept {
     const bool origin=verified && (selected==Mode::Survey ?
         (Match(0x113D470,0x56,0x6BE7F834) && Match(0x113EB50,0x2C0,0x032E0A52) && survey::InstallIndexed()) :
         (!useInterface || (RedirectCall(image+kFull,image+kStream,reinterpret_cast<void*>(&Quad),changed) && changed)));
-    const bool untouched=origin && (!official || hud12) && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
+    const bool untouched=origin && (!official || hud12 || trails12) && selected!=Mode::Survey && Match(0x113EB50,0x2C0,0x032E0A52);
     if(origin)bindings::Install();
     Byte traced[]={0x4C,0x8B,0xCB,0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto inspect=reinterpret_cast<std::uintptr_t>(&BindingDraw);
@@ -382,18 +383,16 @@ void Install(bool release,bool hud12) noexcept {
         coverage::Owner(kDraw+3);
         if(useInterface)composite::Install();
         if(untouched) {
-            if(!official)trailgame::Install();
+            if(!official || trails12)trailgame::Install(trails12);
             if(!official || hud12)hudgame::Install();
         }
-        if(!official) {
-            wchar_t trails[3]{};
-            const bool inspectLit=selected==Mode::Survey &&
-                GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",trails,3)==1 && trails[0]==L'1';
-            if(trailgame::active || inspectLit)litSurvey=lit12::Install(selected==Mode::Native);
-        }
+        wchar_t trails[3]{};
+        const bool inspectLit=!official && selected==Mode::Survey &&
+            GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",trails,3)==1 && trails[0]==L'1';
+        if(trailgame::active || inspectLit)litSurvey=lit12::Install(selected==Mode::Native);
     }
     enabled.store(hooks,std::memory_order_release);
-    if(!useInterface)Log("UI12 HUD-only terminal=%d verified=%d",hooks,verified);
+    if(!useInterface)Log("UI12 terminal=%d verified=%d hud=%d trails=%d",hooks,verified,hud12,trails12);
     else Log("UI12 installed=%d verified=%d mode=%s",hooks,verified,
         selected==Mode::Proof?"proof":selected==Mode::Native?"native":selected==Mode::Survey?"survey":"inspect");
 }

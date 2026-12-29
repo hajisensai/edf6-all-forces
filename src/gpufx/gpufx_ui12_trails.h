@@ -54,6 +54,7 @@ struct TrailEvidence {
     HRESULT hr=S_OK;
     UINT width=0,height=0,texture=0,mips=0,depth=0,src=0,dst=0,variant=0;
     UINT changed=0,drawn=0,different=0,pixels=0,checks=0,unpacked=0,decodeDispatches=0;
+    UINT pageDraws=0,uploadOffset=0,uploadBytes=0;
     UINT missing=0,extra=0,alpha=0,nonfinite=0,leaks=0,noticeable=0,cluster=0,power=0,overflow=0;
     float peakAbs=0,peakRel=0,peakDisplay=0;
     bool proof=false,submitted=false,packed=false,direct=false,consumed=false,published=false,waiting=false;
@@ -82,6 +83,23 @@ struct TrailEvidence {
     }
 };
 namespace trails {
+// A command allocator can hold several closed recordings, but must not be
+// reset until the last one has finished. Leave pending geometry in place.
+// Limit both bytes and recordings per page to bound allocator high water.
+struct UploadPage {
+    static constexpr UINT capacity=4096*52+8192*2,limit=16;
+    UINT used=0,draws=0;
+    bool Fits(UINT size) const noexcept {
+        return size && size<=capacity && draws<limit && used<=capacity-size;
+    }
+    bool Reserve(UINT size,UINT64 last,UINT64 finished,UINT& offset) noexcept {
+        if(!size || size>capacity || finished==UINT64_MAX)return false;
+        if(last<=finished){used=0;draws=0;}
+        if(!Fits(size))return false;
+        offset=used;used=(used+size+15u)&~15u;++draws;
+        return true;
+    }
+};
 // A sparse strip may touch only a few pixels. Comparing just the totals
 // cannot distinguish missed pixels from extra pixels elsewhere. Observe
 // the immutable pre-draw colour, the stock result and the private trial

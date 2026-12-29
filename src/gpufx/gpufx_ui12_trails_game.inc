@@ -48,10 +48,10 @@ bool Hook(UINT site,UINT target,void* replacement) noexcept {
     bool changed=false;
     return RedirectCall(image+site,image+target,replacement,changed) && changed;
 }
-void Install() noexcept {
+void Install(bool release=false) noexcept {
     wchar_t value[4]{};
-    if(official || (selected!=Mode::Native && selected!=Mode::Proof) ||
-       GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",value,4)!=1 || value[0]!=L'1')return;
+    if(selected!=Mode::Native && selected!=Mode::Proof)return;
+    if(!release && (official || GetEnvironmentVariableW(L"EDF6_UI12_TRAILS",value,4)!=1 || value[0]!=L'1'))return;
     // Preserve all original bytes except the two known five-byte calls
     // to 0x1151330. A replacement must be the pacer's registered exact
     // target, including all five owner claims and the sealed thunk.
@@ -91,6 +91,8 @@ struct Session {
     bool busy=false,stopped=false;
     UINT64 requests=0,eligible=0,proofs=0,accepted=0,published=0,shared=0,stock=0,other=0;
     UINT64 indexed=0,particles=0,privateDepth=0,expanded=0,decoded=0,exact=0,bounded=0;
+    UINT64 appended=0,uploadBytes=0,inFlight=0,awaiting=0;
+    UINT peakPage=0;
     bool TryRetire(ID3D11DeviceContext* dc) noexcept {
         if(busy || !backend.CanRetire(dc))return false;
         if(eligible)Report("retire");
@@ -102,6 +104,8 @@ struct Session {
             "privateDepth=%llu expandedMips=%llu stock=%llu decodeDispatches=%llu exact=%llu bounded=%llu",
             generation,stage,requests,eligible,other,proofs,accepted,published,indexed,particles,shared,
             privateDepth,expanded,stock,decoded,exact,bounded);
+        Log("UI12 trailPages generation=%u appended=%llu bytes=%llu peak=%u inFlight=%llu pendingProof=%llu",
+            generation,appended,uploadBytes,peakPage,inFlight,awaiting);
     }
     bool Handle(ID3D11DeviceContext* dc,const Request& r) noexcept {
         if(stopped || busy || generation!=r.generation || !r.state || At<ID3D11DeviceContext*>(r.state,8)!=dc || !Current(r.generation))return false;
@@ -123,6 +127,12 @@ struct Session {
         TrailEvidence e{};
         const bool taken=backend.Take(dc,code,t,selected==Mode::Native,e,{Current,r.generation});
         Count(e,t.Indexed());
+        if(e.submitted) {
+            appended+=e.pageDraws>1;uploadBytes+=e.uploadBytes;
+            peakPage=(std::max)(peakPage,e.pageDraws);
+        } else if(!taken) {
+            inFlight+=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;awaiting+=e.waiting;
+        }
         if(e.proof && e.consumed) {
             ++proofs;accepted+=e.Accepted();exact+=e.Exact();bounded+=e.Accepted() && e.different;
             Log("UI12 trails proof generation=%u site=%X key=%u extent=%ux%u fmt=%u mips=%u blend=%u/%u "

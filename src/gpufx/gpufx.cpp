@@ -2895,7 +2895,7 @@ bool Install() noexcept {
             InstallNativeMarks12(true);
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
             Cfg().nativeMesh12,Cfg().nativeInterface12,
-            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12);
+            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12,Cfg().nativeTrails12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
@@ -2945,7 +2945,7 @@ void Tick() noexcept {
     const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
         sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 ||
+        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
@@ -2953,7 +2953,7 @@ void Tick() noexcept {
     compute12::SetOffline(wantCompute && offline);
     const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
     SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
-    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 || debugDraw) && offline);
     SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
     SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
     SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);

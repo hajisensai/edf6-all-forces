@@ -5,7 +5,7 @@ namespace crew::ui12 {
 // Release activation is explicit and stays dormant until an offline
 // session is confirmed. Shader identities may be registered before that.
 void Tag(ID3D11DeviceChild* shader,const void* code,SIZE_T length) noexcept;
-void Install(bool release=false,bool hud12=false) noexcept;
+void Install(bool release=false,bool hud12=false,bool trails12=false) noexcept;
 void SetOffline(bool offline) noexcept;
 // Recheck the captured view token at submission and publication.
 unsigned OfflineEpoch() noexcept;
