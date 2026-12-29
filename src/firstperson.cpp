@@ -2699,7 +2699,7 @@ void __fastcall MeshHook(void* mesh,void* ctx,int pass,std::uint8_t flag,void* c
             // with EQUAL would heat a coplanar fragment which native LESS rejected. Capture restores GPU state.
             thermal::CaptureIndexed(context,count,0,0);
             context->DrawIndexed(count,0,0);
-            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
+            crew::coverage::Count(crew::coverage::Channel::first_person,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
         }
     }
     if(cache) {

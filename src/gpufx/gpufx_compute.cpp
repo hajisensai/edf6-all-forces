@@ -1219,7 +1219,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             if(!Upload(c,simCb_.Get(),k))return fail();
             c->CSSetShader(clear_.Get(),nullptr,0);
             c->Dispatch(Groups(kGpuParticles,256),1,1);
-            crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         } else if(slots.shift) {
             // Before the records: those are at the new origin already. Counted as done at once, so a later upload refused
             // does not move the slots twice.
@@ -1228,7 +1228,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             if(!Upload(c,simCb_.Get(),s))return fail();
             c->CSSetShader(shift_.Get(),nullptr,0);
             c->Dispatch(Groups(kGpuParticles,256),1,1);
-            crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         }
         acceptOrigin();
         // The records, a chunk at a time (one slot appears once in all of them: SlotPool and gpufx.cpp merge by slot).
@@ -1244,7 +1244,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             k.records=static_cast<std::uint32_t>(n);
             if(!Upload(c,simCb_.Get(),k))return fail();
             c->Dispatch(Groups(n,256),1,1);
-            crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         }
         return true;
     };
@@ -1458,7 +1458,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
                 ID3D11ShaderResourceView* windowView=used ? openingsSrv_.Get() : nullptr;
                 c->CSSetShaderResources(0,1,&windowView);
                 if(!Upload(c,simCb_.Get(),k))return fail();
-                auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);};
+                auto run=[&](ID3D11ComputeShader* cs){c->CSSetShader(cs,nullptr,0);c->Dispatch(4,4,8*simulated); crew::coverage::Count(crew::coverage::Channel::weather,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);};
                 if(observed.target && trial->player) {
                     // Same real camera, mask, heat spots, time and incoming
                     // Air. CsAdvect only writes Transport. Run it once with
@@ -1517,7 +1517,7 @@ bool ComputeSim::Simulate(ID3D11DeviceContext* c,const SimFrame& f) noexcept {
             c->CSSetShaderResources(0,3,srvs);
             c->CSSetShader(simulate_.Get(),nullptr,0);
             c->Dispatch(Groups(highWater_,kSimGroup),1,1);
-            crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
             return true;
         };
         if(!(solver?solver->Run(c,step,integrateReference):integrateReference()))return fail();
@@ -1578,20 +1578,20 @@ bool ComputeSim::Prepare(ID3D11DeviceContext* c,const float view[16],const float
         c->CSSetShaderResources(0,3,srvs);
         ID3D11Buffer* cbs[3]={simCb_.Get(),viewCb_.Get(),sortCb_.Get()};
         c->CSSetConstantBuffers(0,3,cbs);
-        c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
-        c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+        c->CSSetShader(cull_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+        c->CSSetShader(cap_.Get(),nullptr,0);c->Dispatch(1,1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+        c->CSSetShader(sortLocal_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         for(int k=2048;k<=n;k<<=1) {
             for(int j=k>>1;j>=1024;j>>=1) {
                 SortConstants s{static_cast<std::uint32_t>(k),static_cast<std::uint32_t>(j),{0,0}};
                 if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
-                c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n/2,256),1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+                c->CSSetShader(sortGlobal_.Get(),nullptr,0);c->Dispatch(Groups(n/2,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
             }
             SortConstants s{static_cast<std::uint32_t>(k),512u,{0,0}};
             if(!Upload(c,sortCb_.Get(),s)){Unbind(c);return false;}
-            c->CSSetShader(sortMerge_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+            c->CSSetShader(sortMerge_.Get(),nullptr,0);c->Dispatch(Groups(n,1024),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         }
-        c->CSSetShader(gather_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
+        c->CSSetShader(gather_.Get(),nullptr,0);c->Dispatch(Groups(n,256),1,1); crew::coverage::Count(crew::coverage::Channel::particles,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra11);
         Unbind(c);
         return true;
     };

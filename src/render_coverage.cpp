@@ -291,7 +291,7 @@ void MarkWorld(const void* context,bool offline) noexcept {
         if(delayMs && !warmup.Ready(GetTickCount64(),delayMs))return;
         rendering=true;
         phase.store(Phase::Active,std::memory_order_release);
-        Log("RCOV begin version=3 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
+        Log("RCOV begin version=4 goal=%u sites=%u tap=%llX owner=%llX changed=%llX failed=%llX thread=%lu delayMs=%u waitedMs=%llu",
             requested,logic::kSiteCount,hooks.installed,hooks.owned,hooks.changed,hooks.failed,
             GetCurrentThreadId(),delayMs,warmup.elapsed);
         listening.store(true,std::memory_order_release);

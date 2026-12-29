@@ -1771,7 +1771,7 @@ struct Renderer::Impl final {
                 ID3D11Buffer* vb=movingSoil.Get();
                 ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
                 ctx->Draw(static_cast<UINT>(p->vertices.size()),0);
-                crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+                crew::coverage::Count(crew::coverage::Channel::scars,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
                 continue;
             }
             if(p->vertices.empty() || p->vertices.size()>UINT_MAX/stride || p->indices.empty() ||
@@ -1792,7 +1792,7 @@ struct Renderer::Impl final {
             ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
             ctx->IASetIndexBuffer(p->gpu->indices.Get(),DXGI_FORMAT_R32_UINT,0);
             ctx->DrawIndexed(static_cast<UINT>(p->indices.size()),0,0);
-            crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::scars,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
         }
         ID3D11Buffer* empty=nullptr;
         ctx->IASetVertexBuffers(0,1,&empty,&stride,&offset);
@@ -2631,7 +2631,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->PSSetShader(s.rayPack.Get(),nullptr,0);
                     context->PSSetShaderResources(19,1,shared.GetAddressOf());
                     context->Draw(3,0);
-                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Bridge11);
+                    crew::coverage::Count(crew::coverage::Channel::ray_pack,crew::coverage::Op::Draw,crew::coverage::Path::Bridge11);
                     ID3D11ShaderResourceView* empty=nullptr;
                     context->PSSetShaderResources(19,1,&empty);
                     context->OMSetRenderTargets(1,&target,s.testView.Get());
@@ -2697,7 +2697,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                     context->RSSetViewports(1,&low);
                     context->PSSetShader(s.cloudPs.Get(),nullptr,0);
                     context->Draw(3,0);
-                    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+                    crew::coverage::Count(crew::coverage::Channel::cloud,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
                     context->RSSetViewports(1,&vp);
                     context->OMSetRenderTargets(1,&target,s.testView.Get());
                     context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
@@ -2708,7 +2708,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             }
             context->PSSetShader(s.hazePs.Get(),nullptr,0);
             context->Draw(3,0);
-            crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+            crew::coverage::Count(crew::coverage::Channel::haze,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
             if(view.cloud[2]>0.f)context->PSSetShaderResources(1,1,&empty);
             if(st.rayComposed) {
                 ID3D11ShaderResourceView* none[2]{};
@@ -2777,7 +2777,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 if(dss!=depthBound){context->OMSetDepthStencilState(dss,0);depthBound=dss;}
                 const int quads=ranges[b].count,base=ranges[b].base;
                 st.bucketDrawn[5]+=quads;
-                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11); });
+                timedDraw(5,[&]() noexcept { context->DrawIndexed(static_cast<UINT>(quads*kTrailIndices),0,base*4); crew::coverage::Count(crew::coverage::Channel::trails,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11); });
                 st.drawn+=quads;++st.batches;
                 continue;
             }
@@ -2817,7 +2817,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 st.bucketDrawn[0]+=drawn;
                 const bool sootTimed=batch.soot && timed && !timing.soot;
                 if(sootTimed)context->End(timing.sootBegin.Get());
-                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
+                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(crew::coverage::Channel::gpufx_inline,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
                 if(sootTimed){context->End(timing.sootEnd.Get());timing.soot=true;}
                 st.drawn+=drawn;st.shapesDrawn+=drawn;++st.batches;
                 st.sceneColor=st.sceneColor || sceneCopied;
@@ -2865,7 +2865,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 // The GPU's sorted instances in t0 for this one draw; its count is the GPU's (st.gpuSlots: the slots).
                 ID3D11ShaderResourceView* gv=s.sim.Instances();
                 context->VSSetShaderResources(0,1,&gv);
-                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); crew::coverage::Count(0,crew::coverage::Op::DrawInstancedIndirect,crew::coverage::Path::Extra11); });
+                timedDraw(0,[&]() noexcept { context->DrawInstancedIndirect(s.sim.Args(),0); crew::coverage::Count(crew::coverage::Channel::particle_indirect,crew::coverage::Op::DrawInstancedIndirect,crew::coverage::Path::Extra11); });
                 context->VSSetShaderResources(0,1,&pv);
                 ++st.batches;
                 continue;
@@ -2873,7 +2873,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             const int drawn=efs ? ranges[b].count/2 : ranges[b].count;
             const int bucket=group==3 ? 4 : group==4 ? 3 : group;
             st.bucketDrawn[bucket]+=drawn;
-            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
+            timedDraw(bucket,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); crew::coverage::Count(crew::coverage::Channel::gpufx_inline,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11); });
             st.drawn+=drawn;++st.batches;
         }
         // The heat haze over everything drawn so far, ours included (gpufx_heat.h): the colour copied, read bent.
@@ -2907,7 +2907,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 context->OMSetBlendState(nullptr,nullptr,0xFFFFFFFFu);
                 context->OMSetDepthStencilState(s.noDepth.Get(),0);
                 context->DrawInstanced(4,static_cast<UINT>(count),0,0);
-                crew::coverage::Count(0,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11);
+                crew::coverage::Count(crew::coverage::Channel::refraction,crew::coverage::Op::DrawInstanced,crew::coverage::Path::Extra11);
                 return count;
             }
             return 0;

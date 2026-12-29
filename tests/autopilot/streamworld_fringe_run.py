@@ -665,6 +665,13 @@ def main() -> int:
             def tour():
                 nonlocal mark
                 try:
+                    if capture := result.get('render_capture'):
+                        # Both INI reads are between placement and quit, never after restoration.
+                        with gate.writing():
+                            capture['active_ini_sha256'] = digest(mods/'Plugins/EDF6VehicleCrew.ini')
+                            capture['fleet_sha256'] = digest(mods/FLEET)
+                            capture['autopilot_sha256'] = digest(mods/'Plugins/EDF6Autopilot.dll')
+                            capture['turret_sha256'] = digest(mods/'Plugins/EDF6AutoTurret.dll')
                     result['active_sha256'] = digest(plugin)
                     if result['active_sha256'] != result['crew_sha256']:
                         raise RuntimeError('active DLL differs from the requested build')
@@ -828,6 +835,12 @@ def main() -> int:
                         if gate.state != drive.Gate.OPEN:
                             raise RuntimeError('observation interrupted')
                         data = read()
+                        if capture := result.get('render_capture'):
+                            with gate.writing():
+                                active = digest(mods/'Plugins/EDF6VehicleCrew.ini')
+                            capture['scenes'].append(dict(index=len(result['entries']),
+                                log_sha256=hashlib.sha256(data).hexdigest(), length=len(data),
+                                final_ini_sha256=active))
                         (out / f'{number:02d}-{target["map"]}.log').write_bytes(data)
                         text = data.decode('utf-8', 'replace')
                         observed = analyze(text, target)
@@ -885,6 +898,14 @@ def main() -> int:
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
+                if os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0'):
+                    from render_coverage import environment_digest
+                    expected = drive.ini_text_with((mods/'Plugins/EDF6VehicleCrew.ini').read_bytes(), settings)
+                    result['render_capture'] = dict(
+                        version=1, environment_sha256=environment_digest(os.environ),
+                        before_ini_sha256=before['Plugins/EDF6VehicleCrew.ini'],
+                        expected_ini_sha256=hashlib.sha256(expected).hexdigest(),
+                        engine_sha256=digest(Path(game)/'EDF.dll'), scenes=[])
                 mark = perfrun.log_mark(log)
                 result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.earth_excursion or args.local_return or args.crossing else 30)) * len(targets),
                                          str(out / 'autopilot.log'), extra=('running',), place=tuple(files), ini=settings,
@@ -926,6 +947,8 @@ def main() -> int:
                 result['game_running'] = bool(drive.game_pids())
                 result['placed_files_remaining'] = drive.anything_left(game)
                 archive = out / 'vehiclecrew.log'
+                if capture := result.get('render_capture'):
+                    capture['log_sha256'] = digest(archive)
                 lifecycle(result, archive.read_text(encoding='utf-8', errors='replace') if archive.exists() else '')
                 (out / 'measurements.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(out / 'measurements.json', result.get('error', ''), flush=True)

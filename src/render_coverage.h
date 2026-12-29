@@ -13,6 +13,20 @@ enum class Path : unsigned char {
     Game11, Native12, Extra11, Extra12, Bridge11, Bridge12, Proof11, Proof12, Unknown, Count
 };
 
+// Plugin operations without an instruction in the host image. The
+// reserved version-4 wire prefix is a channel tag, never an original RVA.
+// The decoder retains these operations in the zero-address API totals.
+enum class Channel : unsigned char {
+    unknown, first_person, skin, thermal_capture, thermal_composite, night_vision, scope_pip, overlay,
+    voxel_range, voxel_surface, mech_worm, particles, weather, geometry_pack, instance_pack,
+    ambient_occlusion, clusters, ray_dispatch, scars, ray_pack, cloud, haze, trails,
+    gpufx_inline, particle_indirect, refraction, Count
+};
+constexpr unsigned kChannelPrefix=0xFF000000u;
+constexpr unsigned Tag(Channel channel) noexcept {
+    return channel!=Channel::unknown && unsigned(channel)<unsigned(Channel::Count)
+        ? kChannelPrefix+unsigned(channel) : 0;
+}
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
 // Register only after an existing owner has taken a terminal site and
 // can account for it. Install last during load, before any scene work.
@@ -42,6 +56,9 @@ inline bool Enabled() noexcept {return detail::listening.load(std::memory_order_
 inline void Count(unsigned source,Op op,Path path,unsigned calls=1) noexcept {
     if(calls && Enabled())detail::Record(source,op,path,calls);
 }
+inline void Count(Channel channel,Op op,Path path,unsigned calls=1) noexcept {
+    Count(Tag(channel),op,path,calls);
+}
 // Optional independent receipt AFTER Count(source,op,Path::Native12,issued).
 // inputs is the number of authoritative host operations suppressed, not
 // API commands, instances, output pixels or guessed indirect work.
@@ -61,6 +78,7 @@ inline bool RestoreStopped() noexcept {return true;}
 inline bool Requested() noexcept {return false;}
 inline bool Enabled() noexcept {return false;}
 inline void Count(unsigned,Op,Path,unsigned=1) noexcept {}
+inline void Count(Channel,Op,Path,unsigned=1) noexcept {}
 inline void Published(unsigned,Op,unsigned,unsigned) noexcept {}
 inline void World(const void*,bool) noexcept {}
 inline void Present(const void*,bool) noexcept {}

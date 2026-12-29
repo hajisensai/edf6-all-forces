@@ -529,9 +529,15 @@ struct Solver::Impl {
     }
     void Count(Stats& stats,bool proof) noexcept {
         auto& counts=proof?stats.proof:stats.native;
-        unsigned total=0;
-        for(unsigned i=0;i<kKernels;++i){counts[i]+=dispatch[i];total+=dispatch[i];}
-        coverage::Count(0,coverage::Op::Dispatch,proof?coverage::Path::Proof12:coverage::Path::Extra12,total);
+        unsigned total=0,weather=0;
+        for(unsigned i=0;i<kKernels;++i) {
+            counts[i]+=dispatch[i];total+=dispatch[i];
+            if(i<=unsigned(Kernel::Project))weather+=dispatch[i];
+        }
+        // A single list can advance both the air volume and the particles.
+        const auto path=proof?coverage::Path::Proof12:coverage::Path::Extra12;
+        coverage::Count(coverage::Channel::weather,coverage::Op::Dispatch,path,weather);
+        coverage::Count(coverage::Channel::particles,coverage::Op::Dispatch,path,total-weather);
     }
     bool Fresh() const noexcept {
         return (ticket&1u)!=0 && session.load(std::memory_order_acquire)==ticket;

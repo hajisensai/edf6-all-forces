@@ -27,7 +27,7 @@ SAMPLE = [BEGIN, OPS1, 'other log line', OPS2, FRAME, END]
 class Coverage(unittest.TestCase):
     def test_cpp_enum_order(self):
         header = (ROOT / 'src/render_coverage.h').read_text(encoding='utf-8-sig')
-        for name, expected in [('Op', rc.OPS), ('Path', rc.PATHS)]:
+        for name, expected in [('Op', rc.OPS), ('Path', rc.PATHS), ('Channel',rc.CHANNELS)]:
             body = re.search(rf'enum class {name}\s*:\s*unsigned char\s*{{([^}}]+)}}', header)[1]
             self.assertEqual(tuple(x.strip() for x in body.split(',')), expected + ('Count',))
 
@@ -115,6 +115,30 @@ class Coverage(unittest.TestCase):
                     [begin.replace('version=3','version=2'),packet,work,close,END]):
             with self.assertRaises(ValueError):
                 rc.parse(bad)
+
+    def test_v4_channels_preserve_the_zero_address_and_branch_totals(self):
+        begin = ('RCOV begin version=4 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                 'owner=0 changed=0 failed=0 thread=7 delayMs=0 waitedMs=0')
+        packet = ('RCOV ops frame=1 part=1 data=FF000001.0.1.3,FF000002.0.1.4,0.0.1.6,'
+                  'FF000004.2.0.1,FF000016.3.2.1,FF000013.5.2.7,')
+        close = ('RCOV frame id=1 worlds=1 calls=22 rows=6 parts=1 untrusted=0 other=0 spill=0 conflict=0 '
+                 'credits=0 creditParts=0 badCredit=0')
+        s = rc.parse([begin,packet,close,END])
+        self.assertEqual(s['sites'][0]['rva'],'0x0')
+        self.assertEqual(s['sites'][0]['game11'],13)
+        self.assertEqual(s['totals']['no_rva'],22)
+        self.assertEqual(s['totals']['calls'],22)
+        self.assertEqual(s['totals']['tagged'],16)
+        self.assertEqual(s['channels']['first_person']['game11'],3)
+        self.assertEqual(s['channels']['skin']['game11'],4)
+        self.assertEqual(s['channels']['ray_pack']['by_path']['Bridge12'],7)
+        self.assertEqual(s['channels']['trails']['by_path']['Extra12'],1)
+        self.assertEqual(len(s['frames'][0]['channels']),5)
+        self.assertTrue(all(not r[0] for r in s['frames'][0]['events']))
+        for bad in ['FF000000','FF000001','FF0000FE','FF010002']:
+            with self.assertRaises(ValueError):
+                rc.parse([begin,packet.replace('FF000002',bad),close,END])
+        self.assertIn('zero-RVA', '\n'.join(rc.report(s)))
 
     def test_v2_opaque_and_invalid_lists(self):
         header = ('RCOV begin version=2 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
@@ -247,7 +271,11 @@ class Coverage(unittest.TestCase):
         self.assertIn('if(!crew::coverage::Requested())s.ResolveTiming(context);', draw)
         self.assertIn('constbooltimed=!crew::coverage::Requested()&&!timing.pending;', draw)
         self.assertIn('constboolprofiled=timed&&view.profile&&', draw)
-        self.assertEqual(draw.count('if(timed){'), 2)
+        self.assertEqual(draw.count('if(timed){'), 3)
+        self.assertIn('if(timed){timing.used=0;timing.soot=false;}',draw)
+        self.assertIn('constboolsootTimed=batch.soot&&timed&&!timing.soot;',draw)
+        self.assertIn('if(sootTimed)context->End(timing.sootBegin.Get());',draw)
+        self.assertIn('if(sootTimed){context->End(timing.sootEnd.Get());',draw)
         self.assertIn('if(timed){context->Begin(timing.disjoint.Get());', draw)
         self.assertIn('if(timed){context->End(timing.pipeline.Get());', draw)
 

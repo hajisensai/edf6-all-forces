@@ -493,10 +493,10 @@ struct Cloud12::Impl {
         queue->ExecuteCommandLists(lists,commands);
         retirement.unconfirmed=true;
         if(coverage::Enabled()) {
-            coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Extra12);
-            if(capture)coverage::Count(0,coverage::Op::DrawInstanced,coverage::Path::Bridge12);
+            coverage::Count(crew::coverage::Channel::cloud,coverage::Op::DrawInstanced,coverage::Path::Extra12);
+            if(capture)coverage::Count(crew::coverage::Channel::ray_pack,coverage::Op::DrawInstanced,coverage::Path::Bridge12);
             if(count && ground && ground->patches)for(const auto& patch:*ground->patches)
-                coverage::Count(0,patch->moving?coverage::Op::DrawInstanced:coverage::Op::DrawIndexedInstanced,
+                coverage::Count(crew::coverage::Channel::scars,patch->moving?coverage::Op::DrawInstanced:coverage::Op::DrawIndexedInstanced,
                                 coverage::Path::Extra12);
         }
         if(ground)ground->drawn=count;

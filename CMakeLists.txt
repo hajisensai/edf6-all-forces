@@ -4049,6 +4049,7 @@ add_test(NAME streamworld_island_sim COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_SOURCE_DIR}/tests/streamworld_island_sim.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(streamworld_island_sim PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME render_coverage_log COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_coverage_test.py")
+add_test(NAME render_coverage_report COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_coverage_report_test.py")
 add_test(NAME render_coverage_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/render_coverage_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(render_coverage_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME mesh_colour_evidence COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/mesh_colour_evidence_test.py")

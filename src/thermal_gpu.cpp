@@ -770,7 +770,7 @@ bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
     context->OMSetDepthStencilState(state.captureDepthState.Get(), native.stencil);
     context->PSSetShader(state.captureShader.Get(), nullptr, 0);
     context->DrawIndexed(count, first, base);
-    crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::thermal_capture,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
     return true;
 }
 
@@ -856,7 +856,7 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
         state.maskResource.Get(), state.depthResource.Get()};
     context->PSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
     context->Draw(3, 0);
-    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::thermal_composite,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
     // Drop isolated bindings before returning to native state. In particular no
     // old scene target/depth resource stays retained in the private context state.
     context->ClearState();
@@ -933,7 +933,7 @@ bool Renderer::NightVision(ID3D11DeviceContext* context, const NightLook& look) 
     ID3D11ShaderResourceView* inputs[] = {slot->resource.Get()};
     context->PSSetShaderResources(0, 1, inputs);
     context->Draw(3, 0);
-    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::night_vision,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
     // Drop isolated bindings before returning to native state (no native target stays retained in the private state).
     context->ClearState();
     return true;

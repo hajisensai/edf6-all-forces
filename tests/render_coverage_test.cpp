@@ -243,7 +243,9 @@ static bool Session(bool abort) {
     Published(kSites[0].rva,Op::DrawIndexedInstanced,12,3);
     Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Proof12,11);
     Count(kSites[0].rva,Op::Dispatch,Path::Bridge11,1);
-    Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11,4);
+    Count(Channel::particle_indirect,Op::DrawIndexedInstancedIndirect,Path::Extra11,3);
+    Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11);
+    REQUIRE(!Tag(Channel(255)) && !Tag(Channel::unknown) && Tag(Channel::particle_indirect)==0xFF000018u);
     std::thread worker([](){Count(0,Op::DispatchRays,Path::Extra12,7);});
     worker.join();
     Present(&chain,true);

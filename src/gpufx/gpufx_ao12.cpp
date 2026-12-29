@@ -613,7 +613,7 @@ struct Renderer::Impl {
             if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"trace in flight",DXGI_ERROR_WAS_STILL_DRAWING);
             if(!Record(slot,isolatedFrame,key,s,step)){packets[slot]=Slot{};return false;}
             if(!Submit(slot,isolatedFrame,nullptr,s))return false;
-            coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
+            coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof12);
             const auto k=original.plan.At(step);
             const UINT index=unsigned(k);
             const auto& b=bindings[index];
@@ -631,7 +631,7 @@ struct Renderer::Impl {
                 dc->CSSetUnorderedAccessViews(0,1,writes[dst].GetAddressOf(),nullptr);
                 const auto group=original.plan.groups[index];
                 dc->Dispatch(group.x,group.y,1);
-                coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
+                coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof11);
             }
             if(!compare(dst,stock[dst].Get(),trial[dst].Get(),report.isolated[step]))return false;
             ++report.traced;
@@ -645,7 +645,7 @@ struct Renderer::Impl {
                     if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"binding in flight");
                     if(!Record(slot,isolatedFrame,key,s,step,mode)){packets[slot]=Slot{};return false;}
                     if(!Submit(slot,isolatedFrame,nullptr,s))return false;
-                    coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
+                    coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof12);
                     auto& change=mode==Bind::table?report.table[axis]:report.immediate[axis];
                     if(!compare(dst,stock[dst].Get(),trial[dst].Get(),change))return false;
                 }

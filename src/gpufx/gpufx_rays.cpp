@@ -844,7 +844,7 @@ struct Bridge::Impl {
         ID3D12CommandList* commands[]{list.Get()};queue->ExecuteCommandLists(1,commands);
         // Mesh reconstruction and inline ray queries. BLAS builds and
         // the private pipeline warmup are not workload dispatches.
-        crew::coverage::Count(0,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra12,2);
+        crew::coverage::Count(crew::coverage::Channel::ray_dispatch,crew::coverage::Op::Dispatch,crew::coverage::Path::Extra12,2);
         s.unsignalled=true;
         if(!Ok(queue->Signal(fence.Get(),serial+1),"DXR signal"))return false;
         s.unsignalled=false;

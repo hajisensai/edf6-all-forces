@@ -77,7 +77,7 @@ Entry* Get(ID3D11DeviceContext* context,ID3D11Buffer* vb,ID3D11Buffer* ib,UINT s
 } // namespace
 
 void Submit(ID3D11DeviceContext* context,unsigned count,unsigned first,int base) {
-    if(!active){context->DrawIndexed(count,first,base); crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);return;}
+    if(!active){context->DrawIndexed(count,first,base); crew::coverage::Count(crew::coverage::Channel::skin,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);return;}
     last=Stats{count,0,false};
     ComPtr<ID3D11Buffer> vb,ib;UINT stride=0,vo=0,io=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
     context->IAGetVertexBuffers(0,1,&vb,&stride,&vo);context->IAGetIndexBuffer(&ib,&format,&io);
@@ -94,7 +94,7 @@ void Submit(ID3D11DeviceContext* context,unsigned count,unsigned first,int base)
     if(!valid || !kept)return;
     context->IASetIndexBuffer(filtered.Get(),DXGI_FORMAT_R16_UINT,0);
     context->DrawIndexed(kept,0,base);
-    crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
+    crew::coverage::Count(crew::coverage::Channel::skin,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Game11);
     context->IASetIndexBuffer(ib.Get(),format,io);
 }
 void Begin(const Mask& mask) noexcept { selected=mask;active=true; }

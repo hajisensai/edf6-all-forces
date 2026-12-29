@@ -265,7 +265,7 @@ bool Dispatch(ID3D11DeviceContext* context,LayoutConstants k,std::size_t many) n
         k.groupFirst=static_cast<std::uint32_t>(first);
         if(!Fill(context,g_shaders.layoutCb.Get(),&k,sizeof(k)))return false;
         context->Dispatch(static_cast<UINT>((std::min)(many-first,std::size_t{65535})),1,1);
-        coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Extra11);
+        coverage::Count(coverage::Channel::voxel_surface,coverage::Op::Dispatch,coverage::Path::Extra11);
     }
     return true;
 }
