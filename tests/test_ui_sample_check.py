@@ -166,6 +166,25 @@ class SampleCheck(unittest.TestCase):
         self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(2, False))['verified'])
         self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(1, False))['verified'])
 
+    def test_mask_retirement_belongs_to_the_original_scene(self):
+        first = self.mask_log()
+        retirement = self.mask_log(retire=True)[len(first):]
+        second = self.mask_log(4,False)
+        marker = 'STREAMWORLD map A: test\n'
+        text = marker+first+marker+retirement+second
+        data = review_mask_keys(text)
+        self.assertTrue(data['verified'],data['problems'])
+        self.assertEqual([s['submitted'] for s in data['scopes']],[5,4])
+        for invalid in (marker+first+marker+retirement, first+marker+retirement+second,
+                        text.replace('generation=4','generation=2'),
+                        text.replace('generation=2','generation=0'),
+                        text.replace('UI12 fullscreen submitted=4',marker+'UI12 fullscreen submitted=4',1),
+                        text.replace('UI12 maskKey generation=4',marker+'UI12 maskKey generation=4',1)):
+            self.assertFalse(review_mask_keys(invalid)['verified'],invalid)
+
+    def test_missing_first_map_samples(self):
+        self.assertFalse(review(NATIVE+'STREAMWORLD map A: test\n','native')['verified'])
+
     def test_reject_mask_drift_or_incomplete_groups(self):
         text = self.mask_log()
         for before, after in [

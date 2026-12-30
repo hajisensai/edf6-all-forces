@@ -111,7 +111,7 @@ def by_mission(text, validate, *, install, activity, generations=None):
     lines = text.splitlines()
     boundaries = [(index, m[1] if boundary is _MAP else None)
                   for index, line in enumerate(lines) if (m := boundary.search(line))]
-    if len(boundaries) < 2:
+    if not boundaries:
         return validate(text)
     shared = re.compile(install)
     events = re.compile(activity)

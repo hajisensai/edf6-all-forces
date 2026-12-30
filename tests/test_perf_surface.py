@@ -19,6 +19,10 @@ CHAIN = ('PERF RENDER swap chain 3840x2160 60/1 Hz, 2 buffer(s), swap effect 4, 
 TARGETS = ('PERF SURFACE targets=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
            'scratch=4/4 half=1920x1080 client=1920x1080 unchanged=1 offline=1 verified=1')
 VIEW = 'PERF SURFACE viewport=3840x2160 origin=0,0 count=1 verified=1'
+EDGE_TARGETS = ('RVIEW targets=before extent=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
+                'scratch=4/4 slot=0,0 renderer=0,0 client=1920x1080 physical=1 offline=1 verified=1')
+EDGE_OUTPUT = ('RVIEW output=before chain=3840x2160x1 buffers=2/2 flip=4 windowed=1 colour=3840x2160x8 '
+               'format=28 quality=FFFFFFFF viewport=3840x2160 origin=0,0 count=1 sameContext=1 verified=1')
 POST = ('RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=14 scratch=1920x1080 '
         'fmt=10/10 status=active hr=00000000 direct=1/1/0 draws=1 privateScratch=4 '
         'scratchBytes=53913600 extent=3840x2160')
@@ -106,10 +110,7 @@ class PerfSurfaceTests(unittest.TestCase):
             self.reject(ROWS+[isolation])
 
     def test_independent_render_window_requires_two_live_edges(self):
-        targets = ('RVIEW targets=before extent=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
-                   'scratch=4/4 slot=0,0 renderer=0,0 client=1920x1080 physical=1 offline=1 verified=1')
-        output = ('RVIEW output=before chain=3840x2160x1 buffers=2/2 flip=4 windowed=1 colour=3840x2160x8 '
-                  'format=28 quality=FFFFFFFF viewport=3840x2160 origin=0,0 count=1 sameContext=1 verified=1')
+        targets, output = EDGE_TARGETS, EDGE_OUTPUT
         census = ['RCOV begin version=3 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
                   'owner=0 changed=0 failed=0 thread=7 delayMs=0 waitedMs=0',
                   'RCOV ops frame=1 part=1 data=10FF7AE.0.3.4,',

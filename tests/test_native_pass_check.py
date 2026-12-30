@@ -121,6 +121,19 @@ class NativePassCheck(unittest.TestCase):
         null=lighting('base').replace('views=37F','views=7F').replace('cube=71','cube=0').replace('ao=34','ao=0')
         self.assertTrue(review(null.replace('buffers=7C00 cb=405','buffers=0 cb=5'),lighting=True)['verified'])
 
+    def test_new_approval_needs_later_publication(self):
+        base = lighting()
+        proof,summary = base.splitlines(keepends=True)[1:3]
+        proof = proof.replace('n=1 ', 'n=2 ')
+        summary = (summary.replace('frames=1 native=0 proof=1','frames=3 native=1 proof=2')
+                   .replace('approved=1','approved=2').replace('calls=2','calls=4').replace('reused=0','reused=1'))
+        for text in (base+proof, base+proof+summary, base+lighting('base').splitlines(keepends=True)[1],
+                     base.replace('fallback=0','fallback=1 fallback=0')):
+            self.assertFalse(review(text,lighting=True)['verified'])
+        active = (summary.replace('frames=3 native=1','frames=4 native=2')
+                  .replace('calls=4','calls=5').replace('status=proof','status=active'))
+        self.assertTrue(review(base+proof+summary+active,lighting=True)['verified'])
+
     def test_ui_inventory_is_never_a_submission(self):
         t=('UI12 installed=1 verified=1 mode=survey\n'
            'UI12 survey summary thread=4 generation=3 calls=6 Draw=4 DrawIndexed=2 '

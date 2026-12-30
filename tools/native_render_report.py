@@ -232,7 +232,9 @@ def _identity(meta, raw, trace, text, problems):
                         r'status=00000000 active\b', text)
     output = f'{direct[0][0]}x{direct[0][1]} fmt={direct[0][2]}' if len(direct) == 1 else None
     window = None
-    if 'RVIEW ' in text:
+    # v5 ships both live edge checks. Deleting both cannot let a
+    # damaged trace pass by falling back to the periodic whole-run gate.
+    if 'RVIEW ' in text or (trace['begin']['version'] or 0) >= 5:
         # A later map cannot supply missing evidence for an earlier one.
         window = perf_surface.review_window(text)
         if one_scene is None or one_scene.count(b'RVIEW ') != 4:
@@ -246,19 +248,34 @@ def _identity(meta, raw, trace, text, problems):
     group = dict(crew=crew, fleet=capture.get('fleet_sha256') or fleet.get('active_sha256'),
                  turret=capture.get('turret_sha256'), autopilot=capture.get('autopilot_sha256'),
                  engine=capture.get('engine_sha256'))
+    # Temporary map files may legitimately differ across maps. A stock
+    # comparison of the same map must use identical assets. Common prop
+    # and voxel libraries are also part of the cross-map profile.
+    assets = meta.get('render_assets')
+    files = {}
+    if assets is not None:
+        if (not isinstance(assets,dict) or assets.get('active') is not True or assets.get('restored') is not True or
+                not _valid(assets.get('receipt')) or not isinstance(assets.get('files'),dict) or
+                not assets['files'] or not all(_valid(v) for v in assets['files'].values())):
+            problems.append('unverified temporary scene assets')
+        else:
+            files = assets['files']
+    libraries = {k:v for k,v in files.items() if k.upper().startswith(('MAP/AF_FRINGE','MAP/VOXEL_'))}
+    physical = {k:surface[k] for k in ('source','client','mode','isolated')}
     profile = dict(active=capture.get('active_ini_sha256'), environment=capture.get('environment_sha256'),
+                   physical=physical, libraries=_signature(libraries),
                    window=(trace['begin']['goal'],trace['begin'].get('delayMs')),
                    output=output, surface=(window or surface)['verified'], version=trace['begin']['version'],
                    edge_checks=bool(window))
     if not target.get('map') or not target.get('mission'):
         problems.append('scene lacks map or mission identity')
     identity = dict(map=target.get('map'), mission=target.get('mission'), scene_index=index,
-                scene_count=len(entries), fixture_sha256=_signature(target), surface=surface['verified'], output=output,
-                window_surface=window, builds=group, profile_sha256=_signature(profile), routes=flags,
+                scene_count=len(entries), fixture_sha256=_signature([target,files]), surface=surface['verified'], output=output,
+                physical=physical, window_surface=window, builds=group, profile_sha256=_signature(profile), routes=flags,
                 before_ini=capture.get('before_ini_sha256'), baseline_sha256=_signature(dict(
                     before=capture.get('before_ini_sha256'), settings=options,
                     environment=profile['environment'], window=profile['window'], surface=profile['surface'],
-                    output=output, edge_checks=profile['edge_checks'], version=profile['version'])))
+                    output=output, physical=physical, edge_checks=profile['edge_checks'], version=profile['version'])))
     # A later camera can reset the counters or reuse a lane number. Never
     # label its final cumulative record as an observation of the first.
     if len(entries) == 1:

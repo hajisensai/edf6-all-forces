@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import native_render_report as report
-from test_perf_surface import START, TARGETS, VIEW
+from test_perf_surface import EDGE_OUTPUT, EDGE_TARGETS, START, TARGETS, VIEW
 from render_coverage import environment_digest
 
 BEGIN = 'RCOV begin version=3 goal=1 sites=53 tap=1FFFFFFFFFFFFF owner=0 changed=0 failed=0 thread=4 delayMs=90 waitedMs=92'
@@ -162,8 +162,24 @@ class Audit(unittest.TestCase):
     def test_runtime_switches_are_bound_without_secrets(self):
         a={'EDF6_UI12':'native','EDF6_UI12_HUD':'1','OTHER':'not part of render profile'}
         self.assertEqual(environment_digest(a),environment_digest(dict(a,OTHER='changed')))
-        for key in ('EDF6_INSTANCE12_PASS','EDF6_UI12_TRAILS','EDF6_RENDER_COVERAGE_DELAY_MS','EDF6_MEASURE_SURFACE'):
+        for key in ('EDF6_INSTANCE12_PASS','EDF6_UI12_TRAILS','EDF6_RENDER_COVERAGE_DELAY_MS','EDF6_MEASURE_SURFACE',
+                    'EDF6_EFS12','EDF6_PARTICLE_RING','EDF6_WIND_WINDOW_PROBE','EDF6_SW_ISLANDS'):
             self.assertNotEqual(environment_digest(a),environment_digest({**a,key:'1'}))
+
+    def test_temporary_scene_files_are_bound_by_content(self):
+        def traced(name='A', control=False, library='a', descriptor='b', **flags):
+            meta,raw=fixture(name,control=control)
+            assets=dict(active=True,restored=True,receipt='f'*64,
+                        files={'MAP/AF_FRINGE.PROPS':library*64,'MAP/'+name+'.STREAM':descriptor*64})
+            meta['render_assets']={**assets,**flags}
+            return report.audit(meta,raw)
+        base=traced()
+        self.assertTrue(report.compare(base,traced(control=True))['matched'])
+        self.assertFalse(report.compare(base,traced(control=True,descriptor='c'))['matched'])
+        self.assertTrue(report.summary([base,traced('B',descriptor='c')])['verified'])
+        self.assertFalse(report.summary([base,traced('B',library='d')])['verified'])
+        for wrong in (dict(active=False),dict(restored=False),dict(receipt=None),dict(files={}),dict(files={'x':''})):
+            self.assertFalse(traced(**wrong)['verified'])
 
     def test_no_capture_is_not_a_zero_frame(self):
         metadata,_=fixture()
@@ -181,12 +197,20 @@ class Audit(unittest.TestCase):
         self.assertFalse(report.compare(item,report.audit(*fixture(control=True)))['matched'])
 
     def test_transfer_accounting_never_rewrites_draw_coverage(self):
-        def v5(raw):
+        def v5(raw, edges=True):
+            if edges:
+                pair = (EDGE_TARGETS + '\r\n' + EDGE_OUTPUT).encode()
+                raw = (raw.replace(b'RCOV begin', pair+b'\r\nRCOV begin')
+                       .replace(END.encode(), END.encode()+b'\r\n'+pair.replace(b'before',b'after')))
             return (raw.replace(b'version=3',b'version=5')
                        .replace(b'RCOV frame id=',b'RCOV host11 frame=1 part=1 data=7.0.4,7.3.5,8.8.6,\r\nRCOV frame id=')
                        .replace(b'badCredit=0',b'badCredit=0 transfers=15 hostRows=3 hostParts=1 failedSync=0 otherHost=0'))
         observed=report.audit(*fixture(edit=v5))
         self.assertTrue(observed['verified'],observed['problems'])
+        self.assertTrue(observed['identity']['window_surface']['verified'])
+        missing=report.audit(*fixture(edit=lambda raw:v5(raw,False)))
+        self.assertTrue(missing['identity']['surface'])
+        self.assertFalse(missing['verified'])
         self.assertEqual(observed['trace']['totals']['calls'],36)
         self.assertEqual(observed['trace']['host11']['data'],9)
         self.assertEqual(observed['trace']['host11']['synchronization'],6)
@@ -194,6 +218,18 @@ class Audit(unittest.TestCase):
         other=report.audit(*fixture(edit=lambda raw:v5(raw).replace(b'otherHost=0',b'otherHost=1')))
         self.assertFalse(other['verified'])
         self.assertEqual(other['trace']['totals'],observed['trace']['totals'])
+
+    def test_different_source_same_render_size_is_not_a_match(self):
+        def full(raw):
+            return (raw.replace(b'source=1920x1080',b'source=3840x2160')
+                       .replace(b'client=1920x1080',b'client=3840x2160').replace(b'mode=2',b'mode=0'))
+        base=report.audit(*fixture())
+        peer=report.audit(*fixture('B',edit=full))
+        control=report.audit(*fixture(control=True,edit=full))
+        self.assertTrue(peer['verified'] and control['verified'])
+        self.assertEqual(peer['identity']['output'],base['identity']['output'])
+        self.assertFalse(report.summary([base,peer])['verified'])
+        self.assertFalse(report.compare(base,control)['matched'])
 
     def test_same_size_different_format_is_not_a_match(self):
         other=report.audit(*fixture('B',edit=lambda r:r.replace(b'format=28',b'format=87')))

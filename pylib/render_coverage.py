@@ -51,7 +51,9 @@ def environment_digest(environ) -> str:
     """Only hash the renderer-related overrides. Never publish paths or credentials."""
     import hashlib
     prefixes = ('EDF6_UI12', 'EDF6_MESH', 'EDF6_FIELD_', 'EDF6_INSTANCE12', 'EDF6_DEBRIS12',
-                'EDF6_GPUFX_', 'EDF6_MEASURE_SURFACE', 'EDF6_RENDER_', 'EDF6_DX', 'EDF6_NATIVE_')
+                'EDF6_GPUFX_', 'EDF6_MEASURE_SURFACE', 'EDF6_RENDER_', 'EDF6_DX', 'EDF6_NATIVE_',
+                'EDF6_EFS12', 'EDF6_PARTICLE_RING', 'EDF6_WIND_WINDOW_PROBE', 'EDF6_SW_ISLANDS',
+                'EDF6_TEST_CANOPY_KEY')
     values = sorted((k.upper(), v) for k, v in environ.items() if k.upper().startswith(prefixes))
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode('utf-8')).hexdigest()
 
