@@ -13,7 +13,7 @@ struct Hint {
     bool operator==(Hint b) const noexcept {return level==b.level && copies==b.copies;}
 };
 struct Plan {
-    static constexpr unsigned budget=8;
+    static constexpr unsigned budget=8,recheck=31;
     Hint avoid[budget]{},choice{},best{};
     unsigned trials=0,rejected=0,score=0,view=0,retry=0,age=0;
     bool taken=false,qualified=false,halted=false;
@@ -43,13 +43,13 @@ struct Plan {
         if(compatible){qualified=true;halted=!publishMode;return;}
         // A changing set of visible map objects can retain its call
         // site. Require a new proof for its new geometry and bindings.
-        if(refresh && qualified){qualified=false;retry=view+31;return;}
+        if(refresh && qualified){qualified=false;retry=view+recheck;return;}
         if(busy) {
             if(!qualified && trials)--trials;
             retry=view+1;return;
         }
         if(rejected<budget)avoid[rejected++]=choice;
-        qualified=false;choice={};retry=view+31;
+        qualified=false;choice={};retry=view+recheck;
     }
 };
 // The engine's visible group list changes when a single building moves
@@ -88,12 +88,42 @@ struct Range {
     Mark first;
     unsigned draws=0;
     bool Starts(const Mark& m) const noexcept {return draws && first==m;}
+    // An unsupported terminal after a valid prefix is not a reason to
+    // resubmit it. Shorten only the next *proof*, never the live list.
+    bool Prefix(unsigned captured) noexcept {
+        if(!captured || captured>=draws)return false;
+        draws=captured;return true;
+    }
+};
+// The old anchor may leave the frustum while most of its list remains.
+// Wait until the next view so that another list at the same call site
+// can still supply the original anchor before abandoning its seal.
+struct Anchor {
+    bool found=false;
+    Range replacement{};
+    void Observe(Hint location,const Plan& plan,Range stable) noexcept {
+        if(!found && location==plan.choice && stable.draws>replacement.draws)replacement=stable;
+    }
+    void Advance(Plan& plan,Range& pending) noexcept {
+        if(!found && replacement.draws && plan.choice.level && !plan.taken && !plan.halted) {
+            const auto old=plan.choice;
+            plan.qualified=false;plan.choice={};
+            const auto score=plan.score;
+            plan.Learn(old,replacement.draws);
+            if(plan.score>score)pending=replacement;
+        }
+        *this={};
+    }
 };
 struct MarkList {
     // Only scalar observations of the last list survive the callback.
     // Several thousand draws per camera would otherwise produce quadratic
     // searches when the object at the front of the list vanishes.
     static constexpr unsigned maximum=4096;
+    // A failed capture must still split the list when the next proof
+    // becomes eligible, including a turn for every other pass. A short
+    // fixed lifetime here used to expire before the 31-view cooldown.
+    static constexpr unsigned splitViews=Plan::recheck+Plan::budget;
     struct Record {
         Mark mark;
         unsigned excluded=0;
@@ -103,7 +133,7 @@ struct MarkList {
     void Clear() noexcept {rows.clear();full=false;}
     void Add(const Mark& m,bool exclude) noexcept {
         if(full || rows.size()>=maximum){full=true;return;}
-        try {rows.push_back({m,exclude ? 3u:0u});}
+        try {rows.push_back({m,exclude ? splitViews:0u});}
         catch(...) {full=true;}
     }
 };

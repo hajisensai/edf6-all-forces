@@ -124,6 +124,31 @@ bool TestContiguous() {
     CHECK(tail.first.item==104 && tail.draws==116);
     append(1,2);append(900,901);append(2,170);
     CHECK(history.Select(fresh).draws==116);
+    for(unsigned i=2;i<=Plan::recheck+7;++i) {
+        append(1,2);append(900,901);append(2,170);
+        CHECK(history.Select(fresh).draws==116);
+    }
+    append(1,2);append(900,901);append(2,170);
+    CHECK(history.Select(fresh).draws==170);
+    CHECK(!whole.Prefix(0) && !whole.Prefix(173) && !whole.Prefix(174));
+    CHECK(whole.Prefix(53) && whole.first.item==50 && whole.draws==53);
+    int source=0;
+    Hint key{&source,2};
+    Plan pick{};
+    Range pending;
+    Anchor anchor{};
+    pick.choice=key;pick.qualified=true;pick.trials=2;
+    anchor.Observe({&source,1},pick,whole);
+    anchor.Advance(pick,pending);
+    CHECK(pick.qualified && !pending.draws);
+    anchor.Observe(key,pick,whole);anchor.found=true;
+    anchor.Advance(pick,pending);
+    CHECK(pick.qualified && !pending.draws);
+    anchor.Observe(key,pick,whole);anchor.Observe(key,pick,tail);
+    anchor.Advance(pick,pending);
+    CHECK(!pick.qualified && !pick.choice.level && pick.trials==2 && pending.draws==116);
+    pick.Start(7);
+    CHECK(pick.Select(key) && pick.trials==3 && !pick.qualified);
     // More than one command page. A long list is not rejected in full.
     history={};append(0,kBatchLimit+107);CHECK(!history.Select(fresh).draws);
     append(0,kBatchLimit+107);

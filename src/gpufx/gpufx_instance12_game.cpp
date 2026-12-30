@@ -63,10 +63,12 @@ using RendererOwner=retire12::ThreadOwner<Renderer,kLanes+1>;
 struct Trial {
     Plan plan{};
     Range chosen{},pending{};
+    Anchor anchor{};
     ListHistory lists[2]{};
     // A failed segment can be replaced by another run in the *same*
     // loop. In particular a moving prefix is not a failed material.
     void Learn(Hint location,Range range) noexcept {
+        anchor.Observe(location,plan,range);
         const auto score=plan.score;
         plan.Learn(location,range.draws);
         if(plan.score>score)pending=range;
@@ -78,7 +80,7 @@ struct Trial {
     UINT64 native=0,commands=0,instances=0,replayed=0,busy=0,cached=0;
     bool running=false,mayTry=false;
     void Reset() noexcept {
-        renderer.Defer();plan={};chosen={};pending={};
+        renderer.Defer();plan={};chosen={};pending={};anchor={};
         for(auto& list:lists)list.previous.Clear();
         native=commands=instances=replayed=busy=cached=0;mayTry=false;
     }
@@ -90,6 +92,7 @@ struct Trial {
             renderer.Defer();return false;
         }
         const bool previouslyQualified=plan.qualified;
+        anchor.Advance(plan,pending);
         const bool selecting=!plan.choice.level;
         plan.Start(index);
         if(selecting && plan.choice.level)chosen=pending;
@@ -99,7 +102,7 @@ struct Trial {
         if(previouslyQualified && !plan.qualified)renderer.Defer();
         return !plan.halted;
     }
-    void Complete(const Group& run) noexcept {
+    void Complete(const Group& run,bool rejectedTerminal=false) noexcept {
         const auto& e=result;
         const bool unavailable=e.hr==DXGI_ERROR_WAS_STILL_DRAWING;
         replayed+=e.replayed;busy+=unavailable;
@@ -111,8 +114,10 @@ struct Trial {
             // A complete, verified sublist still requires a new proof
             // after a binding or grouping change. Leave behind no permit
             // for the preceding order. Only the failed interval expires.
-            plan.qualified=false;plan.choice={};chosen={};
-            plan.retry=plan.view+(refresh?1u:31u);
+            plan.qualified=false;
+            const bool split=rejectedTerminal && e.proof && e.failure && !e.submitted && e.hr!=E_OUTOFMEMORY;
+            if(!split || !chosen.Prefix(e.draws)){plan.choice={};chosen={};}
+            plan.retry=plan.view+(refresh || split ? 1u:Plan::recheck);
         } else plan.Complete(approved,mode==Mode::native,incompatible,unavailable,refresh);
         if(e.published) {
             ++native;commands+=e.draws;instances+=e.instances;cached+=run.cached;
@@ -157,11 +162,11 @@ struct Trial {
         } else if(backend->Begin(g.dc,g.pass,!plan.qualified,result))return true;
         running=false;Complete(g);return false;
     }
-    void Finish(Group& g,bool cancel) noexcept {
+    void Finish(Group& g,bool cancel,bool rejectedTerminal=false) noexcept {
         if(!g.running)return;
         g.running=false;
         renderer->End(result,cancel);
-        running=false;Complete(g);
+        running=false;Complete(g,rejectedTerminal);
     }
     bool Take(Group& g,unsigned site,unsigned count,unsigned copies) noexcept {
         if(!g.running)return false;
@@ -172,7 +177,7 @@ struct Trial {
         }
         // Replay the held prefix before the first unsupported command,
         // while the owner still has its original instance data bound.
-        Finish(g,true);
+        Finish(g,true,true);
         return false;
     }
 };
@@ -476,7 +481,10 @@ struct Ordered {
         const Mark mark{reinterpret_cast<std::uintptr_t>(item),reinterpret_cast<std::uintptr_t>(run.object),
                         ++run.ordinal,site,n,copies};
         auto& trial=trials[run.lane];
-        if(!run.running && trial.chosen.Starts(mark))run.running=trial.Start(run);
+        if(!run.running && trial.chosen.Starts(mark) && trial.plan.choice==run.hint) {
+            trial.anchor.found=true;
+            run.running=trial.Start(run);
+        }
         const bool selected=run.running;
         const bool consumed=selected && trial.Take(run,site,n,copies);
         // A terminal that could not be captured splits a list. The

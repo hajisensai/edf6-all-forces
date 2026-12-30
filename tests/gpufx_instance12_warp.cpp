@@ -43,6 +43,7 @@ struct Fixture {
     UINT pass=0,nIndices=3,nInstances=3;
     bool colour=false,map=false,rigid=false;
     UINT targetCount=7;
+    const Program* lit=nullptr;
     unsigned sharedMask=0;
 
     bool Buffer(ID3D11Buffer** result,const void* data,UINT bytes,UINT bind,UINT stride=0) {
@@ -124,7 +125,11 @@ struct Fixture {
     bool Init(const Bytes& v,const Bytes& p,UINT selected,UINT fixture) {
         rigid=fixture==5 || fixture==6;
         CHECK(fixture<=6);
-        pass=selected;colour=pass==1 || (rigid && pass==forward::stage);
+        pass=selected;colour=pass==1 || pass==forward::stage;
+        if(pass==forward::stage && !rigid) {
+            lit=Match({UINT(v.size()),Stamp(v.data(),v.size())},{UINT(p.size()),Stamp(p.data(),p.size())});
+            CHECK(lit && lit->lighting && !lit->debris && fixture<=2);
+        }
         targetCount=colour ? (pass==forward::stage?1u:fixture==5?5u:7u) : 0u;
         const bool bc=fixture==1 || (rigid && fixture==5);
         map=fixture>=2 && !rigid;
@@ -268,6 +273,15 @@ struct Fixture {
             ComPtr<ID3D11DepthStencilState> state;HR(device->CreateDepthStencilState(&z,&state));
             dc->OMSetDepthStencilState(state.Get(),0);
         }
+        if(lit) {
+            CHECK(DebrisLights(2+lit->Materials(),lit->Materials(),lit->cubeArray));
+            if(lit->auxiliary) {
+                float matrix[16]{};for(UINT i=0;i<4;++i)matrix[5*i]=1;
+                ComPtr<ID3D11Buffer> constants;
+                CHECK(Buffer(&constants,matrix,sizeof(matrix),D3D11_BIND_CONSTANT_BUFFER));
+                dc->VSSetConstantBuffers(10,1,constants.GetAddressOf());
+            }
+        }
         return true;
     }
     void Clear() {
@@ -324,7 +338,13 @@ struct Fixture {
                     e.originalZ,e.candidateZ,e.different,e.differentMask,e.x,e.y,e.failure?e.failure:"complete",e.hr);
         CHECK(e.Exact() && renderer.Qualified() && !e.published && e.qualified);
         const bool direct=sharedMask==0x7F;
-        CHECK(e.aliasReady==direct && !e.direct && e.seedCopies==(colour ? 8u:1u) && !e.returnCopies);
+        CHECK(e.aliasReady==direct && !e.direct && e.seedCopies==targetCount+1 && !e.returnCopies);
+        if(lit) {
+            CHECK(e.Forward() && e.bytes==UINT64(width)*height*12 && e.changed && !e.alphaChanged);
+            CHECK(e.lightBytes==230912 && e.cubeFaces==(lit->cubeArray?30u:6u) && e.shadowSlices==2);
+            std::printf("map Forward materials=%u faces=%u shadows=%u lights=%u auxiliary=%d\n",
+                        lit->Materials(),e.cubeFaces,e.shadowSlices,e.lightBytes,lit->auxiliary);
+        }
         CHECK(e.samplerSets==1 && e.samplerWrites==SamplerTables::slots);
         CHECK(e.unusedPoseBytes==(map ? 288000u-8192u : 0u));
         CHECK(e.slice==(pass==3?2u:0u) && e.streams==(map?1u:3u));
@@ -334,7 +354,7 @@ struct Fixture {
         CHECK(take(false) && take(true));
         renderer.End(e);
         CHECK(e.published && !e.failure && !e.replayed && !e.bytes && e.submitted==2);
-        CHECK(e.direct==direct && e.seedCopies==(colour && !direct ? 8u:1u) && e.seedCopies==e.returnCopies);
+        CHECK(e.direct==direct && e.seedCopies==(direct ? 1u:targetCount+1) && e.seedCopies==e.returnCopies);
         CHECK(e.samplerSets==1 && !e.samplerWrites);
         std::printf("map targets mask=%02X direct=%d copies=%u/%u\n",sharedMask,e.direct,e.seedCopies,e.returnCopies);
         CHECK(Read(trial) && baseline==trial);
@@ -357,6 +377,25 @@ struct Fixture {
         renderer.End(e,true);
         CHECK(e.replayed==2 && !e.published && !e.submitted);
         CHECK(Read(trial) && baseline==trial);
+        if(lit) {
+            // A missing light grid after the first captured material
+            // must roll back the whole interval before the bad terminal.
+            const auto last=2+lit->textures+forward::lightSlots-1;
+            ComPtr<ID3D11ShaderResourceView> saved;
+            dc->PSGetShaderResources(last,1,&saved);CHECK(saved);
+            Clear();CHECK(renderer.Begin(dc.Get(),pass,false,e) && take(false));
+            ID3D11ShaderResourceView* empty=nullptr;
+            dc->PSSetShaderResources(last,1,&empty);
+            CHECK(!take(true));
+            renderer.End(e);
+            CHECK(e.failure && e.replayed==1 && !e.published && !e.submitted);
+            ComPtr<ID3D11ShaderResourceView> now;
+            dc->PSGetShaderResources(last,1,&now);CHECK(!now);
+            dc->PSSetShaderResources(last,1,saved.GetAddressOf());
+            CHECK(Read(trial) && trial==first);
+            select(true);dc->DrawIndexedInstanced(nIndices,nInstances,0,0,0);
+            CHECK(Read(trial) && trial==baseline);
+        }
         if(direct) {
             // A same-shaped replacement target is not covered by the proof.
             // A stale descriptor must never write into the old framebuffer.

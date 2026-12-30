@@ -19,7 +19,7 @@ struct Program {
 };
 // SND_BRDF_MAP_COMMON Forward_Instancing. Its VS sees b0/b2 and
 // two structured buffers. Its PS additionally reads b3 and t5..t10.
-inline constexpr Program kForward{{7288,0x4D0AB2EEu},{16396,0xEDEA5C30u},{608,48,608,48},5,true,true};
+inline constexpr Program kForward{{7288,0x4D0AB2EEu},{16396,0xEDEA5C30u},{576,16,608,48},5,true,true,false,false,false};
 inline constexpr Program forwardPrograms[]={
 #include "gpufx_instance12_forward_programs.inc"
 };

@@ -21,7 +21,9 @@
         HR(device->CreateBuffer(&d,nullptr,&stream));
         return true;
     }
-    bool DebrisLights() {
+    // Debris starts at t0 and map materials start at t2. Structured
+    // buffers always follow reflection and shadow views in both ABIs.
+    bool DebrisLights(UINT reflection=3,UINT samplerSlot=3,bool array=false) {
         float lighting[100]{};
         for(UINT i=0;i<5;++i)for(UINT k=0;k<4;++k)lighting[i*16+k*5]=1;
         lighting[4*23]=lighting[4*23+1]=.01f;lighting[4*24+1]=1;
@@ -36,16 +38,16 @@
             d.Buffer.NumElements=forward::Elements(i);
             ComPtr<ID3D11ShaderResourceView> resource;
             HR(device->CreateShaderResourceView(items.Get(),&d,&resource));
-            dc->PSSetShaderResources(5+i,1,resource.GetAddressOf());
+            dc->PSSetShaderResources(reflection+2+i,1,resource.GetAddressOf());
         }
-        dc->PSSetSamplers(3,1,sampler.GetAddressOf());
+        dc->PSSetSamplers(samplerSlot,1,sampler.GetAddressOf());
         for(UINT i=0;i<2;++i) {
             D3D11_TEXTURE2D_DESC d{};
             d.Width=d.Height=4;d.MipLevels=d.SampleDesc.Count=1;
             d.Format=i?DXGI_FORMAT_R32_TYPELESS:DXGI_FORMAT_BC6H_UF16;
-            d.ArraySize=i?2u:6u;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            d.ArraySize=i?2u:array?36u:6u;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             if(i)d.BindFlags|=D3D11_BIND_DEPTH_STENCIL;else d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
-            D3D11_SUBRESOURCE_DATA contents[6]{};
+            D3D11_SUBRESOURCE_DATA contents[36]{};
             float area[16]{};
             if(i)for(auto& sample:area)sample=1;
             for(auto& face:contents)face={area,16,0};
@@ -55,10 +57,16 @@
             srv.Format=i?DXGI_FORMAT_R32_FLOAT:d.Format;
             srv.ViewDimension=i?D3D11_SRV_DIMENSION_TEXTURE2DARRAY:D3D11_SRV_DIMENSION_TEXTURECUBE;
             if(i){srv.Texture2DArray.ArraySize=2;srv.Texture2DArray.MipLevels=1;}
-            else srv.TextureCube.MipLevels=1;
+            else if(array) {
+                // Deliberately skip a complete cube and expose more than
+                // three cubes to catch fixed eighteen-face copy limits.
+                srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+                srv.TextureCubeArray.First2DArrayFace=6;
+                srv.TextureCubeArray.NumCubes=5;srv.TextureCubeArray.MipLevels=1;
+            } else srv.TextureCube.MipLevels=1;
             ComPtr<ID3D11ShaderResourceView> resource;
             HR(device->CreateShaderResourceView(texture.Get(),&srv,&resource));
-            dc->PSSetShaderResources(i+3,1,resource.GetAddressOf());
+            dc->PSSetShaderResources(reflection+i,1,resource.GetAddressOf());
         }
         return true;
     }

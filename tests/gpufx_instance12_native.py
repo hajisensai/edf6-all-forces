@@ -34,7 +34,13 @@ def metadata(forward=False):
     table = ROOT / 'src/gpufx' / ('gpufx_instance12_forward_programs.inc' if forward else
                                   'gpufx_instance12_programs.inc')
     result = set()
-    for line in table.read_text(encoding='utf-8-sig').splitlines():
+    lines = table.read_text(encoding='utf-8-sig').splitlines()
+    if forward:
+        header = table.with_name('gpufx_instance12.h').read_text(encoding='utf-8-sig')
+        declaration = re.search(r'inline constexpr Program kForward(.*);', header)
+        require(declaration, 'Missing common Forward pair')
+        lines.append(declaration[1])
+    for line in lines:
         if not line.strip() or line.startswith('//'):
             continue
         values = re.findall(r'0x[0-9A-F]+|\d+|true|false', line)
@@ -72,25 +78,22 @@ def run(args):
     from edf6shader.dxbc import disassemble
     game = Game(str(args.game), 'DX11.cpk')
     actual, files = set(), {}
-    forward = set()
+    forward, lit_files = set(), {}
     for folder, name in sorted(game.cpk.index):
         if not name.startswith(('SND_BRDF_MAP_', 'SND_MAP_', 'SND_FARMAP_')) or not name.endswith('.SGO'):
             continue
         groups, lit = {}, {}
         for shader in ShaderSgo(game.read(folder, name)).shaders:
             technique = shader.path[0]
-            if technique == 'Forward_Instancing' and name == 'SND_BRDF_MAP_COMMON.SGO' and shader.profile[0] == 'v':
-                require((len(shader.data), stamp(shader.data)) == (7288,0x4D0AB2EE), 'Forward VS contract')
-                validate_pose_reads(disassemble(shader.data))
-                forward.add((len(shader.data), stamp(shader.data)))
-            if technique == 'Forward_Instancing' and 'WATER' not in name and name not in (
-                    'SND_BRDF_MAP_COMMON.SGO', 'SND_FARMAP_SIMPLE.SGO'):
+            if technique == 'Forward_Instancing' and 'WATER' not in name and name != 'SND_FARMAP_SIMPLE.SGO':
                 stage=shader.profile[0]
                 asm=disassemble(shader.data)
                 constants={int(k):int(v)*16 for k,v in
                            re.findall(r'dcl_constantbuffer CB(\d+)\[(\d+)\], immediateIndexed', asm)}
+                lit_files.setdefault(name, {})[stage] = shader.data
                 if stage=='v':
                     validate_pose_reads(asm)
+                    require('dcl_resource_structured t0, 32' in asm and 'dcl_resource_structured t1, 64' in asm, name)
                     require(set(constants).issubset((0,2,10)) and constants.get(10,64)==64,name)
                     lit[stage]=(len(shader.data),stamp(shader.data),constants)
                 else:
@@ -134,7 +137,7 @@ def run(args):
                         p.get(0, 0), p.get(2, 0), count, colour))
             key=name[13:-4] if name.startswith('SND_BRDF_MAP_') else name[4:-4]
             files[(key, colour)] = (vs, ps)
-    require(forward == (metadata(True) | {(7288,0x4D0AB2EE)}), 'Forward program ABI changed')
+    require(forward == metadata(True), 'Forward program ABI changed')
     require(actual == metadata(), 'Instance VS/PS, CB, or resource ABI changed')
     print(f'Checked {len(actual)} depth/colour programs across {len(files)} stages, {len(forward)} forward', flush=True)
     if not args.warp:
@@ -148,6 +151,13 @@ def run(args):
             exercised.add(shaders)
             selection.append((name, (int(colour),)))
         require(len(exercised) == len(actual), 'Incomplete program selection')
+    def exercise(material, num, fixture, vs, ps):
+        block = struct.pack('<II', num, fixture)
+        for code in (vs, ps):
+            block += struct.pack('<I', len(code)) + code
+        print(f'WARP {material} pass={num} fixture={fixture}', flush=True)
+        subprocess.run([str(args.warp.resolve())], input=block, timeout=30, check=True)
+
     for material, passes in selection:
         for num in passes:
             vs, ps = files[material, num == 1]
@@ -155,11 +165,10 @@ def run(args):
             if material == 'COMMON' and num == 1 and args.shared:
                 modes.extend([3, 4])
             for fixture in modes:
-                block = struct.pack('<II', num, fixture)
-                for code in (vs, ps):
-                    block += struct.pack('<I', len(code)) + code
-                print(f'WARP {material} pass={num} fixture={fixture}', flush=True)
-                subprocess.run([str(args.warp.resolve())], input=block, timeout=30, check=True)
+                exercise(material, num, fixture, vs, ps)
+    if args.forward or args.all_programs:
+        for name, pair in lit_files.items():
+            exercise(name, 5, 2 if name == 'SND_BRDF_MAP_COMMON.SGO' else 0, pair['v'], pair['p'])
 
 
 if __name__ == '__main__':
@@ -167,6 +176,7 @@ if __name__ == '__main__':
     parser.add_argument('--tools', type=Path, required=True, help='Local edf6-shader-tools checkout')
     parser.add_argument('--game', type=Path, required=True, help='Local folder containing DX11.cpk')
     parser.add_argument('--warp', type=Path, help='Explicit gpufx_instance12_warp executable')
+    parser.add_argument('--forward', action='store_true', help='Check every Forward pair and its light bindings')
     parser.add_argument('--shared', action='store_true', help='Also verify complete and incomplete shared G-buffers')
     parser.add_argument('--all-programs', action='store_true', help='Exercise every audited pair once on WARP')
     run(parser.parse_args())
