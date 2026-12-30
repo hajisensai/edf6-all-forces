@@ -23,11 +23,38 @@ def _readout(im, rect):
     return green,cyan
 
 
+def _wide_reticle(im):
+    """A rifle can use four disconnected red arcs well outside the dot sight."""
+    width, height = im.size
+    pixels = im.load()
+    # Work in 720p coordinates, as for the compact sights below. Require a
+    # common thin radius in every quadrant, with a gap to either side. A
+    # nearby red marker, disk or explosion is not evidence of the sight.
+    bins = [[0] * 4 for _ in range(110)]
+    for y in range(-109, 110):
+        for x in range(-109, 110):
+            radius = round((x*x + y*y)**.5)
+            if not 36 <= radius < len(bins):
+                continue
+            r, g, b = pixels[round((640+x)*width/1280), round((360+y)*height/720)][:3]
+            if r >= 146 and min(r-g, r-b) > 95:
+                bins[radius][2*(y>0)+(x>0)] += 1
+    best = 0
+    for radius in range(42, 104):
+        ring = [sum(q) for q in zip(*bins[radius-1:radius+2])]
+        if min(ring) < 15:
+            continue
+        margins = bins[radius-5:radius-2] + bins[radius+3:radius+6]
+        if sum(map(sum, margins)) * 2 < sum(ring):
+            best = max(best, sum(ring))
+    return best
+
+
 def _reticle(im, infantry):
     width,height=im.size
     pixels=im.load()
     count=0
-    # Infantry uses the fixed red reticle. The tank reticle has a thin
+    # Infantry uses a red reticle. The tank reticle has a thin
     # white ring over a green aiming reference, with a different radius.
     for y in range(round(.45*height),round(.55*height),max(1,height//720)):
         for x in range(round(.47*width),round(.53*width),max(1,width//1280)):
@@ -38,6 +65,8 @@ def _reticle(im, infantry):
                 count+=80<=radius<=1120 and r>=146 and min(r-b,r-g)>95
             else:
                 count+=36<=radius<=180 and min(r,g,b)>200 and max(r,g,b)-min(r,g,b)<40
+    if infantry and count < 85:
+        return max(count, _wide_reticle(im))
     return count
 
 

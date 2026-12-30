@@ -54,6 +54,24 @@ class TestHud(unittest.TestCase):
                 self.assertFalse(evidence['visible'])
                 self.assertEqual(evidence[region], 0)
 
+    def test_wide_broken_rifle_sight(self):
+        class Rifle(Display):
+            def __getitem__(self, xy):
+                x, y = xy[0]-640, xy[1]-360
+                if self.red(x, y, x*x+y*y):
+                    return 228, 6, 10, 255
+                return super().__getitem__(xy)
+        fixture = Rifle(missing='reticle', infantry=True)
+        for r in (54, 68, 94):
+            fixture.red = lambda x, y, d: (r-1)**2 <= d <= (r+1)**2 and min(abs(x), abs(y)) > 10
+            self.assertTrue(regions(fixture, 'infantry')['visible'])
+            self.assertFalse(regions(fixture, 'tank')['visible'])
+        # No fourth quadrant, or a broad patch of red instead of a ring.
+        fixture.red = lambda x, y, d: 66**2 <= d <= 68**2 and (x < 0 or y < 0)
+        self.assertFalse(regions(fixture, 'infantry')['visible'])
+        fixture.red = lambda x, y, d: 48**2 <= d <= 94**2
+        self.assertFalse(regions(fixture, 'infantry')['visible'])
+
     def test_actual_chain(self):
         self.assertTrue(assess(TARGET + DIRECT, GOOD)['verified'])
         self.assertTrue(assess(TARGET + FLIP, GOOD, direct=False)['verified'])

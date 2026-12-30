@@ -47,7 +47,7 @@ void Pass(Byte* resources,Byte* native,Byte* settings) {
 }
 
 struct Counter {
-    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0,exact=0,bounded=0;
+    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0,exact=0,bounded=0,publishedApproval=0;
 };
 struct State {
     Renderer renderer;
@@ -101,7 +101,12 @@ struct State {
         } else if(s.committed) {
             ++t.native;t.reused+=s.reused;
         } else ++t.fallback;
-        if(s.original || (s.committed && t.native==1) || (!consumed && t.fallback<=3) || t.frames%300==0)
+        // A new light/shadow binding can require another proof well
+        // before the next periodic report. Count only a subsequent
+        // committed dispatch as publication of that approval.
+        const bool firstPublication=s.committed && t.publishedApproval!=t.approved;
+        if(firstPublication)t.publishedApproval=t.approved;
+        if(s.original || firstPublication || (!consumed && t.fallback<=3) || t.frames%300==0)
             Log("LIGHTING12 %s generation=%llu frames=%llu native=%llu proof=%llu fallback=%llu approved=%llu "
                 "reused=%llu exact=%llu bounded=%llu verdict=%s extent=%ux%u views=%X shared=%X buffers=%X cb=%X cube=%u ao=%u shadow=%u "
                 "packed=%u tiles=%u copies=%u/%u slot=%d type=%u fmt=%u stride=%u status=%s hr=%08lX "

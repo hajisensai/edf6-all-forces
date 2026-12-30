@@ -79,7 +79,7 @@ struct Run {
                 "actualDraws=%u occupiedCells=%u totalCells=%u radar=%d "
                 "rounding=%u/%u outside=%u alphaDiff=%u peakRGB=%u family=%u textVertices=%u copies=%u",
                 generation,e.width,e.height,e.captured,e.samples,e.pixels,e.changed,e.affected,e.sampleErrors,
-                e.pixelErrors,e.readOnlyStencil,e.returned,e.tiles,e.reference,e.approved,e.hr,e.error?e.error:"checked",
+                e.pixelErrors,e.readOnlyStencil,e.returned,e.tiles,e.reference,e.approved,e.hr,e.error?"rejected":"checked",
                 e.proofDraws,e.proofCells,e.proofFull,e.radar,
                 e.roundedSamples,e.roundedPixels,e.outside,e.alpha,e.peakRGB,e.family,e.letters,e.copies);
             if(e.approved)proven[e.family]=true;
