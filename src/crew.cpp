@@ -368,7 +368,7 @@ inline bool ReadableAimGroup(unsigned char* const* objects,std::uint64_t n) noex
 unsigned char* LineCandidate(unsigned char* const* holders,std::uint64_t i) noexcept {
     if(!Readable(holders[i],kHolderWeapon+8))return nullptr;
     const auto weapon=At<unsigned char*>(holders[i],kHolderWeapon);
-    if(!Readable(weapon,kWeaponAimLine+8))return nullptr;
+    if(!stepobj::Reads(weapon,kWeaponAimLine+8))return nullptr;
     return At<unsigned char*>(weapon,kWeaponAimLine);
 }
 unsigned char* ReadableAimLine(unsigned char* line) noexcept {
@@ -510,13 +510,13 @@ void AimLines(unsigned char* vehicle) noexcept {
             const void* pages[16];
             if(!weapons) {
                 int occupied=0;
-                for(std::uint64_t w=0;w<n;++w)if(lines[w])pages[occupied++]=lines[w];
+                for(std::uint64_t w=0;w<n;++w)if(lines[w] && !stepobj::Trusted(lines[w]))pages[occupied++]=lines[w];
                 if(occupied>1)edf::PrefetchReadable(pages,kWeaponAimLine+8,occupied);
             }
             int found=0;
             for(std::uint64_t w=0;w<n;++w) {
                 auto* const weapon=lines[w];
-                lines[w]=weapons || Readable(weapon,kWeaponAimLine+8) ? At<unsigned char*>(weapon,kWeaponAimLine) : nullptr;
+                lines[w]=weapons || stepobj::Reads(weapon,kWeaponAimLine+8) ? At<unsigned char*>(weapon,kWeaponAimLine) : nullptr;
                 if(lines[w])pages[found++]=lines[w];
             }
             if(found>=2)edf::PrefetchReadable(pages,kAimLineSegments+4,found);

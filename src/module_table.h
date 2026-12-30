@@ -836,10 +836,13 @@ constexpr std::uint32_t kCls502=1u<<4;    // 502_GroundRobo
 constexpr std::uint32_t kCls503=1u<<5;    // 503_Bike (Sidecar)
 constexpr std::uint32_t kCls505=1u<<7;    // 505_Tank (Drill)
 constexpr std::uint32_t kCls510=1u<<9;    // 510_Maser (EMC)
+constexpr std::uint32_t kCls603=1u<<12;   // 603_Flak (Emplacement)
 constexpr std::uint32_t kClsProteus=1u<<16;   // BigBegaruta (Proteus)
 constexpr std::uint32_t kClsMech=(1u<<6)|(1u<<13)|(1u<<15)|(1u<<16);   // 504_begaruta, 612_nix, Begaruta, BigBegaruta
 constexpr std::uint32_t kCls506Wing=(1u<<8)|(1u<<27);                  // 506_Helicopter, FixedWing
 constexpr std::uint32_t kClsAir=(1u<<8)|(1u<<17)|(1u<<18)|(1u<<19)|(1u<<27);   // all helicopters + FixedWing
+// Exact 8 vehicle classes handled by ground_drive.cpp KindOf.
+constexpr std::uint32_t kClsGroundDrive=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<4)|(1u<<7)|(1u<<9)|(1u<<11)|(1u<<12);
 // Exact 16 vehicle classes in vehicleram.h kProfiles.
 constexpr std::uint32_t kClsRam=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<7)|
                                 (1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<13)|(1u<<15)|(1u<<16)|(1u<<23);
@@ -847,11 +850,11 @@ constexpr std::uint32_t kClsRam=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|
 constexpr VehicleEntry kVehicleSteps[]={
     // the drill tank's trigger is its drill's: taken off the seat before the stock input reads it (drill.cpp)
     // the ground vehicles' real speed: the gear row / walker setting for this frame (ground_drive.cpp)
-    {VP::kBeforeGears,Id::kGroundDrive,PROFILE_WRAPPED(Vehicle,GroundDriveInput),kNone,kAllCls},
+    {VP::kBeforeGears,Id::kGroundDrive,PROFILE_WRAPPED(Vehicle,GroundDriveInput),kNone,kClsGroundDrive},
     {VP::kBeforeGears,Id::kDrill,PROFILE_WRAPPED(Vehicle,DrillInput),kNone,kCls505},
     {VP::kBeforeGears,Id::kEmc,PROFILE_WRAPPED(Vehicle,EmcInput),kNone,kCls510},   // the EMC's trigger is its charge's (emc.cpp): the same, the stock burst never starts
     // an NPC tank pushed off its post drives back: seat 0's stick written before the stock input reads it (npcpost.cpp)
-    {VP::kBeforeGears,Id::kNpcPost,PROFILE_WRAPPED(Vehicle,NpcPostInput),kNone,kAllCls},
+    {VP::kBeforeGears,Id::kNpcPost,PROFILE_WRAPPED(Vehicle,NpcPostInput),kNone,kAllCls&~kClsAir},
     // the NPC soldiers in its gunner seats aim and fire, before the stock input reads the seats (npcai.cpp); with the
     // plugin off too: it releases our last inputs then
     {VP::kBeforeGears,Id::kNpcGunners,PROFILE_WRAPPED(Vehicle,NpcGunnersInput),kOff,kAllCls},
@@ -861,7 +864,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     // the gun-punch bench holds its gun's trigger where the NPC gunners do (gunpunch_bench.cpp; idle without the test plugin)
     {VP::kBeforeStockInput,Id::kGunPunchBench,PROFILE_WRAPPED(Vehicle,GunPunchBenchInput),kNone,kAllCls},
     // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
-    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone,kAllCls},
+    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone,kCls603},
     {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOffOnce,kAllCls},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff,kAllCls},   // the plugin off too: it lets the camera go then
     {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone,kClsMech},    // the walking mechs' presses to their copies (mech_jump.cpp)

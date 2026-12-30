@@ -10,11 +10,14 @@
 // for the seat's own vehicle, so it is done once per side per frame and each seat visits the copy minus itself.
 #pragma once
 #include "edf/layout.h"
+#include "edf/npc_grid.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <emmintrin.h>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -213,18 +216,84 @@ template<class Usable> inline Pick NearestPacked(const std::vector<Point>& point
 // One instance per side, used on the simulation thread. A failed registry read
 // must never publish the last step's points or suppress the next attempt.
 struct StepPoints {
+    static constexpr float kGridCell=16.0f,kMaxRootOffset=8.0f;
     const void* scene=nullptr;
     std::uint32_t count=0,mission=0;
-    bool ok=false,packed=false,watched=false;
+    bool ok=false,packed=false,watched=false,gridded=false;
+    float gridPad=0.0f;
     std::vector<Point> points;
     std::vector<Four> blocks;
+    std::vector<float> gridCoords;
+    npc::grid::Grid grid;
 
     void EnsurePacked() {
         if(!packed && ok){Pack(points,blocks);packed=true;}
     }
+    // Lazy xz spatial index built on the first local-box query of a step.
+    // Objects whose root is non-finite or farther than kMaxRootOffset horizontally from their aim point
+    // are mapped to NaN so npc::grid::Grid keeps them in `apart` (visited by every box query).
+    template<class RootOf> void EnsureGrid(RootOf&& rootOf) {
+        if(gridded || !ok)return;
+        float maxOff=0.0f;
+        const int n=static_cast<int>(points.size());
+        gridCoords.resize(static_cast<std::size_t>(n)*3);
+        const float qnan=std::numeric_limits<float>::quiet_NaN();
+        for(int i=0;i<n;++i) {
+            const Point& p=points[static_cast<std::size_t>(i)];
+            float root[3]{};
+            const bool okRoot=rootOf(p.object,root) && std::isfinite(root[0]+root[1]+root[2]);
+            const float ox=okRoot ? std::fabs(root[0]-p.aim[0]) : kMaxRootOffset+1.0f;
+            const float oz=okRoot ? std::fabs(root[2]-p.aim[2]) : kMaxRootOffset+1.0f;
+            const float off=ox>oz ? ox : oz;
+            float* const dst=gridCoords.data()+static_cast<std::size_t>(i)*3;
+            if(okRoot && off<=kMaxRootOffset) {
+                if(off>maxOff)maxOff=off;
+                dst[0]=p.aim[0];dst[1]=p.aim[1];dst[2]=p.aim[2];
+            } else {
+                dst[0]=qnan;dst[1]=0.0f;dst[2]=qnan;
+            }
+        }
+        grid.Build(n,[this](int i) noexcept { return gridCoords.data()+static_cast<std::size_t>(i)*3; },kGridCell);
+        gridPad=maxOff+1.0f;   // +1m safety margin for intra-step movement
+        gridded=true;
+    }
+    // Visits every point whose root-to-aim segment can overlap [x0, x1] x [z0, z1], in exact registry order.
+    template<class RootOf,class F>
+    void VisitBox(const void* self,float x0,float z0,float x1,float z1,RootOf&& rootOf,F&& f,const bool* stop=nullptr) {
+        if(points.size()<32) {
+            for(const Point& p:points) {
+                if(stop && *stop)break;
+                if(p.object==self || static_cast<const unsigned char*>(p.object)[edf::kDead])continue;
+                f(p.object,p.aim);
+            }
+            return;
+        }
+        EnsureGrid(static_cast<RootOf&&>(rootOf));
+        int smallBuf[128];
+        int smallN=0;
+        std::vector<int> overflow;
+        const float pad=gridPad;
+        grid.Box(x0-pad,z0-pad,x1+pad,z1+pad,[&](int i) {
+            if(overflow.empty() && smallN<128)smallBuf[smallN++]=i;
+            else {
+                if(overflow.empty())overflow.assign(smallBuf,smallBuf+smallN);
+                overflow.push_back(i);
+            }
+        });
+        int* const begin=overflow.empty() ? smallBuf : overflow.data();
+        const int total=overflow.empty() ? smallN : static_cast<int>(overflow.size());
+        std::sort(begin,begin+total);
+        for(int k=0;k<total;++k) {
+            if(stop && *stop)break;
+            const Point& p=points[static_cast<std::size_t>(begin[k])];
+            if(p.object==self || static_cast<const unsigned char*>(p.object)[edf::kDead])continue;
+            f(p.object,p.aim);
+        }
+    }
     template<class Read> void Refresh(const void* world,std::uint32_t step,std::uint32_t epoch,Read&& read) noexcept {
         if(ok && scene==world && count==step && mission==epoch)return;
-        ok=packed=watched=false;
+        ok=packed=watched=gridded=false;
+        gridPad=0.0f;
         points.clear();
         if(!world || !read(points)){points.clear();return;}
         scene=world;count=step;mission=epoch;ok=true;

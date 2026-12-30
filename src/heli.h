@@ -55,6 +55,7 @@ bool InstallShotSend() noexcept;
 bool InstallDoorGuns() noexcept;   // after CheckHeliProfile: the 410's door guns (their weapon-user hook)
 // Shared with jet.cpp: map ray (metres a->b to terrain/buildings, -1 with none; `hit` gets the point).
 float MapRay(const float* a,const float* b,float* hit) noexcept;
+float MapRayBody(const float* a,const float* b,float* hit,float* normal,std::uint32_t* body) noexcept;
 // Whether map rays can distinguish an unobstructed line from an unavailable native query.
 // Game thread: checked EDF.dll ray profile and a live physics world.
 bool MapRayReady() noexcept;
@@ -84,6 +85,10 @@ float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) no
 float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept;
 float AircraftObstacleRayEx(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
                             obstacle::HullHit* out) noexcept;
+// Variant when the caller already cast a kMapLayer ray along the exact same segment a->b.
+float AircraftObstacleRayExWithMap(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
+                                   float mapDist,const float* mapHit,const float* mapNorm,std::uint32_t mapBody,
+                                   obstacle::HullHit* out) noexcept;
 // One Havok body of the physics world as it stands (the probes' reports): its filter info (the layer its low five bits), its
 // place, "fixed" / "moving". False: no live body of that id, or the world is not as read.
 struct HavokBody { std::uint32_t id=0,filter=0; float at[3]{}; const char* kind="none"; };
@@ -107,7 +112,11 @@ Sea SeaAt(float x,float z,float* surface) noexcept;
 using EnemyVisitor=void(*)(void* ctx,const void* object,const float* aim);
 bool VisitFlightEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx,const enemypoints::FlightFilter& filter) noexcept;
 bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noexcept;
+// Spatial-grid local query over the step's enemy points whose root-to-aim segment can overlap [x0, x1] x [z0, z1].
+bool VisitEnemiesInBox(const unsigned char* vehicle,float x0,float z0,float x1,float z1,EnemyVisitor visit,void* ctx) noexcept;
 bool VisitEnemiesOf(std::int32_t team,EnemyVisitor visit,void* ctx) noexcept;   // the enemies of a side
+bool VisitEnemiesOfInBox(std::int32_t team,float x0,float z0,float x1,float z1,
+                         EnemyVisitor visit,void* ctx,const bool* stop=nullptr) noexcept;
 // The enemy of `vehicle`'s side nearest `from` (npc::Dist to its lock point) within `reach` that `usable(ctx, object)`
 // accepts, from the side's copy of this frame (enemy_points.h Nearest; every gunner seat of every vehicle asks it each
 // frame): what VisitEnemies with that nearest-within-reach visitor picks. best null: none.

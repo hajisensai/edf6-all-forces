@@ -253,12 +253,17 @@ void __fastcall AddBodyHook(void* collector,std::uint32_t body) {
         if(skip)return;
     }
     // A Dreadnought's round at its own hull (hulls).
-    bool spare=false;
-    __try { spare=SparesHull(collector,body); } __except(FaultLog("BULLET own hull",GetExceptionInformation())) { spare=false; }
-    if(spare)return;
+    if(hullsOn.load(std::memory_order_relaxed)) {
+        bool spare=false;
+        __try { spare=SparesHull(collector,body); } __except(FaultLog("BULLET own hull",GetExceptionInformation())) { spare=false; }
+        if(spare)return;
+    }
     // A round a player of this machine fired from their vehicle, named theirs online (online_authority.h SparesRide).
-    __try { spare=SparesOwnRide(collector,body); } __except(FaultLog("BULLET own ride",GetExceptionInformation())) { spare=false; }
-    if(spare)return;
+    if(InSession()) {
+        bool spare=false;
+        __try { spare=SparesOwnRide(collector,body); } __except(FaultLog("BULLET own ride",GetExceptionInformation())) { spare=false; }
+        if(spare)return;
+    }
     bool pass=false;
     // Only while something can be passed: a plugin jet flown (Publish) or a passenger in a sidecar (sidecar.cpp, kept
     // by who boards and leaves). Every other round keeps the stock path, with no body lookup and no lock.

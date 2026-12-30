@@ -857,7 +857,9 @@ void Signatures() {
         CHECK(image[site]==0xE8 && site+5+static_cast<unsigned>(At<std::int32_t>(image,site+1))==kBonesToProxies,
               "horde register call EDF+0x%X",site);
     for(const auto& g:kGateSites)CHECK(!std::memcmp(image+g.site,g.bytes,g.size),"gate site EDF+0x%X",g.site);
-    CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode),"ordered body and motion signatures");
+    CHECK(OriginalSequence(image,kRotationCode) && OriginalSequence(image,kMotionCode) &&
+          OriginalSequence(image,kParallelCommitCode) && OriginalSequence(image,kDeleteNoopCode),
+          "ordered body, motion, parallel commit and delete-noop signatures");
     const CodeRange syncPaths[]{kVehiclePath,kFortressPath};
     CHECK(OriginalSequence(image,syncPaths) && !std::memcmp(image+kImmediateVehicle,kVehicleTail,sizeof(kVehicleTail)) &&
           image[kImmediateFortress]==0xE8 && image[kNodeWrite]==0xE8,"vehicle tail and synchronous fortress calls");
@@ -908,6 +910,283 @@ void CommitTiming(World& w) {
     e.Close();e.Shutdown();
 }
 
+// Test shape computeAabb callback matching real hknpShapeFunctions[type].computeAabb(shape, transform, outAabb[8]).
+void FakeShapeComputeAabb(const void* shape,const void* body,float* out) noexcept {
+    const auto* const s=static_cast<const float*>(shape);
+    const auto* const m=static_cast<const float*>(body);
+    const float hx=s[8],hy=s[9],hz=s[10];   // half extents stored at shape+0x20..0x28
+    const float ex=std::fabs(m[0])*hx+std::fabs(m[4])*hy+std::fabs(m[8])*hz;
+    const float ey=std::fabs(m[1])*hx+std::fabs(m[5])*hy+std::fabs(m[9])*hz;
+    const float ez=std::fabs(m[2])*hx+std::fabs(m[6])*hy+std::fabs(m[10])*hz;
+    out[0]=m[12]-ex;out[1]=m[13]-ey;out[2]=m[14]-ez;out[3]=0.0f;
+    out[4]=m[12]+ex;out[5]=m[13]+ey;out[6]=m[14]+ez;out[7]=0.0f;
+}
+
+// Bit-exact differential test against REAL EDF.dll 0xE51570 + 0xDB0660 for detached static proxy commits,
+// including tolerance early-outs, aliased bodies/nodes, linked/non-empty-listener fallbacks, and timing.
+void ParallelDetachedCommit(World& w) {
+    // Wire up the real shape-functions global in the private-mapped EDF.dll image.
+    alignas(64) static unsigned char fakeShapeTable[32*0x100]{};
+    using ComputeFn=void(*)(const void*,const void*,float*);
+    const ComputeFn fn=&FakeShapeComputeAabb;
+    for(unsigned t=0;t<32;++t)std::memcpy(fakeShapeTable+t*0x100+0x18,&fn,sizeof(fn));
+    auto* const shapeGlobal=reinterpret_cast<unsigned char**>(image+kShapeFunctions);
+    DWORD oldProt=0;
+    CHECK(VirtualProtect(shapeGlobal,sizeof(void*),PAGE_READWRITE,&oldProt)!=0,"shape global writable");
+    unsigned char* const savedShapeTable=*shapeGlobal;
+    *shapeGlobal=fakeShapeTable;
+
+    void* realWorldVtable[64]{};
+    realWorldVtable[0x68/8]=reinterpret_cast<void*>(&WorldActivate);
+    realWorldVtable[0x80/8]=reinterpret_cast<void*>(&WorldDeactivate);
+    realWorldVtable[0x88/8]=image+kWorldSetPose;   // real EDF.dll 0xE51570!
+    realWorldVtable[0xA0/8]=reinterpret_cast<void*>(&WorldOther);
+
+    const auto buildReal=[&](unsigned seed,unsigned count,unsigned nodesPer,bool addAliases,bool linkPair,bool nonEmptyListener) {
+        std::memset(w.base,0,w.size);
+        w.used=0;
+        Layout out;
+        std::mt19937 rng(seed);
+        // Allocate full 0x900-byte hknpWorld including table128 / table138 used by 0x11B0940 (bodyActivate).
+        auto* const rawWorld=static_cast<unsigned char*>(w.Take(0x900,64));
+        auto* const p4B8=static_cast<unsigned char*>(w.Take(0x60,16));
+        std::memcpy(rawWorld+0x4B8,&p4B8,8);
+        auto* const table128=static_cast<int*>(w.Take(kIds*12,16));
+        auto* const table138=static_cast<int*>(w.Take(std::size_t{kWorldIds}*8,16));
+        for(unsigned i=0;i<kWorldIds*2;++i)table138[i]=-1;
+        std::memcpy(rawWorld+0x128,&table128,8);
+        std::memcpy(rawWorld+0x138,&table138,8);
+        const float invScale[4]{100.0f,100.0f,100.0f,0.0f};
+        const float margin[4]{0.04f,0.04f,0.04f,0.0f};
+        std::memcpy(rawWorld+0x5D0,invScale,16);
+        std::memcpy(rawWorld+0x5F0,margin,16);
+        void** vtPtr=realWorldVtable;
+        std::memcpy(rawWorld+0x18,&vtPtr,8);
+        void** motPtr=motionVtable;
+        std::memcpy(rawWorld+0x20,&motPtr,8);
+        if(nonEmptyListener) {
+            // Set flag bit 1 only (0xE51683 checks [r13+0x760] & -4 == 0, while our gate checks == 0).
+            const std::uint64_t flagOnly=2ull;
+            std::memcpy(rawWorld+0x18+0x760,&flagOnly,8);
+        }
+        const unsigned totalBodies=count*(nodesPer+1)+16;
+        auto* const bodyArr=static_cast<unsigned char*>(w.Take(std::size_t{totalBodies}*0xB0,64));
+        std::memcpy(rawWorld+0x38,&bodyArr,8);
+        std::memcpy(rawWorld+0x40,&totalBodies,4);
+        auto* const shapeObj=static_cast<unsigned char*>(w.Take(0x60,16));
+        shapeObj[0x18]=3;
+        const float halfExt[3]{0.45f,0.75f,0.35f};
+        std::memcpy(shapeObj+0x20,halfExt,12);
+        for(unsigned i=0;i<totalBodies;++i) {
+            auto* const b=bodyArr+static_cast<std::size_t>(i)*0xB0;
+            const unsigned id=0x01000000u|i;
+            std::memcpy(b+0x50,&id,4);
+            std::memcpy(b+0x84,&id,4);   // unlinked (linked == id)
+            const unsigned flags=1u;     // static
+            std::memcpy(b+0x54,&flags,4);
+            b[0x88]=0;                   // detached
+            std::memcpy(b+0x78,&shapeObj,8);
+            // Seed an initial orthonormal pose in body+0x00..0x4B.
+            const float eye[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, Uniform(rng,-50,50),Uniform(rng,-10,50),Uniform(rng,-50,50),0};
+            std::memcpy(b,eye,64);
+        }
+        if(linkPair && totalBodies>4) {
+            // Link bodies 1 and 2 into a 2-body detached ring: must fall back cleanly to stock 0xE51570!
+            const unsigned id1=0x01000001u,id2=0x01000002u;
+            std::memcpy(bodyArr+1*0xB0+0x84,&id2,4);
+            std::memcpy(bodyArr+2*0xB0+0x84,&id1,4);
+        }
+        auto* const holder=static_cast<unsigned char*>(w.Take(0x60,16));
+        std::memcpy(holder+kHolderWorld,&rawWorld,8);
+        unsigned nextBody=1;
+        const auto put=[](unsigned char* at,const void* v,std::size_t n){std::memcpy(at,v,n);};
+        unsigned char* sharedBodyWrap=nullptr;
+        unsigned char* sharedNode=nullptr;
+        for(unsigned c=0;c<count;++c) {
+            auto* const C=static_cast<unsigned char*>(w.Take(0x200,16));
+            out.containers.push_back(C);
+            auto* const owner=static_cast<unsigned char*>(w.Take(0x60,16));
+            put(C+kCOwner,&owner,8);
+            auto* const k=C+kCCompound;
+            auto* const sentinel=static_cast<unsigned char*>(w.Take(0x20,16));
+            put(k+kKNodes,&sentinel,8);
+            auto* const wb=static_cast<unsigned char*>(w.Take(0x110,16));
+            const unsigned wid=kWorldIds+c;
+            put(wb+kBodyId,&wid,4);put(wb+kBodyHolder,&holder,8);
+            put(k+kKWorldBody,&wb,8);
+            auto* const cshape=static_cast<unsigned char*>(w.Take(sizeof(Shape),16));
+            put(k+kKShape,&cshape,8);
+            std::vector<unsigned char*> nodes;
+            unsigned char* prev=sentinel;
+            for(unsigned i=0;i<nodesPer;++i) {
+                auto* const n=static_cast<unsigned char*>(w.Take(0xB0,16));
+                put(prev,&n,8);prev=n;
+                auto* nb=static_cast<unsigned char*>(w.Take(0x110,16));
+                const unsigned bid=0x01000000u|(nextBody++);
+                put(nb+kBodyId,&bid,4);put(nb+kBodyHolder,&holder,8);
+                if(addAliases && c==10 && i==0)sharedBodyWrap=nb;
+                if(addAliases && c==20 && i==0 && sharedBodyWrap)nb=sharedBodyWrap;   // cross-task body alias!
+                if(addAliases && c==12 && i==0)sharedNode=n;
+                put(n+kNodeBody,&nb,8);
+                for(unsigned j=0;j<4;++j){const float f=Uniform(rng,-1,1);put(n+kNodeLocal+4*j,&f,4);}
+                for(unsigned j=4;j<8;++j){const float f=Uniform(rng,0.1f,1);put(n+kNodeLocal+4*j,&f,4);}
+                const float ident[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, Uniform(rng,-50,50),Uniform(rng,0,20),Uniform(rng,-50,50),1};
+                put(n+kNodeMatrix,ident,64);
+                n[kNodeActive]=1;
+                nodes.push_back(n);
+            }
+            put(prev,&sentinel,8);
+            auto* const parts=static_cast<unsigned char*>(w.Take(std::size_t{nodesPer}*kPartStride+16,16));
+            put(C+kCParts,&parts,8);
+            const std::uint64_t pc=nodesPer;
+            put(C+kCPartCount,&pc,8);
+            for(unsigned i=0;i<nodesPer;++i) {
+                auto* const p=parts+i*kPartStride;
+                p[kPartActive]=1;
+                const unsigned mode=1u;
+                put(p+kPartMode,&mode,4);
+                auto* const bind=static_cast<unsigned char*>(w.Take(0x50,16));
+                auto* const slot=static_cast<unsigned char*>(w.Take(8,16));
+                auto* const bone=static_cast<unsigned char*>(w.Take(0x100,16));
+                // Make every 5th part unchanged (identical to initial body pose) to exercise the tolerance early-out!
+                const float ident[16]{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+                if(i%5==0) {
+                    put(bind,ident,64);
+                    const unsigned bid=At<unsigned>(At<void*>(nodes[i],kNodeBody),kBodyId)&0xFFFFFFu;
+                    put(bone+0xB0,bodyArr+static_cast<std::size_t>(bid)*0xB0,64);
+                } else {
+                    for(unsigned j=0;j<16;++j){const float f=Uniform(rng,-1,1);put(bind+4*j,&f,4);}
+                    for(unsigned j=0;j<16;++j){const float f=Uniform(rng,-2,2);put(bone+0xB0+4*j,&f,4);}
+                }
+                put(slot,&bone,8);put(bind+0x40,&slot,8);put(p+kPartBind,&bind,8);
+                auto* targetNode=(addAliases && c==22 && i==0 && sharedNode) ? sharedNode : nodes[i];
+                put(p+kPartNode,&targetNode,8);
+                put(p+0xB8,&k,8);
+            }
+        }
+        return out;
+    };
+
+    // 0. Direct gate refusal checks: active world+0x4B8, dynamic motionId, added body, linked body.
+    {
+        const auto l=buildReal(137,8,4,false,false,false);
+        const Stock s=ResolveStock(image);
+        auto* const rawWorld=w.base;   // first Take(0x900,64)
+        auto* const w18=rawWorld+0x18;
+        auto* const bodyArr=At<unsigned char*>(rawWorld,0x38);
+        unsigned char* outBody=nullptr;
+        CHECK(EligibleDetachedStaticBody(s,w18,0x01000001u,outBody) && outBody==bodyArr+0xB0,"normal body eligible");
+        auto* const p4B8=At<unsigned char*>(rawWorld,0x4B8);
+        const int one=1,zero=0;
+        std::memcpy(p4B8+0x28,&one,4);
+        CHECK(!EligibleDetachedStaticBody(s,w18,0x01000001u,outBody),"active world+0x4B8 refused");
+        std::memcpy(p4B8+0x28,&zero,4);
+        std::memcpy(bodyArr+0xB0+0x80,&one,4);
+        CHECK(!EligibleDetachedStaticBody(s,w18,0x01000001u,outBody),"dynamic motionId!=0 refused");
+        std::memcpy(bodyArr+0xB0+0x80,&zero,4);
+        bodyArr[0xB0+0x88]=1;
+        CHECK(!EligibleDetachedStaticBody(s,w18,0x01000001u,outBody),"added body[0x88]!=0 refused");
+        bodyArr[0xB0+0x88]=0;
+        (void)l;
+    }
+
+    // 1. Exact bit-for-bit check across normal + aliased + linked + listener fallback + full-frame coalesced (1650x22) cases.
+    struct Case { const char* name; unsigned count,nodesPer; bool alias,linkPair,listener; bool expectParallel; };
+    const Case cases[]{
+        {"detached static (300x12)",300,12,false,false,false,true},
+        {"detached static + cross-task body/node aliases",300,12,true,false,false,true},
+        {"detached static + linked body ring",300,12,false,true,false,true},
+        {"non-empty listener flag -> serial fallback",300,12,false,false,true,false},
+        {"coalesced bench:1500 scale (1650x22 = 36300 nodes)",1650,22,false,false,false,true},
+    };
+    for(const auto& tc:cases) {
+        calls.clear();
+        RunStock(buildReal(137,tc.count,tc.nodesPer,tc.alias,tc.linkPair,tc.listener));
+        const Snapshot ref=Take(w);
+        const std::initializer_list<unsigned> workerSets=tc.count>1000 ? std::initializer_list<unsigned>{8u}
+                                                                       : std::initializer_list<unsigned>{0u,1u,8u};
+        for(const unsigned workers:workerSets) {
+            auto* const e=new Engine();
+            CHECK(e->Init(image,workers),"parallel commit init");
+            CHECK(e->stock.parallelCommit,"parallelCommit verified on EDF.dll");
+            const Layout l=buildReal(137,tc.count,tc.nodesPer,tc.alias,tc.linkPair,tc.listener);
+            calls.clear();
+            RunEngine(*e,l,1);
+            CHECK(Same(ref,Take(w),tc.name),"%s (%u workers) differs from stock 0xE51570!",tc.name,workers);
+            if(workers>0 && tc.expectParallel) {
+                const unsigned minNodes=tc.count>1000 ? tc.count*tc.nodesPer : 3000u;
+                CHECK(e->stats.parallelFlushes>=1 && e->stats.parallelNodes.load()>=minNodes,
+                      "%s (%u workers): expected parallel commit (flushes=%u nodes=%u min=%u)",
+                      tc.name,workers,e->stats.parallelFlushes,e->stats.parallelNodes.load(),minNodes);
+            } else if(!tc.expectParallel) {
+                CHECK(e->stats.parallelNodes.load()==0,"%s must fall back to serial",tc.name);
+            }
+            e->Shutdown();delete e;
+        }
+    }
+
+    // 2. Timing: stock serial 0xE51570 vs parallel detached commit (600 containers x 12 nodes = 7200 real hknpBody).
+    // Perturb bone translations each tick on moving parts so 0xE51570 executes real bodyWritePose + bodyUpdateInv +
+    // computeAabb (just like live animated enemies), instead of hitting the stationary tolerance early-out on reps 1..7.
+    {
+        const DWORD cores=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        const unsigned workers=cores>1 ? std::min<unsigned>(cores-1,Engine::kMaxThreads) : 0;
+        auto* const ePar=new Engine();
+        auto* const eSer=new Engine();
+        CHECK(ePar->Init(image,workers) && eSer->Init(image,workers),"parallel timing init");
+        eSer->stock.parallelCommit=false;   // compare serial Commit() vs parallel Commit() with identical workers!
+        ePar->measure=eSer->measure=true;
+        const Layout l=buildReal(211,600,12,false,false,false);
+        auto stepMovingBones=[&](unsigned tick) {
+            const float dx=0.05f*static_cast<float>(tick&31u);
+            for(auto* C:l.containers) {
+                auto* const parts=At<unsigned char*>(C,kCParts);
+                const auto pc=At<std::uint64_t>(C,kCPartCount);
+                for(std::uint64_t i=0;i<pc;++i) {
+                    if(i%5==0)continue;   // keep 20% stationary to mirror mixed live frames
+                    auto* const bind=At<unsigned char*>(parts+i*kPartStride,kPartBind);
+                    auto* const bone=At<unsigned char*>(At<void*>(bind,0x40),0);
+                    float tx=At<float>(bone,0xB0+48)+dx;
+                    std::memcpy(bone+0xB0+48,&tx,4);
+                }
+            }
+        };
+        std::array<double,5> serMs{},parMs{},serCommitMs{},parCommitMs{};
+        LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);
+        const double tickMs=1000.0/static_cast<double>(freq.QuadPart);
+        for(unsigned round=0;round<5;++round) {
+            for(unsigned pass=0;pass<2;++pass) {
+                const bool parallel=((pass^round)&1)!=0;
+                Engine& eng=parallel ? *ePar : *eSer;
+                eng.stats.Reset();
+                calls.clear();
+                const auto t0=std::chrono::steady_clock::now();
+                for(unsigned rep=0;rep<8;++rep) {
+                    stepMovingBones(round*16+pass*8+rep+1);
+                    eng.Open();
+                    for(auto* c:l.containers)eng.Register(c,true);
+                    eng.Close();
+                }
+                const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count()/8;
+                const double cMs=static_cast<double>(eng.stats.commitTicks)*tickMs/8.0;
+                (parallel ? parMs : serMs)[round]=ms;
+                (parallel ? parCommitMs : serCommitMs)[round]=cMs;
+            }
+        }
+        const double serCommit=Median(serCommitMs);
+        const double parCommit=Median(parCommitMs);
+        std::printf("parallel detached commit (600x12 = 7200 moving real hknpBody, %u workers): total %.3f ms -> %.3f ms; "
+                    "commit %.3f ms -> %.3f ms (%.2fx commit speedup, parallelNodes=%u, median of five)\n",
+                    workers,Median(serMs),Median(parMs),serCommit,parCommit,
+                    parCommit>0.0 ? serCommit/parCommit : 0.0,ePar->stats.parallelNodes.load()/8);
+        ePar->Shutdown();delete ePar;
+        eSer->Shutdown();delete eSer;
+    }
+
+    *shapeGlobal=savedShapeTable;
+    VirtualProtect(shapeGlobal,sizeof(void*),oldProt,&oldProt);
+}
+
 void Timing(World& w,bool capture) {
     const Layout l=Build(w,53,600,16,false);
     const auto stock=reinterpret_cast<void(*)(void*)>(image+kBonesToProxies);
@@ -942,6 +1221,7 @@ void Timing(World& w,bool capture) {
 }  // namespace
 
 int main(int argc,char** argv) {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES) {
         std::puts("SKIP: object update multithread comparison requires EDF.dll");
         return 77;
@@ -958,7 +1238,7 @@ int main(int argc,char** argv) {
     motionVtable[0x80/8]=reinterpret_cast<void*>(&WorldRecord);
     motionVtable[0xF8/8]=reinterpret_cast<void*>(&WorldState);
     World w{};
-    w.size=std::size_t{64}<<20;
+    w.size=std::size_t{96}<<20;
     w.base=static_cast<unsigned char*>(VirtualAlloc(nullptr,w.size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     world=&w;
     Signatures();
@@ -972,6 +1252,7 @@ int main(int argc,char** argv) {
     FrozenRepose(w);
     HandBack(w);
     Triggers(w);
+    ParallelDetachedCommit(w);
     CommitTiming(w);
     Timing(w,false);
     Timing(w,true);

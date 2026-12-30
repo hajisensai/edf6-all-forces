@@ -71,9 +71,10 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 32, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 48, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
+check(img[consts['kDeleteNoopSlot']:consts['kDeleteNoopSlot'] + 3] == b'\xC2\x00\x00', 'kDeleteNoopSlot is ret 0')
 
 # The matrix->quaternion pass is a pure prefix of the body's setter.
 # The remainder still owns membership, the active velocity solve, and
@@ -190,8 +191,15 @@ for fn, site, size, body in gates:
 
 # data the stock code reads
 for name in ('kRestMask', 'kRestTolerance', 'kStepDt', 'kAabbInitMin', 'kAabbInitMax', 'kAabbDefaultMin',
-             'kAabbDefaultMax', 'kFilterWrapper'):
+             'kAabbDefaultMax', 'kFilterWrapper', 'kShapeFunctions', 'kPoseEpsFlt', 'kPoseEpsDbl',
+             'kHalfVec', 'kMaxU16Vec'):
     check(consts[name] < pe.OPTIONAL_HEADER.SizeOfImage, f'{name} inside the image')
+check(call_target(0xE515E1) == consts['kPoseApproxEq'], 'setBodyTransform calls kPoseApproxEq')
+check(call_target(0xE5165F) == consts['kBodyWritePose'], 'setBodyTransform calls kBodyWritePose')
+check(call_target(0xE5167E) == consts['kSetPoseImpl'], 'setBodyTransform calls kSetPoseImpl')
+check(call_target(0xDB0F18) == consts['kBodyUpdateInv'], 'setBodyTransformImpl static branch calls kBodyUpdateInv')
+check(struct.unpack_from('<4f', img, consts['kHalfVec']) == (0.5, 0.5, 0.5, 0.5), 'half margin scale')
+check(struct.unpack_from('<4f', img, consts['kMaxU16Vec']) == (65535.0, 65535.0, 65535.0, 65535.0), 'u16 margin clamp')
 check(struct.unpack_from('<4f', img, consts['kAabbDefaultMin']) == (-1.0, -1.0, -1.0, 1.0), 'default min')
 check(struct.unpack_from('<4f', img, consts['kAabbDefaultMax']) == (1.0, 1.0, 1.0, 1.0), 'default max')
 # 0x1061E0 reads the 32 layer masks from +0x24 of the filter the wrapper at 0x20B2970 holds

@@ -91,7 +91,7 @@ ini 键 `ObjectUpdateMT`（默认 1）。离线测试：`tests/object_update_mt_
 | body | 0x11A7480 / 0x11A77C0 中段 | 总是（刚体投射，可能就是代理本身） |
 | pose | 0x6ED480 / 0x6ED6B0 / 0x6E93B0 中段 | 总是（布娃娃 / 模式切换会直接读写 part） |
 | setpos | 0x11B1A00 中段 0x11B1A1D | 总是 |
-| delete | 0x118A1B0 中段 0x118A1BF | 总是 |
+| delete | 0x118A1B0 中段 0x118A1BF | 未标记已删（`+0x18` bit2 为 0），且 `vslot 8` 不等于已验证 `ret 0` 的 `0x125690`（见第 6 节） |
 | recall | 0x6ED800 / 0x6EDCA0 中段 | rcx 是还没提交的容器 |
 | dup | 登记 | 同一个容器在同一个窗口里第二次登记 |
 | capacity | 登记 | 任务表或结果区快满 |
@@ -131,3 +131,18 @@ cave 保存 rcx/rdx/r8-r11 和 xmm0-5。
 ## 2026-12-14 原生场景任务池（已被替换）
 
 这一节原来记的是 object_update_mt.cpp 里只改 7 对调用点的分组 / 少唤醒方案（DispatchScene / JoinScene / scenejobs）。2026-12-15 起，改为在派发 `0x65E90` / 汇合 `0x65F10` 的入口整体替换调度，覆盖全部 16 对运行期调用点，开关改为 `ScenePool`。原版协议、设计、正确性与退出顺序见 [scene-pool-re.md](scene-pool-re.md)。
+
+## 6. 2026-12-30 离线静态子代理并行提交与无副作用延迟删除放行
+
+### 6.1 离线静态复合体子代理并行提交（`kParallelCommitCode`）
+
+复合体节点（layer 5 子刚体代理）通过 `H+0x18 vt+0x88` 调 `hknpWorld::setBodyTransform`（`0xE51570 → 0xDB0660 → 0xDB0F15`）。满足以下全部前置条件时，该调用只读 `hknpWorld` 不可变常量（`+0x5D0`/`+0x5F0` 量化缩放与容差）及 `hknpShapeFunctions`（`0x20F1930`），只写单个 `hknpBody` 记录（`+0x00..+0x4B` 姿态、`+0x58` bit7、`+0x60..+0x77` AABB、`+0x90/+0x92` 量化外边距），不触碰任何世界级可变状态：
+
+- 世界级门禁：`world18 vt+0x88 == 0xE51570`、监听器头 `[world18+0x760] == 0` 且 `[world18+0x7B8] == 0`、`[[world+0x4B8]+0x28] <= 0`、MXCSR 异常全屏蔽（`0x1F80`）；
+- 刚体级门禁：静态（`motionId == 0`）、未入世界（`body[0x88] == 0`，复合体子代理常态）、无链接环（`linkedId == bodyId`）、形状类型合法（`< 32`）且 `computeAabb` 非空；
+- 唯一性门禁：提交前两阶段无锁表 `CommitClaimTable`（65536 槽，按代清零）登记本批所有节点与刚体指针，仅跨任务无别名冲突的节点与刚体进入并行写阶段（阶段二直接复现 `0x989580` 容差早退、`0xDE96C0`、`0xDE9790` 与 `computeAabb` 打包），有冲突、动态、已入世界或链接刚体一律回退游戏线程串行 `vt+0x88`。
+- 防饿死与门槛：`kMaxTasks` 扩至 2048（`PendingSet` 8192 槽），并行提交仅在批规模 `n >= 64` 且 `nodes >= 1024` 时启用，自适应分块并在 `PublishCommitPass` / `Flush` 自旋 128 次后 `SwitchToThread()` 避免后台竞争下互相饿死。11 段代码指纹在 `kParallelCommitCode` 与 `tests/object_update_mt_sig_audit.py` 校验，离线对真 `EDF.dll` 逐位比对通过（`tests/object_update_mt_test.cpp::ParallelDetachedCommit`）。
+
+### 6.2 无副作用延迟删除放行（`kDeleteNoopCode`）
+
+`0x118A1B0(src)` 在检查 `src[0x18] & 4` 后先调 `src->vtable[8]`（`+0x40`），随后经 `0x1195E80` 与 `0x11975A0 → 0x11905F0` 把 `src` 的强引用 `shared_ptr` 推入 `System+0x3C0` 帧末延迟销毁表（本函数内不会触发析构），最后遍历 `src+0x48` 子对象列表递归调 `0x118A1B0`（每个子对象重新过 `Gate::kDelete`）。`ParticleObject`、`LineParticleObject`、`Decal_Splash*`、`Decal_BulletMark`、`MuzzleFlash02`、`AcidBullet01`、`SolidBullet01`、`ModelDebris` 等高频短命对象的 `vslot 8` 均为 `0x125690`（`ret 0`），而 `GiantAnt` / `AssultSoldier` 等 `GameObjectBase` 派生类为非空的 `0x54A290`。校验 5 段指纹（`kDeleteNoopCode`）通过后，`Gate::kDelete` 对 `vslot 8 == 0x125690` 直接放行，避免粒子/贴花/弹丸销毁把同帧千级对象更新打碎成十余次中途 flush。

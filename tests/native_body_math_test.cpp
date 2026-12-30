@@ -932,6 +932,75 @@ bool OcclusionQueryCases() {
     return edf::At<LONG>(renderer,0x29F0)==0;
 }
 
+bool PropMapAndFastPathsCases() {
+    // 1. Differential test of LookupPropMap + PropHasBit + PropDataAt + StockBodyValid against real EDF.dll
+    //    0xE3E770, 0xDAC070, 0xDAB360, and 0xDAC200.
+    constexpr int kMod=15;   // 16 slots
+    struct Pair { std::uint16_t key; std::uint16_t pad[3]; const void* val; };
+    static_assert(sizeof(Pair)==16);
+    Pair mapMem[kMod+1]{};
+    for(auto& p:mapMem)p.key=0xFFFFu;
+
+    alignas(16) std::uint32_t bits[4]{0xA5A55A5Au,0x12345678u,0x00FF00FFu,0x80000001u};
+    alignas(16) std::uint64_t values[128]{};
+    for(std::uint64_t i=0;i<128;++i)values[i]=0x10000000ull+i*17ull;
+    struct FakeProp { void* vt; const std::uint32_t* bits; std::uint64_t pad; std::uint32_t cap; std::uint32_t pad2; const void* data; };
+    static_assert(offsetof(FakeProp,bits)==8 && offsetof(FakeProp,cap)==0x18 && offsetof(FakeProp,data)==0x20);
+    FakeProp props[6]{};
+    const std::uint16_t keys[6]{0,2,5,9,0x8000,0x8001};
+    for(int k=0;k<6;++k) {
+        props[k]={nullptr,bits,0,120,0,values};
+        std::uint32_t slot=_byteswap_ulong(static_cast<std::uint32_t>(keys[k])*0x9E3779B1u)&static_cast<std::uint32_t>(kMod);
+        while(mapMem[slot].key!=0xFFFFu)slot=(slot+1u)&static_cast<std::uint32_t>(kMod);
+        mapMem[slot].key=keys[k];
+        mapMem[slot].val=&props[k];
+    }
+
+    alignas(16) unsigned char bodyArr[128*0xB0]{};
+    for(unsigned i=0;i<128;++i) {
+        auto* const b=bodyArr+static_cast<std::size_t>(i)*0xB0;
+        const std::uint32_t id=0x03000000u|i;
+        edf::Put(b,0x50,id);
+        b[0x54]=(i%3==0) ? 0u : ((i&1u) ? 1u : 2u);
+    }
+    alignas(16) unsigned char reader[0x100]{};
+    const void* const stockVt=image+kStockReaderVtable;
+    edf::Put(reader,0,stockVt);
+    edf::Put(reader,0x18,bodyArr);
+    edf::Put(reader,0x20,128);
+    edf::Put(reader,0xB8,mapMem);
+    edf::Put(reader,0xC0,6);
+    edf::Put(reader,0xC4,kMod);
+
+    const auto stockValid=reinterpret_cast<StockValidFn>(image+0xDAC200);
+    const auto stockHas=reinterpret_cast<StockHasPropFn>(image+0xDAC070);
+    const auto stockGet=reinterpret_cast<StockGetPropFn>(image+0xDAB360);
+    for(unsigned i=0;i<140;++i) {
+        const std::uint32_t id=(i%5==0 ? 0x04000000u : 0x03000000u)|i;
+        if((stockValid(reader,id)!=0)!=StockBodyValid(reader,id))return false;
+        for(std::uint16_t key:{std::uint16_t{0},std::uint16_t{2},std::uint16_t{5},std::uint16_t{7},
+                               std::uint16_t{9},std::uint16_t{0x8000},std::uint16_t{0x8001}}) {
+            if(stockHas(reader,id,key)!=ReaderHasProp(reader,id,key))return false;
+            if(stockGet(reader,id,key,8)!=ReaderGetProp8(reader,id,key))return false;
+        }
+    }
+    if(StockBodyValid(reader,0x03FFFFFFu))return false;
+
+    // 1b. In-place value replacement (hknpWorld growing a property buffer while reader/elem/count/mod stay unchanged).
+    alignas(16) std::uint64_t values2[128]{};
+    values2[1]=0xDEADFACECAFE1234ull;
+    FakeProp propNew{nullptr,bits,0,120,0,values2};
+    for(auto& entry:mapMem)if(entry.key==0x8001u){entry.val=&propNew;break;}
+    if(ReaderGetProp8(reader,0x03000001u,0x8001u)!=stockGet(reader,0x03000001u,0x8001u,8) ||
+       ReaderGetProp8(reader,0x03000001u,0x8001u)!=&values2[1])return false;
+
+    // 2. Verify vtable slot 0x179E128 was redirected to BulletCollectorAddBodyFast and 0x6DAC10 patched to jump.
+    if(*reinterpret_cast<void* const*>(image+kBulletAddBodySlot)!=reinterpret_cast<const void*>(&BulletCollectorAddBodyFast))
+        return false;
+    if(image[kClingContactFn]!=0xE9)return false;
+    return true;
+}
+
 }
 
 int main(int argc,char** argv) {
@@ -989,6 +1058,10 @@ int main(int argc,char** argv) {
         std::puts("FAIL: occlusion query fast path flush/wait policy mismatch");
         return 1;
     }
-    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone and occlusion query ok");
+    if(!PropMapAndFastPathsCases()) {
+        std::puts("FAIL: bullet collector / cling property fast path mismatch");
+        return 1;
+    }
+    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone, occlusion query, bullet collector and cling ok");
     return 0;
 }

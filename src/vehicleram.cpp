@@ -315,7 +315,8 @@ void VehicleRamFrame(unsigned char* v) noexcept {
             cfg.debug && ms-r->missLogAt>=kMissLogMs};
     for(int i=0;i<p->count;++i)
         if(r->parts[i].moving)sc.bounds.Include(r->parts[i].at,p->parts[i].box,kBodyPad);
-    VisitEnemies(v,&SeeEnemy,&sc);
+    if(sc.bounds.usable)VisitEnemiesInBox(v,sc.bounds.lo[0],sc.bounds.lo[2],sc.bounds.hi[0],sc.bounds.hi[2],&SeeEnemy,&sc);
+    else VisitEnemies(v,&SeeEnemy,&sc);
     for(int i=0;i<sc.count;++i)Strike(v,*r,sc.found[i],ms);
     if(!sc.count)LogMiss(v,*r,sc,ms);
 }

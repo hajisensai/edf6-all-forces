@@ -8,6 +8,9 @@
 //  6. Motion-property deduplication compares only an index of the shared (flag 0) entries.
 //  7. Lock-on cone test (0x22DF30) skips the redundant 4x4 stack transpose and avoids atan2f on out-of-cone enemies.
 //  8. Umbra occlusion query read (0x1631790) polls with D3D11_ASYNC_GETDATA_DONOTFLUSH first, avoiding per-query flushes.
+//  9. Bullet broadphase collector (0x232AA0) caches RTTI vtable casts, skips atomic weak_ptr lock when owner!=target,
+//     and inlines stock hknpWorld body-property lookups.
+// 10. Cling contact callback (0x6DAC10) deduplicates the double 0x11AD2E0 lookup and inlines stock hknpWorld property reads.
 #include "native_body_math.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -738,6 +741,362 @@ bool InstallOcclusionQueryFastPath() noexcept {
     return edf::RedirectCall(image+kOcclQueryCall,image+kOcclQueryFn,
                              reinterpret_cast<void*>(&ReadOcclusionQueryFast),changed) && changed;
 }
+
+// ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
+constexpr unsigned kStockReaderVtable=0x18BC9C0;
+constexpr unsigned kPhysicsSystemGlobal=0x20B2958,kTeamRelationGlobal=0x20B2978;
+constexpr unsigned kBulletAddBodySlot=0x179E128,kBulletAddBodyFn=0x232AA0,kBulletAddBodyEnd=0x232E72;
+constexpr unsigned kBulletAddBodyBase=0x109DA0,kBulletBarrierCheck=0x22E800,kBulletDistThresh=0x17659F8;
+constexpr unsigned kRtDynamicCastFn=0x12DA7AA;
+constexpr unsigned kRttiSceneObj=0x2006450,kRttiGameObj=0x2006400,kRttiHumanBase=0x2016A98;
+constexpr unsigned kClingContactFn=0x6DAC10,kClingContactEnd=0x6DAE4E;
+constexpr unsigned kClingGetManifold=0xDD2480,kClingNormal=0x11BADB0,kClingPoint=0x11BADF0,kClingDiscard=0xD6A2F0;
+
+using StockValidFn=int(__fastcall*)(const void*,std::uint32_t);
+using StockHasPropFn=bool(__fastcall*)(const void*,std::uint32_t,std::uint16_t);
+using StockGetPropFn=const void*(__fastcall*)(const void*,std::uint32_t,std::uint16_t,std::size_t);
+using RtDynamicCastFn=void*(__cdecl*)(void*,std::int32_t,void*,void*,std::int32_t);
+
+// Live lookup into hknpWorld's hkPointerMap (0xE3E770) with a thread-local slot-offset hint.
+// Never caches the value pointer itself: hknpWorld can replace a property buffer pointer in-place
+// inside `elem` when body properties grow while (reader, elem, numElems, hashMod) stay unchanged.
+inline const unsigned char* LookupPropLive(const unsigned char* reader,std::uint16_t key,std::size_t& hintOff) noexcept {
+    const auto* const elem=edf::At<const unsigned char*>(reader,0xB8);
+    const int hashMod=edf::At<int>(reader,0xC4);
+    if(hashMod<=0 || !elem)return nullptr;
+    const std::uint32_t mod=static_cast<std::uint32_t>(hashMod);
+    const std::size_t off=hintOff;
+    if((off>>4)<=mod && edf::At<std::uint16_t>(elem,off)==key)
+        return edf::At<const unsigned char*>(elem,off+8u);
+    const std::uint32_t h=static_cast<std::uint32_t>(key)*0x9E3779B1u;
+    std::uint32_t slot=_byteswap_ulong(h)&mod;
+    for(;;) {
+        const std::size_t curOff=static_cast<std::size_t>(slot)*16u;
+        const std::uint16_t cur=edf::At<std::uint16_t>(elem,curOff);
+        if(cur==0xFFFFu)return nullptr;
+        if(cur==key){hintOff=curOff;return edf::At<const unsigned char*>(elem,curOff+8u);}
+        slot=(slot+1u)&mod;
+    }
+}
+
+struct ThreadPropHints {
+    std::size_t off0=0,off2=0,off5=0,off9=0,off8000=0,off8001=0,offOther=0;
+    const unsigned char* Get(const unsigned char* reader,std::uint16_t key) noexcept {
+        switch(key) {
+        case 0: return LookupPropLive(reader,key,off0);
+        case 2: return LookupPropLive(reader,key,off2);
+        case 5: return LookupPropLive(reader,key,off5);
+        case 9: return LookupPropLive(reader,key,off9);
+        case 0x8000: return LookupPropLive(reader,key,off8000);
+        case 0x8001: return LookupPropLive(reader,key,off8001);
+        default: return LookupPropLive(reader,key,offOther);
+        }
+    }
+};
+thread_local ThreadPropHints propHints;
+
+inline bool PropHasBit(const unsigned char* prop,std::uint32_t bodyId) noexcept {
+    if(!prop)return false;
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    if(idx>=edf::At<std::uint32_t>(prop,0x18))return false;
+    const auto* const bits=edf::At<const std::uint32_t*>(prop,8);
+    return ((bits[idx>>5]>>(idx&31u))&1u)!=0u;
+}
+inline const void* PropDataAt(const unsigned char* prop,std::uint32_t bodyId,std::size_t elemSize) noexcept {
+    if(!PropHasBit(prop,bodyId))return nullptr;
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    return edf::At<const unsigned char*>(prop,0x20)+static_cast<std::size_t>(idx)*elemSize;
+}
+inline bool StockBodyValid(const unsigned char* reader,std::uint32_t bodyId) noexcept {
+    const std::uint32_t idx=bodyId&0xFFFFFFu;
+    if(idx==0xFFFFFFu || idx>=edf::At<std::uint32_t>(reader,0x20))return false;
+    const auto* const bodies=edf::At<const unsigned char*>(reader,0x18);
+    const auto* const b=bodies+static_cast<std::size_t>(idx)*0xB0;
+    return (b[0x54]&3u)!=0u && edf::At<std::uint32_t>(b,0x50)==bodyId;
+}
+inline const unsigned char* StockBodyWrapper(const unsigned char* world,std::uint32_t bodyId) noexcept {
+    const auto* const hknp=edf::At<const unsigned char*>(world,0x58);
+    const auto* const reader=hknp+0x20;
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable) {
+        if(!StockBodyValid(reader,bodyId))return nullptr;
+        const auto* const slot=PropDataAt(propHints.Get(reader,0x8001),bodyId,8);
+        return slot ? edf::At<const unsigned char*>(slot,0) : nullptr;
+    }
+    const auto* const vt=edf::At<void* const*>(reader,0);
+    if(!reinterpret_cast<StockValidFn>(vt[0x68/8])(reader,bodyId))return nullptr;
+    const auto* const slot=reinterpret_cast<StockGetPropFn>(vt[0xE8/8])(reader,bodyId,0x8001,8);
+    return slot ? edf::At<const unsigned char*>(slot,0) : nullptr;
+}
+inline bool ReaderHasProp(const unsigned char* reader,std::uint32_t bodyId,std::uint16_t key) noexcept {
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable)
+        return PropHasBit(propHints.Get(reader,key),bodyId);
+    return reinterpret_cast<StockHasPropFn>(edf::At<void* const*>(reader,0)[0xE0/8])(reader,bodyId,key);
+}
+inline const void* ReaderGetProp8(const unsigned char* reader,std::uint32_t bodyId,std::uint16_t key) noexcept {
+    if(edf::At<const void*>(reader,0)==image+kStockReaderVtable)
+        return PropDataAt(propHints.Get(reader,key),bodyId,8);
+    return reinterpret_cast<StockGetPropFn>(edf::At<void* const*>(reader,0)[0xE8/8])(reader,bodyId,key,8);
+}
+
+// Lock-free direct-mapped vtable -> dynamic_cast offset cache (1024 slots).
+// State encoding: 0=empty, 1=writing, otherwise published vtable pointer (always >= 0x10000).
+struct VtableCastCache {
+    static constexpr unsigned kSlots=1024,kMask=kSlots-1;
+    struct Entry {
+        std::atomic<std::uintptr_t> vt{0};
+        std::int32_t delta=0;
+        std::uint8_t ok=0;
+    };
+    Entry entries[kSlots]{};
+
+    static unsigned Slot(std::uintptr_t vt) noexcept {
+        return static_cast<unsigned>(((vt>>3)*0x9E3779B97F4A7C15ull)>>54)&kMask;
+    }
+    unsigned char* Cast(void* obj,unsigned srcRtti,unsigned dstRtti) noexcept {
+        if(!obj)return nullptr;
+        const auto vt=edf::At<std::uintptr_t>(obj,0);
+        if(vt>=0x10000u) {
+            Entry& e=entries[Slot(vt)];
+            const std::uintptr_t cur=e.vt.load(std::memory_order_acquire);
+            if(cur==vt)return e.ok ? static_cast<unsigned char*>(obj)+e.delta : nullptr;
+            void* const res=reinterpret_cast<RtDynamicCastFn>(image+kRtDynamicCastFn)(
+                obj,0,image+srcRtti,image+dstRtti,0);
+            if(cur==0) {
+                std::uintptr_t expect=0;
+                if(e.vt.compare_exchange_strong(expect,1u,std::memory_order_acq_rel)) {
+                    if(res) {
+                        const auto diff=reinterpret_cast<std::intptr_t>(res)-reinterpret_cast<std::intptr_t>(obj);
+                        if(diff>=INT32_MIN && diff<=INT32_MAX) {
+                            e.delta=static_cast<std::int32_t>(diff);
+                            e.ok=1;
+                            e.vt.store(vt,std::memory_order_release);
+                        } else {
+                            e.vt.store(0,std::memory_order_release);
+                        }
+                    } else {
+                        e.delta=0;
+                        e.ok=0;
+                        e.vt.store(vt,std::memory_order_release);
+                    }
+                }
+            }
+            return static_cast<unsigned char*>(res);
+        }
+        return static_cast<unsigned char*>(reinterpret_cast<RtDynamicCastFn>(image+kRtDynamicCastFn)(
+            obj,0,image+srcRtti,image+dstRtti,0));
+    }
+};
+VtableCastCache castGameObj,castHumanBase;
+
+bool StockReaderFingerprintsMatch() noexcept {
+    return NativeCodeMatches(0xDAC200,0xDAC234,0x52B86E4E8BFBCCCEull) &&
+           NativeCodeMatches(0xDAC070,0xDAC0DA,0xDC698D936C4A35F6ull) &&
+           NativeCodeMatches(0xDAB360,0xDAB3F9,0xD1E1A4A52F786C96ull) &&
+           NativeCodeMatches(0xE3E770,0xE3E7E1,0x44DF076A08030DF3ull) &&
+           NativeCodeMatches(0x108200,0x108259,0x0C133FEE72185680ull) &&
+           NativeCodeMatches(0x11AD2E0,0x11AD340,0xD69F3A18130C4667ull);
+}
+
+// 9. Bullet_Collector_AddBody fast path (0x232AA0): exact logic with cached RTTI casts, zero-atomic owner fast-reject,
+//    and inlined stock hknpWorld property lookups.
+void __fastcall BulletCollectorAddBodyFast(void* collector,std::uint32_t bodyId) {
+    const auto* const core=edf::At<const unsigned char*>(collector,0x88);
+    const auto* const sys=edf::At<const unsigned char*>(image,kPhysicsSystemGlobal);
+    const auto* const bodyObj=StockBodyWrapper(sys+0x10,bodyId);
+    if(!bodyObj) {
+        reinterpret_cast<void(__fastcall*)(void*,std::uint32_t)>(image+kBulletAddBodyFn)(collector,bodyId);
+        return;
+    }
+    const auto* const w2=edf::At<const unsigned char*>(bodyObj,0x100);
+    const auto* const reader2=edf::At<const unsigned char*>(w2,0x58)+0x20;
+    const std::uint32_t id2=edf::At<std::uint32_t>(bodyObj,0xF0);
+    const auto* const objSlot=ReaderGetProp8(reader2,id2,0);
+    void* const sceneObj=objSlot ? edf::At<void*>(objSlot,0) : nullptr;
+    unsigned char* gameObj=nullptr;
+    if(sceneObj) {
+        gameObj=castGameObj.Cast(sceneObj,kRttiSceneObj,kRttiGameObj);
+        if(!(core[0xAF4]&0x80u)) {
+            if(edf::At<const void*>(core,0x9A8)==sceneObj) {
+                auto* const ctrl=edf::At<unsigned char*>(core,0x9B0);
+                if(ctrl) {
+                    auto* const uses=reinterpret_cast<volatile LONG*>(ctrl+8);
+                    LONG cur=*uses;
+                    while(cur!=0) {
+                        const LONG prev=_InterlockedCompareExchange(uses,cur+1,cur);
+                        if(prev==cur) {
+                            const bool same=edf::At<const void*>(core,0x9A8)==sceneObj;
+                            if(_InterlockedDecrement(uses)==0) {
+                                using Vfn=void(__fastcall*)(void*);
+                                edf::At<Vfn>(edf::At<const void*>(ctrl,0),0)(ctrl);
+                                if(_InterlockedDecrement(reinterpret_cast<volatile LONG*>(ctrl+0xC))==0)
+                                    edf::At<Vfn>(edf::At<const void*>(ctrl,0),8)(ctrl);
+                            }
+                            if(same)return;
+                            break;
+                        }
+                        cur=prev;
+                    }
+                }
+            }
+        }
+        if((edf::At<std::uint32_t>(core,0xAF4)&0x1000u)!=0u && gameObj && gameObj[0x2E8]!=0u)return;
+    }
+    const bool hasProp2=ReaderHasProp(reader2,id2,2);
+    bool skipTeam=false;
+    if(!hasProp2) {
+        const std::uint64_t val=reinterpret_cast<std::uintptr_t>(sceneObj);
+        std::uint64_t h=0xCBF29CE484222325ull;
+        for(unsigned shift=0;shift<64;shift+=8)h=(h^((val>>shift)&0xFFu))*0x100000001B3ull;
+        const std::uint64_t bucket=h&edf::At<std::uint64_t>(core,0x7F0);
+        const auto* const end=edf::At<const unsigned char*>(core,0x7C8);
+        const auto* const vec=edf::At<const unsigned char* const*>(core,0x7D8);
+        const auto* node=vec[bucket*2u+1u];
+        if(node!=end) {
+            const auto* const last=vec[bucket*2u];
+            bool found=false;
+            for(;;) {
+                if(edf::At<const void*>(node,0x10)==sceneObj){found=true;break;}
+                if(node==last)break;
+                node=edf::At<const unsigned char*>(node,8);
+            }
+            if(found) {
+                if(gameObj)return;
+                skipTeam=true;
+            }
+        }
+    }
+    if(!skipTeam && gameObj && (core[0xA27]!=0u || core[0xA28]!=0u)) {
+        const int targetTeam=edf::At<int>(gameObj,0x314);
+        const int bulletTeam=edf::At<int>(core,0xA00);
+        if(targetTeam!=-1 && bulletTeam!=-1) {
+            const auto* const relMgr=edf::At<const unsigned char*>(image,kTeamRelationGlobal);
+            const auto* const rows=edf::At<const unsigned char*>(relMgr,0x38);
+            const auto* const row=edf::At<const int*>(rows,static_cast<std::size_t>(targetTeam)*0x38u+0x18u);
+            if(row[bulletTeam]==1) {
+                if(core[0xA29]!=0u)return;
+                if((edf::At<std::uint32_t>(gameObj,0x380)&0x100000u)==0u)return;
+            }
+        }
+    }
+    if(core[0xA2A]!=0u && gameObj && castHumanBase.Cast(gameObj,kRttiGameObj,kRttiHumanBase)!=nullptr)return;
+    if(edf::At<float>(core,0x788)>edf::At<float>(image,kBulletDistThresh) && ReaderHasProp(reader2,id2,5))return;
+    if(edf::At<int>(core,0xB04)==3 && ReaderHasProp(reader2,id2,9))return;
+    if(hasProp2) {
+        const auto* const p2=ReaderGetProp8(reader2,id2,2);
+        if(p2) {
+            using BarrierFn=bool(__fastcall*)(const void*,int);
+            if(!reinterpret_cast<BarrierFn>(image+kBulletBarrierCheck)(edf::At<const void*>(p2,0),edf::At<int>(core,0xA00)))
+                return;
+        }
+    }
+    reinterpret_cast<void(__fastcall*)(void*,std::uint32_t)>(image+kBulletAddBodyBase)(collector,bodyId);
+}
+
+bool InstallBulletCollectorFastPath() noexcept {
+    if(!StockReaderFingerprintsMatch())return false;
+    if(!NativeCodeMatches(kBulletAddBodyFn,kBulletAddBodyEnd,0x98F30590651A01B4ull))return false;
+    auto** const slot=reinterpret_cast<void**>(image+kBulletAddBodySlot);
+    if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBulletAddBodyFn)return false;
+    return edf::PatchVtableSlot(slot,image+kBulletAddBodyFn,reinterpret_cast<void*>(&BulletCollectorAddBodyFast));
+}
+
+// 10. CharacterControl_Cling contact callback (0x6DAC10): deduplicates the double 0x11AD2E0 lookup and inlines
+//     stock hknpWorld property reads inside Havok's serial PostCollide critical path.
+void __fastcall ClingContactFast(unsigned char* ctrl,unsigned char* info,unsigned char* event) noexcept {
+    auto* const p20=edf::At<unsigned char*>(event,0x20);
+    if(p20) {
+        const std::uint16_t old=edf::At<std::uint16_t>(p20,0x3E);
+        const std::uint16_t hi=static_cast<std::uint8_t>((((old>>4)&0xFEu)|6u)<<4);
+        const std::uint16_t updated=static_cast<std::uint16_t>((old&0xFF1Fu)|hi);
+        edf::Put(p20,0x3E,updated);
+    }
+    const auto* const sys=edf::At<const unsigned char*>(image,kPhysicsSystemGlobal);
+    const std::uint32_t otherId=edf::At<std::uint32_t>(event,edf::At<int>(info,0x20)==0 ? 8u : 0xCu);
+    const auto* const bodyObj=StockBodyWrapper(sys+0x10,otherId);
+    if(!bodyObj || bodyObj[0x28]!=0u)return;
+    const std::uint8_t evType=event[0x10];
+    if(evType==0u || (evType>2u && evType!=4u))return;
+
+    alignas(16) unsigned char manifoldBuf[0x80];
+    using ManifoldFn=void*(__fastcall*)(unsigned char*,void*,void*);
+    void* const manifold=reinterpret_cast<ManifoldFn>(image+kClingGetManifold)(event,edf::At<void*>(info,0),manifoldBuf);
+
+    const auto* const w2=edf::At<const unsigned char*>(bodyObj,0x100);
+    const auto* const reader2=edf::At<const unsigned char*>(w2,0x58)+0x20;
+    bool skip=ReaderHasProp(reader2,edf::At<std::uint32_t>(bodyObj,0xF0),0x8000);
+
+    alignas(16) float normal[4];
+    using NormalFn=void(__fastcall*)(float*,unsigned char*,void*);
+    reinterpret_cast<NormalFn>(image+kClingNormal)(normal,info,manifold);
+
+    auto* const filter=ctrl+0xC0;
+    const auto* const fvt=edf::At<void* const*>(filter,0);
+    using FilterOnFn=bool(__fastcall*)(void*);
+    using FilterCheckFn=bool(__fastcall*)(void*,const void*,const float*);
+    if(reinterpret_cast<FilterOnFn>(fvt[0x28/8])(filter) &&
+       !reinterpret_cast<FilterCheckFn>(fvt[0x08/8])(filter,bodyObj,normal))
+        skip=true;
+
+    auto* const cb=edf::At<unsigned char*>(ctrl,0x100);
+    if(cb) {
+        alignas(16) float pt[4];
+        using PointFn=void(__fastcall*)(float*,void*);
+        reinterpret_cast<PointFn>(image+kClingPoint)(pt,manifold);
+        struct alignas(16) CbArg {
+            std::uint32_t bodyId;
+            std::uint32_t pad;
+            unsigned char* event;
+            void* manifold;
+            std::uint64_t pad2;
+            float point[4];
+        };
+        static_assert(offsetof(CbArg,event)==8 && offsetof(CbArg,manifold)==0x10 && offsetof(CbArg,point)==0x20);
+        CbArg arg{};
+        arg.bodyId=edf::At<std::uint32_t>(event,edf::At<int>(info,0x20)==0 ? 8u : 0xCu);
+        arg.event=event;
+        arg.manifold=manifold;
+        std::memcpy(arg.point,pt,sizeof(pt));
+        using CbFn=int(__fastcall*)(void*,const CbArg*);
+        const int res=reinterpret_cast<CbFn>(edf::At<void* const*>(cb,0)[0x20/8])(cb,&arg);
+        if(res==1)return;
+        if(res==2) {
+            auto* const m20=edf::At<unsigned char*>(event,0x20);
+            if(m20) {
+                const auto addr=static_cast<std::uintptr_t>(edf::At<std::uint16_t>(m20,0x28))+
+                                edf::At<std::uintptr_t>(m20,0x20);
+                if(addr)reinterpret_cast<void(__fastcall*)(std::uintptr_t)>(image+kClingDiscard)(addr);
+            }
+            return;
+        }
+    }
+    if(!skip) {
+        const __m128 cur=_mm_loadu_ps(reinterpret_cast<const float*>(ctrl+0x90));
+        const __m128 sum=_mm_add_ps(cur,_mm_load_ps(normal));
+        const __m128 keepW=_mm_load_ss(reinterpret_cast<const float*>(ctrl+0x9C));
+        __m128 out=_mm_shuffle_ps(sum,sum,0x93);
+        out=_mm_move_ss(out,keepW);
+        out=_mm_shuffle_ps(out,out,0x39);
+        _mm_storeu_ps(reinterpret_cast<float*>(ctrl+0x90),out);
+        ctrl[0x73]=1;
+    }
+}
+
+bool InstallClingContactFastPath() noexcept {
+    if(!StockReaderFingerprintsMatch())return false;
+    if(!NativeCodeMatches(kClingContactFn,kClingContactEnd,0x74E3E20511FAC3BAull))return false;
+    constexpr unsigned char kPrologue[5]{0x40,0x53,0x55,0x56,0x57};
+    auto* const site=image+kClingContactFn;
+    if(!edf::Readable(site,sizeof(kPrologue)) || std::memcmp(site,kPrologue,sizeof(kPrologue))!=0)return false;
+    auto* const thunk=edf::AllocateNearThunk(site,reinterpret_cast<void*>(&ClingContactFast));
+    if(!thunk)return false;
+    const auto delta=reinterpret_cast<std::intptr_t>(thunk)-reinterpret_cast<std::intptr_t>(site+5);
+    if(delta<INT32_MIN || delta>INT32_MAX){VirtualFree(thunk,0,MEM_RELEASE);return false;}
+    unsigned char jmp[5]{0xE9,0,0,0,0};
+    const auto rel=static_cast<std::int32_t>(delta);
+    std::memcpy(jmp+1,&rel,4);
+    if(!edf::PatchCode(site,kPrologue,jmp,sizeof(jmp))){VirtualFree(thunk,0,MEM_RELEASE);return false;}
+    return true;
+}
 }
 
 unsigned InstallNativeBodyMath() noexcept {
@@ -751,6 +1110,8 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallEarlyProxyBodyPrefetch();
     installed+=InstallLockConeFastPath();
     installed+=InstallOcclusionQueryFastPath();
+    installed+=InstallBulletCollectorFastPath();
+    installed+=InstallClingContactFastPath();
     return installed;
 }
 }

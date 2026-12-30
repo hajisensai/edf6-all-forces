@@ -128,8 +128,11 @@ template<class T> inline T Rd(const void* p,std::size_t off) noexcept { T v;std:
 struct Sweep {
     double lo[3],hi[3];        // the swept box: min(from, to) - e .. max(from, to) + e
     float flo[3],fhi[3];       // the same rounded outward to floats: the first, cheap test
+    float finv[3],fseLo[3],fseHi[3],fslack[3];   // conservative float slab pre-filter (never rejects what Exact keeps)
     double s[3],inv[3];
     bool flat[3];
+    bool fslab[3];
+    bool anyFslab;
     double e;
     // Take the inputs before the native cast. It can run nested casts and
     // modify the passed arrays, and many casts never expand a single group.
@@ -150,6 +153,7 @@ struct Sweep {
     };
     void Prepare(const Input& in) noexcept {
         e=in.radius;
+        anyFslab=false;
         for(int k=0;k<3;++k) {
             const double a=in.from[k],b=in.to[k];
             lo[k]=(a<b ? a : b)-e;hi[k]=(a>b ? a : b)+e;
@@ -161,6 +165,21 @@ struct Sweep {
             if(static_cast<double>(flo[k])>lo[k])flo[k]=std::nextafter(flo[k],-std::numeric_limits<float>::infinity());
             fhi[k]=static_cast<float>(hi[k]);
             if(static_cast<double>(fhi[k])<hi[k])fhi[k]=std::nextafter(fhi[k],std::numeric_limits<float>::infinity());
+            fslab[k]=false;finv[k]=fseLo[k]=fseHi[k]=fslack[k]=0.0f;
+            if(!flat[k]) {
+                const double absA=std::fabs(a),absB=std::fabs(b);
+                const double span=(absA>absB ? absA : absB)+e;
+                const double err=16.0*1.1920929e-7*span*std::fabs(inv[k]);
+                const float fi=static_cast<float>(inv[k]);
+                if(std::isfinite(err) && err<0.05 && std::isfinite(fi) && fi!=0.0f) {
+                    fslab[k]=true;
+                    anyFslab=true;
+                    finv[k]=fi;
+                    fseLo[k]=static_cast<float>(a+e);
+                    fseHi[k]=static_cast<float>(a-e);
+                    fslack[k]=static_cast<float>(err)+1.0e-5f;
+                }
+            }
         }
     }
     bool Set(const float from[3],const float to[3],const float extent[3]) noexcept {
@@ -251,6 +270,11 @@ static_assert(sizeof(FlatNode)==24);
 // rows of `stride` floats (lo x, lo y, lo z, hi x, hi y, hi z; the active count rounded up to 4, the pad lanes lo +inf,
 // hi -inf: no sweep touches them), plus the union box of all active parts inline in the slot for a one-check group
 // reject. All variable-sized arrays live in a single contiguous 16-byte-aligned buffer to minimize cache misses.
+bool AvxSupported() noexcept;
+unsigned CutAvxChunk(const Sweep& sw,const float* b,unsigned stride,unsigned active,unsigned& at,
+                     unsigned* outIdx,unsigned maxOut) noexcept;
+
+// Reserve single contiguous 32-byte-aligned storage for recs, ids, and 8-wide SoA boxes.
 struct FlatGroup {
     const unsigned char* group=nullptr;
     const unsigned char* head=nullptr;
@@ -258,12 +282,13 @@ struct FlatGroup {
     float groupLo[3]{},groupHi[3]{};   // union AABB of all active parts (inline in the slot header)
     FlatNode* recs=nullptr;            // nodeCount entries (live-list verification stream)
     unsigned* ids=nullptr;             // active entries (active part body ids)
-    float* box=nullptr;                // 6 * stride floats, 16-byte aligned (SoA boxes)
+    float* box=nullptr;                // 6 * stride floats, 32-byte aligned (SoA boxes)
     unsigned char* buf=nullptr;        // single contiguous owning allocation backing recs, ids, box
     std::size_t bufCap=0;
     // SweepIndex: the group's list write counter when the copy was made (groupStamps: a write through one of the
     // list's writers, or of a part's on byte by the ragdoll, since makes it stale).
     unsigned stamp=0;
+    unsigned long long globalWrites=0;
 
     FlatGroup() noexcept=default;
     ~FlatGroup() { _aligned_free(buf); }
@@ -288,20 +313,17 @@ struct FlatGroup {
         return true;
     }
 
-    // Reserve single contiguous 16-byte-aligned storage and populate recs, ids, SoA boxes, and inline union AABB.
-    // Returns false on allocation failure.
-    bool Build(const std::vector<FlatNode>& inRecs,const std::vector<BoxEntry>& boxes) noexcept {
-        const std::size_t n=inRecs.size();
-        const std::size_t act=boxes.size();
-        const std::size_t st=(act+3u)&~std::size_t{3};
+    // Reserve 32-byte-aligned storage for `n` nodes and `act` active parts (8-wide padded SoA boxes).
+    bool Prepare(std::size_t n,std::size_t act) noexcept {
+        const std::size_t st=(act+7u)&~std::size_t{7};
         const std::size_t recsBytes=n*sizeof(FlatNode);
         const std::size_t idsOff=(recsBytes+3u)&~std::size_t{3};
         const std::size_t idsBytes=act*sizeof(unsigned);
-        const std::size_t boxOff=(idsOff+idsBytes+15u)&~std::size_t{15};
+        const std::size_t boxOff=(idsOff+idsBytes+31u)&~std::size_t{31};
         const std::size_t total=boxOff+st*6*sizeof(float);
         if(total>bufCap) {
             const std::size_t alloc=total<256 ? 256 : total;
-            auto* const mem=static_cast<unsigned char*>(_aligned_malloc(alloc,16));
+            auto* const mem=static_cast<unsigned char*>(_aligned_malloc(alloc,32));
             if(!mem)return false;
             _aligned_free(buf);
             buf=mem;
@@ -313,15 +335,17 @@ struct FlatGroup {
         recs=n ? reinterpret_cast<FlatNode*>(buf) : nullptr;
         ids=act ? reinterpret_cast<unsigned*>(buf+idsOff) : nullptr;
         box=st ? reinterpret_cast<float*>(buf+boxOff) : nullptr;
-        if(n)std::memcpy(recs,inRecs.data(),recsBytes);
+        return true;
+    }
+
+    // Fill SoA boxes, pad lanes, and inline union AABB from a per-index BoxEntry supplier.
+    template<class BoxAt> void FillBoxes(BoxAt&& boxAt) noexcept {
+        const std::size_t act=active,st=stride;
         const float inf=std::numeric_limits<float>::infinity();
         __m128 lower=_mm_set1_ps(inf),upper=_mm_set1_ps(-inf);
         const __m128 xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
         for(std::size_t i=0;i<act;++i) {
-            const auto& e=boxes[i];
-            ids[i]=e.id;
-            // Fold in source order while converting to the six contiguous
-            // component arrays. The fourth words are integer tags, never floats.
+            const BoxEntry& e=boxAt(i);
             static_assert(sizeof(BoxEntry)==32 && offsetof(BoxEntry,hi)==16);
             __m128 a,b;
             std::memcpy(&a,&e,16);
@@ -337,6 +361,17 @@ struct FlatGroup {
             box[i]=box[st+i]=box[2*st+i]=inf;
             box[3*st+i]=box[4*st+i]=box[5*st+i]=-inf;
         }
+    }
+
+    // Reserve single contiguous 32-byte-aligned storage and populate recs, ids, SoA boxes, and inline union AABB.
+    // Returns false on allocation failure.
+    bool Build(const std::vector<FlatNode>& inRecs,const std::vector<BoxEntry>& boxes) noexcept {
+        const std::size_t n=inRecs.size();
+        const std::size_t act=boxes.size();
+        if(!Prepare(n,act))return false;
+        if(n)std::memcpy(recs,inRecs.data(),n*sizeof(FlatNode));
+        for(std::size_t i=0;i<act;++i)ids[i]=boxes[i].id;
+        FillBoxes([&](std::size_t i) noexcept -> const BoxEntry& { return boxes[i]; });
         return true;
     }
 
@@ -348,8 +383,8 @@ struct FlatGroup {
                 (groupLo[2]<=sw.fhi[2]) & (groupHi[2]>=sw.flo[2]));
     }
 
-    // The active parts the sweep touches, in order, each to `out(id)`; the count kept. Touches' first test (the float
-    // overlap, the same comparisons) 4 boxes at a time, then the double tests on each surviving box.
+    // The active parts the sweep touches, in order, each to `out(id)`; the count kept. Runs 8-wide AVX + conservative
+    // float slab pre-filter when AVX is supported, else 4-wide SSE2, then double Exact() on every surviving box.
     template<class Out> unsigned Cut(const Sweep& sw,Out&& out,bool* groupRejected=nullptr) const {
         if(!GroupTouches(sw)) {
             if(groupRejected && active)*groupRejected=true;
@@ -357,9 +392,22 @@ struct FlatGroup {
         }
         const float* const b=box;
         const std::size_t st=stride;
+        unsigned kept=0;
+        if(AvxSupported()) {
+            unsigned at=0;
+            unsigned cand[64];
+            while(at<stride) {
+                const unsigned n=CutAvxChunk(sw,b,stride,active,at,cand,64);
+                for(unsigned j=0;j<n;++j) {
+                    const unsigned i=cand[j];
+                    const float lo[3]{b[i],b[st+i],b[2*st+i]},hi[3]{b[3*st+i],b[4*st+i],b[5*st+i]};
+                    if(sw.Exact(lo,hi)){out(ids[i]);++kept;}
+                }
+            }
+            return kept;
+        }
         const __m128 flo0=_mm_set1_ps(sw.flo[0]),flo1=_mm_set1_ps(sw.flo[1]),flo2=_mm_set1_ps(sw.flo[2]);
         const __m128 fhi0=_mm_set1_ps(sw.fhi[0]),fhi1=_mm_set1_ps(sw.fhi[1]),fhi2=_mm_set1_ps(sw.fhi[2]);
-        unsigned kept=0;
         for(unsigned at=0;at<stride;at+=4) {
             __m128 m=_mm_and_ps(_mm_cmple_ps(_mm_load_ps(b+at),fhi0),_mm_cmple_ps(flo0,_mm_load_ps(b+3*st+at)));
             m=_mm_and_ps(m,_mm_and_ps(_mm_cmple_ps(_mm_load_ps(b+st+at),fhi1),_mm_cmple_ps(flo1,_mm_load_ps(b+4*st+at))));

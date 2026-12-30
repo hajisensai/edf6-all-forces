@@ -338,10 +338,9 @@ bool PoseModel(const Who& who,const Part& part,const float* d) noexcept {
             continue;
         }
         const std::size_t at=posedBefore.size();
-        posedBefore.insert(posedBefore.end(),pose,pose+floats);
-        // The backup is already an exact copy. Produce the transformed pose directly
-        // into reusable storage before touching the game's array.
-        framerate::MulBonesTo(&posedBefore[at],&posedAfter[at],n,d);
+        posedBefore.resize(at+floats);
+        // Single-pass backup and transform before writing to the game's pose array.
+        framerate::BackupAndMulBones(pose,&posedBefore[at],&posedAfter[at],n,d);
         posedIndex.Set(pose,1);
         posed.push_back(Posed{who,part,insts[i],pose,n,at});
         std::memcpy(pose,&posedAfter[at],floats*sizeof(float));

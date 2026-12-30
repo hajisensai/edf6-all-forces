@@ -164,6 +164,17 @@ int main() {
     bool own=true;
     for(Obj& o:many)own=own && stepobj::ControlOf(o.bytes)==o.ctrl && !stepobj::ControlOf(o.bytes+16);
     Check(own,"5,000 objects: each its own control block, an inner pointer none");
+    {
+        stepobj::Batch batch{};
+        Check(stepobj::BeginBatch(batch) && static_cast<bool>(batch),"BeginBatch opens period snapshot");
+        bool batchOk=true;
+        for(std::size_t i=0;i<5000;++i) {
+            if(i+8<5000)batch.Prefetch(many[i+8].bytes);
+            batchOk=batchOk && batch.ControlOf(many[i].bytes)==many[i].ctrl && !batch.ControlOf(many[i].bytes+16);
+        }
+        stepobj::EndBatch(batch);
+        Check(batchOk && batch.yes==5000 && batch.no==5000,"Batch lookup matches ControlOf and tracks stats");
+    }
     {   // The asks of a frame: a Lookup's cost (bench:4000, 2026-11-28: Lookup ~6 ms a frame of its own, Period ~2.4).
         LARGE_INTEGER f,t0,t1;QueryPerformanceFrequency(&f);
         constexpr int kRounds=40;

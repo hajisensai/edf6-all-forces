@@ -325,6 +325,20 @@ void ChangedGround() {
     crater=true;crew::navchanges::Changed(-2,-2,2,2);Next();
     Check(crew::GroundNavigate(*support,from,to,0.1f,frame*16,next)!=Result::moving && support->count==1 && queries<=4096,
           "new hole drops the support search's obsolete frontier");
+    // Stationary arrival check is cached within 250 ms, but invalidated immediately by local terrain damage.
+    crater=false;crew::navchanges::Reset();
+    auto parked=std::make_unique<RouteState>();
+    const auto veh=crew::GroundVehicleProfile();
+    const float parkedAt[3]={0.5f,0,0};
+    Next();
+    Check(crew::GroundNavigate(*parked,parkedAt,parkedAt,1.0f,frame*16,next,veh)==Result::arrived && queries>0,
+          "initial stationary vehicle arrival queries ground support");
+    Next();
+    Check(crew::GroundNavigate(*parked,parkedAt,parkedAt,1.0f,frame*16,next,veh)==Result::arrived && queries==0,
+          "stationary arrival reuses cached support within 250 ms");
+    crater=true;crew::navchanges::Changed(-2,-2,2,2);Next();
+    Check(crew::GroundNavigate(*parked,parkedAt,parkedAt,1.0f,frame*16,next,veh)==Result::blocked && queries>0,
+          "terrain damage under parked vehicle invalidates cached arrival immediately");
     crater=false;crew::navchanges::Reset();
 }
 // 2026-11-21 (「npc 寻路好像不会绕开载具」): every soldier's route (npcai.cpp MoveTo: RouteHull) goes round the vehicles'

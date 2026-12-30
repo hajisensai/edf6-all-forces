@@ -289,6 +289,65 @@ int main() {
         a.Refresh(&b,9,2,collect);
         Check(a.ok && reads==7,"same step retries after failed read");
     }
+    // Spatial grid VisitBox: exact superset of overlapping root-to-aim segments in registry order.
+    {
+        int badBox=0,boxChecks=0,boxCulled=0,boxHits=0;
+        std::uniform_real_distribution<float> pos(-400.0f,400.0f),off(-5.0f,5.0f);
+        for(int run=0;run<40;++run) {
+            Registry r;
+            Make(r,rng,120,600);
+            for(std::size_t i=0;i<r.objects.size();++i) {
+                float p[3]={pos(rng),pos(rng),pos(rng)};
+                // Exercise normal, wide-offset (boss > 8m), and non-finite roots.
+                if(i%19==0)p[0]=std::numeric_limits<float>::quiet_NaN();
+                std::memcpy(r.objects[i].get()+edf::kPosition,p,12);
+            }
+            // Place most aim points near their object's root so the grid buckets them tightly.
+            for(auto& t:r.targets) {
+                const auto* obj=edf::At<const unsigned char*>(t.get(),kTargetObject);
+                if(!obj)continue;
+                const float* root=reinterpret_cast<const float*>(obj+edf::kPosition);
+                if(!std::isfinite(root[0]))continue;
+                float a[3]={root[0]+off(rng),root[1]+off(rng),root[2]+off(rng)};
+                if(rng()%25==0)a[0]+=40.0f;   // wide root-to-aim span (> kMaxRootOffset)
+                std::memcpy(t.get()+kTargetAim,a,12);
+            }
+            StepPoints sp;
+            sp.Refresh(&r,1,1,[&](auto& out){ Collect(r.head,r.relation,out); return true; });
+            if(run%2)for(auto& o:r.objects)if(rng()%7==0)o[edf::kDead]=1;
+            auto rootOf=[](const void* obj,float* out) noexcept {
+                std::memcpy(out,static_cast<const unsigned char*>(obj)+edf::kPosition,12);
+                return true;
+            };
+            for(int q=0;q<25;++q) {
+                const void* self=r.objects[rng()%r.objects.size()].get();
+                const float cx=pos(rng),cz=pos(rng),half=18.0f;
+                const float x0=cx-half,x1=cx+half,z0=cz-half,z1=cz+half;
+                auto overlaps=[&](const void* obj,const float* aim) noexcept {
+                    const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(obj)+edf::kPosition);
+                    if(!std::isfinite(root[0]+root[1]+root[2]))return true;
+                    const float loX=root[0]<aim[0] ? root[0] : aim[0],hiX=root[0]>aim[0] ? root[0] : aim[0];
+                    const float loZ=root[2]<aim[2] ? root[2] : aim[2],hiZ=root[2]>aim[2] ? root[2] : aim[2];
+                    return !(hiX<x0 || loX>x1 || hiZ<z0 || loZ>z1);
+                };
+                std::vector<Seen> expected,got;
+                Visit(sp.points,self,[&](const void* o,const float* a){
+                    if(overlaps(o,a)){Seen s{o,{}};std::memcpy(s.aim,a,12);expected.push_back(s);}
+                });
+                int visited=0;
+                sp.VisitBox(self,x0,z0,x1,z1,rootOf,[&](const void* o,const float* a){
+                    ++visited;
+                    if(overlaps(o,a)){Seen s{o,{}};std::memcpy(s.aim,a,12);got.push_back(s);}
+                });
+                badBox+=!Same(expected,got);
+                ++boxChecks;
+                boxHits+=static_cast<int>(expected.size());
+                if(visited<static_cast<int>(sp.points.size())/2)++boxCulled;
+            }
+        }
+        Check(badBox==0 && boxCulled>boxChecks/2 && boxHits>100,
+              "StepPoints::VisitBox matches full Visit in registry order while culling distant cells",badBox,boxCulled);
+    }
     // The negative control: a copy that does not leave the asking vehicle out differs from the walk.
     {
         Registry r;

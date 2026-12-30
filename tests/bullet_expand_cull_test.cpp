@@ -235,7 +235,7 @@ void Geometry() {
     Check(group.Build({}, {}) && !group.GroupTouches(s),"an empty copy has no overlapping parts");
     u.id=0xFEDC1234;u.gen=0xFFF80001;
     BoxEntry spaced{{20.f,21.f,22.f},42,{23.f,24.f,25.f},123};
-    Check(group.Build({}, {spaced,u,spaced}) && group.active==3 && group.stride==4
+    Check(group.Build({}, {spaced,u,spaced}) && group.active==3 && group.stride==8
           && group.ids[1]==u.id && group.box[1]==u.lo[0] && group.box[5*group.stride+2]==25.f
           && group.groupLo[1]==u.lo[1] && group.groupHi[2]==u.hi[2],"packed body ids, coordinates and unbounded union");
     const float farthest=(std::numeric_limits<float>::max)();

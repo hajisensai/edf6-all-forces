@@ -124,39 +124,48 @@ void UmbraOwner(const void* object,char* out,std::size_t cap) noexcept {
         }
 }
 
-void __fastcall UmbraObjectMatrix(void* object,const float* m) noexcept {
-    const float maxCentre=std::fmax(viewclip::kUmbraMinCentre,4.0f*WorldHalf());
-    if(!m || viewclip::UmbraMatrixBad(m,viewclip::kUmbraMaxAxis,maxCentre)) {
-        const int hit=umbraBad.fetch_add(1,std::memory_order_relaxed);
-        if(hit<kUmbraLogs) {
-            void* frames[6]{};
-            const USHORT n=RtlCaptureStackBackTrace(1,6,frames,nullptr);
-            char path[96]{},owner[160]{};
-            std::size_t used=0;
-            for(USHORT i=0;i<n && used+12<sizeof(path);++i) {
-                const auto p=static_cast<unsigned char*>(frames[i]);
-                used+=static_cast<std::size_t>(std::snprintf(path+used,sizeof(path)-used,p>image && p<image+0x2400000 ? " %zX" : " ?",
-                                                             static_cast<std::size_t>(p-image)));
-            }
-            UmbraOwner(object,owner,sizeof(owner));
-            if(m) {
-                Log("VIEWDIAG umbra BLOCKED #%d: object %p bad matrix (mask 0x%04X): axes (%g,%g,%g) (%g,%g,%g) (%g,%g,%g) "
-                    "centre (%g,%g,%g); path%s%s",hit+1,object,NonFiniteMask(m),
-                    m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10],m[12],m[13],m[14],path,owner);
-            } else {
-                Log("VIEWDIAG umbra BLOCKED #%d: object %p null matrix; path%s%s",hit+1,object,path,owner);
-            }
+__declspec(noinline) void LogBadUmbraMatrix(void* object,const float* m) noexcept {
+    const int hit=umbraBad.fetch_add(1,std::memory_order_relaxed);
+    if(hit<kUmbraLogs) {
+        void* frames[6]{};
+        const USHORT n=RtlCaptureStackBackTrace(1,6,frames,nullptr);
+        char path[96]{},owner[160]{};
+        std::size_t used=0;
+        for(USHORT i=0;i<n && used+12<sizeof(path);++i) {
+            const auto p=static_cast<unsigned char*>(frames[i]);
+            used+=static_cast<std::size_t>(std::snprintf(path+used,sizeof(path)-used,p>image && p<image+0x2400000 ? " %zX" : " ?",
+                                                         static_cast<std::size_t>(p-image)));
         }
+        UmbraOwner(object,owner,sizeof(owner));
+        if(m) {
+            Log("VIEWDIAG umbra BLOCKED #%d: object %p bad matrix (mask 0x%04X): axes (%g,%g,%g) (%g,%g,%g) (%g,%g,%g) "
+                "centre (%g,%g,%g); path%s%s",hit+1,object,NonFiniteMask(m),
+                m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10],m[12],m[13],m[14],path,owner);
+        } else {
+            Log("VIEWDIAG umbra BLOCKED #%d: object %p null matrix; path%s%s",hit+1,object,path,owner);
+        }
+    }
+}
+
+void __fastcall UmbraObjectMatrix(void* object,const float* m) noexcept {
+    const float w4=4.0f*WorldHalf();
+    const float maxCentre=w4>viewclip::kUmbraMinCentre ? w4 : viewclip::kUmbraMinCentre;
+    if(!m || viewclip::UmbraMatrixBad(m,viewclip::kUmbraMaxAxis,maxCentre)) {
+        LogBadUmbraMatrix(object,m);
         return;   // preserve the object's previous valid Umbra matrix instead of corrupting the spatial DB
     }
     umbraNext(object,m);
 }
 
+__declspec(noinline) void LogBadUmbraCamera(void* camera,const float* m) noexcept {
+    const int hit=umbraCamBad.fetch_add(1,std::memory_order_relaxed);
+    if(hit<kUmbraLogs)
+        Log("VIEWDIAG umbra camera BLOCKED #%d: camera %p non-finite matrix (mask 0x%04X)",hit+1,camera,m ? NonFiniteMask(m) : 0xFFFFu);
+}
+
 void __fastcall UmbraCameraMatrix(void* camera,const float* m) noexcept {
-    if(!m || NonFiniteMask(m)!=0u) {
-        const int hit=umbraCamBad.fetch_add(1,std::memory_order_relaxed);
-        if(hit<kUmbraLogs)
-            Log("VIEWDIAG umbra camera BLOCKED #%d: camera %p non-finite matrix (mask 0x%04X)",hit+1,camera,m ? NonFiniteMask(m) : 0xFFFFu);
+    if(!m || viewclip::UmbraMatrixBad(m,FLT_MAX,FLT_MAX)) {
+        LogBadUmbraCamera(camera,m);
         return;
     }
     umbraCamNext(camera,m);

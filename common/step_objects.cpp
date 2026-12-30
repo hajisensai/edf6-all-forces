@@ -24,7 +24,6 @@ DWORD ThisThread() noexcept { return __readgsdword(0x48); }
 // The copy (game thread only): made for `copiedFor`, of the System `system` with its scene `scene`, `count` objects.
 // One open-addressed table of {object, control block, gen}, at most half full. Generation tags make Empty() O(1)
 // instead of memset'ing 512 KiB of L2 cache every simulation step.
-struct Slot { const void* object; const void* ctrl; std::uint32_t gen; };
 std::vector<Slot> slots;
 std::uint32_t currentGen=1;
 // Repeated lists are mostly in the same order but not contiguous in
@@ -153,23 +152,26 @@ __forceinline std::uint64_t CurrentPeriod(const void* const* where) noexcept {
        ThisThread()!=gameThread.load(std::memory_order_relaxed))return 0;
     return period.load(std::memory_order_acquire);
 }
-// The copy's control block of `object` when the period's copy is good and still the System's, else null.
-const void* Lookup(const void* object) noexcept {
-    if(!object)return nullptr;
+// Validate the period, System, scene and list count once and prepare the period copy if needed.
+bool PrepareTable() noexcept {
     const auto* const* where=global.load(std::memory_order_acquire);
     const std::uint64_t p=CurrentPeriod(where);
-    if(!p)return nullptr;
+    if(!p)return false;
     const unsigned char* system=nullptr;
     const void* scene=nullptr;
     std::uint64_t count=0;
     __try {
         system=reinterpret_cast<const unsigned char*>(*where);
-        if(!system)return nullptr;
+        if(!system)return false;
         scene=edf::At<const void*>(system,kScene);
         count=edf::At<std::uint64_t>(system,kObjects+8);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     if(copiedFor!=p){copiedFor=p;Copy(system,scene);}
-    if(!copyOk || system!=copySystem || scene!=copyScene || count<copyCount)return nullptr;
+    return copyOk && system==copySystem && scene==copyScene && count>=copyCount;
+}
+// The copy's control block of `object` when the period's copy is good and still the System's, else null.
+const void* Lookup(const void* object) noexcept {
+    if(!object || !PrepareTable())return nullptr;
     const Slot* const table=slots.data();
     const std::size_t mask=slotMask;
     const std::uint32_t gen=currentGen;
@@ -208,6 +210,18 @@ std::uint64_t Period() noexcept {
 }
 bool Trusted(const void* object) noexcept { return Lookup(object)!=nullptr; }
 const void* ControlOf(const void* object) noexcept { return Lookup(object); }
+bool BeginBatch(Batch& out) noexcept {
+    out={};
+    if(!PrepareTable() || slots.empty())return false;
+    out.table=slots.data();
+    out.mask=slotMask;
+    out.gen=currentGen;
+    return true;
+}
+void EndBatch(const Batch& batch) noexcept {
+    stats.yes+=batch.yes;
+    stats.no+=batch.no;
+}
 bool Has(const void* object) noexcept {
     const void* ctrl=Lookup(object);
     bool yes=false;

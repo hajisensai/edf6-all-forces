@@ -479,6 +479,7 @@ void PostGoal(unsigned char* v,Post& p,ULONGLONG ms,bool drive) noexcept {
     if(!p.goalSet){npcgoal::SetBase(p.goal,npcgoal::HoldBase(p.home));p.goalSet=true;}
     bool changed=false;
     if(npcgoal::Due(p.goal,ms)) {
+        const bool firstThink=p.goal.thought==0;
         const float* pos=reinterpret_cast<const float*>(v+kPosition);
         npcgoal::Group groups[npcgoal::kGroupsMost];
         npcgoal::Friend friends[kGoalFriendsMost];
@@ -488,6 +489,11 @@ void PostGoal(unsigned char* v,Post& p,ULONGLONG ms,bool drive) noexcept {
         c.groupCount=NpcGoalGroups(pos,groups,static_cast<int>(npcgoal::kGroupsMost),&c.engaged);c.groups=groups;
         c.friendCount=NpcGoalFriends(friends,kGoalFriendsMost);c.friends=friends;
         changed=npcgoal::Step(p.goal,c);
+        // Stagger subsequent 1 Hz thinks across vehicle slots so spawned formations do not spike in lockstep.
+        if(firstThink) {
+            const ULONGLONG stagger=(static_cast<ULONGLONG>(&p-posts)*53ull)%npcgoal::kThinkMs;
+            if(ms>stagger)p.goal.thought=ms-stagger;
+        }
         if(changed && Cfg().debug)Log("NPCPOST v=%p goal %s (%.0f,%.0f,%.0f), strength %.2f",v,npcgoal::Name(p.goal.current.kind),
                                       p.goal.current.at[0],p.goal.current.at[1],p.goal.current.at[2],npcgoal::Strength(p.goal,c.power));
     }
@@ -590,7 +596,8 @@ void NpcPostInput(unsigned char* v) noexcept {
             arrival=Cfg().groundFollow;
         }
         const auto profile=GroundVehicleProfile();
-        if(GroundNavigate(*path,pos,goal,arrival,ms,waypoint,profile)!=npc::navigation::Result::moving) {
+        const int budget=(p->commanded || p->routeArrival>0 || screening) ? 4 : 2;
+        if(GroundNavigate(*path,pos,goal,arrival,ms,waypoint,profile,budget)!=npc::navigation::Result::moving) {
             if(p->cmd.order==Order::reverseMove)p->cmd.order=Order::guard;   // there: it guards the point it backed onto
             p->active=false;TakeBack(v,f,*p);return;
         }

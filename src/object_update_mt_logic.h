@@ -33,6 +33,11 @@ constexpr unsigned kBodyLinear=0x11B1300,kBodyAngular=0x11B1060,kMotionMatches=0
 constexpr unsigned kBodyQuaternion=0x98BDB0,kBodyMove=0x11B0B20,kStateAngular=0xDF68A0;
 constexpr unsigned kReader=0x18BC9C0,kReadBody=0xDAB170,kReadMotion=0xDABA20;
 constexpr unsigned kBodyActivate=0x11B0940,kBodyDeactivate=0x11B1710,kShapeSetAabb=0xDA08E0;
+constexpr unsigned kWorldSetPose=0xE51570,kSetPoseImpl=0xDB0660;
+constexpr unsigned kPoseApproxEq=0x989580,kBodyWritePose=0xDE96C0,kBodyUpdateInv=0xDE9790;
+constexpr unsigned kShapeFunctions=0x20F1930;
+constexpr unsigned kPoseEpsFlt=0x1C36980,kPoseEpsDbl=0x18BFBE0,kHalfVec=0x1F82930,kMaxU16Vec=0x18BD880;
+constexpr unsigned kDeleteNoopSlot=0x125690;     // vslot 8 (OnDestroy) ret 0 shared by ParticleObject/Decal/Bullet/ModelDebris
 constexpr unsigned kRestMask=0x1824540,kRestTolerance=0x1792EF0,kStepDt=0x179F358;
 constexpr unsigned kAabbInitMin=0x1769300,kAabbInitMax=0x1769310,kAabbDefaultMin=0x1765C30,kAabbDefaultMax=0x1765B90;
 constexpr unsigned kFilterWrapper=0x20B2970;     // [image+此处] +8 = hknpGroupCollisionFilter，+0x24 起 32 个层掩码
@@ -60,6 +65,32 @@ constexpr CodeRange kMotionCode[]{
     {0xDF68A0,0xDF691A,0x742D949318242D5Full},
     {0xDAB170,0xDAB183,0x40943DA61589FBF8ull},
     {0xDABA20,0xDABA2F,0x39C1DC6138194098ull},
+};
+// Detached static proxy commit path inside hknpWorld::setBodyTransform (0xE51570 -> 0xDB0660 -> 0xDB0F15).
+// Skips 0xE51651..0xE51656 and 0xE51683..0xE516B0 which native_body_math.cpp patches.
+constexpr CodeRange kParallelCommitCode[]{
+    {0xE51570,0xE51651,0x4917566A31C34201ull},
+    {0xE51656,0xE51683,0xB994D470AC820337ull},
+    {0xE51793,0xE517A9,0x67EE077D85779584ull},
+    {0xDB0660,0xDB0707,0xE246DD7386125448ull},
+    {0xDB07D5,0xDB07E7,0xF087896F327FE0C1ull},
+    {0xDB0F15,0xDB0FB0,0x5F08266C3AF8F462ull},
+    {0xDB0CB8,0xDB0CE9,0x4C95953C8D1A956Eull},
+    {0xDB0D7F,0xDB0E33,0x776882A19F855000ull},
+    {0x989580,0x9895CB,0xBA9C2A120069A512ull},
+    {0xDE96C0,0xDE9740,0x24A5E6D5BCE4C02Cull},
+    {0xDE9790,0xDE97DC,0x44B88FBE07D827D2ull},
+};
+// Deferred-delete path (0x118A1C6..0x118A3D3 -> 0x1195E80 / 0x11975A0 -> 0x11905F0) and ret-0 vslot 8 (0x125690):
+// when vslot 8 is 0x125690, 0x118A1B0 never destroys the object immediately (it pushes a strong shared_ptr onto
+// System+0x3C0 for post-window teardown) and recurses into Gate::kDelete for every child, so flushing pending
+// bone-to-proxy tasks on ParticleObject/Decal/Bullet/ModelDebris deletes is unnecessary.
+constexpr CodeRange kDeleteNoopCode[]{
+    {0x118A1C6,0x118A3D3,0x9E7A2F9C9A74A6BCull},
+    {0x1195E80,0x1195F17,0xFD8799C8630F6B07ull},
+    {0x11975A0,0x119767C,0x52A46CC9FD5D4098ull},
+    {0x11905F0,0x1190695,0x740D64FD20DE2950ull},
+    {0x125690,0x125693,0x69BC481C23DE2D4Dull},
 };
 inline std::uint64_t Fnv1a64(const unsigned char* p,std::size_t n) noexcept {
     std::uint64_t h=14695981039346656037ull;
@@ -267,6 +298,16 @@ struct Stock {
     void(*bodyActivate)(void*);
     void(*bodyDeactivate)(void*);
     void(*shapeSetAabb)(void*,void*);
+    const void* worldSetPose;
+    bool(*poseApproxEq)(const void*,const void*,const float*);
+    void(*bodyWritePose)(void*,const void*,const double*);
+    void(*bodyUpdateInv)(void*);
+    const unsigned char* const* shapeFunctions;
+    float poseEpsFlt;
+    double poseEpsDbl;
+    __m128 halfVec,maxU16Vec;
+    bool parallelCommit;
+    const void* deleteNoop;
     __m128 restMask,restTolerance;
     float stepDt;
     float aabbInit[8],aabbDefault[8];
@@ -297,6 +338,23 @@ inline Stock ResolveStock(unsigned char* image) noexcept {
         Bind(s.stateAngular,image,kStateAngular);
         s.reader=image+kReader;s.readBody=image+kReadBody;s.readMotion=image+kReadMotion;
     }
+    constexpr unsigned char kRet0[]{0xC2,0x00,0x00};
+    if(OriginalSequence(image,kParallelCommitCode) &&
+       !std::memcmp(image+kProxyLock,kRet0,3) && !std::memcmp(image+kProxyUnlock,kRet0,3)) {
+        s.worldSetPose=image+kWorldSetPose;
+        Bind(s.poseApproxEq,image,kPoseApproxEq);
+        Bind(s.bodyWritePose,image,kBodyWritePose);
+        Bind(s.bodyUpdateInv,image,kBodyUpdateInv);
+        s.shapeFunctions=reinterpret_cast<const unsigned char* const*>(image+kShapeFunctions);
+        std::memcpy(&s.poseEpsFlt,image+kPoseEpsFlt,4);
+        std::memcpy(&s.poseEpsDbl,image+kPoseEpsDbl,8);
+        s.halfVec=_mm_loadu_ps(reinterpret_cast<const float*>(image+kHalfVec));
+        s.maxU16Vec=_mm_loadu_ps(reinterpret_cast<const float*>(image+kMaxU16Vec));
+        s.parallelCommit=true;
+    }
+    if(OriginalSequence(image,kDeleteNoopCode)) {
+        s.deleteNoop=image+kDeleteNoopSlot;
+    }
     s.restMask=_mm_loadu_ps(reinterpret_cast<const float*>(image+kRestMask));
     s.restTolerance=_mm_loadu_ps(reinterpret_cast<const float*>(image+kRestTolerance));
     std::memcpy(&s.stepDt,image+kStepDt,4);
@@ -309,8 +367,25 @@ using MotionOf=void*(*)(void*,unsigned);
 using SetPose=void(*)(void*,unsigned,const void*,const double*,int);
 
 // ---- 结果 ----
-struct alignas(16) Action { float m[16],rotation[4]; void* target; void* part; unsigned mode,previous; };   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
-struct alignas(16) NodeOut { float box[8]; double position[4]; void* node; const void* matrix; };                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
+struct alignas(16) Action {
+    float m[16],rotation[4];
+    void* target;
+    void* part;
+    unsigned mode,previous;
+    std::uint32_t nodeSlot;
+    unsigned char committed;
+};   // mode 1：m = M，target = 节点；mode 2：m = T，target = 刚体
+struct alignas(16) NodeOut {
+    float box[8];
+    double position[4];
+    void* node;
+    const void* matrix;
+    unsigned char* world18;
+    unsigned char* bodyPtr;
+    unsigned bodyId;
+    std::uint32_t nodeSlot,bodySlot;
+    unsigned char eligible,committed;
+};                             // 0x652F0 的输出（写到 node+0x40..+0x5F）
 struct alignas(16) Result {
     float aabb[8];        // 并集（已按 0x650E0 换成默认值）
     Action* actions;
@@ -657,43 +732,148 @@ inline void Immediate(const Stock& s,unsigned char* c,NodeWrite setNode,BodyStat
     s.unlock(At<void*>(At<const void*>(c,kCOwner),0x58));
 }
 
+// Verify world-level preconditions for detached static body commit (cached per world18 inside a task).
+inline bool WorldAllowsParallelCommit(const Stock& s,unsigned char* world18,unsigned char*& outBodies,
+                                      const unsigned char*& outShapeTable) noexcept {
+    if(!s.parallelCommit || !world18)return false;
+    if(At<const void*>(At<const void*>(world18,0),0x88)!=s.worldSetPose)return false;
+    if(At<std::uint64_t>(world18,0x760)!=0 || At<std::uint64_t>(world18,0x7B8)!=0)return false;
+    const auto* const world=world18-0x18;
+    const auto* const p4B8=At<const unsigned char*>(world,0x4B8);
+    if(!p4B8 || At<int>(p4B8,0x28)>0)return false;
+    auto* const bodies=At<unsigned char*>(world18,0x20);
+    const auto* const table=s.shapeFunctions ? *s.shapeFunctions : nullptr;
+    if(!bodies || !table)return false;
+    outBodies=bodies;
+    outShapeTable=table;
+    return true;
+}
+
+inline bool EligibleBodySlot(unsigned char* bodies,const unsigned char* shapeTable,unsigned id,
+                             unsigned char*& outBody) noexcept {
+    auto* const body=bodies+static_cast<std::size_t>(id&0xFFFFFFu)*0xB0;
+    if(At<std::uint32_t>(body,0x80)!=0 || body[0x88]!=0 ||
+       At<std::uint32_t>(body,0x84)!=At<std::uint32_t>(body,0x50))return false;
+    const auto* const shape=At<const unsigned char*>(body,0x78);
+    if(!shape)return false;
+    const unsigned shapeType=shape[0x18];
+    if(shapeType>=32u || !At<const void*>(shapeTable,static_cast<std::size_t>(shapeType)*0x100+0x18))return false;
+    outBody=body;
+    return true;
+}
+
+// Bit-exact replica of hknpWorld::setBodyTransform (0xE51570 -> 0xDB0660 -> 0xDB0F15) for a detached,
+// unlinked, static compound child proxy body when world listener heads and world+0x4B8 are empty.
+// Touches zero shared world state: reads immutable world/shape constants and writes exclusively to `body`.
+// Returns false on any unexpected state so the caller falls back to stock vt+0x88 serially.
+inline bool EligibleDetachedStaticBody(const Stock& s,unsigned char* world18,unsigned id,unsigned char*& outBody) noexcept {
+    unsigned char* bodies=nullptr;
+    const unsigned char* shapeTable=nullptr;
+    return WorldAllowsParallelCommit(s,world18,bodies,shapeTable) && EligibleBodySlot(bodies,shapeTable,id,outBody);
+}
+
+inline bool UpdateDetachedStaticBody(const Stock& s,unsigned char* world18,unsigned char* body,
+                                     const void* matrix,const double* posDouble) noexcept {
+    // 0xE515AF..0xE51633: tolerance early-out (rotation via 0x989580, double position split at body+0x30/+0x40).
+    const __m128 p30=_mm_loadu_ps(reinterpret_cast<const float*>(body+0x30));
+    const __m128 p40=_mm_loadu_ps(reinterpret_cast<const float*>(body+0x40));
+    const __m128d sumLo=_mm_add_pd(_mm_cvtps_pd(p40),_mm_cvtps_pd(p30));
+    const __m128d sumHi=_mm_add_pd(_mm_cvtps_pd(_mm_shuffle_ps(p40,p40,0x4E)),
+                                   _mm_cvtps_pd(_mm_shuffle_ps(p30,p30,0x4E)));
+    const float epsFlt=s.poseEpsFlt;
+    if(s.poseApproxEq(body,matrix,&epsFlt)) {
+        const __m128d dLo=_mm_sub_pd(sumLo,_mm_loadu_pd(posDouble));
+        const __m128d dHi=_mm_sub_pd(sumHi,_mm_loadu_pd(posDouble+2));
+        const __m128d epsDbl=_mm_set1_pd(s.poseEpsDbl);
+        const __m128i absLo=_mm_srli_epi64(_mm_slli_epi64(_mm_castpd_si128(dLo),1),1);
+        const __m128i absHi=_mm_srli_epi64(_mm_slli_epi64(_mm_castpd_si128(dHi),1),1);
+        const int mLo=_mm_movemask_pd(_mm_cmple_pd(_mm_castsi128_pd(absLo),epsDbl));
+        const int mHi=_mm_movemask_pd(_mm_cmple_pd(_mm_castsi128_pd(absHi),epsDbl));
+        if((((mHi<<2)|mLo)&7)==7)return true;
+    }
+    // 0xE51656..0xE5167E + 0xDB06BA + 0xDB0F15..0xDB0FA2.
+    s.bodyWritePose(body,matrix,posDouble);
+    const std::uint16_t flags58=static_cast<std::uint16_t>(At<std::uint16_t>(body,0x58)|0x80u);
+    std::memcpy(body+0x58,&flags58,2);
+    s.bodyUpdateInv(body);
+    const auto* const shape=At<const unsigned char*>(body,0x78);
+    const auto* const table=*s.shapeFunctions;
+    using ComputeAabbFn=void(*)(const void*,const void*,float*);
+    const auto computeAabb=At<ComputeAabbFn>(table,static_cast<std::size_t>(shape[0x18])*0x100+0x18);
+    alignas(16) float aabb[8];
+    computeAabb(shape,body,aabb);
+    const auto* const world=world18-0x18;
+    const __m128 margin=_mm_mul_ps(_mm_loadu_ps(reinterpret_cast<const float*>(world+0x5F0)),s.halfVec);
+    const __m128 lo=_mm_sub_ps(_mm_load_ps(aabb),margin);
+    const __m128 hi=_mm_add_ps(margin,_mm_load_ps(aabb+4));
+    const __m128 shLo=_mm_shuffle_ps(lo,lo,0xA4);
+    const __m128 hiLoZ=_mm_unpackhi_ps(hi,shLo);
+    const __m128 packed=_mm_shuffle_ps(hi,hiLoZ,0xC4);
+    _mm_storeu_ps(reinterpret_cast<float*>(body+0x60),packed);
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(body+0x70),_mm_castps_si128(lo));
+    __m128 m16=_mm_mul_ps(_mm_loadu_ps(reinterpret_cast<const float*>(world+0x5D0)),margin);
+    m16=_mm_max_ps(m16,_mm_setzero_ps());
+    m16=_mm_min_ps(m16,s.maxU16Vec);
+    const std::uint16_t ax=static_cast<std::uint16_t>(_mm_cvtsi128_si32(_mm_cvttps_epi32(m16)));
+    std::memcpy(body+0x90,&ax,2);
+    std::memcpy(body+0x92,&ax,2);
+    return true;
+}
+
 // 提交：游戏线程，照原版 0x6ED800 + 0x109B80 的顺序回放写操作。prefetch 保留 0x6EDC0C 补丁的效果；
 // 节点的 vt+0x88 就是 0xE51570，0xE51651 / 0xE51683 两处补丁照旧生效。
-inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& stats) noexcept {
+// `skipCommitted`: true when the parallel detached-body pass already wrote committed actions/nodes.
+template<bool SkipCommitted=false>
+inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& stats,
+                   bool allActionsDone=false,bool allNodesDone=false) noexcept {
     const bool prepared=r.rotationCsr && r.rotationCsr==RotationControls(s);
-    void* const lockArg=At<void*>(At<unsigned char*>(c,kCOwner),0x58);
-    s.lock(lockArg);
-    for(unsigned i=0;i<r.actionCount;++i) {
-        const Action& a=r.actions[i];
-        if(a.mode==2) {
-            if(Unchanged(s,a,stats)){++stats.unchanged;continue;}
-            if(prepared) {
-                // MoveTo still handles both the active-body velocity
-                // path and the detached-body world transform in order.
-                s.bodyMove(a.target,a.m+12,a.rotation,s.stepDt);
-                ++stats.prepared;
+    bool skipLock=false,skipActions=false,skipNodes=false;
+    if constexpr(SkipCommitted) {
+        skipActions=allActionsDone;
+        skipNodes=allNodesDone;
+        skipLock=allActionsDone && allNodesDone;
+    } else {
+        (void)allActionsDone;(void)allNodesDone;
+    }
+    void* const lockArg=skipLock ? nullptr : At<void*>(At<unsigned char*>(c,kCOwner),0x58);
+    if(!skipLock)s.lock(lockArg);
+    if(!skipActions) {
+        for(unsigned i=0;i<r.actionCount;++i) {
+            const Action& a=r.actions[i];
+            if(a.mode==2) {
+                if(Unchanged(s,a,stats)){++stats.unchanged;continue;}
+                if(prepared) {
+                    // MoveTo still handles both the active-body velocity
+                    // path and the detached-body world transform in order.
+                    s.bodyMove(a.target,a.m+12,a.rotation,s.stepDt);
+                    ++stats.prepared;
+                } else {
+                    s.bodySetTransform(a.target,a.m,s.stepDt);
+                    ++stats.native;
+                }
             } else {
-                s.bodySetTransform(a.target,a.m,s.stepDt);
-                ++stats.native;
+                if constexpr(SkipCommitted)if(a.committed)continue;
+                const auto* const nodeBody=At<const char*>(a.target,kNodeBody);
+                _mm_prefetch(nodeBody+kBodyId,_MM_HINT_T0);
+                _mm_prefetch(nodeBody+kBodyHolder,_MM_HINT_T0);
+                s.setNodeMatrix(c+kCCompound,a.target,a.m);
             }
-        } else {
-            const auto* const nodeBody=At<const char*>(a.target,kNodeBody);
-            _mm_prefetch(nodeBody+kBodyId,_MM_HINT_T0);
-            _mm_prefetch(nodeBody+kBodyHolder,_MM_HINT_T0);
-            s.setNodeMatrix(c+kCCompound,a.target,a.m);
         }
     }
     auto* const k=c+kCCompound;
     if(At<void*>(k,kKWorldBody)) {
         if(!r.compound)s.compoundUpdate(k);   // 计算时还没有世界刚体：交给原版现算
         else {
-            for(unsigned i=0;i<r.nodeCount;++i) {
-                auto* const n=static_cast<unsigned char*>(r.nodes[i].node);
-                std::memcpy(n+kNodeBox,r.nodes[i].box,sizeof(r.nodes[i].box));
-                void* const body=At<void*>(n,kNodeBody);
-                auto* const world=Holder(body)+0x18;
-                At<SetPose>(At<void*>(world,0),0x88)(world,At<unsigned>(body,kBodyId),
-                    r.nodes[i].matrix ? r.nodes[i].matrix : n+kNodeMatrix,r.nodes[i].position,1);
+            if(!skipNodes) {
+                for(unsigned i=0;i<r.nodeCount;++i) {
+                    if constexpr(SkipCommitted)if(r.nodes[i].committed)continue;
+                    auto* const n=static_cast<unsigned char*>(r.nodes[i].node);
+                    std::memcpy(n+kNodeBox,r.nodes[i].box,sizeof(r.nodes[i].box));
+                    void* const body=At<void*>(n,kNodeBody);
+                    auto* const w18=Holder(body)+0x18;
+                    At<SetPose>(At<void*>(w18,0),0x88)(w18,At<unsigned>(body,kBodyId),
+                        r.nodes[i].matrix ? r.nodes[i].matrix : n+kNodeMatrix,r.nodes[i].position,1);
+                }
             }
             void* const worldBody=At<void*>(k,kKWorldBody);
             if(r.any) {
@@ -706,12 +886,107 @@ inline void Commit(const Stock& s,unsigned char* c,const Result& r,BodyStats& st
             k[kKDone]=1;
         }
     }
-    s.unlock(lockArg);
+    if(!skipLock)s.unlock(lockArg);
 }
+
+// Lock-free per-flush uniqueness table for parallel detached-body commit.
+// Callers enforce total insertions <= kSlots/2 before Pass 1 so no shared atomic counter is needed.
+// Pass 1 returns each slot index so Pass 2 verifies exclusivity in one direct array load (zero re-hashing).
+struct alignas(64) CommitClaimTable {
+    static constexpr unsigned kSlots=262144,kMask=kSlots-1;
+    static constexpr std::uint32_t kInvalidSlot=0xFFFFFFFFu;
+    std::atomic<std::uint64_t> nodes[kSlots]{};   // [62..55]=gen8, [54]=conflict, [53..43]=taskIdx11, [42..0]=ptr>>4
+    std::atomic<std::uint64_t> bodies[kSlots]{};  // [63..48]=gen16, [47..1]=ptr>>1, [0]=conflict
+    std::uint8_t nodeGen=0;
+    std::uint16_t bodyGen=0;
+    alignas(64) std::atomic<bool> overflow{false};
+
+    void Begin() noexcept {
+        if(++nodeGen==0) {
+            for(auto& x:nodes)x.store(0,std::memory_order_relaxed);
+            nodeGen=1;
+        }
+        if(++bodyGen==0) {
+            for(auto& x:bodies)x.store(0,std::memory_order_relaxed);
+            bodyGen=1;
+        }
+        overflow.store(false,std::memory_order_relaxed);
+    }
+    static unsigned HashPtr(std::uintptr_t v) noexcept {
+        v=(v>>4)*0x9E3779B97F4A7C15ull;
+        return static_cast<unsigned>(v>>46)&kMask;
+    }
+    std::uint32_t ClaimNode(const void* p,unsigned taskIdx) noexcept {
+        const auto addr=reinterpret_cast<std::uintptr_t>(p);
+        if(!addr || (addr&15u)!=0 || addr>=(std::uintptr_t{1}<<47) || taskIdx>=2048u) {
+            overflow.store(true,std::memory_order_relaxed);
+            return kInvalidSlot;
+        }
+        const std::uint64_t key=addr>>4;
+        const std::uint64_t want=(static_cast<std::uint64_t>(nodeGen)<<55)|
+                                 (static_cast<std::uint64_t>(taskIdx&0x7FFu)<<43)|key;
+        unsigned slot=HashPtr(addr);
+        for(unsigned probe=0;probe<256;++probe,slot=(slot+1)&kMask) {
+            std::uint64_t cur=nodes[slot].load(std::memory_order_relaxed);
+            for(;;) {
+                if((cur>>55)!=nodeGen) {
+                    if(nodes[slot].compare_exchange_weak(cur,want,std::memory_order_relaxed))
+                        return static_cast<std::uint32_t>(slot);
+                    continue;
+                }
+                if((cur&0x000007FFFFFFFFFFull)==key) {
+                    if(((cur>>43)&0x7FFu)!=taskIdx && !(cur&(std::uint64_t{1}<<54)))
+                        nodes[slot].fetch_or(std::uint64_t{1}<<54,std::memory_order_relaxed);
+                    return static_cast<std::uint32_t>(slot);
+                }
+                break;
+            }
+        }
+        overflow.store(true,std::memory_order_relaxed);
+        return kInvalidSlot;
+    }
+    bool NodeExclusiveSlot(std::uint32_t slot,unsigned taskIdx) const noexcept {
+        if(slot>=kSlots)return false;
+        const std::uint64_t cur=nodes[slot].load(std::memory_order_relaxed);
+        return (cur>>55)==nodeGen && !(cur&(std::uint64_t{1}<<54)) && ((cur>>43)&0x7FFu)==taskIdx;
+    }
+    std::uint32_t ClaimBody(const void* p,bool forceConflict) noexcept {
+        const auto addr=reinterpret_cast<std::uintptr_t>(p);
+        if(!addr || (addr&1u)!=0 || addr>=(std::uintptr_t{1}<<48)) {
+            overflow.store(true,std::memory_order_relaxed);
+            return kInvalidSlot;
+        }
+        const std::uint64_t tag=(static_cast<std::uint64_t>(bodyGen)<<48)|addr;
+        const std::uint64_t want=tag|(forceConflict ? 1ull : 0ull);
+        unsigned slot=HashPtr(addr);
+        for(unsigned probe=0;probe<256;++probe,slot=(slot+1)&kMask) {
+            std::uint64_t cur=bodies[slot].load(std::memory_order_relaxed);
+            for(;;) {
+                if((cur>>48)!=bodyGen) {
+                    if(bodies[slot].compare_exchange_weak(cur,want,std::memory_order_relaxed))
+                        return static_cast<std::uint32_t>(slot);
+                    continue;
+                }
+                if((cur&~1ull)==tag) {
+                    if(!(cur&1ull))bodies[slot].fetch_or(1ull,std::memory_order_relaxed);
+                    return static_cast<std::uint32_t>(slot);
+                }
+                break;
+            }
+        }
+        overflow.store(true,std::memory_order_relaxed);
+        return kInvalidSlot;
+    }
+    bool BodyExclusiveSlot(std::uint32_t slot) const noexcept {
+        if(slot>=kSlots)return false;
+        const std::uint64_t cur=bodies[slot].load(std::memory_order_relaxed);
+        return (cur>>48)==bodyGen && (cur&1ull)==0;
+    }
+};
 
 // ---- 待提交集合（指针开放寻址，按代清空）----
 struct PendingSet {
-    static constexpr unsigned kSlots=4096;
+    static constexpr unsigned kSlots=8192;
     struct Slot { const void* key; unsigned gen; };
     Slot slots[kSlots]{};
     unsigned gen=1;
@@ -734,7 +1009,8 @@ struct PendingSet {
 // ---- 引擎 ----
 struct Stats {
     unsigned registered=0,inlineCalls=0,committed=0,handedBack=0,faults=0,overflows=0,ranByGame=0,shadowed=0,mismatches=0;
-    unsigned batteries=0,attachments=0,preparedNodes=0;
+    unsigned batteries=0,attachments=0,preparedNodes=0,parallelFlushes=0;
+    std::atomic<unsigned> parallelNodes{0};
     BodyStats bodies{},syncBodies{};
     unsigned vehicleCalls=0,fortressCalls=0;
     unsigned heldSignals=0,wakeCalls=0;
@@ -744,7 +1020,8 @@ struct Stats {
     std::atomic<long long> computeTicks{0};
     void Reset() noexcept {
         registered=inlineCalls=committed=handedBack=faults=overflows=ranByGame=shadowed=mismatches=0;
-        batteries=attachments=preparedNodes=0;bodies={};syncBodies={};
+        batteries=attachments=preparedNodes=parallelFlushes=0;parallelNodes.store(0,std::memory_order_relaxed);
+        bodies={};syncBodies={};
         vehicleCalls=fortressCalls=0;
         heldSignals=wakeCalls=0;
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
@@ -754,8 +1031,8 @@ struct Stats {
 };
 
 struct Engine {
-    static constexpr unsigned kMaxTasks=1024,kMaxThreads=8;
-    static constexpr std::size_t kArenaBytes=std::size_t{16}<<20,kShadowArenaBytes=std::size_t{2}<<20;
+    static constexpr unsigned kMaxTasks=2048,kMaxThreads=8,kCommitChunk=16,kParallelMinNodes=1024,kParallelMinTasks=64;
+    static constexpr std::size_t kArenaBytes=std::size_t{24}<<20,kShadowArenaBytes=std::size_t{2}<<20;
     struct alignas(64) Task {
         unsigned char* c;
         unsigned mxcsr;
@@ -763,18 +1040,27 @@ struct Engine {
         Result r;
         Result* shadow;
         CapturedPose inputs;
-        bool captured;
+        bool captured,shadowFailed,allActionsDone,allNodesDone;
     };
 
     Stock stock{};
     Task* tasks=nullptr;
     Arena arena,shadowArena;
     PendingSet* pendingSet=nullptr;
+    CommitClaimTable* claimTable=nullptr;
     // 队列：bit 48.. 代，bit 24..47 已发布，bit 0..23 已认领。工作线程 CAS 认领，代号防止跨 flush 的旧 CAS 成功。
     // Claimants modify queue, and the arena bumps on every task. Keep
     // both off the idle workers' polling line, and pending's gate line
     // away from active so registration does not disturb spinning readers.
     alignas(64) std::atomic<std::uint64_t> queue{0};
+    // Parallel commit queue: bit 48..63 gen16, bit 46..47 phase (0=idle,1=claim,2=write), bit 24..45 total, bit 0..23 claimed.
+    alignas(64) std::atomic<std::uint64_t> commitQueue{0};
+    // Read-mostly phase indicator on its own cache line (written only by game thread at pass boundaries)
+    // so early-finishing workers wait for pass 2 without polling commitQueue during active CAS claims.
+    alignas(64) std::atomic<unsigned> commitPhase{0};
+    alignas(64) std::atomic<unsigned> commitPending{0};
+    alignas(64) std::atomic<bool> commitFault{false};
+    std::uint16_t commitGen=0;
     alignas(64) volatile std::uint32_t pending=0;   // 已登记未提交的任务数（cave 的快速路径读）
     alignas(64) std::atomic<bool> active{false},stop{false};
     // 窗口内没活的工作线程：自旋 kSpin 次后睡在 nap 上（不空转抢核：实机 stress:100 里 8 个线程空转各吃 26% 核，
@@ -800,7 +1086,8 @@ struct Engine {
     bool Init(unsigned char* image,unsigned workers) noexcept {
         stock=ResolveStock(image);
         constexpr std::size_t taskBytes=sizeof(Task)*kMaxTasks;
-        constexpr auto header=(taskBytes+sizeof(PendingSet)+4095)&~std::size_t{4095};
+        constexpr std::size_t claimOffset=(taskBytes+sizeof(PendingSet)+63)&~std::size_t{63};
+        constexpr auto header=(claimOffset+sizeof(CommitClaimTable)+4095)&~std::size_t{4095};
         auto* const mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,header+kArenaBytes+kShadowArenaBytes,
                                                                  MEM_RESERVE,PAGE_READWRITE));
         if(!mem)return false;
@@ -808,6 +1095,7 @@ struct Engine {
         tasks=reinterpret_cast<Task*>(mem);
         for(unsigned i=0;i<kMaxTasks;++i)new(tasks+i) Task{};
         pendingSet=new(mem+taskBytes) PendingSet();
+        claimTable=new(mem+claimOffset) CommitClaimTable();
         arena.Attach(mem+header,kArenaBytes);
         shadowArena.Attach(arena.base+kArenaBytes,kShadowArenaBytes);
         // Keep the first dispatch allocation-free in ordinary battles.
@@ -827,8 +1115,9 @@ struct Engine {
         if(!tasks)return;
         for(unsigned i=0;i<kMaxTasks;++i)tasks[i].~Task();
         pendingSet->~PendingSet();
+        claimTable->~CommitClaimTable();
         VirtualFree(tasks,0,MEM_RELEASE);
-        tasks=nullptr;pendingSet=nullptr;
+        tasks=nullptr;pendingSet=nullptr;claimTable=nullptr;
         arena.Attach(nullptr,0);
         shadowArena.Attach(nullptr,0);
     }
@@ -891,7 +1180,165 @@ struct Engine {
     }
     bool Backlog() const noexcept {
         const std::uint64_t q=queue.load(std::memory_order_seq_cst);
-        return Claimed(q)<Published(q);
+        if(Claimed(q)<Published(q))return true;
+        const std::uint64_t cq=commitQueue.load(std::memory_order_seq_cst);
+        const unsigned phase=static_cast<unsigned>((cq>>46)&3u);
+        const unsigned total=static_cast<unsigned>((cq>>24)&0x3FFFFFu);
+        const unsigned at=static_cast<unsigned>(cq&0xFFFFFFu);
+        return phase!=0 && at<total;
+    }
+    // Pass 1 (claim) for tasks [begin, end): resolve body pointers, check detached-static preconditions,
+    // and insert nodes & bodies into claimTable. Zero writes to live game memory.
+    void CommitClaimTask(unsigned taskIdx) noexcept {
+        Task& t=tasks[taskIdx];
+        t.allActionsDone=false;t.allNodesDone=false;
+        if(t.r.status!=kOk || t.shadowFailed)return;
+        for(unsigned j=0;j<t.r.actionCount;++j) {
+            Action& a=t.r.actions[j];
+            a.committed=0;a.nodeSlot=CommitClaimTable::kInvalidSlot;
+            if(a.mode==1) {
+                a.nodeSlot=claimTable->ClaimNode(a.target,taskIdx);
+            } else if(a.mode==2 && a.target) {
+                auto* const world18=Holder(a.target)+0x18;
+                if(At<const void*>(At<const void*>(world18,0),0x88)==stock.worldSetPose) {
+                    auto* const bodies=At<unsigned char*>(world18,0x20);
+                    if(bodies) {
+                        const unsigned id=At<unsigned>(a.target,kBodyId);
+                        claimTable->ClaimBody(bodies+static_cast<std::size_t>(id&0xFFFFFFu)*0xB0,true);
+                    }
+                }
+            }
+        }
+        auto* const k=t.c+kCCompound;
+        if(!t.r.compound || !At<void*>(k,kKWorldBody))return;
+        const bool masked=(t.mxcsr&0x1F80u)==0x1F80u;
+        unsigned char* cachedWorld=nullptr;
+        unsigned char* cachedBodies=nullptr;
+        const unsigned char* cachedShapeTable=nullptr;
+        bool cachedWorldOk=false;
+        for(unsigned j=0;j<t.r.nodeCount;++j) {
+            if(j+4<t.r.nodeCount) {
+                const auto* const nn=static_cast<const unsigned char*>(t.r.nodes[j+4].node);
+                _mm_prefetch(reinterpret_cast<const char*>(nn+kNodeBody),_MM_HINT_T0);
+            }
+            NodeOut& o=t.r.nodes[j];
+            o.committed=0;o.eligible=0;o.world18=nullptr;o.bodyPtr=nullptr;o.bodyId=0;
+            // In compound objects actions[j] and nodes[j] typically target the same node within the same task;
+            // reuse the already-claimed slot directly instead of probing the 2 MiB table a second time.
+            if(j<t.r.actionCount && t.r.actions[j].mode==1 && t.r.actions[j].target==o.node)
+                o.nodeSlot=t.r.actions[j].nodeSlot;
+            else o.nodeSlot=claimTable->ClaimNode(o.node,taskIdx);
+            o.bodySlot=CommitClaimTable::kInvalidSlot;
+            if(!masked)continue;
+            auto* const n=static_cast<unsigned char*>(o.node);
+            void* const body=At<void*>(n,kNodeBody);
+            auto* const world18=Holder(body)+0x18;
+            if(world18!=cachedWorld) {
+                cachedWorld=world18;
+                cachedWorldOk=WorldAllowsParallelCommit(stock,world18,cachedBodies,cachedShapeTable);
+            }
+            if(!cachedWorldOk)continue;
+            const unsigned id=At<unsigned>(body,kBodyId);
+            unsigned char* bodyPtr=nullptr;
+            if(EligibleBodySlot(cachedBodies,cachedShapeTable,id,bodyPtr)) {
+                o.world18=world18;o.bodyPtr=bodyPtr;o.bodyId=id;o.eligible=1;
+                o.bodySlot=claimTable->ClaimBody(bodyPtr,false);
+            }
+        }
+    }
+    // Pass 2 (write) for task `taskIdx`: publish exclusive mode-1 node matrices, node boxes,
+    // and detached static hknpBody transforms/AABBs directly in parallel.
+    void CommitWriteTask(unsigned taskIdx) noexcept {
+        Task& t=tasks[taskIdx];
+        if(t.r.status!=kOk || t.shadowFailed)return;
+        const unsigned saved=_mm_getcsr();
+        _mm_setcsr(t.mxcsr);
+        bool allAct=true;
+        for(unsigned j=0;j<t.r.actionCount;++j) {
+            Action& a=t.r.actions[j];
+            if(a.mode!=1){allAct=false;continue;}
+            if(claimTable->NodeExclusiveSlot(a.nodeSlot,taskIdx)) {
+                stock.setNodeMatrix(t.c+kCCompound,a.target,a.m);
+                a.committed=1;
+            } else allAct=false;
+        }
+        t.allActionsDone=allAct;
+        auto* const k=t.c+kCCompound;
+        if(t.r.compound && At<void*>(k,kKWorldBody)) {
+            unsigned doneNodes=0;
+            bool allNod=true;
+            for(unsigned j=0;j<t.r.nodeCount;++j) {
+                if(j+4<t.r.nodeCount && t.r.nodes[j+4].bodyPtr) {
+                    const char* const nb=reinterpret_cast<const char*>(t.r.nodes[j+4].bodyPtr);
+                    _mm_prefetch(nb,_MM_HINT_T0);
+                    _mm_prefetch(nb+0x40,_MM_HINT_T0);
+                }
+                NodeOut& o=t.r.nodes[j];
+                if(!o.eligible || !claimTable->NodeExclusiveSlot(o.nodeSlot,taskIdx) ||
+                   !claimTable->BodyExclusiveSlot(o.bodySlot)) {
+                    allNod=false;
+                    continue;
+                }
+                auto* const n=static_cast<unsigned char*>(o.node);
+                std::memcpy(n+kNodeBox,o.box,sizeof(o.box));
+                if(UpdateDetachedStaticBody(stock,o.world18,o.bodyPtr,o.matrix ? o.matrix : n+kNodeMatrix,o.position)) {
+                    o.committed=1;
+                    ++doneNodes;
+                } else allNod=false;
+            }
+            t.allNodesDone=allNod;
+            if(doneNodes)stats.parallelNodes.fetch_add(doneNodes,std::memory_order_relaxed);
+        }
+        _mm_setcsr(saved);
+    }
+    void GuardedCommitRange(unsigned phase,unsigned begin,unsigned end) noexcept {
+        for(unsigned i=begin;i<end;++i) {
+            __try {
+                if(phase==1)CommitClaimTask(i);
+                else CommitWriteTask(i);
+            } __except(Filter(GetExceptionInformation(),tasks[i].c)) {
+                commitFault.store(true,std::memory_order_release);
+                break;
+            }
+        }
+    }
+    bool TryCommitWork(unsigned& donePhase) noexcept {
+        const unsigned curPhase=commitPhase.load(std::memory_order_acquire);
+        if(!curPhase || curPhase==donePhase)return false;
+        std::uint64_t q=commitQueue.load(std::memory_order_acquire);
+        for(;;) {
+            const unsigned phase=static_cast<unsigned>((q>>46)&3u);
+            const unsigned total=static_cast<unsigned>((q>>24)&0x3FFFFFu);
+            const unsigned at=static_cast<unsigned>(q&0xFFFFFFu);
+            if(!phase || at>=total){donePhase=curPhase;return false;}
+            const unsigned rem=total-at;
+            const unsigned div=threadCount*2u+2u;
+            const unsigned want=rem/div;
+            const unsigned chunk=want==0 ? 1u : (want<kCommitChunk ? want : kCommitChunk);
+            const unsigned take=rem<chunk ? rem : chunk;
+            if(commitQueue.compare_exchange_weak(q,q+take,std::memory_order_acq_rel,std::memory_order_acquire)) {
+                if(!commitFault.load(std::memory_order_acquire))GuardedCommitRange(phase,at,at+take);
+                commitPending.fetch_sub(take,std::memory_order_release);
+                return true;
+            }
+        }
+    }
+    void PublishCommitPass(unsigned phase,unsigned n,bool wake) noexcept {
+        ++commitGen;
+        commitPending.store(n,std::memory_order_relaxed);
+        const std::uint64_t q=(static_cast<std::uint64_t>(commitGen)<<48)|
+                              (static_cast<std::uint64_t>(phase&3u)<<46)|
+                              (static_cast<std::uint64_t>(n)<<24);
+        commitQueue.store(q,std::memory_order_seq_cst);
+        commitPhase.store((static_cast<unsigned>(commitGen)<<2)|(phase&3u),std::memory_order_seq_cst);
+        if(wake)WakeFor(n);
+        unsigned localDone=0;
+        while(TryCommitWork(localDone)) {}
+        unsigned spins=0;
+        while(commitPending.load(std::memory_order_acquire)!=0) {
+            if(++spins>=128){SwitchToThread();spins=0;}
+            else _mm_pause();
+        }
     }
     // Count both claimants and signalled-but-not-yet-running workers.
     // An idle thread registering after this check will see Backlog in Nap.
@@ -925,10 +1372,12 @@ struct Engine {
     }
     static DWORD WINAPI Worker(void* self) noexcept {
         auto* const e=static_cast<Engine*>(self);
-        unsigned idle=0;
+        unsigned idle=0,donePhase=0;
         while(!e->stop.load(std::memory_order_relaxed)) {
             unsigned index;
             if(e->TryClaim(index)){e->Run(index);idle=0;continue;}
+            if(e->TryCommitWork(donePhase)){idle=0;continue;}
+            if((e->commitPhase.load(std::memory_order_relaxed)&3u)==1u && ++idle<kSpin){_mm_pause();continue;}
             if(e->active.load(std::memory_order_acquire) && ++idle<kSpin){_mm_pause();continue;}
             idle=0;
             e->Nap();
@@ -960,7 +1409,7 @@ struct Engine {
         const unsigned index=pending;
         Task& t=tasks[index];
         t.c=c;t.mxcsr=_mm_getcsr();t.done.store(0,std::memory_order_relaxed);t.r.status=kRunning;t.shadow=nullptr;
-        t.captured=capture;
+        t.captured=capture;t.shadowFailed=false;
         if(capture) {
             const auto status=Freeze(t);
             if(status!=kOk) {
@@ -1012,18 +1461,20 @@ struct Engine {
         if(!pending || inFlush)return;
         inFlush=true;
         ++stats.flushes[static_cast<unsigned>(why)];
-        LARGE_INTEGER t0{},t1,t2;
+        LARGE_INTEGER t0{},t1{},t2{};
         long long wait=0,commit=0;
         const unsigned n=pending;
-        // The caller drains any outstanding task, including a lone
-        // small pose published without signalling a sleeping worker.
+        // Wait for all compute tasks first (the game thread helps drain remaining compute tasks).
+        unsigned totalActions=0,totalNodes=0;
         for(unsigned i=0;i<n;++i) {
             Task& t=tasks[i];
             if(!t.done.load(std::memory_order_acquire)) {
                 if(measure)QueryPerformanceCounter(&t0);
+                unsigned spins=0;
                 while(!t.done.load(std::memory_order_acquire)) {
                     unsigned index;
-                    if(TryClaim(index)){Run(index);++stats.ranByGame;}
+                    if(TryClaim(index)){Run(index);++stats.ranByGame;spins=0;}
+                    else if(++spins>=128){SwitchToThread();spins=0;}
                     else _mm_pause();
                 }
                 if(measure) {
@@ -1031,12 +1482,44 @@ struct Engine {
                     wait+=t1.QuadPart-t0.QuadPart;
                 }
             }
-            if(measure) {
-                QueryPerformanceCounter(&t1);
-                CommitTask(t);
-                QueryPerformanceCounter(&t2);
-                commit+=t2.QuadPart-t1.QuadPart;
-            } else CommitTask(t);
+            if(t.r.status==kOk) {
+                totalActions+=t.r.actionCount;
+                if(t.r.compound)totalNodes+=t.r.nodeCount;
+            }
+        }
+        // Check whether detached static proxy writes should run in parallel across worker threads + game thread.
+        const bool tryParallel=stock.parallelCommit && threadCount>0 && n>=kParallelMinTasks &&
+                               totalNodes>=kParallelMinNodes &&
+                               totalActions+totalNodes<=CommitClaimTable::kSlots/2 &&
+                               ((_mm_getcsr()&0x1F80u)==0x1F80u);
+        if(measure)QueryPerformanceCounter(&t1);
+        bool usedParallel=false,shadowChecked=false;
+        if(tryParallel) {
+            // Run any shadow checks before mutating live node matrices.
+            for(unsigned i=0;i<n;++i) {
+                Task& t=tasks[i];
+                if(t.r.status==kOk && t.shadow && !CheckShadow(t))t.shadowFailed=true;
+            }
+            shadowChecked=true;
+            claimTable->Begin();
+            commitFault.store(false,std::memory_order_relaxed);
+            PublishCommitPass(1,n,true);
+            if(!commitFault.load(std::memory_order_acquire) && !claimTable->overflow.load(std::memory_order_acquire)) {
+                // Transition directly 1 -> 2 while workers wait on commitPhase (zero semaphore wake if sleepers==0).
+                PublishCommitPass(2,n,true);
+                usedParallel=true;
+                ++stats.parallelFlushes;
+            }
+            commitPhase.store(0,std::memory_order_release);
+            commitQueue.store(static_cast<std::uint64_t>(commitGen)<<48,std::memory_order_release);
+            if(commitFault.load(std::memory_order_acquire)) {
+                ++stats.faults;disabled=true;open=false;
+            }
+        }
+        for(unsigned i=0;i<n;++i)CommitTask(tasks[i],usedParallel,shadowChecked);
+        if(measure) {
+            QueryPerformanceCounter(&t2);
+            commit+=t2.QuadPart-t1.QuadPart;
         }
         stats.waitTicks+=wait;stats.commitTicks+=commit;
         // 全部认领且完成：换代清零。
@@ -1048,14 +1531,14 @@ struct Engine {
         pending=0;
         inFlush=false;
     }
-    void CommitTask(Task& t) noexcept {
+    void CommitTask(Task& t,bool parallelDone=false,bool shadowChecked=false) noexcept {
         if(t.r.status!=kOk) {
             ++stats.handedBack;
             if(t.r.status==kFault){++stats.faults;disabled=true;open=false;}else ++stats.overflows;
             stock.bonesToProxies(t.c);   // 交回原版现算（经 0x6ED82D 的闸门：inFlush，直接放行）
             return;
         }
-        if(t.shadow && !CheckShadow(t)) {
+        if(t.shadowFailed || (!shadowChecked && t.shadow && !CheckShadow(t))) {
             // A different target or failed numerical check cannot publish
             // untrusted worker output. Drain this slot in native order.
             ++stats.handedBack;
@@ -1064,7 +1547,8 @@ struct Engine {
             return;
         }
         stats.preparedNodes+=t.r.nodeCount;
-        Commit(stock,t.c,t.r,stats.bodies);
+        if(parallelDone)Commit<true>(stock,t.c,t.r,stats.bodies,t.allActionsDone,t.allNodesDone);
+        else Commit<false>(stock,t.c,t.r,stats.bodies);
         ++stats.committed;
     }
     bool NativeParts(const Result& result) const noexcept {

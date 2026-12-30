@@ -20,8 +20,8 @@ struct UploadStats {
     }
 };
 struct UploadHistory {
-    static constexpr unsigned kEntries=2048;
-    static constexpr unsigned kArena=2u<<20;
+    static constexpr unsigned kEntries=8192;
+    static constexpr unsigned kArena=16u<<20;
     struct Entry {
         const void* buffer;
         const void* holder;
@@ -45,7 +45,8 @@ struct UploadHistory {
         stats={};rigid={};constants={};
     }
     static unsigned Key(const void* buffer) noexcept {
-        return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>53);
+        static_assert((kEntries&(kEntries-1))==0);
+        return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>51)&(kEntries-1);
     }
     bool Select(const void* ctx,const void* immediate) noexcept {
         if(!ctx || !immediate)return false;

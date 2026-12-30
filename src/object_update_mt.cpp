@@ -200,8 +200,13 @@ void GateHit(unsigned char* src,unsigned gate) noexcept {
     case Gate::kBody: engine.Flush(Reason::kBodyQuery);break;
     case Gate::kPose: engine.Flush(Reason::kPoseMode);break;
     case Gate::kSetPosition: engine.Flush(Reason::kSetPosition);break;
-    // 0x118A1C2：bit2（已删）时原版直接跳到尾声 0x118A3C3，什么都不碰，不必等工作线程
-    case Gate::kDelete: if(!(src[0x18]&4))engine.Flush(Reason::kDelete);break;
+    // 0x118A1C2：bit2（已删）时原版直接跳到尾声 0x118A3C3，什么都不碰，不必等工作线程；
+    // 当 vslot 8 为原版 ret 0（0x125690）且延迟删除路径指纹匹配时，0x118A1B0 仅入帧末销毁队列、不碰代理，子对象会递归再入本闸门。
+    case Gate::kDelete:
+        if(!(src[0x18]&4) &&
+           (!engine.stock.deleteNoop || edf::At<const void*>(edf::At<const void*>(src,0),0x40)!=engine.stock.deleteNoop))
+            engine.Flush(Reason::kDelete);
+        break;
     case Gate::kContainer: if(engine.IsPending(src))engine.Flush(Reason::kRecall);break;
     }
 }
@@ -298,7 +303,8 @@ bool InstallObjectUpdateMultithread() noexcept {
     Log("OBJMT captured poses humanoid=%d piece=%d monster=%d basicAnim=%d ufo507=%d ufo515=%d nephila=%d "
         "deiroiFoot=%d missile=%d deiroi=%d ufoCarrier=%d ufoMother511=%d",
         humanoid,piece,monster,basicAnim,ufo507,ufo515,nephila,deiroiFoot,missile,deiroi,ufoCarrier,ufoMother511);
-    Log("OBJMT body rotation=%d stockReader=%d",engine.stock.bodyQuaternion!=nullptr,engine.stock.reader!=nullptr);
+    Log("OBJMT body rotation=%d stockReader=%d parallelCommit=%d deleteNoop=%d",engine.stock.bodyQuaternion!=nullptr,
+        engine.stock.reader!=nullptr,engine.stock.parallelCommit,engine.stock.deleteNoop!=nullptr);
     installed=insect || human || battery || humanoid || monster || basicAnim || ufo507 || ufo515 || nephila ||
         deiroiFoot || missile || deiroi || ufoCarrier || ufoMother511;
     bool vehicleSync=false,fortressSync=false;
@@ -388,7 +394,8 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             if(s.flushes[i])at+=std::snprintf(reasons+at,sizeof(reasons)-static_cast<std::size_t>(at),"%s%s %u",at ? ", " : "",kReasonNames[i],s.flushes[i]);
         if(!at)std::snprintf(reasons,sizeof(reasons),"none");
         const double n=frames ? frames : 1.0;
-        Log("PERF PROXIES battery=%u attachment=%u positions=%u",s.batteries,s.attachments,s.preparedNodes);
+        Log("PERF PROXIES battery=%u attachment=%u positions=%u parallelNodes=%u parallelFlushes=%u",s.batteries,s.attachments,
+            s.preparedNodes,s.parallelNodes.load(std::memory_order_relaxed),s.parallelFlushes);
         Log("PERF OBJMT %u frames: %u registered (%.1f a frame), %u inline, %u committed, %u handed back (%u faults, %u overflows), "
             "%u run by the game thread; flushes %s; compute %.3f ms (parallel, %.3f a frame), commit %.3f ms (serial, %.3f a frame), "
             "wait %.3f ms; shadow %u checked %u mismatched",frames,s.registered,s.registered/n,s.inlineCalls,s.committed,s.handedBack,

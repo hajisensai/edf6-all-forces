@@ -161,7 +161,7 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     for(std::uint64_t k=0;k<count && out.n<kMostGuns;++k) {
         if(!Readable(holders[k],kHolderWeapon+8))continue;
         const auto w=At<const unsigned char*>(holders[k],kHolderWeapon);
-        if(!Readable(w,edf::kWeaponAmmoGravity+4) || !Readable(w+edf::kWeaponMatrix,0x40))continue;
+        if(!w || !stepobj::Reads(w,edf::kWeaponMatrix+0x40))continue;
         Gun& gun=out.g[out.n];
         if(!edf::MeanMuzzle(w,kMostMuzzles,gun.muzzle,gun.dir))continue;
         gun.w=w;

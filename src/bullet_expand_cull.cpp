@@ -73,6 +73,8 @@ struct Bodies {
     ValidFn valid=nullptr;
     BodyFn body=nullptr;
     const unsigned char* table=nullptr;
+    const unsigned char* bodyArray=nullptr;   // stock reader+0x18 (when vtable == 0x18BC9C0)
+    int bodyCap=0;                            // stock reader+0x20
 };
 // A shadow sample: a cast left whole, its list (core+0x818) after the cast and, per position of it, whether the cut
 // would have kept it (decided at the cast, with the boxes the cut would have used; a position no cut walk put there:
@@ -114,6 +116,7 @@ struct Thread {
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
     FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
+    std::vector<FlatNode> scratchRecs;
     explicit Thread(BoxEntry* storage) noexcept : cache(storage) {}
 };
 constexpr unsigned kFlatBits=13,kFlatSlots=1u<<kFlatBits;
@@ -126,6 +129,7 @@ Thread* Self() noexcept {
     Thread* const t=new(std::nothrow) Thread(static_cast<BoxEntry*>(storage));
     if(!t){VirtualFree(storage,0,MEM_RELEASE);return nullptr;}
     t->flats=new(std::nothrow) FlatGroup[kFlatSlots];
+    try { t->scratchRecs.reserve(64); } catch(...) {}
     return self=t;
 }
 
@@ -173,9 +177,18 @@ bool NativeCodeMatches(const Fingerprint& f) noexcept {
 // calcAabb. False (unbounded: kept) when the id is not a live body (the reader's own check, as the filter 0x1079D0
 // asks it before the fetch), or the shape, its calcAabb or the box is missing / not a box.
 bool ComputeBox(const Bodies& b,unsigned id,float lo[3],float hi[3]) noexcept {
-    if(b.valid(b.reader,id)==0)return false;
-    const unsigned char* const body=b.body(b.reader,id);
-    if(!body)return false;
+    const unsigned char* body=nullptr;
+    if(b.bodyArray) {
+        // Exact stock 0xDAC200 (isValid) + 0xDAB170 (getBody) already verified by kFingerprints.
+        const unsigned index=id&0xFFFFFFu;
+        if(index==0xFFFFFFu || static_cast<int>(index)>=b.bodyCap)return false;
+        body=b.bodyArray+static_cast<std::size_t>(index)*0xB0;
+        if(!(body[0x54]&3) || Rd<unsigned>(body,0x50)!=id)return false;
+    } else {
+        if(b.valid(b.reader,id)==0)return false;
+        body=b.body(b.reader,id);
+        if(!body)return false;
+    }
     const auto* const shape=Rd<const unsigned char*>(body,kBodyShape);
     if(!shape)return false;
     const auto aabb=Rd<AabbFn>(b.table,static_cast<std::size_t>(shape[kShapeType])*kAabbStride+kAabbEntry);
@@ -292,23 +305,42 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     const std::uintptr_t key=reinterpret_cast<std::uintptr_t>(group);
     const unsigned slot=static_cast<unsigned>((static_cast<unsigned long long>(key>>4)*0x9E3779B97F4A7C15ull)>>(64-kFlatBits));
     FlatGroup& f=t.flats[slot];
+    const bool trusting=Trusting();
+    if(trusting && f.group==group && f.gen==gen) {
+        const unsigned long long gw=groupWrites.load(std::memory_order_acquire);
+        if(f.globalWrites==gw) {
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            ++s.verified;
+            const auto* const head=Rd<const unsigned char*>(group,kGroupList);
+            if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(groupWrites.load(std::memory_order_acquire)!=gw) {
+                ++s.rewritten;
+            } else {
+                ++s.unannounced;
+                distrust.store(true,std::memory_order_relaxed);
+                Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
+                    "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+            }
+        }
+    }
     // The counter before the list is read: a write after this read makes the copy stale.
+    const unsigned long long gw=groupWrites.load(std::memory_order_acquire);
     const unsigned stamp=groupStamps[StampSlot(group)].load(std::memory_order_acquire);
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
-        if(f.head==head && f.stamp==stamp && Trusting()) {
-            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+        if(f.head==head && f.stamp==stamp && trusting) {
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){f.globalWrites=gw;++s.flatHits;++s.trusted;return &f;}
             ++s.verified;
-            if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(f.Same(head)){f.globalWrites=gw;++s.flatHits;++s.trusted;return &f;}
             if(groupStamps[StampSlot(group)].load(std::memory_order_acquire)!=stamp) {
                 ++s.rewritten;   // a counted write ran while it was checked (another thread): stale, not unannounced
             } else {
-            ++s.unannounced;
-            distrust.store(true,std::memory_order_relaxed);
-            Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
-                "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+                ++s.unannounced;
+                distrust.store(true,std::memory_order_relaxed);
+                Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
+                    "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
             }
-        } else if(f.stamp!=stamp && Trusting()) {
+        } else if(f.stamp!=stamp && trusting) {
             ++s.rewritten;
         } else if(f.Same(head)) {
             ++s.flatHits;
@@ -320,27 +352,58 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
                     static_cast<const void*>(group),f.active);
         }
     }
+    const auto fillGroupBoxes=[&](FlatGroup& dst) noexcept {
+        const unsigned act=dst.active;
+        const unsigned* const ids=dst.ids;
+        const unsigned char* const arr=b.bodyArray;
+        const int cap=b.bodyCap;
+        dst.FillBoxes([&](std::size_t i) noexcept -> const BoxEntry& {
+            if(i+4<act) {
+                const unsigned nid=ids[i+4];
+                _mm_prefetch(reinterpret_cast<const char*>(&t.cache.Slot(nid)),_MM_HINT_T0);
+                if(arr) {
+                    const unsigned nidx=nid&0xFFFFFFu;
+                    if(static_cast<int>(nidx)<cap) {
+                        const char* const nb=reinterpret_cast<const char*>(arr+static_cast<std::size_t>(nidx)*0xB0);
+                        _mm_prefetch(nb,_MM_HINT_T0);
+                        _mm_prefetch(nb+0x40,_MM_HINT_T0);
+                    }
+                }
+            }
+            return BoxOf(t,b,ids[i],gen);
+        });
+    };
     ++s.flatBuilds;
+    // Across generations, if the verified live list matches our cached topology, refresh only SoA boxes in place
+    // (zero linked-list walk, zero scratch copies, zero reallocation; safe against freed-address reuse).
+    if(f.group==group && f.head==head && f.Same(head)) {
+        fillGroupBoxes(f);
+        s.lookups+=f.active;
+        f.gen=gen;f.stamp=stamp;f.globalWrites=gw;
+        return &f;
+    }
     f.group=nullptr;
     try {
-        thread_local std::vector<FlatNode> recs;
-        // Hold the entry by value. Another part can evict the same cache slot
-        // before the group is complete. Its id travels with its coordinates.
-        thread_local std::vector<BoxEntry> boxes;
-        recs.clear();boxes.clear();
+        auto& recs=t.scratchRecs;
+        recs.clear();
+        std::size_t act=0;
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
             const unsigned char on=node[kNodeOn];
             unsigned id=0;
             if(on) {
                 id=Rd<unsigned>(body,kBodyId);
-                boxes.push_back(BoxOf(t,b,id,gen));
+                ++act;
             }
             recs.push_back({node,body,id,on,{}});
         }
-        if(!f.Build(recs,boxes))return nullptr;
+        const std::size_t n=recs.size();
+        if(!f.Prepare(n,act))return nullptr;
+        if(n)std::memcpy(f.recs,recs.data(),n*sizeof(FlatNode));
+        for(std::size_t i=0,k=0;i<n;++i)if(recs[i].on)f.ids[k++]=recs[i].id;
+        fillGroupBoxes(f);
         s.lookups+=f.active;
-        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
+        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;f.globalWrites=gw;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
@@ -455,6 +518,13 @@ bool BodiesOf(void* world,Bodies& b) noexcept {
     b.valid=reinterpret_cast<ValidFn>(vt[kReaderValidSlot]);
     b.body=reinterpret_cast<BodyFn>(vt[kReaderBodySlot]);
     b.table=table;
+    b.bodyArray=nullptr;b.bodyCap=0;
+    if(vt==reinterpret_cast<void* const*>(image+0x18BC9C0) &&
+       b.valid==reinterpret_cast<ValidFn>(image+0xDAC200) &&
+       b.body==reinterpret_cast<BodyFn>(image+0xDAB170)) {
+        b.bodyArray=Rd<const unsigned char*>(b.reader,0x18);
+        b.bodyCap=Rd<int>(b.reader,0x20);
+    }
     return b.valid && b.body;
 }
 

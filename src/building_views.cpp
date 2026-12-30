@@ -497,8 +497,7 @@ struct PoseReadStats {
 // StreamWorldBodies is a game-thread observation, not an ownership token.
 // Check the current System reference before touching any object. Read the
 // current local position, not the previous tick's world position.
-bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate,PoseReadStats& stats) noexcept {
-    const auto* control=o ? stepobj::ControlOf(o) : nullptr;
+bool RayCandidate(const unsigned char* o,const void* control,Vec3 eye,PoseCandidate& candidate,PoseReadStats& stats) noexcept {
     if(!control){++stats.expired;return false;}
     __try {
         if(At<std::int32_t>(control,stepobj::kCtrlUses)<=0 || At<const void*>(o,kSelfCtrl)!=control ||
@@ -514,6 +513,45 @@ bool RayCandidate(const unsigned char* o,Vec3 eye,PoseCandidate& candidate,PoseR
     } __except(EXCEPTION_EXECUTE_HANDLER){++stats.invalid;return false;}
 }
 
+// Fast chunked candidate scan under one SEH frame per 64 bodies. On an exceptional fault,
+// returns false without modifying `stats` so the caller can fall back to per-object SEH.
+bool RayCandidateChunk(const StreamBody* chunk,std::size_t count,Vec3 eye,stepobj::Batch& batch,
+                       PoseCandidate* out,unsigned& outCount,PoseReadStats& stats) noexcept {
+    constexpr float kReach2=gpufx::worldgeo::kReach*gpufx::worldgeo::kReach;
+    PoseReadStats local{};
+    unsigned n=0;
+    const auto savedYes=batch.yes,savedNo=batch.no;
+    __try {
+        for(std::size_t i=0;i<count;++i) {
+            if(i+8<count && !chunk[i+8].player && chunk[i+8].object) {
+                batch.Prefetch(chunk[i+8].object);
+                _mm_prefetch(reinterpret_cast<const char*>(chunk[i+8].object),_MM_HINT_T0);
+            }
+            if(chunk[i].player){++local.player;continue;}
+            const auto* o=chunk[i].object;
+            const void* control=batch.ControlOf(o);
+            if(!control){++local.expired;continue;}
+            if(At<std::int32_t>(control,stepobj::kCtrlUses)<=0 || At<const void*>(o,kSelfCtrl)!=control ||
+               (o[stepobj::kObjectFlags]&stepobj::kRemoved)){++local.expired;continue;}
+            if(o[kDead]){++local.dead;continue;}
+            const Vec3 root=gpufx::worldgeo::Point(reinterpret_cast<const float*>(o+kPosition));
+            const float d2=gpufx::worldgeo::Distance2(root,eye);
+            if(!std::isfinite(d2)){++local.invalid;continue;}
+            if(d2<2.25f){++local.eye;continue;}
+            if(d2>kReach2){++local.outside;continue;}
+            out[n++]={o,root,d2,0u};
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        batch.yes=savedYes;batch.no=savedNo;
+        outCount=0;
+        return false;
+    }
+    stats.player+=local.player;stats.expired+=local.expired;stats.dead+=local.dead;
+    stats.invalid+=local.invalid;stats.eye+=local.eye;stats.outside+=local.outside;
+    outCount=n;
+    return true;
+}
+
 // The native AnimationModel and bounded bone contracts are shared with
 // the render pose pass and room preview (0x11005E0). Never keep a game
 // pointer past this call and never modify, pose, or wake the model.
@@ -522,9 +560,9 @@ void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection&
     namespace geo=gpufx::worldgeo;
     __try {
         const void* models[geo::kActorModelSlots]{};
-        const auto count=thermal::EnemyModelsLive(item.object,models,std::size(models));
+        thermal::Signature kind=thermal::Signature::unknown;
+        const auto count=thermal::EnemyModelsAndSignatureLive(item.object,models,std::size(models),kind);
         if(!count){++stats.noModels;return;}
-        const auto kind=thermal::SignatureLive(item.object);
         const unsigned material=kind==thermal::Signature::organic ? 0u :
             kind==thermal::Signature::machinery ? 1u : kind==thermal::Signature::insect ? 2u : 3u;
         for(std::size_t m=0;m<count;++m) {
@@ -539,9 +577,15 @@ void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection&
                 const auto pass=budget.extended ? geo::ActorPass::supplement : geo::ActorPass::primary;
                 const auto end=i+take;
                 for(;i<end;++i) {
+                    if(i+4<end) {
+                        const auto* next=bones+std::size_t(i+4)*0x110;
+                        _mm_prefetch(reinterpret_cast<const char*>(next),_MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(next+0xC0),_MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(next+0x100),_MM_HINT_T0);
+                    }
                     const auto* bone=bones+std::size_t(i)*0x110;
                     if(!bone[9] || At<unsigned>(bone,0xC)!=i){++stats.hidden;continue;}
-                    if(!out.Bone(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
+                    if(!out.Bone<true,true>(eye,item.root,material,reinterpret_cast<const float*>(bone+0xB0),
                             reinterpret_cast<const float*>(bone+0xF0),reinterpret_cast<const float*>(bone+0x100),pass))
                         ++stats.badPose;
                 }
@@ -553,17 +597,32 @@ void RayBones(const PoseCandidate& item,Vec3 eye,gpufx::worldgeo::PoseSelection&
 
 void gpufx::worldgeo::CollectActors(const float* position,Actors& result) {
     result.clear();result.requested=result.priority=0;
-    if(!position || !image || !stepobj::Period())return;
+    if(!position || !image)return;
     const auto eye=Point(position);
     const auto& bodies=StreamWorldBodies();
     if(bodies.empty() || !Finite(eye))return;
+    stepobj::Batch batch{};
+    if(!stepobj::BeginBatch(batch))return;
     PoseReadStats stats;
     ActorFrontier<PoseCandidate> frontier;
-    for(const auto& b:bodies) {
-        if(b.player){++stats.player;continue;}
-        PoseCandidate c{};
-        if(RayCandidate(b.object,eye,c,stats))frontier.Offer(c,bodies.size());
+    constexpr std::size_t kChunk=64;
+    PoseCandidate accepted[kChunk]{};
+    const std::size_t bodyCount=bodies.size();
+    for(std::size_t base=0;base<bodyCount;base+=kChunk) {
+        const std::size_t n=(std::min)(kChunk,bodyCount-base);
+        unsigned got=0;
+        if(RayCandidateChunk(bodies.data()+base,n,eye,batch,accepted,got,stats)) {
+            for(unsigned k=0;k<got;++k)frontier.Offer(accepted[k],bodyCount);
+        } else {
+            for(std::size_t j=0;j<n;++j) {
+                const auto& b=bodies[base+j];
+                if(b.player){++stats.player;continue;}
+                PoseCandidate c{};
+                if(RayCandidate(b.object,batch.ControlOf(b.object),eye,c,stats))frontier.Offer(c,bodyCount);
+            }
+        }
     }
+    stepobj::EndBatch(batch);
     frontier.Order();
     auto& selection=rayPoseSelection;
     selection.Clear();

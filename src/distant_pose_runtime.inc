@@ -19,12 +19,14 @@ namespace {
 constexpr unsigned kRows=512,kWays=4;
 constexpr unsigned kTeamLimit=512,kRosterSize=1024,kRosterWays=8;
 constexpr unsigned kEnemy=1;
-constexpr unsigned kFilterBits=4096,kWords=kFilterBits/64;
+constexpr unsigned kFilterBits=16384,kWords=kFilterBits/64;
+constexpr unsigned kRowSets=kRows/kWays,kRosterSets=kRosterSize/kRosterWays;
+static_assert((kFilterBits&(kFilterBits-1))==0 && (kRowSets&(kRowSets-1))==0 && (kRosterSets&(kRosterSets-1))==0);
 // Every non-candidate (weapons, vehicles, most nearby actors) can pass
 // directly to the AVX path. This is a negative filter, never an identity.
 std::atomic<std::uint64_t> visible[kWords]{};
 unsigned Hash(const void* p) noexcept {
-    return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(p)>>4)*0x9E3779B97F4A7C15ull)>>52);
+    return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(p)>>4)*0x9E3779B97F4A7C15ull)>>50)&(kFilterBits-1);
 }
 constexpr unsigned kOrdinaryAnt=0x17BB798,kOrdinarySpider=0x17BE120,kOrdinaryBee=0x17BCEE0,kSmallDragon=0x17ABA40;
 constexpr std::size_t kInsectModel=0x630,kInsectCommand=0xFF0,kClingRadius=0xEB0,kClingMode=0xE00;
@@ -105,7 +107,7 @@ struct Registry {
         stats={};lastReport=t;
     }
     Row* Bucket(const void* skeleton) noexcept {
-        return rows+((Hash(skeleton)>>5)*kWays);
+        return rows+((Hash(skeleton)&(kRowSets-1))*kWays);
     }
     void Accept(const unsigned char* obj,const unsigned char* inst,unsigned period,bool insect) noexcept {
         if(!inst)return;
@@ -145,7 +147,7 @@ struct Registry {
         if(insect) {
             if(vt!=image+kOrdinaryAnt && vt!=image+kOrdinarySpider && vt!=image+kOrdinaryBee && vt!=image+kSmallDragon)return;
         } else if(vt!=image+0x17CDF28 && vt!=image+0x17D0FF8 && vt!=image+0x17CF5B8 && vt!=image+0x17CF100)return;
-        auto* set=roster+(Hash(h)>>5)*kRosterWays;
+        auto* set=roster+((Hash(h)&(kRosterSets-1))*kRosterWays);
         ActorState* slot=nullptr;
         for(unsigned i=0;i<kRosterWays;++i) {
             if(set[i].owner.obj==h){slot=set+i;break;}

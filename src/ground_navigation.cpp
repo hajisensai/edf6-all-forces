@@ -36,7 +36,7 @@ bool RefreshGround(State& state) noexcept {
     for(int i=0;i<areas.used;++i) {
         const auto& b=areas.boxes[i];
         if(navchanges::Version(b.x0,b.z0,b.x1,b.z1)<=previous)continue;
-        state.initialized=state.checked=state.searchingAhead=false;
+        state.initialized=state.checked=state.searchingAhead=state.arrivedChecked=false;
         state.length=state.cursor=0;
         areas.Clear();
         return true;
@@ -73,7 +73,7 @@ npc::navigation::Point PursuitGoal(const State& state,npc::navigation::Point fro
 }
 template<class State>
 npc::navigation::Result Navigate(State& state,const float* from,const float* to,float stop,
-    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,Hull hull) noexcept {
+    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,Hull hull,int budget=4) noexcept {
     using namespace npc::navigation;
     RefreshGround(state);
     if(Deferred(&state)) {
@@ -82,7 +82,7 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
     waiting=false;
     if(!hull.clear)hull.object=nullptr;
     // A route searched round another body (or round none) is not this one's: search again (Begin).
-    if(state.hull!=hull.object){state.hull=hull.object;state.initialized=false;}
+    if(state.hull!=hull.object){state.hull=hull.object;state.initialized=false;state.arrivedChecked=false;}
     const Point here{from[0],from[1],from[2]},destination{to[0],to[1],to[2]};
     Point goal=destination;
     const bool onGraph=streamnav::Native(from);
@@ -113,7 +113,8 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
             const float first[3]={a.x,a.y,a.z},second[3]={b.x,b.y,b.z};
             if(!streamnav::Segment(first,second,profile.radius,ms,available))return Edge::pending;
         }
-        const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/0.5f)));
+        const float spacing=profile.sampleStep>=0.25f && profile.sampleStep<=2.0f ? profile.sampleStep : 0.5f;
+        const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/spacing)));
         // 16 floor/clearance queries plus four water queries; with the vehicles' bodies (Hull), its four centre-line
         // sweeps (WalkEdge), each in up to two pieces (OutsideCircle) of up to kHullHits rays. The worst is what the edge
         // must find room for; what it did not cast (an edge blocked early, a sweep whose first ray met nothing) is given
@@ -157,11 +158,12 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
         return walkable ? Edge::open : waterUnknown ? Edge::pending : Edge::blocked;
     };
     Point next{};
-    const Result result=npc::navigation::Navigate(state,here,goal,stop,ms,next,edge,profile);
+    const Result result=npc::navigation::Navigate(state,here,goal,stop,ms,next,edge,profile,budget);
     if(outdoor)state.target=destination;
     // A physics commit during a sweep must not publish a waypoint from mixed floors.
     if(result!=Result::pending && (RefreshGround(state) ||
-       (result==Result::moving && PendingFloor(state,from,next,profile.radius,ms,available)))) {
+       ((result==Result::moving || result==Result::arrived) && PendingFloor(state,from,next,profile.radius,ms,available)))) {
+        state.arrivedChecked=false;
         waypoint[0]=from[0];waypoint[1]=from[1];waypoint[2]=from[2];return Result::pending;
     }
     waypoint[0]=next.x;waypoint[1]=next.y;waypoint[2]=next.z;return result;
@@ -170,7 +172,7 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
 bool GroundNavigateDeferred(const npc::navigation::State& state) noexcept { return Deferred(&state); }
 npc::navigation::Result GroundNavigate(npc::navigation::State& state,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,Hull hull) noexcept {
-    return Navigate(state,from,to,stop,ms,waypoint,profile,hull);
+    return Navigate(state,from,to,stop,ms,waypoint,profile,hull,4);
 }
 npc::navigation::Result GroundCoast(npc::navigation::State& state,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,Hull hull) noexcept {
@@ -186,7 +188,7 @@ npc::navigation::Result GroundCoast(npc::navigation::State& state,const float* f
     waypoint[0]=next.x;waypoint[1]=next.y;waypoint[2]=next.z;return result;
 }
 npc::navigation::Result GroundNavigate(npc::navigation::RouteState& state,const float* from,const float* to,float stop,
-    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile) noexcept {
-    return Navigate(state,from,to,stop,ms,waypoint,profile,Hull{});
+    std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,int budget) noexcept {
+    return Navigate(state,from,to,stop,ms,waypoint,profile,Hull{},budget);
 }
 }

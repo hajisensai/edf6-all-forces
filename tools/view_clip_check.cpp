@@ -67,7 +67,20 @@ int main() {
         Check(viewclip::UmbraMatrixBad(bigCentre),"huge centre blocked");
         Check(!viewclip::UmbraMatrixBad(bigCentre,viewclip::kUmbraMaxAxis,3.0e5f),"centre within widened world bound accepted");
         Check(viewclip::UmbraMatrixBad(nullptr),"null matrix blocked");
-        cases+=6;
+        const float inf=std::numeric_limits<float>::infinity();
+        const float qnan=std::numeric_limits<float>::quiet_NaN();
+        for(int idx=0;idx<16;++idx) {
+            float mInf[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 1200.0f,50.0f,-800.0f,1};
+            mInf[idx]=(idx&1) ? -inf : inf;
+            Check(viewclip::UmbraMatrixBad(mInf),"Inf lane blocked",idx);
+            mInf[idx]=qnan;
+            Check(viewclip::UmbraMatrixBad(mInf),"NaN lane blocked",idx);
+            cases+=2;
+        }
+        float edgeOk[16]={-1.0e5f,0,0,1.0e20f, 0,1.0e5f,0,-1.0e20f, 0,0,-1.0e5f,1.0e20f, -1.0e5f,1.0e5f,0,-1.0e20f};
+        Check(!viewclip::UmbraMatrixBad(edgeOk),"boundary finite values including large w accepted");
+        Check(!viewclip::UmbraMatrixBad(edgeOk,FLT_MAX,FLT_MAX),"FLT_MAX limit accepts finite matrix");
+        cases+=8;
     }
     // Building cull extension & wide-angle FOV protection.
     {

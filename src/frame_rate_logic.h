@@ -343,6 +343,22 @@ inline void MulBonesTo(const float* bones,float* out,std::uint64_t count,const f
         _mm_storeu_ps(out+i,_mm_add_ps(_mm_add_ps(_mm_add_ps(x,y),z),w));
     }
 }
+// Fused single-pass backup + transform: reads each bone row from `bones` once into SSE, stores
+// the exact raw backup to `before` and the exact transformed pose to `after` before touching `bones`.
+inline void BackupAndMulBones(const float* bones,float* before,float* after,std::uint64_t count,
+                              const float d[16]) noexcept {
+    if(!count)return;
+    const __m128 a=_mm_loadu_ps(d),b=_mm_loadu_ps(d+4),c=_mm_loadu_ps(d+8),e=_mm_loadu_ps(d+12);
+    for(std::uint64_t i=0;i<count*16;i+=4) {
+        const __m128 v=_mm_loadu_ps(bones+i);
+        _mm_storeu_ps(before+i,v);
+        const __m128 x=_mm_mul_ps(_mm_shuffle_ps(v,v,0x00),a);
+        const __m128 y=_mm_mul_ps(_mm_shuffle_ps(v,v,0x55),b);
+        const __m128 z=_mm_mul_ps(_mm_shuffle_ps(v,v,0xaa),c);
+        const __m128 w=_mm_mul_ps(_mm_shuffle_ps(v,v,0xff),e);
+        _mm_storeu_ps(after+i,_mm_add_ps(_mm_add_ps(_mm_add_ps(x,y),z),w));
+    }
+}
 inline void MulBones(float* bones,std::uint64_t count,const float d[16]) noexcept {
     MulBonesTo(bones,bones,count,d);
 }

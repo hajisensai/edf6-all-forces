@@ -20,6 +20,7 @@
 #include "scene.h"
 #include "step_fresh.h"
 #include "terrain_destruct.h"
+#include <atomic>
 
 namespace crew {
 namespace {
@@ -36,7 +37,9 @@ Debris debris;
 // Frame data are immutable while the renderer owns a reference.
 std::shared_ptr<scars::Patch> streamed[3];
 std::shared_ptr<const scars::Patch> visible;
+bool debrisPublished=false;
 void PublishDebris() {
+    if(!debris.live && !debrisPublished)return;
     std::shared_ptr<const scars::Patch> ready;
     if(debris.live) {
         for(auto& patch:streamed) {
@@ -50,14 +53,19 @@ void PublishDebris() {
             break;
         }
     }
+    debrisPublished=ready!=nullptr;
     std::atomic_store(&visible,ready);
 }
 
 Cooldown recent[128];
+bool recentActive=false;
 SRWLOCK lock=SRWLOCK_INIT;
 Frame frame;
+std::atomic<unsigned> activeBurrows{0};
 bool installed=false;
 stepfresh::Step scanned=0;
+struct SgoKeyEntry { std::uint64_t q0=0,q1=0; std::uint16_t alt=0xFFFF; bool valid=false,hasAi=false,hard=false; };
+SgoKeyEntry sgoKeyCache[32]{};
 
 // The room's origin moved (origin_shift.h): the burrowing ants' routes, the clods in the air (their patches are made
 // again each step) and the bodies' centres the controller hook puts.
@@ -79,6 +87,7 @@ void PublishFrame(const Frame& next) noexcept {
     AcquireSRWLockExclusive(&lock);
     frame=next;
     ReleaseSRWLockExclusive(&lock);
+    activeBurrows.store(next.count,std::memory_order_release);
 }
 // The second matrix in InsectBase slot 4 goes to the animation root
 // (+0x1020). Keep the first matrix and network origin tied to the body.
@@ -93,6 +102,7 @@ float* __fastcall RootMatrix(unsigned char* ctrl,float* out,bool offset,const fl
 void __fastcall Cling(unsigned char* ctrl,float dt) noexcept {
     anim={};
     reinterpret_cast<void(__fastcall*)(void*,float)>(image+kUpdate)(ctrl,dt);
+    if(!activeBurrows.load(std::memory_order_acquire))return;
     auto* ant=ctrl-kCling;
     if(At<const void*>(ant,0)!=image+kAntTable || ant[kDead])return;
     Pose next{};
@@ -117,6 +127,19 @@ bool HasKey(const unsigned char* obj,const wchar_t* key) noexcept {
     return query.index>=0;
 }
 
+void QueryAntSgo(const unsigned char* obj,bool& hasAi,bool& hard) noexcept {
+    const auto* root=obj+0x100;
+    const auto alt=ifcmodel::AlternativeOf(root);
+    if(alt>=ifcmodel::kVariantAlternatives){hasAi=hard=false;return;}
+    const std::uint64_t q0=At<std::uint64_t>(root,0),q1=At<std::uint64_t>(root,8);
+    const std::size_t idx=((q0>>4)^(q1*0x9E3779B97F4A7C15ull)^alt)&31u;
+    auto& e=sgoKeyCache[idx];
+    if(e.valid && e.q0==q0 && e.q1==q1 && e.alt==alt){hasAi=e.hasAi;hard=e.hard;return;}
+    hasAi=HasKey(obj,L"ant_AiSetting");
+    hard=hasAi && HasKey(obj,L"ant_ChangeModelParam") && HasKey(obj,L"ant_ex_AlwaysPartsBreak");
+    e={q0,q1,alt,true,hasAi,hard};
+}
+
 int Survey(float x,float z,float& y) noexcept {
     float surface=0;
     if(!MapGroundNear(x,z,y,&surface,true))return -1;
@@ -125,33 +148,61 @@ int Survey(float x,float z,float& y) noexcept {
     return material;
 }
 
-struct Scan { unsigned starts=0; stepfresh::Step step=0; };
+struct SurfaceCell { int cx=0,cz=0,material=-1; float y=0.f; bool valid=false; };
+struct Scan {
+    unsigned starts=0,probes=0;
+    stepfresh::Step step=0;
+    bool stop=false;
+    SurfaceCell cells[32]{};
+    int CachedSurvey(float x,float z,float& y) noexcept {
+        const int cx=static_cast<int>(std::floor(x*0.25f)),cz=static_cast<int>(std::floor(z*0.25f));
+        const unsigned slot=(static_cast<unsigned>(cx)*31u+static_cast<unsigned>(cz)*17u)&31u;
+        auto& c=cells[slot];
+        if(c.valid && c.cx==cx && c.cz==cz && std::fabs(c.y-y)<1.0f) {
+            y=c.y;return c.material;
+        }
+        ++probes;
+        float sy=y;
+        const int mat=Survey(x,z,sy);
+        if(mat>=0){c={cx,cz,mat,sy,true};y=sy;}
+        return mat;
+    }
+};
 void Candidate(void* ctx,const void* object,const float*) noexcept {
     auto& scan=*static_cast<Scan*>(ctx);
-    if(scan.starts>=2 || !object || At<const void*>(object,0)!=image+kAntTable)return;
+    if(scan.stop || scan.starts>=2 || scan.probes>=24){scan.stop=true;return;}
+    if(!object || At<const void*>(object,0)!=image+kAntTable)return;
     const auto* o=static_cast<const unsigned char*>(object);
-    if(o[kDead] || At<int>(o,kTeam)!=1 || !o[kCling+0x70] || !OnlineRunsHere(o))return;
+    if(o[kDead] || At<int>(o,kTeam)!=1 || !o[kCling+0x70])return;
+    const float radius=At<float>(o,kCling+0xB0);
+    if(!(radius>.1f && radius<4.f))return;
+    const auto* at=reinterpret_cast<const float*>(o+kCling+0x20);
+    Point from{at[0],at[1]-radius,at[2]},target{player.pos[0],player.pos[1],player.pos[2]};
+    const float dx=target.x-from.x,dz=target.z-from.z,d2=dx*dx+dz*dz;
+    if(!(d2>16.f*16.f && d2<125.f*125.f) || !(std::fabs(target.y-from.y)<24.5f))return;
+    if(!OnlineRunsHere(o))return;
     Actor* freeSlot=nullptr;
     for(auto& a:actors) {
         if(a.owner.Is(o))return;
         if(!a.owner)freeSlot=&a;
     }
-    if(!freeSlot)return;
-    for(auto& c:recent)if(c.until>scan.step && c.owner.Is(o))return;
-    const float radius=At<float>(o,kCling+0xB0);
-    const auto* at=reinterpret_cast<const float*>(o+kCling+0x20);
-    Point from{at[0],at[1]-radius,at[2]},target{player.pos[0],player.pos[1],player.pos[2]};
-    if(!(std::fabs(from.x-target.x)<125 && std::fabs(from.z-target.z)<125))return;
+    if(!freeSlot){scan.stop=true;return;}
+    if(recentActive) {
+        for(auto& c:recent)if(c.until>scan.step && c.owner.Is(o))return;
+    }
+    bool hasAi=false,hard=false;
+    QueryAntSgo(o,hasAi,hard);
+    if(!hasAi)return;
     const float startY=from.y;
-    const int material=Survey(from.x,from.z,from.y);
-    if(!(std::fabs(startY-from.y)<.5f) || !HasKey(o,L"ant_AiSetting"))return;
-    const bool hard=HasKey(o,L"ant_ChangeModelParam") && HasKey(o,L"ant_ex_AlwaysPartsBreak");
+    const int material=scan.CachedSurvey(from.x,from.z,from.y);
+    if(material<0 || !(std::fabs(startY-from.y)<.5f))return;
     if(!Start(freeSlot->route,from,target,radius,material,hard))return;
     freeSlot->owner=ObjRef::Of(o);
     if(!freeSlot->owner)return;
     freeSlot->radius=radius;
     if(Cfg().debug)Log("ANT BURROW enter radius=%.2f material=%d hard=%d at %.1f %.1f %.1f",radius,material,hard,from.x,from.y,from.z);
     ++scan.starts;
+    if(scan.starts>=2)scan.stop=true;
 }
 
 void SurfaceTrace(const Actor& a,Phase before) noexcept {
@@ -214,9 +265,11 @@ bool InstallAntBurrow() noexcept {
 }
 void ResetAntBurrow() noexcept {
     PublishFrame({});
-    debris={};PublishDebris();
+    debris={};debrisPublished=true;PublishDebris();
     for(auto& a:actors)a.owner.Reset();
     for(auto& c:recent){c.owner.Reset();c.until=0;}
+    recentActive=false;
+    for(auto& e:sgoKeyCache)e={};
     scanned=0;
 }
 void TickAntBurrow() noexcept {
@@ -224,10 +277,15 @@ void TickAntBurrow() noexcept {
     const auto now=stepfresh::Now();
     if(now>=scanned+20 && Cfg().antBurrow && player.at && GameMs()-player.at<500) {
         scanned=now;
-        PvpStatus status{};
-        if(!ReadPvpStatus(&status) || !status.enabled) {
-            Scan scan{0,now};
-            VisitEnemiesOf(0,Candidate,&scan);
+        bool hasFree=false;
+        for(const auto& a:actors)if(!a.owner){hasFree=true;break;}
+        if(hasFree) {
+            PvpStatus status{};
+            if(!ReadPvpStatus(&status) || !status.enabled) {
+                Scan scan{};scan.step=now;
+                VisitEnemiesOfInBox(0,player.pos[0]-125.f,player.pos[2]-125.f,
+                                    player.pos[0]+125.f,player.pos[2]+125.f,Candidate,&scan,&scan.stop);
+            }
         }
     }
     Frame next{};
@@ -247,10 +305,11 @@ void TickAntBurrow() noexcept {
             auto* oldest=&recent[0];
             for(auto& c:recent)if(c.until<oldest->until)oldest=&c;
             *oldest={a.owner,now+900};
+            recentActive=true;
             a.owner.Reset();
         }
     }
-    PublishFrame(next);
+    if(next.count>0 || activeBurrows.load(std::memory_order_relaxed)>0)PublishFrame(next);
     PublishDebris();
 }
 void VisibleAntDebris(const scars::Frustum& view,scars::Visible& out) {

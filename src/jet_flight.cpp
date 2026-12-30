@@ -649,16 +649,31 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
             constexpr float reach=obstacle::kProbe;
             float end[3],hit[3];
             for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+#if defined(EDF6VehicleCrew_EXPORTS)
+            float norm[3]{};
+            std::uint32_t body=0;
+            const float map=MapRayBody(pos,end,hit,norm,&body);
+            obstacle::HullHit hh{};
+            hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
             hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
             const float map=MapRay(pos,end,hit);
+#endif
             const float open=std::fmin(map<0 ? reach : map,hull<0 ? reach : hull);
             if(route==obstacle::Exit::shallow && heading[1]<0 && open>=reach) {
                 // Require a clear strip below the route as well as a
                 // measured floor under the exit. Guard still runs every step.
                 const float low[3]={pos[0],pos[1]-kMinAlt,pos[2]};
                 const float out[3]={end[0],end[1]-kMinAlt,end[2]};
+#if defined(EDF6VehicleCrew_EXPORTS)
+                std::uint32_t lowBody=0;
+                const float lowMap=MapRayBody(low,out,hit,norm,&lowBody);
+                if(lowMap>=0 || AircraftObstacleRayExWithMap(low,out,j.Vehicle(),ignoreTarget,lowMap,hit,norm,lowBody,&hh)>=0 ||
+                   !(GroundClearance(end)>=2*kMinAlt))return 0.f;
+#else
                 if(MapRay(low,out,hit)>=0 || AircraftObstacleRay(low,out,j.Vehicle(),ignoreTarget,hit)>=0 ||
                    !(GroundClearance(end)>=2*kMinAlt))return 0.f;
+#endif
             }
             return open;
         },stalled,route,pos);
@@ -688,8 +703,16 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
                 constexpr float reach=obstacle::kProbe;
                 float end[3],hit[3];
                 for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+#if defined(EDF6VehicleCrew_EXPORTS)
+                float norm[3]{};
+                std::uint32_t body=0;
+                const float map=MapRayBody(pos,end,hit,norm,&body);
+                obstacle::HullHit hh{};
+                const float hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
                 const float hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
                 const float map=MapRay(pos,end,hit);
+#endif
                 return std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
             });
         const float kept=Clamp(s*0.8f,kind.minSpeed,s);
@@ -769,7 +792,15 @@ std::int8_t TurnSide(const Jet& j,const float* pos,const float* at) noexcept {
         float way[3];Turned(to,i ? -1.0f : 1.0f,way);
         const float end[3]={pos[0]+way[0]*reach,pos[1],pos[2]+way[2]*reach};
         float hit[3];
+#if defined(EDF6VehicleCrew_EXPORTS)
+        float norm[3]{};
+        std::uint32_t body=0;
+        const float map=MapRayBody(pos,end,hit,norm,&body);
+        obstacle::HullHit hh{};
+        const float hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
         const float map=MapRay(pos,end,hit),hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
+#endif
         room[i]=std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
     }
     return room[1]>room[0] ? -1 : 1;

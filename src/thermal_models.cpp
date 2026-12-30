@@ -50,11 +50,18 @@ struct Binding { const void* vtable=nullptr; std::size_t complete=0,member=0; in
 // A model vtable's verdict (IsModel's RTTI walk), once per vtable.
 struct ModelVt { const void* vtable=nullptr; bool model=false; };
 struct Cache {
+    static constexpr std::size_t kBindingSlots=512,kModelSlots=128;
     const unsigned char* base=nullptr;
     std::size_t size=0,count=0,modelCount=0;
-    std::array<Binding,256> bindings{};
-    std::array<ModelVt,64> models{};
+    std::array<Binding,kBindingSlots> bindings{};
+    std::array<ModelVt,kModelSlots> models{};
 };
+inline std::size_t VtHash(const void* vt,std::size_t mask) noexcept {
+    auto v=reinterpret_cast<std::uintptr_t>(vt)>>3;
+    v^=v>>16;
+    v*=0x9E3779B97F4A7C15ull;
+    return static_cast<std::size_t>(v>>40)&mask;
+}
 // This accessor is explicitly game-thread-only. It never caches a live object/model
 // pointer: an object's array may relocate or its parts may be removed between frames.
 thread_local Cache cache;
@@ -153,27 +160,64 @@ bool IsModel(const void* model,bool live) noexcept {
     // FP chains slot 1 in place. RTTI/vtable identity survives that chain.
     if(vt==image+kAnimationVtable)return true;
     // The verdict depends on the vtable only (its [-1] locator and the image's RTTI): walked once per vtable.
-    for(std::size_t i=0;i<cache.modelCount;++i)if(cache.models[i].vtable==vt)return cache.models[i].model;
+    constexpr std::size_t kMask=Cache::kModelSlots-1;
+    std::size_t slot=VtHash(vt,kMask);
+    for(std::size_t probe=0;probe<Cache::kModelSlots;++probe,slot=(slot+1)&kMask) {
+        const auto& m=cache.models[slot];
+        if(!m.vtable)break;
+        if(m.vtable==vt)return m.model;
+    }
     const int verdict=ModelByRtti(model);
-    if(verdict>=0 && cache.modelCount<cache.models.size())cache.models[cache.modelCount++]=ModelVt{vt,verdict==1};
+    if(verdict>=0 && cache.modelCount<Cache::kModelSlots/2 && !cache.models[slot].vtable) {
+        cache.models[slot]=ModelVt{vt,verdict==1};
+        ++cache.modelCount;
+    }
     return verdict==1;
 }
-// The object's binding (resolved once per vtable, up to the cache's size; past it into `uncached`), null when its vtable
-// cannot be read.
+// The object's binding (resolved once per vtable in O(1) open-addressed table; past half-full into `uncached`),
+// null when its vtable cannot be read.
 const Binding* BindingOf(const void* object,Binding& uncached,bool live) noexcept {
     const void* vt=nullptr;
-    if(!Read(object,&vt,live))return nullptr;
-    for(std::size_t i=0;i<cache.count;++i)if(cache.bindings[i].vtable==vt)return &cache.bindings[i];
+    if(!Read(object,&vt,live) || !vt)return nullptr;
+    constexpr std::size_t kMask=Cache::kBindingSlots-1;
+    std::size_t slot=VtHash(vt,kMask);
+    for(std::size_t probe=0;probe<Cache::kBindingSlots;++probe,slot=(slot+1)&kMask) {
+        const auto& b=cache.bindings[slot];
+        if(!b.vtable)break;
+        if(b.vtable==vt)return &b;
+    }
     uncached=Resolve(object,vt);
-    if(cache.count<cache.bindings.size()){cache.bindings[cache.count]=uncached;return &cache.bindings[cache.count++];}
+    if(cache.count<Cache::kBindingSlots/2 && !cache.bindings[slot].vtable) {
+        cache.bindings[slot]=uncached;
+        ++cache.count;
+        return &cache.bindings[slot];
+    }
     return &uncached;
 }
 
-std::size_t Models(const void* object,const void** out,std::size_t capacity,bool live) noexcept {
+constexpr Signature SignatureOfType(std::string_view name) noexcept {
+    if(name==".?AVHumanBase@@" || name==".?AVMonsterBase@@" || name==".?AVBasicAnimationCharacter@@")
+        return Signature::organic;
+    if(name==".?AVInsectBase@@" || name==".?AVNephila@@" || name==".?AVGiantAntEgg@@")return Signature::insect;
+    if(name==".?AVHumanoidBase@@" || name==".?AVHumanoid_BigGreyBoss_PartsBase@@")return Signature::armour;
+    if(name==".?AVEventAnimationObject@@" || name==".?AVFarEventObject@@" || name==".?AVShootingTarget@@" ||
+       name==".?AVTransporter_Container@@" || name==".?AVMovingFortress_Debris@@" || name==".?AVAntHill@@" ||
+       name==".?AVBigNest@@")return Signature::inert;
+    return Signature::machinery;
+}
+constexpr auto kRuleSignatures=[]() constexpr {
+    std::array<Signature,std::size(kRules)> out{};
+    for(std::size_t i=0;i<std::size(kRules);++i)out[i]=SignatureOfType(kRules[i].type);
+    return out;
+}();
+
+std::size_t Models(const void* object,const void** out,std::size_t capacity,bool live,Signature* sigOut=nullptr) noexcept {
+    if(sigOut)*sigOut=Signature::unknown;
     if(!object || !out || !capacity || !Profile())return 0;
     Binding uncached{};
     const Binding* const binding=BindingOf(object,uncached,live);
     if(!binding || binding->rule<0)return 0;
+    if(sigOut)*sigOut=kRuleSignatures[static_cast<std::size_t>(binding->rule)];
     const auto raw=reinterpret_cast<std::uintptr_t>(object);
     if(raw<binding->complete || binding->member>(std::numeric_limits<std::uintptr_t>::max)()-(raw-binding->complete))return 0;
     const auto owner=reinterpret_cast<const unsigned char*>(raw-binding->complete+binding->member);
@@ -225,15 +269,10 @@ Signature SignatureLive(const void* object) noexcept {
     Binding scratch{};
     const auto* binding=BindingOf(object,scratch,true);
     if(!binding || binding->rule<0)return Signature::unknown;
-    const std::string_view name=kRules[binding->rule].type;
-    if(name==".?AVHumanBase@@" || name==".?AVMonsterBase@@" || name==".?AVBasicAnimationCharacter@@")
-        return Signature::organic;
-    if(name==".?AVInsectBase@@" || name==".?AVNephila@@" || name==".?AVGiantAntEgg@@")return Signature::insect;
-    if(name==".?AVHumanoidBase@@" || name==".?AVHumanoid_BigGreyBoss_PartsBase@@")return Signature::armour;
-    if(name==".?AVEventAnimationObject@@" || name==".?AVFarEventObject@@" || name==".?AVShootingTarget@@" ||
-       name==".?AVTransporter_Container@@" || name==".?AVMovingFortress_Debris@@" || name==".?AVAntHill@@" ||
-       name==".?AVBigNest@@")return Signature::inert;
-    return Signature::machinery;
+    return kRuleSignatures[static_cast<std::size_t>(binding->rule)];
+}
+std::size_t EnemyModelsAndSignatureLive(const void* object,const void** out,std::size_t capacity,Signature& sig) noexcept {
+    return Models(object,out,capacity,true,&sig);
 }
 Family EnemyFamilyLive(const void* object) noexcept {
     return FamilyOf(object,true);

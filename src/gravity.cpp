@@ -666,6 +666,39 @@ static bool RawVec(void* b,std::size_t fn,float* out) noexcept {
     return true;
 }
 
+// Fast direct read of stock hknpBody position (+0x30) and hknpMotion velocity (+0x60) under caller's __try,
+// mirroring PoseAnchor's verified stock-reader layout. Avoids 3,000+ Readable(v, 12) syscalls/step from
+// nanwatch::Tick without changing semantics; returns false to fall back to RawVec on any non-stock reader.
+static bool RawBodyStock(void* b,bool needVel,RawState* out) noexcept {
+    if(!b || !poseMassReady)return false;
+    const auto* holder=At<const unsigned char*>(b,0x100);
+    if(!holder)return false;
+    const auto* world=At<const unsigned char*>(holder,0x58);
+    if(!world)return false;
+    const auto* reader=world+0x20;
+    const auto* table=At<const unsigned char*>(reader,0);
+    if(table!=image+kPoseReader || At<const unsigned char*>(table,0x80)!=image+kPoseBody ||
+       At<const unsigned char*>(table,0xF8)!=image+kPoseState)return false;
+    const auto* records=At<const unsigned char*>(reader,0x18);
+    const int length=At<int>(reader,0x20);
+    const auto id=At<std::uint32_t>(b,kBodyIdAt);
+    const auto index=id&0xFFFFFFu;
+    if(!records || length<=0 || index==0xFFFFFFu || static_cast<int>(index)>=length)return false;
+    const auto* record=records+std::size_t{index}*0xB0;
+    if(At<std::uint32_t>(record,0x50)!=id || !(record[0x54]&3))return false;
+    std::memcpy(out->pos,record+0x30,12);
+    out->havePos=true;
+    if(needVel) {
+        const auto* motions=At<const unsigned char*>(reader,0x158);
+        const int states=At<int>(reader,0x160);
+        const int motion=At<int>(record,0x80);
+        if(!motions || motion<0 || motion>=states)return false;
+        std::memcpy(out->vel,motions+static_cast<std::size_t>(motion)*0x80+0x60,12);
+        out->haveVel=true;
+    }
+    return true;
+}
+
 bool RawBody(const void* object,RawState* out) noexcept {
     *out=RawState{};
     Target t;
@@ -679,8 +712,13 @@ bool RawBody(const void* object,RawState* out) noexcept {
         case Kind::walk:b=At<void*>(o,t.ctrl+kWalkBody);break;
         case Kind::none:return false;
         }
+        const bool clingVel=t.kind==Kind::cling && !o[t.ctrl+kClingLanded] && At<std::int32_t>(o,t.ctrl+kClingMode)==0;
+        if(RawBodyStock(b,!clingVel,out)) {
+            if(clingVel){std::memcpy(out->vel,o+t.ctrl+kClingVel,12);out->haveVel=true;}
+            return out->havePos || out->haveVel;
+        }
         out->havePos=RawVec(b,kGetPos,out->pos);
-        if(t.kind==Kind::cling && !o[t.ctrl+kClingLanded] && At<std::int32_t>(o,t.ctrl+kClingMode)==0) {
+        if(clingVel) {
             std::memcpy(out->vel,o+t.ctrl+kClingVel,12);out->haveVel=true;
         } else {
             out->haveVel=RawVec(b,kGetVel,out->vel);

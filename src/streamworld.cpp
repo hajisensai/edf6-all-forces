@@ -1476,62 +1476,98 @@ struct BattleScan {
     double foeHp=0,allyHp=0;
     std::vector<unsigned char*>* living=nullptr;   // wanted: the foes alive
     std::vector<StreamBody>* bodies=nullptr;       // wanted: where each stands (StreamWorldBodies)
+    bool hasOutsideBody=false;                     // a non-player body was added outside `actors`
     bool failed=false;
 };
-struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
-void __fastcall BattleIgnore(void*) noexcept {}
 template<bool grouped> void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
-    scan.footing.Add(scan.ground,scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
-    if constexpr(grouped)scan.dispatcher->claim(*scan.groups,scan.window,o,p[0]+origin.x,p[2]+origin.z,playerActor);
-    if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
-    if(!scan.onlyFooting && std::abs(p[0])<=scan.window.half && std::abs(p[2])<=scan.window.half)
-        scan.actors.Add(p[0]+origin.x,p[2]+origin.z);
-    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
-        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o),playerActor});
+    const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+    scan.footing.Add(scan.ground,scan.window,wx,wz,playerActor);
+    if constexpr(grouped)scan.dispatcher->claim(*scan.groups,scan.window,o,wx,wz,playerActor);
+    if(playerActor)scan.where.Add(wx,wz);
+    const bool inHalf=!scan.onlyFooting && std::abs(p[0])<=scan.window.half && std::abs(p[2])<=scan.window.half;
+    if(inHalf)scan.actors.Add(wx,wz);
+    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o))) {
+        scan.bodies->push_back({wx,p[1]+origin.y,wz,const_cast<unsigned char*>(o),playerActor});
+        if(!playerActor && !inHalf)scan.hasOutsideBody=true;
+    }
 }
-template<bool grouped> void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
+template<bool grouped> void BattleVisitInline(BattleScan& scan,const unsigned char* o) {
     if(!o)return;
-    BattleScan& scan=*visitor->scan;
-    __try {
-        if(o[scene::kObjFlags]&scene::kObjDeleted)return;
-        const bool participant=o==scan.local || (scan.Soldier(o) &&
-            (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
-        if(o[kDead]) {   // no unit; but what a dead player lies in is still theirs, not an empty one to be moved (StreamWorldBodies)
-            const auto* v=participant && scan.bodies ? PlayerVehicle(o) : nullptr;
-            const auto* p=v ? reinterpret_cast<const float*>(v+kPosition) : nullptr;
-            if(p && std::isfinite(p[0]+p[1]+p[2]))
-                scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
-            return;
-        }
-        BattlePoint<grouped>(scan,o,participant);
-        if(participant) {
-            ++scan.players;
-            if(const auto* v=PlayerVehicle(o))BattlePoint<grouped>(scan,v,true);
-        } else if(!scan.onlyFooting) {
-            const int team=At<int>(o,kTeam);
-            const float hp=At<float>(o,kHp);
-            if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;if(scan.living && hp>0.0f)scan.living->push_back(const_cast<unsigned char*>(o));}
-            if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
-        }
-    } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
+    if(o[scene::kObjFlags]&scene::kObjDeleted)return;
+    const bool participant=o==scan.local || (scan.Soldier(o) &&
+        (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
+    if(o[kDead]) {   // no unit; but what a dead player lies in is still theirs, not an empty one to be moved (StreamWorldBodies)
+        const auto* v=participant && scan.bodies ? PlayerVehicle(o) : nullptr;
+        const auto* p=v ? reinterpret_cast<const float*>(v+kPosition) : nullptr;
+        if(p && std::isfinite(p[0]+p[1]+p[2]))
+            scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
+        return;
+    }
+    BattlePoint<grouped>(scan,o,participant);
+    if(participant) {
+        ++scan.players;
+        if(const auto* v=PlayerVehicle(o))BattlePoint<grouped>(scan,v,true);
+    } else if(!scan.onlyFooting) {
+        const int team=At<int>(o,kTeam);
+        const float hp=At<float>(o,kHp);
+        if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;if(scan.living && hp>0.0f)scan.living->push_back(const_cast<unsigned char*>(o));}
+        if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
+    }
 }
-const void* const kBattleVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<false>)};
-const void* const kIslandVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<true>)};
+// Exact in-order traversal of BattleManager's per-team std::set trees (0x5E0C80: rows at mgr+0x38, stride 0x38,
+// node {left +0, parent +8, right +0x10, isNil +0x19, object +0x20}). Running directly under ScanBattle's single
+// lock + outer SEH frame avoids 1,500+ nested SEH prologues, indirect virtual dispatches, and reentrant CS enters.
+template<bool grouped> void WalkBattleTrees(const unsigned char* rowBase,std::uint64_t rows,BattleScan& scan) {
+    constexpr std::size_t kStride=0x38,kMaxNodes=1u<<20;
+    std::size_t visited=0;
+    for(std::uint64_t r=0;r<rows;++r) {
+        const auto* head=At<const unsigned char*>(rowBase,static_cast<std::size_t>(r)*kStride);
+        if(!head)continue;
+        const auto* node=At<const unsigned char*>(head,0);
+        while(node!=head) {
+            if(!node || ++visited>kMaxNodes){scan.failed=true;return;}
+            const auto* obj=At<const unsigned char*>(node,0x20);
+            BattleVisitInline<grouped>(scan,obj);
+            const auto* right=At<const unsigned char*>(node,0x10);
+            if(!right){scan.failed=true;return;}
+            if(!right[0x19]) {
+                node=right;
+                for(;;) {
+                    const auto* left=At<const unsigned char*>(node,0);
+                    if(!left){scan.failed=true;return;}
+                    if(left[0x19])break;
+                    node=left;
+                }
+            } else {
+                const auto* parent=At<const unsigned char*>(node,8);
+                while(parent && !parent[0x19] && node==At<const unsigned char*>(parent,0x10)) {
+                    node=parent;
+                    parent=At<const unsigned char*>(parent,8);
+                }
+                if(!parent){scan.failed=true;return;}
+                node=parent;
+            }
+        }
+    }
+}
 bool ScanBattle(BattleScan& scan) noexcept {
     scan.local=PlayerHuman();
     auto* mgr=At<unsigned char*>(image,kBattleManager);
-    if(!mgr || !Readable(mgr,0x50) || !team_walk::WalkRows(mgr) ||
-       !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
+    if(!mgr || !Readable(mgr,0x50))return false;
+    const std::uint64_t rows=team_walk::WalkRows(mgr);
+    if(!rows || !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
     if((scan.onlyFooting || scan.bodies) && islandprobe::installed.load(std::memory_order_acquire)) {
         scan.dispatcher=islandprobe::observer.load(std::memory_order_acquire);
         if(scan.dispatcher && scan.dispatcher->residency())scan.groups.reset(new(std::nothrow) sw::islands::Residence);
     }
     auto* guard=reinterpret_cast<CRITICAL_SECTION*>(mgr+8);
     if(!TryEnterCriticalSection(guard))return false;
-    BattleVisitor visitor{scan.groups ? kIslandVtable : kBattleVtable,&scan};
+    const auto* rowBase=At<const unsigned char*>(mgr,0x38);
+    const bool grouped=scan.groups!=nullptr;
     __try {
-        reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kBattleWalk)(mgr,&visitor);
+        if(grouped)WalkBattleTrees<true>(rowBase,rows,scan);
+        else WalkBattleTrees<false>(rowBase,rows,scan);
     } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
     LeaveCriticalSection(guard);
     const bool valid=!scan.failed && At<void*>(image,kBattleManager)==mgr;
@@ -1565,7 +1601,8 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete,scan.actors,
                 field.complete ? field.players : sw::Extent{},scan.players};
     scan.ground.Append(foci,held,standing);
-    streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs());
+    const sw::Extent* actorBounds=complete && !scan.hasOutsideBody ? &scan.actors : nullptr;
+    streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs(),actorBounds);
     lastGround=std::move(scan.ground);
     lastUnits=held.size();
     if(Cfg().debug && GameMs()-lastBattleLog>=2000) {
@@ -5182,6 +5219,7 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
 }
 
 void AiStepTick() noexcept {
+    if(!aiStep.on && !aiStepAsked.load(std::memory_order_relaxed))return;
     auto* const h=PlayerHuman();
     if(!aiStep.on && !h)return;   // asked for before the soldier is there: it waits
     const bool begin=aiStepAsked.exchange(false,std::memory_order_acq_rel);
