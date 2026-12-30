@@ -316,7 +316,10 @@ struct Pass::State : Images {
                                             IID_PPV_ARGS(&list)),"list");
         INSTANCE_HR(list->Close(),"close initial");
         static constexpr Byte zero[forward::lightingView-forward::lightingBytes]{};
+        // The immutable copy source needs a valid bind flag on WARP,
+        // just like the same lighting tail used by the map renderer.
         D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(zero);b.Usage=D3D11_USAGE_IMMUTABLE;
+        b.BindFlags=D3D11_BIND_VERTEX_BUFFER;
         const D3D11_SUBRESOURCE_DATA init{zero,0,0};
         INSTANCE_HR(host->CreateBuffer(&b,&init,&zeros),"CB3 padding");
         if(!MakeBuffer(counterBytes,D3D12_HEAP_TYPE_DEFAULT,common,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,counters,e) ||

@@ -93,7 +93,11 @@ def run(args):
                 lit_files.setdefault(name, {})[stage] = shader.data
                 if stage=='v':
                     validate_pose_reads(asm)
-                    require('dcl_resource_structured t0, 32' in asm and 'dcl_resource_structured t1, 64' in asm, name)
+                    streams = re.findall(r'dcl_resource_structured t(\d+), (\d+)', asm)
+                    expected = [('0', '32'), ('1', '64')]
+                    if 10 in constants:
+                        expected.append(('2', '80'))
+                    require(streams == expected, name)
                     require(set(constants).issubset((0,2,10)) and constants.get(10,64)==64,name)
                     lit[stage]=(len(shader.data),stamp(shader.data),constants)
                 else:

@@ -28,9 +28,13 @@ constexpr GUID kIdentifier={0x1bb7bf57,0x07a2,0x4569,{0x9c,0xdd,0xe2,0x99,0xca,0
 constexpr GUID kCode={0x8a94c55b,0xa217,0x4055,{0x89,0xd8,0xd8,0x55,0x5c,0xf2,0x0d,0xa2}};
 constexpr GUID kDeclaration={0xfc50136d,0xe230,0x4d24,{0x9a,0x28,0xde,0x7b,0x64,0xb0,0xf4,0x4d}};
 constexpr UINT kMaxBytes=extra_instances12::transport::limit;
-constexpr UINT kMaxTextures=SamplerTables::slots,kMaxDraws=kBatchLimit,kFields=15;
+constexpr UINT kMaxTextures=SamplerTables::slots,kMaxDraws=kBatchLimit,kFields=16;
 static_assert(kMaxTextures*SamplerTables::capacity<=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
-constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=5,EXTRA=9,LIGHT=10,AUX=14;
+constexpr unsigned VB=0,STREAM=1,IB=2,SB=3,CB=6,EXTRA=10,LIGHT=11,AUX=15;
+// Forward alpha and glass programs read a third structured VS input.
+// Their t2 and the first pixel material use different shader stages.
+constexpr UINT vertexViews=CB-SB;
+constexpr UINT VertexStride(UINT i) noexcept {return i==0 ? 32u : i==1 ? 64u : 80u;}
 static_assert(LIGHT+forward::lightSlots==AUX && AUX+1==kFields);
 constexpr UINT kStripe=256;
 constexpr DXGI_FORMAT kFormats[]={DXGI_FORMAT_R11G11B10_FLOAT,DXGI_FORMAT_R11G11B10_FLOAT,
@@ -143,7 +147,7 @@ struct Material {
 #include "gpufx_extra_instances12_images.inc"
 struct Packet {
     UINT origin=0,count=0,instances=0,program=0,upload=0,firstInstance=0;
-    ComPtr<ID3D11ShaderResourceView> owners[2],lights[forward::lightSlots];
+    ComPtr<ID3D11ShaderResourceView> owners[vertexViews],lights[forward::lightSlots];
     ComPtr<ID3D11Buffer> instanceData;
     UINT stride[2]{};
     DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
@@ -151,7 +155,7 @@ struct Packet {
     D3D11_RECT rect{};
     FLOAT factors[4]{};
     Data data[kFields];
-    ComPtr<ID3D11ShaderResourceView> matrices[2];
+    ComPtr<ID3D11ShaderResourceView> matrices[vertexViews];
     Material material[kMaxTextures];
     UINT samplerSet=0;
     bool writeSamplers=false;
@@ -161,7 +165,7 @@ struct Snapshot {
     ComPtr<ID3D11ShaderResourceView> view;
     UINT bytes=0,stride=0;
 };
-struct Frozen {ComPtr<ID3D11Buffer> constants[6];Snapshot dynamic[3];};
+struct Frozen {ComPtr<ID3D11Buffer> constants[6];Snapshot dynamic[vertexViews+1];};
 struct Seal {
     UINT origin=0,count=0,instances=0,program=0,pass=0,slice=0;
     UINT stride[2]{},bytes[kFields]{},vertexOffset=0,indexOffset=0;
@@ -170,7 +174,7 @@ struct Seal {
     D3D11_RECT rect{};
     FLOAT factors[4]{};
     ComPtr<ID3D11Buffer> vb,ib,rigidStream;
-    ComPtr<ID3D11ShaderResourceView> matrices[2];
+    ComPtr<ID3D11ShaderResourceView> matrices[vertexViews];
     ComPtr<ID3D11ShaderResourceView> textures[kMaxTextures],lights[forward::lightSlots];
     ComPtr<ID3D11SamplerState> samplers[kMaxTextures];
     UINT samplerSet=0;
@@ -183,7 +187,7 @@ struct Seal {
         vb=p.data[VB].buffer;ib=p.data[IB].buffer;
         if(e.debris)rigidStream=p.instanceData;
         vertexOffset=p.data[VB].offset;indexOffset=p.data[IB].offset;
-        for(UINT i=0;i<2;++i)matrices[i]=p.owners[i];
+        for(UINT i=0;i<vertexViews;++i)matrices[i]=p.owners[i];
         for(UINT i=0;i<forward::lightSlots;++i)lights[i]=p.lights[i];
         for(UINT i=0;i<kMaxTextures;++i){textures[i]=p.material[i].view;samplers[i]=p.material[i].sampler;}
     }
@@ -195,7 +199,6 @@ struct Seal {
         if(origin!=p.origin || count!=p.count || program!=p.program ||
            pass!=e.pass || slice!=e.slice || format!=p.format || vb.Get()!=p.data[VB].buffer.Get() ||
            ib.Get()!=p.data[IB].buffer.Get() || vertexOffset!=p.data[VB].offset || indexOffset!=p.data[IB].offset ||
-           matrices[0].Get()!=p.owners[0].Get() || matrices[1].Get()!=p.owners[1].Get() ||
            std::memcmp(stride,p.stride,sizeof(stride)) ||
            std::memcmp(factors,p.factors,sizeof(factors)) || std::memcmp(&vp,&p.vp,sizeof(vp)) ||
            std::memcmp(&rect,&p.rect,sizeof(rect)))return false;
@@ -203,6 +206,7 @@ struct Seal {
             if(e.debris && i==STREAM)continue; // Copy count and both lengths checked above.
             if(bytes[i]!=p.data[i].bytes)return false;
         }
+        for(UINT i=0;i<vertexViews;++i)if(matrices[i].Get()!=p.owners[i].Get())return false;
         for(UINT i=0;i<forward::lightSlots;++i)if(lights[i].Get()!=p.lights[i].Get())return false;
         for(UINT i=0;i<kMaxTextures;++i)if(textures[i].Get()!=p.material[i].view.Get() ||
             samplers[i].Get()!=p.material[i].sampler.Get())return false;
@@ -263,7 +267,7 @@ struct Renderer::State : Images {
     ComPtr<ID3DDeviceContextState> isolated;
     ComPtr<ID3D11Buffer> padding;
     bool lit=false,rigid=false,shared=false;
-    UINT descriptors=2+kMaxTextures,acceptedColours=0;
+    UINT descriptors=vertexViews+kMaxTextures,acceptedColours=0;
     UINT MaterialSlot(UINT i) const noexcept {return rigid?i:2+i;}
     static ImageKind Kind(const Program& code,UINT i) noexcept {
         if(!code.lighting || i<code.Materials())return ImageKind::Colour;
@@ -323,7 +327,7 @@ struct Renderer::State : Images {
         lit=e.Forward();rigid=e.debris;
         if(lit)descriptors+=forward::lightSlots+1;
         const D3D12_DESCRIPTOR_RANGE ranges[]={
-            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,vertexViews,0,0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kMaxTextures+(lit?forward::lightSlots:0u),MaterialSlot(0),0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,kMaxTextures,0,0,0},
             {D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,3,0,0}};
@@ -685,7 +689,7 @@ struct Renderer::State : Images {
             return (pipe.second && extra_instances12::Copies(p.instances,p.stride[1],p.data[STREAM].bytes)) ||
                    Fail(e,"debris stream");
         }
-        for(UINT i=0;i<2;++i) {
+        for(UINT i=0;i<(pipe.program->auxiliary ? vertexViews : 2u);++i) {
             auto& v=p.matrices[i];
             dc->VSGetShaderResources(i,1,&v);
             if(!v)return Fail(e,"instance matrices");
@@ -702,7 +706,7 @@ struct Renderer::State : Images {
             ComPtr<ID3D11Resource> resource;v->GetResource(&resource);
             INSTANCE_HR(resource.As(&sb.buffer),"matrix buffer");
             const auto b=Describe(sb.buffer.Get());
-            const UINT stride=i?64:32;
+            const UINT stride=VertexStride(i);
             if(!elements || !(b.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) ||
                b.StructureByteStride!=stride || (UINT64(first)+elements)*stride>b.ByteWidth)
                 return Fail(e,"matrix range");
@@ -720,20 +724,20 @@ struct Renderer::State : Images {
         const auto* previous=draws.empty()?nullptr:&draws.back();
         const bool same=previous && previous->upload==p.upload;
         if(!same)++e.uploads;
-        for(UINT i=0;i<3;++i) {
-            const UINT field=i==2 ? STREAM : SB+i;
+        for(UINT i=0;i<=vertexViews;++i) {
+            const UINT field=i==vertexViews ? STREAM : SB+i;
             auto& data=p.data[field];
             if(!data.buffer)continue;
             if(same && previous->data[field].bytes==data.bytes &&
-               (i==2 ? previous->instanceData.Get()==p.instanceData.Get() &&
+               (i==vertexViews ? previous->instanceData.Get()==p.instanceData.Get() &&
                        previous->firstInstance==p.firstInstance :
                        previous->owners[i].Get()==p.owners[i].Get())) {
                 data=previous->data[field];
-                if(i<2)p.matrices[i]=previous->matrices[i];
+                if(i<vertexViews)p.matrices[i]=previous->matrices[i];
                 continue;
             }
             if(data.bytes>kMaxBytes-e.frozenBytes)return Fail(e,"instance snapshot budget");
-            const UINT stride=i==2 ? 0u : i ? 64u:32u;
+            const UINT stride=i==vertexViews ? 0u : VertexStride(i);
             auto& snapshot=frozen[draws.size()].dynamic[i];
             if(!snapshot.buffer || snapshot.bytes!=data.bytes || snapshot.stride!=stride) {
                 snapshot={};
@@ -752,7 +756,7 @@ struct Renderer::State : Images {
             retirement.touched=true;
             crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopySubresourceRegion(snapshot.buffer.Get(),0,0,0,0,data.buffer.Get(),0,&range);
             data.buffer=snapshot.buffer;data.offset=0;
-            if(i<2)p.matrices[i]=snapshot.view;
+            if(i<vertexViews)p.matrices[i]=snapshot.view;
             e.frozenBytes+=data.bytes;
         }
         return true;
@@ -771,9 +775,12 @@ struct Renderer::State : Images {
             }
             if(!input.copy)continue;
             if(i==SB)e.unusedPoseBytes+=input.unused;
-            if(i>=LIGHT && i<AUX) {
-                const auto pos=forward::Place(bytes,forward::Stride(i-LIGHT),input.bytes,kMaxBytes);
-                if(pos==UINT_MAX)return Fail(e,"light descriptor alignment");
+            if((i>=LIGHT && i<AUX) || i==SB+2) {
+                // Structured descriptors are addressed in elements. A
+                // 256-byte page offset need not be a multiple of 80.
+                const auto stride=i==SB+2 ? VertexStride(2) : forward::Stride(i-LIGHT);
+                const auto pos=forward::Place(bytes,stride,input.bytes,kMaxBytes);
+                if(pos==UINT_MAX)return Fail(e,"structured descriptor alignment");
                 bytes=pos;
             }
             if(input.bytes>kMaxBytes-bytes)return Fail(e,"instance page full");
@@ -827,7 +834,7 @@ struct Renderer::State : Images {
         if(!Geometry(p,pipe,e))return false;
         p.upload=upload;
         p.instanceData=p.data[STREAM].buffer;p.firstInstance=p.data[STREAM].offset;
-        for(UINT i=0;i<2;++i)p.owners[i]=p.matrices[i];
+        for(UINT i=0;i<vertexViews;++i)p.owners[i]=p.matrices[i];
         if(!Freeze(p,e))return false;
         for(UINT i=0;i<4;++i)if(!Constant(p,i,pipe.program->constants[i],e))return false;
         if(lit && !Lighting(p,*pipe.program,e))return false;
@@ -891,7 +898,10 @@ struct Renderer::State : Images {
             if(lit) {
                 dc->PSSetConstantBuffers(3,1,p.data[EXTRA].buffer.GetAddressOf());
                 for(UINT i=0;i<forward::lightSlots;++i)dc->PSSetShaderResources(MaterialSlot(pipe.program->textures+i),1,p.lights[i].GetAddressOf());
-                if(pipe.program->auxiliary)dc->VSSetConstantBuffers(10,1,p.data[AUX].buffer.GetAddressOf());
+                if(pipe.program->auxiliary) {
+                    dc->VSSetConstantBuffers(10,1,p.data[AUX].buffer.GetAddressOf());
+                    dc->VSSetShaderResources(2,1,p.matrices[2].GetAddressOf());
+                }
             }
             for(UINT i=0;i<pipe.program->textures;++i) {
                 dc->PSSetShaderResources(MaterialSlot(i),1,p.material[i].view.GetAddressOf());
@@ -932,16 +942,16 @@ struct Renderer::State : Images {
         auto sample=samplers->GetCPUDescriptorHandleForHeapStart();sample.ptr+=p.samplerSet*kMaxTextures*samplerStep;
         auto filters=samplers->GetGPUDescriptorHandleForHeapStart();filters.ptr+=p.samplerSet*kMaxTextures*samplerStep;
         cmd->SetGraphicsRootDescriptorTable(4,gpu);
-        for(UINT i=0;i<2;++i) {
+        for(UINT i=0;i<vertexViews;++i) {
             const auto& block=p.data[SB+i];
-            const UINT stride=i?64:32;
+            const UINT stride=VertexStride(i);
             D3D12_SHADER_RESOURCE_VIEW_DESC v{};
             v.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             // The rigid vertex program has no SRVs. Populate explicit
             // null descriptors instead of inheriting the preceding model.
-            v.Buffer.FirstElement=block.at/stride;v.Buffer.NumElements=rigid?1u:block.bytes/stride;
+            v.Buffer.FirstElement=block.at/stride;v.Buffer.NumElements=block.bytes ? block.bytes/stride : 1u;
             v.Buffer.StructureByteStride=stride;
-            device->CreateShaderResourceView(rigid?nullptr:atlas.geometry.Get(),&v,cpu);
+            device->CreateShaderResourceView(block.bytes?atlas.geometry.Get():nullptr,&v,cpu);
             cpu.ptr+=viewStep;gpu.ptr+=viewStep;
         }
         cmd->SetGraphicsRootDescriptorTable(5,gpu);cmd->SetGraphicsRootDescriptorTable(6,filters);
@@ -952,7 +962,7 @@ struct Renderer::State : Images {
             v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=1;
             D3D12_SAMPLER_DESC desc{};
             desc.AddressU=desc.AddressV=desc.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-            desc.MaxAnisotropy=1;desc.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS;desc.MaxLOD=D3D12_FLOAT32_MAX;
+            desc.MaxAnisotropy=1;desc.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER;desc.MaxLOD=D3D12_FLOAT32_MAX;
             ID3D12Resource* input=nullptr;
             if(i<pipe.program->textures) {
                 const auto& m=p.material[i];
@@ -967,7 +977,7 @@ struct Renderer::State : Images {
                 desc.AddressU=D3D12_TEXTURE_ADDRESS_MODE(a.AddressU);desc.AddressV=D3D12_TEXTURE_ADDRESS_MODE(a.AddressV);
                 desc.AddressW=D3D12_TEXTURE_ADDRESS_MODE(a.AddressW);
                 desc.MipLODBias=a.MipLODBias;desc.MaxAnisotropy=a.MaxAnisotropy;
-                desc.ComparisonFunc=D3D12_COMPARISON_FUNC(a.ComparisonFunc);
+                if(D3D12_DECODE_IS_COMPARISON_FILTER(desc.Filter))desc.ComparisonFunc=D3D12_COMPARISON_FUNC(a.ComparisonFunc);
                 std::memcpy(desc.BorderColor,a.BorderColor,sizeof(desc.BorderColor));desc.MinLOD=a.MinLOD;desc.MaxLOD=a.MaxLOD;
             }
             device->CreateSampler(&desc,sample);sample.ptr+=samplerStep;

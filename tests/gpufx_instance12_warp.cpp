@@ -280,6 +280,18 @@ struct Fixture {
                 ComPtr<ID3D11Buffer> constants;
                 CHECK(Buffer(&constants,matrix,sizeof(matrix),D3D11_BIND_CONSTANT_BUFFER));
                 dc->VSSetConstantBuffers(10,1,constants.GetAddressOf());
+                // Exercise a nonzero start so a copy of the backing
+                // buffer rather than the shader view cannot pass.
+                float values[4][20]{};
+                for(UINT i=1;i<4;++i)values[i][0]=.25f*i;
+                ComPtr<ID3D11Buffer> aux;
+                CHECK(Buffer(&aux,values,sizeof(values),D3D11_BIND_SHADER_RESOURCE,80));
+                D3D11_SHADER_RESOURCE_VIEW_DESC range{};
+                range.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+                range.Buffer.FirstElement=1;range.Buffer.NumElements=3;
+                ComPtr<ID3D11ShaderResourceView> source;
+                HR(device->CreateShaderResourceView(aux.Get(),&range,&source));
+                dc->VSSetShaderResources(2,1,source.GetAddressOf());
             }
         }
         return true;
@@ -326,7 +338,7 @@ struct Fixture {
         select(true);dc->DrawIndexedInstanced(nIndices,nInstances,0,0,0);CHECK(Read(baseline) && baseline!=first);
         auto take=[&](bool right,UINT n=3u) {
             select(right);
-            return renderer.Capture(right?kCached:kMaterial,nIndices,n==3?nInstances:n,e);
+            return renderer.Capture(right?kCached:kMaterial,nIndices,n==3?nInstances:n,e,lit && lit->auxiliary ? 1u : 0u);
         };
         Clear();
         if(!renderer.Begin(dc.Get(),pass,true,e) || !take(false) || !take(true)) {
@@ -378,6 +390,20 @@ struct Fixture {
         CHECK(e.replayed==2 && !e.published && !e.submitted);
         CHECK(Read(trial) && baseline==trial);
         if(lit) {
+            if(lit->auxiliary) {
+                ComPtr<ID3D11ShaderResourceView> source;
+                dc->VSGetShaderResources(2,1,&source);CHECK(source);
+                Clear();CHECK(renderer.Begin(dc.Get(),pass,false,e) && take(false));
+                ID3D11ShaderResourceView* empty=nullptr;
+                dc->VSSetShaderResources(2,1,&empty);
+                CHECK(!take(true));
+                renderer.End(e);
+                CHECK(e.failure && e.replayed==1 && !e.published && !e.submitted);
+                ComPtr<ID3D11ShaderResourceView> now;
+                dc->VSGetShaderResources(2,1,&now);CHECK(!now);
+                dc->VSSetShaderResources(2,1,source.GetAddressOf());
+                CHECK(Read(trial) && trial==first);
+            }
             // A missing light grid after the first captured material
             // must roll back the whole interval before the bad terminal.
             const auto last=2+lit->textures+forward::lightSlots-1;
