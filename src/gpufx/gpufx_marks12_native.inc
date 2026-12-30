@@ -113,7 +113,7 @@ struct Frozen {
             d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=d.MiscFlags=0;
             MARK_HR(device->CreateBuffer(&d,nullptr,cb[i].ReleaseAndGetAddressOf()),"CB snapshot");
         }
-        c->CopyResource(cb[i].Get(),original);return true;
+        crew::coverage::Host11(crew::coverage::HostStage::marks,c).CopyResource(cb[i].Get(),original);return true;
     }
 };
 struct Draw {
@@ -316,7 +316,7 @@ struct Proof {
             for(UINT y=0;y<t.h;y+=desc.Height) {
                 const UINT rows=(std::min)(desc.Height,t.h-y);
                 const D3D11_BOX area{0,y,0,t.w,y+rows,1};
-                for(UINT j=0;j<count;++j)c->CopySubresourceRegion(staging[j].Get(),0,0,0,0,source[j],0,&area);
+                for(UINT j=0;j<count;++j)crew::coverage::Host11(crew::coverage::HostStage::marks,c).CopySubresourceRegion(staging[j].Get(),0,0,0,0,source[j],0,&area);
                 D3D11_MAPPED_SUBRESOURCE map[3]{};
                 for(UINT j=0;j<count;++j) {
                     const auto hr=c->Map(staging[j].Get(),0,D3D11_MAP_READ,0,&map[j]);
@@ -394,10 +394,10 @@ struct Renderer::Impl {
         // after the D3D12 completion signal. Drain on the owning D3D11
         // context at renderer retirement, never during a regular frame.
         if(producer && SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
-            if(SUCCEEDED(dc->Signal(ready11.Get(),producer+1))) {
-                dc->Flush();ready->SetEventOnCompletion(producer+1,nullptr);
+            if(SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Signal(ready11.Get(),producer+1))) {
+                crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Flush();ready->SetEventOnCompletion(producer+1,nullptr);
             } else if(serial && done->GetCompletedValue()<serial) {
-                dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
             }
         }
     }
@@ -457,24 +457,17 @@ struct Renderer::Impl {
         if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<UINT64(maxTransfer)*8+(128ull<<20))
             return Fail(s,"commit reserve",E_OUTOFMEMORY);
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> parent;
         MARK_HR(base.As(&graphics),"device5");
         MARK_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
-        MARK_HR(base.As(&dxgi),"DXGI");
-        MARK_HR(dxgi->GetAdapter(&parent),"adapter");
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         MARK_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        MARK_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        MARK_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        MARK_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
 
 
@@ -743,22 +736,22 @@ struct Renderer::Impl {
     bool Submit(Packet& packet,Proof* proof,Stats& s) noexcept {
         retirement.touched=true;
         Isolation scope(dc.Get(),isolated.Get());
-        for(UINT i=0;i<entries;++i)dc->CopySubresourceRegion(linear.Get(),0,blocks[i].offset,0,0,blocks[i].object,0,nullptr);
+        for(UINT i=0;i<entries;++i)crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopySubresourceRegion(linear.Get(),0,blocks[i].offset,0,0,blocks[i].object,0,nullptr);
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
         const D3D11_TILE_REGION_SIZE region{Tiles(),FALSE,0,0,0};
         const D3D11_BOX box{0,0,0,side,side*Tiles(),1};
-        dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-        dc->CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&box);
-        dc->CopyResource(packet.depth.bridge.Get(),target.depth.Get());
-        for(const auto& entry:images)if(entry.image.bridge)dc->CopyResource(entry.image.bridge.Get(),entry.original.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+        crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&box);
+        crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopyResource(packet.depth.bridge.Get(),target.depth.Get());
+        for(const auto& entry:images)if(entry.image.bridge)crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopyResource(entry.image.bridge.Get(),entry.original.Get());
         if(proof) {
-            dc->CopyResource(proof->prior.Get(),target.actual[proof->witness].Get());
-            for(UINT i=0;i<7;++i)if(i!=4)dc->CopyResource(proof->trial[i].bridge.Get(),target.actual[i].Get());
+            crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopyResource(proof->prior.Get(),target.actual[proof->witness].Get());
+            for(UINT i=0;i<7;++i)if(i!=4)crew::coverage::Host11(crew::coverage::HostStage::marks,dc).CopyResource(proof->trial[i].bridge.Get(),target.actual[i].Get());
         }
         const auto next=++producer;
         // The same immediate context already queued Wait for the exact
         // decal image publication. This single edge orders every input.
-        MARK_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
+        MARK_HR(crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Signal(ready11.Get(),next),"producer signal");crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Flush();
         MARK_HR(queue->Wait(ready.Get(),next),"producer wait");
         if(!Current())return Fail(s,"revoked",E_ABORT);
         retirement.unconfirmed=true;
@@ -777,7 +770,7 @@ struct Renderer::Impl {
         }
         serial=packet.complete=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::marks,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             closed=true;
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(done->SetEventOnCompletion(next,nullptr)) && !proof)

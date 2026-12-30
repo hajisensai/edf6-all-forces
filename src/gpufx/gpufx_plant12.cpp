@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_plant12.h"
 #include "../wind_grid.h"
 #include "gpufx_shared12.h"
@@ -264,7 +265,7 @@ struct Plan {
         auto copy=[&](const Span& span,bool complete) {
             if(!span.size)return;
             const D3D11_BOX box{span.base,0,0,span.base+span.size,1,1};
-            context->CopySubresourceRegion(linear,0,span.offset,0,0,span.src.Get(),0,complete?nullptr:&box);
+            crew::coverage::Host11(crew::coverage::HostStage::plant,context).CopySubresourceRegion(linear,0,span.offset,0,0,span.src.Get(),0,complete?nullptr:&box);
         };
         for(const auto& constant:constants)copy(constant,true);
         for(UINT i=0;i<count;++i)copy(input[i],false);
@@ -450,8 +451,8 @@ struct Proof {
             for(UINT top=0;top<s.height;top+=d.Height) {
                 const UINT rows=(std::min)(d.Height,s.height-top);
                 const D3D11_BOX box{0,top,0,d.Width,top+rows,1};
-                c->CopySubresourceRegion(stages[0].Get(),0,0,0,0,out.host.Get(),out.slice,i?&box:nullptr);
-                c->CopySubresourceRegion(stages[1].Get(),0,0,0,0,images[i].host.Get(),0,i?&box:nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::plant,c).CopySubresourceRegion(stages[0].Get(),0,0,0,0,out.host.Get(),out.slice,i?&box:nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::plant,c).CopySubresourceRegion(stages[1].Get(),0,0,0,0,images[i].host.Get(),0,i?&box:nullptr);
                 ID3D11Texture2D* src[]{stages[0].Get(),stages[1].Get(),i<2?before[i].Get():nullptr};
                 D3D11_MAPPED_SUBRESOURCE m[3]{};
                 const UINT total=src[2]?3:2;
@@ -584,10 +585,10 @@ struct Renderer::Impl {
         // after the D3D12 completion signal. Drain on the owning D3D11
         // context at renderer retirement, never during a regular frame.
         if(producer && SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
-            if(SUCCEEDED(dc->Signal(ready11.Get(),producer+1))) {
-                dc->Flush();ready->SetEventOnCompletion(producer+1,nullptr);
+            if(SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Signal(ready11.Get(),producer+1))) {
+                crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Flush();ready->SetEventOnCompletion(producer+1,nullptr);
             } else if(serial && done->GetCompletedValue()<serial) {
-                dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
             }
         }
     }
@@ -647,24 +648,17 @@ struct Renderer::Impl {
         if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<UINT64(limit)*8+(128ull<<20))
             return Fail(s,"commit reserve",E_OUTOFMEMORY);
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> parent;
         PLANT_HR(base.As(&graphics),"device5");
         PLANT_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
-        PLANT_HR(base.As(&dxgi),"DXGI");
-        PLANT_HR(dxgi->GetAdapter(&parent),"adapter");
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         PLANT_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        PLANT_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        PLANT_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        PLANT_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
 
         // Stage-visible tables avoid aliasing VS and PS t0/b0/b2.
@@ -893,17 +887,17 @@ struct Renderer::Impl {
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
         const D3D11_TILE_REGION_SIZE region{b.plan.Tiles(),FALSE,0,0,0};
         const D3D11_BOX box{0,0,0,side,side*b.plan.Tiles(),1};
-        dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-        dc->CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&box);
-        dc->CopyResource(p.material.host.Get(),b.source.Get());s.materialCopied=true;
+        crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+        crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&box);
+        crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopyResource(p.material.host.Get(),b.source.Get());s.materialCopied=true;
         for(UINT i=0;i<=s.rtvs;++i) {
             if(p.targets[i].borrowed)continue;
             const auto& out=b.targets[i];
-            dc->CopySubresourceRegion(p.targets[i].host.Get(),0,0,0,0,out.host.Get(),out.slice,nullptr);
-            if(check && i<2)dc->CopySubresourceRegion(check->before[i].Get(),0,0,0,0,out.host.Get(),out.slice,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopySubresourceRegion(p.targets[i].host.Get(),0,0,0,0,out.host.Get(),out.slice,nullptr);
+            if(check && i<2)crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopySubresourceRegion(check->before[i].Get(),0,0,0,0,out.host.Get(),out.slice,nullptr);
         }
         const auto next=++producer;
-        PLANT_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
+        PLANT_HR(crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Signal(ready11.Get(),next),"producer signal");crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Flush();
         PLANT_HR(queue->Wait(ready.Get(),next),"producer wait");
         // Last reversible point. The bound material, grid and game-thread
         // permission must still match before submitting any shared output.
@@ -914,7 +908,7 @@ struct Renderer::Impl {
         // submitted list can never be issued a second time on D3D11.
         const auto publish=[&] {
             if(check)return;
-            dc->CopySubresourceRegion(b.targets[0].host.Get(),b.targets[0].slice,0,0,0,p.targets[0].host.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopySubresourceRegion(b.targets[0].host.Get(),b.targets[0].slice,0,0,0,p.targets[0].host.Get(),0,nullptr);
             s.approved=s.committed=true;
         };
         const auto signal=queue->Signal(done.Get(),next);
@@ -928,7 +922,7 @@ struct Renderer::Impl {
         }
         serial=p.complete=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::plant,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()) && SUCCEEDED(done->SetEventOnCompletion(next,nullptr)))publish();
             return Fail(s,"consumer wait",wait);

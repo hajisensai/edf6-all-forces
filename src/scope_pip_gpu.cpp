@@ -1,3 +1,4 @@
+#include "render_transfer11.h"
 #include "render_coverage.h"
 #include "scope_pip_gpu.h"
 #include "scope_pip.h"
@@ -285,7 +286,7 @@ struct LensCompositor::Impl final {
         // state; the native one comes back whole when `restore` goes.
         ScopedContextState restore(context1.Get(), isolatedState.Get());
         context->ClearState();
-        context->UpdateSubresource(lensBlock.Get(), 0, nullptr, &block, 0, 0);
+        crew::coverage::Host11(crew::coverage::HostStage::pip,context).UpdateSubresource(lensBlock.Get(), 0, nullptr, &block, 0, 0);
         context->OMSetRenderTargets(1, &target, nullptr);
         context->OMSetBlendState(overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
         context->OMSetDepthStencilState(noDepthState.Get(), 0);
@@ -303,7 +304,7 @@ struct LensCompositor::Impl final {
         ID3D11ShaderResourceView* inputs[] = {lensResource.Get()};
         context->PSSetShaderResources(0, 1, inputs);
         context->Draw(3, 0);
-        crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+        crew::coverage::Count(crew::coverage::Channel::scope_pip,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
         // No native resource stays referenced by the private state.
         context->ClearState();
     }

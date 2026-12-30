@@ -61,6 +61,59 @@ def digest(path: Path) -> str | None:
     return sha.hexdigest()
 
 
+def stage_render_assets(receipt: Path, mods: Path, targets: list[dict], files: list[str]) -> dict:
+    """Verify temporary assets against the installed profile inside the lease."""
+    home = receipt.resolve(strict=True).parent
+    rows = json.loads(receipt.read_bytes())
+    if not isinstance(rows,list) or not rows:
+        raise ValueError('empty render receipt')
+    active, changed = {}, []
+    names = {entry['map'] for entry in targets}
+    collisions = {s.split('=',1)[1].replace('\\','/').upper() for s in files}
+    places = {n[len(sw.PLACE_PREFIX):] for n in names if n.startswith(sw.PLACE_PREFIX)}
+    for row in rows:
+        dest = row['dest']
+        if not re.fullmatch(r'MAP/[A-Za-z0-9_]+\.(?:NAVMESH(?:_H)?\.)?[A-Z0-9_]+',dest) or dest.upper() in collisions:
+            raise ValueError('invalid or duplicate fixture asset')
+        collisions.add(dest.upper())
+        name, ext = dest[4:].split('.',1)
+        district = (name in names and name.startswith(sw.PLACE_PREFIX) and
+                    ext in ('PACKS','NAVMESH.HKT','NAVMESH.NVMD','NAVMESH_H.HKT','NAVMESH_H.NVMD'))
+        baked = (ext in ('MAC','MAD','IDX','RAB') and
+                 any(re.fullmatch(r'EDF6BLD_'+re.escape(place)+r'_(?:far_)?m?[0-9]+_m?[0-9]+',name) for place in places))
+        common = (dest in ('MAP/VOXEL_STOCK.VXST','MAP/AF_FRINGE.PROPS') or
+                  name in ('AF_FRINGE_HOUSES','AF_FRINGE_DISTANT','AF_FRINGE_TREES','VOXEL_FRACTURE') and
+                  ext in ('MAC','MAD','RAB','IDX'))
+        if not (common or district or baked) and not (name in names and ext in ('PROPS','FRINGE','STREAM')):
+            raise ValueError('asset outside the requested maps '+dest)
+        path=(home/dest).resolve(strict=True)
+        if (path!=home/dest or path!=Path(row['source']).resolve(strict=True) or '=' in str(path) or
+                not path.is_file() or not 0<path.stat().st_size==row['size'] or digest(path)!=row['sha256']):
+            raise ValueError('render asset changed '+dest)
+        installed=mods/dest
+        if (installed.resolve()!=mods.resolve()/dest or installed.is_symlink() or
+                digest(installed)!=row['before_sha256']):
+            raise ValueError('render fixture built against a different install '+dest)
+        active[dest]=row['sha256']
+        changed.append(f'{path}={dest}')
+    for target in targets:
+        name=target['map']
+        if name.startswith(sw.PLACE_PREFIX) or name==sw.RANGE_MAP:
+            if 'MAP/'+name+'.STREAM' in active:
+                raise ValueError('range layout may not be replaced')
+            continue
+        if 'MAP/AF_FRINGE.PROPS' in active or 'MAP/'+name+'.FRINGE' in active:
+            if not all('MAP/'+name+'.'+ext in active for ext in ('FRINGE','STREAM')):
+                raise ValueError('both map and stream descriptors are required')
+            evidence=manifest_for(home/'MAP',name)
+            source=home if 'MAP/AF_FRINGE.PROPS' in active else mods
+            if evidence['profile']['props_hash']!=manifest.fnv((source/'MAP/AF_FRINGE.PROPS').read_bytes()):
+                raise ValueError('unmatched prop library')
+            target.update(evidence)
+    files.extend(changed)
+    return dict(receipt=digest(receipt),files=active,active=False,restored=False)
+
+
 def stage_worldcover(source: Path, mods: Path, files: list[str]) -> dict:
     """Queue the optional sidecar in the same reversible transaction as the DLL."""
     import worldcover_cache as wc
@@ -504,6 +557,7 @@ def main() -> int:
     ap.add_argument('--shot-interval', default=8., type=float, help='seconds between captures, at least 1')
     ap.add_argument('--shots', action='store_true', help='off-screen captures of the game window only')
     ap.add_argument('--ini', action='append', default=[])
+    ap.add_argument('--render-assets', type=Path, help='temporary version-matched map assets with a hash receipt')
     ap.add_argument('--fleet', type=Path, help='temporarily stage the paired land battleship plugin')
     ap.add_argument('--clear-spawns', type=Path, help='verified local RMPA collision-solving receipt')
     ap.add_argument('--local-return', action='store_true', help='offline local survey destruction, unload and two native returns')
@@ -626,6 +680,10 @@ def main() -> int:
             if mode not in ('inspect','proof','native')+extra:
                 ap.error(f'unsupported {option} mode')
             result[name] = mode
+    if result.get('ui12_mode') in ('native','proof'):
+        for route in ('hud','trails'):
+            if os.environ.get('EDF6_UI12_'+route.upper())=='1':
+                result['ui12_'+route+'_requested']=True
     compute=os.environ.get('EDF6_GPUFX_COMPUTE12','')
     if compute and compute!='0':
         if compute not in ('proof','native'):
@@ -665,6 +723,17 @@ def main() -> int:
             def tour():
                 nonlocal mark
                 try:
+                    if capture := result.get('render_capture'):
+                        # Both INI reads are between placement and quit, never after restoration.
+                        with gate.writing():
+                            capture['active_ini_sha256'] = digest(mods/'Plugins/EDF6VehicleCrew.ini')
+                            capture['fleet_sha256'] = digest(mods/FLEET)
+                            capture['autopilot_sha256'] = digest(mods/'Plugins/EDF6Autopilot.dll')
+                            capture['turret_sha256'] = digest(mods/'Plugins/EDF6AutoTurret.dll')
+                    if assets := result.get('render_assets'):
+                        assets['active'] = all(digest(mods/key)==value for key,value in assets['files'].items())
+                        if not assets['active']:
+                            raise RuntimeError('unverified temporary renderer assets')
                     result['active_sha256'] = digest(plugin)
                     if result['active_sha256'] != result['crew_sha256']:
                         raise RuntimeError('active DLL differs from the requested build')
@@ -828,6 +897,12 @@ def main() -> int:
                         if gate.state != drive.Gate.OPEN:
                             raise RuntimeError('observation interrupted')
                         data = read()
+                        if capture := result.get('render_capture'):
+                            with gate.writing():
+                                active = digest(mods/'Plugins/EDF6VehicleCrew.ini')
+                            capture['scenes'].append(dict(index=len(result['entries']),
+                                log_sha256=hashlib.sha256(data).hexdigest(), length=len(data),
+                                final_ini_sha256=active))
                         (out / f'{number:02d}-{target["map"]}.log').write_bytes(data)
                         text = data.decode('utf-8', 'replace')
                         observed = analyze(text, target)
@@ -866,6 +941,10 @@ def main() -> int:
                 if args.fleet:
                     result['fleet'] = dict(sha256=digest(args.fleet),before_sha256=digest(mods/FLEET))
                     files.append(f'{args.fleet.resolve()}={FLEET}')
+                if args.render_assets:
+                    if not args.crew or args.earth_local or args.worldcover or args.worlddem or os.environ.get('EDF6_RENDER_COVERAGE','') in ('','0'):
+                        raise ValueError('renderer assets require a temporary crew and a software capture')
+                    result['render_assets'] = stage_render_assets(args.render_assets,mods,targets,files)
                 if args.worldcover:
                     result['worldcover'] = stage_worldcover(args.worldcover,mods,files)
                 if args.worlddem:
@@ -885,6 +964,14 @@ def main() -> int:
                             'TerrainDestruction=1', 'StreamWorldProps=1', *args.ini,
                             *(('PerfCombat=1',) if args.battle_engagement else ()))
                 result['ini'] = settings
+                if os.environ.get('EDF6_RENDER_COVERAGE', '') not in ('', '0'):
+                    from render_coverage import environment_digest
+                    expected = drive.ini_text_with((mods/'Plugins/EDF6VehicleCrew.ini').read_bytes(), settings)
+                    result['render_capture'] = dict(
+                        version=1, environment_sha256=environment_digest(os.environ),
+                        before_ini_sha256=before['Plugins/EDF6VehicleCrew.ini'],
+                        expected_ini_sha256=hashlib.sha256(expected).hexdigest(),
+                        engine_sha256=digest(Path(game)/'EDF.dll'), scenes=[])
                 mark = perfrun.log_mark(log)
                 result['rc'] = drive.run(game, targets[0]['mission'], 0, (args.timeout + args.stay + (175 if args.excursion or args.earth_excursion or args.local_return or args.crossing else 30)) * len(targets),
                                          str(out / 'autopilot.log'), extra=('running',), place=tuple(files), ini=settings,
@@ -911,6 +998,10 @@ def main() -> int:
                     if not cover['restored']:
                         result.setdefault('error', 'the original WorldCover archive was not restored')
                 result['unrestored'] = [path for path, previous in before.items() if digest(mods / path) != previous]
+                if assets := result.get('render_assets'):
+                    assets['restored'] = all(key in before and key not in result['unrestored'] for key in assets['files'])
+                    if not assets['restored'] or not assets['active']:
+                        result.setdefault('error','temporary render assets not fully verified or restored')
                 if fleet := result.get('fleet'):
                     fleet['restored'] = digest(mods/FLEET) == fleet['before_sha256']
                     if not fleet['restored']:
@@ -926,6 +1017,8 @@ def main() -> int:
                 result['game_running'] = bool(drive.game_pids())
                 result['placed_files_remaining'] = drive.anything_left(game)
                 archive = out / 'vehiclecrew.log'
+                if capture := result.get('render_capture'):
+                    capture['log_sha256'] = digest(archive)
                 lifecycle(result, archive.read_text(encoding='utf-8', errors='replace') if archive.exists() else '')
                 (out / 'measurements.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(out / 'measurements.json', result.get('error', ''), flush=True)

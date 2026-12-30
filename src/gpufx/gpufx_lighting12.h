@@ -2,6 +2,7 @@
 // Never synthesize missing inputs or replace a failed proof with a guess.
 #pragma once
 #include "gpufx_shared12.h"
+#include "gpufx_lighting12_shadow.h"
 #include <cstdint>
 #include <memory>
 
@@ -118,6 +119,8 @@ public:
     // A false return leaves the original destination untouched.
     bool Run(ID3D11DeviceContext*,const Command&,Stats&) noexcept;
     bool TryRetire(ID3D11DeviceContext* context) noexcept;
+    void ReleaseShadow() noexcept;
+    bool ReadShadow(const ShadowRequest&,UINT64 token,ID3D12Resource**) const noexcept;
     void Reset() noexcept;
 private:
     struct Impl;

@@ -1,4 +1,5 @@
 #pragma once
+#include "../render_transfer11.h"
 #include "dx12_device.h"
 #include "gpufx_compute12.h"
 #include "gpufx_compute12_quality.h"
@@ -205,9 +206,9 @@ struct Bridge {
         const D3D11_TILE_REGION_SIZE region{bytes/kTile,FALSE,0,0,0};
         {
             BindingScope restore(context.Get());
-            context->CopySubresourceRegion(linear11.Get(),0,0,0,0,host,0,&span);
-            context->CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-            context->CopySubresourceRegion(shared11.Get(),0,0,0,0,tiled.Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(linear11.Get(),0,0,0,0,host,0,&span);
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(shared11.Get(),0,0,0,0,tiled.Get(),0,&box);
         }
         Transition(list,shared12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
         Transition(list,dst,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
@@ -250,17 +251,17 @@ struct Bridge {
     }
     bool Before(ID3D12CommandQueue* q) noexcept {
         ++value;
-        if(FAILED(context->Signal(before11.Get(),value)))return false;
-        context->Flush();
+        if(FAILED(crew::coverage::Host11(crew::coverage::HostStage::compute,context).Signal(before11.Get(),value)))return false;
+        crew::coverage::Host11(crew::coverage::HostStage::compute,context).Flush();
         return SUCCEEDED(q->Wait(before.Get(),value));
     }
     bool Receive(ID3D12CommandQueue* q) noexcept {
-        if(FAILED(q->Signal(done.Get(),value))||FAILED(context->Wait(done11.Get(),value)))return false;
+        if(FAILED(q->Signal(done.Get(),value))||FAILED(crew::coverage::Host11(crew::coverage::HostStage::compute,context).Wait(done11.Get(),value)))return false;
         const D3D11_BOX box{0,0,0,kSide,Tiles()*kSide,1};
-        context->CopySubresourceRegion(tiled.Get(),0,0,0,0,shared11.Get(),0,&box);
+        crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(tiled.Get(),0,0,0,0,shared11.Get(),0,&box);
         const D3D11_TILED_RESOURCE_COORDINATE origin{};
         const D3D11_TILE_REGION_SIZE region{Tiles(),FALSE,0,0,0};
-        context->CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+        crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopyTiles(tiled.Get(),&origin,&region,linear11.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
         return SUCCEEDED(owner->GetDeviceRemovedReason());
     }
     void Publish() noexcept {
@@ -268,18 +269,18 @@ struct Bridge {
         for(UINT i=0;i<count;++i) {
             const auto& b=outputs[i];
             const D3D11_BOX box{b.start,0,0,b.start+b.bytes,1,1};
-            context->CopySubresourceRegion(b.target,0,b.offset,0,0,linear11.Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(b.target,0,b.offset,0,0,linear11.Get(),0,&box);
         }
     }
     bool Compare(Stats& stats,unsigned inject,unsigned stage,unsigned key,const quality::Input& in) noexcept {
         stats.physics={};stats.differences=0;stats.firstDifference=0;readStatus=S_OK;
         BindingScope restore(context.Get());
         const D3D11_BOX active{0,0,0,length,1,1};
-        context->CopySubresourceRegion(nativeRead.Get(),0,0,0,0,linear11.Get(),0,&active);
+        crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(nativeRead.Get(),0,0,0,0,linear11.Get(),0,&active);
         for(UINT i=0;i<count;++i) {
             const auto& b=outputs[i];
             const D3D11_BOX box{b.offset,0,0,b.offset+b.bytes,1,1};
-            context->CopySubresourceRegion(originalRead.Get(),0,b.start,0,0,b.target,0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).CopySubresourceRegion(originalRead.Get(),0,b.start,0,0,b.target,0,&box);
         }
         D3D11_MAPPED_SUBRESOURCE original{},candidate{};
         readStatus=context->Map(originalRead.Get(),0,D3D11_MAP_READ,0,&original);

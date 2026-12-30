@@ -1,6 +1,7 @@
 // Keep all source views (including the cube faces, LOD range and native
 // sampler) on the same frame. Only an independent D3D12 image can be a
 // UAV. A failed interop handoff cannot publish a partial sky.
+#include "../render_transfer11.h"
 #include "gpufx_sky12.h"
 #include "gpufx_retire12.h"
 #include "gpufx_sky12_math.h"
@@ -177,7 +178,7 @@ struct Proof {
         for(UINT y=0;y<s.h;y+=stripe) {
             if(!command.Current())return Fail(s,"session",E_ABORT);
             D3D11_BOX band{0,y,0,s.w,(std::min)(s.h,y+stripe),1};
-            for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(rows[i].Get(),0,0,0,0,images[i],0,&band);
+            for(UINT i=0;i<3;++i)crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopySubresourceRegion(rows[i].Get(),0,0,0,0,images[i],0,&band);
             D3D11_MAPPED_SUBRESOURCE data[3]{};
             for(UINT i=0;i<3;++i) {
                 const auto hr=dc->Map(rows[i].Get(),0,D3D11_MAP_READ,0,&data[i]);
@@ -266,7 +267,7 @@ struct Blocks {
     void Copy(ID3D11DeviceContext* dc,ID3D11Texture2D* dst,ID3D11Texture2D* src) const noexcept {
         for(UINT i=0;i<count;++i) {
             const auto& p=planes[i];
-            dc->CopySubresourceRegion(dst,0,p.x,p.y,0,src,i,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopySubresourceRegion(dst,0,p.x,p.y,0,src,i,nullptr);
         }
     }
     template<class Transition>
@@ -350,7 +351,7 @@ struct Renderer::Impl {
     ~Impl() noexcept {
         if(serial && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
            SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::sky,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
         if(upload)constants->Unmap(0,nullptr);
     }
@@ -445,9 +446,8 @@ struct Renderer::Impl {
     bool Init(ID3D11DeviceContext* context,const Bound& b,const Command& cmd,Stats& s) noexcept {
         owner=context;key=b.key;
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -464,12 +464,10 @@ struct Renderer::Impl {
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         SKY_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        SKY_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
+        SKY_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{key.format,D3D12_FORMAT_SUPPORT1_NONE,D3D12_FORMAT_SUPPORT2_NONE};
         SKY_HR(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,&support,sizeof(support)),"target support");
         if(!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))return Fail(s,"target store",DXGI_ERROR_UNSUPPORTED);
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        SKY_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,3,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,3},
@@ -549,7 +547,7 @@ struct Renderer::Impl {
         retirement.touched=true;
         auto& p=slots[i];
         std::memcpy(upload+i*stride,cmd.data,kBytes);
-        if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
+        if(proof)crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(proof->before.Get(),b.target.Get());
         for(UINT j=0;j<3;++j) {
             if(src[j].direct)s.direct|=1u<<j;
             auto& packed=src[j].blocks;
@@ -561,14 +559,14 @@ struct Renderer::Impl {
                     packed.Copy(dc.Get(),src[j].host.Get(),b.source[j].texture.Get());
                     s.copies11+=packed.count;
                 } else {
-                    dc->CopyResource(src[j].host.Get(),b.source[j].texture.Get());++s.copies11;
+                    crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(src[j].host.Get(),b.source[j].texture.Get());++s.copies11;
                 }
             }
         }
-        if(s.partial){dc->CopyResource(result.host.Get(),b.target.Get());++s.copies11;}
+        if(s.partial){crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(result.host.Get(),b.target.Get());++s.copies11;}
         const auto next=serial+1;
-        SKY_HR(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();
+        SKY_HR(crew::coverage::Host11(crew::coverage::HostStage::sky,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::sky,dc).Flush();
         SKY_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);
         retirement.unconfirmed=true;
@@ -583,16 +581,16 @@ struct Renderer::Impl {
         }
         serial=p.complete=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::sky,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
         }
         if(!cmd.Current())return Fail(s,"session",E_ABORT);
-        dc->CopyResource(b.target.Get(),result.host.Get());++s.copies11;s.copies12+=s.partial?2:1;
+        crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(b.target.Get(),result.host.Get());++s.copies11;s.copies12+=s.partial?2:1;
         if(proof) {
-            dc->CopyResource(proof->published.Get(),b.target.Get());
-            dc->CopyResource(b.target.Get(),proof->before.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(proof->published.Get(),b.target.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::sky,dc).CopyResource(b.target.Get(),proof->before.Get());
         }
         return true;
     }

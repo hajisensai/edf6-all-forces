@@ -1,5 +1,6 @@
 // 0x11785F0 is a single-sample FXAA draw between two HDR viewport
 // textures. It does not replace multisample scene rendering or a resolve.
+#include "../render_transfer11.h"
 #include "gpufx_fxaa12.h"
 #include <dxgi1_4.h>
 #include <cmath>
@@ -108,7 +109,7 @@ bool Read(ID3D11Device* device,ID3D11DeviceContext* dc,ID3D11Buffer* buffer,UINT
     d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;
     ComPtr<ID3D11Buffer> staging;
     if(FAILED(device->CreateBuffer(&d,nullptr,&staging)))return false;
-    dc->CopyResource(staging.Get(),buffer);
+    crew::coverage::Host11(crew::coverage::HostStage::fxaa,dc).CopyResource(staging.Get(),buffer);
     D3D11_MAPPED_SUBRESOURCE m{};
     if(FAILED(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)))return false;
     std::memcpy(bytes,m.pData,count);dc->Unmap(staging.Get(),0);

@@ -121,7 +121,7 @@ struct Saved {
     // These GPU copies occur at the original DrawIndexed, before EDF
     // mutates world, material, ID or geometry for the next submission.
     void Freeze(ID3D11DeviceContext* dc) noexcept {
-        for(UINT i=0;i<10;++i)if(i!=4)dc->CopyResource(BufferAt(draw,i).buffer.Get(),original[i].Get());
+        for(UINT i=0;i<10;++i)if(i!=4)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(BufferAt(draw,i).buffer.Get(),original[i].Get());
     }
     void Play(ID3D11DeviceContext* dc,ID3D11RenderTargetView* const* rt,ID3D11DepthStencilView* view) const noexcept {
         dc->OMSetRenderTargets(7,rt,view);
@@ -160,7 +160,7 @@ struct Batch::Impl {
     ID3D11DeviceContext* dc=nullptr;
     Work work{};
     BatchStats result{};
-    bool open=false,approved=false,stopped=false,measuring=false,retiring=false;
+    bool open=false,approved=false,stopped=false,measuring=false,retiring=false,certificateOnly=false;
     UINT validated=0;
     ComPtr<ID3D11Query> liveQuery[kMaxMeshes],copyQuery[kMaxMeshes];
     bool visible=true;
@@ -257,21 +257,21 @@ struct Batch::Impl {
             D3D11_TEXTURE2D_DESC d{};src->GetDesc(&d);
             d.MiscFlags=0;
             if(FAILED(e.graphics->CreateTexture2D(&d,nullptr,&r.targets[i])))return false;
-            dc->CopyResource(r.targets[i].Get(),src);
+            crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(r.targets[i].Get(),src);
             if(i<7) {
                 D3D11_RENDER_TARGET_VIEW_DESC v{};first.targets[i]->GetDesc(&v);
                 if(!e.colours[i].host || FAILED(e.graphics->CreateRenderTargetView(r.targets[i].Get(),&v,&r.views[i])))
                     return false;
-                dc->CopyResource(e.colours[i].host.Get(),src);
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(e.colours[i].host.Get(),src);
                 if(!i) {
                     if(FAILED(e.graphics->CreateTexture2D(&d,nullptr,&prior)))return false;
-                    dc->CopyResource(prior.Get(),src);
+                    crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(prior.Get(),src);
                 }
             } else {
                 D3D11_DEPTH_STENCIL_VIEW_DESC v{};first.dsv->GetDesc(&v);
                 if(FAILED(e.graphics->CreateDepthStencilView(r.targets[i].Get(),&v,&r.dsv)) ||
                    FAILED(e.graphics->CreateTexture2D(&d,nullptr,&r.priorDepth)))return false;
-                dc->CopyResource(e.z.host.Get(),src);dc->CopyResource(r.priorDepth.Get(),src);
+                crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(e.z.host.Get(),src);crew::coverage::Host11(crew::coverage::HostStage::terrain_color,dc).CopyResource(r.priorDepth.Get(),src);
             }
         }
         return true;
@@ -281,6 +281,21 @@ struct Batch::Impl {
         auto& s=result.gpu;
         UINT64 samples[kMaxMeshes]{};
         if(!e.QueryResult(s,work.count,samples))return false;
+        for(UINT i=0;i<work.count;++i)if(samples[i])result.visibleMask|=1u<<i;
+        if(certificateOnly && result.visibleMask!=(1u<<work.count)-1) {
+            // A hidden member disqualifies the whole leaf. Compare the
+            // existing live visibility queries now, without another draw,
+            // eight full-frame readbacks or a positive qualification.
+            // The mask can select *future* trials, never publications.
+            for(UINT i=0;i<work.count;++i) {
+                UINT64 live=0;
+                if(!e.Samples(liveQuery[i].Get(),live))return false;
+                s.liveSamples+=live;
+                if(live!=samples[i])s.inputs|=1u<<14;
+            }
+            visible=false;s.original=true;result.screened=true;
+            return true;
+        }
         Replay(true);
         Scope restore(e.context.Get(),e.isolated.Get());
         UINT64 scratch=0;
@@ -363,13 +378,18 @@ struct Batch::Impl {
         if(!approved) {
             if(!Observe()){Fail("batch readback",true);return;}
             reference.reset();prior.Reset();
+            if(result.screened && !s.Invalid() && !s.compared && s.samples==s.liveSamples) {
+                Fail("incomplete coverage");return;
+            }
             if(s.Invalid() || s.compared!=UINT64(engine->key.width)*engine->key.height*40) {
                 Fail("batch mismatch",true);return;
             }
             if(!visible || !s.coverage){Fail("incomplete coverage");return;}
             if(!engine.Retire(dc))engine.Defer();
-            if(!SetEngine(false)){Fail("shared publication unavailable",true);return;}
-            for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine.Get(),i)){Fail("shared PSO",true);return;}
+            if(!certificateOnly) {
+                if(!SetEngine(false)){Fail("shared publication unavailable",true);return;}
+                for(UINT i=0;i<work.count;++i)if(!Pipeline(*engine.Get(),i)){Fail("shared PSO",true);return;}
+            }
             validated=work.count;
             approved=true;
         }
@@ -380,13 +400,16 @@ struct Batch::Impl {
 
 Batch::Batch() noexcept=default;
 Batch::~Batch() noexcept=default;
-void Batch::Collect(ID3D11DeviceContext* context) noexcept {decltype(state_)::Collect(context);}
-bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes) noexcept {
-    if(!dc || !owner || meshes<2 || meshes>kMaxMeshes || Active() || Stopped())return false;
+void Batch::Collect(ID3D11DeviceContext* context) noexcept {
+    decltype(state_)::Collect(context);LeafStream::Collect(context);
+}
+bool Batch::Open(ID3D11DeviceContext* dc,const void* owner,UINT meshes,bool certificateOnly) noexcept {
+    if(!dc || !owner || meshes<(certificateOnly ? 1u : 2u) || meshes>kMaxMeshes || Active() || Stopped())return false;
+    if(Approved() && (certificateOnly || state_->certificateOnly))return false;
     if(!Approved()) {
         if(state_ && !state_.Retire(dc))state_.Defer();
         if(!state_.Acquire(dc))return false;
-        state_->owner=owner;state_->dc=dc;
+        state_->owner=owner;state_->dc=dc;state_->certificateOnly=certificateOnly;
         if(!Hardware(dc,state_->result)){state_->Fail("unsupported adapter",true);return false;}
     } else if(owner!=state_->owner || state_->dc!=dc || meshes!=state_->validated)return false;
     auto& b=*state_.Get();
@@ -423,6 +446,7 @@ bool Batch::Retire() noexcept {
 bool Batch::Active() const noexcept {return state_ && state_->open;}
 bool Batch::Approved() const noexcept {return state_ && state_->approved && !state_->stopped && !state_->retiring;}
 bool Batch::Stopped() const noexcept {return state_ && state_->stopped;}
+#include "gpufx_field_color12_stream.inc"
 const BatchStats& Batch::Report() const noexcept {
     static const BatchStats empty{};
     return state_ ? state_->result : empty;

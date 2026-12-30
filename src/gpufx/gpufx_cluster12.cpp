@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_cluster12.h"
 #include "gpufx_retire12.h"
 #include <cstring>
@@ -90,13 +91,13 @@ struct Snapshot {
         return true;
     }
     static void Capture(ID3D11DeviceContext* dc,ID3D11Buffer* dst,const Bound& b) noexcept {
-        for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(dst,0,i*planeBytes,0,0,b.data[3+i].Get(),0,nullptr);
+        for(UINT i=0;i<3;++i)crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(dst,0,i*planeBytes,0,0,b.data[3+i].Get(),0,nullptr);
     }
     void Restore(ID3D11DeviceContext* dc,const Bound& b) const noexcept {
         for(UINT i=0;i<3;++i) {
             const auto offset=offsets[i+3];
             D3D11_BOX region{offset,0,0,offset+planeBytes,1,1};
-            dc->CopySubresourceRegion(b.data[3+i].Get(),0,0,0,0,input.Get(),0,&region);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(b.data[3+i].Get(),0,0,0,0,input.Get(),0,&region);
         }
     }
     bool Compare(ID3D11DeviceContext* dc,ID3D12Resource* read,const Command& c,Stats& s) noexcept {
@@ -193,10 +194,10 @@ struct Renderer::Impl {
         // after the D3D12 completion signal. Drain on the owning D3D11
         // context at renderer retirement, never during a regular frame.
         if(producer && SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
-            if(SUCCEEDED(dc->Signal(ready11.Get(),producer+1))) {
-                dc->Flush();ready->SetEventOnCompletion(producer+1,nullptr);
+            if(SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Signal(ready11.Get(),producer+1))) {
+                crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Flush();ready->SetEventOnCompletion(producer+1,nullptr);
             } else if(serial && done->GetCompletedValue()<serial) {
-                dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
             }
         }
 
@@ -261,24 +262,17 @@ struct Renderer::Impl {
         if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<UINT64(limit)*8+(128ull<<20))
             return Fail(s,"commit reserve",E_OUTOFMEMORY);
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> parent;
         CLUSTER_HR(base.As(&graphics),"device5");
         CLUSTER_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
-        CLUSTER_HR(base.As(&dxgi),"DXGI");
-        CLUSTER_HR(dxgi->GetAdapter(&parent),"adapter");
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         CLUSTER_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        CLUSTER_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        CLUSTER_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        CLUSTER_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,3,0,0,1}};
@@ -369,11 +363,11 @@ struct Renderer::Impl {
         const D3D11_TILE_REGION_SIZE region{tiles,FALSE,0,0,0};
         const D3D11_BOX area{0,0,0,side,side*tiles,1};
         if(toNative) {
-            dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-            dc->CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&area);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&area);
         } else {
-            dc->CopySubresourceRegion(tiled.Get(),0,0,0,0,atlas.Get(),0,&area);
-            dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(tiled.Get(),0,0,0,0,atlas.Get(),0,&area);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
         }
     }
     bool Submit(Packet& p,const Bound& b,const Command& c,Snapshot* proof,Stats& s) noexcept {
@@ -382,11 +376,11 @@ struct Renderer::Impl {
         // GPU copies at the original command boundary, before the
         // renderer can replace the light list for the following view.
         for(UINT i=0;i<6;++i)
-            dc->CopySubresourceRegion(linear.Get(),0,offsets[i],0,0,b.data[i].Get(),0,nullptr);
-        if(proof)dc->CopyResource(proof->input.Get(),linear.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(linear.Get(),0,offsets[i],0,0,b.data[i].Get(),0,nullptr);
+        if(proof)crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopyResource(proof->input.Get(),linear.Get());
         Transfer(true,4);s.copies11=8;
         const auto next=serial+1;producer=next;
-        CLUSTER_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
+        CLUSTER_HR(crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Signal(ready11.Get(),next),"producer signal");crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Flush();
         CLUSTER_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();
         queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.executed=true;s.copies12=8;
@@ -401,7 +395,7 @@ struct Renderer::Impl {
         }
         serial=p.complete=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
@@ -410,7 +404,7 @@ struct Renderer::Impl {
         Transfer(false,2);s.copies11+=2;
         for(UINT i=0;i<3;++i) {
             const D3D11_BOX box{i*planeBytes,0,0,(i+1)*planeBytes,1,1};
-            dc->CopySubresourceRegion(b.data[i+3].Get(),0,0,0,0,linear.Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::cluster,dc).CopySubresourceRegion(b.data[i+3].Get(),0,0,0,0,linear.Get(),0,&box);
             ++s.copies11;
         }
         if(proof) {

@@ -1,10 +1,11 @@
 """Offline checks for the native render-size witnesses, without launching a game."""
 from pathlib import Path
+import re
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
-from perf_surface import review  # noqa: E402
+from perf_surface import review, review_window  # noqa: E402
 
 REQUEST = ('PERF SURFACE request=3840x2160x8 source=1920x1080 client=1920x1080 mode=2 samples=8 '
            'quality=FFFFFFFF hidden=1 driver=1 eligible=1')
@@ -18,6 +19,10 @@ CHAIN = ('PERF RENDER swap chain 3840x2160 60/1 Hz, 2 buffer(s), swap effect 4, 
 TARGETS = ('PERF SURFACE targets=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
            'scratch=4/4 half=1920x1080 client=1920x1080 unchanged=1 offline=1 verified=1')
 VIEW = 'PERF SURFACE viewport=3840x2160 origin=0,0 count=1 verified=1'
+EDGE_TARGETS = ('RVIEW targets=before extent=3840x2160 rect=3840x2160 hdr=5/5 depth=2/2 gbuffer=8/8 '
+                'scratch=4/4 slot=0,0 renderer=0,0 client=1920x1080 physical=1 offline=1 verified=1')
+EDGE_OUTPUT = ('RVIEW output=before chain=3840x2160x1 buffers=2/2 flip=4 windowed=1 colour=3840x2160x8 '
+               'format=28 quality=FFFFFFFF viewport=3840x2160 origin=0,0 count=1 sameContext=1 verified=1')
 POST = ('RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=14 scratch=1920x1080 '
         'fmt=10/10 status=active hr=00000000 direct=1/1/0 draws=1 privateScratch=4 '
         'scratchBytes=53913600 extent=3840x2160')
@@ -70,6 +75,68 @@ class PerfSurfaceTests(unittest.TestCase):
         self.assertEqual(actual['mode'], 0)
         self.assertEqual(actual['source'], actual['device'])
         self.assertTrue(review(stamped(ROWS + ['PERF OTHER verified=0', 'FIELD12 refused unrelated']))['verified'])
+
+    def test_hidden_wide_can_only_use_verified_zero_origin(self):
+        origin = 'PERF SURFACE slotOrigin=0,0 screenOrigin=0,0 physical=1'
+        for visible, x in [('1920x1080',512),('2944x1080',0)]:
+            isolation = (f'PERF SURFACE isolate=2944x1080 visible={visible} content=1920x1080 '
+                         f'offset={x},0 visual=3840x2160 origin=0,0 sites=20')
+            rows=[]
+            for row in ROWS:
+                if row == DEVICE:
+                    rows.append(isolation)
+                if row == TARGETS:
+                    rows.append(origin)
+                rows.append(row.replace('source=1920x1080','source=2944x1080')
+                            .replace('client=1920x1080','client=2944x1080'))
+            accepted=review(stamped(rows))
+            self.assertTrue(accepted['verified'],accepted)
+            self.assertEqual(accepted['isolated']['offset'],[x,0])
+            self.assertEqual(accepted['origins'],3)
+            for field,value in [('offset',f'{512-x},0'),('sites','19'),('visual','2944x1080'),
+                                ('origin','512,0'),('content','2944x1080'),('visible','3840x2160')]:
+                self.reject([re.sub(r'\b'+field+r'=\S+',field+'='+value,r) if r==isolation else r for r in rows])
+            for key,value in [('slotOrigin=0','slotOrigin=512'),('screenOrigin=0','screenOrigin=512'),
+                              ('physical=1','physical=0')]:
+                self.reject([r.replace(key,value) for r in rows])
+            for key,value in [('client=2944x1080','client=1920x1080'),('mode=2','mode=0'),
+                              ('hidden=1','hidden=0'),('driver=1','driver=0')]:
+                self.reject([r.replace(key,value) for r in rows])
+            self.reject([r for r in rows if r!=isolation])
+            one_less=rows.copy();one_less.remove(origin)
+            self.reject(one_less)
+            self.reject(rows+[origin])
+            self.reject(rows+[isolation])
+            self.reject(ROWS+[isolation])
+
+    def test_independent_render_window_requires_two_live_edges(self):
+        targets, output = EDGE_TARGETS, EDGE_OUTPUT
+        census = ['RCOV begin version=3 goal=1 sites=53 tap=1FFFFFFFFFFFFF '
+                  'owner=0 changed=0 failed=0 thread=7 delayMs=0 waitedMs=0',
+                  'RCOV ops frame=1 part=1 data=10FF7AE.0.3.4,',
+                  'RCOV frame id=1 worlds=1 calls=4 rows=1 parts=1 untrusted=0 other=0 '
+                  'spill=0 conflict=0 credits=0 creditParts=0 badCredit=0',
+                  'RCOV end frames=1 goal=1 reason=complete losses=0 menu=0 otherWorld=0 otherPresent=0 lateOwners=0']
+        edges=[targets,output,*census,targets.replace('before','after'),output.replace('before','after')]
+        valid=START+[TARGETS,VIEW]+edges
+        self.assertTrue(review_window(stamped(valid))['verified'])
+        # Later travel left no camera in the second epoch. This must
+        # not turn the full-run checker green, nor taint an earlier trace.
+        later=valid+[present(600),present(1200),TARGETS,VIEW]
+        self.assertFalse(review(stamped(later))['verified'])
+        self.assertTrue(review_window(stamped(later))['verified'])
+        for edge in edges:
+            changed=valid.copy()
+            changed.remove(edge)
+            self.assertFalse(review_window(stamped(changed))['verified'],edge)
+        for before,after in [('sameContext=1','sameContext=0'),('format=28','format=24'),('flip=4','flip=3'),
+                             ('buffers=2/2','buffers=1/2'),('slot=0,0','slot=512,0'),('viewport=3840','viewport=1920'),
+                             ('physical=1','physical=0'),('gbuffer=8/8','gbuffer=7/8'),('client=1920','client=2944'),
+                             ('worlds=1','worlds=2'),('losses=0','losses=1')]:
+            modified=START+[TARGETS,VIEW]+[e.replace(before,after) for e in edges]
+            self.assertFalse(review_window(stamped(modified))['verified'],(before,after))
+        self.assertFalse(review_window(stamped(valid+[output]))['verified'])
+        self.assertFalse(review_window(stamped(valid[1:]))['verified'])
 
     def test_every_required_stage(self):
         self.assertFalse(review('')['verified'])

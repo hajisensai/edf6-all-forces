@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_layer12.h"
 #include "gpufx_retire12.h"
 #include <dxgi1_4.h>
@@ -116,7 +117,7 @@ struct Proof {
         for(UINT y=0;y<s.h;y+=stripe) {
             if(!c.Current())return Fail(s,"session changed",E_ABORT);
             D3D11_BOX band{0,y,0,s.w,(std::min)(s.h,y+stripe),1};
-            for(UINT i=0;i<3;++i)dc->CopySubresourceRegion(rows[i].Get(),0,0,0,0,images[i],0,&band);
+            for(UINT i=0;i<3;++i)crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopySubresourceRegion(rows[i].Get(),0,0,0,0,images[i],0,&band);
             D3D11_MAPPED_SUBRESOURCE data[3]{};
             for(UINT i=0;i<3;++i) {
                 const auto hr=dc->Map(rows[i].Get(),0,D3D11_MAP_READ,0,&data[i]);
@@ -175,7 +176,7 @@ struct Renderer::Impl {
     ~Impl() noexcept {
         if(serial && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
            SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::layer,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
     }
     bool Budget(UINT localImages,bool proof,Stats& s) const noexcept {
@@ -221,9 +222,8 @@ struct Renderer::Impl {
     bool Init(ID3D11DeviceContext* context,Stats& s) noexcept {
         owner=context;w=s.w;h=s.h;
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -241,13 +241,11 @@ struct Renderer::Impl {
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         LAYER_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        LAYER_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
+        LAYER_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format,D3D12_FORMAT_SUPPORT1_NONE,D3D12_FORMAT_SUPPORT2_NONE};
         LAYER_HR(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,&support,sizeof(support)),"support");
         if(!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) ||
            !(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))return Fail(s,"typed UAV",DXGI_ERROR_UNSUPPORTED);
-        D3D12_COMMAND_QUEUE_DESC command{};command.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        LAYER_HR(device->CreateCommandQueue(&command,IID_PPV_ARGS(&queue)),"queue");
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,0,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,1}};
         D3D12_ROOT_PARAMETER params{};
@@ -311,12 +309,12 @@ struct Renderer::Impl {
     bool Submit(Packet& p,const Bound& b,Proof* proof,Stats& s) noexcept {
         retirement.touched=true;
         Scope scope(dc.Get(),isolated.Get());
-        if(proof)dc->CopyResource(proof->before.Get(),b.target.Get());
-        if(!s.sourceDirect){dc->CopyResource(fallback.host.Get(),b.source.Get());++s.copies11;}
-        if(p.prior && !s.priorDirect){dc->CopyResource(returned.host.Get(),b.target.Get());++s.copies11;}
+        if(proof)crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(proof->before.Get(),b.target.Get());
+        if(!s.sourceDirect){crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(fallback.host.Get(),b.source.Get());++s.copies11;}
+        if(p.prior && !s.priorDirect){crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(returned.host.Get(),b.target.Get());++s.copies11;}
         const auto next=serial+1;
-        LAYER_HR(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();
+        LAYER_HR(crew::coverage::Host11(crew::coverage::HostStage::layer,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::layer,dc).Flush();
         LAYER_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();
         queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.issued=true;
@@ -330,20 +328,20 @@ struct Renderer::Impl {
         }
         p.complete=serial=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::layer,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
         }
         // This is the first and only normal write to the host target.
         // Replaying the alpha shader after a direct store would mix twice.
-        dc->CopyResource(b.target.Get(),returned.host.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(b.target.Get(),returned.host.Get());
         ++s.copies11;s.copies12=p.prior?2u:1u;
         if(proof) {
             // Examine the actual published resource, not just our private
             // result. Restore the incoming alpha before the stock dispatch.
-            dc->CopyResource(proof->published.Get(),b.target.Get());
-            dc->CopyResource(b.target.Get(),proof->before.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(proof->published.Get(),b.target.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::layer,dc).CopyResource(b.target.Get(),proof->before.Get());
         }
         return true;
     }

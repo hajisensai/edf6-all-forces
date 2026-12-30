@@ -5,6 +5,7 @@
 #include "../gravity.h"
 #include "../heli.h"
 #include "../layout.h"
+#include "../lazy_rows.h"
 #include "../plugin_body.h"
 #include "../aircraft_class.h"
 #include "../terrain_destruct.h"
@@ -42,13 +43,18 @@ struct Track {
     float pos[3],vel[3],at;
     float vertical,landing; // unfiltered speed, and the downward speed lost on stopping a fall
 };
-Track tracksA[kMostTracks],tracksB[kMostTracks];
-Track* last=tracksA;
-Track* next=tracksB;
-int lastCount=0,nextCount=0;
-
+// This pass alone needs the two pose sets and nearby-candidate sort
+// storage. Keep their capacity and address stability, but do not charge
+// every mapped module for half a MiB before its first air gather.
 struct Candidate { const unsigned char* object;float dist2;int track; };
-Candidate candidates[kMostTracks];
+struct GatherStorage {
+    Track previous[kMostTracks],current[kMostTracks];
+    Candidate sorted[kMostTracks];
+};
+LazyRows<GatherStorage,1> storage;
+Track* last=nullptr;
+Track* next=nullptr;
+int lastCount=0,nextCount=0;
 int candidateCount=0;
 
 // Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
@@ -337,6 +343,10 @@ int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rn
 
 int Gather(const float eye[3],float now,Disturber* out,int most,const float* other,const void** owners) noexcept {
     nextCount=0;
+    if(!storage.Allocate("particle airflow history"))return 0;
+    auto& scratch=storage[0];
+    if(!last){last=scratch.previous;next=scratch.current;}
+    auto* const candidates=scratch.sorted;
     Walk w{now,{eye[0],eye[1],eye[2]},other};
     if(!WalkAll(w))nextCount=0;
     // This machine's player even when the walk was refused (it is in a team row otherwise: dropped below as a duplicate).

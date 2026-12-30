@@ -122,7 +122,7 @@
                     MESH12_CHECK(host->CreateBuffer(&b,nullptr,&frozen.parts),"damage snapshot");
                     frozen.partBytes=b.ByteWidth;
                 }
-                dc->CopyResource(frozen.parts.Get(),data.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(frozen.parts.Get(),data.Get());
                 MESH12_CHECK(host->CreateShaderResourceView(frozen.parts.Get(),&view,&input.parts),"damage SRV");
             }
         }

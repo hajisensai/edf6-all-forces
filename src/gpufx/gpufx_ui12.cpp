@@ -2,6 +2,7 @@
 // has already checked the shader bytes, IA layout producer and draw site.
 // D3D12 touches only private surfaces. D3D11 owns all original resources,
 // including the DSV compression state used by subsequent game draws.
+#include "../render_transfer11.h"
 #include "gpufx_ui12.h"
 #include "gpufx_retire12.h"
 #include <d3dcompiler.h>
@@ -307,7 +308,7 @@ struct Link {
             fence->SetEventOnCompletion(next+1,nullptr);
     }
     HRESULT Wait(ID3D12Device* device,ID3D11DeviceContext4* dc,UINT64 next) const noexcept {
-        const auto hr=dc->Wait(alias.Get(),next);
+        const auto hr=crew::coverage::Host11(crew::coverage::HostStage::ui,dc).Wait(alias.Get(),next);
         if(FAILED(hr) && SUCCEEDED(device->GetDeviceRemovedReason()))fence->SetEventOnCompletion(next,nullptr);
         return hr;
     }
@@ -610,18 +611,18 @@ struct Compositor::State {
         }
         retirement.touched=true;
         if(e.proof && !compact) {
-            dc->CopyResource(rgb.before.Get(),c.colour.Get());
-            if(c.depth)dc->CopyResource(depth.before.Get(),c.depth.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(rgb.before.Get(),c.colour.Get());
+            if(c.depth)crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(depth.before.Get(),c.depth.Get());
         }
         // Read exactly what the original draw would have sampled this
         // frame. The later D3D11 copy is on the same immediate context.
-        if(!directView)dc->CopyResource(sampled.host.Get(),c.source.Get());
-        dc->CopyResource(colour.host.Get(),c.colour.Get());
-        if(c.depth)dc->CopyResource(z.host.Get(),c.depth.Get());
+        if(!directView)crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(sampled.host.Get(),c.source.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(colour.host.Get(),c.colour.Get());
+        if(c.depth)crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(z.host.Get(),c.depth.Get());
         const auto next=sequence+1;
-        HRESULT hr=dc->Signal(started.alias.Get(),next);
+        HRESULT hr=crew::coverage::Host11(crew::coverage::HostStage::ui,dc).Signal(started.alias.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"signal source",hr);}
-        dc->Flush();
+        crew::coverage::Host11(crew::coverage::HostStage::ui,dc).Flush();
         hr=queue->Wait(started.fence.Get(),next);
         if(FAILED(hr)){rejected=true;return Refuse(e,"wait source",hr);}
         ID3D12CommandList* list=entry->list.Get();
@@ -644,9 +645,9 @@ struct Compositor::State {
             if(key.indexed) {
                 // Validate the published texture too. Restore every
                 // original pixel before blending the reference.
-                dc->CopyResource(c.colour.Get(),colour.host.Get());
-                dc->CopyResource(rgb.trial.Get(),c.colour.Get());
-                dc->CopyResource(c.colour.Get(),rgb.before.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(c.colour.Get(),colour.host.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(rgb.trial.Get(),c.colour.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(c.colour.Get(),rgb.before.Get());
                 dc->DrawIndexed(6,0,0);
             } else dc->Draw(6,0);
             e.consumed=true;
@@ -655,11 +656,11 @@ struct Compositor::State {
                 compare.Compare(dc.Get(),c,e,1);
                 read=compare.Read(dc.Get(),e);
             } else {
-                dc->CopyResource(rgb.actual.Get(),c.colour.Get());
-                if(!key.indexed)dc->CopyResource(rgb.trial.Get(),colour.host.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(rgb.actual.Get(),c.colour.Get());
+                if(!key.indexed)crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(rgb.trial.Get(),colour.host.Get());
                 if(c.depth) {
-                    dc->CopyResource(depth.actual.Get(),c.depth.Get());
-                    dc->CopyResource(depth.trial.Get(),z.host.Get());
+                    crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(depth.actual.Get(),c.depth.Get());
+                    crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(depth.trial.Get(),z.host.Get());
                 }
                 read=rgb.Compare(dc.Get(),e,false) && (!c.depth || depth.Compare(dc.Get(),e,true));
             }
@@ -674,8 +675,8 @@ struct Compositor::State {
         } else {
             // A private, already approved command produced both images.
             // Keep the D3D11 DSV exclusively on its original device.
-            dc->CopyResource(c.colour.Get(),colour.host.Get());
-            if(c.depth)dc->CopyResource(c.depth.Get(),z.host.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(c.colour.Get(),colour.host.Get());
+            if(c.depth)crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(c.depth.Get(),z.host.Get());
             e.consumed=e.committed=true;
         }
         return e.consumed;

@@ -51,6 +51,15 @@ using DrawTable=std::vector<DrawBuilding>;
 
 // At load: the sites checked byte for byte, all redirected or none (false: no building is ever taken over).
 bool InstallRender() noexcept;
+// The voxel renderer owns the one stock mesh entry. Its optional observer
+// wraps only the ordinary path, never custom fracture geometry. Registration
+// occurs during module setup, before InstallRender or any render worker.
+using InstanceDraw=void(__fastcall*)(unsigned char*,unsigned char*,std::uint32_t,std::uint32_t,std::uint8_t,void*);
+using DrainInstances=void(*)() noexcept;
+bool RegisterInstanceDraw(InstanceDraw draw,DrainInstances drain) noexcept;
+bool InstanceDrawReady() noexcept;
+enum class UnitWriter { foreign,original,fractured };
+UnitWriter InspectUnitWriter(const void* table,const void* writer,const unsigned char* unit) noexcept;
 bool RenderReady() noexcept;
 // Another number: the game draws on another device, and every Surface made till then takes no more jobs and is drawn no more. Any thread.
 std::uint32_t RenderDevice() noexcept;

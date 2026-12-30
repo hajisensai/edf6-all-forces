@@ -27,6 +27,8 @@ struct Active {
     bool used=false;
 };
 thread_local Active* pending=nullptr;
+thread_local bool viewOpen=false;
+void InvalidateShadow() noexcept;
 
 template<class T> T* Field(const Byte* base,UINT off) noexcept {
     if(!base || !Readable(base+off,sizeof(T*)))return nullptr;
@@ -37,14 +39,15 @@ template<class T> T* Field(const Byte* base,UINT off) noexcept {
 void Pass(Byte* resources,Byte* native,Byte* settings) {
     const auto fn=reinterpret_cast<PassFn>(stock);
     if(!installed.load(std::memory_order_acquire)){fn(resources,native,settings);return;}
+    InvalidateShadow();
     Active active{resources,native,settings,session.load(std::memory_order_acquire)};
     auto* previous=pending;pending=&active;
     __try {fn(resources,native,settings);}
-    __finally {pending=previous;}
+    __finally {pending=previous;if(previous)InvalidateShadow();}
 }
 
 struct Counter {
-    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0,exact=0,bounded=0;
+    UINT64 frames=0,proof=0,native=0,fallback=0,approved=0,reused=0,exact=0,bounded=0,publishedApproval=0;
 };
 struct State {
     Renderer renderer;
@@ -76,6 +79,7 @@ struct State {
             const auto origin=checks[shadow?2:3].rva;
             if(s.original)coverage::Count(origin,coverage::Op::Dispatch,coverage::Path::Game11);
             coverage::Count(origin,coverage::Op::Dispatch,s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+            if(s.committed)coverage::Published(origin,coverage::Op::Dispatch,1,1);
         }
         auto& t=totals[i];
         ++t.frames;
@@ -97,7 +101,12 @@ struct State {
         } else if(s.committed) {
             ++t.native;t.reused+=s.reused;
         } else ++t.fallback;
-        if(s.original || (s.committed && t.native==1) || (!consumed && t.fallback<=3) || t.frames%300==0)
+        // A new light/shadow binding can require another proof well
+        // before the next periodic report. Count only a subsequent
+        // committed dispatch as publication of that approval.
+        const bool firstPublication=s.committed && t.publishedApproval!=t.approved;
+        if(firstPublication)t.publishedApproval=t.approved;
+        if(s.original || firstPublication || (!consumed && t.fallback<=3) || t.frames%300==0)
             Log("LIGHTING12 %s generation=%llu frames=%llu native=%llu proof=%llu fallback=%llu approved=%llu "
                 "reused=%llu exact=%llu bounded=%llu verdict=%s extent=%ux%u views=%X shared=%X buffers=%X cb=%X cube=%u ao=%u shadow=%u "
                 "packed=%u tiles=%u copies=%u/%u slot=%d type=%u fmt=%u stride=%u status=%s hr=%08lX "
@@ -110,8 +119,17 @@ struct State {
     }
 };
 thread_local retire12::SessionOwner<State> state{"lighting"};
+void InvalidateShadow() noexcept {
+    if(auto* active=state.Get())active->renderer.ReleaseShadow();
+}
 void Collect(ID3D11DeviceContext* dc) noexcept {
-    if(!pending)state.Collect(dc,session.load(std::memory_order_acquire));
+    // Called by retire12::Sweep before a new WorldBegin.
+    viewOpen=false;
+    if(pending)return;
+    InvalidateShadow();
+    const auto generation=session.load(std::memory_order_acquire);
+    state.Collect(dc,generation);
+    viewOpen=dc && dc->GetType()==D3D11_DEVICE_CONTEXT_IMMEDIATE && Allowed(generation);
 }
 template<bool Shadow>
 void STDMETHODCALLTYPE Dispatch(ID3D11DeviceContext* dc,UINT x,UINT y,UINT z) {
@@ -139,6 +157,18 @@ bool Verified() noexcept {
     for(const auto& loc:programs)if(!Readable(image+loc.rva,loc.size) || !loc.Matches(image+loc.rva))return false;
     return true;
 }
+}
+void lighting12::EndShadowView() noexcept {
+    viewOpen=false;
+    InvalidateShadow();
+}
+bool lighting12::BorrowShadow(const ShadowRequest& key,ID3D12Resource** out) noexcept {
+    if(!out)return false;
+    *out=nullptr;
+    const auto token=session.load(std::memory_order_acquire);
+    if(!viewOpen || pending || !Allowed(token))return false;
+    auto* active=state.Get();
+    return active && active->renderer.ReadShadow(key,token,out);
 }
 bool InstallNativeLighting12(bool enabled) noexcept {
     if(!enabled)return false;

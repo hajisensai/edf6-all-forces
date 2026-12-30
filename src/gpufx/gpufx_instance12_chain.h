@@ -16,6 +16,25 @@ inline constexpr Loop kLoops[]={
 constexpr bool KnownUnit(unsigned table,unsigned method) noexcept {
     return (table==0x176B9F0 && method==0x1701D0) || (table==0x178FCC0 && method==0x170250);
 }
+// One immutable qualification per view kind. Shadow layers do not
+// have the same camera, input list or DSV, even within one world view.
+inline constexpr unsigned kShadowSlices=4,kLanes=3+kShadowSlices,kNoLane=kLanes;
+constexpr unsigned PassBit(unsigned variant) noexcept {
+    return (variant==0 || variant==1 || variant==3 || variant==forward::stage) ? 1u<<variant : 0u;
+}
+inline constexpr unsigned kAllPasses=PassBit(0)|PassBit(1)|PassBit(3)|PassBit(forward::stage);
+constexpr unsigned Variant(unsigned pass,unsigned flags) noexcept {
+    return pass==1 && flags==1 ? forward::stage :
+        (!flags && (pass==0 || pass==1 || pass==3)) ? pass : ~0u;
+}
+constexpr unsigned Lane(unsigned pass,unsigned layerKey) noexcept {
+    if(pass==3)return layerKey && layerKey<=kShadowSlices ? 2u+layerKey : kNoLane;
+    if(layerKey!=1)return kNoLane;
+    return pass<=1 ? pass : pass==forward::stage ? 2u : kNoLane;
+}
+constexpr unsigned PassOf(unsigned lane) noexcept {
+    return lane<2 ? lane : lane==2 ? forward::stage : lane<kLanes ? 3u : ~0u;
+}
 struct Chain {
     const void* renderer=nullptr;
     const void* context=nullptr;

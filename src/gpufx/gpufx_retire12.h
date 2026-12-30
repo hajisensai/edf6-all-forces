@@ -2,6 +2,7 @@
 // shared objects. Thread exit can run inside the loader lock. Never call
 // the driver, allocate, wait for a fence or run a payload destructor there.
 #pragma once
+#include "../render_transfer11.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -120,9 +121,9 @@ struct ReturnFence {
             // Values serial+1 and serial+2 can have been queued by a
             // failed attempt and its recovery marker. Never reuse either.
             const auto value=serial+3;
-            if(dc->Signal(ready11,value)<0)return false;
+            if(crew::coverage::Host11(crew::coverage::HostStage::retirement,dc).Signal(ready11,value)<0)return false;
             tail=value;
-            dc->Flush();
+            crew::coverage::Host11(crew::coverage::HostStage::retirement,dc).Flush();
         }
         return completed>=serial && ready->GetCompletedValue()>=tail;
     }

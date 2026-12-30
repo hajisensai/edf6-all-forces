@@ -15,6 +15,20 @@ NATIVE = PROOF.replace('mode=proof', 'mode=native') + FIRST + LATER
 
 
 class SampleCheck(unittest.TestCase):
+    def test_new_scene_starts_its_own_proof_and_counter(self):
+        setup = ''.join(NATIVE.splitlines(keepends=True)[:2])
+        rows = NATIVE[len(setup):]
+        first = setup+'STREAMWORLD map A: first\n'+rows+'STREAMWORLD map B: second\n'
+        capture = review(first+rows, 'native')
+        self.assertTrue(capture['verified'], capture)
+        self.assertEqual([s['submitted'] for s in capture['scopes']], [300,300])
+        for broken in ('', FIRST + LATER, rows.replace('proof=1', 'proof=2'),
+                       rows.replace('different=0','different=8'), PROOF, NATIVE):
+            result = review(first+broken, 'native')
+            self.assertFalse(result['verified'],broken)
+        self.assertEqual(review(first,'native')['state'],'unobserved')
+        self.assertFalse(review(first.replace('tiles=5/5','tiles=3/5')+rows,'native')['verified'])
+
     def test_comparison_never_becomes_a_publication(self):
         result = review(PROOF, 'proof')
         self.assertTrue(result['verified'], result)
@@ -151,6 +165,25 @@ class SampleCheck(unittest.TestCase):
         self.assertFalse(review_mask_keys(self.mask_log()+self.mask_log(4, False))['verified'])
         self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(2, False))['verified'])
         self.assertFalse(review_mask_keys(self.mask_log(retire=True)+self.mask_log(1, False))['verified'])
+
+    def test_mask_retirement_belongs_to_the_original_scene(self):
+        first = self.mask_log()
+        retirement = self.mask_log(retire=True)[len(first):]
+        second = self.mask_log(4,False)
+        marker = 'STREAMWORLD map A: test\n'
+        text = marker+first+marker+retirement+second
+        data = review_mask_keys(text)
+        self.assertTrue(data['verified'],data['problems'])
+        self.assertEqual([s['submitted'] for s in data['scopes']],[5,4])
+        for invalid in (marker+first+marker+retirement, first+marker+retirement+second,
+                        text.replace('generation=4','generation=2'),
+                        text.replace('generation=2','generation=0'),
+                        text.replace('UI12 fullscreen submitted=4',marker+'UI12 fullscreen submitted=4',1),
+                        text.replace('UI12 maskKey generation=4',marker+'UI12 maskKey generation=4',1)):
+            self.assertFalse(review_mask_keys(invalid)['verified'],invalid)
+
+    def test_missing_first_map_samples(self):
+        self.assertFalse(review(NATIVE+'STREAMWORLD map A: test\n','native')['verified'])
 
     def test_reject_mask_drift_or_incomplete_groups(self):
         text = self.mask_log()

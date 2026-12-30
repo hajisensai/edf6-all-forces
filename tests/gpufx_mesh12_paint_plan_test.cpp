@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 namespace {
 namespace opaque=crew::mesh12::opaque;
@@ -55,7 +56,28 @@ bool Supported(Device*,UINT* id,std::uint64_t* signature=nullptr) noexcept {
 }
 std::vector<unsigned> output;
 struct Renderer {
+    struct Certificate {
+        std::shared_ptr<std::vector<UINT>> sealed;
+    };
     std::vector<UINT> rows;
+    std::vector<UINT> approved,activePart;
+    unsigned startPart=0;
+    bool SaveColour(Certificate& result) {
+        if(!verified || approved.empty())return false;
+        result.sealed=std::make_shared<std::vector<UINT>>(approved);
+        return true;
+    }
+    bool BeginVerified(Device*,const Certificate& cert,Stats& result) {
+        rows.clear();proof=false;startPart=0;
+        if(busy){result.error=DXGI_ERROR_WAS_STILL_DRAWING;return false;}
+        if(!cert.sealed)return false;
+        activePart=*cert.sealed;
+        return true;
+    }
+    bool AppendVerified(const Certificate& cert) {
+        if(!cert.sealed || proof || rows.size()!=startPart+activePart.size())return false;
+        activePart=*cert.sealed;startPart=unsigned(rows.size());return true;
+    }
     unsigned submissions=0,proofs=0,replays=0,retired=0,changeAt=UINT_MAX;
     bool verified=false,proof=false,busy=false,invalid=false,corrupt=false,empty=false;
     bool prefixOnly=false,suffixOnly=false;
@@ -67,7 +89,7 @@ struct Renderer {
     }
     void RetireColour(bool) const noexcept {}
     bool BeginColour(Device*,bool compare,Stats& stats,UINT split) noexcept {
-        rows.clear();proof=compare;
+        rows.clear();proof=compare;activePart.clear();
         if(split && !proof)return false;
         stats.split=split;
         if(busy){stats.error=DXGI_ERROR_WAS_STILL_DRAWING;return false;}
@@ -76,6 +98,10 @@ struct Renderer {
     bool Capture(unsigned indices,Stats& problem,unsigned=0) {
         if(rows.size()==changeAt) {
             problem.rebind="texture";changeAt=UINT_MAX;verified=false;return false;
+        }
+        if(!proof && !activePart.empty() &&
+           (rows.size()-startPart>=activePart.size() || activePart[rows.size()-startPart]!=indices)) {
+            problem.rebind="geometry";return false;
         }
         rows.push_back(indices);
         if(proof)output.push_back(indices);
@@ -105,6 +131,7 @@ struct Renderer {
                 if(!empty && !prefixOnly)stats.PrimaryPixel(0,0,1);
                 if(invalid)stats.colourDifferent=1;
                 stats.qualified=verified=stats.Exact();
+                if(verified)approved=rows;
             }
             else ++submissions;
         }
@@ -727,6 +754,123 @@ bool CrowdedView() {
     }
     return true;
 }
+bool Streamed(bool emit) {
+    streamColour=true;PaintDispatch pass;
+    auto& pending=pass.stream;
+    int objects[14]{};
+    scene.views=0;trace=true;events.clear();
+    Log("MESHCOLOR12 inspect=0 proof=1 publish=1 joint=1 ledger=3 lanes=1 grassNoop=1");
+    std::vector<unsigned> expected;
+    auto start=[&] {
+        // The game publishes three non-colour world views between
+        // opaque lists. Empty views must not clear the selected model.
+        pass.EndList();
+        for(unsigned empty=0;empty<3;++empty){pass.BeginView();++scene.views;}
+        pass.BeginView();++scene.views;
+        output.clear();expected.clear();
+    };
+    auto draw=[&](unsigned id,bool linked=true,bool truncate=false) {
+        const unsigned n=3*(id+1);
+        expected.push_back(n);
+        if(!truncate)expected.push_back(n+3);
+        if(truncate)Draw(pass,objects+id,{n},linked);
+        else Draw(pass,objects+id,{n,n+3},linked);
+    };
+    auto end=[&] {
+        pass.EndList();
+        const auto& m=pending.count;
+        CHECK(!pending.halted && !pending.live && !pending.trial);
+        CHECK(output==expected);
+        CHECK(m.native+m.replayed+m.original+m.tested==m.draws);
+        CHECK(m.nativeIndices<=m.indices && m.models==m.saved+m.batches);
+        return true;
+    };
+    auto roster=[&](unsigned bias) {
+        for(unsigned i=0;i<12;++i)draw((i+bias)%12);
+    };
+    for(unsigned j=0;j<16;++j) {
+        start();
+        const auto trials=pending.count.tried;
+        roster(j);CHECK(end());
+        CHECK(pending.count.tried-trials<=1);
+    }
+    CHECK(pending.count.accepted==12 && pending.count.tried==12);
+    start();
+    auto old=pending.count;
+    roster(7);
+    CHECK(output.empty() && pending.held==24 && pending.number==12);
+    CHECK(end());
+    CHECK(pending.count.batches==old.batches+1 && pending.count.native==old.native+24 &&
+          pending.count.saved==old.saved+11);
+    // Five separated groups in one camera, preserving the caller's
+    // position of every unowned draw and each pure queue boundary.
+    start();old=pending.count;
+    for(unsigned i=0;i<12;++i) {
+        if(i && !(i%3))draw(12,false);
+        if(i==10)pass.Boundary("foreign command");
+        draw(i);
+    }
+    CHECK(end() && pending.count.batches==old.batches+5 && pending.count.native==old.native+24);
+    // The first four original captures include a different texture on
+    // the third model. All previous accepted work replays once, and an
+    // adjacent group after the rejected draw can still be native.
+    start();old=pending.count;
+    pending.renderer.changeAt=4;roster(0);CHECK(end());
+    CHECK(pending.count.replayed==old.replayed+4 && pending.count.revoked==old.revoked+1);
+    CHECK(pending.count.native==old.native+18);
+    for(unsigned j=0;j<4;++j){start();roster(j);CHECK(end());}
+    CHECK(pending.count.accepted==13);
+    start();old=pending.count;
+    draw(0);draw(1);draw(2,true,true);
+    for(unsigned i=3;i<12;++i)draw(i);
+    CHECK(end() && pending.count.replayed==old.replayed+5 && pending.count.native==old.native+18);
+    // No slot is reclaimed early, no caller falls through twice.
+    start();old=pending.count;pending.renderer.busy=true;
+    roster(9);CHECK(end() && pending.count.native==old.native && pending.count.busy>old.busy);
+    pending.renderer.busy=false;
+    for(unsigned j=0;j<4;++j){start();roster(j);CHECK(end());}
+    start();old=pending.count;pending.renderer.revokeOnSubmit=true;
+    roster(1);CHECK(end() && pending.count.replayed==old.replayed+24);
+    start();roster(10);CHECK(end());
+    // Unknown draw arguments are a barrier to held work. Repeated
+    // encounters of one object never reuse the previous ticket twice.
+    start();old=pending.count;draw(0);draw(1);pass.InvalidArguments();
+    output.push_back(777);expected.push_back(777);draw(0);draw(3);
+    CHECK(end() && pending.count.native==old.native+6);
+    start();draw(0);draw(3);CHECK(end());
+    start();draw(3);CHECK(end());
+    start();draw(1);CHECK(end());
+    CHECK(pending.count.expired>=10);
+    pending.Report();
+    CHECK(events.find("MESHCOLOR12 adjacent ")!=std::string::npos);
+    CHECK(events.find("MESHCOLOR12 release ")!=std::string::npos);
+    CHECK(events.find("MESHCOLOR12 streamFailure ")==std::string::npos);
+    if(emit)std::fputs(events.c_str(),stdout);
+    trace=false;
+    pass.Invalidate();CHECK(pass.Retire() && pending.book.empty());
+    streamColour=false;return true;
+}
+bool StreamNegative() {
+    streamColour=true;
+    for(int fault=0;fault<3;++fault) {
+        PaintDispatch pass;scene.views=0;
+        auto& render=pass.stream.renderer;
+        render.invalid=fault==1;render.empty=fault==0;
+        for(unsigned i=0;i<8;++i) {
+            pass.BeginView();++scene.views;output.clear();
+            if(fault==2)paint::program=0;
+            Draw(pass,&a,{3,6});pass.EndList();
+            CHECK(output==std::vector<unsigned>({3,6}));
+        }
+        paint::program=42;
+        CHECK(!pass.stream.count.native && !pass.stream.count.accepted);
+        if(!fault)CHECK(pass.stream.count.hidden==1 && !pass.stream.halted);
+        if(fault==1)CHECK(pass.stream.halted && pass.stream.count.failed);
+        if(fault==2)CHECK(pass.stream.count.unsupported==8 && !render.proofs);
+    }
+    streamColour=false;
+    return true;
+}
 bool SessionTransitions() {
     namespace gate=crew::geometry12;
     for(unsigned mask=0;mask<32;++mask)
@@ -771,13 +915,15 @@ bool SessionTransitions() {
 }
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
     colourMode=Mode::native;
+    if(argc==2 && !std::strcmp(argv[1],"--stream"))return Streamed(true)?0:1;
+    if(argc!=1)return 2;
     if(!Order() || !Planning() || !Recovery() || !Leaving() || !Negative() ||
        !EmptyEvidence() || !Alternate() || !Legacy() || !Contributions() || !DistinctActors() ||
        !ReplacedBeforeFirstSubmit() || !MoreThanOneRun() || !StableAndEmpty() ||
        !MissingGroup() || !IncompleteVisits() || !IsolatedMajority() || !IsolatedMajority(1) ||
-       !IsolatedMajority(2) || !IsolatedMajority(3) || !CrowdedView() || !SessionTransitions())return 1;
+       !IsolatedMajority(2) || !IsolatedMajority(3) || !CrowdedView() || !Streamed(false) || !StreamNegative() || !SessionTransitions())return 1;
     std::puts("Opaque coverage, replay, independent groups, generation and offline transitions passed.");
     return 0;
 }

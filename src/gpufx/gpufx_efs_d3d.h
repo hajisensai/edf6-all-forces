@@ -1,4 +1,5 @@
 #pragma once
+#include "../render_transfer11.h"
 #include <cstddef>
 #include <d3d11.h>
 
@@ -26,7 +27,7 @@ inline bool MatchesBuffer(ID3D11Buffer* buffer,unsigned stride,unsigned count) n
            (d.MiscFlags&D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) && (d.BindFlags&D3D11_BIND_SHADER_RESOURCE);
 }
 inline void Upload(ID3D11DeviceContext* dc,ID3D11Buffer* buffer,Native& out,const Native& held,const void* data) noexcept {
-    dc->UpdateSubresource(buffer,0,nullptr,data,0,0);
+    crew::coverage::Host11(crew::coverage::HostStage::material,dc).UpdateSubresource(buffer,0,nullptr,data,0,0);
     Copy(out,held);
 }
 } // namespace crew::gpufx::efspool

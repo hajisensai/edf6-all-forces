@@ -83,6 +83,24 @@ struct Sequence {
         next=false;return active;
     }
 };
+// Live depth passes may have many disjoint segments. Slots protect GPU
+// references, not just allocator memory. Keep the final free slot for a
+// known larger segment when processing earlier, optional segments.
+struct DepthAdmission {
+    static constexpr unsigned slots=4;
+    bool admit=false;
+    bool reserve=false;
+    static constexpr DepthAdmission Select(bool stream,bool ordered,bool scheduled,
+                                           bool valid,bool preferred,bool selected) noexcept {
+        if(!scheduled)return {true,false};
+        if(!ordered || !valid)return {};
+        if(preferred)return {true,false};
+        return stream ? DepthAdmission{true,!selected} : DepthAdmission{};
+    }
+    static constexpr bool Available(unsigned free,unsigned keep) noexcept {
+        return free>keep;
+    }
+};
 struct Stats {
     const char* failure=nullptr;
     // A previously approved material has a new live identity. It may
@@ -93,6 +111,9 @@ struct Stats {
     UINT draws=0,indices=0,kinds=0,bytes=0,width=0,height=0,slice=0,changed11=0,changed12=0,different=0;
     UINT x=0,y=0,reference=0,candidate=0;
     std::uint64_t savedGeometry=0,savedPalette=0,savedTransfer=0;
+    // bytes is the 4-KiB packed payload. tiledBytes also includes the
+    // last hardware tile's padding for each independently reused span.
+    std::uint64_t tiledBytes=0,tiledPages=0;
     UINT clipped=0,textures=0,pages=0;
     std::uint64_t requiredBytes=0;
     UINT failedFormat=0,failedView=0,failedWidth=0,failedHeight=0,failedMips=0;
@@ -123,7 +144,19 @@ struct Stats {
     }
 };
 class Renderer final {
+    struct Approved;
 public:
+    // Contains binding seals, never a pose, output, draw order, or a
+    // command list. An empty certificate cannot authorize a draw.
+    class Certificate {
+        friend class Renderer;
+        // A thread-local planner can release these tokens during DLL
+        // teardown. Only the fence-retired renderer owns any COM objects.
+        std::weak_ptr<const Approved> packet_;
+        std::shared_ptr<const UINT> lease_;
+    public:
+        explicit operator bool() const noexcept {return lease_ && !packet_.expired();}
+    };
     Renderer() noexcept;
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
@@ -131,11 +164,14 @@ public:
     // Only one contiguous run of audited native LODs. Begin never
     // waits for a busy allocator. A false Capture leaves this draw to
     // the caller, who must End any earlier run before proceeding.
-    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false) noexcept;
+    bool Begin(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip=false,unsigned reserve=0) noexcept;
     // A colour submission requires a previously covered, identical
     // seven-target proof. The live DSV stays on the host device.
     bool BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& stats,UINT split=0) noexcept;
     bool ColourQualified() const noexcept;
+    bool SaveColour(Certificate& packet) noexcept;
+    bool BeginVerified(ID3D11DeviceContext* dc,const Certificate& packet,Stats& stats) noexcept;
+    bool AppendVerified(const Certificate& packet) noexcept;
     // Render-thread only. A false result leaves the in-flight resources
     // owned by their original queue. No CPU fence wait is introduced.
     bool Retire() noexcept;
@@ -147,7 +183,8 @@ public:
     // by the frozen D3D11 bindings if the submission is cancelled.
     void End(Stats& stats,bool cancel=false) noexcept;
 private:
-    bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour) noexcept;
+    bool Start(ID3D11DeviceContext* dc,bool proof,Stats& stats,bool clip,bool colour,unsigned reserve=0,
+               const Approved* approved=nullptr) noexcept;
     struct Impl;
     // Z, two independent colour groups and an isolated replacement,
     // plus one bounded generation awaiting its host return fence.

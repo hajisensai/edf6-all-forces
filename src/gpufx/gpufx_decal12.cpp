@@ -1,5 +1,6 @@
 // Compute the decal surface data only. DecalManager still selects the
 // projection, scene depth and G-buffer views, then submits its materials.
+#include "../render_transfer11.h"
 #include "gpufx_decal12.h"
 #include "gpufx_retire12.h"
 #include <dxgi1_4.h>
@@ -153,14 +154,14 @@ struct Proof {
                 if(!c.Current())return Fail(s,"session",E_ABORT);
                 const auto lines=(std::min)(stripe,s.h-y);
                 const D3D11_BOX band{0,y,0,s.w,y+lines,1};
-                dc->CopySubresourceRegion(row[0].Get(),0,0,0,0,dst,0,&band);
+                crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopySubresourceRegion(row[0].Get(),0,0,0,0,dst,0,&band);
                 if(publish) {
                     const D3D11_BOX local{0,0,0,s.w,lines,1};
-                    dc->CopySubresourceRegion(dst,0,0,y,0,bridge,0,&band);
-                    dc->CopySubresourceRegion(bridge,0,0,y,0,dst,0,&band);
-                    dc->CopySubresourceRegion(dst,0,0,y,0,row[0].Get(),0,&local);
+                    crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopySubresourceRegion(dst,0,0,y,0,bridge,0,&band);
+                    crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopySubresourceRegion(bridge,0,0,y,0,dst,0,&band);
+                    crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopySubresourceRegion(dst,0,0,y,0,row[0].Get(),0,&local);
                 }
-                dc->CopySubresourceRegion(row[1].Get(),0,0,0,0,bridge,0,&band);
+                crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopySubresourceRegion(row[1].Get(),0,0,0,0,bridge,0,&band);
                 D3D11_MAPPED_SUBRESOURCE a{},v{};
                 DECAL_HR(dc->Map(row[0].Get(),0,D3D11_MAP_READ,0,&a),"proof map");
                 const auto hr=dc->Map(row[1].Get(),0,D3D11_MAP_READ,0,&v);
@@ -219,7 +220,7 @@ struct Renderer::Impl {
     ~Impl() noexcept {
         if(serial && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
            SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::decal,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
         if(upload)constants->Unmap(0,nullptr);
     }
@@ -287,9 +288,8 @@ struct Renderer::Impl {
     bool Init(ID3D11DeviceContext* context,const Bound& b,const Command& c,Stats& s) noexcept {
         owner=context;key=b.key;
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -303,9 +303,7 @@ struct Renderer::Impl {
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         DECAL_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        DECAL_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        DECAL_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        DECAL_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,0,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,3,0,0,3}};
@@ -373,11 +371,11 @@ struct Renderer::Impl {
         Scope restore(dc.Get(),isolated.Get());
         auto& p=slots[index];std::memcpy(upload+stride*index,c.data,constantBytes);
         for(UINT i=0;i<3;++i) {
-            if(!(direct&(1u<<i))){dc->CopyResource(src[i].host.Get(),b.source[i].Get());++s.copies11;}
-            if(partial){dc->CopyResource(returned[i].host.Get(),b.target[i].Get());++s.copies11;}
+            if(!(direct&(1u<<i))){crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopyResource(src[i].host.Get(),b.source[i].Get());++s.copies11;}
+            if(partial){crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopyResource(returned[i].host.Get(),b.target[i].Get());++s.copies11;}
         }
         const auto next=serial+1;
-        DECAL_HR(dc->Signal(ready11.Get(),next),"producer signal");dc->Flush();
+        DECAL_HR(crew::coverage::Host11(crew::coverage::HostStage::decal,dc).Signal(ready11.Get(),next),"producer signal");crew::coverage::Host11(crew::coverage::HostStage::decal,dc).Flush();
         DECAL_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;s.executed=true;
         s.copies12=partial?6:3;
@@ -391,14 +389,14 @@ struct Renderer::Impl {
         }
         p.complete=serial=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::decal,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
         }
         if(!c.Current())return Fail(s,"session",E_ABORT);
         if(proof)return proof->Inspect(dc.Get(),b,returned,c,true,s);
-        for(UINT i=0;i<3;++i)dc->CopyResource(b.target[i].Get(),returned[i].host.Get());
+        for(UINT i=0;i<3;++i)crew::coverage::Host11(crew::coverage::HostStage::decal,dc).CopyResource(b.target[i].Get(),returned[i].host.Get());
         s.copies11+=3;return true;
     }
     bool Execute(const Command& c,const Bound& b,Stats& s,UINT& attempts) noexcept {

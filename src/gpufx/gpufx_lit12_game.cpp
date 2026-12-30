@@ -23,6 +23,8 @@ struct Source {
 };
 thread_local const Source* pending=nullptr;
 std::atomic<bool> installed{};
+std::atomic<Receiver> receiver{};
+std::atomic<EarlyReceiver> early{};
 bool Match(UINT rva,UINT size,UINT expected) noexcept {
     if(!Readable(image+rva,size))return false;
     UINT hash=2166136261u;
@@ -46,7 +48,11 @@ void Indexed(Byte* state,UINT count,const void* data,UINT stride,UINT format,UIN
     const Source source{state,{static_cast<const Vertex*>(data),indices,count,n},ui12::OfflineEpoch()};
     const auto* saved=pending;
     pending=!format && state && stride==sizeof(Vertex) && ui12::Allowed(source.epoch) && source.strip.Valid()?&source:nullptr;
-    __try {draw(state,count,data,stride,format,n,indices);}
+    __try {
+        const auto before=early.load(std::memory_order_acquire);
+        if(!pending || !before || !before(state,source.strip,source.epoch))
+            draw(state,count,data,stride,format,n,indices);
+    }
     __finally {pending=saved;}
 }
 struct Texture {
@@ -71,15 +77,15 @@ UINT Buffer(ID3D11Buffer* b) noexcept {
 struct Session {
     UINT epoch=0;
     UINT64 calls=0,profile[2]{},unknown=0;
-    void Inspect(ID3D11DeviceContext* c,const Source& source) noexcept {
+    const Material* Inspect(ID3D11DeviceContext* c,const Source& source) noexcept {
         ++calls;
         ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;
         c->VSGetShader(&vs,nullptr,nullptr);c->PSGetShader(&ps,nullptr,nullptr);
         const UINT vertex=Shader(vs.Get()),pixel=Shader(ps.Get());
         const auto* m=Pair(vertex,pixel);
-        if(!m){++unknown;return;}
+        if(!m){++unknown;return nullptr;}
         const UINT stage=UINT(m->vertexLights);
-        if(++profile[stage]!=1 && profile[stage]%1800)return;
+        if(++profile[stage]!=1 && profile[stage]%1800)return m;
         Texture target,depth;
         ComPtr<ID3D11RenderTargetView> output;ComPtr<ID3D11DepthStencilView> z;
         c->OMGetRenderTargets(1,&output,&z);
@@ -123,9 +129,14 @@ struct Session {
                     stage,i,v.ViewDimension,v.Format,d.ByteWidth,d.StructureByteStride,v.Buffer.FirstElement,v.Buffer.NumElements);
             }
         }
+        return m;
     }
 };
 thread_local Session trace;
+}
+void SetReceiver(Receiver callback,EarlyReceiver before) noexcept {
+    receiver.store(callback,std::memory_order_release);
+    early.store(before,std::memory_order_release);
 }
 bool Install(bool publish) noexcept {
     if(installed.load(std::memory_order_acquire))return true;
@@ -133,7 +144,8 @@ bool Install(bool publish) noexcept {
     bool changed=false;
     const bool active=checked && RedirectCall(image+producer,image+upload,reinterpret_cast<void*>(&Indexed),changed) && changed;
     installed.store(active,std::memory_order_release);
-    Log("LIT12 installed=%d verified=%d requested=%d survey=1 offlineOnly=1",active,checked,publish);
+    Log("LIT12 installed=%d verified=%d requested=%d survey=%d offlineOnly=1",active,checked,publish,
+        !receiver.load(std::memory_order_acquire));
     return active;
 }
 void Tag(ID3D11DeviceChild* shader,const void* bytes,SIZE_T length) noexcept {
@@ -145,7 +157,8 @@ bool Try(ID3D11DeviceContext* dc,UINT indices) noexcept {
        !ui12::Allowed(source->epoch) || !Readable(source->state+8,sizeof(void*)) ||
        At<ID3D11DeviceContext*>(source->state,8)!=dc)return false;
     if(trace.epoch!=source->epoch){trace={};trace.epoch=source->epoch;}
-    trace.Inspect(dc,*source);
-    return false;
+    const auto* m=trace.Inspect(dc,*source);
+    const auto fn=receiver.load(std::memory_order_acquire);
+    return m && fn && fn(dc,source->state,source->strip,*m,source->epoch);
 }
 }

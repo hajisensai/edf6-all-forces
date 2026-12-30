@@ -145,6 +145,7 @@ struct ViewParams {
     const rays::Actor* actors=nullptr;
     unsigned actorCount=0;
     rays::ActorSnapshot actorSnapshot;
+    bool nativeAtmosphere=false; // composite HDR directly after packing the current DXR view
     bool nativeCloud=false; // opt in to a same-frame native D3D12 cloud pass
     bool nativeScars=false; // piggyback visible terrain marks on that same submission
     bool nativeRayPack=false; // pack the already prepared DXR slot on that queue too
@@ -225,6 +226,9 @@ struct Stats {
     const char* cloud12Failure=nullptr; // DX11 used for this view when non-null
     unsigned scars12Drawn=0;
     const char* scars12Failure=nullptr;
+    bool atmosphereAttempted=false,atmosphere12=false,atmosphereHistory=false;
+    bool ray12Direct=false;
+    const char* atmosphereFailure=nullptr;
     bool ray12Packed=false;
     const char* ray12Failure=nullptr;
     unsigned rayAge=0;
@@ -254,6 +258,8 @@ void RevokeCloudScene() noexcept;
 class Renderer final {
 public:
     Renderer() noexcept;
+    enum class TimingMode {normal,disabled};
+    explicit Renderer(TimingMode mode) noexcept;
     ~Renderer() noexcept;
     Renderer(const Renderer&)=delete;
     Renderer& operator=(const Renderer&)=delete;
@@ -296,6 +302,7 @@ private:
     struct Impl;
     const char* EnsureContext(ID3D11DeviceContext* context) noexcept;
     std::unique_ptr<Impl> impl_;
+    bool allowQueries_=true;
     // Device-independent, including after a successful upload or a failed device initialization.
     std::vector<std::uint8_t> flipPixels_;
 };

@@ -10,6 +10,11 @@ import re
 
 _FULL = "3840x2160"
 _HALF = "1920x1080"
+_WIDE = "2944x1080"
+_ISOLATED = re.compile(
+    r"PERF SURFACE isolate=2944x1080 visible=(1920x1080|2944x1080) content=1920x1080 "
+    r"offset=(512|0),0 visual=3840x2160 origin=0,0 sites=20")
+_ORIGIN = "PERF SURFACE slotOrigin=0,0 screenOrigin=0,0 physical=1"
 _TIME = re.compile(r"^\[\d{2}:\d{2}:\d{2}(?:\.\d+)?\]\s+")
 _SIZE = r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}"
 _REQUEST = re.compile(
@@ -37,6 +42,8 @@ def review(text: str) -> dict:
     source = client = device = mode = first = last = None
     requests = devices = targets = viewports = direct = swaps = presented = waits = 0
     pending = False
+    isolated = None
+    origins = 0
     unchanged = offline = True
     previous_epoch = None
 
@@ -55,18 +62,31 @@ def review(text: str) -> dict:
                 if requests != 1 or devices or direct or presented:
                     reject(line, "duplicate or late surface request")
                 source, client, mode = hit[1], hit[2], int(hit[3])
-                if source not in (_HALF, _FULL):
+                if source not in (_HALF, _FULL) and (source,client,mode) != (_WIDE,_WIDE,2):
                     reject(line, "unexpected original dimensions")
+            elif hit := _ISOLATED.fullmatch(body):
+                if (source != _WIDE or devices or presented or not direct or isolated or
+                        (hit[1],hit[2]) not in ((_HALF,'512'),(_WIDE,'0'))):
+                    reject(line, "inconsistent or late physical origin")
+                isolated = dict(visible=hit[1],content=_HALF,offset=[int(hit[2]),0],sites=20)
+            elif body == _ORIGIN:
+                origins += 1
+                if source != _WIDE or not isolated or devices != 1 or not presented or pending or origins != targets+1:
+                    reject(line, "unpaired physical origin")
             elif hit := _DEVICE.fullmatch(body):
                 devices += 1
                 device = hit[1]
                 if requests != 1 or devices != 1 or presented or device != _FULL:
                     reject(line, "missing request, wrong device or repeated device setup")
+                if source == _WIDE and not isolated:
+                    reject(line, "missing wide-window isolation evidence")
                 if hit[2] != client:
                     unchanged = False
                     reject(line, "client changed at device creation")
             elif hit := _TARGETS.fullmatch(body):
                 targets += 1
+                if source == _WIDE and origins != targets:
+                    reject(line, "missing slot and renderer origin")
                 if devices != 1 or not presented or pending:
                     reject(line, "target arrays without a device, presentation or previous viewport")
                 pending = True
@@ -89,7 +109,7 @@ def review(text: str) -> dict:
                 if first is None:
                     first = last
             else:
-                if "unchanged=0" in body or "hidden=0" in body:
+                if "unchanged=0" in body or "hidden=0" in body or "physical=0" in body:
                     unchanged = False
                 if "offline=0" in body or "driver=0" in body or "reason=network" in body:
                     offline = False
@@ -136,10 +156,70 @@ def review(text: str) -> dict:
                          (viewports, "rasterizer viewport")):
         if not count:
             reject(0, f"missing {label}")
+    if source == _WIDE and (origins != targets or not isolated):
+        reject(0, "incomplete wide-window origin checks")
     if pending or targets != viewports:
         reject(0, "incomplete target/viewport pairs")
     if previous_epoch is not None and previous_epoch != presented // 600:
         reject(0, "surface samples stopped before native presentation")
     return dict(verified=not problems, problems=problems, source=source, client=client, device=device,
+                isolated=isolated, origins=origins,
                 targets=targets, viewports=viewports, unchanged=bool(unchanged and requests and devices and targets),
                 offline=bool(offline and requests and targets), first=first, last=last, mode=mode, presented=presented)
+
+
+# Separate verification for a bounded RCOV interval. The existing whole-run
+# review above retains all of its periodic and swap-chain requirements.
+_EDGE_TARGET = re.compile(
+    rf"RVIEW targets=(before|after) extent={_FULL} rect={_FULL} hdr=5/5 depth=2/2 gbuffer=8/8 "
+    rf"scratch=4/4 slot=0,0 renderer=0,0 client=({_SIZE}) physical=1 offline=1 verified=1")
+_EDGE_OUTPUT = re.compile(
+    rf"RVIEW output=(before|after) chain={_FULL}x1 buffers=2/2 flip=4 windowed=1 colour={_FULL}x8 "
+    rf"format=(10|24|28|87) quality=FFFFFFFF viewport={_FULL} origin=0,0 count=1 sameContext=1 verified=1")
+
+
+def review_window(text: str) -> dict:
+    """Require live measurements around one trace, independently of later map transitions."""
+    lines = text.splitlines()
+    events = []
+    clients, formats = set(), set()
+    issues = []
+    for index, line in enumerate(lines):
+        if 'RVIEW ' not in line and 'RCOV ' not in line:
+            continue
+        body = _TIME.sub('',line.strip().lstrip('\ufeff'))
+        if hit := _EDGE_TARGET.fullmatch(body):
+            events.append(('targets-'+hit[1], index))
+            clients.add(hit[2])
+        elif hit := _EDGE_OUTPUT.fullmatch(body):
+            events.append(('output-'+hit[1], index))
+            formats.add(hit[2])
+        elif 'RVIEW ' in body:
+            issues.append(f'invalid RCOV surface observation at line {index+1}')
+        elif body.startswith('RCOV begin '):
+            events.append(('begin',index))
+        elif body.startswith('RCOV end '):
+            events.append(('end',index))
+    expected = ['targets-before','output-before','begin','end','targets-after','output-after']
+    if [tag for tag,_ in events] != expected:
+        issues.append('missing, repeated or unordered RCOV surface observations')
+        return dict(verified=False,problems=issues,scope='window')
+    # No synthetic replacement of an incomplete periodic witness. Only
+    # observations up to and including the independent after-edge count.
+    prefix = '\n'.join(lines[:events[-1][1]+1])
+    setup = review(prefix)
+    issues.extend(setup['problems'])
+    direct = re.findall(r'PRESENT12 direct 3840x2160 source_samples=8 format=(10|24|28|87) status=00000000 active',prefix)
+    if clients != {setup['client']} or len(direct) != 1 or formats != set(direct):
+        issues.append('changed client or presentation format at RCOV edges')
+    from render_coverage import parse
+    try:
+        trace = parse(lines)
+        end = trace['end'] or {}
+        if (not trace['finished'] or trace['sessions'] != 1 or any(f['worlds'] != 1 for f in trace['frames'])
+                or any(end.get(k) for k in ('losses','otherWorld','otherPresent','menu'))):
+            issues.append('incomplete or interrupted view during RCOV')
+    except ValueError:
+        issues.append('unparseable RCOV frame ledger')
+    return dict(verified=not issues,scope='window',problems=issues,observations={k:n+1 for k,n in events},
+                client=setup['client'],source=setup['source'],device=setup['device'],presentation=setup['presented'])

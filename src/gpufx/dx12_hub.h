@@ -3,7 +3,9 @@
 // COM private data without retaining any back-reference to D3D11, avoiding
 // COM reference cycles and eliminating redundant D3D12CreateDevice /
 // CreateCommandQueue calls and cross-queue hardware context switches across
-// Cloud12, Post12, Present12, Field12, FieldColor12, Mesh12 and Ui12.
+// graphics, compute and presentation. Each producer still signals its
+// own fence; the asynchronous DXR queue has separate progress and is
+// deliberately not a member of the serial graphics queue.
 #pragma once
 #include "dx12_device.h"
 #include <atomic>
@@ -96,7 +98,11 @@ public:
         ComPtr<Hub> hub;
         hub.Attach(new(std::nothrow) Hub(d,q));
         if(!hub)return E_OUTOFMEMORY;
-        (void)base->SetPrivateDataInterface(kSharedHub,hub.Get());
+        // The queue is part of the same-device contract. Never return a
+        // private queue if registration failed: subsequent consumers
+        // would observe another queue and could assume false ordering.
+        hr=base->SetPrivateDataInterface(kSharedHub,hub.Get());
+        if(FAILED(hr))return hr;
         device=std::move(d);
         direct=std::move(q);
         return S_OK;

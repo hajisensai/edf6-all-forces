@@ -79,6 +79,7 @@ struct Scan {
 // Stats::original before falling back. findCoverage is diagnostic only.
 class Renderer final {
     friend class Batch;
+    friend class LeafStream;
     struct State;
     retire12::ThreadOwner<State,6> state_{"terrain-color"};
 public:

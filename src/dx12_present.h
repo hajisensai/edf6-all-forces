@@ -3,6 +3,7 @@
 // buffer has an independent shared texture, command allocator and list.
 // No D3D11On12, CPU pixel staging or cross-adapter transfers.
 #pragma once
+#include "render_transfer11.h"
 #include "gpufx/dx12_hub.h"
 #include <dxgi1_5.h>
 #include <atomic>
@@ -128,11 +129,11 @@ class Presenter final : public IUnknown {
         // only on a ring wrap where the prior use has not finished.
         HRESULT hr=Wait(s.submitted);
         if(FAILED(hr))return hr;
-        if(samples_>1)context_->ResolveSubresource(s.alias.Get(),0,colour_.Get(),0,format_);
-        else context_->CopyResource(s.alias.Get(),colour_.Get());
+        if(samples_>1)crew::coverage::Host11(crew::coverage::HostStage::present,context_).ResolveSubresource(s.alias.Get(),0,colour_.Get(),0,format_);
+        else crew::coverage::Host11(crew::coverage::HostStage::present,context_).CopyResource(s.alias.Get(),colour_.Get());
         const UINT64 next=serial_+1;
-        if(FAILED(hr=context_->Signal(signal_.Get(),next)))return hr;
-        context_->Flush();
+        if(FAILED(hr=crew::coverage::Host11(crew::coverage::HostStage::present,context_).Signal(signal_.Get(),next)))return hr;
+        crew::coverage::Host11(crew::coverage::HostStage::present,context_).Flush();
         if(FAILED(hr=direct_->Wait(ready_.Get(),next)))return hr;
         ID3D12CommandList* list[]={s.list.Get()};
         direct_->ExecuteCommandLists(1,list);

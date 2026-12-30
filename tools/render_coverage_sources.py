@@ -24,7 +24,7 @@ ARITY = {'Draw': 2, 'DrawIndexed': 3, 'DrawInstanced': 4, 'DrawIndexedInstanced'
          'Dispatch': 3, 'DispatchIndirect': 2, 'ExecuteIndirect': 6,
          'DispatchRays': 1, 'DispatchMesh': 3, 'ExecuteCommandList': 2, 'ExecuteCommandLists': 2}
 CALL = re.compile(r'->\s*(' + '|'.join(ARITY) + r')\s*\(')
-MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|Pack|MeshSubmitted|Submitted))\s*\(')
+MARKER = re.compile(r'\bcoverage::(?:Count|geometry::(?:Original|FieldReference|MeshSubmitted|Submitted))\s*\(')
 # Some calls have a single owner outside the command recorder. Keep an explicit
 # index here to make missing owner markers and new, unreviewed code visible.
 OWNERS = {
@@ -34,7 +34,10 @@ OWNERS = {
     'gpufx_compute12.cpp': ['gpufx_compute12.cpp'],
     'gpufx_cluster12.cpp': ['gpufx_cluster12_game.cpp'],
     'gpufx_decal12.cpp': ['gpufx_decal12_game.cpp'],
-    'gpufx_instance12.cpp': ['gpufx_instance12.cpp'],
+    'gpufx_instance12.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
+    'gpufx_extra_instances12_game.cpp': ['gpufx_instance12.cpp', 'gpufx_extra_instances12_game.cpp'],
+    'gpufx_extra_instances12_effect.inc': ['gpufx_extra_instances12_effect.inc'],
+    'gpufx_atmosphere12.inc': ['gpufx_atmosphere12.inc'],
     'gpufx_leaf12.cpp': ['gpufx_leaf12_game.cpp'],
     'gpufx_layer12.cpp': ['gpufx_layer12_game.cpp'],
     'gpufx_sky12.cpp': ['gpufx_sky12_game.cpp'],
@@ -46,7 +49,10 @@ OWNERS = {
     'gpufx_ui12_mask_check.inc': ['gpufx_ui12_game.cpp'],
     'gpufx_ui12_ms.inc': ['gpufx_ui12_ms_game.inc'],
     'gpufx_ui12_hud.inc': ['gpufx_ui12_hud_game.inc'],
+    'gpufx_ui12_hud_plan.inc': ['gpufx_ui12_hud_game.inc'],
     'gpufx_ui12_trails.inc': ['gpufx_ui12_trails_game.inc'],
+    'gpufx_ui12_trails_decode.inc': ['gpufx_ui12_trails_game.inc'],
+    'gpufx_ui12_hud_check.inc': ['gpufx_ui12_hud_game.inc'],
     'gpufx_field_color12_batch.inc': ['gpufx_field_color12_batch.inc'],
     'gpufx_field_color12_native.cpp': ['gpufx_field_color12_native.cpp'],
     'gpufx_field12.cpp': ['gpufx_field12.cpp'],
@@ -94,7 +100,9 @@ def inspect(path, source):
         line = text.count('\n', 0, hit.start()) + 1
         # Stop at a second graphics API, even on the same line. A marker
         # after a second call cannot establish which branch was counted.
-        after = '\n'.join(text[end:].split('\n', 2)[:2])
+        # Some publishers update their local status flag immediately
+        # after the API returns and before reporting the operation.
+        after = '\n'.join(text[end:].split('\n', 3)[:3])
         next_call = CALL.search(after)
         if next_call:
             after = after[:next_call.start()]
@@ -110,7 +118,8 @@ def inspect(path, source):
         elif op == 'ExecuteCommandLists':
             hint = 'queue'
         elif receiver == 'list' or (path.name, receiver) in {
-                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_plant12.cpp', 'l')}:
+                ('gpufx_instance12.cpp', 'cmd'), ('gpufx_extra_instances12_effect.inc', 'cmd'),
+                ('gpufx_plant12.cpp', 'l')}:
             hint = 'record'
         else:
             hint = 'candidate'

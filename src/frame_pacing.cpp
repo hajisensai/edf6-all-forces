@@ -28,6 +28,7 @@
 // device init 0x111B420 (its only caller 0x11A33DF) the plugin sets ini MaxFrameLatency (default 0: not set) on the device
 // (renderer 0x2136FF0 +0x80, the ID3D11Device the init QIs at 0x111B63C). The device is made once; the swap chain it
 // rebuilds (0x111B220) keeps the device's setting.
+#include "render_transfer11.h"
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 #include "native_material.h"
@@ -131,6 +132,7 @@ thread_local WorldView* activeView=nullptr;
 std::atomic<bool> batchReady{false};
 namespace trialsurface {
 std::atomic<bool> wantViewport{false};
+std::atomic<unsigned> windowEdge{};
 void Viewport(ID3D11DeviceContext*,const void*) noexcept;
 }
 std::atomic<std::uint64_t> flushViews{},flushRequests{},flushSubmits{},flushQueries{};
@@ -198,14 +200,15 @@ void WorldCommand(void* commander,unsigned command) {
 }
 void WorldFlush(ID3D11DeviceContext* context) noexcept {
     if(auto* const view=activeView) {
-        if(view->command==4 && trialsurface::wantViewport.load(std::memory_order_acquire))
+        if(view->command==4 && (trialsurface::wantViewport.load(std::memory_order_acquire) ||
+                                trialsurface::windowEdge.load(std::memory_order_acquire)))
             trialsurface::Viewport(context,view->commander);
         ++view->requests;
         if(!view->policy.Submit(view->command))return;
         ++view->submits;
         if(view->command==5)++view->queries;
     }
-    context->Flush();
+    crew::coverage::Host11(crew::coverage::HostStage::world,context).Flush();
 }
 bool InstallWorldFlush() noexcept {
     if(!tickWaitInstalled || EdfVrInstalled() || !edf::Matches(image,kProcessSite-10,kProcessCall,sizeof(kProcessCall)) ||

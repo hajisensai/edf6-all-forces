@@ -13,6 +13,31 @@ enum class Path : unsigned char {
     Game11, Native12, Extra11, Extra12, Bridge11, Bridge12, Proof11, Proof12, Unknown, Count
 };
 
+// Plugin operations without an instruction in the host image. The
+// reserved version-4 wire prefix is a channel tag, never an original RVA.
+// The decoder retains these operations in the zero-address API totals.
+enum class Channel : unsigned char {
+    unknown, first_person, skin, thermal_capture, thermal_composite, night_vision, scope_pip, overlay,
+    voxel_range, voxel_surface, mech_worm, particles, weather, geometry_pack, instance_pack,
+    ambient_occlusion, clusters, ray_dispatch, scars, ray_pack, cloud, haze, trails,
+    gpufx_inline, particle_indirect, refraction, Count
+};
+// Host transfers have their own render-thread window. They are never
+// reported as draws/dispatches or a measure of device completion.
+enum class HostStage : unsigned char {
+    effects, cloud, rays, present, flip, terrain, terrain_color, model, instances, shared_pages,
+    ui, hud, msaa, trails, compute, occlusion, cluster, decal, fxaa, layer, leaf, lighting, marks,
+    plant, sky, post, voxel, thermal, pip, skin, retirement, world, material, Count
+};
+enum class HostOp : unsigned char {
+    CopyResource, CopySubresourceRegion, CopyStructureCount, CopyTiles, ResolveSubresource,
+    UpdateSubresource, Signal, Wait, Flush, Count
+};
+constexpr unsigned kChannelPrefix=0xFF000000u;
+constexpr unsigned Tag(Channel channel) noexcept {
+    return channel!=Channel::unknown && unsigned(channel)<unsigned(Channel::Count)
+        ? kChannelPrefix+unsigned(channel) : 0;
+}
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
 // Register only after an existing owner has taken a terminal site and
 // can account for it. Install last during load, before any scene work.
@@ -26,6 +51,8 @@ bool RestoreStopped() noexcept;
 namespace detail {
 inline std::atomic<bool> configured{false},listening{false};
 void Record(unsigned source,Op op,Path path,unsigned calls) noexcept;
+void Publication(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept;
+void HostTransfer(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept;
 void MarkWorld(const void* context,bool offline) noexcept;
 void Boundary(const void* chain,bool success) noexcept;
 }
@@ -41,6 +68,15 @@ inline bool Enabled() noexcept {return detail::listening.load(std::memory_order_
 inline void Count(unsigned source,Op op,Path path,unsigned calls=1) noexcept {
     if(calls && Enabled())detail::Record(source,op,path,calls);
 }
+inline void Count(Channel channel,Op op,Path path,unsigned calls=1) noexcept {
+    Count(Tag(channel),op,path,calls);
+}
+// Optional independent receipt AFTER Count(source,op,Path::Native12,issued).
+// inputs is the number of authoritative host operations suppressed, not
+// API commands, instances, output pixels or guessed indirect work.
+inline void Published(unsigned source,Op op,unsigned inputs,unsigned issued) noexcept {
+    if(Enabled())detail::Publication(source,op,inputs,issued);
+}
 inline void World(const void* context,bool offline) noexcept {detail::MarkWorld(context,offline);}
 inline void Present(const void* chain,bool success) noexcept {
     if(Enabled())detail::Boundary(chain,success);
@@ -54,6 +90,8 @@ inline bool RestoreStopped() noexcept {return true;}
 inline bool Requested() noexcept {return false;}
 inline bool Enabled() noexcept {return false;}
 inline void Count(unsigned,Op,Path,unsigned=1) noexcept {}
+inline void Count(Channel,Op,Path,unsigned=1) noexcept {}
+inline void Published(unsigned,Op,unsigned,unsigned) noexcept {}
 inline void World(const void*,bool) noexcept {}
 inline void Present(const void*,bool) noexcept {}
 #endif

@@ -229,3 +229,17 @@ python testrange/run_test.py --heli --act "wait:3 key:z:300 wait:60 shot:t60"
 - **限制**：只能单机用，联机时拒绝（插件直接生成的对象不会同步到别人的游戏里）。召唤的敌人计入敌方数量，任务里「消灭全部敌人」的条件会等它们被消灭。打开后每关多预载 29 种原版载具 / 敌人，进关稍慢、多占一些内存。原生生成出错的那一项在本次游戏里停用（日志写明），不会反复重试。
 - **日志**：每次召唤写一行 `DEBUGSPAWN`（成功：对象地址、位置、朝向、阵营；失败：原因，例如未预载、联机、`JetPilot=0`、类型检查不通过）；进关时写 `DEBUGSPAWN on: … preloaded`。
 - 离线检查：`debug_spawn_test`（菜单状态机、按键、放置点、目录）、`debug_spawn_ini`（默认关闭、升级后仍关闭、按键不与其它设置冲突）、`debug_spawn_resources`（对照本机 EDF.dll / Root.cpk 核对原生签名和每个 SGO；没装游戏时跳过）、`debug_spawn_launch_guard`（源码守卫：不调用 `JetLaunch` / `HeliLaunch`，有人机只走支援呼叫）。逆向依据见 `docs/notes/debug-spawn.md`。
+
+## 原生渲染记录
+
+使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
+
+- 启动前为本次驱动进程设置 `EDF6_RENDER_COVERAGE=120`、`EDF6_RENDER_COVERAGE_DELAY_MS=12000` 和 `EDF6_MEASURE_SURFACE=3840x2160x8`。临时配置选用 `NativePresent12=1`、`FrameD3D12=0`。保留画质、视口、采样数和插件版本。只改变要对照的绘制开关。
+- 如果需要临时补齐关联地物，用 `--render-assets` 指定本机清单，配合 `--crew` 指定本次构建。驱动在挂载前、运行中、退出后核对文件。验收时检查场景与哈希、呈现区间首尾的实际渲染尺寸、发布记录及文件恢复结果。
+- 用下面的命令比较同一场景的两次采集。严格模式会拒绝缺失的记录和不匹配的采集配置。它不会单独证明画面正确，也不要求不同实战局产生相同的绘制数量。
+
+```powershell
+python -B tools/native_render_report.py build/candidate --control build/control --strict --json build/comparison.json --markdown build/comparison.md
+```
+
+分别查看原版 D3D11 调用、插件绘制、验证回放、原生发布以及 D3D11 资源搬运与同步。只有已发布且取代原版输入的记录才计入已接管的工作。一条原生提交可能包含多笔原版绘制。调用次数不能直接换算成耗时、帧率或迁移完成度。

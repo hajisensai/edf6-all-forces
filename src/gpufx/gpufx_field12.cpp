@@ -1,8 +1,9 @@
+#include "../render_transfer11.h"
 #include "gpufx_field12.h"
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_shared12.h"
-#include <d3dcompiler.h>
+#include "gpufx_extra_instances12_transport.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -13,12 +14,8 @@ namespace {
 using Microsoft::WRL::ComPtr;
 constexpr UINT kSlots=4,kWords=1024,kPitch=kWords*4;
 static_assert(kPitch%D3D12_TEXTURE_DATA_PITCH_ALIGNMENT==0);
-// An index buffer is not an NT-shareable DX11 resource. Preserve the
-// exact bytes on the GPU, including vertex data, index width and b0.
-constexpr char kPack[]=
-    "ByteAddressBuffer src:register(t0);RWTexture2D<uint> dst:register(u0);"
-    "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
-    "dst[id.xy]=src.Load(4*(id.x+1024*id.y));}";
+namespace transport=extra_instances12::transport;
+static_assert(UINT64(kPitch)*16384==transport::limit);
 struct Shared {
     ComPtr<ID3D12Resource> gpu;
     ComPtr<ID3D11Texture2D> host;
@@ -127,10 +124,7 @@ struct Renderer::Impl {
     ComPtr<ID3D11DeviceContext4> context;
     ComPtr<ID3D11Device5> graphics;
     ComPtr<ID3DDeviceContextState> isolated;
-    ComPtr<ID3D11ComputeShader> pack;
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> source;
-    ComPtr<ID3D11UnorderedAccessView> packed;
+    transport::Atlas upload;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> ready,done;
@@ -138,13 +132,12 @@ struct Renderer::Impl {
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12DescriptorHeap> views;
-    ComPtr<ID3D12Resource> privateDepth,geometry;
+    ComPtr<ID3D12Resource> privateDepth;
     ComPtr<ID3D12QueryHeap> query;
     ComPtr<ID3D12Resource> readback;
-    Shared z,atlas;
+    Shared z;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     Slot slots[kSlots];
-    UINT capacity=0;
     UINT64 serial=0;
     HRESULT error=S_OK;
     const char* fault=nullptr;
@@ -185,26 +178,17 @@ struct Renderer::Impl {
         return Check(hr,"field texture import");
     }
     bool Capacity(UINT rows) noexcept {
-        if(rows<=capacity)return true;
+        if(!rows || rows>transport::limit/kPitch)return false;
+        const transport::Layout needed(rows*kPitch);
+        if(needed.tiles<=upload.capacity.tiles){upload.current=needed;return true;}
         if(serial && done->GetCompletedValue()<serial)return false;
         UINT amount=1;
         while(amount<rows)amount*=2;
+        if(!Check(upload.Ensure(graphics.Get(),context.Get(),device.Get(),amount*kPitch),
+                  "tiled field depth transfer"))return false;
+        upload.current=needed;
         for(auto& slot:slots)slot.rows=0;
-        source.Reset();raw.Reset();packed.Reset();atlas=Shared{};geometry.Reset();
-        D3D11_BUFFER_DESC b{};
-        b.ByteWidth=amount*kPitch;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format=DXGI_FORMAT_R32_TYPELESS;view.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
-        view.BufferEx.NumElements=amount*kWords;view.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-        D3D12_RESOURCE_DESC vb{};
-        vb.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;vb.Width=b.ByteWidth;vb.Height=1;vb.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if(!Check(graphics->CreateBuffer(&b,nullptr,&raw),"field raw buffer") ||
-           !Check(graphics->CreateShaderResourceView(raw.Get(),&view,&source),"field raw SRV") ||
-           !Share(atlas,kWords,amount,DXGI_FORMAT_R32_UINT,true) ||
-           !Check(graphics->CreateUnorderedAccessView(atlas.host.Get(),nullptr,&packed),"field transfer UAV") ||
-           !Resource(vb,geometry))return false;
-        capacity=amount;return true;
+        return true;
     }
     bool Pipeline(HMODULE runtime,const Programs& code) noexcept {
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
@@ -249,15 +233,11 @@ struct Renderer::Impl {
         const auto level=base->GetFeatureLevel();
         const UINT flags=(base->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) ?
             D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
-        ComPtr<ID3DBlob> bridge;
         if(!Check(owner.As(&context),"field context4") || !Check(base.As(&graphics),"field device5") ||
            !Check(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"field context state") ||
            !Check(dx12::Hub::Acquire(base.Get(),device,queue),"field DX12 shared hub") ||
-           !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,code) ||
-           !Check(D3DCompile(kPack,sizeof(kPack)-1,"field pack",nullptr,nullptr,"main","cs_5_0",
-                  D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bridge,nullptr),"field pack compile") ||
-           !Check(graphics->CreateComputeShader(bridge->GetBufferPointer(),bridge->GetBufferSize(),nullptr,&pack),"field pack shader"))return false;
+           !Fence(ready,ready11) || !Fence(done,done11) || !Pipeline(runtime,code))return false;
         D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;heap.NumDescriptors=1;
         if(!Check(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&views)),"field DSV heap"))return false;
         dsv=views->GetCPUDescriptorHandleForHeapStart();
@@ -327,21 +307,12 @@ struct Renderer::Impl {
             barriers.Transition(list,z.gpu.Get(),common,src);
             barriers.Transition(list,depth,common,dst);
         }
-        barriers.Transition(list,atlas.gpu.Get(),common,src);
-        barriers.Transition(list,geometry.Get(),common,dst);
         barriers.Flush(list);
         if(privateDepth)list->CopyResource(depth,z.gpu.Get());
-        D3D12_TEXTURE_COPY_LOCATION from{},to{};
-        from.pResource=atlas.gpu.Get();from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        to.pResource=geometry.Get();to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWords,layout.rows,1,kPitch};
-        const D3D12_BOX region{0,0,0,kWords,layout.rows,1};
-        list->CopyTextureRegion(&to,0,0,0,&from,&region);
         if(privateDepth)barriers.Transition(list,depth,dst,write);
-        barriers.Transition(list,geometry.Get(),dst,draw);
-        barriers.Transition(list,atlas.gpu.Get(),src,common);
         barriers.Flush(list);
-        const auto gpu=geometry->GetGPUVirtualAddress();
+        upload.Import(list,draw,transport::CopyBarrier);
+        const auto gpu=upload.geometry->GetGPUVirtualAddress();
         list->SetGraphicsRootSignature(root.Get());
         list->SetGraphicsRootConstantBufferView(0,gpu);
         const auto& v=frame.viewport;
@@ -368,12 +339,12 @@ struct Renderer::Impl {
         }
         if(!privateDepth) {
             barriers.Transition(list,depth,write,common);
-            barriers.Transition(list,geometry.Get(),draw,common);
+            barriers.Transition(list,upload.geometry.Get(),draw,common);
             barriers.Flush(list);
         } else {
             barriers.Transition(list,depth,write,src);
             barriers.Transition(list,z.gpu.Get(),src,dst);
-            barriers.Transition(list,geometry.Get(),draw,common);
+            barriers.Transition(list,upload.geometry.Get(),draw,common);
             barriers.Flush(list);
             list->CopyResource(z.gpu.Get(),depth);
             barriers.Transition(list,z.gpu.Get(),dst,common);
@@ -388,18 +359,13 @@ struct Renderer::Impl {
         // The ZPass reads b0's view/projection in the first 192 bytes.
         // EDF's per-object 0x112D0F0 toggle changes a later field; the
         // 0x112E650 refresh leaves these matrices unchanged throughout.
-        context->CopySubresourceRegion(raw.Get(),0,0,0,0,frame.system.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,0,0,0,frame.system.Get(),0,nullptr);
         for(std::size_t i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];const auto& m=layout.meshes[i];
-            if(m.newVertex)context->CopySubresourceRegion(raw.Get(),0,m.vertex,0,0,d.vb.Get(),0,nullptr);
-            context->CopySubresourceRegion(raw.Get(),0,m.index,0,0,d.ib.Get(),0,nullptr);
+            if(m.newVertex)crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,m.vertex,0,0,d.vb.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(upload.raw.Get(),0,m.index,0,0,d.ib.Get(),0,nullptr);
         }
-        context->CSSetShader(pack.Get(),nullptr,0);
-        context->CSSetShaderResources(0,1,source.GetAddressOf());
-        context->CSSetUnorderedAccessViews(0,1,packed.GetAddressOf(),nullptr);
-        context->Dispatch(kWords/64,layout.rows,1);
-        coverage::geometry::Pack(frame.compare);
-        context->ClearState();
+        upload.Upload(context.Get());
     }
     bool Execute(ID3D11Texture2D* target,UINT subresource,const Frame& frame,Stats& stats) noexcept {
         const auto completed=done->GetCompletedValue();
@@ -427,11 +393,11 @@ struct Renderer::Impl {
         // A cascaded shadow map uses a single slice of a D32 array.
         // Copy only that complete subresource. Adjacent cascades stay live.
         retirement.touched=true;
-        context->CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(z.host.Get(),0,0,0,0,target,subresource,nullptr);
         Pack(frame);
         const auto next=serial+1;
-        if(!Check(context->Signal(ready11.Get(),next),"field signal"))return false;
-        context->Flush();
+        if(!Check(crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Signal(ready11.Get(),next),"field signal"))return false;
+        crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Flush();
         if(!Check(queue->Wait(ready.Get(),next),"field producer wait"))return false;
         ID3D12CommandList* lists[]{slot.list.Get()};
         if(!geometry12::Current()){stats.failure="offline session changed";return false;}
@@ -439,8 +405,8 @@ struct Renderer::Impl {
         retirement.unconfirmed=true;
         const bool signalled=Check(queue->Signal(done.Get(),next),"field done");
         if(signalled){slot.complete=serial=next;retirement.unconfirmed=false;}
-        const bool publish=signalled && Check(context->Wait(done11.Get(),serial),"field consumer wait");
-        if(publish)context->CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
+        const bool publish=signalled && Check(crew::coverage::Host11(crew::coverage::HostStage::terrain,context).Wait(done11.Get(),serial),"field consumer wait");
+        if(publish)crew::coverage::Host11(crew::coverage::HostStage::terrain,context).CopySubresourceRegion(target,subresource,0,0,0,z.host.Get(),0,nullptr);
         coverage::geometry::Submitted(coverage::geometry::field,UINT(frame.draws.size()),frame.compare,publish);
         if(!publish)return false;
         if(frame.compare) {
@@ -455,7 +421,7 @@ struct Renderer::Impl {
         stats.pairedDepth=!privateDepth;
         stats.depthCopies=privateDepth ? 4u : 2u;
         stats.depthBytes=UINT64(key.width)*key.height*4*stats.depthCopies;
-        stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=layout.rows*kPitch;
+        stats.issued=UINT(frame.draws.size());stats.indices=layout.indices;stats.bytes=upload.current.Bytes();
         return true;
     }
 };

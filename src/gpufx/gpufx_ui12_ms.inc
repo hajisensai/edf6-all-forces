@@ -309,11 +309,11 @@ struct Proof {
     void Compare(const Draw& c,ID3DDeviceContextState* scratch,UINT stage,SampleEvidence& e) noexcept {
         auto* dc=c.dc.Get();
         Isolation scope(dc,scratch);
-        if(mirror)dc->CopyResource(mirror.Get(),c.dest.Get());
-        else if(stage!=2 && uniform)dc->CopyResource(trial.Get(),c.dest.Get());
+        if(mirror)crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopyResource(mirror.Get(),c.dest.Get());
+        else if(stage!=2 && uniform)crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopyResource(trial.Get(),c.dest.Get());
         if(stage==2 || (!stage && !uniform && !mirror))
-            dc->ResolveSubresource(resolve[1].Get(),0,trial.Get(),0,colour);
-        if(stage!=2)dc->ResolveSubresource(resolve[0].Get(),0,c.dest.Get(),0,colour);
+            crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).ResolveSubresource(resolve[1].Get(),0,trial.Get(),0,colour);
+        if(stage!=2)crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).ResolveSubresource(resolve[0].Get(),0,c.dest.Get(),0,colour);
         const UINT zero[4]{};
         dc->ClearUnorderedAccessViewUint(results.Get(),zero);
         dc->CSSetShader(uniform?uniform.Get():shader.Get(),nullptr,0);
@@ -322,7 +322,7 @@ struct Proof {
         dc->CSSetUnorderedAccessViews(0,1,results.GetAddressOf(),nullptr);
         dc->Dispatch((c.key.w+7)/8,(c.key.h+7)/8,1);++e.comparisons;
         dc->ClearState();
-        dc->CopySubresourceRegion(readback.Get(),0,(stage&1)*16,0,0,counters.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopySubresourceRegion(readback.Get(),0,(stage&1)*16,0,0,counters.Get(),0,nullptr);
     }
     bool Reference(const Draw& c,ID3DDeviceContextState* scratch,SampleEvidence& e) noexcept {
         if(!uniform)return true;
@@ -596,11 +596,10 @@ struct SampleCompositor::State {
         ComPtr<ID3D11Device> base;dc->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> adapter;
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(post12::Runtime12(),"D3D12CreateDevice");
-        if(!base || !create || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
+        if(!base || FAILED(base.As(&host)) || FAILED(base.As(&dxgi)) ||
            FAILED(dxgi->GetAdapter(&adapter)))return ms::Fail(e,"adapter");
         if(e.batch)batch.Plan(key.w,key.h);
-        auto hr=create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device));
+        auto hr=dx12::Hub::Acquire(base.Get(),device,queue);
         if(FAILED(hr))return ms::Fail(e,"device",hr);
         directSource=post12::BorrowShared(c.source.Get(),device.Get(),&sampled.gpu);
         if(!Budget(adapter.Get(),e))return false;
@@ -615,8 +614,6 @@ struct SampleCompositor::State {
            !Compatible(d.Format,ms::hdr) || (d.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
            !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))return ms::Fail(e,"alias shape");
         sourceView=c.input;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(FAILED(hr=device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))))return ms::Fail(e,"queue",hr);
         if(!ready.Create(device.Get(),host.Get()) || !done.Create(device.Get(),host.Get()))return ms::Fail(e,"fences");
         return Host(e) && Native(e) && Pipeline(e);
     }
@@ -712,9 +709,9 @@ struct SampleCompositor::State {
     }
     void Pack(const ms::Draw& c,SampleEvidence& e) noexcept {
         ms::Isolation scope(dc.Get(),scratch.Get());
-        if(!directSource)dc->CopyResource(sampled.host.Get(),c.source.Get());
+        if(!directSource)crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopyResource(sampled.host.Get(),c.source.Get());
         const D3D11_BOX box{c.offset,0,0,c.offset+80,1,1};
-        dc->CopySubresourceRegion(raw.Get(),0,0,0,0,c.vb.Get(),0,&box);
+        crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopySubresourceRegion(raw.Get(),0,0,0,0,c.vb.Get(),0,&box);
         ID3D11Buffer* cb[]={c.constants[0].Get(),c.constants[1].Get(),c.constants[2].Get()};
         dc->CSSetShader(copy.Get(),nullptr,0);
         dc->CSSetConstantBuffers(0,3,cb);
@@ -724,9 +721,9 @@ struct SampleCompositor::State {
     }
     bool Issue(ms::Frame& f,UINT i,SampleEvidence& e) noexcept {
         const UINT64 next=sequence+1;
-        auto hr=dc->Signal(ready.alias.Get(),next);
+        auto hr=crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).Signal(ready.alias.Get(),next);
         if(FAILED(hr))return ms::Fail(e,"11 signal",hr);
-        dc->Flush();
+        crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).Flush();
         if(FAILED(hr=queue->Wait(ready.fence.Get(),next)))return ms::Fail(e,"12 wait",hr);
         ID3D12CommandList* list=f.work[i].Get();
         queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;++e.lists;e.issued+=e.batch?e.tiles:1;
@@ -757,7 +754,7 @@ struct SampleCompositor::State {
         retirement.touched=true;
         Pack(c,e);
         if(e.proof) {
-            dc->CopyResource(proof.trial.Get(),c.dest.Get());
+            crew::coverage::Host11(crew::coverage::HostStage::msaa,dc).CopyResource(proof.trial.Get(),c.dest.Get());
             dc->OMSetRenderTargets(1,proof.output.GetAddressOf(),nullptr);
         }
         dc->PSSetShader(transport.Get(),nullptr,0);

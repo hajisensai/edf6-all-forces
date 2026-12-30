@@ -1,3 +1,4 @@
+#include "render_transfer11.h"
 #include "render_coverage.h"
 #include "thermal_gpu.h"
 
@@ -770,7 +771,7 @@ bool Renderer::CaptureIndexed(ID3D11DeviceContext* context, unsigned count,
     context->OMSetDepthStencilState(state.captureDepthState.Get(), native.stencil);
     context->PSSetShader(state.captureShader.Get(), nullptr, 0);
     context->DrawIndexed(count, first, base);
-    crew::coverage::Count(0,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::thermal_capture,crew::coverage::Op::DrawIndexed,crew::coverage::Path::Extra11);
     return true;
 }
 
@@ -834,8 +835,8 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
     context->Unmap(state.surfaceConstants.Get(),0);
     ID3D11Buffer* cb=state.surfaceConstants.Get();
     context->PSSetConstantBuffers(1,1,&cb);
-    context->CopyResource(state.colorCopy.Get(), color.Get());
-    context->CopyResource(state.depthCopy.Get(), state.sceneDepth.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopyResource(state.colorCopy.Get(), color.Get());
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopyResource(state.depthCopy.Get(), state.sceneDepth.Get());
     ID3D11RenderTargetView* target = targets[0].Get();
     context->OMSetRenderTargets(1, &target, nullptr);
     context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
@@ -856,7 +857,7 @@ bool Renderer::Composite(ID3D11DeviceContext* context, Polarity polarity,const H
         state.maskResource.Get(), state.depthResource.Get()};
     context->PSSetShaderResources(0, static_cast<UINT>(std::size(inputs)), inputs);
     context->Draw(3, 0);
-    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::thermal_composite,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
     // Drop isolated bindings before returning to native state. In particular no
     // old scene target/depth resource stays retained in the private context state.
     context->ClearState();
@@ -917,7 +918,7 @@ bool Renderer::NightVision(ID3D11DeviceContext* context, const NightLook& look) 
     // The same isolation as Composite: the native pipeline bindings are swapped out whole and come back untouched.
     ScopedContextState restore(state.context1.Get(), state.isolatedState.Get());
     context->ClearState();
-    context->CopySubresourceRegion(slot->texture.Get(), 0, box.left, box.top, 0, color.Get(), 0, &box);
+    crew::coverage::Host11(crew::coverage::HostStage::thermal,context).CopySubresourceRegion(slot->texture.Get(), 0, box.left, box.top, 0, color.Get(), 0, &box);
     ID3D11RenderTargetView* target = targets[0].Get();
     context->OMSetRenderTargets(1, &target, nullptr);
     context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
@@ -933,7 +934,7 @@ bool Renderer::NightVision(ID3D11DeviceContext* context, const NightLook& look) 
     ID3D11ShaderResourceView* inputs[] = {slot->resource.Get()};
     context->PSSetShaderResources(0, 1, inputs);
     context->Draw(3, 0);
-    crew::coverage::Count(0,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
+    crew::coverage::Count(crew::coverage::Channel::night_vision,crew::coverage::Op::Draw,crew::coverage::Path::Extra11);
     // Drop isolated bindings before returning to native state (no native target stays retained in the private state).
     context->ClearState();
     return true;

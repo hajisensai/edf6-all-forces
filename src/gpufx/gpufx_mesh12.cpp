@@ -1,10 +1,11 @@
+#include "../render_transfer11.h"
 #include "gpufx_mesh12.h"
 #include "gpufx_mesh12_session.h"
 #include "gpufx_mesh12_coverage.h"
 #include "gpufx_mesh12_clip.h"
 #include "gpufx_mesh12_paint.h"
 #include "gpufx_shared12.h"
-#include <d3dcompiler.h>
+#include "gpufx_extra_instances12_transport.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -172,10 +173,9 @@ namespace {
 constexpr UINT kWidth=1024,kPitch=kWidth*4,kMaxRows=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 static_assert(kAlignment==D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 static_assert(kPageBytes==UINT64(kPitch)*kMaxRows);
-constexpr char kPack[]=
-    "ByteAddressBuffer src:register(t0); RWTexture2D<uint> dst:register(u0);"
-    "[numthreads(64,1,1)] void main(uint3 id:SV_DispatchThreadID){"
-    "dst[id.xy]=src.Load(4*(id.x+1024*id.y));}";
+namespace transport=extra_instances12::transport;
+using Atlas=transport::Atlas;
+static_assert(transport::limit==kPageBytes);
 struct Scope {
     ID3D11DeviceContext4* dc;
     ComPtr<ID3DDeviceContextState> saved;
@@ -408,16 +408,8 @@ struct Page {
     UINT64 bytes=0,savedGeometry=0,savedPalette=0;
 };
 struct Sheet {
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<ID3D11UnorderedAccessView> packed;
-    ComPtr<ID3D12Resource> shared;
-    UINT capacity=0;
-};
-struct Atlas {
-    ComPtr<ID3D11Buffer> raw;
-    ComPtr<ID3D11ShaderResourceView> source;
-    ComPtr<ID3D12Resource> geometry;
-    UINT capacity=0;
+    Atlas::Links links{};
+    transport::Layout size{};
 };
 struct Slot {
     // D3D12 command lists do not own their resource references. These
@@ -471,11 +463,19 @@ bool Fail(Stats& s,const char* why,HRESULT hr=E_INVALIDARG) noexcept {
 #define MESH12_CHECK(expr,why) do {const auto hr_=(expr);if(FAILED(hr_))return Fail(s,why,hr_);}while(0)
 } // namespace
 
+struct Renderer::Approved {
+    std::vector<Seal> rows;
+    // Object identity, retained solely by this renderer generation and
+    // its packets. A recycled address cannot resurrect an old receipt.
+    std::shared_ptr<const UINT> identity;
+    std::weak_ptr<const UINT> lease;
+    std::uint64_t epoch=0;
+    UINT width=0,height=0;
+};
 struct Renderer::Impl {
     ComPtr<ID3D11Device5> host;
     ComPtr<ID3D11DeviceContext4> dc;
     ComPtr<ID3DDeviceContextState> isolated;
-    ComPtr<ID3D11ComputeShader> pack;
     ComPtr<ID3D11Buffer> zeros;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -492,11 +492,28 @@ struct Renderer::Impl {
     Destinations destinations;
     ComPtr<ID3D12DescriptorHeap> rtHeap;
     std::vector<Seal> approval;
+    std::shared_ptr<const UINT> identity;
+    std::vector<std::shared_ptr<const Approved>> archive;
+    std::shared_ptr<const Approved> currentPacket;
+    void Prune() noexcept {
+        archive.erase(std::remove_if(archive.begin(),archive.end(),
+            [](const auto& p){return p->lease.expired();}),archive.end());
+    }
+    std::size_t packetOffset=0;
+    bool Accepts(const Approved& p) const noexcept {
+        return p.identity && p.identity==identity && p.epoch==geometry12::ticket && geometry12::Current() &&
+               !p.rows.empty() && p.rows.size()<=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels &&
+               p.width && p.height;
+    }
     UINT approvedWidth=0,approvedHeight=0,splitAfter=0;
     ComPtr<ID3D11Texture2D> stages[3];
     Target target;
     Atlas atlas;
-    std::array<Slot,4> slots{};
+    std::array<Slot,DepthAdmission::slots> slots{};
+    // Alternating the scene DSV and the shadow DSV must not discard
+    // an otherwise reusable transfer surface when the ring wraps.
+    // Only these private copies are cached. No host DSV is retained.
+    ComPtr<ID3D11Texture2D> lastDepth[2];
     UINT64 serial=0;
     bool proof=false,active=false,broken=false;
     ID3D11DeviceContext* owner=nullptr;
@@ -556,9 +573,6 @@ struct Renderer::Impl {
         MESH12_CHECK(serialize(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&code,nullptr),"serialize");
         MESH12_CHECK(device->CreateRootSignature(0,code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&root)),"root");
         code.Reset();
-        MESH12_CHECK(D3DCompile(kPack,sizeof(kPack)-1,"mesh pack",nullptr,nullptr,"main","cs_5_0",
-            D3DCOMPILE_WARNINGS_ARE_ERRORS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,nullptr),"pack compile");
-        MESH12_CHECK(host->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pack),"pack");
         D3D11_BUFFER_DESC zero{};zero.BindFlags=D3D11_BIND_VERTEX_BUFFER;
         zero.ByteWidth=kAlignment;zero.Usage=D3D11_USAGE_IMMUTABLE;
         static constexpr unsigned char blank[kAlignment]{};
@@ -659,10 +673,14 @@ struct Renderer::Impl {
         // They need not allocate separate copies of the same size. This
         // immediate context queues each return copy after Wait(done[n])
         // and before the next inbound copy and Signal(ready[n+1]).
-        for(const auto& slot:slots)if(slot.transfer) {
-            D3D11_TEXTURE2D_DESC cached{};slot.transfer->GetDesc(&cached);
-            if(cached.Width==desc.Width && cached.Height==desc.Height){target.copy=slot.transfer;break;}
-        }
+        auto find=[&](ID3D11Texture2D* copy) {
+            if(!copy)return false;
+            D3D11_TEXTURE2D_DESC cached{};copy->GetDesc(&cached);
+            if(cached.Width!=desc.Width || cached.Height!=desc.Height)return false;
+            target.copy=copy;return true;
+        };
+        if(!find(lastDepth[array].Get()))
+            for(const auto& slot:slots)if(find(slot.transfer.Get()))break;
         target.reused=target.copy!=nullptr;
         if(!target.copy) {
             MESH12_CHECK(host->CreateTexture2D(&desc,nullptr,&target.copy),"isolated depth");
@@ -673,6 +691,7 @@ struct Renderer::Impl {
         if(d.Width!=desc.Width || d.Height!=desc.Height || d.Format!=desc.Format || d.SampleDesc.Count!=1 ||
            d.DepthOrArraySize!=1 || d.MipLevels!=1 || !(d.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL))
             return Fail(s,"depth import");
+        lastDepth[array]=target.copy;
         if(proof) {
             desc.MiscFlags=0;
             MESH12_CHECK(host->CreateTexture2D(&desc,nullptr,&target.returned),"proof return");
@@ -681,8 +700,8 @@ struct Renderer::Impl {
         }
         {
             Scope scope(dc.Get(),isolated.Get());
-            dc->CopySubresourceRegion(target.copy.Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
-            if(proof)dc->CopySubresourceRegion(stages[0].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(target.copy.Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+            if(proof)crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[0].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
         }
         return true;
     }
@@ -695,7 +714,7 @@ struct Renderer::Impl {
         }
         // Rigid meshes overwrite the same binding between siblings.
         // A retained interface alone does not retain its old contents.
-        dc->CopyResource(copy.Get(),source);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(copy.Get(),source);
         return true;
     }
 #include "gpufx_mesh12_blocks.inc"
@@ -812,7 +831,9 @@ struct Renderer::Impl {
         if(painting) {
             if(!CaptureColours(d,s))return false;
             if(!proof) {
-                s.rebind=ix>=approval.size() ? "draws" : approval[ix].Changed(d,frozen,s);
+                const auto& rows=currentPacket ? currentPacket->rows : approval;
+                const auto local=ix-packetOffset;
+                s.rebind=local>=rows.size() ? "draws" : rows[local].Changed(d,frozen,s);
                 if(s.rebind)return Fail(s,"unqualified colour binding");
             }
         }
@@ -825,7 +846,7 @@ struct Renderer::Impl {
                 // The stock draw has executed at its original site.
                 // Preserve only RT0 at the verified model boundary.
                 Scope scope(dc.Get(),isolated.Get());
-                dc->CopyResource(destinations.middle.Get(),destinations.real[0].Get());
+                crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(destinations.middle.Get(),destinations.real[0].Get());
                 destinations.sampled=true;
             }
         }
@@ -895,42 +916,24 @@ struct Renderer::Impl {
         try {if(sheets.size()<=page)sheets.resize(page+1);}
         catch(...){return Fail(s,"page table",E_OUTOFMEMORY);}
         auto& sheet=sheets[page];
-        if(sheet.capacity>=rows && atlas.capacity>=rows)return true;
+        const transport::Layout required(rows*kPitch);
+        if(!required.tiles)return Fail(s,"invalid geometry page");
+        if(sheet.size.tiles>=required.tiles && atlas.capacity.tiles>=required.tiles)return true;
         UINT amount=1;while(amount<rows)amount*=2;
-        D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;hp.CreationNodeMask=hp.VisibleNodeMask=1;
-        D3D12_RESOURCE_DESC d{};
-        d.MipLevels=d.DepthOrArraySize=1;d.SampleDesc.Count=1;
-        if(atlas.capacity<rows) {
-            Atlas fresh{};
-            D3D11_BUFFER_DESC buffer{};
-            buffer.ByteWidth=amount*kPitch;buffer.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            buffer.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-            MESH12_CHECK(host->CreateBuffer(&buffer,nullptr,&fresh.raw),"transfer buffer");
-            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-            srv.Format=DXGI_FORMAT_R32_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFEREX;
-            srv.BufferEx.NumElements=amount*kWidth;srv.BufferEx.Flags=D3D11_BUFFEREX_SRV_FLAG_RAW;
-            MESH12_CHECK(host->CreateShaderResourceView(fresh.raw.Get(),&srv,&fresh.source),"raw SRV");
-            d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=buffer.ByteWidth;d.Height=1;
-            d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_COMMON,
-                         nullptr,IID_PPV_ARGS(&fresh.geometry)),"native geometry");
-            Invalidate(0);fresh.capacity=amount;atlas=std::move(fresh);
+        const transport::Layout next(amount*kPitch);
+        if(atlas.capacity.tiles<required.tiles) {
+            Atlas fresh;
+            MESH12_CHECK(fresh.Init(host.Get(),dc.Get(),device.Get(),next),"tiled geometry transfer");
+            // A prior queued command still owns its original buffer and
+            // tile mappings through Slot::scratch and Slot::sheets.
+            Invalidate(0);
+            sheet.links=std::move(fresh.links);sheet.size=next;
+            atlas=std::move(fresh);
+        } else {
+            Sheet fresh;
+            MESH12_CHECK(Atlas::AllocateLinks(host.Get(),device.Get(),next,fresh.links),"tiled geometry links");
+            Invalidate(page);fresh.size=next;sheet=std::move(fresh);
         }
-        if(sheet.capacity>=rows)return true;
-        Sheet fresh{};
-        d.Width=kWidth;d.Height=amount;d.Layout=D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Format=DXGI_FORMAT_R32_UINT;
-        d.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS|D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET|
-                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        MESH12_CHECK(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_SHARED,&d,D3D12_RESOURCE_STATE_COMMON,
-                     nullptr,IID_PPV_ARGS(&fresh.shared)),"shared atlas");
-        HANDLE handle=nullptr;
-        MESH12_CHECK(device->CreateSharedHandle(fresh.shared.Get(),nullptr,GENERIC_ALL,nullptr,&handle),"shared handle");
-        const auto hr=host->OpenSharedResource1(handle,IID_PPV_ARGS(&fresh.texture));
-        CloseHandle(handle);
-        MESH12_CHECK(hr,"atlas import");
-        MESH12_CHECK(host->CreateUnorderedAccessView(fresh.texture.Get(),nullptr,&fresh.packed),"atlas UAV");
-        Invalidate(page);fresh.capacity=amount;sheet=std::move(fresh);
         return true;
     }
     void Place(BatchDraw& d,const Buffers& cb) noexcept {
@@ -996,6 +999,8 @@ struct Renderer::Impl {
     void Distribution(Stats& s) const noexcept {
         s.pages=UINT(pages.size());s.bytes=packedBytes;s.textures=UINT(images.size());
         for(const auto& page:pages) {
+            const transport::Layout copy(page.rows*kPitch);
+            s.tiledBytes+=copy.Bytes();s.tiledPages+=copy.Pages();
             s.savedGeometry+=page.savedGeometry;s.savedPalette+=page.savedPalette;
             s.savedTransfer+=((page.bytes+page.savedPalette+kPitch-1)/kPitch-page.rows)*kPitch;
         }
@@ -1006,7 +1011,7 @@ struct Renderer::Impl {
     }
     void Pack() noexcept {
         auto copy=[&](UINT offset,ID3D11Buffer* buffer) {
-            dc->CopySubresourceRegion(atlas.raw.Get(),0,offset,0,0,buffer,0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(atlas.raw.Get(),0,offset,0,0,buffer,0,nullptr);
         };
         for(const auto& texture:images)CopySample(texture);
         for(std::size_t p=0;p<pages.size();++p) {
@@ -1018,7 +1023,7 @@ struct Renderer::Impl {
                 // inside the descriptor which precedes the next object.
                 if(d.state.kind!=Kind::rigid && cb.palette<d.paletteBytes) {
                     const D3D11_BOX pad{0,0,0,d.paletteBytes-cb.palette,1,1};
-                    dc->CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
+                    crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(atlas.raw.Get(),0,d.palette+cb.palette,0,0,zeros.Get(),0,&pad);
                 }
                 copy(d.palette,cb.b1.Get());
                 if(d.material) {
@@ -1028,14 +1033,9 @@ struct Renderer::Impl {
                 if(d.newVertex)copy(d.vertex,d.vb.Get());
                 if(d.newIndex)copy(d.indices,d.ib.Get());
             }
-            // ClearState unbinds the SRV before reusing raw for another
-            // page. All writes are in one immediate-context stream.
-            dc->CSSetShader(pack.Get(),nullptr,0);
-            dc->CSSetShaderResources(0,1,atlas.source.GetAddressOf());
-            dc->CSSetUnorderedAccessViews(0,1,sheets[p].packed.GetAddressOf(),nullptr);
-            dc->Dispatch(kWidth/64,page.rows,1);
-            coverage::geometry::Pack(proof);
-            dc->ClearState();
+            // Host copies only. Each logical page keeps a separate
+            // shared image until this run's single queue handoff.
+            atlas.Upload(dc.Get(),transport::Layout(page.rows*kPitch),sheets[p].links);
         }
     }
     bool Record(Slot& slot,UINT rows,Stats& s) noexcept {
@@ -1089,8 +1089,7 @@ struct Renderer::Impl {
             MESH12_CHECK(device->CreateCommandList(0,direct,slot.allocator.Get(),nullptr,IID_PPV_ARGS(&slot.list)),"list");
         } else MESH12_CHECK(slot.list->Reset(slot.allocator.Get(),nullptr),"list reset");
         auto* list=slot.list.Get();
-        constexpr auto common=D3D12_RESOURCE_STATE_COMMON,src=D3D12_RESOURCE_STATE_COPY_SOURCE;
-        constexpr auto dst=D3D12_RESOURCE_STATE_COPY_DEST,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        constexpr auto common=D3D12_RESOURCE_STATE_COMMON,depth=D3D12_RESOURCE_STATE_DEPTH_WRITE;
         const auto read=D3D12_RESOURCE_STATE_INDEX_BUFFER|D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER|
             (activeClips ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
         dx12::BarrierBatch<32> barriers;
@@ -1132,20 +1131,8 @@ struct Renderer::Impl {
                 // Finish every read of the preceding page before the
                 // same GPU addresses are repopulated. The DSV and MRTs
                 // remain bound across this transition.
-                auto* input=slot.sheets[page].shared.Get();
-                const UINT height=slot.pages[page].rows;
-                barriers.Transition(list,input,common,src);
-                barriers.Transition(list,geometry,page ? read : common,dst);
-                barriers.Flush(list);
-                D3D12_TEXTURE_COPY_LOCATION from{},to{};
-                from.pResource=input;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-                to.pResource=geometry;to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                to.PlacedFootprint.Footprint={DXGI_FORMAT_R32_UINT,kWidth,height,1,kPitch};
-                const D3D12_BOX region{0,0,0,kWidth,height,1};
-                list->CopyTextureRegion(&to,0,0,0,&from,&region);
-                barriers.Transition(list,input,src,common);
-                barriers.Transition(list,geometry,dst,read);
-                barriers.Flush(list);
+                slot.scratch.Import(list,page ? read : common,read,transport::CopyBarrier,
+                                    transport::Layout(slot.pages[page].rows*kPitch),slot.sheets[page].links);
                 ++page;
             }
             const auto& d=slot.commands[i];
@@ -1183,8 +1170,8 @@ struct Renderer::Impl {
         return true;
     }
     bool Compare(Stats& s) noexcept {
-        dc->CopySubresourceRegion(stages[1].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
-        dc->CopySubresourceRegion(stages[2].Get(),0,0,0,0,target.returned.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[1].Get(),0,0,0,0,target.real.Get(),target.slice,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(stages[2].Get(),0,0,0,0,target.returned.Get(),0,nullptr);
         D3D11_MAPPED_SUBRESOURCE maps[3]{};
         for(unsigned i=0;i<3;++i) {
             const auto hr=dc->Map(stages[i].Get(),0,D3D11_MAP_READ,0,&maps[i]);
@@ -1229,8 +1216,8 @@ struct Renderer::Impl {
         Scope scope(dc.Get(),isolated.Get());
         Pack();
         const auto next=serial+1;
-        MESH12_CHECK(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();
+        MESH12_CHECK(crew::coverage::Host11(crew::coverage::HostStage::model,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).Flush();
         MESH12_CHECK(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* lists[]{slot.list.Get()};
         // From ExecuteCommandLists onward the existing consumer must
@@ -1251,7 +1238,7 @@ struct Renderer::Impl {
             if(item.cacheImmutable && item.original && item.image.texture)
                 (void)item.original->SetPrivateDataInterface(kImmutableTexture12,item.image.texture.Get());
         }
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::model,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             // Complete a submitted write before releasing the host
             // surface on the exceptional interop failure path.
@@ -1260,7 +1247,7 @@ struct Renderer::Impl {
         }
         // This D3D11 write invalidates the host driver's own hierarchical
         // depth state before the next opaque, far or cutout object.
-        dc->CopySubresourceRegion(proof ? target.returned.Get() : target.real.Get(),proof ? 0 : target.slice,
+        crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(proof ? target.returned.Get() : target.real.Get(),proof ? 0 : target.slice,
                                   0,0,0,target.copy.Get(),0,nullptr);
         s.copiedDepth=true;
         if(!proof)return true;
@@ -1277,12 +1264,13 @@ struct Renderer::Impl {
         closed=false;pages.clear();packedBytes=0;placement={};
         for(auto& stage:stages)stage.Reset();
         if(painting)destinations=Destinations{};
+        currentPacket.reset();packetOffset=0;
     }
 };
 Renderer::Renderer() noexcept=default;
 Renderer::~Renderer() noexcept=default;
-bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip) noexcept {
-    return Start(dc,proof,s,allowClip,false);
+bool Renderer::Begin(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,unsigned reserve) noexcept {
+    return Start(dc,proof,s,allowClip,false,reserve);
 }
 bool Renderer::BeginColour(ID3D11DeviceContext* dc,bool proof,Stats& s,UINT split) noexcept {
     if(split && (!proof || split>=D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels))
@@ -1295,6 +1283,47 @@ bool Renderer::ColourQualified() const noexcept {
     return state_ && state_->painting && !state_->retiring && !state_->invalidated &&
            !state_->broken && !state_->approval.empty();
 }
+bool Renderer::SaveColour(Certificate& packet) noexcept {
+    if(!ColourQualified() || state_->active || !geometry12::Current() || !state_->proof)return false;
+    auto& r=*state_.Get();
+    try {
+        if(!r.identity)r.identity=std::make_shared<UINT>(0u);
+        auto result=std::make_shared<Approved>();
+        result->identity=r.identity;result->epoch=geometry12::ticket;
+        result->width=r.approvedWidth;result->height=r.approvedHeight;
+        auto lease=std::make_shared<UINT>(0u);
+        result->lease=lease;
+        r.Prune();r.archive.push_back(result);
+        result->rows.swap(r.approval);
+        packet.packet_=result;packet.lease_=std::move(lease);
+    }catch(...) {return false;}
+    return true;
+}
+bool Renderer::BeginVerified(ID3D11DeviceContext* dc,const Certificate& packet,Stats& s) noexcept {
+    const auto p=packet.packet_.lock();
+    if(!p || !packet.lease_ || p->lease.lock()!=packet.lease_) {
+        s.rebind="expired";return Fail(s,"empty model certificate");
+    }
+    if(!Start(dc,false,s,true,true,false,p.get()))return false;
+    auto& r=*state_.Get();
+    r.approvedWidth=p->width;r.approvedHeight=p->height;
+    r.currentPacket=p;r.packetOffset=0;
+    return true;
+}
+bool Renderer::AppendVerified(const Certificate& packet) noexcept {
+    const auto stored=packet.packet_.lock();
+    if(!stored || !packet.lease_ || stored->lease.lock()!=packet.lease_ || !state_)return false;
+    auto& r=*state_.Get();
+    const auto& p=*stored;
+    if(!r.active || r.proof || r.invalidated || !r.currentPacket || r.closed || !r.Accepts(p) ||
+       r.draws.size()!=r.packetOffset+r.currentPacket->rows.size() ||
+       r.draws.size()+p.rows.size()>D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE/paint::kChannels ||
+       p.width!=r.approvedWidth || p.height!=r.approvedHeight)return false;
+    // Every preceding model is complete. Frozen draw references now
+    // retain that entire prefix independently of the lookup table.
+    r.packetOffset=r.draws.size();r.currentPacket=stored;
+    return true;
+}
 void Renderer::Collect(ID3D11DeviceContext* context) noexcept {
     decltype(state_)::Collect(context);
 }
@@ -1305,15 +1334,20 @@ void Renderer::RetireColour(bool release) noexcept {
     if(!state_ || !state_->painting || state_->active)return;
     if(release || state_->retiring){Retire();return;}
     const auto completed=state_->done->GetCompletedValue();
-    if(!state_->approval.empty())return;
+    state_->Prune();
+    if(!state_->approval.empty() || !state_->archive.empty())return;
     for(auto& slot:state_->slots)if(slot.done<=completed) {
         slot.rows=0;
         for(auto& output:slot.rt.resources)output.Reset();
     }
 }
-bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour) noexcept {
+bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,bool colour,unsigned reserve,
+                     const Approved* approved) noexcept {
     s=Stats{};s.painting=colour;
-    if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
+    if(approved) {
+        if(!state_ || !colour || proof || !state_->painting || state_->retiring || state_->owner!=dc ||
+           !state_->Accepts(*approved)){s.rebind="epoch";return Fail(s,"stale model certificate");}
+    } else if(colour && !proof && (!ColourQualified() || state_->dc.Get()!=dc))return Fail(s,"unqualified colour run");
     if(!dc || dc->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return Fail(s,"context");
     if(state_ && state_->active)return Fail(s,"nested LOD");
     if(state_ && dc!=state_->owner)state_.Defer();
@@ -1331,16 +1365,18 @@ bool Renderer::Start(ID3D11DeviceContext* dc,bool proof,Stats& s,bool allowClip,
     const auto completed=r.done->GetCompletedValue();
     if(completed==UINT64_MAX || FAILED(r.device->GetDeviceRemovedReason()) || FAILED(r.host->GetDeviceRemovedReason()))
         return Fail(s,"device removed",DXGI_ERROR_DEVICE_REMOVED);
-    bool available=false;
+    unsigned available=0;
     for(auto& slot:r.slots)if(slot.done<=completed) {
-        available=true;
+        ++available;
         if(!slot.rows)slot.ReleaseTransfer();
     }
-    if(!available)return Fail(s,"ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
+    if(!DepthAdmission::Available(available,reserve))
+        return Fail(s,available ? "preferred run reserved" : "ring busy",DXGI_ERROR_WAS_STILL_DRAWING);
     if(colour && proof) {
         r.invalidated=false;r.approval.clear();
         for(auto& slot:r.slots)slot.rows=0;
     }
+    if(approved)r.invalidated=false;
     r.active=true;r.proof=proof;
     return true;
 }
@@ -1361,14 +1397,18 @@ void Renderer::End(Stats& s,bool cancel) noexcept {
         if(!cancel && !geometry12::Current()){s.interrupted=true;cancel=true;}
         s.width=r.target.width;s.height=r.target.height;s.slice=r.target.slice;s.reusedDepth=r.target.reused;
         if(r.invalidated)cancel=true;
-        if(!cancel && r.painting && !r.proof && r.approval.size()!=r.draws.size()) {
+        const auto expected=r.currentPacket ? r.packetOffset+r.currentPacket->rows.size() : r.approval.size();
+        if(!cancel && r.painting && !r.proof && expected!=r.draws.size()) {
             cancel=true;Fail(s,"incomplete qualified colour run");
         }
         r.Distribution(s);
         if(!cancel) {
             const bool ok=r.Submit(s);
             if(s.executed) {
-                coverage::geometry::MeshSubmitted(r.draws,r.proof,r.painting || s.copiedDepth);
+                // Execution owns the live colour writes even on a failure,
+                // so never replay them. Publication also requires the
+                // depth slice to reach its real host consumer.
+                coverage::geometry::MeshSubmitted(r.draws,r.proof,s.copiedDepth);
                 if(!ok)r.broken=true;
             }
         }

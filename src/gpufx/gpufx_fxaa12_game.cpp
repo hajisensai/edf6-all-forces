@@ -69,6 +69,7 @@ struct Batch {
             if(e.consumed && e.proof)coverage::Count(drawSite+4,coverage::Op::DrawIndexed,coverage::Path::Game11);
             coverage::Count(drawSite+4,coverage::Op::DrawIndexedInstanced,
                 e.committed?coverage::Path::Native12:e.proof?coverage::Path::Proof12:coverage::Path::Extra12);
+            if(e.committed)coverage::Published(drawSite+4,coverage::Op::DrawIndexedInstanced,1,1);
         }
         ++frames;
         const char* status=!same?"context":e.failure?e.failure:e.committed?"active":e.Exact()?"identical":"zero coverage";

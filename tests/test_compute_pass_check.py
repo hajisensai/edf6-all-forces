@@ -31,6 +31,24 @@ class ComputePassCheck(unittest.TestCase):
         self.assertTrue(r["stages"]["advance"]["native"])
         self.assertFalse(r["stages"]["slots"]["native"])
 
+    def test_preload_closes_the_current_stage_set_but_keeps_device_totals(self):
+        a,b = "STREAMWORLD map NW_DANTI01: test\n", "STREAMWORLD map AF_PLACE_SHINJUKU: test\n"
+        second = rows("verified stage=0 epoch=2 bytes=11285144","verified stage=1 epoch=2 bytes=12071576",
+                      "native stage=1 epoch=2 proofReads=6")
+        receipt = review(a+RUN+b+second,"native")
+        self.assertTrue(receipt["verified"],receipt)
+        self.assertEqual(receipt["verifiedBytes"],12071576)
+        self.assertEqual(receipt["proofReads"],6)
+        self.assertEqual(receipt["native_stages"],["air"])
+        self.assertEqual(receipt["unobserved"],["advance","view"])
+        self.assertEqual(receipt["scopes"][0]["native_stages"],["air","advance","view"])
+        self.assertEqual(receipt["scopes"][1]["proof_only"],["slots"])
+        self.assertTrue(review(a+RUN+b+RUN,"native")["verified"])
+        for text in (a+RUN+b, a+b+RUN, RUN+a+second, a+RUN+a+second.replace("epoch=2","epoch=1"),
+                     a+RUN+b+rows("native stage=0 epoch=1 proofReads=4"),
+                     a+START+b+second, a+RUN+b+second.replace("proofReads=6","proofReads=4")):
+            self.assertFalse(review(text,"native")["verified"],text)
+
     def test_partial_and_proof(self):
         s = rows(INIT, CLEAR, AIR, "native stage=1 epoch=1 proofReads=2")
         r = review(s, "native")

@@ -68,6 +68,25 @@ class MaterialCheck(unittest.TestCase):
         self.assertEqual(result["plant"]["native"], 1)
         self.assertEqual(result["marks"]["native"], 3)
 
+    def test_shared_registrations_not_shared_images_or_tickets(self):
+        header = '\n'.join(MARKS[:2])+'\n'
+        body = '\n'.join(MARKS[2:])+'\n'
+        newer = body.replace('generation=3','generation=4')
+        first = header+'STREAMWORLD map A: launch\n'+body+'STREAMWORLD map A: reload\n'
+        result = review(first+newer, ('marks',))
+        self.assertTrue(result['verified'],result)
+        self.assertEqual([s['marks']['native'] for s in result['scopes']],[3,3])
+        missing = review(first,('marks',))
+        self.assertFalse(missing['verified'])
+        self.assertEqual(missing['scopes'][1]['state'],'unobserved')
+        self.assertEqual(missing['marks']['native'],0)
+        self.assertIn('missing native material publication for marks',missing['scopes'][1]['problems'])
+        for broken in (body,newer.replace('generation=4','generation=2'),header+newer,
+                       '\n'.join(newer.splitlines()[6:]),newer.replace('layout=1','layout=0'),
+                       newer.replace('visibility=0','visibility=15')):
+            self.assertFalse(review(first+broken,('marks',))['verified'],broken)
+        self.assertFalse(review(first+newer,('plant','marks'))['verified'])
+
     def test_inputs_and_programs(self):
         for rows, original, bad in [
             (PLANT, "bound=1/1", "bound=1/0"),

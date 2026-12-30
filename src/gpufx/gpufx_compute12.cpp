@@ -1,7 +1,9 @@
 // Native peer of gpufx_compute.cpp. It owns all fourteen original kernels.
 // The DX11 resources remain a complete rollback state at every stage,
 // including the intermediate clear/shift/spawn and volume boundaries.
+#include "../render_transfer11.h"
 #include "gpufx_compute12_bridge.h"
+#include "dx12_hub.h"
 #include "gpufx_compile_defs.h"
 #include "../render_coverage.h"
 #ifdef EDF6VehicleCrew_EXPORTS
@@ -207,24 +209,17 @@ struct Solver::Impl {
         // The final CopyTiles consumes the tile pool after the 12 fence.
         // Let the last DX11 reader retire before releasing that mapping.
         if(dc&&SUCCEEDED(bridge.owner->GetDeviceRemovedReason()) &&
-           SUCCEEDED(dc->Signal(bridge.before11.Get(),bridge.value+1))) {
-            dc->Flush();bridge.before->SetEventOnCompletion(bridge.value+1,nullptr);
+           SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::compute,dc).Signal(bridge.before11.Get(),bridge.value+1))) {
+            crew::coverage::Host11(crew::coverage::HostStage::compute,dc).Flush();bridge.before->SetEventOnCompletion(bridge.value+1,nullptr);
         }
         if(bridge.done->GetCompletedValue()<submitted)bridge.done->SetEventOnCompletion(submitted,nullptr);
     }
     bool Fail(const char* where,HRESULT reason=E_FAIL) noexcept {problem=where;hr=reason;return false;}
     bool Check(HRESULT result,const char* where) noexcept {return SUCCEEDED(result)||Fail(where,result);}
     bool Init(ID3D11Device* host,const Program (&code)[kKernels]) noexcept {
-        static HMODULE runtime=LoadLibraryExW(L"d3d12.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create||!serialize)return Fail("DX12 runtime");
-        ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if(!Check(host->QueryInterface(IID_PPV_ARGS(&dxgi)),"DXGI host") ||
-           !Check(dxgi->GetAdapter(&adapter),"same adapter") ||
-           !Check(create(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"compute device") ||
-           !Check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"compute queue"))return false;
+        const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(dx12::Runtime(),"D3D12SerializeRootSignature");
+        if(!serialize)return Fail("DX12 runtime");
+        if(!Check(dx12::Hub::Acquire(host,device,queue),"compute direct queue"))return false;
         if(!bridge.Init(host,device.Get()))return Fail("shared resource handoff");
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,10,0,0,0},
                                           {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,8,0,0,10}};
@@ -535,9 +530,15 @@ struct Solver::Impl {
     }
     void Count(Stats& stats,bool proof) noexcept {
         auto& counts=proof?stats.proof:stats.native;
-        unsigned total=0;
-        for(unsigned i=0;i<kKernels;++i){counts[i]+=dispatch[i];total+=dispatch[i];}
-        coverage::Count(0,coverage::Op::Dispatch,proof?coverage::Path::Proof12:coverage::Path::Extra12,total);
+        unsigned total=0,weather=0;
+        for(unsigned i=0;i<kKernels;++i) {
+            counts[i]+=dispatch[i];total+=dispatch[i];
+            if(i<=unsigned(Kernel::Project))weather+=dispatch[i];
+        }
+        // A single list can advance both the air volume and the particles.
+        const auto path=proof?coverage::Path::Proof12:coverage::Path::Extra12;
+        coverage::Count(coverage::Channel::weather,coverage::Op::Dispatch,path,weather);
+        coverage::Count(coverage::Channel::particles,coverage::Op::Dispatch,path,total-weather);
     }
     bool Fresh() const noexcept {
         return (ticket&1u)!=0 && session.load(std::memory_order_acquire)==ticket;
@@ -550,7 +551,7 @@ struct Solver::Impl {
         if(complete<s.fence) {
             // Reuse a submission only after the upload and descriptor
             // table have actually finished on the direct queue.
-            context->Flush();
+            crew::coverage::Host11(crew::coverage::HostStage::compute,context).Flush();
             if(!Check(bridge.done->SetEventOnCompletion(s.fence,nullptr),"retire upload"))return false;
         }
         return true;

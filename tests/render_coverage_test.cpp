@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "../src/render_coverage.cpp"
+#include "../src/render_transfer11.h"
 
 namespace {
 std::vector<std::string> lines;
@@ -62,6 +63,32 @@ static bool Intervals() {
     f.Add(9,Op(255),Path(255));
     REQUIRE(f.rows[1].op==Op::Unknown && f.rows[1].path==Path::Unknown);
 
+    Frame<2> replacements;
+    const auto hud=kSites[Find(0x113EE08)].rva;
+    const auto cmd=Op::ExecuteIndirect;
+    replacements.Credit(hud,cmd,20,1);  // no issued command
+    replacements.Add(hud,cmd,Path::Proof12,2);
+    replacements.Credit(hud,cmd,20,2);  // proof never qualifies
+    replacements.Add(hud,cmd,Path::Native12,2);
+    replacements.Credit(hud,cmd,20,2);  // two commands for twenty inputs
+    replacements.Credit(hud,cmd,20,2);  // duplicate receipt
+    replacements.Add(hud,cmd,Path::Native12,9);
+    replacements.Credit(hud,cmd,1,9);   // a nine-tile split is one input
+    replacements.Credit(0,cmd,1,1);
+    replacements.Credit(hud,cmd,1,0);
+    replacements.Credit(hud,cmd,0,1);
+    replacements.Credit(hud,Op::DrawInstanced,1,1);
+    REQUIRE(replacements.badCredit==7 && replacements.calls==13);
+    REQUIRE(replacements.rows[1].inputs==21 && replacements.rows[1].issued==11);
+    REQUIRE(!replacements.rows[0].inputs && !replacements.rows[0].issued);
+    replacements.Clear();
+    replacements.Add(hud,cmd,Path::Native12,1);
+    REQUIRE(!replacements.badCredit && !replacements.rows[0].inputs && !replacements.rows[0].issued);
+    replacements.Credit(hud,cmd,500,1);
+    replacements.Add(kSites[0].rva,Op::Draw,Path::Native12);
+    replacements.Add(kSites[1].rva,Op::Draw,Path::Native12);
+    replacements.Credit(kSites[1].rva,Op::Draw,3,1); // attribution spilled
+    REQUIRE(replacements.badCredit==1 && replacements.overflow==1 && replacements.calls==3);
     Interval block;
     int a=1,b=2,ctx=3,ctx2=4;
     unsigned emitted=0;
@@ -172,6 +199,27 @@ static bool Forward() {
     }
     return true;
 }
+struct HostMock {
+    unsigned called=0;
+    bool preserved=true;
+    void CopyResource(unsigned* target,unsigned source) {
+        preserved&=called==0 && current.frame.transfers==0;
+        ++called;*target=source;
+    }
+    void UpdateSubresource(unsigned expected,const void* unused) {
+        preserved&=called==1 && current.frame.transfers==1 && expected==64 && !unused;
+        ++called;
+    }
+    HRESULT Signal(unsigned* target,UINT64 n) {
+        preserved&=called==2 && current.frame.transfers==2 && *target==64 && n==0x100000007ull;
+        ++called;return E_ABORT;
+    }
+    HRESULT Wait(unsigned* target,UINT64 n) {
+        preserved&=called==3 && current.frame.transfers==3 && *target==64 && n==19;
+        ++called;return S_FALSE;
+    }
+    void Flush(){++called;}
+};
 static bool Session(bool abort) {
     REQUIRE(!Install(false) && !Enabled() && !Requested());
     constexpr unsigned size=36495360;
@@ -192,7 +240,7 @@ static bool Session(bool abort) {
     REQUIRE(Install(true)); // all other sites are zeroed, so no code can be patched
     REQUIRE(Requested() && !Enabled());
     REQUIRE(hooks.owned==1 && hooks.installed==0 && hooks.changed==kKnown-1 && !hooks.page);
-    int c=0,chain=1;
+    HostMock c{};int chain=1;
     World(&c,true);Present(&chain,true);
     REQUIRE(!Enabled() && lines.empty());
     if(abort) {
@@ -209,18 +257,43 @@ static bool Session(bool abort) {
     Tick(true);World(&c,true);
     REQUIRE(Enabled() && lines.size()==1);
     Count(0,Op::Draw,Path::Unknown,198);
+    HostMock inactive{};
+    Host11(HostStage::hud,&inactive).Flush();
+    REQUIRE(inactive.called==1 && !current.frame.transfers && !current.frame.otherHost);
     Present(&chain,true);
     REQUIRE(reported==0);
     World(&c,true);
     Count(kSites[0].rva,Op::DrawIndexed,Path::Game11,2);
     Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Native12,3);
+    Published(kSites[0].rva,Op::DrawIndexedInstanced,12,3);
     Count(kSites[0].rva,Op::DrawIndexedInstanced,Path::Proof12,11);
     Count(kSites[0].rva,Op::Dispatch,Path::Bridge11,1);
-    Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11,4);
-    std::thread worker([](){Count(0,Op::DispatchRays,Path::Extra12,7);});
+    Count(Channel::particle_indirect,Op::DrawIndexedInstancedIndirect,Path::Extra11,3);
+    Count(0,Op::DrawIndexedInstancedIndirect,Path::Extra11);
+    REQUIRE(!Tag(Channel(255)) && !Tag(Channel::unknown) && Tag(Channel::particle_indirect)==0xFF000018u);
+    auto commands=Host11(HostStage::hud,&c);
+    unsigned value=0;
+    commands.CopyResource(&value,64u);
+    commands.UpdateSubresource(value,nullptr);
+    REQUIRE(commands.Signal(&value,0x100000007ull)==E_ABORT && value==64);
+    REQUIRE(commands.Wait(&value,19)==S_FALSE);
+    struct Handle { HostMock* value;HostMock* Get() const {return value;} };
+    Host11(HostStage::model,Handle{&c}).Flush();
+    REQUIRE(c.preserved && c.called==5 && value==64 && current.frame.transfers==5);
+    Host11(HostStage::flip,&inactive).Flush();
+    std::thread worker([](){
+        Count(0,Op::DispatchRays,Path::Extra12,7);
+        HostMock local{};Host11(HostStage::flip,&local).Flush();
+    });
     worker.join();
     Present(&chain,true);
     REQUIRE(reported==1);
+    REQUIRE(lines.size()==5 && lines[2]=="RCOV published frame=1 part=1 data=10F8CE.3.12.3,");
+    REQUIRE(lines[3]=="RCOV host11 frame=1 part=1 data=7.8.1,11.0.1,11.5.1,11.6.1,11.7.1,");
+    REQUIRE(lines[4].find("credits=1 creditParts=1 badCredit=0 transfers=5 hostRows=5 hostParts=1 "
+                          "failedSync=1 otherHost=2")!=std::string::npos);
+    REQUIRE(!current.frame.transfers && !current.frame.failedSync && !current.frame.otherHost);
+    REQUIRE(!current.frame.host[unsigned(HostStage::model)][unsigned(HostOp::Flush)]);
     World(&c,true);
     if(abort) {
         Tick(false);

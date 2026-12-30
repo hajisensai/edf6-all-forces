@@ -1,5 +1,6 @@
 // Voxel buildings: the surface in the game's own passes (voxel_render.h says how and on which threads; the parts that need no
 // game are in voxel_render_logic.h). Addresses: EDF.dll TimeDateStamp 0x678CCB46, docs/voxel-render-re.md.
+#include "render_transfer11.h"
 #include "voxel_render_logic.h"
 #include "voxel_stock_look.h"
 #include "edf_layout.h"
@@ -101,6 +102,9 @@ struct Front {
 };
 
 Native game;
+InstanceDraw wrapMesh=nullptr;
+DrainInstances drainMeshes=nullptr;
+
 Latch<Front> latch;
 std::atomic<std::uint32_t> deviceTurn{0};                // one more with every other device: nothing of the one before is drawn or built on
 std::atomic<bool> installed{false},off{false};           // off: something of ours faulted; the stock is drawn from then on
@@ -157,6 +161,10 @@ void __fastcall PoseHook(Byte* unit,Byte* resource,int bones,float* out) {
     const FrontPart* const p=s.front->Find(At<const Byte*>(unit,kUnitItem));
     if(!p)return;
     if(s.count==kMostNotes){++s.crowded;return;}         // it stays the stock's in this pass; the frame's line says so
+    // The pending stock prefix must have retired before our first
+    // hidden pose can lead to interleaved fracture draws. This also
+    // covers an item that changed between preflight and the real writer.
+    if(!s.count && drainMeshes)drainMeshes();
     s.notes[s.count++]=Note{unit,p,ReadPose(out)};
     Hide(out,bones);
 }
@@ -194,7 +202,11 @@ void DrawObject(Byte* object,Byte* context,std::uint32_t flags,std::uint32_t ins
     }
 }
 void __fastcall MeshHook(Byte* object,Byte* context,std::uint32_t flags,std::uint32_t instances,std::uint8_t shadow,void* last) {
-    if(scope.depth!=2){game.mesh(object,context,flags,instances,shadow,last);return;}
+    if(scope.depth!=2) {
+        const auto run=wrapMesh && (!scope.depth || !scope.count) ? wrapMesh : game.mesh;
+        run(object,context,flags,instances,shadow,last);
+        return;
+    }
     DrawObject(object,context,flags,instances,shadow);
     if(last){Put<void*>(last,0,nullptr);Put<std::int64_t>(last,8,-1);}   // nothing of ours is taken for bound by the next
 }
@@ -579,7 +591,7 @@ bool Ask(ID3D11DeviceContext* context,Model& m) noexcept {
         c.source[k]->GetDesc(&d);
         d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;d.StructureByteStride=0;
         if(FAILED(device->CreateBuffer(&d,nullptr,&c.staging[k])))return false;
-        context->CopyResource(c.staging[k].Get(),c.source[k].Get());
+        crew::coverage::Host11(crew::coverage::HostStage::voxel,context).CopyResource(c.staging[k].Get(),c.source[k].Get());
     }
     return true;
 }
@@ -806,6 +818,29 @@ Taken* TakenNow(const void* renderObject,const Pose& stands,const std::shared_pt
 }  // namespace
 
 bool RenderReady() noexcept { return Live(); }
+bool RegisterInstanceDraw(InstanceDraw draw,DrainInstances drain) noexcept {
+    if(!draw || !drain || installed.load(std::memory_order_acquire) || wrapMesh || drainMeshes)return false;
+    wrapMesh=draw;drainMeshes=drain;
+    return true;
+}
+bool InstanceDrawReady() noexcept {
+    return installed.load(std::memory_order_acquire) && wrapMesh && drainMeshes &&
+        game.mesh==reinterpret_cast<MeshFn>(image+kMesh) &&
+        game.draw==reinterpret_cast<DrawFn>(image+kDraw);
+}
+UnitWriter InspectUnitWriter(const void* table,const void* writer,const Byte* unit) noexcept {
+    // A registered chain still has to call the known pose generator.
+    // A foreign predecessor, substituted slot or custom draw cannot be
+    // interpreted as the original instance stream.
+    if(!unit || !InstanceDrawReady() || table!=image+kUnitSlot-sizeof(void*) ||
+       writer!=reinterpret_cast<const void*>(&PoseHook) || At<const void*>(image,kUnitSlot)!=writer ||
+       game.pose!=reinterpret_cast<PoseFn>(image+kPose))return UnitWriter::foreign;
+    const auto* front=latch.Front();
+    if(front && !front->parts.empty() && !off.load(std::memory_order_relaxed) &&
+       front->device==deviceTurn.load(std::memory_order_acquire) &&
+       front->Find(At<const Byte*>(unit,kUnitItem)))return UnitWriter::fractured;
+    return UnitWriter::original;
+}
 std::uint32_t RenderDevice() noexcept { return deviceTurn.load(std::memory_order_acquire); }
 
 Readback StockModelOf(const void* renderObject,const Pose& stands,const std::shared_ptr<const StockParts>& parts,std::shared_ptr<const std::vector<StockMesh>>* out) noexcept {

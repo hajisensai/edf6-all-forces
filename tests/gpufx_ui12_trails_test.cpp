@@ -105,7 +105,46 @@ void MakeParticle(FLOAT* a,UINT i){
     a[7]=((i&1)?.999f:0.f)+((i&2)?1.f:0.f);
     a[8]=angles[i&3];a[9]=i<4?.72f:.35f;
 }
+bool UploadContracts() {
+    using Ring=trails::StreamProfile::Ring;
+    using Profile=trails::StreamProfile;
+    const Ring v{1024,2048},indices{128,256},empty{};
+    CHECK(Profile::Allows(v,indices,4,40,4));
+    CHECK(Profile::Allows(v,empty,6,52,0) && !Profile::Allows(v,empty,6,40,0));
+    CHECK(!Profile::Allows(v,empty,6,52,4) && !Profile::Allows({7,2048},indices,4,40,4));
+    CHECK(!Profile::Allows({0,145},indices,4,40,4) && !Profile::Allows(v,{256,128},4,40,4));
+    CHECK(!Profile::Allows({UINT_MAX-15,UINT_MAX},indices,4,40,4) &&
+          !Profile::Allows(v,{0,6},4,40,3) && !Profile::Allows(v,indices,UINT_MAX,40,4));
+    CHECK(Profile::Allows({128,160},{8,8},4,40,4));
+    using Page=trails::UploadPage;
+    Page a;UINT at=UINT_MAX;
+    CHECK(!a.Reserve(0,0,0,at) && !a.Reserve(Page::capacity+1,0,0,at));
+    CHECK(!a.Reserve(44,0,UINT64_MAX,at) && !a.draws);
+    UINT fence=0,prior=0;
+    for(UINT i=0;i<Page::limit;++i) {
+        const UINT bytes=(i%2?52u:40u)*4+8;
+        CHECK(a.Reserve(bytes,fence,0,at) && !(at&15) && at>=prior);
+        prior=at+bytes;++fence;
+    }
+    CHECK(!a.Reserve(8,fence,fence-1,at) && a.draws==Page::limit);
+    CHECK(a.Reserve(Page::capacity,fence,fence,at) && at==0 && a.draws==1);
+    CHECK(!a.Reserve(8,fence+1,fence,at) && a.used==Page::capacity);
+    CHECK(a.Reserve(6*52,fence+1,fence+1,at) && !at && a.draws==1);
+    return true;
+}
 bool TrailContracts(){
+    CHECK(UploadContracts());
+    trails::Inputs layout;
+    CHECK(layout.Constant(0,608,0,38,38) && layout.Constant(1,64,0,4,4));
+    CHECK(!layout.Constant(0,608,0,38,38) && !layout.Constant(6,16,0,1,1));
+    CHECK(!layout.Constant(2,608,0,38,38) && !layout.Constant(2,32,1,2,2));
+    CHECK(!layout.Constant(2,32,0,1,2) && !layout.Constant(2,28,0,2,2));
+    CHECK(layout.Constant(2,96,1,5,5) && layout.cb[2].src==16 && layout.cb[2].bytes==80);
+    CHECK(layout.Tiles()==1 && !layout.Structured(0,260,0,1,260));
+    CHECK(layout.Structured(0,2048*64,0,2048,64) && !layout.Structured(1,128*260,1,128,260));
+    CHECK(!layout.Structured(1,129*260,0,129,260) && !layout.Structured(1,128*260,UINT_MAX,3,260));
+    for(UINT i=1;i<4;++i)CHECK(layout.Structured(i,128*260,0,128,260));
+    CHECK(layout.Tiles()==4 && layout.used<=trails::Inputs::tile*4);
     for(unsigned i=0;i<3;++i){
         const auto& old=stockSprite[i];const auto& next=billboardElements[i];
         CHECK(!std::strcmp(next.SemanticName,old.SemanticName) && next.SemanticIndex==old.SemanticIndex &&
@@ -198,6 +237,17 @@ bool NativeContracts(const wchar_t* path) {
         }
         return false;
     };
+    using Profile=trails::StreamProfile;
+    for(const auto& item:{std::array<UINT,3>{Profile::strip,0x66,0x118BA94C},
+                          std::array<UINT,3>{Profile::indexed,0x56,0x6BE7F834},
+                          std::array<UINT,3>{Profile::upload,0x2C0,0x032E0A52},
+                          std::array<UINT,3>{Profile::flush,Profile::flushSize,Profile::flushHash},
+                          std::array<UINT,3>{Profile::formats,8,Profile::shortIndexHash}}) {
+        std::vector<BYTE> bytes(item[1]);
+        CHECK(at(item[0],bytes.data(),item[1]) && Stamp(bytes.data(),item[1])==item[2]);
+        bytes[item[1]/2]^=1;
+        CHECK(Stamp(bytes.data(),item[1])!=item[2]);
+    }
     BYTE layout[120]{},producer[0x243]{};
     CHECK(at(0x1A9F118,layout,sizeof layout) && MatchBillboardLayout(layout,nt.OptionalHeader.ImageBase));
     CHECK(at(0x1155ACC,producer,sizeof producer) && Stamp(producer,sizeof producer)==0xE783F275);
@@ -403,10 +453,87 @@ struct Fixture {
         const auto& vsCode=m.code[1].vs;
         HR(d->CreateInputLayout(swappedSprite,3,vsCode.data,vsCode.bytes,&wrongLayout));
         dc->IASetInputLayout(wrongLayout.Get());
-        CHECK(renderer.Take(dc.Get(),m.code[1],t,true,e));
+        const bool spriteTaken=renderer.Take(dc.Get(),m.code[1],t,true,e);
+        if(!spriteTaken)std::printf("BC7 coverage takeover failed at %s hr=%08lX\n",e.failure?e.failure:"idle",e.hr);
+        CHECK(spriteTaken);
         CHECK(e.proof && !e.Accepted() && !e.changed && e.drawn &&
               e.extra==e.drawn && e.different==e.drawn && !e.missing && !e.published);
         CHECK(renderer.Reset());
+        return true;
+    }
+    bool Bypass(const Material& m) {
+        TrailEvidence e{};
+        const Permit active{[](UINT64 s) noexcept {return s==1;},1};
+        Begin(0,0,false,false,false,true);
+        CHECK(!renderer.BeforeUpload(dc.Get(),m.code[0],t,e,active));
+        CHECK(!e.bypassed && !e.submitted && !e.consumed && !e.proof);
+        CHECK(renderer.Take(dc.Get(),m.code[0],t,true,e,active) && e.Accepted());
+        std::vector<BYTE> native,reference;
+        for(UINT phase=1;phase<=12;++phase) {
+            Begin(0,phase%3,false,false,false,false);
+            // Deliberately bind neither ring. A direct candidate must use
+            // the verified CPU geometry and must not update the host's IA.
+            ID3D11Buffer* none=nullptr;const UINT zero=0;
+            dc->IASetVertexBuffers(0,1,&none,&zero,&zero);
+            dc->IASetIndexBuffer(nullptr,DXGI_FORMAT_R16_UINT,0);
+            if(phase==1) {
+                CHECK(!renderer.BeforeUpload(dc.Get(),m.code[0],t,e,{active.allowed,2}));
+                CHECK(!e.consumed && !e.submitted && !e.bypassed);
+                dc->OMSetDepthStencilState(states[1].Get(),0);
+                CHECK(!renderer.BeforeUpload(dc.Get(),m.code[0],t,e,active));
+                CHECK(!e.consumed && !e.submitted && !e.bypassed);
+                dc->OMSetDepthStencilState(states[0].Get(),0);
+            }
+            CHECK(renderer.BeforeUpload(dc.Get(),m.code[0],t,e,active));
+            CHECK(e.published && e.bypassed && e.consumed && e.direct && !e.proof);
+            ComPtr<ID3D11Buffer> retained;UINT stride=0,offset=0;
+            dc->IAGetVertexBuffers(0,1,&retained,&stride,&offset);CHECK(!retained);
+        }
+        CHECK(Read(native));
+        for(UINT phase=0;phase<=12;++phase) {
+            Begin(0,phase%3,false,false,false,!phase);dc->Draw(t.count,0);
+        }
+        CHECK(Read(reference));CHECK(native==reference && renderer.Reset());
+        std::puts("trails direct CPU geometry, unchanged IA, revocation and read-only depth passed");
+        return true;
+    }
+    bool Immutable(const Pair& code) {
+        D3D11_TEXTURE2D_DESC shape{};albedo[3]->GetDesc(&shape);
+        CHECK(shape.MipLevels==7 && shape.Format==DXGI_FORMAT_BC3_UNORM);
+        shape.Usage=D3D11_USAGE_IMMUTABLE;
+        ComPtr<ID3D11ShaderResourceView> view[2];
+        for(UINT id=0;id<2;++id) {
+            D3D11_SUBRESOURCE_DATA image[7]{};
+            std::vector<BYTE> data[7];
+            for(UINT level=0;level<7;++level) {
+                const auto side=(std::max)(1u,(shape.Width>>level)/4);
+                data[level].resize(side*side*16);
+                for(UINT at=0;at<data[level].size();at+=16) {
+                    auto* v=data[level].data()+at;
+                    v[0]=BYTE(235-id*41);v[8]=BYTE(47+level);v[9]=BYTE(81+id*142);
+                }
+                image[level]={data[level].data(),side*16,0};
+            }
+            Texture tx;
+            HR(d->CreateTexture2D(&shape,image,&tx));
+            HR(d->CreateShaderResourceView(tx.Get(),nullptr,&view[id]));
+        }
+        std::vector<BYTE> a,b;
+        for(UINT original=0;original<2;++original) {
+            for(UINT phase=0;phase<5;++phase) {
+                Begin(3,phase,true,false,true,!phase);
+                if(phase!=3)dc->PSSetShaderResources(0,1,view[phase>=2].GetAddressOf());
+                if(original)dc->DrawIndexed(t.elements,0,0);
+                else {
+                    TrailEvidence e;
+                    CHECK(renderer.Take(dc.Get(),code,t,true,e) && e.published && !e.proof);
+                    CHECK(e.cached==(phase==1) && e.decodeDispatches==(phase==1?0u:1u));
+                }
+            }
+            CHECK(Read(original?b:a));
+        }
+        CHECK(a==b);
+        std::puts("trails BC immutable reuse, same-shape replacement and mutable refresh passed");
         return true;
     }
     bool Exercise(const Material& m) {
@@ -424,6 +551,7 @@ struct Fixture {
             CHECK(ran && e.proof && e.consumed && e.different && !e.published && renderer.Reset());
         }
         CHECK(CoverageFaults(m));
+        if(shared)CHECK(Bypass(m));
         for(UINT step=0;step<6;++step) {
             const UINT k=step==5?1u:step;
             const bool indexed=k!=0,particle=k==2 || k==4 || step==5,alpha=k>=2;
@@ -451,6 +579,7 @@ struct Fixture {
             }
             CHECK(Read(reference));CHECK(native==reference);
         }
+        CHECK(Immutable(m.code[0]));
         Begin(0,1,false,false,false,true);
         const Permit expired{[](UINT64) noexcept {return false;},0};
         CHECK(!renderer.Take(dc.Get(),m.code[0],t,true,e,expired));
@@ -467,6 +596,7 @@ struct Fixture {
         return true;
     }
 };
+#include "gpufx_ui12_trails_lit.inc"
 template<class M,class I> bool Validate(I* queue) {
     CHECK(queue && !queue->GetNumMessagesDiscardedByMessageCountLimit());
     unsigned issues=0;
@@ -502,6 +632,10 @@ bool Run(const wchar_t* path,bool debug) {
         Fixture f;
         CHECK(f.Init(device.Get(),dc.Get(),material,i!=0));
         CHECK(f.Exercise(material));
+        if(material.image)for(unsigned profile=0;profile<2;++profile) {
+            LitFixture lit;
+            CHECK(lit.Init(f,material,profile) && lit.CheckDraws(f));
+        }
     }
     dc->ClearState();dc->Flush();
     if(debug) {
@@ -512,6 +646,7 @@ bool Run(const wchar_t* path,bool debug) {
 }
 } // namespace
 int wmain(int argc,wchar_t** argv) {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     if(!MaterialRedirects() || !TrailContracts())return 1;
     if(argc>=2 && !std::wcscmp(argv[1],L"--contracts")) {
         if(argc==2)return 0;

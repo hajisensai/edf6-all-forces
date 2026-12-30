@@ -4,19 +4,39 @@
 // Unknown, non-finite or near-plane-crossing bounds expand to full-screen.
 // Transparent and fully clipped strips still get a real draw.
 static_assert(limit==384 && pitch==1536 && band==256);
-constexpr UINT planWidth=128,planRows=46,planBytes=planWidth*4;
+// Header rows contain the counters and compact D3D11 indirect dispatch
+// and draw args for up to 32 bands. Each band then owns its bitset,
+// commands, and the ordered list of occupied 16x16 cells.
+constexpr UINT planWidth=128,headerRows=3,controlRows=46,cellRows=64;
+constexpr UINT planRows=controlRows+cellRows,planBytes=planWidth*4;
+static_assert(planWidth*cellRows==512*16 && planWidth==32*4 && planRows==110);
 constexpr UINT commandWords=14,maskRows=4;
-static_assert(planBytes%512==0 && commandWords*limit==(planRows-maskRows)*planWidth);
+// Text keeps each draw's independent constants in the first 64 rows.
+// The rest of the same buffer holds the variable-length 28-byte streams.
+constexpr UINT maxText=64,textStart=maxText*pitch,textLimit=(limit*pitch-textStart)/28;
+struct TextRange {UINT offset,count,pad[2];};
+static_assert(sizeof(TextRange)==16 && textStart==98304 && (textStart%16)==0);
+static_assert(planBytes%512==0 && commandWords*limit==(controlRows-maskRows)*planWidth);
 constexpr char planShader[]=R"(
 ByteAddressBuffer source:register(t0);
 RWTexture2D<uint> plan:register(u0);
 cbuffer Parameters:register(b0) {
- uint width,height,jobs,pad;
+ uint width,height,jobs,kind;
  uint2 address,unused;
  float4 viewport;
  int4 clipRect;
 }
-groupshared uint present[384],bits[512],broad[384];
+cbuffer TextRuns:register(b1){uint4 ranges[64];}
+groupshared uint present[384],bits[512],broad[384],prefix[512];
+void streamInfo(uint id,out uint at,out uint vertices,out uint stride) {
+ if(kind==2){uint2 slice=ranges[min(id,63u)].xy;at=slice.x;vertices=slice.y;stride=28;}
+ else {
+  bool marker=kind==1;
+  at=id*1536+1280;
+  vertices=(marker && (id&1))?2:4;
+  stride=(marker && !(id&1))?20:12;
+ }
+}
 float4 read4(uint p){return asfloat(source.Load4(p));}
 float3 transform(float4 p,float4 x,float4 y,float4 z){return float3(dot(p,x),dot(p,y),dot(p,z));}
 // Propagate absolute dot-product magnitudes through all three transforms.
@@ -27,8 +47,12 @@ bool project(uint row,out float4 bounds) {
  float4 view0=read4(origin),view1=read4(origin+16),view2=read4(origin+32);
  float4 proj0=read4(origin+128),proj1=read4(origin+144),projW=read4(origin+176);
  bounds=float4(1e10,1e10,-1e10,-1e10);
- [unroll]for(uint i=0;i<4;++i) {
-  float4 position4=float4(asfloat(source.Load3(origin+1280+12*i)),1);
+ // Textured radar quads use the very same clip-space transform as
+ // solid strips. Each marker's second draw is a two-vertex native line.
+ uint at,vertices,stride;
+ streamInfo(row,at,vertices,stride);
+ [loop]for(uint i=0;i<vertices;++i) {
+  float4 position4=float4(asfloat(source.Load3(at+stride*i)),1);
   float4 world=float4(transform(position4,world0,world1,world2),1);
   float4 view=float4(transform(world,view0,view1,view2),1);
   float3 projected=transform(view,proj0,proj1,projW);
@@ -53,7 +77,7 @@ void storeAddress(uint idx,uint offset){
 }
 [numthreads(384,1,1)] void main(uint thread:SV_GroupIndex,uint3 group:SV_GroupID) {
  uint band=group.x,y=band*256,bottom=min(height,y+256);
- uint base=(1+band*46)*128;
+ uint base=(3+band*110)*128;
  for(uint i=thread;i<512;i+=384)bits[i]=0;
  GroupMemoryBarrierWithGroupSync();
  bool active=false,full=false;
@@ -84,17 +108,35 @@ void storeAddress(uint idx,uint offset){
    if(present[k]){present[k]=count++;uncertain+=broad[k];}
    else present[k]=0xffffffff;
   }
-  for(uint x=0;x<((width+15)>>4);++x)occupied+=countbits(bits[x]);
+  for(uint x=0;x<((width+15)>>4);++x){prefix[x]=occupied;occupied+=countbits(bits[x]);}
+  // Zero occupied cells => no bridge threads or return primitives.
+  uint di=128+band*4,draw=256+band*4;
+  storeWord(di,occupied);storeWord(di+1,1);storeWord(di+2,1);storeWord(di+3,0);
+  storeWord(draw,6);storeWord(draw+1,occupied);storeWord(draw+2,0);storeWord(draw+3,0);
   storeWord(band*4,count);storeWord(band*4+1,occupied);
   storeWord(band*4+2,uncertain);storeWord(band*4+3,jobs);
  }
  GroupMemoryBarrierWithGroupSync();
- for(uint j=thread;j<512;j+=384)storeWord(base+j,bits[j]);
- if(thread>=jobs || present[thread]==0xffffffff)return;
- uint idx=base+512+present[thread]*14,row=thread*1536;
+ for(uint j=thread;j<512;j+=384) {
+  uint v=bits[j];storeWord(base+j,v);
+  if(v) {
+   uint dst=base+46*128+prefix[j];
+   while(v) {
+    storeWord(dst++,j|(firstbitlow(v)<<9));
+    v&=v-1;
+   }
+  }
+ }
+ bool radar=kind==1;
+ if(thread>=jobs || (!radar && !active))return;
+ // Solid runs compact into one indirect stream. Mixed runs keep their
+ // original PSO/texture at each slot. An inactive slot submits no draw.
+ uint idx=base+512+(radar?thread:present[thread])*14,row=thread*1536;
+ uint at,vertices,stride;
+ streamInfo(thread,at,vertices,stride);
  storeAddress(idx,row);storeAddress(idx+2,row+768);storeAddress(idx+4,row+1024);
- storeAddress(idx+6,row+1280);storeWord(idx+8,48);storeWord(idx+9,12);
- storeWord(idx+10,4);storeWord(idx+11,1);storeWord(idx+12,0);storeWord(idx+13,0);
+ storeAddress(idx+6,at);storeWord(idx+8,vertices*stride);storeWord(idx+9,stride);
+ storeWord(idx+10,vertices);storeWord(idx+11,active?1:0);storeWord(idx+12,0);storeWord(idx+13,0);
 })";
 constexpr char sparseImport[]=R"(
 Texture2D<uint4> payload:register(t0);
@@ -124,8 +166,29 @@ Texture2D<uint> plan:register(t1);
 float4 main(float4 pos:SV_Position,uint sampleId:SV_SampleIndex):SV_Target {
  uint2 p=uint2(pos.xy);
  uint column=p.x>>4,band=p.y>>8;
- uint selected=plan.Load(int3(column&127,1+band*46+(column>>7),0));
+ uint selected=plan.Load(int3(column&127,3+band*110+(column>>7),0));
  if(!(selected&(1u<<((p.y&255)>>4))))discard;
  uint q=payload.Load(int3(p.x*2+(sampleId>>2),p.y&255,0))[sampleId&3];
  return float4(q&255,(q>>8)&255,(q>>16)&255,q>>24)/255.0;
+})";
+
+// Both transports draw exactly the same cell set. For the RGBA packing
+// pass a viewport twice as wide covers the two words per screen pixel.
+constexpr char cellVertex[]=R"(
+#ifdef HOST
+Texture2D<uint> plan:register(t0);
+cbuffer Slice:register(b0){uint row,width,height,padding;}
+#else
+ByteAddressBuffer columns:register(t1);
+cbuffer Extent:register(b3){uint width,height;}
+#endif
+float4 main(uint i:SV_VertexID,uint n:SV_InstanceID):SV_Position {
+#ifdef HOST
+ uint cell=plan.Load(int3(n&127,3+(row>>8)*110+46+(n>>7),0));
+#else
+ uint cell=columns.Load(46*512+n*4);
+#endif
+ uint2 corner=uint2(i==1||i==3||i==4,i==2||i==4||i==5);
+ uint2 px=min((uint2(cell&511,cell>>9)+corner)*16,uint2(width,height));
+ return float4(float2(px)/float2(width,height)*float2(2,-2)+float2(-1,1),0,1);
 })";

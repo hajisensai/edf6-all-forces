@@ -1,3 +1,4 @@
+#include "../render_transfer11.h"
 #include "gpufx_ao12.h"
 #include "gpufx_retire12.h"
 #include "gpufx_ao12_axis.h"
@@ -194,7 +195,7 @@ struct Proof {
             for(UINT y=0;y<s.sh;y+=stripe) {
                 if(!f.Current())return Fail(s,"session",E_ABORT);
                 const D3D11_BOX box{0,y,0,s.sw,(std::min)(s.sh,y+stripe),1};
-                for(UINT j=0;j<3;++j)dc->CopySubresourceRegion(image.rows[j].Get(),0,0,0,0,src[j],0,&box);
+                for(UINT j=0;j<3;++j)crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopySubresourceRegion(image.rows[j].Get(),0,0,0,0,src[j],0,&box);
                 D3D11_MAPPED_SUBRESOURCE m[3]{};
                 for(UINT j=0;j<3;++j) {
                     const auto hr=dc->Map(image.rows[j].Get(),0,D3D11_MAP_READ,0,&m[j]);
@@ -257,7 +258,7 @@ struct Renderer::Impl {
     ~Impl() noexcept {
         if(serial && done->GetCompletedValue()<serial && SUCCEEDED(graphics->GetDeviceRemovedReason()) &&
            SUCCEEDED(device->GetDeviceRemovedReason())) {
-            dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
         }
         if(mapped)constants->Unmap(0,nullptr);
     }
@@ -311,9 +312,6 @@ struct Renderer::Impl {
     }
     bool Init(ID3D11DeviceContext* context,const Frame& f,Stats& s) noexcept {
         owner=context;w=s.w;h=s.h;sw=s.sw;sh=s.sh;
-        const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
-        if(!create)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> parent;
@@ -331,9 +329,7 @@ struct Renderer::Impl {
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         AO_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        AO_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC command{};command.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        AO_HR(device->CreateCommandQueue(&command,IID_PPV_ARGS(&queue)),"queue");
+        AO_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         for(UINT i=0;i<kTextures;++i)if(!Target(i,s))return false;
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
@@ -521,15 +517,15 @@ struct Renderer::Impl {
         if(!f.plan.Clear()) {
             // Read the original D32's R32_FLOAT view through a regular
             // host copy. The original DSV is never written on DX12.
-            dc->CopyResource(images[0].host.Get(),f.textures[0]);++s.copies11;
+            crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(images[0].host.Get(),f.textures[0]);++s.copies11;
         }
         for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
-            if(proof)dc->CopyResource(proof->images[i].before.Get(),f.textures[i]);
-            dc->CopyResource(images[i].host.Get(),f.textures[i]);++s.copies11;
+            if(proof)crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(proof->images[i].before.Get(),f.textures[i]);
+            crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(images[i].host.Get(),f.textures[i]);++s.copies11;
         }
         const auto next=serial+1;
-        AO_HR(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();
+        AO_HR(crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).Flush();
         AO_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;
         s.issued=true;
@@ -543,7 +539,7 @@ struct Renderer::Impl {
         }
         p.complete=serial=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
@@ -551,10 +547,10 @@ struct Renderer::Impl {
         if(!f.Current())return Fail(s,"session",E_ABORT);
         // No host target changes before the whole list has been accepted.
         for(UINT i=1;i<kTextures;++i)if(f.plan.Writes(i)) {
-            dc->CopyResource(f.textures[i],images[i].host.Get());++s.copies11;s.copies12+=2;
+            crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(f.textures[i],images[i].host.Get());++s.copies11;s.copies12+=2;
             if(proof) {
-                dc->CopyResource(proof->images[i].trial.Get(),f.textures[i]);
-                dc->CopyResource(f.textures[i],proof->images[i].before.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(proof->images[i].trial.Get(),f.textures[i]);
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(f.textures[i],proof->images[i].before.Get());
             }
         }
         s.dispatches=f.plan.count;
@@ -582,8 +578,8 @@ struct Renderer::Impl {
                 AO_HR(graphics->CreateTexture2D(&d,nullptr,&trial[i]),"trace trial");
                 AO_HR(graphics->CreateUnorderedAccessView(stock[i].Get(),nullptr,&writes[i]),"trace UAV");
                 isolatedFrame.textures[i]=trial[i].Get();
-                dc->CopyResource(stock[i].Get(),proof.images[i].before.Get());
-                dc->CopyResource(trial[i].Get(),proof.images[i].before.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(stock[i].Get(),proof.images[i].before.Get());
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(trial[i].Get(),proof.images[i].before.Get());
             } else stock[i]=original.textures[i];
             D3D11_SHADER_RESOURCE_VIEW_DESC view{};view.Format=formats[i];
             view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;view.Texture2D.MipLevels=1;
@@ -599,8 +595,8 @@ struct Renderer::Impl {
             for(UINT y=0;y<sh;y+=stripe) {
                 if(!original.Current())return Fail(s,"session",E_ABORT);
                 const D3D11_BOX region{0,y,0,sw,(std::min)(y+stripe,sh),1};
-                dc->CopySubresourceRegion(row[0].Get(),0,0,0,0,a,0,&region);
-                dc->CopySubresourceRegion(row[1].Get(),0,0,0,0,b,0,&region);
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopySubresourceRegion(row[0].Get(),0,0,0,0,a,0,&region);
+                crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopySubresourceRegion(row[1].Get(),0,0,0,0,b,0,&region);
                 D3D11_MAPPED_SUBRESOURCE p{},q{};
                 AO_HR(dc->Map(row[0].Get(),0,D3D11_MAP_READ,0,&p),"trace first map");
                 const auto hr=dc->Map(row[1].Get(),0,D3D11_MAP_READ,0,&q);
@@ -618,7 +614,7 @@ struct Renderer::Impl {
             if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"trace in flight",DXGI_ERROR_WAS_STILL_DRAWING);
             if(!Record(slot,isolatedFrame,key,s,step)){packets[slot]=Slot{};return false;}
             if(!Submit(slot,isolatedFrame,nullptr,s))return false;
-            coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
+            coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof12);
             const auto k=original.plan.At(step);
             const UINT index=unsigned(k);
             const auto& b=bindings[index];
@@ -636,7 +632,7 @@ struct Renderer::Impl {
                 dc->CSSetUnorderedAccessViews(0,1,writes[dst].GetAddressOf(),nullptr);
                 const auto group=original.plan.groups[index];
                 dc->Dispatch(group.x,group.y,1);
-                coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
+                coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof11);
             }
             if(!compare(dst,stock[dst].Get(),trial[dst].Get(),report.isolated[step]))return false;
             ++report.traced;
@@ -646,17 +642,17 @@ struct Renderer::Impl {
                 const UINT axis=k==Kernel::alongX?0u:1u;
                 for(auto mode:{Bind::table,Bind::immediate}) {
                     if(!original.Current())return Fail(s,"session",E_ABORT);
-                    dc->CopyResource(trial[dst].Get(),proof.images[dst].before.Get());
+                    crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(trial[dst].Get(),proof.images[dst].before.Get());
                     if(done->GetCompletedValue()<packets[slot].complete)return Fail(s,"binding in flight");
                     if(!Record(slot,isolatedFrame,key,s,step,mode)){packets[slot]=Slot{};return false;}
                     if(!Submit(slot,isolatedFrame,nullptr,s))return false;
-                    coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
+                    coverage::Count(coverage::Channel::ambient_occlusion,coverage::Op::Dispatch,coverage::Path::Proof12);
                     auto& change=mode==Bind::table?report.table[axis]:report.immediate[axis];
                     if(!compare(dst,stock[dst].Get(),trial[dst].Get(),change))return false;
                 }
                 ++report.axisTrials;
             }
-            dc->CopyResource(trial[dst].Get(),stock[dst].Get());
+            crew::coverage::Host11(crew::coverage::HostStage::occlusion,dc).CopyResource(trial[dst].Get(),stock[dst].Get());
         }
         for(UINT i=1;i<kTextures;++i)if(original.plan.Writes(i))
             if(!compare(i,original.textures[i],stock[i].Get(),report.stock[i]))return false;

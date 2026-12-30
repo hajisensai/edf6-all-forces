@@ -188,12 +188,16 @@ void STDMETHODCALLTYPE Indexed(ID3D11DeviceContext* dc,UINT n,UINT start,INT bas
     coverage::Count(indexedSite+3,coverage::Op::DrawIndexed,coverage::Path::Game11);
 }
 bool InstallIndexed() noexcept {
+    // A partial trail installation may already own this call site. The
+    // second subscriber must share the exact same terminal, not patch it.
+    static bool installed=false;
+    if(installed)return true;
     constexpr Byte expected[]={0x48,0x8B,0x01,0xFF,0x50,0x60};
     Byte thunk[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto fn=reinterpret_cast<std::uintptr_t>(&Indexed);
     std::memcpy(thunk+2,&fn,sizeof(fn));
     const bool hooked=edf::RedirectToCode(image+indexedSite,expected,sizeof(expected),thunk,sizeof(thunk))!=nullptr;
-    if(hooked)coverage::Owner(indexedSite+3);
+    if(hooked){coverage::Owner(indexedSite+3);installed=true;}
     return hooked;
 }
 } // namespace survey

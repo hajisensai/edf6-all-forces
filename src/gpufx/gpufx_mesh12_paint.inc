@@ -90,8 +90,8 @@
         }
         if(proof) {
             Scope scope(dc.Get(),isolated.Get());
-            for(UINT i=0;i<7;++i)dc->CopyResource(destinations.candidate[i].Get(),destinations.real[i].Get());
-            dc->CopyResource(destinations.before.Get(),destinations.real[0].Get());
+            for(UINT i=0;i<7;++i)crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(destinations.candidate[i].Get(),destinations.real[i].Get());
+            crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(destinations.before.Get(),destinations.real[0].Get());
         }
         destinations.bound=true;return true;
     }
@@ -133,7 +133,7 @@
             for(UINT top=0;top<target.height;top+=d.Height) {
                 const UINT rows=(std::min)(d.Height,target.height-top);
                 const D3D11_BOX area{0,top,0,d.Width,top+rows,1};
-                for(UINT j=0;j<count;++j)dc->CopySubresourceRegion(copies[j].Get(),0,0,0,0,inputs[j],0,&area);
+                for(UINT j=0;j<count;++j)crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopySubresourceRegion(copies[j].Get(),0,0,0,0,inputs[j],0,&area);
                 D3D11_MAPPED_SUBRESOURCE maps[4]{};
                 for(UINT j=0;j<count;++j) {
                     const auto hr=dc->Map(copies[j].Get(),0,D3D11_MAP_READ,0,&maps[j]);

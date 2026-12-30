@@ -29,6 +29,48 @@ LOG = '\n'.join(['STREAMWORLD footprint NW_DANTI01 kind=1 full=0 region=(-120.0,
                  'SWPROP table NW_DANTI01 templates=15 buckets=0 props=0 fars=0 (on=1 near=300 tick_us=800)'])
 
 
+class RenderAssetReceipt(unittest.TestCase):
+    def test_private_assets_keep_install_and_same_district(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            game=root/'Mods'
+            fixture=root/'session'
+            name='MAP/EDF6BLD_SHINJUKU_far_m1_0.RAB'
+            src=fixture/name
+            prior=game/name
+            for file,data in ((src,b'matching-test-resource'),(prior,b'current-install')):
+                file.parent.mkdir(parents=True)
+                file.write_bytes(data)
+            path=fixture/'stage.json'
+            row=dict(dest=name,source=str(src),sha256=tour.digest(src),before_sha256=tour.digest(prior),
+                     size=src.stat().st_size)
+            def stage(rows,output,location='AF_PLACE_SHINJUKU'):
+                path.write_text(json.dumps(rows),encoding='utf8')
+                return tour.stage_render_assets(path,game,[dict(map=location)],output)
+            files=[]
+            proof=stage([row],files)
+            self.assertFalse(proof['active'])
+            self.assertFalse(proof['restored'])
+            self.assertEqual(proof['files'],{name:row['sha256']})
+            self.assertEqual(files,[str(src)+'='+name])
+            for invalid in (dict(dest='MAP/../Plugins/x.dll'),dict(dest='MAP/EDF6BLD_SHINJUKU_0_1.MAC'),
+                            dict(source=str(prior)),dict(size=2),dict(sha256='bad'),dict(before_sha256='bad')):
+                pending=[]
+                with self.assertRaises((ValueError,FileNotFoundError)):
+                    stage([dict(row,**invalid)],pending)
+                self.assertFalse(pending)
+            for rows,district in (([row,row],'AF_PLACE_SHINJUKU'),([row],'AF_PLACE_TAMA')):
+                pending=[]
+                with self.assertRaises(ValueError):
+                    stage(rows,pending,district)
+                self.assertFalse(pending)
+            with self.assertRaises(ValueError):
+                stage([row],files)
+            self.assertEqual(prior.read_bytes(),b'current-install')
+
+
 class AirEvidence(unittest.TestCase):
     def test_measured_rooms_and_flow_are_distinct(self):
         from atmosphere_run import summary

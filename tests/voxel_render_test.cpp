@@ -225,10 +225,15 @@ void MakeImage() {
     crew::image=static_cast<Byte*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     CHECK(crew::image);
 }
+void __fastcall InstanceVisit(Byte*,Byte*,std::uint32_t,std::uint32_t,std::uint8_t,void*) {}
+void DrainVisit() noexcept {}
 void TestInstall() {
     MakeImage();
     Byte* const im=crew::image;
     FillForTest(im);
+    CHECK(!RegisterInstanceDraw(nullptr,DrainVisit) && !RegisterInstanceDraw(InstanceVisit,nullptr));
+    CHECK(RegisterInstanceDraw(InstanceVisit,DrainVisit));
+    CHECK(!RegisterInstanceDraw(InstanceVisit,DrainVisit) && !InstanceDrawReady());
     void** const slot=reinterpret_cast<void**>(im+0x176B9F8);
     const std::size_t sites[4]={0x175039,0x175F44,0x175E60,0x11A3066};
     Byte was[4][5];
@@ -244,6 +249,17 @@ void TestInstall() {
     CHECK(InstallRender() && RenderReady() && *slot!=im+0x1701D0);
     for(int i=0;i<4;++i)CHECK(im[sites[i]]==0xE8 && std::memcmp(was[i],im+sites[i],5));
     CHECK(InstallRender());                              // twice is once
+    CHECK(InstanceDrawReady() && !RegisterInstanceDraw(InstanceVisit,DrainVisit));
+    Byte unit[0x38]{};
+    const void* const table=im+0x176B9F0;
+    const auto writer=*slot;
+    CHECK(InspectUnitWriter(table,writer,unit)==UnitWriter::original);
+    CHECK(InspectUnitWriter(im+0x178FCC0,writer,unit)==UnitWriter::foreign);
+    CHECK(InspectUnitWriter(table,im+0x1701D0,unit)==UnitWriter::foreign);
+    CHECK(InspectUnitWriter(table,writer,nullptr)==UnitWriter::foreign);
+    *slot=im+0x1701D0;
+    CHECK(InspectUnitWriter(table,writer,unit)==UnitWriter::foreign);
+    *slot=writer;
 }
 
 constexpr int kSide=256,kWorkers=4;
@@ -319,6 +335,13 @@ void __fastcall StockMeshDraw(Byte* object,Byte* ctx,std::uint32_t flags,std::ui
     }
     if(last)Put<std::int64_t>(last,8,0);
 }
+std::atomic<unsigned> visitedStock{0},drainedStock{0};
+void __fastcall WrappedMesh(Byte* object,Byte* ctx,std::uint32_t flags,std::uint32_t instances,
+                            std::uint8_t shadow,void* last) {
+    visitedStock.fetch_add(1,std::memory_order_relaxed);
+    StockMeshDraw(object,ctx,flags,instances,shadow,last);
+}
+void FlushOrdinary() noexcept {drainedStock.fetch_add(1,std::memory_order_relaxed);}
 void __fastcall StockPose(Byte* unit,Byte* resource,int bones,float* out) {
     const Byte* const item=At<const Byte*>(unit,0x28);
     float q[4]={0,0,0,1};
@@ -613,6 +636,7 @@ DrawBody Body(BodyId id,std::shared_ptr<const SurfaceDraws> d,const Place& at={}
 
 void TestDraw() {
     MakeImage();
+    CHECK(RegisterInstanceDraw(&WrappedMesh,&FlushOrdinary));
     std::vector<Worker> w(kWorkers);
     if(!MakeGpu(w)){CHECK(!"a device");return;}
     Hook();
@@ -620,6 +644,8 @@ void TestDraw() {
     city.Lists();
     Frame(w,city);
     const auto stock=w[0].picture;
+    const auto ordinary=visitedStock.load();
+    CHECK(ordinary && ordinary==unsigned(drawnCalls.load()) && drainedStock.load()==0);
     std::printf("the stock: %d of wall, %d of roof\n",Coloured(stock,64),Coloured(stock,128));
     CHECK(Coloured(stock,64)>1500 && Coloured(stock,128)>500);
     for(const auto& x:w)CHECK(!Different(x.picture,stock));
@@ -701,8 +727,14 @@ void TestDraw() {
     const auto whole=f.surface->Shown();
     PublishDraws(Table(city,{Body(kStanding,whole)}));
     hooks.seam(nullptr);
+    const auto beforeDamage=visitedStock.load();
+    CHECK(!drainedStock.load());
     Frame(w,city);
     Counts c=LastFrame();
+    // Unchanged parts still pass through the observer, but a group with
+    // a hidden pose and any reconstructed geometry bypass the observer.
+    CHECK(visitedStock.load()-beforeDamage<ordinary);
+    CHECK(drainedStock.load()>=unsigned(kWorkers) && drainedStock.load()<=c.hidden);
     for(const auto& x:w)CHECK(Different(x.picture,stock)<=12);       // an edge's pixel may round the other way
     CHECK(c.hidden==2*kWorkers && c.redrawn==c.hidden && c.ranges>0 && c.Good() && RenderReady());
     CHECK(!wrongBindings);

@@ -189,7 +189,7 @@ std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
 std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optLights{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false},optPunch{false};
 std::atomic<int> optRayMode{0};
-std::atomic<bool> optNativeCloud{false},optNativeScars{false},optNativeRayPack{false};
+std::atomic<bool> optNativeCloud{false},optNativeScars{false},optNativeRayPack{false},optNativeAir{false};
 float publishedWetness=0;
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
@@ -1392,6 +1392,7 @@ void PublishOptions() noexcept {
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
     optNativeCloud.store(c.enabled && c.gpuFx && c.nativeCloud12 && !c.frameD3D12,std::memory_order_relaxed);
+    optNativeAir.store(c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
     optNativeRayPack.store(c.nativeRayPack12 && c.nativePost12 && c.nativePostShared12,std::memory_order_relaxed);
     optNativeScars.store(c.nativeScars12 && c.nativePost12 && c.nativeField12 && c.nativePostShared12,std::memory_order_relaxed);
     optRayMode.store(c.enabled && c.gpuFx ? c.gpuFxRayTracing : 0,std::memory_order_relaxed);
@@ -2895,7 +2896,8 @@ bool Install() noexcept {
             InstallNativeMarks12(true);
         if(Cfg().enabled)InstallNativeField12(Cfg().debug && Cfg().gpuFxProbe,Cfg().nativeField12,Cfg().nativeFieldShadow12,Cfg().nativePostShared12,Cfg().nativeFieldMulti12,Cfg().nativeFieldColor12,
             Cfg().nativeMesh12,Cfg().nativeInterface12,
-            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12);
+            Cfg().nativePlant12 || (Cfg().nativeMarks12 && Cfg().nativeDecal12),Cfg().nativeHud12,Cfg().nativeTrails12,
+            Cfg().nativeInstance12);
         if(Cfg().enabled && Cfg().nativePost12 && !InstallNativePost12(true,Cfg().nativePostShared12))
             Log("RENDER DX12 post disabled: native post entry or shader contract differs");
         if(Cfg().enabled && Cfg().nativeLayer12 && !InstallNativeLayer12(true))
@@ -2944,16 +2946,16 @@ void Tick() noexcept {
     const bool wantCompute=compute12::Requested(sessionConfig.debug,sessionConfig.nativeCompute12);
     const bool offline=!sceneReleased && sessionConfig.enabled && (sessionConfig.nativeLayer12 || sessionConfig.nativeAO12 ||
         sessionConfig.nativeLighting12 || sessionConfig.nativeFXAA12 || sessionConfig.nativeSky12 || sessionConfig.nativeCluster12 ||
-        sessionConfig.nativeMesh12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
-        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 ||
+        sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || sessionConfig.nativeInterface12 || sessionConfig.nativeLeaf12 || sessionConfig.nativeDecal12 || cpuTrace ||
+        wantCompute || sessionConfig.nativePlant12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 ||
         (sessionConfig.debug && sessionConfig.gpuFxProbe)) && ConfirmedOfflineSession();
     const bool debugSession=offline && cpuTrace;
     coverageOffline.store(debugSession,std::memory_order_release);
     coverage::Tick(debugSession);
     compute12::SetOffline(wantCompute && offline);
     const bool debugDraw=sessionConfig.debug && sessionConfig.gpuFxProbe;
-    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || debugDraw) && offline);
-    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || debugDraw) && offline);
+    SetNativeMesh12Offline((sessionConfig.nativeMesh12 || sessionConfig.nativeInstance12 || debugDraw) && offline);
+    ui12::SetOffline((sessionConfig.nativeInterface12 || sessionConfig.nativeHud12 || sessionConfig.nativeTrails12 || debugDraw) && offline);
     SetNativeSky12Offline(sessionConfig.nativeSky12 && offline);
     SetNativeLeaf12Offline(sessionConfig.nativeLeaf12 && sessionConfig.gpuFx && offline);
     SetNativePlant12Offline(sessionConfig.nativePlant12 && offline);
@@ -3379,6 +3381,7 @@ void PackNative() {
 }
 
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
+    lighting12::EndShadowView();
     EndContinuousLaserView();
     // An early exit (including an exception during shape staging) revokes this
     // viewport's proof. Other particle batches can succeed without the beam.
@@ -3522,6 +3525,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.shock=renderShock;vp.shockCount=renderShockCount;vp.clock=renderSim.now;
         std::memcpy(vp.cloud,renderCloud,sizeof(renderCloud));
         vp.nativeCloud=vp.eyeIndex<2 && optNativeCloud.load(std::memory_order_relaxed);
+        vp.nativeAtmosphere=vp.nativeCloud && optNativeAir.load(std::memory_order_relaxed);
         vp.nativeRayPack=vp.nativeCloud && vp.rayMode>0 && optNativeRayPack.load(std::memory_order_relaxed);
         vp.nativeScars=vp.nativeCloud && optNativeScars.load(std::memory_order_relaxed);
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
@@ -3596,6 +3600,20 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         vp.profile=optProbe.load(std::memory_order_relaxed) && !coverage::Requested();
         if((worm::Active() || !batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.shockCount>0 || vp.haze[3]>0.0f || vp.cloud[2]!=0.f || vp.bounceCount || vp.rayMode) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
+        if(vp.nativeAtmosphere && (st.atmosphereAttempted || st.ray12Packed)) {
+            struct AirPasses {std::uint64_t requested=0,submitted=0,reused=0,forwarded=0,host=0;};
+            static thread_local AirPasses meters[2];
+            auto& meter=meters[vp.eyeIndex];
+            meter.requested+=st.atmosphereAttempted;
+            meter.submitted+=st.atmosphere12;meter.reused+=st.atmosphereHistory;
+            meter.forwarded+=st.ray12Direct;
+            meter.host+=st.atmosphereAttempted && !st.atmosphere12;
+            if(meter.requested==1 || (st.atmosphere12 && meter.submitted==1) ||
+               (st.atmosphereFailure && meter.host==1) || (st.atmosphereAttempted && !(meter.requested%300)))
+                Log("GPUFX ATMOSPHERE12 view=%u calls=%llu native=%llu history=%llu directToRays=%llu fallback=%llu last=%s",
+                    vp.eyeIndex,meter.requested,meter.submitted,meter.reused,meter.forwarded,meter.host,
+                    st.atmosphereFailure?st.atmosphereFailure:st.atmosphere12?"active":"pending");
+        }
         if(vp.nativeRayPack && (st.ray12Packed || st.ray12Failure)) {
             struct RayPackCounts {unsigned calls=0,drawn=0,failures=0;};
             static thread_local RayPackCounts packCounts[2];

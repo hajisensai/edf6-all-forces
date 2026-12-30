@@ -75,8 +75,8 @@ struct MaskCheck {
         ComPtr<ID3DDeviceContextState> previous;
         dc->SwapDeviceContextState(isolated.Get(),&previous);
         dc->ClearState();
-        dc->CopyResource(colour.Get(),c.colour.Get());
-        dc->CopyResource(z.Get(),c.depth.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(colour.Get(),c.colour.Get());
+        crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopyResource(z.Get(),c.depth.Get());
         const UINT zero[4]{};
         dc->ClearUnorderedAccessViewUint(output.Get(),zero);
         ID3D11ShaderResourceView* images[]={inputs[0].Get(),inputs[1].Get(),inputs[2].Get(),inputs[3].Get()};
@@ -84,7 +84,7 @@ struct MaskCheck {
         dc->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
         dc->Dispatch((e.width+7)/8,(e.height+7)/8,1);++e.comparisons;
         dc->ClearState();
-        dc->CopySubresourceRegion(staging.Get(),0,after*16,0,0,counts.Get(),0,nullptr);
+        crew::coverage::Host11(crew::coverage::HostStage::ui,dc).CopySubresourceRegion(staging.Get(),0,after*16,0,0,counts.Get(),0,nullptr);
         dc->SwapDeviceContextState(previous.Get(),nullptr);
     }
     bool Read(ID3D11DeviceContext4* dc,Evidence& e) noexcept {

@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import re
 
+from render_lifetime import _MAP, _RESET
+
 _STAGES = ("slots", "air", "advance", "view")
 # Minimum increment in the cumulative byte count for a nonempty comparison.
 # The view minimum includes 1024 cover/key rows, histogram, misc and args.
@@ -81,6 +83,22 @@ def review(text: str, mode: str) -> dict:
     current = None
     seen, live = set(), set()
     epoch = reads = total = mismatches = 0
+    boundary = _MAP if _MAP.search(text) else _RESET
+    scopes = []
+    before_preload = (0,0)
+
+    def close_scope():
+        if not scopes:
+            return
+        scene = scopes[-1]
+        valid = bool(seen and (mode=='proof' or live))
+        initial = scene.pop('issues')
+        scene.update(device=len(devices), epoch=epoch, verified=valid and len(problems)==initial,
+                     native_stages=[_STAGES[i] for i in sorted(live)],
+                     proof_only=[_STAGES[i] for i in sorted(seen-live)],
+                     unobserved=[s for i,s in enumerate(_STAGES) if i not in seen])
+        if not valid:
+            fail(f"GPUFX COMPUTE12 {scene['map'] or 'session'}[{scene['index']}] no confirmed {mode} activation")
 
     def fail(message):
         if len(problems) < 24:
@@ -89,6 +107,17 @@ def review(text: str, mode: str) -> dict:
     if mode not in ("native", "proof"):
         fail("expected native or proof mode")
     for line_no, line in enumerate(text.splitlines(), 1):
+        if marker := boundary.search(line):
+            if not scopes and seen:
+                fail("GPUFX COMPUTE12 work before first measured preload")
+            close_scope()
+            # Bytes and proof reads are global per device. Only authorization
+            # and active stage ownership must start afresh at a new preload.
+            before_preload = len(devices),epoch
+            seen, live = set(), set()
+            scopes.append(dict(index=len(scopes),map=marker[1] if boundary is _MAP else None,
+                               start_line=line_no,issues=len(problems)))
+            continue
         match = _ROW.search(line)
         if not match:
             continue
@@ -171,6 +200,8 @@ def review(text: str, mode: str) -> dict:
             index = _number(f["stage"], len(_STAGES)-1)
             stage = _STAGES[index]
             n = _number(f["epoch"])
+            if (len(devices),n)<=before_preload:
+                raise ValueError("compute epoch reused across preloads")
             if not n or n < epoch or n > epoch + 1:
                 raise ValueError("invalid compute epoch")
             if n != epoch:
@@ -206,22 +237,29 @@ def review(text: str, mode: str) -> dict:
         except ValueError as exc:
             fail(f"GPUFX COMPUTE12 line {line_no} {exc}")
 
+    close_scope()
     if not devices:
         fail("no initialized compute device")
     if not stages or not seen:
         fail("no stage comparison in the active epoch")
     if mode == "native" and not live:
         fail("no verified native activation in the active epoch")
-    native = [name for name in _STAGES if stages.get(name, {}).get("native")]
+    # Downstream full-pass gates consume native_stages. A union would
+    # falsely qualify two missions with complementary stage coverage.
+    native = [name for name in _STAGES if stages.get(name, {}).get("native") and
+              all(name in scope['native_stages'] for scope in scopes)]
+    for name, stage in stages.items():
+        stage.update(native=name in native, verified=all(name not in scope['unobserved'] for scope in scopes))
     latest = {(row["device"], row["stage"]): row for row in bounded}
     worst = {k: max((v[k] for v in latest.values()), default=0.0) for k in _METRICS}
     return dict(mode=mode, verified=not problems, problems=problems, installed=bool(devices),
                 physical=list(latest.values()), worst=worst,
                 changedWords=sum(v["changedWords"] for v in latest.values()),
                 changedBytes=sum(v["changedBytes"] for v in latest.values()),
-                devices=devices, restored=restored, stages=stages, native_stages=native,
-                proof_only=[name for name in _STAGES if name in stages and name not in native],
-                unobserved=[name for name in _STAGES if name not in stages],
+                devices=devices, restored=restored, stages=stages, native_stages=native, scopes=scopes,
+                proof_only=[name for name in _STAGES if name in stages and name not in native
+                            and all(name not in s['unobserved'] for s in scopes)],
+                unobserved=[name for name in _STAGES if name not in stages or any(name in s['unobserved'] for s in scopes)],
                 verifiedBytes=sum(d["bytes"] for d in devices), proofReads=sum(d["proofReads"] for d in devices),
                 fallback=len(fallbacks), fallbacks=fallbacks, mismatches=mismatches, differences=differences,
                 proofs=sum(d["proofs"] for d in devices),

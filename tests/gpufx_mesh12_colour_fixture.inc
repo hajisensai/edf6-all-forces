@@ -375,6 +375,55 @@
         while(!render.Retire() && GetTickCount64()<deadline)SwitchToThread();
         REQUIRE(render.Retire() && !render.ColourQualified());
         REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
+        if(!extra && calls==3) {
+            // Each model is independently visible. In the real frame
+            // the second model has different live camera/pose bytes.
+            // It follows the first without a clear or a second handoff.
+            Renderer::Certificate first,second,absent;
+            REQUIRE(!render.BeginVerified(dc.Get(),absent,refusal));
+            for(UINT packet=0;packet<2;++packet) {
+                Stats trial{};
+                REQUIRE(render.BeginColour(dc.Get(),true,trial));
+                for(UINT i=0;i<calls;++i) {
+                    draw(packet,i,1.f);REQUIRE(render.Capture(3,trial));
+                }
+                render.End(trial);
+                REQUIRE(trial.Exact() && trial.qualified);
+                REQUIRE(render.SaveColour(packet ? second : first) && !render.ColourQualified());
+                REQUIRE(!render.BeginColour(dc.Get(),false,refusal));
+            }
+            Renderer foreign;
+            REQUIRE(!foreign.BeginVerified(dc.Get(),first,refusal));
+            for(UINT phase=0;phase<4;++phase) {
+                Stats submitted{};
+                const bool rollback=phase==2;
+                if(phase)REQUIRE(render.BeginVerified(dc.Get(),phase==3 ? second : first,submitted));
+                for(UINT packet=0;packet<2;++packet) {
+                    if(packet && phase)REQUIRE(render.AppendVerified(phase==3 ? first : second));
+                    for(UINT i=0;i<calls;++i) {
+                        // All three orders use the same immutable mesh.
+                        // Never replay the fixture's clear on packet two.
+                        draw(packet ? 3u : 1u,packet ? 1u+(i%2) : i,1.f);
+                        if(!phase){dc->DrawIndexed(3,0,0);continue;}
+                        REQUIRE(render.Capture(3,submitted));
+                        if(!packet && !i)REQUIRE(!render.AppendVerified(second));
+                    }
+                }
+                if(phase) {
+                    render.End(submitted,rollback);
+                    REQUIRE(submitted.executed==!rollback && submitted.copiedDepth==!rollback &&
+                            submitted.replayed==rollback && submitted.draws==6 && !submitted.compared);
+                }
+                draw(5,1,1.f);dc->DrawIndexed(3,0,0);
+                std::vector<unsigned char> observed;REQUIRE(out.Read(dc.Get(),z.Get(),read.Get(),observed));
+                if(!phase)expected=observed;else REQUIRE(observed==expected);
+            }
+            const auto stop=GetTickCount64()+3000;
+            while(!render.Retire() && GetTickCount64()<stop)SwitchToThread();
+            REQUIRE(render.Retire() && !first && !second);
+            REQUIRE(!render.BeginVerified(dc.Get(),first,refusal));
+            std::puts("mesh12 adjacent sealed models, same-frame consumer, cancellation and stale receipt checks passed");
+        }
         return true;
     }
     bool PaintCorpus() {

@@ -18,8 +18,13 @@
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
 namespace crew::coverage::detail {
 unsigned calls[static_cast<unsigned>(Path::Count)]{},invalid=0;
+unsigned transfers[static_cast<unsigned>(HostOp::Count)]{};
+void HostTransfer(const void* receiver,HostStage stage,HostOp op,bool failed) noexcept {
+    if(!receiver || stage!=HostStage::compute || op>=HostOp::Count || failed){++invalid;return;}
+    ++transfers[static_cast<unsigned>(op)];
+}
 void Record(unsigned source,Op op,Path path,unsigned n) noexcept {
-    if(source || op!=Op::Dispatch || !n ||
+    if((source!=Tag(Channel::particles) && source!=Tag(Channel::weather)) || op!=Op::Dispatch || !n ||
        (path!=Path::Extra11 && path!=Path::Proof12 && path!=Path::Extra12)){++invalid;return;}
     calls[static_cast<unsigned>(path)]+=n;
 }
@@ -37,6 +42,7 @@ void StartCount() {
 #if defined(EDF_RENDER_COVERAGE) && EDF_RENDER_COVERAGE
     using namespace crew::coverage;
     std::memset(crew::coverage::detail::calls,0,sizeof(crew::coverage::detail::calls));
+    std::memset(crew::coverage::detail::transfers,0,sizeof(crew::coverage::detail::transfers));
     crew::coverage::detail::invalid=0;
     crew::coverage::detail::listening.store(true);
 #endif
@@ -46,6 +52,11 @@ void CheckCount(unsigned reference,unsigned proof,unsigned native) {
     using namespace crew::coverage;
     crew::coverage::detail::listening.store(false);
     CHECK(!crew::coverage::detail::invalid);
+    if(proof || native) {
+        const auto& transfers=crew::coverage::detail::transfers;
+        CHECK(transfers[static_cast<unsigned>(HostOp::Signal)]>0);
+        CHECK(transfers[static_cast<unsigned>(HostOp::Wait)]==transfers[static_cast<unsigned>(HostOp::Signal)]);
+    }
     CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Extra11)]==reference);
     CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Proof12)]==proof);
     CHECK(crew::coverage::detail::calls[static_cast<unsigned>(Path::Extra12)]==native);

@@ -1,5 +1,6 @@
 // The map's two LeafRenderer kernels produce 80-byte vertex records.
 // Keep the host buffer, materials, geometry shader and downstream draw.
+#include "../render_transfer11.h"
 #include "gpufx_leaf12.h"
 #include "gpufx_retire12.h"
 #include <algorithm>
@@ -187,10 +188,10 @@ struct Renderer::Impl {
         // after the D3D12 completion signal. Drain on the owning D3D11
         // context at renderer retirement, never during a regular frame.
         if(producer && SUCCEEDED(graphics->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason())) {
-            if(SUCCEEDED(dc->Signal(ready11.Get(),producer+1))) {
-                dc->Flush();ready->SetEventOnCompletion(producer+1,nullptr);
+            if(SUCCEEDED(crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Signal(ready11.Get(),producer+1))) {
+                crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Flush();ready->SetEventOnCompletion(producer+1,nullptr);
             } else if(serial && done->GetCompletedValue()<serial) {
-                dc->Flush();done->SetEventOnCompletion(serial,nullptr);
+                crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Flush();done->SetEventOnCompletion(serial,nullptr);
             }
         }
         if(mapped)constants->Unmap(0,nullptr);
@@ -252,24 +253,17 @@ struct Renderer::Impl {
         if(!GlobalMemoryStatusEx(&mem) || mem.ullAvailPageFile<UINT64(limit)*8+(128ull<<20))
             return Fail(s,"commit reserve",E_OUTOFMEMORY);
         const HMODULE runtime=post12::Runtime12();
-        const auto create=dx12::Entry<decltype(&D3D12CreateDevice)>(runtime,"D3D12CreateDevice");
         const auto serialize=dx12::Entry<decltype(&D3D12SerializeRootSignature)>(runtime,"D3D12SerializeRootSignature");
-        if(!create || !serialize)return Fail(s,"runtime",E_NOINTERFACE);
+        if(!serialize)return Fail(s,"runtime",E_NOINTERFACE);
         ComPtr<ID3D11Device> base;context->GetDevice(&base);
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> parent;
         LEAF_HR(base.As(&graphics),"device5");
         LEAF_HR(context->QueryInterface(IID_PPV_ARGS(&dc)),"context4");
-        LEAF_HR(base.As(&dxgi),"DXGI");
-        LEAF_HR(dxgi->GetAdapter(&parent),"adapter");
         const auto level=graphics->GetFeatureLevel();
         const UINT flags=graphics->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED ?
                          D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED:0;
         LEAF_HR(graphics->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),
                   nullptr,&isolated),"isolated state");
-        LEAF_HR(create(parent.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device)),"device12");
-        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
-        LEAF_HR(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"queue");
+        LEAF_HR(dx12::Hub::Acquire(base.Get(),device,queue),"shared direct queue");
         if(!Fence(ready,ready11,s) || !Fence(done,done11,s))return false;
         D3D12_DESCRIPTOR_RANGE ranges[]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,1,0,0},
                                          {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,5}};
@@ -363,11 +357,11 @@ struct Renderer::Impl {
         const D3D11_TILE_REGION_SIZE region{tiles,FALSE,0,0,0};
         const D3D11_BOX area{0,0,0,side,side*tiles,1};
         if(toNative) {
-            dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
-            dc->CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&area);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&area);
         } else {
-            dc->CopySubresourceRegion(tiled.Get(),0,0,0,0,atlas.Get(),0,&area);
-            dc->CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(tiled.Get(),0,0,0,0,atlas.Get(),0,&area);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER);
         }
     }
     bool Submit(UINT slot,const Bound& b,const Command& cmd,Proof* proof,Stats& s) noexcept {
@@ -377,21 +371,21 @@ struct Renderer::Impl {
         Scope scope(dc.Get(),isolated.Get());
         const auto& dest=b.plan.output;
         const auto out=Region(dest);
-        if(proof)dc->CopySubresourceRegion(proof->before.Get(),0,0,0,0,b.output.Get(),0,&out);
+        if(proof)crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(proof->before.Get(),0,0,0,0,b.output.Get(),0,&out);
         for(UINT i=0;i<5;++i) {
             const auto& v=b.plan.srv[i];if(!v.bytes)continue;
             const auto box=Region(v);
-            dc->CopySubresourceRegion(linear.Get(),0,v.dst,0,0,b.inputs[i].Get(),0,&box);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(linear.Get(),0,v.dst,0,0,b.inputs[i].Get(),0,&box);
             ++s.copies11;
         }
         if(b.plan.kind==Kind::leaf) {
-            dc->CopySubresourceRegion(linear.Get(),0,dest.dst,0,0,b.output.Get(),0,&out);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(linear.Get(),0,dest.dst,0,0,b.output.Get(),0,&out);
             ++s.copies11;
         }
         Transfer(true,b.plan.Tiles());s.copies11+=2;
         const auto next=serial+1;producer=next;
-        LEAF_HR(dc->Signal(ready11.Get(),next),"producer signal");
-        dc->Flush();LEAF_HR(queue->Wait(ready.Get(),next),"producer wait");
+        LEAF_HR(crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Signal(ready11.Get(),next),"producer signal");
+        crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Flush();LEAF_HR(queue->Wait(ready.Get(),next),"producer wait");
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);retirement.unconfirmed=true;
         s.executed=true;s.copies12=b.plan.kind==Kind::leaf?3u:2u;
         const auto signal=queue->Signal(done.Get(),next);
@@ -405,7 +399,7 @@ struct Renderer::Impl {
         }
         serial=p.complete=next;
         retirement.unconfirmed=false;
-        const auto wait=dc->Wait(done11.Get(),next);
+        const auto wait=crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).Wait(done11.Get(),next);
         if(FAILED(wait)) {
             if(SUCCEEDED(device->GetDeviceRemovedReason()))done->SetEventOnCompletion(next,nullptr);
             return Fail(s,"consumer wait",wait);
@@ -413,11 +407,11 @@ struct Renderer::Impl {
         if(!cmd.Current())return Fail(s,"session",E_ABORT);
         Transfer(false,(dest.bytes+tile-1)/tile);s.copies11+=2;
         const D3D11_BOX packedResult{0,0,0,dest.bytes,1,1};
-        dc->CopySubresourceRegion(b.output.Get(),0,dest.src,0,0,linear.Get(),0,&packedResult);
+        crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(b.output.Get(),0,dest.src,0,0,linear.Get(),0,&packedResult);
         ++s.copies11;
         if(proof) {
-            dc->CopySubresourceRegion(proof->trial.Get(),0,0,0,0,b.output.Get(),0,&out);
-            dc->CopySubresourceRegion(b.output.Get(),0,dest.src,0,0,proof->before.Get(),0,nullptr);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(proof->trial.Get(),0,0,0,0,b.output.Get(),0,&out);
+            crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(b.output.Get(),0,dest.src,0,0,proof->before.Get(),0,nullptr);
         }
         return true;
     }
@@ -449,7 +443,7 @@ struct Renderer::Impl {
         dc->Dispatch(c.x,1,1);s.original=true;++approval.attempts;
         Scope isolate(dc.Get(),isolated.Get());
         const auto region=Region(b.plan.output);
-        dc->CopySubresourceRegion(proof.actual.Get(),0,0,0,0,b.output.Get(),0,&region);
+        crew::coverage::Host11(crew::coverage::HostStage::leaf,dc).CopySubresourceRegion(proof.actual.Get(),0,0,0,0,b.output.Get(),0,&region);
         if(!c.Current() || !proof.Compare(dc.Get(),s))approval.closed=true;
         else if(s.Exact())s.approved=approval.approved=true;
         else {

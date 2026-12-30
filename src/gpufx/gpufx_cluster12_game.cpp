@@ -75,9 +75,10 @@ struct Batch {
         const bool taken=valid && renderer.Run(dc,c,s);
         if(s.executed)coverage::Count(site,coverage::Op::Dispatch,
             s.committed?coverage::Path::Native12:s.original?coverage::Path::Proof12:coverage::Path::Extra12);
+        if(s.executed && s.committed)coverage::Published(site,coverage::Op::Dispatch,1,1);
         if(s.original)coverage::Count(site,coverage::Op::Dispatch,coverage::Path::Game11);
-        if(s.controlExecuted)coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof12);
-        if(s.controlOriginal)coverage::Count(0,coverage::Op::Dispatch,coverage::Path::Proof11);
+        if(s.controlExecuted)coverage::Count(coverage::Channel::clusters,coverage::Op::Dispatch,coverage::Path::Proof12);
+        if(s.controlOriginal)coverage::Count(coverage::Channel::clusters,coverage::Op::Dispatch,coverage::Path::Proof11);
         const char* status=!valid?"capture":s.failure?s.failure:s.original?"proof":"active";
         const auto profile=unsigned(c.count!=0);
         const char* kind=profile?"populated":"empty";
