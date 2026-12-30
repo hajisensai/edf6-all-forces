@@ -258,6 +258,11 @@ int main() {
         Expect(policy.Submit(4)==(i%8==0),"bounded draw submission",i);
         Expect(policy.Submit(5),"shared call always submits occlusion queries",i);
     }
+    WorldFlushPolicy latentPolicy{0,true};
+    for(unsigned i=0;i<16;++i) {
+        Expect(!latentPolicy.Submit(5),"latent queries skip mid-view command 5 flush",i);
+        Expect(latentPolicy.Submit(4)==(i%8==0),"latent policy preserves bounded draw submission",i);
+    }
     for(unsigned i=0;i<32;++i)if(i!=0 && i!=1 && i!=4)
         Expect(policy.Submit(i),"unknown and non-draw commands submit immediately",i);
     Expect(policy.Submit(~0u),"foreign or nested command outside scope");

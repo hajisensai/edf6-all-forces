@@ -4772,6 +4772,7 @@ struct BigHullIndex {
         }
     }
 } bigHullIndex;
+OriginShiftHook bigHullShift([](const float*) noexcept { bigHullIndex.Reset(); });
 }  // namespace
 
 static float ObjectHullRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,

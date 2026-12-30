@@ -430,6 +430,7 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
         }
         Point supported{};const Edge e=edge(from,from,supported);
         if(e==Edge::open) {
+            s.areas.Include(from,from,p.radius);
             s.arrivedChecked=true;s.arrivedAt=ms;s.arrivedFrom=from;
             s.profile=p;s.lastAt=ms;
             return Result::arrived;

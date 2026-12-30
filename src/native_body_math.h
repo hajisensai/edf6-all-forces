@@ -1,6 +1,11 @@
 #pragma once
 
+#include <cstdint>
+
 namespace crew {
-inline constexpr unsigned kNativeBodyMathSites=10;
+inline constexpr unsigned kNativeBodyMathSites=12;
+using BulletAddBodyFn=void(__fastcall*)(void*,std::uint32_t);
 unsigned InstallNativeBodyMath() noexcept;
+bool UmbraLatentQueriesActive() noexcept;
+BulletAddBodyFn BulletCollectorFastPath() noexcept;
 }

@@ -103,7 +103,15 @@ struct Images {
         for(UINT i=0;i<images.size();++i)if(images[i].source.Get()==source.Get() &&
             images[i].first==a.first && images[i].slices==a.slices){m.image=i;return true;}
         if(!e.proof)return Fail(e,"texture generation");
-        if(layered || !post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
+        bool ready=false;
+        if(!layered && post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
+            ready=true;
+        } else if(d.Usage==D3D11_USAGE_IMMUTABLE && !a.first && a.slices==d.ArraySize &&
+                  post12::FindImmutable12(source.Get(),device.Get(),d,a.slices,d.Format,&a.copy.gpu)) {
+            ready=true;a.uploaded=true;
+        }
+        if(!ready) {
+            if(d.Usage==D3D11_USAGE_IMMUTABLE && !a.first && a.slices==d.ArraySize)a.cacheImmutable=true;
             a.block=Block(d.Format);
             D3D11_TEXTURE2D_DESC link=d;link.Usage=D3D11_USAGE_DEFAULT;
             link.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -138,7 +146,7 @@ struct Images {
         m.image=UINT(images.size());images.push_back(std::move(a));return true;
     }
     void RefreshImage(Image& a) noexcept {
-        if(!a.copy.host)return;
+        if(!a.copy.host || a.uploaded)return;
         if(!a.blocks){crew::coverage::Host11(crew::coverage::HostStage::instances,dc).CopyResource(a.copy.host.Get(),a.source.Get());return;}
         UINT y=0;
         for(UINT slice=0;slice<a.slices;++slice)for(UINT i=0;i<a.desc.MipLevels;++i) {
@@ -149,7 +157,7 @@ struct Images {
     }
     void RecordImage(Image& a) noexcept {
         auto* cmd=list.Get();
-        if(!a.blocks){Move(cmd,a.copy.gpu.Get(),common,pixel);return;}
+        if(!a.blocks || a.uploaded){Move(cmd,a.copy.gpu.Get(),common,pixel);return;}
         const auto desc=a.copy.gpu->GetDesc();
         const auto* offsets=a.offsets.data();
         const UINT total=UINT(desc.MipLevels)*a.slices;

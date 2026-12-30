@@ -392,12 +392,16 @@ struct NativeView {
     float world[16];
     void* chain[3];
 };
+inline bool FastUserPtr(const void* p,std::size_t n) noexcept {
+    const auto a=reinterpret_cast<std::uintptr_t>(p);
+    return a>=0x10000u && a<=0x00007FFFFFFF0000ull && n<=0x10000000u;
+}
 // `core`: a particle core (a ParticleRender's +0x70 or the 0x3027B0 draw's own); `world` its object -> world matrix.
 // Discover all chains only before the stock binding is known, or for
 // detailed diagnostics. Always read the current SRV, never retain it.
 bool ReadNative(const unsigned char* obj,const float* world,NativeView& n,int chain=0) noexcept {
     __try {
-        if(!Readable(obj,kCoreSize) || !world || !Readable(world,sizeof(n.world)))return false;
+        if(!FastUserPtr(obj,kCoreSize) || !FastUserPtr(world,sizeof(n.world)))return false;
         n.blend=At<int>(obj,kBlend);n.lit=At<unsigned char>(obj,kLit);n.frames=At<int>(obj,kFrames);
         n.litSet=At<unsigned char>(obj,kLitSet) ? 2 : 1;
         std::memcpy(n.litWeights,obj+kLitWeights,sizeof(n.litWeights));
@@ -407,12 +411,12 @@ bool ReadNative(const unsigned char* obj,const float* world,NativeView& n,int ch
         n.chain[0]=n.chain[1]=n.chain[2]=nullptr;
         if(!n.live)return true;
         const unsigned char* b=!chain || chain==1 ? At<const unsigned char*>(obj,kTextureB) : nullptr;
-        if(b && Readable(b,0x18))n.chain[0]=At<void*>(b,0x10);
+        if(FastUserPtr(b,0x18))n.chain[0]=At<void*>(b,0x10);
         const unsigned char* t=chain==1 ? nullptr : At<const unsigned char*>(obj,kTexture);
-        if(t && Readable(t,0x18)) {
+        if(FastUserPtr(t,0x18)) {
             const unsigned char* mid=At<const unsigned char*>(t,0x10);
             n.chain[2]=const_cast<unsigned char*>(mid);
-            if(chain!=3 && mid && Readable(mid,0x28))n.chain[1]=At<void*>(mid,0x10);
+            if(chain!=3 && FastUserPtr(mid,0x28))n.chain[1]=At<void*>(mid,0x10);
         }
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -423,7 +427,7 @@ bool ReadNative(const unsigned char* obj,const float* world,NativeView& n,int ch
 int CopySnapshot(const NativeView& n,Instance* out,int most) noexcept {
     __try {
         const int count=static_cast<int>(n.count<static_cast<std::uint64_t>(most) ? n.count : static_cast<std::uint64_t>(most));
-        if(count<=0 || !n.snapshot || !Readable(n.snapshot,kEntry*static_cast<std::size_t>(count)))return 0;
+        if(count<=0 || !FastUserPtr(n.snapshot,kEntry*static_cast<std::size_t>(count)))return 0;
         const SnapshotTransform transform(n.world);
         for(int i=0;i<count;++i) {
             const unsigned char* e=n.snapshot+kEntry*static_cast<std::size_t>(i);

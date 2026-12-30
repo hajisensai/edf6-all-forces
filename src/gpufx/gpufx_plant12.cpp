@@ -728,9 +728,13 @@ struct Renderer::Impl {
             if(proof && i<2)total+=UINT64(s.width)*s.height*b.targets[i].bytes*(i?1:3);
         }
         auto material=b.texture;material.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        if(!p.material.Matches(material)) {
+        ComPtr<ID3D12Resource> cachedMat;
+        if(material.Usage==D3D11_USAGE_IMMUTABLE &&
+           post12::FindImmutable12(b.source.Get(),device.Get(),material,material.ArraySize,material.Format,&cachedMat)) {
+            p.material={b.source,cachedMat,true};
+        } else if(!p.material.Matches(material) || p.material.borrowed) {
             p.material={};
-            for(auto& a:packets)if(a.material.Matches(material)){p.material=a.material;break;}
+            for(auto& a:packets)if(!a.material.borrowed && a.material.Matches(material)){p.material=a.material;break;}
         }
         if(!p.material.host)total+=UINT64(material.Width)*material.Height*material.ArraySize*6u;
         if(total) {
@@ -889,7 +893,10 @@ struct Renderer::Impl {
         const D3D11_BOX box{0,0,0,side,side*b.plan.Tiles(),1};
         crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopyTiles(tiled.Get(),&origin,&region,linear.Get(),0,D3D11_TILE_COPY_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE);
         crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopySubresourceRegion(atlas.Get(),0,0,0,0,tiled.Get(),0,&box);
-        crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopyResource(p.material.host.Get(),b.source.Get());s.materialCopied=true;
+        if(!p.material.borrowed) {
+            crew::coverage::Host11(crew::coverage::HostStage::plant,dc).CopyResource(p.material.host.Get(),b.source.Get());
+            s.materialCopied=true;
+        }
         for(UINT i=0;i<=s.rtvs;++i) {
             if(p.targets[i].borrowed)continue;
             const auto& out=b.targets[i];
@@ -904,6 +911,8 @@ struct Renderer::Impl {
         if(!auth.Current() || wt::Read(r.context,r.time).get()!=r.binding)return Fail(s,"expired handoff",E_ABORT);
         retirement.unconfirmed=true;
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);s.executed=true;
+        if(!p.material.borrowed && b.texture.Usage==D3D11_USAGE_IMMUTABLE && p.material.native)
+            post12::StoreImmutable12(b.source.Get(),p.material.native.Get());
         // The original targets may use alpha blending. A successfully
         // submitted list can never be issued a second time on D3D11.
         const auto publish=[&] {

@@ -7,8 +7,31 @@
 
 namespace crew::post12 {
 inline constexpr GUID kSharedTexture={0x33ff8a27,0xbc8a,0x41b1,{0xa2,0x1f,0x98,0xf1,0x12,0x33,0x79,0x3b}};
+inline constexpr GUID kImmutableTexture12={0x7e4c19b2,0x3a64,0x4d8c,{0x92,0x51,0x4a,0x19,0xe6,0x83,0x0c,0xf4}};
 inline constexpr UINT kSharedFlags=D3D11_RESOURCE_MISC_SHARED|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 inline HMODULE Runtime12() noexcept {return dx12::Runtime();}
+inline bool FindImmutable12(ID3D11Texture2D* source,ID3D12Device* device,const D3D11_TEXTURE2D_DESC& d,
+                            UINT expectedSlices,DXGI_FORMAT expectedFormat,ID3D12Resource** out) noexcept {
+    using Microsoft::WRL::ComPtr;
+    if(!out)return false;
+    *out=nullptr;
+    if(!source || !device || d.Usage!=D3D11_USAGE_IMMUTABLE || d.SampleDesc.Count!=1)return false;
+    ComPtr<ID3D12Resource> cached;
+    UINT sz=sizeof(ID3D12Resource*);
+    if(FAILED(source->GetPrivateData(kImmutableTexture12,&sz,cached.GetAddressOf())) ||
+       sz!=sizeof(ID3D12Resource*) || !cached)return false;
+    ComPtr<ID3D12Device> cachedDevice;
+    const auto cd=cached->GetDesc();
+    if(FAILED(cached->GetDevice(IID_PPV_ARGS(&cachedDevice))) || cachedDevice.Get()!=device ||
+       cd.Dimension!=D3D12_RESOURCE_DIMENSION_TEXTURE2D || cd.Width!=d.Width || cd.Height!=d.Height ||
+       cd.MipLevels!=d.MipLevels || cd.Format!=expectedFormat || cd.DepthOrArraySize!=expectedSlices ||
+       cd.SampleDesc.Count!=1 || (cd.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))return false;
+    *out=cached.Detach();
+    return true;
+}
+inline void StoreImmutable12(ID3D11Texture2D* source,ID3D12Resource* resource) noexcept {
+    if(source && resource)(void)source->SetPrivateDataInterface(kImmutableTexture12,resource);
+}
 inline bool AttachShared(ID3D11Texture2D* texture) noexcept {
     using Microsoft::WRL::ComPtr;
     if(!texture)return false;

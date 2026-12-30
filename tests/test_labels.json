@@ -6257,6 +6257,7 @@
     "plugin-core",
     "plugin-native",
     "plugin-net",
+    "plugin-ports",
     "plugin-support",
     "test-data"
    ],

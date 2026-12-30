@@ -56,7 +56,7 @@ constexpr Layout layouts[StorageCount]={
     {sizeof(GpuParticle),kGpuParticles},{sizeof(Instance),kGpuParticles},{4,kGpuParticles},
     {8,kGpuParticles},{sizeof(Instance),kGpuParticles},{0,kCoverBuckets},{0,4},{0,4},
     {16,kVolumeCells},{16,kVolumeCells},{8,kVolumeCells},{8,kVolumeCells}};
-constexpr unsigned kTables=8,kViews=18,kInFlight=8;
+constexpr unsigned kTables=8,kViews=18,kInFlight=24;
 constexpr UINT kConstantBytes=32768;
 static_assert(kTables*kChunk==kGpuParticles && kTextures==7);
 static_assert(kBytes>=kGpuParticles*(sizeof(Instance)+8+4)+16+8+kCoverBuckets*4);

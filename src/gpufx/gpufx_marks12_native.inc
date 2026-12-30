@@ -265,6 +265,7 @@ struct Sample {
     ComPtr<ID3D11Texture2D> original;
     Image image;
     int role=-1;
+    bool cacheImmutable=false;
 };
 struct Packet {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -536,8 +537,11 @@ struct Renderer::Impl {
                !first.surfaces->Borrow(owner.Get(),generation,UINT(role),texture.Get(),device.Get(),&sample.image.gpu))
                 return Fail(s,"stale surfaces");
             s.inputs|=1u<<role;
-        } else if(!post12::BorrowShared(texture.Get(),device.Get(),&sample.image.gpu)) {
+        } else if(!post12::BorrowShared(texture.Get(),device.Get(),&sample.image.gpu) &&
+                  !(desc.Usage==D3D11_USAGE_IMMUTABLE &&
+                    post12::FindImmutable12(texture.Get(),device.Get(),desc,desc.ArraySize,desc.Format,&sample.image.gpu))) {
             if(images.size()>=48)return Fail(s,"texture limit");
+            sample.cacheImmutable=desc.Usage==D3D11_USAGE_IMMUTABLE;
             switch(v.Format) {
             case DXGI_FORMAT_R8_UNORM:case DXGI_FORMAT_R8G8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM:
             case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:case DXGI_FORMAT_B8G8R8A8_UNORM:
@@ -757,6 +761,10 @@ struct Renderer::Impl {
         retirement.unconfirmed=true;
         ID3D12CommandList* list=packet.list.Get();queue->ExecuteCommandLists(1,&list);
         s.executed=count;s.proof=proof!=nullptr;
+        for(const auto& entry:images) {
+            if(entry.cacheImmutable && entry.original && entry.image.gpu)
+                post12::StoreImmutable12(entry.original.Get(),entry.image.gpu.Get());
+        }
         const auto signal=queue->Signal(done.Get(),next);
         if(FAILED(signal)) {
             // A directly blended list is never re-issued after submission.

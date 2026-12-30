@@ -263,6 +263,7 @@ struct Renderer::State {
     // Holding host references prevents recycling while the destination
     // cache is live. These resources never cross an output-set change.
     ComPtr<ID3D11Texture2D> hosts[10];
+    ComPtr<ID3D11Texture2D> arrayUploaded[2];
     bool verification=false;
     UINT sharedTargets=0,sharedTextures=0,availableTargets=0;
     bool Same(const Bindings& b,bool verify) const noexcept {
@@ -1096,8 +1097,13 @@ struct Renderer::State {
             for(UINT i=0;i<7;++i)if(colours[i].host)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(colours[i].host.Get(),frame.target[i].Get());
             if(z.host)crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(z.host.Get(),frame.depth.Get());
         }
-        for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host)
+        bool arrayImmutable[2]{};
+        for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host) {
+            D3D11_TEXTURE2D_DESC td{};frame.textures[i]->GetDesc(&td);
+            arrayImmutable[i]=td.Usage==D3D11_USAGE_IMMUTABLE;
+            if(arrayImmutable[i] && arrayUploaded[i].Get()==frame.textures[i].Get())continue;
             crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopyResource(arrays[i].host.Get(),frame.textures[i].Get());
+        }
         auto copy=[&](const Data& d){crew::coverage::Host11(crew::coverage::HostStage::terrain_color,context).CopySubresourceRegion(upload.raw.Get(),0,d.begin,0,0,d.buffer.Get(),0,nullptr);};
         for(UINT i=0;i<work.count;++i) {
             const auto& piece=*work.items[i];
@@ -1116,6 +1122,10 @@ struct Renderer::State {
         if(!geometry12::Current())return false;
         work.submitted=!verify;
         queue->ExecuteCommandLists(1,lists);
+        for(UINT i=0;i<key.shader.arrays;++i)if(arrays[i].host) {
+            if(arrayImmutable[i])arrayUploaded[i]=frame.textures[i];
+            else arrayUploaded[i].Reset();
+        }
         retirement.unconfirmed=true;
         struct Execution {
             UINT draws;bool proof,published=false;

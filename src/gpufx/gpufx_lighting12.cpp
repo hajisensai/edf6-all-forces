@@ -564,7 +564,7 @@ struct Transport {
 struct Mirror {
     Pair shared;
     ComPtr<ID3D12Resource> texture,raw;
-    ComPtr<ID3D11Texture2D> depthSlice;
+    ComPtr<ID3D11Texture2D> depthSlice,cachedImmutable;
     Transport plan;
     ID3D12Resource* Image() const noexcept {return texture?texture.Get():shared.gpu.Get();}
     void Copy(ID3D11DeviceContext4* dc,ID3D11Texture2D* input,Stats& s) const noexcept {
@@ -1080,7 +1080,12 @@ struct Renderer::Impl {
         Isolation isolatedScope(dc.Get(),isolated.Get());
         if(proof)crew::coverage::Host11(crew::coverage::HostStage::lighting,dc).CopyResource(proof->before.Get(),b.target.Get());
         for(auto slot:slots)if(b.images[slot].texture && !(s.sharedMask&(1u<<slot))) {
+            const bool immutable=b.images[slot].shape.Usage==D3D11_USAGE_IMMUTABLE &&
+                                 !(b.images[slot].shape.BindFlags&D3D11_BIND_DEPTH_STENCIL);
+            if(immutable && mirrors[slot].cachedImmutable.Get()==b.images[slot].texture.Get())continue;
             mirrors[slot].Copy(dc.Get(),b.images[slot].texture.Get(),s);
+            if(immutable)mirrors[slot].cachedImmutable=b.images[slot].texture;
+            else mirrors[slot].cachedImmutable.Reset();
         }
         bridge.Upload(dc.Get(),b,s);
         if(!Kick(p,proof!=nullptr,s))return false;

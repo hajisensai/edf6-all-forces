@@ -32,7 +32,7 @@ void Install() noexcept {
     wchar_t value[4]{};
     if(!official && ((selected!=Mode::Proof && selected!=Mode::Native) ||
        GetEnvironmentVariableW(L"EDF6_UI12_MS",value,4)!=1 || value[0]!=L'1'))return;
-    batch=!official && GetEnvironmentVariableW(L"EDF6_UI12_BATCH",value,4)==1 && value[0]==L'1';
+    batch=official || (GetEnvironmentVariableW(L"EDF6_UI12_BATCH",value,4)==1 && value[0]==L'1');
     const bool verified=Match(0x1151F00,0x150,0x7B74DB7D) && Match(submit,0x2C3,0x43DC72CC) &&
         Match(vertex,vsBytes,vsStamp) && Match(pixel,psBytes,psStamp);
     bool changed=false;
@@ -99,7 +99,7 @@ struct Session {
             ++published;tiles+=e.returned;lists+=e.lists;imports+=e.imports;
             // The explicit one-list comparison logs every publication so
             // an incomplete interval cannot hide behind a 300-frame total.
-            if(batch || published==1 || !(published%300))
+            if((!official && batch) || published==1 || !(published%300))
                 Log("UI12 MS published=%llu requests=%llu extent=%ux%u samples=8 bandRows=%u nativeDraws=%llu "
                     "reused=%d proofs=%llu fallback=%llu transferBytes=%llu readback=0 batch=%d lists=%llu imports=%llu "
                     "input=%ux%u directSource=%d sourceBytes=%llu",

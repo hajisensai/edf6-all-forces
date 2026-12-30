@@ -881,13 +881,15 @@ struct FakeQueryContext {
     std::vector<UINT> seenFlags;
     std::uint64_t pixelValue=12345;
     unsigned index=0;
+    bool stickyLast=false;
 };
 
 HRESULT STDMETHODCALLTYPE FakeGetData(void* self,void*,void* pData,UINT dataSize,UINT flags) {
     auto* const ctx=static_cast<FakeQueryContext*>(self);
     ctx->seenFlags.push_back(flags);
     if(dataSize!=8)return E_INVALIDARG;
-    const HRESULT hr=ctx->index<ctx->results.size() ? ctx->results[ctx->index++] : S_OK;
+    const HRESULT hr=ctx->index<ctx->results.size() ? ctx->results[ctx->index++]
+                     : (ctx->stickyLast && !ctx->results.empty() ? ctx->results.back() : S_OK);
     if(hr==S_OK)std::memcpy(pData,&ctx->pixelValue,8);
     return hr;
 }
@@ -929,6 +931,24 @@ bool OcclusionQueryCases() {
         fakeCtx.results={err};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=555;
         if(fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=0)return false;
     }
+
+    // 5. Timeout under latent queries: never returns false (which causes Umbra -1 false occlusion);
+    //    returns true with conservatively visible pixel count (100 > 0xA).
+    fakeCtx.results={S_FALSE};fakeCtx.seenFlags.clear();fakeCtx.index=0;fakeCtx.stickyLast=true;pixels=0;
+    if(!UmbraLatentQueriesActive() || !fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=100ull)return false;
+    fakeCtx.stickyLast=false;
+
+    // 6. Verify Umbra setProperties sites and Billboard vtable slot were redirected.
+    for(const unsigned site:kUmbraSetPropsCalls) {
+        const auto* const dst=reinterpret_cast<const unsigned char*>(Redirected<UmbraSetPropsFn>(site));
+        if(dst==image+kUmbraSetPropsThunk)return false;
+        const bool direct=dst==reinterpret_cast<const unsigned char*>(&SetUmbraCameraPropertiesFast);
+        const bool viaThunk=dst[0]==0x48 && dst[1]==0xB8 && dst[10]==0xFF && dst[11]==0xE0 &&
+                            edf::At<const void*>(dst,2)==reinterpret_cast<const void*>(&SetUmbraCameraPropertiesFast);
+        if(!direct && !viaThunk)return false;
+    }
+    if(*reinterpret_cast<void* const*>(image+kBillboardDrawSlot)!=reinterpret_cast<const void*>(&BillboardDrawSlot02Fast))
+        return false;
     return edf::At<LONG>(renderer,0x29F0)==0;
 }
 
@@ -994,8 +1014,9 @@ bool PropMapAndFastPathsCases() {
     if(ReaderGetProp8(reader,0x03000001u,0x8001u)!=stockGet(reader,0x03000001u,0x8001u,8) ||
        ReaderGetProp8(reader,0x03000001u,0x8001u)!=&values2[1])return false;
 
-    // 2. Verify vtable slot 0x179E128 was redirected to BulletCollectorAddBodyFast and 0x6DAC10 patched to jump.
-    if(*reinterpret_cast<void* const*>(image+kBulletAddBodySlot)!=reinterpret_cast<const void*>(&BulletCollectorAddBodyFast))
+    // 2. Verify BulletCollectorFastPath() was armed (jet_hooks owns slot 0x179E128) and 0x6DAC10 patched to jump.
+    if(BulletCollectorFastPath()!=&BulletCollectorAddBodyFast ||
+       *reinterpret_cast<void* const*>(image+kBulletAddBodySlot)!=image+kBulletAddBodyFn)
         return false;
     if(image[kClingContactFn]!=0xE9)return false;
     return true;

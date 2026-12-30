@@ -16,6 +16,7 @@
 #include "netprobe.h"
 #include "shield.h"
 #include "sidecar.h"
+#include "native_body_math.h"
 #include "vehicle_empty_weapon.h"
 
 namespace crew {
@@ -426,7 +427,8 @@ bool InstallBulletPass() noexcept {
            Matches(kBodyObject+11,kBodyObjectSig2,sizeof(kBodyObjectSig2)) && *passSlot) {
             void* const was=*passSlot;
             if(was!=image+kAddBody)Log("BULLET addBody chaining onto %p (another plugin)",was);
-            nextAddBody=reinterpret_cast<AddBodyFn>(was);
+            auto* const fast=(was==image+kAddBody) ? BulletCollectorFastPath() : nullptr;
+            nextAddBody=fast ? fast : reinterpret_cast<AddBodyFn>(was);
             passOk=PatchVtableSlot(passSlot,was,reinterpret_cast<void*>(&AddBodyHook));
         }
     } __except(FaultLog("BULLET pass install",GetExceptionInformation())){passOk=false;}

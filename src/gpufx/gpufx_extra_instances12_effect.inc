@@ -235,10 +235,15 @@ struct Pass::State : Images {
     extra_instances12::transport::Atlas atlas;
     Link work,depthCopy,stock;
     Resource prior,counters,blank,readback;
-    Identity proof;
+    struct Qualified {
+        Identity key;
+        ComPtr<ID3D12PipelineState> pipeline;
+    };
+    static constexpr UINT kMaxQualified=32;
+    std::vector<Qualified> qualifiedList;
     UINT stride=0,filters=0;
     UINT64 serial=0,epoch=0;
-    bool active=false,blocked=false,unsignalled=false,qualified=false;
+    bool active=false,blocked=false,unsignalled=false;
     retire12::ReturnFence tail;
     bool Idle() noexcept {
         if(unsignalled) {
@@ -411,7 +416,7 @@ struct Pass::State : Images {
         d.Format=hdrFormat;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         if(work.host) {
             D3D11_TEXTURE2D_DESC existing{};work.host->GetDesc(&existing);
-            if(existing.Width!=d.Width || existing.Height!=d.Height){work={};depthCopy={};}
+            if(existing.Width!=d.Width || existing.Height!=d.Height){work={};depthCopy={};qualifiedList.clear();}
         }
         if(!work.host) {
             if(!work.Create(host.Get(),device.Get(),d,e)){work={};return false;}
@@ -491,7 +496,13 @@ struct Pass::State : Images {
             if(i==4)coverage::Host11(coverage::HostStage::effects,dc).CopySubresourceRegion(atlas.raw.Get(),0,part.at+part.size,0,0,zeros.Get(),0,nullptr);
         }
         atlas.Upload(dc.Get());
-        for(auto& texture:images)RefreshImage(texture);
+        const UINT texCount=x.key.profile->Textures();
+        for(UINT i=0;i<texCount;++i) {
+            const UINT idx=x.sampled[i].image;
+            bool dup=false;
+            for(UINT j=0;j<i;++j)if(x.sampled[j].image==idx){dup=true;break;}
+            if(!dup)RefreshImage(images[idx]);
+        }
         coverage::Host11(coverage::HostStage::effects,dc).CopyResource(work.host.Get(),x.key.colour.Get());
         if(x.key.z)coverage::Host11(coverage::HostStage::effects,dc).CopyResource(depthCopy.host.Get(),x.key.z.Get());
     }
@@ -515,7 +526,13 @@ struct Pass::State : Images {
         INSTANCE_HR(list->Reset(allocator.Get(),pipeline.Get()),"list reset");
         auto* cmd=list.Get();
         atlas.Import(cmd,read|pixel,Move);
-        for(auto& a:images)RecordImage(a);
+        const UINT texCount=x.key.profile->Textures();
+        for(UINT i=0;i<texCount;++i) {
+            const UINT idx=x.sampled[i].image;
+            bool dup=false;
+            for(UINT j=0;j<i;++j)if(x.sampled[j].image==idx){dup=true;break;}
+            if(!dup)RecordImage(images[idx]);
+        }
         if(e.proof) {
             Move(cmd,work.gpu.Get(),common,src);Move(cmd,prior.Get(),common,dst);
             cmd->CopyResource(prior.Get(),work.gpu.Get());
@@ -540,7 +557,12 @@ struct Pass::State : Images {
         cmd->OMSetBlendFactor(x.factors);
         cmd->DrawIndexedInstanced(x.count,x.copies,0,0,0);
         if(x.key.z)Move(cmd,depthCopy.gpu.Get(),D3D12_RESOURCE_STATE_DEPTH_READ,common);
-        for(auto& a:images)Move(cmd,a.copy.gpu.Get(),pixel,common);
+        for(UINT i=0;i<texCount;++i) {
+            const UINT idx=x.sampled[i].image;
+            bool dup=false;
+            for(UINT j=0;j<i;++j)if(x.sampled[j].image==idx){dup=true;break;}
+            if(!dup)Move(cmd,images[idx].copy.gpu.Get(),pixel,common);
+        }
         Move(cmd,atlas.geometry.Get(),read|pixel,common);
         if(e.proof)Compare(e);
         else Move(cmd,work.gpu.Get(),render,common);
@@ -582,10 +604,14 @@ struct Pass::State : Images {
         if(!Idle())return Fail(e,"in flight",DXGI_ERROR_WAS_STILL_DRAWING);
         if(!x.Capture(dc.Get(),result))return false;
         const auto& profile=*x.key.profile;
-        e.proof=!(qualified && proof.Same(x.key));
+        ID3D12PipelineState* matched=nullptr;
+        for(const auto& q:qualifiedList)if(q.key.Same(x.key)){matched=q.pipeline.Get();break;}
+        e.proof=!matched;
         if(!e.proof && !allow)return Fail(e,"proof only",S_FALSE);
-        if(e.proof) {
-            qualified=false;proof={};images.clear();textureBytes=0;
+        if(!e.proof) {
+            pipeline=matched;
+        } else {
+            if(textureBytes>UINT64(160)*1024*1024){qualifiedList.clear();images.clear();textureBytes=0;}
             if(!Build(x,e))return false;
         }
         for(UINT i=0;i<profile.Textures();++i) {
@@ -619,6 +645,14 @@ struct Pass::State : Images {
         if(!Valid())return Fail(e,"revoked before submit",E_ABORT);
         ID3D12CommandList* workList[]{list.Get()};queue->ExecuteCommandLists(1,workList);
         e.draws=e.submitted=1;
+        for(UINT i=0;i<profile.Textures();++i) {
+            auto& texture=images[x.sampled[i].image];
+            if(texture.desc.Usage==D3D11_USAGE_IMMUTABLE && !texture.uploaded) {
+                texture.uploaded=true;
+                if(texture.cacheImmutable && texture.source && texture.copy.gpu)
+                    post12::StoreImmutable12(texture.source.Get(),texture.copy.gpu.Get());
+            }
+        }
         serial=next;const auto hr=queue->Signal(done.Get(),next);
         if(FAILED(hr)){unsignalled=blocked=true;return Fail(e,"native signal",hr);}
         const auto hr11=coverage::Host11(coverage::HostStage::effects,dc).Wait(end11.Get(),next);
@@ -626,7 +660,11 @@ struct Pass::State : Images {
         if(e.proof) {
             if(!Resolve(result))return false;
             if(!Valid())return Fail(e,"stale proof",E_ABORT);
-            proof=x.key;qualified=e.qualified=true;
+            try {
+                if(qualifiedList.size()>=kMaxQualified)qualifiedList.erase(qualifiedList.begin());
+                qualifiedList.push_back({x.key,pipeline});
+            }catch(...){}
+            e.qualified=true;
             return true;
         }
         if(!Valid())return Fail(e,"revoked before return",E_ABORT);

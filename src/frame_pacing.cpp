@@ -32,6 +32,7 @@
 #include "frame_pacing.h"
 #include "frame_pacing_logic.h"
 #include "native_material.h"
+#include "native_body_math.h"
 #include "native_bone_update.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -159,7 +160,7 @@ unsigned InstallMaterials() noexcept {
     return n;
 }
 void ProcessView(void* camera,void* commander) {
-    WorldView view{commander,~0u,{},0,0,0};
+    WorldView view{commander,~0u,{0,UmbraLatentQueriesActive()},0,0,0};
     auto* const previous=activeView;
     activeView=batchReady.load(std::memory_order_acquire) && Cfg().enabled && Cfg().frameRateCap ? &view : nullptr;
     const auto cycles=!previous && activeView && Cfg().debug && Cfg().perfCombat ? threadcpu::Cycles() : 0;

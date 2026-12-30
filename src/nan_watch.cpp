@@ -42,7 +42,7 @@ OriginShiftHook originShift([](const float* off) noexcept {
     }
 });
 const unsigned char* objects[kMostObjects];
-std::uint64_t passNo=0;
+std::uint64_t passNo=0,sweepTick=0;
 std::uint32_t lastStep=0;
 bool announced=false;
 
@@ -152,15 +152,29 @@ void Tick() noexcept {
     const SceneStep s=SceneStepNow();
     if(!s.scene || s.count==lastStep)return;   // no scene, or paused / no new step since the last pass
     lastStep=s.count;
+    // Check every object's position at +0x90 every step inside SEH (no per-object page query or Havok call),
+    // and run the full Watch (track table + Havok gravity::RawBody velocity/bodyPos) immediately on any
+    // non-finite position plus on a rotating 1/16 slice of live objects per step (~0.26 s full physics sweep;
+    // NANWRITE already catches any bad body-place write instantaneously at the write site).
+    constexpr unsigned kStride=16;
+    const unsigned phase=static_cast<unsigned>(sweepTick&(kStride-1));
     unsigned seen=0;
     for(const int team:kTeams) {
         const unsigned n=perfcensus::CollectTeamObjects(team,objects,kMostObjects);
         for(unsigned i=0;i<n;++i) {
-            __try { Watch(objects[i],s.count); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+            const unsigned char* const o=objects[i];
+            __try {
+                float pos[3];
+                std::memcpy(pos,o+kPosition,12);
+                if(!Finite3(pos) || ((seen+i)&(kStride-1))==phase)Watch(o,s.count);
+            } __except(EXCEPTION_EXECUTE_HANDLER) {}
         }
         seen+=n;
     }
-    if(seen)++passNo;
+    if(seen) {
+        ++sweepTick;
+        if((sweepTick&(kStride-1))==0)++passNo;
+    }
     if(!announced){announced=true;Log("NANWATCH on (teams 1, 2, 0: place at +0x90, body place and speed; a line the first time one is not finite)");}
     for(unsigned i=0;i<eventCount;++i)Print(events[i]);
     if(dropped){Log("NANWATCH %u more events dropped this pass",dropped);dropped=0;}

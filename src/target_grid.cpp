@@ -49,6 +49,7 @@ using UpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
 
 target_grid::Index index;
 target_grid::Members members;
+std::vector<const void*> pendingUpdates;
 // In the mixed range battle there were about three picks per step. Building all teams
 // costs more than those few native walks. Start a grid immediately after a busy step,
 // or on demand if picks ramp up mid-step. Only the choice of implementation carries over.
@@ -160,7 +161,7 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
     }
     EnterCriticalSection(LockOf(mgr));
     if(!demand.UseGrid(mgr,key) || (!index.Covers(mgr,key) && !EnoughTargets(mgr,team))) {
-        if(demand.asks==1)index.Drop();
+        if(demand.asks==1){index.Drop();pendingUpdates.clear();}
         LeaveCriticalSection(LockOf(mgr));
         ++stockWalks;walk(mgr,team,functor);Summary();return;
     }
@@ -168,6 +169,10 @@ void __fastcall PickWalk(void* mgr,int team,void* functor) {
         if(index.Covers(mgr,key))++index.stats.untracked;
         ++index.stats.builds;
         index.Build(mgr,key,static_cast<float>(Cfg().targetGridCell));   // read live: the next step's build takes a new cell
+        pendingUpdates.clear();
+    } else if(!pendingUpdates.empty()) {
+        for(const void* p:pendingUpdates)index.Updated(p);
+        pendingUpdates.clear();
     }
     const bool shadow=Cfg().debug && (index.stats.queries&63)==0;
     alignas(16) unsigned char copy[target_grid::kFnBytes];
@@ -248,12 +253,17 @@ std::uintptr_t __fastcall UpdateObject(void* o,void* arg,UpdateFn update) {
     }
     { const Depth depth;r=update(o,arg); }
     if(sample){QueryPerformanceCounter(&finish);SampleUpdate(update,finish.QuadPart-start.QuadPart);}
-    if(index.MayMoveCell(o))
-        if(void* const mgr=edf::At<void*>(image,kTeams)) {
+    if(index.MayMoveCell(o)) {
+        if(pendingUpdates.size()<8192) {
+            if(pendingUpdates.empty() || pendingUpdates.back()!=o)pendingUpdates.push_back(o);
+        } else if(void* const mgr=edf::At<void*>(image,kTeams)) {
             EnterCriticalSection(LockOf(mgr));
+            for(const void* p:pendingUpdates)index.Updated(p);
+            pendingUpdates.clear();
             index.Updated(o);
             LeaveCriticalSection(LockOf(mgr));
         }
+    }
     return r;
 }
 

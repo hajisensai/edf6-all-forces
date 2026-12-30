@@ -113,6 +113,7 @@ struct Image {
     DXGI_FORMAT block=DXGI_FORMAT_UNKNOWN;
     D3D11_TEXTURE2D_DESC desc{};
     UINT first=0,slices=1;
+    bool uploaded=false,cacheImmutable=false;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> offsets;
 };
 struct ProgramState {
@@ -1128,6 +1129,13 @@ struct Renderer::State : Images {
         if(!geometry12::Current() || epoch!=geometry12::ticket)return Fail(e,"session",E_ABORT);
         ID3D12CommandList* commands[]={list.Get()};queue->ExecuteCommandLists(1,commands);
         e.submitted=e.draws;
+        for(auto& a:images) {
+            if(a.desc.Usage==D3D11_USAGE_IMMUTABLE && !a.uploaded) {
+                a.uploaded=true;
+                if(a.cacheImmutable && a.source && a.copy.gpu)
+                    post12::StoreImmutable12(a.source.Get(),a.copy.gpu.Get());
+            }
+        }
         auto hr=queue->Signal(done.Get(),next);
         serial=next;
         if(FAILED(hr)) {

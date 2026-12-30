@@ -116,14 +116,19 @@
                    view.Buffer.FirstElement>=b.ByteWidth/4 || view.Buffer.NumElements>b.ByteWidth/4-view.Buffer.FirstElement)
                     return Fail(s,"damage view");
                 if(!frozen.parts || frozen.partBytes!=b.ByteWidth) {
-                    frozen.parts.Reset();
+                    frozen.parts.Reset();frozen.partsView.Reset();
                     b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
                     b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;b.CPUAccessFlags=0;
                     MESH12_CHECK(host->CreateBuffer(&b,nullptr,&frozen.parts),"damage snapshot");
                     frozen.partBytes=b.ByteWidth;
                 }
                 crew::coverage::Host11(crew::coverage::HostStage::model,dc).CopyResource(frozen.parts.Get(),data.Get());
-                MESH12_CHECK(host->CreateShaderResourceView(frozen.parts.Get(),&view,&input.parts),"damage SRV");
+                if(!frozen.partsView || std::memcmp(&frozen.partsDesc,&view,sizeof(view))!=0) {
+                    frozen.partsView.Reset();
+                    MESH12_CHECK(host->CreateShaderResourceView(frozen.parts.Get(),&view,&frozen.partsView),"damage SRV");
+                    frozen.partsDesc=view;
+                }
+                input.parts=frozen.partsView;
             }
         }
         return SampleImage(input,s);

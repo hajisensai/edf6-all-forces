@@ -685,9 +685,12 @@ bool InstallLockConeFastPath() noexcept {
 //    with flags=0 (forcing an implicit command-buffer Flush on every pending query, up to ~317 times/frame).
 //    Poll with D3D11_ASYNC_GETDATA_DONOTFLUSH first; on wait==0 return immediately on S_FALSE with zero flushes
 //    and zero clock calls. On wait==1, flush at most once so a same-frame query can never deadlock, then poll
-//    with DONOTFLUSH until ready, device-removed, or the original 1.0 s timeout elapses.
+//    with DONOTFLUSH until ready, device-removed, or the timeout elapses. On timeout (never on device-removed),
+//    return true with *outPixels=100 (> 0xA at 0x11E4255) so Umbra treats the cell conservatively visible rather
+//    than consuming its -1 sentinel as occluded (which would cause disappearing geometry).
 constexpr unsigned kOcclQueryFn=0x1631790,kOcclQueryEnd=0x16318E4,kOcclQueryCall=0x11E4244;
 using StockOcclQueryFn=bool(__fastcall*)(unsigned char*,void* const*,unsigned char*,std::uint64_t*,std::uint8_t);
+std::atomic<bool> umbraLatentInstalled{false};
 
 bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* queryWrap,unsigned char* renderCtx,
                                        std::uint64_t* outPixels,std::uint8_t wait) noexcept {
@@ -716,7 +719,8 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     if(!wait)return false;
 
-    const ULONGLONG deadline=GetTickCount64()+1000ull;
+    const ULONGLONG waitBudgetMs=umbraLatentInstalled.load(std::memory_order_relaxed) ? 2ull : 1000ull;
+    const ULONGLONG deadline=GetTickCount64()+waitBudgetMs;
     hr=pollOnce(0);   // flush at most once so same-frame queries are submitted to the GPU
     if(hr==S_OK)return true;
     if(isDeviceRemoved(hr)){*outPixels=0;return false;}
@@ -728,8 +732,10 @@ bool __fastcall ReadOcclusionQueryFast(unsigned char* renderer,void* const* quer
         if(hr==S_OK)return true;
         if(isDeviceRemoved(hr)){*outPixels=0;return false;}
     }
-    *outPixels=0;
-    return false;
+    // Never return false on timeout when wait==1: EDF.dll+0x11E4249 skips setResult() and Umbra reads
+    // sentinel -1 as occluded (<= 0). Report conservatively visible (> 0xA at EDF.dll+0x11E4255).
+    *outPixels=100ull;
+    return true;
 }
 
 bool InstallOcclusionQueryFastPath() noexcept {
@@ -740,6 +746,103 @@ bool InstallOcclusionQueryFastPath() noexcept {
     bool changed=false;
     return edf::RedirectCall(image+kOcclQueryCall,image+kOcclQueryFn,
                              reinterpret_cast<void*>(&ReadOcclusionQueryFast),changed) && changed;
+}
+
+// 11. Umbra Camera::setProperties (0x12D611C -> IAT 0x1756888):
+//     EDF.dll configures every camera with 0x0B (frustum | occlusion | contribution) without LATENT_QUERIES (0x04),
+//     forcing same-frame CHC waits (18+ ms GPU pipeline drain on heavy scenes). GraphicsServices::allocateQueryObject
+//     (0x11E45A0) dynamically allocates ID3D11Query objects on the heap, so enabling LATENT_QUERIES |
+//     CONSERVATIVE_LATENT_QUERIES (0x84) whenever occlusion culling (0x02) is active lets Umbra read previous-frame
+//     queries with zero GPU stall while conservative expansion suppresses fast-camera pop-in.
+constexpr unsigned kUmbraSetPropsThunk=0x12D611C;
+constexpr unsigned kUmbraSetPropsCalls[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
+using UmbraSetPropsFn=void(__fastcall*)(void*,unsigned);
+
+void __fastcall SetUmbraCameraPropertiesFast(void* camera,unsigned props) noexcept {
+    if(props&0x02u)props|=0x84u;
+    reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk)(camera,props);
+}
+
+bool InstallUmbraLatentQueries() noexcept {
+    constexpr unsigned char kThunkBytes[6]{0xFF,0x25,0x66,0x07,0x48,0x00};
+    if(!edf::Readable(image+kUmbraSetPropsThunk,sizeof(kThunkBytes)) ||
+       std::memcmp(image+kUmbraSetPropsThunk,kThunkBytes,sizeof(kThunkBytes))!=0)return false;
+    for(const unsigned site:kUmbraSetPropsCalls) {
+        if(!edf::Readable(image+site,5) || image[site]!=0xE8 ||
+           static_cast<std::int64_t>(site)+5+edf::At<std::int32_t>(image,site+1)!=kUmbraSetPropsThunk)
+            return false;
+    }
+    unsigned patched=0;
+    for(const unsigned site:kUmbraSetPropsCalls) {
+        bool changed=false;
+        if(edf::RedirectCall(image+site,image+kUmbraSetPropsThunk,
+                             reinterpret_cast<void*>(&SetUmbraCameraPropertiesFast),changed) && changed)
+            ++patched;
+    }
+    if(patched!=sizeof(kUmbraSetPropsCalls)/sizeof(kUmbraSetPropsCalls[0]))return false;
+    umbraLatentInstalled.store(true,std::memory_order_release);
+    return true;
+}
+
+// 12. LeafRenderer::Billboard::Draw_Slot02 (0x16C890, vtable slot 0x178FBB0):
+//     Called from 0x16CA90 during Umbra Cmd 4 (pass==0, ~25x/frame), deferred G-buffer (pass==1, 1x/frame),
+//     and shadow pass (pass==3). On pass==0, 0x16C890 runs the compute shader 0x16AE40 on every non-empty group
+//     and then skips drawing (0x16C9B6: test edi, edi; je 0x16ca3b). Every intermediate pass==0 dispatch is
+//     overwritten before pass==1 ever reads the vertex UAV (83+ redundant dispatches/frame on heavy scenes,
+//     10+ ms/frame under NativeLeaf12). Defer pass==0 and run 0x16AE40 once per non-empty group right before
+//     pass==1 draws; 0x16AE40 itself stays untouched so NativeLeaf12 continues to run and prove cleanly.
+constexpr unsigned kBillboardDrawSlot=0x178FBB0,kBillboardDrawFn=0x16C890,kBillboardDrawEnd=0x16CA75;
+constexpr unsigned kBillboardCsCall=0x16C9B1,kBillboardCsFn=0x16AE40;
+using BillboardDrawFn=void(__fastcall*)(unsigned char*,void*,unsigned,void*);
+using BillboardCsFn=void(__fastcall*)(unsigned char*,void*,void*);
+
+struct DeferredBillboards {
+    unsigned char* items[16]{};
+    unsigned count=0;
+    bool Push(unsigned char* self) noexcept {
+        for(unsigned i=0;i<count;++i)if(items[i]==self)return true;
+        if(count>=16)return false;
+        items[count++]=self;
+        return true;
+    }
+    bool Take(unsigned char* self) noexcept {
+        for(unsigned i=0;i<count;++i)if(items[i]==self) {
+            items[i]=items[--count];
+            return true;
+        }
+        return false;
+    }
+};
+thread_local DeferredBillboards deferredBillboards;
+
+void __fastcall BillboardDrawSlot02Fast(unsigned char* self,void* renderCtx,unsigned pass,void* camera) {
+    if(pass==0u) {
+        if(edf::At<std::uint64_t>(self,0x28)==0)return;
+        if(deferredBillboards.Push(self))return;
+    } else if(pass==1u) {
+        if(deferredBillboards.Take(self)) {
+            auto* const begin=edf::At<unsigned char*>(self,0x18);
+            const auto count=edf::At<std::uint64_t>(self,0x28);
+            const auto cs=reinterpret_cast<BillboardCsFn>(image+kBillboardCsFn);
+            for(std::uint64_t i=0;i<count;++i) {
+                auto* const group=begin+i*0xA0u;
+                if(edf::At<std::uint64_t>(group,0x38)!=0)cs(group,renderCtx,camera);
+            }
+        }
+    } else {
+        deferredBillboards.Take(self);
+    }
+    reinterpret_cast<BillboardDrawFn>(image+kBillboardDrawFn)(self,renderCtx,pass,camera);
+}
+
+bool InstallBillboardPass0Dedup() noexcept {
+    if(!NativeCodeMatches(kBillboardDrawFn,kBillboardDrawEnd,0x2974FCA6ED30DD9Dull))return false;
+    if(!edf::Readable(image+kBillboardCsCall,5) || image[kBillboardCsCall]!=0xE8 ||
+       static_cast<std::int64_t>(kBillboardCsCall)+5+edf::At<std::int32_t>(image,kBillboardCsCall+1)!=kBillboardCsFn)
+        return false;
+    auto** const slot=reinterpret_cast<void**>(image+kBillboardDrawSlot);
+    if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBillboardDrawFn)return false;
+    return edf::PatchVtableSlot(slot,image+kBillboardDrawFn,reinterpret_cast<void*>(&BillboardDrawSlot02Fast));
 }
 
 // ---- Shared stock hknpWorld reader + body property map inline reader (0xDAC200, 0xDAC070, 0xDAB360, 0xE3E770) ----
@@ -992,12 +1095,17 @@ void __fastcall BulletCollectorAddBodyFast(void* collector,std::uint32_t bodyId)
     reinterpret_cast<void(__fastcall*)(void*,std::uint32_t)>(image+kBulletAddBodyBase)(collector,bodyId);
 }
 
+std::atomic<bool> bulletFastReady{false};
+
 bool InstallBulletCollectorFastPath() noexcept {
     if(!StockReaderFingerprintsMatch())return false;
     if(!NativeCodeMatches(kBulletAddBodyFn,kBulletAddBodyEnd,0x98F30590651A01B4ull))return false;
     auto** const slot=reinterpret_cast<void**>(image+kBulletAddBodySlot);
     if(!edf::Readable(slot,sizeof(void*)) || *slot!=image+kBulletAddBodyFn)return false;
-    return edf::PatchVtableSlot(slot,image+kBulletAddBodyFn,reinterpret_cast<void*>(&BulletCollectorAddBodyFast));
+    // jet_hooks.cpp (InstallBulletPass) is the sole owner of vtable slot 0x179E128 and chains
+    // onto BulletCollectorFastPath() instead of stock 0x232AA0 when verified.
+    bulletFastReady.store(true,std::memory_order_release);
+    return true;
 }
 
 // 10. CharacterControl_Cling contact callback (0x6DAC10): deduplicates the double 0x11AD2E0 lookup and inlines
@@ -1099,6 +1207,14 @@ bool InstallClingContactFastPath() noexcept {
 }
 }
 
+bool UmbraLatentQueriesActive() noexcept {
+    return umbraLatentInstalled.load(std::memory_order_acquire);
+}
+
+BulletAddBodyFn BulletCollectorFastPath() noexcept {
+    return bulletFastReady.load(std::memory_order_acquire) ? &BulletCollectorAddBodyFast : nullptr;
+}
+
 unsigned InstallNativeBodyMath() noexcept {
     if(!image)return 0;
     unsigned installed=0;
@@ -1112,6 +1228,8 @@ unsigned InstallNativeBodyMath() noexcept {
     installed+=InstallOcclusionQueryFastPath();
     installed+=InstallBulletCollectorFastPath();
     installed+=InstallClingContactFastPath();
+    installed+=InstallUmbraLatentQueries();
+    installed+=InstallBillboardPass0Dedup();
     return installed;
 }
 }
