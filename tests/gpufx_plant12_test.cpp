@@ -17,6 +17,10 @@ namespace windflow=crew::windflow;
 #define REQUIRE(expr) do {if(!(expr)){std::printf("plant12 failed line %d: %s\n",__LINE__,#expr);return false;}}while(0)
 #define HR(expr) do {const auto result_=(expr);if(FAILED(result_)){std::printf("plant12 failed line %d: %s %08lX\n",__LINE__,#expr,result_);return false;}}while(0)
 bool Contracts() {
+    REQUIRE(ChooseMaterial(true,false)==MaterialSource::fresh);
+    REQUIRE(ChooseMaterial(true,true)==MaterialSource::cached);
+    REQUIRE(ChooseMaterial(false,false)==MaterialSource::pooled);
+    REQUIRE(ChooseMaterial(false,true)==MaterialSource::pooled);
     REQUIRE(!Identify(nullptr,4064) && !Identify("DXBC",4));
     for(unsigned i=0;i<3;++i) {
         REQUIRE(Pair(Kind::grass,i,programs[i==1?14:13].hash,programs[i+10].hash));
@@ -166,6 +170,35 @@ struct Fixture {
         }
         return true;
     }
+    bool Texture(bool immutable,UINT variant,ID3D11ShaderResourceView** view) {
+        D3D11_TEXTURE2D_DESC t{};t.Width=t.Height=16;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
+        t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        if(immutable)t.Usage=D3D11_USAGE_IMMUTABLE;
+        const UINT masks[]{0xffffffff,0xff0000ff,0xff00ff00};
+        const UINT colours[]{0xf800001f,0xffe0001f,0xf81f001f};
+        UINT pixels[16*16]{};
+        for(UINT i=0;i<256;++i)pixels[i]=((i%16>=6 && i%16<9)?0x00ffffff:0xffffffff)&masks[variant];
+        ComPtr<ID3D11Texture2D> rgba;
+        D3D11_SUBRESOURCE_DATA init{pixels,64,1024};
+        if(deferred) {
+            t.Format=DXGI_FORMAT_BC1_UNORM;t.Width=t.Height=512;t.MipLevels=10;
+            std::vector<UINT> blocks[10];D3D11_SUBRESOURCE_DATA levels[10]{};
+            for(UINT i=0;i<10;++i) {
+                const auto length=(std::max)(1u,128u>>i);blocks[i].resize(length*length*2);
+                for(UINT j=0;j<length*length;++j) {
+                    blocks[i][j*2]=colours[variant];
+                    blocks[i][j*2+1]=j%length>length/3 && j%length<length/2 ? UINT_MAX : 0x55555555;
+                }
+                levels[i]={blocks[i].data(),length*8,length*length*8};
+            }
+            HR(d->CreateTexture2D(&t,levels,&rgba));
+        } else HR(d->CreateTexture2D(&t,&init,&rgba));
+        D3D11_SHADER_RESOURCE_VIEW_DESC diffuse{};
+        diffuse.Format=t.Format;diffuse.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        diffuse.Texture2DArray.ArraySize=1;diffuse.Texture2DArray.MipLevels=deferred?10:1;
+        HR(d->CreateShaderResourceView(rgba.Get(),kind==Kind::grass?&diffuse:nullptr,view));
+        return true;
+    }
     bool Setup() {
         const auto& v=code.bytes[kind==Kind::grass?13:kind==Kind::billboard?9:5];
         const auto& p=code.bytes[kind==Kind::grass?(deferred?10:12):deferred?(kind==Kind::billboard?6:0):2];
@@ -218,29 +251,7 @@ struct Fixture {
         REQUIRE(Buffer(order,sizeof order,D3D11_BIND_INDEX_BUFFER,&indices));
         c->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R16_UINT,4);
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        D3D11_TEXTURE2D_DESC t{};t.Width=t.Height=16;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
-        t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        UINT pixels[16*16]{};
-        for(UINT i=0;i<256;++i)pixels[i]=(i%16>=6 && i%16<9)?0x00ffffff:0xffffffff;
-        ComPtr<ID3D11Texture2D> rgba;
-        D3D11_SUBRESOURCE_DATA init{pixels,64,1024};
-        if(deferred) {
-            t.Format=DXGI_FORMAT_BC1_UNORM;t.Width=t.Height=512;t.MipLevels=10;
-            std::vector<UINT> blocks[10];D3D11_SUBRESOURCE_DATA levels[10]{};
-            for(UINT i=0;i<10;++i) {
-                const auto length=(std::max)(1u,128u>>i);blocks[i].resize(length*length*2);
-                for(UINT j=0;j<length*length;++j) {
-                    blocks[i][j*2]=0xf800001f;
-                    blocks[i][j*2+1]=j%length>length/3 && j%length<length/2 ? UINT_MAX : 0x55555555;
-                }
-                levels[i]={blocks[i].data(),length*8,length*length*8};
-            }
-            HR(d->CreateTexture2D(&t,levels,&rgba));t.MipLevels=1;
-        } else HR(d->CreateTexture2D(&t,&init,&rgba));
-        D3D11_SHADER_RESOURCE_VIEW_DESC diffuse{};
-        diffuse.Format=t.Format;diffuse.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        diffuse.Texture2DArray.ArraySize=1;diffuse.Texture2DArray.MipLevels=deferred?10:1;
-        HR(d->CreateShaderResourceView(rgba.Get(),kind==Kind::grass?&diffuse:nullptr,&texture));
+        REQUIRE(Texture(false,0,&texture));
         c->PSSetShaderResources(0,1,texture.GetAddressOf());
         D3D11_SAMPLER_DESC filter{};filter.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -248,6 +259,7 @@ struct Fixture {
         HR(d->CreateSamplerState(&filter,&sampler));c->PSSetSamplers(0,1,sampler.GetAddressOf());
         filter.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
         HR(d->CreateSamplerState(&filter,&previous));c->GSSetSamplers(7,1,previous.GetAddressOf());
+        D3D11_TEXTURE2D_DESC t{};t.MipLevels=t.SampleDesc.Count=1;
         t.Format=DXGI_FORMAT_R32_TYPELESS;t.Width=width;t.Height=height;t.ArraySize=3;
         t.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
         HR(d->CreateTexture2D(&t,nullptr,&depth));
@@ -288,7 +300,7 @@ struct Fixture {
         D3D11_TEXTURE3D_DESC w{};w.Width=w.Height=4;w.Depth=11;w.MipLevels=1;
         w.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;w.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture3D> volume;
-        init={grid->values.data(),64,256};
+        D3D11_SUBRESOURCE_DATA init{grid->values.data(),64,256};
         HR(d->CreateTexture3D(&w,&init,&volume));HR(d->CreateShaderResourceView(volume.Get(),nullptr,&windView));
         frame.time=2.f;frame.active=1.f;
         return true;
@@ -369,6 +381,32 @@ struct Fixture {
         REQUIRE(samplerAfter.Get()==previous.Get());
         return true;
     }
+    bool Materials() {
+        Renderer renderer;
+        ComPtr<ID3D11ShaderResourceView> A,B,D;
+        REQUIRE(Texture(true,1,&A) && Texture(true,2,&B) && Texture(false,0,&D));
+        std::vector<BYTE> a,b,dPixels,out;
+        const auto draw=[&](ID3D11ShaderResourceView* view,const char* expected,bool use12,std::vector<BYTE>& pixels) {
+            c->PSSetShaderResources(0,1,&view);
+            return Step(renderer,20,expected,use12,pixels);
+        };
+        Publish(grid->serial,false);
+        REQUIRE(draw(A.Get(),"volume",false,a));
+        REQUIRE(draw(B.Get(),"volume",false,b));
+        REQUIRE(draw(D.Get(),"volume",false,dPixels));
+        REQUIRE(a!=b && a!=dPixels && b!=dPixels);
+        Publish(grid->serial);
+        REQUIRE(draw(A.Get(),"proof",false,out) && out==a && Observation::lastResult.materialCopied);
+        REQUIRE(draw(A.Get(),"native",true,out) && out==a && !Observation::lastResult.materialCopied);
+        REQUIRE(draw(B.Get(),"native",true,out) && out==b && Observation::lastResult.materialCopied);
+        REQUIRE(draw(A.Get(),"native",true,out) && out==a && !Observation::lastResult.materialCopied);
+        REQUIRE(draw(D.Get(),"native",true,out) && out==dPixels && Observation::lastResult.materialCopied);
+        REQUIRE(draw(A.Get(),"native",true,out) && out==a && !Observation::lastResult.materialCopied);
+        REQUIRE(draw(D.Get(),"native",true,out) && out==dPixels && Observation::lastResult.materialCopied);
+        REQUIRE(draw(B.Get(),"native",true,out) && out==b && !Observation::lastResult.materialCopied);
+        c->PSSetShaderResources(0,1,texture.GetAddressOf());
+        return true;
+    }
     bool Batch() {
         Renderer renderer;
         std::vector<BYTE> first,second,original;
@@ -425,6 +463,7 @@ struct Fixture {
         for(UINT i=0;i<flow.size();++i){alive+=flow[i]!=1.f;moved+=flow[i]!=still[i];}
         std::printf("plant12 site=%X shaded=%u windChange=%u stale=3 epoch=1\n",sites[unsigned(kind)],alive,moved);
         REQUIRE(alive && moved && alive<width*height);
+        REQUIRE(Materials());
         REQUIRE(Batch());c->ClearState();return true;
     }
 };

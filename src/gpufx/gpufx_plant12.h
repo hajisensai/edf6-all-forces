@@ -16,6 +16,12 @@ const Program* Identify(const void* bytes,SIZE_T size) noexcept;
 bool Pair(Kind kind,UINT pass,UINT vs,UINT ps) noexcept;
 void Remember(ID3D11DeviceChild* shader,const void* bytes,SIZE_T size) noexcept;
 UINT Shader(ID3D11DeviceChild* shader) noexcept;
+// A cached immutable copy lives as long as its D3D11 texture, so it
+// must never be drawn from, or returned to, the reusable image pool.
+enum class MaterialSource {cached,fresh,pooled};
+constexpr MaterialSource ChooseMaterial(bool immutable,bool cached) noexcept {
+    return !immutable?MaterialSource::pooled:cached?MaterialSource::cached:MaterialSource::fresh;
+}
 struct Wind {
     UINT nx=0,nz=0;
     UINT64 serial=0,epoch=0;

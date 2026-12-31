@@ -729,12 +729,22 @@ struct Renderer::Impl {
         }
         auto material=b.texture;material.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D12Resource> cachedMat;
-        if(material.Usage==D3D11_USAGE_IMMUTABLE &&
-           post12::FindImmutable12(b.source.Get(),device.Get(),material,material.ArraySize,material.Format,&cachedMat)) {
+        const bool immutable=material.Usage==D3D11_USAGE_IMMUTABLE;
+        const bool cached=immutable &&
+            post12::FindImmutable12(b.source.Get(),device.Get(),material,material.ArraySize,material.Format,&cachedMat);
+        switch(ChooseMaterial(immutable,cached)) {
+        case MaterialSource::cached:
             p.material={b.source,cachedMat,true};
-        } else if(!p.material.Matches(material) || p.material.borrowed) {
+            break;
+        case MaterialSource::fresh:
             p.material={};
-            for(auto& a:packets)if(!a.material.borrowed && a.material.Matches(material)){p.material=a.material;break;}
+            break;
+        case MaterialSource::pooled:
+            if(!p.material.Matches(material) || p.material.borrowed) {
+                p.material={};
+                for(auto& a:packets)if(!a.material.borrowed && a.material.Matches(material)){p.material=a.material;break;}
+            }
+            break;
         }
         if(!p.material.host)total+=UINT64(material.Width)*material.Height*material.ArraySize*6u;
         if(total) {
@@ -911,8 +921,11 @@ struct Renderer::Impl {
         if(!auth.Current() || wt::Read(r.context,r.time).get()!=r.binding)return Fail(s,"expired handoff",E_ABORT);
         retirement.unconfirmed=true;
         ID3D12CommandList* list=p.list.Get();queue->ExecuteCommandLists(1,&list);s.executed=true;
-        if(!p.material.borrowed && b.texture.Usage==D3D11_USAGE_IMMUTABLE && p.material.native)
+        if(!p.material.borrowed && b.texture.Usage==D3D11_USAGE_IMMUTABLE && p.material.native) {
             post12::StoreImmutable12(b.source.Get(),p.material.native.Get());
+            // From here on the copy belongs to the cache, not to this ring.
+            p.material=Image{b.source,p.material.native,true};
+        }
         // The original targets may use alpha blending. A successfully
         // submitted list can never be issued a second time on D3D11.
         const auto publish=[&] {
