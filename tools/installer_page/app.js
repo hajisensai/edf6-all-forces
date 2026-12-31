@@ -331,6 +331,7 @@ async function startTask(mode) {
   if (downloadingUpdate) return;
   const r = await api().start_task(mode);
   if (r.error) { banner(r.error); return; }
+  invalidatePreview();
   banner('');
   closeBlockedShown = false;
   next = 0; outText = ''; pendingCR = false;
@@ -405,6 +406,7 @@ async function pollLaunch() {
   const r = await api().launch_status();
   archiveProgress = (r && r.progress) || '';
   launchState = (r && r.state) || 'idle';
+  if (launchState === 'idle' || launchState === 'restoring') invalidatePreview();
   if (r && r.error) banner(r.error);
   if (launchState !== 'idle') {
     syncHeroActions();
@@ -434,6 +436,7 @@ async function launchAllForces() {
   banner('');
   const r = await api().launch_allforces();
   if (r && r.error) { banner(r.error); return; }
+  invalidatePreview();
   launchState = (r && r.state) || 'mounting';
   syncHeroActions();
   pollLaunch();
@@ -503,15 +506,29 @@ function feedbackBusy(on) {
   if (!on) $('fb-add-shot').disabled = shots.length >= (fb ? fb.limits.shots : 4);
 }
 
+function invalidatePreview() {
+  if (!fb) return;
+  // Keep the note and selected pictures. A new collection needs its own review.
+  fb = null;
+  show('fb', false);
+  show('fb-retry', true);
+}
+
 async function collectFeedback() {
   if (fbBusy) return;
   feedbackBusy(true);
   fb = null;
   show('fb', false); show('fb-error', false); show('fb-busy', true); show('fb-done', false);
+  show('fb-retry', false);
   try {
     const crashKey = info.recent_crash ? info.recent_crash.key : '';
     const r = await api().feedback_prepare(crashKey);
-    if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); return; }
+    if (r.error) {
+      $('fb-error').textContent = r.error;
+      show('fb-error', true);
+      show('fb-retry', true);
+      return;
+    }
     fb = { ...r, crashKey };
     renderFeedback();
     show('fb', true);
@@ -591,6 +608,7 @@ $('fb-open').addEventListener('click', async () => {
   const r = await api().feedback_show_logs(fb.preview);
   if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); }
 });
+$('fb-retry').addEventListener('click', () => collectFeedback());
 $('fb-refresh').addEventListener('click', () => collectFeedback());
 $('fb-again').addEventListener('click', () => collectFeedback());
 $('fb-as-tester').addEventListener('change', syncTester);
@@ -624,6 +642,7 @@ $('fb-send').addEventListener('click', async () => {
     btn.textContent = L.fbSend;
   }
   if (r.error) { $('fb-error').textContent = r.error; show('fb-error', true); return; }
+  show('fb-retry', false);
   $('fb-sent').textContent = fmt(L.fbSent, r.id);
   show('fb-done', true);
   $('fb-note').value = '';
@@ -677,7 +696,7 @@ $('pick-game').addEventListener('click', async () => {
   const r = await api().pick_game();
   if (r.error) { banner(r.error); return; }
   banner('');
-  fb = null;
+  invalidatePreview();
   await refreshInfo();
 });
 

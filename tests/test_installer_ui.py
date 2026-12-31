@@ -858,6 +858,8 @@ class WindowPieceTests(unittest.TestCase):
         self.assertNotIn('/*SCRIPT*/', html)
         self.assertIn('Content-Security-Policy', html)
         self.assertIn('window.pywebview', html)
+        self.assertIn('id="fb-retry"', html.partition('id="fb"')[0],
+                      'recollection must also be available when the unapproved preview is hidden')
         self.assertNotIn('innerHTML', html, 'the page shows every text with textContent')
         self.assertNotRegex(html, r'(?i)<script[^>]+src=|<link[^>]+href=|https?://', 'nothing loaded from outside')
         with tempfile.TemporaryDirectory() as d:
@@ -1250,6 +1252,11 @@ class ApiTests(unittest.TestCase):
                 api._game = empty
                 self.assertFalse(api.info()['af_stale'])
 
+    def _feedback_game(self):
+        game = tempfile.TemporaryDirectory()
+        self.addCleanup(game.cleanup)
+        return game.name
+
     def test_feedback_prepare_and_send(self) -> None:
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])
 
@@ -1264,11 +1271,11 @@ class ApiTests(unittest.TestCase):
         with patch.object(installer_ui.gamedir, 'find', return_value=None):
             self.assertIn('error', api.feedback_prepare())
         self.assertIn('error', api.feedback_send('n'))                     # nothing gathered yet
-        api._game = 'D:/Game'
+        api._game = self._feedback_game()
         with patch.object(testhub, 'prepare_feedback', return_value=fb) as prep, \
                 patch.object(testhub, 'saved_hub', return_value=Hub()):
             got = api.feedback_prepare()
-        prep.assert_called_once_with('D:/Game', 'v2')
+        prep.assert_called_once_with(api._game, 'v2')
         self.assertEqual(got['machine'], MACHINE)
         self.assertEqual(got['logs_size'], 4)
         self.assertEqual(got['entries'], [['a.log', 10], ['versions.txt', 3]])
@@ -1298,7 +1305,7 @@ class ApiTests(unittest.TestCase):
 
     def test_later_crash_not_acknowledged_by_an_old_report(self) -> None:
         api = installer_ui.Api('v2', env={})
-        api._game = 'D:/Game'
+        api._game = self._feedback_game()
         old = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs-1750.zip', b'old', [('crew.log', 3)])
         current = {'key': 'EDF6.exe.7.dmp:123', 'file': 'EDF6.exe.7.dmp'}
         with patch.object(testhub, 'prepare_feedback', return_value=old), \
@@ -1313,7 +1320,7 @@ class ApiTests(unittest.TestCase):
 
     def test_feedback_crash_replaces_old_bundle_and_only_sends_reviewed_bytes(self) -> None:
         api = installer_ui.Api('v2', env={})
-        api._game = 'D:/Game'
+        api._game = self._feedback_game()
         old = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'old', [('crew.log', 3)])
         crash = {'key': 'EDF6.exe.7.plugin.dmp:123', 'file': 'EDF6.exe.7.plugin.dmp'}
         dump_name = 'crash/' + crash['file']
@@ -1357,7 +1364,7 @@ class ApiTests(unittest.TestCase):
                     patch.object(testhub, 'acknowledge_crash') as ack, contextlib.redirect_stderr(io.StringIO()), \
                     patch.object(testhub, 'send_feedback', return_value=191):
                 api = installer_ui.Api('v2', env={})
-                api._game = 'D:/Game'
+                api._game = self._feedback_game()
                 prepared = api.feedback_prepare(crash['key'])
                 self.assertEqual(bool(prepared['included_crash']), included)
                 self.assertEqual(api.feedback_send('report', preview=prepared['preview']), {'id': 191})
@@ -1365,7 +1372,7 @@ class ApiTests(unittest.TestCase):
 
     def test_failed_feedback_refresh_forgets_old_archive_and_failed_send_does_not_ack(self) -> None:
         api = installer_ui.Api('v2', env={})
-        api._game = 'D:/Game'
+        api._game = self._feedback_game()
         crash = {'key': 'EDF6.exe.7.dmp:123', 'file': 'EDF6.exe.7.dmp'}
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'zip', [('crash/' + crash['file'], 14)])
         with patch.object(testhub, 'prepare_feedback', side_effect=[fb, testhub.HubError('unreadable')]), \
@@ -1386,6 +1393,305 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(api._guard(lambda: 1 / 0), {'error': 'ZeroDivisionError: division by zero'})
         self.assertIn('error', api.account_login('', ''))
         self.assertIn('error', api.feedback_check_screenshots(['x.exe']))
+
+
+class FeedbackProfileTests(unittest.TestCase):
+    """Use the actual ZIP collector and separate fixture trees. No uploader or real game is used."""
+
+    def setUp(self):
+        import allforces_launch as af
+        self.af = af
+        self.ctx = contextlib.ExitStack()
+        self.addCleanup(self.ctx.close)
+        self.game = self.ctx.enter_context(tempfile.TemporaryDirectory())
+        self.root = Path(self.game)
+        self.mods = self.root / 'Mods'
+        self.afdir = self.root / af.AF_DIR
+        self.plugins = self.afdir / 'Plugins'
+        self.loader = self.root / af.INI_FILE
+        self.loader.write_bytes(b'[ModLoader]\r\nLoadPlugins=False\r\n')
+        (self.mods / 'Plugins').mkdir(parents=True)
+        (self.mods / 'Plugins/other.ini').write_bytes(b'private')
+        self.plugins.mkdir(parents=True)
+        (self.plugins / 'EDF6VehicleCrew.dll').write_bytes(b'plugin')
+        (self.plugins / 'EDF6VehicleCrew.log').write_bytes(b'our log')
+        self.config = self.plugins / 'EDF6VehicleCrew.ini'
+        self.config.write_bytes(b'normal config')
+        self.ctx.enter_context(patch.dict(os.environ, LOCALAPPDATA=self.game, APPDATA=self.game))
+        self.ctx.enter_context(patch.object(af, 'edf6_running', return_value=False))
+        self.ctx.enter_context(patch.object(testhub, 'saved_hub', return_value=None))
+        self.ctx.enter_context(patch.object(testhub, 'machine_id', return_value=MACHINE))
+        self.ctx.enter_context(patch.object(testhub, 'system_summary', return_value='test system'))
+        self.ctx.enter_context(patch.object(testhub, 'wer_report', return_value=(None, 'none')))
+        self.ctx.enter_context(patch.object(testhub, 'local_dumps_state', return_value='none'))
+        self.send = self.ctx.enter_context(patch.object(testhub, 'send_feedback', return_value=191))
+        self.ack = self.ctx.enter_context(patch.object(testhub, 'acknowledge_crash'))
+        self.api = installer_ui.Api('build-unchanged', env={})
+        self.api._game = self.game
+
+    def check_originals(self):
+        self.assertEqual((self.mods / 'Plugins/other.ini').read_bytes(), b'private')
+        self.assertEqual(self.config.read_bytes(), b'normal config')
+        self.assertEqual(self.loader.read_bytes(), b'[ModLoader]\r\nLoadPlugins=False\r\n')
+        self.assertFalse(self.af.is_mounted(self.game))
+
+    def test_mounted_exit_between_log_and_ini_never_produces_a_mixed_zip(self):
+        self.af.mount(self.game, for_game=True)
+        self.api._launch_state = 'running'
+        previous = self.api.feedback_prepare()
+        self.assertIn('preview', previous)
+        old_tail = testhub._tail
+        moved = []
+
+        def switch(path, length):
+            b = old_tail(path, length)
+            if not moved and Path(path).name == 'EDF6VehicleCrew.log':
+                moved.append(self.af.unmount(self.game))
+            return b
+
+        with patch.object(testhub, '_tail', side_effect=switch):
+            broken = self.api.feedback_prepare()
+        self.assertEqual(moved, [True])
+        self.assertIn('error', broken)
+        self.assertNotIn('entries', broken)
+        self.assertIn('error', self.api.feedback_send('old', preview=previous['preview']))
+        self.assertIsNone(self.api._feedback)
+        self.send.assert_not_called()
+        self.ack.assert_not_called()
+        self.check_originals()
+
+    def test_active_install_or_restore_revokes_an_earlier_preview(self):
+        for phase in ('mounting', 'starting', 'restoring', 'task'):
+            with self.subTest(phase=phase):
+                old = self.api.feedback_prepare()['preview']
+                if phase == 'task':
+                    class Busy:
+                        running = True
+                    self.api._task = Busy()
+                else:
+                    self.api._launch_state = phase
+                with patch.object(testhub, 'prepare_feedback') as collect:
+                    self.assertIn('error', self.api.feedback_prepare())
+                    collect.assert_not_called()
+                self.api._task = None
+                self.api._launch_state = 'idle'
+                self.assertIn('error', self.api.feedback_send('old', preview=old))
+        self.send.assert_not_called()
+        # An installer in another process also owns a recovery record.
+        with self.af.mounted(self.game):
+            with self.assertRaises(testhub.HubError):
+                testhub.collect(self.game)
+        self.check_originals()
+
+    def test_same_version_reactivation_is_a_new_session(self):
+        self.af.mount(self.game, for_game=True)
+        self.api._launch_state = 'running'
+        original = self.api.feedback_prepare()
+        self.assertEqual(original['version'], 'build-unchanged')
+        self.assertTrue(self.af.unmount(self.game))
+        self.af.mount(self.game, for_game=True)
+        # The directory and config contents match again, but the
+        # session that owned the first preview has ended.
+        self.assertIn('error', self.api.feedback_send('stale', preview=original['preview']))
+        self.send.assert_not_called()
+        self.assertTrue(self.af.unmount(self.game))
+        self.check_originals()
+
+    def test_live_loader_must_match_the_record_and_collection_stays_read_only(self):
+        self.af.mount(self.game, for_game=True)
+        self.api._launch_state = 'running'
+        enabled = self.loader.read_bytes()
+        self.loader.write_bytes(b'switch in progress')
+        with self.assertRaises(testhub.HubError):
+            testhub.collect(self.game)
+        self.loader.write_bytes(enabled)
+        journal = self.root / self.af.STATE_FILE
+        before = journal.read_bytes()
+        config = self.mods / 'Plugins/EDF6VehicleCrew.ini'
+        mode = config.stat().st_mode
+        config.chmod(0o444)
+        try:
+            expected = config.stat().st_mode
+            clean = self.api.feedback_prepare()
+            self.assertIn('preview', clean)
+            self.assertEqual(config.stat().st_mode, expected)
+            self.assertEqual(journal.read_bytes(), before)
+            self.assertEqual(self.loader.read_bytes(), enabled)
+            self.assertNotIn(self.af.STATE_FILE, str(clean['entries']))
+            self.assertNotIn(self.af.BACKUP_DIR, str(clean['entries']))
+        finally:
+            config.chmod(mode)
+        self.assertTrue(self.af.unmount(self.game))
+        self.check_originals()
+
+    def test_config_replaced_after_preview_must_be_recollected(self):
+        for path in (self.loader, self.config):
+            with self.subTest(path=path):
+                data, stat = path.read_bytes(), path.stat()
+                old = self.api.feedback_prepare()['preview']
+                path.write_bytes(b't' * len(data))
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                with patch.object(installer_ui.os, 'startfile', create=True), \
+                        patch.object(installer_ui.tempfile, 'mkdtemp', return_value=self.game):
+                    self.assertIn('error', self.api.feedback_show_logs(old))
+                path.write_bytes(data)
+                self.assertIn('error', self.api.feedback_send('old', preview=old))
+        self.send.assert_not_called()
+        self.check_originals()
+
+    def test_transient_ini_bytes_cannot_end_up_in_the_zip(self):
+        before = self.config.stat()
+        tail = testhub._tail
+        original = self.config.read_bytes()
+        seen = []
+
+        def edited(path, limit):
+            if Path(path) == self.config:
+                seen.append(path)
+                self.config.write_bytes(b't' * len(original))
+                try:
+                    return tail(path, limit)
+                finally:
+                    self.config.write_bytes(original)
+                    os.utime(self.config, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return tail(path, limit)
+
+        with patch.object(testhub, '_tail', side_effect=edited):
+            with self.assertRaises(testhub.HubError):
+                testhub.collect(self.game)
+        self.assertTrue(seen)
+        self.check_originals()
+
+    def test_older_collection_cannot_override_failed_refresh(self):
+        api = self.api
+        original = testhub.prepare_feedback
+        busy = threading.Event()
+        resume = threading.Event()
+        outputs = []
+
+        def pause_after_collection(*args):
+            fb = original(*args)
+            busy.set()
+            if not resume.wait(20):
+                raise RuntimeError('feedback preparation did not resume')
+            return fb
+
+        with patch.object(testhub, 'prepare_feedback', side_effect=pause_after_collection):
+            thread = threading.Thread(target=lambda: outputs.append(api.feedback_prepare()), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(busy.wait(10))
+                with patch.object(testhub, 'prepare_feedback', side_effect=testhub.HubError('bad')):
+                    self.assertEqual(api.feedback_prepare(), {'error': 'bad'})
+            finally:
+                resume.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertIn('error', outputs[0])
+        self.assertIsNone(api._feedback)
+        self.send.assert_not_called()
+        self.check_originals()
+
+    def test_nested_send_is_refused_and_new_preview_survives(self):
+        first = self.api.feedback_prepare()['preview']
+        later = []
+
+        def sent(*args):
+            self.assertIn('error', self.api.feedback_send('repeat', preview=first))
+            later.append(self.api.feedback_prepare()['preview'])
+            return 191
+
+        self.send.side_effect = sent
+        self.assertEqual(self.api.feedback_send('first', preview=first), {'id': 191})
+        self.send.assert_called_once()
+        self.assertEqual(self.api._feedback.number, later[0])
+        self.assertNotEqual(first, later[0])
+        self.check_originals()
+
+    def test_feedback_paths_are_literal(self):
+        game = self.root / 'folder [1]'
+        other = self.root / 'folder 1'
+        for folder, data in ((game, b'our config'), (other, b'unrelated')):
+            plugins = folder / 'Mods' / 'Plugins'
+            plugins.mkdir(parents=True)
+            (plugins / 'EDF6VehicleCrew.ini').write_bytes(data)
+        data, _ = testhub.collect(str(game))
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            self.assertEqual(z.read('Plugins/EDF6VehicleCrew.ini'), b'our config')
+
+    def test_console_does_not_send_after_configuration_change(self):
+        answers = iter(['description', 'y'])
+        def answer(_prompt):
+            self.config.write_bytes(b'changed between review and upload')
+            return next(answers)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(testhub.HubError):
+            testhub.feedback_console(self.game, answer)
+        self.send.assert_not_called()
+
+    def test_same_path_different_plugin_directory_is_not_the_preview(self):
+        old = self.api.feedback_prepare()['preview']
+        saved = self.plugins.with_name('saved')
+        self.plugins.rename(saved)
+        shutil.copytree(saved, self.plugins)
+        self.assertIn('error', self.api.feedback_send('stale', preview=old))
+        self.send.assert_not_called()
+        valid = self.api.feedback_prepare()
+        self.assertEqual(valid['version'], 'build-unchanged')
+        self.assertEqual(self.api.feedback_send('new', preview=valid['preview']), {'id': 191})
+        with zipfile.ZipFile(io.BytesIO(self.send.call_args.args[0].logs)) as z:
+            self.assertEqual(z.read('Plugins/EDF6VehicleCrew.ini'), b'normal config')
+            self.assertNotIn('Plugins/other.ini', z.namelist())
+        self.check_originals()
+
+    def test_network_lookup_cannot_publish_an_old_preview_after_install(self):
+        api = self.api
+        started = []
+
+        class Hub:
+            user = 'offline'
+
+            def get_json(self, _path):
+                if api._lock.acquire(blocking=False):
+                    api._lock.release()
+                    with patch.object(installer_ui, 'Task') as task:
+                        task.return_value.running = False
+                        started.append(api.start_task('install')['mode'])
+                return {'cases': []}
+
+        with patch.object(testhub, 'saved_hub', return_value=Hub()):
+            result = api.feedback_prepare()
+        self.assertEqual(started, ['install'])
+        self.assertIn('error', result)
+        self.assertIsNone(api._feedback)
+        self.send.assert_not_called()
+        self.check_originals()
+
+    def test_exit_during_upload_does_not_acknowledge_the_restored_profile(self):
+        crash = {'key': 'same.hang.dmp:111', 'file': 'same.hang.dmp'}
+        self.af.mount(self.game, for_game=True)
+        self.api._launch_state = 'running'
+        original = testhub.prepare_feedback
+
+        def bundle(*args):
+            fb = original(*args)
+            return fb._replace(entries=[*fb.entries, ('crash/same.hang.dmp', 6)])
+
+        def sent(*args):
+            self.assertTrue(self.api._lock.acquire(blocking=False))
+            self.api._lock.release()
+            self.assertTrue(self.af.unmount(self.game))
+            return 191
+
+        with patch.object(testhub, 'recent_crash', return_value=crash), \
+                patch.object(testhub, 'prepare_feedback', side_effect=bundle):
+            shown = self.api.feedback_prepare(crash['key'])
+            self.assertEqual(shown['included_crash'], crash['key'])
+            self.send.side_effect = sent
+            self.assertEqual(self.api.feedback_send('report', preview=shown['preview']), {'id': 191})
+        self.send.assert_called_once()
+        self.ack.assert_not_called()
+        self.assertIsNone(self.api._feedback)
+        self.check_originals()
 
 
 class ProfileRecoveryTests(unittest.TestCase):
