@@ -71,7 +71,7 @@ def function_of(at: int) -> tuple[int, int] | None:
 
 # fingerprints
 ranges = re.findall(r'\{(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+),(0x[0-9A-Fa-f]+)ull\}', src)
-check(len(ranges) == 52, f'{len(ranges)} code ranges in the header')
+check(len(ranges) == 53, f'{len(ranges)} code ranges in the header')
 for b, e, h in ranges:
     check(fnv(int(b, 16), int(e, 16)) == int(h, 16), f'fingerprint EDF+{b}..{e}')
 check(img[consts['kDeleteNoopSlot']:consts['kDeleteNoopSlot'] + 3] == b'\xC2\x00\x00', 'kDeleteNoopSlot is ret 0')

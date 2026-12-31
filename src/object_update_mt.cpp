@@ -10,6 +10,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "crash_dump.h"
+#include "edf/host.h"
 #include "edf/memory.h"
 #include "edf/step_prefetch.h"
 #include "edf/patch.h"
@@ -80,6 +81,7 @@ void WindowOpen(void* arg) noexcept {
     edf::FinishStepPrefetch();
     engine.stock.lock(arg);
     engine.measure=Cfg().perfProbe!=0;
+    engine.audit.enabled=Cfg().unitStepAudit;
     engine.foldCommit=Cfg().objectCommitFold;
     engine.Open();
     // One decision for this complete update window. A worker fault stays latched in Engine::Open.
@@ -249,6 +251,10 @@ bool InstallObjectUpdateMultithread() noexcept {
     const unsigned workers=cores>1 ? (cores-1<Engine::kMaxThreads ? cores-1 : Engine::kMaxThreads) : 0;
     if(!workers){Log("OBJMT off: one processor");return false;}
     engine.onFault=&OnFault;
+    engine.audit.imageBase=image;
+    engine.audit.imageSize=edf::kImageSize;
+    if(Original(kAuditBodyOwner))Bind(engine.audit.bodyOwner,image,kAuditBodyOwner.begin);
+    else Log("OBJMT audit: body owner lookup signature mismatch");
     if(Cfg().debug){engine.shadowEvery=64;engine.onMismatch=&OnMismatch;}
     writeDump=MiniDumpWriter();
     if(!DumpPath(dumpPath,std::size(dumpPath)))dumpPath[0]=0;
@@ -408,10 +414,14 @@ void ReportObjectUpdateMT(unsigned frames) noexcept {
             s.preparedNodes,s.parallelNodes.load(std::memory_order_relaxed),s.parallelFlushes);
         Log("PERF OBJMT %u frames: %u registered (%.1f a frame), %u inline, %u committed, %u handed back (%u faults, %u overflows), "
             "%u run by the game thread; flushes %s; compute %.3f ms (parallel, %.3f a frame), commit %.3f ms (serial, %.3f a frame), "
-            "wait %.3f ms; shadow %u checked %u mismatched",frames,s.registered,s.registered/n,s.inlineCalls,s.committed,s.handedBack,
+            "wait %.3f ms; shadow %u checked %u mismatched changedOwn=%u changedLate=%u audited=%u auditLost=%u",
+            frames,s.registered,s.registered/n,s.inlineCalls,s.committed,s.handedBack,
             s.faults,s.overflows,s.ranByGame,reasons,static_cast<double>(s.computeTicks.load())*tickMs,
             static_cast<double>(s.computeTicks.load())*tickMs/n,static_cast<double>(s.commitTicks)*tickMs,
-            static_cast<double>(s.commitTicks)*tickMs/n,static_cast<double>(s.waitTicks)*tickMs,s.shadowed,s.mismatches);
+            static_cast<double>(s.commitTicks)*tickMs/n,static_cast<double>(s.waitTicks)*tickMs,s.shadowed,s.mismatches,
+            s.changedOwn,s.changedLate,s.audited,s.auditLost);
+        for(unsigned i=0;i<s.changedLate && i<Stats::kLateSamples;++i)
+            Log("PERF OBJMT LATE sample=%u ownerVtableRva=0x%X",i+1,s.lateOwners[i]);
     }
     s.Reset();
 }

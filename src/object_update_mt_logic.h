@@ -20,6 +20,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <new>
+#include <vector>
 
 #pragma warning(push)
 #pragma warning(disable:4324)   // alignas 带来的结构体填充
@@ -47,6 +48,7 @@ constexpr unsigned kCollisionFilter=0x1061E0;    // 过滤函数本身（只审�
 
 // 原版代码指纹（FNV-1a 64），安装前逐段核对。0x6EDC0C 的调用被 native_body_math 改过，跳开它。
 struct CodeRange { unsigned begin,end; std::uint64_t fnv; };
+constexpr CodeRange kAuditBodyOwner{0x108260,0x1082DD,0x5AFA5A44AF88BDB4ull};
 constexpr CodeRange kCodeRanges[]{
     {0x6ED800,0x6EDC0C,0x2AD13D763DA350E6ull},{0x6EDC11,0x6EDC92,0x58D70AC3D2D8D66Aull},
     {0x109B80,0x109D93,0x5A5C1E5453175EA1ull},{0x109B50,0x109B7A,0xAE9EA9E428BFFDF8ull},
@@ -1031,6 +1033,9 @@ struct Stats {
     unsigned vehicleCalls=0,fortressCalls=0;
     unsigned heldSignals=0,wakeCalls=0;
     unsigned captures=0,captureFallback=0,capturedParts=0,capturedNodes=0,poseAdvanced=0,captureChecked=0;
+    unsigned audited=0,changedOwn=0,changedLate=0,auditLost=0;
+    static constexpr unsigned kLateSamples=8;
+    unsigned lateOwners[kLateSamples]{};
     unsigned flushes[static_cast<unsigned>(Reason::kCount)]{};
     long long commitTicks=0,waitTicks=0;
     std::atomic<long long> computeTicks{0};
@@ -1041,8 +1046,105 @@ struct Stats {
         vehicleCalls=fortressCalls=0;
         heldSignals=wakeCalls=0;
         captures=captureFallback=capturedParts=capturedNodes=poseAdvanced=captureChecked=0;
+        audited=changedOwn=changedLate=auditLost=0;
+        for(auto& rva:lateOwners)rva=0;
         for(auto& f:flushes)f=0;
         commitTicks=waitTicks=0;computeTicks.store(0,std::memory_order_relaxed);
+    }
+};
+
+// A query can recycle the entire task arena before the end of slot 5.
+// Keep only part indices and values across that boundary, never a bind or bone pointer.
+struct PoseAudit {
+    struct Bone {std::size_t part;BonePose value;};
+    struct Sample {
+        const unsigned char* c;
+        std::size_t begin,end;
+        const void* owner;
+        unsigned bodyId,ownerRva;
+    };
+    std::vector<Bone> bones;
+    std::vector<Sample> samples;
+    const void*(*bodyOwner)(unsigned)=nullptr;
+    const unsigned char* imageBase=nullptr;
+    unsigned imageSize=0;
+    bool enabled=false,awaiting=false;
+    std::size_t drained=0;
+
+    void Track(const unsigned char* c,const Result& r,const CapturedPose& copy) {
+        const auto* parts=At<const unsigned char*>(c,kCParts);
+        Sample sample{c,bones.size(),bones.size()+r.actionCount,nullptr,0,0};
+        for(unsigned i=0;i<r.actionCount;++i) {
+            const auto* p=static_cast<const unsigned char*>(r.actions[i].part);
+            bones.push_back({static_cast<std::size_t>(p-parts)/kPartStride,copy.bones[i]});
+            // kCOwner is the physics interface. Body property zero names the scene object.
+            if(!sample.owner && bodyOwner) {
+                const auto* body=At<const void*>(p,kPartBody);
+                if(!body)continue;
+                sample.bodyId=At<unsigned>(body,kBodyId);
+                sample.owner=bodyOwner(sample.bodyId);
+                if(sample.owner) {
+                    const auto vt=At<std::uintptr_t>(sample.owner,0);
+                    const auto rva=vt-reinterpret_cast<std::uintptr_t>(imageBase);
+                    if(rva<imageSize)sample.ownerRva=static_cast<unsigned>(rva);
+                }
+            }
+        }
+        samples.push_back(sample);
+        awaiting=true;
+    }
+    enum class Comparison { Same,Changed,Missing };
+    Comparison Compare(const Sample& sample,bool update) noexcept {
+        if(sample.begin==sample.end)return Comparison::Same;
+        const auto* parts=At<const unsigned char*>(sample.c,kCParts);
+        const auto count=At<std::uint64_t>(sample.c,kCPartCount);
+        auto result=Comparison::Same;
+        for(auto i=sample.begin;i<sample.end;++i) {
+            auto& b=bones[i];
+            if(!parts || b.part>=count)return Comparison::Missing;
+            const auto* bind=At<const void*>(parts+b.part*kPartStride,kPartBind);
+            const auto* slot=bind ? At<const void*>(bind,0x40) : nullptr;
+            const auto* bone=slot ? At<const unsigned char*>(slot,0) : nullptr;
+            if(!bone)return Comparison::Missing;
+            if(std::memcmp(b.value.matrix,bone+0xB0,sizeof(b.value.matrix))) {
+                if(!update)return Comparison::Changed;
+                result=Comparison::Changed;
+                std::memcpy(b.value.matrix,bone+0xB0,sizeof(b.value.matrix));
+            }
+        }
+        return result;
+    }
+    void Boundary(Stats& stats) noexcept {
+        if(!awaiting)return;
+        awaiting=false;
+        const auto result=Compare(samples.back(),true);
+        if(result==Comparison::Changed)++stats.changedOwn;
+        if(result==Comparison::Missing) {
+            ++stats.auditLost;
+            bones.resize(samples.back().begin);
+            samples.pop_back();
+        }
+    }
+    void Finish(Stats& stats) noexcept {
+        Boundary(stats);
+        for(std::size_t i=0;i<samples.size();++i) {
+            const auto& s=samples[i];
+            // After an intervening flush a deletion may have retired the container.
+            // Check the full body id before following any pointer from that batch.
+            if(i<drained && s.begin!=s.end && (!s.owner || bodyOwner(s.bodyId)!=s.owner)) {
+                ++stats.auditLost;
+                continue;
+            }
+            const auto result=Compare(s,false);
+            if(result==Comparison::Missing){++stats.auditLost;continue;}
+            ++stats.audited;
+            if(result==Comparison::Same)continue;
+            if(stats.changedLate<Stats::kLateSamples)stats.lateOwners[stats.changedLate]=s.ownerRva;
+            ++stats.changedLate;
+        }
+        drained=0;
+        samples.clear();
+        bones.clear();
     }
 };
 
@@ -1102,6 +1204,7 @@ struct Engine {
     void(*onFault)(EXCEPTION_POINTERS*,void* container)=nullptr;
     void(*onMismatch)(void* container,const char* what,const char* when)=nullptr;
     Stats stats;
+    PoseAudit audit;
 
     static unsigned Claimed(std::uint64_t q) noexcept {return static_cast<unsigned>(q&0xFFFFFF);}
     static unsigned Published(std::uint64_t q) noexcept {return static_cast<unsigned>((q>>24)&0xFFFFFF);}
@@ -1502,6 +1605,7 @@ struct Engine {
     // ---- 游戏线程 ----
     void Open() noexcept {gameThread=GetCurrentThreadId();open=!disabled;}
     void Close() noexcept {
+        if(audit.enabled)audit.Finish(stats);
         Flush(Reason::kWindowEnd);
         open=false;
         active.store(false,std::memory_order_release);
@@ -1511,6 +1615,7 @@ struct Engine {
 
     void Register(unsigned char* c,bool capture=false) noexcept {
         if(!open || inFlush || !OnGameThread()){++stats.inlineCalls;stock.bonesToProxies(c);return;}
+        if(audit.enabled)audit.Boundary(stats);
         if(pending>=kMaxTasks || arena.used.load(std::memory_order_relaxed)>kArenaBytes/4*3) {
             Flush(Reason::kCapacity);
             if(!open){++stats.inlineCalls;stock.bonesToProxies(c);return;}
@@ -1538,6 +1643,7 @@ struct Engine {
                 return;
             }
             ++stats.captures;
+            if(audit.enabled)audit.Track(c,t.r,t.inputs);
             stats.capturedParts+=t.r.actionCount;
             stats.capturedNodes+=t.r.nodeCount;
         }
@@ -1574,6 +1680,10 @@ struct Engine {
     void Flush(Reason why) noexcept {
         if(!pending || inFlush)return;
         inFlush=true;
+        if(audit.enabled) {
+            audit.Boundary(stats);
+            audit.drained=audit.samples.size();
+        }
         ++stats.flushes[static_cast<unsigned>(why)];
         LARGE_INTEGER t0{},t1{},t2{};
         long long wait=0,commit=0;

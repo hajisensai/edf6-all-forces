@@ -20,7 +20,8 @@ namespace {
 using namespace crew::objmt;
 unsigned char* image=nullptr;
 int failures=0;
-#define CHECK(cond,...) do{if(!(cond)){std::printf("FAIL %s:%d: ",__FILE__,__LINE__);std::printf(__VA_ARGS__);std::puts("");++failures;}}while(0)
+unsigned checks=0;
+#define CHECK(cond,...) do{++checks;if(!(cond)){std::printf("FAIL %s:%d: ",__FILE__,__LINE__);std::printf(__VA_ARGS__);std::puts("");++failures;}}while(0)
 
 // ---- 假 Havok 世界：H+0x18 世界（激活 / 停用 / 设姿态），H+0x20 运动（是否已加入 / 运动记录 / 运动状态）----
 std::vector<unsigned char> calls;   // 记录（只在游戏线程上写：提交与原版都在游戏线程）
@@ -658,6 +659,100 @@ void FrozenRepose(World& w) {
         e.Shutdown();
     }
     std::puts("repose: animation preserved, corruption and simultaneous binding changes rejected");
+}
+
+void AuditChanges(World& w) {
+    static const unsigned char* owners[kIds];
+    static bool retired=false;
+    const auto lookup=[](unsigned id)->const void* {return retired ? nullptr : &owners[id%kIds];};
+    const auto boneOf=[](const void* p) {
+        const auto* bind=At<const void*>(p,kPartBind);
+        return At<unsigned char*>(At<const void*>(bind,0x40),0)+0xB0;
+    };
+    for(unsigned workers:{0u,2u}) {
+        Engine e;
+        CHECK(e.Init(image,workers) && e.threadCount==workers,"audit workers %u",workers);
+        e.audit.imageBase=image;
+        e.audit.imageSize=0x2000;
+        e.audit.bodyOwner=lookup;
+        const auto l=Build(w,97,40,24,false);
+        std::vector<unsigned char*> containers;
+        std::vector<unsigned char*> matrices;
+        for(auto* c:l.containers) {
+            const auto* parts=At<const unsigned char*>(c,kCParts);
+            for(unsigned i=0;i<At<std::uint64_t>(c,kCPartCount);++i) {
+                const auto* p=parts+i*kPartStride;
+                const auto mode=At<unsigned>(p,kPartMode);
+                if(!p[kPartActive] || (mode!=1 && mode!=2))continue;
+                const auto id=At<unsigned>(At<const void*>(p,kPartBody),kBodyId);
+                owners[id%kIds]=image+0x1000+containers.size()*8;
+                containers.push_back(c);
+                matrices.push_back(boneOf(p));
+                break;
+            }
+            if(containers.size()==12)break;
+        }
+        CHECK(containers.size()==12,"audit needs twelve active poses");
+        if(containers.size()!=12){e.Shutdown();return;}
+        const auto run=[&](bool enabled) {
+            e.stats.Reset();
+            calls.clear();
+            e.audit.enabled=enabled;
+            e.Open();
+            for(unsigned i=0;i<10;++i) {
+                e.Register(containers[i],true);
+                if(i==0 || i==9)matrices[i][63]^=1;
+                if(i==4)e.Flush(Reason::kRayQuery);
+            }
+            e.Register(containers[10],false);
+            CHECK(e.stats.changedOwn==(enabled ? 2u : 0u),"live registration ends the previous pose");
+            for(unsigned i=0;i<10;++i)matrices[i][0]^=1;
+            e.Register(containers[11],true);
+            matrices[11][5]^=1;
+            e.Close();
+            CHECK(e.stats.committed==12 && !e.stats.handedBack && !e.stats.auditLost,"audit changed commit");
+            CHECK(e.audit.samples.empty() && e.audit.bones.empty() && !e.audit.awaiting,"audit outlived close");
+        };
+        run(false);
+        CHECK(!e.stats.changedOwn && !e.stats.changedLate && !e.stats.audited,"audit off");
+        const auto ref=Take(w);
+        Build(w,97,40,24,false);
+        run(true);
+        CHECK(Same(ref,Take(w),"audit"),"audit changed registered transforms or Havok calls");
+        CHECK(e.stats.changedOwn==3 && e.stats.changedLate==10 && e.stats.audited==11,
+              "audit own=%u late=%u total=%u",e.stats.changedOwn,e.stats.changedLate,e.stats.audited);
+        for(unsigned i=0;i<Stats::kLateSamples;++i)
+            CHECK(e.stats.lateOwners[i]==0x1000+i*8,"owner %u out of order",i);
+        e.stats.Reset();
+        e.Open();
+        e.Register(containers[0],true);
+        matrices[0][3]^=1;
+        e.Flush(Reason::kPlugin);
+        CHECK(e.stats.changedOwn==1 && !e.stats.changedLate,"explicit flush closes the own interval");
+        matrices[0][3]^=1;
+        e.Close();
+        CHECK(e.stats.changedLate==1 && e.stats.audited==1 && !e.stats.lateOwners[1],
+              "return to registration value after flush must count as late");
+        e.Open();
+        e.Register(containers[1],true);
+        e.Flush(Reason::kDelete);
+        retired=true;
+        e.Close();
+        retired=false;
+        CHECK(e.stats.auditLost==1 && e.stats.audited==1 && e.stats.changedLate==1,
+              "retired body counted as observed");
+        e.Open();
+        e.Register(containers[2],true);
+        e.Flush(Reason::kBoxQuery);
+        const auto count=At<std::uint64_t>(containers[2],kCPartCount);
+        std::memset(containers[2]+kCPartCount,0,sizeof(count));
+        e.Close();
+        std::memcpy(containers[2]+kCPartCount,&count,sizeof(count));
+        CHECK(e.stats.auditLost==2 && e.stats.audited==1 && e.stats.changedLate==1,
+              "removed part counted as a bone write");
+        e.Shutdown();
+    }
+    std::puts("pose audit: own and late changes, query and explicit flush, retirement, first eight owners, 0/2 workers");
 }
 
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
@@ -1493,6 +1588,7 @@ int main(int argc,char** argv) {
     SparseArena();
     DetachedPose(w);
     FrozenRepose(w);
+    AuditChanges(w);
     HandBack(w);
     Triggers(w);
     ParallelDetachedCommit(w);
@@ -1500,6 +1596,6 @@ int main(int argc,char** argv) {
     Timing(w,false);
     Timing(w,true);
     if(failures){std::printf("object update multithread: %d failures\n",failures);return 1;}
-    std::puts("object update multithread: all checks passed");
+    std::printf("object update multithread: all checks passed (%u checks)\n",checks);
     return 0;
 }

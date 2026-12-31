@@ -99,6 +99,7 @@
     int stepAb=0;
     bool crowdPose=true;
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
+    bool unitStepAudit=false;       // compare captured bones at the next registration or flush and again at window close; sampled per update window
     bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
@@ -847,6 +848,7 @@
     n.stepAb=ReadInt(L"StepAb",static_cast<DWORD>(n.stepAb));
     n.crowdPose=ReadBool(L"CrowdPose",n.crowdPose);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
+    n.unitStepAudit=ReadBool(L"UnitStepAudit",n.unitStepAudit);
     n.objectCommitFold=ReadBool(L"ObjectCommitFold",n.objectCommitFold);
     n.scenePool=ReadBool(L"ScenePool",n.scenePool);
     n.scenePoolHelp=ReadBool(L"ScenePoolHelp",n.scenePoolHelp);
