@@ -1327,9 +1327,31 @@ bool LoadStockCopy(const char* dll,StockCopy& copy) {
 }
 }  // namespace
 
+// One hit whole and cut, one dword apart: a difference in what the game reads is a mismatch, any other is only noted.
+void HitFields() {
+    const auto differs=[](bool ray,std::size_t at,unsigned bits) {
+        Stats s{};
+        std::vector<unsigned char> a(4+kHitBytes),b;
+        a[0]=1;
+        b=a;
+        std::memcpy(b.data()+4+at,&bits,sizeof(bits));
+        const bool d=Differs(s,"test",ray,nullptr,1,1,a,b);
+        Check(d==(s.mismatches==1) && d==(s.unreadDiffs==0),"a hit's difference is a mismatch or unread, never both");
+        return d;
+    };
+    for(const bool ray:{false,true}) {
+        for(const std::size_t dw:kHitReadDwords)Check(differs(ray,dw*4,1),"a read field's difference is a mismatch");
+        for(const std::size_t at:{0x24,0x30,0x34,0x38,0x50,0x54})Check(!differs(ray,at,~0u),"an unread field's difference is no mismatch");
+        Check(!differs(ray,kHitMaterial,0xFFFF0000u),"the padding above the material id is unread");
+        Check(differs(ray,kHitMaterial,1)==ray,"the material id is read of a ray's hit only");
+        Check(differs(ray,kHitShapeKey,1)==ray,"the shape key is read of a ray's hit only");
+    }
+}
+
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     Geometry();
+    HitFields();
     if(argc<2 || !argv[1][0] || GetFileAttributesA(argv[1])==INVALID_FILE_ATTRIBUTES) {
         std::puts(failures ? "FAIL: the geometry" : "SKIP: the expansion comparison requires EDF.dll (the geometry passed)");
         return failures ? 1 : 77;

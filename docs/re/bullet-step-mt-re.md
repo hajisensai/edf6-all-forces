@@ -29,5 +29,8 @@
 
 安装用例通过展开剔除的批步回调，使用同构链表循环代替完整窄相驱动。工作线程桩可验证并发查询、拒绝派发和部分派发。真实 Havok 队列、游戏中的对象生命周期、窄相与伤害结果、联机表现及性能收益仍需实机验证。
 
+2026-12-31 实测一局（1500 与 4000 敌人，ABBA，A 为 `BulletStepMT=1`）：没有 `BULLETSTEP MISMATCH`、`EXPANDCULL MISMATCH` 和 `BULLETSTEP RESYNC`。`PERF BULLETSTEP` 的 wall 在 1500 敌人时约省 1.0 ms/步，刚好压在判停线上；4000 敌人时约省 12 ms/步以上。当时别的程序占约 13 个核，绝对值偏大。B 段只关多核派发，合并遍历等其余改动两边都开着，它们各自的收益没有测过。
+代价是总 CPU：盒子缓存和拍平副本每线程一份、每步换代，4000 敌人时盒子重算从每步约 4.2 万次（B2）增到约 15.6 万次（A2），`cut` 从每步约 9 ms 增到约 16.5 ms（各线程累加）。
+
 同局对照用 `python tools/perfrun.py bench:1500 bench:4000 --flip "BulletStepMT=0"`。Debug 和 PerfProbe 开启时应有工作行及核对记录，且不出现 `BULLETSTEP MISMATCH`、`EXPANDCULL MISMATCH`、`BULLETSTEP RESYNC`。
 `PERF BULLETSTEP` 的 wall 只累计 Run。测完整批步另加 `--ini PerfCombat=1`，取同一窗口 `PERF LIMIT` 的 detail 首项按各组 n 加权求总毫秒数，再除以批步次数；核实计时覆盖完整后按两轮每步 1.0 ms 的判停线评估。

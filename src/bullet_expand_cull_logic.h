@@ -115,6 +115,16 @@ constexpr std::size_t kHitCount=0xC,kHitBytes=0x70;
 // hit body's id. 0x230CA0 copies the two vectors whole (w too); no reader of the copies' w was found.
 constexpr std::size_t kHitPos=0x00,kHitNormal=0x10,kHitFraction=0x20,kHitBody=0x48;
 constexpr std::size_t kHitReadDwords[]{0,1,2,4,5,6,8,0x12};
+// A ray's closest hit (core+0x920) also picks the struck face's material: 0x1082E0 -> 0x11A9B60 reads its shape key
+// +0x4C and its u16 material id +0x58. The step-3 hits' call passes 0 instead (0x23237D).
+constexpr std::size_t kHitShapeKey=0x4C,kHitMaterial=0x58;
+// The bits of a hit's dword the game reads; the rest is padding or never read.
+constexpr unsigned HitReadBits(std::size_t dw,bool ray) noexcept {
+    for(const std::size_t r:kHitReadDwords)if(r==dw)return ~0u;
+    if(ray && dw==kHitShapeKey/4)return ~0u;
+    if(ray && dw==kHitMaterial/4)return 0xFFFFu;
+    return 0;
+}
 
 // A body whose world box (its shape's calcAabb in its transform) is farther from the swept segment than the extent
 // plus this cannot be hit by the ray or the sphere (the cast's accuracy 0.001; 10 km floats 0.001 apart).

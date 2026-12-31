@@ -675,15 +675,10 @@ bool CutList(const Sample& m,const unsigned* ids,unsigned n,std::vector<unsigned
     return j==n;
 }
 
-bool ReadDword(unsigned dw) noexcept {
-    for(const std::size_t r:kHitReadDwords)if(r==dw)return true;
-    return false;
-}
-
 // The whole list's hits `a` against the cut one's `b`: the fields the game reads (a difference: EXPANDCULL MISMATCH,
 // true), the unread dwords that differ noted.
-bool Differs(Stats& s,const char* what,const unsigned char* core,unsigned n,unsigned cutN,const std::vector<unsigned char>& a,
-             const std::vector<unsigned char>& b) {
+bool Differs(Stats& s,const char* what,bool ray,const unsigned char* core,unsigned n,unsigned cutN,
+             const std::vector<unsigned char>& a,const std::vector<unsigned char>& b) {
     const auto countOf=[](const std::vector<unsigned char>& v) noexcept { unsigned c=0;if(v.size()>=sizeof(c))std::memcpy(&c,v.data(),sizeof(c));return c; };
     const unsigned ha=countOf(a),hb=countOf(b);
     const auto dword=[](const std::vector<unsigned char>& v,unsigned hit,unsigned dw) noexcept {
@@ -699,7 +694,7 @@ bool Differs(Stats& s,const char* what,const unsigned char* core,unsigned n,unsi
         for(unsigned dw=0;dw<kHitBytes/4;++dw) {
             const unsigned x=dword(a,h,dw),y=dword(b,h,dw);
             if(x==y)continue;
-            if(ReadDword(dw)) {
+            if((x^y)&HitReadBits(dw,ray)) {
                 ++s.mismatches;
                 if(loggedMismatches.fetch_add(1,std::memory_order_relaxed)<32)
                     Log("EXPANDCULL MISMATCH %s core %p: %u parts, %u cut; hit %u of %u, +0x%02X %08X whole, %08X cut",what,
@@ -787,7 +782,7 @@ void ShadowBuild(Thread& t,const Sample& m,unsigned char* core,unsigned char* cm
     if(span)++s.spanShadowed;
     const char* const what=m.afterSettle ? (span ? "step 3 (after a settle, one since)" : "step 3 (after a settle)")
                                           : (span ? "step 3 (a settle since)" : "step 3");
-    if(Differs(s,what,core,n,static_cast<unsigned>(cut.size()),a,b)) {
+    if(Differs(s,what,false,core,n,static_cast<unsigned>(cut.size()),a,b)) {
         if(m.afterSettle)++s.settleMismatches;
         if(span)++s.spanMismatches;
     }
@@ -813,7 +808,7 @@ void ShadowRay(Thread& t,const Sample& m,unsigned char* core,unsigned char* cmd)
     std::memcpy(core+kCoreRayCount,&n,sizeof(n));
     ++s.rayShadowed;
     if(m.afterSettle)++s.settleShadowed;
-    if(Differs(s,m.afterSettle ? "ray (after a settle)" : "ray",core,n,static_cast<unsigned>(cut.size()),a,b)) {
+    if(Differs(s,m.afterSettle ? "ray (after a settle)" : "ray",true,core,n,static_cast<unsigned>(cut.size()),a,b)) {
         ++s.rayMismatches;
         if(m.afterSettle)++s.settleMismatches;
     }
