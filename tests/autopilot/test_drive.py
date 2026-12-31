@@ -369,6 +369,111 @@ class DriverTest(unittest.TestCase):
             self.assertEqual(len(rows), 4)
             self.assertTrue(drive.restore_placed(self.game))
 
+    crew_dll = 'EDF6VehicleCrew.dll'
+    turret_dll = 'EDF6AutoTurret.dll'
+
+    def plugin_pair(self, name, built, installed):
+        folder = self.root / 'build' / 'Mods' / 'Plugins'
+        folder.mkdir(parents=True, exist_ok=True)
+        if built is not None:
+            (folder / name).write_bytes(built)
+        if installed is not None:
+            (self.plugins / name).write_bytes(installed)
+
+    def test_run_refuses_an_installed_old_build(self):
+        self.plugin_pair(self.crew_dll, b'current', b'old')
+        self.plugin_pair(self.turret_dll, b'same', b'same')
+        before = {p.name: p.read_bytes() for p in self.plugins.iterdir()}
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run') as run, self.assertRaises(SystemExit) as error:
+            drive.main(['run', 'RM015'])
+        run.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in self.plugins.iterdir()}, before)
+        for payload in (b'current', b'old'):
+            self.assertIn(hashlib.sha256(payload).hexdigest()[:12], str(error.exception))
+        self.assertIn(f'--place build/Mods/Plugins/{self.crew_dll}=Plugins/{self.crew_dll}', str(error.exception))
+        self.assertIn('--installed', str(error.exception))
+        self.assertNotIn(self.turret_dll, str(error.exception))
+
+    def test_run_takes_the_same_build(self):
+        self.plugin_pair(self.crew_dll, b'a', b'a')
+        self.plugin_pair(self.turret_dll, b'b', b'b')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run', return_value=0) as run:
+            self.assertEqual(drive.main(['run']), 0)
+        run.assert_called_once()
+
+    def test_run_no_build(self):
+        self.plugin_pair(self.crew_dll, None, b'old')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run') as run, self.assertRaisesRegex(SystemExit, 'build first') as error:
+            drive.main(['run', 'RM015'])
+        run.assert_not_called()
+        self.assertIn(self.turret_dll, str(error.exception))  # absent on both sides is not a matching build
+
+    def test_run_placed_build(self):
+        self.plugin_pair(self.crew_dll, b'a', b'old')
+        self.plugin_pair(self.turret_dll, b'b', b'b')
+        place = r'x.dll=plugins\EDF6VehicleCrew.dll'
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run', return_value=0) as run:
+            self.assertEqual(drive.command_main(['run', 'RM015', '--place', place]), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs['place'], (place,))
+
+    def test_run_placed_one_other_differs(self):
+        self.plugin_pair(self.crew_dll, b'a', b'old')
+        self.plugin_pair(self.turret_dll, b'b', b'older')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run') as run, self.assertRaises(SystemExit) as error:
+            drive.command_main(['run', '--place', f'{self.turret_dll}=Plugins/{self.crew_dll}'])
+        run.assert_not_called()
+        self.assertIn(self.turret_dll, str(error.exception))
+        self.assertNotIn(self.crew_dll, str(error.exception))
+
+    def test_run_installed_is_explicit(self):
+        self.plugin_pair(self.crew_dll, b'built', b'installed')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run', return_value=0) as run, redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(drive.main(['run', '--installed', '--place', 'X=OBJECT/X']), 0)
+        run.assert_called_once()
+        self.assertNotIn('installed', run.call_args.kwargs)
+        self.assertEqual(run.call_args.kwargs['place'], ('X=OBJECT/X',))
+        self.assertIn(hashlib.sha256(b'installed').hexdigest()[:12], log.getvalue())
+        self.assertIn(self.turret_dll + ' missing', log.getvalue())
+
+    def test_run_installed_with_place(self):
+        for name in (self.crew_dll, self.turret_dll):
+            with self.subTest(name), patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                    patch.object(drive, 'run') as run, self.assertRaisesRegex(SystemExit, '--installed.*--place'):
+                drive.command_main(['run', '--installed', '--place', 'X=plugins/./' + name.lower()])
+            run.assert_not_called()
+
+    def test_run_refusal_restores_the_mounted_profile(self):
+        import allforces_launch
+        self.plugin_pair(self.crew_dll, b'outside', b'outside')
+        self.plugin_pair(self.turret_dll, b'turret', b'turret')
+        isolated = Path(self.game, 'Mods-AllForces', 'Plugins')
+        isolated.mkdir(parents=True)
+        (isolated / self.crew_dll).write_bytes(b'inside')
+        (isolated / self.turret_dll).write_bytes(b'turret')
+        with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
+                patch.object(drive, 'run') as run, self.assertRaises(SystemExit) as error:
+            drive.main(['run', 'RM015'])
+        run.assert_not_called()
+        self.assertIn(hashlib.sha256(b'inside').hexdigest()[:12], str(error.exception))
+        self.assertFalse(allforces_launch.is_mounted(self.game))
+        self.assertEqual((self.plugins / self.crew_dll).read_bytes(), b'outside')
+        self.assertEqual((isolated / self.crew_dll).read_bytes(), b'inside')
+
+    def test_programmatic_run_is_not_checked(self):
+        self.plugin_pair(self.crew_dll, b'new', b'old')
+        with patch.object(drive, 'launch', side_effect=drive.gamelaunch.LaunchFailed('simulated')) as launch:
+            drive.run(self.game, 'RM015', 1, 0, None, calls=0)
+        launch.assert_called_once()
+        self.assertEqual((self.plugins / self.crew_dll).read_bytes(), b'old')
+        self.assertFalse(drive.anything_left(self.game))
+
     def test_run_mount_and_restore_profiles(self):
         import allforces_launch
         af = Path(self.game, 'Mods-AllForces', 'Plugins')
@@ -379,10 +484,10 @@ class DriverTest(unittest.TestCase):
             self.assertEqual((self.plugins / 'EDF6VehicleCrew.dll').read_bytes(), b'crew')
             return 0
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), patch.object(drive, 'run', mounted):
-            self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+            self.assertEqual(drive.command_main(['run', 'RM015', '--installed']), 0)
             self.assertFalse(allforces_launch.is_mounted(self.game))
             with drive.test_mount(self.game):
-                self.assertEqual(drive.command_main(['run', 'RM015']), 0)
+                self.assertEqual(drive.command_main(['run', 'RM015', '--installed']), 0)
                 self.assertTrue(allforces_launch.is_mounted(self.game))
 
     def test_restore_selects_only_profile_with_work(self):
@@ -527,12 +632,12 @@ class DriverTest(unittest.TestCase):
     def test_run_defaults_to_the_test_range_pack(self):
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
              patch.object(drive, 'run', return_value=0) as run:
-            self.assertEqual(drive.main(['run']), 0)
+            self.assertEqual(drive.main(['run', '--installed']), 0)
         none = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0, 'audible': False}
         run.assert_called_once_with(self.game, 'range', 1, 45, None, **none)
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
              patch.object(drive, 'run', return_value=0) as run:
-            self.assertEqual(drive.main(['run', 'RM015', '2']), 0)
+            self.assertEqual(drive.main(['run', 'RM015', '2', '--installed']), 0)
         run.assert_called_once_with(self.game, 'RM015', 2, 45, None, **none)
 
     def audio_run(self, *said, audible=False):
@@ -616,7 +721,7 @@ class DriverTest(unittest.TestCase):
              patch.object(drive, 'run', return_value=0) as run:
             self.assertEqual(drive.main(['run', 'RM015', '1', '90', 'out.log', '--cmd', 'probe airdrop',
                                          '--loadout', 'x.ini', '--cmd', 'mem', '--shots', 'shots',
-                                         '--key', '57@25:5000', '--key', 'enter@30']), 0)
+                                         '--key', '57@25:5000', '--key', 'enter@30', '--installed']), 0)
         run.assert_called_once_with(self.game, 'RM015', 1, 90, 'out.log', extra=('probe airdrop', 'mem'),
                                     loadout='x.ini', shots='shots', keys=(('57', 25.0, 5000), ('enter', 30.0, 1000)),
                                     place=(), ini=(), hq=False, every=15.0, audible=False)
@@ -632,7 +737,7 @@ class DriverTest(unittest.TestCase):
         with patch.object(drive.gamedir, 'find_or_dev', return_value=self.game), \
              patch.object(drive, 'run', return_value=0) as run:
             self.assertEqual(drive.main(['run', 'RM015', '1', '1800', '--cycle', '20', '--ini', 'HavokMultithread=1',
-                                         '--cycle-stay', '30', '--cycle-reboot']), 0)
+                                         '--cycle-stay', '30', '--cycle-reboot', '--installed']), 0)
         run.assert_called_once_with(self.game, 'RM015', 1, 1800, None, extra=(), loadout=None, shots=None, keys=(),
                                     place=(), ini=('HavokMultithread=1',), hq=False, every=15.0,
                                     audible=False, cycle=(20, 30.0, True))

@@ -26,7 +26,8 @@ run on all of them it waits, up to 6 h. Exit code 76: none could take it, the te
 Python folders and built DLLs (build them first) go into a new folder there, and the script runs in the logged-in
 desktop through tools/remote_live_agent.py. A local file or folder named in ARGS goes along; an output path outside the
 worktree becomes out/<name> in the results. For
-`drive.py run` this build's plugins are placed for the run, unless ARGS place a VehicleCrew themselves. Whatever the
+`drive.py run` this build's plugins are placed for the run. A --place override selects its plugin separately.
+Use --installed to test both installed plugins instead. Whatever the
 run wrote comes back into build/remote-live/<job>/. It refuses while the owner uses the laptop, plays, or is on battery
 (--anyway: ask them first). The full mod must be installed there once with the normal installer.
 Performance: compare only runs of the same laptop (--flip in one launch), never with this machine's numbers.
@@ -79,7 +80,8 @@ SOURCES = ('pylib', 'tools', 'testrange', 'tests', 'autoturret/tools', 'data', '
            'EDF6VehicleCrew.ini', 'edf5port/*.py', 'edf5port/*.json', 'edf41port/*.py', 'edf41port/*.json')
 CREW = 'build/Mods/Plugins/EDF6VehicleCrew.dll'
 TURRET = 'build/Mods/Plugins/EDF6AutoTurret.dll'
-BUILT = (CREW, TURRET, 'build/tools/EDF6Autopilot.dll')
+AUTOPILOT = 'build/tools/EDF6Autopilot.dll'
+BUILT = (CREW, TURRET, AUTOPILOT)
 PERF_BUILT = ('build/rip_sampler.exe', 'build/perf_ruler.exe', 'build/Mods/Plugins/EDF6VehicleCrew.pdb')
 MAP = 'build/EDF6VehicleCrew.map'
 NATIVE = 'build/pylib/edf6cmpl.dll'     # pylib/edf6native.py: textures, compression
@@ -313,10 +315,10 @@ def localize(args: list[str]) -> tuple[list[str], dict[str, str]]:
     return [args[0], *(there(a, True) if before == '--build' else each(a) for before, a in zip(args, args[1:]))], files
 
 
-def job_files(script: str) -> list[str]:
+def job_files(script: str, *, installed: bool = False) -> list[str]:
     listed = subprocess.run(['git', '-C', ROOT, 'ls-files', '-z', '-co', '--exclude-standard', '--', *SOURCES],
                             check=True, capture_output=True).stdout.decode('utf-8').split('\0')
-    built = BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
+    built = (AUTOPILOT,) if installed else BUILT + (PERF_BUILT if script == 'tools/perfrun.py' else ())
     if script not in PLAIN:
         built += tuple(f for f in (*PERF_BUILT, MAP, NATIVE) if f not in built and os.path.isfile(os.path.join(ROOT, f)))
     missing = [f for f in built if not os.path.isfile(os.path.join(ROOT, f))]
@@ -325,13 +327,41 @@ def job_files(script: str) -> list[str]:
     return [f for f in listed if f and os.path.isfile(os.path.join(ROOT, f))] + list(built)
 
 
+def drive_run(args: list[str]) -> tuple[bool, tuple[str, ...]] | None:
+    """Read only drive.py's DLL selection. Consume even option values that look like flags."""
+    if args[0].replace('\\', '/') != 'tests/autopilot/drive.py' or args[1:2] != ['run']:
+        return None
+    values = iter(args[2:])
+    installed = False
+    place = []
+    for option in values:
+        if option == '--installed':
+            installed = True
+        elif option in live_place.DRIVE_VALUE_OPTIONS:
+            value = next(values, None)
+            if value is None:
+                raise SystemExit(option + ' needs a value')
+            if option == '--place':
+                if '=' not in value:
+                    raise SystemExit('--place needs SOURCE=DEST')
+                place.append(value)
+    return installed, tuple(place)
+
+
 def with_plugins(args: list[str]) -> list[str]:
-    """`drive.py run` tests the installed plugins unless told: place this build's (perfrun.py does so itself)."""
-    if args[0].replace('\\', '/') != 'tests/autopilot/drive.py' or args[1:2] != ['run'] or \
-            any('EDF6VehicleCrew.dll' in a for a in args):
+    """Keep a laptop's explicit selection. Place each other plugin from this worktree, wherever the caller stood."""
+    selection = drive_run(args)
+    if selection is None:
         return args
-    crew, turret = (os.path.join(ROOT, f) for f in (CREW, TURRET))    # whole paths: the caller may stand in another checkout
-    return [*args, '--place', f'{crew}=Plugins/EDF6VehicleCrew.dll', '--place', f'{turret}=Plugins/EDF6AutoTurret.dll']
+    installed, place = selection
+    missing = live_place.unplaced_plugins(place, installed)
+    if installed:
+        return args
+    result = args.copy()
+    for name in missing:
+        path = os.path.join(ROOT, 'build/Mods/Plugins/' + name)
+        result.extend(('--place', f'{path}=Plugins/{name}'))
+    return result
 
 
 def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
@@ -340,8 +370,15 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     archive, spec = (os.path.join(OUT, job + ext) for ext in ('.tar.gz', '.json'))
     files = {'tools/remote_live_agent.py': '', 'pylib/gamedir.py': ''}
     if built:
+        selection = drive_run(args)
+        required = job_files(args[0], installed=bool(selection and selection[0]))
+        if selection:
+            for pair in selection[1]:
+                source = pair.partition('=')[0]
+                if not os.path.isfile(source):
+                    raise SystemExit(f'remote_live: missing --place source {source}')
         args, named = localize(args)
-        files = dict.fromkeys(job_files(args[0]), '') | named
+        files = dict.fromkeys(required, '') | named
         case = os.path.join(ROOT, 'tmp', 'live.json')
         if args[0] == 'tests/autopilot/live.py' and os.path.isfile(case):    # its default, not named
             files['tmp/live.json'] = case
