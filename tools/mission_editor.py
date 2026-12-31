@@ -83,7 +83,8 @@ def terrain(root: str, site: gen.Site, player: list) -> dict:
     import numpy as np
     from PIL import Image, ImageDraw
 
-    path = Path(allforces_launch.plugins_dir(root)).parent / 'MAP' / (Path(site.map).stem.upper() + '.NAVMESH.HKT')
+    # The player and route guide query world 0, i.e. the human mesh.
+    path = Path(allforces_launch.plugins_dir(root)).parent / 'MAP' / (Path(site.map).stem.upper() + '.NAVMESH_H.HKT')
     blob = path.read_bytes() if path.is_file() else _archives(root).read_stock(path.name)
     if not blob:
         return {}

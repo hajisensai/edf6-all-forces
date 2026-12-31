@@ -133,7 +133,7 @@ def build_overlay(game, model_root, sc, make_rab, transform=None):
     import import_navmesh
     import nvmd
     if edf6native.lib() is not None:
-        for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+        for suffix, large in import_navmesh.AGENT_MESHES:
             tpl = read(f'{donor}.{suffix}.HKT')
             nav = import_navmesh.bake_map(mac_bytes, mad_bytes, large=large)
             hkt_blob = import_navmesh.hkt(tpl, nav)
