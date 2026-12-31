@@ -31,6 +31,7 @@ struct History {
     Pyramid pyramid;
     void Invalidate() noexcept {
         for(auto& slot:slots)slot.pending=0;
+        built=0;
         pyramid.valid=false;
     }
 };
@@ -63,6 +64,31 @@ Resources gpu;
 std::vector<View> stack;
 Stats stats;
 bool enabled=false;
+std::atomic<bool> resetRequested{false};
+
+// Only the render thread owns the slots and the view stack. A mission reset
+// can arrive between the view edge and collection, before the next capture.
+bool CheckHistory() noexcept {
+    auto* device=ViewDevice();
+    const bool changed=device!=gpu.device.Get();
+    if(changed || resetRequested.load(std::memory_order_acquire)) {
+        resetRequested.exchange(false,std::memory_order_acq_rel);
+        for(auto& h:histories) {
+            h.Invalidate();
+            h.key=nullptr;
+            h.used=0;
+            if(changed)for(auto& slot:h.slots)slot.texture.Reset();
+        }
+        for(auto& v:stack)v.key=nullptr;
+        stats=Stats{};
+        if(changed) {
+            gpu=Resources{};
+            gpu.device=device;
+            if(device)device->GetImmediateContext(&gpu.immediate);
+        }
+    }
+    return device!=nullptr;
+}
 
 enum class Reason { target,sampling,viewport,resources,upload,readback,count };
 void Reject(Reason reason,const char* why,unsigned value=0) noexcept {
@@ -81,7 +107,7 @@ void Unsupported(DXGI_FORMAT format) noexcept {
     Log("OCCL skipped depth format (%u)",format);
 }
 
-History& BeginHistory(void* key) noexcept {
+History& BeginHistory(void* key,Frame frame) noexcept {
     History* h=histories;
     for(auto& item:histories) {
         if(item.key==key) {h=&item;break;}
@@ -90,15 +116,16 @@ History& BeginHistory(void* key) noexcept {
     if(h->key!=key) {
         h->Invalidate();
         h->key=key;
-        h->frame=h->built=0;
     }
     h->used=++serial;
-    ++h->frame;
+    h->frame=frame;
+    if(frame-h->built>3)h->pyramid.valid=false;
+    for(auto& slot:h->slots)if(frame-slot.pending>3)slot.pending=0;
     return *h;
 }
 
 History* Current(const unsigned char* view) noexcept {
-    if(stack.empty() || stack.back().view!=view || !stack.back().key)return nullptr;
+    if(stack.empty() || stack.back().view!=view || !stack.back().key || !CheckHistory())return nullptr;
     for(auto& h:histories)if(h.key==stack.back().key && h.frame==stack.back().frame)return &h;
     return nullptr;
 }
@@ -163,7 +190,9 @@ void ViewEdge(void* camera,unsigned char* commander,bool begin) noexcept {
     enabled=true;
     if(!camera || !view || At<int>(view,4)!=0)return;
     const auto start=cfg.debug ? Clock::now() : Clock::time_point{};
-    auto& h=BeginHistory(camera);
+    const auto frame=sceneFrame.load(std::memory_order_acquire);
+    if(!frame || !CheckHistory())return;
+    auto& h=BeginHistory(camera,frame);
     stack.back()={camera,view,h.frame,!!cfg.debug};
     Poll(h);
     if(cfg.debug) {
@@ -248,15 +277,7 @@ void Dispatch(ID3D11DeviceContext* c,const Constants& g) noexcept {
 void Capture(ID3D11DeviceContext* c,History& h,const Camera& camera) noexcept {
     ComPtr<ID3D11Device> device;
     c->GetDevice(&device);
-    if(device.Get()!=gpu.device.Get()) {
-        for(auto& item:histories) {
-            item.Invalidate();
-            for(auto& slot:item.slots)slot.texture.Reset();
-        }
-        gpu=Resources{};
-        gpu.device=device;
-        device->GetImmediateContext(&gpu.immediate);
-    }
+    if(device.Get()!=gpu.device.Get())return;
     Slot* freeSlot=nullptr;
     for(auto& slot:h.slots) {
         if(slot.pending==h.frame)return;
@@ -350,6 +371,10 @@ void Collected(void* camera,unsigned char* commander) noexcept {
 }
 }  // namespace
 }  // namespace occlusion
+
+void ResetOcclusion() noexcept {
+    occlusion::resetRequested.store(true,std::memory_order_release);
+}
 
 void InstallOcclusion() noexcept {
     // Registration is single-threaded at load. Check both exclusive slots before adding the shared edge.

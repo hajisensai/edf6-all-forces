@@ -9,6 +9,10 @@
 #include <random>
 
 namespace crew {
+namespace scenedraw {
+ID3D11Device* rendererDevice=nullptr;
+ID3D11Device* ViewDevice() noexcept {return rendererDevice;}
+}
 Config settings;
 unsigned logs=0,msaaLogs=0;
 const Config& Cfg() noexcept {return settings;}
@@ -174,6 +178,8 @@ struct Commander {
 };
 
 void Install() {
+    sceneFrame.store(1);
+    NoteFrameEnd();
     onCollected.store([](void*,unsigned char*) noexcept {});
     InstallOcclusion();
     CHECK(logs==1 && !viewEdges[0].load() && !onOpaque.load());
@@ -360,6 +366,7 @@ struct Warp {
 
 void Verify(Warp& w,unsigned width,unsigned height,unsigned left,unsigned top,unsigned dx,unsigned dy,
             DXGI_FORMAT format,bool reversed) {
+    rendererDevice=w.device.Get();
     Commander owner(MakeCamera(1,reversed));
     const bool packed=format==DXGI_FORMAT_D24_UNORM_S8_UINT || format==DXGI_FORMAT_R24G8_TYPELESS;
     std::vector<float> pixels(width*height);
@@ -408,6 +415,7 @@ void Verify(Warp& w,unsigned width,unsigned height,unsigned left,unsigned top,un
         for(unsigned x=0;x<cols;++x)CHECK(row[x]==expected[y*cols+x]);
     }
     w.context->Unmap(pending->texture.Get(),0);
+    NoteFrameEnd();
     owner.begin(&owner);
     CHECK(h->pyramid.valid && h->built==h->frame-1 && !pending->pending);
     CHECK(h->pyramid.tileX==static_cast<float>(dx)/(2*tile) && h->pyramid.tileY==static_cast<float>(dy)/(2*tile));
@@ -428,8 +436,87 @@ void Verify(Warp& w,unsigned width,unsigned height,unsigned left,unsigned top,un
                 width,height,left,top,dx,dy,format,reversed,cols*rows);
 }
 
+void HistoryLifetime(Warp& w) {
+    Commander a,b;
+    std::array<unsigned char,0x68> node{};
+    edf::Put(node.data(),0x58,100.f);
+    edf::Put(node.data(),0x64,2.f);
+    auto* item=node.data();
+    edf::Put(a.data(),0x20,&item);
+    auto culled=[&] {
+        edf::Put(a.data(),0x30,std::uint64_t{1});
+        NoteCollected(&a,a.data());
+        return At<std::uint64_t>(a.data(),0x30)==0;
+    };
+    ResetOcclusion();
+    w.Target(256,256,1,nullptr,DXGI_FORMAT_D32_FLOAT);
+    w.context->ClearDepthStencilView(w.dsv.Get(),D3D11_CLEAR_DEPTH,Depth(MakeCamera(),50),0);
+    D3D11_VIEWPORT vp{0,0,256,256,0,1};
+    w.context->RSSetViewports(1,&vp);
+    const auto first=sceneFrame.load();
+    a.begin(&a);
+    auto* h=Current(a.view());
+    CHECK(h && h->frame==first);
+    NoteOpaque(w.context.Get(),a.view());
+    a.end(&a);
+    Slot* copy=nullptr;
+    for(auto& s:h->slots)if(s.pending==first)copy=&s;
+    CHECK(copy);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    CHECK(w.context->Map(copy->texture.Get(),0,D3D11_MAP_READ,0,&map)==S_OK);
+    w.context->Unmap(copy->texture.Get(),0);
+    a.begin(&a);
+    CHECK(!culled() && copy->pending==first);
+    a.end(&a);
+    for(int i=0;i<3;++i) {
+        NoteFrameEnd();
+        b.begin(&b);
+        b.end(&b);
+    }
+    a.begin(&a);
+    CHECK(h->built==first && culled());
+    NoteOpaque(w.context.Get(),a.view());
+    CHECK(copy->pending==first+3);
+    a.end(&a);
+    // Hold the newer copy aside to isolate expiration of the built pyramid.
+    const Slot pending=*copy;
+    copy->pending=0;
+    NoteFrameEnd();
+    b.begin(&b);
+    b.end(&b);
+    a.begin(&a);
+    CHECK(!culled() && !h->pyramid.valid);
+    *copy=pending;
+    a.end(&a);
+    settings.frameRateCap=0;
+    for(int i=0;i<3;++i)NoteFrameEnd();  // no view edges during this hot switch
+    settings.frameRateCap=170;
+    a.begin(&a);
+    CHECK(!culled() && !copy->pending && !h->pyramid.valid);
+    Seed(*h);
+    CHECK(culled());
+    ResetOcclusion();
+    CHECK(!culled() && !h->pyramid.valid);
+    a.end(&a);
+    a.begin(&a);
+    h=Current(a.view());
+    CHECK(h);
+    Seed(*h);
+    CHECK(culled());
+    Warp replacement;
+    rendererDevice=replacement.device.Get();
+    CHECK(!culled() && !h->pyramid.valid && !copy->texture);
+    a.end(&a);
+    rendererDevice=w.device.Get();
+}
+
 void Devices() {
     Warp w;
+    rendererDevice=w.device.Get();
+    Lists(1000);
+    Lists(2000);
+    Eviction();
+    HistoryLifetime(w);
     Verify(w,1920,1080,0,0,1920,1080,DXGI_FORMAT_D32_FLOAT,false);
     Verify(w,3840,2160,0,0,3840,2160,DXGI_FORMAT_R32_TYPELESS,false);
     Verify(w,3840,2160,1920,0,1920,2160,DXGI_FORMAT_D32_FLOAT,true);
@@ -467,9 +554,6 @@ int main(int argc,char** argv) {
         Random(sign,reverse);
     }
     Install();
-    Lists(1000);
-    Lists(2000);
-    Eviction();
     Devices();
     std::printf("scene_occlusion: %u checks passed\n",checks);
     return 0;

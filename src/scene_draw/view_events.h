@@ -1,9 +1,17 @@
 // What the world view's owner (frame_pacing.cpp) tells the rewritten scene draws. Render thread only, except the stores.
 #pragma once
 #include <atomic>
+#include <cstdint>
 
+struct ID3D11Device;
 struct ID3D11DeviceContext;
 namespace crew::scenedraw {
+// SyncHook runs once after the render fence, even on frames with no world view.
+// Zero means the producer was not installed and is also the empty readback tag.
+inline std::atomic<std::uint64_t> sceneFrame{0};
+inline void NoteFrameEnd() noexcept { sceneFrame.fetch_add(1,std::memory_order_release); }
+ID3D11Device* ViewDevice() noexcept;
+
 // A verified world view begins and ends. Nested views report too.
 using ViewEdgeFn=void(*)(void* camera,unsigned char* commander,bool begin) noexcept;
 // Commander command 3 returned: the visible nodes of this collection are in the commander's lists.

@@ -389,6 +389,9 @@ bool DeviceInitHook(void* renderer,void* params) {
 
 bool FramePacingTickWaitInstalled() noexcept { return tickWaitInstalled; }
 bool scenedraw::ViewsInstalled() noexcept { return batchReady.load(std::memory_order_acquire); }
+ID3D11Device* scenedraw::ViewDevice() noexcept {
+    return edf::At<ID3D11Device*>(image+kRenderer,kRendererDevice);
+}
 bool RenderFencesPassed(std::uint64_t& count) noexcept {
     count=fencesPassed.load(std::memory_order_acquire);
     return fenceCounted.load(std::memory_order_acquire);

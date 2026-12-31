@@ -363,7 +363,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
-    M(kSceneOcclusion,"scene occlusion",kLoadOnly) \
+    M(kSceneOcclusion,"scene occlusion",nullptr) \
     M(kSceneTerrain,"scene terrain",kLoadOnly) \
     M(kSceneMapPoses,"scene map poses",kLoadOnly) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
@@ -689,6 +689,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kFortressAA,&Call<&ResetFortressAA>},
     {RP::kMissionState,Id::kAntBurrow,&Call<&ResetAntBurrow>},
     {RP::kMissionState,Id::kGpuFx,&Call<&gpufx::Reset>},
+    {RP::kMissionState,Id::kSceneOcclusion,&Call<&scenedraw::ResetOcclusion>},
     {RP::kMissionState,Id::kCrew,&Call<&ResetCrew>},
     {RP::kMissionState,Id::kHeli,&Call<&ResetHelis>},
     {RP::kMissionState,Id::kGround,&Call<&ResetGround>},
