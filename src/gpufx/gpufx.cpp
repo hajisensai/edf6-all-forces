@@ -47,6 +47,7 @@
 #include "../plugin_log.h"
 #include "../lazy_rows.h"
 #include "../scene.h"
+#include "../scene_draw/view_events.h"
 #include "../sightzoom_api.h"
 #include "../stores.h"
 #include "../terrain_destruct.h"
@@ -1427,6 +1428,7 @@ void ObserveOpaque(ID3D11DeviceContext* context) noexcept;
 
 // Every view passes here with the opaque pass's targets still bound, whatever was in it: a map alone draws no model's mesh.
 void __fastcall WorldPass1Hook(void* sys,void* ctx,const void* view) noexcept {
+    if(view && ctx)scenedraw::NoteOpaque(At<ID3D11DeviceContext*>(ctx,8),static_cast<const unsigned char*>(view));
     if(view && view==currentView && ctx)ObserveOpaque(At<ID3D11DeviceContext*>(ctx,8));
     reinterpret_cast<WorldPass1Fn>(image+kWorldPass1Fn)(sys,ctx,view);
     if(!optLights.load(std::memory_order_relaxed) || !view)return;
