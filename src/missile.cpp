@@ -27,6 +27,7 @@
 #include "scene.h"
 #include "jet.h"
 #include "missile.h"
+#include "strikes.h"
 #include "rounds.h"
 #include "patches.h"
 #include "seats.h"
@@ -315,7 +316,15 @@ bool TrackRound(const unsigned char* b,std::int32_t age,const float* pos,const f
 namespace {
 void Guide(unsigned char* b) noexcept {
     if(At<const void*>(b,0)!=image+kVtable)return;
-    if(At<std::int32_t>(b,kHomingDelay)!=kNoStockHoming || At<std::int32_t>(b,kHomingFrames)!=kPluginMark)return;
+    if(At<std::int32_t>(b,kHomingDelay)!=kNoStockHoming)return;
+    if(At<std::int32_t>(b,kHomingFrames)!=kPluginMark) {
+        // A barrage disables stock homing but does not use this guidance
+        // law. A hit ends its flight before the next velocity callback.
+        const auto hits=At<std::size_t>(b,kHits);
+        const bool dead=(At<std::uint32_t>(b,kFlags)&kDead)!=0;
+        if(hits || dead)BarrageMissileTerminal(b,hits,dead);
+        return;
+    }
     if(At<std::uint32_t>(b,kFlags)&kDead)return;
     // It struck last frame: the stock step now draws the hit's fireball and ends it (0x26A8AC), as armed or not as it
     // was when it struck (re-judged from where the hit left it, a dud could turn into a fireball here).

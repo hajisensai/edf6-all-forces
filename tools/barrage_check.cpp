@@ -10,6 +10,7 @@
 //
 //   cmake --build build --target barrage_check && build\barrage_check.exe        exit code 0: every check passed
 #include "../src/barrage_plan.h"
+#include "../src/barrage_trace.h"
 #include "../src/barrage_stream.h"
 #include <cmath>
 #include <cstdio>
@@ -191,6 +192,36 @@ void Shapes() {
     Check(row,"ether: a row of pillars straight down, a step apart along the heading, a gap apart after the delay");
 }
 
+void FlightReceipts() {
+    LaunchLog launches{};
+    launches.Observe(0);
+    Check(!launches.prepared && !launches.observed,"a refused launch cannot be reported as fired");
+    launches.Prepare(1);
+    Check(launches.prepared==1 && !launches.observed,"the firing unit alone is not a projectile");
+    launches.Observe(1);launches.Observe(1);launches.Prepare(1);
+    launches.Prepare(kMaxRounds-1);
+    Check(launches.prepared==2 && launches.observed==1,"only one receipt per round despite repeated updates");
+    launches.Observe(kMaxRounds-1);
+    Check(launches.observed==2,"last round uses a separate receipt");
+
+    CruiseTrace trace{};
+    Check(trace.last==FlightEvent::unseen && trace.remaining<0.f,"no native sample does not imply arrival");
+    int lines=0;
+    for(unsigned i=0;i<2*kFps;++i)lines+=trace.Note(i,900.f-static_cast<float>(i),FlightEvent::motion);
+    Check(lines==2 && trace.tick==119 && trace.remaining==781.f,
+          "two seconds print two motion samples but retain the last distance");
+    const auto contact=Terminal(1,true,123,123);
+    Check(contact==FlightEvent::contact && trace.Note(120,777.f,contact),
+          "a native contact can precede the next steering update and wins over age");
+    Check(!trace.Note(121,1.f,Terminal(0,true,123,123)) && trace.remaining==777.f &&
+          trace.last==FlightEvent::contact,"a delayed smoke update cannot overwrite the terminal sample");
+    Check(Terminal(0,false,123,123)==FlightEvent::unseen && Terminal(0,true,123,123)==FlightEvent::ageLimit &&
+          Terminal(0,true,5,123)==FlightEvent::dead,"distinguish a live update, age limit and early death");
+    trace={};
+    Check(trace.Note(678,30.f,FlightEvent::deadline) && !trace.Note(679,29.f,FlightEvent::ageLimit) &&
+          trace.last==FlightEvent::deadline,"route timeout is not reported as a native lifetime expiry");
+}
+
 void Streaming() {
     const auto roof=[](const float*,const float*,float* hit){hit[1]=126.f;return 1.f;};
     const auto miss=[](const float*,const float*,float*){return -1.f;};
@@ -239,6 +270,7 @@ int main() {
     Curves();
     Shapes();
     Edge();
+    FlightReceipts();
     Streaming();
     std::printf(failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n",failures);
     return failures ? 1 : 0;

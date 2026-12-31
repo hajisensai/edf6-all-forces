@@ -15,6 +15,7 @@ void ResetAirstrikes() noexcept;  // airstrike.cpp
 enum class BarrageResult : int { started, noTarget, noHook, full, noCaller, noRounds };
 BarrageResult BarrageStart(int kind,const unsigned char* caller,const float* at,const float* heading,float damage,bool steel=false) noexcept;
 void BarrageTick() noexcept;
+void BarrageMissileTerminal(const unsigned char* round,std::size_t hits,bool dead) noexcept;
 void ResetBarrages() noexcept;
 bool InstallBarrages() noexcept;
 
