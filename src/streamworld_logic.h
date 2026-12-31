@@ -238,7 +238,38 @@ class GroundState {
     using List=std::vector<Event>;
     static constexpr unsigned kSplit=16; // 64 m subcells
     static constexpr double kWidth=kBlock/kSplit;
-    struct Row {std::shared_ptr<List> cells[kSplit];};
+    // What one event list takes off the ground at one point. Integers and
+    // a maximum: any order of the same events gives the same bits.
+    struct Cut {
+        std::int64_t sum=0,mouth=0;
+        double bank=0;
+        void Add(const Event& e,double x,double z) noexcept {
+            const double dx=x-e.x,dz=z-e.z;
+            if(std::fabs(dx)>e.radius || std::fabs(dz)>e.radius)return;
+            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
+            if(!(t<1.0))return;
+            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
+            if(e.shape&kRidge){bank=(std::max)(bank,RidgeHeight(d));return;}
+            const auto q=static_cast<std::int64_t>(std::llround(d*65536.0));
+            if(e.shape&kReuse)mouth=(std::max)(mouth,q);
+            else sum+=q;
+        }
+        double Depth() const noexcept {
+            const auto cut=sum+mouth;
+            return !cut && bank>0 ? -bank : static_cast<double>(cut)*(1.0/65536.0);
+        }
+    };
+    static constexpr int kSide=kCells/static_cast<int>(kSplit);
+    static_assert(kSide*kCell==kWidth,"the edit index must align with the height grid");
+    // The local (not broad) events' cut at every 4 m sample of a subcell,
+    // kept as each event lands. The ground is asked at its four nearest
+    // samples (SurfaceY) hundreds of times a step: walking every crater of
+    // a shelled subcell for each cost more the longer a battle lasted.
+    struct Samples {Cut at[kSide][kSide];};
+    struct Row {
+        std::shared_ptr<List> cells[kSplit];
+        std::shared_ptr<Samples> samples[kSplit];
+    };
     struct Tile {
         std::shared_ptr<Row> rows[kSplit];
         std::shared_ptr<List> broad;
@@ -271,25 +302,28 @@ class GroundState {
         if(v.empty() || v.back().seq<e.seq)v.push_back(e);
         else v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
     }
-    struct Cut {
-        std::int64_t sum=0,mouth=0;
-        double bank=0;
-        void Add(const Event& e,double x,double z) noexcept {
-            const double dx=x-e.x,dz=z-e.z;
-            if(std::fabs(dx)>e.radius || std::fabs(dz)>e.radius)return;
-            const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
-            if(!(t<1.0))return;
-            const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
-            if(e.shape&kRidge){bank=(std::max)(bank,RidgeHeight(d));return;}
-            const auto q=static_cast<std::int64_t>(std::llround(d*65536.0));
-            if(e.shape&kReuse)mouth=(std::max)(mouth,q);
-            else sum+=q;
+    // The block's samples the event's circle can hold, rounded outwards and
+    // clipped to 0..kCells-1: the exact test stays Cut::Add's.
+    struct Span {int x0,x1,z0,z1;};
+    static Span Reached(const Event& e,double ox,double oz,int low,int high) noexcept {
+        return {(std::max)(low,static_cast<int>(std::floor((e.x-ox-e.radius)/kCell))),
+                (std::min)(high,static_cast<int>(std::ceil((e.x-ox+e.radius)/kCell))),
+                (std::max)(low,static_cast<int>(std::floor((e.z-oz-e.radius)/kCell))),
+                (std::min)(high,static_cast<int>(std::ceil((e.z-oz+e.radius)/kCell)))};
+    }
+    static void Accumulate(Tile& t,const Event& e,double ox,double oz) {
+        const auto s=Reached(e,ox,oz,0,kCells-1);
+        if(s.x0>s.x1)return;
+        for(int j=s.z0/kSide*kSide;j<=s.z1;j+=kSide) {
+            auto& row=Write(t.rows[j/kSide]);
+            for(int i=s.x0/kSide*kSide;i<=s.x1;i+=kSide) {
+                auto& at=Write(row.samples[i/kSide]).at;
+                for(int z=(std::max)(j,s.z0);z<=(std::min)(j+kSide-1,s.z1);++z)
+                    for(int x=(std::max)(i,s.x0);x<=(std::min)(i+kSide-1,s.x1);++x)
+                        at[z-j][x-i].Add(e,ox+x*kCell,oz+z*kCell);
+            }
         }
-        double Depth() const noexcept {
-            const auto cut=sum+mouth;
-            return !cut && bank>0 ? -bank : static_cast<double>(cut)*(1.0/65536.0);
-        }
-    };
+    }
     template<class Visit>
     static void Ordered(const List* narrow,const List* broad,Visit&& visit) noexcept {
         if(!narrow || !broad) {
@@ -327,6 +361,7 @@ protected:
                 auto& row=Write(t.rows[j]);
                 for(unsigned i=x0;i<=x1;++i)Insert(row.cells[i],e);
             }
+            Accumulate(t,e,BlockOriginX(key),BlockOriginZ(key));
         }
         ++count_;
     }
@@ -354,16 +389,29 @@ public:
     }
     double Dig(double wx,double wz) const noexcept {
         Cut cut;
+        if(!count_)return 0.;
+        const auto key=BlockOf(wx,wz);
+        const double gx=(wx-BlockOriginX(key))/kCell,gz=(wz-BlockOriginZ(key))/kCell;
+        const int i=static_cast<int>(gx),j=static_cast<int>(gz);
+        if(i==gx && j==gz && i>=0 && i<kCells && j>=0 && j<kCells) {   // a height sample: kept
+            const auto* t=Find(key);
+            if(!t)return 0.;
+            const auto* row=t->rows[j/kSide].get();
+            const auto* kept=row ? row->samples[i/kSide].get() : nullptr;
+            if((!kept && !t->broad) || (base_ && base_->Native(wx,wz)))return 0.;
+            if(kept)cut=kept->at[j%kSide][i%kSide];
+            if(t->broad)for(const auto& e:*t->broad)cut.Add(e,wx,wz);
+            return cut.Depth();
+        }
         Near(wx,wz,0.,[&](const Event& e){cut.Add(e,wx,wz);});
         return cut.Depth();
     }
     // The near block needs one extra sample on each side for normals. Visit
-    // the same ordered lists as Dig once per 64 m cell, including the cells
+    // the same kept samples as Dig once per 64 m cell, including the cells
     // across the four seams. Each grid point belongs to just one such cell.
     void BlockDepths(BlockKey key,std::vector<double>& depths) const {
         if(!count_){depths.clear();return;}
-        constexpr int stride=kSamples+2,side=kCells/static_cast<int>(kSplit);
-        static_assert(side*kCell==kWidth,"the edit index must align with the height grid");
+        constexpr int stride=kSamples+2,side=kSide;
         depths.assign(stride*stride,0.);
         const double ox=BlockOriginX(key),oz=BlockOriginZ(key);
         for(int row=-side;row<=kCells;row+=side)for(int col=-side;col<=kCells;col+=side) {
@@ -374,21 +422,20 @@ public:
             const auto* t=Find(k);
             if(!t)continue;
             const auto* r=t->rows[CellOf(z-BlockOriginZ(k))].get();
-            const auto* local=r ? r->cells[CellOf(x-BlockOriginX(k))].get() : nullptr;
-            if(!local && !t->broad)continue;
-            Cut cells[side][side]{};
-            Ordered(local,t->broad.get(),[&](const Event& e) {
+            const auto* kept=r ? r->samples[CellOf(x-BlockOriginX(k))].get() : nullptr;
+            if(!kept && !t->broad)continue;
+            Samples cells;
+            if(kept)cells=*kept;
+            if(t->broad)for(const auto& e:*t->broad) {
                 // Round outwards. The exact double-precision circle test is
                 // shared with scalar queries even right next to the rim.
-                const int x0=(std::max)(left,static_cast<int>(std::floor((e.x-ox-e.radius)/kCell)));
-                const int x1=(std::min)(right,static_cast<int>(std::ceil((e.x-ox+e.radius)/kCell)));
-                const int z0=(std::max)(top,static_cast<int>(std::floor((e.z-oz-e.radius)/kCell)));
-                const int z1=(std::min)(bottom,static_cast<int>(std::ceil((e.z-oz+e.radius)/kCell)));
-                for(int j=z0;j<=z1;++j)for(int i=x0;i<=x1;++i)
-                    cells[j-top][i-left].Add(e,ox+i*kCell,oz+j*kCell);
-            });
+                const auto s=Reached(e,ox,oz,-1,kSamples);
+                for(int j=(std::max)(top,s.z0);j<=(std::min)(bottom,s.z1);++j)
+                    for(int i=(std::max)(left,s.x0);i<=(std::min)(right,s.x1);++i)
+                        cells.at[j-row][i-col].Add(e,ox+i*kCell,oz+j*kCell);
+            }
             for(int j=top;j<=bottom;++j)for(int i=left;i<=right;++i) {
-                const double d=cells[j-top][i-left].Depth();
+                const double d=cells.at[j-row][i-col].Depth();
                 if(d!=0. && (!base_ || !base_->Native(ox+i*kCell,oz+j*kCell)))
                     depths[static_cast<std::size_t>(j+1)*stride+(i+1)]=d;
             }
