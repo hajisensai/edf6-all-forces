@@ -2666,6 +2666,11 @@ K('NpcAiStagger', 'npcAiStagger', BOOL, True,
   ini=(
       '; 1 = 炮手选敌与大量友军时的障碍射线按单位错峰分步刷新（目标死亡或切换时立刻重算，无明显延迟感），显著降低重场景 AI 开销',
       '; 0 = 每步全量重算（对照用）；运行中改了即生效')),
+K('UnitDecideMT', 'unitDecideMT', BOOL, True,
+  ini=('; 1 = 炮手选敌、坦克轮探测等在每步开头由多个线程一起算好（结果可能和 0 有一帧以内的差别）；运行中改了即生效',
+       '; 0 = 逐个单位当场算（对照用）')),
+K('UnitStepRotate', 'unitStepRotate', INT, '0', lo='0', hi='60',
+  ini=('; 性能对照用：每隔这么多秒在上一项的 1 和 0 之间自动轮换。0 = 不轮换（默认）',)),
 K('NpcBackpack', 'npcBackpack', BOOL, True,
   note=('...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)',),
   ini=(

@@ -3,7 +3,7 @@
 #include <Windows.h>
 #include <cstdint>
 
-namespace enemypoints { struct FlightFilter; }
+namespace enemypoints { struct FlightFilter; struct StepPoints; }
 namespace crew {
 namespace obstacle { struct HullHit; }
 enum class SortiePass : std::uint8_t;   // jet.h (sortie_pass.inc)
@@ -121,6 +121,7 @@ bool VisitEnemiesOfInBox(std::int32_t team,float x0,float z0,float x1,float z1,
 // accepts, from the side's copy of this frame (enemy_points.h Nearest; every gunner seat of every vehicle asks it each
 // frame): what VisitEnemies with that nearest-within-reach visitor picks. best null: none.
 using EnemyUsable=bool(*)(void* ctx,const void* object);
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char* vehicle) noexcept;
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept;
 bool VisitLockPoints(EnemyVisitor visit,void* ctx) noexcept;   // every valid lock point, whatever its side (impact.cpp)

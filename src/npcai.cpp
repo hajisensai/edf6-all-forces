@@ -91,6 +91,8 @@
 #include "edf/walk_trail.h"
 #include "crash_dump.h"
 #include "worker_pool.h"
+#include "unit_step.h"
+#include "seat_pick_logic.h"
 #include "soldier_identity.h"
 #include <algorithm>
 #include <cfloat>
@@ -109,6 +111,8 @@ tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p,bo
 bool IsJet(const void* vehicle) noexcept;      // jet.cpp: a fighter (BOARD never seats a squad in one: Boardable)
 namespace {
 void ResetGunnerInputs() noexcept;
+void ResetSeats() noexcept;
+void InstallSeats() noexcept;
 bool InstallDriverPayload() noexcept;
 void ResetDriverPayload() noexcept;
 // --- The human (docs/notes/npc-ai-design.md §3.1) ---
@@ -1241,8 +1245,9 @@ bool FriendNearNow(const void* self,const float* at,float r) noexcept {
 // tactical.h friendNear (the vehicles' blast rule, vehicle_target.cpp and payload.cpp): this frame's friends of `team`
 // (a vehicle's 5 read as the player's side, as NpcRequestCrew does), the lists made now when this frame has none yet.
 // Lists of another side this frame: it cannot tell, and says yes (the round that hurts friends is held).
+std::int32_t SideOf(std::int32_t team) noexcept { return team==kTeamVehicle ? player.team : team; }
 bool NpcFriendNear(const void* self,std::int32_t team,const float* at,float r) noexcept {
-    const std::int32_t side=team==kTeamVehicle ? player.team : team;
+    const std::int32_t side=SideOf(team);
     if(world.frame!=GameFrame())Gather(side);
     if(world.team!=side)return true;
     return FriendNearNow(self,at,r);
@@ -4149,7 +4154,7 @@ bool InstallNpcAi() noexcept {
     }
     ok=hooked==kClasses;
     Log("NPCAI soldiers' Think hooked %d/%d%s",hooked,kClasses,ok ? "" : ": the custom AI stays off");
-    if(ok){InstallDriverPayload();InstallFreeSquadCover();}
+    if(ok){InstallSeats();InstallDriverPayload();InstallFreeSquadCover();}
     tactical::friendNear=&NpcFriendNear;   // the vehicles' blast rule (tactical.h)
     tactical::friendLine=&NpcFriendLine;   // the vehicles' straight shots (tactical.h)
     InstallVehicleTargetSearch();   // every CarBase AI driver, the stock's dummies too: not tied to the soldiers' Think
@@ -4158,6 +4163,7 @@ bool InstallNpcAi() noexcept {
 }
 
 void ResetNpcParallel() noexcept {
+    ResetSeats();
     mt::guesses.clear();mt::intents.clear();mt::forkSlots.clear();mt::primeTargets.clear();
     mt::applying=nullptr;mt::forkFrame=~0ull;
     mt::stats=mt::Stats{};mt::shadowTick=0;mt::differLogAt=mt::faultLogAt=0;mt::used=0;mt::vetoed=0;mt::remembered=-1;
@@ -4220,6 +4226,7 @@ void MoveSoldier(Soldier& s,const float* off) noexcept {
     }
 }
 OriginShiftHook originShift([](const float* off) noexcept {
+    ResetSeats();
     for(auto& memo:floorMemo)memo.frame=~ULONGLONG{0};  // coordinates and hash both changed
     for(auto& s:soldiers)if(s.ref)MoveSoldier(s,off);
     for(auto& q:squads) {
@@ -5926,7 +5933,6 @@ constexpr std::size_t kGunnerInputs[4]={0x2D0,0x2D4,0x2E4,0x2E0};
 // Vehicles allocated a page (or a multiple) apart used to select the
 // same slot at every station. Mix the high bits and retain four ways.
 constexpr std::size_t kGunnerWays=4,kGunnerSets=256;
-constexpr ULONGLONG kGunnerRepickSteps=3;
 struct GunnerPickSlot {
     ObjRef vehicle{};
     unsigned seat=0;
@@ -6182,7 +6188,105 @@ bool InstallDriverPayload() noexcept {
 
 }
 
+namespace {
+float SeatReach(const unsigned char* seat,GunnerStep* step=nullptr) noexcept {
+    const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
+    const auto n=At<std::uint64_t>(seat,kSeatWeaponCount);
+    if(!n || n>16 || !Readable(holders,n*8))return 0.0f;
+    if(step)*step=GunnerStep::noReach;
+    float reach=0.0f;
+    for(std::uint64_t k=0;k<n;++k) {
+        if(!Readable(holders[k],kHolderWeapon+8))continue;
+        const auto w=At<const unsigned char*>(holders[k],kHolderWeapon);
+        if(stepobj::Reads(w,kArmReach+4) && At<float>(w,kArmReach)>reach)reach=At<float>(w,kArmReach);
+    }
+    return reach;
+}
+struct SeatRow { ObjRef vehicle; unsigned seat; };
+std::vector<SeatRow> seatsSeen,seatsBefore;
+std::vector<seatpick::Query> seatQueries;
+std::vector<seatpick::Reply> seatReplies;
+const enemypoints::StepPoints* seatPoints=nullptr;
+ULONGLONG seatStep=~0ull;
+
+void ResetSeats() noexcept {
+    seatsSeen.clear();seatsBefore.clear();seatQueries.clear();seatReplies.clear();
+    seatStep=~0ull;seatPoints=nullptr;
+}
+void RotateSeats(ULONGLONG frame) noexcept {
+    if(seatStep==frame)return;
+    seatsBefore.swap(seatsSeen);seatsSeen.clear();
+    seatStep=frame;
+}
+unsigned BeginSeats(const unitstep::StepArg&) noexcept {
+    const auto frame=GameFrame();
+    RotateSeats(frame);
+    seatPoints=nullptr;
+    seatQueries.clear();seatReplies.clear();
+    if(world.frame!=frame || seatsBefore.empty() || !WastedFirePrimed())return 0;
+    for(const auto& row:seatsBefore) {
+        const auto* v=static_cast<const unsigned char*>(row.vehicle.obj);
+        const auto i=row.seat;
+        if(!objref::Alive(row.vehicle) || !row.vehicle.Is(v) || i>=SeatCount(v))continue;
+        const auto* seat=SeatAt(const_cast<unsigned char*>(v),i);
+        const auto team=SideOf(At<std::int32_t>(v,kTeam));
+        if(team!=world.team || !AiGunner(v,seat))continue;
+        if(!seatPoints) {
+            seatPoints=EnemyPointsThisStep(v);
+            if(!seatPoints || seatPoints->points.empty())return 0;
+        }
+        if(Cfg().npcAiStagger && seatpick::SeatKeeps(GunnerSlotFor(v,i),v,i,frame))continue;
+        const float reach=SeatReach(seat);
+        if(!(reach>0))continue;
+        auto& q=seatQueries.emplace_back();
+        if(!SeatGuns(v,i,q.guns)){seatQueries.pop_back();continue;}
+        q.vehicle=v;q.ctrl=row.vehicle.ctrl;q.seat=i;q.team=team;q.reach=reach;
+        std::memcpy(q.from,Pos(v),sizeof q.from);
+    }
+    if(seatQueries.size()<4){seatQueries.clear();return 0;}
+    seatReplies.resize(seatQueries.size());
+    return static_cast<unsigned>(seatQueries.size());
+}
+void PrepareItem(unsigned i) noexcept {
+    const auto& q=seatQueries[i];
+    seatpick::Pick(q,seatPoints->points,seatPoints->blocks,
+        [&](const void* object) noexcept { return WastedFirePeek(q.vehicle,object); },
+        [](const void* object) noexcept -> const float* {
+            const int j=world.enemyIndex.Find(object);
+            return j<0 ? nullptr : world.enemy[static_cast<std::size_t>(j)].aim;
+        },
+        [&](const seatpick::Gun& g,const float* p) noexcept {
+            return g.hurts && tactic::BlastAmongFriends(g.blast,g.hurts,FriendNearNow(q.vehicle,p,tactic::BlastCheckRadius(g.blast)));
+        },seatReplies[i]);
+}
+void DiscardSeat(unsigned i) noexcept { seatReplies[i].known=false; }
+void InstallSeats() noexcept {
+    if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat}))Log("UNITSTEP seats off");
+}
+bool LivePick(const void* obj) noexcept {
+    return stepobj::Trusted(obj) && !static_cast<const unsigned char*>(obj)[kDead];
+}
+bool TakeSeatPick(unsigned char* v,unsigned seat,GunnerPick& p) noexcept {
+    if(!unitstep::Split())return false;
+    for(std::size_t i=0;i<seatQueries.size();++i) {
+        const auto& q=seatQueries[i];
+        if(q.vehicle!=v || q.seat!=seat || q.ctrl!=ObjRef::Of(v).ctrl)continue;
+        const auto& reply=seatReplies[i];
+        if(!reply.known || (reply.best && !LivePick(reply.best)))return false;
+        for(int j=0;j<reply.asked;++j) {
+            const auto& a=reply.list[j];
+            if(a.lay==seatpick::Lay::mounts && npc::Dist(Pos(v),a.at)<=tactic::kHelpNear && LivePick(a.object))
+                tactical::RaiseHelp(a.object,v,a.at,GameMs());
+        }
+        p.best=reply.best;p.bestD=reply.dist;
+        return true;
+    }
+    return false;
+}
+} // namespace
+
 void NpcGunnersInput(unsigned char* v) noexcept {
+    unitstep::Timed t(unitstep::Part::guns);
     PurgeStaleWrites();
     ReleaseDriverPayload(v,false); // never erase this frame's still-valid stock driver aim
     ReleaseGunnerInputs(v);
@@ -6204,16 +6308,7 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         if(!AiGunner(v,seat))continue;
         step=GunnerStep::noWeapons;
         for(const auto offset:kGunnerInputs)Put<float>(seat,offset,0.0f);
-        const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
-        const auto n=At<std::uint64_t>(seat,kSeatWeaponCount);
-        if(!n || n>16 || !Readable(holders,n*8))continue; // same holder limit as ReadSeat/AimSelectedGunner
-        step=GunnerStep::noReach;
-        float reach=0.0f;
-        for(std::uint64_t k=0;k<n;++k) {
-            if(!Readable(holders[k],kHolderWeapon+8))continue;
-            const auto w=At<const unsigned char*>(holders[k],kHolderWeapon);
-            if(stepobj::Reads(w,kArmReach+4) && At<float>(w,kArmReach)>reach)reach=At<float>(w,kArmReach);
-        }
+        const float reach=SeatReach(seat,&step);
         if(!(reach>0.0f))continue;
         step=GunnerStep::noTarget;
         GunnerPick p{v,Pos(v),reach,nullptr,1e30f};
@@ -6231,10 +6326,10 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         else {
             const ULONGLONG curStep=GameFrame();
             GunnerPickSlot& slot=GunnerSlotFor(v,i);
-            const ULONGLONG phase=((reinterpret_cast<std::uintptr_t>(v)>>4)+i)%kGunnerRepickSteps;
+            RotateSeats(curStep);
+            seatsSeen.push_back({ObjRef::Of(v),i});
             bool reused=false;
-            if(Cfg().npcAiStagger && listed && slot.vehicle.Is(v) && slot.seat==i && slot.target.obj &&
-               (curStep%kGunnerRepickSteps)!=phase && curStep>slot.step && (curStep-slot.step)<kGunnerRepickSteps) {
+            if(Cfg().npcAiStagger && listed && seatpick::SeatKeeps(slot,v,i,curStep)) {
                 const auto* const cached=static_cast<const unsigned char*>(slot.target.obj);
                 if(world.enemyIndex.Find(cached)>=0 && stepobj::Reads(cached,kSelfCtrl+8) &&
                    stepobj::Reads(cached,kDead+1) && slot.target.Is(cached) && !cached[kDead]) {
@@ -6245,7 +6340,9 @@ void NpcGunnersInput(unsigned char* v) noexcept {
                 }
             }
             if(!reused) {
-                NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
+                const bool used=TakeSeatPick(v,i,p);
+                unitstep::Count(unitstep::Part::guns,used);
+                if(!used)NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
                 slot.vehicle=ObjRef::Of(v);
                 slot.seat=i;
                 slot.target=p.best ? ObjRef::Of(p.best) : ObjRef{};

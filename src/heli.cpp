@@ -5011,8 +5011,7 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
     if(!side)return nullptr;
     auto& s=*side;
     if(s.ok && !s.watched) {
-        // A heli may already have packed the copy. Keep the first gunner's
-        // or jet's WatchTarget calls at exactly the same point in the step.
+        // A heli may have packed the copy before the first gunner batch or jet asks.
         s.EnsurePacked();
         s.watched=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
@@ -5027,6 +5026,12 @@ bool VisitFlightEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ct
     if(!s->ok)return false;
     enemypoints::Flight(s->points,s->blocks,vehicle,filter,[&](const void* obj,const float* aim){visit(ctx,obj,aim);});
     return true;
+}
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char* vehicle) noexcept {
+    auto* s=PointsThisStep(vehicle);
+    if(!s || !s->ok)return nullptr;
+    s->EnsurePacked();
+    return s;
 }
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept {

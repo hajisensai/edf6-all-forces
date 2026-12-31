@@ -613,6 +613,9 @@ FirePeek WastedFirePeekFor(const void* shooter,const void* target,float speed,fl
     r.wasted=r.hold=PeekFeedback(shooter,target);
     return r;
 }
+bool WastedFirePrimed() noexcept {
+    return primedEpoch!=0 && primedEpoch==memoClock.Epoch(GameFrame(),WallMs());
+}
 int WastedFirePeek(const void* shooter,const void* target) noexcept {
     return WastedFirePeekFor(shooter,target,0.0f,0.0f).wasted;
 }

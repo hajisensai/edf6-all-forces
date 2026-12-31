@@ -939,8 +939,8 @@ src/ultimate.cpp	Sky	wrote	vector	上次写入的天空参数
 src/ultimate.cpp	Show	at	moved	大招中心点整场演出都在用，ultimate.cpp 的钩子移 on 的那几场
 src/ultimate_net_protocol.h	Msg	at	net	收到当帧抄进 Show；通道是 local，跨搬移由 OriginTag 换算，存下的那份由 ultimate.cpp 钩子移
 src/vehicle_target.cpp	Walk	from	scratch	遍历目标时的局部起点
-src/vehicle_target.cpp	Gun	muzzle,dir,pivot	frame	炮口快照只在同一帧内复用，下一帧从载具重读；dir 是方向
-src/vehicle_target.cpp	Guns	right,up,ahead	vector	炮座的三个轴向
+src/seat_pick_logic.h	Gun	muzzle,dir,pivot	frame	炮口快照只在同一帧内复用，下一帧从载具重读；dir 是方向
+src/seat_pick_logic.h	Guns	right,up,ahead	vector	炮座的三个轴向
 src/vehicle_target.cpp	Ranked	at	scratch	单次选目标的排序候选
 src/vehicleram.cpp	PartState	at,vel,velPrev	moved	各部件上一帧位置 at（求速度用），vehicleram.cpp 钩子平移；vel/velPrev 是速度
 src/vehicleram.cpp	Contact	at,closing	scratch	一次撞击扫描的接触点，当场结算
@@ -1372,3 +1372,6 @@ src/bullet_step_logic.h	Job	extent	scratch	一段扫掠内的局部终点与半�
 src/ground_navigation.h	BasicState	arrivedFrom	elsewhere	到达点已并入 RouteAreas；streamworld.cpp 的 ShiftOrigin 调 navchanges::Changed 覆盖全图，RefreshGround 会立即清除 arrivedChecked
 src/heli.cpp	HullBox	lo,hi	frame	每逻辑步重建的粗筛包围盒，且 heli.cpp 的 bigHullShift 钩子在原点变更时立即 Reset
 src/npcai.cpp	Intent	routeGoal	frame	分叉决策的每帧寻路终点，每帧从已平移对象重填，钩子同时把 mt::forkFrame 作废
+src/seat_pick_logic.h	Asked	at	frame	仅在本步采用的求援点
+src/seat_pick_logic.h	Query	from,reach	frame	仅在本步使用的座位位置
+src/radar_dots.h	Instance	row	frame	雷达点的矩阵随本次绘制重建，不跨帧保留
