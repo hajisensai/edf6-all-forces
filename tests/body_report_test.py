@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'tools' / 'body_report.py'
-LOG = """[16:55:14.000] PERF BODIES total=20 broad=18 fixed=3 key=3 moving=12 active=1/2/10 still=1/1/5 reach=1/2/4/3 stillreach=1/0/2/2 census_ms=0.250
+LOG = """[16:55:14.000] PERF BODIES total=20 broad=18 fixed=3 key=3 moving=12 active=1/2/10 still=1/1/5 reach=1/2/4/3 stillreach=1/0/2/2 player=1 census_ms=0.250
 PERF BODIES QUALITY q0=2 q15=8
 PERF BODIES OWNER class=Tank sgo=A bodies=7 active=4 still=3
 PERF BODIES OWNER class=Soldier sgo=B bodies=9 active=6 still=4
@@ -20,7 +20,7 @@ PERF BURST PAIR a=A b=B layers=00020000/000001C0 overlaps=4 box_depth=2.50
 PERF BURST PAIR a=A b=C layers=00020000/00000001 overlaps=2 box_depth=1.50
 PERF BURST PAIR a=B b=D layers=00000001/00000080 overlaps=3 box_depth=1.25
 PERF BURST CACHE a=Tank/A#12345678 b=Soldier/B#12345679 layers=00020000/000001C0 caches=10
-PERF BODIES total=30 broad=24 fixed=4 key=4 moving=16 active=0/1/15 still=0/0/2 reach=2/8/4/1 stillreach=0/1/1/0 census_ms=1.250
+PERF BODIES total=30 broad=24 fixed=4 key=4 moving=16 active=0/1/15 still=0/0/2 reach=2/8/4/1 stillreach=0/1/1/0 player=1 census_ms=1.250
 PERF BODIES QUALITY q15=15
 PERF BODIES OWNER class=Tank sgo=A bodies=10 active=8 still=2
 PERF BODIES OWNER class=Tank sgo=C bodies=8 active=7 still=0
@@ -109,6 +109,19 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     check('postsolve=40.22 commands=15' in result.stdout, result.stdout)
     result = run(log, LOG.replace('16:55:19.123', '23:59:59.800').replace('16:55:25.000', '00:00:01.300'))
     check('时长 1.500 秒' in result.stdout, result.stdout)
+    sample = (
+        'PERF BODIES total=10 broad=10 fixed=0 key=0 moving=10 active=0/0/10 still=0/0/0 '
+        'reach=10/0/0/0 stillreach=0/0/0/0 player=1 census_ms=0.5\n')
+    missing = sample.replace('player=1', 'player=0').replace('reach=10/0/0/0', 'reach=0/0/0/10').replace(
+        'still=0/0/0', 'still=0/0/10').replace('stillreach=0/0/0/0', 'stillreach=0/0/0/10')
+    result = run(log, missing + sample * 4)
+    for expected in ('距离有效样本 4/5', '累计 50，静止 20.00%', '累计 40，静止 0.00%', 'reach.100 10.000 / 10',
+                     'reach.beyond 0.000 / 0', '800 米外 0.00%，交集 0.00%，并集 0.00%', '并集 20% 判定 未达到'):
+        check(expected in result.stdout, result)
+    result = run(log, sample.replace('reach=10/0/0/0', 'reach=8/0/0/2'))
+    check('并集 20% 判定 达到' in result.stdout, result)
+    result = run(log, missing + sample.replace(' player=1', ''))
+    check('距离有效样本 0/2' in result.stdout and '并集 20% 判定 未知' in result.stdout, result)
     empty = run(log, '')
     check(empty.returncode == 2, empty)
     check('没有 PERF BODIES' in empty.stderr, empty)

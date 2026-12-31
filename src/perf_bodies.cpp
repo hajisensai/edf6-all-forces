@@ -36,7 +36,7 @@ struct Sample {
     ClassRow classes[kClasses+1];
     unsigned used;
     double ms;
-    bool pending;
+    bool pending,player;
 };
 
 Owners owners{};
@@ -174,8 +174,8 @@ void Observe(const StepCost& cost) noexcept {
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
     float playerPos[3]{};
-    const bool valid=PlayerPosition(playerPos);
-    sample.tally=ReadWorld(world,valid ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
+    sample.player=PlayerPosition(playerPos);
+    sample.tally=ReadWorld(world,sample.player ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
     Group();
     if(burst) {
         Overlaps hits{};
@@ -208,10 +208,10 @@ void Report() noexcept {
     sample.pending=false;
     const auto& t=sample.tally;
     Log("PERF BODIES total=%u broad=%u fixed=%u key=%u moving=%u active=%u/%u/%u still=%u/%u/%u "
-        "reach=%u/%u/%u/%u stillreach=%u/%u/%u/%u census_ms=%.3f",
+        "reach=%u/%u/%u/%u stillreach=%u/%u/%u/%u census_ms=%.3f player=%d",
         t.total,t.broadphase,t.kinds[0],t.kinds[1],t.kinds[2],t.active[0],t.active[1],t.active[2],
         t.stillActive[0],t.stillActive[1],t.stillActive[2],t.activeReach[0],t.activeReach[1],t.activeReach[2],
-        t.activeReach[3],t.stillReach[0],t.stillReach[1],t.stillReach[2],t.stillReach[3],sample.ms);
+        t.activeReach[3],t.stillReach[0],t.stillReach[1],t.stillReach[2],t.stillReach[3],sample.ms,sample.player ? 1 : 0);
     char quality[256]{};
     std::size_t used=0;
     for(unsigned q=0;q<16;++q)if(t.quality[q])

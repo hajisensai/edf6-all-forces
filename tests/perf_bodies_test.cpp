@@ -72,6 +72,7 @@ void CheckClock() {
     Report();
     CHECK(crew::logText.find("reach=1/0/0/0")!=std::string::npos);
     CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    CHECK(crew::logText.find("player=1")!=std::string::npos);
     CHECK(gameclock::Read(shared,1270,false)==before.game+16);
     shared=before;
     float pos[3]{};
@@ -99,6 +100,12 @@ void CheckClock() {
     camera={};
     CHECK(!PlayerPosition(pos));
     CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    Put(scene,0x68,std::uintptr_t{});
+    AfterStep({});
+    Put(scene,0x68,world);
+    AfterStep({});
+    Report();
+    CHECK(crew::logText.find("player=0")!=std::string::npos);
     Put(module,0x20B2958,std::uintptr_t{});
     AfterStep({});
 }

@@ -105,10 +105,12 @@ def ratio(n, d):
     return f'{100 * n / d:.2f}%' if d else '无样本'
 
 
-def metrics(row):
+def metrics(row, player):
     for key in ('total', 'broad', 'fixed', 'key', 'moving'):
         yield key, int(row[key])
     for key in ('active', 'still', 'reach', 'stillreach'):
+        if not player and key in ('reach', 'stillreach'):
+            continue
         names = ('fixed', 'key', 'moving') if key in ('active', 'still') else ('100', '300', '800', 'beyond')
         for name, value in zip(names, row[key].split('/'), strict=True):
             yield f'{key}.{name}', int(value)
@@ -121,7 +123,7 @@ def report(lines):
     bursts = []
     refused = False
     shot = None
-    samples = 0
+    samples = valid = valid_active = valid_still = 0
     for line in lines:
         prefix, marker, text = line.partition('PERF ')
         if not marker or not text.startswith(('BODIES ', 'BURST ')):
@@ -153,7 +155,12 @@ def report(lines):
         elif not tag or (tag == 'QUALITY' and samples):
             if not tag:
                 samples += 1
-                values = metrics(row)
+                player = row.get('player') == '1'
+                if player:
+                    valid += 1
+                    valid_active += int(row['active'].split('/')[-1])
+                    valid_still += int(row['still'].split('/')[-1])
+                values = metrics(row, player)
             else:
                 values = ((q, int(n)) for q, n in row.items())
             for key, value in values:
@@ -165,11 +172,16 @@ def report(lines):
 
     print(f'刚体普查（{samples} 次）  平均 / 最大')
     for key, value in sums.items():
-        print(f'  {key} {value / samples:.3f} / {peaks[key]:g}')
+        divisor = valid if key.startswith(('reach.', 'stillreach.')) else samples
+        print(f'  {key} {value / divisor:.3f} / {peaks[key]:g}')
     active = sums['active.moving']
     still, distant, both = sums['still.moving'], sums['reach.beyond'], sums['stillreach.beyond']
-    print(f'活跃动态刚体累计 {active}，静止 {ratio(still, active)}，800 米外 {ratio(distant, active)}，'
-          f'交集 {ratio(both, active)}，并集 {ratio(still + distant - both, active)}')
+    union = valid_still + distant - both
+    print(f'活跃动态刚体累计 {active}，静止 {ratio(still, active)}（全部样本）')
+    print(f'距离有效样本 {valid}/{samples}，活跃动态刚体累计 {valid_active}，静止 {ratio(valid_still, valid_active)}，'
+          f'800 米外 {ratio(distant, valid_active)}，交集 {ratio(both, valid_active)}，并集 {ratio(union, valid_active)}')
+    verdict = ('达到' if 5 * union >= valid_active else '未达到') if valid_active else '未知'
+    print(f'并集 20% 判定 {verdict}')
     print('活跃最多的 12 类（按各次日志中的活跃数累计）')
     for (cls, sgo), stats in sorted(classes.items(), key=lambda item: (-item[1]['active'], item[0]))[:12]:
         print(f"  {cls}/{sgo} active={stats['active']} peak={stats['peak']} "
