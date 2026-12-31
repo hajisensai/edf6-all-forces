@@ -18,6 +18,7 @@
 #include "crash_dump.h"
 #include "i18n_lang.h"
 #include "frame_pacing.h"
+#include "scene_draw/occlusion.h"
 #include "perf_probe.h"
 #include "sync_load_probe.h"
 #include "frame_rate.h"
@@ -457,7 +458,10 @@ void LoadConfig() noexcept {
         n.tempestTv,n.tempestTvMouseSpeed,n.tempestTvBoost);
     Log("CONFIG supportUnitOnAllies=%d",n.supportUnitOnAllies);
     Config* const fresh=new(std::nothrow) Config(n);
-    if(fresh)published.store(fresh,std::memory_order_release);
+    if(fresh) {
+        published.store(fresh,std::memory_order_release);
+        scenedraw::RefreshOcclusion();
+    }
     SetSupportUnitOnAllies(n.supportUnitOnAllies);   // the code cave's byte (supportunit.cpp): live
     Log("CONFIG bodyQualityUpgrade=%d ragdoll=%d chassis=%d flipBackface=%d",n.bodyQualityUpgrade,n.ragdollQuality,
         n.chassisQuality,n.bodyFlipBackface);

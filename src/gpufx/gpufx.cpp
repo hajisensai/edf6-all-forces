@@ -2892,6 +2892,7 @@ bool Install() noexcept {
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
                 kTrailLocusSite,kTrailEmitSite,trailsInstalled ? "hooked" : "not as expected; trails stay stock");
             lightsHooked=InstallLights();
+            scenedraw::opaqueInstalled.store(lightsHooked,std::memory_order_release);
             Log("GPUFX dynamic clustered point lights EDF+%X -> EDF+%X: %s",kWorldPass1Call,kDrsLightPush,
                 lightsHooked ? "hooked" : "not as expected; lights stay stock, and no soot is drawn");
         }
