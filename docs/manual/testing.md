@@ -263,3 +263,16 @@ python tools/d3d_calls_report.py report tmp/d3d-calls/hub --by count
 ## 原生渲染记录
 
 使用离线驱动 `tests/autopilot/streamworld_fringe_run.py` 采集。每个进程只记录一次连续的呈现区间。需要比较两张地图时，分别采集每张地图。保留每一组的 `measurements.json` 和 `vehiclecrew.log`。
+
+## 双机战斗对账
+
+两台电脑都要有同版本全军出击与 EDF6Coop，并已安装测试场。工具不会启动游戏或创建房间。每台都在本机仓库中执行准备和收集。
+
+1. 游戏关闭时运行 `python tools/net_accept.py prepare bench:1500`。默认临时放置当前构建的主插件和炮塔插件，使用已安装版本时加 `--installed`。
+2. 核对两端场景和三个 SHA-256 摘要相同。准备到收集之间会释放游戏租约，期间不要切换安装、另跑测试或更新插件。
+3. 从与所选插件配套的全军出击启动器开游戏。房主在 EDF6Coop 建房，选普通难度测试场，客人加入。两端保持同场交战至少 180 秒。
+4. 退出游戏后两端分别运行 `python tools/net_accept.py finish OUT`，每端使用独立的空目录。收集后自动还原。中断后可在游戏关闭时运行 `python tools/perfrun.py --restore`，并核对原件。
+5. 两端收集成功后，在同一台电脑用 `python tools/net_accept.py compare HOST_DIR GUEST_DIR` 比较两份本地结果，房主目录在前。
+
+对账按敌人数和总血量估算两机时差，只比较最后一段联机战斗。敌人数、敌人总血量和友军数分别需要至少 95% 的采样满足容差，最后 10 秒还要有一次敌人数相同且血量差不超过 1%。工具会单列长时间缺员、子弹并行、受伤通知和异常记录。
+退出码 0 表示成功，1 表示操作失败或对账不过，2 表示参数错误或证据无效。地形、原点及准入仍需按[联机验收清单第 14.8 节](../re/streamworld-re.md)分别验证。
