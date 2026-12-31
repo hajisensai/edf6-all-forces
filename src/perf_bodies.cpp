@@ -78,11 +78,19 @@ struct Sample {
     bool pending,player,cut;
 };
 
-Owners owners{};
-Body boxes[kBurstBodies]{};
+// Made by the first census (debug runs only), so the image does not carry it.
+struct Room {
+    Owners owners{};
+    Body boxes[kBurstBodies]{};
+    Seen seen{};
+};
+Room* room=nullptr;
+__declspec(noinline) bool MakeRoom() noexcept {
+    if(!room)room=new(std::nothrow) Room();
+    return room!=nullptr;
+}
 Sample sample{};
 Watch watch{};
-Seen seen{};
 double lastSample=-5000.;
 bool disabled=false,refused=false;
 std::uint32_t mission=0;
@@ -93,9 +101,9 @@ void Group() noexcept {
     auto& other=sample.classes[kClasses];
     other={{"other","-"},{}};
     for(unsigned id=0;id<=kOther;++id) {
-        const auto& row=owners.rows[id];
+        const auto& row=room->owners.rows[id];
         if(!row.counts.bodies)continue;
-        const auto& name=Identify(owners,id);
+        const auto& name=Identify(room->owners,id);
         const auto table=row.object ? At<std::uintptr_t>(row.object,0) : 0;
         unsigned i=0;
         if(id==kOther)i=kClasses;
@@ -124,17 +132,17 @@ void Group() noexcept {
 }
 
 unsigned Ref(unsigned id) noexcept {
-    return static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(owners.rows[id].object));
+    return static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(room->owners.rows[id].object));
 }
 void Label(unsigned id,char (&out)[256]) noexcept {
-    const auto& name=Identify(owners,id);
+    const auto& name=Identify(room->owners,id);
     std::snprintf(out,sizeof out,"%s/%s#%08X",name.cls,name.sgo,Ref(id));
 }
 
 void ReadCaches(const unsigned char* world,Caches& out) noexcept {
     if(refused)return;
     int total;
-    if(WalkCaches(world,owners,total,out) || out.cut)return;
+    if(WalkCaches(world,room->owners,total,out) || out.cut)return;
     refused=true;
     Log("PERF BURST CACHES refused total=%d walked=%u strangers=%u",total,out.walked,out.strangers);
 }
@@ -142,15 +150,15 @@ void ReadCaches(const unsigned char* world,Caches& out) noexcept {
 void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const Caches& caches) noexcept {
     const char* phase=shot==Shot::begin ? "begin" : shot==Shot::hold ? "hold" : "end";
     Log("PERF BURST phase=%s begin=%lld step=%u ms=%.1f base=%.1f build=%.1f finish=%.1f postsolve=%.2f commands=%lld caches=%d bodies=%u overlaps=%u cluster=%u cut=%d self_unknown=%u refused=%d rest=%d",
-        phase,cost.begin,seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
-        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0,
+        phase,cost.begin,room->seen.step,cost.ms,base,cost.buildMs,cost.finishMs,cost.postSolveMs,cost.commands,
+        caches.ok ? static_cast<int>(caches.total) : -1,hits.bodies,hits.total,hits.cluster,hits.cut || caches.cut || room->owners.overflow ? 1 : 0,hits.unknownSelf,refused ? 1 : 0,
         caches.ok ? static_cast<int>(caches.rest) : -1);
     unsigned restActive=0;
-    for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active)++restActive;
+    for(unsigned i=0;i<hits.bodies;++i)if(room->boxes[i].active)++restActive;
     for(const auto& c:hits.crowds) {
         if(!c.overlaps)break;
-        const auto& row=owners.rows[c.owner];
-        const auto& name=Identify(owners,c.owner);
+        const auto& row=room->owners.rows[c.owner];
+        const auto& name=Identify(room->owners,c.owner);
         float xyz[3]{};
         if(row.object)std::memcpy(xyz,row.object+kPosition,sizeof xyz);
         const int dead=row.object ? row.object[kDead]!=0 : 0;
@@ -159,7 +167,7 @@ void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const
         Log("PERF BURST OWNER class=%s sgo=%s ref=%08X dead=%d bodies=%u active=%u quality=%u kinds=%u/%u/%u layers=%08X seen_steps=%d form=%d overlaps=%u self=%u xyz=%.0f,%.0f,%.0f",
             name.cls,name.sgo,Ref(c.owner),dead,row.counts.bodies,row.counts.active,row.quality,members.kinds[0],members.kinds[1],members.kinds[2],
             members.layers,static_cast<int>(members.seen),form,c.overlaps,c.self,xyz[0],xyz[1],xyz[2]);
-        for(unsigned i=0;i<hits.bodies;++i)if(boxes[i].active && boxes[i].owner==c.owner)--restActive;
+        for(unsigned i=0;i<hits.bodies;++i)if(room->boxes[i].active && room->boxes[i].owner==c.owner)--restActive;
     }
     // Keep the denominator and numerator on the same set even when more than twelve owners self-overlap.
     const auto& rest=hits.remaining;
@@ -174,8 +182,8 @@ void Burst(Shot shot,double base,const StepCost& cost,const Overlaps& hits,const
     if(!caches.ok)return;
     for(const auto& p:caches.classes) {
         if(!p.caches)break;
-        const auto& a=owners.rows[p.a].name;
-        const auto& b=owners.rows[p.b].name;
+        const auto& a=room->owners.rows[p.a].name;
+        const auto& b=room->owners.rows[p.b].name;
         Log("PERF BURST CACHECLASS a=%s/%s b=%s/%s caches=%u",a.cls,a.sgo,b.cls,b.sgo,p.caches);
     }
     for(const auto& p:caches.pairs) {
@@ -194,9 +202,9 @@ void Observe(const StepCost& cost) noexcept {
     if(mission!=current) {
         mission=current;
         refused=false;
-        seen.worldId=0;
+        room->seen.worldId=0;
     }
-    if(seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
+    if(room->seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
         watch.Reset();
         lastSample=-5000.;
     }
@@ -214,17 +222,17 @@ void Observe(const StepCost& cost) noexcept {
     QueryPerformanceCounter(&start);
     float playerPos[3]{};
     sample.player=PlayerPosition(playerPos);
-    sample.tally=ReadWorld(world,sample.player ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
+    sample.tally=ReadWorld(world,sample.player ? playerPos : nullptr,room->owners,burst ? room->boxes : nullptr,room->seen);
     Group();
     if(burst) {
         Overlaps hits{};
-        Sweep(boxes,sample.tally.broadphase,hits,owners.probes);
+        Sweep(room->boxes,sample.tally.broadphase,hits,room->owners.probes);
         Caches caches{};
         ReadCaches(world,caches);
         Burst(shot,base,cost,hits,caches);
     }
-    sample.cut=owners.overflow || !owners.probes.left;
-    owners.Clear();
+    sample.cut=room->owners.overflow || !room->owners.probes.left;
+    room->owners.Clear();
     QueryPerformanceCounter(&end);
     sample.ms=1000.*static_cast<double>(end.QuadPart-start.QuadPart)/static_cast<double>(freq.QuadPart);
     sample.pending=true;
@@ -234,11 +242,16 @@ void Observe(const StepCost& cost) noexcept {
 
 void AfterStep(const StepCost& cost) noexcept {
     if(disabled || !Cfg().debug || Cfg().perfProbe<1)return;
+    if(!MakeRoom()) {
+        disabled=true;
+        Log("PERF BODIES no memory");
+        return;
+    }
     __try {
         Observe(cost);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         disabled=true;
-        owners.Clear();
+        room->owners.Clear();
         Log("PERF BODIES FAULT");
     }
 }

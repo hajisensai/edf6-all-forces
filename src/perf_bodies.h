@@ -2,6 +2,7 @@
 #include "perf_bodies_logic.h"
 #include "streamworld_shift_logic.h"
 #include "edf/layout.h"
+#include <new>
 
 namespace crew {
 int Edf41RoboBody(const void* object) noexcept;
@@ -192,7 +193,8 @@ inline bool WalkCaches(const unsigned char* world,Owners& owners,int& declared,C
 
     // The stream can contain many more distinct pairs than the box sweep's hash table.
     struct Entry { std::uint16_t a,b; std::uint8_t layerA,layerB; };
-    static Entry entries[4096*(0xEE0/16)];
+    static Entry* const entries=new(std::nothrow) Entry[4096*(0xEE0/16)];   // on the first burst, not in the image
+    if(!entries){out.cut=true;return false;}
     unsigned used=0;
     const auto owner=[&](unsigned i) {
         // Oversized worlds and rows skipped by the motion census still have a property slot.
