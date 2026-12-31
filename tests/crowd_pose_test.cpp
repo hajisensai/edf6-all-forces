@@ -7,7 +7,7 @@
 
 namespace crew {
 unsigned char* image=nullptr;
-Config settings{};
+Config settings=[]{Config c{};c.crowdPose=true;return c;}();   // shipped off
 bool installedMT=true;
 unsigned flushes=0;
 char lastLog[2048]{};

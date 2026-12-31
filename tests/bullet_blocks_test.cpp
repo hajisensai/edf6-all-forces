@@ -309,7 +309,8 @@ int main(int argc,char** argv) {
     CloseHandle(mapping);
     CloseHandle(file);
     testConfig.debug=true;
-    Check(testConfig.bulletBlocks,"default on");
+    Check(!testConfig.bulletBlocks,"default off (measured: no gain)");
+    testConfig.bulletBlocks=true;
     Installation();
     Routing();
     Arrays(stock,0x124190,0x11E9D0,48);

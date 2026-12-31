@@ -15,7 +15,7 @@
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
     int d3dCalls=0;                 // developer: record the D3D11 calls to local files (src/d3d_calls): 1 counts, 2 also samples their time. Read once at the device creation
-    int soundAsync=1;               // measurement only: 1 sound thread, 0 inline with the same playback tokens
+    int soundAsync=0;               // measurement only: 1 sound thread, 0 inline with the same playback tokens
     int sceneWorkers=0;             // developer: explicit size of the scene job pool (startup, 0 automatic)
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
@@ -104,15 +104,15 @@
     int havokWorkers=0;             // the Havok worker pool's thread count set through the pool's own setNumThreads 0x130FF70 before a step (havok_mt.cpp); 0 the stock count (physical cores - 1, hkHardwareInfo 0x20B8470+0x18); read every step (docs/re/havok-mt-re.md §14)
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
     int stepAb=0;
-    bool crowdPose=true;
+    bool crowdPose=false;
     bool heliShieldGate=true;       // skip the helicopter barrier query until the first time ship anchor barrier is constructed in this process (heli_shield_gate.cpp)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
     bool poseCommitAudit=false;     // audit captured poses at the next registration or flush and again at window close; sampled per update window
-    bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
+    bool objectCommitFold=false;    // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
     bool slot5Work=false;
     bool scenePool=true;            // the stock xgs job pool's batches (0x65E90 dispatch / 0x65F10 join) run on the plugin's pool: one wake, a short spin before sleeping, chunked claims (scene_pool.cpp); installed at start only when on (or LivePerf), then read every batch (docs/re/scene-pool-re.md)
     bool scenePoolHelp=true;        // with ScenePool: the dispatching thread claims chunks itself before waiting (help-first join); 0 it only waits; read every batch
-    bool bulletBlocks=true;         // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
+    bool bulletBlocks=false;        // reuse raw blocks at selected bullet allocation sites (bullet_blocks.cpp); sampled each frame
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/re/bullet-expand-cull-re.md)
     bool soldierSearchFlat=true;    // the stock soldiers' own enemy search (AssultSoldier slot 7, 0x59777B) scans each hostile set's objects from a flat copy of its order instead of the tree walk, the same answer bit for bit (target_grid.cpp Members); read every search
     int targetGridCell=32;          // the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build
@@ -574,7 +574,7 @@
     bool npcGoals=true;             // ...the friendly squads and ground vehicles keep goals of their own (hold, advance, hunt, support, regroup: src/npc_goal_logic.h, docs/plans/feature-2026-12-14-npc-goal.md); a map order goes over the goal, STOP gives it back; read live
     float npcGoalLeash=120.0f;      // ...m past a hold's radius (an advance's point's, a ground vehicle's post's) its own goals reach: a friend under pressure is helped only inside it, a squad out of it goes back (npc_goal_logic.h Anchor)
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
-    bool unitDecideMT=true;
+    bool unitDecideMT=false;
     int unitStats=0;
     int unitStepAudit=0;
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)

@@ -91,7 +91,7 @@ __declspec(noinline) bool MakeRoom() noexcept {
 }
 Sample sample{};
 Watch watch{};
-double lastSample=-5000.;
+double lastSample=-15000.;
 bool disabled=false,refused=false;
 std::uint32_t mission=0;
 
@@ -206,14 +206,14 @@ void Observe(const StepCost& cost) noexcept {
     }
     if(room->seen.Begin(world,world ? At<unsigned>(world,0x630) : 0)) {
         watch.Reset();
-        lastSample=-5000.;
+        lastSample=-15000.;
     }
     if(!world)return;
     const double now=static_cast<double>(GetTickCount64());
     const double base=watch.Baseline();
     const auto shot=watch.Take(cost.ms,now);
     const bool burst=shot!=Shot::none;
-    if(!burst && now-lastSample<5000.)return;
+    if(!burst && now-lastSample<15000.)return;
     lastSample=now;
     // A burst can precede the next period report. Never overwrite an unreported sample.
     Report();

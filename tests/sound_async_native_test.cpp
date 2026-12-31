@@ -36,7 +36,7 @@ DWORD WINAPI WaitWorker(DWORD count,const HANDLE* handles,BOOL all,DWORD timeout
 
 namespace crew {
 unsigned char* image=nullptr;
-Config testConfig{};
+Config testConfig=[]{Config c{};c.soundAsync=1;return c;}();   // shipped off
 unsigned configReads=0;
 const Config& Cfg() noexcept { ++configReads; return testConfig; }
 void Log(const char* format,...) noexcept {
