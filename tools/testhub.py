@@ -34,7 +34,7 @@ Developer side:
   python tools/testhub.py leftover TEXT --pr N [--pr M]  file what a merged PR left undone (not done, not tested in
                                                          the game, follow-ups) on the decision board as a
                                                          kind=leftover item (id pr<N>-<hash of the text>: the same
-                                                         leftover filed twice is skipped)
+                                                         leftover filed twice keeps its current decision and queue)
   python tools/testhub.py decisions list [--stage S]... [--all]
                                                          the decision board /decisions (docs/agent/decision-board.md);
                                                          default: what waits for Claude, 等解释 + 待执行
@@ -2117,6 +2117,27 @@ def leftover_item(text: str, prs: list[int]) -> dict:
             'ask': body, 'source': ' · '.join(f'PR #{n}' for n in prs)}
 
 
+def _file_leftover(hub: Hub, item: dict) -> None:
+    """Only the insert itself may set the initial verdict. Never decide an existing item on a retry."""
+    did = item['id']
+    out = hub.post_json(f'/api/decisions/{did}/leftover', item)
+    if (out.get('id') != did or type(out.get('added')) is not bool or out.get('stage') not in _STAGE_NAMES
+            or out.get('state') not in ('open', 'done', 'dropped')):
+        raise HubError('invalid leftover receipt')
+    if out['added']:
+        if out['state'] != 'open' or out['stage'] != 'exec' or out.get('verdict') != 'do':
+            raise HubError('new leftover was not placed in the execution queue')
+        message = '已登记（待执行）'
+    else:
+        stage = {'done': '已结单', 'dropped': '已撤回'}.get(out['state'], _STAGE_NAMES[out['stage']])
+        if out['state'] == 'open' and out.get('verdict') == 'never':
+            stage = _STAGE_NAMES['never']
+        elif out.get('verdict') and out['verdict'] not in ('do', 'later', 'explain'):
+            stage += '，决定' + _verdict_text(out)
+        message = f'已存在（{stage}，保留原状态）'
+    print(f'{message} {did}  {hub.site}/decisions#d-{did}')
+
+
 def _decisions(hub: Hub, a: argparse.Namespace) -> None:
     if a.action == 'list':
         _decisions_list(hub, a.stage or ['explain', 'exec'], a.all)
@@ -2261,12 +2282,7 @@ def main(argv: list[str]) -> int:
             body['id'] = int(a.target)
         print(hub.post_json('/api/case', body))
     elif a.cmd == 'leftover':
-        item = leftover_item(a.text, a.pr)
-        out = add_decisions(hub, [item])
-        if out['added']:
-            # A leftover is work already decided on: it goes straight to 待执行, never to 待拍.
-            hub.post_json(f'/api/decisions/{item["id"]}/verdict', {'v': 'do'})
-        print(('已登记（待执行） ' if out['added'] else '已存在，跳过 ') + item['id'] + f'  {hub.site}/decisions#d-{item["id"]}')
+        _file_leftover(hub, leftover_item(a.text, a.pr))
     elif a.cmd == 'decisions':
         _decisions(hub, a)
     elif a.cmd == 'plan':

@@ -142,6 +142,7 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
 - 接口（都要开发者）：`GET /api/decisions[?sig=]`、`POST /api/decisions {items}`（同 id 跳过）、`GET|POST /api/decisions/:id`（网页拍板 `{v, text, base}`）、
   `POST /api/decisions/:id/note|close|verdict|files`、`GET|DELETE /api/decisions/:id/files/:n`；`GET /api/dev/reports?status=&q=&before=`、`GET /api/dev/reports/:id`、`POST /api/report_note`。
 - 已有库执行一次 `migrations/0011-decisions.sql`（可重复执行；把已有的开发者回复补进时间线）。测试 `test/decisions.test.mjs`。
+- `testhub.py leftover` 通过 `POST /api/decisions/:id/leftover` 一次登记已确定要做的遗留，新卡直接进入待执行。重复提交只显示已有卡片所在的队列和决定。旧版中断后留在待拍的记录也不会因此改变。更新 CLI 前需先更新 Worker。
 - 以前用 `testhub.py leftover` 登的【遗留】反馈仍是普通反馈，不自动搬；新的遗留都进拍板台。
 
 ## 部署
