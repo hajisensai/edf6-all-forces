@@ -206,10 +206,15 @@ int main() {
     Check(!RoundsPublished(Epoch()) && store->unsupported==1 && !store->frame.Stats().seen,"unsupported class cannot earn a binding");
     Retire();
     Check(!decisions,"valid flight and exclusions");
-    Store(object,image+rocket);Update(7,true,60);DrawRounds(.5f);
+    Store(object,image+rocket);
+    Store(object+0xF60+0x168,std::uint64_t(4097));
+    Update(7,true,55);DrawRounds(.5f);Defer();
+    Check(!RoundsPublished(Epoch()) && !decisions,"oversize strip retains the original receiver only");
+    Retire();Store(object+0xF60+0x168,std::uint64_t(8));
+    Update(8,true,60);DrawRounds(.5f);
     RestoreRounds();Defer();Check(decisions==1 && Load<unsigned>(otherCtrl+12)>1,"missing fence holds packet");
     Retire();Check(Load<unsigned>(otherCtrl+12)==1,"delayed completion after reset");
-    Update(8,true,70);
+    Update(9,true,70);
     image[0x9012]^=1;DrawRounds(.5f);Defer();
     Check(decisions==2 && !published.load(),"late foreign owner also rejected before publication");
     windows.Complete(1);Check(!windows.Run() && decisions==3,"late foreign owner revokes the window");
