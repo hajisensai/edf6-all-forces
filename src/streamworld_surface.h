@@ -795,7 +795,7 @@ inline FarTile FarAt(int n,double px,double pz) noexcept {
 }
 // The dig a coarse vertex shows: the deepest its half cell reaches, craters under half a cell across left out (a few pixels).
 inline double FarDig(const GroundState& ed,double wx,double wz,double cell) noexcept {
-    double sum=0,bank=0;
+    double sum=0,mouth=0,bank=0;
     ed.Near(wx,wz,cell*.5,[&](const Event& e) {
         if(e.radius<cell*0.5)return;
         const double dx=wx-e.x,dz=wz-e.z;
@@ -804,8 +804,10 @@ inline double FarDig(const GroundState& ed,double wx,double wz,double cell) noex
         if(!(d<1.0))return;
         const double add=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(d)));
         if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(add));
+        else if(e.shape&kOpening)mouth=(std::max)(mouth,add);
         else sum+=add;
     });
+    sum+=mouth;
     return !sum && bank>0 ? -bank : sum;
 }
 inline bool FarTouched(const FarTile& t,const Event& e) noexcept {

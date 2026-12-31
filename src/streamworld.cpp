@@ -1923,9 +1923,9 @@ void Status() noexcept {
     }
 }
 // A dig made here: the host's (offline too) numbered and sent to the room, its seq; a guest's asked of its host (0).
-std::uint32_t DigAt(double x,double z,double radius,double depth,bool ridge=false) noexcept {
+std::uint32_t DigAt(double x,double z,double radius,double depth,std::uint8_t shape=0) noexcept {
     if(sw::fringe::WhollyNative(landscape.get(),x,z,radius))return 0;
-    return room.Dig(ridge ? sw::kRidge : std::uint8_t{0},x,z,radius,depth);
+    return room.Dig(shape,x,z,radius,depth);
 }
 #include "streamworld_journey.inc"
 void Begin(const sw::ProbeRequest& r) noexcept {
@@ -4898,11 +4898,11 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
     ReleaseSRWLockExclusive(&lock);
 }
 
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) noexcept {
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge);
+        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge ? sw::kRidge : opening ? sw::kOpening : 0);
     }
     ReleaseSRWLockExclusive(&lock);
 }

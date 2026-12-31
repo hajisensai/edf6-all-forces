@@ -3045,7 +3045,7 @@ void TerrainDestructTick() noexcept {
                                            Cfg().terrainDestruction,OnlineHostOnly(),refused);
     if(targets.streamed) {
         for(const Heard& h:blasts)StreamWorldBlast(h.centre,h.radius,h.damage,h.demolitionFlags);
-        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.ridge);
+        for(const Melt& m:melted)StreamWorldMelt(m.centre,m.radius,m.depth,m.opening,m.ridge);
     }
     // Still drain shells when disabled or refused, so old impacts never
     // replay on re-enabling the map or admitting a new peer.

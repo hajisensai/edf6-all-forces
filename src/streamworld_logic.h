@@ -196,6 +196,7 @@ inline void QuantizeGrid(const std::vector<double>& h,std::vector<std::uint16_t>
 
 // ---------------------------------------------------------------------------------------------------- the edit table
 constexpr double kMaxEditRadius=1000.0;
+constexpr std::uint8_t kOpening=1u;
 constexpr std::uint8_t kRidge=2u; // same bit as a placed terrain TDIG event
 struct Event {
     std::uint32_t seq=0;     // the host's running number (applied in this order, never twice)
@@ -212,7 +213,7 @@ inline double RidgeHeight(double add) noexcept {
 }
 constexpr std::size_t kEventBytes=4+1+8*4;
 constexpr char kEditMagic[4]={'S','W','E','D'};
-constexpr std::uint32_t kEditVersion=1;
+constexpr std::uint32_t kEditVersion=2;
 
 namespace detail {
 inline void PutU32(std::vector<unsigned char>& b,std::uint32_t v) { for(int s=0;s<32;s+=8)b.push_back(static_cast<unsigned char>(v>>s)); }
@@ -269,7 +270,7 @@ class GroundState {
         else v.insert(std::upper_bound(v.begin(),v.end(),e,[](const Event& a,const Event& b){return a.seq<b.seq;}),e);
     }
     struct Cut {
-        std::int64_t sum=0;
+        std::int64_t sum=0,mouth=0;
         double bank=0;
         void Add(const Event& e,double x,double z) noexcept {
             const double dx=x-e.x,dz=z-e.z;
@@ -277,11 +278,14 @@ class GroundState {
             const double t=std::sqrt(dx*dx+dz*dz)/e.radius;
             if(!(t<1.0))return;
             const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
-            if(e.shape&kRidge)bank=(std::max)(bank,RidgeHeight(d));
-            else sum+=static_cast<std::int64_t>(std::llround(d*65536.0));
+            if(e.shape&kRidge){bank=(std::max)(bank,RidgeHeight(d));return;}
+            const auto q=static_cast<std::int64_t>(std::llround(d*65536.0));
+            if(e.shape&kOpening)mouth=(std::max)(mouth,q);
+            else sum+=q;
         }
         double Depth() const noexcept {
-            return !sum && bank>0 ? -bank : static_cast<double>(sum)*(1.0/65536.0);
+            const auto cut=sum+mouth;
+            return !cut && bank>0 ? -bank : static_cast<double>(cut)*(1.0/65536.0);
         }
     };
     template<class Visit>

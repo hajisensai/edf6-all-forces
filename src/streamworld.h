@@ -77,7 +77,7 @@ bool StreamWorldTakesBlasts() noexcept;
 bool StreamWorldDugGround(float x,float z,float* height) noexcept;
 bool StreamWorldDugIn(float lowX,float lowZ,float highX,float highZ) noexcept;
 void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint16_t demolitionFlags) noexcept;
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge=false) noexcept;
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge) noexcept;
 // The bursting shells taken over past the physics window (docs/re/streamworld-re.md §11.14) whose time to land has come: their
 // if the impact is now live, restore native area damage, otherwise settle unloaded props and ground.
 // The host alone resolves impacts, and `dig` controls terrain and remote prop changes. Game thread.
