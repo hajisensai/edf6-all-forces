@@ -42,6 +42,7 @@
 #include "online_authority.h"
 #include "memory.h"
 #include "mission_crew.h"
+#include "support_arrival.h"
 #include "npc_logic.h"
 #include "ground_navigation.h"
 #include "npc_mark.h"
@@ -86,7 +87,7 @@ constexpr int kGoalFriendsMost=64;
 enum class Family : std::uint8_t { none, carBase, mech, barga };
 // wrote/last: the plugin's last write to the two channels it drives (steer / throttle, the Barga's turn / forward).
 struct Post {
-    ObjRef ref; ULONGLONG seen,loggedAt; float at[3],home[3]; bool commanded; bool active;
+    ObjRef ref; ULONGLONG seen,loggedAt; float at[3],home[3]; bool commanded; bool active; bool landing;
     fleetescort::Slot formation{};
     Command cmd; bool wrote; float last[2]; float routeArrival; ObjRef focus{},escort{};
     npcgoal::State goal{}; bool goalSet=false,goalDriving=false; float goalArrival=0.0f;   // its own goal (PostGoal)
@@ -134,7 +135,11 @@ Post* PostOf(const unsigned char* v,ULONGLONG ms) noexcept {
     slot->ref=ObjRef::Of(v);
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     const float* goal=reinterpret_cast<const float*>(v+kStockGoal);   // a CarBase's only
-    const bool spawn=!resumed && FamilyOf(v)==Family::carBase && std::isfinite(goal[0]+goal[1]+goal[2]) && npc::Horiz(pos,goal)<kGoalNear;
+    // A paradrop already has its crew at altitude. Keep the tank
+    // selectable but establish its ground post at actual touchdown.
+    slot->landing=!ArrivalSettled(v);
+    const bool spawn=!resumed && !slot->landing && FamilyOf(v)==Family::carBase &&
+        std::isfinite(goal[0]+goal[1]+goal[2]) && npc::Horiz(pos,goal)<kGoalNear && std::fabs(pos[1]-goal[1])<kGoalNear;
     std::memcpy(slot->at,spawn ? goal : pos,12);
     std::memcpy(slot->home,slot->at,12);
     if(fleetescort::enabled && MissionAiVehicle(v) && FamilyOf(v)!=Family::barga) {
@@ -194,6 +199,11 @@ bool Available(const Post& p,ULONGLONG ms) noexcept {
 
 void DropPending(const unsigned char* v) noexcept {
     for(auto& p:pendingPosts)if(p.ref.Is(v))p=PendingPost{};
+}
+bool MapPost(const Post& p) noexcept {
+    // Both the entry planner and map orders set commanded. Only an
+    // accepted map drive owns a local path without an entry radius.
+    return p.commanded && !p.routeArrival && paths[&p-posts];
 }
 bool HadRoutePost(const unsigned char* v) noexcept {
     for(const auto& p:posts)if(p.ref.Is(v) && p.seen && p.routeArrival>0)return true;
@@ -522,6 +532,12 @@ void NpcPostInput(unsigned char* v) noexcept {
     Post* const p=PostOf(v,ms);
     if(!p)return;
     p->seen=ms;
+    if(p->landing) {
+        if(!ArrivalSettled(v))return;   // no drive, route checks or goal seeded in midair
+        p->landing=false;
+        std::memcpy(p->home,v+kPosition,12);
+        if(!p->commanded || p->escort)std::memcpy(p->at,p->home,12);
+    }
     if(!IsOnlineAuthority(v)){p->active=false;p->wrote=false;return;} // clients publish read-only map rows
     for(auto& request:pendingPosts)if(request.ref.Is(v)) {
         std::memcpy(p->at,request.at,12);p->commanded=true;p->routeArrival=request.routeArrival;
@@ -577,7 +593,11 @@ void NpcPostInput(unsigned char* v) noexcept {
     // Inside the leash with a target (+0x518, the stock AI's) it is fighting, standing still to punch included: the stock
     // AI's, not a stray from its post to bring back.
     const bool fighting=f==Family::barga && At<const void*>(v,kTarget)!=nullptr;
-    if(!reads || (!screening && !leashed && (fighting || StockDriving(v,f,*p)))){p->active=false;p->wrote=false;return;}
+    // An ordered tank drives its checked path even when stock AI
+    // alternates turret alignment with idle frames. Stock turns still
+    // own uncommanded frames and are left intact on arrival or blockage.
+    const bool ordered=f==Family::carBase && MapPost(*p);
+    if(!reads || (!screening && !leashed && !ordered && (fighting || StockDriving(v,f,*p)))){p->active=false;p->wrote=false;return;}
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     // A navigation waypoint is not an area guard post. The route planner supplies its arrival
     // contract; using the ordinary 6 m guard radius would swallow a 4 m grid edge without driving.
@@ -662,6 +682,12 @@ bool NpcPostCommand(const void* v,const float* at) noexcept {
         Log("NPCPOST v=%p post %s (%.0f,%.0f,%.0f) by a command",v,at ? "moved to" : "back on its spawn",p.at[0],p.at[1],p.at[2]);
         return true;
     }
+    return false;
+}
+
+bool NpcVehicleHasMapPost(const void* v) noexcept {
+    if(!v || !IsOnlineAuthority(v))return false;
+    for(const auto& p:posts)if(p.ref.obj==v && MapPost(p) && Available(p,GameMs()))return true;
     return false;
 }
 

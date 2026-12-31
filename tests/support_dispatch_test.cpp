@@ -404,7 +404,8 @@ bool ArrivalSinkBegin(unsigned char*) noexcept {++arrivalSinks;return true;}
 bool ArrivalSinking(const void*) noexcept {return arrivalSinks>0;}
 bool ArrivalSunk(const void*) noexcept {return arrivalSinks>0;}
 void ArrivalForget(const void*) noexcept {}
-bool ArrivalSettled(const void*) noexcept {return true;}
+const void* fallingHull=nullptr;
+bool ArrivalSettled(const void* v) noexcept {return v!=fallingHull;}
 bool ArrivalOutOfSight(const float*,float) noexcept {return true;}
 bool ArrivalWithdrawPoint(const float*,float*) noexcept {return false;}
 void ArrivalTick() noexcept {}
@@ -480,6 +481,7 @@ namespace support_net {bool ValidPlan(const Plan& p,bool) noexcept {return p.cou
 int NpcBoardCrew(unsigned char*,unsigned char* const*,int count) noexcept {++boardRequests;return count;}
 #ifndef SUPPORT_ROUTE_NATIVE_TEST
 int vehiclePosts=0;
+bool NpcVehicleHasMapPost(const void*) noexcept {return false;}
 bool NpcPrepareVehicleRoutePost(unsigned char*,const float*,float) noexcept {++vehiclePosts;return true;}
 #endif
 bool NpcReleaseVehicleCrew(unsigned char*) noexcept {++releases;return true;}
