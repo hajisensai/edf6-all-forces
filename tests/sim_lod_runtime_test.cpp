@@ -45,6 +45,7 @@ jet::Jet* jet::FindJet(const unsigned char* v) noexcept {
 }
 int GameContentId() noexcept {return 0;}
 const wchar_t* WeaponFile(const unsigned char*,std::size_t*) noexcept {return nullptr;}
+const wchar_t* DiagnosticWeaponFile(const unsigned char*,std::size_t*) noexcept {return nullptr;}
 int NativeTeamRows() noexcept {
     ++fixture::teamScans;
     const auto* manager=At<const unsigned char*>(image,team_native::kManager);
