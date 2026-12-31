@@ -161,7 +161,7 @@ def review(text: str, mode: str = 'native', *, official=False) -> dict:
         except (KeyError, ValueError) as exc:
             if len(problems)<24:
                 problems.append(f'UI12 hud line {number}: {exc}')
-    required = set(_HOOKS if official else ('hud',))
+    required = {'hud', 'glyph'} if official else {'hud'}
     if missing := sorted(required-installed):
         problems.append('UI12 missing HUD hooks '+', '.join(missing))
     names = names or ['scene']

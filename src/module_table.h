@@ -139,6 +139,7 @@
 #include "enemy_control_legacy.h"
 #include "enemy_control_weapon_aim.h"
 #include "enemy_control_radar.h"
+#include "radar_dots_native.h"
 #include "enemy_control_pvp_native.h"
 #include "pvp_controlled_spawn.h"
 #include "scope_spread.h"
@@ -323,6 +324,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRuneBladeMelee,"runeblade melee",kLoadOnly) \
     M(kSoldierTypePatches,"soldier type patches",kLoadOnly) \
     M(kEnemyControlRadar,"enemy control radar",kLoadOnly) \
+    M(kRadarDots,"radar dots",kLoadOnly) \
     M(kControlledPvpSpawn,"controlled pvp spawn",kLoadOnly) \
     M(kEnemyControlNativePvp,"enemy control native pvp",nullptr) \
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
@@ -604,6 +606,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEdf41Deiroi,&Install<&InstallEdf41Deiroi>},   // a stock crash 4.1's M412 reaches (edf41deiroi.cpp)
     {IP::kFeatures,Id::kEdf41Mother401,&Install<&InstallEdf41Mother401>},   // EDF4.1's UfoMother401 (ini Edf41Mother401; edf41mother401.cpp)
     {IP::kFeatures,Id::kEnemyControlRadar,[](const LoadContext&) noexcept {Log("ENEMY CONTROL radar=%d",InstallEnemyControlRadar());}},
+    {IP::kFeatures,Id::kRadarDots,&Install<&InstallRadarDots>},   // the stock radar's dots, one draw a colour (radar_dots_native.cpp)
     {IP::kFeatures,Id::kControlledPvpSpawn,[](const LoadContext&) noexcept {Log("ENEMY CONTROL spawn ownership=%d",InstallControlledPvpSpawnBridge());}},
     {IP::kFeatures,Id::kEnemyControlNativePvp,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native PVP ownership=%d",EnemyControlNativePvpInstall());}},
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},

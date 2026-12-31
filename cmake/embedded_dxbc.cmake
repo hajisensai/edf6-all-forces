@@ -4,7 +4,7 @@ option(EDF6_ENABLE_DXBC "Embed DX11 shader bytecode in the game plugin" ON)
 if(EDF6_ENABLE_DXBC AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
     set(_dxbc_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/dxbc")
     file(MAKE_DIRECTORY "${_dxbc_dir}")
-    set(_dxbc_sources src/thermal_gpu.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp)
+    set(_dxbc_sources src/thermal_gpu.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp src/radar_dots_shader.cpp)
     add_custom_command(OUTPUT "${_dxbc_dir}/dxbc_recipes.inc"
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/dxbc_recipes.py"
                 "${_dxbc_dir}/dxbc_recipes.inc"
@@ -23,7 +23,8 @@ if(EDF6_ENABLE_DXBC AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
     add_custom_target(edf6_dxbc_table DEPENDS "${_dxbc_dir}/dxbc_table.inc")
     # Scope definitions to these units and this consumer. In particular, no
     # change to all of the unrelated plugin translation units or the tests.
-    set_property(SOURCE ${_dxbc_sources} src/embedded_dxbc.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    # radar_dots_draw.cpp holds no shader but names dxbc::Code, whose type the definition picks.
+    set_property(SOURCE ${_dxbc_sources} src/radar_dots_draw.cpp src/embedded_dxbc.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<BOOL:$<TARGET_PROPERTY:EDF6_EMBED_DXBC>>:EDF6_EMBED_DXBC=1>")
     set_property(SOURCE src/embedded_dxbc.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${_dxbc_dir}")
 endif()

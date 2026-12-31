@@ -3897,6 +3897,7 @@ set_tests_properties(gpufx_shapes PROPERTIES TIMEOUT 60)
 include(cmake/embedded_dxbc.cmake)
 edf6_embed_dxbc(EDF6VehicleCrew)
 include(cmake/gpufx_rays.cmake)
+include(cmake/draw_packets.cmake)
 set(EDF6_POST12_SOURCES src/gpufx/gpufx_post12.cpp src/gpufx/gpufx_post12_plan.cpp)
 target_sources(EDF6VehicleCrew PRIVATE ${EDF6_POST12_SOURCES} src/gpufx/gpufx_post12_game.cpp
     src/gpufx/gpufx_field12_game.cpp src/gpufx/gpufx_field12.cpp src/gpufx/gpufx_field_color12.cpp

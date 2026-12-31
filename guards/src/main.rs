@@ -28,6 +28,7 @@ guards!(
     online_gate_bridge_guard,
     online_gate_guard,
     player_identity_guard,
+    radar_dots_guard,
     redirect_owner_guard,
     rescue_support_guard,
     seh_finally_guard,
