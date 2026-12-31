@@ -155,4 +155,26 @@ inline constexpr Region regions[]={
     {0x113EE40,0x1F,0x9C59FD2Eu},{0x1151330,0x7D,0x30D1530Eu}
 };
 inline constexpr Region dispatch{0x10FFA3D,5,0x2FD5E7FCu};
+inline constexpr std::uint64_t imageBudget=std::uint64_t(192)*1024*1024;
+enum class BudgetFit {fits,evict,never};
+constexpr BudgetFit FitImage(std::uint64_t used,std::uint64_t bytes) noexcept {
+    if(bytes>imageBudget)return BudgetFit::never;
+    return used<=imageBudget && bytes<=imageBudget-used?BudgetFit::fits:BudgetFit::evict;
+}
+enum class Prepared {ready,failed,full};
+// Eviction cannot help a draw that exceeds the budget on its own.
+// It would only discard other draws' approvals.
+template<class Prepare,class Fits,class Evict>
+bool PrepareAll(unsigned count,Prepare&& prepare,Fits&& fits,Evict&& evict) {
+    for(bool evicted=false;;) {
+        bool restart=false;
+        for(unsigned i=0;i<count;++i) {
+            const Prepared state=prepare(i);
+            if(state==Prepared::ready)continue;
+            if(state==Prepared::failed || evicted || !fits())return false;
+            evict();evicted=restart=true;break;
+        }
+        if(!restart)return true;
+    }
+}
 } // namespace crew::extra_instances12

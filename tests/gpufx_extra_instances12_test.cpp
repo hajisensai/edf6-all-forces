@@ -38,6 +38,47 @@ bool PageLayout() {
     return true;
 }
 
+bool BudgetContracts() {
+    constexpr std::uint64_t large=100712448;
+    CHECK(FitImage(0,large)==BudgetFit::fits);
+    CHECK(FitImage(large,large)==BudgetFit::evict);
+    CHECK(FitImage(0,imageBudget)==BudgetFit::fits);
+    CHECK(FitImage(1,imageBudget)==BudgetFit::evict);
+    CHECK(FitImage(0,imageBudget+1)==BudgetFit::never);
+    CHECK(FitImage(imageBudget+1,1)==BudgetFit::evict);
+
+    std::uint64_t used=large,sizes[]{1024,large};
+    unsigned estimates=0,evictions=0;
+    std::vector<unsigned> calls;
+    const std::vector<unsigned> once{0,1};
+    const std::vector<unsigned> expected{0,1,0,1};
+    const auto prepare=[&](unsigned i) {
+        calls.push_back(i);
+        const auto fit=FitImage(used,sizes[i]);
+        if(fit==BudgetFit::never)return Prepared::failed;
+        if(fit==BudgetFit::evict)return Prepared::full;
+        used+=sizes[i];return Prepared::ready;
+    };
+    const auto fits=[&]{++estimates;return sizes[0]+sizes[1]<=imageBudget;};
+    const auto evict=[&]{++evictions;used=0;};
+    CHECK(PrepareAll(2,prepare,fits,evict));
+    CHECK(estimates==1 && evictions==1 && calls==expected && used==large+1024);
+    used=0;sizes[0]=large;estimates=evictions=0;calls.clear();
+    CHECK(!PrepareAll(2,prepare,fits,evict));
+    CHECK(estimates==1 && !evictions && calls==once);
+    used=0;estimates=0;calls.clear();
+    const auto optimistic=[&]{++estimates;return true;};
+    CHECK(!PrepareAll(2,prepare,optimistic,evict));
+    CHECK(estimates==1 && evictions==1 && calls==expected);
+    estimates=evictions=0;calls.clear();
+    const auto fail=[&](unsigned i){calls.push_back(i);return Prepared::failed;};
+    CHECK(!PrepareAll(2,fail,fits,evict));
+    CHECK(!estimates && !evictions && calls.size()==1 && calls[0]==0);
+    calls.clear();
+    CHECK(PrepareAll(0,fail,fits,evict));
+    CHECK(!estimates && !evictions && calls.empty());
+    return true;
+}
 bool QuadContracts() {
     namespace q=crew::instance12::effect;
     CHECK(q::Request(6,2,0,0,0) && !q::Request(6,0,0,0,0));
@@ -243,7 +284,7 @@ struct Original {
 };
 }
 int main(int argc,char** argv) {
-    if(!Contracts() || !Planner() || !PageLayout() || !QuadContracts())return 1;
+    if(!Contracts() || !Planner() || !PageLayout() || !QuadContracts() || !BudgetContracts())return 1;
     if(argc!=1) {
         if(argc!=3 || std::strcmp(argv[1],"--programs"))return 2;
         Original game;

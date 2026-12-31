@@ -611,14 +611,35 @@ struct Pass::State : Images {
         if(!e.proof) {
             pipeline=matched;
         } else {
-            if(textureBytes>UINT64(160)*1024*1024){qualifiedList.clear();images.clear();textureBytes=0;}
             if(!Build(x,e))return false;
         }
-        for(UINT i=0;i<profile.Textures();++i) {
+        const auto prepare=[&](unsigned i) {
             auto& m=x.sampled[i];
-            if(!PrepareImage(m,Kind(profile,i),e))return false;
-            if(images[m.image].source.Get()==x.key.colour.Get())return Fail(e,"feedback texture");
-        }
+            if(!PrepareImage(m,Kind(profile,i),e))
+                return imagesFull?extra_instances12::Prepared::full:extra_instances12::Prepared::failed;
+            if(images[m.image].source.Get()==x.key.colour.Get()) {
+                Fail(e,"feedback texture");return extra_instances12::Prepared::failed;
+            }
+            return extra_instances12::Prepared::ready;
+        };
+        const auto fits=[&] {
+            // Replace the first capacity miss with the result for an empty generation.
+            e.failure=nullptr;e.hr=S_OK;
+            ImageKey keys[4]{};
+            UINT64 total=0;
+            for(UINT i=0;i<profile.Textures();++i) {
+                UINT64 bytes=0;
+                if(!ImageCost(x.sampled[i],Kind(profile,i),bytes,e,keys[i]))return false;
+                if(std::find(keys,keys+i,keys[i])==keys+i)total+=bytes;
+            }
+            return total<=extra_instances12::imageBudget || Fail(e,"texture allocation budget");
+        };
+        // Only a proof can allocate, and Idle() above has retired the last list.
+        // Approvals name images of this generation, so both go together.
+        const auto evict=[&] {
+            qualifiedList.clear();images.clear();textureBytes=0;
+        };
+        if(!extra_instances12::PrepareAll(profile.Textures(),prepare,fits,evict))return false;
         result.images=UINT(images.size());
         if(!Targets(x,e))return false;
         INSTANCE_HR(atlas.Ensure(host.Get(),dc.Get(),device.Get(),x.packed),"quad stream transfer");

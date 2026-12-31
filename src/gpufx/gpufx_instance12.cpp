@@ -5,6 +5,7 @@
 // written through its original shared allocations. D32 stays private.
 #include "gpufx_instance12.h"
 #include "gpufx_instance12_plan.h"
+#include "gpufx_extra_instances12_logic.h"
 #include "gpufx_extra_instances12_transport.h"
 #include "gpufx_extra_instances12_effect.h"
 #include "dx12_hub.h"

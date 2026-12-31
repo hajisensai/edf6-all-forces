@@ -27,6 +27,9 @@ const Program* Identify(const void* bytes,SIZE_T length) noexcept;
 const Material* Match(UINT vertex,UINT pixel) noexcept;
 void Remember(ID3D11DeviceChild* shader,const void* data,SIZE_T size) noexcept;
 UINT Shader(ID3D11DeviceChild* shader) noexcept;
+// A cached immutable copy lives as long as its D3D11 texture. Only
+// ordinary textures may take an image back from an earlier packet.
+constexpr bool ReusesImage(bool immutable) noexcept {return !immutable;}
 struct Surface {
     UINT format=0,resource=0,w=0,h=0,count=0,mips=0,shared=0;
     void Read(ID3D11View* view,DXGI_FORMAT format) noexcept;

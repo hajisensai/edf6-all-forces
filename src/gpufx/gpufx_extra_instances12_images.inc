@@ -9,6 +9,7 @@ struct Images {
     ComPtr<ID3D12GraphicsCommandList> list;
     std::vector<Image> images;
     UINT64 textureBytes=0;
+    bool imagesFull=false;
     bool Fence(ComPtr<ID3D12Fence>& gpu,ComPtr<ID3D11Fence>& cpu,Evidence& e) noexcept {
         HANDLE handle=nullptr;
         INSTANCE_HR(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&gpu)),"fence");
@@ -77,13 +78,10 @@ struct Images {
         image.first=first;image.slices=e.cubeFaces=6*count;
         return true;
     }
-    bool PrepareImage(Material& m,ImageKind kind,Evidence& e) {
+    bool DescribeImage(const Material& m,ImageKind kind,Image& a,Evidence& e) noexcept {
         ComPtr<ID3D11Resource> src11;m.view->GetResource(&src11);
-        ComPtr<ID3D11Texture2D> source;
-        INSTANCE_HR(src11.As(&source),"sampled texture");
-        Image a{};a.source=source;
-        auto& d=a.desc;source->GetDesc(&d);
-        const bool layered=kind!=ImageKind::Colour;
+        INSTANCE_HR(src11.As(&a.source),"sampled texture");
+        auto& d=a.desc;a.source->GetDesc(&d);
         if(d.SampleDesc.Count!=1 || d.SampleDesc.Quality || !d.MipLevels ||
            d.MipLevels>D3D12_REQ_MIP_LEVELS || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE) ||
            d.CPUAccessFlags || (d.MiscFlags&D3D11_RESOURCE_MISC_RESOURCE_CLAMP))return Fail(e,"material image");
@@ -93,36 +91,77 @@ struct Images {
                d.Format!=m.desc.Format || !(d.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
                (d.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT && d.Format!=DXGI_FORMAT_R32G32B32A32_FLOAT))
                 return Fail(e,"effect position image");
-        } else if(layered) {
+        } else if(kind!=ImageKind::Colour) {
             if(kind==ImageKind::ReflectionArray && m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBEARRAY)
                 return Fail(e,"reflection array view");
             if(!ForwardImage(m,a,kind==ImageKind::Shadow,e))return false;
         } else if(m.desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || d.ArraySize!=1 ||
                   d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || (d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE))
             return Fail(e,"material view");
-        for(UINT i=0;i<images.size();++i)if(images[i].source.Get()==source.Get() &&
-            images[i].first==a.first && images[i].slices==a.slices){m.image=i;return true;}
-        if(!e.proof)return Fail(e,"texture generation");
-        bool ready=false;
-        if(!layered && post12::BorrowShared(source.Get(),device.Get(),&a.copy.gpu)) {
-            ready=true;
-        } else if(d.Usage==D3D11_USAGE_IMMUTABLE && !a.first && a.slices==d.ArraySize &&
-                  post12::FindImmutable12(source.Get(),device.Get(),d,a.slices,d.Format,&a.copy.gpu)) {
-            ready=true;a.uploaded=true;
-        }
-        if(!ready) {
-            if(d.Usage==D3D11_USAGE_IMMUTABLE && !a.first && a.slices==d.ArraySize)a.cacheImmutable=true;
-            a.block=Block(d.Format);
-            D3D11_TEXTURE2D_DESC link=d;link.Usage=D3D11_USAGE_DEFAULT;
-            link.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            if(a.block!=DXGI_FORMAT_UNKNOWN) {
-                link.Width=Blocks(d.Width,0);link.Height=0;link.MipLevels=1;link.ArraySize=1;link.Format=a.block;
-                for(UINT i=0;i<d.MipLevels;++i)link.Height+=Blocks(d.Height,i)*a.slices;
-                if(link.Height>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)return Fail(e,"block extent");
+        return true;
+    }
+    bool ReuseImage(Image& a,ImageKind kind) noexcept {
+        const auto& d=a.desc;
+        if(kind==ImageKind::Colour && post12::BorrowShared(a.source.Get(),device.Get(),&a.copy.gpu))return true;
+        if(d.Usage==D3D11_USAGE_IMMUTABLE && !a.first && a.slices==d.ArraySize) {
+            if(post12::FindImmutable12(a.source.Get(),device.Get(),d,a.slices,d.Format,&a.copy.gpu)) {
+                a.uploaded=true;return true;
             }
-            const UINT64 allowance=UINT64(link.Width)*link.Height*link.ArraySize*
-                (a.block==DXGI_FORMAT_UNKNOWN ? (kind==ImageKind::Shadow?4u:16u) : 48u);
-            if(allowance>UINT64(192)*1024*1024-textureBytes)return Fail(e,"texture allocation budget");
+            a.cacheImmutable=true;
+        }
+        a.block=Block(d.Format);
+        return false;
+    }
+    bool Transport(const Image& a,ImageKind kind,D3D11_TEXTURE2D_DESC& link,UINT64& bytes,Evidence& e) noexcept {
+        const auto& d=a.desc;
+        link=d;link.Usage=D3D11_USAGE_DEFAULT;
+        link.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        if(a.block!=DXGI_FORMAT_UNKNOWN) {
+            link.Width=Blocks(d.Width,0);link.Height=0;link.MipLevels=1;link.ArraySize=1;link.Format=a.block;
+            for(UINT i=0;i<d.MipLevels;++i)link.Height+=Blocks(d.Height,i)*a.slices;
+            if(link.Height>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)return Fail(e,"block extent");
+        }
+        bytes=UINT64(link.Width)*link.Height*link.ArraySize*
+            (a.block==DXGI_FORMAT_UNKNOWN ? (kind==ImageKind::Shadow?4u:16u) : 48u);
+        return true;
+    }
+    struct ImageKey {
+        ID3D11Texture2D* source;
+        UINT first,slices;
+        bool operator==(const ImageKey& b) const noexcept {
+            return source==b.source && first==b.first && slices==b.slices;
+        }
+    };
+    static ImageKey KeyOf(const Image& a) noexcept {return {a.source.Get(),a.first,a.slices};}
+    bool ImageCost(const Material& m,ImageKind kind,UINT64& bytes,Evidence& e) {
+        ImageKey key{};
+        return ImageCost(m,kind,bytes,e,key);
+    }
+    // Return the key as well when summing a draw. The view keeps its source alive.
+    bool ImageCost(const Material& m,ImageKind kind,UINT64& bytes,Evidence& e,ImageKey& key) {
+        Image a{};
+        if(!DescribeImage(m,kind,a,e))return false;
+        key=KeyOf(a);
+        if(ReuseImage(a,kind)){bytes=0;return true;}
+        D3D11_TEXTURE2D_DESC link{};
+        return Transport(a,kind,link,bytes,e);
+    }
+    bool PrepareImage(Material& m,ImageKind kind,Evidence& e) {
+        imagesFull=false;
+        Image a{};
+        if(!DescribeImage(m,kind,a,e))return false;
+        const auto key=KeyOf(a);
+        for(UINT i=0;i<images.size();++i)if(KeyOf(images[i])==key){m.image=i;return true;}
+        if(!e.proof)return Fail(e,"texture generation");
+        if(!ReuseImage(a,kind)) {
+            const auto& d=a.desc;
+            D3D11_TEXTURE2D_DESC link{};UINT64 allowance=0;
+            if(!Transport(a,kind,link,allowance,e))return false;
+            const auto fit=extra_instances12::FitImage(textureBytes,allowance);
+            if(fit!=extra_instances12::BudgetFit::fits) {
+                imagesFull=fit==extra_instances12::BudgetFit::evict;
+                return Fail(e,"texture allocation budget");
+            }
             if(!a.copy.Create(host.Get(),device.Get(),link,e))return false;
             if(a.block!=DXGI_FORMAT_UNKNOWN) {
                 a.blocks=std::move(a.copy.gpu);
