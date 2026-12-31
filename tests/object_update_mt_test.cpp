@@ -752,7 +752,7 @@ void AuditChanges(World& w) {
               "removed part counted as a bone write");
         e.Shutdown();
     }
-    std::puts("pose audit: own and late changes, query and explicit flush, retirement, first eight owners, 0/2 workers");
+    std::puts("PoseCommitAudit: own and late changes, query and explicit flush, retirement, first eight owners, 0/2 workers");
 }
 
 // 交回原版：工作线程异常（guard page，只触发一次）、part 过多。
@@ -1256,6 +1256,56 @@ void ParallelDetachedCommit(World& w) {
         for(unsigned i=0;i<e.pending;++i)
             while(!e.tasks[i].done.load(std::memory_order_acquire))SwitchToThread();
     };
+
+    // 同线程单步执行两轮并行提交，截在串行补交之前检查活刚体和调用者的 MXCSR。
+    // 节点 0 在容差内，节点 1 会移动。仅把后者的形状半径放到下一页，
+    // 让类型读取、写姿态和更新逆变换通过，直到 computeAabb 读尺寸才触发保护页。
+    {
+        const auto l=nativeScene(1,2);
+        auto* const body=At<unsigned char*>(w.base,0x38)+2*0xB0;
+        auto* const page=static_cast<unsigned char*>(w.Take(8192,4096))+4096;
+        auto* const shape=page-0x20;
+        std::memcpy(shape,At<const void*>(body,0x78),0x60);
+        std::memcpy(body+0x78,&shape,sizeof(shape));
+        calls.clear();
+        const auto initial=snapshot();
+        RunStock(l);
+        const auto ref=snapshot();
+        const auto offset=body-w.base;
+        CHECK(std::memcmp(body,initial.memory.data()+offset,0x30) &&
+              std::memcmp(body+0x60,initial.memory.data()+offset+0x60,24),"fixture must change pose and box");
+        restore(initial);
+        Engine e;
+        CHECK(e.Init(image,0),"guarded commit init");
+        e.Open();
+        e.Register(l.containers[0]);
+        drain(e);
+        auto& t=e.tasks[0];
+        e.GuardedCommitRange(1,0,1);
+        CHECK(t.r.nodes[1].eligible && t.r.nodes[1].bodyPtr==body,"moving body claimed");
+        static ULONG_PTR faultAddress;
+        faultAddress=0;
+        e.onFault=[](EXCEPTION_POINTERS* info,void*) {
+            const auto* const record=info->ExceptionRecord;
+            if(record->ExceptionCode==STATUS_GUARD_PAGE_VIOLATION && record->NumberParameters>=2)
+                faultAddress=record->ExceptionInformation[1];
+        };
+        DWORD old=0;
+        CHECK(VirtualProtect(page,4096,PAGE_READWRITE|PAGE_GUARD,&old),"guard shape extents");
+        const unsigned saved=_mm_getcsr();
+        t.mxcsr=saved^_MM_FLUSH_ZERO_MASK;
+        e.GuardedCommitRange(2,0,1);
+        const unsigned after=_mm_getcsr();
+        CHECK(after==saved,"commit fault leaked MXCSR %#x -> %#x",saved,after);
+        CHECK(e.commitFault.load() && faultAddress>=reinterpret_cast<ULONG_PTR>(page) &&
+              faultAddress<reinterpret_cast<ULONG_PTR>(page+12) && !t.r.nodes[1].committed,
+              "computeAabb must fault before publishing the moving node");
+        CHECK(!std::memcmp(body,initial.memory.data()+offset,0xB0),"commit fault changed live body");
+        CHECK(VirtualProtect(page,4096,old,&old),"restore shape extents");
+        e.CommitTask(t,true,true);
+        CHECK(Same(ref,snapshot(),"commit fault fallback"),"serial fallback differs from untouched stock");
+        e.Shutdown();
+    }
 
     // Include both the cold phase-1 path and the next batch's early claims.
     for(const unsigned count:{1u,63u,64u,65u,512u,2048u}) {

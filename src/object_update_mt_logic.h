@@ -803,17 +803,20 @@ inline bool UpdateDetachedStaticBody(const Stock& s,unsigned char* world18,unsig
         const int mHi=_mm_movemask_pd(_mm_cmple_pd(_mm_castsi128_pd(absHi),epsDbl));
         if((((mHi<<2)|mLo)&7)==7)return true;
     }
-    // 0xE51656..0xE5167E + 0xDB06BA + 0xDB0F15..0xDB0FA2.
-    s.bodyWritePose(body,matrix,posDouble);
-    const std::uint16_t flags58=static_cast<std::uint16_t>(At<std::uint16_t>(body,0x58)|0x80u);
-    std::memcpy(body+0x58,&flags58,2);
-    s.bodyUpdateInv(body);
-    const auto* const shape=At<const unsigned char*>(body,0x78);
+    // 0xE51656..0xE5167E + 0xDB06BA + 0xDB0F15..0xDB0FA2。先在副本上完成所有可能
+    // 访问外部数据的计算。否则中途异常后，串行补交会在 0xE51633 看到新姿态而提前返回。
+    alignas(16) unsigned char next[0xB0];
+    std::memcpy(next,body,sizeof(next));
+    s.bodyWritePose(next,matrix,posDouble);
+    const std::uint16_t flags58=static_cast<std::uint16_t>(At<std::uint16_t>(next,0x58)|0x80u);
+    std::memcpy(next+0x58,&flags58,2);
+    s.bodyUpdateInv(next);
+    const auto* const shape=At<const unsigned char*>(next,0x78);
     const auto* const table=*s.shapeFunctions;
     using ComputeAabbFn=void(*)(const void*,const void*,float*);
     const auto computeAabb=At<ComputeAabbFn>(table,static_cast<std::size_t>(shape[0x18])*0x100+0x18);
     alignas(16) float aabb[8];
-    computeAabb(shape,body,aabb);
+    computeAabb(shape,next,aabb);
     const auto* const world=world18-0x18;
     const __m128 margin=_mm_mul_ps(_mm_loadu_ps(reinterpret_cast<const float*>(world+0x5F0)),s.halfVec);
     const __m128 lo=_mm_sub_ps(_mm_load_ps(aabb),margin);
@@ -821,14 +824,23 @@ inline bool UpdateDetachedStaticBody(const Stock& s,unsigned char* world18,unsig
     const __m128 shLo=_mm_shuffle_ps(lo,lo,0xA4);
     const __m128 hiLoZ=_mm_unpackhi_ps(hi,shLo);
     const __m128 packed=_mm_shuffle_ps(hi,hiLoZ,0xC4);
-    _mm_storeu_ps(reinterpret_cast<float*>(body+0x60),packed);
-    _mm_storel_epi64(reinterpret_cast<__m128i*>(body+0x70),_mm_castps_si128(lo));
+    _mm_store_ps(reinterpret_cast<float*>(next+0x60),packed);
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(next+0x70),_mm_castps_si128(lo));
     __m128 m16=_mm_mul_ps(_mm_loadu_ps(reinterpret_cast<const float*>(world+0x5D0)),margin);
     m16=_mm_max_ps(m16,_mm_setzero_ps());
     m16=_mm_min_ps(m16,s.maxU16Vec);
     const std::uint16_t ax=static_cast<std::uint16_t>(_mm_cvtsi128_si32(_mm_cvttps_epi32(m16)));
-    std::memcpy(body+0x90,&ax,2);
-    std::memcpy(body+0x92,&ax,2);
+    std::memcpy(next+0x90,&ax,2);
+    std::memcpy(next+0x92,&ax,2);
+
+    // 只发布原版写的 118 字节。逆变换占前三行的 W 和 +A0 的四元数，保留 +3C、+4C。
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    std::memcpy(body,next,0x3C);
+    std::memcpy(body+0x40,next+0x40,12);
+    std::memcpy(body+0x58,next+0x58,2);
+    std::memcpy(body+0x60,next+0x60,24);
+    std::memcpy(body+0x90,next+0x90,4);
+    std::memcpy(body+0xA0,next+0xA0,16);
     return true;
 }
 
@@ -1055,7 +1067,7 @@ struct Stats {
 
 // A query can recycle the entire task arena before the end of slot 5.
 // Keep only part indices and values across that boundary, never a bind or bone pointer.
-struct PoseAudit {
+struct PoseCommitAudit {
     struct Bone {std::size_t part;BonePose value;};
     struct Sample {
         const unsigned char* c;
@@ -1204,7 +1216,7 @@ struct Engine {
     void(*onFault)(EXCEPTION_POINTERS*,void* container)=nullptr;
     void(*onMismatch)(void* container,const char* what,const char* when)=nullptr;
     Stats stats;
-    PoseAudit audit;
+    PoseCommitAudit audit;
 
     static unsigned Claimed(std::uint64_t q) noexcept {return static_cast<unsigned>(q&0xFFFFFF);}
     static unsigned Published(std::uint64_t q) noexcept {return static_cast<unsigned>((q>>24)&0xFFFFFF);}
@@ -1461,7 +1473,14 @@ struct Engine {
         Task& t=tasks[taskIdx];
         if(t.r.status!=kOk || t.shadowFailed)return;
         const unsigned saved=_mm_getcsr();
-        _mm_setcsr(t.mxcsr);
+        __try {
+            _mm_setcsr(t.mxcsr);
+            WriteClaimed(t,taskIdx);
+        } __finally {
+            _mm_setcsr(saved);
+        }
+    }
+    void WriteClaimed(Task& t,unsigned taskIdx) noexcept {
         bool allAct=true;
         for(unsigned j=0;j<t.r.actionCount;++j) {
             Action& a=t.r.actions[j];
@@ -1504,16 +1523,13 @@ struct Engine {
                 t.tailDone=true;
             }
         }
-        _mm_setcsr(saved);
     }
     void GuardedCommitRange(unsigned phase,unsigned begin,unsigned end) noexcept {
-        const unsigned saved=_mm_getcsr();
         for(unsigned i=begin;i<end;++i) {
             __try {
                 if(phase==1)VerifyClaim(i);
                 else CommitWriteTask(i);
             } __except(Filter(GetExceptionInformation(),tasks[i].c)) {
-                _mm_setcsr(saved);
                 commitFault.store(true,std::memory_order_release);
                 break;
             }
