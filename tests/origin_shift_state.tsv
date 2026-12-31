@@ -548,6 +548,11 @@ src/perf_census.cpp	WaveSnapshot.Entry	x,y,z	scratch	一次快照的临时列表
 src/physical_recoil.h	Impulse	j,torque	vector	冲量和力矩
 src/physics.cpp	Frame	pos,up,physLin,physAng,outLin,outAng	moved	发射日志里每帧的底盘位置 pos，physics.cpp 钩子平移；其余是方向和速度
 src/picture_poses_logic.h	Table	alpha_,shift_	vector	Interpolation and origin displacement only, rebuilt from pinned snapshots for each recording.
+src/picture_rounds_logic.h	Clock	origin	world	Step origin copied from the pinned snapshot header.
+src/picture_rounds_logic.h	Frame.Bound	pos,end,previous,other	frame	Per-window shot. Before converts the previous origin at bind time.
+src/picture_rounds_logic.h	Frame.Position	pos,end	local	Historical rows stay in their own frame of reference. Before applies the old minus new origin.
+src/picture_rounds_logic.h	Frame.Strip	kept	frame	Private copy of this recording's newest two trail positions, invalid after the fence.
+src/picture_rounds_logic.h	Point	xyz	type	The enclosing history or per-window receipt sets the lifetime.
 src/pickup.h	Box	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Picker	pos	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
 src/pickup.h	Rules	centre	scratch	npcai.cpp 每次挑箱子时在栈上现填；选定后存的 pickPos 由 npcai.cpp 的钩子平移
