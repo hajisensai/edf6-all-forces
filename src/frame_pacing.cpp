@@ -34,6 +34,7 @@
 #include "native_material.h"
 #include "native_body_math.h"
 #include "native_bone_update.h"
+#include "scene_draw/measure.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -167,9 +168,11 @@ void ProcessView(void* camera,void* commander) {
     const auto start=cycles ? perfprobe::work::Now() : 0;
     const bool predict=activeView && !previous && edf::BeginRenderPrefetch();
     const bool palettes=(activeView || previous) && BeginPaletteView();
+    scenedraw::NoteView(true);
     __try {
         reinterpret_cast<void(*)(void*,void*)>(image+kProcess)(camera,commander);
     } __finally {
+        scenedraw::NoteView(false);
         if(palettes)EndPaletteView(Cfg().debug && (Cfg().perfCombat || Cfg().perfProbe));
         if(predict)edf::EndRenderPrefetch();
         activeView=previous;
@@ -193,6 +196,7 @@ void WorldCommand(void* commander,unsigned command) {
     auto* const view=activeView;
     const auto before=view ? view->command : ~0u;
     if(view)view->command=view->commander==commander ? command : ~0u;
+    if(command==5)scenedraw::NoteBarrier();
     __try {
         reinterpret_cast<void(*)(void*,unsigned)>(image+kCommander)(commander,command);
     } __finally {
@@ -209,6 +213,7 @@ void WorldFlush(ID3D11DeviceContext* context) noexcept {
         ++view->submits;
         if(view->command==5)++view->queries;
     }
+    scenedraw::NoteBarrier();
     crew::coverage::Host11(crew::coverage::HostStage::world,context).Flush();
 }
 bool InstallWorldFlush() noexcept {

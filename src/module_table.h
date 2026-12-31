@@ -81,6 +81,7 @@
 #include "wind_runtime.h"
 #include "render_arrays.h"
 #include "perf_probe.h"
+#include "scene_draw/measure.h"
 #include "perf_d0.h"
 #include "nan_watch.h"
 #include "cling_hit.h"
@@ -351,6 +352,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
+    M(kSceneMeasure,"scene measure",kLoadOnly) \
     M(kPerfD0,"perf d0",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
@@ -634,6 +636,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBlastPresent,&Install<&InstallBlastPresent>},   // the burst effects' shake call sites 0x2E6262 / 0x2E7AB1 (blast_present.cpp)
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
+    {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
     {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the

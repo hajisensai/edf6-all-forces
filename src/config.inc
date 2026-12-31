@@ -6,6 +6,7 @@
     bool debug=true;
     int perfProbe=0;                // with debug: 1 frame and graph probes, 2 also samples collision and solver tasks
     bool perfCombat=false;          // offline measurement: frame/attack/FX totals without per-draw or task instrumentation
+    int sceneMeasure=0;             // with debug: 1 samples the scene draws (SCENE lines), 2 keeps the hooks in and samples nothing
     int perfGpuTime=0;              // with debug: 1 GPU time by pass, recording halves, ring writers (startup); 2 the same hooks idle, 1 <-> 2 live
     bool perfPreferCores=false;     // offline measurement: prefer separate physical cores for game and render threads (startup)
     int perfMsaa=0;                 // offline comparison only, request 4 or 8 swap-chain samples without editing the game profile
@@ -754,6 +755,7 @@
     n.debug=ReadBool(L"Debug",n.debug);
     n.perfProbe=ReadInt(L"PerfProbe",static_cast<DWORD>(n.perfProbe));
     n.perfCombat=ReadBool(L"PerfCombat",n.perfCombat);
+    n.sceneMeasure=ReadInt(L"SceneMeasure",static_cast<DWORD>(n.sceneMeasure));
     n.perfGpuTime=ReadInt(L"PerfGpuTime",static_cast<DWORD>(n.perfGpuTime));
     n.perfPreferCores=ReadBool(L"PerfPreferCores",n.perfPreferCores);
     n.perfMsaa=ReadInt(L"PerfMsaa",static_cast<DWORD>(n.perfMsaa));
@@ -1402,6 +1404,7 @@
 #elif defined(EDF6_CONFIG_VALIDATE)
 #undef EDF6_CONFIG_VALIDATE
     n.perfProbe=static_cast<int>(FixInt("PerfProbe",n.perfProbe,0,2));
+    n.sceneMeasure=static_cast<int>(FixInt("SceneMeasure",n.sceneMeasure,0,2));
     n.perfGpuTime=static_cast<int>(FixInt("PerfGpuTime",n.perfGpuTime,0,2));
     n.perfMsaa=static_cast<int>(FixInt("PerfMsaa",n.perfMsaa,0,8));
     n.sceneWorkers=static_cast<int>(FixInt("SceneWorkers",n.sceneWorkers,0,64));
