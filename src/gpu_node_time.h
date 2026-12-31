@@ -9,7 +9,7 @@ struct ID3D11Device;
 namespace crew::gputime {
 class NodeTime {
 public:
-    static constexpr unsigned kNodes=16;
+    static constexpr unsigned kNodes=64;
     struct Reading {
         std::uint64_t running[kNodes]{};   // 100 ns
         unsigned nodes=0;
