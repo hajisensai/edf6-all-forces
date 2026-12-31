@@ -145,14 +145,19 @@ void Views() {
     Write(b,45,false);
     v=b.Acquire(4350);
     Expect(v.gap==3 && v.alpha==0.5f,"steps left out: by the gap");
+    // Both sides of the interpolation must stay live when the writer wraps.
+    for(std::uint64_t t=46;t<=56;++t)Expect(Write(b,t,false),"a reader may hold a pair");
+    Expect(v.cur->Header().tick==45 && v.prev->Header().tick==42 && Whole(*v.cur) && Whole(*v.prev),
+           "both halves of the pair are pinned");
+    b.Release();
     // A section written twice fails that step alone.
     b.Begin();
     b.Reserve(Section::Roots,1,80);b.Reserve(Section::Roots,1,80);
     Expect(!b.Publish({}) && b.Counts().failed==1,"two writers for one section refused");
-    Expect(Write(b,46,false),"and the next step goes on");
+    Expect(Write(b,57,false),"and the next step goes on");
     Expect(b.Begin() && !b.Reserve(Section::Effects,~0u,~0u) &&
            !b.Publish({}) && b.Counts().failed==2,"an unrepresentable block drops the publication");
-    Expect(Write(b,47,false) && Whole(*b.Acquire(4700).cur),"failed allocation does not poison the next step");
+    Expect(Write(b,58,false) && Whole(*b.Acquire(5800).cur),"failed allocation does not poison the next step");
 }
 
 int holds=0,drops=0;

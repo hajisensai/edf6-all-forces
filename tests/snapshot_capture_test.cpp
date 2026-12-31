@@ -2,6 +2,9 @@
 // recording's copy (0x6C06A0 -> the pose array) then draws, for a model inside its object, one behind a pointer, a
 // humanoid's array and a class that writes its root at the last moment; objects born, gone and moved are told apart.
 #include "snapshot_capture.h"
+#include "snapshot_probe.h"
+#include "config.h"
+#include "render_record.h"
 #include "edf_layout.h"
 #include "native_bone_record.h"
 #include "origin_shift.h"
@@ -16,6 +19,18 @@
 
 namespace crew {
 unsigned char* image=nullptr;
+const Config& Cfg() noexcept {
+    static const Config config{};
+    return config;
+}
+// No install or registration can reach the record owner in a default run.
+namespace renderrecord {
+int calls=0;
+bool Install() noexcept { ++calls;return false; }
+void Set(Slot,Before) noexcept { ++calls; }
+void SetAfter(Slot,Before) noexcept { ++calls; }
+void SetProject(Slot,Project) noexcept { ++calls; }
+}
 void Log(const char* format,...) noexcept {
     va_list a;va_start(a,format);std::vprintf(format,a);va_end(a);std::printf("\n");
 }
@@ -221,7 +236,12 @@ int main() {
     image=module.data();
     for(int k=0;k<kKinds;++k)Put(image+kVtables+k*0x40,0x18,image+kSlot3[k]);
     native_bones::record::history.reset(new native_bones::record::Hints);
-    Expect(!native_bones::record::heard && !OriginShiftHook::first,"disabled capture has no observer or origin hook");
+    Expect(Cfg().snapshotProbe==0 && Cfg().snapshotProbeSeconds==45 && Cfg().snapshotProbeDelay==20,"generated probe defaults");
+    Expect(!InstallProbe(),"disabled at startup");
+    ResetProbe();
+    ProbeSceneOver();
+    Expect(!renderrecord::calls && !native_bones::record::heard && !OriginShiftHook::first,
+           "disabled capture has no observer or origin hook");
     Expect(Listen(false) && !native_bones::record::heard && !OriginShiftHook::first,"probing availability registers nothing");
     Run();
     const auto* installed=OriginShiftHook::first;

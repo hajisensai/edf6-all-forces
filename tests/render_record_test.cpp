@@ -55,6 +55,9 @@ int orderAt=0;
 std::uint64_t recordArgs[2]{};
 void* recordSys=nullptr;
 int recordCalls=0;
+void SnapshotTurn() noexcept { if(orderAt<7)order[orderAt++]='S'; }
+void SnapshotProject(void*,const int*,bool first) noexcept { if(orderAt<7)order[orderAt++]=first ? 'V' : 'v'; }
+void SnapshotAfter() noexcept { if(orderAt<7)order[orderAt++]='s'; }
 void FrameRateTurn() noexcept { if(orderAt<7)order[orderAt++]='R'; }
 void FirstPersonTurn() noexcept { if(orderAt<7)order[orderAt++]='F'; }
 void ShakeAfter() noexcept { if(orderAt<7)order[orderAt++]='s'; }
@@ -73,6 +76,7 @@ void Reset() {
     recordState=0;
     for(auto& b:recordBefores)b=nullptr;
     for(auto& p:recordProjects)p=nullptr;
+    for(auto& a:recordAfters)a=nullptr;
     recordOpen=false;recordProjections=0;
     matches=redirects=shares=0;sigOk=redirectOk=shareOk=true;redirectedTo=nullptr;projectHook=nullptr;
     image=reinterpret_cast<unsigned char*>(reinterpret_cast<std::uintptr_t>(&StandInRecord)-kRecordDraw);
@@ -131,6 +135,20 @@ void Both() {
     renderrecord::SetAfter(renderrecord::Slot::kGunShake,nullptr);
 }
 
+void SnapshotOrder() {
+    Reset();
+    Check(renderrecord::Install(),"install the shared owner");
+    using renderrecord::Slot;
+    renderrecord::Set(Slot::kFrameRate,&FrameRateTurn);
+    renderrecord::SetProject(Slot::kFrameRate,&FrameRateProject);
+    renderrecord::SetAfter(Slot::kFrameRate,&FrameRateAfter);
+    renderrecord::Set(Slot::kSnapshot,&SnapshotTurn);
+    renderrecord::SetProject(Slot::kSnapshot,&SnapshotProject);
+    renderrecord::SetAfter(Slot::kSnapshot,&SnapshotAfter);
+    recordProjections=1;
+    Frame();
+    Check(!std::strcmp(order,"SRGVPrs"),"the snapshot sees the original poses first and ends after restoration");
+}
 // Each alone (the frame rate off, or the first person off).
 void Alone() {
     Reset();
@@ -157,7 +175,8 @@ void Refused() {
     Check(!renderrecord::Install() && matches==1,"install: refused once, not retried by the next feature");
     renderrecord::Set(renderrecord::Slot::kFrameRate,&FrameRateTurn);
     renderrecord::SetProject(renderrecord::Slot::kFrameRate,&FrameRateProject);
-    Check(!recordBefores[0] && !recordProjects[0],"refused: nothing registers");
+    const auto rate=static_cast<int>(renderrecord::Slot::kFrameRate);
+    Check(!recordBefores[rate] && !recordProjects[rate],"refused: nothing registers");
     Reset();
     redirectOk=false;
     Check(!renderrecord::Install() && redirects==1,"install: a redirect refused");
@@ -168,12 +187,13 @@ void Refused() {
     Reset();
     renderrecord::Install();
     renderrecord::Set(renderrecord::Slot::kCount,&FrameRateTurn);
-    Check(!recordBefores[0] && !recordBefores[1],"a slot out of range is ignored");
+    for(const auto before:recordBefores)Check(!before,"a slot out of range is ignored");
 }
 }  // namespace
 
 int main() {
     Both();
+    SnapshotOrder();
     Alone();
     Refused();
     std::printf("render_record: %d checks, %d failures\n",checks,failures);
