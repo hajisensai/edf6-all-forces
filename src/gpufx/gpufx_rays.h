@@ -11,6 +11,7 @@ struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
 struct ID3D11ShaderResourceView;
 struct ID3D12Resource;
+struct ID3D12Fence;
 
 namespace crew::gpufx::rays {
 // The CRT destroys the global renderer under the loader lock on both process
@@ -142,6 +143,11 @@ public:
     const char* Failure() const noexcept;
     long Error() const noexcept;
     void Reset() noexcept;
+#ifdef EDF6_RAYS_TEST
+    // After the first real submission drains, substitute a CPU-controlled
+    // completion fence and device-removal indication for lifetime tests.
+    bool InjectRetirement(ID3D12Fence** control,bool unsignalled,const bool* removed) noexcept;
+#endif
 private:
     struct Impl;
     struct Pending;

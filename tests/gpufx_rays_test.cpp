@@ -7,6 +7,9 @@
 #include "gpufx/gpufx_world_detail_worker.h"
 #include <Windows.h>
 #include <d3d11.h>
+#ifdef EDF6_RAYS_TEST
+#include <d3d12.h>
+#endif
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
@@ -549,6 +552,42 @@ struct Runner {
         std::puts("DXR three-page residency, exact radiance, placement reuse and retirement passed");
         return 0;
     }
+#ifdef EDF6_RAYS_TEST
+    bool retirement() {
+        // Keep one blocked submission across another bridge's destruction.
+        // Observe release of an actual DXR texture, not merely a list counter.
+        static constexpr GUID tag={0xa2dd39e0,0x813b,0x44b2,{0x90,0x2e,0x8c,0xb3,0xa7,0xe9,0xad,0x6a}};
+        static bool removed=false;
+        const unsigned base=Lifetime::destroyed.load();
+        ComPtr<ID3D12Fence> stalled,failed;
+        auto submit=[&](Bridge& bridge,bool unsignalled,ID3D12Fence** control) {
+            if(!starts(bridge,c.Get()) || !ready(bridge))return false;
+            ComPtr<IUnknown> observer;observer.Attach(new Lifetime);
+            auto* rt=bridge.Prepare(c.Get());
+            if(!rt || FAILED(bridge.PreparedTarget()->SetPrivateDataInterface(tag,observer.Get())))return false;
+            const float packed[]={.36f,.36f,.36f,10.f};
+            c->ClearRenderTargetView(rt,packed);
+            Camera sample=camera;sample.additional=0;
+            return bridge.Trace(sample,nullptr,true) && bridge.InjectRetirement(control,unsignalled,&removed);
+        };
+        {
+            Bridge eye;
+            if(!submit(eye,false,&stalled))return false;
+        }
+        gpu.RetireScene(false);
+        if(Lifetime::destroyed!=base)return false;
+        Bridge replacement;
+        if(!submit(replacement,true,&failed) || FAILED(failed->Signal(1)))return false;
+        replacement.Reset();
+        gpu.RetireScene(false);
+        if(Lifetime::destroyed!=base || FAILED(stalled->Signal(1)))return false;
+        gpu.Prepare(c.Get());
+        if(Lifetime::destroyed!=base+1)return false;
+        removed=true;
+        gpu.RetireScene(false);
+        return Lifetime::destroyed==base+2;
+    }
+#endif
     // One part of it a run (CMakeLists.txt): on the processor alone all of them together take longer than a test may.
     enum class Part { core,actors,geometry,startup };
     int run(Part part) {
@@ -708,6 +747,10 @@ struct Runner {
            !gpu.History() || gpu.History()->time!=camera.time || gpu.Input()==second.Input())return 16;
         second.Reset();
         if(!render(box,2) || !pixel(wet) || wet[3]<.25f)return 17;
+#ifdef EDF6_RAYS_TEST
+        if(!retirement())return 25;
+        std::puts("DXR retirement: stalled fence, normal completion and unsignalled device removal passed");
+#endif
         std::puts("DXR cold start, cancellation, reset and split views passed");
         return 0;
     }

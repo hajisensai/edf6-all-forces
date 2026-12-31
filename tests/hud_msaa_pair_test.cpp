@@ -1,4 +1,9 @@
-#include "swap_flip_hud.h"
+#include "../src/swap_flip.cpp"
+namespace crew {
+unsigned char* image=nullptr;
+void Log(const char*,...) noexcept {}
+bool MeasurementSurfaceActive() noexcept {return false;}
+}
 #include <cstring>
 #include <d3dcompiler.h>
 #include <cstdio>
@@ -102,9 +107,64 @@ bool HudPair(ID3D11Device* d,ID3D11DeviceContext* dc,ID3D11RenderTargetView* rtv
     dc->OMSetRenderTargets(0,nullptr,nullptr);
     return true;
 }
+// Run the production Present hook against a hidden WARP flip chain. The camera
+// restores a green inset on blue. Both downstream readers must see it in buffer 0.
+bool PaintInset(IDXGISwapChain* chain) {
+    ComPtr<ID3D11Texture2D> colour;
+    OK(crew::CaptureBackBuffer(chain,&colour));
+    D3D11_TEXTURE2D_DESC image{};colour->GetDesc(&image);
+    REQUIRE(image.SampleDesc.Count==4);
+    ComPtr<ID3D11Device> d;colour->GetDevice(&d);
+    ComPtr<ID3D11DeviceContext> dc;d->GetImmediateContext(&dc);
+    ComPtr<ID3D11RenderTargetView> target;
+    OK(d->CreateRenderTargetView(colour.Get(),nullptr,&target));
+    DXGI_SWAP_CHAIN_DESC present{};OK(chain->GetDesc(&present));
+    return HudPair(d.Get(),dc.Get(),target.Get(),present,image);
+}
+bool InsetVisible(IDXGISwapChain* chain) {
+    ComPtr<ID3D11Texture2D> back,staging;
+    OK(chain->GetBuffer(0,IID_PPV_ARGS(&back)));
+    D3D11_TEXTURE2D_DESC desc{};back->GetDesc(&desc);
+    REQUIRE(desc.SampleDesc.Count==1);
+    ComPtr<ID3D11Device> d;back->GetDevice(&d);
+    ComPtr<ID3D11DeviceContext> dc;d->GetImmediateContext(&dc);
+    desc.BindFlags=desc.MiscFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    OK(d->CreateTexture2D(&desc,nullptr,&staging));
+    dc->CopyResource(staging.Get(),back.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};OK(dc->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
+    const auto* middle=static_cast<const BYTE*>(map.pData)+map.RowPitch*(desc.Height/2);
+    const bool painted=reinterpret_cast<const UINT*>(middle)[desc.Width/2]==0xff00ff00u &&
+                       *static_cast<const UINT*>(map.pData)==0xffff0000u;
+    dc->Unmap(staging.Get(),0);
+    REQUIRE(painted);
+    return true;
+}
+bool PresentOrder(ID3D11Device* d) {
+    ComPtr<IDXGIDevice> dxgi;OK(d->QueryInterface(IID_PPV_ARGS(&dxgi)));
+    ComPtr<IDXGIAdapter> adapter;OK(dxgi->GetAdapter(&adapter));
+    ComPtr<IDXGIFactory> factory;OK(adapter->GetParent(IID_PPV_ARGS(&factory)));
+    DXGI_SWAP_CHAIN_DESC desc{};
+    desc.BufferDesc.Width=desc.BufferDesc.Height=64;desc.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc={4,0};desc.Windowed=TRUE;desc.BufferCount=1;desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.OutputWindow=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    REQUIRE(desc.OutputWindow);
+    ComPtr<IDXGISwapChain> chain;
+    crew::colourHook=crew::hudHooks=true;
+    OK(crew::CreateSwapChainHook(factory.Get(),d,&desc,&chain));
+    static bool restored=false,probed=false,recorded=false;
+    crew::beforePresent=[](void* c) noexcept {restored=PaintInset(static_cast<IDXGISwapChain*>(c));};
+    crew::probePresent=[](void* c) noexcept {probed=InsetVisible(static_cast<IDXGISwapChain*>(c));};
+    crew::callsPresent=[](void* c) noexcept {recorded=InsetVisible(static_cast<IDXGISwapChain*>(c));};
+    OK(crew::PresentHook(chain.Get(),0,DXGI_PRESENT_TEST));
+    chain.Reset();
+    DestroyWindow(desc.OutputWindow);
+    REQUIRE(restored && probed && recorded);
+    return true;
+}
 bool HudWarp() {
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> dc;
     OK(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&dc));
+    REQUIRE(PresentOrder(d.Get()));
     constexpr DXGI_SAMPLE_DESC patterns[]={{1,0},{2,0},{4,UINT_MAX},{8,UINT_MAX},{8,0},{1,0}};
     for(auto pattern:patterns) {
         DXGI_SWAP_CHAIN_DESC present{};
