@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 
 
@@ -82,6 +83,26 @@ RANGES = (
 )
 
 
+def production(image: bytes) -> bytes:
+    """Use the very same layout spans as the observer, only as data."""
+    code = (Path(__file__).resolve().parents[1] / 'src/picture_effects.cpp').read_text(encoding='utf8')
+    group = re.search(r'\bsignatures\[\]\s*=\s*\{([^;]+)\};', code)
+    ranges = re.findall(r'\{(0x[0-9A-F]+),(0x[0-9A-F]+),(0x[0-9A-F]+)u\}', group[1]) if group else []
+    if len(ranges) != 6:
+        raise ValueError('missing or extra production signatures')
+    block = bytearray()
+    for rva, length, expected in ranges:
+        start, size = int(rva, 16), int(length, 16)
+        span = image[start:start+size]
+        value = 2166136261
+        for octet in span:
+            value = (value ^ octet) * 16777619 & 0xffffffff
+        if len(span) != size or value != int(expected, 16):
+            raise ValueError('particle receiver or recording code changed at ' + rva)
+        block += span
+    return bytes(block)
+
+
 def audit(image: bytes, base: int) -> int:
     checks = 0
 
@@ -98,6 +119,10 @@ def audit(image: bytes, base: int) -> int:
         check(image[site] == 0xe8 and site + 5 + struct.unpack_from('<i', image, site + 1)[0] == target,
               f'call {site:X} to {target:X}')
 
+    check(pointer(0x17A8F88 + 3*8) == 0x3025F0, 'standalone recording')
+    check(pointer(0x17A8F88 + 5*8) == 0x302660, 'standalone update')
+    check(pointer(0x17A8F70 + 8) == 0x302420, 'GPUFX draw slot')
+    check(bool(production(image)), 'production observer')
     for start, stop, signature, name in RANGES:
         check(hashlib.sha256(image[start:stop]).hexdigest() == signature, f'{name} at {start:X}')
     ring = (Path(__file__).resolve().parents[1] / 'src/particle_throttle.cpp').read_text(encoding='utf8')
@@ -143,11 +168,14 @@ def main() -> int:
             print('SKIP: unsupported EDF.dll build')
             return 77
         try:
-            checks = audit(pe.get_memory_mapped_image(), pe.OPTIONAL_HEADER.ImageBase)
+            image = pe.get_memory_mapped_image()
+            checks = audit(image, pe.OPTIONAL_HEADER.ImageBase)
         except (ValueError, IndexError, struct.error) as error:
             print('FAIL', error)
             return 1
     print(f'picture effects signatures: {checks} checks, 24 ordinary and 6 line calls, {len(WEATHER)} weather types')
+    if len(sys.argv) > 2:
+        return subprocess.run([sys.argv[2]], input=production(image), timeout=30).returncode
     return 0
 
 

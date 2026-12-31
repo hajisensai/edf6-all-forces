@@ -104,6 +104,10 @@ public:
     // endpoints. In particular, a stale written count after an empty ring is
     // not an instruction to draw the previous recording.
     bool Copy(const T& source,Window window,Advance advance) noexcept {
+        return Copy(source,window,advance,[](U64,const auto&,const XYZ&) noexcept {return true;});
+    }
+    template<class Confirm>
+    bool Copy(const T& source,Window window,Advance advance,const Confirm& moved) noexcept {
         if constexpr(perItem==1)if(source.repeats)advance=Advance::Unknown;
         Clear();
         const auto visible=source.written;
@@ -126,7 +130,8 @@ public:
         } catch(...) {Clear();return false;}
         U64 at=0,index=source.first;
         for(U64 n=0;n<source.count;++n) {
-            const auto& item=source.entries[index];
+            const auto slot=index;
+            const auto& item=source.entries[slot];
             if(++index==source.capacity)index=0;
             if(static_cast<std::int32_t>(item.remaining)<=0)continue;
             for(unsigned end=0;end<perItem;++end) {
@@ -135,8 +140,10 @@ public:
                 }
                 auto& row=motion_[at++];
                 std::memcpy(row.original.data(),Vertex(item,end).position,sizeof(row.original));
-                if(!end && advance==Advance::Single)
-                    row.delta=Displacement(item.velocity,source.acceleration,source.drag);
+                if(!end && advance==Advance::Single) {
+                    const auto delta=Displacement(item.velocity,source.acceleration,source.drag);
+                    if(moved(slot,item,delta))row.delta=delta;
+                }
             }
         }
         if(at!=visible){Clear();return false;}

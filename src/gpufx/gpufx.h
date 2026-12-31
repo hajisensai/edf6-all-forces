@@ -23,6 +23,8 @@ struct ShockRingEvent;   // gpufx_shockring.h: a caller of QueueShockRing includ
 
 // Plugin setup, once: the stock particle draw slot (fingerprinted) and the flipbook's generation (a worker thread).
 bool Install() noexcept;
+// True only while the verified standalone draw remains our registered slot.
+bool OwnsParticleDraw() noexcept;
 // Game thread, once a frame (crew.cpp SharedFrameTick): the pool's step, the test emitter, the publish to the renderer.
 void Tick() noexcept;
 // Game thread. Rain reaching this listener, and nearby eave runoff (0..1).

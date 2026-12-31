@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "gpufx.h"
+#include "../picture_effects.h"
 #include "../render_coverage.h"
 #include "../netprobe.h"
 #include "../wind_runtime.h"
@@ -733,6 +734,11 @@ bool TakeOver(const unsigned char* core,const float* world,void* native,Source s
                 b.frames=grid*grid;b.grid=grid;b.start=static_cast<int>(start);b.count=kept;
                 b.litSet=n.lit ? n.litSet : 0;std::memcpy(b.litWeights,n.litWeights,sizeof(b.litWeights));
                 if(!AppendBatch(std::move(b))){nativeInstances.resize(start);++probe.nativeRefused;return false;}
+                // Only after a complete takeover. No modification to the stock
+                // recording or the split-view path that temporarily compacts it.
+                if(nativeMode==1 && source==Source::render && std::uint64_t(kept)==n.count)
+                    picture::ApplyParticleWindow(nativeMode,true,core,n.snapshot,n.live,n.count,n.world,
+                                                 nativeInstances.data()+start,kept);
                 ++probe.nativeReplaced;if(source==Source::core)++probe.coreReplaced;
                 if(n.lit){++probe.litReplaced;if(n.litSet==2)++probe.litSetB;}
             }
@@ -2844,6 +2850,12 @@ void LogLight() noexcept {
 }
 
 } // namespace
+
+bool OwnsParticleDraw() noexcept {
+    if(!installed.load(std::memory_order_acquire) || !image)return false;
+    const auto expected=&ParticleDrawHook;
+    return Matches(kParticleDrawSlot,reinterpret_cast<const unsigned char*>(&expected),sizeof(expected));
+}
 
 bool Install() noexcept {
     cannonfx::observer.store(&EnemyShot,std::memory_order_release);
