@@ -67,9 +67,10 @@ bool ClassName(const unsigned char* vt,char* out,std::size_t size) noexcept {
 }
 
 // An object's SGO name's hash (FNV-1a over its file, upper case, without ".SGO"), the file and its length; 0: none.
+template<bool diagnostic=false>
 std::uint32_t SgoHash(const unsigned char* o,const wchar_t** file,std::size_t* length) noexcept {
     std::size_t n=0;
-    const wchar_t* f=WeaponFile(o,&n);   // any scene object's resource key at +0x08 (damagestats.cpp KindName)
+    const wchar_t* f=diagnostic ? DiagnosticWeaponFile(o,&n) : WeaponFile(o,&n);   // any scene object's resource key at +0x08 (damagestats.cpp KindName)
     if(!f || !n)return 0;
     if(n>4 && _wcsnicmp(f+n-4,L".SGO",4)==0)n-=4;
     std::uint32_t h=2166136261u;
@@ -298,7 +299,7 @@ void NameObject(const unsigned char* o,char* cls,std::size_t clsSize,char* sgo,s
     __try {
         if(!ClassName(At<const unsigned char*>(o,0),cls,clsSize))std::snprintf(cls,clsSize,"?");
         const wchar_t* file=nullptr;std::size_t length=0;
-        if(!SgoHash(o,&file,&length))return;
+        if(!SgoHash<true>(o,&file,&length))return;
         std::size_t i=0;
         for(;i<length && i+1<sgoSize;++i)sgo[i]=file[i]>32 && file[i]<127 ? static_cast<char>(file[i]) : '_';
         sgo[i]=0;

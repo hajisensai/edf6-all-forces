@@ -3,10 +3,26 @@
 #include "edf_layout.h"
 #include "perf_census.h"
 #include "plugin_log.h"
-#include "scene.h"
+#include "perf_body_player.h"
+#include "diagnostic_read.h"
 #include <cstdio>
 
 namespace crew::perfbodies {
+bool PlayerPosition(float (&out)[3]) noexcept {
+    const auto camera=CameraForCensus();
+    if(!camera.human)return false;
+    auto time=TimeForCensus();
+    if(gameclock::Read(time.clock,time.wall,time.paused)-camera.at>kPlayerHumanMs)return false;
+    const auto* human=static_cast<const unsigned char*>(camera.human.obj);
+    // Same local-player predicate as edf::IsPlayer, without stepobj::Reads
+    // (which may build the shared object table). Check the entire span first.
+    if(!DiagnosticReadable(human,kHumanVehicleCtrl+8) || !camera.human.Is(human) ||
+       !human[kHumanPlayer] || !At<const void*>(human,kHumanPad) ||
+       (human[edf::kRiderNet+edf::kNetFlags]&1))return false;
+    std::memcpy(out,human+kPosition,sizeof out);
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
 namespace {
 struct Name {
     char cls[96],sgo[128];
@@ -157,10 +173,9 @@ void Observe(const StepCost& cost) noexcept {
     LARGE_INTEGER start,end,freq;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
-    const auto* human=PlayerHuman();
     float playerPos[3]{};
-    if(human)std::memcpy(playerPos,human+kPosition,sizeof playerPos);
-    sample.tally=ReadWorld(world,human ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
+    const bool valid=PlayerPosition(playerPos);
+    sample.tally=ReadWorld(world,valid ? playerPos : nullptr,owners,burst ? boxes : nullptr,seen);
     Group();
     if(burst) {
         Overlaps hits{};

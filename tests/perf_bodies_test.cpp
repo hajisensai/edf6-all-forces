@@ -1,13 +1,107 @@
 #include "perf_bodies.h"
+#include "perf_body_player.h"
+#include "edf_layout.h"
+#include "config.h"
+#include "perf_census.h"
+#include <cstdarg>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
 #include <vector>
 
+// Link the production AfterStep and Report. No gameplay clock reader, page
+// cache or step object table is linked into this test.
+namespace crew {
+unsigned char* image=nullptr;
+Config config{};
+const Config& Cfg() noexcept { return config; }
+int Edf41RoboBody(const void*) noexcept { return -1; }
+std::string logText;
+void Log(const char* format,...) noexcept {
+    char text[1000]{};
+    va_list args;
+    va_start(args,format);
+    std::vsnprintf(text,sizeof text,format,args);
+    va_end(args);
+    logText+=text;
+    logText+='\n';
+}
+void perfcensus::NameObject(const unsigned char*,char* cls,std::size_t clsSize,char* sgo,std::size_t sgoSize) noexcept {
+    strcpy_s(cls,clsSize,"Test");
+    strcpy_s(sgo,sgoSize,"A");
+}
+namespace perfbodies {
+CameraFix camera{};
+gameclock::Clock shared{};
+ULONGLONG wall=0;
+bool paused=false;
+CameraFix CameraForCensus() noexcept { return camera; }
+TimeFix TimeForCensus() noexcept { return {shared,wall,paused}; }
+}
+}  // namespace crew
+
 namespace {
 using namespace crew::perfbodies;
 unsigned checks;
 #define CHECK(expr) do { ++checks; if(!(expr)){std::fprintf(stderr,"FAIL %s:%d %s\n",__func__,__LINE__,#expr);std::exit(1);} } while(false)
+
+void CheckClock() {
+    using edf::Put;
+    static unsigned char module[0x20B2960]{};
+    unsigned char scene[0x70]{},world[0x634]{},body[0xB0]{},motion[0x80]{};
+    unsigned char human[crew::kHumanVehicleCtrl+8]{};
+    crew::image=module;
+    crew::config.debug=true;
+    crew::config.perfProbe=1;
+    Put(module,0x20B2958,scene);
+    Put(scene,0x68,world);
+    Put(world,0x20,module+0x18BC9C0);
+    Put(world,0x38,body);Put(world,0x40,1u);
+    Put(world,0x178,motion);Put(world,0x180,1u);
+    Put(body,0x54,8u);body[0x88]=1;
+    Put(body,0x30,1000.f);
+    Put(human,edf::kSelfCtrl,scene);Put(human,edf::kHumanPad,body);
+    human[edf::kHumanPlayer]=1;
+    Put(human,edf::kPosition,999.f);
+    shared={1000,gameclock::kStart};
+    const auto before=shared;
+    wall=1160;
+    camera={crew::ObjRef::Of(human),shared.game};
+    AfterStep({});
+    Report();
+    CHECK(crew::logText.find("reach=1/0/0/0")!=std::string::npos);
+    CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    CHECK(gameclock::Read(shared,1270,false)==before.game+16);
+    shared=before;
+    float pos[3]{};
+    camera.at=shared.game-1840;
+    CHECK(PlayerPosition(pos) && pos[0]==999.f);
+    --camera.at;
+    CHECK(!PlayerPosition(pos));
+    paused=true;
+    CHECK(PlayerPosition(pos));
+    paused=false;
+    camera.at=shared.game;
+    human[edf::kRiderNet+edf::kNetFlags]=1;
+    CHECK(!PlayerPosition(pos));
+    human[edf::kRiderNet+edf::kNetFlags]=0;
+    human[edf::kHumanPlayer]=0;
+    CHECK(!PlayerPosition(pos));
+    human[edf::kHumanPlayer]=1;
+    Put(human,edf::kHumanPad,std::uintptr_t{});
+    CHECK(!PlayerPosition(pos));
+    Put(human,edf::kHumanPad,body);
+    Put(human,edf::kSelfCtrl,world);
+    CHECK(!PlayerPosition(pos));
+    camera.human.obj=reinterpret_cast<const void*>(1);
+    CHECK(!PlayerPosition(pos));
+    camera={};
+    CHECK(!PlayerPosition(pos));
+    CHECK(std::memcmp(&shared,&before,sizeof shared)==0);
+    Put(module,0x20B2958,std::uintptr_t{});
+    AfterStep({});
+}
 
 void CheckTally() {
     Tally got{};
@@ -404,6 +498,7 @@ void CheckRead() {
 }  // namespace
 
 int main() {
+    CheckClock();
     CheckTally();
     CheckSweep();
     CheckLimits();
