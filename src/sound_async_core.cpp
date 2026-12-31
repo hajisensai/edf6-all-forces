@@ -8,7 +8,7 @@ namespace {
 
 enum Op : std::uint8_t {
     kReset, kClear, kInt, kFloat, kBus, kSend, kStartTime, kCue, kWave,
-    kStart, kUpdate, kStop, kPause, kCategory, kTick, kBarrier, kQuit
+    kStart, kUpdate, kStop, kPause, kCategory, kTick, kBarrier, kPark, kQuit
 };
 
 struct Command {
@@ -51,16 +51,19 @@ constexpr unsigned Index(std::uint32_t token) noexcept { return token & (kSlots-
 constexpr unsigned Live(std::uint32_t token) noexcept { return ((token>>kSlotBits)<<1)|1u; }
 
 struct Guard {
-    SRWLOCK& lock;
-    explicit Guard(SRWLOCK& target) noexcept : lock(target) { AcquireSRWLockExclusive(&lock); }
-    ~Guard() { ReleaseSRWLockExclusive(&lock); }
+    SRWLOCK* lock;
+    explicit Guard(SRWLOCK& target) noexcept : lock(&target) { AcquireSRWLockExclusive(lock); }
+    void Release() noexcept { ReleaseSRWLockExclusive(lock); lock=nullptr; }
+    ~Guard() { if (lock) Release(); }
     Guard(const Guard&)=delete;
     Guard& operator=(const Guard&)=delete;
 };
 
-void WaitForSignal(HANDLE event,HANDLE thread) noexcept {
+bool WaitForSignal(HANDLE event,HANDLE thread) noexcept {
     HANDLE objects[]={event,thread};
-    if (WaitForMultipleObjects(2,objects,FALSE,INFINITE)==WAIT_FAILED) std::abort();
+    const auto result=WaitForMultipleObjects(2,objects,FALSE,INFINITE);
+    if (result==WAIT_FAILED) std::abort();
+    return result==WAIT_OBJECT_0;
 }
 
 }  // namespace
@@ -68,7 +71,10 @@ void WaitForSignal(HANDLE event,HANDLE thread) noexcept {
 struct Engine::Impl {
     const CriTable cri;
     SRWLOCK queue=SRWLOCK_INIT,closing=SRWLOCK_INIT,signaling=SRWLOCK_INIT;
-    HANDLE wake=nullptr,ended=nullptr,thread=nullptr;
+    SRWLOCK running=SRWLOCK_INIT;
+    HANDLE wake=nullptr,ended=nullptr,thread=nullptr,resume=nullptr;
+    std::atomic<bool> inlined{false};
+    std::size_t parkTail=0;
     DWORD threadId=0;
     bool idle=false;
     enum class Mode { kNew,kRunning,kClosed };
@@ -79,6 +85,7 @@ struct Engine::Impl {
     std::vector<Command> pending,batch;
     Stats stats{};
     std::atomic<std::uint64_t> failures{0};
+    std::atomic<std::uint64_t> threadCommands{0},inlineCommands{0};
 
     Voice voices[kSlots];
     std::vector<unsigned> active;
@@ -121,7 +128,7 @@ struct Engine::Impl {
         if (pending.size()>stats.mostPending) stats.mostPending=static_cast<unsigned>(pending.size());
         if (!idle) return false;
         switch (cmd.op) {
-        case kStart: case kStop: case kPause: case kTick: case kBarrier: case kQuit:
+        case kStart: case kStop: case kPause: case kTick: case kBarrier: case kPark: case kQuit:
             idle=false;
             return true;
         default: return false;
@@ -134,12 +141,31 @@ struct Engine::Impl {
         if (wake && !SetEvent(wake)) std::abort();
     }
 
+    void RunInline(Guard& queued,Segment& segment,const Command* cmd) noexcept {
+        // Take running in queue order. Its owner never needs queue again, even for a full parameter segment.
+        Guard executing(running);
+        const auto count=segment.count+(cmd ? 1u : 0u);
+        if (!count) return;
+        stats.commands+=count;
+        queued.Release();
+        for (unsigned i=0;i<segment.count;++i) Execute(segment.items[i]);
+        segment.count=0;
+        if (cmd) Execute(*cmd);
+        inlineCommands.store(inlineCommands.load(std::memory_order_relaxed)+count,std::memory_order_relaxed);
+    }
+
+    bool Dispatch(Guard& queued,Segment& segment,const Command& cmd) {
+        if (!inlined.load(std::memory_order_relaxed)) return PushLocked(segment,cmd);
+        RunInline(queued,segment,&cmd);
+        return false;
+    }
+
     void Submit(const Command& cmd) {
         auto& segment=Local();
         bool notify=false;
         {
             Guard guard(queue);
-            if (Running()) notify=PushLocked(segment,cmd);
+            if (Running()) notify=Dispatch(guard,segment,cmd);
             else segment.count=0;
         }
         if (notify) Signal();
@@ -159,7 +185,8 @@ struct Engine::Impl {
                 segment.count=0;
                 return;
             }
-            FlushLocked(segment);
+            if (inlined.load(std::memory_order_relaxed)) RunInline(guard,segment,nullptr);
+            else FlushLocked(segment);
         }
         segment.items[segment.count++]=cmd;
     }
@@ -244,10 +271,31 @@ struct Engine::Impl {
         }
     }
 
+    void TakeOver() noexcept {
+        // The park event hands us the unexecuted batch suffix. Producers still append to pending
+        // until this queue-locked handoff. Later producers must take running behind us, so neither
+        // part can be skipped, replayed by the worker, or overtaken by an inline command.
+        Guard queued(queue);
+        Guard executing(running);
+        inlined.store(true);
+        queued.Release();
+        for (auto i=parkTail;i<batch.size();++i) Execute(batch[i]);
+        for (const auto& cmd:pending) Execute(cmd);
+        inlineCommands+=batch.size()-parkTail+pending.size();
+        pending.clear();
+    }
+
+    void ResumeLocked() noexcept {
+        Guard executing(running);
+        inlined.store(false);
+        if (!SetEvent(resume)) std::abort();
+    }
+
     static DWORD WINAPI Run(void* context) noexcept {
         auto& self=*static_cast<Impl*>(context);
         SetThreadDescription(GetCurrentThread(),L"EDF6 sound");
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL);
+        std::uint64_t completed=0;
         for (;;) {
             bool timedOut=false;
             AcquireSRWLockExclusive(&self.queue);
@@ -264,14 +312,33 @@ struct Engine::Impl {
             if (!self.batch.empty()) ++self.stats.batches;
             ReleaseSRWLockExclusive(&self.queue);
 
-            for (const auto& cmd:self.batch) {
+            // Publish counts at batch boundaries and before waking a waiter, not on every playback call.
+            std::size_t count=self.batch.size();
+            for (std::size_t i=0;i<count;++i) {
+                const auto& cmd=self.batch[i];
+                if (cmd.op<kBarrier) {
+                    self.Execute(cmd);
+                    continue;
+                }
+                self.threadCommands.store(completed+i+1,std::memory_order_relaxed);
                 if (cmd.op==kQuit) {
                     // Close may destroy the engine as soon as this event is set.
                     if (!SetEvent(self.ended)) std::abort();
                     return 0;
                 }
+                if (cmd.op==kPark) {
+                    count=i+1;
+                    self.parkTail=count;
+                    const auto resumeEvent=self.resume;
+                    if (!SetEvent(reinterpret_cast<HANDLE>(cmd.p))) std::abort();
+                    if (WaitForSingleObject(resumeEvent,INFINITE)!=WAIT_OBJECT_0) std::abort();
+                    timedOut=false;
+                    break;
+                }
                 self.Execute(cmd);
             }
+            completed+=count;
+            self.threadCommands.store(completed,std::memory_order_relaxed);
             self.batch.clear();
             if (timedOut) self.Poll();
         }
@@ -288,15 +355,44 @@ bool Engine::Open() noexcept {
     if (e.thread) return true;
     e.wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     e.ended=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-    if (e.wake && e.ended) e.thread=CreateThread(nullptr,0,Impl::Run,&e,0,&e.threadId);
+    e.resume=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    if (e.wake && e.ended && e.resume) e.thread=CreateThread(nullptr,0,Impl::Run,&e,0,&e.threadId);
     if (!e.thread) {
         if (e.wake) CloseHandle(e.wake);
         if (e.ended) CloseHandle(e.ended);
-        e.wake=e.ended=nullptr;
+        if (e.resume) CloseHandle(e.resume);
+        e.wake=e.ended=e.resume=nullptr;
         return false;
     }
     e.mode=Impl::Mode::kRunning;
     return true;
+}
+
+bool Engine::Inline() const noexcept {
+    return impl->inlined.load(std::memory_order_acquire);
+}
+
+void Engine::SetInline(bool on) noexcept {
+    auto& e=*impl;
+    if (Inline()==on) return;
+    Guard closeGuard(e.closing);
+    HANDLE parked;
+    bool notify;
+    {
+        Guard guard(e.queue);
+        if (e.mode!=Impl::Mode::kRunning) return;
+        if (!on) return e.ResumeLocked();
+        parked=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+        if (!parked) std::abort();
+        auto cmd=Make(kPark);
+        cmd.p=reinterpret_cast<std::uint64_t>(parked);
+        notify=e.PushLocked(e.Local(),cmd);
+    }
+    if (notify) e.Signal();
+    // closing keeps the thread handle alive through the entire handoff.
+    if (!WaitForSignal(parked,e.thread)) std::abort();
+    CloseHandle(parked);
+    e.TakeOver();
 }
 
 void Engine::Close() noexcept {
@@ -306,6 +402,7 @@ void Engine::Close() noexcept {
     {
         Guard guard(e.queue);
         if (e.mode==Impl::Mode::kClosed) return;
+        if (Inline()) e.ResumeLocked();
         e.mode=Impl::Mode::kClosed;
         auto& segment=e.Local();
         if (!e.thread) return;
@@ -318,6 +415,7 @@ void Engine::Close() noexcept {
     Guard guard(e.signaling);
     CloseHandle(e.thread);
     CloseHandle(e.ended);
+    CloseHandle(e.resume);
     CloseHandle(e.wake);
     e.wake=nullptr;
 }
@@ -330,6 +428,8 @@ void Engine::Drain() noexcept {
         Guard guard(e.queue);
         if (e.mode!=Impl::Mode::kRunning) return;
         if (GetCurrentThreadId()==e.threadId) std::abort();
+        ++e.stats.drains;
+        if (Inline()) return e.RunInline(guard,e.Local(),nullptr);
         // Close can release its thread handle while this caller is still waiting.
         if (!DuplicateHandle(GetCurrentProcess(),e.thread,GetCurrentProcess(),&worker,SYNCHRONIZE,FALSE,0)) std::abort();
         barrier=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -337,7 +437,6 @@ void Engine::Drain() noexcept {
         auto cmd=Make(kBarrier);
         cmd.p=reinterpret_cast<std::uint64_t>(barrier);
         notify=e.PushLocked(e.Local(),cmd);
-        ++e.stats.drains;
     }
     if (notify) e.Signal();
     WaitForSignal(barrier,worker);
@@ -426,9 +525,9 @@ std::uint32_t Engine::Start(void* player) noexcept {
         slot.state.store(Live(token),std::memory_order_release);
         auto cmd=Make(kStart,player);
         cmd.p=token;
-        notify=e.PushLocked(segment,cmd);
         ++e.stats.starts;
         if (kSlots-e.available>e.stats.mostLive) e.stats.mostLive=kSlots-e.available;
+        notify=e.Dispatch(guard,segment,cmd);
     }
     if (notify) e.Signal();
     return token;
@@ -459,7 +558,7 @@ void Engine::Stop(std::uint32_t token,bool now) noexcept {
             auto cmd=Make(kStop);
             cmd.p=token;
             cmd.a=now;
-            notify=e.PushLocked(e.Local(),cmd);
+            notify=e.Dispatch(guard,e.Local(),cmd);
         }
     }
     if (notify) e.Signal();
@@ -506,6 +605,8 @@ Stats Engine::Read() const noexcept {
     Guard guard(impl->queue);
     auto result=impl->stats;
     result.startFailed=impl->failures.load();
+    result.threadCommands=impl->threadCommands.load(std::memory_order_relaxed);
+    result.inlineCommands=impl->inlineCommands.load(std::memory_order_relaxed);
     return result;
 }
 

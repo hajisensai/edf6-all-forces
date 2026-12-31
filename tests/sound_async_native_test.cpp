@@ -10,6 +10,8 @@
 
 namespace crew {
 unsigned char* image=nullptr;
+Config testConfig{};
+const Config& Cfg() noexcept { return testConfig; }
 void Log(const char* format,...) noexcept {
     va_list args;
     va_start(args,format);
@@ -219,7 +221,8 @@ struct Recorder {
     Trace trace;
     std::set<unsigned> ended;
     unsigned next=1000,failed=0;
-    unsigned cueQueries=0;
+    unsigned cueQueries=0,statusQueries=0,statusLocks=0,statusUnlocks=0;
+    DWORD lockOwner=0;
     int categoryMod=7,failCue=-1;
     bool async=false,fail=false,block=false,destroyed=false;
     std::size_t total=0;
@@ -227,7 +230,7 @@ struct Recorder {
     void Thread(bool playback) {
         ++total;
         const auto tid=GetCurrentThreadId();
-        if (async && playback) {
+        if (async && playback && !(tid==mainThread && engine->Inline())) {
             if (!worker) worker=tid;
             Check(!destroyed && tid==worker && tid!=mainThread,"all playback calls on the same sound thread before destruction");
         } else Check(tid==mainThread,"caller thread");
@@ -291,10 +294,24 @@ unsigned __fastcall Start(void* p) {
 void __fastcall PollLock() {
     Lock lock(mutex);
     rec.Thread(true);
+    Check(!rec.lockOwner,"no nested CRI status lock");
+    rec.lockOwner=GetCurrentThreadId();
+    ++rec.statusLocks;
+}
+void __fastcall PollUnlock() {
+    Lock lock(mutex);
+    rec.Thread(true);
+    Check(rec.lockOwner==GetCurrentThreadId(),"matching CRI status unlock");
+    rec.lockOwner=0;
+    ++rec.statusUnlocks;
 }
 int __fastcall Status(unsigned id) {
     Lock lock(mutex);
     rec.Thread(true);
+    if (rec.async) {
+        Check(rec.lockOwner==GetCurrentThreadId(),"real status inside CRI lock");
+        ++rec.statusQueries;
+    }
     return rec.LiveId(id) ? 2 : 3;
 }
 I64 __fastcall Time(unsigned id) {
@@ -325,6 +342,7 @@ void __fastcall SyncFrame() {
 void* __fastcall Listener(void*,int i) {
     Lock lock(mutex);
     rec.Thread(false);
+    if (rec.async) Check(engine->Inline()==(testConfig.soundAsync==0),"mode selected before native frame");
     return i==0 ? &f.listener : &f.empty;
 }
 void Boundary(Row row) {
@@ -379,7 +397,7 @@ void Recorders() {
     Replace(0xFE2964,Pause);
     Replace(0x1005A3C,Category);
     Replace(0xFF5908,PollLock);
-    Replace(0xFF5D1C,PollLock);
+    Replace(0xFF5D1C,PollUnlock);
     Replace(0xFE24B8,Status);
     Replace(0xFE257C,Time);
     Replace(0xFEE4A4,CueInfo);
@@ -498,7 +516,7 @@ void Compare(const Run& original,const Run& actual) {
     }
 }
 
-Run Scenario(unsigned seed,bool inject,bool async) {
+Run Scenario(unsigned seed,bool inject,bool async,bool switching=false) {
     Begin(async);
     Run run;
     Random rng{seed};
@@ -582,7 +600,12 @@ Run Scenario(unsigned seed,bool inject,bool async) {
         else EndOne(rng.Pick(100000),async);
         for (int i=0;i<64;++i) state.playing[i]=Playing(f.handles[i]);
         state.before=f.Size();
+        if (switching && (step==450 || step==1050)) {
+            Check(state.before>0,"switch with live native instances");
+            testConfig.soundAsync=step==450 ? 0 : 1;
+        }
         Frame(async);
+        if (switching) Check(engine->Inline()==(step>=450 && step<1050),"native frame follows live config");
         state.after=f.Size();
         if (failedInstance) Check(!f.Contains(failedInstance),"this frame unlinked the failed instance");
         run.states.push_back(state);
@@ -595,7 +618,7 @@ Run Scenario(unsigned seed,bool inject,bool async) {
     run.trace=std::move(rec.trace);
     run.cueQueries=rec.cueQueries;
     std::printf("%s seed=%u steps=%zu playback=%zu sync=%zu time=%zu resumed=%u failedStarts=%u categories=%zu distinct=%zu queries=%u\n",
-                async ? "async" : "stock",seed,run.states.size(),run.trace.playback.size(),
+                switching ? "switch" : async ? "async" : "stock",seed,run.states.size(),run.trace.playback.size(),
                 run.trace.sync.size(),run.trace.time.size(),run.resumed,run.failures,
                 run.categories.size(),run.cues.size(),run.cueQueries);
     return run;
@@ -636,6 +659,38 @@ void CueLookups() {
     const auto warm=rec.cueQueries;
     for (int i=2;i<4;++i) Check(Play(0,f.handles[i],p),"start despite failed cue query");
     Check(rec.cueQueries-warm==2,"failed cue queries are never cached");
+    engine->Drain();
+    Finish(true);
+}
+
+void SwitchCues() {
+    Begin(true);
+    Params p{218};
+    Check(Play(0,f.handles[0],p) && rec.cueQueries==1,"seed threaded cache");
+    testConfig.soundAsync=0;
+    Frame(true);
+    Check(engine->Inline(),"frame parked the sound worker");
+    const auto locks=rec.statusLocks,queries=rec.statusQueries,unlocks=rec.statusUnlocks;
+    Check(Playing(f.handles[0]),"carried token resolves to a live CRI id");
+    rec.ended.insert(1000);
+    Check(!Playing(f.handles[0]),"inline sees natural end before tick");
+    Check(StatusHook(kNoPlayback)==3 && rec.statusQueries==queries+2 &&
+          rec.statusLocks==locks+2 && rec.statusUnlocks==unlocks+2,"one lock pair per real status only");
+    rec.categoryMod=5;
+    for (int i=1;i<=8;++i) {
+        Check(Play(0,f.handles[i],p),"inline repeated cue");
+        Check(f.NewCategory(f.handles[i])==p.cue%5 && rec.cueQueries==1u+i,"inline always queries the bank");
+    }
+    Params cold{219};
+    Check(Play(0,f.handles[9],cold) && rec.cueQueries==10,"inline cold cue");
+    rec.categoryMod=7;
+    testConfig.soundAsync=1;
+    Frame(true);
+    Check(!engine->Inline(),"frame resumed the sound worker");
+    Check(Play(0,f.handles[10],p) && rec.cueQueries==10 && f.NewCategory(f.handles[10])==p.cue%7,
+          "old cache entry survived inline unchanged");
+    Check(Play(0,f.handles[11],cold) && rec.cueQueries==11 && f.NewCategory(f.handles[11])==cold.cue%7,
+          "inline did not populate a cold cache entry");
     engine->Drain();
     Finish(true);
 }
@@ -717,21 +772,31 @@ void CheckBoundary(unsigned boundary,int bank) {
     }
     Check(barriers==(boundary==0xFE4384 ? 3u : 1u),"expected destruction count");
 }
-void Unload(int bank) {
+void Unload(int bank,bool inlined=false) {
     Burst(bank);
+    if (inlined) {
+        testConfig.soundAsync=0;
+        Frame(true);
+        Check(engine->Inline(),"unload while inline");
+    }
     Native<void(*)(void*)>(0x7AABC0)(f.packages[bank]);
+    if (inlined) {
+        testConfig.soundAsync=1;
+        Frame(true);
+        Check(!engine->Inline(),"resume after inline unload");
+    }
     engine->Drain();
     Finish(true);
     CheckBoundary(bank==0 ? 0xFF024C : 0xFED32C,bank);
 }
-void ReloadACB() {
+void ReloadACB(int modulus) {
     Begin(true);
-    rec.categoryMod=5;
+    rec.categoryMod=modulus;
     Params p{5};
     const auto before=rec.cueQueries;
     Check(Play(0,f.handles[0],p),"start after ACB address reuse");
     Check(rec.cueQueries-before==1,"reused ACB address needs a fresh query");
-    Check(f.NewCategory(f.handles[0])==0,"category from the new ACB");
+    Check(f.NewCategory(f.handles[0])==p.cue%modulus,"category from the new ACB");
     engine->Drain();
     Finish(true);
 }
@@ -788,12 +853,19 @@ int wmain(int argc,wchar_t** argv) {
     // Both fixtures reuse the same addresses, but each scenario measures cold misses.
     ClearCueCategories(nullptr);
     Compare(second,Scenario(seeds[1],true,true));
+    ClearCueCategories(nullptr);
+    Compare(first,Scenario(seeds[0],false,true,true));
+    ClearCueCategories(nullptr);
+    Compare(second,Scenario(seeds[1],true,true,true));
     RepeatedCues(true);
     CueLookups();
+    SwitchCues();
     Blocked();
     VR();
     Unload(0);
-    ReloadACB();
+    ReloadACB(5);
+    Unload(0,true);
+    ReloadACB(7);
     Unload(1);
     Shutdown();
     std::printf("sound_async_native checks=%u failures=0\n",checks.load());

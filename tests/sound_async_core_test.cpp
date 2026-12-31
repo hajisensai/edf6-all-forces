@@ -10,6 +10,24 @@
 
 namespace crew::soundasync {
 struct EngineTest {
+    static bool InlineLocks(Engine& engine) {
+        auto& e=*engine.impl;
+        if (!TryAcquireSRWLockExclusive(&e.queue)) return false;
+        ReleaseSRWLockExclusive(&e.queue);
+        if (!TryAcquireSRWLockExclusive(&e.running)) return true;
+        ReleaseSRWLockExclusive(&e.running);
+        return false;
+    }
+
+    static HANDLE NextWake(Engine& engine) {
+        // The worker is blocked inside the recorder, so the test can consume the next wake instead.
+        auto& e=*engine.impl;
+        Guard guard(e.queue);
+        if (!ResetEvent(e.wake)) std::abort();
+        e.idle=true;
+        return e.wake;
+    }
+
     static void Wrap(Engine& engine) {
         auto& e=*engine.impl;
         Guard guard(e.queue);
@@ -196,8 +214,8 @@ struct Fixture {
     Fixture() { Check(e.Open(),"open"); }
 };
 
-void WaitDrain(Engine& e,std::uint64_t before) {
-    while (e.Read().drains==before) SwitchToThread();
+void WaitDrain(Engine& e,HANDLE wake,std::uint64_t before) {
+    if (WaitForSingleObject(wake,INFINITE)!=WAIT_OBJECT_0) std::abort();
     Check(e.Read().drains==before+1,"one barrier enqueued");
 }
 
@@ -446,8 +464,9 @@ void Barrier() {
     f.r.entered.Wait();
     e.Category(8,1.0f);
     std::atomic<bool> returned{false};
+    const auto wake=EngineTest::NextWake(e);
     std::thread waiter([&]{ e.Drain(); returned=true; });
-    WaitDrain(e,0);
+    WaitDrain(e,wake,0);
     Check(!returned,"drain waits for earlier work");
     f.r.release.Signal();
     waiter.join();
@@ -469,11 +488,12 @@ void TickBarrier() {
         const auto before=e.Read().drains;
         e.Tick();
         bool live=true;
+        const auto wake=EngineTest::NextWake(e);
         std::thread waiter([&]{
             e.Drain();
             live=e.Playing(t);
         });
-        WaitDrain(e,before);
+        WaitDrain(e,wake,before);
         f.r.release.Signal();
         waiter.join();
         Check(!live,"tick visible at barrier return");
@@ -551,11 +571,12 @@ void QueuedTime(bool fail) {
     const auto before=e.Read().drains;
     std::int64_t result=0;
     DWORD caller=0;
+    const auto wake=EngineTest::NextWake(e);
     std::thread waiter([&]{
         caller=GetCurrentThreadId();
         result=e.TimeMs(t);
     });
-    WaitDrain(e,before);
+    WaitDrain(e,wake,before);
     f.r.release.Signal();
     waiter.join();
     e.Drain();
@@ -587,9 +608,203 @@ void InvalidTime() {
     Check(f.r.Reads().empty(),"invalid times never reach CRI");
 }
 
+void ParkBoundary() {
+    Fixture f;
+    auto& e=f.e;
+    f.r.Block(Call::Start);
+    const auto token=e.Start(players);
+    f.r.entered.Wait();
+    e.Category(1,1);
+    f.r.Block(Call::Category);
+    const auto wake=EngineTest::NextWake(e);
+    bool early=false;
+    std::thread producer([&]{
+        if (WaitForSingleObject(wake,INFINITE)!=WAIT_OBJECT_0) std::abort();
+        // These two calls must follow park in its batch. The second gate pins that batch
+        // before the worker acknowledges park, leaving the last two in pending.
+        e.Category(2,1);
+        e.Pause(token,1);
+        f.r.release.Signal();
+        f.r.entered.Wait();
+        early=e.Read().inlineCommands!=0;
+        e.Category(3,1);
+        e.Update(players,token);
+        f.r.release.Signal();
+    });
+    e.SetInline(true);
+    producer.join();
+    const std::vector<Row> expected{{Call::Start,players,1000},{Call::Category,nullptr,1,0,1},
+        {Call::Category,nullptr,2,0,1},{Call::Pause,nullptr,1000,1},
+        {Call::Category,nullptr,3,0,1},{Call::Update,players,1000}};
+    const auto rows=f.r.Rows();
+    Check(!early && e.Inline() && rows==expected,"both park tails completed in order before return");
+    for (std::size_t i=0;i<rows.size();++i)
+        Check((rows[i].thread==GetCurrentThreadId())==(i>=2),"only the switcher executes the park tails");
+    const auto s=e.Read();
+    Check(s.threadCommands==3 && s.inlineCommands==4 && s.commands==7,"park counted on the worker");
+    e.SetInline(false);
+    e.Stop(token,true);
+    e.Drain();
+    const auto after=f.r.Rows();
+    Check(after.size()==expected.size()+1 && after.back()==Row(Call::StopNow,nullptr,1000) &&
+          after.back().thread==after.front().thread,"resume on the same worker without replay");
+}
+
+void InlineLifetime() {
+    Recorder r;
+    Engine e(Recorder::Table());
+    e.SetInline(true);
+    Check(!e.Inline() && e.Open(),"no park before open");
+    const auto t=e.Start(players);
+    e.SetInline(true);
+    const auto before=e.Read().commands;
+    e.SetInline(true);
+    Check(e.Inline() && e.Read().commands==before && e.Real(t)==1000,"park once after earlier start");
+    r.Time(1000,4321);
+    Check(e.TimeMs(t)==4321,"inline time on a carried token");
+    e.Drain();
+    Check(e.Read().commands==before && e.Read().drains==1,"inline drain needs no barrier");
+    r.End(1000);
+    e.Tick();
+    Check(!e.Playing(t) && e.TimeMs(t)==-1,"inline poll completes immediately");
+    e.Stop(t,false);
+    const auto next=e.Start(players);
+    Check(e.Playing(next) && e.Real(next)==1001,"inline start has a real id on return");
+    e.Close();
+    e.SetInline(true);
+    Check(!e.Inline() && !e.Playing(next) && !e.Open(),"inline close resumed and closed permanently");
+    const auto s=e.Read();
+    Check(s.threadCommands==3 && s.inlineCommands==3 && s.commands==6,"quit runs on resumed worker");
+}
+
+void InlineLocks() {
+    Fixture f;
+    auto& e=f.e;
+    e.SetInline(true);
+    f.r.Block(Call::Start);
+    Id token=kNoPlayback;
+    DWORD caller=0;
+    std::thread producer([&]{
+        caller=GetCurrentThreadId();
+        token=e.Start(players);
+    });
+    f.r.entered.Wait();
+    Check(EngineTest::InlineLocks(e),"inline CRI holds running and leaves queue available");
+    f.r.release.Signal();
+    e.Drain();
+    producer.join();
+    const auto rows=f.r.Rows();
+    Check(rows.size()==1 && rows.front().thread==caller && e.Real(token)==1000,"producer runs its own start");
+}
+
+enum class PlaybackMode { Thread,Inline,Switch };
+
+std::vector<Row> Replay(PlaybackMode mode) {
+    Fixture f;
+    auto& e=f.e;
+    unsigned seed=731;
+    const auto pick=[&](unsigned n) {
+        seed=seed*1664525u+1013904223u;
+        return (seed>>8)%n;
+    };
+    std::array<Id,24> tokens;
+    tokens.fill(kNoPlayback);
+    e.SetInline(mode==PlaybackMode::Inline);
+    unsigned switches=0,failed=0;
+    for (int group=0;group<1000;++group) {
+        const auto flip=pick(12);
+        for (unsigned i=0;i<12;++i) {
+            if (mode==PlaybackMode::Switch && i==flip) {
+                e.SetInline(!e.Inline());
+                Check(e.Inline()==(++switches%2==1),"random mode transition");
+            }
+            const auto index=pick(static_cast<unsigned>(tokens.size()));
+            auto& t=tokens[index];
+            auto* p=players+index%kPlayers;
+            const auto op=pick(6);
+            if (t==kNoPlayback) {
+                if (pick(9)==0) {
+                    e.Drain();
+                    f.r.FailNext();
+                    ++failed;
+                }
+                e.Reset(p);
+                e.Set(p,IntSet::kPriority,group);
+                e.SetCue(p,players,static_cast<int>(index));
+                t=e.Start(p);
+            } else if (op<2) {
+                e.Stop(t,op==1);
+                t=kNoPlayback;
+            } else if (op<4) {
+                e.Pause(t,op==3);
+            } else {
+                e.Set(p,FloatSet::kVolume,static_cast<float>(group));
+                e.Update(p,t);
+            }
+        }
+    }
+    for (auto t:tokens) e.Stop(t,true);
+    e.Drain();
+    const auto s=e.Read();
+    Check(failed && failed==s.startFailed,"random start failures exercised");
+    Check(s.commands==s.threadCommands+s.inlineCommands,"all submitted commands executed");
+    if (mode==PlaybackMode::Switch) Check(switches==1000 && s.inlineCommands>0,"one thousand switches");
+    if (mode==PlaybackMode::Thread) Check(!s.inlineCommands,"default run stays on worker");
+    auto rows=f.r.Rows();
+    if (mode!=PlaybackMode::Switch)
+        for (const auto& row:rows) Check((row.thread==GetCurrentThreadId())==(mode==PlaybackMode::Inline),
+                                       "CRI runs on the selected thread");
+    return rows;
+}
+
+void RandomOrder() {
+    const auto reference=Replay(PlaybackMode::Thread);
+    for (auto mode:{PlaybackMode::Inline,PlaybackMode::Switch}) {
+        const auto actual=Replay(mode);
+        Check(actual.size()==reference.size(),"random CRI call count");
+        for (std::size_t i=0;i<reference.size();++i)
+            Check(i<actual.size() && actual[i]==reference[i],"random CRI call and arguments");
+    }
+}
+
+void ConcurrentSwitch() {
+    Fixture f;
+    auto& e=f.e;
+    constexpr unsigned rounds=200,width=64;
+    Event go[2],done[2];
+    std::thread producers[2];
+    for (unsigned n=0;n<2;++n) producers[n]=std::thread([&,n]{
+        for (unsigned i=0;i<rounds;++i) {
+            go[n].Wait();
+            for (unsigned j=0;j<width;++j) e.Category(2*(i*width+j)+n,1);
+            done[n].Signal();
+        }
+    });
+    for (unsigned i=0;i<rounds;++i) {
+        for (auto& event:go) event.Signal();
+        e.SetInline(i%2==0);
+        for (auto& event:done) event.Wait();
+    }
+    for (auto& producer:producers) producer.join();
+    e.Drain();
+    const auto rows=f.r.Rows();
+    unsigned next[2]={0,1};
+    for (const auto& row:rows) {
+        auto& tag=next[row.a&1];
+        Check(row==Row(Call::Category,nullptr,tag,0,1),"producer sequence without gaps or duplicates");
+        tag+=2;
+    }
+    Check(rows.size()==2*rounds*width && next[0]==rows.size() && next[1]==rows.size()+1,"both producers complete");
+}
+
 }  // namespace
 
 int main() {
+    ParkBoundary();
+    InlineLifetime();
+    InlineLocks();
+    RandomOrder();
+    ConcurrentSwitch();
     Tokens();
     Order();
     Segments();

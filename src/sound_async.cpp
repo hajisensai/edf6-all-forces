@@ -1,5 +1,6 @@
 #include "sound_async.h"
 #include "sound_async_core.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
 #include "plugin_log.h"
@@ -107,7 +108,7 @@ SRWLOCK cueLock=SRWLOCK_INIT;
 
 int __fastcall CueInfoHook(void* acb,int cue,void* out) noexcept {
     const auto query=Native<int(__fastcall*)(void*,int,void*)>(0xFEE4A4);
-    if (!Active() || !acb || !out) return query(acb,cue,out);
+    if (!Active() || !acb || !out || engine->Inline()) return query(acb,cue,out);
 
     const auto key=(reinterpret_cast<std::uintptr_t>(acb)>>4) ^ (static_cast<unsigned>(cue)*0x9E3779B1u);
     auto& slot=cueCategories[key & (std::size(cueCategories)-1)];
@@ -160,7 +161,14 @@ Id __fastcall StartHook(void* p) noexcept {
 
 int __fastcall StatusHook(Id id) noexcept {
     if (!armed.load()) return Native<decltype(stockCri.statusLocked)>(0xFE24B8)(id);
-    return opened.load() && engine->Playing(id) ? 2 : 3;
+    if (!opened.load() || !engine->Playing(id)) return 3;
+    if (!engine->Inline()) return 2;
+    const auto real=engine->Real(id);
+    if (real==kNoPlayback) return engine->Playing(id) ? 2 : 3;
+    stockCri.lock();
+    const auto status=stockCri.statusLocked(real);
+    stockCri.unlock();
+    return status==3 ? 3 : 2;
 }
 void __fastcall UpdateHook(void* p,Id id) noexcept {
     if (!armed.load()) stockCri.update(p,id);
@@ -208,8 +216,16 @@ void __fastcall CloseHook(void* listeners) noexcept {
     Native<void(__fastcall*)(void*)>(0x7AEA00)(listeners);
 }
 void __fastcall FrameHook(void* system,float dt) noexcept {
+    const bool active=Active();
+    if (active) {
+        const bool on=Cfg().soundAsync==0;
+        if (engine->Inline()!=on) {
+            engine->SetInline(on);
+            if (engine->Inline()==on) Log("SOUNDASYNC mode=%s",on ? "inline" : "thread");
+        }
+    }
     Native<void(__fastcall*)(void*,float)>(0x7AF3E0)(system,dt);
-    if (Active()) engine->Tick();
+    if (active) engine->Tick();
 }
 
 // C++17 cannot convert function pointers to void* in a constant expression.
@@ -328,7 +344,8 @@ bool InstallSoundAsync() noexcept {
 void LogSoundAsync() noexcept {
     if (!armed.load()) return;
     const auto s=engine->Read();
-    Log("SOUNDASYNC commands=%llu batches=%llu starts=%llu failed=%llu exhausted=%llu drains=%llu most pending=%u live=%u",
-        s.commands,s.batches,s.starts,s.startFailed,s.exhausted,s.drains,s.mostPending,s.mostLive);
+    Log("SOUNDASYNC commands=%llu batches=%llu starts=%llu failed=%llu exhausted=%llu drains=%llu most pending=%u live=%u thread=%llu inline=%llu",
+        s.commands,s.batches,s.starts,s.startFailed,s.exhausted,s.drains,s.mostPending,s.mostLive,
+        s.threadCommands,s.inlineCommands);
 }
 }  // namespace crew

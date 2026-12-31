@@ -18,8 +18,7 @@ enum class IntSet : std::uint8_t { kVoicePool,kPitchMode,kGroup,kPriority,kStart
 enum class FloatSet : std::uint8_t { kPitch,kVolume,kPanAngle,kPanInterior,kCount };
 enum class BusSet : std::uint8_t { kLevel,kOffset,kCount };
 
-// The CRI entry points, called by the sound thread only, but for timeMs, which TimeMs calls on its caller's thread
-// (sound_async.cpp fills it with EDF.dll's, a test with its own).
+// Playback has one executor at a time. Time and inline status queries use CRI's own locking.
 struct CriTable {
     void(__fastcall* reset)(void* player);
     void(__fastcall* clear)(void* player);
@@ -44,6 +43,7 @@ struct CriTable {
 
 struct Stats {
     std::uint64_t commands,batches,starts,startFailed,exhausted,drains;
+    std::uint64_t threadCommands,inlineCommands;
     std::uint32_t mostPending,mostLive;
 };
 
@@ -57,6 +57,8 @@ public:
     bool Open() noexcept;                         // starts the thread once; false: it could not be made (nothing queued)
     void Close() noexcept;                        // everything queued has run, the thread has ended; idempotent
     void Drain() noexcept;                        // returns when everything queued before it has run
+    void SetInline(bool on) noexcept;             // game thread only, for measurement
+    bool Inline() const noexcept;
 
     // one shared player's calls, in the caller's order
     void Reset(void* player) noexcept;
