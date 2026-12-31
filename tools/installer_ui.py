@@ -29,7 +29,7 @@ import sys
 import tempfile
 import threading
 import traceback
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 import allforces_launch
 import compact_cpk
@@ -227,6 +227,14 @@ def _launch_update(exe: Path, env: dict[str, str], game: str | None = None, chan
     subprocess.Popen([str(exe), '--lang', lang()], cwd=exe.parent, env=child_env, creationflags=subprocess.CREATE_NEW_CONSOLE)
 
 
+class _FeedbackPreview(NamedTuple):
+    number: int
+    game: str
+    bundle: testhub.Feedback
+    crash: str  # the banner key only if its actual dump is in the displayed bundle
+    account: str
+
+
 class Api:
     """What the page calls (window.pywebview.api.<name>): public methods only; the state stays in _ names (pywebview
     exposes an object's public attributes to the page too). Each returns plain JSON; a failure is {'error': text}."""
@@ -239,7 +247,9 @@ class Api:
         self._env = env if env is not None else os.environ
         self._task: Task | None = None
         self._game: str | None = None
-        self._feedback: testhub.Feedback | None = None
+        self._feedback: _FeedbackPreview | None = None
+        self._preview_number = 0
+        self._feedback_lock = threading.Lock()
         self._window: Any = None
         self._maximized = False
         self._close_blocked = False
@@ -493,8 +503,9 @@ class Api:
             path = os.path.normpath(picked[0] if isinstance(picked, (list, tuple)) else picked)
             if not gamedir.is_game(path):
                 raise testhub.HubError(tr('这个目录里没有 EDF6.exe 和 Root.cpk', 'that folder has no EDF6.exe and Root.cpk'))
-            self._game = path
-            self._feedback = None
+            with self._feedback_lock:
+                self._game = path
+                self._feedback = None
             return {'game': path}
         return self._guard(go)
 
@@ -584,14 +595,19 @@ class Api:
 
     # ---- feedback
 
-    def feedback_prepare(self) -> dict[str, Any]:
-        """Gather what goes along (the logs zip, machine id, version, system); the page lists it before sending."""
+    def feedback_prepare(self, crash_key: str = '') -> dict[str, Any]:
+        """Replace the preview even on failure. Only the bundle shown to the player may be sent."""
         def go():
+            self._feedback = None
             game = self._game_dir()
             if not game:
                 raise testhub.HubError(tr('没有找到游戏目录：先点「选择游戏目录」', 'game folder not found: pick it first'))
+            crash = testhub.recent_crash(game) if crash_key else None
             fb = testhub.prepare_feedback(game, self._build)
-            self._feedback = fb
+            # A rejected/oversize dump may still appear in dumps.txt. Its
+            # name in that explanation does not constitute an attachment.
+            included = bool(crash and crash['key'] == crash_key and
+                            any(name == 'crash/' + crash['file'] and size > 0 for name, size in fb.entries))
             hub = testhub.saved_hub()
             account: dict[str, Any] | None = None
             if hub is not None:
@@ -602,10 +618,15 @@ class Api:
                                         if c.get('status') != 'closed']
                 except testhub.HubError as e:
                     account['error'] = str(e)
-            return {'game': game, 'machine': fb.machine, 'version': fb.version, 'client': fb.client,
+            self._preview_number += 1
+            self._feedback = _FeedbackPreview(self._preview_number, game, fb, crash_key if included else '',
+                                               hub.user if hub else '')
+            return {'preview': self._preview_number, 'included_crash': self._feedback.crash,
+                    'game': game, 'machine': fb.machine, 'version': fb.version, 'client': fb.client,
                     'logs_name': fb.logs_name, 'logs_size': len(fb.logs), 'entries': [list(e) for e in fb.entries],
                     'account': account, 'limits': {'shots': testhub.FEEDBACK_FILES - 1, 'shots_bytes': testhub.FEEDBACK_SHOTS}}
-        return self._guard(go)
+        with self._feedback_lock:
+            return self._guard(go)
 
     def feedback_add_screenshots(self, current: list | None = None) -> dict[str, Any]:
         """A file dialog for pictures; the picked ones added to `current`, all checked (count, kind, size)."""
@@ -629,37 +650,54 @@ class Api:
         checked = testhub.compress_screenshots(seen, self._shot_dir())
         return {'shots': [{'path': p, 'name': os.path.basename(p), 'size': s} for p, s in checked]}
 
-    def feedback_show_logs(self) -> dict[str, Any]:
+    def _shown_feedback(self, number: int) -> _FeedbackPreview:
+        preview = self._feedback
+        if not preview:
+            raise testhub.HubError(tr('先收集日志', 'collect the logs first'))
+        if number != preview.number or preview.game != self._game_dir():
+            raise testhub.HubError(tr('请重新收集日志并核对附件。', 'Recollect the logs and review the attachments.'))
+        return preview
+
+    def feedback_show_logs(self, preview: int) -> dict[str, Any]:
         """The logs zip written to a temporary folder and that folder opened: the player can look inside first."""
         def go():
-            if self._feedback is None:
-                raise testhub.HubError(tr('先收集日志', 'collect the logs first'))
+            with self._feedback_lock:
+                fb = self._shown_feedback(preview).bundle
             folder = tempfile.mkdtemp(prefix='edf6-feedback-')
-            path = os.path.join(folder, self._feedback.logs_name)
+            path = os.path.join(folder, fb.logs_name)
             with open(path, 'wb') as f:
-                f.write(self._feedback.logs)
+                f.write(fb.logs)
             os.startfile(folder)  # type: ignore[attr-defined]
             return {'path': path}
         return self._guard(go)
 
     def feedback_send(self, note: str, shots: list | None = None, as_tester: bool = False,
-                      case_id: Any = None, result: str = 'new') -> dict[str, Any]:
+                      case_id: Any = None, result: str = 'new', preview: int = 0) -> dict[str, Any]:
         def go():
-            fb = self._feedback
-            if fb is None:
-                raise testhub.HubError(tr('先收集日志', 'collect the logs first'))
+            shown = self._shown_feedback(preview)
+            fb = shown.bundle
             hub = testhub.saved_hub() if as_tester else None
             if as_tester and hub is None:
                 raise testhub.HubError(tr('还没有登录测试员账号', 'no tester account logged in'))
+            if as_tester and hub and shown.account != hub.user:
+                raise testhub.HubError(tr('请重新收集日志并核对附件。', 'Recollect the logs and review the attachments.'))
             res = result if result in {v[0] for v in testhub.RESULTS.values()} else 'new'
             cid = int(case_id) if str(case_id or '').isdigit() else None
             rid = testhub.send_feedback(fb, str(note or ''), [str(p) for p in (shots or [])], hub, cid, res)
-            crash = testhub.recent_crash(self._game_dir() or '')
-            if crash:
-                testhub.acknowledge_crash(crash['key'])
             self._feedback = None   # sent: the next feedback gathers fresh logs
+            if shown.crash:
+                # A newer crash during preview or upload still needs its own
+                # prompt. Never turn a completed send into another upload if
+                # the dump directory disappears during this last check.
+                try:
+                    current = testhub.recent_crash(shown.game)
+                    if current and current['key'] == shown.crash:
+                        testhub.acknowledge_crash(shown.crash)
+                except OSError:
+                    traceback.print_exc()
             return {'id': rid}
-        return self._guard(go)
+        with self._feedback_lock:
+            return self._guard(go)
 
     def account_login(self, user: str, password: str) -> dict[str, Any]:
         def go():

@@ -1276,19 +1276,109 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(got['limits']['shots'], testhub.FEEDBACK_FILES - 1)
 
         with patch.object(testhub, 'saved_hub', return_value=None):
-            self.assertIn('error', api.feedback_send('n', as_tester=True))
+            self.assertIn('error', api.feedback_send('n', as_tester=True, preview=got['preview']))
         with patch.object(testhub, 'saved_hub', side_effect=AssertionError('anonymous needs no account')), \
                 patch.object(testhub, 'send_feedback', return_value=77) as send:
-            self.assertEqual(api.feedback_send('说明', ['a.png'], False, '5', 'pass'), {'id': 77})
+            self.assertEqual(api.feedback_send('说明', ['a.png'], False, '5', 'pass', got['preview']), {'id': 77})
         self.assertEqual(send.call_args.args, (fb, '说明', ['a.png'], None, 5, 'pass'))
         self.assertIn('error', api.feedback_send('again'))                 # sent: the next one gathers fresh logs
 
-        api._feedback = fb
         hub = Hub()
+        with patch.object(testhub, 'prepare_feedback', return_value=fb), patch.object(testhub, 'saved_hub', return_value=hub):
+            another = api.feedback_prepare()
+        changed = Hub()
+        changed.user = 'someone-else'
+        with patch.object(testhub, 'saved_hub', return_value=changed), patch.object(testhub, 'send_feedback') as send:
+            self.assertIn('error', api.feedback_send('n', as_tester=True, preview=another['preview']))
+            send.assert_not_called()
         with patch.object(testhub, 'saved_hub', return_value=hub), \
                 patch.object(testhub, 'send_feedback', return_value=78) as send:
-            self.assertEqual(api.feedback_send('n', [], True, 'x; drop', 'rm -rf'), {'id': 78})
+            self.assertEqual(api.feedback_send('n', [], True, 'x; drop', 'rm -rf', another['preview']), {'id': 78})
         self.assertEqual(send.call_args.args, (fb, 'n', [], hub, None, 'new'))
+
+    def test_later_crash_not_acknowledged_by_an_old_report(self) -> None:
+        api = installer_ui.Api('v2', env={})
+        api._game = 'D:/Game'
+        old = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs-1750.zip', b'old', [('crew.log', 3)])
+        current = {'key': 'EDF6.exe.7.dmp:123', 'file': 'EDF6.exe.7.dmp'}
+        with patch.object(testhub, 'prepare_feedback', return_value=old), \
+                patch.object(testhub, 'saved_hub', return_value=None), \
+                patch.object(testhub, 'recent_crash', return_value=current), \
+                patch.object(testhub, 'acknowledge_crash') as ack, \
+                patch.object(testhub, 'send_feedback', return_value=191) as send:
+            preview = api.feedback_prepare()
+            self.assertEqual(api.feedback_send('vehicle', preview=preview['preview']), {'id': 191})
+            self.assertIs(send.call_args.args[0], old)
+            ack.assert_not_called()
+
+    def test_feedback_crash_replaces_old_bundle_and_only_sends_reviewed_bytes(self) -> None:
+        api = installer_ui.Api('v2', env={})
+        api._game = 'D:/Game'
+        old = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'old', [('crew.log', 3)])
+        crash = {'key': 'EDF6.exe.7.plugin.dmp:123', 'file': 'EDF6.exe.7.plugin.dmp'}
+        dump_name = 'crash/' + crash['file']
+        new = old._replace(logs=zip_bytes({dump_name: b'new'}), entries=[(dump_name, 3)])
+        with patch.object(testhub, 'prepare_feedback', side_effect=[old, new]) as collect, \
+                patch.object(testhub, 'saved_hub', return_value=None), \
+                patch.object(testhub, 'recent_crash', return_value=crash), \
+                patch.object(testhub, 'acknowledge_crash') as ack, \
+                patch.object(testhub, 'send_feedback', return_value=191) as send:
+            previous = api.feedback_prepare()
+            preview = api.feedback_prepare(crash['key'])
+            self.assertNotEqual(previous['preview'], preview['preview'])
+            self.assertEqual(preview['included_crash'], crash['key'])
+            self.assertIn('error', api.feedback_show_logs(previous['preview']))
+            self.assertIn('error', api.feedback_send('old tab', preview=previous['preview']))
+            self.assertIn('error', api.feedback_send('no preview'))
+            self.assertIn('error', api.feedback_send('failed', preview=-1))
+            send.assert_not_called()
+            ack.assert_not_called()
+            with tempfile.TemporaryDirectory() as folder, patch.object(installer_ui.tempfile, 'mkdtemp', return_value=folder), \
+                    patch.object(installer_ui.os, 'startfile', create=True):
+                displayed = api.feedback_show_logs(preview['preview'])
+                self.assertEqual(Path(displayed['path']).read_bytes(), new.logs)
+            self.assertEqual(api.feedback_send('vehicle', preview=preview['preview']), {'id': 191})
+            self.assertIs(send.call_args.args[0], new)
+            self.assertEqual(collect.call_count, 2)
+            ack.assert_called_once_with(crash['key'])
+
+    def test_crash_notice_survives_omitted_dump_or_changed_crash(self) -> None:
+        crash = {'key': 'EDF6.exe.7.dmp:111', 'file': 'EDF6.exe.7.dmp'}
+        newer = dict(crash, key='EDF6.exe.7.dmp:222')  # name reused
+        plain = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'zip', [('crash/dumps.txt', 33)])
+        dump = plain._replace(entries=[('crash/' + crash['file'], 14)])
+        big = plain._replace(entries=[('crash/' + crash['file'] + '.too-big.txt', 40)])
+        for bundle, before, after, included in ((plain, crash, crash, False), (big, crash, crash, False),
+                                                 (dump, newer, newer, False), (dump, crash, newer, True),
+                                                 (dump, crash, OSError('gone after sending'), True)):
+            with self.subTest(before=before, after=after), patch.object(testhub, 'prepare_feedback', return_value=bundle), \
+                    patch.object(testhub, 'saved_hub', return_value=None), \
+                    patch.object(testhub, 'recent_crash', side_effect=[before, after]), \
+                    patch.object(testhub, 'acknowledge_crash') as ack, contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(testhub, 'send_feedback', return_value=191):
+                api = installer_ui.Api('v2', env={})
+                api._game = 'D:/Game'
+                prepared = api.feedback_prepare(crash['key'])
+                self.assertEqual(bool(prepared['included_crash']), included)
+                self.assertEqual(api.feedback_send('report', preview=prepared['preview']), {'id': 191})
+                ack.assert_not_called()
+
+    def test_failed_feedback_refresh_forgets_old_archive_and_failed_send_does_not_ack(self) -> None:
+        api = installer_ui.Api('v2', env={})
+        api._game = 'D:/Game'
+        crash = {'key': 'EDF6.exe.7.dmp:123', 'file': 'EDF6.exe.7.dmp'}
+        fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'zip', [('crash/' + crash['file'], 14)])
+        with patch.object(testhub, 'prepare_feedback', side_effect=[fb, testhub.HubError('unreadable')]), \
+                patch.object(testhub, 'saved_hub', return_value=None), \
+                patch.object(testhub, 'recent_crash', return_value=crash), \
+                patch.object(testhub, 'acknowledge_crash') as ack, \
+                patch.object(testhub, 'send_feedback', side_effect=testhub.HubError('offline')) as send:
+            preview = api.feedback_prepare(crash['key'])['preview']
+            self.assertEqual(api.feedback_send('retry', preview=preview), {'error': 'offline'})
+            self.assertIn('error', api.feedback_prepare(crash['key']))
+            self.assertIn('error', api.feedback_send('stale', preview=preview))
+            send.assert_called_once()
+            ack.assert_not_called()
 
     def test_guard_turns_failures_into_errors(self) -> None:
         api = installer_ui.Api(env={})
