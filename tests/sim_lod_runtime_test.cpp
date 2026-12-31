@@ -394,6 +394,15 @@ void Loop(){
     VirtualFree(code,0,MEM_RELEASE);
 }
 
+void Origin(){
+    Actor a;
+    Warm(a);
+    CHECK(Used()==1 && view.valid && a.ctrl[3]==2);
+    const float offset[]={100,0,-50};
+    TellOriginShifted(offset);
+    CHECK(!Used() && !view.valid && a.ctrl[3]==1 && Period(a.o)==1);
+    Warm(a);
+}
 void Native(){
     const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
@@ -442,7 +451,7 @@ int main(int argc,char** argv){
     }
     config.enabled=config.simLod=config.objectUpdateMT=true;
     camera[10]=1.f;
-    Timing();Holds();Globals();Network();Identity();Foreign();Occupied();CatchUp();
+    Timing();Holds();Globals();Network();Identity();Foreign();Occupied();CatchUp();Origin();
     CHECK(!Used() && !stats.faults);
     delete[] rows;
     rows=nullptr;

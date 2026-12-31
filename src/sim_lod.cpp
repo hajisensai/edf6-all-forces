@@ -1,4 +1,5 @@
 #include "sim_lod.h"
+#include "origin_shift.h"
 #include "sim_lod_logic.h"
 #include "edf_layout.h"
 #include "layout.h"
@@ -21,6 +22,7 @@
 
 namespace crew::simlod {
 namespace {
+OriginShiftHook originShift([](const float*) noexcept {Reset();});
 struct Class {unsigned rva;Kind kind;};
 constexpr Class classes[]={
     {0x17C0BD0,Kind::humanoid},{0x17C1EF8,Kind::humanoid},{0x17C4D70,Kind::humanoid},
