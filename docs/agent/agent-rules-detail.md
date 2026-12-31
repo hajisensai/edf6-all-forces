@@ -47,10 +47,12 @@
 命令（先编 `perf_ruler` `rip_sampler` `EDF6Autopilot`，插件要用含 `src/perf_standard.cpp` 的版本）：
 
 - 同局 A/B：`python tools/perfrun.py bench:2000 --flip "ObjectUpdateMT=0" --stop "A.step>=0.5"`。`指标>=X` 指 B（`--flip` 那一侧）比 A 至少省 X 标准 ms，`A.指标>=X` 反过来，负数是「最多多花」。指标：`game step ai pre havok object camera draw render`。
-- 一局定案多项优化：`python tools/perfrun.py bench:1500 --rotate crowdPose=0.8 --rotate teamWake=0.25 ...`。插件自己在每个模拟步之间轮换（ini `StepAb`，`src/step_ab.h`）：每次只开一项、中间全关，各项一轮轮循环，场景变化对各项影响相同。成本是整个模拟步里游戏线程的 CPU 时间加等工作线程的时间。结果在 `rotation.md`：每项平均节省、95% 区间、对数、停止线和 过 / 不过 / 不明确；忙碌暂停碰到的段连同它所在的对一起剔除，后面的轮次补上。`uncounted` 是墙钟里没算进成本的部分，它在开和关之间差得多就说明有等待漏计。新项的接法写在 `src/step_ab.h` 开头。
+- 一局定案多项优化：`python tools/perfrun.py bench:1500 --rotate crowdPose=0.8 --rotate teamWake=0.25 ...`。插件自己在每个模拟步之间轮换（ini `StepAb`，`src/step_ab.h`）：每次只开一项、中间全关，各项一轮轮循环，场景变化对各项影响相同。成本是整个模拟步里游戏线程的 CPU 时间加等工作线程的时间。结果在 `rotation.md`：每项平均节省、95% 区间、对数、停止线和 过 / 不过 / 不明确；忙碌暂停碰到的段连同它所在的对一起剔除，后面的轮次补上。`uncounted` 是墙钟里没算进成本的部分，它在开和关之间差得多就说明有等待漏计。`sound` 的开销大半在步末之后、每帧一次，另计一段（`stepab::FrameWork`），停止线按「整步节省 + 帧内节省折到每步」判。敌人数没保持住、按键没执行、运行失败的局不算数。新项的接法写在 `src/step_ab.h` 开头。
 - 单个版本的上限：`--stop "game<=6.25"`。
 - 两份 DLL：各测一局，再 `python tools/perf_standard.py compare ID_A ID_B --stop "pre>=0.3"`。已有的局重新判：`perf_standard.py judge 输出目录 --stop ...`；查结果：`list` / `show ID`。
-- 同一 DLL、AutoTurret、场景、ini、标尺测过就直接打印旧结果，不开游戏；要重跑写 `--again "原因"`。结果在 `%APPDATA%\EDF6AllForces\perf-results.jsonl`，标准状态在同目录 `ruler-standard.json`（首次自动建立，换 CPU 或标尺版本自动重建）。
+- 同一 DLL、AutoTurret、场景、ini、标尺测过就直接打印旧结果，不开游戏；要重跑写 `--again "原因"`。结果在 `%APPDATA%\EDF6AllForces\perf-results.jsonl`，标准状态在同目录 `ruler-standard.json`（首次自动建立，换 CPU 或标尺版本自动重建）。键按本次真正生效的 ini 算（全局、场景 `ini=`、D3DCalls 模式，同键后者为准），在拿到租约、挂好安装之后才算。`--out` 指向非空目录会拒绝。
+- 不算数的段：敌人数没保持住、按键没执行、出错、整局运行失败。单个版本不出结论，A/B 整对剔除，剩下不够就是 UNCLEAR，报告写原因。渲染线程没采到（周期为 0 或没有自己的标尺读数）时 render / process 不出数、停止线判 UNCLEAR，游戏线程各项照常。
+- 只在启动时读的键（`tools/perfrun.py` 的 `FIXED`，含 `FrameD3D12`、`NativePresent12` 等渲染后端）不能 `--flip`，各开一局再 compare。
 
 怎么算：
 
@@ -72,7 +74,7 @@
 
 - 停止线只涉及游戏线程时不看显卡，因为显卡忙不改变游戏线程的 CPU 时间。视频编码引擎不算。
 - `--flip`：暂停落在哪一对里，那一对 A、B 整对重采，之前的对保留。所以两边秒数总是相等，也总是紧挨着；钢铁洪流这类越打越重的场景，等待期间的变化不会算到某一边。重采扔掉的时间也计入 `--busy-wait`，忽忙忽闲也不会拖过上限。
-- 单个版本：已采的秒保留，时钟停走，恢复后接着采满。恢复后的秒是战局更晚的时刻，报告会注明。墙钟报表只用最长的一段连续采样。
+- 单个版本：已采的秒保留，时钟停走，恢复后接着采满。恢复后的秒是战局更晚的时刻，报告会注明。墙钟报表、`combined_bench` 的 90 / 160 / 170 帧预算只用干净时间最长的那一段，截到负载开始为止。
 - 暂停时不降低游戏负载：降帧率上限只减少绘制，模拟步数不变，场景照样往前走，还要多改一次 ini；暂停菜单能不能冻结场景没有实测过。
 
 误差（2026-12-31，9800X3D，测时别的程序已占 14 到 15 个核；`python tools/perf_ruler_trial.py drift`，假游戏，各阶段里最差的一个相对第一种状态的漂移）：

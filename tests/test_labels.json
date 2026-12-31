@@ -12071,6 +12071,7 @@
   "step_ab_report": {
    "labels": [
     "plugin-core",
+    "plugin-native",
     "pylib-model",
     "test-data",
     "testrange",

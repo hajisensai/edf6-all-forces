@@ -30,6 +30,7 @@ import inspect
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -902,8 +903,24 @@ def ini_option() -> None:
         check(False, '--flip D3DCalls must be refused')
     _, o = perfrun.options(['stress:1', '--ini', 'HavokMultithread=1', '--ini', 'Debug=0', '--dll', 'installed'])
     check(o['ini'] == ['HavokMultithread=1', 'Debug=0'], '--ini repeats, in order')
-    check("ini=('Debug=1', 'PerfProbe=1', *opts['ini'])" in inspect.getsource(perfrun.one_run),
-          '--ini reaches drive.run after Debug=1 and PerfProbe=1')
+    check(perfrun.launch_settings(o) == (('Debug=1', 'PerfProbe=1', 'HavokMultithread=1', 'Debug=0'), 0) and
+          'ini=settings,' in inspect.getsource(perfrun.one_run), '--ini reaches drive.run after Debug=1 and PerfProbe=1')
+    # What is read once in a launch cannot be flipped in it: by the ini's own words, and what gpufx.cpp installs only when it is on.
+    import config_keys
+    with open(os.path.join(ROOT, 'src', 'gpufx', 'gpufx.cpp'), encoding='utf-8') as f:
+        gpufx = f.read()
+    start = gpufx.index('if(Cfg().enabled && Cfg().nativePlant12)')
+    install = gpufx[start:gpufx.index('InstallTrails()', start)]
+    fields = {k.field: k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key)}
+    once = {fields[m] for m in re.findall(r'Cfg\(\)\.(native\w+12)', install)} | \
+        {k.name for k in config_keys.KEYS if isinstance(k, config_keys.Key) and re.search('启动时读取|改后要重启游戏', ''.join(k.ini or ()))} | {'FrameD3D12', 'NativePresent12'}
+    check(len(once) >= 20 and once <= perfrun.FIXED, f'fixed in a launch: {sorted(once - perfrun.FIXED)}')
+    for name in ('FrameD3D12', 'NativePresent12', 'NativePost12'):
+        try:
+            perfrun.options(['stress:1', '--dll', 'installed', '--flip', name + '=1'])
+            check(False, f'--flip {name} must be refused')
+        except SystemExit as exc:
+            check('separate launch' in str(exc), f'--flip {name}: a launch each')
     try:
         perfrun.options(['stress:1', '--ini', 'HavokMultithread'])
         check(False, '--ini without = refused')
@@ -2038,11 +2055,13 @@ def rotation_run() -> None:
         with contextlib.redirect_stdout(io.StringIO()) as said:
             code = perfrun.rotation(d, {'busy': busy, 'population': {'want': 1500, 'mean': 1200, 'held': False}}, o['rotate'])
         text = said.getvalue()
-        check(code == 1 and 'pairs 12, 停止线 0.8: 过' in text and '停止线 0.25: 不过' in text and '(1 in a busy pause)' in text and
+        check(code == 1 and text.startswith('本局判定作废') and 'pairs 12, 停止线 0.8: 过' in text and '停止线 0.25: 不过' in text and '(1 in a busy pause)' in text and
               'mean 1200 of 1500' in text and 'Sampling paused 1 times' in text, 'the verdicts, without the busy segment: ' + text)
         with contextlib.redirect_stdout(io.StringIO()):
             check(perfrun.rotation(d, {'error': 'x'}, {'crowdPose': 0.8}) == 1, 'a failed run is no pass')
             check(perfrun.rotation(d, {}, {'crowdPose': 0.8}) == 0, 'every line passed')
+            held = {'want': 1500, 'mean': 1200, 'held': False}
+            check(perfrun.rotation(d, {'population': held}, {'crowdPose': 0.8}) == 1, 'the same over fewer enemies than asked: no pass')
 
 
 busy_gate.probe_of = lambda *_: busy_gate.Load   # this machine's own load is not these tests' (tests/busy_gate_test.py)

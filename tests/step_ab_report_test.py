@@ -104,6 +104,9 @@ def lost(path):
         bad[10] = bad[10].replace(was, now)   # an off segment between a teamWake and a crowdPose one
         text = run(path, bad, 0, 'crowdPose=1', 'teamWake=1')
         check('1 not used (0 in' in text and text.count('pairs 12') == 1 and text.count('pairs 13') == 1)
+    # Two rows gone from the log: the off segment after them is no neighbour of the item before them.
+    text = run(path, rows[:10] + rows[12:], 0, 'crowdPose=1', 'teamWake=1')
+    check('crowdPose: saves 1.0000 95% [1.0000, 1.0000] pairs 12' in text and 'teamWake: saves 1.0000 95% [1.0000, 1.0000] pairs 13' in text)
     # Busy from 1041.5 to 1043: segment 10 (1040..1044), its cost off the scale. Nothing of it stays.
     busy = rows.copy()
     busy[10] = re.sub(r'cost=[\d.]+', 'cost=90.0', busy[10])
