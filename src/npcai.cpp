@@ -6281,6 +6281,7 @@ void SeatInputs(unitstep::AddInput add) noexcept {
 bool GuardSeat(unsigned i,bool arm) noexcept { return seatReplies[i].Guard(arm); }
 void InstallSeats() noexcept {
     if(!unitstep::Add({"seats",BeginSeats,PrepareItem,DiscardSeat,SeatInputs,GuardSeat}))Log("UNITSTEP seats off");
+    else Log("UNITSTEP seats installed");
 }
 bool LivePick(const void* obj) noexcept {
     return stepobj::Trusted(obj) && !static_cast<const unsigned char*>(obj)[kDead];

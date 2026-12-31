@@ -79,7 +79,7 @@ constexpr Side SideOf(std::uint32_t steps,unsigned seconds) noexcept {
     if(!seconds)return {true,true,0};
     const unsigned length=(seconds>60 ? 60 : seconds)*60;
     const unsigned segment=steps/length;
-    return {(segment&1)!=0,steps%length>=kSettleSteps,segment};
+    return {((segment+1)&2)!=0,steps%length>=kSettleSteps,segment};
 }
 struct Segment {
     unsigned index,steps; bool split;

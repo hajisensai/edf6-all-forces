@@ -1,5 +1,6 @@
 #include "unit_step.h"
 #include "unit_stats.h"
+#include "unit_stats_logic.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "edf/memory.h"
@@ -24,7 +25,17 @@ Counts counts{};
 long long started=0;
 double tickMs=0;
 unsigned rotation=0;
+unsigned statsSeconds=0;
+std::uint32_t statsBase=0;
 OriginShiftHook shift([](const float*) noexcept { Reset(); });
+
+void ConfigureStats(unsigned seconds) noexcept {
+    if(statsSeconds==seconds)return;
+    unitstats::Reset();
+    statsSeconds=seconds;
+    if(seconds && seconds*60<=unitstats::kWarm)
+        Log("UNITSTATS off: UnitStats=%u s, warm-up=%u s",seconds,unitstats::kWarm/60);
+}
 
 long long Tick() noexcept {
     LARGE_INTEGER t;
@@ -109,8 +120,14 @@ __declspec(noinline) void __fastcall StepLists(void* system) noexcept {
         if(start)Print();
         Clear(side.segment,on);
     }
-    if(Cfg().unitStats)unitstats::Step(now,side.segment,on,seconds ? (now-base)%(seconds*60) : now-base,seconds*60);
-    else if(unitstats::active)unitstats::Reset();
+    ConfigureStats(static_cast<unsigned>(Cfg().unitStats));
+    const unsigned length=statsSeconds*60;
+    if(length>unitstats::kWarm) {
+        if(!unitstats::active)statsBase=now;
+        const auto elapsed=now-statsBase;
+        // Statistics own their clock. Only the actual SideOf rotation decides which side ran.
+        unitstats::Step(now,elapsed/length,on,elapsed%length,length);
+    }
     if(side.counted)started=start;
     if(!on || disabled)return;
     wanted=true;
@@ -190,6 +207,8 @@ bool Install() noexcept {
     QueryPerformanceFrequency(&hz);
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
     installed=true;
+    Log("UNITSTEP installed");
+    ConfigureStats(static_cast<unsigned>(Cfg().unitStats));
     return true;
 }
 } // namespace crew::unitstep

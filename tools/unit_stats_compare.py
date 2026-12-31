@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 import random
 
@@ -58,10 +59,11 @@ def analyze(lines):
     pairs = list(paired(lines))
     print(f"相邻完整配对 {len(pairs)} 组，均已舍去前 5 秒")
     failed = False
+    limits = []
     for side, label in (("F", "我方"), ("E", "敌方")):
         for name, numerator, denominator, scale in (
                 ("每秒伤害", "dmg"+side, "steps", 60),
-                ("每单位秒命中数", "hits"+side, "units"+side, 60),
+                ("每单位秒命中数（含友伤和打建筑）", "hits"+side, "units"+side, 60),
                 ("每分钟击杀", "kills"+side, "steps", 3600)):
             values = [(a[numerator]*scale/a[denominator], b[numerator]*scale/b[denominator])
                       for a, b in pairs if all(r[numerator] and r[denominator] for r in (a, b))]
@@ -73,8 +75,7 @@ def analyze(lines):
             changed = high < 0.8 or low > 1.25
             failed |= changed
             note = " 有明显变化" if changed else ""
-            if low < 0.8 <= high or low <= 1.25 < high or len(values) == 1:
-                note += " 只能排除大变化"
+            limits.append(f"{label}{name} 样本 {len(values)} 对，只能排除大于 {(high-low)/2:.2%} 的变化")
             if skipped:
                 note += f" 无样本跳过 {skipped} 组"
             print(f"{label}{name} 新/旧 {point:.4f}，90% 区间 [{low:.4f}, {high:.4f}]，"
@@ -82,10 +83,13 @@ def analyze(lines):
     for name in ("below", "stuck"):
         stock = sum(a[name] for a, _ in pairs)
         split = sum(b[name] for _, b in pairs)
-        failed |= split - stock >= 3
+        failed |= split - stock >= max(3, 2*math.sqrt(split+stock))
         print(f"{name} 旧 {stock} 新 {split} 差 {split-stock:+d}" if pairs else f"{name} 无样本")
     if failed:
         print("有明显变化")
+    else:
+        for limit in limits:
+            print(limit)
     return int(failed)
 
 

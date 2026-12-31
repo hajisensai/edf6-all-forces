@@ -62,12 +62,13 @@ int main() {
         CHECK(RowsFor(items,workers)==(n<2 ? 0u : n));
     }
     const std::uint32_t base=0xffffff00u;
-    for(unsigned i=0;i<2400;++i) {
+    constexpr bool expected[]={false,true,true,false,false,true,true,false};
+    for(unsigned i=0;i<4800;++i) {
         const std::uint32_t step=base+i;
         auto s=SideOf(step-base,0);
         CHECK(s.split && s.counted && s.segment==0);
         s=SideOf(step-base,10);
-        CHECK(s.segment==i/600 && s.split==bool((i/600)%2) && s.counted==(i%600>=60));
+        CHECK(s.segment==i/600 && s.split==expected[i/600] && s.counted==(i%600>=60));
     }
     CHECK(SideOf(3600,61).split);
     for(unsigned n:{1u,4u,8u}){Dispatch(n,false,0);Dispatch(n,true,0);}

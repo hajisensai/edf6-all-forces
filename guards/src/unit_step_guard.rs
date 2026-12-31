@@ -17,6 +17,7 @@ pub fn run(repo: &Repo) -> Res {
         (READS[3], "void Prepare("), (READS[3], "void __fastcall Collect("), (READS[4], "void PrepareItem("),
         (READS[3], "bool Pose("), (READS[3], "void InitHit("), (READS[3], "__m128 Transform("),
         (READS[3], "void Matrix("), (READS[3], "void* Body("),
+        (READS[3], "const void* BodyShape("), (READS[3], "const void* BodyEntry("),
     ] {
         repo.expect(worker(repo.src(file)?.body(name)), format!("{file} {name} missing or unsafe"));
     }

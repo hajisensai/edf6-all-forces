@@ -124,6 +124,7 @@ bool InstallWheelProbe() noexcept {
             reinterpret_cast<CastFn>(image+calls[2].target),nullptr};
     const auto failed=InstallChecked(image,VerifyObjectQueryGate,Redirect);
     if(failed){Log("WHEELPROBE REFUSED %X",failed);return false;}
+    Log("WHEELPROBE installed");
     return true;
 }
 void ResetWheelProbe() noexcept {

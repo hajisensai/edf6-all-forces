@@ -586,7 +586,7 @@
     bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
     bool unitDecideMT=true;
     int unitStepRotate=0;
-    bool unitStats=false;
+    int unitStats=0;
     int unitStepAudit=0;
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/re/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
@@ -1267,7 +1267,7 @@
     n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
     n.unitDecideMT=ReadBool(L"UnitDecideMT",n.unitDecideMT);
     n.unitStepRotate=ReadInt(L"UnitStepRotate",static_cast<DWORD>(n.unitStepRotate));
-    n.unitStats=ReadBool(L"UnitStats",n.unitStats);
+    n.unitStats=ReadInt(L"UnitStats",static_cast<DWORD>(n.unitStats));
     n.unitStepAudit=ReadInt(L"UnitStepAudit",static_cast<DWORD>(n.unitStepAudit));
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
     n.npcEngageShare=ReadFloat(L"NpcEngageShare",n.npcEngageShare);
@@ -1699,6 +1699,7 @@
     n.npcParallelThink=static_cast<int>(FixInt("NpcParallelThink",n.npcParallelThink,0,1));
     Fix("NpcGoalLeash",n.npcGoalLeash,0.0f,1000.0f);
     n.unitStepRotate=static_cast<int>(FixInt("UnitStepRotate",n.unitStepRotate,0,60));
+    n.unitStats=static_cast<int>(FixInt("UnitStats",n.unitStats,0,60));
     n.unitStepAudit=static_cast<int>(FixInt("UnitStepAudit",n.unitStepAudit,0,1));
     Fix("NpcEngageShare",n.npcEngageShare,0.2f,1.0f);
     Fix("NpcDangerRange",n.npcDangerRange,2.0f,100.0f);
