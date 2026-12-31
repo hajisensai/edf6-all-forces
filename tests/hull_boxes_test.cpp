@@ -66,30 +66,62 @@ HullBox Original(const Box& box,const void* owner) {
     return {{box.lo[0],box.lo[1],box.lo[2]},{box.hi[0],box.hi[1],box.hi[2]},owner};
 }
 
+template<class Tracking>
+void SwitchingTurns(int steps,Tracking tracking) {
+    std::uint8_t sweep=0,cursor=0;
+    int lastClose=-1,lastOuter[6]={-1,-1,-1,-1,-1,-1};
+    const int order[]={0,2,1,3,4,5};   // two reaches then four envelopes in lastOuter
+    int issued=0;
+    for(int i=0;i<steps;++i) {
+        const bool tracked=tracking(i);
+        const auto t=crew::jetscan::Next(sweep,cursor,tracked,true);
+        Check(t.close==(tracked || i%2==0),"switching close cadence",i);
+        Check((t.reach>=0)+(t.envelope>=0)==(tracked || i%2!=0),"switching outer count",i);
+        if(t.close)lastClose=i;
+        if(t.reach>=0 || t.envelope>=0) {
+            const int slot=t.reach>=0 ? t.reach : 2+t.envelope;
+            Check(slot==order[issued%6],"outer order across tracking changes",i);
+            if(slot<6)lastOuter[slot]=i;
+            ++issued;
+        }
+        Check(i-lastClose<2,"close in last two steps",i);
+        for(int last:lastOuter)Check(i-last<12,"outer in last twelve steps",i);
+    }
+}
+
 void ScanTurns() {
     using namespace crew::jetscan;
     for(bool tracked:{false,true}) {
         int close=0,reach[2]{},envelope[4]{};
-        unsigned sweep=0;
+        std::uint8_t sweep=0,cursor=0;
         for(int i=0;i<(tracked ? 6 : 12);++i) {
-            const Turn t=TurnAt(sweep,tracked,true);
+            const Turn t=Next(sweep,cursor,tracked,true);
             Check(t.close==(tracked || i%2==0),"close cadence",i);
             Check(t.close+(t.reach>=0)+(t.envelope>=0)==(tracked ? 2 : 1),"segments per turn",i);
             Check(t.reach>=-1 && t.reach<2 && t.envelope>=-1 && t.envelope<4,"slot range",i);
             if(t.close)++close;
             if(t.reach>=0 && t.reach<2)++reach[t.reach];
             if(t.envelope>=0 && t.envelope<4)++envelope[t.envelope];
-            sweep=Next(sweep,true);
         }
         Check(close==6,"six close scans");
         for(int n:reach)Check(n==1,"reach once");
         for(int n:envelope)Check(n==1,"envelope once");
         for(int i=0;i<256;++i) {
-            const Turn t=TurnAt(i,tracked,false);
+            sweep=static_cast<std::uint8_t>(i);
+            cursor=5;
+            const Turn t=Next(sweep,cursor,tracked,false);
             Check(t.close && t.reach==i%2 && t.envelope==i%4,"old cadence",i);
-            Check(Next(i,false)==(i+1)%256 && Next(i,true)==(i+1)%12,"sweep wrap",i);
+            Check(sweep==(i+1)%256 && cursor==5,"old sweep wrap",i);
+            sweep=static_cast<std::uint8_t>(i);
+            Next(sweep,cursor,tracked,true);
+            Check(sweep==(i+1)%12,"spread sweep wrap",i);
         }
     }
+    SwitchingTurns(36,[](int i){return i>=4 && i<10;});
+    SwitchingTurns(120,[](int i){return i%12>=2 && i%12<=6;});
+    SwitchingTurns(120,[](int i){return i%12>=3 && i%12<=6;}); // acquired during step 2
+    std::mt19937 rng(0x512345u);
+    SwitchingTurns(200000,[&](int){return (rng()&1)!=0;});
 }
 
 void ReplaceBoxes() {

@@ -31,6 +31,8 @@ bool Install() noexcept {
         Log("STEPAB REFUSED: 0x%X not the stock call, nothing is measured",kStepCall);
         return false;
     }
+    // Aircraft also use Slot5Work when object workers are disabled.
+    Ready(Item::slot5,&Config::slot5Work);
     Log("STEPAB installed: whole steps from 0x%X",kStepCall);
     return true;
 }

@@ -462,7 +462,8 @@ struct Motion {
     float bank;              // a cruising carrier's bank (rad, + into a turn the x->z way round; Cruise)
     float along;             // ...its eased acceleration along its track (m/s^2; Cruise)
     ULONGLONG thrustLogAt;   // Thrusters' last log
-    std::uint8_t sweep;      // Ahead's next stretch of its track
+    std::uint8_t sweep;      // Ahead's close cadence (low bit), or RotorAvoid's step
+    std::uint8_t outer;      // Ahead's next distant or envelope stretch
     float obstTop,obstAt[3]; // the highest thing Ahead found on its track: its top, where its face was hit
     float obstBox[6];        // full 3D world AABB [min x,y,z, max x,y,z] when obstHasBox is set (origin-shifted)
     const void* obstOwner;   // owner identity of the tracked hull obstacle (never dereferenced)

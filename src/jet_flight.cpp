@@ -911,7 +911,7 @@ void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     }
     if(!moving)return;
     const bool spread=Cfg().slot5Work && stepab::On(stepab::Item::slot5);
-    const auto turn=jetscan::TurnAt(mo.sweep,mo.obstUntil!=0,spread);
+    const auto turn=jetscan::Next(mo.sweep,mo.outer,mo.obstUntil!=0,spread);
     const void* ignoreTarget=IntentionalObstacleTarget(j);
     const float span=Clamp(kReact+RollToLift(j)/k.roll+s/(k.maxG*kG)+1.2f,kSweepMin,kSweepMax);
 
@@ -942,7 +942,6 @@ void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
         along(t0,t1);
     }
     if(turn.envelope>=0)envelope(turn.envelope);
-    mo.sweep=jetscan::Next(mo.sweep,spread);
 
     // For static point-only buildings, pick a turn side once it becomes unclimbable.
     if(mo.obstUntil && !mo.obstHasBox && !mo.obstSide && Unclimbable(j,mo.obstTop+kMinAlt-pos[1],HorizDist(pos,mo.obstAt)))

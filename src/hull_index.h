@@ -105,6 +105,7 @@ public:
         scanned=w.count;
     }
 
+    // A body growing in an existing slot may enter up to 7 steps late, acceptable with 1.2-3.5 s of forward probing.
     bool Refresh(const Bodies& w) noexcept {
         if(scanned>w.count)return false;
         const Properties props(w.props);

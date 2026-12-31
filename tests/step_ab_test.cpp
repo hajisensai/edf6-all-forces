@@ -1,4 +1,5 @@
 #include "../src/step_ab.cpp"
+#include "../src/step_ab_hooks.cpp"
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -9,7 +10,17 @@
 #include <thread>
 #include <vector>
 
+namespace edf {
+bool redirectOk=false;
+bool RedirectCall(unsigned char*,void*,void*,bool& changed,Claim,const char*) noexcept {
+    changed=redirectOk;
+    return redirectOk;
+}
+}
+
 namespace crew {
+unsigned char* image=nullptr;
+bool idleslot::Installed() noexcept {return true;}
 Config settings{};
 std::vector<std::string> lines;
 const Config& Cfg() noexcept {return settings;}
@@ -251,6 +262,26 @@ void Units() {
     Reset();
 }
 
+void Slot5WithoutObjectWorkers() {
+    static unsigned char sites[kStepCall+5]{};
+    image=sites;
+    settings.objectUpdateMT=0;
+    settings.livePerf=false;
+    settings.slot5Work=true;
+    settings.stepAb=Bit(Item::slot5);
+    CHECK(!Install() && !(ready.load()&Bit(Item::slot5)));
+    edf::redirectOk=true;
+    CHECK(Install() && !(ready.load()&Bit(Item::commitFold)));
+    Step(0);
+    CHECK(mask==Bit(Item::slot5) && !On(Item::slot5));
+    Step(kKinds[static_cast<unsigned>(Item::slot5)].settle+kCountedSteps);
+    CHECK(mask==Bit(Item::slot5) && On(Item::slot5));
+    settings.slot5Work=false;
+    Step(500);
+    CHECK(!mask && Said(lines.back(),"slot5: LEFT OUT, its own switch is off"));
+    Reset();
+}
+
 int Run() {
     CHECK(TurnOf(12345,0).on==-1 && !TurnOf(12345,0).counted);
     Rotation({Item::crowdPose});
@@ -268,6 +299,7 @@ int Run() {
     Frames();
     Switches();
     Units();
+    Slot5WithoutObjectWorkers();
     std::printf("step_ab: %u assertions\n",checks);
     return 0;
 }

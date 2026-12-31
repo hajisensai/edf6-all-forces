@@ -339,7 +339,6 @@ bool InstallObjectUpdateMultithread() noexcept {
     }
     Log("OBJMT ordered synchronous vehicle=%d fortress=%d",vehicleSync,fortressSync);
     stepab::Ready(stepab::Item::commitFold,&Config::objectCommitFold);
-    stepab::Ready(stepab::Item::slot5,&Config::slot5Work);
     Log("OBJMT installed: %u worker threads, %u gates, InsectBase %s, HumanBase %s%s",engine.threadCount,gates,insect ? "async" : "sync",
         human ? "async" : "sync",engine.shadowEvery ? ", shadow compare every 64th" : "");
     return installed;
