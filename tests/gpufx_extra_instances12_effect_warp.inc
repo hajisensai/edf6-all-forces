@@ -127,9 +127,57 @@ struct QuadFixture : Fixture {
         }
         return true;
     }
+    bool Budget() {
+        const auto make=[&](UINT word,ID3D11ShaderResourceView** view) {
+            D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=4096;d.MipLevels=13;d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_BC1_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA levels[13]{};
+            std::vector<UINT> blocks[13];
+            for(UINT i=0;i<13;++i) {
+                const UINT n=(std::max)(1u,1024u>>i);
+                blocks[i].resize(n*n*2);
+                for(UINT j=0;j<n*n;++j)blocks[i][2*j]=word;
+                levels[i]={blocks[i].data(),n*8,n*n*8};
+            }
+            ComPtr<ID3D11Texture2D> texture;
+            HR(device->CreateTexture2D(&d,levels,&texture));
+            HR(device->CreateShaderResourceView(texture.Get(),nullptr,view));
+            return true;
+        };
+        ComPtr<ID3D11ShaderResourceView> A,B;
+        CHECK(make(0x0000ffe0,&A) && make(0x0000f81f,&B));
+        Bytes a,b,live,depth;
+        const auto bind=[&](ID3D11ShaderResourceView* view) {
+            ClearQuad();dc->PSSetShaderResources(0,1,&view);
+        };
+        bind(A.Get());dc->DrawIndexedInstanced(6,1,0,0,0);CHECK(ReadQuad(a,depth));
+        bind(B.Get());dc->DrawIndexedInstanced(6,1,0,0,0);CHECK(ReadQuad(b,depth));
+        CHECK(a!=b);
+        effect::Pass budgetPass;effect::Result result;
+        const auto step=[&](ID3D11ShaderResourceView* view,const Bytes& baseline,bool proof) {
+            bind(view);
+            CHECK(budgetPass.Take(dc.Get(),6,1,true,result));
+            const auto& e=result.packet;
+            CHECK(proof?(e.proof && e.qualified):(e.published && !e.proof));
+            CHECK(ReadQuad(live,depth) && live==baseline);
+            return true;
+        };
+        CHECK(step(A.Get(),a,true));
+        CHECK(step(B.Get(),b,true));
+        CHECK(step(A.Get(),a,true));
+        CHECK(step(A.Get(),a,false));
+        CHECK(step(B.Get(),b,false));
+        bind(tex.Get());
+        for(UINT i=0;i<1000;++i) {
+            if(budgetPass.TryRetire(dc.Get()))return true;
+            Sleep(1);
+        }
+        return false;
+    }
     bool Test() {
         Bytes before,baseline,single,trial,depth,afterZ;
         ClearQuad();CHECK(ReadQuad(before,depth));
+        CHECK(Budget());
         dc->DrawIndexedInstanced(6,2,0,0,0);CHECK(ReadQuad(baseline,afterZ) && depth==afterZ && before!=baseline);
         ClearQuad();dc->DrawIndexedInstanced(6,1,0,0,0);CHECK(ReadQuad(single,afterZ) && before!=single && single!=baseline);
         ClearQuad();

@@ -9,6 +9,7 @@ struct Images {
     ComPtr<ID3D12GraphicsCommandList> list;
     std::vector<Image> images;
     UINT64 textureBytes=0;
+    bool imagesFull=false;
     bool Fence(ComPtr<ID3D12Fence>& gpu,ComPtr<ID3D11Fence>& cpu,Evidence& e) noexcept {
         HANDLE handle=nullptr;
         INSTANCE_HR(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&gpu)),"fence");
@@ -78,6 +79,7 @@ struct Images {
         return true;
     }
     bool PrepareImage(Material& m,ImageKind kind,Evidence& e) {
+        imagesFull=false;
         ComPtr<ID3D11Resource> src11;m.view->GetResource(&src11);
         ComPtr<ID3D11Texture2D> source;
         INSTANCE_HR(src11.As(&source),"sampled texture");
@@ -122,7 +124,11 @@ struct Images {
             }
             const UINT64 allowance=UINT64(link.Width)*link.Height*link.ArraySize*
                 (a.block==DXGI_FORMAT_UNKNOWN ? (kind==ImageKind::Shadow?4u:16u) : 48u);
-            if(allowance>UINT64(192)*1024*1024-textureBytes)return Fail(e,"texture allocation budget");
+            const auto fit=extra_instances12::FitImage(textureBytes,allowance);
+            if(fit!=extra_instances12::BudgetFit::fits) {
+                imagesFull=fit==extra_instances12::BudgetFit::evict;
+                return Fail(e,"texture allocation budget");
+            }
             if(!a.copy.Create(host.Get(),device.Get(),link,e))return false;
             if(a.block!=DXGI_FORMAT_UNKNOWN) {
                 a.blocks=std::move(a.copy.gpu);
