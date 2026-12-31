@@ -494,6 +494,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kSoundAsync,&Install<&InstallSoundAsync>},
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
+    // Verify the stock material handler before InstallNativePalette redirects its upload at 0x1144EDC.
+    {IP::kBeforeAppInit,Id::kSceneTerrain,&Install<&scenedraw::InstallTerrain>},
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
     {IP::kBeforeAppInit,Id::kRenderDevice,&Install<&InstallRenderDevice>},
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
@@ -676,7 +678,6 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBlastPresent,&Install<&InstallBlastPresent>},   // the burst effects' shake call sites 0x2E6262 / 0x2E7AB1 (blast_present.cpp)
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
     {IP::kLast,Id::kSceneOcclusion,&Install<&scenedraw::InstallOcclusion>},
-    {IP::kLast,Id::kSceneTerrain,&Install<&scenedraw::InstallTerrain>},
     {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
     {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)

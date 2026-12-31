@@ -44,8 +44,11 @@ int wmain(int argc,wchar_t** argv) {
     plugintest::FreshDir(dir);
     const auto crew=plugintest::CopyInto(argv[1],dir),turret=plugintest::CopyInto(argv[2],dir);
     const auto ini=plugintest::CopyInto(argv[3],dir);
-    if(measuring)for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"}})
-        Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
+    if(measuring) {
+        for(const auto& [key,value]:{std::pair{L"StepAb",L"4095"},{L"PerfProbe",L"1"},{L"PerfGpuTime",L"1"},{L"SceneTerrain",L"1"}})
+            Check(WritePrivateProfileStringW(L"VehicleCrew",key,value,ini.c_str())!=0,"the test's own ini");
+        Check(SetEnvironmentVariableW(L"EDF6_RENDER_COVERAGE",L"1")!=0,"enable terminal probes");
+    }
     const auto profile=dir/L"profile";
     fs::create_directories(profile);
     for(const auto* var:{L"LOCALAPPDATA",L"APPDATA",L"USERPROFILE"})
@@ -79,6 +82,13 @@ int wmain(int argc,wchar_t** argv) {
     Has(log,"WHEELPROBE installed");
     HasNot(log,"UNITSTEP off");   // its seats register at the first mission, with the gunners' inputs (npcai.cpp EnsureInputs)
     Has(log,"SOUNDASYNC installed: 48 sites, 3 entries");
+    HasNot(log,"SCENE terrain refused");
+    Has(log,measuring ? "SCENE terrain installed on=1" : "SCENE terrain installed on=0");
+    Has(log,"BONES skin palette: AVX=1");
+    Has(log,"PALETTE exact world uploads=1 rigidSites=2 skinSites=3 material=1");
+    const void* terrain=nullptr;
+    std::memcpy(&terrain,image+0x1769600,sizeof terrain);
+    Check(plugintest::OwnerOf(terrain)==module,"terrain draw slot belongs to the plugin");
     // The whole step's two ends and the sleep are the plugin's, whoever chained over them.
     const auto owned=[&](unsigned site) {
         std::int32_t delta=0;
@@ -89,9 +99,15 @@ int wmain(int argc,wchar_t** argv) {
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
     Check(owned(0x1199696),"the step's end");
+    Check(owned(0x1104131) && owned(0x1144EDC),"skin and material uploads");
     Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
     Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
-    if(measuring)Has(log,"HOOK perf Havok collide construct=1 dispatch=2/2 sleep=1");   // chained over the sleep, not refused
+    if(measuring) {
+        Has(log,"HOOK perf Havok collide construct=1 dispatch=2/2 sleep=1");   // chained over the sleep, not refused
+        Has(log,"HOOK perf split=1 submits=5/5 meshes=2/2");
+        Has(log,"HOOK perf d0 update=1 draw=1 jobs=1 front=1 resolve=1 ui=1 pose=1 ring=1 commander=1 submits=5/5 batches=7/7 command=1");
+        Check(image[0x10F8CC]==0xE8,"coverage still intercepts the stock terrain draw");
+    }
     std::printf("plugin_install_order: %d checks passed\n",plugintest::checks);
     std::fflush(stdout);
     return 0;
