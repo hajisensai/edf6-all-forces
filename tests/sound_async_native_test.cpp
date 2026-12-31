@@ -1,0 +1,727 @@
+#include "../src/sound_async.cpp"
+#include "../src/sound_async_core.cpp"
+#include "edf/host.h"
+#include <algorithm>
+#include <array>
+#include <cstdarg>
+#include <cstdio>
+#include <mutex>
+#include <set>
+
+namespace crew {
+unsigned char* image=nullptr;
+void Log(const char* format,...) noexcept {
+    va_list args;
+    va_start(args,format);
+    std::vprintf(format,args);
+    va_end(args);
+    std::puts("");
+}
+}  // namespace crew
+
+namespace {
+using namespace crew;
+using namespace crew::soundasync;
+using Byte=unsigned char;
+using I64=std::int64_t;
+std::atomic<unsigned> checks{0};
+std::atomic<int> step{-1};
+
+void Check(bool ok,const char* what) {
+    ++checks;
+    if (!ok) {
+        std::fprintf(stderr,"FAIL step=%d: %s checks=%u failures=1\n",step.load(),what,checks.load());
+        std::_Exit(1);
+    }
+}
+
+bool RuntimeImports(HMODULE module) {
+    auto* base=reinterpret_cast<unsigned char*>(module);
+    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+    const auto& dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    for(auto d=reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base+dir.VirtualAddress);d->Name;++d) {
+        const char* dll=reinterpret_cast<const char*>(base+d->Name);
+        if(_strnicmp(dll,"VCRUNTIME",9) && _strnicmp(dll,"api-ms-win-crt-",15))continue;
+        HMODULE runtime=LoadLibraryA(dll);
+        if(!runtime)return false;
+        auto names=reinterpret_cast<const IMAGE_THUNK_DATA64*>(base+d->OriginalFirstThunk);
+        auto slots=reinterpret_cast<std::uint64_t*>(base+d->FirstThunk);
+        for(;names->u1.AddressOfData;++names,++slots) {
+            if(IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal))continue;
+            auto name=reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base+names->u1.AddressOfData);
+            FARPROC proc=GetProcAddress(runtime,reinterpret_cast<const char*>(name->Name));
+            if(!proc)continue;
+            DWORD old=0;
+            if(!VirtualProtect(slots,8,PAGE_READWRITE,&old))return false;
+            *slots=reinterpret_cast<std::uint64_t>(proc);
+            VirtualProtect(slots,8,old,&old);
+        }
+    }
+    return true;
+}
+
+void Write(unsigned rva,const void* bytes,std::size_t size) {
+    DWORD old=0;
+    auto p=image+rva;
+    Check(VirtualProtect(p,size,PAGE_EXECUTE_READWRITE,&old)!=0,"private copy writable");
+    std::memcpy(p,bytes,size);
+    Check(VirtualProtect(p,size,old,&old)!=0,"restore protection");
+    Check(FlushInstructionCache(GetCurrentProcess(),p,size)!=0,"flush code");
+}
+
+template<class F> void Replace(unsigned rva,F fn) {
+    Byte code[]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
+    Put(code,2,fn);
+    Write(rva,code,sizeof code);
+}
+
+using Bytes=std::vector<Byte>;
+Bytes Targets() {
+    Bytes result;
+    for (auto site:kSites) result.insert(result.end(),image+site.at,image+site.at+5);
+    for (auto entry:kEntries) result.insert(result.end(),image+entry.at,image+entry.at+5);
+    return result;
+}
+
+Bytes Protected() {
+    Bytes result;
+    for (unsigned at:{0x7A8A20,0x7A8CD0,0x7AF4BC,0x7AF4E6,0x705950,0x7ACEE0,0x7ACF98,0x7AEE60}) {
+        const int n=at==0x7A8A20 || at==0x7A8CD0 ? 12 : at==0x7AF4BC || at==0x7AF4E6 || at==0x705950 ? 7 : 5;
+        result.insert(result.end(),image+at,image+at+n);
+    }
+    return result;
+}
+
+void Rejected() {
+    const auto original=Targets();
+    Put<void*>(image,kSystem,image);
+    Check(!InstallSoundAsync() && Targets()==original,"late install leaves every target intact");
+    Put<void*>(image,kSystem,nullptr);
+    constexpr auto at=kSites[46].at+1;
+    const auto saved=At<std::int32_t>(image,at);
+    const auto other=saved+1;
+    Write(at,&other,sizeof other);
+    const auto modified=Targets();
+    Check(!InstallSoundAsync() && Targets()==modified,"wrong last destination leaves all targets intact");
+    Write(at,&saved,sizeof saved);
+    Check(!armed && !opened && !engine && Targets()==original,"no partial state");
+}
+
+struct Handle { void* ctrl; void* instance; };
+struct Params {
+    unsigned cue;
+    float volume=1,pitch=1;
+    int pad=0;
+    I64 startMs=0;
+    int priority=-1,mode=2;
+};
+struct Position {
+    float x,y,z,w=1,inner=1,ref=10,cull=8;
+    Byte first=0;
+};
+struct Music { Byte pad[0x20]; Handle current; Byte tail[0x10]; };
+static_assert(sizeof(Music)==0x40 && offsetof(Params,startMs)==0x10 && offsetof(Position,first)==0x1C);
+
+struct Fixture {
+    alignas(16) Byte system[0x200],players[3][0x200],objects[3][16],listeners[8][0x50];
+    alignas(16) Byte camera[0x400],packages[3][0x60],resources[3][16],waves[0x200];
+    struct Control { void* vtable; int use,weak; } control;
+    struct Listener { void* obj; Control* ctrl; } listener,empty;
+    Music music;
+    Handle handles[64];
+
+    void Init() {
+        std::memset(this,0,sizeof *this);
+        for (int i=0;i<3;++i) {
+            Put<void*>(system,0x28+i*8,players[i]);
+            Put<void*>(players[i],0x140,objects[i]);
+            packages[i][8]=1;
+            Put<void*>(packages[i],i==1 ? 0x20 : 0x10,resources[i]);
+        }
+        for (int offset:{0x40,0xA8}) {
+            auto node=Native<void*(*)(std::size_t)>(0x12D85B0)(0x20);
+            Put(node,0,node);
+            Put(node,8,node);
+            Put(system,offset,node);
+        }
+        Put<void*>(system,0x58,listeners);
+        Put<std::size_t>(system,0x60,8);
+        Put(system,0xB8,-1);
+        Put(system,8,-1);
+        Put(system,0xF0,1.0f);
+        Put<void*>(image,kSystem,system);
+        for (int i=0;i<4;++i) Put(camera,0x220+i*20,1.0f);
+        control={nullptr,100,100};
+        listener={camera,&control};
+        Put<void*>(packages[1],0x28,waves);
+        Put(waves,0x10,0x20);
+        for (int i=0;i<200;++i) Put(waves,0x20+2*i,static_cast<std::uint16_t>(i+500));
+        Put(packages[1],0x40,3);
+        Put(packages[1],0x44,5);
+        Put(packages[1],0x48,2);
+        Put(packages[2],0,2);
+    }
+    std::size_t Size() const { return At<std::size_t>(system,0x48); }
+    bool Contains(void* instance) const {
+        auto head=At<void*>(system,0x40);
+        auto node=At<void*>(head,0);
+        for (std::size_t i=0;i<Size();++i) {
+            Check(node!=head,"instance list not shorter than its size");
+            if (At<void*>(node,0x18)==instance) return true;
+            node=At<void*>(node,0);
+        }
+        Check(node==head,"instance list not longer than its size");
+        return false;
+    }
+    void Free() {
+        const auto head=At<void*>(system,0x40);
+        Check(!Size() && At<void*>(head,0)==head && At<void*>(head,8)==head,"empty instance list");
+        for (int offset:{0x40,0xA8}) Native<void(*)(void*,std::size_t)>(0x12D85EC)(At<void*>(system,offset),0x20);
+        Put<void*>(image,kSystem,nullptr);
+    }
+} f{};
+
+int Player(void* p) {
+    for (int i=0;i<3;++i) if (p==f.players[i] || p==f.objects[i]) return i;
+    Check(false,"unknown player");
+    return -1;
+}
+int Bank(void* p) {
+    for (int i=0;i<3;++i) if (p==f.resources[i]) return i;
+    Check(false,"unknown bank");
+    return -1;
+}
+
+struct Row {
+    unsigned rva;
+    int player=-1;
+    I64 a=0,b=0,c=0;
+    bool operator==(const Row& r) const {
+        return rva==r.rva && player==r.player && a==r.a && b==r.b && c==r.c;
+    }
+};
+using Rows=std::vector<Row>;
+struct Trace { Rows playback,sync,time; };
+const auto mainThread=GetCurrentThreadId();
+DWORD worker=0;
+std::mutex mutex;
+using Lock=std::lock_guard<std::mutex>;
+HANDLE entered=nullptr,resume=nullptr;
+struct Recorder {
+    Trace trace;
+    std::set<unsigned> ended;
+    unsigned next=1000,failed=0;
+    bool async=false,fail=false,block=false,destroyed=false;
+    std::size_t total=0;
+    bool LiveId(unsigned id) const { return id>=1000 && id<next && !ended.count(id); }
+    void Thread(bool playback) {
+        ++total;
+        const auto tid=GetCurrentThreadId();
+        if (async && playback) {
+            if (!worker) worker=tid;
+            Check(!destroyed && tid==worker && tid!=mainThread,"all playback calls on the same sound thread before destruction");
+        } else Check(tid==mainThread,"caller thread");
+    }
+    void Play(Row r) {
+        Thread(true);
+        trace.playback.push_back(r);
+    }
+    void Sync(Row r) {
+        Thread(false);
+        trace.sync.push_back(r);
+    }
+} rec;
+
+void Begin(bool async) {
+    f.Init();
+    Lock lock(mutex);
+    rec=Recorder{};
+    rec.async=async;
+}
+void Record(Row row) {
+    Lock lock(mutex);
+    rec.Play(row);
+}
+unsigned Bits(float v) { return At<unsigned>(&v,0); }
+template<unsigned R> void __fastcall Simple(void* p) { Record({R,Player(p)}); }
+template<unsigned R> void __fastcall Integer(void* p,int v) { Record({R,Player(p),v}); }
+template<unsigned R> void __fastcall Bus(void* p,int i,float v) { Record({R,Player(p),i,Bits(v)}); }
+template<unsigned R> void __fastcall Source(void* p,void* bank,int i) { Record({R,Player(p),Bank(bank),i}); }
+void __fastcall Pitch(void* p,float v) { Record({0xFE7884,Player(p),Bits(v)}); }
+void __fastcall Parameter(void* p,int i,float v) { Record({0x102151C,Player(p),i,Bits(v)}); }
+void __fastcall Send(void* p,int c,int s,float v) { Record({0xFE7C6C,Player(p),c,s,Bits(v)}); }
+void __fastcall StartTime(void* p,I64 ms) { Record({0xFE7DFC,Player(p),ms}); }
+void __fastcall Update(void* p,unsigned id) { Record({0xFE8C44,Player(p),id}); }
+void __fastcall Pause(unsigned id,int paused) { Record({0xFE2964,-1,id,paused}); }
+void __fastcall Category(unsigned id,float volume) { Record({0x1005A3C,-1,id,Bits(volume)}); }
+template<unsigned R> void __fastcall Stop(unsigned id) {
+    Lock lock(mutex);
+    rec.Play({R,-1,id});
+    rec.ended.insert(id);
+}
+
+unsigned __fastcall Start(void* p) {
+    bool block;
+    unsigned id;
+    {
+        Lock lock(mutex);
+        id=rec.fail ? kNoPlayback : rec.next++;
+        if (rec.fail) ++rec.failed;
+        rec.fail=false;
+        block=rec.block;
+        rec.block=false;
+        rec.Play({0xFE81AC,Player(p),id});
+    }
+    if (block) {
+        Check(SetEvent(entered)!=0,"signal blocked start");
+        Check(WaitForSingleObject(resume,INFINITE)==WAIT_OBJECT_0,"release blocked start");
+    }
+    return id;
+}
+void __fastcall PollLock() {
+    Lock lock(mutex);
+    rec.Thread(true);
+}
+int __fastcall Status(unsigned id) {
+    Lock lock(mutex);
+    rec.Thread(true);
+    return rec.LiveId(id) ? 2 : 3;
+}
+I64 __fastcall Time(unsigned id) {
+    Lock lock(mutex);
+    rec.Thread(false);
+    if (!rec.LiveId(id)) return -1;
+    const I64 ms=(id%977)*10+10;
+    rec.trace.time.push_back({0xFE257C,-1,id,ms});
+    return ms;
+}
+int __fastcall CueInfo(void* bank,int i,void* out) {
+    Lock lock(mutex);
+    rec.Sync({0xFEE4A4,-1,Bank(bank),i});
+    Put(out,0x20,static_cast<std::uint16_t>(i%7));
+    return 1;
+}
+void __fastcall WaveInfo(void* bank,int i,int* a,int* b) {
+    Lock lock(mutex);
+    rec.Sync({0xFECDE0,-1,Bank(bank),i});
+    *a=*b=0;
+}
+void __fastcall SyncFrame() {
+    Lock lock(mutex);
+    rec.Sync({0xFF5034});
+}
+void* __fastcall Listener(void*,int i) {
+    Lock lock(mutex);
+    rec.Thread(false);
+    return i==0 ? &f.listener : &f.empty;
+}
+void Boundary(Row row) {
+    Lock lock(mutex);
+    rec.Thread(false);
+    if (row.rva==0xFE4384) rec.destroyed=true;
+    rec.trace.playback.push_back(row);
+}
+template<unsigned R> void __fastcall ReleaseBank(void* p) { Boundary({R,-1,Bank(p)}); }
+template<unsigned R> void __fastcall Lifecycle() { Boundary({R}); }
+void __fastcall Destroy(void* p) { Boundary({0xFE4384,Player(p)}); }
+int __fastcall Dump(unsigned id,void*) { Boundary({0xFE243C,-1,id}); return 0; }
+void __fastcall Mixer(int i,const char*,float v) { Boundary({0xFFA8F0,-1,i,Bits(v)}); }
+
+void GuardedRecorders() {
+    Replace(0xFE24DC,Status);
+    Replace(0x102151C,Parameter);
+}
+
+void Recorders() {
+    Replace(0xFE5A84,Simple<0xFE5A84>);
+    Replace(0xFE8BB8,Simple<0xFE8BB8>);
+    Replace(0xFE7F9C,Integer<0xFE7F9C>);
+    Replace(0xFE7784,Integer<0xFE7784>);
+    Replace(0xFE6388,Integer<0xFE6388>);
+    Replace(0xFE7FC8,Integer<0xFE7FC8>);
+    Replace(0xFE7F74,Integer<0xFE7F74>);
+    Replace(0xFE7354,Integer<0xFE7354>);
+    Replace(0xFE75F4,Integer<0xFE75F4>);
+    Replace(0xFE7B50,Integer<0xFE7B50>);
+    Replace(0xFE60E0,Bus<0xFE60E0>);
+    Replace(0xFE6234,Bus<0xFE6234>);
+    Replace(0xFE693C,Source<0xFE693C>);
+    Replace(0xFE8030,Source<0xFE8030>);
+    Replace(0xFE35AC,Stop<0xFE35AC>);
+    Replace(0xFE36AC,Stop<0xFE36AC>);
+    Replace(0xFF024C,ReleaseBank<0xFF024C>);
+    Replace(0xFED32C,ReleaseBank<0xFED32C>);
+    Replace(0x7AF300,Lifecycle<0x7AF300>);
+    Replace(0x7AEA00,Lifecycle<0x7AEA00>);
+    Replace(0x7AEF60,Lifecycle<0x7AEF60>);
+    Replace(0x1007394,Lifecycle<0x1007394>);
+    Replace(0xFF7858,Lifecycle<0xFF7858>);
+    Replace(0x1002220,Lifecycle<0x1002220>);
+    Replace(0xFF31D8,Lifecycle<0xFF31D8>);
+    Replace(0x100B9CC,Lifecycle<0x100B9CC>);
+    Replace(0xFE7884,Pitch);
+    Replace(0xFE7C6C,Send);
+    Replace(0xFE7DFC,StartTime);
+    Replace(0xFE81AC,Start);
+    Replace(0xFE8C44,Update);
+    Replace(0xFE2964,Pause);
+    Replace(0x1005A3C,Category);
+    Replace(0xFF5908,PollLock);
+    Replace(0xFF5D1C,PollLock);
+    Replace(0xFE24B8,Status);
+    Replace(0xFE257C,Time);
+    Replace(0xFEE4A4,CueInfo);
+    Replace(0xFECDE0,WaveInfo);
+    Replace(0xFE243C,Dump);
+    Replace(0xFFA8F0,Mixer);
+    Replace(0xFF5034,SyncFrame);
+    Replace(0x1195BE0,Listener);
+    Replace(0xFE4384,Destroy);
+    GuardedRecorders();
+}
+
+bool Playing(Handle& h) { return Native<bool(*)(Handle*)>(0x7A8A20)(&h); }
+void Release(Handle& h) { Native<void(*)(Handle*)>(0x7A8730)(&h); }
+void Fade(Handle& h,int frames) { Native<void(*)(Handle*,int)>(0x7A8CD0)(&h,frames); }
+bool Play(int bank,Handle& h,Params& p,Position* pos=nullptr) {
+    if (pos) return Native<bool(*)(void*,Handle*,Params*,Position*,void*)>(0x7ABE30)(f.packages[bank],&h,&p,pos,nullptr);
+    return Native<bool(*)(void*,Handle*,Params*,void*)>(0x7ABBF0)(f.packages[bank],&h,&p,nullptr);
+}
+void Frame(bool async) {
+    constexpr float dt=1.0f/60;
+    if (async) {
+        FrameHook(f.system,dt);
+        engine->Drain();
+    } else Native<void(*)(void*,float)>(0x7AF3E0)(f.system,dt);
+}
+void Finish(bool async) {
+    {
+        Lock lock(mutex);
+        for (unsigned i=1000;i<rec.next;++i) rec.ended.insert(i);
+    }
+    if (async) {
+        engine->Tick();
+        engine->Drain();
+    }
+    Frame(async);
+    for (auto& h:f.handles) Release(h);
+    Release(f.music.current);
+    if (async) engine->Drain();
+    f.Free();
+    Lock lock(mutex);
+    rec.ended.clear();
+    rec.next=1000;
+}
+
+struct Random {
+    unsigned value;
+    unsigned Pick(unsigned limit) {
+        value=value*1664525u+1013904223u;
+        return (value>>8)%limit;
+    }
+};
+struct State {
+    std::array<bool,64> playing{};
+    std::size_t before=0,after=0;
+    bool result=false,failed=false;
+};
+struct Run {
+    Trace trace;
+    std::vector<State> states;
+    unsigned failures=0,resumed=0;
+};
+
+void EndOne(unsigned choice,bool async) {
+    {
+        Lock lock(mutex);
+        std::vector<unsigned> live;
+        for (unsigned id=1000;id<rec.next;++id) if (rec.LiveId(id)) live.push_back(id);
+        if (live.empty()) return;
+        rec.ended.insert(live[choice%live.size()]);
+    }
+    if (async) {
+        engine->Tick();
+        engine->Drain();
+    }
+}
+
+void Compare(const Rows& original,const Rows& actual,const char* stream) {
+    for (std::size_t i=0;i<original.size() || i<actual.size();++i) {
+        const Row a=i<original.size() ? original[i] : Row{};
+        const Row b=i<actual.size() ? actual[i] : Row{};
+        if (!(a==b)) {
+            std::fprintf(stderr,"%s first difference row %zu: stock=(%X,%d,%lld,%lld,%lld) async=(%X,%d,%lld,%lld,%lld)\n",
+                         stream,i+1,a.rva,a.player,a.a,a.b,a.c,b.rva,b.player,b.a,b.b,b.c);
+        }
+        Check(a==b,"ordered CRI row");
+    }
+}
+
+void Compare(const Run& original,const Run& actual) {
+    Compare(original.trace.playback,actual.trace.playback,"playback");
+    Compare(original.trace.sync,actual.trace.sync,"sync");
+    Compare(original.trace.time,actual.trace.time,"time");
+    Check(original.failures==actual.failures,"same failures");
+    Check(original.resumed==actual.resumed,"same nonzero music offsets");
+    Check(original.states.size()==actual.states.size(),"same step count");
+    for (std::size_t i=0;i<actual.states.size();++i) {
+        step=static_cast<int>(i);
+        const auto& a=original.states[i];
+        const auto& b=actual.states[i];
+        Check(a.failed==b.failed,"same failure step");
+        Check(b.failed ? !a.result && b.result : a.result==b.result,"only failed starts return differently");
+        Check(b.before==a.before+(b.failed ? 1u : 0u),"one extra failed instance before frame");
+        Check(a.after==b.after,"same instance count after frame");
+        for (int h=0;h<64;++h) Check(a.playing[h]==b.playing[h],"same handle state");
+    }
+}
+
+Run Scenario(unsigned seed,bool inject,bool async) {
+    Begin(async);
+    Run run;
+    Random rng{seed};
+    const auto prior=async ? engine->Read().startFailed : 0;
+    std::array<unsigned,64> issued{};
+    for (step=0;step<1500;++step) {
+        Put(f.system,0xBC,step/500);
+        State state;
+        void* failedInstance=nullptr;
+        const auto action=rng.Pick(100);
+        const auto slot=rng.Pick(64);
+        auto& h=f.handles[slot];
+        Position pos{float(rng.Pick(40)+1),3,float(rng.Pick(15))};
+        pos.first=static_cast<Byte>(rng.Pick(2));
+        if (!rng.Pick(10)) pos.x=1000;
+        const float volume=float(rng.Pick(100)+1)/100;
+        const float pitch=float(rng.Pick(150)+50)/100;
+        if (action<35 || action>=90) {
+            const bool music=action>=90;
+            const int bank=music ? 0 : static_cast<int>(rng.Pick(3));
+            Params p{rng.Pick(200)+(bank==1 ? 0x10000u : 0u),volume,pitch};
+            auto& target=music ? f.music.current : h;
+            if (music) {
+                const float sec=Native<float(*)(Music*)>(0x7B16C0)(&f.music);
+                p.startMs=sec>=0 && sec<=3600 ? static_cast<I64>(sec*1000.0f) : 0;
+                Fade(target,60);
+            } else {
+                p.mode=static_cast<int>(rng.Pick(3));
+                p.priority=static_cast<int>(rng.Pick(10))-1;
+            }
+            std::size_t begin,sync;
+            unsigned next;
+            {
+                Lock lock(mutex);
+                begin=rec.trace.playback.size();
+                sync=rec.trace.sync.size();
+                next=rec.next;
+                rec.fail=inject && rng.Pick(100)<5;
+            }
+            state.result=Play(bank,target,p,action<18 ? &pos : nullptr);
+            if (async) engine->Drain();
+            {
+                Lock lock(mutex);
+                rec.fail=false;
+                if (!music) issued[slot]=rec.next!=next ? next : 0;
+                state.failed=rec.failed!=run.failures;
+                if (state.failed) {
+                    ++run.failures;
+                    if (async && bank!=1) {
+                        auto& rows=rec.trace.sync;
+                        Check(rows.size()==sync+1 && rows.back()==Row{0xFEE4A4,-1,bank,p.cue},
+                              "exact extra cue lookup for this failed start");
+                        rows.pop_back();
+                    }
+                }
+                if (music && p.startMs>0) {
+                    ++run.resumed;
+                    const auto& rows=rec.trace.playback;
+                    bool offset=false,started=false;
+                    for (auto i=begin;i<rows.size();++i) {
+                        if (rows[i].rva==0xFE7DFC) offset=rows[i].a==p.startMs;
+                        if (rows[i].rva==0xFE81AC) { started=offset; break; }
+                    }
+                    Check(started,"music starts at the first time query's offset");
+                }
+            }
+            if (state.failed && async) {
+                failedInstance=target.instance;
+                Check(failedInstance && !Playing(target),"failed token silent at drain");
+                Check(f.Contains(failedInstance),"failed instance still linked before frame");
+            }
+        } else if (action<43) Fade(h,rng.Pick(2) ? 10 : 0);
+        else if (action<50) Release(h);
+        else if (action<58) {
+            // Choose a live id from the recorder, independently of the game's optimistic start result.
+            unsigned index=slot;
+            {
+                Lock lock(mutex);
+                for (unsigned n=0;n<64 && !rec.LiveId(issued[index]);++n) index=(index+1)%64;
+            }
+            Native<void(*)(Handle*,bool)>(0x7A8AD0)(&f.handles[index],rng.Pick(2)!=0);
+        } else if (action<65) Native<void(*)(Handle*,Position*)>(0x7A8C20)(&h,&pos);
+        else if (action<72) Native<void(*)(Handle*,float)>(0x7A8BF0)(&h,pitch);
+        else if (action<79) Native<void(*)(Handle*,float)>(0x7A8C70)(&h,volume);
+        else if (action<84) Native<void(*)(void*,unsigned,float)>(0x7AED10)(f.system,rng.Pick(8),volume);
+        else EndOne(rng.Pick(100000),async);
+        for (int i=0;i<64;++i) state.playing[i]=Playing(f.handles[i]);
+        state.before=f.Size();
+        Frame(async);
+        state.after=f.Size();
+        if (failedInstance) Check(!f.Contains(failedInstance),"this frame unlinked the failed instance");
+        run.states.push_back(state);
+    }
+    Finish(async);
+    Check(inject ? run.failures>0 : run.failures==0,"failure injection exercised");
+    if (!inject) Check(run.resumed>=50,"at least fifty nonzero music restarts");
+    if (async) Check(engine->Read().startFailed-prior==run.failures,"every failed start accounted for");
+    Lock lock(mutex);
+    run.trace=std::move(rec.trace);
+    std::printf("%s seed=%u steps=%zu playback=%zu sync=%zu time=%zu resumed=%u failedStarts=%u\n",
+                async ? "async" : "stock",seed,run.states.size(),run.trace.playback.size(),
+                run.trace.sync.size(),run.trace.time.size(),run.resumed,run.failures);
+    return run;
+}
+
+void Blocked() {
+    Begin(true);
+    entered=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    resume=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    Check(entered && resume,"start gates");
+    {
+        Lock lock(mutex);
+        rec.block=true;
+    }
+    Handle handles[1000]{};
+    Params p{1};
+    for (auto& h:handles) Check(Play(0,h,p),"start while worker blocked");
+    Check(WaitForSingleObject(entered,INFINITE)==WAIT_OBJECT_0,"worker inside CRI start");
+    for (auto& h:handles) Check(Playing(h),"pending start query completed");
+    Check(SetEvent(resume)!=0,"resume sound thread");
+    engine->Drain();
+    CloseHandle(entered);
+    CloseHandle(resume);
+    Finish(true);
+    for (auto& h:handles) Release(h);
+}
+
+Rows vrExpected;
+void __fastcall VRVolume(void* player,float value) {
+    vrExpected.push_back({0x102151C,Player(player),0,Bits(value*0.5f)});
+    Native<void(*)(void*,float)>(0xFE8008)(player,value*0.5f);
+}
+void VR() {
+    Begin(true);
+    bool changed=false;
+    Check(edf::RedirectCall(image+0x7ACEE0,image+0xFE8008,reinterpret_cast<void*>(VRVolume),changed) && changed,
+          "VR caller can still chain the stock volume entry");
+    Frame(true);
+    Random rng{7531};
+    for (step=0;step<200;++step) {
+        Put(f.system,0xBC,step%3);
+        Position pos{float(rng.Pick(35)+1),4,7};
+        Params p{rng.Pick(200),float(rng.Pick(80)+20)/100};
+        Check(Play(0,f.handles[rng.Pick(64)],p,&pos),"positioned VR start");
+        engine->Drain();
+        Frame(true);
+    }
+    Finish(true);
+    Lock lock(mutex);
+    Rows volumes;
+    for (auto row:rec.trace.playback) if (row.rva==0x102151C && row.a==0) volumes.push_back(row);
+    Check(vrExpected.size()>=200,"VR volume reached on every start");
+    Compare(vrExpected,volumes,"VR half volume");
+}
+
+void Burst(int bank) {
+    Begin(true);
+    for (unsigned i=0;i<20;++i) {
+        Params p{i+(bank==1 ? 0x10000u : 0u)};
+        Check(Play(bank,f.handles[i],p),"burst start");
+    }
+}
+void CheckBoundary(unsigned boundary,int bank) {
+    Lock lock(mutex);
+    std::set<I64> starts,stops;
+    unsigned barriers=0,sources=0;
+    for (const auto& row:rec.trace.playback) {
+        if (row.rva==boundary) {
+            Check(starts.size()==20 && stops==starts && sources==20,"all starts and stops before release");
+            if (boundary!=0xFE4384) Check(row.a==bank,"released the expected bank");
+            ++barriers;
+        }
+        if (row.rva==0xFE693C || row.rva==0xFE8030) {
+            Check(!barriers && row.a==bank,"bank references precede release");
+            ++sources;
+        }
+        if (row.rva==0xFE81AC) Check(!barriers && starts.insert(row.a).second,"unique start before release");
+        if (row.rva==0xFE35AC || row.rva==0xFE36AC)
+            Check(!barriers && starts.count(row.a) && stops.insert(row.a).second,"one stop per started id");
+    }
+    Check(barriers==(boundary==0xFE4384 ? 3u : 1u),"expected destruction count");
+}
+void Unload(int bank) {
+    Burst(bank);
+    Native<void(*)(void*)>(0x7AABC0)(f.packages[bank]);
+    engine->Drain();
+    Finish(true);
+    CheckBoundary(bank==0 ? 0xFF024C : 0xFED32C,bank);
+}
+void Shutdown() {
+    Burst(0);
+    Native<void(*)(void*)>(0x7ADD80)(f.system);
+    CheckBoundary(0xFE4384,0);
+    std::size_t count;
+    {
+        Lock lock(mutex);
+        count=rec.total;
+    }
+    for (auto& h:f.handles) Release(h);
+    Check(armed.load() && opened.load(),"late releases keep token semantics");
+    Lock lock(mutex);
+    Check(rec.total==count,"no CRI calls after shutdown during late releases");
+    f.Free();
+}
+}  // namespace
+
+int wmain(int argc,wchar_t** argv) {
+    if (argc<2 || GetFileAttributesW(argv[1])==INVALID_FILE_ATTRIBUTES) {
+        std::puts("SKIP: pass the supported EDF.dll path");
+        return 77;
+    }
+    std::setvbuf(stdout,nullptr,_IONBF,0);
+    const auto mapped=LoadLibraryExW(argv[1],nullptr,DONT_RESOLVE_DLL_REFERENCES);
+    Check(mapped!=nullptr,"private EDF.dll mapping");
+    crew::image=edf::IdentifyImage(mapped);
+    static_assert(edf::kImageTimeDateStamp==0x678CCB46);
+    Check(crew::image!=nullptr,"supported timestamp and size");
+    Check(RuntimeImports(mapped),"CRT imports");
+    Rejected();
+    const auto untouched=Protected();
+    // The installer's two extra signature checks must see the real functions, even in the private image.
+    const auto status=At<std::array<Byte,12>>(image,0xFE24DC);
+    const auto parameter=At<std::array<Byte,12>>(image,0x102151C);
+    Recorders();
+    constexpr unsigned seeds[]={1729,9031};
+    const auto first=Scenario(seeds[0],false,false);
+    const auto second=Scenario(seeds[1],true,false);
+    Write(0xFE24DC,status.data(),status.size());
+    Write(0x102151C,parameter.data(),parameter.size());
+    Check(InstallSoundAsync() && !opened,"install without starting the thread");
+    Check(Protected()==untouched,"vehicle, jet and VR code intact");
+    GuardedRecorders();
+    Check(StatusHook(1000)==3 && TimeHook(1000)==-1 && DumpHook(1000,nullptr)==0,"no voices before first producer");
+    StopHook<false>(1000);
+    StopHook<true>(1000);
+    PauseHook(1000,1);
+    Check(!opened,"queries and controls do not start a thread");
+    Compare(first,Scenario(seeds[0],false,true));
+    Compare(second,Scenario(seeds[1],true,true));
+    Blocked();
+    VR();
+    Unload(0);
+    Unload(1);
+    Shutdown();
+    std::printf("sound_async_native checks=%u failures=0\n",checks.load());
+    return 0;
+}

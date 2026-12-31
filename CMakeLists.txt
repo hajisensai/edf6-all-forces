@@ -2397,6 +2397,16 @@ target_include_directories(sound_async_core_test PRIVATE src)
 target_compile_options(sound_async_core_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
 add_test(NAME sound_async_core COMMAND sound_async_core_test)
 set_tests_properties(sound_async_core PROPERTIES TIMEOUT 170)
+
+# The stock sound module on the real EDF.dll (mapped privately, no entry point), its CRI replaced by a recorder: the same
+# calls in the same order with and without src/sound_async.cpp.
+add_executable(sound_async_native_test EXCLUDE_FROM_ALL tests/sound_async_native_test.cpp)
+target_link_libraries(sound_async_native_test PRIVATE edf6common user32)
+target_include_directories(sound_async_native_test PRIVATE src common)
+target_compile_options(sound_async_native_test PRIVATE /W4 /WX /utf-8 /permissive- /EHsc)
+add_dependencies(offline_checks sound_async_native_test)
+add_test(NAME sound_async_native COMMAND sound_async_native_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(sound_async_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 170)
 add_executable(drill_net_native_test EXCLUDE_FROM_ALL tests/drill_net_native_test.cpp)
 target_link_libraries(drill_net_native_test PRIVATE edf6common user32)
 target_include_directories(drill_net_native_test PRIVATE src common)
