@@ -2,6 +2,7 @@
 // Driven on the game thread from CombinedArmsTick; published as an Instance snapshot read on the render thread
 // by gpufx_gpu.cpp (mech_worm_gpu.inc). Player projectiles are registered from damagestats.cpp SpawnHook.
 #include "mech_worm.h"
+#include "bench_view.h"
 #include "origin_shift.h"
 #include "mech_worm_logic.h"
 #include "edf_layout.h"
@@ -303,7 +304,7 @@ void Carry(unsigned char* human,V riderPos,bool foot,bool alive,V mouth,float dt
     }
     if(!t.held){
         t.step(dt,false);
-        if(!alive || !o || st.phase==Phase::Dying || t.cooldown>0 || st.jawOpen<.55f ||
+        if(!alive || !o || BenchViewHolds(human) || st.phase==Phase::Dying || t.cooldown>0 || st.jawOpen<.55f ||
             hit(st.hasMouth?st.previousMouth:mouth,mouth,riderPos,kHeadRadius)>1 || !Readable(o,kHpMax+4))return;
         const float maxHp=At<float>(o,kHpMax);
         if(!foot && !fitVehicle(o)){
