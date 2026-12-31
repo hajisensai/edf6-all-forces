@@ -60,6 +60,7 @@ inline constexpr Row kTickRows[]={
     {"StreamWorldObjectsTick",Class::kDevIdle},
     {"StreamWorldPropsTick",Class::kMain},
     {"GunPunchBenchTick",Class::kDevIdle},
+    {"BenchViewTick",Class::kDevIdle},
     {"voxel::VoxelBuildingsTick",Class::kMain},
     {"AuraTick",Class::kMain},
     {"CombinedArmsTick",Class::kMain},

@@ -55,6 +55,7 @@ const char* const kCrewExports[]={
     "EDF6VehicleCrew_StreamWorldObjectsV1",                                     // src/streamworld_objects.cpp: probe swobj
     "EDF6VehicleCrew_StreamWorldPropsV1",                                       // src/streamworld_props.cpp: probe swprops
     "EDF6VehicleCrew_GunPunchBenchV1",                                          // src/gunpunch_bench.cpp: probe gunpunch
+    "EDF6VehicleCrew_BenchViewV1",                                              // src/bench_view.cpp: probe benchview
     "EDF6VehicleCrew_EarthFriendPointV1",                                      // src/streamworld_shift.cpp: forwarded non-deck mission point
     "EDF6VehicleCrew_StreamWorldShiftV1","EDF6VehicleCrew_ProbeGunnersOffV1",   // src/streamworld_shift.cpp: probe swshift
 };

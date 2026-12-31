@@ -265,6 +265,104 @@ class StepReport(unittest.TestCase):
                 self.assertEqual('## Paired steps' in table, not problem)
                 self.assertEqual(bench._exit_status(0, frozen), int(bool(problem)))
 
+    def view_log(self, lo=0, hi=80, **wrong):
+        """A BENCHVIEW line a second from 23:59:50 on; wrong: field=(value, from, to)."""
+        good = dict(alive=1, hp=1, drift=0.1, pulls=0, off=0.1, shown=1, eyeoff=0.02, turn=0.01, running=1, enemies=300)
+        lines = []
+        for t in range(lo, hi):
+            row = dict(good, **{k: v for k, (v, a, b) in wrong.items() if a <= t < b})
+            at = (86390+t) % 86400
+            lines.append(f'[{at//3600:02}:{at//60%60:02}:{at%60:02}.500] BENCHVIEW t={t} '
+                         + ' '.join(f'{k}={v}' for k, v in row.items()))
+        return '\n'.join(lines)
+
+    def view_run(self, log, **extra):
+        """ABBA, 11 s each from 23:59:55, 15 s apart: seconds 5-16, 20-31, 35-46, 50-61 of view_log."""
+        start = time.mktime((2026, 12, 30, 23, 59, 55, 0, 0, -1))
+        marks = dict(planned_steps=4, worker_done=True, drive_rc=0, bench_view=bench.BENCH_VIEW, steps_end=start+58,
+                     windows=dict(cpu=[start, start+11]),
+                     steps=[dict(ini=[f'Mode={n}'], complete=True, target_s=11, stack_target_s=0,
+                                 windows=dict(cpu=[start+15*i, start+15*i+11])) for i, n in enumerate('ABBA')])
+        marks.update(extra)
+        (self.root/'vehiclecrew.log').write_text(log, encoding='utf8')
+        with redirect_stdout(io.StringIO()):
+            bench.steps_table(self.root, marks)
+        return [s.get('invalid') for s in marks['steps']], (self.root/'steps.md').read_text(encoding='utf8'), marks
+
+    def test_view_good(self):
+        why, table, marks = self.view_run(self.view_log(alive=(0, 0, 4), eyeoff=(30, 17, 19), running=(0, 64, 80)))
+        self.assertEqual(why, [None]*4)   # outside the windows, or after the run itself: no matter
+        self.assertIn('## Paired steps', table)
+        self.assertEqual(bench._exit_status(0, marks), 0)
+
+    def test_view_wrong_step_is_invalid(self):
+        for wrong, text, steps in (
+                (dict(alive=(0, 25, 80)), '主角已阵亡', (1, 2, 3)),
+                (dict(running=(0, 43, 80)), '任务已结束', (2, 3)),
+                (dict(running=(0, 33, 34)), '段后', (1,)),
+                (dict(shown=(0, 22, 23)), '没有在显示', (1,)),
+                (dict(eyeoff=(40.5, 22, 23)), '不在预定机位', (1,)),
+                (dict(turn=(12, 22, 23)), '不在预定机位', (1,)),
+                (dict(eyeoff=('nan', 22, 23)), '不在预定机位', (1,)),
+                (dict(off=(55, 52, 54)), '离开站位', (3,))):
+            with self.subTest(wrong=wrong):
+                why, table, marks = self.view_run(self.view_log(**wrong))
+                self.assertEqual(tuple(i for i, w in enumerate(why) if w), steps)
+                self.assertIn(text, why[steps[0]])
+                self.assertTrue(table.startswith('# 未完成'))
+                self.assertIn(f'- 第 {steps[0]+1} 段无效：', table)
+                self.assertNotIn('## Paired steps', table)
+                self.assertEqual(bench._exit_status(0, marks), 1)
+                (self.root/'run.json').write_text(json.dumps(marks), encoding='utf8')
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(bench.report160(self.root), 1)
+
+    def test_view_unknown_is_invalid(self):
+        why, _, _ = self.view_run('')
+        self.assertTrue(all('没有机位记录' in w for w in why))
+        why, _, _ = self.view_run(self.view_log(0, 24) + '\n' + self.view_log(29, 80))
+        self.assertEqual([bool(w) for w in why], [False, True, False, False])
+
+    def test_dead_player_without_the_view(self):
+        """The run of 12-31 whose player died before its second step: no BENCHVIEW line, only the census."""
+        log = '\n'.join(f'[00:00:{s:02}.000] PERF OBJECTS enemies 300, player team {n}, friends 40'
+                        for s, n in ((0, 1), (5, 1), (12, 0), (20, 0), (30, 0), (45, 0)))
+        why, table, _ = self.view_run(log, bench_view=None)
+        self.assertEqual([bool(w) for w in why], [False, True, True, True])
+        self.assertIn('主角方人数为 0', table)
+        self.assertNotIn('## Paired steps', table)
+
+    def test_view_options(self):
+        step = ['out', '--step', '11:A=0']
+        self.assertEqual(bench._parse_args(step)[1].bench_view, bench.BENCH_VIEW)
+        for argv in (['out'], [*step, '--no-bench-view'], [*step, '--burrow']):
+            self.assertIsNone(bench._parse_args(argv)[1].bench_view)
+        view = bench._parse_args([*step, '--bench-view', 'eye=1,90,3 look=4,5,6.5 stand=-7,8'])[1].bench_view
+        self.assertEqual(bench.view_command(view), 'probe benchview on eye=1,90,3 look=4,5,6.5 stand=-7,8')
+        for argv in (['out', '--bench-view', 'eye=1,90,3 look=4,5,6 stand=7,8'], [*step, '--bench-view', 'eye=1,2,3'],
+                     [*step, '--bench-view', 'eye=1,2,3 look=4,x,6 stand=7,8'],
+                     [*step, '--no-bench-view', '--bench-view', 'eye=1,90,3 look=4,5,6 stand=7,8']):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                bench._parse_args(argv)
+
+    def test_run_stops_at_an_invalid_step(self):
+        start = time.mktime((2026, 12, 30, 23, 59, 55, 0, 0, -1))
+        _, args = bench._parse_args(['out', '--step', '11:A=0', '--step', '11:A=1'])
+        marks = dict(bench_view=args.bench_view)
+        bench.plan_steps(args, marks)
+        gate = Mock()
+        gate.writing.return_value = nullcontext()
+
+        def sample(folder, warm, seconds, stacks, top, step, *_, **__):
+            step['windows'] = dict(cpu=[start, start+11])
+        with (patch.object(bench.perfrun, 'log_mark'), patch.object(bench.perfrun, 'wait_reload', return_value=None),
+              patch.object(bench.perfrun, 'sample', sample), patch.object(bench.drive, 'replace_placed'),
+              patch.object(bench.drive, 'edit_ini'),
+              patch.object(bench.perfrun, 'run_log', return_value=self.view_log(alive=(0, 9, 80)).encode()),
+              self.assertRaisesRegex(RuntimeError, 'step 1: .*主角已阵亡')):
+            bench.run_steps(args, self.root, None, None, gate, None, marks, Mock(over=None))
+        self.assertEqual([s['complete'] for s in marks['steps']], [False, False])
+
     def test_last_step_busy_retains_all_raw_spans(self):
         _, args = bench._parse_args(['out', '--step', '22:A=0', '--step', '22:A=0', '--step-stacks', '6'])
         marks = {}

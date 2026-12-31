@@ -581,6 +581,10 @@ def summarize160(out):
 
 
 def report160(out):
+    record = json.loads((out/'run.json').read_text(encoding='utf8'))
+    if any(step.get('invalid') for step in record.get('steps', [])):
+        print('160 Hz: 有测量段无效（见 steps.md），不给判定。')
+        return 1
     result = summarize160(out)
     if not result:
         print('160 Hz: no full raw 160 Hz window. Use the instrumented build.')
@@ -679,6 +683,18 @@ def compare_msaa(first, second):
 
 STEP_WARM = 3.0
 
+# The --step picture of the full battle (src/bench_view.h), metres in the plain's own coordinates: from 70 m over the
+# empty ground between the middle and the western carrier's lanes, north-east over the middle lane and the fields where
+# both sides meet. No carrier, escort or helicopter passes within 150 m of the eye; the plain nowhere reaches 21 m and
+# its trees 35 m. The player waits on the same empty ground, in the picture: his deployment point is where the middle
+# carrier comes over.
+BENCH_VIEW = dict(eye=(-420., 80., -760.), look=(-180., 0., 60.), stand=(-450., -420.))
+VIEW_GAP = 3.        # s without a BENCHVIEW line (one a second): the view is not known
+VIEW_AFTER = 10.     # s after a step: a mission that ends this soon was already clearing its field
+VIEW_EYE = 1.        # m
+VIEW_TURN = 1.       # degrees
+VIEW_OFF = 10.       # m from his place at the line itself: he is put back the step after a blast
+
 
 def parse_step(text):
     """SECONDS:KEY=VALUE[,KEY=VALUE]"""
@@ -691,6 +707,83 @@ def parse_step(text):
     if seconds < 11 or not all(re.fullmatch(r'\w+=[^=]+', v) for v in settings):
         raise argparse.ArgumentTypeError(f'{text!r}: SECONDS:KEY=VALUE[,KEY=VALUE], at least 11 s (two whole five-second rows)')
     return seconds, settings
+
+
+def parse_view(text):
+    """eye=X,Y,Z look=X,Y,Z stand=X,Z"""
+    try:
+        view = {k: tuple(float(n) for n in v.split(',')) for k, _, v in (item.partition('=') for item in text.split())}
+        sizes = {k: len(v) for k, v in view.items()}
+    except ValueError:
+        sizes = None
+    if sizes != dict(eye=3, look=3, stand=2):
+        raise argparse.ArgumentTypeError(f'{text!r}: eye=X,Y,Z look=X,Y,Z stand=X,Z')
+    return view
+
+
+def view_command(view):
+    return 'probe benchview on ' + ' '.join(f'{k}=' + ','.join(f'{n:g}' for n in view[k]) for k in ('eye', 'look', 'stand'))
+
+
+_BENCHVIEW = re.compile(r'\[(\d+):(\d+):([\d.]+)\] BENCHVIEW t=\S+ (.*)')
+_PLAYERS = re.compile(r'\[(\d+):(\d+):([\d.]+)\] PERF OBJECTS enemies \d+, player team (\d+)')
+
+
+def view_rows(log):
+    """(second of the day, the BENCHVIEW line's numbers), and the seconds at which PERF OBJECTS found no player."""
+    rows, gone = [], []
+    for line in log.splitlines():
+        if m := _BENCHVIEW.match(line):
+            fields = {k: float(v) for k, v in re.findall(r'(\w+)=(-?[\d.]+)', m[4])}
+            rows.append((int(m[1])*3600 + int(m[2])*60 + float(m[3]), fields))
+        elif (m := _PLAYERS.match(line)) and m[4] == '0':
+            gone.append(int(m[1])*3600 + int(m[2])*60 + float(m[3]))
+    return rows, gone
+
+
+def _view_wrong(row):
+    if not row.get('alive'):
+        return '主角已阵亡'
+    if not row.get('running'):
+        return '任务已结束（结算或失败画面）'
+    if not row.get('shown'):
+        return '固定镜头没有在显示'
+    if not (row.get('eyeoff', 1e9) <= VIEW_EYE and row.get('turn', 1e9) <= VIEW_TURN):
+        return f'镜头不在预定机位（偏 {row.get("eyeoff")} 米、{row.get("turn")} 度）'
+    if not row.get('off', 1e9) <= VIEW_OFF:
+        return f'主角离开站位 {row.get("off")} 米'
+    return None
+
+
+def view_problem(step, rows, gone, fixed, until=None):
+    """Why this step's picture is not the battle asked for, or None. `fixed`: the run held the bench view. `until`: the
+    time the run itself was over: what the game shows after it says nothing about the steps."""
+    windows = step.get('windows', {})
+    if 'cpu' not in windows:
+        return None
+    first = windows['cpu'][0]
+    last = max([hi for _, hi in _cpu_spans(windows)] + [windows[k][1] for k in ('cpu', 'stacks') if windows.get(k)])
+    base, length = perfrun.tod(first), last-first
+    after = length+VIEW_AFTER if until is None else min(length+VIEW_AFTER, max(length, until-first))
+
+    def seconds(at):
+        return (at-base+43200) % 86400 - 43200
+    inside = [(seconds(at), row) for at, row in rows if 0 <= seconds(at) <= after]
+    if fixed:
+        for at, row in inside:
+            if at <= length and (why := _view_wrong(row)):
+                return f'第 {at:.0f} 秒{why}'
+    if dead := [at for at in map(seconds, gone) if 0 <= at <= length]:
+        return f'第 {dead[0]:.0f} 秒主角已阵亡（PERF OBJECTS 主角方人数为 0）'
+    if fixed:
+        for at, row in inside:
+            if at > length and not row.get('running'):
+                return f'段后 {at-length:.0f} 秒任务即结束，本段已在收尾'
+        times = [0.] + [at for at, _ in inside if at <= length] + [length]
+        gap, at = max((b-a, a) for a, b in zip(times, times[1:]))
+        if gap > VIEW_GAP:
+            return f'第 {at:.0f} 秒起 {gap:.0f} 秒没有机位记录，主角和镜头状态不明'
+    return None
 
 
 def plan_steps(args, marks):
@@ -706,6 +799,8 @@ def _clean_seconds(spans):
 
 
 def _step_problem(step):
+    if step.get('invalid'):
+        return step['invalid']
     if step.get('error') or step.get('ended'):
         return step.get('error') or step['ended']
     spans = _cpu_spans(step.get('windows', {}))
@@ -738,6 +833,7 @@ def _finish_steps(marks, worker):
 
 def run_steps(args, out, game, log, gate, effective, marks, busy):
     """The ini hot reloaded once a step inside the same battle, each step sampled on its own."""
+    fixed = bool(marks.get('bench_view'))
     for i, step in enumerate(marks['steps']):
         seconds, settings = step['target_s'], step['ini']
         if not busy.wait() or not gate.started or not gate.started.alive():
@@ -757,9 +853,15 @@ def run_steps(args, out, game, log, gate, effective, marks, busy):
             # cpu anchors start_tod only. Never enclose gaps, warm-up or stack walks.
             windows = marks.setdefault('windows', {'cpu': spans[0], 'spans': []})
             windows['spans'].extend(spans)
+        if fixed:   # a dead player or a lost camera stays so: the rest of the battle is not worth its time
+            text = (perfrun.run_log(log, mark) or b'').decode('utf8', 'replace')
+            if why := view_problem(step, *view_rows(text), fixed, time.time()):
+                step['invalid'] = why
         if why := _step_problem(step):
             raise RuntimeError(f'step {i + 1}: {why}')
         step['complete'] = True
+    if fixed:
+        time.sleep(VIEW_AFTER)   # the last step's own "was the mission ending" (view_problem)
 
 
 _STEP_COLUMNS = {
@@ -846,8 +948,14 @@ def _paired_table(steps):
 
 def steps_table(out, marks):
     """Use whole reporting periods inside each clean CPU window."""
-    rows = list(_step_rows((out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')))
+    log = (out/'vehiclecrew.log').read_text(encoding='utf8', errors='replace')
+    rows = list(_step_rows(log))
     steps = marks.get('steps', [])
+    views = view_rows(log)
+    for step in steps:
+        if why := view_problem(step, *views, bool(marks.get('bench_view')), marks.get('steps_end')):
+            step['invalid'] = why
+    invalid = [f'- 第 {i} 段无效：{step["invalid"]}' for i, step in enumerate(steps, 1) if step.get('invalid')]
     reported = list(steps)
     lines = [_table_row('step', 'ini', *_STEP_COLUMNS.values()), '|---|---|' + '---:|'*len(_STEP_COLUMNS)]
     for i, step in enumerate(steps, 1):
@@ -898,8 +1006,11 @@ def steps_table(out, marks):
     if marks['complete']:
         lines.extend(_paired_table(reported))
     else:
-        lines[:0] = ['# 未完成', '']
-        marks.setdefault('error', 'incomplete step capture')
+        head = ['# 未完成', '']
+        if invalid:
+            head += ['画面不是预定的战场，不给判定：', '', *invalid, '']
+        lines[:0] = head
+        marks.setdefault('error', 'invalid step view' if invalid else 'incomplete step capture')
     for i, step in enumerate(steps, 1):
         path = out / f'step-{i:02d}' / 'stacks.txt'
         if path.is_file() and (marks.get('worker_done') or step.get('complete')):
@@ -929,6 +1040,10 @@ def _parse_args(argv):
     parser.add_argument('--ini', action='append', default=[])
     parser.add_argument('--step', type=parse_step, action='append', default=[], metavar='S:KEY=VALUE[,KEY=VALUE]',
                         help='S seconds of the same battle with these settings hot reloaded, in the order given; replaces --seconds')
+    parser.add_argument('--bench-view', type=parse_view, metavar='"eye=X,Y,Z look=X,Y,Z stand=X,Z"',
+                        help='another fixed camera and player position for --step (default: BENCH_VIEW)')
+    parser.add_argument('--no-bench-view', action='store_true',
+                        help='--step with the player\'s own camera and armour: he dies early, the picture is then the crater he lies in')
     parser.add_argument('--calls', type=int, choices=(0, 1, 2), default=0, help='D3D11 calls: off (default), counts, timing')
     parser.add_argument('--pve', action='store_true', help='build and verify all Steel Tide plugins on PVE before taking the game lease')
     parser.add_argument('--pve-config', type=Path, help='project remote-check.json override')
@@ -951,6 +1066,10 @@ def _parse_args(argv):
     if args.step_stacks is not None and not args.step:
         parser.error('--step-stacks requires --step')
     args.step_stacks = args.step_stacks or 0
+    if args.bench_view and (args.no_bench_view or args.burrow or not args.step):
+        parser.error('--bench-view requires --step in the full battle')
+    if args.step and not args.no_bench_view and not args.burrow:
+        args.bench_view = args.bench_view or BENCH_VIEW
     if sum(bool(v) for v in (args.report,args.compare_msaa,args.compare_terrain)) > 1:
         parser.error('choose one report mode')
     if args.step:
@@ -1112,6 +1231,7 @@ def main():
                               if dest.lower().endswith('.dll')})
         if args.step:
             plan_steps(args, marks)
+            marks['bench_view'] = args.bench_view
         worker = None
 
         def measure(marks=marks):
@@ -1153,9 +1273,16 @@ def main():
                 print('Measuring', marks, flush=True)
                 if args.memory_map:
                     drive.command(game, 'memmap', gate)
+                if args.bench_view:
+                    drive.command(game, view_command(args.bench_view), gate)
+                    if not wait_log(b'BENCHVIEW on stand=', 10):
+                        raise RuntimeError('the bench view did not start, see BENCHVIEW in vehiclecrew.log and PROBE benchview in autopilot.log')
                 if args.step:
                     time.sleep(args.warm)
-                    run_steps(args, out, game, log, gate, effective, marks, busy)
+                    try:
+                        run_steps(args, out, game, log, gate, effective, marks, busy)
+                    finally:
+                        marks['steps_end'] = time.time()
                 else:
                     perfrun.sample(str(out), args.warm, args.seconds, args.stacks, 3, marks, args.presentmon,
                                    started=gate.started, busy=busy)
@@ -1204,8 +1331,9 @@ def main():
         print(marks)
         if marks['busy']['pauses'] or busy.over:
             print(perfrun.paused_text(marks['busy']), 'Budgets include whole periods inside clean spans only.')
-        print('90 Hz:', summarize(out))
-        print('170 Hz:', summarize170(out))
+        if not any(step.get('invalid') for step in marks.get('steps', [])):
+            print('90 Hz:', summarize(out))
+            print('170 Hz:', summarize170(out))
         status = 0 if args.burrow else report160(out)
         if args.presentmon:
             timing = perf_report.presentmon_summary(str(out / 'presentmon.csv'))
