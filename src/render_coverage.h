@@ -20,7 +20,7 @@ enum class Channel : unsigned char {
     unknown, first_person, skin, thermal_capture, thermal_composite, night_vision, scope_pip, overlay,
     voxel_range, voxel_surface, mech_worm, particles, weather, geometry_pack, instance_pack,
     ambient_occlusion, clusters, ray_dispatch, scars, ray_pack, cloud, haze, trails,
-    gpufx_inline, particle_indirect, refraction, Count
+    gpufx_inline, particle_indirect, refraction, radar, Count
 };
 // Host transfers have their own render-thread window. They are never
 // reported as draws/dispatches or a measure of device completion.

@@ -31,7 +31,7 @@ CHANNEL_PREFIX = 0xFF000000
 CHANNELS = ('unknown', 'first_person', 'skin', 'thermal_capture', 'thermal_composite', 'night_vision',
             'scope_pip', 'overlay', 'voxel_range', 'voxel_surface', 'mech_worm', 'particles', 'weather',
             'geometry_pack', 'instance_pack', 'ambient_occlusion', 'clusters', 'ray_dispatch', 'scars',
-            'ray_pack', 'cloud', 'haze', 'trails', 'gpufx_inline', 'particle_indirect', 'refraction')
+            'ray_pack', 'cloud', 'haze', 'trails', 'gpufx_inline', 'particle_indirect', 'refraction', 'radar')
 
 
 @dataclass(frozen=True)

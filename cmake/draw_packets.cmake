@@ -6,3 +6,12 @@ target_compile_options(submit11_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks submit11_test)
 add_test(NAME submit11 COMMAND submit11_test)
 set_tests_properties(submit11 PROPERTIES TIMEOUT 170)
+
+add_executable(radar_dots_test EXCLUDE_FROM_ALL tests/radar_dots_test.cpp src/draw/submit11.cpp
+    src/radar_dots.cpp src/radar_dots_shader.cpp src/radar_dots_draw.cpp)
+target_include_directories(radar_dots_test PRIVATE src common)
+target_link_libraries(radar_dots_test PRIVATE d3d11 d3dcompiler)
+target_compile_options(radar_dots_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks radar_dots_test)
+add_test(NAME radar_dots COMMAND radar_dots_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(radar_dots PROPERTIES TIMEOUT 170)

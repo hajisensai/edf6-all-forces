@@ -4,7 +4,7 @@ option(EDF6_ENABLE_DXBC "Embed DX11 shader bytecode in the game plugin" ON)
 if(EDF6_ENABLE_DXBC AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
     set(_dxbc_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/dxbc")
     file(MAKE_DIRECTORY "${_dxbc_dir}")
-    set(_dxbc_sources src/thermal_gpu.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp)
+    set(_dxbc_sources src/thermal_gpu.cpp src/gpufx/gpufx_gpu.cpp src/gpufx/gpufx_compute.cpp src/radar_dots_shader.cpp)
     add_custom_command(OUTPUT "${_dxbc_dir}/dxbc_recipes.inc"
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/dxbc_recipes.py"
                 "${_dxbc_dir}/dxbc_recipes.inc"
