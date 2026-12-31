@@ -198,7 +198,11 @@ def game_window() -> int | None:
 
 
 def hide(hwnd: int) -> None:
-    """Off screen past the right of the desktop, at the bottom of the z-order, without activating it."""
+    """Off screen past the right of the desktop, at the bottom of the z-order, without activating it.
+    With EDF6_LIVE_VISIBLE (a laptop whose owner wants to watch) on screen and above the others instead."""
+    if os.environ.get('EDF6_LIVE_VISIBLE'):
+        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0010)   # HWND_TOPMOST
+        return
     left = user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78) + 200   # SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN
     user32.SetWindowPos(hwnd, 1, left, 0, 0, 0, 0x0001 | 0x0010)   # HWND_BOTTOM, SWP_NOSIZE | SWP_NOACTIVATE
 

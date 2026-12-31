@@ -341,7 +341,12 @@ volatile LONG cursorX=0,cursorY=0,cursorSet=0,cursorCount=0;
 volatile LONG windowCalls[2]{};   // ShowCursor, SetFocus: how often EDF.dll asked (both absorbed)
 HWND volatile madeWindow=nullptr;   // the game's top-level window, as CreateWindowExW made it
 
-int OffScreenX() noexcept {return GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+200;}
+// EDF6_LIVE_VISIBLE=1 (tools/remote_live.py, a laptop whose owner wants to watch): the window is on screen, still inactive.
+bool VisibleRun() noexcept {
+    static const bool on=GetEnvironmentVariableW(L"EDF6_LIVE_VISIBLE",nullptr,0)>0;
+    return on;
+}
+int WindowX() noexcept {return VisibleRun() ? 0 : GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+200;}
 
 int WINAPI VirtualShowCursor(BOOL show) {
     InterlockedIncrement(&windowCalls[0]);
@@ -362,7 +367,7 @@ BOOL WINAPI ShowNoActivate(HWND w,int cmd) {
 }
 
 BOOL MovePos(SetWindowPosFn real,HWND w,HWND after,int x,int y,int cx,int cy,UINT flags) noexcept {
-    if(w && w==madeWindow && !(flags&SWP_NOMOVE))x=OffScreenX();
+    if(w && w==madeWindow && !(flags&SWP_NOMOVE))x=WindowX();
     return real(w,after,x,y,cx,cy,flags|SWP_NOACTIVATE);
 }
 BOOL WINAPI EdfSetWindowPos(HWND w,HWND after,int x,int y,int cx,int cy,UINT flags) {
@@ -375,10 +380,11 @@ BOOL WINAPI EosSetWindowPos(HWND w,HWND after,int x,int y,int cx,int cy,UINT fla
 HWND WINAPI OffScreenWindow(DWORD ex,LPCWSTR cls,LPCWSTR name,DWORD style,int x,int y,int w,int h,HWND parent,HMENU menu,
                             HINSTANCE inst,LPVOID param) {
     const bool top=!parent && !(style&WS_CHILD);
-    const HWND made=realCreateWindow(top ? ex|WS_EX_NOACTIVATE : ex,cls,name,style,top ? OffScreenX() : x,y,w,h,parent,menu,
+    const HWND made=realCreateWindow(top ? ex|WS_EX_NOACTIVATE : ex,cls,name,style,top ? WindowX() : x,y,w,h,parent,menu,
                                      inst,param);
     if(top && made)madeWindow=made;
-    Log("BACKGROUND window %p made off screen (x %d, asked %d), no activation",made,top ? OffScreenX() : x,x);
+    Log("BACKGROUND window %p made %s screen (x %d, asked %d), no activation",made,VisibleRun() ? "on" : "off",
+        top ? WindowX() : x,x);
     return made;
 }
 
@@ -1406,7 +1412,7 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     if(!realKeyboardState)realKeyboardState=&GetKeyboardState;
     if(!realKeyState)realKeyState=&GetKeyState;
     const int background=KeepWindowInactive(edf);
-    Log("BACKGROUND window kept inactive and off screen: %d of 6 import slots",background);
+    Log("BACKGROUND window kept inactive and %s screen: %d of 6 import slots",VisibleRun() ? "on" : "off",background);
     Log("BACKGROUND user32 diverted in the whole process: %d entries (aliases once)",KeepDesktop());
     // Windows 11 throttles a process whose window is off screen / occluded: its timer resolution request is ignored
     // (Sleep back to 15.6 ms) and EcoQoS may slow its threads. A player's game is in front and never sees this; the

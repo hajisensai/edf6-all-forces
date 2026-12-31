@@ -3,6 +3,8 @@
 
   python tools/remote_live.py kit                 the zip its owner unpacks and double-clicks once (build/remote-live/)
   python tools/remote_live.py connect NAME USER@NUMBER   remember a laptop, put the portable Python there, check it
+  python tools/remote_live.py open NAME [off]     its owner does not use it: tests never wait for it to be idle, and the
+                                                  game window is on screen, in front, for the owner to watch
   python tools/remote_live.py check               what is missing on each (game, plugin, Steam, power)
   python tools/remote_live.py run [--on NAME] [--anyway] SCRIPT ARGS...    one test there, e.g.
       python tools/remote_live.py run tests/autopilot/drive.py run range 1 60 run.log --shots shots
@@ -228,7 +230,7 @@ def upload(cfg: dict, args: list[str], anyway: bool, built: bool = True) -> str:
     files = job_files('perfrun' in args[0]) if built else ['tools/remote_live_agent.py', 'pylib/gamedir.py']
     try:
         with open(spec, 'w', encoding='utf-8') as f:
-            json.dump({'args': args, 'anyway': anyway,
+            json.dump({'args': args, 'anyway': anyway or cfg.get('open', False), 'visible': cfg.get('open', False),
                        'sha256': {f: digest(os.path.join(ROOT, f)) for f in files if f.startswith('build/')}}, f)
         with tarfile.open(archive, 'w:gz', compresslevel=6) as tar:
             for f in files:
@@ -305,11 +307,15 @@ def connect(name: str, target: str) -> int:
     if ssh(cfg, f'cmd /c "if not exist {BASE}\\{python}\\python.exe exit 1"'):
         ssh(cfg, f'cmd /c "if exist {BASE}\\{python} rmdir /s /q {BASE}\\{python}"')    # an upload cut short
         unpack(cfg, archive, f'{BASE}/{python}')
+    remember(name, config().get(name, {}) | cfg)
+    return check(cfg)
+
+
+def remember(name: str, cfg: dict) -> None:
     known = config() | {name: cfg}
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     with open(CONFIG, 'w', encoding='utf-8') as f:
         json.dump(known, f, ensure_ascii=False, indent=1)
-    return check(cfg)
 
 
 def check(cfg: dict) -> int:
@@ -322,6 +328,9 @@ def main(argv: list[str]) -> int:
         return kit()
     if cmd == 'connect' and len(rest) == 2:
         return connect(*rest)
+    if cmd == 'open' and len(rest) in (1, 2) and rest[1:] in ([], ['off']):
+        remember(rest[0], laptop(rest[0]) | {'open': rest[1:] != ['off']})
+        return 0
     if cmd == 'check' and not rest:
         worst = 0
         for name, cfg in config().items():

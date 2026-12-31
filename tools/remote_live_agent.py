@@ -129,6 +129,8 @@ def exec_job(job: str) -> int:
                 back_up_saves(job)
                 python = os.path.join(os.path.dirname(sys.executable), 'python.exe')
                 env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+                if spec.get('visible'):
+                    env['EDF6_LIVE_VISIBLE'] = '1'
                 rc = subprocess.run([python, *spec['args']], cwd=job, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW).returncode
         except Exception as e:  # noqa: BLE001  no console here: the log is where a failure can be seen
