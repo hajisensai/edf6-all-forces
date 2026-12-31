@@ -504,7 +504,8 @@ public:
         }
     }
     bool slow=false;int under=0;                 // a ray under a block that lies: a few and the time for them is over
-    bool Floor(float x,float z,float low,float high,float* y) noexcept override { if(slow && ++under%kSoundBatch==1)testclock::Wait(2);*y=Height(x,z);if(city && !Meshed(x,z,y))return false;return !(bottomless || *y<low || *y>high); }
+    int floors=0;                               // points asked about under a block
+    bool Floor(float x,float z,float low,float high,float* y) noexcept override { ++floors;if(slow && ++under%kSoundBatch==1)testclock::Wait(2);*y=Height(x,z);if(city && !Meshed(x,z,y))return false;return !(bottomless || *y<low || *y>high); }
     bool bottomless=false;                      // no ground known under anything
     float Height(float x,float z) {
         ++asked;
@@ -2968,10 +2969,12 @@ void Decided() {
 }
 // Blocks that never quite come to rest: when their time is up each lies on what is under it, however far, one that stopped on another on
 // that; and where no ground is known at the foot of the building, not a floor of the world below. All of it a little a tick.
-// The worst of 1500 ticks counts, by the processor's time.
+// How little is counted in points asked about, on the clock that goes on by what is spent alone: two rounds of them are the share of a
+// tick, whatever the machine. The whole tick is timed on the machine's own clock, the worst of 1500, by the processor's time.
 void TimeUp() {
     const Undisturbed alone;
-    for(const bool bottomless:{false,true}) {
+    for(const bool timed:{true,false})for(const bool bottomless:{false,true}) {
+        testclock::real=timed;testclock::at=1;
         Net w;Machine m(1,w);
         m.even=false;
         m.In(9,At(0,0),false,Office12(24,14));
@@ -2984,7 +2987,8 @@ void TimeUp() {
         m.yard.Count();
         // Held up in the air, shaking, till nobody waits any more.
         float shake=0.2f,least=1e9f;
-        int most=0;
+        int most=0,worst=0,busy=0,asked=0;
+        if(!timed)m.world.cost=0.25/(2*kSoundBatch);     // a point: kReviewMs is two rounds
         std::map<std::uint32_t,Pose> held;
         for(int i=0;i<1500;++i) {
             shake=-shake;
@@ -2992,8 +2996,11 @@ void TimeUp() {
                 if(!held.count(n)){held[n]=b.pose;held[n].position[1]+=3;}
                 b.pose=held[n];b.pose.position[0]+=shake;b.motion={};
             }
+            const int before=m.world.floors;
             m.Tick();
             most=(std::max)(most,Moving(m));
+            const int now=m.world.floors-before;
+            worst=(std::max)(worst,now);busy+=now>0 ? 1 : 0;asked+=now;
         }
         const Totals took=m.yard.Count();
         std::size_t boxes=0;
@@ -3008,9 +3015,15 @@ void TimeUp() {
         Check(m.world.Count("VOXEL late")>=2,"their time was up");
         Check(Lying(m)>0 && least>-0.6f,"none is laid under the ground");
         Check(least<0.6f,"nor left in the air");
-        Check(took.plainCpuMs<1,"no tick is longer for it");
-        Check(took.decideMs<0.6,"it is asked a little a tick");
+        std::printf("late blocks: %d points asked about in %d ticks, %d in one at most\n",asked,busy,worst);
+        if(timed)Check(took.plainCpuMs<1,"no tick is longer for it");
+        else {
+            // The share is looked at after each round: less than two are done, and the one that uses it up.
+            Check(worst>0 && worst<3*kSoundBatch,"it is asked a little a tick");
+            Check(asked>10*worst,"and goes on in the ticks after");
+        }
     }
+    testclock::real=true;
     // One that is under the ground all the same is not left there.
     Net w;Machine m(1,w);
     m.even=false;
