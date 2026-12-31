@@ -57,6 +57,7 @@
 #include "patches.h"
 #include "sazabi.h"
 #include "shield.h"
+#include "heli_shield_gate.h"
 #include "sidecar.h"
 #include "soldier_factory.h"
 #include "aircraft_class.h"
@@ -340,6 +341,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierTypePatches,"soldier type patches",kLoadOnly) \
     M(kEnemyControlRadar,"enemy control radar",kLoadOnly) \
     M(kRadarDots,"radar dots",kLoadOnly) \
+    M(kHeliShieldGate,"heli shield gate","the first anchor barrier is remembered for the entire process") \
     M(kControlledPvpSpawn,"controlled pvp spawn",kLoadOnly) \
     M(kEnemyControlNativePvp,"enemy control native pvp",nullptr) \
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
@@ -630,6 +632,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEdf41Mother401,&Install<&InstallEdf41Mother401>},   // EDF4.1's UfoMother401 (ini Edf41Mother401; edf41mother401.cpp)
     {IP::kFeatures,Id::kEnemyControlRadar,[](const LoadContext&) noexcept {Log("ENEMY CONTROL radar=%d",InstallEnemyControlRadar());}},
     {IP::kFeatures,Id::kRadarDots,&Install<&InstallRadarDots>},   // the stock radar's dots, one draw a colour (radar_dots_native.cpp)
+    {IP::kFeatures,Id::kHeliShieldGate,&Install<&InstallHeliShieldGate>},
     {IP::kFeatures,Id::kControlledPvpSpawn,[](const LoadContext&) noexcept {Log("ENEMY CONTROL spawn ownership=%d",InstallControlledPvpSpawnBridge());}},
     {IP::kFeatures,Id::kEnemyControlNativePvp,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native PVP ownership=%d",EnemyControlNativePvpInstall());}},
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},

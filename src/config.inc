@@ -99,6 +99,7 @@
     bool havokCastCull=true;        // ...exact conservative separation at the solve-finalization convex cast site
     int stepAb=0;
     bool crowdPose=true;
+    bool heliShieldGate=true;       // skip the helicopter barrier query until the first time ship anchor barrier is constructed in this process (heli_shield_gate.cpp)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); sampled per update window (docs/re/object-update-mt-re.md)
     bool poseCommitAudit=false;     // audit captured poses at the next registration or flush and again at window close; sampled per update window
     bool objectCommitFold=true;     // with ObjectUpdateMT: claim during the compute pass and finish unchanged tails on the workers; 0 both stay in the commit pass; read per update window
@@ -849,6 +850,7 @@
     n.havokCastCull=ReadBool(L"HavokCastCull",n.havokCastCull);
     n.stepAb=ReadInt(L"StepAb",static_cast<DWORD>(n.stepAb));
     n.crowdPose=ReadBool(L"CrowdPose",n.crowdPose);
+    n.heliShieldGate=ReadBool(L"HeliShieldGate",n.heliShieldGate);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.poseCommitAudit=ReadBool(L"PoseCommitAudit",n.poseCommitAudit);
     n.objectCommitFold=ReadBool(L"ObjectCommitFold",n.objectCommitFold);

@@ -513,7 +513,9 @@ public:
         if(cost>0)testclock::Spend(cost);
         return deep>0 && x>=hole[0] && x<=hole[2] && z>=hole[1] && z<=hole[3] ? base-deep : base;
     }
+    mutable int queries=0;                      // everything else it is asked, of a building or of who is near
     void Near(const float low[3],const float high[3],std::vector<Somebody>* out) override {
+        ++queries;
         if(havok && !gathered_) {
             movers_.clear();
             movers::Gather(havok->world.data(),1u<<Havok::kMans,[&](const Somebody& s) { movers_.push_back(s); });
@@ -526,12 +528,12 @@ public:
             if(in)out->push_back(s);
         }
     }
-    bool Look(const Placement& p,BodyLook* out,std::string* why) noexcept override { if(!looks){*why="none";return false;}out->filter=kStandingLayer;out->owner=p.object;return true; }
+    bool Look(const Placement& p,BodyLook* out,std::string* why) noexcept override { ++queries;if(!looks){*why="none";return false;}out->filter=kStandingLayer;out->owner=p.object;return true; }
     std::vector<std::uint32_t> shed;            // the stock's parts let go of
     int stripped=0;                             // asked for whatever still stands
-    void Shed(const Placement&,std::uint32_t part) noexcept override { if(part==kEveryPart)++stripped;else shed.push_back(part); }
+    void Shed(const Placement&,std::uint32_t part) noexcept override { ++queries;if(part==kEveryPart)++stripped;else shed.push_back(part); }
     bool never=false;                           // nothing hurts them
-    bool Invincible(const Placement&) const noexcept override { return never; }
+    bool Invincible(const Placement&) const noexcept override { ++queries;return never; }
     bool looks=true;
     void Struck(BuildingKey,const float[3],float kg,float speed) noexcept override { struck+=kg>0 && speed>=2; }
     void Changed(const float[3],const float[3]) noexcept override {}
@@ -540,7 +542,7 @@ public:
     std::map<BuildingKey,int> nothing;          // the room told that nothing of it is left
     void Nothing(BuildingKey k) noexcept override { ++nothing[k]; }
     void Fell(const Placement& p) noexcept override { ++felled;fallen.insert(p.building); }
-    bool Destroyed(const Placement& p) const noexcept override { return fallen.count(p.building)!=0; }
+    bool Destroyed(const Placement& p) const noexcept override { ++queries;return fallen.count(p.building)!=0; }
     float Player(const float[3]) const noexcept override { return away; }
     std::map<BuildingKey,std::pair<Pose,std::vector<unsigned char>>> sites;     // what the map says of buildings not here
     bool Site(BuildingKey k,Placement* at) noexcept override {
@@ -569,6 +571,7 @@ struct Machine : Wire {
     bool working=true;
     double now=0;
     int given=0;                                // jobs, ever
+    std::size_t jobAsked=0,jobBytes=0;          // of the heap by them and by what each ends with: one that took long says how long, by the machine's own clock
     Yard yard;
     std::map<BuildingKey,Placement> places;
     std::map<std::pair<BuildingKey,std::uint32_t>,std::string> rows;    // the ledger's rows, by building and number
@@ -625,7 +628,9 @@ struct Machine : Wire {
             Physics();
             screen.Frame();
             while(!inbox.empty()){const auto b=std::move(inbox.front());const auto f=from.front();inbox.pop_front();from.pop_front();yard.Receive(f,b.data(),b.size(),now);}
+            const std::size_t asked=heapAsked,bytes=heapBytes;
             if(working)while(!jobs.empty()){auto j=std::move(jobs.front());jobs.pop_front();port.closed=0;const After a=j();port.closed=1;if(a)a();}
+            jobAsked+=heapAsked-asked;jobBytes+=heapBytes-bytes;
             yard.Tick(kTick,now);
             for(;read<world.said.size();++read) {
                 unsigned long long key=0;unsigned seq=0;char hash[24]{},why[16]{};
@@ -3173,57 +3178,72 @@ void LiesHigh() {
 }
 // What a tick costs with seven buildings hit at once and their blocks all coming down together, in a world as full as a city's: the seventh
 // run there had ticks of 1.2 ms of ours, half of it and more gone on who might be near.
-// The first blast of a mission, in a city: 1026 buildings are known, none was ever touched, and nothing of ours is in the processor's caches
-// (this case is its own process). None of it is the game thread's but looking who is hit; the recipe, the grid and the shapes are the worker's.
+// The first blast of a mission, in a city: 1026 buildings are known, none was ever touched. It asks for what the same blast asks for where
+// the building it hits is the only one there is, tick for tick: of the heap (its own thread), the ground, the game, Havok and the worker. Counted, not timed:
+// one cold run is as long as the machine is busy. What it takes by the clock is `cheap`'s, the best of four.
 // And before it and after it, with nothing going on, a tick asks nothing of the heap, which every thread of the game holds in turn.
 void First() {
-    Net w;Machine m(1,w);
-    m.even=false;
-    m.world.havok=std::make_unique<Havok>();
+    constexpr int kTown=1026,kHit=331,kTicks=600;
+    static constexpr const char* kinds[]={"heap","bytes","ground","points","under","queries","havok","changes","jobs","published"};
+    using Asked=std::array<std::size_t,std::size(kinds)>;
     const std::vector<unsigned char> recipe=Office12(12,8);
-    const std::size_t bytesWas=heapBytes;
-    for(int k=0;k<1026;++k)m.In(static_cast<BuildingKey>(k)+1,At(static_cast<float>(k%32)*60,static_cast<float>(k/32)*60),false,recipe);
-    m.Tick(60);
-    std::printf("first: 1026 buildings nobody touched take %zu KB of the heap\n",(heapBytes-bytesWas)/1024);
-    const auto heap=[&](int ticks) {            // the most any of them asked for
-        std::size_t most=0;
-        for(int i=0;i<ticks;++i){m.now+=kTick;const std::size_t was=heapAsked;m.yard.Tick(kTick,m.now);most=(std::max)(most,heapAsked-was);}
-        return most;
-    };
-    const std::size_t idle=heap(120);
-    Check(idle==0,"nothing going on: nothing asked of the heap");
-    std::vector<unsigned char> other(std::size_t{96}<<20);      // more than any cache holds
-    for(std::size_t i=0;i<other.size();i+=64)other[i]=static_cast<unsigned char>(i>>6);
-    m.yard.Count();
-    m.world.said.clear();
     float reach[kMaterials]{};
-    for(std::size_t i=1;i<kMaterials;++i)reach[i]=3;
-    const float at[3]={600,2,-12+600};
-    LARGE_INTEGER f,a,b;
-    QueryPerformanceFrequency(&f);
-    const crew::threadcpu::Stretch had;
-    QueryPerformanceCounter(&a);
-    const std::uint32_t hit=m.yard.Blast(at,reach,7,true);
-    QueryPerformanceCounter(&b);
-    const double blast=static_cast<double>(b.QuadPart-a.QuadPart)*1000/static_cast<double>(f.QuadPart)*had.Share();
-    Check(hit>0,"one is hit");
-    m.port.freed=0;
-    for(int t=0;t<600;++t)m.Tick();
-    Check(m.yard.Stands(331),"and is ours");
-    const Totals t=m.yard.Count();
-    const std::size_t after=heap(120);
-    std::printf("first: %u hit of 1026, cold: %.3f ms of the processor to hear it, the worst tick after %.3f, that takes over %.3f, a change %.3f; heap asked %zu before, %zu after\n",hit,blast,t.plainCpuMs,t.takeCpuMs,t.commitMs,idle,after);
-    for(const std::string& l:m.world.said)if(l.find("VOXEL slow")!=l.npos)std::printf("%s\n",l.c_str());
-    Check(blast<=0.6 && t.plainCpuMs<=0.6,"the first blast is as cheap as any");
-    // A second hole there: what its bodies were made of is not freed on the game's thread either.
-    m.port.freed=0;
-    const std::uint32_t was=m.Seq(331);
-    const float beside[3]={606,19,-12+600};
-    for(std::size_t i=1;i<kMaterials;++i)reach[i]=1.2f;         // a hole: nothing comes down
-    m.yard.Blast(beside,reach,8,true);
-    m.Tick(300);
-    std::printf("first: then seq=%u after %u, %d shapes freed on the game's thread\n",m.Seq(331),was,m.port.freed);
-    Check(m.Seq(331)>was && m.port.freed==0,"what is changed is let go by the worker");
+    std::vector<Asked> alone,town;
+    std::size_t idle=0,after=0;
+    const auto run=[&](bool city,std::vector<Asked>* took) {
+        Net w;Machine m(1,w);
+        m.even=false;
+        m.world.havok=std::make_unique<Havok>();
+        const std::size_t bytesWas=heapBytes;
+        for(int k=0;k<kTown;++k)if(city || k+1==kHit)m.In(static_cast<BuildingKey>(k)+1,At(static_cast<float>(k%32)*60,static_cast<float>(k/32)*60),false,recipe);
+        m.Tick(60);
+        if(city)std::printf("first: %d buildings nobody touched take %zu KB of the heap\n",kTown,(heapBytes-bytesWas)/1024);
+        const auto heap=[&](int ticks) {        // the most any of them asked for
+            std::size_t most=0;
+            for(int i=0;i<ticks;++i){m.now+=kTick;const std::size_t was=heapAsked;m.yard.Tick(kTick,m.now);most=(std::max)(most,heapAsked-was);}
+            return most;
+        };
+        idle=(std::max)(idle,heap(120));
+        m.world.said.reserve(4096);m.port.said.reserve(4096);took->reserve(kTicks+1);     // the test's own lists grow in neither
+        const auto now=[&] {
+            return Asked{heapAsked-m.jobAsked,heapBytes-m.jobBytes,static_cast<std::size_t>(m.world.locked),static_cast<std::size_t>(m.world.asked),static_cast<std::size_t>(m.world.floors),static_cast<std::size_t>(m.world.queries),
+                         m.port.said.size(),static_cast<std::size_t>(m.port.bodily),static_cast<std::size_t>(m.given),static_cast<std::size_t>(m.screen.published)};
+        };
+        Asked before=now();
+        const auto note=[&] { const Asked is=now();Asked d{};for(std::size_t i=0;i<d.size();++i)d[i]=is[i]-before[i];took->push_back(d);before=now(); };
+        for(std::size_t i=1;i<kMaterials;++i)reach[i]=3;
+        const float at[3]={600,2,-12+600};
+        const std::uint32_t hit=m.yard.Blast(at,reach,7,true);
+        note();
+        Check(hit==1,"one is hit");
+        for(int t=0;t<kTicks;++t){m.Tick();note();}
+        Check(m.yard.Stands(kHit),"and is ours");
+        after=(std::max)(after,heap(120));
+        if(!city)return;
+        // A second hole there: what its bodies were made of is not freed on the game's thread either.
+        m.port.freed=0;
+        const std::uint32_t was=m.Seq(331);
+        const float beside[3]={606,19,-12+600};
+        for(std::size_t i=1;i<kMaterials;++i)reach[i]=1.2f;         // a hole: nothing comes down
+        m.yard.Blast(beside,reach,8,true);
+        m.Tick(300);
+        std::printf("first: then seq=%u after %u, %d shapes freed on the game's thread\n",m.Seq(331),was,m.port.freed);
+        Check(m.Seq(331)>was && m.port.freed==0,"what is changed is let go by the worker");
+    };
+    run(false,&alone);alone.clear();            // lists kept for the whole run grow once, whoever comes first
+    run(false,&alone);run(true,&town);
+    Check(idle==0 && after==0,"nothing going on: nothing asked of the heap");
+    Asked one{},all{};
+    std::size_t apart=0;
+    for(std::size_t t=0;t<town.size();++t)for(std::size_t i=0;i<one.size();++i) {
+        one[i]+=alone[t][i];all[i]+=town[t][i];
+        if(town[t][i]!=alone[t][i] && ++apart<=8)std::printf("first: %s, %zu ticks after: %zu in the city, %zu alone\n",kinds[i],t,town[t][i],alone[t][i]);
+    }
+    std::printf("first: idle heap %zu before, %zu after; the blast and %d ticks, city/alone:",idle,after,kTicks);
+    for(std::size_t i=0;i<one.size();++i)std::printf(" %s=%zu/%zu",kinds[i],all[i],one[i]);
+    std::printf("\n");
+    Check(one[0]>0 && one[2]>0 && one[5]>0 && one[6]>0 && one[8]>0,"what it asks for is seen");
+    Check(apart==0,"the first blast asks for no more in a city than where there is nothing else");
 }
 void Cheap() {
     Totals best;best.plainCpuMs=best.commitMs=1e9;
@@ -3749,7 +3769,7 @@ int main(int argc,char** argv) {
     const std::string only=argc>1 ? argv[1] : "";
     // `timed`: what it measures is how long something takes, so its clock is the machine's (voxel_clock_fixture.h).
     const struct { const char* name;void(*run)();bool timed=false; } all[]={{"hole",&Hole},{"stock",&Stock_},{"heard",&Heard_},{"late",&Late},{"broken",&Broken},{"apart",&Apart},{"midway",&Midway},{"turned",&Turned_},{"demolished",&Demolished},{"veiled",&Veiled},{"wade",&Wade},{"stuck",&Stuck},{"leaving",&Leaving},{"melted",&Melted},{"falls",&Falls},{"leaves",&Leaves},{"people",&People},{"room",&Room_},{"remote",&Remote},{"kept",&Kept},{"origin",&OriginMoved},{"relaid",&MadeAgain},{"inside",&Within},{"wayout",&OutOfRooms},
-        {"fault",&Fault},{"refused",&Refused},{"dug",&Dug},{"sunken",&Sunken},{"cellars",&Cellars},{"basement",&Basement},{"full",&Full},{"cut",&Cut},{"again",&Again},{"leaning",&LeanOn},{"sinks",&Sinks},{"forms",&Forms_},{"hang",&Hang},{"fire",&Fire},{"budget",&Budget,true},{"turns",&Turns},{"decided",&Decided,true},{"timeup",&TimeUp,true},{"lies",&Lies},{"lieshigh",&LiesHigh},{"cheap",&Cheap,true},{"self",&Self},{"nearest",&Nearest},{"sunk",&Sunk,true},{"pictures",&Pictures},{"strays",&Strayed},{"heaps",&Heaps},{"lanes",&Lanes},{"first",&First,true}};
+        {"fault",&Fault},{"refused",&Refused},{"dug",&Dug},{"sunken",&Sunken},{"cellars",&Cellars},{"basement",&Basement},{"full",&Full},{"cut",&Cut},{"again",&Again},{"leaning",&LeanOn},{"sinks",&Sinks},{"forms",&Forms_},{"hang",&Hang},{"fire",&Fire},{"budget",&Budget,true},{"turns",&Turns},{"decided",&Decided,true},{"timeup",&TimeUp,true},{"lies",&Lies},{"lieshigh",&LiesHigh},{"cheap",&Cheap,true},{"self",&Self},{"nearest",&Nearest},{"sunk",&Sunk,true},{"pictures",&Pictures},{"strays",&Strayed},{"heaps",&Heaps},{"lanes",&Lanes},{"first",&First}};
     int ran=0;
     for(const auto& t:all)if(only.empty() || only==t.name) {
         const int was=failures;
