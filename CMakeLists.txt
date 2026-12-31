@@ -1244,8 +1244,8 @@ add_test(NAME pvp_units COMMAND pvp_units_test)
 # 复位路径与 vtable 槽见 tests/havok_mt_audit.py，unicorn 跑 processTaskQueue / waitForCompletion / pool 析构与改写后的
 # 调用点见 tests/havok_mt_sim.py（缺 EDF.dll、capstone 或 unicorn 时跳过）。
 add_executable(hud_msaa_pair_test EXCLUDE_FROM_ALL tests/hud_msaa_pair_test.cpp)
-target_include_directories(hud_msaa_pair_test PRIVATE src)
-target_link_libraries(hud_msaa_pair_test PRIVATE d3d11 d3dcompiler)
+target_include_directories(hud_msaa_pair_test PRIVATE src common)
+target_link_libraries(hud_msaa_pair_test PRIVATE edf6common d3d11 d3dcompiler)
 target_compile_options(hud_msaa_pair_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME hud_msaa_pair COMMAND hud_msaa_pair_test --hud-warp)
 add_test(NAME swap_flip_clear_sim COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/swap_flip_clear_sim.py" "${EDF6_NATIVE_DLL}")
