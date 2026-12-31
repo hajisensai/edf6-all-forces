@@ -111,6 +111,9 @@ public:
 
     // The picture thread (one). The view stays whole until the next Acquire or Release.
     FrameView Acquire(std::int64_t moment) noexcept;
+    // The recording window needs this exact step. A miss must not borrow
+    // a previous frame's poses. The same one-reader lease as Acquire.
+    FrameView AcquireLast(std::uint64_t tick,float alpha) noexcept;
     void Release() noexcept;
 private:
     // state: publication number << 8 | readers. 0: free or being written.

@@ -1,6 +1,8 @@
 #include "picture_modes.h"
 #include "picture_shadow.h"
 #include "picture_record.h"
+#include "picture_poses.h"
+#include "snapshot_feed.h"
 #include "frame_rate.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -11,7 +13,7 @@ detail::Windows windows;
 Modes selected;
 constexpr Modes off{};
 bool installed=false,refused=false,skipped=false;
-constexpr Modes kReady{true}; // Only implemented and installed features may become active.
+Modes ready{true}; // Only implemented and installed features may become active.
 
 Modes Requested(const Config& c) noexcept {
     return {c.splitRecord!=0,c.snapshotPoses!=0,c.snapshotCamera!=0,c.snapshotRounds!=0,c.snapshotEffects!=0,
@@ -46,13 +48,16 @@ bool Install() noexcept {
     if(!PrepareRecording(pair.front,pair.back) || !renderrecord::InstallSplit(pair)) {
         Refuse("recording boundaries");return false;
     }
+    ready.poses=InstallPoses();
+    if(!ready.poses)Log("PICTURE poses unavailable: no step or recording observer");
     installed=true;
-    Log("PICTURE installed capable=%03X",kReady.Bits());
+    Log("PICTURE installed capable=%03X",ready.Bits());
     return true;
 }
 
 bool Installed() noexcept {return installed && !refused;}
 const Modes& Now() noexcept {return skipped ? off : selected;}
+bool PosesLatched() noexcept {return Installed() && selected.poses;}
 void Refuse(const char* why) noexcept {
     if(refused)return;
     refused=true;selected={};
@@ -64,8 +69,9 @@ void Latch() noexcept {
     CollectShadow();
     if(refused)return;
     const auto& c=Cfg();
-    auto next=c.enabled && c.frameRateCap ? Available(Requested(c),kReady) : off;
+    auto next=c.enabled && c.frameRateCap ? snapshot::feed::Resolve(Requested(c),ready,c.snapshotProbe!=0) : off;
     if(next.Bits()==selected.Bits())return;
+    if(selected.poses && !next.poses)ResetPoses();
     if(selected.record && !next.record)DropShadow();
     if(refused)return;
     selected=next;skipped=false;
@@ -81,5 +87,5 @@ void NoteSteps(std::uint32_t n) noexcept {if(Installed())windows.Complete(n);}
 std::uint64_t WindowStep() noexcept {return windows.Step();}
 std::uint32_t Epoch() noexcept {return windows.Epoch();}
 void RunWindow() noexcept {if(!windows.Run())Refuse("invalid recording window");}
-void ResetWindow() noexcept {windows.Reset();skipped=false;}
+void ResetWindow() noexcept {windows.Reset();skipped=false;ResetPoses();}
 } // namespace crew::picture

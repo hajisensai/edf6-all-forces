@@ -13,6 +13,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "snapshot_probe.h"
+#include "picture_poses.h"
 #include "disc.h"
 #include "carrierlaser.h"
 #include "debug_spawn_api.h"
@@ -143,6 +144,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         d3dcalls::EndMission();
         gpufx::RevokeScene();
         loadtime::SceneReleased();   // the next load's start (loadtime.h)
+        picture::ResetPoses();       // Release any pose lease and weak IDs before the old objects.
         snapshot::ProbeSceneOver();  // Release the snapshot object IDs before the scene goes away.
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release

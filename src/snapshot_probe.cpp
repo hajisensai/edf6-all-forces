@@ -14,6 +14,7 @@
 //   SNAPSHOT D2 round N picture ... verdict ...     the thread's own time and spacing, written by it
 //   SNAPSHOT D2 round N slowdown ... verdict ...    against the base stages on both sides, written when the next one ends
 #include "snapshot_probe.h"
+#include "snapshot_feed.h"
 #include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -28,9 +29,6 @@
 
 namespace crew::snapshot {
 namespace {
-// test dword ptr [r14+0CDCh],eax; jne; lea rdx,[rsp+38h]; mov rcx,r14; call 0x1193D50
-constexpr unsigned kStepEndCall=0x11996B3,kStepEnd=0x1193D50;
-constexpr unsigned char kStepEndSig[]={0x48,0x8D,0x54,0x24,0x38,0x49,0x8B,0xCE,0xE8,0x98,0xA6,0xFF,0xFF};
 constexpr double kPictureHz=160.0,kMarginMs=3.0,kSettleMs=1000.0;
 constexpr std::uint32_t kSceneryBoxes=4700;      // the steel tide's static draws (docs/notes/steel-tide-160.md's scene)
 constexpr std::size_t kMostSamples=1<<17;
@@ -284,11 +282,9 @@ void AfterStep(const unsigned char* system,std::int64_t end) noexcept {
     s.awaiting=s.stage==kD1;
 }
 
-using StepEndFn=void(__fastcall*)(void*,void*);
-void __fastcall StepEnd(void* system,void* step) {
-    reinterpret_cast<StepEndFn>(image+kStepEnd)(system,step);
-    if(!Cfg().snapshotProbe && sim.stage==kIdle)return;
-    AfterStep(static_cast<const unsigned char*>(system),Now());
+void ProbeStep(void* system,void*,std::int64_t end) noexcept {
+    if(!wakePicture || (!Cfg().snapshotProbe && sim.stage==kIdle))return;
+    AfterStep(static_cast<const unsigned char*>(system),end);
     sim.mark=Now();
 }
 
@@ -314,22 +310,21 @@ bool InstallProbe() noexcept {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
     msPerTick=1000.0/static_cast<double>(f.QuadPart);ticksPerMs=1.0/msPerTick;
-    if(!edf::Matches(image,kStepEndCall-8,kStepEndSig,sizeof kStepEndSig)) {
-        Log("SNAPSHOT refused: the step's last call (0x%X) is not the stock code",kStepEndCall);return false;
-    }
     if(!Listen(false)){Log("SNAPSHOT refused: the recording's loop is not the plugin's (BONES scene record)");return false;}
     if(!renderrecord::Install()){Log("SNAPSHOT refused: the render recording is not hooked");return false;}
     try { sim.step.ms.reserve(kMostSamples);sim.capture.ms.reserve(kMostSamples); }
     catch(const std::bad_alloc&) { return false; }
     sim.clock=StepClock(static_cast<double>(f.QuadPart)*100.0/5994.0);
+    if(!feed::Install() || !feed::Add(&ProbeStep)) {
+        Log("SNAPSHOT refused: no completed-step source");return false;
+    }
     wakePicture=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     const HANDLE t=wakePicture ? CreateThread(nullptr,0,&PictureThread,nullptr,0,nullptr) : nullptr;
-    if(!t){Log("SNAPSHOT refused: no picture thread");return false;}
-    CloseHandle(t);
-    bool changed=false;
-    if(!edf::RedirectCall(image+kStepEndCall,image+kStepEnd,reinterpret_cast<void*>(&StepEnd),changed) || !changed) {
-        Log("SNAPSHOT refused: the step's last call (0x%X) could not be redirected",kStepEndCall);return false;
+    if(!t) {
+        if(wakePicture){CloseHandle(wakePicture);wakePicture=nullptr;}
+        Log("SNAPSHOT refused: no picture thread");return false;
     }
+    CloseHandle(t);
     renderrecord::Set(renderrecord::Slot::kSnapshot,&RecordBegins);
     renderrecord::SetProject(renderrecord::Slot::kSnapshot,&Recorded);
     renderrecord::SetAfter(renderrecord::Slot::kSnapshot,&RecordEnds);

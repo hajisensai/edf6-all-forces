@@ -30,6 +30,10 @@
 #include "bay_rounds.h"
 #include "booster.h"
 #include "drill.h"
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "picture_modes.h"
+#include "picture_poses.h"
+#endif
 #include "heli.h"
 #include "map.h"
 #include "netprobe.h"
@@ -378,7 +382,18 @@ void LogPose(const unsigned char* v,Drill& d,ULONGLONG ms) noexcept {
     if(!Cfg().debug || ms-d.poseLogAt<kLogMs*3)return;
     d.poseLogAt=ms;
     const float* w=reinterpret_cast<const float*>(d.rec+kBoneWorld);
-    const float* drawn=DrawnPose(v,d.rec);
+    const float* drawn=nullptr;
+#if defined(EDF6VehicleCrew_EXPORTS)
+    float recorded[16];
+    if(picture::Now().poses) {
+        // Step-side diagnostic. Read the recording window's immutable
+        // backup, never an in-flight palette or the step's own record.
+        const auto bone=At<std::int32_t>(d.rec,kRecIndex);
+        if(bone>=0 && picture::RecordedBone(v+kModelInst,static_cast<std::uint32_t>(bone),recorded))
+            drawn=recorded;
+    } else
+#endif
+        drawn=DrawnPose(v,d.rec);
     const float* mark=d.marker ? reinterpret_cast<const float*>(d.marker+kBoneWorld) : w;
     float base[3];
     if(d.flight==Flight::home)HomeBase(v,base);
