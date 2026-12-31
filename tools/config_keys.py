@@ -578,6 +578,11 @@ K('TargetGridCell', 'targetGridCell', INT, '32',
   ini=(
       '; 士兵/敌人「找最近的敌人」所用网格的格子边长（米，4~64）：敌人扎堆时格子小一些查得快，答案与原版完全相同。',
       '; 默认 32（2026-12-15 同局对照：8 在 stress:100 持平、bench:2000 慢 22%）；运行中改了下一步生效（同一次启动内对照用）。')),
+K('TeamWakeFast', 'teamWakeFast', BOOL, True,
+  note=("skip active members with no wake response on damage broadcasts (docs/re/team-wake-re.md)",),
+  ini=(
+      '; 受击惊醒同伴时跳过已激活且不会再响应的成员，保留原版的激活条件和访问顺序。',
+      '; 1 = 开（默认），0 = 原版逐个广播。运行中切换，下次广播生效。')),
 K('SweepIndex', 'sweepIndex', BOOL, True,
   note=("the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/re/bullet-sweep-index-re.md)",),
   ini=(

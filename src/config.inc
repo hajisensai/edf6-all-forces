@@ -102,6 +102,7 @@
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/re/bullet-expand-cull-re.md)
     bool soldierSearchFlat=true;    // the stock soldiers' own enemy search (AssultSoldier slot 7, 0x59777B) scans each hostile set's objects from a flat copy of its order instead of the tree walk, the same answer bit for bit (target_grid.cpp Members); read every search
     int targetGridCell=32;          // the cell (m) of the nearest-enemy pick's team grids (target_grid.h; the grid doubles it when the members spread); read at each step's build
+    bool teamWakeFast=true;         // skip active members with no wake response on damage broadcasts (docs/re/team-wake-re.md)
     bool sweepIndex=true;           // the bullets' casts trust a group's flat copy within its generation until the group list's hooked writers or the ragdoll's hooked on byte writes run (bullet_expand_cull.cpp): no walk of the live list on each use, a trusted use checked with chance 1/64; needs ExpandCull; read every use (docs/re/bullet-sweep-index-re.md)
     bool bulletStepMT=true;         // parallel bullet sweeps on the attached Havok pool, read once per segment (bullet_step.cpp)
     bool particleThrottle=true;     // high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live
@@ -845,6 +846,7 @@
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
     n.soldierSearchFlat=ReadBool(L"SoldierSearchFlat",n.soldierSearchFlat);
     n.targetGridCell=ReadInt(L"TargetGridCell",static_cast<DWORD>(n.targetGridCell));
+    n.teamWakeFast=ReadBool(L"TeamWakeFast",n.teamWakeFast);
     n.sweepIndex=ReadBool(L"SweepIndex",n.sweepIndex);
     n.bulletStepMT=ReadBool(L"BulletStepMT",n.bulletStepMT);
     n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
