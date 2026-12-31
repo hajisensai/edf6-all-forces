@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "module.h"
+#include "tick_class.h"
 #include "render_coverage.h"
 #include "plugin_log.h"
 #include "config.h"
@@ -916,6 +917,8 @@ constexpr VehicleEntry kVehicleSteps[]={
 #undef PROFILE_DIRECT
 #undef PROFILE_WRAPPED
 
+static_assert(tickclass::Match(tickclass::kTickRows,kTicks) && tickclass::Match(tickclass::kVehicleRows,kVehicleSteps),
+              "every per-frame entry has its class in tick_class.h, in the table's order");
 static_assert(PhasesInOrder(kInstalls) && PhasesInOrder(kResets) && PhasesInOrder(kTicks) && PhasesInOrder(kVehicleSteps),
               "each pass's table in its phases' order");
 static_assert(IdsInRange(kInstalls,kModuleCount) && IdsInRange(kResets,kModuleCount) && IdsInRange(kTicks,kModuleCount) &&
