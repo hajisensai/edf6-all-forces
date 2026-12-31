@@ -569,7 +569,9 @@ bool InstallInputMove() noexcept {
 bool InstallSync() noexcept {
     if(!edf::Matches(image,kSyncCall-sizeof(kSyncSig),kSyncSig,sizeof(kSyncSig)))return false;
     bool changed=false;
-    return edf::RedirectCall(image+kSyncCall,image+kSyncSubmit,reinterpret_cast<void*>(&SyncHook),changed);
+    if(!edf::RedirectCall(image+kSyncCall,image+kSyncSubmit,reinterpret_cast<void*>(&SyncHook),changed))return false;
+    scenedraw::sceneFrame.store(1,std::memory_order_release);
+    return true;
 }
 }  // namespace
 
@@ -600,7 +602,6 @@ void InstallFrameRate() noexcept {
     const int guards=InstallGuards();
     const int takes=InstallInputTakes();
     const bool sync=InstallSync();
-    if(sync)scenedraw::sceneFrame.store(1,std::memory_order_release);
     if(guards!=kGuards || takes!=2 || !sync) {
         Log("FRAMERATE guards %d/%d, input takes %d/2, sync=%d: not all in, no frame gate (the game keeps its rate)",guards,kGuards,takes,sync);
         return;

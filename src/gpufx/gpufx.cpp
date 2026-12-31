@@ -47,7 +47,7 @@
 #include "../plugin_log.h"
 #include "../lazy_rows.h"
 #include "../scene.h"
-#include "../scene_draw/view_events.h"
+#include "lights_install.h"
 #include "../sightzoom_api.h"
 #include "../stores.h"
 #include "../terrain_destruct.h"
@@ -1415,13 +1415,8 @@ bool lightsHooked=false;
 // 0x11E2589 runs pass 1 (G-buffer & native point light submissions) right before 0x11E25B7 (0x112C910) clusters and
 // uploads the light pool at EDF+0x2139A90 (cap 0x800 = 2048). Injecting right after 0x11B6250 on the main world
 // view (view+4 == 0) illuminates G-buffer geometry, lit stock particles, our smoke and high-altitude cloud bases.
-constexpr unsigned kWorldPass1Call=0x11E2589,kWorldPass1Fn=0x11B6250;
-constexpr unsigned kDrsLightPush=0x112C860,kDrsLightPushImpl=0x112E020,kDeferredRenderSys=0x2139A90;
+constexpr unsigned kDeferredRenderSys=0x2139A90;
 constexpr std::size_t kDrsImplOffset=0x8,kDrsLightCountOffset=0x950,kDrsLightCap=0x800;
-const unsigned char kWorldPass1Sig[]={0xE8,0xC2,0x3C,0xFD,0xFF};
-const unsigned char kDrsLightPushSig[]={0x48,0x8B,0x49,0x08,0xE9,0xB7,0x17,0x00,0x00};
-const unsigned char kDrsLightPushImplSig[]={0x48,0x8B,0xC4,0x48,0x83,0xEC,0x68,0x48,0x81,0xB9,0x50,0x09,0x00,0x00,0x00,0x08};
-using WorldPass1Fn=void(__fastcall*)(void*,void*,const void*);
 using DrsLightPushFn=void(__fastcall*)(void*,void*,const float*,float,const float*,float,float);
 
 void ObserveOpaque(ID3D11DeviceContext* context) noexcept;
@@ -1451,13 +1446,6 @@ void __fastcall WorldPass1Hook(void* sys,void* ctx,const void* view) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-bool InstallLights() noexcept {
-    if(!Matches(kWorldPass1Call,kWorldPass1Sig,sizeof(kWorldPass1Sig)) ||
-       !Matches(kDrsLightPush,kDrsLightPushSig,sizeof(kDrsLightPushSig)) ||
-       !Matches(kDrsLightPushImpl,kDrsLightPushImplSig,sizeof(kDrsLightPushImplSig)))return false;
-    bool changed=false;
-    return RedirectCall(image+kWorldPass1Call,image+kWorldPass1Fn,reinterpret_cast<void*>(&WorldPass1Hook),changed);
-}
 Rng contactRng{0xA52EDC1u};
 constexpr std::size_t kCollapseQueueMost=64;
 CollapseQueue<kCollapseQueueMost> collapseQueue;   // a building's collapse stages (QueueCollapse)
@@ -2891,8 +2879,7 @@ bool Install() noexcept {
             trailsInstalled=InstallTrails();
             Log("GPUFX efs trail draws EDF+%X / EDF+%X (sites EDF+%X EDF+%X EDF+%X): %s",kTrailExtDraw,kTrailLocusDraw,kTrailExtSite,
                 kTrailLocusSite,kTrailEmitSite,trailsInstalled ? "hooked" : "not as expected; trails stay stock");
-            lightsHooked=InstallLights();
-            scenedraw::opaqueInstalled.store(lightsHooked,std::memory_order_release);
+            lightsHooked=InstallLights(&WorldPass1Hook);
             Log("GPUFX dynamic clustered point lights EDF+%X -> EDF+%X: %s",kWorldPass1Call,kDrsLightPush,
                 lightsHooked ? "hooked" : "not as expected; lights stay stock, and no soot is drawn");
         }

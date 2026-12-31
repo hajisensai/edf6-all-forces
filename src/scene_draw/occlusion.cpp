@@ -45,6 +45,7 @@ struct Resources {
     ComPtr<ID3D11ShaderResourceView> srv;
     ComPtr<ID3D11UnorderedAccessView> uav;
     D3D11_TEXTURE2D_DESC desc{};
+    UINT sourceWidth=0,sourceHeight=0,sourceSamples=0;
 };
 struct View {
     void* key;
@@ -287,26 +288,36 @@ void Capture(ID3D11DeviceContext* c,History& h,const Camera& camera) noexcept {
     ComPtr<ID3D11Device> device;
     c->GetDevice(&device);
     if(device.Get()!=gpu.device.Get())return;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    c->OMGetRenderTargets(0,nullptr,&dsv);
+    if(!dsv)return Reject(Reason::target,"no depth target");
+    D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+    dsv->GetDesc(&view);
+    const bool msaa=view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DMS ||
+        view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
+    if(!msaa && view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D && view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2DARRAY)
+        return Reject(Reason::target,"depth view",view.ViewDimension);
+    ComPtr<ID3D11Resource> depth;
+    dsv->GetResource(&depth);
+    D3D11_TEXTURE2D_DESC src{};
+    static_cast<ID3D11Texture2D*>(depth.Get())->GetDesc(&src);
+    // Track the bound source, not the last successful copy: MSAA never reaches Prepare.
+    if(src.Width!=gpu.sourceWidth || src.Height!=gpu.sourceHeight || src.SampleDesc.Count!=gpu.sourceSamples) {
+        for(auto& history:histories)history.Invalidate();
+        gpu.sourceWidth=src.Width;
+        gpu.sourceHeight=src.Height;
+        gpu.sourceSamples=src.SampleDesc.Count;
+    }
+    if(msaa)return Reject(Reason::sampling,"multisampled depth");
+    if(view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice)
+        return Reject(Reason::target,"depth view",view.ViewDimension);
+    if(src.SampleDesc.Count!=1 || src.ArraySize!=1)return Reject(Reason::sampling,"depth samples or array");
     Slot* freeSlot=nullptr;
     for(auto& slot:h.slots) {
         if(slot.pending==h.frame)return;
         if(!slot.pending)freeSlot=&slot;
     }
     if(!freeSlot || !Perspective(camera))return;
-    ComPtr<ID3D11DepthStencilView> dsv;
-    c->OMGetRenderTargets(0,nullptr,&dsv);
-    if(!dsv)return Reject(Reason::target,"no depth target");
-    D3D11_DEPTH_STENCIL_VIEW_DESC view{};
-    dsv->GetDesc(&view);
-    if(view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DMS || view.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY)
-        return Reject(Reason::sampling,"multisampled depth");
-    if(view.ViewDimension!=D3D11_DSV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice)
-        return Reject(Reason::target,"depth view",view.ViewDimension);
-    ComPtr<ID3D11Resource> depth;
-    dsv->GetResource(&depth);
-    D3D11_TEXTURE2D_DESC src{};
-    static_cast<ID3D11Texture2D*>(depth.Get())->GetDesc(&src);
-    if(src.SampleDesc.Count!=1 || src.ArraySize!=1)return Reject(Reason::sampling,"depth samples or array");
     const auto sourceFormat=src.Format;
     DXGI_FORMAT format;
     switch(src.Format) {
@@ -355,9 +366,9 @@ void Collected(void* camera,unsigned char* commander) noexcept {
     const bool debug=stack.back().debug;
     const auto start=debug ? Clock::now() : Clock::time_point{};
     const auto age=h->frame-h->built;
-    // At normal speeds we assume a moving occluder can cause a false cull only by fully revealing the target within three rendered frames.
+    Translation translation;
     const bool usable=age>0 && age<=3 &&
-        Usable(h->pyramid,At<Camera>(commander,kView+0x20),static_cast<unsigned>(age));
+        Usable(h->pyramid,At<Camera>(commander,kView+0x20),static_cast<unsigned>(age),translation);
     if(debug && !stack.back().counted) {
         stack.back().counted=true;
         if(usable) {++stats.usable;stats.age+=age;}
@@ -374,7 +385,7 @@ void Collected(void* camera,unsigned char* commander) noexcept {
                 if(node) {
                     float centre[3];
                     std::memcpy(centre,node+0x50,sizeof(centre));
-                    if(Hidden(h->pyramid,centre,At<float>(node,0x64)))continue;
+                    if(Hidden(h->pyramid,centre,At<float>(node,0x64),translation))continue;
                 }
                 if(kept!=i)nodes[kept]=node;
                 ++kept;
