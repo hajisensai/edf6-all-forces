@@ -75,6 +75,7 @@ int wmain(int argc,wchar_t** argv) {
     Check((plugintest::Count(log,"TEAMWAKE 54AA50 carries EDF6Coop's")==1)==(order.find(L'n')<order.find(L'c')),
           "the neighbour's hook named when it was there first");
     Has(log,measuring ? "STEPAB installed" : "STEPAB off");
+    Has(log,"SOUNDASYNC installed: 48 sites, 3 entries");
     // The whole step's two ends and the sleep are the plugin's, whoever chained over them.
     const auto owned=[&](unsigned site) {
         std::int32_t delta=0;
@@ -85,6 +86,7 @@ int wmain(int argc,wchar_t** argv) {
         return image[site]==0xE8 && thunk[0]==0x48 && thunk[1]==0xB8 && plugintest::OwnerOf(target)==module;
     };
     Check(owned(0x1199696),"the step's end");
+    Check(owned(0x705946) && owned(0x705957),"volume smoothing and the sound frame");
     Check(owned(0x1198FF9)==measuring && (!measuring || owned(0xA0FC48)),"the step's start and the physics sleep");
     std::printf("plugin_install_order: %d checks passed\n",plugintest::checks);
     std::fflush(stdout);

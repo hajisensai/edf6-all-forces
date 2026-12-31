@@ -1,4 +1,5 @@
 #include "sound_async_core.h"
+#include "step_ab_wait.h"
 
 #include <cstdlib>
 #include <type_traits>
@@ -52,7 +53,14 @@ constexpr unsigned Live(std::uint32_t token) noexcept { return ((token>>kSlotBit
 
 struct Guard {
     SRWLOCK* lock;
-    explicit Guard(SRWLOCK& target) noexcept : lock(&target) { AcquireSRWLockExclusive(lock); }
+    enum class Owner { Producers,WithWorker };
+    explicit Guard(SRWLOCK& target,Owner owner=Owner::Producers) noexcept : lock(&target) {
+        if (owner==Owner::WithWorker && stepab::Measuring()) {
+            if (TryAcquireSRWLockExclusive(lock)) return;
+            const stepab::Blocked waiting;
+            AcquireSRWLockExclusive(lock);
+        } else AcquireSRWLockExclusive(lock);
+    }
     void Release() noexcept { ReleaseSRWLockExclusive(lock); lock=nullptr; }
     ~Guard() { if (lock) Release(); }
     Guard(const Guard&)=delete;
@@ -70,6 +78,7 @@ bool WaitForSignal(HANDLE event,HANDLE thread) noexcept {
 
 struct Engine::Impl {
     const CriTable cri;
+    const WorkerState workerState;
     SRWLOCK queue=SRWLOCK_INIT,closing=SRWLOCK_INIT,signaling=SRWLOCK_INIT;
     SRWLOCK running=SRWLOCK_INIT;
     HANDLE wake=nullptr,ended=nullptr,thread=nullptr,parked=nullptr,resume=nullptr;
@@ -90,12 +99,15 @@ struct Engine::Impl {
     Voice voices[kSlots];
     std::vector<unsigned> active;
 
-    explicit Impl(const CriTable& table) : cri(table) {
+    Impl(const CriTable& table,WorkerState state) : cri(table),workerState(state) {
         for (unsigned i=0;i<kSlots;++i) freeSlots[i]=i;
         pending.reserve(16384);
         batch.reserve(16384);
         active.reserve(kSlots);
     }
+
+    // Only queue is taken by the worker. Its uncontended fast path has no clock reads.
+    Guard LockQueue() noexcept { return Guard(queue,Guard::Owner::WithWorker); }
 
     Segment& Local() const noexcept {
         static thread_local Segment segment{};
@@ -164,7 +176,7 @@ struct Engine::Impl {
         auto& segment=Local();
         bool notify=false;
         {
-            Guard guard(queue);
+            auto guard=LockQueue();
             if (Running()) notify=Dispatch(guard,segment,cmd);
             else segment.count=0;
         }
@@ -180,7 +192,7 @@ struct Engine::Impl {
             return;
         }
         if ((cmd.op==kReset && segment.count) || segment.count==48) {
-            Guard guard(queue);
+            auto guard=LockQueue();
             if (!Running()) {
                 segment.count=0;
                 return;
@@ -275,7 +287,7 @@ struct Engine::Impl {
         // The park event hands us the unexecuted batch suffix. Producers still append to pending
         // until this queue-locked handoff. Later producers must take running behind us, so neither
         // part can be skipped, replayed by the worker, or overtaken by an inline command.
-        Guard queued(queue);
+        auto queued=LockQueue();
         Guard executing(running);
         inlined.store(true);
         queued.Release();
@@ -295,6 +307,15 @@ struct Engine::Impl {
         auto& self=*static_cast<Impl*>(context);
         SetThreadDescription(GetCurrentThread(),L"EDF6 sound");
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL);
+        if (self.workerState) self.workerState(true);
+        Process(self);
+        if (self.workerState) self.workerState(false);
+        // Close may destroy the engine as soon as this event is set.
+        if (!SetEvent(self.ended)) std::abort();
+        return 0;
+    }
+
+    static void Process(Impl& self) noexcept {
         std::uint64_t completed=0;
         for (;;) {
             bool timedOut=false;
@@ -321,11 +342,7 @@ struct Engine::Impl {
                     continue;
                 }
                 self.threadCommands.store(completed+i+1,std::memory_order_relaxed);
-                if (cmd.op==kQuit) {
-                    // Close may destroy the engine as soon as this event is set.
-                    if (!SetEvent(self.ended)) std::abort();
-                    return 0;
-                }
+                if (cmd.op==kQuit) return;
                 if (cmd.op==kPark) {
                     count=i+1;
                     self.parkTail=count;
@@ -345,12 +362,12 @@ struct Engine::Impl {
     }
 };
 
-Engine::Engine(const CriTable& cri) noexcept : impl(std::make_unique<Impl>(cri)) {}
+Engine::Engine(const CriTable& cri,WorkerState state) noexcept : impl(std::make_unique<Impl>(cri,state)) {}
 Engine::~Engine() { Close(); }
 
 bool Engine::Open() noexcept {
     auto& e=*impl;
-    Guard guard(e.queue);
+    auto guard=e.LockQueue();
     if (e.mode==Impl::Mode::kClosed) return false;
     if (e.thread) return true;
     e.wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -380,14 +397,17 @@ void Engine::SetInline(bool on) noexcept {
     Guard closeGuard(e.closing);
     bool notify;
     {
-        Guard guard(e.queue);
+        auto guard=e.LockQueue();
         if (e.mode!=Impl::Mode::kRunning) return;
         if (!on) return e.ResumeLocked();
         notify=e.PushLocked(e.Local(),Make(kPark));
     }
     if (notify) e.Signal();
     // Under closing, each kPark has one acknowledgement consumed before the next handoff.
-    if (!WaitForSignal(e.parked,e.thread)) std::abort();
+    {
+        const stepab::Blocked waiting;
+        if (!WaitForSignal(e.parked,e.thread)) std::abort();
+    }
     e.TakeOver();
 }
 
@@ -422,7 +442,7 @@ void Engine::Drain() noexcept {
     HANDLE barrier=nullptr,worker=nullptr;
     bool notify=false;
     {
-        Guard guard(e.queue);
+        auto guard=e.LockQueue();
         if (e.mode!=Impl::Mode::kRunning) return;
         if (GetCurrentThreadId()==e.threadId) std::abort();
         ++e.stats.drains;
@@ -436,7 +456,10 @@ void Engine::Drain() noexcept {
         notify=e.PushLocked(e.Local(),cmd);
     }
     if (notify) e.Signal();
-    WaitForSignal(barrier,worker);
+    {
+        const stepab::Blocked waiting;
+        WaitForSignal(barrier,worker);
+    }
     CloseHandle(worker);
     CloseHandle(barrier);
 }
@@ -501,7 +524,7 @@ std::uint32_t Engine::Start(void* player) noexcept {
     std::uint32_t token;
     bool notify;
     {
-        Guard guard(e.queue);
+        auto guard=e.LockQueue();
         if (!e.Running()) {
             segment.count=0;
             return kNoPlayback;
@@ -542,7 +565,7 @@ void Engine::Stop(std::uint32_t token,bool now) noexcept {
     auto& e=*impl;
     bool notify=false;
     {
-        Guard guard(e.queue);
+        auto guard=e.LockQueue();
         const bool running=e.Running();
         const auto index=Index(token);
         auto& slot=e.slots[index];
@@ -603,7 +626,7 @@ std::int64_t Engine::TimeMs(std::uint32_t token) noexcept {
 }
 
 Stats Engine::Read() const noexcept {
-    Guard guard(impl->queue);
+    auto guard=impl->LockQueue();
     auto result=impl->stats;
     result.startFailed=impl->failures.load();
     result.threadCommands=impl->threadCommands.load(std::memory_order_relaxed);

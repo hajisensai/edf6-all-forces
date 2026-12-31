@@ -1,5 +1,31 @@
 #include "../src/sound_async.cpp"
+#include "../src/step_ab.cpp"
+
+namespace {
+constexpr unsigned soundIndex=static_cast<unsigned>(crew::stepab::Item::sound);
+constexpr unsigned soundBit=1u<<soundIndex;
+bool SoundReady() { return (crew::stepab::ready.load()&soundBit)!=0; }
+void Check(bool ok,const char* what);
+bool failThread=false;
+HANDLE WINAPI CreateWorker(LPSECURITY_ATTRIBUTES attrs,SIZE_T stack,LPTHREAD_START_ROUTINE entry,void* context,
+                           DWORD flags,DWORD* id) {
+    Check(!SoundReady(),"not ready before creating the sound thread");
+    return failThread ? nullptr : CreateThread(attrs,stack,entry,context,flags,id);
+}
+unsigned measuredWaits=0;
+DWORD WINAPI WaitWorker(DWORD count,const HANDLE* handles,BOOL all,DWORD timeout) {
+    if (crew::stepab::Measuring()) {
+        Check(crew::stepab::meter.depth==1,"worker wait inside one Blocked scope");
+        ++measuredWaits;
+    }
+    return WaitForMultipleObjects(count,handles,all,timeout);
+}
+}
+#define CreateThread CreateWorker
+#define WaitForMultipleObjects WaitWorker
 #include "../src/sound_async_core.cpp"
+#undef WaitForMultipleObjects
+#undef CreateThread
 #include "edf/host.h"
 #include <algorithm>
 #include <array>
@@ -11,7 +37,8 @@
 namespace crew {
 unsigned char* image=nullptr;
 Config testConfig{};
-const Config& Cfg() noexcept { return testConfig; }
+unsigned configReads=0;
+const Config& Cfg() noexcept { ++configReads; return testConfig; }
 void Log(const char* format,...) noexcept {
     va_list args;
     va_start(args,format);
@@ -342,7 +369,8 @@ void __fastcall SyncFrame() {
 void* __fastcall Listener(void*,int i) {
     Lock lock(mutex);
     rec.Thread(false);
-    if (rec.async) Check(engine->Inline()==(testConfig.soundAsync==0),"mode selected before native frame");
+    if (rec.async) Check(engine->Inline()==(!testConfig.soundAsync || !stepab::On(stepab::Item::sound)),
+                         "mode selected before native frame");
     return i==0 ? &f.listener : &f.empty;
 }
 void Boundary(Row row) {
@@ -703,7 +731,41 @@ void SwitchCues() {
     Finish(true);
 }
 
-void Blocked() {
+void Rotation() {
+    Begin(true);
+    Check(SoundReady() && stepab::switches[soundIndex].number==&Config::soundAsync,"running worker registered");
+    auto& meter=stepab::meter;
+    LARGE_INTEGER hz;
+    QueryPerformanceFrequency(&hz);
+    meter.scale={static_cast<double>(hz.QuadPart)/1000,3000000.0};
+    testConfig.stepAb=soundBit;
+    constexpr unsigned settle=stepab::kKinds[soundIndex].settle;
+    constexpr unsigned half=settle+stepab::kCountedSteps;
+    alignas(16) Byte world[gameframe::kSystemRunTime+4]{};
+    Put(world,0,image+gameframe::kSystemVtable);
+    Put<void*>(world,gameframe::kSystemScene,f.system);
+    Put<void*>(image,gameframe::kSystem,world);
+    for (unsigned i=0;i<=2*half;++i) {
+        Put(world,gameframe::kSystemStep,i+1);
+        stepab::Begin(i,1000);
+        stepab::Mark(stepab::Window::physics);
+        stepab::End();
+        const bool counted=i%half>=settle;
+        const auto before=meter.frames,reads=configReads;
+        { const stepab::FrameWork volume(false); }
+        Frame(true);
+        Check(engine->Inline()==(i/half!=1),"mode switched in first settling step");
+        Check(configReads==reads+1 && meter.frames==before+counted && !stepab::Measuring(),"one sound frame");
+        Frame(true);
+        Check(configReads==reads+1 && meter.frames==before+2*counted,"render-only frame counted without a second selection");
+    }
+    stepab::Reset();
+    testConfig.stepAb=0;
+    Put<void*>(image,gameframe::kSystem,nullptr);
+    Finish(true);
+}
+
+void Blocked(bool park) {
     Begin(true);
     entered=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     resume=CreateEventW(nullptr,TRUE,FALSE,nullptr);
@@ -717,8 +779,22 @@ void Blocked() {
     for (auto& h:handles) Check(Play(0,h,p),"start while worker blocked");
     Check(WaitForSingleObject(entered,INFINITE)==WAIT_OBJECT_0,"worker inside CRI start");
     for (auto& h:handles) Check(Playing(h),"pending start query completed");
-    Check(SetEvent(resume)!=0,"resume sound thread");
-    engine->Drain();
+    auto& meter=stepab::meter;
+    meter.framing=true;
+    measuredWaits=0;
+    {
+        const stepab::FrameWork frame(true);
+        const auto start=stepab::Ticks();
+        Check(SetEvent(resume)!=0,"resume sound thread");
+        if (park) engine->SetInline(true);
+        else engine->Drain();
+        const auto ms=meter.scale.Wall(stepab::Ticks()-start);
+        std::printf("1000 queued starts: %s %.4f ms, settle=%u steps\n",park ? "SetInline" : "Drain",ms,
+                    stepab::kKinds[soundIndex].settle);
+        Check(measuredWaits==1 && !meter.depth && engine->Inline()==park,"single measured wait, handoff complete");
+    }
+    meter.framing=false;
+    if (park) engine->SetInline(false);
     CloseHandle(entered);
     CloseHandle(resume);
     Finish(true);
@@ -856,7 +932,11 @@ int wmain(int argc,wchar_t** argv) {
     StopHook<false>(1000);
     StopHook<true>(1000);
     PauseHook(1000,1);
-    Check(!opened,"queries and controls do not start a thread");
+    Check(!opened && !SoundReady(),"queries and controls do not start a thread");
+    failThread=true;
+    Check(!Active() && !armed && !opened && !SoundReady(),"creation failure leaves sound out of the rotation");
+    failThread=false;
+    armed=true;  // restore the installation for the successful launch
     Compare(first,Scenario(seeds[0],false,true));
     // Both fixtures reuse the same addresses, but each scenario measures cold misses.
     ClearCueCategories(nullptr);
@@ -868,7 +948,9 @@ int wmain(int argc,wchar_t** argv) {
     RepeatedCues(true);
     CueLookups();
     SwitchCues();
-    Blocked();
+    Rotation();
+    Blocked(false);
+    Blocked(true);
     VR();
     Unload(0);
     ReloadACB(5);
@@ -876,6 +958,7 @@ int wmain(int argc,wchar_t** argv) {
     ReloadACB(7);
     Unload(1);
     Shutdown();
+    Check(!SoundReady(),"worker unregistered before shutdown returns");
     std::printf("sound_async_native checks=%u failures=0\n",checks.load());
     return 0;
 }

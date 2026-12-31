@@ -49,7 +49,8 @@ struct Stats {
 
 class Engine {
 public:
-    explicit Engine(const CriTable& cri) noexcept;
+    using WorkerState=void(*)(bool running) noexcept;  // on the worker, from entry until just before the end signal
+    explicit Engine(const CriTable& cri,WorkerState state=nullptr) noexcept;
     ~Engine();                                    // Close() when it has not been called
     Engine(const Engine&)=delete;
     Engine& operator=(const Engine&)=delete;

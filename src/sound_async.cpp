@@ -4,6 +4,8 @@
 #include "edf_layout.h"
 #include "edf/memory.h"
 #include "plugin_log.h"
+#include "edf/game_frame.h"
+#include "step_ab.h"
 #include <cstring>
 #include <iterator>
 
@@ -43,6 +45,11 @@ CriTable Table() noexcept {
         Native<decltype(stockCri.lock)>(0xFF5908),Native<decltype(stockCri.unlock)>(0xFF5D1C),
         Native<decltype(stockCri.statusLocked)>(0xFE24DC),Native<decltype(stockCri.timeMs)>(0xFE257C)
     };
+}
+
+void SoundWorker(bool running) noexcept {
+    if (running) stepab::Ready(stepab::Item::sound,&Config::soundAsync);
+    else stepab::Unready(stepab::Item::sound);
 }
 
 // The first producer is the game thread. Never reopen after Close: outstanding handles still contain tokens.
@@ -219,15 +226,24 @@ void __fastcall CloseHook(void* listeners) noexcept {
     ClearCueCategories(nullptr);
     Native<void(__fastcall*)(void*)>(0x7AEA00)(listeners);
 }
+// Game thread. A render-only frame still runs the sound update, but has no new turn to apply.
+// After catch-up use the last step's turn. Outside a scene there is only the live config.
+void SelectMode() noexcept {
+    static gameframe::Step last{};
+    gameframe::Step now{};
+    if (gameframe::ReadStep(image,now) && now.scene && now.system==last.system &&
+        now.scene==last.scene && now.count==last.count) return;
+    last=now;
+    const bool threaded=Cfg().soundAsync && stepab::On(stepab::Item::sound);
+    const bool inlined=!threaded;
+    if (engine->Inline()==inlined) return;
+    engine->SetInline(inlined);
+    if (engine->Inline()==inlined) Log("SOUNDASYNC mode=%s",threaded ? "thread" : "inline");
+}
 void __fastcall FrameHook(void* system,float dt) noexcept {
+    const stepab::FrameWork w(true);
     const bool active=Active();
-    if (active) {
-        const bool on=Cfg().soundAsync==0;
-        if (engine->Inline()!=on) {
-            engine->SetInline(on);
-            if (engine->Inline()==on) Log("SOUNDASYNC mode=%s",on ? "inline" : "thread");
-        }
-    }
+    if (active) SelectMode();
     Native<void(__fastcall*)(void*,float)>(0x7AF3E0)(system,dt);
     if (active) engine->Tick();
 }
@@ -339,7 +355,7 @@ bool InstallSoundAsync() noexcept {
         Log("SOUNDASYNC not installed: write failed at 0x%X",bad);
         return false;
     }
-    engine=new soundasync::Engine(stockCri);
+    engine=new soundasync::Engine(stockCri,SoundWorker);
     armed.store(true);
     Log("SOUNDASYNC installed: 48 sites, 3 entries");
     return true;
