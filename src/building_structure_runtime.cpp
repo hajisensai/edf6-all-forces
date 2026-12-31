@@ -4,6 +4,7 @@
 // (building_split_whole.h). docs/re/building-collapse-re.md.
 #include "building_structure_runtime.h"
 #include "building_parts.h"
+#include "building_retry.h"
 #include "building_split_whole.h"
 #include "building_wreck_group.h"
 #include "config.h"
@@ -89,6 +90,7 @@ void* __fastcall SpawnDebris(void* manager,const float* matrix,void* params) {
 // is answered once a ctor, at kRecords.
 std::mutex splitLock;
 std::unordered_map<std::uint32_t,voxel::CityModes> splitForVoxels;
+buildingretry::Visibility visibility;
 voxel::CityModes SplitForVoxels(std::uint32_t record) noexcept {      // count 0: it was not
     const std::lock_guard<std::mutex> own(splitLock);
     const auto it=splitForVoxels.find(record);
@@ -99,6 +101,7 @@ void ApplyPreloadModes(Byte* preload,buildingdata::PreloadPhase phase) noexcept 
     if(phase==buildingdata::PreloadPhase::kRecords) {       // the record's of this map: what it was of another is over
         const voxel::CityModes wanted=ready.load() ? voxel::CityWants(record) : voxel::CityModes{};
         const std::lock_guard<std::mutex> own(splitLock);
+        visibility.NewPreload(record,preload);
         splitForVoxels.erase(record);
         if(wanted.count!=0)splitForVoxels[record]=wanted;
     }
@@ -146,6 +149,22 @@ void __fastcall PreloadBuildRecords(Byte* entry,Byte* ctx) {
 void __fastcall PreloadRegisterGroups(Byte* manager,Byte* group,unsigned char flag) {
     ApplyPreloadModes(group-0xC0,buildingdata::PreloadPhase::kBuilt);
     reinterpret_cast<void(__fastcall*)(Byte*,Byte*,unsigned char)>(image+0x10a830)(manager,group,flag);
+}
+
+// Only MapMgr's second pass. The caller holds the Preload until after slot 0, even if
+// the factory's returned weak object has expired. Never touch the object through it.
+mapspawn::Shared* __fastcall PlaceStructure(void* scene,mapspawn::Shared* out,const float* matrix,void* info) {
+    auto* const result=reinterpret_cast<mapspawn::FactoryFn>(image+mapspawn::kFactory)(scene,out,matrix,info);
+    if(result && result->ptr && result->ctrl) {
+        std::size_t shown;
+        {
+            const std::lock_guard<std::mutex> own(splitLock);
+            shown=visibility.Placed(info,image+mapspawn::kPreloadVtbl);
+        }
+        if(shown && Cfg().debug)
+            Log("BUILDING retry record=%u restored=%zu hidden draw item(s)",At<std::uint32_t>(info,0x58),shown);
+    }
+    return result;
 }
 
 // Whether the record's own body stands, by its id, serial and all: a release goes by its place, which may be another body's by now.
@@ -242,6 +261,8 @@ bool InstallBuildingStructure() noexcept {
        !edf::RedirectCall(image+kCrashRequestCall,image+kCrashRequest,reinterpret_cast<void*>(&CrashRequest),changed))return false;
     ready=PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+16,image+kPartPath,reinterpret_cast<void*>(&PartPathHook)) &&
           PatchVtableSlot(reinterpret_cast<void**>(image+kTable)+13,image+kDamage,reinterpret_cast<void*>(&DamageHook));
+    if(ready && !edf::RedirectCall(image+0x11AB4D,image+mapspawn::kFactory,reinterpret_cast<void*>(&PlaceStructure),changed))
+        Log("BUILDING retry hook refused: map placement changed");
     return ready.load();
 }
 }  // namespace crew
