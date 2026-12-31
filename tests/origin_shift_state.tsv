@@ -1370,8 +1370,8 @@ src/bullet_expand_cull_logic.h	Sweep	finv,fseLo,fseHi,fslack	scratch	一次子�
 src/bullet_step_logic.h	Job	to	scratch	一段扫掠内的局部终点与半径，扫掠返回后不再读
 src/bullet_step_logic.h	Job	extent	scratch	一段扫掠内的局部终点与半径，扫掠返回后不再读
 src/ground_navigation.h	BasicState	arrivedFrom	elsewhere	到达点已并入 RouteAreas；streamworld.cpp 的 ShiftOrigin 调 navchanges::Changed 覆盖全图，RefreshGround 会立即清除 arrivedChecked
-src/hull_boxes.h	Box	lo,hi	frame	每逻辑步重建的粗筛包围盒，且 heli.cpp 的 bigHullShift 钩子在原点变更时立即 Reset
-src/hull_boxes.h	Boxes	lo,hi	frame	每逻辑步重建的粗筛包围盒，且 heli.cpp 的 bigHullShift 钩子在原点变更时立即 Reset
+src/hull_boxes.h	Box	lo,hi	frame	跨步保留，每步按刚体重写；heli.cpp 的 bigHullShift 钩子在原点变更时立即 Reset
+src/hull_boxes.h	Boxes	lo,hi	frame	跨步保留，每步按刚体重写；heli.cpp 的 bigHullShift 钩子在原点变更时立即 Reset
 # src/hull_boxes.h	Ray4	minv,maxv,from,inv	scratch	Per-segment stack values expire with Any. The scanner does not track __m128.
 src/npcai.cpp	Intent	routeGoal	frame	分叉决策的每帧寻路终点，每帧从已平移对象重填，钩子同时把 mt::forkFrame 作废
 src/radar_dots.h	Instance	row	frame	雷达点每帧由对象当前位置和镜头重填，画完即弃

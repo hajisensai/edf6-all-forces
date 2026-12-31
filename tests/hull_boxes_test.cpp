@@ -1,7 +1,9 @@
 #include "../src/hull_boxes.h"
+#include "../src/hull_index.h"
 #include "../src/jet_scan.h"
 
 #include <cstdio>
+#include <cstring>
 #include <random>
 
 namespace {
@@ -88,6 +90,197 @@ void ScanTurns() {
             Check(Next(i,false)==(i+1)%256 && Next(i,true)==(i+1)%12,"sweep wrap",i);
         }
     }
+}
+
+void ReplaceBoxes() {
+    for(int n=1;n<=9;++n)for(int at=0;at<n;++at) {
+        Boxes changed,rebuilt;
+        for(int i=0;i<n;++i) {
+            const void* owner=i==at ? &first : &other;
+            changed.Add(miss,owner);
+            rebuilt.Add(i==at ? unit : miss,owner);
+        }
+        changed.Set(at,unit);
+        for(int axis=0;axis<3;++axis)for(float x:{-1.f,0.f,1.f,2.f,3.f}) {
+            float p[3]{};
+            p[axis]=x;
+            for(const void* skip:{&first,&other})
+                Check(changed.Any(p,p,skip,nullptr)==rebuilt.Any(p,p,skip,nullptr),"replace lane",at);
+        }
+    }
+}
+
+constexpr unsigned capacity=600;
+struct Body {
+    Box box{};
+    unsigned id=0,motion=2,filter=3;
+    bool added=true;
+    const void* owner=&first;
+    bool Big() const {
+        return added && motion && (filter==1 || filter==3) && owner &&
+               (box.hi[0]-box.lo[0]>=11.5f || owner==&other);
+    }
+    bool Map() const { return added && motion==2 && (filter==2 || filter==3); }
+    Box Padded() const {
+        Box out=box;
+        for(int axis=0;axis<3;++axis) {
+            out.lo[axis]-=1;
+            out.hi[axis]+=1;
+        }
+        return out;
+    }
+};
+
+// Keep the fake layout independent of the offsets in the reader.
+struct World {
+    std::vector<unsigned char> bytes=std::vector<unsigned char>(capacity*0xB0);
+    unsigned char props[0x28]{};
+    std::uint32_t bits[(capacity+31)/32]{},layers[32]{};
+    const void* owners[capacity]{};
+    crew::hullbox::Bodies view{bytes.data(),0,props};
+    World() {
+        const auto* mask=bits;
+        const void* const* values=owners;
+        std::memcpy(props+8,&mask,sizeof mask);
+        std::memcpy(props+0x18,&capacity,sizeof capacity);
+        std::memcpy(props+0x20,&values,sizeof values);
+        layers[11]=(1u<<1)|(1u<<3);
+        layers[2]=layers[3]=1u<<22;
+    }
+    void Write(unsigned i,const Body& body) {
+        auto* b=bytes.data()+i*0xB0;
+        std::memcpy(b+0x50,&body.id,4);
+        std::memcpy(b+0x54,&body.motion,4);
+        const Box& box=body.box;
+        const float raw[]={box.hi[0],box.hi[1],box.hi[2],box.lo[2],box.lo[0],box.lo[1]};
+        std::memcpy(b+0x60,raw,sizeof raw);
+        b[0x88]=body.added;
+        std::memcpy(b+0x8C,&body.filter,4);
+        owners[i]=body.owner ? body.owner : &other;
+        if(body.owner)bits[i/32]|=1u<<(i%32);
+        else bits[i/32]&=~(1u<<(i%32));
+    }
+    void Scan(crew::hullbox::Index& index) const {
+        index.Scan(view,layers,22,11,[](const void* owner){return owner==&other;});
+    }
+};
+
+void RandomIndex() {
+    std::mt19937 rng(0x123105u);
+    std::uniform_real_distribution<float> coord(-500.f,500.f);
+    const void* owners[]={nullptr,&first,&second,&other};
+    World w;
+    crew::hullbox::Index index;
+    std::vector<Body> bodies(capacity);
+    const auto move=[&](unsigned i) {
+        Box& box=bodies[i].box;
+        for(int axis=0;axis<3;++axis) {
+            box.lo[axis]=coord(rng);
+            box.hi[axis]=box.lo[axis]+(axis==0 && i%2 ? 16.f : 5.f);
+        }
+        w.Write(i,bodies[i]);
+    };
+    for(unsigned i=0;i<capacity;++i) {
+        Body& body=bodies[i];
+        body.id=i;
+        body.filter=rng()%4;
+        body.motion=1+rng()%2;
+        body.owner=owners[rng()%4];
+        move(i);
+    }
+    w.view.count=200;
+    bool big[capacity]{},map[capacity]{};
+    int fullAt=-8;
+    Reference hulls,maps;
+    for(int step=0;step<4000;++step) {
+        const unsigned oldCount=w.view.count;
+        const unsigned i=rng()%w.view.count;
+        Body& body=bodies[i];
+        const Body before=body;
+        switch(rng()%8) {
+        case 0: body.added=!body.added;break;
+        case 1: body.id+=1u<<24;break;
+        case 2: body.filter=rng()%4;break;
+        case 3: body.owner=owners[rng()%4];break;
+        case 4: body.motion=rng()%4;break;
+        case 5: if(w.view.count<capacity)++w.view.count;break;
+        default: break;
+        }
+        move(i);
+        const bool changed=before.added!=body.added || before.id!=body.id || before.filter!=body.filter ||
+                           before.owner!=body.owner || before.motion!=body.motion;
+        // An untracked slot that becomes eligible is invisible until the next full scan.
+        bool rebuild=step-fullAt>=static_cast<int>(crew::hullbox::kFullEvery);
+        if(!rebuild) {
+            const bool refreshed=index.Refresh(w.view);
+            rebuild=changed && (big[i] || map[i]);
+            Check(refreshed==!rebuild,"refresh identity",step);
+        }
+        if(rebuild) {
+            index.Clear();
+            fullAt=step;
+        }
+        Check(index.Scanned()==(rebuild ? 0u : oldCount),"scan start",step);
+        w.Scan(index);
+        Check(index.Scanned()==w.view.count,"scan end",step);
+        hulls.bigHulls.clear();
+        maps.bigHulls.clear();
+        for(unsigned j=0;j<w.view.count;++j) {
+            const Body& current=bodies[j];
+            if(rebuild || j>=oldCount) {
+                big[j]=current.Big();
+                map[j]=current.Map();
+            }
+            if(big[j])hulls.bigHulls.push_back(Original(current.Padded(),current.owner));
+            if(map[j])maps.bigHulls.push_back(Original(current.Padded(),nullptr));
+        }
+        Check(index.bigHulls.Size()==hulls.bigHulls.size() && index.movingMaps.Size()==maps.bigHulls.size(),"membership",step);
+        for(int ray=0;ray<20;++ray) {
+            float a[3]={coord(rng),coord(rng),coord(rng)},b[3]={coord(rng),coord(rng),coord(rng)};
+            // Aim some rays at the body that moved, including the padding and static bodies.
+            if(ray<5)for(int axis=0;axis<3;++axis)a[axis]=body.box.lo[axis]-0.75f;
+            const void* self=owners[rng()%4];
+            const void* target=owners[rng()%4];
+            Check(index.bigHulls.Any(a,b,self,target)==hulls.AnyHullHit(a,b,self,target),"indexed hull",step);
+            Check(index.movingMaps.Any(a,b)==maps.AnyHullHit(a,b,nullptr,nullptr),"indexed map",step);
+        }
+    }
+    Check(w.view.count==capacity,"all append slots used");
+    --w.view.count;
+    Check(!index.Refresh(w.view),"shrinking table");
+}
+
+void ReusedSlot() {
+    World w;
+    crew::hullbox::Index index;
+    Body body;
+    body.added=false;
+    body.owner=&other;
+    body.box=unit;
+    w.view.count=1;
+    w.Write(0,body);
+    w.Scan(index);
+    body.added=true;
+    ++body.id;
+    w.Write(0,body);
+    const float p[3]{};
+    for(unsigned step=1;step<=8;++step) {
+        if(step>=crew::hullbox::kFullEvery || !index.Refresh(w.view))index.Clear();
+        w.Scan(index);
+        Check(index.bigHulls.Any(p,p)==(step==8) && index.movingMaps.Any(p,p)==(step==8),"slot reuse",step);
+    }
+    body.box={{3,2,1},{1,2,3}};
+    body.owner=&first;
+    body.filter=0x8000;
+    w.Write(0,body);
+    index.Clear();
+    w.Scan(index);
+    const float outside[3]={900,900,900};
+    Check(index.bigHulls.Any(outside,outside) && index.movingMaps.Any(outside,outside),"invalid bounds");
+    body.box=unit;
+    w.Write(0,body);
+    Check(index.Refresh(w.view) && !index.bigHulls.Any(outside,outside) && !index.movingMaps.Any(outside,outside),
+          "valid bounds restored");
 }
 
 void Threshold() {
@@ -236,6 +429,9 @@ void Random() {
 
 int main() {
     ScanTurns();
+    ReplaceBoxes();
+    RandomIndex();
+    ReusedSlot();
     Threshold();
     OwnersAndPadding();
     NonFinite();
