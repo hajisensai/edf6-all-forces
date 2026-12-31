@@ -128,16 +128,16 @@ struct QuadFixture : Fixture {
         return true;
     }
     bool Budget() {
-        const auto make=[&](UINT word,ID3D11ShaderResourceView** view) {
+        const auto make=[&](UINT word,UINT alpha,ID3D11ShaderResourceView** view) {
             D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=4096;d.MipLevels=13;d.ArraySize=d.SampleDesc.Count=1;
-            d.Format=DXGI_FORMAT_BC1_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            d.Format=DXGI_FORMAT_BC3_UNORM;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             D3D11_SUBRESOURCE_DATA levels[13]{};
             std::vector<UINT> blocks[13];
             for(UINT i=0;i<13;++i) {
                 const UINT n=(std::max)(1u,1024u>>i);
-                blocks[i].resize(n*n*2);
-                for(UINT j=0;j<n*n;++j)blocks[i][2*j]=word;
-                levels[i]={blocks[i].data(),n*8,n*n*8};
+                blocks[i].resize(n*n*4);
+                for(UINT j=0;j<n*n;++j){blocks[i][4*j]=alpha*0x101u;blocks[i][4*j+2]=word;}
+                levels[i]={blocks[i].data(),n*16,n*n*16};
             }
             ComPtr<ID3D11Texture2D> texture;
             HR(device->CreateTexture2D(&d,levels,&texture));
@@ -145,7 +145,9 @@ struct QuadFixture : Fixture {
             return true;
         };
         ComPtr<ID3D11ShaderResourceView> A,B;
-        CHECK(make(0x0000ffe0,&A) && make(0x0000f81f,&B));
+        // The lit variants have no light here, so their colour is black: only alpha tells the two apart.
+        // Each is one flat value: an alpha edge would filter differently on the two APIs and fail the proof.
+        CHECK(make(0x0000ffe0,255,&A) && make(0x0000001f,128,&B));
         Bytes a,b,live,depth;
         const auto bind=[&](ID3D11ShaderResourceView* view) {
             ClearQuad();dc->PSSetShaderResources(0,1,&view);
@@ -157,7 +159,9 @@ struct QuadFixture : Fixture {
         const auto step=[&](ID3D11ShaderResourceView* view,const Bytes& baseline,bool proof) {
             bind(view);
             CHECK(budgetPass.Take(dc.Get(),6,1,true,result));
-            const auto& e=result.packet;
+            const auto& e=result.packet;const auto& q=result.hdr;
+            std::printf("budget step proof=%d qualified=%d published=%d drawn=%u delta=%u missing=%u extra=%u alpha=%u nonfinite=%u status=%s\n",
+                        e.proof,e.qualified,e.published,q.drawn,q.different,q.missing,q.extra,q.alpha,q.nonfinite,e.failure?e.failure:"ok");
             CHECK(proof?(e.proof && e.qualified):(e.published && !e.proof));
             CHECK(ReadQuad(live,depth) && live==baseline);
             return true;

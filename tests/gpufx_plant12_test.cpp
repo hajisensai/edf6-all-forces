@@ -177,7 +177,9 @@ struct Fixture {
         const UINT masks[]{0xffffffff,0xff0000ff,0xff00ff00};
         const UINT colours[]{0xf800001f,0xffe0001f,0xf81f001f};
         UINT pixels[16*16]{};
-        for(UINT i=0;i<256;++i)pixels[i]=((i%16>=6 && i%16<9)?0x00ffffff:0xffffffff)&masks[variant];
+        // The shadow pass writes no colour, only what alpha lets through: each variant has its own hole.
+        const UINT holes[]{6,2,11};
+        for(UINT i=0;i<256;++i)pixels[i]=((i%16>=holes[variant] && i%16<holes[variant]+3)?0x00ffffff:0xffffffff)&masks[variant];
         ComPtr<ID3D11Texture2D> rgba;
         D3D11_SUBRESOURCE_DATA init{pixels,64,1024};
         if(deferred) {
@@ -396,8 +398,8 @@ struct Fixture {
         REQUIRE(draw(D.Get(),"volume",false,dPixels));
         REQUIRE(a!=b && a!=dPixels && b!=dPixels);
         Publish(grid->serial);
+        // B straight after the first A: that is when a pooled copy of A would be taken and overwritten.
         REQUIRE(draw(A.Get(),"proof",false,out) && out==a && Observation::lastResult.materialCopied);
-        REQUIRE(draw(A.Get(),"native",true,out) && out==a && !Observation::lastResult.materialCopied);
         REQUIRE(draw(B.Get(),"native",true,out) && out==b && Observation::lastResult.materialCopied);
         REQUIRE(draw(A.Get(),"native",true,out) && out==a && !Observation::lastResult.materialCopied);
         REQUIRE(draw(D.Get(),"native",true,out) && out==dPixels && Observation::lastResult.materialCopied);
