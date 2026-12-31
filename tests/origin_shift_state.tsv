@@ -720,8 +720,8 @@ src/sidecar.cpp	-	walkX,walkZ	vector	走动输入的两个分量，不是位置
 src/sight_contacts.h	Candidate	at,range,cosAim	scratch	单次视线扫描的候选
 src/sight_contacts.h	Scan	eye,look	scratch	单次视线扫描的输入参数
 src/sightzoom.cpp	Applied	matrixBefore,matrixWritten	moved	sightzoom.cpp 的 originShift 钩子在 applied.view 时平移两个矩阵的第 3 行，与已平移的相机逐字节一致
-src/sim_lod.cpp	Entry	hp,position	local	sim_lod.cpp 的钩子在原点移动时清空整表，下一步按新坐标重建，hp 是血量
-src/sim_lod_logic.h	View	eye,axis	local	sim_lod.cpp 的钩子把镜头数据整份作废，下一次录制重写，axis 是镜头的单位朝向向量
+src/sim_lod.cpp	Entry	hp,position	moved	sim_lod.cpp 的钩子平移上次采样位置，保留保护期，hp 是血量
+src/sim_lod_logic.h	View	eye,axis,playerPosition	local	sim_lod.cpp 的钩子使镜头和本步判定失效，镜头下次录制重取，玩家位置在判定和统计前各自重取，axis 是镜头方向
 src/smokecap.cpp	Hist	p	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
 src/smokecap.cpp	Slot	vp	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
 src/smokecap.cpp	-	shotFrom,shotAim	mission	尾焰截帧工具在空测试场里用的开发数据，流式地图上不跑
