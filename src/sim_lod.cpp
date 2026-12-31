@@ -6,6 +6,8 @@
 #include "objref.h"
 #include "soldier_identity.h"
 #include "lockon.h"
+#include "jet_internal.h"
+#include "perf_census.h"
 #include "scene.h"
 #include "firstperson.h"
 #include "infantryscope.h"
@@ -115,6 +117,98 @@ bool FilterHere() noexcept {
 }
 // The step argument captures the counter just before System increments it.
 std::uint32_t StepNow() noexcept {return SceneStepNow().count-1;}
+
+// The probe walks team members, not LOD slots. Its identity keys are only
+// compared with the current weak-this pair, never dereferenced or retained.
+namespace census {
+constexpr unsigned capacity=16384;
+constexpr const char* names[]={"soldier","humanoid","ground","air","jet","other"};
+struct Totals {unsigned n,bins[4],engaged;};
+struct History {
+    ObjRef key;
+    std::uint32_t seen,action;
+    float hp;
+    bool measured,active;
+};
+History history[capacity]{};
+const unsigned char* members[capacity]{};
+Totals sums[6]{};
+unsigned samples=0;
+std::uint32_t lastSample=0;
+bool sampled=false;
+
+History* Find(ObjRef ref,std::uint32_t now) noexcept {
+    const auto hash=(reinterpret_cast<std::uintptr_t>(ref.obj)>>4)*0x9E3779B97F4A7C15ull;
+    History* freeSlot=nullptr;
+    for(unsigned i=0;i<capacity;++i){
+        auto& h=history[((hash>>50)+i)%capacity];
+        if(!h.key){if(!freeSlot)freeSlot=&h;break;}
+        if(h.key.obj==ref.obj && h.key.ctrl==ref.ctrl){h.seen=now;return &h;}
+        if(!freeSlot && now-h.seen>=kPlayerHold)freeSlot=&h;
+    }
+    if(freeSlot)*freeSlot={ref,now,0,0,false,false};
+    return freeSlot;
+}
+void Activity(ObjRef ref,std::uint32_t now) noexcept {
+    if(!ref.obj || !ref.ctrl)return;
+    if(auto* h=Find(ref,now)){h->action=now;h->active=true;}
+}
+unsigned Category(const unsigned char* o) noexcept {
+    if(jet::FindJet(o))return 4;
+    switch(KindOf(At<const unsigned char*>(o,0))){
+    case Kind::soldier:return 0;
+    case Kind::humanoid:return 1;
+    case Kind::ground:return 2;
+    case Kind::air:return 3;
+    default:return 5;
+    }
+}
+void Sample(std::uint32_t now) noexcept {
+    if((now&7u) || (sampled && lastSample==now))return;
+    lastSample=now;sampled=true;
+    if(!Cfg().perfProbe)return;
+    View snapshot=view;
+    unsigned char* players[2]{};
+    snapshot.hasPlayer=LocalPlayers(players,2)==1 && LocalPlayerSoldier(players[0]) &&
+        Finite3(reinterpret_cast<const float*>(players[0]+kPosition));
+    if(snapshot.hasPlayer)std::memcpy(snapshot.playerPosition,players[0]+kPosition,sizeof snapshot.playerPosition);
+    const bool eye=snapshot.Fresh(now);
+    if(!eye && !snapshot.hasPlayer)return;
+    ++samples;
+    for(int team=0;team<7;++team){
+        const unsigned n=perfcensus::CollectTeamObjects(team,members,capacity);
+        for(unsigned i=0;i<n;++i){
+            const auto* o=members[i];
+            if(o[kDead] || (o[0x18]&4) || At<const void*>(o,kSelf)!=o)continue;
+            const auto* pos=reinterpret_cast<const float*>(o+kPosition);
+            if(!Finite3(pos))continue;
+            const float d=eye?snapshot.Nearest2(pos,Distance2(pos,snapshot.eye)):Distance2(pos,snapshot.playerPosition);
+            auto& t=sums[Category(o)];
+            ++t.n;
+            ++t.bins[d<Square(150)?0:d<Square(400)?1:d<Square(800)?2:3];
+            auto* h=Find(ObjRef::Of(o),now);
+            if(!h)continue;
+            const float hp=At<float>(o,kHp);
+            if(h->measured && hp<h->hp && (!h->active || now-h->action>=8)){
+                h->action=now;h->active=true;
+            }
+            h->hp=hp;h->measured=true;
+            if(h->active && now-h->action<kPlayerHold)++t.engaged;
+        }
+    }
+}
+void Finish(bool print) noexcept {
+    const auto average=[](unsigned n){return samples?(n+samples/2)/samples:0;};
+    for(unsigned i=0;i<6;++i){
+        auto& t=sums[i];
+        if(print)Log("PERF SIMLOD census kind=%s n=%u near150=%u d150_400=%u d400_800=%u far800=%u engaged=%u",
+            names[i],average(t.n),average(t.bins[0]),average(t.bins[1]),average(t.bins[2]),average(t.bins[3]),average(t.engaged));
+        t={};
+    }
+    samples=0;
+}
+} // namespace census
+
 Entry* Group(const void* o) noexcept {
     const auto hash=(reinterpret_cast<std::uintptr_t>(o)>>4)*0x9E3779B97F4A7C15ull;
     return rows+(hash>>56)*kWays;
@@ -136,13 +230,18 @@ Entry* Slot(const void* o,std::uint32_t now) noexcept {
     }
     return empty?empty:stale;
 }
+void ClearTracking() noexcept {
+    if(rows)for(unsigned i=0;i<kRows;++i)rows[i]=Entry{};
+    cursor=serial=lockCount=0;
+    state={};
+}
 bool Enabled() noexcept {
     return Cfg().enabled && Cfg().simLod && stepab::On(stepab::Item::distant);
 }
 bool BeginStep(std::uint32_t step) noexcept {
     if(state.valid && state.step==step)return state.enabled;
     if(!Enabled()){
-        if(state.enabled || serial)Reset();
+        if(state.enabled || serial)ClearTracking();
         state={step,true,false,false,false,false};
         return false;
     }
@@ -279,6 +378,7 @@ template<bool slot5,class Fn>
 auto Dispatch(void* o,void* arg,Fn update) {
     if(!FilterHere())return update(o,arg);
     const auto& step=*static_cast<const StepArg*>(arg);
+    if constexpr(!slot5)census::Sample(step.step);
     const auto* e=Decide(o,step);
     if(!e || e->kind==Kind::air || (slot5 && e->kind==Kind::ground))return update(o,arg);
     const auto choice=e->choice;
@@ -378,16 +478,24 @@ bool Install() noexcept {
 void SeeView(const float* camera,float fov) noexcept {
     if(GameThread())view.Set(camera,fov,StepNow());
 }
+void NoteRound(const void* owner,const void* control) noexcept {
+    if(GameThread() && Cfg().perfProbe)census::Activity({owner,control},StepNow());
+}
 void NoteFire(const void* shooter) noexcept {
-    if(!GameThread() || !Enabled())return;
-    __try {Extend(shooter,StepNow(),kActionHold);}
+    if(!GameThread() || !shooter)return;
+    __try {
+        if(Cfg().perfProbe && stepobj::Reads(shooter,kSelfCtrl+8))census::Activity(ObjRef::Of(shooter),StepNow());
+        if(Enabled())Extend(shooter,StepNow(),kActionHold);
+    }
     __except(EXCEPTION_EXECUTE_HANDLER){Fault(shooter);}
 }
 void NoteDamage(const void* attacker,const void* victim) noexcept {
-    if(!GameThread() || !Enabled())return;
+    if(!GameThread())return;
     NoteFire(attacker);
     __try {
         const auto now=StepNow();
+        if(Cfg().perfProbe && victim && stepobj::Reads(victim,kSelfCtrl+8))census::Activity(ObjRef::Of(victim),now);
+        if(!Enabled())return;
         if(IsPlayers(attacker) || IsPlayers(victim)){
             Extend(attacker,now,kPlayerHold);
             Extend(victim,now,kPlayerHold);
@@ -402,10 +510,10 @@ unsigned Period(const void* object) noexcept {
     }__except(EXCEPTION_EXECUTE_HANDLER){Fault(object);return 1;}
 }
 void Reset() noexcept {
-    if(rows)for(unsigned i=0;i<kRows;++i)rows[i]=Entry{};
-    cursor=serial=0;
-    lockCount=0;
-    state={};
+    ClearTracking();
+    census::Finish(false);
+    census::sampled=false;
+    for(auto& h:census::history)h={};
     view={};
 }
 void Report(unsigned frames) noexcept {
@@ -413,6 +521,7 @@ void Report(unsigned frames) noexcept {
     if(Cfg().perfProbe)Log("PERF SIMLOD frames=%u tracked=%u full=%u reduced2=%u reduced3=%u skip4=%u skip5=%u "
         "promote=%u centre=%u held=%u online=%u maxGap=%u foreign=%u faults=%u",frames,stats.tracked,stats.full,
         stats.two,stats.three,stats.skip4,stats.skip5,stats.promote,stats.centre,stats.held,stats.online,stats.gap,other,stats.faults);
+    census::Finish(Cfg().perfProbe!=0);
     stats={};
 }
 } // namespace crew::simlod

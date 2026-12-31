@@ -1,5 +1,6 @@
 #include "../src/sim_lod.cpp"
 #include <cstdlib>
+#include <cstdarg>
 #include <limits>
 #include <thread>
 
@@ -12,6 +13,10 @@ int locals=1;
 alignas(16) unsigned char localActor[0x3000]{};
 ObjRef aimed[3]{};
 unsigned scans=0;
+const unsigned char* teamMembers[8]{};
+const void* listedJet=nullptr;
+unsigned censusLines=0,walks=0;
+char censusLog[6][256]{};
 unsigned span=1;
 const void* authorityObject=nullptr;
 stepab::Note note=nullptr;
@@ -19,7 +24,24 @@ ObjectUpdateFilter filter=nullptr;
 }
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return fixture::config;}
-void Log(const char*,...) noexcept {}
+void Log(const char* format,...) noexcept {
+    if(!std::strstr(format,"PERF SIMLOD census"))return;
+    va_list args;
+    va_start(args,format);
+    std::vsnprintf(fixture::censusLog[fixture::censusLines++%6],256,format,args);
+    va_end(args);
+}
+jet::Jet* jet::FindJet(const unsigned char* v) noexcept {
+    static Jet fake{};
+    return v==fixture::listedJet?&fake:nullptr;
+}
+unsigned perfcensus::CollectTeamObjects(int team,const unsigned char** out,unsigned most) noexcept {
+    ++fixture::walks;
+    if(team!=1)return 0;
+    unsigned n=0;
+    while(n<8 && n<most && fixture::teamMembers[n]){out[n]=fixture::teamMembers[n];++n;}
+    return n;
+}
 int LocalPlayers(unsigned char** out,int) noexcept {out[0]=fixture::localActor;return fixture::locals;}
 void VisitPlayerLocks(const unsigned char* human,LockVisitor visit) noexcept {
     if(human!=fixture::localActor)return;
@@ -333,6 +355,48 @@ void ViewProtection(){
     camera[8]=0;camera[10]=1;
     for(unsigned i=1;i<=30;++i){Start();Both(a);CHECK(Period(a.o)==(i<30?1u:3u));}
 }
+void Census(){
+    Actor s(soldier,1100),h(human,150),g(ground,400),f(air,800),j(air,500),other(0x1000,50),gone;
+    gone.o[kDead]=1;
+    unsigned n=0;
+    for(const auto* a:{&s,&h,&g,&f,&j,&other,&gone})teamMembers[n++]=a->o;
+    listedJet=j.o;
+    Put<float>(localActor,kPosition,1105);
+    for(unsigned i=0;i<8;++i){Start();Both(g);}
+    Report(8);CHECK(!walks && !censusLines);
+    config.simLod=false;config.perfProbe=1;
+    tick.count=(tick.count+8)&~7u;
+    for(unsigned i=0;i<16;++i){
+        Start();
+        if(!i){NoteFire(h.o);NoteDamage(nullptr,j.o);NoteRound(s.o,s.ctrl);}
+        if(i==8){Put<float>(g.o,kHp,175);teamMembers[6]=nullptr;}
+        CHECK(Stock(Both(g)) && Stock(Both(f)) && !Used());
+    }
+    CHECK(walks==14 && census::samples==2 && census::sums[2].engaged==1);
+    CHECK(census::sums[0].engaged==2 && census::sums[4].engaged==2);
+    Report(16);
+    CHECK(censusLines==6 && census::samples==0);
+    CHECK(!std::strcmp(censusLog[0],"PERF SIMLOD census kind=soldier n=1 near150=1 d150_400=0 d400_800=0 far800=0 engaged=1"));
+    CHECK(std::strstr(censusLog[1],"kind=humanoid n=1 near150=0 d150_400=1 d400_800=0 far800=0 engaged=1"));
+    CHECK(std::strstr(censusLog[2],"kind=ground n=1 near150=0 d150_400=0 d400_800=1"));
+    CHECK(std::strstr(censusLog[3],"kind=air n=1 near150=0 d150_400=1"));
+    CHECK(std::strstr(censusLog[4],"kind=jet n=1 near150=0 d150_400=0 d400_800=1 far800=0 engaged=1"));
+    CHECK(std::strstr(censusLog[5],"kind=other n=1 near150=1"));
+    Put<float>(localActor,kPosition,0);
+    Put<void*>(s.o,kSelfCtrl,s.other);
+    Start();Both(g);
+    CHECK(census::sums[0].engaged==0 && census::sums[3].bins[3]==1 && census::sums[1].engaged==1);
+    Report(1);
+    tick.count+=287;Start();Both(g);
+    CHECK(census::samples==1 && census::sums[1].engaged==0 && census::sums[2].engaged==1);
+    Report(1);
+    config.simLod=true;
+    Warm(g,2);
+    Start();NoteRound(g.o,g.ctrl);Both(g);CHECK(Period(g.o)==2);
+    config.perfProbe=0;
+    for(auto& m:teamMembers)m=nullptr;
+    listedJet=nullptr;
+}
 void Network(){
     Actor s,h(human),g(ground),f(air,300);
     network=true;authorityObject=s.o;
@@ -570,7 +634,7 @@ int main(int argc,char** argv){
     Put<void*>(localActor,kHumanPad,localActor);
     localActor[kHumanPlayer]=1;
     camera[10]=1.f;
-    Timing();Holds();Combat();Globals();ViewProtection();Network();Identity();Foreign();Occupied();CatchUp();Origin();
+    Timing();Holds();Combat();Globals();ViewProtection();Network();Identity();Foreign();Occupied();CatchUp();Origin();Census();
     CHECK(!Used() && !stats.faults);
     delete[] rows;
     rows=nullptr;

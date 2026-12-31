@@ -552,6 +552,8 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
+    if(round && Cfg().perfProbe && Readable(round,kRoundOwnerCtrl+8))
+        simlod::NoteRound(At<const void*>(round,kRoundOwner),At<const void*>(round,kRoundOwnerCtrl));
     if(round && worm::Active())worm::Shot(round);
     const bool ammoOn=AmmoBallisticsActive();
     if(round && param && (On() || Cfg().unitStats || VehiclerLogisticsWanted() || ammoOn)) {
