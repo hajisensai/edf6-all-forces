@@ -23,11 +23,14 @@ inline float GridEstimate(Point a,Point b) noexcept {
     return (std::max)(dx,dz)+0.41421356f*(std::min)(dx,dz);
 }
 constexpr float kWaypointReach=0.45f;
+// WalkEdge and its query budget use half-metre samples for both vehicles and infantry.
+inline int EdgeSamples(float distance) noexcept {
+    return (std::max)(1,static_cast<int>(std::ceil(distance/0.5f)));
+}
 struct Profile {
     float radius=0.65f,height=1.8f,step=0.55f,cell=2.0f;
     float maxWaterDepth=0.35f; // conservative wading allowance, not swimming/amphibious navigation
     float waypointRadius=kWaypointReach; // intermediate corners; final arrival still uses the caller's stop
-    float sampleStep=0.5f; // WalkEdge floor/clearance sample spacing (m); vehicles use 1.0 m for their 7 m footprint
     // >1: the estimate weighs this much (weighted A*): routes at most `greed` times the shortest, found opening far
     // fewer cells round obstacles in the way. 1: the shortest route.
     float greed=1.0f;
@@ -417,14 +420,14 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
     if(!Finite(from)||!Finite(goal)||!std::isfinite(stop)||!(p.cell>0.0f && p.cell<=8.0f)||
        !(p.step>0.0f && p.step<=1.0f)||!(p.radius>0.0f && p.radius<=10.0f)||
        !(p.height>p.step && p.height<=20.0f)||!(p.maxWaterDepth>=0.0f && p.maxWaterDepth<=2.0f)||
-       !(p.waypointRadius>0.0f && p.waypointRadius<=p.cell)||!(p.sampleStep>=0.25f && p.sampleStep<=2.0f)||
+       !(p.waypointRadius>0.0f && p.waypointRadius<=p.cell)||
        !(p.greed>=1.0f && p.greed<=4.0f))return Result::blocked;
     s.target=goal;s.stop=stop;
     if(Horizontal(from,goal)<=stop && std::fabs(from.y-goal.y)<=p.step) {
         if(s.arrivedChecked && ms>=s.arrivedAt && ms-s.arrivedAt<250 &&
            Horizontal(from,s.arrivedFrom)<=0.25f && std::fabs(from.y-s.arrivedFrom.y)<=0.15f &&
            p.radius==s.profile.radius && p.height==s.profile.height && p.step==s.profile.step &&
-           p.maxWaterDepth==s.profile.maxWaterDepth && p.sampleStep==s.profile.sampleStep) {
+           p.maxWaterDepth==s.profile.maxWaterDepth) {
             s.lastAt=ms;
             return Result::arrived;
         }
@@ -443,7 +446,7 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
     const bool other=!s.initialized||
         p.radius!=s.profile.radius||p.height!=s.profile.height||p.step!=s.profile.step||p.cell!=s.profile.cell||
         p.maxWaterDepth!=s.profile.maxWaterDepth||p.waypointRadius!=s.profile.waypointRadius||
-        p.sampleStep!=s.profile.sampleStep||p.greed!=s.profile.greed||
+        p.greed!=s.profile.greed||
         p.horizon!=s.profile.horizon||p.ahead!=s.profile.ahead||
         ms<s.lastAt||ms-s.lastAt>2000;
     if(moved){s.legBest=1e30f;s.legStale=0;s.legWalked=false;}
@@ -500,8 +503,7 @@ template<class Ground,class Clear,class Hull>
 bool WalkEdge(Point a,Point b,Point& out,Profile p,Ground ground,Clear clear,Hull hull) noexcept {
     const float distance=Horizontal(a,b);
     if(!Finite(a)||!Finite(b)||distance>p.cell*3.0f)return false;
-    const float spacing=p.sampleStep>=0.25f && p.sampleStep<=2.0f ? p.sampleStep : 0.5f;
-    const int steps=(std::max)(1,static_cast<int>(std::ceil(distance/spacing)));
+    const int steps=EdgeSamples(distance);
     const float rx=distance>0.001f ? -(b.z-a.z)/distance*p.radius : p.radius;
     const float rz=distance>0.001f ? (b.x-a.x)/distance*p.radius : 0.0f;
     // Fast exact path for all bounded edges (distance <= cell*3 <= 24m => steps <= 48):
@@ -594,7 +596,7 @@ namespace crew {
 inline npc::navigation::Profile GroundVehicleProfile() noexcept {
     npc::navigation::Profile profile;
     profile.radius=3.5f;profile.height=3.0f;profile.cell=4.0f;profile.waypointRadius=1.5f;
-    profile.sampleStep=1.0f;profile.greed=1.75f;profile.horizon=120.0f;
+    profile.greed=1.75f;profile.horizon=120.0f;
     return profile;
 }
 // Whether GroundNavigate(state, ...) this frame would return pending at once, its waypoint its `from`, without a

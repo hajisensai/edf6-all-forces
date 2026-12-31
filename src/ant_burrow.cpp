@@ -64,6 +64,7 @@ Frame frame;
 std::atomic<unsigned> activeBurrows{0};
 bool installed=false;
 stepfresh::Step scanned=0;
+unsigned scanCursor=0;
 struct SgoKeyEntry { std::uint64_t q0=0,q1=0; std::uint16_t alt=0xFFFF; bool valid=false,hasAi=false,hard=false; };
 SgoKeyEntry sgoKeyCache[32]{};
 
@@ -148,29 +149,12 @@ int Survey(float x,float z,float& y) noexcept {
     return material;
 }
 
-struct SurfaceCell { int cx=0,cz=0,material=-1; float y=0.f; bool valid=false; };
-struct Scan {
-    unsigned starts=0,probes=0;
+struct Scan : ScanRound {
     stepfresh::Step step=0;
-    bool stop=false;
-    SurfaceCell cells[32]{};
-    int CachedSurvey(float x,float z,float& y) noexcept {
-        const int cx=static_cast<int>(std::floor(x*0.25f)),cz=static_cast<int>(std::floor(z*0.25f));
-        const unsigned slot=(static_cast<unsigned>(cx)*31u+static_cast<unsigned>(cz)*17u)&31u;
-        auto& c=cells[slot];
-        if(c.valid && c.cx==cx && c.cz==cz && std::fabs(c.y-y)<1.0f) {
-            y=c.y;return c.material;
-        }
-        ++probes;
-        float sy=y;
-        const int mat=Survey(x,z,sy);
-        if(mat>=0){c={cx,cz,mat,sy,true};y=sy;}
-        return mat;
-    }
 };
 void Candidate(void* ctx,const void* object,const float*) noexcept {
     auto& scan=*static_cast<Scan*>(ctx);
-    if(scan.stop || scan.starts>=2 || scan.probes>=24){scan.stop=true;return;}
+    if(scan.stop)return;
     if(!object || At<const void*>(object,0)!=image+kAntTable)return;
     const auto* o=static_cast<const unsigned char*>(object);
     if(o[kDead] || At<int>(o,kTeam)!=1 || !o[kCling+0x70])return;
@@ -193,16 +177,12 @@ void Candidate(void* ctx,const void* object,const float*) noexcept {
     bool hasAi=false,hard=false;
     QueryAntSgo(o,hasAi,hard);
     if(!hasAi)return;
-    const float startY=from.y;
-    const int material=scan.CachedSurvey(from.x,from.z,from.y);
-    if(material<0 || !(std::fabs(startY-from.y)<.5f))return;
-    if(!Start(freeSlot->route,from,target,radius,material,hard))return;
+    if(!scan.TryStart(freeSlot->route,from,target,radius,hard,Survey))return;
     freeSlot->owner=ObjRef::Of(o);
     if(!freeSlot->owner)return;
     freeSlot->radius=radius;
-    if(Cfg().debug)Log("ANT BURROW enter radius=%.2f material=%d hard=%d at %.1f %.1f %.1f",radius,material,hard,from.x,from.y,from.z);
-    ++scan.starts;
-    if(scan.starts>=2)scan.stop=true;
+    if(Cfg().debug)Log("ANT BURROW enter radius=%.2f material=%d hard=%d at %.1f %.1f %.1f",radius,freeSlot->route.material,hard,from.x,freeSlot->route.surface,from.z);
+    scan.Started();
 }
 
 void SurfaceTrace(const Actor& a,Phase before) noexcept {
@@ -270,11 +250,14 @@ void ResetAntBurrow() noexcept {
     for(auto& c:recent){c.owner.Reset();c.until=0;}
     recentActive=false;
     for(auto& e:sgoKeyCache)e={};
-    scanned=0;
+    scanned=0;scanCursor=0;
 }
 void TickAntBurrow() noexcept {
     if(!installed || !Cfg().enabled || !OnlineHostOnly())return;
     const auto now=stepfresh::Now();
+    // SceneOver advances the stamp by kMissionGap even before the mission reset.
+    if(!stepfresh::Fresh(scanned,now,stepfresh::kMissionGap-1))scanCursor=0;
+    if(!Cfg().antBurrow)scanCursor=0;
     if(now>=scanned+20 && Cfg().antBurrow && player.at && GameMs()-player.at<500) {
         scanned=now;
         bool hasFree=false;
@@ -282,9 +265,10 @@ void TickAntBurrow() noexcept {
         if(hasFree) {
             PvpStatus status{};
             if(!ReadPvpStatus(&status) || !status.enabled) {
-                Scan scan{};scan.step=now;
-                VisitEnemiesOfInBox(0,player.pos[0]-125.f,player.pos[2]-125.f,
-                                    player.pos[0]+125.f,player.pos[2]+125.f,Candidate,&scan,&scan.stop);
+                Scan scan{};scan.step=now;scan.skip=scanCursor;
+                if(VisitEnemiesOfInBox(0,player.pos[0]-125.f,player.pos[2]-125.f,
+                                       player.pos[0]+125.f,player.pos[2]+125.f,Candidate,&scan,&scan.stop))
+                    scanCursor=scan.NextCursor();
             }
         }
     }
