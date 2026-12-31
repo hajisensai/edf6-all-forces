@@ -223,12 +223,13 @@ void* Invoke(void* manager,const float* matrix,void* factory,void* descriptor) {
         // The native manager has an optional post-create notification. A
         // synchronous close there must retain this stream until acceptance
         // has been journalled; it may not clear it underneath this call.
-        ++s->nativeCalls;
+        void* result=nullptr;++s->nativeCalls;
         __try {
-            void* result=InvokeOriginalNativeUnitFactory(manager,matrix,factory,descriptor);if(!result)return nullptr;
-            if(s->count==kQueued || s->next==(std::numeric_limits<std::uint64_t>::max)()) {s->faulted=true;s->lost=true;return result;}
-            s->queue[(s->head+s->count)%kQueued]=e;++s->count;++s->next;return result;
+            result=InvokeOriginalNativeUnitFactory(manager,matrix,factory,descriptor);if(!result)__leave;
+            if(s->count==kQueued || s->next==(std::numeric_limits<std::uint64_t>::max)()) {s->faulted=true;s->lost=true;__leave;}
+            s->queue[(s->head+s->count)%kQueued]=e;++s->count;++s->next;
         } __finally {--s->nativeCalls;}
+        return result;
     } __except(EXCEPTION_EXECUTE_HANDLER){s->faulted=true;s->lost=true;return nullptr;}
 }
 // Reproduce only the supported native inline C0 model constructor. The payload
@@ -292,10 +293,10 @@ Result Apply(const NativeLease& l,const void* bytes,std::size_t size) noexcept {
                 alignas(16) unsigned char variant[32]{};Put<const void*>(variant,0,pattern->custom);Put<std::uint16_t>(variant,16,pattern->custom ? 1u : 0xFFFFu);
                 s->uncertain=true;Fn<void(__fastcall*)(void*,const void*)>(0x244CB0)(descriptor+0xE8,variant);s->uncertain=false;
             }
-            if(!Resources(*s,l,s->family,descriptor,event.sample.resourceMask))return Result::failed;
-            if(!CanPrepareNativeProjectileSample(l,descriptor,s->muzzle,event.sample))return Result::pending;
+            if(!Resources(*s,l,s->family,descriptor,event.sample.resourceMask))__leave;   // result: failed
+            if(!CanPrepareNativeProjectileSample(l,descriptor,s->muzzle,event.sample)){result=Result::pending;__leave;}
             Unit unit{At<void*>(image+0x20B2958,0),s->factory};
-            if(!WithNativeProjectileSampleInPlace(s->projectile,l,descriptor,s->muzzle,event.sample,Create,&unit)){s->faulted=true;return Result::failed;}
+            if(!WithNativeProjectileSampleInPlace(s->projectile,l,descriptor,s->muzzle,event.sample,Create,&unit)){s->faulted=true;__leave;}
             // Commit only after a real native Unit was registered. A retry never
             // reconstructs its model, repeats Factory, or restarts the MAB.
             s->applied=event.serial;s->receipts[event.serial%kQueued]={event.serial,hash};result=Result::applied;

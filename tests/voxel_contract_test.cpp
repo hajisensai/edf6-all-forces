@@ -45,7 +45,7 @@ int main() {
           net::LeaveOf(0,32)==Leave::chips,"leaves");
     check(!Valid(ShapeHandle{}) && !Valid(BodyHandle{}) && Valid(BodyHandle{0}),"handles");
     // A fallen block's filter in its three states (voxel_collision.h). The words are the game's
-    // (docs/havok-group-filter-re.md): bits 0-4 the layer, 5-9 the subsystem, 10-14 the one it does not meet, 15-30 the group.
+    // (docs/re/havok-group-filter-re.md): bits 0-4 the layer, 5-9 the subsystem, 10-14 the one it does not meet, 15-30 the group.
     // Whether a body is a fallen one is Port::Fallen's to say: a hard block is on the walls' own layer.
     namespace cg=crew::collisiongroup;
     // In no group: the layer table alone says who meets whom.

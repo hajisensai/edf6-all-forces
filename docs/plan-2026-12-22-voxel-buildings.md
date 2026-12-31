@@ -391,7 +391,7 @@ P1、P2 是关口：没有结果前不写 `voxel_havok.cpp` 和 `voxel_render.cp
 - 原版楼切分：`pylib/building_split.py`、`make_map_underlay.py` 调它的一段、`.DESTRUCT` 文件尾的接触图（升到 v14）、`building_geometry.py` 里只为它服务的函数。
 - 运行时：`building_motion_runtime.*`、`building_voxel_motion.h`、`building_visual_contacts.h`、`building_sync*`（联机消息 BULD）、`building_blast_push.h`、`building_structure_data.h`；`terrain_destruct.cpp` 的旧接点；ini 里 8 个 `Building*` 键（`tools/config_keys.py` `RETIRED`，旧 ini 里的会提示一次已忽略）。
 - `RootOnly`、`BuildingRecordGone`：只服务于上面的运动状态，没有东西可管了。
-- 测试：`building_voxel_motion_test`、`building_collapse_motion_test`、`building_sync_test`、`tests/autopilot/building_scenario.py`。
+- 测试：`building_voxel_motion_test`、`building_collapse_motion_test`、`building_sync_test`、autopilot 的 `building_scenario` 脚本。
 
 **留下的，以及为什么**
 - `building_structure_runtime.*`：部件拆分（`CityWants` → `SplitForVoxels` / `ApplyPreloadModes`）、整栋释放（`RootCollapse`、`ReleaseLeft`、`DropBuildingPart`）、槽 13 / 16 的钩子。类型挪到 `building_parts.h`，另有 `building_split_whole.h`。审原版接点的 `building_preload_modes_native_audit.py` 一并保留。

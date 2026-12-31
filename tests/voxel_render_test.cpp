@@ -269,7 +269,7 @@ struct Worker {                                          // a render worker's co
     std::vector<std::uint32_t> picture;
 };
 Hooks hooks;
-std::atomic<int> wrongBindings{0},drawnCalls{0};
+std::atomic<int> wrongBindings{0},drawnCalls{0},stockCalls{0};
 std::atomic<bool> faultNested{false};
 float placedRows[16];int placed=0;
 std::vector<Holder*> holders;
@@ -308,6 +308,7 @@ void __fastcall Flush(Byte* state,ID3D11DeviceContext* c) {
     Put(ctx,0x78,0);
 }
 void __fastcall StockMeshDraw(Byte* object,Byte* ctx,std::uint32_t flags,std::uint32_t instances,std::uint8_t shadow,void* last) {
+    ++stockCalls;
     if(*object==1)return;
     const std::size_t list=flags==2 ? 0x58 : 0x38;
     for(std::uint64_t i=0;i<At<std::uint64_t>(object,list+0x10);++i) {
@@ -620,6 +621,7 @@ void TestDraw() {
     city.Lists();
     Frame(w,city);
     const auto stock=w[0].picture;
+    CHECK(stockCalls.load()>0 && stockCalls.load()==drawnCalls.load());
     std::printf("the stock: %d of wall, %d of roof\n",Coloured(stock,64),Coloured(stock,128));
     CHECK(Coloured(stock,64)>1500 && Coloured(stock,128)>500);
     for(const auto& x:w)CHECK(!Different(x.picture,stock));

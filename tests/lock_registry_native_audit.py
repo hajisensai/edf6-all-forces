@@ -89,6 +89,8 @@ def arguments(text: str, start: int) -> list[str]:
 
 
 calls = {}
+sources = {f.relative_to(ROOT).as_posix(): f.read_text(encoding='utf-8') for folder in ('src', 'autoturret/src')
+           for f in sorted((ROOT / folder).rglob('*')) if f.suffix in ('.cpp', '.h')}
 for folder in ('src', 'autoturret/src'):
     for file in sorted((ROOT / folder).rglob('*')):
         if file.suffix not in ('.cpp', '.h'):
@@ -98,7 +100,14 @@ for folder in ('src', 'autoturret/src'):
         for call in re.finditer(r'enemypoints::(Collect|Walk|WalkTeams)\(', text):
             args = arguments(text, call.end())
             check(args[BOUND[call[1]]:][:1] == ['nodes'], f'{path}: enemypoints::{call[1]} given the registry count')
-            check('edf::LockList(image,head,nodes)' in text, f'{path}: the count read by LockList')
+            # A helper given the count (unit_stats_logic.h ListedEnemy) leaves reading it to whoever calls it.
+            helper = re.findall(r'(\w+)\([^()]*\bstd::uint64_t nodes\) noexcept \{', text[:call.start()])
+            if helper and 'std::uint64_t nodes=0' not in text:
+                users = [t for f, t in sources.items() if f != path and re.search(rf'\b{helper[-1]}\(', t)]
+                check(bool(users) and all('edf::LockList(image,head,nodes)' in t for t in users),
+                      f'{path}: {helper[-1]} given the count its callers read by LockList')
+            else:
+                check('edf::LockList(image,head,nodes)' in text, f'{path}: the count read by LockList')
             calls.setdefault(path, []).append(call[1])
 check(sorted(calls.get('src/heli.cpp', [])) == ['Collect', 'Walk'], 'src/heli.cpp: one shared walk and one snapshot')
 check(calls.get('autoturret/src/plugin.cpp') == ['Collect'], 'autoturret/src/plugin.cpp: one snapshot')

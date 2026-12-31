@@ -169,7 +169,8 @@ std::uintptr_t Finalize(void* task,void* context,void* a3,void* a4) {
     LARGE_INTEGER begin{};
     if(policy>=2)QueryPerformanceCounter(&begin);
     active=policy;current=&report;
-    __try {return original(task,context,a3,a4);}
+    std::uintptr_t out=0;
+    __try {out=original(task,context,a3,a4);}
     __finally {
         active=before;current=previous;
         if(policy>=2) {
@@ -189,6 +190,7 @@ std::uintptr_t Finalize(void* task,void* context,void* a3,void* a4) {
             totals.reused.fetch_add(report.cache.reused,std::memory_order_relaxed);
         }
     }
+    return out;
 }
 void Publish() noexcept {
     if(!installed)return;

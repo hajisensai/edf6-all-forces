@@ -84,6 +84,7 @@
 #include "mapbounds.h"
 #include "memory.h"
 #include "edf/patch.h"
+#include "edf/walk_trail.h"
 #include "edf/wstr.h"
 #include "netprobe.h"
 #include "object_update_mt.h"
@@ -95,6 +96,7 @@
 #include "scene_object.h"
 #include "layout.h"
 #include "soldier_identity.h"
+#include "step_ab.h"
 #include "team_walk.h"
 #include "thread_watch.h"
 #include "heap_census.h"
@@ -313,6 +315,20 @@ unsigned char* poolFmex[sw::kFleetPoolSlots]={};
 // These hold the game's render buffers: on the heap for good, so that the process's end runs no release into a gone renderer.
 std::vector<Retired>& retired=*new std::vector<Retired>;
 std::array<Block,sw::kFleetPoolSlots>& blocks=*new std::array<Block,sw::kFleetPoolSlots>;
+// GroundHit can run inside the streaming lock. Publish just the parked IDs for that path.
+constexpr std::uint32_t kNoParkedBody=0xFFFFFFFFu;
+static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+std::atomic<std::uint32_t> parkedBody[sw::kFleetPoolSlots];
+[[maybe_unused]] const bool parkedInitialized=[] {
+    for(auto& id:parkedBody)id.store(kNoParkedBody,std::memory_order_relaxed);
+    return true;
+}();
+std::atomic<bool> farStale{true};
+void NoteParked(int slot) noexcept {   // writer holds lock
+    const Block& b=blocks[slot];
+    parkedBody[slot].store(b.resolved && !b.live ? b.bodyId : kNoParkedBody,std::memory_order_release);
+    farStale.store(true,std::memory_order_release);
+}
 // Writer holds the streaming lock when publishing. Readers confirm the
 // current slot and key under that lock. Recycled slots and hash collisions
 // only cost a scan, and never make stale geometry appear to be live.
@@ -851,6 +867,7 @@ bool Resolve(int slot,const sw::StreamSlot& s,const char** why) noexcept {
     b.body=bodies[0];b.bodyId=id;b.rootShape=rootShape;b.shape=shape;b.storage=storage;
     b.leaves=std::move(leaves);
     b.resolved=true;
+    NoteParked(slot);
     return true;
 }
 
@@ -958,6 +975,7 @@ bool Publish(int slot,Built& built) noexcept {
     } else ++rebuiltCount;
     b.rayLift=static_cast<float>(build.heightShift);b.bodyY=y;
     b.live=true;b.at=build.key;
+    NoteParked(slot);
     b.pendingGeometry.Published();
     liveHint[HintIndex(b.at)]=static_cast<unsigned char>(slot);
     return true;
@@ -993,6 +1011,7 @@ void Park(int slot) noexcept {
     }
     if(b.live)StreamWorldPropsBlockOut(b.at.x,b.at.z);   // streamworld_props.cpp's merge point
     b.live=false;
+    NoteParked(slot);
 }
 void FreeRetired(bool all) noexcept {
     const ULONGLONG now=GameFrame();
@@ -1021,10 +1040,10 @@ void PlaceLeaf(Leaf& l,const float* box,const float* world,const float* obb) noe
     std::memcpy(l.chunk+kChunkObb,obb,sizeof l.obb0);
     PlaceUmbra(l.chunk);
 }
-void ShowFar(int n,int k,bool show) noexcept {
+bool ShowFar(int n,int k,bool show) noexcept {
     FarSlot& f=farSlots[n];
     Leaf& l=blocks[GroundSlots()+n].leaves[static_cast<std::size_t>(k)];
-    if(f.shown[k]==show || !l.pub)return;
+    if(f.shown[k]==show || !l.pub)return false;
     f.shown[k]=show;
     if(show) {
         PlaceLeaf(l,f.box[k],f.world[k],f.obb[k]);
@@ -1033,6 +1052,7 @@ void ShowFar(int n,int k,bool show) noexcept {
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(l.chunk+kChunkSelf),l.parked);
         PlaceLeaf(l,l.box0,l.world0,l.obb0);
     }
+    return true;
 }
 bool PublishFar(int n,Built& built) noexcept {
     FarSlot& f=farSlots[n];
@@ -1063,9 +1083,11 @@ bool PublishFar(int n,Built& built) noexcept {
         l.pub=std::move(built.image[k]);
     }
     f.at=built.tile;f.have=true;++f.builds;
+    farStale.store(true,std::memory_order_release);
     return true;
 }
 bool KeyLive(const sw::BlockKey& k) noexcept;
+int ShowFarLeaves() noexcept;
 // The far tiles round the player: asked for when it has gone far enough, taken when built, each leaf shown where no finer
 // ground is. `px`, `pz` world.
 void FarTick(double px,double pz) noexcept {
@@ -1096,6 +1118,18 @@ void FarTick(double px,double pz) noexcept {
         b.ready.reset();
         break;
     }
+    if(farStale.exchange(false,std::memory_order_acq_rel) || !(Cfg().slot5Work && stepab::On(stepab::Item::slot5)))ShowFarLeaves();
+    else if(Cfg().debug) {
+        static int skipped=0;
+        if(++skipped==60) {
+            skipped=0;
+            const int changed=ShowFarLeaves();
+            if(changed && logs<kMostLogs){++logs;Log("STREAMWORLD far cover stale: %d leaves",changed);}
+        }
+    }
+}
+int ShowFarLeaves() noexcept {
+    int changed=0;
     // the blocks a 32 m tile shows (its leaves, a block each), whatever covers them in turn
     const auto finer=[&](const sw::BlockKey& k) {
         for(int n=0;n<surface::kFarMid;++n) {
@@ -1104,8 +1138,10 @@ void FarTick(double px,double pz) noexcept {
         }
         return false;
     };
-    std::set<sw::BlockKey> live;
-    for(const Block& b:blocks)if(b.live)live.insert(b.at);
+    static std::vector<sw::BlockKey> live;   // sorted, its room kept: asked for every leaf's blocks below
+    live.clear();
+    for(const Block& b:blocks)if(b.live)live.push_back(b.at);
+    std::sort(live.begin(),live.end());
     for(int n=0;n<surface::kFarTiles;++n) {
         const FarSlot& f=farSlots[n];
         if(!f.have)continue;
@@ -1116,15 +1152,17 @@ void FarTick(double px,double pz) noexcept {
             for(int j=0;j<side && covered;++j)
                 for(int i=0;i<side && covered;++i) {
                     const sw::BlockKey q{a.x+i,a.z+j};
-                    covered=live.count(q) || (n>=surface::kFarMid && finer(q));
+                    covered=std::binary_search(live.begin(),live.end(),q) || (n>=surface::kFarMid && finer(q));
                 }
-            ShowFar(n,k,!covered);
+            if(ShowFar(n,k,!covered))++changed;
         }
     }
+    return changed;
 }
 void FarForget() noexcept {
     for(FarSlot& f:farSlots)f=FarSlot{};
     farCentred=false;
+    farStale.store(true,std::memory_order_release);
 }
 
 // Everything back as the map made it: blocks parked, the plan and the builds dropped.
@@ -1134,7 +1172,11 @@ void PutBackAll(const char* why) noexcept {
     for(int s=0;s<poolCount;++s)
         if(blocks[s].resolved && (blocks[s].live || blocks[s].leaves[0].pub)){Park(s);++parked;}
     DropJobs();
-    for(Block& b:blocks){b.ready.reset();b.live=false;}
+    for(int slot=0;slot<sw::kFleetPoolSlots;++slot) {
+        Block& b=blocks[slot];
+        b.ready.reset();b.live=false;
+        NoteParked(slot);
+    }
     FarForget();
     for(sw::Slot& s:planSlots)s=sw::Slot{};
     if(parked || phase==Phase::kLive)Log("STREAMWORLD %s: %d blocks parked",why,parked);
@@ -1476,62 +1518,107 @@ struct BattleScan {
     double foeHp=0,allyHp=0;
     std::vector<unsigned char*>* living=nullptr;   // wanted: the foes alive
     std::vector<StreamBody>* bodies=nullptr;       // wanted: where each stands (StreamWorldBodies)
+    bool hasOutsideBody=false;                     // a non-player body was added outside `actors`
     bool failed=false;
 };
-struct BattleVisitor { const void* const* vtable; BattleScan* scan; };
-void __fastcall BattleIgnore(void*) noexcept {}
 template<bool grouped> void BattlePoint(BattleScan& scan,const unsigned char* o,bool playerActor) {
     const auto p=reinterpret_cast<const float*>(o+kPosition);
-    scan.footing.Add(scan.ground,scan.window,p[0]+origin.x,p[2]+origin.z,playerActor);
-    if constexpr(grouped)scan.dispatcher->claim(*scan.groups,scan.window,o,p[0]+origin.x,p[2]+origin.z,playerActor);
-    if(playerActor)scan.where.Add(p[0]+origin.x,p[2]+origin.z);
-    if(!scan.onlyFooting && std::abs(p[0])<=scan.window.half && std::abs(p[2])<=scan.window.half)
-        scan.actors.Add(p[0]+origin.x,p[2]+origin.z);
-    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o)))
-        scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(o),playerActor});
+    const double wx=p[0]+origin.x,wz=p[2]+origin.z;
+    scan.footing.Add(scan.ground,scan.window,wx,wz,playerActor);
+    if constexpr(grouped)scan.dispatcher->claim(*scan.groups,scan.window,o,wx,wz,playerActor);
+    if(playerActor)scan.where.Add(wx,wz);
+    const bool inHalf=!scan.onlyFooting && std::abs(p[0])<=scan.window.half && std::abs(p[2])<=scan.window.half;
+    if(inHalf)scan.actors.Add(wx,wz);
+    if(scan.bodies && std::isfinite(p[0]+p[1]+p[2]) && (o!=scan.local || PlayerVehicle(o))) {
+        scan.bodies->push_back({wx,p[1]+origin.y,wz,const_cast<unsigned char*>(o),playerActor});
+        if(!playerActor && !inHalf)scan.hasOutsideBody=true;
+    }
 }
-template<bool grouped> void __fastcall BattleVisit(BattleVisitor* visitor,const unsigned char* o) noexcept {
+template<bool grouped> void BattleVisitInline(BattleScan& scan,const unsigned char* o) {
     if(!o)return;
-    BattleScan& scan=*visitor->scan;
-    __try {
-        if(o[scene::kObjFlags]&scene::kObjDeleted)return;
-        const bool participant=o==scan.local || (scan.Soldier(o) &&
-            (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
-        if(o[kDead]) {   // no unit; but what a dead player lies in is still theirs, not an empty one to be moved (StreamWorldBodies)
-            const auto* v=participant && scan.bodies ? PlayerVehicle(o) : nullptr;
-            const auto* p=v ? reinterpret_cast<const float*>(v+kPosition) : nullptr;
-            if(p && std::isfinite(p[0]+p[1]+p[2]))
-                scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
-            return;
-        }
-        BattlePoint<grouped>(scan,o,participant);
-        if(participant) {
-            ++scan.players;
-            if(const auto* v=PlayerVehicle(o))BattlePoint<grouped>(scan,v,true);
-        } else if(!scan.onlyFooting) {
-            const int team=At<int>(o,kTeam);
-            const float hp=At<float>(o,kHp);
-            if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;if(scan.living && hp>0.0f)scan.living->push_back(const_cast<unsigned char*>(o));}
-            if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
-        }
-    } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
+    if(o[scene::kObjFlags]&scene::kObjDeleted)return;
+    const bool participant=o==scan.local || (scan.Soldier(o) &&
+        (edf::IsAnyPlayer(o) || At<const void*>(o,0x1ED0)));
+    if(o[kDead]) {   // no unit; but what a dead player lies in is still theirs, not an empty one to be moved (StreamWorldBodies)
+        const auto* v=participant && scan.bodies ? PlayerVehicle(o) : nullptr;
+        const auto* p=v ? reinterpret_cast<const float*>(v+kPosition) : nullptr;
+        if(p && std::isfinite(p[0]+p[1]+p[2]))
+            scan.bodies->push_back({p[0]+origin.x,p[1]+origin.y,p[2]+origin.z,const_cast<unsigned char*>(v),true});
+        return;
+    }
+    BattlePoint<grouped>(scan,o,participant);
+    if(participant) {
+        ++scan.players;
+        if(const auto* v=PlayerVehicle(o))BattlePoint<grouped>(scan,v,true);
+    } else if(!scan.onlyFooting) {
+        const int team=At<int>(o,kTeam);
+        const float hp=At<float>(o,kHp);
+        if(team==1){++scan.foes;if(std::isfinite(hp))scan.foeHp+=hp;if(scan.living && hp>0.0f)scan.living->push_back(const_cast<unsigned char*>(o));}
+        if(team==0 || team==kTeamFriend){++scan.allies;if(std::isfinite(hp))scan.allyHp+=hp;}
+    }
 }
-const void* const kBattleVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<false>)};
-const void* const kIslandVtable[]={reinterpret_cast<const void*>(&BattleIgnore),reinterpret_cast<const void*>(&BattleVisit<true>)};
+// Exact in-order traversal of BattleManager's per-team std::set trees (0x5E0C80: rows at mgr+0x38, stride 0x38,
+// node {left +0, parent +8, right +0x10, isNil +0x19, object +0x20}). Running directly under ScanBattle's single
+// lock + outer SEH frame avoids 1,500+ nested SEH prologues, indirect virtual dispatches, and reentrant CS enters.
+// Last walk's nodes and objects, as hints of what comes next (edf/walk_trail.h).
+using BattleTrail=edf::WalkTrail<2>;
+BattleTrail battleTrail;
+template<bool grouped> void WalkBattleTrees(const unsigned char* rowBase,std::uint64_t rows,BattleScan& scan) {
+    constexpr std::size_t kStride=0x38,kMaxNodes=1u<<20;
+    std::size_t visited=0;
+    for(std::uint64_t r=0;r<rows;++r) {
+        const auto* head=At<const unsigned char*>(rowBase,static_cast<std::size_t>(r)*kStride);
+        if(!head)continue;
+        const auto* node=At<const unsigned char*>(head,0);
+        while(node!=head) {
+            if(!node || ++visited>kMaxNodes){scan.failed=true;return;}
+            battleTrail.Ahead(visited-1,[](const BattleTrail::Row& row) noexcept {
+                edf::Fetch(row.link[0]);
+                edf::Fetch(row.link[1]);edf::Fetch(row.link[1],kPosition);edf::Fetch(row.link[1],kDead);
+                edf::Fetch(row.link[1],kTeam);edf::Fetch(row.link[1],scene::kObjFlags);
+            });
+            const auto* obj=At<const unsigned char*>(node,0x20);
+            battleTrail.Met(visited-1,{{node,obj}});
+            BattleVisitInline<grouped>(scan,obj);
+            const auto* right=At<const unsigned char*>(node,0x10);
+            if(!right){scan.failed=true;return;}
+            if(!right[0x19]) {
+                node=right;
+                for(;;) {
+                    const auto* left=At<const unsigned char*>(node,0);
+                    if(!left){scan.failed=true;return;}
+                    if(left[0x19])break;
+                    node=left;
+                }
+            } else {
+                const auto* parent=At<const unsigned char*>(node,8);
+                while(parent && !parent[0x19] && node==At<const unsigned char*>(parent,0x10)) {
+                    node=parent;
+                    parent=At<const unsigned char*>(parent,8);
+                }
+                if(!parent){scan.failed=true;return;}
+                node=parent;
+            }
+        }
+    }
+}
 bool ScanBattle(BattleScan& scan) noexcept {
     scan.local=PlayerHuman();
     auto* mgr=At<unsigned char*>(image,kBattleManager);
-    if(!mgr || !Readable(mgr,0x50) || !team_walk::WalkRows(mgr) ||
-       !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
+    if(!mgr || !Readable(mgr,0x50))return false;
+    const std::uint64_t rows=team_walk::WalkRows(mgr);
+    if(!rows || !Matches(kBattleWalk,kBattleSignature,sizeof kBattleSignature))return false;
     if((scan.onlyFooting || scan.bodies) && islandprobe::installed.load(std::memory_order_acquire)) {
         scan.dispatcher=islandprobe::observer.load(std::memory_order_acquire);
         if(scan.dispatcher && scan.dispatcher->residency())scan.groups.reset(new(std::nothrow) sw::islands::Residence);
     }
     auto* guard=reinterpret_cast<CRITICAL_SECTION*>(mgr+8);
     if(!TryEnterCriticalSection(guard))return false;
-    BattleVisitor visitor{scan.groups ? kIslandVtable : kBattleVtable,&scan};
+    const auto* rowBase=At<const unsigned char*>(mgr,0x38);
+    const bool grouped=scan.groups!=nullptr;
     __try {
-        reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kBattleWalk)(mgr,&visitor);
+        if(grouped)WalkBattleTrees<true>(rowBase,rows,scan);
+        else WalkBattleTrees<false>(rowBase,rows,scan);
     } __except(EXCEPTION_EXECUTE_HANDLER){scan.failed=true;}
     LeaveCriticalSection(guard);
     const bool valid=!scan.failed && At<void*>(image,kBattleManager)==mgr;
@@ -1565,7 +1652,8 @@ void AddUnits(std::vector<sw::Focus>& foci,std::set<sw::BlockKey>& held) {
     field=Field{scan.where,static_cast<int>(scan.foes+scan.allies),complete,scan.actors,
                 field.complete ? field.players : sw::Extent{},scan.players};
     scan.ground.Append(foci,held,standing);
-    streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs());
+    const sw::Extent* actorBounds=complete && !scan.hasOutsideBody ? &scan.actors : nullptr;
+    streamnav::Approaches(bodiesNow,scan.window,scan.ground,foci,GameMs(),actorBounds);
     lastGround=std::move(scan.ground);
     lastUnits=held.size();
     if(Cfg().debug && GameMs()-lastBattleLog>=2000) {
@@ -1923,9 +2011,9 @@ void Status() noexcept {
     }
 }
 // A dig made here: the host's (offline too) numbered and sent to the room, its seq; a guest's asked of its host (0).
-std::uint32_t DigAt(double x,double z,double radius,double depth,bool ridge=false) noexcept {
+std::uint32_t DigAt(double x,double z,double radius,double depth,std::uint8_t shape=0) noexcept {
     if(sw::fringe::WhollyNative(landscape.get(),x,z,radius))return 0;
-    return room.Dig(ridge ? sw::kRidge : std::uint8_t{0},x,z,radius,depth);
+    return room.Dig(shape,x,z,radius,depth);
 }
 #include "streamworld_journey.inc"
 void Begin(const sw::ProbeRequest& r) noexcept {
@@ -4370,6 +4458,11 @@ bool StreamWorldPlacedAt(double wx,double wz) noexcept {
     ReleaseSRWLockShared(&lock);
     return result;
 }
+bool StreamWorldParkedBody(std::uint32_t body) noexcept {
+    if(!livePhase.load(std::memory_order_acquire) || body==kNoParkedBody)return false;
+    for(const auto& id:parkedBody)if(id.load(std::memory_order_acquire)==body)return true;
+    return false;
+}
 bool StreamWorldRouteReady(const float* local,bool* blockReady) noexcept {
     if(blockReady)*blockReady=false;
     if(!local || !std::isfinite(local[0]+local[2]) || !livePhase.load(std::memory_order_acquire))return true;
@@ -4733,9 +4826,13 @@ void StreamWorldFmexGone(unsigned char* fmex) noexcept {
         if(b.resolved)for(Leaf& l:b.leaves)Unpublish(l);
         const std::uint32_t gen=b.gen+1;
         b=Block{};
+        NoteParked(k);
         b.gen=gen;
         planSlots[static_cast<std::size_t>(k)]=sw::Slot{};
-        if(k>=GroundSlots()){farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;}
+        if(k>=GroundSlots()) {
+            farSlots[k-GroundSlots()]=FarSlot{};farCentred=false;
+            farStale.store(true,std::memory_order_release);
+        }
         if(phase==Phase::kLive){phase=Phase::kWaiting;livePhase=1;waitingSince=0;SetWorldDatum(0.f);}
     }
     ReleaseSRWLockExclusive(&lock);
@@ -4898,11 +4995,14 @@ void StreamWorldBlast(const float centre[3],float radius,float damage,std::uint1
     ReleaseSRWLockExclusive(&lock);
 }
 
-void StreamWorldMelt(const float centre[3],float radius,float depth,bool ridge) noexcept {
+void StreamWorldMelt(const float centre[3],float radius,float depth,bool opening,bool ridge,bool reuse) noexcept {
     AcquireSRWLockExclusive(&lock);
     if(phase==Phase::kLive && OnlineHostOnly()) {   // the host's, as a blast's
         const double wx=centre[0]+origin.x,wy=centre[1]+origin.y,wz=centre[2]+origin.z;
-        if(StreamedBlastAt(wx,wy,wz,radius))DigAt(wx,wz,radius,depth,ridge);
+        if(StreamedBlastAt(wx,wy,wz,radius)) {
+            const std::uint8_t shape=ridge ? sw::kRidge : static_cast<std::uint8_t>((opening ? sw::kOpening : 0)|(reuse ? sw::kReuse : 0));
+            DigAt(wx,wz,radius,depth,shape);
+        }
     }
     ReleaseSRWLockExclusive(&lock);
 }
@@ -5104,7 +5204,12 @@ void ResetStreamWorld() noexcept {
     PutBackAll("mission start");
     FreeRetired(true);
     entered.clear();
-    for(Block& b:blocks)if(b.resolved){b.resolved=false;b.assigned=0;}
+    for(int slot=0;slot<sw::kFleetPoolSlots;++slot) {
+        Block& b=blocks[slot];
+        if(!b.resolved)continue;
+        b.resolved=false;b.assigned=0;
+        NoteParked(slot);
+    }
     priorDigs.clear();
     edits=std::make_shared<sw::GroundState>();
     // the host's next run (its digs numbered from 1 under it, announced by the next tick's hash round); a guest's table
@@ -5159,6 +5264,7 @@ void StreamWorldSceneOver() noexcept {
     for(int k=0;k<poolCount;++k) {
         const std::uint32_t gen=blocks[k].gen+1;
         blocks[k]=Block{};
+        NoteParked(k);
         blocks[k].gen=gen;
         poolFmex[k]=nullptr;
     }
@@ -5182,6 +5288,7 @@ bool StreamWorldProbeOrigin(double x,double z,bool ask) noexcept {
 }
 
 void AiStepTick() noexcept {
+    if(!aiStep.on && !aiStepAsked.load(std::memory_order_relaxed))return;
     auto* const h=PlayerHuman();
     if(!aiStep.on && !h)return;   // asked for before the soldier is there: it waits
     const bool begin=aiStepAsked.exchange(false,std::memory_order_acq_rel);

@@ -14,6 +14,7 @@
 //    attack): the attacker itself names the source (an enemy's kind is its weapon).
 // 0x54A586 itself is left alone: subcarrier.cpp checks that its call still reaches 0x547C30 (DamageCallReaches).
 #include "edf_layout.h"
+#include "bench_view.h"
 #include "close_combat.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -22,6 +23,9 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "sim_lod.h"
+#include "unit_stats_logic.h"
+#include "objref.h"
 #include "mech_worm.h"
 #include "ammo_ballistics.h"
 #include "jet.h"
@@ -180,7 +184,8 @@ dmgstat::Group GroupOf(unsigned char* o,std::int32_t team,wchar_t* name,std::siz
 }
 
 // --- The rounds' tags (the game thread's; under tagLock all the same, should a fire run elsewhere) ---
-struct Tag { const unsigned char* round; const void* vtable; const void* owner; std::uint64_t seq; dmgstat::Side side;
+struct Tag { const unsigned char* round; const void* vtable; unsigned char* owner; const void* ownerCtrl;
+             std::uint64_t seq; unitstats::Origin origin;
              wchar_t name[dmgstat::kNameLen]; const unsigned char* weapon;
              const void* drone; std::uint64_t dronePass; };
 constexpr int kTags=4096;   // two ways per hash: a round lives a few seconds at most, a few hundred in flight
@@ -199,15 +204,23 @@ const unsigned char* WeaponOfParam(const unsigned char* param) noexcept {
     }
     return nullptr;
 }
+dmgstat::Side SourceSide(int team,unsigned char* attacker,const unsigned char* weapon) noexcept {
+    if(team==5 || NeutralTeam(team))return dmgstat::Side::world;
+    if(EnemyTeam(team))return dmgstat::Side::enemy;
+    return attacker ? SideOf(attacker,weapon) : dmgstat::Side::ally;
+}
 void TagRound(unsigned char* round,const unsigned char* w) noexcept {
     if(!w || !Readable(round,kRoundOwnerCtrl+8))return;
-    Tag t{round,At<const void*>(round,0),At<const void*>(round,kRoundOwner),0,dmgstat::Side::ally,{},w,nullptr,0};
+    Tag t{round,At<const void*>(round,0),At<unsigned char*>(round,kRoundOwner),At<const void*>(round,kRoundOwnerCtrl),
+          0,{dmgstat::Side::world,-1},{},w,nullptr,0};
     if(Cfg().debug)t.dronePass=M101PassOfGun(w,&t.drone);
-    const auto owner=At<unsigned char*>(round,kRoundOwner);
-    if(owner && Readable(owner,kTeam+4))t.side=EnemyTeam(At<std::int32_t>(owner,kTeam)) ? dmgstat::Side::enemy : SideOf(owner,w);
+    if(objref::Exists({t.owner,t.ownerCtrl}) && stepobj::Reads(t.owner,kTeam+4)) {
+        t.origin.team=At<int>(t.owner,kTeam);
+        if(unitstats::ValidTeam(t.origin.team,unitstats::TeamCount()))t.origin.side=SourceSide(t.origin.team,t.owner,w);
+    }
     if(Cfg().debug && (Cfg().perfCombat || (Cfg().perfProbe && Cfg().perfHud))) {
         auto& events=perfprobe::work::combat;
-        switch(t.side) {
+        switch(t.origin.side) {
         case dmgstat::Side::me:
         case dmgstat::Side::myVehicle:events.player.fetch_add(1,std::memory_order_relaxed);break;
         case dmgstat::Side::squad:events.squad.fetch_add(1,std::memory_order_relaxed);break;
@@ -235,13 +248,15 @@ bool TagOf(const unsigned char* gdi,const void* attacker,Tag* out) noexcept {
     if(!tags.Allocated() || !Readable(round,kRoundOwnerCtrl+8))return false;   // no round tagged yet
     const void* const vtable=At<const void*>(round,0);
     const void* const owner=At<const void*>(round,kRoundOwner);
+    const void* const ownerCtrl=At<const void*>(round,kRoundOwnerCtrl);
     bool found=false;
     AcquireSRWLockExclusive(&tagLock);
     const int home=TagHome(round);
     for(int i=home;i<home+2 && !found;++i) {
         Tag& t=tags[i];
         if(t.round!=round)continue;
-        found=t.vtable==vtable && t.owner==owner && (!attacker || t.owner==attacker);
+        found=t.vtable==vtable && t.owner==owner && t.ownerCtrl==ownerCtrl
+              && (!attacker || t.owner==attacker);
         if(found)*out=t;
         else t=Tag{};
     }
@@ -294,62 +309,57 @@ void Summary(const char* why) noexcept {
         top[2]>=0 ? book.source[top[2]].damage : 0.0f,namedByTag,namedByAttacker,namedByEnemy,namedByWorld);
 }
 
-// One snapshot per invocation, after stock settles the hit. Nested damage has its own
-// stack frame. No game object or weak reference is cached across hits.
-struct Before { float hp; bool dead; bool ok; };
-struct After {
+// Snapshot ownership before stock can release the shooter or change the victim's team.
+// Nested damage has its own stack frame.
+struct HealthSnapshot { float hp; bool dead; bool ok; };
+struct HitInfo {
     float hp;
     bool dead;
     std::int32_t team,objTeam;
     unsigned char* attacker;
+    const void* ctrl;
 };
-bool ReadAfter(const unsigned char* obj,const unsigned char* gdi,After& a) noexcept {
+bool ReadSource(const unsigned char* obj,const unsigned char* gdi,HitInfo& a) noexcept {
     __try {
         // The damaged object is the game's own scene object (stepobj: no page query); the damage info is not one.
         if(!stepobj::Reads(obj,kTeam+4) || !Readable(gdi,kGdiTeam+4))return false;
-        a.hp=At<float>(obj,kHp);
-        a.dead=obj[kDead]!=0;
         a.team=At<std::int32_t>(gdi,kGdiTeam);
         a.objTeam=At<std::int32_t>(obj,kTeam);
-        const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        // The attacker's block is readable when the System holds the attacker by it this period (stepobj), else asked.
+        a.ctrl=At<const void*>(gdi,kGdiAttackerCtrl);
         const auto attacker=At<unsigned char*>(gdi,kGdiAttacker);
-        a.attacker=ctrl && (stepobj::ControlOf(attacker)==ctrl || Readable(ctrl,0x10)) && At<std::int32_t>(ctrl,0x8)>0 ? attacker : nullptr;
+        a.attacker=objref::Exists({attacker,a.ctrl}) ? attacker : nullptr;
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-const Tag* HitTag(const After& a,Tag& tag) noexcept {
+const Tag* HitTag(const HitInfo& a,Tag& tag) noexcept {
     __try {
         const unsigned char* settling=Source();
         return settling && TagOf(settling,a.attacker,&tag) ? &tag : nullptr;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
-void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const After& a,float change,const Tag* tag) noexcept {
+void Record(unsigned char* obj,const unsigned char* gdi,const HealthSnapshot& b,const HitInfo& a,float change,const Tag* tag,
+            dmgstat::Side side) noexcept {
     __try {
         unsigned char* const attacker=a.attacker;
         const std::int32_t team=a.team,objTeam=a.objTeam;
         wchar_t source[dmgstat::kNameLen],target[dmgstat::kNameLen];
-        dmgstat::Side side;
         int named=0;   // 0 tag, 1 a friendly attacker, 2 an enemy, 3 the world
         if(tag){
-            side=tag->side;wcscpy_s(source,tag->name);
+            wcscpy_s(source,tag->name);
             if(tag->dronePass && change>0 && !b.dead && EnemyTeam(objTeam))
                 Log("JET v=%p M101 gun hit passStart=%llu target=%p before=%.1f after=%.1f attacker=%p",
                     tag->drone,static_cast<unsigned long long>(tag->dronePass),obj,b.hp,a.hp,attacker);
         }
-        else if(!attacker && (team<0 || team>=kMostTeams)) {   // nobody's and no side's: a mission script's blast, the world
+        else if(side==dmgstat::Side::world) {
             named=3;
-            side=dmgstat::Side::world;
             swprintf_s(source,L"%ls",Tr(Tx::statsSideWorld));
         }
-        else if(EnemyTeam(team)) {
+        else if(side==dmgstat::Side::enemy) {
             named=2;
-            side=dmgstat::Side::enemy;
             if(attacker)KindName(attacker,source,_countof(source));
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownEnemy));
         } else {
             named=1;
-            side=attacker ? SideOf(attacker,nullptr) : dmgstat::Side::ally;
             // No weapon to name: a vehicle by its model (a ram, a beam), anything else as unidentified.
             if(attacker && VehicleClassOf(attacker)>=0)KindName(attacker,source,_countof(source));
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownWeapon));
@@ -407,10 +417,10 @@ bool On() noexcept { return Cfg().enabled && Cfg().damageStats; }
 // A kill this machine settled (the hit took a live target to dead: only the victim's authority writes its HP, so one
 // machine a kill), for the Vehicler's logistics points (vehicler_logistics.h VehiclerKill): the shooter the round's tag
 // names (its owner, the weapon that fired it), else the hit's attacker. Nothing booked here: the points are its.
-void NoteKill(unsigned char* obj,const After& a,const Tag* tag) noexcept {
+void NoteKill(unsigned char* obj,const HitInfo& a,const Tag* tag) noexcept {
     __try {
         unsigned char* shooter=a.attacker;
-        if(!shooter && tag)shooter=const_cast<unsigned char*>(static_cast<const unsigned char*>(tag->owner));
+        if(!shooter && tag && objref::Exists({tag->owner,tag->ownerCtrl}))shooter=tag->owner;
         VehiclerKill(obj,shooter,tag ? tag->weapon : nullptr,EnemyTeam(a.objTeam),WeakPartObject(obj));
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
@@ -425,15 +435,15 @@ SpawnFn spawnNext=nullptr;
 SettleFn settleNext=nullptr;
 AreaFn areaNext=nullptr;
 
-Before Read(const unsigned char* obj) noexcept {
+HealthSnapshot Read(const unsigned char* obj) noexcept {
     __try {
-        if(stepobj::Reads(obj,kHp+4))return Before{At<float>(obj,kHp),obj[kDead]!=0,true};
+        if(stepobj::Reads(obj,kHp+4))return HealthSnapshot{At<float>(obj,kHp),obj[kDead]!=0,true};
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
-    return Before{0.0f,false,false};
+    return HealthSnapshot{0.0f,false,false};
 }
 // The hit's attacker (GameDamageInfo +0x10, alive), and whether the hit took HP off a target alive before it, for
 // wastedfire.cpp (a hit that leaves the HP where it was: the game would not let it hurt).
-void NoteWasted(const unsigned char* obj,const After& a,const Before& b) noexcept {
+void NoteWasted(const unsigned char* obj,const HitInfo& a,const HealthSnapshot& b) noexcept {
     if(!b.dead && a.attacker && std::isfinite(a.hp))WastedFireHit(a.attacker,obj,a.hp<b.hp);
 }
 // A hit with HP taken, for the tactical layer (the attacker alive):
@@ -442,7 +452,7 @@ void NoteWasted(const unsigned char* obj,const After& a,const Before& b) noexcep
 //    ledger too (NotePlayerHit);
 //  - this side's on an enemy: the shooter's output (NoteDealt; the attacker is the soldier for its own weapons, the
 //    vehicle for a vehicle's, whichever seat fired: the fire board's rate, tactical_team.h OutputRate).
-void NoteTactical(const unsigned char* obj,const After& a,const Before& b) noexcept {
+void NoteTactical(const unsigned char* obj,const HitInfo& a,const HealthSnapshot& b) noexcept {
     __try {
         const float hp=a.hp;
         if(b.dead || !std::isfinite(hp) || !(hp<b.hp))return;
@@ -486,32 +496,56 @@ bool KeyTarget(const void* o) noexcept {
 }
 namespace {
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
+    if(BenchViewHolds(obj))return 0;
     const auto& cfg=Cfg();
     const bool on=cfg.enabled && cfg.damageStats;
     const bool timed=cfg.debug && cfg.perfProbe && perfprobe::work::gameThread;
     const LONGLONG begin=timed ? perfprobe::work::Now() : 0;
-    const Before b=Read(obj);
+    const HealthSnapshot b=Read(obj);
+    // A lethal call can invalidate the enemy's lock points before it returns.
+    HitInfo a{};
+    const bool stats=unitstats::active && !b.dead;
+    const bool observe=b.ok && (!b.dead || on) && (!stats || ReadSource(obj,gdi,a));
+    const auto target=observe && stats ? unitstats::BeforeHit(obj) : unitstats::Target{};
+    Tag tag;
+    const Tag* source=nullptr;
+    const auto resolve=[&]() noexcept {
+        source=HitTag(a,tag);
+        const int teams=unitstats::TeamCount();
+        const auto origin=unitstats::ResolveOrigin(source ? &source->origin : nullptr,a.team,teams,
+            [&]() noexcept {return a.attacker && stepobj::Reads(a.attacker,kTeam+4) ? At<int>(a.attacker,kTeam) : -1;},
+            [&](int team) noexcept {return SourceSide(team,a.attacker,nullptr);});
+        // A round owns its damage, but stock tests friendly fire with the GDI team.
+        const int team=unitstats::ValidTeam(a.team,teams) ? a.team : origin.team;
+        const void* identity=a.attacker;
+        if(!identity && source && source->owner==obj && source->ownerCtrl==ObjRef::Of(obj).ctrl)identity=obj;
+        return unitstats::AttackOf({origin.side,team},identity,a.objTeam,stats ? edf::Relations(image,team) : nullptr,teams);
+    };
+    // Without the experiment, keep the book's tag and name lookups off the blocked-hit path.
+    auto attack=observe && stats ? resolve() : unitstats::Attack{};
     const LONGLONG pre=timed ? perfprobe::work::Now()-begin : 0;
     const std::uintptr_t r=damageNext(obj,gdi,r8,r9);
     // Exclude the native handler, including any nested damage and the number hook.
     const LONGLONG post=timed ? perfprobe::work::Now() : 0;
-    After a;
-    if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a)) {
+    const HealthSnapshot after=observe ? Read(obj) : HealthSnapshot{};
+    if(after.ok && (stats || ReadSource(obj,gdi,a))) {
+        a.hp=after.hp;a.dead=after.dead;
+        if(stats && a.attacker && !objref::Exists({a.attacker,a.ctrl}))a.attacker=nullptr;
         const float change=b.hp-a.hp;
+        if(stats && std::isfinite(change) && change>0.0f)
+            unitstats::Hit(obj,target,attack,change,a.hp,a.dead);
         const bool bookHit=on && std::isfinite(change) && change!=0.0f;
         const bool credit=!b.dead && a.dead && VehiclerLogisticsWanted();
-        if(bookHit || credit) {
-            Tag tag;
-            const Tag* const source=HitTag(a,tag);
-            if(bookHit)Record(obj,gdi,b,a,change,source);
-            if(credit)NoteKill(obj,a,source);
-        }
+        if(!stats && (bookHit || credit))attack=resolve();
+        if(bookHit)Record(obj,gdi,b,a,change,source,attack.side);
+        if(credit)NoteKill(obj,a,source);
         if(!b.dead && change>0 && a.attacker) {
             // Ram charges are area damage and must not freeze the opposite fist.
             if(a.attacker==closecombat::fists.source.load() && Readable(gdi,0x5C) && At<float>(gdi,0x58)<=0.0f)
                 closecombat::fists.Hit(a.attacker,obj);
             closecombat::runes.Hit(a.attacker,obj);
         }
+        if(!b.dead && change>0.0f)simlod::NoteDamage(a.attacker,obj);
         NoteWasted(obj,a,b);
         if(Cfg().enabled)NoteTactical(obj,a,b);
     }
@@ -520,9 +554,11 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
     unsigned char* const round=spawnNext(mgr,matrix,factory,param);
+    if(round && Cfg().perfProbe && Readable(round,kRoundOwnerCtrl+8))
+        simlod::NoteRound(At<const void*>(round,kRoundOwner),At<const void*>(round,kRoundOwnerCtrl));
     if(round && worm::Active())worm::Shot(round);
     const bool ammoOn=AmmoBallisticsActive();
-    if(round && param && (On() || VehiclerLogisticsWanted() || ammoOn)) {
+    if(round && param && (On() || Cfg().unitStats || VehiclerLogisticsWanted() || ammoOn)) {
         const unsigned char* weapon=nullptr;
         __try {
             const auto* source=WeaponOfParam(param);

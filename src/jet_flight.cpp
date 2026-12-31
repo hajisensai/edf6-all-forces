@@ -4,6 +4,8 @@
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "arrival_frame.h"
 #include "jet_internal.h"
+#include "jet_scan.h"
+#include "step_ab.h"
 #include "plugin_work_probe.h"
 #include "support_arrival.h"
 #include "gear.h"
@@ -649,16 +651,31 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
             constexpr float reach=obstacle::kProbe;
             float end[3],hit[3];
             for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+#if defined(EDF6VehicleCrew_EXPORTS)
+            float norm[3]{};
+            std::uint32_t body=0;
+            const float map=MapRayBody(pos,end,hit,norm,&body);
+            obstacle::HullHit hh{};
+            hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
             hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
             const float map=MapRay(pos,end,hit);
+#endif
             const float open=std::fmin(map<0 ? reach : map,hull<0 ? reach : hull);
             if(route==obstacle::Exit::shallow && heading[1]<0 && open>=reach) {
                 // Require a clear strip below the route as well as a
                 // measured floor under the exit. Guard still runs every step.
                 const float low[3]={pos[0],pos[1]-kMinAlt,pos[2]};
                 const float out[3]={end[0],end[1]-kMinAlt,end[2]};
+#if defined(EDF6VehicleCrew_EXPORTS)
+                std::uint32_t lowBody=0;
+                const float lowMap=MapRayBody(low,out,hit,norm,&lowBody);
+                if(lowMap>=0 || AircraftObstacleRayExWithMap(low,out,j.Vehicle(),ignoreTarget,lowMap,hit,norm,lowBody,&hh)>=0 ||
+                   !(GroundClearance(end)>=2*kMinAlt))return 0.f;
+#else
                 if(MapRay(low,out,hit)>=0 || AircraftObstacleRay(low,out,j.Vehicle(),ignoreTarget,hit)>=0 ||
                    !(GroundClearance(end)>=2*kMinAlt))return 0.f;
+#endif
             }
             return open;
         },stalled,route,pos);
@@ -688,8 +705,16 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
                 constexpr float reach=obstacle::kProbe;
                 float end[3],hit[3];
                 for(int i=0;i<3;++i)end[i]=pos[i]+heading[i]*reach;
+#if defined(EDF6VehicleCrew_EXPORTS)
+                float norm[3]{};
+                std::uint32_t body=0;
+                const float map=MapRayBody(pos,end,hit,norm,&body);
+                obstacle::HullHit hh{};
+                const float hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
                 const float hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
                 const float map=MapRay(pos,end,hit);
+#endif
                 return std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
             });
         const float kept=Clamp(s*0.8f,kind.minSpeed,s);
@@ -726,7 +751,8 @@ bool NearWall(const Jet& j,const float* pos,float range,ULONGLONG ms) noexcept {
 // now and kLookAhead s on), so a building between them was never seen, and one the far ray saw was forgotten the next
 // frame as the probe went past it: the jets flew into buildings and slid along them (Sense). Ahead sweeps its track
 // kMinAlt under it out to a pull-up's time (kReact, the roll to lift, the climb's turn s / (maxG g); kSweepMin to
-// kSweepMax s) in kSweepSlots stretches, kSweepPerFrame a frame (a whole sweep every 3 frames: 2 rays a jet a frame);
+// kSweepMax s). To cover an empty track in 12 steps, alternate the close stretch with a distant or envelope
+// stretch. A tracked obstacle needs the close stretch every step, cutting the round to six steps;
 // a stretch that hits something has its top found and kept as the obstacle, the highest one, until the jet is past it,
 // it lies kObstOff to the side of its track while it is not turning off it (a building it only grazed; turning off, the
 // turn itself takes it off the track, and dropping it then turned the jet back onto it), or the sweep's time and
@@ -735,7 +761,6 @@ bool NearWall(const Jet& j,const float* pos,float range,ULONGLONG ms) noexcept {
 // still, taken as that tall. (A ray down from the point itself, inside the building, found the street under it; one
 // onto a point level with a hit on the ground, or past a corner it grazed, missed and made a 400 m wall of nothing:
 // the offline flight test, tools/jet_obstacle_sim.cpp, pulled strafing dives out at 117 m instead of 65.)
-constexpr int kSweepSlots=6,kSweepPerFrame=2;
 constexpr float kSweepMin=3.5f,kSweepMax=9.0f,kObstIn=0.5f,kObstSink=1.0f,kRoofProbe=400.0f,kObstOff=40.0f;
 constexpr ULONGLONG kObstKeepMs=2000,kHullKeepMs=750;
 // Guard over it: kObstMargin times the slope to its top, kObstSteep (the sine) at most. When the climb it needs is more
@@ -769,7 +794,15 @@ std::int8_t TurnSide(const Jet& j,const float* pos,const float* at) noexcept {
         float way[3];Turned(to,i ? -1.0f : 1.0f,way);
         const float end[3]={pos[0]+way[0]*reach,pos[1],pos[2]+way[2]*reach};
         float hit[3];
+#if defined(EDF6VehicleCrew_EXPORTS)
+        float norm[3]{};
+        std::uint32_t body=0;
+        const float map=MapRayBody(pos,end,hit,norm,&body);
+        obstacle::HullHit hh{};
+        const float hull=AircraftObstacleRayExWithMap(pos,end,j.Vehicle(),ignoreTarget,map,hit,norm,body,&hh);
+#else
         const float map=MapRay(pos,end,hit),hull=AircraftObstacleRay(pos,end,j.Vehicle(),ignoreTarget,hit);
+#endif
         room[i]=std::fmin(map<0.0f ? reach : map,hull<0.0f ? reach : hull);
     }
     return room[1]>room[0] ? -1 : 1;
@@ -877,40 +910,38 @@ void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
         }
     }
     if(!moving)return;
+    const bool spread=Cfg().slot5Work && stepab::On(stepab::Item::slot5);
+    const auto turn=jetscan::Next(mo.sweep,mo.outer,mo.obstUntil!=0,spread);
     const void* ignoreTarget=IntentionalObstacleTarget(j);
     const float span=Clamp(kReact+RollToLift(j)/k.roll+s/(k.maxG*kG)+1.2f,kSweepMin,kSweepMax);
 
-    // 1. Always scan the near centerline segment every frame so sudden hulls or curved turns are caught immediately.
-    const float nearT=span*0.35f;
-    const float nearA[3]={pos[0],pos[1]-kMinAlt,pos[2]};
-    const float nearB[3]={pos[0]+mo.vel[0]*nearT,pos[1]+mo.vel[1]*nearT-kMinAlt,pos[2]+mo.vel[2]*nearT};
-    ProbeTrackSegment(j,pos,dir,nearA,nearB,ignoreTarget,true,span,ms);
-
-    // 2. Scan the far centerline stretch across 2 alternating halves (full lookahead refreshed every 2 frames).
-    const int farSlot=mo.sweep%2;
-    const float t0=span*(0.35f+0.325f*static_cast<float>(farSlot));
-    const float t1=span*(0.675f+0.325f*static_cast<float>(farSlot));
-    const float farA[3]={pos[0]+mo.vel[0]*t0,pos[1]+mo.vel[1]*t0-kMinAlt,pos[2]+mo.vel[2]*t0};
-    const float farB[3]={pos[0]+mo.vel[0]*t1,pos[1]+mo.vel[1]*t1-kMinAlt,pos[2]+mo.vel[2]*t1};
-    ProbeTrackSegment(j,pos,dir,farA,farB,ignoreTarget,true,span,ms);
-
-    // 3. Scan the craft's 3D width/height envelope (left wingtip, right wingtip, top, bottom)
-    //    so wide hulls and building edges barely off centerline never clip a wing or tail.
-    const float right[3]={dir[2],0.0f,-dir[0]};
-    const float wingHalf=std::fmax(craftR*0.7f,10.0f);
-    const float vertHalf=Clamp(wingHalf*0.45f,6.0f,18.0f);
-    const int envSlot=mo.sweep%4;
-    float ox=0.0f,oy=0.0f,oz=0.0f;
-    bool envMap=false;
-    float envT=span*0.75f;
-    if(envSlot==0){ox=-right[0]*wingHalf;oz=-right[2]*wingHalf;envMap=true;}
-    else if(envSlot==1){ox=right[0]*wingHalf;oz=right[2]*wingHalf;envMap=true;}
-    else if(envSlot==2){oy=vertHalf;envT=span*0.65f;}
-    else {oy=-vertHalf;envT=span*0.65f;}
-    const float envA[3]={pos[0]+ox,pos[1]+oy-kMinAlt,pos[2]+oz};
-    const float envB[3]={pos[0]+ox+mo.vel[0]*envT,pos[1]+oy+mo.vel[1]*envT-kMinAlt,pos[2]+oz+mo.vel[2]*envT};
-    ProbeTrackSegment(j,pos,dir,envA,envB,ignoreTarget,envMap,span,ms);
-    ++mo.sweep;
+    const auto along=[&](float t0,float t1) noexcept {
+        const float a[3]={pos[0]+mo.vel[0]*t0,pos[1]+mo.vel[1]*t0-kMinAlt,pos[2]+mo.vel[2]*t0};
+        const float b[3]={pos[0]+mo.vel[0]*t1,pos[1]+mo.vel[1]*t1-kMinAlt,pos[2]+mo.vel[2]*t1};
+        ProbeTrackSegment(j,pos,dir,a,b,ignoreTarget,true,span,ms);
+    };
+    const auto envelope=[&](int envSlot) noexcept {
+        const float right[3]={dir[2],0.0f,-dir[0]};
+        const float wingHalf=std::fmax(craftR*0.7f,10.0f);
+        const float vertHalf=Clamp(wingHalf*0.45f,6.0f,18.0f);
+        float ox=0.0f,oy=0.0f,oz=0.0f;
+        bool envMap=false;
+        float envT=span*0.75f;
+        if(envSlot==0){ox=-right[0]*wingHalf;oz=-right[2]*wingHalf;envMap=true;}
+        else if(envSlot==1){ox=right[0]*wingHalf;oz=right[2]*wingHalf;envMap=true;}
+        else if(envSlot==2){oy=vertHalf;envT=span*0.65f;}
+        else {oy=-vertHalf;envT=span*0.65f;}
+        const float envA[3]={pos[0]+ox,pos[1]+oy-kMinAlt,pos[2]+oz};
+        const float envB[3]={pos[0]+ox+mo.vel[0]*envT,pos[1]+oy+mo.vel[1]*envT-kMinAlt,pos[2]+oz+mo.vel[2]*envT};
+        ProbeTrackSegment(j,pos,dir,envA,envB,ignoreTarget,envMap,span,ms);
+    };
+    if(turn.close)along(0.f,span*0.35f);
+    if(turn.reach>=0) {
+        const float t0=span*(0.35f+0.325f*static_cast<float>(turn.reach));
+        const float t1=span*(0.675f+0.325f*static_cast<float>(turn.reach));
+        along(t0,t1);
+    }
+    if(turn.envelope>=0)envelope(turn.envelope);
 
     // For static point-only buildings, pick a turn side once it becomes unclimbable.
     if(mo.obstUntil && !mo.obstHasBox && !mo.obstSide && Unclimbable(j,mo.obstTop+kMinAlt-pos[1],HorizDist(pos,mo.obstAt)))

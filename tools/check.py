@@ -346,7 +346,8 @@ def build(argv: list[str], defines: list[str], jobs: int, log: str, env: dict) -
             targets = build_targets(sel, test_domains.ctest_tests(BUILD), testpool.ctest_tests(BUILD), known)
         print(f'check.py: building {len(targets)} target{"s" * (len(targets) != 1)} ({", ".join(targets[:4])}'
               f'{" ..." if len(targets) > 4 else ""})', flush=True)
-        code = step([cmake, '--build', BUILD, '-j', str(jobs), '--target', *targets], env=tools)
+        code = step([cmake, '--build', BUILD, '-j', str(jobs), '--target', *targets, '--', '-k', '0'],
+                    env=tools)   # every broken target in one go, not one a run
     return code, time.perf_counter() - started, sel
 
 

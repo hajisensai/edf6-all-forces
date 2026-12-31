@@ -97,7 +97,14 @@ static inline __m256 SkinRows(__m256 local,__m256 p0,__m256 p1,__m256 p2,__m256 
 }
 
 void PaletteAvx(const unsigned char* records,const float* pose,float* dst,int count) noexcept {
+    constexpr int lead=8;
     for(int i=0;i<count;++i,records+=kStride,pose+=16,dst+=12) {
+        if(i+lead<count) {
+            const auto* const nextBind=reinterpret_cast<const char*>(records+lead*kStride+0x30);
+            _mm_prefetch(nextBind,_MM_HINT_T0);
+            _mm_prefetch(nextBind+63,_MM_HINT_T0);
+            _mm_prefetch(reinterpret_cast<const char*>(pose+lead*16),_MM_HINT_T0);
+        }
         const auto* const bind=reinterpret_cast<const float*>(records+0x30);
         const auto p0=RepeatRow(pose),p1=RepeatRow(pose+4),p2=RepeatRow(pose+8),p3=RepeatRow(pose+12);
         const auto lo=SkinRows(_mm256_loadu_ps(bind),p0,p1,p2,p3);
@@ -114,14 +121,27 @@ void PaletteAvx(const unsigned char* records,const float* pose,float* dst,int co
 
 void ApplyAvx(unsigned char* records,int begin,int end) noexcept {
     // The original iteration order lets each descendant read its parent's updated world pose.
+    constexpr int lead=6;
     auto* const limit=records+static_cast<std::ptrdiff_t>(end)*kStride;
+    auto* const prefetchLimit=end-begin>lead ? limit-static_cast<std::ptrdiff_t>(lead)*kStride : records;
+    int lastParent=-1;
+    __m256 p0=_mm256_setzero_ps(),p1=_mm256_setzero_ps(),p2=_mm256_setzero_ps(),p3=_mm256_setzero_ps();
     for(auto* record=records+static_cast<std::ptrdiff_t>(begin)*kStride;record!=limit;record+=kStride) {
+        if(record<prefetchLimit) {
+            const auto* const next=reinterpret_cast<const char*>(record+static_cast<std::ptrdiff_t>(lead)*kStride);
+            _mm_prefetch(next,_MM_HINT_T0);
+            _mm_prefetch(next+kLocal,_MM_HINT_T0);
+            _mm_prefetch(next+kWorld,_MM_HINT_T0);
+        }
         if(record[kOwnedLocally]!=1)continue;
         const auto index=edf::At<std::int32_t>(record,kParent);
-        const auto* const parent=reinterpret_cast<const float*>(records+static_cast<std::ptrdiff_t>(index)*kStride+kWorld);
+        if(index!=lastParent) {
+            lastParent=index;
+            const auto* const parent=reinterpret_cast<const float*>(records+static_cast<std::ptrdiff_t>(index)*kStride+kWorld);
+            p0=RepeatRow(parent);p1=RepeatRow(parent+4);p2=RepeatRow(parent+8);p3=RepeatRow(parent+12);
+        }
         const auto* const local=reinterpret_cast<const float*>(record+kLocal);
         auto* const world=reinterpret_cast<float*>(record+kWorld);
-        const auto p0=RepeatRow(parent),p1=RepeatRow(parent+4),p2=RepeatRow(parent+8),p3=RepeatRow(parent+12);
         _mm256_storeu_ps(world,ComposeRows(_mm256_loadu_ps(local),p0,p1,p2,p3));
         _mm256_storeu_ps(world+8,ComposeRows(_mm256_loadu_ps(local+8),p0,p1,p2,p3));
     }

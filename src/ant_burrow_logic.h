@@ -25,6 +25,23 @@ inline bool Start(Route& r,Point from,Point target,float radius,int surface,bool
     r={from,from.y,x/d,z/d,d-4.f,2.f*radius+1.f,surface,0,hard,Phase::entering};
     return true;
 }
+// Count only ants that passed all pre-survey filters. Carry an ordinal, never
+// an object, across walks. A shortened list wraps at the end just like a full one.
+struct ScanRound {
+    unsigned skip=0,visited=0,probes=0,starts=0;
+    bool stop=false;
+    unsigned NextCursor() const noexcept { return stop ? visited : 0; }
+    template<class Survey>
+    bool TryStart(Route& route,Point from,Point target,float radius,bool hard,Survey survey) noexcept {
+        if(stop || ++visited<=skip)return false;
+        if(++probes==24)stop=true;
+        // Distinct ants in the same cell can stand on different surfaces.
+        const float startY=from.y;
+        const int material=survey(from.x,from.z,from.y);
+        return material>=0 && std::fabs(startY-from.y)<.5f && Start(route,from,target,radius,material,hard);
+    }
+    void Started() noexcept { if(++starts==2)stop=true; }
+};
 // Positions are feet. The native controller holds the centre of its sphere.
 // Each attempted step samples the next patch before changing either coordinate.
 template<class Survey>

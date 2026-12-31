@@ -15,7 +15,7 @@
 
 ## 验证
 
-- **远端执行（2026-12-05 起，用户：「把测试和编译放到pve那边吧」）**：`python tools/remote_check.py [check.py 参数]`。流程：用临时 index 把 worktree 打成一个快照提交（HEAD + 未提交 + 未跟踪未忽略的文件，真实 index 和工作区不动）→ `ssh <PVE> edf6-winvm acquire <id>` 拿租约（PVE 侧 `/usr/local/sbin/edf6-winvm`：VM103 上没有 Fushi 编译进程、`fushi-dist/work*/.git/fushi-dist/lock` 不存在时，才把 VM103 休眠到盘并启动 VM104；只探测一次，Fushi 忙或别的会话正在开关构建机就几秒内以退出码 3 返回，不排队，`remote_check.py` 随即自动在本机跑同一件事：`check.py`，或 `--write-labels` 的 configure → `test_domains.py --write` → configure；2026-12-14 用户：「构建机改成秒探测一次，然后弄不上就不弄了，自动化」）→ 把快照和 `origin/main` 推到构建机 `C:/w/edf6.git`，在 `C:/w/wt/<worktree 名>` 检出（`build/` 保留，增量编译 + sccache）→ 远端跑 `check.py`，输出实时回传，退出码原样返回 → 日志拷到本机 `build/remote/`。租约每 4 分钟续一次，结束（含 Ctrl+C）交还；PVE 的 `edf6-winvm-reap.timer` 每 5 分钟清掉 15 分钟没续的租约，没有租约就关 VM104、恢复 VM103。构建机：Windows Server 2025 评估版、VS Build Tools 17.14、CMake 4.3.3、Python 3.12.7（包同开发机，含 PyInstaller）、Git（OpenSSH 默认 shell 是 Git Bash）、sccache、qemu-ga（PVE 能正常关机）；游戏文件只有原版（`C:/game/EDF6`：Root / Chunk01 / Chunk02 / DX11.cpk、EDF.dll、EDF6.exe、完整 SOUND；`C:/game/EDF5`、`C:/game/EDF41` 同理，4.1 另有 `mods/Plugins/subtitles*`），模型包在 `C:/models`（`EDF6VC_MODELS`），但不含仓库 `models/` 已入库的同名目录（目前只有 `cockpits/`）：`obj_model.model_roots()` 把 `$EDF6VC_MODELS` 排在仓库 `models/` 前面，拷进去会盖住入库的新版（2026-12-05 开发机模型目录里那份旧 cockpits 让 cockpit_build 在构建机红过）。**没有 `Mods/`，也不该有**：测试只能依赖「仓库 + 原版游戏文件 + 模型包」，要安装产物就在测试里用安装器的同一代码现场生成（临时目录 / 内存），不读开发机装过的 `<game>/Mods/`——那是一台机器某个时刻的安装状态，记录按它生成在别的机器上必然过期（2026-12-05 spawn_catalog / menu_graft / destruct_data 就是这样改的）。游戏或模型包更新后要重拷。配置里 `EDF6_GENTLE_CORES=12` 让专用机用满核。实机测试（gamequeue / drive.py / run_test.py）仍在开发机。
+- **远端执行（2026-12-05 起，用户：「把测试和编译放到pve那边吧」）**：`python tools/remote_check.py [check.py 参数]`。流程：用临时 index 把 worktree 打成一个快照提交（HEAD + 未提交 + 未跟踪未忽略的文件，真实 index 和工作区不动）→ `ssh <PVE> edf6-winvm acquire <id>` 拿租约（PVE 侧 `/usr/local/sbin/edf6-winvm`：VM103 上没有 Fushi 编译进程、`fushi-dist/work*/.git/fushi-dist/lock` 不存在时，才把 VM103 休眠到盘并启动 VM104；只探测一次，Fushi 忙或别的会话正在开关构建机就几秒内以退出码 3 返回，不排队，`remote_check.py` 随即自动在本机跑同一件事：`check.py`，或 `--write-labels` 的 configure → `test_domains.py --write` → configure；2026-12-14 用户：「构建机改成秒探测一次，然后弄不上就不弄了，自动化」）→ 拿到租约后拒绝 `--no-build`（退出 2，槽位的编译产物可能来自别的提交；忙时本机回退仍接受）。本机解析 `--base`，默认用快照与本机 `origin/main` 的共同祖先，找不到就用 `--full`。把快照与选测基底按各自提交号推到构建机 `C:/w/edf6.git` 的 `refs/heads/slot/<工作树名>/<提交号>`（战斗测试只推指定提交），由 `pylib/vm_slot.py` 在 `C:/w/slots/s1`～`s4` 四个固定工作树中优先复用同名槽位，再按最久未使用的顺序尝试。脚本始终保留四个工作树和其中的 `build/`，切换提交前把已跟踪改动和未忽略的未跟踪文件存入 `stash` 并打印提交号。四槽共用常驻的 `slots/stash.lock`，从保存前锁到确认提交号，等 60 秒仍拿不到就跳过该槽。异仓工作树、损坏的 `.git` 和重解析点跳过。整个会话持有 `session` 锁，切换提交和执行命令时另持 `busy` 锁，执行前核对 `token` 和 `HEAD`。Windows 上 `hold` 和 `run` 各用独立的 Job，退出时终止子进程。持双锁时把缺少 `.git` 的目录改名为 `sN.broken-<纳秒时间戳>`，若裸库已有指向该槽位的残留登记，另存为 `sN.gitdir-<纳秒时间戳>` 后重建，核对仓库后将遗留的 `index.lock` 改名为 `index.lock.stale-<纳秒时间戳>`。四槽全忙退出 3，槽位不可用或磁盘不足 15 GiB 退出 4，身份或提交不符退出 5。连接断开时结果作废。`--write-labels` 把两个文件都取到本机临时目录并恢复远端文件；若本机任一文件与快照不符，保留临时目录并退出 5，否则逐个原子替换。`--dry-run` 和帮助只返回检查退出码，不取日志。正式检查实时回传输出，日志取回到 `build/remote/<快照前十位>-<YYYYMMDD-HHMMSS>-<四位随机十六进制>/`，取回失败保留原检查错误码，检查成功时改为 6。租约每 4 分钟续一次，结束（含 Ctrl+C）交还；PVE 的 `edf6-winvm-reap.timer` 每 5 分钟清掉 15 分钟没续的租约，没有租约就关 VM104、恢复 VM103。构建机：Windows Server 2025 评估版、VS Build Tools 17.14、CMake 4.3.3、Python 3.12.7（包同开发机，含 PyInstaller）、Git（OpenSSH 默认 shell 是 Git Bash）、sccache、qemu-ga（PVE 能正常关机）；游戏文件只有原版（`C:/game/EDF6`：Root / Chunk01 / Chunk02 / DX11.cpk、EDF.dll、EDF6.exe、完整 SOUND；`C:/game/EDF5`、`C:/game/EDF41` 同理，4.1 另有 `mods/Plugins/subtitles*`），模型包在 `C:/models`（`EDF6VC_MODELS`），但不含仓库 `models/` 已入库的同名目录（目前只有 `cockpits/`）：`obj_model.model_roots()` 把 `$EDF6VC_MODELS` 排在仓库 `models/` 前面，拷进去会盖住入库的新版（2026-12-05 开发机模型目录里那份旧 cockpits 让 cockpit_build 在构建机红过）。**没有 `Mods/`，也不该有**：测试只能依赖「仓库 + 原版游戏文件 + 模型包」，要安装产物就在测试里用安装器的同一代码现场生成（临时目录 / 内存），不读开发机装过的 `<game>/Mods/`——那是一台机器某个时刻的安装状态，记录按它生成在别的机器上必然过期（2026-12-05 spawn_catalog / menu_graft / destruct_data 就是这样改的）。游戏或模型包更新后要重拷。配置里 `EDF6_GENTLE_CORES=12` 让专用机用满核。实机测试（gamequeue / drive.py / run_test.py）仍在开发机。
 - **源码守卫用 Rust 写**（`guards/`，2026-12-25 用户：「别用 py 了，慢飞了」）：一个 exe，一个守卫一个 `guards/src/<名字>.rs`，在 `main.rs` 的 `guards!` 里登记。`READS` 写明它读哪些文件，读别的会直接报错，`test_domains.py` 也按它选用例。单跑：`cargo run --release --manifest-path guards/Cargo.toml --target-dir build/guards -- <名字>`。
 - **测试不往 Claude 云端机器（Linux）派**（2026-12-25 实测过）：385 个不碰构建产物的 Python 用例在云端只有 53 个能当绿算（CI 上合计约 50 s），其余要游戏文件、Windows 或 MSVC 产物；放宽到极限也只能搬走约 200 s，而叫一台机器要 4 分多钟，还各算一次会话用量。
 - `tools/check.py` 先构建：`build/` 已按 build.cmd 现在会用的参数配置过（同样的生成器、构建类型、游戏目录，编译缓存也还是那一个）就不再 configure，CMake 文件改了由 ninja 自己重跑 cmake；接着选用例，然后只编 `all`（两个插件、DLL、工具）和**选中用例要跑的 exe**（加上它们 fixture 的 setup、本次改了源码的目标、CMake 改动点名的目标），`--full` 才编 `offline_checks`（全部测试 exe），并发数和测试一样是 gentle 给的核数。实测（2026-12-01，16 核，测量全程别的会话占着 70–99% CPU，数字偏大）：旧流程每次 check 都编 `all` + `offline_checks` 共 1931 步，冷编译 -j4 是 configure 131 s + 编译 777 s；新 worktree 缓存热、改一个 src 文件的首次 check，只编 843 步，构建阶段 303 s（其中 configure 61 s、选用例 52 s、ninja 182 s）。缓存热时命中仍要跑一遍预处理（sccache 按预处理结果算哈希），所以每个对象还要 1–2 s，不是零。再并行跑 ctest、selftest、py_compile 和生成文件的 `--check`。日志在 `build/check-*.log`，失败用例的日志尾部最后打印。它以低于正常的优先级运行（子进程继承），桌面和游戏不卡。并发按机器槽位协调（`pylib/checklock.py`，Windows 具名互斥体，内核等待、不轮询，持有者死掉槽位自动释放）：编译占**构建槽**（全机 2 个），每个正在跑的 ctest / selftest 用例占一个**核槽**（全机 = CPU 核数），所以几个会话同时跑时总并发不超过核数，谁先空出核谁先接着跑，不再整套排队；等槽时打印当前有哪些会话在跑。ctest 和 selftest 不再各开一个进程池，而是进同一个动态任务池（`pylib/testpool.py`）：check.py 从 `ctest --show-only=json-v1` 读出用例（遵守 `DEPENDS` / `FIXTURES_SETUP` / `FIXTURES_REQUIRED` / `ENVIRONMENT` / `WORKING_DIRECTORY` / `SKIP_RETURN_CODE` / `TIMEOUT`；用例带了别的属性就直接判失败，提示去 testpool 里支持它）直接起进程，按上次耗时从长到短派（没有耗时记录的用例按同组最长、再不行按全体均值估），selftest 同时最多 8 个；日志仍是 ctest 的格式。实测（2026-11-27，16 核，机器被别的会话占着 88–100% CPU，数字有噪声；同一份 build，`--full --no-build`）：单会话全套旧版（ctest -j8 与 selftest 8 进程各跑各的、整机一把锁）681 s，新版 548 s；一套 check.py 全套同时再单跑一个 selftest.py：新版两者都在 694 s 内结束（旧版整机一把锁要排队，约 681 + 293 ≈ 974 s）。check.py 被单独杀掉时，它起的 ctest / selftest 等子进程跟着结束（Windows Job Object，`KILL_ON_JOB_CLOSE`），不会留下来占着同一个 build 目录。它的编译用自己的 PDB 服务（`_MSPDBSRV_ENDPOINT_=edf6-check-<pid>`）：全机共用的 mspdbsrv 如果由它拉起，会落在这个 Job 里，check.py 一结束就被杀，别的会话正在编译时会报 PDB 错。
@@ -47,7 +47,54 @@
   - 机主说这台随便用（自己不用）时，`open 名字` 登记：之后不再查空闲，测试和游戏都按正常优先级跑，游戏窗口显示在那边屏幕最前面，机主看得到在跑什么（仍不抢焦点、仍静音）；`open 名字 off` 取消。
   - 性能只比同一台同一局（`--flip`），用 `--on 名字` 固定机器，不和别的机器比数字。
   - 那是别人的电脑：不放 GitHub、测试站、Sketchfab 的凭据；清硬盘先只读列出占用，机主点头再删，不删游戏原版文件。
-- 开关对照（性能 A/B）一次启动做完：`python tools/perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"`。每个规模先正常进场暖机（A），再在同一局里只改 ini、等插件热重载，按 B / B / A 各采 12 s 再采 8 s 栈（ABBA 让同局里场景的逐渐变化平摊到两边；不重进任务、不重新补满敌人），`summary.md` 末尾给每个阶段的 A/B 均值。只对运行中会重读的开关有效；只在启动时读的键（如 `FrameRateCap`）仍要分两次启动或 `--ab` 两份 DLL。游戏默认以低于正常优先级运行，桌面不卡；check.py 用 IDLE，测量时不抢游戏；整机忙且别的进程占了核的窗口在 summary 里标 `contended`，那一腿的数不能用；要原始优先级加 `--normal-priority`。
+- 开关对照（性能 A/B）一次启动做完：`python tools/perfrun.py bench:2000 bench:4000 --flip "ObjectUpdateMT=0;NpcParallelThink=0"`。每个规模先正常进场暖机（A），再在同一局里只改 ini、等插件热重载，按 B / B / A 各采 12 s 再采 8 s 栈（ABBA 让同局里场景的逐渐变化平摊到两边；不重进任务、不重新补满敌人），`summary.md` 末尾给每个阶段的 A/B 均值。只对运行中会重读的开关有效；只在启动时读的键（如 `FrameRateCap`）仍要分两次启动或 `--ab` 两份 DLL。游戏默认以低于正常优先级运行，桌面不卡；check.py 用 IDLE，测量时不抢游戏；整机忙且别的进程占了核的窗口在 summary 里标 `contended`，那一腿的墙钟数不能用（标准 ms 不受影响，见下节）；要原始优先级加 `--normal-priority`。
+
+### 固定性能标准（一次测完就定案）
+
+命令（先编 `perf_ruler` `rip_sampler` `EDF6Autopilot`，插件要用含 `src/perf_standard.cpp` 的版本）：
+
+- 同局 A/B：`python tools/perfrun.py bench:2000 --flip "ObjectUpdateMT=0" --stop "A.step>=0.5"`。`指标>=X` 指 B（`--flip` 那一侧）比 A 至少省 X 标准 ms，`A.指标>=X` 反过来，负数是「最多多花」。指标：`game step ai pre havok object camera draw render`。
+- 一局定案多项优化：`python tools/perfrun.py bench:1500 --rotate crowdPose=0.8 --rotate teamWake=0.25 ...`。插件自己在每个模拟步之间轮换（ini `StepAb`，`src/step_ab.h`）：每次只开一项、中间全关，各项一轮轮循环，场景变化对各项影响相同。成本是整个模拟步里游戏线程的 CPU 时间加等工作线程的时间。结果在 `rotation.md`：每项平均节省、95% 区间、对数、停止线和 过 / 不过 / 不明确；忙碌暂停碰到的段连同它所在的对一起剔除，后面的轮次补上。`uncounted` 是墙钟里没算进成本的部分，它在开和关之间差得多就说明有等待漏计。`sound` 的开销大半在步末之后、每帧一次，另计一段（`stepab::FrameWork`），停止线按「整步节省 + 帧内节省折到每步」判。敌人数没保持住、按键没执行、运行失败的局不算数。新项的接法写在 `src/step_ab.h` 开头。
+- 单个版本的上限：`--stop "game<=6.25"`。
+- 两份 DLL：各测一局，再 `python tools/perf_standard.py compare ID_A ID_B --stop "pre>=0.3"`。已有的局重新判：`perf_standard.py judge 输出目录 --stop ...`；查结果：`list` / `show ID`。
+- 同一 DLL、AutoTurret、场景、ini、标尺测过就直接打印旧结果，不开游戏；要重跑写 `--again "原因"`。结果在 `%APPDATA%\EDF6AllForces\perf-results.jsonl`，标准状态在同目录 `ruler-standard.json`（首次自动建立，换 CPU 或标尺版本自动重建）。键按本次真正生效的 ini 算（全局、场景 `ini=`、D3DCalls 模式，同键后者为准），在拿到租约、挂好安装之后才算。`--out` 指向非空目录会拒绝。
+- 不算数的段：敌人数没保持住、按键没执行、出错、整局运行失败。单个版本不出结论，A/B 整对剔除，剩下不够就是 UNCLEAR，报告写原因。渲染线程没采到（周期为 0 或没有自己的标尺读数）时 render / process 不出数、停止线判 UNCLEAR，游戏线程各项照常。
+- 只在启动时读的键（`tools/perfrun.py` 的 `FIXED`，含 `FrameD3D12`、`NativePresent12` 等渲染后端）不能 `--flip`，各开一局再 compare。
+
+怎么算：
+
+- 计量：`PerfProbe=1` 时插件每秒写一行 `PERF STD`，各阶段用线程周期计。被抢占、排队的时间不算进去，墙钟只列在表里参考。
+- 标尺：一段固定工作在游戏线程和渲染线程自己身上每 100 ms 跑一次（总共约一个核的 1.5%，内存很挤时约 2.5%），所以同核、同频率、同一个超线程邻居。四个读数：`clock` 只看频率；`core` 加上同核争用；`l3` 看三级缓存被挤掉多少；`dram` 看内存。
+- 标准 ms = 线程 CPU ms ÷ 系数。一个阶段落在「全是计算」（跟 `core`）和「全在等内存」（跟 `dram`）之间，具体在哪不知道，所以用中点出数，区间取中点和两端的并集：内存不挤时三者几乎相同，区间很窄；只有内存变贵时区间自动变宽。`dram` 超过 1.2 倍后再往小的方向放宽，因为大块复制比标尺还贵。`l3` 跳动太大，只显示不参与。
+- 剔除：只看标尺，不看成本。一秒里标尺偏离本段中位数（`core` 12%、`dram` 25%）或超出试过的范围就剔掉；一对 A、B 遇到的负载不同则整对剔掉。
+- 区间：相邻的 A、B 段配成一对，取每对的差，学生 t 95%，再按相邻样本的相关放大。顺序是 AB BA，场景的稳定漂移在均值里抵消，留在宽度里。
+- 停止线整个在区间外才判 PASS / FAIL，压线是 UNCLEAR。单个版本对固定上限、以及跨局比较，另加 10% 的跨局误差（`CROSS_RUN`）。
+
+忙碌自动暂停（`tools/busy_gate.py`，`perfrun` / `combined_bench` / `combat_bench` 共用；开局前不等）：
+
+| 触发 | 暂停 | 恢复 |
+|---|---|---|
+| 别的进程占核（空闲优先级的不算，如 `gentle.py` 的编译） | 总核数 85%，持续 3 秒 | 低于 75%，持续 4 秒 |
+| 系统可提交内存 | 低于 2500 MB，2 秒 | 高于 3500 MB，5 秒 |
+| 别的进程占显卡 3D / 计算引擎 | 70%，4 秒 | 低于 50%，4 秒 |
+| 可提交内存低于 1000 MB，2 秒 | 正常退出游戏，保留已采数据，报告写原因 | 不恢复 |
+
+- 停止线只涉及游戏线程时不看显卡，因为显卡忙不改变游戏线程的 CPU 时间。视频编码引擎不算。
+- `--flip`：暂停落在哪一对里，那一对 A、B 整对重采，之前的对保留。所以两边秒数总是相等，也总是紧挨着；钢铁洪流这类越打越重的场景，等待期间的变化不会算到某一边。重采扔掉的时间也计入 `--busy-wait`，忽忙忽闲也不会拖过上限。
+- 单个版本：已采的秒保留，时钟停走，恢复后接着采满。恢复后的秒是战局更晚的时刻，报告会注明。墙钟报表、`combined_bench` 的 90 / 160 / 170 帧预算只用干净时间最长的那一段，截到负载开始为止。
+- 暂停时不降低游戏负载：降帧率上限只减少绘制，模拟步数不变，场景照样往前走，还要多改一次 ini；暂停菜单能不能冻结场景没有实测过。
+
+误差（2026-12-31，9800X3D，测时别的程序已占 14 到 15 个核；`python tools/perf_ruler_trial.py drift`，假游戏，各阶段里最差的一个相对第一种状态的漂移）：
+
+| 状态 | 墙钟 | 线程 CPU | 标准 ms | 整步标准 ms | 超出给出区间 |
+|---|---|---|---|---|---|
+| 另加 6 个计算线程（两次） | 54% / 29% | 13% / 3% | 11% / 6% | -1% / +2% | 1.5% / 0% |
+| 另加 2 个线程狂读写内存 | 109% | 82% | 34% | +9% | 0% |
+| 另加 6 个线程狂读写内存（两次） | 309% / 596% | 171% / 235% | 94% / 141% | +14% / +26% | 0% / 0% |
+
+内存被占满时标准 ms 仍会漂，主要是大块复制（假游戏的 camera 段）；这时区间也跟着变宽，跨局和绝对值多半判 UNCLEAR，同局 A/B 仍可用。同局试验（61 秒，每段 5 秒，负载随机来去）：B 的 pre 故意多做约 0.32 标准 ms，测得 0.28，区间 0.15 到 0.42，没改的六项（ai havok object camera draw render）区间都含 0。
+
+判 UNCLEAR 的情形：停止线落在区间里；剔除后不足 4 对（单个版本不足 8 秒）；等待用完上限；内存将尽提前退出；内存带宽一直很挤又要跨局比较；DLL 没有 `PERF STD` 行，或标尺版本与本机 `perf_ruler` 不同。
 
 ## 打分享包（用户要求时才打，合并后不自动打）
 

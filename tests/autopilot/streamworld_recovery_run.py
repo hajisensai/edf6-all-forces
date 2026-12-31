@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -23,13 +24,24 @@ import gamedir
 import perfrun
 import save_backup
 import sgo
-from building_scenario import digest, saves
 
 
 MISSION = 'range:5'
 KEY = 'EDF6/EDF6TR_PVP_ERGINUS'
 EXPECTED = {'MISSION.AC':'44b47bc6d6a4b06eaa8f70628287044b71460b9cc0e5e0534710d7619433f5a5',
             'MISSION.RMPA':'d492c981a353ef628ad4654e82ea67a68e07b7e70a9cc23e085d80d6dc6b2dbb'}
+
+
+def digest(path):
+    if not path.is_file():
+        return None
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
+
+
+def saves():
+    root = Path(save_backup.save_root()) / save_backup.SAVES
+    return {str(p.relative_to(root)): digest(p) for p in root.rglob('*') if p.is_file()}
 
 
 def _values(line):

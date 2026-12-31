@@ -388,7 +388,7 @@ bool DisableLock(Saved& item) noexcept {
     Put<unsigned char>(item.lockPoint,0x2A,0);
     return At<unsigned char>(item.lockPoint,0x2A)==0;
 }
-bool SetNativeTeam(const ObjRef& ref,int team,bool registered) noexcept {
+bool ApplyNativeTeam(const ObjRef& ref,int team,bool registered) noexcept {
     if(!Live(ref))return false;
     auto* object=const_cast<void*>(ref.obj);
     const bool nowRegistered=(At<std::uint32_t>(object,kObjectFlags)&kRegistered)!=0;
@@ -527,7 +527,7 @@ bool Restore(Saved& item) noexcept {
         // A native revival during PVP stays live; recover its baseline logical side from 318.
         const int restored=item.originalTeam==-1 && current!=-1 ?
             (item.originalLastTeam!=-1 ? item.originalLastTeam : current) : item.originalTeam;
-        if(!SetNativeTeam(item.ref,restored,item.originalRegistered) || !SetLastTeam(item.ref,item.originalLastTeam))return false;
+        if(!ApplyNativeTeam(item.ref,restored,item.originalRegistered) || !SetLastTeam(item.ref,item.originalLastTeam))return false;
         {
             auto* object=const_cast<void*>(item.ref.obj);
             const auto flags=At<std::uint32_t>(object,kObjectFlags);
@@ -582,7 +582,7 @@ bool ApplyCollected(Collection& c) noexcept {
             item.changed=true;
         }
         const bool registered=desired.player || desired.vehicle || item.originalRegistered;
-        if(!SetNativeTeam(item.ref,desired.team,registered) || !SetLastTeam(item.ref,desired.team))return false;
+        if(!ApplyNativeTeam(item.ref,desired.team,registered) || !SetLastTeam(item.ref,desired.team))return false;
         auto* object=const_cast<void*>(item.ref.obj);
         {
             const std::uint32_t flags=At<std::uint32_t>(object,kObjectFlags)|kNotCounted;

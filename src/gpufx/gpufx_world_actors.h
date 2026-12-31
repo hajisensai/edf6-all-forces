@@ -136,19 +136,32 @@ struct PoseSelection {
             const auto exponent=_mm_set1_epi32(0x7f800000);
             return _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(v),exponent),exponent);
         }
+        template<bool finiteInputs=false>
         bool Packed(Vec3 eye,Vec3 root,const float* world,const float* half,const float* centre,float reach=kActorReach) noexcept {
-            const auto initial=_mm_loadu_ps(world+12),camera=Load(eye);
-            const auto bounds=_mm_or_si128(NonFinite(Load(Point(half))),NonFinite(Load(Point(centre))));
-            const auto actor=_mm_or_si128(NonFinite(camera),NonFinite(Load(root)));
-            if(_mm_movemask_epi8(_mm_or_si128(bounds,_mm_or_si128(actor,NonFinite(initial)))))return false;
-            if(!(half[0]>0.f && half[1]>0.f && half[2]>0.f) ||
-               !(std::abs(world[15]-1.f)<.002f) ||
-               !(std::abs(world[3])<.002f && std::abs(world[7])<.002f && std::abs(world[11])<.002f))
-                return false;
+            // Almost half of inspected skeleton bones are non-mesh zero-extent joints; reject them
+            // before touching world transform rows or running finite masks (NaN > 0 is false too).
+            if(!(half[0]>0.f && half[1]>0.f && half[2]>0.f))return false;
+            const auto r0=_mm_loadu_ps(world);
+            const auto r1=_mm_loadu_ps(world+4);
+            const auto r2=_mm_loadu_ps(world+8);
+            const auto initial=_mm_loadu_ps(world+12);
+            // Pack column 3 = {world[3], world[7], world[11], world[15]} and verify affine tolerance in one SSE compare.
+            const auto w01=_mm_unpackhi_ps(r0,r1);
+            const auto w23=_mm_unpackhi_ps(r2,initial);
+            const auto wCol=_mm_movehl_ps(w23,w01);
+            const auto absMask=_mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+            const auto wDiff=_mm_and_ps(_mm_sub_ps(wCol,_mm_set_ps(1.f,0.f,0.f,0.f)),absMask);
+            if(_mm_movemask_ps(_mm_cmplt_ps(wDiff,_mm_set1_ps(.002f)))!=0xf)return false;
+            const auto camera=Load(eye);
+            auto nonFin=_mm_or_si128(NonFinite(Load(Point(half))),
+                                     _mm_or_si128(NonFinite(Load(Point(centre))),NonFinite(initial)));
+            if constexpr(!finiteInputs)
+                nonFin=_mm_or_si128(nonFin,_mm_or_si128(NonFinite(camera),NonFinite(Load(root))));
+            if(_mm_movemask_epi8(nonFin))return false;
             const auto xyz=_mm_castsi128_ps(_mm_set_epi32(0,-1,-1,-1));
-            const auto a=_mm_and_ps(_mm_loadu_ps(world),xyz);
-            const auto b=_mm_and_ps(_mm_loadu_ps(world+4),xyz);
-            const auto c=_mm_and_ps(_mm_loadu_ps(world+8),xyz);
+            const auto a=_mm_and_ps(r0,xyz);
+            const auto b=_mm_and_ps(r1,xyz);
+            const auto c=_mm_and_ps(r2,xyz);
             const auto x=_mm_mul_ps(a,_mm_set1_ps(half[0]));
             const auto y=_mm_mul_ps(b,_mm_set1_ps(half[1]));
             const auto z=_mm_mul_ps(c,_mm_set1_ps(half[2]));
@@ -176,13 +189,13 @@ struct PoseSelection {
     // Model-local centre and half lengths from the same box as 0x11005E0.
     // Reject singular, undersized, hidden and discontinuous poses. The
     // slight inset keeps skin on the source silhouette out of the proxy.
-    template<bool packed=true>
+    template<bool packed=true,bool finiteInputs=false>
     bool Bone(Vec3 eye,Vec3 root,unsigned material,const float* world,const float* half,const float* centre,
               ActorPass pass=ActorPass::standard) noexcept {
         Geometry shape;
         const float reach=pass==ActorPass::standard ? kActorReach : kReach;
 #if defined(_M_X64) || defined(__SSE2__)
-        const bool valid=packed ? shape.Packed(eye,root,world,half,centre,reach) : shape.Scalar(eye,root,world,half,centre,reach);
+        const bool valid=packed ? shape.Packed<finiteInputs>(eye,root,world,half,centre,reach) : shape.Scalar(eye,root,world,half,centre,reach);
 #else
         const bool valid=shape.Scalar(eye,root,world,half,centre,reach);
 #endif

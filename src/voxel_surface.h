@@ -38,7 +38,7 @@ constexpr float kMostApart=0.7f;                // cells
 
 // ---- The plan (pure) ----
 // A vertex layout the compute shaders write: a stock mesh's own (read from its input layout elements) or the fracture
-// material's. Offsets in bytes, -1: the layout has none. Formats: the MDB codes docs/mdb-format.md lists.
+// material's. Offsets in bytes, -1: the layout has none. Formats: the MDB codes docs/notes/mdb-format.md lists.
 struct VertexLayout {
     std::int32_t stride=0;
     std::int32_t position=-1,normal=-1,tangent=-1,binormal=-1,uv=-1,colour=-1;

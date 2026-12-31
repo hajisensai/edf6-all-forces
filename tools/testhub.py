@@ -11,6 +11,8 @@ Player side (tools/installer.py and the installer window tools/installer_ui.py c
 The account (given by the developer) is asked once and kept in %APPDATA%/EDF6AllForces/testhub.json.
 
 Developer side:
+  python tools/testhub.py calls push FILE|DIR...         submit local D3D11 call records by session and ZIP digest
+  python tools/testhub.py calls pull [--month YYYY-MM] [--out DIR]
   python tools/testhub.py state                          builds, cases, the last reports
   python tools/testhub.py pull [--since N] [--out DIR]   reports after #N with their files, into DIR (default tmp/testhub);
                                                          state and pull name each report's source, version and, for
@@ -63,6 +65,7 @@ import platform
 import re
 import secrets
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -70,6 +73,7 @@ import urllib.request
 import uuid
 import zipfile
 import zlib
+from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 SITE = os.environ.get('EDF6_TESTHUB_URL', 'https://edf6.fushi.moe').rstrip('/')
@@ -169,6 +173,11 @@ def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfo
         raise HubUnreachable(_tr(f'和测试站 {site} 的连接断了：{e}', f'the connection to the test site {site} dropped: {e}')) from None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
 class Hub:
     def __init__(self, user: str, password: str, site: str = SITE) -> None:
         self.site = site
@@ -176,9 +185,12 @@ class Hub:
         self.auth = _auth_header(user, password)
 
     def request(self, method: str, path: str, data: bytes | None = None, headers: dict | None = None,
-                timeout: float = 60) -> urllib.request.addinfourl:
+                timeout: float = 60, *, single: bool = False) -> urllib.request.addinfourl:
         req = urllib.request.Request(self.site + path, data=data, method=method,
                                      headers={'Authorization': self.auth, 'User-Agent': 'edf6-testhub', **(headers or {})})
+        if single:
+            # A redirect would repeat the request and could forward the account to another site.
+            return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
         return _open(req, timeout)
 
     def get_json(self, path: str):
@@ -1242,9 +1254,384 @@ def _origin(r: dict) -> str:
     return out
 
 
+CALLS_TITLE = '[d3d-calls] D3D11 调用记录 '
+CALLS_ZIP_MAX = 8 << 20
+_CALLS_MEMBER = re.compile(r'calls-([0-9a-f]{16})-([0-9]{2,3})\.json')
+_CALLS_ARCHIVE = re.compile(r'd3d-calls-([0-9a-f]{16})-([0-9a-f]{12})\.zip')
+_CALLS_MONTH = re.compile(r'[0-9]{4}-(?:0[1-9]|1[0-2])')
+_CALLS_MODULES = """
+edf6.exe edf.dll edf6vehiclecrew.dll edf6autoturret.dll edf6autopilot.dll edf6landbattleship.dll
+edf6coop.dll edfmodloader.dll dinput8.dll winmm.dll kernel32.dll kernelbase.dll ntdll.dll user32.dll
+gdi32.dll gdi32full.dll win32u.dll ucrtbase.dll combase.dll d3d11.dll dxgi.dll d3d12.dll d3d12core.dll
+d3d10warp.dll d3d11on12.dll d3dcompiler_47.dll nvwgf2umx.dll nvldumdx.dll nvapi64.dll nvd3dumx.dll
+atidxx64.dll atiumd64.dll amdxx64.dll amdxc64.dll amdihk64.dll igd10iumd64.dll igd12umd64.dll
+igdumdim64.dll igc64.dll steam_api64.dll steamclient64.dll gameoverlayrenderer64.dll
+""".split()
+_CALLS_MODULE = re.compile(r'(?:' + '|'.join(map(re.escape, _CALLS_MODULES)) + r'|other-[1-9][0-9]{0,4}\.dll)',
+                           re.ASCII | re.IGNORECASE)
+
+# The offline uploader also ships in the installer. Keep it independent of the analysis CLI.
+# d3d_calls_record_test checks these tables against the recorder, including slot order.
+_CALLS_DEVICE = """
+QueryInterface AddRef Release CreateBuffer CreateTexture1D CreateTexture2D CreateTexture3D CreateShaderResourceView CreateUnorderedAccessView
+CreateRenderTargetView CreateDepthStencilView CreateInputLayout CreateVertexShader CreateGeometryShader CreateGeometryShaderWithStreamOutput
+CreatePixelShader CreateHullShader CreateDomainShader CreateComputeShader CreateClassLinkage CreateBlendState CreateDepthStencilState
+CreateRasterizerState CreateSamplerState CreateQuery CreatePredicate CreateCounter CreateDeferredContext OpenSharedResource CheckFormatSupport
+CheckMultisampleQualityLevels CheckCounterInfo CheckCounter CheckFeatureSupport GetPrivateData SetPrivateData SetPrivateDataInterface GetFeatureLevel
+GetCreationFlags GetDeviceRemovedReason GetImmediateContext SetExceptionMode GetExceptionMode GetImmediateContext1 CreateDeferredContext1
+CreateBlendState1 CreateRasterizerState1 CreateDeviceContextState OpenSharedResource1 OpenSharedResourceByName GetImmediateContext2
+CreateDeferredContext2 GetResourceTiling CheckMultisampleQualityLevels1 CreateTexture2D1 CreateTexture3D1 CreateRasterizerState2
+CreateShaderResourceView1 CreateUnorderedAccessView1 CreateRenderTargetView1 CreateQuery1 GetImmediateContext3 CreateDeferredContext3
+WriteToSubresource ReadFromSubresource RegisterDeviceRemovedEvent UnregisterDeviceRemoved OpenSharedFence CreateFence
+""".split()
+_CALLS_CONTEXT = """
+QueryInterface AddRef Release GetDevice GetPrivateData SetPrivateData SetPrivateDataInterface VSSetConstantBuffers PSSetShaderResources PSSetShader
+PSSetSamplers VSSetShader DrawIndexed Draw Map Unmap PSSetConstantBuffers IASetInputLayout IASetVertexBuffers IASetIndexBuffer DrawIndexedInstanced
+DrawInstanced GSSetConstantBuffers GSSetShader IASetPrimitiveTopology VSSetShaderResources VSSetSamplers Begin End GetData SetPredication
+GSSetShaderResources GSSetSamplers OMSetRenderTargets OMSetRenderTargetsAndUnorderedAccessViews OMSetBlendState OMSetDepthStencilState SOSetTargets
+DrawAuto DrawIndexedInstancedIndirect DrawInstancedIndirect Dispatch DispatchIndirect RSSetState RSSetViewports RSSetScissorRects
+CopySubresourceRegion CopyResource UpdateSubresource CopyStructureCount ClearRenderTargetView ClearUnorderedAccessViewUint
+ClearUnorderedAccessViewFloat ClearDepthStencilView GenerateMips SetResourceMinLOD GetResourceMinLOD ResolveSubresource ExecuteCommandList
+HSSetShaderResources HSSetShader HSSetSamplers HSSetConstantBuffers DSSetShaderResources DSSetShader DSSetSamplers DSSetConstantBuffers
+CSSetShaderResources CSSetUnorderedAccessViews CSSetShader CSSetSamplers CSSetConstantBuffers VSGetConstantBuffers PSGetShaderResources PSGetShader
+PSGetSamplers VSGetShader PSGetConstantBuffers IAGetInputLayout IAGetVertexBuffers IAGetIndexBuffer GSGetConstantBuffers GSGetShader
+IAGetPrimitiveTopology VSGetShaderResources VSGetSamplers GetPredication GSGetShaderResources GSGetSamplers OMGetRenderTargets
+OMGetRenderTargetsAndUnorderedAccessViews OMGetBlendState OMGetDepthStencilState SOGetTargets RSGetState RSGetViewports RSGetScissorRects
+HSGetShaderResources HSGetShader HSGetSamplers HSGetConstantBuffers DSGetShaderResources DSGetShader DSGetSamplers DSGetConstantBuffers
+CSGetShaderResources CSGetUnorderedAccessViews CSGetShader CSGetSamplers CSGetConstantBuffers ClearState Flush GetType GetContextFlags
+FinishCommandList CopySubresourceRegion1 UpdateSubresource1 DiscardResource DiscardView VSSetConstantBuffers1 HSSetConstantBuffers1
+DSSetConstantBuffers1 GSSetConstantBuffers1 PSSetConstantBuffers1 CSSetConstantBuffers1 VSGetConstantBuffers1 HSGetConstantBuffers1
+DSGetConstantBuffers1 GSGetConstantBuffers1 PSGetConstantBuffers1 CSGetConstantBuffers1 SwapDeviceContextState ClearView DiscardView1
+UpdateTileMappings CopyTileMappings CopyTiles UpdateTiles ResizeTilePool TiledResourceBarrier IsAnnotationEnabled SetMarkerInt BeginEventInt EndEvent
+Flush1 SetHardwareProtectionState GetHardwareProtectionState Signal Wait
+""".split()
+_CALLS_METHODS = {('device', name) for name in _CALLS_DEVICE} | {('context', name) for name in _CALLS_CONTEXT}
+
+
+def _calls_int(low: int, high: int):
+    return lambda value: type(value) is int and low <= value <= high
+
+
+def _calls_string(pattern: str):
+    match = re.compile(pattern, re.ASCII).fullmatch
+    return lambda value: isinstance(value, str) and match(value) is not None
+
+
+def _calls_array(limit, *fields):
+    def valid(items):
+        return (isinstance(items, list) and len(items) <= limit
+                and all(isinstance(row, list) and len(row) == len(fields)
+                        and all(check(v) for check, v in zip(fields, row)) for row in items))
+    return valid
+
+
+def _calls_object(**fields):
+    def valid(obj):
+        return (isinstance(obj, dict) and obj.keys() == fields.keys()
+                and all(check(obj[k]) for k, check in fields.items()))
+    return valid
+
+
+# Format 1. Bound even the 64-bit counters to plausible session values below a Steam ID.
+_CALLS_COUNT = _calls_int(0, 10**12)
+_CALLS_TICKS = _calls_int(0, 2**53 - 1)  # over a month at 3 GHz
+_CALLS_U32 = _calls_int(0, 0xffffffff)
+_CALLS_RECORD = _calls_object(
+    format=_calls_int(1, 1), plugin=_calls_string(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}'),
+    # cmake/build_id.cmake uses git --short=10. Reject longer untrusted identifiers, including Steam IDs.
+    build=_calls_string(r'(?:unknown|[0-9a-f]{10,12}(?:\+dirty)?)'),
+    edf=_calls_string('678CCB46'), session=_calls_string('[0-9a-f]{16}'), segment=_calls_int(1, 256),
+    phase=_calls_string('boot|mission|menu'), content=_calls_int(-1, 0x7fffffff), mission=_calls_int(-1, 0x7fffffff),
+    final=lambda v: type(v) is bool, seconds=lambda v: type(v) in (int, float) and 0 <= v <= 31 * 86400,
+    frames=_CALLS_U32, mode=_calls_int(1, 2), sampleInterval=_calls_int(64, 64),
+    tscHz=_calls_int(0, 20_000_000_000), emptyTicks=_CALLS_U32, presentThread=_calls_int(-1, 63),
+    health=_calls_object(
+        deviceVersion=_calls_int(0, 5), contextVersion=_calls_int(0, 4), presentHook=lambda v: type(v) is bool,
+        vptrLost=_CALLS_COUNT, lostThreads=_CALLS_COUNT, lostRows=_CALLS_COUNT, unresolvedFrames=_CALLS_COUNT,
+        missedSegments=_calls_int(0, 256), droppedRows=_calls_int(0, 64 * 4096 - 16384), droppedCalls=_CALLS_COUNT,
+        lost=_calls_array(len(_CALLS_METHODS), _calls_string('device|context'), _calls_string('[A-Za-z0-9]+'),
+                          _calls_int(1, 10**12))),
+    modules=_calls_array(65535, lambda v: isinstance(v, str) and _CALLS_MODULE.fullmatch(v),
+                         _calls_string('[0-9A-F]{8}')),
+    rows=_calls_array(16384, _calls_int(0, 63), _calls_string('device|context'), _calls_string('[A-Za-z0-9]+'),
+                      _calls_int(-1, 65534), _CALLS_U32, _calls_int(-3, 65534), _CALLS_U32,
+                      _calls_int(1, 10**12), _CALLS_COUNT, _CALLS_TICKS, _CALLS_TICKS),
+)
+
+
+def _calls_valid(record, match) -> bool:
+    if (not _CALLS_RECORD(record) or record['session'] != match[1] or match[2] != f"{record['segment']:02}"
+            or (record['phase'] != 'mission' and (record['content'] != -1 or record['mission'] != -1))):
+        return False
+    timed = record['mode'] == 2
+    if timed != bool(record['tscHz']) or (not timed and record['emptyTicks']):
+        return False
+    modules = record['modules']
+    if any(name.lower() == 'edf.dll' and stamp != record['edf'] for name, stamp in modules):
+        return False
+    if any((kind, method) not in _CALLS_METHODS for kind, method, _ in record['health']['lost']):
+        return False
+    for row in record['rows']:
+        if ((row[1], row[2]) not in _CALLS_METHODS or max(row[3], row[5]) >= len(modules)
+                or (row[5] < -1 and row[6]) or (not timed and any(row[8:]))):
+            return False
+    return True
+
+
+def _calls_unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key')
+    return obj
+
+
+def _calls_constant(token: str):
+    raise ValueError('non-finite number')
+
+
+def _calls_alias(session: str) -> str:
+    """Keep one random upload name per local session, including across interrupted submissions."""
+    folder = Path(CONFIG).parent / 'calls-sessions'
+    key = folder / hashlib.sha256(session.encode('ascii')).hexdigest()
+    if not key.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        # Publish a complete mapping once, even if two uploaders prepare the same session.
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged = Path(tmp) / 'alias'
+            with staged.open('xb') as f:
+                f.write(secrets.token_hex(8).encode('ascii'))
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(staged, key)
+            except FileExistsError:
+                pass  # The other uploader's mapping won. Read it below.
+    alias = key.read_text(encoding='ascii')
+    if not re.fullmatch('[0-9a-f]{16}', alias) or alias == session:
+        raise HubError('invalid local session alias')
+    return alias
+
+
+def _pack_calls(paths: list[str]) -> tuple[str, bytes, str]:
+    buf = io.BytesIO()
+    session = alias = version = ''
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for path in sorted(map(Path, paths)):
+            match = _CALLS_MEMBER.fullmatch(path.name)
+            if not match or path.is_symlink() or not path.is_file():
+                raise HubError('invalid record file')
+            if session and session != match[1]:
+                raise HubError('mixed sessions or duplicate segment')
+            session = match[1]
+            data = path.read_bytes()
+            try:
+                record = json.loads(data.decode('utf-8'), object_pairs_hook=_calls_unique,
+                                    parse_constant=_calls_constant)
+            except (ValueError, RecursionError) as e:
+                raise HubError('invalid record JSON') from e
+            if not _calls_valid(record, match):
+                raise HubError('invalid record format or fields')
+            if not alias:
+                alias = _calls_alias(session)
+            record['session'] = alias
+            member = f'calls-{alias}-{match[2]}.json'
+            if member in archive.namelist():
+                raise HubError('duplicate segment')
+            version = record['plugin']
+            payload = json.dumps(record, allow_nan=False, separators=(',', ':'), sort_keys=True).encode('utf-8')
+            archive.writestr(zipfile.ZipInfo(member, (1980, 1, 1, 0, 0, 0)), payload, zipfile.ZIP_DEFLATED)
+            if buf.tell() > CALLS_ZIP_MAX:
+                raise HubError('ZIP exceeds 8 MiB')
+    if not session:
+        raise HubError('no call records')
+    if buf.tell() > CALLS_ZIP_MAX:
+        raise HubError('ZIP exceeds 8 MiB')
+    data = buf.getvalue()
+    return f'd3d-calls-{alias}-{hashlib.sha256(data).hexdigest()[:12]}.zip', data, version
+
+
+def calls_zip(paths: list[str]) -> tuple[str, bytes]:
+    return _pack_calls(paths)[:2]
+
+
+def _calls_request(hub: Hub, path: str, body: bytes | None = None, ctype: str = 'application/json'):
+    headers = {'Content-Type': ctype} if body is not None else {}
+    try:
+        with hub.request('GET' if body is None else 'POST', path, body, headers, timeout=60, single=True) as r:
+            if path.startswith('/file/'):
+                data = r.read(CALLS_ZIP_MAX + 1)
+                if len(data) > CALLS_ZIP_MAX:
+                    raise HubError('ZIP exceeds 8 MiB')
+                return data
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        # Error bodies and headers are untrusted and may echo credentials.
+        e.close()
+        raise HubError(f'HTTP {e.code}') from None
+    except (OSError, http.client.HTTPException, ValueError, RecursionError) as e:
+        raise HubError(type(e).__name__) from None
+
+
+def _calls_heading(report: dict) -> str:
+    return (report.get('note') or '').partition('\n')[0].removesuffix('\r')
+
+
+def _own_calls_report(hub: Hub, report: dict) -> bool:
+    if report.get('author') != hub.user or report.get('machine_id'):
+        return False
+    heading = _calls_heading(report)
+    return heading.startswith(CALLS_TITLE) and _CALLS_MONTH.fullmatch(heading[len(CALLS_TITLE):]) is not None
+
+
+def push_calls(hub: Hub, paths: list[str]) -> tuple[int, str]:
+    try:
+        name, data, version = _pack_calls(paths)
+        title = CALLS_TITLE + time.strftime('%Y-%m', time.gmtime())
+        state = _calls_request(hub, '/api/state')
+        # Testers' accounts are saved in the same file: only the developer agreed to have test runs submitted.
+        if state['me']['role'] != 'dev':
+            raise HubError('not a developer account')
+        reports = [r for r in state['reports'] if _own_calls_report(hub, r)]
+        for report in reports:
+            if any(f['name'] == name for f in report.get('files', [])):
+                return int(report['id']), name
+        rid = min((int(r['id']) for r in reports if _calls_heading(r) == title), default=None)
+        if rid is None:
+            body, ctype = _multipart({'result': 'info', 'note': title + '\n每个附件是一局自动测试的调用记录。',
+                                      'version': version, 'source': 'web'}, [])
+            rid = int(_calls_request(hub, '/api/report', body, ctype)['id'])
+            _calls_request(hub, '/api/report_status', json.dumps({'report_id': rid, 'status': 'closed'}).encode())
+        body, ctype = _multipart({'report_id': str(rid)}, [(name, data)])
+        _calls_request(hub, '/api/report/append', body, ctype)
+        return rid, name
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as e:
+        raise HubError(type(e).__name__) from None
+
+
+def submit_calls(paths: list[str]) -> bool:
+    if not paths:
+        return False
+    try:
+        hub = hub_for_dev()
+        rid, name = push_calls(hub, paths)
+    except SystemExit:
+        reason = 'no EDF6_TESTHUB_AUTH'
+    except HubError as e:
+        reason = ' '.join(str(e).splitlines())
+    except Exception as e:
+        # Optional telemetry must never replace the game's result, even with a broken local configuration.
+        reason = type(e).__name__
+    else:
+        print(f'D3D11 calls: submitted to report #{rid} as {name}')
+        return True
+    directory = ' '.join(os.path.dirname(paths[0]).splitlines()) or '.'
+    print(f'D3D11 calls: not submitted ({reason}); kept at {directory}')
+    return False
+
+
+def _unpack_calls(data: bytes, dest: Path, session: str) -> list[str]:
+    # Publish a whole attachment at once. A later attachment may add segments to the same session.
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f'calls-{os.getpid()}-') as tmp:
+        stage = Path(tmp) / dest.name
+        stage.mkdir()
+        files = []
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            members = []
+            for item in archive.infolist():
+                match = _CALLS_MEMBER.fullmatch(item.orig_filename)
+                if (not match or match[1] != session or item.file_size > 8 << 20
+                        or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    continue
+                members.append(item)
+            if sum(item.file_size for item in members) > 64 << 20:
+                raise HubError('uncompressed records exceed 64 MiB')
+            for item in members:
+                with archive.open(item) as stream:
+                    payload = stream.read(item.file_size + 1)
+                if len(payload) != item.file_size:
+                    raise HubError('incomplete call record')
+                with (stage / item.filename).open('xb') as f:
+                    f.write(payload)
+        conflicts = []
+        for member in sorted(stage.iterdir()):
+            previous = next(dest.parent.glob(f'{session}-*/{member.name}'), None)
+            if previous is None:
+                files.append(str(dest / member.name))
+            elif previous.read_bytes() != member.read_bytes():
+                conflicts.append(f'{member.name} ({previous.parent.name}, {dest.name})')
+            else:
+                member.unlink()
+        if conflicts:
+            raise HubError('conflicting segments: ' + ', '.join(conflicts))
+        if members:
+            stage.rename(dest)
+        return files
+
+
+def pull_calls(hub: Hub, out: str, month: str | None) -> list[str]:
+    if month is not None and not _CALLS_MONTH.fullmatch(month):
+        raise HubError('expected --month YYYY-MM')
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    files, bad = [], []
+    for report in _calls_request(hub, '/api/reports?since=0')['reports']:
+        if not _own_calls_report(hub, report):
+            continue
+        if month is not None and _calls_heading(report) != CALLS_TITLE + month:
+            continue
+        for entry in report['files']:
+            match = _CALLS_ARCHIVE.fullmatch(entry['name'])
+            if not match:
+                continue
+            dest = root / f'{match[1]}-{match[2]}'
+            if dest.exists():
+                continue
+            try:
+                data = _calls_request(hub, f'/file/{int(entry["id"])}')
+                if hashlib.sha256(data).hexdigest()[:12] != match[2]:
+                    raise HubError('ZIP digest mismatch')
+                files.extend(_unpack_calls(data, dest, match[1]))
+            except Exception as e:
+                # One broken attachment must not hide every session after it; the caller still fails below.
+                bad.append(f'{match[1]}: {e if isinstance(e, HubError) else type(e).__name__}')
+    if bad:
+        raise HubError(f'{len(files)} new file(s) saved, {len(bad)} archive(s) skipped ({"; ".join(bad)})')
+    return files
+
+
+def _push_calls_paths(paths: list[str]) -> int:
+    sessions: dict[str, list[str]] = {}
+    folder = Path(CONFIG).parent / 'calls-sessions'
+    aliases = {key.read_text(encoding='ascii') for key in folder.glob('*') if key.is_file()}
+    skipped = 0
+    for path in map(Path, paths):
+        for file in sorted(path.rglob('calls-*.json')) if path.is_dir() else [path]:
+            match = _CALLS_MEMBER.fullmatch(file.name)
+            if match:
+                if match[1] in aliases:
+                    skipped += 1
+                    continue
+                sessions.setdefault(match[1], []).append(str(file))
+            elif file == path:
+                raise HubError('invalid record file')
+    if skipped:
+        print(f'D3D11 calls: skipped {skipped} already anonymised record(s)')
+    elif not sessions:
+        raise HubError('no call records')
+    failed = False
+    for files in sessions.values():
+        if not submit_calls(files):
+            failed = True
+    return int(failed)
+
+
 def _pull(hub: Hub, since: int, out: str) -> None:
     rs = hub.get_json(f'/api/reports?since={since}')['reports']
+    skipped = 0
     for r in rs:
+        if _own_calls_report(hub, r):
+            skipped += 1
+            continue
         d = os.path.join(out, f'report-{r["id"]}')
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, 'report.json'), 'w', encoding='utf-8') as f:
@@ -1260,6 +1647,8 @@ def _pull(hub: Hub, since: int, out: str) -> None:
         print(f'#{r["id"]} {r["result"]} case {r["case_id"]} by {r["author"]} {_clean(r.get("version"))}: {r["note"][:100]!r} -> {d}'
               f'{_origin(r)}')
     print(f'{len(rs)} report(s); next: --since {max([r["id"] for r in rs], default=since)}')
+    if skipped:
+        print(f'skipped {skipped} d3d-calls report(s)')
 
 
 # Players' text, as printed for the developer (and the agent reading the terminal): control characters (ANSI
@@ -1642,6 +2031,12 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('state')
+    calls = sub.add_parser('calls', help='D3D11 call records').add_subparsers(dest='action', required=True)
+    p = calls.add_parser('push', help='submit records by session')
+    p.add_argument('paths', nargs='+', metavar='FILE|DIR')
+    p = calls.add_parser('pull', help='download call records')
+    p.add_argument('--month', metavar='YYYY-MM')
+    p.add_argument('--out', default=os.path.join(os.path.dirname(__file__), '..', 'tmp', 'd3d-calls', 'hub'))
     p = sub.add_parser('pull')
     p.add_argument('--since', type=int, default=0)
     p.add_argument('--out', default=os.path.join(os.path.dirname(__file__), '..', 'tmp', 'testhub'))
@@ -1720,7 +2115,18 @@ def main(argv: list[str]) -> int:
                    help='MB per upload request (1-64, default 64; smaller for a slow uplink)')
     a = ap.parse_args(argv)
     # Players write emoji and the like; a pipe on a Chinese Windows console is GBK and would die on the first one.
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if a.cmd == 'calls':
+        try:
+            if a.action == 'push':
+                return _push_calls_paths(a.paths)
+            files = pull_calls(hub_for_dev(), os.path.normpath(a.out), a.month)
+            print(f'D3D11 calls: {len(files)} new file(s)')
+            return 0
+        except (HubError, OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError, zlib.error, EOFError) as e:
+            print(f'D3D11 calls: {e if isinstance(e, HubError) else type(e).__name__}')
+            return 1
     hub = hub_for_dev()
     if a.cmd == 'state':
         _print_state(hub.get_json('/api/state'))

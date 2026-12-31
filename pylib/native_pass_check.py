@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import re
 
+from render_lifetime import by_scope, checked
+
 _FIELDS = re.compile(r'\b(\w+)=([^\s]+)')
 _ROWS = re.compile(r'\b(LAYER12|AO12|LIGHTING12|FXAA12|SKY12|DECAL12) (.*)')
 _ROLE = {'LAYER12': ('alpha','history'), 'AO12': ('clear','filter'),
@@ -129,17 +131,36 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
     if fxaa:expected.add('FXAA12')
     if sky:expected.add('SKY12')
     if decal:expected.add('DECAL12')
+    channels = {}
+    proofs, paths, problems, missing = {}, {}, [], []
+    for tag in sorted(expected):
+        records = by_scope(text, tag, lambda rows: _review(rows, tag))
+        channels[tag] = records
+        receipt = checked(records)
+        problems.extend(receipt['problems'])
+        proofs.update(receipt['proofs'])
+        paths.update(receipt['paths'])
+        missing.extend(dict(map=r['map'], index=r['index'], channel=tag)
+                       for r in records if r['state']=='unobserved')
+    return dict(verified=bool(expected) and all(r['verified'] for records in channels.values() for r in records),
+                problems=problems, proofs=proofs, paths=paths, scopes=channels, unobserved=missing)
+
+
+def _review(rows, tag):
     proofs,logs,installed,problems = {},{},{},[]
     group_last={}
     def fail(reason):
         if len(problems)<24 and reason not in problems:problems.append(reason)
-    for line_no,line in enumerate(text.splitlines(),1):
+    for line_no,line in rows:
         match = _ROWS.search(line)
-        if not match or match[1] not in expected:
+        if not match or match[1] != tag:
             continue
         prefix,raw=match.groups()
-        v=dict(_FIELDS.findall(raw))
+        fields=_FIELDS.findall(raw)
+        v=dict(fields)
         try:
+            if len(v)!=len(fields):
+                raise ValueError('duplicate receipt fields')
             if raw.startswith('installed='):
                 flags=('installed','verified','offlineOnly')+_SITES[prefix]
                 if prefix in installed or any(v[k]!='1' for k in flags):
@@ -221,20 +242,20 @@ def review(text: str, *, layer: bool=False, ao: bool=False, lighting: bool=False
                     raise ValueError('invalid AO accounting')
                 stats['total_dispatches']=total
             if v['status']=='active':
-                group_last[role]=stats['generation']
+                group_last[role]=(stats['generation'],stats['approved'])
             stats['extent']=v['extent']
             logs[role]=stats
         except (KeyError,IndexError,ValueError) as e:
             fail(f'{prefix} line {line_no} {e}')
-    for name in expected:
-        roles=set(_ROLE[name]).intersection(logs)
-        if not installed.get(name) or not roles or name=='LAYER12' and len(roles)!=2:
-            fail(f'{name} incomplete pass coverage')
-        for role in roles:
-            if (not logs[role]['native'] or logs[role]['generation']!=group_last.get(role)
-                    or logs[role]['approved']!=len(proofs[role])):
-                fail(f'{role} missing native publication after approval')
-    return dict(verified=bool(expected) and not problems,problems=problems,proofs=proofs,paths=logs)
+    if not installed.get(tag) or not logs or tag=='LAYER12' and len(logs)!=2:
+        fail(f'{tag} incomplete pass coverage')
+    for role, evidence in proofs.items():
+        # A new approval can change the target, program or resource layout.
+        # The positive native counter from an earlier approval cannot cover it.
+        if (not logs.get(role,{}).get('native') or not evidence or
+                group_last.get(role)!=(evidence[-1]['generation'],len(evidence))):
+            fail(f'{tag} {role} missing native publication after approval')
+    return dict(verified=not problems,problems=problems,proofs=proofs,paths=logs)
 
 
 def ui_survey(text: str) -> dict:
@@ -277,17 +298,24 @@ def ui_survey(text: str) -> dict:
 
 def foliage(text: str) -> dict:
     """Billboard dispatches and leaf scatter have different output bounds."""
+    return checked(by_scope(text, 'LEAF12', _foliage))
+
+
+def _foliage(rows):
     installed=False
     roles=('billboard','leaf')
     proofs={key:[] for key in roles}
     paths={}
     issues=[]
-    for line_no,line in enumerate(text.splitlines(),1):
+    for line_no,line in rows:
         if 'LEAF12 ' not in line:
             continue
         raw=line.split('LEAF12 ',1)[1]
-        v=dict(_FIELDS.findall(raw))
+        fields=_FIELDS.findall(raw)
+        v=dict(fields)
         try:
+            if len(v)!=len(fields):
+                raise ValueError('duplicate receipt fields')
             if raw.startswith('installed='):
                 if installed or any(v[k]!='1' for k in ('installed','verified','billboard','leaf','offlineOnly')):
                     raise ValueError('incomplete installation')

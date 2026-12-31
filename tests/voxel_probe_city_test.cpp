@@ -360,7 +360,7 @@ Byte* Image() {
     Put(world,0x20,static_cast<void*>(readerTable));Put(world+0x20,0x158,static_cast<void*>(motion));
     chainTable[7]=reinterpret_cast<void*>(&GetDevice);chainTable[8]=reinterpret_cast<void*>(&Present);
     Put(p,kRenderer+kSwapChain,static_cast<void*>(chainObject));
-    // Its sun: the way the light goes, its colour, the ambient's (docs/gpufx-re.md)
+    // Its sun: the way the light goes, its colour, the ambient's (docs/re/gpufx-re.md)
     constexpr float light[12]={0.48f,-0.8f,0.36f,0, 3,3,3,0, 0.5f,0.5f,0.5f,0};
     std::memcpy(game+0xB40,light,sizeof(light));
     return p;

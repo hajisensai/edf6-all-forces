@@ -30,7 +30,6 @@
 // launches jet.cpp's gun drones (JetLaunchDrone) while it has a target.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "subcarrier.h"
-#include "gpufx/gpufx_ui12_game.h"
 #include "origin_shift.h"
 #include "vehicle_weapons.h"
 #include "preload_set.h"
@@ -918,9 +917,7 @@ void __fastcall GaugeHook(void* hud,void* viewProj,void* owner,void* r9,void* fi
         for(int i=0;fresh && i<kMaxSubs;++i)
             if(shot.sub[i].shown)panels[count++]=shot.sub[i].panel;
         KeepPlayerViewProj(At<const void*>(hud,0x18),static_cast<const float*>(viewProj));   // this pass's player (split screen)
-        ui12::BeginHud(r9);
-        __try {HudDraw(static_cast<const float*>(viewProj),r9,fifth,panels,count);}
-        __finally {ui12::EndHud();}
+        HudDraw(static_cast<const float*>(viewProj),r9,fifth,panels,count);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 

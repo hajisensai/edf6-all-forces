@@ -3,7 +3,7 @@
 
 The building (building_gen.Shape) is cut into storey slabs (STOREYS_PER_PIECE storeys each) and, across, a grid of
 CELL_M cells in its rectangle frame; a piece is the footprint (holes kept) inside one cell, extruded through one slab.
-Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey, and the pack stays near v1's size (a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/streamworld-buildings.md). Every piece is
+Too many pieces (> MOST_PIECES): the cells grow, then the slabs. CELL_M is infinite: a piece is a whole storey, and the pack stays near v1's size (a 5 m grid made the `_hk` set 2.5 times the rest of the pack, docs/notes/streamworld-buildings.md). Every piece is
   * a bone of `<stem>_hk.mdb` (each cell's outline re-chained from the cut triangles and ear-clipped again: one cap and
     one wall quad per straight side, not one per footprint triangle) (the stock form, read from NW_KOUSOUBLD601 ksm_ym_parkbridge01_hk.mdb: a kind-0 root
     `<stem>_hk`, a kind-2 bounded bone per piece at its body's position (local; inverse bind the inverse: the CrashModel puts
@@ -301,7 +301,7 @@ def pieces(shape, stem: str, cell_m: float = CELL_M, storeys_per: int = STOREYS_
 
 
 def part_stem(stem: str) -> str:
-    """The stem of a model's one template part (docs/streamworld-buildings.md "部件"): its model `<it>.mdb`, its collision
+    """The stem of a model's one template part (docs/notes/streamworld-buildings.md "部件"): its model `<it>.mdb`, its collision
     key `<it>.hkt`, its debris `<it>_hk.mdb` / `<it>_hk.hkt`."""
     return f'{stem}_s0'
 

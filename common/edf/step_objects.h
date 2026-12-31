@@ -22,9 +22,13 @@
 // (Close, crew::SceneOver), the System pointer or its scene (+0x68) differs from the copy's, or the list shrank below
 // the copy's count (a teardown that bypassed the release). Game thread only.
 #pragma once
+#include "edf/hash_index.h"
 #include "edf/memory.h"
 #include <cstddef>
 #include <cstdint>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 
 namespace stepobj {
 // The System's layout (docs/re/step-objects-re.md).
@@ -55,6 +59,34 @@ bool Has(const void* object) noexcept;
 // rider, a self pointer) is to this object when its control block is this one (an object since freed at the address
 // is not), and that block is readable until the period ends (the list's strong reference keeps it).
 const void* ControlOf(const void* object) noexcept;
+// A snapshot of the period's open-addressed table for tight game-thread loops that do not yield or mutate the scene
+// (no release, teardown, or object callbacks between BeginBatch and EndBatch). Validates the period, System, scene,
+// and list size once up front so each lookup avoids per-object atomics, TEB reads, and SEH frames.
+struct Slot { const void* object; const void* ctrl; std::uint32_t gen; };
+struct Batch {
+    const Slot* table=nullptr;
+    std::size_t mask=0;
+    std::uint32_t gen=0;
+    unsigned long long yes=0,no=0;
+    explicit operator bool() const noexcept { return table!=nullptr; }
+    void Prefetch(const void* object) const noexcept {
+#if defined(_M_X64) || defined(__SSE2__)
+        if(table && object)_mm_prefetch(reinterpret_cast<const char*>(&table[edf::HashOf(object)&mask]),_MM_HINT_T0);
+#else
+        (void)object;
+#endif
+    }
+    const void* ControlOf(const void* object) noexcept {
+        if(!table || !object)return nullptr;
+        for(std::size_t i=edf::HashOf(object)&mask;;i=(i+1)&mask) {
+            const Slot& c=table[i];
+            if(c.gen!=gen){++no;return nullptr;}
+            if(c.object==object){++yes;return c.ctrl;}
+        }
+    }
+};
+bool BeginBatch(Batch& out) noexcept;
+void EndBatch(const Batch& batch) noexcept;
 // Trusted, else edf::Readable(object, size) as before. A Trusted object is allocated, not `size` bytes long: the
 // caller reads members its class has (or under __try).
 inline bool Reads(const void* object,std::size_t size) noexcept { return Trusted(object) || edf::Readable(object,size); }

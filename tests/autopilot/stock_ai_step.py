@@ -198,7 +198,7 @@ def launch(game: str, o: dict, items: list[str]) -> tuple[int, dict[str, dict], 
     run = Waves(game, o, '', {}, log, start, gate)
     drive.BELOW_NORMAL = not o['normal']
     try:
-        rc = drive.run(game, 'range', 1, round(len(o['waves']) * (bw.LOAD_S + PROBE_S)) + 60, PILOT, place=tuple(bw.unlike(game, items)), ini=INI, during=run, gate=gate)
+        rc = drive.run(game, 'range', 1, round(len(o['waves']) * (bw.LOAD_S + PROBE_S)) + 60, PILOT, place=tuple(bw.unlike(game, items)), ini=INI, during=run, gate=gate, calls=0)
     finally:
         with open(KEPT, 'w', encoding='utf-8', newline='\n') as f:
             f.write('\n'.join(launch_log.launch_rows(log, start)) + '\n')

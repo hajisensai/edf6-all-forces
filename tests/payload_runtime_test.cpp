@@ -1,8 +1,12 @@
 #include "../src/payload.cpp"
+#include "../src/seat_turret_fire.h"
 #include "seat_net_fake.inc"
 #include <cstdio>
 #include <initializer_list>
 namespace crew {
+unsigned fireNotes=0;
+const void* lastShooter=nullptr;
+void simlod::NoteFire(const void* v) noexcept {++fireNotes;lastShooter=v;}
 void PumpAircraftPayloadUi(unsigned char*) noexcept {}
 unsigned char* image=nullptr;
 Config cfg;
@@ -989,8 +993,16 @@ int main() {
         check(SeatRider(s1)==Rider::none && RunsUnmannedTurrets(v),"fixture: both seats empty, this machine the vehicle's authority");
         w[kWeaponTrigger]=0;
         check(UnmannedTurretsFire(v,1) && w[kWeaponTrigger]==1,"nobody in the gunner seat: its turret fires itself on an enemy on its line");
+        unsigned attempted=0;
+        w[kWeaponTrigger]=0;
+        seat_turret::FireOnce(v,1,attempted);
+        seat_turret::FireOnce(v,1,attempted);
+        check(w[kWeaponTrigger] && fireNotes==1 && lastShooter==v,"unmanned miss: protect the vehicle once without any damage callback");
         w[kWeaponTrigger]=0;Put<float>(w,kWeaponCooling,5.0f);Put<float>(w,kWeaponCoolStep,1.0f);
         check(!UnmannedTurretsFire(v,1) && !w[kWeaponTrigger],"...and lets go while it cools (each shot a fresh edge)");
+        attempted=0;
+        seat_turret::FireOnce(v,1,attempted);
+        check(!w[kWeaponTrigger] && fireNotes==1,"cooling down is not a shot");
         Put<float>(w,kWeaponCooling,0.0f);
         // Seat 0 another machine's player: that machine runs the turrets, never this copy too.
         seatRider(s0,driver,dc,true,true);

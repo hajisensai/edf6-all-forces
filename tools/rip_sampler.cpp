@@ -1,8 +1,8 @@
 // rip_sampler: an out-of-process sampling profiler for the running game (no admin rights, no ETW).
-// Every tick each thread that used CPU since the last tick is suspended, its stack walked (dbghelp
-// StackWalk64 over the target's .pdata), and resumed. Output: one line per sample,
+// Every tick each thread that used CPU since the last tick is suspended just to copy registers and stack.
+// StackWalk64 unwinds the snapshot after resuming. Output: one line per sample,
 //   T <tid> <cpu_ms_delta> @<qpc> <module>+<hex offset> <module>+<hex offset> ...
-// (qpc: QueryPerformanceCounter while the thread is held, the machine's one clock: the plugin's SLOW FRAME lines carry
+// (qpc: QueryPerformanceCounter just before suspension, the machine's one clock: the plugin's SLOW FRAME lines carry
 // the same, so tools/perf_report.py takes the samples inside a slow frame), the counter's frequency once as
 // `Q <hz>`, plus M lines with the process memory counters every second.
 //
@@ -13,6 +13,8 @@
 #include <dbghelp.h>
 #include <psapi.h>
 #include <tlhelp32.h>
+
+#include "rip_capture.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -26,6 +28,12 @@
 #pragma comment(lib, "psapi.lib")
 
 namespace {
+
+ULONGLONG UnixMicros() {
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    return ((static_cast<ULONGLONG>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ull) / 10;
+}
 
 struct Mod { std::uint64_t base, end; std::string name; };
 
@@ -64,14 +72,14 @@ std::uint64_t CpuOf(HANDLE t) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 5) { std::fprintf(stderr, "usage: rip_sampler <pid> <seconds> <interval_ms> <out>\n"); return 2; }
+    if (argc < 5) { std::fprintf(stderr, "usage: rip_sampler <pid> <seconds> <interval_ms> <out> [stop_file]\n"); return 2; }
     const DWORD pid = std::strtoul(argv[1], nullptr, 10);
     const DWORD seconds = std::strtoul(argv[2], nullptr, 10);
     const DWORD interval = std::strtoul(argv[3], nullptr, 10);
     FILE* out = nullptr;
     if (fopen_s(&out, argv[4], "w") != 0) out = nullptr;
-    if (!out) return 3;
-    HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!out) { std::fprintf(stderr, "cannot open output\n"); return 3; }
+    HANDLE proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
     if (!proc) { std::fprintf(stderr, "OpenProcess %lu\n", GetLastError()); return 4; }
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     if (!SymInitialize(proc, nullptr, TRUE)) { std::fprintf(stderr, "SymInitialize %lu\n", GetLastError()); return 5; }
@@ -82,24 +90,44 @@ int main(int argc, char** argv) {
 
     std::map<DWORD, std::pair<HANDLE, std::uint64_t>> threads;
     timeBeginPeriod(1);
-    const ULONGLONG stop = GetTickCount64() + seconds * 1000ull;
+    const char* failure = nullptr;
+    const ULONGLONG beginUs = UnixMicros();
+    const ULONGLONG start = GetTickCount64();
+    const ULONGLONG stop = start + seconds * 1000ull;
     ULONGLONG nextEnum = 0, nextMem = 0;
     unsigned long samples = 0;
-    while (GetTickCount64() < stop) {
+    while (!failure && GetTickCount64() < stop) {
         const ULONGLONG now = GetTickCount64();
+        // the caller ends the window early (tools/perfrun.py: the machine got too busy), its totals still written
+        if (argc > 5 && GetFileAttributesA(argv[5]) != INVALID_FILE_ATTRIBUTES) {
+            failure = "stop requested";
+            break;
+        }
+        if (WaitForSingleObject(proc, 0) != WAIT_TIMEOUT) {
+            failure = "target exited or wait failed";
+            break;
+        }
         if (now >= nextEnum) {
             nextEnum = now + 1000;
             HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if (snap == INVALID_HANDLE_VALUE) break;
-            THREADENTRY32 te{sizeof te};
-            for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
-                if (te.th32OwnerProcessID != pid || threads.count(te.th32ThreadID)) continue;
-                HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
-                if (t) threads[te.th32ThreadID] = {t, CpuOf(t)};
+            if (snap == INVALID_HANDLE_VALUE) {
+                failure = "thread snapshot failed";
+                break;
             }
+            THREADENTRY32 te{sizeof te};
+            if (!Thread32First(snap, &te)) {
+                failure = "Thread32First failed";
+                CloseHandle(snap);
+                break;
+            }
+            do {
+                if (te.th32OwnerProcessID != pid || threads.count(te.th32ThreadID)) continue;
+                HANDLE t = rip::OpenOwnedThread(pid, te.th32ThreadID);
+                if (t) threads[te.th32ThreadID] = {t, CpuOf(t)};
+            } while (Thread32Next(snap, &te));
+            if (GetLastError() != ERROR_NO_MORE_FILES) failure = "Thread32Next failed";
             CloseHandle(snap);
-            DWORD code = 0;
-            if (!GetExitCodeProcess(proc, &code) || code != STILL_ACTIVE) break;
+            if (failure) break;
         }
         if (now >= nextMem) {
             nextMem = now + 1000;
@@ -113,28 +141,36 @@ int main(int argc, char** argv) {
             if (cpu == th.second) continue;  // idle since last tick: waiting, not costing anything
             const std::uint64_t delta = cpu - th.second;
             th.second = cpu;
-            if (SuspendThread(th.first) == static_cast<DWORD>(-1)) continue;
-            CONTEXT ctx{}; ctx.ContextFlags = CONTEXT_FULL;
-            if (GetThreadContext(th.first, &ctx)) {
-                LARGE_INTEGER at; QueryPerformanceCounter(&at);
+            CONTEXT ctx{};
+            LARGE_INTEGER at; QueryPerformanceCounter(&at);
+            const auto capture = rip::Take(proc, th.first, ctx);
+            if (capture == rip::Capture::resumeFailed) {
+                failure = "ResumeThread failed";
+                break;
+            }
+            if (capture == rip::Capture::ready) {
                 STACKFRAME64 f{};
                 f.AddrPC.Offset = ctx.Rip; f.AddrPC.Mode = AddrModeFlat;
                 f.AddrFrame.Offset = ctx.Rbp; f.AddrFrame.Mode = AddrModeFlat;
                 f.AddrStack.Offset = ctx.Rsp; f.AddrStack.Mode = AddrModeFlat;
                 std::fprintf(out, "T %lu %llu @%lld", tid, delta / 10000, at.QuadPart);
                 for (int depth = 0; depth < 48; ++depth) {
-                    if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, th.first, &f, &ctx, nullptr,
+                    if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, th.first, &f, &ctx, rip::Read,
                                      SymFunctionTableAccess64, SymGetModuleBase64, nullptr) || !f.AddrPC.Offset) break;
                     std::fprintf(out, " %s", Where(mods, f.AddrPC.Offset).c_str());
                 }
                 std::fputc('\n', out);
-                ++samples;
+                if (++samples == 1) std::fflush(out);
             }
-            ResumeThread(th.first);
         }
-        Sleep(interval);
+        if (!failure) Sleep(interval);
     }
+    const ULONGLONG ran = GetTickCount64() - start;
+    const ULONGLONG endUs = UnixMicros();
     timeEndPeriod(1);
+    if (!failure && WaitForSingleObject(proc, 0) != WAIT_TIMEOUT) failure = "target exited or wait failed";
+    if (!failure && threads.empty()) failure = "no accessible threads";
+    if (!failure && interval && !samples) failure = "no stack samples";
     std::uint64_t total = 0;
     for (auto& [tid, th] : threads) {
         const std::uint64_t cpu = CpuOf(th.first);
@@ -145,7 +181,10 @@ int main(int argc, char** argv) {
     for (auto& [tid, th] : threads) CloseHandle(th.first);
     SymCleanup(proc);
     CloseHandle(proc);
-    std::fprintf(stderr, "samples %lu\n", samples);
-    std::fclose(out);
-    return 0;
+    std::fprintf(stderr, "ran %llu ms\nsamples %lu\n", ran, samples);
+    std::fprintf(stderr, "window_us %llu %llu\n", beginUs, endUs);
+    const bool writeError = std::ferror(out) != 0;
+    if (std::fclose(out) || writeError) failure = "output write failed";
+    if (failure) std::fprintf(stderr, "incomplete: %s\n", failure);
+    return failure ? 6 : 0;
 }

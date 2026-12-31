@@ -10,11 +10,15 @@
 // for the seat's own vehicle, so it is done once per side per frame and each seat visits the copy minus itself.
 #pragma once
 #include "edf/layout.h"
+#include "edf/npc_grid.h"
+#include "edf/walk_trail.h"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <emmintrin.h>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -26,19 +30,34 @@ constexpr std::int32_t kEnemyRelation=2,kMaxTeam=64;
 
 struct Point { const void* object; std::int32_t team; float aim[3]; };
 
+// The registry's nodes with their targets and objects as the last walk met them (edf/walk_trail.h): one for all of the
+// game thread's walks, which follow the same list.
+using Trail=edf::WalkTrail<3>;
+// What the walks below read of the element some way on: the node, the target's bytes, the object's death and side.
+inline void FetchAhead(const Trail& trail,std::uint64_t n) noexcept {
+    trail.Ahead(static_cast<std::size_t>(n),[](const Trail::Row& row) noexcept {
+        edf::Fetch(row.link[0]);
+        edf::Fetch(row.link[1]);edf::Fetch(row.link[1],kTargetLockable);
+        edf::Fetch(row.link[2],edf::kDead);edf::Fetch(row.link[2],edf::kTeam);
+    });
+}
+
 // f(object, team, aim) for each valid, lockable lock point on the circular list at `head` whose object is alive, is not
 // `self`, and whose team is in the table and, with a `relation` (the side's row of the team table), an enemy of the
 // side (null: any team), its aim finite; in list order. At most `nodes` nodes: the registry's own count (its +0x10), so
 // a list that does not close on its head still ends. The returned count includes the node where the visitor sets *stop.
+// `trail`: the game thread's walks only.
 template<class F> inline std::uint64_t WalkTeams(const unsigned char* head,const std::int32_t* relation,const void* self,F&& f,
-                                                 std::uint64_t nodes=~0ull,const bool* stop=nullptr) noexcept {
+                                                 std::uint64_t nodes=~0ull,const bool* stop=nullptr,Trail* trail=nullptr) noexcept {
     using edf::At;
     std::uint64_t n=0;
     for(auto node=At<const unsigned char*>(head,0);node!=head && n<nodes;node=At<const unsigned char*>(node,0),++n) {
+        if(trail)FetchAhead(*trail,n);
         const auto target=At<const unsigned char*>(node,kNodeTarget);
-        if(!target || target[0]!=0 || !target[kTargetValid] || !target[kTargetLockable])continue;
-        const auto object=At<const unsigned char*>(target,kTargetObject);
-        if(!object || object==self || object[edf::kDead])continue;
+        const auto object=target && target[0]==0 ? At<const unsigned char*>(target,kTargetObject) : nullptr;
+        if(trail)trail->Met(static_cast<std::size_t>(n),{{node,target,object}});
+        if(!object || !target[kTargetValid] || !target[kTargetLockable])continue;
+        if(object==self || object[edf::kDead])continue;
         const auto other=At<std::int32_t>(object,edf::kTeam);
         if(other<0 || other>=kMaxTeam || (relation && relation[other]!=kEnemyRelation))continue;
         const float* a=reinterpret_cast<const float*>(target+kTargetAim);
@@ -57,11 +76,11 @@ template<class F> inline std::uint64_t Walk(const unsigned char* head,const std:
 // The walk with no `self`, copied: what every seat of the side starts from this frame (with no `relation`: every
 // team's points). Returns the nodes walked.
 inline std::uint64_t Collect(const unsigned char* head,const std::int32_t* relation,std::vector<Point>& out,
-                             std::uint64_t nodes=~0ull) {
+                             std::uint64_t nodes=~0ull,Trail* trail=nullptr) {
     out.clear();
     return WalkTeams(head,relation,nullptr,[&](const void* object,std::int32_t team,const float* aim) {
         Point p{object,team,{}};std::memcpy(p.aim,aim,12);out.push_back(p);
-    },nodes);
+    },nodes,nullptr,trail);
 }
 
 // The copy as `self`'s walk would give it: without `self`, and without one that has died since the copy was taken.
@@ -213,18 +232,85 @@ template<class Usable> inline Pick NearestPacked(const std::vector<Point>& point
 // One instance per side, used on the simulation thread. A failed registry read
 // must never publish the last step's points or suppress the next attempt.
 struct StepPoints {
+    static constexpr float kGridCell=16.0f,kMaxRootOffset=8.0f;
     const void* scene=nullptr;
     std::uint32_t count=0,mission=0;
-    bool ok=false,packed=false,watched=false;
+    bool ok=false,packed=false,watched=false,gridded=false;
+    float gridPad=0.0f;
     std::vector<Point> points;
     std::vector<Four> blocks;
+    std::vector<float> gridCoords;
+    npc::grid::Grid grid;
 
+    void Invalidate() noexcept { ok=packed=watched=gridded=false; }
     void EnsurePacked() {
         if(!packed && ok){Pack(points,blocks);packed=true;}
     }
+    // Lazy xz spatial index built on the first local-box query of a step.
+    // Objects whose root is non-finite or farther than kMaxRootOffset horizontally from their aim point
+    // are mapped to NaN so npc::grid::Grid keeps them in `apart` (visited by every box query).
+    template<class RootOf> void EnsureGrid(RootOf&& rootOf) {
+        if(gridded || !ok)return;
+        float maxOff=0.0f;
+        const int n=static_cast<int>(points.size());
+        gridCoords.resize(static_cast<std::size_t>(n)*3);
+        const float qnan=std::numeric_limits<float>::quiet_NaN();
+        for(int i=0;i<n;++i) {
+            const Point& p=points[static_cast<std::size_t>(i)];
+            float root[3]{};
+            const bool okRoot=rootOf(p.object,root) && std::isfinite(root[0]+root[1]+root[2]);
+            const float ox=okRoot ? std::fabs(root[0]-p.aim[0]) : kMaxRootOffset+1.0f;
+            const float oz=okRoot ? std::fabs(root[2]-p.aim[2]) : kMaxRootOffset+1.0f;
+            const float off=ox>oz ? ox : oz;
+            float* const dst=gridCoords.data()+static_cast<std::size_t>(i)*3;
+            if(okRoot && off<=kMaxRootOffset) {
+                if(off>maxOff)maxOff=off;
+                dst[0]=p.aim[0];dst[1]=p.aim[1];dst[2]=p.aim[2];
+            } else {
+                dst[0]=qnan;dst[1]=0.0f;dst[2]=qnan;
+            }
+        }
+        grid.Build(n,[this](int i) noexcept { return gridCoords.data()+static_cast<std::size_t>(i)*3; },kGridCell);
+        gridPad=maxOff+1.0f;   // +1m safety margin for intra-step movement
+        gridded=true;
+    }
+    // Visits every point whose root-to-aim segment can overlap [x0, x1] x [z0, z1], in exact registry order.
+    template<class RootOf,class F>
+    void VisitBox(const void* self,float x0,float z0,float x1,float z1,RootOf&& rootOf,F&& f,const bool* stop=nullptr) {
+        if(points.size()<32) {
+            for(const Point& p:points) {
+                if(stop && *stop)break;
+                if(p.object==self || static_cast<const unsigned char*>(p.object)[edf::kDead])continue;
+                f(p.object,p.aim);
+            }
+            return;
+        }
+        EnsureGrid(static_cast<RootOf&&>(rootOf));
+        int smallBuf[128];
+        int smallN=0;
+        std::vector<int> overflow;
+        const float pad=gridPad;
+        grid.Box(x0-pad,z0-pad,x1+pad,z1+pad,[&](int i) {
+            if(overflow.empty() && smallN<128)smallBuf[smallN++]=i;
+            else {
+                if(overflow.empty())overflow.assign(smallBuf,smallBuf+smallN);
+                overflow.push_back(i);
+            }
+        });
+        int* const begin=overflow.empty() ? smallBuf : overflow.data();
+        const int total=overflow.empty() ? smallN : static_cast<int>(overflow.size());
+        std::sort(begin,begin+total);
+        for(int k=0;k<total;++k) {
+            if(stop && *stop)break;
+            const Point& p=points[static_cast<std::size_t>(begin[k])];
+            if(p.object==self || static_cast<const unsigned char*>(p.object)[edf::kDead])continue;
+            f(p.object,p.aim);
+        }
+    }
     template<class Read> void Refresh(const void* world,std::uint32_t step,std::uint32_t epoch,Read&& read) noexcept {
         if(ok && scene==world && count==step && mission==epoch)return;
-        ok=packed=watched=false;
+        Invalidate();
+        gridPad=0.0f;
         points.clear();
         if(!world || !read(points)){points.clear();return;}
         scene=world;count=step;mission=epoch;ok=true;

@@ -139,13 +139,14 @@ std::vector<Bind> Binds() {
         kDread,kDread,kDread,kDread,kDread,kDread,
         kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,
         kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,
-        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kVehicles};
+        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kVehicles,kMech};
     for(int i=0;i<kb::kSlotCount;++i)b.push_back({Narrow(kb::kSlots[i].ini),kb::CodeOfVk(kb::kSlots[i].defaultVk),ctx[i],kb::kSlots[i].page});
     return b;
 }
 // Two actions on one key where both are read (as the defaults ship). Each one is a known overlap: the user's 「好多重叠」
 // (docs/feedback/feedback-2026-10-25-keybinds.md) waits on §3.3, or the two are meant to go together. A new pair fails here.
 const char* const kKnown[]={
+    "FirstPersonKey|NixMeleeKey",   // V: in a Nix the swing takes the press (src/firstperson.cpp KeyTaken)
     // the common page's Shotcut T and RideRescue E against the plugins' (plan §3.3, the user 2026-10-26: the secondary switch keeps
     // T; the Dreadnought's strafe keeps Q / E)
     "stock Shotcut|VehicleSecondarySwitchKey",
@@ -307,9 +308,10 @@ void Store() {
         auto* st=saved.data();
         *kb::SlotPtr(st,0,0,kb::kMarkerAction[0])=kb::MarkerOf(0x8A,kb::StepsOf(kb::Owner::crew));
         kb::WriteSynced(st,0,0x89,kb::CodeOfVk('K'));
-        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot&){return 'O';})==1 &&
-              kb::SlotVk(st,0x89)=='K' && kb::SlotVk(st,0x8A)=='O' && kb::SlotAt(13,9)==kb::SlotOf(0x8A),
-              "only seed the new canopy audio row on an existing save");
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot&){return 'O';})==2 &&
+              kb::SlotVk(st,0x89)=='K' && kb::SlotVk(st,0x8A)=='O' && kb::SlotAt(13,9)==kb::SlotOf(0x8A) &&
+              kb::SlotVk(st,0x8B)=='O' && kb::SlotAt(15,6)==kb::SlotOf(0x8B),
+              "only seed the canopy audio and the Nix melee rows on an existing save");
         kb::WriteSynced(st,0,0x8A,kb::kNoAssign);
         Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot&){return 'O';})==0 && !kb::SlotVk(st,0x8A),
               "an explicitly unassigned canopy key stays unassigned");
@@ -349,7 +351,7 @@ void Store() {
         kb::WriteSynced(st,0,0x72,kb::kMouseM);
         kb::WriteSynced(st,0,0x3E,kb::kMouseM);
         kb::WriteSynced(st,0,0x5E,kb::CodeOfVk('P'));
-        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==8 &&
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==9 && kb::SlotVk(st,0x8B)==0x56 &&
               kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x89)=='P' && kb::SlotVk(st,0x8A)==0 && kb::SlotVk(st,0x5E)=='P',
               "seed camera and fuze keys; keep the moved seat binding");
         Check(!kb::SlotOf(0x82) && kb::SlotVk(st,0x82)==0x20 && kb::SlotVk(st,kb::kMechJumpAction)==0x04,

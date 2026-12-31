@@ -15,7 +15,9 @@
 #include "booster.h"
 #include "netprobe.h"
 #include "shield.h"
+#include "bullet_candidates.h"
 #include "sidecar.h"
+#include "native_body_math.h"
 #include "vehicle_empty_weapon.h"
 
 namespace crew {
@@ -204,12 +206,18 @@ bool Candidate(void* collector,std::uint32_t body,const void** owner,const void*
     return true;
 }
 
+// The session as the sweep's facts have it, or read now.
+bool OnlineNow() noexcept {
+    const auto* f=bulletcandidates::Current();
+    return f ? f->session : InSession();
+}
+
 // online_authority.h SparesRide for this candidate: the bullet's owner a player of this machine, the candidate the vehicle
 // they ride (human +0x1548, the ride's weak object: boarding.cpp). Offline keeps the stock fast path without looking up
 // the candidate. The owner's fields are read only once the candidate is that pointer.
 constexpr std::size_t kHumanVehicle=0x1548;
 bool SparesOwnRide(void* collector,std::uint32_t body) noexcept {
-    if(!InSession())return false;
+    if(!OnlineNow())return false;
     const void* owner=nullptr;
     const void* target=nullptr;
     if(!Candidate(collector,body,&owner,&target) || !owner || !target)return false;
@@ -253,12 +261,17 @@ void __fastcall AddBodyHook(void* collector,std::uint32_t body) {
         if(skip)return;
     }
     // A Dreadnought's round at its own hull (hulls).
-    bool spare=false;
-    __try { spare=SparesHull(collector,body); } __except(FaultLog("BULLET own hull",GetExceptionInformation())) { spare=false; }
-    if(spare)return;
+    if(hullsOn.load(std::memory_order_relaxed)) {
+        bool spare=false;
+        __try { spare=SparesHull(collector,body); } __except(FaultLog("BULLET own hull",GetExceptionInformation())) { spare=false; }
+        if(spare)return;
+    }
     // A round a player of this machine fired from their vehicle, named theirs online (online_authority.h SparesRide).
-    __try { spare=SparesOwnRide(collector,body); } __except(FaultLog("BULLET own ride",GetExceptionInformation())) { spare=false; }
-    if(spare)return;
+    if(OnlineNow()) {
+        bool spare=false;
+        __try { spare=SparesOwnRide(collector,body); } __except(FaultLog("BULLET own ride",GetExceptionInformation())) { spare=false; }
+        if(spare)return;
+    }
     bool pass=false;
     // Only while something can be passed: a plugin jet flown (Publish) or a passenger in a sidecar (sidecar.cpp, kept
     // by who boards and leaves). Every other round keeps the stock path, with no body lookup and no lock.
@@ -421,7 +434,8 @@ bool InstallBulletPass() noexcept {
            Matches(kBodyObject+11,kBodyObjectSig2,sizeof(kBodyObjectSig2)) && *passSlot) {
             void* const was=*passSlot;
             if(was!=image+kAddBody)Log("BULLET addBody chaining onto %p (another plugin)",was);
-            nextAddBody=reinterpret_cast<AddBodyFn>(was);
+            auto* const fast=(was==image+kAddBody) ? BulletCollectorFastPath() : nullptr;
+            nextAddBody=fast ? fast : reinterpret_cast<AddBodyFn>(was);
             passOk=PatchVtableSlot(passSlot,was,reinterpret_cast<void*>(&AddBodyHook));
         }
     } __except(FaultLog("BULLET pass install",GetExceptionInformation())){passOk=false;}

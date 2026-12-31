@@ -3,6 +3,7 @@
 // 挂接与复位由游戏线程执行。原生查询任务还可计算战舰地面采样，worker 只读物理世界，写独立结果。
 // 回调的串行性由 Havok 的世界级任务（单实例）保证，见 docs/re/havok-mt-re.md §1、§3、§11。
 #include "havok_mt.h"
+#include "step_ab_wait.h"
 #include "creep_probe.h"
 #include "object_update_mt.h"
 #include "edf/step_prefetch.h"
@@ -49,6 +50,8 @@ struct WorldCost {
     std::atomic<long long> ticks{0};
 };
 WorldCost worldCost[kWorldTaskCount];
+// Period reports drain worldCost independently of physics step boundaries.
+std::atomic<long long> postSolveTicks{0};
 
 template<std::size_t I>
 std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept {
@@ -65,6 +68,7 @@ std::uintptr_t WorldTaskProbe(void* task,void* input,void* a3,void* a4) noexcept
         QueryPerformanceCounter(&end);
         auto& cost=worldCost[I];
         cost.ticks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
+        if constexpr(I==2)postSolveTicks.fetch_add(end.QuadPart-start.QuadPart,std::memory_order_relaxed);
         if(GetCurrentThreadId()!=gameThread.load(std::memory_order_relaxed))
             cost.workers.fetch_add(1,std::memory_order_relaxed);
         cost.samples.fetch_add(1,std::memory_order_relaxed);
@@ -287,9 +291,98 @@ void Restore(const CallSite& s) noexcept {
 }
 }  // namespace
 
+namespace rowbatch {
+constexpr unsigned kSystem=0x20B2958,kBatch=0x11A7AC0,kWorldVt=0x18BC9C0;
+bool supported=false;
+bool Supported() noexcept {
+    return solvepairs::MatchesBody(0x11A7AC0,0x11A7EDE,0xB2536397B71BB889ull) &&
+           solvepairs::MatchesBody(0x16080B0,0x1608360,0x5F58A55EBFF6B16Full) &&
+           solvepairs::MatchesBody(0x11A7EE0,0x11A7F1E,0x2502E1387D6D933Eull) &&
+           solvepairs::MatchesBody(0x11A7F25,0x11A7FF7,0x7F7DC120B5E965D4ull);
+}
+struct Pool {
+    unsigned char* physics;
+    const unsigned char* world;
+    unsigned workers;
+};
+Pool Attached() noexcept {
+    if(!supported || !usePool || !Cfg().enabled || !Cfg().havokMultithread)return {};
+    auto* const physics=At<unsigned char*>(image,kSystem);
+    if(!physics)return {};
+    const auto* const owner=At<const unsigned char*>(physics,0x68);
+    if(!owner || At<void*>(owner,0x20)!=image+kWorldVt)return {};
+    StepView step{};
+    unsigned char* pool=nullptr;
+    unsigned char* queue=nullptr;
+    if(!ReadStep(At<unsigned char*>(image,kHolderGlobal),step,pool,queue) || !step.vtables || !step.processing ||
+       step.attached!=step.queueAddr || step.closed || step.threads<=0)return {};
+    return {physics,owner+0x20,static_cast<unsigned>(step.threads)};
+}
+
+using Function=void(*)(void*,unsigned) noexcept;
+// The graph gets entry+8 but calls slot 1 on the entry itself for type 9.
+// The native builder owns the bytes preceding the callback, including +18..2F.
+struct alignas(16) Row {
+    const void* table;
+    unsigned short type;
+    unsigned char privateFields[38];
+    Function fn;
+    void* context;
+    unsigned row,mxcsr;
+    DWORD thread;
+    unsigned completed;
+    unsigned char tail[32];
+};
+static_assert(sizeof(Row)==0x70 && offsetof(Row,type)==8 && offsetof(Row,fn)==0x30);
+void __fastcall Execute(Row* row,void*) noexcept {
+    const auto saved=_mm_getcsr();
+    _mm_setcsr(row->mxcsr);
+    row->fn(row->context,row->row);
+    row->thread=GetCurrentThreadId();
+    row->completed=1;
+    _mm_setcsr(saved);
+}
+using RunBatch=void(*)(unsigned char*,Row*,unsigned);
+void Prepare(Function fn,void* context,Row* rows,unsigned n) noexcept {
+    static void* const table[]={nullptr,reinterpret_cast<void*>(&Execute)};
+    const unsigned fp=_mm_getcsr();
+    for(unsigned i=0;i<n;++i) {
+        auto& row=rows[i];
+        row.table=table;row.type=9;row.fn=fn;row.context=context;row.row=i;row.mxcsr=fp;
+    }
+}
+
+void Dispatch(unsigned char* physics,Row* rows,unsigned n) noexcept {
+    reinterpret_cast<RunBatch>(image+kBatch)(physics+0x10,rows,n);
+}
+} // namespace rowbatch
+
+unsigned HavokRowWorkers() noexcept { return rowbatch::Attached().workers; }
+bool RunHavokRows(rowbatch::Function fn,void* context,unsigned rows,unsigned* workerRows) noexcept {
+    if(workerRows)*workerRows=0;
+    const auto pool=rowbatch::Attached();
+    if(!pool.workers || !fn || rows>16)return false;
+    if(!rows)return true;
+    rowbatch::Row entries[16]{};
+    unsigned workers=0;
+    rowbatch::Prepare(fn,context,entries,rows);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(pool.physics,entries,rows);
+    }
+    const auto caller=GetCurrentThreadId();
+    bool ok=true;
+    for(unsigned i=0;i<rows;++i) {
+        if(!entries[i].completed)ok=false;
+        else workers+=entries[i].thread!=caller;
+    }
+    if(workerRows)*workerRows=workers;
+    return ok;
+}
+
 namespace terrainbatch {
 using namespace landship::terrain;
-constexpr unsigned kSystem=0x20B2958,kBatch=0x11A7AC0,kWorldVt=0x18BC9C0;
+using rowbatch::kWorldVt;
 constexpr unsigned kTasks=kPoints/kColumns;
 bool enabled=false,failed=false;
 struct Totals {
@@ -298,81 +391,55 @@ struct Totals {
 } totals{};
 unsigned sequence=0;
 
-// 0x11A7AC0 fills +18..2F of each 0x70-byte entry, then gives
-// entry+8 to the synchronous graph. Type 9 calls slot 1 on the entry
-// itself (0x16082AD). Nothing here owns a game object or a collector.
-struct alignas(16) Row {
-    const void* table;
-    unsigned short type;
-    unsigned char privateFields[38];
+struct Context {
     Sample* samples;
     unsigned char* physics;
     const unsigned char* world;
-    unsigned mxcsr;
-    DWORD thread;
-    unsigned completed;
-    unsigned char tail[28];
+    unsigned status[kTasks];
 };
-static_assert(sizeof(Row)==0x70 && offsetof(Row,type)==8 && offsetof(Row,samples)==0x30);
-void __fastcall Execute(Row* row,void*) noexcept {
-    const auto saved=_mm_getcsr();
-    _mm_setcsr(row->mxcsr);
+void Execute(void* context,unsigned row) noexcept {
+    auto& c=*static_cast<Context*>(context);
     __try {
         for(unsigned i=0;i<kColumns;++i) {
-            auto& s=row->samples[i];
-            s.hit=Ground(image,row->physics,row->world,s.x,s.y,s.z,s.height);
+            auto& s=c.samples[row*kColumns+i];
+            s.hit=Ground(image,c.physics,c.world,s.x,s.y,s.z,s.height);
         }
-        row->thread=GetCurrentThreadId();
-        row->completed=1;
-    } __except(EXCEPTION_EXECUTE_HANDLER) { row->completed=2; }
-    _mm_setcsr(saved);
+        c.status[row]=1;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { c.status[row]=2; }
 }
 bool Supported() noexcept {
-    return solvepairs::MatchesBody(0x11A7AC0,0x11A7EDE,0xB2536397B71BB889ull) &&
-           solvepairs::MatchesBody(0x16080B0,0x1608360,0x5F58A55EBFF6B16Full) &&
-           solvepairs::MatchesBody(0x11A7EE0,0x11A7F1E,0x2502E1387D6D933Eull) &&
-           solvepairs::MatchesBody(0x11A7F25,0x11A7FF7,0x7F7DC120B5E965D4ull) &&
-           solvepairs::MatchesBody(0xE4D160,0xE4D252,0x8A0E99CB9593221Full) &&
+    return solvepairs::MatchesBody(0xE4D160,0xE4D252,0x8A0E99CB9593221Full) &&
            At<void*>(image,kWorldVt+0x1B0)==image+0xE4D160 &&
            At<void*>(image,kCollector+0x10)==image+landship::terrain::kReset && At<void*>(image,kCollector+0x20)==image+0x208850;
 }
-using RunBatch=void(*)(unsigned char*,Row*,unsigned);
 bool Run(const void* system,Sample* samples,unsigned count) noexcept {
-    if(!enabled || failed || !usePool || !samples || count!=kPoints || !system ||
-       !Cfg().enabled || !Cfg().havokMultithread || !Cfg().objectUpdateMT)return false;
-    auto* const physics=At<unsigned char*>(image,kSystem);
-    if(system!=physics)return false;
-    const auto* const owner=At<const unsigned char*>(physics,0x68);
-    if(!owner || At<void*>(owner,0x20)!=image+kWorldVt)return false;
-    const auto* const world=owner+0x20;
-    StepView step{};
-    unsigned char* pool=nullptr;
-    unsigned char* queue=nullptr;
-    if(!ReadStep(At<unsigned char*>(image,kHolderGlobal),step,pool,queue) || !step.vtables || !step.processing ||
-       step.attached!=step.queueAddr || step.closed || step.threads<=0 || !PrepareTerrainQueries())return false;
-    static void* const table[]={nullptr,reinterpret_cast<void*>(&Execute)};
-    Row rows[kTasks]{};
-    const unsigned fp=_mm_getcsr();
-    for(unsigned i=0;i<kTasks;++i) {
-        auto& row=rows[i];
-        row.table=table;row.type=9;row.samples=samples+i*kColumns;
-        row.physics=physics;row.world=world;row.mxcsr=fp;
-    }
+    if(!enabled || failed || !samples || count!=kPoints || !system || !Cfg().objectUpdateMT)return false;
+    const auto pool=rowbatch::Attached();
+    auto* const physics=pool.physics;
+    const auto* const world=pool.world;
+    if(system!=physics || !PrepareTerrainQueries())return false;
+    Context context{samples,physics,world,{}};
+    rowbatch::Row rows[kTasks]{};
+    rowbatch::Prepare(Execute,&context,rows,kTasks);
     const bool measure=Cfg().debug && Cfg().perfProbe;
     const bool compare=Cfg().debug && (Cfg().perfProbe>=2 || (++sequence&63)==1);
     LARGE_INTEGER t{},u{};
     if(measure)QueryPerformanceCounter(&t);
-    reinterpret_cast<RunBatch>(image+kBatch)(physics+0x10,rows,kTasks);
+    {
+        const stepab::Blocked waiting;
+        rowbatch::Dispatch(physics,rows,kTasks);
+    }
     if(measure)QueryPerformanceCounter(&u);
     const auto caller=GetCurrentThreadId();
-    for(const auto& row:rows) {
-        if(row.completed!=1) {
+    for(unsigned i=0;i<kTasks;++i) {
+        const auto status=context.status[i];
+        if(status!=1) {
             failed=true;
             ++totals.faults;
-            Log("HAVOKMT terrain row incomplete, serial fallback (status=%u)",row.completed);
+            Log("HAVOKMT terrain row incomplete, serial fallback (status=%u)",status);
             return false;
         }
-        totals.workers+=row.thread!=caller;
+        totals.workers+=rows[i].thread!=caller;
     }
     ++totals.batches;
     totals.parallel+=u.QuadPart-t.QuadPart;
@@ -408,6 +475,12 @@ void Report(double tickMs) noexcept {
 extern "C" __declspec(dllexport) bool __cdecl EDF6VehicleCrew_LandshipGroundV1(
     const void* system,landship::terrain::Sample* samples,unsigned count) noexcept {
     return terrainbatch::Run(system,samples,count);
+}
+
+bool PostSolveTicks(long long& ticks) noexcept {
+    if(!probeOn || !timeWorldTasks.load(std::memory_order_relaxed))return false;
+    ticks=postSolveTicks.load(std::memory_order_relaxed);
+    return true;
 }
 
 // Report from the game thread outside the native graph. These totals
@@ -455,7 +528,8 @@ bool InstallHavokMultithread() noexcept {
     if(Cfg().debug)InstallProbe();
     solvepairs::Install();
     hitlists::Install();
-    terrainbatch::enabled=terrainbatch::Supported();
+    rowbatch::supported=rowbatch::Supported();
+    terrainbatch::enabled=rowbatch::supported && terrainbatch::Supported();
     Log("HAVOKMT terrain query batch supported=%d",terrainbatch::enabled);
     return true;
 }

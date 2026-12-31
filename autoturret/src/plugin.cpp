@@ -149,7 +149,8 @@ void RefreshWorld() noexcept {
     const unsigned char* head=nullptr;
     std::uint64_t nodes=0;
     if(!edf::LockList(image,head,nodes))return;
-    diag.registry+=static_cast<unsigned>(enemypoints::Collect(head,nullptr,worldPoints,nodes));
+    static enemypoints::Trail trail;   // this plugin's own walk of the registry
+    diag.registry+=static_cast<unsigned>(enemypoints::Collect(head,nullptr,worldPoints,nodes,&trail));
     if(worldEnemies.size()<worldPoints.size())worldEnemies.resize((std::max)(worldEnemies.size()*2,worldPoints.size()));
     for(const enemypoints::Point& p:worldPoints) {
         Enemy& e=worldEnemies[static_cast<std::size_t>(worldCount)];

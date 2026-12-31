@@ -272,7 +272,7 @@ inline void GridPoint(int i,int n,float spacing,float* across,float* along) noex
     *along=(static_cast<float>(row)-static_cast<float>(rows-1)*0.5f)*spacing;
 }
 
-// The record numbers (docs/streamworld-objects-re.md §2): `local` is what 0x1169B0 is given (the fragment's own
+// The record numbers (docs/re/streamworld-objects-re.md §2): `local` is what 0x1169B0 is given (the fragment's own
 // index: at or past the map's record count, so no stock lookup by record finds it); `external` goes to cinfo +0x58 -> MapObject +0x1A8 (0xEC160's hkai
 // obstacle lookup misses it: never a stock record number).
 constexpr std::uint32_t kExternalFlag=0x40000000u;
@@ -442,7 +442,7 @@ inline void StemNames(const char* stem,Part& p,bool lod=true) noexcept {
 }
 
 // The names of part k of a model of several, `<stem>_sK`:
-// the same suffixes, no LOD (the far group draws the building from afar; docs/streamworld-buildings.md).
+// the same suffixes, no LOD (the far group draws the building from afar; docs/notes/streamworld-buildings.md).
 inline void PartNames(const char* stem,int k,Part& p) noexcept {
     char name[kStemMax+8];
     std::snprintf(name,sizeof name,"%s_s%d",stem,k);

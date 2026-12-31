@@ -434,9 +434,10 @@ bool PrepareSources(Stream& s) noexcept {
     if(s.preparing)return false;
     // Validate the entire physical roster before stopping the first battery.
     for(auto& p:s.guns)if(p.batteryHeld && !PreflightPreparation(p)){s.faulted=true;return false;}
-    s.preparing=true;
-    __try {for(auto& p:s.guns)if(p.batteryHeld && !PrepareOne(p)){s.faulted=true;return false;}return true;}
+    bool done=false;s.preparing=true;
+    __try {for(auto& p:s.guns)if(p.batteryHeld && !PrepareOne(p)){s.faulted=true;__leave;}done=true;}
     __finally {s.preparing=false;}
+    return done;
 }
 bool PreparedBeam(const void* bullet,Stream** owner=nullptr) noexcept {
     for(auto& s:streams)if(s.rootHeld)for(auto& p:s.guns)for(unsigned i=0;i<p.prep.count;++i)

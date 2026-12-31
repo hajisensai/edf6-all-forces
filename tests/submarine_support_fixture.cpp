@@ -151,24 +151,16 @@ unsigned char* BoneRecord506(const unsigned char*,const wchar_t* name) noexcept 
 }
 void KeepPlayerViewProj(const void*,const float*) noexcept {}
 bool FriendInLine(const float*,const float*,const void*) noexcept {return false;}
-// The fixture has no device. Exercise the real follower gauge's ownership
-// interval with a recorder, including a map that hides the stock pass.
-namespace ui12 {
+namespace gauge {
 int hudStep=0;
 bool hidden=false;
-const void* activeContext=nullptr;
-void BeginHud(const void* context) noexcept {
-    CHECK(hudStep==(hidden ? 0 : 1));CHECK(!activeContext && context);
-    activeContext=context;hudStep=2;
-}
-void EndHud() noexcept {
-    CHECK(hudStep==3 && activeContext);activeContext=nullptr;hudStep=4;
-}
+const void* expectedContext=nullptr;
 }
 void HudDraw(const float*,void* context,const void*,const CarrierPanel*,int) noexcept {
-    CHECK(ui12::hudStep==2 && ui12::activeContext==context);ui12::hudStep=3;
+    CHECK(gauge::hudStep==(gauge::hidden ? 0 : 1) && gauge::expectedContext==context);
+    gauge::hudStep=2;
 }
-bool MapHidesStockHud(const void*) noexcept {return ui12::hidden;}
+bool MapHidesStockHud(const void*) noexcept {return gauge::hidden;}
 bool SubmitSubmarineDrone(const ObjRef&,const float*,const float*,const float*,const unsigned char*) noexcept {++submarine_fixture::droneLaunches;return false;}
 bool Body506MessageOk() noexcept {return true;}
 bool ReadNativeObjectId(const unsigned char* object,unsigned char* out) noexcept {
@@ -421,20 +413,22 @@ void TestPrepareFailuresAndIdentity() {
 }
 }
 namespace submarine_fixture {
-void __fastcall OriginalGauge(void*,void*,void*,void*,void*) {
-    CHECK(!crew::ui12::hidden && !crew::ui12::activeContext && crew::ui12::hudStep==0);
-    crew::ui12::hudStep=1;
+void __fastcall OriginalGauge(void*,void*,void*,void* context,void*) {
+    CHECK(!crew::gauge::hidden && crew::gauge::expectedContext==context && crew::gauge::hudStep==0);
+    crew::gauge::hudStep=1;
 }
 void TestGaugeInterval() {
     Reset();
     alignas(16) unsigned char hud[64]{};
     float projection[16]{};
     unsigned context=0;
+    crew::gauge::expectedContext=&context;
     for(bool hidden : {false,true,false}) {
-        crew::ui12::hidden=hidden;crew::ui12::hudStep=0;
+        crew::gauge::hidden=hidden;crew::gauge::hudStep=0;
         crew::GaugeHook(hud,projection,nullptr,&context,nullptr);
-        CHECK(crew::ui12::hudStep==4 && !crew::ui12::activeContext);
+        CHECK(crew::gauge::hudStep==2);
     }
+    crew::gauge::expectedContext=nullptr;
 }
 }
 int main() {

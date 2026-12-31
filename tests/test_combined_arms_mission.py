@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import combined_arms_mission as ca
 import gen
@@ -15,70 +15,24 @@ import steel_airfield
 
 
 class CombinedArmsMissionTest(unittest.TestCase):
-    def test_preview_native_passes_match_the_release(self):
-        import steel_preview as p
-        flags = ['NativeLayer12=1','NativeFXAA12=1','NativeAO12=1','NativeLighting12=1']
-        paths = {name:dict(native=1,fallback=0,proof=1,approved=1,generation=2)
-                 for name in ('alpha','history','filter','fxaa','shadow')}
-        proofs = {name:[dict(generation=2,bytes=16,changed=1)] for name in paths}
-        audit = dict(verified=True,problems=[],paths=paths,proofs=proofs)
-        receipt = dict(passes=audit,sha256='A',land_sha256='B')
-        info = dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,
-                    tested_config=[*p.DX12,*flags,'Debug=1','FrameRateCap=1','PerfCombat=1'])
-        self.assertEqual(p.tested_graphics(info),(*p.DX12,*flags))
-        for key in ('sha256','land_sha256'):
-            self.assertEqual(p.tested_graphics(dict(info,graphics_test=dict(receipt,**{key:'another'}))),p.DX12)
-        audit['verified'] = False
-        self.assertEqual(p.tested_graphics(info),p.DX12)
-        audit['verified'] = True
-        paths['history']['fallback']=1
-        proofs['shadow'][0]['generation']=1
-        paths['filter']['native']=0
-        self.assertEqual(p.tested_graphics(info),(*p.DX12,flags[1]))
-        proofs['fxaa'][0]['changed']=0
-        self.assertEqual(p.tested_graphics(info),p.DX12)
+    def test_preview_only_overrides_geographic_coordinates(self):
+        from types import SimpleNamespace
+        import steel_preview as preview
+        self.assertEqual(preview.settings(SimpleNamespace(earth=None)), ())
+        self.assertEqual(preview.settings(SimpleNamespace(earth=(35, 139))),
+                         ('EarthRange=1', 'EarthLatitude=35.000000000000', 'EarthLongitude=139.000000000000'))
+        with self.assertRaises(ValueError):
+            preview.settings(SimpleNamespace(earth=(91, 139)))
 
-    def test_present_requires_both_displays_from_the_delivered_pair(self):
-        import steel_preview as p
-        files = {p.PLUGINS[0]: 'a', p.PLUGINS[2]: 'b'}
-        def check(tank, infantry):
-            return p.verified_hud(dict(files=files, hud_layouts=dict(tank=tank, infantry=infantry)))
-        frames = [dict(visible=True, sha256=str(i), radar=290, armour=145, weapon=120, reticle=92)
-                  for i in range(3)]
-        tank = dict(layout='tank', verified=True, direct=True, problems=[], frames=frames, sha256='a',
-                    land_sha256='b', log_sha256='tank')
-        infantry = dict(tank, layout='infantry', log_sha256='infantry')
-        self.assertTrue(check(tank, infantry))
-        self.assertFalse(check(tank, tank))
-        for change in (dict(layout='tank'), dict(sha256='stale'), dict(land_sha256='stale'),
-                       dict(frames=[frames[0]]*3), dict(log_sha256='tank'), dict(direct=False),
-                       dict(frames=frames + [dict(visible=False)]),
-                       dict(frames=[dict(row, reticle=15) for row in frames])):
-            self.assertFalse(check(tank, dict(infantry, **change)))
-
-    def test_preview_checks_combined_release(self):
-        import steel_preview as p
-        states=['slots','air','advance','view']
-        flags=['NativeCompute12=1','NativeLeaf12=1','NativeMesh12=1','NativeFieldColor12=1','NativeCluster12=1']
-        deps=['NativeField12=1','NativeFieldShadow12=1','NativeFieldMulti12=1','NativePostShared12=1']
-        ready=dict(verified=True,problems=[])
-        compute=dict(ready,native_stages=list(states),fallback=0,mismatches=0)
-        foliage=dict(ready,paths={'billboard':dict(fallback=0,native=208)})
-        geometry=dict(field=dict(ready,last=dict(draws=2)),models=ready,colour=dict(ready,merged_reports=1))
-        clusters=dict(ready,complete=True,fallback=0)
-        receipt=dict(passes=ready,sha256='A',land_sha256='B',compute=compute,foliage=foliage,
-                     geometry=geometry,clusters=clusters)
-        info=dict(files={p.PLUGINS[0]:'A',p.PLUGINS[2]:'B'},graphics_test=receipt,verified_shared_depth=True,
-                  tested_config=[*p.DX12,*flags,*deps,'NativePlant12=1','PerfProbe=1'])
-        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*flags,*deps)))
-        compute['native_stages'].remove('air')
-        foliage['paths']['billboard']['fallback']=1
-        clusters['complete']=False
-        geometry['colour']['merged_reports']=0
-        self.assertEqual(set(p.tested_graphics(info)),set((*p.DX12,*deps)))
-        geometry['colour']['merged_reports']=1
-        info['verified_shared_depth']=False
-        self.assertFalse(set(p.tested_graphics(info)).intersection(flags))
+    def test_preview_menu_rejects_retired_choice_before_locating_the_game(self):
+        import steel_preview as preview
+        with patch('sys.argv', ['steel_preview.py', 'test.zip', '--menu']), \
+                patch('builtins.input', return_value='2'), patch('builtins.print'), \
+                patch('sys.stderr'), patch.object(preview.gamedir, 'find_or_dev') as locate:
+            with self.assertRaises(SystemExit) as refused:
+                preview.main()
+            self.assertEqual(refused.exception.code, 2)
+            locate.assert_not_called()
 
     def test_preview_only_places_checked_files_and_restores_after_error(self):
         import hashlib
@@ -88,20 +42,6 @@ class CombinedArmsMissionTest(unittest.TestCase):
         import zipfile
         import steel_preview as preview
         with tempfile.TemporaryDirectory() as temp, patch('drive.game_pids', return_value=[]):
-            tested = dict(tested_config=['Debug=1','FrameRateCap=999','NativeFieldShadow12=1',
-                                         *preview.DX12,'NativeRayPack12=1\nPerfProbe=2'])
-            self.assertEqual(preview.tested_graphics(tested), (*preview.DX12,'NativeFieldShadow12=1'))
-            shared = dict(tested_config=[*preview.DX12, 'NativeField12=1', 'NativeFieldShadow12=1',
-                                         'NativeFieldMulti12=1', 'NativePostShared12=1', 'NativeScars12=1'])
-            for value in (None, False, 1, 'true'):
-                guarded = preview.tested_graphics(dict(shared, verified_shared_depth=value))
-                self.assertIn('NativeField12=0',guarded)
-                self.assertIn('NativeFieldShadow12=0',guarded)
-                self.assertIn('NativeScars12=0',guarded)
-                self.assertNotIn('NativeField12=1',guarded)
-            self.assertIn('NativeField12=1',preview.tested_graphics(dict(shared, verified_shared_depth=True)))
-            with self.assertRaises(ValueError):
-                preview.tested_graphics({'tested_config':['NativePresent12=1']})
             game = Path(temp)
             (game/'EDF.dll').write_bytes(b'matched')
             mods = game/'Mods'
@@ -114,6 +54,7 @@ class CombinedArmsMissionTest(unittest.TestCase):
             files = {p:p.encode() for p in preview.PLUGINS}
             bundle = game/'test.zip'
             info = dict(version=1, engine=preview.digest(game/'EDF.dll'), tested_map=preview.digest(mods/preview.MAP),
+                        tested_config=['Debug=1', 'FrameRateCap=999'],
                         files={p:hashlib.sha256(data).hexdigest() for p,data in files.items()})
             with zipfile.ZipFile(bundle,'w') as z:
                 z.writestr('candidate.json', json.dumps(info))
@@ -121,11 +62,13 @@ class CombinedArmsMissionTest(unittest.TestCase):
                     z.writestr(name, data)
             meta, loaded = preview.archive_parts(bundle,game)
             self.assertEqual(files, loaded)
-            preview.prepare(mods,meta,loaded,preview.DX12)
+            preview.prepare(mods,meta,loaded,())
+            self.assertNotIn(preview.INI, loaded)
             with self.assertRaisesRegex(RuntimeError,'interrupted launch'):
                 with preview.session(str(game),loaded):
                     for rel,data in loaded.items():
                         self.assertEqual((mods/rel).read_bytes(),data)
+                    self.assertEqual((mods/preview.INI).read_bytes(), before[mods/preview.INI])
                     self.assertFalse((mods/'Plugins/EDF6Autopilot.dll').exists())
                     raise RuntimeError('interrupted launch')
             self.assertEqual(before, {p:p.read_bytes() for p in mods.rglob('*') if p.is_file()})
@@ -136,17 +79,18 @@ class CombinedArmsMissionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview.archive_parts(bundle,game)
 
-    def test_fixed_start_does_not_wait_through_battle(self):
+    def test_battle_sampled_at_once_when_not_busy(self):
+        import busy_gate
         import perfrun
-        for fixed in (True, False):
-            marks = {}
-            with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), \
-                    patch('perfrun.wait_quiet', return_value=180) as quiet, \
-                    patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
-                perfrun.sample('.', 12, 218, 0, 3, marks, fixed_start=fixed)
-            self.assertEqual(marks['quiet_wait'], 0 if fixed else 180)
-            self.assertEqual(quiet.call_count, 0 if fixed else 1)
-            self.assertIn('stop before sampling', marks['error'])
+        import tempfile
+        busy = busy_gate.Busy(60, sleep=lambda s: self.fail('waited on a machine with cores free'))
+        busy.feed(busy_gate.Load(1.0, 9000.0, 0.0))
+        marks = {}
+        with patch('drive.game_pids', return_value=[1]), patch('perfrun.time.sleep'), tempfile.TemporaryDirectory() as d, \
+                patch('perfrun.subprocess.Popen', side_effect=RuntimeError('stop before sampling')):
+            perfrun.sample(d, 12, 218, 0, 3, marks, started=Mock(pid=1), busy=busy)
+        self.assertIn('stop before sampling', marks['error'])
+        self.assertEqual(busy.waited, 0.0)
 
     def test_load_separates_game_from_machine(self):
         import tempfile
@@ -230,11 +174,11 @@ class CombinedArmsMissionTest(unittest.TestCase):
         import argparse
         from combined_bench import launch_surface, parse_surface
         expected = parse_surface('3840x2160x8')
-        source = '[00:00:00.050] PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active\n'
+        source = '[00:00:00.050] FLIP resolved 3840x2160 MSAA 8 to presentation buffer\n'
         swap = '[00:00:00.100] PERF RENDER swap chain 3840x2160 60/1 Hz, 2 buffers, samples 1\n'
         launch_surface(source+swap,expected)
         launch_surface(swap.replace('samples 1','samples 8'),expected)
-        for wrong in ('', swap, source, source.replace('samples=8','samples=4')+swap,
+        for wrong in ('', swap, source, source.replace('MSAA 8','MSAA 4')+swap,
                       (source+swap).replace('3840x2160','1920x1080'),source+swap.replace('2160','1080'),
                       source+swap+source.replace('3840','1920')):
             with self.assertRaises(RuntimeError):
@@ -250,8 +194,8 @@ class CombinedArmsMissionTest(unittest.TestCase):
         from combined_bench import summarize160, compare_msaa, compare_terrain
 
         with tempfile.TemporaryDirectory() as temp:
-            def make(samples):
-                out = Path(temp)/str(samples)
+            def make(samples, name=None):
+                out = Path(temp)/(name or str(samples))
                 out.mkdir()
                 run = dict(deployed=100, start_tod=86398, windows={'cpu': [125, 136]}, warm=25,
                            requested_s=11, requested_msaa=samples, ini=[f'PerfMsaa={samples}'], sha256='crew',
@@ -282,115 +226,61 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 log.write_text(source)
                 return out, run, log, source
 
+            # The middle reports are during stack collection, warm-up and a pause.
+            # A sequence gap there is fine, the same gap inside a clean span is not.
+            from combined_bench import summarize, summarize170
+            split, launch, raw, source = make(8, 'split')
+            launch['windows'] = dict(cpu=[125, 136], spans=[[125, 136], [145, 156]])
+            (split/'run.json').write_text(json.dumps(launch))
+            head = source[:source.index('[23:59:58.500]')]
+            first = source[source.index('[23:59:58.500]'):source.index('[00:00:00.000]')].rstrip()
+            def period(stamp, seq):
+                return (first.replace('23:59:58.500', stamp).replace('period=11', f'period={seq}') +
+                        f'\n[{stamp}] PERF90 frames=800 late=8 p50=5 p95=6 p99=7 max=9')
+            stamps = ['23:59:58.500', '00:00:03.500', '00:00:08.500', '00:00:13.500',
+                      '00:00:18.500', '00:00:23.500', '00:00:28.500']
+            reports = [period(t, k) for t, k in zip(stamps, [11, 12, 13, 14, 19, 20, 21])]
+            raw.write_text(head + '\n'.join(reports))
+            for summary in (summarize, summarize170, summarize160):
+                self.assertEqual(summary(split)['periods'], 4, summary.__name__)
+            self.assertTrue(summarize160(split)['valid'])
+            for budget in ('budget', 'budget170', 'budget160'):
+                rows = json.loads((split/f'{budget}.json').read_text())['windows']
+                self.assertEqual([r['end_s'] for r in rows], [30.5, 35.5, 50.5, 55.5])
+            raw.write_text(head + '\n'.join(reports).replace('period=21', 'period=22'))
+            self.assertIn('missing or duplicate interval', summarize160(split)['issues'])
+            raw.write_text(head + '\n'.join(reports[:4]))
+            self.assertIn('incomplete sample coverage', summarize160(split)['issues'])
+            # Even two adjacent reports cannot form a period across a short pause.
+            launch['windows']['spans'] = [[125, 132], [133, 136]]
+            (split/'run.json').write_text(json.dumps(launch))
+            for summary in (summarize, summarize170, summarize160):
+                self.assertEqual(summary(split)['periods'], 1, summary.__name__)
+
             dx, settings, logfile, text = make(1)
-            settings.update(requested_msaa=None, ini=['NativePresent12=1'])
+            settings.update(requested_msaa=None, ini=['FrameRateFlip=1'], expected_surface=[3840,2160,8])
             (dx/'run.json').write_text(json.dumps(settings))
+            text = text.replace('1 buffer(s), swap effect 0', '2 buffer(s), swap effect 4')
             text = text.replace('PERF MSAA requested=1 original=8 actual=1 quality=4294967295',
-                                'PRESENT12 direct 3840x2160 source_samples=8 format=28 status=00000000 active')
-            text += '\n[00:00:08.600] PRESENT12 direct frames=600 ring_waits=3'
+                                'FLIP resolved 3840x2160 MSAA 8 to presentation buffer')
             logfile.write_text(text)
             score = summarize160(dx)
-            self.assertTrue(score['native_present12'] and score['valid'])
+            self.assertTrue(score['valid'])
             self.assertEqual(score['surface'], (3840,2160,8))
             self.assertEqual(score['swap_surface'], (3840,2160,1))
             (dx/'run.json').write_text(json.dumps(dict(settings,measure_surface='3840x2160x8')))
             self.assertFalse(summarize160(dx)['valid'], 'explicit 4K request without device and viewport evidence')
             (dx/'run.json').write_text(json.dumps(settings))
-            for bad in (text.replace('frames=600 ring_waits=3','inactive'),
-                        text.replace('source_samples=8','source_samples=0'),
-                        text.replace('direct 3840','direct 1920'),
+            for bad in (text.replace('FLIP resolved', 'MISSING'),
+                        text.replace('MSAA 8', 'MSAA 0'),
+                        text.replace('resolved 3840', 'resolved 1920'),
                         text.replace('samples 1', 'samples 8'),
-                        text+'\n[00:00:08.590] PERF SURFACE refused reason=layout-or-world',
-                        text+'\n[00:00:08.600] PRESENT12 submission failed hr=887a0005'):
+                        text+'\n[00:00:08.590] PERF SURFACE refused reason=layout-or-world'):
                 logfile.write_text(bad)
                 self.assertFalse(summarize160(dx)['valid'])
-            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1'])))
-            start = '\n[00:00:01.000] RENDER DX12 post full frames=1 native=1 fallback=0 dispatches=15 scratch=1920x1080 fmt=10/10 status=active hr=00000000'
-            post = start.replace('frames=1 native=1', 'frames=600 native=600').replace('01.000', '07.000')
-            logfile.write_text(text + start + post)
-            observed = summarize160(dx)
-            self.assertTrue(observed['native_post12'] and observed['valid'])
-            self.assertEqual(observed['post12']['full']['native'],600)
-            for bad in ('', post.replace('native=600', 'native=5'), post.replace('dispatches=15', 'dispatches=1'),
-                        post.replace('hr=00000000', 'hr=80070057'),post + start,
-                        post.replace('native=600 fallback=0','native=599 fallback=1')):
-                logfile.write_text(text + bad)
-                self.assertFalse(summarize160(dx)['valid'])
-            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativePost12=1','NativePostShared12=1'])))
-            for counters, passed in [('1/1/4',True),('1/1/3',False),('0/1/4',False),('1/0/4',False)]:
-                logfile.write_text(text + start + ' direct=1/1/4' + post + ' direct=' + counters)
-                score = summarize160(dx)
-                self.assertEqual(score['valid'],passed)
-                self.assertEqual(score['post_shared_observed'],passed)
-            end = ' direct=1/1/0 draws=1 privateScratch=4 scratchBytes=53913600 extent=3840x2160'
-            rtv = post.replace('dispatches=15','dispatches=14')+end
-            plain = rtv.replace('post full','post plain').replace('dispatches=14','dispatches=0').replace(
-                '1920x1080','0x0').replace('privateScratch=4 scratchBytes=53913600','privateScratch=0 scratchBytes=0')
-            logfile.write_text(text+rtv+plain)
-            score = summarize160(dx)
-            self.assertTrue(score['valid'] and score['post_shared_observed'], score['issues'])
-            self.assertEqual(score['post12']['full']['scratch_bytes'],53913600)
-            self.assertEqual(score['post12']['plain']['dispatches'],0)
-            for bad in (rtv.replace('1/1/0','1/1/4'),rtv.replace('draws=1','draws=0'),
-                        rtv.replace('dispatches=14','dispatches=15'),rtv.replace('53913600','53913601'),
-                        rtv.replace('privateScratch=4','privateScratch=3'),rtv.replace('3840x2160','0x2160'),
-                        rtv+plain.replace('dispatches=0','dispatches=1')):
-                logfile.write_text(text+bad)
-                self.assertFalse(summarize160(dx)['valid'])
-            for setting, kind in [('NativeField12','native'), ('NativeFieldShadow12','shadow')]:
-                (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1',setting+'=1'])))
-                field = f'\n[00:00:01.060] FIELD12 {kind} attempts=3 submitted=2 fallback=1 totalDraws=128 totalIndices=393216 status=active'
-                logfile.write_text(text + field)
-                self.assertEqual(summarize160(dx)['field12'][kind]['submitted'],2)
-                self.assertTrue(summarize160(dx)['valid'])
-                full_field = text+field+' totalDirect=2 seenDraws=512 seenIndices=786432'
-                logfile.write_text(full_field)
-                self.assertEqual(summarize160(dx)['field12'][kind]['draw_share_pct'],25.0)
-                self.assertEqual(summarize160(dx)['field12'][kind]['index_share_pct'],50.0)
-                private = (full_field.replace('totalDirect=2','totalDirect=0')+
-                           ' pairedDepth=1 totalPaired=2 depthCopies=2 depthBytes=66355200 totalDepthBytes=132710400')
-                logfile.write_text(private)
-                result = summarize160(dx)
-                self.assertTrue(result['valid'])
-                self.assertEqual(result['field12'][kind]['depth_copy_bytes'],132710400)
-                for bad in ('totalDirect=1','totalPaired=3','totalDepthBytes=0','depthCopies=4','depthBytes=5'):
-                    logfile.write_text(private+' '+bad)
-                    self.assertFalse(summarize160(dx)['valid'])
-                for invalid in ('seenDraws=0', 'seenIndices=16', 'totalDirect=3'):
-                    logfile.write_text(full_field+' '+invalid)
-                    self.assertFalse(summarize160(dx)['valid'])
-                for bad in ('',field+field,field.replace('submitted=2','submitted=3'),field.replace('Draws=128','Draws=0')):
-                    logfile.write_text(text + bad)
-                    self.assertFalse(summarize160(dx)['valid'])
-            # A grouped model batch is native terrain evidence only when
-            # both independent numerators and their real denominators exist.
-            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1'],expected_surface=[11,22,8])))
+            (dx/'run.json').write_text(json.dumps(dict(settings,expected_surface=[11,22,8])))
             logfile.write_text(text)
             self.assertIn('measured render surface differs from the requested profile',summarize160(dx)['issues'])
-            active = dict(settings,ini=['NativePresent12=1','NativeField12=1','NativeFieldShadow12=1'],
-                          mesh12_mode='joint',mesh12_clip='1',mesh12_dense=True)
-            (dx/'run.json').write_text(json.dumps(active))
-            init = '\n[00:00:01.030] MESH12 installed=1 verified=1 proof=0 main=1 shadow=1 grouping=1/1 joint=1 clip=1 focus=0 dense=1'
-            sample = ('\n[00:00:01.040] MESH12 submitted pass=0 view=4 count=4 indices=20 field=1 model=3 '
-                      'directDepth=0 copiedDepth=1 cutouts=1 textures=1'
-                      '\n[00:00:01.060] MESH12 coverage pass=0 views=120 models=40 seenDraws=40 seenIndices=1000 '
-                      'accepted=3 batches=1 native=3 nativeIndices=15 replayed=0 refused=0 tests=0 exact=0 proof=0 '
-                      'fieldSeen=30 fieldIndices=400 fieldAccepted=1 fieldNative=1 fieldNativeIndices=5 '
-                      'mixed=1 mixedExact=0 fieldReplayed=0 cutouts=1 cutoutNative=1 cutoutExact=0 textures=1')
-            native = text+init+sample+sample.replace('pass=0','pass=3')
-            logfile.write_text(native)
-            result = summarize160(dx)
-            self.assertTrue(result['valid'],result['issues'])
-            self.assertEqual(result['mesh12']['passes']['3']['fieldNative'],1)
-            self.assertFalse(result['field12'])
-            for bad in (text, text+init+sample,native.replace('dense=1','dense=0'),
-                        native.replace('fieldNative=1','fieldNative=0'),native.replace('cutoutNative=1','cutoutNative=0'),
-                        native.replace('copiedDepth=1','copiedDepth=0')):
-                logfile.write_text(bad)
-                self.assertFalse(summarize160(dx)['valid'])
-            (dx/'run.json').write_text(json.dumps(dict(settings,ini=['NativePresent12=1','NativeFieldColor12=1'])))
-            logfile.write_text(text)
-            self.assertFalse(summarize160(dx)['valid'])
             import stage_steel_primer
             primer = {k:dict(source_sha256='a'*64,candidate_sha256='b'*64) for k in stage_steel_primer.FILES}
             logfile.write_text(text)
@@ -453,19 +343,6 @@ class CombinedArmsMissionTest(unittest.TestCase):
                 (ref/'run.json').write_text(json.dumps(dict(ref_settings,**change)))
                 with self.assertRaises(ValueError):
                     compare_terrain(dx,ref)
-            settings['ini'].append('NativeCloud12=1')
-            (dx/'run.json').write_text(json.dumps(settings))
-            first = '\n[00:00:02.510] GPUFX CLOUD12 view=0 frames=1 raster=1 failed=0 last=active'
-            group = '\n[00:00:07.511] GPUFX CLOUD12 view=0 frames=600 raster=600 failed=0 last=active'
-            logfile.write_text(text + first + group)
-            score = summarize160(dx)
-            self.assertTrue(score['valid'] and score['native_cloud12'])
-            self.assertEqual(score['cloud12']['raster'], 600)
-            for cloud in ('', first, group.replace('raster=600', 'raster=599'),
-                          group.replace('failed=0', 'failed=1'), first.replace('frames=1', 'frames=x') + group,
-                          first.replace('raster=1 failed=0', 'raster=0 failed=1') + group):
-                logfile.write_text(text + cloud)
-                self.assertFalse(summarize160(dx)['valid'])
             msaa8, _, _, _ = make(8)
             msaa4, run, log, src = make(4)
             score = summarize160(msaa4)

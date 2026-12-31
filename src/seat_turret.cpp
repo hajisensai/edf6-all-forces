@@ -17,7 +17,7 @@
 #include "layout.h"
 #include "memory.h"
 #include "npcai.h"
-#include "payload.h"
+#include "seat_turret_fire.h"
 #include "object_net_transport.h"
 #include "seat_net.h"
 #include "seat_turret_net.h"
@@ -255,7 +255,7 @@ void FrameLocked(unsigned char* v) noexcept {
     x->seen=now;x->lastMs=now;
     const bool runs=RunsUnmannedTurrets(v),autoOn=VehicleAutoTurretsOn(v);
     seat_turret_net::State out{};
-    unsigned fired=0;
+    unsigned attempted=0;
     for(int n=0;n<x->count;++n) {
         Turret& t=x->t[n];
         Aim want{};bool fire=false;
@@ -263,7 +263,7 @@ void FrameLocked(unsigned char* v) noexcept {
         if(!t.here && now-t.remoteAt<=seat_turret_net::kRemoteMs)want=t.remote;
         seat_turret::Swing(t.now,want,LimitsOf(*t.spec),dt,kOnAim);
         // Its own fire after the turn (HasShot: the muzzle's line as last built), once a seat.
-        if(fire && !(fired&(1u<<t.seat))){fired|=1u<<t.seat;UnmannedTurretsFire(v,t.seat);}
+        if(fire)seat_turret::FireOnce(v,t.seat,attempted);
         if(t.here && t.holder<static_cast<int>(seat_net::kMostHolders)) {
             out.trained|=static_cast<std::uint8_t>(1u<<n);
             out.holder[n]=static_cast<std::int16_t>(t.holder);out.yaw[n]=t.now.yaw;out.pitch[n]=t.now.pitch;
@@ -284,11 +284,11 @@ void Received(unsigned char* v,const void* block,std::size_t size) noexcept {
         AcquireSRWLockExclusive(&lock);
         __try {
             Vehicle* const x=Take(v,GameMs());
-            if(!x)return;
+            if(!x)__leave;
             auto* const gate=gates.For({x->ref.obj,x->ref.ctrl,0},[](const void* obj,const void* ctrl) noexcept {
                 return Readable(obj,kSelfCtrl+8) && ObjRef{obj,ctrl}.Is(obj);
             });
-            if(!gate || !gate->Admit(s.head,true,false,-1))return;
+            if(!gate || !gate->Admit(s.head,true,false,-1))__leave;
             const ULONGLONG now=GameMs();
             for(int n=0;n<kMostTurrets;++n) {
                 if(!(s.trained&(1u<<n)))continue;
@@ -346,7 +346,7 @@ void SeatTurretsPose(unsigned char* v) noexcept {
         AcquireSRWLockExclusive(&lock);
         __try {
             Vehicle* const x=Find(v);
-            if(!x || x->bones!=At<const void*>(v+kModelInst506,kInstBones506))return;   // the frame rigs it again first
+            if(!x || x->bones!=At<const void*>(v+kModelInst506,kInstBones506))__leave;   // the frame rigs it again first
             for(int n=0;n<x->count;++n) {
                 Turret& t=x->t[n];
                 float yaw[16],gun[16];

@@ -446,4 +446,15 @@ namespace crew {
 bool ProteusSearchTransparent(const void* visit,const void* stock) noexcept;
 // The hooks (target_grid.cpp), at load: false (logged) when the stock code is not as expected, nothing left patched.
 bool InstallTargetGrid() noexcept;
+bool TargetGridInstalled() noexcept;
+// One listener registered at load. Both callbacks run after the change under the manager lock.
+struct TeamSetListener {
+    void (*inserted)(void* row,void* object) noexcept;
+    void (*erased)(void* row,void* object) noexcept;
+};
+void SetTeamSetListener(const TeamSetListener&) noexcept;
+using ObjectUpdateFn=std::uintptr_t(__fastcall*)(void*,void*);
+using ObjectUpdateFilter=std::uintptr_t(*)(void*,void*,ObjectUpdateFn);
+// Only the owner of both update calls can route every slot-5 update.
+bool SetObjectUpdateFilter(ObjectUpdateFilter filter) noexcept;
 }

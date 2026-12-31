@@ -67,6 +67,7 @@
 #include "gun_punch_weapon.h"
 #include "stores.h"
 #include "memory.h"
+#include "edf/step_objects.h"
 #include "vecmath.h"
 #include "edf/weapon.h"
 #include "zw_ringgun.h"
@@ -157,6 +158,7 @@ struct Vehicle {
     float burstCalibre;                   // mm: the last report's
 };
 Vehicle vehicles[kVehicles]{};
+const void* keys[kVehicles]{};   // vehicles[i].ref.obj, packed: most lookups of a full table end in a miss
 // Each vehicle's past (vehicles[i]'s), for the speed of sound, 46 KB each: on the heap from the first engine heard,
 // not in the image (2.2 MB of .data committed for every player otherwise: tests/plugin_image_size_guard.py).
 LazyRows<engine::Trail,kVehicles> trails;
@@ -237,15 +239,14 @@ void Keep(unsigned char* cues,Saved& s,bool hold) noexcept {
     else GiveBack(cues,s);
 }
 // Preset `k` of the vehicle's car_base_se_table, nullptr past its end.
-unsigned char* PresetOf(unsigned char* v,int k) noexcept {
+void Presets(unsigned char* v,const int* which,Saved* saved,int count,bool hold) noexcept {
     const auto n=At<std::uint64_t>(v,kPresetCount);
     unsigned char* const base=At<unsigned char*>(v,kPresets);
-    if(static_cast<std::uint64_t>(k)>=n || n>64 || !Readable(base,n*kPresetSize))return nullptr;
-    return base+static_cast<std::size_t>(k)*kPresetSize;
-}
-void Presets(unsigned char* v,const int* which,Saved* saved,int count,bool hold) noexcept {
-    for(int i=0;i<count;++i)
-        if(unsigned char* const p=PresetOf(v,which[i]))Keep(p+kCues,saved[i],hold);
+    if(!n || n>64 || !Readable(base,n*kPresetSize))return;
+    for(int i=0;i<count;++i) {
+        const auto k=static_cast<std::uint64_t>(which[i]);
+        if(k<n)Keep(base+k*kPresetSize+kCues,saved[i],hold);
+    }
 }
 // A preset as the game makes them (0x7B3200 / 0x7B3EA0): a pitch and a volume a person could set.
 bool LooksLikePreset(const unsigned char* p) noexcept {
@@ -351,16 +352,18 @@ void Release(Vehicle& s,unsigned char* v) noexcept {
 void Forget(Vehicle& s) noexcept {
     CloseLoops(s);
     s=Vehicle{};
+    keys[&s-vehicles]=nullptr;
 }
-Vehicle* EntryFor(unsigned char* v,ULONGLONG ms,bool make) noexcept {
+Vehicle* EntryFor(unsigned char* v,bool make) noexcept {
     Vehicle* free=nullptr;
-    for(auto& s:vehicles) {
-        if(s.ref.Is(v))return &s;
-        if(!free && (!s.ref || ms-s.seen>kStaleMs))free=&s;
+    for(int i=0;i<kVehicles;++i) {
+        if(keys[i]==v && vehicles[i].ref.Is(v))return &vehicles[i];
+        if(!keys[i] && !free)free=&vehicles[i];
     }
     if(!free || !make)return nullptr;
     Forget(*free);
     free->ref=ObjRef::Of(v);
+    keys[free-vehicles]=v;
     free->ground=Ground(v);
     free->body=free->ground ? BodyOfVehicle(v) : Body::none;
     // The 403's machine gun turret and the Titan's second guns have their own move / stop pair after the main one's.
@@ -559,12 +562,17 @@ float Slew(unsigned char* v) noexcept {
     }
     return most>1.0f ? 1.0f : most;
 }
-void TurretStep(unsigned char* v,Vehicle& s) noexcept {
+void TurretStep(unsigned char* v,Vehicle& s,bool hasDist,float dist2) noexcept {
     const float vol=Volume(Cfg().vehicleTurretVolume);
     const bool mech=s.body==Body::mech;
     const bool ours=s.body!=Body::none && s.body!=Body::bike && vol>0.0f;
     if(mech)AimTable(v,s.aim,ours);
     else if(s.body!=Body::none && s.body!=Body::bike)Presets(v,kTurretPresets,s.turret,s.turrets,ours);
+    constexpr float kTurretCullSq=(kTurretHear+10.0f)*(kTurretHear+10.0f);
+    if(hasDist && dist2>kTurretCullSq && s.loop[kLoopTurret]<0 && !s.moving) {
+        s.slew=0.0f;
+        return;
+    }
     const float slew=ours ? Slew(v) : 0.0f;
     s.slew+=(slew-s.slew)*0.35f;   // a frame's jitter of the axis step out
     float at[3];
@@ -699,7 +707,7 @@ void AutocannonStep(Vehicle& s,const Autocannons& a,float frames) noexcept {
     PlayEvent(e,at,s.vel,GroupVolume(vmix::Group::mg));
     if(step.round)CaseOf(*a.first,vmix::ProfileFor(a.first->bore),at,s.vel);
 }
-void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
+void GunStep(unsigned char* v,Vehicle& s,float frames,bool hasDist,float dist2) noexcept {
     if(!WeaponStatusOk())return;
     const unsigned seats=SeatCount(v);
     // The reports this frame, one a calibre (guns firing together, the howitzer's pair: one report).
@@ -707,6 +715,8 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
     bool fired[kBores]{};
     float firedAt[kBores][3]{};
     Autocannons autocannons{};
+    constexpr float kReloadCullSq=(kReloadHear+25.0f)*(kReloadHear+25.0f);
+    const float reloadVol=(hasDist && dist2>kReloadCullSq) ? 0.0f : Volume(Cfg().vehicleReloadVolume);
     for(unsigned si=0;si<seats && si<8;++si) {
         const unsigned char* const seat=SeatAt(v,si);
         const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
@@ -715,7 +725,7 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
         for(std::uint64_t i=0;i<n;++i) {
             if(!Readable(holders[i],kHolderWeapon+8))continue;
             unsigned char* const w=At<unsigned char*>(holders[i],kHolderWeapon);
-            if(!Readable(w,kWeaponShots+4))continue;
+            if(!stepobj::Reads(w,kWeaponShots+4))continue;
             Gun* const g=GunFor(v,s,w);
             if(!g || g->bore==vmix::Bore::stock)continue;
             const vmix::Profile& pf=vmix::ProfileFor(g->bore);
@@ -733,7 +743,6 @@ void GunStep(unsigned char* v,Vehicle& s,float frames) noexcept {
             if(vol<=0.0f && g->calibre>0.0f)s.burst={};   // no echo owed for what was not heard
             if(vol<=0.0f){CloseLoop(g->burst);CloseLoop(g->brass);g->firing=false;continue;}
             const bool layered=g->calibre>0.0f && pf.fire==vmix::Fire::round;   // a sample autocannon: AutocannonStep
-            const float reloadVol=Volume(Cfg().vehicleReloadVolume);
             const unsigned cues=LoaderCues(w,*g,pf,reloadVol,shot,before,sinceBefore);
             // Account for every shot, wait and remote transition above. Only
             // dereference muzzle bones if a consumer actually needs a point.
@@ -791,7 +800,7 @@ void Frame(ULONGLONG ms) noexcept {
 void Step(unsigned char* v) noexcept {
     const ULONGLONG ms=stepMs,frame=GameFrame();
     if(frameDone!=frame){frameDone=frame;Frame(ms);}
-    Vehicle* const s=EntryFor(v,ms,true);
+    Vehicle* const s=EntryFor(v,true);
     if(!s)return;
     float frames=1.0f;
     if(s->frame && frame>s->frame) {
@@ -806,13 +815,21 @@ void Step(unsigned char* v) noexcept {
         std::memcpy(s->nose,nose,12);
     } else if(s->frame==frame)return;   // seen this frame already
     s->frame=frame;s->seen=ms;
+    float listener[3]{};
+    const bool hasDist=ListenerAt(listener);
+    float dist2=0.0f;
+    if(hasDist) {
+        const float* pos=reinterpret_cast<const float*>(v+kPosition);
+        const float dx=pos[0]-listener[0],dy=pos[1]-listener[1],dz=pos[2]-listener[2];
+        dist2=dx*dx+dy*dy+dz*dz;
+    }
     if(s->ground) {
         EngineStep(v,*s,frames/60.0f);
-        TurretStep(v,*s);
+        TurretStep(v,*s,hasDist,dist2);
     }
     // A Primer's 506 holders are not guns. Its fuel counter drops under
     // wing power; treating that as ammunition made a machine-gun loop.
-    if(!IsPrimerVehicle(v))GunStep(v,*s,frames);
+    if(!IsPrimerVehicle(v))GunStep(v,*s,frames,hasDist,dist2);
 }
 }  // namespace
 
@@ -837,7 +854,7 @@ void VehicleSoundAt(unsigned char* v,ULONGLONG ms) noexcept {
         // switched off, the stock ones: never a stock sound silenced with nothing in its place.
         const bool on=Cfg().enabled && Cfg().vehicleSound && !v[kDead] && audio::ClipsReady() && SoundListening();
         if(!on) {
-            if(Vehicle* s=EntryFor(v,stepMs,false)){Release(*s,v);s->ref=ObjRef{};}
+            if(Vehicle* s=EntryFor(v,false)){Release(*s,v);s->ref=ObjRef{};keys[s-vehicles]=nullptr;}
             return;
         }
         Step(v);

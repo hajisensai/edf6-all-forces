@@ -19,7 +19,11 @@
 #include "memory.h"
 #include "subcarrier.h"
 #include "vecmath.h"
+#include <cstring>
 #include <cwchar>
+#if defined(EDF6VehicleCrew_EXPORTS)
+#include "scene.h"
+#endif
 #include "edf_layout.h"
 #include "edf/step_objects.h"
 #include "config.h"
@@ -520,14 +524,53 @@ bool Body506MessageOk() noexcept { return messageOk; }
 bool Die506Ok() noexcept { return messageOk && dieOk; }
 bool BodyPartOk() noexcept { return bodyPartOk; }
 
+#if defined(EDF6VehicleCrew_EXPORTS)
+namespace {
+struct ClearEntry { float p[3]; float clear; };
+struct ClearCache {
+    std::uint64_t period=0;
+    SceneStep step{};
+    unsigned count=0,next=0;
+    ClearEntry entries[16]{};
+} clearCache{};
+}  // namespace
+#endif
+
 float GroundClearance(const float* p) noexcept {
+#if defined(EDF6VehicleCrew_EXPORTS)
+    // Reuse identical per-step queries (e.g. JetFrame + Avoid + Flight on the same aircraft position).
+    const std::uint64_t period=stepobj::Period();
+    const SceneStep step=period ? SceneStepNow() : SceneStep{};
+    const bool cacheable=period!=0 && step.scene!=nullptr;
+    if(cacheable) {
+        if(clearCache.period!=period || clearCache.step.scene!=step.scene ||
+           clearCache.step.count!=step.count || clearCache.step.mission!=step.mission) {
+            clearCache.period=period;clearCache.step=step;clearCache.count=0;clearCache.next=0;
+        } else {
+            for(unsigned i=0;i<clearCache.count;++i)
+                if(std::memcmp(clearCache.entries[i].p,p,12)==0)return clearCache.entries[i].clear;
+        }
+    }
+#endif
     // Down to kGroundProbe: a body over a deep valley still sees its floor, so kNoGround means none at all.
     // Under the ground a ray down sees nothing: one from kUnderProbe over it finds the surface then.
     const float down[3]={p[0],p[1]-kGroundProbe,p[2]};
     float hit[3];
-    if(MapRay(p,down,hit)>=0.0f)return p[1]-hit[1];
-    const float top[3]={p[0],p[1]+kUnderProbe,p[2]};
-    return MapRay(top,p,hit)>=0.0f ? p[1]-hit[1] : kNoGround;
+    float res=kNoGround;
+    if(MapRay(p,down,hit)>=0.0f)res=p[1]-hit[1];
+    else {
+        const float top[3]={p[0],p[1]+kUnderProbe,p[2]};
+        if(MapRay(top,p,hit)>=0.0f)res=p[1]-hit[1];
+    }
+#if defined(EDF6VehicleCrew_EXPORTS)
+    if(cacheable) {
+        ClearEntry& dst=clearCache.entries[clearCache.next];
+        std::memcpy(dst.p,p,12);dst.clear=res;
+        clearCache.next=(clearCache.next+1u)&15u;
+        if(clearCache.count<16u)++clearCache.count;
+    }
+#endif
+    return res;
 }
 
 // No ceiling (the user, 2026-10-05: "who put in this 300 m limit? just delete the stock function that holds the

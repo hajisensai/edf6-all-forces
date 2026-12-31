@@ -29,14 +29,27 @@ struct TrialExtent {
     constexpr bool operator==(TrialExtent b) const noexcept {return w==b.w && h==b.h;}
 };
 constexpr TrialExtent kMeasureExtent{3840,2160};
+constexpr TrialExtent kWideClient{2944,1080};
+// The game centres 16:9 content independently of its physical window.
+// When letterbox is enabled, x/y are offsets inside the physical window.
+// When disabled, the visible viewport is the full physical size and the
+// two original offset getters return zero. Require the complete tuple.
+constexpr bool WideSurface(TrialExtent raw,TrialExtent client,TrialExtent visible,
+                           TrialExtent content,TrialExtent offset,unsigned mode) noexcept {
+    return mode==2 && raw==kWideClient && client==raw && content==TrialExtent{1920,1080} &&
+           ((visible==content && offset==TrialExtent{512,0}) || (visible==raw && offset==TrialExtent{}));
+}
 constexpr bool MeasurementSurface(bool explicitRequest,bool enabled,bool debug,bool measuring,
-                                  bool native,bool translated,bool samples,bool driver,bool vr) noexcept {
-    return explicitRequest && enabled && debug && measuring && native && !translated && !samples && driver && !vr;
+                                  bool flip,bool samples,bool driver,bool vr) noexcept {
+    return explicitRequest && enabled && debug && measuring && flip && !samples && driver && !vr;
 }
 constexpr bool MeasurementWindow(TrialExtent raw,TrialExtent viewport,TrialExtent content,unsigned mode,
-                                 unsigned samples,unsigned quality,bool hidden,bool offline) noexcept {
-    return hidden && offline && (mode==0 || mode==2) && samples==8 && quality==0xffffffffu &&
-           raw==viewport && raw==content && (raw==TrialExtent{1920,1080} || raw==kMeasureExtent);
+                                 unsigned samples,unsigned quality,bool hidden,bool offline,
+                                 TrialExtent client={},TrialExtent offset={}) noexcept {
+    if(!hidden || !offline || samples!=8 || quality!=0xffffffffu)return false;
+    if(raw==kWideClient)return WideSurface(raw,client,viewport,content,offset,mode);
+    return (mode==0 || mode==2) && raw==viewport && raw==content && offset==TrialExtent{} &&
+           (raw==TrialExtent{1920,1080} || raw==kMeasureExtent);
 }
 constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigned sourceSamples,
                                  TrialExtent chain,TrialExtent back,unsigned outputSamples,
@@ -44,8 +57,8 @@ constexpr bool MeasurementResult(TrialExtent internal,TrialExtent colour,unsigne
     return internal==kMeasureExtent && colour==internal && sourceSamples==8 &&
            chain==internal && back==internal && outputSamples==1 && windowed && unchanged;
 }
-constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip,bool translated) noexcept {
-    return (requested==4 || requested==8) && debug && measuring && !flip && !translated;
+constexpr bool MeasurementMsaa(int requested,bool debug,bool measuring,bool flip) noexcept {
+    return (requested==4 || requested==8) && debug && measuring && !flip;
 }
 inline bool SampleCopy(const void* native,int requested,DeviceParams& copy) noexcept {
     if(!native || (requested!=4 && requested!=8))return false;
@@ -88,11 +101,21 @@ constexpr std::uint64_t SleepCounts(std::uint64_t remaining,std::uint64_t freque
 }
 // Only the verified world view command stream can defer a driver
 // Flush. Command 5 issues occlusion queries and shares a call site
-// with command 4. Keep its submission even for empty query batches.
+// with command 4. Keep its submission for synchronous queries; when
+// Umbra latent queries are active, queries are read on the next frame
+// after the frame-end flush so command 5 needs no mid-view Flush.
 struct WorldFlushPolicy {
     unsigned batches=0;
+    bool latent=false;
+    unsigned every=8;   // draw batches between two submissions; 0: the view's first alone
     bool Submit(unsigned command) noexcept {
-        if(command==4)return (batches++ & 7u)==0; // first and every eighth draw batch in this view
+        if(command==4) {
+            const auto n=batches++;
+            // Same-frame queries are waited on inside the view: they keep the short interval.
+            const auto step=latent ? every : 8u;
+            return step ? n%step==0 : n==0;
+        }
+        if(command==5 && latent)return false;
         return command!=0 && command!=1;
     }
 };

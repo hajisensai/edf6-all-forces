@@ -69,6 +69,8 @@
 #include "underground_recover_logic.h"
 #include "body506.h"
 #include "game_clock.h"
+#include "perf_body_player.h"
+#include "diagnostic_read.h"
 #include "edf/game_frame.h"
 #include "gravity.h"
 #include "gravity_net.h"
@@ -80,6 +82,7 @@
 #include "memory.h"
 #include "online_authority.h"
 #include "playarea.h"
+#include "streamworld.h"
 #include "sazabi_sound.h"
 #include "sazabi.h"
 #include "seat_turret.h"
@@ -118,14 +121,17 @@ bool CheckPauseFlag() noexcept {
 }
 namespace {
 // The pause bits (the System asked Readable: only here, once a period).
-bool ReadPaused() noexcept {
+template<bool diagnostic>
+bool PauseBits() noexcept {
     if(!pauseOk)return false;
     __try {
         const unsigned char* const system=At<const unsigned char*>(image,kSystem);
-        if(!system || !Readable(system,kPauseCounts+4) || At<const void*>(system,0)!=image+kSystemVtable)return false;
+        if(!system || !(diagnostic ? DiagnosticReadable(system,kPauseCounts+4) : Readable(system,kPauseCounts+4)) ||
+           At<const void*>(system,0)!=image+kSystemVtable)return false;
         return (At<std::uint32_t>(system,kPauseWhy)&At<std::uint32_t>(system,kPauseCounts))!=0;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
+bool ReadPaused() noexcept { return PauseBits<false>(); }
 stepobj::PerPeriod<bool> paused;
 }  // namespace
 // Once a frame (stepobj's period): a pause set within a frame is seen from the next one, as the game's own sub-step
@@ -134,6 +140,10 @@ bool GamePaused() noexcept { return stepobj::Once(paused,&ReadPaused); }
 // The game clock (game_clock.h): stopped while the game is paused, a gap longer than 250 ms (loading) one 16 ms frame.
 // It starts an hour in: 0 is "never" for the timestamps it fills (crashAt, missileAt, launchAt, ...).
 namespace { gameclock::Clock clock; }
+perfbodies::TimeFix perfbodies::TimeForCensus() noexcept {
+    // GamePaused would fill stepobj's shared per-period cache.
+    return {clock,GetTickCount64(),PauseBits<true>()};
+}
 ULONGLONG GameMs() noexcept { return gameclock::Read(clock,GetTickCount64(),GamePaused()); }
 // The native scene step (common/edf/game_frame.h, shared with EDF6AutoTurret): the System increments it once before the
 // scene's complete input/update traversal. Reading it on the game thread avoids guessing frame boundaries from vehicle order.
@@ -145,6 +155,7 @@ namespace { gameframe::Clock frameClock; bool frameClockOk=false; std::uint32_t 
 namespace { stepfresh::Traversals traversals; }
 ULONGLONG GameFrame() noexcept { return frameClock.logical; }
 ULONGLONG WallMs() noexcept { return GetTickCount64(); }
+std::uint32_t perfbodies::MissionForCensus() noexcept { return missionCount; }
 SceneStep SceneStepNow() noexcept {
     gameframe::Step s{};
     if(!frameClockOk || !gameframe::ReadStep(image,s))return {};
@@ -368,7 +379,7 @@ inline bool ReadableAimGroup(unsigned char* const* objects,std::uint64_t n) noex
 unsigned char* LineCandidate(unsigned char* const* holders,std::uint64_t i) noexcept {
     if(!Readable(holders[i],kHolderWeapon+8))return nullptr;
     const auto weapon=At<unsigned char*>(holders[i],kHolderWeapon);
-    if(!Readable(weapon,kWeaponAimLine+8))return nullptr;
+    if(!stepobj::Reads(weapon,kWeaponAimLine+8))return nullptr;
     return At<unsigned char*>(weapon,kWeaponAimLine);
 }
 unsigned char* ReadableAimLine(unsigned char* line) noexcept {
@@ -510,13 +521,13 @@ void AimLines(unsigned char* vehicle) noexcept {
             const void* pages[16];
             if(!weapons) {
                 int occupied=0;
-                for(std::uint64_t w=0;w<n;++w)if(lines[w])pages[occupied++]=lines[w];
+                for(std::uint64_t w=0;w<n;++w)if(lines[w] && !stepobj::Trusted(lines[w]))pages[occupied++]=lines[w];
                 if(occupied>1)edf::PrefetchReadable(pages,kWeaponAimLine+8,occupied);
             }
             int found=0;
             for(std::uint64_t w=0;w<n;++w) {
                 auto* const weapon=lines[w];
-                lines[w]=weapons || Readable(weapon,kWeaponAimLine+8) ? At<unsigned char*>(weapon,kWeaponAimLine) : nullptr;
+                lines[w]=weapons || stepobj::Reads(weapon,kWeaponAimLine+8) ? At<unsigned char*>(weapon,kWeaponAimLine) : nullptr;
                 if(lines[w])pages[found++]=lines[w];
             }
             if(found>=2)edf::PrefetchReadable(pages,kAimLineSegments+4,found);
@@ -1023,6 +1034,7 @@ UnderWatch underWatch[256]{};
 underground::State playerRecover{};
 underground::State vehicleRecover{};
 ULONGLONG playerRecoverProbeMs=0,vehicleRecoverProbeMs=0;
+ULONGLONG playerRecoverFailMs=0;
 OriginShiftHook undergroundOriginShift([](const float* off) noexcept {
     underground::ShiftOrigin(playerRecover,off);
     underground::ShiftOrigin(vehicleRecover,off);
@@ -1043,6 +1055,7 @@ underground::Sample SampleUnderground(const unsigned char* obj,bool isHuman,ULON
     underground::Sample s{};
     const float* p=reinterpret_cast<const float*>(obj+kPosition);
     if(!std::isfinite(p[0]+p[1]+p[2]))return s;
+    if(!StreamWorldRouteReady(p))return s;   // an unpublished floor cannot rule out a bridge or a cave
     s.object=obj;
     s.pos[0]=p[0];s.pos[1]=p[1];s.pos[2]=p[2];
     s.valid=true;
@@ -1096,7 +1109,12 @@ void WatchUnder(const unsigned char* object,const char* what,const unsigned char
     UnderWatch& w=WatchOf(object);
     if(w.ms && ms-w.ms<kUnderEveryMs)return;   // two rays an object a kUnderEveryMs, not a frame
     float top=0.0f;
-    const bool under=UnderTerrain(p,&top);
+    bool under=UnderTerrain(p,&top);
+    if(w.under && !under) {
+        // Falling beyond the overhead ray's reach does not mean the object came back up.
+        const float below=GroundClearance(p);
+        under=!(below!=kNoGround && below<=kUnderFloor);
+    }
     const float dt=w.ms && ms>w.ms ? static_cast<float>(ms-w.ms)*0.001f : 0.0f,vy=dt>0.0f ? (p[1]-w.y)/dt : 0.0f;
     if(under!=w.under && ms-w.loggedAt>=kUnderLogMs) {
         w.loggedAt=ms;
@@ -1126,6 +1144,11 @@ void UnderPlayer() noexcept {
     if(RecoverHuman(human,d.target))
         Log("UNDERGROUND RECOVER player %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",human,mode,
             sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
+    else if(!playerRecoverFailMs || ms<playerRecoverFailMs || ms-playerRecoverFailMs>=kUnderLogMs) {
+        playerRecoverFailMs=ms;
+        Log("UNDERGROUND RECOVER FAILED player %p (%s) (%.1f,%.1f,%.1f) -> (%.1f,%.1f,%.1f)",human,mode,
+            sample.pos[0],sample.pos[1],sample.pos[2],d.target[0],d.target[1],d.target[2]);
+    }
 }
 
 // The player off a vehicle onto the floor (ground_snap.h Correct): from the frame they are on foot, kExitWatchMs in which the
@@ -1382,6 +1405,7 @@ void UnderReset() noexcept {
     underground::Reset(playerRecover);
     underground::Reset(vehicleRecover);
     playerRecoverProbeMs=vehicleRecoverProbeMs=0;
+    playerRecoverFailMs=0;
 }   // the last mission's objects: their addresses may be the new ones
 void ExitGroundWatchTick() noexcept { ExitGroundTick(); }
 }  // namespace frame

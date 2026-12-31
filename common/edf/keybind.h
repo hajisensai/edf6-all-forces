@@ -175,6 +175,7 @@ inline constexpr Slot kSlots[]={
     {0x88,12,11,Owner::crew,L"CameraRecordKey",0x13},
     {0x89,11,7,Owner::crew,L"AmmoFuzeKey",0x50},
     {0x8A,13,9,Owner::crew,L"WindCanopyKey",0},
+    {0x8B,15,6,Owner::crew,L"NixMeleeKey",0x56},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;

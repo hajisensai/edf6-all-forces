@@ -20,8 +20,8 @@ struct UploadStats {
     }
 };
 struct UploadHistory {
-    static constexpr unsigned kEntries=2048;
-    static constexpr unsigned kArena=2u<<20;
+    static constexpr unsigned kEntries=8192;
+    static constexpr unsigned kArena=16u<<20;
     struct Entry {
         const void* buffer;
         const void* holder;
@@ -45,7 +45,8 @@ struct UploadHistory {
         stats={};rigid={};constants={};
     }
     static unsigned Key(const void* buffer) noexcept {
-        return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>53);
+        static_assert((kEntries&(kEntries-1))==0);
+        return static_cast<unsigned>(((reinterpret_cast<std::uintptr_t>(buffer)>>4)*0x9E3779B97F4A7C15ull)>>51)&(kEntries-1);
     }
     bool Select(const void* ctx,const void* immediate) noexcept {
         if(!ctx || !immediate)return false;
@@ -72,7 +73,16 @@ struct UploadHistory {
         // Live palettes and material snapshots can be built at this
         // exact offset. Publish only after the native writer returned.
         if(src!=arena+offset)std::memcpy(arena+offset,src,bytes);
-        For(buffer)={buffer,holder,owner,epoch,offset,bytes};
+        // Field by field, in place. A braced Entry is built on the stack by 8-byte stores and copied by 16-byte loads:
+        // no store holds a whole load, so the load waits until every store before it has left the store buffer, and
+        // those are the driver's own, the palette just uploaded. That wait was most of this function (0.4 ms a frame).
+        auto& slot=For(buffer);
+        slot.buffer=buffer;
+        slot.holder=holder;
+        slot.owner=owner;
+        slot.epoch=epoch;
+        slot.offset=offset;
+        slot.size=bytes;
         if(offset==used)used+=bytes;
     }
 };

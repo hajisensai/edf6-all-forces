@@ -62,6 +62,7 @@
 #include "mapcmd.h"
 #include "scopereticle.h"
 #include "map_floor.h"
+#include "streamworld.h"
 #include "body506.h"
 #include "heliaim.h"
 #include "heli_wt.h"
@@ -91,6 +92,8 @@
 #include "gun_shake.h"
 #include "gpufx/gpufx.h"
 #include "aircraft_obstacle_logic.h"
+#include "hull_index.h"
+#include "step_ab.h"
 #include "patches.h"
 #include "scope_spread.h"
 #include "edf/enemy_points.h"
@@ -105,6 +108,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
+#include <cstdio>
 #include <vector>
 
 namespace crew {
@@ -384,25 +388,9 @@ constexpr std::uint32_t kMapLayer=0x16;
 constexpr std::uint32_t kObjectLayer=0x0B;   // the bullets' object layer (ObjectRay)
 // `normal`: the hit's normal (collector +0x40; whose side it faces: map_floor.h Learn). `body`: the hit body's id
 // (collector +0x78, docs/re/raycast-re.md §2.2).
-float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,std::uint32_t* flags=nullptr,
-              std::uint32_t filter=kMapLayer,float* normal=nullptr,std::uint32_t* body=nullptr) noexcept {
-    if(!rayOk)return -1.0f;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return -1.0f;
-    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
-    RayHits col{};
-    *reinterpret_cast<const void**>(col.raw)=image+(any ? kHitVtbl : kGroundVtbl);
-    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
-    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
-    return ReadRayHit(col,a,b,hit,flags,normal,body);
-}
-
-// What a hit body is (map_floor.h Body): its flags read from hknpWorld's body array. The world is *(g+0x68)+0x20
-// (docs/re/raycast-re.md §1), checked by its vtable (hknpWorld 0x18BC9C0) whose slot 16 must still be the body getter
-// 0xDAB170 (kBodySignatures); the body must be live (flags & 3) and carry the id asked for (slot 13 0xDAC200's test).
-// Anything else is unknown (map_floor.h Fixed takes it as the map, the old answer).
 constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldGetBody=0xDAB170,kBodyMotionType=0x11B19AD;
 constexpr std::size_t kWorldBodies=0x18,kWorldBodyCount=0x20,kBodySize=0xB0,kBodyId=0x50,kBodyFlags=0x54;
+constexpr std::size_t kWorldGetProp=0xDAB360,kPropLookup=0xE3E770,kFilterWrapperRva=0x20B2970;
 const Signature kBodySignatures[]={
     // mov eax,edx; and eax,0xFFFFFF; imul rax,rax,0xB0; add rax,[rcx+0x18] (ret)
     {kWorldGetBody,{0x8B,0xC2,0x25,0xFF,0xFF,0xFF,0x00,0x48,0x69,0xC0,0xB0,0x00,0x00,0x00,0x48,0x03},16},
@@ -410,19 +398,55 @@ const Signature kBodySignatures[]={
     // 0x11B1960 (a body's motion type): mov ecx,[rax+0x54]; test cl,1; je +4; xor eax,eax (static: 0)
     {kBodyMotionType,{0x8B,0x48,0x54,0xF6,0xC1,0x01,0x74,0x04,0x33,0xC0},10},
 };
+const unsigned char kWorldGetPropHead[]={
+    0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xDA,0x66,0x44,0x89,0x44,0x24,0x40,
+    0x4C,0x8D,0x44,0x24,0x30,0x48,0xC7,0x44,0x24,0x30,0x00,0x00,0x00,0x00,0x48,0x8D,0x54,0x24,0x40,
+    0x48,0x81,0xC1,0xB8,0x00,0x00,0x00,0x81,0xE3,0xFF,0xFF,0xFF,0x00,0x49,0x8B,0xF9,
+    0xE8,0xD6,0x33,0x09,0x00,0x4C,0x8B,0x08,0x4D,0x85,0xC9,0x74,0x4A,0x41,0x39,0x59,0x18,
+};
 bool bodyOk=false;
+bool hullPropOk=false;
+
+// Cached Havok world pointers for the current stepobj period on the game thread, eliminating repeated
+// Readable(g, 0x70) and Readable(holder+0x20, 0x24) checks across CastRay / BodySlot / BodyBoxOfId.
+struct HavokGlobalCache { unsigned char* g=nullptr; unsigned char* world=nullptr; };
+stepobj::PerPeriod<HavokGlobalCache> havokCache{};
+HavokGlobalCache HavokNow() noexcept {
+    return stepobj::Once(havokCache,[&]() noexcept -> HavokGlobalCache {
+        HavokGlobalCache out{};
+        const auto g=At<unsigned char*>(image,kHavokGlobal);
+        if(!g || !Readable(g,0x70))return out;
+        const auto holder=At<unsigned char*>(g,0x68);
+        if(!holder)return out;
+        out.g=g;
+        if(bodyOk && Readable(holder+0x20,kWorldBodyCount+4) &&
+           At<const unsigned char*>(holder+0x20,0)==image+kWorldVtbl)
+            out.world=holder+0x20;
+        return out;
+    });
+}
+
+float CastRay(const float* a,const float* b,float* hit=nullptr,bool any=false,std::uint32_t* flags=nullptr,
+              std::uint32_t filter=kMapLayer,float* normal=nullptr,std::uint32_t* body=nullptr) noexcept {
+    if(!rayOk)return -1.0f;
+    const HavokGlobalCache hc=HavokNow();
+    if(!hc.g)return -1.0f;
+    const RayInput in{{a[0],a[1],a[2],1.0f},{b[0],b[1],b[2],1.0f},filter,0,0};
+    RayHits col{};
+    *reinterpret_cast<const void**>(col.raw)=image+(any ? kHitVtbl : kGroundVtbl);
+    reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
+    reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(hc.g+0x10,&col,&in);
+    return ReadRayHit(col,a,b,hit,flags,normal,body);
+}
+
 // A slot is only an address calculation. The ID at +0x50 also has
 // generation bits (0xDAC200 compares the entire word).
 const unsigned char* BodySlot(std::uint32_t index) noexcept {
     if(!bodyOk || index>=0xFFFFFFu)return nullptr;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70))return nullptr;
-    const auto holder=At<unsigned char*>(g,0x68);
-    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4))return nullptr;
-    const unsigned char* world=holder+0x20;
-    if(At<const unsigned char*>(world,0)!=image+kWorldVtbl)return nullptr;
-    const auto bodies=At<const unsigned char*>(world,kWorldBodies);
-    if(index>=At<std::uint32_t>(world,kWorldBodyCount) || !bodies)return nullptr;
+    const HavokGlobalCache hc=HavokNow();
+    if(!hc.world)return nullptr;
+    const auto bodies=At<const unsigned char*>(hc.world,kWorldBodies);
+    if(index>=At<std::uint32_t>(hc.world,kWorldBodyCount) || !bodies)return nullptr;
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
     return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyFlags)&3u) ? b : nullptr;
 }
@@ -468,8 +492,67 @@ void LogSea(Sea sea,std::size_t areas,float y) noexcept {
     else Log("WATER %s: %zu water area(s) on the map",sea==Sea::land ? "no water here" : "unknown",areas);
 }
 
+struct SeaAreaCache {
+    std::uint64_t period=0;
+    unsigned char* havokGlobal=nullptr;
+    std::uint32_t ids[256]{};
+    std::uint64_t count=0;
+    bool valid=false;
+    void Refresh() noexcept {
+        valid=false;count=0;havokGlobal=nullptr;
+        __try {
+            const auto g=At<unsigned char*>(image,kHavokGlobal);
+            const auto top=At<unsigned char*>(image,kMoveAreas);
+            if(!Readable(g,0x70) || !At<const void*>(g,0x68) || !top)return;
+            const auto mgr=top-8;
+            if(!Readable(mgr+0x30,0x10))return;
+            const auto head=At<unsigned char*>(mgr,0x30);
+            const auto total=At<std::uint64_t>(mgr,0x38);
+            if(!Readable(head,8) || total>256)return;
+            std::uint64_t n=0,kept=0;
+            for(auto node=At<unsigned char*>(head,0);node!=head && n<total;node=At<unsigned char*>(node,0),++n) {
+                if(!Readable(node,0x18))return;
+                const auto area=At<unsigned char*>(node,0x10);
+                if(!Readable(area,0x60))continue;
+                const auto holder=At<unsigned char*>(area,0x58);
+                if(!Readable(holder,0xF4))continue;
+                ids[kept++]=At<std::uint32_t>(holder,0xF0);
+            }
+            if(n!=total)return;
+            havokGlobal=g;count=kept;valid=true;
+            if(count==0)LogSea(Sea::land,0,0.0f);
+        } __except(EXCEPTION_EXECUTE_HANDLER){valid=false;count=0;havokGlobal=nullptr;}
+    }
+};
+SeaAreaCache seaAreaCache{};
+
 Sea SeaProbe(float x,float z,float* surface) noexcept {
     if(!rayOk || !waterOk)return Sea::unknown;
+    if(const std::uint64_t p=stepobj::Period()) {
+        if(seaAreaCache.period!=p){seaAreaCache.period=p;seaAreaCache.Refresh();}
+        if(!seaAreaCache.valid)return Sea::unknown;
+        if(seaAreaCache.count==0)return Sea::land;
+        __try {
+            bool found=false;float best=0.0f;
+            const RayInput in{{x,4000.0f,z,1.0f},{x,-4000.0f,z,1.0f},0,0,0};
+            for(std::uint64_t i=0;i<seaAreaCache.count;++i) {
+                RayHits col{};
+                *reinterpret_cast<const void**>(col.raw)=image+kHitVtbl;
+                reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
+                reinterpret_cast<void(*)(void*,void*,const RayInput*,const std::uint32_t*,int)>(image+kCastRayBodies)(
+                    seaAreaCache.havokGlobal+0x10,&col,&in,&seaAreaCache.ids[i],1);
+                if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)continue;
+                const float y=*reinterpret_cast<const float*>(col.raw+0x34);
+                if(!std::isfinite(y))continue;
+                if(!found || y>best)best=y;
+                found=true;
+            }
+            const Sea sea=found ? Sea::water : Sea::land;
+            LogSea(sea,static_cast<std::size_t>(seaAreaCache.count),best);
+            if(found && surface)*surface=best;
+            return sea;
+        } __except(EXCEPTION_EXECUTE_HANDLER){return Sea::unknown;}
+    }
     __try {
         const auto g=At<unsigned char*>(image,kHavokGlobal);
         const auto top=At<unsigned char*>(image,kMoveAreas);
@@ -743,6 +826,7 @@ bool EnemyRegistry(std::int32_t& team,const unsigned char*& head,const std::int3
 }
 using enemypoints::StepPoints;
 StepPoints stepPoints[kMaxTeam];
+enemypoints::Trail lockTrail;   // the game thread's walks of the registry: the sides' copies and VisitLockPoints
 // The side's copy for this step, or null: the step unreadable or the team out of the table (the live walk then).
 StepPoints* SidePoints(std::int32_t team) noexcept {
     const SceneStep step=SceneStepNow();
@@ -754,7 +838,7 @@ StepPoints* SidePoints(std::int32_t team) noexcept {
         const std::int32_t* relation=nullptr;
         std::uint64_t nodes=0;
         if(!EnemyRegistry(team,head,relation,nodes))return false;
-        enemypoints::Collect(head,relation,points,nodes);
+        enemypoints::Collect(head,relation,points,nodes,&lockTrail);
         return true;
     });
     return &s;
@@ -1520,9 +1604,10 @@ float RoofBelow(const float* at,float top,bool any=false,std::uint32_t* flags=nu
 float HeliObstacleRay(const float* a,const float* b,const void* self,float* hit=nullptr,float* normal=nullptr,
                       obstacle::HullHit* hullOut=nullptr) noexcept {
     float mapHit[3]{},mapNorm[3]{};
-    const float mapDist=CastRay(a,b,mapHit,false,nullptr,kMapLayer,mapNorm);
+    std::uint32_t mapBody=0;
+    const float mapDist=CastRay(a,b,mapHit,false,nullptr,kMapLayer,mapNorm,&mapBody);
     obstacle::HullHit hull{};
-    const float hullDist=AircraftObstacleRayEx(a,b,self,nullptr,&hull);
+    const float hullDist=AircraftObstacleRayExWithMap(a,b,self,nullptr,mapDist,mapHit,mapNorm,mapBody,&hull);
     if(hullDist>=0.0f && (mapDist<0.0f || hullDist<=mapDist)) {
         if(hit)std::memcpy(hit,hull.point,12);
         if(normal) {
@@ -3093,6 +3178,9 @@ struct Pilot {
 Pilot pilots[4];
 // The room's origin moved: where each was last frame, and where it is to be, move with it.
 OriginShiftHook originShift([](const float* off) noexcept {
+    // StreamWorldTick and the shift probe run between walks on the game thread.
+    // The native step can stay the same. Recollect even the raw aim points next time.
+    for(auto& side:stepPoints)side.Invalidate();
     for(Pilot& p:pilots)AddOffset(p.prev,off);
     for(Heli& h:helis) {
         for(float* p:{h.prev,h.pos,h.hold,h.extendTo,h.tgtPrev,h.pPrev,h.post,h.orbitCentre,h.ownPost,h.ownHold,h.ferryAt})AddOffset(p,off);
@@ -4442,10 +4530,12 @@ bool InstallDoorGuns() noexcept {
 
 bool MapRayReady() noexcept {
     if(!rayOk)return false;
-    const auto world=At<const unsigned char*>(image,kHavokGlobal);
-    return Readable(world,0x70) && At<const void*>(world,0x68)!=nullptr;
+    return HavokNow().g!=nullptr;
 }
 float MapRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit); }
+float MapRayBody(const float* a,const float* b,float* hit,float* normal,std::uint32_t* body) noexcept {
+    return CastRay(a,b,hit,false,nullptr,kMapLayer,normal,body);
+}
 bool ScorchGroundAt(float x,float topY,float z,float bottomY,float* hitY) noexcept {
     if(!bodyOk)return false; // the only acceptable surface is one whose motion type can be confirmed
     return mapfloor::ScorchSurface(x,topY,z,bottomY,hitY,
@@ -4518,10 +4608,10 @@ static bool BodyBoxOfId(std::uint32_t body,float* box) noexcept {
                                                0x8B,0x49,0x58,0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
     static const bool getOk=Matches(kGetBody,kGetBodyHead,sizeof(kGetBodyHead));
     if(!getOk)return false;
-    const auto g=At<unsigned char*>(image,kHavokGlobal);
-    if(!Readable(g,0x70) || !At<const void*>(g,0x68))return false;
+    const HavokGlobalCache hc=HavokNow();
+    if(!hc.g)return false;
     const void* wrapper=nullptr;
-    __try { wrapper=reinterpret_cast<void*(__fastcall*)(void*,std::uint32_t)>(image+kGetBody)(g+0x10,body); }
+    __try { wrapper=reinterpret_cast<void*(__fastcall*)(void*,std::uint32_t)>(image+kGetBody)(hc.g+0x10,body); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
     return wrapper && BodyWorldBox(wrapper,box) && obstacle::ValidBox(box);
 }
@@ -4532,6 +4622,89 @@ static void OrientOutwardNormal(const float* raw,const float* rayUnit,float* out
     const float sign=vec::Dot(raw,rayUnit)>0.0f ? -1.0f : 1.0f;
     for(int k=0;k<3;++k)out[k]=raw[k]/nl*sign;
     hasNormal=true;
+}
+
+namespace {
+// Keep only the identities needed for aircraft rays. Even static bounds can change between steps.
+// Appends are visible immediately, but an untracked slot can be reused without growing the table.
+struct HullCounts { unsigned full,refresh; };
+HullCounts hullCounts{};
+struct BigHullIndex {
+    const void* scene=nullptr;
+    std::uint32_t count=0,mission=0,fullAt=0;
+    const unsigned char* world=nullptr;
+    const unsigned char* bodies=nullptr;
+    std::uint32_t layers[32]{};
+    bool ok=false;
+    hullbox::Index index;
+
+    void Reset() noexcept {
+        scene=nullptr;world=nullptr;bodies=nullptr;ok=false;
+        index.Clear();
+    }
+    static bool Keep(const void* owner) noexcept {
+        constexpr unsigned kUfoCarrier=0x17C9930,kTeleportShip=0x17C9DC0;
+        if(!stepobj::Reads(owner,8))return false;
+        const auto vt=At<const unsigned char*>(owner,0);
+        return vt==image+kTeleportShip || vt==image+kUfoCarrier || KnownVehicle(owner);
+    }
+    bool Ensure() noexcept {
+        if(!sceneStepOwner || !hullPropOk || !stepobj::Period())return false;
+        const HavokGlobalCache hc=HavokNow();
+        if(!hc.world)return false;
+        const SceneStep step=SceneStepNow();
+        if(!step.scene)return false;
+        const auto* const bodyBase=At<const unsigned char*>(hc.world,kWorldBodies);
+        const std::uint32_t bodyCount=At<std::uint32_t>(hc.world,kWorldBodyCount);
+        if(!bodyBase || bodyCount>262144u)return false;
+        const bool sameWorld=ok && scene==step.scene && mission==step.mission &&
+                             world==hc.world && bodies==bodyBase && index.Scanned()<=bodyCount;
+        const bool sameStep=sameWorld && count==step.count;
+        if(sameStep && index.Scanned()==bodyCount)return true;
+        __try {
+            std::uint16_t key0=0;
+            const void* zeroPtr=nullptr;
+            using PropLookupFn=const unsigned char* const*(__fastcall*)(const void*,const std::uint16_t*,const void* const*);
+            const auto* const* slot=reinterpret_cast<PropLookupFn>(image+kPropLookup)(hc.world+0xB8,&key0,&zeroPtr);
+            const unsigned char* const prop0=slot ? *slot : nullptr;
+            const hullbox::Bodies current{bodyBase,bodyCount,prop0};
+            if(!sameStep) {
+                if(sameWorld && Cfg().slot5Work && stepab::On(stepab::Item::slot5) &&
+                   std::uint32_t(step.count-fullAt)<hullbox::kFullEvery && index.Refresh(current)) {
+                    if(stepab::Measuring())++hullCounts.refresh;
+                } else {
+                    ok=false;
+                    index.Clear();
+                    void* const* const fw=reinterpret_cast<void* const*>(image+kFilterWrapperRva);
+                    if(!Readable(fw,8) || !*fw)return false;
+                    auto* const w=static_cast<unsigned char*>(*fw);
+                    if(!Readable(w+8,8))return false;
+                    auto* const flt=*reinterpret_cast<unsigned char* const*>(w+8);
+                    if(!flt || !Readable(flt+0x24,sizeof(layers)))return false;
+                    std::memcpy(layers,flt+0x24,sizeof(layers));
+                    scene=step.scene;mission=step.mission;
+                    world=hc.world;bodies=bodyBase;
+                    fullAt=step.count;
+                    if(stepab::Measuring())++hullCounts.full;
+                }
+                count=step.count;
+            }
+            index.Scan(current,layers,kMapLayer,kObjectLayer,Keep);
+            ok=true;
+            return true;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            Reset();
+            return false;
+        }
+    }
+} bigHullIndex;
+OriginShiftHook bigHullShift([](const float*) noexcept { bigHullIndex.Reset(); });
+}  // namespace
+
+int HullIndexNote(char* buffer,std::size_t size) noexcept {
+    const auto n=hullCounts;
+    hullCounts={};
+    return std::snprintf(buffer,size,"hull full=%u refresh=%u",n.full,n.refresh);
 }
 
 static float ObjectHullRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
@@ -4557,7 +4730,7 @@ static float ObjectHullRay(const float* a,const float* b,const void* aircraft,co
         const void* owner=nullptr;
         __try { owner=reinterpret_cast<BodyOwner>(image+kBodyObject)(body); }
         __except(EXCEPTION_EXECUTE_HANDLER) {}
-        if(owner && owner!=aircraft && owner!=intentionalTarget && Readable(owner,8)) {
+        if(owner && owner!=aircraft && owner!=intentionalTarget && stepobj::Reads(owner,8)) {
             const void* const vt=At<const void*>(owner,0);
             const bool isCarrier=vt==image+kTeleportShip || vt==image+kUfoCarrier;
             const bool isVehicle=!isCarrier && KnownVehicle(owner);
@@ -4580,13 +4753,39 @@ static float ObjectHullRay(const float* a,const float* b,const void* aircraft,co
     }
     return -1.0f;
 }
+float AircraftObstacleRayExWithMap(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
+                                   float mapDist,const float* mapHit,const float* mapNorm,std::uint32_t mapBody,
+                                   obstacle::HullHit* out) noexcept {
+    obstacle::HullHit local{};
+    obstacle::HullHit& dst=out ? *out : local;
+    dst=obstacle::HullHit{};
+    const bool indexed=bigHullIndex.Ensure();
+    const float object=(!indexed || bigHullIndex.index.bigHulls.Any(a,b,aircraft,intentionalTarget))
+                           ? ObjectHullRay(a,b,aircraft,intentionalTarget,&dst) : -1.0f;
+    if(!bodyOk)return object;
+    if(mapDist>=0.0f && (object<0.0f || mapDist<object) && BodyKind(mapBody)==mapfloor::Body::moving) {
+        const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+        const float len=vec::Len(d);
+        const float unit[3]={len>1e-4f ? d[0]/len : 0.0f,len>1e-4f ? d[1]/len : 0.0f,len>1e-4f ? d[2]/len : 1.0f};
+        std::memcpy(dst.point,mapHit,12);
+        if(mapNorm)OrientOutwardNormal(mapNorm,unit,dst.normal,dst.hasNormal);
+        else dst.hasNormal=false;
+        dst.owner=nullptr;
+        dst.hasBox=BodyBoxOfId(mapBody,dst.box) && obstacle::ValidBox(dst.box);
+        return mapDist;
+    }
+    return object;
+}
 float AircraftObstacleRayEx(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,
                             obstacle::HullHit* out) noexcept {
     obstacle::HullHit local{};
     obstacle::HullHit& dst=out ? *out : local;
     dst=obstacle::HullHit{};
-    const float object=ObjectHullRay(a,b,aircraft,intentionalTarget,&dst);
+    const bool indexed=bigHullIndex.Ensure();
+    const float object=(!indexed || bigHullIndex.index.bigHulls.Any(a,b,aircraft,intentionalTarget))
+                           ? ObjectHullRay(a,b,aircraft,intentionalTarget,&dst) : -1.0f;
     if(!bodyOk)return object;
+    if(indexed && !bigHullIndex.index.movingMaps.Any(a,b))return object;
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     const float len=vec::Len(d);
     const float unit[3]={len>1e-4f ? d[0]/len : 0.0f,len>1e-4f ? d[1]/len : 0.0f,len>1e-4f ? d[2]/len : 1.0f};
@@ -4636,10 +4835,8 @@ bool HavokBodyAdded(std::uint32_t id) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 std::uint32_t HavokBodyCount() noexcept {
-    const auto g=bodyOk ? At<unsigned char*>(image,kHavokGlobal) : nullptr;
-    const auto holder=g && Readable(g,0x70) ? At<unsigned char*>(g,0x68) : nullptr;
-    if(!holder || !Readable(holder+0x20,kWorldBodyCount+4) || At<const unsigned char*>(holder+0x20,0)!=image+kWorldVtbl)return 0;
-    return At<std::uint32_t>(holder+0x20,kWorldBodyCount);
+    const HavokGlobalCache hc=HavokNow();
+    return hc.world ? At<std::uint32_t>(hc.world,kWorldBodyCount) : 0;
 }
 static float LayerRayNormal(const float* a,const float* b,std::uint32_t filter,float* hit,std::uint32_t* body,
                             float* normal) noexcept {
@@ -4668,7 +4865,8 @@ float FloorHit(const float* from,const float* to,float* hit,float* normal) noexc
 float GroundHit(const float* from,const float* to,float* hit,float* normal) noexcept {
     return mapfloor::FixedHit(from,to,
         [](const float* a,const float* b,float* p,float* n,std::uint32_t* body){ return CastRay(a,b,p,false,nullptr,kMapLayer,n,body); },
-        &BodyKind,hit,normal);
+        [](std::uint32_t id) noexcept {return StreamWorldParkedBody(id) ? mapfloor::Body::moving : BodyKind(id);},
+        hit,normal);
 }
 }  // namespace
 void LearnMapNormals(const float* standing) noexcept {
@@ -4717,6 +4915,21 @@ Sea SeaAt(float x,float z,float* surface) noexcept { return SeaProbe(x,z,surface
 bool VisitEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ctx) noexcept {
     return ForEachEnemy(vehicle,[&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); });
 }
+bool VisitEnemiesInBox(const unsigned char* vehicle,float x0,float z0,float x1,float z1,EnemyVisitor visit,void* ctx) noexcept {
+    if(sceneStepOwner) {
+        if(auto* const s=SidePoints(At<std::int32_t>(vehicle,kTeam))) {
+            if(!s->ok)return false;
+            s->VisitBox(vehicle,x0,z0,x1,z1,
+                [](const void* object,float* out) noexcept {
+                    std::memcpy(out,static_cast<const unsigned char*>(object)+kPosition,12);
+                    return true;
+                },
+                [&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); });
+            return true;
+        }
+    }
+    return VisitEnemies(vehicle,visit,ctx);
+}
 
 // The enemies of a side copied once per scene step (enemy_points.h): the registry walked once per side per frame,
 // not once per gunner seat. The copy is taken at the side's first ask in the step; one that has died since is skipped.
@@ -4728,8 +4941,7 @@ StepPoints* PointsThisStep(const unsigned char* vehicle) noexcept {
     if(!side)return nullptr;
     auto& s=*side;
     if(s.ok && !s.watched) {
-        // A heli may already have packed the copy. Keep the first gunner's
-        // or jet's WatchTarget calls at exactly the same point in the step.
+        // A heli may have packed the copy before the first gunner batch or jet asks.
         s.EnsurePacked();
         s.watched=true;
         // every enemy's window watched each step, not only the would-be best a seat asks of (damagestats.h)
@@ -4744,6 +4956,12 @@ bool VisitFlightEnemies(const unsigned char* vehicle,EnemyVisitor visit,void* ct
     if(!s->ok)return false;
     enemypoints::Flight(s->points,s->blocks,vehicle,filter,[&](const void* obj,const float* aim){visit(ctx,obj,aim);});
     return true;
+}
+const enemypoints::StepPoints* EnemyPointsThisStep(const unsigned char* vehicle) noexcept {
+    auto* s=PointsThisStep(vehicle);
+    if(!s || !s->ok)return nullptr;
+    s->EnsurePacked();
+    return s;
 }
 bool NearestEnemyThisStep(const unsigned char* vehicle,const float* from,float reach,EnemyUsable usable,void* ctx,
                           const void*& best,float& bestDist) noexcept {
@@ -4767,12 +4985,14 @@ bool VisitLockPoints(EnemyVisitor visit,void* ctx) noexcept {
     const unsigned char* head=nullptr;
     std::uint64_t nodes=0;
     if(!edf::LockList(image,head,nodes))return false;
+    auto* const trail=sceneStepOwner ? &lockTrail : nullptr;
     std::uint64_t n=0;
     for(auto node=At<const unsigned char*>(head,0);node!=head && n<nodes;node=At<const unsigned char*>(node,0),++n) {
+        if(trail)enemypoints::FetchAhead(*trail,n);
         const auto target=At<const unsigned char*>(node,kNodeTarget);
-        if(!target || target[0]!=0 || !target[kTargetValid])continue;
-        const auto object=At<const unsigned char*>(target,kTargetObject);
-        if(!object || object[kDead])continue;
+        const auto object=target && target[0]==0 ? At<const unsigned char*>(target,kTargetObject) : nullptr;
+        if(trail)trail->Met(static_cast<std::size_t>(n),{{node,target,object}});
+        if(!object || !target[kTargetValid] || object[kDead])continue;
         const float* a=reinterpret_cast<const float*>(target+kTargetAim);
         if(std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]))visit(ctx,object,a);
     }
@@ -4781,6 +5001,22 @@ bool VisitLockPoints(EnemyVisitor visit,void* ctx) noexcept {
 
 bool VisitEnemiesOf(std::int32_t team,EnemyVisitor visit,void* ctx) noexcept {
     return ForEachEnemyOf(team,nullptr,[&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); });
+}
+bool VisitEnemiesOfInBox(std::int32_t team,float x0,float z0,float x1,float z1,
+                         EnemyVisitor visit,void* ctx,const bool* stop) noexcept {
+    if(sceneStepOwner) {
+        if(auto* const s=SidePoints(team)) {
+            if(!s->ok)return false;
+            s->VisitBox(nullptr,x0,z0,x1,z1,
+                [](const void* object,float* out) noexcept {
+                    std::memcpy(out,static_cast<const unsigned char*>(object)+kPosition,12);
+                    return true;
+                },
+                [&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); },stop);
+            return true;
+        }
+    }
+    return ForEachEnemyOf(team,nullptr,[&](const void* object,const float* aim) noexcept { visit(ctx,object,aim); },stop);
 }
 
 bool NearLine(const float* from,const float* to,const float* point,float radius) noexcept {
@@ -4828,9 +5064,12 @@ bool CheckHeliProfile() noexcept {
               At<const unsigned char*>(image,kGroundVtbl+0x20)==image+kGroundAdd;
         for(const auto& s:kRaySignatures)rayOk=rayOk && Matches(s.rva,s.bytes,s.size);
         Log("HELI ray=%d (obstacle avoidance %s)",rayOk,rayOk ? "on" : "off: unexpected EDF.dll code");
-        bodyOk=rayOk && Readable(image+kWorldVtbl,0x88) && At<const unsigned char*>(image,kWorldVtbl+16*8)==image+kWorldGetBody;
+        bodyOk=rayOk && Readable(image+kWorldVtbl,0xF0) && At<const unsigned char*>(image,kWorldVtbl+16*8)==image+kWorldGetBody;
         for(const auto& s:kBodySignatures)bodyOk=bodyOk && Matches(s.rva,s.bytes,s.size);
-        Log("MAP ray bodies=%d%s",bodyOk,bodyOk ? " (the map view's eye passes moving bodies)" :
+        hullPropOk=bodyOk && At<const unsigned char*>(image,kWorldVtbl+0xE8)==image+kWorldGetProp &&
+                   Matches(kWorldGetProp,kWorldGetPropHead,sizeof(kWorldGetPropHead));
+        stepab::AddNote(&HullIndexNote);
+        Log("MAP ray bodies=%d hullCache=%d%s",bodyOk,hullPropOk,bodyOk ? " (the map view's eye passes moving bodies)" :
             " (unexpected EDF.dll code: the map view's eye stays over every map-layer hit)");
         visitOk=Matches(kVisitFriends,kVisitFriendsSig,sizeof(kVisitFriendsSig));
         Log("HELI friends walk=%d%s",visitOk,visitOk ? "" : " (unexpected EDF.dll code: medic helis aim at nobody)");
@@ -4853,6 +5092,7 @@ bool CheckHeliProfile() noexcept {
 // A new mission (mission.cpp MissionStart): the last mission's helis are gone, the player's track with them (a
 // new map), and the rescue (its heli was the last mission's).
 void ResetHelis() noexcept {
+    bigHullIndex.Reset();
     for(auto& fc:friendsCache){fc.ok=false;fc.list.n=0;}
     ClearHelicopterWebs();
     for(auto& h:helis)h=Heli{};

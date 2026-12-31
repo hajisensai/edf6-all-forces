@@ -21,6 +21,7 @@ from __future__ import annotations
 import bisect
 import collections
 import csv
+import datetime
 import json
 import math
 import os
@@ -436,6 +437,41 @@ def _rows(log: str, pattern: re.Pattern, window: tuple[float, float] | None) -> 
         if window is None or in_window(int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]), window):
             out.append(m)
     return out
+
+
+def sampled_s(run: dict) -> float:
+    """The seconds cpu.txt's totals (and run.json's `machine`) are of: longer than the clean window when a load cut it short (perfrun._sample)."""
+    begin, end = run['windows'].get('sampled') or run['windows']['cpu']
+    return end - begin
+
+
+def cut_rows(folder: str, begin: float, end: float) -> None:
+    """The gpu.csv and presentmon.csv of `folder`, both begun at `begin` (wall-clock seconds), without what is later than `end`."""
+    def kept(name: str, late) -> None:
+        path = os.path.join(folder, name)
+        try:
+            with open(path, newline='', encoding='utf-8', errors='replace') as f:
+                rows = list(csv.reader(f))
+        except OSError:
+            return
+        if rows:
+            rows = [rows[0], *(r for r in rows[1:] if not late(rows[0], r))]
+            with open(path, 'w', newline='', encoding='utf-8') as f:
+                csv.writer(f, quoting=csv.QUOTE_ALL).writerows(rows)
+
+    def gpu_late(_: list[str], row: list[str]) -> bool:
+        try:   # typeperf stamps local time, always month first
+            return datetime.datetime.strptime(row[0], '%m/%d/%Y %H:%M:%S.%f').timestamp() > end
+        except (ValueError, IndexError):
+            return True   # a line the kill cut, or one without a time: not known to be clean
+
+    def present_late(head: list[str], row: list[str]) -> bool:
+        try:
+            return float(row[head.index('TimeInSeconds')]) > end - begin
+        except (ValueError, IndexError):
+            return True
+    kept('gpu.csv', gpu_late)
+    kept('presentmon.csv', present_late)
 
 
 def read_cpu(path: str) -> dict[str, int]:
@@ -986,6 +1022,22 @@ def presentmon_summary(path: str) -> dict:
 OBJECTS = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF OBJECTS enemies (-?\d+), player team (-?\d+), friends (-?\d+)')
 
 
+PLAYER_FALL = re.compile(r'^\[(\d+):(\d+):([\d.]+)\] (UNDERGROUND player \S+ went under the ground at .*)')
+
+
+def player_fall(log: str, end: float) -> str | None:
+    """The first row of the local player going under the ground stamped no later than `end` (wall-clock seconds), None
+    without one. Stamps are placed around `end` within half a day, so a run over midnight keeps its order."""
+    with open(log, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = PLAYER_FALL.match(line)
+            if m:
+                late = (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) - _tod(end) + 43200) % 86400 - 43200
+                if late <= 0:
+                    return f'{m[1]}:{m[2]}:{m[3]} {m[4].strip()}'
+    return None
+
+
 def read_objects(log: str, window: tuple[float, float]) -> dict:
     """The plugin's PERF OBJECTS rows (what the game held: its own team counts, the living only) in `window`: each
     team's mean and max, {} on a build without them."""
@@ -1311,6 +1363,11 @@ def edf_dll() -> str:
     return os.path.join(gamedir.find_or_dev(), 'EDF.dll')
 
 
+def calls_warning(modes: set[int]) -> str:
+    recorded = '、'.join(str(m) for m in sorted(modes) if m)
+    return f'D3D11 调用记录开着（模式 {recorded}）：帧时偏慢，不能和没开的局比'
+
+
 def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     with open(os.path.join(run_dir, 'run.json'), encoding='utf-8') as f:
         run = json.load(f)
@@ -1320,6 +1377,8 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
            f'DLL {run.get("dll") or "(installed)"} sha256 {run.get("sha256", "?")[:16]}; clean window {secs:.0f} s, '
            f'{run["warm"]:.0f} s into the mission, Debug=1 (the shipped default)' + (f'; stacks {run["windows"]["stacks"][1] - run["windows"]["stacks"][0]:.0f} s'
                                                        if run['windows'].get('stacks') else ''), '']
+    if run.get('d3dCalls', 0):
+        out.extend([calls_warning({run['d3dCalls']}), ''])
     log = os.path.join(run_dir, 'vehiclecrew.log')
     fs = frame_summary(read_perf(log, cw))
     out.append('## Frames (clean window)')
@@ -1481,6 +1540,7 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     out += ['', '## Threads (clean window: CPU, % of one core)', '']
     if cpu:
         total = cpu.pop('total', sum(cpu.values()))
+        secs = sampled_s(run)
         out.append(f'process {total / 1000:.1f} s CPU in {secs:.0f} s ({total / 10 / secs:.0f}% of one core)')
         out.append('')
         for t, ms in sorted(cpu.items(), key=lambda kv: -kv[1])[:10]:
@@ -1542,12 +1602,14 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
 
 def ab_table(run_dirs: list[str]) -> str:
     rows = []
+    modes = set()
     for d in run_dirs:
         try:
             with open(os.path.join(d, 'run.json'), encoding='utf-8') as f:
                 run = json.load(f)
         except OSError:
             run = {}
+        modes.add(run.get('d3dCalls', 0))
         turret = run.get('turret_sha256')
         turret = f'{turret[:8]} ({run.get("turret_source", "?")})' if turret else run.get('turret_source', '?')
         if 'cpu' not in run.get('windows', {}):
@@ -1556,12 +1618,14 @@ def ab_table(run_dirs: list[str]) -> str:
         cw = tuple(run['windows']['cpu'])
         fs = frame_summary(read_perf(os.path.join(d, 'vehiclecrew.log'), cw))
         cpu = read_cpu(os.path.join(d, 'cpu.txt')) if os.path.exists(os.path.join(d, 'cpu.txt')) else {}
-        secs = cw[1] - cw[0]
+        secs = sampled_s(run)
         objs = read_objects(os.path.join(d, 'vehiclecrew.log'), cw)
         rows.append((run.get('variant', '?'), os.path.basename(d), fs, cpu.get('total', 0) / 10 / secs if cpu else None,
                      objs, turret))
     out = ['| variant | run | mean ms | steps a frame | over 20 ms | over 33 ms | worst of 5 s (median) | process CPU '
            '(% of a core) | living objects | AutoTurret |', '|---|---|---|---|---|---|---|---|---|---|']
+    if any(modes):
+        out[:0] = [calls_warning(modes), '']
     for v, name, fs, c, objs, turret in sorted(rows, key=lambda r: (r[0], r[1])):
         if not fs:
             out.append(f'| {v} | {name} | ' + ('no PERF rows' if c is not None else 'not sampled') +

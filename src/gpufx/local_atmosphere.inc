@@ -10,10 +10,14 @@ struct LocalWeather {
         std::shared_ptr<const Occluders> geometry;
         worldgeo::Details details;
         std::shared_ptr<const worldgeo::Actors> actors;
+        std::shared_ptr<worldgeo::Actors> actorPool[3];
+        unsigned actorPoolNext=0;
         float rebuilt=-1;
         worldgeo::Focus focus{};
         void Forget() noexcept {
-            survey.Clear();geometry.reset();details.reset();actors.reset();weather={};mask={};rebuilt=-1;focus={};
+            survey.Clear();geometry.reset();details.reset();actors.reset();
+            for(auto& p:actorPool)p.reset();
+            actorPoolNext=0;weather={};mask={};rebuilt=-1;focus={};
         }
         void Follow(const unsigned char* human,const float* next) noexcept {
             const worldgeo::Focus incoming{human,At<const void*>(human,edf::kSelfCtrl)};
@@ -80,7 +84,9 @@ struct LocalWeather {
         ambient.MoveOrigin(delta);
         for(auto& e:nearField) {
             e.survey.MoveOrigin(delta);e.mask.MoveOrigin(delta);AddOffset(e.pos,delta);
-            e.geometry.reset();e.details.reset();e.actors.reset();e.rebuilt=-1;
+            e.geometry.reset();e.details.reset();e.actors.reset();
+            for(auto& p:e.actorPool)p.reset();
+            e.actorPoolNext=0;e.rebuilt=-1;
         }
     }
     void Broken(const float* p) noexcept {
@@ -137,9 +143,26 @@ struct LocalWeather {
             if(rayTracing && e.details)e.details->Promote(e.geometry);
             // Fast movers use fresh bone poses. Do not recapture, copy or
             // rebuild the static terrain when one vehicle changes course.
+            // Reuse a pooled buffer with use_count() == 1 (unreferenced by publishedWeather
+            // or the render thread) so steady-state frames avoid heap allocation + page faults.
+            const std::size_t prevActors=e.actors ? e.actors->size() : 0;
             e.actors.reset();
             if(rayTracing) {
-                auto poses=std::make_shared<worldgeo::Actors>();
+                std::shared_ptr<worldgeo::Actors> poses;
+                for(unsigned k=0;k<3;++k) {
+                    const unsigned idx=(e.actorPoolNext+k)%3;
+                    auto& slot=e.actorPool[idx];
+                    if(slot && slot.use_count()==1) {
+                        poses=slot;
+                        e.actorPoolNext=(idx+1)%3;
+                        break;
+                    }
+                }
+                if(!poses) {
+                    poses=std::make_shared<worldgeo::Actors>();
+                    if(prevActors)poses->reserve(prevActors+prevActors/8);
+                    for(unsigned k=0;k<3;++k)if(!e.actorPool[k]){e.actorPool[k]=poses;e.actorPoolNext=(k+1)%3;break;}
+                }
                 worldgeo::CollectActors(e.pos,*poses);
                 if(!poses->empty())e.actors=std::move(poses);
             } else {e.geometry.reset();e.details.reset();}

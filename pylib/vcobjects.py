@@ -124,7 +124,7 @@ MISSILE_NO_STOCK_HOMING, MISSILE_MARK = 1000000.0, 4242.0   # src/missile.cpp kN
 #                                                              AGM-114 1.63 m: 0.15 / 0.37 (real 0.18 / 0.33);
 #                                                              Mk 82 2.22 m: 0.21 / 0.51 (real 0.27 / 0.38), tail fins only
 #   airtortoise_missile     1.271 long, body 0.16, fins 0.29   AGM-65 2.49 m: 0.31 / 0.57 (real 0.30 / 0.72), mid wings
-#   bullet_missile          1.050 long, body 0.10, fins 0.31   the Sazabi's shield missile (2.1 m, as the 506's)
+#   bullet_missile          1.050 long, body 0.10, fins 0.31   the Sazabi's shield missile 1.28 m: 0.12 / 0.38
 #   bullet_rocket           1.052 long, body 0.11, fins 0.44   Hydra 70 1.4 m (the stock rocket launchers' round)
 # There is no stock bomb model: a Mods/WEAPON .rab of our own, or a round model read from Mods/OBJECT, is not proven to
 # load (only Mods/OBJECT vehicle models are), so the Mk 82 flies the tail-finned icbm01 at its real length. bullet_rpg and

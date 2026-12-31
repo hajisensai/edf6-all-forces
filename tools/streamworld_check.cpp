@@ -203,7 +203,7 @@ void EditsTests() {
         ridge.seq=5;
         Check(earth.Apply(ridge) && earth.Dig(1024,-108)==2.5 && surface::FarDig(earth,1024,-108,32)==2.5,
               "fresh banks cannot fill an existing hole");
-        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=1;
+        Event mouth=Ev(6,1200,-108,40,3.25);mouth.shape=kOpening|kReuse;
         Check(earth.Apply(mouth) && earth.Dig(1200,-108)==3.25 && surface::FarDig(earth,1200,-108,32)==3.25,
               "mouths still dig");
     }
@@ -270,7 +270,7 @@ void EditsTests() {
 
     // Serialise and back.
     const std::vector<unsigned char> bytes=ref.Serialize();
-    Check(bytes.size()==12+7*kEventBytes && std::memcmp(bytes.data(),"SWED",4)==0 && bytes[4]==1 && bytes[8]==7,"the bytes: header, little-endian fields");
+    Check(bytes.size()==12+7*kEventBytes && std::memcmp(bytes.data(),"SWED",4)==0 && bytes[4]==2 && bytes[8]==7,"the bytes: header, little-endian fields");
     Edits back;
     Check(back.Deserialize(bytes.data(),bytes.size()) && back.Hash()==h0 && back.Count()==7,"deserialise: the same hash");
     Check(back.Serialize()==bytes,"and the same bytes");
@@ -1042,12 +1042,107 @@ void RangeGrass() {
     Check(h==kRangeGrass,"the range's samples are those its grass is set on");
 }
 
+void OpeningTests() {
+    // The worm measures the floor before each cut. Reusing its remaining depth as an absolute
+    // depth would leave the tunnel shallow. A zero cell samples the point without a far cell's footprint.
+    const auto tunnel=[](std::uint8_t shape) {
+        Edits cuts;
+        double shallowest=11.;
+        for(unsigned step=0;step<8;++step) {
+            const double x=6.*step;
+            const double depth=std::clamp(11.-cuts.Dig(x,0.),0.,16.);
+            Check(cuts.Apply({step+1,shape,x,0.,13.,depth}),"apply remaining worm cut");
+            const double dug=cuts.Dig(x,0.);
+            if(shape==kOpening)Check(std::fabs(dug-11.)<=.001,"each worm cut reaches 11 m");
+            Check(std::fabs(surface::FarDig(cuts,x,0.,0.)-dug)<=.001,"far and collision point depth agree");
+            shallowest=std::min(shallowest,dug);
+        }
+        for(unsigned step=0;step<8;++step) {
+            const double x=6.*step;
+            Check(std::fabs(surface::FarDig(cuts,x,0.,0.)-cuts.Dig(x,0.))<=.001,"completed tunnel agrees at each point");
+        }
+        return shallowest;
+    };
+    tunnel(kOpening);
+    const double counterexample=tunnel(kOpening|kReuse);
+    Check(counterexample<9.,"a reused incremental cut leaves a shallow tunnel");
+    std::printf("worm       shallowest cut with reuse %.6f m\n",counterexample);
+
+    Edits holes;
+    Event mouth{1,kOpening|kReuse,-252,220,4.4,3.168};
+    Check(holes.Apply(mouth),"first opening");
+    const double single=holes.Dig(-252,220),distant=surface::FarDig(holes,-252,220,4.);
+    for(unsigned id=2;id<=20;++id) {
+        mouth.seq=id;
+        Check(holes.Apply(mouth),"repeated opening with unique sequence");
+    }
+    Check(single>0 && Same(holes.Dig(-252,220),single),"twenty openings dig one mouth");
+    Check(distant>0 && Same(surface::FarDig(holes,-252,220,4.),distant),"twenty distant openings dig one mouth");
+
+    // Synthetic staggered breaches around the 1B player (-252.5, 220.8), on the 4 m lattice.
+    constexpr double centres[][2]={
+        {-252.5,220.8},{-252.4,221.7},{-253.1,222.3},{-251.6,222.1},
+        {-252.7,222.6},{-251.8,220.9},{-252.9,221.1},{-253.2,221.9},
+        {-252.1,223.1},{-252.3,222.7},{-252.6,221.5},
+    };
+    Edits staggered;
+    mouth.seq=0;
+    for(const auto& pos:centres) {
+        ++mouth.seq;mouth.x=pos[0];mouth.z=pos[1];
+        Check(staggered.Apply(mouth),"staggered breach");
+    }
+    double deepest=0;
+    for(int x=-264;x<=-240;x+=4)for(int z=208;z<=232;z+=4)
+        deepest=std::max(deepest,staggered.Dig(x,z));
+    std::printf("openings   twenty %.6f m, distant %.6f m, staggered max %.6f m\n",
+                holes.Dig(-252,220),surface::FarDig(holes,-252,220,4.),deepest);
+    Check(deepest>0 && deepest<=3.168+1./65536.,"staggered breaches cannot dig a shaft");
+
+    Edits mixed,paved;
+    const Event opening{1,kOpening|kReuse,-252,220,4.4,3.168},blast{2,0,-252,220,4.4,1.25};
+    Check(mixed.Apply(opening) && mixed.Apply(blast) && Same(mixed.Dig(-252,220),single+1.25),
+          "ordinary blast adds to an opening");
+    Check(mixed.Apply({3,0,-252,220,4.4,1.25}) && Same(mixed.Dig(-252,220),single+2.5),
+          "ordinary blasts still stack");
+    Check(holes.Apply({21,kRidge,-252,220,4.4,1.}) && Same(holes.Dig(-252,220),single) &&
+          Same(surface::FarDig(holes,-252,220,4.),distant),"a bank does not fill an opening");
+    Check(paved.Apply({1,5|kReuse,-252,220,4.4,3.168}) && paved.Apply({2,5|kReuse,-252,220,4.4,3.168}) &&
+          Same(paved.Dig(-252,220),single) && Same(surface::FarDig(paved,-252,220,4.),distant),
+          "paving preserves mouth reuse");
+
+    const Event events[]={opening,blast,{3,5|kReuse,-253,222,4.4,3.168},{4,kRidge,-254,222,6.,1.},{5,0,-251,221,6.,.7}};
+    const int orders[][5]={{0,1,2,3,4},{4,3,2,1,0},{3,1,4,0,2}};
+    std::vector<double> depths,grid;
+    const auto compare=[&](const Edits& e) {
+        std::vector<double> d,g;
+        e.BlockDepths({-1,0},d);e.FinalGrid({-1,0},g);
+        if(depths.empty()){depths=d;grid=g;}
+        Check(Same(e.Dig(-252,220),mixed.Dig(-252,220)),"arrival order preserves scalar depth");
+        Check(d.size()==depths.size() && !std::memcmp(d.data(),depths.data(),d.size()*sizeof(double)),
+              "arrival order preserves depth bits");
+        Check(g.size()==grid.size() && !std::memcmp(g.data(),grid.data(),g.size()*sizeof(double)),
+              "arrival order preserves final grid bits");
+    };
+    mixed.Clear();
+    for(const auto& e:events)Check(mixed.Apply(e),"ordered mixed edit");
+    for(const auto& order:orders) {
+        Edits edits,back;
+        for(int i:order)Check(edits.Apply(events[i]),"reordered mixed edit");
+        compare(edits);
+        auto bytes=edits.Serialize();
+        Check(back.Deserialize(bytes.data(),bytes.size()) && back.Serialize()==bytes,"mixed edits round trip");
+        compare(back);
+        bytes[4]=1;
+        Check(!back.Deserialize(bytes.data(),bytes.size()),"reject version 1 additive mouths");
+    }
+}
+
 // The worker sees only a spatial snapshot. Compare both sampling paths
 // to a full sequence-ordered walk, including negative subcells and the
 // half-cell footprint of distant vertices. Keep old views across writes.
 double ReferenceCut(const Edits& edits,double x,double z,double cell) {
     std::int64_t fixed=0;
-    double sum=0,bank=0;
+    double sum=0,bank=0,mouth=0;
     for(const auto& item:edits.All()) {
         const auto& e=item.second;
         if(e.radius<cell*.5)continue;
@@ -1056,10 +1151,12 @@ double ReferenceCut(const Edits& edits,double x,double z,double cell) {
         if(!(t<1.))continue;
         const double d=e.depth*static_cast<double>(terraindig::Falloff(static_cast<float>(t)));
         if(e.shape&kRidge)bank=std::max(bank,RidgeHeight(d));
+        else if(e.shape&kReuse)mouth=std::max(mouth,d);
         else if(!cell)fixed+=static_cast<std::int64_t>(std::llround(d*65536.));
         else sum+=d;
     }
-    if(!cell)sum=double(fixed)/65536.;
+    if(!cell)sum=double(fixed+std::llround(mouth*65536.))/65536.;
+    else sum+=mouth;
     return !sum && bank>0 ? -bank : sum;
 }
 void IndexedGround() {
@@ -1077,6 +1174,7 @@ void IndexedGround() {
         e.radius=i%19==0 ? 1000. : (2.+(random()%80));
         e.depth=(1.+random()%31)/16.;
         if(i%7==0)e.shape=kRidge;
+        else if(i%5==0)e.shape=i%2 ? kOpening : kOpening|kReuse;
         Check(ed.Apply(e),"accept unordered unique edits");
         if(i==1024) {
             previous=ed;
@@ -1336,6 +1434,7 @@ int main(int argc,char** argv) {
     Levels();
     Edges();
     EditsTests();
+    OpeningTests();
     IndexedGround();
     PublicationTests();
     DeckReuseTests();

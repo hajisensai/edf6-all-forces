@@ -1,10 +1,13 @@
 // GPU particle effects: the moving bodies' air (gpufx_air.h). Game thread.
 #include "gpufx_air.h"
+#include "edf/merge_runs.h"
 #include "edf/step_objects.h"
+#include "edf/walk_trail.h"
 #include "../edf_layout.h"
 #include "../gravity.h"
 #include "../heli.h"
 #include "../layout.h"
+#include "../lazy_rows.h"
 #include "../plugin_body.h"
 #include "../aircraft_class.h"
 #include "../terrain_destruct.h"
@@ -34,7 +37,7 @@ constexpr std::size_t kInsectCling=0xE00,kWalkerCling=0x1160,kClingRadius=0xB0,k
 // enemies lockable or not; team 5, the unmanned vehicles, too). The visitor is {vtable {dtor, Visit(visitor, object)}}.
 constexpr unsigned kEnumAllTeams=0x5E0C80,kTeamManager=0x20B2978;
 
-// The tracks: the objects of the last gather (sorted by address), for their velocity.
+// The tracks: the objects of the last gather (in the walk's order; Key: by address), for their velocity.
 constexpr int kMostTracks=4096;
 struct Track {
     const void* object;
@@ -42,13 +45,23 @@ struct Track {
     float pos[3],vel[3],at;
     float vertical,landing; // unfiltered speed, and the downward speed lost on stopping a fall
 };
-Track tracksA[kMostTracks],tracksB[kMostTracks];
-Track* last=tracksA;
-Track* next=tracksB;
-int lastCount=0,nextCount=0;
-
+// This pass alone needs the two pose sets and nearby-candidate sort
+// storage. Keep their capacity and address stability, but do not charge
+// every mapped module for half a MiB before its first air gather.
 struct Candidate { const unsigned char* object;float dist2;int track; };
-Candidate candidates[kMostTracks];
+// The tracks in their objects' address order. The walk gives each team's in that order already (a std::set of pointers),
+// so the runs are merged, and only these small rows move.
+struct Key { const void* object;int track; };
+struct GatherStorage {
+    Key order[4][kMostTracks];
+    Track previous[kMostTracks],current[kMostTracks];
+    Candidate sorted[kMostTracks];
+};
+LazyRows<GatherStorage,1> storage;
+Track* last=nullptr;
+Track* next=nullptr;
+const Key* lastOrder=nullptr;   // the last gather's, lastUnique of them, one of GatherStorage::order's pairs
+int lastCount=0,nextCount=0,lastUnique=0,orderPair=0;
 int candidateCount=0;
 
 // Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
@@ -73,9 +86,16 @@ void Track1(const Walk& w,const unsigned char* o) noexcept {
     t.object=o;t.ctrl=At<const void*>(o,kSelfCtrl);t.vertical=t.landing=0.0f;t.at=w.now;t.vel[0]=t.vel[1]=t.vel[2]=0.0f;
     ++nextCount;
 }
-struct Visitor { const void* const* vtable;const Walk* walk; };
+struct Visitor { const void* const* vtable;const Walk* walk;std::size_t met; };
+// What the walk handed over last time: the objects some way on are fetched before they are asked for.
+edf::WalkTrail<1> objectTrail;
 void __fastcall Ignore(void*) noexcept {}
 void __fastcall Visit(Visitor* v,const unsigned char* object) noexcept {
+    const std::size_t n=v->met++;
+    objectTrail.Ahead(n,[](const edf::WalkTrail<1>::Row& row) noexcept {
+        edf::Fetch(row.link[0]);edf::Fetch(row.link[0],kPosition);edf::Fetch(row.link[0],kDead);
+    });
+    objectTrail.Met(n,{{object}});
     __try { Track1(*v->walk,object); } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 const void* const kVisitorVtable[]={reinterpret_cast<const void*>(&Ignore),reinterpret_cast<const void*>(&Visit)};
@@ -84,7 +104,7 @@ bool WalkAll(const Walk& w) noexcept {
     __try {
         void* const manager=At<void*>(image,kTeamManager);
         if(!Readable(manager,0x50) || !team_walk::WalkRows(manager))return false;
-        Visitor visitor{kVisitorVtable,&w};
+        Visitor visitor{kVisitorVtable,&w,0};
         reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kEnumAllTeams)(manager,&visitor);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -337,24 +357,32 @@ int SpawnContacts(SlotPool<kGpuParticles>& pool,const JetWashDescs& desc,Rng& rn
 
 int Gather(const float eye[3],float now,Disturber* out,int most,const float* other,const void** owners) noexcept {
     nextCount=0;
+    if(!storage.Allocate("particle airflow history"))return 0;
+    auto& scratch=storage[0];
+    if(!last){last=scratch.previous;next=scratch.current;}
+    auto* const candidates=scratch.sorted;
     Walk w{now,{eye[0],eye[1],eye[2]},other};
     if(!WalkAll(w))nextCount=0;
     // This machine's player even when the walk was refused (it is in a team row otherwise: dropped below as a duplicate).
     __try { Track1(w,PlayerHuman()); } __except(EXCEPTION_EXECUTE_HANDLER) {}
-    std::sort(next,next+nextCount,[](const Track& a,const Track& b) noexcept { return a.object<b.object; });
+    Key* order=scratch.order[orderPair*2];
+    for(int i=0;i<nextCount;++i)order[i]={next[i].object,i};
+    order=edf::MergeRuns(order,scratch.order[orderPair*2+1],nextCount,
+                         [](const Key& a,const Key& b) noexcept { return a.object<b.object; });
     // Velocities from the last gather (a jump past 400 m/s: a teleport, a respawn; no air from it), smoothed a little.
     // Merge two sorted, unique streams in linear time. In particular the
     // local player may be present in the team walk as well as PlayerHuman().
-    nextCount=static_cast<int>(std::unique(next,next+nextCount,[](const Track& a,const Track& b) noexcept {
+    const int unique=static_cast<int>(std::unique(order,order+nextCount,[](const Key& a,const Key& b) noexcept {
         return a.object==b.object;
-    })-next);
+    })-order);
     candidateCount=0;
     int previous=0;
-    for(int i=0;i<nextCount;++i) {
+    for(int k=0;k<unique;++k) {
+        const int i=order[k].track;
         Track& t=next[i];
-        while(previous<lastCount && last[previous].object<t.object)++previous;
-        if(previous<lastCount && last[previous].object==t.object && last[previous].ctrl==t.ctrl) {
-            const Track* p=&last[previous];
+        while(previous<lastUnique && lastOrder[previous].object<t.object)++previous;
+        const Track* const p=previous<lastUnique && lastOrder[previous].object==t.object ? &last[lastOrder[previous].track] : nullptr;
+        if(p && p->ctrl==t.ctrl) {
             const float dt=t.at-p->at;
             if(dt>1e-3f) {
                 float v[3],v2=0.0f;
@@ -363,8 +391,8 @@ int Gather(const float eye[3],float now,Disturber* out,int most,const float* oth
                     t.vertical=v[1];
                     if(p->vertical<-5.0f && v[1]>-2.0f && v[1]<12.0f)t.landing=-p->vertical;
                 }
-                const float k=(std::min)(1.0f,dt*12.0f);
-                for(int a=0;a<3;++a)t.vel[a]=v2<400.0f*400.0f ? p->vel[a]+(v[a]-p->vel[a])*k : 0.0f;
+                const float ease=(std::min)(1.0f,dt*12.0f);
+                for(int a=0;a<3;++a)t.vel[a]=v2<400.0f*400.0f ? p->vel[a]+(v[a]-p->vel[a])*ease : 0.0f;
             } else {
                 std::memcpy(t.vel,p->vel,12);t.vertical=p->vertical;t.at=p->at;std::memcpy(t.pos,p->pos,12);
             }
@@ -390,11 +418,12 @@ int Gather(const float eye[3],float now,Disturber* out,int most,const float* oth
         n+=made;
     }
     std::swap(last,next);lastCount=nextCount;
+    lastOrder=order;lastUnique=unique;orderPair^=1;
     return n;
 }
 
 void Reset() noexcept {
-    lastCount=nextCount=candidateCount=0;
+    lastCount=nextCount=candidateCount=lastUnique=0;
     for(auto& c:contacts)c=Contact{};
 }
 

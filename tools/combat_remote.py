@@ -1,17 +1,13 @@
 """PVE side of combat_bench. Build and analyze on the leased Windows VM, run only the silent capture locally."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
-import sys
 import tempfile
-import threading
 import time
 import uuid
 
@@ -23,7 +19,6 @@ BINARIES = ('Mods/Plugins/EDF6VehicleCrew.dll', 'Mods/Plugins/EDF6AutoTurret.dll
 STEEL_BINARIES = BINARIES + ('tools/EDF6LandBattleship.dll', 'EDF6VehicleCrew.map')
 CAPTURE = ('run.json', 'vehiclecrew.log', 'cpu.txt', 'gpu.csv', 'stacks.txt')
 REPORTS = ('combat.json', 'budget170.json', 'summary.md', 'stacks.md')
-q = shlex.quote
 
 
 def binary_hashes(lines, binaries=BINARIES):
@@ -58,32 +53,6 @@ def publish(build, expected, fetch, binaries=BINARIES):
     return changed
 
 
-@contextmanager
-def leased(cfg, name):
-    """Same host protocol as remote_check, deliberately no local compile fallback."""
-    lease = f'{name}-{os.getpid()}'
-    def call(action, **kw):
-        return rc.ssh(cfg['host_ssh'], f'{cfg["lease_cmd"]} {action} {q(lease)}', **kw)
-
-    stop = threading.Event()
-    def renew():
-        while not stop.wait(rc.RENEW_S):
-            if call('renew', capture_output=True).returncode:
-                print('PVE lease renewal failed', file=sys.stderr, flush=True)
-
-    result = call('acquire').returncode
-    if result == rc.BUSY:
-        raise SystemExit('PVE busy. No local build or game started.')
-    try:
-        if result:
-            raise SystemExit('Cannot start PVE build VM')
-        threading.Thread(target=renew, daemon=True).start()
-        yield
-    finally:
-        stop.set()
-        call('release', check=True)
-
-
 def execute(args, run_samples, *, steel=False):
     """A dedicated incremental worktree. The build, map cache and reports all stay off the tracked tree."""
     binaries = STEEL_BINARIES if steel else BINARIES
@@ -93,19 +62,15 @@ def execute(args, run_samples, *, steel=False):
     if not config.is_file():
         raise SystemExit('Use --pve-config with the project remote-check.json')
     cfg = json.loads(config.read_text(encoding='utf-8-sig'))
-    vm, repo = cfg['ssh'], cfg['repo']
     name = 'combat-' + hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]
-    wt = f'{cfg["worktrees"]}/{name}'
     jobs = int(cfg['env'].get('EDF6_GENTLE_CORES', 12))
     if not (1 <= jobs <= 128) or not cfg['env'].get('EDF6_DIR') or any(
             not re.fullmatch('[A-Z_][A-Z0-9_]*', key) for key in cfg['env']):
         raise SystemExit('Check the build environment, EDF6_DIR and EDF6_GENTLE_CORES in the PVE config')
-    env = ' '.join(f'{key}={q(str(value))}' for key, value in cfg['env'].items())
-    def remote(command, check=True, **kw):
-        return rc.ssh(vm, f'cd {q(wt)} && export {env} PYTHONUTF8=1 && ( {command} )', check=check, **kw)
+    env = dict(cfg['env'], PYTHONUTF8='1')
 
-    def transfer(*paths):
-        subprocess.run(['scp', '-q', *rc.SSH_OPTS, *paths], check=True)
+    def remote(command, check=True, **kw):
+        return current.run(command, env, check=check, **kw)
 
     # This job sends the committed revision only. In particular, local logs, personal settings and
     # untracked files never become part of the repository pushed to the build VM.
@@ -117,17 +82,10 @@ def execute(args, run_samples, *, steel=False):
     assets = build / ('combat-range-' + key)
     build.mkdir(exist_ok=True)
     started = time.monotonic()
-    with leased(cfg, name):
-        # No forced checkout or cleaning of unrelated worktrees. Refuse overlapping runs on this checkout.
-        current = rc.ssh(vm, f'mkdir -p {q(cfg["worktrees"])} && mkdir {q(wt + ".busy")} && '
-                             f'{{ git -C {q(wt)} rev-parse --verify HEAD 2>/dev/null || echo first; }}',
-                         check=True, capture_output=True, text=True).stdout.strip()
-        try:
-            if current != revision:
-                subprocess.run(['git', '-C', ROOT, 'push', '-q', f'{vm}:{repo}',
-                                f'{revision}:refs/heads/rc/{name}/{revision}'], check=True)
-                rc.ssh(vm, f'if [ -e {q(wt)}/.git ]; then git -C {q(wt)} checkout -q --detach {revision}; '
-                           f'else git -C {q(repo)} worktree add -q --detach {q(wt)} {revision}; fi', check=True)
+    with rc.leased(cfg, name) as acquired:
+        if acquired is None:
+            raise SystemExit('PVE busy. No local build or game started.')
+        with rc.slot(cfg, name, revision) as current:
             configure = ('EDF6_CONFIGURE_ONLY=1 cmd //d //c build.cmd "-DEDF6_GAME_DIR=$EDF6_DIR" '
                          '"-DEDF6_NATIVE_DLL=$EDF6_DIR/EDF.dll"')
             extra = ' EDF6LandBattleship' if steel else ''
@@ -135,7 +93,7 @@ def execute(args, run_samples, *, steel=False):
                            f' --target EDF6VehicleCrew EDF6AutoTurret EDF6Autopilot rip_sampler edf6cmpl{extra}"')
             print(f'PVE {revision[:10]} -j{jobs}', flush=True)
             checks = ' '.join('build/' + path for path in binaries)
-            result = remote(f'test "$(git rev-parse HEAD)" = {revision} && git diff --quiet HEAD -- '
+            result = remote('git diff --quiet HEAD -- '
                             '|| { echo "PVE checkout differs"; exit 1; }; '
                             f'mkdir -p build && ( {configure} && {compile_cmd} ) >build/combat-build.log 2>&1 '
                             '|| { tail -20 build/combat-build.log; exit 1; }; '
@@ -148,9 +106,9 @@ def execute(args, run_samples, *, steel=False):
                 folder = f'build/combat-range-{key}'
                 remote(f'test -f {folder}/manifest.json || python tools/combat_bench.py --prepare-range {folder}')
                 with tempfile.TemporaryDirectory(dir=build) as tmp:
-                    subprocess.run(['scp', '-q', '-r', *rc.SSH_OPTS, f'{vm}:{wt}/{folder}', tmp], check=True)
+                    current.fetch([folder], tmp)
                     (Path(tmp) / assets.name).rename(assets)
-            changed = publish(build, expected, lambda paths, tmp: transfer(*(f'{vm}:{wt}/build/{path}' for path in paths), tmp), binaries)
+            changed = publish(build, expected, lambda paths, tmp: current.fetch(['build/' + path for path in paths], tmp), binaries)
             print(f'PVE ready in {time.monotonic()-started:.2f}s, transferred {len(changed)}/{len(binaries)} files', flush=True)
             if steel or args.dry_run:
                 return 0
@@ -160,17 +118,15 @@ def execute(args, run_samples, *, steel=False):
                 reporting = time.monotonic()
                 run = 'build/combat-' + uuid.uuid4().hex
                 remote('mkdir ' + run)
-                transfer(*(out / path for path in CAPTURE if (out / path).is_file()), f'{vm}:{wt}/{run}/')
+                current.send([out / path for path in CAPTURE if (out / path).is_file()], run)
                 result = remote('python tools/combat_bench.py --report ' + run, check=False)
-                available = rc.ssh(vm, f'ls -1 {q(wt + "/" + run)}', capture_output=True, text=True, check=True).stdout.splitlines()
-                reports = [f'{vm}:{wt}/{run}/{file}' for file in REPORTS if file in available]
+                available = remote(f'ls -1 {run}', capture_output=True, text=True).stdout.splitlines()
+                reports = [f'{run}/{file}' for file in REPORTS if file in available]
                 if reports:
-                    transfer(*reports, out)
+                    current.fetch(reports, out)
                 if not (out / 'combat.json').is_file():
                     raise RuntimeError('The remote report was not returned')
                 print(f'PVE report in {time.monotonic()-reporting:.2f}s', flush=True)
                 return result.returncode
 
             return run_samples(assets, analyze, expected)
-        finally:
-            rc.ssh(vm, f'rmdir {q(wt + ".busy")}', check=True)

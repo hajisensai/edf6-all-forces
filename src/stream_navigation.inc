@@ -4,6 +4,7 @@
 #include "stream_navigation_domain.h"
 #include "streamworld.h"
 #include "streamworld_logic.h"
+#include "streamworld_origin.h"
 #include "streamworld_props.h"
 #include "plugin_net.h"
 
@@ -21,7 +22,7 @@ inline void Install() noexcept {
 // player safety and the original pinned regions retain their own priority.
 inline void Approaches(const std::vector<StreamBody>& bodies,const streamworld::Window& window,
                        const streamworld::Occupancy& occupied,std::vector<streamworld::Focus>& foci,
-                       std::uint64_t ms) {
+                       std::uint64_t ms,const streamworld::Extent* actorBounds=nullptr) {
     namespace sw=streamworld;
     const auto begin=foci.size();
     // Most actors in a wave share the same few prospective tiles. Cache
@@ -42,6 +43,15 @@ inline void Approaches(const std::vector<StreamBody>& bodies,const streamworld::
         foci.push_back({px,pz,0.,sw::kLive});
     };
     requests.Drain(CurrentFrame().run,ms,issue);
+    // When every non-player actor lies strictly inside one 1024 m block with >= 64 m clearance
+    // from all four edges, Neighbours() cannot emit any adjoining block for any body.
+    if(actorBounds && actorBounds->any &&
+       std::fabs(actorBounds->lo[0])<1.e9 && std::fabs(actorBounds->hi[0])<1.e9 &&
+       std::fabs(actorBounds->lo[1])<1.e9 && std::fabs(actorBounds->hi[1])<1.e9) {
+        constexpr double look=64.;
+        if(Index(actorBounds->lo[0]-look)==Index(actorBounds->hi[0]+look) &&
+           Index(actorBounds->lo[1]-look)==Index(actorBounds->hi[1]+look))return;
+    }
     for(const auto& body:bodies) {
         if(foci.size()-begin>=kMaxNeeded)break;
         if(!body.player)Neighbours(body.x,body.z,issue);

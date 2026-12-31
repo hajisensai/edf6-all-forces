@@ -34,6 +34,19 @@ def stand_in_fortress(stack: ExitStack) -> dict[str, bytes]:
     return files
 
 
+def mods_only_maps(stack: ExitStack) -> None:
+    """The stand-in game's archives hold no stock maps: every reader of the map folder sees Mods/MAP alone."""
+    import make_map_underlay
+    import rootcpk
+    for module, name in ((make_map_underlay, 'Maps'), (rootcpk, 'MapOverlay')):
+        class ModsOnly(getattr(module, name)):
+            def __init__(self, root: str) -> None:
+                self.root = root
+                self.mods = os.path.join(root, 'Mods', 'MAP')
+                self.stock: dict[str, str] = {}
+        stack.enter_context(patch.object(module, name, ModsOnly))
+
+
 def cri_stream(tokens: list[int | tuple[int, int]]) -> tuple[bytes, bytes]:
     """Tiny CRILAYLA fixture encoder with literals, overlapping runs and extended lengths."""
     import struct
@@ -348,14 +361,7 @@ class IncrementalTests(unittest.TestCase):
             stack.enter_context(patch.object(make_air_raider_npc, 'build', return_value={rel: b'air raider' for rel in make_air_raider_npc.ASSETS}))
             # the map steps: Chunk02.cpk here is a stand-in, no stock maps to read; their ledger install and the pool run for real
             import make_destruct_data
-            import make_map_underlay
-
-            class ModsOnly(make_map_underlay.Maps):   # Mods/MAP alone
-                def __init__(self, root: str) -> None:
-                    self.root = root
-                    self.mods = os.path.join(root, 'Mods', 'MAP')
-                    self.stock: dict[str, str] = {}
-            stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
+            mods_only_maps(stack)
             stack.enter_context(patch.object(make_destruct_data, 'plan', return_value=([], [])))
             places = RealPlaces(self.game / 'models', stack)   # of the model folders these two alone, whatever this machine has
             places.hold('PRAGUE', 'SAKAE')
@@ -447,8 +453,9 @@ class IncrementalTests(unittest.TestCase):
                     rab if name.endswith('.RAB') else map_pack_index.write([]) if name.endswith('.IDX') else name.encode())
         folder = self.game / 'Mods/MAP'
         self.assertEqual(map_pack_index.packs(str(folder)), {'EDF6BLD_X_M1_0', 'EDF6WOOD_TREES'})
-        with patch.object(make_map_underlay, 'ARCHIVES', ()), \
+        with ExitStack() as stack, \
                 patch.object(edf41_maps, 'Archives', lambda _root: SimpleNamespace(at={}, pack=None, why=None)):
+            mods_only_maps(stack)
             self.assertEqual(make_map_underlay.Maps(str(self.game)).names(), ['A_MAP', 'B_MAP'])
             self.assertEqual(nav_geometry.Maps(str(self.game)).names(), ['A_MAP', 'B_MAP'])
             self.assertEqual(make_destruct_data.plan(str(self.game)), (['A_MAP', 'B_MAP'], []))

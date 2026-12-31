@@ -1,16 +1,32 @@
 // Check the native physics patches against the original code on a private EDF.dll mapping.
 #include "../src/native_body_math.cpp"
+#include "../src/frame_pacing.cpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <intrin.h>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
-namespace crew { unsigned char* image=nullptr; void Log(const char*,...) noexcept {} }
+namespace crew {
+unsigned char* image=nullptr;
+unsigned sceneRefusals=0;
+void Log(const char* format,...) noexcept {
+    if(std::strstr(format,"SceneOcclusion disabled"))++sceneRefusals;
+}
+Config testConfig{};
+const Config& Cfg() noexcept {return testConfig;}
+bool BeginPaletteView() noexcept {return false;}
+void EndPaletteView(bool) noexcept {}
+bool InSession() noexcept {return false;}
+bool ConfirmedOfflineSession() noexcept {return true;}
+long CaptureBackBuffer(IDXGISwapChain*,ID3D11Texture2D**) noexcept {return E_NOTIMPL;}
+}
 
 namespace {
 using namespace crew;
@@ -863,7 +879,27 @@ bool LockConeCases() {
             passed+=a;
         }
         std::printf("lock cone lockstep: 8000 cases (%u in-cone hits) bit-identical\n",passed);
-        return passed>100;
+        if(passed<=100)return false;
+        // Benchmark realistic horde scan (front-hemisphere mostly out-of-cone enemies).
+        alignas(16) unsigned char bOwner[0x340]{},bCone[0x80]{};
+        alignas(16) unsigned char bTargets[64][0x40]{};
+        edf::Put(bOwner,0x314,1);
+        const float id[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        std::memcpy(bCone,id,64);
+        edf::Put(bCone,0x40,0.35f);edf::Put(bCone,0x44,0.35f);
+        edf::Put(bCone,0x50,500.0f);edf::Put(bCone,0x54,0u);edf::Put(bCone,0x58,static_cast<std::uint8_t>(3u));
+        for(unsigned i=0;i<64;++i) {
+            edf::Put(bTargets[i],0,0u);edf::Put(bTargets[i],8,bOwner+0);
+            edf::Put(bTargets[i],0x20,1.0f);edf::Put(bTargets[i],0x29,static_cast<std::uint8_t>(1));
+            edf::Put(bTargets[i],0x2A,static_cast<std::uint8_t>(1));
+            const float x=(i%8==0) ? 5.0f : 120.0f;
+            edf::Put(bTargets[i],0x10,x);edf::Put(bTargets[i],0x14,10.0f);edf::Put(bTargets[i],0x18,100.0f);
+        }
+        float tmp[8]{};
+        Bench("lock cone tests",
+              [&](unsigned i){stock(tmp,bTargets[i],bCone);},
+              [&](unsigned i){fast(tmp,bTargets[i],bCone);});
+        return true;
     };
 
     const bool valid=check();
@@ -875,21 +911,329 @@ bool LockConeCases() {
     return valid && r1 && r2;
 }
 
+unsigned sceneChecks=0,sceneFailures=0;
+bool SceneCheck(bool ok) {
+    ++sceneChecks;
+    if(!ok) {
+        ++sceneFailures;
+        std::printf("scene occlusion check %u failed (mode %d)\n",sceneChecks,testConfig.sceneOcclusion);
+    }
+    return ok;
+}
+
+void __fastcall CaptureProperties(void* camera,unsigned props) {
+    *static_cast<unsigned*>(camera)=props;
+}
+
+constexpr unsigned cameraSites[]={0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526};
+static_assert(std::size(kUmbraSetPropsCalls)==std::size(cameraSites));
+
+// Replace only Umbra's processVisibility and the stock Commander body.
+// Reach both hooks through the installed process call and Commander slot.
+struct Invocation {
+    const std::function<void()>& body;
+    unsigned calls=0;
+};
+thread_local Invocation* processing=nullptr;
+thread_local Invocation* dispatching=nullptr;
+void FakeProcess(void*,void*) {
+    ++processing->calls;
+    processing->body();
+}
+void FakeCommander(void*,unsigned) {
+    ++dispatching->calls;
+    if(dispatching->body)dispatching->body();
+}
+bool InstallViewFixture() {
+    if(!InstallFramePacing() || !InstallRenderFence() || !scenedraw::ViewsInstalled())return false;
+    auto** const slot=reinterpret_cast<void**>(image+0x1756870);
+    auto* const thunk=edf::AllocateNearThunk(image+kCommander,reinterpret_cast<void*>(&FakeCommander));
+    return edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&FakeProcess)) && thunk &&
+           edf::RedirectToThunk(image+kCommander,image+kCommander,9,thunk,edf::Branch::kJump);
+}
+bool RunView(void* camera,unsigned char* commander,const std::function<void()>& body) {
+    Invocation call{body};
+    auto* const previous=processing;
+    processing=&call;
+    const auto depth=sceneViews.size();
+    Redirected<decltype(&ProcessView)>(0x11B5AF9)(camera,commander);
+    processing=previous;
+    return SceneCheck(call.calls==1 && sceneViews.size()==depth && queuedMode==-1);
+}
+bool Skipped(unsigned char* commander,unsigned command,const std::function<void()>& stock={}) {
+    Invocation call{stock};
+    auto* const previous=dispatching;
+    dispatching=&call;
+    edf::At<decltype(&WorldCommand)>(image,0x1AE5290)(commander,command);
+    dispatching=previous;
+    SceneCheck(call.calls<=1);
+    return call.calls==0;
+}
+
+bool RemapAfterRefusal(const char* path) {
+    for(auto& edge:scenedraw::viewEdges)edge.store(nullptr);
+    scenedraw::onSkip.store(nullptr);
+    umbraLatentInstalled.store(false);
+    batchReady.store(false);
+    if(!FreeLibrary(reinterpret_cast<HMODULE>(image)))return false;
+    image=reinterpret_cast<unsigned char*>(LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES));
+    return image!=nullptr;
+}
+
+bool QueuedQuery(bool quick);
+bool CameraWriteFailure(bool afterWrite) {
+    if(!InstallViewFixture())return false;
+    bool injected=false;
+    const auto redirect=[&](unsigned site,UmbraSetPropsFn hook,bool& changed) noexcept {
+        if(site!=cameraSites[2])return RedirectCamera(site,hook,changed);
+        // The signature sweep has passed. Model both outcomes of RedirectCall:
+        // no write, or a real write followed by a failed protection restore.
+        if(afterWrite && !RedirectCamera(site,hook,changed))return false;
+        injected=changed==afterWrite;
+        return false;
+    };
+    const unsigned before=sceneRefusals;
+    const auto installed=InstallSceneOcclusion(redirect);
+    if(!SceneCheck(injected && installed==2 && sceneRefusals==before+1 &&
+                   !sceneReady.load() && !UmbraLatentQueriesActive()))return false;
+    auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+    if(!edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&CaptureProperties)))return false;
+    const auto stock=reinterpret_cast<UmbraSetPropsFn>(image+kUmbraSetPropsThunk);
+    for(int mode:{1,2,3}) {
+        testConfig.sceneOcclusion=mode;
+        for(unsigned i=0;i<=2;++i) {
+            const auto call=Redirected<UmbraSetPropsFn>(cameraSites[i]);
+            const bool written=i<2 || afterWrite;
+            if(!SceneCheck((call!=stock)==written))return false;
+            unsigned props=0;
+            call(&props,0x0B);
+            // Mode zero keeps occlusion and the independent latent-query bits
+            // at redirected sites. The untouched third call forwards verbatim.
+            if(!SceneCheck(props==(written ? 0x8Fu : 0x0Bu)))return false;
+        }
+        unsigned char commander[0x100]{};
+        if(!RunView(nullptr,commander,[&] {
+            SceneCheck(EffectiveSceneOcclusion()==0 && !Skipped(commander,4) && !ReplacePrepass(1));
+            SceneCheck(!Skipped(commander,6,[] {QueuedQuery(false);}));
+        }))return false;
+    }
+    return !sceneFailures;
+}
+
+bool SceneInstallFailures(const char* path) {
+    for(bool afterWrite:{false,true})
+        if(!CameraWriteFailure(afterWrite) || !RemapAfterRefusal(path))return false;
+    // Fresh private mapping per failure. Include actual redirects after all
+    // cameras have succeeded, as well as the three view registration failures.
+    constexpr unsigned failures[]{
+        0x11E4244,0x11B6800,0x11B6B14,0x11B6FF9,0x11B71C4,0x11D4526,0x12D611C,
+        0x178FBB0,0x16C9B1,0x17A0E1,0x17A249,0x17A112,0x16CC1B,0x178FB88,0x178CED0,
+        0x1198656,0x11B6DDA,0x11B5ABD,0x11B41F0,0x11B51F0,1,2,3
+    };
+    for(const auto site:failures) {
+        if(site!=1 && !InstallViewFixture())return false;
+        if(!SceneCheck(scenedraw::ViewsInstalled()==(site!=1)))return false;
+        if(site==2)for(auto& edge:scenedraw::viewEdges)edge.store([](void*,unsigned char*,bool) noexcept {});
+        if(site==3)scenedraw::onSkip.store([](unsigned char*,unsigned) noexcept {return false;});
+        if(site>3) {
+            const unsigned char original=image[site],bad=original^1;
+            if(!edf::PatchCode(image+site,&original,&bad,1))return false;
+        }
+        const unsigned before=sceneRefusals;
+        const auto installed=InstallSceneOcclusion(RedirectCamera);
+        if(!SceneCheck(installed<4 && sceneRefusals==before+1 && !sceneReady.load())) {
+            std::printf("failed to refuse site %X\n",site);
+            return false;
+        }
+        for(int mode:{1,2,3}) {
+            testConfig.sceneOcclusion=mode;
+            unsigned char commander[0x100]{};
+            if(site==1) {
+                if(!SceneCheck(!scenedraw::onSkip.load() && EffectiveSceneOcclusion()==0 && !ReplacePrepass(1)))return false;
+            } else {
+                bool valid=false;
+                if(!RunView(nullptr,commander,[&] {
+                    valid=SceneCheck(EffectiveSceneOcclusion()==0 && !Skipped(commander,4) && !ReplacePrepass(1));
+                }) || !valid)return false;
+            }
+        }
+        if(UmbraLatentQueriesActive()) {
+            auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+            if(!edf::PatchVtableSlot(slot,*slot,reinterpret_cast<void*>(&CaptureProperties)))return false;
+            unsigned props=0;
+            Redirected<UmbraSetPropsFn>(0x11B6B14)(&props,0x0B);
+            if(!SceneCheck(props==0x8F))return false;
+        }
+        if(!RemapAfterRefusal(path))return false;
+    }
+    if(!InstallViewFixture())return false;
+    testConfig.sceneOcclusion=0;
+    return true;
+}
+
+// Run the installed producer and consumer hooks with the native command header.
+// Stand in only for the game-owned objects in the rest of the command.
+void* __fastcall CopyCommandHeader(unsigned char* dst,const unsigned char* src) {
+    std::memcpy(dst,src,0x18);
+    std::memcpy(dst+0x20,src+0x20,8);
+    return dst;
+}
+void __fastcall FakeRecord(void* camera,void* dst,void* src) {
+    Redirected<UmbraSetPropsFn>(0x11B6B14)(camera,0x0B);
+    testConfig.sceneOcclusion=testConfig.sceneOcclusion==2 ? 0 : 2;
+    Redirected<CopyViewFn>(0x11B6DDA)(static_cast<unsigned char*>(dst),static_cast<unsigned char*>(src));
+}
+struct FlushContext {void** vtable; unsigned calls=0;};
+void STDMETHODCALLTYPE CountFlush(FlushContext* ctx) {++ctx->calls;}
+
+bool QueuedViewCases() {
+    void* unused=nullptr;
+    for(unsigned site:{0x11B41F0u,0x11B51F0u,0x11B6AA0u}) {
+        auto* const replacement=site==0x11B6AA0 ? reinterpret_cast<void*>(&FakeRecord) :
+                                                 reinterpret_cast<void*>(&CopyCommandHeader);
+        if(!edf::DetourEntry(image+site,image+site,site==0x11B6AA0 ? 20 : 16,replacement,&unused))return false;
+    }
+    struct Case {int mode,cap; bool enabled; int liveCap; bool liveEnabled; int expected;};
+    constexpr Case cases[]={
+        {0,170,true,170,true,0},{2,170,true,170,true,2},{0,170,true,170,true,0},
+        {1,170,true,170,true,1},{3,170,true,170,true,3},
+        {2,170,true,0,true,2},{3,170,true,170,false,3}, // switch after recording
+        {1,0,true,0,true,1},{2,0,true,170,true,0},{3,0,true,170,true,0},
+        {1,170,false,170,true,0},{2,170,false,170,true,0}
+    };
+    unsigned camera=0;
+    unsigned char commands[std::size(cases)][0x28]{},header[0x28]{};
+    edf::Put(header,0,&camera);
+    for(unsigned i=0;i<std::size(cases);++i) {
+        const auto& c=cases[i];
+        testConfig.enabled=c.enabled;
+        testConfig.frameRateCap=c.cap;
+        testConfig.sceneOcclusion=c.mode;
+        Redirected<RecordViewFn>(0x1198656)(&camera,commands[i],header);
+        if(!SceneCheck(camera==(c.expected>=2 ? 0x09u : 0x8Fu)))return false;
+    }
+    bool valid=true;
+    std::thread render([&] {
+        unsigned char commander[0x100]{},other[0x100]{},copy[0x28]{};
+        edf::Put(other,0xE4,2);
+        for(unsigned i=0;i<std::size(cases);++i) {
+            const auto& c=cases[i];
+            const int mode=c.expected;
+            testConfig.enabled=c.liveEnabled;
+            testConfig.frameRateCap=c.liveCap;
+            testConfig.sceneOcclusion=c.cap==c.liveCap && c.enabled==c.liveEnabled ? (mode+1)%4 : c.mode;
+            Redirected<CopyViewFn>(0x11B5ABD)(copy,commands[i]);
+            const auto before=sceneFailures;
+            RunView(&camera,commander,[&] {
+                testConfig.sceneOcclusion=(mode+2)%4;
+                SceneCheck(sceneViews.size()==1 && EffectiveSceneOcclusion()==mode && !Skipped(other,4));
+                // Also exercise the opaque-only path when Umbra emits no command 4.
+                const bool prepass=c.liveEnabled;
+                if(prepass)SceneCheck(Skipped(commander,4)==(mode>=2));
+                RunView(nullptr,other,[&] {
+                    SceneCheck(!Skipped(other,4) && !ReplacePrepass(1));
+                });
+                SceneCheck(EffectiveSceneOcclusion()==mode && ReplacePrepass(1)==(prepass && mode>=2));
+                SceneCheck(!Skipped(commander,6,[&] {QueuedQuery(mode==1);}));
+                void* table[112]{};
+                table[111]=reinterpret_cast<void*>(&CountFlush);
+                FlushContext ctx{table};
+                SceneCheck(!Skipped(commander,1,[&] {
+                    SceneCheck(ReplacePrepass(1)==(mode>=2));
+                    WorldFlush(reinterpret_cast<ID3D11DeviceContext*>(&ctx));
+                }));
+                SceneCheck(ctx.calls==(c.liveCap && c.liveEnabled ? 0u : 1u));
+                SceneCheck(!Skipped(commander,1) && !ReplacePrepass(1));
+            });
+            SceneCheck(!ReplacePrepass(1) && sceneViews.empty());
+            const bool ok=sceneFailures==before;
+            if(!ok)std::printf("queued mode %d cap %d->%d enabled %d->%d failed\n",
+                               c.mode,c.cap,c.liveCap,c.enabled,c.liveEnabled);
+            valid&=ok;
+        }
+    });
+    render.join();
+    testConfig.enabled=true;
+    testConfig.frameRateCap=170;
+    return valid;
+}
+
+bool CameraPropertyCases() {
+    auto** const slot=reinterpret_cast<void**>(image+0x1756888);
+    void* const saved=*slot;
+    void* const capture=reinterpret_cast<void*>(&CaptureProperties);
+    if(!edf::PatchVtableSlot(slot,saved,capture))return false;
+    bool valid=QueuedViewCases();
+    for(int mode=0;mode<=3;++mode) {
+        testConfig.sceneOcclusion=mode;
+        for(unsigned input:{0x0Bu,0x09u,0x8Fu}) {
+            unsigned props=0;
+            Redirected<UmbraSetPropsFn>(0x11B6B14)(&props,input);
+            valid&=SceneCheck(props==(mode>=2 || input==0x09u ? 0x09u : 0x8Fu));
+        }
+        unsigned props=0;
+        SetUmbraCameraPropertiesFast(&props,0x0B);
+        valid&=SceneCheck(props==0x8F);
+    }
+    testConfig.sceneOcclusion=0;
+    return edf::PatchVtableSlot(slot,capture,saved) && valid;
+}
+
+bool PrepassCases() {
+    if(!SceneCheck(scenedraw::onSkip.load()==&SkipMainPrepass))return false;
+    for(int mode=0;mode<=3;++mode) {
+        testConfig.sceneOcclusion=mode;
+        for(int type=0;type<=2;++type) {
+            for(unsigned command:{0u,1u,2u,3u,4u,5u,6u,9u}) {
+                std::array<unsigned char,0x300> commander;
+                commander.fill(0xA5);
+                edf::Put(commander.data(),0xE4,type);
+                auto expected=commander;
+                const bool skip=type==0 && command==4 && mode>=2;
+                if(skip)std::memset(expected.data()+0x70,0,8);
+                bool skipped=false;
+                if(!RunView(nullptr,commander.data(),[&] {skipped=Skipped(commander.data(),command);}))return false;
+                if(!SceneCheck(skipped==skip) ||
+                   !SceneCheck(commander==expected))return false;
+            }
+        }
+    }
+    testConfig.sceneOcclusion=0;
+    return true;
+}
+
 struct FakeQueryContext {
     const void* const* vtable;
     std::vector<HRESULT> results;
     std::vector<UINT> seenFlags;
     std::uint64_t pixelValue=12345;
     unsigned index=0;
+    bool stickyLast=false;
 };
 
 HRESULT STDMETHODCALLTYPE FakeGetData(void* self,void*,void* pData,UINT dataSize,UINT flags) {
     auto* const ctx=static_cast<FakeQueryContext*>(self);
     ctx->seenFlags.push_back(flags);
     if(dataSize!=8)return E_INVALIDARG;
-    const HRESULT hr=ctx->index<ctx->results.size() ? ctx->results[ctx->index++] : S_OK;
+    const HRESULT hr=ctx->index<ctx->results.size() ? ctx->results[ctx->index++]
+                     : (ctx->stickyLast && !ctx->results.empty() ? ctx->results.back() : S_OK);
     if(hr==S_OK)std::memcpy(pData,&ctx->pixelValue,8);
     return hr;
+}
+
+bool QueuedQuery(bool quick) {
+    const void* table[30]{};
+    table[29]=reinterpret_cast<const void*>(&FakeGetData);
+    FakeQueryContext ctx{table,{S_FALSE,S_OK},{},98765};
+    alignas(16) unsigned char renderer[0x2A00]{},renderCtx[0x20]{};
+    edf::Put(renderCtx,8,&ctx);
+    void* query[2]{reinterpret_cast<void*>(0x1234),nullptr};
+    std::uint64_t pixels=0;
+    const auto read=Redirected<StockOcclQueryFn>(kOcclQueryCall);
+    std::vector<UINT> expected{D3D11_ASYNC_GETDATA_DONOTFLUSH};
+    if(!quick)expected.push_back(0);
+    return SceneCheck(read(renderer,query,renderCtx,&pixels,1) && pixels==(quick ? 100u : 98765u) &&
+                      ctx.seenFlags==expected);
 }
 
 bool OcclusionQueryCases() {
@@ -929,7 +1273,304 @@ bool OcclusionQueryCases() {
         fakeCtx.results={err};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=555;
         if(fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=0)return false;
     }
+
+    // 5. Timeout under latent queries: never returns false (which causes Umbra -1 false occlusion);
+    //    returns true with conservatively visible pixel count (100 > 0xA).
+    fakeCtx.results={S_FALSE};fakeCtx.seenFlags.clear();fakeCtx.index=0;fakeCtx.stickyLast=true;pixels=0;
+    if(!UmbraLatentQueriesActive() || !fast(renderer,queryWrap,renderCtx,&pixels,1) || pixels!=100ull)return false;
+    testConfig.sceneOcclusion=1;
+    fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+    if(!SceneCheck(fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==100ull) ||
+       !SceneCheck(fakeCtx.seenFlags==std::vector<UINT>{D3D11_ASYNC_GETDATA_DONOTFLUSH}))return false;
+    fakeCtx.seenFlags.clear();pixels=77;
+    if(!SceneCheck(!fast(renderer,queryWrap,renderCtx,&pixels,0) && pixels==77 && fakeCtx.seenFlags.size()==1))return false;
+    fakeCtx.stickyLast=false;
+    for(HRESULT err:{DXGI_ERROR_DEVICE_REMOVED,DXGI_ERROR_DEVICE_HUNG,DXGI_ERROR_DEVICE_RESET}) {
+        fakeCtx.results={err};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=555;
+        if(!SceneCheck(!fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==0 && fakeCtx.seenFlags.size()==1))return false;
+    }
+    for(int mode:{2,3}) {
+        testConfig.sceneOcclusion=mode;
+        fakeCtx.results={S_FALSE,S_OK};fakeCtx.seenFlags.clear();fakeCtx.index=0;pixels=0;
+        if(!SceneCheck(fast(renderer,queryWrap,renderCtx,&pixels,1) && pixels==98765 &&
+                       fakeCtx.seenFlags==std::vector<UINT>{D3D11_ASYNC_GETDATA_DONOTFLUSH,0u}))return false;
+    }
+    testConfig.sceneOcclusion=0;
+
+    // 6. Verify Umbra setProperties sites and Billboard vtable slot were redirected.
+    for(const unsigned site:cameraSites) {
+        const auto* const dst=reinterpret_cast<const unsigned char*>(Redirected<UmbraSetPropsFn>(site));
+        if(dst==image+kUmbraSetPropsThunk)return false;
+        const auto target=site==0x11B6B14 ? &SetMainCameraPropertiesFast : &SetUmbraCameraPropertiesFast;
+        const bool direct=dst==reinterpret_cast<const unsigned char*>(target);
+        const bool viaThunk=dst[0]==0x48 && dst[1]==0xB8 && dst[10]==0xFF && dst[11]==0xE0 &&
+                            edf::At<const void*>(dst,2)==reinterpret_cast<const void*>(target);
+        if(!SceneCheck(direct || viaThunk))return false;
+    }
+    if(*reinterpret_cast<void* const*>(image+kBillboardDrawSlot)!=reinterpret_cast<const void*>(&BillboardDrawSlot02Fast))
+        return false;
     return edf::At<LONG>(renderer,0x29F0)==0;
+}
+
+struct BillboardCalls {
+    std::vector<unsigned char*> groups;
+    std::vector<unsigned> passes;
+};
+
+void __fastcall CaptureCompute(unsigned char* group,void* ctx,void*) {
+    static_cast<BillboardCalls*>(ctx)->groups.push_back(group);
+}
+
+void __fastcall CaptureDraw(unsigned char*,void* ctx,unsigned pass,void*) {
+    static_cast<BillboardCalls*>(ctx)->passes.push_back(pass);
+}
+
+bool BillboardCases() {
+    // Restore these entries afterwards so the empty-group cases can run the
+    // real billboard loop with only GPU operations replaced.
+    unsigned char compute[14],dispatch[15];
+    std::memcpy(compute,image+kBillboardCsFn,sizeof compute);
+    std::memcpy(dispatch,image+kBillboardDrawFn,sizeof dispatch);
+    void* unused=nullptr;
+    if(!edf::DetourEntry(image+kBillboardCsFn,image+kBillboardCsFn,14,reinterpret_cast<void*>(&CaptureCompute),&unused) ||
+       !edf::DetourEntry(image+kBillboardDrawFn,image+kBillboardDrawFn,15,reinterpret_cast<void*>(&CaptureDraw),&unused))
+        return false;
+    const auto draw=edf::At<BillboardDrawFn>(image,kBillboardDrawSlot);
+    unsigned char self[0x30]{},groups[3*0xA0]{};
+    edf::Put(self,0x18,groups);
+    edf::Put(self,0x28,std::uint64_t{3});
+    edf::Put(groups,0x38,std::uint64_t{1});
+    edf::Put(groups,2*0xA0+0x38,std::uint64_t{4});
+    const std::vector<unsigned char*> nonempty{groups,groups+2*0xA0};
+    const auto check=[&](int mode,bool prepass,bool expectCompute) {
+        BillboardCalls calls;
+        if(prepass) {
+            testConfig.sceneOcclusion=0;
+            draw(self,&calls,0,nullptr);
+            if(!SceneCheck(calls.groups.empty() && calls.passes.empty()))return false;
+        }
+        testConfig.sceneOcclusion=mode;
+        unsigned char commander[0x100]{};
+        if(!RunView(nullptr,commander,[&] {
+            if(!prepass)Skipped(commander,4);
+            draw(self,&calls,1,nullptr);
+        }))return false;
+        return SceneCheck(calls.passes==std::vector<unsigned>{1}) &&
+               SceneCheck(expectCompute ? calls.groups==nonempty : calls.groups.empty());
+    };
+    return check(0,false,false) && check(1,false,false) && check(2,false,true) && check(3,false,true) &&
+           check(0,true,true) && check(2,true,true) && check(0,false,false) &&
+           edf::PatchCode(image+kBillboardCsFn,image+kBillboardCsFn,compute,sizeof compute) &&
+           edf::PatchCode(image+kBillboardDrawFn,image+kBillboardDrawFn,dispatch,sizeof dispatch);
+}
+
+struct Plants {
+    unsigned char renderer[0x140]{},leaves[3*0xA8]{},cards[3*0xA0]{};
+    unsigned char records[4][8*0x30]{},material[0x88]{},context[0x20]{},view[0x28]{};
+    unsigned leafComputes=0,cardComputes=0,leafDraws=0,cardDraws=0,leafCount=0,cardCount=0,grass=0;
+    bool valid=true;
+    Plants() {
+        edf::Put(renderer,0x90,image+0x178FB78);
+        edf::Put(renderer,0xE0,image+0x178FBA0);
+        edf::Put(renderer,0x90+0x18,leaves);
+        edf::Put(renderer,0xE0+0x18,cards);
+        for(unsigned i:{0u,1u}) {
+            edf::Put(renderer,0x90+i*0x50+0x28,std::uint64_t{3});
+            for(unsigned j:{0u,2u}) {
+                auto* const group=i ? cards+j*0xA0 : leaves+j*0xA8;
+                edf::Put(group,8,material);
+                edf::Put(group,0x28,records[i*2+j/2]);
+                edf::Put(group,0x30,std::uint64_t{8});
+            }
+        }
+    }
+};
+Plants* plants=nullptr;
+
+// Actual native appends, with enough reserved storage to avoid the game's heap.
+void __fastcall AppendCard(unsigned char* tree,void*,unsigned pass,void* view) {
+    plants->valid&=pass==0 && view==plants->view;
+    using Append=void*(__fastcall*)(void*,unsigned);
+    reinterpret_cast<Append>(image+0x16B8D0)(plants->renderer+0xE0,edf::At<unsigned>(tree,0x58));
+}
+void __fastcall AppendLeaves(void* tree,unsigned lod,float fraction,void* bounds) {
+    plants->valid&=!bounds && (lod==0 || (lod==1 && fraction==0.5f));
+    using Append=void*(__fastcall*)(void*,unsigned,unsigned);
+    reinterpret_cast<Append>(image+0x16B950)(plants->renderer+0x90,edf::At<unsigned>(tree,0x58),3);
+}
+void __fastcall IgnoreTrunk(void*,void*,unsigned,void*,float) {}
+void __fastcall GrassPass(unsigned char*,void*,unsigned pass,void*) {
+    if(!pass)++plants->grass;
+}
+void __fastcall LeafCompute(unsigned char* group,void* ctx,void* view) {
+    plants->valid&=view==plants->view && ctx==plants->context && edf::At<std::uint64_t>(group,0x38)==1;
+    ++plants->leafComputes;
+    edf::Put(group,0xA0,edf::At<unsigned>(group,0x40));
+}
+void __fastcall CardCompute(unsigned char* group,void* ctx,void* view) {
+    plants->valid&=view==plants->view && ctx==plants->context && edf::At<std::uint64_t>(group,0x38)==1;
+    ++plants->cardComputes;
+    edf::Put(group,0x98,edf::At<unsigned>(group,0x38));
+}
+void __fastcall IgnoreMaterial(void*,void*,void*,void*) {}
+void __fastcall LeafDraw(void*,void*,void*,void*,unsigned count) {
+    ++plants->leafDraws;
+    plants->leafCount+=count;
+}
+void __fastcall CardDraw(void*,void*,void*,void*,unsigned count) {
+    ++plants->cardDraws;
+    plants->cardCount+=count;
+}
+
+bool TreePipelineCases() {
+    // Exercise both stock tree functions, 16CA90 and both stock draw loops.
+    // Skip D3D state setup and intercept the final material and draw calls.
+    auto jump=[](unsigned site,unsigned size,void* target) {
+        return edf::RedirectToThunk(image+site,image+site,size,target,edf::Branch::kJump);
+    };
+    auto stub=[&](unsigned site,unsigned size,void* target) {
+        auto* const thunk=edf::AllocateNearThunk(image+site,target);
+        return thunk && jump(site,size,thunk);
+    };
+    if(!jump(0x16CB40,9,image+0x16CBD9) || !jump(0x16C8C0,9,image+0x16C959) ||
+       !stub(0x178010,5,reinterpret_cast<void*>(&AppendLeaves)) ||
+       !stub(0x167620,9,reinterpret_cast<void*>(&GrassPass)) ||
+       !stub(0x16B370,5,reinterpret_cast<void*>(&LeafCompute)) ||
+       !stub(0x16AE40,5,reinterpret_cast<void*>(&CardCompute)) ||
+       !InstallSceneCall(0x16CC5F,0x15C5B0,reinterpret_cast<void*>(&IgnoreMaterial)) ||
+       !InstallSceneCall(0x16C9EE,0x15C5B0,reinterpret_cast<void*>(&IgnoreMaterial)) ||
+       !InstallSceneCall(0x16CCA7,0x15ECC0,reinterpret_cast<void*>(&LeafDraw)) ||
+       !InstallSceneCall(0x16CA36,0x15EF90,reinterpret_cast<void*>(&CardDraw)))return false;
+    unsigned char manager[0x40]{},utility[0xB0]{},camera[0x40]{},transform[0x40]{};
+    edf::Put(manager,0x38,utility);
+    edf::Put(utility,0xA8,utility);
+    const auto saved=edf::At<void*>(image,0x20B2990);
+    edf::Put(image,0x20B2990,manager);
+    void* table[9]{};
+    table[6]=reinterpret_cast<void*>(&AppendCard);
+    table[8]=reinterpret_cast<void*>(&IgnoreTrunk);
+    const auto pass=[&](unsigned number,bool draw) {
+        unsigned char tree[0x80]{};
+        edf::Put(tree,0,table);
+        edf::Put(tree,0x10,transform);
+        edf::Put(tree,0x18,1.0f);
+        edf::Put(tree,0x1C,7.0f);
+        edf::Put(tree,0x20,100.0f);
+        edf::Put(tree,0x28,tree);
+        edf::Put(plants->view,0x10,camera);
+        edf::Put(plants->view,0x18,1.0f);
+        for(unsigned i:{0u,2u}) {
+            edf::Put(tree,0x58,i);
+            edf::Put(transform,0x30,4.0f);
+            reinterpret_cast<BillboardDrawFn>(image+(i ? 0x17A170 : 0x17A020))(tree,plants->context,number,plants->view);
+            edf::Put(transform,0x30,i ? 2.0f : 0.0f);
+            reinterpret_cast<BillboardDrawFn>(image+0x17A020)(tree,plants->context,number,plants->view);
+        }
+        edf::At<BillboardDrawFn>(image,0x178CED0)(tree,plants->context,number,plants->view);
+        if(draw)reinterpret_cast<BillboardDrawFn>(image+0x16CA90)(plants->renderer,plants->context,number,plants->view);
+    };
+    for(int mode:{0,2,0,1,3,2}) {
+        Plants sample;
+        plants=&sample;
+        unsigned char commander[0x100]{};
+        testConfig.sceneOcclusion=mode;
+        bool valid=true;
+        if(!RunView(camera,commander,[&] {
+            testConfig.sceneOcclusion=mode>=2 ? 0 : 2;
+            if(mode!=3 && Skipped(commander,4,[&] {pass(0,true);}))
+                valid&=SceneCheck(Skipped(commander,4));
+            valid&=SceneCheck(sample.leafComputes==(mode>=2 ? 0u : 2u) && !sample.cardComputes);
+            valid&=SceneCheck(!Skipped(commander,1,[&] {pass(1,true);}));
+            valid&=SceneCheck(sample.valid && sample.leafComputes==2 && sample.cardComputes==2 && sample.grass==1);
+            valid&=SceneCheck(sample.leafDraws==(mode>=2 ? 2u : 4u) && sample.leafCount==sample.leafDraws*3 &&
+                              sample.cardDraws==2 && sample.cardCount==2);
+            valid&=SceneCheck(!Skipped(commander,1,[&] {pass(1,false);}));
+        }) || !valid)return false;
+        for(unsigned i:{0u,1u,2u}) {
+            const unsigned expected=i==1 ? 0 : 1;
+            if(!SceneCheck(edf::At<std::uint64_t>(sample.leaves,i*0xA8+0x38)==expected &&
+                           edf::At<std::uint64_t>(sample.cards,i*0xA0+0x38)==expected && sample.grass==1))return false;
+        }
+    }
+    Plants shadow;
+    plants=&shadow;
+    pass(3,true);
+    const bool ok=SceneCheck(shadow.valid && shadow.leafComputes==2 && shadow.leafDraws==2 &&
+                             !shadow.cardComputes && !shadow.cardDraws && !shadow.grass);
+    plants=nullptr;
+    edf::Put(image,0x20B2990,saved);
+    testConfig.sceneOcclusion=0;
+    return ok;
+}
+
+bool PropMapAndFastPathsCases() {
+    // 1. Differential test of LookupPropMap + PropHasBit + PropDataAt + StockBodyValid against real EDF.dll
+    //    0xE3E770, 0xDAC070, 0xDAB360, and 0xDAC200.
+    constexpr int kMod=15;   // 16 slots
+    struct Pair { std::uint16_t key; std::uint16_t pad[3]; const void* val; };
+    static_assert(sizeof(Pair)==16);
+    Pair mapMem[kMod+1]{};
+    for(auto& p:mapMem)p.key=0xFFFFu;
+
+    alignas(16) std::uint32_t bits[4]{0xA5A55A5Au,0x12345678u,0x00FF00FFu,0x80000001u};
+    alignas(16) std::uint64_t values[128]{};
+    for(std::uint64_t i=0;i<128;++i)values[i]=0x10000000ull+i*17ull;
+    struct FakeProp { void* vt; const std::uint32_t* bits; std::uint64_t pad; std::uint32_t cap; std::uint32_t pad2; const void* data; };
+    static_assert(offsetof(FakeProp,bits)==8 && offsetof(FakeProp,cap)==0x18 && offsetof(FakeProp,data)==0x20);
+    FakeProp props[6]{};
+    const std::uint16_t keys[6]{0,2,5,9,0x8000,0x8001};
+    for(int k=0;k<6;++k) {
+        props[k]={nullptr,bits,0,120,0,values};
+        std::uint32_t slot=_byteswap_ulong(static_cast<std::uint32_t>(keys[k])*0x9E3779B1u)&static_cast<std::uint32_t>(kMod);
+        while(mapMem[slot].key!=0xFFFFu)slot=(slot+1u)&static_cast<std::uint32_t>(kMod);
+        mapMem[slot].key=keys[k];
+        mapMem[slot].val=&props[k];
+    }
+
+    alignas(16) unsigned char bodyArr[128*0xB0]{};
+    for(unsigned i=0;i<128;++i) {
+        auto* const b=bodyArr+static_cast<std::size_t>(i)*0xB0;
+        const std::uint32_t id=0x03000000u|i;
+        edf::Put(b,0x50,id);
+        b[0x54]=(i%3==0) ? 0u : ((i&1u) ? 1u : 2u);
+    }
+    alignas(16) unsigned char reader[0x100]{};
+    const void* const stockVt=image+kStockReaderVtable;
+    edf::Put(reader,0,stockVt);
+    edf::Put(reader,0x18,bodyArr);
+    edf::Put(reader,0x20,128);
+    edf::Put(reader,0xB8,mapMem);
+    edf::Put(reader,0xC0,6);
+    edf::Put(reader,0xC4,kMod);
+
+    const auto stockValid=reinterpret_cast<StockValidFn>(image+0xDAC200);
+    const auto stockHas=reinterpret_cast<StockHasPropFn>(image+0xDAC070);
+    const auto stockGet=reinterpret_cast<StockGetPropFn>(image+0xDAB360);
+    for(unsigned i=0;i<140;++i) {
+        const std::uint32_t id=(i%5==0 ? 0x04000000u : 0x03000000u)|i;
+        if((stockValid(reader,id)!=0)!=StockBodyValid(reader,id))return false;
+        for(std::uint16_t key:{std::uint16_t{0},std::uint16_t{2},std::uint16_t{5},std::uint16_t{7},
+                               std::uint16_t{9},std::uint16_t{0x8000},std::uint16_t{0x8001}}) {
+            if(stockHas(reader,id,key)!=ReaderHasProp(reader,id,key))return false;
+            if(stockGet(reader,id,key,8)!=ReaderGetProp8(reader,id,key))return false;
+        }
+    }
+    if(StockBodyValid(reader,0x03FFFFFFu))return false;
+
+    // 1b. In-place value replacement (hknpWorld growing a property buffer while reader/elem/count/mod stay unchanged).
+    alignas(16) std::uint64_t values2[128]{};
+    values2[1]=0xDEADFACECAFE1234ull;
+    FakeProp propNew{nullptr,bits,0,120,0,values2};
+    for(auto& entry:mapMem)if(entry.key==0x8001u){entry.val=&propNew;break;}
+    if(ReaderGetProp8(reader,0x03000001u,0x8001u)!=stockGet(reader,0x03000001u,0x8001u,8) ||
+       ReaderGetProp8(reader,0x03000001u,0x8001u)!=&values2[1])return false;
+
+    // 2. Verify BulletCollectorFastPath() was armed (jet_hooks owns slot 0x179E128) and 0x6DAC10 patched to jump.
+    if(BulletCollectorFastPath()!=&BulletCollectorAddBodyFast ||
+       *reinterpret_cast<void* const*>(image+kBulletAddBodySlot)!=image+kBulletAddBodyFn)
+        return false;
+    if(image[kClingContactFn]!=0xE9)return false;
+    return true;
 }
 
 }
@@ -943,6 +1584,10 @@ int main(int argc,char** argv) {
     if(!image)return 1;
     const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
     if(nt->FileHeader.TimeDateStamp!=0x678CCB46)return 1;
+    if(!SceneInstallFailures(argv[1])) {
+        std::puts("FAIL: partial scene hook installation");
+        return 1;
+    }
     SaveMotionIndexSites(false);
     if(InstallNativeBodyMath()!=kNativeBodyMathSites) {
         std::puts("FAIL: native physics call sites or signatures do not match");
@@ -989,6 +1634,15 @@ int main(int argc,char** argv) {
         std::puts("FAIL: occlusion query fast path flush/wait policy mismatch");
         return 1;
     }
-    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone and occlusion query ok");
+    if(!PropMapAndFastPathsCases()) {
+        std::puts("FAIL: bullet collector / cling property fast path mismatch");
+        return 1;
+    }
+    if(!CameraPropertyCases() || !PrepassCases() || !BillboardCases() || !TreePipelineCases() || sceneFailures) {
+        std::puts("FAIL: camera properties, prepass or billboard dispatch mismatch");
+        return 1;
+    }
+    std::printf("scene occlusion: %u checks ok\n",sceneChecks);
+    std::puts("native body math: body growth, motion ID limit, shared motion index, proxy prefetch, signal gate, quaternion skip, lock cone, occlusion query, bullet collector and cling ok");
     return 0;
 }

@@ -103,7 +103,7 @@ float Apart(const float a[3],const float b[3]) noexcept { return std::hypot(a[0]
 
 // ---------------------------------------------------------------------------------------------------- the world
 constexpr std::size_t kPhysics=0x20B2958,kPhysicsWorld=0x68;
-constexpr std::size_t kLayerRows=0x24;                 // of the group filter (docs/havok-group-filter-re.md)
+constexpr std::size_t kLayerRows=0x24;                 // of the group filter (docs/re/havok-group-filter-re.md)
 
 class GameWorldSide final : public World {
 public:

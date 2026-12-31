@@ -511,7 +511,7 @@ def launch(game: str, o: dict, items: list[str], probe: str, asked: dict) -> tup
     drive.BELOW_NORMAL = not o['normal']
     try:
         rc = drive.run(game, f'range:{first}' if first else 'range', 1, longest(o, asked), PILOT, place=tuple(unlike(game, items)), ini=settings,
-                       during=run, gate=gate)
+                       during=run, gate=gate, calls=0)
     finally:
         with open(KEPT, 'w', encoding='utf-8', newline='\n') as f:
             f.write('\n'.join(launch_log.launch_rows(log, start)) + '\n')

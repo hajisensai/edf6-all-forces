@@ -7,13 +7,19 @@
 #include <cstdint>
 
 #include "module.h"
+#include "tick_class.h"
 #include "render_coverage.h"
 #include "plugin_log.h"
 #include "config.h"
 #include "native_body_math.h"
 #include "native_bone_update.h"
 #include "target_grid.h"
+#include "sim_lod.h"
+#include "lock_walk.h"
+#include "team_wake.h"
+#include "bullet_blocks.h"
 #include "bullet_expand_cull.h"
+#include "bullet_step.h"
 #include "particle_throttle.h"
 #include "scene.h"
 #include "boarding.h"
@@ -32,6 +38,7 @@
 #include "emplacement.h"
 #include "ground.h"
 #include "gunpunch_bench.h"
+#include "bench_view.h"
 #include "helisight.h"
 #include "terrain_destruct.h"
 #include "streamworld_shift.h"
@@ -52,12 +59,14 @@
 #include "patches.h"
 #include "sazabi.h"
 #include "shield.h"
+#include "heli_shield_gate.h"
 #include "sidecar.h"
 #include "soldier_factory.h"
 #include "aircraft_class.h"
 #include "soldier_type_patches.h"
 #include "sightzoom_api.h"
 #include "sound.h"
+#include "sound_async.h"
 #include "stab_api.h"
 #include "strikes.h"
 #include "turretcam_api.h"
@@ -77,10 +86,15 @@
 #include "soldier_identity.h"
 #include "crash_dump.h"
 #include "frame_pacing.h"
-#include "gpufx/dx12_device.h"
+#include "render_device.h"
 #include "wind_runtime.h"
 #include "render_arrays.h"
 #include "perf_probe.h"
+#include "scene_draw/measure.h"
+#include "scene_draw/occlusion.h"
+#include "scene_draw/terrain.h"
+#include "scene_draw/map_poses.h"
+#include "perf_d0.h"
 #include "nan_watch.h"
 #include "cling_hit.h"
 #include "sync_load_probe.h"
@@ -93,6 +107,11 @@
 #include "havok_mt.h"
 #include "texture_pool.h"
 #include "object_update_mt.h"
+#include "crowd_pose.h"
+#include "step_ab.h"
+#include "unit_step.h"
+#include "unit_stats.h"
+#include "wheel_probe.h"
 #include "scene_pool.h"
 #include "floatgun.h"
 #include "firstperson.h"
@@ -139,6 +158,7 @@
 #include "enemy_control_legacy.h"
 #include "enemy_control_weapon_aim.h"
 #include "enemy_control_radar.h"
+#include "radar_dots_native.h"
 #include "enemy_control_pvp_native.h"
 #include "pvp_controlled_spawn.h"
 #include "scope_spread.h"
@@ -186,12 +206,18 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kFramePacing,"frame pacing",kLoadOnly) \
     M(kRenderFence,"render fence",kLoadOnly) \
     M(kRenderArrays,"render arrays",kLoadOnly) \
-    M(kDx12Renderer,"DX12 frame backend",kLoadOnly) \
+    M(kRenderDevice,"D3D call record",kLoadOnly) \
     M(kFrameLatency,"frame latency",kLoadOnly) \
+    M(kSoundAsync,"sound async","its queue belongs to the sound system, not to a mission: closed where the game closes it (sound_async.cpp)") \
     M(kFrameRate,"frame rate",kLoadOnly) \
     M(kNativePerformance,"native performance",kLoadOnly) \
     M(kTargetGrid,"target grid",kLoadOnly) \
+    M(kSimLod,"sim lod",nullptr) \
+    M(kLockWalk,"lock walk",kLoadOnly) \
+    M(kTeamWake,"team wake",kLoadOnly) \
+    M(kBulletBlocks,"bullet blocks",kLoadOnly) \
     M(kBulletExpandCull,"bullet expand cull",kLoadOnly) \
+    M(kBulletStep,"bullet step",kLoadOnly) \
     M(kParticleThrottle,"particle throttle",kLoadOnly) \
     M(kFsBudget,"fs budget",kLoadOnly) \
     M(kTeamCapacity,"team capacity",kLoadOnly) \
@@ -249,6 +275,11 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
     M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
+    M(kStepAb,"step ab",nullptr) \
+    M(kCrowdPose,"crowd pose","its step's tables are dropped by step ab's reset") \
+    M(kUnitStats,"unit stats",nullptr) \
+    M(kUnitStep,"unit step",nullptr) \
+    M(kWheelProbe,"wheel probe",nullptr) \
     M(kNanWriter,"nan writer",kLoadOnly) \
     M(kClingHitGuard,"cling hit guard",kLoadOnly) \
     M(kScenePool,"scene pool",kLoadOnly) \
@@ -291,7 +322,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRouteGuide,"route guide",kLoadOnly) \
     M(kGuidance,"guidance",kLoadOnly) \
     M(kSoldierMass,"soldier mass","the stock mass of each human's body by the body's id, written when the game makes the body: never another's") \
-    M(kStores,"stores",nullptr) \
+    M(kStores,"stores","weapon files by their resource nodes: a row counts only while its node says the same name, compared on every asking") \
     M(kEdf41Bike,"edf41 bike",kLoadOnly) \
     M(kVulcanRotor,"vulcan rotor",nullptr) \
     M(kSeatTurrets,"seat turrets",nullptr) \
@@ -323,6 +354,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kRuneBladeMelee,"runeblade melee",kLoadOnly) \
     M(kSoldierTypePatches,"soldier type patches",kLoadOnly) \
     M(kEnemyControlRadar,"enemy control radar",kLoadOnly) \
+    M(kRadarDots,"radar dots",kLoadOnly) \
+    M(kHeliShieldGate,"heli shield gate","the first anchor barrier is remembered for the entire process") \
     M(kControlledPvpSpawn,"controlled pvp spawn",kLoadOnly) \
     M(kEnemyControlNativePvp,"enemy control native pvp",nullptr) \
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
@@ -333,6 +366,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStreamWorldObjects,"stream world objects",nullptr) \
     M(kStreamWorldProps,"stream world props",nullptr) \
     M(kGunPunchBench,"gun punch bench",nullptr) \
+    M(kBenchView,"bench view",nullptr) \
     M(kVoxelRender,"voxel render","its tables are the voxel buildings': their reset ends it, once the draws are waited out") \
     M(kVoxelBuildings,"voxel buildings",nullptr) \
     M(kCullQueue,"cull queue",kLoadOnly) \
@@ -347,7 +381,12 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
     M(kAirstrikes,"airstrikes",nullptr) \
     M(kCrew,"crew",nullptr) \
+    M(kSceneOcclusion,"scene occlusion",nullptr) \
+    M(kSceneTerrain,"scene terrain",kLoadOnly) \
+    M(kSceneMapPoses,"scene map poses",kLoadOnly) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
+    M(kSceneMeasure,"scene measure",kLoadOnly) \
+    M(kPerfD0,"perf d0",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
     M(kFixedWing,"fixed wing",kLoadOnly) \
     M(kPhysicalRecoil,"physical recoil",kLoadOnly) \
@@ -455,10 +494,14 @@ constexpr InstallEntry kInstalls[]={
     // six player classes (soldier_classes.cpp): before the game status, whose constructor reads the mode data's
     // SoldierInit (SetMode 0xDC460 from 0xD6722)
     {IP::kBeforeGameStatus,Id::kSoldierClasses,&Install<&InstallSoldierClasses>},
+    // All redirects must precede sound system initialization at 0x7AE100.
+    {IP::kBeforeAppInit,Id::kSoundAsync,&Install<&InstallSoundAsync>},
     {IP::kBeforeAppInit,Id::kFramePacing,&Install<&InstallFramePacing>},   // the window thread's spin and the frame step's Sleep(1) made real waits (frame_pacing.cpp)
     {IP::kBeforeAppInit,Id::kRenderFence,&Install<&InstallRenderFence>},   // the game thread's spin on the render fence made a wait (frame_pacing.cpp)
+    // Verify the stock material handler before InstallNativePalette redirects its upload at 0x1144EDC.
+    {IP::kBeforeAppInit,Id::kSceneTerrain,&Install<&scenedraw::InstallTerrain>},
     {IP::kBeforeAppInit,Id::kRenderArrays,&Install<&InstallRenderArrays>}, // the map models' shared arrays not freed under a running draw (render_arrays.cpp)
-    {IP::kBeforeAppInit,Id::kDx12Renderer,&Install<&InstallDx12Renderer>},
+    {IP::kBeforeAppInit,Id::kRenderDevice,&Install<&InstallRenderDevice>},
     {IP::kBeforeAppInit,Id::kFrameLatency,&Install<&InstallFrameLatency>}, // before the application's init makes the device: DXGI's queue to ini MaxFrameLatency
     // ini FrameRateCap (docs/re/unlimited-fps-re.md): 0 the game's 59.94 Hz, nothing installed; otherwise frames between the
     // ticks, drawn with the camera and the player's root interpolated (the game's blt swap chain with sync interval 1;
@@ -474,7 +517,12 @@ constexpr InstallEntry kInstalls[]={
     {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
+    {IP::kBeforeAppInit,Id::kSimLod,&Install<&simlod::Install>},   // Needs both slot-5 calls owned by target grid.
+    {IP::kBeforeAppInit,Id::kLockWalk,&Install<&InstallLockWalk>},
+    {IP::kBeforeAppInit,Id::kTeamWake,&Install<&InstallTeamWake>},
+    {IP::kBeforeAppInit,Id::kBulletBlocks,&Install<&InstallBulletBlocks>},
     {IP::kBeforeAppInit,Id::kBulletExpandCull,&Install<&InstallBulletExpandCull>},   // bullets' group expansion: only the parts their sweep reaches (bullet_expand_cull.cpp)
+    {IP::kBeforeAppInit,Id::kBulletStep,&Install<&InstallBulletStep>},
     {IP::kBeforeAppInit,Id::kParticleThrottle,&Install<&InstallParticleThrottle>},   // high-load decimation and cap for pure visual particles (particle_throttle.cpp)
     {IP::kBeforeAppInit,Id::kTeamCapacity,&Install<&InstallTeamCapacity>}, // before the application's init builds the team manager (team_native.cpp): the PvP faction rows
     {IP::kBeforeAppInit,Id::kHavokProps,&Install<&InstallHavokProps>},     // before the application's init (so before any hknpWorld): the event dispatcher's uint32 indexes
@@ -531,6 +579,10 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
+    {IP::kFeatures,Id::kStepAb,&Install<&stepab::Install>},   // before the performance probe chains over its call sites
+    {IP::kFeatures,Id::kCrowdPose,&Install<&crowdpose::Install>},
+    {IP::kFeatures,Id::kUnitStep,&Install<&unitstep::Install>},
+    {IP::kFeatures,Id::kWheelProbe,&Install<&InstallWheelProbe>},
     {IP::kFeatures,Id::kNanWriter,&Install<&nanwatch::InstallNanWriter>},   // Debug=1: the 14 callers of the body place write checked for NaN (nan_watch.h, #148)
     {IP::kFeatures,Id::kClingHitGuard,&Install<&clinghit::InstallClingHitGuard>},   // the Cling controller takes no ground hit with a NaN point / normal (cling_hit.h, #148)
     {IP::kFeatures,Id::kScenePool,&Install<&InstallScenePool>},   // the stock xgs job pool's batches on the plugin's pool (ini ScenePool; scene_pool.cpp)
@@ -604,6 +656,8 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEdf41Deiroi,&Install<&InstallEdf41Deiroi>},   // a stock crash 4.1's M412 reaches (edf41deiroi.cpp)
     {IP::kFeatures,Id::kEdf41Mother401,&Install<&InstallEdf41Mother401>},   // EDF4.1's UfoMother401 (ini Edf41Mother401; edf41mother401.cpp)
     {IP::kFeatures,Id::kEnemyControlRadar,[](const LoadContext&) noexcept {Log("ENEMY CONTROL radar=%d",InstallEnemyControlRadar());}},
+    {IP::kFeatures,Id::kRadarDots,&Install<&InstallRadarDots>},   // the stock radar's dots, one draw a colour (radar_dots_native.cpp)
+    {IP::kFeatures,Id::kHeliShieldGate,&Install<&InstallHeliShieldGate>},
     {IP::kFeatures,Id::kControlledPvpSpawn,[](const LoadContext&) noexcept {Log("ENEMY CONTROL spawn ownership=%d",InstallControlledPvpSpawnBridge());}},
     {IP::kFeatures,Id::kEnemyControlNativePvp,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native PVP ownership=%d",EnemyControlNativePvpInstall());}},
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},
@@ -628,7 +682,11 @@ constexpr InstallEntry kInstalls[]={
     {IP::kLast,Id::kBulletExpandCull,&Install<&InstallBulletExpandCullSettle>},   // after damagestats' settle redirect: chains it, arms the cut
     {IP::kLast,Id::kBlastPresent,&Install<&InstallBlastPresent>},   // the burst effects' shake call sites 0x2E6262 / 0x2E7AB1 (blast_present.cpp)
     {IP::kLast,Id::kBlastWave,&Install<&InstallBlastWave>},   // after sidecar's and damagestats' redirects: chains 0x542FD4 / 0x54301D / 0x23250E / 0x24097A (blast_wave.cpp)
+    {IP::kLast,Id::kSceneOcclusion,&Install<&scenedraw::InstallOcclusion>},
+    {IP::kLast,Id::kSceneMapPoses,&Install<&scenedraw::InstallMapPoses>},
     {IP::kLast,Id::kPerfProbe,&Install<&perfprobe::Install>},      // last: it chains call sites other hooks redirect at load (perf_probe.h)
+    {IP::kLast,Id::kSceneMeasure,&Install<&scenedraw::InstallMeasure>},   // chained over every other hook of the scene's draws (scene_draw/measure.cpp)
+    {IP::kLast,Id::kPerfD0,&Install<&perfd0::Install>},            // after it: the same sites once more (perf_d0.h; nothing with PerfGpuTime=0)
     {IP::kLast,Id::kSyncLoad,&Install<&syncload::Install>},        // after it: the game thread is the frame anchor's (sync_load_probe.h)
     // after every other install: the wings' mass and contact path, then the fired holders' slot 48 chained outside the
     // stock recoil, store routing and coax motion hooks (the recoil asks fixedwing::Wing)
@@ -649,6 +707,8 @@ constexpr ResetEntry kResets[]={
     {RP::kReleaseHolds,Id::kEnemyControlNativePvp,[]() noexcept {
         if(!EnemyControlNativePvpReset())Log("ENEMY CONTROL pending native ownership restore retained across mission reset");}},
     {RP::kReleaseHolds,Id::kPvp,&Call<&ResetPvp>},   // true world boundary: restore teams and release support-owner weak identities
+    {RP::kMissionState,Id::kStepAb,&Call<&stepab::Reset>},
+    {RP::kMissionState,Id::kSimLod,&Call<&simlod::Reset>},
     {RP::kMissionState,Id::kCommander,&Call<&ResetCommander>},   // the commander mode's last mission dropped, its map lock let go (commander.cpp)
     {RP::kMissionState,Id::kPlayer,&Call<&ResetPlayer>},
     {RP::kMissionState,Id::kFirstPerson,&Call<&ResetFirstPerson>},
@@ -658,11 +718,15 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kFortressAA,&Call<&ResetFortressAA>},
     {RP::kMissionState,Id::kAntBurrow,&Call<&ResetAntBurrow>},
     {RP::kMissionState,Id::kGpuFx,&Call<&gpufx::Reset>},
+    {RP::kMissionState,Id::kSceneOcclusion,&Call<&scenedraw::ResetOcclusion>},
     {RP::kMissionState,Id::kCrew,&Call<&ResetCrew>},
     {RP::kMissionState,Id::kHeli,&Call<&ResetHelis>},
     {RP::kMissionState,Id::kGround,&Call<&ResetGround>},
     {RP::kMissionState,Id::kNpcGunners,&Call<&ResetNpcAi>},
     {RP::kMissionState,Id::kNpcParallel,&Call<&ResetNpcParallel>},   // the soldiers' parallel Decide: guesses, intents, counts (npcai.cpp mt)
+    {RP::kMissionState,Id::kUnitStats,&Call<&unitstats::Reset>},
+    {RP::kMissionState,Id::kUnitStep,&Call<&unitstep::Reset>},
+    {RP::kMissionState,Id::kWheelProbe,&Call<&ResetWheelProbe>},
     {RP::kMissionState,Id::kQMarks,&Call<&ResetQMarks>},   // the Q marks, ours and the teammates' (qmark.cpp)
     {RP::kMissionState,Id::kAutoTurret,&Call<&AutoTurretMissionReset>},   // EDF6AutoTurret's auto-aim back to its ini's (off), its lock let go (turretaim.cpp)
     {RP::kMissionState,Id::kNpcPost,&Call<&ResetNpcPosts>},
@@ -711,7 +775,6 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kStockGauges,&Call<&ResetStockGauges>},
     {RP::kMissionState,Id::kRoomUi,&Call<&ResetRoomUi>},   // the room / HQ screen is gone: its menu and room sync go on the next screen frame
     {RP::kMissionState,Id::kPayload,&Call<&ResetPayload>},
-    {RP::kMissionState,Id::kStores,&Call<&ResetStores>},
     {RP::kMissionState,Id::kSeatSwitch,&Call<&ResetSeatSwitch>},
     {RP::kMissionState,Id::kVehiclerStart,&Call<&ResetVehiclerStart>},
     {RP::kMissionState,Id::kZwVehicleGear,&Call<&ResetZwVehicleGear>},
@@ -751,6 +814,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kVoxelBuildings,&Call<&voxel::ResetVoxelBuildings>},   // before the props are let go: what stands in for them (voxel_runtime.cpp)
     {RP::kMissionState,Id::kStreamWorldProps,&Call<&ResetStreamWorldProps>},   // after the stream world's: the props left to the ended scene, the states cleared (streamworld_props.cpp)
     {RP::kMissionState,Id::kGunPunchBench,&Call<&ResetGunPunchBench>},   // a set in progress dropped, its camera let go (gunpunch_bench.cpp)
+    {RP::kMissionState,Id::kBenchView,&Call<&ResetBenchView>},   // its camera and the player let go (bench_view.cpp)
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -816,6 +880,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kStreamWorldObjects,PROFILE_WRAPPED(Call,StreamWorldObjectsTick)},   // the autopilot's map objects probe, idle unless asked (streamworld_objects.cpp)
     {TP::kAfterHudPublish,Id::kStreamWorldProps,PROFILE_WRAPPED(Call,StreamWorldPropsTick)},   // after the stream world's: the blocks' props built, attached, watched, taken down (streamworld_props.cpp)
     {TP::kAfterHudPublish,Id::kGunPunchBench,PROFILE_WRAPPED(Call,GunPunchBenchTick)},   // the bench's steps and log, the frame's guns fired (idle without the test plugin)
+    {TP::kAfterHudPublish,Id::kBenchView,PROFILE_WRAPPED(Call,BenchViewTick)},   // the render bench's player kept, its log (idle without the test plugin)
     {TP::kAfterHudPublish,Id::kVoxelBuildings,PROFILE_WRAPPED(Call,voxel::VoxelBuildingsTick)},   // after the props and the frame's digs: the damaged buildings (voxel_runtime.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
     {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
@@ -836,10 +901,13 @@ constexpr std::uint32_t kCls502=1u<<4;    // 502_GroundRobo
 constexpr std::uint32_t kCls503=1u<<5;    // 503_Bike (Sidecar)
 constexpr std::uint32_t kCls505=1u<<7;    // 505_Tank (Drill)
 constexpr std::uint32_t kCls510=1u<<9;    // 510_Maser (EMC)
+constexpr std::uint32_t kCls603=1u<<12;   // 603_Flak (Emplacement)
 constexpr std::uint32_t kClsProteus=1u<<16;   // BigBegaruta (Proteus)
 constexpr std::uint32_t kClsMech=(1u<<6)|(1u<<13)|(1u<<15)|(1u<<16);   // 504_begaruta, 612_nix, Begaruta, BigBegaruta
 constexpr std::uint32_t kCls506Wing=(1u<<8)|(1u<<27);                  // 506_Helicopter, FixedWing
 constexpr std::uint32_t kClsAir=(1u<<8)|(1u<<17)|(1u<<18)|(1u<<19)|(1u<<27);   // all helicopters + FixedWing
+// Exact 8 vehicle classes handled by ground_drive.cpp KindOf.
+constexpr std::uint32_t kClsGroundDrive=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<4)|(1u<<7)|(1u<<9)|(1u<<11)|(1u<<12);
 // Exact 16 vehicle classes in vehicleram.h kProfiles.
 constexpr std::uint32_t kClsRam=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<7)|
                                 (1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<13)|(1u<<15)|(1u<<16)|(1u<<23);
@@ -847,11 +915,11 @@ constexpr std::uint32_t kClsRam=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|
 constexpr VehicleEntry kVehicleSteps[]={
     // the drill tank's trigger is its drill's: taken off the seat before the stock input reads it (drill.cpp)
     // the ground vehicles' real speed: the gear row / walker setting for this frame (ground_drive.cpp)
-    {VP::kBeforeGears,Id::kGroundDrive,PROFILE_WRAPPED(Vehicle,GroundDriveInput),kNone,kAllCls},
+    {VP::kBeforeGears,Id::kGroundDrive,PROFILE_WRAPPED(Vehicle,GroundDriveInput),kNone,kClsGroundDrive},
     {VP::kBeforeGears,Id::kDrill,PROFILE_WRAPPED(Vehicle,DrillInput),kNone,kCls505},
     {VP::kBeforeGears,Id::kEmc,PROFILE_WRAPPED(Vehicle,EmcInput),kNone,kCls510},   // the EMC's trigger is its charge's (emc.cpp): the same, the stock burst never starts
     // an NPC tank pushed off its post drives back: seat 0's stick written before the stock input reads it (npcpost.cpp)
-    {VP::kBeforeGears,Id::kNpcPost,PROFILE_WRAPPED(Vehicle,NpcPostInput),kNone,kAllCls},
+    {VP::kBeforeGears,Id::kNpcPost,PROFILE_WRAPPED(Vehicle,NpcPostInput),kNone,kAllCls&~kClsAir},
     // the NPC soldiers in its gunner seats aim and fire, before the stock input reads the seats (npcai.cpp); with the
     // plugin off too: it releases our last inputs then
     {VP::kBeforeGears,Id::kNpcGunners,PROFILE_WRAPPED(Vehicle,NpcGunnersInput),kOff,kAllCls},
@@ -861,7 +929,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     // the gun-punch bench holds its gun's trigger where the NPC gunners do (gunpunch_bench.cpp; idle without the test plugin)
     {VP::kBeforeStockInput,Id::kGunPunchBench,PROFILE_WRAPPED(Vehicle,GunPunchBenchInput),kNone,kAllCls},
     // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
-    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone,kAllCls},
+    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone,kCls603},
     {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOffOnce,kAllCls},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff,kAllCls},   // the plugin off too: it lets the camera go then
     {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone,kClsMech},    // the walking mechs' presses to their copies (mech_jump.cpp)
@@ -914,6 +982,8 @@ constexpr VehicleEntry kVehicleSteps[]={
 #undef PROFILE_DIRECT
 #undef PROFILE_WRAPPED
 
+static_assert(tickclass::TicksClassified<tickclass::FirstBadRow(tickclass::kTickRows,kTicks)>::value);
+static_assert(tickclass::VehicleStepsClassified<tickclass::FirstBadRow(tickclass::kVehicleRows,kVehicleSteps)>::value);
 static_assert(PhasesInOrder(kInstalls) && PhasesInOrder(kResets) && PhasesInOrder(kTicks) && PhasesInOrder(kVehicleSteps),
               "each pass's table in its phases' order");
 static_assert(IdsInRange(kInstalls,kModuleCount) && IdsInRange(kResets,kModuleCount) && IdsInRange(kTicks,kModuleCount) &&

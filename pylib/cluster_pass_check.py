@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from render_lifetime import by_scope, checked
+
 _TAG = re.compile(r"\bCLUSTER12\b(.*)$")
 _KINDS = ("empty", "populated")
 _INPUT, _OUTPUT, _AXIS, _FLAGS = 231920, 99840, 33280, 512
@@ -71,6 +73,13 @@ def review(text: str) -> dict:
     A valid empty scene does not establish populated coverage. The separate
     complete flag requires a genuine native publication of both kinds.
     """
+    scopes = by_scope(text, "CLUSTER12", _review)
+    result = checked(scopes)
+    result["complete"] = result["verified"] and all(r["complete"] for r in scopes)
+    return result
+
+
+def _review(rows):
     problems, proofs, controls, publications, summaries = [], [], [], [], []
     tickets, live = {}, {}
     counts = {name: 0 for name in _KINDS}
@@ -86,7 +95,7 @@ def review(text: str) -> dict:
         if len(problems) < 24:
             problems.append(message)
 
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in rows:
         match = _TAG.search(line)
         if not match:
             continue

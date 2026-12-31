@@ -1,5 +1,5 @@
 // The bullets' broadphase group expansion cut to the parts the sweep can reach (bullet_expand_cull.h,
-// docs/re/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the bullet step's three cast calls, the batch
+// docs/re/bullet-expand-cull-re.md): the cave at addBody's walk 0x109F6F, the two barrier cast calls, the batch
 // step's call (the box cache's generation), step 1's damage settle call (chained at the load's end: a new generation
 // after a settle with entries) and, with debug, the step-3 build's and the ray build's calls (the shadow checks).
 #include "bullet_expand_cull.h"
@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <vector>
 
 namespace crew {
@@ -44,6 +45,7 @@ bool flatCopies=true;   // the cut walks off the groups' flat copies (the test t
 // Casts are cut only once the settle is chained (InstallBulletExpandCullSettle): before, a settle would not end the
 // boxes' generation.
 std::atomic<bool> armed{false};
+std::atomic<const BulletStepHooks*> stepHooks{nullptr};
 std::atomic<unsigned> boxGen{1};     // the box cache's generation: up per batch step and per settle with entries (0 never one)
 std::atomic<unsigned> stepStart{1};  // the generation the batch step began with
 std::atomic<unsigned> stepNo{0};     // the batch steps (a sample's step)
@@ -73,6 +75,8 @@ struct Bodies {
     ValidFn valid=nullptr;
     BodyFn body=nullptr;
     const unsigned char* table=nullptr;
+    const unsigned char* bodyArray=nullptr;   // stock reader+0x18 (when vtable == 0x18BC9C0)
+    int bodyCap=0;                            // stock reader+0x20
 };
 // A shadow sample: a cast left whole, its list (core+0x818) after the cast and, per position of it, whether the cut
 // would have kept it (decided at the cast, with the boxes the cut would have used; a position no cut walk put there:
@@ -113,11 +117,18 @@ struct Thread {
     unsigned verifyRng=0x9E3779B9u;
     bool afterSettle=false;   // a settle with entries since this thread's last bullet cast
     Sample samples[kSamples];
-    FlatGroup* flats=nullptr;   // kFlatSlots copies, direct-mapped by the group; null: none (walk the list)
+    std::vector<FlatNode> scratchRecs;
+    std::unique_ptr<FlatGroup[]> flats;   // kFlatSlots copies, direct-mapped by the group; null: walk the list
     explicit Thread(BoxEntry* storage) noexcept : cache(storage) {}
 };
 constexpr unsigned kFlatBits=13,kFlatSlots=1u<<kFlatBits;
+// Only this thread ever sees its Thread. Keep the trivial, borrowed pointer on the walk's hot path.
 thread_local Thread* self=nullptr;
+struct ThreadOwner {
+    void* storage;
+    Thread* thread;
+    ~ThreadOwner() noexcept;
+};
 
 Thread* Self() noexcept {
     if(self)return self;
@@ -125,8 +136,9 @@ Thread* Self() noexcept {
     if(!storage)return nullptr;
     Thread* const t=new(std::nothrow) Thread(static_cast<BoxEntry*>(storage));
     if(!t){VirtualFree(storage,0,MEM_RELEASE);return nullptr;}
-    t->flats=new(std::nothrow) FlatGroup[kFlatSlots];
-    return self=t;
+    t->flats.reset(new(std::nothrow) FlatGroup[kFlatSlots]);
+    thread_local ThreadOwner owner{storage,t};
+    return self=owner.thread;
 }
 
 struct Totals {
@@ -160,6 +172,16 @@ void Flush(Stats& s) noexcept {
     s=Stats{};
 }
 
+// TLS detach runs under the loader lock. No logging, waits, configuration or game pointers.
+// Flush only touches lock-free counters. Rows flushed by Work have already been zeroed.
+static_assert(std::is_trivially_destructible_v<Totals>);
+ThreadOwner::~ThreadOwner() noexcept {
+    self=nullptr;
+    Flush(thread->stats);
+    delete thread;   // flats (including each aligned buffer) first, then scratch and samples
+    VirtualFree(storage,0,MEM_RELEASE);
+}
+
 bool NativeCodeMatches(const Fingerprint& f) noexcept {
     const auto* const code=image+f.begin;
     const unsigned bytes=f.end-f.begin;
@@ -173,9 +195,18 @@ bool NativeCodeMatches(const Fingerprint& f) noexcept {
 // calcAabb. False (unbounded: kept) when the id is not a live body (the reader's own check, as the filter 0x1079D0
 // asks it before the fetch), or the shape, its calcAabb or the box is missing / not a box.
 bool ComputeBox(const Bodies& b,unsigned id,float lo[3],float hi[3]) noexcept {
-    if(b.valid(b.reader,id)==0)return false;
-    const unsigned char* const body=b.body(b.reader,id);
-    if(!body)return false;
+    const unsigned char* body=nullptr;
+    if(b.bodyArray) {
+        // Exact stock 0xDAC200 (isValid) + 0xDAB170 (getBody) already verified by kFingerprints.
+        const unsigned index=id&0xFFFFFFu;
+        if(index==0xFFFFFFu || static_cast<int>(index)>=b.bodyCap)return false;
+        body=b.bodyArray+static_cast<std::size_t>(index)*0xB0;
+        if(!(body[0x54]&3) || Rd<unsigned>(body,0x50)!=id)return false;
+    } else {
+        if(b.valid(b.reader,id)==0)return false;
+        body=b.body(b.reader,id);
+        if(!body)return false;
+    }
     const auto* const shape=Rd<const unsigned char*>(body,kBodyShape);
     if(!shape)return false;
     const auto aabb=Rd<AabbFn>(b.table,static_cast<std::size_t>(shape[kShapeType])*kAabbStride+kAabbEntry);
@@ -292,23 +323,42 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     const std::uintptr_t key=reinterpret_cast<std::uintptr_t>(group);
     const unsigned slot=static_cast<unsigned>((static_cast<unsigned long long>(key>>4)*0x9E3779B97F4A7C15ull)>>(64-kFlatBits));
     FlatGroup& f=t.flats[slot];
+    const bool trusting=Trusting();
+    if(trusting && f.group==group && f.gen==gen) {
+        const unsigned long long gw=groupWrites.load(std::memory_order_acquire);
+        if(f.globalWrites==gw) {
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+            ++s.verified;
+            const auto* const head=Rd<const unsigned char*>(group,kGroupList);
+            if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(groupWrites.load(std::memory_order_acquire)!=gw) {
+                ++s.rewritten;
+            } else {
+                ++s.unannounced;
+                distrust.store(true,std::memory_order_relaxed);
+                Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
+                    "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+            }
+        }
+    }
     // The counter before the list is read: a write after this read makes the copy stale.
+    const unsigned long long gw=groupWrites.load(std::memory_order_acquire);
     const unsigned stamp=groupStamps[StampSlot(group)].load(std::memory_order_acquire);
     const auto* const head=Rd<const unsigned char*>(group,kGroupList);
     if(f.group==group && f.gen==gen) {
-        if(f.head==head && f.stamp==stamp && Trusting()) {
-            if((NextVerify(t)&(kVerifyEvery-1))!=0){++s.flatHits;++s.trusted;return &f;}
+        if(f.head==head && f.stamp==stamp && trusting) {
+            if((NextVerify(t)&(kVerifyEvery-1))!=0){f.globalWrites=gw;++s.flatHits;++s.trusted;return &f;}
             ++s.verified;
-            if(f.Same(head)){++s.flatHits;++s.trusted;return &f;}
+            if(f.Same(head)){f.globalWrites=gw;++s.flatHits;++s.trusted;return &f;}
             if(groupStamps[StampSlot(group)].load(std::memory_order_acquire)!=stamp) {
                 ++s.rewritten;   // a counted write ran while it was checked (another thread): stale, not unannounced
             } else {
-            ++s.unannounced;
-            distrust.store(true,std::memory_order_relaxed);
-            Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
-                "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
+                ++s.unannounced;
+                distrust.store(true,std::memory_order_relaxed);
+                Log("SWEEPINDEX CHANGED group %p: its list changed with no call to its writers (%u active parts in the copy); "
+                    "copies are checked on every use from now on",static_cast<const void*>(group),f.active);
             }
-        } else if(f.stamp!=stamp && Trusting()) {
+        } else if(f.stamp!=stamp && trusting) {
             ++s.rewritten;
         } else if(f.Same(head)) {
             ++s.flatHits;
@@ -320,27 +370,59 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
                     static_cast<const void*>(group),f.active);
         }
     }
+    const auto fillGroupBoxes=[&](FlatGroup& dst) noexcept {
+        const unsigned act=dst.active;
+        const unsigned* const ids=dst.ids;
+        const unsigned char* const arr=b.bodyArray;
+        const int cap=b.bodyCap;
+        dst.FillBoxes([&](std::size_t i) noexcept -> const BoxEntry& {
+            if(i+4<act) {
+                const unsigned nid=ids[i+4];
+                _mm_prefetch(reinterpret_cast<const char*>(&t.cache.Slot(nid)),_MM_HINT_T0);
+                if(arr) {
+                    const unsigned nidx=nid&0xFFFFFFu;
+                    if(static_cast<int>(nidx)<cap) {
+                        const char* const nb=reinterpret_cast<const char*>(arr+static_cast<std::size_t>(nidx)*0xB0);
+                        _mm_prefetch(nb,_MM_HINT_T0);
+                        _mm_prefetch(nb+0x40,_MM_HINT_T0);
+                    }
+                }
+            }
+            return BoxOf(t,b,ids[i],gen);
+        });
+    };
     ++s.flatBuilds;
+    // Across generations, if the verified live list matches our cached topology, refresh only SoA boxes in place
+    // (zero linked-list walk, zero scratch copies, zero reallocation; safe against freed-address reuse).
+    if(f.group==group && f.head==head && f.Same(head)) {
+        fillGroupBoxes(f);
+        s.lookups+=f.active;
+        f.gen=gen;f.stamp=stamp;f.globalWrites=gw;
+        return &f;
+    }
     f.group=nullptr;
     try {
-        thread_local std::vector<FlatNode> recs;
-        // Hold the entry by value. Another part can evict the same cache slot
-        // before the group is complete. Its id travels with its coordinates.
-        thread_local std::vector<BoxEntry> boxes;
-        recs.clear();boxes.clear();
+        auto& recs=t.scratchRecs;
+        recs.clear();
+        recs.reserve(64);
+        std::size_t act=0;
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
             const unsigned char on=node[kNodeOn];
             unsigned id=0;
             if(on) {
                 id=Rd<unsigned>(body,kBodyId);
-                boxes.push_back(BoxOf(t,b,id,gen));
+                ++act;
             }
             recs.push_back({node,body,id,on,{}});
         }
-        if(!f.Build(recs,boxes))return nullptr;
+        const std::size_t n=recs.size();
+        if(!f.Prepare(n,act))return nullptr;
+        if(n)std::memcpy(f.recs,recs.data(),n*sizeof(FlatNode));
+        for(std::size_t i=0,k=0;i<n;++i)if(recs[i].on)f.ids[k++]=recs[i].id;
+        fillGroupBoxes(f);
         s.lookups+=f.active;
-        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;
+        f.group=group;f.head=head;f.gen=gen;f.stamp=stamp;f.globalWrites=gw;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
@@ -455,19 +537,28 @@ bool BodiesOf(void* world,Bodies& b) noexcept {
     b.valid=reinterpret_cast<ValidFn>(vt[kReaderValidSlot]);
     b.body=reinterpret_cast<BodyFn>(vt[kReaderBodySlot]);
     b.table=table;
+    b.bodyArray=nullptr;b.bodyCap=0;
+    if(vt==reinterpret_cast<void* const*>(image+0x18BC9C0) &&
+       b.valid==reinterpret_cast<ValidFn>(image+0xDAC200) &&
+       b.body==reinterpret_cast<BodyFn>(image+0xDAB170)) {
+        b.bodyArray=Rd<const unsigned char*>(b.reader,0x18);
+        b.bodyCap=Rd<int>(b.reader,0x20);
+    }
     return b.valid && b.body;
 }
 
 // The bullet step's casts (rcx its collector, core+0x800; rdx the world; r8 / r9 from / to; the 5th the extent).
 // Not noexcept, as Expand: the scope puts the outer cast back.
-std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float* from,float* to,float* extent) {
-    const auto cast=reinterpret_cast<CastFn>(image+kCast);
+std::uintptr_t CastWith(unsigned char* collector,void* world,const float* from,const float* to,const float* extent,
+                        BulletSample sample) {
+    const auto cast=[&] {
+        return reinterpret_cast<CastFn>(image+kCast)(collector,world,const_cast<float*>(from),const_cast<float*>(to),
+                                                      const_cast<float*>(extent));
+    };
     Thread* const t=Self();
-    if(!t)return cast(collector,world,from,to,extent);
+    if(!t)return cast();
     Stats& s=t->stats;
     ++s.casts;
-    const bool afterSettle=t->afterSettle;
-    t->afterSettle=false;
     Cast c;
     c.collector=collector;
     unsigned char* const core=collector-kCollectorCore;
@@ -475,19 +566,17 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     else if(Rd<unsigned>(core,kCoreFlags)&kFlagBlast)++s.blast;
     else if(!armed.load(std::memory_order_relaxed))++s.unarmed;
     else {
-        // The debug samples: every 256th cast, and the first cast after every 8th settle with entries on this thread.
-        const bool settleSample=shadowing && afterSettle && (++t->settleTick&7)==0;
-        if(shadowing && (settleSample || (++t->tick&255)==0)) {
+        if(sample!=BulletSample::none) {
             Sample& m=t->samples[t->nextSample++%kSamples];
             m.core=nullptr;
             m.step=stepNo.load(std::memory_order_relaxed);
             m.settles=settleCount.load(std::memory_order_relaxed);
-            m.afterSettle=settleSample;
+            m.afterSettle=(sample==BulletSample::settle);
             m.rayDone=m.bad=false;
             m.list.clear();m.keep.clear();
             c.record=&m;
             ++s.sampled;
-            if(settleSample)++s.settleSampled;
+            if(m.afterSettle)++s.settleSampled;
         } else {
             c.cut=true;
             ++s.culling;
@@ -496,12 +585,10 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
     struct Scope {
         Thread* t;
         Cast* prev;
-        ~Scope() { t->cast=prev;if(counting)Flush(t->stats); }
+        ~Scope() { t->cast=prev; }
     } scope{t,t->cast};
     t->cast=&c;
-    const std::uintptr_t r=cast(collector,world,from,to,extent);
-    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
-        audit->capture(core,world,from,to,stepNo.load(std::memory_order_relaxed));
+    const std::uintptr_t r=cast();
     if(Sample* const m=c.record) {
         const int count=Rd<int>(collector,kCollectorCount);
         const auto* const list=Rd<const unsigned*>(collector,kCollectorList);
@@ -509,6 +596,13 @@ std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float*
         if(!m->bad && m->keep.size()<=m->list.size())m->core=core;   // complete: the step's builds may check it
     }
     return r;
+}
+
+std::uintptr_t __fastcall BulletCast(unsigned char* collector,void* world,float* from,float* to,float* extent) {
+    struct FlushOnExit {
+        ~FlushOnExit() { FlushBulletCullStats(); }
+    } flush;
+    return CastBulletSweepChecked(collector,world,from,to,extent,TakeBulletSample(collector-kCollectorCore));
 }
 
 // The batch step (0x237CF0 from 0x704ED4): a new generation of body boxes for its casts.
@@ -521,7 +615,16 @@ std::uintptr_t __fastcall Step(void* a,void* b) {
     // same offline session and thread before examining an object.
     const auto* audit=shadowing ? islandprobe::observer.load(std::memory_order_acquire) : nullptr;
     if(audit)audit->begin(a,b,step);
-    const auto result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    std::uintptr_t result;
+    {
+        const auto* hooks=stepHooks.load(std::memory_order_acquire);
+        if(hooks)hooks->begin(a);
+        struct EndStep {
+            const BulletStepHooks* hooks;
+            ~EndStep() { if(hooks)hooks->end(); }
+        } end{hooks};
+        result=reinterpret_cast<StepFn>(image+kStep)(a,b);
+    }
     if(t)perfprobe::work::detail.bullets+=perfprobe::work::Now()-t;
     if(audit)audit->complete(step);
     return result;
@@ -590,15 +693,10 @@ bool CutList(const Sample& m,const unsigned* ids,unsigned n,std::vector<unsigned
     return j==n;
 }
 
-bool ReadDword(unsigned dw) noexcept {
-    for(const std::size_t r:kHitReadDwords)if(r==dw)return true;
-    return false;
-}
-
 // The whole list's hits `a` against the cut one's `b`: the fields the game reads (a difference: EXPANDCULL MISMATCH,
 // true), the unread dwords that differ noted.
-bool Differs(Stats& s,const char* what,const unsigned char* core,unsigned n,unsigned cutN,const std::vector<unsigned char>& a,
-             const std::vector<unsigned char>& b) {
+bool Differs(Stats& s,const char* what,bool ray,const unsigned char* core,unsigned n,unsigned cutN,
+             const std::vector<unsigned char>& a,const std::vector<unsigned char>& b) {
     const auto countOf=[](const std::vector<unsigned char>& v) noexcept { unsigned c=0;if(v.size()>=sizeof(c))std::memcpy(&c,v.data(),sizeof(c));return c; };
     const unsigned ha=countOf(a),hb=countOf(b);
     const auto dword=[](const std::vector<unsigned char>& v,unsigned hit,unsigned dw) noexcept {
@@ -614,7 +712,7 @@ bool Differs(Stats& s,const char* what,const unsigned char* core,unsigned n,unsi
         for(unsigned dw=0;dw<kHitBytes/4;++dw) {
             const unsigned x=dword(a,h,dw),y=dword(b,h,dw);
             if(x==y)continue;
-            if(ReadDword(dw)) {
+            if((x^y)&HitReadBits(dw,ray)) {
                 ++s.mismatches;
                 if(loggedMismatches.fetch_add(1,std::memory_order_relaxed)<32)
                     Log("EXPANDCULL MISMATCH %s core %p: %u parts, %u cut; hit %u of %u, +0x%02X %08X whole, %08X cut",what,
@@ -702,7 +800,7 @@ void ShadowBuild(Thread& t,const Sample& m,unsigned char* core,unsigned char* cm
     if(span)++s.spanShadowed;
     const char* const what=m.afterSettle ? (span ? "step 3 (after a settle, one since)" : "step 3 (after a settle)")
                                           : (span ? "step 3 (a settle since)" : "step 3");
-    if(Differs(s,what,core,n,static_cast<unsigned>(cut.size()),a,b)) {
+    if(Differs(s,what,false,core,n,static_cast<unsigned>(cut.size()),a,b)) {
         if(m.afterSettle)++s.settleMismatches;
         if(span)++s.spanMismatches;
     }
@@ -728,7 +826,7 @@ void ShadowRay(Thread& t,const Sample& m,unsigned char* core,unsigned char* cmd)
     std::memcpy(core+kCoreRayCount,&n,sizeof(n));
     ++s.rayShadowed;
     if(m.afterSettle)++s.settleShadowed;
-    if(Differs(s,m.afterSettle ? "ray (after a settle)" : "ray",core,n,static_cast<unsigned>(cut.size()),a,b)) {
+    if(Differs(s,m.afterSettle ? "ray (after a settle)" : "ray",true,core,n,static_cast<unsigned>(cut.size()),a,b)) {
         ++s.rayMismatches;
         if(m.afterSettle)++s.settleMismatches;
     }
@@ -897,6 +995,42 @@ void InstallSweepIndex() noexcept {
         std::size(kOnByteSites),writersHooked ? "hooked" : "NOT hooked",kVerifyEvery);
 }
 }  // namespace
+
+std::uintptr_t CastBulletSweep(unsigned char* collector,void* world,const float* from,const float* to,const float* extent) {
+    return CastWith(collector,world,from,to,extent,BulletSample::none);
+}
+
+std::uintptr_t CastBulletSweepChecked(unsigned char* collector,void* world,const float* from,const float* to,const float* extent,
+                                      BulletSample sample) {
+    const auto result=CastWith(collector,world,from,to,extent,sample);
+    if(shadowing)if(const auto* audit=islandprobe::observer.load(std::memory_order_acquire))
+        audit->capture(collector-kCollectorCore,world,from,to,stepNo.load(std::memory_order_relaxed));
+    return result;
+}
+
+BulletSample TakeBulletSample(const unsigned char* core) noexcept {
+    Thread* const t=Self();
+    if(!t)return BulletSample::none;
+    const bool afterSettle=t->afterSettle;
+    t->afterSettle=false;
+    if(!shadowing || !Cfg().expandCull || (Rd<unsigned>(core,kCoreFlags)&kFlagBlast) ||
+       !armed.load(std::memory_order_relaxed))return BulletSample::none;
+    // Deciding in bullet order precedes BodiesOf and Capture, so a missing world or nonfinite input now advances
+    // the sampling cadence even though CastWith cannot record that cast.
+    if(afterSettle && (++t->settleTick&7)==0)return BulletSample::settle;
+    if((++t->tick&255)==0)return BulletSample::tick;
+    return BulletSample::none;
+}
+
+void FlushBulletCullStats() noexcept {
+    if(counting && self)Flush(self->stats);
+}
+
+void SetBulletStepHooks(const BulletStepHooks* hooks) noexcept {
+    stepHooks.store(hooks,std::memory_order_release);
+}
+
+bool BulletBatchInstalled() noexcept { return installed; }
 
 bool InstallBulletExpandCull() noexcept {
     if(!image)return false;
