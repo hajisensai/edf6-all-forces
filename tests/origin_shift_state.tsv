@@ -1368,3 +1368,4 @@ src/seat_pick_logic.h	Asked	at	frame	仅在本步采用的求援点
 src/seat_pick_logic.h	Query	from,reach	frame	仅在本步使用的座位位置
 src/wheel_probe_logic.h	Answer	from	frame	仅用于本步投射起点的距离核验，换原点作废
 src/unit_stats_logic.h	Track	hp,from	moved	unit_stats.cpp 的原点钩子平移卡住检测的起点 from，hp 为血量
+src/scene_draw/occlusion_logic.h	Camera	view,proj	local	遮挡历史的镜头：原点按整块平移后眼位跳变远超 Usable 的 5 米上限，旧深度当场作废，由下一帧重取；proj 是投影

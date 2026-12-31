@@ -142,7 +142,7 @@ struct History {
     float hp;
     bool measured,active;
 };
-History history[capacity]{};
+History* history=nullptr;   // made on first use (PerfProbe runs only), not in the image
 const unsigned char* members[capacity]{};
 Totals sums[6]{};
 unsigned samples=0;
@@ -151,6 +151,7 @@ bool sampled=false;
 
 History* Find(ObjRef ref,std::uint32_t now) noexcept {
     const auto hash=(reinterpret_cast<std::uintptr_t>(ref.obj)>>4)*0x9E3779B97F4A7C15ull;
+    if(!history && !(history=new(std::nothrow) History[capacity]{}))return nullptr;
     History* freeSlot=nullptr;
     // A long mission can cycle through more identities than the live set.
     // Keep lookup cost bounded even if no truly empty slots remain.
@@ -588,7 +589,7 @@ void Reset() noexcept {
     ClearTracking();
     census::Finish(false);
     census::sampled=false;
-    for(auto& h:census::history)h={};
+    if(census::history)std::fill_n(census::history,census::capacity,census::History{});
     view={};
 }
 void Report(unsigned frames) noexcept {

@@ -44,7 +44,7 @@ const char* Id(unsigned ordinal) noexcept {
     struct Labels {std::array<Label,kMaxActions> items{};Labels() noexcept {
         for(unsigned i=0;i<kMaxActions;++i)std::snprintf(items[i].id,sizeof(items[i].id),"walking_attack_%u",i);
     }};
-    static const Labels labels;return ordinal<kMaxActions ? labels.items[ordinal].id : nullptr;
+    static const Labels& labels=*new Labels;return ordinal<kMaxActions ? labels.items[ordinal].id : nullptr;
 }
 bool Family(const NativeLease& lease) noexcept {
     if(!lease.profile || lease.profile->kind!=Kind::walking)return false;
