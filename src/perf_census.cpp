@@ -15,6 +15,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "stores.h"
+#include "team_native.h"
 #include "unlock_ported.h"
 
 namespace crew::perfcensus {
@@ -24,7 +25,6 @@ constexpr std::size_t kTeamManager=0x20B2978,kTeamRows=0x38,kTeamRowStride=0x38,
 constexpr std::size_t kNodeLeft=0x0,kNodeParent=0x8,kNodeRight=0x10,kNodeIsNil=0x19,kNodeObject=0x20;
 constexpr std::size_t kDeadNotDeleted=0x2E8,kObjectFlags=0x380;
 constexpr std::uint32_t kNotCounted=0x2000;
-constexpr int kTeams=7;   // 0x1B5260: a team over 6 has no row
 constexpr std::size_t kSystem=0x20B2958,kSystemLock=0x308,kSystemObjects=0x3D0,kListNodeObject=0x10;
 // RTTI: the vtable's complete object locator at -8, its type descriptor (+0xC) an image offset, the name at +0x10.
 constexpr std::size_t kColType=0xC,kTypeName=0x10;
@@ -44,6 +44,7 @@ struct Bucket {
 };
 Bucket teamBuckets[kTeamBuckets],sceneBuckets[kSceneBuckets];
 unsigned teamUsed=0,sceneUsed=0;
+int sampledTeams=0;
 // objects past a full table (reported as "(table full)" / in the scene's "(other)")
 unsigned long long teamOverflowSum=0,sceneOverflowSum=0;
 unsigned teamOverflowMax=0,sceneOverflowMax=0;
@@ -226,13 +227,15 @@ void Sample() noexcept {
     auto* const manager=At<unsigned char*>(image,kTeamManager);
     auto* const system=At<unsigned char*>(image,kSystem);
     if(!manager || !system)return;   // off a mission: no sample
+    const int teams=NativeTeamRows();
+    if(!teams){++skipped;return;}
     bool ok=true;
     unsigned td=0,sd=0;
     for(unsigned i=0;i<teamUsed;++i)teamBuckets[i].now=0;
     for(unsigned i=0;i<sceneUsed;++i)sceneBuckets[i].now=0;
     auto* const teamLock=reinterpret_cast<CRITICAL_SECTION*>(manager+kTeamLock);
     if(TryEnterCriticalSection(teamLock)) {
-        for(int t=0;t<kTeams && ok;++t)ok=WalkTeam(manager,t,td);
+        for(int t=0;t<teams && ok;++t)ok=WalkTeam(manager,t,td);
         LeaveCriticalSection(teamLock);
     } else {
         ok=false;
@@ -246,6 +249,7 @@ void Sample() noexcept {
     }
     if(!ok){++skipped;return;}   // a half sample is not folded in (its counts are dropped at the next one)
     Fold(teamBuckets,teamUsed,td,teamOverflowSum,teamOverflowMax);
+    if(teams>sampledTeams)sampledTeams=teams;
     Fold(sceneBuckets,sceneUsed,sd,sceneOverflowSum,sceneOverflowMax);
     ++samples;
     QueryPerformanceCounter(&t1);QueryPerformanceFrequency(&hz);
@@ -266,13 +270,17 @@ unsigned Ranked(const Bucket* table,unsigned used,int team,unsigned* order) noex
 }  // namespace
 
 unsigned CollectTeamObjects(int team,const unsigned char** out,unsigned most) noexcept {
+    return CollectTeamObjects(team,out,most,NativeTeamRows());
+}
+unsigned CollectTeamObjects(int team,const unsigned char** out,unsigned most,int teams) noexcept {
     auto* const manager=At<unsigned char*>(image,kTeamManager);
-    if(!manager || team<0 || team>=kTeams)return 0;
+    if(!manager || team<0 || team>=teams || teams>team_native::kTeamCapacity)return 0;
     auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(manager+kTeamLock);
     if(!TryEnterCriticalSection(lock))return 0;
     unsigned n=0;
     __try {
-        const auto rows=At<const unsigned char*>(manager,kTeamRows);
+        const auto rows=At<std::uint64_t>(manager,team_native::kRowCount)==static_cast<std::uint64_t>(teams)
+            ? At<const unsigned char*>(manager,kTeamRows) : nullptr;
         const auto head=rows ? At<const unsigned char*>(rows+static_cast<std::size_t>(team)*kTeamRowStride,0) : nullptr;
         const unsigned char* node=head ? At<const unsigned char*>(head,kNodeLeft) : nullptr;
         for(unsigned k=0;node && node!=head && k<kWalkMost && n<most;++k) {
@@ -326,7 +334,7 @@ void Report() noexcept {
         Log("PERF CENSUS %u samples, %u skipped: %.3f ms a sample (worst %.3f); team objects %.1f in %u kinds, scene "
             "objects %.1f in %u classes",samples,skipped,sampleMs/f,sampleWorst,teamAll/f,teamKinds,sceneAll/f,sceneKinds);
         unsigned order[kSceneBuckets>kTeamBuckets ? kSceneBuckets : kTeamBuckets];
-        for(int t=0;t<kTeams;++t) {
+        for(int t=0;t<sampledTeams;++t) {
             const unsigned n=Ranked(teamBuckets,teamUsed,t,order);
             unsigned long long rest=0;unsigned restMax=0;
             for(unsigned k=0;k<n;++k) {
@@ -349,6 +357,7 @@ void Report() noexcept {
     }
     // the next period's buckets start empty (a kind gone stays out of its lines)
     teamUsed=sceneUsed=0;
+    sampledTeams=0;
     teamOverflowSum=sceneOverflowSum=0;teamOverflowMax=sceneOverflowMax=0;
     samples=skipped=0;sampleMs=sampleWorst=0.0;
 }

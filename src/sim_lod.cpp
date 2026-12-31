@@ -8,6 +8,7 @@
 #include "lockon.h"
 #include "jet_internal.h"
 #include "perf_census.h"
+#include "team_native.h"
 #include "scene.h"
 #include "firstperson.h"
 #include "infantryscope.h"
@@ -185,8 +186,9 @@ void Sample(std::uint32_t now) noexcept {
     const bool eye=snapshot.hasEye && now-snapshot.step<=kViewSteps;
     if(!eye && !snapshot.hasPlayer)return;
     ++samples;
-    for(int team=0;team<7;++team){
-        const unsigned n=perfcensus::CollectTeamObjects(team,members,capacity);
+    const int teams=NativeTeamRows();
+    for(int team=0;team<teams;++team){
+        const unsigned n=perfcensus::CollectTeamObjects(team,members,capacity,teams);
         for(unsigned i=0;i<n;++i){
             const auto* o=members[i];
             if(!stepobj::Reads(o,kHp+4) || o[kDead] || (o[0x18]&4) || At<const void*>(o,kSelf)!=o)continue;

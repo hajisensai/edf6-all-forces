@@ -1,4 +1,5 @@
 #include "../src/sim_lod.cpp"
+#include "../src/perf_census.cpp"
 #include <cstdlib>
 #include <cstdarg>
 #include <limits>
@@ -14,9 +15,8 @@ alignas(16) unsigned char localActor[0x3000]{};
 ObjRef aimed[3]{};
 unsigned scans=0;
 bool completeScan=true;
-const unsigned char* teamMembers[8]{};
 const void* listedJet=nullptr;
-unsigned censusLines=0,walks=0;
+unsigned censusLines=0,teamScans=0,reportedTeams=0;
 char censusLog[6][256]{};
 unsigned span=1;
 const void* authorityObject=nullptr;
@@ -26,6 +26,13 @@ ObjectUpdateFilter filter=nullptr;
 unsigned char* image=nullptr;
 const Config& Cfg() noexcept {return fixture::config;}
 void Log(const char* format,...) noexcept {
+    if(std::strstr(format,"PERF CENSUS TEAM")){
+        va_list args;
+        va_start(args,format);
+        const int team=va_arg(args,int);
+        va_end(args);
+        if(team_native::TeamRow(team))fixture::reportedTeams|=1u<<team;
+    }
     if(!std::strstr(format,"PERF SIMLOD census"))return;
     va_list args;
     va_start(args,format);
@@ -36,12 +43,12 @@ jet::Jet* jet::FindJet(const unsigned char* v) noexcept {
     static Jet fake{};
     return v==fixture::listedJet?&fake:nullptr;
 }
-unsigned perfcensus::CollectTeamObjects(int team,const unsigned char** out,unsigned most) noexcept {
-    ++fixture::walks;
-    if(team!=1)return 0;
-    unsigned n=0;
-    while(n<8 && n<most && fixture::teamMembers[n]){out[n]=fixture::teamMembers[n];++n;}
-    return n;
+int GameContentId() noexcept {return 0;}
+const wchar_t* WeaponFile(const unsigned char*,std::size_t*) noexcept {return nullptr;}
+int NativeTeamRows() noexcept {
+    ++fixture::teamScans;
+    const auto* manager=At<const unsigned char*>(image,team_native::kManager);
+    return At<int>(manager,team_native::kRowCount);
 }
 int LocalPlayers(unsigned char** out,int) noexcept {out[0]=fixture::localActor;return fixture::locals;}
 bool VisitPlayerLocks(const unsigned char* human,LockVisitor visit,unsigned) noexcept {
@@ -374,23 +381,49 @@ void ViewProtection(){
     for(unsigned i=1;i<=30;++i){Start();Both(a);CHECK(Period(a.o)==(i<30?1u:3u));}
 }
 void Census(){
+    // Exercise the production collector against one-node sets and real locks.
+    auto* saved=image;
+    image=static_cast<unsigned char*>(VirtualAlloc(nullptr,team_native::kManager+8,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+    CHECK(image);
+    Put<void*>(localActor,0,image+soldier);
+    alignas(16) unsigned char manager[0x50]{},systemData[0x400]{};
+    alignas(16) unsigned char table[team_native::kTeamCapacity][team_native::kRowStride]{};
+    alignas(16) unsigned char heads[team_native::kTeamCapacity][0x20]{},nodes[team_native::kTeamCapacity][0x30]{};
+    Put<void*>(image,team_native::kManager,manager);
+    Put<void*>(image,perfcensus::kSystem,systemData);
+    Put<void*>(manager,team_native::kRows,table);
+    Put<std::uint64_t>(manager,team_native::kRowCount,7);
+    auto* teamLock=reinterpret_cast<CRITICAL_SECTION*>(manager+team_native::kLock);
+    auto* sceneLock=reinterpret_cast<CRITICAL_SECTION*>(systemData+perfcensus::kSystemLock);
+    InitializeCriticalSection(teamLock);InitializeCriticalSection(sceneLock);
+    const auto member=[&](int team,const unsigned char* o){
+        auto* head=heads[team];
+        auto* node=nodes[team];
+        Put<void*>(table[team],0,head);
+        head[perfcensus::kNodeIsNil]=1;
+        Put<void*>(head,perfcensus::kNodeLeft,node);
+        Put<void*>(node,perfcensus::kNodeRight,head);
+        Put<void*>(node,perfcensus::kNodeParent,head);
+        Put<const void*>(node,perfcensus::kNodeObject,o);
+    };
     Actor s(soldier,1100),h(human,150),g(ground,400),f(air,800),j(air,500),other(0x1000,50),gone;
     gone.o[kDead]=1;
-    unsigned n=0;
-    for(const auto* a:{&s,&h,&g,&f,&j,&other,&gone})teamMembers[n++]=a->o;
+    int n=0;
+    for(const auto* a:{&s,&h,&g,&f,&j,&other,&gone})member(n++,a->o);
     listedJet=j.o;
     Put<float>(localActor,kPosition,1105);
     for(unsigned i=0;i<8;++i){Start();Both(g);}
-    Report(8);CHECK(!walks && !censusLines);
+    Report(8);CHECK(!teamScans && !censusLines);
     config.simLod=false;config.perfProbe=1;
     tick.count=(tick.count+8)&~7u;
     for(unsigned i=0;i<16;++i){
         Start();
         if(!i){NoteFire(h.o);NoteDamage(nullptr,j.o);NoteRound(s.o,s.ctrl);}
-        if(i==8){Put<float>(g.o,kHp,175);teamMembers[6]=nullptr;}
+        if(i==8){Put<float>(g.o,kHp,175);member(6,nullptr);}
         CHECK(Stock(Both(g)) && Stock(Both(f)) && !Used());
     }
-    CHECK(walks==14 && census::samples==2 && census::sums[2].engaged==1);
+    CHECK(teamScans==2 && census::samples==2 && census::sums[2].engaged==1);
+    for(const auto& t:census::sums)CHECK(t.n==2);
     CHECK(census::sums[0].engaged==2 && census::sums[4].engaged==2);
     Report(16);
     CHECK(censusLines==6 && census::samples==0);
@@ -412,12 +445,35 @@ void Census(){
     camera[12]=1095;SeeView(camera,.4f);Both(g);
     CHECK(!view.valid && census::sums[0].bins[0]==1);
     camera[12]=0;Report(1);
+    Actor seven(soldier,70),ten(human,500),eleven(ground,900);
+    member(7,seven.o);member(10,ten.o);member(11,eleven.o);
+    const unsigned char* out=nullptr;
+    CHECK(!perfcensus::CollectTeamObjects(7,&out,1));
+    Put<std::uint64_t>(manager,team_native::kRowCount,team_native::kTeamCapacity);
+    CHECK(perfcensus::CollectTeamObjects(7,&out,1)==1 && out==seven.o);
+    CHECK(perfcensus::CollectTeamObjects(10,&out,1)==1 && out==ten.o);
+    CHECK(perfcensus::CollectTeamObjects(11,&out,1)==1 && out==eleven.o);
+    CHECK(!perfcensus::CollectTeamObjects(-1,&out,1) && !perfcensus::CollectTeamObjects(16,&out,1));
+    tick.count+=7;Start();NoteFire(seven.o);NoteFire(ten.o);NoteFire(eleven.o);Both(g);
+    CHECK(census::sums[0].n==2 && census::sums[0].bins[0]==1 && census::sums[0].engaged==1);
+    CHECK(census::sums[1].n==2 && census::sums[1].bins[2]==1 && census::sums[1].engaged==1);
+    // The original ground vehicle's damage is now over 300 steps old.
+    CHECK(census::sums[2].n==2 && census::sums[2].bins[3]==1 && census::sums[2].engaged==1);
+    Report(1);
+    config.debug=true;
+    perfcensus::Sample();
+    Put<std::uint64_t>(manager,team_native::kRowCount,7);
+    perfcensus::Report();
+    CHECK(reportedTeams==(0x3fu|(1u<<7)|(1u<<10)|(1u<<11)));
+    config.debug=false;
     config.simLod=true;
     Warm(g,2);
     Start();NoteRound(g.o,g.ctrl);Both(g);CHECK(Period(g.o)==2);
     config.perfProbe=0;
-    for(auto& m:teamMembers)m=nullptr;
     listedJet=nullptr;
+    DeleteCriticalSection(teamLock);DeleteCriticalSection(sceneLock);
+    VirtualFree(image,0,MEM_RELEASE);image=saved;
+    Put<void*>(localActor,0,image+soldier);
 }
 void Network(){
     Actor s,h(human),g(ground),f(air,300);
